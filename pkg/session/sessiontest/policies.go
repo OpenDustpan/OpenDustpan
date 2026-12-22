@@ -171,7 +171,7 @@ func testFreshAccountDisable(t *testing.T, a, b Store) {
 
 	now = now.Add(2 * time.Minute)
 
-	if _, err := sessions.Authenticate(t.Context(), secret, requestEntry()); err != nil {
+	if _, err = sessions.Authenticate(t.Context(), secret, requestEntry()); err != nil {
 		t.Fatalf("authenticate with the account disable off: %v", err)
 	}
 

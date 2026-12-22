@@ -878,7 +878,7 @@ func defaultSettings() *settings {
 		secretKeys:               nil,
 		secretWrapper:            nil,
 		streamStop:               &streamStop{stopped: atomic.Bool{}},
-		pollStop:                newPollStop(),
+		pollStop:                 newPollStop(),
 		workspaceStore:           nil,
 		stateStore:               nil,
 		blobStore:                nil,

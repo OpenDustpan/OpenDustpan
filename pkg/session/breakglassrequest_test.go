@@ -300,7 +300,7 @@ func TestBreakGlassSignOutIsExempt(t *testing.T) {
 				t.Fatalf("Authenticate() = recorded %t, %v, want a pass with no entry", m.RequestRecorded, err)
 			}
 
-			if err := f.svc.SignOut(t.Context(), signInEntry(), breakGlassID, sess.ID); err != nil {
+			if err = f.svc.SignOut(t.Context(), signInEntry(), breakGlassID, sess.ID); err != nil {
 				t.Fatalf("SignOut() = %v", err)
 			}
 
