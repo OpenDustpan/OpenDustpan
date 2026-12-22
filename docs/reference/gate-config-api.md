@@ -402,6 +402,10 @@ position of the glob, for example `globs[0]`:
 
 Write `?` to match one of `[ ] { } !` in a path.
 
+Unicode can write one letter in two ways, for example `é` as one character or as
+`e` with an accent. The server compares the characters and does not change them.
+Copy the path from the repository, so that the glob has the same form.
+
 A letter of a glob matches the same letter only: `Docs` does not match `docs`. A
 glob matches the whole path, not a part of it:
 
@@ -411,6 +415,7 @@ glob matches the whole path, not a part of it:
 | `modules/net/**` | `modules/net/rules/dns.tf` | yes |
 | `modules/net/**` | `modules/network/main.tf` | no |
 | `modules/net/**` | `old/modules/net/main.tf` | no |
+| `modules/net/**` | `modules/net` | yes |
 | `modules/net` | `modules/net/main.tf` | no |
 | `modules/net/*` | `modules/net/main.tf` | yes |
 | `modules/net/*` | `modules/net/rules/dns.tf` | no |

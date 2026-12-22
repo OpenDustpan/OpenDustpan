@@ -1,6 +1,7 @@
 package gate_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -93,7 +94,15 @@ func TestGateReadsHostilePolicies(t *testing.T) {
 			planGate(available+`(if context.unit.tool == "pulumi" then context.paths.touches else context.paths.only)["network"]`, ""),
 			gate.ErrInvalid,
 		},
-		"has on a path set":     {planGate(available+`context.paths.touches has "network"`+` && context.paths.touches["network"]`, ""), gate.ErrInvalid},
+		"has on a path set": {planGate(available+`context.paths.touches has "network"`+` && context.paths.touches["network"]`, ""), gate.ErrInvalid},
+		"two whole records": {planGate(available+`context.paths.touches == context.paths.only`, ""), gate.ErrInvalid},
+		"whole records in a set": {
+			planGate(available+`[context.paths.touches].contains(context.paths.only)`, ""), gate.ErrInvalid,
+		},
+		"a whole record and a name": {
+			planGate(available+`context.paths.touches["network"] && context.paths.touches == context.paths.only`, ""),
+			gate.ErrInvalid,
+		},
 		"no check of available": {planGate(`context.paths.touches["network"]`, ""), gate.ErrInvalid},
 		"upper-case name":       {planGate(available+`context.paths.touches["Network"]`, ""), gate.ErrInvalid},
 		"no paths at the point": {stateWrite, gate.ErrInvalid},
@@ -140,14 +149,18 @@ func TestPathFactsReachTheGate(t *testing.T) {
 		"docs only":        {[]string{"docs/a.md"}, false, nil},
 		"docs and network": {[]string{"docs/a.md", "modules/net/main.tf"}, false, []string{"network-review", "not-docs"}},
 		"truncated list":   {[]string{"docs/a.md"}, true, []string{"network-review", "not-docs"}},
+		"missing list":     {nil, true, []string{"network-review", "not-docs"}},
 	} {
-		changed, err := gate.NewChangedPaths(gate.PathList{Paths: tt.paths, Truncated: tt.truncated})
-		if err != nil {
-			t.Fatalf("%s: NewChangedPaths() = %v", name, err)
+		changed, err := gate.NewChangedPathsForTest(gate.PathList{Paths: tt.paths, Complete: !tt.truncated})
+		if tt.truncated != errors.Is(err, gate.ErrUnavailable) || !tt.truncated && err != nil {
+			t.Fatalf("%s: NewChangedPathsForTest() = %v", name, err)
 		}
 
 		f := plannedFacts()
-		f.Paths = gate.ComputePathFacts(t.Context(), changed, sets)
+
+		if f.Paths, err = gate.ComputePathFactsForTest(t.Context(), changed, sets); err != nil {
+			t.Fatalf("%s: ComputePathFactsForTest() = %v", name, err)
+		}
 
 		req := gate.Request{
 			ID: "planned", Principal: "alice", Groups: nil, Action: f.Schema.Subject,
@@ -169,5 +182,39 @@ func TestPathFactsReachTheGate(t *testing.T) {
 		if !slices.Equal(got, tt.want) {
 			t.Errorf("%s: the gates %v match, want %v", name, got, tt.want)
 		}
+	}
+}
+
+// secondCheckFails is an engine whose first check passes and whose next check
+// cannot run.
+type secondCheckFails struct {
+	gate.Engine
+
+	checks int
+}
+
+func (e *secondCheckFails) Check(ctx context.Context, s gate.Schema, p []gate.Policy) ([]gate.Diagnostic, error) {
+	e.checks++
+	if e.checks > 1 {
+		return nil, gate.ErrUnavailable
+	}
+
+	return e.Engine.Check(ctx, s, p)
+}
+
+// TestGateReadsEngineFails proves that a save does not guess the reads of a gate
+// when the engine fails after the first check.
+func TestGateReadsEngineFails(t *testing.T) {
+	t.Parallel()
+
+	svc, st := newObjectService(t, &secondCheckFails{Engine: cedargo.New(), checks: 0})
+	g := planGate(`context.paths.available && context.paths.touches["network"]`, "")
+
+	if _, err := svc.PutGate(t.Context(), g, 0, "", callerEntry()); !errors.Is(err, gate.ErrUnavailable) {
+		t.Errorf("PutGate() = %v, want ErrUnavailable", err)
+	}
+
+	if len(st.writes) != 0 {
+		t.Error("the gate reached the store")
 	}
 }
