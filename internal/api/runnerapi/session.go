@@ -1176,26 +1176,18 @@ const actionStepSweepFailed identity.Action = "runner.step.sweep-failed"
 func (h *Handler) recordSweepFailure(
 	r *http.Request, c *call, sp *sessionPhase, step string, failure protocol.SweepFailure,
 ) error {
-	ctx := r.Context()
-	ns := sp.pool.Namespace
-
-	fence, err := h.fenceOf(r, ns)
-	if err != nil {
-		return fmt.Errorf("%w: %w", namespace.ErrUnavailable, err)
-	}
-
 	rule := runner.AuditRule{Action: actionStepSweepFailed, Kind: audit.KindChange}
-	e := h.entry(r, ns, c.session.Runner, rule, h.now())
-	e.Outcome = audit.OutcomeFailure
-	e.JobID = string(sp.claim.Job)
-	e.Reason = fmt.Sprintf("sweep failed: reason %s; claim %s token %d; job %s; step %s",
-		failure, c.session.Operation, c.session.Token, e.JobID, step)
 
-	if _, err = h.audit.Append(ctx, fence, e); err != nil {
-		return fmt.Errorf("%w: append the entry of a failed sweep: %w", namespace.ErrUnavailable, err)
-	}
+	return h.recordStepReport(r, stepReportKey(c, rule.Action, step),
+		func(ctx context.Context, suppressed int) error {
+			e := h.entry(r, sp.pool.Namespace, c.session.Runner, rule, h.now())
+			e.Outcome = audit.OutcomeFailure
+			e.JobID = string(sp.claim.Job)
+			e.Reason = fmt.Sprintf("sweep failed: reason %s; claim %s token %d; job %s; step %s%s",
+				failure, c.session.Operation, c.session.Token, e.JobID, step, furtherReports(suppressed))
 
-	return nil
+			return h.appendStepReport(ctx, r, sp, e)
+		})
 }
 
 // actionStepEndRefused is the action of the audit entry of a refused exit
@@ -1498,31 +1490,33 @@ func (h *Handler) recordHelperDenials(
 		return nil
 	}
 
-	ctx := r.Context()
-	ns := sp.pool.Namespace
-
-	fence, err := h.fenceOf(r, ns)
-	if err != nil {
-		return fmt.Errorf("%w: %w", namespace.ErrUnavailable, err)
-	}
-
 	parts := make([]string, 0, len(denials))
 	for _, d := range denials {
 		parts = append(parts, fmt.Sprintf("%s %d", d.Reason, d.Count))
 	}
 
 	rule := runner.AuditRule{Action: actionHelperDenied, Kind: audit.KindChange}
-	e := h.entry(r, ns, c.session.Runner, rule, h.now())
-	e.Outcome = audit.OutcomeDenied
-	e.JobID = string(sp.claim.Job)
-	e.Reason = fmt.Sprintf("helper connections refused: %s; claim %s token %d; job %s; step %s",
-		strings.Join(parts, ", "), c.session.Operation, c.session.Token, e.JobID, step)
 
-	if _, err = h.audit.Append(ctx, fence, e); err != nil {
-		return fmt.Errorf("%w: append the entry of the helper denials: %w", namespace.ErrUnavailable, err)
-	}
+	return h.recordStepReport(r, stepReportKey(c, rule.Action, step),
+		func(ctx context.Context, suppressed int) error {
+			e := h.entry(r, sp.pool.Namespace, c.session.Runner, rule, h.now())
+			e.Outcome = audit.OutcomeDenied
+			e.JobID = string(sp.claim.Job)
+			e.Reason = fmt.Sprintf(
+				"helper connections refused: %s; claim %s token %d; job %s; step %s%s",
+				strings.Join(
+					parts,
+					", ",
+				),
+				c.session.Operation,
+				c.session.Token,
+				e.JobID,
+				step,
+				furtherReports(suppressed),
+			)
 
-	return nil
+			return h.appendStepReport(ctx, r, sp, e)
+		})
 }
 
 // putLog stores one chunk of the log of a step. The proof signed the hash of

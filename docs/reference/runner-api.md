@@ -524,10 +524,8 @@ For each entry of the list, the server writes one audit entry before it answers
 204. The audit entry has the action `source:fetch`, the event
 `git-request-refused` and the outcome `denied`. It names the step, the reason,
 the repository, the count and the connection. The job, the namespace and the
-stack or workspace come from the claim of the session. The server writes the
-entries of a step one time in each minute, also when the launcher sends the
-step end again. When the server cannot write an entry, it answers 503 with the
-code `unavailable`, and the launcher sends the end again.
+stack or workspace come from the claim of the session. When the server cannot write an entry, it answers 503 with the code
+`unavailable`, and the launcher sends the end again.
 
 For each step end with a `sweepFailure`, the server writes an audit entry with
 the action `runner.step.sweep-failed` and the outcome `failure`, in the
@@ -535,7 +533,18 @@ namespace of the pool, before it answers 204. The reason is
 `sweep failed: reason <reason>; claim <operation> token <n>; job <job>; step <step>`.
 When the server cannot write the entry, it answers 503 with the code
 `unavailable`. The launcher sends the end again, and the server writes the entry
-on the retry. The step end holds no process name. Read the entries with:
+on the retry. The step end holds no process name.
+
+The server writes the entries for `helperDenials`, `gitRefusals` and
+`sweepFailure` one time in each minute for each step, also when the launcher
+sends the step end again. The next entry has the number of step ends that wrote
+no entry. For `helperDenials` and `sweepFailure`, the reason then ends with
+`; <n> further reports since the last entry`. For `gitRefusals`, the entry has the
+change `suppressed`. When the launcher sends no more step ends, the number goes
+to one entry in the installation log, as
+[each other limited refusal does](../guides/audit-log.md).
+
+Read the entries of a failed sweep with:
 
 ```sh
 curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \

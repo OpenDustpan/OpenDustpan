@@ -9,10 +9,8 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
-	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -20,10 +18,6 @@ import (
 // eventGitRequestRefused is the event of the entry of a git request of a step
 // that the launcher refused for its repository.
 const eventGitRequestRefused = "git-request-refused"
-
-// gitRefusalKeyKind is the Kind of the limiter key of the refused git requests
-// of one step.
-const gitRefusalKeyKind = "runner:git-refusals"
 
 // checkGitRefusals checks the refused git requests of a step end. Each entry
 // has a known reason, a repository only for the reason git-other-repository,
@@ -83,11 +77,6 @@ func checkGitRefusals(refusals []protocol.GitRefusal) error {
 // and the connection come from the claim of the session. Only the reason, the
 // repository and the count come from the launcher, after checkGitRefusals.
 //
-// The limiter lets one end of a step write its entries in each window, so a
-// launcher that repeats the end does not fill the log. A failed append gives
-// the write back and returns an error: the launcher sends the end again, and
-// the retry writes each entry.
-//
 // The mode of the pool is no condition. An operator can change the mode while a
 // step runs, and the launcher then still reports the refusals of the
 // credential that the step got before the change.
@@ -98,46 +87,11 @@ func (h *Handler) recordStepGitRefusals(
 		return nil
 	}
 
-	// A launcher can close the connection between two appends. With the context
-	// of the request, that append would fail and give the write of the limiter
-	// back, so aborted ends would fill the log. Only the store or the timeout
-	// can make these appends fail.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), handoffAuditTimeout)
-	defer cancel()
-
-	key := denylimit.Key{
-		Principal: c.session.ID, Action: source.ActionFetch, Kind: gitRefusalKeyKind, Scope: step,
-	}
-
-	decision := h.limiter.Allow(key)
-
-	defer h.flushHandoffPending(ctx, r, decision.Flush)
-
-	if !decision.Write {
-		return nil
-	}
-
-	report := gitRefusalReport{step: step, refusals: refusals, suppressed: decision.Suppressed}
-
-	if decision.Overflow {
-		// The table of the limiter is full: its count stands for the refusals
-		// of other keys, so it gets an entry of its own.
-		if err := h.appendServerEntry(ctx, handoffOverflowEntry(h.now(), decision.Suppressed)); err != nil {
-			h.limiter.Release(key, decision)
-
-			return fmt.Errorf("%w: append the count of the limiter: %w", namespace.ErrUnavailable, err)
-		}
-
-		report.suppressed = 0
-	}
-
-	if err := h.appendGitRefusals(ctx, r, c, sp, &report); err != nil {
-		h.limiter.Release(key, decision)
-
-		return fmt.Errorf("%w: append the entries of the git refusals: %w", namespace.ErrUnavailable, err)
-	}
-
-	return nil
+	return h.recordStepReport(r, stepReportKey(c, source.ActionFetch, step),
+		func(ctx context.Context, suppressed int) error {
+			return h.appendGitRefusals(ctx, r, c, sp,
+				&gitRefusalReport{step: step, refusals: refusals, suppressed: suppressed})
+		})
 }
 
 // gitRefusalReport is the refused git requests of one step end. suppressed is
