@@ -3,6 +3,7 @@ package dustpan
 import (
 	"context"
 	"sync"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/denylimit"
 )
@@ -37,26 +38,45 @@ type refusalQueue struct {
 	limiter *denylimit.Limiter
 
 	mu    sync.Mutex
-	lanes [refusalLanes][]func()
+	lanes [refusalLanes][]refusalJob
 	// lost counts the refusals that found their lane full.
 	lost [refusalLanes]int
+	// running is 1 while a job runs, else 0.
+	running int
+	// cancel ends the context of the running jobs. stopped means that no job
+	// starts any more.
+	cancel  context.CancelFunc
+	stopped bool
 	// idle is closed when the goroutine ends. nil means that none runs.
 	idle chan struct{}
 }
 
+// refusalJob records one refusal. It must not panic, and it ends when ctx ends.
+type refusalJob func(ctx context.Context)
+
+// lostWriter writes the lost count of a lane, and reports whether it did.
+type lostWriter func(ctx context.Context, lane refusalLane, count int) bool
+
 // newRefusalQueue returns an empty queue whose jobs use limiter.
 func newRefusalQueue(limiter *denylimit.Limiter) *refusalQueue {
 	return &refusalQueue{
-		limiter: limiter, mu: sync.Mutex{}, lanes: [refusalLanes][]func(){}, lost: [refusalLanes]int{}, idle: nil,
+		limiter: limiter, mu: sync.Mutex{}, lanes: [refusalLanes][]refusalJob{}, lost: [refusalLanes]int{},
+		running: 0, cancel: nil, stopped: false, idle: nil,
 	}
 }
 
 // add puts job in lane and never waits for a job. A full lane counts the refusal
 // as lost. The goroutine calls writeLost with that count when no job waits, and
-// counts it again when writeLost reports false.
-func (q *refusalQueue) add(lane refusalLane, job func(), writeLost func(refusalLane, int) bool) {
+// counts it again when writeLost reports false. A stopped queue only counts.
+func (q *refusalQueue) add(lane refusalLane, job refusalJob, writeLost lostWriter) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+
+	if q.stopped {
+		q.lost[lane]++
+
+		return
+	}
 
 	if len(q.lanes[lane]) >= maxQueuedRefusals {
 		q.lost[lane]++
@@ -65,18 +85,20 @@ func (q *refusalQueue) add(lane refusalLane, job func(), writeLost func(refusalL
 	}
 
 	if q.idle == nil {
-		q.idle = make(chan struct{})
+		// The jobs outlive the requests, so their context comes from no request.
+		ctx, cancel := context.WithCancel(context.Background())
+		q.idle, q.cancel = make(chan struct{}), cancel
 
-		go q.run(writeLost)
+		go q.run(ctx, writeLost)
 	}
 }
 
 // run runs the jobs until none waits, and then writes the lost counts.
-func (q *refusalQueue) run(writeLost func(refusalLane, int) bool) {
+func (q *refusalQueue) run(ctx context.Context, writeLost lostWriter) {
 	for {
 		job := q.next()
 		if job == nil {
-			q.writeLost(writeLost)
+			q.writeLost(ctx, writeLost)
 
 			if q.end() {
 				return
@@ -85,20 +107,28 @@ func (q *refusalQueue) run(writeLost func(refusalLane, int) bool) {
 			continue
 		}
 
-		job()
+		job(ctx)
 	}
 }
 
-// next takes the next job, or returns nil. A stored token goes first.
-func (q *refusalQueue) next() func() {
+// next takes the next job, or returns nil. A stored token goes first. The job
+// before it has ended.
+func (q *refusalQueue) next() refusalJob {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+
+	q.running = 0
+
+	if q.stopped {
+		return nil
+	}
 
 	for lane := range q.lanes {
 		if len(q.lanes[lane]) > 0 {
 			job := q.lanes[lane][0]
 			q.lanes[lane][0] = nil
 			q.lanes[lane] = q.lanes[lane][1:]
+			q.running = 1
 
 			return job
 		}
@@ -107,17 +137,19 @@ func (q *refusalQueue) next() func() {
 	return nil
 }
 
-// end marks the queue as idle and reports true when no job waits.
+// end marks the queue as idle and reports true when no job waits, or when the
+// queue is stopped. A job can arrive after next found none, so end looks again.
 func (q *refusalQueue) end() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
 	for lane := range q.lanes {
-		if len(q.lanes[lane]) > 0 {
+		if len(q.lanes[lane]) > 0 && !q.stopped {
 			return false
 		}
 	}
 
+	q.cancel()
 	close(q.idle)
 	q.idle = nil
 
@@ -125,14 +157,14 @@ func (q *refusalQueue) end() bool {
 }
 
 // writeLost gives the lost count of each lane to write.
-func (q *refusalQueue) writeLost(write func(refusalLane, int) bool) {
+func (q *refusalQueue) writeLost(ctx context.Context, write lostWriter) {
 	for lane := range refusalLanes {
 		q.mu.Lock()
 		n := q.lost[lane]
 		q.lost[lane] = 0
 		q.mu.Unlock()
 
-		if n > 0 && !write(lane, n) {
+		if n > 0 && !write(ctx, lane, n) {
 			q.mu.Lock()
 			q.lost[lane] += n
 			q.mu.Unlock()
@@ -140,20 +172,53 @@ func (q *refusalQueue) writeLost(write func(refusalLane, int) bool) {
 	}
 }
 
-// wait waits until no job runs or waits, or until ctx ends.
-func (q *refusalQueue) wait(ctx context.Context) {
+// countLost counts one refusal whose job failed.
+func (q *refusalQueue) countLost(lane refusalLane) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	q.lost[lane]++
+}
+
+// wait waits until no job runs or waits, or until ctx ends. It reports whether
+// the queue became idle.
+func (q *refusalQueue) wait(ctx context.Context) bool {
 	q.mu.Lock()
 	idle := q.idle
 	q.mu.Unlock()
 
 	if idle == nil {
-		return
+		return true
 	}
 
 	select {
 	case <-idle:
+		return true
 	case <-ctx.Done():
+		return false
 	}
+}
+
+// stopGrace is the time that stop gives the running job to end.
+const stopGrace = time.Second
+
+// stop ends the context of the running job and starts no other one: the caller
+// can close the store after the last flush. It waits a short time for the
+// running job, so that the count of that job is complete.
+func (q *refusalQueue) stop(ctx context.Context) {
+	q.mu.Lock()
+
+	q.stopped = true
+	if q.idle != nil {
+		q.cancel()
+	}
+
+	q.mu.Unlock()
+
+	graceCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopGrace)
+	defer cancel()
+
+	q.wait(graceCtx)
 }
 
 // unwritten returns the number of refusals that no entry stands for.
@@ -161,7 +226,7 @@ func (q *refusalQueue) unwritten() int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	n := 0
+	n := q.running
 	for lane := range q.lanes {
 		n += len(q.lanes[lane]) + q.lost[lane]
 	}

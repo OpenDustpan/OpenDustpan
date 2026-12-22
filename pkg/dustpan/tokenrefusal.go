@@ -82,13 +82,47 @@ func (a tokenRefusalAudit) AuthenticateToken(ctx context.Context, raw string) (i
 		lane = unknownLane
 	}
 
-	// The end of the request does not stop the write.
-	detached := context.WithoutCancel(ctx)
-	a.queue.add(lane, func() { a.write(detached, addr, refusal, entry) }, func(lane refusalLane, n int) bool {
-		return a.append(detached, a.lostEntry(lane, n))
-	})
+	a.queue.add(lane, func(ctx context.Context) {
+		if !a.guarded(ctx, func() { a.write(ctx, addr, refusal, entry) }) {
+			a.queue.countLost(lane)
+		}
+	}, a.writeLost)
 
 	return p, err
+}
+
+// writeLost writes the entry that stands for count refusals of lane.
+func (a tokenRefusalAudit) writeLost(ctx context.Context, lane refusalLane, count int) bool {
+	kept := false
+
+	return a.guarded(ctx, func() { kept = a.append(ctx, a.lostEntry(lane, count)) }) && kept
+}
+
+// guarded runs work and reports whether it ended without a panic. No request
+// waits for the work, so nothing else would stop a panic from ending the server.
+// The log names the type of the panic value, because its text can hold data of
+// the entry.
+func (a tokenRefusalAudit) guarded(ctx context.Context, work func()) (ok bool) {
+	defer func() {
+		if v := recover(); v != nil {
+			ok = false
+
+			a.logger.ErrorContext(ctx, "audit write of a refused access token panicked",
+				slog.String("panic", fmt.Sprintf("%T", v)))
+			a.failed()
+		}
+	}()
+
+	work()
+
+	return true
+}
+
+// failed counts a failed audit write.
+func (a tokenRefusalAudit) failed() {
+	if a.onFailure != nil {
+		a.onFailure()
+	}
 }
 
 // write records refusal within the bound of the limiter. entry is the entry of
@@ -169,10 +203,14 @@ func countText(d denylimit.Decision) string {
 
 // flush waits for the queue and writes the counts that the limiter still holds.
 // The server calls it once at shutdown. It ends when ctx ends, and logs the
-// number of refusals that have no entry then.
+// number of refusals that have no entry then. When ctx ends first, no job that
+// waits writes to the store after the flush.
 func (a tokenRefusalAudit) flush(ctx context.Context) {
-	a.queue.wait(ctx)
-	a.queue.writeLost(func(lane refusalLane, n int) bool { return a.append(ctx, a.lostEntry(lane, n)) })
+	if !a.queue.wait(ctx) {
+		a.queue.stop(ctx)
+	}
+
+	a.queue.writeLost(ctx, a.writeLost)
 
 	left := a.writePendings(ctx, a.queue.limiter.Drain()) + a.queue.unwritten()
 	if left > 0 {
@@ -270,7 +308,7 @@ func (a tokenRefusalAudit) lostEntry(lane refusalLane, count int) audit.Entry {
 
 	e := a.baseEntry(tokenSubjectOf(""))
 	e.Reason = fmt.Sprintf(
-		"%d refusals of %s were not recorded one by one: the audit log was too slow", count, values,
+		"%d refusals of %s were not recorded one by one: the audit log was too slow, or a write failed", count, values,
 	)
 
 	return e
@@ -286,9 +324,7 @@ func (a tokenRefusalAudit) append(ctx context.Context, e audit.Entry) bool {
 		a.logger.ErrorContext(ctx, "audit write of a refused access token failed",
 			slog.String("reason", e.Reason), slog.Any("error", err))
 
-		if a.onFailure != nil {
-			a.onFailure()
-		}
+		a.failed()
 
 		return false
 	}

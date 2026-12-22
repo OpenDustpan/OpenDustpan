@@ -445,7 +445,7 @@ An entry never holds the value, its digest or a part of it.
 
 A value that does not have the form of an access token secret writes no entry here: another sign-in method can accept it. A source that sent too many refused values waits before each next lookup, and a refusal after that wait counts here too. Only a request that gets the rate-limit answer, with no lookup, writes no entry here.
 A refused job token writes no entry here: only the access tokens write this entry in this version.
-The server writes the entry after the answer, usually in a few milliseconds. So the time of the answer does not depend on the entry, and does not tell a client whether the value was a token once.
+The server writes the entry after the answer, usually in a few milliseconds. So the time of the answer does not depend on the entry.
 If the server cannot write the entry, the client still gets the `401`. The server logs the failure and counts it in `dustpan_audit_append_failures_total` (see "Alert on failed logging").
 
 A client that sends many refused values must not fill the log. These entries have a limit of their own, with a window of 1 minute.
@@ -460,7 +460,7 @@ A client that sends many refused values must not fill the log. These entries hav
 
 For example, a job sends an expired token 5,000 times in one minute from one address, and then stops. The log gets one entry with the reason `expired`. The next refused token after that minute adds an entry with the count of the others. Each request that got the rate-limit answer is not in the count.
 
-If the audit log is slow, at most 1,024 refusals of stored tokens and 1,024 refusals of unknown values wait. One entry gives the number of the others: `N refusals of unknown values were not recorded one by one: the audit log was too slow`.
+If the audit log is slow, at most 1,024 refusals of stored tokens and 1,024 refusals of unknown values wait. One entry gives the number of the others: `N refusals of unknown values were not recorded one by one: the audit log was too slow, or a write failed`.
 
 When the server stops with a signal, it writes the counts that it still holds, for at most 5 seconds. Then it logs the number of the refusals that have no entry. A server that ends in another way loses the counts and the refusals that wait. Each server process has its own counts.
 

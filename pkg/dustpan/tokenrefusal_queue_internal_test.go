@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -117,7 +119,8 @@ func TestFloodNeverTakesTheRoomOfAStoredToken(t *testing.T) {
 		t.Fatalf("entries = %+v, want the first value, the stored token and the lost count", entries)
 	}
 
-	const want = "500 refusals of unknown values were not recorded one by one: the audit log was too slow"
+	const want = "500 refusals of unknown values were not recorded one by one: the audit log was too slow, " +
+		"or a write failed"
 	if entries[2].Reason != want || entries[2].Validate() != nil {
 		t.Fatalf("entry = %+v, want the reason %q", entries[2], want)
 	}
@@ -209,15 +212,25 @@ func TestFlushEndsWithItsContext(t *testing.T) {
 	}
 }
 
-// TestFlushOfABlockedQueueEndsWithItsContext flushes while a write does not end.
-func TestFlushOfABlockedQueueEndsWithItsContext(t *testing.T) {
+// TestFlushStopsAWriteThatDoesNotEnd flushes while a write to the audit log does
+// not end, and two more refusals wait. The flush ends, the store sees the end of
+// the write, the log gives all three refusals, and nothing writes later: the
+// caller closes the store after the flush.
+func TestFlushStopsAWriteThatDoesNotEnd(t *testing.T) {
 	t.Parallel()
 
 	store := newBlockedStore()
 	rig := newRefusalRig(nil, store.recordingServerStore)
 	rig.decorator.store = store
 
-	refuseWith(t, rig.decorator, accesstoken.ReasonRevoked, "tok-1")
+	var logs lockedBuffer
+
+	rig.decorator.logger = slog.New(slog.NewTextHandler(&logs, nil))
+
+	for i := range 3 {
+		refuseWith(t, rig.decorator, accesstoken.ReasonRevoked, fmt.Sprintf("tok-%d", i))
+	}
+
 	<-store.started
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -226,7 +239,189 @@ func TestFlushOfABlockedQueueEndsWithItsContext(t *testing.T) {
 	rig.decorator.flush(ctx)
 	close(store.release)
 
-	if n := len(rig.got()); n != 1 {
-		t.Fatalf("%d entries, want the entry of the write that ran", n)
+	if rig.decorator.queue.idle != nil {
+		t.Fatal("the queue runs after the flush")
+	}
+
+	refuseWith(t, rig.decorator, accesstoken.ReasonRevoked, "tok-9")
+
+	if n := len(rig.got()); n != 0 {
+		t.Fatalf("%d entries, want none after the flush ended", n)
+	}
+
+	if !strings.Contains(logs.String(), "refusals=3") {
+		t.Fatalf("log = %q, want refusals=3", logs.String())
+	}
+}
+
+// panickingStore panics at its first writes.
+type panickingStore struct {
+	*recordingServerStore
+
+	panics atomic.Int64
+}
+
+// AppendServer implements audit.ServerStore.
+func (s *panickingStore) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	if s.panics.Add(-1) >= 0 {
+		panic("audit store: " + e.Reason)
+	}
+
+	return s.recordingServerStore.AppendServer(ctx, e)
+}
+
+// TestPanicInAWriteDoesNotEndTheServer sends refusals to a store that panics. No
+// request waits for the write, so only the queue can stop the panic. The refusal
+// counts as lost, and the log does not hold the text of the panic.
+func TestPanicInAWriteDoesNotEndTheServer(t *testing.T) {
+	t.Parallel()
+
+	for name, panics := range map[string]int64{"the entry": 1, "the entry and the lost count": 2} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var logs lockedBuffer
+
+			store := &panickingStore{recordingServerStore: newRecordingStore(nil), panics: atomic.Int64{}}
+			store.panics.Store(panics)
+
+			rig := newRefusalRig(nil, store.recordingServerStore)
+			rig.decorator.store = store
+			rig.decorator.logger = slog.New(slog.NewTextHandler(&logs, nil))
+
+			refuseWith(t, rig.decorator, accesstoken.ReasonRevoked, "tok-1")
+			rig.decorator.flush(t.Context())
+
+			entries := rig.got()
+			if len(entries) != 1 || !strings.HasPrefix(entries[0].Reason, "1 refusals of stored tokens") {
+				t.Fatalf("entries = %+v, want one with the lost refusal", entries)
+			}
+
+			if *rig.failures != int(panics) {
+				t.Errorf("%d counted failures, want %d", *rig.failures, panics)
+			}
+
+			if strings.Contains(logs.String(), "audit store: ") {
+				t.Errorf("log = %q, want no text of the panic", logs.String())
+			}
+		})
+	}
+}
+
+// TestRefusalWriteEndsAfterItsTimeout refuses a value while the audit log does
+// not answer. The write ends by itself, so the next refusals get their turn.
+func TestRefusalWriteEndsAfterItsTimeout(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		store := newBlockedStore()
+		rig := newRefusalRig(nil, store.recordingServerStore)
+		rig.decorator.store = store
+
+		refuseWith(t, rig.decorator, accesstoken.ReasonRevoked, "tok-1")
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*tokenRefusalWriteTimeout)
+		defer cancel()
+
+		if !rig.decorator.queue.wait(ctx) {
+			t.Fatal("the write did not end")
+		}
+
+		if *rig.failures != 1 {
+			t.Fatalf("%d counted failures, want 1", *rig.failures)
+		}
+	})
+}
+
+// TestEntryHoldsTheTimeOfTheRequest refuses a value while another write runs. Its
+// entry must hold the time of the refusal, not the time of the write.
+func TestEntryHoldsTheTimeOfTheRequest(t *testing.T) {
+	t.Parallel()
+
+	store := newBlockedStore()
+	rig := newRefusalRig(nil, store.recordingServerStore)
+	rig.decorator.store = store
+
+	var now atomic.Int64
+
+	rig.decorator.now = func() time.Time { return time.Unix(now.Load(), 0) }
+
+	refuseWith(t, rig.decorator, accesstoken.ReasonRevoked, "tok-1")
+	<-store.started
+
+	now.Store(10)
+	refuseWith(t, rig.decorator, accesstoken.ReasonRevoked, "tok-2")
+	now.Store(99)
+	close(store.release)
+
+	if entries := rig.got(); len(entries) != 2 || !entries[1].At.Equal(time.Unix(10, 0)) {
+		t.Fatalf("entries = %+v, want the second one at the time 10", entries)
+	}
+}
+
+// TestQueueRunsAJobThatArrivesAtItsEnd adds a job after the goroutine found no
+// more work and before it ends. The job must run now, not at the next refusal.
+func TestQueueRunsAJobThatArrivesAtItsEnd(t *testing.T) {
+	t.Parallel()
+
+	q := newRefusalQueue(defaultDenialLimiter())
+	q.lost[namedLane] = 1
+
+	ran := false
+
+	q.add(namedLane, func(context.Context) {}, func(context.Context, refusalLane, int) bool {
+		q.add(unknownLane, func(context.Context) { ran = true }, nil)
+
+		return true
+	})
+
+	q.wait(t.Context())
+
+	if !ran {
+		t.Fatal("the job that arrived at the end did not run")
+	}
+}
+
+// TestStoppedQueueStartsNoJob stops a queue while one job runs and one waits. The
+// job that waits must not start, even with an ended context, and neither must a
+// job that arrives later. Nothing writes a lost count either. Each refusal counts
+// as unwritten.
+func TestStoppedQueueStartsNoJob(t *testing.T) {
+	t.Parallel()
+
+	q := newRefusalQueue(defaultDenialLimiter())
+	started := make(chan struct{})
+
+	var ran, wrote atomic.Int64
+
+	writeLost := func(context.Context, refusalLane, int) bool {
+		wrote.Add(1)
+
+		return false
+	}
+
+	q.add(namedLane, func(ctx context.Context) {
+		close(started)
+		<-ctx.Done()
+	}, writeLost)
+	<-started
+
+	job := func(context.Context) { ran.Add(1) }
+	q.add(namedLane, job, writeLost)
+	q.stop(t.Context())
+	q.countLost(namedLane)
+	q.add(unknownLane, job, writeLost)
+	q.wait(t.Context())
+
+	if n := ran.Load(); n != 0 {
+		t.Errorf("%d jobs started after the stop, want 0", n)
+	}
+
+	if n := wrote.Load(); n != 0 {
+		t.Errorf("%d lost counts written after the stop, want 0", n)
+	}
+
+	if n := q.unwritten(); n != 3 {
+		t.Errorf("%d unwritten refusals, want 3", n)
 	}
 }
