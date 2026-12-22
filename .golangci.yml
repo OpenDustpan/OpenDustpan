@@ -595,6 +595,11 @@ linters:
         - pattern: ^http\.Request\.(Header|Form|PostForm|MultipartForm|RequestURI|Trailer|FormValue|PostFormValue|FormFile|ParseForm|ParseMultipartForm|MultipartReader|UserAgent|Referer|Cookie|Cookies|CookiesNamed|BasicAuth)$
           pkg: ^net/http$
           msg: Read the query through apidesc.QueryOf and the headers through apidesc.Header, which allow only the declared names.
+        # The mux sends HEAD to the route of GET. A handler that chooses its
+        # action by the method of the request can so write for HEAD.
+        - pattern: ^http\.Request\.Method$
+          pkg: ^net/http$
+          msg: Give each method its own handler in the route table; never choose the action by the method of the request.
         # The client certificate of the TLS handshake is an identity. Only
         # the token exchange reads it, and it checks the chain against the
         # trust bundle of the namespace. The exclusion below allows the
@@ -861,6 +866,19 @@ linters:
         linters:
           - forbidigo
         text: through apidesc
+      # The ban on the method of the request covers the adapters. A test serves
+      # no route. These packages use the method and choose no action with it: route
+      # says if it changes data, idempotent puts it in the reference of a record,
+      # refusal writes it to the audit log, and the two files of the runner API
+      # put it in the signed part of a request.
+      - path-except: ^internal/api/
+        linters:
+          - forbidigo
+        text: never choose the action by the method
+      - path: (_test\.go$|^internal/api/(route|idempotent|refusal)/|^internal/api/runnerapi/(enforce|session)\.go$)
+        linters:
+          - forbidigo
+        text: never choose the action by the method
       - path: ^internal/api/trustrules/[^/]+\.go$
         linters:
           - forbidigo

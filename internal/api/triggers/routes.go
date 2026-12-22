@@ -197,7 +197,7 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 		// A write with the key would silently lose its replay protection: the
 		// routes of this API take no key, except the fire route, so the server
 		// refuses the header elsewhere.
-		if r.Method != http.MethodGet && !rt.IdempotencyKey && len(apidesc.HeaderValues(r, idempotencyHeader)) > 0 {
+		if route.Mutating(r) && !rt.IdempotencyKey && len(apidesc.HeaderValues(r, idempotencyHeader)) > 0 {
 			h.writeError(ctx, w, errKeyUnsupported)
 
 			return

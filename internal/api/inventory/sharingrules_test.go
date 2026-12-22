@@ -141,6 +141,51 @@ func (m *ruleMemory) Delete(
 
 const rulesBase = "/api/dustpan/v1/namespaces/acme"
 
+// TestHeadChangesNoRule sends HEAD to each path of the rules, as a caller who may
+// manage sharing. The mux gives HEAD to the route of GET. HEAD must read, and it
+// must not save or remove. The store writes a rule and its audit entry in one call,
+// so an unchanged list also means that no entry says that a rule changed.
+func TestHeadChangesNoRule(t *testing.T) {
+	t.Parallel()
+
+	for _, path := range []string{"/units/ws-dev", "/collections/team", ""} {
+		f := newRulesFixture(t, selectiveAuthorizer{deny: nil})
+		url := rulesBase + path + "/sharing-rules"
+
+		wantList := func(step, want string) {
+			t.Helper()
+
+			w := f.do(t, "alice", http.MethodGet, url, "")
+			if got := w.Body.String(); w.Code != http.StatusOK || got != want {
+				t.Fatalf("%s on %s left %d %s, want %s", step, url, w.Code, got, want)
+			}
+		}
+
+		if w := f.do(t, "alice", http.MethodHead, url, `{"consumer":"acme"}`); w.Code != http.StatusOK {
+			t.Fatalf("HEAD %s = %d, want 200", url, w.Code)
+		}
+
+		wantList("HEAD with a body", `{"rules":[]}`+"\n")
+
+		w := f.do(t, "alice", http.MethodPost, url, `{"consumer":"acme"}`)
+
+		var saved struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &saved); err != nil || saved.ID == "" {
+			t.Fatalf("save on %s: %d %s", url, w.Code, w.Body)
+		}
+
+		before := f.do(t, "alice", http.MethodGet, url, "").Body.String()
+
+		if w = f.do(t, "alice", http.MethodHead, url+"/"+saved.ID, ""); w.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("HEAD on one rule of %s = %d, want 405", url, w.Code)
+		}
+
+		wantList("HEAD on one rule", before)
+	}
+}
+
 func TestSharingRulesRoundTrip(t *testing.T) {
 	t.Parallel()
 	for target, path := range map[string]string{"acme/team": "/units/ws-dev", "opentofu:acme/dev": "/collections/team", "acme": ""} {
