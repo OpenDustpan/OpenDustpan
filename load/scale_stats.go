@@ -161,6 +161,20 @@ func (r *recorder) window(from, to time.Duration) []sample {
 	return out
 }
 
+// lastFailure answers the time between began and the start of the last failed
+// sample, or 0 when no sample failed.
+func lastFailure(samples []sample, began time.Duration) time.Duration {
+	last := began
+
+	for _, one := range samples {
+		if one.failed {
+			last = max(last, one.at)
+		}
+	}
+
+	return last - began
+}
+
 // RouteStats holds the latency of one route over a window. Times use
 // milliseconds and cover the time to the response headers.
 type RouteStats struct {

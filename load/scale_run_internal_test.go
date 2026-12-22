@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -363,7 +364,8 @@ func TestRestartMayStart(t *testing.T) {
 func restartRun(proc *serverProc) *scaleRun {
 	flags := newTestFlags(scaleFlags{
 		binary: "x", instances: 1, clients: 1, duration: time.Second,
-		warmup: 0, think: 0, restart: true, restartTail: 100 * time.Millisecond, storePID: 0,
+		warmup: 0, think: 0, restart: true, restartTail: 100 * time.Millisecond,
+		kill: false, killDown: 200 * time.Millisecond, storePID: 0,
 	})
 	run := newScaleRun(flags, []*serverProc{proc})
 	run.rec = newRecorder(http.DefaultTransport)
@@ -414,6 +416,101 @@ func TestRestartOne(t *testing.T) {
 				t.Fatalf("restart did not end with the same instance ready: %+v", got)
 			}
 		})
+	}
+}
+
+func TestKillOne(t *testing.T) {
+	t.Parallel()
+
+	proc := fakeProc(t, "ready", 10*time.Second, 10*time.Second)
+	if err := proc.start(t.Context()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	url, first := proc.url(), proc.pid()
+
+	got := restartRun(proc).killOne(t.Context(), discardLogger())
+	if got.KillError != "" || got.StartError != "" || got.StartMs <= 0 {
+		t.Fatalf("kill did not end with a new process: %+v", got)
+	}
+
+	if proc.pid() == first || proc.url() != url || !proc.healthy.Load() {
+		t.Fatalf("after the kill the process is %d at %s, want a new process at %s", proc.pid(), proc.url(), url)
+	}
+}
+
+func TestKillOneOfAStoppedServer(t *testing.T) {
+	t.Parallel()
+
+	proc := fakeProc(t, "ready", 10*time.Second, 10*time.Second)
+	if err := proc.kill(); !errors.Is(err, errNotRunning) {
+		t.Fatalf("kill of a server that does not run = %v, want errNotRunning", err)
+	}
+}
+
+// TestWatchFindsKilledServer proves that the health check takes a killed
+// instance out of the pool with no help from the kill.
+func TestWatchFindsKilledServer(t *testing.T) {
+	t.Parallel()
+
+	proc := fakeProc(t, "ready", 10*time.Second, 10*time.Second)
+	if err := proc.start(t.Context()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	if err := proc.kill(); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+
+	if !proc.healthy.Load() {
+		t.Fatal("the kill changed the health, want the health check to find it")
+	}
+
+	lb, err := newBalancer([]*serverProc{proc})
+	if err != nil {
+		t.Fatalf("balancer: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var wait sync.WaitGroup
+
+	wait.Go(func() { lb.watch(ctx) })
+
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+
+	for proc.healthy.Load() {
+		<-tick.C
+	}
+
+	cancel()
+	wait.Wait()
+
+	if lb.pick() != -1 {
+		t.Fatal("the balancer still picks the killed instance")
+	}
+}
+
+func TestLastFailure(t *testing.T) {
+	t.Parallel()
+
+	at := func(d time.Duration, failed bool) sample {
+		return sample{at: d, route: "r", took: 0, status: 0, failed: failed}
+	}
+
+	for name, tc := range map[string]struct {
+		samples []sample
+		want    time.Duration
+	}{
+		"no sample":       {nil, 0},
+		"no failure":      {[]sample{at(12, false)}, 0},
+		"the last failed": {[]sample{at(15, true), at(12, true), at(19, false)}, 5},
+	} {
+		if got := lastFailure(tc.samples, 10); got != tc.want {
+			t.Errorf("%s: %d, want %d", name, got, tc.want)
+		}
 	}
 }
 
@@ -507,7 +604,7 @@ func newTFEFake(t *testing.T, behavior tfeBehavior) *tfeFake {
 func tfeRun(fake *tfeFake) (*scaleRun, *scaleClient) {
 	run := newScaleRun(newTestFlags(scaleFlags{
 		binary: "x", instances: 1, clients: 1, duration: time.Second,
-		warmup: 0, think: 0, restart: false, restartTail: 0, storePID: 0,
+		warmup: 0, think: 0, restart: false, restartTail: 0, kill: false, killDown: 0, storePID: 0,
 	}), nil)
 	run.target = newTarget([]string{fake.server.URL}, "token", "load")
 
@@ -576,8 +673,30 @@ func TestParseHarnessFlagsScale(t *testing.T) {
 	t.Parallel()
 
 	got, err := parseHarnessFlags([]string{
-		"-flows", "scale", "-binary", "/bin/serve", "-instances", "3", "-clients", "8", "-duration", "30s",
-		"-warmup", "2s", "-think", "250ms", "-restart", "-restart-tail", "5s", "-store-pid", "42", "-units", "10",
+		"-flows",
+		"scale",
+		"-binary",
+		"/bin/serve",
+		"-instances",
+		"3",
+		"-clients",
+		"8",
+		"-duration",
+		"30s",
+		"-warmup",
+		"2s",
+		"-think",
+		"250ms",
+		"-restart",
+		"-restart-tail",
+		"5s",
+		"-kill",
+		"-kill-down",
+		"7s",
+		"-store-pid",
+		"42",
+		"-units",
+		"10",
 	})
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -585,7 +704,8 @@ func TestParseHarnessFlagsScale(t *testing.T) {
 
 	want := scaleFlags{
 		binary: "/bin/serve", instances: 3, clients: 8, duration: 30 * time.Second, warmup: 2 * time.Second,
-		think: 250 * time.Millisecond, restart: true, restartTail: 5 * time.Second, storePID: 42,
+		think: 250 * time.Millisecond, restart: true, restartTail: 5 * time.Second,
+		kill: true, killDown: 7 * time.Second, storePID: 42,
 	}
 
 	if got.scale != want || got.flows != flowsScale || got.units != 10 {

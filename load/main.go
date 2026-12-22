@@ -106,7 +106,8 @@ func parseHarnessFlags(args []string) (harnessFlags, error) {
 		blobCfg: DefaultBlobFlowConfig(),
 		scale: scaleFlags{
 			binary: "", instances: 1, clients: defaultScaleClients, duration: defaultScaleDuration,
-			warmup: defaultScaleWarmup, think: 0, restart: false, restartTail: defaultScaleTail, storePID: 0,
+			warmup: defaultScaleWarmup, think: 0, restart: false, restartTail: defaultScaleTail,
+			kill: false, killDown: defaultScaleKillDown, storePID: 0,
 		},
 	}
 
@@ -131,6 +132,9 @@ func parseHarnessFlags(args []string) (harnessFlags, error) {
 	flags.BoolVar(&f.scale.restart, "restart", f.scale.restart, "scale: restart instance 0 after the measurement")
 	flags.DurationVar(&f.scale.restartTail, "restart-tail", f.scale.restartTail,
 		"scale: keep the load `duration` after the restarted instance is ready")
+	flags.BoolVar(&f.scale.kill, "kill", f.scale.kill, "scale: end instance 0 with SIGKILL after the measurement")
+	flags.DurationVar(&f.scale.killDown, "kill-down", f.scale.killDown,
+		"scale: keep the killed instance down for `duration`")
 	flags.IntVar(&f.scale.storePID, "store-pid", 0, "scale: the `pid` of the object store, to measure its CPU")
 	flags.IntVar(&f.blobCfg.Reps, "reps", f.blobCfg.Reps, "blobs: time `n` state uploads and n checkpoint saves")
 	flags.IntVar(&f.blobCfg.StateBytes, "state-bytes", f.blobCfg.StateBytes, "blobs: state size in `bytes`")
