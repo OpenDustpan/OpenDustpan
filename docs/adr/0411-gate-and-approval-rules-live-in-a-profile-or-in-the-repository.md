@@ -6,6 +6,7 @@ Changed by:
 
 - ADR 417 extends decision 4: select the source of execution settings independently of the rules.
 - ADR 418 extends decision 2: only execution settings can come from the proposed revision.
+- ADR 438 changes decision 2: a preview can read the execution settings, and never a rule, from the branch under review.
 
 Changes:
 
