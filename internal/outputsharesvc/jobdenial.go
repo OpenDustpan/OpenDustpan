@@ -104,7 +104,7 @@ func (c *Checker) writeLimited(
 // then, and the log says so.
 func (c *Checker) flushPending(ctx context.Context, pending []denylimit.Pending) {
 	for _, p := range pending {
-		scope := namespace.Name(p.Key.Scope)
+		scope := p.Key.Scope
 		if p.Overflow || scope == "" || p.Key.Scope == denylimit.AggregateMark {
 			scope = audit.ServerScope
 		}
