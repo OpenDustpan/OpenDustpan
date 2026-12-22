@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // errReauthenticate reports a console session whose sign-in is older than
@@ -73,6 +74,17 @@ var errNoFreshnessCheck = errors.New("a token change from a console session has 
 var errFreshStepRequired = &codedError{
 	status: http.StatusForbidden, code: errcode.MFAFreshStepRequired, args: nil,
 	message: sessionauth.FreshStepRequiredMessage,
+}
+
+// errFreshAuthOffNoSignIn is the refusal of a change that turns
+// freshAuthEnabled off on an installation with no console sign-in. The
+// installation cannot ask for the fresh authentication that the change needs.
+// The text names the option that turns the setting off at a start.
+var errFreshAuthOffNoSignIn = &codedError{
+	status: http.StatusForbidden, code: errcode.MFAFreshStepRequired, args: nil,
+	message: "a change that turns " + setting.SettingFreshAuthEnabled + " off needs a fresh authentication, and " +
+		"this installation has no console sign-in to ask for one: start the server with " +
+		"--fresh-auth-enabled=false or DUSTPAN_FRESH_AUTH_ENABLED=false",
 }
 
 // freshStepRequiredCode is the errorCode of a change that has no fresh
