@@ -3350,6 +3350,10 @@ func (*pkg/source.Filter).AllowsSubmodule(u string) bool
 func (*pkg/source.Filter).Hash() string
 func (*pkg/source.Filter).Protects(ref string) bool
 func (*pkg/source.Filter).Validate() error
+func (*pkg/source/fileset.Set).Digest() string
+func (*pkg/source/fileset.Set).Manifest() []byte
+func (*pkg/source/fileset.Set).TarSize() int64
+func (*pkg/source/fileset.Set).Unpack(r io.Reader, root *os.Root) error
 func (*pkg/stack.CompletedCheckpoint).Outputs(ctx context.Context) ([]pkg/outputshare.Output, error)
 func (*pkg/stack.CompletedCheckpoint).StateID() string
 func (*pkg/stack.CompletedCheckpoint).UpdateRunning() bool
@@ -5581,6 +5585,9 @@ func pkg/source.DecodeFilter(text string) (pkg/source.Filter, error)
 func pkg/source.EncodeFilter(f pkg/source.Filter) (string, error)
 func pkg/source.SplitHTTPS(s string) (pkg/source.HTTPSURL, bool)
 func pkg/source.ValidBranchName(b string) (#rv1 bool)
+func pkg/source/fileset.Convert(r io.Reader, spool pkg/source/fileset.Spool, w io.Writer, p pkg/source/fileset.Producer, l pkg/source/fileset.Limits) (*pkg/source/fileset.Set, error)
+func pkg/source/fileset.DefaultLimits() pkg/source/fileset.Limits
+func pkg/source/fileset.Read(raw []byte, digest string, l pkg/source/fileset.Limits) (*pkg/source/fileset.Set, error)
 func pkg/source/sourcetest.EntryForFilter(fence pkg/namespace.Fence, text string) pkg/audit.Entry
 func pkg/source/sourcetest.Names() []string
 func pkg/source/sourcetest.Run(t *testing.T, newHarness pkg/source/sourcetest.Factory)
@@ -7817,6 +7824,10 @@ type pkg/source.Filter struct{Submodules []pkg/source.URLPattern; LargeFiles []p
 type pkg/source.Filters interface{Filter(ctx context.Context, ns pkg/namespace.Name) (pkg/source.Filter, error); SetFilter(ctx context.Context, ns pkg/namespace.Name, f pkg/source.Filter, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
 type pkg/source.HTTPSURL struct{Host string; Parts []string}
 type pkg/source.URLPattern string
+type pkg/source/fileset.Limits struct{Manifest int64; Content int64; File int64; Entries int}
+type pkg/source/fileset.Producer struct{Name string "json:\"name\""; Version string "json:\"version\""}
+type pkg/source/fileset.Set struct{}
+type pkg/source/fileset.Spool interface{io.Writer; io.ReaderAt}
 type pkg/source/sourcetest.Factory func(t *testing.T) pkg/source/sourcetest.Harness
 type pkg/source/sourcetest.Harness struct{Filters pkg/source.Filters; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Audited func(t *testing.T, ns string) []pkg/audit.Entry; FilterRaw func(t *testing.T, ns pkg/namespace.Name, raw string)}
 type pkg/stack.BatchReader interface{ReadBatch(body []byte, version int) (pkg/stack.BatchSummary, error)}
@@ -9062,6 +9073,9 @@ var pkg/setting.ErrStaticOnly error
 var pkg/setting.ErrUnknownKey error
 var pkg/source.ErrFilterTooLarge error
 var pkg/source.ErrInvalid error
+var pkg/source/fileset.ErrArchive error
+var pkg/source/fileset.ErrCorrupt error
+var pkg/source/fileset.ErrLimit error
 var pkg/stack.ErrAccessTokenUnchecked error
 var pkg/stack.ErrAlreadyExists error
 var pkg/stack.ErrBadPath error

@@ -979,6 +979,7 @@ pkg/setting: Namespaces is not reachable
 pkg/setting: NoStatic is not reachable
 pkg/setting: PatchRequest is not reachable
 pkg/setting: Service is not reachable
+pkg/source/fileset: no type is reachable from pkg/dustpan or a store port
 pkg/source/sourcetest: Factory is not reachable
 pkg/source/sourcetest: Harness is not reachable
 pkg/source: HTTPSURL is not reachable
