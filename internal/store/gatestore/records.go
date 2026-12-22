@@ -132,29 +132,35 @@ func insertRecord(ctx context.Context, tx Tx, ns namespace.Name, row RecordRow) 
 }
 
 // refusalKey joins the refusals of one principal and one access limit: it is
-// the digest of the subject, the action, the change, and the access limits that gave the
-// refusal. A record holds no other name of the call. Each part has its length
-// in front, so two lists of parts never give one key.
+// the digest of the subject, the action, the change, the result, and the access
+// limits that gave the refusal: those that matched or gave an error. A limit
+// that was evaluated and refused nothing is not part of it, so two calls that
+// different limits refused never share a record. Each part has its length in
+// front, so two lists of parts never give one key.
 func refusalKey(r gate.Record) string {
 	var limits []string
 
-	for i := range r.Units {
-		for j := range r.Units[i].Gates {
-			limits = append(limits, r.Units[i].Gates[j].Policy.String())
+	add := func(results []gate.PolicyResult) {
+		for i := range results {
+			if results[i].Matched || results[i].Error {
+				limits = append(limits, results[i].Policy.String())
+			}
 		}
 	}
 
+	for i := range r.Units {
+		add(r.Units[i].Gates)
+	}
+
 	if r.Access != nil {
-		for i := range r.Access.Limits {
-			limits = append(limits, r.Access.Limits[i].Policy.String())
-		}
+		add(r.Access.Limits)
 	}
 
 	slices.Sort(limits)
 
 	var b strings.Builder
 
-	for _, part := range append([]string{r.Subject, r.Action, string(r.Change.Kind), r.Change.ID}, limits...) {
+	for _, part := range append([]string{r.Subject, r.Action, string(r.Change.Kind), r.Change.ID, string(r.Result)}, limits...) {
 		b.WriteString(strconv.Itoa(len(part)))
 		b.WriteByte(':')
 		b.WriteString(part)

@@ -458,20 +458,24 @@ func (s *Service) CheckAccess(ctx context.Context, call AccessCall) error {
 	// A call that no limit covers needs no subject. The gates refuse a
 	// principal of a kind that they do not know, for example an agent, and
 	// that refusal must not reach a call that has no limit.
-	covered, err := s.hasLimits(ctx, call)
-	if err != nil || !covered {
-		return err
+	covered, limitsErr := s.hasLimits(ctx, call)
+	if limitsErr == nil && !covered {
+		return nil
 	}
 
 	subject, err := s.subjects.Subject(ctx, call.Principal)
 	if err != nil {
-		return fmt.Errorf("access limits of %s: %w", call.Action, err)
+		return fmt.Errorf("access limits of %s: %w", call.Action, errors.Join(err, limitsErr))
 	}
 
+	// A break-glass account is outside the limits, also when the server cannot
+	// read them: a damaged limit must not lock out the account that repairs it.
 	if subject.BreakGlassAccount {
 		return nil
 	}
 
+	// checkLimits reads the limits, so a read that failed above fails the call
+	// here, or succeeds now and decides.
 	return s.checkLimits(ctx, subject, call)
 }
 

@@ -263,15 +263,25 @@ func (s *Service) noteLimitRefusal(
 	}
 
 	// A record of the installation takes the zero fence: no namespace holds it.
-	if rec.Namespace == audit.ServerScope {
-		var none namespace.Fence
+	var fence namespace.Fence
 
-		return s.store.Records().NoteRefusal(ctx, rec, AccessRefusalWindow, none)
-	}
+	if rec.Namespace != audit.ServerScope {
+		var err error
 
-	fence, err := s.fences.Fence(ctx, rec.Namespace)
-	if err != nil {
-		return "", fmt.Errorf("fence of %s: %w", rec.Namespace, err)
+		fence, err = s.fences.Fence(ctx, rec.Namespace)
+
+		// The call can name a namespace that does not exist, for example in its
+		// create. No namespace can hold the record then, so the installation holds
+		// it, and the record keeps the name in its object.
+		if errors.Is(err, ErrNotFound) {
+			var none namespace.Fence
+
+			rec.Namespace, fence, err = audit.ServerScope, none, nil
+		}
+
+		if err != nil {
+			return "", fmt.Errorf("fence of %s: %w", rec.Namespace, err)
+		}
 	}
 
 	return s.store.Records().NoteRefusal(ctx, rec, AccessRefusalWindow, fence)

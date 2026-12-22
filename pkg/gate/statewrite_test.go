@@ -94,6 +94,10 @@ type swFences struct{ nss *namespace.Service }
 
 func (f swFences) Fence(ctx context.Context, ns namespace.Name) (namespace.Fence, error) {
 	n, err := f.nss.Get(ctx, ns)
+	if errors.Is(err, namespace.ErrNotFound) {
+		return namespace.Fence{}, gate.ErrNotFound
+	}
+
 	if err != nil {
 		return namespace.Fence{}, err
 	}
