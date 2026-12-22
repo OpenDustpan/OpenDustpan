@@ -43,7 +43,7 @@ A tool that already holds its own lock on the stack or workspace keeps it. The
 lock holder can still write state and release the lock. A request that is in
 progress at the moment of the lock can pass: the check and the request run in
 separate transactions. The next request meets the lock. This holds for the
-rename of a stack. The check of the lock request of OpenTofu, the check of the
+rename of a stack and for a state write of OpenTofu that holds no lock. The check of the lock request of OpenTofu, the check of the
 start of a Pulumi update, the check of the removal of a stack or workspace, the
 check of a move out of a collection and the check of a restore of a removed
 stack or workspace run in the transaction of the write, so a lock taken before
