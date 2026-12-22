@@ -1119,6 +1119,59 @@ func (h *rtHarness) stageRelease() publishRequest {
 	}
 }
 
+type rtTrigger struct {
+	ID string `json:"id"`
+}
+
+// saveFollows gives each warm-up and measured read one trigger on web.
+// The caller deletes it before the next cycle.
+func (h *rtHarness) saveFollows() (string, rtTrigger) {
+	h.t.Helper()
+
+	h.ensureJobsPool()
+	h.token = h.storedTokensWithRole("admin")[0]
+	path := "/api/dustpan/v1/namespaces/acme/units/" + h.unitID("web") + "/triggers"
+	body := `{"kind":"follows","source":{"id":"` + h.unitID("web/base") + `"}}`
+
+	var saved rtTrigger
+	h.decode(h.call(http.MethodPost, path, body, http.StatusCreated), &saved)
+	if saved.ID == "" {
+		h.t.Fatal("the saved follows trigger has no ID")
+	}
+
+	return path, saved
+}
+
+func (h *rtHarness) readTriggerList() {
+	h.t.Helper()
+
+	path, saved := h.saveFollows()
+	var list struct {
+		Triggers []rtTrigger `json:"triggers"`
+	}
+	h.measure(func() {
+		h.decode(h.call(http.MethodGet, path, "", http.StatusOK), &list)
+	})
+	if len(list.Triggers) != 1 || list.Triggers[0].ID != saved.ID {
+		h.t.Fatal("the list must contain just the saved trigger")
+	}
+	h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
+}
+
+func (h *rtHarness) readTriggerDetail() {
+	h.t.Helper()
+
+	path, saved := h.saveFollows()
+	var got rtTrigger
+	h.measure(func() {
+		h.decode(h.call(http.MethodGet, path+"/"+saved.ID, "", http.StatusOK), &got)
+	})
+	if got.ID != saved.ID {
+		h.t.Fatal("the trigger ID differs from the saved ID")
+	}
+	h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
+}
+
 // requestFlow is one request flow and its budget. The run measures its body
 // only: the setup and the cleanup of a flow do not count.
 type requestFlow struct {
@@ -1211,6 +1264,15 @@ func requestFlows() []requestFlow {
 			})
 			h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
 		}},
+		// On warm PostgreSQL each GET read two settings (4 trips) and
+		// spent its last 33 trips loading the saver, checking access and
+		// resolving the follows source. The list took 30 more trips up to
+		// and including ListTriggersOfUnit. It reads the unit once more
+		// than the detail (4 trips).
+		{"trigger list", 63 + settingReadTrips + reachSettingReadTrips, (*rtHarness).readTriggerList},
+		// The detail took 27 other trips. It calls GetTrigger twice,
+		// once to resolve the route and once in the manager.
+		{"trigger detail", 60 + settingReadTrips + reachSettingReadTrips, (*rtHarness).readTriggerDetail},
 		{"lock", 34 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
