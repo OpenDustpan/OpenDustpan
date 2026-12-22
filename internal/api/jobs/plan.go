@@ -406,6 +406,8 @@ func classifyPlan(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusTooManyRequests, errcode.JobLimit, errPlanBusy.Error()), true
 	case errors.Is(err, errPlanReplaced):
 		return problem.New(http.StatusConflict, errcode.JobPlanChanged, errPlanReplaced.Error()), true
+	case errors.Is(err, errRevealSlow):
+		return problem.New(http.StatusBadRequest, errcode.RequestBodyInvalid, errRevealSlow.Error()), true
 	case errors.Is(err, errRevealStale):
 		return problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, errRevealStale.Error()), true
 	default:

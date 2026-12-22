@@ -448,7 +448,7 @@ The route gives the errors of the summary, and these:
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `request.body-invalid` | The body is not one JSON object with the field `plan` only |
+| 400 | `request.body-invalid` | The body is not one JSON object with the field `plan` only, or it took more than 10 seconds |
 | 403 | `access.denied` | The caller lacks `job:read-plans` or `unit:read-secrets` |
 | 403 | `mfa.fresh-step-required` | The reveal needs a fresh sign-in. The first refusal in a minute writes an audit entry, and the next ones add to its count |
 | 409 | `job.plan-changed` | The job has another plan now. Read the summary again |

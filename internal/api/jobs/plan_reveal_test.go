@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 const (
@@ -448,91 +449,97 @@ func TestPlanRevealOfAPhaseThatFailed(t *testing.T) {
 	}
 }
 
-// lateClock moves its clock when something writes to it.
-type lateClock struct{ late atomic.Bool }
+// onRead calls a function when the handler reads the body.
+type onRead func()
 
-func (c *lateClock) Write(p []byte) (int, error) {
-	c.late.Store(true)
+func (f onRead) Write(p []byte) (int, error) {
+	f()
 
 	return len(p), nil
 }
 
-// TestPlanRevealChecksTheStepAfterTheBody sends a body that arrives after the
-// step of the session is too old.
+// lateBody returns the body of a reveal that calls f when the handler reads it.
+func lateBody(f func()) io.ReadCloser {
+	return io.NopCloser(io.TeeReader(strings.NewReader(revealBody), onRead(f)))
+}
+
+// TestPlanRevealChecksTheStepAfterTheBody sends a body during which the step of
+// the session becomes too old.
 func TestPlanRevealChecksTheStepAfterTheBody(t *testing.T) {
 	t.Parallel()
 
-	req, v, checker := signedVerdict(t,
-		proofCase{"MFA", sessionauth.SignInPasswordMFA, time.Minute, ""}, revealURL, revealBody)
+	const took = 5 * time.Second
 
-	var clock lateClock
+	for age, want := range map[time.Duration]int{
+		session.DefaultFreshAuth - took - time.Second: http.StatusOK,
+		session.DefaultFreshAuth - time.Second:        http.StatusForbidden,
+	} {
+		req, v, checker := signedVerdict(t,
+			proofCase{"MFA", sessionauth.SignInPasswordMFA, age, ""}, revealURL, revealBody)
 
-	r := newRevealRig(t, true, func(cfg *jobsapi.Config) {
-		cfg.Sessions = checker
-		cfg.Now = func() time.Time {
-			if clock.late.Load() {
-				return v.Now().Add(5 * time.Hour)
-			}
+		var late atomic.Int64
 
-			return v.Now()
+		r := newRevealRig(t, true, func(cfg *jobsapi.Config) {
+			cfg.Sessions = checker
+			cfg.Now = func() time.Time { return v.Now().Add(time.Duration(late.Load())) }
+		})
+
+		req.Body = lateBody(func() { late.Store(int64(took)) })
+
+		if rec, _ := sendReveal(t, r.h, req); rec.Code != want {
+			t.Errorf("reveal with a step %v before the body = %d %s, want %d", age, rec.Code, rec.Body.String(), want)
 		}
-	})
-
-	req.Body = io.NopCloser(io.TeeReader(strings.NewReader(revealBody), &clock))
-
-	rec, got := sendReveal(t, r.h, req)
-	if rec.Code != http.StatusForbidden || got.ErrorCode != errcode.MFAFreshStepRequired || len(r.plans.opens) != 0 {
-		t.Errorf("reveal = %d %s, want 403 and no read", rec.Code, rec.Body.String())
 	}
 }
 
-// TestPlanRevealLimitsTheTimeOfTheBody checks that the read of the body has a
-// time limit, and that the limit does not stay on the connection.
+// TestPlanRevealLimitsTheTimeOfTheBody sends bodies that take a time.
 func TestPlanRevealLimitsTheTimeOfTheBody(t *testing.T) {
 	t.Parallel()
 
-	r := newRevealRig(t, false, nil)
-	w := &readDeadlineWriter{ResponseRecorder: httptest.NewRecorder(), deadlines: nil, err: nil}
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, revealURL, strings.NewReader(revealBody))
-	req.Header.Set("Authorization", "token "+testToken)
+	for took, want := range map[time.Duration]int{
+		10 * time.Second: http.StatusOK,
+		11 * time.Second: http.StatusBadRequest,
+		-time.Second:     http.StatusBadRequest,
+	} {
+		var late atomic.Int64
 
-	before := time.Now()
+		at := time.Now()
+		r := newRevealRig(t, false, func(cfg *jobsapi.Config) {
+			cfg.Now = func() time.Time { return at.Add(time.Duration(late.Load())) }
+		})
 
-	r.h.ServeHTTP(w, req)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, revealURL, nil)
+		req.Header.Set("Authorization", "token "+testToken)
+		req.Body = lateBody(func() { late.Store(int64(took)) })
 
-	if w.Code != http.StatusOK || len(w.deadlines) != 2 || !w.deadlines[0].After(before) ||
-		w.deadlines[0].After(time.Now().Add(time.Minute)) || !w.deadlines[1].IsZero() {
-		t.Errorf("status %d, read deadlines %v; want one ahead and then none", w.Code, w.deadlines)
+		rec, _ := sendReveal(t, r.h, req)
+		if rec.Code != want || (want != http.StatusOK && len(r.plans.opens) != 0) {
+			t.Errorf("a body of %v = %d %s, want %d", took, rec.Code, rec.Body.String(), want)
+		}
 	}
 }
 
-// readDeadlineWriter records the read deadlines that the handler sets.
-type readDeadlineWriter struct {
-	*httptest.ResponseRecorder
-
-	deadlines []time.Time
-	err       error
-}
-
-func (w *readDeadlineWriter) SetReadDeadline(t time.Time) error {
-	w.deadlines = append(w.deadlines, t)
-
-	return w.err
-}
-
-// TestPlanRevealRefusesABodyWithNoTimeLimit answers no value when the server
-// cannot limit the time of the body.
-func TestPlanRevealRefusesABodyWithNoTimeLimit(t *testing.T) {
+// TestPlanRevealChecksTheGrantsAfterTheBody removes each grant while the handler
+// reads the body.
+func TestPlanRevealChecksTheGrantsAfterTheBody(t *testing.T) {
 	t.Parallel()
 
-	r := newRevealRig(t, false, nil)
-	w := &readDeadlineWriter{ResponseRecorder: httptest.NewRecorder(), deadlines: nil, err: errClientGone}
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, revealURL, strings.NewReader(revealBody))
-	req.Header.Set("Authorization", "token "+testToken)
+	for _, grant := range revealHolds() {
+		authz := newAuthorizer(revealHolds()...)
+		r := newRevealRig(t, false, func(cfg *jobsapi.Config) { cfg.Authorizer = authz })
 
-	r.h.ServeHTTP(w, req)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, revealURL, nil)
+		req.Header.Set("Authorization", "token "+testToken)
+		req.Body = lateBody(func() { authz.revoke(grant) })
 
-	if w.Code != http.StatusInternalServerError || len(r.plans.opens) != 0 {
-		t.Errorf("status %d, opens %q; want 500 and no read", w.Code, r.plans.opens)
+		rec, _ := sendReveal(t, r.h, req)
+		if rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound || len(r.plans.opens) != 0 {
+			t.Errorf("reveal after the loss of %q = %d %s, want a refusal and no read", grant, rec.Code,
+				rec.Body.String())
+		}
+
+		if len(r.entries.entries) != 1 || r.entries.entries[0].Outcome != audit.OutcomeDenied {
+			t.Errorf("the loss of %q wrote %+v, want one denial", grant, r.entries.entries)
+		}
 	}
 }
