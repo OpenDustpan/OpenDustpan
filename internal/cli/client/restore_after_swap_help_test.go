@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,7 +37,7 @@ func TestRestoreFailedAfterTheSwapShowsOneCommand(t *testing.T) {
 	} {
 		text := backup.AfterSwapErrorText("bkp-aaa", "bkp-before", tc.cause)
 		server, err := failedRestoreLine(t, text)
-		got, want := err.Error(), ", then run opendustpan restore --server "+server+" --backup "+tc.args
+		got, want := fmt.Sprint(err), ", then run opendustpan restore --server "+server+" --backup "+tc.args
 
 		if !strings.Contains(got, want) {
 			t.Errorf("%s: restore = %q, want it to hold %q", name, got, want)
@@ -57,7 +58,7 @@ func TestRestoreStoppedAtALiveBlobNamesTheBackupCheck(t *testing.T) {
 	server, err := failedRestoreLine(t, differs.Error())
 
 	want := "run opendustpan backup check --server " + server + " --backup bkp-aaa "
-	if !strings.Contains(err.Error(), want) {
+	if !strings.Contains(fmt.Sprint(err), want) {
 		t.Errorf("restore = %q, want it to hold %q", err, want)
 	}
 }
