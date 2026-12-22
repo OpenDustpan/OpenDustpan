@@ -35,6 +35,9 @@ const (
 	// maxClaims is the most claims of one phase that can start a commit. A
 	// server that stops in each run does not try for ever.
 	maxClaims = 10
+	// giveUpAfter is the time from the first claim in which maxClaims ends no
+	// job.
+	giveUpAfter = time.Hour
 	// firstBackoff is the wait after the first failed call. Each next wait is
 	// two times as long.
 	firstBackoff = 2 * time.Second
@@ -207,7 +210,7 @@ func (s *Service) Phases(ctx context.Context, spec job.Spec) ([]job.PhaseKind, e
 		return nil, err
 	}
 
-	_, err = ed.changes(ctx, host)
+	_, err = ed.changes(ctx, readerOf(host))
 	if err != nil {
 		return nil, startError(err)
 	}
@@ -253,12 +256,20 @@ func (s *Service) Run(ctx context.Context) {
 // Git host is no error: the job tells the reason.
 func (s *Service) RunOnce(ctx context.Context) error {
 	// A claim that can record nothing only counts against the job.
-	if err := s.cfg.Ready(ctx); err != nil {
+	if err := limited(ctx, s.cfg.Ready); err != nil {
 		return fmt.Errorf("ask for the state of the installation: %w", err)
 	}
 
-	a, err := s.cfg.Claimer.Claim(ctx, job.ClaimRequest{
-		Owner: s.cfg.Owner, Kinds: []durable.Kind{job.KindWriteBack}, MaxVersions: nil, Lease: lease, Labels: nil,
+	var a job.Assignment
+
+	err := limited(ctx, func(ctx context.Context) error {
+		var claimErr error
+
+		a, claimErr = s.cfg.Claimer.Claim(ctx, job.ClaimRequest{
+			Owner: s.cfg.Owner, Kinds: []durable.Kind{job.KindWriteBack}, MaxVersions: nil, Lease: lease, Labels: nil,
+		})
+
+		return claimErr
 	})
 	if err != nil {
 		return fmt.Errorf("claim a write-back: %w", err)
@@ -266,7 +277,7 @@ func (s *Service) RunOnce(ctx context.Context) error {
 
 	r := &run{
 		s: s, job: &a.Job, claim: a.Claim, host: nil, change: nil, begun: false, canceled: false,
-		unknown: a.Job.Intent != nil,
+		unrecorded: a.Job.Intent != nil, late: false,
 	}
 
 	return r.end(ctx, r.guarded(ctx))

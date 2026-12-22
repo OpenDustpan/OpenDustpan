@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/configedit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -43,9 +44,12 @@ type run struct {
 	begun bool
 	// canceled is true after a cancel of the job.
 	canceled bool
-	// unknown is true while a commit can exist that the run did not find: after
-	// the start of a commit, until the answer or a search tells the result.
-	unknown bool
+	// unrecorded is true while a commit can exist that the job does not name: from
+	// the start of a commit until a search says that there is none.
+	unrecorded bool
+	// late is true after a commit call with no clear answer. The Git host can make
+	// that commit after the search, so the search does not clear unrecorded.
+	late bool
 }
 
 // deliver makes the delivery and records it.
@@ -139,36 +143,20 @@ func (r *run) prepare(ctx context.Context) error {
 		return fmt.Errorf("read the person who started the job: %w", err)
 	}
 
-	r.change, err = newChange(ctx, patient{r}, r.job, starter)
+	r.change, err = newChange(ctx, r.read, r.job, starter)
 
 	return err
 }
 
-// patient reads the Git host with a time limit and with retries for each call,
-// so the number of the files does not matter.
-type patient struct{ r *run }
+// read is the reader of the run. It tries each file again, so the number of the
+// files does not matter.
+func (r *run) read(ctx context.Context, repo, commit, file string) ([]byte, error) {
+	var got []byte
 
-func (p patient) ReadFile(ctx context.Context, repo, commit, file string, limit int64) (forge.File, error) {
-	var got forge.File
-
-	err := p.r.retry(ctx, func(ctx context.Context) error {
+	err := r.retry(ctx, func(ctx context.Context) error {
 		var readErr error
 
-		got, readErr = p.r.host.ReadFile(ctx, repo, commit, file, limit)
-
-		return readErr
-	})
-
-	return got, err
-}
-
-func (p patient) Tree(ctx context.Context, repo, commit, dir string, limit int) ([]forge.TreeEntry, error) {
-	var got []forge.TreeEntry
-
-	err := p.r.retry(ctx, func(ctx context.Context) error {
-		var readErr error
-
-		got, readErr = p.r.host.Tree(ctx, repo, commit, dir, limit)
+		got, readErr = read(ctx, r.host, repo, commit, file)
 
 		return readErr
 	})
@@ -245,8 +233,8 @@ func (r *run) commit(ctx context.Context) (forge.Commit, error) {
 			return c, err
 		}
 
-		if r.phase().Claims > maxClaims {
-			return c, failure{fmt.Sprintf("the server stopped %d times before it made the commit", maxClaims)}
+		if r.exhausted() {
+			return c, failure{fmt.Sprintf("the server stopped %d times before it made the commit", r.phase().Claims-1)}
 		}
 	}
 
@@ -286,7 +274,7 @@ func (r *run) tryCommit(ctx context.Context) (forge.Commit, error) {
 		return made, errCanceled
 	}
 
-	r.unknown = true
+	r.unrecorded = true
 
 	err = r.bounded(ctx, func(ctx context.Context) error {
 		var commitErr error
@@ -296,10 +284,10 @@ func (r *run) tryCommit(ctx context.Context) (forge.Commit, error) {
 		return commitErr
 	})
 	if err == nil {
-		r.unknown = false
-
 		return made, r.endStep(ctx, job.WriteBackStepCommit)
 	}
+
+	r.late = r.late || errors.Is(err, forge.ErrUnavailable)
 
 	// The Git host can have made the commit and lost the answer.
 	found, findErr := r.find(ctx)
@@ -332,7 +320,7 @@ func (r *run) begin(ctx context.Context) error {
 	// Defense in depth: the Git host adapter refuses a commit when one of its
 	// files changed on the branch. This check stays, because a review request
 	// commits to a new branch, where the adapter compares nothing.
-	err = r.change.edits.checkStale(ctx, patient{r}, head.ID, r.job.Spec.Delivery)
+	err = r.change.edits.checkStale(ctx, r.read, head.ID, r.job.Spec.Delivery)
 	if err != nil {
 		return err
 	}
@@ -379,8 +367,14 @@ func (r *run) find(ctx context.Context) (forge.Commit, error) {
 
 		return findErr
 	})
-	if err == nil || errors.Is(err, forge.ErrNotFound) {
-		r.unknown = false
+
+	switch {
+	case err == nil:
+		r.unrecorded = true
+	case errors.Is(err, forge.ErrNotFound) && !r.late:
+		r.unrecorded = false
+	default:
+		// The search does not tell the result.
 	}
 
 	return found, err
@@ -497,7 +491,15 @@ func (r *run) call(ctx context.Context, fn func(ctx context.Context) error) erro
 // renew renews the claim. After a cancel it returns errCanceled, or sets
 // r.canceled when the run must first learn whether the commit exists.
 func (r *run) renew(ctx context.Context) error {
-	c, err := r.s.cfg.Claimer.Renew(ctx, r.claim, lease)
+	var c job.PhaseClaim
+
+	err := limited(ctx, func(ctx context.Context) error {
+		var renewErr error
+
+		c, renewErr = r.s.cfg.Claimer.Renew(ctx, r.claim, lease)
+
+		return renewErr
+	})
 
 	switch {
 	case err == nil:
@@ -545,13 +547,20 @@ func lost(err error) bool {
 func (r *run) end(ctx context.Context, err error) error {
 	untrusted := errors.Is(err, forge.ErrUntrustedCommit)
 
+	if err != nil {
+		// The reason of the job has a fixed text. The class of the error helps the
+		// operator, and has no text of the Git host.
+		r.s.cfg.Logger.WarnContext(ctx, "write-back did not end well", slog.String("job", string(r.job.ID)),
+			slog.String("error", durable.ErrorClass(err)))
+	}
+
 	switch {
 	case err == nil:
 		return r.finish(ctx, job.Outcome{Succeeded: true, Message: ""})
 	case lost(err):
 		// Another holder has the phase, or nobody can write to it.
 		return fmt.Errorf("write-back of the job %s: %w", r.job.ID, err)
-	case errors.Is(err, errCanceled), r.canceled && ctx.Err() == nil && !untrusted:
+	case errors.Is(err, errCanceled), r.canceled && !untrusted:
 		// The release ends the job as canceled. When a push can exist, the job
 		// says so.
 		return r.release(ctx)
@@ -573,16 +582,24 @@ func (r *run) end(ctx context.Context, err error) error {
 	return r.finish(ctx, job.Outcome{Succeeded: false, Message: reason})
 }
 
+// exhausted reports whether the phase had too many claims. A short failure of a
+// store uses many claims, so the time since the first claim counts too.
+func (r *run) exhausted() bool {
+	p := r.phase()
+
+	return p.Claims > maxClaims && r.s.cfg.Now().Sub(p.StartedAt) > giveUpAfter
+}
+
 // reason returns the text for the job, and false when a next claim can help.
 func (r *run) reason(err error) (string, bool) {
 	reason, final := reasonOf(err)
 
 	switch {
-	case !final && r.phase().Claims <= maxClaims:
+	case !final && !r.exhausted():
 		return "", false
 	case errors.Is(err, forge.ErrUntrustedCommit):
 		return reason, true
-	case r.unknown && r.job.Spec.Delivery == job.DeliveryDirectPush:
+	case r.unrecorded && r.job.Spec.Delivery == job.DeliveryDirectPush:
 		// Nobody can undo a push. A person who sends the edit again must know.
 		return fmt.Sprintf("the result of the direct push is not known: its commit can be on the branch. "+
 			"Search the branch for the trailer %q before you send the edit again.",

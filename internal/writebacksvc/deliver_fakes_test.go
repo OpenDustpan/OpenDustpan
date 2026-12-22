@@ -69,9 +69,12 @@ type delivery struct {
 	delivered   *job.DeliveryResult
 	outcome     *job.Outcome
 	released    int
-	entries     []audit.Entry
-	waits       []time.Duration
-	recordErr   error
+	logger      *slog.Logger
+	// needsLimit makes each call of a store check that it has a time limit.
+	needsLimit bool
+	entries    []audit.Entry
+	waits      []time.Duration
+	recordErr  error
 }
 
 func newDelivery(t *testing.T) *delivery {
@@ -106,7 +109,16 @@ func newDelivery(t *testing.T) *delivery {
 	w.fail, w.after = map[string][]error{}, map[string]func(){}
 	w.starter = writebacksvc.Starter{Name: "Ada", Address: "42+ada@users.noreply.github.com"}
 
+	w.logger = slog.New(slog.DiscardHandler)
+
 	return &w
+}
+
+// limit checks that a call of a store has a time limit.
+func (w *delivery) limit(ctx context.Context, method string) {
+	if _, ok := ctx.Deadline(); !ok && w.needsLimit {
+		w.t.Errorf("%s has no time limit", method)
+	}
 }
 
 func unitOf(t *testing.T, tool, name string) identity.Object {
@@ -137,10 +149,14 @@ func (w *delivery) config() writebacksvc.Config {
 	}
 
 	return writebacksvc.Config{
-		Claimer:   claimer{w},
-		Recorder:  recorder{Recorder: nil, w: w},
-		OpenHost:  open,
-		Ready:     func(context.Context) error { return w.readyErr },
+		Claimer:  claimer{w},
+		Recorder: recorder{Recorder: nil, w: w},
+		OpenHost: open,
+		Ready: func(ctx context.Context) error {
+			w.limit(ctx, "Ready")
+
+			return w.readyErr
+		},
 		Pools:     pools{w},
 		People:    people{w},
 		Audit:     auditor{w},
@@ -152,7 +168,7 @@ func (w *delivery) config() writebacksvc.Config {
 			return ctx.Err()
 		},
 		Now:    func() time.Time { return w.now },
-		Logger: slog.New(slog.DiscardHandler),
+		Logger: w.logger,
 	}
 }
 
@@ -424,7 +440,9 @@ func (h host) FindReviewCommit(
 
 type pools struct{ w *delivery }
 
-func (p pools) RequireJobPool(context.Context, namespace.Name) error {
+func (p pools) RequireJobPool(ctx context.Context, _ namespace.Name) error {
+	p.w.limit(ctx, "RequireJobPool")
+
 	if err := p.w.call("RequireJobPool"); err != nil {
 		return err
 	}
@@ -438,7 +456,9 @@ func (p pools) RequireJobPool(context.Context, namespace.Name) error {
 
 type people struct{ w *delivery }
 
-func (p people) Starter(_ context.Context, id string) (writebacksvc.Starter, error) {
+func (p people) Starter(ctx context.Context, id string) (writebacksvc.Starter, error) {
+	p.w.limit(ctx, "Starter")
+
 	if id != p.w.job.StartedByID {
 		p.w.t.Errorf("Starter(%q) is for a different principal", id)
 	}
@@ -448,7 +468,9 @@ func (p people) Starter(_ context.Context, id string) (writebacksvc.Starter, err
 
 type auditor struct{ w *delivery }
 
-func (a auditor) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
+func (a auditor) Append(ctx context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	a.w.limit(ctx, "Append")
+
 	if err := e.Validate(); err != nil {
 		a.w.t.Errorf("audit entry is not valid: %v", err)
 	}
@@ -464,7 +486,9 @@ func (a auditor) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (au
 
 type claimer struct{ w *delivery }
 
-func (c claimer) Claim(_ context.Context, req job.ClaimRequest) (job.Assignment, error) {
+func (c claimer) Claim(ctx context.Context, req job.ClaimRequest) (job.Assignment, error) {
+	c.w.limit(ctx, "Claim")
+
 	w := c.w
 	if w.noWork || w.outcome != nil {
 		return job.Assignment{}, durable.ErrNoWork
@@ -487,6 +511,8 @@ func (c claimer) Claim(_ context.Context, req job.ClaimRequest) (job.Assignment,
 }
 
 func (c claimer) Renew(ctx context.Context, pc job.PhaseClaim, _ time.Duration) (job.PhaseClaim, error) {
+	c.w.limit(ctx, "Renew")
+
 	switch {
 	case ctx.Err() != nil:
 		return pc, fmt.Errorf("renew: %w", ctx.Err())
@@ -527,7 +553,9 @@ type recorder struct {
 	w *delivery
 }
 
-func (r recorder) BeginCommit(_ context.Context, _ job.PhaseClaim, in job.DeliveryIntent) error {
+func (r recorder) BeginCommit(ctx context.Context, _ job.PhaseClaim, in job.DeliveryIntent) error {
+	r.w.limit(ctx, "BeginCommit")
+
 	if err := in.Validate(); err != nil {
 		r.w.t.Errorf("BeginCommit got an invalid intent: %v", err)
 	}
@@ -550,7 +578,9 @@ func (r recorder) BeginCommit(_ context.Context, _ job.PhaseClaim, in job.Delive
 	return nil
 }
 
-func (r recorder) BeginStep(_ context.Context, _ job.PhaseClaim, name string) error {
+func (r recorder) BeginStep(ctx context.Context, _ job.PhaseClaim, name string) error {
+	r.w.limit(ctx, "BeginStep")
+
 	if r.w.cancel {
 		return job.ErrCanceled
 	}
@@ -564,7 +594,9 @@ func (r recorder) BeginStep(_ context.Context, _ job.PhaseClaim, name string) er
 	return nil
 }
 
-func (r recorder) EndStep(_ context.Context, pc job.PhaseClaim, rec job.StepRecord) error {
+func (r recorder) EndStep(ctx context.Context, pc job.PhaseClaim, rec job.StepRecord) error {
+	r.w.limit(ctx, "EndStep")
+
 	if rec.Token != pc.Claim.Token || !slices.Contains(r.w.steps, rec.Name) {
 		r.w.t.Errorf("EndStep(%+v) has no begin", rec)
 	}
@@ -572,7 +604,9 @@ func (r recorder) EndStep(_ context.Context, pc job.PhaseClaim, rec job.StepReco
 	return nil
 }
 
-func (r recorder) Delivered(_ context.Context, _ job.PhaseClaim, d job.DeliveryResult) error {
+func (r recorder) Delivered(ctx context.Context, _ job.PhaseClaim, d job.DeliveryResult) error {
+	r.w.limit(ctx, "Delivered")
+
 	if err := d.Validate(); err != nil {
 		r.w.t.Errorf("Delivered got an invalid result: %v", err)
 	}
