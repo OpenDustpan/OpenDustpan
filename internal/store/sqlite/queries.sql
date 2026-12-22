@@ -1779,6 +1779,18 @@ WHERE namespace = ? AND sequence < ?
 ORDER BY sequence DESC
 LIMIT ?;
 
+-- name: ListAuditEntriesOfObjectBefore :many
+-- One page of the entries of one object of a namespace below a sequence,
+-- newest first. It reads the index audit_entries_ns_object, so a page reads no
+-- entry of another object.
+SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
+       at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
+       fence_version, reason, principal_kind, job_id
+FROM audit_entries
+WHERE namespace = ? AND object_id = ? AND sequence < ?
+ORDER BY sequence DESC
+LIMIT ?;
+
 -- name: ListAuditChainPage :many
 -- One bounded page of the chain of a namespace oldest first, for the chain
 -- check. The check reads the chain with this query in pages of

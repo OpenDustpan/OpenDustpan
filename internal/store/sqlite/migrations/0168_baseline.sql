@@ -2165,6 +2165,8 @@ CREATE INDEX group_members_principal ON group_members (principal_id) WHERE remov
 
 CREATE INDEX member_removals_source ON member_removals (source_kind, source_id, at_ms);
 
+CREATE INDEX audit_entries_ns_object ON audit_entries (namespace, object_id, sequence DESC);
+
 CREATE INDEX audit_entries_ns_time ON audit_entries (namespace, at_ms DESC, sequence DESC);
 
 CREATE INDEX inventory_deleted_namespace ON inventory_deleted (namespace, tool, name);
