@@ -233,9 +233,12 @@ func poolConfig(url string) (*pgxpool.Config, FailoverSettings, error) {
 	// Defense in depth: each command checks the form of the URL before it opens
 	// the store, and ParseConfig checks it again. This check stays because the
 	// store does not rely on its caller, and because the error of a failover
-	// setting shows a value of the query.
-	if err := pgtransport.CheckURL(url); err != nil {
-		return nil, FailoverSettings{}, fmt.Errorf("open postgres pool: %w", err)
+	// setting shows a value of the query. readFailoverSettings refuses a text
+	// that is not a URL.
+	if strings.Contains(url, "://") {
+		if err := pgtransport.CheckURL(url); err != nil {
+			return nil, FailoverSettings{}, fmt.Errorf("open postgres pool: %w", err)
+		}
 	}
 
 	plan, err := readFailoverSettings(url)

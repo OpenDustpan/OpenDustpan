@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"opendustpan.org/opendustpan/internal/store/pgtransport"
 )
 
 // poolBase is the database URL that each case of the pool tests extends.
@@ -315,8 +317,8 @@ func TestPoolConfigRefusesURLThatDoesNotParse(t *testing.T) {
 
 	const badPort = "postgres://user:hunter2@db.example:bad port/dustpan" // trufflehog:ignore fake address, invalid URL
 	_, _, err := poolConfig(badPort)
-	if !errors.Is(err, ErrFailoverSetting) {
-		t.Fatalf("poolConfig = %v, want ErrFailoverSetting", err)
+	if !errors.Is(err, pgtransport.ErrUnclear) {
+		t.Fatalf("poolConfig = %v, want ErrUnclear", err)
 	}
 
 	if strings.Contains(err.Error(), "hunter2") {
