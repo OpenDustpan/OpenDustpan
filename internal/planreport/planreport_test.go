@@ -444,15 +444,13 @@ func TestResourcesAreNeverHidden(t *testing.T) {
 		t.Errorf("a long address hides the next one:\n%s", got)
 	}
 
-	if got := report(
-		t,
-		long,
-	).Comment(); strings.Count(got, "&#124;") != 200 ||
-		!strings.Contains(got, "&#124;&#46;&#46;&#46;&#124;") {
+	got := report(t, long).Comment()
+	if strings.Count(got, "&#124;") != 200 || !strings.Contains(got, "&#124;&#46;&#46;&#46;&#124;") {
 		t.Error("the long address is not cut")
 	}
 
-	if got := report(t, manyUnits(250)...).Comment(); strings.Contains(got, "| - |") ||
+	got = report(t, manyUnits(250)...).Comment()
+	if strings.Contains(got, "| - |") ||
 		!strings.Contains(got, "| 1 not shown. Open the details. |") {
 		t.Error("a row with a change and no list does not say so")
 	}
@@ -460,7 +458,7 @@ func TestResourcesAreNeverHidden(t *testing.T) {
 	outputs := unit("u1", planreport.StateChanged)
 	outputs.Changes, outputs.OutputsOnly = nil, true
 
-	got := report(t, outputs).Comment()
+	got = report(t, outputs).Comment()
 	if !strings.Contains(got, "| Changes | 0 | 0 | 0 | 0 | No resource changes |") {
 		t.Errorf("the row of a plan that changes only an output is wrong:\n%s", got)
 	}
@@ -484,18 +482,15 @@ func TestLongTextsKeepTheirEnd(t *testing.T) {
 		units = append(units, u)
 	}
 
-	if got := report(
-		t,
-		units...,
-	).Comment(); strings.Count(got, "-end</code>") != 7 ||
-		!strings.Contains(got, "acme/u39") {
+	got := report(t, units...).Comment()
+	if strings.Count(got, "-end</code>") != 7 || !strings.Contains(got, "acme/u39") {
 		t.Error("a long name hides its end or another row")
 	}
 
 	u := unit("u1", planreport.StateChanged)
-	u.Changes[0].Address = strings.Repeat("\u00e9", 300) + "x-db"
+	u.Changes[0].Address = strings.Repeat("\u00e9", 300) + "xx-db"
 
-	if got := report(t, u).Comment(); !strings.Contains(got, "x-db</code>") || !utf8.ValidString(got) ||
+	if got := report(t, u).Comment(); !strings.Contains(got, "xx-db</code>") || !utf8.ValidString(got) ||
 		strings.Contains(got, "&#92;") {
 		t.Errorf("the end of the address is not in the comment:\n%s", got)
 	}
@@ -507,13 +502,8 @@ func TestWaitingUnitIsShown(t *testing.T) {
 	t.Parallel()
 
 	units := manyUnits(planreport.MaxUnits - 1)
-	if got := report(
-		t,
-		append(units, unit("z1", planreport.StateNeedsApproval))...,
-	).Comment(); !strings.Contains(
-		got,
-		"acme/z1",
-	) {
+	units = append(units, unit("z1", planreport.StateNeedsApproval))
+	if got := report(t, units...).Comment(); !strings.Contains(got, "acme/z1") {
 		t.Error("the unit that waits is not in the table")
 	}
 }
