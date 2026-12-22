@@ -97,6 +97,8 @@ func testRawRestoredRow(t *testing.T, h Harness) {
 		OperationState: op.State, LeaseEndsAt: op.LeaseEnd, JobID: j.ID, JobState: job.StateRunning,
 		JobOperation: op.ID, JobUnitID: unit.UnitID(), JobStarterID: starter.ID, Starter: starter.Principal,
 		StarterRecordID: starter.ID, OperationClaimToken: op.Token, StarterEnabled: true,
+		// The case of the state change checks this time.
+		JobStateChangedAt: m.Claim.JobStateChangedAt,
 	}
 	if m.Claim != want {
 		t.Fatalf("read claim = %+v, want %+v", m.Claim, want)
@@ -303,7 +305,7 @@ func testRawQueuedJob(t *testing.T, h Harness) {
 	tok := liveToken(t, unit, starter, j.ID, op)
 
 	h.WriteRaw(t, tok)
-	h.SetJobState(t, j.ID, job.StateQueued)
+	h.SetJobState(t, j.ID, job.StateQueued, issueTime())
 
 	m := mustRead(t, h, tok.Digest)
 	if m.Claim.JobState != job.StateQueued {
@@ -322,7 +324,7 @@ func testRawUnknownJobState(t *testing.T, h Harness) {
 	tok := liveToken(t, unit, starter, j.ID, op)
 
 	h.WriteRaw(t, tok)
-	h.SetJobState(t, j.ID, job.State("bogus"))
+	h.SetJobState(t, j.ID, job.State("bogus"), issueTime())
 
 	m := mustRead(t, h, tok.Digest)
 	if m.Claim.JobState != job.State("bogus") {

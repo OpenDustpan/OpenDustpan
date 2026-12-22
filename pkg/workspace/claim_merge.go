@@ -1250,6 +1250,11 @@ func (s *Service) mergeClaimUpload(
 	if readErr != nil {
 		return StateVersion{}, readErr
 	}
+	// The upload URL names no job token, and the body can take longer than the job
+	// may write. So the job that declared the version is read after the body.
+	if jobErr := s.checkJobWrite(WithJob(ctx, sv.Origin.Job), w); jobErr != nil {
+		return StateVersion{}, fmt.Errorf("upload state %s: %w", sv.ID, jobErr)
+	}
 	cur, curErr := s.mergeCurrent(ctx, sv)
 	if curErr != nil {
 		return StateVersion{}, curErr

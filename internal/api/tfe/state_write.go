@@ -407,16 +407,16 @@ func (h *Handler) recordLockBindingRefusal(r *http.Request, p identity.Principal
 // token nor that job. A state write of p under such a lock is refused. A
 // caller with no token ID and no job ID matches no stored ID, so it is
 // refused too. A free workspace, a lock of another subject and a lock that
-// stores no token and no job give false: the subject rule applies to them.
+// stores no token and no job, for a caller with no job, give false: the subject rule applies to them.
 func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	l := ws.Lock
 	if !l.Locked() || l.Holder != p.Subject {
 		return false
 	}
 
-	// A lock with no stored token and no job is a lock of the person. A job of
-	// this person did not take it.
-	if l.TokenID == "" && l.JobID == "" {
+	// A lock that is not bound is the lock of a person. A job writes only under the
+	// lock that it took.
+	if !l.Bound() {
 		return p.ClaimsJob()
 	}
 
@@ -579,8 +579,9 @@ func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id wo
 		// The job wrote an instance that its claim does not hold: a denial
 		// of the verified holder, not only a bad document.
 		code, reason = errcode.StateVersionInvalid, cause.Error()
-	case errors.Is(cause, workspace.ErrUploadDenied):
-		// A verified capability refusal: code and reason keep their values.
+	case errors.Is(cause, workspace.ErrUploadDenied), errors.Is(cause, workspace.ErrJobWrite):
+		// A verified capability refusal, or a job that ended or was canceled after
+		// it declared the version: code and reason keep their values.
 	default:
 		h.writeError(ctx, w, cause)
 		return

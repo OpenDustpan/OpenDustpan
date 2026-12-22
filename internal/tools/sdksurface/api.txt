@@ -2021,6 +2021,7 @@ const pkg/runner.GitCredentialsForge pkg/runner.GitCredentialMode = "forge"
 const pkg/runner.GitCredentialsNone pkg/runner.GitCredentialMode = "none"
 const pkg/runner.GraceChanges time.Duration = 600000000000
 const pkg/runner.GraceOther time.Duration = 10000000000
+const pkg/runner.HandoffCanceled pkg/runner.HandoffReason = "canceled"
 const pkg/runner.HandoffClaimLost pkg/runner.HandoffReason = "claim-lost"
 const pkg/runner.HandoffExpired pkg/runner.HandoffReason = "expired"
 const pkg/runner.HandoffKubernetes pkg/runner.Handoff = "kubernetes"
@@ -3787,6 +3788,9 @@ func (pkg/idempotency.Retention).Expired(created time.Time, now time.Time) (bool
 func (pkg/identity.AdminOnly).Authorize(_ context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
 func (pkg/identity.AdminOnly).ListObjects(_ context.Context, p pkg/identity.Principal, _ pkg/identity.Action) (pkg/identity.Scope, error)
 func (pkg/identity.AdminOnly).ScopeExact() bool
+func (pkg/identity.CancelingJobRule).Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
+func (pkg/identity.CancelingJobRule).ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/identity.Scope, error)
+func (pkg/identity.CancelingJobRule).ScopeExact() bool
 func (pkg/identity.Chain).AdminSubjects() []string
 func (pkg/identity.Chain).AuthenticateToken(ctx context.Context, token string) (pkg/identity.Principal, error)
 func (pkg/identity.JobTokenRule).Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
@@ -4202,7 +4206,7 @@ func (pkg/workspace.Ref).String() string
 func (pkg/workspace.Release).Recorded() bool
 func (pkg/workspace.ReleaseKind).Valid() bool
 func (pkg/workspace.StateVersionID).String() string
-func (pkg/workspace.Workspace).RepeatsLock(holder string, lockID string) bool
+func (pkg/workspace.Workspace).RepeatsLock(holder string, jobID string, lockID string) bool
 func (pkg/workspace.Workspace).RepeatsRelease(now time.Time, q pkg/workspace.ReleaseRepeat) bool
 func pkg/access.Actions(f pkg/access.Family) []pkg/identity.Action
 func pkg/access.ActsAs(ctx context.Context, r pkg/access.GrantReads, subject pkg/access.Subject, now time.Time) ([]string, error)
@@ -4784,6 +4788,7 @@ func pkg/identity.RefuseJobAction(p *pkg/identity.Principal, action pkg/identity
 func pkg/identity.RefuseJobChange(jobID string, callers ...*pkg/identity.Principal) error
 func pkg/identity.ServerObject() pkg/identity.Object
 func pkg/identity.UnitObject(tool string, ns pkg/namespace.Name, name string) (pkg/identity.Object, error)
+func pkg/identity.WithLastWrite(ctx context.Context) context.Context
 func pkg/identity/identitytest.CheckExactScope(ctx context.Context, t *testing.T, c pkg/identity/identitytest.ListCheck)
 func pkg/identity/identitytest.CheckListWithinAuthorize(ctx context.Context, t *testing.T, c pkg/identity/identitytest.ListCheck)
 func pkg/identity/identitytest.NewPolicyAuthorizer(subject string, allow map[pkg/identity.Action][]string) *pkg/identity/identitytest.PolicyAuthorizer
@@ -4930,6 +4935,7 @@ func pkg/jobproxy/rulestore.DocumentDigest(doc []byte) string
 func pkg/jobproxy/rulestore.ValidScope(s pkg/jobproxy/rulestore.Scope) error
 func pkg/jobtoken.DigestOf(s pkg/jobtoken.Secret) pkg/jobtoken.Digest
 func pkg/jobtoken.Expiry(claimEnd time.Time, stepDeadline time.Time) time.Time
+func pkg/jobtoken.JobStateIssues(s pkg/job.State) bool
 func pkg/jobtoken.JobStateLive(s pkg/job.State) bool
 func pkg/jobtoken.LooksLikeSecret(raw string) bool
 func pkg/jobtoken.NewSecret() (pkg/jobtoken.Secret, error)
@@ -6540,10 +6546,12 @@ type pkg/identity.Action string
 type pkg/identity.AdminOnly struct{}
 type pkg/identity.Authenticator interface{AuthenticateToken(ctx context.Context, token string) (pkg/identity.Principal, error)}
 type pkg/identity.Authorizer interface{Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error; ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/identity.Scope, error)}
+type pkg/identity.CancelingJobRule struct{Next pkg/identity.Authorizer; Jobs pkg/identity.JobCancels}
 type pkg/identity.Chain []pkg/identity.Authenticator
 type pkg/identity.Credential string
 type pkg/identity.DeniedError struct{Subject string; Action pkg/identity.Action; Object pkg/identity.Object}
 type pkg/identity.ExactScoper interface{ScopeExact() bool}
+type pkg/identity.JobCancels interface{Canceling(ctx context.Context, jobID string) (bool, error)}
 type pkg/identity.JobTokenRule struct{Next pkg/identity.Authorizer; Units pkg/identity.JobUnits; UnitIDs pkg/identity.UnitIDReader}
 type pkg/identity.JobUnit struct{}
 type pkg/identity.JobUnits interface{UnitOfJob(ctx context.Context, jobID string) (pkg/identity.JobUnit, error)}
@@ -6803,7 +6811,7 @@ type pkg/jobproxy/rulestore.Handle struct{pkg/jobproxy/rulestore.RuleStore}
 type pkg/jobproxy/rulestore.RuleStore interface{Delete(ctx context.Context, scope pkg/jobproxy/rulestore.Scope, expected int64, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Get(ctx context.Context, scope pkg/jobproxy/rulestore.Scope) (pkg/jobproxy/rulestore.Stored, error); ListUnits(ctx context.Context, ns pkg/namespace.Name) ([]pkg/jobproxy/rulestore.Stored, error); Put(ctx context.Context, c pkg/jobproxy/rulestore.Change, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/jobproxy/rulestore.Stored, error)}
 type pkg/jobproxy/rulestore.Scope struct{Namespace pkg/namespace.Name; UnitID string}
 type pkg/jobproxy/rulestore.Stored struct{Scope pkg/jobproxy/rulestore.Scope; Document []byte; Digest string; Version int64; UpdatedAt int64}
-type pkg/jobtoken.Claim struct{OperationState pkg/durable.State; LeaseEndsAt time.Time; JobID pkg/job.ID; JobState pkg/job.State; JobOperation pkg/durable.ID; JobUnitID string; JobStarterID string; Starter pkg/identity.Principal; StarterRecordID string; OperationClaimToken int64; StarterEnabled bool}
+type pkg/jobtoken.Claim struct{OperationState pkg/durable.State; LeaseEndsAt time.Time; JobID pkg/job.ID; JobState pkg/job.State; JobStateChangedAt time.Time; JobOperation pkg/durable.ID; JobUnitID string; JobStarterID string; Starter pkg/identity.Principal; StarterRecordID string; OperationClaimToken int64; StarterEnabled bool}
 type pkg/jobtoken.Digest [32]byte
 type pkg/jobtoken.IssueRequest struct{StarterID string; StarterSubject string; Job pkg/job.Job; Claim pkg/durable.Claim; ExpiresAt time.Time; Fence pkg/namespace.Fence; Entry pkg/audit.Entry}
 type pkg/jobtoken.Match struct{Token pkg/jobtoken.Token; Claim pkg/jobtoken.Claim}
@@ -6812,7 +6820,7 @@ type pkg/jobtoken.Service struct{}
 type pkg/jobtoken.Store interface{GetByDigest(ctx context.Context, d pkg/jobtoken.Digest) (pkg/jobtoken.Match, error); Issue(ctx context.Context, t pkg/jobtoken.Token, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
 type pkg/jobtoken.Token struct{Digest pkg/jobtoken.Digest; StarterID string; JobID pkg/job.ID; Namespace pkg/namespace.Name; Unit pkg/identity.Object; ClaimOperation pkg/durable.ID; ClaimToken int64; ExpiresAt time.Time; CreatedAt time.Time}
 type pkg/jobtoken/jobtokentest.Factory func(t *testing.T) pkg/jobtoken/jobtokentest.Harness
-type pkg/jobtoken/jobtokentest.Harness struct{Store pkg/jobtoken.Store; Namespace func(t *testing.T, name string) pkg/namespace.Fence; DeleteNamespace func(t *testing.T, ns pkg/namespace.Name); RenameNamespace func(t *testing.T, ns pkg/namespace.Name, newName string); Unit func(t *testing.T, ns string, tool string, name string) pkg/identity.Object; DeleteUnit func(t *testing.T, unit pkg/identity.Object); PurgeUnit func(t *testing.T, unit pkg/identity.Object); Principal func(t *testing.T, subject string) pkg/jobtoken/jobtokentest.Starter; Disable func(t *testing.T, s pkg/jobtoken/jobtokentest.Starter); Delete func(t *testing.T, s pkg/jobtoken/jobtokentest.Starter); Rename func(t *testing.T, unit pkg/identity.Object, newName string) pkg/identity.Object; Job func(t *testing.T, unit pkg/identity.Object, starter pkg/jobtoken/jobtokentest.Starter, op pkg/jobtoken/jobtokentest.Operation) pkg/job.Job; Takeover func(t *testing.T, j pkg/job.ID) time.Time; SetJobState func(t *testing.T, j pkg/job.ID, state pkg/job.State); EndClaim func(t *testing.T, j pkg/job.ID); ReleaseClaim func(t *testing.T, j pkg/job.ID); EndJob func(t *testing.T, j pkg/job.ID); MoveJob func(t *testing.T, j pkg/job.ID, op pkg/durable.ID); SetJobUnitID func(t *testing.T, j pkg/job.ID, unitID string); WriteRaw func(t *testing.T, tok pkg/jobtoken.Token); WriteRawInNamespace func(t *testing.T, tok pkg/jobtoken.Token, ns pkg/namespace.Name); Audit func(t *testing.T, ns pkg/namespace.Name) []pkg/audit.Entry}
+type pkg/jobtoken/jobtokentest.Harness struct{Store pkg/jobtoken.Store; Namespace func(t *testing.T, name string) pkg/namespace.Fence; DeleteNamespace func(t *testing.T, ns pkg/namespace.Name); RenameNamespace func(t *testing.T, ns pkg/namespace.Name, newName string); Unit func(t *testing.T, ns string, tool string, name string) pkg/identity.Object; DeleteUnit func(t *testing.T, unit pkg/identity.Object); PurgeUnit func(t *testing.T, unit pkg/identity.Object); Principal func(t *testing.T, subject string) pkg/jobtoken/jobtokentest.Starter; Disable func(t *testing.T, s pkg/jobtoken/jobtokentest.Starter); Delete func(t *testing.T, s pkg/jobtoken/jobtokentest.Starter); Rename func(t *testing.T, unit pkg/identity.Object, newName string) pkg/identity.Object; Job func(t *testing.T, unit pkg/identity.Object, starter pkg/jobtoken/jobtokentest.Starter, op pkg/jobtoken/jobtokentest.Operation) pkg/job.Job; Takeover func(t *testing.T, j pkg/job.ID) time.Time; SetJobState func(t *testing.T, j pkg/job.ID, state pkg/job.State, at time.Time); EndClaim func(t *testing.T, j pkg/job.ID); ReleaseClaim func(t *testing.T, j pkg/job.ID); EndJob func(t *testing.T, j pkg/job.ID); MoveJob func(t *testing.T, j pkg/job.ID, op pkg/durable.ID); SetJobUnitID func(t *testing.T, j pkg/job.ID, unitID string); WriteRaw func(t *testing.T, tok pkg/jobtoken.Token); WriteRawInNamespace func(t *testing.T, tok pkg/jobtoken.Token, ns pkg/namespace.Name); Audit func(t *testing.T, ns pkg/namespace.Name) []pkg/audit.Entry}
 type pkg/jobtoken/jobtokentest.Operation struct{ID pkg/durable.ID; State pkg/durable.State; Token int64; LeaseEnd time.Time}
 type pkg/jobtoken/jobtokentest.Starter struct{ID string; Principal pkg/identity.Principal}
 type pkg/launcher.Args struct{Mode pkg/launcher.Mode; Server string; Handoff pkg/runner.Handoff; Coordinator string; CAFile string; TokenFile string; WorkDir string; SecretsDir string; Dest string; HelperArgs []string; StepUser *pkg/launcher.StepUser; AllowTLS12 bool; TLS12Destinations []string}
@@ -8469,6 +8477,7 @@ var pkg/idempotency.ErrInvalidKey error
 var pkg/idempotency.ErrLost error
 var pkg/identity.ErrDenied error
 var pkg/identity.ErrInvalidObject error
+var pkg/identity.ErrJobCanceling error
 var pkg/identity.ErrJobNotFound error
 var pkg/identity.ErrJobTokenEnded error
 var pkg/identity.ErrJobTokenOtherUnit error
@@ -9078,6 +9087,7 @@ var pkg/workspace.ErrInvalidBlame error
 var pkg/workspace.ErrInvalidLockID error
 var pkg/workspace.ErrInvalidName error
 var pkg/workspace.ErrInvalidState error
+var pkg/workspace.ErrJobLock error
 var pkg/workspace.ErrJobWrite error
 var pkg/workspace.ErrLineageMismatch error
 var pkg/workspace.ErrLockMismatch error
