@@ -15,7 +15,9 @@ var errWarningOwner = errors.New("token warning schedule: missing owner reader")
 
 // The built-in stores supply all three ports. An embedder without a
 // durable store or an outbox has no warning schedule.
-func (out *assembleWorkersOut) configureTokenWarnings(cfg *settings, tokens *accesstoken.Service) error {
+func (out *assembleWorkersOut) configureTokenWarnings(
+	cfg *settings, tokens *accesstoken.Service, namespaces tokenwarnsvc.NamespaceReader,
+) error {
 	outbox, ok := cfg.sinks.store.(notify.Outbox)
 	if !ok || tokens == nil || cfg.durableStore == nil {
 		return nil
@@ -45,7 +47,7 @@ func (out *assembleWorkersOut) configureTokenWarnings(cfg *settings, tokens *acc
 	}
 
 	svc, err := tokenwarnsvc.New(tokenwarnsvc.Config{
-		Tokens: tokens, Owners: owners, Outbox: outbox, Principal: runAs, Authorizer: cfg.authorizer,
+		Tokens: tokens, Owners: owners, Namespaces: namespaces, Outbox: outbox, Principal: runAs, Authorizer: cfg.authorizer,
 		Audit: entries, Now: cfg.now, Logger: cfg.logger,
 	})
 	if err != nil {
