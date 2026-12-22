@@ -77,11 +77,12 @@ func (h *Handler) approve(
 // changes the location with no write, and it changes no version. A client that
 // sends the same settings again, or changes another field, must not approve it.
 // So a connection that is not the approved one must be in the write by its ID,
-// unless the write sets the first repository of the unit.
+// unless the write sets the first repository of the unit. A write that clears the
+// repository gives no code the profiles, and it removes the approval.
 func seenConnection(cur *unitsettingssvc.View, next *unitsettings.Settings, after unitsettings.ApprovedLocation) bool {
 	approved := cur.Settings.Approved
 
-	return next.CodeLocation.Connection != "" ||
+	return after.Repository == "" || next.CodeLocation.Connection != "" ||
 		(approved.Repository != "" && approved.Connection == after.Connection) ||
 		cur.LocationNow().Repository == ""
 }
