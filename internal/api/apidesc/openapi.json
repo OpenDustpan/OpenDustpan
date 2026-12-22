@@ -3709,6 +3709,7 @@
           "mfa.enrollment-code-invalid",
           "mfa.enrollment-code-not-found",
           "mfa.factor-invalid",
+          "mfa.factor-not-found",
           "mfa.fresh-step-required",
           "mfa.passkey-exists",
           "mfa.passkey-invalid",
@@ -4068,6 +4069,29 @@
         },
         "required": [
           "token"
+        ],
+        "type": "object"
+      },
+      "FactorBody": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "suspended": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "suspended"
         ],
         "type": "object"
       },
@@ -7349,6 +7373,20 @@
         "required": [
           "kind",
           "object"
+        ],
+        "type": "object"
+      },
+      "OwnFactors": {
+        "properties": {
+          "factors": {
+            "items": {
+              "$ref": "#/components/schemas/FactorBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "factors"
         ],
         "type": "object"
       },
@@ -15791,6 +15829,42 @@
         ]
       }
     },
+    "/api/dustpan/v1/me/factors": {
+      "get": {
+        "operationId": "listOwnFactors",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnFactors"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "factors"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "caller:read",
+            "object": "caller"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/me/factors/totp/enroll": {
       "post": {
         "operationId": "enrollTOTPFactor",
@@ -15813,6 +15887,45 @@
                 }
               }
             },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "factors"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "caller:manage-sign-in",
+            "object": "caller"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/me/factors/totp/{id}": {
+      "delete": {
+        "operationId": "removeTOTPFactor",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
             "description": "The request succeeded."
           },
           "default": {
