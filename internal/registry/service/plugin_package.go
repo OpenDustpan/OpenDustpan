@@ -496,15 +496,6 @@ func (s *Service) OpenSignedPluginArchive(
 		return nil, req, registry.ErrNotFound
 	}
 
-	grants, err := s.readGrants(ctx, c, ref.dl.rec)
-	if err != nil {
-		s.recordPlugin(ctx, c, ref.dl.event(&req), audit.OutcomeFailure, reasonGrantsRead)
-
-		return nil, req, err
-	}
-
-	c.urlFacts = append(c.urlFacts, grants)
-
 	archive, err := s.StreamPluginArchive(ctx, c, ref)
 	if err != nil {
 		return nil, req, err

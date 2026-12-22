@@ -291,9 +291,10 @@ func (a *Authorizer) Explain(ctx context.Context, p identity.Principal, obj iden
 // GrantIDsFor returns the IDs of the grants that give action to p on obj, in
 // order: the grants that Authorize decides with, and not the other grants of
 // p on obj that Explain lists. It returns none for an administrator, who holds
-// each action through no grant, for a self action, and for a principal that
-// does not hold action. It is a record of a decision and not a decision: a
-// caller authorizes the action with Authorize.
+// each action through no grant, for a self action, for an action that no
+// family holds, and for a principal that does not hold action. It is a record
+// of a decision and not a decision: a caller authorizes the action with
+// Authorize.
 func (a *Authorizer) GrantIDsFor(
 	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) ([]string, error) {
@@ -301,32 +302,45 @@ func (a *Authorizer) GrantIDsFor(
 		return nil, nil
 	}
 
+	// Authorize gives a self action, and denies an unknown action, through no
+	// grant. A stored role can name either, so it does not count here.
+	if family, known := FamilyOf(action); !known || family == FamilySelf {
+		return nil, nil
+	}
+
 	held, err := a.heldActions(ctx, p, obj)
+	if err != nil || !held.has(action) {
+		return nil, err
+	}
+
+	chain, err := a.chain(ctx, obj)
 	if err != nil {
 		return nil, err
 	}
 
-	ids := held.givers[action]
+	roles, err := a.rolesOf(ctx, held.grants)
+	if err != nil {
+		return nil, err
+	}
+
+	targetNS := namespaceOfChain(chain, obj)
+	ids := make([]string, 0, len(held.grants))
+
+	for i := range held.grants {
+		if heldFromGrants(held.grants[i:i+1], roles, targetNS).has(action) {
+			ids = append(ids, held.grants[i].ID)
+		}
+	}
+
 	slices.Sort(ids)
 
-	return ids, nil
+	return slices.Compact(ids), nil
 }
 
-// held is the union of the actions of a set of grants. givers holds the IDs
-// of the grants that give each action.
+// held is the union of the actions of a set of grants.
 type held struct {
 	set    map[identity.Action]bool
-	givers map[identity.Action][]string
 	grants []Grant
-}
-
-// give records that the grant g gives action.
-func (h held) give(action identity.Action, g Grant) {
-	h.set[action] = true
-
-	if !slices.Contains(h.givers[action], g.ID) {
-		h.givers[action] = append(h.givers[action], g.ID)
-	}
 }
 
 func (h held) has(action identity.Action) bool {
@@ -723,7 +737,7 @@ func sortActions(actions []identity.Action) {
 // obj and every object that holds it. An unknown or deleted principal holds
 // none. The self actions are not part of it.
 func (a *Authorizer) heldActions(ctx context.Context, p identity.Principal, obj identity.Object) (held, error) {
-	none := held{set: map[identity.Action]bool{}, givers: nil, grants: nil}
+	none := held{set: map[identity.Action]bool{}, grants: nil}
 
 	subjects, err := a.subjectsOf(ctx, p)
 	if err != nil || len(subjects) == 0 {
@@ -852,7 +866,7 @@ type subjectScope struct {
 // targetNS is the namespace of the principal of a namespace, and empty for
 // any other target.
 func heldFromGrants(grants []Grant, roles map[string]Role, targetNS namespace.Name) held {
-	out := held{set: map[identity.Action]bool{}, givers: map[identity.Action][]string{}, grants: nil}
+	out := held{set: map[identity.Action]bool{}, grants: nil}
 
 	for i := range grants {
 		role, ok := roles[grants[i].Role]
@@ -881,14 +895,14 @@ func addHeldGrant(role Role, g Grant, targetNS namespace.Name, out *held) bool {
 	if targetNS == "" || !isNamespaceGrant(g.Object) {
 		for _, action := range role.Actions {
 			if givenOn(action, g.Object) {
-				out.give(action, g)
+				out.set[action] = true
 				gives = true
 			}
 		}
 	}
 
 	if namespaced && givesNamespaceToken(role, g.Object, targetNS) {
-		out.give(identity.ActionPrincipalManageTokens, g)
+		out.set[identity.ActionPrincipalManageTokens] = true
 		gives = true
 	}
 

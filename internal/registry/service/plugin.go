@@ -214,6 +214,19 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 		return none, authErr
 	}
 
+	// The grants go into the facts of the URL directly after the authorization,
+	// so that each later entry of the download names them.
+	if c.urlFacts != nil {
+		grants, err := s.readGrants(ctx, c, rec)
+		if err != nil {
+			s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &req, arch: nil}, audit.OutcomeFailure, reasonGrantsRead)
+
+			return none, err
+		}
+
+		c.urlFacts = append(c.urlFacts, grants)
+	}
+
 	return s.resolvePlugin(ctx, c, rec, req, addr)
 }
 
