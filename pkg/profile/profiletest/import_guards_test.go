@@ -165,3 +165,59 @@ func TestOpenFinalReachedTwice(t *testing.T) {
 		t.Errorf("values = %v, want f = x", data.Values)
 	}
 }
+
+// TestOpenFinalOfAnotherRevision imports two revisions of one profile, each with
+// its own final value. The second value must not replace the first one: only the
+// same leaf of the same revision is the same source.
+func TestOpenFinalOfAnotherRevision(t *testing.T) {
+	t.Parallel()
+
+	for name, second := range map[string]string{"a value": "new", "a null": "null"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newOpenFixture(t)
+			createOpenProfile(t, fx, "base", "schemaVersion: 1\nvalues:\n  f: { $value: old, $final: true }\n")
+			storeOpenRevision(t, fx, "base",
+				"schemaVersion: 1\nvalues:\n  f: { $value: "+second+", $final: true }\n")
+			createOpenProfile(t, fx, "root", "schemaVersion: 1\nvalues:\n  x: 1\n")
+			storeOpenRevision(t, fx, "root",
+				"schemaVersion: 1\nimports: [base@1, base@2]\nvalues:\n  x: 1\n", "base")
+
+			if _, err := openRoot(t, fx); !errors.Is(err, profile.ErrFinal) {
+				t.Errorf("open = %v, want ErrFinal", err)
+			}
+		})
+	}
+}
+
+// TestOpenRemovedPathIsNotAValue asks for a path that a null removed, and reads
+// it in an expression. Both must fail: a removed path is not a null value.
+func TestOpenRemovedPathIsNotAValue(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		own   string
+		paths []string
+	}{
+		"asked path":     {own: "  x: 1\n", paths: []string{"gone"}},
+		"expression":     {own: "  x: ${values.gone}\n", paths: nil},
+		"in a long text": {own: "  x: a-${values.gone}\n", paths: nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newOpenFixture(t)
+			createOpenProfile(t, fx, "first", "schemaVersion: 1\nvalues:\n  gone: x\n")
+			createOpenProfile(t, fx, "root",
+				"schemaVersion: 1\nimports: [first]\nvalues:\n  gone: null\n"+tc.own)
+
+			opened, err := openAs(t, fx, "admin", openSpec{
+				ref: profile.RefByName("root"), paths: tc.paths, consumer: profile.OpenConsumerAPI, duration: 0,
+			})
+			if err == nil || opened.SessionID != "" {
+				t.Errorf("open = %+v, %v, want an error", opened, err)
+			}
+		})
+	}
+}
