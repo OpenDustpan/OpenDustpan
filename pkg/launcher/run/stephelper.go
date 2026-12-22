@@ -72,6 +72,12 @@ func (r *phaseRun) openToolHelper(
 		got, callErr := r.sess.Credentials(ctx, step.Name)
 		creds = got
 
+		r.secrets.add(got.Token)
+
+		if got.Git != nil {
+			r.secrets.add(got.Git.Token)
+		}
+
 		return callErr
 	}
 

@@ -140,9 +140,13 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		return code
 	}
 
+	secrets := &logSecrets{mu: sync.Mutex{}, tokens: nil}
+	secrets.add(cfg.Handoff)
+
 	r := &phaseRun{
 		cfg:             cfg,
-		log:             logger(cfg),
+		log:             slog.New(&maskHandler{next: logger(cfg).Handler(), secrets: secrets}),
+		secrets:         secrets,
 		sess:            nil,
 		profile:         "",
 		claim:           "",
@@ -316,8 +320,10 @@ func logger(cfg *Config) *slog.Logger {
 type phaseRun struct {
 	cfg *Config
 	// log gets the messages of the launcher.
-	log  *slog.Logger
-	sess *session.Session
+	log *slog.Logger
+	// secrets are the tokens that log masks.
+	secrets *logSecrets
+	sess    *session.Session
 	// profile is the profile of the assignment: the credentials that the
 	// tool steps need, or empty when they need none.
 	profile string

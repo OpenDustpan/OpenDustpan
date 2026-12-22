@@ -89,7 +89,9 @@ once, closes the pipe, and never writes the token to its output or to a log.
    memory, and signs each later call with it. The launcher sends its release
    in the header `Dustpan-Release`. When the server answers
    `version-ahead`, the launcher tries again every 10 seconds for at most
-   15 minutes.
+   15 minutes. For each call that the server refuses, the launcher logs the
+   status and the code of the answer. It does not log the message of the
+   answer, because a message can quote the token.
 4. It renews the claim at a third of the lease, at
    `POST /runner/v1/session/renew`.
 5. For each step, in order, it:

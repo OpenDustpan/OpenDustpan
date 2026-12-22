@@ -73,22 +73,29 @@ type Transport interface {
 	Do(ctx context.Context, req *Request) (*Response, error)
 }
 
-// Error is the error body of an answer, with its status.
+// Error is the refusal of a call by the server. It holds no text of the answer:
+// a message can quote the request, which holds the handoff token.
 type Error struct {
 	Status int
-	Body   protocol.Error
+	// Code is one of the Error constants of the runner protocol, empty for an
+	// answer with no code, or "unknown" for any other code.
+	Code string
 	// RetryAfter is the value of the header Retry-After of the answer, or 0.
 	RetryAfter time.Duration
 }
 
-// Error returns the code and the message of the answer.
+// Error returns the status and the code of the answer.
 func (e *Error) Error() string {
-	return fmt.Sprintf("the server answered %d %s: %s", e.Status, e.Body.Code, e.Body.Message)
+	if e.Code == "" {
+		return fmt.Sprintf("the server answered %d", e.Status)
+	}
+
+	return fmt.Sprintf("the server answered %d %s", e.Status, e.Code)
 }
 
 // Is matches the sentinel of the code of e.
 func (e *Error) Is(target error) bool {
-	switch e.Body.Code {
+	switch e.Code {
 	case protocol.ErrorClaimLost:
 		return target == ErrClaimLost
 	case protocol.ErrorVersionUnsupported:
@@ -230,7 +237,7 @@ func rawStepUser(u *runner.StepUser) (json.RawMessage, error) {
 // job session. It returns an error that wraps ErrVersionUnsupported or
 // ErrVersionAhead for a release that the server refuses, ErrUnavailable
 // when the server did not answer, and ErrRefused for any other refusal.
-// The error never holds the token.
+// The error never holds the token, also when an answer quotes the request.
 func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -259,7 +266,7 @@ func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 	resp, err := c.Signed(ctx, priv, hex.EncodeToString(tok[:]),
 		&Request{Method: methodPost, Path: protocol.PathSession, Body: body, Header: jsonHeader()}, nil)
 	if err != nil {
-		return nil, err
+		return nil, withoutToken(err, handoff)
 	}
 
 	if err = check(resp, statusOK); err != nil {
@@ -316,7 +323,7 @@ func check(resp *Response, want int) error {
 
 	var body protocol.Error
 	if resp.Status >= statusError && json.Unmarshal(resp.Body, &body) == nil && body.Code != "" {
-		return &Error{Status: resp.Status, Body: body, RetryAfter: resp.RetryAfter}
+		return &Error{Status: resp.Status, Code: knownCode(body.Code), RetryAfter: resp.RetryAfter}
 	}
 
 	// A proxy or a load balancer in front of the server answers 429 and
@@ -327,12 +334,48 @@ func check(resp *Response, want int) error {
 		code = protocol.ErrorUnavailable
 	}
 
-	return &Error{
-		Status: resp.Status, Body: protocol.Error{
-			Code: code, Message: "the answer has the status " + strconv.Itoa(resp.Status), Supported: "",
-		},
-		RetryAfter: resp.RetryAfter,
+	return &Error{Status: resp.Status, Code: code, RetryAfter: resp.RetryAfter}
+}
+
+// unknownCode replaces a code that is not a code of the runner protocol.
+const unknownCode = "unknown"
+
+// knownCode returns code when it is a code of the runner protocol, else
+// unknownCode. Any other code is text of the server.
+func knownCode(code string) string {
+	switch code {
+	case protocol.ErrorInvalid, protocol.ErrorBadProof, protocol.ErrorKeyExpired, protocol.ErrorRetired,
+		protocol.ErrorGrantLost, protocol.ErrorTokenUsed, protocol.ErrorTokenExpired, protocol.ErrorNotFound,
+		protocol.ErrorClaimLost, protocol.ErrorCanceled, protocol.ErrorConflict, protocol.ErrorSourceNotReady,
+		protocol.ErrorPlanStale, protocol.ErrorVersionUnsupported, protocol.ErrorVersionAhead,
+		protocol.ErrorRateLimited, protocol.ErrorUnavailable, protocol.ErrorWrongSessionKind,
+		protocol.ErrorUnprocessable, protocol.ErrorForbidden, protocol.ErrorGone:
+		return code
+	default:
+		return unknownCode
 	}
+}
+
+// tokenlessError is an error whose text had a token. It keeps the cause for
+// errors.Is and errors.As.
+type tokenlessError struct {
+	cause error
+	text  string
+}
+
+func (e *tokenlessError) Error() string { return e.text }
+
+func (e *tokenlessError) Unwrap() error { return e.cause }
+
+// withoutToken returns err with no token in its text. A transport quotes the
+// bytes of an answer that it cannot read, and these can quote the request.
+func withoutToken(err error, token string) error {
+	text := err.Error()
+	if token == "" || !strings.Contains(text, token) {
+		return err
+	}
+
+	return &tokenlessError{cause: err, text: strings.ReplaceAll(text, token, "[masked]")}
 }
 
 // Post sends a signed POST of the session with a JSON body (nil sends

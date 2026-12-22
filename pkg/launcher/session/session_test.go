@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -360,6 +361,75 @@ func TestErrorsMapToSentinels(t *testing.T) {
 			_, err := session.Open(t.Context(), client(newFake(t, answer)), handoff)
 			if !errors.Is(err, tc.want) || strings.Contains(err.Error(), handoff) {
 				t.Fatalf("Open = %v, want %v with no token", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestOpenErrorHoldsNoTextOfTheRequest checks the error of the exchange against
+// answers that quote the request, which holds the handoff token.
+func TestOpenErrorHoldsNoTextOfTheRequest(t *testing.T) {
+	t.Parallel()
+
+	refused := func(body *protocol.Error) answerFunc {
+		return func(*session.Request) (*session.Response, error) { return jsonAnswer(t, 400, body), nil }
+	}
+	raw := func(status int, format string) answerFunc {
+		return func(req *session.Request) (*session.Response, error) {
+			return &session.Response{Status: status, Body: fmt.Appendf(nil, format, req.Body), RetryAfter: 0}, nil
+		}
+	}
+	quoted := func(req *session.Request) string { return "cannot read " + string(req.Body) }
+
+	cases := map[string]struct {
+		answer answerFunc
+		want   error
+		text   string
+	}{
+		"message": {
+			func(req *session.Request) (*session.Response, error) {
+				return jsonAnswer(t, 400, &protocol.Error{Code: "invalid", Message: quoted(req), Supported: ""}), nil
+			}, session.ErrRefused, "open the job session: the server answered 400 invalid",
+		},
+		"message with JSON escapes": {
+			raw(400, `{"code":"invalid","message":"\u0064ph_0123456789abcdef"}%.0s`),
+			session.ErrRefused, "open the job session: the server answered 400 invalid",
+		},
+		"message in base64": {
+			refused(&protocol.Error{
+				Code: "invalid", Message: base64.StdEncoding.EncodeToString([]byte(handoff)), Supported: "",
+			}), session.ErrRefused, "open the job session: the server answered 400 invalid",
+		},
+		"code": {
+			refused(&protocol.Error{Code: handoff, Message: "", Supported: ""}),
+			session.ErrRefused, "open the job session: the server answered 400 unknown",
+		},
+		"supported": {
+			refused(&protocol.Error{Code: "version-unsupported", Message: "", Supported: handoff}),
+			session.ErrVersionUnsupported, "open the job session: the server answered 400 version-unsupported",
+		},
+		"no protocol body": {
+			raw(404, "cannot read %s"), session.ErrRefused, "open the job session: the server answered 404",
+		},
+		"success with no session": {
+			raw(200, "cannot read %s"), session.ErrRefused,
+			"the server refused the call: the answer to the session exchange is not a session",
+		},
+		"transport error": {
+			func(*session.Request) (*session.Response, error) {
+				return nil, fmt.Errorf("%w: malformed answer %q", errReset, handoff)
+			}, errReset,
+			`the server is not available: POST /runner/v1/session: connection reset: malformed answer "[masked]"`,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := session.Open(t.Context(), client(newFake(t, tc.answer)), handoff)
+			if !errors.Is(err, tc.want) || err.Error() != tc.text {
+				t.Fatalf("Open = %v, want %q", err, tc.text)
 			}
 		})
 	}
