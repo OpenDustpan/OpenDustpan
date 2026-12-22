@@ -35,6 +35,7 @@ and corresponding digest, server summary and separate Dusty text.
 - **WHEN** the same person answers in a live console session without an agent
 - **THEN** deny grants nothing and allow binds only the selected steps to their displayed scope
 - **AND** Dusty can propose and read state only. A token answer, other person, changed plan, stale session or replay cannot change the decision and gets one denial
+- **AND** when one selected step changed, the server refuses the whole selection, names the changed step and offers the new selection in one step
 
 ### Requirement: Limit each approval
 

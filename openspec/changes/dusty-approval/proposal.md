@@ -64,27 +64,33 @@ decisions below are owner-tagged. The PM set the hours bounds in 402 D3.
   narrows machine job approval to “only when the approval requirement names its principal by stable ID”.
   That separate job check grants no right to answer Dusty.
 
-## Open questions
+## Decisions of the lead
 
 The rules without a mark in this change come from the decisions in "ADR check".
-No decision covers questions 2 to 5. The text of the draft is a proposal there.
+The lead decided these points on 2026-12-22:
 
-1. What is the outcome of the pending review and ADR for RFC 142? The owner
-   answered its questions on 2026-12-19. The lead decides when the ADR lands.
-2. Which events keep a Dusty session open? RFC 139 item 5 says only "no
-   activity". The draft counts the messages and the answers of the person. It
-   does not count polls, retries or the turns of Dusty. The owner decides.
-3. What happens to a batch when one selected step changed? RFC 139 item 10 does
-   not say. The draft refuses the whole selection. The owner decides.
-4. Does "no expiry" for an always approval need an explicit permission of the
+- Only the messages and the answers of the person count as activity. A session
+  must not stay open because Dusty works. RFC 139 item 5 says only "no activity".
+- The server refuses the whole selection of a batch when one selected step
+  changed. The steps can depend on each other, and the person approved them
+  together. The refusal names the changed step. It offers the new selection in
+  one step. RFC 139 item 10 does not cover this case.
+- The lead agrees to the new capability `dusty-approval`. The withdrawn proposal
+  required this agreement.
+
+## Out of scope
+
+- Outside clients. ADR 402 decision 6 (owner) gives them this model, with the
+  token family as the session. They need a change of their own: #5597.
+
+## Open questions
+
+1. Does "no expiry" for an always approval need an explicit permission of the
    administrator? ADR 402 decision 2 offers "no expiry" and caps the longest
    expiry. It does not say how the cap treats "no expiry". The draft requires
    the permission. The owner decides.
-5. Which change covers outside clients? ADR 402 decision 6 (owner) gives them
-   this model now. This change excludes them and no other change names them.
-   The PM decides.
-6. Does the PM agree to the new capability `dusty-approval`? The withdrawn
-   proposal set this condition. The PM decides.
-7. Can each scenario fail on main for the intended reason? The implementation
+2. What is the outcome of the pending review and ADR for RFC 142? The owner
+   answered its questions on 2026-12-19. The lead decides when the ADR lands.
+3. Can each scenario fail on main for the intended reason? The implementation
    author must supply the tests and evidence in [tasks](tasks.md) and complete
    the concrete interface contracts before implementation review.

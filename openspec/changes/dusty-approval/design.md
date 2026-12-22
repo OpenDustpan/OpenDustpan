@@ -50,8 +50,9 @@ storing the credential. The run, conversation and source have separate IDs.
 
 ### Proposed defaults for review
 
-These choices are inferences for this draft. No decision covers them. The
-[open questions](proposal.md#open-questions) name who decides each one.
+The lead decided the activity rule and the batch rule on 2026-12-22. The
+permission for no expiry is an [open question](proposal.md#open-questions) for
+the owner. The other choices are inferences for this draft.
 
 - Count accepted person messages and answers as activity. Polls, retries
   and Dusty's own turns cannot keep a session open. At equality the deadline
@@ -63,7 +64,8 @@ These choices are inferences for this draft. No decision covers them. The
   Require explicit administrator permission for no expiry. If the default
   is unavailable, require a valid selection. Never substitute a duration.
 - Check every selected step before accepting a batch. Refuse the whole
-  selection if one step changed. A person can retry steps individually.
+  selection if one step changed. Name the changed step and offer the new
+  selection in one step.
   This keeps the server summary and actual consent together.
 
 [RFC 139's comparison](../../../docs/rfc/0139-dusty-acts-on-short-approvals.md#research-how-coding-harnesses-control-autonomy)
