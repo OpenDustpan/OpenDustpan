@@ -34,7 +34,9 @@ const (
 	PortObjects  Port = "Objects"
 	PortSettings Port = "Settings"
 	PortStore    Port = "Store"
-	PortRecords  Port = "Records"
+	// PortOwnershipRules is gate.OwnershipRules, the port with the replace.
+	PortOwnershipRules Port = "OwnershipRules"
+	PortRecords        Port = "Records"
 )
 
 // Kind names one kind of gate.Objects. A case of PortObjects with no kind
@@ -575,6 +577,16 @@ func ownershipAndPathCases(fx *fixtures) []StoreCase {
 			Policies: nil,
 			Want:     gate.ErrInvalid,
 			Checks:   "Put of an ownership rule that gate.OwnershipRule.Validate refuses returns the same sentinel, ErrInvalid or ErrLimit, stores nothing and appends no entry. A rule with entries reads back with the same entries in the same order.",
+		},
+		{
+			Name:     "ownership-rule-replace",
+			Port:     PortOwnershipRules,
+			Method:   gate.OwnershipRules.Replace,
+			Kinds:    nil,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: nil,
+			Want:     gate.ErrConflict,
+			Checks:   "Replace over a rule that was deleted and made again with the same version returns ErrConflict, stores nothing and appends no entry. Over the stored rule it returns the next version.",
 		},
 		{
 			Name:     "ownership-rule-of-wider-scope-shadow",

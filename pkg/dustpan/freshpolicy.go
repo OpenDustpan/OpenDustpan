@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strconv"
 
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
@@ -33,6 +34,39 @@ func tokenFreshGuardOf(cfg *settings) (freshstep.Guard, error) {
 	}
 
 	return freshstep.NewGuard(freshPolicyOf(cfg), tokenFreshCheck(policies, cfg.now, cfg.logger))
+}
+
+// gateFreshGuardOf returns the fresh step guard of the gate configuration
+// service of cfg. Its policy is the one of freshPolicyOf.
+func gateFreshGuardOf(cfg *settings) (freshstep.Guard, error) {
+	policies, err := newSessionPolicyService(cfg)
+	if err != nil {
+		return freshstep.Guard{}, err
+	}
+
+	return freshstep.NewGuard(freshPolicyOf(cfg), gateFreshCheck(tokenFreshCheck(policies, cfg.now, cfg.logger)))
+}
+
+// gateFreshCheck returns the check of a fresh step for a change of the gate
+// configuration: recent reads the time of the sign-in, and the step check of the
+// request reads its kind. A recent sign-in can be no fresh step, for example a
+// password of a person who has a passkey.
+//
+// Defense in depth: the two checks both run, and neither relies on the other.
+func gateFreshCheck(
+	recent func(ctx context.Context, subject string) error,
+) func(ctx context.Context, subject string) error {
+	return func(ctx context.Context, subject string) error {
+		if err := recent(ctx, subject); err != nil {
+			return err
+		}
+
+		if err := sessionauth.RequireStep(ctx); err != nil {
+			return fmt.Errorf("%w: %w", errTokenFreshStep, err)
+		}
+
+		return nil
+	}
 }
 
 // freshPolicyOf returns the policy that each layer asks before it needs a

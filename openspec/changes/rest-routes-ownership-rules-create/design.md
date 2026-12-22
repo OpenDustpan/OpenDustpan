@@ -26,7 +26,7 @@ No new tool and no new analyzer. The unexported ownership rule record keeps its 
 | --- | --- | --- |
 | HTTP handler | Handler checks sign-in, authorization action on the scope object, ETag If-Match, JSON shape and size limit before it calls the service. | Send a stale If-Match, an unknown field and an oversize body directly at the handler; each is refused and the stored rule is unchanged. |
 | service | Service holds the weakens check, the `enforce`-mode check and the fresh-authentication check at the point of use for each write, independent of the handler. | Call the service write with an access token that weakens the rule, and one that tightens a rule in `enforce` mode, while the handler check is bypassed; the service refuses each with 403 mfa.fresh-step-required. |
-| port adapter | Store write runs in the namespace fence transaction with a version compare; a concurrent winner makes the loser fail with no partial write. | Race two puts with the same ETag directly at the port; one wins and the other gets a version conflict with no lost update. |
+| port adapter | Store write runs in the namespace fence transaction with a version compare, and a replace also compares the stored rule with the rule that the service read, because a delete and a new create give version 1 again; a concurrent winner makes the loser fail with no partial write. | Race two puts with the same ETag directly at the port; one wins and the other gets a version conflict with no lost update. |
 
 ## Diagrams
 

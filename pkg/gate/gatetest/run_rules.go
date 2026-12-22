@@ -27,6 +27,7 @@ func ruleRunners() map[string]runner {
 		"rule-of-final-gate-needs-reason":      once(caseRuleOfFinalGate),
 		"ownership-rule-fields-must-be-valid":  once(caseOwnershipFieldsValid),
 		"ownership-rule-of-wider-scope-shadow": once(caseOwnershipWiderShadow),
+		"ownership-rule-replace":               once(caseOwnershipReplace),
 		"ownership-rule-over-narrower-rule":    once(caseOwnershipOverNarrower),
 		"path-set-fields-must-be-valid":        once(casePathSetFieldsValid),
 		"path-set-of-wider-scope-shadow":       once(casePathSetWiderShadow),
@@ -429,8 +430,8 @@ func caseRuleOfFinalGate(t *testing.T, e *env) {
 	wantErr(t, "Delete(rule of a final gate, no reason)", err, gate.ErrFinal)
 }
 
-// casePathSetFieldsValid sends one path set for each guard of the validation to
-// the port, as a caller that skips the service would.
+// caseOwnershipFieldsValid sends one ownership rule for each guard of the
+// validation to the port, as a caller that skips the service would.
 func caseOwnershipFieldsValid(t *testing.T, e *env) {
 	t.Helper()
 
@@ -499,6 +500,53 @@ func caseOwnershipFieldsValid(t *testing.T, e *env) {
 	}
 }
 
+// caseOwnershipReplace proves that a replace names the rule that it replaces: a
+// rule that was deleted and made again has the same version and is another rule.
+func caseOwnershipReplace(t *testing.T, e *env) {
+	t.Helper()
+
+	rules := e.h.Store.OwnershipRules()
+	first := sample[gate.OwnershipRule](t, e.fx.acme, "owners-net", "one")
+
+	_, err := rules.Put(t.Context(), first, 0, e.acme, entry("acme"))
+	mustNil(t, "Put(first rule)", err)
+
+	read, err := rules.Get(t.Context(), e.fx.acme, "owners-net")
+	mustNil(t, "Get(first rule)", err)
+
+	mustNil(t, "Delete(first rule)", rules.Delete(t.Context(), read.Ref(), e.acme, entry("acme")))
+
+	second := first
+	second.Mode, second.Count = gate.ModeEnforce, 3
+
+	_, err = rules.Put(t.Context(), second, 0, e.acme, entry("acme"))
+	mustNil(t, "Put(second rule)", err)
+
+	next := first
+	next.Paths = []string{"live/**"}
+
+	_, err = rules.Replace(t.Context(), next, read, e.acme, entry("acme"))
+	wantErr(t, "Replace(over the first rule)", err, gate.ErrConflict)
+	e.wantEntries("acme", 3)
+
+	read, err = rules.Get(t.Context(), e.fx.acme, "owners-net")
+	mustNil(t, "Get(second rule)", err)
+
+	other := read
+	other.ID = "owners-dns"
+	_, err = rules.Replace(t.Context(), next, other, e.acme, entry("acme"))
+	wantErr(t, "Replace(over a rule with another ID)", err, gate.ErrInvalid)
+
+	v, err := rules.Replace(t.Context(), next, read, e.acme, entry("acme"))
+	mustNil(t, "Replace(over the second rule)", err)
+
+	if v != 2 {
+		t.Fatalf("Replace() = %d, want 2", v)
+	}
+}
+
+// casePathSetFieldsValid sends one path set for each guard of the validation to
+// the port, as a caller that skips the service would.
 func casePathSetFieldsValid(t *testing.T, e *env) {
 	t.Helper()
 

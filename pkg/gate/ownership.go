@@ -87,7 +87,7 @@ func (r OwnershipRule) Validate() error {
 // hiddenInCondition reports whether r can make a condition look different from
 // what it does. A condition can hold line breaks and tabs.
 func hiddenInCondition(r rune) bool {
-	return ident.IsHiddenRuneExcept(r, '\n', '\r', '\t')
+	return ident.IsHiddenRuneExcept(r, '\n', '\t')
 }
 
 // validateEntries checks the when of an ownership rule. The message names the

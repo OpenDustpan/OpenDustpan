@@ -66,7 +66,7 @@ func TestOwnershipWeaken(t *testing.T) {
 		next := storedRule()
 		tt.edit(&next)
 
-		step := gate.OwnershipChangeStep(storedRule(), next)
+		step := gate.OwnershipChangeStepForTest(storedRule(), next)
 		if step.Weaker != tt.weaker || step.Needed() != tt.weaker || step.Enforced || len(step.Auto) != 0 {
 			t.Errorf("%s: step = %+v, want weaker %v only", name, step, tt.weaker)
 		}
@@ -85,14 +85,14 @@ func TestOwnershipWeakenMode(t *testing.T) {
 		step             gate.OwnershipStep
 		enforced, weaker bool
 	}{
-		"evaluate to evaluate":   {gate.OwnershipChangeStep(evaluate, evaluate), false, false},
-		"evaluate to enforce":    {gate.OwnershipChangeStep(evaluate, enforce), true, false},
-		"enforce to enforce":     {gate.OwnershipChangeStep(enforce, enforce), true, false},
-		"enforce to evaluate":    {gate.OwnershipChangeStep(enforce, evaluate), true, true},
-		"unknown to evaluate":    {gate.OwnershipChangeStep(unknown, evaluate), true, true},
-		"create in enforce mode": {gate.OwnershipCreateStep(enforce), false, false},
-		"delete in evaluate":     {gate.OwnershipDeleteStep(evaluate), false, true},
-		"delete in enforce":      {gate.OwnershipDeleteStep(enforce), true, true},
+		"evaluate to evaluate":   {gate.OwnershipChangeStepForTest(evaluate, evaluate), false, false},
+		"evaluate to enforce":    {gate.OwnershipChangeStepForTest(evaluate, enforce), true, false},
+		"enforce to enforce":     {gate.OwnershipChangeStepForTest(enforce, enforce), true, false},
+		"enforce to evaluate":    {gate.OwnershipChangeStepForTest(enforce, evaluate), true, true},
+		"unknown to evaluate":    {gate.OwnershipChangeStepForTest(unknown, evaluate), true, true},
+		"create in enforce mode": {gate.OwnershipCreateStepForTest(enforce), false, false},
+		"delete in evaluate":     {gate.OwnershipDeleteStepForTest(evaluate), false, true},
+		"delete in enforce":      {gate.OwnershipDeleteStepForTest(enforce), true, true},
 	} {
 		if tt.step.Enforced != tt.enforced || tt.step.Weaker != tt.weaker ||
 			tt.step.Needed() != (tt.enforced || tt.weaker) {
@@ -128,17 +128,31 @@ func TestOwnershipAutoEntries(t *testing.T) {
 		"never added before auto":    {[]gate.OwnershipEntry{never("a"), never("x"), auto("b"), never("c")}, []int{2}},
 		"unknown result counts":      {append(slices.Clone(stored), gate.OwnershipEntry{If: "d", Result: "x"}), []int{3}},
 	} {
-		step := gate.OwnershipChangeStep(storedRule(stored...), storedRule(tt.next...))
+		step := gate.OwnershipChangeStepForTest(storedRule(stored...), storedRule(tt.next...))
 		if !slices.Equal(step.Auto, tt.want) || step.Needed() != (len(tt.want) > 0) {
 			t.Errorf("%s: step = %+v, want the entries %v only", name, step, tt.want)
 		}
 	}
 
-	if got := gate.OwnershipCreateStep(storedRule(stored...)); !slices.Equal(got.Auto, []int{1}) || !got.Needed() {
+	got := gate.OwnershipCreateStepForTest(storedRule(stored...))
+	if !slices.Equal(got.Auto, []int{1}) || !got.Needed() {
 		t.Errorf("the step of a create = %+v, want the entry 1", got)
 	}
 
-	if got := gate.OwnershipCreateStep(storedRule(never("a"))); got.Needed() {
+	if got := gate.OwnershipCreateStepForTest(storedRule(never("a"))); got.Needed() {
 		t.Errorf("the step of a create with never entries = %+v, want none", got)
+	}
+}
+
+// TestOwnershipWeakenNoIDs proves that two lists of approvers with no stable ID
+// are never the same list: the names alone do not say who can approve.
+func TestOwnershipWeakenNoIDs(t *testing.T) {
+	t.Parallel()
+
+	r := storedRule()
+	r.Approvers.GroupIDs, r.Approvers.UserIDs = nil, nil
+
+	if step := gate.OwnershipChangeStepForTest(r, r); !step.Weaker {
+		t.Errorf("step = %+v, want a write that can be weaker", step)
 	}
 }

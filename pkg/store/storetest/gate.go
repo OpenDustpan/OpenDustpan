@@ -171,6 +171,17 @@ func RunGate(t *testing.T, newStore GateFactory) {
 		testGatePurgeChangeCap(t, newStore(t))
 	})
 
+	t.Run("a unit cannot join a collection that holds an ownership rule or a path set with its ID", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range gateUnitCases() {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				testGateJoinSameID(t, newStore(t), tc)
+			})
+		}
+	})
+
 	t.Run("a unit with a gate cannot join a collection whose final gate has its ID", func(t *testing.T) {
 		t.Parallel()
 
@@ -1395,6 +1406,90 @@ func testGateRenameToUsedName(t *testing.T, s GateStore) {
 	limits, err := s.AccessLimits().List(t.Context(), otherScope)
 	if err != nil || len(limits) != 1 {
 		t.Fatalf("access limits of the renamed unit = %d, %v, want 1", len(limits), err)
+	}
+}
+
+// testGateJoinSameID moves a unit into two collections. The first one holds an
+// ownership rule with the ID of a rule of the unit, and the second one a path set
+// with the ID of a path set of the unit.
+func testGateJoinSameID(t *testing.T, s GateStore, tc gateUnitCase) {
+	t.Helper()
+
+	d := gateDomain{s: s}
+
+	fence, err := d.CreateNamespace(t.Context(), "acme")
+	if err != nil {
+		t.Fatalf("CreateNamespace() = %v", err)
+	}
+
+	if err = d.CreateUnit(t.Context(), "acme", tc.tool, tc.unit, ""); err != nil {
+		t.Fatalf("CreateUnit() = %v", err)
+	}
+
+	unit, err := gate.UnitScope("acme", tc.tool, tc.unit)
+	if err != nil {
+		t.Fatalf("UnitScope() = %v", err)
+	}
+
+	for _, name := range []collection.Name{"rules", "sets", "free"} {
+		if err = d.CreateCollection(t.Context(), "acme", name); err != nil {
+			t.Fatalf("CreateCollection(%s) = %v", name, err)
+		}
+	}
+
+	putSharedIDs(t, s, unit, fence)
+
+	for _, name := range []collection.Name{"rules", "sets"} {
+		target, gerr := s.GetCollection(t.Context(), collection.Ref{Namespace: "acme", Name: name})
+		if gerr != nil {
+			t.Fatalf("GetCollection(%s) = %v", name, gerr)
+		}
+
+		move := collection.Move{
+			Unit: collection.UnitRef{Namespace: "acme", Tool: tc.tool, Name: tc.unit}, From: "", To: target.Ref,
+			ToID: target.ID, EndsLock: false,
+		}
+
+		err = s.SetUnitCollection(t.Context(), move, fence, gateEntry("acme", "unit:set-collection"))
+		if !errors.Is(err, gate.ErrInvalid) {
+			t.Fatalf("SetUnitCollection(%s) = %v, want ErrInvalid", name, err)
+		}
+	}
+
+	if err = d.MoveUnit(t.Context(), "acme", tc.tool, tc.unit, "free"); err != nil {
+		t.Fatalf("MoveUnit(free) = %v", err)
+	}
+}
+
+// putSharedIDs stores the ownership rule shared in unit and in the collection
+// rules, and the path set shared in unit and in the collection sets.
+func putSharedIDs(t *testing.T, s GateStore, unit gate.Scope, fence namespace.Fence) {
+	t.Helper()
+
+	en := gateEntry("acme", "namespace:manage-gates")
+
+	for _, scope := range []gate.Scope{unit, gate.CollectionScope("acme", "rules")} {
+		if _, err := s.OwnershipRules().Put(t.Context(), joinRule(scope), 0, fence, en); err != nil {
+			t.Fatalf("Put(ownership rule at %s) = %v", scope, err)
+		}
+	}
+
+	for _, scope := range []gate.Scope{unit, gate.CollectionScope("acme", "sets")} {
+		set := gate.PathSet{Scope: scope, ID: "shared", Version: 0, Globs: []string{"net/**"}}
+		if _, err := s.PathSets().Put(t.Context(), set, 0, fence, en); err != nil {
+			t.Fatalf("Put(path set at %s) = %v", scope, err)
+		}
+	}
+}
+
+// joinRule returns the ownership rule shared of scope.
+func joinRule(scope gate.Scope) gate.OwnershipRule {
+	return gate.OwnershipRule{
+		Scope: scope, ID: "shared", Version: 0, Mode: gate.ModeEvaluate, Paths: nil, When: nil,
+		Approvers: gate.Approvers{
+			Groups: []string{"net"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil,
+		},
+		Count: 1, FreshAuth: gate.NoFreshAuth(), Reads: nil,
 	}
 }
 

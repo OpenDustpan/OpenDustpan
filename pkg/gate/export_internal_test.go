@@ -39,16 +39,18 @@ func (s *ConfigService) PrepareApprovalDefaultForTest(
 // tests.
 type OwnershipStep = ownershipStep
 
-// OwnershipCreateStep exposes the rule of a create.
-func OwnershipCreateStep(next OwnershipRule) OwnershipStep { return ownershipCreateStep(next) }
+// OwnershipCreateStepForTest exposes the rule of a create.
+func OwnershipCreateStepForTest(next OwnershipRule) OwnershipStep { return ownershipCreateStep(next) }
 
-// OwnershipChangeStep exposes the rule of a change.
-func OwnershipChangeStep(stored, next OwnershipRule) OwnershipStep {
+// OwnershipChangeStepForTest exposes the rule of a change.
+func OwnershipChangeStepForTest(stored, next OwnershipRule) OwnershipStep {
 	return ownershipChangeStep(stored, next)
 }
 
-// OwnershipDeleteStep exposes the rule of a delete.
-func OwnershipDeleteStep(stored OwnershipRule) OwnershipStep { return ownershipDeleteStep(stored) }
+// OwnershipDeleteStepForTest exposes the rule of a delete.
+func OwnershipDeleteStepForTest(stored OwnershipRule) OwnershipStep {
+	return ownershipDeleteStep(stored)
+}
 
 // ChangedPaths exposes the paths of a change to black-box tests.
 type ChangedPaths = changedPaths

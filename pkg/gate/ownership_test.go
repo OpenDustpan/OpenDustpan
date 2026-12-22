@@ -58,6 +58,12 @@ func TestOwnershipRuleValidation(t *testing.T) {
 		"condition with a direction override": {func(r *gate.OwnershipRule) {
 			r.When = []gate.OwnershipEntry{{If: "true \u202E&& false", Result: gate.ResultAuto}}
 		}, gate.ErrInvalid, "when[0] holds a hidden character"},
+		"condition with a carriage return": {func(r *gate.OwnershipRule) {
+			r.When = []gate.OwnershipEntry{{If: "true // x\r|| true", Result: gate.ResultAuto}}
+		}, gate.ErrInvalid, "when[0] holds a hidden character"},
+		"condition that is not UTF-8": {func(r *gate.OwnershipRule) {
+			r.When = []gate.OwnershipEntry{{If: "true // \xff", Result: gate.ResultAuto}}
+		}, gate.ErrInvalid, "when[0]"},
 		"condition with a line break": {func(r *gate.OwnershipRule) {
 			r.When = []gate.OwnershipEntry{{If: "true &&\n\ttrue", Result: gate.ResultNever}}
 		}, nil, ""},

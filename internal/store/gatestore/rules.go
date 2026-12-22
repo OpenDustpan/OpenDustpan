@@ -404,11 +404,61 @@ func ParseScope(key string) (gate.Scope, error) {
 	return scope, nil
 }
 
-// CheckJoin returns gate.ErrFinal when the unit holds a gate with the ID of a
-// final gate of the collection. A unit that joins a collection falls under its
-// final gates, so it must not shadow one. Put enforces the same rule when a
-// scope gets a final gate.
+// CheckJoin runs the checks across scopes for a unit that joins a collection. It
+// returns gate.ErrFinal when the unit holds a gate with the ID of a final gate of
+// the collection: the unit falls under its final gates, so it must not shadow
+// one. It returns gate.ErrInvalid when the two scopes hold an ownership rule or a
+// path set with the same ID, because one ID names one object in a chain. Put
+// enforces the same rules.
 func CheckJoin(ctx context.Context, tx Tx, unit, coll gate.Scope) error {
+	if err := checkJoinFinal(ctx, tx, unit, coll); err != nil {
+		return err
+	}
+
+	for _, kind := range []string{KindOwnershipRule, RefPathSet} {
+		id, found, err := sharedID(ctx, tx, kind, unit, coll)
+		if err != nil {
+			return err
+		}
+
+		if found {
+			return fmt.Errorf("%w: the unit and the collection %s both hold the %s %s",
+				gate.ErrInvalid, coll.Key(), kind, id)
+		}
+	}
+
+	return nil
+}
+
+// sharedID returns the first ID of an object of kind that both scopes hold.
+func sharedID(ctx context.Context, tx Tx, kind string, unit, coll gate.Scope) (string, bool, error) {
+	held, err := tx.List(ctx, unit, kind)
+	if err != nil || len(held) == 0 {
+		return "", false, err
+	}
+
+	joined, err := tx.List(ctx, coll, kind)
+	if err != nil {
+		return "", false, err
+	}
+
+	ids := make(map[string]bool, len(joined))
+	for _, row := range joined {
+		ids[row.ID] = true
+	}
+
+	for _, row := range held {
+		if ids[row.ID] {
+			return row.ID, true, nil
+		}
+	}
+
+	return "", false, nil
+}
+
+// checkJoinFinal returns gate.ErrFinal when unit holds a gate with the ID of a
+// final gate of coll.
+func checkJoinFinal(ctx context.Context, tx Tx, unit, coll gate.Scope) error {
 	held, err := tx.List(ctx, unit, KindGate)
 	if err != nil {
 		return err

@@ -96,7 +96,7 @@ func (s *ConfigService) PutOwnershipRule(
 		return OwnershipRule{}, err
 	}
 
-	step, err := s.stepOf(ctx, r, prev)
+	stored, step, err := s.stepOf(ctx, r, prev)
 	if err != nil {
 		return OwnershipRule{}, err
 	}
@@ -114,16 +114,12 @@ func (s *ConfigService) PutOwnershipRule(
 	}
 
 	key := "ownership-rule/" + string(r.ID)
-	entry.Changes = append(putChanges(key, prev), autoChanges(key, r.When, step.Auto)...)
+	entry.Changes = append(putChanges(key, prev), ownershipChanges(key, stored, r, step.Auto)...)
 
-	// The store compares prev in the transaction of the write, so the step above
-	// is the step of the rule that this write replaces.
-	version, err := s.store.OwnershipRules().Put(ctx, r, prev, fence, entry)
+	r.Version, err = s.storeOwnership(ctx, r, stored, fence, entry)
 	if err != nil {
-		return OwnershipRule{}, fmt.Errorf("store the ownership rule: %w", err)
+		return OwnershipRule{}, err
 	}
-
-	r.Version = version
 
 	return r, nil
 }
@@ -155,11 +151,51 @@ func (s *ConfigService) DeleteOwnershipRule(ctx context.Context, ref ObjectRef, 
 	})
 }
 
+// storeOwnership stores r over stored, or as a new rule when stored is nil, and
+// returns the new version. The store compares the rule stored in the transaction
+// of the write, so the step of the write is the step of the rule that it replaces.
+func (s *ConfigService) storeOwnership(
+	ctx context.Context, r OwnershipRule, stored *OwnershipRule, fence namespace.Fence, e audit.Entry,
+) (int64, error) {
+	var (
+		version int64
+		err     error
+	)
+
+	if stored == nil {
+		version, err = s.store.OwnershipRules().Put(ctx, r, 0, fence, e)
+	} else {
+		version, err = s.store.OwnershipRules().Replace(ctx, r, *stored, fence, e)
+	}
+
+	if err != nil {
+		return 0, fmt.Errorf("store the ownership rule: %w", err)
+	}
+
+	return version, nil
+}
+
 // checkEntries type-checks each entry of r against the fact schema of
 // change.planned, and returns the path sets that the entries read. The error
 // names the position of the entry.
 func (s *ConfigService) checkEntries(ctx context.Context, r OwnershipRule) ([]ID, error) {
 	version := SchemaVersion{Subject: string(PointChangePlanned), Major: 1, Minor: 0}
+
+	// Each name costs one more check of the engine, so the limit holds for the
+	// rule and not for each entry.
+	named := 0
+	for _, e := range r.When {
+		named += len(namedPathSets(e.If))
+	}
+
+	if named > MaxPathSetsPerScope {
+		return nil, fmt.Errorf(
+			"%w: the entries name path sets %d times, above %d",
+			ErrLimit,
+			named,
+			MaxPathSetsPerScope,
+		)
+	}
 
 	var reads []ID
 
@@ -180,19 +216,21 @@ func (s *ConfigService) checkEntries(ctx context.Context, r OwnershipRule) ([]ID
 	return slices.Compact(reads), nil
 }
 
-// stepOf returns the step of the write that stores r over the version
-// prev.
-func (s *ConfigService) stepOf(ctx context.Context, r OwnershipRule, prev int64) (ownershipStep, error) {
+// stepOf returns the rule that the write of r over the version prev replaces, or
+// nil for a new rule, and the step of the write.
+func (s *ConfigService) stepOf(
+	ctx context.Context, r OwnershipRule, prev int64,
+) (*OwnershipRule, ownershipStep, error) {
 	if prev == 0 {
-		return ownershipCreateStep(r), nil
+		return nil, ownershipCreateStep(r), nil
 	}
 
 	stored, err := s.storedOwnership(ctx, ObjectRef{Scope: r.Scope, ID: r.ID, Version: prev})
 	if err != nil {
-		return ownershipStep{}, err
+		return nil, ownershipStep{}, err
 	}
 
-	return ownershipChangeStep(stored, r), nil
+	return &stored, ownershipChangeStep(stored, r), nil
 }
 
 // storedOwnership returns the stored rule ref, or ErrConflict for another
@@ -232,17 +270,37 @@ func (s *ConfigService) requireStep(ctx context.Context, step ownershipStep) err
 	return nil
 }
 
-// autoChanges returns the audit change of each auto entry that a write adds or
-// changes. It names the entry by its position and holds its condition, without
-// hidden characters.
-func autoChanges(key string, entries []OwnershipEntry, auto []int) []audit.Change {
-	out := make([]audit.Change, 0, len(auto))
+// ownershipChanges returns the audit changes of a write of next over stored,
+// which is nil for a new rule: the mode when it changes, and each auto entry that
+// the write adds or changes, at the positions auto. The old value of an auto entry
+// is the entry that stored holds at the position. A condition keeps its line
+// breaks, because a comment ends at one: Validate refuses each other hidden
+// character.
+func ownershipChanges(key string, stored *OwnershipRule, next OwnershipRule, auto []int) []audit.Change {
+	out := make([]audit.Change, 0, len(auto)+1)
+
+	if stored != nil && stored.Mode != next.Mode {
+		out = append(out, audit.Change{
+			Key: key + ".mode", Old: new(string(stored.Mode)), New: string(next.Mode), Layer: "", TakesEffect: "",
+		})
+	}
 
 	for _, i := range auto {
-		out = append(out, audit.Change{
-			Key: key + ".when[" + strconv.Itoa(i) + "].auto", Old: nil, New: cleanText(entries[i].If),
-			Layer: "", TakesEffect: "",
-		})
+		change := audit.Change{
+			Key: key + ".when[" + strconv.Itoa(
+				i,
+			) + "].auto",
+			Old:         nil,
+			New:         next.When[i].If,
+			Layer:       "",
+			TakesEffect: "",
+		}
+
+		if stored != nil && i < len(stored.When) {
+			change.Old = new(string(stored.When[i].Result) + ": " + stored.When[i].If)
+		}
+
+		out = append(out, change)
 	}
 
 	return out
