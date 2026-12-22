@@ -10,9 +10,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/store/storefault"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
-	"opendustpan.org/opendustpan/pkg/durable/durabletest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -146,7 +146,7 @@ func TestBackupFailureWhoseAnswerIsLost(t *testing.T) {
 // stuckOps reads the row of a backup before the operation of it ends. The row
 // must be failed by then: the sweep of ended operations is only the fallback.
 type stuckOps struct {
-	durabletest.StuckStore
+	storefault.StuckStore
 
 	reg *fakeRegistry
 	id  backup.ID
@@ -173,7 +173,7 @@ func TestStuckBackupEndsFailed(t *testing.T) {
 		setup := newDurableSetup()
 		id := backup.ID("bkp-stuck")
 		exporter := &stubExporter{sum: testSummary(), data: tableData, err: nil}
-		ops := &stuckOps{StuckStore: durabletest.StuckStore{
+		ops := &stuckOps{StuckStore: storefault.StuckStore{
 			Store: setup.reg.ops, Canceler: nil, Stuck: func(durable.Operation) bool { return true },
 		}, reg: setup.reg, id: id, row: backup.Record{}}
 

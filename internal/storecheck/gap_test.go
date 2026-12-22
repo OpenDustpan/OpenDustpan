@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/store/storefault"
 	"opendustpan.org/opendustpan/internal/storecheck"
 	"opendustpan.org/opendustpan/pkg/durable"
-	"opendustpan.org/opendustpan/pkg/durable/durabletest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -70,7 +70,7 @@ func TestStuckCheckEndsFailed(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t, func(cfg *storecheck.Config) {
-		cfg.Operations = durabletest.StuckStore{
+		cfg.Operations = storefault.StuckStore{
 			Store: cfg.Operations, Canceler: nil, Stuck: func(durable.Operation) bool { return true },
 		}
 	})

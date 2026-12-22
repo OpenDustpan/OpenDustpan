@@ -7,10 +7,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/store/storefault"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
-	"opendustpan.org/opendustpan/pkg/durable/durabletest"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -70,7 +70,7 @@ func testStuckRestore(t *testing.T, newStore RestoreFactory, want stuckRestore) 
 
 	a := r.service(t, workerService{
 		owner: "instance-a", live: nil, maint: nil, blobs: nil, lockWait: 0,
-		ops: durabletest.StuckStore{Store: r.ops, Canceler: canceler, Stuck: func(op durable.Operation) bool {
+		ops: storefault.StuckStore{Store: r.ops, Canceler: canceler, Stuck: func(op durable.Operation) bool {
 			_, done := op.Step(want.after)
 
 			return done || want.after == ""

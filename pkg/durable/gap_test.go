@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/storeerr"
+	"opendustpan.org/opendustpan/internal/store/storefault"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
 )
@@ -336,7 +337,7 @@ func (e stuckEnd) run(t *testing.T) {
 	t.Helper()
 
 	mem := durabletest.NewMem().Store()
-	store := durabletest.StuckStore{Store: mem, Canceler: nil, Stuck: func(durable.Operation) bool { return true }}
+	store := storefault.StuckStore{Store: mem, Canceler: nil, Stuck: func(durable.Operation) bool { return true }}
 	op := start(t, mem, "k")
 	cfg := testConfig(store, "a", newRecorder().step("one", nil))
 	ended := 0

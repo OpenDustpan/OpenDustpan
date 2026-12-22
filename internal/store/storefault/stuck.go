@@ -1,4 +1,4 @@
-package durabletest
+package storefault
 
 import (
 	"context"
