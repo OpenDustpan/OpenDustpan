@@ -775,8 +775,10 @@ Each answer with a status of 400 or more has the body
 | `retired` | 403 | An administrator retired the runner. |
 | `grant-lost` | 403 | The starter of the job is disabled, or no longer holds the action that starts the job. |
 | `not-found` | 404 | The token, the pool or the claim is not known. |
+| `no-upstream` | 404 | The pool has no upstream credential, or the unit of the claim has no proxy rules. |
 | `claim-lost` | 409 | The claim is not live. The runner stops the work. |
 | `conflict` | 409 | The request conflicts with the state of the server. |
 | `plan-stale` | 409 | The plan read an old state version, and the phase failed. Or the plan to apply is missing, redacted or not valid, and the runner stops the work. |
+| `rules-not-renderable` | 422 | The server cannot use the stored proxy rules of the unit or its namespace. |
 | `version-unsupported`, `version-ahead` | 426 | The release of the runner is outside the skew. |
 | `rate-limited`, `unavailable` | 429, 503 | Wait for `Retry-After`. |
