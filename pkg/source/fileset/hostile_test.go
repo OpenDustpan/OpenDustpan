@@ -101,6 +101,12 @@ func TestConvertStreamHostile(t *testing.T) {
 	good := gzipped(t, raw)
 	badSum := bytes.Clone(good)
 
+	dirtyPadding := bytes.Clone(raw)
+	dirtyPadding[1000] = 1
+
+	// The first two blocks of an entry with an extended header are that header.
+	pax := tarOf(t, file("é", "x"))
+
 	// The tar writer drops the records of a sparse file, so the test writes them
 	// with another name of the same length and then changes the name.
 	sparse := file("a", "x")
@@ -117,17 +123,23 @@ func TestConvertStreamHostile(t *testing.T) {
 	badSum[len(badSum)-5] ^= 1
 
 	cases := map[string][]byte{
-		"empty":               {},
-		"no gzip":             raw,
-		"no tar":              gzipped(t, bytes.Repeat([]byte("x"), 2048)),
-		"cut stream":          good[:len(good)-9],
-		"cut tar":             gzipped(t, raw[:512]),
-		"sparse file":         gzipped(t, sparseRaw),
-		"wrong sum":           badSum,
-		"data after the end":  gzipped(t, append(bytes.Clone(raw), 0, 0, 1)),
-		"second stream":       append(bytes.Clone(good), good...),
-		"empty second stream": append(bytes.Clone(good), gzipped(t, nil)...),
-		"data after gzip":     append(bytes.Clone(good), 0),
+		"empty":                {},
+		"no gzip":              raw,
+		"no tar":               gzipped(t, bytes.Repeat([]byte("x"), 2048)),
+		"cut stream":           good[:len(good)-9],
+		"cut tar":              gzipped(t, raw[:512]),
+		"no padding":           gzipped(t, raw[:513]),
+		"no end":               gzipped(t, raw[:1024]),
+		"one end block":        gzipped(t, raw[:1536]),
+		"empty stream":         gzipped(t, nil),
+		"data in the padding":  gzipped(t, dirtyPadding),
+		"header with no entry": gzipped(t, append(bytes.Clone(raw[:1024]), pax[:1024]...)),
+		"sparse file":          gzipped(t, sparseRaw),
+		"wrong sum":            badSum,
+		"data after the end":   gzipped(t, append(bytes.Clone(raw), 0, 0, 1)),
+		"second stream":        append(bytes.Clone(good), good...),
+		"empty second stream":  append(bytes.Clone(good), gzipped(t, nil)...),
+		"data after gzip":      append(bytes.Clone(good), 0),
 	}
 
 	for name, archive := range cases {
@@ -510,6 +522,9 @@ func TestUnpackLastChecks(t *testing.T) {
 	otherHeader := bytes.Clone(raw)
 	otherHeader[106] = '5'
 
+	otherPadding := bytes.Clone(raw)
+	otherPadding[1000] = 1
+
 	otherHash := fileAt("a")
 	otherHash[0].SHA256 = hashOf([]byte("y"))
 
@@ -522,6 +537,7 @@ func TestUnpackLastChecks(t *testing.T) {
 		"hash of the tar":    {fileset.Forge(fileAt("a"), nil, hashOf(nil)), raw, false},
 		"hash of the file":   {fileset.Forge(otherHash, nil, hashOf(raw)), raw, false},
 		"header":             {fileset.Forge(fileAt("a"), nil, hashOf(otherHeader)), otherHeader, false},
+		"padding":            {fileset.Forge(fileAt("a"), nil, hashOf(otherPadding)), otherPadding, false},
 		"byte after the end": {fileset.Forge(fileAt("a"), nil, hashOf(longer)), longer, false},
 	}
 

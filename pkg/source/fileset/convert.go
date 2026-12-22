@@ -13,9 +13,9 @@ import (
 	"strings"
 )
 
-// maxRecordPadding is the zero padding that a tar program can put at the end
-// of an archive.
-const maxRecordPadding = 10_240
+// maxHeader is the most that the headers of one entry take: the padding of the
+// entry before, a long path, a long target and the header itself.
+const maxHeader = 16 << 10
 
 var errOver = errors.New("above the limit")
 
@@ -41,9 +41,9 @@ func Convert(r io.Reader, spool Spool, w io.Writer, p Producer, l Limits) (*Set,
 
 	a := &archive{
 		src:   &source{r: r, err: nil},
-		plain: &capped{r: nil, left: l.tar() + maxRecordPadding, over: false},
+		plain: &capped{r: nil, left: l.tar(), used: 0, inHeader: false, data: false, over: false, long: false},
 		spool: &sink{w: spool, err: nil}, limits: l,
-		items: nil, dirs: nil, offset: 0, count: 0,
+		items: nil, dirs: nil, offset: 0, names: 0, count: 0,
 	}
 	if err := a.read(); err != nil {
 		return nil, err
@@ -76,7 +76,7 @@ func Convert(r io.Reader, spool Spool, w io.Writer, p Producer, l Limits) (*Set,
 	}
 
 	if int64(len(raw)) > l.Manifest {
-		return nil, fmt.Errorf("%w: the manifest has more than %d bytes", ErrLimit, l.Manifest)
+		return nil, tooLargeManifest(l)
 	}
 
 	return &Set{digest: digestOf(raw), manifest: raw, entries: entries, dirs: dirs, tar: ref}, nil
@@ -144,6 +144,9 @@ type archive struct {
 	dirs   []item
 	limits Limits
 	offset int64
+	// names is the size of all paths and targets. The manifest holds each one,
+	// so it is never smaller.
+	names int64
 	// count is the number of entries of every type.
 	count int
 }
@@ -161,12 +164,18 @@ func (a *archive) read() error {
 	a.plain.r = gz
 
 	tr := tar.NewReader(a.plain)
+	// pad is the padding of the entry before.
+	pad := int64(0)
 
 	for {
+		a.plain.startHeader()
+
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
+
+		a.plain.inHeader = false
 
 		if err != nil {
 			return a.failed(err)
@@ -175,19 +184,31 @@ func (a *archive) read() error {
 		if err := a.add(hdr, tr); err != nil {
 			return err
 		}
+
+		pad = 0
+		if hdr.Typeflag == tar.TypeReg {
+			pad = padding(hdr.Size)
+		}
 	}
+
+	// The tar reader also reports the end when the stream only stops.
+	if a.plain.data || a.plain.used != pad+endSize {
+		return fmt.Errorf("%w: the tar file has no end", ErrArchive)
+	}
+
+	a.plain.inHeader = false
 
 	return a.end(in)
 }
 
-// end checks that nothing but zero bytes follows the last entry, and that
+// end checks that nothing but zero bytes follows the end blocks, and that
 // nothing follows the gzip stream. It also makes the gzip reader check its sum.
 func (a *archive) end(in io.ByteReader) error {
 	buf := make([]byte, blockSize)
 
 	for {
 		n, err := a.plain.Read(buf)
-		if slices.ContainsFunc(buf[:n], func(b byte) bool { return b != 0 }) {
+		if hasData(buf[:n]) {
 			return fmt.Errorf("%w: data after the last entry", ErrArchive)
 		}
 
@@ -226,15 +247,30 @@ func (a *archive) add(hdr *tar.Header, content io.Reader) error {
 		Path: hdr.Name, Mode: modeFile, Size: hdr.Size, SHA256: "", Target: "", number: a.count, offset: a.offset,
 	}
 
+	a.names += int64(len(it.Path)) + int64(len(hdr.Linkname))
+	if a.names > a.limits.Manifest {
+		return tooLargeManifest(a.limits)
+	}
+
+	// Defense in depth: newTree checks each path and target too. The checks
+	// here stay, because they stop an entry before its content fills the spool.
 	switch hdr.Typeflag {
 	case tar.TypeReg:
+		if !validPath(it.Path) {
+			return badPath(ErrArchive, it.number)
+		}
+
 		return a.addFile(it, hdr.Mode, content)
 	case tar.TypeSymlink:
 		it.Mode, it.Target = modeSymlink, hdr.Linkname
+		if err := checkEntry(ErrArchive, it, a.limits); err != nil {
+			return err
+		}
+
 		a.items = append(a.items, it)
 	case tar.TypeDir:
 		it.Path = strings.TrimSuffix(it.Path, "/")
-		if !validPath(it.Path) || it.Size != 0 {
+		if !validPath(it.Path) {
 			return refuse(ErrArchive, it.number, "is a directory that is not valid")
 		}
 
@@ -254,7 +290,7 @@ func (a *archive) addFile(it item, mode int64, content io.Reader) error {
 
 	// Defense in depth: newTree checks the two limits too. These checks stay,
 	// because they stop a large file before it fills the spool.
-	if it.Size > a.limits.File {
+	if it.Size > min(a.limits.File, maxTarFile) {
 		return tooLargeFile(it.number, a.limits)
 	}
 
@@ -282,7 +318,9 @@ func (a *archive) failed(err error) error {
 	case a.spool.err != nil:
 		return fmt.Errorf("write the spool: %w", a.spool.err)
 	case a.plain.over:
-		return fmt.Errorf("%w: the archive has more than %d bytes", ErrLimit, a.limits.tar()+maxRecordPadding)
+		return fmt.Errorf("%w: the archive has more than %d bytes", ErrLimit, a.limits.tar())
+	case a.plain.long:
+		return refuse(ErrArchive, a.count+1, "has headers that are too long")
 	default:
 		return fmt.Errorf("%w: %w", ErrArchive, err)
 	}
@@ -300,11 +338,19 @@ func knownRecord(key string) bool {
 	}
 }
 
-// capped fails when its reader gives more than left bytes.
+// capped fails when its reader gives more than left bytes. During a header it
+// also fails above maxHeader bytes: the tar reader takes any number of extended
+// headers for one entry.
 type capped struct {
 	r    io.Reader
 	left int64
+	// used is the number of bytes since the start of the header.
+	used     int64
+	inHeader bool
+	// data reports a byte that is not zero since the start of the header.
+	data bool
 	over bool
+	long bool
 }
 
 func (c *capped) Read(p []byte) (int, error) {
@@ -314,15 +360,30 @@ func (c *capped) Read(p []byte) (int, error) {
 	}
 
 	n, err := c.r.Read(p)
+	c.used += int64(n)
+
 	if int64(n) > c.left {
 		c.over = true
 
 		return 0, errOver
 	}
 
-	c.left -= int64(n)
+	if c.inHeader && c.used > maxHeader {
+		c.long = true
 
-	return n, err //nolint:wrapcheck // A reader passes io.EOF on as it is.
+		return 0, errOver
+	}
+
+	c.left -= int64(n)
+	c.data = c.data || hasData(p[:n])
+
+	return n, readError(err)
+}
+
+func (c *capped) startHeader() { c.used, c.inHeader, c.data = 0, true, false }
+
+func hasData(p []byte) bool {
+	return slices.ContainsFunc(p, func(b byte) bool { return b != 0 })
 }
 
 // sink remembers the error of its writer.

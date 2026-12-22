@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
-	"flag"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,34 +13,37 @@ import (
 	"opendustpan.org/opendustpan/pkg/source/fileset"
 )
 
-//nolint:gochecknoglobals // A flag of the test binary.
-var update = flag.Bool("update", false, "write the golden files")
-
 // TestGolden pins each byte of the format. A change of a golden file changes
-// the digest of every file set, so it needs a new version of the manifest.
+// the digest of every file set, so it needs a new version of the manifest. To
+// write the files again, run the test with UPDATE_GOLDEN=1.
 func TestGolden(t *testing.T) {
 	t.Parallel()
 
+	golden, err := os.OpenRoot("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer closeIt(t, golden)
+
 	set, raw := mustConvert(t, sample()...)
 	for name, got := range map[string]string{
-		"manifest.json": string(set.Manifest()),
-		"digest.txt":    set.Digest(),
-		"tar.hex":       hex.Dump(raw),
+		"manifest.json": string(set.Manifest()) + "\n",
+		"digest.txt":    set.Digest() + "\n",
+		"tar.hex":       hex.Dump(raw) + "\n",
 	} {
-		path := filepath.Join("testdata", name)
-
-		if *update {
-			if err := os.WriteFile(path, []byte(got+"\n"), 0o600); err != nil {
+		if os.Getenv("UPDATE_GOLDEN") != "" {
+			if err := golden.WriteFile(name, []byte(got), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
 
-		want, err := os.ReadFile(path) //nolint:gosec // The path is one of three constants.
+		want, err := golden.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		if got+"\n" != string(want) {
+		if got != string(want) {
 			t.Errorf("%s differs from the golden file:\n%s", name, got)
 		}
 	}

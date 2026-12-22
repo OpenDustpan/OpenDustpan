@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"syscall"
 )
@@ -72,12 +73,12 @@ type unpacker struct {
 
 func (u *unpacker) mkdir(dir string) error {
 	if err := u.root.Mkdir(dir, dirMode); err != nil {
-		return fmt.Errorf("make a directory of the file set: %w", err)
+		return fmt.Errorf("make a directory of the file set: %w", withoutPath(err))
 	}
 
 	// The umask can remove bits from the mode of Mkdir.
 	if err := u.root.Chmod(dir, dirMode); err != nil {
-		return fmt.Errorf("set the mode of a directory of the file set: %w", err)
+		return fmt.Errorf("set the mode of a directory of the file set: %w", withoutPath(err))
 	}
 
 	return nil
@@ -141,21 +142,34 @@ func (u *unpacker) writeFile(e entry, number int) (err error) {
 	// O_NOFOLLOW says the same for a link only.
 	f, err := u.root.OpenFile(e.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, privateMode)
 	if err != nil {
-		return fmt.Errorf("make a file of the file set: %w", err)
+		return failedAt(number, err)
 	}
 
 	defer func() {
 		if cerr := f.Close(); cerr != nil && err == nil {
-			err = fmt.Errorf("write a file of the file set: %w", cerr)
+			err = failedAt(number, cerr)
 		}
 	}()
 
-	h := sha256.New()
-	out := &sink{w: f, err: nil}
+	if cerr := u.content(f, e, number); cerr != nil {
+		return cerr
+	}
 
-	if _, err = io.CopyN(io.MultiWriter(out, h), u.r, e.Size); err != nil {
+	if err = f.Chmod(e.Mode.perm()); err != nil {
+		return failedAt(number, err)
+	}
+
+	return u.expect(make([]byte, padding(e.Size)))
+}
+
+// content copies the content of e to w and checks its hash.
+func (u *unpacker) content(w io.Writer, e entry, number int) error {
+	h := sha256.New()
+	out := &sink{w: w, err: nil}
+
+	if _, err := io.CopyN(io.MultiWriter(out, h), u.r, e.Size); err != nil {
 		if out.err != nil {
-			return fmt.Errorf("write a file of the file set: %w", out.err)
+			return failedAt(number, out.err)
 		}
 
 		return u.failed(err)
@@ -165,27 +179,57 @@ func (u *unpacker) writeFile(e entry, number int) (err error) {
 		return refuse(ErrCorrupt, number, "does not match its hash")
 	}
 
-	if err = f.Chmod(e.Mode.perm()); err != nil {
-		return fmt.Errorf("set the mode of a file of the file set: %w", err)
-	}
-
-	return u.expect(make([]byte, padding(e.Size)))
+	return nil
 }
 
 func (u *unpacker) link(e entry, number int) error {
 	if err := u.root.Symlink(e.Target, e.Path); err != nil {
-		return fmt.Errorf("make a link of the file set: %w", err)
+		return failedAt(number, err)
 	}
 
 	// Defense in depth: Read checks each target. This check does not rely on
 	// it: Stat follows the link and refuses a target outside root.
 	if _, err := u.root.Stat(e.Path); err != nil {
 		if rerr := u.root.Remove(e.Path); rerr != nil {
-			return fmt.Errorf("remove a link of the file set: %w", rerr)
+			return failedAt(number, rerr)
 		}
 
-		return refuse(ErrCorrupt, number, "is a link that does not stay in the file set")
+		return linkError(number, err)
 	}
 
 	return nil
+}
+
+// linkError tells a link that leaves the file set from a failed device. The os
+// package has no value for a path that leaves a root, but that error is not
+// one of the operating system.
+func linkError(number int, err error) error {
+	var errno syscall.Errno
+	if errors.As(err, &errno) && !errors.Is(err, fs.ErrNotExist) {
+		return failedAt(number, err)
+	}
+
+	return refuse(ErrCorrupt, number, "is a link that does not stay in the file set")
+}
+
+// failedAt gives the cause of a failed write of an entry, with no path: a path
+// comes from the archive.
+func failedAt(number int, err error) error {
+	return fmt.Errorf("write entry %d of the file set: %w", number, withoutPath(err))
+}
+
+func withoutPath(err error) error {
+	var (
+		pathErr *fs.PathError
+		linkErr *os.LinkError
+	)
+
+	switch {
+	case errors.As(err, &pathErr):
+		return pathErr.Err
+	case errors.As(err, &linkErr):
+		return linkErr.Err
+	default:
+		return err
+	}
 }

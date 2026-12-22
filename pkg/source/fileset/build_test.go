@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -168,7 +169,11 @@ func digest(raw []byte) string { return "sha256:" + hashOf(raw) }
 func sample() []member {
 	long := "modules/" + string(bytes.Repeat([]byte("a"), 100)) + "/main.tf"
 
+	// The longest path that needs no extended header.
+	exact := "b/" + strings.Repeat("c", 98)
+
 	return []member{
+		file(exact, "exact"), file(exact+"c", "one more"),
 		dir("modules"), dir("empty"),
 		file("main.tf", "resource {}\n"), file("a-b", "x"), file("a/b", ""), script("run.sh", "#!/bin/sh\n"),
 		file(long, "long"), file("modules/é.tf", "not ASCII"),
