@@ -258,13 +258,17 @@ These repeated requests succeed and change nothing:
 - An `UNLOCK` of the HTTP backend with the lock ID of the record, from the holder, after a normal release.
 - An unlock through the TFE-compatible API (`actions/unlock`) from the holder of the record, after a normal release.
 - A force-unlock from the principal that forced the release of the record. For the HTTP backend, this is an `UNLOCK` with the lock ID of the record. For the TFE-compatible API, this is `actions/force-unlock`.
-- A state write of the HTTP backend with the same bytes, from the same holder under the same lock, while that state is the current one.
+
+A state write of the HTTP backend that OpenTofu sends again also succeeds and changes nothing. The server compares it with the current state, not with the record, so it has no time limit. The write must have the same bytes, and come from the same holder under the same lock. The state must still be the current one. If the server cannot read the current state, because the database does not answer, the request gets 503.
 
 A repeated request writes no audit entry, because nothing changes.
 
 After a forced release, an unlock from the original holder gets 409. The holder and the CLI see that another principal released the lock.
 
-One case stays 409. A lock through the TFE-compatible API (`actions/lock`) that OpenTofu sends again gets 409, because the workspace has a lock. That protocol sends no lock ID, so the server cannot tell a repeat from a second run. OpenTofu waits for the time of `-lock-timeout`, and then the command fails. The lock stays. The workspace shows the holder and the time of the lock. Make sure that no other run uses the workspace, and then run `tofu force-unlock <lock id>`.
+Two cases stay 409:
+
+- A state write with no lock (`-lock=false`) that OpenTofu sends again. The write names no lock, so the server cannot tell a repeat from the write of a second run. The first write is stored. Run `tofu plan` to see that the state is current.
+- A lock through the TFE-compatible API (`actions/lock`) that OpenTofu sends again gets 409, because the workspace has a lock. That protocol sends no lock ID, so the server cannot tell a repeat from a second run. OpenTofu waits for the time of `-lock-timeout`, and then the command fails. The lock stays. The workspace shows the holder and the time of the lock. Make sure that no other run uses the workspace, and then run `tofu force-unlock <lock id>`.
 
 ## Database settings for a failover
 
