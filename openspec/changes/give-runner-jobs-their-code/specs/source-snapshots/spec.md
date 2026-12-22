@@ -44,6 +44,14 @@ The transaction of the start of a runner job SHALL store the full commit ID on t
 - **WHEN** the planner of the server sets the commit of a job, and the branch has another head
 - **THEN** the job keeps the commit of the planner with the source `server`
 
+#### Scenario: A commit that the server cannot get
+- **WHEN** a request for a runner job names a commit and no connection
+- **THEN** the answer is 422 `job.unsupported`, and no job exists
+
+#### Scenario: A push after the start
+- **WHEN** a developer starts a plan on a branch, and a push moves the branch before a runner claims the job
+- **THEN** the plan reads the code of the commit of the start, in the directory of the code location
+
 #### Scenario: A start that rolls back
 - **WHEN** the start of a job fails in its transaction
 - **THEN** no snapshot and no fetch exists

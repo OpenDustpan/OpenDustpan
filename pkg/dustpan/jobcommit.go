@@ -96,7 +96,7 @@ func commitError(err error) error {
 //
 // SourceFilter stays nil on a server whose worker does not run the fetch of a
 // source snapshot: an operation that no runner knows would wait without an end.
-// The audit entry of each start then says that the job has no source snapshot.
+// The start then refuses a job of a runner on a connection.
 func setJobSource(c *job.ServiceConfig, svc services, cfg *settings) {
 	if svc.forgeSvc == nil {
 		return

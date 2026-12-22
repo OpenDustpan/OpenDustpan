@@ -84,11 +84,16 @@ func (s *service) fixCommit(
 
 	fixRevisionSource(req, spec)
 
+	err := checkCommitHasConnection(spec)
+	if err != nil {
+		return none, err
+	}
+
 	if s.commitOf == nil || loc.Connection == "" {
 		return none, nil
 	}
 
-	err := checkPlannedCommit(req, loc)
+	err = checkPlannedCommit(req, loc)
 	if err != nil {
 		return none, err
 	}
@@ -113,6 +118,18 @@ func (s *service) fixCommit(
 	out.changes = out.audit(spec)
 
 	return out, nil
+}
+
+// checkCommitHasConnection refuses a job on a runner that names a commit and no
+// connection. The server gives a runner the code of a commit only through a
+// connection, so the launcher would start no step of the job.
+func checkCommitHasConnection(spec *Spec) error {
+	if spec.Executor != ExecutorRunner || spec.Location.Revision == "" || spec.Location.Connection != "" {
+		return nil
+	}
+
+	return fmt.Errorf("%w: a location with a revision needs a connection, because the server gets the code of "+
+		"a commit only through a connection", ErrUnsupported)
 }
 
 // askGitHost checks the commit of the request, or finds the commit of the ref.
@@ -194,12 +211,18 @@ func (s *service) replayOf(
 	return first, true, nil
 }
 
-// setFetch sets the source filter of the snapshot of the job in out. A job gets
-// no snapshot when the server fetches no code, and when it does not run on a
-// runner: only a runner takes its code from the server.
+// setFetch sets the source filter of the snapshot of the job in out. A job that
+// does not run on a runner gets no snapshot: only a runner takes its code from the
+// server. A server that fetches no code refuses the job of a runner, because the
+// launcher starts no step of a job that names a commit and has no snapshot.
 func (s *service) setFetch(ctx context.Context, spec *Spec, out *startCode) error {
-	if s.sourceFilter == nil || spec.Executor != ExecutorRunner {
+	if spec.Executor != ExecutorRunner {
 		return nil
+	}
+
+	if s.sourceFilter == nil {
+		return fmt.Errorf("%w: this server does not get code from a Git host, so a job on a runner cannot name "+
+			"a connection", ErrUnsupported)
 	}
 
 	ns := spec.Unit.Namespace()

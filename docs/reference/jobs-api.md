@@ -147,7 +147,10 @@ commit:
 | `server` | The server chose the commit for the job, for example as the base commit of edits. |
 
 A location with no `connection` keeps the `ref`, and the server asks no Git
-host. Its job has a `revision` only when the request named one.
+host. Such a location cannot name a `revision` for a job on a runner, because the
+server gets the code of a commit only through a connection. The answer is 422 with
+the code `job.unsupported`. A server that does not get code from a Git host gives
+the same answer to a location with a `connection`.
 
 A `ref` cannot be a commit ID or a part of one. Give the commit in `revision`.
 A `ref` with the name of a protected branch must be a branch. In both cases,
@@ -156,7 +159,7 @@ the answer is 422 with the code `job.ref-not-found`.
 The audit entry of the start names the `commit` and the `commit-source`. The
 value `source-snapshot` is `linked` when the server gets the code of the job
 from the Git host. If not, it is `none: the server does not get the code of
-this job`, and the runner gets the code.
+this job`. Only a job that does not run on a runner has this value.
 
 ### Retry a start
 

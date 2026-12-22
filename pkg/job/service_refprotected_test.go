@@ -143,7 +143,7 @@ func startPinned(t *testing.T, tc pinCase) (job.Job, []string) {
 	r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
 		s := inner(u, req)
 		if tc.plannerPins {
-			s.Location.Revision = pinnedRevision
+			s.Location.Connection, s.Location.Revision = "gh-1", pinnedRevision
 		}
 
 		s.RefProtected = tc.plannerFlags

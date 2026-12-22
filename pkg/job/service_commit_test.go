@@ -3,6 +3,7 @@ package job_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -185,21 +186,39 @@ func checkCodeEntries(t *testing.T, r *rig, p *codePorts, commit string, from jo
 	}
 }
 
-// TestStartWithNoFetchSaysSo proves that a server that fetches no code fixes the
-// commit and says in the audit entry that the job has no snapshot.
-func TestStartWithNoFetchSaysSo(t *testing.T) {
+// TestStartRefusesJobWithNoSource proves that a start refuses a job whose launcher
+// could start no step: a runner job that names a commit gets its code from the
+// server alone. No job exists after the refusal, and the server asks no Git host.
+func TestStartRefusesJobWithNoSource(t *testing.T) {
 	t.Parallel()
 
-	r, p := codeRig(t, branchHead(), nil, func(cfg *job.ServiceConfig, _ *rig) { cfg.SourceFilter = nil })
+	noFetch := func(cfg *job.ServiceConfig, _ *rig) { cfg.SourceFilter = nil }
+	noHost := func(cfg *job.ServiceConfig, _ *rig) { cfg.ResolveCommit, cfg.SourceFilter = nil, nil }
 
-	j, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), codeRequest(r, "main", ""))
-	if err != nil || j.Spec.Location.Revision != headCommit {
-		t.Fatalf("StartOnce = commit %q, error %v", j.Spec.Location.Revision, err)
-	}
+	for _, tt := range []struct {
+		name, connection, revision, text string
+		opts                             []rigOption
+	}{
+		{"a server that fetches no code", "gh-1", "", "does not get code", []rigOption{noFetch}},
+		{"a commit and no connection", "", headCommit, "needs a connection", nil},
+		{"a commit on a server with no Git host", "", headCommit, "needs a connection", []rigOption{noHost}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	got := changesOf(&r.store.creates[0].entries[0])
-	if len(p.fetched) != 0 || !strings.HasPrefix(got["source-snapshot"], "none:") {
-		t.Errorf("snapshots %d, audit %v; want no snapshot and an entry that says so", len(p.fetched), got)
+			r, p := codeRig(t, branchHead(), nil, tt.opts...)
+			req := codeRequest(r, "main", tt.revision)
+			req.Location.Connection = tt.connection
+
+			_, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), req)
+			if !errors.Is(err, job.ErrUnsupported) || !strings.Contains(fmt.Sprint(err), tt.text) {
+				t.Errorf("StartOnce = %v, want ErrUnsupported with %q", err, tt.text)
+			}
+
+			if len(p.asked) != 0 || len(r.store.creates) != 0 {
+				t.Errorf("%d calls of the Git host and %d jobs, want none", len(p.asked), len(r.store.creates))
+			}
+		})
 	}
 }
 
@@ -260,12 +279,9 @@ func TestStartResolveTimeLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r, p := codeRig(t, branchHead(), nil)
 		p.resolve = func(ctx context.Context) (commit, error) {
-			select {
-			case <-ctx.Done():
-				return commit{ID: "", Branch: false}, ctx.Err()
-			case <-time.After(time.Hour):
-				return branchHead(), nil
-			}
+			<-ctx.Done()
+
+			return commit{ID: "", Branch: false}, ctx.Err()
 		}
 
 		_, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), codeRequest(r, "main", ""))
