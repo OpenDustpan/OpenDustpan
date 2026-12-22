@@ -116,8 +116,8 @@ func readHistory(
 }
 
 // testHistoryRecords proves the fields of each record: a plain version has
-// its parent and no claim; a version under a claim has its parent, the base
-// and the claim of its job. A pending version is not listed.
+// its parent and no claim; a version under a claim has its parent, the base,
+// the claim of its job and the strict case of that claim. A pending version is not listed.
 func testHistoryRecords(t *testing.T, s VersionHistoryStore) {
 	t.Helper()
 
@@ -125,7 +125,9 @@ func testHistoryRecords(t *testing.T, s VersionHistoryStore) {
 	fence := w.ns.Fence()
 	first := w.versions[0]
 
-	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-a", job: "job-a", lease: time.Time{}})
+	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{
+		id: "clm-a", job: "job-a", lease: time.Time{}, strict: workspace.StrictDataSource,
+	})
 
 	in := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", "v-claim", 2))
 	in.Origin = identity.StateOrigin{Job: "job-a", Commit: ""}
@@ -147,11 +149,11 @@ func testHistoryRecords(t *testing.T, s VersionHistoryStore) {
 	want := []inventory.VersionRecord{
 		{
 			VersionID: claimed.ID.String(), ParentVersionID: first.ID.String(), BaseVersionID: "sv-base",
-			ClaimID: "clm-a", JobID: "job-a", FinalizedAtMs: historyTime(1).UnixMilli(),
+			ClaimID: "clm-a", JobID: "job-a", StrictCase: "data-source", FinalizedAtMs: historyTime(1).UnixMilli(),
 		},
 		{
 			VersionID: first.ID.String(), ParentVersionID: "", BaseVersionID: "",
-			ClaimID: "", JobID: "", FinalizedAtMs: historyTime(0).UnixMilli(),
+			ClaimID: "", JobID: "", StrictCase: "", FinalizedAtMs: historyTime(0).UnixMilli(),
 		},
 	}
 

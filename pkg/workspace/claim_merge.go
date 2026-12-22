@@ -795,8 +795,7 @@ func (s *Service) refuseLocalRunDuringApply(ctx context.Context, sv StateVersion
 		if c.JobID == "" || c.WorkspaceID != sv.Workspace || c.State != ClaimAccepted || claimEnded(c, now) {
 			continue
 		}
-		return fmt.Errorf("%w: local run without a job credential while the apply of job %s runs",
-			ErrWholeUnitLocked, c.JobID)
+		return &WholeUnitHeldError{Claim: c.ID, Job: c.JobID, Case: c.StrictCase}
 	}
 	return nil
 }
@@ -1077,11 +1076,12 @@ type finalizeMergedInput struct {
 	stored    storedMerge
 	dataLen   int
 	changed   map[string]struct{}
-	claimID   string
+	claim     *Claim
 }
 
 // finalizeMergedVersion finalizes the merged version with the next serial and
-// records the touched addresses.
+// records the touched addresses. The version of a strict claim touches every
+// address, because it commits its data resources and outputs too.
 func (s *Service) finalizeMergedVersion(
 	ctx context.Context,
 	in *finalizeMergedInput,
@@ -1119,7 +1119,7 @@ func (s *Service) finalizeMergedVersion(
 	// transaction: of two merges from the same current version, one commits.
 	// The same transaction checks that the claim is still live, so a claim
 	// that ends after the read above still stops the commit.
-	commit := ClaimFinalize{Expect: in.current.ID, ClaimID: in.claimID, Now: s.clock()}
+	commit := ClaimFinalize{Expect: in.current.ID, ClaimID: in.claim.ID, Now: s.clock()}
 	if finalizeErr := s.states.FinalizeStateVersionForClaim(ctx, sv, in.fence, commit); finalizeErr != nil {
 		wrapped := fmt.Errorf("finalize state %s: %w", sv.ID, finalizeErr)
 		if errors.Is(finalizeErr, ErrClaimEnded) {
@@ -1136,15 +1136,14 @@ func (s *Service) finalizeMergedVersion(
 		}
 		return StateVersion{}, wrapped
 	}
-	addresses := make([]string, 0, len(in.changed))
-	for addr := range in.changed {
-		addresses = append(addresses, addr)
+	touch := ClaimTouch{Version: "", FinalizedAt: time.Time{}, Addresses: nil, All: true}
+	if in.claim.StrictCase == StrictNone {
+		touch.Addresses, touch.All = slices.Sorted(maps.Keys(in.changed)), false
 	}
-	slices.Sort(addresses)
 	// The touch runs in its own fenced transaction after the commit. A failed
 	// touch leaves the commit: the per-instance check of each later merge does
 	// not rely on the touch.
-	if touchErr := s.registry.NoteCommitted(ctx, in.fence, &sv, addresses); touchErr != nil {
+	if touchErr := s.registry.noteCommitted(ctx, in.fence, &sv, touch); touchErr != nil {
 		s.logger.ErrorContext(
 			ctx,
 			"record touched addresses of committed state version",
@@ -1187,6 +1186,9 @@ func (s *Service) MergeStateUpload(
 		return StateVersion{}, resolveErr
 	}
 	if !resolution.found {
+		if heldErr := s.refuseDuringStrictClaim(ctx, sv.Workspace); heldErr != nil {
+			return StateVersion{}, heldErr
+		}
 		// Reuse the version read under this stripe lock. Recheck expiry after
 		// the claim lookup. The store still checks pending status at finalize.
 		return s.uploadHeld(ctx, sv, tok, content)
@@ -1226,7 +1228,7 @@ func (s *Service) mergeClaimUpload(
 	}
 	return s.finalizeMergedVersion(ctx, &finalizeMergedInput{
 		workspace: w, fence: fence, version: sv, current: cur,
-		stored: stored, dataLen: len(data), changed: changed, claimID: resolution.claim.ID,
+		stored: stored, dataLen: len(data), changed: changed, claim: &resolution.claim,
 	})
 }
 
@@ -1248,9 +1250,18 @@ func (s *Service) computeMerge(
 	cur StateVersion,
 	uploadDoc map[string]any,
 ) (map[string]any, map[string]struct{}, error) {
+	strict := resolution.claim.StrictCase != StrictNone
+	if strict {
+		if err := checkStrictCurrent(&resolution.claim, &resolution.base, &cur); err != nil {
+			return nil, nil, err
+		}
+	}
 	docs, docsErr := s.loadMergeDocs(ctx, resolution.base, cur)
 	if docsErr != nil {
 		return nil, nil, docsErr
+	}
+	if strict {
+		return strictDocument(resolution.merge, docs, uploadDoc)
 	}
 	return mergeClaimState(resolution.merge, docs.base, docs.cur, uploadDoc, mergeStrictOptions{forced: sv.Force})
 }

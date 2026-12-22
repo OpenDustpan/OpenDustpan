@@ -445,6 +445,8 @@ func classifyAccess(err error) (int, string, bool) {
 		return http.StatusBadRequest, "invalid request", true
 	case errors.Is(err, workspace.ErrLocked), errors.Is(err, workspace.ErrLockedByOther):
 		return http.StatusLocked, "workspace is locked", true
+	case errors.Is(err, workspace.ErrWholeUnitLocked):
+		return http.StatusLocked, wholeUnitLockedText(err), true
 	case errors.Is(err, workspace.ErrAlreadyExists):
 		return http.StatusConflict, "workspace already exists", true
 	default:
@@ -485,6 +487,18 @@ func refusedWriteText(err error) string {
 	default:
 		return overrideText
 	}
+}
+
+// wholeUnitLockedText returns the text of a 423 for a write while the claim of
+// another apply holds the workspace. It names the claim, its job and its case.
+func wholeUnitLockedText(err error) string {
+	held, ok := errors.AsType[*workspace.WholeUnitHeldError](err)
+	if !ok || held.Case == workspace.StrictNone {
+		return "an apply holds the workspace: wait for it to finish"
+	}
+
+	return "claim " + held.Claim + " of job " + held.Job + " holds the workspace, case " +
+		string(held.Case) + ": wait for the apply to finish"
 }
 
 // classifyState maps the errors of a state write to a status. ok is false for

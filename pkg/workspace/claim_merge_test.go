@@ -235,12 +235,21 @@ func TestReadWithoutClaim_ReturnsLatest(t *testing.T) {
 func registerClaim(t *testing.T, f fixture, job string, base workspace.StateVersionID, addrs ...string) {
 	t.Helper()
 
+	registerClaimWith(t, f, claimplantest.Managed{}, job, base, addrs...)
+}
+
+// registerClaimWith registers as registerClaim does, with the stored plans plans.
+func registerClaimWith(
+	t *testing.T, f fixture, plans claimplantest.Plans, job string, base workspace.StateVersionID, addrs ...string,
+) {
+	t.Helper()
+
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: f.store,
 		Versions:   f.store,
 		Deleted:    f.store,
 		Manual:     nil,
-		Plans:      claimplantest.Managed{},
+		Plans:      plans,
 		Store:      f.claims,
 		Now:        func() time.Time { return *f.now },
 		Lease:      0,

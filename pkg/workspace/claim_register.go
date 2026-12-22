@@ -595,6 +595,15 @@ func (r *ClaimRegistry) Renew(
 func (r *ClaimRegistry) NoteCommitted(
 	ctx context.Context, fence namespace.Fence, sv *StateVersion, addresses []string,
 ) error {
+	return r.noteCommitted(ctx, fence, sv,
+		ClaimTouch{Version: "", FinalizedAt: time.Time{}, Addresses: addresses, All: false})
+}
+
+// noteCommitted records the addresses of touch, or every address, as changed by
+// the committed version sv.
+func (r *ClaimRegistry) noteCommitted(
+	ctx context.Context, fence namespace.Fence, sv *StateVersion, touch ClaimTouch,
+) error {
 	stored, err := r.versions.GetWorkspaceStateVersion(ctx, fence.Namespace, sv.Workspace, sv.ID)
 	if err != nil {
 		return fmt.Errorf("note committed version %s: %w", sv.ID, err)
@@ -609,7 +618,7 @@ func (r *ClaimRegistry) NoteCommitted(
 			ErrClaimInvalid, sv.ID, sv.Workspace)
 	}
 
-	touch := ClaimTouch{Version: sv.ID, FinalizedAt: stored.FinalizedAt, Addresses: addresses, All: false}
+	touch.Version, touch.FinalizedAt = sv.ID, stored.FinalizedAt
 	if err := r.store.AddClaimTouch(ctx, fence, sv.Workspace, touch); err != nil {
 		return fmt.Errorf("note committed version %s: %w", sv.ID, err)
 	}

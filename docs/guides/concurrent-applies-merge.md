@@ -22,7 +22,10 @@ content and upload URL does not add another version.
 - For 423 `state-version.whole-unit-locked`, wait for the other apply to
   finish. Use the workspace lock for a change that the server cannot merge.
   Examples include a provider or lineage change, a data resource, an
-  encrypted state file and changes to top-level fields such as outputs.
+  encrypted state file and changes to top-level fields such as outputs. The
+  apply of a strict claim can change data resources and outputs. See
+  [Strict claims take turns](strict-case-takes-turns.md). When the message
+  names a claim and a case, a strict claim holds the workspace.
 - For 403 `state-version.upload-denied`, check that the upload URL belongs
   to this version. Do not reuse a URL for different content.
 - For 422 `state-version.invalid`, the upload is not valid state, or it

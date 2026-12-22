@@ -1,0 +1,64 @@
+# Strict claims take turns
+
+Two applies on one workspace can run at the same time when they change
+different resource instances. A plan that reads a data source is different: the
+data source can read a thing that the other apply changes, and the addresses do
+not show it. The claim of such a plan is a strict claim. It takes turns with
+every other claim of the workspace.
+
+## See the case of a claim
+
+List the claims of the workspace:
+
+```sh
+curl -s -H "Authorization: token $TOKEN" -H "Dustpan-Release: $RELEASE" \
+  https://dustpan.example.com/runner/v1/workspaces/$WS/claims
+```
+
+The field `strictCase` has one of these values:
+
+| Value | What it means |
+| --- | --- |
+| empty | The server compares the claim by its addresses. |
+| `data-source` | The plan reads a data source. |
+| `data-source-unproven` | The server cannot read the plan of the job, or the job has no plan. |
+
+## Wait for the other apply
+
+The server refuses a strict claim while another claim is accepted, and every
+other claim while a strict claim is accepted. It answers 409 `claim-overlap`,
+and the message names the blocking claim and the case. The job ends as
+`blocked`. It does not start again by itself: start a new job after the blocking
+claim ends. [Read a refused claim](refused-claims.md) shows how to find the
+blocking job.
+
+The base of a strict claim must be the current state version. For 422
+`claim-stale-base`, plan again from the current state.
+
+## Upload the state
+
+The job of a strict claim uploads its state as each other job does. The server
+stores the data resources, the outputs and the managed instances of the claim,
+and sets the serial. It refuses these uploads and stores no state version:
+
+| Upload | Answer |
+| --- | --- |
+| It changes a managed instance outside the claim. | 422 `state-version.invalid` |
+| It has another lineage, another provider for a managed resource, or an encrypted state. | 423 `state-version.whole-unit-locked` |
+| Another version became current after the base. | 409 `state-version.base-superseded` |
+| The claim ended. | 409 `claim.ended` |
+
+While the strict claim is live, the server answers 423 to every other state
+write: an upload with no claim, a write through the HTTP backend, and a restore.
+The message names the claim, its job and its case. Wait until the job ends.
+
+## Read the case in the history
+
+Read the history of the workspace, as
+[Read the history of merged state versions](merge-history-and-audit.md) shows.
+The item of the version has the case in `strictCase`:
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "https://dustpan.example.com/api/dustpan/v1/namespaces/$NS/units?at=$TIME&history=$WS"
+```

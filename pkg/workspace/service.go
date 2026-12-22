@@ -191,7 +191,10 @@ type StateStore interface {
 	//   - when sv.RestoredFrom is set, the current state (if any) does not
 	//     restore sv.RestoredFrom for sv.Holder, else ErrAlreadyRestored: two
 	//     concurrent restores of one version write one version, also across
-	//     services.
+	//     services;
+	//   - no strict claim is live on the workspace at sv.FinalizedAt, else a
+	//     *WholeUnitHeldError that names the claim, which matches
+	//     ErrWholeUnitLocked. Only FinalizeStateVersionForClaim commits then.
 	// Those errors, ErrNotFound, ErrStateVersionNotFound,
 	// namespace.ErrNotFound and namespace.ErrFenced mean nothing was
 	// written. Any other error leaves the outcome unknown: the version may
@@ -1948,6 +1951,10 @@ func (s *Service) restoreChecked(
 		return retried, retryErr
 	}
 
+	if heldErr := s.refuseDuringStrictClaim(ctx, id); heldErr != nil {
+		return StateVersion{}, fmt.Errorf("restore %s: %w", id, heldErr)
+	}
+
 	w, release, err := s.takeRestoreLock(ctx, w, holder)
 	if err != nil {
 		return StateVersion{}, err
@@ -2813,6 +2820,7 @@ func rejected(err error) bool {
 		ErrStaleSerial,
 		ErrNotFound,
 		ErrStateVersionNotFound,
+		ErrWholeUnitLocked,
 		namespace.ErrNotFound,
 		namespace.ErrFenced,
 	} {
