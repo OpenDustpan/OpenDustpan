@@ -161,8 +161,8 @@ A step of the role `tool` of a Pulumi job gets these variables instead:
 The launcher deletes `pulumi-home` when the step ends. When a step moved or
 replaced its directory, or put a file next to it, the launcher cannot be sure
 that the token is gone: the phase fails and no later step starts. The launcher
-does not find a copy of the token that a step writes to `HOME` or to the
-checkout, and a later step can read that copy. The plugins stay for the
+does not find a copy of the token that a step writes to another place, for
+example `HOME`, `TMPDIR` or the checkout, and a later step can read that copy. The plugins stay for the
 next step: `pulumi-home/plugins` is a link to `.pulumi/plugins` in `HOME`. The
 CLI does not use the plugins in the home directory of the image user. Put a
 plugin on the `PATH` of the image if the step must not download it.
