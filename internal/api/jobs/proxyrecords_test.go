@@ -22,22 +22,35 @@ const recordsURL = "/api/dustpan/v1/namespaces/acme/jobs/" + testJob + "/proxy-r
 
 // recordsAnswer is the answer of the route.
 type recordsAnswer struct {
-	Proxied     bool   `json:"proxied"`
-	RulesDigest string `json:"rulesDigest"`
-	Allowed     int64  `json:"allowed"`
-	Refused     int64  `json:"refused"`
-	Last        int64  `json:"last"`
-	More        bool   `json:"more"`
-	ErrorCode   string `json:"errorCode"`
-	Records     []struct {
-		Seq     int64  `json:"seq"`
-		Host    string `json:"host"`
-		Allowed bool   `json:"allowed"`
-		Reason  string `json:"reason"`
-		Status  int    `json:"status"`
-		Bytes   int64  `json:"bytes"`
-		Ended   bool   `json:"ended"`
-	} `json:"records"`
+	Proxied     bool           `json:"proxied"`
+	RulesDigest string         `json:"rulesDigest"`
+	Allowed     int64          `json:"allowed"`
+	Refused     int64          `json:"refused"`
+	Last        int64          `json:"last"`
+	More        bool           `json:"more"`
+	ErrorCode   string         `json:"errorCode"`
+	Records     []recordAnswer `json:"records"`
+}
+
+// recordAnswer is one record of the answer.
+type recordAnswer struct {
+	Seq     int64  `json:"seq"`
+	Host    string `json:"host"`
+	Allowed bool   `json:"allowed"`
+	Reason  string `json:"reason"`
+	End     string `json:"end"`
+	Status  *int   `json:"status"`
+	Bytes   *int64 `json:"bytes"`
+}
+
+// text returns the record in one line. An absent status and an absent size are not 0.
+func (r recordAnswer) text() string {
+	numbers := "- -"
+	if r.Status != nil && r.Bytes != nil {
+		numbers = fmt.Sprintf("%d %d", *r.Status, *r.Bytes)
+	}
+
+	return fmt.Sprintf("%d %s %t %s %s", r.Seq, r.Host[:1], r.Allowed, numbers, r.End)
 }
 
 // recordPart returns one part of the request id to the host.
@@ -48,13 +61,12 @@ func recordPart(id int64, part jobproxy.RecordPart, host string) jobproxy.Record
 		Rule: "r", Reason: jobproxy.RecordReasonNone, Status: 0, Bytes: 0,
 	}
 
-	switch part {
-	case jobproxy.PartEnd:
+	if part == jobproxy.PartEnd {
 		r.Status, r.Bytes = http.StatusOK, 7
-	case jobproxy.PartRefused:
+	}
+
+	if part == jobproxy.PartRefused {
 		r.Reason = jobproxy.RecordReasonNoRuleHost
-	case jobproxy.PartStart:
-	default:
 	}
 
 	return r
@@ -143,13 +155,13 @@ func TestProxyRecordsPages(t *testing.T) {
 		last  int64
 		more  bool
 	}{
-		{"", "1 a true 200 7 ended, 2 b false 0 0 ended, 3 c true 0 0 open, 4 d true 200 7 ended", 4, false},
-		{"&pageSize=1", "1 a true 200 7 ended", 1, true},
-		{"&pageSize=1&after=1", "2 b false 0 0 ended", 2, true},
-		{"&pageSize=2&after=1", "2 b false 0 0 ended, 3 c true 0 0 open", 3, true},
+		{"", "1 a true 200 7 recorded, 2 b false 0 0 recorded, 3 c true - - not-recorded, 4 d true 200 7 recorded", 4, false},
+		{"&limit=1", "1 a true 200 7 recorded", 1, true},
+		{"&limit=1&after=1", "2 b false 0 0 recorded", 2, true},
+		{"&limit=2&after=1", "2 b false 0 0 recorded, 3 c true - - not-recorded", 3, true},
 		// The end of the same ID in the next claim is not the end of this request.
-		{"&pageSize=1&after=2", "3 c true 0 0 open", 3, true},
-		{"&pageSize=1&after=3", "4 d true 200 7 ended", 4, false},
+		{"&limit=1&after=2", "3 c true - - not-recorded", 3, true},
+		{"&limit=1&after=3", "4 d true 200 7 recorded", 4, false},
 		{"&after=4", "", 4, false},
 		{"&after=9", "", 9, false},
 	} {
@@ -157,15 +169,7 @@ func TestProxyRecordsPages(t *testing.T) {
 
 		items := make([]string, 0, len(got.Records))
 		for _, r := range got.Records {
-			state := "open"
-			if r.Ended {
-				state = "ended"
-			}
-
-			items = append(
-				items,
-				fmt.Sprintf("%d %s %t %d %d %s", r.Seq, r.Host[:1], r.Allowed, r.Status, r.Bytes, state),
-			)
+			items = append(items, r.text())
 		}
 
 		if status != http.StatusOK || strings.Join(items, ", ") != tt.want || got.Last != tt.last ||
@@ -255,11 +259,11 @@ func TestProxyRecordsRefusesBadQueries(t *testing.T) {
 		"?phase=plan&after=-1": http.StatusBadRequest,
 		"?phase=plan&after=x":  http.StatusBadRequest,
 		"?phase=plan&after=1" + strings.Repeat("0", 30): http.StatusBadRequest,
-		"?phase=plan&pageSize=0":                        http.StatusBadRequest,
-		"?phase=plan&pageSize=1001":                     http.StatusBadRequest,
-		"?phase=plan&pageSize=x":                        http.StatusBadRequest,
+		"?phase=plan&limit=0":                           http.StatusBadRequest,
+		"?phase=plan&limit=1001":                        http.StatusBadRequest,
+		"?phase=plan&limit=x":                           http.StatusBadRequest,
 		"?phase=deliver":                                http.StatusNotFound,
-		"?phase=plan&pageSize=1000&after=0":             http.StatusOK,
+		"?phase=plan&limit=1000&after=0":                http.StatusOK,
 	} {
 		if status, got := readRecords(t, h, query); status != want {
 			t.Errorf("%q = %d %s, want %d", query, status, got.ErrorCode, want)
@@ -292,7 +296,7 @@ func TestProxyRecordsBadLogs(t *testing.T) {
 		h := logHandler(t, logHolds(), newFakeJobs(proxiedJob(t, "jlv-p1")), logs)
 
 		// A page that is full must not hide the fault of the next line.
-		status, got := readRecords(t, h, "?phase=plan&pageSize=1")
+		status, got := readRecords(t, h, "?phase=plan&limit=1")
 		if status != tt.status || (tt.code != "" && got.ErrorCode != tt.code) || len(got.Records) != 0 {
 			t.Errorf("%s = %d %+v, want %d %s and no record", name, status, got, tt.status, tt.code)
 		}

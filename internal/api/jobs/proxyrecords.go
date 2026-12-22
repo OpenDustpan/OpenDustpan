@@ -26,6 +26,14 @@ const (
 	maxRecordLine = 16 * 1024
 )
 
+// recordEnd says whether the server has the end of a request.
+type recordEnd string
+
+const (
+	endRecorded    recordEnd = "recorded"
+	endNotRecorded recordEnd = "not-recorded"
+)
+
 // errRecordsGone reports records whose retention period ended.
 var errRecordsGone = errors.New("the records of the phase are gone: their retention period ended")
 
@@ -58,11 +66,11 @@ type proxyRecordResponse struct {
 	Rule    string    `json:"rule"`
 	Allowed bool      `json:"allowed"`
 	Reason  string    `json:"reason"`
-	Status  int       `json:"status"`
-	Bytes   int64     `json:"bytes"`
-	// Ended is false for an allowed request with no stored end. Its status and
-	// its bytes are then 0.
-	Ended bool `json:"ended"`
+	// End is endNotRecorded for an allowed request whose end the server does not
+	// have. Status and Bytes are then absent, because 0 would be a false value.
+	End    recordEnd `json:"end"`
+	Status *int      `json:"status,omitempty"`
+	Bytes  *int64    `json:"bytes,omitempty"`
 }
 
 // recordsQuery is the parsed query of a read of proxy records.
@@ -129,11 +137,11 @@ func parseRecordsQuery(r *http.Request) (recordsQuery, error) {
 		return recordsQuery{}, fmt.Errorf("%w: phase must be plan, apply or deliver", errInvalidQuery)
 	}
 
-	if raw := queryOf(r).Get("pageSize"); raw != "" {
+	if raw := queryOf(r).Get("limit"); raw != "" {
 		n, convErr := strconv.Atoi(raw)
 		if convErr != nil || n < 1 || n > maxRecordsPage {
 			return recordsQuery{}, fmt.Errorf(
-				"%w: pageSize must be a number from 1 to %d",
+				"%w: limit must be a number from 1 to %d",
 				errInvalidQuery,
 				maxRecordsPage,
 			)
@@ -236,7 +244,8 @@ func (p *recordsPage) add(r *jobproxy.Record) {
 		// The start of the request can be on another page.
 		if i, ok := p.open[r.ID]; ok {
 			rec := &p.out.Records[i]
-			rec.Reason, rec.Status, rec.Bytes, rec.Ended = string(r.Reason), r.Status, r.Bytes, true
+			rec.Reason = string(r.Reason)
+			rec.setEnd(r)
 			delete(p.open, r.ID)
 		}
 
@@ -260,9 +269,20 @@ func (p *recordsPage) add(r *jobproxy.Record) {
 		p.open[r.ID] = len(p.out.Records)
 	}
 
-	p.out.Last = p.seq
-	p.out.Records = append(p.out.Records, proxyRecordResponse{
+	rec := proxyRecordResponse{
 		Seq: p.seq, Time: r.Time, Mode: string(r.Mode), Method: r.Method, Host: r.Host, Path: r.Path, Rule: r.Rule,
-		Allowed: allowed, Reason: string(r.Reason), Status: r.Status, Bytes: r.Bytes, Ended: !allowed,
-	})
+		Allowed: allowed, Reason: string(r.Reason), End: endNotRecorded, Status: nil, Bytes: nil,
+	}
+
+	if !allowed {
+		rec.setEnd(r)
+	}
+
+	p.out.Last = p.seq
+	p.out.Records = append(p.out.Records, rec)
+}
+
+// setEnd takes the status and the bytes of the part that ends the request.
+func (r *proxyRecordResponse) setEnd(end *jobproxy.Record) {
+	r.End, r.Status, r.Bytes = endRecorded, new(end.Status), new(end.Bytes)
 }

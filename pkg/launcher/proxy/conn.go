@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -21,28 +22,92 @@ const defaultHTTPPort = 80
 // directions is the number of copy directions of a tunnel.
 const directions = 2
 
-// idleConn sets a deadline on each read and write, so a peer that moves no
-// byte for the idle time loses the connection.
+// idleConn ends a read that gets no byte for the idle time, and a write that
+// the peer does not take in that time. The bytes that the connection writes keep
+// its read open: during a long upload over HTTP/1.1, or in a tunnel, the peer can
+// send nothing. A blocked write has no such rule, so a peer that does not read
+// cannot hold the connection. The bytes of new requests also keep a shared HTTP/2
+// connection open, so the pings of its transport end it when the host is gone.
 type idleConn struct {
 	net.Conn
 
+	mu sync.Mutex
+	// idle is the limit. shorten can change it.
 	idle time.Duration
+	// written is the time at which the last write began, or at which it wrote its
+	// last byte.
+	written time.Time
+	// readEnd and writeEnd are the deadlines that the owner set, or the zero
+	// time.
+	readEnd  time.Time
+	writeEnd time.Time
+}
+
+// newIdleConn returns c with the idle limit idle.
+func newIdleConn(c net.Conn, idle time.Duration) *idleConn {
+	return &idleConn{
+		Conn: c, idle: idle, mu: sync.Mutex{}, written: time.Time{},
+		readEnd: time.Time{}, writeEnd: time.Time{},
+	}
 }
 
 func (c *idleConn) Read(b []byte) (int, error) {
-	if err := c.SetReadDeadline(time.Now().Add(c.idle)); err != nil {
-		return 0, fmt.Errorf("set the read deadline: %w", err)
-	}
+	start := time.Now()
 
-	return same(c.Conn.Read(b))
+	for {
+		if err := c.limitRead(start); err != nil {
+			return 0, err
+		}
+
+		n, err := c.Conn.Read(b)
+		if n > 0 || !errors.Is(err, os.ErrDeadlineExceeded) || !c.waitsOn(start) {
+			return same(n, err)
+		}
+	}
 }
 
 func (c *idleConn) Write(b []byte) (int, error) {
-	if err := c.SetWriteDeadline(time.Now().Add(c.idle)); err != nil {
-		return 0, fmt.Errorf("set the write deadline: %w", err)
+	if err := c.limitWrite(); err != nil {
+		return 0, err
 	}
 
-	return same(c.Conn.Write(b))
+	// A write that runs has its own limit. A read must not end before it: the
+	// background read of net/http would end the request in the middle of the write.
+	c.wrote()
+
+	n, err := c.Conn.Write(b)
+	if n > 0 {
+		c.wrote()
+	}
+
+	return same(n, err)
+}
+
+// SetReadDeadline sets the deadline of the owner. The idle limit can end a read
+// before it. net/http uses a deadline in the past to end a read that waits, so
+// such a read must not start again.
+func (c *idleConn) SetReadDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.readEnd = t
+	c.mu.Unlock()
+
+	return c.limitRead(time.Now())
+}
+
+// SetWriteDeadline sets the deadline of the owner. The idle limit can end a
+// write before it. crypto/tls gives its last alert a short deadline, so a write
+// must not replace it.
+func (c *idleConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.writeEnd = t
+	c.mu.Unlock()
+
+	return c.limitWrite()
+}
+
+// SetDeadline sets the deadlines of the owner for reads and writes.
+func (c *idleConn) SetDeadline(t time.Time) error {
+	return errors.Join(c.SetReadDeadline(t), c.SetWriteDeadline(t))
 }
 
 // same returns its arguments. The errors of a connection pass to the caller
@@ -60,6 +125,86 @@ func (c *idleConn) CloseWrite() error {
 	}
 
 	return sameErr(c.Close())
+}
+
+// shorten makes the idle limit shorter, also for a read that waits now.
+func (c *idleConn) shorten(idle time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if idle >= c.idle {
+		return
+	}
+
+	c.idle = idle
+
+	// An error means that the connection is closed, and then no read waits.
+	if err := c.Conn.SetReadDeadline(earlier(time.Now().Add(idle), c.readEnd)); err != nil {
+		return
+	}
+}
+
+// wrote records that a write began, or that it wrote bytes.
+func (c *idleConn) wrote() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.written = time.Now()
+}
+
+// limitWrite sets the deadline of a write that begins now: the idle time, or
+// the deadline of the owner when that is earlier.
+func (c *idleConn) limitWrite() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if err := c.Conn.SetWriteDeadline(earlier(time.Now().Add(c.idle), c.writeEnd)); err != nil {
+		return fmt.Errorf("set the write deadline: %w", err)
+	}
+
+	return nil
+}
+
+// earlier returns the earlier of end and owner. The zero time of owner is no
+// deadline.
+func earlier(end, owner time.Time) time.Time {
+	if !owner.IsZero() && owner.Before(end) {
+		return owner
+	}
+
+	return end
+}
+
+// limitRead sets the deadline of a read that began at start.
+func (c *idleConn) limitRead(start time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if err := c.Conn.SetReadDeadline(c.endOfRead(start)); err != nil {
+		return fmt.Errorf("set the read deadline: %w", err)
+	}
+
+	return nil
+}
+
+// waitsOn reports whether a read that began at start has time left.
+func (c *idleConn) waitsOn(start time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return time.Now().Before(c.endOfRead(start))
+}
+
+// endOfRead returns the time at which a read that began at start ends: the idle
+// time after the start or after the last write, or the deadline of the owner when
+// that is earlier. The caller holds the lock.
+func (c *idleConn) endOfRead(start time.Time) time.Time {
+	last := start
+	if c.written.After(last) {
+		last = c.written
+	}
+
+	return earlier(last.Add(c.idle), c.readEnd)
 }
 
 // bufConn reads first from the buffer that a hijack returned.
@@ -80,6 +225,9 @@ func (c *bufConn) CloseWrite() error {
 
 	return sameErr(c.Close())
 }
+
+// shorten makes the idle limit of the connection below shorter.
+func (c *bufConn) shorten(idle time.Duration) { shorten(c.Conn, idle) }
 
 // notifyConn tells when it is closed.
 type notifyConn struct {
@@ -126,7 +274,7 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		to = p.peerOf(hostKey{host: host, port: port})
 	}
 
-	if !p.begin(w, to) {
+	if !p.begin(w) {
 		return
 	}
 
@@ -153,10 +301,9 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 
 	rec.Mode = mode
 
-	if !p.passBarrier(r.Context(), hostKey{host: host, port: port}) {
-		refuseRecords(w, &rec, hostKey{host: host, port: port})
-
-		return
+	// The records that wait do not hold back the connection.
+	if to == toServer {
+		p.queue.hurry()
 	}
 
 	switch mode {
@@ -173,7 +320,7 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// refuseRecords refuses a CONNECT whose records the sink does not take.
+// refuseRecords refuses a CONNECT when a sink of the records stopped.
 func refuseRecords(w http.ResponseWriter, rec *Record, key hostKey) {
 	rec.Reason, rec.Status = ReasonRecordsUnavailable, http.StatusServiceUnavailable
 	refuse(w, rec.Status, "blocked by the job proxy: CONNECT "+hostPort(key.host, key.port)+": "+string(rec.Reason))
@@ -193,7 +340,8 @@ func dialReason(err error) (Reason, int) {
 	}
 }
 
-// hijack takes the connection of a CONNECT and answers 200.
+// hijack takes the connection of a CONNECT and answers 200. The connection has the
+// idle limit of idleListener.
 func (p *Proxy) hijack(w http.ResponseWriter) (net.Conn, bool) {
 	hj, ok := w.(http.Hijacker)
 	if !ok {
@@ -207,7 +355,7 @@ func (p *Proxy) hijack(w http.ResponseWriter) (net.Conn, bool) {
 		return nil, false
 	}
 
-	var c net.Conn = &idleConn{Conn: conn, idle: p.cfg.Limits.IdleTimeout}
+	c := conn
 	if brw != nil && brw.Reader.Buffered() > 0 {
 		c = &bufConn{Conn: c, r: brw.Reader}
 	}
@@ -235,13 +383,13 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, rec *Record, key 
 
 	rec.RuleID = dec.RuleID
 
-	if !p.acquire() {
+	if !p.acquire(p.peerOf(key)) {
 		rec.Reason, rec.Status = ReasonTooBusy, http.StatusServiceUnavailable
 		refuse(w, rec.Status, "blocked by the job proxy: too many connections")
 
 		return
 	}
-	defer p.release()
+	defer p.release(p.peerOf(key))
 
 	if !p.start(rec, p.peerOf(key)) {
 		refuseRecords(w, rec, key)
@@ -258,7 +406,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, rec *Record, key 
 		return
 	}
 
-	upc := &idleConn{Conn: up, idle: p.cfg.Limits.IdleTimeout}
+	upc := newIdleConn(up, p.cfg.Limits.IdleTimeout)
 
 	client, ok := p.hijack(w)
 	if !ok {
@@ -319,6 +467,11 @@ func (p *Proxy) pipe(a, b net.Conn) int64 {
 			p.shut(a)
 			p.shut(b)
 		}
+
+		// One side ended. The other one gets a shorter idle limit, so that a peer that
+		// never closes does not keep the slot of the tunnel.
+		shorten(a, p.cfg.Limits.HalfClosedTimeout)
+		shorten(b, p.cfg.Limits.HalfClosedTimeout)
 	}
 
 	p.shut(a)
@@ -327,16 +480,23 @@ func (p *Proxy) pipe(a, b net.Conn) int64 {
 	return total
 }
 
+// shorten sets the idle limit of c when c has one.
+func shorten(c net.Conn, idle time.Duration) {
+	if s, ok := c.(interface{ shorten(idle time.Duration) }); ok {
+		s.shorten(idle)
+	}
+}
+
 // inspect serves a CONNECT of mode inspect: it answers 200, ends the TLS of
 // the client with a leaf of the CA and serves the requests inside.
 func (p *Proxy) inspect(w http.ResponseWriter, r *http.Request, rec *Record, key hostKey) {
-	if !p.acquire() {
+	if !p.acquire(p.peerOf(key)) {
 		rec.Reason, rec.Status = ReasonTooBusy, http.StatusServiceUnavailable
 		refuse(w, rec.Status, "blocked by the job proxy: too many connections")
 
 		return
 	}
-	defer p.release()
+	defer p.release(p.peerOf(key))
 
 	if !p.start(rec, p.peerOf(key)) {
 		refuseRecords(w, rec, key)
@@ -425,7 +585,7 @@ func (p *Proxy) endTLS(ctx context.Context, nc net.Conn, key hostKey) (*tls.Conn
 
 // plain serves a plain proxy request: an absolute-form request to http.
 func (p *Proxy) plain(w http.ResponseWriter, r *http.Request) {
-	if !p.begin(w, toHost) {
+	if !p.begin(w) {
 		return
 	}
 

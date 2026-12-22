@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -214,6 +215,11 @@ func TestSessionSender(t *testing.T) {
 		"conflict":         {http.StatusConflict, `{"code":"conflict","message":"m"}`, false, proxy.ErrRecordsRefused},
 		"wrong kind":       {http.StatusForbidden, `{"code":"wrong-session-kind","message":"m"}`, false, proxy.ErrRecordsRefused},
 		"bad proof":        {http.StatusUnauthorized, `{"code":"bad-proof","message":"m"}`, false, nil},
+		"key expired":      {http.StatusUnauthorized, `{"code":"key-expired","message":"m"}`, false, proxy.ErrRecordsRefused},
+		"old version":      {http.StatusUpgradeRequired, `{"code":"version-unsupported","message":"m"}`, false, proxy.ErrRecordsRefused},
+		"gone":             {http.StatusGone, `{"code":"gone","message":"m"}`, false, proxy.ErrRecordsRefused},
+		"another code":     {http.StatusForbidden, `{"code":"blocked","message":"m"}`, false, nil},
+		"newer client":     {http.StatusUpgradeRequired, `{"code":"version-ahead","message":"m"}`, false, nil},
 		"another 200":      {http.StatusOK, "", false, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -364,17 +370,16 @@ func connectTo(t *testing.T, r *running, address string) int {
 	return status
 }
 
-// TestServerGetsTheRecordsFirst checks the wiring of the job proxy: the sender
-// has each record of a step before a connection to the server opens.
+// TestServerConnectionSendsTheRecords checks the wiring of the job proxy: a connection to
+// the server passes while a record waits, and the sender gets each record.
 //
-// Guards under test: serverSink and Barrier in coreConfig.
-func TestServerGetsTheRecordsFirst(t *testing.T) {
+// Guards under test: serverSink and Server in coreConfig.
+func TestServerConnectionSendsTheRecords(t *testing.T) {
 	t.Parallel()
 
 	sender := newSender()
 	r, server := serverProxy(t, sender)
 
-	// The second record waits for the interval after the first one.
 	for _, host := range []string{"one.example", "two.example"} {
 		if status := connectTo(t, r, host+":443"); status != http.StatusForbidden {
 			t.Errorf("CONNECT %s = %d, want 403", host, status)
@@ -385,8 +390,12 @@ func TestServerGetsTheRecordsFirst(t *testing.T) {
 		t.Errorf("CONNECT to the server = %d, want 200", status)
 	}
 
+	if err := r.srv.Close(); err != nil {
+		t.Errorf("Close = %v", err)
+	}
+
 	if got := sender.hosts(); !strings.HasPrefix(got, "one.example two.example") {
-		t.Errorf("hosts at the connection to the server = %q, want both refused ones", got)
+		t.Errorf("hosts = %q, want both refused ones first", got)
 	}
 }
 
@@ -414,9 +423,9 @@ func TestCleanEndOfAPhase(t *testing.T) {
 	}
 }
 
-// TestRefusedRecordsKeepTheServer checks that a job whose records the server
-// refuses can still report its end, and that its other requests stop.
-func TestRefusedRecordsKeepTheServer(t *testing.T) {
+// TestRefusedRecordsStopTheJob checks that no request passes after the server refused the
+// records for good, also not one to the server, and that the job log says why.
+func TestRefusedRecordsStopTheJob(t *testing.T) {
 	t.Parallel()
 
 	sender := newSender(&runnerproxysvc.OpenError{Code: protocol.ErrorInvalid})
@@ -427,16 +436,23 @@ func TestRefusedRecordsKeepTheServer(t *testing.T) {
 		t.Errorf("CONNECT = %d, want 403", status)
 	}
 
-	if status := connectTo(t, r, server); status != http.StatusOK {
-		t.Errorf("CONNECT to the server = %d, want 200", status)
+	line := blockedPrefix + "- -: records-unavailable: invalid\n"
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	for !strings.Contains(r.log.text(), line) {
+		if ctx.Err() != nil {
+			t.Fatalf("job log = %q, want the line %q", r.log.text(), line)
+		}
+
+		runtime.Gosched()
 	}
 
-	if status := connectTo(t, r, "two.example:443"); status != http.StatusServiceUnavailable {
-		t.Errorf("CONNECT after the refusal = %d, want 503", status)
-	}
-
-	if want := blockedPrefix + "- -: records-unavailable: invalid\n"; !strings.Contains(r.log.text(), want) {
-		t.Errorf("job log = %q, want the line %q", r.log.text(), want)
+	for _, address := range []string{server, "two.example:443"} {
+		if status := connectTo(t, r, address); status != http.StatusServiceUnavailable {
+			t.Errorf("CONNECT %s after the refusal = %d, want 503", address, status)
+		}
 	}
 
 	if err := r.srv.Close(); !errors.Is(err, proxy.ErrRecordsLost) {

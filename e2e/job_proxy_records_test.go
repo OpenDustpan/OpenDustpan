@@ -35,7 +35,7 @@ type proxyRecordsPage struct {
 		Allowed bool   `json:"allowed"`
 		Reason  string `json:"reason"`
 		Status  int    `json:"status"`
-		Ended   bool   `json:"ended"`
+		End     string `json:"end"`
 	} `json:"records"`
 }
 
@@ -134,13 +134,13 @@ func readsJobProxyRecords(t *testing.T, env *e2e.Env, job string) {
 
 	path := "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/jobs/" + job + "/proxy-records?phase=plan"
 
-	first := jobProxyRecordsPage(t, env, path+"&pageSize=2")
+	first := jobProxyRecordsPage(t, env, path+"&limit=2")
 	if !first.Proxied || !strings.HasPrefix(first.RulesDigest, "sha256:") || first.Allowed != 2 || first.Refused != 1 ||
 		!first.More || first.Last != 2 || len(first.Records) != 2 {
 		t.Fatalf("first page = %+v, want two of the three requests", first)
 	}
 
-	if r := first.Records[0]; r.Host != "api.example.com" || !r.Allowed || !r.Ended || r.Status != http.StatusOK {
+	if r := first.Records[0]; r.Host != "api.example.com" || !r.Allowed || r.End != "recorded" || r.Status != http.StatusOK {
 		t.Errorf("the allowed request = %+v", r)
 	}
 
@@ -153,7 +153,7 @@ func readsJobProxyRecords(t *testing.T, env *e2e.Env, job string) {
 		t.Fatalf("second page = %+v, want the last request", second)
 	}
 
-	if r := second.Records[0]; r.Host != "last.example.com" || !r.Allowed || r.Ended {
+	if r := second.Records[0]; r.Host != "last.example.com" || !r.Allowed || r.End != "not-recorded" {
 		t.Errorf("the request just before the end = %+v, want it with no end", r)
 	}
 

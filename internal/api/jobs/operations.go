@@ -35,10 +35,11 @@ var operationLabels = map[string]apidesc.Label{
 	).On(apidesc.KindUnit).WithQuery(
 		apidesc.StringParam("phase", "The phase of the job: plan, apply or deliver."),
 		apidesc.IntegerParam("after", "The seq of the last record that the client has. The page starts after it."),
-		apidesc.IntegerParam("pageSize", "The largest number of records on the page."),
+		apidesc.IntegerParam("limit", "The largest number of records on the page."),
 	).WithBodies(apidesc.NoBody, apidesc.Typed[proxyRecordsResponse](
 		"JobProxyRecords",
 		apidesc.Named[proxyRecordResponse]("JobProxyRecord"),
+		apidesc.DeclareOpenEnum[recordEnd]("JobProxyRecordEnd", string(endRecorded), string(endNotRecorded)),
 	)),
 	apidesc.Pattern(http.MethodPost, "/api/dustpan/v1/namespaces/{namespace}/jobs"): apidesc.Name(
 		"startJob",

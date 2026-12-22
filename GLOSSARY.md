@@ -1027,7 +1027,7 @@ _Avoid_: Run trigger (except for the TFE-compatible object of that name), webhoo
 _Copy says_: "trigger". On the page of one tool, that tool's own words: "plan" for OpenTofu and "preview" for the Pulumi CLI.
 
 **Last saver**:
-The person who saved a trigger last. The server sets it from the sign-in of the caller at each save, and a client never sends it. Each start that a trigger makes checks that the last saver still holds the actions of a start. The read of an output by a job that a trigger started uses the current grants of the last saver. A last saver whose principal is missing, deleted or disabled gets nothing. A trigger whose last saver lost access needs a new save.
+The person who saved a trigger last. The server sets it from the sign-in of the caller at each save, and a client never sends it. A fire by hand checks that the last saver still holds the actions of a start. The read of an output by a job from such a fire needs the current grants of the last saver and of the caller. An automatic start uses the run-as principal of the trigger, not the last saver. A last saver whose principal is missing, deleted or disabled gets nothing. A trigger whose last saver lost access needs a new save.
 _Avoid_: Owner of the trigger, creator
 _Copy says_: "last saver".
 
@@ -1143,6 +1143,10 @@ _Avoid_: Source (that is the backend of a unit before an import), repository (al
 **Stored plan**:
 The plan that one plan phase of a job keeps, with an ID that has the prefix `pln-` (ADR 102). It has two parts. `plan-display` is the readable JSON plan that the console shows. `plan-apply` is the plan that the apply phase reads, for example an OpenTofu plan file. Only the runner of the apply phase of the same job reads `plan-apply`, and no person can download it. Each part is one blob with a kind, a size, the SHA-256 of the plaintext and a flag `secret`. The plan records the one state version that it read. It does not change after `PutPlan`. Its own item key seals it, and the server keeps it 400 days from its creation by default (ADR 152). A gate can bind approvals to it. A stale plan never applies: the job goes back to its plan phase. A `pulumi preview` from a workstation is not a stored plan (ADR 152 decision 12).
 _Avoid_: Plan file (that is the `plan-apply` part for OpenTofu), preview, saved plan
+
+**Plan summary**:
+The readable form of one stored plan, in the same words for each tool (`plansummary.UnitSummary`). It lists each resource change with its kind and the values that change, and never the plan document of the tool. A `plansummary.PlanReader` makes it and masks each value that the tool marks as sensitive, and each value that it cannot classify. A `plansummary.PlanRevealer` makes the same summary with the values unmasked.
+_Avoid_: Plan (alone), diff, raw plan
 
 **Plan reserve**:
 The first of the two writes that store a plan (`job.RecordStore.ReservePlan`). In one transaction it records the plan row and the record of its item key. The plan has no part and nobody can read it. The parts seal after the reserve, because the sealer reads the committed record of the key. The second write, `PutPlan`, adds the parts. A plan reserve that nobody fills stays as a row with no part, and the retention sweep deletes it.
@@ -1355,8 +1359,12 @@ The facts of one decision point for one unit, in the shape of the fact schema of
 _Avoid_: Policy input
 
 **Approval rule**:
-Data that says who may approve and how many people must approve (ADR 225 decision 1). It names approvers (groups, users and `unitOwners`), a count of 1 to 10, `authorMayApprove` (default `false`), `freshAuthSeconds` and `timeoutSeconds`. A gate names it in its outcome as `approval:<rule>`. The server resolves the rule ID at the scope of the gate, then at each wider scope, never at a narrower one. One rule gives one requirement. `unitOwners` reads only the context at the scope of the rule or at a wider scope. Only a person in a session approves: never an agent, a service principal or a token. The rule stores the ID of each approver group. The group name is only a label.
+Data that says who may approve and how many people must approve (ADR 225 decision 1). It names approvers (groups, users and `unitOwners`), a count of 1 to 10, `authorMayApprove` (default `false`), `freshAuthSeconds` and `timeoutSeconds`. A gate names it in its outcome as `approval:<rule>`. The server resolves the rule ID at the scope of the gate, then at each wider scope, never at a narrower one. One rule gives one requirement. `unitOwners` reads only the context at the scope of the rule or at a wider scope. A person approves in a session. A machine approves a job only when the rule names it (see "Machine approver"). An agent never approves. The rule stores the ID of each approver group. The group name is only a label.
 _Avoid_: Approval policy, quorum
+
+**Machine approver**:
+A service principal, or a person who uses an access token, that a requirement names by the stable ID of its principal in `machineIds` (ADR 435). It can approve a job only. It never approves a job that it started, and never fills a requirement that stores a fresh window. Groups never admit one.
+_Avoid_: Bot approver, robot, token approver
 
 **Approval default**:
 The approval rule that a namespace, a collection or a unit sets for each change below it, with no gate (ADR 225 decision 4). With none set, the default is off and no change needs an approval. Each default holds on its own, and its `unless` exempts a change from that default only. Defaults that name no approvers merge into one requirement `default`, with the highest count and the shortest fresh window. Any holder of the approve action who is not the author can meet it. A default that names approvers is its own requirement `default/<scope>`.
@@ -1531,7 +1539,7 @@ The mark of a value that no consumer may store in a plan or in state. The data s
 _Avoid_: Ephemeral (alone), transient
 
 **Open**:
-The resolve of a profile for one caller: imports, provider blocks, types and checks, with the secret marks (ADR 203). Each open writes one audit entry. An open needs `profile:open`, or a job token for a profile that the job fixed.
+The resolve of a profile for one caller: imports, provider blocks, types and checks, with the secret marks (ADR 203). Each open writes one audit entry. An open needs `profile:open`, or a job session or a job token, for a profile that the job fixed (ADR 451).
 _Avoid_: Read (a read of a profile gives sealed secrets), decrypt
 
 **Open session**:

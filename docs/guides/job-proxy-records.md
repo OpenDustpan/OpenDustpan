@@ -42,10 +42,10 @@ The answer has one record for each request, in the order of the requests:
   "records": [
     {"seq": 1, "time": "2026-12-22T10:00:00Z", "mode": "inspect", "method": "GET",
      "host": "api.example.com", "path": "/v1/items", "rule": "items", "allowed": true,
-     "reason": "", "status": 200, "bytes": 512, "ended": true},
+     "reason": "", "end": "recorded", "status": 200, "bytes": 512},
     {"seq": 2, "time": "2026-12-22T10:00:01Z", "mode": "", "method": "CONNECT",
      "host": "other.example.com", "path": "", "rule": "", "allowed": false,
-     "reason": "no-rule-host", "status": 403, "bytes": 0, "ended": true}
+     "reason": "no-rule-host", "end": "recorded", "status": 403, "bytes": 0}
   ],
   "last": 2,
   "more": false
@@ -58,9 +58,9 @@ The answer has one record for each request, in the order of the requests:
 - `allowed` and `refused` count the requests of the whole phase, not of the page.
 - `reason` tells why the proxy refused or ended a request. See
   [Read the blocked line](job-proxy-runtime.md#read-the-blocked-line).
-- `ended` is `false` for an allowed request whose end the server did not get.
-  The request can still run, or the phase ended first. Its `status` and `bytes`
-  are then 0.
+- `end` is `not-recorded` for an allowed request whose end the server did not
+  get. The request can still run, or the phase ended first. The record then has
+  no `status` and no `bytes`.
 
 A record never holds a header, a body, a query value or a credential that the
 proxy added. It holds the whole path. If a path has a secret, for example the URL
@@ -68,7 +68,7 @@ of a webhook, the record shows the secret to each person who can read the job lo
 
 ## Read the next page
 
-A page has 100 records. The query value `pageSize` changes that, up to 1000. When
+A page has 100 records. The query value `limit` changes that, up to 1000. When
 `more` is `true`, send the `last` value as `after`:
 
 ```
@@ -85,10 +85,9 @@ value to get the new ones.
   connection that did not send the session credential of its claim. They reach no
   host.
 - After the server refused the records for good, for example because the log of
-  the phase is full, each request of a step gets 503 and has no record. The job
-  log has the line `blocked by the job proxy: - -: records-unavailable: <code>`.
-  A connection to the OpenDustpan server still passes then, so that the launcher
-  can report the end of the phase.
+  the phase is full, each request of a step gets 503 and has no record, also a
+  request to the OpenDustpan server. The job log has the line
+  `blocked by the job proxy: - -: records-unavailable: <code>`.
 
 ## How long the records stay
 

@@ -138,3 +138,28 @@ func EndRecordsForTest(p *Proxy, err error) {
 		q.mu.Unlock()
 	}
 }
+
+// MaxBodyReadForTest is the most bytes of a request body in one read.
+const MaxBodyReadForTest = maxBodyRead
+
+// ProgressReaderForTest returns r with a watch of the idle time.
+func ProgressReaderForTest(r io.ReadCloser, idle time.Duration) (io.ReadCloser, func()) {
+	_, p := watch(context.Background(), idle)
+
+	return p.reader(r), p.stop
+}
+
+// NewIdleConnForTest returns c with the idle limit idle.
+func NewIdleConnForTest(c net.Conn, idle time.Duration) net.Conn { return newIdleConn(c, idle) }
+
+// TakeSlotsForTest leaves hosts free connection slots for the hosts of the rules and
+// servers for the server.
+func TakeSlotsForTest(p *Proxy, hosts, servers int) {
+	for len(p.sem) < cap(p.sem)-hosts {
+		p.sem <- struct{}{}
+	}
+
+	for len(p.serverSem) < cap(p.serverSem)-servers {
+		p.serverSem <- struct{}{}
+	}
+}
