@@ -85,8 +85,8 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 // The audit entry of the cancel has the full subject.
 const maxCancelSubject = 128
 
-// cancelReason returns the reason of a job that the principal subject canceled at at with
-// the reason reason, which can be empty. It names the person and the time, so a reader of
+// cancelReason returns the reason of a job that the principal subject canceled at the time
+// at, with the reason reason, which can be empty. It names the person and the time, so a reader of
 // the job knows who stopped it. It is display text only: no code parses it. It has at
 // most audit.MaxReasonLen characters.
 func cancelReason(subject string, at time.Time, reason string) string {

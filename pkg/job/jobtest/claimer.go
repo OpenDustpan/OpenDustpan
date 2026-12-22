@@ -1100,7 +1100,7 @@ func testFinishCancel(t *testing.T, h Harness) {
 			stopped, job.StateCanceled, canceledBy,
 		},
 		{
-			"a failed phase after a change began", job.OperationRefresh, changeSteps(), "apply",
+			"a failed phase after a change began", job.OperationRefresh, changeSteps(), stepApply,
 			stopped, job.StateFailed, stopped.Message,
 		},
 		{
@@ -1164,11 +1164,12 @@ func checkFailedDeliverCancel(t *testing.T, h Harness, f fixture) {
 	a := claim(t, h, "instance-a", time.Minute, job.KindWriteBack)
 	cancelWithReason(t, h, f, j.ID)
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "push refused"}); err != nil {
+	refused := job.Outcome{Succeeded: false, Message: "push refused"}
+	if err := h.Claimer.Finish(t.Context(), a.Claim, refused); err != nil {
 		t.Fatalf("Finish of a failed deliver phase during a cancel = %v", err)
 	}
 
-	if got := jobOf(t, h, j.ID); got.State != job.StateFailed || got.Reason != "push refused" {
+	if got := jobOf(t, h, j.ID); got.State != job.StateFailed || got.Reason != refused.Message {
 		t.Fatalf("job after a failed deliver phase during a cancel = %s, %q; want failed with the message", got.State,
 			got.Reason)
 	}
