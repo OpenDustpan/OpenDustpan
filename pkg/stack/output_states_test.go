@@ -2,6 +2,7 @@ package stack_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -141,16 +142,14 @@ func (tt *rootMarkCase) check(t *testing.T, name string) {
 }
 
 // TestRootOutputsOfOneSecret reads a stack whose outputs are one secret in place of an
-// object. The path of that secret names no output, and no ciphertext gets out.
+// object. The members of its marker are not outputs, so the read fails.
 func TestRootOutputsOfOneSecret(t *testing.T) {
 	t.Parallel()
 
 	got, err := stack.ParseRootOutputs(rootDeployment(sealedOutput))
-	if err != nil {
-		t.Fatalf("ParseRootOutputs: %v", err)
+	if !errors.Is(err, stack.ErrUnreadableState) || got != nil {
+		t.Fatalf("ParseRootOutputs = %+v, %v; want %v and no output", got, err, stack.ErrUnreadableState)
 	}
-
-	wantNoCiphertext(t, got)
 }
 
 // TestRootOutputsHandleOddDeployments proves the edge cases of the parse: no

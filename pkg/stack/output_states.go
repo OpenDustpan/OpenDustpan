@@ -224,7 +224,11 @@ func rootOutputs(ctx context.Context, deployment []byte) ([]outputshare.Output, 
 		return []outputshare.Output{}, nil
 	}
 
-	secrets := secretsOfOutputs(masked.Masked)
+	secrets, err := secretsOfOutputs(masked.Masked)
+	if err != nil {
+		return nil, err
+	}
+
 	out := make([]outputshare.Output, 0, len(root))
 
 	for _, name := range slices.Sorted(maps.Keys(root)) {
@@ -262,14 +266,17 @@ const outputToken = 4
 
 // secretsOfOutputs returns the marks of the root outputs from the paths of the
 // masked read, by the escaped name of the output. The paths are the only proof
-// of a secret: a plain value can have the shape of the marker.
-func secretsOfOutputs(paths []string) map[string]secretMark {
+// of a secret: a plain value can have the shape of the marker. A path that names
+// no output means that one secret stands in place of all outputs. The masked read
+// then holds only the members of its marker, so the answer is ErrUnreadableState
+// and no output.
+func secretsOfOutputs(paths []string) (map[string]secretMark, error) {
 	marks := make(map[string]secretMark, len(paths))
 
 	for _, path := range paths {
 		tokens := strings.Split(path, "/")
 		if len(tokens) <= outputToken {
-			continue
+			return nil, fmt.Errorf("%w: the outputs of the stack are one secret", ErrUnreadableState)
 		}
 
 		mark := marks[tokens[outputToken]]
@@ -282,5 +289,5 @@ func secretsOfOutputs(paths []string) map[string]secretMark {
 		marks[tokens[outputToken]] = mark
 	}
 
-	return marks
+	return marks, nil
 }
