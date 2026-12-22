@@ -37,6 +37,7 @@ func coverageRunnerRoutes(tb testing.TB, namespaces *namespace.Service) []RouteR
 		Members:        struct{ runner.MemberStore }{nil},
 		Authenticator:  coverageAuthenticator{},
 		Authorizer:     coverageAuthorizer{},
+		AddressGate:    nil,
 		Audit:          coverageAuditStore{},
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
@@ -76,6 +77,7 @@ func coverageRunnerRoutes(tb testing.TB, namespaces *namespace.Service) []RouteR
 
 func coverageJoinConfig(cfg *runnerpools.Config) runnerapi.Config {
 	return runnerapi.Config{
+		Stopping:                   nil,
 		Namespaces:                 cfg.Namespaces,
 		Pools:                      cfg.Pools,
 		Members:                    cfg.Members,
