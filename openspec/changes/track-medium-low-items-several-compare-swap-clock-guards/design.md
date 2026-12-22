@@ -52,10 +52,12 @@ No table, route or CLI output changes.
 | Domain, lease | The expiry against the time of the read. | A process clock one hour ahead or behind changes no answer. |
 | Store, lease | Each write checks the lease digest and the status in its transaction. | On main: `pkg/store/storetest/updates.go`. |
 
-These windows of a stale migration worker stay. The durable operation ends the context of a worker before its claim expires, so a worker needs a stop of the process to reach them:
+Two windows of a stale migration worker stay, and each can lose a write (#5769). The durable operation ends the context of a worker before its claim expires, so a worker needs a stop of the process to reach them:
 
-- A worker that stops between its claim and its first read takes the later change as the record of its start.
-- A worker of a change to on that continues after another worker ended the same change, sets the wait and clears it again. It writes no other state, and it can clear a wait that an instance set in between. That instance still refuses to serve, because its setting does not match the state.
+- A worker that stops between its claim and its first read takes a later change as the record of its start. It then stores its old change over the later one.
+- A worker that continues after another worker ended the same change stores the record with no wait. So it clears a wait that an instance set in between.
+
+In both windows, an instance whose setting differs from the stored state refuses requests. A fix must check the claim of the operation in the transaction of each write.
 
 A lost swap is not a refusal of a caller, so it writes no denied entry. The start logs its error.
 
