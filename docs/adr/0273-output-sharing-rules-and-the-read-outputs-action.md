@@ -10,6 +10,7 @@ Changed by:
   consumer collection of another namespace is its stable ID, never its name.
 - ADR 393 supersedes decision 3: a sharing rule names a reader by issuer and stable IDs. A linked unit carries a read across a boundary.
 - ADR 393 changes decision 5: check 2 applies to reads inside one namespace only.
+- ADR 451 changes decision 5: for an open through a job session, the job comes from the live claim of that session.
 
 ## Context
 

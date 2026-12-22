@@ -65,7 +65,7 @@ func TestNamespaceKeyRefusesBadValues(t *testing.T) {
 			svc, m := newNamespaceKeyService(t)
 
 			req := request("acme")
-			req.Fresh = true
+			req.Fresh = setting.FreshStepPassed
 
 			patch := setting.Patch{{Key: ipallow.SettingNamespace, Value: tc.value, Delete: false}}
 
@@ -162,7 +162,7 @@ func seedNamespaceList(t *testing.T, svc *setting.Service, value string) int64 {
 	}
 
 	req := request("acme")
-	req.Fresh = true
+	req.Fresh = setting.FreshStepPassed
 
 	res, err := svc.Patch(t.Context(), setting.NamespaceScope("acme"),
 		setting.Patch{{Key: ipallow.SettingNamespace, Value: value, Delete: false}}, req)
@@ -202,7 +202,7 @@ func TestNamespaceKeyIsOnlyANamespaceSetting(t *testing.T) {
 	svc, m := newNamespaceKeyService(t)
 
 	req := request("@server")
-	req.Fresh = true
+	req.Fresh = setting.FreshStepPassed
 
 	_, err := svc.Patch(t.Context(), setting.InstallationScope(),
 		setting.Patch{{Key: ipallow.SettingNamespace, Value: "10.0.0.0/8", Delete: false}}, req)

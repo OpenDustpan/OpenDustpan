@@ -133,6 +133,8 @@ var errAppend = errors.New("audit store is down")
 // Evaluator of internal/expr instead.
 type stubEvaluator struct{}
 
+func (stubEvaluator) Reads(string) ([][]string, error) { return nil, nil }
+
 func (stubEvaluator) Eval(
 	_ context.Context, _ string, _ map[string]any,
 ) (profile.Evaluation, error) {
