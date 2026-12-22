@@ -9,8 +9,8 @@
 - **The `Checker` decides, from a reference.** As ADR 273 decision 5 says, the caller gives only
   `ReadRequest.Attachment`, and the `Checker` reads the attachment, the producer and the authority
   through the port `Attachments`. One thing differs: the open comes before the server makes the job
-  token. So the ID of the job comes from the claim of the job session, which the credentials route
-  checked, and not from a job token. The open question 2 is about this.
+  token. So the caller passes the claim of the job session, which the credentials route
+  checked, and the `Checker` reads the live job from it. No caller names a job. The open question 2 is about this.
 - **The ID and not the name.** The open reads the stored ID of the unit. It never looks up
   the text of `unit`.
 
@@ -54,7 +54,7 @@ type BlockStart struct {
 
 type BlockOpen struct {
 	Namespace    namespace.Name
-	Job          string             // the stored job, or empty for a direct open
+	Claim        durable.Claim      // of the job session; zero for a direct open
 	RefProtected bool               // from the stored spec of the job
 	Principal    identity.Principal // for a direct open only
 	Blocks       []PinnedBlock
@@ -79,25 +79,34 @@ type PinnedBlock struct {
 // Output gets HoldsSecret bool: the value has the marker of a secret inside an object or a
 // list. The source of each tool sets it, because only the source knows its marker.
 //
-// ReadRequest gets Job string: the stored job of a read by an attachment, from the claim of the
-// job session. A request with Attachment and Job has a zero Caller, and is ReadByAttachment. The
-// checker refuses with ErrInvalid each other mix of Attachment, Job and Caller.
-//
-// The checker reads the facts of the audit entry from the stored job, because Caller is zero: the
-// subject is the starter, as for each read by a job on main, and JobID is Job. PrincipalKind is
-// empty, because the job does not hold the kind of its starter. The change "authority" names the principal whose grants decided. An unknown job has the
-// fixed subject "unknown-job". The key of the denial limit is Job, so one job never uses the
-// budget of another job.
+// ReadRequest gets Claim durable.Claim: the claim of the job session of a read by an attachment.
+// A request with Attachment and Claim has a zero Caller, and is ReadByAttachment. The checker
+// refuses with ErrInvalid each other mix of Attachment, Claim and Caller.
+
+// JobClaims answers the job of a live claim. The runner store serves it.
+type JobClaims interface {
+	// JobOfClaim returns the ID of the job. ErrUnknownProducer for a claim that is not
+	// live, for example after a takeover, and for a claim with no job.
+	JobOfClaim(ctx context.Context, c durable.Claim) (string, error)
+}
+
+// The checker reads the job of the claim, and denies when the job is not live or runs another
+// operation. It reads the facts of the audit entry from that job, because Caller is zero: the
+// subject is the starter, as for each read by a job on main, and JobID is the ID of the job.
+// PrincipalKind is empty, because the job does not hold the kind of its starter. The change
+// "authority" names the principal whose grants decided. A claim with no live job has the fixed
+// subject "unknown-job". The key of the denial limit is the operation of the claim, so one job
+// never uses the budget of another job.
 
 // internal/outputsharesvc
 type AttachmentRead struct {
 	Namespace namespace.Name
-	Job       string
+	Claim     durable.Claim // of the job session
 	Ref       outputshare.AttachmentRef
 	Producer  identity.Object // with its stable ID
 }
 
-// ReadForAttachment answers the shared outputs for a stored job. It returns a
+// ReadForAttachment answers the shared outputs for the live job of the claim. It returns a
 // *outputshare.DeniedError, ErrNoState, outputshare.ErrStateMoved,
 // outputshare.ErrClientEncrypted, outputshare.ErrUnknownProducer.
 func (r *Reader) ReadForAttachment(ctx context.Context, in AttachmentRead) (Result, error)
@@ -121,8 +130,8 @@ live principal of an authority. A checker with no such port refuses each read by
 
 The profile service fills `BlockOpen` from the stored job: `OpenForJob` has the namespace and the job,
 and this change adds `RefProtected bool` to `JobOpen`, which the credentials route fills from the
-stored job. A missing value is false, and the block refuses. The job ID comes only from the claim of the job
-session. The reader finds the present name of a producer by its stable ID, as it does for a read by
+stored job. A missing value is false, and the block refuses. This change also adds the claim
+of the job session to `JobOpen`. The credentials route is the only code that fills it. The reader finds the present name of a producer by its stable ID, as it does for a read by
 a job on main.
 
 Which condition each entry point checks:
@@ -275,6 +284,7 @@ refuses the block.
 | Read by a job | reader, sharing rule alone | the authority holds the action, and no rule, a rule of another consumer, or a rule that does not share the output denies | `TestAttachmentReadRule` |
 | Read by a job | reader, authority alone | a rule names all, and an authority that is disabled or lacks the action denies, also when the starter holds it | `TestAttachmentReadAuthority` |
 | Block reference | reader | another attachment, revision, block, job or producer, and a job that ended, deny | `TestAttachmentReadReference` |
+| Claim of the session | reader | a claim after a takeover, an ended job, and a job that runs another operation deny, with no help from the route | `TestAttachmentReadClaim` |
 | Job of an untrusted ref | adapter | refuses with no read | `TestUnitOutputsUntrusted` |
 | Result | adapter | a secret output, a nested secret, the size | `TestUnitOutputsResult` |
 
