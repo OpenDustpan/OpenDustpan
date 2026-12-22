@@ -68,6 +68,81 @@ func TestSettings(t *testing.T) {
 	}
 }
 
+// TestFreshAuthStaticSettingNoSignIn proves the path to off of the setting
+// freshAuthEnabled on a server with no console sign-in: an access token turns
+// it on, the server refuses the change to off, and a restart with
+// --fresh-auth-enabled=false locks it off.
+func TestFreshAuthStaticSettingNoSignIn(t *testing.T) {
+	t.Parallel()
+
+	if !e2e.UseBinaryServer() {
+		t.Skip("needs E2E_SERVER=binary: the test restarts the server")
+	}
+
+	stores, err := e2e.Databases()
+	if err != nil {
+		t.Fatalf("stores: %v", err)
+	}
+
+	for _, store := range stores {
+		t.Run(string(store), func(t *testing.T) {
+			t.Parallel()
+
+			if store == e2e.StorePostgres && e2e.PostgresURL() == "" {
+				t.Skip("set DUSTPAN_TEST_POSTGRES_URL to run the PostgreSQL suite")
+			}
+
+			freshAuthNoSignInScenario(t, e2e.NewEnv(t.Context(), t, e2e.NoCLI(), store))
+		})
+	}
+}
+
+// freshAuthNoSignInScenario runs the steps of
+// TestFreshAuthStaticSettingNoSignIn on env.
+func freshAuthNoSignInScenario(t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	read, _ := settingsRead(ctx, t, env, settingsRoute)
+	on := settingsReq{path: settingsRoute, ifMatch: read.Header.Get("ETag"), body: `{"freshAuthEnabled":true}`}
+
+	if resp, doc := settingsPatch(ctx, t, env, on); resp.Status != http.StatusOK {
+		t.Fatalf("PATCH to on answers %d %+v, want 200", resp.Status, doc)
+	}
+
+	read, _ = settingsRead(ctx, t, env, settingsRoute)
+	off := settingsReq{path: settingsRoute, ifMatch: read.Header.Get("ETag"), body: `{"freshAuthEnabled":false}`}
+
+	resp, doc := settingsPatch(ctx, t, env, off)
+	if resp.Status != http.StatusForbidden || doc.ErrorCode != "mfa.fresh-step-required" ||
+		!strings.Contains(doc.Message, "--fresh-auth-enabled") {
+		t.Fatalf("PATCH to off answers %d %+v, want 403 with the name of the option", resp.Status, doc)
+	}
+
+	_, doc = settingsRead(ctx, t, env, settingsRoute)
+	settingsWantFreshAuth(t, doc, true, "database")
+
+	env.StopServer(ctx, t)
+	env.SetFreshAuthEnabled("false")
+	env.StartServer(ctx, t)
+
+	read, doc = settingsRead(ctx, t, env, settingsRoute)
+
+	fresh := settingFor(t, doc, "freshAuthEnabled")
+	if value, isBool := fresh.Value.(bool); !isBool || value || fresh.Source != "flag" || !fresh.Locked {
+		t.Fatalf("freshAuthEnabled after the restart = %+v, want false, locked, source flag", fresh)
+	}
+
+	on.ifMatch = read.Header.Get("ETag")
+
+	resp, doc = settingsPatch(ctx, t, env, on)
+	if resp.Status != http.StatusConflict || doc.ErrorCode != "settings.locked" ||
+		!strings.Contains(doc.Message, "--fresh-auth-enabled") {
+		t.Fatalf("PATCH of the locked setting answers %d %+v, want 409 with the name of the option", resp.Status, doc)
+	}
+}
+
 // settingsReq is one request to a settings route: the path, the If-Match
 // header and the body of a merge patch.
 type settingsReq struct {

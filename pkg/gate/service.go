@@ -314,7 +314,9 @@ func checkProducers(producers []Producer) error {
 // awaiting-approval. At state.write, a CLI cannot wait, so an approval
 // outcome refuses. A refusal is a *RefusalError that wraps ErrDenied for a
 // deny or an approval at state.write, ErrRuleFailed for a gate in error
-// in enforce mode, or ErrUnavailable when the engine does not answer.
+// in enforce mode, or ErrUnavailable for the engine: it does not answer
+// about a gate in enforce mode that does not skip that, or it gives a bad
+// answer or another error while a gate in enforce mode exists.
 // It returns ErrLimit when the fact document does not fit with each
 // large set empty. It returns ErrInvalid for a change that names no
 // unit or an unknown decision point. The record of a refusal is
@@ -346,8 +348,8 @@ func checkProducers(producers []Producer) error {
 // BreakGlass when no BreakGlassStore is wired. A change with a
 // BreakGlass names one unit and passes a gate in error in enforce mode once,
 // when the store holds a valid pass of the subject for that unit and
-// operation kind. It never passes a deny, an approval or an engine that does
-// not answer.
+// operation kind. It never passes a deny, an approval or an engine failure
+// that stops the change.
 func (s *Service) Evaluate(ctx context.Context, c Change) (Decision, error) {
 	point, err := ParseDecisionPoint(string(c.Point))
 	if err != nil {

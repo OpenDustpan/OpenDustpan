@@ -84,20 +84,7 @@ func testCreatePhasePass(t *testing.T, s Store) {
 	f := newFixture(t, s)
 	f.lock(t, manuallock.NamespaceTarget(f.ns.Name), alice, "freeze")
 
-	lockedAt := now()
-
-	cases := []struct {
-		name    string
-		started time.Time
-		want    bool
-	}{
-		{"phase that started after the lock", lockedAt.Add(time.Hour), false},
-		{"phase that started at the time of the lock", lockedAt, false},
-		{"request with no job", time.Time{}, false},
-		{"phase that started before the lock", lockedAt.Add(-time.Hour), true},
-	}
-
-	for i, tc := range cases {
+	for i, tc := range phaseCases() {
 		w := newWorkspaceValue(t, f.ns, "job-"+string(rune('a'+i)))
 		ctx := workspace.WithLockPass(t.Context(), tc.started)
 

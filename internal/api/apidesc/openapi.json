@@ -3494,6 +3494,7 @@
           "audit.entry-not-found",
           "audit.entry-read-unavailable",
           "audit.export-not-recorded",
+          "audit.object-list-unavailable",
           "audit.reason-invalid",
           "auth.rate-limited",
           "auth.unauthenticated",
@@ -3519,6 +3520,7 @@
           "claim.ended",
           "collection.already-exists",
           "collection.changed",
+          "collection.gate-conflict",
           "collection.invalid-name",
           "collection.move-out-locked",
           "collection.not-empty",
@@ -4677,6 +4679,21 @@
           "since",
           "tool",
           "unitID"
+        ],
+        "type": "object"
+      },
+      "InstallGatePackResponse": {
+        "properties": {
+          "gate": {
+            "$ref": "#/components/schemas/Gate"
+          },
+          "pack": {
+            "$ref": "#/components/schemas/GatePack"
+          }
+        },
+        "required": [
+          "gate",
+          "pack"
         ],
         "type": "object"
       },
@@ -19887,6 +19904,65 @@
         "x-dustpan-actions": [
           {
             "action": "namespace:read-gates",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/gate-packs/{id}/install": {
+      "post": {
+        "operationId": "installGatePack",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallGatePackResponse"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "gates"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-gates",
             "object": "namespace"
           }
         ]
