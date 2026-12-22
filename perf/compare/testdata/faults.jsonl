@@ -1,0 +1,44 @@
+{"Time":"2026-12-22T01:01:05.662989409Z","Action":"start","Package":"opendustpan.org/opendustpan/e2e/faults"}
+{"Time":"2026-12-22T01:01:05.697357566Z","Action":"run","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestLatencyThroughProxy"}
+{"Time":"2026-12-22T01:01:05.697418423Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestLatencyThroughProxy","Output":"=== RUN   TestLatencyThroughProxy\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:05.70694905Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestLatencyThroughProxy","Output":"=== PAUSE TestLatencyThroughProxy\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:05.706977721Z","Action":"pause","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestLatencyThroughProxy"}
+{"Time":"2026-12-22T01:01:05.706981837Z","Action":"run","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestTimeoutThroughProxy"}
+{"Time":"2026-12-22T01:01:05.70698433Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestTimeoutThroughProxy","Output":"=== RUN   TestTimeoutThroughProxy\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:05.706987183Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestTimeoutThroughProxy","Output":"=== PAUSE TestTimeoutThroughProxy\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:05.706989548Z","Action":"pause","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestTimeoutThroughProxy"}
+{"Time":"2026-12-22T01:01:05.706992368Z","Action":"run","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestLimitDataKeepsOldState"}
+{"Time":"2026-12-22T01:01:05.706994159Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestLimitDataKeepsOldState","Output":"=== RUN   TestLimitDataKeepsOldState\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:05.70699688Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestLimitDataKeepsOldState","Output":"=== PAUSE TestLimitDataKeepsOldState\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:05.706998676Z","Action":"pause","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestLimitDataKeepsOldState"}
+{"Time":"2026-12-22T01:01:05.707006968Z","Action":"run","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestPostgresCutThroughProxy"}
+{"Time":"2026-12-22T01:01:05.707009614Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestPostgresCutThroughProxy","Output":"=== RUN   TestPostgresCutThroughProxy\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:05.707012091Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestPostgresCutThroughProxy","Output":"=== PAUSE TestPostgresCutThroughProxy\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:05.70701378Z","Action":"pause","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestPostgresCutThroughProxy"}
+{"Time":"2026-12-22T01:01:05.707015877Z","Action":"cont","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestLatencyThroughProxy"}
+{"Time":"2026-12-22T01:01:05.707017579Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestLatencyThroughProxy","Output":"=== CONT  TestLatencyThroughProxy\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:05.707019792Z","Action":"cont","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestPostgresCutThroughProxy"}
+{"Time":"2026-12-22T01:01:05.707021417Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestPostgresCutThroughProxy","Output":"=== CONT  TestPostgresCutThroughProxy\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:05.707026501Z","Action":"run","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestPostgresCutThroughProxy/postgres_cut_during_write"}
+{"Time":"2026-12-22T01:01:05.707030243Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestPostgresCutThroughProxy/postgres_cut_during_write","Output":"=== RUN   TestPostgresCutThroughProxy/postgres_cut_during_write\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:05.707041545Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestPostgresCutThroughProxy/postgres_cut_during_write","Output":"=== PAUSE TestPostgresCutThroughProxy/postgres_cut_during_write\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:05.707043863Z","Action":"pause","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestPostgresCutThroughProxy/postgres_cut_during_write"}
+{"Time":"2026-12-22T01:01:05.707046402Z","Action":"cont","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestPostgresCutThroughProxy/postgres_cut_during_write"}
+{"Time":"2026-12-22T01:01:05.707048383Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestPostgresCutThroughProxy/postgres_cut_during_write","Output":"=== CONT  TestPostgresCutThroughProxy/postgres_cut_during_write\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:05.707050743Z","Action":"cont","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestLimitDataKeepsOldState"}
+{"Time":"2026-12-22T01:01:05.70705239Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestLimitDataKeepsOldState","Output":"=== CONT  TestLimitDataKeepsOldState\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:05.707054412Z","Action":"cont","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestTimeoutThroughProxy"}
+{"Time":"2026-12-22T01:01:05.707056149Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestTimeoutThroughProxy","Output":"=== CONT  TestTimeoutThroughProxy\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:06.286493835Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestLimitDataKeepsOldState","Output":"--- PASS: TestLimitDataKeepsOldState (0.58s)\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:06.751534675Z","Action":"pass","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestLimitDataKeepsOldState","Elapsed":0.58}
+{"Time":"2026-12-22T01:01:06.751575253Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestLatencyThroughProxy","Output":"--- PASS: TestLatencyThroughProxy (1.05s)\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:07.129244538Z","Action":"pass","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestLatencyThroughProxy","Elapsed":1.05}
+{"Time":"2026-12-22T01:01:07.129299547Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestTimeoutThroughProxy","Output":"--- PASS: TestTimeoutThroughProxy (1.42s)\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:27.147399389Z","Action":"pass","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestTimeoutThroughProxy","Elapsed":1.42}
+{"Time":"2026-12-22T01:01:27.147444207Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestPostgresCutThroughProxy/postgres_cut_during_write","Output":"--- PASS: TestPostgresCutThroughProxy/postgres_cut_during_write (21.44s)\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:27.147455933Z","Action":"pass","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestPostgresCutThroughProxy/postgres_cut_during_write","Elapsed":21.44}
+{"Time":"2026-12-22T01:01:27.14746208Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestPostgresCutThroughProxy","Output":"--- PASS: TestPostgresCutThroughProxy (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:27.147466152Z","Action":"pass","Package":"opendustpan.org/opendustpan/e2e/faults","Test":"TestPostgresCutThroughProxy","Elapsed":0}
+{"Time":"2026-12-22T01:01:27.147469276Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-22T01:01:27.150751053Z","Action":"output","Package":"opendustpan.org/opendustpan/e2e/faults","Output":"ok  \topendustpan.org/opendustpan/e2e/faults\t21.487s\n"}
+{"Time":"2026-12-22T01:01:27.150815179Z","Action":"pass","Package":"opendustpan.org/opendustpan/e2e/faults","Elapsed":21.488}
