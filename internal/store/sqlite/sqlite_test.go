@@ -1504,6 +1504,33 @@ func (s *auditedWorkspaces) ForceClaimLease(ctx context.Context, claimID string,
 	return nil
 }
 
+var _ storetest.ClaimFinalizeReopener = (*auditedWorkspaces)(nil)
+
+// Reopen implements storetest.ClaimFinalizeReopener.
+//
+//nolint:ireturn // The signature of the port returns the interface.
+func (s *auditedWorkspaces) Reopen(t *testing.T) storetest.ClaimFinalizeStore {
+	t.Helper()
+
+	// One process at a time holds the database file.
+	if err := s.Close(); err != nil {
+		t.Fatalf("close the first store: %v", err)
+	}
+
+	again, err := sqlite.Open(t.Context(), s.path)
+	if err != nil {
+		t.Fatalf("open the store again: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := again.Close(); closeErr != nil {
+			t.Errorf("close the second store: %v", closeErr)
+		}
+	})
+
+	return &auditedWorkspaces{Store: again, path: s.path}
+}
+
 var _ storetest.VersionClaimForcer = (*auditedWorkspaces)(nil)
 
 // ForceVersionClaim implements storetest.VersionClaimForcer. It writes the

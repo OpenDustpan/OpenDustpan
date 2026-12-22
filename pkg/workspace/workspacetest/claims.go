@@ -466,7 +466,7 @@ func (w *claimWorld) claimRecord(id string) workspace.Claim {
 	return workspace.Claim{
 		ID: id, WorkspaceID: w.wsAcme, Base: w.baseAcme, Addresses: []string{"a"}, Principal: claimPrincipal,
 		JobID: claimJob1, Trigger: "", State: workspace.ClaimAccepted, StartedAt: claimNow(), EndedAt: time.Time{},
-		LeaseEndsAt: time.Time{}, RenewedAt: time.Time{}, BlockerID: "", OverlapAddress: "",
+		LeaseEndsAt: time.Time{}, RenewedAt: time.Time{}, LastClientSerial: nil, BlockerID: "", OverlapAddress: "",
 	}
 }
 
@@ -990,6 +990,11 @@ func (w *claimWorld) hostileRecordCases() []recordCase {
 			func(c *workspace.Claim) {
 				c.JobID, c.LeaseEndsAt, c.RenewedAt = "", claimNow().Add(workspace.ClaimLease), claimNow()
 			},
+			workspace.ErrClaimInvalid,
+		},
+		{
+			"client serial at insert",
+			func(c *workspace.Claim) { c.LastClientSerial = new(int64) },
 			workspace.ErrClaimInvalid,
 		},
 		{"ended at insert", func(c *workspace.Claim) { c.State = workspace.ClaimEnded }, workspace.ErrClaimInvalid},

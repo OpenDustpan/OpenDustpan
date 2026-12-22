@@ -146,6 +146,10 @@ type Claim struct {
 	// RenewedAt is when the wrapper last renewed the lease. It is zero for a
 	// claim that no one renewed.
 	RenewedAt time.Time
+	// LastClientSerial is the serial that the client declared for the last
+	// committed upload under the claim. It is nil before the first commit. The
+	// server gives the merged version another serial.
+	LastClientSerial *int64
 }
 
 // OverlapError is the refusal of a claim that shares an address with an
@@ -661,6 +665,8 @@ func (r *ClaimRegistry) insertRefused(
 		EndedAt:        time.Time{},
 		LeaseEndsAt:    time.Time{},
 		RenewedAt:      time.Time{},
+
+		LastClientSerial: nil,
 	}
 
 	entry, err := ClaimRefusalEntry(w.Ref.Namespace, w.Ref.Name, &claim, now)
@@ -920,8 +926,9 @@ func (r *ClaimRegistry) insert(
 		LeaseEndsAt: time.Time{},
 		RenewedAt:   time.Time{},
 
-		BlockerID:      "",
-		OverlapAddress: "",
+		BlockerID:        "",
+		OverlapAddress:   "",
+		LastClientSerial: nil,
 	}
 
 	if claim.JobID == "" {

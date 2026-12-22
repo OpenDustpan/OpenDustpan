@@ -559,6 +559,9 @@ func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id wo
 		// The job wrote an instance that its claim does not hold: a denial
 		// of the verified holder, not only a bad document.
 		code, reason = errcode.StateVersionInvalid, cause.Error()
+	case staleClientSerial(cause):
+		// A replay or an older upload of the job under its claim.
+		code, reason = errcode.StateVersionStaleSerial, cause.Error()
 	case errors.Is(cause, workspace.ErrUploadDenied):
 		// A verified capability refusal: code and reason keep their values.
 	default:
@@ -573,6 +576,14 @@ func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id wo
 		return
 	}
 	h.writeError(ctx, w, cause)
+}
+
+// staleClientSerial reports whether err refuses the client serial of an upload
+// under an apply claim.
+func staleClientSerial(err error) bool {
+	_, ok := errors.AsType[*workspace.StaleClientSerialError](err)
+
+	return ok
 }
 
 // appendUploadDenial attributes a verified capability to its stored holder.

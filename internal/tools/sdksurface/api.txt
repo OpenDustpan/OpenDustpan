@@ -3428,6 +3428,7 @@ func (*pkg/workspace.MemoryClaimStore).ExpireClaims(ctx context.Context, fence p
 func (*pkg/workspace.MemoryClaimStore).List(_ context.Context, ns pkg/namespace.Name, _ pkg/audit.Page) (pkg/audit.Listing, error)
 func (*pkg/workspace.MemoryClaimStore).ListClaimJobs(ctx context.Context, ns pkg/namespace.Name, after string, limit int) ([]string, error)
 func (*pkg/workspace.MemoryClaimStore).ListClaims(_ context.Context, ws pkg/workspace.ID) ([]pkg/workspace.Claim, error)
+func (*pkg/workspace.MemoryClaimStore).RecordClientSerial(ws pkg/workspace.ID, claimID string, serial int64) error
 func (*pkg/workspace.MemoryClaimStore).RenewClaim(ctx context.Context, fence pkg/namespace.Fence, r pkg/workspace.ClaimRenewal) (pkg/workspace.Claim, error)
 func (*pkg/workspace.MemoryClaimStore).SetManualLocks(covering func(ctx context.Context, ws pkg/workspace.ID) []pkg/manuallock.Lock)
 func (*pkg/workspace.MemoryClaimStore).WithClaims(ctx context.Context, ws pkg/workspace.ID, fence pkg/namespace.Fence, fn func(tx pkg/workspace.ClaimTx) error) error
@@ -3491,6 +3492,8 @@ func (*pkg/workspace.Service).UnlockLock(ctx context.Context, id pkg/workspace.I
 func (*pkg/workspace.Service).Upload(ctx context.Context, id pkg/workspace.StateVersionID, tok internal/token.Token, content io.Reader) (pkg/workspace.StateVersion, error)
 func (*pkg/workspace.Service).UploadActor(ctx context.Context, id pkg/workspace.StateVersionID) (pkg/workspace.UploadActor, error)
 func (*pkg/workspace.Service).WriteState(ctx context.Context, id pkg/workspace.ID, in pkg/workspace.StreamInput, auth pkg/workspace.StreamAuthority, body io.Reader) (pkg/workspace.StateVersion, error)
+func (*pkg/workspace.StaleClientSerialError).Error() string
+func (*pkg/workspace.StaleClientSerialError).Unwrap() error
 func (*pkg/workspace.StateBlobPage).OpenStateBlob(ctx context.Context, key pkg/blob.Key) (io.ReadCloser, error)
 func (*pkg/workspace.TouchedBaseError).Error() string
 func (*pkg/workspace.TouchedBaseError).Is(target error) bool
@@ -5700,6 +5703,7 @@ func pkg/unitsettings.Resolve(s *pkg/unitsettings.Settings, d pkg/unitsettings.N
 func pkg/unitsettings/unitsettingstest.CaseNames() []string
 func pkg/unitsettings/unitsettingstest.Run(t *testing.T, newHarness pkg/unitsettings/unitsettingstest.Factory)
 func pkg/workspace.CheckClaimEntry(fence pkg/namespace.Fence, entry pkg/audit.Entry) error
+func pkg/workspace.CheckClientSerial(claimID string, serial int64, last *int64, base *int64) error
 func pkg/workspace.CheckRenewable(c *pkg/workspace.Claim, r pkg/workspace.ClaimRenewal) error
 func pkg/workspace.CheckRenewed(c *pkg/workspace.Claim, r pkg/workspace.ClaimRenewal) error
 func pkg/workspace.CheckRestoreEntry(sv pkg/workspace.StateVersion, e pkg/audit.Entry) error
@@ -7791,6 +7795,7 @@ type pkg/store/storetest.BreakableCounter struct{}
 type pkg/store/storetest.BusyFactory func(t *testing.T) (pkg/store/storetest.Store, pkg/store/storetest.BusyHarness)
 type pkg/store/storetest.BusyHarness struct{Hold func(t *testing.T) (release func())}
 type pkg/store/storetest.ClaimFinalizeFactory func(t *testing.T) pkg/store/storetest.ClaimFinalizeStore
+type pkg/store/storetest.ClaimFinalizeReopener interface{Reopen(t *testing.T) pkg/store/storetest.ClaimFinalizeStore}
 type pkg/store/storetest.ClaimFinalizeStore interface{pkg/store/storetest.WorkspaceStore; pkg/workspace.ClaimStore}
 type pkg/store/storetest.ClaimLeaseForcer interface{ForceClaimLease(ctx context.Context, claimID string, endsAt time.Time) error}
 type pkg/store/storetest.ClaimTouchStore interface{pkg/workspace.ClaimStore; pkg/workspace.ClaimWorkspaces; pkg/workspace.ClaimVersions}
@@ -8006,7 +8011,7 @@ type pkg/unitsettings/unitsettingstest.Harness struct{Store pkg/unitsettings.Sto
 type pkg/workspace.Authority struct{Allow pkg/namespace.Overrides; Record func(pkg/workspace.Override) error; HeldLockID string}
 type pkg/workspace.BlameStore interface{BlameCursor(ctx context.Context, id pkg/workspace.ID) (int64, error); ItemChanges(ctx context.Context, id pkg/workspace.ID, sv pkg/workspace.StateVersionID) (pkg/workspace.ItemBlame, error); ItemSummaries(ctx context.Context, id pkg/workspace.ID, svs []pkg/workspace.StateVersionID) (map[pkg/workspace.StateVersionID]pkg/workspace.ItemSummary, error); RecordResourceChanges(ctx context.Context, ns pkg/namespace.Name, b pkg/workspace.ItemBlame, fence pkg/namespace.Fence) error; ResourceHistory(ctx context.Context, id pkg/workspace.ID, address string, before int64, limit int) ([]pkg/workspace.ResourceChange, error)}
 type pkg/workspace.Budget interface{Capacity() int64; Grow(n int64) bool; Held() int64}
-type pkg/workspace.Claim struct{ID string; WorkspaceID pkg/workspace.ID; Base pkg/workspace.StateVersionID; Addresses []string; Principal string; JobID string; Trigger string; State pkg/workspace.ClaimState; BlockerID string; OverlapAddress string; StartedAt time.Time; EndedAt time.Time; LeaseEndsAt time.Time; RenewedAt time.Time}
+type pkg/workspace.Claim struct{ID string; WorkspaceID pkg/workspace.ID; Base pkg/workspace.StateVersionID; Addresses []string; Principal string; JobID string; Trigger string; State pkg/workspace.ClaimState; BlockerID string; OverlapAddress string; StartedAt time.Time; EndedAt time.Time; LeaseEndsAt time.Time; RenewedAt time.Time; LastClientSerial *int64}
 type pkg/workspace.ClaimDeleted interface{DeletedWorkspace(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, bool, error)}
 type pkg/workspace.ClaimEnd struct{Namespace pkg/namespace.Name; Workspace pkg/workspace.Name; ClaimID string; JobID string; Cause string; At time.Time}
 type pkg/workspace.ClaimFinalize struct{Expect pkg/workspace.StateVersionID; ClaimID string; Now time.Time}
@@ -8059,6 +8064,7 @@ type pkg/workspace.RollbackChange struct{Current pkg/workspace.StateVersionID; R
 type pkg/workspace.Sealer interface{LoadStateKeys(ctx context.Context, scopes []pkg/secret.Scope) (pkg/workspace.stateOpenFunc, error); OpenOutputs(ctx context.Context, ns pkg/namespace.Name, workspaceID string, versionID string, sealed []byte) ([]byte, error); OpenState(ctx context.Context, ns pkg/namespace.Name, workspaceID string, versionID string, r io.Reader) (io.ReadCloser, error); SealOutputs(ctx context.Context, ns pkg/namespace.Name, workspaceID string, versionID string, plain []byte) ([]byte, error); SealState(ctx context.Context, ns pkg/namespace.Name, workspaceID string, versionID string, r io.Reader) (io.Reader, error)}
 type pkg/workspace.SensitiveMarks map[string][]string
 type pkg/workspace.Service struct{}
+type pkg/workspace.StaleClientSerialError struct{ClaimID string; Serial int64; Last int64; FromBase bool}
 type pkg/workspace.StateAt struct{FinalizedAt time.Time; By string; StateVersion pkg/workspace.StateVersionID}
 type pkg/workspace.StateAtRead struct{Page pkg/workspace.StatePage; Version pkg/workspace.StateVersion; State pkg/workspace.StateAt; Names pkg/inventory.Names; Opaque bool}
 type pkg/workspace.StateAtReader interface{WorkspaceStateAt(ctx context.Context, id pkg/workspace.ID, at time.Time) (pkg/workspace.StateAt, error)}

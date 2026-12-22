@@ -66,6 +66,64 @@ type ClaimRow struct {
 	BlockerID string
 	// OverlapAddress is the shared address of a refused claim, or empty.
 	OverlapAddress string
+	// LastClientSerial is the client serial of the last committed upload under
+	// the claim, or -1 when the claim has none.
+	LastClientSerial int64
+}
+
+// noSerial is the stored form of a serial that does not exist. A state serial
+// is never negative.
+const noSerial int64 = -1
+
+// SerialFromRow reads a stored serial: nil for noSerial, or ErrClaimRow for any
+// other negative value.
+func SerialFromRow(v int64) (*int64, error) {
+	switch {
+	case v == noSerial:
+		return nil, nil //nolint:nilnil // No serial is a value, not an error.
+	case v < noSerial:
+		return nil, fmt.Errorf("%w: serial %d", ErrClaimRow, v)
+	default:
+		return &v, nil
+	}
+}
+
+// ClaimSerialRow holds the serials that the finalize of a merge reads in its
+// transaction.
+type ClaimSerialRow struct {
+	ClaimID string
+	// Client is the serial that the pending version was declared with.
+	Client int64
+	// Last is the last client serial of the claim, or -1 for none.
+	Last int64
+	// Base is the serial of the base of the claim, or -1 for no base.
+	Base int64
+	// Force reports a forced version, which skips the check.
+	Force bool
+}
+
+// Check runs the client serial check of the workspace package on the row. It
+// is the check of the commit transaction.
+//
+// Defense in depth: the service checks the client serial at the declare and
+// before the merge. This check does not rely on them. It stays so that two
+// uploads of one claim that both passed those checks cannot both commit.
+func (r ClaimSerialRow) Check() error {
+	if r.Force {
+		return nil
+	}
+
+	last, err := SerialFromRow(r.Last)
+	if err != nil {
+		return err
+	}
+
+	base, err := SerialFromRow(r.Base)
+	if err != nil {
+		return err
+	}
+
+	return workspace.CheckClientSerial(r.ClaimID, r.Client, last, base)
 }
 
 // LeaseMillis returns the stored form of the end of a lease: Unix
@@ -99,6 +157,11 @@ func ClaimFromRow(r ClaimRow) (workspace.Claim, error) {
 		return workspace.Claim{}, fieldsErr
 	}
 
+	lastSerial, err := SerialFromRow(r.LastClientSerial)
+	if err != nil {
+		return workspace.Claim{}, err
+	}
+
 	var ended, lease, renewed time.Time
 	if r.EndedAtMs != 0 {
 		ended = FromMillis(r.EndedAtMs)
@@ -126,8 +189,9 @@ func ClaimFromRow(r ClaimRow) (workspace.Claim, error) {
 		LeaseEndsAt: lease,
 		RenewedAt:   renewed,
 
-		BlockerID:      r.BlockerID,
-		OverlapAddress: r.OverlapAddress,
+		BlockerID:        r.BlockerID,
+		OverlapAddress:   r.OverlapAddress,
+		LastClientSerial: lastSerial,
 	}, nil
 }
 
@@ -205,6 +269,8 @@ func checkClaimFields(r *ClaimRow) error {
 	switch {
 	case leaseDamaged(r):
 		return fmt.Errorf("%w: the lease of the claim does not agree with its job", ErrClaimRow)
+	case r.JobID == "" && r.LastClientSerial != noSerial:
+		return fmt.Errorf("%w: a claim with no job has a client serial", ErrClaimRow)
 	case r.ID == "" || r.WorkspaceID == "" || r.Base == "" || r.Principal == "":
 		return fmt.Errorf("%w: a claim has an empty ID, workspace, base or principal", ErrClaimRow)
 	default:

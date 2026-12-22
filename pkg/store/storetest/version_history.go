@@ -125,7 +125,7 @@ func testHistoryRecords(t *testing.T, s VersionHistoryStore) {
 	fence := w.ns.Fence()
 	first := w.versions[0]
 
-	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-a", job: "job-a", lease: time.Time{}})
+	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-a", job: "job-a", base: first.ID, lease: time.Time{}})
 
 	in := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", "v-claim", 2))
 	in.Origin = identity.StateOrigin{Job: "job-a", Commit: ""}
@@ -146,7 +146,7 @@ func testHistoryRecords(t *testing.T, s VersionHistoryStore) {
 
 	want := []inventory.VersionRecord{
 		{
-			VersionID: claimed.ID.String(), ParentVersionID: first.ID.String(), BaseVersionID: "sv-base",
+			VersionID: claimed.ID.String(), ParentVersionID: first.ID.String(), BaseVersionID: first.ID.String(),
 			ClaimID: "clm-a", JobID: "job-a", FinalizedAtMs: historyTime(1).UnixMilli(),
 		},
 		{

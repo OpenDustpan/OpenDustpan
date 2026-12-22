@@ -19,7 +19,7 @@ func TestClaimFromRowRefusesDamagedRows(t *testing.T) {
 	good := codec.ClaimRow{
 		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: `["a","b"]`, Principal: "ada", JobID: "job-1",
 		TriggerName: "", State: "accepted", StartedAtMs: 1_700_000_000_000, EndedAtMs: 0,
-		LeaseEndsAtMs: 0, RenewedAtMs: 0, BlockerID: "", OverlapAddress: "",
+		LeaseEndsAtMs: 0, RenewedAtMs: 0, BlockerID: "", OverlapAddress: "", LastClientSerial: -1,
 	}
 
 	claim, err := codec.ClaimFromRow(good)
@@ -66,6 +66,10 @@ func TestClaimFromRowRefusesDamagedRows(t *testing.T) {
 		{"claim of a job with a lease", func(r *codec.ClaimRow) { r.LeaseEndsAtMs = 1 }},
 		{"claim with no job and no lease", func(r *codec.ClaimRow) { r.JobID = "" }},
 		{"claim of a job with a renewal", func(r *codec.ClaimRow) { r.RenewedAtMs = 1 }},
+		{"client serial below the value for none", func(r *codec.ClaimRow) { r.LastClientSerial = -2 }},
+		{"claim with no job and a client serial", func(r *codec.ClaimRow) {
+			r.JobID, r.LeaseEndsAtMs, r.LastClientSerial = "", 1, 0
+		}},
 		{"accepted claim with a blocker", func(r *codec.ClaimRow) { r.BlockerID, r.OverlapAddress = "clm-0", "a" }},
 		{"refused claim with no blocker", func(r *codec.ClaimRow) { r.State = "refused" }},
 		{"refused claim with no address", func(r *codec.ClaimRow) { r.State, r.BlockerID = "refused", "clm-0" }},
@@ -85,6 +89,58 @@ func TestClaimFromRowRefusesDamagedRows(t *testing.T) {
 	}
 }
 
+// TestSerialFromRow proves that a stored serial of -1 is no serial, that 0 is a
+// serial, and that a lower value is a damaged row.
+func TestSerialFromRow(t *testing.T) {
+	t.Parallel()
+
+	if got, err := codec.SerialFromRow(-1); err != nil || got != nil {
+		t.Errorf("serial of -1 = %v, %v, want none", got, err)
+	}
+
+	if got, err := codec.SerialFromRow(0); err != nil || got == nil || *got != 0 {
+		t.Errorf("serial of 0 = %v, %v, want the serial 0", got, err)
+	}
+
+	if got, err := codec.SerialFromRow(-2); !errors.Is(err, codec.ErrClaimRow) {
+		t.Errorf("serial of -2 = %v, %v, want ErrClaimRow", got, err)
+	}
+}
+
+// TestClaimSerialRowCheck sends each row of the finalize straight to the check
+// of the commit transaction, as if the service had checked nothing.
+func TestClaimSerialRowCheck(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		want   error
+		name   string
+		client int64
+		last   int64
+		base   int64
+		force  bool
+	}{
+		{name: "first upload after the base", client: 5, last: -1, base: 4, force: false, want: nil},
+		{name: "first upload at the base", client: 4, last: -1, base: 4, force: false, want: workspace.ErrStaleSerial},
+		{name: "first upload with no base", client: 4, last: -1, base: -1, force: false, want: workspace.ErrBaseSuperseded},
+		{name: "first upload after a base of serial 0", client: 1, last: -1, base: 0, force: false, want: nil},
+		{name: "after the last one, under the base", client: 3, last: 2, base: 4, force: false, want: nil},
+		{name: "equal to the last one", client: 9, last: 9, base: 4, force: false, want: workspace.ErrStaleSerial},
+		{name: "under the last one", client: 8, last: 9, base: 4, force: false, want: workspace.ErrStaleSerial},
+		{name: "a last serial of 0 is a serial", client: 0, last: 0, base: -1, force: false, want: workspace.ErrStaleSerial},
+		{name: "damaged last serial", client: 9, last: -2, base: 4, force: false, want: codec.ErrClaimRow},
+		{name: "damaged base serial", client: 9, last: -1, base: -2, force: false, want: codec.ErrClaimRow},
+		{name: "forced", client: 0, last: 9, base: -1, force: true, want: nil},
+	} {
+		row := codec.ClaimSerialRow{
+			ClaimID: "clm-1", Client: tc.client, Last: tc.last, Base: tc.base, Force: tc.force,
+		}
+		if err := row.Check(); !errors.Is(err, tc.want) {
+			t.Errorf("%s: Check = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+}
+
 // TestClaimFromRowReadsRefusedRow proves that a refused row reads as a refused
 // claim with its blocker and address.
 func TestClaimFromRowReadsRefusedRow(t *testing.T) {
@@ -93,7 +149,7 @@ func TestClaimFromRowReadsRefusedRow(t *testing.T) {
 	row := codec.ClaimRow{
 		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: `["a","b"]`, Principal: "ada", JobID: "job-1",
 		TriggerName: "", State: "refused", StartedAtMs: 1_700_000_000_000, EndedAtMs: 0,
-		LeaseEndsAtMs: 0, RenewedAtMs: 0, BlockerID: "clm-0", OverlapAddress: "b",
+		LeaseEndsAtMs: 0, RenewedAtMs: 0, BlockerID: "clm-0", OverlapAddress: "b", LastClientSerial: -1,
 	}
 
 	refused, err := codec.ClaimFromRow(row)

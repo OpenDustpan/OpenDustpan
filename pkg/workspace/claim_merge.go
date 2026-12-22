@@ -1121,20 +1121,7 @@ func (s *Service) finalizeMergedVersion(
 	// that ends after the read above still stops the commit.
 	commit := ClaimFinalize{Expect: in.current.ID, ClaimID: in.claimID, Now: s.clock()}
 	if finalizeErr := s.states.FinalizeStateVersionForClaim(ctx, sv, in.fence, commit); finalizeErr != nil {
-		wrapped := fmt.Errorf("finalize state %s: %w", sv.ID, finalizeErr)
-		if errors.Is(finalizeErr, ErrClaimEnded) {
-			return StateVersion{}, errors.Join(wrapped, s.deleteOnCleanup(ctx, in.workspace, in.stored.key))
-		}
-		// The merged serial is the next serial of the current version that the
-		// merge read, so a stale serial also means that another commit landed.
-		if errors.Is(finalizeErr, ErrConcurrentModification) || errors.Is(finalizeErr, ErrStaleSerial) {
-			lost := fmt.Errorf("%w: another merge committed after %s: %w", ErrInstanceConflict, in.current.ID, wrapped)
-			return StateVersion{}, errors.Join(lost, s.deleteOnCleanup(ctx, in.workspace, in.stored.key))
-		}
-		if rejected(wrapped) {
-			return StateVersion{}, errors.Join(wrapped, s.deleteOnCleanup(ctx, in.workspace, in.stored.key))
-		}
-		return StateVersion{}, wrapped
+		return StateVersion{}, s.refusedCommit(ctx, in, finalizeErr)
 	}
 	addresses := make([]string, 0, len(in.changed))
 	for addr := range in.changed {
@@ -1155,6 +1142,27 @@ func (s *Service) finalizeMergedVersion(
 		return StateVersion{}, touchErr
 	}
 	return sv, nil
+}
+
+// refusedCommit returns the refusal of a merge whose finalize returned err. It
+// deletes the merged blob when the store rejected the commit. It keeps the blob
+// after any other error, because the commit may have landed.
+func (s *Service) refusedCommit(ctx context.Context, in *finalizeMergedInput, err error) error {
+	wrapped := fmt.Errorf("finalize state %s: %w", in.version.ID, err)
+	_, staleClient := errors.AsType[*StaleClientSerialError](err)
+	// A stale client serial is a replay under the claim, not a lost commit race,
+	// so it keeps its own refusal. Any other stale serial is the merged serial,
+	// the next one of the current version that the merge read, so it means that
+	// another commit landed.
+	lost := !staleClient && (errors.Is(err, ErrConcurrentModification) || errors.Is(err, ErrStaleSerial))
+	if lost {
+		wrapped = fmt.Errorf("%w: another merge committed after %s: %w", ErrInstanceConflict, in.current.ID, wrapped)
+	}
+	refused := lost || staleClient || errors.Is(err, ErrClaimEnded) || errors.Is(err, ErrBaseSuperseded)
+	if !refused && !rejected(wrapped) {
+		return wrapped
+	}
+	return errors.Join(wrapped, s.deleteOnCleanup(ctx, in.workspace, in.stored.key))
 }
 
 // MergeStateUpload merges the upload of a claim-bound version and gives every
@@ -1202,6 +1210,9 @@ func (s *Service) mergeClaimUpload(
 	resolution *mergeClaimResolution,
 	content io.Reader,
 ) (StateVersion, error) {
+	if serialErr := resolution.checkUploadSerial(sv); serialErr != nil {
+		return StateVersion{}, fmt.Errorf("upload state %s: %w", sv.ID, serialErr)
+	}
 	w, fence, wsErr := s.mergeWorkspace(ctx, sv.Workspace)
 	if wsErr != nil {
 		return StateVersion{}, wsErr

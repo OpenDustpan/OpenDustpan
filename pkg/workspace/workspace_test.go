@@ -865,33 +865,65 @@ func (m *memStore) FinalizeStateVersionForClaim(
 ) error {
 	m.runBeforeFinalize(sv)
 
-	if err := memClaimLive(ctx, m, sv.ID, c); err != nil {
+	claim, err := memClaimLive(ctx, m, sv.ID, c)
+	if err != nil {
 		return err
 	}
 
-	return memFinalize(m, sv, fence, &c.Expect)
+	serial, err := memClientSerial(m, sv.ID, &claim)
+	if err != nil {
+		return err
+	}
+
+	if err := memFinalize(m, sv, fence, &c.Expect); err != nil {
+		return err
+	}
+
+	return m.claimSource.RecordClientSerial(claim.WorkspaceID, claim.ID, serial)
 }
 
-// memClaimLive returns ErrClaimEnded unless the claim of c is on the
+// memClientSerial returns the client serial of the pending version id after
+// the check of the SQL adapters against the claim.
+func memClientSerial(m *memStore, id workspace.StateVersionID, claim *workspace.Claim) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	stored := m.versions[id]
+	if stored.Force {
+		return stored.Serial, nil
+	}
+
+	var baseSerial *int64
+	if base, ok := m.versions[claim.Base]; ok && base.Workspace == claim.WorkspaceID &&
+		base.Status == workspace.StatusFinalized {
+		baseSerial = &base.Serial
+	}
+
+	return stored.Serial, workspace.CheckClientSerial(claim.ID, stored.Serial, claim.LastClientSerial, baseSerial)
+}
+
+// memClaimLive returns the claim of c, or ErrClaimEnded unless it is on the
 // workspace of the stored version id, belongs to its origin job, is accepted,
 // and has no lease or a lease that ends after c.Now.
-func memClaimLive(ctx context.Context, m *memStore, id workspace.StateVersionID, c workspace.ClaimFinalize) error {
+func memClaimLive(
+	ctx context.Context, m *memStore, id workspace.StateVersionID, c workspace.ClaimFinalize,
+) (workspace.Claim, error) {
 	m.mu.Lock()
 	stored, ok := m.versions[id]
 	source := m.claimSource
 	m.mu.Unlock()
 
 	if !ok {
-		return workspace.ErrStateVersionNotFound
+		return workspace.Claim{}, workspace.ErrStateVersionNotFound
 	}
 
 	if source == nil {
-		return fmt.Errorf("%w: the store holds no claims", workspace.ErrClaimEnded)
+		return workspace.Claim{}, fmt.Errorf("%w: the store holds no claims", workspace.ErrClaimEnded)
 	}
 
 	claims, err := source.ListClaims(ctx, stored.Workspace)
 	if err != nil {
-		return err
+		return workspace.Claim{}, err
 	}
 
 	for i := range claims {
@@ -903,11 +935,11 @@ func memClaimLive(ctx context.Context, m *memStore, id workspace.StateVersionID,
 		live := stored.Origin.Job != "" && cl.JobID == stored.Origin.Job && cl.State == workspace.ClaimAccepted &&
 			(cl.LeaseEndsAt.IsZero() || cl.LeaseEndsAt.After(c.Now))
 		if live {
-			return nil
+			return *cl, nil
 		}
 	}
 
-	return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, c.ClaimID)
+	return workspace.Claim{}, fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, c.ClaimID)
 }
 
 // memFinalize finalizes sv, and checks the current version when expect is set.

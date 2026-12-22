@@ -11,7 +11,9 @@ from creation to find the claim. An upload cannot select another claim.
 
 For example, two jobs plan from serial 4. One changes instance A and the
 other changes instance B. The first upload commits serial 5. The second
-upload keeps A and adds the change to B at serial 6. A retry with the same
+upload keeps A and adds the change to B at serial 6. Both jobs can send
+serial 5 in their state, because both start from serial 4. The server gives
+each merged version its own serial. A retry with the same
 content and upload URL does not add another version.
 
 ## If the upload fails
@@ -25,6 +27,11 @@ content and upload URL does not add another version.
   encrypted state file and changes to top-level fields such as outputs.
 - For 403 `state-version.upload-denied`, check that the upload URL belongs
   to this version. Do not reuse a URL for different content.
+- For 422 `state-version.stale-serial`, the serial of the state is not higher
+  than the serial of the last upload that this job committed under its claim.
+  For the first upload, it is not higher than the serial of the base. An older
+  or repeated state file can cause this. Upload the latest state of the job,
+  or run `tofu plan` again.
 - For 422 `state-version.invalid`, the upload is not valid state, or it
   changes an instance outside the claim of the job. The message names the
   instance. Run `tofu plan` again and apply only the planned instances.

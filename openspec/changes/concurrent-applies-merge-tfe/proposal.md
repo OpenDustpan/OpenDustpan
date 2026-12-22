@@ -81,7 +81,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "A force upload skips the lineage check and the serial check."
 - Quote: "The finalize step checks the lock ID, the lineage and the serial again, in one SQL transaction, with the namespace fence (ADR 4)."
 - Quote: "A retry of a finalized upload with the same capability and the same content succeeds."
-- Effect: This change keeps lineage and fenced finalize checks. Under a live apply claim the server assigns the serial (ADR 368 decision 2).
+- Effect: This change keeps lineage and fenced finalize checks. Under a live apply claim the server assigns the serial, and the client serial follows the last one of the same claim (ADR 368 decision 2).
 - Conflict: none.
 
 **ADR 281: Any S3-compatible store: the database decides which write wins** (owner-tagged (all decisions)).

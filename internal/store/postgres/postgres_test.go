@@ -1937,6 +1937,17 @@ func (s *auditedWorkspaces) ForceClaimLease(ctx context.Context, claimID string,
 	return nil
 }
 
+var _ storetest.ClaimFinalizeReopener = (*auditedWorkspaces)(nil)
+
+// Reopen implements storetest.ClaimFinalizeReopener.
+//
+//nolint:ireturn // The signature of the port returns the interface.
+func (s *auditedWorkspaces) Reopen(t *testing.T) storetest.ClaimFinalizeStore {
+	t.Helper()
+
+	return &auditedWorkspaces{Store: openURL(t, s.url), url: s.url}
+}
+
 var _ storetest.VersionClaimForcer = (*auditedWorkspaces)(nil)
 
 // ForceVersionClaim implements storetest.VersionClaimForcer. It writes the

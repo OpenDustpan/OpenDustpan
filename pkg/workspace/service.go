@@ -224,8 +224,14 @@ type StateStore interface {
 	// workspace of sv, its job is the origin job of the stored version and is
 	// not empty, it is accepted, and it has no lease or a lease that ends
 	// after c.Now. Else it returns ErrClaimEnded. A claim that ends before
-	// this transaction thus stops the commit of a merge. ErrClaimEnded means
-	// nothing was written.
+	// this transaction thus stops the commit of a merge. Unless the stored
+	// version is forced, the serial that it was declared with must pass
+	// CheckClientSerial for the claim as the transaction reads it: it returns
+	// a *StaleClientSerialError for a serial that is not higher, and
+	// ErrBaseSuperseded for a first upload whose base is not a finalized
+	// version of the workspace. The commit records that serial as the
+	// LastClientSerial of the claim, also for a forced version. Each of these
+	// errors means that nothing was written.
 	FinalizeStateVersionForClaim(
 		ctx context.Context, sv StateVersion, fence namespace.Fence, c ClaimFinalize,
 	) error
@@ -2028,8 +2034,8 @@ func (s *Service) answerDuplicateRestore(
 }
 
 // followedState returns the current state version of the unit, and whether the
-// unit has one. A new state must follow the current one.
-func (s *Service) followedState(ctx context.Context, w Workspace, in NewState) (StateVersion, bool, error) {
+// unit has one. The new state of req must follow it, as checkFollows tells.
+func (s *Service) followedState(ctx context.Context, w Workspace, req declareRequest) (StateVersion, bool, error) {
 	current, err := s.states.CurrentStateVersion(ctx, w.ID)
 	if errors.Is(err, ErrNoState) {
 		var none StateVersion
@@ -2043,7 +2049,7 @@ func (s *Service) followedState(ctx context.Context, w Workspace, in NewState) (
 		return none, false, fmt.Errorf("current state of %s: %w", w.Ref, err)
 	}
 
-	if followErr := in.follows(current); followErr != nil {
+	if followErr := s.checkFollows(ctx, w, req, current); followErr != nil {
 		var none StateVersion
 
 		return none, false, fmt.Errorf("new state for %s: %w", w.Ref, followErr)
@@ -3443,7 +3449,7 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 		return PendingState{}, scopeErr
 	}
 
-	current, hasState, err := s.followedState(ctx, w, in)
+	current, hasState, err := s.followedState(ctx, w, req)
 	if err != nil {
 		return PendingState{}, err
 	}

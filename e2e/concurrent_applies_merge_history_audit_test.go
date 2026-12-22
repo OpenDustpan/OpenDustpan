@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -404,13 +403,16 @@ func checkOverlappingApplies(t *testing.T, env *e2e.Env, cli e2e.Install) {
 	first := publishMerge(t, env, ws, credA.Token, left)
 	checkClaimView(t, env, ws, credB.Token, base.id)
 	checkClaimView(t, env, ws, env.TokenA(), first.id)
-	// Both local applies start at the same serial. The declaration must
-	// advance the current serial before the server can merge the second upload.
 	serial := run.currentSerial(t, first.id)
 	if serial != baseSerial+1 {
 		t.Fatal("first merge did not advance the base serial by one")
 	}
-	second := publishMerge(t, env, ws, credB.Token, nextMergeSerial(t, right, serial+1))
+	// Both applies start from the base, so OpenTofu writes a serial that the
+	// first merge already reached. The upload keeps that serial unchanged.
+	if got := localSerial(t, right); got <= baseSerial || got > serial {
+		t.Fatalf("serial of the second apply = %d, want one after %d and not after %d", got, baseSerial, serial)
+	}
+	second := publishMerge(t, env, ws, credB.Token, right)
 	checkClaimView(t, env, ws, env.TokenA(), second.id)
 	if run.currentSerial(t, second.id) != serial+1 {
 		t.Fatal("second merge did not advance the first serial by one")
@@ -450,18 +452,15 @@ func mergeStateFile(t *testing.T, dir string) string {
 	return string(data)
 }
 
-func nextMergeSerial(t *testing.T, body string, serial int64) string {
+func localSerial(t *testing.T, body string) int64 {
 	t.Helper()
-	var doc map[string]json.RawMessage
+	var doc struct {
+		Serial int64 `json:"serial"`
+	}
 	if err := json.Unmarshal([]byte(body), &doc); err != nil {
 		t.Fatal(err)
 	}
-	doc["serial"] = json.RawMessage(strconv.FormatInt(serial, 10))
-	data, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(data)
+	return doc.Serial
 }
 
 func publishMerge(t *testing.T, env *e2e.Env, ws, token, body string) mergeUpload {

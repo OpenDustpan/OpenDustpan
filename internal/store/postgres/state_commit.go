@@ -66,6 +66,9 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 		if liveErr != nil {
 			return liveErr
 		}
+		if serialErr := recordClientSerial(ctx, q, &live); serialErr != nil {
+			return serialErr
+		}
 		if writeErr := writeFinalize(ctx, tx, wrow, row); writeErr != nil {
 			return writeErr
 		}
@@ -105,6 +108,29 @@ func recordMerge(ctx context.Context, q *db.Queries, m codec.MergeRecord) error 
 	}
 	if _, err = appendAuditEntry(ctx, q, entry); err != nil {
 		return fmt.Errorf("record merge: %w", err)
+	}
+	return nil
+}
+
+// recordClientSerial checks the client serial of the pending version against
+// the claim live, and records it as the last one of the claim. The workspace
+// row is locked, so two commits of one claim run one after the other.
+func recordClientSerial(ctx context.Context, q *db.Queries, live *db.GetLiveClaimOfStateVersionRow) error {
+	serials := codec.ClaimSerialRow{
+		ClaimID: live.ID, Client: live.ClientSerial, Last: live.LastClientSerial, Base: live.BaseSerial,
+		Force: live.Force,
+	}
+	if err := serials.Check(); err != nil {
+		return err
+	}
+	n, err := q.RecordWorkspaceClaimSerial(
+		ctx, db.RecordWorkspaceClaimSerialParams{ClientSerial: live.ClientSerial, ID: live.ID},
+	)
+	if err != nil {
+		return fmt.Errorf("record client serial of claim: %w", err)
+	}
+	if n != 1 {
+		return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, live.ID)
 	}
 	return nil
 }
