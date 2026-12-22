@@ -39,37 +39,32 @@ for a refusal. Keep secret values out of the result.
 
 ## ADR check
 
-- ADR 418 (owner), the current rule is "this ADR". Decision 1: "Trusted (default) uses the trusted settings." Decision 2: "Each mode retains trusted policy, platform limits, fork restrictions and the credential rules of ADRs 409 and 413." and "A preview never authorizes an apply." Decision 5 (owner, 15 December 2026): "A named action on the unit sets the mode." Decision 6 (owner, 15 December 2026): "Automatic mode never applies to a fork, or to an author without a stored grant on the unit." Decision 7 (owner, 15 December 2026): "The default service account of the pool is never a fallback for such a preview." Decision 8 (owner, 15 December 2026): "Each change of a static secret value is material and voids consent." Changed by: none.
-- ADR 417 decision 4 (owner, 15 December 2026): "The pool, the identity, the network access and the credential references come only from the trusted source, in every mode." Changed by: none. Current rule: this ADR.
+- ADR 418 (owner), the current rule is "this ADR". Decision 1: "Trusted (default) uses the trusted settings." Decision 2: "Each mode retains trusted policy, platform limits, fork restrictions and the credential rules of ADRs 409 and 413." and "A preview never authorizes an apply." Decision 5 (owner, 15 December 2026): "A named action on the unit sets the mode." Decision 6 (owner, 15 December 2026): "Automatic mode never applies to a fork, or to an author without a stored grant on the unit." Decision 7 (owner, 15 December 2026): "The default service account of the pool is never a fallback for such a preview." Decision 8 (owner, 15 December 2026): "Each change of a static secret value is material and voids consent." Changed by: ADR 438 extends decision 5. Current rule: this ADR, with ADR 438. Decision 4 (exemptions) is out of scope.
+- ADR 417 decision 4 (owner, 15 December 2026): "The pool, the identity, the network access and the credential references come only from the trusted source, in every mode." Changed by: ADR 438 changes decision 3 and extends decision 2. Current rule: this ADR, with ADR 438.
 - ADR 353 decision 4 (owner): the controls of an untrusted plan are opt-in settings. Changed by: ADR 418 extends decision 4. Current rule: this ADR, with ADR 418.
-- ADR 411 decision 2 (owner): "It never reads a rule file from the branch under review." Changed by: ADR 417 extends decision 4; ADR 418 extends decision 2. Current rule: this ADR, with ADR 417, 418.
+- ADR 411 decision 2 (owner): "It never reads a rule file from the branch under review." Changed by: ADR 417 extends decision 4; ADR 418 extends decision 2; ADR 438 changes decision 2. Current rule: this ADR, with ADR 417, 418, 438.
 - ADR 413 decision 2 (owner, 2026-12-05): "A write entry never reaches a plan". Changed by: ADR 418 extends decision 2. Current rule: this ADR, with ADR 418.
 - ADR 409 decision 1 (owner): an unprotected ref "opens no profile" under none. Changed by: ADR 410. Current rule: this ADR, with ADR 410.
-- ADR 225 decision 4 (owner): an exemption covers "that default only". Changed by: ADR 286, 299, 385, 409. Current rule: this ADR, with ADR 286, 299, 385, 409.
-- ADR 373 decision 3 (owner): a break-glass pass has "one use". Changed by: none. Current rule: this ADR. Neither ADR 225 nor ADR 373 supplies a blanket preview bypass.
+- ADR 373 decision 3 (owner): a break-glass pass has "one use". Changed by: none. Current rule: this ADR. A break-glass pass has no effect on a preview.
+- ADR 224 decision 16 (owner): the job token of a plan phase "gets no state write except the lock or the update lease of its plan". The design rules of this change keep that lock. Changed by: ADR 241, 335, 342 and 395 for decision 16, none of them for this lock. Current rule: this ADR, with ADR 241, 335, 342, 395.
 
 ## Scope of this change
 
-Implement the internal decision and recheck over verified inputs, and the
-stored preview mode of owner decision 3. The caller must supply a verified
-exemption for this rule or none. Default to none. The identity adapter that
-produces that proof and any emergency route need separate review before
-exposure. This change adds no bypass.
+Implement the internal decision and the second check over verified inputs, and
+the stored preview mode. This change ships the three modes. It has no
+exemption: the exemption of ADR 418 decision 4 is a separate change. The owner
+decided on 19 December 2026 that the creator picks the expiry date, that an
+exemption with no expiry is allowed and shown loudly, that the server sends a
+notice before the end, and that a reason is required. That change records the
+decision.
+This change adds no emergency route and no bypass.
 
 ## Open questions
 
-1. operation-settings has open questions: the file path, the profile fields
-   and the existing custom steps. `TestPreviewAccess` needs that file format.
-   Decides: the owner.
-2. ADR 418 consequences: "A preview needs the equivalent scope at
-   `change.plan`. ... A future change must define that scope before use."
-   The exemption rows of the design table and `TestPreviewExemption` use
-   that scope. Decides: the owner.
-3. Whether an exemption of ADR 418 decision 4 has an expiry (open owner
-   question 4 of RFC 145). Decides: the owner.
-4. The stored form and the API field name of the preview mode. Decides: the
-   owner, after the lead proposes them in the contract.
+none
 
-ADR 418 decides the default, the automatic choice, independent restrictions
-and the effect of a changed context. Unavailable identity evidence never
-qualifies for exemption. The internal decision accepts no emergency pass.
+| Question | Answer |
+| --- | --- |
+| 1. The settings file and the stored steps | ADR 438 decisions 1 and 7 (owner, 21 December 2026). |
+| 2 and 3. The scope and the expiry of an exemption | A separate change (lead, 21 December 2026). |
+| 4. The stored form of the mode | The field `previewMode` of the unit settings, with the values `trusted`, `approval` and `automatic`. The action is `unit:manage` (ADR 438 decision 6). |
