@@ -74,7 +74,9 @@ ADR 460 records the decisions of the lead. The project owner did not accept it y
 
 ## Open questions
 
-none for this change. Considered:
+none
+
+Considered:
 
 - **Is the authentication part of this change?** No. ADR 460 decision 5 gives its place only. The project owner answers #5708. Each answer there fits: a MAC, a signature or both cover the same bytes in the object of their own.
 - **Must a key ring or the key-encryption key be known now?** No. The object of the authentication names its key, and the manifest does not.
