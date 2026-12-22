@@ -43,7 +43,7 @@ The server SHALL NOT append a warning for an expired, revoked or disabled token,
 
 #### Scenario: service token
 - **WHEN** a service token expires in 2 days and the job runs
-- **THEN** no notification is stored for it
+- **THEN** no `token.expiry-warning` is stored for it
 
 ### Requirement: warning-holds-no-secret
 
