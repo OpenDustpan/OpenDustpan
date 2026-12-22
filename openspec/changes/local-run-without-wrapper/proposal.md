@@ -108,7 +108,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-none
+1. Who builds the FIFO whole-unit lock queue, or does a runner job end as blocked behind a plain holder? No change builds the queue. `strict-case-takes-turns` refuses the claim and ends the job as blocked, because the accepted requirement "Blocked status is final" of `concurrent-claims` leaves no job to queue. The lead decides.
 
 Questions considered and answered:
 
@@ -117,7 +117,7 @@ Questions considered and answered:
 - When is the whole-unit lock acquired for a plain run? ADR 26 decisions 3 and 6 require the caller lock and a server-minted lock ID with holder check, so the plain lock is acquired at the OpenTofu lock call before plan or apply and released at unlock.
 - What happens when a plain lock expires while the apply still runs? The plain lock reuses the existing workspace lock lifetime and expiry with no new TTL and no new renewal rule; an expired or fenced holder fails later uploads per ADR 26 decision 3 and ADR 44 decision 2.
 - What releases the lock when a plain run crashes or never uploads? ADR 26 decision 6 needs unit:manage for force-unlock; ADR 239 decision 4 needs the forced-write switch only for a lock on a client-encrypted state. A crashed plain run releases only by existing expiry or by that force-unlock with fence version and audit entry.
-- Who retries when a plain run and a runner job overlap? The plain holder and runner jobs take turns in the FIFO whole-unit lock queue built by strict-case-takes-turns; blocked stays only for a refused overlapping claim between claims.
+- Who retries when a plain run and a runner job overlap? The plain holder and runner jobs take turns in a FIFO whole-unit lock queue that no change builds yet; blocked stays only for a refused overlapping claim between claims.
 - What holder facts does history show and where are they stored? Live holder and reason sit on the workspace lock record while held; holder principal, lock interval, end cause, and reason are written to history and audit when the lock ends for any cause; the queued runner job wait record names the holder.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
