@@ -453,7 +453,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					Outputs:          nil,
 				},
 			},
-			Pool: "pool-1", Profile: "prf-secret-profile", Edits: nil, Delivery: "",
+			Pool: "pool-1", Profiles: nil, Edits: nil, Delivery: "",
 			Defaulted:    nil,
 			RefProtected: false,
 		},
@@ -811,7 +811,7 @@ func TestJobDocument(t *testing.T) {
 		`"id":"` + testJob + `"`, `"namespace":"acme"`, `"tool":"OpenTofu"`, `"id":"` + testUnit + `"`,
 		`"operation":"apply"`, `"executor":"runner"`, `"state":"running"`, `"current":1`, `"startedBy":"ada"`,
 		`"version":3`, `"source":"schedule"`, `"kind":"plan"`, `"kind":"apply"`, `"stateVersion":"sv-1"`, `"poolID":"pool-1"`,
-		`"profile":"prf-secret-profile"`, `"repository":"acme/infra"`, `"exitCode":0`, `"cleanupMode":"pid1"`, `"subject":"bo"`, `"verdict":"approve"`,
+		`"repository":"acme/infra"`, `"exitCode":0`, `"cleanupMode":"pid1"`, `"subject":"bo"`, `"verdict":"approve"`,
 		`"name":"plan","role":"tool","phase":"plan","changesResources":false`,
 	} {
 		if !strings.Contains(body, want) {
@@ -843,21 +843,14 @@ func TestJobDocumentShowsTheDefaultedValues(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		list    []string
-		profile string
-		want    []string
-		absent  []string
+		name   string
+		list   []string
+		want   []string
+		absent []string
 	}{
-		{"none", nil, "", nil, []string{`"defaulted"`, `"profile"`}},
-		{"the pool", []string{"pool"}, "", []string{`"defaulted":["pool"]`}, []string{`"profile"`}},
-		{
-			"all three",
-			[]string{"pool", "location", "profile"},
-			"prf-ci",
-			[]string{`"defaulted":["pool","location","profile"]`, `"profile":"prf-ci"`},
-			nil,
-		},
+		{"none", nil, nil, []string{`"defaulted"`}},
+		{"the pool", []string{"pool"}, []string{`"defaulted":["pool"]`}, nil},
+		{"both", []string{"pool", "location"}, []string{`"defaulted":["pool","location"]`}, nil},
 	}
 
 	for _, tt := range tests {
@@ -865,25 +858,59 @@ func TestJobDocumentShowsTheDefaultedValues(t *testing.T) {
 			t.Parallel()
 
 			j := runningJob(t, testJob)
-			j.Spec.Defaulted, j.Spec.Profile = tt.list, tt.profile
+			j.Spec.Defaulted = tt.list
 
-			handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
-			rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
-			body := rec.Body.String()
-
-			for _, want := range tt.want {
-				if !strings.Contains(body, want) {
-					t.Errorf("body lacks %s: %s", want, body)
-				}
-			}
-
-			for _, absent := range tt.absent {
-				if strings.Contains(body, absent) {
-					t.Errorf("body holds %s: %s", absent, body)
-				}
-			}
+			checkDocument(t, &j, tt.want, tt.absent)
 		})
 	}
+}
+
+// checkDocument reads the document of j and checks which texts it holds.
+func checkDocument(t *testing.T, j *job.Job, want, absent []string) {
+	t.Helper()
+
+	handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(*j))
+	rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+	body := rec.Body.String()
+
+	for _, text := range want {
+		if !strings.Contains(body, text) {
+			t.Errorf("body lacks %s: %s", text, body)
+		}
+	}
+
+	for _, text := range absent {
+		if strings.Contains(body, text) {
+			t.Errorf("body holds %s: %s", text, body)
+		}
+	}
+}
+
+// TestJobDocumentShowsTheProfiles proves that a document names each profile
+// revision of the job, and not the authority of an attachment.
+func TestJobDocumentShowsTheProfiles(t *testing.T) {
+	t.Parallel()
+
+	j := runningJob(t, testJob)
+	checkDocument(t, &j, nil, []string{`"profiles"`, `"profile"`})
+
+	pin, err := job.NewProfilePin(job.ProfilePinParams{
+		Attachment: "pat-1", Authority: "prn-secret", Object: identity.NamespaceObject("acme"),
+		Root: job.ProfileRevision{ID: "prf-1", Name: "base", Revision: 4},
+		Reads: []job.ProfilePinRead{{
+			By: "prf-1", Reference: "aws@stable", Target: job.ProfileRevision{ID: "prf-2", Name: "aws", Revision: 7},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	j.Spec.Profiles = []job.ProfilePin{pin}
+
+	checkDocument(t, &j, []string{
+		`"profiles":[{"attachment":"pat-1","id":"prf-1","name":"base","revision":4,` +
+			`"imports":[{"id":"prf-2","name":"aws","revision":7}]}]`,
+	}, []string{"prn-secret"})
 }
 
 // TestJobDocumentShowsThePurpose proves that a drift check says so in its

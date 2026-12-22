@@ -453,7 +453,8 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 
 // fixServerFacts sets the facts of the spec that the server decides, so a
 // planner can neither hide nor invent them: the required labels, the list of
-// defaulted values, the source of the location and the protected flag. An
+// defaulted values, the source of the location, the profile pins and the
+// protected flag. An
 // unreadable source filter refuses the start with a *SourceFilterError.
 func fixServerFacts(
 	ctx context.Context, port RefProtected, unit identity.Object, req *StartRequest, spec *Spec,
@@ -471,6 +472,9 @@ func fixServerFacts(
 	// default nor invent one.
 	spec.Defaulted = DefaultedValues(req, spec)
 	spec.LocationSource = locationSource(req, spec)
+
+	// A planner reads no attachment, so it cannot pin a profile.
+	spec.Profiles = nil
 
 	err = fixRefProtected(ctx, port, unit, req, spec)
 	if err != nil {

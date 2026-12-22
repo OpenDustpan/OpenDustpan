@@ -300,7 +300,7 @@ func artifactJobSpec(unit identity.Object) job.Spec {
 		LocationSource: "",
 		Steps:          nil,
 		Pool:           "",
-		Profile:        "",
+		Profiles:       nil,
 		Edits:          nil,
 		Delivery:       "",
 		Defaulted:      nil,

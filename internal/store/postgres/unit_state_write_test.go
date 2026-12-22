@@ -245,7 +245,7 @@ func stateWriteJob(t *testing.T, s *postgres.Store, fence namespace.Fence, unit 
 				Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil,
 				Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 			}},
-			Pool: "rpl-default", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
+			Pool: "rpl-default", Profiles: nil, Edits: nil, Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
 		Phases:      make([]job.Phase, len(phases)),

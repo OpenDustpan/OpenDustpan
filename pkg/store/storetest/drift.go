@@ -148,7 +148,7 @@ func storeDriftJob(t *testing.T, b DriftBackend, u graph.Unit, purpose job.Purpo
 				Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil,
 				Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 			}},
-			Pool: "rpl-default", Profile: "prf-default", Edits: nil, Delivery: "",
+			Pool: "rpl-default", Profiles: nil, Edits: nil, Delivery: "",
 			Defaulted:    nil,
 			RefProtected: false,
 		},

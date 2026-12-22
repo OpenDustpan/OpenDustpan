@@ -74,7 +74,7 @@ func recordJob() *job.Job {
 			LocationSource: "",
 			Steps:          []job.Step{planStep(stepRun), apply},
 			Pool:           "",
-			Profile:        "",
+			Profiles:       nil,
 			Edits:          nil,
 			Delivery:       "",
 			Defaulted:      nil,

@@ -71,7 +71,7 @@ func testLateTrailer(t *testing.T, h Harness) {
 
 	f := setUp(t, h)
 	j := newJob(f.unit, job.OperationApply, "")
-	j.Spec.Executor, j.Spec.Steps, j.Spec.Pool, j.Spec.Profile = job.ExecutorWriteBack, nil, "", ""
+	j.Spec.Executor, j.Spec.Steps, j.Spec.Pool, j.Spec.Profiles = job.ExecutorWriteBack, nil, "", nil
 	j.Spec.Delivery = job.DeliveryDirectPush
 	j.Spec.Edits = []job.FileEdit{{Path: "network.tfvars.json", Keys: map[string][]byte{"size": []byte(`"large"`)}}}
 	j.Phases = j.Phases[:1]

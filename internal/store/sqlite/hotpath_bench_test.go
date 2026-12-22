@@ -128,7 +128,7 @@ func hotpathPlanJob(b *testing.B, unit identity.Object) *job.Job {
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationPlan, Purpose: job.PurposeNone, Executor: job.ExecutorRunner,
 			Location:       job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
-			LocationSource: "", Steps: []job.Step{step}, Pool: "rpl-default", Profile: "prf-default", Edits: nil,
+			LocationSource: "", Steps: []job.Step{step}, Pool: "rpl-default", Profiles: nil, Edits: nil,
 			Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},

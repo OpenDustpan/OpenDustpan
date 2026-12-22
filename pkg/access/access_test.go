@@ -1016,7 +1016,7 @@ func redactJobOn(unit identity.Object) job.Job {
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationApply, Purpose: "", Executor: job.ExecutorRunner,
 			Location: job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
-			Steps:    nil, Pool: "", Profile: "", Edits: nil, Delivery: "", Defaulted: nil, LocationSource: "",
+			Steps:    nil, Pool: "", Profiles: nil, Edits: nil, Delivery: "", Defaulted: nil, LocationSource: "",
 			RefProtected: false,
 		},
 		State: job.StateRunning, Wait: job.WaitNone, Reason: "",

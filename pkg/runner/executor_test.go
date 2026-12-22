@@ -49,7 +49,7 @@ func planSpec(t *testing.T) job.Spec {
 		LocationSource: job.LocationSourceRequest,
 		Steps:          []job.Step{toolStep("plan", job.PhasePlan, "plan", false)},
 		Pool:           "rpl-1",
-		Profile:        "",
+		Profiles:       nil,
 		Edits:          nil,
 		Delivery:       "",
 		Defaulted:      nil,

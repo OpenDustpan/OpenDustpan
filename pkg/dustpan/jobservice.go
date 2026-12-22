@@ -770,7 +770,7 @@ func (p jobPlanner) Plan(ctx context.Context, unit identity.Object, req *job.Sta
 
 	return job.Spec{
 		Unit: unit, Operation: req.Operation, Purpose: req.Purpose, Executor: job.ExecutorRunner,
-		Location: req.Location, LocationSource: job.LocationSourceRequest, Steps: steps, Pool: poolID, Profile: "",
+		Location: req.Location, LocationSource: job.LocationSourceRequest, Steps: steps, Pool: poolID, Profiles: nil,
 		Edits: nil, Delivery: "", Defaulted: nil,
 		RefProtected: false,
 	}, nil

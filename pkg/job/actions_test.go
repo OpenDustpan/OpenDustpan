@@ -82,7 +82,7 @@ func newSpec(unit identity.Object, op job.Operation, k job.ExecutorKind) job.Spe
 		Location:       job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
 		LocationSource: "",
 		Steps:          nil,
-		Profile:        "",
+		Profiles:       nil,
 		Pool:           "",
 		Edits:          nil,
 		Delivery:       "",

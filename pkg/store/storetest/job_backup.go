@@ -61,7 +61,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 					Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil,
 					Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 				}},
-				Pool: "rpl-default", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: list,
+				Pool: "rpl-default", Profiles: nil, Edits: nil, Delivery: "", Defaulted: list,
 				RefProtected: false,
 			},
 			State: job.StateQueued, Wait: job.WaitNone, Reason: "",

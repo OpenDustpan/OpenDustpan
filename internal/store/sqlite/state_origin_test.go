@@ -161,7 +161,7 @@ func awaitingWriteBackJob(
 			},
 			LocationSource: job.LocationSourceRequest,
 			Steps:          nil,
-			Pool:           "", Profile: "", Edits: []job.FileEdit{{
+			Pool:           "", Profiles: nil, Edits: []job.FileEdit{{
 				Path: "network.tfvars.json", Keys: map[string][]byte{"size": []byte(`"large"`)},
 			}},
 			Delivery: job.DeliveryDirectPush, Defaulted: nil,
@@ -298,7 +298,7 @@ func stateWriteJob(t *testing.T, s *sqlite.Store, fence namespace.Fence, unit id
 				Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil,
 				Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 			}},
-			Pool: "rpl-default", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
+			Pool: "rpl-default", Profiles: nil, Edits: nil, Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
 		Phases:      make([]job.Phase, len(phases)),

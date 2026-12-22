@@ -545,7 +545,7 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 						},
 					},
 					Pool:         "pool-1",
-					Profile:      "",
+					Profiles:     nil,
 					Edits:        nil,
 					Delivery:     "",
 					Defaulted:    nil,
@@ -994,7 +994,7 @@ func TestStartRefusesWhenPortsFail(t *testing.T) {
 			r.planner.spec = func(u identity.Object, _ *job.StartRequest) job.Spec {
 				return job.Spec{
 					Unit: u, Operation: job.OperationDestroy, Purpose: "", Executor: job.ExecutorRunner,
-					Location: emptyLocation(), LocationSource: "", Steps: nil, Pool: "p", Profile: "", Edits: nil,
+					Location: emptyLocation(), LocationSource: "", Steps: nil, Pool: "p", Profiles: nil, Edits: nil,
 					Delivery: "", Defaulted: nil,
 					RefProtected: false,
 				}

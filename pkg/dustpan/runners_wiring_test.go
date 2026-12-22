@@ -35,7 +35,7 @@ func applyJobOfWiring(t *testing.T, id job.ID) job.Job {
 	j.Spec.Operation, j.Spec.Executor, j.Spec.LocationSource = job.OperationApply, job.ExecutorRunner, job.LocationSourceRequest
 	j.Spec.Location.Connection, j.Spec.Location.Repository = "github", "acme/infra"
 	j.Spec.Location.Ref, j.Spec.Location.Directory, j.Spec.Location.Revision = "main", "network", "abc123"
-	j.Spec.Pool, j.Spec.Profile = "ci", "prf-default"
+	j.Spec.Pool = "ci"
 	j.Spec.Steps = make([]job.Step, 2)
 	j.Spec.Steps[0].Name, j.Spec.Steps[0].Role, j.Spec.Steps[0].Phase = "plan", job.RoleTool, job.PhasePlan
 	j.Spec.Steps[0].Args = []string{"tofu", "plan"}
