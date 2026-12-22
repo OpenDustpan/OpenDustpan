@@ -2108,7 +2108,7 @@ func restoreModel() costModel {
 	return costModel{
 		fixed: 331 + 1 + stateBatchReadTrips - maintenanceScanSavedTrips + attemptClaimTrips + reachSettingReadTrips + forgeStripClassTrips + blobDeleteLeaseTrips - breakGlassReviewTrips + stagedJobCheckTrips +
 			removalAlertTrips + stagedPrincipalCheckTrips + stagedHousekeepingMemberCheckTrips +
-			stagedHousekeepingTrips + swapHousekeepingTrips +
+			stagedHousekeepingTrips + swapHousekeepingTrips - sourceSnapshotTableTrips +
 			stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
 			unitStateTrips + swapFirstPassTrips + swapTryCountTrips - swapLockSavepointTrips +
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
@@ -2120,8 +2120,7 @@ func restoreModel() costModel {
 			stagedAuditChainTrips + changeOrderTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
-			profileTagTrips - profileLabelTrips - profileRetractionTrips - sourceSnapshotTableTrips +
-			endedBackupMinimumTrips,
+			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2278,6 +2277,12 @@ const eventReceiptTrips = 2
 // gives.
 const claimTableTrips = -2
 
+// sourceSnapshotTableTrips is the change in the fixed part for
+// source_snapshots and source_snapshot_jobs, the tables of the code of the jobs.
+// A backup holds none of their rows, and the restore only reads each for its
+// column check, 1 round trip, where perOther gives 2.
+const sourceSnapshotTableTrips = 2
+
 // claimTouchRestoreTrips is the number of round trips of the statement that
 // records a touch of every address for the current state version of each
 // workspace in the swap transaction. It is one statement for the restore, not
@@ -2398,12 +2403,6 @@ const sessionKeyTableTrips = 1
 // A backup holds none of its rows, and the restore only reads it for its
 // column check, 1 round trip, where perOther gives 2.
 const jobSweepCursorTrips = 1
-
-// sourceSnapshotTableTrips is the change in the fixed part for
-// source_snapshots and source_snapshot_jobs, the tables of the code of the jobs.
-// A backup holds none of their rows, and the restore only reads each for its
-// column check, 1 round trip, where perOther gives 2.
-const sourceSnapshotTableTrips = 2
 
 // breakGlassPassTableTrips is the change in the fixed part for
 // gate_break_glass_passes, the emptied table of the break-glass passes of
