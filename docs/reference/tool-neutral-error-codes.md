@@ -29,8 +29,13 @@ Each error answer has the header `Cache-Control: no-store`.
 
 ## Shared codes
 
+The server refuses each API request with a query that it cannot read, before it
+checks the token. Examples are a raw semicolon and a bad percent escape. Send
+each value percent-encoded, with `&` between the pairs.
+
 | Status | `errorCode` | Cause |
 | --- | --- | --- |
+| 400 | `request.invalid-query` | The server cannot read a part of the query |
 | 400 | `namespace.invalid-name` | The name of the namespace is not valid |
 | 400 | `instance.invalid-id` | The instance ID of a `DELETE /api/server/instances/{id}` request has a character that is not allowed, or a wrong length |
 | 401 | `auth.unauthenticated` | The request has no valid token and no valid session |

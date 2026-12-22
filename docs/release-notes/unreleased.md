@@ -67,3 +67,15 @@ that the first release notes must hold.
 - A release with another reason writes the audit entry `claim-released`.
 - What to do: send a short reason with no control characters. The runner and
   the launcher of this build send only the two refusal reasons.
+
+### A query that the server cannot read
+
+- Each API answers 400 to a request with a query that does not parse, for
+  example with a raw semicolon or a bad percent escape. Earlier builds left
+  the bad part out on some routes, so a list came back without its filter.
+- The tool-neutral APIs and the API of the Pulumi CLI answer
+  `request.invalid-query`. The runner protocol answers `invalid`.
+- An `http` backend address of OpenTofu with a raw semicolon in its query now
+  fails.
+- What to do: send each value percent-encoded, with `&` between the pairs. The
+  Pulumi CLI and OpenTofu do this for the queries that they make.
