@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -13,7 +14,9 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/launcher/helper"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -22,7 +25,12 @@ import (
 // gitRefusalEnd returns the call of the step end of the step init with the
 // refused git requests of the launcher.
 func gitRefusalEnd(l *launcher, refusals []protocol.GitRefusal) lcall {
-	return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
+	return gitRefusalEndOf(l, "init", refusals)
+}
+
+// gitRefusalEndOf is gitRefusalEnd for the step named step.
+func gitRefusalEndOf(l *launcher, step string, refusals []protocol.GitRefusal) lcall {
+	return l.post(stepPath(protocol.PathSessionStepEnd, step), protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 		CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
 		HelperDenials: nil, GitRefusals: refusals,
@@ -242,8 +250,9 @@ func checkGitRefusalEntry(t *testing.T, s *sessionEnv, l *launcher, e *audit.Ent
 	}
 }
 
-// failingGitRefusalAudit fails the append of the second entry of a git request
-// while fail is set. Every other entry goes to the test audit.
+// failingGitRefusalAudit fails two appends while fail is set: the entry of a
+// refused git request with the reason git-no-path, and each entry in the
+// installation scope. Every other entry goes to the test audit.
 type failingGitRefusalAudit struct {
 	*testAudit
 
@@ -260,13 +269,20 @@ func (a *failingGitRefusalAudit) Append(
 	return a.testAudit.Append(ctx, fence, e)
 }
 
-// TestStepEndGitRefusalAuditFails proves that a refusal is not lost when the
-// audit store fails: the step end answers 503, and the retry writes each entry.
-//
-// Removal test: ignore the error of the append, or keep the write of the
-// limiter, and the entry is missing after the retry.
-func TestStepEndGitRefusalAuditFails(t *testing.T) {
-	t.Parallel()
+func (a *failingGitRefusalAudit) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	if a.fail.Load() {
+		return audit.Entry{}, context.DeadlineExceeded
+	}
+
+	return a.testAudit.AppendServer(ctx, e)
+}
+
+// newFailingGitRefusalEnv returns an environment whose audit store fails as
+// failingGitRefusalAudit says. A nil limiter means the limiter of the handler.
+func newFailingGitRefusalEnv(
+	t *testing.T, limiter *denylimit.Limiter,
+) (*sessionEnv, *testAudit, *failingGitRefusalAudit) {
+	t.Helper()
 
 	failing := &failingGitRefusalAudit{testAudit: nil, fail: atomic.Bool{}}
 	failing.fail.Store(true)
@@ -279,27 +295,298 @@ func TestStepEndGitRefusalAuditFails(t *testing.T) {
 
 		failing.testAudit = base
 		cfg.Audit = failing
+
+		if limiter != nil {
+			cfg.DenialLimiter = limiter
+		}
 	})
+
+	return s, log, failing
+}
+
+// TestStepEndGitRefusalAuditFails proves that no refusal is lost when the audit
+// store fails: the step end answers 503, and the retry writes each entry. In the
+// second row the store takes the first entry and fails the second one. The
+// retry then writes the first entry again, and no refusal has no entry.
+//
+// Removal test: ignore the error of the append, or keep the write of the
+// limiter, and the entry is missing after the retry.
+func TestStepEndGitRefusalAuditFails(t *testing.T) {
+	t.Parallel()
+
+	noPath := protocol.GitRefusal{Reason: protocol.GitRefusedNoPath, Repository: "", Count: 1}
+
+	for name, tc := range map[string]struct {
+		refusals      []protocol.GitRefusal
+		before, after []protocol.GitRefusedReason
+	}{
+		"the only entry": {
+			[]protocol.GitRefusal{noPath}, nil, []protocol.GitRefusedReason{protocol.GitRefusedNoPath},
+		},
+		"the second entry": {
+			[]protocol.GitRefusal{otherRepository("acme/other"), noPath},
+			[]protocol.GitRefusedReason{protocol.GitRefusedRepository},
+			[]protocol.GitRefusedReason{
+				protocol.GitRefusedRepository, protocol.GitRefusedRepository, protocol.GitRefusedNoPath,
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log, failing := newFailingGitRefusalEnv(t, nil)
+			l := s.launch()
+
+			l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
+			l.expect(t, "end with the audit down", gitRefusalEnd(l, tc.refusals),
+				http.StatusServiceUnavailable, protocol.ErrorUnavailable)
+
+			if got := reasonsOf(log.gitRefusalEntries()); !slices.Equal(got, tc.before) {
+				t.Fatalf("entries while the store fails = %v, want %v", got, tc.before)
+			}
+
+			failing.fail.Store(false)
+
+			l.expect(t, "retry", gitRefusalEnd(l, tc.refusals), http.StatusNoContent, "")
+
+			got := log.gitRefusalEntries()
+			if !slices.Equal(reasonsOf(got), tc.after) {
+				t.Fatalf("entries after the retry = %v, want %v", reasonsOf(got), tc.after)
+			}
+
+			if !holdsChange(got[len(got)-1], "suppressed", "1") {
+				t.Fatalf("last entry = %+v, want the count of the failed report", got[len(got)-1])
+			}
+		})
+	}
+}
+
+// reasonsOf returns the reasons of entries, in order.
+func reasonsOf(entries []audit.Entry) []protocol.GitRefusedReason {
+	out := make([]protocol.GitRefusedReason, 0, len(entries))
+
+	for i := range entries {
+		out = append(out, protocol.GitRefusedReason(entries[i].Reason))
+	}
+
+	return out
+}
+
+// TestStepEndGitRefusalOverflowFails proves that the refusals of a full limiter
+// are not lost when the entry of its count fails: the answer is 503 with no
+// entry, and the retry in the same minute writes each entry and the count.
+//
+// Removal test: keep the write of the limiter after that failure, and the retry
+// writes nothing.
+func TestStepEndGitRefusalOverflowFails(t *testing.T) {
+	t.Parallel()
+
+	s, log, failing := newFailingGitRefusalEnv(t, fullLimiter())
 	l := s.launch()
 
-	refusals := []protocol.GitRefusal{{Reason: protocol.GitRefusedNoPath, Repository: "", Count: 1}}
-
 	l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
-	l.expect(t, "end with the audit down", gitRefusalEnd(l, refusals),
+	l.expect(t, "end with the audit down", gitRefusalEnd(l, manyGitRefusals(2)),
 		http.StatusServiceUnavailable, protocol.ErrorUnavailable)
 
 	if got := log.gitRefusalEntries(); len(got) != 0 {
-		t.Fatalf("entries = %+v, want none while the store fails", got)
+		t.Fatalf("entries while the store fails = %+v, want none", got)
 	}
 
 	failing.fail.Store(false)
 
-	l.expect(t, "retry", gitRefusalEnd(l, refusals), http.StatusNoContent, "")
+	l.expect(t, "retry", gitRefusalEnd(l, manyGitRefusals(2)), http.StatusNoContent, "")
+
+	if got := log.gitRefusalEntries(); len(got) != 2 {
+		t.Fatalf("entries after the retry = %+v, want 2", got)
+	}
+
+	if got := log.suppressedEntries(); len(got) != 1 || !strings.HasPrefix(got[0].Reason, "1 refusals") {
+		t.Fatalf("entries with the count of the limiter = %+v, want one that counts the failed report", got)
+	}
+}
+
+// TestStepEndGitRefusalKeys proves the key of the limiter: two steps of one
+// session, and the same step of two sessions, each get their entry in the same
+// minute.
+//
+// Removal test: replace the step or the session of the key with a constant, and
+// the second entry is missing.
+func TestStepEndGitRefusalKeys(t *testing.T) {
+	t.Parallel()
+
+	refusals := []protocol.GitRefusal{otherRepository("acme/other")}
+
+	t.Run("two steps", func(t *testing.T) {
+		t.Parallel()
+
+		s, log := newAuditedSessionEnv(t, wiringBackends()[0], nil)
+		l := s.launch()
+
+		for _, step := range []string{"init", "plan"} {
+			l.expect(t, "begin "+step, l.post(stepPath(protocol.PathSessionStepBegin, step), nil), 204, "")
+			l.expect(t, "end "+step, gitRefusalEndOf(l, step, refusals), http.StatusNoContent, "")
+		}
+
+		got := log.gitRefusalEntries()
+		if len(got) != 2 || !holdsChange(got[0], "step", "init") || !holdsChange(got[1], "step", "plan") {
+			t.Fatalf("entries = %+v, want one for each step", got)
+		}
+	})
+
+	t.Run("two sessions", func(t *testing.T) {
+		t.Parallel()
+
+		// Two environments share the limiter, as the sessions of one server do.
+		limiter := denylimit.New(limiterConfig(0, nil))
+
+		for _, name := range []string{"first", "second"} {
+			s, log := newAuditedSessionEnv(t, wiringBackends()[0], limiter)
+			l := s.launch()
+
+			l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
+			l.expect(t, "end", gitRefusalEnd(l, refusals), http.StatusNoContent, "")
+
+			if got := log.gitRefusalEntries(); len(got) != 1 || got[0].Subject != l.id {
+				t.Fatalf("entries of the %s session = %+v, want one of its own", name, got)
+			}
+		}
+	})
+}
+
+// TestStepEndGitRefusalFlushesTheLimiter proves that a step end with refusals
+// writes the counts that the limiter holds for other keys whose window ended.
+//
+// Removal test: remove the flush, and the count of the other key has no entry.
+func TestStepEndGitRefusalFlushesTheLimiter(t *testing.T) {
+	t.Parallel()
+
+	var ahead atomic.Int64
+
+	limiter := denylimit.New(limiterConfig(0, func() time.Time {
+		return time.Now().Add(time.Duration(ahead.Load()))
+	}))
+	other := denylimit.Key{Principal: "other", Action: "other:action", Kind: "k", Scope: "s"}
+
+	for range 3 {
+		limiter.Allow(other)
+	}
+
+	s, log := newAuditedSessionEnv(t, wiringBackends()[0], limiter)
+	l := s.launch()
+
+	ahead.Store(int64(2 * denylimit.DefaultWindow))
+
+	l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
+	l.expect(t, "end", gitRefusalEnd(l, manyGitRefusals(1)), http.StatusNoContent, "")
+
+	for _, e := range log.serverEntries() {
+		if e.Action == "other:action" && e.Subject == "other" && strings.HasPrefix(e.Reason, "2 further refusals") {
+			return
+		}
+	}
+
+	t.Fatalf("entries = %+v, want the count 2 of the other key", log.serverEntries())
+}
+
+// TestGitRefusalChangesHostileText sends hostile text straight to the step that
+// writes the repository and the connection in an entry, as if each check before
+// it failed. The entry holds no hidden character and at most the limit of a
+// repository.
+//
+// Removal test: remove the cleaning of the repository or of the connection, and
+// the rows of that field fail.
+func TestGitRefusalChangesHostileText(t *testing.T) {
+	t.Parallel()
+
+	for name, text := range map[string]string{
+		"CR": "acme/a\rb", "LF": "acme/a\nb", "NUL": "acme/a\x00b", "ESC": "acme/a\x1b[2Jb", "DEL": "acme/a\x7fb",
+		"C1": "acme/a\u0085b", "bidi override": "acme/a\u202eb", "bidi isolate": "acme/a\u2066b",
+		"line separator": "acme/a\u2028b", "too long": "acme/" + strings.Repeat("a", protocol.MaxGitRepository),
+	} {
+		for field, changes := range map[string][]audit.Change{
+			"repository": runnerapi.GitRefusalChangesOf(text, "github"),
+			"connection": runnerapi.GitRefusalChangesOf("acme/other", text),
+		} {
+			i := slices.IndexFunc(changes, func(c audit.Change) bool { return c.Key == field })
+			if i < 0 {
+				t.Fatalf("%s: the entry has no %s", name, field)
+			}
+
+			got := changes[i].New
+			if strings.ContainsFunc(got, ident.IsHiddenRune) || len(got) > protocol.MaxGitRepository ||
+				!strings.HasPrefix(got, "acme/a") {
+				t.Errorf("%s: the %s of the entry = %.60q with %d bytes, want clean text", name, field, got, len(got))
+			}
+		}
+	}
+}
+
+// TestStepEndLongestGitRepositories proves that the server and the launcher have
+// one limit, and that the entry holds a value of that length: two repositories
+// that differ in the last byte only give two different entries.
+//
+// Removal test: use a lower limit in the entry or in the check, and the entries
+// are equal or the end is refused.
+func TestStepEndLongestGitRepositories(t *testing.T) {
+	t.Parallel()
+
+	long := "acme/" + strings.Repeat("a", helper.MaxRepository-len("acme/x"))
+	refusals := []protocol.GitRefusal{otherRepository(long + "x"), otherRepository(long + "y")}
+
+	for _, g := range refusals {
+		if repo, ok := helper.RepositoryOf(g.Repository); !ok || repo != g.Repository {
+			t.Fatalf("the launcher refuses a repository of %d bytes", len(g.Repository))
+		}
+	}
+
+	s, log := newAuditedSessionEnv(t, wiringBackends()[0], nil)
+	l := s.launch()
+
+	l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
+	l.expect(t, "end", gitRefusalEnd(l, refusals), http.StatusNoContent, "")
 
 	got := log.gitRefusalEntries()
-	if len(got) != 1 || !holdsChange(got[0], "suppressed", "1") {
-		t.Fatalf("entries after the retry = %+v, want one that counts the failed report", got)
+	if len(got) != 2 || !holdsChange(got[0], "repository", long+"x") || !holdsChange(got[1], "repository", long+"y") {
+		t.Fatalf("the server wrote %d entries, want one with the full text of each repository", len(got))
 	}
+}
+
+// TestStepEndGitRefusalAfterModeChange proves that the server keeps the report
+// of a step whose pool left the mode forge while the step ran, and that the
+// entry names the connection of the job.
+//
+// Removal test: refuse a report for a pool in another mode, and the end fails.
+// Leave the connection out of the entry, and the check of the entry fails.
+func TestStepEndGitRefusalAfterModeChange(t *testing.T) {
+	t.Parallel()
+
+	var tc gitCase
+
+	tc.mode, tc.setMode = runner.GitCredentialsNone, true
+
+	s := newGitEnv(t, &tc, func(cfg *runnerapi.Config) { cfg.Recorder = newSessionJobs() })
+
+	s.l.expect(t, "begin", s.l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
+	s.l.expect(t, "end", gitRefusalEnd(s.l, manyGitRefusals(1)), http.StatusNoContent, "")
+
+	got := s.audit.gitRefusalEntries()
+	if len(got) != 1 || !holdsChange(got[0], "connection", "github") {
+		t.Fatalf("entries = %+v, want one that names the connection github", got)
+	}
+}
+
+// limiterConfig returns the default bounds of a limiter with at most maxKeys
+// keys and the clock now. Zero and nil mean the defaults.
+func limiterConfig(maxKeys int, now func() time.Time) denylimit.Config {
+	return denylimit.Config{Window: 0, MaxKeys: maxKeys, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: now}
+}
+
+// fullLimiter returns a limiter whose table has no room for another key.
+func fullLimiter() *denylimit.Limiter {
+	limiter := denylimit.New(limiterConfig(1, nil))
+	limiter.Allow(denylimit.Key{Principal: "other", Action: "a", Kind: "k", Scope: "s"})
+
+	return limiter
 }
 
 // TestStepEndGitRefusalsFullLimiter proves that a full table of the limiter
@@ -308,10 +595,7 @@ func TestStepEndGitRefusalAuditFails(t *testing.T) {
 func TestStepEndGitRefusalsFullLimiter(t *testing.T) {
 	t.Parallel()
 
-	limiter := denylimit.New(denylimit.Config{Window: 0, MaxKeys: 1, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: nil})
-	limiter.Allow(denylimit.Key{Principal: "other", Action: "a", Kind: "k", Scope: "s"})
-
-	s, log := newAuditedSessionEnv(t, wiringBackends()[0], limiter)
+	s, log := newAuditedSessionEnv(t, wiringBackends()[0], fullLimiter())
 	l := s.launch()
 
 	l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
@@ -321,17 +605,14 @@ func TestStepEndGitRefusalsFullLimiter(t *testing.T) {
 		t.Fatalf("entries = %+v, want 2", got)
 	}
 
-	var counts int
-
-	for _, e := range log.serverEntries() {
-		if e.Action == "denials:suppressed" {
-			counts++
-		}
+	if got := log.suppressedEntries(); len(got) != 1 {
+		t.Fatalf("entries with the count of the limiter = %+v, want 1", got)
 	}
+}
 
-	if counts != 1 {
-		t.Fatalf("entries with the count of the limiter = %d, want 1", counts)
-	}
+// suppressedEntries returns the entries with the count of a full limiter.
+func (a *testAudit) suppressedEntries() []audit.Entry {
+	return slices.DeleteFunc(a.serverEntries(), func(e audit.Entry) bool { return e.Action != "denials:suppressed" })
 }
 
 // serverEntries returns a copy of the entries.

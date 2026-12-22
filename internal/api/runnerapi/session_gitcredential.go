@@ -51,7 +51,7 @@ const (
 	maxGitTokenLife = time.Hour
 	// maxGitRepository is the longest repository path of a code location that
 	// gets a git token.
-	maxGitRepository = 1024
+	maxGitRepository = protocol.MaxGitRepository
 	// maxGitHost is the longest host of a git address, with its port. The
 	// helper of the launcher has the same limit.
 	maxGitHost = 261

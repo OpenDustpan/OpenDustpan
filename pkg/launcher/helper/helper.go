@@ -72,7 +72,7 @@ const (
 	MaxHost = 261
 	// MaxRepository is the longest repository of a git request, as an owner
 	// and a name. The server has the same limit.
-	MaxRepository = 1 << 10
+	MaxRepository = protocol.MaxGitRepository
 	// MaxInput is the most bytes that the git helper reads from git.
 	MaxInput = 64 << 10
 	// MaxAnswer is the most bytes of an answer of the launcher.

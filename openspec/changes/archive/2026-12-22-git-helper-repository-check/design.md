@@ -15,6 +15,9 @@ The launcher holds the git credential of a tool step in `helperServer`. The help
 9. **The entries pass the denial limiter.** The key is the session and the step. A launcher that repeats an end writes no more entries in the same minute. A failed append gives the write back, so the retry writes each entry. A failure after some entries can write those entries twice. That is too many entries, and never too few.
 10. **The record holds no token.** A repository that holds the token of the job or of git is recorded as `git-path-invalid` with no repository.
 
+11. **One limit for a repository.** `protocol.MaxGitRepository` (1024 bytes) is the limit of the launcher, of the check of the server and of the entry. So the server never refuses an honest report for its length, and two long repositories never give equal entries.
+12. **The mode of the pool is no condition for the report.** The server reads the pool at each request, and no record holds the mode that the step started with. An operator can change the mode from `forge` while a step runs. The launcher keeps the credential of the step and still reports its refusals. To refuse that report would fail the end of an honest step.
+
 ## Structure
 
 `helper.RepositoryOf` is the one function that makes a repository from a path. The helper program and the launcher both call it. No type makes a wrong comparison impossible, because the path comes from another process as text. So `SameRepository` checks both values, and a removal test shows each check.
@@ -82,7 +85,7 @@ func SameRepository(a, b string) bool
 | 6. Helper program, answer | A refusal gives no credential, also with a token in the answer | `TestGitHelperRefused` |
 | 7. Launcher, record | At most 16 entries, and no token in an entry | `TestHelperServerGitRefusalsAreBounded`, `TestHelperServerGitRepository` |
 | 8. Server, step end | The allowlist of reasons, repositories and counts | `TestCheckGitRefusals`, `TestStepEndHostileGitRefusals` |
-| 9. Server, entry | The job, namespace and unit of the claim, and the limiter | `TestStepEndGitRefusalEntries`, `TestStepEndGitRefusalAuditFails` |
+| 9. Server, entry | The job, namespace and unit of the claim, the limiter, and the cleaning of the text | `TestStepEndGitRefusalEntries`, `TestStepEndGitRefusalAuditFails`, `TestStepEndGitRefusalKeys`, `TestGitRefusalChangesHostileText` |
 | 10. Git host | The token reads one repository (no change) | `TestGitCredential` |
 
 ## Threat model
@@ -97,3 +100,11 @@ func SameRepository(a, b string) bool
 - An image that uses the helper without `useHttpPath` gets no credential after this change. The message and the guide give the command.
 - A path line of more than 64 KiB stops the helper program before it asks the launcher. Git gets no credential, and there is no entry.
 - A launcher that stops before the end of the step loses the refusals of that step.
+
+## Limits
+
+- A request for another host, another port or another scheme gets no token and has no entry.
+- A launcher of an older release ignores `git.repository`. It gives the token for each path on the host, and the Git host refuses another repository, because the token reads one repository only.
+- A second end of a step in the same minute adds only to a count. The next entry of that step, or the next flush of the limiter, carries the count.
+- Only the launcher screens a repository for the text of a token. The server does not know the token of git at the end of a step.
+- The server accepts a report for a pool in each mode (decision 12).

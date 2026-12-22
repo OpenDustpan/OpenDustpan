@@ -2167,6 +2167,7 @@ const pkg/runner/protocol.HelperDeniedStep pkg/runner/protocol.HelperDeniedReaso
 const pkg/runner/protocol.MaxBody untyped int = 4194304
 const pkg/runner/protocol.MaxGitRefusalCount untyped int = 2147483647
 const pkg/runner/protocol.MaxGitRefusals untyped int = 16
+const pkg/runner/protocol.MaxGitRepository untyped int = 1024
 const pkg/runner/protocol.MaxHelperDenialCount untyped int = 2147483647
 const pkg/runner/protocol.MaxLogBytesPerPhase untyped int = 1073741824
 const pkg/runner/protocol.MaxLogBytesPerStep untyped int = 268435456

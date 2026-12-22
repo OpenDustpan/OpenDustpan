@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -210,6 +211,15 @@ func RunHelperDenialsCheck(ds []protocol.HelperDenial) error {
 // and returns its error.
 func RunGitRefusalsCheck(refusals []protocol.GitRefusal) error {
 	return checkGitRefusals(refusals)
+}
+
+// GitRefusalChangesOf returns the changes of the entry of a refused git request
+// with the repository and the connection, with no check before it.
+func GitRefusalChangesOf(repository, connection string) []audit.Change {
+	return gitRefusalChanges(
+		&gitRefusalReport{step: "init", refusals: nil, suppressed: 0},
+		&protocol.GitRefusal{Reason: protocol.GitRefusedRepository, Repository: repository, Count: 1}, connection,
+	)
 }
 
 // GitCredentialOfSweep calls the git credential of a step on h for the phase

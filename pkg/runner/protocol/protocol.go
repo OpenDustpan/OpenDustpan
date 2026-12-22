@@ -654,6 +654,9 @@ func GitRefusedReasons() []GitRefusedReason {
 
 // Limits of the refused git requests of one step end.
 const (
+	// MaxGitRepository is the longest repository path of a git request or of a
+	// git credential, in bytes. The launcher and the server have this one limit.
+	MaxGitRepository = 1 << 10
 	// MaxGitRefusals is the most entries of GitRefusals. The last one has the
 	// reason GitRefusedMore when the step made more different refusals.
 	MaxGitRefusals = 16

@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/denylimit"
-	"opendustpan.org/opendustpan/internal/logtext"
 	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -87,6 +87,10 @@ func checkGitRefusals(refusals []protocol.GitRefusal) error {
 // launcher that repeats the end does not fill the log. A failed append gives
 // the write back and returns an error: the launcher sends the end again, and
 // the retry writes each entry.
+//
+// The mode of the pool is no condition. An operator can change the mode while a
+// step runs, and the launcher then still reports the refusals of the
+// credential that the step got before the change.
 func (h *Handler) recordStepGitRefusals(
 	r *http.Request, c *call, sp *sessionPhase, step string, refusals []protocol.GitRefusal,
 ) error {
@@ -158,24 +162,7 @@ func (h *Handler) appendGitRefusals(
 		e.Object = j.Spec.Unit.String()
 		e.JobID = string(sp.claim.Job)
 		e.Reason = string(g.Reason)
-		e.Changes = []audit.Change{
-			auditChange(changeEvent, eventGitRequestRefused),
-			auditChange(changeStep, report.step),
-			auditChange(changeReason, string(g.Reason)),
-			auditChange("connection", logtext.Clean(j.Spec.Location.Connection)),
-			auditChange("count", strconv.FormatInt(g.Count, 10)),
-		}
-
-		if g.Repository != "" {
-			// Defense in depth: checkGitRefusals allows no control character;
-			// this cleaning stays so that a new caller cannot put a line break
-			// in the entry.
-			e.Changes = append(e.Changes, auditChange("repository", logtext.Clean(g.Repository)))
-		}
-
-		if report.suppressed > 0 {
-			e.Changes = append(e.Changes, auditChange("suppressed", strconv.Itoa(report.suppressed)))
-		}
+		e.Changes = gitRefusalChanges(report, &g, j.Spec.Location.Connection)
 
 		if _, err = h.audit.Append(ctx, sp.claim.Fence, e); err != nil {
 			return fmt.Errorf("append entry: %w", err)
@@ -183,4 +170,33 @@ func (h *Handler) appendGitRefusals(
 	}
 
 	return nil
+}
+
+// gitRefusalChanges returns the changes of the entry of the refusal g for a job
+// with the connection.
+//
+// Defense in depth: checkGitRefusals allows no hidden character in the
+// repository, and the start of a job allows none in the connection. This
+// cleaning stays so that a new caller, or a damaged row, cannot put a line break
+// or a character that changes the direction of the text in the entry. It writes
+// such a character as an escape. The limit is the limit of the repository in a
+// step end, so the entry holds each repository that the server accepts.
+func gitRefusalChanges(report *gitRefusalReport, g *protocol.GitRefusal, connection string) []audit.Change {
+	changes := []audit.Change{
+		auditChange(changeEvent, eventGitRequestRefused),
+		auditChange(changeStep, report.step),
+		auditChange(changeReason, string(g.Reason)),
+		auditChange("connection", refusal.Clean(connection, maxGitRepository)),
+		auditChange("count", strconv.FormatInt(g.Count, 10)),
+	}
+
+	if g.Repository != "" {
+		changes = append(changes, auditChange("repository", refusal.Clean(g.Repository, maxGitRepository)))
+	}
+
+	if report.suppressed > 0 {
+		changes = append(changes, auditChange("suppressed", strconv.Itoa(report.suppressed)))
+	}
+
+	return changes
 }
