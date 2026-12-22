@@ -165,8 +165,9 @@ what the next tool step runs: the code in the checkout, a provider in
 credentials. So run only commands that you trust in a hook step.
 
 The step user must be able to run the launcher binary, and must not be able to
-replace it. The launcher refuses the tool step when the step user owns or can
-write the binary or a directory of its path. Give the binary to another user
+replace it. With a separate step user, the launcher refuses a tool step of an
+OpenTofu job when the step user owns or can write the binary or a directory of
+its path. Give the binary to another user
 with the mode 0711, as `copy` does.
 
 ### Masks
