@@ -260,6 +260,23 @@ pool in its path. From a refused address it returns the `404` of an unknown pool
 The response format depends on the route. For example, the OpenTofu HTTP
 state endpoint returns `403` with the text `permission denied`.
 
+### Notifications stop
+
+When the feature is on and a namespace has a list, the server sends no
+notification of that namespace. The server checks the access of the creator of
+each subscription before it sends. That check has no client address, so the list
+refuses it.
+
+A subscription stays active, and its deliveries show nothing new. The audit log
+has a denied entry that says that an IP allowlist refuses the server. When a
+delivery is pending at the time that you set the list, the server suspends its
+subscription, and the `reason` of the subscription names the IP allowlist.
+
+If you need the notifications of a namespace, do not set a list on it. After
+you delete the list, the active subscriptions send new notifications again.
+Resume each suspended one: see
+[Notification destinations](../reference/notification-destinations-api.md).
+
 ## Which credentials the lists apply to
 
 When the setting `ipAllowlist.enabled` is on, the lists apply to every

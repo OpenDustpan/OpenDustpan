@@ -178,16 +178,16 @@ func (r *run) creatorLost(ctx context.Context, sub notify.Subscription) (string,
 		return "", false
 	}
 
-	ok, err := notify.CreatorManages(ctx, sub, r.d.cfg.Reader)
+	refusal, err := r.d.cfg.Reader.ScopeRefusal(ctx, sub.CreatedBy, r.scope)
 	if err != nil {
 		return r.temporary(ctx, err), true
 	}
 
-	if ok {
+	if refusal == "" {
 		return "", false
 	}
 
-	r.d.suspendCreator(ctx, r.fence, r.scope, sub, r.now)
+	r.d.suspendCreator(ctx, r.fence, sub, refusal, r.now)
 	r.skipped(ctx)
 
 	return "", true

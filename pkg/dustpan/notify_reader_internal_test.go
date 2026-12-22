@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -749,11 +750,11 @@ func TestCanReadJobReadCheck(t *testing.T) {
 	}
 }
 
-// TestCreatorManagesAsksForBothScopeActions proves, with the real reader, that
+// TestScopeRefusalAsksForBothScopeActions proves, with the real reader, that
 // the creator of a subscription needs the read action and the action to manage
 // notifications on the scope, and no action on a unit. The refusal names the
 // action that is missing.
-func TestCreatorManagesAsksForBothScopeActions(t *testing.T) {
+func TestScopeRefusalAsksForBothScopeActions(t *testing.T) {
 	t.Parallel()
 
 	alice := testPrincipal()
@@ -787,18 +788,51 @@ func TestCreatorManagesAsksForBothScopeActions(t *testing.T) {
 				authz: stubAuthz{allow: tc.allow, err: nil}, denials: denials,
 			}
 
-			var sub notify.Subscription
+			want := ""
+			if tc.denied != "" {
+				want = notify.ReasonCreatorAccess
+			}
 
-			sub.ID, sub.Scope, sub.CreatedBy = "sub-1", tc.scope, alice.ID
-
-			ok, err := notify.CreatorManages(t.Context(), sub, r)
-			if err != nil || ok != (tc.denied == "") {
-				t.Fatalf("CreatorManages = %t, %v (denials %+v)", ok, err, denials.entries)
+			got, err := r.ScopeRefusal(t.Context(), alice.ID, tc.scope)
+			if err != nil || got != want {
+				t.Fatalf("ScopeRefusal = %q, %v (denials %+v), want %q", got, err, denials.entries, want)
 			}
 
 			if tc.denied != "" && (len(denials.entries) != 1 || denials.entries[0].Action != tc.denied) {
 				t.Fatalf("denial entries = %+v, want one for %s", denials.entries, tc.denied)
 			}
 		})
+	}
+}
+
+// TestReaderNamesTheAllowlist proves that a refusal of an IP allowlist is a
+// refusal as before, and that the answer and the denial entry name the
+// allowlist and not a missing grant.
+func TestReaderNamesTheAllowlist(t *testing.T) {
+	t.Parallel()
+
+	alice := testPrincipal()
+	alice.ID, alice.Subject, alice.Kind = "prn-alice", "alice", principal.KindPerson
+
+	shop := notify.NewNamespaceScope("ns-shop-2", "shop")
+	denials := &stubDenials{entries: nil, err: nil}
+	r := &notifyReader{
+		principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
+		authz: stubAuthz{allow: nil, err: ipallow.ErrAddressNotAllowed}, denials: denials,
+	}
+
+	ok, err := r.CanRead(t.Context(), alice.ID, readerNotification(shop, "opentofu:shop/network"))
+	if ok || err != nil {
+		t.Fatalf("CanRead = %t, %v, want a refusal and no error", ok, err)
+	}
+
+	got, err := r.ScopeRefusal(t.Context(), alice.ID, shop)
+	if err != nil || got != notify.ReasonCreatorAddress {
+		t.Fatalf("ScopeRefusal = %q, %v, want %q", got, err, notify.ReasonCreatorAddress)
+	}
+
+	if len(denials.entries) != 2 || denials.entries[0].Reason != reasonAddress ||
+		denials.entries[1].Reason != reasonAddress {
+		t.Fatalf("denial entries = %+v, want two with the reason %q", denials.entries, reasonAddress)
 	}
 }

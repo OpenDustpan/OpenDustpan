@@ -114,11 +114,11 @@ func (d *Dispatcher) routeNotifications(
 	return ds, last, nil
 }
 
-// managedSubscriptions returns the active subscriptions of scope whose creator can
-// still manage the notifications of the scope. It suspends each other active
-// one. notify.Route skips a notification that the creator cannot read and makes
-// no delivery, so without this check a subscription with no pending delivery
-// would stay active and send nothing.
+// managedSubscriptions returns the active subscriptions of scope, without those
+// whose creator lost access to the scope. It suspends each of those.
+// notify.Route skips a notification that the creator cannot read and makes no
+// delivery, so without this check a subscription with no pending delivery would
+// stay active and send nothing.
 func (d *Dispatcher) managedSubscriptions(
 	ctx context.Context, fence namespace.Fence, scope notify.Scope, now time.Time,
 ) ([]notify.Subscription, error) {
@@ -130,19 +130,27 @@ func (d *Dispatcher) managedSubscriptions(
 	subs := make([]notify.Subscription, 0, len(all))
 
 	for i := range all {
+		// A subscription that is suspended already keeps its reason. A second
+		// suspend would also append a notice, and that notice would start the
+		// next round.
 		if all[i].State != notify.SubscriptionStateActive {
 			continue
 		}
 
-		ok, err := notify.CreatorManages(ctx, all[i], d.cfg.Reader)
-		if err != nil {
-			return nil, fmt.Errorf("route: %w", err)
-		}
-
-		if !ok {
-			d.suspendCreator(ctx, fence, scope, all[i], now)
+		// Only lost access suspends here. An IP allowlist refuses each creator of
+		// the namespace, also one who holds each grant, so a suspend would stay
+		// after the list is gone. After an error nobody knows the answer. In both
+		// cases notify.Route decides: it asks the reader again for each
+		// notification that matches, and it sends nothing without access.
+		refusal, err := d.cfg.Reader.ScopeRefusal(ctx, all[i].CreatedBy, scope)
+		if err == nil && refusal == notify.ReasonCreatorAccess {
+			d.suspendCreator(ctx, fence, all[i], refusal, now)
 
 			continue
+		}
+
+		if err != nil {
+			d.warn(ctx, "check the access of the creator", all[i].ID, err)
 		}
 
 		subs = append(subs, all[i])
