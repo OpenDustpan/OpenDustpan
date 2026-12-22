@@ -74,9 +74,10 @@ func (s *Service) record(ctx context.Context, req *Request, r *refusal) {
 		change("reason", r.reason), change("provider", req.Provider.ID), change("method", string(req.Provider.Kind)),
 	}
 
-	if req.Provider.Kind == session.MethodPasskey && req.Assertion.PrincipalID != "" {
-		// The passkey was checked, so the entry can name its person.
-		e.Changes = append(e.Changes, change("principal", req.Assertion.PrincipalID))
+	if req.verifiedPerson != "" {
+		// The passkey was checked, so the entry can name its person. The
+		// Assertion can be the cause of the refusal, so it is not the source.
+		e.Changes = append(e.Changes, change("principal", req.verifiedPerson))
 	}
 
 	// A client that goes away cannot stop the entry of its own refusal.

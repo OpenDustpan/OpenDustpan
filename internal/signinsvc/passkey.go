@@ -87,9 +87,10 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 
 	a := &req.Assertion
 	ref := &Request{
-		MethodErr: nil,
-		Entry:     req.Entry,
-		Assertion: req.Assertion,
+		verifiedPerson: req.PrincipalID,
+		MethodErr:      nil,
+		Entry:          req.Entry,
+		Assertion:      req.Assertion,
 		Provider: Provider{
 			ID: session.LocalProviderID, Kind: session.MethodPasskey, AutoCreate: false, Stored: false,
 		},

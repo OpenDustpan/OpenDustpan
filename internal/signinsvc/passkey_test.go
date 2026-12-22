@@ -237,6 +237,12 @@ func TestCompletePasskeyRefuses(t *testing.T) {
 			if len(w.entries) != 1 || reasonOf(&w.entries[0]) != tc.reason {
 				t.Errorf("entries = %+v, want one entry with the reason %q", w.entries, tc.reason)
 			}
+
+			// The entry names the person of the passkey, and never the person
+			// of an Assertion that does not match.
+			if got := changeOf(&w.entries[0], "principal"); got != req.PrincipalID {
+				t.Errorf("person of the entry = %q, want %q", got, req.PrincipalID)
+			}
 		})
 	}
 }
