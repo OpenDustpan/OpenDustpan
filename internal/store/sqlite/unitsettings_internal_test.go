@@ -329,3 +329,20 @@ func checkCorruptBody(t *testing.T, body string) {
 		t.Fatalf("Get after the repair: %v", err)
 	}
 }
+
+// TestDamagedApprovedLocation proves that a read refuses an approved location that
+// a write would refuse.
+func TestDamagedApprovedLocation(t *testing.T) {
+	t.Parallel()
+
+	r := newSettingsRig(t)
+	r.seedSettings(t)
+
+	if _, err := r.s.conn.ExecContext(t.Context(), "UPDATE unit_settings SET approved_repository = '../x'"); err != nil {
+		t.Fatalf("change the row: %v", err)
+	}
+
+	if _, err := r.store.Get(t.Context(), r.unit); !errors.Is(err, unitsettings.ErrInvalid) {
+		t.Fatalf("Get = %v, want ErrInvalid", err)
+	}
+}

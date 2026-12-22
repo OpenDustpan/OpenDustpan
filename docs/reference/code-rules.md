@@ -424,7 +424,8 @@ records `unit:write` with outcome `denied` in the audit log.
   their own repository, and its jobs would get the profile. The server stores
   the approved location with the settings. A new default connection of the
   namespace changes the location with no approval, so the jobs do not start
-  until a person with these actions saves the same settings again. The server
+  until a person with these actions saves the settings and names the connection
+  in them. A save that does not name it approves nothing. The server
   answers 403 with the code `access.denied`, and writes a denied audit entry.
 <!-- code-rule: workspace.ErrClaimRequired -->
 - A write of an apply phase needs an accepted claim of the job on the

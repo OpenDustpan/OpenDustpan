@@ -276,7 +276,7 @@ func classify(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusBadRequest, errcode.RequestIfMatchInvalid, errIfMatchInvalid.Error()), true
 	case errors.Is(err, unitsettings.ErrConflict):
 		return problem.New(http.StatusPreconditionFailed, errcode.RequestPreconditionFailed,
-			"the settings changed since the version that you read: read them again"), true
+			"the settings, the default connection or the attached profiles changed since your read: read them again"), true
 	case errors.Is(err, profile.ErrInvalid):
 		return problem.New(http.StatusConflict, errcode.ProfileInvalid, "a profile attachment of this unit has "+
 			"stored values that are not valid: remove it, then change the code location"), true
