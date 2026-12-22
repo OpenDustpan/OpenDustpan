@@ -139,6 +139,17 @@ type Query struct {
 	StateChangedAfterMs int64
 }
 
+// AnyClaim is the last claim of Tx.RestartOperation for a phase that changes
+// nothing, which may run again after each of its claims.
+const AnyClaim int64 = -1
+
+// KnowsClaim reports whether an operation may run again for a caller that knows
+// the claim last. token is the token of the last claim of the operation. An
+// operation with no claim has the token 0 and passes.
+func KnowsClaim(token, last int64) bool {
+	return last == AnyClaim || token == 0 || token == last
+}
+
 // Tx reads and writes the rows of one transaction. An adapter implements it
 // over its queries. Every method runs in the transaction that Runner.Write or
 // Runner.Read opened, after the check of the installation state and the
@@ -222,6 +233,18 @@ type Tx interface {
 	// StartOperation starts the durable operation of req with the rules of
 	// durable.Store.Start, and returns its ID.
 	StartOperation(ctx context.Context, req *durable.StartRequest) (string, error)
+	// RestartOperation makes the succeeded operation id pending again, for the
+	// next run of its phase. The claim token stays, so the next claim gets a
+	// larger one and no earlier claim is live again. It removes the recorded
+	// steps of the operation, so that the next run skips none. It changes
+	// nothing for an operation that is pending or runs. It returns
+	// durable.ErrFinished for a failed or canceled operation, and
+	// durable.ErrNotFound for an unknown one. last is the
+	// token of the last claim that the caller knows, or 0 when it knows none.
+	// When another claim took the operation, the store returns
+	// durable.ErrFinished in every state of the operation. An operation that
+	// had no claim passes. AnyClaim turns this check off.
+	RestartOperation(ctx context.Context, id durable.ID, last int64) error
 	// AppendNotice appends n as CloseTx.AppendNotice does.
 	AppendNotice(ctx context.Context, ns namespace.Name, n notify.Notification) error
 	// CancelOperation applies the rules of durable.Store.Cancel to the

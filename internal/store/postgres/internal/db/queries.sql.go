@@ -4591,6 +4591,16 @@ func (q *Queries) DeleteDriftResult(ctx context.Context, arg DeleteDriftResultPa
 	return err
 }
 
+const deleteDurableSteps = `-- name: DeleteDurableSteps :exec
+DELETE FROM durable_steps WHERE operation_id = $1
+`
+
+// Removes the steps of an operation that runs again.
+func (q *Queries) DeleteDurableSteps(ctx context.Context, operationID string) error {
+	_, err := q.db.Exec(ctx, deleteDurableSteps, operationID)
+	return err
+}
+
 const deleteEndedProfileOpenSessions = `-- name: DeleteEndedProfileOpenSessions :execrows
 DELETE FROM profile_open_sessions
 WHERE (namespace_id, id) IN (
@@ -29681,6 +29691,26 @@ func (q *Queries) ReserveTOTPAttempt(ctx context.Context, arg ReserveTOTPAttempt
 		&i.SignInLockedUntilMs,
 	)
 	return i, err
+}
+
+const restartDurableOperation = `-- name: RestartDurableOperation :exec
+UPDATE durable_operations
+SET state = 'pending', expiries = 0, deadline_releases = 0, failures = 0, last_error = '',
+  claim_owner = NULL, claim_expires_at_ms = NULL, cancel_requested = FALSE, cancel_requested_at_ms = 0,
+  not_before_ms = $1::bigint, updated_at_ms = $1::bigint
+WHERE id = $2::text AND state = 'succeeded'
+`
+
+type RestartDurableOperationParams struct {
+	NowMs int64
+	ID    string
+}
+
+// Makes a succeeded operation pending again. The attempt and the claim token
+// stay, so the next claim gets a larger token.
+func (q *Queries) RestartDurableOperation(ctx context.Context, arg RestartDurableOperationParams) error {
+	_, err := q.db.Exec(ctx, restartDurableOperation, arg.NowMs, arg.ID)
+	return err
 }
 
 const restoreGroupMember = `-- name: RestoreGroupMember :execrows

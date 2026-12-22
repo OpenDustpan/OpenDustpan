@@ -130,7 +130,7 @@ func changeSteps() []job.Step {
 			Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 		},
 		{
-			Name: "apply", Role: job.RoleTool, Phase: job.PhaseApply, Args: []string{toolTofu, "apply"}, Env: nil,
+			Name: stepApply, Role: job.RoleTool, Phase: job.PhaseApply, Args: []string{toolTofu, "apply"}, Env: nil,
 			Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: true, Outputs: nil,
 		},
 	}

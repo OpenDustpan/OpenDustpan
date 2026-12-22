@@ -456,6 +456,10 @@ runs each tick. The schedule does these steps in this order:
    its plan phase. A job that still waits for a busy workspace, a change freeze
    or a manual lock stays `queued`, and the server writes nothing for it.
 
+When a runner claims a phase that changes a unit, the server checks the change
+freeze and the manual lock again. While one of them stops the phase, the job goes
+back to `queued` with the `wait` value `frozen` or `locked`.
+
 Each change that the schedule makes writes an audit entry. The subject of the
 entry is `@server`, the principal kind is `service`, and the entry holds the
 job ID. The reason starts with `job.reconcile:` and says why the schedule made

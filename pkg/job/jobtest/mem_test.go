@@ -107,7 +107,9 @@ var errUnitBusyIndex = errors.New("unique index on the unit of the jobs that hol
 type memDB struct {
 	mu      sync.Mutex
 	durable durable.Store
-	fences  map[namespace.Name]int64
+	// operations is the store that durable is a handle on.
+	operations *durabletest.Mem
+	fences     map[namespace.Name]int64
 	// nsIDs maps a namespace to its ID, which names its blob scope.
 	nsIDs map[namespace.Name]namespace.ID
 	// records holds the rows that the recorder adds to the jobs.
@@ -137,9 +139,12 @@ type memDB struct {
 }
 
 func newMemDB() *memDB {
+	operations := durabletest.NewMem()
+
 	return &memDB{
 		mu:         sync.Mutex{},
-		durable:    durabletest.NewMem().Store(),
+		durable:    operations.Store(),
+		operations: operations,
 		fences:     map[namespace.Name]int64{},
 		itemKeys:   nil,
 		nsIDs:      map[namespace.Name]namespace.ID{},
@@ -1282,7 +1287,27 @@ func (m *memDB) startOp(ctx context.Context, req *durable.StartRequest) (string,
 func (m *memDB) startPhaseOp(ctx context.Context, j *job.Job, req *durable.StartRequest) (string, error) {
 	start := req.WithLabels(j.Spec.RequiredLabels())
 
-	return m.startOp(ctx, &start)
+	op, err := m.startOp(ctx, &start)
+	if err != nil {
+		return "", err
+	}
+
+	p := &j.Phases[j.Current]
+	last := int64(-1)
+
+	switch {
+	case p.Kind.Changes() && p.Claims > 0 && !j.CanRunHeldAgain():
+		return "", fmt.Errorf("%w: the phase %s had a claim, and it was not held", job.ErrInvalid, p.Kind)
+	case p.Kind.Changes():
+		last = p.HeldToken
+	case p.Claims == 0:
+		return op, nil
+	default:
+	}
+
+	p.HeldToken = 0
+
+	return op, m.operations.Restart(durable.ID(op), last)
 }
 
 // followUp starts the follow-up operation of kind k of the job id.
@@ -1334,8 +1359,10 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 		return m.dispatch(ctx, next, c, now)
 	}
 
-	if c.Event == job.EventClaim && next.Current < len(next.Phases) && next.Phases[next.Current].Kind == job.PhasePlan {
-		next.Phases[next.Current].StateVersion = ""
+	if c.Event == job.EventClaim && next.Current < len(next.Phases) {
+		if err := m.checkPhaseClaim(next, now); err != nil {
+			return err
+		}
 	}
 
 	if f, ok := changes[c.Event]; ok {
@@ -1343,6 +1370,25 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 	}
 
 	return nil
+}
+
+// checkPhaseClaim checks the manual lock and the freeze for a claim of a phase that
+// changes, as the SQL adapters do. It clears the state version of a plan phase.
+func (m *memDB) checkPhaseClaim(next *job.Job, now time.Time) error {
+	p := &next.Phases[next.Current]
+	if p.Kind == job.PhasePlan {
+		p.StateVersion = ""
+	}
+
+	if !p.Kind.Changes() || p.Kind == job.PhaseDeliver && next.ChangeBegan() {
+		return nil
+	}
+
+	if err := m.checkManualLock(next); err != nil {
+		return err
+	}
+
+	return m.checkFreeze(next, now)
 }
 
 // checkDestroyProof checks the approval of a destroy. kind is the kind of the
@@ -1496,6 +1542,7 @@ func followUpOf(next *job.Job, ev job.Event) (durable.Kind, bool) {
 //nolint:gochecknoglobals // A fixed table, read only.
 var changes = map[job.Event]func(next *job.Job, c *job.Change, now time.Time) error{
 	job.EventClaim:         claimChange,
+	job.EventHold:          holdChange,
 	job.EventReplan:        replanChange,
 	job.EventPhaseDone:     finishChange,
 	job.EventLastPhaseDone: finishChange,
@@ -1516,6 +1563,24 @@ func claimChange(next *job.Job, c *job.Change, now time.Time) error {
 	return nil
 }
 
+// holdChange sends the phase that changes back to its dispatch.
+func holdChange(next *job.Job, c *job.Change, _ time.Time) error {
+	p := &next.Phases[next.Current]
+	if !p.Kind.Changes() || c.End == nil || c.End.Kind != job.EndComplete {
+		return fmt.Errorf("%w: a hold needs a phase that changes and the end of its claim", job.ErrInvalid)
+	}
+
+	p.HeldToken = c.End.Claim.Token
+	if !next.CanRunHeldAgain() {
+		return fmt.Errorf("%w: a claim of phase %d began a change", job.ErrInvalid, next.Current)
+	}
+
+	p.Claims++
+	p.Operation, p.Executor, p.StartedAt = "", "", time.Time{}
+
+	return nil
+}
+
 // replanChange moves the job back to the plan phase before the current
 // phase.
 func replanChange(next *job.Job, _ *job.Change, _ time.Time) error {
@@ -1528,6 +1593,9 @@ func replanChange(next *job.Job, _ *job.Change, _ time.Time) error {
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""
+	next.Phases[next.Current].Refusals = 0
+	next.Phases[next.Current].StartedAt = time.Time{}
+	next.Phases[next.Current].FinishedAt = time.Time{}
 
 	return nil
 }

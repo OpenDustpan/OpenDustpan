@@ -44,6 +44,38 @@ Before the server dispatches a queued job, it SHALL read the approval defaults o
 - **WHEN** the server cannot read the approval defaults at the dispatch
 - **THEN** the job is not dispatched, it stays `queued` with the wait reason `approval-defaults`, and the audit log holds a denied entry of the check
 
+### Requirement: The claim of a phase that changes meets the freeze and the lock again
+
+When a runner claims a phase that changes resources, the server SHALL check the change freeze and the manual lock of the unit again, in the transaction of the claim. While one of them stops the phase, the runner SHALL get no phase, and the job SHALL go back to `queued` with the wait reason `frozen` or `locked` and an audit entry of the refused claim.
+
+#### Scenario: A freeze starts after the dispatch
+- **WHEN** a freeze starts after the dispatch of an apply phase and before a runner claims it
+- **THEN** the runner gets no phase, the job is `queued` with the wait reason `frozen`, and the phase dispatches again after the freeze ends
+
+#### Scenario: A break-glass that the start recorded stays valid
+- **WHEN** a runner claims the phase of a job whose break-glass names the active freeze
+- **THEN** the runner gets the phase
+
+#### Scenario: A plan phase does not wait
+- **WHEN** a freeze or a manual lock starts after the dispatch of a plan phase
+- **THEN** a runner can claim the plan phase
+
+#### Scenario: A deliver phase whose commit began goes on
+- **WHEN** the executor of a deliver phase stops after its commit began, and a freeze starts
+- **THEN** the next executor gets the phase and can look for the commit
+
+#### Scenario: The unit left the inventory after the dispatch
+- **WHEN** a runner claims a phase that changes, and its unit is no longer in the inventory
+- **THEN** the runner gets no phase, and the job is `failed` with a reason
+
+### Requirement: A phase that changes dispatches again only after a claim that the job knows
+
+The server SHALL NOT dispatch again a phase whose earlier claim began a change. It SHALL NOT dispatch a phase that changes resources when the operation of the phase had a claim that the job does not know.
+
+#### Scenario: A restore brings back a job that is older than its operation
+- **WHEN** a restore brings back a waiting job, and a later claim of its apply phase already ran
+- **THEN** the server does not dispatch the phase again
+
 ### Requirement: The audit entry of a start names the policy version
 
 When the policy of a start decides, the audit entry of the start SHALL name the policy version of the decision.
