@@ -11,6 +11,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -40,6 +41,9 @@ type hostileOptions struct {
 	notAfter time.Time
 	ip       net.IP
 	version  uint16
+	// named makes the server URL a host name, so that a refusal of the host quotes
+	// the names of the certificate.
+	named bool
 }
 
 // startHostile starts the server of o.
@@ -110,7 +114,12 @@ func startHostile(t *testing.T, o hostileOptions) hostileServer {
 	pool := x509.NewCertPool()
 	pool.AddCert(cert)
 
-	return hostileServer{pool: pool, url: "https://" + ln.Addr().String() + castest.BasePath}
+	host := ln.Addr().String()
+	if o.named {
+		host = strings.Replace(host, "127.0.0.1", "cas.example", 1)
+	}
+
+	return hostileServer{pool: pool, url: "https://" + host + castest.BasePath}
 }
 
 // echoRequestLine answers the first line of the request of conn as it is. A
@@ -135,6 +144,7 @@ func finishAt(t *testing.T, srv hostileServer, pool *x509.CertPool) (session.Cal
 
 	cfg := baseConfig(good, sessiontest.NewMemoryTickets(now), &atomic.Bool{}, now)
 	cfg.ServerURL, cfg.RootCAs, cfg.Timeout = srv.url, pool, 10*time.Second
+	cfg.Resolver = castest.Resolver(t, []netip.Addr{netip.MustParseAddr("127.0.0.1")})
 
 	m, err := casauth.New(cfg)
 	if err != nil {
@@ -193,27 +203,32 @@ func TestFinishErrorHasAFixedText(t *testing.T) {
 	}{
 		{
 			name: "an answer that quotes the request", trusted: true,
-			opts: hostileOptions{notAfter: later, ip: loopback, version: tls.VersionTLS13},
+			opts: hostileOptions{notAfter: later, ip: loopback, version: tls.VersionTLS13, named: false},
 			want: "the request to the CAS server did not complete",
 		},
 		{
 			name: "TLS 1.2", trusted: true,
-			opts: hostileOptions{notAfter: later, ip: loopback, version: tls.VersionTLS12},
+			opts: hostileOptions{notAfter: later, ip: loopback, version: tls.VersionTLS12, named: false},
 			want: "--tls12-destinations",
 		},
 		{
 			name: "an unknown authority", trusted: false,
-			opts: hostileOptions{notAfter: later, ip: loopback, version: tls.VersionTLS13},
+			opts: hostileOptions{notAfter: later, ip: loopback, version: tls.VersionTLS13, named: false},
 			want: "comes from an authority that the server does not trust",
 		},
 		{
 			name: "another host", trusted: true,
-			opts: hostileOptions{notAfter: later, ip: other, version: tls.VersionTLS13},
+			opts: hostileOptions{notAfter: later, ip: other, version: tls.VersionTLS13, named: false},
+			want: "is not for the host of the server URL",
+		},
+		{
+			name: "another host name, with a certificate that quotes a TLS error", trusted: true,
+			opts: hostileOptions{notAfter: later, ip: loopback, version: tls.VersionTLS13, named: true},
 			want: "is not for the host of the server URL",
 		},
 		{
 			name: "an old certificate", trusted: true,
-			opts: hostileOptions{notAfter: before, ip: loopback, version: tls.VersionTLS13},
+			opts: hostileOptions{notAfter: before, ip: loopback, version: tls.VersionTLS13, named: false},
 			want: "expired or is not valid yet",
 		},
 	} {

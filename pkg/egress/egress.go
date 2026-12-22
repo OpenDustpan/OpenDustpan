@@ -481,6 +481,8 @@ func alwaysDeniedList() []netip.Prefix {
 		netip.MustParsePrefix("::/128"),
 		netip.MustParsePrefix("fe80::/10"),
 		netip.MustParsePrefix("fd00:ec2::254/128"),
+		netip.MustParsePrefix("fd20:ce::254/128"),
+		netip.MustParsePrefix("fd00:c1::a9fe:a9fe/128"),
 		netip.MustParsePrefix("ff00::/8"),
 		// Ranges that embed an IPv4 address, so that a rule for them cannot
 		// open the loopback or the metadata address.

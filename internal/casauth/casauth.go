@@ -414,9 +414,9 @@ func requestError(err error) error {
 		err = urlErr.Err
 	}
 
-	// The class of a refused TLS version comes from the text of the error, and the
-	// CAS server chooses the names in its certificate. So the certificate comes
-	// first: a name in it can never give the advice to allow an older TLS version.
+	// Defense in depth: package tlspolicy refuses the text of a certificate
+	// error, so a name in it cannot look like a refused TLS version. The certificate still
+	// comes first, and this order does not rely on that package.
 	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
 		return certificateError(err)
 	}
@@ -486,8 +486,8 @@ func answerOf(body []byte) (Response, error) {
 // codeInternalError is the failure code of a fault in the CAS server.
 const codeInternalError = "INTERNAL_ERROR"
 
-// knownCode returns code when the CAS protocol defines it, and a fixed text for
-// any other code. The CAS server chooses the code, and a hostile one can put the
+// knownCode returns code when the CAS protocol or the common CAS server defines
+// it, and a fixed text for any other code. The CAS server chooses the code, and a hostile one can put the
 // ticket in it, so another code never goes to the log.
 func knownCode(code string) string {
 	switch code {
