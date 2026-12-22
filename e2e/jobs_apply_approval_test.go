@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -105,7 +106,7 @@ func appliesAfterTwoApprovals(t *testing.T, env *e2e.Env, bin, sync, shim string
 	}
 
 	// The job waits: no runner gets the apply phase before the approvals.
-	doc := readApproval(t, env, c.job)
+	doc := waitForApproval(t, env, c.job)
 	checkFilled(t, &doc, "awaiting-approval", 0)
 
 	if work := c.runner.Poll(ctx, t, pollWait); work != nil {
@@ -117,7 +118,7 @@ func appliesAfterTwoApprovals(t *testing.T, env *e2e.Env, bin, sync, shim string
 
 	// An approval of another plan does not count, and one person fills one place.
 	approveJob(t, env, first, c.job, strings.Replace(binding, `"plan":"`, `"plan":"x`, 1), http.StatusConflict)
-	approveJob(t, env, first, c.job, binding, http.StatusOK)
+	approveJob(t, env, first, c.job, binding, http.StatusCreated)
 	approveJob(t, env, first, c.job, binding, http.StatusConflict)
 
 	doc = readApproval(t, env, c.job)
@@ -127,7 +128,7 @@ func appliesAfterTwoApprovals(t *testing.T, env *e2e.Env, bin, sync, shim string
 		t.Fatalf("poll after one approval = %+v, want no work", work)
 	}
 
-	approveJob(t, env, second, c.job, binding, http.StatusOK)
+	approveJob(t, env, second, c.job, binding, http.StatusCreated)
 
 	writeSync(t, sync, "value", "changed after the plan")
 
@@ -204,6 +205,22 @@ func readApproval(t *testing.T, env *e2e.Env, job string) approvalDoc {
 	status, body, err := env.APIStatus(t.Context(), http.MethodGet, jobPath(e2e.Namespace, job), "")
 	if err != nil || status != http.StatusOK || json.Unmarshal([]byte(body), &doc) != nil || len(doc.Phases) != 2 {
 		t.Fatalf("read the job = %d, %v: %s, want two phases", status, err, body)
+	}
+
+	return doc
+}
+
+// waitForApproval reads the job until it leaves the state queued. The reconcile
+// of the server moves a planned job with an open gate to awaiting-approval.
+func waitForApproval(t *testing.T, env *e2e.Env, job string) approvalDoc {
+	t.Helper()
+
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+
+	doc := readApproval(t, env, job)
+	for end := time.Now().Add(reconcileWait); doc.State == "queued" && time.Now().Before(end); <-tick.C {
+		doc = readApproval(t, env, job)
 	}
 
 	return doc
