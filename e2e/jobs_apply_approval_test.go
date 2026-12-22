@@ -19,23 +19,42 @@ import (
 // approvalDoc is the part of a job document that an approver reads: the state,
 // and the plan and the gates of each phase.
 type approvalDoc struct {
-	State  string `json:"state"`
-	Phases []struct {
-		Kind string `json:"kind"`
-		Plan *struct {
-			ID           string `json:"id"`
-			StateVersion string `json:"stateVersion"`
-			Parts        []struct {
-				Kind   string `json:"kind"`
-				SHA256 string `json:"sha256"`
-			} `json:"parts"`
-		} `json:"plan"`
-		Gates []struct {
-			Name      string `json:"name"`
-			Filled    int    `json:"filled"`
-			Approvals int    `json:"approvals"`
-		} `json:"gates"`
-	} `json:"phases"`
+	State  string          `json:"state"`
+	Phases []approvalPhase `json:"phases"`
+}
+
+// approvalPhase is one phase of an approvalDoc.
+type approvalPhase struct {
+	Kind  string         `json:"kind"`
+	Plan  *approvalPlan  `json:"plan"`
+	Gates []approvalGate `json:"gates"`
+}
+
+// approvalPlan is the stored plan of a phase.
+type approvalPlan struct {
+	ID           string             `json:"id"`
+	StateVersion string             `json:"stateVersion"`
+	Parts        []approvalPlanPart `json:"parts"`
+}
+
+// approvalPlanPart is one part of a stored plan.
+type approvalPlanPart struct {
+	Kind   string `json:"kind"`
+	SHA256 string `json:"sha256"`
+}
+
+// approvalGate is one gate of a phase.
+type approvalGate struct {
+	Name      string `json:"name"`
+	Filled    int    `json:"filled"`
+	Approvals int    `json:"approvals"`
+}
+
+// approver is a person who approves the job in a console session.
+type approver struct {
+	env    *e2e.Env
+	person string
+	job    string
 }
 
 // TestApplyJobWaitsForTwoApprovals starts an apply of an OpenTofu workspace
@@ -114,12 +133,12 @@ func appliesAfterTwoApprovals(t *testing.T, env *e2e.Env, bin, sync, shim string
 	}
 
 	binding := planBindingOf(t, &doc)
-	first, second := approverOf(t, env, "approver-one"), approverOf(t, env, "approver-two")
+	first, second := approverOf(t, env, "approver-one", c.job), approverOf(t, env, "approver-two", c.job)
 
 	// An approval of another plan does not count, and one person fills one place.
-	approveJob(t, env, first, c.job, strings.Replace(binding, `"plan":"`, `"plan":"x`, 1), http.StatusConflict)
-	approveJob(t, env, first, c.job, binding, http.StatusCreated)
-	approveJob(t, env, first, c.job, binding, http.StatusConflict)
+	first.approve(t, strings.Replace(binding, `"plan":"`, `"plan":"x`, 1), http.StatusConflict)
+	first.approve(t, binding, http.StatusCreated)
+	first.approve(t, binding, http.StatusConflict)
 
 	doc = readApproval(t, env, c.job)
 	checkFilled(t, &doc, "awaiting-approval", 1)
@@ -128,7 +147,7 @@ func appliesAfterTwoApprovals(t *testing.T, env *e2e.Env, bin, sync, shim string
 		t.Fatalf("poll after one approval = %+v, want no work", work)
 	}
 
-	approveJob(t, env, second, c.job, binding, http.StatusCreated)
+	second.approve(t, binding, http.StatusCreated)
 
 	writeSync(t, sync, "value", "changed after the plan")
 
@@ -166,8 +185,8 @@ func setDefaultOfTwo(t *testing.T, env *e2e.Env) {
 }
 
 // approverOf makes a person who can read and approve the jobs of the namespace,
-// and returns the ID of the person.
-func approverOf(t *testing.T, env *e2e.Env, name string) string {
+// and returns the approver of the job.
+func approverOf(t *testing.T, env *e2e.Env, name, job string) approver {
 	t.Helper()
 
 	var p e2ePrincipal
@@ -181,16 +200,18 @@ func approverOf(t *testing.T, env *e2e.Env, name string) string {
 		`{"subject":"principal:` + p.ID + `","role":"admin"}`, http.StatusCreated,
 	}, nil)
 
-	return p.ID
+	return approver{env: env, person: p.ID, job: job}
 }
 
-// approveJob sends an approval of the binding in a console session of person,
-// and checks the status.
-func approveJob(t *testing.T, env *e2e.Env, person, job, binding string, want int) {
+// approve sends an approval of the binding in a fresh console session, and checks
+// the status.
+func (a approver) approve(t *testing.T, binding string, want int) {
 	t.Helper()
 
-	status, body := env.SessionAPIStatus(t.Context(), t, person, e2e.SessionRequest{
-		Method: http.MethodPost, Path: approvalsRoute(job), Body: `{"verdict":"approve","planBinding":` + binding + `}`,
+	status, body := a.env.SessionAPIStatus(t.Context(), t, a.person, e2e.SessionRequest{
+		Method: http.MethodPost,
+		Path:   approvalsRoute(a.job),
+		Body:   `{"verdict":"approve","planBinding":` + binding + `}`,
 	})
 	if status != want {
 		t.Fatalf("approve = %d %s, want %d", status, body, want)

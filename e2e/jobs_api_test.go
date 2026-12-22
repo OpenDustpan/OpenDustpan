@@ -530,7 +530,9 @@ func checkStarted(body string) (jobDoc, error) {
 		return doc, err
 	}
 
-	return doc, checkJobRows(body, &doc)
+	err = checkJobRows(body, &doc)
+
+	return doc, err
 }
 
 // checkStartedOf checks the document of the started job of the operation,

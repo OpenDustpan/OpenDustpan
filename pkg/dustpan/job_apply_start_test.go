@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -113,16 +114,29 @@ func TestApplyStartStoresTwoPhases(t *testing.T) {
 				t.Fatalf("read the job: %v", err)
 			}
 
-			if j.Spec.Operation != op || len(j.Phases) != 2 || j.Current != 0 ||
-				j.Phases[0].Kind != job.PhasePlan || j.Phases[1].Kind != job.PhaseApply {
-				t.Fatalf("job = %+v, want the operation %s at the plan phase of two phases", j, op)
-			}
-
-			for i := range j.Spec.Steps {
-				if s := &j.Spec.Steps[i]; s.ChangesResources && s.Phase != job.PhaseApply {
-					t.Errorf("the step %s of the phase %s changes resources", s.Name, s.Phase)
-				}
-			}
+			checkTwoPhases(t, &j, op)
 		})
+	}
+}
+
+// checkTwoPhases checks that j waits at the plan phase of a plan phase and an
+// apply phase, and that only steps of the apply phase change resources.
+func checkTwoPhases(t *testing.T, j *job.Job, op job.Operation) {
+	t.Helper()
+
+	kinds := make([]job.PhaseKind, 0, len(j.Phases))
+	for i := range j.Phases {
+		kinds = append(kinds, j.Phases[i].Kind)
+	}
+
+	if j.Spec.Operation != op || j.Current != 0 ||
+		!slices.Equal(kinds, []job.PhaseKind{job.PhasePlan, job.PhaseApply}) {
+		t.Fatalf("job = %+v, want the operation %s at the plan phase of two phases", j, op)
+	}
+
+	for i := range j.Spec.Steps {
+		if s := &j.Spec.Steps[i]; s.ChangesResources && s.Phase != job.PhaseApply {
+			t.Errorf("the step %s of the phase %s changes resources", s.Name, s.Phase)
+		}
 	}
 }
