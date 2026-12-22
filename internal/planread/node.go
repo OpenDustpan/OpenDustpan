@@ -40,9 +40,20 @@ const (
 type Node struct {
 	state  nodeState
 	reason changeorder.MaskReason
-	// text is the JSON text of a scalar. A masked node keeps the text of its
-	// value here only to compare it with the other side, and no method returns
-	// it.
+	// opaque is true when the plan does not tell whether the value, or a part
+	// of it, changes.
+	opaque bool
+	// unreadable is true when the plan should hold the value, or a part of it,
+	// and does not.
+	unreadable bool
+	// open counts the unknown values in the node.
+	open int
+	// digest is the hash of the value, also of a masked one. Two nodes with
+	// one digest hold the same value.
+	digest Digest
+	// size is the length of the JSON text. text holds that text for a scalar
+	// that is not masked and not above MaxShown.
+	size   int
 	text   string
 	fields map[string]*Node
 	items  []*Node
@@ -50,29 +61,46 @@ type Node struct {
 
 // Absent returns the node of a side that has no value.
 func Absent() *Node {
-	return newNode(nodeAbsent)
+	n := newNode(nodeAbsent)
+	n.digest, n.size = DigestOf(nil), len("null")
+
+	return n
 }
 
-// Unknown returns the node of a value that the plan leaves open.
-func Unknown() *Node {
-	return newNode(nodeUnknown)
-}
-
-// SensitiveUnknown returns the node of a value that the plan leaves open and
-// that the tool marks as sensitive. It also masks the other side.
-func SensitiveUnknown() *Node {
+// Unknown returns the node of a value that the plan leaves open at count
+// places.
+func Unknown(count int) *Node {
 	n := newNode(nodeUnknown)
+	n.open = max(count, 1)
+
+	return n
+}
+
+// SensitiveUnknown returns the node of a value that the plan leaves open at
+// count places and that the reader masks. It also masks the other side.
+func SensitiveUnknown(count int) *Node {
+	n := Unknown(count)
 	n.reason = changeorder.MaskSensitive
 
 	return n
 }
 
-// Masked returns the node of a masked value. Compare uses value only to see
-// whether the two sides differ.
+// Masked returns the node of a masked value. The node keeps only a hash of
+// value, to see whether the two sides differ.
 func Masked(reason changeorder.MaskReason, value any) *Node {
 	n := newNode(nodeMasked)
 	n.reason = reason
-	n.text = textOf(value)
+	n.digest = DigestOf(value)
+	n.opaque = reason == changeorder.MaskNotStored
+
+	return n
+}
+
+// Unreadable returns the node of a value that the plan should hold and does
+// not. It differs from each other node, so Compare always lists it.
+func Unreadable() *Node {
+	n := Masked(changeorder.MaskUnclassified, nil)
+	n.unreadable = true
 
 	return n
 }
@@ -85,7 +113,22 @@ func Scalar(value any) *Node {
 	}
 
 	n := newNode(nodeScalar)
+	n.digest = DigestOf(value)
+
+	// The JSON text of a long text can take many times its size, and nobody
+	// sees it.
+	if text, ok := value.(string); ok && len(text) > MaxShown {
+		n.size = len(text) + len(`""`)
+
+		return n
+	}
+
 	n.text = textOf(value)
+	n.size = len(n.text)
+
+	if n.size > MaxShown {
+		n.text = ""
+	}
 
 	return n
 }
@@ -94,6 +137,19 @@ func Scalar(value any) *Node {
 func Object(fields map[string]*Node) *Node {
 	n := newNode(nodeObject)
 	n.fields = fields
+	n.size = len("{}") + max(len(fields)-1, 0)
+
+	sum := newDigest(tagObject)
+
+	for _, key := range sortedKeys(fields) {
+		child := n.field(key)
+		sum.key(key)
+		sum.child(child.digest)
+		n.size += keySize(key) + child.size
+		n.take(child)
+	}
+
+	n.digest = sum.done()
 
 	return n
 }
@@ -102,30 +158,95 @@ func Object(fields map[string]*Node) *Node {
 func List(items []*Node) *Node {
 	n := newNode(nodeList)
 	n.items = items
+	n.size = len("[]") + max(len(items)-1, 0)
+
+	sum := newDigest(tagList)
+
+	for i := range items {
+		child := n.item(i)
+		sum.child(child.digest)
+		n.size += child.size
+		n.take(child)
+	}
+
+	n.digest = sum.done()
 
 	return n
 }
 
-// newNode returns a node with only its state.
-func newNode(state nodeState) *Node {
-	return &Node{state: state, reason: "", text: "", fields: nil, items: nil}
+// Digest returns the hash of the value of n. It is the DigestOf the value when
+// n holds no unknown value.
+func (n *Node) Digest() Digest {
+	return n.digest
 }
 
-// textOf returns the JSON text of a decoded value. The keys of an object are
-// in order, so equal values have equal texts.
+// take adds to n what its child holds.
+func (n *Node) take(child *Node) {
+	n.open += child.open
+	n.opaque = n.opaque || child.opaque
+	n.unreadable = n.unreadable || child.unreadable
+
+	if n.reason == "" {
+		n.reason = child.mask()
+	}
+}
+
+// mask returns why n or a node below it is masked, or empty.
+func (n *Node) mask() changeorder.MaskReason {
+	if n.state == nodeMasked && n.reason == "" {
+		return changeorder.MaskUnclassified
+	}
+
+	return n.reason
+}
+
+// newNode returns a node with only its state.
+func newNode(state nodeState) *Node {
+	return &Node{
+		state:      state,
+		reason:     "",
+		opaque:     false,
+		unreadable: false,
+		open:       0,
+		digest:     Digest{},
+		size:       0,
+		text:       "",
+		fields:     nil,
+		items:      nil,
+	}
+}
+
+// keySize returns the length of the JSON text of a key and its colon.
+func keySize(key string) int {
+	if len(key) > MaxShown {
+		return len(key) + len(`"":`)
+	}
+
+	return len(textOf(key)) + len(":")
+}
+
+// textOf returns the JSON text of a scalar or a key. It does not escape the
+// characters of HTML: the answer is JSON, and an escape takes six bytes.
 func textOf(value any) string {
-	text, err := json.Marshal(value)
-	if err != nil {
+	var b strings.Builder
+
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+
+	if err := enc.Encode(value); err != nil {
 		// A value that came from a JSON decode always has a JSON text.
 		return ""
 	}
 
-	return string(text)
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 // Values is the result of Compare.
 type Values struct {
-	List    []changeorder.ValueChange
+	List []changeorder.ValueChange
+	// Differs is true when a value differs or is unknown. It is false when the
+	// list holds only values for which the plan does not tell.
+	Differs bool
 	Unknown int
 	Omitted int
 }
@@ -134,7 +255,7 @@ type Values struct {
 // that a side leaves unknown. The unknown values come first. It lists at most
 // MaxValues of them and counts each one.
 func Compare(before, after *Node) Values {
-	c := comparer{open: nil, known: nil, openCount: 0, knownCount: 0}
+	c := comparer{open: nil, known: nil, openCount: 0, knownCount: 0, unknown: 0, differs: false}
 	c.walk("", 0, before, after)
 
 	list := slices.Concat(c.open, c.known)
@@ -142,7 +263,8 @@ func Compare(before, after *Node) Values {
 
 	return Values{
 		List:    slices.Clip(list),
-		Unknown: c.openCount,
+		Differs: c.differs,
+		Unknown: c.unknown,
 		Omitted: c.openCount + c.knownCount - len(list),
 	}
 }
@@ -152,56 +274,63 @@ func Compare(before, after *Node) Values {
 type comparer struct {
 	open, known           []changeorder.ValueChange
 	openCount, knownCount int
+	// unknown counts the unknown values. One path can hold more than one, when
+	// Compare does not list the paths below it.
+	unknown int
+	differs bool
 }
 
 // walk compares two nodes at one path.
 func (c *comparer) walk(path string, depth int, before, after *Node) {
+	listed := c.openCount + c.knownCount
+
 	if keys, ok := sharedKeys(path, depth, before, after); ok {
 		for _, key := range keys {
 			c.walk(path+"/"+escape(key), depth+1, before.field(key), after.field(key))
 		}
-
-		return
-	}
-
-	if count, ok := sharedItems(path, depth, before, after); ok {
+	} else if count, ok := sharedItems(path, depth, before, after); ok {
 		for i := range count {
 			c.walk(path+"/"+strconv.Itoa(i), depth+1, before.item(i), after.item(i))
 		}
-
-		return
 	}
 
-	c.leaf(path, before, after)
+	// A list that gets a null item differs, and no path below it does: no item
+	// and a null item look the same there.
+	if c.openCount+c.knownCount == listed {
+		c.leaf(path, before, after)
+	}
 }
 
 // leaf records one path when its two sides differ, when a side is unknown, or
 // when the plan does not tell whether they differ.
 func (c *comparer) leaf(path string, before, after *Node) {
-	b, a := before.inspect(), after.inspect()
-	open := b.unknown || a.unknown
+	unknown := max(before.open, after.open)
+	differs := unknown > 0 || before.unreadable || after.unreadable || !before.equal(after)
 
-	if !open && !b.notStored && !a.notStored && before.equal(after) {
+	if !differs && !before.opaque && !after.opaque {
 		return
 	}
 
+	c.differs = c.differs || differs
+
 	// One masked side masks both: the other side is the same value at another
 	// time, or gives a part of it away.
-	reason := b.reason
+	reason := before.mask()
 	if reason == "" {
-		reason = a.reason
+		reason = after.mask()
 	}
 
 	list, count := &c.known, &c.knownCount
-	if open {
+	if unknown > 0 {
 		list, count = &c.open, &c.openCount
 	}
 
 	*count++
+	c.unknown += unknown
 
 	if len(*list) < MaxValues {
 		*list = append(*list, changeorder.ValueChange{
-			Path: path, Before: before.show(b, reason), After: after.show(a, reason),
+			Path: path, Before: before.show(reason), After: after.show(reason),
 		})
 	}
 }
@@ -214,93 +343,35 @@ func (n *Node) equal(other *Node) bool {
 		return false
 	}
 
-	return n.compareText() == other.compareText()
-}
-
-// inspection is what a node and all nodes below it hold.
-type inspection struct {
-	unknown, notStored bool
-	reason             changeorder.MaskReason
-}
-
-// inspect looks at n and each node below it.
-func (n *Node) inspect() inspection {
-	out := inspection{unknown: n.state == nodeUnknown, notStored: false, reason: n.reason}
-
-	if n.state == nodeMasked {
-		if out.reason == "" {
-			out.reason = changeorder.MaskUnclassified
-		}
-
-		out.notStored = out.reason == changeorder.MaskNotStored
-	}
-
-	for child := range n.children() {
-		in := child.inspect()
-		out.unknown = out.unknown || in.unknown
-		out.notStored = out.notStored || in.notStored
-
-		if out.reason == "" {
-			out.reason = in.reason
-		}
-	}
-
-	return out
-}
-
-// children iterates over the nodes directly below n. The order of the fields
-// of an object is the order of their keys, so that a result does not change
-// between two reads.
-func (n *Node) children() func(yield func(*Node) bool) {
-	return func(yield func(*Node) bool) {
-		for _, key := range sortedKeys(n.fields) {
-			if !yield(n.field(key)) {
-				return
-			}
-		}
-
-		for i := range n.items {
-			if !yield(n.item(i)) {
-				return
-			}
-		}
-	}
+	return n.digest == other.digest
 }
 
 // show returns the side n of a path. reason is not empty when one of the two
 // sides is masked, and then no side shows its value.
-func (n *Node) show(in inspection, reason changeorder.MaskReason) changeorder.PlanValue {
+func (n *Node) show(reason changeorder.MaskReason) changeorder.PlanValue {
 	switch {
-	case in.unknown:
+	case n.open > 0:
 		return changeorder.UnknownValue()
 	case n.state == nodeAbsent:
 		return changeorder.AbsentValue()
 	case reason != "":
 		return changeorder.MaskedValue(reason)
+	case n.size > MaxShown:
+		return changeorder.OmittedValue(n.size)
 	}
 
-	text := n.compareText()
-	if len(text) > MaxShown {
-		return changeorder.OmittedValue(len(text))
-	}
-
-	return changeorder.ShownValue(json.RawMessage(text))
-}
-
-// compareText returns the JSON text of n and all nodes below it. The caller
-// shows it only when inspect finds no mask.
-func (n *Node) compareText() string {
 	var b strings.Builder
 
 	n.write(&b)
 
-	return b.String()
+	return changeorder.ShownValue(json.RawMessage(b.String()))
 }
 
-// write adds the JSON text of n to b.
+// write adds the JSON text of n to b. The caller made sure that n has no mask
+// and is not above MaxShown.
 func (n *Node) write(b *strings.Builder) {
-	switch n.state { //nolint:exhaustive // an absent and an unknown node have no text, so they are in the default
-	case nodeMasked, nodeScalar:
+	switch n.state {
+	case nodeScalar:
 		b.WriteString(n.text)
 	case nodeObject:
 		b.WriteByte('{')
@@ -328,8 +399,9 @@ func (n *Node) write(b *strings.Builder) {
 		}
 
 		b.WriteByte(']')
-	default:
+	case nodeMasked, nodeAbsent, nodeUnknown:
 		b.WriteString("null")
+	default:
 	}
 }
 
@@ -413,5 +485,5 @@ func sortedKeys(fields map[string]*Node) []string {
 
 // escape returns key as one step of a JSON pointer.
 func escape(key string) string {
-	return strings.NewReplacer("~", "~0", "/", "~1").Replace(key)
+	return strings.ReplaceAll(strings.ReplaceAll(key, "~", "~0"), "/", "~1")
 }

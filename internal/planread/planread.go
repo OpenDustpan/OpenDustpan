@@ -24,6 +24,17 @@ const MaxBytes int64 = 64 << 20
 // memory of one decoded change.
 const MaxElements = 250_000
 
+const (
+	// maxDocElements is the most JSON values of one document. It bounds the
+	// time and the memory of a read.
+	maxDocElements = 5_000_000
+	// maxNesting is the deepest nesting of one document.
+	maxNesting = 100
+	// maxFields is the most fields of an object that Open and Fields decode
+	// at one time.
+	maxFields = 1000
+)
+
 // Open reads r to its end and returns the fields of the one JSON object that
 // it holds. It refuses a document above limit bytes with
 // changeorder.ErrPlanTooLarge, and a document that is not one JSON object, or
@@ -46,6 +57,13 @@ func Open(r io.Reader, limit int64) (map[string]json.RawMessage, error) {
 		return nil, fmt.Errorf("%w: it has more than %d bytes", changeorder.ErrPlanTooLarge, limit)
 	}
 
+	// The check needs no memory, so it comes before the decode.
+	size := measure(body)
+	if size.depth > maxNesting || size.elements > maxDocElements || size.items > maxFields {
+		return nil, fmt.Errorf("%w: it has more than %d levels, %d values or %d fields",
+			changeorder.ErrPlanTooLarge, maxNesting, maxDocElements, maxFields)
+	}
+
 	var doc map[string]json.RawMessage
 
 	// The error of textbody names the rule and holds no part of the body.
@@ -61,15 +79,24 @@ func Missing(raw json.RawMessage) bool {
 	return len(raw) == 0 || string(raw) == "null"
 }
 
-// Fields returns the fields of the object raw, or nil when raw is missing.
+// Fields returns the fields of the object raw, or nil when raw is missing. It
+// refuses an object above maxFields fields. The fields are parts of raw, and
+// not copies.
 func Fields(raw json.RawMessage, what string) (map[string]json.RawMessage, error) {
+	var out map[string]json.RawMessage
 	if Missing(raw) {
-		return nil, nil //nolint:nilnil // a missing object has no fields, and a read of a nil map is safe
+		return out, nil
 	}
 
-	var out map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("%w: %s is not an object", changeorder.ErrPlanFormat, what)
+	out = map[string]json.RawMessage{}
+
+	err := EachField(raw, maxFields, what, func(key string, value json.RawMessage) error {
+		out[key] = value
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return out, nil
@@ -104,30 +131,35 @@ func Flag(raw json.RawMessage, what string) (bool, error) {
 }
 
 // Each calls visit for each item of the list raw, one by one, and returns
-// the count of the items. It refuses a list above limit items, so a list of
-// many small items does not take many times its size in memory.
+// the count of the items. It refuses a list above limit items. An item is a
+// part of raw, and not a copy.
 func Each(raw json.RawMessage, limit int, what string, visit func(item json.RawMessage) error) (int, error) {
 	if Missing(raw) {
 		return 0, nil
 	}
 
 	notList := fmt.Errorf("%w: %s is not a list", changeorder.ErrPlanFormat, what)
-	dec := json.NewDecoder(bytes.NewReader(raw))
 
-	if open, err := dec.Token(); err != nil || open != json.Delim('[') {
+	in := scanner{raw: raw, at: 0}
+	if !in.take('[') {
 		return 0, notList
 	}
 
 	count := 0
 
-	for dec.More() {
+	for !in.take(']') {
+		if count > 0 && !in.take(',') {
+			return 0, notList
+		}
+
 		count++
+
 		if count > limit {
 			return 0, fmt.Errorf("%w: %s has more than %d items", changeorder.ErrPlanTooLarge, what, limit)
 		}
 
-		var item json.RawMessage
-		if err := dec.Decode(&item); err != nil {
+		item := in.value()
+		if len(item) == 0 {
 			return 0, notList
 		}
 
@@ -139,47 +171,69 @@ func Each(raw json.RawMessage, limit int, what string, visit func(item json.RawM
 	return count, nil
 }
 
+// EachField calls visit for each field of the object raw, one by one. It
+// refuses an object above limit fields. A value is a part of raw, and not a
+// copy.
+func EachField(
+	raw json.RawMessage, limit int, what string, visit func(key string, value json.RawMessage) error,
+) error {
+	if Missing(raw) {
+		return nil
+	}
+
+	notObject := fmt.Errorf("%w: %s is not an object", changeorder.ErrPlanFormat, what)
+
+	in := scanner{raw: raw, at: 0}
+	if !in.take('{') {
+		return notObject
+	}
+
+	for count := 0; !in.take('}'); count++ {
+		if count >= limit {
+			return fmt.Errorf("%w: %s has more than %d fields", changeorder.ErrPlanTooLarge, what, limit)
+		}
+
+		if count > 0 && !in.take(',') {
+			return notObject
+		}
+
+		var key string
+		if err := json.Unmarshal(in.value(), &key); err != nil || !in.take(':') {
+			return notObject
+		}
+
+		value := in.value()
+		if len(value) == 0 {
+			return notObject
+		}
+
+		if err := visit(key, value); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // Value decodes raw. It keeps each number as its text, so that a large number
 // does not change. It returns nil for a missing raw. It refuses a value above
 // MaxElements.
 func Value(raw json.RawMessage, what string) (any, error) {
+	var out any
 	if Missing(raw) {
-		return nil, nil //nolint:nilnil // a missing value and a JSON null are the same here
+		return out, nil
 	}
 
-	if elements(raw) > MaxElements {
+	if measure(raw).elements > MaxElements {
 		return nil, fmt.Errorf("%w: %s holds more than %d values", changeorder.ErrPlanTooLarge, what, MaxElements)
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 
-	var out any
 	if err := dec.Decode(&out); err != nil {
 		return nil, fmt.Errorf("%w: %s is not JSON", changeorder.ErrPlanFormat, what)
 	}
 
 	return out, nil
-}
-
-// elements counts the values of the JSON text raw without a decode: one for
-// each comma and each open bracket that is not in a string.
-func elements(raw []byte) int {
-	count, quoted, escaped := 1, false, false
-
-	for _, c := range raw {
-		switch {
-		case escaped:
-			escaped = false
-		case quoted && c == '\\':
-			escaped = true
-		case c == '"':
-			quoted = !quoted
-		case !quoted && (c == ',' || c == '[' || c == '{'):
-			count++
-		default:
-		}
-	}
-
-	return count
 }

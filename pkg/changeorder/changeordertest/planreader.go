@@ -280,7 +280,7 @@ func shown(s changeorder.UnitSummary) string {
 func wantEmpty(t *testing.T, s changeorder.UnitSummary) {
 	t.Helper()
 
-	if len(s.Changes) != 0 || s.Outputs != 0 || s.Drift != 0 {
+	if len(s.Changes) != 0 || s.Outputs != nil || s.Drift != nil {
 		t.Errorf("a read with an error gives a summary with %d changes", len(s.Changes))
 	}
 }
