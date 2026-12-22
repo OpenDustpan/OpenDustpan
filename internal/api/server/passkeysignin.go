@@ -248,6 +248,8 @@ func (h *Handler) openChallenge(r *http.Request) (signinchallenge.Claims, string
 func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object) {
 	ctx := r.Context()
 
+	// The answer belongs to one browser: noReferrer also keeps each cache from
+	// storing the cookie and the challenge.
 	noReferrer(w)
 
 	if h.signIn == nil || h.signIn.passkeySignIn == nil || h.signIn.challengeSealer == nil {
@@ -304,9 +306,6 @@ func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ i
 		return
 	}
 
-	// The answer belongs to one browser: no cache keeps the cookie or the
-	// challenge.
-	noStore(w)
 	http.SetCookie(w, challengeCookie(value, mfa.ChallengeLifetime))
 	h.writeJSON(ctx, w, http.StatusOK, json.RawMessage(start.Options))
 }
