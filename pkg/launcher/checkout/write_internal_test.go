@@ -228,3 +228,17 @@ func TestIgnorable(t *testing.T) {
 		}
 	}
 }
+
+// TestQuote proves that a name in an error is ASCII with no control character, also
+// when the cut of a long name is inside a character.
+func TestQuote(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"a\u3164\ufe0f\u0430\x1b", strings.Repeat("\u0430\u3164", maxQuoted)} {
+		for _, b := range []byte(quote(name)) {
+			if b < ' ' || b > '~' {
+				t.Fatalf("quote(%q) has the byte %#x, want printable ASCII", name, b)
+			}
+		}
+	}
+}

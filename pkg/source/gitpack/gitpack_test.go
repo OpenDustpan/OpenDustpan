@@ -488,6 +488,19 @@ func TestUnknownFormat(t *testing.T) {
 	if !errors.Is(err, gitpack.ErrFormat) {
 		t.Errorf("Read = %v, want ErrFormat", err)
 	}
+
+	// A Pack that Read did not make has no format.
+	var none gitpack.Pack
+
+	id := strings.Repeat("ab", sha256.Size)
+
+	if _, err = none.Size(id, gitpack.Blob); !errors.Is(err, gitpack.ErrFormat) {
+		t.Errorf("Size of the zero Pack = %v, want ErrFormat", err)
+	}
+
+	if _, err = none.Open(id, gitpack.Blob); !errors.Is(err, gitpack.ErrFormat) {
+		t.Errorf("Open of the zero Pack = %v, want ErrFormat", err)
+	}
 }
 
 // brokenFile fails each read at or after the byte from.
