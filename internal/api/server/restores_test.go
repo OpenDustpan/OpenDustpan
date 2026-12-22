@@ -1100,7 +1100,10 @@ func restoreSettingServiceOf(t *testing.T, value string) *setting.Service {
 	patch := setting.Patch{{Key: backup.SettingRestoreAccessTables, Value: value, Delete: false}}
 
 	_, err = svc.Patch(
-		t.Context(), setting.InstallationScope(), patch, setting.PatchRequest{Entry: entry, IfMatch: 0, Fresh: true},
+		t.Context(),
+		setting.InstallationScope(),
+		patch,
+		setting.PatchRequest{Entry: entry, IfMatch: 0, Fresh: setting.FreshStepPassed},
 	)
 	if err != nil {
 		t.Fatalf("set the restore access setting: %v", err)
