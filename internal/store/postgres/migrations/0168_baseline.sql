@@ -961,7 +961,7 @@ CREATE TABLE mfa_enrollment_codes (
     CONSTRAINT mfa_enrollment_codes_created_by_check CHECK (((length(created_by) >= 1) AND (length(created_by) <= 128) AND (created_by <> person_id))),
     CONSTRAINT mfa_enrollment_codes_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT mfa_enrollment_codes_id_check CHECK ((("left"(id, 4) = 'enc-'::text) AND (length(id) <= 128))),
-    CONSTRAINT mfa_enrollment_codes_reason_check CHECK (((octet_length(reason) >= 1) AND (octet_length(reason) <= 1024)))
+    CONSTRAINT mfa_enrollment_codes_reason_check CHECK (((length(reason) >= 1) AND (length(reason) <= 500)))
 );
 
 CREATE TABLE mfa_pending_sign_ins (

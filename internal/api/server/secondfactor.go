@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -260,6 +261,9 @@ func (h *Handler) answerSecondFactorError(ctx context.Context, w http.ResponseWr
 	h.writeError(ctx, w, errSecondFactorFailed)
 }
 
+// refusalAppendTimeout is the longest time that the append of a refusal takes.
+const refusalAppendTimeout = 5 * time.Second
+
 // refuseSecondFactorBody writes the audit entry of a body that is not valid,
 // and answers 401. The entry holds no part of the body.
 func (h *Handler) refuseSecondFactorBody(w http.ResponseWriter, r *http.Request) {
@@ -271,8 +275,12 @@ func (h *Handler) refuseSecondFactorBody(w http.ResponseWriter, r *http.Request)
 	e.Object = passkeySignInObject
 	e.Changes = []audit.Change{{Key: "cause", Old: nil, New: "request body not valid", Layer: "", TakesEffect: ""}}
 
-	if _, err := h.audit.AppendServer(r.Context(), e); err != nil {
-		h.failAudit(r.Context())
+	// A client that closes its connection cannot stop the append.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), refusalAppendTimeout)
+	defer cancel()
+
+	if _, err := h.audit.AppendServer(ctx, e); err != nil {
+		h.failAudit(ctx)
 	}
 
 	h.writeError(r.Context(), w, errSecondFactorFailed)

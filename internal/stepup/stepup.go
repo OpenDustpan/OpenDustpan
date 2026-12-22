@@ -685,6 +685,23 @@ type TOTPRemoval struct {
 	Generation uint64
 }
 
+// ActionEnrollmentCodeRevoked is the audit action of an open enrollment code
+// that ended before its use.
+const ActionEnrollmentCodeRevoked = "enrollment-code.revoked"
+
+// EnrollmentCodeEnded returns the entry of the enrollment code codeID that a
+// confirm with the entry cause ended.
+func EnrollmentCodeEnded(cause audit.Entry, codeID string) audit.Entry {
+	e := cause
+	e.Action = ActionEnrollmentCodeRevoked
+	e.Changes = []audit.Change{
+		{Key: "enrollmentCode", Old: nil, New: codeID, Layer: "", TakesEffect: ""},
+		{Key: "cause", Old: nil, New: "the person added a factor", Layer: "", TakesEffect: ""},
+	}
+
+	return e
+}
+
 // ReservationTTL is how long the reservation of a TOTP attempt lasts. The
 // service checks a code at once after BeginTOTPAttempt, so a reservation that
 // is older than this is not a live attempt.
@@ -728,14 +745,17 @@ type TOTPStore interface {
 	// EnrollTOTP stores f as the pending factor of the person and appends
 	// e, in one transaction. It never changes the active factor. A pending
 	// factor that came before is replaced. It returns ErrInvalid for a
-	// factor that is not pending or has an empty field. A refusal appends
-	// refusal instead of e.
+	// factor that is not pending or has an empty field, and for a break-glass
+	// account or a disabled person. A refusal appends refusal instead of e.
+	// Each new session generation of the person deletes the pending factor, so
+	// that a factor of an ended sign-in never becomes active.
 	EnrollTOTP(ctx context.Context, f TOTP, e, refusal audit.Entry) error
 	// ConfirmTOTP makes the pending factor c.ID of the person c.PersonID
 	// active at the time c.At: it deletes the earlier active factor, records
 	// c.Step as the last accepted step, adds 1 to the session generation of
-	// the person for session.BumpFactor, and appends e and the entry of the
-	// bump, in one transaction. It returns the new generation. So the code of
+	// the person for session.BumpFactor, deletes the open enrollment code of
+	// the person, and appends e, the entry EnrollmentCodeEnded of a deleted
+	// code and the entry of the bump, in one transaction. It returns the new generation. So the code of
 	// the confirm works once, and every other sign-in of the person ends. It
 	// returns ErrInvalid for a step below 1, ErrNotFound for no pending factor
 	// with that id, and ErrExpired after its PendingUntil. Each of these

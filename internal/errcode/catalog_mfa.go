@@ -31,6 +31,8 @@ const (
 	MFAKeyNotFound = "mfa.passkey-not-found"
 	// MFAKeySuspended means that a counter that went back suspended the passkey.
 	MFAKeySuspended = "mfa.passkey-suspended"
+	// MFAOff means that the change needs built-in MFA, and the setting mfa.enabled is off.
+	MFAOff = "mfa.off"
 	// MFARateLimited means that the person started too many passkey ceremonies in a short time.
 	MFARateLimited = "mfa.rate-limited"
 	// MFASecondFactorFailed means that the second factor or the enrollment code is not valid.
@@ -99,6 +101,7 @@ func mfaSpecs() []Spec {
 			Meaning: "a counter that went back suspended the passkey",
 			Args:    nil,
 		},
+		{Code: MFAOff, Meaning: "the change needs built-in MFA, and the setting mfa.enabled is off", Args: nil},
 		{
 			Code:    MFARateLimited,
 			Meaning: "the person started too many passkey ceremonies in a short time",

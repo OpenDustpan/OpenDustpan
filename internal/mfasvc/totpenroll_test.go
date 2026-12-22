@@ -6,14 +6,18 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/mfasvc"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/internal/totp"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -48,8 +52,8 @@ func newTOTPFixture(t *testing.T, change func(cfg *mfasvc.TOTPEnrollmentConfig))
 
 	codes := enrollmentCodesOf(t, f, nil)
 	cfg := mfasvc.TOTPEnrollmentConfig{
-		TOTP: f.store, Passkeys: f.store, Codes: sealer, Enrollment: codes, Audit: f.store, Locks: f.store,
-		Now: f.clock.now, Log: nil,
+		TOTP: f.store, Passkeys: f.store, Persons: f.store, Codes: sealer, Policy: policyOn(false), Enrollment: codes,
+		Audit: f.store, Locks: f.store, Now: f.clock.now, Log: nil,
 	}
 
 	if change != nil {
@@ -397,14 +401,16 @@ func TestNewTOTPEnrollmentNeedsEachPort(t *testing.T) {
 	f := newTOTPFixture(t, nil)
 	full := func() mfasvc.TOTPEnrollmentConfig {
 		return mfasvc.TOTPEnrollmentConfig{
-			TOTP: f.store, Passkeys: f.store, Codes: &totp.Codes{}, Enrollment: f.codes, Audit: f.store,
-			Locks: f.store, Now: nil, Log: nil,
+			TOTP: f.store, Passkeys: f.store, Persons: f.store, Codes: &totp.Codes{}, Policy: policyOn(false),
+			Enrollment: f.codes, Audit: f.store, Locks: f.store, Now: nil, Log: nil,
 		}
 	}
 
 	for name, drop := range map[string]func(cfg *mfasvc.TOTPEnrollmentConfig){
 		"TOTP store": func(cfg *mfasvc.TOTPEnrollmentConfig) { cfg.TOTP = nil },
 		"passkeys":   func(cfg *mfasvc.TOTPEnrollmentConfig) { cfg.Passkeys = nil },
+		"persons":    func(cfg *mfasvc.TOTPEnrollmentConfig) { cfg.Persons = nil },
+		"policy":     func(cfg *mfasvc.TOTPEnrollmentConfig) { cfg.Policy = nil },
 		"codes":      func(cfg *mfasvc.TOTPEnrollmentConfig) { cfg.Codes = nil },
 		"enrollment": func(cfg *mfasvc.TOTPEnrollmentConfig) { cfg.Enrollment = nil },
 		"audit":      func(cfg *mfasvc.TOTPEnrollmentConfig) { cfg.Audit = nil },
@@ -420,6 +426,236 @@ func TestNewTOTPEnrollmentNeedsEachPort(t *testing.T) {
 
 	if _, err := mfasvc.NewTOTPEnrollment(full()); err != nil {
 		t.Errorf("full config: %v", err)
+	}
+}
+
+// fixedPerson answers one record for each person.
+type fixedPerson struct {
+	err    error
+	person principal.Principal
+}
+
+func (p fixedPerson) GetPrincipal(context.Context, string) (principal.Principal, error) {
+	return p.person, p.err
+}
+
+// TestTOTPEnrollmentIsClosed sends an enroll and a confirm with a fresh step
+// that the setting or the account refuses. A read that fails refuses too.
+func TestTOTPEnrollmentIsClosed(t *testing.T) {
+	t.Parallel()
+
+	var glass principal.Principal
+	glass.ID, glass.Kind, glass.BreakGlass = alice, principal.KindPerson, true
+
+	off := policyOn(false)
+	off.policy.Enabled = false
+
+	tests := []struct {
+		name    string
+		change  func(cfg *mfasvc.TOTPEnrollmentConfig)
+		want    error
+		outcome audit.Outcome
+	}{
+		{"MFA is off", func(cfg *mfasvc.TOTPEnrollmentConfig) {
+			cfg.Policy = off
+		}, sessionauth.ErrMFAOff, audit.OutcomeDenied},
+		{"the settings are down", func(cfg *mfasvc.TOTPEnrollmentConfig) {
+			cfg.Policy = fixedPolicy{err: errStoreDown, policy: policyOn(true).policy}
+		}, mfa.ErrUnavailable, audit.OutcomeFailure},
+		{"break-glass account", func(cfg *mfasvc.TOTPEnrollmentConfig) {
+			cfg.Persons = fixedPerson{err: nil, person: glass}
+		}, mfasvc.ErrBreakGlassFactor, audit.OutcomeDenied},
+		{"the persons are down", func(cfg *mfasvc.TOTPEnrollmentConfig) {
+			cfg.Persons = fixedPerson{err: errStoreDown, person: glass}
+		}, mfa.ErrUnavailable, audit.OutcomeFailure},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newTOTPFixture(t, tc.change)
+			fresh := person(alice)
+			fresh.Fresh = true
+
+			if _, err := f.svc.Enroll(t.Context(), fresh, ""); !errors.Is(err, tc.want) {
+				t.Errorf("enroll = %v, want %v", err, tc.want)
+			}
+
+			if err := confirm(t, f, fresh, in("tot-x", "123456", 1)); !errors.Is(err, tc.want) {
+				t.Errorf("confirm = %v, want %v", err, tc.want)
+			}
+
+			f.wantTOTPRefusals(t, 2, tc.outcome)
+		})
+	}
+}
+
+// faultyTOTP is a TOTP store with one failing method. Fail names it.
+type faultyTOTP struct {
+	stepup.TOTPStore
+
+	fail string
+}
+
+func (s faultyTOTP) EnrollTOTP(ctx context.Context, f stepup.TOTP, e, refusal audit.Entry) error {
+	if s.fail == "enroll" {
+		return errStoreDown
+	}
+
+	return s.TOTPStore.EnrollTOTP(ctx, f, e, refusal)
+}
+
+func (s faultyTOTP) ConfirmTOTP(ctx context.Context, c stepup.TOTPConfirm, e, refusal audit.Entry) (uint64, error) {
+	if s.fail == "confirm" {
+		return 0, errStoreDown
+	}
+
+	return s.TOTPStore.ConfirmTOTP(ctx, c, e, refusal)
+}
+
+func (s faultyTOTP) PendingTOTP(ctx context.Context, personID string) (stepup.TOTP, error) {
+	if s.fail == "pending" {
+		return stepup.TOTP{}, errStoreDown
+	}
+
+	return s.TOTPStore.PendingTOTP(ctx, personID)
+}
+
+// noSeal seals no secret.
+type noSeal struct{ mfasvc.TOTPSealer }
+
+func (noSeal) Seal(context.Context, stepup.TOTPRef, []byte) ([]byte, error) { return nil, errStoreDown }
+
+// noLocks counts no wrong factor.
+type noLocks struct{ mfasvc.FactorLocks }
+
+func (noLocks) AddNameFailure(context.Context, authgate.NameFailure) (authgate.NameLock, error) {
+	return authgate.NameLock{}, errStoreDown
+}
+
+// TestTOTPEnrollmentStoreFaults proves that each dependency that fails gives no
+// active factor and one failure entry.
+func TestTOTPEnrollmentStoreFaults(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(cfg *mfasvc.TOTPEnrollmentConfig){
+		"seal":    func(cfg *mfasvc.TOTPEnrollmentConfig) { cfg.Codes = noSeal{cfg.Codes} },
+		"enroll":  func(cfg *mfasvc.TOTPEnrollmentConfig) { cfg.TOTP = faultyTOTP{cfg.TOTP, "enroll"} },
+		"locks":   func(cfg *mfasvc.TOTPEnrollmentConfig) { cfg.Locks = noLocks{cfg.Locks} },
+		"pending": func(cfg *mfasvc.TOTPEnrollmentConfig) { cfg.TOTP = faultyTOTP{cfg.TOTP, "pending"} },
+		"confirm": func(cfg *mfasvc.TOTPEnrollmentConfig) { cfg.TOTP = faultyTOTP{cfg.TOTP, "confirm"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newTOTPFixture(t, change)
+			fresh := person(alice)
+			fresh.Fresh = true
+
+			n, err := f.svc.Enroll(t.Context(), fresh, "")
+			if err == nil {
+				err = confirm(t, f, fresh, in(n.ID, f.code(t, n), 1))
+			}
+
+			if !errors.Is(err, mfa.ErrUnavailable) {
+				t.Fatalf("%s down = %v, want ErrUnavailable", name, err)
+			}
+
+			if _, err = f.store.TOTP(t.Context(), alice); !errors.Is(err, stepup.ErrNotFound) {
+				t.Errorf("active factor = %v, want ErrNotFound", err)
+			}
+
+			f.wantTOTPRefusals(t, 1, audit.OutcomeFailure)
+		})
+	}
+}
+
+// disabledTOTP answers an active factor that too many wrong codes disabled.
+type disabledTOTP struct{ stepup.TOTPStore }
+
+func (disabledTOTP) TOTP(_ context.Context, personID string) (stepup.TOTP, error) {
+	var f stepup.TOTP
+	f.ID, f.PersonID, f.Disabled = "tot-old", personID, true
+
+	return f, nil
+}
+
+// TestTOTPStoppedFactorStillCounts proves that a suspended passkey and a
+// disabled TOTP factor do not open the way of a person with no factor.
+func TestTOTPStoppedFactorStillCounts(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(cfg *mfasvc.TOTPEnrollmentConfig){
+		"suspended passkey":    func(cfg *mfasvc.TOTPEnrollmentConfig) { cfg.Passkeys = suspendedPasskey{} },
+		"disabled TOTP factor": func(cfg *mfasvc.TOTPEnrollmentConfig) { cfg.TOTP = disabledTOTP{cfg.TOTP} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newTOTPFixture(t, change)
+			issued := mustIssue(t, f.codes, f.admin)
+
+			if _, err := f.svc.Enroll(t.Context(), person(alice), issued.Text); !errors.Is(err, mfa.ErrFreshStep) {
+				t.Fatalf("enroll with a code = %v, want ErrFreshStep", err)
+			}
+
+			if _, err := f.codes.Status(t.Context(), f.admin, alice); err != nil {
+				t.Errorf("the refusal spent the code: %v", err)
+			}
+		})
+	}
+}
+
+// suspendedPasskey answers one suspended passkey.
+type suspendedPasskey struct{}
+
+func (suspendedPasskey) Passkeys(context.Context, string) ([]mfa.Passkey, error) {
+	keys := make([]mfa.Passkey, 1)
+	keys[0].SuspendedAt = time.Now()
+
+	return keys, nil
+}
+
+// TestTOTPReplaceNamesTheOldFactor proves that the entry of a confirm names the
+// factor that it replaced.
+func TestTOTPReplaceNamesTheOldFactor(t *testing.T) {
+	t.Parallel()
+
+	f := newTOTPFixture(t, nil)
+	fresh := person(alice)
+	fresh.Fresh = true
+
+	ids := make([]string, 0, 2)
+
+	for g := range uint64(2) {
+		n, err := f.svc.Enroll(t.Context(), fresh, "")
+		if err != nil {
+			t.Fatalf("enroll: %v", err)
+		}
+
+		if err = confirm(t, f, fresh, in(n.ID, f.code(t, n), g+1)); err != nil {
+			t.Fatalf("confirm: %v", err)
+		}
+
+		ids = append(ids, n.ID)
+	}
+
+	for _, e := range f.entries(t, mfasvc.ActionTOTPConfirmed) {
+		c := e.Changes[0]
+
+		switch c.New {
+		case ids[0]:
+			if c.Old != nil {
+				t.Errorf("the first confirm names the old factor %q, want none", *c.Old)
+			}
+		case ids[1]:
+			if c.Old == nil || *c.Old != ids[0] {
+				t.Errorf("the second confirm does not name the old factor %s", ids[0])
+			}
+		default:
+			t.Errorf("entry of the factor %q", c.New)
+		}
 	}
 }
 

@@ -186,6 +186,8 @@ func TestEnrollmentCodeHostileInput(t *testing.T) {
 		status             int
 	}{
 		{"hostile ID", "prn-a%0d%0aX", issueReason, http.StatusNotFound},
+		// The answer comes before the read of the body, so no other layer sees the ID.
+		{"hostile ID and no JSON", "prn-a%0d%0aX", `x`, http.StatusNotFound},
 		{"long ID", strings.Repeat("a", 4096), issueReason, http.StatusNotFound},
 		{"no body", carol, "", http.StatusBadRequest},
 		{"no reason", carol, `{}`, http.StatusBadRequest},

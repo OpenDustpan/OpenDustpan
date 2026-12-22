@@ -3711,6 +3711,7 @@
           "mfa.factor-invalid",
           "mfa.factor-not-found",
           "mfa.fresh-step-required",
+          "mfa.off",
           "mfa.passkey-exists",
           "mfa.passkey-invalid",
           "mfa.passkey-limit",
