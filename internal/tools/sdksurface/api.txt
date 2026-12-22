@@ -4447,7 +4447,6 @@ func pkg/dustpan.NewServer(opts ...pkg/dustpan.Option) (*pkg/dustpan.Server, err
 func pkg/dustpan.OpenStore(ctx context.Context, database string, opts ...pkg/dustpan.StoreOption) (*pkg/dustpan.BuiltinStore, error)
 func pkg/dustpan.ParseComponents(raw string) (#rv1 pkg/dustpan.Components, #rv2 error)
 func pkg/dustpan.RequestID(ctx context.Context) string
-func pkg/dustpan.StoredInstallationKind(ctx context.Context, path string) (pkg/installation.Kind, error)
 func pkg/dustpan.ValidAllowedOrigin(o string) bool
 func pkg/dustpan.WithAllowDevBackups(allow bool) pkg/dustpan.Option
 func pkg/dustpan.WithAllowDevHint(hint string) pkg/dustpan.Option
@@ -4543,6 +4542,7 @@ func pkg/dustpan.WithStoreInsecureTransport() pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreInstallationKind(kind pkg/installation.Kind) pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreLogger(logger *log/slog.Logger) pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreTLSPolicy(policy pkg/tlspolicy.Policy) pkg/dustpan.StoreOption
+func pkg/dustpan.WithStoredInstallationKind(ctx context.Context, path string, use func(pkg/installation.Kind) error) error
 func pkg/dustpan.WithTLS(certFile string, keyFile string) pkg/dustpan.Option
 func pkg/dustpan.WithTLSPolicy(p pkg/tlspolicy.Policy) pkg/dustpan.Option
 func pkg/dustpan.WithTriggerStore(st pkg/trigger.Store, limits pkg/trigger.LimitReader) pkg/dustpan.Option
