@@ -609,7 +609,8 @@ func TestCheckWarnsWhenTheAppUsedItsBudget(t *testing.T) {
 			var buf bytes.Buffer
 
 			svc, err := forge.NewService(forge.Config{
-				Store: r.store, Namespaces: newNamespaces("acme"), Secrets: r.sealer, Audit: r.audit,
+				EventPlanners: nil,
+				Store:         r.store, Namespaces: newNamespaces("acme"), Secrets: r.sealer, Audit: r.audit,
 				Openers: []forge.Opener{r.opener}, CheckURL: testCheckURL, OnAuditFailure: nil, OnRefused: nil,
 				CheckLimits: nil, Logger: slog.New(slog.NewJSONHandler(&buf, nil)), Now: nil,
 			})
@@ -704,7 +705,8 @@ func TestNewServiceNeedsItsDependencies(t *testing.T) {
 
 	r := newRig(t)
 	full := forge.Config{
-		Store: r.store, Namespaces: newNamespaces("acme"), Secrets: r.sealer, Audit: r.audit,
+		EventPlanners: nil,
+		Store:         r.store, Namespaces: newNamespaces("acme"), Secrets: r.sealer, Audit: r.audit,
 		Openers: []forge.Opener{r.opener}, CheckURL: testCheckURL, OnAuditFailure: nil, OnRefused: nil,
 		CheckLimits: nil, Logger: nil, Now: nil,
 	}
@@ -793,7 +795,8 @@ func TestAuditLossIsCountedWhenTheNamespaceCannotBeRead(t *testing.T) {
 	var lost atomic.Int64
 
 	svc, err := forge.NewService(forge.Config{
-		Store: r.store, Namespaces: failingNamespaces{}, Secrets: r.sealer, Audit: r.audit,
+		EventPlanners: nil,
+		Store:         r.store, Namespaces: failingNamespaces{}, Secrets: r.sealer, Audit: r.audit,
 		Openers: []forge.Opener{r.opener}, CheckURL: testCheckURL, OnRefused: nil, CheckLimits: nil,
 		Logger: nil, Now: nil,
 		OnAuditFailure: func() { lost.Add(1) },
@@ -879,7 +882,8 @@ func TestCheckLimitsTheCallsOfOneInstallation(t *testing.T) {
 	}
 
 	svc, err := forge.NewService(forge.Config{
-		Store: r.store, Namespaces: newNamespaces("acme"), Secrets: r.sealer, Audit: r.audit,
+		EventPlanners: nil,
+		Store:         r.store, Namespaces: newNamespaces("acme"), Secrets: r.sealer, Audit: r.audit,
 		Openers: []forge.Opener{r.opener}, CheckURL: testCheckURL, OnAuditFailure: nil, OnRefused: nil,
 		CheckLimits: &limits, Logger: nil, Now: func() time.Time { return time.UnixMilli(r.clock.Load()) },
 	})
@@ -971,7 +975,8 @@ func TestNewServiceRefusesCheckLimitsThatAreNotPositive(t *testing.T) {
 			t.Parallel()
 
 			_, err := forge.NewService(forge.Config{
-				Store: r.store, Namespaces: newNamespaces("acme"), Secrets: r.sealer, Audit: r.audit,
+				EventPlanners: nil,
+				Store:         r.store, Namespaces: newNamespaces("acme"), Secrets: r.sealer, Audit: r.audit,
 				Openers: []forge.Opener{r.opener}, CheckURL: testCheckURL, OnAuditFailure: nil, OnRefused: nil,
 				CheckLimits: &limits, Logger: nil, Now: nil,
 			})

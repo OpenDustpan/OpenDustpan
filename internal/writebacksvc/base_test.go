@@ -76,7 +76,7 @@ func TestBaseHasABudget(t *testing.T) {
 	other.Location.Connection = "con-2"
 	w.connection = "con-2"
 
-	if _, err := s.Base(t.Context(), &other); err != nil {
+	if _, err = s.Base(t.Context(), &other); err != nil {
 		t.Errorf("Base of a different connection = %v", err)
 	}
 
