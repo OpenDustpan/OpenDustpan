@@ -181,4 +181,4 @@ When a job reads outputs of another unit, the server SHALL recheck the naming ru
 
 #### Scenario: Two rules in the audit entry
 - **WHEN** three rules match a read and two of them share an output of the answer
-- **THEN** the audit entry names these two rules.
+- **THEN** the change `outputs` of the audit entry names these two rules, and the change `rules` names all three.
