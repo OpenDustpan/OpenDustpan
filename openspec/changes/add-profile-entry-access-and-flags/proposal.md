@@ -20,7 +20,7 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | A create, a save, a rollback or a tag move sets, clears or carries over a flag, and the caller cannot manage the profile. | 403 with the NEW code `profile.flag-change-needs-manage`. It names each entry. | `GET /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}` |
-| A change puts a stored secret under another entry or another access, and the caller cannot open the profile. | 403 with the code `profile.routing-change-needs-open`. It names the entry. | `GET /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}` |
+| A change puts a stored secret under another entry or another access, and the caller cannot open the profile. | 403 with the code `profile.routing-change-needs-open`. It names the entry and the action `profile:open`. For a `$sealed` text with no `$id`, it says to read the profile again and to keep the `$id` line. | `GET /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}` |
 | A flag does not fit the access of the entry, or `$access` is on a plain value. | 400 with the code `profile.invalid`. It names the path and the rule. | `POST /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}/revisions` |
 | The document names an entry ID that the revision before does not hold, or names one ID two times. | 400 with the code `profile.invalid`. It says to remove `$id` for a new entry. | `GET /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}` |
 
@@ -42,6 +42,7 @@ Out of scope:
 - The open of a person. It gives every entry, as on main. The new facts limit no person yet.
 - The preview approval, the setting `reviewRequestPlans.profiles`, and the setting `reviewUnits`. They read the flags of this change.
 - The console page.
+- The attachment of a profile to a unit. Main has none. An attached profile keeps its own flags, and the change that adds attachments tests that.
 
 ## Usability
 
@@ -49,7 +50,7 @@ Where the path still costs the person time or surprises them:
 
 - A person who keeps the document in Git must take the text back after the first save, or each save makes new entry IDs. The docs page says so.
 - A save of an old copy of the text can clear a flag. The save then needs `profile:manage`, and the error names the entry.
-- Some actions of a person with only `profile:write` stop to work. No built-in role is in this position, only a custom role. The actions are: a rollback or a tag move to a revision with another value of a secret, a new tag on a revision with a secret, and a save that sends a `$sealed` text back without its `$id`. Each needs `profile:open`. Main allows them today. Without this rule, a person can move an old write secret into an entry for plans in two steps.
+- Some actions of a person with only `profile:write` stop to work. No built-in role is in this position, only a custom role. The actions are: a rollback or a tag move to a revision with another value of a secret, a new tag on a revision with a secret, and a save that sends a `$sealed` text back without its `$id`. Each needs `profile:open`. Main allows them today. The first change of a profile from before this change needs `profile:open` too, because its entries have no IDs. Without this rule, a person can move an old write secret into an entry for plans in two steps.
 
 ## What main already does
 
@@ -71,7 +72,7 @@ Where the path still costs the person time or surprises them:
 - Quote: "This flag is separate from the flag \"allowed for untrusted previews\"."
 - Quote: "The names and the syntax of the access and of the flag in the profile document. The OpenSpec change gives them, inside the entry rules of ADR 201."
 - Effect: this change gives the names, the syntax and the guard.
-- Conflict: none in this change. It exports nothing and changes no open. The words of decision 1 and the open of a person on main differ. The owner has that question, see "Open questions".
+- Conflict: none in this change. It exports nothing and changes no open. The words of decision 1 and the open of a person on main differ. The lead put that question to the owner, see "What does an open of a person get?" below.
 
 **ADR 201: The profile document, imports and expressions** (not owner-tagged).
 

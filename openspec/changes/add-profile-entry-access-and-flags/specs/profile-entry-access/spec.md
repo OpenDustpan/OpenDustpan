@@ -33,7 +33,7 @@ If a create, a save, a rollback, a tag move or a retract puts a stored secret un
 - **THEN** the second save answers 403 with `profile.routing-change-needs-open` and stores nothing
 
 #### Scenario: Swapped IDs
-- **WHEN** a caller with only `profile:write` swaps the `$id` of two entries
+- **WHEN** a caller with only `profile:write` swaps the `$id` of two entries with different stored secrets
 - **THEN** the server answers 403 with `profile.routing-change-needs-open` and stores nothing
 
 #### Scenario: Another text for the same bytes
@@ -48,48 +48,48 @@ If a create, a save, a rollback, a tag move or a retract puts a stored secret un
 - **WHEN** the server refuses a stored secret that is not bound to its entry
 - **THEN** the message names the entry and the missing action `profile:open`, and for a `$sealed` text with no `$id` it says to read the profile again and to keep the `$id` line
 
+#### Scenario: Revision with no IDs
+- **WHEN** a caller with only `profile:write` saves, rolls back or moves a tag, and one of the two revisions has a stored secret in an entry with no ID
+- **THEN** the server answers 403 with `profile.routing-change-needs-open`, and a caller with `profile:open` can make the change
+
+#### Scenario: Both rules
+- **WHEN** a caller with only `profile:write` makes a change that breaks the flag rule and this rule
+- **THEN** the server answers 403 with `profile.flag-change-needs-manage`, and the denied audit entry names both actions
+
 #### Scenario: Same secrets
 - **WHEN** a caller with only `profile:write` rolls back, or moves a tag, between two revisions whose secrets have the same bytes, IDs and accesses, and whose exports and login blocks are the same
 - **THEN** the server accepts the change
 
-### Requirement: The open of a person does not change
-
-The server SHALL give an open of a person each entry of the profile, whatever the access of the entry is.
-
-#### Scenario: Open with a read and a write secret
-- **WHEN** a person with `profile:open` opens a profile with a read secret and a write secret
-- **THEN** the session has both values
-
 ### Requirement: The access follows an expression
 
-The server SHALL give a value of an expression only to an access that each secret it reads allows. A value of an expression SHALL have no flag.
+The server SHALL give a value of an expression only to an access that each secret it reads allows, directly or through other expressions. A value of an expression SHALL have no flag.
 
 #### Scenario: Expression reads a write secret
 - **WHEN** a plain value is an expression that reads a write secret
 - **THEN** the profile API shows the access `write` for that value
 
+#### Scenario: Path under another expression
+- **WHEN** `g` holds a write secret `k`, `m` is `${ values.g }` and `x` is `${ values.m.k }`
+- **THEN** the profile API shows the access `write` for `x`, and the merged tree of an open has the access `write` and the secret mark for `x`
+
 #### Scenario: Expression reads an import
 - **WHEN** an expression reads a value that the document does not hold
-- **THEN** the read of the revision shows the access `unknown`, and an open computes it
+- **THEN** the read of the revision shows the access `unknown`, and the merged tree of an open has the computed access
 
 #### Scenario: Expression reads both
 - **WHEN** an expression reads a read secret and a write secret
-- **THEN** the profile API shows the access `none`, and no plan and no apply gets the value
+- **THEN** the profile API shows the access `none`
 
 ### Requirement: An import brings no flag
 
-The server SHALL count only the flags of the document that holds them. The server SHALL refuse a flag on a login block that reads a value which its own document does not hold, that reads the output of another block, that names another login block, or that reads a secret with the access `write`.
+The server SHALL count only the flags of the document that holds them. The server SHALL refuse a flag on a login block that, directly or through other expressions, reads a value which its own document does not hold, that reads the output of another block, that names another login block, or that reads a secret with the access `write`.
 
 #### Scenario: Import of a flagged entry
 - **WHEN** a profile imports a profile with a flagged entry
-- **THEN** the entry has its access and no flag in the profile that imports it
-
-#### Scenario: Attached profile
-- **WHEN** a unit has an attached profile with a flagged entry
-- **THEN** the read of that profile shows the flag, and no other profile changes it
+- **THEN** the merged tree of an open of the importing profile has the access of the entry and no flag
 
 #### Scenario: Flagged block that reads an import
-- **WHEN** a caller sets the flag on a login block with an input that reads a value of an import
+- **WHEN** a caller sets the flag on a login block with an input that reads a value of an import, directly or through an expression of the document
 - **THEN** the server answers 400 with `profile.invalid`, and the message names the block and the path
 
 #### Scenario: Flagged block that uses another block
@@ -97,7 +97,7 @@ The server SHALL count only the flags of the document that holds them. The serve
 - **THEN** the server answers 400 with `profile.invalid`, and the message names both blocks
 
 #### Scenario: Flagged block that reads a write secret
-- **WHEN** a caller sets the flag on a login block with an input that reads a secret with `$access: write`
+- **WHEN** a caller sets the flag on a login block with an input that reads a secret with `$access: write`, directly or through an expression of the document
 - **THEN** the server answers 400 with `profile.invalid`, and the message names the block and the path
 
 ### Requirement: A login block keeps its ID
