@@ -2,7 +2,7 @@
 
 ### Requirement: warning-notification-per-token-and-level
 
-The server SHALL append one notification of the type `token.expiry-warning` for each active personal access token and each warning level, to the owner of the token, once.
+The server SHALL append one notification of the type `token.expiry-warning` to the owner of each active personal access token that is in a warning level. It SHALL append it for the current level only, and once for each token, level and expiry time.
 
 #### Scenario: soon level
 - **WHEN** a personal token expires in 13 days and the job runs
@@ -11,6 +11,10 @@ The server SHALL append one notification of the type `token.expiry-warning` for 
 #### Scenario: imminent level
 - **WHEN** the same token expires in 2 days and the job runs
 - **THEN** one notification with the level imminent is stored, and the earlier one is not repeated
+
+#### Scenario: new token in the last days
+- **WHEN** a person makes a token that expires in 2 days and the job runs
+- **THEN** one notification with the level imminent is stored, and none with the level soon
 
 #### Scenario: repeat run
 - **WHEN** the job runs twice, or on two instances, with the same state
@@ -27,6 +31,10 @@ The server SHALL NOT append a warning for an expired, revoked or disabled token,
 #### Scenario: ended token
 - **WHEN** a token is revoked and the job runs
 - **THEN** no notification is stored for it
+
+#### Scenario: token ended during a run
+- **WHEN** a token is revoked or rotated after the running job read it
+- **THEN** that run can still store one notification for it, and no later run stores one
 
 #### Scenario: service token
 - **WHEN** a service token expires in 2 days and the job runs

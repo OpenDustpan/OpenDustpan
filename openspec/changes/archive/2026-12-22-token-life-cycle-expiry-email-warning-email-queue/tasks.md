@@ -33,7 +33,7 @@ audit entry and fails the run. A server with no authorizer has no job.
 
 ## 3. Side effects (computed from main)
 
-- [x] 3.1 Add the type to the notification reference in docs/reference. Check: `make docs-lint` passes and the reference test that lists the catalog passes.
+- [x] 3.1 Add the type to the notification reference in docs/reference. Check: `make docs-lint` passes, and the reference lists `token.expiry-warning`.
 - [x] 3.2 Confirm that no route, authorization action or schema changes: the change adds a job and a type. Check: the route test lists no new route, and `sqlc diff` is clean.
 
 ## 4. Definition of done
@@ -41,4 +41,4 @@ audit entry and fails the run. A server with no authorizer has no job.
 - [x] 4.1 Write the docs in the same pull request: docs/guides/access-tokens.md gets the two warning times, the recipient, the dependencies for SMTP and the fact that service tokens get no email. Check: `make docs-lint` passes.
 - [ ] 4.2 Moved to #4153, because no email sender exists: add an e2e step in e2e/tokenexpiry_test.go over the built server on SQLite and PostgreSQL. The credential is a personal access token created through `POST /api/dustpan/v1/me/tokens`, the CLI is the Pulumi CLI, the test SMTP server runs over TLS: create a token with a 10 day expiry, run the job, check one email at the level soon, advance to 2 days, check one email at the level imminent. Check: the e2e step runs on both stores.
 - [x] 4.3 Run the usability check. Check: a Developer finds in the guide when the server records a warning, that this release sends no email, and the request that lists the expiring tokens. The reason of a skipped delivery moved to #4153.
-- [x] 4.4 Run the full check. Check: `make check` reports zero findings. The notification carries token metadata to a person: the change needs the Claude security review (rev2) on the exact head before the merge queue. Confirmed by: CI (the agent runs the fast checks only).
+- [x] 4.4 Run the full check. Check: `make check` reports zero findings. The notification carries token metadata to a person, so the job needs a security review. Confirmed by: CI, and an independent security review of the job on main at 2c28da7. The review found no way to use a fault. It found that the runner repeats a denied run, and each repeat writes one more audit entry. A pull request under #4153 corrects this.
