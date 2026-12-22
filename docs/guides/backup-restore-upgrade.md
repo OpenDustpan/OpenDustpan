@@ -344,6 +344,38 @@ While a restore checks or applies, `opendustpan host create-temp-admin` refuses 
 
 A restore needs the key-encryption key that encrypted every key in the backup, also when it keeps the access tables. The check opens a key of the backup with it: a key of a namespace, or else a key of the sign-in providers. A restore with another key stops before it changes anything.
 
+### When a key-encryption key is lost
+
+A key-encryption key wraps data keys and item keys. An item key opens the
+events of one Pulumi update, one stored plan or one job log. Each record names
+its key-encryption key by an ID, for example `builtin-0123456789abcdef`. The ID
+holds no key material.
+
+A server holds one key-encryption key. The restore refuses a backup when one
+record needs another key. It refuses also when only item keys need the other
+key. The live data stays unchanged.
+
+To find the IDs of the keys that a backup needs and the server does not hold:
+
+1. Run the restore with `--check-only`. It changes nothing.
+2. Read the error. It names each ID, at most 20 of them, and the count of the
+   rest.
+
+An earlier version of the server with a PostgreSQL database could leave the IDs
+of item keys out of the manifest. The restore reads the records, so its error is
+complete.
+
+There is no way yet to restore a backup without the key of each record. This
+is also true for a backup with records of two keys, even when you have both
+keys. You can do this today:
+
+- Find the key. Look in the secret store and in the settings of each server
+  that wrote to this database. Start a server with that key on an empty
+  database, and run the restore with `--check-only` there.
+- Restore an older backup that needs only the key that you have.
+- Keep the backup, its blobs and each key that you have. Without the lost key,
+  nobody can open the records that it wraps.
+
 ### Cancel a restore
 
 A restore can stop before it swaps the staged data into the live data. No CLI

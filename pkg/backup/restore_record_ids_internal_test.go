@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -37,10 +38,29 @@ func stagedOperation(t *testing.T, fields map[string]any) durable.Operation {
 	return op
 }
 
+// errLiveReached says that a step went on to the live store.
+var errLiveReached = errors.New("the step reached the live store")
+
+// reachedLive is a live store that no step may reach. The embedded interface
+// is nil: a call that needs another method panics.
+type reachedLive struct {
+	RestoreLive
+}
+
+// RestoreMaintenanceEntered is the first call of the enter step.
+func (reachedLive) RestoreMaintenanceEntered(context.Context, RestoreID) (bool, error) {
+	return false, errLiveReached
+}
+
+// CountRestoreSwap is the first call of the swap step.
+func (reachedLive) CountRestoreSwap(context.Context, durable.StepFence, RestoreID, []audit.Entry) (int, error) {
+	return 0, errLiveReached
+}
+
 // TestStageWithoutRecordIDsStopsEachStep proves that each step between the
 // stage and the change of the live data refuses alone a stage result that does
-// not have the wrapper IDs of the staged records. The services have no ports,
-// so a step that goes on panics.
+// not have the wrapper IDs of the staged records. An enter or a swap step that
+// goes on gets errLiveReached.
 func TestStageWithoutRecordIDsStopsEachStep(t *testing.T) {
 	t.Parallel()
 
@@ -48,6 +68,9 @@ func TestStageWithoutRecordIDsStopsEachStep(t *testing.T) {
 		svc RestoreService
 		in  restoreInput
 	)
+
+	svc.live = reachedLive{RestoreLive: nil}
+	svc.now = func() time.Time { return time.Time{} }
 
 	for name, fields := range map[string]map[string]any{
 		"the form of an earlier version":        {"wrapperIDs": []string{"kek-1"}},
