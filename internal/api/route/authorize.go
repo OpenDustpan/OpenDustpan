@@ -130,15 +130,16 @@ func readRefusal(action identity.Action, err, notFound error) error {
 func (g Guard) CheckAddress(ctx context.Context, r *http.Request, p identity.Principal) error {
 	name, parseErr := namespace.ParseName(r.PathValue("namespace"))
 	if parseErr == nil {
-		return g.checkNamespaceAddress(ctx, r, p, name)
+		return g.CheckNamespaceAddress(ctx, r, p, name)
 	}
 
 	return nil
 }
 
-// checkNamespaceAddress is the address check of CheckAddress for the
-// namespace name.
-func (g Guard) checkNamespaceAddress(
+// CheckNamespaceAddress is the address check of CheckAddress for the namespace
+// name. A route that takes its namespace from the query calls it before it
+// asks the policy about the object.
+func (g Guard) CheckNamespaceAddress(
 	ctx context.Context, r *http.Request, p identity.Principal, name namespace.Name,
 ) error {
 	action := identity.ActionNamespaceRead

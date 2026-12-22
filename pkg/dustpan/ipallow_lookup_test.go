@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 )
 
 // minNamespaceRoutes is the least number of routes that the test server must
@@ -113,5 +115,58 @@ func checkAddressAnswer(t *testing.T, h http.Handler, pattern string) {
 
 	if rec.Code != status || !strings.Contains(rec.Body.String(), text) {
 		t.Errorf("%s answers %d %s, want %d with %s", pattern, rec.Code, rec.Body.String(), status, text)
+	}
+}
+
+// TestStateRouteRefusesTheAddressBeforeThePolicy sends one request to the
+// OpenTofu HTTP state route from a refused address. Its answer has no code, so
+// the audit entry shows which check refused: the address check names the read
+// of the namespace, and the policy names an action on the unit. The test fails
+// when the server gives the adapter no address gate.
+func TestStateRouteRefusesTheAddressBeforeThePolicy(t *testing.T) {
+	t.Parallel()
+
+	srv := newIPAllowlistAccessServer(t)
+
+	if code, body := serveIPAllowlistAccess(t, srv, http.MethodPut, instAdminToken); code != http.StatusOK {
+		t.Fatalf("set the list of acme answers %d: %s", code, body)
+	}
+
+	login, ok := handlers.Load(srv)
+	if !ok {
+		t.Fatal("the server is not registered")
+	}
+
+	records, ok := login.(serverLogin).st.(audit.Store) //nolint:errcheck,forcetypeassert // registerServer stores it.
+	if !ok {
+		t.Fatal("the store keeps no audit entries")
+	}
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/tofu/state/acme/absent", http.NoBody)
+	req.RemoteAddr = "203.0.113.9:1234"
+	req.Header.Set("Authorization", "Bearer "+narrowToken)
+
+	rec := httptest.NewRecorder()
+	startedHandler(t, srv).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("state read = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+
+	page, err := records.List(t.Context(), "acme", audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+
+	var denied []string
+
+	for i := range page.Entries {
+		if e := page.Entries[i]; e.Outcome == audit.OutcomeDenied && strings.Contains(e.Reason, "/tofu/") {
+			denied = append(denied, e.Action)
+		}
+	}
+
+	if want := []string{string(identity.ActionNamespaceRead)}; !slices.Equal(denied, want) {
+		t.Fatalf("denied actions = %v, want %v", denied, want)
 	}
 }

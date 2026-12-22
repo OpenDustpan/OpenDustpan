@@ -27,6 +27,7 @@ func coverageSettingsRoutes(tb testing.TB, namespaces *namespace.Service) []Rout
 	}
 
 	handler, err := settingsapi.NewHandler(settingsapi.Config{
+		AddressGate:    nil,
 		Namespaces:     namespaces,
 		Units:          coverageReader{},
 		Service:        service,

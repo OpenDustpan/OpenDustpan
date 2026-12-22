@@ -144,11 +144,43 @@ func newAgentTokenHandlerWith(
 ) *tfe.Handler {
 	t.Helper()
 
+	return newAgentTokenHandlerOf(t, agentTokenParts{
+		authz: authz, pools: pools, entries: entries, sessions: sessions, gate: nil,
+	})
+}
+
+// newAgentTokenHandlerGate is newAgentTokenHandler over the stub pools, with
+// the address gate gate.
+func newAgentTokenHandlerGate(
+	t *testing.T, authz identity.Authorizer, gate tfe.AddressGate, entries *testAudit,
+) *tfe.Handler {
+	t.Helper()
+
+	return newAgentTokenHandlerOf(t, agentTokenParts{
+		authz: authz, pools: newStubPools(), entries: entries, sessions: nil, gate: gate,
+	})
+}
+
+// agentTokenParts are the parts of a handler of the agent token tests.
+type agentTokenParts struct {
+	authz    identity.Authorizer
+	pools    runner.PoolReader
+	entries  *testAudit
+	sessions *sessionauth.Checker
+	gate     tfe.AddressGate
+}
+
+// newAgentTokenHandlerOf returns a production Handler of parts.
+func newAgentTokenHandlerOf(t *testing.T, parts agentTokenParts) *tfe.Handler {
+	t.Helper()
+
+	authz, pools, entries, sessions := parts.authz, parts.pools, parts.entries, parts.sessions
+
 	handler, err := tfe.NewHandler(tfe.Config{
 		Registry:       nil,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     authz,
-		AddressGate:    nil,
+		AddressGate:    parts.gate,
 		Logger:         slog.New(slog.DiscardHandler),
 		Namespaces:     newTestNamespaces(t),
 		Workspaces:     stubWorkspaces{},
