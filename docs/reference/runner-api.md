@@ -106,8 +106,9 @@ The server ignores a member that it does not know, because a later release of
 the runner or the launcher can send one. The server then writes one log line at
 the level `debug` for each runner, or for the workspace of a claim. The line has
 the number of the ignored members. It has no name and no value of one. A server
-writes the line again after a restart. A body with more than 256 unknown members
-gets 400 with the code `invalid`. The objects `stepUser` and `runAs` name
+writes the line again after a restart. A body can have at most 256 unknown
+members, with values of 64 KiB together. A body with more gets 400 with the code
+`invalid`. The objects `stepUser` and `runAs` name
 the user of a step, so they accept only the keys `uid` and `gid`.
 
 A runner and a launcher also ignore a member of an answer that they do not know.

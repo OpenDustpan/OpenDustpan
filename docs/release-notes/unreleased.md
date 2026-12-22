@@ -59,7 +59,8 @@ that the first release notes must hold.
 
 - Each path of `/runner/v1` ignores a field of a request that the server does
   not know. Earlier builds answered 400 `invalid`. A wrong name of a field now
-  reads as a missing field. A body can have at most 256 unknown fields.
+  reads as a missing field. A body can have at most 256 unknown fields,
+  with values of 64 KiB together.
 - `POST /runner/v1/session/steps/{step}/end` answers 400 `invalid` when the body
   has no `exitCode`. Earlier builds read a missing `exitCode` as 0.
 - What to do: send `exitCode` in each step end. The launcher of this build

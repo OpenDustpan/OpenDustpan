@@ -1057,11 +1057,7 @@ func (h *Handler) readStepEnd(
 		CleanupMode: "", SweepFailure: "", RunAs: nil, HelperDenials: nil,
 	}
 
-	ignored, err := decodeBody(c.body, &req)
-	if err == nil {
-		err = needExitCode(c.body)
-	}
-
+	ignored, err := decodeStepEnd(c.body, &req)
 	if err == nil {
 		err = checkStepEnd(&req)
 	}
@@ -1411,23 +1407,33 @@ func checkRunAs(body []byte, req *protocol.StepEnd, step *runner.StepUser) (job.
 	return job.RunAs{UID: got.UID, GID: got.GID}, true, nil
 }
 
-// needExitCode returns an error for the body of a step end with no exitCode, or
-// with null. The decode reads it as 0, which is a success. So the server must not
-// take a body whose exit code has a wrong name, which the decode ignores.
-func needExitCode(body []byte) error {
-	var got struct {
-		ExitCode *int `json:"exitCode"`
+// stepEndBody is the body of a step end that tells a missing exit code from the
+// exit code 0. Its ExitCode takes the place of the one of StepEnd.
+type stepEndBody struct {
+	protocol.StepEnd
+
+	ExitCode *int `json:"exitCode"`
+}
+
+// decodeStepEnd decodes the body of a step end into req. It refuses a body with no
+// exitCode, or with null: 0 is a success, so a missing or misspelled exit code must
+// never read as 0.
+func decodeStepEnd(body []byte, req *protocol.StepEnd) (int, error) {
+	in := stepEndBody{StepEnd: *req, ExitCode: nil}
+
+	ignored, err := decodeBody(body, &in)
+	if err != nil {
+		return 0, err
 	}
 
-	if _, err := decodeBody(body, &got); err != nil {
-		return err
+	if in.ExitCode == nil {
+		return 0, fmt.Errorf("%w: a step end needs its exitCode", runner.ErrInvalid)
 	}
 
-	if got.ExitCode == nil {
-		return fmt.Errorf("%w: a step end needs its exitCode", runner.ErrInvalid)
-	}
+	*req = in.StepEnd
+	req.ExitCode = *in.ExitCode
 
-	return nil
+	return ignored, nil
 }
 
 // checkStepEnd checks the fields of the end of a step that the server does not

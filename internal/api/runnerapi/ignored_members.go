@@ -23,12 +23,12 @@ import (
 // member set. The error wraps errBadBody. The answer to the client holds only the
 // text of errBadBody, never the text of the body.
 func decodeBody(body []byte, v any) (int, error) {
-	// This read comes first, so that a body with too many unknown members costs little.
+	// This read comes first, so that a body with too much unknown content costs little.
 	//
 	// Defense in depth: this decoder refuses a repeated name and invalid UTF-8 too. It
 	// does not rely on the decode below.
-	n, err := ignoredMembers(jsontext.NewDecoder(bytes.NewReader(body)), reflect.TypeOf(v))
-	if err != nil {
+	r := memberReader{dec: jsontext.NewDecoder(bytes.NewReader(body)), ignored: 0, ignoredBytes: 0}
+	if err := r.value(reflect.TypeOf(v)); err != nil {
 		return 0, fmt.Errorf("%w: %w", errBadBody, err)
 	}
 
@@ -36,132 +36,139 @@ func decodeBody(body []byte, v any) (int, error) {
 		return 0, fmt.Errorf("%w: %w", errBadBody, err)
 	}
 
-	return n, nil
+	return r.ignored, nil
 }
 
-// maxIgnoredMembers bounds the unknown members of one body. A later release adds a
-// few. Some paths read the body before they check a token, so a body of unknown
-// members must not cost much.
-const maxIgnoredMembers = 256
+// The bounds of the unknown content of one body. A later release adds a few small
+// members. Some paths read the body before they check a token, so unknown content
+// must not cost much.
+const (
+	// maxIgnoredMembers bounds the unknown members.
+	maxIgnoredMembers = 256
+	// maxIgnoredBytes bounds the size of the values of all unknown members.
+	maxIgnoredBytes = 64 << 10
+)
 
-// boundIgnored returns an error for more than maxIgnoredMembers unknown members.
-func boundIgnored(n int) error {
-	if n > maxIgnoredMembers {
-		return fmt.Errorf("%w: a body has at most %d unknown members", errBadBody, maxIgnoredMembers)
-	}
-
-	return nil
+// memberReader reads a body and counts its unknown members.
+type memberReader struct {
+	dec *jsontext.Decoder
+	// ignored is the number of unknown members, and ignoredBytes the size of their
+	// values.
+	ignored      int
+	ignoredBytes int64
 }
 
-// ignoredMembers reads the next value of dec, which the caller decodes into a value
-// of the type t, and returns the number of object members that t does not have. It
-// returns an error for a member that differs from a member of t only in letter case.
-// The error does not hold the name: the name is text of the client.
-func ignoredMembers(dec *jsontext.Decoder, t reflect.Type) (int, error) {
+// value reads the next value, which the caller decodes into a value of the type t, and
+// counts the object members that t does not have. It returns an error for a member that
+// differs from a member of t only in letter case. The error does not hold the name: the
+// name is text of the client.
+func (r *memberReader) value(t reflect.Type) error {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 
-	kind := dec.PeekKind()
+	kind := r.dec.PeekKind()
 
 	switch {
 	case kind == jsontext.KindBeginObject && t.Kind() == reflect.Struct:
-		return ignoredInObject(dec, memberTypes(t))
+		return r.object(memberTypes(t))
 	case kind == jsontext.KindBeginArray && (t.Kind() == reflect.Slice || t.Kind() == reflect.Array):
-		return ignoredInArray(dec, t.Elem())
-	default:
-		return 0, skipValue(dec)
-	}
-}
-
-// ignoredInObject counts the members of the next object of dec that members does not
-// have, also in the values of the members that it has.
-func ignoredInObject(dec *jsontext.Decoder, members map[string]reflect.Type) (int, error) {
-	if _, err := dec.ReadToken(); err != nil {
-		return 0, fmt.Errorf("read an object: %w", err)
+		return r.array(t.Elem())
 	}
 
-	count := 0
-
-	for dec.PeekKind() != jsontext.KindEndObject {
-		tok, err := dec.ReadToken()
-		if err != nil {
-			return 0, fmt.Errorf("read a member name: %w", err)
-		}
-
-		// The next read of dec makes tok invalid, so name is a copy.
-		name := tok.String()
-
-		n, err := ignoredInMember(dec, members, name)
-		if err != nil {
-			return 0, err
-		}
-
-		count += n
-		if err := boundIgnored(count); err != nil {
-			return 0, err
-		}
-	}
-
-	if _, err := dec.ReadToken(); err != nil {
-		return 0, fmt.Errorf("read the end of an object: %w", err)
-	}
-
-	return count, nil
-}
-
-// ignoredInMember reads the value of the member name of an object whose known members
-// are members. It returns 1 for a member that is not known, and the ignored members in
-// the value of a known one.
-func ignoredInMember(dec *jsontext.Decoder, members map[string]reflect.Type, name string) (int, error) {
-	if member, ok := members[name]; ok {
-		return ignoredMembers(dec, member)
-	}
-
-	for known := range members {
-		if strings.EqualFold(known, name) {
-			return 0, fmt.Errorf("%w: a member name has another letter case than %q", errBadBody, known)
-		}
-	}
-
-	return 1, skipValue(dec)
-}
-
-// ignoredInArray counts the ignored members in the elements of the next array of dec,
-// each of the type elem.
-func ignoredInArray(dec *jsontext.Decoder, elem reflect.Type) (int, error) {
-	if _, err := dec.ReadToken(); err != nil {
-		return 0, fmt.Errorf("read an array: %w", err)
-	}
-
-	count := 0
-
-	for dec.PeekKind() != jsontext.KindEndArray {
-		n, err := ignoredMembers(dec, elem)
-		if err != nil {
-			return 0, err
-		}
-
-		count += n
-		if err := boundIgnored(count); err != nil {
-			return 0, err
-		}
-	}
-
-	if _, err := dec.ReadToken(); err != nil {
-		return 0, fmt.Errorf("read the end of an array: %w", err)
-	}
-
-	return count, nil
-}
-
-// skipValue reads the next value of dec and drops it.
-func skipValue(dec *jsontext.Decoder) error {
-	if err := dec.SkipValue(); err != nil {
+	if err := r.dec.SkipValue(); err != nil {
 		return fmt.Errorf("read a value: %w", err)
 	}
 
 	return nil
+}
+
+// object reads the next object, whose known members are members.
+func (r *memberReader) object(members map[string]reflect.Type) error {
+	if _, err := r.dec.ReadToken(); err != nil {
+		return fmt.Errorf("read an object: %w", err)
+	}
+
+	for r.dec.PeekKind() != jsontext.KindEndObject {
+		tok, err := r.dec.ReadToken()
+		if err != nil {
+			return fmt.Errorf("read a member name: %w", err)
+		}
+
+		// The next read of dec makes tok invalid, so the name is a copy.
+		if err := r.member(members, tok.String()); err != nil {
+			return err
+		}
+	}
+
+	if _, err := r.dec.ReadToken(); err != nil {
+		return fmt.Errorf("read the end of an object: %w", err)
+	}
+
+	return nil
+}
+
+// member reads the value of the member name of an object whose known members are
+// members.
+func (r *memberReader) member(members map[string]reflect.Type, name string) error {
+	if t, ok := members[name]; ok {
+		return r.value(t)
+	}
+
+	for known := range members {
+		if strings.EqualFold(known, name) {
+			return fmt.Errorf("%w: a member name has another letter case than %q", errBadBody, known)
+		}
+	}
+
+	r.ignored++
+	if r.ignored > maxIgnoredMembers {
+		return fmt.Errorf("%w: a body has at most %d unknown members", errBadBody, maxIgnoredMembers)
+	}
+
+	return r.skipUnknown()
+}
+
+// array reads the next array, each element of the type elem.
+func (r *memberReader) array(elem reflect.Type) error {
+	if _, err := r.dec.ReadToken(); err != nil {
+		return fmt.Errorf("read an array: %w", err)
+	}
+
+	for r.dec.PeekKind() != jsontext.KindEndArray {
+		if err := r.value(elem); err != nil {
+			return err
+		}
+	}
+
+	if _, err := r.dec.ReadToken(); err != nil {
+		return fmt.Errorf("read the end of an array: %w", err)
+	}
+
+	return nil
+}
+
+// skipUnknown reads the value of an unknown member and drops it. It checks the size
+// after each token, so it stops soon after the bound.
+func (r *memberReader) skipUnknown() error {
+	depth := r.dec.StackDepth()
+
+	for {
+		before := r.dec.InputOffset()
+
+		if _, err := r.dec.ReadToken(); err != nil {
+			return fmt.Errorf("read an unknown value: %w", err)
+		}
+
+		r.ignoredBytes += r.dec.InputOffset() - before
+		if r.ignoredBytes > maxIgnoredBytes {
+			return fmt.Errorf("%w: the unknown members of a body hold at most %d bytes", errBadBody, maxIgnoredBytes)
+		}
+
+		if r.dec.StackDepth() == depth {
+			return nil
+		}
+	}
 }
 
 // memberTypes returns the type of each JSON member of the struct type t, by its name.
