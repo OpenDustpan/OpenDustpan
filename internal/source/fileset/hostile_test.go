@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/source/fileset"
+	"opendustpan.org/opendustpan/internal/source/fileset"
 )
 
 func TestConvertHostile(t *testing.T) {

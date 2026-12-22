@@ -51,9 +51,10 @@ T --> N[internal/remoterun]
 N --> W
 T --> J[pkg/job]
 R[internal/api/runnerapi] --> J
-R --> F[pkg/source/fileset]
+R --> F[internal/source/fileset]
 T --> F
-L[pkg/launcher/run] --> F
+C[cmd/dustpan-launcher] --> L[pkg/launcher/run]
+C --> F
 ```
 
 States on main in the touched packages:
@@ -127,7 +128,7 @@ C --> L
 
 ### The file set of an upload
 
-`pkg/source/fileset` holds the format of ADR 199 decision 3 with the exact form of RFC 74 section 3. It imports the standard library and `internal/jcs`, the RFC 8785 writer that moves out of `internal/selfservice` (ADR 199 decision 10). The launcher imports it.
+`internal/source/fileset` holds the format of ADR 199 decision 3 with the exact form of RFC 74 section 3. It imports the standard library and `internal/jcs`, the RFC 8785 writer that moves out of `internal/selfservice` (ADR 199 decision 10). It is in `internal/`, because no SDK type reaches it (ADR 272 decision 4). `pkg/launcher` never imports `internal/`. So `pkg/launcher/run` declares a port with one method, which checks and unpacks a file set into an empty directory, and `cmd/dustpan-launcher` gives it the implementation.
 
 - `Convert` reads the tar.gz of the CLI one time and writes the canonical tar file. It accepts regular files, directories and symbolic links. It drops the directory entries, because a file set has none. Every other entry refuses the archive. It never repairs a path, a target or a duplicate name.
 - The mode of a file becomes `executable` when the owner may execute it, else `file`. A file set has no other mode.

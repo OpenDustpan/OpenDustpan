@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/source/fileset"
+	"opendustpan.org/opendustpan/internal/source/fileset"
 )
 
 func fuzzLimits() fileset.Limits {

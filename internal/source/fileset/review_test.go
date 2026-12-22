@@ -15,8 +15,8 @@ import (
 	"syscall"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/source/fileset"
 	"opendustpan.org/opendustpan/internal/testchild"
-	"opendustpan.org/opendustpan/pkg/source/fileset"
 )
 
 // longLinks returns count links with paths of about 3,800 bytes.
