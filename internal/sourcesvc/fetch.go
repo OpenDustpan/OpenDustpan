@@ -28,8 +28,9 @@ const stepFetch = "fetch"
 // the error of the Getter.
 const DefaultTimeout = 45 * time.Minute
 
-// cleanupTimeout bounds the delete of a pack that no snapshot names.
-const cleanupTimeout = 30 * time.Second
+// cleanupTimeout bounds the delete of a pack that no snapshot names. It is short, so
+// that a worker that stops gives back its claim before the claim expires.
+const cleanupTimeout = 5 * time.Second
 
 // Namespaces reads a namespace by its stable ID.
 type Namespaces interface {

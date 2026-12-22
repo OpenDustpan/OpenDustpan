@@ -19,8 +19,8 @@ import (
 )
 
 // sourceFetches is the number of source.fetch operations that one worker runs at the
-// same time. A large pack can take many minutes, so a fetch does not wait for the
-// one before it, and does not stop the job schedules.
+// same time. A large pack can take many minutes, so a fetch does not stop the job
+// schedules, and does not wait for the one before it while a runner is free.
 const sourceFetches = 4
 
 // sourceSnapshotSettings holds the store of the source snapshots, or nil.
@@ -42,44 +42,28 @@ func withSourceSnapshots(st source.Store) Option {
 func newSourceFetchRunners(
 	cfg *settings, svc services, observed *metrics.ServerMetrics,
 ) (sourceFetchRunners, error) {
-	entries, ok := cfg.namespaceStore.(audit.Store)
-	if !ok || !hasSourcePorts(cfg, svc) {
+	if cfg.sourceSnapshots.store == nil {
 		return nil, nil
 	}
 
-	fetch, err := newSourceFetch(cfg, svc, entries, observed)
-	if err != nil {
-		return nil, err
+	entries, hasAudit := cfg.namespaceStore.(audit.Store)
+	modes, hasModes := cfg.namespaceStore.(maintenance.Store)
+
+	if !hasAudit || !hasModes || !hasSourcePorts(cfg, svc) {
+		cfg.logger.Warn("this server does not get the code of the jobs: a store that the fetch needs is not set")
+
+		return nil, nil
 	}
 
-	var ops durable.Store = cfg.durableStore
-	if cfg.watch != nil {
-		ops = trackingOps{Store: ops, watch: cfg.watch}
+	fetch, err := newSourceFetch(cfg, svc, entries, modes, observed)
+	if err != nil {
+		return nil, err
 	}
 
 	runners := make(sourceFetchRunners, 0, sourceFetches)
 
 	for range sourceFetches {
-		runner, err := durable.NewRunner(durable.RunnerConfig{
-			Store:                ops,
-			Owner:                durableOwner(cfg),
-			Kinds:                []durable.KindSpec{fetch.Kind(durable.DefaultMaxAttempts)},
-			Lease:                cfg.operationLease,
-			RenewEvery:           0,
-			PollEvery:            0,
-			MaxAttempts:          durable.DefaultMaxAttempts,
-			ExpiryLimit:          0,
-			DeadlineReleaseLimit: 0,
-			Backoff:              durable.Backoff{Base: 0, Max: 0},
-			ClaimBackoff:         durable.Backoff{Base: 0, Max: 0},
-			WriteTimeout:         0,
-			// Maintenance mode refuses the write of the snapshot. The fetch waits,
-			// and the wait counts no attempt.
-			Deferred:           func(err error) bool { return errors.Is(err, maintenance.ErrInMaintenance) },
-			StopOnRenewalError: false,
-			Logger:             cfg.logger,
-			Rand:               nil,
-		})
+		runner, err := durable.NewRunner(sourceRunnerConfig(cfg, fetch.Kind(durable.DefaultMaxAttempts)))
 		if err != nil {
 			return nil, fmt.Errorf("source fetch runner: %w", err)
 		}
@@ -90,16 +74,45 @@ func newSourceFetchRunners(
 	return runners, nil
 }
 
+// sourceRunnerConfig returns the configuration of one runner of the operation kind.
+func sourceRunnerConfig(cfg *settings, kind durable.KindSpec) durable.RunnerConfig {
+	var ops durable.Store = cfg.durableStore
+	if cfg.watch != nil {
+		ops = trackingOps{Store: ops, watch: cfg.watch}
+	}
+
+	return durable.RunnerConfig{
+		Store:                ops,
+		Owner:                durableOwner(cfg),
+		Kinds:                []durable.KindSpec{kind},
+		Lease:                cfg.operationLease,
+		RenewEvery:           0,
+		PollEvery:            0,
+		MaxAttempts:          durable.DefaultMaxAttempts,
+		ExpiryLimit:          0,
+		DeadlineReleaseLimit: 0,
+		Backoff:              durable.Backoff{Base: 0, Max: 0},
+		ClaimBackoff:         durable.Backoff{Base: 0, Max: 0},
+		WriteTimeout:         0,
+		// Maintenance mode refuses the write of the snapshot. The fetch waits,
+		// and the wait counts no attempt.
+		Deferred:           func(err error) bool { return errors.Is(err, maintenance.ErrInMaintenance) },
+		StopOnRenewalError: false,
+		Logger:             cfg.logger,
+		Rand:               nil,
+	}
+}
+
 // hasSourcePorts reports whether the server has each store that a fetch needs.
 func hasSourcePorts(cfg *settings, svc services) bool {
-	return cfg.sourceSnapshots.store != nil && svc.forgeSvc != nil && cfg.issuerStore != nil && cfg.jobStore != nil &&
+	return svc.forgeSvc != nil && cfg.issuerStore != nil && cfg.jobStore != nil &&
 		cfg.durableStore != nil && cfg.blobStore != nil && svc.secrets != nil
 }
 
 // newSourceFetch returns the operation source.fetch. Its connections have the address
 // rules, the TLS policy and the root certificates of the Git host connections.
 func newSourceFetch(
-	cfg *settings, svc services, entries audit.Store, observed *metrics.ServerMetrics,
+	cfg *settings, svc services, entries audit.Store, modes maintenance.Store, observed *metrics.ServerMetrics,
 ) (*sourcesvc.Fetch, error) {
 	refusals, err := blobRefusals(cfg, sourcesvc.BlobFamily())
 	if err != nil {
@@ -111,26 +124,17 @@ func newSourceFetch(
 		return nil, fmt.Errorf("source pack blobs: %w", err)
 	}
 
-	git, err := gitfetch.New(gitfetch.Config{
-		Connections: svc.forgeSvc,
-		Namespaces:  jobNamespaces{namespaces: svc.namespaces},
-		Audit:       entries,
-		Rules:       egress.Rules{Allow: cfg.gitHost.allow, LoopbackForTests: cfg.gitHost.loopback},
-		TLS:         cfg.tlsPolicy,
-		RootCAs:     cfg.gitHost.cas,
-		Resolver:    nil,
-		Timeout:     0,
-		IdleTimeout: 0,
-		MaxPack:     0,
-		Now:         cfg.now,
-		AuditLost:   func() { observed.IncAuditAppendFailure() },
-		Logger:      cfg.logger,
-	})
+	rules, err := gitHostRules(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	git, err := gitfetch.New(sourceGitConfig(cfg, svc, rules, entries, observed))
 	if err != nil {
 		return nil, fmt.Errorf("source git client: %w", err)
 	}
 
-	getter := sourceGetter{jobs: cfg.jobStore, git: git, now: cfg.now}
+	getter := sourceGetter{jobs: cfg.jobStore, modes: modes, git: git, now: cfg.now}
 
 	fetch, err := sourcesvc.NewFetch(sourcesvc.Config{
 		Store:      cfg.sourceSnapshots.store,
@@ -149,16 +153,50 @@ func newSourceFetch(
 	return fetch, nil
 }
 
+// sourceGitConfig returns the configuration of the git client of the fetches.
+func sourceGitConfig(
+	cfg *settings, svc services, rules egress.Rules, entries audit.Store, observed *metrics.ServerMetrics,
+) gitfetch.Config {
+	return gitfetch.Config{
+		Connections: svc.forgeSvc,
+		Namespaces:  jobNamespaces{namespaces: svc.namespaces},
+		Audit:       entries,
+		Rules:       rules,
+		TLS:         cfg.tlsPolicy,
+		RootCAs:     cfg.gitHost.cas,
+		Resolver:    nil,
+		Timeout:     0,
+		IdleTimeout: 0,
+		MaxPack:     0,
+		Now:         cfg.now,
+		AuditLost:   func() { observed.IncAuditAppendFailure() },
+		Logger:      cfg.logger,
+	}
+}
+
 // sourceGetter makes the Git client of one fetch.
 type sourceGetter struct {
-	jobs jobClaimReader
-	git  *gitfetch.Adapter
-	now  func() time.Time
+	jobs  jobClaimReader
+	modes maintenance.Store
+	git   *gitfetch.Adapter
+	now   func() time.Time
 }
 
 // of returns the Git client for the fetch of in. The audit entry of a refused address
-// names the job, and the person or the principal that started it.
+// names the job, and the person or the principal that started it. The job names the agent,
+// if one started it.
 func (g sourceGetter) of(ctx context.Context, in source.FetchInput) (*gitfetch.Fetcher, error) {
+	// Maintenance mode refuses the record of the pack at the end. This check comes
+	// first, so that a fetch that waits does not get the pack again and again.
+	state, err := g.modes.GetState(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the installation state for a source fetch: %w", err)
+	}
+
+	if state != maintenance.StateNormal {
+		return nil, fmt.Errorf("source fetch: %w", maintenance.ErrInMaintenance)
+	}
+
 	j, err := g.jobs.Get(ctx, job.ID(in.Job))
 	if errors.Is(err, job.ErrNotFound) {
 		return nil, fmt.Errorf("%w: the job of a source fetch does not exist", source.ErrFetchFailed)
