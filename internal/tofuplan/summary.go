@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/planread"
-	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -26,15 +26,15 @@ const (
 // runner, so another text is not repeated.
 var actionWord = regexp.MustCompile(`^[a-z][a-z-]{0,31}$`)
 
-// SummaryReader implements changeorder.PlanReader for OpenTofu plans.
+// SummaryReader implements plansummary.PlanReader for OpenTofu plans.
 type SummaryReader struct{}
 
-// SummaryRevealer implements changeorder.PlanRevealer for OpenTofu plans.
+// SummaryRevealer implements plansummary.PlanRevealer for OpenTofu plans.
 type SummaryRevealer struct{}
 
 var (
-	_ changeorder.PlanReader   = SummaryReader{}
-	_ changeorder.PlanRevealer = SummaryRevealer{}
+	_ plansummary.PlanReader   = SummaryReader{}
+	_ plansummary.PlanRevealer = SummaryRevealer{}
 )
 
 // Tool returns the tool of the plans.
@@ -43,14 +43,14 @@ func (SummaryReader) Tool() string { return workspace.InventoryTool }
 // Tool returns the tool of the plans.
 func (SummaryRevealer) Tool() string { return workspace.InventoryTool }
 
-// Summarize implements changeorder.PlanReader. It reads the text that
+// Summarize implements plansummary.PlanReader. It reads the text that
 // `tofu show -json` writes.
-func (SummaryReader) Summarize(ctx context.Context, display io.Reader) (changeorder.UnitSummary, error) {
+func (SummaryReader) Summarize(ctx context.Context, display io.Reader) (plansummary.UnitSummary, error) {
 	return summarize(ctx, display, newClassifier())
 }
 
-// Reveal implements changeorder.PlanRevealer.
-func (SummaryRevealer) Reveal(ctx context.Context, display io.Reader) (changeorder.UnitSummary, error) {
+// Reveal implements plansummary.PlanRevealer.
+func (SummaryRevealer) Reveal(ctx context.Context, display io.Reader) (plansummary.UnitSummary, error) {
 	c := newClassifier()
 	c.reveal = true
 
@@ -59,8 +59,8 @@ func (SummaryRevealer) Reveal(ctx context.Context, display io.Reader) (changeord
 
 // summarize reads one plan document two times: first for the sensitive values,
 // then for the changes.
-func summarize(ctx context.Context, display io.Reader, c *classifier) (changeorder.UnitSummary, error) {
-	var none changeorder.UnitSummary
+func summarize(ctx context.Context, display io.Reader, c *classifier) (plansummary.UnitSummary, error) {
+	var none plansummary.UnitSummary
 
 	doc, err := openPlan(display)
 	if err != nil {
@@ -76,7 +76,7 @@ func summarize(ctx context.Context, display io.Reader, c *classifier) (changeord
 
 	var changes planread.Summary
 
-	_, err = planread.Each(doc["resource_changes"], changeorder.MaxSummaryChanges, "the list of changes",
+	_, err = planread.Each(doc["resource_changes"], plansummary.MaxSummaryChanges, "the list of changes",
 		func(raw json.RawMessage) error { return c.addChange(ctx, &changes, raw) })
 	if err != nil {
 		return none, err
@@ -93,7 +93,7 @@ func summarize(ctx context.Context, display io.Reader, c *classifier) (changeord
 		return none, err
 	}
 
-	return changeorder.UnitSummary{Changes: changes.Changes(), Outputs: &outputs, Drift: &drift}, nil
+	return plansummary.UnitSummary{Changes: changes.Changes(), Outputs: &outputs, Drift: &drift}, nil
 }
 
 // openPlan reads the document and checks that it is a complete plan of a known
@@ -110,11 +110,11 @@ func openPlan(display io.Reader) (map[string]json.RawMessage, error) {
 	}
 
 	if !knownPlanFormat(version) {
-		return nil, fmt.Errorf("%w: its format version is not known", changeorder.ErrPlanFormat)
+		return nil, fmt.Errorf("%w: its format version is not known", plansummary.ErrPlanFormat)
 	}
 
 	if !isPlan(doc) {
-		return nil, fmt.Errorf("%w: it is not a plan", changeorder.ErrPlanFormat)
+		return nil, fmt.Errorf("%w: it is not a plan", plansummary.ErrPlanFormat)
 	}
 
 	errored, err := planread.Flag(doc["errored"], "the error flag")
@@ -124,7 +124,7 @@ func openPlan(display io.Reader) (map[string]json.RawMessage, error) {
 
 	if errored {
 		return nil, fmt.Errorf("%w: OpenTofu ended with an error, so the plan is not complete",
-			changeorder.ErrPlanFormat)
+			plansummary.ErrPlanFormat)
 	}
 
 	// A deferred change is not in the list of changes. OpenTofu does not write
@@ -136,7 +136,7 @@ func openPlan(display io.Reader) (map[string]json.RawMessage, error) {
 	}
 
 	if deferred > 0 {
-		return nil, fmt.Errorf("%w: it holds deferred changes", changeorder.ErrPlanFormat)
+		return nil, fmt.Errorf("%w: it holds deferred changes", plansummary.ErrPlanFormat)
 	}
 
 	return doc, nil
@@ -230,7 +230,7 @@ func readResource(ctx context.Context, raw json.RawMessage) (rawChange, error) {
 // part of the plan that has marks.
 func (c *classifier) learnDocument(ctx context.Context, doc map[string]json.RawMessage) error {
 	for _, part := range []string{"resource_changes", "resource_drift"} {
-		_, err := planread.Each(doc[part], changeorder.MaxSummaryChanges, "the list of changes",
+		_, err := planread.Each(doc[part], plansummary.MaxSummaryChanges, "the list of changes",
 			func(raw json.RawMessage) error {
 				change, err := readResource(ctx, raw)
 				if err != nil {
@@ -426,7 +426,7 @@ func (c *classifier) addChange(ctx context.Context, changes *planread.Summary, r
 
 		// The plan says that nothing changes, and its values say that something
 		// does.
-		out.Kind, out.ToolAction = changeorder.ChangeUnknown, actionNoOp
+		out.Kind, out.ToolAction = plansummary.ChangeUnknown, actionNoOp
 	}
 
 	if !c.reveal {
@@ -447,8 +447,8 @@ func (c *classifier) addChange(ctx context.Context, changes *planread.Summary, r
 
 // describe returns the change without its values. The kind is empty for a
 // resource with no change.
-func describe(resource rawChange) (changeorder.ResourceChange, error) {
-	var out changeorder.ResourceChange
+func describe(resource rawChange) (plansummary.ResourceChange, error) {
+	var out plansummary.ResourceChange
 
 	for _, part := range []struct {
 		key  string
@@ -499,7 +499,7 @@ func readActions(raw json.RawMessage) ([]string, error) {
 	}
 
 	if count == 0 {
-		return nil, fmt.Errorf("%w: a change has no action", changeorder.ErrPlanFormat)
+		return nil, fmt.Errorf("%w: a change has no action", plansummary.ErrPlanFormat)
 	}
 
 	return actions, nil
@@ -509,8 +509,8 @@ func readActions(raw json.RawMessage) ([]string, error) {
 // resource has a previous address, and imported the kind when the change
 // imports the resource. A change that imports is an import first.
 type kindRule struct {
-	plain, moved, imported changeorder.ChangeKind
-	order                  changeorder.ReplaceOrder
+	plain, moved, imported plansummary.ChangeKind
+	order                  plansummary.ReplaceOrder
 }
 
 // ruleOf returns the rule of an action list, with its actions joined by a
@@ -520,54 +520,54 @@ func ruleOf(actions string) (kindRule, bool) {
 	switch actions {
 	case actionCreate:
 		return kindRule{
-			plain:    changeorder.ChangeCreate,
-			moved:    changeorder.ChangeCreate,
-			imported: changeorder.ChangeImport,
+			plain:    plansummary.ChangeCreate,
+			moved:    plansummary.ChangeCreate,
+			imported: plansummary.ChangeImport,
 			order:    "",
 		}, true
 	case actionUpdate:
 		return kindRule{
-			plain:    changeorder.ChangeUpdate,
-			moved:    changeorder.ChangeMove,
-			imported: changeorder.ChangeImport,
+			plain:    plansummary.ChangeUpdate,
+			moved:    plansummary.ChangeMove,
+			imported: plansummary.ChangeImport,
 			order:    "",
 		}, true
 	case actionRead:
 		return kindRule{
-			plain:    changeorder.ChangeRead,
-			moved:    changeorder.ChangeRead,
-			imported: changeorder.ChangeImport,
+			plain:    plansummary.ChangeRead,
+			moved:    plansummary.ChangeRead,
+			imported: plansummary.ChangeImport,
 			order:    "",
 		}, true
 	case actionNoOp:
-		return kindRule{plain: "", moved: changeorder.ChangeMove, imported: changeorder.ChangeImport, order: ""}, true
+		return kindRule{plain: "", moved: plansummary.ChangeMove, imported: plansummary.ChangeImport, order: ""}, true
 	case actionDelete:
 		return kindRule{
-			plain:    changeorder.ChangeDelete,
-			moved:    changeorder.ChangeDelete,
-			imported: changeorder.ChangeDelete,
+			plain:    plansummary.ChangeDelete,
+			moved:    plansummary.ChangeDelete,
+			imported: plansummary.ChangeDelete,
 			order:    "",
 		}, true
 	case actionForget:
 		return kindRule{
-			plain:    changeorder.ChangeForget,
-			moved:    changeorder.ChangeForget,
-			imported: changeorder.ChangeForget,
+			plain:    plansummary.ChangeForget,
+			moved:    plansummary.ChangeForget,
+			imported: plansummary.ChangeForget,
 			order:    "",
 		}, true
 	case actionCreate + "," + actionDelete:
 		return kindRule{
-			plain:    changeorder.ChangeReplace,
-			moved:    changeorder.ChangeReplace,
-			imported: changeorder.ChangeReplace,
-			order:    changeorder.ReplaceCreateFirst,
+			plain:    plansummary.ChangeReplace,
+			moved:    plansummary.ChangeReplace,
+			imported: plansummary.ChangeReplace,
+			order:    plansummary.ReplaceCreateFirst,
 		}, true
 	case actionDelete + "," + actionCreate:
 		return kindRule{
-			plain:    changeorder.ChangeReplace,
-			moved:    changeorder.ChangeReplace,
-			imported: changeorder.ChangeReplace,
-			order:    changeorder.ReplaceDeleteFirst,
+			plain:    plansummary.ChangeReplace,
+			moved:    plansummary.ChangeReplace,
+			imported: plansummary.ChangeReplace,
+			order:    plansummary.ReplaceDeleteFirst,
 		}, true
 	default:
 		return kindRule{plain: "", moved: "", imported: "", order: ""}, false
@@ -576,13 +576,13 @@ func ruleOf(actions string) (kindRule, bool) {
 
 // setKind sets the kind of c, or leaves it empty for a resource with no
 // change. An action that has no rule is ChangeUnknown, and never "no change".
-func setKind(c *changeorder.ResourceChange, actions []string) {
+func setKind(c *plansummary.ResourceChange, actions []string) {
 	text := actionText(actions)
 	rule, ok := ruleOf(text)
 
 	switch {
 	case !ok:
-		c.Kind, c.ToolAction = changeorder.ChangeUnknown, text
+		c.Kind, c.ToolAction = plansummary.ChangeUnknown, text
 	case c.Importing:
 		c.Kind, c.Order = rule.imported, rule.order
 	case c.MovedFrom != "":

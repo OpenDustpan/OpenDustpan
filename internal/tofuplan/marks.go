@@ -4,7 +4,7 @@ import (
 	"slices"
 
 	"opendustpan.org/opendustpan/internal/planread"
-	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/internal/plansummary"
 )
 
 // classifier turns the values of a plan into classified nodes.
@@ -38,7 +38,7 @@ func (c *classifier) node(depth int, value, marks, unknown any) *planread.Node {
 	case isTrue(unknown):
 		return c.unknown(marks, unknown)
 	case isTrue(marks) && !c.reveal:
-		return hide(changeorder.MaskSensitive, value, unknown)
+		return hide(plansummary.MaskSensitive, value, unknown)
 	}
 
 	var out *planread.Node
@@ -70,9 +70,9 @@ func (c *classifier) scalar(value, marks, unknown any) *planread.Node {
 	case c.reveal:
 		return planread.Scalar(value)
 	case !isFalse(marks):
-		return planread.Masked(changeorder.MaskUnclassified, value)
+		return planread.Masked(plansummary.MaskUnclassified, value)
 	case slices.ContainsFunc(copyTexts(value), c.holdsText):
-		return planread.Masked(changeorder.MaskSensitive, value)
+		return planread.Masked(plansummary.MaskSensitive, value)
 	default:
 		return planread.Scalar(value)
 	}
@@ -85,7 +85,7 @@ func (c *classifier) object(depth int, value map[string]any, marks, unknown any)
 	open, ok := unknown.(map[string]any)
 
 	if c.keyCopiesSecret(depth, value) || c.keyCopiesSecret(depth, open) {
-		return hide(changeorder.MaskSensitive, value, unknown)
+		return hide(plansummary.MaskSensitive, value, unknown)
 	}
 
 	if !ok && holdsTrue(unknown) {
@@ -93,7 +93,7 @@ func (c *classifier) object(depth int, value map[string]any, marks, unknown any)
 	}
 
 	if !c.reveal && (!marked || !fits(markOf, value, open)) {
-		return hide(changeorder.MaskUnclassified, value, unknown)
+		return hide(plansummary.MaskUnclassified, value, unknown)
 	}
 
 	out := make(map[string]*planread.Node, len(value)+len(open))
@@ -115,7 +115,7 @@ func (c *classifier) object(depth int, value map[string]any, marks, unknown any)
 func (c *classifier) list(depth int, value []any, marks, unknown any) *planread.Node {
 	markOf, ok := marks.([]any)
 	if (!ok || len(markOf) != len(value)) && !c.reveal {
-		return hide(changeorder.MaskUnclassified, value, unknown)
+		return hide(plansummary.MaskUnclassified, value, unknown)
 	}
 
 	open, ok := unknown.([]any)
@@ -160,7 +160,7 @@ func (c *classifier) unknown(marks, unknown any) *planread.Node {
 
 // hide returns the masked node of value. A value with an unknown part stays
 // unknown, so that a mask never hides that the plan leaves something open.
-func hide(reason changeorder.MaskReason, value, unknown any) *planread.Node {
+func hide(reason plansummary.MaskReason, value, unknown any) *planread.Node {
 	if open := countTrue(unknown); open > 0 {
 		return planread.SensitiveUnknown(open)
 	}

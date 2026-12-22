@@ -7,7 +7,7 @@ import (
 	"strconv"
 
 	"opendustpan.org/opendustpan/internal/planread"
-	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/internal/plansummary"
 )
 
 const (
@@ -117,7 +117,7 @@ func (c *classifier) learnPlan(value, marks any) error {
 	c.plan.learn(value, marks)
 
 	if len(c.plan.digests) > maxSecrets {
-		return fmt.Errorf("%w: it has more than %d sensitive values", changeorder.ErrPlanTooLarge, maxSecrets)
+		return fmt.Errorf("%w: it has more than %d sensitive values", plansummary.ErrPlanTooLarge, maxSecrets)
 	}
 
 	return nil
