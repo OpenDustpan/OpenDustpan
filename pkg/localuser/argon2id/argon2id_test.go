@@ -695,11 +695,21 @@ func checkWaiterLimit(t *testing.T, capacity uint32, limit int) {
 
 		acquireAsync(ctx, b, localuser.MinMemoryKiB)
 
-		for range limit - 1 {
+		for range limit - 2 {
 			acquireAsync(t.Context(), b, localuser.MinMemoryKiB)
 		}
 
 		synctest.Wait()
+
+		full := acquireAsync(t.Context(), b, localuser.MinMemoryKiB)
+
+		synctest.Wait()
+
+		select {
+		case got := <-full:
+			t.Errorf("acquire behind %d waiters = %v, want a wait", limit-1, got.err)
+		default:
+		}
 
 		waited := time.NewTimer(1)
 
