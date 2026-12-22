@@ -53,7 +53,7 @@ func signInOptions(t *testing.T, st consoleBackend) []dustpan.Option {
 			UserinfoURL:         "",
 			DirectoryURL:        "",
 			CASServerURL:        "",
-			CASSubjectAttribute: "",
+			CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 		},
 	}
 

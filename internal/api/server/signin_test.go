@@ -383,7 +383,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		PasswordProviders: nil, Origins: []string{signInBase, consoleOrigin},
 		Providers: []apiserver.SignInProvider{
 			{
-				Method: hostileMethod(redirectMethod(t, client, "corp", clock.Now), opts.hostile), ID: "corp",
+				Method: hostileMethod(redirectMethod(t, client, "corp", clock.Now), opts.hostile), Header: nil, ID: "corp",
 				DisplayName: "Corp", Issuer: "https://idp.example", ClientID: "dustpan", Scopes: []string{"profile"},
 				AutoCreate: opts.autoCreate, Stored: false,
 			},
@@ -1404,7 +1404,7 @@ func TestSignInProviderDown(t *testing.T) {
 			Passkeys:        nil, PasskeySignIn: nil, PasskeyBeginLimiter: nil, PasskeyLimiter: nil,
 			Providers: []apiserver.SignInProvider{
 				{
-					Method: redirectMethod(t, downOIDC{}, "corp", time.Now), ID: "corp", DisplayName: "Corp",
+					Method: redirectMethod(t, downOIDC{}, "corp", time.Now), Header: nil, ID: "corp", DisplayName: "Corp",
 					Issuer: "", ClientID: "", Scopes: nil, AutoCreate: true, Stored: false,
 				},
 			},

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"reflect"
 	"slices"
 	"strconv"
@@ -52,6 +53,7 @@ type SecretSealer interface {
 // Mode is ModeOIDC. For ModeOAuth, an empty claim name of OAuth takes its
 // default (see OAuthSettings.WithDefaultClaims). For ModeCAS, the CAS
 // fields hold the settings, and ClientID, ClientSecret and Scopes are empty.
+// For ModeHeader, the Header fields hold them, in the same way.
 type ProviderInput struct {
 	ID           string
 	Mode         ProviderMode
@@ -65,26 +67,45 @@ type ProviderInput struct {
 	// empty for each other mode. See ProviderConfig.
 	CASServerURL        string
 	CASSubjectAttribute string
-	AutoCreate          bool
-	Enabled             bool
+	// The Header fields are the settings of ModeHeader, and empty for each
+	// other mode. An empty field that the preset defines takes its value. An
+	// empty HeaderPreset is HeaderPresetCustom. See ProviderConfig.
+	HeaderPreset         string
+	HeaderName           string
+	HeaderIssuer         string
+	HeaderAudience       string
+	HeaderKeyURL         string
+	HeaderSignerARN      string
+	HeaderClientID       string
+	HeaderTrustedProxies []netip.Prefix
+	AutoCreate           bool
+	Enabled              bool
 }
 
 // ProviderChange is a change of a sign-in provider. A nil field keeps its
 // value. Version is the version that the change read. Mode cannot change:
 // a Mode that differs from the stored one is refused.
 type ProviderChange struct {
-	Mode                *ProviderMode
-	Issuer              *string
-	DisplayName         *string
-	ClientID            *string
-	ClientSecret        *string
-	Scopes              *[]string
-	OAuth               OAuthChange
-	CASServerURL        *string
-	CASSubjectAttribute *string
-	AutoCreate          *bool
-	Enabled             *bool
-	Version             int64
+	Mode                 *ProviderMode
+	Issuer               *string
+	DisplayName          *string
+	ClientID             *string
+	ClientSecret         *string
+	Scopes               *[]string
+	OAuth                OAuthChange
+	CASServerURL         *string
+	CASSubjectAttribute  *string
+	HeaderPreset         *string
+	HeaderName           *string
+	HeaderIssuer         *string
+	HeaderAudience       *string
+	HeaderKeyURL         *string
+	HeaderSignerARN      *string
+	HeaderClientID       *string
+	HeaderTrustedProxies *[]netip.Prefix
+	AutoCreate           *bool
+	Enabled              *bool
+	Version              int64
 }
 
 // OAuthChange is a change of the OAuth settings of a provider in
@@ -232,11 +253,16 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 		CreatedAt: at, UpdatedAt: at, ID: in.ID, Mode: mode, Issuer: in.Issuer,
 		DisplayName: in.DisplayName, ClientID: in.ClientID, SealedSecret: nil, Scopes: cleanScopes(in.Scopes),
 		OAuth: in.OAuth, CASServerURL: in.CASServerURL, CASSubjectAttribute: in.CASSubjectAttribute,
+		HeaderPreset: in.HeaderPreset, HeaderName: in.HeaderName, HeaderIssuer: in.HeaderIssuer, HeaderAudience: in.HeaderAudience, HeaderKeyURL: in.HeaderKeyURL, HeaderSignerARN: in.HeaderSignerARN, HeaderClientID: in.HeaderClientID, HeaderTrustedProxies: slices.Clone(in.HeaderTrustedProxies),
 		Version: 1, AutoCreate: in.AutoCreate, Enabled: in.Enabled,
 	}
 
 	if p.Mode == ModeOAuth {
 		p.OAuth = p.OAuth.WithDefaultClaims()
+	}
+
+	if p.Mode == ModeHeader {
+		p = p.withHeaderDefaults()
 	}
 
 	// Validate and seal before the binding, so a refused provider binds no
@@ -559,6 +585,33 @@ func applyChange(old ProviderConfig, c ProviderChange) ProviderConfig {
 		p.CASSubjectAttribute = *c.CASSubjectAttribute
 	}
 
+	return c.applyHeader(p)
+}
+
+// applyHeader returns p with the header settings of c that are set.
+func (c ProviderChange) applyHeader(p ProviderConfig) ProviderConfig {
+	for _, f := range []struct {
+		from *string
+		to   *string
+	}{
+		{c.HeaderPreset, &p.HeaderPreset},
+		{c.HeaderName, &p.HeaderName},
+		{c.HeaderIssuer, &p.HeaderIssuer},
+		{c.HeaderAudience, &p.HeaderAudience},
+		{c.HeaderKeyURL, &p.HeaderKeyURL},
+		{c.HeaderSignerARN, &p.HeaderSignerARN},
+		{c.HeaderClientID, &p.HeaderClientID},
+	} {
+		if f.from != nil {
+			*f.to = *f.from
+		}
+	}
+
+	p.HeaderTrustedProxies = slices.Clone(p.HeaderTrustedProxies)
+	if c.HeaderTrustedProxies != nil {
+		p.HeaderTrustedProxies = slices.Clone(*c.HeaderTrustedProxies)
+	}
+
 	return p
 }
 
@@ -687,5 +740,23 @@ func providerFields() []providerField {
 			value:    func(p ProviderConfig) string { return p.CASSubjectAttribute },
 			optional: true,
 		},
+		{key: "header.preset", value: func(p ProviderConfig) string { return p.HeaderPreset }, optional: true},
+		{key: "header.name", value: func(p ProviderConfig) string { return p.HeaderName }, optional: true},
+		{key: "header.issuer", value: func(p ProviderConfig) string { return p.HeaderIssuer }, optional: true},
+		{key: "header.audience", value: func(p ProviderConfig) string { return p.HeaderAudience }, optional: true},
+		{key: "header.keyURL", value: func(p ProviderConfig) string { return p.HeaderKeyURL }, optional: true},
+		{key: "header.signerARN", value: func(p ProviderConfig) string { return p.HeaderSignerARN }, optional: true},
+		{key: "header.clientID", value: func(p ProviderConfig) string { return p.HeaderClientID }, optional: true},
+		{key: "header.trustedProxies", value: headerProxiesText, optional: true},
 	}
+}
+
+// headerProxiesText returns the proxy list of p as the audit entry shows it.
+func headerProxiesText(p ProviderConfig) string {
+	list := make([]string, 0, len(p.HeaderTrustedProxies))
+	for _, proxy := range p.HeaderTrustedProxies {
+		list = append(list, proxy.String())
+	}
+
+	return strings.Join(list, " ")
 }

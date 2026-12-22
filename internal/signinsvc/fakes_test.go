@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -301,5 +302,7 @@ func oidcProvider() signinsvc.Provider {
 
 // requestOf returns a Request for the provider p and the Assertion a.
 func requestOf(p signinsvc.Provider, a session.Assertion, methodErr error) *signinsvc.Request {
-	return &signinsvc.Request{MethodErr: methodErr, Entry: callerEntry(), Provider: p, Assertion: a}
+	return &signinsvc.Request{
+		MethodErr: methodErr, Entry: callerEntry(), Peer: netip.Addr{}, Provider: p, Assertion: a,
+	}
 }

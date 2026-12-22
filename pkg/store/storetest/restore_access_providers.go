@@ -82,7 +82,9 @@ func mutateKeepProviders(t *testing.T, ports keepProviderPorts) {
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		}, CASServerURL: "", CASSubjectAttribute: "", Version: 1, AutoCreate: false, Enabled: false,
+		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Version: 1, AutoCreate: false, Enabled: false,
 	}
 	createErr := ports.configs.CreateProviderConfig(ctx, gamma, ServerChange(now(), "sign-in-provider:gamma"))
 	if createErr != nil {

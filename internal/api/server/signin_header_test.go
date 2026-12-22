@@ -1,0 +1,318 @@
+package server_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	apiserver "opendustpan.org/opendustpan/internal/api/server"
+	"opendustpan.org/opendustpan/internal/proxytest"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
+)
+
+// Addresses of the connections of the tests.
+const (
+	proxyConn    = "10.0.0.5:40000"
+	strangerConn = "203.0.113.9:40000"
+	strangerIP   = "203.0.113.9"
+)
+
+// headerEnv is a provider environment with the stored provider "iap", which
+// trusts the header of the proxy.
+type headerEnv struct {
+	providerEnv
+
+	proxy *proxytest.Proxy
+}
+
+// newHeaderEnv starts the issuer of the proxy and creates its provider through
+// the API. The provider trusts one address.
+func newHeaderEnv(t *testing.T) headerEnv {
+	t.Helper()
+
+	e := newProviderEnv(t)
+	e.casTrust.proxy = proxytest.New(t, e.clock.Now)
+
+	rec := e.adminDo(t, http.MethodPost, "/api/server/sign-in-providers",
+		headerBody(e.casTrust.proxy.KeyURL(), `["10.0.0.5"]`))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create the header provider = %d %s, want 201", rec.Code, rec.Body.String())
+	}
+
+	return headerEnv{providerEnv: e, proxy: e.casTrust.proxy}
+}
+
+// headerBody is the body of a new provider "iap" with the key URL and the JSON
+// list proxies.
+func headerBody(keyURL, proxies string) string {
+	return `{"id":"iap","mode":"header","header":{"name":"` + proxytest.Header + `","issuer":"` + proxytest.Issuer +
+		`","audience":"` + proxytest.Audience + `","keyURL":"` + keyURL + `","trustedProxies":` + proxies + `}}`
+}
+
+// open sends the start of a sign-in through the provider iap from the address
+// conn, with the headers.
+func (e headerEnv) open(t *testing.T, conn, query string, headers http.Header) *httptest.ResponseRecorder {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/server/sign-in/iap"+query, http.NoBody)
+	req.RemoteAddr = conn
+	req.Header = headers
+
+	rec := httptest.NewRecorder()
+	e.handler.ServeHTTP(rec, req)
+
+	return rec
+}
+
+// token returns the headers of a request with the token raw.
+func token(raw string) http.Header { return http.Header{proxytest.Header: {raw}} }
+
+// checkUntrusted fails unless rec is the 401 of a request that did not come
+// through the proxy, with no session, and the audit log holds one entry with
+// the reason and the address of the connection.
+func (e headerEnv) checkUntrusted(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), `"sign-in.untrusted-proxy"`) ||
+		cookieOf(rec, apiserver.SessionCookie) != nil {
+		t.Fatalf("sign-in = %d %s, want 401 sign-in.untrusted-proxy with no session", rec.Code, rec.Body.String())
+	}
+
+	e.checkOneRefusal(t, "iap", "sign-in.untrusted-proxy")
+
+	if got := e.refusedPeer(t); got != strangerIP {
+		t.Fatalf("audit peer = %q, want %q", got, strangerIP)
+	}
+
+	if n := e.proxy.KeyReads(); n != 0 {
+		t.Fatalf("an untrusted request made %d reads of the keys, want 0", n)
+	}
+}
+
+// refusedPeer returns the peer of the refused sign-in through iap in the audit
+// log.
+func (e headerEnv) refusedPeer(t *testing.T) string {
+	t.Helper()
+
+	entries := e.serverEntries(t)
+	for i := range entries {
+		if entries[i].Action != session.ActionSignIn || entries[i].Outcome == audit.OutcomeSuccess {
+			continue
+		}
+
+		for _, c := range entries[i].Changes {
+			if c.Key == "peer" {
+				return c.New
+			}
+		}
+	}
+
+	return ""
+}
+
+// TestHeaderSignInRefusals sends sign-ins with a signed header to the server.
+// Only a valid token from the proxy opens a session. Each layer refuses alone:
+// the address of the connection with a valid token, and the signature from the
+// address of the proxy.
+func TestHeaderSignInRefusals(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a valid token from the proxy", func(t *testing.T) {
+		t.Parallel()
+
+		e := newHeaderEnv(t)
+
+		rec := e.open(t, proxyConn, "?return=/console/stacks", token(e.proxy.Token(t, "0001")))
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/console/stacks" ||
+			cookieOf(rec, apiserver.SessionCookie) == nil || cookieOf(rec, apiserver.SignInCookie) != nil {
+			t.Fatalf("sign-in = %d %v %s, want 303 to /console/stacks with a session", rec.Code, rec.Header(),
+				rec.Body.String())
+		}
+
+		e.checkSource(t, "iap:0001", principal.SourceHeader)
+	})
+
+	t.Run("a valid token from another address", func(t *testing.T) {
+		t.Parallel()
+
+		e := newHeaderEnv(t)
+		e.checkUntrusted(t, e.open(t, strangerConn, "", token(e.proxy.Token(t, "0001"))))
+	})
+
+	t.Run("forwarded headers with the address of the proxy", func(t *testing.T) {
+		t.Parallel()
+
+		e := newHeaderEnv(t)
+		h := token(e.proxy.Token(t, "0001"))
+		h.Set("X-Forwarded-For", "10.0.0.5")
+		h.Set("Forwarded", "for=10.0.0.5")
+		h.Set("X-Real-Ip", "10.0.0.5")
+
+		e.checkUntrusted(t, e.open(t, strangerConn, "", h))
+	})
+
+	t.Run("a provider that was disabled during the sign-in", func(t *testing.T) {
+		t.Parallel()
+
+		e := newHeaderEnv(t)
+
+		rec := e.adminDo(t, http.MethodPatch, "/api/server/sign-in-providers/iap", `{"version":1,"enabled":false}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("disable = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+
+		if rec = e.open(t, proxyConn, "", token(e.proxy.Token(t, "0001"))); rec.Code != http.StatusNotFound {
+			t.Fatalf("sign-in through a disabled provider = %d, want 404", rec.Code)
+		}
+
+		e.stale.Store(true)
+		checkGenericRefusal(t, e.open(t, proxyConn, "", token(e.proxy.Token(t, "0001"))))
+		e.checkOneRefusal(t, "iap", "sign-in provider is off")
+	})
+
+	for name, tc := range map[string]struct {
+		headers func(t *testing.T, p *proxytest.Proxy) http.Header
+		reason  string
+	}{
+		"a token of another key": {func(t *testing.T, p *proxytest.Proxy) http.Header {
+			t.Helper()
+
+			return token(p.ForgedToken(t, "0001"))
+		}, "identity provider answer failed a check"},
+		"an expired token": {func(t *testing.T, p *proxytest.Proxy) http.Header {
+			t.Helper()
+
+			return token(p.ExpiredToken(t, "0001"))
+		}, "identity provider answer failed a check"},
+		"a name with no signature": {func(*testing.T, *proxytest.Proxy) http.Header {
+			return token("0001")
+		}, "identity provider answer failed a check"},
+		"two tokens": {func(t *testing.T, p *proxytest.Proxy) http.Header {
+			t.Helper()
+
+			return http.Header{proxytest.Header: {p.Token(t, "0001"), p.Token(t, "0002")}}
+		}, "sign-in input is not valid"},
+		"no token": {func(*testing.T, *proxytest.Proxy) http.Header {
+			return http.Header{}
+		}, "request carries no sign-in assertion"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newHeaderEnv(t)
+			checkGenericRefusal(t, e.open(t, proxyConn, "", tc.headers(t, e.proxy)))
+			e.checkOneRefusal(t, "iap", tc.reason)
+		})
+	}
+}
+
+// TestHeaderSignInRoutes proves that a sign-in with a trusted header proves no
+// new authentication, takes only a return path of this server, and has no
+// callback.
+func TestHeaderSignInRoutes(t *testing.T) {
+	t.Parallel()
+
+	e := newHeaderEnv(t)
+
+	for query, want := range map[string]struct {
+		text   string
+		status int
+	}{
+		"?fresh=1":                     {`"sign-in.fresh-unsupported"`, http.StatusBadRequest},
+		"?return=https://evil.example": {"return", http.StatusBadRequest},
+		"/callback":                    {"provider", http.StatusNotFound},
+	} {
+		rec := e.open(t, proxyConn, query, token(e.proxy.Token(t, "0001")))
+		if rec.Code != want.status || !strings.Contains(rec.Body.String(), want.text) ||
+			cookieOf(rec, apiserver.SessionCookie) != nil {
+			t.Errorf("%s = %d %s, want %d with %q and no session", query, rec.Code, rec.Body.String(), want.status,
+				want.text)
+		}
+	}
+}
+
+// TestHeaderProviderRequests proves that the provider routes refuse a provider
+// that reads a header with no signature or from each address, store nothing for
+// it, and show the effective settings of a valid one.
+func TestHeaderProviderRequests(t *testing.T) {
+	t.Parallel()
+
+	const (
+		path   = "/api/server/sign-in-providers"
+		keyURL = "https://proxy.example/jwks.json"
+	)
+
+	e := newProviderEnv(t)
+	valid := headerBody(keyURL, `["10.0.0.5","2001:db8::/32"]`)
+
+	for name, body := range map[string]string{ //nolint:gosec // Test fixture: the client secret is "x".
+		"the mode plain":           strings.Replace(valid, `"mode":"header"`, `"mode":"plain"`, 1),
+		"the header mode plain":    strings.Replace(valid, `"header":{`, `"header":{"mode":"plain",`, 1),
+		"the preset plain":         strings.Replace(valid, `"header":{`, `"header":{"preset":"plain",`, 1),
+		"algorithms":               strings.Replace(valid, `"header":{`, `"header":{"algorithms":["none"],`, 1),
+		"no header object":         `{"id":"iap","mode":"header"}`,
+		"no issuer":                strings.Replace(valid, `"issuer":"`+proxytest.Issuer+`",`, "", 1),
+		"no key URL":               strings.Replace(valid, `"keyURL":"`+keyURL+`",`, "", 1),
+		"the header Authorization": strings.Replace(valid, proxytest.Header, "Authorization", 1),
+		"client secret":            strings.Replace(valid, `"id":"iap",`, `"id":"iap","clientSecret":"x",`, 1),
+		"no proxy":                 headerBody(keyURL, `[]`),
+		"null proxies":             headerBody(keyURL, `null`),
+		"each address":             headerBody(keyURL, `["0.0.0.0/0"]`),
+		"host bits":                headerBody(keyURL, `["10.0.0.5/24"]`),
+		"a host name":              headerBody(keyURL, `["proxy.example"]`),
+		"an address with a zone":   headerBody(keyURL, `["fe80::1%eth0"]`),
+		"an address with a port":   headerBody(keyURL, `["10.0.0.5:443"]`),
+		"a long entry":             headerBody(keyURL, `["`+strings.Repeat("1", 65)+`"]`),
+		"header object of OIDC": `{"id":"iap","issuer":"https://idp.example","clientID":"x","clientSecret":"y",` +
+			`"header":{"trustedProxies":["10.0.0.5"]}}`,
+	} {
+		if rec := e.adminDo(t, http.MethodPost, path, body); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: create = %d %s, want 400", name, rec.Code, rec.Body.String())
+		}
+	}
+
+	if rec := e.adminDo(t, http.MethodGet, path+"/iap", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("read after the refused creates = %d, want 404", rec.Code)
+	}
+
+	const settings = `"header":{"preset":"custom","name":"X-Auth-Token","issuer":"https://proxy.example",` +
+		`"audience":"dustpan","keyURL":"https://proxy.example/jwks.json","signerARN":"","clientID":"",` +
+		`"trustedProxies":["10.0.0.5/32","2001:db8::/32"],"algorithms":["`
+
+	rec := e.adminDo(t, http.MethodPost, path, valid)
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), settings) ||
+		!strings.Contains(rec.Body.String(), `"clientSecretSet":false`) ||
+		strings.Contains(rec.Body.String(), "HS256") {
+		t.Fatalf("create = %d %s, want 201 with the settings", rec.Code, rec.Body.String())
+	}
+
+	for name, change := range map[string]struct {
+		body string
+		want int
+	}{
+		"no proxy":            {`{"version":1,"header":{"trustedProxies":[]}}`, http.StatusBadRequest},
+		"a bad proxy":         {`{"version":1,"header":{"trustedProxies":["x"]}}`, http.StatusBadRequest},
+		"empty header object": {`{"version":1,"header":{}}`, http.StatusBadRequest},
+		"the mode plain":      {`{"version":1,"header":{"mode":"plain"}}`, http.StatusBadRequest},
+		"another mode":        {`{"version":1,"mode":"cas"}`, http.StatusBadRequest},
+		"another issuer":      {`{"version":1,"header":{"issuer":"https://evil.example"}}`, http.StatusConflict},
+		"another key URL":     {`{"version":1,"header":{"keyURL":"https://evil.example/k"}}`, http.StatusConflict},
+	} {
+		if rec := e.adminDo(t, http.MethodPatch, path+"/iap", change.body); rec.Code != change.want {
+			t.Errorf("%s: change = %d %s, want %d", name, rec.Code, rec.Body.String(), change.want)
+		}
+	}
+
+	if rec := e.adminDo(t, http.MethodGet, path+"/iap", ""); !strings.Contains(rec.Body.String(), settings) ||
+		!strings.Contains(rec.Body.String(), `"version":1`) {
+		t.Fatalf("read after the refused changes = %s, want the first settings", rec.Body.String())
+	}
+
+	rec = e.adminDo(t, http.MethodPatch, path+"/iap", `{"version":1,"header":{"trustedProxies":["10.0.0.6"]}}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"trustedProxies":["10.0.0.6/32"]`) {
+		t.Fatalf("change of the proxies = %d %s, want 200 with the new list", rec.Code, rec.Body.String())
+	}
+}

@@ -28,8 +28,8 @@ const (
 	// ModeLDAP is an LDAP directory. Validate refuses it until the LDAP
 	// method and its settings exist.
 	ModeLDAP ProviderMode = "ldap"
-	// ModeHeader is the trusted header of a proxy. Validate refuses it until
-	// the trusted-header method and its settings exist.
+	// ModeHeader is the trusted header of a proxy: the proxy sends a signed
+	// token, and the sub claim of the token identifies the person.
 	ModeHeader ProviderMode = "header"
 )
 

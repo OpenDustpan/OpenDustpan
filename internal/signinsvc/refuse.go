@@ -45,7 +45,8 @@ func (s *Service) refuse(ctx context.Context, req *Request, r *refusal) error {
 }
 
 // record writes the audit entry of the refused sign-in r. The entry holds the
-// reason, the provider ID and the kind of the method. A failed write is
+// reason, the provider ID and the kind of the method, and the address of the
+// connection of a sign-in with a trusted header. A failed write is
 // logged and counted, and never lets the sign-in through.
 func (s *Service) record(ctx context.Context, req *Request, r *refusal) {
 	subject := "sign-in:" + req.Provider.ID
@@ -68,6 +69,10 @@ func (s *Service) record(ctx context.Context, req *Request, r *refusal) {
 	e.Object = "sign-in-provider:" + req.Provider.ID
 	e.Changes = []audit.Change{
 		change("reason", r.reason), change("provider", req.Provider.ID), change("method", string(req.Provider.Kind)),
+	}
+
+	if req.Peer.IsValid() {
+		e.Changes = append(e.Changes, change("peer", req.Peer.String()))
 	}
 
 	if _, err := s.cfg.Audit.AppendServer(ctx, e); err != nil {
@@ -144,7 +149,7 @@ func answerReason(kind session.MethodKind, err error) string {
 	case errors.Is(err, session.ErrMethodInput):
 		return ReasonInput
 	case errors.Is(err, session.ErrUntrustedSource):
-		return ReasonUntrustedSource
+		return ReasonUntrustedProxy
 	case errors.Is(err, session.ErrNoAssertion):
 		return ReasonNoAssertion
 	case errors.Is(err, session.ErrGroupsMissing):

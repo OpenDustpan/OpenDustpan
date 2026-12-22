@@ -1,12 +1,12 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"time"
 
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
@@ -76,14 +76,16 @@ type SignInLimiter interface {
 	Fail(ctx context.Context)
 }
 
-// SignInProvider is one redirect provider of the console sign-in: OpenID
-// Connect, plain OAuth 2.0 or CAS. Method is its sign-in method, for example an
-// *oauth.Method. ID is part of the subject of each principal that signs in
+// SignInProvider is one provider of the console sign-in. Method is the sign-in
+// method of a redirect provider: OpenID Connect, plain OAuth 2.0 or CAS, for
+// example an *oauth.Method. Header is the sign-in method of a provider that
+// reads the signed header of a proxy. A provider has exactly one of them. ID is part of the subject of each principal that signs in
 // through it, so it must never change after the first sign-in. AutoCreate
 // makes a principal at the first sign-in of a person; with false, an
 // administrator makes each principal first.
 type SignInProvider struct {
 	Method      session.RedirectMethod
+	Header      session.RequestMethod
 	ID          string
 	DisplayName string
 	// Issuer, ClientID and Scopes are the effective settings of a provider
@@ -203,6 +205,7 @@ func (s *signInState) provider(ctx context.Context, id string) (SignInProvider, 
 	if s.stored == nil {
 		return SignInProvider{
 			Method:      nil,
+			Header:      nil,
 			ID:          "",
 			DisplayName: "",
 			Issuer:      "",
@@ -244,7 +247,7 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 
 	providers := make(map[string]SignInProvider, len(cfg.Providers))
 	for _, p := range cfg.Providers {
-		if p.Method == nil {
+		if (p.Method == nil) == (p.Header == nil) {
 			return nil, fmt.Errorf("%w: method of sign-in provider %q", ErrMissingDependency, p.ID)
 		}
 
@@ -333,7 +336,8 @@ func (h *Handler) failSignIn(ctx context.Context) {
 }
 
 // startSignIn stores a new sign-in request, binds the browser to it with
-// the sign-in cookie, and sends the browser to the identity provider. The
+// the sign-in cookie, and sends the browser to the identity provider. A
+// provider of a trusted header has no such steps: see headerSignIn. The
 // query parameter return names where the browser goes after the sign-in:
 // a path of this server. Each start spends one unit of the sign-in budget
 // of its address, whatever its result. The budget is not the one of the
@@ -349,9 +353,9 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request, _ identity
 
 	h.failSignIn(ctx)
 
-	provider, ok, err := h.signIn.provider(ctx, r.PathValue("provider"))
-	if err != nil || !ok {
-		h.writeError(ctx, w, cmp.Or(err, errUnknownProvider))
+	provider, err := h.startProvider(ctx, r)
+	if err != nil {
+		h.writeError(ctx, w, err)
 
 		return
 	}
@@ -370,6 +374,12 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request, _ identity
 
 	if !session.ValidReturnPath(returnPath) {
 		h.writeError(ctx, w, errReturnPath)
+
+		return
+	}
+
+	if provider.Header != nil {
+		h.headerSignIn(w, r, &provider, fresh, returnPath)
 
 		return
 	}
@@ -439,10 +449,15 @@ func (h *Handler) finishSignIn(w http.ResponseWriter, r *http.Request, _ identit
 		return
 	}
 
-	provider, ok, err := h.signIn.provider(ctx, r.PathValue("provider"))
-	if err != nil || !ok {
+	provider, err := h.startProvider(ctx, r)
+	if err == nil && provider.Method == nil {
+		// A provider of a trusted header sends nobody to this route.
+		err = errUnknownProvider
+	}
+
+	if err != nil {
 		h.failSignIn(ctx)
-		h.writeError(ctx, w, cmp.Or(err, errUnknownProvider))
+		h.writeError(ctx, w, err)
 
 		return
 	}
@@ -456,12 +471,34 @@ func (h *Handler) finishSignIn(w http.ResponseWriter, r *http.Request, _ identit
 		assertion, methodErr = provider.Method.Finish(ctx, cb.callback)
 	}
 
+	h.completeSignIn(w, r, &provider, &signInOutcome{
+		err: methodErr, assertion: assertion, peer: netip.Addr{}, returnPath: cb.returnPath,
+	})
+}
+
+// signInOutcome is what a sign-in method gave for a request: the Assertion or
+// the error, the address of the connection for a trusted header, and the path
+// where the browser goes next.
+type signInOutcome struct {
+	err        error
+	returnPath string
+	peer       netip.Addr
+	assertion  session.Assertion
+}
+
+// completeSignIn gives the outcome out of the method of provider to the sign-in
+// service, and answers: the session cookie and the return path, or the error.
+func (h *Handler) completeSignIn(
+	w http.ResponseWriter, r *http.Request, provider *SignInProvider, out *signInOutcome,
+) {
+	ctx := r.Context()
+
 	res, err := h.signIn.service.Complete(ctx, &signinsvc.Request{
-		MethodErr: methodErr, Entry: signInEntry(r, "", session.ActionSignIn),
+		MethodErr: out.err, Entry: signInEntry(r, "", session.ActionSignIn), Peer: out.peer,
 		Provider: signinsvc.Provider{
-			ID: provider.ID, Kind: provider.Method.Kind(), AutoCreate: provider.AutoCreate, Stored: provider.Stored,
+			ID: provider.ID, Kind: provider.Kind(), AutoCreate: provider.AutoCreate, Stored: provider.Stored,
 		},
-		Assertion: assertion,
+		Assertion: out.assertion,
 	})
 	if err != nil {
 		h.answerSignInError(ctx, w, err)
@@ -478,9 +515,9 @@ func (h *Handler) finishSignIn(w http.ResponseWriter, r *http.Request, _ identit
 	}
 
 	h.setAccessCookie(ctx, w, &res.Session, how)
-	// The return path passed session.ValidReturnPath when the request was
-	// stored: it is a path of this server.
-	http.Redirect(w, r, cb.returnPath, http.StatusSeeOther)
+	// The return path passed session.ValidReturnPath at the start of the
+	// sign-in: it is a path of this server.
+	http.Redirect(w, r, out.returnPath, http.StatusSeeOther)
 }
 
 // answerSignInError counts the failure of the address and answers the error
@@ -511,7 +548,7 @@ func (h *Handler) answerSignInError(ctx context.Context, w http.ResponseWriter, 
 		return
 	}
 
-	h.writeError(ctx, w, errSignInFailed)
+	h.writeError(ctx, w, signInError(refusal.Reason))
 }
 
 // parsedCallback is what the parse of a callback gives: the input of the
@@ -795,6 +832,10 @@ func classifySignIn(err error) (failure, bool) {
 		return fail(http.StatusForbidden, err.Error()), true
 	case errors.Is(err, errSignInRefused), errors.Is(err, errCSRF), errors.Is(err, errOtherSite):
 		return fail(http.StatusForbidden, err.Error()), true
+	case errors.Is(err, errUntrustedProxy):
+		return failCoded(http.StatusUnauthorized, errUntrustedProxy.Error(), errcode.SignInUntrustedProxy), true
+	case errors.Is(err, errHeaderFresh):
+		return failCoded(http.StatusBadRequest, errHeaderFresh.Error(), errcode.SignInFreshUnsupported), true
 	case errors.Is(err, errFreshParam):
 		return fail(http.StatusBadRequest, err.Error()), true
 	case errors.Is(err, errReauthenticate):

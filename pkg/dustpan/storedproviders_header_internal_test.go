@@ -1,0 +1,168 @@
+package dustpan
+
+import (
+	"errors"
+	"net/netip"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/proxytest"
+	"opendustpan.org/opendustpan/pkg/egress"
+	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
+)
+
+// headerInput is a new provider "iap" over the keys at keyURL.
+func headerInput(keyURL string) session.ProviderInput {
+	in := casInput("")
+	in.ID, in.Mode, in.DisplayName, in.CASSubjectAttribute = "iap", session.ModeHeader, "IAP", ""
+	in.HeaderName, in.HeaderIssuer, in.HeaderAudience = proxytest.Header, proxytest.Issuer, proxytest.Audience
+	in.HeaderKeyURL = keyURL
+	in.HeaderTrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.5/32")}
+
+	return in
+}
+
+// headerLookup returns a lookup of the stored providers of f that can reach the
+// key server of proxy when loopback is true.
+func headerLookup(f storedFixture, proxy *proxytest.Proxy, loopback bool) *storedProviders {
+	return newStoredProviders(&storedProvidersConfig{
+		Admin: f.admin, HTTPClient: nil, TLS: tlspolicy.Policy{}, Now: time.Now, Tickets: f.lookup.tickets,
+		RootCAs: proxy.RootCAs(), Base: "https://dustpan.example", Loopback: loopback,
+	})
+}
+
+// headerSignIn signs the person 0001 in through the lookup, from the address
+// peer.
+func headerSignIn(
+	t *testing.T, lookup *storedProviders, proxy *proxytest.Proxy, peer string,
+) (session.Assertion, error) {
+	t.Helper()
+
+	p, ok, err := lookup.Provider(t.Context(), "iap")
+	if err != nil || !ok || p.Method != nil || p.Header == nil {
+		t.Fatalf("lookup = %+v, %t, %v; want a provider with a header method only", p, ok, err)
+	}
+
+	addr := netip.MustParseAddr(peer)
+
+	return p.Header.FromRequest(t.Context(), session.RequestFacts{
+		ReceivedAt: time.Now(), Headers: map[string][]string{proxytest.Header: {proxy.Token(t, "0001")}},
+		ProviderID: "iap", ClientChain: nil, Peer: addr, Client: addr,
+	})
+}
+
+// TestStoredProvidersHeader proves that the lookup makes a method of a trusted
+// header for a stored provider in the header mode, that the method stays until
+// a change, and that a change of the proxy list applies at the next sign-in.
+func TestStoredProvidersHeader(t *testing.T) {
+	t.Parallel()
+
+	f := newStoredFixture(t)
+	proxy := proxytest.New(t, time.Now)
+
+	if _, err := f.admin.Create(t.Context(), adminEntry(), headerInput(proxy.KeyURL())); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	lookup := headerLookup(f, proxy, true)
+
+	for range 2 {
+		a, err := headerSignIn(t, lookup, proxy, "10.0.0.5")
+		if err != nil || a.Subject != "0001" || a.Method != session.MethodHeader {
+			t.Fatalf("sign-in = %+v, %v; want the subject 0001", a, err)
+		}
+	}
+
+	if n := proxy.KeyReads(); n != 1 {
+		t.Fatalf("two sign-ins read the keys %d times, want 1: the method must stay", n)
+	}
+
+	var c session.ProviderChange
+
+	list := []netip.Prefix{netip.MustParsePrefix("10.0.0.6/32")}
+	c.Version, c.HeaderTrustedProxies = 1, &list
+
+	if _, err := f.admin.Update(t.Context(), adminEntry(), "iap", c); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	if _, err := headerSignIn(t, lookup, proxy, "10.0.0.5"); !errors.Is(err, session.ErrUntrustedSource) {
+		t.Fatalf("sign-in from a removed proxy = %v, want ErrUntrustedSource", err)
+	}
+}
+
+// TestStoredProvidersHeaderEgress proves that the read of the keys goes through
+// the egress rules: with no test option, a key server on a loopback address
+// gets no request.
+func TestStoredProvidersHeaderEgress(t *testing.T) {
+	t.Parallel()
+
+	f := newStoredFixture(t)
+	proxy := proxytest.New(t, time.Now)
+
+	if _, err := f.admin.Create(t.Context(), adminEntry(), headerInput(proxy.KeyURL())); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	_, err := headerSignIn(t, headerLookup(f, proxy, false), proxy, "10.0.0.5")
+	if !errors.Is(err, egress.ErrRefused) || !errors.Is(err, session.ErrMethodUnavailable) {
+		t.Fatalf("sign-in with keys on a loopback address = %v, want a refusal", err)
+	}
+
+	if n := proxy.KeyReads(); n != 0 {
+		t.Fatalf("the key server got %d requests, want 0", n)
+	}
+}
+
+// closingHeader is a method of a trusted header that records Close.
+type closingHeader struct {
+	session.RequestMethod
+
+	closed bool
+}
+
+func (m *closingHeader) Close() { m.closed = true }
+
+// TestStoredProvidersCloseADroppedHeaderMethod proves that the lookup closes the
+// idle connections of a method of a trusted header that it drops.
+func TestStoredProvidersCloseADroppedHeaderMethod(t *testing.T) {
+	t.Parallel()
+
+	f := newStoredFixture(t)
+	old := &closingHeader{RequestMethod: nil, closed: false}
+
+	var cached cachedProvider
+
+	cached.provider.Header = old
+	f.lookup.cache["gone"] = cached
+
+	if _, ok, err := f.lookup.Provider(t.Context(), "gone"); err != nil || ok || !old.closed {
+		t.Fatalf("lookup of a deleted provider = %t, %v, closed %t; want the method closed", ok, err, old.closed)
+	}
+}
+
+// TestSameSettingsComparesTheHeader proves that a change of each setting of a
+// trusted header drops the method of the old settings.
+func TestSameSettingsComparesTheHeader(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(*session.ProviderConfig){
+		"preset":    func(p *session.ProviderConfig) { p.HeaderPreset = "x" },
+		"name":      func(p *session.ProviderConfig) { p.HeaderName = "x" },
+		"issuer":    func(p *session.ProviderConfig) { p.HeaderIssuer = "x" },
+		"audience":  func(p *session.ProviderConfig) { p.HeaderAudience = "x" },
+		"key URL":   func(p *session.ProviderConfig) { p.HeaderKeyURL = "x" },
+		"signer":    func(p *session.ProviderConfig) { p.HeaderSignerARN = "x" },
+		"client ID": func(p *session.ProviderConfig) { p.HeaderClientID = "x" },
+		"proxies": func(p *session.ProviderConfig) {
+			p.HeaderTrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.6/32")}
+		},
+	} {
+		var a, b session.ProviderConfig
+
+		if change(&b); !sameSettings(&a, &a) || sameSettings(&a, &b) {
+			t.Errorf("%s: a change of the setting is not seen", name)
+		}
+	}
+}

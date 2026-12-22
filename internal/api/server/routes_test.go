@@ -414,6 +414,7 @@ func newServiceBackedHandlerAt(
 			Providers: []apiserver.SignInProvider{
 				{
 					Method:      redirectMethod(t, stubOIDC{}, testProvider, time.Now),
+					Header:      nil,
 					ID:          testProvider,
 					DisplayName: "Corp",
 					Issuer:      "",

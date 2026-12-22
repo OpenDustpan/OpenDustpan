@@ -200,7 +200,8 @@ func providerIDIn(providers []SignInProvider, id string) (SignInProvider, bool) 
 	}
 
 	return SignInProvider{
-		Method: nil, ID: "", DisplayName: "", Issuer: "", ClientID: "", Scopes: nil, AutoCreate: false, Stored: false,
+		Method: nil, Header: nil, ID: "", DisplayName: "", Issuer: "", ClientID: "", Scopes: nil, AutoCreate: false,
+		Stored: false,
 	}, false
 }
 

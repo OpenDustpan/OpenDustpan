@@ -65,6 +65,8 @@ func storedProvider(id string, mode session.ProviderMode, enabled bool) session.
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 		Version:    1,
 		AutoCreate: false, Enabled: enabled,
 	}
@@ -187,6 +189,21 @@ func TestFreshStepStoredProvidersHostile(t *testing.T) {
 				listErr: nil,
 			},
 			"hub",
+			session.FreshSSO,
+			noFactorText,
+		},
+		{
+			"an SSO fact of a stored provider of a trusted header",
+			stepConfigs{
+				ProviderConfigStore: nil,
+				byID: map[string]session.ProviderConfig{
+					"iap": storedProvider("iap", session.ModeHeader, true),
+				},
+				list:    nil,
+				getErr:  nil,
+				listErr: nil,
+			},
+			"iap",
 			session.FreshSSO,
 			noFactorText,
 		},

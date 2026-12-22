@@ -61,6 +61,7 @@ func TestStaticProviderOfHidesIssuerSecrets(t *testing.T) {
 
 	got := staticProviderOf(SignInProvider{
 		Method:      nil,
+		Header:      nil,
 		ID:          "corp",
 		DisplayName: "",
 		Issuer:      hostile,

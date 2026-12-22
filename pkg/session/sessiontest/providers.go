@@ -3,6 +3,7 @@ package sessiontest
 import (
 	"bytes"
 	"errors"
+	"net/netip"
 	"slices"
 	"testing"
 	"time"
@@ -44,6 +45,8 @@ func newProviderConfig(id string) session.ProviderConfig {
 		SealedSecret: []byte("sealed secret of " + id),
 		Scopes:       []string{"profile", "email"},
 		OAuth:        noOAuth(), CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 		Version:    1,
 		AutoCreate: true,
 		Enabled:    true,
@@ -61,11 +64,20 @@ func equalProviderConfig(t *testing.T, got, want session.ProviderConfig) {
 	}
 }
 
-// sameProviderMode reports whether got and want have the same mode, OAuth
-// settings and CAS settings.
+// sameProviderMode reports whether got and want have the same mode and the same
+// settings of the mode.
 func sameProviderMode(got, want session.ProviderConfig) bool {
 	return got.Mode == want.Mode && got.OAuth == want.OAuth && got.CASServerURL == want.CASServerURL &&
-		got.CASSubjectAttribute == want.CASSubjectAttribute
+		got.CASSubjectAttribute == want.CASSubjectAttribute && sameProviderHeader(got, want)
+}
+
+// sameProviderHeader reports whether got and want have the same settings of a
+// trusted header.
+func sameProviderHeader(got, want session.ProviderConfig) bool {
+	return got.HeaderPreset == want.HeaderPreset && got.HeaderName == want.HeaderName &&
+		got.HeaderIssuer == want.HeaderIssuer && got.HeaderAudience == want.HeaderAudience &&
+		got.HeaderKeyURL == want.HeaderKeyURL && got.HeaderSignerARN == want.HeaderSignerARN &&
+		got.HeaderClientID == want.HeaderClientID && slices.Equal(got.HeaderTrustedProxies, want.HeaderTrustedProxies)
 }
 
 // sameProviderTimes reports whether got and want have the same creation
@@ -165,6 +177,60 @@ func testProviderCASRoundTrip(t *testing.T, s Store) {
 	}
 
 	equalProviderConfig(t, list[0], campus)
+}
+
+// testProviderHeaderRoundTrip proves that a provider in the header mode keeps
+// each of its settings, with the order of its proxies, through a create, an
+// update and a list. A create with no proxy stores nothing.
+func testProviderHeaderRoundTrip(t *testing.T, s Store) {
+	t.Helper()
+
+	ctx := t.Context()
+	iap := newProviderConfig("iap")
+	iap.Mode, iap.Issuer, iap.ClientID = session.ModeHeader, "", ""
+	iap.SealedSecret, iap.Scopes = nil, []string{}
+	iap.HeaderPreset, iap.HeaderName = session.HeaderPresetAWSALB, "X-Amzn-Oidc-Data"
+	iap.HeaderIssuer, iap.HeaderClientID = "https://idp.example", "app"
+	iap.HeaderKeyURL = "https://public-keys.auth.elb.eu-west-1.amazonaws.com/"
+	iap.HeaderSignerARN = "arn:aws:elasticloadbalancing:eu-west-1:111122223333:loadbalancer/app/test/50dc6c495c0c9188"
+
+	err := s.CreateProviderConfig(ctx, iap, providerEntry("iap", at(5)))
+	if !errors.Is(err, session.ErrInvalidProvider) {
+		t.Fatalf("create with no proxy = %v, want ErrInvalidProvider", err)
+	}
+
+	if _, getErr := s.GetProviderConfig(ctx, "iap"); !errors.Is(getErr, session.ErrProviderNotFound) {
+		t.Fatalf("get after a refused create = %v, want ErrProviderNotFound", getErr)
+	}
+
+	iap.HeaderTrustedProxies = []netip.Prefix{
+		netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("10.0.0.5/32"),
+	}
+	mustCreateProvider(t, s, iap)
+
+	got, err := s.GetProviderConfig(ctx, "iap")
+	if err != nil {
+		t.Fatalf("get provider: %v", err)
+	}
+
+	equalProviderConfig(t, got, iap)
+
+	iap.Version, iap.UpdatedAt = 2, at(6)
+	iap.HeaderPreset, iap.HeaderName, iap.HeaderAudience = session.HeaderPresetCustom, "X-Auth-Token", "dustpan"
+	iap.HeaderIssuer, iap.HeaderKeyURL = "proxy.example", "https://proxy.example/jwks.json"
+	iap.HeaderSignerARN, iap.HeaderClientID = "", ""
+	iap.HeaderTrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+
+	if updateErr := s.UpdateProviderConfig(ctx, iap, providerEntry("iap", at(6)), nil); updateErr != nil {
+		t.Fatalf("update: %v", updateErr)
+	}
+
+	list, err := s.ListProviderConfigs(ctx)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list = %+v, %v; want iap", list, err)
+	}
+
+	equalProviderConfig(t, list[0], iap)
 }
 
 func mustCreateProvider(t *testing.T, s Store, p session.ProviderConfig) {

@@ -45,9 +45,10 @@ const (
 var (
 	errProviderCreateBody = errors.New(`invalid sign-in provider body: provide {"id":"...","issuer":"https://...",` +
 		`"clientID":"...","clientSecret":"..."}, or {"id":"...","mode":"cas","cas":{"serverURL":"https://...",` +
-		`"subjectAttribute":"..."}}, and optionally displayName, scopes, autoCreate and enabled`)
+		`"subjectAttribute":"..."}}, or {"id":"...","mode":"header","header":{"issuer":"...","audience":"...",` +
+		`"keyURL":"https://...","trustedProxies":["..."]}}, and optionally displayName, scopes, autoCreate and enabled`)
 	errProviderChangeBody = errors.New(`invalid sign-in provider change: provide "version" and one or more of ` +
-		`issuer, displayName, clientID, clientSecret, scopes, cas, autoCreate and enabled`)
+		`issuer, displayName, clientID, clientSecret, scopes, cas, header, autoCreate and enabled`)
 )
 
 // providerResponse is one sign-in provider on the wire. Source is "api"
@@ -75,14 +76,16 @@ type providerResponse struct {
 	// backup. Such a provider cannot sign a person in. PATCH it with
 	// {"enabled": false} to disable it.
 	IssuerRefused bool `json:"issuerRefused"`
-	// Mode is "oidc", "oauth", "cas" or "ldap". The four fields below are set
-	// for "oauth" only, CAS for "cas" only, and LDAP for "ldap" only.
+	// Mode is "oidc", "oauth", "cas", "header" or "ldap". The four fields
+	// below are set for "oauth" only, CAS for "cas" only, Header for "header"
+	// only, and LDAP for "ldap" only.
 	Mode             string          `json:"mode"`
 	AuthorizationURL string          `json:"authorizationURL,omitempty"`
 	TokenURL         string          `json:"tokenURL,omitempty"`
 	UserinfoURL      string          `json:"userinfoURL,omitempty"`
 	Claims           *providerClaims `json:"claims,omitempty"`
 	CAS              *providerCAS    `json:"cas,omitempty"`
+	Header           *providerHeader `json:"header,omitempty"`
 	LDAP             *providerLDAP   `json:"ldap,omitempty"`
 }
 
@@ -130,11 +133,12 @@ type providersResponse struct {
 // providerCreateRequest is the body of a new provider. displayName is the
 // ID when absent; scopes is empty when absent; enabled is true when
 // absent; mode is "oidc" when absent. autoCreate is true when absent for
-// the oidc and the cas mode, and false for the oauth mode: any account at a
+// the oidc, the cas and the header mode, and false for the oauth mode: any account at a
 // plain OAuth 2.0 provider can sign in. A provider in the oidc mode
 // needs issuer; a provider in the oauth mode needs authorizationURL,
 // tokenURL and userinfoURL, and no issuer. A provider in the cas mode needs
-// cas, and has no clientID, no clientSecret and no scopes.
+// cas, and one in the header mode needs header. Neither of them has a clientID,
+// a clientSecret or scopes.
 type providerCreateRequest struct {
 	ID               *string               `json:"id"`
 	Mode             *string               `json:"mode"`
@@ -143,6 +147,7 @@ type providerCreateRequest struct {
 	UserinfoURL      *string               `json:"userinfoURL"`
 	Claims           *providerClaimsChange `json:"claims"`
 	CAS              *providerCASChange    `json:"cas"`
+	Header           *providerHeaderChange `json:"header"`
 	Issuer           *string               `json:"issuer"`
 	DisplayName      *string               `json:"displayName"`
 	ClientID         *string               `json:"clientID"`
@@ -161,6 +166,7 @@ type providerChangeRequest struct {
 	UserinfoURL      *string               `json:"userinfoURL"`
 	Claims           *providerClaimsChange `json:"claims"`
 	CAS              *providerCASChange    `json:"cas"`
+	Header           *providerHeaderChange `json:"header"`
 	Issuer           *string               `json:"issuer"`
 	DisplayName      *string               `json:"displayName"`
 	ClientID         *string               `json:"clientID"`
@@ -324,11 +330,22 @@ func (h *Handler) createProvider(
 		}
 	}
 
+	proxies, err := req.Header.proxies()
+	if err != nil {
+		return none, err
+	}
+
+	header := req.Header.orEmpty()
+
 	in := session.ProviderInput{
 		ID: *req.ID, Mode: mode, Issuer: valueOr(req.Issuer, ""), DisplayName: valueOr(req.DisplayName, *req.ID),
 		ClientID: valueOr(req.ClientID, ""), ClientSecret: valueOr(req.ClientSecret, ""),
 		Scopes: valueOr(req.Scopes, []string{}), CASServerURL: valueOr(req.CAS.serverURL(), ""),
 		CASSubjectAttribute: valueOr(req.CAS.attribute(), ""),
+		HeaderPreset:        valueOr(header.Preset, ""), HeaderName: valueOr(header.Name, ""),
+		HeaderIssuer: valueOr(header.Issuer, ""), HeaderAudience: valueOr(header.Audience, ""),
+		HeaderKeyURL: valueOr(header.KeyURL, ""), HeaderSignerARN: valueOr(header.SignerARN, ""),
+		HeaderClientID: valueOr(header.ClientID, ""), HeaderTrustedProxies: valueOr(proxies, nil),
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: valueOr(req.AuthorizationURL, ""), TokenURL: valueOr(req.TokenURL, ""),
 			UserinfoURL: valueOr(req.UserinfoURL, ""), NameClaim: req.Claims.name(),
@@ -390,10 +407,20 @@ func (h *Handler) changeProvider(
 		}
 	}
 
+	proxies, err := req.Header.proxies()
+	if err != nil {
+		return session.ProviderConfig{}, err
+	}
+
+	header := req.Header.orEmpty()
+
 	c := session.ProviderChange{
 		Mode: (*session.ProviderMode)(req.Mode), Issuer: req.Issuer, DisplayName: req.DisplayName,
 		ClientID: req.ClientID, ClientSecret: req.ClientSecret, Scopes: req.Scopes, OAuth: req.oauthChange(),
 		CASServerURL: req.CAS.serverURL(), CASSubjectAttribute: req.CAS.attribute(),
+		HeaderPreset: header.Preset, HeaderName: header.Name, HeaderIssuer: header.Issuer,
+		HeaderAudience: header.Audience, HeaderKeyURL: header.KeyURL, HeaderSignerARN: header.SignerARN,
+		HeaderClientID: header.ClientID, HeaderTrustedProxies: proxies,
 		AutoCreate: req.AutoCreate, Enabled: req.Enabled, Version: *req.Version,
 	}
 
@@ -523,6 +550,7 @@ func storedProviderOf(p *session.ProviderConfig) providerResponse {
 		UserinfoURL:      "",
 		Claims:           nil,
 		CAS:              nil,
+		Header:           headerOf(p),
 		LDAP:             nil,
 	}
 
@@ -564,14 +592,19 @@ func (c *providerCASChange) attribute() *string {
 }
 
 // fits reports whether req has the fields that a new provider in mode needs: a
-// client ID and a client secret for each mode but CAS, also an issuer for OIDC,
-// and the cas object for CAS only.
+// client ID and a client secret for the OIDC and the OAuth mode, also an issuer
+// for OIDC, the cas object for CAS only, and the header object for the trusted
+// header only.
 func (req *providerCreateRequest) fits(mode session.ProviderMode) bool {
-	if mode == session.ModeCAS {
-		return req.CAS != nil
+	if (req.CAS != nil) != (mode == session.ModeCAS) || (req.Header != nil) != (mode == session.ModeHeader) {
+		return false
 	}
 
-	return req.CAS == nil && req.ClientID != nil && req.ClientSecret != nil &&
+	if mode == session.ModeCAS || mode == session.ModeHeader {
+		return true
+	}
+
+	return req.ClientID != nil && req.ClientSecret != nil &&
 		(mode != session.ModeOIDC || req.Issuer != nil)
 }
 
@@ -579,7 +612,8 @@ func (req *providerCreateRequest) fits(mode session.ProviderMode) bool {
 func (req *providerChangeRequest) empty() bool {
 	return req.Version == nil || (req.Issuer == nil && req.DisplayName == nil && req.ClientID == nil &&
 		req.ClientSecret == nil && req.Scopes == nil && req.AutoCreate == nil && req.Enabled == nil &&
-		req.Mode == nil && req.CAS.serverURL() == nil && req.CAS.attribute() == nil && req.noOAuth())
+		req.Mode == nil && req.CAS.serverURL() == nil && req.CAS.attribute() == nil && req.Header.empty() &&
+		req.noOAuth())
 }
 
 // noOAuth reports whether req changes no OAuth setting.
@@ -651,6 +685,7 @@ func staticProviderOf(p SignInProvider) providerResponse {
 		UserinfoURL:      "",
 		Claims:           nil,
 		CAS:              nil,
+		Header:           nil,
 		LDAP:             nil,
 	}
 }

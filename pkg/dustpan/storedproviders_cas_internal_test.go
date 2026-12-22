@@ -22,6 +22,8 @@ func casInput(serverURL string) session.ProviderInput {
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "", EmailClaim: "",
 		},
 		CASServerURL: serverURL, CASSubjectAttribute: "employeeNumber",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 	}
 }
 
