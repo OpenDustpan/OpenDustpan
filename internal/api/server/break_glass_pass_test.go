@@ -124,11 +124,23 @@ func TestIssueBreakGlassPassAnswersThePass(t *testing.T) {
 		t.Errorf("answer = %+v, %v, want the pass of the record %s and no cache", got, err, record)
 	}
 
-	asked := passes.asked()
-	if len(asked) != 1 || !asked[0].Fresh || asked[0].Record != record || asked[0].Namespace != testNamespace ||
-		asked[0].Reason != "incident 42: the gate text is broken" || asked[0].Caller.Subject == "" ||
-		asked[0].Entry.Subject != asked[0].Caller.Subject {
-		t.Errorf("the service got %+v, want the caller, the record, the reason and a fresh step", asked)
+	checkAsked(t, passes.asked(), record)
+}
+
+// checkAsked checks that the service got one request: the one of the person
+// with a fresh step, for the record.
+func checkAsked(t *testing.T, asked []gatepasssvc.Request, record string) {
+	t.Helper()
+
+	if len(asked) != 1 {
+		t.Fatalf("the service got %d requests, want 1", len(asked))
+	}
+
+	r := &asked[0]
+	if !r.Fresh || r.Record != record || r.Namespace != testNamespace ||
+		r.Reason != "incident 42: the gate text is broken" || r.Caller.Subject == "" ||
+		r.Entry.Subject != r.Caller.Subject {
+		t.Errorf("the service got %+v, want the caller, the record, the reason and a fresh step", r)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -230,18 +231,33 @@ func TestIssueStoresThePassAndItsEntry(t *testing.T) {
 		t.Fatalf("Issue = %v", err)
 	}
 
-	key := pass.Key()
-	if len(f.issued) != 1 || f.issued[0].ID() != pass.ID() || key.UnitID != "ws-web" ||
-		key.Kind != gate.OperationLock || key.Holder != "prn-alice" || key.Namespace != "acme" ||
-		pass.Record() != f.record.ID || pass.PassesFinal() || !pass.IssuedAt().Equal(now()) {
-		t.Errorf("pass = %+v of %d stored, want the pass of alice for the lock of ws-web", pass, len(f.issued))
+	wantKey := gate.BreakGlassKey{Holder: "prn-alice", Namespace: "acme", UnitID: "ws-web", Kind: gate.OperationLock}
+	if pass.Key() != wantKey || pass.Record() != f.record.ID || pass.PassesFinal() || !pass.IssuedAt().Equal(now()) {
+		t.Errorf("pass = %+v, want the pass of alice for the lock of ws-web", pass)
 	}
 
-	e := f.entry
-	if e.Kind != audit.KindOverride || e.Action != "namespace:break-gate-error" || e.Namespace != "acme" ||
-		e.Outcome != audit.OutcomeSuccess || e.Object != "opentofu:acme/web" || e.ObjectID != "ws-web" ||
-		e.Reason != pass.Reason() || !e.At.Equal(now()) || e.Subject != "alice" || e.RequestID != "req-1" {
-		t.Errorf("entry = %+v, want the override of alice with the reason and the unit", e)
+	if len(f.issued) != 1 || f.issued[0].ID() != pass.ID() {
+		t.Errorf("the store holds %+v, want the pass of the answer", f.issued)
+	}
+
+	checkIssueEntry(t, &f.entry, pass)
+}
+
+// checkIssueEntry checks the audit entry of the issue of pass to alice.
+func checkIssueEntry(t *testing.T, e *audit.Entry, pass gate.BreakGlassPass) {
+	t.Helper()
+
+	facts := []string{
+		string(e.Kind), string(e.Action), string(e.Namespace), string(e.Outcome), e.Object, e.ObjectID, e.Reason,
+		e.Subject, e.RequestID, e.At.String(),
+	}
+	wantFacts := []string{
+		string(audit.KindOverride), "namespace:break-gate-error", "acme", string(audit.OutcomeSuccess),
+		"opentofu:acme/web", "ws-web", pass.Reason(), "alice", "req-1", now().String(),
+	}
+
+	if !slices.Equal(facts, wantFacts) {
+		t.Errorf("entry = %q, want %q", facts, wantFacts)
 	}
 
 	got := map[string]string{}
@@ -250,7 +266,7 @@ func TestIssueStoresThePassAndItsEntry(t *testing.T) {
 	}
 
 	want := map[string]string{
-		"pass.id": pass.ID(), "record.id": string(f.record.ID), "operation.kind": "lock",
+		"pass.id": pass.ID(), "record.id": string(pass.Record()), "operation.kind": "lock",
 		"gates.in-error": unitGate().String(),
 	}
 	if !maps.Equal(got, want) {

@@ -134,19 +134,9 @@ func (s *Service) Issue(ctx context.Context, r *Request) (gate.BreakGlassPass, e
 		return none, err
 	}
 
-	rec, err := s.record(ctx, r)
+	rec, broken, err := s.refusedWrite(ctx, r, holder)
 	if err != nil {
 		return none, err
-	}
-
-	// The pass is for the same principal as the refused write.
-	if rec.Subject != holder.ID {
-		return none, ErrNotHolder
-	}
-
-	broken := rec.GatesInError()
-	if rec.Point != gate.PointStateWrite || rec.Result != gate.ResultError || len(rec.Units) != 1 || len(broken) == 0 {
-		return none, ErrNoGateInError
 	}
 
 	final, err := s.finalAllowed(ctx, r.Caller, broken)
@@ -194,6 +184,29 @@ func (s *Service) holder(ctx context.Context, p identity.Principal) (gate.Subjec
 	}
 
 	return subject, nil
+}
+
+// refusedWrite returns the decision record of r and its gates in error. The
+// record is of a state write of holder that a gate in error refused.
+func (s *Service) refusedWrite(
+	ctx context.Context, r *Request, holder gate.Subject,
+) (gate.Record, []gate.PolicyID, error) {
+	rec, err := s.record(ctx, r)
+	if err != nil {
+		return rec, nil, err
+	}
+
+	// The pass is for the same principal as the refused write.
+	if rec.Subject != holder.ID {
+		return rec, nil, ErrNotHolder
+	}
+
+	broken := rec.GatesInError()
+	if rec.Point != gate.PointStateWrite || rec.Result != gate.ResultError || len(rec.Units) != 1 || len(broken) == 0 {
+		return rec, nil, ErrNoGateInError
+	}
+
+	return rec, broken, nil
 }
 
 // record returns the decision record of r.
