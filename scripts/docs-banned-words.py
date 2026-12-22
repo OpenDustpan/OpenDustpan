@@ -9,6 +9,9 @@ Usage:
     docs-banned-words.py FILE...   report each finding, exit 1 if any
     docs-banned-words.py --selftest
 
+The check also refuses a term that GLOSSARY.md defines more than once. A merge
+can add a second copy of a term and report no conflict.
+
 The check reads Markdown prose only. It skips fenced code blocks and inline
 code spans, because commands and wire values keep their own words.
 Standard library only.
@@ -75,6 +78,13 @@ EMOJI_RE = re.compile(
 EXEMPT = {
     "docs/adr/0147-incident-and-change-records-designed-against-dora.md": {"complies with dora"},
 }
+
+# A term of the glossary, on a line of its own.
+TERM_RE = re.compile(r"^\*\*(.+?)\*\*:\s*$", re.MULTILINE)
+
+# These terms have two entries with different text. A person must decide which
+# text stays. Remove a term from this list when it has one entry. Do not add one.
+TWO_ENTRIES = {"forge", "review request", "write-back"}
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -162,6 +172,38 @@ def check_text(text):
     return findings
 
 
+def repeated_terms(text):
+    """Return a list of (line, term, first line) for each repeated entry."""
+    seen = {}
+    findings = []
+    for match in TERM_RE.finditer(text):
+        term = match.group(1)
+        lines = seen.setdefault(term.lower(), [])
+        lines.append(text.count("\n", 0, match.start()) + 1)
+        if len(lines) > (2 if term.lower() in TWO_ENTRIES else 1):
+            findings.append((lines[-1], term, lines[0]))
+    return findings
+
+
+def selftest_terms():
+    """Return the number of failed cases of repeated_terms."""
+    cases = [
+        ("**Plan**:\nA.\n\n**Job**:\nB.\n", []),
+        ("**Plan**:\nA.\n\n**Plan**:\nA.\n", [(4, "Plan", 1)]),
+        ("**Plan**:\nA.\n\n**plan**:\nB.\n", [(4, "plan", 1)]),
+        ("**Plan**:\nA **Plan**: b.\n", []),
+        ("**Forge**:\nA.\n\n**Forge**:\nB.\n", []),
+        ("**Forge**:\nA.\n\n**Forge**:\nB.\n\n**Forge**:\nB.\n", [(7, "Forge", 1)]),
+    ]
+    failed = 0
+    for text, want in cases:
+        got = repeated_terms(text)
+        if got != want:
+            failed += 1
+            print(f"selftest: {text!r}: got {got}, want {want}", file=sys.stderr)
+    return failed
+
+
 def selftest():
     cases = [
         ("A comprehensive guide.", ["comprehensive"]),
@@ -210,7 +252,7 @@ def selftest():
         ("It complies\n1. with DORA", []),
         ("- It complies\n  with DORA.", ["complies with DORA"]),
     ]
-    failed = 0
+    failed = selftest_terms()
     wrapped = check_text("a\nb\nIt complies\nwith DORA.")
     if wrapped != [(3, 4, "complies with DORA", advice_for("complies with DORA"))]:
         failed += 1
@@ -246,17 +288,24 @@ def main(argv):
         print("usage: docs-banned-words.py FILE... | --selftest", file=sys.stderr)
         return 2
     total = 0
+    repeated = 0
     for path in argv:
         with open(path, encoding="utf-8") as handle:
-            findings = check_text(handle.read())
+            text = handle.read()
+        findings = check_text(text)
         findings = drop_exempt(path, findings)
         for line, column, found, advice in findings:
             print(f"{path}:{line}:{column} banned word {found!r}: {advice}")
         total += len(findings)
+        if repo_path(path) == "GLOSSARY.md":
+            for line, term, first in repeated_terms(text):
+                print(f"{path}:{line} repeated term {term!r}: line {first} defines it. Keep one entry.")
+                repeated += 1
     if total:
         print(f"{total} banned words. Rewrite each line with the advice above.")
-        return 1
-    return 0
+    if repeated:
+        print(f"{repeated} repeated terms. Keep one entry for each term.")
+    return 1 if total or repeated else 0
 
 
 if __name__ == "__main__":
