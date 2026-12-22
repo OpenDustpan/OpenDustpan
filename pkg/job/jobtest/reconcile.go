@@ -44,6 +44,7 @@ func reconcileCases() []suiteCase {
 		{"the reconcile dispatches after the approver left the group", testReconcileApproverLeftGroup},
 		{"the reconcile opens a waiting job whose step meets the shorter window", testReconcileWindowStillMet},
 		{"the reconcile opens a waiting job when the setting goes off", testReconcileWindowSettingOff},
+		{"the approval of a machine stops counting when its default gets a window", testReconcileWindowMachine},
 		{"the reconcile dispatches a job with a none confirmation, with the setting off", testReconcileConfirmationOff},
 		{"the reconcile keeps a job whose confirmation records none, with the setting on", testReconcileConfirmationOn},
 		{
@@ -612,6 +613,60 @@ func testReconcileWindowSettingOff(t *testing.T, h Harness) {
 		windowRun{fresh: true, gated: 0, opened: 0, dispatched: 0, state: job.StateAwaitingApproval},
 	)
 	checkWindowRun(t, h, id, windowRun{fresh: false, gated: 0, opened: 1, dispatched: 1, state: job.StateDispatched})
+}
+
+// testReconcileWindowMachine checks that the approval of a named machine opens a
+// gate with no window, and that it stops counting when the default gets one,
+// also while the setting is off: a machine has no sign-in step.
+func testReconcileWindowMachine(t *testing.T, h Harness) {
+	t.Helper()
+
+	const bot = "deploy-bot"
+
+	id := serviceID(t, h, bot)
+	open := windowDefault(shortWindow)
+	open.Name, open.FreshAuth, open.MachineIDs = "default/namespace/acme", gate.NoFreshAuth(), []string{id}
+	windowed := open
+	windowed.FreshAuth = gate.FreshAuth{Set: true, Seconds: shortWindow}
+
+	f := setUp(t, h)
+
+	for _, tc := range []struct {
+		name    string
+		now     job.Gate
+		fresh   bool
+		waiting bool
+	}{
+		{"no window", open, true, false},
+		{"a window", windowed, true, true},
+		{"a window with the setting off", windowed, false, true},
+	} {
+		j := newJob(f.unit, job.OperationRefresh, "")
+		j.Phases[0].Gates = []job.Gate{open}
+		j.Phases[0].Approvals = []job.Approval{{
+			Gate: job.GateApproval, For: []string{open.Name}, Subject: bot, Agent: "",
+			Verdict: job.VerdictApprove, Comment: "", Plan: nil, At: time.Now().UTC(), Auth: "", AuthAt: time.Time{},
+			Credential: identity.CredentialAccessToken, MachineID: id,
+		}}
+		queued := create(t, h, f, j, nil)
+
+		// The second run must not open the gate again.
+		for range 2 {
+			windowReconcile(t, h, tc.fresh, tc.now)
+		}
+
+		want := job.StateDispatched
+		if tc.waiting {
+			want = job.StateAwaitingApproval
+		}
+
+		got, err := h.Jobs.Get(t.Context(), queued.ID)
+		if err != nil || got.State != want {
+			t.Fatalf("%s: job = %s, %v; want %s", tc.name, got.State, err, want)
+		}
+
+		apply(t, h, f, change(&got, job.EventCancel))
+	}
 }
 
 // Membership decides which gates the approval fills at approval time.

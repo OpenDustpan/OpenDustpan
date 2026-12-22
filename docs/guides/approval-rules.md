@@ -95,7 +95,9 @@ than the window. The rules are:
 The server checks the defaults again before it dispatches a queued job. If a
 default then has a shorter window, the gate takes the shorter window. It never takes a
 longer one, and it keeps its window when you remove the default. An approval that
-does not meet the shorter window stops counting, and another person must approve. A
+does not meet the shorter window stops counting, and another person must approve. The
+approval of a machine always stops counting when a gate gets a window, also while the
+setting is off. A
 job whose approvals still meet the shorter window waits until the next run of the
 schedule, and then continues.
 
