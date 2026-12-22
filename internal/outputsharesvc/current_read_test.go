@@ -278,3 +278,34 @@ func TestFollowsStarterBeforeTrigger(t *testing.T) {
 		})
 	}
 }
+
+// TestFollowsStarterSubject changes the subject of the job and of its caller
+// alike, so that only the checks of the starter can refuse the read. No case
+// may reach a grant, because grants use the subject.
+func TestFollowsStarterSubject(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		subject            string
+		triggers, services int
+	}{
+		"empty":    {"", 0, 0},
+		"reserved": {identity.NamespaceServicePrefix + "acme", 0, 0},
+		"other":    {"other", 1, 1},
+	} {
+		f := newFollowsRead(t)
+		reads := new(starterLookups)
+		reads.Store, reads.RecordStore = f.binding, f
+		check, err := trigger.NewOutputReadCheck(reads, f, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		*f.reads = *f.reads.WithTriggers(check, reads)
+		f.jobs.current.StartedBy, f.request.Caller.Subject = tc.subject, tc.subject
+		err = f.reads.CheckFollowsAuthority(t.Context(), &f.jobs.current, &f.request)
+		if !errors.Is(err, trigger.ErrRunAs) || !errors.Is(err, identity.ErrDenied) ||
+			reads.triggers != tc.triggers || reads.services != tc.services || len(f.actions) != 0 || f.rules.calls != 0 {
+			t.Errorf("%s: %v, triggers %d services %d grants %d rules %d",
+				name, err, reads.triggers, reads.services, len(f.actions), f.rules.calls)
+		}
+	}
+}

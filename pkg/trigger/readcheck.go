@@ -192,6 +192,7 @@ func (c *OutputReadCheck) checkServiceRead(
 	// Defense in depth: grants use the subject. Check the service by ID
 	// again before the sharing rule lookup. These reads are separate. A
 	// change between reads or after the last check can still escape detection.
+	// The trigger is not read again, so a change of its service escapes too.
 	current, err := serviceActor(ctx, records, in.Namespace, id)
 	if err != nil {
 		return denyRead(in, err)
