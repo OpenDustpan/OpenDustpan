@@ -3,13 +3,13 @@ package gitfetch
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/gitwire"
-	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/forge"
 )
@@ -87,7 +87,7 @@ func (f *Fetcher) target(ctx context.Context, conn forge.Forge, repository strin
 func (*Fetcher) withToken(ctx context.Context, conn forge.Forge, name, address string) (target, error) {
 	u, err := url.Parse(address)
 	if err != nil || u.Host == "" {
-		return target{}, fmt.Errorf("%w: the git address of the repository has no host", source.ErrFetchFailed)
+		return target{}, failed(errNoHost)
 	}
 
 	tok, err := conn.RepoToken(ctx, name)
@@ -97,8 +97,7 @@ func (*Fetcher) withToken(ctx context.Context, conn forge.Forge, name, address s
 
 	cred, err := gitwire.NewCredential(u.Host, tok.Username, tok.Value)
 	if err != nil {
-		return target{}, fmt.Errorf("%w: the token of the connection is not valid for the git protocol",
-			source.ErrFetchFailed)
+		return target{}, failed(errToken)
 	}
 
 	basic := base64.StdEncoding.EncodeToString([]byte(tok.Username + ":" + string(tok.Value)))
@@ -135,3 +134,8 @@ func isGitAddress(conn forge.Forge, name string, u *url.URL) bool {
 func repoPath(u *url.URL) string {
 	return strings.TrimSuffix(strings.TrimSuffix(u.Path, "/"), gitSuffix)
 }
+
+var (
+	errNoHost = errors.New("the git address of the repository has no host")
+	errToken  = errors.New("the token of the connection is not valid for the git protocol")
+)

@@ -66,7 +66,7 @@ func DecodeFetchInput(b []byte) (FetchInput, error) {
 }
 
 func (in FetchInput) validate() error {
-	if in.NamespaceID == "" || !ValidID(in.Snapshot) {
+	if _, err := namespace.ParseID(in.NamespaceID.String()); err != nil || !ValidID(in.Snapshot) {
 		return fmt.Errorf("%w: a fetch needs a namespace and a snapshot", portsource.ErrInvalid)
 	}
 

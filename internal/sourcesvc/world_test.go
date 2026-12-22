@@ -1,6 +1,7 @@
 package sourcesvc_test
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -42,6 +43,14 @@ type world struct {
 	get func(ctx context.Context, w io.Writer) error
 	// limit is the number of attempts of the runner.
 	limit int
+	// timeout is the limit of a transfer, and key is the start key of the operation.
+	timeout time.Duration
+	key     string
+	// answer changes the answer of the Git host.
+	answer func(size int64, sum string) (int64, string)
+	// refused has the operations whose key was outside the scope.
+	refused       []string
+	expectRefusal bool
 }
 
 func newWorld(t *testing.T) *world {
@@ -62,11 +71,12 @@ func newWorld(t *testing.T) *world {
 
 	w := &world{
 		ns: namespace.Namespace{
-			ID: namespace.NewID(), CreatedAt: time.Now(), Name: acme, PrimaryInstallation: "one", FailoverVersion: 1,
+			ID: namespace.NewID(), CreatedAt: time.Now(), Name: acme, PrimaryInstallation: "one", FailoverVersion: 3,
 			Overrides: namespace.Overrides{Forced: false, Unlocked: false},
 		},
 		store: st.SourceSnapshots(), files: nil, secrets: nil,
 		snapshot: none, calls: 0, get: send(pack), limit: 1,
+		timeout: 0, key: "", answer: nil, refused: nil, expectRefusal: false,
 	}
 
 	if err = st.CreateNamespace(t.Context(), w.ns); err != nil {
@@ -120,7 +130,12 @@ func (w *world) Fetch(ctx context.Context, _ source.Request, to io.Writer) (int6
 		return 0, "", err
 	}
 
-	return c.n, hex.EncodeToString(h.Sum(nil)), nil
+	size, sum := c.n, hex.EncodeToString(h.Sum(nil))
+	if w.answer != nil {
+		size, sum = w.answer(size, sum)
+	}
+
+	return size, sum, nil
 }
 
 func (w *world) begin(t *testing.T, r source.Request) source.Snapshot {
@@ -157,11 +172,23 @@ func send(text string) func(context.Context, io.Writer) error {
 	}
 }
 
-// refusals is a recorder of refused keys that expects none.
-type refusals struct{ t *testing.T }
+// refusals is a recorder of refused keys.
+type refusals struct {
+	t *testing.T
+	w *world
+}
+
+func (w *world) refusals(t *testing.T) refusals {
+	t.Helper()
+
+	return refusals{t: t, w: w}
+}
 
 func (r refusals) RecordOutOfScope(_ context.Context, _ namespace.ID, op string, where scopeaudit.Where) error {
-	r.t.Errorf("%s of a key outside the scope: %s", op, where)
+	r.w.refused = append(r.w.refused, op)
+	if !r.w.expectRefusal {
+		r.t.Errorf("%s of a key outside the scope: %s", op, where)
+	}
 
 	return nil
 }
@@ -169,7 +196,7 @@ func (r refusals) RecordOutOfScope(_ context.Context, _ namespace.ID, op string,
 func (w *world) blobs(t *testing.T) *sourcesvc.Blobs {
 	t.Helper()
 
-	b, err := sourcesvc.NewBlobs(w.files, w.secrets, refusals{t: t})
+	b, err := sourcesvc.NewBlobs(w.files, w.secrets, w.refusals(t))
 	if err != nil {
 		t.Fatalf("NewBlobs: %v", err)
 	}
@@ -196,7 +223,7 @@ func (w *world) runWith(ctx context.Context, t *testing.T, input []byte, failure
 
 			return w
 		},
-		Logger: slog.New(slog.DiscardHandler),
+		Logger: slog.New(slog.DiscardHandler), Timeout: w.timeout,
 	})
 	if err != nil {
 		t.Fatalf("NewFetch: %v", err)
@@ -205,6 +232,7 @@ func (w *world) runWith(ctx context.Context, t *testing.T, input []byte, failure
 	var sc durable.StepContext
 
 	sc.Operation.Input, sc.Operation.Failures = input, failures
+	sc.Operation.Key = cmp.Or(w.key, source.FetchKey(w.snapshot.ID))
 
 	_, err = f.Kind(w.limit).Steps[0].Run(ctx, sc)
 

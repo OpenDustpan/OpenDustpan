@@ -61,7 +61,12 @@ func TestSealed(t *testing.T) {
 		t.Fatalf("the fetch: %v", err)
 	}
 
-	if raw := w.raw(t, w.keys(t)[0]); bytes.Contains(raw, []byte(pack)) {
+	keys := w.keys(t)
+	if len(keys) != 1 {
+		t.Fatalf("the blobs = %v, want one", keys)
+	}
+
+	if raw := w.raw(t, keys[0]); bytes.Contains(raw, []byte(pack)) {
 		t.Error("the blob has the pack in plaintext")
 	}
 }
@@ -96,10 +101,11 @@ func TestFetchFailure(t *testing.T) {
 		first string // the reason after the first attempt
 		last  string // the reason after the last attempt
 	}{
-		"no commit":        {source.ErrFetchFailed, "fetch of the source failed", ""},
-		"a large pack":     {source.ErrTooLarge, "source is too large", ""},
-		"a bad request":    {portsource.ErrInvalid, "source request is not valid", ""},
-		"a hostile text":   {fmt.Errorf("%w: %s", source.ErrFetchFailed, hidden), "no  [31mcommit ", ""},
+		"no commit":        {source.Failed("the commit is not there", errBusy), "the commit is not there", ""},
+		"a large pack":     {source.ErrTooLarge, "the code is too large", ""},
+		"a bad request":    {portsource.ErrInvalid, "the request for the code is not valid", ""},
+		"a hostile text":   {source.Failed(hidden, errBusy), "no  [31mcommit ", ""},
+		"no text":          {fmt.Errorf("%w: %w", source.ErrFetchFailed, errBusy), "the server cannot get the code", ""},
 		"a busy Git host":  {errBusy, "", "could not get the code from the Git host"},
 		"a slow Git host":  {context.DeadlineExceeded, "", "did not send the code in time"},
 		"maintenance mode": {maintenance.ErrInMaintenance, "", ""},
@@ -133,8 +139,9 @@ func TestFetchFailure(t *testing.T) {
 func (w *world) checkFailure(t *testing.T, failures int, want string) {
 	t.Helper()
 
-	if err := w.run(t, w.input(t), failures); err == nil {
-		t.Error("the operation ended with no error")
+	err := w.run(t, w.input(t), failures)
+	if err == nil || final(err) && want == "" {
+		t.Errorf("the operation after %d failures = %v, want an error that can pass", failures, err)
 	}
 
 	got := w.now(t).Failed
@@ -309,7 +316,7 @@ func TestFilterNeedsContent(t *testing.T) {
 			t.Errorf("%s: the fetch = %v with %d calls, want ErrFetchFailed with none", name, err, w.calls)
 		}
 
-		if got := w.now(t).Failed; !strings.Contains(got, "source filter") {
+		if got := w.now(t).Failed; !strings.Contains(got, "cannot get submodules or Git LFS objects") {
 			t.Errorf("%s: the reason = %q", name, got)
 		}
 	}
@@ -332,8 +339,8 @@ func TestHostileInput(t *testing.T) {
 		"another namespace": `{"namespaceID":"ns-other","snapshot":"` + w.snapshot.ID + `","job":"job-1"}`,
 		"another snapshot":  `{"namespaceID":"` + id + `","snapshot":"src-00000000000000000000","job":"job-1"}`,
 	} {
-		if err := w.run(t, []byte(input), 0); err == nil {
-			t.Errorf("%s: the operation ended with no error", name)
+		if err := w.run(t, []byte(input), 0); !final(err) {
+			t.Errorf("%s: the operation = %v, want a final error", name, err)
 		}
 	}
 
@@ -355,7 +362,12 @@ func TestSourceBlobSwap(t *testing.T) {
 		t.Fatalf("Put: %v", err)
 	}
 
-	key := w.keys(t)[0]
+	keys := w.keys(t)
+	if len(keys) != 1 {
+		t.Fatalf("the blobs = %v, want one", keys)
+	}
+
+	key := keys[0]
 	raw := w.raw(t, key)
 	changed := bytes.Clone(raw)
 	changed[len(changed)-1] ^= 1

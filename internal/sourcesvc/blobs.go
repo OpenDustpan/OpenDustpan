@@ -89,7 +89,38 @@ func (b *Blobs) Put(ctx context.Context, ref Ref, r io.Reader) error {
 		return fmt.Errorf("seal the pack: %w", err)
 	}
 
-	return b.refuse(ctx, ref, opPut, at, at.view.Put(ctx, at.key, sealed))
+	all := &whole{r: sealed, end: false}
+	if err = at.view.Put(ctx, at.key, all); err == nil && !all.end {
+		// Without this, a store that stops early leaves a pack that nobody can open.
+		err = errCut
+	}
+
+	return b.refuse(ctx, ref, opPut, at, err)
+}
+
+// errCut reports a blob store that ended a write before the end of the pack.
+var errCut = errors.New("the blob store did not read the whole pack")
+
+// whole records whether its reader read r to its end.
+type whole struct {
+	r   io.Reader
+	end bool
+}
+
+// Read implements io.Reader.
+func (w *whole) Read(p []byte) (int, error) {
+	n, err := w.r.Read(p)
+	if errors.Is(err, io.EOF) {
+		w.end = true
+
+		return n, io.EOF
+	}
+
+	if err != nil {
+		return n, fmt.Errorf("read the sealed pack: %w", err)
+	}
+
+	return n, nil
 }
 
 // Open returns the pack. It returns blob.ErrNotFound for a pack that does not

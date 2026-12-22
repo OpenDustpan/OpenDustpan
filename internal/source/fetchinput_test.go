@@ -27,9 +27,10 @@ func TestFetchInput(t *testing.T) {
 	}
 
 	for name, change := range map[string]func(in *source.FetchInput){
-		"no namespace":  func(in *source.FetchInput) { in.NamespaceID = "" },
-		"a hostile ID":  func(in *source.FetchInput) { in.Snapshot = "src-1/../src-2" },
-		"a hostile job": func(in *source.FetchInput) { in.Job = "job-1\n" },
+		"no namespace":   func(in *source.FetchInput) { in.NamespaceID = "" },
+		"namespace path": func(in *source.FetchInput) { in.NamespaceID = "ns-1/../ns-2" },
+		"a hostile ID":   func(in *source.FetchInput) { in.Snapshot = "src-1/../src-2" },
+		"a hostile job":  func(in *source.FetchInput) { in.Job = "job-1\n" },
 	} {
 		in := good
 		change(&in)

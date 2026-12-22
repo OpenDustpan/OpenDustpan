@@ -2,8 +2,11 @@ package sourcesvc
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
 	"strings"
@@ -19,6 +22,10 @@ import (
 
 // stepFetch is the name of the only step of the operation. The store keeps it.
 const stepFetch = "fetch"
+
+// DefaultTimeout is longer than the limit of the Getter, so a slow Git host ends with
+// the error of the Getter.
+const DefaultTimeout = 45 * time.Minute
 
 // cleanupTimeout bounds the delete of a pack that no snapshot names.
 const cleanupTimeout = 30 * time.Second
@@ -44,7 +51,10 @@ type Config struct {
 	// Getter returns the Getter for the fetch that the job of in started. The
 	// audit entry of a refused address names the job.
 	Getter func(in source.FetchInput) Getter
-	Logger *slog.Logger
+	// Timeout bounds the transfer of one pack from the Git host into the blob
+	// store. The zero value means DefaultTimeout.
+	Timeout time.Duration
+	Logger  *slog.Logger
 }
 
 // Fetch runs the operation source.fetch.
@@ -56,6 +66,10 @@ type Fetch struct {
 func NewFetch(cfg Config) (*Fetch, error) {
 	if cfg.Store == nil || cfg.Namespaces == nil || cfg.Blobs == nil || cfg.Getter == nil || cfg.Logger == nil {
 		return nil, fmt.Errorf("%w: the fetch of the source", ErrMissingDependency)
+	}
+
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = DefaultTimeout
 	}
 
 	return &Fetch{cfg: cfg}, nil
@@ -73,40 +87,73 @@ func (f *Fetch) Kind(maxAttempts int) durable.KindSpec {
 	return durable.KindSpec{
 		Kind: source.KindFetch, Version: source.FetchVersion, MinVersion: source.FetchVersion,
 		Steps: []durable.Step{{Name: stepFetch, Run: func(ctx context.Context, sc durable.StepContext) ([]byte, error) {
-			return nil, f.run(ctx, sc.Operation.Input, sc.Operation.Failures+1 >= maxAttempts)
+			return nil, f.run(ctx, sc.Operation, sc.Operation.Failures+1 >= maxAttempts)
 		}}},
 	}
 }
 
-// run gets the pack of the snapshot that input names. The step can run again after
-// each stop: a snapshot at its end is not fetched again.
-func (f *Fetch) run(ctx context.Context, input []byte, last bool) error {
-	in, err := source.DecodeFetchInput(input)
+// errMismatch reports a record that is not the record of the operation.
+var errMismatch = errors.New("the source snapshot is not the snapshot of the operation")
+
+// work is what one operation fetches.
+type work struct {
+	in       source.FetchInput
+	fence    namespace.Fence
+	snapshot source.Snapshot
+}
+
+// read returns the work of the operation, from the records of the stores.
+func (f *Fetch) read(ctx context.Context, op durable.Operation) (work, error) {
+	var none work
+
+	in, err := source.DecodeFetchInput(op.Input)
 	if err != nil {
-		return durable.Permanent(err)
+		return none, durable.Permanent(err)
+	}
+
+	if op.Key != source.FetchKey(in.Snapshot) {
+		return none, durable.Permanent(errMismatch)
 	}
 
 	ns, err := f.cfg.Namespaces.NamespaceByID(ctx, in.NamespaceID)
 	if err != nil {
-		return permanentWhen(namespace.ErrNotFound, fmt.Errorf("read the namespace of a fetch: %w", err))
+		return none, permanentWhen(namespace.ErrNotFound, fmt.Errorf("read the namespace of a fetch: %w", err))
 	}
 
-	snapshot, err := f.cfg.Store.Get(ctx, ns.Name, in.Snapshot)
+	s, err := f.cfg.Store.Get(ctx, ns.Name, in.Snapshot)
 	if err != nil {
-		return permanentWhen(source.ErrNotFound, fmt.Errorf("read the snapshot of a fetch: %w", err))
+		return none, permanentWhen(source.ErrNotFound, fmt.Errorf("read the snapshot of a fetch: %w", err))
 	}
 
-	if snapshot.Ready {
+	// Defense in depth: the store reads the snapshot by its ID and its namespace.
+	// This check stays so that a store with a wrong query cannot write the code of
+	// one namespace into another.
+	if s.ID != in.Snapshot || s.NamespaceID != in.NamespaceID || s.Request.Namespace != ns.Name {
+		return none, durable.Permanent(errMismatch)
+	}
+
+	return work{
+		in: in, fence: namespace.Fence{Namespace: ns.Name, FailoverVersion: ns.FailoverVersion}, snapshot: s,
+	}, nil
+}
+
+// run gets the pack of the snapshot that the operation names. The step can run again
+// after each stop: a snapshot at its end is not fetched again.
+func (f *Fetch) run(ctx context.Context, op durable.Operation, last bool) error {
+	w, err := f.read(ctx, op)
+	if err != nil {
+		return err
+	}
+
+	if w.snapshot.Ready {
 		return nil
 	}
 
-	if snapshot.Failed != "" {
-		return durable.Permanent(fmt.Errorf("%w: %s", source.ErrFetchFailed, snapshot.Failed))
+	if w.snapshot.Failed != "" {
+		return durable.Permanent(fmt.Errorf("%w: %s", source.ErrFetchFailed, w.snapshot.Failed))
 	}
 
-	fence := namespace.Fence{Namespace: ns.Name, FailoverVersion: ns.FailoverVersion}
-
-	err = f.store(ctx, in, &snapshot, fence)
+	err = f.store(ctx, w.in, &w.snapshot, w.fence)
 	if err == nil {
 		return nil
 	}
@@ -118,7 +165,7 @@ func (f *Fetch) run(ctx context.Context, input []byte, last bool) error {
 		return err
 	}
 
-	if failErr := f.cfg.Store.Fail(ctx, in.Snapshot, reason, fence); failErr != nil {
+	if failErr := f.cfg.Store.Fail(ctx, w.in.Snapshot, reason, w.fence); failErr != nil {
 		return fmt.Errorf("record the failure of a fetch: %w", errors.Join(failErr, err))
 	}
 
@@ -136,14 +183,13 @@ func permanentWhen(final, err error) error {
 
 // errContentNeeded reports a source filter that wants content that this server
 // cannot get.
-var errContentNeeded = fmt.Errorf("%w: the source filter of the namespace allows submodules or Git LFS files, or "+
-	"fails on a denied one. This server cannot get them. Remove these fields from the source filter and start the "+
-	"job again", source.ErrFetchFailed)
+var errContentNeeded = errors.New("this server release cannot get submodules or Git LFS objects. Remove submodules, " +
+	"largeFiles and failOnDenied from the source filter of the namespace, and start the job again")
 
 // store gets the pack, stores it and makes the snapshot ready.
 func (f *Fetch) store(ctx context.Context, in source.FetchInput, s *source.Snapshot, fence namespace.Fence) error {
 	if len(s.Request.Filter.Submodules) != 0 || len(s.Request.Filter.LargeFiles) != 0 || s.Request.Filter.FailOnDenied {
-		return errContentNeeded
+		return source.Failed(errContentNeeded.Error(), errContentNeeded)
 	}
 
 	// Each attempt has a blob of its own, so a late worker never changes a pack
@@ -170,7 +216,7 @@ func (f *Fetch) store(ctx context.Context, in source.FetchInput, s *source.Snaps
 		// on its way. The snapshot can name the blob then, so the blob stays. The
 		// next attempt finds a ready snapshot, and the sweep deletes a blob that no
 		// snapshot names.
-		return fmt.Errorf("record the pack of a fetch: %w", err)
+		return fmt.Errorf("%w: %w", errRecord, err)
 	}
 
 	return nil
@@ -184,12 +230,15 @@ func (f *Fetch) discard(ctx context.Context, ref Ref) {
 
 	if err := f.cfg.Blobs.Delete(ctx, ref); err != nil {
 		f.cfg.Logger.WarnContext(ctx, "cannot delete the pack of a failed fetch, so it stays for the sweep",
-			slog.String("snapshot", ref.Snapshot), slog.Any("error", err))
+			slog.String("snapshot", ref.Snapshot), slog.String("error", durable.ErrorClass(err)))
 	}
 }
 
 // errStore reports a pack that the blob store did not take.
 var errStore = errors.New("the server could not store the code")
+
+// errRecord reports a pack that the database did not record.
+var errRecord = errors.New("the server could not record the code")
 
 // errStopped ends the write of a pack whose fetch failed.
 var errStopped = errors.New("the fetch of the code ended")
@@ -198,28 +247,47 @@ var errStopped = errors.New("the fetch of the code ended")
 func (f *Fetch) transfer(
 	ctx context.Context, in source.FetchInput, r source.Request, ref Ref,
 ) (int64, string, error) {
+	// The Getter bounds the network only. This limit also ends a blob store that
+	// takes no more data.
+	ctx, cancel := context.WithTimeout(ctx, f.cfg.Timeout)
+	defer cancel()
+
+	var putErr error
+
 	pr, pw := io.Pipe()
-	done := make(chan error, 1)
+	done := make(chan struct{})
 
 	go func() {
-		err := f.cfg.Blobs.Put(ctx, ref, pr)
-		if err != nil {
-			err = fmt.Errorf("%w: %w", errStore, err)
-		}
+		defer close(done)
 
 		// The Git host sends no more after this. A blob store that ended with no
 		// error and did not read the whole pack fails the fetch too.
-		done <- errors.Join(err, pr.CloseWithError(errors.Join(errStore, err)))
+		putErr = f.put(ctx, ref, pr)
+		putErr = errors.Join(putErr, pr.CloseWithError(errors.Join(errStore, putErr)))
 	}()
 
-	size, sum, err := f.cfg.Getter(in).Fetch(ctx, r, pw)
-	if err != nil {
+	// A panic of the Getter also ends the write. After a complete pack, this does
+	// nothing.
+	defer func() {
 		pw.CloseWithError(errStopped)
-	} else {
-		err = pw.Close()
+		<-done
+	}()
+
+	counted := &meter{to: pw, sum: sha256.New(), size: 0}
+
+	size, sum, err := f.cfg.Getter(in).Fetch(ctx, r, counted)
+	if err == nil {
+		err = counted.check(size, sum)
 	}
 
-	putErr := <-done
+	if err == nil {
+		err = pw.Close()
+	} else {
+		pw.CloseWithError(errStopped)
+	}
+
+	<-done
+
 	// An error of the store ends the fetch, so the store is the cause of both.
 	if putErr != nil && (err == nil || errors.Is(err, errStore)) {
 		return 0, "", putErr
@@ -232,19 +300,83 @@ func (f *Fetch) transfer(
 	return size, sum, nil
 }
 
+// put writes the pack in r to the blob ref. It runs in a goroutine of its own, where
+// a panic would stop the server, so it returns a panic as an error.
+func (f *Fetch) put(ctx context.Context, ref Ref, r io.Reader) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = fmt.Errorf("%w: panic: %v", errStore, v)
+		}
+	}()
+
+	if err = f.cfg.Blobs.Put(ctx, ref, r); err != nil {
+		return fmt.Errorf("%w: %w", errStore, err)
+	}
+
+	return nil
+}
+
+// errMeter reports a Getter whose answer is not about the bytes that it sent.
+var errMeter = errors.New("the size or the hash of the code is not the one of the bytes that arrived")
+
+// meter counts and hashes the bytes of a pack, and refuses a pack above the limit.
+//
+// Defense in depth: the Getter has the same limit and computes the same values. The
+// meter stays so that a Getter without them cannot fill the blob store, or record a
+// hash that the blob does not have.
+type meter struct {
+	to   io.Writer
+	sum  hash.Hash
+	size int64
+}
+
+// Write implements io.Writer.
+func (m *meter) Write(p []byte) (int, error) {
+	if int64(len(p)) > source.MaxPack-m.size {
+		return 0, source.ErrTooLarge
+	}
+
+	n, err := m.to.Write(p)
+	m.size += int64(n)
+	m.sum.Write(p[:n])
+
+	if err != nil {
+		return n, fmt.Errorf("write the pack: %w", err)
+	}
+
+	return n, nil
+}
+
+func (m *meter) check(size int64, sum string) error {
+	if size != m.size || sum != hex.EncodeToString(m.sum.Sum(nil)) {
+		return errMeter
+	}
+
+	return nil
+}
+
 // reasonOf returns the reason of a fetch that ends with err, and an empty text
-// when the operation must run again. Only the errors that the port calls final
-// give their text to the job: another error can name an address of the server, and
-// the log has it.
+// when the operation must run again. Each text is fixed or of a source.FailedError:
+// the text of another error can name an address of the server, and the record of the
+// operation has it.
 func reasonOf(err error, last bool) string {
+	var failed *source.FailedError
+
 	switch {
-	case errors.Is(err, source.ErrFetchFailed), errors.Is(err, source.ErrTooLarge),
-		errors.Is(err, portsource.ErrInvalid):
-		return visibleText(err.Error())
+	case errors.As(err, &failed):
+		return visibleText(failed.Text())
+	case errors.Is(err, source.ErrFetchFailed):
+		return "the server cannot get the code from the Git host"
+	case errors.Is(err, source.ErrTooLarge):
+		return fmt.Sprintf("the code is too large. A pack can have at most %d bytes", source.MaxPack)
+	case errors.Is(err, portsource.ErrInvalid):
+		return "the request for the code is not valid"
 	case !last:
 		return ""
 	case errors.Is(err, errStore):
-		return "the server could not store the code, after too many attempts"
+		return errStore.Error() + ", after too many attempts"
+	case errors.Is(err, errRecord):
+		return errRecord.Error() + ", after too many attempts"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "the Git host did not send the code in time, after too many attempts"
 	default:

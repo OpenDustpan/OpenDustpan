@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -300,6 +301,10 @@ func forgeCases() []portCase {
 		row("no connection with the ID", open(forge.ErrConnectionNotFound), classFailed,
 			forge.ErrConnectionNotFound),
 		row("the forge refuses the credential of the connection", open(forge.ErrAuth), classFailed, forge.ErrAuth),
+		row("the key of the connection does not open", open(fmt.Errorf("%w: %w: connect to %s", forge.ErrAuth,
+			forge.ErrKeyNotOpened, privateAddress)), classFailed, forge.ErrKeyNotOpened),
+		row("the address of the forge is refused", token(fmt.Errorf("%w: %w: %s", forge.ErrAuth,
+			forge.ErrAddressRefused, privateAddress)), classFailed, forge.ErrAddressRefused),
 		row("the forge does not answer for the connection", open(forge.ErrUnavailable), classRetry,
 			forge.ErrUnavailable),
 		row("an unknown error of the connections", open(io.ErrClosedPipe), classRetry, io.ErrClosedPipe),
@@ -403,6 +408,10 @@ func runPortCase(t *testing.T, tt *portCase) {
 	h.wantClass(t, res, tt.want)
 	wantErrors(t, res.err, tt.is, tt.status)
 
+	if tt.want == classFailed {
+		wantText(t, res.err)
+	}
+
 	if n := len(host.requests()); n != tt.requests {
 		t.Errorf("the Git host got %d requests, want %d", n, tt.requests)
 	}
@@ -413,6 +422,23 @@ func runPortCase(t *testing.T, tt *portCase) {
 
 	if tt.maxPack != 0 && int64(len(res.pack)) > tt.maxPack {
 		t.Errorf("the writer got %d bytes, more than the limit of %d", len(res.pack), tt.maxPack)
+	}
+}
+
+// privateAddress is an address that no text for a job has.
+const privateAddress = "10.2.3.4"
+
+// wantText fails the test when err has no text for the job, or a text with an address.
+func wantText(t *testing.T, err error) {
+	t.Helper()
+
+	var failed *source.FailedError
+	if !errors.As(err, &failed) {
+		t.Fatalf("Fetch = %v, want a FailedError", err)
+	}
+
+	if text := failed.Text(); text == "" || strings.Contains(text, privateAddress) {
+		t.Errorf("the text for the job = %q, want one with no address", text)
 	}
 }
 
