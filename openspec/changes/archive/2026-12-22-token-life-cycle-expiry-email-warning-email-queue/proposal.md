@@ -8,22 +8,14 @@ Roadmap: `docs/roadmap.md:171` (Send expiry warning email through SMTP queue.).
 
 **Persona: developer.** A Developer uses a personal access token with the Pulumi CLI and OpenTofu. When the token ends, the next run stops with a 401. The Developer wants an email before that day, not after.
 
-The earlier draft of this change specified its own email queue: a table of rows with the states queued, sending, retry, sent and failed, its own retry rule and its own audit kind. Main already has that model, in `pkg/notify`: an outbox of notifications, a delivery for each recipient with leases, retries and states, and a port for the personal contacts of a person. This change adds only what main lacks: the notification type, the job that finds the tokens, and the dependencies that the delivery to a person needs.
+This change is the first part of that work: the server finds each token that expires soon and records one warning for its owner in the notification outbox. **It sends no email.** The delivery to a person needs the contacts of a person, the routing of `Recipients`, an SMTP sender and its settings. #4153 stays open for all four.
 
 The user path this change must make work:
 
-1. **API.** An administrator sets the SMTP relay and sender as installation settings (a dependency, see below).
-2. **CLI.** Developer uses a personal access token that expires in less than 14 days.
-3. **Email.** The server sends one email at 14 days and one at 3 days before the expiry to the verified address of the Developer.
-4. **Docs page.** Developer and administrator read the access tokens guide for the warnings, the two times and the SMTP dependency.
-5. **API.** The Developer rotates the token and gets no more warnings for the old one.
-
-Errors the person may hit, and the one command that helps:
-
-| Error | What the answer says | The command that helps |
-| --- | --- | --- |
-| The installation has no SMTP settings | The delivery of the warning is skipped with a reason. The audit entry and the delivery record name the reason. | `GET /api/dustpan/v1/settings` |
-| The Developer has no verified email address | The delivery is skipped with the reason "no contact". | `GET /api/dustpan/v1/me/tokens?status=expiring` |
+1. **CLI.** Developer uses a personal access token that expires in 14 days or less.
+2. **Server.** The hourly check records one warning at the level soon and one at the level imminent, for the owner of the token.
+3. **Docs page.** Developer and administrator read in the access tokens guide when the server records a warning, and that this release sends no email.
+4. **API.** The Developer finds the expiring tokens with `GET /api/dustpan/v1/me/tokens?status=expiring` and rotates the token. The next checks skip the old token.
 
 ## What Changes
 
@@ -31,15 +23,14 @@ Errors the person may hit, and the one command that helps:
 - Add a service `internal/tokenwarnsvc` (NEW). It lists the active personal tokens that expire within `accesstoken.ExpiryWarningSoon`, computes `accesstoken.WarningFor` for each, and appends one notification for each token and level through `notify.Outbox.Append`. The scope is `audit.ServerScope`. The recipient is `Recipient{Principal: <owner>}`. The dedupe key is the token ID, the level and the expiry time, so a repeat of the job, a second instance and a restart append nothing new, and a rotation that moves the expiry gives a new key.
 - Add one durable schedule kind for the service in `pkg/dustpan/schedules.go`, next to `kindInactivity`, once for all instances (the same way as the inactivity sweep).
 - The notification holds the token ID, the token name, the expiry time and the level in `Attributes`, and a fixed summary. It holds no secret and no prefix of one. Retry, lease, delivery state and the audit of a delivery come from `pkg/notify`, not from this change.
-- Write the page in `docs/guides/access-tokens.md` and the notification type in the notification reference.
+- Run the job as the housekeeping principal `housekeeping:token-sweep`. It needs `server:manage-token-policy` on the installation, before the scan and before each write.
+- Write the section in `docs/guides/access-tokens.md` and the notification type in the notification reference.
 
-Depends on (gaps on main, see "What main already does"):
+Moved to #4153 (not part of this change):
 
-- `chat-a2-outbox-deliveries-dispatcher` for the dispatcher. It routes to subscriptions only and ignores `Recipients`.
-- A change that routes a notification with `Recipients` to the personal contacts of a person, with an implementation of `notify.Contacts` (`ContactsOf`), and an email `Sender` that uses SMTP. No change in `openspec/changes` specifies these.
-- The SMTP installation settings and the verified email address of a person. No setting name is declared on main.
-
-The e2e step cannot run until these four exist. The tasks mark it BLOCKED.
+- The routing of a notification with `Recipients` to the contacts of a person, with an implementation of `notify.Contacts` (`ContactsOf`).
+- The email sender over SMTP (#2945), its installation settings, and the verified email address of a person.
+- The delivery record with the reason of a skipped email, and the e2e step that reads the two emails.
 
 Out of scope:
 
@@ -51,13 +42,13 @@ Out of scope:
 
 ## Usability
 
-- The Developer gets two emails for one token, and none for a token that is already ended or rotated.
-- An administrator sees a skipped delivery and its reason in the delivery records of `pkg/notify`, not in a second place.
-- Quiet hours apply to a personal notice of severity `info` and `warning` (see the ADR check). The change uses `warning` for the first level and `critical` for the second, so the 3-day email goes at once. This is a use of the existing rule, and it is listed under the open points.
+- The Developer gets no email in this release. The guide says so, and names the request that lists the expiring tokens.
+- An administrator sees a denied run in the audit log, in the scope `@server`.
+- The first level has the severity `warning` and the second the severity `critical`. The rule for quiet hours applies when a delivery to a person exists.
 
 ## What main already does
 
-Each fact names its file, line and function on main. The change specifies only the difference.
+Each fact names its file, line and function on main. The change specifies only the difference. The lines are those of the draft, before the job was on main.
 
 - The notification model has `Notification` with `Recipients`, `DedupeKey`, `Scope` and `Attributes`, and the catalog of types. The last types are `sign-in.locked`, `membership.mass-removal` and `sink.test`. (`pkg/notify/notify.go:257-273`, `:95-136`)
 - `Outbox.Append` stores in one transaction and skips a notification with a stored scope and dedupe key. (`pkg/notify/ports.go:36-46`)
@@ -81,7 +72,7 @@ Each quote is copied from the file in `docs/adr/`. The chains come from `docs/ad
 
 - Decision that applies: 11. Changed by: ADR 69 extends decisions 2 and 11; ADR 212 extends decision 11; ADR 354 extends. Current rule: this ADR, with ADR 69, 70, 212, 237, 354, 373.
 - Quote: "an email to the owner of the token. This needs SMTP settings."
-- Effect: this change is the email of decision 11. The owner of the token is the recipient.
+- Effect: this change records the warning that the email of decision 11 needs. The email itself stays on #4153. The owner of the token is the recipient.
 - Conflict: none.
 
 **ADR 69: Token lifetime and session defaults** (not owner-tagged).

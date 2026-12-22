@@ -507,6 +507,33 @@ func TestMoveDevDataKeepsTheCopiesUntilTheNewDatabaseExists(t *testing.T) {
 	}
 }
 
+// TestMoveDevDatabaseHoldsTheLock proves that no dev server can open the
+// database while dev reset moves it: the server would write to the copy.
+//
+// Removal test: move the data after WithStoredInstallationKind.
+func TestMoveDevDatabaseHoldsTheLock(t *testing.T) {
+	t.Parallel()
+
+	dir := resetTestDir(t, installation.KindDev)
+	db := filepath.Join(dir, devDBName)
+	tries := 0
+
+	moved, err := moveDevDatabase(t.Context(), dir, db, func(from, to string) error {
+		if from == db {
+			tries++
+
+			if _, openErr := sqlite.Open(t.Context(), db); !errors.Is(openErr, sqlite.ErrInUse) {
+				t.Errorf("open in the move = %v, want ErrStoreInUse", openErr)
+			}
+		}
+
+		return os.Rename(from, to)
+	})
+	if err != nil || tries != 1 || len(moved) == 0 {
+		t.Fatalf("move = %v, %v after %d tries; want the database moved", moved, err, tries)
+	}
+}
+
 // TestMoveDevDataFailedRenameKeepsEveryCopy makes the rename of the blob
 // directory fail. The database moved, and every copy of the reset before stays
 // under the old suffix. The error names the failed path, the moved path and the
@@ -790,7 +817,9 @@ func namesKept(entries []audit.Entry, kept string) bool {
 		}
 
 		for _, change := range entries[i].Changes {
-			if change.Key == "dev-reset-kept" && slices.Contains(strings.Split(change.New, ", "), kept) {
+			// The key is not a setting, so it names no layer.
+			if change.Key == "dev-reset-kept" && change.Layer == "" &&
+				slices.Contains(strings.Split(change.New, ", "), kept) {
 				return true
 			}
 		}

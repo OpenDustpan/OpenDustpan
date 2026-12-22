@@ -2839,7 +2839,7 @@ CREATE UNIQUE INDEX jobs_list ON jobs USING btree (namespace_id, seq);
 
 CREATE UNIQUE INDEX jobs_one_change ON jobs USING btree (unit_id) WHERE (current_changes AND (state = ANY (ARRAY['dispatched'::text, 'running'::text, 'canceling'::text])));
 
-CREATE INDEX jobs_open ON jobs USING btree (namespace_id, state) WHERE (state <> ALL (ARRAY['succeeded'::text, 'failed'::text, 'canceled'::text, 'rejected'::text, 'expired'::text]));
+CREATE INDEX jobs_open ON jobs USING btree (namespace_id, state) WHERE (state <> ALL (ARRAY['succeeded'::text, 'failed'::text, 'canceled'::text, 'rejected'::text, 'expired'::text, 'blocked'::text]));
 
 CREATE INDEX jobs_unit ON jobs USING btree (unit_id, seq);
 
