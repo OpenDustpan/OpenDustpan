@@ -66,7 +66,7 @@ var groupFields = map[gate.Group]string{ //nolint:gochecknoglobals // A constant
 	gate.GroupUnit:      `{"tool": String, "collection": String, "labels": Set<String>}`,
 	gate.GroupOperation: `{"kind": String}`,
 	gate.GroupChange: `{"available": Bool, "inputKeys": Set<String>, "secretKeys": Set<String>, ` +
-		`"truncatedKeys": Set<String>, "paths": Set<String>}`,
+		`"truncatedKeys": Set<String>}`,
 	gate.GroupPlan: `{"available": Bool, "add": Long, "change": Long, "replace": Long, "destroy": Long, ` +
 		`"resourceTypes": Set<String>}`,
 	gate.GroupCost:   `{"available": Bool, "deltaMonthly": Long, "totalMonthly": Long, "currency": String}`,
@@ -242,7 +242,7 @@ func pathsType(pathSets []gate.ID) string {
 
 	record.WriteString("}")
 
-	return `{"available": Bool, "touches": ` + record.String() + `, "only": ` + record.String() + `}`
+	return `{"available": Bool, "changed": Set<String>, "touches": ` + record.String() + `, "only": ` + record.String() + `}`
 }
 
 // accessSchemaText returns the Cedar schema of the access schema, with one

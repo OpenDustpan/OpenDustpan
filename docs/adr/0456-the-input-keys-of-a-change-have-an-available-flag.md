@@ -4,7 +4,9 @@ Status: proposed until the project owner confirms · 2026-12-22
 
 Changes:
 
-- Changes ADR 226 decision 4: the group `change` has the flag `available`.
+- Changes ADR 226 decision 2: the move of `change.paths` gives a new minor version, because no tag shipped the version 1.0.
+- Changes ADR 226 decision 4: the group `change` has the flag `available`, and the changed paths are in the group `paths`.
+- Changes ADR 226 decisions 13 and 14: the name `paths.changed` replaces `change.paths`.
 - Extends ADR 226 decision 3: the flag rule holds for the input keys and for the changed paths.
 
 ## Context
@@ -36,11 +38,12 @@ gate reads the keys.
    does not know the input keys, `change.available` is `false`, the three sets
    are empty, and the evaluation goes on. A runner job that applies a commit
    has `change.available == false`.
-2. **The flag of the changed paths is `paths.available`.** The field
-   `change.paths` keeps its name (ADR 226 decision 13). `paths.available` tells
-   whether the server knows the changed paths, as for `paths.touches` and
-   `paths.only`. A condition that reads `change.paths` thus names
-   `context.paths.available`.
+2. **The changed paths are in the group `paths`.** The new field
+   `paths.changed` replaces `change.paths`. `paths.available` tells whether the
+   server knows them, as for `paths.touches` and `paths.only`. One flag then
+   answers one question. ADR 226 decision 13 is an owner decision and has the
+   name `change.paths` in its text. Only the name changes. The match of the
+   globs, `paths.touches` and `paths.only` stay as they are.
 3. **The save refuses, it does not only warn.** A condition that reads a field
    names the flag of that field in the same clause. A condition cannot use
    `context` as a whole value, because the save then cannot see which facts it
@@ -51,8 +54,8 @@ gate reads the keys.
 5. **The schema version is 1.1.** The fact schemas of `change.propose`,
    `change.planned` and `change.apply` have the version 1.1. No tag shipped the
    version 1.0, so the server has no conversion. An evaluation at one of
-   these points checks each stored gate again, and a gate that does not pass
-   counts as a gate in error.
+   these points applies the rules of the save to each stored gate, and a gate
+   that does not pass them counts as a gate in error.
 
 ## Consequences
 

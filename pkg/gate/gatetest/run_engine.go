@@ -406,13 +406,13 @@ func runPathSetAttributes(t *testing.T, e gate.Engine) {
 	)}}
 	only := plannedFacts(func(f *gate.Facts) {
 		f.Paths = gate.PathFacts{
-			Available: true, Touches: map[gate.ID]bool{"network": true, "docs": false},
+			Available: true, Changed: nil, Touches: map[gate.ID]bool{"network": true, "docs": false},
 			Only: map[gate.ID]bool{"network": true, "docs": false},
 		}
 	})
 	mixed := plannedFacts(func(f *gate.Facts) {
 		f.Paths = gate.PathFacts{
-			Available: true, Touches: map[gate.ID]bool{"network": true, "docs": true},
+			Available: true, Changed: nil, Touches: map[gate.ID]bool{"network": true, "docs": true},
 			Only: map[gate.ID]bool{"network": false, "docs": false},
 		}
 	})
@@ -689,17 +689,17 @@ func runCheckRefusesUnreadAvailable(t *testing.T, e gate.Engine) {
 		`context.change.inputKeys.contains("cidr")`,
 		`!context.change.secretKeys.contains("password")`,
 		"!context.change.truncatedKeys.isEmpty()",
-		`context.change.paths.contains("main.tf")`,
+		`context.paths.changed.contains("main.tf")`,
 		// The whole context hides which fact the condition reads.
 		`{"a": context}.a.change.inputKeys.contains("cidr")`,
 		`(if true then context else context).change.inputKeys.contains("cidr")`,
 		`{"a": context}["a"]["cost"]["deltaMonthly"] > 10000`,
 		"context == context",
 		// A read of the whole group reads each field of it.
-		"context.change.available && context.change == context.change",
+		"context.change.available && context.paths == context.paths",
 		// The flag of another group does not count.
 		`context.paths.available && context.change.inputKeys.contains("cidr")`,
-		`context.change.available && context.change.paths.contains("main.tf")`,
+		`context.change.available && context.paths.changed.contains("main.tf")`,
 	} {
 		checkRefused(t, e, planned, gatePolicy(pid(fx.acme, "no-flag"), pointPlanned, condition, ""))
 	}

@@ -75,7 +75,6 @@ func plannedFacts() gate.Facts {
 			},
 			SecretKeys:    nil,
 			TruncatedKeys: nil,
-			Paths:         []string{"modules/net/main.tf"},
 		},
 		Plan: gate.PlanFacts{
 			Available: true, Add: 2, Change: 1, Replace: 0, Destroy: 1, ResourceTypes: []string{"aws:s3/bucket:Bucket"},
@@ -93,6 +92,7 @@ func plannedFacts() gate.Facts {
 		Dependents: gate.DependentFacts{Available: true, Count: 1, Units: []string{"opentofu:acme/net"}},
 		Paths: gate.PathFacts{
 			Available: true,
+			Changed:   []string{"modules/net/main.tf"},
 			Touches:   map[gate.ID]bool{"network": true},
 			Only:      map[gate.ID]bool{"network": true},
 		},

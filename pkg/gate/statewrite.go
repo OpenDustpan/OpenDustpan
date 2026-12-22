@@ -1004,16 +1004,11 @@ func renderMessage(template string, doc map[string]any) (string, error) {
 // count, so a message must not show it as one.
 func factUnavailable(doc map[string]any, path string) bool {
 	group, field, ok := strings.Cut(path, ".")
-	if !ok || field == "available" {
+	if !ok || !Group(group).HasAvailable() || field == "available" {
 		return false
 	}
 
-	flag := Group(group).FlagGroup(field)
-	if !flag.HasAvailable() {
-		return false
-	}
-
-	v, _ := lookup(doc, string(flag)+".available")
+	v, _ := lookup(doc, group+".available")
 	available, isBool := v.(bool)
 
 	return !isBool || !available

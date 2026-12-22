@@ -556,7 +556,7 @@ func caseDefaultRoundTrip(t *testing.T, e *env) {
 
 		d := gate.ApprovalDefault{
 			Scope: scope, Version: 0, Count: 2, FreshAuth: fa, Approvers: approvers,
-			Unless: `context.paths.available && context.change.paths.isEmpty()`, Reads: nil,
+			Unless: `context.paths.available && context.paths.changed.isEmpty()`, Reads: nil,
 		}
 		s := e.h.Store.Settings()
 

@@ -8,7 +8,7 @@
 
 ## 2. Implementation
 
-- [x] 2.1 Add the flag, and the flag of the changed paths, in pkg/gate/facts.go, pkg/gate/changeplanned.go and pkg/gate/cedargo/schema.go. Check: `go test ./pkg/gate/... -count=1`
+- [x] 2.1 Add the flag and move the changed paths in pkg/gate/facts.go, pkg/gate/changeplanned.go and pkg/gate/cedargo/schema.go. Check: `go test ./pkg/gate/... -count=1`
 - [x] 2.2 Set the version 1.1 in the starter pack of internal/gatepack. Check: `go test ./internal/gatepack -count=1`
 
 ## 3. Side effects

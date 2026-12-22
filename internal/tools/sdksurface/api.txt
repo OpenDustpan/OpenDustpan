@@ -3710,7 +3710,6 @@ func (pkg/gate.Facts).MarshalJSON() ([]byte, error)
 func (pkg/gate.FreshAuth).MarshalJSON() ([]byte, error)
 func (pkg/gate.Gate).PolicyID() pkg/gate.PolicyID
 func (pkg/gate.Gate).Ref() pkg/gate.ObjectRef
-func (pkg/gate.Group).FlagGroup(field string) pkg/gate.Group
 func (pkg/gate.Group).HasAvailable() bool
 func (pkg/gate.ID).IsBuiltin() bool
 func (pkg/gate.Outcome).Rule() (pkg/gate.ID, bool)
@@ -6319,7 +6318,7 @@ type pkg/gate.CarriedFrom struct{Revision int "json:\"revision\""; Digest string
 type pkg/gate.CarryOver string
 type pkg/gate.CarryOverSetting struct{Scope pkg/gate.Scope; Version int64; Value pkg/gate.CarryOver}
 type pkg/gate.Change struct{Point pkg/gate.DecisionPoint; Namespace pkg/namespace.Name; Ref pkg/gate.ChangeRef; Subject pkg/gate.Subject; Source pkg/gate.SourceFacts; Author string; Operation pkg/gate.OperationKind; Units []pkg/identity.Object; Holders []pkg/gate.Scope; PlanLock bool; BreakGlass string; Fence pkg/namespace.Fence; State *pkg/gate.StateChange; PathSets []pkg/gate.PathSet}
-type pkg/gate.ChangeFacts struct{Available bool "json:\"available\""; InputKeys []string "json:\"inputKeys\""; SecretKeys []string "json:\"secretKeys\""; TruncatedKeys []string "json:\"truncatedKeys\""; Paths []string "json:\"paths\""}
+type pkg/gate.ChangeFacts struct{Available bool "json:\"available\""; InputKeys []string "json:\"inputKeys\""; SecretKeys []string "json:\"secretKeys\""; TruncatedKeys []string "json:\"truncatedKeys\""}
 type pkg/gate.ChangeKind string
 type pkg/gate.ChangeRef struct{Kind pkg/gate.ChangeKind "json:\"kind\""; ID string "json:\"id\""}
 type pkg/gate.CheckError struct{Diagnostics []pkg/gate.Diagnostic}
@@ -6363,7 +6362,7 @@ type pkg/gate.OperationFacts struct{Kind pkg/gate.OperationKind "json:\"kind\""}
 type pkg/gate.OperationKind string
 type pkg/gate.Outcome string
 type pkg/gate.OwnershipRule struct{Scope pkg/gate.Scope; ID pkg/gate.ID; Version int64; Mode pkg/gate.Mode; Paths []string; When string; Approvers pkg/gate.Approvers; Count int; FreshAuth pkg/gate.FreshAuth; Reads []pkg/gate.ID}
-type pkg/gate.PathFacts struct{Available bool "json:\"available\""; Touches map[pkg/gate.ID]bool "json:\"touches\""; Only map[pkg/gate.ID]bool "json:\"only\""}
+type pkg/gate.PathFacts struct{Available bool "json:\"available\""; Changed []string "json:\"changed\""; Touches map[pkg/gate.ID]bool "json:\"touches\""; Only map[pkg/gate.ID]bool "json:\"only\""}
 type pkg/gate.PathSet struct{Scope pkg/gate.Scope; ID pkg/gate.ID; Version int64; Globs []string}
 type pkg/gate.PathSetVersion struct{Scope pkg/gate.Scope "json:\"scope\""; ID pkg/gate.ID "json:\"id\""; Version int64 "json:\"version\""}
 type pkg/gate.PlanFacts struct{Available bool "json:\"available\""; Add int64 "json:\"add\""; Change int64 "json:\"change\""; Replace int64 "json:\"replace\""; Destroy int64 "json:\"destroy\""; ResourceTypes []string "json:\"resourceTypes\""}

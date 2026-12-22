@@ -141,7 +141,6 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 					InputKeys:     []string{"plan"},
 					SecretKeys:    []string{"password", "token"},
 					TruncatedKeys: nil,
-					Paths:         nil,
 				},
 				Plan: gate.PlanFacts{
 					Available:     false,
@@ -163,7 +162,7 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 				ExternalChecks: gate.ExternalCheckFacts{Passed: nil, Failed: nil, Pending: nil, TimedOut: nil},
 				Quota:          gate.QuotaFacts{Available: false, MaxPercentUsed: 0, Exceeded: nil},
 				Dependents:     gate.DependentFacts{Available: false, Count: 0, Units: nil},
-				Paths:          gate.PathFacts{Available: false, Touches: nil, Only: nil},
+				Paths:          gate.PathFacts{Available: false, Changed: nil, Touches: nil, Only: nil},
 				Document:       gate.DocumentFacts{Truncated: nil},
 				State:          gate.StateFacts{Available: false, Resources: 0, Removed: nil},
 				Profile: gate.ProfileFacts{

@@ -143,17 +143,6 @@ func (g Group) HasAvailable() bool {
 		g == GroupPaths || g == GroupState
 }
 
-// FlagGroup returns the group whose flag available says whether the server
-// knows the field of g. It is g for each field but the paths of the group
-// change, which have the flag of the group paths.
-func (g Group) FlagGroup(field string) Group {
-	if g == GroupChange && field == "paths" {
-		return GroupPaths
-	}
-
-	return g
-}
-
 // GroupsOf returns the groups of the fact document of point, in a fixed
 // order.
 func GroupsOf(point DecisionPoint) []Group {
@@ -290,14 +279,14 @@ func (f Facts) MarshalJSON() ([]byte, error) {
 func factGroups(f *Facts) map[Group]any {
 	u, c, p, e := f.Unit, f.Change, f.Plan, f.ExternalChecks
 	u.Labels = set(u.Labels)
-	c.InputKeys, c.SecretKeys, c.TruncatedKeys, c.Paths = set(c.InputKeys), set(c.SecretKeys),
-		set(c.TruncatedKeys), set(c.Paths)
+	c.InputKeys, c.SecretKeys, c.TruncatedKeys = set(c.InputKeys), set(c.SecretKeys), set(c.TruncatedKeys)
 	p.ResourceTypes = set(p.ResourceTypes)
 	e.Passed, e.Failed, e.Pending, e.TimedOut = set(e.Passed), set(e.Failed), set(e.Pending), set(e.TimedOut)
 
 	q, d, paths, st, prof := f.Quota, f.Dependents, f.Paths, f.State, f.Profile
 	q.Exceeded = set(q.Exceeded)
 	d.Units = set(d.Units)
+	paths.Changed = set(paths.Changed)
 	paths.Touches, paths.Only = record(paths.Touches), record(paths.Only)
 	st.Removed = set(st.Removed)
 	prof.ImportsAdded = set(prof.ImportsAdded)
@@ -364,14 +353,12 @@ type OperationFacts struct {
 // ChangeFacts is the group change. It holds the keys of the inputs, never
 // a value. Available is false when the server does not know which inputs the
 // change edits, for example for a runner job that applies a commit. The sets are
-// then empty, and an empty set does not mean that no input changes. Paths holds
-// the changed paths. The flag of Paths is the flag available of the group paths.
+// then empty, and an empty set does not mean that no input changes.
 type ChangeFacts struct {
 	Available     bool     `json:"available"`
 	InputKeys     []string `json:"inputKeys"`
 	SecretKeys    []string `json:"secretKeys"`
 	TruncatedKeys []string `json:"truncatedKeys"`
-	Paths         []string `json:"paths"`
 }
 
 // PlanFacts is the group plan. At state.write, Available is always false.
@@ -449,12 +436,13 @@ type DependentFacts struct {
 	Units []string `json:"units"`
 }
 
-// PathFacts is the group paths. Available is false when the server does not know
-// the changed paths. It is also the flag of change.paths. Touches and Only hold one entry for each
+// PathFacts is the group paths. Changed holds the changed paths. Available is
+// false when the server does not know them. Touches and Only hold one entry for each
 // path set that holds for the unit, by path set ID. Go computes them
 // before any truncation.
 type PathFacts struct {
 	Available bool        `json:"available"`
+	Changed   []string    `json:"changed"`
 	Touches   map[ID]bool `json:"touches"`
 	Only      map[ID]bool `json:"only"`
 }
@@ -530,9 +518,7 @@ type AccessUnitFacts struct {
 // Producer gives one group of facts. Each group has one producer, with a
 // conformance suite.
 type Producer interface {
-	// Group returns the group that the producer fills. The producer of the group
-	// paths also fills Change.Paths, whose flag is Paths.Available, and the
-	// caller drops the paths that another producer gives.
+	// Group returns the group that the producer fills.
 	Group() Group
 	// Produce fills the group of the producer in f, for the unit of c at
 	// index unit. The caller gives each producer its own fresh zero *Facts,

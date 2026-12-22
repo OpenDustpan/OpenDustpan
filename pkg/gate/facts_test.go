@@ -208,12 +208,12 @@ func TestPathSetTruncation(t *testing.T) {
 	t.Parallel()
 
 	f := plannedFacts()
-	f.Change.Paths = nil
-	f.Document.Truncated = []string{"change.paths"}
+	f.Paths.Changed = nil
+	f.Document.Truncated = []string{"paths.changed"}
 
 	computed := gate.PolicyID{Scope: unitScope(t), ID: "network"}
 	missing := gate.PolicyID{Scope: unitScope(t), ID: "missing"}
-	const trimmed = `context.document.truncated.contains("change.paths") && context.change.paths.isEmpty() && `
+	const trimmed = `context.document.truncated.contains("paths.changed") && context.paths.changed.isEmpty() && `
 
 	policies := gate.PolicySet{
 		Schema: gate.Schema{Version: f.Schema, PathSets: []gate.ID{"network"}},
@@ -252,7 +252,7 @@ func TestPathSetTruncation(t *testing.T) {
 
 	check(computed)
 
-	f.Paths = gate.PathFacts{Available: false, Touches: nil, Only: nil}
+	f.Paths = gate.PathFacts{Available: false, Changed: nil, Touches: nil, Only: nil}
 	check(missing)
 
 	var doc gate.Facts

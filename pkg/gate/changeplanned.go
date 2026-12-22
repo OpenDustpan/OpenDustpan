@@ -11,7 +11,8 @@ import (
 )
 
 // schemaOf returns the version of the fact schema of point. The minor version 1
-// of the points of a change has the flag change.available.
+// of the points of a change has the flag change.available, and holds the changed
+// paths in the group paths.
 func schemaOf(point DecisionPoint) SchemaVersion {
 	minor := 0
 	if slices.Contains([]DecisionPoint{PointChangePropose, PointChangePlanned, PointChangeApply}, point) {
@@ -364,10 +365,7 @@ type producedGroup struct {
 // of a producer stays. The service fills the groups that are not in the table.
 func setGroup(f *Facts, g Group, made *Facts) {
 	groups := map[Group]producedGroup{
-		GroupChange: {known: made.Change.Available, keep: func() {
-			made.Change.Paths = f.Change.Paths
-			f.Change = made.Change
-		}},
+		GroupChange:         {known: made.Change.Available, keep: func() { f.Change = made.Change }},
 		GroupExternalChecks: {known: true, keep: func() { f.ExternalChecks = made.ExternalChecks }},
 		GroupPlan:           {known: made.Plan.Available, keep: func() { f.Plan = made.Plan }},
 		GroupCost:           {known: made.Cost.Available, keep: func() { f.Cost = made.Cost }},
@@ -378,10 +376,7 @@ func setGroup(f *Facts, g Group, made *Facts) {
 		},
 		GroupQuota:      {known: made.Quota.Available, keep: func() { f.Quota = made.Quota }},
 		GroupDependents: {known: made.Dependents.Available, keep: func() { f.Dependents = made.Dependents }},
-		GroupPaths: {
-			known: made.Paths.Available,
-			keep:  func() { f.Paths, f.Change.Paths = made.Paths, made.Change.Paths },
-		},
+		GroupPaths:      {known: made.Paths.Available, keep: func() { f.Paths = made.Paths }},
 	}
 
 	if p, ok := groups[g]; ok && p.known {
@@ -558,7 +553,7 @@ func fitDocument(f *Facts) (map[string]any, error) {
 	sets := []factSet{
 		{path: "change.inputKeys", values: &f.Change.InputKeys},
 		{path: "change.secretKeys", values: &f.Change.SecretKeys},
-		{path: "change.paths", values: &f.Change.Paths},
+		{path: "paths.changed", values: &f.Paths.Changed},
 		{path: "plan.resourceTypes", values: &f.Plan.ResourceTypes},
 		{path: "dependents.units", values: &f.Dependents.Units},
 	}

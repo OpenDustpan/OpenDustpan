@@ -28,7 +28,7 @@ Evidence for the claims above:
 ## What Changes
 
 - The fact group `change` gets the field `available`.
-- A condition that reads `change.paths` must read `paths.available`.
+- The field `change.paths` moves to `paths.changed`, because `paths.available` already says whether the server knows the changed paths.
 - The evaluation of a change goes on when the server does not know the input keys.
 - The fact schemas of `change.propose`, `change.planned` and `change.apply` have the version 1.1.
 
@@ -62,10 +62,10 @@ Each quote is copied from the file in `docs/adr/`.
 
 **ADR 226: Facts: typed, versioned fact documents** (owner-tagged: decisions 3, 13).
 
-- Decisions that apply: 3, 4, 13, 14.
+- Decisions that apply: 2, 3, 4, 13, 14.
 - Quote: "A fact that a producer can fail to give belongs to a group with an `available` flag."
-- Effect: the group `change` gets the flag, and `change.paths` has the flag of the group `paths`.
-- Conflict: none with decisions 3 and 13. Decision 4 is not owner-tagged and does not agree with decision 3. ADR 456 changes it.
+- Effect: the group `change` gets the flag, and the changed paths go to the group that has their flag.
+- Conflict: yes, with the text of decision 13, which is owner-tagged. It says "The server matches the globs in Go against `change.paths`." This change renames the field to `paths.changed`. The match does not change. The owner decides on the new name with ADR 456, and the change does not merge before that. Decision 4 is not owner-tagged and does not agree with decision 3. Decision 2 says "A removed or changed field is a new major version." The move of the field is a minor version here, because no tag shipped 1.0. ADR 456 changes decisions 2, 4 and 14 also.
 
 **ADR 456: The input keys of a change have an available flag** (proposed until the project owner confirms).
 

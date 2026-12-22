@@ -48,7 +48,7 @@ func changeProducer(keys ...string) fakeProducer {
 // pathProducer says that each path set of the unit is touched.
 func pathProducer() fakeProducer {
 	return fakeProducer{group: gate.GroupPaths, fill: func(c gate.Change, _ int, f *gate.Facts) error {
-		f.Paths = gate.PathFacts{Available: true, Touches: map[gate.ID]bool{}, Only: map[gate.ID]bool{}}
+		f.Paths = gate.PathFacts{Available: true, Changed: nil, Touches: map[gate.ID]bool{}, Only: map[gate.ID]bool{}}
 		for i := range c.PathSets {
 			f.Paths.Touches[c.PathSets[i].ID] = true
 			f.Paths.Only[c.PathSets[i].ID] = false
@@ -81,7 +81,7 @@ func failingProducer(group gate.Group) fakeProducer {
 	return fakeProducer{group: group, fill: func(_ gate.Change, _ int, f *gate.Facts) error {
 		f.Plan.Available, f.Plan.Destroy = true, 99
 		f.Change.Available, f.Change.InputKeys = true, []string{"partial"}
-		f.Paths.Available, f.Change.Paths = true, []string{"partial.tf"}
+		f.Paths.Available, f.Paths.Changed = true, []string{"partial.tf"}
 
 		return errProducer
 	}}
@@ -372,9 +372,9 @@ func checkRecordedFacts(t *testing.T, f *gate.Facts) {
 			`"upstreamUnit":""}`,
 		gate.GroupUnit:           `{"tool":"opentofu","collection":"team","labels":["env=prod"]}`,
 		gate.GroupOperation:      `{"kind":"apply"}`,
-		gate.GroupChange:         `{"available":true,"inputKeys":["region"],"secretKeys":[],"truncatedKeys":[],"paths":[]}`,
+		gate.GroupChange:         `{"available":true,"inputKeys":["region"],"secretKeys":[],"truncatedKeys":[]}`,
 		gate.GroupPlan:           `{"available":true,"add":0,"change":0,"replace":0,"destroy":2,"resourceTypes":[]}`,
-		gate.GroupPaths:          `{"available":true,"touches":{"network":true},"only":{"network":false}}`,
+		gate.GroupPaths:          `{"available":true,"changed":[],"touches":{"network":true},"only":{"network":false}}`,
 		gate.GroupCost:           `{"available":false,"deltaMonthly":0,"totalMonthly":0,"currency":""}`,
 		gate.GroupQuota:          `{"available":false,"maxPercentUsed":0,"exceeded":[]}`,
 		gate.GroupDependents:     `{"available":false,"count":0,"units":[]}`,
@@ -450,6 +450,7 @@ func TestChangePlannedProducerFails(t *testing.T) {
 		return fakeProducer{group: gate.GroupPaths, fill: func(_ gate.Change, _ int, f *gate.Facts) error {
 			f.Paths = gate.PathFacts{
 				Available: true,
+				Changed:   nil,
 				Touches:   map[gate.ID]bool{},
 				Only:      map[gate.ID]bool{},
 			}
@@ -488,7 +489,7 @@ func TestChangePlannedProducerFails(t *testing.T) {
 
 			f := e.onlyRecord(t).Units[0].Facts
 			if f.Plan.Available || f.Plan.Destroy != 0 || len(f.Change.InputKeys) != 0 ||
-				f.Paths.Available || len(f.Change.Paths) != 0 {
+				f.Paths.Available || len(f.Paths.Changed) != 0 {
 				t.Fatalf("facts = %+v, want no partial value", f)
 			}
 
@@ -556,7 +557,7 @@ func TestChangePlannedPathsNeedTheirProducer(t *testing.T) {
 	e := newPlannedEnv(t, nil, fakeProducer{
 		group: gate.GroupChange, fill: func(_ gate.Change, _ int, f *gate.Facts) error {
 			f.Change.Available, f.Change.InputKeys = true, []string{"cidr"}
-			f.Change.Paths = []string{"main.tf"}
+			f.Paths.Changed = []string{"main.tf"}
 
 			return nil
 		},
@@ -566,7 +567,7 @@ func TestChangePlannedPathsNeedTheirProducer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if f := e.onlyRecord(t).Units[0].Facts; !f.Change.Available || f.Paths.Available || len(f.Change.Paths) != 0 {
+	if f := e.onlyRecord(t).Units[0].Facts; !f.Change.Available || f.Paths.Available || len(f.Paths.Changed) != 0 {
 		t.Fatalf("facts = %+v, want known keys and no paths", f)
 	}
 }
@@ -611,7 +612,7 @@ func TestChangePlannedDropsUnknownPaths(t *testing.T) {
 
 	e := newPlannedEnv(t, nil, fakeProducer{
 		group: gate.GroupPaths, fill: func(_ gate.Change, _ int, f *gate.Facts) error {
-			f.Change.Paths = []string{"stale.tf"}
+			f.Paths.Changed = []string{"stale.tf"}
 			f.Paths.Touches = map[gate.ID]bool{"network": true}
 
 			return nil
@@ -623,8 +624,7 @@ func TestChangePlannedDropsUnknownPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if f := e.onlyRecord(t).Units[0].Facts; f.Paths.Available || len(f.Change.Paths) != 0 ||
-		f.Paths.Touches["network"] {
+	if f := e.onlyRecord(t).Units[0].Facts.Paths; f.Available || len(f.Changed) != 0 || f.Touches["network"] {
 		t.Fatalf("paths = %+v, want not available, no path and no match", f)
 	}
 }
@@ -1206,13 +1206,13 @@ func TestChangePlannedTruncatesInOrder(t *testing.T) {
 	change := fakeProducer{group: gate.GroupChange, fill: func(_ gate.Change, _ int, f *gate.Facts) error {
 		f.Change.Available, f.Change.InputKeys, f.Change.SecretKeys = true, list(10), list(3000)
 		// The producer of another group cannot give the changed paths.
-		f.Change.Paths = list(1)
+		f.Paths.Changed = list(1)
 
 		return nil
 	}}
 	paths := fakeProducer{group: gate.GroupPaths, fill: func(c gate.Change, i int, f *gate.Facts) error {
 		err := pathProducer().fill(c, i, f)
-		f.Change.Paths = list(4000)
+		f.Paths.Changed = list(4000)
 		f.Paths.Only["network"] = true
 
 		return err
@@ -1225,7 +1225,7 @@ func TestChangePlannedTruncatesInOrder(t *testing.T) {
 	}
 
 	f := e.onlyRecord(t).Units[0].Facts
-	if !slices.Equal(f.Document.Truncated, []string{"change.paths", "change.secretKeys"}) ||
+	if !slices.Equal(f.Document.Truncated, []string{"paths.changed", "change.secretKeys"}) ||
 		len(f.Change.InputKeys) != 10 || !f.Paths.Touches["network"] || !f.Paths.Only["network"] {
 		t.Fatalf("truncated = %q, want the two largest sets in order and the path facts kept", f.Document.Truncated)
 	}

@@ -26,14 +26,14 @@ When the server does not know the input keys of a change, the server SHALL evalu
 
 ### Requirement: Refuse a condition that does not read the flag
 
-If a clause reads a field of the group `change` or of the group `paths` and does not read the flag of that field, then the server SHALL refuse the save. The flag of `change.paths` is `paths.available`.
+If a clause reads a field of the group `change` or of the group `paths` and does not read the flag `available` of that group, then the server SHALL refuse the save.
 
 #### Scenario: Keys with no flag
 - **WHEN** a caller saves a gate whose condition is `context.change.inputKeys.contains("cidr")`
 - **THEN** the save is refused with `gate.ErrInvalid`
 
 #### Scenario: Flag of another group
-- **WHEN** a caller saves a gate that reads `context.change.paths` and only `context.change.available`
+- **WHEN** a caller saves a gate that reads `context.paths.changed` and only `context.change.available`
 - **THEN** the save is refused with `gate.ErrInvalid`
 
 ### Requirement: Refuse the whole context
@@ -44,10 +44,10 @@ If a condition uses `context` in another form than `context` with the name of a 
 - **WHEN** a caller saves a gate whose condition is `{"a": context}.a.change.inputKeys.contains("cidr")`
 - **THEN** the save is refused with `gate.ErrInvalid`
 
-### Requirement: Say whether the changed paths are known
+### Requirement: Hold the changed paths in the group paths
 
-The server SHALL give the changed paths of a change in `change.paths`, and `paths.available` SHALL say whether the server knows them.
+The server SHALL give the changed paths of a change in `paths.changed`, and `paths.available` SHALL say whether the server knows them.
 
 #### Scenario: Large list
-- **WHEN** the fact document is above its limit and `change.paths` is the largest set
-- **THEN** the server empties `change.paths`, names it in `document.truncated`, and keeps `paths.touches` and `paths.only`
+- **WHEN** the fact document is above its limit and `paths.changed` is the largest set
+- **THEN** the server empties `paths.changed`, names it in `document.truncated`, and keeps `paths.touches` and `paths.only`

@@ -18,8 +18,10 @@ Changed by:
 - ADR 353 extends decision 13: the paths come from two trees that the server read.
 - ADR 354 extends decisions 3 and 4: new facts, and approver exclusions name the subject.
 - ADR 456 extends decision 3: the flag rule holds for the input keys and the changed paths.
-- ADR 456 changes decision 4: the group `change` has a flag.
-.
+- ADR 456 changes decision 2: the move of `change.paths` gives a new minor version, because no tag shipped 1.0.
+- ADR 456 changes decision 4: `change` has a flag, and `paths` holds the changed paths.
+- ADR 456 changes decisions 13 and 14: `paths.changed` replaces `change.paths`.
+
 ## Context
 
 The policy input of a job start holds the key paths of the edits and their

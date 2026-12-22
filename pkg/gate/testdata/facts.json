@@ -10,10 +10,7 @@
       "replicas"
     ],
     "secretKeys": [],
-    "truncatedKeys": [],
-    "paths": [
-      "modules/net/main.tf"
-    ]
+    "truncatedKeys": []
   },
   "cost": {
     "available": true,
@@ -51,6 +48,9 @@
   },
   "paths": {
     "available": true,
+    "changed": [
+      "modules/net/main.tf"
+    ],
     "touches": {
       "network": true
     },
