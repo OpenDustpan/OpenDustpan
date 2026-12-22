@@ -391,6 +391,8 @@ type recorder struct {
 	caps     forge.Capabilities
 	checkErr error
 	openErr  error
+	// forge, when set, makes the Forge that Open returns.
+	forge func(call openCall) forge.Forge
 	// events is the verifier that ParseEvent runs. A test sets it to nil to
 	// show that the service fails closed.
 	events forge.Events
@@ -426,6 +428,10 @@ func (r *recorder) Open(_ context.Context, c forge.Connection, cred forge.Creden
 	}
 
 	r.opened = append(r.opened, openCall{Conn: c, Cred: cred})
+
+	if r.forge != nil {
+		return r.forge(openCall{Conn: c, Cred: cred}), nil
+	}
 
 	return fakeForge{Forge: nil, rec: r}, nil
 }
@@ -511,6 +517,7 @@ func newRigWith(t *testing.T, planners map[forge.EventKind]eventPlanner) *rig {
 			caps:     nil,
 			checkErr: nil,
 			openErr:  nil,
+			forge:    nil,
 			events:   newFakeEvents(),
 		},
 		refused: nil, mu: sync.Mutex{}, ns: newNamespaces("acme", "beta"),

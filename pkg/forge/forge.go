@@ -205,6 +205,13 @@ type Opener interface {
 	// call to the forge. It returns ErrInvalid for a connection of another
 	// kind, an auth kind that the adapter does not support, a missing
 	// parameter, or a secret that it cannot parse.
+	//
+	// A Forge that also has the method Stale() bool allows the server to give
+	// it to several callers of the same connection, also at the same time. It
+	// must be safe for concurrent use, and one caller must not see the state
+	// of another. Stale reports that no more callers may get it, for example
+	// after the forge refused its credential. A Forge without the method
+	// serves one caller.
 	Open(ctx context.Context, c Connection, cred Credential) (Forge, error)
 	// ParseEvent checks an event of the kind. It has the contract of
 	// Events.ParseEvent. It needs no connection and makes no call to the
