@@ -151,9 +151,11 @@ func testAttachTenants(t *testing.T, s Store) {
 
 // testAttachSharedProfileID makes one profile ID in two namespaces, as a restored
 // backup can. A delete and a purge in acme count and remove only the
-// attachments of acme.
+// attachments of acme. A store in memory can keep one profile for an ID, so the
+// case runs on a database only.
 func testAttachSharedProfileID(t *testing.T, s Store) {
 	t.Helper()
+	needRawWrites(t, s)
 
 	acme, globex := newNamespace(t, s, "acme"), newNamespace(t, s, "globex")
 	p := create(t, s, acme, "aws")

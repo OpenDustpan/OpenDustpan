@@ -264,6 +264,46 @@ The rule is a decision of the lead (2026-12-22). No ADR has it.
 - **What it does not compare.** The directory. Another directory of a protected branch
   holds reviewed code too.
 
+**The approved location (lead, 2026-12-22).** `unit:manage` alone can change the
+connection and the repository in the settings of a unit. A person could so point a
+covered unit at their own repository. Two layers stop this, and neither relies on the
+other.
+
+- **The write.** A PUT, a bulk PUT or a DELETE of the settings that changes the effective
+  connection or the repository of a covered unit needs `profile:attach` and
+  `profile:open` on each profile that covers it, also through its collection or its
+  namespace. The check is the check of an attach, imports included. The refusal is 403
+  `access.denied` with a denied audit entry. It names the first profile that the caller
+  lacks, only when the caller may read that profile.
+- **The first location.** A covered unit with no repository in its settings takes its
+  first one from a caller with the actions above. For the profile of an attachment on its
+  collection, `collection:create-unit` on that collection is enough: ADR 203 decision 4
+  accepts that a person who can make a unit in an attached collection gets the profile.
+  An attachment on the unit or on the namespace has no such case.
+- **The stored location.** The row of the settings keeps `approved_connection` and
+  `approved_repository`. The store sets them only when the caller passes an approval
+  for the exact effective location of the write. A write with no approval leaves both, so
+  a new writer that skips the check gets a location that no job can use. The service
+  approves a location in three cases: no profile covers the unit, the caller has the
+  profile actions, or the write is an accepted first location. The transaction of the
+  write reads the attachments again, and it answers 409 when they are not the ones of
+  the check.
+- **No approval.** An empty approved location on a covered unit refuses the job. No read and
+  no restore fills it. Both columns are in both baselines, in the backup and in the
+  portable backup.
+- **What a person sees.** The settings API shows the approved location next to the effective
+  one. The audit entry of a write names the old and the new approved location, also when
+  no other field changed. The guide says to read the locations of the units before an
+  attach: a person with `unit:manage` can change the location of a unit until the attach.
+- **The start and each open.** `CheckLocation` compares the job with the settings and
+  with the stored location. A change of the default connection of the namespace changes
+  no row, so the comparison finds it. The error says that a person with `profile:attach`
+  and `profile:open` on the profiles saves the settings of the unit again.
+- **The protected branches.** The source filter needs `namespace:manage-runners` today and no
+  profile action. A holder of that action can make a branch protected. The same person
+  can make a runner pool, and a runner reads what it gets for a job. The guide names the
+  action as one that reaches the secrets.
+
 A holder of `unit:define-steps` can write a step that reads each value of the
 profile. The guide says this. The rule does not try to stop it (ADR 203 decision 4:
 "The job is not a hard boundary").
