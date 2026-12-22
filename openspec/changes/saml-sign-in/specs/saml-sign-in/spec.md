@@ -50,11 +50,19 @@ The server SHALL refuse a SAML response body above 256 KiB, a compressed value, 
 
 ### Requirement: Assertion replay
 
-The server SHALL accept each assertion ID once for each provider, SHALL keep a digest of it until 120 seconds after its `NotOnOrAfter`, and SHALL refuse an assertion with no `NotOnOrAfter` or with a `NotOnOrAfter` more than 1 hour after receipt.
+The server SHALL accept each assertion ID once for each provider, SHALL keep a digest of it until 120 seconds after its `NotOnOrAfter`, and SHALL refuse an assertion with no `NotOnOrAfter` or with a `NotOnOrAfter` more than 1 hour and 120 seconds after receipt.
 
 #### Scenario: Replayed response
 - **WHEN** a browser posts a response whose assertion ID a sign-in used before
 - **THEN** the server gives 400, opens no session, and writes one audit entry with the reason "sign-in value was used before".
+
+#### Scenario: Clock ahead
+- **WHEN** an identity provider whose clock is 120 seconds ahead issues an assertion that lives exactly 1 hour
+- **THEN** the server accepts it, and refuses an assertion that ends one second later.
+
+#### Scenario: Replay in the skew
+- **WHEN** a browser posts the same response again in the last second of the skew
+- **THEN** the server gives 400 and opens no session.
 
 ### Requirement: Same-origin callback
 

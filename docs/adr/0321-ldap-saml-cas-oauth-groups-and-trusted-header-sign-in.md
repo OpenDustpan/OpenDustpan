@@ -185,10 +185,11 @@ Each fact about another product is from RFC 21, with its mark there.
     Each of these checks has the comment of CLAUDE.md for a defense-in-depth
     layer.
 15. **Replay (PM).** The server stores each assertion ID until its
-    `NotOnOrAfter`, and refuses a second use with `ErrReplay`. An assertion
-    with no `NotOnOrAfter`, or with a `NotOnOrAfter` more than 1 hour after
-    the receipt, is refused. So no replay record lives longer than 1 hour
-    and the skew.
+    `NotOnOrAfter` and the skew, and refuses a second use with `ErrReplay`. An assertion
+    with no `NotOnOrAfter`, or with a `NotOnOrAfter` more than 1 hour and the
+    skew after the receipt, is refused. A record stays until the skew after
+    the `NotOnOrAfter`, because the server accepts the assertion until then.
+    So no record refuses a use for longer than 1 hour and two times the skew.
 16. **The parser (PM).** The body has at most 256 KiB before the decode.
     The XML parser refuses a DTD, an entity and a depth of more than 64.
 17. **Encrypted assertions (PM)** are optional, with a key of the
@@ -329,3 +330,13 @@ Each fact about another product is from RFC 21, with its mark there.
   ships (ADR 55). RFC 21 lists the steps.
 - The settings resource adds `ldap.syncIntervalSeconds`. A longer interval
   is a weaker setting.
+
+## Changelog
+
+- 2026-12-22, correction by the PM: decision 15 refused a `NotOnOrAfter` "more
+  than 1 hour after the receipt", and said "So no replay record lives longer
+  than 1 hour and the skew." It now adds the skew to the limit. Without it, each
+  sign-in fails when an identity provider issues assertions of exactly 1 hour and
+  its clock is ahead. The first sentence said "until its `NotOnOrAfter`" for the
+  life of the record. The record now lives for the skew longer, or a replay in
+  the skew passes.

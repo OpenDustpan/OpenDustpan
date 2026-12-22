@@ -16,7 +16,9 @@ import (
 
 // The limits of the time of an assertion.
 const (
-	// MaxLife is how far after now the NotOnOrAfter of an assertion may be.
+	// MaxLife is the longest life of an assertion after the receipt. Its
+	// NotOnOrAfter may be ClockSkew later still, because the clock of the identity
+	// provider can be ahead.
 	MaxLife = time.Hour
 	// ClockSkew is how long after its NotOnOrAfter the server still accepts an
 	// assertion, because the clock of the identity provider can differ. A
@@ -29,8 +31,10 @@ const (
 	PruneDelay = MaxLife
 	// recordPrecision is the precision of a time in the store.
 	recordPrecision = time.Millisecond
+	// maxEndAhead is how far after now the NotOnOrAfter of an assertion may be.
+	maxEndAhead = MaxLife + ClockSkew
 	// maxUntilAhead is how far after now the until time of a record may be.
-	maxUntilAhead = MaxLife + ClockSkew + recordPrecision
+	maxUntilAhead = maxEndAhead + ClockSkew + recordPrecision
 )
 
 // The limits of the text of a record, in bytes.
@@ -121,8 +125,8 @@ func New(store Store, now func() time.Time) (*Assertions, error) {
 //
 // It returns session.ErrReplay for an assertion that a server used before. It
 // returns session.ErrMethodInput for an empty or too long ID, for an assertion
-// with no end, for one that ended, and for one that ends more than MaxLife after
-// now. It returns another error when the record cannot be written. The caller
+// with no end, for one that ended, and for one that ends more than MaxLife and
+// ClockSkew after now. It returns another error when the record cannot be written. The caller
 // then refuses the sign-in.
 func (a *Assertions) Use(ctx context.Context, providerID, id string, notOnOrAfter time.Time) error {
 	// Defense in depth: the store checks the provider ID and the time again, and
@@ -133,11 +137,11 @@ func (a *Assertions) Use(ctx context.Context, providerID, id string, notOnOrAfte
 	}
 
 	now := a.now()
-	if notOnOrAfter.IsZero() || notOnOrAfter.After(now.Add(MaxLife)) {
+	if notOnOrAfter.IsZero() || notOnOrAfter.After(now.Add(maxEndAhead)) {
 		return fmt.Errorf(
 			"%w: the assertion has no end, or ends more than %s after now",
 			session.ErrMethodInput,
-			MaxLife,
+			maxEndAhead,
 		)
 	}
 

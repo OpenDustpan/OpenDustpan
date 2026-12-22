@@ -70,7 +70,7 @@ func TestUseRefusesHostileInput(t *testing.T) {
 		{name: "no ID", provider: "corp", id: "", end: end},
 		{name: "a long ID", provider: "corp", id: strings.Repeat("a", samlreplay.MaxAssertionIDLength+1), end: end},
 		{name: "no end", provider: "corp", id: "_a", end: time.Time{}},
-		{name: "an end past the limit", provider: "corp", id: "_a", end: start().Add(samlreplay.MaxLife + 1)},
+		{name: "an end past the limit", provider: "corp", id: "_a", end: longestEnd(start()).Add(1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -97,20 +97,22 @@ func TestUseFailsClosed(t *testing.T) {
 
 // TestAReplayIsRefusedWhileTheAssertionCounts proves that a record lives as long
 // as a server can accept the assertion: its end plus the clock skew. The end is
-// between two milliseconds, and the longest that the limit allows.
+// between two milliseconds, and the longest that the limit allows: a life of 1 hour
+// from an identity provider whose clock is 2 minutes ahead.
 func TestAReplayIsRefusedWhileTheAssertionCounts(t *testing.T) {
 	t.Parallel()
 
 	now := start().Add(300 * time.Microsecond)
 	a := assertions(t, samlreplaytest.NewMemoryStore(), func() time.Time { return now })
-	end := now.Add(samlreplay.MaxLife)
+	end := longestEnd(now)
 
 	if err := a.Use(t.Context(), "corp", "_a", end); err != nil {
 		t.Fatalf("first Use() = %v, want nil", err)
 	}
 
 	for _, at := range []time.Time{
-		now, end.Add(-time.Nanosecond), end, end.Add(samlreplay.ClockSkew - time.Nanosecond),
+		now, end.Add(-time.Nanosecond), end, end.Add(samlreplay.ClockSkew - time.Second),
+		end.Add(samlreplay.ClockSkew - time.Nanosecond),
 	} {
 		now = at
 
@@ -155,4 +157,10 @@ func TestNewNeedsAStoreAndAClock(t *testing.T) {
 	if _, err := samlreplay.New(samlreplaytest.NewMemoryStore(), nil); !errors.Is(err, session.ErrMethodInput) {
 		t.Errorf("New() with no clock = %v, want ErrMethodInput", err)
 	}
+}
+
+// longestEnd returns the latest NotOnOrAfter that a server accepts at now. The
+// numbers are written out, so a changed limit fails the tests.
+func longestEnd(now time.Time) time.Time {
+	return now.Add(time.Hour + 2*time.Minute)
 }

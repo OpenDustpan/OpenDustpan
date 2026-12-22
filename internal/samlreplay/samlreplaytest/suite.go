@@ -398,13 +398,13 @@ func caseHostileInputIsErrMethodInput(t *testing.T, h Harness) {
 		},
 		{
 			name: "until one step past the limit", provider: suiteProvider, digest: digestOf(second),
-			until: suiteStart().Add(samlreplay.MaxLife + samlreplay.ClockSkew + time.Millisecond + time.Nanosecond),
+			until: suiteStart().Add(samlreplay.MaxLife + 2*samlreplay.ClockSkew + time.Millisecond + time.Nanosecond),
 		},
 		{name: "until at now", provider: suiteProvider, digest: digestOf(second), until: suiteStart()},
 		{name: "until before now", provider: suiteProvider, digest: digestOf(second), until: suiteStart().Add(-time.Hour)},
 		{
 			name: "until past the limit", provider: suiteProvider, digest: digestOf(second),
-			until: suiteStart().Add(samlreplay.MaxLife + samlreplay.ClockSkew + twoMinutes),
+			until: suiteStart().Add(samlreplay.MaxLife + 2*samlreplay.ClockSkew + twoMinutes),
 		},
 	} {
 		err := s.UseAssertion(t.Context(), c.provider, c.digest, suiteStart(), c.until)
