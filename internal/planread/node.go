@@ -181,7 +181,7 @@ func (c *comparer) leaf(path string, before, after *Node) {
 	b, a := before.inspect(), after.inspect()
 	open := b.unknown || a.unknown
 
-	if !open && !b.notStored && !a.notStored && before.compareText() == after.compareText() {
+	if !open && !b.notStored && !a.notStored && before.equal(after) {
 		return
 	}
 
@@ -204,6 +204,17 @@ func (c *comparer) leaf(path string, before, after *Node) {
 			Path: path, Before: before.show(b, reason), After: after.show(a, reason),
 		})
 	}
+}
+
+// equal reports whether n and other hold the same value. A masked value is
+// never equal to no value: the mask can stand for a value that the reader could
+// not read.
+func (n *Node) equal(other *Node) bool {
+	if n.state == nodeMasked && other.state == nodeAbsent || n.state == nodeAbsent && other.state == nodeMasked {
+		return false
+	}
+
+	return n.compareText() == other.compareText()
 }
 
 // inspection is what a node and all nodes below it hold.
