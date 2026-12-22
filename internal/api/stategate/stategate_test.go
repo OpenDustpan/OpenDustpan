@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -407,12 +408,13 @@ func TestAdmitAnswersAStoreFaultAsUnavailable(t *testing.T) {
 func TestAdmitNamesTheRefusalWhenTheRecordFails(t *testing.T) {
 	t.Parallel()
 
-	for _, failure := range []error{namespace.ErrFenced, errors.New("disk full")} {
+	for _, failure := range []error{namespace.ErrFenced, io.ErrShortWrite} {
 		t.Run(failure.Error(), func(t *testing.T) {
 			t.Parallel()
 
 			guard := &fakeGuard{
-				mu: sync.Mutex{}, decision: decision(gate.ResultAllow, ""), err: unrecorded(gate.ErrDenied, failure), got: nil,
+				mu: sync.Mutex{}, decision: decision(gate.ResultAllow, ""),
+				err: unrecorded(gate.ErrDenied, failure), got: nil,
 			}
 			rec := &recorder{mu: sync.Mutex{}, reasons: nil}
 
