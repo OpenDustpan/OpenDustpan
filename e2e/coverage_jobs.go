@@ -93,6 +93,12 @@ func jobAllowEntries() []AllowEntry {
 			CoveringTest: test, Reason: why,
 		},
 		{
+			Method: http.MethodGet, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/proxy-records",
+			CoveringTest: "TestJobProxyRecords",
+			Reason: "Console and client route: no CLI calls it. The steps of TestJobProxyRecords call it through the API " +
+				"after a job of the real launcher.",
+		},
+		{
 			Method: http.MethodGet, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}",
 			CoveringTest: test, Reason: why,
 		},

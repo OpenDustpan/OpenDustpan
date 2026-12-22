@@ -152,6 +152,11 @@ func (h *Handler) buildRoutes() []Route {
 			Scope: ScopeAuthorized, Reads: []identity.Action{identity.ActionJobRead},
 			Actions: []identity.Action{identity.ActionJobReadLogs}, Filters: nil, Writes: nil,
 			IdempotencyKey: false, ETag: false, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.getLog,
+		}, Route{
+			Method: http.MethodGet, Path: proxyRecordsPath,
+			Scope: ScopeAuthorized, Reads: []identity.Action{identity.ActionJobRead},
+			Actions: []identity.Action{identity.ActionJobReadLogs}, Filters: nil, Writes: nil,
+			IdempotencyKey: false, ETag: false, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.getProxyRecords,
 		})
 	}
 
@@ -255,6 +260,9 @@ const (
 	jobsPath = "/api/dustpan/v1/namespaces/{namespace}/jobs"
 	jobPath  = jobsPath + "/{job_id}"
 	logPath  = jobPath + "/logs/{phase}"
+	// proxyRecordsPath is the path of the requests that the steps of a job sent
+	// through its job proxy.
+	proxyRecordsPath = jobPath + "/proxy-records"
 	// approvalsPath is the path of the verdicts of the approvers of a job.
 	approvalsPath = jobPath + "/approvals"
 )

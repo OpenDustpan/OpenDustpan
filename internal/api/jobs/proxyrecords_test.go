@@ -1,0 +1,309 @@
+package jobs_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/secret"
+)
+
+const recordsURL = "/api/dustpan/v1/namespaces/acme/jobs/" + testJob + "/proxy-records"
+
+// recordsAnswer is the answer of the route.
+type recordsAnswer struct {
+	Proxied     bool   `json:"proxied"`
+	RulesDigest string `json:"rulesDigest"`
+	Allowed     int64  `json:"allowed"`
+	Refused     int64  `json:"refused"`
+	Last        int64  `json:"last"`
+	More        bool   `json:"more"`
+	ErrorCode   string `json:"errorCode"`
+	Records     []struct {
+		Seq     int64  `json:"seq"`
+		Host    string `json:"host"`
+		Allowed bool   `json:"allowed"`
+		Reason  string `json:"reason"`
+		Status  int    `json:"status"`
+		Bytes   int64  `json:"bytes"`
+		Ended   bool   `json:"ended"`
+	} `json:"records"`
+}
+
+// recordPart returns one part of the request id to the host.
+func recordPart(id int64, part jobproxy.RecordPart, host string) jobproxy.Record {
+	r := jobproxy.Record{
+		ID: id, Part: part, Time: time.Date(2026, time.December, 22, 10, 0, 0, 0, time.UTC),
+		Operation: jobproxy.OperationPlan, Mode: jobproxy.ModeInspect, Method: http.MethodGet, Host: host, Path: "/v1",
+		Rule: "r", Reason: jobproxy.RecordReasonNone, Status: 0, Bytes: 0,
+	}
+
+	switch part {
+	case jobproxy.PartEnd:
+		r.Status, r.Bytes = http.StatusOK, 7
+	case jobproxy.PartRefused:
+		r.Reason = jobproxy.RecordReasonNoRuleHost
+	case jobproxy.PartStart:
+	default:
+	}
+
+	return r
+}
+
+// proxyLines returns the stored form of the records.
+func proxyLines(t *testing.T, records ...jobproxy.Record) string {
+	t.Helper()
+
+	b, err := jobproxy.NewRecordBatch(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(b.Lines())
+}
+
+// proxiedJob returns a job whose plan phase has one proxy log for each version.
+func proxiedJob(t *testing.T, versions ...string) job.Job {
+	t.Helper()
+
+	j := logJob(t, 4, phaseEnded)
+
+	for i, v := range versions {
+		log := *j.Phases[0].Steps[0].Log
+		log.ID = v
+
+		j.Phases[0].ProxyLogs = append(j.Phases[0].ProxyLogs, job.ProxyLog{
+			Token:       int64(i) + 1,
+			Owner:       "runner-1",
+			Session:     "rps-1",
+			RulesDigest: strings.Repeat("ab", 32),
+			OpenedAt:    log.CreatedAt,
+			EndedAt:     log.ClosedAt,
+			Counts:      jobproxy.RecordCounts{Allowed: 2, Refused: 1},
+			Log:         &log,
+		})
+	}
+
+	return j
+}
+
+func readRecords(t *testing.T, h testHandler, query string) (int, recordsAnswer) {
+	t.Helper()
+
+	rec := serve(t, h, request{method: http.MethodGet, path: recordsURL + query, token: testToken})
+
+	var out recordsAnswer
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	}
+
+	return rec.Code, out
+}
+
+// twoLogs holds the records of two claims. The end of the first request comes
+// after the start of the third, and the second claim uses the ID 1 again.
+func twoLogs(t *testing.T) *fakeLogs {
+	t.Helper()
+
+	const start, end, refused = jobproxy.PartStart, jobproxy.PartEnd, jobproxy.PartRefused
+
+	logs := newFakeLogs(fakeLog{data: "a step log\n", bad: "", err: nil})
+	logs.put("jlv-p1", fakeLog{data: proxyLines(t,
+		recordPart(1, start, "a.example.com"), recordPart(2, refused, "b.example.com"),
+		recordPart(3, start, "c.example.com"), recordPart(1, end, "a.example.com"),
+	), bad: "", err: nil})
+	logs.put("jlv-p2", fakeLog{data: proxyLines(t,
+		recordPart(1, start, "d.example.com"), recordPart(1, end, "d.example.com"),
+	), bad: "", err: nil})
+
+	return logs
+}
+
+// TestProxyRecordsPages checks the join of the two parts of a request, the order
+// and the pages.
+func TestProxyRecordsPages(t *testing.T) {
+	t.Parallel()
+
+	h := logHandler(t, logHolds(), newFakeJobs(proxiedJob(t, "jlv-p1", "jlv-p2")), twoLogs(t))
+
+	for _, tt := range []struct {
+		query string
+		want  string
+		last  int64
+		more  bool
+	}{
+		{"", "1 a true 200 7 ended, 2 b false 0 0 ended, 3 c true 0 0 open, 4 d true 200 7 ended", 4, false},
+		{"&pageSize=1", "1 a true 200 7 ended", 1, true},
+		{"&pageSize=1&after=1", "2 b false 0 0 ended", 2, true},
+		{"&pageSize=2&after=1", "2 b false 0 0 ended, 3 c true 0 0 open", 3, true},
+		{"&pageSize=1&after=3", "4 d true 200 7 ended", 4, false},
+		{"&after=4", "", 4, false},
+		{"&after=9", "", 9, false},
+	} {
+		status, got := readRecords(t, h, "?phase=plan"+tt.query)
+
+		items := make([]string, 0, len(got.Records))
+		for _, r := range got.Records {
+			state := "open"
+			if r.Ended {
+				state = "ended"
+			}
+
+			items = append(
+				items,
+				fmt.Sprintf("%d %s %t %d %d %s", r.Seq, r.Host[:1], r.Allowed, r.Status, r.Bytes, state),
+			)
+		}
+
+		if status != http.StatusOK || strings.Join(items, ", ") != tt.want || got.Last != tt.last ||
+			got.More != tt.more {
+			t.Errorf("%q = %d %v, last %d, more %t; want %s, %d, %t", tt.query, status, items, got.Last, got.More,
+				tt.want, tt.last, tt.more)
+		}
+
+		if !got.Proxied || got.Allowed != 4 || got.Refused != 2 ||
+			got.RulesDigest != "sha256:"+strings.Repeat("ab", 32) {
+			t.Errorf("%q: the phase = %+v, want 4 allowed, 2 refused and the digest", tt.query, got)
+		}
+	}
+}
+
+// TestProxyRecordsOfAPhaseWithNoProxy checks the answer for a phase with no job
+// proxy, and for a proxy log with no request.
+func TestProxyRecordsOfAPhaseWithNoProxy(t *testing.T) {
+	t.Parallel()
+
+	empty := proxiedJob(t, "jlv-p1")
+	empty.Phases[0].ProxyLogs[0].Log = nil
+	empty.Phases[0].ProxyLogs[0].Counts = jobproxy.RecordCounts{Allowed: 0, Refused: 0}
+
+	for name, tt := range map[string]struct {
+		job     job.Job
+		proxied bool
+	}{
+		"no job proxy": {proxiedJob(t), false},
+		"no request":   {empty, true},
+	} {
+		h := logHandler(t, logHolds(), newFakeJobs(tt.job), twoLogs(t))
+
+		status, got := readRecords(t, h, "?phase=plan")
+		if status != http.StatusOK || got.Proxied != tt.proxied || got.Records == nil || len(got.Records) != 0 {
+			t.Errorf("%s = %d %+v, want 200, proxied %t and an empty list", name, status, got, tt.proxied)
+		}
+	}
+}
+
+// TestProxyRecordsDenials is the denial table of the route.
+//
+// Guards under test: Reads and Actions of the route, and the check of the
+// namespace of the job.
+func TestProxyRecordsDenials(t *testing.T) {
+	t.Parallel()
+
+	other := append(logHolds(), string(identity.ActionNamespaceRead)+" other",
+		string(identity.ActionJobRead)+" opentofu:other/net", string(identity.ActionJobReadLogs)+" opentofu:other/net")
+
+	for name, tt := range map[string]struct {
+		holds  []string
+		path   string
+		token  string
+		status int
+	}{
+		"both actions":      {logHolds(), recordsURL, testToken, http.StatusOK},
+		"only job:read":     {holdsBoth(), recordsURL, testToken, http.StatusForbidden},
+		"no action":         {nil, recordsURL, testToken, http.StatusNotFound},
+		"no token":          {logHolds(), recordsURL, "", http.StatusUnauthorized},
+		"another namespace": {other, strings.Replace(recordsURL, "acme", "other", 1), testToken, http.StatusNotFound},
+	} {
+		h := logHandler(t, tt.holds, newFakeJobs(proxiedJob(t, "jlv-p1")), twoLogs(t))
+
+		rec := serve(t, h, request{method: http.MethodGet, path: tt.path + "?phase=plan", token: tt.token})
+		if rec.Code != tt.status {
+			t.Errorf("%s = %d %s, want %d", name, rec.Code, rec.Body.String(), tt.status)
+		}
+
+		if tt.status != http.StatusOK && strings.Contains(rec.Body.String(), "example.com") {
+			t.Errorf("%s: the refusal shows a host: %s", name, rec.Body.String())
+		}
+	}
+}
+
+// TestProxyRecordsRefusesBadQueries is the hostile table of the query.
+func TestProxyRecordsRefusesBadQueries(t *testing.T) {
+	t.Parallel()
+
+	h := logHandler(t, logHolds(), newFakeJobs(proxiedJob(t, "jlv-p1")), twoLogs(t))
+
+	for query, want := range map[string]int{
+		"":                     http.StatusBadRequest,
+		"?phase=":              http.StatusBadRequest,
+		"?phase=PLAN":          http.StatusBadRequest,
+		"?phase=../plan":       http.StatusBadRequest,
+		"?phase=plan&after=-1": http.StatusBadRequest,
+		"?phase=plan&after=x":  http.StatusBadRequest,
+		"?phase=plan&after=1" + strings.Repeat("0", 30): http.StatusBadRequest,
+		"?phase=plan&pageSize=0":                        http.StatusBadRequest,
+		"?phase=plan&pageSize=1001":                     http.StatusBadRequest,
+		"?phase=plan&pageSize=x":                        http.StatusBadRequest,
+		"?phase=deliver":                                http.StatusNotFound,
+		"?phase=plan&pageSize=1000&after=0":             http.StatusOK,
+	} {
+		if status, got := readRecords(t, h, query); status != want {
+			t.Errorf("%q = %d %s, want %d", query, status, got.ErrorCode, want)
+		}
+	}
+}
+
+// TestProxyRecordsBadLogs checks that a log that is gone, that fails its check or
+// that holds a changed line gives an error and no record.
+func TestProxyRecordsBadLogs(t *testing.T) {
+	t.Parallel()
+
+	good := proxyLines(t, recordPart(1, jobproxy.PartRefused, "a.example.com"))
+
+	for name, tt := range map[string]struct {
+		log    fakeLog
+		status int
+		code   string
+	}{
+		"gone":             {fakeLog{data: "", bad: "", err: secret.ErrShredded}, http.StatusGone, errcode.JobLogGone},
+		"a failed check":   {fakeLog{data: good, bad: good, err: secret.ErrDecrypt}, http.StatusInternalServerError, ""},
+		"a changed line":   {fakeLog{data: good + "{\"id\":2}\n", bad: "", err: nil}, http.StatusInternalServerError, ""},
+		"half a line":      {fakeLog{data: good + good[:20], bad: "", err: nil}, http.StatusInternalServerError, ""},
+		"a very long line": {fakeLog{data: strings.Repeat("a", 1<<20), bad: "", err: nil}, http.StatusInternalServerError, ""},
+	} {
+		logs := twoLogs(t)
+		logs.put("jlv-p1", tt.log)
+
+		h := logHandler(t, logHolds(), newFakeJobs(proxiedJob(t, "jlv-p1")), logs)
+
+		status, got := readRecords(t, h, "?phase=plan")
+		if status != tt.status || (tt.code != "" && got.ErrorCode != tt.code) || len(got.Records) != 0 {
+			t.Errorf("%s = %d %+v, want %d %s and no record", name, status, got, tt.status, tt.code)
+		}
+	}
+}
+
+// TestProxyRecordsRouteIsDeclared checks the actions in the route table.
+func TestProxyRecordsRouteIsDeclared(t *testing.T) {
+	t.Parallel()
+
+	h := logHandler(t, nil, newFakeJobs(), twoLogs(t))
+
+	if !slices.ContainsFunc(h.Routes(), func(rt jobsapi.Route) bool {
+		return strings.HasSuffix(rt.Path, "/proxy-records") && rt.Method == http.MethodGet &&
+			slices.Equal(rt.Reads, []identity.Action{identity.ActionJobRead}) &&
+			slices.Equal(rt.Actions, []identity.Action{identity.ActionJobReadLogs})
+	}) {
+		t.Error("the handler declares no route of the proxy records with job:read and job:read-logs")
+	}
+}

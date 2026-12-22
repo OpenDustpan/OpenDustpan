@@ -2,6 +2,7 @@ job.already-approved
 job.conflict
 job.damaged
 job.finished
+job.log-gone
 job.log-not-available
 job.no-requirement
 job.not-awaiting-approval

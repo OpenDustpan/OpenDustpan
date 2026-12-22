@@ -310,6 +310,8 @@ func classify(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusTooManyRequests, errcode.JobLimit, errTooManyStreams.Error()), true
 	case errors.Is(err, errLogNotAvailable):
 		return problem.New(http.StatusNotFound, errcode.JobLogNotAvailable, errLogNotAvailable.Error()), true
+	case errors.Is(err, errRecordsGone):
+		return problem.New(http.StatusGone, errcode.JobLogGone, errRecordsGone.Error()), true
 	case errors.Is(err, job.ErrNoActiveFreeze):
 		return problem.New(http.StatusNotFound, errcode.JobNotFound, job.ErrNoActiveFreeze.Error()), true
 	case errors.Is(err, errPageToken):
