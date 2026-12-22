@@ -22,7 +22,7 @@ The parts land in this order, each in its own pull request: the spec, 1, 2, 3, 4
 - [x] 2.5 SECURITY. The walk limits. Test: `TestWalkLimits`, `TestLengthLimits`, `TestFileBytesLimit` and `TestPlanMemory`: a tree that names itself many times through few objects, the entry limit, the byte limit, the tree size, the name length the path length and the depth, each at the limit and one above it. Removal test: remove a limit, and its row fails. Denial entry: none, as 1.2.
 - [x] 2.6 SECURITY. The link rule. Test: `TestHostileLink`: an absolute target, a target above the directory, `..` after a name, a chain of links that leaves the directory only together, an empty target, a target above its length limit and a target with a NUL byte. Removal test: remove each rule, and its row fails. Denial entry: none, as 1.2.
 - [x] 2.7 SECURITY. The write layer. Test: `TestWriteLayer` gives a plan with a hostile path or with two equal names straight to the writer, as if the checks before it failed: nothing is written outside the directory, and no file is replaced. A directory that is not empty is refused. `TestModes` runs with the umask 0077 and finds the modes of the commit. Removal test: replace `O_EXCL` and `Mkdir` with calls that accept an existing entry, and the test fails. Denial entry: none, as 1.2.
-- [ ] 2.8 Remove the interface `source.Checkout` from `internal/source`. Check: `rg -n "type Checkout" internal/source` gives no line.
+- [x] 2.8 Remove the interface `source.Checkout` from `internal/source`. Check: `rg -n "type Checkout" internal/source` gives no line.
 
 ## 3. The snapshot store
 
