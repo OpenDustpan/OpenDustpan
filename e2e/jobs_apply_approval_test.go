@@ -79,7 +79,7 @@ func TestApplyJobWaitsForTwoApprovals(t *testing.T) {
 
 	cli := installOneVersion(t, e2e.OpenTofu())
 	bin := buildLauncherBinary(t)
-	helper := linkAs(t, bin, t.TempDir(), launcher.HelperOpenTofu)
+	helper := linkHelper(t, bin, t.TempDir())
 
 	for _, store := range databasesUnderTest(t) {
 		t.Run(string(store), func(t *testing.T) {
