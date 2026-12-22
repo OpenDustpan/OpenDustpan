@@ -79,7 +79,8 @@ type SignInLimiter interface {
 // SignInProvider is one provider of the console sign-in. Method is the sign-in
 // method of a redirect provider: OpenID Connect, plain OAuth 2.0 or CAS, for
 // example an *oauth.Method. Header is the sign-in method of a provider that
-// reads the signed header of a proxy. A provider has exactly one of them. ID is part of the subject of each principal that signs in
+// reads the signed header of a proxy. A provider has exactly one of them. ID is part of the subject of each principal
+// that signs in
 // through it, so it must never change after the first sign-in. AutoCreate
 // makes a principal at the first sign-in of a person; with false, an
 // administrator makes each principal first.
@@ -247,12 +248,13 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 	}
 
 	providers := make(map[string]SignInProvider, len(cfg.Providers))
-	for _, p := range cfg.Providers {
+	for i := range cfg.Providers {
+		p := &cfg.Providers[i]
 		if (p.Method == nil) == (p.Header == nil) {
 			return nil, fmt.Errorf("%w: method of sign-in provider %q", ErrMissingDependency, p.ID)
 		}
 
-		providers[p.ID] = p
+		providers[p.ID] = *p
 	}
 
 	passwordProviders, err := passwordProvidersOf(cfg)
@@ -361,6 +363,27 @@ func (h *Handler) routeProvider(r *http.Request) (SignInProvider, error) {
 	}
 }
 
+// startParams returns the query parameters of the start of a sign-in: whether it
+// needs a new authentication, and the path of this server where the browser goes
+// after it.
+func startParams(r *http.Request) (bool, string, error) {
+	fresh, err := freshParam(r)
+	if err != nil {
+		return false, "", err
+	}
+
+	returnPath := queryOf(r).Get("return")
+	if returnPath == "" {
+		returnPath = defaultReturnPath
+	}
+
+	if !session.ValidReturnPath(returnPath) {
+		return false, "", errReturnPath
+	}
+
+	return fresh, returnPath, nil
+}
+
 // startSignIn stores a new sign-in request, binds the browser to it with
 // the sign-in cookie, and sends the browser to the identity provider. A
 // provider of a trusted header has no such steps: see headerSignIn. The
@@ -386,26 +409,23 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request, _ identity
 		return
 	}
 
-	fresh, err := freshParam(r)
+	fresh, returnPath, err := startParams(r)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	returnPath := queryOf(r).Get("return")
-	if returnPath == "" {
-		returnPath = defaultReturnPath
-	}
-
-	if !session.ValidReturnPath(returnPath) {
-		h.writeError(ctx, w, errReturnPath)
-
-		return
-	}
-
 	if provider.Header != nil {
-		h.headerSignIn(w, r, &provider, fresh, returnPath)
+		if fresh {
+			// The proxy sends no proof of a new authentication. The server says so
+			// and does not sign the person in without it.
+			h.writeError(ctx, w, errHeaderFresh)
+
+			return
+		}
+
+		h.headerSignIn(w, r, &provider, returnPath)
 
 		return
 	}
@@ -858,16 +878,12 @@ func classifySignIn(err error) (failure, bool) {
 		return fail(http.StatusForbidden, err.Error()), true
 	case errors.Is(err, errSignInRefused), errors.Is(err, errCSRF), errors.Is(err, errOtherSite):
 		return fail(http.StatusForbidden, err.Error()), true
-	case errors.Is(err, errUntrustedProxy):
-		return failCoded(http.StatusUnauthorized, errUntrustedProxy.Error(), errcode.SignInUntrustedProxy), true
-	case errors.Is(err, errHeaderFresh):
-		return failCoded(http.StatusBadRequest, errHeaderFresh.Error(), errcode.SignInFreshUnsupported), true
 	case errors.Is(err, errFreshParam):
 		return fail(http.StatusBadRequest, err.Error()), true
 	case errors.Is(err, errReauthenticate):
 		return fail(http.StatusForbidden, err.Error()), true
 	default:
-		return fail(0, ""), false
+		return classifyHeaderSignIn(err)
 	}
 }
 

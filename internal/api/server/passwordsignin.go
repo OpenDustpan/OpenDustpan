@@ -193,9 +193,9 @@ func passwordProvidersOf(cfg *SignIn) (map[string]PasswordProvider, error) {
 
 // providerIDIn reports whether providers has a provider with the ID id.
 func providerIDIn(providers []SignInProvider, id string) (SignInProvider, bool) {
-	for _, p := range providers {
-		if p.ID == id {
-			return p, true
+	for i := range providers {
+		if providers[i].ID == id {
+			return providers[i], true
 		}
 	}
 
@@ -353,6 +353,7 @@ func passwordProviderOf(p *PasswordProvider) providerResponse {
 		UserinfoURL:      "",
 		Claims:           nil,
 		CAS:              nil,
+		Header:           nil,
 		LDAP: &providerLDAP{
 			AllowedRanges: nonNilRanges(
 				s.AllowedRanges,

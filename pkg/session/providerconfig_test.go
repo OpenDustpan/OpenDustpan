@@ -22,11 +22,29 @@ func validProviderConfig() session.ProviderConfig {
 	at := time.Date(2026, time.October, 16, 9, 0, 0, 0, time.UTC)
 
 	return session.ProviderConfig{
-		CreatedAt: at, UpdatedAt: at, ID: "corp", Mode: session.ModeOIDC, Issuer: "https://idp.example/realms/corp",
-		DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed"), Scopes: []string{"profile"},
-		OAuth: noOAuth(), CASServerURL: "", CASSubjectAttribute: "",
-		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
-		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Version: 1, AutoCreate: true, Enabled: true,
+		CreatedAt:            at,
+		UpdatedAt:            at,
+		ID:                   "corp",
+		Mode:                 session.ModeOIDC,
+		Issuer:               "https://idp.example/realms/corp",
+		DisplayName:          "Corp",
+		ClientID:             "dustpan",
+		SealedSecret:         []byte("sealed"),
+		Scopes:               []string{"profile"},
+		OAuth:                noOAuth(),
+		CASServerURL:         "",
+		CASSubjectAttribute:  "",
+		HeaderPreset:         "",
+		HeaderName:           "",
+		HeaderIssuer:         "",
+		HeaderAudience:       "",
+		HeaderKeyURL:         "",
+		HeaderSignerARN:      "",
+		HeaderClientID:       "",
+		HeaderTrustedProxies: nil,
+		Version:              1,
+		AutoCreate:           true,
+		Enabled:              true,
 	}
 }
 

@@ -30,14 +30,32 @@ func (s phantomProviderList) ListProviderConfigs(ctx context.Context) ([]session
 	}
 
 	phantom := session.ProviderConfig{
-		CreatedAt: time.Time{}, UpdatedAt: time.Time{}, ID: "phantom", Mode: session.ModeOIDC,
-		Issuer: "https://phantom.example", DisplayName: "Phantom", ClientID: "dustpan", SealedSecret: nil,
-		Scopes: nil, OAuth: session.OAuthSettings{
+		CreatedAt:    time.Time{},
+		UpdatedAt:    time.Time{},
+		ID:           "phantom",
+		Mode:         session.ModeOIDC,
+		Issuer:       "https://phantom.example",
+		DisplayName:  "Phantom",
+		ClientID:     "dustpan",
+		SealedSecret: nil,
+		Scopes:       nil,
+		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		}, CASServerURL: "", CASSubjectAttribute: "",
-		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
-		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Version: 1, AutoCreate: false, Enabled: true,
+		},
+		CASServerURL:         "",
+		CASSubjectAttribute:  "",
+		HeaderPreset:         "",
+		HeaderName:           "",
+		HeaderIssuer:         "",
+		HeaderAudience:       "",
+		HeaderKeyURL:         "",
+		HeaderSignerARN:      "",
+		HeaderClientID:       "",
+		HeaderTrustedProxies: nil,
+		Version:              1,
+		AutoCreate:           false,
+		Enabled:              true,
 	}
 
 	return append(list, phantom), nil

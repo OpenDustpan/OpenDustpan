@@ -375,7 +375,8 @@ func (m *Method) validate(ctx context.Context, pending session.PendingRedirect, 
 
 	res, err := m.client.Do(req)
 	if err != nil {
-		return none, fmt.Errorf("%w: the validation request failed: %w", session.ErrMethodUnavailable, requestError(err))
+		return none, fmt.Errorf("%w: the validation request failed: %w", session.ErrMethodUnavailable,
+			requestError(err))
 	}
 
 	body, err := readAnswer(res)

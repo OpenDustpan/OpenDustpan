@@ -45,7 +45,8 @@ var headerNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{0,63}$`)
 // groups are the partition and the region.
 var albARNPattern = regexp.MustCompile(
 	`^arn:(aws[a-z-]{0,20}):elasticloadbalancing:([a-z]{2}(?:-[a-z]{1,16}){1,3}-[0-9]{1,2}):[0-9]{12}:` +
-		`loadbalancer/app/[A-Za-z0-9-]{1,32}/[0-9a-f]{16}$`)
+		`loadbalancer/app/[A-Za-z0-9-]{1,32}/[0-9a-f]{16}$`,
+)
 
 // reservedHeaders are the headers that the server, a proxy or a tool reads for
 // another purpose, in lowercase. The server removes the header of a provider
@@ -104,7 +105,7 @@ func (p ProviderConfig) withHeaderDefaults() ProviderConfig {
 
 		// Only the standard partition has this form of the key URL. For
 		// another partition, the administrator sets the URL.
-		if m := albARNPattern.FindStringSubmatch(p.HeaderSignerARN); m != nil && m[1] == "aws" {
+		if m := albARNPattern.FindStringSubmatch(p.HeaderSignerARN); len(m) == 3 && m[1] == "aws" {
 			set(&p.HeaderKeyURL, "https://public-keys.auth.elb."+m[2]+".amazonaws.com/")
 		}
 	default:
