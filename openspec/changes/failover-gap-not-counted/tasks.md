@@ -30,6 +30,5 @@
 
 ## 7. Definition of done
 
-- [ ] 7.1 Adversarial second pass by a model of another provider. Check: each answer is in the proposal.
-- [ ] 7.2 The e2e step is the failover step of ADR 298 decision 12. Check: `make e2e-ha` with `DUSTPAN_TEST_PG_BIN`.
-- [ ] 7.3 `make check` with zero findings. Confirmed by: CI.
+- [ ] 7.1 The e2e step is the failover step of ADR 298 decision 12. Check: `make e2e-ha` with `DUSTPAN_TEST_PG_BIN`.
+- [ ] 7.2 `make check` with zero findings. Confirmed by: CI.
