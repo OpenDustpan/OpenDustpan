@@ -187,7 +187,7 @@ func liveRow(ctx context.Context, tx Tx, r *source.Request) (Row, bool, error) {
 }
 
 // reasonLostFetch is the reason of a snapshot whose fetch ended with no result.
-const reasonLostFetch = "the fetch of the code ended without a result, after too many attempts"
+const reasonLostFetch = "the fetch of the code ended without a result"
 
 // lostFetch reports whether the durable operation of the fetch ended and wrote
 // no result: a runner can end an operation with no call of its handler, for

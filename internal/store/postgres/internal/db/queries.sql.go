@@ -27049,6 +27049,23 @@ func (q *Queries) LockSourceSnapshot(ctx context.Context, arg LockSourceSnapshot
 	return id, err
 }
 
+const lockSourceSnapshotFetch = `-- name: LockSourceSnapshotFetch :execrows
+SELECT 1 FROM durable_operations
+WHERE start_key = 'source.fetch/' || $1::text
+FOR SHARE
+`
+
+// Locks the operation of the fetch, so that it cannot end before the commit of the
+// caller. Else a reader could see a lost fetch and a pack for one snapshot. The
+// order of the locks is always the snapshot and then its operation.
+func (q *Queries) LockSourceSnapshotFetch(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, lockSourceSnapshotFetch, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const lockStackForUpdates = `-- name: LockStackForUpdates :one
 SELECT id, version, EXISTS (SELECT 1 FROM collection_members AS m WHERE m.unit_id = stacks.id) AS placed
 FROM stacks
