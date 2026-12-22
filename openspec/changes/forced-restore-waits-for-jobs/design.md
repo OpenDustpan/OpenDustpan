@@ -134,6 +134,7 @@ starts a new wait. So the bound belongs to the restore.
         says that it checked this, in the transaction that reads the lock, so a mark that comes between the check and the delete is not lost. `RemoveLock` refuses a marked lock also for its holder.
       - **One lock for each object.** The key is the kind and the ID, so a lock on the collection or on the namespace does not prevent the lock on the stack. When the stack has a manual lock
         in the restored data, that lock keeps its holder, reason and time, and gets the mark. The warning names the job. A lock that had a mark keeps its first restore and job.
+      - **An import.** The mark also outlives the end of an import (ADR 241), whose lock is not in the store yet: the end of the import must not remove a marked lock.
       - **A stack that the backup does not hold** gets no lock, and `job-locks-lost` names it, as for a workspace.
     - This applies to each restore that swaps, also with no `force`.
     - The swap returns the lists. The step stores them in its result, and the warnings, the alerts and the audit entries read them there.
@@ -214,11 +215,13 @@ entry in the namespace of the unit.
 
 New value of the restore error code: `maintenance.active-work`, for a restore that active work stopped.
 
-Stored schema, table `restores` and one column of `workspaces`, in the baseline of each dialect:
+Stored schema, table `restores`, one column of `workspaces` and two columns of `manual_locks`, in the baseline of each dialect:
 
 | Column | SQLite | PostgreSQL | Meaning |
 | --- | --- | --- | --- |
 | `workspaces.lock_restore_id` | `TEXT NOT NULL DEFAULT ''` | `text NOT NULL DEFAULT ''` | the restore that set the lock, empty for each other lock. A backup holds it, and the stage refuses a value that is no restore ID |
+| `manual_locks.restore_id` | `TEXT NOT NULL DEFAULT ''` | `text NOT NULL DEFAULT ''` | the restore that marked the lock, empty for each other lock. A backup holds it, and the stage refuses a value that is no restore ID |
+| `manual_locks.job_id` | `TEXT NOT NULL DEFAULT ''` | `text NOT NULL DEFAULT ''` | the job that gave no result, empty for each other lock. A backup holds it |
 | `job_wait_started_at_ms` | `INTEGER` | `bigint` | UTC milliseconds, NULL with no wait |
 | `job_wait_until_ms` | `INTEGER` | `bigint` | UTC milliseconds, NULL with no wait |
 | `job_wait_jobs` | `TEXT NOT NULL DEFAULT '[]'` | `text NOT NULL DEFAULT '[]'` | JSON list, at most 100 jobs |
@@ -288,6 +291,9 @@ the reason, and the entry of the wait records the hold.
 | Store | the swap sets the lock of a job again in its transaction | remove the write and run a `tofu apply` after the restore |
 | Store | the holder of a marked lock is a reserved subject | create the subject through each API and a sign-in; use the TFE API with the token of the old job |
 | Domain | a marked lock refuses the normal unlock and each state write | the same calls with the subject of the holder, as if the first layer failed |
+| Domain and store | a marked manual lock never passes a phase that started before it, in the service and in the transaction of the start | start an update with the token of the old job, once with the check of the service removed |
+| Domain | the removal by the holder and the force-unlock with `unit:manage` only are refused for a marked manual lock | each one, on a lock of a person that got the mark |
+| Store | the store refuses the delete of a marked manual lock that the service did not check | call `RemoveLock` and `ForceRemoveLock` of the store directly |
 | Store | the new lock has a new ID (HTTP backend only) | write state and unlock with the old lock ID after the restore |
 | Use | a stored end that is later than the longest bound counts as ended | store the year 9999 and see the restore go on |
 | Limit | at most 100 jobs in the row and in an entry | 101 jobs |

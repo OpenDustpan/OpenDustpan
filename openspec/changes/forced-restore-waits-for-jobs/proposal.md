@@ -100,6 +100,9 @@ Not in this change:
   and for Pulumi." So this change takes no lock of a job away and cancels no Pulumi update of a job, not before the
   deadline and not after it, and the swap sets the lock of a workspace again (design, decisions 6 and 15). For a Pulumi
   stack nothing equal exists on main. The swap sets a marked manual lock on it, and ADR 459 question 1 asks the owner about this.
+- **ADR 213 decision 10** (owner): "A person can put a manual lock with a reason on one unit, one collection or a whole namespace." "The holder removes the lock. A person with `unit:manage` on the object of the lock can also remove it, as a force-unlock with an audit entry."
+  "A lock request of a tool with the job token of a phase that started before the manual lock passes."
+  The marked manual lock on a Pulumi stack changes all four: the server puts it, its holder cannot remove it, `unit:manage` alone is not enough, and the old job token does not pass. ADR 459 question 1 asks the owner.
 - **ADR 439 decisions 5, 6, 16.1 and 16.2**: Decision 5 (owner): "the server waits at most 15 minutes for the evidence". Decision 6
   (lead): "The wait starts when the lease of the claim expires." Decision 16.1 (lead): "The server accepts the signed
   result until the deadline of decision 6". Decision 16.2 (owner): "The server records this result, but the state
@@ -126,7 +129,7 @@ Not in this change:
 - **ADR 439 decision 9** (owner): "The runner pool sets the
   grace". The design follows the longest grace in use, so the two fit.
 
-One change of an owner-tagged decision and one gap: the marked manual lock on a Pulumi stack, which the server sets and which needs `unit:write-forced` (ADR 213 decision 10, for ADR 439 decision 1), and the banner and the late result of a job that
+One change of an owner-tagged decision and one gap: the marked manual lock on a Pulumi stack, which changes ADR 213 decision 10 in four points (for ADR 439 decision 1), and the banner and the late result of a job that
 the backup does not hold (ADR 439 decisions 15, 16.2 and 16.3). ADR 459 asks the owner about both, and no code of this change merges before the answers.
 
 ## Open questions

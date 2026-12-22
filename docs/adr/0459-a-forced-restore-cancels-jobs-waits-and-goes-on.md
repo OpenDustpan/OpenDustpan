@@ -5,7 +5,7 @@ Status: proposed · 2026-12-22. The lead proposes it. The project owner did not 
 Changes:
 
 - Extends ADR 38 decision 5: the jobs, the wait, the hold of new changes, the skip, and the lock after the swap.
-- Changes ADR 213 decision 10: with option B of question 1, the server sets a manual lock, and its release needs unit:write-forced.
+- Changes ADR 213 decision 10: option B of question 1 gives the four points of the manual lock that the server sets.
 
 ## Context
 
@@ -30,10 +30,18 @@ than the update of the job, no update holds the stack.
 | B. A manual lock from the server (recommended) | No update starts, also not from the old job. The lock names the restore and the job. Only a force-unlock with `unit:write-forced` removes it. |
 
 The lead recommends B. When the outcome is not known, the safe side is a stack that a person must release.
-The cost is a stopped team until a person examines the stack. B changes ADR 213 decision 10, an owner decision, in two points: the
-server and not a person sets this lock, and `unit:manage` is not enough to remove it. An object has at most one
-manual lock. When the stack has one from a person, that lock keeps its holder and its reason and gets the same mark, so
-its holder cannot remove it alone.
+The cost is a stopped team until a person examines the stack.
+
+B changes ADR 213 decision 10, an owner decision, in four points, for this lock only:
+
+| ADR 213 decision 10 | With B |
+| --- | --- |
+| "A person can put a manual lock with a reason on one unit, one collection or a whole namespace." | The server puts this lock. |
+| "A person with `unit:manage` on the object of the lock can also remove it, as a force-unlock with an audit entry." | The force-unlock also needs `unit:write-forced`. |
+| "The holder removes the lock." | The holder cannot remove it. A manual lock that a person put before keeps its holder and reason and gets the mark. That person cannot remove it alone. |
+| "A lock request of a tool with the job token of a phase that started before the manual lock passes." | The job token of such a phase does not pass. |
+
+The mark also outlives the end of an import (ADR 241), whose lock is not in the store yet.
 
 **Question 2. Can a restore lose the record of the job?** ADR 439 decisions 15, 16.2 and 16.3 ask for an alert, for
 banners on the unit and on the job, and for the record of a late result. When the backup does not hold
