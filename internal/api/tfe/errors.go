@@ -168,9 +168,9 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 // The details of the refusals of a workspace delete. They are constants: the
 // detail names no workspace, because OpenTofu looks for words in it.
 const (
-	deleteOverrideDetail = "The workspace still manages resources, or the server cannot read its state. " +
-		"The delete needs the action unit:delete-forced. " +
-		"Run tofu destroy first, or ask an administrator for the action."
+	deleteOverrideDetail = "The workspace was not deleted. Its state still lists resources, or the server cannot " +
+		"read the state. If the state lists resources, run tofu destroy first. If not, ask an administrator " +
+		"with the action unit:delete-forced to delete the workspace."
 	stateChangedDetail = "The state changed during the delete. Run the command again."
 )
 

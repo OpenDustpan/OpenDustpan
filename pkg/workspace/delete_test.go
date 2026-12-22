@@ -3,6 +3,7 @@ package workspace_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -88,6 +89,29 @@ func removeStateBlobs(t *testing.T, f fixture) {
 	}
 }
 
+// tamperStateBlobs replaces the sealed content of the state of the fixture
+// workspace.
+func tamperStateBlobs(t *testing.T, f fixture) {
+	t.Helper()
+
+	objs := listStateBlobs(t, f.blobs, f.ws.ID)
+	removeStateBlobs(t, f)
+
+	for _, obj := range objs {
+		if err := f.blobs.Put(t.Context(), obj.Key, strings.NewReader("no sealed content")); err != nil {
+			t.Fatalf("write %s: %v", obj.Key, err)
+		}
+	}
+}
+
+// changeStateDigest makes the recorded MD5 of the current state wrong.
+func changeStateDigest(_ *testing.T, f fixture) {
+	id := f.store.current[f.ws.ID]
+	sv := f.store.versions[id]
+	sv.MD5[0] ^= 0xff
+	f.store.versions[id] = sv
+}
+
 // deleteAs returns the audit entry of a delete with action.
 func deleteAs(action string) audit.Entry {
 	e := retentionEntry()
@@ -129,15 +153,19 @@ func TestSafeDeleteRefusesResources(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		state string
-		lost  bool
-		want  error
+		state  string
+		damage func(*testing.T, fixture)
+		want   error
 	}{
-		"no state":              {"", false, nil},
-		"no resources":          {stateOfNothing, false, nil},
-		"resources":             {stateOfOne, false, workspace.ErrHasResources},
-		"unknown resource mode": {stateOfNoMode, false, workspace.ErrStateNotReadable},
-		"content is gone":       {stateOfNothing, true, workspace.ErrStateNotReadable},
+		"no state":              {"", nil, nil},
+		"no resources":          {stateOfNothing, nil, nil},
+		"resources":             {stateOfOne, nil, workspace.ErrHasResources},
+		"unknown resource mode": {stateOfNoMode, nil, workspace.ErrStateNotReadable},
+		"content is gone":       {stateOfNothing, removeStateBlobs, workspace.ErrStateNotReadable},
+		"content is replaced":   {stateOfNothing, tamperStateBlobs, workspace.ErrStateNotReadable},
+		"content has another digest": {
+			stateOfNothing, changeStateDigest, workspace.ErrStateNotReadable,
+		},
 	} {
 		for _, action := range []string{"unit:manage", string(identity.ActionUnitDeleteForced)} {
 			t.Run(name+" as "+action, func(t *testing.T) {
@@ -146,8 +174,8 @@ func TestSafeDeleteRefusesResources(t *testing.T) {
 				f := deleteFixture(t, tc.state)
 				f.store.trusting = true
 
-				if tc.lost {
-					removeStateBlobs(t, f)
+				if tc.damage != nil {
+					tc.damage(t, f)
 				}
 
 				if err := f.svc.SafeDelete(t.Context(), f.ws.Ref, deleteAs(action)); !errors.Is(err, tc.want) {
@@ -214,6 +242,64 @@ func TestForceDeleteNeedsTheOverride(t *testing.T) {
 			requireOutcome(t, f, tc.want)
 		})
 	}
+}
+
+// TestForceDeleteOfADamagedState deletes a workspace whose content is missing or
+// damaged. That is a state that the server cannot read, not an error: the exact
+// action deletes the workspace, and unit:manage does not.
+func TestForceDeleteOfADamagedState(t *testing.T) {
+	t.Parallel()
+
+	for name, damage := range map[string]func(*testing.T, fixture){
+		"gone": removeStateBlobs, "replaced": tamperStateBlobs, "another digest": changeStateDigest,
+	} {
+		for action, want := range map[string]error{
+			"unit:manage": workspace.ErrDeleteOverride, string(identity.ActionUnitDeleteForced): nil,
+		} {
+			t.Run(name+" as "+action, func(t *testing.T) {
+				t.Parallel()
+
+				f := deleteFixture(t, stateOfNothing)
+				damage(t, f)
+
+				checked, err := f.svc.CheckState(t.Context(), f.ws.Ref)
+				if err != nil || checked.Count() != workspace.ResourcesNotReadable {
+					t.Fatalf("check the state = %d, %v, want not readable", checked.Count(), err)
+				}
+
+				if err := f.svc.ForceDelete(t.Context(), f.ws.Ref, checked, deleteAs(action)); !errors.Is(err, want) {
+					t.Fatalf("forced delete = %v, want %v", err, want)
+				}
+
+				requireOutcome(t, f, want)
+			})
+		}
+	}
+}
+
+// TestDeleteNeverCountsTheStateOfAnotherWorkspace has a store that answers the
+// empty state of another workspace for a workspace with resources.
+func TestDeleteNeverCountsTheStateOfAnotherWorkspace(t *testing.T) {
+	t.Parallel()
+
+	f := deleteFixture(t, stateOfOne)
+	f.store.trusting = true
+
+	other, err := f.svc.Create(t.Context(), workspace.Ref{Namespace: "acme", Name: "other"}, memPlacement("acme"))
+	if err != nil {
+		t.Fatalf("create the other workspace: %v", err)
+	}
+
+	second := f
+	second.ws = other
+	f.store.current[f.ws.ID] = uploadSealedState(t, second, stateOfNothing, "x").ID
+
+	err = f.svc.SafeDelete(t.Context(), f.ws.Ref, deleteAs("unit:manage"))
+	if !errors.Is(err, workspace.ErrStateVersionNotFound) {
+		t.Fatalf("safe delete = %v, want ErrStateVersionNotFound", err)
+	}
+
+	requireLive(t, f)
 }
 
 // TestForceDeleteRefusesAnotherState gives the count of another workspace, of an

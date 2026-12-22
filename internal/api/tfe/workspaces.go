@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -232,14 +233,22 @@ func (h *Handler) deleteWorkspace(
 		return
 	}
 
-	// The count reads the whole state as a stream.
-	release, ok := h.hold(w, r, bodygate.StreamCost)
+	ref := workspace.Ref{Namespace: ns, Name: name}
+
+	cost, err := h.countCost(ctx, ref)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	release, ok := h.hold(w, r, cost)
 	if !ok {
 		return
 	}
 	defer release()
 
-	if err := h.forceDelete(r, p, obj, workspace.Ref{Namespace: ns, Name: name}); err != nil {
+	if err := h.forceDelete(r, p, obj, ref); err != nil {
 		h.guard.RecordFollowerRefusal(r, p, obj, err)
 		h.writeError(ctx, w, err)
 
@@ -247,6 +256,27 @@ func (h *Handler) deleteWorkspace(
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// countCost returns the bytes that the count of the resources of ref reserves. The
+// count reads the state as a stream, so a large state costs the fixed buffers, a
+// small one its size, and a workspace with no state nothing.
+func (h *Handler) countCost(ctx context.Context, ref workspace.Ref) (int64, error) {
+	ws, err := h.workspaces.Get(ctx, ref)
+	if err != nil {
+		return 0, fmt.Errorf("read workspace %s: %w", ref, err)
+	}
+
+	sv, err := h.workspaces.Current(ctx, ws.ID)
+	if errors.Is(err, workspace.ErrNoState) {
+		return 0, nil
+	}
+
+	if err != nil {
+		return 0, fmt.Errorf("read the current state of workspace %s: %w", ref, err)
+	}
+
+	return min(max(sv.Size, 0), bodygate.StreamCost), nil
 }
 
 // forceDelete deletes the workspace ref as tofu workspace delete -force asks. A
@@ -282,6 +312,16 @@ func (h *Handler) forceDelete(
 	}
 
 	if err := h.workspaces.ForceDelete(ctx, ref, checked, entry); err != nil {
+		// The service counts again. It can find that the state needs the override
+		// when the first count did not, for example when the content was lost in
+		// between. No authorization ran then, so this writes the denied entry.
+		if errors.Is(err, workspace.ErrDeleteOverride) {
+			h.guard.Record(ctx, r, p, refusal.Denial{
+				Action: identity.ActionUnitDeleteForced, Object: obj, Reason: "override needed",
+				ReasonWithin: nil, Window: 0,
+			})
+		}
+
 		return fmt.Errorf("force the delete of workspace %s: %w", ref, err)
 	}
 

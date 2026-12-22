@@ -219,7 +219,7 @@ func (g *guardRun) refused(t *testing.T, p *refusalPerson, args ...string) {
 
 	// OpenTofu breaks long lines.
 	text := strings.Join(strings.Fields(strings.ReplaceAll(res.Stdout+res.Stderr, "│", " ")), " ")
-	for _, want := range []string{"unit:delete-forced", "Run tofu destroy first, or ask an administrator"} {
+	for _, want := range []string{"unit:delete-forced", "The workspace was not deleted.", "run tofu destroy first"} {
 		if res.ExitCode == 0 || !strings.Contains(text, want) {
 			t.Fatalf("the delete of %s exits %d, want a refusal with %q:\n%s%s",
 				name, res.ExitCode, want, res.Stdout, res.Stderr)

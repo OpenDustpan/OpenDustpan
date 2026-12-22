@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -31,9 +32,28 @@ type countedWorkspaces struct {
 	countErr error
 	refusal  error
 	entries  *[]audit.Entry
+	// size is the size of the current state, and zero means no state.
+	size int64
+	// onCount, when set, runs at each count.
+	onCount func()
+}
+
+func (c countedWorkspaces) Current(context.Context, workspace.ID) (workspace.StateVersion, error) {
+	if c.size == 0 {
+		return workspace.StateVersion{}, workspace.ErrNoState
+	}
+
+	sv := stubStateVersion()
+	sv.Size = c.size
+
+	return sv, nil
 }
 
 func (c countedWorkspaces) CheckState(context.Context, workspace.Ref) (workspace.CheckedState, error) {
+	if c.onCount != nil {
+		c.onCount()
+	}
+
 	if c.countErr != nil {
 		return workspace.CheckedState{}, c.countErr
 	}
@@ -125,6 +145,10 @@ func TestForcedDeleteOfAWorkspaceWithResourcesNeedsTheOverride(t *testing.T) {
 			allowAll(), workspace.ResourcesNone, nil, workspace.ErrStateChanged, http.StatusConflict,
 			"Run the command again.", manage, "",
 		},
+		"the service alone finds the refusal": {
+			allowAll(), workspace.ResourcesNone, nil, workspace.ErrDeleteOverride, http.StatusForbidden,
+			"unit:delete-forced", manage, override,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -133,33 +157,10 @@ func TestForcedDeleteOfAWorkspaceWithResourcesNeedsTheOverride(t *testing.T) {
 
 			var passed []audit.Entry
 
-			handler, err := tfe.NewHandler(tfe.Config{
-				Registry:      nil,
-				Authenticator: storedTokenAuthenticator{},
-				Authorizer:    tc.auth,
-				AddressGate:   nil,
-				Logger:        slog.New(slog.DiscardHandler),
-				Namespaces:    newTestNamespaces(t),
-				Workspaces: countedWorkspaces{
-					stubWorkspaces: stubWorkspaces{}, count: tc.count, countErr: tc.countErr, refusal: tc.refusal,
-					entries: &passed,
-				},
-				OutputChecker:  nil,
-				BaseURL:        baseurl.Resolver{},
-				Audit:          appended,
-				OnAuditFailure: nil,
-				Gate:           nil,
-				MaxStateBytes:  0,
-				DenialLimiter:  nil,
-				Sessions:       nil,
-				SessionPolicy:  nil,
-				StateGuard:     stategate.Off("the test keeps no gates"),
-				Placer:         testPlacer(),
-				Pools:          nil,
-			})
-			if err != nil {
-				t.Fatalf("handler: %v", err)
-			}
+			handler := newDeleteHandler(t, tc.auth, countedWorkspaces{
+				stubWorkspaces: stubWorkspaces{}, count: tc.count, countErr: tc.countErr, refusal: tc.refusal,
+				entries: &passed, size: 0, onCount: nil,
+			}, appended, nil)
 
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, workspaceRequest(
@@ -176,6 +177,101 @@ func TestForcedDeleteOfAWorkspaceWithResourcesNeedsTheOverride(t *testing.T) {
 
 			checkOneAction(t, "service", passed, tc.passed, audit.OutcomeSuccess)
 			checkOneAction(t, "handler", appended.entries, tc.refused, audit.OutcomeDenied)
+		})
+	}
+}
+
+// newDeleteHandler returns a handler that deletes through ws.
+func newDeleteHandler(
+	t *testing.T, auth identity.Authorizer, ws tfe.WorkspaceService, log *memAuditStore, budget *bodygate.Gate,
+) *tfe.Handler {
+	t.Helper()
+
+	handler, err := tfe.NewHandler(tfe.Config{
+		Registry:       nil,
+		Authenticator:  storedTokenAuthenticator{},
+		Authorizer:     auth,
+		AddressGate:    nil,
+		Logger:         slog.New(slog.DiscardHandler),
+		Namespaces:     newTestNamespaces(t),
+		Workspaces:     ws,
+		OutputChecker:  nil,
+		BaseURL:        baseurl.Resolver{},
+		Audit:          log,
+		OnAuditFailure: nil,
+		Gate:           budget,
+		MaxStateBytes:  0,
+		DenialLimiter:  nil,
+		Sessions:       nil,
+		SessionPolicy:  nil,
+		StateGuard:     stategate.Off("the test keeps no gates"),
+		Placer:         testPlacer(),
+		Pools:          nil,
+	})
+	if err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+
+	return handler
+}
+
+// TestDeleteHoldsTheBudgetOfItsState reads the reserved bytes during the count and
+// after the answer. A delete must not hold more than its state costs, and must give
+// back all of it, also after a refusal.
+func TestDeleteHoldsTheBudgetOfItsState(t *testing.T) {
+	t.Parallel()
+
+	denied := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitDeleteForced: true}}
+
+	for name, tc := range map[string]struct {
+		size, budget, want int64
+		count              workspace.ResourceCount
+		refusal            error
+		wantCode           int
+	}{
+		"no state in a full budget": {0, 1, 0, workspace.ResourcesNone, nil, http.StatusNoContent},
+		"small state":               {100, 100, 100, workspace.ResourcesNone, nil, http.StatusNoContent},
+		"large state": {
+			64 << 20, bodygate.StreamCost, bodygate.StreamCost, workspace.ResourcesNone, nil, http.StatusNoContent,
+		},
+		"refused": {100, 100, 100, workspace.ResourcesSome, nil, http.StatusForbidden},
+		"changed": {
+			100, 100, 100, workspace.ResourcesNone, workspace.ErrStateChanged, http.StatusConflict,
+		},
+		"no room": {101, 100, -1, workspace.ResourcesNone, nil, http.StatusServiceUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var passed []audit.Entry
+
+			budget := bodygate.New(tc.budget)
+			held := int64(-1) // No count ran.
+			handler := newDeleteHandler(t, denied, countedWorkspaces{
+				stubWorkspaces: stubWorkspaces{}, count: tc.count, countErr: nil, refusal: tc.refusal,
+				entries: &passed, size: tc.size, onCount: func() { held = budget.InFlight() },
+			}, &memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}, budget)
+
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, workspaceRequest(
+				t, http.MethodDelete, "/api/v2/organizations/acme/workspaces/web", "",
+			))
+
+			if rec.Code != tc.wantCode {
+				t.Fatalf("delete answers %d %s, want %d", rec.Code, rec.Body, tc.wantCode)
+			}
+
+			if tc.wantCode == http.StatusServiceUnavailable {
+				checkBusy(t, rec)
+			}
+
+			if held != tc.want {
+				t.Errorf("the count holds %d bytes, want %d", held, tc.want)
+			}
+
+			if after := budget.InFlight(); after != 0 {
+				t.Errorf("the budget holds %d bytes after the answer, want 0", after)
+			}
 		})
 	}
 }

@@ -31,6 +31,14 @@ type recordingDeleter struct {
 	entries *[]audit.Entry
 }
 
+// Get answers a workspace with no state for each name, so that ForceDelete gives
+// the answer of the test.
+func (d recordingDeleter) Get(ctx context.Context, ref workspace.Ref) (workspace.Workspace, error) {
+	ref.Name = "empty"
+
+	return d.stubWorkspaces.Get(ctx, ref)
+}
+
 func (d recordingDeleter) ForceDelete(
 	ctx context.Context, ref workspace.Ref, checked workspace.CheckedState, e audit.Entry,
 ) error {

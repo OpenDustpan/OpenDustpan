@@ -72,8 +72,8 @@ that the first release notes must hold.
 
 - `DELETE /api/v2/organizations/{organization}/workspaces/{workspace}` counts the
   resources of the current state. A workspace that still holds resources, or
-  whose state the server cannot read, needs the action `unit:delete-forced`. Only
-  the `admin` role holds it. Earlier builds needed `unit:manage` only.
+  whose state the server cannot read, needs the action `unit:delete-forced`. Of
+  the namespace roles, only `admin` holds it. Earlier builds needed `unit:manage` only.
 - Without the action, the answer is 403 with `workspace.delete-override`. When the
   state changes during the delete, the answer is 409 with
   `workspace.state-changed`.

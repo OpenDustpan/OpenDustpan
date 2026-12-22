@@ -113,7 +113,7 @@ For the routes of #1211, task 2.3.2: the handler calls `SafeDelete` and maps the
 
 `{namespace}` stays a placeholder in the text, because the detail holds no name.
 
-`DELETE` of a workspace: 204; 403 with the text of `ErrDeleteOverride` and "Run tofu destroy first, or ask an administrator for the action." and the code `workspace.delete-override` (NEW); 409 for `ErrStateChanged` and for the errors that main has. Actions: `unit:manage`, and `unit:delete-forced` when `NeedsOverride` is true, both on the workspace.
+`DELETE` of a workspace: 204; 403 with "The workspace was not deleted. Its state still lists resources, or the server cannot read the state. If the state lists resources, run tofu destroy first. If not, ask an administrator with the action unit:delete-forced to delete the workspace." and the code `workspace.delete-override` (NEW); 409 for `ErrStateChanged` and for the errors that main has. Actions: `unit:manage`, and `unit:delete-forced` when `NeedsOverride` is true, both on the workspace.
 
 Workspace document: `permissions` gets `"can-force-delete": true` or `false`.
 
@@ -146,6 +146,7 @@ No schema changes.
 ## Risks
 
 - A forced delete with `unit:manage` reads the state two times. Such a state holds no resources, so it is small in most cases.
-- A delete reads the whole state, up to the largest state of the installation. The read uses the budget for large bodies (`--max-body-bytes-in-flight`), like the other full reads.
+- A delete reads the whole state, up to the largest state of the installation. The read uses the budget for large bodies (`--max-body-bytes-in-flight`), like the other full reads. A delete reserves the size of the state, at most 8 MiB, and nothing for a workspace with no state. The count comes before the check of the locks, so a delete of a locked workspace costs one read too.
+- A current state version whose row is missing makes each delete answer 409, also for an admin. This needs a damaged database, and nothing is deleted.
 - The delete of the workspace service and of its store has callers in the TFE handler, the store suites and the tests of `pkg/dustpan`. An embedder reaches the service through `Server.Workspaces()`. Each caller changes, and the release notes name the change.
 - A script that runs `tofu workspace delete -force` as a maintainer now gets 403 for a workspace with resources.

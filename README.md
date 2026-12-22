@@ -344,8 +344,8 @@ How-to guides:
   logs.
 - [Read the audit log](docs/guides/audit-log.md): the entries of a
   namespace and the check of their chain.
-- [Deleted units](docs/guides/deleted-units.md): list, restore and purge
-  the units that a delete keeps until its retention period ends.
+- [Deleted units](docs/guides/deleted-units.md): delete a unit that still has
+  resources, and list, restore and purge the units that a delete keeps until its retention period ends.
 - [Manual locks](docs/guides/manual-locks.md): stop OpenTofu locks and Pulumi updates on a
   stack, a workspace or a collection, with a reason, and end the lock.
 - [Long-held locks](docs/guides/long-held-locks.md): get one notification when a

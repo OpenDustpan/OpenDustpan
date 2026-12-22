@@ -1,7 +1,7 @@
 # Deleted units
 
-This guide shows how to list, restore and purge deleted units through the
-inventory API.
+This guide shows how to delete a unit that still has resources, and how to list,
+restore and purge deleted units through the inventory API.
 
 A delete is a soft delete. `pulumi stack rm` and `tofu workspace delete`
 take the unit out of every list and free its name at once. OpenDustpan keeps
@@ -42,7 +42,8 @@ that state, it counts the stack as a stack with resources.
 ## Delete a workspace that still has resources
 
 `tofu workspace delete` without `-force` stops in OpenTofu when the state still
-holds resources. Run `tofu destroy` first, or delete with `-force`.
+holds resources. Run `tofu destroy` first, or ask an admin to delete with
+`-force`.
 
 `tofu workspace delete -force` of a workspace that still holds resources needs
 the action `unit:delete-forced` on the workspace, next to `unit:manage`. The
@@ -56,23 +57,31 @@ Error: Workspace deletion failed
 Failed to delete the given workspace: error deleting workspace web:
 forbidden
 
-The workspace still manages resources, or the server cannot read its state.
-The delete needs the action unit:delete-forced. Run tofu destroy first, or
-ask an administrator for the action.
+The workspace was not deleted. Its state still lists resources, or the server
+cannot read the state. If the state lists resources, run tofu destroy first.
+If not, ask an administrator with the action unit:delete-forced to delete the
+workspace.
 ```
+
+The server counts the resources that the state lists. It does not look at the
+cloud. When someone already deleted the resources by hand, run `tofu destroy` too:
+OpenTofu finds that they are gone and writes a state without them. Then delete the
+workspace.
 
 The server counts the resources of the current state for each delete. It keeps no
 count. When it cannot read the state, it needs `unit:delete-forced` too. This is
 the case for a state that OpenTofu encrypts on the client, also when that state
 holds no resources. Through `backend "remote"`, such a delete gets the 403 also
-with no `-force`.
+with no `-force`. `tofu destroy` does not help here. Ask an admin to delete the
+workspace.
 
-A delete that the server accepts writes its audit entry with the action
-`unit:delete-forced`. The delete of a workspace with no resources needs
+An accepted delete of a workspace with resources, or with a state that the server
+cannot read, writes its audit entry with the action `unit:delete-forced`. The delete of a workspace with no resources needs
 `unit:manage` only, and its entry has the action `unit:manage`.
 
 When a run writes a new state during the delete, the server answers 409 with
 `The state changed during the delete. Run the command again.` The workspace stays.
+Before you use `-force` again, find out who wrote the state.
 
 ## Set the retention period
 
