@@ -2704,6 +2704,8 @@ CREATE INDEX access_tokens_principal ON access_tokens USING btree (principal_id,
 
 CREATE INDEX agent_sponsor_sponsor ON agent_sponsor USING btree (sponsor_id);
 
+CREATE INDEX audit_entries_ns_object ON audit_entries USING btree (namespace, object_id, sequence DESC);
+
 CREATE INDEX audit_entries_ns_time ON audit_entries USING btree (namespace, at_ms DESC, sequence DESC);
 
 CREATE INDEX blob_purges_age ON blob_purges USING btree (purged_at_ms, tool COLLATE "C", unit_id COLLATE "C");

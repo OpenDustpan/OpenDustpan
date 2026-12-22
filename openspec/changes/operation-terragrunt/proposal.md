@@ -48,6 +48,3 @@ secret values out of the result.
    multi-workspace operation disabled until then. Decides: the owner.
 3. The approval and the apply of a multi-workspace invocation (open owner
    question 3 of RFC 145). Decides: the owner.
-4. The adversarial second pass by a model of another provider
-   (`openspec/project.md`, proposal rule 6) has not run. Decides: the lead
-   runs it and records each answer here.
