@@ -110,7 +110,7 @@ When an edit names a Pulumi config key whose value is `secure` in the file, or g
 
 ### Requirement: No branch of a failed job stays
 
-When a job with a review request ends in a state other than `succeeded` after a claim of its deliver phase, the server SHALL close the review request of the branch and delete the branch, and SHALL delete no other branch. When the job failed because of an untrusted commit, the server SHALL keep the branch and the review request.
+When a job with a review request ends in a state other than `succeeded` after a claim of its deliver phase, the server SHALL close the review request of the branch with a comment that says why. It SHALL delete the branch only when the head of the branch is the commit of the job, and SHALL write one audit entry for it. The job SHALL tell the result. When the job failed because of an untrusted commit, the server SHALL keep the branch and the review request.
 
 #### Scenario: Review request refused
 - **WHEN** the forge refuses the review request after the commit
@@ -123,6 +123,14 @@ When a job with a review request ends in a state other than `succeeded` after a 
 #### Scenario: Branch with an untrusted commit
 - **WHEN** the job failed because of a commit that the connection did not make
 - **THEN** the branch stays, so that a person can read the commit
+
+#### Scenario: A person pushed to the branch
+- **WHEN** a person pushes a commit to the branch of a job, and then the job is canceled
+- **THEN** the review request is closed, the branch stays, and the job says that it stays because it has a different commit
+
+#### Scenario: The commit never happened
+- **WHEN** the deliver phase fails before the commit
+- **THEN** the cleanup ends with no error and deletes no branch
 
 ### Requirement: A canceled direct push is not hidden
 
