@@ -23,7 +23,10 @@ The project owner accepted the proposal on 22 December 2026. The question was
 owner answered it, with nine other questions, with "Yes to all ten".
 
 A newer decision of the owner replaces one value of the proposal: the grace
-period of a cancel. Decision 9 has the newer value.
+period of a cancel. Decision 9 has the newer value. An older decision of the
+owner stays in place of another point: the proposal made `agent-pool-id`
+read-only, but the owner made it writable on 18 October 2026. Decision 7 has
+the decision of the owner.
 
 ## Decision
 
@@ -60,10 +63,13 @@ period of a cancel. Decision 9 has the newer value.
    as `terraform-version` the version that the pool of the unit reports for
    its runners. The user documentation says that the workstation must run the
    same version.
-7. **No map to agent pools (owner, 2026-12-22).** The workspace answers
-   `agent-pool-id` with the ID of the runner pool of its unit settings,
-   read-only. The server does not serve the TFE agent pool API. Labels stay
-   text for people.
+7. **The pool of a workspace is writable (owner, 2026-10-18, confirmed
+   2026-12-22).** A write of `agent-pool-id` on the TFE-compatible workspace
+   sets the runner pool in the unit settings, and `execution-mode` is writable
+   too. Each write needs the authorization of the tool-neutral settings route.
+   At the point of use, the server refuses a write without it. A read answers
+   the ID of the pool. The server does not serve the TFE agent pool API (lead, 2026-12-22).
+   Labels stay text for people (lead, 2026-12-22).
 8. **The log URL is signed (owner, 2026-12-22).** The MAC covers the job, the
    phase, the principal and the expiry, under a key of the installation. The
    path is `/api/v2/logs/<job ID>/<phase>/<token>` (lead, 2026-12-22). The

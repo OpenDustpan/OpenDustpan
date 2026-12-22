@@ -156,6 +156,9 @@ matrix before its route lands.
 
    *Recommendation: (a).* No CLI behavior depends on it, and the pool of a
    unit has one home: the unit settings (RFC 12).
+
+   Decided: (a), but `agent-pool-id` is writable and sets the pool in the
+   unit settings (ADR 452 decision 7).
 7. **The log URL needs a signature (ADR 254 decision 6).** ADR 254 decision
    6 reads the log "with the token of the CLI". The client sends no token
    to `log-read-url`.
