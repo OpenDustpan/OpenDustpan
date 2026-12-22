@@ -248,7 +248,7 @@ func TestPlanStringsAreReadOnlyByCheckedReaders(t *testing.T) {
 		"addressText":          true,
 		"echoValue":            true,
 		"instanceKeySuffix":    true,
-		"copyText":             true, // only compared with the sensitive values, never shown
+		"copyTexts":            true, // only compared with the sensitive values, never shown
 	}
 
 	entries, err := os.ReadDir(".")
