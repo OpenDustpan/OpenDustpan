@@ -1122,8 +1122,8 @@ type authPorts struct {
 //
 // The authorizer chain, from the inside out, is the configured authorizer,
 // the self actions, the namespace service rule, the IP allowlist gate and,
-// when the server issues job tokens, the rule of job tokens. Each step is one
-// statement here, in this order.
+// when the server issues job tokens, the rule of job tokens and then the rule of
+// canceling jobs. The statements here have this order.
 func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error) {
 	var none authPorts
 
@@ -1163,12 +1163,12 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 			return none, fmt.Errorf("%w: %T", errJobTokensNeedUnitIDs, cfg.namespaceStore)
 		}
 
-		authz = identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}
-
 		// A cancel ends each right of a job token but the last state write and
 		// the unlock. The rule is the outermost one, so no other rule can give a
 		// right back.
-		authz = jobcancel.Rule{Next: authz, Jobs: units}
+		authz = jobcancel.Rule{
+			Next: identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}, Jobs: units,
+		}
 	}
 
 	marks, marked, err := tempAdminDecorator(authn, authz, cfg.namespaceStore, cfg.now, cfg.logger)

@@ -244,6 +244,136 @@ func (a *allowingAuthorizer) ListObjects(
 	return a.scope, nil
 }
 
+// AuthorizeStartupRead implements jobcancel.JobAuthorizer.
+func (a *allowingAuthorizer) AuthorizeStartupRead(
+	_ context.Context, p identity.Principal, _ namespace.Name,
+) (string, error) {
+	a.seen = append(a.seen, p)
+
+	return testGrant, a.err
+}
+
+// JobOrganization implements jobcancel.JobAuthorizer.
+func (a *allowingAuthorizer) JobOrganization(
+	_ context.Context, p identity.Principal,
+) (namespace.Name, string, error) {
+	a.seen = append(a.seen, p)
+
+	return "acme", testGrant, a.err
+}
+
+// DiscoveryGrantID names the grant of the case.
+func (a *allowingAuthorizer) DiscoveryGrantID(
+	_ context.Context, p identity.Principal, _ namespace.Name,
+) (string, error) {
+	a.seen = append(a.seen, p)
+
+	return testGrant, a.err
+}
+
+// testGrant is the grant that allowingAuthorizer names.
+const testGrant = "grt-1"
+
+// startupReads are the decisions that an adapter asks the outermost authorizer for by
+// their own methods. Each one returns the ID of the grant.
+func startupReads() map[string]func(context.Context, jobcancel.Rule, identity.Principal) (string, error) {
+	return map[string]func(context.Context, jobcancel.Rule, identity.Principal) (string, error){
+		"the entitlements": func(ctx context.Context, r jobcancel.Rule, p identity.Principal) (string, error) {
+			return r.AuthorizeStartupRead(ctx, p, "acme")
+		},
+		"the organization": func(ctx context.Context, r jobcancel.Rule, p identity.Principal) (string, error) {
+			ns, id, err := r.JobOrganization(ctx, p)
+			if (err == nil) != (ns == "acme") {
+				return id, errors.Join(err, errWrongNamespace)
+			}
+
+			return id, err
+		},
+	}
+}
+
+// errWrongNamespace marks an answer with the namespace of a refusal, or the reverse.
+var errWrongNamespace = errors.New("the namespace does not match the answer")
+
+// TestRuleStartupReads proves that a job that runs gets the answer of the next rule, and
+// that a canceling job gets a denial, also on a marked route. A rule that cannot read the
+// job fails.
+func TestRuleStartupReads(t *testing.T) {
+	t.Parallel()
+
+	for name, read := range startupReads() {
+		for _, tc := range []struct {
+			name string
+			jobs jobcancel.Reader
+			want error
+		}{
+			{"a job that runs", &fakeReader{canceling: false, err: nil, reads: 0}, nil},
+			{"a canceling job", &fakeReader{canceling: true, err: nil, reads: 0}, identity.ErrJobCanceling},
+			{
+				"a job store that cannot answer", &fakeReader{canceling: false, err: errCancelsDown, reads: 0},
+				errCancelsDown,
+			},
+			{"no port", nil, errNoPort},
+		} {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				next := new(allowingAuthorizer)
+				ctx := jobcancel.WithLastWrite(t.Context())
+
+				id, err := read(ctx, jobcancel.Rule{Next: next, Jobs: tc.jobs}, cancelRulePrincipal("job-1"))
+				if allowed := tc.want == nil; allowed != (id == testGrant) || allowed != (len(next.seen) == 1) {
+					t.Fatalf("grant %q with %d checks of the next authorizer and the error %v", id, len(next.seen), err)
+				}
+
+				switch {
+				case errors.Is(tc.want, errNoPort):
+					if err == nil || errors.Is(err, identity.ErrDenied) {
+						t.Fatalf("answer = %v, want a failure that is not a denial", err)
+					}
+				case !errors.Is(err, tc.want):
+					t.Fatalf("answer = %v, want %v", err, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// TestRuleDiscoveryGrant proves that the rule passes the question for the grant of a
+// person on, and that it names no grant for a canceling job.
+func TestRuleDiscoveryGrant(t *testing.T) {
+	t.Parallel()
+
+	person := cancelRulePrincipal("")
+	person.Credential = ""
+
+	for _, tc := range []struct {
+		name string
+		p    identity.Principal
+		jobs jobcancel.Reader
+		want string
+		err  error
+	}{
+		{"a person during a cancel", person, &fakeReader{canceling: true, err: nil, reads: 0}, testGrant, nil},
+		{"a canceling job", cancelRulePrincipal("job-1"), &fakeReader{canceling: true, err: nil, reads: 0}, "", nil},
+		{
+			"a job store that cannot answer", cancelRulePrincipal("job-1"),
+			&fakeReader{canceling: false, err: errCancelsDown, reads: 0}, "", errCancelsDown,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			rule := jobcancel.Rule{Next: new(allowingAuthorizer), Jobs: tc.jobs}
+
+			id, err := identity.DiscoveryGrantOf(t.Context(), rule, tc.p, "acme")
+			if id != tc.want || !errors.Is(err, tc.err) {
+				t.Fatalf("DiscoveryGrantOf = %q, %v, want %q, %v", id, err, tc.want, tc.err)
+			}
+		})
+	}
+}
+
 // jobUnitObject returns the reference of a unit with the stable ID id.
 func jobUnitObject(t *testing.T, ns namespace.Name, name, id string) identity.Object {
 	t.Helper()
