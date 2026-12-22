@@ -26,7 +26,6 @@ The four kinds share the helper `expectedVersion` in `internal/api/server/gate_c
 | --- | --- | --- |
 | HTTP handler | An allowlist of one value for the header | `TestCreateOnlyPutRefusesAnUnclearPrecondition` |
 | Store | The version check in the transaction of the write | `TestCreateOnlyPutIsCheckedInTheWrite` hides the object from the read of the handler |
-| Idempotency | The header is part of the request digest | `TestIfNoneMatchIsPartOfTheRequest` |
 
 ## Risks
 

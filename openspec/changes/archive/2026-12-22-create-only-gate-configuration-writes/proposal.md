@@ -29,11 +29,12 @@ Evidence:
 
 - A `PUT` of a gate, an access limit, an approval rule or an approval default takes `If-None-Match: *` at each scope level.
 - The API description has the shared parameter `IfNoneMatch`. The generated Go and TypeScript clients have an option for it.
-- An `Idempotency-Key` covers the header, so a retry with another precondition is another request.
+- A browser on an allowed origin can send the header: the preflight answer lists it.
 
 Out of scope:
 
 - The status of a stale `If-Match` on these routes. It stays 409 (ADR 355 decision 2). #1239 asks for 412, and the owner decides that.
+- An `Idempotency-Key` on these routes. They do not take one, so a retry after a lost answer gets 412 for the object that the first request made. The caller reads the object to see it.
 - The other `PUT` routes of #1239. The ownership rule routes are in the change `rest-routes-ownership-rules-create`.
 
 ## Usability

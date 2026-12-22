@@ -266,7 +266,10 @@ func (m *Middleware) serveCall(
 
 	ref := idempotency.Ref{Principal: c.Principal, Method: r.Method, Path: r.URL.EscapedPath(), Key: key}
 
-	material := fingerprint(r, body)
+	// The query and the If-Match header are part of the request: another
+	// query or another precondition is another request.
+	//nolint:forbidigo // The raw query goes into a digest as bytes. No parameter is read from it.
+	material := frame(body, []byte(r.URL.RawQuery), []byte(strings.Join(apidesc.HeaderValues(r, "If-Match"), ",")))
 
 	res, err := m.store.Begin(r.Context(), ref, material, m.now(), opts...)
 	if err != nil {
@@ -409,19 +412,6 @@ func buildAnswer(c Call) func(result any) (idempotency.Answer, error) {
 			Body:    nil,
 		}, nil
 	}
-}
-
-// fingerprint returns the bytes that identify the request r with body. The
-// query and the precondition headers are part of the request: another query or
-// another precondition is another request.
-func fingerprint(r *http.Request, body []byte) []byte {
-	return frame(
-		body,
-		//nolint:forbidigo // The raw query goes into a digest as bytes. No parameter is read from it.
-		[]byte(r.URL.RawQuery),
-		[]byte(strings.Join(apidesc.HeaderValues(r, "If-Match"), ",")),
-		[]byte(strings.Join(apidesc.HeaderValues(r, "If-None-Match"), ",")),
-	)
 }
 
 // frame joins parts into one byte string that no other list of parts makes:

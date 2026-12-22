@@ -132,6 +132,37 @@ func TestCreateOnlyPutRefusesAnUnclearPrecondition(t *testing.T) {
 	}
 }
 
+// TestCreateOnlyRefusalLeavesARecord proves for each kind that a refused
+// create-only put writes one denied audit entry with the code of the refusal.
+func TestCreateOnlyRefusalLeavesARecord(t *testing.T) {
+	t.Parallel()
+
+	both := preconditions{noneMatch: []string{"*"}, match: []string{`"1"`}}
+
+	for _, res := range gateScenarioResources() {
+		for _, tt := range []struct {
+			pre  preconditions
+			code string
+		}{{onlyCreate(), errcode.GateObjectExists}, {both, errcode.RequestIfNoneMatchInvalid}} {
+			t.Run(res.singular+"/"+tt.code, func(t *testing.T) {
+				t.Parallel()
+
+				st, h := newGateHandler(t, adminGates())
+
+				target := gateBase + "acme/" + res.segment
+				if !res.single {
+					target += "/once"
+				}
+
+				wantStatus(t, putPrecondition(t, h, target, res.doc, onlyCreate()), http.StatusOK)
+				wantCode(t, putPrecondition(t, h, target, res.doc, tt.pre), tt.code)
+
+				checkDeniedGateEntry(t, listNamespaceEntries(t, st, "acme"), tt.code)
+			})
+		}
+	}
+}
+
 // lateGates hides each stored object from the reads of the handler, as if
 // another request made the object after the read.
 type lateGates struct{ apiserver.GateConfig }
@@ -181,7 +212,7 @@ func TestCreateOnlyPutIsCheckedInTheWrite(t *testing.T) {
 			wantStatus(t, plain, http.StatusConflict)
 			wantCode(t, plain, errcode.GateVersionConflict)
 
-			if got := successfulWrites(t, h, res.segment+"/once"); !res.single && got != 1 {
+			if got := successfulWrites(t, h, strings.TrimPrefix(target, gateBase+"acme/")); got != 1 {
 				t.Errorf("the audit log holds %d writes of the object, want 1", got)
 			}
 		})

@@ -505,11 +505,13 @@ log. A read works with an access token.
 | --- | --- |
 | 400 | The body is not one JSON object, holds an unknown field, or is larger than 64 KiB. The error code is `request.body-invalid`. |
 | 400 | The `If-Match` value is not one version in quotes, for example `abc` or `"0"`. The error code is `request.if-match-invalid`. |
+| 400 | The `If-None-Match` value is not `*`, or the request has `If-Match` too. The error code is `request.if-none-match-invalid`. |
 | 401 | The request has no valid credential. |
 | 403 | The caller lacks the action on this namespace or on the installation. |
 | 403 | `freshAuthEnabled` is on, and a change came with an access token or an old sign-in. |
 | 404 | The namespace, the default or the rule does not exist. |
 | 409 | The stored version changed, or (rule PUT) a wider scope holds a rule with this ID. |
+| 412 | The `PUT` has `If-None-Match: *` and the default or the rule exists. The error code is `gate.object-exists`. |
 | 422 | A field is outside its bounds, the ID is not valid, or a stored gate names the rule. The approvers cannot be met, for example a group that does not exist or a count above the people who can approve. |
 
 ## The audit log
