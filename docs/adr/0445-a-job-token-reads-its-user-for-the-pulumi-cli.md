@@ -40,8 +40,14 @@ approved a change, so that code must not read this from the token.
 3. **A person sees it (PM, 2026-12-22).** The list of what a job token can do
    names this read, as ADR 428 decision 3 says. The answer to "why was this
    allowed" names the grant and the item of the token limit.
+4. **The read of the default organization (waits for the owner).** A job token
+   of a live job may also call `GET /api/user/organizations/default`, with the
+   method `GET` only. The answer is the organization of the job. It is never the
+   organization that the server gives to the person who started the job.
 
 ## Consequences
 
 - ADR 428 gets a "Changed by" item for this ADR.
-- The Pulumi CLI needs a second read before a command runs in a job.
+- With decision 4, the Pulumi CLI runs in a job with the job token as its only
+  credential. Without it, the configuration file of the CLI must name the
+  default organization.

@@ -394,7 +394,9 @@ records `unit:write` with outcome `denied` in the audit log.
   first sign-in. The answer has only the name of the job and the organization of the
   job. It has no name, no email address and no other organization of the person who
   started the job. That person must still have a grant that opens the namespace. The
-  item of the token limit is `user`. The server answers 403 to a refused read and writes an
+  item of the token limit is `user`. The Pulumi CLI also reads
+  `GET /api/user/organizations/default`. A job token gets the organization of its job there, under
+  the same conditions. The item is `default-organization`. The server answers 403 to a refused read and writes an
   audit entry with the outcome `denied`.
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the

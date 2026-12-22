@@ -24,7 +24,7 @@ func TestGetJobShowsTheTokenLimit(t *testing.T) {
 	t.Parallel()
 
 	limit := func(actions []identity.Action) *tokenLimitBody {
-		return &tokenLimitBody{Actions: actions, StartupReads: []string{"entitlement-set", "user"}}
+		return &tokenLimitBody{Actions: actions, StartupReads: []string{"entitlement-set", "user", "default-organization"}}
 	}
 
 	for _, tc := range []struct {

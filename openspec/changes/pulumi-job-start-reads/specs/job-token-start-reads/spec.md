@@ -20,3 +20,17 @@ The system MUST answer `GET /api/user` to a job token of a live job with the nam
 
 - **WHEN** the job ended, or the person who started it has no grant in the namespace any more
 - **THEN** the system refuses the read and writes a denied audit entry for a token that it still knows
+
+### Requirement: Read of the default organization by a job token
+
+The system MUST answer `GET /api/user/organizations/default` to a job token of a live job with the organization of the job only.
+
+#### Scenario: Starter with another default organization
+
+- **WHEN** the server gives the person who started the job another default organization, or none
+- **THEN** the job token still gets the organization of its job
+
+#### Scenario: The Pulumi CLI runs in a job
+
+- **WHEN** the Pulumi CLI runs `preview` with the job token of a plan phase as its only credential
+- **THEN** the command succeeds, and `up` fails until the job passes the apply decision

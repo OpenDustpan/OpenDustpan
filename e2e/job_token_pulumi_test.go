@@ -99,7 +99,7 @@ func jobTokenRunsPulumi(t *testing.T, env *e2e.Env, cli e2e.Install) {
 		t.Fatalf("pulumi config set = %d, %v:\n%s", set.ExitCode, err, set.Stdout+set.Stderr)
 	}
 
-	extra := []string{"PULUMI_ACCESS_TOKEN=" + started.token, "PULUMI_HOME=" + pulumiHomeWithDefaultOrg(t, env)}
+	extra := []string{"PULUMI_ACCESS_TOKEN=" + started.token}
 
 	run := func(ok bool, args ...string) {
 		t.Helper()
@@ -167,19 +167,17 @@ func jobTokenReadsOnlyItsUser(t *testing.T, env *e2e.Env, started stackJob) {
 	if err != nil || status != http.StatusOK || strings.TrimSpace(body) != want {
 		t.Fatalf("GET /api/user of the job token = %d, %v: %s, want %s", status, err, body, want)
 	}
-}
 
-// pulumiHomeWithDefaultOrg returns a home directory of the CLI whose configuration
-// names the default organization of the server, so the CLI does not ask for it.
-func pulumiHomeWithDefaultOrg(t *testing.T, env *e2e.Env) string {
-	t.Helper()
+	// The person has no default organization, because two are readable.
+	const defaultPath = "/api/user/organizations/default"
 
-	home := t.TempDir()
-	config := `{"backends":{"` + env.URL + `":{"defaultOrg":"` + e2e.Namespace + `"}}}`
-
-	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(config), 0o600); err != nil {
-		t.Fatalf("write the configuration of the CLI: %v", err)
+	status, person, err = env.APIStatus(ctx, http.MethodGet, defaultPath, "")
+	if err != nil || status != http.StatusNotFound {
+		t.Fatalf("GET %s of the person = %d, %v, want 404: %s", defaultPath, status, err, person)
 	}
 
-	return home
+	status, body, err = env.APIStatusAs(ctx, started.token, http.MethodGet, defaultPath, "")
+	if err != nil || status != http.StatusOK || !strings.Contains(body, `"GitHubLogin":"`+e2e.Namespace+`"`) {
+		t.Fatalf("GET %s of the job token = %d, %v, want its organization: %s", defaultPath, status, err, body)
+	}
 }

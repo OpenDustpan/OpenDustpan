@@ -44,7 +44,7 @@ func jobStartupAnswer(path string, p identity.Principal, ns namespace.Name) (any
 			Organizations: []jobOrganizationResponse{{GithubLogin: name, Name: name}},
 		}, identity.StartupReadUser
 	case "/api/user/organizations/default":
-		return defaultOrganizationResponse{GithubLogin: name, Messages: []any{}}, ""
+		return defaultOrganizationResponse{GithubLogin: name, Messages: []any{}}, identity.StartupReadDefaultOrganization
 	default:
 		return nil, ""
 	}

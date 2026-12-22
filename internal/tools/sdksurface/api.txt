@@ -975,6 +975,7 @@ const pkg/identity.KindWorkload pkg/identity.Kind = "workload"
 const pkg/identity.MaxToolLength untyped int = 100
 const pkg/identity.MaxUnitLength untyped int = 300
 const pkg/identity.NamespaceServicePrefix untyped string = "system:namespace-service:"
+const pkg/identity.StartupReadDefaultOrganization untyped string = "default-organization"
 const pkg/identity.StartupReadEntitlements untyped string = "entitlement-set"
 const pkg/identity.StartupReadUser untyped string = "user"
 const pkg/installation.KindDev pkg/installation.Kind = "dev"

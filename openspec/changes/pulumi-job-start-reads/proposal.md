@@ -11,6 +11,8 @@ for every person.
 
 - `GET /api/user` answers a job token of a live job. The answer has the name of
   the job and the organization of the job, and nothing else.
+- `GET /api/user/organizations/default` answers a job token with the organization
+  of the job.
 - The stored grants of the person who started the job must still open the
   namespace. A refusal answers 403 and writes a denied audit entry.
 - The answer names the grant and the item of the token limit in headers. The
@@ -30,4 +32,5 @@ The answer to a person does not change.
 
 ## Open questions
 
-none
+1. ADR 445 decision 4: may a job token read the default organization? Decides: the
+   owner. The code of this answer is in a commit of its own.

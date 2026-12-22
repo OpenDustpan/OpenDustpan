@@ -162,19 +162,18 @@ func TestJobTokenReadsItsDefaultOrganization(t *testing.T) {
 		authz  identity.Authorizer
 		status int
 		body   string
-		denied int
 	}{
 		{
 			"the organization of the job is not the one of the starter",
 			organizationAuthorizer{Authorizer: allowAll(), ns: "of-the-job", id: "", err: nil},
-			http.StatusOK, `{"GitHubLogin":"of-the-job","Messages":[]}`, 0,
+			http.StatusOK, `{"GitHubLogin":"of-the-job","Messages":[]}`,
 		},
 		{
 			"refused",
 			organizationAuthorizer{Authorizer: allowAll(), ns: "of-the-job", id: "", err: identity.ErrDenied},
-			http.StatusForbidden, "", 1,
+			http.StatusForbidden, "",
 		},
-		{"an authorizer that names no job", allowAll(), http.StatusForbidden, "", 1},
+		{"an authorizer that names no job", allowAll(), http.StatusForbidden, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -186,9 +185,7 @@ func TestJobTokenReadsItsDefaultOrganization(t *testing.T) {
 				t.Fatalf("answer = %d %s, want %d %s", rec.Code, got, tc.status, tc.body)
 			}
 
-			if got := deniedCount(f); got != tc.denied {
-				t.Errorf("denied entries = %d, want %d", got, tc.denied)
-			}
+			checkStartupTraces(t, rec, deniedCount(f), identity.StartupReadDefaultOrganization)
 		})
 	}
 }
