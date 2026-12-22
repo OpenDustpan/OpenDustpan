@@ -210,7 +210,7 @@ The API: `manifest` in the answers of `GET /api/dustpan/v1/backups/{id}` and `GE
 | `unverified` | the list | the list stays, with its limit of 10,000 |
 | `unverifiedCount` | - | number |
 
-Next to `manifest`, the answer of `GET /api/dustpan/v1/backups/{id}` on main has `unverifiedKeyCount` and `unverifiedKeyLimit`. The answer of a restore has no such number. `unverifiedKeyCount` is removed, unless the console reads it, so that the number has one place. `unverifiedKeyLimit` stays.
+Next to `manifest`, the answer of `GET /api/dustpan/v1/backups/{id}` on main has `unverifiedKeyCount` and `unverifiedKeyLimit`. The answer of a restore has no such number. This change removes `unverifiedKeyCount`, so that the number has one place. The console, the CLI and the e2e suite do not read it. `unverifiedKeyLimit` stays.
 
 The six new members have one rule: `manifest` always has each of them, also with the value 0. The Go fields have no `omitempty`, and the API description lists the six names under `required`. The console refuses a manifest without `damagedCount`.
 
