@@ -214,7 +214,7 @@ func BackupCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return err
 	}
 
-	token, err := BackupToken()
+	token, err := BackupToken(ctx)
 	if err != nil {
 		return err
 	}
@@ -255,14 +255,16 @@ func BackupCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 // file in DUSTPAN_ADMIN_TOKEN_FILE when the variable is empty: the first
 // token, as the server signs each token in as a distinct administrator. No
 // token is an error that names both settings and the one command that helps.
-func BackupToken() (string, error) {
-	return backupTokenFor("run opendustpan backup again")
+func BackupToken(ctx context.Context) (string, error) {
+	return backupTokenFor(ctx, "run opendustpan backup again")
 }
 
 // backupTokenFor is BackupToken with the one command that helps given by the
 // caller, so that the error of each command names that command.
-func backupTokenFor(rerun string) (string, error) {
+func backupTokenFor(ctx context.Context, rerun string) (string, error) {
 	tokens, err := LoadAdminTokensFrom(os.LookupEnv)
+	servertext.Hide(ctx, tokens...)
+
 	if err != nil && !errors.Is(err, ErrAdminTokenMissing) {
 		return "", err
 	}

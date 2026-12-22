@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/cli"
+	"opendustpan.org/opendustpan/internal/servertext"
 	"opendustpan.org/opendustpan/pkg/backup"
 )
 
@@ -213,7 +214,7 @@ func RestoreCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	id := run.backupID
 	f := run.flags
 
-	token, err := restoreToken(server, id)
+	token, err := restoreToken(ctx, server, id)
 	if err != nil {
 		return err
 	}
@@ -331,8 +332,10 @@ func parseRestoreArgs(args []string, stderr io.Writer) (restoreRun, error) {
 // the file in DUSTPAN_ADMIN_TOKEN_FILE when the variable is empty: the first
 // token, as the server signs each token in as a distinct administrator. No
 // token is an error that names both settings and the one command that helps.
-func restoreToken(server, id string) (string, error) {
+func restoreToken(ctx context.Context, server, id string) (string, error) {
 	tokens, err := LoadAdminTokensFrom(os.LookupEnv)
+	servertext.Hide(ctx, tokens...)
+
 	if err != nil && !errors.Is(err, ErrAdminTokenMissing) {
 		return "", err
 	}

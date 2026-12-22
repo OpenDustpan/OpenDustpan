@@ -219,8 +219,10 @@ func loadAdminTokens() ([]string, error) {
 // inventoryToken returns the access token of the command from
 // DUSTPAN_ADMIN_TOKEN, or from the file in DUSTPAN_ADMIN_TOKEN_FILE when the
 // variable is empty: the first token, as namespace create does.
-func inventoryToken(command string) (string, error) {
+func inventoryToken(ctx context.Context, command string) (string, error) {
 	tokens, err := loadAdminTokens()
+	servertext.Hide(ctx, tokens...)
+
 	if err != nil && !errors.Is(err, ErrInventoryNoToken) {
 		return "", err
 	}
@@ -684,7 +686,7 @@ func CollectionCreate(ctx context.Context, args []string, stdout, stderr io.Writ
 		return err
 	}
 
-	token, err := inventoryToken(command)
+	token, err := inventoryToken(ctx, command)
 	if err != nil {
 		return err
 	}
@@ -745,7 +747,7 @@ func CollectionList(ctx context.Context, args []string, stdout, stderr io.Writer
 		return err
 	}
 
-	token, err := inventoryToken(command)
+	token, err := inventoryToken(ctx, command)
 	if err != nil {
 		return err
 	}

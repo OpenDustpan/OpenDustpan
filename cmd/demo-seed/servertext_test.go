@@ -49,7 +49,9 @@ func TestTheOutputHoldsNoToken(t *testing.T) {
 
 		return fmt.Errorf("%w: %s", errSeedFailed, fakeToken)
 	})
-	if want := "seed failed: " + servertext.Removed; !errors.Is(err, errSeedFailed) || err.Error() != want {
+
+	want := "seed failed: " + servertext.Removed
+	if err == nil || !errors.Is(err, errSeedFailed) || err.Error() != want {
 		t.Errorf("error = %v, want %q", err, want)
 	}
 

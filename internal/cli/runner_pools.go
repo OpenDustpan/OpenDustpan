@@ -151,7 +151,7 @@ func RunnerPoolsList(ctx context.Context, args []string, stdout, stderr io.Write
 		return checkErr
 	}
 
-	token, err := inventoryToken(runnerPoolsCommand)
+	token, err := inventoryToken(ctx, runnerPoolsCommand)
 	if err != nil {
 		return err
 	}

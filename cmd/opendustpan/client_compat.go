@@ -74,8 +74,8 @@ func healthURL(listen, tlsCert string) (string, error) {
 }
 
 // backupToken returns the access token through the client package.
-func backupToken() (string, error) {
-	return client.BackupToken()
+func backupToken(ctx context.Context) (string, error) {
+	return client.BackupToken(ctx)
 }
 
 // loadAdminTokensFrom reads the admin tokens through the client package.

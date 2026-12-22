@@ -44,6 +44,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -216,7 +217,7 @@ type exitCoder interface {
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 
-	code := execute(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	code := execute(ctx, os.Args[1:], os.Stdout, os.Stderr, run)
 
 	stop()
 
@@ -225,31 +226,32 @@ func main() {
 	}
 }
 
-// execute runs the command of args, prints its error and returns the exit code.
-// It removes the admin tokens of the environment from what a client command
-// prints, and from each error.
+// execute runs the command of args with command, prints its error and returns the
+// exit code. It removes the admin tokens from what a client command prints, and
+// from each error. It knows the tokens of the variable from the start. A command
+// that reads the token file adds the tokens with servertext.Hide: a file can be
+// a pipe that gives its text one time, so only the command reads it.
 //
 // Defense in depth: the transport of the client commands removes the
 // credentials of a request from its answer. This layer does not rely on it.
 //
-// The commands serve and dev get the writers as they are: they are the server,
-// dev prints its own token for the person who starts it, and both check for a
-// terminal.
-func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	// A token that cannot be read is not in the filter. The command that needs
-	// it fails with the same error before it sends a request.
-	tokens, err := loadAdminTokensFrom(os.LookupEnv)
-	if err != nil {
-		tokens = nil
-	}
+// The commands serve, dev and host get the writers as they are: they print no
+// text of a server that got an admin token, dev and host print a new token for
+// the person who starts them, and all three check for a terminal.
+func execute(
+	ctx context.Context, args []string, stdout, stderr io.Writer,
+	command func(ctx context.Context, args []string, stdout, stderr io.Writer) error,
+) int {
+	tokens := strings.Split(os.Getenv(adminTokenEnvVar), ",")
+	out := servertext.NewWriter(stdout, servertext.New(tokens...))
+	errOut := servertext.NewWriter(stderr, servertext.New(tokens...))
 
-	filter := servertext.New(tokens...)
-	out, errOut := servertext.NewWriter(stdout, filter), servertext.NewWriter(stderr, filter)
+	var err error
 
-	if len(args) > 0 && (args[0] == "serve" || args[0] == "dev") {
-		err = run(ctx, args, stdout, stderr)
+	if len(args) > 0 && slices.Contains([]string{"serve", "dev", "host"}, args[0]) {
+		err = command(ctx, args, stdout, stderr)
 	} else {
-		err = run(ctx, args, out, errOut)
+		err = command(servertext.WithWriters(ctx, out, errOut), args, out, errOut)
 	}
 
 	if flushErr := errors.Join(out.Flush(), errOut.Flush()); err == nil {

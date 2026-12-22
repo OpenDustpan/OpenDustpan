@@ -193,7 +193,7 @@ func TestBackupTokenFromFile(t *testing.T) {
 	t.Setenv(adminTokenEnvVar, "")
 	t.Setenv(adminTokenFileEnvVar, writeTokenFile(t, tokenB+"\n"+tokenA+"\n", 0o600))
 
-	got, err := backupToken()
+	got, err := backupToken(t.Context())
 	if err != nil {
 		t.Fatalf("backup token: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestBackupTokenFromFile(t *testing.T) {
 
 	t.Setenv(adminTokenFileEnvVar, "")
 
-	if _, err := backupToken(); !errors.Is(err, errBackupNoToken) {
+	if _, err := backupToken(t.Context()); !errors.Is(err, errBackupNoToken) {
 		t.Fatalf("backup token with no setting: err = %v, want %v", err, errBackupNoToken)
 	}
 }

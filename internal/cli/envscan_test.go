@@ -164,11 +164,6 @@ func envReaderValuesAllowed() map[string]valueUse {
 			reason: "the host command reads its mode and its recovery switch through the lookup",
 			vars:   cli.DeclaredEnvs(),
 		},
-		"cmd/opendustpan/main.go#execute": {
-			sites:  1,
-			reason: "the output filter of the client commands loads the admin tokens through the lookup",
-			vars:   []string{"DUSTPAN_ADMIN_TOKEN", "DUSTPAN_ADMIN_TOKEN_FILE"},
-		},
 		"cmd/opendustpan/main.go#serveFlags.beforeServe": {
 			sites:  1,
 			reason: "the serve hook asks which sensitive variables are set, and logs their names, before it clears them",
