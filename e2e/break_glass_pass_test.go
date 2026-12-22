@@ -121,7 +121,8 @@ func runBreakGlassPassOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 
 	var broken gate.Gate
 
-	broken.Scope, broken.ID, broken.DecisionPoint = gate.NamespaceScope(e2e.Namespace), "broken-e2e", gate.PointStateWrite
+	broken.Scope, broken.ID = gate.NamespaceScope(e2e.Namespace), "broken-e2e"
+	broken.DecisionPoint = gate.PointStateWrite
 	broken.Condition, broken.Outcome, broken.Message = brokenCondition, gate.OutcomeDeny, "No writes"
 	broken.Mode, broken.OnError = gate.ModeEnforce, gate.OnErrorFail
 
