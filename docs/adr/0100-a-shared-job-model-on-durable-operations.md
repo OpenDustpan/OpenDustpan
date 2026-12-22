@@ -31,8 +31,11 @@ Changed by:
 - ADR 314 extends: what a job is for.
 - ADR 353 extends decision 4: a fifth phase kind, check.
 - ADR 428 changes decision 20: the job token may also make the two start-up organization reads of OpenTofu, for its own organization only.
+- ADR 439 changes decision 7: a job of a changing command with no result ends with the outcome unknown.
+- ADR 439 changes decision 9: after a recorded changing start with no result, the outcome is unknown and not failed.
+- ADR 439 changes decision 14: `job.reconcile` gives the outcome unknown in the same case.
 - ADR 452 extends decision 4: a refresh that a CLI starts has the phases plan and apply.
-.
+
 ## Context
 
 The project owner decided that two executors come in parallel, on one job

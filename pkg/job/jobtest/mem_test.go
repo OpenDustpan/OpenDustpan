@@ -36,6 +36,7 @@ func TestMemConformance(t *testing.T) {
 
 		return jobtest.Harness{
 			Claims:     nil,
+			Outbox:     nil,
 			Jobs:       db,
 			Durable:    db.durable,
 			Freezes:    db,
@@ -491,6 +492,21 @@ func (m *memDB) SetJobUnitID(_ context.Context, id job.ID, unitID string) error 
 	}
 
 	j.Spec.Unit = j.Spec.Unit.WithUnitID(unitID)
+
+	return nil
+}
+
+// SetJobStates implements jobtest.Domain. It replaces the state of each stored
+// job of ns with no check.
+func (m *memDB) SetJobStates(_ context.Context, ns namespace.Name, state job.State) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, j := range m.jobs {
+		if j.Spec.Unit.Namespace() == ns {
+			j.State = state
+		}
+	}
 
 	return nil
 }

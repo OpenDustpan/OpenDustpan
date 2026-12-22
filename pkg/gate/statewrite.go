@@ -90,6 +90,49 @@ func (s *Service) GuardStateWrite(ctx context.Context, w StateWrite) (Decision, 
 	return d, nil
 }
 
+// GuardJobWrite applies the job model to w, a write under a lock that the
+// caller holds. The gates ran at that lock and do not run again: a refusal of
+// a gate after an apply would leave resources that no stored state records.
+// The lock proves nothing about the phase of a job, because a phase that did
+// not pass change.apply may take the lock of its plan. So this check reads the
+// job on each write.
+//
+// It returns nil for a principal with no job token, and for a job whose phase
+// passed change.apply and that holds the unit of w. It ignores PlanLock: a
+// write of state is never the lock of a plan. A refusal of the job model is a
+// *RefusalError that wraps identity.ErrDenied. Any other error also refuses
+// the write: the guard fails closed. It writes no decision record.
+func (s *Service) GuardJobWrite(ctx context.Context, w StateWrite) error {
+	if w.Principal.JobID == "" && w.Principal.Credential != identity.CredentialJobToken {
+		return nil
+	}
+
+	subject, err := s.subjects.Subject(ctx, w.Principal)
+	if err != nil {
+		return fmt.Errorf("state.write under a lock: %w", err)
+	}
+
+	// Defense in depth: the authenticator sets a job ID only with the
+	// credential of a job token. This check does not rely on it: a principal
+	// with a job ID and another credential writes no state here.
+	if subject.Credential != CredentialJobToken {
+		return fmt.Errorf("%w: the principal has a job and no job token", identity.ErrDenied)
+	}
+
+	denied := jobTokenWrite(Change{
+		Point: PointStateWrite, Namespace: w.Unit.Namespace(), Ref: ChangeRef{Kind: ChangeStateWrite, ID: ""},
+		Subject: subject, Source: SourceFacts{Kind: w.Source, Ref: "", Protected: false, Commit: "", UpstreamUnit: ""},
+		Author: subject.ID, Operation: w.Operation,
+		Units: []identity.Object{w.Unit}, Holders: nil, PlanLock: false, BreakGlass: "",
+		Fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, State: nil, PathSets: nil,
+	})
+	if denied != nil {
+		return withJobClaim(denied, subject.Job)
+	}
+
+	return nil
+}
+
 // withJobClaim returns err with the job claim on its refusal. A refusal of
 // the job model is not a *RefusalError, so it becomes one that wraps it. Any
 // other error comes back unchanged.
@@ -172,15 +215,14 @@ type unitEval struct {
 
 // gateRun is one evaluation of the gates of one decision point.
 type gateRun struct {
-	svc       *Service
-	change    Change
-	units     []unitEval
-	cfg       Config
-	gates     []Gate
-	invalid   map[PolicyID]string
-	answers   []Answer
-	engineErr error
-	requires  []Requirement
+	svc      *Service
+	change   Change
+	units    []unitEval
+	cfg      Config
+	gates    []Gate
+	invalid  map[PolicyID]string
+	engine   engineRun
+	requires []Requirement
 	// ruleScopes holds the scope of the approval rule of each requirement.
 	ruleScopes map[RequirementName]Scope
 	warnings   []string
@@ -188,7 +230,8 @@ type gateRun struct {
 	refusal    *RefusalError
 	policy     ApproverPolicy
 	// onlyErrors is true when the gates in error are the only reason of the
-	// refusal: no deny, no approval and no engine failure.
+	// refusal: no deny, no approval and no engine failure that
+	// stops the change.
 	onlyErrors bool
 }
 
@@ -329,13 +372,12 @@ func (s *Service) newStateWriteRun(ctx context.Context, c Change, policy Approve
 	}
 
 	run := &gateRun{
-		svc:       s,
-		change:    c,
-		units:     units,
-		cfg:       cfg,
-		invalid:   nil,
-		answers:   nil,
-		engineErr: nil,
+		svc:     s,
+		change:  c,
+		units:   units,
+		cfg:     cfg,
+		invalid: nil,
+		engine:  engineRun{gateErrs: nil, unitErrs: nil, answers: nil, fault: nil},
 		gates: slices.DeleteFunc(
 			slices.Clone(cfg.Gates),
 			func(g Gate) bool { return g.DecisionPoint != PointStateWrite },
@@ -351,11 +393,7 @@ func (s *Service) newStateWriteRun(ctx context.Context, c Change, policy Approve
 	}
 
 	schema := Schema{Version: stateWriteSchema(), PathSets: nil}
-
-	run.invalid, run.engineErr = s.recheck(ctx, run.gates, func(*Gate) Schema { return schema })
-	if run.engineErr == nil {
-		run.answers, run.engineErr = s.askEngine(ctx, c, schema, units, run.gates)
-	}
+	run.ask(ctx, func(*Gate) Schema { return schema })
 
 	return run, nil
 }
@@ -416,24 +454,25 @@ func (r *gateRun) record() Record {
 	rec.Requirements, rec.Warnings = r.requires, total.warns
 	r.warnings = total.warns
 
-	r.decide(&rec, &total, r.engineErr != nil && hasEnforcedGate(r.gates))
+	r.decide(&rec, &total, r.engineStop())
 
 	return rec
 }
 
-// decide sets the result of the record and the refusal of the run.
-func (r *gateRun) decide(rec *Record, total *unitEffect, engineDown bool) {
+// decide sets the result of the record and the refusal of the run. stop is the
+// error of the engine that stops the change, or nil.
+func (r *gateRun) decide(rec *Record, total *unitEffect, stop error) {
 	rec.Result = total.result()
-	r.onlyErrors = len(total.denies) == 0 && !engineDown && len(total.approvals) == 0 && !total.blocked &&
+	r.onlyErrors = len(total.denies) == 0 && stop == nil && len(total.approvals) == 0 && !total.blocked &&
 		len(total.errs) > 0
 
 	switch {
 	case len(total.denies) > 0:
 		r.refusal = &RefusalError{Err: ErrDenied, Record: "", Messages: total.denies, Job: nil}
-	case engineDown:
+	case stop != nil:
 		rec.Result = ResultError
 		r.refusal = &RefusalError{
-			Err: ErrUnavailable, Record: "", Messages: []string{cleanText(r.engineErr.Error())}, Job: nil,
+			Err: ErrUnavailable, Record: "", Messages: []string{cleanText(stop.Error())}, Job: nil,
 		}
 	case len(total.errs) > 0:
 		r.refusal = &RefusalError{Err: ErrRuleFailed, Record: "", Messages: total.errs, Job: nil}
@@ -569,15 +608,15 @@ func stateWriteFacts(
 // this build is valid. Each other gate is checked again with the engine, and a
 // diagnostic makes it invalid. A gate of another decision point is always
 // checked: its schema holds the path sets of its scope, and CheckedWith does
-// not name them. recheck returns the diagnostic of each invalid gate, or the
-// error of an engine that cannot check. A gate that was not checked then stays
+// not name them. recheck returns the diagnostic of each invalid gate, and the
+// error of the engine for each gate that it did not check. Such a gate stays
 // valid, so the result says that the engine failed and not the gate. schemaFor
 // gives the schema of a gate.
 func (s *Service) recheck(
 	ctx context.Context, gates []Gate, schemaFor func(*Gate) Schema,
-) (map[PolicyID]string, error) {
+) (map[PolicyID]string, map[PolicyID]error) {
 	engine := s.engine.Version()
-	invalid := map[PolicyID]string{}
+	invalid, failed := map[PolicyID]string{}, map[PolicyID]error{}
 
 	for i := range gates {
 		gates[i].State = StateValid
@@ -594,7 +633,9 @@ func (s *Service) recheck(
 
 		diags, err := s.engine.Check(ctx, schema, []Policy{gatePolicy(g)})
 		if err != nil {
-			return nil, fmt.Errorf("%w: check gate %s: %w", ErrUnavailable, g.PolicyID(), err)
+			failed[g.PolicyID()] = fmt.Errorf("%w: check gate %s: %w", ErrUnavailable, g.PolicyID(), err)
+
+			continue
 		}
 
 		if len(diags) > 0 {
@@ -603,7 +644,7 @@ func (s *Service) recheck(
 		}
 	}
 
-	return invalid, nil
+	return invalid, failed
 }
 
 // gatePolicy returns the policy that the engine takes for g.
@@ -664,12 +705,6 @@ func (s *Service) askEngine(
 	return answers, nil
 }
 
-// hasEnforcedGate reports whether a valid gate in enforce mode exists. An
-// engine that does not answer matters only then.
-func hasEnforcedGate(gates []Gate) bool {
-	return slices.ContainsFunc(gates, func(g Gate) bool { return g.Mode == ModeEnforce && g.State == StateValid })
-}
-
 // unitResult evaluates the gates for unit i from its answer.
 func (r *gateRun) unitResult(i int) (UnitResult, *unitEffect) {
 	u := &r.units[i]
@@ -684,10 +719,7 @@ func (r *gateRun) unitResult(i int) (UnitResult, *unitEffect) {
 	}
 	eff := &unitEffect{denies: nil, errs: nil, approvals: nil, warns: nil, blocked: false}
 
-	var answer *Answer
-	if r.engineErr == nil {
-		answer = &r.answers[i]
-	}
+	answer := r.engine.answer(i)
 
 	for gi := range r.gates {
 		g := &r.gates[gi]
@@ -706,9 +738,11 @@ func (r *gateRun) unitResult(i int) (UnitResult, *unitEffect) {
 			res.Gates = append(res.Gates, pr)
 			continue
 		}
-		matched := r.gateResult(&pr, g, u, answer)
+		engineErr := r.engine.errOf(i, g)
+		matched := r.gateResult(&pr, g, u, answer, engineErr)
 
 		if g.Mode == ModeEnforce {
+			pr.Skipped = pr.Error && skips(g, engineErr)
 			r.enforce(&pr, g, u, eff, matched)
 		}
 
@@ -716,9 +750,6 @@ func (r *gateRun) unitResult(i int) (UnitResult, *unitEffect) {
 	}
 
 	res.Result = eff.result()
-	if r.engineErr != nil && hasEnforcedGate(r.gates) {
-		res.Result = ResultError
-	}
 
 	return res, eff
 }
@@ -749,13 +780,13 @@ func (r *gateRun) missingState(u *unitEval, answer *Answer, g *Gate) string {
 // unit into pr. It returns true when the engine matched the gate and the
 // message then failed to render: the result shows an error, but the gate
 // still matched, so its outcome must not pass with a break-glass pass.
-func (r *gateRun) gateResult(pr *PolicyResult, g *Gate, u *unitEval, answer *Answer) bool {
+func (r *gateRun) gateResult(pr *PolicyResult, g *Gate, u *unitEval, answer *Answer, engineErr error) bool {
 	switch {
 	case g.State != StateValid:
 		pr.Error = true
 		pr.Diagnostic = firstNonEmpty(r.invalid[pr.Policy], "the gate failed its last check and is not valid")
-	case r.engineErr != nil:
-		pr.Error, pr.Diagnostic = true, cleanText(r.engineErr.Error())
+	case engineErr != nil:
+		pr.Error, pr.Diagnostic = true, cleanText(engineErr.Error())
 	case answer != nil:
 		r.readAnswer(pr, answer)
 	default:
@@ -803,8 +834,8 @@ func (r *gateRun) readAnswer(pr *PolicyResult, answer *Answer) {
 // to render.
 func (r *gateRun) enforce(pr *PolicyResult, g *Gate, u *unitEval, eff *unitEffect, matched bool) {
 	switch {
-	case pr.Error && g.OnError == OnErrorSkip:
-		pr.Skipped = true
+	case pr.Skipped:
+		// The error counts as no match.
 	case pr.Error:
 		// A matched deny or approval gate is not a gate in error for a pass.
 		eff.blocked = eff.blocked || (matched && g.Outcome != OutcomeWarn)
@@ -1115,7 +1146,8 @@ func breakGlassRefusal(err error) error {
 // applyBreakGlass passes the gates in error of the run when the change sets
 // a break-glass and the pass of the change is valid for key. It uses the pass
 // last, after each other check, and only when a gate in error is the sole
-// reason of the refusal. A deny, an approval and an engine failure never
+// reason of the refusal. A deny, an approval and an engine failure that stops
+// the change never
 // pass. It returns true when the store used the pass: the store then stored
 // rec, which names the pass, in the transaction of the use. It returns false
 // when no pass was used: the caller stores rec. The refusal of the run says

@@ -806,7 +806,7 @@ func refuseDeleteUnderLock(ctx context.Context, q *db.Queries, unit collection.U
 func refuseStackDeleteUnderLock(ctx context.Context, q *db.Queries, ref stack.Ref) error {
 	return refuseDeleteUnderLock(ctx, q, collection.UnitRef{
 		Namespace: ref.Namespace, Tool: inventoryTool, Name: stackUnitName(ref),
-	}, deleteRefusal{base: stack.ErrUpdateConflict, noun: "stack", name: ref.Project.String() + "/" + ref.Stack.String()})
+	}, deleteRefusal{base: stack.ErrUpdateConflict, noun: lockNounStack, name: ref.Project.String() + "/" + ref.Stack.String()})
 }
 
 // refuseWorkspaceDeleteUnderLock is refuseDeleteUnderLock for the workspace

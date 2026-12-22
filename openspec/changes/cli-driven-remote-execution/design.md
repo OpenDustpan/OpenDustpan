@@ -228,9 +228,11 @@ func (s *Set) Unpack(r io.Reader, root *os.Root) error
 | `GET /api/v2/logs/{job_id}/{phase}/{token}` | the token, then `job:read-logs` of the principal in it | 200 |
 | `GET /api/v2/organizations/{organization}/runs/queue` and `/capacity` | `namespace:read`, jobs filtered by `job:read` | 200 |
 | `GET /api/v2/workspaces/{workspace_id}/runs` | `unit:read`, runs filtered by `job:read` | 200 |
-| `PATCH /api/v2/workspaces/{workspace_id}` and the route by name, with `execution-mode` | `unit:manage` | 200 |
+| `PATCH /api/v2/workspaces/{workspace_id}` and the route by name, with `execution-mode` and `agent-pool-id` | `unit:manage` | 200 |
 
-A job token gets 403 on each route that writes: a configuration version, a run, a cancel, an apply, a discard and `execution-mode`. The adapter and the service each check this.
+A job token gets 403 on each route that writes: a configuration version, a run, a cancel, an apply, a discard, `execution-mode` and `agent-pool-id`. The adapter and the service each check this.
+
+`agent-pool-id` is the ID of the runner pool of the unit settings (ADR 452 decision 7). The unit settings are its one home: a write goes through the service of the tool-neutral settings route, with its authorization, its version check and its audit entry, and a read answers the ID from there. That is the effective pool: the pool that the unit names, or the default of the namespace. So a person sees where the jobs go. The unit settings are also where "the workspace names" its pool, as ADR 254 decision 4 says: each other job of the unit uses the same pool. A pool of another namespace, a pool that takes no jobs and an unknown pool get the same 422, `unit-settings.pool-unknown`.
 
 The fields that the CLI reads before it starts a run:
 
@@ -248,6 +250,7 @@ Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a fe
 - **Check.** The service reads the pools of the namespace with `runner.PoolStore.Pools` and keeps the pools with the purpose `jobs`. When none is left, it returns `runner.ErrPoolRequired`, which main has. The check runs after the boundary check of the input and after the authorization check of the request. A caller without the action gets the existing denial, never 409.
 - **Code.** The adapter maps `runner.ErrPoolRequired` to 409 and a JSON:API error with the code `runner.pool-required`, which main has in `internal/errcode/catalog_runner.go`. The meta args are `purpose` (`jobs`) and `feature` (`remote-plans`). With several pools and no choice in the unit settings, a start answers 422 `job.unsupported`, as for the jobs API.
 - **The last pool.** `runner.PoolStore.DeletePool` returns the NEW sentinel `runner.ErrPoolNeeded` when the pool is the last one with the purpose `jobs` and a unit of the namespace needs a pool. The error holds the number of these units, and nothing about the tool: the store counts them. The adapter maps it to 409 with the NEW code `runner.pool-needed`, the number, and the way out: set the workspaces to `local` first. The same rule holds for each other write that takes the last pool from the namespace, for example an installation pool that loses its access to the namespace. Main has no such pool today.
+- **A pool that an `agent` workspace names.** `DeletePool` returns the present `runner.ErrPoolInUse` (409 `runner.pool-in-use`) also for such a pool, when it is not the last one. Main returns it only for a job that did not end and for a sweep target. A workspace that uses the default of the namespace needs only the rule of the last pool. When both rules match, the answer is `runner.pool-needed`, because it names the way out.
 - **No order leaves an `agent` workspace with no pool.** The count runs in the transaction of the removal. The set to `agent` reads the pools in its own transaction. Both transactions take the same lock of the namespace, so one of them sees the other.
 - **An emergency is not blocked.** A person can always revoke each runner of the pool. The pool still exists, so `operations` stays `true`, and a run waits or says why.
 - **A restore or a deleted namespace.** When a restore gives an `agent` workspace with no pool, a start answers 409 `runner.pool-required`, and `opendustpan doctor` names the workspace. A deleted namespace has no live workspace and serves no run.
