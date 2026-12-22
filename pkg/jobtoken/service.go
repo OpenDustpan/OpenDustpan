@@ -344,25 +344,46 @@ func live(m *Match, now time.Time) error {
 
 // recheck captures only the validated record and caller. A renewal can
 // extend the lease beyond the original TokenExpiresAt. A replacement claim
-// can also be live, so compare the immutable record after every fresh lookup.
+// can also be live, so compare the record after every fresh lookup. The store
+// reads the names of the unit and the namespace again at each lookup, so a
+// rename during the request also denies.
 func (s *Service) recheck(
 	token Token,
 	caller identity.Principal,
-) func(context.Context, identity.Principal, *job.Job) bool {
-	return func(ctx context.Context, p identity.Principal, j *job.Job) bool {
+) jobclaim.Verify {
+	return func(ctx context.Context, p identity.Principal, j *job.Job) error {
 		if p != caller || !matchesConsumer(token, caller.Subject, j) {
-			return false
+			return jobclaim.ErrChanged
 		}
 
 		m, err := s.lookup(ctx, token.Digest)
-		return err == nil && m.Token == token && m.Claim.Starter.Subject == caller.Subject &&
-			m.Claim.Starter.Kind == caller.Kind
+
+		switch {
+		case errors.Is(err, identity.ErrUnauthenticated):
+			return jobclaim.ErrChanged
+		case err != nil:
+			// The text of err can hold driver text, so it stops here.
+			return jobclaim.ErrUnavailable
+		}
+
+		// Defense in depth: lookup compares the digest, the claim and the
+		// starter ID. This check stays so that an adapter that returns another
+		// live record cannot pass. It does not rely on the store or on lookup.
+		if m.Token != token || m.Claim.Starter.Subject != caller.Subject ||
+			m.Claim.Starter.Kind != caller.Kind {
+			return jobclaim.ErrChanged
+		}
+
+		return nil
 	}
 }
 
 // matchesConsumer rejects a substituted job before reading protected data.
-// Issuance selects the unit by tool and stable ID. A rename keeps both (ADR 19).
-// The store independently checks the current job when looking up the token.
+// Issuance selects the unit by tool and stable ID. A rename keeps both.
+//
+// Defense in depth: lookup checks the job, its state and its operation as the
+// store has them now. These checks stay because the caller read its job
+// separately, and they do not rely on lookup.
 func matchesConsumer(token Token, subject string, j *job.Job) bool {
 	return j != nil && j.ID == token.JobID && JobStateLive(j.State) &&
 		j.StartedByID == token.StarterID && j.StartedBy == subject &&

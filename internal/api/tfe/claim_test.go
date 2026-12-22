@@ -2,6 +2,7 @@ package tfe_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -20,19 +21,27 @@ func (claimAuth) AuthenticateToken(ctx context.Context, raw string) (identity.Pr
 	if err != nil {
 		return identity.Principal{}, err
 	}
-	jobclaim.Bind(ctx, func(_ context.Context, caller identity.Principal, _ *job.Job) bool { return caller == p })
+	jobclaim.Bind(ctx, func(_ context.Context, caller identity.Principal, _ *job.Job) error {
+		if caller != p {
+			return jobclaim.ErrChanged
+		}
+		return nil
+	})
 	return p, nil
 }
 
 type claimReader struct {
 	*outputsharesvc.Checker
 
+	ctx     context.Context //nolint:containedctx // The test uses the context after the request.
+	p       identity.Principal
 	checked bool
 }
 
 func (c *claimReader) SharedJobRead(ctx context.Context, p identity.Principal, u identity.Object) (bool, error) {
 	var j job.Job
-	c.checked = jobclaim.Recheck(ctx, p, &j)
+	c.ctx, c.p = context.WithoutCancel(ctx), p
+	c.checked = jobclaim.Recheck(ctx, p, &j) == nil
 	return c.Checker.SharedJobRead(ctx, p, u)
 }
 
@@ -46,5 +55,9 @@ func TestOutputRequestCarriesClaim(t *testing.T) {
 	handler.ServeHTTP(rec, stateRequest(t, outputsCurrent+"greeting"))
 	if !checker.checked || rec.Code != http.StatusOK {
 		t.Fatalf("claim checked = %t, status = %d", checker.checked, rec.Code)
+	}
+	var j job.Job
+	if err := jobclaim.Recheck(checker.ctx, checker.p, &j); !errors.Is(err, jobclaim.ErrNotBound) {
+		t.Fatalf("Recheck after the response = %v, want ErrNotBound", err)
 	}
 }

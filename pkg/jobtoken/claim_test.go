@@ -3,6 +3,7 @@ package jobtoken_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -54,7 +55,7 @@ func TestClaimThroughMiddleware(t *testing.T) {
 		ctx := r.Context()
 		detached := context.WithoutCancel(ctx)
 		t.Cleanup(func() {
-			if jobclaim.Recheck(detached, p, &j) {
+			if jobclaim.Recheck(detached, p, &j) == nil {
 				t.Error("claim escaped request")
 			}
 		})
@@ -62,11 +63,11 @@ func TestClaimThroughMiddleware(t *testing.T) {
 		checkConsumer(ctx, t, p, &store)
 		checkConsumerUnit(ctx, t, p, &store)
 		now = store.match.Claim.LeaseEndsAt
-		if jobclaim.Recheck(ctx, p, &j) {
+		if jobclaim.Recheck(ctx, p, &j) == nil {
 			t.Fatal("expired lease accepted")
 		}
 		store.match.Claim.LeaseEndsAt = now.Add(time.Minute)
-		if !jobclaim.Recheck(ctx, p, &j) {
+		if jobclaim.Recheck(ctx, p, &j) != nil {
 			t.Fatal("same claim renewal denied")
 		}
 		checkAuthority(ctx, t, p, &store)
@@ -118,7 +119,8 @@ func checkConsumer(ctx context.Context, t *testing.T, p identity.Principal, stor
 	other.Subject = "other"
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if jobclaim.Recheck(ctx, other, &j) || jobclaim.Recheck(ctx, p, nil) || jobclaim.Recheck(canceled, p, &j) {
+	if jobclaim.Recheck(ctx, other, &j) == nil || jobclaim.Recheck(ctx, p, nil) == nil ||
+		jobclaim.Recheck(canceled, p, &j) == nil {
 		t.Fatal("unbound check passed")
 	}
 	unit, err := identity.UnitObject("pulumi", "other", "web/prod")
@@ -137,7 +139,7 @@ func checkConsumer(ctx context.Context, t *testing.T, p identity.Principal, stor
 	} {
 		v := consumerJob(&store.match)
 		edit(&v)
-		if jobclaim.Recheck(ctx, p, &v) {
+		if jobclaim.Recheck(ctx, p, &v) == nil {
 			t.Errorf("accepted changed %s", name)
 		}
 	}
@@ -156,7 +158,7 @@ func checkConsumerUnit(ctx context.Context, t *testing.T, p identity.Principal, 
 	}
 	j.Spec.Unit = other.WithUnitID(unit.UnitID())
 	store.got = jobtoken.Digest{}
-	if jobclaim.Recheck(ctx, p, &j) {
+	if jobclaim.Recheck(ctx, p, &j) == nil {
 		t.Error("accepted a different tool for the same unit ID")
 	}
 	if !store.got.IsZero() {
@@ -168,7 +170,7 @@ func checkConsumerUnit(ctx context.Context, t *testing.T, p identity.Principal, 
 		t.Fatal(err)
 	}
 	j.Spec.Unit = renamed.WithUnitID(unit.UnitID())
-	if !jobclaim.Recheck(ctx, p, &j) {
+	if jobclaim.Recheck(ctx, p, &j) != nil {
 		t.Error("denied a renamed unit with the same tool and ID")
 	}
 }
@@ -202,15 +204,18 @@ func checkAuthority(ctx context.Context, t *testing.T, p identity.Principal, sto
 	} {
 		store.match = original
 		edit(&store.match)
-		if jobclaim.Recheck(ctx, p, &j) {
+		if jobclaim.Recheck(ctx, p, &j) == nil {
 			t.Errorf("accepted changed %s", name)
 		}
 	}
 	store.match = original
-	for _, failure := range []error{jobtoken.ErrNotFound, io.ErrUnexpectedEOF} {
+	for failure, want := range map[error]error{
+		jobtoken.ErrNotFound: jobclaim.ErrChanged, io.ErrUnexpectedEOF: jobclaim.ErrUnavailable,
+	} {
 		store.err = failure
-		if jobclaim.Recheck(ctx, p, &j) {
-			t.Error("accepted failed lookup")
+		// The text must be the fixed one, so no text of the store leaves the check.
+		if got := jobclaim.Recheck(ctx, p, &j); !errors.Is(got, want) || got.Error() != want.Error() {
+			t.Errorf("Recheck after the lookup error %v = %v, want %v", failure, got, want)
 		}
 	}
 	store.err = nil
