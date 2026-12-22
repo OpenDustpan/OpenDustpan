@@ -45,4 +45,9 @@ Out of scope:
 
 ## Open questions
 
-1. **The owner decides**: does a change of the repository need the action when the settings name no connection? The recommendation is yes, at the save only. The rule then applies also in a namespace that has no connection yet. If it applied only with a default connection, a person could set the repository before the first connection exists, and that connection becomes the default one.
+1. **The owner decides**: when does a change of the repository need the action, if the settings name no connection? Both options check the save only.
+
+   | Option | Rule | What it costs or leaves open |
+   | --- | --- | --- |
+   | A, the wide rule. This change builds it and recommends it | Each change of the repository needs the action | In a namespace with no connection, a maintainer of one workspace cannot set its repository alone |
+   | B, the narrow rule | A change of the repository needs the action only when the namespace has a default connection | A person can set a repository before the first connection exists. That connection becomes the default one, and the jobs of the workspace can then read a repository that nobody approved for it. The server must also refuse the save when it cannot read the default connection |
