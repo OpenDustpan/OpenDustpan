@@ -290,6 +290,26 @@ func (c *Cluster) RestoreDatabase(t *testing.T, i int) {
 	c.instance(t, i, "restore the database of").db.resume()
 }
 
+// LoseAnswer makes one database connection of server i lose the answer to its
+// next statement, as a primary does that runs a COMMIT and then fails: the
+// database runs the statement, and the server sees a closed connection. client
+// is the local address of the connection in the server. Call LoseAnswer before
+// the server sends the statement, for example from a query tracer. It returns
+// false when server i does not run.
+func (c *Cluster) LoseAnswer(i int, client string) bool {
+	c.mu.Lock()
+	in := c.instances[i]
+	c.mu.Unlock()
+
+	if in == nil {
+		return false
+	}
+
+	in.db.loseAnswer(client)
+
+	return true
+}
+
 // authScheme returns the Authorization scheme of the API that serves path.
 // The tool-neutral API accepts "Bearer " on every route; some of its routes
 // accept only that scheme. The Pulumi Cloud-compatible API accepts only
