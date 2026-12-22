@@ -15,8 +15,8 @@ const (
 )
 
 // LimitError reports which limit of open jobs refused a start. It wraps
-// ErrLimit. Only CheckUnitOpen and CheckNamespaceOpen make one, so it always
-// names a limit that is full.
+// ErrLimit. CheckUnitOpen and CheckNamespaceOpen make one, and it then names a
+// limit that is full. The zero value names no limit.
 type LimitError struct {
 	limit   string
 	max     int
