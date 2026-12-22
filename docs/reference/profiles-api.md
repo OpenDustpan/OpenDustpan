@@ -92,7 +92,8 @@ A revision holds one YAML document. The top-level keys are
 | `$type` | A map with the `kind` of the value |
 | `$description` | Text for people |
 
-An entry holds exactly one of `$value`, `$secret` and `$sealed`. A key that
+A key under `values` is never empty. An entry holds exactly one of `$value`,
+`$secret` and `$sealed`. A key that
 starts with `$` is allowed only under `values`. In `providers`, `rotators`,
 `exports`, `checks` and `imports`, such a key answers 400: put the secret in
 `values` and read it with `${ values.<path> }`. The

@@ -2,6 +2,7 @@ package profile
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -46,24 +47,30 @@ func refsInText(text string) [][]string {
 		return nil
 	}
 
-	var out [][]string
+	out := pathsInText(text)
 
-	for _, m := range valuesRef.FindAllStringSubmatch(text, -1) {
-		var segs []string
+	hidden := slices.ContainsFunc(out, func(path []string) bool { return slices.ContainsFunc(path, hidesRead) })
+	if hidden || strings.Contains(text, "$env") {
+		out = append(out, []string{})
+	}
 
-		for _, s := range pathSegment.FindAllStringSubmatch(m[1], -1) {
+	return out
+}
+
+// pathsInText returns the path of each reference into values in text.
+func pathsInText(text string) [][]string {
+	found := valuesRef.FindAllStringSubmatch(text, -1)
+	out := make([][]string, 0, len(found))
+
+	for _, m := range found {
+		keys := pathSegment.FindAllStringSubmatch(m[1], -1)
+		segs := make([]string, 0, len(keys))
+
+		for _, s := range keys {
 			segs = append(segs, s[1]+s[2]+s[3])
-
-			if hidesRead(s[2] + s[3]) {
-				out = append(out, []string{})
-			}
 		}
 
 		out = append(out, segs)
-	}
-
-	if strings.Contains(text, "$env") {
-		out = append(out, []string{})
 	}
 
 	return out
