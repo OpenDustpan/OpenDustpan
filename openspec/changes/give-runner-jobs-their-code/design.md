@@ -75,8 +75,8 @@ The types are for SQLite. PostgreSQL uses `BIGINT` for `INTEGER`.
 
 | `source_snapshot_jobs` | Type | |
 | --- | --- | --- |
-| `snapshot_id` | `TEXT` | primary key with `job_id`, references `source_snapshots (id)`, deleted with it |
-| `job_id` | `TEXT` | references `jobs (id)` |
+| `snapshot_id` | `TEXT` | primary key with `job_id`, references `source_snapshots (id)`. `Delete` removes the links first |
+| `job_id` | `TEXT` | the ID of a job. No foreign key: the job start links the job before it inserts the row of the job, and a link to a job that is gone does not count as open |
 
 ### `source.Store` (`internal/source`)
 

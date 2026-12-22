@@ -54,7 +54,7 @@ Quotes are from `docs/adr/` on main at 6726d8f. "Current rule" is from `docs/adr
 - Decision 5: "with their modes: regular, executable and symbolic link. It writes no `.git` directory." No conflict.
 - Decision 8: "A pack has at most 2 GiB, a checkout at most 8 GiB and 500,000 files" and "A limit fails [...] the checkout with `source.ErrTooLarge`." The limits are the same. The launcher cannot import `internal/source` (the depguard rule `launcher`), so the new packages have their own error values with the same meaning. No conflict.
 
-- Decision 2 (owner): "the job store starts one durable operation of the kind `source.fetch`, with the snapshot key as its start key, in the transaction of the start." This change starts it in that transaction, but with the start key `source.fetch/<snapshot ID>`. See "Open questions". **Conflict in words, open.**
+- Decision 2 (owner): "the job store starts one durable operation of the kind `source.fetch`, with the snapshot key as its start key, in the transaction of the start." This change starts it in that transaction, but with the start key `source.fetch/<snapshot ID>`. ADR 438 changes this point and gives the reason. No conflict.
 - Decision 3: "A snapshot that is not ready answers `source-not-ready` with `Retry-After`. The launcher waits up to 10 minutes. A snapshot that failed fails the phase with the reason of the `source.fetch` operation". The route and the launcher do this. No conflict.
 - Decision 9, changed by ADR 220: the blob key is `namespaces/<namespace ID>/source/<snapshot ID>/...`, and the server deletes the blobs "7 days after the end of the last job that names the snapshot". A backup does not hold the blobs, so it does not hold the rows. No conflict.
 - Decision 10: "with the data key of the namespace". The handler seals the pack as a stream. No conflict.
@@ -63,7 +63,7 @@ Quotes are from `docs/adr/` on main at 6726d8f. "Current rule" is from `docs/adr
 
 **ADR 134: The launcher.** Changed by: ADR 199 (decisions 4 and 6), ADR 330 (decision 6). The launcher ends with the exit code 68 when the check of the source fails. No conflict.
 
-**ADR 362 (owner): stable IDs.** The snapshot key uses the namespace ID and the connection ID, and not their names. No conflict.
+**ADR 362 (owner): stable IDs.** The unique index of the live snapshots uses the namespace ID, and the blob keys use it too. The request names the connection by its ID. No conflict.
 
 **ADR 139: Runner dependencies and the runner module.** Changed by: ADR 282 (decision 4). It keeps the launcher on the standard library. No dependency is added. No conflict.
 
@@ -73,10 +73,11 @@ Quotes are from `docs/adr/` on main at 6726d8f. "Current rule" is from `docs/adr
 
 ## Open questions
 
-1. **The start key of `source.fetch`. Decides: the project owner.** ADR 135 decision 2 names the snapshot key. A start key is unique, and `rg -n 'DELETE FROM durable_operations' internal/store/sqlite/queries.sql` gives no line, so a key can start one operation only. After a failed fetch, or after the retention deleted the blobs, no job could get the commit again. Recommendation: `source.fetch/<snapshot ID>`. The unique live snapshot for each snapshot key still gives one fetch for two jobs on one commit.
+none
 
 Questions that were considered and have an answer:
 
+- Which start key does `source.fetch` have? `source.fetch/<snapshot ID>`, decided by the PM in ADR 438. With the snapshot key, a failed fetch would block its commit forever.
 - Where does a delta result go, in memory or on disk? On disk, in a spool file that the caller gives. A chain of deltas of large objects in memory has no useful bound.
 - Which symbolic link is "inside the work directory" when a target passes through another link? The rule accepts `..` only at the start of a target. Then the check needs no simulation of other links (see `design.md`). A target such as `a/../b` is refused, with a reason that names the rule. ADR 135 asks for a link that points inside; this rule is stricter for a target form that is rare.
 - What does a loop of links do? Nothing: it points nowhere, inside the directory. The checkout writes it.
