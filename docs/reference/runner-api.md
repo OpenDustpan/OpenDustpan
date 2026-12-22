@@ -747,6 +747,11 @@ credential path. For a unit with proxy rules, each of them answers 403 with the 
 no proxy handoff token, no session and no credential. The proxy rules of the namespace
 count too. The server does not check the isolation when a runner claims the job.
 
+The isolation is what the runner declares when it joins, and the allowlist of the pool
+bounds it. The server cannot measure it. A host that you do not trust can declare
+another kind. To keep such a declaration out, give the join token of a pool only to
+hosts that you trust, and leave `process` out of the `isolation` of the pool.
+
 Only a claim of a unit with proxy rules gets the upstream credential. For another
 claim, the credential path answers 404 with the code `no-upstream`, and the denied
 entry has the reason `no-proxy-rules`.
