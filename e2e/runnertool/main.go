@@ -36,7 +36,7 @@ func run(args []string) error {
 		return errNoName
 	}
 
-	if slices.Contains(args[1:], "init") {
+	if slices.Contains(args[1:], "init") || slices.Contains(args[1:], "preview") {
 		if err := os.CopyFS(".", os.DirFS(codeDir)); err != nil {
 			return fmt.Errorf("copy the code to the checkout: %w", err)
 		}
