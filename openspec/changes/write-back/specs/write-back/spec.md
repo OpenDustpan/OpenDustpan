@@ -28,9 +28,13 @@ When the unit settings name no delivery, the server SHALL commit to the new bran
 - **WHEN** a start request holds the field `delivery`
 - **THEN** the server answers 400 and starts no job
 
+#### Scenario: A request cannot move the push
+- **WHEN** a start request holds `edits` and a `location` or a `pool`
+- **THEN** the server answers 400 and starts no job, also for a principal with `unit:define-steps`
+
 ### Requirement: The review request ends the wait
 
-When the forge reports the merge of the review request of a job, the server SHALL read the review request from the forge and record the merge time in the job. When the review request closed with no merge, the server SHALL end the job as `rejected`. The server SHALL NOT decide on the event alone.
+When the forge reports the merge of the review request of a job, the server SHALL read the review request from the forge and record the merge time in the job. When the review request closed with no merge, when it merged into a branch other than the branch of the code location, or when the merge does not hold the values of the edits, the server SHALL end the job as `rejected`. The server SHALL NOT decide on the event alone.
 
 #### Scenario: Merge
 - **WHEN** the review request of a job merges and a final state version of the unit arrives after the merge
@@ -39,6 +43,18 @@ When the forge reports the merge of the review request of a job, the server SHAL
 #### Scenario: Close with no merge
 - **WHEN** a person closes the review request with no merge
 - **THEN** the job ends `rejected`
+
+#### Scenario: Merge into a different branch
+- **WHEN** a person changes the target of the review request to a different branch and merges it
+- **THEN** the job ends `rejected`
+
+#### Scenario: Squash merge
+- **WHEN** the review request merges as a squash or a rebase and the files at the merge commit hold the values of the edits
+- **THEN** the job records the merge
+
+#### Scenario: Merge before the record of the delivery
+- **WHEN** the review request merges after it opens and before the job records it
+- **THEN** the job records the delivery and the merge, and the server makes no second commit
 
 #### Scenario: Forged report
 - **WHEN** an event reports a merge and the review request is open on the forge
@@ -58,15 +74,27 @@ When a commit has the trailer of the job and the connection did not make it, the
 
 ### Requirement: No secret in plain text
 
-When an edit names a Pulumi config key whose value is `secure` in the file, or gives a value with the key `secure`, the server SHALL fail the job and make no commit. The server SHALL NOT write a value of an edit to a log, an audit entry or the reason of a job.
+When an edit names a Pulumi config key whose value is `secure` in the file, or gives a value with the key `secure`, at any level, the server SHALL refuse the start before it stores the edit. When the deliver phase finds such a value, the server SHALL fail the job and make no commit. The server SHALL NOT write a value of an edit to a log, an audit entry or the reason of a job.
 
 #### Scenario: Edit of a secret
 - **WHEN** an edit names a config key whose value in the file is `secure`
+- **THEN** the server answers with an error that names the key and no value, stores no edit and starts no job
+
+#### Scenario: Secret in the deliver phase
+- **WHEN** the deliver phase reads a file in which the edited key is `secure`
 - **THEN** the job is failed with a reason that names the key and no value, and the forge has no new commit
+
+### Requirement: No branch of a failed job stays
+
+When the deliver phase fails or is canceled after the commit to the branch `dustpan/<job ID>`, the server SHALL close the review request of the branch and delete the branch, and SHALL delete no other branch.
+
+#### Scenario: Review request refused
+- **WHEN** the forge refuses the review request after the commit
+- **THEN** the job is failed and the branch `dustpan/<job ID>` does not exist
 
 ### Requirement: Commit trailer text
 
-When the deliver phase writes the commit, the server SHALL write one trailer line of the form Dustpan-Job: <job ID> in the last paragraph of the commit message, and SHALL name the starting principal in a Co-authored-by line.
+When the deliver phase writes the commit, the server SHALL write one trailer line of the form Dustpan-Job: <job ID> in the last paragraph of the commit message, and SHALL name the starting principal in a Co-authored-by line when the principal has an email address.
 
 #### Scenario: Trailer key exact
 - **WHEN** the deliver phase writes the commit
@@ -82,10 +110,14 @@ When a start of a write-back job names an operation other than apply, the server
 
 ### Requirement: Refuse non-config edit
 
-When an edit names a path that the StepPlanner of the tool marks as not editable, the server SHALL refuse the edit without a forge call.
+When an edit names a path that is not in the effective write-back files of the unit, or that is the settings file of a different stack, the server SHALL refuse the edit without a forge call.
 
 #### Scenario: Edit outside config refused
-- **WHEN** an edit names a path that the StepPlanner of the tool marks as not editable
+- **WHEN** an edit names a path that is not in the effective write-back files of the unit
+- **THEN** the server refuses the edit without a forge call
+
+#### Scenario: File of a different stack refused
+- **WHEN** a principal edits the stack `dev` and the edit names `Pulumi.prod.yaml`
 - **THEN** the server refuses the edit without a forge call
 
 ### Requirement: Stale base fails
@@ -134,11 +166,11 @@ When a principal edits a config value of a unit through the API in a namespace t
 
 ### Requirement: Deliver without a runner pool
 
-When the deliver phase of a write-back job is about to push and the namespace has no runner pool with the purpose `jobs`, the server SHALL make no forge write, SHALL fail the job with the code `runner.pool-required` and SHALL write an audit entry with the code. On a retry of the deliver phase, the server SHALL run the trailer scan first, and when it finds the commit of the job, the server SHALL record that commit, whatever the pool state.
+When the deliver phase of a write-back job is about to push and the namespace has no runner pool with the purpose `jobs`, the server SHALL make no forge write, SHALL fail the job with a reason that names the missing runner pool and SHALL write an audit entry with the code. On a retry of the deliver phase, the server SHALL run the trailer scan first, and when it finds the commit of the job, the server SHALL record that commit, whatever the pool state.
 
 #### Scenario: No runner pool when due makes no forge write
 - **WHEN** the last runner pool for jobs of the namespace was deleted and the deliver phase of a write-back job starts
-- **THEN** the server makes no forge write, writes no commit, fails the job, writes an audit entry with the code `runner.pool-required`, and the job read names the code. A read of the branch head for the trailer scan is allowed.
+- **THEN** the server makes no forge write, writes no commit, fails the job, writes an audit entry with the code `runner.pool-required`, and the job read names the missing runner pool. A read of the branch head for the trailer scan is allowed.
 
 #### Scenario: Retry after the commit records it without a runner pool
 - **WHEN** the server crashes after the forge commit, the last runner pool for jobs of the namespace is deleted, and the deliver phase is retried

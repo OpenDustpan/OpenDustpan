@@ -47,10 +47,12 @@ Out of scope:
 
 - Runner jobs, plan phases, and stored plans
 - Pull request automation and apply after merge
+- The values of a changed key in the answer of the job: the job names the file and the key. ADR 101 decision 3 says that the console shows both values. The console reads them from git with the rights of the person, in a change of its own
+- A check that an OpenTofu variable is sensitive: `*.tfvars.json` does not say it
 - Nested key paths, HCL `.tfvars` files, and an edit of a secret value: an edit replaces the whole value of one top-level key, and the server refuses an edit of a Pulumi `secure` value
 - Profile opens and secret handling in jobs
 
-Depends on: nothing. The job routes are on main.
+Depends on: the NEW port method `Reviews.FindReview` in `pkg/forge`, which this change adds. The job routes are on main.
 
 ## Usability
 
@@ -94,6 +96,8 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: This change records the merge and the close. It adds the handlers of `job.abandon` and `job.verify`.
 - Conflict: none.
 
+- Decision 15 compares the state commit with the delivered commit. After a squash or a rebase the delivered commit is not in the history, so the check uses the merge commit that the host gives.
+
 **ADR 336: The GitHub App is the author of a write-back commit** (owner-tagged, 2026-11-07).
 
 - Decisions that apply: 1 to 4.
@@ -105,7 +109,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 **ADR 299: Review requests and change orders** (decision 30, not owner-tagged; decision 29, owner-tagged).
 
 - Quote: "The `job.review-watch` poll of ADR 100 decisions 12 and 15 ends."
-- Effect: The webhook and one catch-up read at start record the merge and the close. This change ends the start of `job.review-watch` in the job store.
+- Effect: The webhook and one catch-up read at start record the merge and the close. The operation `job.review-watch` reads one time after the delivery and does not poll.
 - Conflict: none.
 
 **ADR 407: decision 5** (owner-tagged, 2026-12-05).
@@ -126,7 +130,7 @@ Questions considered and answered:
 - Does the commit go to the branch head or open a review request? ADR 101 decision 3 answers it. By default the commit goes to the new branch `dustpan/<job ID>` and the server opens a review request (`job.DeliveryReviewRequest`: "It is the default."). The unit settings can name `direct-push`. The commit then goes to the branch of the code location, and a refusal by branch protection fails the job.
 - Who can choose a direct push? A principal that can change the unit settings (`unit:manage`). The start request has no field for the delivery, so a principal with only `unit:write-back` cannot skip the review.
 - Which forge errors retry and which fail the write-back job without retry? Decided in the spec. Retryable is transport errors, timeouts, 429 and 5xx with bounded retry; refused is each other 4xx, with no retry.
-- What exact trailer and author does the write-back commit carry? ADR 101 decision 3 and ADR 336 decision 1 answer it. The commit has the line `Dustpan-Job: <job ID>`. Its author is the identity of the connection, and a `Co-authored-by` line names the person.
+- What exact trailer and author does the write-back commit carry? ADR 101 decision 3 and ADR 336 decision 1 answer it. The line needs the email address of the person, and a commit makes it visible to each reader of the repository. The guide says so. The commit has the line `Dustpan-Job: <job ID>`. Its author is the identity of the connection, and a `Co-authored-by` line names the person.
 - Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026, recorded as ADR 407 decision 5: "Each feature that needs the server to act on a unit needs a runner." The API says why. The deliver phase pushes to the forge, so the server acts. The refusal uses the code `runner.pool-required` (design.md, "Runner pool required"). Write-back still runs in the server (ADR 101 decision 3); the pool is a condition of the feature only.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
