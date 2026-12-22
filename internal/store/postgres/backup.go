@@ -860,7 +860,7 @@ func pgCopyPrincipalTables() []pgCopyTable {
 			table: backup.TablePrincipalGroups,
 			columns: []string{
 				"id", pgColName, "name_key", "description", pgColSource, pgColCreatedAtMs, pgColUpdatedAtMs,
-				pgColDeletedAtMs, "closed_to_identity_provider",
+				pgColDeletedAtMs, "closed_to_identity_provider", "trusted_by", "trusted_at_ms",
 			},
 			orderBy: []string{"id"},
 		},

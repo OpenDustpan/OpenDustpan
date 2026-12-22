@@ -317,6 +317,7 @@ func newHostEnvWrapped(
 	rules := egress.Rules{Allow: nil, LoopbackForTests: false}
 
 	svc, err := forge.NewService(forge.Config{
+		EventPlanners: nil,
 		Store: wrap(
 			st.GitHost(),
 		),

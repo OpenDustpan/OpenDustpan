@@ -493,6 +493,13 @@ func (r *rig) advance(d time.Duration) {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 
+	return newRigWith(t, nil)
+}
+
+// newRigWith returns a rig whose service has the planners.
+func newRigWith(t *testing.T, planners map[forge.EventKind]eventPlanner) *rig {
+	t.Helper()
+
 	r := &rig{
 		clock: atomic.Int64{},
 		svc:   nil, store: newMemStore(), audit: &memAudit{mu: sync.Mutex{}, entries: nil},
@@ -520,8 +527,8 @@ func newRig(t *testing.T) *rig {
 
 			r.refused = append(r.refused, reason)
 		},
-		Logger: nil,
-		Now:    func() time.Time { return time.UnixMilli(r.clock.Load()) },
+		Logger: nil, EventPlanners: planners,
+		Now: func() time.Time { return time.UnixMilli(r.clock.Load()) },
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
@@ -732,10 +739,10 @@ func (f *fakeEvents) ParseEvent(_ context.Context, r forge.EventRequest, secrets
 
 	ev := forge.Event{
 		DeliveryID: first("Delivery", "delivery-1"), Kind: forge.EventKind(first("Kind", string(forge.EventReview))),
-		Repo: "acme/app", ReviewID: "7", InstallationID: first("Install", "101"), Sender: noAccount(),
+		Repo: "acme/app", RepoID: "44", ReviewID: "7", InstallationID: first("Install", "101"), Sender: noAccount(),
 	}
 	if ev.Kind == forge.EventPing {
-		ev.Repo, ev.ReviewID, ev.InstallationID = "", "", ""
+		ev.Repo, ev.RepoID, ev.ReviewID, ev.InstallationID = "", "", "", ""
 	}
 
 	return ev, nil

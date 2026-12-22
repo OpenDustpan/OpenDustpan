@@ -2308,6 +2308,18 @@ SELECT g.id, g.name, g.description, g.source, g.created_at_ms, g.updated_at_ms, 
   (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS member_count
 FROM principal_groups g WHERE g.id = $1 AND g.deleted_at_ms IS NULL;
 
+-- name: GetGroupClaimState :one
+SELECT source, closed_to_identity_provider, trusted_by, trusted_at_ms
+FROM principal_groups WHERE id = $1 AND deleted_at_ms IS NULL;
+
+-- name: ListGroupTrusts :many
+SELECT id, trusted_by, trusted_at_ms FROM principal_groups
+WHERE id = ANY(@ids::text[]) AND deleted_at_ms IS NULL AND trusted_at_ms IS NOT NULL;
+
+-- name: SetGroupTrust :execrows
+UPDATE principal_groups SET trusted_by = $1, trusted_at_ms = $2, updated_at_ms = $3
+WHERE id = $4 AND deleted_at_ms IS NULL;
+
 -- name: GroupIDByNameKey :one
 SELECT id FROM principal_groups WHERE name_key COLLATE "C" = @name_key::text AND deleted_at_ms IS NULL;
 

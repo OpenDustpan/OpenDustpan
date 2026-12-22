@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -89,6 +91,21 @@ type Config struct {
 	OnRefused func(reason string)
 	// CheckLimits bounds the Check calls. Nil means DefaultCheckLimits.
 	CheckLimits *CheckLimits
+	// EventPlanners gives the durable operation that acts on an event, for each
+	// kind of event that has a consumer. An event of a kind with no planner
+	// gets a receipt and starts nothing. A planner gets the kind and the API
+	// address of the Git host from the registration that verified the event. It
+	// returns false for an event that needs no operation. The service sets the
+	// key of the request.
+	//
+	// The input holds IDs, names and hashes, and never the text of a comment, a
+	// title or a branch: the store keeps it. A planner runs in the request of the
+	// delivery, so it makes no call to a store or to a Git host. The operation
+	// does that work: it reads the installation map and the primary installation
+	// of the namespace again, takes a fence for its writes, and reads the object
+	// through the API before it changes a record. An error refuses the delivery
+	// and stores no receipt.
+	EventPlanners map[EventKind]func(ev Event, kind Kind, apiAddress string) (durable.StartRequest, bool, error)
 	// Logger receives the warnings of the service. Nil means a logger that
 	// discards.
 	Logger *slog.Logger
@@ -113,6 +130,7 @@ type Service struct {
 	onRefused  func(reason string)
 	onAuditErr func()
 	checks     *checkLimiter
+	planners   map[EventKind]eventPlanner
 	now        func() time.Time
 	logger     *slog.Logger
 }
@@ -152,22 +170,33 @@ func openersByKind(list []Opener) (map[Kind]Opener, error) {
 	return openers, nil
 }
 
-// NewService returns a Service. It returns ErrMissingDependency when a
-// required dependency is missing.
-func NewService(cfg Config) (*Service, error) {
+// check refuses a configuration with no required part, or with a planner that
+// can never run.
+func (cfg Config) check() error {
 	switch {
 	case cfg.Store == nil:
-		return nil, fmt.Errorf("%w: Git host store", ErrMissingDependency)
+		return fmt.Errorf("%w: Git host store", ErrMissingDependency)
 	case cfg.Namespaces == nil:
-		return nil, fmt.Errorf("%w: namespaces", ErrMissingDependency)
+		return fmt.Errorf("%w: namespaces", ErrMissingDependency)
 	case cfg.Secrets == nil:
-		return nil, fmt.Errorf("%w: installation secrets", ErrMissingDependency)
+		return fmt.Errorf("%w: installation secrets", ErrMissingDependency)
 	case cfg.Audit == nil:
-		return nil, fmt.Errorf("%w: audit store", ErrMissingDependency)
+		return fmt.Errorf("%w: audit store", ErrMissingDependency)
 	case cfg.CheckURL == nil:
-		return nil, fmt.Errorf("%w: outbound address check", ErrMissingDependency)
+		return fmt.Errorf("%w: outbound address check", ErrMissingDependency)
 	case len(cfg.Openers) == 0:
-		return nil, fmt.Errorf("%w: Git host adapter", ErrMissingDependency)
+		return fmt.Errorf("%w: Git host adapter", ErrMissingDependency)
+	}
+
+	return checkPlanners(cfg.EventPlanners)
+}
+
+// NewService returns a Service. It returns ErrMissingDependency when a
+// required dependency is missing, and ErrInvalid for a planner of an event that
+// names no object.
+func NewService(cfg Config) (*Service, error) {
+	if err := cfg.check(); err != nil {
+		return nil, err
 	}
 
 	openers, err := openersByKind(cfg.Openers)
@@ -198,7 +227,7 @@ func NewService(cfg Config) (*Service, error) {
 		checks: newCheckLimiter(limits),
 		store:  cfg.Store, namespaces: cfg.Namespaces, secrets: cfg.Secrets, audit: cfg.Audit, openers: openers,
 		checkURL: cfg.CheckURL, onRefused: cfg.OnRefused, onAuditErr: cfg.OnAuditFailure, now: now,
-		logger: logger,
+		logger: logger, planners: maps.Clone(cfg.EventPlanners),
 	}, nil
 }
 
