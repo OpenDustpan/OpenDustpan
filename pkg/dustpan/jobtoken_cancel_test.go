@@ -1,7 +1,6 @@
 package dustpan_test
 
 import (
-	"crypto/md5" //nolint:gosec // The TFE wire format declares the MD5 of the state.
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -422,7 +422,8 @@ type declaredVersion struct {
 func (e gateEnv) declareUpload(t *testing.T) string {
 	t.Helper()
 
-	sum := md5.Sum([]byte(gateState)) //nolint:gosec // The TFE wire format declares the MD5 of the state.
+	// The TFE wire format declares the MD5 of the state.
+	sum := blob.DigestBytes([]byte(gateState)).MD5
 
 	req := e.tfeReq(http.MethodPost, "/state-versions")
 	req.body = `{"data":{"type":"state-versions","attributes":{"serial":2,"lineage":"l1","md5":"` +
