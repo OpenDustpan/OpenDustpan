@@ -78,15 +78,14 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 		reach = &reachCfg
 	}
 
-	passkeys, err := newPasskeyService(
-		cfg.namespaceStore, cfg.publicURL, cfg.now, cfg.logger,
-		passkeyAccess{
-			entries: serverAudit, authz: cfg.authorizer, reach: reach,
-			window: func(ctx context.Context) time.Duration {
-				return freshnessWindowOf(ctx, deps.policies, cfg.logger)
-			},
+	checks := passkeyAccess{
+		entries: serverAudit, authz: cfg.authorizer, reach: reach,
+		window: func(ctx context.Context) time.Duration {
+			return freshnessWindowOf(ctx, deps.policies, cfg.logger)
 		},
-	)
+	}
+
+	passkeys, err := newPasskeyService(cfg.namespaceStore, cfg.publicURL, cfg.now, cfg.logger, checks)
 	if err != nil {
 		return none, err
 	}
@@ -95,6 +94,10 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 		gate, gateErr := newSecondFactorGate(cfg, deps, mfaPolicy, serverAudit, passkeys.service)
 		if gateErr != nil {
 			return none, gateErr
+		}
+
+		if codesErr := wireEnrollmentCodes(cfg, deps.signIn, settingsSvc, checks); codesErr != nil {
+			return none, codesErr
 		}
 
 		wireErr := wireSignIn(cfg, deps, signInWiring{

@@ -436,6 +436,8 @@ Reference:
   and change the preferences of a person.
 - [Git host account links API](docs/reference/git-host-links-api.md): the routes that
   link an account of a Git host to a principal.
+- [Enrollment codes API](docs/reference/enrollment-codes-api.md): the codes that let
+  a person with no factor add the first one.
 - [Passkeys API](docs/reference/passkeys-api.md): the routes that add, list and
   delete the passkeys of a person.
 - [Settings API](docs/reference/settings-api.md): the routes that read the

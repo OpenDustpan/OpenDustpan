@@ -629,6 +629,10 @@ _Avoid_: Half session, partial login
 The lock of the second factors of a person after 10 wrong factors in a row, across every pending sign-in, for 30 minutes. A good password does not end it.
 _Avoid_: MFA lock, TOTP lock
 
+**Enrollment code**:
+A code that an administrator issues for one person, so that the person can enroll the first factor. It has 128 random bits, works one time and has a short life. The server shows it one time and stores only its hash (ADR 301). It is never a fresh authentication.
+_Avoid_: activation code, access pass, invitation code
+
 **Recovery code**:
 A one-use code for a sign-in when a person lost each factor. The server shows a set of 10 one time and stores only their digests.
 _Avoid_: Backup code

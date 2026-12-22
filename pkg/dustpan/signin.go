@@ -410,6 +410,26 @@ func (s *Server) pruneSignInRequestsOnce(ctx context.Context) {
 		s.logger.InfoContext(ctx, "pruned the expired sign-in requests", slog.Int64("requests", n))
 	default:
 	}
+
+	s.pruneEnrollmentCodesOnce(ctx)
+}
+
+// pruneEnrollmentCodesOnce deletes the enrollment codes that expired, and
+// writes the entry of the end of each one.
+func (s *Server) pruneEnrollmentCodesOnce(ctx context.Context) {
+	if s.enrollmentCodes == nil {
+		return
+	}
+
+	n, err := s.enrollmentCodes.Prune(ctx)
+
+	switch {
+	case err != nil && !errors.Is(ctx.Err(), context.Canceled):
+		s.logger.WarnContext(ctx, "prune of the expired enrollment codes failed")
+	case n > 0:
+		s.logger.InfoContext(ctx, "pruned the expired enrollment codes", slog.Int64("codes", n))
+	default:
+	}
 }
 
 // signInOrigin returns the origin of the public URL base, which the

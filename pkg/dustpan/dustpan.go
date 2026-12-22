@@ -72,6 +72,7 @@ import (
 	"opendustpan.org/opendustpan/internal/jobunits"
 	"opendustpan.org/opendustpan/internal/lockwatchsvc"
 	"opendustpan.org/opendustpan/internal/metrics"
+	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/pulumijournal"
 	"opendustpan.org/opendustpan/internal/requestid"
@@ -711,7 +712,10 @@ type Server struct {
 	// signInRequests deletes the expired sign-in requests on a schedule, or
 	// is nil with no console sign-in. signInPruneEvery is the period of
 	// that schedule.
-	signInRequests   *session.Sessions
+	signInRequests *session.Sessions
+	// enrollmentCodes deletes the expired enrollment codes on the same
+	// schedule, or is nil.
+	enrollmentCodes  *mfasvc.EnrollmentCodes
 	signInPruneEvery time.Duration
 	// idempotency deletes the expired replay records on a schedule, or is nil
 	// without a store of them. idempotencyEvery is the period of that
@@ -1330,7 +1334,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		shipper:     shipper,
 		beforeServe: cfg.beforeServe,
 		deleted:     svc.deleted, claimSweeper: svc.claimSweeper,
-		signInRequests:   mount.signInSessions(),
+		signInRequests: mount.signInSessions(), enrollmentCodes: mount.enrollmentCodes(),
 		signInPruneEvery: signInRequestPruneEvery,
 		signInProviders:  bindingOf(cfg, mount.signIn),
 		kind:             newKindState(cfg), instances: newInstanceState(cfg),
@@ -1507,6 +1511,21 @@ func (a adapters) signInSessions() *session.Sessions {
 	}
 
 	return a.signIn.Sessions
+}
+
+// enrollmentCodes returns the service of the enrollment codes, or nil when the
+// server issues none.
+func (a adapters) enrollmentCodes() *mfasvc.EnrollmentCodes {
+	if a.signIn == nil {
+		return nil
+	}
+
+	codes, ok := a.signIn.EnrollmentCodes.(*mfasvc.EnrollmentCodes)
+	if !ok {
+		return nil
+	}
+
+	return codes
 }
 
 // newAdapters builds every HTTP adapter from the services and settings.
