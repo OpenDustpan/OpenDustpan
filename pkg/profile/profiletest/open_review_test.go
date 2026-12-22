@@ -266,6 +266,8 @@ func TestOpenResolveFailureWritesOneFailureEntry(t *testing.T) {
 // for int(values.password).
 type leakyEvaluator struct{}
 
+func (leakyEvaluator) Reads(string) ([][]string, error) { return nil, nil }
+
 var errLeaky = errors.New("invalid operation: int(" + openSecret + ")")
 
 func (leakyEvaluator) Eval(_ context.Context, _ string, _ map[string]any) (profile.Evaluation, error) {
