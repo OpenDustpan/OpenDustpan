@@ -301,7 +301,8 @@ func (h held) has(action identity.Action) bool {
 	return ok
 }
 
-// add records that the grant with grantID gives action. The first grant stays.
+// add records that the grant with grantID gives action. When several grants give
+// it, the first one that the store returns stays. Each of them is a true reason.
 func (h held) add(action identity.Action, grantID string) {
 	if !h.has(action) {
 		h.set[action] = grantID

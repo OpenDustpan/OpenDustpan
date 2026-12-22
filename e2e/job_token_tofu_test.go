@@ -82,8 +82,9 @@ func jobTokenRunsOpenTofu(t *testing.T, env *e2e.Env, tofu e2e.Install) {
 	jobTokenReadsNoOtherOrganization(t, env, issued.Token)
 }
 
-// jobTokenReadsNoOtherOrganization makes a second namespace that the server knows,
-// so the 404 comes from the rule of job tokens and not from an unknown name. The
+// jobTokenReadsNoOtherOrganization makes a second namespace as the person who started
+// the job, and the server gives that person a grant on it. So the 404 comes from the rule of job tokens,
+// and not from an unknown name or a missing grant. The
 // body is the same as for an unknown organization, and each refusal in a known
 // namespace writes a denied entry there.
 func jobTokenReadsNoOtherOrganization(t *testing.T, env *e2e.Env, jobToken string) {

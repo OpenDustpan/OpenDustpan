@@ -2,7 +2,6 @@ package pulumi_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,68 +21,45 @@ type anyJob struct{}
 
 func (anyJob) CheckStateWrite(context.Context, string, stack.ID) error { return nil }
 
-// updateStatuses are the answers of createAndStart. started is 0 without a
-// start.
-type updateStatuses struct{ created, started int }
-
-// createAndStart creates an update at path with body and starts it.
-func createAndStart(t *testing.T, f updateFixture, path, body string) updateStatuses {
-	t.Helper()
-
-	const base = "/api/stacks/acme/web/prod"
-
-	created, answer := f.doUpdate(t, accessRequest(http.MethodPost, base+path, body))
-	if created != http.StatusOK {
-		return updateStatuses{created: created, started: 0}
-	}
-
-	var u struct {
-		UpdateID string `json:"updateID"`
-	}
-	if err := json.Unmarshal([]byte(answer), &u); err != nil {
-		t.Fatalf("decode %q: %v", answer, err)
-	}
-
-	started, _ := f.doUpdate(t, accessRequest(http.MethodPost, base+"/update/"+u.UpdateID, "{}"))
-
-	return updateStatuses{created: created, started: started}
-}
-
-// TestJobWriteAuditsTheRefusalOfTheStackService lets the guard allow the job,
-// while the update service has no job port and refuses it. The start, the
-// cancel, the import and the restore answer 403 with one denied entry. It fails when the
-// adapter stops naming the job to the service.
+// TestJobWriteAuditsTheRefusalOfTheStackService lets the guard allow each write,
+// while the update service has no job port and refuses each job. The start, the
+// cancel, the import and the restore answer 403 with one denied entry, for a job
+// token and for a principal with only one mark of a job token. The cancel, the
+// import and the restore have no check of the marks in the handler. So the test
+// fails when the route does not name the job to the service.
 func TestJobWriteAuditsTheRefusalOfTheStackService(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct{ name, path, body string }{
-		{"start", "", "{}"},
-		{"cancel", "/cancel", ""},
-		{"import", "/import", `{"version":3,"deployment":{"resources":[]}}`},
-		{"restore", "/restore/1", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	for mark, authn := range jobMarks() {
+		for _, tc := range []struct{ name, path, body string }{
+			{"start", "", "{}"},
+			{"cancel", "/cancel", ""},
+			{"import", "/import", `{"version":3,"deployment":{"resources":[]}}`},
+			{"restore", "/restore/1", ""},
+		} {
+			t.Run(tc.name+" with "+mark, func(t *testing.T) {
+				t.Parallel()
 
-			f := markedFixture(t, jobMarks()["a job token"], nil)
-			seedRestoreVersion(t, f)
+				f := markedFixture(t, authn, nil)
+				seedRestoreVersion(t, f)
 
-			path := tc.path
-			if path == "" || path == "/cancel" {
-				u, err := f.updates.Create(t.Context(), f.ref,
-					stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""})
-				if err != nil {
-					t.Fatalf("create: %v", err)
+				path := tc.path
+				if path == "" || path == "/cancel" {
+					u, err := f.updates.Create(t.Context(), f.ref,
+						stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""})
+					if err != nil {
+						t.Fatalf("create: %v", err)
+					}
+
+					path = "/update/" + u.ID.String() + tc.path
 				}
 
-				path = "/update/" + u.ID.String() + tc.path
-			}
-
-			status, body := f.doUpdate(t, accessRequest(http.MethodPost, "/api/stacks/acme/web/prod"+path, tc.body))
-			if status != http.StatusForbidden || deniedCount(f) != 1 {
-				t.Fatalf("answer = %d with %d denied entries, want 403 and 1: %s", status, deniedCount(f), body)
-			}
-		})
+				status, body := f.doUpdate(t, accessRequest(http.MethodPost, "/api/stacks/acme/web/prod"+path, tc.body))
+				if status != http.StatusForbidden || deniedCount(f) != 1 {
+					t.Fatalf("answer = %d with %d denied entries, want 403 and 1: %s", status, deniedCount(f), body)
+				}
+			})
+		}
 	}
 }
 
@@ -135,26 +111,6 @@ func TestJobTokenChangesNoTags(t *testing.T) {
 			status, body := f.doUpdate(t, accessRequest(http.MethodPatch, "/api/stacks/acme/web/prod/tags", "not JSON"))
 			if status != http.StatusForbidden || deniedCount(f) != 1 {
 				t.Fatalf("answer = %d with %d denied entries, want 403 and 1: %s", status, deniedCount(f), body)
-			}
-		})
-	}
-}
-
-// TestStackServiceSeesEachJobMark starts an update with each mark of a job token.
-// The state guard allows it, and the stack service has no job port. So the answer
-// is 403 only when the route tells the service that a job makes the request.
-func TestStackServiceSeesEachJobMark(t *testing.T) {
-	t.Parallel()
-
-	for name, authn := range jobMarks() {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			f := markedFixture(t, authn, nil)
-
-			got := createAndStart(t, f, "/update", "{}")
-			if got.started != http.StatusForbidden && got.created != http.StatusForbidden {
-				t.Fatalf("answers = %+v, want 403 from the stack service", got)
 			}
 		})
 	}

@@ -97,7 +97,7 @@ func (a *Authorizer) DiscoveryGrantID(ctx context.Context, p identity.Principal,
 func (a *Authorizer) GrantID(
 	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) (string, error) {
-	if p.Admin || identity.IsNamespaceServiceSubject(p.Subject) {
+	if p.Admin {
 		return "", nil
 	}
 

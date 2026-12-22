@@ -18,8 +18,8 @@ type tokenLimitBody struct {
 
 // TestGetJobShowsTheTokenLimit reads a job in each phase. The answer has the list
 // of actions that the rule of job tokens applies in that phase and the start-up
-// reads. A job that ended and a job without a runner have no job token, so the
-// answer has no limit.
+// reads. In each other state no token can be live, so the answer has no limit: a
+// job that waits for an approval never shows the rights of its apply phase.
 func TestGetJobShowsTheTokenLimit(t *testing.T) {
 	t.Parallel()
 
@@ -27,16 +27,33 @@ func TestGetJobShowsTheTokenLimit(t *testing.T) {
 		return &tokenLimitBody{Actions: actions, StartupReads: []string{"entitlement-set", "user", "default-organization"}}
 	}
 
-	for _, tc := range []struct {
+	type limitCase struct {
 		name   string
 		change func(j *job.Job)
 		want   *tokenLimitBody
-	}{
-		{"the plan phase", func(j *job.Job) { j.Current = 0 }, limit(identity.JobTokenPlanActions())},
-		{"the apply phase", func(j *job.Job) { j.Current = 1 }, limit(identity.JobTokenApplyActions())},
-		{"a job that ended", func(j *job.Job) { j.State = job.StateCanceled }, nil},
-		{"a write-back job", func(j *job.Job) { j.Spec.Executor = job.ExecutorWriteBack }, nil},
+	}
+
+	cases := make([]limitCase, 0, 14)
+	cases = append(cases,
+		limitCase{"the plan phase", func(j *job.Job) { j.Current = 0 }, limit(identity.JobTokenPlanActions())},
+		limitCase{"the apply phase", func(j *job.Job) { j.Current = 1 }, limit(identity.JobTokenApplyActions())},
+		limitCase{"a write-back job", func(j *job.Job) { j.Spec.Executor = job.ExecutorWriteBack }, nil},
+	)
+
+	for _, state := range []job.State{job.StateDispatched, job.StateCanceling} {
+		cases = append(cases, limitCase{
+			string(state), func(j *job.Job) { j.State = state }, limit(identity.JobTokenApplyActions()),
+		})
+	}
+
+	for _, state := range []job.State{
+		job.StateQueued, job.StateAwaitingApproval, job.StateAwaitingState, job.StateSucceeded, job.StateFailed,
+		job.StateCanceled, job.StateRejected, job.StateExpired, job.StateBlocked,
 	} {
+		cases = append(cases, limitCase{string(state), func(j *job.Job) { j.State = state }, nil})
+	}
+
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
