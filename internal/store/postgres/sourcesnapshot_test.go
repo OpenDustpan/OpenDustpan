@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/internal/source/sourcetest"
 	"opendustpan.org/opendustpan/internal/store/snapshotstore"
@@ -307,5 +309,70 @@ func TestSourceSnapshotOrderOfLinks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("move the links: %v", err)
 		}
+	}
+}
+
+// TestSourceSnapshotFetchCannotEndInComplete stops Complete between its read and
+// its commit. The operation of the fetch cannot end there, so no reader sees a lost
+// fetch for a snapshot that gets its pack.
+func TestSourceSnapshotFetchCannotEndInComplete(t *testing.T) {
+	t.Parallel()
+
+	schemaURL := isolatedURL(t, sourceFilterBase(t))
+	s := openURL(t, schemaURL)
+	conn := rawSettingConn(t, schemaURL)
+
+	t.Cleanup(func() { closeSettingConn(t, conn) })
+
+	do := func(query string, args ...any) {
+		t.Helper()
+
+		if _, err := conn.Exec(t.Context(), query, args...); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+
+	fence := ensureNamespace(t, s, "acme")
+	store := s.SourceSnapshots()
+
+	first, _, err := store.Begin(t.Context(), sourcetest.Request("acme"), "job-1", fence)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+
+	do(`INSERT INTO durable_operations (id, start_key, kind, input, version, state, attempt, last_error, claim_token,
+		cancel_requested, not_before_ms, created_at_ms, updated_at_ms)
+		VALUES ('op-1', $1, $2, '{}', 1, 'pending', 1, '', 0, false, 0, 0, 0)`,
+		source.FetchKey(first.ID), string(source.KindFetch))
+	do(`CREATE FUNCTION wait_here() RETURNS trigger LANGUAGE plpgsql
+		AS $$ BEGIN PERFORM pg_advisory_xact_lock(hashtext(current_schema())); RETURN NEW; END $$`)
+	do(`CREATE TRIGGER wait_here BEFORE UPDATE ON source_snapshots FOR EACH ROW EXECUTE FUNCTION wait_here()`)
+	do(`SELECT pg_advisory_lock(hashtext(current_schema()))`)
+
+	done := make(chan error, 1)
+
+	go func() { done <- store.Complete(t.Context(), first.ID, sourcetest.Pack(), fence) }()
+
+	for waits := false; !waits; {
+		err = conn.QueryRow(t.Context(), `SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid)))`).Scan(&waits)
+		if err != nil {
+			t.Fatalf("read the locks: %v", err)
+		}
+	}
+
+	do(`SET lock_timeout = '200ms'`)
+
+	const lockNotAvailable = "55P03"
+
+	_, err = conn.Exec(t.Context(), `UPDATE durable_operations SET state = 'failed' WHERE id = 'op-1'`)
+	if e, ok := errors.AsType[*pgconn.PgError](err); !ok || e.Code != lockNotAvailable {
+		t.Errorf("the end of the operation during Complete = %v, want a wait for the lock", err)
+	}
+
+	do(`SELECT pg_advisory_unlock(hashtext(current_schema()))`)
+
+	if err = <-done; err != nil {
+		t.Errorf("Complete: %v", err)
 	}
 }

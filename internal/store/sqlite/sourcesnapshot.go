@@ -138,7 +138,7 @@ func (x SourceSnapshotStore) OfJob(ctx context.Context, ns namespace.Name, job s
 // Exists implements source.SweepStore.
 func (x SourceSnapshotStore) Exists(ctx context.Context, id string) (bool, error) {
 	if !source.ValidID(id) {
-		return false, nil
+		return false, fmt.Errorf("%w: the ID of a snapshot is not valid", portsource.ErrInvalid)
 	}
 
 	x.s.mu.RLock()
