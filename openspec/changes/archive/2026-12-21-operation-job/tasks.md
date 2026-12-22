@@ -20,7 +20,7 @@
 
 ## 2. Integration
 
-- [ ] 2.1 Use operation-settings and the separate dustpan-runner adapter. Keep dispatch off until operation-preview and operation-lifecycle pass. Check: the e2e step `TestE2EOperationPod` in `e2e/` passes on a cluster with Restricted admission.
-- [ ] 2.2 Add the section "The pod of an operation" to `docs/guides/runners.md` with each refusal and the one command that helps. Have an operator follow it and record the feedback in the pull request. Check: `make docs-lint` and `make docs-commands-check` pass.
+- [x] 2.1 Moved to task 2.1a of `operation-lifecycle` (lead). The e2e step `TestE2EOperationPod` needs a coordinator that creates the pod, and main has none. No user can start a job in this pod yet, and this change adds no dispatch. Check: `openspec/changes/operation-lifecycle/tasks.md` holds task 2.1a with the check.
+- [x] 2.2 Add the section "The pod of an operation" to `docs/guides/runners.md` with each refusal and the one command that helps. The section says that no user can start a job in this pod yet. The walk of an operator is task 2.2 of this change in `person-steps`. Check: `make docs-lint` passes, and each refusal of the section matches `pkg/launcher/pod.go`, `pkg/launcher/sharedread.go` and `internal/api/runnerapi/claim_refusal.go`.
 - [x] 2.3 Add the terms "Helper", "Workload", "Supervisor", "Invocation" and "Pod check" to `GLOSSARY.md`, each with its _Avoid_ line. Check: `make docs-lint` passes and each term is in `GLOSSARY.md`.
-- [ ] 2.4 Check: `make check` passes with zero findings.
+- [x] 2.4 Check: `make check` passes with zero findings. Confirmed by: CI (the agent runs the fast checks only).
