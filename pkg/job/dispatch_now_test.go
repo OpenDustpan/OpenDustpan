@@ -157,20 +157,22 @@ func (s *queuedStore) Get(_ context.Context, id job.ID) (job.Job, error) {
 	return s.queued, nil
 }
 
-// dispatchReconciler returns a Reconciler over s with recheck, in an active freeze
-// when frozen is true.
+// activeFreeze returns a freeze of acme that is active at freezeTestNow.
+func activeFreeze() []job.Freeze {
+	return []job.Freeze{{
+		ID: "frz-1", Namespace: "acme", Reason: "release week", StartsAt: freezeTestNow().Add(-time.Hour),
+		EndsAt: time.Time{}, CreatedBy: "bo", EndedBy: "",
+	}}
+}
+
+// dispatchReconciler returns a Reconciler over s with recheck and the freezes.
 func dispatchReconciler(
-	t *testing.T, s *queuedStore, recheck func(context.Context, *job.Job) (job.Decision, error), frozen bool,
+	t *testing.T, s *queuedStore, recheck func(context.Context, *job.Job) (job.Decision, error), freezes []job.Freeze,
 ) *job.Reconciler {
 	t.Helper()
 
 	store := defaultsFixture(s)
-	if frozen {
-		store.freezes = []job.Freeze{{
-			ID: "frz-1", Namespace: "acme", Reason: "release week", StartsAt: freezeTestNow().Add(-time.Hour),
-			EndsAt: time.Time{}, CreatedBy: "bo", EndedBy: "",
-		}}
-	}
+	store.freezes = freezes
 
 	r, err := job.NewReconciler(reconcilerConfig(func(c *job.ReconcilerConfig) {
 		c.Store, c.Namespaces, c.Recheck, c.Now = store, acmeNamespaces{}, recheck, freezeTestNow
@@ -197,18 +199,18 @@ func TestDispatchQueuedKeepsTheChecks(t *testing.T) {
 		state   job.State
 		missing bool
 		recheck func(context.Context, *job.Job) (job.Decision, error)
-		frozen  bool
+		freezes []job.Freeze
 		applied int32
 		denied  int
 		held    int
 	}{
-		{"a queued job", job.StateQueued, false, noDefaults, false, 1, 0, 0},
-		{"a job that runs", job.StateRunning, false, noDefaults, false, 0, 0, 0},
-		{"a job that waits for approval", job.StateAwaitingApproval, false, noDefaults, false, 0, 0, 0},
-		{"a job that ended", job.StateSucceeded, false, noDefaults, false, 0, 0, 0},
-		{"a job that is not there", job.StateQueued, true, noDefaults, false, 0, 0, 0},
-		{"a freeze", job.StateQueued, false, noDefaults, true, 0, 1, 0},
-		{"no recheck", job.StateQueued, false, nil, false, 0, 0, 1},
+		{"a queued job", job.StateQueued, false, noDefaults, nil, 1, 0, 0},
+		{"a job that runs", job.StateRunning, false, noDefaults, nil, 0, 0, 0},
+		{"a job that waits for approval", job.StateAwaitingApproval, false, noDefaults, nil, 0, 0, 0},
+		{"a job that ended", job.StateSucceeded, false, noDefaults, nil, 0, 0, 0},
+		{"a job that is not there", job.StateQueued, true, noDefaults, nil, 0, 0, 0},
+		{"a freeze", job.StateQueued, false, noDefaults, activeFreeze(), 0, 1, 0},
+		{"no recheck", job.StateQueued, false, nil, nil, 0, 0, 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -222,7 +224,7 @@ func TestDispatchQueuedKeepsTheChecks(t *testing.T) {
 				id = "job-other"
 			}
 
-			err := dispatchReconciler(t, s, tt.recheck, tt.frozen).DispatchQueued(t.Context(), id)
+			err := dispatchReconciler(t, s, tt.recheck, tt.freezes).DispatchQueued(t.Context(), id)
 			if errors.Is(err, job.ErrNotFound) != tt.missing || (err != nil && !tt.missing) {
 				t.Fatalf("DispatchQueued = %v, want ErrNotFound %v", err, tt.missing)
 			}
