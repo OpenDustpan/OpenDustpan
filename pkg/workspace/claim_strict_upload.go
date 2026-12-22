@@ -63,12 +63,6 @@ func (s *Service) refuseDuringStrictClaim(ctx context.Context, ws ID, jobID stri
 		return fmt.Errorf("list claims of %s: %w", ws, err)
 	}
 
-	return s.refuseAmongClaims(ctx, claims, ws, jobID)
-}
-
-// refuseAmongClaims is refuseDuringStrictClaim for a caller that has read the
-// claims of the workspace.
-func (s *Service) refuseAmongClaims(ctx context.Context, claims []Claim, ws ID, jobID string) error {
 	held := liveStrictClaim(claims, ws, s.clock())
 	if held == nil {
 		return nil

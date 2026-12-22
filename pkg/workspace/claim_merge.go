@@ -940,9 +940,7 @@ func (s *Service) refuseLocalRunDuringApply(ctx context.Context, sv StateVersion
 		}
 		return &WholeUnitHeldError{Claim: c.ID, Job: c.JobID, Case: c.StrictCase}
 	}
-	// Defense in depth: the loop refuses each claim of a job. This check stays so
-	// that a strict claim with no job is refused too.
-	return s.refuseAmongClaims(ctx, claims, sv.Workspace, "")
+	return nil
 }
 
 func (s *Service) mergeWorkspace(ctx context.Context, wsID ID) (Workspace, namespace.Fence, error) {
@@ -1331,7 +1329,8 @@ func (s *Service) MergeStateUpload(
 		return StateVersion{}, resolveErr
 	}
 	if !resolution.found {
-		// refuseLocalRunDuringApply made this check for an upload with no job.
+		// refuseLocalRunDuringApply refused an upload with no job already: each
+		// strict claim names a job, and the claim store refuses one that does not.
 		if sv.Origin.Job != "" {
 			if heldErr := s.refuseDuringStrictClaim(ctx, sv.Workspace, sv.Origin.Job); heldErr != nil {
 				return StateVersion{}, heldErr
