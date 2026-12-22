@@ -39,6 +39,23 @@ func mfaNow() time.Time { return time.Date(2026, time.November, 1, 12, 0, 0, 0, 
 func newMFAServer(t *testing.T, extra ...dustpan.Option) mfaServer {
 	t.Helper()
 
+	return newMFAServerWith(t, "", extra...)
+}
+
+// newMFAServerNextToSSO is newMFAServer next to an SSO provider, with the
+// password sign-in set to on.
+func newMFAServerNextToSSO(t *testing.T) mfaServer {
+	t.Helper()
+
+	return newMFAServerWith(t, `{"signIn.localPassword.enabled":"true"}`,
+		dustpan.WithOIDCProvider(oidcProvider("corp")), dustpan.AllowMFALockout())
+}
+
+// newMFAServerWith is newMFAServer that changes the settings with patch, when
+// it is not empty, before it makes alice.
+func newMFAServerWith(t *testing.T, patch string, extra ...dustpan.Option) mfaServer {
+	t.Helper()
+
 	st, blobs, authn := requireServerPorts(t)
 	opts := append(fullServerOptions(t, st, blobs, authn),
 		localUserSettings(st), dustpan.WithPublicURL(localPublicURL), dustpan.WithClock(mfaNow),
@@ -51,8 +68,9 @@ func newMFAServer(t *testing.T, extra ...dustpan.Option) mfaServer {
 
 	s := mfaServer{handler: startedHandler(t, srv), st: st, person: ""}
 
-	// The password sign-in is off by default next to an identity provider.
-	s.set(t, `{"signIn.localPassword.enabled":"true"}`)
+	if patch != "" {
+		s.set(t, patch)
+	}
 
 	user := s.createLocalUser(t)
 	redeemed := s.do(t, http.MethodPost, "/api/dustpan/v1/local-users/redeem",
@@ -280,7 +298,7 @@ func recoveryBody(code string) string { return `{"method":"recovery-code","code"
 func TestMfaLocalPasswordNeedsSecondFactor(t *testing.T) {
 	t.Parallel()
 
-	s := newMFAServer(t, dustpan.AllowRequireForAll())
+	s := newMFAServer(t, dustpan.AllowMFALockout())
 
 	wantAnswer(t, "MFA off", s.password(t), http.StatusNoContent, "")
 
@@ -317,7 +335,7 @@ func TestMfaLocalPasswordNeedsSecondFactor(t *testing.T) {
 func TestSecondFactorAskedNextToSSO(t *testing.T) {
 	t.Parallel()
 
-	s := newMFAServer(t, dustpan.WithOIDCProvider(oidcProvider("corp")))
+	s := newMFAServerNextToSSO(t)
 
 	wantAnswer(t, "MFA off", s.password(t), http.StatusForbidden, "local-user.second-factor-required")
 
@@ -454,7 +472,7 @@ func TestServerRefusesRequireForAll(t *testing.T) {
 func TestStoredRequireForAllIsIgnored(t *testing.T) {
 	t.Parallel()
 
-	old := newMFAServer(t, dustpan.AllowRequireForAll())
+	old := newMFAServer(t, dustpan.AllowMFALockout())
 	old.set(t, `{"mfa.enabled":true,"mfa.requireForAll":true}`)
 	old.pending(t, "a server that takes the value")
 
@@ -477,7 +495,7 @@ func TestStoredRequireForAllIsIgnored(t *testing.T) {
 func TestRequireForAllWithMFAOffAsksForNoFactor(t *testing.T) {
 	t.Parallel()
 
-	s := newMFAServer(t, dustpan.AllowRequireForAll())
+	s := newMFAServer(t, dustpan.AllowMFALockout())
 	s.set(t, `{"mfa.requireForAll":true}`)
 
 	signIn := s.password(t)

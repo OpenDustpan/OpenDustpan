@@ -16,6 +16,18 @@ While built-in MFA is on, the server SHALL create a pending sign-in and no sessi
 - **WHEN** an SSO provider exists, the password sign-in is on, built-in MFA is on, require MFA is off, and a person gives a correct password
 - **THEN** the server answers 202, creates a pending sign-in and issues no session
 
+#### Scenario: A change that would lock a local user out
+- **WHEN** a change of the settings, in any order, leaves `mfa.enabled` on and `signIn.localPassword.enabled` at `"true"`
+- **THEN** the server answers 400 with the reason and changes nothing
+
+#### Scenario: The static layer would lock a local user out
+- **WHEN** the static layer sets one of the two settings, and both are then `"true"`
+- **THEN** the server does not start and gives the reason
+
+#### Scenario: A stored value that the server does not read
+- **WHEN** the server starts with a stored `mfa.requireForAll` of `true`
+- **THEN** it writes one warning to the log, and the settings API shows the value `false` with the reason in `ignoredReason`
+
 ### Requirement: sso-no-added-step
 
 When a person signs in through an SSO provider, the server SHALL issue the session with no built-in second factor.

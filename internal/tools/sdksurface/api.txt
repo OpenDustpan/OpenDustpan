@@ -7689,7 +7689,7 @@ type pkg/setting.Declaration struct{Key string; Level pkg/setting.Level; Kind pk
 type pkg/setting.Edit struct{Key string; Value string; Delete bool}
 type pkg/setting.FreshStep uint8
 type pkg/setting.Guard interface{CheckChange(ctx context.Context, tx pkg/setting.Tx, scope pkg/setting.Scope, after pkg/setting.Resource) error}
-type pkg/setting.Item struct{Key string; Level pkg/setting.Level; Kind pkg/setting.Kind; Value string; Default string; Source pkg/setting.Source; Locked bool; LockedBy string; DatabaseValue string; HasDatabaseValue bool; Shadowed bool; Apply pkg/setting.Apply; Secret bool; Set bool; Database bool; ReducesSecurity bool; Doc string}
+type pkg/setting.Item struct{Key string; Level pkg/setting.Level; Kind pkg/setting.Kind; Value string; Default string; Source pkg/setting.Source; Locked bool; LockedBy string; DatabaseValue string; HasDatabaseValue bool; Ignored string; Shadowed bool; Apply pkg/setting.Apply; Secret bool; Set bool; Database bool; ReducesSecurity bool; Doc string}
 type pkg/setting.KeyError struct{Err error; Key string; Reason string; Source pkg/setting.Source; By string}
 type pkg/setting.Kind string
 type pkg/setting.Level string

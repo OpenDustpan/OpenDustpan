@@ -191,7 +191,7 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 	// security rule of a key.
 	own := append(mfa.SettingDeclarations(), setting.FreshAuthEnabledDeclaration())
 	for i := range own {
-		if cfg.requireForAllAllowed && own[i].Key == mfa.SettingRequireForAll {
+		if cfg.mfaLockoutAllowed && own[i].Key == mfa.SettingRequireForAll {
 			own[i].Check = nil
 		}
 
@@ -283,7 +283,7 @@ func checkSettingDeclarations(cfg *settings) error {
 // this one would lock out each person with no factor.
 func checkStaticRequireForAll(cfg *settings) error {
 	static := cfg.settingsConfig.static
-	if static == nil || cfg.requireForAllAllowed {
+	if static == nil || cfg.mfaLockoutAllowed {
 		return nil
 	}
 
@@ -327,7 +327,7 @@ func newSettingService(cfg *settings, namespaces setting.Namespaces) *setting.Se
 	// transaction, so a change and a concurrent disable or delete of the last
 	// identity provider cannot both pass.
 	return setting.NewService(cfg.settingsConfig.store, registry, ipAllowlistStatic(cfg), namespaces, cfg.now).
-		WithGuards(signInPathOf(cfg))
+		WithGuards(signInPathOf(cfg), mfaLockoutGuard{allowed: cfg.mfaLockoutAllowed})
 }
 
 // restoreAccessSettingStaticReader returns the reader that says whether the

@@ -161,7 +161,7 @@ func retentionItem(value string) setting.Item {
 	return setting.Item{
 		Key: gate.RetentionKey, Level: setting.LevelInstallation, Kind: setting.KindInt, Value: value,
 		Default: "0", Source: setting.SourceDatabase, Locked: false, LockedBy: "",
-		DatabaseValue: "", HasDatabaseValue: false, Shadowed: false, Apply: setting.ApplyLive,
+		DatabaseValue: "", HasDatabaseValue: false, Ignored: "", Shadowed: false, Apply: setting.ApplyLive,
 		Secret: false, Set: true, Database: true, ReducesSecurity: true, Doc: "",
 	}
 }
