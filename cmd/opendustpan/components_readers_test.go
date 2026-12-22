@@ -123,7 +123,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// to the calls of the write-back jobs, which the worker component runs.
 	"gitHost": {
 		"newGitHostService": "all", "newWriteBackExecutor": "all", "newInstallationAPI": "api", "newJobPlanner": "api",
-		"newUnitSettingsHandler": "api", "gitHostRules": "api",
+		"newUnitSettingsHandler": "api", "gitHostRules": "all",
 	},
 	"oidcProviders": {
 		"bindingOf":             "api",
