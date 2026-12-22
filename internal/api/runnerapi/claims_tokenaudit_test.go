@@ -73,7 +73,8 @@ func checkRefusedTokenEntry(t *testing.T, got []audit.Entry, reason string) {
 
 // TestClaimRefusedJobTokenWritesAuditEntry sends hostile job tokens to the
 // claims routes: a token that the server does not know, a value that is not
-// a job token, and the token of a claim that another claim replaced. Each
+// a job token, the token of a claim that another claim replaced, and a live token
+// in the form of an access token. Each
 // answer is 401 and writes one denied entry in the installation scope with a
 // fixed reason, no token text, and the client address. The test fails when the
 // record in authenticateJobToken is removed.
@@ -91,6 +92,10 @@ func TestClaimRefusedJobTokenWritesAuditEntry(t *testing.T) {
 			func(*testing.T, *claimWorld) string { return "Bearer not-a-job-token" },
 		},
 		{"taken over claim", "job-token-ended", takenOverAuth},
+		{
+			"live token as an access token", "job-token-wrong-form",
+			func(_ *testing.T, w *claimWorld) string { return "token " + w.secret["job-1"] },
+		},
 	}
 
 	for _, tt := range tests {

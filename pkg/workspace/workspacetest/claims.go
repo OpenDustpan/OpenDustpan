@@ -1409,12 +1409,21 @@ func (w *claimWorld) storedClaim(t *testing.T, id string) workspace.Claim {
 	return none
 }
 
+// claimPerson returns the principal of a person with the subject subject.
+func claimPerson(subject string) *identity.Principal {
+	return &identity.Principal{
+		Subject: subject, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: identity.KindPerson,
+		Credential: identity.CredentialAccessToken, JobID: "",
+	}
+}
+
 // renew renews claim id of workspace ws for the principal and returns the
 // error of the registry.
 func (w *claimWorld) renew(t *testing.T, ws workspace.ID, id, principal string) error {
 	t.Helper()
 
-	_, err := w.registry.Renew(t.Context(), ws, id, principal, w.acme)
+	_, err := w.registry.Renew(t.Context(), ws, id, claimPerson(principal), w.acme)
 
 	return err
 }
@@ -1439,7 +1448,7 @@ func claimRenew(t *testing.T, w *claimWorld) {
 	// A renewal 60 seconds in extends the lease to 90 seconds from then.
 	w.advance(claimRenewAfter)
 
-	renewed, err := w.registry.Renew(t.Context(), w.wsAcme, claim.ID, claimPrincipal, w.acme)
+	renewed, err := w.registry.Renew(t.Context(), w.wsAcme, claim.ID, claimPerson(claimPrincipal), w.acme)
 	if err != nil {
 		t.Fatalf("renew: %v", err)
 	}
