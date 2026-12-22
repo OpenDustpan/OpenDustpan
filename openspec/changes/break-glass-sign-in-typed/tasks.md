@@ -25,7 +25,7 @@
 
 - [x] 3.1 Keep the reason of a break-glass sign-in with its stored session: edit the baseline of each dialect in place, and update the backup table list. Check: `sqlc diff` is clean, and the session conformance suite proves the round trip in both adapters (`sessiontest`, case "a session keeps the reason of its sign-in").
 - [x] 3.2 Write one audit entry for each request of a break-glass session, with the session ID and the reason. When the write fails, answer 503 and do no work. The sign-out and the end of a session are exempt, so that a person can always end a session. Check: a hostile table at the session service and at the HTTP handler, each with a test that fails when its guard is removed: `TestBreakGlassRequestHostile`, `TestBreakGlassReasonHostile`, `TestBreakGlassSignOutIsExempt`, `TestBreakGlassRefusedRequestIsRecorded`, `TestBreakGlassNeedsARecordedRequest` and `TestEveryRouteRecordsBreakGlassRequests`, which sends a request to each route of each adapter.
-- [ ] 3.3 Document the audit of each request in `docs/guides/break-glass-accounts.md`, and extend `TestBreakGlassPasskey` to read the entry of a request of the session. Check: `make docs-lint` and `make e2e E2E_FOCUS=TestBreakGlassPasskey`.
+- [x] 3.3 Document the audit of each request in `docs/guides/break-glass-accounts.md`, and extend `TestBreakGlassPasskey` to read the entry of a request of the session. Check: `make docs-lint` and `make e2e E2E_FOCUS=TestBreakGlassPasskey`.
 
 ## 4. Moved out of this change
 
