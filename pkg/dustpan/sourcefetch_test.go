@@ -1,22 +1,31 @@
 package dustpan_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"maps"
+	"net/http"
+	"net/textproto"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/e2e/githubfake"
+	"opendustpan.org/opendustpan/internal/gitfetch"
 	"opendustpan.org/opendustpan/internal/source"
+	"opendustpan.org/opendustpan/internal/sourcesvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/forge"
@@ -38,11 +47,14 @@ type fetchWorld struct {
 
 	fake       *githubfake.Fake
 	dir        string
+	blobs      *fs.Store
+	opts       []dustpan.Option
 	connection string
+	repository string
 	job        job.ID
 }
 
-// newFetchWorld returns the world. It skips the test on a machine with no git.
+// newFetchWorld returns the world, with a worker that does not run yet. It skips the test on a machine with no git.
 func newFetchWorld(t *testing.T) *fetchWorld {
 	t.Helper()
 
@@ -51,7 +63,8 @@ func newFetchWorld(t *testing.T) *fetchWorld {
 	}
 
 	w := &fetchWorld{
-		jobTokenServer: nil, dir: t.TempDir(), connection: "", job: "",
+		jobTokenServer: nil, dir: t.TempDir(), connection: "", job: "", blobs: nil, opts: nil,
+		repository: fetchRepo,
 		fake: githubfake.New(t, githubfake.Config{
 			AppID: "", InstallationID: "", AppSlug: "", Owner: githubfake.Account{ID: 0, Login: ""},
 			User: githubfake.Account{ID: 0, Login: ""}, UserToken: "", ClassicToken: false, Permissions: nil,
@@ -63,7 +76,7 @@ func newFetchWorld(t *testing.T) *fetchWorld {
 		t.Fatal(err)
 	}
 
-	if err := w.fake.ServeGit(fetchRepo, w.dir); err != nil {
+	if err := w.fake.ServeGit(fetchRepo, gitBackend{root: w.dir}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -74,12 +87,23 @@ func newFetchWorld(t *testing.T) *fetchWorld {
 
 	runGit(t, repo, exec.CommandContext(t.Context(), "git", "init", "--quiet", "--bare", "--initial-branch=main", "."))
 
-	var gitHost []dustpan.Option
+	blobs, err := fs.Open(filepath.Join(t.TempDir(), "blobs"))
+	if err != nil {
+		t.Fatalf("open blob store: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := blobs.Close(); closeErr != nil {
+			t.Errorf("close blob store: %v", closeErr)
+		}
+	})
+
+	w.blobs = blobs
 
 	with := func(get func(s *sqlite.Store) dustpan.Option) func(s *sqlite.Store) dustpan.Option {
 		return func(s *sqlite.Store) dustpan.Option {
 			opt := get(s)
-			gitHost = append(gitHost, opt)
+			w.opts = append(w.opts, opt)
 
 			return opt
 		}
@@ -92,11 +116,19 @@ func newFetchWorld(t *testing.T) *fetchWorld {
 		with(func(s *sqlite.Store) dustpan.Option { return dustpan.WithGitHostStore(s.GitHost()) }),
 		with(func(*sqlite.Store) dustpan.Option { return dustpan.WithGitHostLoopbackForTests() }),
 		with(func(*sqlite.Store) dustpan.Option { return dustpan.WithGitHostRootCAs(w.fake.CertPool()) }),
+		with(func(s *sqlite.Store) dustpan.Option { return dustpan.WithSecretKeyStore(s) }),
+		func(*sqlite.Store) dustpan.Option { return dustpan.WithBlobStore(blobs) },
+		func(*sqlite.Store) dustpan.Option { return dustpan.WithListenAddr("127.0.0.1:0") },
 		func(s *sqlite.Store) dustpan.Option { return dustpan.WithIssuerStore(s.Issuer()) },
-		func(s *sqlite.Store) dustpan.Option { return dustpan.WithSourceSnapshots(s.SourceSnapshots()) },
+		func(s *sqlite.Store) dustpan.Option { return dustpan.SourceSnapshotsOption(s.SourceSnapshots()) },
 	)
 
-	w.connect(t, gitHost)
+	w.connect(t)
+
+	status, body := w.admin(t, http.MethodPost, "/api/dustpan/v1/namespaces/acme/collections", `{"name":"infra"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("create collection = %d %s, want 201", status, body)
+	}
 
 	pool := w.createPool(t)
 	w.newJobStarter(t)
@@ -106,11 +138,29 @@ func newFetchWorld(t *testing.T) *fetchWorld {
 	return w
 }
 
-// connect registers the app of the fake and makes the connection of acme.
-func (w *fetchWorld) connect(t *testing.T, opts []dustpan.Option) {
+// runWorker runs the server, with its worker, until the end of the test.
+func (w *fetchWorld) runWorker(t *testing.T) {
 	t.Helper()
 
-	svc, err := dustpan.GitHostService(opts...)
+	ctx, stop := context.WithCancel(context.WithoutCancel(t.Context()))
+	done := make(chan error, 1)
+
+	go func() { done <- w.srv.Run(ctx) }()
+
+	t.Cleanup(func() {
+		stop()
+
+		if err := <-done; err != nil {
+			t.Errorf("run the server: %v", err)
+		}
+	})
+}
+
+// connect registers the app of the fake and makes the connection of acme.
+func (w *fetchWorld) connect(t *testing.T) {
+	t.Helper()
+
+	svc, err := dustpan.GitHostService(w.opts...)
 	if err != nil {
 		t.Fatalf("git host service: %v", err)
 	}
@@ -118,10 +168,11 @@ func (w *fetchWorld) connect(t *testing.T, opts []dustpan.Option) {
 	entry := storetest.ServerChange(time.Now(), "")
 	entry.Subject = "operator"
 
-	if _, err = svc.PutRegistration(t.Context(), entry, forge.KindGitHub, forge.RegistrationInput{
+	_, err = svc.PutRegistration(t.Context(), entry, forge.KindGitHub, forge.RegistrationInput{
 		AppID: w.fake.AppID(), BaseURL: w.fake.URL(), PrivateKey: []byte(w.fake.PrivateKeyPEM()),
 		EventSecret: bytes.Repeat([]byte("e"), sha256.Size),
-	}, 0); err != nil {
+	}, 0)
+	if err != nil {
 		t.Fatalf("register the app: %v", err)
 	}
 
@@ -177,12 +228,71 @@ func (w *fetchWorld) push(t *testing.T, files map[string]string) string {
 	}
 
 	ctx := t.Context()
-	add := exec.CommandContext(ctx, "git", "--work-tree=.", "add", "--all", ".")
-	add.Env = []string{"GIT_DIR=" + repo}
-	runGit(t, work, add)
-	runGit(t, repo, exec.CommandContext(ctx, "git", "commit", "--quiet", "--allow-empty", "-m", "change"))
+	for _, cmd := range []*exec.Cmd{
+		exec.CommandContext(ctx, "git", "add", "--all", "."),
+		exec.CommandContext(ctx, "git", "commit", "--quiet", "--allow-empty", "-m", "change"),
+	} {
+		cmd.Env = []string{"GIT_DIR=" + repo, "GIT_WORK_TREE=" + work}
+		runGit(t, work, cmd)
+	}
 
 	return strings.TrimSpace(runGit(t, repo, exec.CommandContext(ctx, "git", "rev-parse", "HEAD")))
+}
+
+// gitBackend serves the bare repositories under root with "git http-backend", so that a
+// client talks to git itself. It runs the program for one request, as a CGI program: the request goes
+// in through the environment and the input, and the output is the header and the
+// body of the answer.
+type gitBackend struct{ root string }
+
+// ServeHTTP implements http.Handler.
+func (b gitBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var out bytes.Buffer
+
+	cmd := exec.CommandContext(r.Context(), "git", "http-backend")
+	cmd.Stdin = r.Body
+	cmd.Stdout = &out
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
+		"GIT_PROJECT_ROOT="+b.root, "GIT_HTTP_EXPORT_ALL=1", "GATEWAY_INTERFACE=CGI/1.1",
+		"REQUEST_METHOD="+r.Method, "PATH_INFO="+r.URL.Path, "QUERY_STRING="+r.URL.RawQuery,
+		"CONTENT_TYPE="+r.Header.Get("Content-Type"), "CONTENT_LENGTH="+strconv.FormatInt(r.ContentLength, 10),
+		"HTTP_GIT_PROTOCOL="+r.Header.Get("Git-Protocol"), "REMOTE_ADDR=127.0.0.1",
+	)
+
+	// git ends with an error status after a refusal that it wrote to the answer, so
+	// only a program with no output is a fault.
+	if err := cmd.Run(); err != nil && out.Len() == 0 {
+		w.WriteHeader(http.StatusInternalServerError)
+
+		return
+	}
+
+	answer := bufio.NewReader(&out)
+
+	header, err := textproto.NewReader(answer).ReadMIMEHeader()
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+
+		return
+	}
+
+	status := http.StatusOK
+
+	// The header Status of a CGI answer starts with the status code.
+	if code, _, _ := strings.Cut(header.Get("Status"), " "); code != "" {
+		if status, err = strconv.Atoi(code); err != nil {
+			status = http.StatusBadGateway
+		}
+	}
+
+	header.Del("Status")
+	maps.Copy(w.Header(), header)
+	w.WriteHeader(status)
+
+	if _, err = io.Copy(w, answer); err != nil {
+		return // The client closed its connection.
+	}
 }
 
 // runGit runs cmd in dir with a fixed identity and no configuration of the machine.
@@ -215,7 +325,7 @@ func (w *fetchWorld) begin(t *testing.T, commit string) (source.Snapshot, bool) 
 	}
 
 	s, created, err := w.st.SourceSnapshots().Begin(t.Context(), source.Request{
-		Namespace: "acme", Connection: w.connection, Repository: fetchRepo, Commit: commit,
+		Namespace: "acme", Connection: w.connection, Repository: w.repository, Commit: commit,
 		Format: source.FormatSHA1,
 		Filter: portsource.Filter{
 			Submodules: nil, LargeFiles: nil, FailOnDenied: false, ProtectedBranches: nil,
@@ -238,7 +348,7 @@ func (w *fetchWorld) start(t *testing.T, s *source.Snapshot) durable.ID {
 	}
 
 	op, created, err := w.st.DurableOperations().Start(t.Context(), durable.StartRequest{
-		Key: source.FetchKey(s.ID), Kind: source.KindFetch, Version: source.FetchVersion, Input: input, Labels: nil,
+		Key: source.FetchKey(s.ID), Kind: source.KindFetch, Version: source.FetchVersion, Input: input,
 	})
 	if err != nil || !created {
 		t.Fatalf("start the fetch = created %v, %v; want a new operation", created, err)
@@ -256,25 +366,44 @@ func (w *fetchWorld) fetch(t *testing.T, commit string) source.Snapshot {
 		t.Fatalf("the snapshot %s is not new", s.ID)
 	}
 
-	id := w.start(t, &s)
+	return w.wait(t, s.ID, w.start(t, &s))
+}
+
+// sleep waits for d, or until the test ends.
+func sleep(t *testing.T, d time.Duration) {
+	t.Helper()
+
+	select {
+	case <-time.After(d):
+	case <-t.Context().Done():
+	}
+}
+
+// wait waits for the end of the operation id and returns the snapshot.
+func (w *fetchWorld) wait(t *testing.T, snapshot string, id durable.ID) source.Snapshot {
+	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), fetchWait)
 	defer cancel()
 
+	var last durable.Operation
+
 	for {
 		op, err := w.st.DurableOperations().Get(ctx, id)
 		if err != nil {
-			t.Fatalf("the fetch did not end: %v", err)
+			t.Fatalf("the fetch did not end: %v, the operation is %+v", err, last)
 		}
+
+		last = op
 
 		if op.State == durable.StateSucceeded || op.State == durable.StateFailed {
 			break
 		}
 
-		time.Sleep(20 * time.Millisecond)
+		sleep(t, 20*time.Millisecond)
 	}
 
-	got, err := w.st.SourceSnapshots().Get(t.Context(), "acme", s.ID)
+	got, err := w.st.SourceSnapshots().Get(t.Context(), "acme", snapshot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,6 +419,7 @@ func TestFetchOperation(t *testing.T) {
 	t.Parallel()
 
 	w := newFetchWorld(t)
+	w.runWorker(t)
 	commit := w.push(t, map[string]string{"network/main.tf": "resource \"null_resource\" \"a\" {}\n"})
 
 	s := w.fetch(t, commit)
@@ -297,12 +427,14 @@ func TestFetchOperation(t *testing.T) {
 		t.Fatalf("the snapshot = %+v, want a ready one", s)
 	}
 
-	blobs, err := dustpan.SourceBlobs(w.opts...)
+	blobs, err := dustpan.SourceBlobs(w.blobs, w.opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	r, err := blobs.Open(t.Context(), dustpan.SourceRef(&s))
+	r, err := blobs.Open(t.Context(), sourcesvc.Ref{
+		NamespaceID: s.NamespaceID, Namespace: "acme", Snapshot: s.ID, Blob: s.Pack.Blob,
+	})
 	if err != nil {
 		t.Fatalf("open the pack: %v", err)
 	}
@@ -338,6 +470,7 @@ func TestFetchAgainAfterFailure(t *testing.T) {
 	t.Parallel()
 
 	w := newFetchWorld(t)
+	w.runWorker(t)
 	w.push(t, map[string]string{"main.tf": "\n"})
 
 	repo := filepath.Join(w.dir, fetchRepo+".git")
@@ -371,11 +504,129 @@ func TestFetchAgainAfterFailure(t *testing.T) {
 	}
 }
 
-// TestFetchRefusedAddress proves that the address rules of the Git host connections apply
-// to a fetch, and that the audit entry names the job and its starter.
+// loseFunc ends the claim c of a worker with no result for the snapshot.
+type loseFunc func(ctx context.Context, ops durable.Store, c durable.Claim) error
+
+// lose claims the operation id as another worker, and ends each claim with end.
+func (w *fetchWorld) lose(t *testing.T, id durable.ID, times int, lease time.Duration, end loseFunc) {
+	t.Helper()
+
+	ops := w.st.DurableOperations()
+
+	for range times {
+		var claim durable.ClaimRequest
+
+		claim.Owner, claim.Lease = "a-worker", lease
+		claim.Kinds = []durable.Kind{source.KindFetch}
+
+		op, err := ops.Claim(t.Context(), claim)
+		if err != nil || op.ID != id {
+			t.Fatalf("claim = %s, %v; want %s", op.ID, err, id)
+		}
+
+		if err = end(t.Context(), ops, op.Claim); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestFetchLost proves that a fetch that ended with no result does not block its commit.
+// The runner ends such an operation with no call of the handler, so the snapshot has
+// no result of its own.
+func TestFetchLost(t *testing.T) {
+	t.Parallel()
+
+	const lease = time.Minute
+
+	for name, tc := range map[string]struct {
+		times int
+		lease time.Duration
+		end   loseFunc
+	}{
+		"a final failure that the snapshot does not have": {
+			1, lease, func(ctx context.Context, ops durable.Store, c durable.Claim) error {
+				return ops.Fail(ctx, c, durable.Failure{Message: "a failure", RetryAfter: 0, Final: true})
+			},
+		},
+		"holders that stopped": {
+			durable.DefaultExpiryLimit, time.Millisecond, func(ctx context.Context, _ durable.Store, _ durable.Claim) error {
+				select {
+				case <-time.After(5 * time.Millisecond):
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+		},
+		"holders that did not renew the claim in time": {
+			durable.DefaultDeadlineReleaseLimit, lease,
+			func(ctx context.Context, ops durable.Store, c durable.Claim) error {
+				return ops.ReleaseAtDeadline(ctx, c)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			w := newFetchWorld(t)
+			commit := w.push(t, map[string]string{"main.tf": "\n"})
+			first, _ := w.begin(t, commit)
+			id := w.start(t, &first)
+
+			w.lose(t, id, tc.times, tc.lease, tc.end)
+			w.runWorker(t)
+
+			if s := w.wait(t, first.ID, id); s.Ready || w.fake.Calls() != 0 {
+				t.Fatalf("the snapshot = %+v after %d calls, want no fetch", s, w.fake.Calls())
+			}
+
+			if second := w.fetch(t, commit); !second.Ready || second.ID == first.ID {
+				t.Errorf("the second snapshot = %+v, want a new one that is ready", second)
+			}
+		})
+	}
+}
+
+// TestFetchRefusedAddress proves that the address rules apply to a fetch, and that the
+// audit entry of the refusal names the job and its starter.
 func TestFetchRefusedAddress(t *testing.T) {
 	t.Parallel()
 
 	w := newFetchWorld(t)
-	_ = slices.Clone(w.opts)
+	w.runWorker(t)
+	w.repository = "https://169.254.169.254/acme-org/infra.git"
+
+	if s := w.fetch(t, strings.Repeat("ab", 20)); s.Ready || !strings.Contains(s.Failed, "not allowed") {
+		t.Fatalf("the snapshot = %+v, want one that failed", s)
+	}
+
+	page, err := w.st.List(t.Context(), "acme", audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	i := slices.IndexFunc(page.Entries, func(e audit.Entry) bool { return e.Action == gitfetch.ActionFetch })
+	if i < 0 {
+		t.Fatal("the refused fetch has no audit entry")
+	}
+
+	if e := page.Entries[i]; e.JobID != string(w.job) || e.Subject != "ada" || e.Outcome != audit.OutcomeDenied {
+		t.Errorf("the audit entry = %+v, want the job %s of ada", e, w.job)
+	}
+}
+
+// TestFetchOfNoJob has an input whose job does not exist.
+func TestFetchOfNoJob(t *testing.T) {
+	t.Parallel()
+
+	w := newFetchWorld(t)
+	w.runWorker(t)
+	w.job = "job-00000000000000000000"
+
+	calls := w.fake.Calls()
+
+	if s := w.fetch(t, strings.Repeat("ab", 20)); s.Failed == "" || strings.Contains(s.Failed, "attempts") ||
+		w.fake.Calls() != calls {
+		t.Fatalf("the snapshot = %+v with %d calls, want a final failure and no fetch", s, w.fake.Calls()-calls)
+	}
 }

@@ -399,8 +399,12 @@ func TestMissingDependency(t *testing.T) {
 	b := w.blobs(t)
 
 	good := sourcesvc.Config{
-		Store: w.store, Namespaces: w, Blobs: b, Getter: func(context.Context, source.FetchInput) (sourcesvc.Getter, error) { return w, nil },
-		Logger: slog.New(slog.DiscardHandler), Timeout: 0,
+		Store:      w.store,
+		Namespaces: w,
+		Blobs:      b,
+		Getter:     func(context.Context, source.FetchInput) (sourcesvc.Getter, error) { return w, nil },
+		Logger:     slog.New(slog.DiscardHandler),
+		Timeout:    0,
 	}
 	if _, err := sourcesvc.NewFetch(good); err != nil {
 		t.Fatalf("NewFetch: %v", err)

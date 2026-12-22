@@ -150,7 +150,7 @@ type Fake struct {
 	mu         sync.Mutex
 	repos      map[string]*repo
 	moved      map[string]string
-	gitRoots   map[string]string
+	git        map[string]http.Handler
 	tokens     map[string]*installationToken
 	requests   []Request
 	deliveries []Sent
@@ -179,7 +179,7 @@ func New(tb testing.TB, cfg Config) *Fake {
 	f.key, f.cfg = cfg.Key, cfg
 	f.repos, f.tokens = map[string]*repo{}, map[string]*installationToken{}
 	f.moved = map[string]string{}
-	f.gitRoots = map[string]string{}
+	f.git = map[string]http.Handler{}
 
 	f.srv = httptest.NewUnstartedServer(f.handler())
 	f.srv.Config.ErrorLog = log.New(io.Discard, "", 0) // A client that closes its connection is no news.

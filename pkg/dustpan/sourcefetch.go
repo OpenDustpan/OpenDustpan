@@ -29,11 +29,11 @@ type sourceSnapshotSettings struct{ store source.Store }
 // sourceFetchRunners are the runners of the operation source.fetch of one worker.
 type sourceFetchRunners []*durable.Runner
 
-// WithSourceSnapshots sets the store of the source snapshots: the code that the server
+// withSourceSnapshots sets the store of the source snapshots: the code that the server
 // gets from a Git host for the runner jobs. The worker gets the code only when this
 // store, the Git host store, the issuer store, the job store, the durable store, the
 // blob store and the secret key store are set.
-func WithSourceSnapshots(st source.Store) Option {
+func withSourceSnapshots(st source.Store) Option {
 	return func(o *settings) { o.sourceSnapshots.store = st }
 }
 
@@ -43,8 +43,7 @@ func newSourceFetchRunners(
 	cfg *settings, svc services, observed *metrics.ServerMetrics,
 ) (sourceFetchRunners, error) {
 	entries, ok := cfg.namespaceStore.(audit.Store)
-	if !ok || cfg.sourceSnapshots.store == nil || svc.forgeSvc == nil || cfg.issuerStore == nil || cfg.jobStore == nil ||
-		cfg.durableStore == nil || cfg.blobStore == nil || svc.secrets == nil {
+	if !ok || !hasSourcePorts(cfg, svc) {
 		return nil, nil
 	}
 
@@ -91,6 +90,12 @@ func newSourceFetchRunners(
 	return runners, nil
 }
 
+// hasSourcePorts reports whether the server has each store that a fetch needs.
+func hasSourcePorts(cfg *settings, svc services) bool {
+	return cfg.sourceSnapshots.store != nil && svc.forgeSvc != nil && cfg.issuerStore != nil && cfg.jobStore != nil &&
+		cfg.durableStore != nil && cfg.blobStore != nil && svc.secrets != nil
+}
+
 // newSourceFetch returns the operation source.fetch. Its connections have the address
 // rules, the TLS policy and the root certificates of the Git host connections.
 func newSourceFetch(
@@ -125,13 +130,17 @@ func newSourceFetch(
 		return nil, fmt.Errorf("source git client: %w", err)
 	}
 
+	getter := sourceGetter{jobs: cfg.jobStore, git: git, now: cfg.now}
+
 	fetch, err := sourcesvc.NewFetch(sourcesvc.Config{
 		Store:      cfg.sourceSnapshots.store,
 		Namespaces: cfg.issuerStore,
 		Blobs:      blobs,
-		Getter:     sourceGetter{jobs: cfg.jobStore, git: git, now: cfg.now}.of,
-		Logger:     cfg.logger,
-		Timeout:    0,
+		Getter: func(ctx context.Context, in source.FetchInput) (sourcesvc.Getter, error) {
+			return getter.of(ctx, in)
+		},
+		Logger:  cfg.logger,
+		Timeout: 0,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("source fetch: %w", err)
@@ -142,20 +151,19 @@ func newSourceFetch(
 
 // sourceGetter makes the Git client of one fetch.
 type sourceGetter struct {
-	jobs jobReader
+	jobs jobClaimReader
 	git  *gitfetch.Adapter
 	now  func() time.Time
 }
 
-// jobReader reads a job by its ID.
-type jobReader interface {
-	Get(ctx context.Context, id job.ID) (job.Job, error)
-}
-
 // of returns the Git client for the fetch of in. The audit entry of a refused address
 // names the job, and the person or the principal that started it.
-func (g sourceGetter) of(ctx context.Context, in source.FetchInput) (sourcesvc.Getter, error) {
+func (g sourceGetter) of(ctx context.Context, in source.FetchInput) (*gitfetch.Fetcher, error) {
 	j, err := g.jobs.Get(ctx, job.ID(in.Job))
+	if errors.Is(err, job.ErrNotFound) {
+		return nil, fmt.Errorf("%w: the job of a source fetch does not exist", source.ErrFetchFailed)
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("read the job of a source fetch: %w", err)
 	}
