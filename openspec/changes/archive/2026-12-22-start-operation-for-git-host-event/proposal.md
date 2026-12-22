@@ -33,7 +33,7 @@ The user path after this change has no new step. The operator sets the webhook a
 
 ## Usability
 
-Nothing changes for a person until a consumer exists. Then the operation of an event shows in the same place as each other durable operation. What still costs the operator time: GitHub shows the answer 204 as a success, also for a refused delivery. The guide says how to find one.
+Nothing changes for a person until a consumer exists. Each consumer then shows its result in its own API. What still costs the operator time: GitHub shows the answer 204 as a success, also for a refused delivery. The guide says how to find one.
 
 ## ADR check
 
@@ -47,7 +47,7 @@ Quotes are from `docs/adr/` on main at 6726d8f. "Current rule" is from `docs/adr
 
 **ADR 299: Review requests and change orders: one integration with the Git host.** Changed by: ADR 328, 359, 368. None changes decision 29.
 
-- Decision 29: "**No polling (owner).** Webhooks, a "Plan again" button and the command `dustpan plan`, one catch-up read at start, and manual redeliveries". So issue #1299's "poll fallback" no longer applies, and this change adds none. A refused delivery stores no receipt, so a manual redelivery works. No conflict.
+- Decision 29: "**No polling (owner).** Webhooks, a "Plan again" button and the command `dustpan plan`, one catch-up read at start, and manual redeliveries". So issue #1299's "poll fallback" no longer applies, and this change adds none. A refused delivery stores no receipt, so a manual redelivery works. A redelivery of an event whose operation ended counts with its own reason, `already-handled`, so it is not a silent loss. No conflict.
 
 **ADR 250: Defense in depth for security code** (owner). The design lists each layer with its hostile test. No conflict.
 

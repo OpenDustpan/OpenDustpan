@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/forge"
@@ -58,7 +59,8 @@ func TestReceiveEventStartsTheOperationOfItsPlanner(t *testing.T) {
 	}
 
 	want := forge.EventHint{
-		Forge: forge.KindGitHub, InstallationID: "101", Repo: "acme/app", ReviewID: "7", DeliveryID: "delivery-1",
+		Forge: forge.KindGitHub, InstallationID: "101", RepoID: "44", Repo: "acme/app", ReviewID: "7",
+		DeliveryID: "delivery-1",
 	}
 	if hint != want {
 		t.Fatalf("hint = %+v, want %+v", hint, want)
@@ -133,6 +135,11 @@ func TestReceiveEventThatCannotBePlannedIsRefused(t *testing.T) {
 		"the operation has a bad version": func(forge.VerifiedEvent) (forge.EventOperation, bool, error) {
 			return forge.EventOperation{Kind: eventOpKind, Version: -1, Input: nil}, true, nil
 		},
+		"the input is too large": func(forge.VerifiedEvent) (forge.EventOperation, bool, error) {
+			big := make([]byte, forge.MaxEventInputBytes+1)
+
+			return forge.EventOperation{Kind: eventOpKind, Version: 0, Input: big}, true, nil
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -165,31 +172,93 @@ func TestAnEventThatFailsACheckIsNotPlanned(t *testing.T) {
 	wantRefusal(t, err, forge.EventReasonNotAssigned)
 }
 
+// goodHint is the encoding of one hint.
+const goodHint = `{"forge":"github","installationID":"101","repoID":"44","repo":"acme/app",` +
+	`"reviewID":"7","deliveryID":"d-1"}`
+
 func TestParseEventHintRefusesHostileInput(t *testing.T) {
 	t.Parallel()
 
-	const good = `{"forge":"github","installationID":"101","repo":"acme/app","reviewID":"7","deliveryID":"d"}`
-
-	if _, err := forge.ParseEventHint([]byte(good)); err != nil {
+	if _, err := forge.ParseEventHint([]byte(goodHint)); err != nil {
 		t.Fatalf("parse a good hint: %v", err)
 	}
 
+	swap := func(old, replacement string) string { return strings.Replace(goodHint, old, replacement, 1) }
+
 	for name, input := range map[string]string{
-		"empty":                  "",
-		"null":                   "null",
-		"a list":                 "[]",
-		"an unknown field":       good[:len(good)-1] + `,"extra":1}`,
-		"two values":             good + good,
-		"no forge":               `{"installationID":"101","repo":"acme/app","reviewID":"7","deliveryID":"d"}`,
-		"no installation":        `{"forge":"github","repo":"acme/app","reviewID":"7","deliveryID":"d"}`,
-		"a hostile installation": `{"forge":"github","installationID":"1/../2","repo":"a/b","reviewID":"7","deliveryID":"d"}`,
-		"no repository":          `{"forge":"github","installationID":"101","reviewID":"7","deliveryID":"d"}`,
-		"no review":              `{"forge":"github","installationID":"101","repo":"acme/app","deliveryID":"d"}`,
-		"no delivery":            `{"forge":"github","installationID":"101","repo":"acme/app","reviewID":"7"}`,
-		"a wrong type":           `{"forge":1,"installationID":"101","repo":"acme/app","reviewID":"7","deliveryID":"d"}`,
+		"empty":                     "",
+		"null":                      "null",
+		"a list":                    "[]",
+		"an unknown field":          swap(`"d-1"}`, `"d-1","extra":1}`),
+		"two values":                goodHint + goodHint,
+		"a field twice":             swap(`"repoID"`, `"installationID":"102","repoID"`),
+		"a field in other letters":  swap(`"forge"`, `"FORGE"`),
+		"no forge":                  swap(`"forge":"github",`, ""),
+		"an unknown forge":          swap(`"github"`, `"nope"`),
+		"a wrong type":              swap(`"github"`, "1"),
+		"no installation":           swap(`"installationID":"101",`, ""),
+		"a hostile installation":    swap(`"101"`, `"1/../2"`),
+		"no repository ID":          swap(`"repoID":"44",`, ""),
+		"a hostile repository ID":   swap(`"44"`, `"44?x"`),
+		"no repository":             swap(`"repo":"acme/app",`, ""),
+		"a repository with a query": swap("acme/app", "acme/app?x"),
+		"a repository with dots":    swap("acme/app", "../app"),
+		"a repository that is long": swap("acme/app", "acme/"+strings.Repeat("a", 300)),
+		"no review":                 swap(`"reviewID":"7",`, ""),
+		"a hostile review":          swap(`"7"`, `"7/../8"`),
+		"no delivery":               swap(`,"deliveryID":"d-1"`, ""),
+		"a delivery with a newline": swap("d-1", `d\n1`),
+		"a delivery that is long":   swap("d-1", strings.Repeat("d", 300)),
+		"an input that is large":    goodHint + strings.Repeat(" ", forge.MaxEventInputBytes),
 	} {
 		if _, err := forge.ParseEventHint([]byte(input)); !errors.Is(err, forge.ErrInvalid) {
 			t.Errorf("parse %s = %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+// TestReceiveEventThatWasHandledSaysSo proves that a delivery whose operation
+// exists already, and whose receipt expired, has its own reason. An operator
+// sees that the delivery had no effect.
+func TestReceiveEventThatWasHandledSaysSo(t *testing.T) {
+	t.Parallel()
+	r, hook := planned(t, forge.HintPlanner(eventOpKind, 0))
+	r.store.receiptErr = forge.ErrEventHandled
+
+	_, err := r.svc.ReceiveEvent(t.Context(), hook, request(secretCanary))
+	wantRefusal(t, err, forge.EventReasonHandled)
+}
+
+// TestNewServiceRefusesAPlannerThatCannotRun proves that a wrong configuration
+// stops the start of the server, and does not lose the effect of each event.
+func TestNewServiceRefusesAPlannerThatCannotRun(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+
+	for name, tc := range map[string]struct {
+		planners map[forge.EventKind]forge.EventPlanner
+		want     error
+	}{
+		"no planner": {
+			planners: map[forge.EventKind]forge.EventPlanner{forge.EventReview: nil}, want: forge.ErrMissingDependency,
+		},
+		"a ping": {
+			planners: map[forge.EventKind]forge.EventPlanner{forge.EventPing: forge.HintPlanner(eventOpKind, 0)},
+			want:     forge.ErrInvalid,
+		},
+		"an unknown kind": {
+			planners: map[forge.EventKind]forge.EventPlanner{"nope": forge.HintPlanner(eventOpKind, 0)},
+			want:     forge.ErrInvalid,
+		},
+	} {
+		_, err := forge.NewService(forge.Config{
+			EventPlanners: tc.planners,
+			Store:         r.store, Namespaces: newNamespaces("acme"), Secrets: r.sealer, Audit: r.audit,
+			Openers: []forge.Opener{r.opener}, CheckURL: testCheckURL, OnAuditFailure: nil, OnRefused: nil,
+			CheckLimits: nil, Logger: nil, Now: nil,
+		})
+		if !errors.Is(err, tc.want) {
+			t.Errorf("new service with %s = %v, want %v", name, err, tc.want)
 		}
 	}
 }

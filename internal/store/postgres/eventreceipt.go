@@ -122,6 +122,12 @@ func insertEventReceipt(ctx context.Context, q *db.Queries, r *forge.EventReceip
 		if _, result.started, err = startOperation(ctx, q, *r.Start); err != nil {
 			return receiptWrite{}, fmt.Errorf("start the operation of the event: %w", err)
 		}
+
+		// The receipt expired and the operation did not. A stored receipt would
+		// tell the sender that the event has an effect, and it has none.
+		if !result.started {
+			return receiptWrite{}, forge.ErrEventHandled
+		}
 	}
 
 	// A receipt that hit a key adds no row, so the count changes by the purge only.

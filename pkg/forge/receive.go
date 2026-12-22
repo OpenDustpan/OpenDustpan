@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -26,6 +27,7 @@ const (
 	EventReasonNotPrimary      = "not-primary"
 	EventReasonSecretNotOpened = "secret-not-opened"
 	EventReasonReceiptsFull    = "receipts-full"
+	EventReasonHandled         = "already-handled"
 	EventReasonOther           = "other"
 )
 
@@ -103,9 +105,11 @@ func (s *Service) ReceiveEvent(ctx context.Context, hookID string, r EventReques
 	sum := sha256.Sum256(r.Body)
 	receipt.Kind, receipt.BodyDigest, receipt.ReceivedAt = reg.Kind, hex.EncodeToString(sum[:]), now
 
-	if receipt.Start, err = s.planEvent(
-		VerifiedEvent{Event: ev, Forge: reg.Kind, APIAddress: reg.BaseURL}, receipt.BodyDigest,
-	); err != nil {
+	verified := VerifiedEvent{Event: ev, Forge: reg.Kind, APIAddress: reg.BaseURL}
+
+	if receipt.Start, err = s.planEvent(verified, receipt.BodyDigest); err != nil {
+		s.warnEvent(ctx, "plan", ev.Kind)
+
 		return EventReceipt{}, refuse(EventReasonOther)
 	}
 
@@ -118,13 +122,25 @@ func (s *Service) ReceiveEvent(ctx context.Context, hookID string, r EventReques
 	switch {
 	case errors.Is(err, ErrReceiptsFull):
 		return EventReceipt{}, refuse(EventReasonReceiptsFull)
+	case errors.Is(err, ErrEventHandled):
+		return EventReceipt{}, refuse(EventReasonHandled)
 	case err != nil:
+		s.warnEvent(ctx, "record", ev.Kind)
+
 		return EventReceipt{}, refuse(EventReasonOther)
 	case !stored:
 		return EventReceipt{}, refuse(EventReasonDuplicate)
 	}
 
 	return receipt, nil
+}
+
+// warnEvent logs a refusal with the reason other, so that a planner that always
+// fails does not look like a store that does not answer. The line holds the
+// step and the kind of the event only: an error can hold text of the event.
+func (s *Service) warnEvent(ctx context.Context, step string, kind EventKind) {
+	s.logger.WarnContext(ctx, "the server refused a Git host event because a step failed",
+		slog.String("step", step), slog.String("event_kind", string(kind)))
 }
 
 // loadRegistration reads the registration and checks that it is the one that

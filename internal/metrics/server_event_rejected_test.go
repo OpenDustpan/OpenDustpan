@@ -18,7 +18,8 @@ func eventRejectedReasons() []string {
 		forge.EventReasonUnknownHook, forge.EventReasonNoRegistration, forge.EventReasonSignature,
 		forge.EventReasonTooLarge, forge.EventReasonMalformed, forge.EventReasonUnsupported,
 		forge.EventReasonDuplicate, forge.EventReasonNotAssigned, forge.EventReasonNotPrimary,
-		forge.EventReasonSecretNotOpened, forge.EventReasonReceiptsFull, forge.EventReasonOther,
+		forge.EventReasonSecretNotOpened, forge.EventReasonReceiptsFull, forge.EventReasonHandled,
+		forge.EventReasonOther,
 	}
 }
 

@@ -2,7 +2,11 @@ package connectiontest
 
 import (
 	"errors"
+	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -12,6 +16,9 @@ import (
 // startKind is the kind of the operations that the cases start.
 const startKind durable.Kind = "git-host-event.test"
 
+// signalWait is the longest time that a case waits for the signal of a start.
+const signalWait = 10 * time.Second
+
 // receiptStartCases returns the cases of the operation that a receipt starts:
 // the receipt and the start commit together or not at all.
 func receiptStartCases() []suiteCase {
@@ -19,7 +26,11 @@ func receiptStartCases() []suiteCase {
 		{"a receipt with an operation starts it once", testReceiptStart},
 		{"a receipt with an audit entry starts its operation", testReceiptStartWithAudit},
 		{"a duplicate starts no operation", testReceiptStartDuplicate},
-		{"a receipt whose start key exists starts no second operation", testReceiptStartKeyExists},
+		{"a receipt whose operation exists is refused and stores nothing", testReceiptStartKeyExists},
+		{"an event redelivered after its receipt expired is refused when its operation ended", testReceiptStartEnded},
+		{"a receipt with a large input stores nothing", testReceiptStartLargeInput},
+		{"a start is signaled after the commit only", testReceiptStartSignal},
+		{"concurrent receipts of one start key start one operation", testReceiptStartConcurrent},
 		{"a receipt whose operation does not start stores nothing", testReceiptStartFails},
 		{"a receipt whose audit append fails starts nothing", testReceiptStartAuditFails},
 		{"a receipt at the bound starts nothing", testReceiptStartAtBound},
@@ -107,10 +118,126 @@ func testReceiptStartDuplicate(t *testing.T, h Harness) {
 func testReceiptStartKeyExists(t *testing.T, h Harness) {
 	t.Helper()
 
-	for _, id := range []string{"d1", "d2"} {
-		if !record(t, h, withStart(id, "k1")) {
-			t.Fatalf("receipt %s = false, want true", id)
-		}
+	if !record(t, h, withStart("d1", "k1")) {
+		t.Fatal("first receipt = false, want true")
+	}
+
+	wantHandled(t, h, withStart("d2", "k1"))
+	wantOperations(t, h, 1)
+
+	// The refusal stored nothing, so the keys of the receipt are free.
+	if !record(t, h, withStart("d2", "k2")) {
+		t.Fatal("receipt after the refusal = false, want true")
+	}
+}
+
+func wantHandled(t *testing.T, h Harness, r forge.EventReceipt) {
+	t.Helper()
+
+	stored, err := h.Store.RecordEventReceipt(t.Context(), r)
+	if stored || !errors.Is(err, forge.ErrEventHandled) {
+		t.Fatalf("receipt whose operation exists = %t, %v, want false, ErrEventHandled", stored, err)
+	}
+}
+
+// testReceiptStartEnded redelivers an event after the store forgot its receipt.
+// The operation ended with no success, so an accepted delivery would tell the
+// sender that the event has an effect that it does not have.
+func testReceiptStartEnded(t *testing.T, h Harness) {
+	t.Helper()
+
+	first := withStart("d1", "k1")
+	if !record(t, h, first) {
+		t.Fatal("first receipt = false, want true")
+	}
+
+	if err := h.Operations.Cancel(t.Context(), operations(t, h)[0].ID); err != nil {
+		t.Fatalf("cancel the operation: %v", err)
+	}
+
+	again := first
+	again.ReceivedAt = receiptTime().Add(receiptMemory + time.Hour)
+
+	wantHandled(t, h, again)
+	wantOperations(t, h, 1)
+}
+
+func testReceiptStartLargeInput(t *testing.T, h Harness) {
+	t.Helper()
+
+	r := withStart("d1", "k1")
+	r.Start.Input = make([]byte, forge.MaxEventInputBytes+1)
+
+	if _, err := h.Store.RecordEventReceipt(t.Context(), r); !errors.Is(err, forge.ErrInvalid) {
+		t.Fatalf("receipt with a large input = %v, want ErrInvalid", err)
+	}
+
+	wantOperations(t, h, 0)
+}
+
+func testReceiptStartSignal(t *testing.T, h Harness) {
+	t.Helper()
+
+	source, ok := h.Operations.(durable.StartSource)
+	if !ok {
+		t.Fatal("the store of the operations does not signal a start")
+	}
+
+	signals, stop := source.SubscribeStarts([]durable.Kind{startKind})
+	defer stop()
+
+	r := withStart("d1", "k1")
+	r.Start.Input = make([]byte, forge.MaxEventInputBytes+1)
+
+	if _, err := h.Store.RecordEventReceipt(t.Context(), r); err == nil {
+		t.Fatal("receipt with a large input = nil, want an error")
+	}
+
+	select {
+	case <-signals:
+		t.Fatal("a refused receipt signaled a start")
+	default:
+	}
+
+	if !record(t, h, withStart("d1", "k1")) {
+		t.Fatal("receipt = false, want true")
+	}
+
+	select {
+	case <-signals:
+	case <-time.After(signalWait):
+		t.Fatal("a stored receipt signaled no start")
+	}
+}
+
+func testReceiptStartConcurrent(t *testing.T, h Harness) {
+	t.Helper()
+
+	const senders = 8
+
+	var (
+		wg     sync.WaitGroup
+		stored atomic.Int32
+	)
+
+	for i := range senders {
+		wg.Go(func() {
+			ok, err := h.Store.RecordEventReceipt(t.Context(), withStart("d"+strconv.Itoa(i), "k1"))
+
+			switch {
+			case ok && err == nil:
+				stored.Add(1)
+			case errors.Is(err, forge.ErrEventHandled):
+			default:
+				t.Errorf("receipt %d = %t, %v, want a stored receipt or ErrEventHandled", i, ok, err)
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if n := stored.Load(); n != 1 {
+		t.Fatalf("%d receipts stored, want 1", n)
 	}
 
 	wantOperations(t, h, 1)

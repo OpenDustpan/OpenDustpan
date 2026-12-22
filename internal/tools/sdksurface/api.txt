@@ -523,6 +523,7 @@ const pkg/forge.DefaultCheckPerInstallation untyped int = 30
 const pkg/forge.DefaultCheckWindow time.Duration = 60000000000
 const pkg/forge.EventPing pkg/forge.EventKind = "ping"
 const pkg/forge.EventReasonDuplicate untyped string = "duplicate"
+const pkg/forge.EventReasonHandled untyped string = "already-handled"
 const pkg/forge.EventReasonMalformed untyped string = "malformed"
 const pkg/forge.EventReasonNoRegistration untyped string = "no-registration"
 const pkg/forge.EventReasonNotAssigned untyped string = "not-assigned"
@@ -547,6 +548,7 @@ const pkg/forge.MaxCommentBytes untyped int = 65536
 const pkg/forge.MaxCommentMarkerBytes untyped int = 64
 const pkg/forge.MaxConnectionsPerNamespace untyped int = 50
 const pkg/forge.MaxEventBodyBytes untyped int = 2097152
+const pkg/forge.MaxEventInputBytes untyped int = 4096
 const pkg/forge.MaxMessageBytes untyped int = 65536
 const pkg/forge.MaxReviewBodyBytes untyped int = 65536
 const pkg/forge.MaxReviewTitleBytes untyped int = 256
@@ -6227,8 +6229,8 @@ type pkg/forge.Consumer string
 type pkg/forge.ConsumerNeeds struct{Consumer pkg/forge.Consumer; Missing pkg/forge.Capabilities}
 type pkg/forge.Credential struct{SetID string; Secret []byte; CreatedAt time.Time}
 type pkg/forge.Delivery struct{Trailer string; Base string; Branch string; Changes string}
-type pkg/forge.Event struct{DeliveryID string; Kind pkg/forge.EventKind; Repo string; ReviewID string; InstallationID string; Sender pkg/forge.Account}
-type pkg/forge.EventHint struct{Forge pkg/forge.Kind "json:\"forge\""; InstallationID string "json:\"installationID\""; Repo string "json:\"repo\""; ReviewID string "json:\"reviewID\""; DeliveryID string "json:\"deliveryID\""}
+type pkg/forge.Event struct{DeliveryID string; Kind pkg/forge.EventKind; Repo string; RepoID string; ReviewID string; InstallationID string; Sender pkg/forge.Account}
+type pkg/forge.EventHint struct{Forge pkg/forge.Kind "json:\"forge\""; InstallationID string "json:\"installationID\""; RepoID string "json:\"repoID\""; Repo string "json:\"repo\""; ReviewID string "json:\"reviewID\""; DeliveryID string "json:\"deliveryID\""}
 type pkg/forge.EventKind string
 type pkg/forge.EventOperation struct{Kind pkg/durable.Kind; Version int; Input []byte}
 type pkg/forge.EventPlanner func(ev pkg/forge.VerifiedEvent) (pkg/forge.EventOperation, bool, error)
@@ -8351,6 +8353,7 @@ var pkg/forge.ErrConnectionExists error
 var pkg/forge.ErrConnectionLimit error
 var pkg/forge.ErrConnectionNotFound error
 var pkg/forge.ErrDefaultConnection error
+var pkg/forge.ErrEventHandled error
 var pkg/forge.ErrInstallationNotAssigned error
 var pkg/forge.ErrInvalid error
 var pkg/forge.ErrKeyNotOpened error

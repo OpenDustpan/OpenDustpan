@@ -15,7 +15,7 @@ const (
 	internalSecretA = "internal-secret-a-0123456789abcd"
 	internalSecretB = "internal-secret-b-0123456789abcd"
 	internalShort   = "internal-short-0123456789abcd"
-	internalBody    = `{"zen":"x","sender":{"id":1,"login":"octo"}}`
+	internalBody    = `{"zen":"x","hook_id":1,"sender":{"id":1,"login":"octo"}}`
 )
 
 // countingEqual returns a compare function and the list of the lengths of the

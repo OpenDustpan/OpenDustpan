@@ -254,8 +254,13 @@ func TestReceiveEventAnEventKindThatThePortDoesNot(t *testing.T) {
 	for _, kind := range []string{"", "push", "REVIEW"} {
 		r, hook := intake(t)
 		r.events().result = &forge.Event{
-			DeliveryID: "d", Kind: forge.EventKind(kind), Repo: "acme/app", ReviewID: "7", InstallationID: "101",
-			Sender: noAccount(),
+			DeliveryID:     "d",
+			Kind:           forge.EventKind(kind),
+			Repo:           "acme/app",
+			RepoID:         "44",
+			ReviewID:       "7",
+			InstallationID: "101",
+			Sender:         noAccount(),
 		}
 
 		_, err := r.svc.ReceiveEvent(t.Context(), hook, request(secretCanary))
@@ -271,7 +276,7 @@ func TestReceiveEventAnEventWithNoDeliveryIDIsMalformed(t *testing.T) {
 	t.Parallel()
 	r, hook := intake(t)
 	r.events().result = &forge.Event{
-		DeliveryID: "", Kind: forge.EventReview, Repo: "acme/app", ReviewID: "7", InstallationID: "101",
+		DeliveryID: "", Kind: forge.EventReview, Repo: "acme/app", RepoID: "44", ReviewID: "7", InstallationID: "101",
 		Sender: noAccount(),
 	}
 

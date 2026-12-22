@@ -368,13 +368,14 @@ The reasons are:
 | `no-registration` | The server has no registration | `GET /api/dustpan/v1/git-host-apps/github` |
 | `signature` | The signature matches no event secret that is valid now | Compare `eventSecret.setID` and `oldSecretEndsAt` with the secret in GitHub |
 | `too-large` | The body is more than 2 MiB | Not a delivery of GitHub |
-| `malformed` | The body is not valid, or has no installation, repository, pull request number or sender. Or the header `X-GitHub-Delivery` is not a UUID | Open the delivery in GitHub and read the body |
+| `malformed` | The body is not valid, has no installation, repository, pull request number or sender. Or the header `X-GitHub-Event` names another event than the body. Or the header `X-GitHub-Delivery` is not a UUID | Open the delivery in GitHub and read the body |
 | `unsupported` | The event or its action is not one that the server uses. The server uses `ping` and the pull request actions `opened`, `reopened`, `synchronize` and `closed` | Subscribe to "Pull requests" only |
 | `duplicate` | The delivery ID, or the body, came in the last 24 hours | None: a person redelivered it from GitHub, or someone sent the same body again |
 | `not-assigned` | No installation of the map owns the installation of the event | `PUT /api/dustpan/v1/git-host-installations/{installation_id}` |
 | `not-primary` | The namespace of the installation has its primary installation in another member of the federation | `GET /api/dustpan/v1/components` |
 | `secret-not-opened` | The server cannot open the stored event secret, for example after a change of the address | Register the app again (Step 1) |
 | `receipts-full` | The record of accepted deliveries holds 100000 rows | Wait: a row ends after 24 hours |
+| `already-handled` | The server started the operation of this event before, more than 24 hours ago. The delivery starts nothing, also when that operation failed | Make a new event, for example a new push or a new comment |
 | `other` | Any other failure, for example a store that does not answer | Read the server log |
 
 ### The record of a delivery
@@ -471,6 +472,6 @@ operator moved an installation, or the registration changed.
 the server refused. Its label `reason` is one of the reasons in the table of
 "Webhooks and a federation": `unknown-hook`, `no-registration`, `signature`,
 `too-large`, `malformed`, `unsupported`, `duplicate`, `not-assigned`,
-`not-primary`, `secret-not-opened`, `receipts-full` or `other`. No label holds a
+`not-primary`, `secret-not-opened`, `receipts-full`, `already-handled` or `other`. No label holds a
 hook ID, an installation or a repository. Alert on `signature` after a rotation,
 and on `unknown-hook` when the address of the webhook changed.

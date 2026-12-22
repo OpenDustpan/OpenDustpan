@@ -155,22 +155,32 @@ func openersByKind(list []Opener) (map[Kind]Opener, error) {
 	return openers, nil
 }
 
+// check refuses a configuration with no required part, or with a planner that
+// can never run.
+func (cfg Config) check() error {
+	switch {
+	case cfg.Store == nil:
+		return fmt.Errorf("%w: Git host store", ErrMissingDependency)
+	case cfg.Namespaces == nil:
+		return fmt.Errorf("%w: namespaces", ErrMissingDependency)
+	case cfg.Secrets == nil:
+		return fmt.Errorf("%w: installation secrets", ErrMissingDependency)
+	case cfg.Audit == nil:
+		return fmt.Errorf("%w: audit store", ErrMissingDependency)
+	case cfg.CheckURL == nil:
+		return fmt.Errorf("%w: outbound address check", ErrMissingDependency)
+	case len(cfg.Openers) == 0:
+		return fmt.Errorf("%w: Git host adapter", ErrMissingDependency)
+	}
+
+	return checkPlanners(cfg.EventPlanners)
+}
+
 // NewService returns a Service. It returns ErrMissingDependency when a
 // required dependency is missing.
 func NewService(cfg Config) (*Service, error) {
-	switch {
-	case cfg.Store == nil:
-		return nil, fmt.Errorf("%w: Git host store", ErrMissingDependency)
-	case cfg.Namespaces == nil:
-		return nil, fmt.Errorf("%w: namespaces", ErrMissingDependency)
-	case cfg.Secrets == nil:
-		return nil, fmt.Errorf("%w: installation secrets", ErrMissingDependency)
-	case cfg.Audit == nil:
-		return nil, fmt.Errorf("%w: audit store", ErrMissingDependency)
-	case cfg.CheckURL == nil:
-		return nil, fmt.Errorf("%w: outbound address check", ErrMissingDependency)
-	case len(cfg.Openers) == 0:
-		return nil, fmt.Errorf("%w: Git host adapter", ErrMissingDependency)
+	if err := cfg.check(); err != nil {
+		return nil, err
 	}
 
 	openers, err := openersByKind(cfg.Openers)
