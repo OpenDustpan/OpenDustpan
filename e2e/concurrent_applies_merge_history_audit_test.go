@@ -128,6 +128,9 @@ func checkClaimMergeHistory(t *testing.T, env *e2e.Env) {
 	run := mergeRun{env: env, ws: ws, base: base.id}
 	claimA := run.register(t, a.job, credA.Token, "aws_instance.a")
 	claimB := run.register(t, b.job, credB.Token, "aws_instance.b")
+	// Only a job that passed the apply decision writes state.
+	env.PassApplyOfJob(ctx, t, a.job)
+	env.PassApplyOfJob(ctx, t, b.job)
 	mergeLock(t, env, ws, "lock", credA.Token)
 	resource := func(name string) string {
 		return fmt.Sprintf(
@@ -405,6 +408,9 @@ func checkOverlappingApplies(t *testing.T, env *e2e.Env, cli e2e.Install) {
 	baseSerial := run.currentSerial(t, base.id)
 	claimA := run.register(t, a.job, credA.Token, "terraform_data.a")
 	claimB := run.register(t, b.job, credB.Token, "terraform_data.b")
+	// Only a job that passed the apply decision writes state.
+	env.PassApplyOfJob(ctx, t, a.job)
+	env.PassApplyOfJob(ctx, t, b.job)
 	dirs := run.overlapMergeApplies(t, cli, [2]string{credA.Token, credB.Token})
 	left, right := mergeStateFile(t, dirs[0]), mergeStateFile(t, dirs[1])
 	leftIDs := checkMergeResources(t, left, "a", "base")
