@@ -224,7 +224,7 @@ CREATE TABLE principal_groups (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     deleted_at_ms INTEGER
-, closed_to_identity_provider INTEGER NOT NULL DEFAULT 0) STRICT;
+, closed_to_identity_provider INTEGER NOT NULL DEFAULT 0, trusted_by TEXT NOT NULL DEFAULT '', trusted_at_ms INTEGER, CHECK ((trusted_at_ms IS NULL) = (trusted_by = ''))) STRICT;
 
 CREATE TABLE group_members (
     group_id      TEXT    NOT NULL REFERENCES principal_groups (id),
@@ -389,6 +389,22 @@ CREATE TABLE agent_egress_allowlist_rules (
     cidr  TEXT    NOT NULL,
     port  INTEGER NOT NULL,
     http  INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+-- Usage survives a restore that discards probe state.
+CREATE TABLE agent_probe_usage (
+    probe_id            TEXT NOT NULL,
+    check_name          TEXT NOT NULL CHECK (check_name IN ('auth', 'tools', 'tool-result', 'reasoning', 'cache')),
+    attempt             INTEGER NOT NULL CHECK (attempt = 1 OR (attempt = 2 AND check_name IN ('tools', 'cache'))),
+    origin              TEXT NOT NULL CHECK (origin = 'probe'),
+    model               TEXT NOT NULL CHECK (length(model) BETWEEN 1 AND 1024),
+    provider_request_id TEXT NOT NULL CHECK (length(provider_request_id) <= 128),
+    input_tokens        INTEGER NOT NULL CHECK (input_tokens BETWEEN 0 AND 329406144173384850),
+    output_tokens       INTEGER NOT NULL CHECK (output_tokens BETWEEN 0 AND 329406144173384850),
+    cache_read_tokens   INTEGER NOT NULL CHECK (cache_read_tokens BETWEEN 0 AND 329406144173384850),
+    cache_write_tokens  INTEGER NOT NULL CHECK (cache_write_tokens BETWEEN 0 AND 329406144173384850),
+    recorded_at_ms      INTEGER NOT NULL CHECK (recorded_at_ms > 0),
+    PRIMARY KEY (probe_id, check_name, attempt)
 ) STRICT;
 
 CREATE TABLE agent_probes (
@@ -2177,6 +2193,8 @@ CREATE UNIQUE INDEX group_members_current ON group_members (group_id, principal_
 CREATE INDEX group_members_principal ON group_members (principal_id) WHERE removed_at_ms IS NULL;
 
 CREATE INDEX member_removals_source ON member_removals (source_kind, source_id, at_ms);
+
+CREATE INDEX audit_entries_ns_object ON audit_entries (namespace, object_id, sequence DESC);
 
 CREATE INDEX audit_entries_ns_time ON audit_entries (namespace, at_ms DESC, sequence DESC);
 
