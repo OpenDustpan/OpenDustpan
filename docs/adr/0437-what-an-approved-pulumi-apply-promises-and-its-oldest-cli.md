@@ -1,6 +1,6 @@
 # 437. What an approved Pulumi apply promises, and its oldest CLI
 
-Status: accepted · 2026-12-21. Records the answers of the project owner of 21 December 2026 to three questions on the apply of an approved Pulumi plan on a runner. The points marked (lead) are decisions of the project lead.
+Status: accepted · 2026-12-22, by the project owner. Records two answers of the owner. The answer of 21 December 2026 is on three questions about the apply of an approved Pulumi plan on a runner. The answer of 22 December 2026 is on the reset of an approval. The points marked (lead) are decisions of the project lead.
 
 Changes:
 
@@ -87,6 +87,11 @@ The owner answered:
 "Yes to all three"
 ```
 
+On 22 December 2026 the lead asked the owner one more question: to ask for an
+approval again when a new Pulumi plan has an unknown value that the approver
+did not see, also for a property that is newly masked. This changes ADR 299
+decision 11. The owner answered yes.
+
 ## Decision
 
 1. **How a Pulumi apply binds to its approval (owner).** The plan phase runs
@@ -100,7 +105,7 @@ The owner answered:
    decision 9, and not L2: the approval binds to the set of operations.
    Each apply uses the saved plan of the latest plan phase. When a new plan
    has the same set of operations, the approval stays (ADR 299 decision 11),
-   unless the plan has a new unknown property (lead, decision 3 below). So an
+   unless the plan has a new unknown property (decision 3 below). So an
    apply at L1 can use a known property value that the approver did not see.
 2. **What the platform promises (owner).** This text replaces the last
    sentence of ADR 102 decision 7 for a Pulumi apply:
@@ -129,7 +134,8 @@ The owner answered:
    decision 4 reads that part. The approver decides.
    The server does not refuse such a plan, and there is no strict option for
    now.
-   - **A new unknown property needs a new approval (lead).** This applies when
+   - **A new unknown property needs a new approval (owner, 22 December
+     2026).** This applies when
      a new plan leaves a property unknown that the approved plan did not show
      as unknown, also when the set of operations is the same. The rule is for
      L1. An approval at L0 does not bind to a plan. Each approval records the
@@ -138,7 +144,7 @@ The owner answered:
      the resource and the property. A property that became known does not void
      the approval. The reason: nobody can decide about a property that they
      did not see.
-   - **A masked value (lead).** `plan-display` can hide the value of a secret.
+   - **A masked value (owner, 22 December 2026).** `plan-display` can hide the value of a secret.
      The approval shows such a property as a secret that may be unknown. It
      never says that such a plan has no unknown property. For the rule above, a
      masked property counts as unknown. So a new plan that masks a property
