@@ -341,7 +341,9 @@ func TestInputAndStoredBytesStay(t *testing.T) {
 	}
 
 	stored := d.Bytes()
-	stored[0]++
+	for i := range stored {
+		stored[i]++
+	}
 
 	if bytes.Equal(d.Bytes(), stored) {
 		t.Fatal("a write into the stored bytes changed the digest")
