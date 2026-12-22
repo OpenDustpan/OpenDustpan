@@ -39,12 +39,13 @@ The answer accepts the recommendation for each of the three questions. On
 3. **A separate use entry (owner, 2026-12-19).** Each use writes an audit
    entry with the approval ID, the action and the object stable ID. The entry
    of the action also carries the approval ID, as ADR 402 decision 3 says.
-4. **The rest of the proposal.** Items 2 to 4 and 7 to 10 of the Proposal of
+4. **The rest of the proposal (lead, 2026-12-22).** Items 2 to 4 and 7 to 10 of the Proposal of
    RFC 142 give the detail of ADR 402 decisions 3 and 5 for this object: the
    refusals, the match on six values, the fixed expiry, the end transaction,
    the agent block and the reads. An approval that is known to be past its
-   expiry or ended is no match, and the step goes to `ask`. Decision 2 is for
-   a state that the server cannot know.
+   expiry or ended is no match, and the step goes to `ask`. The server checks
+   the person who gets the `ask` again at that moment, so a disabled person
+   never gets one. Decision 2 is for a state that the server cannot know.
 
 ## Consequences
 

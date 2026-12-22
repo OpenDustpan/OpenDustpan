@@ -67,6 +67,7 @@ default to off for `operate`. A deny cannot be overridden by a wider scope.
 - **WHEN** a later step uses the same holder, Dusty principal, namespace, action, object kind and object ID with the original grant still live
 - **THEN** a rename or new arguments leave the match intact
 - **AND** changing any one key, deleting and recreating the target, expiry or an earlier end gives no match. Ask again or deny with `approval-unavailable` if nobody can answer
+- **AND** the server checks the person again at the moment of the ask. A disabled person never gets one
 
 #### Scenario: HoursUnavailable
 
