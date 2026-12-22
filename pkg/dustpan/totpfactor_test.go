@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/totp"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -19,7 +18,7 @@ import (
 func (s mfaServer) issueEnrollmentCode(t *testing.T) string {
 	t.Helper()
 
-	text, at := strings.Repeat("A", 26), time.Now().UTC().Truncate(time.Millisecond)
+	text, at := strings.Repeat("A", 26), mfaNow()
 	code := mfa.EnrollmentCode{
 		CreatedAt: at, ExpiresAt: at.Add(mfa.DefaultEnrollmentCodeLife), ID: "enc-test", PersonID: s.person,
 		CreatedBy: "prn-admin", Reason: "new laptop",
@@ -86,7 +85,7 @@ func TestEnrollTOTPThenSignIn(t *testing.T) {
 		t.Fatalf("the secret is not base32: %v", err)
 	}
 
-	step := totp.StepOf(time.Now())
+	step := totp.StepOf(mfaNow())
 
 	confirmed := s.step(t, signedIn, totpRoute(factor.ID+"/confirm", `{"code":"`+totp.Code(key, step)+`"}`))
 	wantAnswer(t, "confirm", confirmed, http.StatusNoContent, "")
