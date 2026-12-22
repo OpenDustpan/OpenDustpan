@@ -54,6 +54,7 @@ type delivery struct {
 
 	// The job store.
 	token     int64
+	readyErr  error // the answer of Ready
 	noWork    bool
 	cancel    bool
 	leaseLost bool
@@ -133,6 +134,7 @@ func (w *delivery) service() *writebacksvc.Service {
 		Claimer:   claimer{w},
 		Recorder:  recorder{Recorder: nil, w: w},
 		OpenHost:  open,
+		Ready:     func(context.Context) error { return w.readyErr },
 		Pools:     pools{w},
 		People:    people{w},
 		Audit:     auditor{w},

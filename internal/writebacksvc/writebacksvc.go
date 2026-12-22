@@ -110,9 +110,13 @@ type Config struct {
 	Claimer  job.Claimer
 	Recorder job.Recorder
 	OpenHost OpenHost
-	Pools    Pools
-	People   People
-	Audit    Auditor
+	// Ready returns an error when the installation takes no writes. The executor
+	// asks before each claim. It returns durable.ErrNoWork in maintenance mode, so
+	// that the executor waits and logs nothing.
+	Ready  func(ctx context.Context) error
+	Pools  Pools
+	People People
+	Audit  Auditor
 	// Owner names this instance in the claims that it takes.
 	Owner string
 	// PollEvery is the wait after a claim that found no work. Zero takes
@@ -126,6 +130,15 @@ type Config struct {
 	Logger *slog.Logger
 }
 
+// incomplete reports whether a required dependency is missing.
+func (cfg *Config) incomplete() bool {
+	return cfg.Claimer == nil || cfg.Recorder == nil || cfg.OpenHost == nil || cfg.Ready == nil || cfg.Pools == nil ||
+		cfg.People == nil ||
+		cfg.Audit == nil ||
+		cfg.Owner == "" ||
+		cfg.Logger == nil
+}
+
 // Service is the write-back executor.
 type Service struct {
 	cfg Config
@@ -135,8 +148,7 @@ var _ job.Executor = (*Service)(nil)
 
 // New returns the executor. It returns ErrConfig when a dependency is missing.
 func New(cfg Config) (*Service, error) {
-	if cfg.Claimer == nil || cfg.Recorder == nil || cfg.OpenHost == nil || cfg.Pools == nil || cfg.People == nil ||
-		cfg.Audit == nil || cfg.Owner == "" || cfg.Logger == nil {
+	if cfg.incomplete() {
 		return nil, fmt.Errorf("%w: a dependency is missing", ErrConfig)
 	}
 
@@ -219,7 +231,7 @@ func (s *Service) Run(ctx context.Context) {
 			pause = errorWait
 
 			if ctx.Err() == nil {
-				s.cfg.Logger.WarnContext(ctx, "write-back run failed", slog.Any("error", err))
+				s.cfg.Logger.WarnContext(ctx, "write-back run failed", slog.String("error", durable.ErrorClass(err)))
 			}
 		}
 
@@ -233,6 +245,11 @@ func (s *Service) Run(ctx context.Context) {
 // when no phase waits. A phase that failed for a reason of the edit or of the
 // Git host is no error: the job tells the reason.
 func (s *Service) RunOnce(ctx context.Context) error {
+	// A claim that can record nothing only counts against the job.
+	if err := s.cfg.Ready(ctx); err != nil {
+		return fmt.Errorf("ask for the state of the installation: %w", err)
+	}
+
 	a, err := s.cfg.Claimer.Claim(ctx, job.ClaimRequest{
 		Owner: s.cfg.Owner, Kinds: []durable.Kind{job.KindWriteBack}, MaxVersions: nil, Lease: lease, Labels: nil,
 	})

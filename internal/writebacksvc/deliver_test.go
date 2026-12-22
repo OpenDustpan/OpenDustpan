@@ -480,6 +480,19 @@ func TestRunStopsWithItsContext(t *testing.T) {
 	}
 }
 
+// TestRunOnceTakesNoWorkInMaintenance checks that an installation that takes no
+// writes makes no claim, because each claim counts against the job.
+func TestRunOnceTakesNoWorkInMaintenance(t *testing.T) {
+	t.Parallel()
+
+	w := newDelivery(t)
+	w.readyErr = durable.ErrNoWork
+
+	if err := w.runOnce(); !errors.Is(err, durable.ErrNoWork) || w.job.Phases[0].Claims != 0 {
+		t.Fatalf("RunOnce = %v with %d claims, want ErrNoWork and no claim", err, w.job.Phases[0].Claims)
+	}
+}
+
 func TestPhases(t *testing.T) {
 	t.Parallel()
 

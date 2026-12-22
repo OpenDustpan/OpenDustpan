@@ -209,7 +209,7 @@ func searchSince(j *job.Job) time.Time {
 func (l *look) closeReview(ctx context.Context, review *forge.Review) error {
 	// The record comes first, so the Git host never has a change with no entry.
 	start := l.entry("the job ended with the state " + string(l.job.State) + ": the close of its review request starts")
-	start.Changes = append(start.Changes, change("reviewRequest", review.ID))
+	start.Changes = append(start.Changes, changeOf("reviewRequest", review.ID))
 
 	err := l.set(ctx, job.CleanupClosing, "", start)
 	if err != nil {
