@@ -191,10 +191,10 @@ func testCreateNoneServiceDestroy(t *testing.T, h Harness) {
 	j.State = job.StateAwaitingApproval
 	j.Phases[0].Gates = []job.Gate{{
 		Type: job.GateApproval, Name: "", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
-		BindPlan:   false,
-		FreshAuth:  gate.NoFreshAuth(),
-		Users:      nil,
-		UserIDs:    nil,
+		BindPlan:  false,
+		FreshAuth: gate.NoFreshAuth(),
+		Users:     nil,
+		UserIDs:   nil, MachineIDs: nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 	}}
@@ -208,7 +208,7 @@ func testCreateNoneServiceDestroy(t *testing.T, h Harness) {
 		Plan:    nil,
 		At:      time.Now().UTC(),
 		Auth:    job.ConfirmAuthNone,
-		AuthAt:  time.Time{},
+		AuthAt:  time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 	}}
 
 	if _, _, err := h.Jobs.Create(t.Context(), *j, nil, f.fence, nil); !errors.Is(err, job.ErrAuthStale) {

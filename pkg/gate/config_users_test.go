@@ -19,7 +19,7 @@ func TestConfigUserIDs(t *testing.T) {
 	r := goodRule(d.Scope)
 	d.Approvers = gate.Approvers{
 		Groups: nil, GroupIDs: nil, Users: []string{"bob", "alice"},
-		UserIDs: []string{"forged", "other"}, UnitOwners: false,
+		UserIDs: []string{"forged", "other"}, MachineIDs: nil, UnitOwners: false,
 	}
 	r.Approvers = d.Approvers
 	_, defErr := svc.PutApprovalDefault(t.Context(), d, 0, callerEntry())
@@ -102,10 +102,10 @@ func TestConfigUserLookupRefused(t *testing.T) {
 
 			r := goodRule(gate.NamespaceScope("acme"))
 			r.Approvers = gate.Approvers{
-				Groups:     nil,
-				GroupIDs:   nil,
-				Users:      []string{tc.name},
-				UserIDs:    nil,
+				Groups:   nil,
+				GroupIDs: nil,
+				Users:    []string{tc.name},
+				UserIDs:  nil, MachineIDs: nil,
 				UnitOwners: false,
 			}
 			r.Count = 1
@@ -194,7 +194,7 @@ func TestConfigUserResolvedOnce(t *testing.T) {
 	svc, st := newCountingService(t, users)
 	d := goodDefault(gate.NamespaceScope("acme"))
 	d.Approvers = gate.Approvers{
-		Groups: nil, GroupIDs: nil, Users: []string{"a", "a"}, UserIDs: nil, UnitOwners: false,
+		Groups: nil, GroupIDs: nil, Users: []string{"a", "a"}, UserIDs: nil, MachineIDs: nil, UnitOwners: false,
 	}
 	d.Count = 1
 	_, err := svc.PutApprovalDefault(t.Context(), d, 0, callerEntry())
@@ -212,4 +212,12 @@ func TestConfigUserResolvedOnce(t *testing.T) {
 	if n := users.count(); n != 1 {
 		t.Errorf("resolver calls = %d, want 1", n)
 	}
+}
+
+func (fakeUsers) ResolveMachine(_ context.Context, id string) (gate.UserRef, error) {
+	return gate.UserRef{ID: "", Name: "", Person: false}, fmt.Errorf("%w: machine %q", gate.ErrNotFound, id)
+}
+
+func (*countingUsers) ResolveMachine(_ context.Context, id string) (gate.UserRef, error) {
+	return gate.UserRef{ID: "", Name: "", Person: false}, fmt.Errorf("%w: machine %q", gate.ErrNotFound, id)
 }

@@ -100,7 +100,7 @@ func TestApplyReadsTheSettingInItsWriteTransaction(t *testing.T) {
 	c := changeOf(j.ID, j.Version, job.EventApproved)
 	c.Approval = &job.Approval{
 		Gate: "", For: nil, Subject: "ada", Agent: "", Verdict: job.VerdictApprove, Comment: "", Plan: nil,
-		At: now, Auth: job.ConfirmAuthNone, AuthAt: time.Time{},
+		At: now, Auth: job.ConfirmAuthNone, AuthAt: time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 	}
 
 	if _, err := s.Apply(t.Context(), c, testFence(), nil); err != nil {

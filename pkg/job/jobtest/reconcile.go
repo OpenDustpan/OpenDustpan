@@ -289,10 +289,10 @@ func testReconcileGate(t *testing.T, h Harness) {
 	j := newJob(f.unit, job.OperationRefresh, "")
 	j.Phases[0].Gates = []job.Gate{{
 		Type: job.GateApproval, Name: "", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
-		BindPlan:   false,
-		FreshAuth:  gate.NoFreshAuth(),
-		Users:      nil,
-		UserIDs:    nil,
+		BindPlan:  false,
+		FreshAuth: gate.NoFreshAuth(),
+		Users:     nil,
+		UserIDs:   nil, MachineIDs: nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 	}}
@@ -312,10 +312,10 @@ func testReconcileApprovedGate(t *testing.T, h Harness) {
 	j := newJob(f.unit, job.OperationRefresh, "")
 	j.Phases[0].Gates = []job.Gate{{
 		Type: job.GateApproval, Name: "", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
-		BindPlan:   false,
-		FreshAuth:  gate.NoFreshAuth(),
-		Users:      nil,
-		UserIDs:    nil,
+		BindPlan:  false,
+		FreshAuth: gate.NoFreshAuth(),
+		Users:     nil,
+		UserIDs:   nil, MachineIDs: nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 	}}
@@ -330,7 +330,7 @@ func testReconcileApprovedGate(t *testing.T, h Harness) {
 			Plan:    nil,
 			At:      time.Now().UTC(),
 			Auth:    "",
-			AuthAt:  time.Time{},
+			AuthAt:  time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 		},
 	}
 	queued := create(t, h, f, j, nil)
@@ -379,10 +379,10 @@ func confirmationNoneRun(t *testing.T, h Harness, p freshstep.Policy) job.Reconc
 	j := newJob(f.unit, job.OperationRefresh, "")
 	j.Phases[0].Gates = []job.Gate{{
 		Type: job.GateConfirmation, Name: "", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
-		BindPlan:   false,
-		FreshAuth:  gate.NoFreshAuth(),
-		Users:      nil,
-		UserIDs:    nil,
+		BindPlan:  false,
+		FreshAuth: gate.NoFreshAuth(),
+		Users:     nil,
+		UserIDs:   nil, MachineIDs: nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 	}}
@@ -396,7 +396,7 @@ func confirmationNoneRun(t *testing.T, h Harness, p freshstep.Policy) job.Reconc
 		Plan:    nil,
 		At:      time.Now().UTC(),
 		Auth:    job.ConfirmAuthNone,
-		AuthAt:  time.Time{},
+		AuthAt:  time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 	}}
 	queued := create(t, h, f, j, nil)
 
@@ -441,7 +441,7 @@ func testReconcileSeveralGates(t *testing.T, h Harness, people ...string) {
 	for _, who := range people {
 		j.Phases[0].Approvals = append(j.Phases[0].Approvals, job.Approval{
 			Gate: job.GateApproval, For: forOf[who], Subject: who, Agent: "", Verdict: job.VerdictApprove,
-			Comment: "", Plan: nil, At: time.Now().UTC(), Auth: "", AuthAt: time.Time{},
+			Comment: "", Plan: nil, At: time.Now().UTC(), Auth: "", AuthAt: time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 		})
 	}
 
@@ -946,7 +946,7 @@ func testRequireDefaults(t *testing.T, h Harness) {
 			For:     []string{recheckName},
 			Subject: "bo",
 			Verdict: job.VerdictApprove,
-			At:      time.Unix(0, 0).UTC(), Agent: "", Auth: "", AuthAt: time.Time{}, Comment: "", Plan: nil,
+			At:      time.Unix(0, 0).UTC(), Agent: "", Auth: "", AuthAt: time.Time{}, Credential: identity.CredentialSession, MachineID: "", Comment: "", Plan: nil,
 		},
 	}
 	stored := create(t, h, f, j, nil)

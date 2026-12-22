@@ -87,9 +87,9 @@ func partOf(kind job.OutputKind, hash string) job.PlanPart {
 func twoApprovals() job.Gate {
 	return job.Gate{
 		Type: job.GateApproval, Name: "", Approvals: 2, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
-		BindPlan:   true,
-		Users:      nil,
-		UserIDs:    nil,
+		BindPlan: true,
+		Users:    nil,
+		UserIDs:  nil, MachineIDs: nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 		FreshAuth:  gate.NoFreshAuth(),
@@ -160,7 +160,7 @@ func approvedBy(subject string) job.Approval {
 		Plan:    nil,
 		At:      time.Time{},
 		Auth:    "",
-		AuthAt:  time.Time{},
+		AuthAt:  time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 	}
 }
 

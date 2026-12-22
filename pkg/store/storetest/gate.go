@@ -655,7 +655,7 @@ func testGateFields(t *testing.T, s GateStore) {
 		GroupIDs:   []string{"id-sre", "id-dba"},
 		Users:      []string{"alice"},
 		UnitOwners: true,
-		UserIDs:    nil,
+		UserIDs:    nil, MachineIDs: nil,
 	}
 	fresh := gate.FreshAuth{Set: true, Seconds: 300}
 
@@ -679,7 +679,7 @@ func testGateFields(t *testing.T, s GateStore) {
 			GroupIDs:   []string{"id-net"},
 			Users:      nil,
 			UnitOwners: false,
-			UserIDs:    nil,
+			UserIDs:    nil, MachineIDs: nil,
 		},
 		Count:     1,
 		FreshAuth: gate.NoFreshAuth(),

@@ -1154,7 +1154,7 @@ func TestGateConfigDeniedWriteKeepsDefault(t *testing.T) {
 			GroupIDs:   nil,
 			Users:      nil,
 			UnitOwners: false,
-			UserIDs:    nil,
+			UserIDs:    nil, MachineIDs: nil,
 		},
 		Unless: "",
 		Reads:  nil,
@@ -2009,4 +2009,8 @@ func guardAuditEntry(t *testing.T, level, base string) {
 			t.Errorf("entry %q = %+v, want the object %q, a subject, kind change, success", e.Action, e, want[e.Action])
 		}
 	}
+}
+
+func (testApprovers) ResolveMachine(_ context.Context, id string) (gate.UserRef, error) {
+	return gate.UserRef{ID: "", Name: "", Person: false}, fmt.Errorf("%w: machine %q", gate.ErrNotFound, id)
 }

@@ -246,7 +246,7 @@ func goodDefault(scope gate.Scope) gate.ApprovalDefault {
 			GroupIDs:   nil,
 			Users:      nil,
 			UnitOwners: false,
-			UserIDs:    nil,
+			UserIDs:    nil, MachineIDs: nil,
 		},
 		Unless: "",
 		Reads:  nil,
@@ -263,7 +263,7 @@ func goodRule(scope gate.Scope) gate.ApprovalRule {
 			GroupIDs:   nil,
 			Users:      nil,
 			UnitOwners: false,
-			UserIDs:    nil,
+			UserIDs:    nil, MachineIDs: nil,
 		},
 		Count:            1,
 		AuthorMayApprove: false,
@@ -404,7 +404,7 @@ func TestConfigServiceRefusesBeforeTheStore(t *testing.T) {
 	badDefault.Count = 0
 
 	badRule := goodRule(scope)
-	badRule.Approvers = gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil}
+	badRule.Approvers = gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil}
 
 	tests := []struct {
 		name string
@@ -539,7 +539,7 @@ func TestValidateApprovalFields(t *testing.T) {
 		"unit owners only": {
 			rule(
 				func(r *gate.ApprovalRule) {
-					r.Approvers = gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: true, UserIDs: nil}
+					r.Approvers = gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: true, UserIDs: nil, MachineIDs: nil}
 				},
 			),
 			true,
@@ -551,7 +551,7 @@ func TestValidateApprovalFields(t *testing.T) {
 					GroupIDs:   nil,
 					Users:      []string{"bo"},
 					UnitOwners: false,
-					UserIDs:    nil,
+					UserIDs:    nil, MachineIDs: nil,
 				}
 			}),
 			true,
@@ -594,7 +594,7 @@ func TestValidateApprovalFields(t *testing.T) {
 		t.Fatalf("good default: Validate() = %v", err)
 	}
 
-	def.Approvers = gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil}
+	def.Approvers = gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil}
 	if err := def.Validate(); err != nil {
 		t.Fatalf("default with no approver: Validate() = %v, want it valid", err)
 	}
@@ -621,31 +621,31 @@ func TestConfigServiceRefusesApproversThatCannotBeMet(t *testing.T) {
 	}{
 		{
 			"group name that is not valid",
-			gate.Approvers{Groups: []string{"<b>x</b>"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil},
+			gate.Approvers{Groups: []string{"<b>x</b>"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil},
 			1,
 			true,
 		},
 		{
 			"group that does not exist",
-			gate.Approvers{Groups: []string{"nogroup"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil},
+			gate.Approvers{Groups: []string{"nogroup"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil},
 			1,
 			true,
 		},
 		{
 			"user with a control character",
-			gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{"a\x07b"}, UnitOwners: false, UserIDs: nil},
+			gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{"a\x07b"}, UnitOwners: false, UserIDs: nil, MachineIDs: nil},
 			1,
 			true,
 		},
 		{
 			"user with white space around it",
-			gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{" alice"}, UnitOwners: false, UserIDs: nil},
+			gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{" alice"}, UnitOwners: false, UserIDs: nil, MachineIDs: nil},
 			1,
 			true,
 		},
 		{
 			"count above one user",
-			gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{"alice"}, UnitOwners: false, UserIDs: nil},
+			gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{"alice"}, UnitOwners: false, UserIDs: nil, MachineIDs: nil},
 			2,
 			true,
 		},
@@ -656,32 +656,32 @@ func TestConfigServiceRefusesApproversThatCannotBeMet(t *testing.T) {
 				GroupIDs:   nil,
 				Users:      []string{"alice", "alice"},
 				UnitOwners: false,
-				UserIDs:    nil,
+				UserIDs:    nil, MachineIDs: nil,
 			},
 			2,
 			true,
 		},
 		{
 			"count above the members of a group",
-			gate.Approvers{Groups: []string{"ops"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil},
+			gate.Approvers{Groups: []string{"ops"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil},
 			2,
 			true,
 		},
 		{
 			"a group with no member",
-			gate.Approvers{Groups: []string{"empty"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil},
+			gate.Approvers{Groups: []string{"empty"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil},
 			1,
 			true,
 		},
 		{
 			"count within a group",
-			gate.Approvers{Groups: []string{"platform"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil},
+			gate.Approvers{Groups: []string{"platform"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil},
 			5,
 			false,
 		},
 		{
 			"a group named in another case counts once",
-			gate.Approvers{Groups: []string{"ops", "OPS"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil},
+			gate.Approvers{Groups: []string{"ops", "OPS"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil},
 			2,
 			true,
 		},
@@ -692,14 +692,14 @@ func TestConfigServiceRefusesApproversThatCannotBeMet(t *testing.T) {
 				GroupIDs:   nil,
 				Users:      []string{"a", "b"},
 				UnitOwners: false,
-				UserIDs:    nil,
+				UserIDs:    nil, MachineIDs: nil,
 			},
 			3,
 			false,
 		},
 		{
 			"count above the list with the unit owners",
-			gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{"alice"}, UnitOwners: true, UserIDs: nil},
+			gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{"alice"}, UnitOwners: true, UserIDs: nil, MachineIDs: nil},
 			9,
 			false,
 		},
@@ -768,7 +768,7 @@ func TestConfigServiceAnyApproveHolderHasNoBound(t *testing.T) {
 		GroupIDs:   nil,
 		Users:      nil,
 		UnitOwners: false,
-		UserIDs:    nil,
+		UserIDs:    nil, MachineIDs: nil,
 	}, 10
 
 	if _, err := svc.PutApprovalDefault(t.Context(), def, 0, callerEntry()); err != nil {
@@ -833,19 +833,19 @@ func TestConfigServiceApproversReasons(t *testing.T) {
 	}{
 		{
 			"group name not valid",
-			gate.Approvers{Groups: []string{"<b>x</b>"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil},
+			gate.Approvers{Groups: []string{"<b>x</b>"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil},
 			1,
 			gate.ApproversGroupInvalid, 0,
 		},
 		{
 			"group missing",
-			gate.Approvers{Groups: []string{"nogroup"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil},
+			gate.Approvers{Groups: []string{"nogroup"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil},
 			1,
 			gate.ApproversGroupMissing, 0,
 		},
 		{
 			"user not valid",
-			gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{"a\x07b"}, UnitOwners: false, UserIDs: nil},
+			gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{"a\x07b"}, UnitOwners: false, UserIDs: nil, MachineIDs: nil},
 			1,
 			gate.ApproversUserInvalid, 0,
 		},
@@ -856,7 +856,7 @@ func TestConfigServiceApproversReasons(t *testing.T) {
 				GroupIDs:   nil,
 				Users:      []string{"alice", "bob"},
 				UnitOwners: false,
-				UserIDs:    nil,
+				UserIDs:    nil, MachineIDs: nil,
 			},
 			3,
 			gate.ApproversCountAbove,

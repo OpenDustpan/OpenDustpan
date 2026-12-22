@@ -87,9 +87,9 @@ func standardApprovalGates() []job.Gate {
 	return []job.Gate{{
 		Type: job.GateApproval, Name: "", Approvals: needApprovals, Groups: nil, GroupIDs: nil, AllowSelf: false,
 		Timeout: 0, BindPlan: true,
-		FreshAuth:  gate.NoFreshAuth(),
-		Users:      nil,
-		UserIDs:    nil,
+		FreshAuth: gate.NoFreshAuth(),
+		Users:     nil,
+		UserIDs:   nil, MachineIDs: nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 	}}
@@ -297,7 +297,7 @@ func verdict(j *job.Job, subject string, v job.Verdict, ev job.Event) job.Change
 		Gate: job.GateApproval, For: []string{""}, Subject: subject, Agent: "", Verdict: v, Comment: "ok", Plan: nil,
 		// The database can run on a different clock. Leave a second
 		// between the verdict and the write in the proof tests.
-		At: time.Now().UTC().Add(-time.Second), Auth: "", AuthAt: time.Time{},
+		At: time.Now().UTC().Add(-time.Second), Auth: "", AuthAt: time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 	}
 
 	if v == job.VerdictApprove {
@@ -373,26 +373,26 @@ const (
 func severalGates() []job.Gate {
 	return []job.Gate{
 		{
-			Type:       job.GateApproval,
-			Name:       "default/namespace/acme",
-			Approvals:  needApprovals,
-			Groups:     []string{"platform"},
-			GroupIDs:   []string{"grp-a"},
-			AllowSelf:  false,
-			Timeout:    0,
-			BindPlan:   true,
-			FreshAuth:  gate.NoFreshAuth(),
-			Users:      nil,
-			UserIDs:    nil,
+			Type:      job.GateApproval,
+			Name:      "default/namespace/acme",
+			Approvals: needApprovals,
+			Groups:    []string{"platform"},
+			GroupIDs:  []string{"grp-a"},
+			AllowSelf: false,
+			Timeout:   0,
+			BindPlan:  true,
+			FreshAuth: gate.NoFreshAuth(),
+			Users:     nil,
+			UserIDs:   nil, MachineIDs: nil,
 			UnitOwners: false,
 			Scope:      gate.Scope{},
 		},
 		{
 			Type: job.GateApproval, Name: "default", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false,
 			Timeout: 0, BindPlan: true,
-			FreshAuth:  gate.NoFreshAuth(),
-			Users:      nil,
-			UserIDs:    nil,
+			FreshAuth: gate.NoFreshAuth(),
+			Users:     nil,
+			UserIDs:   nil, MachineIDs: nil,
 			UnitOwners: false,
 			Scope:      gate.Scope{},
 		},
@@ -591,7 +591,7 @@ func testApprovalRecordedElsewhere(t *testing.T, h Harness) {
 		Plan:    nil,
 		At:      time.Now().UTC(),
 		Auth:    "",
-		AuthAt:  time.Time{},
+		AuthAt:  time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 	}
 
 	_, err := h.Jobs.Apply(t.Context(), c, f.fence, nil)

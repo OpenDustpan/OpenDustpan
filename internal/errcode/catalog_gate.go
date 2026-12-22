@@ -9,6 +9,8 @@ const (
 	GateApproversGroupInvalid = "gate.approvers-group-invalid"
 	// GateApproversGroupMissing means that an approver group does not exist.
 	GateApproversGroupMissing = "gate.approvers-group-missing"
+	// GateApproversMachineMissing means that a machine ID names no enabled service principal or person.
+	GateApproversMachineMissing = "gate.approvers-machine-missing"
 	// GateApproversUnmet means that no one can meet the approver list, and the caller may not read the principals.
 	GateApproversUnmet = "gate.approvers-unmet"
 	// GateApproversUserInvalid means that an approver user name is not a valid name.
@@ -51,6 +53,11 @@ func gateSpecs() []Spec {
 		},
 		{Code: GateApproversGroupInvalid, Meaning: "an approver group name is not a valid group name", Args: nil},
 		{Code: GateApproversGroupMissing, Meaning: "an approver group does not exist", Args: nil},
+		{
+			Code:    GateApproversMachineMissing,
+			Meaning: "a machine ID names no enabled service principal or person",
+			Args:    nil,
+		},
 		{
 			Code:    GateApproversUnmet,
 			Meaning: "no one can meet the approver list, and the caller may not read the principals",

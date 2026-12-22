@@ -17,6 +17,8 @@ const (
 	ApproversCountAbove
 	// ApproversUserMissing names a subject with no eligible principal.
 	ApproversUserMissing
+	// ApproversMachineMissing is a machine ID that no eligible principal has.
+	ApproversMachineMissing
 )
 
 // ApproversError is the error of an approver list that no one can meet. It

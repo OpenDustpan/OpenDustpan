@@ -104,6 +104,32 @@ func (d userDirectory) ResolveUser(ctx context.Context, name string) (gate.UserR
 	}
 }
 
+// ResolveMachine implements gate.UserResolver. Only a service principal and a
+// person can approve with an access token.
+func (d userDirectory) ResolveMachine(ctx context.Context, id string) (gate.UserRef, error) {
+	if d.principals == nil {
+		return gate.UserRef{}, fmt.Errorf("%w: %w", gate.ErrUnavailable, errNoPrincipalStore)
+	}
+
+	p, err := d.principals.GetPrincipal(ctx, id)
+
+	switch {
+	case errors.Is(err, principal.ErrNotFound):
+		return gate.UserRef{}, fmt.Errorf("%w: machine", gate.ErrNotFound)
+	case err != nil:
+		return gate.UserRef{}, fmt.Errorf("read the machine: %w", err)
+	case p.ID == "" || p.ID != id:
+		// Defense in depth: the gate refuses an answer with another ID too.
+		// This check stays so that it does not rely on
+		// ConfigService.resolveMachines.
+		return gate.UserRef{}, fmt.Errorf("%w: inconsistent machine identity", gate.ErrUnavailable)
+	case !p.DisabledAt.IsZero() || (p.Kind != principal.KindPerson && p.Kind != principal.KindService):
+		return gate.UserRef{}, fmt.Errorf("%w: ineligible machine", gate.ErrNotFound)
+	default:
+		return gate.UserRef{ID: p.ID, Name: p.Subject, Person: p.Kind == principal.KindPerson}, nil
+	}
+}
+
 // groupDirectory answers the group questions of the gate configuration from
 // the principal service. A server that keeps no principals has no group, so
 // it refuses every group name: fail closed.

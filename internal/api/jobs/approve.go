@@ -65,6 +65,9 @@ const (
 	reasonSelfApproval    = "the person who started the job cannot approve it"
 	reasonAuthStale       = "the approval of a destroy needs a fresh MFA step"
 	reasonStepWindow      = "the fresh step of the approver does not meet the window of a requirement"
+	reasonMachineNotNamed = "no requirement of the phase names the machine by its stable ID"
+	reasonMachineWindow   = "a requirement with a fresh window accepts no machine"
+	reasonCredential      = "this credential cannot approve a job"
 	reasonAlreadyApproved = "the approver approved this phase already"
 	reasonPlanChanged     = "the plan of the approval is not the stored plan"
 	reasonPlanStale       = "the stored plan is too old or was redacted"
@@ -87,6 +90,10 @@ func classifyApproval(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.JobInvalid), true
 	case errors.Is(err, job.ErrSelfApproval):
 		return problem.Refused(err, http.StatusForbidden, errcode.JobSelfApproval), true
+	case errors.Is(err, job.ErrMachineWindow):
+		// Before job.ErrAuthStale: the error wraps both.
+		return problem.RefusedText(problem.Detail(err, job.ErrMachineWindow), http.StatusForbidden,
+			errcode.MFAFreshStepRequired), true
 	case errors.Is(err, job.ErrAuthStale):
 		return problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, freshMessage(err)), true
 	case errors.Is(err, job.ErrAlreadyApproved):
@@ -165,7 +172,11 @@ func (h *Handler) approveVerdict(w http.ResponseWriter, r *http.Request, p ident
 
 	step := stepRequirement(freshRequired)
 	actor := h.verdictActor(ctx, p, t, verdict, step)
-	err = h.checkDestroyFresh(actor, t, verdict, step)
+	err = h.checkMachine(ctx, actor, t, verdict)
+	if err == nil {
+		err = h.checkDestroyFresh(actor, t, verdict, step)
+	}
+
 	if err == nil {
 		err = checkWindowFresh(actor, t, verdict, step, h.clock())
 	}
@@ -221,11 +232,10 @@ func (h *Handler) checkDestroyFresh(a job.Actor, t *target, v job.Verdict, step 
 	}
 
 	if !step {
-		// Defense in depth: the service and the job store also allow only a
-		// person here. This check stays so that a service, a workload or an agent
-		// never gets the approval of a destroy without a step, whatever the
-		// credential.
-		if a.Principal.Kind != identity.KindPerson {
+		// Defense in depth: checkMachine, the service and the job store refuse
+		// such a caller too. This check stays so that a workload, a job token or
+		// an agent never gets the approval of a destroy without a step.
+		if job.ApproverClassOf(a.Principal) == job.ApproverRefused {
 			return job.ErrAuthStale
 		}
 
@@ -242,6 +252,68 @@ func (h *Handler) checkDestroyFresh(a job.Actor, t *target, v job.Verdict, step 
 	default:
 		return nil
 	}
+}
+
+// checkMachine refuses an approval by a caller that never approves, and by a
+// machine that no waiting approval gate accepts by its stable ID. It never
+// refuses a person in a session, another verdict, or a job that does not wait
+// for approval: the service answers those.
+//
+// Defense in depth: the service, the job store and the count of the gates check
+// the machine too. This check stays so that a machine that no requirement names
+// never reaches a service that skips it. It relies on none of them.
+func (h *Handler) checkMachine(ctx context.Context, a job.Actor, t *target, v job.Verdict) error {
+	j := &t.job
+	class := job.ApproverClassOf(a.Principal)
+
+	if v != job.VerdictApprove || class == job.ApproverPerson || j.State != job.StateAwaitingApproval ||
+		j.Current < 0 || j.Current >= len(j.Phases) {
+		return nil
+	}
+
+	denied := func(err error) error {
+		return &job.DeniedError{
+			Action: identity.ActionJobApprove, Object: t.obj, Err: fmt.Errorf("%w: %w", identity.ErrDenied, err),
+		}
+	}
+
+	if class != job.ApproverMachine {
+		return denied(job.ErrApproverCredential)
+	}
+
+	if a.Principal.Subject == j.StartedBy {
+		return job.ErrSelfApproval
+	}
+
+	if h.principals == nil {
+		return denied(job.ErrMachineNotNamed)
+	}
+
+	id, err := h.principals.IDOf(ctx, a.Principal.Subject)
+	if err != nil {
+		return denied(fmt.Errorf("%w: %w", job.ErrAuthorizerFailed, err))
+	}
+
+	gates := make([]job.Gate, 0, len(j.Phases[j.Current].Gates))
+
+	for _, g := range j.Phases[j.Current].Gates {
+		if g.Type == job.GateConfirmation {
+			continue
+		}
+
+		if g.AcceptsMachine(id) {
+			return nil
+		}
+
+		gates = append(gates, g)
+	}
+
+	// A phase with no approval gate waits for no approval: the service answers.
+	if len(gates) == 0 {
+		return nil
+	}
+
+	return job.MachineRefusal(id, gates, t.obj)
 }
 
 // checkWindowFresh refuses an approval whose step meets the window of no
@@ -411,6 +483,15 @@ func (h *Handler) recordApprovalRefusal(r *http.Request, p identity.Principal, t
 // false for an error that is not a refusal of security.
 func approvalRefusalReason(err error) (string, bool) {
 	switch {
+	case errors.Is(err, job.ErrMachineNotNamed):
+		// Before job.ErrNoRequirement: the error wraps both.
+		return reasonMachineNotNamed, true
+	case errors.Is(err, job.ErrApproverCredential):
+		// Before identity.ErrDenied: the error wraps both.
+		return reasonCredential, true
+	case errors.Is(err, job.ErrMachineWindow):
+		// Before job.ErrAuthStale: the error wraps both.
+		return reasonMachineWindow, true
 	case errors.Is(err, job.ErrNoRequirement):
 		// Before identity.ErrDenied: the error wraps both.
 		return reasonNoRequirement, true

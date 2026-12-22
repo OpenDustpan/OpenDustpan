@@ -34,7 +34,7 @@ func TestConfigServiceRefusesHiddenRunesInApproverUser(t *testing.T) {
 				GroupIDs:   nil,
 				Users:      []string{"a" + string(tc.r) + "b"},
 				UnitOwners: false,
-				UserIDs:    nil,
+				UserIDs:    nil, MachineIDs: nil,
 			}
 			def.Count = 1
 

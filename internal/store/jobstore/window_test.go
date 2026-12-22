@@ -15,7 +15,7 @@ import (
 // windowGate returns the gate name of one approval with the window f.
 func windowGate(name string, f gate.FreshAuth) job.Gate {
 	return job.Gate{
-		Type: job.GateApproval, Name: name, Approvals: 1, Groups: nil, GroupIDs: nil, Users: nil, UserIDs: nil,
+		Type: job.GateApproval, Name: name, Approvals: 1, Groups: nil, GroupIDs: nil, Users: nil, UserIDs: nil, MachineIDs: nil,
 		UnitOwners: false, Scope: gate.Scope{}, AllowSelf: false, FreshAuth: f, Timeout: 0, BindPlan: false,
 	}
 }
@@ -105,7 +105,7 @@ func TestApplyChecksTheWindow(t *testing.T) {
 			c := changeOf(j.ID, j.Version, job.EventApprovalRecorded)
 			c.Approval = &job.Approval{
 				Gate: job.GateApproval, For: []string{"window"}, Subject: "bo", Agent: "", Verdict: job.VerdictApprove,
-				Comment: "", Plan: nil, At: now, Auth: job.ConfirmAuthMFA, AuthAt: now,
+				Comment: "", Plan: nil, At: now, Auth: job.ConfirmAuthMFA, AuthAt: now, Credential: identity.CredentialSession, MachineID: "",
 			}
 			tc.edit(c.Approval)
 

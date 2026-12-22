@@ -158,10 +158,13 @@ type gateResponse struct {
 	Name string `json:"name"`
 	// Filled is the number of slots of the gate that the approvals fill, after
 	// each approver has been assigned to one slot of one gate.
-	Filled     int      `json:"filled"`
-	Approvals  int      `json:"approvals"`
-	Groups     []string `json:"groups,omitempty"`
-	Users      []string `json:"users,omitempty"`
+	Filled    int      `json:"filled"`
+	Approvals int      `json:"approvals"`
+	Groups    []string `json:"groups,omitempty"`
+	Users     []string `json:"users,omitempty"`
+	// MachineIDs holds the stable principal IDs of the service principals and
+	// the persons that may approve with an access token.
+	MachineIDs []string `json:"machineIds,omitempty"`
 	UnitOwners bool     `json:"unitOwners"`
 	AllowSelf  bool     `json:"allowSelf"`
 	BindPlan   bool     `json:"bindPlan"`
@@ -177,8 +180,10 @@ type approvalResponse struct {
 	Gate string `json:"gate"`
 	// For holds the names of the gates that the approval can fill: the gates
 	// whose groups held the approver when the approver signed.
-	For     []string  `json:"for,omitempty"`
-	Subject string    `json:"subject"`
+	For     []string `json:"for,omitempty"`
+	Subject string   `json:"subject"`
+	// Machine is true when the verdict came with an access token.
+	Machine bool      `json:"machine"`
 	Agent   string    `json:"agent,omitempty"`
 	Verdict string    `json:"verdict"`
 	Comment string    `json:"comment,omitempty"`
@@ -504,6 +509,7 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 
 		out.Gates = append(out.Gates, gateResponse{
 			Type: string(g.Type), Name: g.Name, Filled: slots, Approvals: g.Approvals, Groups: g.Groups, Users: g.Users,
+			MachineIDs: g.MachineIDs,
 			UnitOwners: g.UnitOwners, AllowSelf: g.AllowSelf, BindPlan: g.BindPlan,
 			FreshAuthSeconds: windowOf(g.FreshAuth), FreshAuthEnforced: g.FreshAuth.Set && freshRequired,
 		})
@@ -512,7 +518,7 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 	for i := range p.Approvals {
 		a := &p.Approvals[i]
 		out.Approvals = append(out.Approvals, approvalResponse{
-			Gate: string(a.Gate), For: a.For, Subject: a.Subject, Agent: a.Agent, Verdict: string(a.Verdict),
+			Gate: string(a.Gate), For: a.For, Subject: a.Subject, Machine: a.Machine(), Agent: a.Agent, Verdict: string(a.Verdict),
 			Comment: a.Comment, At: a.At,
 		})
 	}

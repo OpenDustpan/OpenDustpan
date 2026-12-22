@@ -36,7 +36,7 @@ func windowJob(t *testing.T, windows ...gate.FreshAuth) job.Job {
 	for i, w := range windows {
 		j.Phases[j.Current].Gates = append(j.Phases[j.Current].Gates, job.Gate{
 			Type: job.GateApproval, Name: "gate-" + string(rune('a'+i)), Approvals: 1, Groups: nil, GroupIDs: nil,
-			Users: nil, UserIDs: nil, UnitOwners: false, Scope: gate.Scope{}, AllowSelf: false, FreshAuth: w,
+			Users: nil, UserIDs: nil, MachineIDs: nil, UnitOwners: false, Scope: gate.Scope{}, AllowSelf: false, FreshAuth: w,
 			Timeout: 0, BindPlan: false,
 		})
 	}

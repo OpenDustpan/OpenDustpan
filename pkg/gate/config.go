@@ -73,6 +73,11 @@ type UserResolver interface {
 	// ResolveUser returns the principal with this exact subject, or ErrNotFound
 	// for an absent, disabled or ineligible principal. A read failure is an error.
 	ResolveUser(ctx context.Context, name string) (UserRef, error)
+	// ResolveMachine returns the principal with this exact stable ID that can
+	// approve with an access token: an enabled person or service principal.
+	// It returns ErrNotFound for an absent, disabled or ineligible principal.
+	// A name never matches. A read failure is an error.
+	ResolveMachine(ctx context.Context, id string) (UserRef, error)
 }
 
 // ConfigService reads and writes the gates, the access limits, the approval
