@@ -433,7 +433,7 @@ func (r *openResolver) resolveDoc(
 		return nil, err
 	}
 
-	if err := merged.merge(own, p); err != nil {
+	if err := merged.merge(ctx, own, p); err != nil {
 		return nil, err
 	}
 
@@ -467,11 +467,7 @@ func (r *openResolver) mergeImports(ctx context.Context, p Profile, doc *Documen
 			return nil, err
 		}
 
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("merge the imports of %s: %w", p.Name, err)
-		}
-
-		if err := merged.merge(tree, p); err != nil {
+		if err := merged.merge(ctx, tree, p); err != nil {
 			return nil, err
 		}
 	}

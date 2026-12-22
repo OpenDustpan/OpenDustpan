@@ -2,6 +2,7 @@ package profile
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -176,11 +177,18 @@ func (t *profileTree) leafAt(segments []string) *mergeLeaf {
 // is an import itself. Replacing or removing a final value of another profile
 // fails with ErrFinal, which names the path and both profiles. current names
 // the profile that merges, for the error.
-func (t *profileTree) merge(src *profileTree, current Profile) error {
+//
+// A merge ends when ctx ends: one import can bring many thousands of leaves, and
+// neither the time limit of an open nor a canceled request may wait for them.
+func (t *profileTree) merge(ctx context.Context, src *profileTree, current Profile) error {
 	// The order counts: a document that sets one part of a map and removes
 	// another part first replaces a computed map of an import, and then removes
 	// nothing from it.
 	for _, n := range src.root.inOrder() {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("merge the values of %s: %w", current.Name, err)
+		}
+
 		if err := t.mergeLeaf(n.leaf, current); err != nil {
 			return err
 		}
