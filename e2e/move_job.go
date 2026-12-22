@@ -159,6 +159,31 @@ func movedJobBody(tb testing.TB, stored string, stack StackRef) string {
 func (e *Env) PassApplyOfJob(ctx context.Context, tb testing.TB, id string) {
 	tb.Helper()
 
+	e.moveJobPhase(ctx, tb, id, phaseMove{operation: "refresh", from: "plan", to: "apply"})
+}
+
+// ReturnToPlanOfJob undoes PassApplyOfJob. The claim of the job names the plan of
+// its plan phase, and the server refuses the end of an apply phase whose claim
+// names another plan. A job that PassApplyOfJob changed has no plan phase, so a
+// test calls this helper before it ends the phase.
+func (e *Env) ReturnToPlanOfJob(ctx context.Context, tb testing.TB, id string) {
+	tb.Helper()
+
+	e.moveJobPhase(ctx, tb, id, phaseMove{operation: "plan", from: "apply", to: "plan"})
+}
+
+// phaseMove is the operation and the kind of the first phase that a stored job
+// gets, and the kind that the phase has before.
+type phaseMove struct {
+	operation string
+	from      string
+	to        string
+}
+
+// moveJobPhase makes the change m in the stored job id.
+func (e *Env) moveJobPhase(ctx context.Context, tb testing.TB, id string, m phaseMove) {
+	tb.Helper()
+
 	var (
 		changed int64
 		err     error
@@ -166,20 +191,20 @@ func (e *Env) PassApplyOfJob(ctx context.Context, tb testing.TB, id string) {
 
 	switch e.store {
 	case StoreSQLite:
-		changed, err = e.passSQLiteApply(ctx, tb, id)
+		changed, err = e.moveSQLitePhase(ctx, tb, id, m)
 	case StorePostgres:
-		changed, err = e.passPostgresApply(ctx, tb, id)
+		changed, err = e.movePostgresPhase(ctx, tb, id, m)
 	default:
 		tb.Fatalf("unknown store: %s", e.store)
 	}
 
 	if err != nil || changed != 1 {
-		tb.Fatalf("put job %s in its apply phase: %d rows, %v", id, changed, err)
+		tb.Fatalf("change the phase of job %s from %s to %s: %d rows, %v", id, m.from, m.to, changed, err)
 	}
 }
 
-// passSQLiteApply is PassApplyOfJob on SQLite.
-func (e *Env) passSQLiteApply(ctx context.Context, tb testing.TB, id string) (int64, error) {
+// moveSQLitePhase is moveJobPhase on SQLite.
+func (e *Env) moveSQLitePhase(ctx context.Context, tb testing.TB, id string, m phaseMove) (int64, error) {
 	tb.Helper()
 
 	query := url.Values{}
@@ -199,8 +224,8 @@ func (e *Env) passSQLiteApply(ctx context.Context, tb testing.TB, id string) (in
 	}()
 
 	res, err := conn.ExecContext(ctx,
-		`UPDATE jobs SET body = json_set(body, '$.spec.operation', 'refresh', '$.phases[0].kind', 'apply')
-WHERE id = ? AND json_extract(body, '$.phases[0].kind') = 'plan'`, id)
+		`UPDATE jobs SET body = json_set(body, '$.spec.operation', ?, '$.phases[0].kind', ?)
+WHERE id = ? AND json_extract(body, '$.phases[0].kind') = ?`, m.operation, m.to, id, m.from)
 	if err != nil {
 		return 0, fmt.Errorf("update the job: %w", err)
 	}
@@ -213,8 +238,8 @@ WHERE id = ? AND json_extract(body, '$.phases[0].kind') = 'plan'`, id)
 	return changed, nil
 }
 
-// passPostgresApply is PassApplyOfJob on PostgreSQL.
-func (e *Env) passPostgresApply(ctx context.Context, tb testing.TB, id string) (int64, error) {
+// movePostgresPhase is moveJobPhase on PostgreSQL.
+func (e *Env) movePostgresPhase(ctx context.Context, tb testing.TB, id string, m phaseMove) (int64, error) {
 	tb.Helper()
 
 	conn, err := pgx.Connect(ctx, e.dbURL)
@@ -230,8 +255,8 @@ func (e *Env) passPostgresApply(ctx context.Context, tb testing.TB, id string) (
 
 	tag, err := conn.Exec(ctx,
 		`UPDATE jobs SET body = jsonb_set(
-	jsonb_set(body::jsonb, '{spec,operation}', '"refresh"'), '{phases,0,kind}', '"apply"')::text
-WHERE id = $1 AND body::jsonb #>> '{phases,0,kind}' = 'plan'`, id)
+	jsonb_set(body::jsonb, '{spec,operation}', to_jsonb($1::text)), '{phases,0,kind}', to_jsonb($2::text))::text
+WHERE id = $3 AND body::jsonb #>> '{phases,0,kind}' = $4`, m.operation, m.to, id, m.from)
 	if err != nil {
 		return 0, fmt.Errorf("update the job: %w", err)
 	}
