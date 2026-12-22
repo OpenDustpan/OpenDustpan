@@ -1890,6 +1890,7 @@ const pkg/profile.MaxDocumentBytes untyped int = 262144
 const pkg/profile.MaxEmergencyReason untyped int = 500
 const pkg/profile.MaxImports untyped int = 32
 const pkg/profile.MaxIssuerURLBytes untyped int = 2048
+const pkg/profile.MaxJobWork untyped int = 1048576
 const pkg/profile.MaxLabels untyped int = 32
 const pkg/profile.MaxLeaves untyped int = 4096
 const pkg/profile.MaxNamedAttached untyped int = 10
