@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -68,6 +69,10 @@ func (f *source) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, er
 		return audit.Entry{}, errRead
 	}
 
+	if f.fail == "maintenance" {
+		return audit.Entry{}, maintenance.ErrInMaintenance
+	}
+
 	f.entries = append(f.entries, e)
 
 	return e, nil
@@ -90,6 +95,14 @@ func (f *source) List(_ context.Context, req accesstoken.PageRequest) (accesstok
 	f.lists++
 	if f.fail == "list" || req.Filter != accesstoken.FilterExpiring || req.PrincipalID != "" || req.Limit <= 0 {
 		return accesstoken.Page{}, errRead
+	}
+
+	if f.fail == "cursor" {
+		if f.lists > 5 {
+			return accesstoken.Page{}, errRead
+		}
+
+		return accesstoken.Page{Items: nil, Total: 1, NextCursor: "next"}, nil
 	}
 
 	if req.Cursor == "" {
@@ -131,6 +144,10 @@ func (f *source) GetPrincipal(_ context.Context, id string) (principal.Principal
 
 func (f *source) Append(_ context.Context, fence namespace.Fence, ns []notify.Notification) error {
 	var zero namespace.Fence
+	if f.fail == "maintenance" {
+		return maintenance.ErrInMaintenance
+	}
+
 	if f.fail == "append" || fence != zero || len(ns) != 1 {
 		return errRead
 	}
@@ -204,6 +221,11 @@ func TestTokenWarningNeedsDependencies(t *testing.T) {
 			c.Principal = none
 		},
 		func(c *tokenwarnsvc.Config) { c.Owners = nil },
+		func(c *tokenwarnsvc.Config) { c.Tokens = nil },
+		func(c *tokenwarnsvc.Config) { c.Now = nil },
+		func(c *tokenwarnsvc.Config) { c.Logger = nil },
+		// An outbox that cannot read a row back is not enough.
+		func(c *tokenwarnsvc.Config) { c.Outbox = struct{ notify.Outbox }{Outbox: c.Outbox} },
 	} {
 		cfg := fixture().config()
 		change(&cfg)
@@ -259,7 +281,7 @@ func checkDenied(t *testing.T, f *source, err error, reason string) {
 
 	e := f.entries[0]
 	if e.Outcome != audit.OutcomeDenied || e.Subject != subject || e.Namespace != audit.ServerScope ||
-		e.Action != tokenwarnsvc.AuditAction || e.PrincipalKind != audit.PrincipalKindService ||
+		e.Action != tokenwarnsvc.AuditAction || e.Object != tokenwarnsvc.AuditObject || e.PrincipalKind != audit.PrincipalKindService ||
 		!strings.HasPrefix(e.Reason, reason) {
 		t.Fatalf("audit entry = %+v", e)
 	}
@@ -271,8 +293,78 @@ func TestTokenWarningsDeniedAuditFails(t *testing.T) {
 	f := fixture()
 	f.allow, f.fail = 0, "audit"
 	_, err := f.service(t).Run(t.Context())
-	if !errors.Is(err, identity.ErrDenied) || f.lists != 0 || len(f.rows) != 0 {
+	if !errors.Is(err, identity.ErrDenied) || !errors.Is(err, tokenwarnsvc.ErrAudit) || f.lists != 0 ||
+		len(f.rows) != 0 {
 		t.Fatal("a denied run with a failed audit did not fail closed")
+	}
+}
+
+// TestTokenWarningsMaintenance proves that a write that the maintenance mode
+// refuses keeps its cause, so that the runner waits and counts no failure.
+func TestTokenWarningsMaintenance(t *testing.T) {
+	t.Parallel()
+
+	for name, allow := range map[string]int{"warning": -1, "entry of a denied run": 0} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := fixture()
+			f.allow, f.authErr, f.fail = allow, identity.ErrDenied, "maintenance"
+
+			if _, err := f.service(t).Run(t.Context()); !errors.Is(err, maintenance.ErrInMaintenance) {
+				t.Fatalf("Run error = %v, want ErrInMaintenance", err)
+			}
+		})
+	}
+}
+
+// TestTokenWarningsStopAtARepeatedCursor proves that a store that answers its
+// own cursor again cannot keep the run in a loop.
+func TestTokenWarningsStopAtARepeatedCursor(t *testing.T) {
+	t.Parallel()
+
+	f := fixture()
+	f.fail = "cursor"
+
+	if _, err := f.service(t).Run(t.Context()); err == nil || f.lists != 2 {
+		t.Fatalf("Run error = %v after %d pages, want an error after 2", err, f.lists)
+	}
+}
+
+// TestTokenWarningNameIsHostile sends names that a restored row can hold. The
+// stored name must show no hidden character, and never a secret prefix.
+func TestTokenWarningNameIsHostile(t *testing.T) {
+	t.Parallel()
+
+	split := accesstoken.SecretPrefix[:2] + "\u200b" + accesstoken.SecretPrefix[2:]
+
+	for name, tc := range map[string]struct{ in, want string }{
+		"line breaks":         {"a\r\nb", "ab"},
+		"NUL, ESC and DEL":    {"a\x00\x1b\x7fb", "ab"},
+		"C1 control":          {"a\u0085b", "ab"},
+		"direction override":  {"a\u202eb", "ab"},
+		"isolate":             {"a\u2066b", "ab"},
+		"zero width":          {"a\u200b\u200d\ufeffb", "ab"},
+		"line separator":      {"a\u2028\u2029b", "ab"},
+		"invalid UTF-8":       {"a\xffb", ""},
+		"secret prefix":       {"x " + accesstoken.SecretPrefix + "canary", ""},
+		"split secret prefix": {"x " + split + "canary", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := fixture()
+			f.current.Name = tc.in
+			f.listed = f.current
+
+			if count, err := f.service(t).Run(t.Context()); count != 1 || err != nil {
+				t.Fatalf("Run = %d, %v, want one warning", count, err)
+			}
+
+			if got := f.rows[0].Attributes["token.name"]; got != tc.want {
+				t.Fatalf("stored name = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
