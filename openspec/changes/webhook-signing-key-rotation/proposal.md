@@ -72,11 +72,17 @@ Where the path still costs the person time or surprises them:
 
 - Decision 12: "a change of the kind, the target or the secrets of a sink makes a new destination that the creators of its subscriptions did not approve", and "A change of only the name of a sink suspends and skips nothing."
 - Effect: a signing key is a secret of the sink. With this rule, each step of a rotation suspends the subscriptions and skips the pending deliveries, against ADR 145 decision 22.
-- Conflict: yes. RFC 149 holds the question. This change must not merge before the owner decides.
+- Conflict: none after ADR 444.
+
+**ADR 444: A change of only the signing keys keeps the subscriptions of a webhook active** (owner-tagged).
+
+- Decision 1 (owner, 2026-12-22): "A change of only the signing keys of a webhook sink keeps each subscription active and each pending delivery pending."
+- Effect: this change builds ADR 444.
+- Conflict: none.
 
 ## Open questions
 
-- Does a change of only the signing keys of a webhook suspend its subscriptions (ADR 149 decision 12)? RFC 149. The owner decides.
+Open questions: none.
 
 Questions considered and answered:
 

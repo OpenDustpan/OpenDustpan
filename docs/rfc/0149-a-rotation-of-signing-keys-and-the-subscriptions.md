@@ -1,13 +1,15 @@
 ---
 rfc: 149
 title: A rotation of signing keys and the subscriptions
-status: draft
+status: accepted
 created: 2026-12-22
+adr: 444
 ---
 
 # RFC 149. A rotation of signing keys and the subscriptions
 
-Status: draft.
+Status: accepted. The owner accepted option A on 2026-12-22.
+[ADR 444](../adr/0444-a-change-of-only-the-signing-keys-keeps-the-subscriptions-active.md) records the decision.
 
 ## Problem
 
@@ -61,4 +63,4 @@ Option A. A new ADR changes ADR 149 decision 12: "the secrets of a sink" becomes
 
 ## Open questions
 
-- Does the owner accept option A?
+None. ADR 444 records the answer.

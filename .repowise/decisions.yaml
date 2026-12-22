@@ -4943,3 +4943,15 @@ decisions:
   accepted_artifact: "docs/adr/0436-the-summary-check-and-the-apply-timing-values.md"
   evidence:
   - "docs/adr/0436-the-summary-check-and-the-apply-timing-values.md"
+- id: "adr-0444"
+  title: "ADR 444: A change of only the signing keys keeps the subscriptions of a webhook active"
+  decision: "1. **Only the signing keys (owner, 2026-12-22).** A change of only the signing keys of a webhook sink keeps each subscription active and each pending delivery pending.\n2. **A notice each time (owner, 2026-12-22).** Each change of a signing key gives the administrators of the scope one notification. It names the key by its ID and never holds a value. The audit entry of the change does the same.\n3. **Another change suspends, as before (owner, 2026-12-22).** A change of the kind, the target or another secret still suspends and skips. The URL of a webhook or of a chat sink, and the access token of a chat sink, are such secrets. A request that changes a signing key and the URL together suspends.\n4. **A new kind of sink suspends (lead, 2026-12-22).** Each change of a secret of a sink of another kind suspends, until an ADR says something else for that kind.\n5. **The last key stays (lead, 2026-12-22).** The server refuses a delete of the only signing key of a webhook.\n6. **The keys at the send (lead, 2026-12-22).** A pending delivery gets the signatures of the keys that are active when the server sends it. A deleted key signs nothing more."
+  reason: "ADR 145 decision 22 describes a rotation: \"a person adds a second secret, moves the receiver to it, and then deletes the first. During the change, each delivery carries both signatures, so the receiver refuses no delivery.\""
+  scope:
+  - "docs/adr/0444-a-change-of-only-the-signing-keys-keeps-the-subscriptions-active.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-22"
+  accepted_artifact: "docs/adr/0444-a-change-of-only-the-signing-keys-keeps-the-subscriptions-active.md"
+  evidence:
+  - "docs/adr/0444-a-change-of-only-the-signing-keys-keeps-the-subscriptions-active.md"
