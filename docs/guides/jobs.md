@@ -110,6 +110,15 @@ Look at the changes with `"needsAttention": true` first. A value with
 [jobs API reference](../reference/jobs-api.md#read-what-a-job-will-change) lists
 each field and each error.
 
+To see the masked values, you also need `unit:read-secrets`. Send the plan ID from
+`planBinding.plan` of the summary. The audit log records each reveal:
+
+```sh
+curl -X POST -H "Authorization: token $OPENDUSTPAN_ACCESS_TOKEN" \
+  -d '{"plan":"<plan_id>"}' \
+  "$OPENDUSTPAN_URL/api/dustpan/v1/namespaces/acme/jobs/<job_id>/plan/reveal"
+```
+
 ## Approve a job
 
 Send a JSON body with these fields:

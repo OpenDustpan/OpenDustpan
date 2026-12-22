@@ -33,6 +33,7 @@ access token or a console session.
 | `GET /namespaces/{namespace}/jobs/{job_id}` | `namespace:read` on the namespace, and `job:read` on the stack or workspace of the job | One job |
 | `GET /namespaces/{namespace}/jobs/{job_id}/logs/{phase}` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and `job:read-logs` on the same object | The log of the phase, as a stream |
 | `GET /namespaces/{namespace}/jobs/{job_id}/plan/summary` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and `job:read-plans` on the same object | What the stored plan of the job changes, with masked values |
+| `POST /namespaces/{namespace}/jobs/{job_id}/plan/reveal` | The same as for the summary, and `unit:read-secrets` on the stack or workspace of the job | The same summary with the plain values |
 
 The server serves the `POST` route only when it has the stores of runners, the
 inventory and the gates. Without them, the server serves the `GET` routes only. The
@@ -424,6 +425,39 @@ the values that the list leaves out because it is full.
 | 429 | `job.limit` | 2 plan reads of the principal, or 4 of the server, run now. The code also covers 4 open requests of the principal, or 32 of the server |
 
 Each answer has `Cache-Control: no-store`.
+
+### Read the plain values
+
+`POST /namespaces/{namespace}/jobs/{job_id}/plan/reveal` answers the same summary
+with `revealed: true` and with the values that the summary masks. Each answer
+writes one audit entry of the kind `reveal` with the action `unit:read-secrets`
+and with the plan ID as the version. When the server cannot write the entry, it
+answers 500 and no value.
+
+The body has one field, `plan`. It is the ID of the plan that you look at, from
+`planBinding.plan` of the summary. The query takes the same `pageSize` and
+`pageToken` as the summary.
+
+When the installation has the setting `freshAuthEnabled` on, the reveal needs a
+console session with a fresh sign-in: with a passkey, with a second factor or with
+single sign-on. A password alone is not enough. An access token then gets 403. With a
+fresh-authentication window of 0, no sign-in is fresh enough, and the server
+refuses each reveal.
+
+The route gives the errors of the summary, and these:
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `request.body-invalid` | The body is not one JSON object with the field `plan` only, or it took more than 10 seconds |
+| 403 | `access.denied` | The caller lacks `job:read-plans` or `unit:read-secrets` |
+| 403 | `mfa.fresh-step-required` | The reveal needs a fresh sign-in. The first refusal in a minute writes an audit entry, and the next ones add to its count |
+| 409 | `job.plan-changed` | The job has another plan now. Read the summary again |
+| 413 | `request.body-too-large` | The body is larger than 1 KiB |
+| 422 | `job.invalid` | `plan` is missing |
+
+A plan does not hold each value. The Pulumi CLI writes `[secret]` in place of a
+secret, so the server cannot show it: the value stays `masked` with the reason
+`not-stored`.
 
 ## What the server does with a job on its own
 
