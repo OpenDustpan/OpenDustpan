@@ -13,6 +13,7 @@ import (
 // URL has the host name localhost, so the server serves the passkey routes.
 func NewRecoveryEnv(ctx context.Context, tb testing.TB, store Store) *Env {
 	tb.Helper()
+	skipSeveralInstances(tb)
 
 	// The public URL of a binary run follows the tool of the CLI. The run
 	// starts no CLI, so the value has no binary.
@@ -29,11 +30,23 @@ func NewRecoveryEnv(ctx context.Context, tb testing.TB, store Store) *Env {
 // with the test OpenID provider in its flags and no passkey routes.
 func NewRecoveryEnvWithSignIn(ctx context.Context, tb testing.TB, store Store) *Env {
 	tb.Helper()
+	skipSeveralInstances(tb)
 
 	return startSignInEnvWith(ctx, tb, NoCLI(), store, signInEnvOptions{
 		issuer: nil, ldap: nil, ldapGroups: false, realTime: true, ipAllowlists: false,
 		secretInVariable: false, binary: true,
 	})
+}
+
+// skipSeveralInstances skips the test before it starts a server when the run
+// asks for several instances: the recovery restarts one server with other
+// options.
+func skipSeveralInstances(tb testing.TB) {
+	tb.Helper()
+
+	if instanceCount() > 1 {
+		tb.Skip("the run restarts one server with other options")
+	}
 }
 
 // DropSignInFlags makes the next StartServer leave out the flags of the test

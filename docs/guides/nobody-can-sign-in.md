@@ -5,6 +5,10 @@ uses a temporary administrator that you make on the host of the server.
 [Host recovery](host-recovery.md) explains that command, its limits and what
 it writes.
 
+This page needs no right in OpenDustpan. The right that it uses is a shell on
+the host with access to the database of the server. Each person who has that can
+become an administrator, so protect both.
+
 ## Find your steps
 
 The fresh step is the setting `freshAuthEnabled`. It is off by default. With the
@@ -34,10 +38,11 @@ A break-glass account is faster than this guide. See
 
 ## 1. Prepare a private directory
 
-You need a shell on the host of the server, `bash`, `curl` and `jq`. The files
-of this guide hold secrets, so make them in a directory that only you can
-read. Set the public URL of your server, exactly as in `--public-url`. With another
-value, each sign-in answers that the password is wrong:
+You need a shell on the host of the server, `bash`, `curl` and `jq`. When your
+shell is not `bash`, start `bash` first. The files of this guide hold secrets, so
+make them in a directory that only you can read. Set the public URL of your
+server, exactly as in `--public-url`. With another value, each sign-in answers
+that the password is wrong:
 
 ```sh
 umask 077
@@ -46,56 +51,102 @@ cd dustpan-recovery
 export DUSTPAN_URL=https://dustpan.example
 ```
 
-Define two commands for this shell. `sign_in` asks for a password and keeps the
-console session in `admin.cookies`. `api` sends a request with that session.
+Define these commands for this shell. Paste the whole block:
 
 ```sh
-sign_in() {
-  read -rs -p "Password of $1: " PASSWORD
-  export PASSWORD
-  jq -n --arg name "$1" '{userName: $name, password: env.PASSWORD}' |
-    curl -sS --fail-with-body -c admin.cookies -H "Origin: $DUSTPAN_URL" \
-      -H "Content-Type: application/json" -d @- \
-      "$DUSTPAN_URL/api/dustpan/v1/sign-in/password"
-  unset PASSWORD
-  echo "Origin: $DUSTPAN_URL" > admin.header
-  curl -sS --fail-with-body -b admin.cookies "$DUSTPAN_URL/api/server/session" |
-    jq -r '"X-Dustpan-Csrf: " + .csrfToken' >> admin.header
+# request sends a request. It shows a refusal of the server as an error.
+request() {
+  local answer
+  if answer=$(curl -sS --fail-with-body "$@"); then
+    [ -z "$answer" ] || printf '%s\n' "$answer"
+  else
+    printf '%s\n' "$answer" >&2
+    return 1
+  fi
 }
 
+# temp_api sends a request as the temporary administrator.
+temp_api() {
+  request -H @temp-admin.header -H "Content-Type: application/json" "$@"
+}
+
+# api sends a request with the session of the last sign_in.
 api() {
-  curl -sS --fail-with-body -b admin.cookies -c admin.cookies -H @admin.header \
+  request -b admin.cookies -c admin.cookies -H @admin.header \
     -H "Content-Type: application/json" "$@"
 }
+
+# new_password <file> sets a password with the code in the file.
+new_password() (
+  read -rs -p "New password: " PASSWORD; echo
+  read -rs -p "The same password again: " AGAIN; echo
+  if [ "$PASSWORD" != "$AGAIN" ]; then
+    echo "The two passwords are not the same. Nothing changed." >&2
+    exit 1
+  fi
+  export PASSWORD
+  jq '{oneTimeCode: (.setUpCode // .resetCode), password: env.PASSWORD}' "$1" |
+    request -H "Origin: $DUSTPAN_URL" -H "Content-Type: application/json" -d @- \
+      "$DUSTPAN_URL/api/dustpan/v1/local-users/redeem" || exit 1
+  echo "The password is set."
+)
+
+# sign_in <user name> starts a session and reads the grants as proof.
+sign_in() (
+  rm -f admin.cookies admin.header
+  read -rs -p "Password of $1: " PASSWORD; echo
+  export PASSWORD
+  jq -n --arg name "$1" '{userName: $name, password: env.PASSWORD}' |
+    request -c admin.cookies -H "Origin: $DUSTPAN_URL" \
+      -H "Content-Type: application/json" -d @- \
+      "$DUSTPAN_URL/api/dustpan/v1/sign-in/password" || exit 1
+  CSRF=$(request -b admin.cookies "$DUSTPAN_URL/api/server/session" | jq -er .csrfToken) || exit 1
+  printf '%s\n' "Origin: $DUSTPAN_URL" "X-Dustpan-Csrf: $CSRF" > admin.header
+  GRANTS=$(api "$DUSTPAN_URL/api/server/grants" | jq -e '.grants | length') || exit 1
+  echo "$1 is signed in and sees $GRANTS grants."
+)
 ```
+
+A command that asks for a value stands alone in its block. Do not paste more
+lines with it, because the shell can take the next line as the value.
 
 ## 2. Make the temporary administrator
 
-With SQLite, stop the server first and start it again after the command. When
-step 3 applies, start it with the options of step 3. With PostgreSQL, the
-server can keep running.
+The command needs the database of the server. Type or paste its URL at the
+prompt, so that no password is in the history of the shell. For SQLite, use an
+absolute path, for example `sqlite:/var/lib/dustpan/dustpan.db`:
 
-The command needs the database of the server in `DUSTPAN_DATABASE` and, with
-PostgreSQL, the TLS settings of the server. The name must name no principal
-that exists.
+```sh
+read -rs -p "Database URL: " DUSTPAN_DATABASE; export DUSTPAN_DATABASE
+```
+
+With PostgreSQL, the command also needs the TLS settings of the server, and the
+server can keep running. With SQLite, stop the server first. The name
+`recovery-temp` must name no principal that exists.
 
 ```sh
 opendustpan host create-temp-admin \
   --reason "Nobody can sign in" recovery-temp > temp-admin.txt
 sed -n 's/^token: /Authorization: Bearer /p' temp-admin.txt > temp-admin.header
-sed -n 's/^expires: //p' temp-admin.txt
+sed -n 's/^expires: /The temporary administrator ends at /p' temp-admin.txt
 ```
 
-The command prints the end of the temporary administrator, 1 hour from now by
-default. Complete the steps before that time, or make another one with
-another name.
+By default, the temporary administrator ends after 1 hour. Complete the steps
+before that time, or make another one. Then use its name in place of
+`recovery-temp` in step 8 too.
 
-When the server runs again, read whether the fresh step is on:
+With SQLite, start the server again with its usual options. Then read whether
+the fresh step is on, and keep the answer for step 8:
 
 ```sh
-curl -sS --fail-with-body -H @temp-admin.header "$DUSTPAN_URL/api/dustpan/v1/settings" |
-  jq '.settings[] | select(.key == "freshAuthEnabled") | {value, source}'
+temp_api "$DUSTPAN_URL/api/dustpan/v1/settings" |
+  jq '.settings[] | select(.key == "freshAuthEnabled") | {value, source}' |
+  tee fresh-step-before.json
 ```
+
+When the server cannot start with its usual options, do step 3 first. The answer
+then shows the temporary value. Read the usual value in the configuration of the
+server, and write it down.
 
 ## 3. Restart the server with temporary options
 
@@ -103,9 +154,11 @@ Do this step only when the table names it.
 
 - The fresh step is on: start the server with `--fresh-auth-enabled=false`, or
   with `DUSTPAN_FRESH_AUTH_ENABLED=false`.
-- The provider is broken: start the server without the flags and variables of
-  the provider, for example without `--oidc-issuer` and
-  `DUSTPAN_OIDC_ISSUER`. With no provider, the password sign-in is on.
+- The provider is broken: start the server without each option of the provider.
+  For OpenID Connect, these are the flags that start with `--oidc-` and the
+  variables that start with `DUSTPAN_OIDC_`. For LDAP, they start with `--ldap-`
+  and `DUSTPAN_LDAP_`. A configuration file can hold them too. Keep a copy of
+  them for step 8. With no provider, the password sign-in is on.
 - Both: use both options in one start.
 
 With several instances, stop all of them and start all of them with the same
@@ -121,60 +174,59 @@ A provider that an administrator made with the API is not in the
 configuration. List the providers:
 
 ```sh
-curl -sS --fail-with-body -H @temp-admin.header "$DUSTPAN_URL/api/server/sign-in-providers" |
+temp_api "$DUSTPAN_URL/api/server/sign-in-providers" |
   jq '.providers[] | {id, source, enabled}'
 ```
 
 Disable each broken provider with the source `api`. Replace `<provider>` with
-its ID:
+its ID, and write the ID down, because step 8 enables the provider again:
 
 ```sh
-curl -sS --fail-with-body -H @temp-admin.header "$DUSTPAN_URL/api/server/sign-in-providers/<provider>" |
+temp_api "$DUSTPAN_URL/api/server/sign-in-providers/<provider>" |
   jq '{version, enabled: false}' |
-  curl -sS --fail-with-body -X PATCH -H @temp-admin.header \
-    -H "Content-Type: application/json" -d @- \
-    "$DUSTPAN_URL/api/server/sign-in-providers/<provider>" | jq '{id, enabled}'
+  temp_api -X PATCH -d @- "$DUSTPAN_URL/api/server/sign-in-providers/<provider>" |
+  jq '{id, enabled}'
 ```
 
 ## 4. Make a new administrator with a password
 
-The temporary administrator makes a local user and gives it the role
-`site-administrator`:
+The temporary administrator makes a local user:
 
 ```sh
-curl -sS --fail-with-body -H @temp-admin.header -H "Content-Type: application/json" \
-  -d '{"userName":"recovery-admin","displayName":"Recovery administrator","reason":"Nobody can sign in"}' \
+temp_api -d '{"userName":"recovery-admin","displayName":"Recovery administrator","reason":"Nobody can sign in"}' \
   "$DUSTPAN_URL/api/dustpan/v1/local-users" > new-admin.json
-jq '{subject: ("principal:" + .principal), role: "site-administrator"}' new-admin.json |
-  curl -sS --fail-with-body -H @temp-admin.header -H "Content-Type: application/json" -d @- \
-    "$DUSTPAN_URL/api/server/grants" | jq '{id, role}'
+jq '{principal, subject}' new-admin.json
 ```
 
-An answer with `mfa.fresh-step-required` says that the fresh step is on. Do
-step 3, then send the second command again.
-
-Choose a password of at least 15 characters. Set it with the set-up code of the
-new user:
+It gives the user the role `site-administrator`:
 
 ```sh
-read -rs -p "New password: " PASSWORD
-export PASSWORD
-jq '{oneTimeCode: .setUpCode, password: env.PASSWORD}' new-admin.json |
-  curl -sS --fail-with-body -H "Origin: $DUSTPAN_URL" -H "Content-Type: application/json" -d @- \
-    "$DUSTPAN_URL/api/dustpan/v1/local-users/redeem"
-unset PASSWORD
+jq '{subject: ("principal:" + .principal), role: "site-administrator"}' new-admin.json |
+  temp_api -d @- "$DUSTPAN_URL/api/server/grants" | jq '{id, role}'
 ```
 
-Sign in, and read the grants as proof that the new administrator works:
+An error with `mfa.fresh-step-required` says that the fresh step is on, and the
+user has no role yet. Do step 3, then send this last command again.
+
+Choose a password of at least 15 characters. It must not hold the user name or
+a word of the name of the person, here `recovery` or `administrator`. It must not
+hold the word `dustpan`. The command asks for the password two times:
+
+```sh
+new_password new-admin.json
+```
+
+After an error with a code that starts with `password.`, run the command again
+with another password. The code in the file stays valid. Then sign in:
 
 ```sh
 sign_in recovery-admin
-api "$DUSTPAN_URL/api/server/grants" | jq '.grants | length'
 ```
 
-An answer with `local-user.password-sign-in-off` or
-`local-user.second-factor-required` says that a provider is on. Use step 7
-when the provider works, and step 3 when it does not.
+Expect a number of grants above 0. The error
+`local-user.password-sign-in-off` says that a provider is on, and the error
+`local-user.second-factor-required` says the same. Use step 7 when the provider
+works. Use step 3 when it does not.
 
 When the provider is broken, stop here and repair the provider with this
 administrator. The password sign-in of this administrator ends when the
@@ -186,7 +238,7 @@ before. Continue with step 8.
 Find the principal ID of the person:
 
 ```sh
-api "$DUSTPAN_URL/api/server/principals" | jq '.principals[] | {id, displayName}'
+api "$DUSTPAN_URL/api/server/principals?kind=person&limit=1000" | jq '.principals[] | {id, displayName}'
 ```
 
 Make a reset code. Replace `<principal ID>`. The reset ends every session of
@@ -200,23 +252,15 @@ api -d '{"principal":"<principal ID>","reason":"Nobody can sign in","revokeAcces
 
 Give the code in `reset.json` to the person on another channel. The person sets
 a new password with it. See [Local users](local-users.md). In this shell, the
-commands are:
+command is:
 
 ```sh
-read -rs -p "New password: " PASSWORD
-export PASSWORD
-jq '{oneTimeCode: .resetCode, password: env.PASSWORD}' reset.json |
-  curl -sS --fail-with-body -H "Origin: $DUSTPAN_URL" -H "Content-Type: application/json" -d @- \
-    "$DUSTPAN_URL/api/dustpan/v1/local-users/redeem"
-unset PASSWORD
+new_password reset.json
 ```
 
-The person signs in and reads the grants. Replace `<user name>`:
-
-```sh
-sign_in <user name>
-api "$DUSTPAN_URL/api/server/grants" | jq '.grants | length'
-```
+The rules of step 4 apply, with the user name and the name of this
+person. After an error with a code that starts with `password.`, run the command
+again with another password.
 
 ## 6. Replace an account with a lost passkey
 
@@ -244,79 +288,159 @@ The person signs in once through the provider. The server then knows the
 person, also when the person has no permission. Find the principal ID:
 
 ```sh
-curl -sS --fail-with-body -H @temp-admin.header "$DUSTPAN_URL/api/server/principals" |
+temp_api "$DUSTPAN_URL/api/server/principals?kind=person&limit=1000" |
   jq '.principals[] | {id, subject, displayName}'
 ```
 
 Check the subject with the person before you continue. Replace `<principal ID>`:
 
 ```sh
-curl -sS --fail-with-body -H @temp-admin.header -H "Content-Type: application/json" \
-  -d '{"subject":"principal:<principal ID>","role":"site-administrator"}' \
+temp_api -d '{"subject":"principal:<principal ID>","role":"site-administrator"}' \
   "$DUSTPAN_URL/api/server/grants" | jq '{id, role}'
 ```
 
-The person loads the console again and is an administrator.
+The person loads the console again and is an administrator. An error with
+`mfa.fresh-step-required` says that the fresh step is on: do step 3, then send
+the last command again.
 
 ## 8. Clean up
 
-Do each part. The commands use the temporary administrator, which ends itself
-last. When it ended already, a site administrator sends the same requests.
+Do each part in this order. The first two parts prove that an administrator can
+sign in under the usual options. Until then, delete nothing: the temporary
+administrator and the new user of step 4 are your only way in.
 
-When you did step 3, start the server again with its usual options: without
-`--fresh-auth-enabled=false` and with the repaired provider. Check that the
-fresh step has the value that it had before:
+### Put the usual options back
+
+When you disabled a provider with the API in step 3, repair it and enable it
+again. Do this before the restart, while the fresh step is off:
 
 ```sh
-curl -sS --fail-with-body -H @temp-admin.header "$DUSTPAN_URL/api/dustpan/v1/settings" |
-  jq '.settings[] | select(.key == "freshAuthEnabled") | {value, source}'
+temp_api "$DUSTPAN_URL/api/server/sign-in-providers/<provider>" |
+  jq '{version, enabled: true}' |
+  temp_api -X PATCH -d @- "$DUSTPAN_URL/api/server/sign-in-providers/<provider>" |
+  jq '{id, enabled}'
 ```
 
-Delete the new user of step 4, unless you keep the account on purpose. Check
-first that another administrator can sign in:
+When you restarted the server in step 3, start it again with its usual options:
+without `--fresh-auth-enabled=false`, and with each option of the repaired
+provider. Then compare the fresh step with the answer of step 2:
 
 ```sh
-curl -sS --fail-with-body -X DELETE -H @temp-admin.header \
-  "$DUSTPAN_URL/api/server/principals/$(jq -r .principal new-admin.json)"
+temp_api "$DUSTPAN_URL/api/dustpan/v1/settings" |
+  jq '.settings[] | select(.key == "freshAuthEnabled") | {value, source}' |
+  diff fresh-step-before.json - && echo "The fresh step is as before."
 ```
 
-Read the audit log:
+### Prove that an administrator can sign in
+
+The administrator who stays signs in now. This is the person of step 5 or 7, the
+new user when you did step 6, or an administrator of the repaired provider. With a
+password in this shell, replace `<user name>`:
 
 ```sh
-curl -sS --fail-with-body -H @temp-admin.header \
-  "$DUSTPAN_URL/api/audit/entries?organization=@server" |
+sign_in <user name>
+```
+
+Expect a number of grants above 0. Another person, or a person of the provider,
+signs in with the browser. The person then opens the path `/api/server/grants`
+of the public URL in the same browser. Expect a list of grants, not an error.
+
+Else stop here. Do not delete the new user or the temporary administrator. Go
+back to the step that failed.
+
+An answer `401` to `temp_api` says that the temporary administrator ended
+already. The session of `sign_in` can then send its requests:
+
+```sh
+temp_api() { api "$@"; }
+```
+
+### Delete the new user
+
+Delete the new user of step 4, unless this account is the administrator who
+stays:
+
+```sh
+temp_api -X DELETE "$DUSTPAN_URL/api/server/principals/$(jq -r .principal new-admin.json)" &&
+  echo "The new user is deleted."
+```
+
+### Read the audit log
+
+```sh
+temp_api "$DUSTPAN_URL/api/audit/entries?organization=@server&pageSize=200" |
   jq -r '.entries[] | [(.atMs / 1000 | floor | todate), .subject, .action, .object, .outcome] | @tsv'
 ```
 
 The newest entry is first. Expect these entries, and look for others that no
-person can explain. The token of the temporary administrator has the subject
-`recovery-temp`:
+person can explain. A local user shows as `local:lus-` and an ID. For the new
+user of step 4, the field `subject` in `new-admin.json` holds this value:
 
 | Subject | Action | Step |
 | --- | --- | --- |
 | `@host` | `server:manage-principals`, `server:manage-access`, `server:manage-temporary-administrators`, `server:manage-tokens` | 2: the command makes the person, the grant, the record and the token |
-| `recovery-temp` | `server:manage-temporary-administrators` | One entry for each request with the token |
-| An ID that starts with `ins-` | `server:manage-settings` | A start of the server with other options |
+| `recovery-temp` | `server:manage-temporary-administrators` | Each request with the token of the temporary administrator |
+| `ins-` and an ID | `server:manage-settings` | Each start of the server |
+| `recovery-temp` | `server:manage-sign-in` | 3 and 8: a provider of the API goes off and on |
 | `recovery-temp` | `local-user.created` (two entries), `password.reset-created` | 4: the new user and its set-up code |
-| `recovery-temp` | `server:manage-access` | 4 and 7: the grant of `site-administrator` |
-| The new user | `password.reset-used`, `session:generation-bumped`, `session:sign-in` | 4: the password and the sign-in |
-| The new user | `password.reset-created`, `session:generation-bumped` | 5: the reset code |
-| The person | `password.reset-used`, `session:generation-bumped`, `session:sign-in` | 5: the new password and the sign-in |
-| The new user, or `recovery-temp` | `server:manage-principals` | 6 and 8: the deletion of an account |
+| `recovery-temp` | `server:manage-access` | 4 and 7: the grant of `site-administrator`. The outcome `failure` is a grant that the fresh step refused |
+| `local:lus-` and an ID | `password.reset-used`, `session:generation-bumped`, `session:sign-in` | 4, 5 and 8: a new password and a sign-in |
+| `local:lus-` and an ID | `password.reset-refused` | 4 and 5: a password that a rule refused |
+| A person of the provider | `session:sign-in` | 7 and 8: a sign-in with the browser |
+| `sign-in:local` | `sign-in.password-failed` | A sign-in with a wrong password, also before this guide |
+| `local:lus-` and an ID | `password.reset-created` | 5: the reset code |
+| `local:lus-` and an ID, or `recovery-temp` | `server:manage-principals` | 6 and 8: the deletion of an account |
+
+A subject that starts with `housekeeping:` is a sweep of the server, not a person.
 
 The expiry and the deletion of the temporary administrator do not end a grant, a
 user or a token that it made for others. So check each `server:manage-access`
 entry of `recovery-temp`.
 
-End the temporary administrator and delete the files:
+### Delete the temporary administrator
 
 ```sh
-TEMP_ADMIN=$(curl -sS --fail-with-body -H @temp-admin.header "$DUSTPAN_URL/api/server/principals" |
+TEMP_ADMIN=$(temp_api "$DUSTPAN_URL/api/server/principals?prefix=recovery-temp" |
   jq -r '.principals[] | select(.subject == "recovery-temp") | .id')
-curl -sS --fail-with-body -X DELETE -H @temp-admin.header \
-  "$DUSTPAN_URL/api/server/principals/$TEMP_ADMIN"
-cd ..
-rm -r dustpan-recovery
+if [ -n "$TEMP_ADMIN" ] && temp_api -X DELETE "$DUSTPAN_URL/api/server/principals/$TEMP_ADMIN"; then
+  rm temp-admin.txt temp-admin.header
+  echo "The temporary administrator is deleted."
+else
+  echo "The temporary administrator is NOT deleted. Keep the files." >&2
+fi
+```
+
+After an error, keep this directory: it holds the only copy of the token. Check
+that the server runs, then send the block again.
+
+This deletion comes after the log that you read. So read the newest entries once
+more as the administrator who stays. When this person used `sign_in` in this
+shell, send the command here. Else open the audit log in the console:
+
+```sh
+api "$DUSTPAN_URL/api/audit/entries?organization=@server&pageSize=10" |
+  jq -r '.entries[] | [(.atMs / 1000 | floor | todate), .subject, .action, .object, .outcome] | @tsv'
+```
+
+Expect `server:manage-principals` with the ID of the temporary administrator.
+
+### Sign out and delete the files
+
+When the administrator who stays used `sign_in` in this shell, end this session:
+
+```sh
+api -X POST "$DUSTPAN_URL/api/server/sign-out" && echo "The session ended."
+```
+
+Delete the files. The command does this only when the temporary administrator
+is deleted:
+
+```sh
+if [ -e temp-admin.header ]; then
+  echo "The temporary administrator still exists. Delete it first." >&2
+else
+  cd .. && rm -r dustpan-recovery && unset DUSTPAN_DATABASE
+fi
 ```
 
 Keep two administrators who can sign in, and

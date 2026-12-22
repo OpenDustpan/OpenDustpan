@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,18 +16,28 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/internal/webauthntest"
 )
 
-const recoveryPage = "docs/guides/nobody-can-sign-in.md"
+const (
+	recoveryPage = "docs/guides/nobody-can-sign-in.md"
+	// recoveryAdmin is the user name of the new administrator of step 4.
+	recoveryAdmin = "recovery-admin"
+	// recoveryBlocked is a password that the rules refuse: it holds the name
+	// of the product.
+	recoveryBlocked = "violet-dustpan-tin-81-ledger"
+)
 
 // TestNobodyCanSignInGuide runs the shell blocks of the guide "Nobody can sign
-// in" as they stand on the page, for each row of its first table, on each
-// store. The test plays the operator: it stops and starts the server where the
-// page says so, and it types the passwords.
+// in" as they stand on the page. The test plays the operator: it stops and
+// starts the server where the page says so, and it types the passwords. The
+// shell runs as the shell of an operator does, so a block that fails does not
+// stop the next one. The SQLite cases together run every block and see every
+// row of the audit table of the page.
 func TestNobodyCanSignInGuide(t *testing.T) {
 	t.Parallel()
 
@@ -37,24 +49,28 @@ func TestNobodyCanSignInGuide(t *testing.T) {
 	}
 
 	page := readRecoveryPage(t)
+	cases := recoveryCases()
+	seen := newRecoverySeen()
 
-	for _, db := range databases {
-		for _, row := range recoveryRows() {
-			t.Run(string(db)+"/"+row.name, func(t *testing.T) {
-				t.Parallel()
+	t.Cleanup(func() { seen.check(t, page, cases) })
 
-				if db == e2e.StorePostgres && e2e.PostgresURL() == "" {
-					t.Skip("set DUSTPAN_TEST_POSTGRES_URL to run the PostgreSQL suite")
-				}
-
-				env := row.env(t.Context(), t, db)
-				if env.HAEnabled() {
-					t.Skip("the run restarts one server with other options")
-				}
-
-				row.run(&recoveryRun{env: env, page: page, work: t.TempDir(), fresh: row.fresh}, t)
-			})
+	for _, c := range cases {
+		if !slices.Contains(databases, c.store) {
+			continue
 		}
+
+		t.Run(string(c.store)+"/"+c.name, func(t *testing.T) {
+			t.Parallel()
+
+			if c.store == e2e.StorePostgres && e2e.PostgresURL() == "" {
+				t.Skip("set DUSTPAN_TEST_POSTGRES_URL to run the PostgreSQL suite")
+			}
+
+			c.run(&recoveryRun{
+				env: c.env(t.Context(), t, c.store), page: page, seen: seen, work: t.TempDir(), fresh: c.fresh,
+			}, t)
+			seen.finish(c.store)
+		})
 	}
 }
 
@@ -70,56 +86,165 @@ func needRecoveryTools(t *testing.T) {
 	}
 }
 
-// recoveryRow is one row of the first table of the page. fresh tells that the
-// fresh step is on before the recovery.
-type recoveryRow struct {
+// recoveryCase is one row of the first table of the page on one store. fresh
+// tells that the fresh step is on before the recovery.
+type recoveryCase struct {
 	env   func(ctx context.Context, tb testing.TB, store e2e.Store) *e2e.Env
 	run   func(r *recoveryRun, t *testing.T)
+	store e2e.Store
 	name  string
 	fresh bool
 }
 
-// recoveryRows returns the rows of the first table of the page. A broken
-// provider has one row on the page and three here: two values of the fresh
-// step, and a provider that an administrator made with the API.
-func recoveryRows() []recoveryRow {
+// recoveryCases returns the cases of the test. PostgreSQL has only the cases
+// that differ there: the server runs during the host command.
+func recoveryCases() []recoveryCase {
 	local, sso := e2e.NewRecoveryEnv, e2e.NewRecoveryEnvWithSignIn
+	lite, pg := e2e.StoreSQLite, e2e.StorePostgres
 
-	return []recoveryRow{
-		{name: "password lost, fresh step off", fresh: false, env: local, run: (*recoveryRun).lostPassword},
-		{name: "password lost, fresh step on", fresh: true, env: local, run: (*recoveryRun).lostPassword},
-		{name: "passkey lost, fresh step off", fresh: false, env: local, run: (*recoveryRun).lostPasskey},
-		{name: "passkey lost, fresh step on", fresh: true, env: local, run: (*recoveryRun).lostPasskey},
-		{name: "provider works, fresh step off", fresh: false, env: sso, run: (*recoveryRun).lostGrant},
-		{name: "provider works, fresh step on", fresh: true, env: sso, run: (*recoveryRun).lostGrant},
-		{name: "provider broken, fresh step off", fresh: false, env: sso, run: (*recoveryRun).brokenProvider},
-		{name: "provider broken, fresh step on", fresh: true, env: sso, run: (*recoveryRun).brokenProvider},
-		{name: "stored provider broken", fresh: false, env: local, run: (*recoveryRun).brokenStoredProvider},
+	return []recoveryCase{
+		{store: lite, name: "password, fresh off", fresh: false, env: local, run: (*recoveryRun).lostPassword},
+		{store: lite, name: "password, fresh on", fresh: true, env: local, run: (*recoveryRun).lostPassword},
+		{store: lite, name: "passkey, fresh on", fresh: true, env: local, run: (*recoveryRun).lostPasskey},
+		{store: lite, name: "provider works, fresh on", fresh: true, env: sso, run: (*recoveryRun).lostGrant},
+		{store: lite, name: "provider broken, fresh on", fresh: true, env: sso, run: (*recoveryRun).brokenProvider},
+		{store: lite, name: "stored provider", fresh: false, env: local, run: (*recoveryRun).brokenStoredProvider},
+		{store: pg, name: "password, fresh off", fresh: false, env: local, run: (*recoveryRun).lostPassword},
+		{store: pg, name: "provider broken, fresh on", fresh: true, env: sso, run: (*recoveryRun).brokenProvider},
 	}
 }
 
-// recoveryRun is one run of the guide: the server, the blocks of the page by
-// section, the directory of the shell, and whether the fresh step is on before
-// the recovery.
+// recoverySeen collects what the cases ran and saw.
+type recoverySeen struct {
+	blocks   map[string]bool
+	entries  map[string]bool
+	finished map[e2e.Store]int
+	mu       sync.Mutex
+}
+
+func newRecoverySeen() *recoverySeen {
+	return &recoverySeen{
+		blocks: map[string]bool{}, entries: map[string]bool{}, finished: map[e2e.Store]int{}, mu: sync.Mutex{},
+	}
+}
+
+func (s *recoverySeen) block(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.blocks[text] = true
+}
+
+func (s *recoverySeen) entry(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.entries[key] = true
+}
+
+func (s *recoverySeen) finish(store e2e.Store) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.finished[store]++
+}
+
+// check fails the test when a block of the page did not run, or when no case
+// saw an entry of the audit table. It checks nothing when a SQLite case did
+// not finish, for example in a run of one case only.
+func (s *recoverySeen) check(t *testing.T, page recoveryGuide, cases []recoveryCase) {
+	t.Helper()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	want := 0
+
+	for _, c := range cases {
+		if c.store == e2e.StoreSQLite {
+			want++
+		}
+	}
+
+	if s.finished[e2e.StoreSQLite] != want {
+		t.Logf("%d of %d SQLite cases finished: no check of the whole page", s.finished[e2e.StoreSQLite], want)
+
+		return
+	}
+
+	for section, blocks := range page.blocks {
+		for _, b := range blocks {
+			if !s.blocks[b] {
+				t.Errorf("no case ran this block of section %s:\n%s", section, b)
+			}
+		}
+	}
+
+	for _, row := range page.audit {
+		for _, action := range row.actions {
+			if !s.entries[row.subject+" "+action] {
+				t.Errorf("no case saw the action %s of the subject %s of the audit table", action, row.subject)
+			}
+		}
+	}
+}
+
+// recoveryGuide is the page: its shell blocks by the number of the section,
+// and the rows of its audit table.
+type recoveryGuide struct {
+	blocks map[string][]string
+	audit  []recoveryAuditRow
+}
+
+// recoveryAuditRow is one row of the audit table: the first cell, and the
+// actions of the second one.
+type recoveryAuditRow struct {
+	subject string
+	actions []string
+}
+
+// recoveryRun is one run of the guide: the server, the page, the directory of
+// the shell, and whether the fresh step is on before the recovery.
 type recoveryRun struct {
 	env   *e2e.Env
-	page  map[string][]string
+	seen  *recoverySeen
+	page  recoveryGuide
 	work  string
 	fresh bool
 }
 
-// recoveryStep names the blocks of one section to run, the values of the
-// placeholders, and the lines that the operator types.
+// recoveryStep names the blocks of one section to run, each by a text that
+// only this block of the section holds, the values of the placeholders, and
+// the lines that the operator types.
 type recoveryStep struct {
-	section string
 	values  map[string]string
+	section string
+	blocks  []string
 	typed   []string
-	blocks  []int
 }
 
-// readRecoveryPage returns the shell blocks of the page. The key is the number
-// of the section.
-func readRecoveryPage(t *testing.T) map[string][]string {
+// pageStep returns the step that runs the blocks of the section.
+func pageStep(section string, blocks ...string) recoveryStep {
+	return recoveryStep{section: section, blocks: blocks, values: map[string]string{}, typed: nil}
+}
+
+// with returns s with the value of a placeholder.
+func (s recoveryStep) with(name, value string) recoveryStep {
+	s.values = maps.Clone(s.values)
+	s.values[name] = value
+
+	return s
+}
+
+// types returns s with the lines that the operator types.
+func (s recoveryStep) types(lines ...string) recoveryStep {
+	s.typed = lines
+
+	return s
+}
+
+// readRecoveryPage reads the page.
+func readRecoveryPage(t *testing.T) recoveryGuide {
 	t.Helper()
 
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), recoveryPage))
@@ -127,52 +252,91 @@ func readRecoveryPage(t *testing.T) map[string][]string {
 		t.Fatal(err)
 	}
 
-	heading := regexp.MustCompile(`^## (\d+)\. `)
-	page := map[string][]string{}
-	section, inBlock := "", false
+	guide := recoveryGuide{blocks: map[string][]string{}, audit: nil}
 
-	var block strings.Builder
+	parts := regexp.MustCompile(`(?m)^## (\d+)\. .*$`).FindAllStringSubmatchIndex(string(raw), -1)
+	block := regexp.MustCompile("(?ms)^```sh\n(.*?)^```$")
 
-	for line := range strings.Lines(string(raw)) {
-		switch text := strings.TrimSuffix(line, "\n"); {
-		case inBlock && text == "```":
-			page[section] = append(page[section], block.String())
-			inBlock = false
+	for i, at := range parts {
+		end := len(raw)
+		if i+1 < len(parts) {
+			end = parts[i+1][0]
+		}
 
-			block.Reset()
-		case inBlock:
-			block.WriteString(line)
-		case text == "```sh":
-			inBlock = true
-		default:
-			if m := heading.FindStringSubmatch(text); m != nil {
-				section = m[1]
-			}
+		for _, m := range block.FindAllStringSubmatch(string(raw[at[1]:end]), -1) {
+			section := string(raw[at[2]:at[3]])
+			guide.blocks[section] = append(guide.blocks[section], m[1])
 		}
 	}
 
-	return page
+	guide.audit = recoveryAuditTable(string(raw))
+	if len(guide.audit) == 0 {
+		t.Fatal("the page has no audit table")
+	}
+
+	return guide
 }
 
-// shell runs the blocks of s in a new shell, after the blocks of section 1,
-// which only set the shell up. It returns the output.
-func (r *recoveryRun) shell(t *testing.T, s *recoveryStep) string {
+// recoveryAuditTable returns the rows of the table with the subjects and the
+// actions.
+func recoveryAuditTable(page string) []recoveryAuditRow {
+	_, table, _ := strings.Cut(page, "| Subject | Action | Step |\n| --- | --- | --- |\n")
+	quoted := regexp.MustCompile("`([^`]+)`")
+
+	var rows []recoveryAuditRow
+
+	for line := range strings.Lines(table) {
+		cells := strings.Split(line, "|")
+		if len(cells) != 5 {
+			break
+		}
+
+		row := recoveryAuditRow{subject: strings.TrimSpace(cells[1]), actions: nil}
+		for _, m := range quoted.FindAllStringSubmatch(cells[2], -1) {
+			row.actions = append(row.actions, m[1])
+		}
+
+		rows = append(rows, row)
+	}
+
+	return rows
+}
+
+// find returns the one block of the section that holds text.
+func (g recoveryGuide) find(t *testing.T, section, text string) string {
+	t.Helper()
+
+	var found []string
+
+	for _, b := range g.blocks[section] {
+		if strings.Contains(b, text) {
+			found = append(found, b)
+		}
+	}
+
+	if len(found) != 1 {
+		t.Fatalf("%d blocks of section %s hold %q, want 1", len(found), section, text)
+	}
+
+	return found[0]
+}
+
+// script returns the text of the shell for s: the blocks of section 1, which
+// only set the shell up, and then the blocks of s.
+func (r *recoveryRun) script(t *testing.T, s recoveryStep) string {
 	t.Helper()
 
 	var script strings.Builder
 
-	script.WriteString("set -euo pipefail\n")
-
-	for _, b := range r.page["1"] {
+	for _, b := range r.page.blocks["1"] {
+		r.seen.block(b)
 		script.WriteString(strings.ReplaceAll(b, "https://dustpan.example", r.env.URL))
 	}
 
-	for _, i := range s.blocks {
-		if i >= len(r.page[s.section]) {
-			t.Fatalf("section %s has %d blocks, want block %d", s.section, len(r.page[s.section]), i)
-		}
+	for _, text := range s.blocks {
+		b := r.page.find(t, s.section, text)
+		r.seen.block(b)
 
-		b := r.page[s.section][i]
 		for name, value := range s.values {
 			b = strings.ReplaceAll(b, name, value)
 		}
@@ -183,25 +347,29 @@ func (r *recoveryRun) shell(t *testing.T, s *recoveryStep) string {
 	// The passkey routes need a public URL with the host name localhost, and the
 	// certificate of the test proxy names only its address. So curl uses the
 	// address, and the Origin header has the public URL.
-	text := script.String()
-	if !r.env.HasSignIn() {
-		text = strings.ReplaceAll(text, "Origin: $DUSTPAN_URL", "Origin: "+r.env.PasskeyOrigin(t))
+	if r.env.HasSignIn() {
+		return script.String()
 	}
 
-	if err := os.WriteFile(filepath.Join(r.work, "step.sh"), []byte(text), 0o600); err != nil {
+	return strings.ReplaceAll(script.String(), "Origin: $DUSTPAN_URL", "Origin: "+r.env.PasskeyOrigin(t))
+}
+
+// shell runs s in a new shell with no "set -e", as an operator does, and
+// returns the output and the error output.
+func (r *recoveryRun) shell(t *testing.T, s recoveryStep) shellOutput {
+	t.Helper()
+
+	if err := os.WriteFile(filepath.Join(r.work, "step.sh"), []byte(r.script(t, s)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	bin := filepath.Dir(r.env.ServerBinary(t))
 
 	run := exec.CommandContext(t.Context(), "bash", "step.sh")
 	run.Dir = r.work
 	run.Stdin = strings.NewReader(strings.Join(s.typed, "\n") + "\n")
 	run.Env = []string{
-		"PATH=" + bin + ":" + os.Getenv("PATH"),
+		"PATH=" + filepath.Dir(r.env.ServerBinary(t)) + ":" + os.Getenv("PATH"),
 		"HOME=" + r.work,
 		"CURL_CA_BUNDLE=" + r.env.CABundle(),
-		"DUSTPAN_DATABASE=" + r.env.DatabaseURL(t),
 		"DUSTPAN_ALLOW_INSECURE_DATABASE=true",
 	}
 
@@ -209,66 +377,112 @@ func (r *recoveryRun) shell(t *testing.T, s *recoveryStep) string {
 
 	run.Stdout, run.Stderr = &out, &errOut
 
-	if err := run.Run(); err != nil {
-		t.Fatalf("section %s, blocks %v: %v\n%s\n%s", s.section, s.blocks, err, out.String(), errOut.String())
-	}
+	// The exit status is that of the last command only, so the callers read
+	// the output.
+	err := run.Run()
 
-	return out.String()
+	return shellOutput{out: out.String(), errOut: errOut.String(), err: err}
 }
 
-// wantOutput fails unless the output of the step s holds want.
-func (r *recoveryRun) wantOutput(t *testing.T, s *recoveryStep, want string) {
+// shellOutput is what one shell wrote.
+type shellOutput struct {
+	err    error
+	out    string
+	errOut string
+}
+
+// shellFailure matches the error of a command in the error output of a shell.
+var shellFailure = regexp.MustCompile(`curl: \(|jq: |diff: |step\.sh: line`)
+
+// passes runs s and fails unless each command passed and the output holds each
+// text of want.
+func (r *recoveryRun) passes(t *testing.T, s recoveryStep, want ...string) string {
 	t.Helper()
 
-	if out := r.shell(t, s); !strings.Contains(out, want) {
-		t.Fatalf("section %s, blocks %v: output = %s, want %s", s.section, s.blocks, out, want)
+	got := r.shell(t, s)
+	if got.err != nil || shellFailure.MatchString(got.errOut) {
+		t.Fatalf("section %s, blocks %v: %v\n%s\n%s", s.section, s.blocks, got.err, got.out, got.errOut)
+	}
+
+	for _, w := range want {
+		if !strings.Contains(got.out, w) {
+			t.Fatalf("section %s, blocks %v: output = %s, want %s", s.section, s.blocks, got.out, w)
+		}
+	}
+
+	return got.out
+}
+
+// fails runs s and fails unless the shell shows want as one error, and no
+// success after it.
+func (r *recoveryRun) fails(t *testing.T, s recoveryStep, want string) {
+	t.Helper()
+
+	got := r.shell(t, s)
+	if strings.Count(got.errOut, want) != 1 || len(shellFailure.FindAllString(got.errOut, -1)) > 1 {
+		t.Fatalf("section %s, blocks %v: errors = %s, want one with %s", s.section, s.blocks, got.errOut, want)
+	}
+
+	if out := strings.TrimSpace(got.out); out != "" {
+		t.Fatalf("section %s, blocks %v: output after an error = %s, want none", s.section, s.blocks, out)
 	}
 }
 
-const (
-	// recoveryAdmin is the user name of the new administrator of step 4.
-	recoveryAdmin = "recovery-admin"
-	// deleteNewUser is the block of step 8 that deletes this administrator.
-	deleteNewUser = 1
-)
-
-// temporaryAdministrator runs step 2, and step 3 when restart is not nil:
-// restart changes the options of the next start.
-func (r *recoveryRun) temporaryAdministrator(t *testing.T, restart func()) {
+// temporaryAdministrator runs step 2. The server has its usual options again
+// when it returns.
+func (r *recoveryRun) temporaryAdministrator(t *testing.T) {
 	t.Helper()
 
-	// SQLite needs the stop for the command, PostgreSQL only for step 3.
+	// SQLite needs the stop for the command. With PostgreSQL, the server runs.
 	stop := r.env.Store() == e2e.StoreSQLite
 
 	if stop {
 		r.env.StopServer(t.Context(), t)
 	}
 
-	r.shell(t, &recoveryStep{section: "2", blocks: []int{0}, values: nil, typed: nil})
+	r.passes(t, pageStep("2", "read -rs", "create-temp-admin").types(r.env.DatabaseURL(t)),
+		"The temporary administrator ends at 20")
 
-	if restart != nil && !stop {
-		r.env.StopServer(t.Context(), t)
-	}
-
-	if restart != nil {
-		restart()
-	}
-
-	if stop || restart != nil {
+	if stop {
 		r.env.StartServer(t.Context(), t)
 	}
 
-	r.wantOutput(t, &recoveryStep{section: "2", blocks: []int{1}, values: nil, typed: nil}, `"value": false`)
+	r.passes(t, pageStep("2", "freshAuthEnabled"), `"value": `+strconv.FormatBool(r.fresh))
 }
 
-// newAdministrator runs step 4 and returns the new person.
-func (r *recoveryRun) newAdministrator(t *testing.T) localPerson {
+// restart starts the server again with the change of its options.
+func (r *recoveryRun) restart(t *testing.T, change func()) {
 	t.Helper()
 
-	r.wantOutput(t, &recoveryStep{section: "4", blocks: []int{0}, values: nil, typed: nil},
-		`"role": "site-administrator"`)
-	r.shell(t, &recoveryStep{section: "4", blocks: []int{1}, values: nil, typed: []string{e2ePassword}})
-	r.shell(t, &recoveryStep{section: "4", blocks: []int{2}, values: nil, typed: []string{e2ePassword}})
+	r.env.StopServer(t.Context(), t)
+	change()
+	r.env.StartServer(t.Context(), t)
+}
+
+// freshOff runs step 3 for the fresh step, when it is on.
+func (r *recoveryRun) freshOff(t *testing.T) {
+	t.Helper()
+
+	if r.fresh {
+		r.restart(t, func() { r.env.SetFreshAuthEnabled("false") })
+	}
+}
+
+// usualFresh puts the usual option of the fresh step back, when step 3 changed
+// it.
+func (r *recoveryRun) usualFresh(t *testing.T) {
+	t.Helper()
+
+	if r.fresh {
+		r.restart(t, func() { r.env.SetFreshAuthEnabled("") })
+	}
+}
+
+// newUser runs the first part of step 4 and returns the new person.
+func (r *recoveryRun) newUser(t *testing.T) localPerson {
+	t.Helper()
+
+	r.passes(t, pageStep("4", "> new-admin.json"), `"subject": "local:lus-`)
 
 	raw, err := os.ReadFile(filepath.Join(r.work, "dustpan-recovery", "new-admin.json"))
 	if err != nil {
@@ -283,54 +497,187 @@ func (r *recoveryRun) newAdministrator(t *testing.T) localPerson {
 	return p
 }
 
+// newAdministrator gives the user of newUser the role and a password.
+func (r *recoveryRun) newAdministrator(t *testing.T) {
+	t.Helper()
+
+	r.passes(t, pageStep("4", "site-administrator"), `"role": "site-administrator"`)
+	r.passes(t, pageStep("4", "new_password").types(e2ePassword, e2ePassword), "The password is set.")
+	r.passes(t, pageStep("4", "sign_in").types(e2ePassword), recoveryAdmin+" is signed in and sees ")
+}
+
 // localPerson is the part of a new local user that the test reads.
 type localPerson struct {
 	Principal string `json:"principal"`
 	Subject   string `json:"subject"`
 }
 
-// cleanUp runs step 8. restart puts the usual options back, and is nil when
-// the run did no step 3. more names the blocks that only some rows need:
-// deleteNewUser deletes the account of step 4.
-func (r *recoveryRun) cleanUp(t *testing.T, restart func(), more ...int) {
+// provesPassword is the proof of step 8 for the local user name.
+func (r *recoveryRun) provesPassword(t *testing.T, name, password string) {
 	t.Helper()
 
-	if restart != nil {
-		r.env.StopServer(t.Context(), t)
-		restart()
-		r.env.StartServer(t.Context(), t)
+	out := r.passes(t, pageStep("8", "sign_in").with("<user name>", name).types(password))
+	if !regexp.MustCompile(`is signed in and sees [1-9]\d* grants\.`).MatchString(out) {
+		t.Fatalf("sign in as %s: output = %s, want a number of grants above 0", name, out)
 	}
+}
 
-	r.wantOutput(t, &recoveryStep{section: "8", blocks: []int{0}, values: nil, typed: nil},
-		`"value": `+strconv.FormatBool(r.fresh))
+// checkAuditLog runs the block that reads the audit log. Each entry since the
+// host command must be in the table of the page.
+func (r *recoveryRun) checkAuditLog(t *testing.T) {
+	t.Helper()
 
-	r.shell(t, &recoveryStep{section: "8", blocks: more, values: nil, typed: nil})
+	lines := strings.Split(strings.TrimSpace(r.passes(t, pageStep("8", "pageSize=200"))), "\n")
+	first := 0
 
-	entries := r.shell(t, &recoveryStep{section: "8", blocks: []int{2}, values: nil, typed: nil})
-	t.Logf("audit log of the run:\n%s", entries)
-
-	for _, want := range []string{
-		`@host\tserver:manage-principals\t`, `@host\tserver:manage-access\t`, `@host\tserver:manage-tokens\t`,
-		`@host\tserver:manage-temporary-administrators\t`, `recovery-temp\tserver:manage-temporary-administrators\t`,
-		`recovery-temp\tserver:manage-access\t`,
-	} {
-		if !regexp.MustCompile(`(?m)^20\d\d-\S+Z\t` + want).MatchString(entries) {
-			t.Errorf("the audit log does not show an entry with a time and %s", want)
+	for i, line := range lines {
+		if strings.Contains(line, "\t@host\tserver:manage-principals\t") {
+			first = i
 		}
 	}
 
+	if first == 0 {
+		t.Fatalf("the audit log does not show the host command:\n%s", strings.Join(lines, "\n"))
+	}
+
+	for _, line := range lines[:first+1] {
+		r.checkAuditEntry(t, line)
+	}
+}
+
+// checkAuditEntry checks one line of the audit log against the table.
+func (r *recoveryRun) checkAuditEntry(t *testing.T, line string) {
+	t.Helper()
+
+	cells := strings.Split(line, "\t")
+	if len(cells) != 5 || !regexp.MustCompile(`^20\d\d-\S+Z$`).MatchString(cells[0]) {
+		t.Fatalf("the line %q has no time, subject, action, object and outcome", line)
+	}
+
+	// The page explains the sweeps of the server under the table.
+	if strings.HasPrefix(cells[1], "housekeeping:") {
+		return
+	}
+
+	subject := recoverySubject(cells[1])
+	found := false
+
+	for _, row := range r.page.audit {
+		if strings.Contains(row.subject, subject) && slices.Contains(row.actions, cells[2]) {
+			found = true
+
+			r.seen.entry(row.subject + " " + cells[2])
+		}
+	}
+
+	if !found {
+		t.Errorf("the audit table does not explain the entry %s", line)
+	}
+}
+
+// recoverySubject returns the text that the audit table uses for the subject.
+func recoverySubject(subject string) string {
+	for _, prefix := range []string{"ins-", "local:lus-"} {
+		if strings.HasPrefix(subject, prefix) {
+			return "`" + prefix + "` and an ID"
+		}
+	}
+
+	if slices.Contains([]string{"@host", "recovery-temp", "sign-in:local"}, subject) {
+		return "`" + subject + "`"
+	}
+
+	if subject == "" || strings.HasPrefix(subject, "@") || !strings.Contains(subject, ":") {
+		return "an unknown subject " + subject
+	}
+
+	return "A person of the provider"
+}
+
+// endRecovery runs the last parts of step 8, from the audit log to the
+// deletion of the files. session tells that the administrator who stays has
+// the session of this shell.
+func (r *recoveryRun) endRecovery(t *testing.T, session bool) {
+	t.Helper()
+
+	r.checkAuditLog(t)
+	r.checkPrivateFiles(t)
+
 	token := r.temporaryToken(t)
 
-	r.shell(t, &recoveryStep{section: "8", blocks: []int{3}, values: nil, typed: nil})
+	r.passes(t, pageStep("8", "TEMP_ADMIN="), "The temporary administrator is deleted.")
 
 	status, _, err := r.env.ServerAPIStatusAs(t.Context(), token, http.MethodGet, "/api/server/grants", "")
 	if err != nil || status != http.StatusUnauthorized {
 		t.Errorf("the temporary administrator after the clean-up = %d, %v; want 401", status, err)
 	}
 
-	if _, err := os.Stat(filepath.Join(r.work, "dustpan-recovery")); !os.IsNotExist(err) {
+	if session {
+		r.passes(t, pageStep("8", "pageSize=10\""), "\tserver:manage-principals\tprincipal:")
+		r.passes(t, pageStep("8", "sign-out"), "The session ended.")
+		r.fails(t, pageStep("8", "sign-out"), "curl: (")
+	}
+
+	r.passes(t, pageStep("8", "rm -r"))
+
+	if _, err := os.Stat(r.private()); !os.IsNotExist(err) {
 		t.Errorf("the private directory is still there: %v", err)
 	}
+}
+
+// private returns the directory of step 1.
+func (r *recoveryRun) private() string {
+	return filepath.Join(r.work, "dustpan-recovery")
+}
+
+// checkPrivateFiles proves that only the operator can read the files.
+func (r *recoveryRun) checkPrivateFiles(t *testing.T) {
+	t.Helper()
+
+	err := filepath.WalkDir(r.private(), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+
+		if info.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s has the mode %s, want no access for others", path, info.Mode())
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// serverDown runs the two deletions of step 8 while the server is down. The
+// shell must keep the files, because they hold the only copy of the token.
+func (r *recoveryRun) serverDown(t *testing.T) {
+	t.Helper()
+
+	r.env.StopServer(t.Context(), t)
+
+	got := r.shell(t, pageStep("8", "TEMP_ADMIN=", "rm -r"))
+	for _, want := range []string{"The temporary administrator is NOT deleted.", "still exists. Delete it first."} {
+		if !strings.Contains(got.errOut, want) {
+			t.Errorf("clean-up with no server: errors = %s, want %s", got.errOut, want)
+		}
+	}
+
+	if got.out != "" {
+		t.Errorf("clean-up with no server: output = %s, want none", got.out)
+	}
+
+	if r.temporaryToken(t) == "" {
+		t.Error("clean-up with no server: the token is gone")
+	}
+
+	r.env.StartServer(t.Context(), t)
 }
 
 // temporaryToken reads the token of the temporary administrator from the file
@@ -378,47 +725,48 @@ func (r *recoveryRun) firstAdministrator(t *testing.T) (localClient, signedInPer
 	return c, alice
 }
 
-// restartOptions are the changes of the options of the server: open for step
-// 3, and usual for step 8. Both are nil for a row with no step 3.
-type restartOptions struct {
-	open  func()
-	usual func()
-}
-
-// freshOptions returns the changes that turn the fresh step off and that put
-// the usual option back.
-func (r *recoveryRun) freshOptions() restartOptions {
-	if !r.fresh {
-		return restartOptions{open: nil, usual: nil}
-	}
-
-	return restartOptions{
-		open:  func() { r.env.SetFreshAuthEnabled("false") },
-		usual: func() { r.env.SetFreshAuthEnabled("") },
-	}
-}
-
 // lostPassword runs the rows of a lost password: steps 1, 2, 4, 5 and 8, and
-// step 3 with the fresh step on.
+// step 3 with the fresh step on. The operator makes the mistakes that the page
+// speaks of.
 func (r *recoveryRun) lostPassword(t *testing.T) {
 	t.Helper()
 
 	_, alice := r.firstAdministrator(t)
 	r.enableFreshStep(t)
+	r.temporaryAdministrator(t)
+	r.newUser(t)
 
-	options := r.freshOptions()
+	if r.fresh {
+		// The operator forgot step 3.
+		r.fails(t, pageStep("4", "site-administrator"), "mfa.fresh-step-required")
+		r.freshOff(t)
+	}
 
-	r.temporaryAdministrator(t, options.open)
 	r.newAdministrator(t)
 
-	values := map[string]string{"<principal ID>": alice.principal, "<user name>": "alice"}
+	r.passes(t, pageStep("5", ".principals[]"), alice.principal)
+	r.passes(t, pageStep("5", "> reset.json").with("<principal ID>", alice.principal))
 
-	r.wantOutput(t, &recoveryStep{section: "5", blocks: []int{0}, values: nil, typed: nil}, alice.principal)
-	r.shell(t, &recoveryStep{section: "5", blocks: []int{1}, values: values, typed: nil})
-	r.shell(t, &recoveryStep{section: "5", blocks: []int{2}, values: nil, typed: []string{e2eNewPassword}})
-	r.shell(t, &recoveryStep{section: "5", blocks: []int{3}, values: values, typed: []string{e2eNewPassword}})
+	if !r.fresh {
+		// The rules refuse the new password, so alice cannot sign in yet.
+		r.fails(t, pageStep("5", "new_password").types(recoveryBlocked, recoveryBlocked), "password.blocked")
+		r.fails(t, pageStep("5", "new_password").types(e2eNewPassword, e2ePassword), "are not the same")
+		r.fails(t, pageStep("8", "sign_in").with("<user name>", "alice").types(recoveryBlocked),
+			"local-user.sign-in-failed")
+	}
 
-	r.cleanUp(t, options.usual, deleteNewUser)
+	r.passes(t, pageStep("5", "new_password").types(e2eNewPassword, e2eNewPassword), "The password is set.")
+
+	r.usualFresh(t)
+	r.passes(t, pageStep("8", "diff"), "The fresh step is as before.")
+	r.provesPassword(t, "alice", e2eNewPassword)
+
+	if !r.fresh && r.env.Store() == e2e.StoreSQLite {
+		r.serverDown(t)
+	}
+
+	r.passes(t, pageStep("8", "new-admin.json"), "The new user is deleted.")
+	r.endRecovery(t, true)
 
 	r.signsIn(t, "alice", e2eNewPassword, alice.subject)
 	r.refused(t, recoveryAdmin, "local-user.sign-in-failed")
@@ -455,8 +803,8 @@ func (r *recoveryRun) refused(t *testing.T, name, code string) {
 	}
 }
 
-// lostPasskey runs the rows of a lost passkey: steps 1, 2, 4, 6 and 8, and
-// step 3 with the fresh step on. The new account then takes a new passkey.
+// lostPasskey runs the row of a lost passkey: steps 1, 2, 3, 4, 6 and 8. The new
+// account then takes a new passkey.
 func (r *recoveryRun) lostPasskey(t *testing.T) {
 	t.Helper()
 
@@ -470,16 +818,20 @@ func (r *recoveryRun) lostPasskey(t *testing.T) {
 	old.send(t, http.MethodPost, "/api/dustpan/v1/me/passkeys/register/begin", "", asBrowser(csrf)).
 		want(t, "add a passkey to the old account", http.StatusForbidden, "mfa.fresh-step-required")
 
-	options := r.freshOptions()
+	r.temporaryAdministrator(t)
+	r.freshOff(t)
+	person := r.newUser(t)
+	r.newAdministrator(t)
 
-	r.temporaryAdministrator(t, options.open)
-	person := r.newAdministrator(t)
+	r.passes(t, pageStep("6", "-X DELETE").with("<principal ID>", alice.principal))
 
-	r.shell(t, &recoveryStep{
-		section: "6", blocks: []int{0}, values: map[string]string{"<principal ID>": alice.principal}, typed: nil,
-	})
+	r.usualFresh(t)
+	r.passes(t, pageStep("8", "diff"), "The fresh step is as before.")
+	r.provesPassword(t, recoveryAdmin, e2ePassword)
 
-	r.cleanUp(t, options.usual)
+	// The session of the new administrator can end the recovery too.
+	r.passes(t, pageStep("8", "temp_api() {", "TEMP_ADMIN="), "The temporary administrator is deleted.")
+	r.passes(t, pageStep("8", "rm -r"))
 	r.refused(t, "alice", "local-user.sign-in-failed")
 
 	next, csrf := r.signsIn(t, recoveryAdmin, e2ePassword, person.Subject)
@@ -499,27 +851,27 @@ func (r *recoveryRun) credential(t *testing.T, principalID string) *webauthntest
 	return cred
 }
 
-// lostGrant runs the rows of a provider that works: steps 1, 2, 7 and 8, and
-// step 3 with the fresh step on.
+// lostGrant runs the row of a provider that works: steps 1, 2, 3, 7 and 8.
 func (r *recoveryRun) lostGrant(t *testing.T) {
 	t.Helper()
 
 	r.enableFreshStep(t)
-
-	options := r.freshOptions()
-	r.temporaryAdministrator(t, options.open)
+	r.temporaryAdministrator(t)
 
 	b := newBrowser(t, r.env)
 	person := b.signIn(t)
-
 	id := r.principalOf(t, person.Subject)
+	grant := pageStep("7", `"principal:<principal ID>"`).with("<principal ID>", id)
 
-	r.wantOutput(t, &recoveryStep{section: "7", blocks: []int{0}, values: nil, typed: nil}, id)
-	r.wantOutput(t, &recoveryStep{
-		section: "7", blocks: []int{1}, values: map[string]string{"<principal ID>": id}, typed: nil,
-	}, `"role": "site-administrator"`)
+	r.passes(t, pageStep("7", ".principals[]"), id)
+	r.fails(t, grant, "mfa.fresh-step-required")
+	r.freshOff(t)
+	r.passes(t, grant, `"role": "site-administrator"`)
 
-	r.cleanUp(t, options.usual)
+	r.usualFresh(t)
+	r.passes(t, pageStep("8", "diff"), "The fresh step is as before.")
+	b.wantGrants(t)
+	r.endRecovery(t, false)
 	b.wantGrants(t)
 }
 
@@ -562,26 +914,34 @@ func (r *recoveryRun) brokenProvider(t *testing.T) {
 	}
 
 	r.enableFreshStep(t)
+	r.temporaryAdministrator(t)
 
 	var restore func()
 
-	r.temporaryAdministrator(t, func() {
+	r.restart(t, func() {
 		restore = r.env.DropSignInFlags(t)
 
 		r.env.SetFreshAuthEnabled("false")
 	})
+	r.newUser(t)
 	r.newAdministrator(t)
 
-	r.cleanUp(t, func() { restore(); r.env.SetFreshAuthEnabled("") }, deleteNewUser)
+	r.restart(t, func() { restore(); r.env.SetFreshAuthEnabled("") })
+	r.passes(t, pageStep("8", "diff"), "The fresh step is as before.")
 
 	b := newBrowser(t, r.env)
 	b.signIn(t)
+	b.wantGrants(t)
+
+	r.passes(t, pageStep("8", "new-admin.json"), "The new user is deleted.")
+	r.endRecovery(t, false)
 	b.wantGrants(t)
 	r.refused(t, recoveryAdmin, "local-user.password-sign-in-off")
 }
 
 // brokenStoredProvider runs the row of a broken provider that an administrator
-// made with the API: the request of step 3 disables it.
+// made with the API: step 3 disables it and step 8 enables it. The test
+// provider does not answer, so the run has no sign-in of its administrator.
 func (r *recoveryRun) brokenStoredProvider(t *testing.T) {
 	t.Helper()
 
@@ -592,15 +952,14 @@ func (r *recoveryRun) brokenStoredProvider(t *testing.T) {
 	}
 
 	r.refused(t, "alice", "local-user.password-sign-in-off")
-	r.temporaryAdministrator(t, nil)
-	r.wantOutput(t, &recoveryStep{section: "3", blocks: []int{0}, values: nil, typed: nil},
-		`"id": "`+e2e.StoredSignInProvider+`"`)
-	r.wantOutput(t, &recoveryStep{
-		section: "3", blocks: []int{1}, values: map[string]string{"<provider>": e2e.StoredSignInProvider}, typed: nil,
-	}, `"enabled": false`)
+	r.temporaryAdministrator(t)
+	r.passes(t, pageStep("3", ".providers[]"), `"id": "`+e2e.StoredSignInProvider+`"`)
+	r.passes(t, pageStep("3", "enabled: false").with("<provider>", e2e.StoredSignInProvider), `"enabled": false`)
 
-	person := r.newAdministrator(t)
+	r.newUser(t)
+	r.newAdministrator(t)
 
-	r.cleanUp(t, nil)
-	r.signsIn(t, recoveryAdmin, e2ePassword, person.Subject)
+	r.passes(t, pageStep("8", "enabled: true").with("<provider>", e2e.StoredSignInProvider), `"enabled": true`)
+	r.refused(t, recoveryAdmin, "local-user.password-sign-in-off")
+	r.endRecovery(t, false)
 }
