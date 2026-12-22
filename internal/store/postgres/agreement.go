@@ -49,7 +49,10 @@ func (s *Store) RecordSigningKey(
 		added = true
 
 		return true, q.InsertAuditSigningKey(ctx, db.InsertAuditSigningKeyParams{
-			KeyID: row.ID, PublicKey: row.PublicKey, RecordedAtMs: codec.Millis(row.RecordedAt), RecordedBy: row.RecordedBy,
+			KeyID:        row.ID,
+			PublicKey:    row.PublicKey,
+			RecordedAtMs: codec.Millis(row.RecordedAt),
+			RecordedBy:   row.RecordedBy,
 		})
 	})
 	if err != nil {

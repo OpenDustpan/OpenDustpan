@@ -309,3 +309,37 @@ func TestAgreementChangedRow(t *testing.T) {
 		t.Errorf("Plan = %+v, %v, want ErrInvalidAgreement", plan, err)
 	}
 }
+
+// TestStoredTokenHashingHostile reads rows that a person changed. A cost
+// outside the range of its field never becomes another cost.
+func TestStoredTokenHashingHostile(t *testing.T) {
+	t.Parallel()
+
+	salt := make([]byte, installation.MinTokenSaltBytes)
+
+	if _, err := installation.StoredTokenHashing(salt, 19456, 2, 1); err != nil {
+		t.Fatalf("read a good row: %v", err)
+	}
+
+	cases := []struct {
+		name                            string
+		salt                            []byte
+		memory, iterations, parallelism int64
+	}{
+		{name: "memory below 0", salt: salt, memory: -1, iterations: 2, parallelism: 1},
+		{name: "memory over 32 bits", salt: salt, memory: 1<<32 + 19456, iterations: 2, parallelism: 1},
+		{name: "iterations below 0", salt: salt, memory: 19456, iterations: -1, parallelism: 1},
+		{name: "iterations over 32 bits", salt: salt, memory: 19456, iterations: 1<<32 + 2, parallelism: 1},
+		{name: "parallelism below 0", salt: salt, memory: 19456, iterations: 2, parallelism: -1},
+		{name: "parallelism over 8 bits", salt: salt, memory: 19456, iterations: 2, parallelism: 257},
+		{name: "cost of 0", salt: salt, memory: 0, iterations: 2, parallelism: 1},
+		{name: "short salt", salt: salt[1:], memory: 19456, iterations: 2, parallelism: 1},
+	}
+
+	for _, tc := range cases {
+		_, err := installation.StoredTokenHashing(tc.salt, tc.memory, tc.iterations, tc.parallelism)
+		if !errors.Is(err, installation.ErrInvalidAgreement) {
+			t.Errorf("%s: error = %v, want ErrInvalidAgreement", tc.name, err)
+		}
+	}
+}

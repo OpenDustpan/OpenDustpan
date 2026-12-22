@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
-	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/internal/store/schema"
+	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -52,7 +52,10 @@ func (s *Store) RecordSigningKey(
 		added = true
 
 		return true, q.InsertAuditSigningKey(ctx, db.InsertAuditSigningKeyParams{
-			KeyID: row.ID, PublicKey: row.PublicKey, RecordedAtMs: codec.Millis(row.RecordedAt), RecordedBy: row.RecordedBy,
+			KeyID:        row.ID,
+			PublicKey:    row.PublicKey,
+			RecordedAtMs: codec.Millis(row.RecordedAt),
+			RecordedBy:   row.RecordedBy,
 		})
 	})
 	if err != nil {

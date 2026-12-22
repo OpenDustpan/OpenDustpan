@@ -78,7 +78,7 @@ No route has paging or an ETag: the lists are short.
 Stored schema, the same in both dialects (`BIGINT` and `bytea` on PostgreSQL, `INTEGER` and `BLOB` on SQLite). Each table is a control table:
 
 - `audit_signing_keys`: `key_id` text primary key, `public_key` text unique, `recorded_at_ms`, `recorded_by` text.
-- `bootstrap_tokens`: `id` text primary key, `position` 1 to 32, `verifier` text unique, `recorded_at_ms`, `recorded_by` text. Index on `position`.
+- `bootstrap_tokens`: `id` text primary key, `position` 1 to 32, `verifier` text unique, `recorded_at_ms`, `recorded_by` text. No index on `position`: a start reads all rows, and there are at most 256.
 - `bootstrap_token_hashing`: `id` 1 primary key, `salt`, `memory_kib`, `iterations`, `parallelism`.
 
 Errors of the start:

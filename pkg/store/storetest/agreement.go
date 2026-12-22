@@ -321,7 +321,13 @@ func testAgreementKeyDelete(t *testing.T, s AgreementStore) {
 
 func agreementHashing(fill byte) installation.TokenHashing {
 	return installation.TokenHashing{
-		Salt: bytes.Repeat([]byte{fill}, installation.MinTokenSaltBytes), MemoryKiB: 19456, Iterations: 2, Parallelism: 1,
+		Salt: bytes.Repeat(
+			[]byte{fill},
+			installation.MinTokenSaltBytes,
+		),
+		MemoryKiB:   19456,
+		Iterations:  2,
+		Parallelism: 1,
 	}
 }
 
@@ -477,7 +483,14 @@ func testAgreementHostile(t *testing.T, s AgreementStore) {
 			t.Errorf("delete signing key %q = %v, want ErrInvalidAgreement", id, err)
 		}
 
-		if err := s.DeleteBootstrapToken(ctx, id, agreementEntry(2)); !errors.Is(err, installation.ErrInvalidAgreement) {
+		if err := s.DeleteBootstrapToken(
+			ctx,
+			id,
+			agreementEntry(2),
+		); !errors.Is(
+			err,
+			installation.ErrInvalidAgreement,
+		) {
 			t.Errorf("delete token %q = %v, want ErrInvalidAgreement", id, err)
 		}
 	}
@@ -486,7 +499,14 @@ func testAgreementHostile(t *testing.T, s AgreementStore) {
 		agreementTokenUse(), agreementTokenUse("v'"), agreementTokenUse("vz", "vz"),
 		{Instance: "i-1\nlevel=ERROR", Verifiers: []string{"vz"}},
 	} {
-		if _, err := s.RecordBootstrapTokens(ctx, use, agreementEntry(2)); !errors.Is(err, installation.ErrInvalidAgreement) {
+		if _, err := s.RecordBootstrapTokens(
+			ctx,
+			use,
+			agreementEntry(2),
+		); !errors.Is(
+			err,
+			installation.ErrInvalidAgreement,
+		) {
 			t.Errorf("record tokens %+v = %v, want ErrInvalidAgreement", use, err)
 		}
 	}
@@ -569,5 +589,74 @@ func testAgreementUnavailable(t *testing.T, s AgreementStore) {
 				t.Errorf("%s on a closed store: error %q holds driver text %q", name, err, text)
 			}
 		}
+	}
+}
+
+// CheckAgreementRestore proves that a restore keeps the live record: stage
+// stages a backup of s, and apply puts it in the place of the live database.
+// Without it, a restore could bring a removed key back or forget a new one.
+func CheckAgreementRestore(t *testing.T, s AgreementStore, stage, apply func()) {
+	t.Helper()
+
+	recordAgreementKey(t, s, agreementKeyUse(1), 0)
+	recordAgreementTokens(t, s, 0, "a", "b")
+
+	if _, err := s.KeepTokenHashing(t.Context(), agreementHashing(1)); err != nil {
+		t.Fatalf("keep the token hashing: %v", err)
+	}
+
+	stage()
+
+	recordAgreementKey(t, s, agreementKeyUse(2, 1), 1)
+	recordAgreementTokens(t, s, 1, "a", "b", "c")
+
+	apply()
+
+	requireAgreementKeys(t, s, 1, 2)
+	requireAgreementPositions(t, s, 1, 2, 3)
+
+	kept, err := s.KeepTokenHashing(t.Context(), agreementHashing(9))
+	if err != nil {
+		t.Fatalf("read the token hashing after the restore: %v", err)
+	}
+
+	if want := agreementHashing(1); !bytes.Equal(kept.Salt, want.Salt) {
+		t.Fatal("the restore changed the salt of the installation")
+	}
+}
+
+// AgreementRowCase is one row that the schema itself must refuse or take.
+type AgreementRowCase struct {
+	Name string
+	// Insert is a statement that needs no placeholder in both dialects.
+	Insert string
+	OK     bool
+}
+
+// AgreementRowCases returns rows that a caller writes past every check of the
+// store, in order. Only the constraints of the tables are left to refuse them.
+func AgreementRowCases() []AgreementRowCase {
+	key := func(id, public string) string {
+		return "INSERT INTO audit_signing_keys (key_id, public_key, recorded_at_ms, recorded_by) VALUES ('" +
+			id + "', '" + public + "', 1, 'server-a')"
+	}
+	token := func(id, position, verifier string) string {
+		return "INSERT INTO bootstrap_tokens (id, position, verifier, recorded_at_ms, recorded_by) VALUES ('" +
+			id + "', " + position + ", '" + verifier + "', 1, 'server-a')"
+	}
+	idA, idB := strings.Repeat("a", 16), strings.Repeat("b", 16)
+	public, other := strings.Repeat("A", 44), strings.Repeat("B", 44)
+
+	return []AgreementRowCase{
+		{Name: "a signing key", Insert: key(idA, public), OK: true},
+		{Name: "the same key ID again", Insert: key(idA, other), OK: false},
+		{Name: "the same public key again", Insert: key(idB, public), OK: false},
+		{Name: "a short key ID", Insert: key("ab", other), OK: false},
+		{Name: "a short public key", Insert: key(idB, "AB"), OK: false},
+		{Name: "a token", Insert: token("bat-1", "1", "va"), OK: true},
+		{Name: "the same token at another position", Insert: token("bat-2", "2", "va"), OK: false},
+		{Name: "position 0", Insert: token("bat-3", "0", "vb"), OK: false},
+		{Name: "position 33", Insert: token("bat-4", "33", "vb"), OK: false},
+		{Name: "an empty verifier", Insert: token("bat-5", "1", ""), OK: false},
 	}
 }

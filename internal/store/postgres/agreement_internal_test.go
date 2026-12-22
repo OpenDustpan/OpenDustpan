@@ -1,0 +1,35 @@
+package postgres
+
+import (
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/store/storetest"
+)
+
+// TestRestoreKeepsAgreement proves that a restore keeps the live record of the
+// signing keys, the admin tokens and the salt.
+func TestRestoreKeepsAgreement(t *testing.T) {
+	t.Parallel()
+
+	s, _ := openHousekeepingStore(t)
+
+	storetest.CheckAgreementRestore(t, s, func() { stageExport(t, s) }, func() {
+		if err := s.ApplyStaging(t.Context()); err != nil {
+			t.Fatalf("apply the staged restore: %v", err)
+		}
+	})
+}
+
+// TestAgreementConstraints sends rows past every check of the store. The
+// constraints of the tables refuse them alone.
+func TestAgreementConstraints(t *testing.T) {
+	t.Parallel()
+
+	s, _ := openHousekeepingStore(t)
+
+	for _, tc := range storetest.AgreementRowCases() {
+		if _, err := s.pool.Exec(t.Context(), tc.Insert); (err == nil) != tc.OK {
+			t.Errorf("insert %s = %v, want success: %t", tc.Name, err, tc.OK)
+		}
+	}
+}
