@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/faultlog"
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/consolesignin"
@@ -888,7 +889,7 @@ func (h *Handler) renewSession(
 
 // refuseRenewal writes the audit entry e of a session that got no new cookie
 // after a change of a credential. A refusal of the store is a denial with its
-// reason. Each other error is a failure, and its text goes to the log only.
+// reason. Each other error is a failure: the log gets its cause class only.
 func (h *Handler) refuseRenewal(ctx context.Context, e audit.Entry, caller *sessionCaller, err error) {
 	e.At, e.Namespace, e.Kind = h.now(), audit.ServerScope, audit.KindChange
 	e.Object = session.FullRef(caller.Match.Owner.ID, caller.Match.Session.ID)
@@ -904,7 +905,8 @@ func (h *Handler) refuseRenewal(ctx context.Context, e audit.Entry, caller *sess
 	}
 
 	if e.Outcome == audit.OutcomeFailure {
-		h.logger.ErrorContext(ctx, "renew the session after a credential change", slog.String("error", err.Error()))
+		faultlog.LogFault(ctx, h.logger,
+			"session renewal failed after a credential change", faultlog.Cause(err), "session.renew")
 	}
 
 	if _, appendErr := h.audit.AppendServer(ctx, e); appendErr != nil {
