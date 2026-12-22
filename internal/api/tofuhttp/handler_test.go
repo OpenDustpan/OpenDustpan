@@ -1076,6 +1076,7 @@ func TestManualLockRefusalIsNotHidden(t *testing.T) {
 			Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: nil,
 		}),
 		StateGuard: stategate.Off("the test keeps no gates"), Placer: testPlacer(),
+		AddressGate: nil,
 	})
 	if err != nil {
 		t.Fatalf("new handler: %v", err)
