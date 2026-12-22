@@ -1,8 +1,6 @@
 package githubfake
 
 import (
-	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,7 +33,8 @@ func (f *Fake) AddGitRepo(tb testing.TB, fullName string) *GitRepo {
 		tb.Fatalf("make the repository: %v", err)
 	}
 
-	r.git(tb, r.dir, "init", "--quiet", "--bare", "--initial-branch="+DefaultBranch, ".")
+	r.git(tb, r.dir, exec.CommandContext(tb.Context(), "git", "init", "--quiet", "--bare",
+		"--initial-branch="+DefaultBranch, "."))
 
 	if _, err := f.AddRepo(fullName, nil); err != nil {
 		tb.Fatalf("add the repository: %v", err)
@@ -65,10 +64,11 @@ func (r *GitRepo) Commit(tb testing.TB, files map[string]string) string {
 		}
 	}
 
-	r.git(tb, work, "add", "--all", ".")
-	r.git(tb, work, "commit", "--quiet", "--allow-empty", "-m", "change")
+	ctx := tb.Context()
+	r.git(tb, work, exec.CommandContext(ctx, "git", "add", "--all", "."))
+	r.git(tb, work, exec.CommandContext(ctx, "git", "commit", "--quiet", "--allow-empty", "-m", "change"))
 
-	id := strings.TrimSpace(r.git(tb, work, "rev-parse", "HEAD"))
+	id := strings.TrimSpace(r.git(tb, work, exec.CommandContext(ctx, "git", "rev-parse", "HEAD")))
 	if err := r.fake.PushID(r.name, DefaultBranch, id); err != nil {
 		tb.Fatalf("push the commit: %v", err)
 	}
@@ -76,12 +76,11 @@ func (r *GitRepo) Commit(tb testing.TB, files map[string]string) string {
 	return id
 }
 
-// git runs git on the repository with the work tree dir, a fixed identity and no
+// git runs cmd on the repository with the work tree dir, a fixed identity and no
 // configuration of the machine.
-func (r *GitRepo) git(tb testing.TB, dir string, args ...string) string {
+func (r *GitRepo) git(tb testing.TB, dir string, cmd *exec.Cmd) string {
 	tb.Helper()
 
-	cmd := exec.CommandContext(context.WithoutCancel(tb.Context()), "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
@@ -95,7 +94,7 @@ func (r *GitRepo) git(tb testing.TB, dir string, args ...string) string {
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		tb.Fatalf("git %s: %v\n%s", fmt.Sprint(args), err, out)
+		tb.Fatalf("%s: %v\n%s", strings.Join(cmd.Args, " "), err, out)
 	}
 
 	return string(out)

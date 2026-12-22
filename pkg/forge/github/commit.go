@@ -748,13 +748,15 @@ type refRequest struct {
 	SHA string `json:"sha"`
 }
 
-// refAnswer is the part of the answer for a branch that the adapter reads.
+// refAnswer is the part of the answer for a branch or a tag that the adapter reads.
 type refAnswer struct {
+	Ref    string    `json:"ref"`
 	Object refObject `json:"object"`
 }
 
 type refObject struct {
-	SHA string `json:"sha"`
+	SHA  string `json:"sha"`
+	Type string `json:"type"`
 }
 
 // refStatus maps the status of the call that makes a branch. GitHub answers
@@ -823,6 +825,12 @@ func (f *gitHub) headOfBranch(
 	var head refAnswer
 	if decodeErr := decode(resp.body, &head); decodeErr != nil {
 		return "", decodeErr
+	}
+
+	// The answer must be the one for this branch: a caller trusts the commit
+	// because the branch holds it.
+	if head.Ref != "refs/heads/"+branch {
+		return "", forge.Unavailable(0, "GitHub gave an answer for another ref")
 	}
 
 	if forge.ValidateCommitID(head.Object.SHA) != nil {

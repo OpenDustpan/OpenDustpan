@@ -122,6 +122,90 @@ func (f *gitHub) BranchHead(ctx context.Context, repo, branch string) (string, e
 	return head, nil
 }
 
+// maxTagDepth is the most annotated tags that TagCommit follows. A tag of a tag is
+// rare.
+const maxTagDepth = 5
+
+// The types of the object of a tag that TagCommit reads.
+const (
+	objectCommit = "commit"
+	objectTag    = "tag"
+)
+
+// TagCommit returns the commit ID of the tag with exactly this name. A branch, a
+// commit ID, a pull request and a revision expression are not tags: they give
+// forge.ErrNotFound, also when Head finds a commit for them.
+func (f *gitHub) TagCommit(ctx context.Context, repo, tag string) (string, error) {
+	r, err := splitRepo(repo)
+	if err != nil {
+		return "", err
+	}
+
+	if refErr := validateRef(tag); refErr != nil {
+		return "", refErr
+	}
+
+	bearer, err := f.readBearer(ctx, r)
+	if err != nil {
+		return "", err
+	}
+
+	at, err := f.refOf(ctx, r, bearer, "/git/ref/tags/"+escapePath(tag))
+	if err != nil {
+		return "", f.forget(r, err)
+	}
+
+	if at.Ref != "refs/tags/"+tag {
+		return "", forge.Unavailable(0, "GitHub gave an answer for another ref")
+	}
+
+	return f.peel(ctx, r, bearer, at.Object)
+}
+
+// peel follows the annotated tags from obj to their commit.
+func (f *gitHub) peel(ctx context.Context, r repoName, bearer string, obj refObject) (string, error) {
+	for range maxTagDepth {
+		// The ID of a tag object has the form of a commit ID. It goes into the path
+		// of the next call.
+		if forge.ValidateCommitID(obj.SHA) != nil {
+			return "", forge.Unavailable(0, "GitHub gave an answer with no commit")
+		}
+
+		switch obj.Type {
+		case objectCommit:
+			return obj.SHA, nil
+		case objectTag:
+			next, err := f.refOf(ctx, r, bearer, "/git/tags/"+obj.SHA)
+			if err != nil {
+				return "", f.forget(r, err)
+			}
+
+			obj = next.Object
+		default:
+			return "", fmt.Errorf("%w: the tag does not point to a commit", forge.ErrNotFound)
+		}
+	}
+
+	return "", fmt.Errorf("%w: the tag has too many levels", forge.ErrNotFound)
+}
+
+// refOf reads the answer for a ref or for a tag object at path of the repository.
+func (f *gitHub) refOf(ctx context.Context, r repoName, bearer, path string) (refAnswer, error) {
+	var out refAnswer
+
+	resp, err := f.send(ctx, call{
+		method: http.MethodGet, path: r.path() + path, bearer: bearer, body: nil, status: f.notFound, oversize: nil,
+		target: "",
+	})
+	if err != nil {
+		return out, err
+	}
+
+	err = decode(resp.body, &out)
+
+	return out, err
+}
+
 // commitAnswer is the part of the commit answer that Head reads.
 type commitAnswer struct {
 	SHA    string         `json:"sha"`

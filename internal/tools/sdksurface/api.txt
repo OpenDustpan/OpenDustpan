@@ -1082,6 +1082,7 @@ const pkg/job.EventReplan pkg/job.Event = "replan"
 const pkg/job.EventStateObserved pkg/job.Event = "state-observed"
 const pkg/job.ExecutorRunner pkg/job.ExecutorKind = "runner"
 const pkg/job.ExecutorWriteBack pkg/job.ExecutorKind = "write-back"
+const pkg/job.FailedSourceStartWindow time.Duration = 60000000000
 const pkg/job.GateApproval pkg/job.GateType = "approval"
 const pkg/job.GateConfirmation pkg/job.GateType = "confirmation"
 const pkg/job.GateOpen pkg/job.GateStatus = "open"
@@ -1115,6 +1116,8 @@ const pkg/job.MaxEditKeys untyped int = 256
 const pkg/job.MaxEdits untyped int = 64
 const pkg/job.MaxEnv untyped int = 128
 const pkg/job.MaxExitCode untyped int = 255
+const pkg/job.MaxFailedSourceStartsPerNamespace untyped int = 30
+const pkg/job.MaxFailedSourceStartsPerPrincipal untyped int = 10
 const pkg/job.MaxFreezePage untyped int = 500
 const pkg/job.MaxIdempotencyKey untyped int = 255
 const pkg/job.MaxLabelKeyLength untyped int = 63
@@ -2955,6 +2958,8 @@ func (*pkg/job.RefNotFoundError).Unwrap() error
 func (*pkg/job.SourceFilterError).Error() string
 func (*pkg/job.SourceFilterError).Text() string
 func (*pkg/job.SourceFilterError).Unwrap() []error
+func (*pkg/job.SourceLimitError).Error() string
+func (*pkg/job.SourceLimitError).Unwrap() error
 func (*pkg/job.SourceUnavailableError).Error() string
 func (*pkg/job.SourceUnavailableError).Unwrap() error
 func (*pkg/job.Spec).Changes() bool
@@ -6308,7 +6313,7 @@ type pkg/forge.Events interface{ParseEvent(ctx context.Context, r pkg/forge.Even
 type pkg/forge.File struct{Path string; Content []byte; BlobID string}
 type pkg/forge.FileChange struct{Path string; Content []byte; Delete bool}
 type pkg/forge.FileStatus string
-type pkg/forge.Files interface{BranchHead(ctx context.Context, repo string, branch string) (string, error); Compare(ctx context.Context, repo string, base string, head string, limit int64) (pkg/forge.Comparison, error); Head(ctx context.Context, repo string, ref string) (pkg/forge.Commit, error); ReadFile(ctx context.Context, repo string, commit string, filePath string, limit int64) (pkg/forge.File, error); Tree(ctx context.Context, repo string, commit string, dir string, limit int) ([]pkg/forge.TreeEntry, error)}
+type pkg/forge.Files interface{BranchHead(ctx context.Context, repo string, branch string) (string, error); Compare(ctx context.Context, repo string, base string, head string, limit int64) (pkg/forge.Comparison, error); Head(ctx context.Context, repo string, ref string) (pkg/forge.Commit, error); ReadFile(ctx context.Context, repo string, commit string, filePath string, limit int64) (pkg/forge.File, error); TagCommit(ctx context.Context, repo string, tag string) (string, error); Tree(ctx context.Context, repo string, commit string, dir string, limit int) ([]pkg/forge.TreeEntry, error)}
 type pkg/forge.Forge interface{Capabilities() pkg/forge.Capabilities; Check(ctx context.Context) (pkg/forge.Account, error); pkg/forge.Files; pkg/forge.Commits; pkg/forge.Reviews; pkg/forge.Tokens; pkg/forge.Events; pkg/forge.Rotation}
 type pkg/forge.Kind string
 type pkg/forge.MergeState string
@@ -6774,6 +6779,7 @@ type pkg/job.Service interface{Approve(ctx context.Context, a pkg/job.Actor, id 
 type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; RefProtected pkg/job.RefProtected; ResolveCommit func(ctx context.Context, e pkg/audit.Entry, ns pkg/namespace.Name, loc pkg/job.Location) (id string, branch bool, err error); SourceFilter func(ctx context.Context, ns pkg/namespace.Name) (pkg/source.Filter, error); Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs; Owners pkg/job.UnitOwnerReader; GroupNames pkg/job.GroupNames; MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard}
 type pkg/job.SourceFilterError struct{Namespace pkg/namespace.Name; Err error}
 type pkg/job.SourceKind string
+type pkg/job.SourceLimitError struct{After time.Duration}
 type pkg/job.SourceUnavailableError struct{After time.Duration}
 type pkg/job.SourceWrite struct{Job *pkg/job.Job; Dispatch *pkg/durable.StartRequest; Filter pkg/source.Filter; Fence pkg/namespace.Fence; Entries []pkg/audit.Entry}
 type pkg/job.Spec struct{Unit pkg/identity.Object; Operation pkg/job.Operation; Purpose pkg/job.Purpose; Executor pkg/job.ExecutorKind; Location pkg/job.Location; LocationSource pkg/job.LocationSource; Steps []pkg/job.Step; Pool string; Profile string; Edits []pkg/job.FileEdit; Delivery pkg/job.Delivery; Defaulted []string; RefProtected bool}
@@ -8568,6 +8574,7 @@ var pkg/job.ErrPolicyDenied error
 var pkg/job.ErrRefNotFound error
 var pkg/job.ErrSelfApproval error
 var pkg/job.ErrSourceFilterUnavailable error
+var pkg/job.ErrSourceLimit error
 var pkg/job.ErrSourceUnavailable error
 var pkg/job.ErrTooManyFreezes error
 var pkg/job.ErrTransition error

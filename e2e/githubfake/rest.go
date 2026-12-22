@@ -513,23 +513,25 @@ func (r *repo) changedBetween(mergeBase string, head *commit, req *http.Request)
 // refPrefix starts the full name of a branch.
 const refPrefix = "refs/heads/"
 
-// getRef answers a branch, by the path "heads/<name>".
+// getRef answers a branch or a tag, by the path "heads/<name>" or "tags/<name>".
 func (f *Fake) getRef(w http.ResponseWriter, r *http.Request) {
 	rp, ok := f.repoOf(w, r, levelNameRead)
 	if !ok {
 		return
 	}
 
-	name, isBranch := strings.CutPrefix(r.PathValue("ref"), "heads/")
+	kind, name, _ := strings.Cut(r.PathValue("ref"), "/")
 
-	head, found := rp.branches[name]
-	if !isBranch || !found {
+	head, found := map[string]map[string]string{"heads": rp.branches, "tags": rp.tags}[kind][name]
+	if !found {
 		f.message(w, http.StatusNotFound, "Not Found")
 
 		return
 	}
 
-	f.writeJSON(w, http.StatusOK, wireRef{Ref: refPrefix + name, Object: wireRefObject{SHA: head, Type: "commit"}})
+	f.writeJSON(w, http.StatusOK, wireRef{
+		Ref: "refs/" + kind + "/" + name, Object: wireRefObject{SHA: head, Type: "commit"},
+	})
 }
 
 // collides reports whether a branch is on the path of name: GitHub cannot

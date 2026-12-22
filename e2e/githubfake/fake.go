@@ -43,6 +43,7 @@
 //	PATCH  /repos/{owner}/{repo}/issues/comments/{id}  the text of a comment of the same account
 //	POST   /repos/{owner}/{repo}/issues/comments/{id}/reactions a reaction: 201 when new, 200 when it exists
 //	GET    /repos/{owner}/{repo}/git/ref/heads/{name}  one branch
+//	GET    /repos/{owner}/{repo}/git/ref/tags/{name}   one tag
 //	POST   /repos/{owner}/{repo}/git/refs              a new branch at a commit
 //	GET    /repos/{owner}/{repo}/contents/{path}?ref=  a file, or a directory listing
 //	GET    /repos/{owner}/{repo}/git/blobs/{sha}       a blob
