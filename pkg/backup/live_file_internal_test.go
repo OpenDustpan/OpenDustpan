@@ -29,6 +29,8 @@ func TestLiveFilesNamesStateFirst(t *testing.T) {
 		[]map[string]any{{"id": "sv-1", "workspace_id": "ws-1", "serial": int64(7)}},
 	)
 
+	f.writeFixtureTable(t, "registry_releases", nil)
+
 	root := "namespaces/" + f.nsID + "/"
 	for i := range 120 {
 		f.manifest.Damaged = append(
@@ -51,8 +53,8 @@ func TestLiveFilesNamesStateFirst(t *testing.T) {
 	}
 
 	want := []string{
-		`state of workspace "net?\"x" in namespace "acme", version sv-1 (serial 7)`,
 		`state of workspace "ws-gone" in namespace "acme", version sv-gone (serial 0)`,
+		`state of workspace "net?\"x" in namespace "acme", version sv-1 (serial 7)`,
 	}
 	for i, text := range want {
 		if files[i].Text != text {
@@ -246,5 +248,110 @@ func TestFindingsAuditObjectFitsAnEvent(t *testing.T) {
 		if !strings.Contains(object, found.Files[0].Text) || !strings.HasSuffix(object, " more") {
 			t.Fatalf("event = %q, want the first file and the count of the others", object)
 		}
+	}
+}
+
+// TestRegistryFilesAreNamedFromTheRows proves that the release of a damaged
+// registry file comes from the release rows of the backup, that a different
+// manifest only sets a mark, and that rows that do not decode are corrupt.
+func TestRegistryFilesAreNamedFromTheRows(t *testing.T) {
+	t.Parallel()
+
+	hash := strings.Repeat("a", 64)
+	row := func(name, stored string) map[string]any {
+		return map[string]any{"kind": "module", "name": name, "version": "1.0.0", "stored_files_json": stored}
+	}
+	stored := `[{"sha256":"` + hash + `","size":1,"md5":""}]`
+
+	var many []map[string]any
+	for range MaxReleasesOfFile + 2 {
+		many = append(many, row("net", stored))
+	}
+
+	named := `file of registry release "net" version "1.0.0" in namespace "acme"`
+	differs := ", and the manifest of the backup names another release"
+
+	for _, tc := range []struct {
+		name, listed, want string
+		rows               []map[string]any
+	}{
+		{name: "the manifest agrees", listed: "net", rows: []map[string]any{row("net", stored)}, want: named},
+		{name: "a wrong name", listed: "harmless", rows: []map[string]any{row("net", stored)}, want: named + differs},
+		{name: "a control character", listed: "a\nb", rows: []map[string]any{row("net", stored)}, want: named + differs},
+		{
+			name: "two releases share the file", listed: "vpc",
+			rows: []map[string]any{row("net", stored), row("vpc", stored)}, want: `file of registry release "net" version "1.0.0", "vpc" version "1.0.0" in namespace "acme"`,
+		},
+		{
+			name: "no row names the file", listed: "harmless", rows: []map[string]any{row("net", "")},
+			want: `registry file that no release of the backup names in namespace "acme"`,
+		},
+		{
+			name: "more releases than the limit", listed: "net", rows: many,
+			want: "file of registry release " + strings.Repeat(`"net" version "1.0.0", `, MaxReleasesOfFile-1) +
+				`"net" version "1.0.0" and 2 more in namespace "acme"`,
+		},
+		{name: "a row that does not decode", listed: "net", rows: []map[string]any{row("net", "{")}, want: ""},
+		{name: "a hash that is not valid", listed: "net", rows: []map[string]any{row("net", `[{"sha256":"../x"}]`)}, want: ""},
+	} {
+		f := newJobsFixture(t, nil)
+		for _, r := range tc.rows {
+			r["namespace_id"] = f.nsID
+		}
+
+		f.writeFixtureTable(t, "registry_releases", tc.rows)
+		f.manifest.Damaged = []DamagedBlob{entryOf("namespaces/"+f.nsID+"/registry/sha256/"+hash, DamageMissing)}
+		f.manifest.RegistryFiles = map[string]RegistryFileSection{f.nsID: {
+			Version: RegistryFileSectionVersion,
+			Files:   []RegistryFileEntry{{SHA256: hash, Size: 1, Release: tc.listed, Version: "1.0.0"}},
+		}}
+
+		files, err := liveFilesOf(t.Context(), f.open, f.manifest)
+
+		switch {
+		case tc.want == "" && !errors.Is(err, ErrCorrupt):
+			t.Errorf("%s: liveFilesOf = %v, want ErrCorrupt", tc.name, err)
+		case tc.want == "":
+		case err != nil || len(files) != 1:
+			t.Errorf("%s: liveFilesOf = %+v, %v, want one file", tc.name, files, err)
+		case files[0].Text != tc.want:
+			t.Errorf("%s: text = %q, want %q", tc.name, files[0].Text, tc.want)
+		}
+	}
+}
+
+// TestLiveBlobsErrorNamesLostStateFirst proves that a stop at wrong bytes also
+// names a missing state, before the reason of the stop, and that the count of
+// the other states is a lower bound when the list of files is not complete.
+func TestLiveBlobsErrorNamesLostStateFirst(t *testing.T) {
+	t.Parallel()
+
+	state := func(name string, s DamageState) LiveFile {
+		file := liveFileOf(entryOf("namespaces/ns-a/tofu/"+name+"/sv-1/a1", s))
+		file.Text = file.describe()
+
+		return file
+	}
+	found := BlobFindings{Named: 900, Missing: 1, Damaged: 1, Keys: []string{"k"}, Files: []LiveFile{
+		state("ws-lost", DamageMissing), state("ws-bad", DamageMismatch),
+	}}
+
+	err := checkFindings(found, EffectiveMissingBlobLimit(), []string{"k"}, nil)
+	if err == nil || !errors.Is(err, ErrLiveBlobsDamaged) {
+		t.Fatalf("checkFindings = %v, want ErrLiveBlobsDamaged", err)
+	}
+
+	want := "lost state: " + found.Files[0].Text + " (missing); " + found.Files[1].Text + " (damaged). The backup before"
+	if !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "also found 1 live blobs missing") {
+		t.Fatalf("error = %q, want it to start with %q and to count the missing blob", err, want)
+	}
+
+	for range 5 {
+		found.Files = append(found.Files, state("ws-more", DamageMismatch))
+	}
+
+	found.Damaged = 500
+	if got := lostStateTexts(found, maxStateTexts); !strings.HasSuffix(got, "; and at least 4 more") {
+		t.Fatalf("lost state = %q, want a lower bound of 4 more", got)
 	}
 }

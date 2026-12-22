@@ -117,6 +117,9 @@ type devRun struct {
 	// notHeld is the damaged list of the restored backup, nil when it has
 	// none.
 	notHeld *BlobFindings
+	// nameNotHeld returns notHeld with the names of its files, nil when notHeld
+	// is nil. The stage step calls it after the stage.
+	nameNotHeld func(ctx context.Context) (BlobFindings, error)
 }
 
 // production reports whether the live installation is a production
@@ -160,7 +163,14 @@ func (s *RestoreService) devKinds(ctx context.Context, pinned pinnedManifest) (*
 		return nil, fmt.Errorf("read the installation kind of the live data: %w", installation.ErrUnavailable)
 	}
 
-	run := &devRun{live: live, backup: pinned.kind, report: emptyDevReport(), checkOnly: false, notHeld: nil}
+	run := &devRun{
+		live:        live,
+		backup:      pinned.kind,
+		report:      emptyDevReport(),
+		checkOnly:   false,
+		notHeld:     nil,
+		nameNotHeld: nil,
+	}
 
 	if live == installation.KindProduction && pinned.kind == installation.KindDev && !s.allowDev {
 		return nil, &devRefusalError{text: refusalSentence(reasonDevBackup, s.devHint)}

@@ -3,6 +3,7 @@ package client_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -100,14 +101,14 @@ func TestBackupCheckNamesTheLostFiles(t *testing.T) {
 	t.Setenv(client.AdminTokenEnvVar, "test-token")
 
 	srv := serveJSON(t, map[string]string{
-		"GET /api/dustpan/v1/backups/bkp-pre/check": `{"id":"bkp-pre","complete":true,"notHeld":` + lostFilesJSON + `}`,
+		"GET /api/dustpan/v1/backups/bkp-pre/check": `{"id":"bkp-pre","complete":false,"notHeld":` + lostFilesJSON + `}`,
 	})
 
 	var stdout, stderr bytes.Buffer
 
 	err := client.BackupCheck(t.Context(), []string{"--server", srv.URL, "--backup", "bkp-pre"}, &stdout, &stderr)
-	if err != nil {
-		t.Fatalf("check = %v, want nil", err)
+	if err == nil || !errors.Is(err, client.ErrBackupNotFull) {
+		t.Fatalf("check = %v, want ErrBackupNotFull", err)
 	}
 
 	if strings.Contains(stdout.String(), "backup bkp-pre is complete") {

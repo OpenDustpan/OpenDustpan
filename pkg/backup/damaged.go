@@ -351,42 +351,44 @@ func (e *LiveBlobsError) Error() string {
 		quoted = append(quoted, strconv.Quote(key))
 	}
 
-	keys := strings.Join(quoted, ", ")
-	state := e.stateText()
+	text := e.refusal(strings.Join(quoted, ", "))
 
+	// A lost state is the worst finding, so it comes first, also when the
+	// restore stops for another reason.
+	if state := lostStateTexts(e.Findings, maxStateTexts); state != "" {
+		return "lost state: " + state + ". T" + strings.TrimPrefix(text, "t")
+	}
+
+	return text
+}
+
+// refusal returns the reason of the stop, which names keys, and what a person
+// can do. It starts with "the backup".
+func (e *LiveBlobsError) refusal(keys string) string {
 	if errors.Is(e.Sentinel, ErrLiveBlobsMissing) {
 		return fmt.Sprintf("the backup before the restore found %d of %d live blobs missing, more than the limit "+
-			"of %d blobs, or %d percent when more than %d, first %s. %sThe restore changed no live data. Check the "+
+			"of %d blobs, or %d percent when more than %d, first %s. The restore changed no live data. Check the "+
 			"blob store setting of the server with opendustpan store check --target blobs: %s: %s",
-			e.Findings.Missing, e.Findings.Named, e.Limit.Count, e.Limit.Percent, e.Limit.PercentAbove, keys, state,
+			e.Findings.Missing, e.Findings.Named, e.Limit.Count, e.Limit.Percent, e.Limit.PercentAbove, keys,
 			ErrLiveBlobsMissing, ErrCorrupt)
+	}
+
+	missing := ""
+	if e.Findings.Missing > 0 {
+		missing = fmt.Sprintf("It also found %d live blobs missing. ", e.Findings.Missing)
 	}
 
 	return fmt.Sprintf("the backup before the restore found %d live blobs whose bytes do not match their "+
 		"records or do not open: %s. %sA restore never writes over a live blob, so it changed no live data. "+
-		"Put the good bytes back at these keys from a copy of the blob store, then run opendustpan restore "+
-		"again. Sealed bytes that do not open can also come from a wrong key-encryption key: %s: %s",
-		e.Findings.Damaged, keys, state, ErrLiveBlobsDamaged, ErrCorrupt)
+		"Put the good bytes back at these keys from a copy of the blob store, or move the wrong files away and "+
+		"keep them. The backup in the backup target holds a copy at blobs/<key>, and a restore of it writes a "+
+		"missing file back. Then run opendustpan restore again. Sealed bytes that do not open can also come from a wrong key-encryption key: %s: %s",
+		e.Findings.Damaged, keys, missing, ErrLiveBlobsDamaged, ErrCorrupt)
 }
 
-// maxStateTexts bounds the state files that a refusal names in its text. The
+// maxStateTexts bounds the state files that a refusal and a log line name. The
 // answer of the restore names more.
 const maxStateTexts = 3
-
-// stateText returns the sentence that names the lost state among the findings
-// of e, with a space at its end, or "" when no state is lost.
-func (e *LiveBlobsError) stateText() string {
-	damaged := errors.Is(e.Sentinel, ErrLiveBlobsDamaged)
-
-	texts := liveFileTexts(e.Findings.Files, maxStateTexts, func(f LiveFile) bool {
-		return f.Kind.isState() && (f.State == DamageMismatch) == damaged
-	})
-	if texts == "" {
-		return ""
-	}
-
-	return "Lost state: " + texts + ". "
-}
 
 // Is reports whether target is the sentinel of e or ErrCorrupt.
 func (e *LiveBlobsError) Is(target error) bool {

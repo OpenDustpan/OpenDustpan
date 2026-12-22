@@ -4010,6 +4010,21 @@
         ],
         "type": "object"
       },
+      "FileRelease": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ],
+        "type": "object"
+      },
       "FilterObjectBody": {
         "properties": {
           "id": {
@@ -6402,6 +6417,12 @@
           "kind": {
             "type": "string"
           },
+          "manifestDiffers": {
+            "type": "boolean"
+          },
+          "namesUnread": {
+            "type": "boolean"
+          },
           "namespace": {
             "type": "string"
           },
@@ -6412,8 +6433,18 @@
             "format": "int64",
             "type": "integer"
           },
+          "otherReleases": {
+            "format": "int64",
+            "type": "integer"
+          },
           "release": {
             "type": "string"
+          },
+          "releases": {
+            "items": {
+              "$ref": "#/components/schemas/FileRelease"
+            },
+            "type": "array"
           },
           "state": {
             "type": "string"

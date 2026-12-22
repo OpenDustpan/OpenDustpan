@@ -141,6 +141,10 @@ func BackupCheck(ctx context.Context, args []string, stdout, stderr io.Writer) e
 }
 
 func writeCheckVerdict(stdout io.Writer, id string, answer CheckBackupAnswer) error {
+	if !answer.Complete && answer.Error == "" && answer.NotHeld != nil {
+		return writeNotHeldVerdict(stdout, id, answer)
+	}
+
 	if !answer.Complete {
 		// The count goes to stdout before the verdict, so the error stays one line.
 		if _, err := io.WriteString(stdout, backupExpiryLine(answer.ExpiryCount)); err != nil {
@@ -149,17 +153,32 @@ func writeCheckVerdict(stdout io.Writer, id string, answer CheckBackupAnswer) er
 		return checkFailure(id, answer.Error)
 	}
 
-	verdict := "is complete"
-	if answer.NotHeld != nil {
-		verdict = "holds every object of its list, and is not a full copy of the live data"
-	}
-
 	line := backupExpiryLine(answer.ExpiryCount)
-	if _, err := fmt.Fprintf(stdout, "backup %s %s\n%s", id, verdict, line); err != nil {
+	if _, err := fmt.Fprintf(stdout, "backup %s is complete\n%s", id, line); err != nil {
 		return fmt.Errorf("write output: %w", err)
 	}
 
-	return writeLiveFindings(stdout, heldBy(id, "the backup"), answer.NotHeld)
+	return nil
+}
+
+// ErrBackupNotFull reports a backup before a restore that holds no copy of
+// some live files, because it found them missing or damaged. Each object that
+// it does hold is good, so a restore can use it.
+var ErrBackupNotFull = errors.New("backup is not complete: it holds no copy of some live files, " +
+	"and a restore of it leaves these files out")
+
+// writeNotHeldVerdict prints the files that the backup holds no copy of, and
+// returns ErrBackupNotFull.
+func writeNotHeldVerdict(stdout io.Writer, id string, answer CheckBackupAnswer) error {
+	if _, err := io.WriteString(stdout, backupExpiryLine(answer.ExpiryCount)); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+
+	if err := writeLiveFindings(stdout, heldBy(id, "the backup"), answer.NotHeld); err != nil {
+		return err
+	}
+
+	return fmt.Errorf("%s: %w", heldBy(id, "the backup"), ErrBackupNotFull)
 }
 
 // readBackupCheck asks the server to check the backup in its configured

@@ -625,8 +625,16 @@ func (s *Service) ReadManifest(ctx context.Context, id ID) (Manifest, error) {
 // that the backup holds no copy of, because the backup found them missing or
 // damaged: the counts, the first keys and the first files. Only a backup before
 // a restore can have such blobs. The findings of any other backup are empty.
+// For a backup of another schema version, the files have no names.
 func (s *Service) NotHeld(ctx context.Context, manifest Manifest) (BlobFindings, error) {
-	return namedFindings(ctx, s.target, manifest)
+	found, err := namedFindings(ctx, s.target, manifest)
+	if errors.Is(err, errTableShape) {
+		// A backup of another schema version has other columns, and only the
+		// restore refuses it. The keys and their IDs are still true.
+		return unnamedFindings(manifest), nil
+	}
+
+	return found, err
 }
 
 // PreserveAfterRestore re-records rec after a restore swap replaced the live
@@ -1217,9 +1225,13 @@ func (s *Service) backup(ctx context.Context, run backupRun) error {
 	}
 
 	if len(damaged) > 0 {
+		// The order puts a lost state first.
+		first := orderedLiveFiles(damaged)[0]
+
 		s.logger.WarnContext(ctx, "backup before a restore found live blobs that are missing or damaged",
 			slog.String("backup", id.String()), slog.Int("blobs", len(damaged)),
-			slog.String("first", truncateKey(damaged[0].Key)))
+			slog.String("first", first.Key), slog.String("kind", string(first.Kind)),
+			slog.String("state", string(first.State)))
 	}
 
 	return s.writeManifest(ctx, manifestInput{

@@ -251,7 +251,7 @@ func waitRestoreEnd(t *testing.T, c *servertest.Cluster, id string) restoreDoc {
 	t.Fatalf("restore %s did not end in time", id)
 
 	return restoreDoc{
-		ID: id, State: "", PreBackupID: "", Error: "", Warnings: nil, PreBackupFound: nil,
+		ID: id, State: "", PreBackupID: "", Error: "", Warnings: nil, PreBackupFound: nil, NotHeld: nil,
 		MissingBlobLimit: limitDoc{Count: 0, Percent: 0, PercentAbove: 0},
 		Cleanup:          cleanupDoc{Deferrals: 0, Limit: 0, LastWait: ""},
 	}
@@ -395,6 +395,20 @@ func TestRestoreWritesAMissingStateBlob(t *testing.T) {
 		mustNameState(t, path, getHeld(t, r.c, path), r.victim, string(backup.DamageMissing))
 	}
 
+	for id, want := range map[string]string{doc.PreBackupID: `"complete":false`, r.backupID: `"complete":true`} {
+		path := "/api/dustpan/v1/backups/" + id + "/check"
+		if status, body := r.c.Do(
+			t,
+			0,
+			http.MethodGet,
+			path,
+			"",
+		); status != http.StatusOK ||
+			!strings.Contains(body, want) {
+			t.Fatalf("GET %s: status %d, body %s, want %s", path, status, body, want)
+		}
+	}
+
 	first := "/api/dustpan/v1/backups/" + r.backupID
 	for _, path := range []string{first, first + "/check"} {
 		if held := getHeld(t, r.c, path); held != nil {
@@ -485,12 +499,59 @@ func TestRestoreStopsAtSealedStateThatDoesNotOpen(t *testing.T) {
 
 		mustNameState(t, tc.name, doc.PreBackupFound, r.victim, string(backup.DamageMismatch))
 
-		if !strings.Contains(doc.Error, "Lost state: "+doc.PreBackupFound.Files[0].Text) {
+		if !strings.Contains(doc.Error, doc.PreBackupFound.Files[0].Text+" (damaged). The backup") {
 			t.Fatalf("%s: error = %q, want the lost state", tc.name, doc.Error)
 		}
 
 		if got := readFile(t, r.root, r.victim); !bytes.Equal(got, tc.bytes) {
 			t.Fatalf("%s: live blob after the restore = %d bytes, want the bytes that it held", tc.name, len(got))
+		}
+	}
+}
+
+// TestRestoreNamesMissingStateAtAStopForDamagedState has both faults in one
+// backup, in both orders of the keys: one state blob is missing and the other
+// one has wrong bytes. The wrong bytes stop the restore. The error and the
+// stored findings name the missing state first.
+func TestRestoreNamesMissingStateAtAStopForDamagedState(t *testing.T) {
+	t.Parallel()
+
+	r := newDamagedRig(t, 2)
+	blobs := stateBlobs(t, r.root)
+	good := map[string][]byte{blobs[0]: readFile(t, r.root, blobs[0]), blobs[1]: readFile(t, r.root, blobs[1])}
+
+	for _, tc := range []struct{ missing, damaged string }{
+		{missing: blobs[0], damaged: blobs[1]},
+		{missing: blobs[1], damaged: blobs[0]},
+	} {
+		if err := r.root.WriteFile(tc.damaged, []byte("tampered"), 0o600); err != nil {
+			t.Fatalf("damage the live blob: %v", err)
+		}
+
+		if err := r.root.Remove(tc.missing); err != nil {
+			t.Fatalf("delete the live blob: %v", err)
+		}
+
+		doc := runRestore(t, r.c, r.backupID)
+		if doc.State != string(backup.RestoreFailed) || doc.PreBackupFound == nil ||
+			len(doc.PreBackupFound.Files) != 2 {
+			t.Fatalf("restore = %q (%s) %+v, want failed with two files", doc.State, doc.Error, doc.PreBackupFound)
+		}
+
+		first, second := doc.PreBackupFound.Files[0], doc.PreBackupFound.Files[1]
+		if first.Key != tc.missing || second.Key != tc.damaged {
+			t.Fatalf("files = %+v, want the missing state %s first", doc.PreBackupFound.Files, tc.missing)
+		}
+
+		want := "lost state: " + first.Text + " (missing); " + second.Text + " (damaged). The backup"
+		if !strings.Contains(doc.Error, want) {
+			t.Fatalf("error = %q, want %q", doc.Error, want)
+		}
+
+		for key, data := range good {
+			if err := r.root.WriteFile(key, data, 0o600); err != nil {
+				t.Fatalf("put the live blob back: %v", err)
+			}
 		}
 	}
 }

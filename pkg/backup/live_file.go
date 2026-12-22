@@ -3,6 +3,7 @@ package backup
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -70,7 +71,8 @@ type LiveFile struct {
 	// The name of a stack is <project>/<stack>.
 	UnitID string `json:"unitId,omitempty"`
 	Unit   string `json:"unit,omitempty"`
-	// Release is the name of the registry release.
+	// Release is the name of the registry release that names the file in the
+	// release rows of the backup. It is empty when no row names the file.
 	Release string `json:"release,omitempty"`
 	// Version is the ID of the state version or of the update, or the version
 	// of the release.
@@ -80,7 +82,29 @@ type LiveFile struct {
 	Number int64 `json:"number,omitempty"`
 	// ItemID is the ID of the job or of the item key.
 	ItemID string `json:"itemId,omitempty"`
+	// Releases names the releases whose rows name the file, at most
+	// MaxReleasesOfFile, in the order of the rows. Release and Version are the
+	// first of them. One file can belong to many versions.
+	Releases []FileRelease `json:"releases,omitempty"`
+	// OtherReleases counts the further releases whose rows name the file.
+	OtherReleases int `json:"otherReleases,omitempty"`
+	// ManifestDiffers is true when the manifest of the backup gives the
+	// registry file a release that no row gives it. The rows decide, because a
+	// restore writes them.
+	ManifestDiffers bool `json:"manifestDiffers,omitempty"`
+	// NamesUnread is true when this server cannot read the names, because the
+	// backup has another schema version. The IDs of the key stay.
+	NamesUnread bool `json:"namesUnread,omitempty"`
 }
+
+// FileRelease is a registry release that names a file.
+type FileRelease struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// MaxReleasesOfFile bounds the releases that a LiveFile names.
+const MaxReleasesOfFile = 10
 
 // liveFileOf returns the file of entry with the IDs that its key names. The
 // key decides the kind: a key of any other form is LiveFileOther.
@@ -88,6 +112,7 @@ func liveFileOf(entry DamagedBlob) LiveFile {
 	file := LiveFile{
 		Kind: LiveFileOther, State: entry.State, Key: truncateKey(entry.Key), Text: "", NamespaceID: "",
 		Namespace: "", UnitID: "", Unit: "", Release: "", Version: "", Number: 0, ItemID: "",
+		Releases: nil, OtherReleases: 0, ManifestDiffers: false, NamesUnread: false,
 	}
 
 	parts := strings.Split(entry.Key, "/")
@@ -129,6 +154,10 @@ func (f LiveFile) describe() string {
 	}
 
 	in := " in namespace " + quote(f.Namespace, f.NamespaceID)
+	if f.NamesUnread {
+		in += " (names not read: the backup has another schema version)"
+	}
+
 	version := cleanJobField(f.Version)
 
 	switch f.Kind {
@@ -147,12 +176,41 @@ func (f LiveFile) describe() string {
 	case LiveFileJobLog:
 		return "log of job " + quote("", f.ItemID) + in
 	case LiveFileRegistry:
-		return fmt.Sprintf("file of registry release %s version %s%s",
-			quote(f.Release, ""), quote(version, ""), in)
+		return f.describeRegistry(quote, in)
 	case LiveFileOther:
 	}
 
 	return "file of an unknown kind"
+}
+
+// describeRegistry returns the text of f, a registry file. It never holds a
+// text of the manifest: it only says that the manifest differs.
+func (f LiveFile) describeRegistry(quote func(name, id string) string, in string) string {
+	if f.NamesUnread {
+		return "file of a registry release" + in
+	}
+
+	if len(f.Releases) == 0 {
+		return "registry file that no release of the backup names" + in
+	}
+
+	names := make([]string, 0, len(f.Releases))
+	for _, release := range f.Releases {
+		names = append(names, quote(release.Name, "")+" version "+quote(release.Version, ""))
+	}
+
+	out := "file of registry release " + strings.Join(names, ", ")
+	if f.OtherReleases > 0 {
+		out += " and " + strconv.Itoa(f.OtherReleases) + " more"
+	}
+
+	out += in
+
+	if f.ManifestDiffers {
+		out += ", and the manifest of the backup names another release"
+	}
+
+	return out
 }
 
 // namedFindings returns the findings of manifest, as findingsOf does, with the
@@ -174,29 +232,59 @@ func namedFindings(ctx context.Context, target blob.Store, manifest Manifest) (B
 	return found, nil
 }
 
-// liveFilesOf returns the first MaxReportedLiveFiles files of the damaged list
-// of manifest: state first, then the other kinds, each in key order.
-func liveFilesOf(ctx context.Context, open PortableOpener, manifest Manifest) ([]LiveFile, error) {
-	files := make([]LiveFile, 0, len(manifest.Damaged))
-	releases := registryFileEntries(registryFileEntriesOf(manifest.RegistryFiles))
+// unnamedFindings returns the findings of manifest with the IDs that the keys
+// hold and no names.
+func unnamedFindings(manifest Manifest) BlobFindings {
+	found := findingsOf(manifest)
+	found.Files = orderedLiveFiles(manifest.Damaged)
 
-	for _, entry := range manifest.Damaged {
-		file := liveFileOf(entry)
+	for i := range found.Files {
+		found.Files[i].NamesUnread = true
+		found.Files[i].Text = found.Files[i].describe()
+	}
 
-		if release, ok := releases[entry.Key]; ok {
-			file.Release, file.Version = release.Release, release.Version
+	return found
+}
+
+// orderedLiveFiles returns the first MaxReportedLiveFiles files of damaged with
+// no names: missing state first, then damaged state, then the other kinds, each
+// in key order.
+func orderedLiveFiles(damaged []DamagedBlob) []LiveFile {
+	files := make([]LiveFile, 0, len(damaged))
+
+	for _, entry := range damaged {
+		files = append(files, liveFileOf(entry))
+	}
+
+	// 0 for missing state, 1 for damaged state, 2 for any other file.
+	class := func(f LiveFile) int {
+		switch {
+		case !f.Kind.isState():
+			return 2
+		case f.State != DamageMissing:
+			return 1
+		default:
+			return 0
 		}
-
-		files = append(files, file)
 	}
 
 	slices.SortStableFunc(files, func(a, b LiveFile) int {
-		return cmp.Compare(a.Kind.rank(), b.Kind.rank())
+		return cmp.Or(cmp.Compare(class(a), class(b)), cmp.Compare(a.Kind.rank(), b.Kind.rank()))
 	})
 
-	files = files[:min(len(files), MaxReportedLiveFiles)]
+	return files[:min(len(files), MaxReportedLiveFiles)]
+}
+
+// liveFilesOf returns the files of the damaged list of manifest in the order of
+// orderedLiveFiles, with the names that the rows of the backup give them.
+func liveFilesOf(ctx context.Context, open PortableOpener, manifest Manifest) ([]LiveFile, error) {
+	files := orderedLiveFiles(manifest.Damaged)
 
 	if err := nameLiveFiles(ctx, open, manifest, files); err != nil {
+		return nil, err
+	}
+
+	if err := nameRegistryFiles(ctx, open, manifest, files); err != nil {
 		return nil, err
 	}
 
@@ -272,6 +360,108 @@ func nameLiveFiles(ctx context.Context, open PortableOpener, manifest Manifest, 
 	return nil
 }
 
+// nameRegistryFiles sets the release and the version of each registry file of
+// files from the release rows of the backup, by the content hash in the key of
+// the file. The manifest is not signed, so its release names are not facts: a
+// name that no row gives the file only sets ManifestDiffers.
+func nameRegistryFiles(ctx context.Context, open PortableOpener, manifest Manifest, files []LiveFile) error {
+	wanted := map[string]*LiveFile{}
+
+	for i := range files {
+		if files[i].Kind == LiveFileRegistry {
+			wanted[files[i].Key] = &files[i]
+		}
+	}
+
+	if len(wanted) == 0 {
+		return nil
+	}
+
+	listed := registryFileEntries(registryFileEntriesOf(manifest.RegistryFiles))
+	agrees := map[string]bool{}
+
+	table, file, err := portableTableOf(manifest, "registry_releases")
+	if err != nil {
+		return err
+	}
+
+	pos := columnIndex(table)
+
+	err = ReadPortableTable(ctx, open, file, table, func(v []any) error {
+		row := namedRow{values: v, pos: pos}
+		name, version := row.text(portColName), row.text(portColVersion)
+
+		keys, keysErr := registryRowKeys(row)
+		if keysErr != nil {
+			return keysErr
+		}
+
+		for _, key := range keys {
+			found, ok := wanted[key]
+			if !ok {
+				continue
+			}
+
+			if len(found.Releases) == 0 {
+				found.Release, found.Version = name, version
+			}
+
+			if len(found.Releases) < MaxReleasesOfFile {
+				found.Releases = append(found.Releases, FileRelease{Name: name, Version: version})
+			} else {
+				found.OtherReleases++
+			}
+
+			if entry := listed[key]; entry.Release == name && entry.Version == version {
+				agrees[key] = true
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	for key, found := range wanted {
+		found.ManifestDiffers = !agrees[key]
+	}
+
+	return nil
+}
+
+// registryRowKeys returns the blob keys of the files that a release row names,
+// each key once.
+func registryRowKeys(row namedRow) ([]string, error) {
+	stored := row.text("stored_files_json")
+	if stored == "" {
+		return nil, nil
+	}
+
+	var docs []struct {
+		SHA256 string `json:"sha256"`
+	}
+
+	if err := json.Unmarshal([]byte(stored), &docs); err != nil {
+		return nil, fmt.Errorf("a registry release row holds stored files that do not decode: %w", ErrCorrupt)
+	}
+
+	keys := make([]string, 0, len(docs))
+
+	for _, doc := range docs {
+		key, err := RegistryFileBlobKey(row.text(portColNamespaceID), doc.SHA256)
+		if err != nil {
+			return nil, fmt.Errorf("a registry release row names a file with a hash that is not valid: %w", ErrCorrupt)
+		}
+
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+
+	return keys, nil
+}
+
 // namedRow is one row of a table file with the positions of its columns.
 type namedRow struct {
 	values []any
@@ -316,29 +506,36 @@ func eachNamedRow(
 	})
 }
 
-// liveFileTexts returns the texts of the first limit files that keep accepts,
-// joined, with the count of the others, or "" when keep accepts none.
-func liveFileTexts(files []LiveFile, limit int, keep func(f LiveFile) bool) string {
+// lostStateTexts returns the texts of the first limit state files of found,
+// missing state first, each with its state, and the count of the others. It
+// returns "" when found names no state. found holds a bounded list of files, so
+// the count is a lower bound when that list is not complete.
+func lostStateTexts(found BlobFindings, limit int) string {
 	var texts []string
 
 	rest := 0
 
-	for _, file := range files {
+	for _, file := range found.Files {
 		switch {
-		case !keep(file):
+		case !file.Kind.isState():
 		case len(texts) < limit:
-			texts = append(texts, file.Text)
+			texts = append(texts, file.Text+" ("+string(file.State)+")")
 		default:
 			rest++
 		}
 	}
 
 	out := strings.Join(texts, "; ")
-	if rest > 0 {
-		out += "; and " + strconv.Itoa(rest) + " more"
+	if rest == 0 {
+		return out
 	}
 
-	return out
+	out += "; and "
+	if len(found.Files) < found.Missing+found.Damaged {
+		out += "at least "
+	}
+
+	return out + strconv.Itoa(rest) + " more"
 }
 
 // errUnnamedRegistryFile reports a damaged registry file that the registry
@@ -346,9 +543,13 @@ func liveFileTexts(files []LiveFile, limit int, keep func(f LiveFile) bool) stri
 var errUnnamedRegistryFile = errors.New("the damaged list names a registry file with no release")
 
 // checkDamagedRegistryFiles refuses a manifest whose damaged list names a
-// registry file that no registry file section names. A restore leaves a
-// damaged file out and names its release, so a file with no release would be
-// left out with no word about the release that needs it.
+// registry file that no registry file section names. The section lists every
+// registry file that the data names, also a damaged one, so a file that is
+// missing there shows a manifest that no backup wrote.
+//
+// Defense in depth: the answer of a restore takes the release from the rows of
+// the backup, and the stage step compares the keys of the manifest with these
+// rows. This check does not rely on them.
 func checkDamagedRegistryFiles(manifest Manifest) error {
 	releases := registryFileEntries(registryFileEntriesOf(manifest.RegistryFiles))
 

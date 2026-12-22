@@ -510,6 +510,18 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 		return nil, fmt.Errorf("stage backup %s for restore %s: %w", in.BackupID, in.ID, err)
 	}
 
+	// The names come after the stage: it refuses a backup of another schema
+	// version with the two versions, and the names cannot be read from such a
+	// backup.
+	if dev.nameNotHeld != nil {
+		notHeld, nameErr := dev.nameNotHeld(ctx)
+		if nameErr != nil {
+			return nil, nameErr
+		}
+
+		dev.notHeld = &notHeld
+	}
+
 	// The rows of the staged data name blobs too. The stage compares them with
 	// the manifest, which was checked above; this check stays so that a row
 	// key does not depend on that comparison. Nothing is applied yet: the
@@ -613,13 +625,11 @@ func (s *RestoreService) stageInput(
 	// A backup before an earlier restore holds no copy of the blobs that it
 	// found missing or damaged. The restore leaves those keys as they are,
 	// and its answer names them.
-	notHeld, err := namedFindings(ctx, s.target, manifest)
-	if err != nil {
-		return StagingArea{Restore: "", Token: 0}, none, err
-	}
-
-	if !notHeld.Empty() {
+	if notHeld := findingsOf(manifest); !notHeld.Empty() {
 		dev.notHeld = &notHeld
+		dev.nameNotHeld = func(ctx context.Context) (BlobFindings, error) {
+			return namedFindings(ctx, s.target, manifest)
+		}
 	}
 
 	area, err := NewStagingArea(in.ID, fence.Token)
@@ -941,7 +951,8 @@ func (s *RestoreService) recordPreBackupFindings(
 
 	s.logger.WarnContext(ctx, "backup before restore found live blobs that are missing or damaged",
 		slog.String("restore_id", in.ID.String()), slog.String("backup_id", pre.String()),
-		slog.Int("missing", found.Missing), slog.Int("damaged", found.Damaged), slog.Int("named", found.Named))
+		slog.Int("missing", found.Missing), slog.Int("damaged", found.Damaged), slog.Int("named", found.Named),
+		slog.String("lost_state", lostStateTexts(found, maxStateTexts)))
 
 	return nil
 }
@@ -1678,7 +1689,13 @@ func firstFindings(head string, found BlobFindings) string {
 	parts := make([]string, 0, MaxReportedBlobKeys)
 
 	for _, file := range found.Files[:min(len(found.Files), MaxReportedBlobKeys)] {
-		parts = append(parts, strconv.Quote(truncateKey(file.Key))+" ("+file.Text+")")
+		part := strconv.Quote(truncateKey(file.Key))
+		// A text of many long names gives way to the other keys.
+		if len(file.Text) <= maxRestoreEventBytes/2 {
+			part += " (" + file.Text + ")"
+		}
+
+		parts = append(parts, part)
 	}
 
 	if len(parts) == 0 {

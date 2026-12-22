@@ -252,8 +252,10 @@ func formatBackupTime(t time.Time) string {
 // checkBackupResponse answers the backup check: whether the configured
 // target holds every object the manifest names with the recorded size.
 // Complete is false with the first missing or short object in Error. NotHeld
-// is set for a complete backup before a restore that holds no copy of some
-// blobs that its data names, because that backup found them missing or damaged.
+// is set for a backup before a restore that holds no copy of some blobs that its
+// data names, because that backup found them missing or damaged. Such a backup
+// is not complete and has no Error, because no object of it is broken. A
+// restore does not read this answer: it can still restore such a backup.
 type checkBackupResponse struct {
 	ExpiryCount int64             `json:"expiryCount"`
 	ID          string            `json:"id"`
@@ -340,7 +342,11 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, checkBackupResponse{
-		ExpiryCount: expiryCount, ID: id.String(), Complete: true, Error: "", NotHeld: findingsJSON(&notHeld),
+		ExpiryCount: expiryCount,
+		ID:          id.String(),
+		Complete:    notHeld.Empty(),
+		Error:       "",
+		NotHeld:     findingsJSON(&notHeld),
 	})
 }
 

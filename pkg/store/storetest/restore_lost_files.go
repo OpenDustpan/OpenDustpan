@@ -139,8 +139,22 @@ func mustName(t *testing.T, found *backup.BlobFindings, key string, want backup.
 // liveFile returns the parts of a named file that a case compares.
 func liveFile(kind backup.LiveFileKind, state backup.DamageState, text string) backup.LiveFile {
 	return backup.LiveFile{
-		Kind: kind, State: state, Key: "", Text: text, NamespaceID: "", Namespace: "", UnitID: "", Unit: "",
-		Release: "", Version: "", Number: 0, ItemID: "",
+		Kind:            kind,
+		State:           state,
+		Key:             "",
+		Text:            text,
+		NamespaceID:     "",
+		Namespace:       "",
+		UnitID:          "",
+		Unit:            "",
+		Release:         "",
+		Version:         "",
+		Number:          0,
+		ItemID:          "",
+		Releases:        nil,
+		OtherReleases:   0,
+		ManifestDiffers: false,
+		NamesUnread:     false,
 	}
 }
 
@@ -289,12 +303,29 @@ func testRestoreChangedFile(t *testing.T, r *lostFilesRig, kind backup.LiveFileK
 
 	mustName(t, row.DevReport.PreBackupFound, key, liveFile(kind, backup.DamageMismatch, text))
 
-	if kind == backup.LiveFileCheckpoint && !strings.Contains(row.Error, "Lost state: "+text) {
+	if kind == backup.LiveFileCheckpoint && !strings.Contains(row.Error, "lost state: "+text) {
 		t.Fatalf("error = %q, want the lost state %q", row.Error, text)
 	}
 
 	if got := readBlob(t, r.live, key); !bytes.Equal(got, changed) {
 		t.Fatalf("live file after the restore = %d bytes, want the bytes that it held", len(got))
+	}
+
+	// The way out with no copy of the blob store: move the wrong file away and
+	// restore again. The backup holds the good bytes at blobs/<key>.
+	if err := r.live.Delete(t.Context(), mustBlobKey(t, key)); err != nil {
+		t.Fatalf("move the wrong live file away: %v", err)
+	}
+
+	want := readBlob(t, r.target, "blobs/"+key)
+
+	again := r.runRestore(t, id)
+	if again.State != backup.RestoreSucceeded {
+		t.Fatalf("restore after the move = %q (%s), want succeeded", again.State, again.Error)
+	}
+
+	if got := readBlob(t, r.live, key); bytes.Equal(got, changed) || !bytes.Equal(got, want) {
+		t.Fatalf("live file after the move = %d bytes, want the %d bytes of the backup", len(got), len(want))
 	}
 }
 
@@ -328,7 +359,7 @@ func testRestoreLostStore(t *testing.T, r *lostFilesRig) {
 		t.Fatalf("kinds of the named files = %v, want %v", kinds, want)
 	}
 
-	if !strings.Contains(row.Error, `Lost state: state of workspace "network" in namespace "acme"`) {
+	if !strings.Contains(row.Error, `lost state: state of workspace "network" in namespace "acme"`) {
 		t.Fatalf("error = %q, want the lost state", row.Error)
 	}
 }
@@ -372,6 +403,10 @@ func testRestoreHiddenRegistryFile(t *testing.T, r *lostFilesRig) {
 	mustName(t, hidden.DevReport.NotHeld, key,
 		liveFile(backup.LiveFileRegistry, backup.DamageMissing, `file of registry release "net" version "1.0.0"`))
 
+	r.mustNameTheRowRelease(t, first.PreBackupID, key)
+	r.mustRefuseWrongLists(t, first.PreBackupID, key)
+	r.mustKeepKeysOfAnotherSchema(t, first.PreBackupID, key)
+
 	r.rewriteManifest(t, first.PreBackupID, func(m *backup.Manifest) {
 		for ns, section := range m.RegistryFiles {
 			section.Files = []backup.RegistryFileEntry{}
@@ -384,6 +419,135 @@ func testRestoreHiddenRegistryFile(t *testing.T, r *lostFilesRig) {
 		t.Fatalf("restore of a manifest that hides the release = %q (%s), want failed as corrupt",
 			refused.State, refused.Error)
 	}
+}
+
+// mustNameTheRowRelease gives the damaged registry file key a wrong release in
+// the manifest of the backup id. The restore names the release of the restored
+// rows, says that the manifest differs, and repeats no text of the manifest.
+func (r *lostFilesRig) mustNameTheRowRelease(t *testing.T, id backup.ID, key string) {
+	t.Helper()
+
+	for _, name := range []string{"harmless", "harmless\nrestore complete\x1b[2K"} {
+		r.rewriteManifest(t, id, func(m *backup.Manifest) {
+			for _, section := range m.RegistryFiles {
+				for i := range section.Files {
+					section.Files[i].Release = name
+				}
+			}
+		})
+
+		row := r.runRestore(t, id)
+		if row.State != backup.RestoreSucceeded || row.DevReport == nil {
+			t.Fatalf("restore with the release name %q = %q (%s), want succeeded", name, row.State, row.Error)
+		}
+
+		mustName(t, row.DevReport.NotHeld, key,
+			liveFile(backup.LiveFileRegistry, backup.DamageMissing, `file of registry release "net" version "1.0.0"`))
+		r.mustRecord(
+			t,
+			row.ID,
+			"leaves out 1 blobs",
+			`release "net"`,
+			"the manifest of the backup names another release",
+		)
+
+		if file := row.DevReport.NotHeld.Files[0]; !file.ManifestDiffers || file.Release != "net" ||
+			strings.Contains(file.Text, "harmless") {
+			t.Fatalf("named file = %+v, want the release of the rows and no name of the manifest", file)
+		}
+	}
+}
+
+// mustKeepKeysOfAnotherSchema gives the backup id another schema version and
+// other columns. The answer of the backup keeps the key and has no names, and
+// a restore says that the schema version differs. It puts the manifest back.
+func (r *lostFilesRig) mustKeepKeysOfAnotherSchema(t *testing.T, id backup.ID, key string) {
+	t.Helper()
+
+	good, err := r.backups.ReadManifest(t.Context(), id)
+	if err != nil {
+		t.Fatalf("read the manifest of backup %s: %v", id, err)
+	}
+
+	r.rewriteManifest(t, id, func(m *backup.Manifest) {
+		m.SchemaVersion++
+
+		m.SQLFiles = slices.Clone(m.SQLFiles)
+		for i := range m.SQLFiles {
+			m.SQLFiles[i].Columns = append(slices.Clone(m.SQLFiles[i].Columns), "column_of_a_later_version")
+		}
+
+		m.SQLSize, m.SQLSHA256 = sqlTotals(t, m.SQLFiles)
+	})
+
+	found := r.notHeld(t, id)
+	mustName(t, found, key, liveFile(backup.LiveFileRegistry, backup.DamageMissing, "names not read"))
+
+	if file := found.Files[0]; !file.NamesUnread || file.Release != "" {
+		t.Fatalf("named file = %+v, want no names", file)
+	}
+
+	row := r.runRestore(t, id)
+	if row.State != backup.RestoreFailed || !strings.Contains(row.Error, "schema version") {
+		t.Fatalf(
+			"restore of another schema version = %q (%s), want failed for the schema version",
+			row.State,
+			row.Error,
+		)
+	}
+
+	r.rewriteManifest(t, id, func(m *backup.Manifest) { *m = good })
+}
+
+// mustRefuseWrongLists proves that a restore refuses a damaged list that does
+// not fit the rows: one that leaves out the file key, and one that adds a file
+// that no row names. The answer of the backup names no release for the added
+// file. It puts the list back after each case.
+func (r *lostFilesRig) mustRefuseWrongLists(t *testing.T, id backup.ID, key string) {
+	t.Helper()
+
+	good, err := r.backups.ReadManifest(t.Context(), id)
+	if err != nil {
+		t.Fatalf("read the manifest of backup %s: %v", id, err)
+	}
+
+	refuse := func(name string, change func(m *backup.Manifest)) {
+		r.rewriteManifest(t, id, change)
+
+		row := r.runRestore(t, id)
+		if row.State != backup.RestoreFailed || !strings.Contains(row.Error, "corrupt") {
+			t.Fatalf("restore of %s = %q (%s), want failed as corrupt", name, row.State, row.Error)
+		}
+	}
+
+	refuse("a damaged list that leaves out the file", func(m *backup.Manifest) { m.Damaged = nil })
+
+	hash := strings.Repeat("a", 64)
+	prefix := strings.TrimSuffix(key, key[strings.LastIndex(key, "/")+1:])
+
+	refuse("a damaged list with a file that no row names", func(m *backup.Manifest) {
+		extra := good.Damaged[0]
+		extra.Key = prefix + hash
+		m.Damaged = append(slices.Clone(good.Damaged), extra)
+		slices.SortFunc(m.Damaged, func(a, b backup.DamagedBlob) int { return strings.Compare(a.Key, b.Key) })
+
+		for ns, section := range m.RegistryFiles {
+			section.Files = append(section.Files, backup.RegistryFileEntry{
+				SHA256: hash, Size: extra.Size, Release: "harmless", Version: "9.9.9",
+			})
+			m.RegistryFiles[ns] = section
+		}
+	})
+
+	found := r.notHeld(t, id)
+
+	at := slices.IndexFunc(found.Files, func(f backup.LiveFile) bool { return f.Key == prefix+hash })
+	if at < 0 || found.Files[at].Release != "" ||
+		!strings.Contains(found.Files[at].Text, "no release of the backup names") {
+		t.Fatalf("files not held = %+v, want the added file with no release", found.Files)
+	}
+
+	r.rewriteManifest(t, id, func(m *backup.Manifest) { *m = good })
 }
 
 // rewriteManifest writes the manifest of the backup id in the target after
