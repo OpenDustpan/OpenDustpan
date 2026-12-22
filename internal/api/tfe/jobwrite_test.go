@@ -7,9 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -98,24 +96,14 @@ func TestJobDeclareAuditsTheRefusalOfTheService(t *testing.T) {
 	checkDenied(t, entries, identity.ActionUnitWrite)
 }
 
-// refusingUnlock is a workspace port that refuses each force-unlock because the
-// job may not write state. It records the job that the context names.
-type refusingUnlock struct {
-	lockedByWorkspaces
+// refuseForceUnlock makes w refuse each force-unlock, because the job may not write
+// state. job gets the job that the context names.
+func refuseForceUnlock(w lockedByWorkspaces, job *string) {
+	w.onForce = func(ctx context.Context) error {
+		*job = workspace.JobFrom(ctx)
 
-	job *string
-}
-
-//nolint:revive // The signature of the workspace port that the handler reads.
-func (u refusingUnlock) ForceUnlockLock(
-	ctx context.Context, _ workspace.ID, _ workspace.Lock, _ string, _ namespace.Overrides,
-	_ func() error, _ audit.Entry,
-) (workspace.Workspace, bool, error) {
-	*u.job = workspace.JobFrom(ctx)
-
-	var none workspace.Workspace
-
-	return none, false, fmt.Errorf("force-unlock: %w", workspace.ErrJobWrite)
+		return fmt.Errorf("force-unlock: %w", workspace.ErrJobWrite)
+	}
 }
 
 // TestJobForceUnlockAuditsTheRefusalOfTheService makes the workspace service
@@ -129,7 +117,9 @@ func TestJobForceUnlockAuditsTheRefusalOfTheService(t *testing.T) {
 
 	held := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "", jobID: "job-b"}
 	entries := newTestAudit()
-	h := newTwoTokenHandlerWithAudit(t, refusingUnlock{held, &job}, newFakeGuard(nil), entries)
+	refuseForceUnlock(held, &job)
+
+	h := newTwoTokenHandlerWithAudit(t, held, newFakeGuard(nil), entries)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
 		"/api/v2/workspaces/ws-test123/actions/force-unlock", http.NoBody)
@@ -148,7 +138,9 @@ func TestJobForceUnlockAuditsTheRefusalOfTheService(t *testing.T) {
 // jobSeen is a workspace port that records the job that the context of a declare,
 // an unlock or a force-unlock names, and refuses the call.
 type jobSeen struct {
-	refusingUnlock
+	lockedByWorkspaces
+
+	job *string
 }
 
 func (s jobSeen) BeginStateInCollection(
@@ -202,7 +194,9 @@ func TestServiceSeesEachJobMark(t *testing.T) {
 				var job string
 
 				held := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "", jobID: ""}
-				port := jobSeen{refusingUnlock{held, &job}}
+				refuseForceUnlock(held, &job)
+
+				port := jobSeen{lockedByWorkspaces: held, job: &job}
 				h := newTwoTokenHandlerWithAudit(t, port, newFakeGuard(nil), newTestAudit())
 
 				req := newRequest(t)
