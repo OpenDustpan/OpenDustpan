@@ -75,3 +75,15 @@ The store SHALL refuse a write that takes a new tool lock on a workspace while a
 #### Scenario: a pass that the caller sets
 - **WHEN** a caller puts a phase start in the context of a lock request
 - **THEN** the service replaces it with the phase of the job of the request, or with no pass
+
+### Requirement: An unlocked OpenTofu state write meets a manual lock in the transaction of the write
+
+The store SHALL refuse the declare and the finalize of a state write that holds no tool lock while a manual lock covers the workspace, on the workspace, on its collection or on its namespace, each in its own transaction. The refusal SHALL match `workspace.ErrLocked` and `manuallock.ErrLocked`. No job phase SHALL pass it, because the write holds no tool lock.
+
+#### Scenario: a manual lock between the declare and the finalize
+- **WHEN** a manual lock covers the workspace after the declare of an unlocked write
+- **THEN** the store refuses the finalize and the current state of the workspace does not change
+
+#### Scenario: a declare under a manual lock
+- **WHEN** a manual lock covers the workspace and a request declares an unlocked write
+- **THEN** the store refuses the declare and keeps no version

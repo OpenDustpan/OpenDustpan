@@ -33,6 +33,7 @@ type Store interface {
 	collection.Store
 	namespace.Store
 	workspace.Store
+	workspace.StateStore
 	stack.Store
 	inventory.Reader
 	audit.Store
@@ -107,6 +108,8 @@ func Run(t *testing.T, newStore Factory) {
 			test: testToolLockPhasePass,
 		},
 		{name: "a tool lock held before the manual lock keeps working", test: testToolLockHeldBeforeManualLock},
+		{name: "an unlocked state write under a manual lock is refused in the declare", test: testUnlockedDeclare},
+		{name: "a manual lock after an unlocked declare stops the finalize", test: testUnlockedFinalize},
 		{name: "lock a namespace and read the lock", test: testLockNamespace},
 		{name: "a namespace lock covers each unit, also a unit made later", test: testNamespaceLockCovers},
 		{name: "a namespace lock does not cover another namespace", test: testNamespaceLockIsolated},

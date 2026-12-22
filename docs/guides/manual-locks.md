@@ -44,7 +44,8 @@ lock holder can still write state and release the lock. A request that is in
 progress at the moment of the lock can pass: the check and the request run in
 separate transactions. The next request meets the lock. This holds for the start
 of a Pulumi update and for the rename and the move of a stack or workspace out of
-a collection. The check of the lock request of OpenTofu, the check of the
+a collection. The check of the lock request of OpenTofu, the check of a
+state write without a tool lock, the check of the
 removal of a stack or workspace, the check of a move out of a collection and
 the check of a restore run in the transaction of the write, so a lock taken
 before the write commits is seen.

@@ -2807,6 +2807,7 @@ func rejected(err error) bool {
 		ErrUploadDenied,
 		ErrAlreadyRestored,
 		ErrNotLocked,
+		ErrLocked,
 		ErrLockedByOther,
 		ErrLineageMismatch,
 		ErrStaleSerial,
