@@ -4,10 +4,11 @@ Status: accepted · 2026-12-22, by the project owner. Records two answers of the
 
 Changes:
 
-- Changes ADR 102 decision 7: the last sentence of the decision does not apply to a Pulumi apply. Decision 2 below has the new rule.
+- Changes ADR 102 decision 7: the last sentence of the decision does not apply to a Pulumi apply. Decision 2 below has the new rule. The approval of a Pulumi destroy binds to the state version, and not to a part hash.
 - Extends ADR 102 decision 2: the part `plan-apply` of a Pulumi plan always has the flag `secret`. The plan of a Pulumi destroy has the part `plan-display` only.
-- Extends ADR 102 decision 7: a destroy binds to the state version, and an apply has an oldest Pulumi CLI version.
+- Extends ADR 102 decision 7: an apply has an oldest Pulumi CLI version.
 - Extends ADR 299 decision 9: the approval of a Pulumi plan shows each property that the plan leaves unknown.
+- Changes ADR 299 decisions 9 and 11: at each level, the approval of a Pulumi destroy binds to the state version. A new version resets it.
 - Changes ADR 299 decision 11: for a Pulumi plan, a new unknown property also resets an approval at L1.
 
 ## Context
@@ -103,7 +104,7 @@ decision 11. The owner answered yes.
    the update starts. For an update, this is the level L1 of ADR 299
    decision 9, and not L2: the approval binds to the set of operations.
    A destroy has no plan file: its approval binds to the state version, with
-   the same two checks, at each level.
+   the same two checks. This holds at each level (lead).
    Each apply uses the saved plan of the latest plan phase (lead). When a new
    plan has the same set of operations, the approval stays (ADR 299 decision
    11), unless the plan has a new unknown property (decision 3 below). So an
@@ -166,9 +167,10 @@ decision 11. The owner answered yes.
    the version that it found, and the fix. A preview runs with every
    version. A destroy is an apply for this rule (lead). When a job has an apply
    phase and its plan phase finds an older CLI, the job fails before it asks
-   for an approval (lead). A plan job of a change order for an apply or a
-   destroy fails in the same way, so nobody approves a plan that a runner then
-   refuses (lead).
+   for an approval (lead). A plan job of a change order still runs and shows
+   its preview. The server refuses the approval of that plan, and the error
+   names the version and the fix (lead). The runner checks the version again
+   before the apply.
 5. **A plan that the server cannot read has no approval (lead).** When the server
    cannot read the unknown properties from `plan-display`, it refuses the
    approval and says why. It never shows such a plan as a plan with no
@@ -204,8 +206,7 @@ decision 11. The owner answered yes.
 ## Not decided here
 
 - How a change order holds the plan of a Pulumi destroy. ADR 191 decision 4
-  puts two part hashes in its digest, and such a plan has one part. Until an
-  ADR decides it, a change order takes no Pulumi destroy.
+  puts two part hashes in its digest, and such a plan has one part.
 - The saved plan of a Pulumi refresh (ADR 258).
 - The form in which the server gives the unknown properties to the console
   and the CLI.
