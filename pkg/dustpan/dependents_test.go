@@ -223,7 +223,8 @@ func (s *followerProbe) ListObjects(
 	p identity.Principal,
 	a identity.Action,
 ) (identity.Scope, error) {
-	if a != identity.ActionUnitRead || s.mode.Load() == nil || s.mode.Load() == "all" {
+	if a != identity.ActionUnitRead || s.mode.Load() == nil || s.mode.Load() == "all" ||
+		s.mode.Load() == "all-recovery" {
 		return identity.Every(), nil
 	}
 	var scope identity.Scope
@@ -530,10 +531,18 @@ func checkStackDelete(t *testing.T, f fixture, probe *followerProbe, ns namespac
 		probe.ids[name] = stackIDOf(t, f, name)
 		addFollower(t, probe, ns, name)
 	}
-	checkNameLimit(t, f, probe, path)
+	checkNameLimit(t, f, probe, path, "")
+	// A follower in its recovery window still counts. The other names stay.
+	// Another subject, because the audit log counts repeated denials of one.
+	probe.mode.Store("all-recovery")
+	code, _ := f.do(t, http.MethodDelete, "/api/stacks/acme/web/visible", adminToken, "")
+	if code != http.StatusNoContent {
+		t.Fatalf("delete a follower: status %d", code)
+	}
+	checkNameLimit(t, f, probe, path, "web/visible")
 	probe.mode.Store("forced")
 	probe.reads.Store(0)
-	code, _ := f.do(t, http.MethodDelete, path+"?force=true", adminToken, "")
+	code, _ = f.do(t, http.MethodDelete, path+"?force=true", adminToken, "")
 	if code != http.StatusNoContent || probe.reads.Load() != 0 {
 		t.Errorf("force status %d, reads %d", code, probe.reads.Load())
 	}
@@ -553,7 +562,7 @@ func checkDeleteAudit(t *testing.T, probe *followerProbe, before int, mode strin
 	}
 }
 
-func checkNameLimit(t *testing.T, f fixture, probe *followerProbe, path string) {
+func checkNameLimit(t *testing.T, f fixture, probe *followerProbe, path, deleted string) {
 	t.Helper()
 	before := len(followerAudit(t, probe))
 	code, data := f.do(t, http.MethodDelete, path, adminToken, "")
@@ -565,13 +574,17 @@ func checkNameLimit(t *testing.T, f fixture, probe *followerProbe, path string) 
 	}
 	seen := map[string]bool{}
 	for _, name := range names {
-		if !strings.HasPrefix(name, "web/") || name == "web/source" || seen[name] ||
+		if !strings.HasPrefix(name, "web/") || name == "web/source" || name == deleted || seen[name] ||
 			probe.ids[strings.TrimPrefix(name, "web/")] == "" {
 			t.Fatal("unexpected follower")
 		}
 		seen[name] = true
 	}
-	checkDeleteAudit(t, probe, before, "all")
+	mode, ok := probe.mode.Load().(string)
+	if !ok {
+		t.Fatal("missing mode")
+	}
+	checkDeleteAudit(t, probe, before, mode)
 }
 
 func checkConflict(t *testing.T, f fixture, probe *followerProbe, path, mode string) {

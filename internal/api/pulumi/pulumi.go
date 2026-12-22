@@ -1056,6 +1056,7 @@ func (h *Handler) deleteStack(
 
 	if err != nil {
 		h.guard.RecordFollowerRefusal(r, principal, obj, err)
+		// A forced delete ignores followers, so its errors never carry names.
 		if !forced && h.writeFollowerConflict(ctx, w, principal, ref, err) {
 			return
 		}
