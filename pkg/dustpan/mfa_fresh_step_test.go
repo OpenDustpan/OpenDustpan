@@ -194,9 +194,10 @@ func (s mfaServer) refusals(t *testing.T) int {
 
 // wantNoStep fails unless each route refuses the step of signIn with 403, the
 // error code and the path of a new sign-in, and writes one entry of the refusal.
-// seen is true when the routes refused the same caller before.
+// A limited route writes fewest entries or more: 0 when the routes refused the
+// same caller before.
 func (s mfaServer) wantNoStep(
-	t *testing.T, what string, seen bool, signIn *httptest.ResponseRecorder, routes []stepRoute,
+	t *testing.T, what string, fewest int, signIn *httptest.ResponseRecorder, routes []stepRoute,
 ) {
 	t.Helper()
 
@@ -205,7 +206,7 @@ func (s mfaServer) wantNoStep(
 		rec := s.step(t, signIn, route)
 		body := rec.Body.String()
 
-		if got := s.refusals(t) - before; got != 1 && (got != 0 || !seen || !route.limited) {
+		if got := s.refusals(t) - before; got != 1 && (!route.limited || got != fewest) {
 			t.Errorf("%s: %s wrote %d entries of the refusal, want 1", what, route.name, got)
 		}
 
@@ -247,11 +248,11 @@ func TestMfaFreshStepForTokenAndReveal(t *testing.T) {
 	// The session of the password stays when built-in MFA goes on, but it gives
 	// no step.
 	s.set(t, `{"mfa.enabled":true}`)
-	s.wantNoStep(t, "a password only", false, password, routes)
+	s.wantNoStep(t, "a password only", 1, password, routes)
 
 	recovery := s.factor(t, s.pending(t, "recovery"), recoveryBody("recovery-a"), nil)
 	wantAnswer(t, "recovery code", recovery, http.StatusNoContent, "")
-	s.wantNoStep(t, "a recovery code", true, recovery, routes)
+	s.wantNoStep(t, "a recovery code", 0, recovery, routes)
 
 	code := totp.Code(key, totp.StepOf(time.Now()))
 	factor := s.factor(t, s.pending(t, "TOTP"), totpBody(code), nil)
@@ -259,5 +260,5 @@ func TestMfaFreshStepForTokenAndReveal(t *testing.T) {
 	s.wantStep(t, "a new second factor", factor, routes)
 
 	ahead.Store(int64(2 * time.Minute))
-	s.wantNoStep(t, "an old second factor", true, factor, routes)
+	s.wantNoStep(t, "an old second factor", 0, factor, routes)
 }
