@@ -435,7 +435,8 @@ func TestEndDeniedSession(t *testing.T) {
 
 	before := len(fx.m.entries[fx.ns])
 	fx.svc.EndDeniedSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID)
-	checkReasons(t, entriesAfter(fx.m.entries[fx.ns], before), "the server deletes the open session after a denied read")
+	checkReasons(t, entriesAfter(fx.m.entries[fx.ns], before),
+		"the server deletes the open session after a denied read")
 
 	if err := readIt(); !errors.Is(err, profile.ErrNotFound) {
 		t.Errorf("read after the end = %v, want ErrNotFound", err)
