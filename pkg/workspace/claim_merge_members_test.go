@@ -202,9 +202,9 @@ func TestMergeStateUpload_UnchangedClaimAfterMember(t *testing.T) {
 	}
 }
 
-// TestMergeStateUpload_RemovedResourceStaysRemoved proves that a new configured
-// member of an instance does not bring back a resource that another job removed.
-func TestMergeStateUpload_RemovedResourceStaysRemoved(t *testing.T) {
+// TestMergeStateUpload_RemovedInstanceStaysRemoved proves that a new configured
+// member of an instance does not bring back an instance that another job removed.
+func TestMergeStateUpload_RemovedInstanceStaysRemoved(t *testing.T) {
 	t.Parallel()
 
 	onlyA := deposedState(instanceObject("a0", ""), instanceObject("b0", ""))
@@ -217,8 +217,8 @@ func TestMergeStateUpload_RemovedResourceStaysRemoved(t *testing.T) {
 			content: deposedState(instanceObject("a1", ""), withMember(t, "b0", `"skip_destroy":true`)),
 			serial:  0,
 		})
-	if strings.Contains(body, `"name":"b"`) {
-		t.Errorf("state = %s, want no resource b", body)
+	if strings.Contains(body, `"b0"`) {
+		t.Errorf("state = %s, want no instance of b", body)
 	}
 }
 

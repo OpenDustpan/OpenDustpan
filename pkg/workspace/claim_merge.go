@@ -614,14 +614,11 @@ func (v mergeViews) checkCurrent(r baseResource, instChanges map[string]struct{}
 }
 
 // configuredChanges returns the instances whose configured members differ between
-// the base and the upload, and that the current state still holds.
+// the base and the upload.
 func configuredChanges(r baseResource) map[string]struct{} {
-	upload, cur := instanceMap(r.upload), instanceMap(r.cur)
+	upload := instanceMap(r.upload)
 	out := map[string]struct{}{}
 	for addr, objects := range instanceMap(r.base) {
-		if len(cur[addr]) == 0 {
-			continue
-		}
 		same := slices.EqualFunc(objects, upload[addr], func(a, b map[string]any) bool {
 			return !slices.ContainsFunc(configuredMembers(), func(name string) bool {
 				return !reflect.DeepEqual(a[name], b[name])
