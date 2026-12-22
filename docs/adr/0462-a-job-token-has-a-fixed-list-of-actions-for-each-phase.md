@@ -5,6 +5,7 @@ Status: accepted · 2026-12-22. Decided by the project owner
 Changes:
 
 - Changes ADR 100 decision 20: a job token does not get each action that its starter holds on the unit. It gets the actions of a fixed list for the phase of the job, on a fixed list of routes. The starter must hold these actions too.
+- Extends ADR 134 decision 6: the launcher sets `TF_CLOUD_HOSTNAME` and `TF_CLOUD_ORGANIZATION` for a step of the role `tool`.
 
 ## Context
 
@@ -29,10 +30,12 @@ come from this condition.
    not pass the apply decision, and one for a phase that did. A job token gets an
    action on the unit of its job only when the list of its phase holds the action
    and the starter holds it too. An unknown phase gets nothing. The one exception to
-   the check of the starter is the plan of a protected branch in ADR 213 decision 2. It stays.
+   the check of the starter is for `unit:decrypt` and the unmasked state only: the plan of a
+   protected branch in ADR 213 decision 2. It stays.
 2. **The lists.** They are an upper limit, and they give nothing that another decision
    refuses. A plan gets `unit:decrypt` and unmasked state only under the conditions of
-   ADR 213 decision 2, as ADR 300 decision 9 and ADR 353 change them.
+   ADR 213 decision 2, as ADR 300 decision 9 and ADR 353 change them. This holds for each plan phase, also in a
+   job that can apply.
 
    | Action | Plan | Apply | Reason |
    |---|---|---|---|
@@ -60,13 +63,18 @@ come from this condition.
    attachment of the job names. It reads only a session that the same job opened. It lists no
    profile, and reads no revision, no difference, no tag and no settings. The rules for
    code that is not trusted also apply: ADR 405, ADR 409 and ADR 413. So a plan of a
-   branch that is not protected opens no profile by default.
+   branch that is not protected opens no profile by default. The launcher tells the
+   provider the host and the namespace with `TF_CLOUD_HOSTNAME` and
+   `TF_CLOUD_ORGANIZATION`, which ADR 209 decision 4 reads. The error for a profile that
+   the unit does not attach is the same as for a profile that does not exist. So the code
+   of a plan cannot find the names of profiles.
 5. **A list of routes.** One action can open many routes, for example `unit:read`.
    So a job token reaches only the routes that its tool uses, the claim routes, the
    shared outputs of ADR 213 and the document of its own job. A new route is closed
    until a change adds it to the list. The list is in the code, next to the route table. A
    test compares the two, and fails for a route with no decision. The catalog of code
-   rules shows the lists of decisions 2 and 5. These routes serve decision 4:
+   rules, the job API and the console show the lists of decisions 2 and 5 (ADR 428
+   decision 3). These routes serve decision 4:
 
    | Route | Caller |
    |---|---|
@@ -96,7 +104,7 @@ come from this condition.
    | Case | The text says |
    |---|---|
    | No phase has the action | The action, and that a person does it outside the job with their own access token |
-   | Only the apply phase has the action | The action, and that a job does it only in its apply phase |
+   | Only the apply phase has the action, or a plan writes state | The action, and that a job does it only in its apply phase |
    | The route is closed, or a write is not the job's own work | That a job token cannot use this, and that a person does it outside the job |
    | Another unit | That the job token is for one unit only, and that the job shows its unit |
 
@@ -113,7 +121,8 @@ come from this condition.
 ## Example: read a profile in a job
 
 This example needs the job open of decision 4 and the provider of ADR 209. The code
-has neither yet: the profile service refuses each open with a job token.
+has neither yet: the profile service refuses each open with a job token, and the
+launcher does not set the two variables.
 
 The unit `payments/prod` attaches the profile `payments/aws-prod`. The module has:
 
@@ -134,12 +143,9 @@ ephemeral "opendustpan_profile" "prod" {
 ```
 
 The source address is an example: the provider has no released address yet. The provider
-block is empty. The launcher sets `TF_CLOUD_HOSTNAME` and `TF_CLOUD_ORGANIZATION` for
-the step, so the provider knows the host and the namespace (ADR 209 decision 4). It gives
-the job token through the credentials helper. The plan opens the profile with the access `read`, and the
+block is empty: the launcher gives the host, the namespace and the job token. The plan opens the profile with the access `read`, and the
 apply opens it again with `write`. When the unit does not attach the profile, the open
-fails, and the error says to attach it to the unit. The error is the same when no such
-profile exists, so the code of a plan cannot find the names of profiles.
+fails, and the error says to attach it to the unit.
 
 The second example, how to manage OpenDustpan from a job, comes with the ADR that
 decides the credential of decision 8.
@@ -155,7 +161,7 @@ decides the credential of decision 8.
   pool. This decision limits what such a token can do. Issue 5857 holds the
   question of who can join a runner.
 - `unit:read-secrets` stays in the plan list, so a step of a plan can still read
-  the state of its unit.
+  the state of its unit under the conditions of decision 2.
 - The code of a plan can read each value that the profiles of its spec give for the
   access `read`. ADR 203 decision 4 says this too. An administrator who starts the plan
   does not change it: the attachments decide.

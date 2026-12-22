@@ -4,6 +4,8 @@ Status: accepted · 2026-10-18 · part of ADR 200 · decision 12 amended by ADR 
 
 Changed by:
 
+- ADR 465 changes decision 4: the check of the attachment authority for `login/opendustpan`.
+- ADR 465 changes decision 5: a change that brings in `login/opendustpan` needs the act-as right.
 - ADR 210 changes decision 12: a keyed hash in the replay record, refusal of
   an unsupported key.
 - ADR 222 changes decision 5: the open rule becomes a gate.
