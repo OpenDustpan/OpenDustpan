@@ -2,6 +2,8 @@ package refusal
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -23,6 +25,7 @@ const (
 	reasonStartUnsupported    = "the server cannot start this job"
 	reasonStartUnavailable    = "the approval defaults need more than a job enforces"
 	reasonStartNoSourceFilter = "the server cannot read the source filter"
+	reasonStartRepository     = "the repository of the code location is not valid"
 )
 
 // Start returns the denial entry of the refusal err of a job start on unit. It
@@ -40,6 +43,30 @@ func Start(err error, unit identity.Object) (Denial, bool) {
 
 	return Denial{Action: action, Object: object, Reason: reason, ReasonWithin: nil, Window: 0},
 		reason != "" && !recorded
+}
+
+// CheckRepository refuses the repository of the code location of a start on unit
+// that job.CheckRepository refuses, for example a URL with credentials or with
+// an address as its host. The refusal writes a denied entry, like each other
+// refusal of a start. The entry holds a fixed reason and never the repository.
+//
+// Defense in depth: the job service and the trigger manager check the whole
+// code location. This check stays so that a repository with credentials is
+// refused at the boundary, before any other layer holds it.
+func (r *Recorder) CheckRepository(req *http.Request, p identity.Principal, unit identity.Object, repo string) error {
+	if err := job.CheckRepository(repo); err != nil {
+		r.Record(req.Context(), req, p, Denial{
+			Action:       identity.ActionUnitRunPlan,
+			Object:       unit,
+			Reason:       reasonStartRepository,
+			ReasonWithin: nil,
+			Window:       0,
+		})
+
+		return fmt.Errorf("location: %w", err)
+	}
+
+	return nil
 }
 
 // startReason returns the reason of the entry of err, or empty for an error

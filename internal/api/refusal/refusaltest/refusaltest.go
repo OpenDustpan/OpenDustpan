@@ -70,7 +70,16 @@ func startCases(unit identity.Object) []startCase {
 			"a source filter that cannot be read", job.ErrSourceFilterUnavailable,
 			"the server cannot read the source filter", plan, unit,
 		},
+		{
+			"a limit of an apply", &job.StartRefusalError{
+				Action: identity.ActionUnitRunApply, Object: unit, Err: job.ErrLimit,
+			}, "too many open jobs", identity.ActionUnitRunApply, unit,
+		},
 		{"a refusal that the service recorded", &job.DenialRecordedError{Err: job.ErrFrozen}, "", "", unit},
+		{
+			"a denial that the service recorded",
+			&job.DenialRecordedError{Err: &job.DeniedError{Action: use, Object: ns, Err: nil}}, "", "", unit,
+		},
 		{"a request that is not valid", job.ErrInvalid, "", "", unit},
 		{"a failure of the server", errServer, "", "", unit},
 	}
@@ -112,7 +121,7 @@ func checkStartEntry(t *testing.T, e *audit.Entry, tc *startCase) {
 	t.Helper()
 
 	if e.Action != string(tc.action) || e.Object != tc.object.String() || e.Namespace != tc.object.Namespace() ||
-		e.Outcome != audit.OutcomeDenied {
+		e.ObjectID != tc.object.UnitID() || e.Outcome != audit.OutcomeDenied {
 		t.Errorf("entry = %+v, want a denied %s on %s", e, tc.action, tc.object)
 	}
 

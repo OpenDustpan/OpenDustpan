@@ -382,7 +382,7 @@ func TestStartRecordsEachRefusedStart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	refusaltest.RunStart(t, unit, func(t *testing.T, err error) []audit.Entry {
+	refusaltest.RunStart(t, unit.WithUnitID(testUnitID), func(t *testing.T, err error) []audit.Entry {
 		t.Helper()
 
 		entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}

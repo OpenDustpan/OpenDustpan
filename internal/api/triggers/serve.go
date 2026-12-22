@@ -326,6 +326,12 @@ func (h *Handler) fireTrigger(w http.ResponseWriter, r *http.Request, p identity
 		return
 	}
 
+	if err = h.guard.CheckRepository(r, p, t.obj, in.Location.Repository); err != nil {
+		h.writeError(ctx, w, fmt.Errorf("%w: %w", trigger.ErrInvalid, err))
+
+		return
+	}
+
 	// A fire starts a job, which inserts a durable operation that only a
 	// worker runs.
 	if err = admit.Start(ctx, h.workers); err != nil {

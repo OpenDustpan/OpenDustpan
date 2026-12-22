@@ -84,13 +84,13 @@ func (h *Handler) startCheck(w http.ResponseWriter, r *http.Request, p identity.
 		return
 	}
 
-	if err = h.checkLocation(r, p, t, body); err != nil {
+	req := checkRequest(r, t, body)
+
+	if err = h.guard.CheckRepository(r, p, t.obj, req.Location.Repository); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
-
-	req := checkRequest(r, t, body)
 
 	// Defense in depth: the drift service validates the request too. This
 	// check stays so that a text that the server cannot keep is refused at the
@@ -131,30 +131,6 @@ func (h *Handler) startCheck(w http.ResponseWriter, r *http.Request, p identity.
 	h.writeJSON(ctx, w, http.StatusAccepted, checkResponse{JobID: string(id), Unit: toUnitResponse(t)})
 }
 
-// checkLocation refuses a code location whose repository job.CheckRepository
-// refuses, for example a URL with credentials or with an address as its host.
-// The refusal writes an audit entry, like each other refusal of the start. The
-// entry holds a fixed reason and never the repository.
-//
-// Defense in depth: the planner of the job service checks the whole code
-// location. This check stays so that a repository with credentials is refused
-// at the boundary, before any other layer holds it.
-func (h *Handler) checkLocation(r *http.Request, p identity.Principal, t *target, b *startBody) error {
-	if b.Location == nil {
-		return nil
-	}
-
-	if err := job.CheckRepository(b.Location.Repository); err != nil {
-		h.guard.Record(r.Context(), r, p, refusal.Denial{
-			Action: identity.ActionUnitRunPlan, Object: t.obj, Reason: reasonLocation, ReasonWithin: nil, Window: 0,
-		})
-
-		return fmt.Errorf("location: %w", err)
-	}
-
-	return nil
-}
-
 // checkRequest builds the request to the checker from the body and the request.
 func checkRequest(r *http.Request, t *target, b *startBody) drift.CheckRequest {
 	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
@@ -187,14 +163,9 @@ func checkRequest(r *http.Request, t *target, b *startBody) drift.CheckRequest {
 	return req
 }
 
-// reasonLocation is the reason of the entry of a start whose code location
-// names a repository that the server refuses. The entry never holds the text of
-// the error.
-const reasonLocation = "the repository of the code location is not valid"
-
 // readStartBody reads and decodes the optional body. An empty body is no body.
 // It refuses a body above maxStartBody bytes, an unknown field, a value that
-// is null and data after the document. checkLocation checks the repository.
+// is null and data after the document. It does not check the repository.
 func readStartBody(w http.ResponseWriter, r *http.Request) (*startBody, error) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxStartBody))
 	if err != nil {

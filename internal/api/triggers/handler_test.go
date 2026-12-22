@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/refusal/refusaltest"
+	"opendustpan.org/opendustpan/internal/fakecred"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -654,6 +655,39 @@ func TestFireRecordsEachRefusedStart(t *testing.T) {
 	refusaltest.RunStart(t, fireUnit(t), fireEntries)
 }
 
+// TestFireRecordsARefusedRepository proves that a fire with a repository that no
+// start takes writes the entry of the other routes, with no repository in it,
+// and reaches no dispatcher.
+func TestFireRecordsARefusedRepository(t *testing.T) {
+	t.Parallel()
+
+	for _, repo := range []string{
+		"https://127.0.0.1/a/b", fakecred.URL("https", "ada", "hunter2", "git.example.com", "/a/b"), "http://git.example.com/a/b", "git@host:a/b",
+	} {
+		store := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+		r := newRigGuarded(t, newAuthorizer(holdsAll()...), slog.New(slog.DiscardHandler), nil,
+			guardOptions{records: store, limiter: writingLimiter()})
+		seed(r)
+
+		status, _, _ := do(
+			t,
+			r,
+			http.MethodPost,
+			basePath+"/trg-seed/fire",
+			`{"location":{"repository":"`+repo+`","ref":"main"}}`,
+		)
+		if status != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400", repo, status)
+		}
+
+		got := store.denied()
+		if len(got) != 1 || got[0].Action != string(trigger.StartAction) || got[0].ObjectID != netID ||
+			!strings.HasPrefix(got[0].Reason, "the repository of the code location is not valid on POST ") {
+			t.Errorf("%s: entries = %+v, want one for the repository", repo, got)
+		}
+	}
+}
+
 // TestFireStartDenial proves the entries of the refusals of the manager and the
 // dispatcher: one for the manager, and none for what the dispatcher recorded.
 func TestFireStartDenial(t *testing.T) {
@@ -669,6 +703,11 @@ func TestFireStartDenial(t *testing.T) {
 				Action: trigger.StartAction, Object: fireUnit(t), Cause: runner.ErrPoolRequired,
 			}, 1,
 		},
+		{
+			"the manager, for another action", &trigger.DeniedError{
+				Action: identity.ActionUnitManage, Object: fireUnit(t), Cause: identity.ErrDenied,
+			}, 1,
+		},
 		{"the saver", fmt.Errorf("%w: %w", trigger.ErrSaverDenied, identity.ErrDenied), 0},
 		{"the binding", fmt.Errorf("%w: %w", trigger.ErrRunAs, identity.ErrDenied), 0},
 	} {
@@ -680,9 +719,10 @@ func TestFireStartDenial(t *testing.T) {
 				t.Fatalf("entries = %+v, want %d", got, tc.want)
 			}
 
-			if tc.want == 1 && (got[0].Action != string(trigger.StartAction) || got[0].ObjectID != netID ||
+			denied, _ := errors.AsType[*trigger.DeniedError](tc.err)
+			if tc.want == 1 && (got[0].Action != string(denied.Action) || got[0].ObjectID != netID ||
 				!strings.HasPrefix(got[0].Reason, refusal.ReasonPolicy+" on POST ")) {
-				t.Fatalf("entry = %+v, want one denied plan start", got[0])
+				t.Fatalf("entry = %+v, want the refused action", got[0])
 			}
 		})
 	}
