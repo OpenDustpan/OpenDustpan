@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 // ErrMissingDependency reports a Config without a required dependency.
@@ -53,8 +54,10 @@ type Namespaces interface {
 // SecretSealer seals and opens the values of installation scopes. Each value
 // is bound to the binding that the caller gives: the AEAD authenticates it as
 // associated data, so a value opens only with the binding that sealed it.
-// *secret.InstallationSecrets implements it. OpenBound returns an error for a
-// value that does not open.
+// *secret.InstallationSecrets implements it. OpenBound returns
+// secret.ErrDecrypt for a value that does not open. Open treats any other
+// error as a failure that a retry can pass, apart from secret.ErrTooLarge and
+// secret.ErrInvalidScope.
 type SecretSealer interface {
 	SealBound(ctx context.Context, id string, binding, plaintext []byte) ([]byte, error)
 	OpenBound(ctx context.Context, id string, binding, ciphertext []byte) ([]byte, error)
@@ -432,6 +435,22 @@ func openRefusal(want, cause error) error {
 	return fmt.Errorf("%w: %w: %w", ErrAuth, want, ErrUnavailable)
 }
 
+// keyRefusal returns the refusal of Open for a key that did not open. Only a
+// value that does not fit its key, its binding or its limits is final. For any
+// other error, for example of the store or of the key service, a retry can
+// help. The text of such an error stays out.
+func keyRefusal(cause error) error {
+	for _, final := range []error{
+		secret.ErrDecrypt, secret.ErrTooLarge, secret.ErrInvalidScope,
+	} {
+		if errors.Is(cause, final) {
+			return fmt.Errorf("%w: %w: %w", ErrAuth, ErrKeyNotOpened, cause)
+		}
+	}
+
+	return fmt.Errorf("%w: %w: %w", ErrAuth, ErrKeyNotOpened, ErrUnavailable)
+}
+
 // Check opens the connection id of ns, calls the Git host and returns the
 // account, the capabilities and what each consumer misses. It returns the
 // errors of Open and of the adapter: ErrAuth for a credential that the Git host
@@ -585,7 +604,7 @@ func (s *Service) openWith(
 	if err != nil {
 		s.refuse(ctx, e, rec, ReasonKeyNotOpened)
 
-		return nil, fmt.Errorf("%w: %w: %w", ErrAuth, ErrKeyNotOpened, err)
+		return nil, keyRefusal(err)
 	}
 
 	conn := Connection{

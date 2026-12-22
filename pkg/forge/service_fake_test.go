@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 var errBoom = errors.New("store failed")
@@ -333,6 +334,8 @@ type memSealer struct {
 	mu    sync.Mutex
 	seals int
 	opens int
+	// openErr fails each OpenBound of a value that fits.
+	openErr error
 }
 
 func reverse(b []byte) []byte {
@@ -361,7 +364,11 @@ func (m *memSealer) OpenBound(_ context.Context, _ string, binding, ciphertext [
 
 	rest, ok := cutPrefix(ciphertext, "sealed:"+string(binding)+":")
 	if !ok {
-		return nil, errBoom
+		return nil, secret.ErrDecrypt
+	}
+
+	if m.openErr != nil {
+		return nil, m.openErr
 	}
 
 	return reverse(rest), nil
@@ -489,7 +496,7 @@ func newRig(t *testing.T) *rig {
 	r := &rig{
 		clock: atomic.Int64{},
 		svc:   nil, store: newMemStore(), audit: &memAudit{mu: sync.Mutex{}, entries: nil},
-		sealer: &memSealer{mu: sync.Mutex{}, seals: 0, opens: 0},
+		sealer: &memSealer{mu: sync.Mutex{}, seals: 0, opens: 0, openErr: nil},
 		opener: &recorder{
 			mu:       sync.Mutex{},
 			opened:   nil,
