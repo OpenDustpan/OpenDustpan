@@ -118,7 +118,8 @@ destination at the same time answers 409 `sink.conflict`: send the request
 again. The subscriptions of the destination stay `active`, and the `pending`
 deliveries stay `pending`, because the messages go to the same place. An
 `email` or a `chat` destination has no signing keys and answers 422
-`sink.no-signing-keys`.
+`sink.no-signing-keys`. A webhook with `hostNeedsUpdate` answers 422
+`sink.no-url`: set a new URL first.
 
 ## Test
 

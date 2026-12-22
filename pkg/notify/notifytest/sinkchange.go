@@ -556,11 +556,15 @@ func testSigningKeyNotice(t *testing.T, h Harness) {
 	}{
 		{"a new name", []string{url, first}, nil, nil},
 		{
-			"a second key", []string{url, first, second}, []string{second},
+			"a second key",
+			[]string{url, first, second},
+			[]string{second},
 			map[string]string{"sink": "snk-1", "signing-key.added": second},
 		},
 		{
-			"a deleted key", []string{url, second}, nil,
+			"a deleted key",
+			[]string{url, second},
+			nil,
 			map[string]string{"sink": "snk-1", "signing-key.deleted": first},
 		},
 	}

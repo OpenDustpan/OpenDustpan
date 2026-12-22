@@ -93,21 +93,7 @@ func checkRotationDuringASend(t *testing.T, readErr error) {
 		once:       sync.Once{},
 		readErr:    readErr,
 		rotated:    atomic.Bool{},
-		rotate: func() error {
-			s := r.sink("snk-1")
-			s.Version, s.SecretRefs = 1, append(s.SecretRefs, "itm-second")
-
-			sealed, err := testSealer().Seal(t.Context(), s, []notify.SinkSecret{{Ref: "itm-second", Value: []byte("key-2")}})
-			if err != nil {
-				return fmt.Errorf("seal: %w", err)
-			}
-
-			if err = inner.PutSink(t.Context(), s, sealed, r.fence, r.entry()); err != nil {
-				return fmt.Errorf("put the sink: %w", err)
-			}
-
-			return nil
-		},
+		rotate:     func() error { return r.addKey(inner) },
 	}
 
 	r.tryRun(r.dispatcher())
@@ -193,4 +179,79 @@ func TestAPendingDeliveryUsesTheActiveKeys(t *testing.T) {
 	if hist := r.history("sub-1"); len(hist) != 3 {
 		t.Fatalf("History = %+v, want the message and the two notices", hist)
 	}
+}
+
+// TestARotationDuringASendSuspendsNothing proves that an attempt that a
+// rotation overtook is no failure of the receiver: a subscription whose
+// deliveries failed for a day stays active after it.
+func TestARotationDuringASendSuspendsNothing(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.seed()
+	r.senders = webhookSenders(fakeSender{err: notify.ErrTemporary, rec: nil})
+	r.runOnce()
+	r.now = r.now.Add(notify.SuspendAfter + time.Hour)
+
+	inner := r.st
+	r.st = &rotatingStore{
+		notifStore: inner, once: sync.Once{}, readErr: nil, rotated: atomic.Bool{},
+		rotate: func() error { return r.addKey(inner) },
+	}
+	r.runOnce()
+
+	subs, err := inner.Subscriptions(t.Context(), r.scope)
+	if err != nil || len(subs) != 1 || subs[0].State != notify.SubscriptionStateActive {
+		t.Fatalf("subscriptions = %+v (%v), want one active", subs, err)
+	}
+}
+
+// TestADeletedSinkDuringASendAbandons proves that a delivery whose sink is gone
+// between the two reads does not retry.
+func TestADeletedSinkDuringASendAbandons(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.seed()
+	r.senders = webhookSenders(fakeSender{err: nil, rec: nil})
+	inner := r.st
+	r.st = &rotatingStore{
+		notifStore: goneStore{
+			notifStore: inner,
+		},
+		once:    sync.Once{},
+		readErr: notify.ErrNotFound,
+		rotated: atomic.Bool{},
+		rotate:  func() error { return nil },
+	}
+	r.tryRun(r.dispatcher())
+	r.st = inner
+
+	if hist := r.history("sub-1"); len(hist) != 1 || hist[0].State != notify.DeliveryAbandoned {
+		t.Fatalf("History = %+v, want one abandoned delivery", hist)
+	}
+}
+
+// goneStore holds no secret item, as after the delete of a sink.
+type goneStore struct{ notifStore }
+
+func (goneStore) SinkSecrets(context.Context, notify.Scope, string) ([]notify.SealedSecret, error) {
+	return nil, nil
+}
+
+// addKey adds the signing key key-2 to the sink snk-1 in st.
+func (r *rig) addKey(st notifStore) error {
+	s := r.sink("snk-1")
+	s.Version, s.SecretRefs = 1, append(s.SecretRefs, "itm-second")
+
+	sealed, err := testSealer().Seal(r.t.Context(), s, []notify.SinkSecret{{Ref: "itm-second", Value: []byte("key-2")}})
+	if err != nil {
+		return fmt.Errorf("seal: %w", err)
+	}
+
+	if err = st.PutSink(r.t.Context(), s, sealed, r.fence, r.entry()); err != nil {
+		return fmt.Errorf("put the sink: %w", err)
+	}
+
+	return nil
 }

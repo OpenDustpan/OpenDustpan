@@ -262,7 +262,7 @@ func sinkErrors(err error) (problem.Problem, bool) {
 		return problem.New(
 			http.StatusConflict,
 			errcode.SinkConflict,
-			"the notification destination changed since you read it: read it again and send the new version",
+			"the notification destination changed: read it, then send the request again",
 		), true
 	case errors.Is(err, sinks.ErrNoSigningKeys):
 		return problem.New(

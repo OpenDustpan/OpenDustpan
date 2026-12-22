@@ -142,7 +142,9 @@ Each subscription stays active during the rotation.
    ```
 
 3. Add the second key. Save the `signingKey` of the answer: the server shows it
-   once.
+   once. If you lose the answer, read the destination, delete the last key in
+   `signingKeys`, and add a key again. Do not delete the first one: your receiver
+   uses it.
 
    ```sh
    curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
@@ -160,6 +162,9 @@ Each subscription stays active during the rotation.
    curl -X DELETE -H "Authorization: token $DUSTPAN_TOKEN" \
      https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-.../signing-keys/itm-...
    ```
+
+A destination with `hostNeedsUpdate: true` needs a new URL first. The server
+answers 422 `sink.no-url` to a change of its keys.
 
 Each change of a key writes an audit entry and gives the administrators of the
 namespace one `sink.signing-key-changed`, with the ID of the key. A subscription

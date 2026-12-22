@@ -31,7 +31,8 @@ func TestRotateSigningKey(t *testing.T) {
 		t.Fatalf("AddSigningKey = %v", err)
 	}
 
-	if ids := added.Sink.SigningKeyIDs(); !slices.Equal(ids, []string{oldID, added.ID}) || added.Value == hook.SigningKey ||
+	if ids := added.Sink.SigningKeyIDs(); !slices.Equal(ids, []string{oldID, added.ID}) ||
+		added.Value == hook.SigningKey ||
 		len(added.Value) != 64 ||
 		added.Sink.Version != 2 {
 		t.Fatalf(
@@ -274,13 +275,28 @@ func TestReceiverAcceptsBothKeysDuringARotation(t *testing.T) {
 	}
 }
 
+// errSinkRead is a short fault of the database.
+var errSinkRead = errors.New("the database does not answer")
+
 // overtakenStore changes the sink one time, before the first write or before
 // the first read of the secrets, as another person who rotates the keys.
 type overtakenStore struct {
 	*fakeStore
 
 	atSecrets bool
-	once      sync.Once
+	// readErr, when set, is the error of each read of the sinks after the
+	// change.
+	readErr error
+	once    sync.Once
+	done    bool
+}
+
+func (s *overtakenStore) Sinks(ctx context.Context, scope notify.Scope) ([]notify.Sink, error) {
+	if s.done && s.readErr != nil {
+		return nil, s.readErr
+	}
+
+	return s.fakeStore.Sinks(ctx, scope)
 }
 
 func (s *overtakenStore) overtake(id string) {
@@ -293,6 +309,7 @@ func (s *overtakenStore) overtake(id string) {
 		sink.SecretRefs = append(slices.Clone(sink.SecretRefs), "itm-other")
 		s.sinks[id] = sink
 		s.secrets[id] = nil
+		s.done = true
 	})
 }
 
@@ -326,14 +343,32 @@ func TestOvertakenRotationIsAConflict(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		atSecrets bool
+		readErr   error
+		want      error
 		call      func(svc *sinks.Service, c *sinks.Caller, id string) error
 	}{
-		"add a key": {false, func(svc *sinks.Service, c *sinks.Caller, id string) error {
+		"add a key": {false, nil, notify.ErrConflict, func(svc *sinks.Service, c *sinks.Caller, id string) error {
 			_, err := svc.AddSigningKey(t.Context(), c, shop, id)
 
 			return err
 		}},
-		"send a test": {true, func(svc *sinks.Service, c *sinks.Caller, id string) error {
+		"replace at a guessed version": {
+			false, nil, notify.ErrConflict,
+			func(svc *sinks.Service, c *sinks.Caller, id string) error {
+				_, err := svc.Replace(t.Context(), c, shop, id, change(2, "Renamed"))
+
+				return err
+			},
+		},
+		"send a test and lose the database": {
+			true, errSinkRead, errSinkRead,
+			func(svc *sinks.Service, c *sinks.Caller, id string) error {
+				_, err := svc.SendTest(t.Context(), c, shop, id)
+
+				return err
+			},
+		},
+		"send a test": {true, nil, notify.ErrConflict, func(svc *sinks.Service, c *sinks.Caller, id string) error {
 			_, err := svc.SendTest(t.Context(), c, shop, id)
 
 			return err
@@ -346,15 +381,21 @@ func TestOvertakenRotationIsAConflict(t *testing.T) {
 			hook := makeHook(t, f)
 
 			cfg := config(f.store, fakeNamespaces{notHome: false}, f.hook)
-			cfg.Store = &overtakenStore{fakeStore: f.store, atSecrets: tc.atSecrets, once: sync.Once{}}
+			cfg.Store = &overtakenStore{
+				fakeStore: f.store,
+				atSecrets: tc.atSecrets,
+				readErr:   tc.readErr,
+				once:      sync.Once{},
+				done:      false,
+			}
 
 			svc, err := sinks.NewService(cfg)
 			if err != nil {
 				t.Fatalf("NewService: %v", err)
 			}
 
-			if err = tc.call(svc, f.caller, hook.Sink.ID); !errors.Is(err, notify.ErrConflict) {
-				t.Fatalf("err = %v, want ErrConflict", err)
+			if err = tc.call(svc, f.caller, hook.Sink.ID); !errors.Is(err, tc.want) || errors.Is(err, notify.ErrNoURL) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
 			}
 		})
 	}

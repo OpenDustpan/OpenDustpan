@@ -110,7 +110,8 @@ func (s *Service) DeleteSigningKey(ctx context.Context, c *Caller, ns namespace.
 }
 
 // keyedSink returns the webhook sink id of ns, or ErrNoSigningKeys for a sink
-// of another kind.
+// of another kind, or notify.ErrNoURL for a sink that needs a new URL before
+// any other write.
 func (s *Service) keyedSink(ctx context.Context, ns namespace.Name, id string) (notify.Sink, error) {
 	sink, err := s.Get(ctx, ns, id)
 	if err != nil {
@@ -119,6 +120,13 @@ func (s *Service) keyedSink(ctx context.Context, ns namespace.Name, id string) (
 
 	if sink.Kind != notify.SinkWebhook {
 		return notify.Sink{}, fmt.Errorf("sink %s: %w", id, ErrNoSigningKeys)
+	}
+
+	// The store refuses each write of a sink whose stored host fails the
+	// allowlist of today. This check stays so that the caller learns that the
+	// URL comes first, and not that a field of the request is wrong.
+	if sink.HostNeedsUpdate() {
+		return notify.Sink{}, fmt.Errorf("sink %s: %w", id, notify.ErrNoURL)
 	}
 
 	return sink, nil
@@ -140,12 +148,6 @@ func (s *Service) putKeys(ctx context.Context, c *Caller, ns namespace.Name, ch 
 	fence, err := s.fence(ctx, ns)
 	if err != nil {
 		return notify.Sink{}, err
-	}
-
-	// Defense in depth: the store checks the sink too. This check stays so that
-	// a stored host that the allowlist refuses today gives its own error.
-	if err = ch.sink.ValidateWrite(); err != nil {
-		return notify.Sink{}, fmt.Errorf("change the signing keys: %w", err)
 	}
 
 	e := s.entryWith(c, ns, ch.sink.ID, ch.verb, audit.OutcomeSuccess)
