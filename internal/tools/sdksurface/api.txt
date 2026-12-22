@@ -4265,6 +4265,7 @@ func pkg/accesstoken.WarningFor(expiresAt time.Time, now time.Time) pkg/accessto
 func pkg/accesstoken.WithTokenAddress(ctx context.Context, addr net/netip.Addr, enabled bool) context.Context
 func pkg/accesstoken/accesstokentest.AllowFixture(context.Context, pkg/access.ReachReads) error
 func pkg/accesstoken/accesstokentest.Run(t *testing.T, newStore pkg/accesstoken/accesstokentest.Factory)
+func pkg/audit.ApproveWait(rec pkg/audit.ChainRecord, started pkg/audit.ChainChange, at time.Time) (pkg/audit.ChainRecord, error)
 func pkg/audit.ChainSetEntry(caller pkg/audit.Entry, change pkg/audit.ChainChange) pkg/audit.Entry
 func pkg/audit.ChangeOf(rec pkg/audit.ChainRecord) pkg/audit.ChainChange
 func pkg/audit.ChannelFrom(ctx context.Context) pkg/audit.Channel
@@ -4306,6 +4307,7 @@ func pkg/audit.UpdateChainRecord(ctx context.Context, store pkg/audit.ChainStore
 func pkg/audit.ValidateReason(reason string) error
 func pkg/audit.WithChannel(ctx context.Context, c pkg/audit.Channel) context.Context
 func pkg/audit/audittest.All(tb testing.TB, s pkg/audit.Store, scope pkg/namespace.Name) []pkg/audit.Entry
+func pkg/audit/audittest.ApproveRecord(ctx context.Context, s pkg/audit.ChainStore, change pkg/audit.ChainChange) error
 func pkg/audit/audittest.CheckEpochChangeStopsWrite(t *testing.T, s pkg/audit/audittest.EntryStore, blobs pkg/blob.Store)
 func pkg/audit/audittest.CheckShipperRefusesLeaselessStore(t *testing.T, s pkg/audit/audittest.FeedStore)
 func pkg/audit/audittest.Migrate(ctx context.Context, s pkg/audit.ChainStore, fences []pkg/namespace.Fence, change pkg/audit.ChainChange) error
@@ -5945,7 +5947,7 @@ type pkg/audit.Signer struct{}
 type pkg/audit.SinkLeaser interface{AcquireSinkLease(ctx context.Context, sink string, holder string, ttl time.Duration) (pkg/durable.Claim, error); ReleaseSinkLease(ctx context.Context, claim pkg/durable.Claim) error}
 type pkg/audit.SinkStatus struct{Name string; Kind string; Cursors map[string]int64; LagSeconds float64; LastError string}
 type pkg/audit.Store interface{Append(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/audit.Entry, error); Check(ctx context.Context, ns pkg/namespace.Name) (pkg/audit.CheckResult, error); List(ctx context.Context, ns pkg/namespace.Name, page pkg/audit.Page) (pkg/audit.Listing, error)}
-type pkg/audit/audittest.ChainApprover interface{ApproveChainChange(ctx context.Context, e pkg/audit.Entry, fixed pkg/durable.StartRequest, retryKey string) (pkg/durable.Operation, error)}
+type pkg/audit/audittest.ChainApprover interface{ApproveChainChange(ctx context.Context, e pkg/audit.Entry, started pkg/audit.ChainChange, fixed pkg/durable.StartRequest, retryKey string) (pkg/durable.Operation, error)}
 type pkg/audit/audittest.ChainBreaker interface{BreakAuditAppends(ctx context.Context) error}
 type pkg/audit/audittest.ChainFactory func(t *testing.T) pkg/audit/audittest.ChainTestStore
 type pkg/audit/audittest.ChainOperations interface{DurableOperationsPort() pkg/durable.Store}
