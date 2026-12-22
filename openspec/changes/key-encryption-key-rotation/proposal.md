@@ -404,11 +404,11 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 
 One question is open, for the owner:
 
-**Q-5 (owner). May a backup and its restore go on when the small key file of an old event log, plan or job log is missing, if an administrator marked that item as unreadable before?** ADR 151 (decision 22), which the owner approved, makes such a missing file an error in a restore. The server allows the mark only after it checked that the file is missing or does not open.
+**Q-5 (owner). May a backup and its restore go on when the small key file of an old event log, plan or job log is missing or damaged, if an administrator marked that item as unreadable before?** ADR 151 (decision 22), which the owner approved, makes such a file an error in a restore. The server allows the mark only after it checked that the file is missing or does not open.
 
 - Yes: backups and restores work again after the mark, and the restore lists each marked item. The item shows as unreadable, never as empty.
-- No: one missing small file stops each new normal backup until someone finds the file.
-- Recommendation: yes, because one lost log must not stop all later backups. A file that is missing without a mark stays an error.
+- No: one missing or damaged small file stops each new normal backup until someone finds a good copy of the file.
+- Recommendation: yes, because one lost log must not stop all later backups. A file that is missing or damaged without a mark stays an error.
 
 The answer covers item keys that open an event log, a plan or a job log. It never covers an item key that protects state (design decision 19, rule 10). Only that rule depends on the answer. The lead takes the question to the owner together with the two questions of the change `missing-key-encryption-keys`. The earlier question Q-4 asked if a restore may go on without the old key when only marked records name it. It is gone: a mark never relaxes the key check (lead, 2026-12-22).
 

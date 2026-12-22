@@ -137,12 +137,12 @@ The site administrator SHALL be able to mark named records that the server prove
 - **THEN** The server starts (row 12), and a check and a new rotation move the record and clear its mark.
 
 #### Scenario: Backup with a marked item key
-- **WHEN** A backup runs after the finish, with one marked item key of a plan whose blob is absent and one whose blob exists and does not open.
-- **THEN** The backup succeeds, copies the blob that exists, names the other item key in its manifest, and lists the ID of the old key in `wrapperIds`.
+- **WHEN** A backup runs after the finish, with three marked item keys of plans: the blob of one is absent, the blob of one does not match the size or the MD5 of its record, and the blob of one matches its record and does not open.
+- **THEN** The backup succeeds, copies the blob that matches its record, names the other two item keys in its manifest, and lists the ID of the old key in `wrapperIds`.
 
 #### Scenario: Restore with marked item keys and both keys
 - **WHEN** That backup is restored on a server that holds both keys.
-- **THEN** The restore succeeds, and the answer and the audit log give the number of the marked records and name both. The item key with no blob keeps its mark. The other one has no mark after the restore, and the next check lists it.
+- **THEN** The restore succeeds, and the answer and the audit log give the number of the marked records and name all three. The two item keys that the manifest names keep the mark. The third one has no mark after the restore, and the next check lists it.
 
 #### Scenario: Restore with marked records and without the old key
 - **WHEN** That backup is restored on a server with the new key alone, and the request accepts no missing key.
@@ -161,11 +161,11 @@ The site administrator SHALL be able to mark named records that the server prove
 - **THEN** The record has no mark, and the start writes the warning with the ID of the old key and counts this item key.
 
 #### Scenario: Missing blob with another content
-- **WHEN** The blob of a marked item key is missing, and the content of the record is `state`, empty or unknown.
+- **WHEN** The blob of a marked item key is missing or does not match its record, and the content of the record is `state`, empty or unknown.
 - **THEN** A backup stops at that blob, and a restore refuses before maintenance mode, also when the manifest names the item key.
 
 #### Scenario: Missing blob without a mark
-- **WHEN** The blob of an item key without a mark is missing.
+- **WHEN** The blob of an item key without a mark is missing or does not match its record.
 - **THEN** A backup stops at that blob, as on main.
 
 #### Scenario: Read of a marked record
@@ -457,6 +457,14 @@ The server SHALL decide at start-up from the latest rotation row, the wrapper of
 #### Scenario: Backup that names two old keys
 - **WHEN** A kept backup names A and B, and a rotation B to C starts.
 - **THEN** The start succeeds, and its answer and its audit entry name that backup. After the finish, a server of this installation refuses to restore it. A new empty installation with `Rotating` (A, B) restores it, rotates A to B, and its next backup restores on the first installation with `Rotating` (C, B).
+
+#### Scenario: Back to the first installation with a marked record
+- **WHEN** The new installation of the scenario before has a marked record under A, runs a second rotation B to C, and makes a backup with C alone.
+- **THEN** The backup names A and C. The first installation starts with the C key as the old key and the A key as the current key, restores it, starts with the A key as the old key and the C key as the current key, marks the record again after a check, and starts with C alone.
+
+#### Scenario: Order of the two variables at a restore of an old backup
+- **WHEN** The rotation A to B is finished, the stored data holds B alone, and the server starts with `DUSTPAN_KEY_ENCRYPTION_KEY_OLD` set to the A key and `DUSTPAN_KEY_ENCRYPTION_KEY` set to the B key.
+- **THEN** The start fails with `ErrOldKeyHeld` (row 11). With the two values the other way round, the server starts (row 13), writes under B and can restore the backup.
 
 #### Scenario: Damaged session key in use
 - **WHEN** A session key version that is not retired does not open.
