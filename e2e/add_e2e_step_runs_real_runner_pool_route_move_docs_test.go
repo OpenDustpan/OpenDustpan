@@ -3,13 +3,18 @@
 package e2e_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/e2e"
 )
@@ -20,7 +25,7 @@ const runnerPoolsDocsAgent = "opendustpan-e2e-runner-pools-docs"
 
 var errRunnerPoolsDocs = errors.New("runner pools guide")
 
-// TestRunnerPoolsGuideCommands runs each command of docs/guides/runner-pools.md
+// TestRunnerPoolsGuideCommands checks the API examples of docs/guides/runner-pools.md
 // against a server of each store: make a pool, list the pools, make, list and
 // revoke a join token, list the runners of a pool, drain a runner and retire it,
 // start a job with required labels and read why it stays queued, join a runner
@@ -48,108 +53,206 @@ func TestRunnerPoolsGuideCommands(t *testing.T) {
 func runnerPoolsGuideScenario(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
-	base := "/api/dustpan/v1/namespaces/" + e2e.Namespace
-	pools := base + "/runner-pools"
-	tokens := pools + "/jobs/join-tokens"
-
-	step := func(name, method, path, body string, want int, check func(string) error) {
-		env.APIStepA(ctx, t, e2e.APIStepSpec{
-			UserAgent: runnerPoolsDocsAgent, Name: name, Method: method, Path: path, Body: body,
-			Want: want, Scheme: "token", Check: check,
-		})
+	commands, err := e2e.CollectCommands(repoRoot(t), []string{"docs/guides/runner-pools.md"})
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	var pool poolsGuideRunner
+	g := poolGuide{env: env, commands: commands, personal: poolOperatorToken(ctx, t, env), secrets: nil, runner: ""}
+	pool := g.makePool(t)
+	unused := g.issue(t, pool)
+	g.checkTokens(t, unused, "unused")
+	g.call(t, -1, http.MethodPost, guideTokens+"/"+unused.ID+"/revoke", "", http.StatusNoContent, nil)
+	g.checkTokens(t, unused, "revoked")
 
-	step("make a pool", http.MethodPost, pools, `{"name":"jobs","purpose":"jobs"}`, http.StatusCreated,
-		func(body string) error {
-			if err := json.Unmarshal([]byte(body), &pool); err != nil {
-				return fmt.Errorf("%w: pool answer %s: %w", errRunnerPoolsDocs, body, err)
-			}
-
-			if pool.ID == "" {
-				return fmt.Errorf("%w: pool answer %s lacks the id", errRunnerPoolsDocs, body)
-			}
-
-			return poolsGuideBodyHas(`"name":"jobs"`)(body)
-		})
-	step("list the pools", http.MethodGet, pools, "", http.StatusOK, poolsGuideBodyHas(`"name":"jobs"`))
-
-	var made poolsGuideToken
-
-	step("make a join token", http.MethodPost, tokens, "", http.StatusCreated, made.check)
-	step("list the join tokens", http.MethodGet, tokens, "", http.StatusOK, made.checkList)
-	step("revoke a join token", http.MethodPost, tokens+"/"+made.ID+"/revoke", "", http.StatusNoContent, nil)
-
-	// The guide drains and retires a runner that joined. The fake runner joins
-	// the pool with its own token.
-	env.JoinFakeRunner(ctx, t, e2e.Namespace, pool.ID, "docs-runner")
-
-	var listed poolsGuideRunnerList
-
-	step("list the runners of a pool", http.MethodGet, pools+"/jobs/runners", "", http.StatusOK, listed.check)
-	step("drain a runner", http.MethodPost, base+"/runners/"+listed.first+"/drain", "", http.StatusNoContent, nil)
-	step("retire a runner", http.MethodPost, base+"/runners/"+listed.first+"/retire", "", http.StatusNoContent, nil)
-
-	runnerPoolsLabelSteps(ctx, t, env, pool.ID)
-	runnerPoolsAgentTokenSteps(ctx, t, env, pool.ID)
-}
-
-// poolsGuideRunner is the part of a runner that the guide steps read.
-type poolsGuideRunner struct {
-	ID string `json:"id"`
-}
-
-// poolsGuideRunnerList is the answer of the list of the runners of a pool.
-type poolsGuideRunnerList struct {
-	Runners []poolsGuideRunner `json:"runners"`
-	first   string
-}
-
-func (l *poolsGuideRunnerList) check(body string) error {
-	if err := json.Unmarshal([]byte(body), l); err != nil {
-		return fmt.Errorf("%w: runner list %s: %w", errRunnerPoolsDocs, body, err)
+	labels := map[string]string{"gpu": "a100"}
+	join := e2e.RunnerJoin{Namespace: e2e.Namespace, Pool: pool, Name: "docs-runner", Labels: labels, Isolation: ""}
+	rn := env.JoinWithToken(ctx, t, join, g.issue(t, pool).Token)
+	g.runner = rn.ID()
+	g.checkRunner(t, join, "online")
+	g.call(t, 5, http.MethodPost, "/runners/$runner/drain", "", http.StatusNoContent, nil)
+	g.checkRunner(t, join, "draining")
+	g.call(t, 6, http.MethodPost, "/runners/$runner/retire", "", http.StatusNoContent, nil)
+	var retired struct{ Runners []poolsGuideRunner }
+	g.call(t, 4, http.MethodGet, "/runner-pools/jobs/runners", "", http.StatusOK, &retired)
+	if retired.Runners == nil || len(retired.Runners) != 0 {
+		t.Fatal("expected empty runner list after retirement")
 	}
 
-	if len(l.Runners) != 1 {
-		return fmt.Errorf("%w: runner list %s, want 1 runner", errRunnerPoolsDocs, body)
+	runnerPoolsLabelSteps(ctx, t, env, pool)
+	runnerPoolsAgentTokenSteps(ctx, t, env, pool)
+}
+
+func poolOperatorToken(ctx context.Context, t *testing.T, env *e2e.Env) string {
+	t.Helper()
+
+	var role e2eRole
+	principalCall(ctx, t, env, principalStep{
+		method: http.MethodPost, path: "/api/server/roles",
+		body: `{"name":"pool-operator","description":"manage runners",` +
+			`"actions":["namespace:read","namespace:read-runners","namespace:manage-runners"]}`,
+		want: http.StatusCreated,
+	}, &role)
+
+	return changeOrderPerson(ctx, t, env, personGrants{name: "pool-operator", role: role.ID, unitRole: ""})
+}
+
+const guideTokens = "/runner-pools/jobs/join-tokens"
+
+type poolGuide struct {
+	env      *e2e.Env
+	commands []e2e.DocsCommand
+	personal string
+	secrets  []string
+	runner   string
+}
+
+// Match complete blocks before substituting the local host and runner ID.
+// List and revoke are prose instructions (index -1). Never execute guide text.
+func (g poolGuide) call(t *testing.T, index int, method, route, data string, want int, out any) {
+	t.Helper()
+
+	path := "/api/dustpan/v1/namespaces/" + e2e.Namespace + route
+	url := "https://dustpan.example.com" + path
+	if strings.Contains(route, "$runner") {
+		url = `"` + url + `"`
 	}
 
-	l.first = l.Runners[0].ID
+	cmd := exec.CommandContext(t.Context(), "curl", "-q", "-sS")
+	block := "curl -sS"
+	if method == http.MethodPost {
+		cmd.Args = append(cmd.Args, "-X", method)
+		block += " -X " + method
+	}
 
-	for _, field := range []string{`"status"`, `"draining"`, `"keyIdentifier"`, `"labels"`} {
-		if !strings.Contains(body, field) {
-			return fmt.Errorf("%w: runner list lacks %s: %s", errRunnerPoolsDocs, field, body)
+	block += " " + url + " \\\n  " + `-H "Authorization: Bearer $TOKEN"`
+	cmd.Args = append(cmd.Args, g.env.URL+strings.ReplaceAll(path, "$runner", g.runner), "-H", "@-")
+	cmd.Stdin = strings.NewReader("Authorization: Bearer " + g.personal + "\n")
+	cmd.Env = []string{"CURL_CA_BUNDLE=" + g.env.CABundle()}
+	if data != "" {
+		block += " \\\n  -d '" + data + "'"
+		cmd.Args = append(cmd.Args, "-d", data)
+	}
+	if index >= 0 && (index >= len(g.commands) || strings.TrimSpace(g.commands[index].Text()) != block) {
+		t.Fatalf("runner pools block %d differs from tested command", index+1)
+	}
+
+	cmd.Args = append(cmd.Args, "-w", "%{http_code}")
+	raw, err := cmd.Output()
+	if err != nil || len(raw) < 3 {
+		t.Fatalf("runner pools curl failed: %v", err)
+	}
+	body, status := raw[:len(raw)-3], raw[len(raw)-3:]
+	if string(status) != strconv.Itoa(want) {
+		t.Fatalf("%s %s: got %s, want %d", method, route, status, want)
+	}
+	g.checkResponse(t, body, out)
+}
+
+func (g poolGuide) checkResponse(t *testing.T, body []byte, out any) {
+	t.Helper()
+
+	if bytes.Contains(body, []byte(g.personal)) {
+		t.Fatal("response repeats personal token")
+	}
+	for _, secret := range g.secrets {
+		if bytes.Contains(body, []byte(secret)) {
+			t.Fatal("response repeats join secret")
 		}
 	}
-
-	return nil
+	if out == nil {
+		if len(body) != 0 {
+			t.Fatal("unexpected response body")
+		}
+		return
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		t.Fatal("invalid runner pools response")
+	}
+	if tok, ok := out.(*poolsGuideToken); ok && bytes.Count(body, []byte(tok.Token)) != 1 {
+		t.Fatal("expected the join secret only once in the issue response")
+	}
 }
 
-// poolsGuideToken is the part of a join token answer that the guide steps read.
+type guidePool struct {
+	ID, Name, Purpose, PodCheck string
+	Lease, Concurrency          int
+}
+
+func (g poolGuide) makePool(t *testing.T) string {
+	t.Helper()
+
+	var pool guidePool
+	g.call(t, 0, http.MethodPost, "/runner-pools", `{"name":"jobs","purpose":"jobs"}`, http.StatusCreated, &pool)
+	if pool.ID == "" || pool.Name != "jobs" || pool.Purpose != "jobs" ||
+		pool.Lease != 90000 || pool.Concurrency != 1 || pool.PodCheck != "designed" {
+		t.Fatal("wrong jobs pool identity or defaults")
+	}
+
+	var list struct{ Pools []guidePool }
+	g.call(t, 2, http.MethodGet, "/runner-pools", "", http.StatusOK, &list)
+	if len(list.Pools) != 1 || list.Pools[0] != pool {
+		t.Fatal("pool list differs from created pool")
+	}
+	return pool.ID
+}
+
 type poolsGuideToken struct {
-	ID    string `json:"id"`
-	Token string `json:"token"`
+	ID, Pool, Token, Command        string
+	CreatedAt, ExpiresAt, RevokedAt time.Time
 }
 
-func (m *poolsGuideToken) check(body string) error {
-	if err := json.Unmarshal([]byte(body), m); err != nil {
-		return fmt.Errorf("%w: token answer %s: %w", errRunnerPoolsDocs, body, err)
-	}
+func (g *poolGuide) issue(t *testing.T, pool string) poolsGuideToken {
+	t.Helper()
 
-	if m.ID == "" || m.Token == "" {
-		return fmt.Errorf("%w: token answer %s lacks the id or the token", errRunnerPoolsDocs, body)
+	var tok poolsGuideToken
+	g.call(t, 3, http.MethodPost, guideTokens, "", http.StatusCreated, &tok)
+	want := "dustpan-runner join --server " + g.env.URL + " --pool " + pool + " --name <name> --token-stdin"
+	if tok.ID == "" || tok.Pool != pool || tok.Token == "" || tok.Command != want ||
+		tok.ExpiresAt.Sub(tok.CreatedAt) != time.Hour {
+		t.Fatal("wrong join token identity, command or lifetime")
 	}
-
-	return poolsGuideBodyHas(`"command"`)(body)
+	g.secrets = append(g.secrets, tok.Token)
+	return tok
 }
 
-func (m *poolsGuideToken) checkList(body string) error {
-	if m.Token != "" && strings.Contains(body, m.Token) {
-		return fmt.Errorf("%w: the token list shows a secret", errRunnerPoolsDocs)
-	}
+func (g poolGuide) checkTokens(t *testing.T, made poolsGuideToken, state string) {
+	t.Helper()
 
-	return poolsGuideBodyHas(`"` + m.ID + `"`)(body)
+	var list struct{ JoinTokens []poolsGuideToken }
+	g.call(t, -1, http.MethodGet, guideTokens, "", http.StatusOK, &list)
+	if len(list.JoinTokens) != 1 || list.JoinTokens[0].RevokedAt.IsZero() != (state == "unused") {
+		t.Fatalf("expected one %s join token", state)
+	}
+	made.RevokedAt = list.JoinTokens[0].RevokedAt
+	made.Token, made.Command = "", ""
+	if list.JoinTokens[0] != made {
+		t.Fatal("expected only metadata for issued join token")
+	}
+}
+
+type poolsGuideRunner struct {
+	ID, Pool, Name, Status, KeyIdentifier string
+	Draining                              *bool
+	Labels                                map[string]string
+}
+
+func (g poolGuide) checkRunner(t *testing.T, join e2e.RunnerJoin, status string) {
+	t.Helper()
+
+	var list struct{ Runners []poolsGuideRunner }
+	g.call(t, 4, http.MethodGet, "/runner-pools/jobs/runners", "", http.StatusOK, &list)
+	if len(list.Runners) != 1 {
+		t.Fatal("expected one joined runner")
+	}
+	r := list.Runners[0]
+	if r.ID != g.runner || r.Pool != join.Pool || r.Name != join.Name ||
+		!maps.Equal(r.Labels, join.Labels) || r.KeyIdentifier == "" {
+		t.Fatal("wrong runner identity, labels or key identifier")
+	}
+	if r.Status != status || r.Draining == nil || *r.Draining != (status == "draining") {
+		t.Fatalf("expected %s runner and matching draining flag", status)
+	}
 }
 
 // poolsGuideBodyHas answers a check that wants the text in the body.
