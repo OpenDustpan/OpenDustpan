@@ -73,7 +73,7 @@ The server SHALL open every wrapped record of the five families in a durable che
 - **THEN** Another worker goes on at the stored cursor, and each record has at most one finding.
 
 #### Scenario: Worker without both keys
-- **WHEN** A worker that holds one of the two keys claims a check or a pass.
+- **WHEN** A worker that holds one of the two keys claims a check, or claims a pass while an unmarked record holds the old ID.
 - **THEN** It releases the claim, counts no failure, writes no finding, and a worker with both keys runs the operation.
 
 ### Requirement: Exclude an unreadable record
@@ -82,7 +82,7 @@ The site administrator SHALL be able to mark named records that the server prove
 
 #### Scenario: Exclude a record
 - **WHEN** The site administrator, with a fresh step and a reason, names a record whose blob is absent or whose complete bytes the held key of its wrapper ID refuses.
-- **THEN** The record has the mark and keeps its row, its blob and its wrapper ID, each count shows it apart, and one audit entry for each record holds the family, the ID, the wrapper ID, the cause and the reason. The answer says to keep the old key while marked records or a backup from before the finish exist.
+- **THEN** The record has the mark and keeps its row, its blob and its wrapper ID, each count shows it apart, and one audit entry for each record holds the family, the ID, the wrapper ID, the cause and the reason. The answer says to keep the old key while a marked record, or a backup that names the old ID, exists.
 
 #### Scenario: Refuse a readable record
 - **WHEN** One of the named records opens with a held key.
@@ -137,28 +137,40 @@ The site administrator SHALL be able to mark named records that the server prove
 - **THEN** The server starts (row 12), and a check and a new rotation move the record and clear its mark.
 
 #### Scenario: Backup with a marked item key
-- **WHEN** A backup runs after the finish, with one marked item key whose blob is absent and one whose blob exists and does not open.
-- **THEN** The backup succeeds, copies the blob that exists, names the other item key in its manifest, and lists the ID of the old key apart from the IDs that need a key.
+- **WHEN** A backup runs after the finish, with one marked item key of a plan whose blob is absent and one whose blob exists and does not open.
+- **THEN** The backup succeeds, copies the blob that exists, names the other item key in its manifest, and lists the ID of the old key in `wrapperIds`.
 
-#### Scenario: Restore with a marked item key
-- **WHEN** That backup is restored on a server with B alone.
+#### Scenario: Restore with marked item keys and both keys
+- **WHEN** That backup is restored on a server that holds both keys.
 - **THEN** The restore succeeds, both records keep the mark, and the answer and the audit log give the number of the marked records and name both.
+
+#### Scenario: Restore with marked records and without the old key
+- **WHEN** That backup is restored on a server with the new key alone, and the request accepts no missing key.
+- **THEN** The restore refuses before maintenance mode, names the ID of the old key, and the live data stays the same.
 
 #### Scenario: Preview of a restore with marked records
 - **WHEN** A check-only restore reads that backup.
-- **THEN** The answer gives the number of the marked records for each family and wrapper ID and names them, and nothing changes.
+- **THEN** The answer gives the number of the marked records for each family, wrapper ID and content and names them, and nothing changes.
 
-#### Scenario: One unmarked record of the missing key
-- **WHEN** A backup holds many marked records of the key A and one record of A without a mark, and the server holds B alone.
-- **THEN** The restore refuses before maintenance mode, names the ID of A, and the live data stays the same.
+#### Scenario: Forged mark on a data key
+- **WHEN** A person who can write to the backup target sets the mark on a good data key and corrects each digest of the backup.
+- **THEN** A server without the key of that record refuses the restore. A server with it restores the backup, the record has no mark, and a later start without that key is refused.
 
-#### Scenario: Forged mark
-- **WHEN** A person who can write to the backup target sets the mark on a record and corrects each digest of the backup, with no proof, with the proof of another record or with a proof under a key that the server does not hold.
-- **THEN** The record counts as unmarked, and the restore refuses when the server does not hold its key.
+#### Scenario: Missing blob with another content
+- **WHEN** The blob of a marked item key is missing, and the content of the record is `state`, empty or unknown.
+- **THEN** A backup stops at that blob, and a restore refuses before maintenance mode, also when the manifest names the item key.
+
+#### Scenario: Missing blob without a mark
+- **WHEN** The blob of an item key without a mark is missing.
+- **THEN** A backup stops at that blob, as on main.
 
 #### Scenario: Read of a marked record
-- **WHEN** A person or a tool reads a marked record, or a history item that needs it, before or after a restore.
-- **THEN** The answer is an error that says that the record is excluded. It is never an empty value, an empty list or "not found".
+- **WHEN** A person or a tool reads a value under a marked data key or installation data key, or the content of an item with a marked item key, before or after a restore.
+- **THEN** The server tries the record first. When it does not open, the answer is an error with the code `secret.record-excluded`. It is never an empty value, an empty list or "not found", and the server makes no new data key for that scope.
+
+#### Scenario: Cookie of a marked session key version
+- **WHEN** A request has a cookie under a retired version that has the mark.
+- **THEN** The answer is the same as for each retired version on main, and the person signs in again.
 
 #### Scenario: Manifest and record disagree
 - **WHEN** The manifest names an item key whose staged record has no mark, or a marked record has no blob and the manifest does not name it, or the manifest names another kind of blob.
@@ -174,7 +186,7 @@ The site administrator SHALL be able to mark named records that the server prove
 
 ### Requirement: Instance wrapper IDs
 
-Each process SHALL write the wrapper IDs that it holds in the same transaction as its instance row. Start and finish SHALL refuse while a live instance row lacks an ID of the rotation.
+Each process SHALL write the wrapper IDs that it holds in the same transaction as its instance row. The start SHALL refuse while an instance row lacks one of the two IDs of the rotation, and the finish SHALL refuse while one lacks the new ID.
 
 #### Scenario: Register the IDs of a plain wrapper
 - **WHEN** A process with a plain wrapper writes its instance row.
@@ -201,7 +213,7 @@ Each process SHALL write the wrapper IDs that it holds in the same transaction a
 - **THEN** Each later write of a wrapped key by that process fails with `ErrRotationFence`.
 
 #### Scenario: Refuse finish while an instance lacks a key
-- **WHEN** The rewrap is complete and an instance row lacks an ID.
+- **WHEN** The rewrap is complete and an instance row lacks the new ID.
 - **THEN** The finish fails with the NEW error `ErrInstanceLacksKey` and the rotation stays started.
 
 #### Scenario: A stale row is removed by an administrator
@@ -374,7 +386,7 @@ The rewrap of an item key SHALL write one pending delete for the old blob in the
 
 ### Requirement: Finish
 
-The server SHALL finish a rotation only when the last pass succeeded, no record of the five families holds the old ID except a marked one, no pending delete remains and each instance row holds both IDs, all read in the transaction that sets the state.
+The server SHALL finish a rotation only when the last pass succeeded, no record of the five families holds the old ID except a marked one, no pending delete remains and each instance row holds the new ID, all read in the transaction that sets the state.
 
 #### Scenario: Finish with a full count
 - **WHEN** The caller finishes after the last batch.
@@ -401,8 +413,8 @@ The server SHALL finish a rotation only when the last pass succeeded, no record 
 The server SHALL decide at start-up from the latest rotation row, the wrapper of the process and the stored wrapper IDs, by the table of the scenario "Each row of the table".
 
 #### Scenario: Each row of the table
-- **WHEN** The server starts with the wrapper and the store of one row. S is the set of stored IDs of the five families. A marked record counts in the rows 11 and 12 only. An item key record under an ID that the process does not hold does not count, as on main. P the ID of a plain wrapper, O and N the IDs of a `Rotating` wrapper, R the latest row. A wrapper ID is retired when the latest rotation that names it is finished and names it as the old ID.
-- **THEN** The result is the result of that row of the table below, and the NEW test `TestStartUpMatrix` has one case for each of the 14 rows and for each of the five families.
+- **WHEN** The server starts with the wrapper and the store of one row. S is the set of stored IDs of the five families. A marked record counts in the rows 11 and 12 only. An item key record under an ID that the process does not hold does not count, as on main, except in the rows 5 and 5a. P is the ID of a plain wrapper, O and N the IDs of a `Rotating` wrapper, R the latest row. A wrapper ID is retired when the latest rotation that names it is finished and names it as the old ID.
+- **THEN** The result is the result of that row of the table below, and the NEW test `TestStartUpMatrix` has one case for each of the 15 rows and for each of the five families. For the item keys, the case of an ID that the process does not hold starts the server in the rows 2, 4, 8, 10 and 14, unless another record or a retired P refuses it.
 
 | # | Row R | Wrapper | Stored IDs S | Result |
 | --- | --- | --- | --- | --- |
@@ -410,7 +422,8 @@ The server SHALL decide at start-up from the latest rotation row, the wrapper of
 | 2 | none | plain P | an ID other than P | refuse, `ErrWrapperMismatch` |
 | 3 | none | Rotating (O, N) | inside {O, N} | start |
 | 4 | none | Rotating (O, N) | an ID outside {O, N} | refuse, `ErrWrapperMismatch` |
-| 5 | started | plain | any | refuse, `ErrRotationActive` |
+| 5 | started | plain P | P is not R.new, or an ID other than P | refuse, `ErrRotationActive` |
+| 5a | started | plain P, P is R.new | empty or {P} | start |
 | 6 | started | Rotating with {O, N} not equal to {R.old, R.new} | any | refuse, `ErrRotationActive` |
 | 7 | started | Rotating (R.old, R.new) | inside {O, N} | start |
 | 8 | started | Rotating (R.old, R.new) | an ID outside {O, N} | refuse, `ErrWrapperMismatch` |
@@ -424,6 +437,26 @@ The server SHALL decide at start-up from the latest rotation row, the wrapper of
 #### Scenario: Restore of a backup from before the rotation
 - **WHEN** The rotation A to B is finished and an operator restores a backup made before it. A plain B server and a `Rotating` (A, B) cannot run the restore (the key check refuses, and row 11 refuses the start). The operator starts `Rotating` (B, A) (row 13), calls `POST /api/dustpan/v1/restores`, restarts with `Rotating` (A, B) (row 12), runs a new rotation A to B, finishes it and restarts with the new key alone.
 - **THEN** Each step works, the restored data holds A IDs from the backup and B IDs from the new session key version, the restore key check holds every wrapper ID of the manifest through `secret.Holds`, and the docs page gives the steps and the variables of each process. The test and the e2e step use the real restore route, not a fixture load.
+
+#### Scenario: Old key lost after the last record moved
+- **WHEN** A rotation A to B is started, no unmarked record of the five families holds A, the last pass did not end, and the server starts with B alone.
+- **THEN** The server starts, a resume runs a pass that succeeds, the finish succeeds, and each unmarked record opens.
+
+#### Scenario: Old key lost with records left
+- **WHEN** A rotation A to B is started, one unmarked record of any of the five families holds A, also when it is only an item key, and the server starts with B alone.
+- **THEN** The start fails with `ErrRotationActive`, and the text gives the ID of A and the number of records for each family.
+
+#### Scenario: Restored item keys under the old key
+- **WHEN** A backup from before the rotation A to B is restored, only item keys hold A, and the server starts with B alone.
+- **THEN** The server starts, writes one warning with the ID of A and the number of its item keys, and `GET /key-rotations` gives the same number.
+
+#### Scenario: Backup that names two old keys
+- **WHEN** A kept backup names A and B, and a rotation B to C starts.
+- **THEN** The start succeeds, and its answer and its audit entry name that backup. After the finish, a server of this installation refuses to restore it. A new empty installation with `Rotating` (A, B) restores it, rotates A to B, and its next backup restores on the first installation with `Rotating` (C, B).
+
+#### Scenario: Damaged session key in use
+- **WHEN** A session key version that is not retired does not open.
+- **THEN** A new start of a server fails and names the version, as on main. On an instance that loaded the version before, a rotation of the session keys with `retireAll` succeeds, and the next start works.
 
 #### Scenario: Old key held after finish
 - **WHEN** The rotation is finished, the stored data holds no old ID, and the process still holds the old key (row 11).
@@ -447,7 +480,7 @@ The server SHALL decide at start-up from the latest rotation row, the wrapper of
 
 ### Requirement: Restore across a rotation
 
-A restore SHALL need the key of every wrapper ID of the manifest and of every staged record without a mark, and SHALL be refused while a rotation is started.
+A restore SHALL need the key of every wrapper ID of the manifest and of every staged record, marked or not, and SHALL be refused while a rotation is started.
 
 #### Scenario: Manifest with two IDs and a plain wrapper
 - **WHEN** The manifest holds two wrapper IDs and the wrapper holds one of them.

@@ -1,5 +1,5 @@
 ---
-version: 1
+version: 2
 ---
 
 Issue: none. The lead directed this change; no issue exists.
@@ -32,6 +32,7 @@ Errors the person may hit, and the one command that helps:
 
 - The start check of the server counts the item keys. It refuses an ID that the server does not hold and that no stored record accepts. This is a fix of main: ADR 151 decision 9 asks for it.
 - NEW control table `accepted_missing_keys`, the one list of accepted missing keys. The setting of `serve` and the restore both write to it.
+- NEW column `content` of `item_keys`: `events`, `plan`, `job-log` or `state`. Only the first three can be accepted. So an accepted key never covers a state, also after ADR 151 decision 1 is built (design decision 9).
 - NEW setting `DUSTPAN_ACCEPT_MISSING_KEYS` of `serve`: 1 to 20 exact wrapper IDs. It is not needed after the start that stored the records.
 - NEW request field `acceptMissingKeys` of a restore and flag `--accept-missing-key`.
 - NEW route that lists the records.
@@ -40,7 +41,7 @@ The start check and the two ways to accept a key land in one pull request, or in
 
 Out of scope:
 
-- A missing key of a data key or of an installation data key. It stays a refusal at the start and at a restore.
+- A missing key of a data key or of an installation data key, or of an item key that protects state. It stays a refusal at the start and at a restore. An exception for one of these needs a new question to the owner.
 - A damaged record under a key that the server holds. This is the exclusion of the change `key-encryption-key-rotation`.
 - A way to open the lost items.
 
@@ -48,7 +49,7 @@ Depends on:
 
 - Pull request #5592 (the check of the staged records).
 
-Next to the change `key-encryption-key-rotation`: an operator who still has both keys uses a rotation and needs nothing of this change. When both changes are on main, the item keys of an accepted ID do not count as a third ID at the start of a rotation. The change that lands second makes this edit.
+Next to the change `key-encryption-key-rotation`: an operator who still has both keys uses a rotation and needs nothing of this change. When both changes are on main, the item keys of an accepted ID do not count as a third ID at the start of a rotation, and not as records under the old ID when the old key of a started rotation is lost (row 5a of its start-up table). An exclusion then also takes an item key under an accepted ID whose blob is absent. The change that lands second makes these edits. Before this change lands, an installation with one item key under a lost key cannot rotate its key.
 
 ## Usability
 
@@ -61,15 +62,16 @@ Next to the change `key-encryption-key-rotation`: an operator who still has both
 - The start check reads the wrapper IDs of the data keys and of the installation data keys, and not of the item keys. (read only) `pkg/secret/secret.go`, `CheckWrapper`. Proof: `rg -n 'ListItemKeyWrapperIDs' pkg/dustpan pkg/secret/secret.go` prints no line. A test on SQLite started a server with another key on a database that holds one item key only, and the start gave no error.
 - When a session key version of the first key exists, the session key ring refuses the start. A restore empties the ring, so a server after a restore has no such refusal.
 - Both baselines have the partial index `item_keys_wrapper` on the wrapper ID of the item keys that are not shredded.
-- An item key opens the events of a Pulumi update, a stored plan or a job log. A data key seals the OpenTofu state.
+- An item key opens the events of a Pulumi update (`pkg/stack/event_seal.go`, functions `sealEvents` and `openEvents`), a stored plan or a job log (`pkg/job`). The key of an update has the kind `state` (`UpdateItem` in the same file), although it seals no state. Proof: `rg -n 'SealContents?\(ctx' pkg internal --glob '*.go' --glob '!*_test.go'` finds only these callers outside `pkg/secret` and the conformance suites. A data key seals the OpenTofu state, and nothing seals a checkpoint blob.
 
 ## ADR check
 
-**ADR 151: Redaction, and an item key for each history item** (decision 9 has no owner tag).
+**ADR 151: Redaction, and an item key for each history item** (approved by the owner: "The owner approved every decision of this ADR on 2026-10-17, after review rounds 1 and 2 of the pull request that adds it.").
 
 - Changed by: ADR 154, 210, 217, 220, 384 and 420. None of them changes decision 9. Current rule: this ADR with these.
 - Quote 9: "The wrapper IDs of the item key records count in the start-up check of ADR 23 decision 3, as the wrapper IDs of data keys do."
-- Effect: this change does what decision 9 says. An accepted ID is an exception that the ADR does not name. ADR 453 records it as "Changes ADR 151 decision 9".
+- Effect: this change does what decision 9 says. **Conflict: yes, for the accepted ID.** It is an exception to a decision that the owner approved, so the owner decides (Q-1). With a yes, ADR 453 records it as "Changes ADR 151 decision 9 (owner)".
+- Decision 1 says that the item key will also seal the checkpoints of an update and the OpenTofu state. Main does not do this yet. The exception does not cover such a key (design decision 9). Conflict: none.
 
 **ADR 23: Secrets and the built-in key-encryption key** (no owner tag; a reviewed recommendation of an agent session that the owner allowed to become the decision).
 
@@ -98,6 +100,18 @@ Next to the change `key-encryption-key-rotation`: an operator who still has both
 
 ## Open questions
 
-**Q-1 (owner).** May a server start, and may a restore go on, without the key-encryption key of some item keys, when the operator names each missing key ID and sees what is lost? The recommendation of the lead is yes, for item keys only. Without it, a backup with records of two keys restores on no server, and the start check of ADR 151 decision 9 could stop an installation that runs today with no way out.
+Two questions are open, for the owner. Background: one main key (the key-encryption key) protects the other keys of an installation. Each Pulumi update, saved plan and job log also has a small key of its own. Today it opens only the event log of that update, that plan or that job log. The exceptions below never cover a small key that protects state.
 
-No part of this change is built before the answer. The start check does not merge without the way out, so it waits too. ADR 453 is reserved for the decision and is not written as accepted before the answer.
+**Q-1 (owner). May a server start when the main key of some old event logs, plans or job logs is lost, if the operator names that exact lost key in a setting?** Today the server starts and says nothing, although ADR 151 says that it must refuse. This change adds that refusal together with this way out.
+
+- Yes: the server refuses at first and names the lost key and the number of items. It starts after the operator names the key, and it records that choice.
+- No: the refusal is not added now, because it could stop an installation that runs today. The server goes on starting without a refusal, and an installation in this state can never change its main key.
+- Recommendation: yes, because the loss becomes visible and nobody is locked out.
+
+**Q-2 (owner). May a restore go on when the main key of some old event logs, plans or job logs is lost, if the operator names that exact lost key in the request?** The owner decided in ADR 217 that a restore needs the main key, so this is an exception. It needs a yes to Q-1.
+
+- Yes: a preview shows how many event logs, plans and job logs stay unreadable. The operator names the key and gets everything else back.
+- No: such a backup cannot be restored without the lost key, although its state and secrets are readable.
+- Recommendation: yes, because without it a few unreadable logs block the recovery of a whole installation.
+
+No part of this change is built before the answers. The start check does not merge without the way out, so it waits too. ADR 453 is reserved for the decision and is not written as accepted before the answers.

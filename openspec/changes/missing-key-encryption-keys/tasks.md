@@ -1,4 +1,4 @@
-Each task waits for the answer to Q-1 of the proposal.
+Each task waits for the answer to Q-1 of the proposal. The tasks about the restore wait for Q-2 too. Task 2.0 also serves Q-5 of the change `key-encryption-key-rotation`.
 
 ## 1. Tests first
 
@@ -6,7 +6,11 @@ Each task waits for the answer to Q-1 of the proposal.
 - [ ] 1.2 Add the conformance cases of the writer of `accepted_missing_keys` before the adapters: insert, repeat, a data key of the ID, an installation data key of the ID, a held ID, an ID with no item key, and an audit store that fails. Removal proof for each guard, and a denial entry test for each refusal.
 - [ ] 1.3 Add the restore cases on both dialects: the refusal with the list and an unchanged target, the named key, one of two keys named, a held key that does not open its record, and a takeover by another instance. Each accepted restore then starts a server on the result.
 
+- [ ] 1.4 Add `TestUnacceptableContentRefused` on both dialects, at the start and at a restore: a named key that wraps an item key with the content `state`, with an empty content or with an unknown content is refused, and no record is written (the lead asks for this test, 2026-12-22). Add the other hostile cases of the content: a seal of state under a record with `events`; a backup of an older schema (it loads as `events`, `plan` or `job-log`) and a newer one with no value (refused); a content changed from `state` to `events` with correct digests and with the key held (the key does not open). Removal proof for the allowlist, for the compare of the sealer and for the label.
+
 ## 2. Build
+
+- [ ] 2.0 Add the column `content` to both baselines, the three creators of an item key, the sealer, the loader of a backup and the label of a key with the content `state`, in a pull request of its own before the rest. Check: the content cases of task 1.4 that need no accepted key pass, each item key of a backup from before the column opens, and `sqlc diff` is clean. The change that first seals state adds the compare with the state rows (design decision 9) with this test: `state` changed to `events` with correct digests and with the key lost is refused.
 
 - [ ] 2.1 Add the table to both baselines in name order and to the control tables, and the writer in both adapters. Check: `sqlc diff` is clean.
 - [ ] 2.2 Add the item keys to the start check and the setting of `serve`, in one pull request or one stack that merges together. Check: tasks 1.1 and 1.2 pass, and `make generate` leaves no diff in the settings reference.
