@@ -194,17 +194,11 @@ func refusePublication(
 
 		pointer = current.String()
 		s.DamagePublicationForTest(t, "UPDATE workspaces SET current_state_version_id = $1 WHERE id = $2", pointer, id)
-	case "lookup":
-		s.DamagePublicationForTest(t, "ALTER TABLE state_versions RENAME COLUMN status TO unavailable")
-	case "read":
-		s.DamagePublicationForTest(t, "ALTER TABLE workspaces RENAME COLUMN state_generation TO unavailable")
-	case "rollback":
-		s.DamagePublicationForTest(t, "ALTER TABLE unit_state RENAME TO unavailable")
 	case "stale":
 		current = ""
 		want = workspace.ErrConcurrentModification
 	default:
-		t.Fatalf("unknown refusal %q", reason)
+		breakPublicationDependency(t, s, reason)
 	}
 
 	err := s.FinalizeStateVersionExpecting(ctx, sv, fence, current)
@@ -235,6 +229,21 @@ func changePublicationOwner(
 		other.UnitID(),
 		target.String(),
 	)
+}
+
+func breakPublicationDependency(t *testing.T, s *postgres.Store, reason string) {
+	t.Helper()
+
+	switch reason {
+	case "lookup":
+		s.DamagePublicationForTest(t, "ALTER TABLE state_versions RENAME COLUMN status TO unavailable")
+	case "read":
+		s.DamagePublicationForTest(t, "ALTER TABLE workspaces RENAME COLUMN state_generation TO unavailable")
+	case "rollback":
+		s.DamagePublicationForTest(t, "ALTER TABLE unit_state RENAME TO unavailable")
+	default:
+		t.Fatalf("unknown refusal %q", reason)
+	}
 }
 
 func checkPublicationError(t *testing.T, s *postgres.Store, reason string, err, want error) {
