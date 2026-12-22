@@ -2,7 +2,7 @@
 version: 1
 ---
 
-Issue: #610.
+Issue: #616.
 
 ## Why
 
