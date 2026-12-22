@@ -4938,6 +4938,8 @@ func pkg/launcher.SharedCheckOf(err error) (pkg/launcher.SharedCheck, bool)
 func pkg/launcher.SharedChecks() []pkg/launcher.SharedCheck
 func pkg/launcher.Usage() string
 func pkg/launcher.ValidHandoffToken(s string) bool
+func pkg/launcher/checkout.DefaultLimits() pkg/launcher/checkout.Limits
+func pkg/launcher/checkout.Write(ctx context.Context, in pkg/launcher/checkout.Input, dir *os.Root, l pkg/launcher/checkout.Limits) error
 func pkg/launcher/helper.Run(ctx context.Context, c *pkg/launcher/helper.Call) error
 func pkg/launcher/helper.UnixDialer(ctx context.Context, path string) (net.Conn, error)
 func pkg/launcher/helper.ValidHost(h string) bool
@@ -6808,6 +6810,9 @@ type pkg/launcher.TmpfsVolume struct{}
 type pkg/launcher.TokenSource interface{GitToken(ctx context.Context, host string) (string, error); Token(ctx context.Context, host string) (string, error)}
 type pkg/launcher.Tool string
 type pkg/launcher.VolumeKind string
+type pkg/launcher/checkout.Input struct{Source pkg/launcher/checkout.Source; Pack io.ReaderAt; Spool pkg/source/gitpack.Spool}
+type pkg/launcher/checkout.Limits struct{Pack int64; Bytes int64; Entries int; Objects int; Delta int64; Tree int64}
+type pkg/launcher/checkout.Source struct{Commit string; Format pkg/source/gitpack.Format; PackSHA256 string; PackSize int64}
 type pkg/launcher/helper.Answer struct{Token string "json:\"token,omitempty\""; Username string "json:\"username,omitempty\""}
 type pkg/launcher/helper.Call struct{Mode pkg/launcher.Mode; Args []string; Stdin io.Reader; Stdout io.Writer; Socket string; Dial pkg/launcher/helper.Dialer}
 type pkg/launcher/helper.Dialer func(ctx context.Context, path string) (net.Conn, error)
@@ -8519,6 +8524,9 @@ var pkg/launcher.ErrSecretsDirLong error
 var pkg/launcher.ErrSharedRefused error
 var pkg/launcher.ErrUnsafeHelper error
 var pkg/launcher.ErrUsage error
+var pkg/launcher/checkout.ErrCorrupt error
+var pkg/launcher/checkout.ErrNotEmpty error
+var pkg/launcher/checkout.ErrTooLarge error
 var pkg/launcher/helper.ErrNoLauncher error
 var pkg/launcher/helper.ErrUsage error
 var pkg/launcher/procwalk.ErrBadPID error
