@@ -64,6 +64,8 @@ func freshCallSites() []freshSite {
 		{"internal/api/server/firstadmin.go", "Handler.checkRedeemFreshness", "Fresh"},
 		{"internal/api/server/freshness.go", "Handler.requireAlwaysFresh", "checkSignInFreshness"},
 		{"internal/api/server/freshness.go", "Handler.freshAlways", "requireAlwaysFresh"},
+		// This call only selects the text of a refusal that the service made.
+		{"internal/api/server/totpfactor.go", "Handler.factorError", "requireAlwaysFresh"},
 		{"internal/api/server/passkeys.go", "Handler.passkeyActor", "requireAlwaysFresh"},
 		{"internal/api/server/break_glass.go", "Handler.breakGlassFresh", "requireAlwaysFresh"},
 		{"internal/api/server/break_glass.go", "Handler.breakGlassActor", "requireAlwaysFresh"},
