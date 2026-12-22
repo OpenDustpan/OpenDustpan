@@ -220,6 +220,8 @@ func (h *Handler) readOwnershipRule(
 func (h *Handler) writeOwnershipRule(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
+	h.noteOwnershipRule(r, obj)
+
 	// The answer is made in the transaction of the write, so the setting is read
 	// before it.
 	enforced := h.freshRequired(r.Context())
@@ -357,6 +359,8 @@ func stepOfRequest(rule gate.OwnershipRule, prev int64) bool {
 func (h *Handler) removeOwnershipRule(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
+	h.noteOwnershipRule(r, obj)
+
 	h.keyed(w, r, p, keyedCall{
 		build: noContentAnswer,
 		serve: func(w http.ResponseWriter, r *http.Request) {
@@ -409,8 +413,8 @@ func (h *Handler) deleteOwnershipRule(r *http.Request, p identity.Principal, obj
 	)
 }
 
-// refuseOwnership answers err, and gives the audit entry of the refusal the rule
-// and the cause. A refusal of the service for a missing step answers as the check
+// refuseOwnership answers err, and gives the audit entry of the refusal the cause. A refusal of the service for a
+// missing step answers as the check
 // of the handler does, with the path of a new sign-in for a session.
 func (h *Handler) refuseOwnership(w http.ResponseWriter, r *http.Request, obj identity.Object, err error) {
 	ctx := r.Context()
@@ -423,17 +427,27 @@ func (h *Handler) refuseOwnership(w http.ResponseWriter, r *http.Request, obj id
 		}
 	}
 
-	// Two scopes can hold a rule with one ID, so the entry names the scope too.
+	if errors.Is(err, gate.ErrInvalid) {
+		noteGateRefusalDetail(ctx, h.ownershipRuleName(r, obj)+": "+err.Error())
+	}
+
+	h.writeError(ctx, w, err)
+}
+
+// noteOwnershipRule names the rule of the request r in the audit entry of a
+// refusal. It runs before the check of the Idempotency-Key, so the entry of a
+// refused key names the rule too.
+func (h *Handler) noteOwnershipRule(r *http.Request, obj identity.Object) {
+	noteGateRefusalDetail(r.Context(), h.ownershipRuleName(r, obj))
+}
+
+// ownershipRuleName returns the text that names the rule of the request r. Two
+// scopes can hold a rule with one ID, so it holds the scope too.
+func (h *Handler) ownershipRuleName(r *http.Request, obj identity.Object) string {
 	name := r.PathValue("id")
-	if scope, id, keyErr := h.gateObjectKey(r, obj); keyErr == nil {
+	if scope, id, err := h.gateObjectKey(r, obj); err == nil {
 		name = gate.PolicyID{Scope: scope, ID: id}.String()
 	}
 
-	detail := "ownership rule " + name
-	if errors.Is(err, gate.ErrInvalid) {
-		detail += ": " + err.Error()
-	}
-
-	noteGateRefusalDetail(ctx, detail)
-	h.writeError(ctx, w, err)
+	return "ownership rule " + name
 }
