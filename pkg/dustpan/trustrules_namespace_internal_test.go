@@ -101,7 +101,12 @@ func freshContext(t *testing.T) context.Context {
 
 	return sessionauth.WithSignIn(
 		sessionauth.WithSession(t.Context()), sessionauth.SignIn{
-			At: trustNamespaceNow(), Provider: "test", Fresh: sessionauth.FreshFact{}, Owner: session.Owner{},
+			At: trustNamespaceNow(), Provider: "test",
+			Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+			Owner: session.Owner{
+				ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+				Kind: "", BreakGlass: false,
+			},
 		},
 	)
 }

@@ -88,7 +88,7 @@ func stepRefusal(answer StepAnswer) error {
 	case StepStale:
 		return &FactorStepError{Path: answer.Path}
 	case StepRefused, StepNoFactor:
-		return &FactorStepError{Path: ""}
+		fallthrough
 	default:
 		// An unknown verdict gives no step (fail closed).
 		return &FactorStepError{Path: ""}
@@ -123,7 +123,7 @@ func NewSignInPath(facts StepFacts, provider string) string {
 	case StepMethodOwnFactor:
 		return PasskeySignInPath
 	case StepMethodUnknown:
-		return ""
+		fallthrough
 	default:
 		return ""
 	}

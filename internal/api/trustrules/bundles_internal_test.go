@@ -180,7 +180,12 @@ func TestBundleVersionDeleteRefusesAVersionBelowOne(t *testing.T) {
 	// request: without the guard, the write runs and reaches the store.
 	ctx := sessionauth.WithSession(t.Context())
 	ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
-		At: guardNow(), Provider: "local", Fresh: sessionauth.FreshFact{}, Owner: session.Owner{},
+		At: guardNow(), Provider: "local",
+		Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+		Owner: session.Owner{
+			ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+			Kind: "", BreakGlass: false,
+		},
 	})
 
 	r := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/x", http.NoBody)

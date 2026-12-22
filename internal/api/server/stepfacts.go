@@ -26,7 +26,8 @@ var errNoFactorStep = &codedError{
 }
 
 // stepVerdict checks the fresh fact of the sign-in in at now under window. It
-// reads the factors of the person and the providers of the installation only when the fact does not pass without them: those facts
+// reads the factors of the person and the providers of the installation only when the fact does not pass without them:
+// those facts
 // change only whether a password counts, and which refusal a stale fact gets.
 // It also returns the facts that it read. An error of a lookup returns the
 // error: the caller refuses the step.
@@ -109,7 +110,6 @@ func (h *Handler) StepRule(
 
 		return h.signIn.secondFactor.HasFactor(ctx, in.Owner.ID)
 	})
-
 	if err != nil {
 		return refused, err
 	}

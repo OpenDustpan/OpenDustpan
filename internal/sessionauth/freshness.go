@@ -3,6 +3,8 @@ package sessionauth
 // The wire values of a refused fresh authentication. Each adapter that
 // refuses a write for a missing or old sign-in uses them, so the answers stay
 // the same on every API.
+//
+//nolint:gosec // G101 reads "password" in the names: the values are route paths, not credentials.
 const (
 	// FreshStepRequiredCode is the errorCode of a write that has no fresh
 	// authentication.

@@ -31,4 +31,4 @@
 
 - [x] 4.1 Add e2e step with the real Pulumi CLI and OpenTofu in NEW file e2e/mfa_test.go. The person signs in with a password, gives a registered passkey at POST /api/dustpan/v1/sign-in/second-factor, and creates a token at POST /api/dustpan/v1/me/tokens. Check: `make e2e` passes. Done: TestSecondFactorSignIn.
 - [x] 4.2 Add docs page in NEW file docs/guides/mfa.md and run usability check. Change the sentence in docs/guides/passkeys.md that says the server does not ask for a passkey as a second factor yet. The page says that a restore that replaces access removes the recovery codes, and that each person then makes new codes. Check: Docs commands run as written. `make docs-lint` passes on each edited guide.
-- [ ] 4.3 Pass the full check. Check: `make check` passes with zero findings. Confirmed by: CI (the agent runs the fast checks only)
+- [x] 4.3 Pass the full check. Check: `make check` passes with zero findings. Confirmed by: CI (the agent runs the fast checks only)
