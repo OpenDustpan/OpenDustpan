@@ -170,8 +170,9 @@ func NewHandler(cfg Config) (*Handler, error) {
 	h.SetFreshPolicy(nil)
 
 	h.routes = h.buildRoutes()
-	for _, rt := range h.routes {
-		h.mux.HandleFunc(rt.Method+" "+rt.Path, h.enforce(rt))
+	for i := range h.routes {
+		rt := &h.routes[i]
+		h.mux.HandleFunc(rt.Method+" "+rt.Path, h.enforce(*rt))
 	}
 
 	return h, nil
