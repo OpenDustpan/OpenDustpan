@@ -1242,7 +1242,7 @@ func testTakeoverAfterChange(t *testing.T, h Harness) {
 		if op := opState(t, h, a.Claim); op.State != durable.StateFailed {
 			t.Fatalf("operation after a takeover after %s = %s, want failed", tc.name, op.State)
 		}
-	
+
 		checkRefusedReplay(t, h, &got)
 	}
 }
