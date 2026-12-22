@@ -430,7 +430,7 @@ func (s *Service) RunBeforeRestore(ctx context.Context, id ID, restore RestoreID
 	if errors.Is(runErr, durable.ErrInvalid) {
 		// The runner refused the operation and ran nothing: a fault of this
 		// program. A wait for the backup would hide it.
-		return fmt.Errorf("run backup %s before restore %s: %w", id, restore, runErr)
+		return fmt.Errorf("run backup %s before restore %s: %w: %w", id, restore, ErrPreBackupNotRun, runErr)
 	}
 
 	// The outcome of the operation is in the store. A claim that the runner

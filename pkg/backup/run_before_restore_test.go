@@ -95,7 +95,7 @@ func TestRunBeforeRestoreReportsARefusedOperation(t *testing.T) {
 	fix.registry.claimOwner = "another-instance"
 
 	err := fix.service.RunBeforeRestore(t.Context(), "bkp-foreign", backup.MintRestoreID())
-	if !errors.Is(err, durable.ErrInvalid) {
-		t.Fatalf("RunBeforeRestore = %v, want durable.ErrInvalid", err)
+	if !errors.Is(err, backup.ErrPreBackupNotRun) || !errors.Is(err, durable.ErrInvalid) {
+		t.Fatalf("RunBeforeRestore = %v, want ErrPreBackupNotRun and durable.ErrInvalid", err)
 	}
 }

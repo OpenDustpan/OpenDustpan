@@ -8189,6 +8189,7 @@ var pkg/backup.ErrNoDataKey error
 var pkg/backup.ErrNotFound error
 var pkg/backup.ErrNotRunning error
 var pkg/backup.ErrPreBackupForeign error
+var pkg/backup.ErrPreBackupNotRun error
 var pkg/backup.ErrProtectedKey error
 var pkg/backup.ErrRegistryFilesTooLarge error
 var pkg/backup.ErrRestoreAccessMismatch error
