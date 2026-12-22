@@ -54,7 +54,8 @@ func ToSessionPolicyRow(p session.Policy) SessionPolicyRow {
 
 // ProviderConfigRow is the column representation of a sign-in provider.
 // Scopes and HeaderTrustedProxies are JSON lists. The CAS fields and the Header
-// fields are empty for a provider of another mode, and ClientSecret is empty, never nil, for a provider with no client.
+// fields are empty for a provider of another mode, and ClientSecret is empty,
+// never nil, for a provider with no client.
 type ProviderConfigRow struct {
 	ProviderID           string
 	Mode                 string
@@ -114,8 +115,8 @@ func ToProviderConfigRow(p session.ProviderConfig) (ProviderConfigRow, error) {
 		Scopes: string(data), ClientSecret: clientSecret, OAuth: p.OAuth, CASServerURL: p.CASServerURL,
 		CASSubjectAttribute: p.CASSubjectAttribute,
 		HeaderPreset:        p.HeaderPreset, HeaderName: p.HeaderName, HeaderIssuer: p.HeaderIssuer,
-		HeaderAudience: p.HeaderAudience, HeaderKeyURL: p.HeaderKeyURL, HeaderSignerARN: p.HeaderSignerARN, HeaderClientID: p.HeaderClientID,
-		HeaderTrustedProxies: string(proxies), CreatedAtMs: Millis(p.CreatedAt),
+		HeaderAudience: p.HeaderAudience, HeaderKeyURL: p.HeaderKeyURL, HeaderSignerARN: p.HeaderSignerARN,
+		HeaderClientID: p.HeaderClientID, HeaderTrustedProxies: string(proxies), CreatedAtMs: Millis(p.CreatedAt),
 		UpdatedAtMs: Millis(p.UpdatedAt), Version: p.Version, AutoCreate: p.AutoCreate, Enabled: p.Enabled,
 	}, nil
 }

@@ -8,10 +8,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
-// maxProxyText is the longest text of one trusted proxy, in bytes. The longest
-// IPv6 range is shorter.
-const maxProxyText = 64
-
 // providerHeader holds the settings of a provider in the header mode, with the
 // values that the preset gives. Algorithms are the signature algorithms that
 // the server accepts for the preset. No request sets them.
@@ -89,10 +85,6 @@ func (c *providerHeaderChange) proxies() (*[]netip.Prefix, error) {
 // parseProxy returns the range of text: a CIDR range, or an IP address with no
 // zone, which is a range of one address.
 func parseProxy(text string) (netip.Prefix, bool) {
-	if len(text) > maxProxyText {
-		return netip.Prefix{}, false
-	}
-
 	if p, err := netip.ParsePrefix(text); err == nil {
 		return p, true
 	}
