@@ -2,6 +2,7 @@ package connectiontest
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -15,12 +16,17 @@ import (
 
 const actionDelete = "git-host-connection:delete"
 
+// raceInstallations is the first installation ID of the race cases.
+const raceInstallations = 200
+
 func useCases() []suiteCase {
 	return []suiteCase{
 		{"delete of a connection that the settings of a unit name is refused", testDeleteInUnit},
 		{"delete of the only connection that a unit names is refused", testDeleteOnlyInUnit},
 		{"delete of a connection that an open job names is refused in each open state", testDeleteInJob},
 		{"the settings and the jobs of another namespace do not keep a connection", testDeleteUseElsewhere},
+		{"a delete never follows a settings change that names the connection", testDeleteRacesUnit},
+		{"a delete never follows a job start that names the connection", testDeleteRacesJob},
 	}
 }
 
@@ -116,6 +122,82 @@ func testDeleteUseElsewhere(t *testing.T, h Harness) {
 	if err := deleteConnection(t, h, nsAcme, rec.ID); err != nil {
 		t.Fatalf("delete with a use in another namespace: %v", err)
 	}
+}
+
+func testDeleteRacesUnit(t *testing.T, h Harness) {
+	t.Helper()
+
+	raceDelete(t, h, func(unit identity.Object, connection string) { nameInUnit(t, h, unit, connection, 0) })
+}
+
+func testDeleteRacesJob(t *testing.T, h Harness) {
+	t.Helper()
+
+	raceDelete(t, h, func(unit identity.Object, connection string) { nameInJob(t, h, unit, connection) })
+}
+
+// raceDelete runs a delete of a connection and use at the same time. The use can
+// commit after the delete, because the store of the use does not read the
+// connections. The delete must never commit after the use: a store that counts
+// the uses before its transaction does that. The sequence of the audit entries
+// is the order of the commits.
+func raceDelete(t *testing.T, h Harness, use func(unit identity.Object, connection string)) {
+	t.Helper()
+
+	const rounds = 20
+
+	// The first connection is the default, so each delete below is of another one.
+	mustCreate(t, h, nsAcme, "1")
+
+	for i := range rounds {
+		rec := mustCreate(t, h, nsAcme, strconv.Itoa(raceInstallations+i))
+		unit := h.Unit(t, nsAcme.String(), "net"+strconv.Itoa(i))
+		fence := h.Namespace(t, nsAcme.String())
+		deleted := make(chan error, 1)
+
+		go func() {
+			deleted <- h.Store.DeleteConnection(t.Context(), nsAcme, rec.ID, 0, fence, entry(nsAcme, actionDelete))
+		}()
+
+		use(unit, rec.ID)
+
+		err := <-deleted
+		if errors.Is(err, forge.ErrConnectionInUse) {
+			continue
+		}
+
+		if err != nil {
+			t.Fatalf("delete during a use: %v", err)
+		}
+
+		used := lastEntry(t, h, func(e *audit.Entry) bool { return e.Object == unit.String() })
+		gone := lastEntry(t, h, func(e *audit.Entry) bool { return e.Action == actionDelete })
+
+		if used < gone {
+			t.Fatalf("round %d: the delete (entry %d) follows the use (entry %d)", i, gone, used)
+		}
+	}
+}
+
+// lastEntry returns the sequence of the last audit entry of acme that match
+// accepts.
+func lastEntry(t *testing.T, h Harness, match func(e *audit.Entry) bool) int64 {
+	t.Helper()
+
+	entries := h.Audit(t, nsAcme)
+	last := int64(0)
+
+	for i := range entries {
+		if match(&entries[i]) {
+			last = max(last, entries[i].Sequence)
+		}
+	}
+
+	if last == 0 {
+		t.Fatal("no entry of the change, so the round proves nothing")
+	}
+
+	return last
 }
 
 func testDeleteInJob(t *testing.T, h Harness) {

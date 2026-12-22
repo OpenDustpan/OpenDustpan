@@ -414,6 +414,20 @@ func TestGitHostConnectionInUse(t *testing.T) {
 		!strings.Contains(r.body, `"`+errcode.GitHostConnectionInUse+`"`) {
 		t.Fatalf("answer = %s, want the repair and the code", r.body)
 	}
+
+	entries := e.auditEntries(t, "acme")
+	refused := entries[len(entries)-1]
+
+	for _, entry := range entries {
+		if entry.Sequence > refused.Sequence {
+			refused = entry
+		}
+	}
+
+	if refused.Outcome != audit.OutcomeFailure || refused.Object != "git-host-connection:delete:"+id ||
+		refused.Action != "namespace:manage-git-host-connections" || refused.Subject != "tester" {
+		t.Fatalf("last entry = %+v, want the failed delete of %s", refused, id)
+	}
 }
 
 func TestGitHostConnectionConflicts(t *testing.T) {

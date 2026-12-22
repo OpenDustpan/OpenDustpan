@@ -44,5 +44,5 @@ none
 
 Questions considered and answered:
 
-- Can a write of settings pass between the check and the delete? No. Both take the lock on the row of the namespace. Settings that a person writes after the delete can name the deleted connection only when the check of the service ran before the delete. A job of these settings then fails, because the connection does not exist.
+- Can a write of settings pass between the check and the delete? No. Both take the lock on the row of the namespace. Settings that a person writes after the delete can name the deleted connection only when the check of the service ran before the delete. A job of these settings then fails, because the connection does not exist. A job start has the same limit: the server checks the connection before the transaction that makes the job. The job then names a deleted connection and fails when it needs the connection.
 - Does a deleted workspace count? Yes. A restore of the workspace needs its settings. A purge removes them.
