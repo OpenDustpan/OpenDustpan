@@ -19,12 +19,17 @@ import (
 func pathFactsOf(t *testing.T, paths []string, sets ...gate.PathSet) gate.PathFacts {
 	t.Helper()
 
-	changed, err := gate.NewChangedPaths(gate.PathList{Paths: paths, Truncated: false})
+	changed, err := gate.NewChangedPathsForTest(gate.PathList{Paths: paths, Complete: true})
 	if err != nil {
-		t.Fatalf("NewChangedPaths(%q) = %v", paths, err)
+		t.Fatalf("NewChangedPathsForTest(%q) = %v", paths, err)
 	}
 
-	return gate.ComputePathFacts(t.Context(), changed, sets)
+	facts, err := gate.ComputePathFactsForTest(t.Context(), changed, sets)
+	if err != nil {
+		t.Fatalf("ComputePathFactsForTest(%q) = %v", paths, err)
+	}
+
+	return facts
 }
 
 // TestPathSetFacts proves touches and only for each mix of matched and other
@@ -79,13 +84,15 @@ func TestChangedPathsTruncation(t *testing.T) {
 		truncated bool
 		want      error
 	}{
-		"truncated at the source": {[]string{"docs/a.md"}, true, nil},
+		"truncated at the source": {[]string{"docs/a.md"}, true, gate.ErrUnavailable},
+		"source with no list":     {nil, true, gate.ErrUnavailable},
+		"one path is too long":    {[]string{strings.Repeat("a", gate.MaxChangedPathBytes+1)}, false, gate.ErrLimit},
 		"too many paths":          {long, false, gate.ErrLimit},
 		"too many bytes":          {large, false, gate.ErrLimit},
 	} {
-		changed, err := gate.NewChangedPaths(gate.PathList{Paths: tt.paths, Truncated: tt.truncated})
+		changed, err := gate.NewChangedPathsForTest(gate.PathList{Paths: tt.paths, Complete: !tt.truncated})
 		if !errors.Is(err, tt.want) {
-			t.Errorf("%s: NewChangedPaths() = %v, want %v", name, err, tt.want)
+			t.Errorf("%s: NewChangedPathsForTest() = %v, want %v", name, err, tt.want)
 		}
 
 		checkNoPathFacts(t, name, changed)
@@ -93,7 +100,7 @@ func TestChangedPathsTruncation(t *testing.T) {
 
 	checkNoPathFacts(t, "no list", gate.ChangedPaths{})
 
-	if _, err := gate.NewChangedPaths(gate.PathList{Paths: long[1:], Truncated: false}); err != nil {
+	if _, err := gate.NewChangedPathsForTest(gate.PathList{Paths: long[1:], Complete: true}); err != nil {
 		t.Errorf("NewChangedPaths of %d paths = %v, want nil", len(long)-1, err)
 	}
 }
@@ -106,14 +113,15 @@ func TestPathSetFactsEndWithTheContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	changed, err := gate.NewChangedPaths(gate.PathList{Paths: []string{"docs/a.md"}, Truncated: false})
+	changed, err := gate.NewChangedPathsForTest(gate.PathList{Paths: []string{"docs/a.md"}, Complete: true})
 	if err != nil {
-		t.Fatalf("NewChangedPaths() = %v", err)
+		t.Fatalf("NewChangedPathsForTest() = %v", err)
 	}
 
 	sets := []gate.PathSet{pathSet(gate.NamespaceScope("acme"), "docs", "docs/**")}
-	if got := gate.ComputePathFacts(ctx, changed, sets); got.Available || len(got.Touches)+len(got.Only) != 0 {
-		t.Errorf("facts = %+v, want facts that are not available", got)
+	if got, err := gate.ComputePathFactsForTest(ctx, changed, sets); !errors.Is(err, context.Canceled) ||
+		got.Available || len(got.Touches)+len(got.Only) != 0 {
+		t.Errorf("facts = %+v, %v, want facts that are not available and context.Canceled", got, err)
 	}
 }
 
@@ -122,9 +130,9 @@ func checkNoPathFacts(t *testing.T, name string, changed gate.ChangedPaths) {
 
 	all := pathSet(gate.NamespaceScope("acme"), "all", "**")
 
-	if got := gate.ComputePathFacts(t.Context(), changed, []gate.PathSet{all}); got.Available ||
-		len(got.Touches)+len(got.Only) != 0 {
-		t.Errorf("%s: facts = %+v, want facts that are not available", name, got)
+	got, err := gate.ComputePathFactsForTest(t.Context(), changed, []gate.PathSet{all})
+	if err != nil || got.Available || len(got.Touches)+len(got.Only) != 0 {
+		t.Errorf("%s: facts = %+v, %v, want facts that are not available", name, got, err)
 	}
 }
 
@@ -136,16 +144,18 @@ func TestPathSetHostileInput(t *testing.T) {
 	for _, p := range []string{
 		"", "/etc/passwd", "../secrets", "docs/../secrets/key", "docs/..", "./docs/a.md", "docs//a.md", "docs/",
 		`docs\a.md`, `..\secrets`, "docs/a\nb", "docs/a\x00", "docs/a\xff", "docs/a\uFFFD", "docs/a\u0085", "docs/a\u202Eb",
+		"../" + strings.Repeat("a", 4000),
 	} {
-		changed, err := gate.NewChangedPaths(gate.PathList{Paths: []string{"docs/a.md", p}, Truncated: false})
+		changed, err := gate.NewChangedPathsForTest(gate.PathList{Paths: []string{"docs/a.md", p}, Complete: true})
 		if !errors.Is(err, gate.ErrInvalid) {
-			t.Errorf("NewChangedPaths(%q) = %v, want ErrInvalid", p, err)
+			t.Errorf("NewChangedPathsForTest(%q) = %v, want ErrInvalid", p, err)
 
 			continue
 		}
 
-		if strings.ContainsAny(err.Error(), "\n\x00\u0085") || !utf8.ValidString(err.Error()) {
-			t.Errorf("the error for %q holds the raw character", p)
+		if len(err.Error()) > 1024 || strings.ContainsAny(err.Error(), "\n\x00\u0085") ||
+			!utf8.ValidString(err.Error()) {
+			t.Errorf("the error for %.20q is long or holds the raw character", p)
 		}
 
 		checkNoPathFacts(t, p, changed)
@@ -153,15 +163,65 @@ func TestPathSetHostileInput(t *testing.T) {
 
 	acme := gate.NamespaceScope("acme")
 
-	got := pathFactsOf(t, []string{"docs/a.md"}, pathSet(acme, "docs", "docs/**"), pathSet(acme, "bad", "../**"))
-	if got.Available || len(got.Touches)+len(got.Only) != 0 {
-		t.Errorf("facts with a stored set that is not valid = %+v, want facts that are not available", got)
+	changed, err := gate.NewChangedPathsForTest(gate.PathList{Paths: []string{"docs/a.md"}, Complete: true})
+	if err != nil {
+		t.Fatalf("NewChangedPathsForTest() = %v", err)
+	}
+
+	got, err := gate.ComputePathFactsForTest(t.Context(), changed,
+		[]gate.PathSet{pathSet(acme, "docs", "docs/**"), pathSet(acme, "bad", "../**")})
+	if !errors.Is(err, gate.ErrInvalid) || !strings.Contains(err.Error(), `"bad"`) ||
+		got.Available || len(got.Touches)+len(got.Only) != 0 {
+		t.Errorf(
+			"facts with a stored set that is not valid = %+v, %v, want no facts and an error with its ID",
+			got,
+			err,
+		)
 	}
 
 	// SQL and shell text is plain text for the matcher.
 	text := "docs/'; DROP TABLE x;--$(id)"
 	if got := pathFactsOf(t, []string{text}, pathSet(acme, "text", text)); !got.Only["text"] {
 		t.Errorf("a path does not match the same text as a glob: %+v", got)
+	}
+}
+
+// endAfter is a context that ends after n reads of Err.
+type endAfter struct {
+	context.Context //nolint:containedctx // The fake counts the reads of one context.
+
+	reads int
+}
+
+func (c *endAfter) Err() error {
+	c.reads--
+	if c.reads < 0 {
+		return context.DeadlineExceeded
+	}
+
+	return nil
+}
+
+// TestPathSetFactsReadTheContextForEachGlob proves that the match reads the
+// context for each glob and one more time at the end, so that a slow match does
+// not give facts after the time ended.
+func TestPathSetFactsReadTheContextForEachGlob(t *testing.T) {
+	t.Parallel()
+
+	changed, err := gate.NewChangedPathsForTest(gate.PathList{Paths: []string{"main.go"}, Complete: true})
+	if err != nil {
+		t.Fatalf("NewChangedPathsForTest() = %v", err)
+	}
+
+	sets := []gate.PathSet{pathSet(gate.NamespaceScope("acme"), "docs", "a/**", "b/**", "c/**")}
+
+	for reads, want := range map[int]error{
+		2: context.DeadlineExceeded, 3: context.DeadlineExceeded, 4: nil,
+	} {
+		got, err := gate.ComputePathFactsForTest(&endAfter{Context: t.Context(), reads: reads}, changed, sets)
+		if !errors.Is(err, want) || got.Available != (want == nil) {
+			t.Errorf("%d reads: facts = %+v, %v, want %v", reads, got, err, want)
+		}
 	}
 }
 

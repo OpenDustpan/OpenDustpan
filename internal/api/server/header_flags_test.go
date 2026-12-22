@@ -54,6 +54,9 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 	maps.Copy(scenarios, preferenceScenarios())
 	maps.Copy(scenarios, settingsScenarios())
 	maps.Copy(scenarios, gateObjectScenarios())
+
+	scenarios["installGatePack"] = installPackScenario
+
 	maps.Copy(scenarios, backupScenarios())
 	maps.Copy(scenarios, auditChainScenarios())
 	maps.Copy(scenarios, maintenanceScenarios())
@@ -294,6 +297,24 @@ func (res gateScenarioResource) putScenario(seed, created string) headertest.Sce
 		return createOrReplaceScenario(seed, created, res.doc)
 	default:
 		return gateObjectScenario(seed, res.doc, http.MethodPut, seed, res.doc)
+	}
+}
+
+// installPackScenario sends an install of a starter pack in a namespace with
+// no gate.
+func installPackScenario(t *testing.T) headertest.Probe {
+	t.Helper()
+
+	_, h := newGateHandler(t, adminGates())
+
+	return headertest.Probe{
+		ETag: "",
+		Send: func(headers map[string]string) headertest.Answer {
+			rec := serveGate(t, h, gateCall{http.MethodPost, gateBase + packInstall, "", headers["If-Match"]})
+
+			return headertest.Answer{Status: rec.Code, Header: rec.Header(), Body: rec.Body.String()}
+		},
+		Replayed: nil,
 	}
 }
 

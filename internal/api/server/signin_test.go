@@ -925,11 +925,13 @@ func ownTokenBody() string {
 }
 
 // signInStep returns the check of a fresh authentication that the gate config
-// service of the tests asks: a console session with a recent sign-in.
+// service of the tests asks: a console session with a recent sign-in, and a step
+// check of the request that passes. The binary builds the same two checks.
 func signInStep(now func() time.Time) func(context.Context) error {
 	return func(ctx context.Context) error {
 		in, ok := sessionauth.SignInFrom(ctx)
-		if ok && sessionauth.FromSession(ctx) && sessionauth.Fresh(now(), in.At, session.DefaultFreshAuth) {
+		if ok && sessionauth.FromSession(ctx) && sessionauth.Fresh(now(), in.At, session.DefaultFreshAuth) &&
+			sessionauth.RequireStep(ctx) == nil {
 			return nil
 		}
 

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -251,6 +252,34 @@ func TestOwnershipRuleRoutesStaleSession(t *testing.T) {
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "reauthenticate") {
 		t.Errorf("weaker rule from a stale session = %d %s, want 403 with reauthenticate", rec.Code, rec.Body.String())
 	}
+}
+
+// TestOwnershipRuleRoutesRecentSignInOnly proves that a session with a recent
+// sign-in and no proof of a fresh step cannot weaken a rule. Only the service
+// knows that the write weakens it, so the service runs the step check of the
+// request: the time of the sign-in alone passes.
+func TestOwnershipRuleRoutesRecentSignInOnly(t *testing.T) {
+	t.Parallel()
+
+	const item = gateBase + "acme/ownership-rules/net"
+
+	g := newGateEnv(t, adminGates())
+	wantStatus(t, serveGate(t, g, gateCall{http.MethodPut, item, ownersDoc, ""}), http.StatusOK)
+
+	weaker := gateCall{http.MethodPut, item, `{"count":1,"approvers":{"groups":["ops"]},"paths":["modules/**"]}`, `"1"`}
+
+	// The embedded handler sends no access cookie, which holds the fresh step.
+	noStep := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del("Authorization")
+		r.AddCookie(g.session)
+		r.Header.Set(apiserver.CSRFHeader, g.csrf)
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		g.env.handler.Handler.ServeHTTP(w, r)
+	})
+
+	wantStatus(t, serveGate(t, noStep, weaker), http.StatusForbidden)
+	checkStoredOwners(t, g, 1)
+	wantStatus(t, serveGate(t, g, weaker), http.StatusOK)
 }
 
 // TestOwnershipRuleRoutesRefusals sends hostile rules from a fresh session. Each

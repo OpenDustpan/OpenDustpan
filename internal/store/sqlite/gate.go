@@ -27,7 +27,9 @@ func (s *Store) AccessLimits() gate.Objects[gate.AccessLimit] { return s.gate.Ac
 func (s *Store) ApprovalRules() gate.Objects[gate.ApprovalRule] { return s.gate.ApprovalRules() }
 
 // OwnershipRules implements gate.Store.
-func (s *Store) OwnershipRules() gate.Objects[gate.OwnershipRule] { return s.gate.OwnershipRules() }
+//
+//nolint:ireturn // The method implements gate.Store, which returns the port.
+func (s *Store) OwnershipRules() gate.OwnershipRules { return s.gate.OwnershipRules() }
 
 // PathSets implements gate.Store.
 func (s *Store) PathSets() gate.Objects[gate.PathSet] { return s.gate.PathSets() }
@@ -904,8 +906,9 @@ func (t *gateTx) namespaceID(ctx context.Context, ns namespace.Name) (string, bo
 	return id, true, nil
 }
 
-// checkGateJoin returns gate.ErrFinal when the unit of the move m holds a gate
-// with the ID of a final gate of the collection that it joins.
+// checkGateJoin runs the checks of gatestore.CheckJoin for the move m: a unit that
+// holds a gate with the ID of a final gate, or an ownership rule or a path set
+// with an ID that the collection holds too, cannot join the collection.
 func checkGateJoin(ctx context.Context, q *db.Queries, m collection.Move) error {
 	unit, err := gate.UnitScope(m.Unit.Namespace, m.Unit.Tool, m.Unit.Name)
 	if err != nil {

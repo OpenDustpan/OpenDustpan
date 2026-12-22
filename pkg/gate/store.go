@@ -241,6 +241,18 @@ type Records interface {
 	) ([]RecordID, error)
 }
 
+// OwnershipRules persists the ownership rules.
+type OwnershipRules interface {
+	Objects[OwnershipRule]
+	// Replace stores next over stored, which Get returned to the caller, and
+	// returns the new version. It follows the rules of Put for the version of
+	// stored, and returns ErrInvalid when stored has another scope or ID than
+	// next, or no version. It also returns ErrConflict when the rule of that
+	// version is not the same as stored: a delete and a new create give the
+	// version 1 again, and the caller decided on stored.
+	Replace(ctx context.Context, next, stored OwnershipRule, fence namespace.Fence, e audit.Entry) (int64, error)
+}
+
 // Store bundles the persistence ports of the package. Each SQL adapter
 // serves them from one database, so a check that reads several kinds runs
 // in one transaction.
@@ -248,7 +260,7 @@ type Store interface {
 	Gates() Objects[Gate]
 	AccessLimits() Objects[AccessLimit]
 	ApprovalRules() Objects[ApprovalRule]
-	OwnershipRules() Objects[OwnershipRule]
+	OwnershipRules() OwnershipRules
 	PathSets() Objects[PathSet]
 	Settings() Settings
 	Records() Records

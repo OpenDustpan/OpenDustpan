@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -56,11 +57,37 @@ func newMemStoreOfKind(dev bool) *memStore {
 	}
 }
 
-func (s *memStore) Gates() gate.Objects[gate.Gate]                   { return s.gates }
-func (s *memStore) AccessLimits() gate.Objects[gate.AccessLimit]     { return s.accessLimits }
-func (s *memStore) ApprovalRules() gate.Objects[gate.ApprovalRule]   { return s.approvalRules }
-func (s *memStore) OwnershipRules() gate.Objects[gate.OwnershipRule] { return s.ownershipRules }
-func (s *memStore) PathSets() gate.Objects[gate.PathSet]             { return s.pathSets }
+func (s *memStore) Gates() gate.Objects[gate.Gate]                 { return s.gates }
+func (s *memStore) AccessLimits() gate.Objects[gate.AccessLimit]   { return s.accessLimits }
+func (s *memStore) ApprovalRules() gate.Objects[gate.ApprovalRule] { return s.approvalRules }
+
+//nolint:ireturn // The method implements gate.Store, which returns the port.
+func (s *memStore) OwnershipRules() gate.OwnershipRules { return memOwnershipRules{s.ownershipRules} }
+
+type memOwnershipRules struct {
+	*memObjects[gate.OwnershipRule]
+}
+
+func (s memOwnershipRules) Replace(
+	ctx context.Context, next, stored gate.OwnershipRule, f namespace.Fence, e audit.Entry,
+) (int64, error) {
+	if next.Ref().Scope != stored.Scope || next.ID != stored.ID {
+		return 0, fmt.Errorf("%w: another rule", gate.ErrInvalid)
+	}
+
+	current, err := s.Get(ctx, stored.Scope, stored.ID)
+	if err != nil {
+		return 0, err
+	}
+
+	if !reflect.DeepEqual(current, stored) {
+		return 0, fmt.Errorf("%w: %s changed", gate.ErrConflict, stored.ID)
+	}
+
+	return s.Put(ctx, next, stored.Version, f, e)
+}
+
+func (s *memStore) PathSets() gate.Objects[gate.PathSet] { return s.pathSets }
 
 // Settings returns no port: the executable suite does not call it.
 //

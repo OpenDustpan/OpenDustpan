@@ -28,9 +28,9 @@ func newGateConfigService(
 		return nil, nil //nolint:nilnil // A store without gate configuration is a valid setup: the routes stay unmounted.
 	}
 
-	// The guard is the one of the access token service: it reads the setting
-	// freshAuthEnabled and the sign-in of the console session.
-	guard, err := tokenFreshGuardOf(cfg)
+	// The guard reads the setting freshAuthEnabled, the time of the sign-in of
+	// the console session, and the step check of the request.
+	guard, err := gateFreshGuardOf(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("gate config service: %w", err)
 	}

@@ -10,6 +10,7 @@ import (
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -240,7 +241,7 @@ func (h *Handler) putOwnershipRule(
 		}
 	}
 
-	stored, err := h.gates.PutOwnershipRule(ctx, rule, prev, gateEntry(r, p, obj))
+	stored, err := h.gates.PutOwnershipRule(withStepCheck(ctx, r), rule, prev, gateEntry(r, p, obj))
 
 	switch {
 	case err == nil:
@@ -276,6 +277,13 @@ func (h *Handler) ownershipRuleOfRequest(
 	}
 
 	return in.domain(scope, id)
+}
+
+// withStepCheck returns ctx, the context of r, with the step check of the handler. The
+// service runs it for a write that needs a fresh authentication, so it also
+// refuses a recent sign-in of a kind that is not a fresh step.
+func withStepCheck(ctx context.Context, r *http.Request) context.Context {
+	return sessionauth.WithStepCheck(ctx, func() error { return requireFresh(r) })
 }
 
 // stepOfRequest reports whether the request alone shows that the write of rule
@@ -344,7 +352,7 @@ func (h *Handler) deleteOwnershipRule(r *http.Request, p identity.Principal, obj
 	}
 
 	return h.gates.DeleteOwnershipRule(
-		ctx,
+		withStepCheck(ctx, r),
 		gate.ObjectRef{Scope: scope, ID: id, Version: version},
 		gateEntry(r, p, obj),
 	)

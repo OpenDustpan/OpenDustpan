@@ -386,6 +386,7 @@ type serveFlags struct {
 	trustedProxies            string
 	trustedProxyHeader        string
 	ipAllowlists              bool
+	freshAuthEnabled          bool
 	gitHostAllowedRanges      string
 	allowPlainConnections     bool
 	egressPublicOnly          bool
@@ -710,6 +711,7 @@ func (f *serveFlags) registerNet(fs *flag.FlagSet) error {
 	cli.ByFlag("trusted-proxies").String(fs, &f.trustedProxies)
 	cli.ByFlag("trusted-proxy-header").String(fs, &f.trustedProxyHeader)
 	allowlistsErr := cli.ByFlag("ip-allowlists").Bool(fs, &f.ipAllowlists)
+	freshAuthErr := cli.ByFlag("fresh-auth-enabled").Bool(fs, &f.freshAuthEnabled)
 	cli.ByFlag("git-host-allowed-ranges").String(fs, &f.gitHostAllowedRanges)
 	plainConnErr := cli.ByFlag("allow-plain-connections").Bool(fs, &f.allowPlainConnections)
 	egressErr := cli.ByFlag("egress-public-only").Bool(fs, &f.egressPublicOnly)
@@ -728,7 +730,7 @@ func (f *serveFlags) registerNet(fs *flag.FlagSet) error {
 	cli.ByFlag("branding-preset").String(fs, &f.brandingPreset)
 	cli.ByFlag("log-sink").List(fs, &f.logSinks)
 
-	return errors.Join(plainHTTPErr, tls12Err, allowlistsErr, plainConnErr, egressErr, oidcErr, ldapErr)
+	return errors.Join(plainHTTPErr, tls12Err, allowlistsErr, freshAuthErr, plainConnErr, egressErr, oidcErr, ldapErr)
 }
 
 // registerLimits registers the large-body size flags. It returns the error of

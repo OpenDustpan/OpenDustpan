@@ -27,7 +27,12 @@ var pathSetRead = regexp.MustCompile(
 func (s *ConfigService) checkGateReads(ctx context.Context, version SchemaVersion, p Policy) ([]ID, error) {
 	named := namedPathSets(p.Condition, p.Unless)
 	if len(named) > MaxPathSetsPerScope {
-		return nil, fmt.Errorf("%w: the gate names %d path sets, above %d", ErrLimit, len(named), MaxPathSetsPerScope)
+		return nil, fmt.Errorf(
+			"%w: the condition names %d path sets, above %d",
+			ErrLimit,
+			len(named),
+			MaxPathSetsPerScope,
+		)
 	}
 
 	if err := s.checkPolicy(ctx, Schema{Version: version, PathSets: named}, p); err != nil {
