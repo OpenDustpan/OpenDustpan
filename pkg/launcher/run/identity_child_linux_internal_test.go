@@ -249,7 +249,10 @@ func TestStepIdentityRefusesAReplaceableLauncher(t *testing.T) {
 	t.Parallel()
 
 	for name, change := range map[string]func(dir string) error{
-		"the step user owns the directory": func(dir string) error { return os.Chown(dir, stepUID, stepGID) },
+		"the step user owns the directory": func(dir string) error {
+			// The mode gives no write permission: the owner can change the mode.
+			return errors.Join(os.Chown(dir, stepUID, stepGID), syscall.Chmod(dir, 0o511))
+		},
 		"each user can write the directory": func(dir string) error {
 			return syscall.Chmod(dir, 0o777)
 		},
