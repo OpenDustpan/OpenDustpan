@@ -42,10 +42,10 @@ The API of a job MUST show the actions and the start-up read that its token can 
 
 #### Scenario: Read the limit
 
-- **WHEN** a person who can read a job reads it
+- **WHEN** a person who can read a job reads it while its token can work
 - **THEN** the answer lists the actions and the start-up read of its token
 
-#### Scenario: A job that ended
+#### Scenario: A job with no live token
 
-- **WHEN** a person reads a job that ended
+- **WHEN** a person reads a job that waits for an approval, or a job that ended
 - **THEN** the answer has no token limit

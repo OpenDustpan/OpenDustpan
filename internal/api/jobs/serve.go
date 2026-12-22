@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -58,8 +59,8 @@ type jobResponse struct {
 	Trigger    *triggerResponse   `json:"trigger,omitempty"`
 	Delivery   *deliveryResponse  `json:"delivery,omitempty"`
 	Closed     *closedResponse    `json:"closed,omitempty"`
-	// TokenLimit is what the job token can do in the current phase. A job
-	// that has no job token, or that ended, has none.
+	// TokenLimit is what the job token can do in the current phase. A job that
+	// can have no live job token has none.
 	TokenLimit   *tokenLimitResponse `json:"tokenLimit,omitempty"`
 	Verification string              `json:"verification,omitempty"`
 	Version      int64               `json:"version"`
@@ -76,9 +77,11 @@ type tokenLimitResponse struct {
 }
 
 // tokenLimitOf returns the limit that the server applies to the job token of j
-// in its current phase. Only a runner job that did not end has a job token.
+// in its current phase. It returns nil when no job token of j can be live, for
+// example while the job waits for an approval: the phase that waits has no token
+// yet, and the answer must not show rights that nothing has.
 func tokenLimitOf(j *job.Job) *tokenLimitResponse {
-	if j.Spec.Executor != job.ExecutorRunner || j.State.Terminal() {
+	if j.Spec.Executor != job.ExecutorRunner || !jobtoken.JobStateLive(j.State) {
 		return nil
 	}
 
