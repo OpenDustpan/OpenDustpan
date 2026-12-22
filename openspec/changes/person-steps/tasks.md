@@ -91,7 +91,7 @@ only if the transcript leaves doubt; most need no second pass. Tick each task wh
 
   ```sh
   kind version
-  kind create cluster --name step-user
+  kind create cluster --name step-user --wait 120s
   kubectl --context kind-step-user apply -f - <<'YAML'
   apiVersion: v1
   kind: Pod
@@ -118,7 +118,7 @@ only if the transcript leaves doubt; most need no second pass. Tick each task wh
   kind delete cluster --name step-user
   ```
 
-  Expected, not verified: `CapPrm`, `CapEff` and `CapAmb` are `0000000000000000`, `CapBnd` is `00000000000000c0`, and `NoNewPrivs` is 1. RFC 144 records `CapEff` 0 and `NoNewPrivs` 1 for a similar pod on kind v0.33.0. With these values, a launcher with a step user ends with `ExitSandbox` on Kubernetes, and ADR 136 decision 2 does not change. If `CapEff` is another value, report it to the PM before a change of ADR 136 decision 2. That change goes to the owner. Check: the PR body holds the lines, the kind version and the Kubernetes version.
+  Expected, not verified: `CapInh`, `CapPrm`, `CapEff` and `CapAmb` are `0000000000000000`, `CapBnd` is `00000000000000c0`, and `NoNewPrivs` is 1. RFC 144 records `CapEff` 0 and `NoNewPrivs` 1 for a similar pod on kind v0.33.0. With these values, a launcher with a step user ends with `ExitSandbox` on Kubernetes, and ADR 136 decision 2 does not change. If `CapEff` is another value, report it to the PM before a change of ADR 136 decision 2. That change goes to the owner. Check: the PR body holds the lines, the kind version and the Kubernetes version.
 - [ ] 4.4 From `launcher-step-user` task 4.4. Usability check: a runner operator follows only `docs/guides/runner-step-user.md` and sees `runAs` in the job API. Check: the PR body records where the path costs time. Open: a person does the usability check.
 - [ ] 4.5 From `launcher-namespace-sweep` task 4.5. Usability check: a runner operator follows docs/guides/step-process-cleanup.md and finds the mode of a step with the `curl` command of the page. Record where the path costs time in the pull request body. Check: the pull request body has the record.
 - [ ] 4.2 From `launcher-coordinator-step-user` task 4.2. SECURITY. Read the capability lines of `/proc/self/status` under gVisor. Nobody has run this check. It needs Linux with cgroup v2, Docker and `runsc` as a Docker runtime. Commands:

@@ -14,23 +14,27 @@ tests=(TestLauncherStepUser TestHelperPathStepUserOnly TestCoordinatorStepUser)
 
 cd "$(dirname "$0")/.."
 
-dir=$(mktemp -d)
 cache=$(go env GOCACHE)
 
 as_root=()
 if [ "$(id -u)" -ne 0 ]; then
+  if ! sudo -n true; then
+    echo "e2e-step-user: the tests need user 0: run \"sudo -v\" first, or run this script as user 0" >&2
+    exit 1
+  fi
   # sudo replaces PATH, and the tests build the launcher with the go tool.
   as_root=(sudo -n "--preserve-env=DUSTPAN_TEST_POSTGRES_URL,E2E_DATABASES,E2E_REPORT_DIR,E2E_SERVER,GOCACHE,GOMODCACHE,GOFLAGS"
     env "PATH=$PATH")
 fi
+dir=$(mktemp -d)
 
 # The go tool that user 0 starts writes files to the build cache of the caller.
 # The caller gets them back, so that later builds can change them.
 finish() {
-  if [ "${#as_root[@]}" -gt 0 ]; then
-    sudo -n chown -R "$(id -u):$(id -g)" "$cache" "$dir"
+  if [ "${#as_root[@]}" -gt 0 ] && ! sudo -n chown -R "$(id -u):$(id -g)" "$cache" "$dir"; then
+    echo "e2e-step-user: files of user 0 can remain: run \"sudo chown -R $(id -u):$(id -g) $cache $dir\"" >&2
   fi
-  rm -rf "$dir"
+  rm -rf "$dir" || true
 }
 trap finish EXIT
 
@@ -46,6 +50,14 @@ E2E_REPORT_DIR=$dir/report
 E2E_SERVER=binary
 export GOCACHE GOMODCACHE GOFLAGS E2E_REPORT_DIR E2E_SERVER
 mkdir -p "$E2E_REPORT_DIR"
+
+if [ -z "${DUSTPAN_TEST_POSTGRES_URL:-}" ]; then
+  if [ -n "${CI:-}" ]; then
+    echo "e2e-step-user: DUSTPAN_TEST_POSTGRES_URL is empty: CI runs these tests on both databases" >&2
+    exit 1
+  fi
+  echo "e2e-step-user: DUSTPAN_TEST_POSTGRES_URL is empty: the tests run on SQLite only"
+fi
 
 pattern="^($(IFS='|'; echo "${tests[*]}"))\$"
 log=$dir/log
