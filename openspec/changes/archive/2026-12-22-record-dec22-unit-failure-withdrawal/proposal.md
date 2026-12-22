@@ -23,8 +23,13 @@ build work that has no user.
 ## What the withdrawal does not cover
 
 `operation-terragrunt` does not say yet that a unit that depends on a failed unit
-does not apply, while a unit with no such dependency does. The owner of that
-change has this point, for step 7 of the exit test of ADR 429.
+does not apply, while a unit with no such dependency does. On
+2026-12-22 the point went to the session that owns that change, and to #4100, so
+that it is not lost:
+
+- **WHEN** the apply of one unit fails
+- **THEN** each unit that depends on it, directly or through other units, does not
+  apply, and each unit with no such dependency applies
 
 ## Fix boundary
 
