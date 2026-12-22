@@ -27,7 +27,7 @@ func planned(t *testing.T, planner forge.EventPlanner) (*rig, string) {
 
 func TestReceiveEventStartsTheOperationOfItsPlanner(t *testing.T) {
 	t.Parallel()
-	r, hook := planned(t, forge.HintPlanner(forge.KindGitHub, eventOpKind, 2))
+	r, hook := planned(t, forge.HintPlanner(eventOpKind, 2))
 	req := request(secretCanary)
 
 	got, err := r.svc.ReceiveEvent(t.Context(), hook, req)
@@ -65,9 +65,33 @@ func TestReceiveEventStartsTheOperationOfItsPlanner(t *testing.T) {
 	}
 }
 
+// TestThePlannerGetsTheAddressOfTheRegistration proves that a planner reads the
+// kind and the address of the Git host from the registration that verified the
+// event.
+func TestThePlannerGetsTheAddressOfTheRegistration(t *testing.T) {
+	t.Parallel()
+
+	var got forge.VerifiedEvent
+
+	r, hook := planned(t, func(ev forge.VerifiedEvent) (forge.EventOperation, bool, error) {
+		got = ev
+
+		return forge.EventOperation{Kind: "", Version: 0, Input: nil}, false, nil
+	})
+
+	if _, err := r.svc.ReceiveEvent(t.Context(), hook, request(secretCanary)); err != nil {
+		t.Fatalf("receive: %v", err)
+	}
+
+	reg := r.registration(t)
+	if got.Forge != reg.Kind || got.APIAddress != reg.BaseURL || got.APIAddress == "" || got.Repo != "acme/app" {
+		t.Fatalf("the planner got %+v, want the kind and the address of the registration", got)
+	}
+}
+
 func TestReceiveEventOfAKindWithNoPlannerStartsNothing(t *testing.T) {
 	t.Parallel()
-	r, hook := planned(t, forge.HintPlanner(forge.KindGitHub, eventOpKind, 0))
+	r, hook := planned(t, forge.HintPlanner(eventOpKind, 0))
 
 	if _, err := r.svc.ReceiveEvent(t.Context(), hook, request(secretCanary, "Kind", "ping")); err != nil {
 		t.Fatalf("receive: %v", err)
@@ -80,7 +104,7 @@ func TestReceiveEventOfAKindWithNoPlannerStartsNothing(t *testing.T) {
 
 func TestReceiveEventThatThePlannerSkipsStartsNothing(t *testing.T) {
 	t.Parallel()
-	r, hook := planned(t, func(forge.Event) (forge.EventOperation, bool, error) {
+	r, hook := planned(t, func(forge.VerifiedEvent) (forge.EventOperation, bool, error) {
 		return forge.EventOperation{Kind: "", Version: 0, Input: nil}, false, nil
 	})
 
@@ -100,13 +124,13 @@ func TestReceiveEventThatCannotBePlannedIsRefused(t *testing.T) {
 	t.Parallel()
 
 	for name, planner := range map[string]forge.EventPlanner{
-		"the planner fails": func(forge.Event) (forge.EventOperation, bool, error) {
+		"the planner fails": func(forge.VerifiedEvent) (forge.EventOperation, bool, error) {
 			return forge.EventOperation{Kind: "", Version: 0, Input: nil}, false, errPlan
 		},
-		"the operation has no kind": func(forge.Event) (forge.EventOperation, bool, error) {
+		"the operation has no kind": func(forge.VerifiedEvent) (forge.EventOperation, bool, error) {
 			return forge.EventOperation{Kind: "", Version: 0, Input: nil}, true, nil
 		},
-		"the operation has a bad version": func(forge.Event) (forge.EventOperation, bool, error) {
+		"the operation has a bad version": func(forge.VerifiedEvent) (forge.EventOperation, bool, error) {
 			return forge.EventOperation{Kind: eventOpKind, Version: -1, Input: nil}, true, nil
 		},
 	} {
@@ -128,7 +152,7 @@ func TestReceiveEventThatCannotBePlannedIsRefused(t *testing.T) {
 // event that passed each check of the intake.
 func TestAnEventThatFailsACheckIsNotPlanned(t *testing.T) {
 	t.Parallel()
-	r, hook := planned(t, func(forge.Event) (forge.EventOperation, bool, error) {
+	r, hook := planned(t, func(forge.VerifiedEvent) (forge.EventOperation, bool, error) {
 		t.Error("the planner got an event that a check refuses")
 
 		return forge.EventOperation{Kind: "", Version: 0, Input: nil}, false, nil

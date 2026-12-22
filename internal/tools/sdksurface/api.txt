@@ -4584,7 +4584,7 @@ func pkg/forge.Consumers() []pkg/forge.Consumer
 func pkg/forge.DefaultCheckLimits() pkg/forge.CheckLimits
 func pkg/forge.DeliveryOf(req pkg/forge.CommitRequest) pkg/forge.Delivery
 func pkg/forge.EventSecretScope(kind pkg/forge.Kind) string
-func pkg/forge.HintPlanner(forgeKind pkg/forge.Kind, kind pkg/durable.Kind, version int) pkg/forge.EventPlanner
+func pkg/forge.HintPlanner(kind pkg/durable.Kind, version int) pkg/forge.EventPlanner
 func pkg/forge.IsWriteBackBranch(name string) bool
 func pkg/forge.KeyScope(kind pkg/forge.Kind) string
 func pkg/forge.Needs(consumer pkg/forge.Consumer) pkg/forge.Capabilities
@@ -6231,7 +6231,7 @@ type pkg/forge.Event struct{DeliveryID string; Kind pkg/forge.EventKind; Repo st
 type pkg/forge.EventHint struct{Forge pkg/forge.Kind "json:\"forge\""; InstallationID string "json:\"installationID\""; Repo string "json:\"repo\""; ReviewID string "json:\"reviewID\""; DeliveryID string "json:\"deliveryID\""}
 type pkg/forge.EventKind string
 type pkg/forge.EventOperation struct{Kind pkg/durable.Kind; Version int; Input []byte}
-type pkg/forge.EventPlanner func(ev pkg/forge.Event) (pkg/forge.EventOperation, bool, error)
+type pkg/forge.EventPlanner func(ev pkg/forge.VerifiedEvent) (pkg/forge.EventOperation, bool, error)
 type pkg/forge.EventReceipt struct{ReceivedAt time.Time; Audit *pkg/audit.Entry; Start *pkg/durable.StartRequest; Kind pkg/forge.Kind; DeliveryID string; BodyDigest string; InstallationID string; EventKind pkg/forge.EventKind; Repo string; ReviewID string}
 type pkg/forge.EventRefusalError struct{Reason string}
 type pkg/forge.EventRequest struct{Header map[string][]string; Body []byte}
@@ -6271,6 +6271,7 @@ type pkg/forge.Tokens interface{GitURL(repo string) (string, error); RepoToken(c
 type pkg/forge.TreeEntry struct{Path string; Name string; Kind pkg/forge.TreeKind; ID string; Size int64}
 type pkg/forge.TreeKind string
 type pkg/forge.UnavailableError struct{After time.Duration; Reason string}
+type pkg/forge.VerifiedEvent struct{pkg/forge.Event; Forge pkg/forge.Kind; APIAddress string}
 type pkg/forge/connectiontest.Factory func(t *testing.T) pkg/forge/connectiontest.Harness
 type pkg/forge/connectiontest.Harness struct{Store pkg/forge.Store; Operations pkg/durable.Store; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Audit func(t *testing.T, scope pkg/namespace.Name) []pkg/audit.Entry; SeedReceipts func(t *testing.T, n int, receivedAt time.Time); BreakAuditAppends func(t *testing.T)}
 type pkg/forge/forgetest.Access struct{Read bool; Write bool}

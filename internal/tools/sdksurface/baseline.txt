@@ -323,6 +323,7 @@ pkg/forge: Token is not reachable
 pkg/forge: Tokens is not reachable
 pkg/forge: TreeEntry is not reachable
 pkg/forge: TreeKind is not reachable
+pkg/forge: VerifiedEvent is not reachable
 pkg/forgelink/forgelinktest: Mem.Domain names internal/opsmem.Domain
 pkg/forgelink/forgelinktest: suite parent is outside the SDK
 pkg/forgelink: no type is reachable from pkg/dustpan or a store port

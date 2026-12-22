@@ -19,7 +19,14 @@ type EventOperation struct {
 	Input   []byte
 }
 
-type EventPlanner func(ev Event) (EventOperation, bool, error)
+type VerifiedEvent struct {
+	Event
+
+	Forge      Kind
+	APIAddress string // of the registration that verified the event
+}
+
+type EventPlanner func(ev VerifiedEvent) (EventOperation, bool, error)
 
 type EventHint struct {
 	Forge          Kind   `json:"forge"`
@@ -29,7 +36,7 @@ type EventHint struct {
 	DeliveryID     string `json:"deliveryID"`
 }
 
-func HintPlanner(forgeKind Kind, kind durable.Kind, version int) EventPlanner
+func HintPlanner(kind durable.Kind, version int) EventPlanner
 func ParseEventHint(input []byte) (EventHint, error) // ErrInvalid
 ```
 
@@ -45,6 +52,7 @@ No table and no column changes.
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
 | Service, before the plan | A planner sees only an event that passed the signature, the installation map and the primary check. | `TestAnEventThatFailsACheckIsNotPlanned` |
+| Service, the planner input | The kind and the address of the Git host come from the registration, never from the body. | `TestThePlannerGetsTheAddressOfTheRegistration` |
 | Service, the plan | A failed plan, or an operation that is not valid, refuses the delivery and sends no receipt to the store. | `TestReceiveEventThatCannotBePlannedIsRefused` |
 | Service, the key | The key holds the digest of the signed body, not the delivery ID. | `TestReceiveEventStartsTheOperationOfItsPlanner` |
 | Store | The adapter checks the start request again, and the unique start key refuses a second operation after the receipt is purged. | "a receipt whose operation does not start stores nothing", "a receipt whose start key exists starts no second operation" |
