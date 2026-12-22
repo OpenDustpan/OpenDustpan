@@ -71,6 +71,12 @@ func plannerStartsPlanOnly(t *testing.T, env *e2e.Env, cli e2e.Install, bin stri
 	poolID := realRunSetup(t, env)
 	plannerUnitSettings(t, env, poolID)
 
+	person := scopeIssuePerson(ctx, t, env, "run-planner")
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/namespaces/" + e2e.Namespace + "/grants",
+		`{"subject":"principal:` + person.principal.ID + `","role":"` + access.RolePlanner + `"}`, http.StatusCreated,
+	}, nil)
+
 	modules := newHeldModule(t)
 	modules.release()
 
@@ -80,18 +86,13 @@ func plannerStartsPlanOnly(t *testing.T, env *e2e.Env, cli e2e.Install, bin stri
 		Join:    e2e.RunnerJoin{Namespace: e2e.Namespace, Pool: poolID, Name: "host-1", Labels: nil, Isolation: ""},
 	})
 
-	person := scopeIssuePerson(ctx, t, env, "run-planner")
-	principalCall(ctx, t, env, principalStep{
-		http.MethodPost, "/api/server/namespaces/" + e2e.Namespace + "/grants",
-		`{"subject":"principal:` + person.principal.ID + `","role":"` + access.RolePlanner + `"}`, http.StatusCreated,
-	}, nil)
-
 	// The refusals come first, so the list of jobs shows that they store none.
 	refused := map[string]identity.Action{
 		"apply": identity.ActionUnitRunApply, "destroy": identity.ActionUnitRunDestroy,
 	}
 	for operation := range refused {
-		plannerStart(t, env, person, operation, http.StatusForbidden, codeCheck("access.denied"))
+		env.APIStep(ctx, t, person.token.Secret,
+			plannerStart(operation, http.StatusForbidden, codeCheck("access.denied")))
 	}
 
 	plannerHasNoJob(t, env)
@@ -102,8 +103,8 @@ func plannerStartsPlanOnly(t *testing.T, env *e2e.Env, cli e2e.Install, bin stri
 
 	var jobID string
 
-	plannerStart(t, env, person, "plan", http.StatusCreated,
-		func(body string) error { return decodeLoopID(body, &jobID) })
+	env.APIStep(ctx, t, person.token.Secret, plannerStart("plan", http.StatusCreated,
+		func(body string) error { return decodeLoopID(body, &jobID) }))
 	realRunWait(t, env, jobID, "succeeded")
 
 	status, log, err := env.APIStatusAs(ctx, person.token.Secret, http.MethodGet,
@@ -138,18 +139,15 @@ func plannerUnitSettings(t *testing.T, env *e2e.Env, poolID string) {
 	}, map[string]string{"If-Match": `"0"`})
 }
 
-// plannerStart sends the start of a job of operation with the token of person.
-func plannerStart(
-	t *testing.T, env *e2e.Env, person *scopePerson, operation string, want int, check func(string) error,
-) {
-	t.Helper()
-
-	env.APIStep(t.Context(), t, person.token.Secret, e2e.APIStepSpec{
+// plannerStart is the step that starts a job of operation. It names no pool and
+// no code location.
+func plannerStart(operation string, want int, check func(string) error) e2e.APIStepSpec {
+	return e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "planner job: start a job of the operation " + operation, Method: http.MethodPost,
 		Path: jobsRoute,
 		Body: fmt.Sprintf(`{"unit":{"tool":"opentofu","name":%q},"operation":%q,"reason":"e2e"}`, jobsUnit, operation),
 		Want: want, Scheme: "token", Check: check,
-	})
+	}
 }
 
 // plannerHasNoJob fails if the namespace holds a job.
@@ -188,7 +186,8 @@ func plannerDenialAudited(
 
 	for i := range entries {
 		e := &entries[i]
-		if e.Action == string(action) && e.Outcome == string(audit.OutcomeDenied) && e.Subject == person.principal.Subject {
+		if e.Action == string(action) && e.Outcome == string(audit.OutcomeDenied) &&
+			e.Subject == person.principal.Subject {
 			return
 		}
 	}
