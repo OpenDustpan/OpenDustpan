@@ -99,9 +99,9 @@ The owner answered:
    state version, with the same two checks. This is the level L1 of ADR 299
    decision 9, and not L2: the approval binds to the set of operations.
    Each apply uses the saved plan of the latest plan phase. When a new plan
-   has the same set of operations and no new unknown property, the approval
-   stays (ADR 299 decision 11, and decision 3 below). So an apply at L1 can use
-   a known property value that the approver did not see.
+   has the same set of operations, the approval stays (ADR 299 decision 11),
+   unless the plan has a new unknown property (lead, decision 3 below). So an
+   apply at L1 can use a known property value that the approver did not see.
 2. **What the platform promises (owner).** This text replaces the last
    sentence of ADR 102 decision 7 for a Pulumi apply:
    - With a CLI version that the e2e suite tests, the apply makes no
@@ -123,19 +123,27 @@ The owner answered:
      no approval limits it.
 3. **The approver sees what the plan leaves unknown (owner).** The approval
    of a Pulumi plan shows each property that the plan leaves unknown, with
-   its resource. The list comes from the part `plan-display`. The server
-   stores the part `plan-apply` and never opens it. The approver decides.
+   its resource. The list comes from the part `plan-display`, so it can miss a
+   property when the two parts differ (decision 2). For this list, the server
+   never opens the part `plan-apply` (lead). Only the opt-in check of ADR 353
+   decision 4 reads that part. The approver decides.
    The server does not refuse such a plan, and there is no strict option for
    now.
    - **A new unknown property needs a new approval (lead).** This applies when
      a new plan leaves a property unknown that the approved plan did not show
-     as unknown, also when the set of operations is the same. The server names
+     as unknown, also when the set of operations is the same. The rule is for
+     L1. An approval at L0 does not bind to a plan. Each approval records the
+     unknown and the masked properties that the approver saw. When the server
+     cannot read this record, it asks for a new approval. The server names
      the resource and the property. A property that became known does not void
      the approval. The reason: nobody can decide about a property that they
      did not see.
    - **A masked value (lead).** `plan-display` can hide the value of a secret.
      The approval shows such a property as a secret that may be unknown. It
-     never says that such a plan has no unknown property.
+     never says that such a plan has no unknown property. For the rule above, a
+     masked property counts as unknown. So a new plan that masks a property
+     needs a new approval, unless the approved plan showed that property as
+     masked or as unknown.
 4. **An apply needs the Pulumi CLI 3.262.0 or newer (owner).** A runner
    refuses an apply with an older CLI before the apply runs. The error names
    the version that it found, and the fix. A preview runs with every
@@ -150,7 +158,8 @@ The owner answered:
    a Pulumi plan always has the flag `secret` of ADR 102 decision 2.
 7. **The plan of a destroy has one part (lead).** A Pulumi destroy stores
    `plan-display` and no `plan-apply`. The approval binds to the hash of
-   `plan-display` and to the state version. The server decides this from the
+   `plan-display` and to the state version. So a new preview with another
+   `plan-display` needs a new approval. The server decides this from the
    operation that it recorded at the start of the job, and never from a value
    that the runner sends. Any other Pulumi or OpenTofu apply with no
    `plan-apply` stays refused, for example an update whose runner reports a
