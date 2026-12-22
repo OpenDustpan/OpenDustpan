@@ -398,8 +398,11 @@ func checkApproverFieldNames(t *testing.T) {
 
 	for field := range reflect.TypeFor[gate.Approvers]().Fields() {
 		switch name := field.Name; name {
-		case "Users", "UserIDs", "Groups", "GroupIDs", "UnitOwners":
+		case "Users", "UserIDs", "Groups", "GroupIDs", "UnitOwners", "MachineIDs":
 			// Strip Users and UserIDs together. Keep the groups and owner flag.
+			// Keep the machine IDs. The strip deletes the row of each dev principal, so its
+			// ID resolves to no principal and fills no place. The requirement
+			// then needs an approval that nobody can give: it never widens.
 		default:
 			t.Errorf("Approvers has the new field %s: decide it in the strip and in this test", name)
 		}

@@ -186,9 +186,21 @@ func (e plannedEnv) putRule(t *testing.T, at string, count int, users ...string)
 	t.Helper()
 
 	rule := gate.ApprovalRule{
-		Scope: plannedScope(t, at), ID: "two-eyes", Version: 0,
-		Approvers: gate.Approvers{Groups: nil, GroupIDs: nil, Users: users, UnitOwners: false, UserIDs: nil},
-		Count:     count, AuthorMayApprove: false, FreshAuth: gate.NoFreshAuth(), Timeout: 0,
+		Scope:   plannedScope(t, at),
+		ID:      "two-eyes",
+		Version: 0,
+		Approvers: gate.Approvers{
+			Groups:     nil,
+			GroupIDs:   nil,
+			Users:      users,
+			UnitOwners: false,
+			UserIDs:    nil,
+			MachineIDs: nil,
+		},
+		Count:            count,
+		AuthorMayApprove: false,
+		FreshAuth:        gate.NoFreshAuth(),
+		Timeout:          0,
 	}
 	if _, err := e.store.ApprovalRules().Put(t.Context(), rule, 0, e.fence, swEntry()); err != nil {
 		t.Fatalf("put rule: %v", err)

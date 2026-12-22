@@ -267,6 +267,7 @@ func TestStoreRefusesGatesWhenTheSettingFails(t *testing.T) {
 	j.Phases[0].Approvals = []job.Approval{{
 		Gate: job.GateApproval, For: []string{"window"}, Subject: "bo", Agent: "",
 		Verdict: job.VerdictApprove, Comment: "", Plan: nil, At: now, Auth: job.ConfirmAuthMFA, AuthAt: now,
+		Credential: identity.CredentialSession, MachineID: "",
 	}}
 
 	fake := newFakeTx(now)
