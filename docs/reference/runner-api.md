@@ -265,7 +265,8 @@ A poll checks for work at once. When a job phase or a cloud sweep for the
 pool starts on the same server instance, the poll checks again after the
 transaction commits. It also checks every 5 seconds for work from other
 instances or a missed signal. With no work, the poll returns 204 at the end
-of the requested wait (at most 50 seconds). A draining runner waits without
+of the requested wait (at most 50 seconds), or at once when the server shuts
+down. A draining runner waits without
 a claim. If an administrator retires the runner, the wait ends at the
 next check.
 

@@ -361,6 +361,7 @@ func protocolConfigFor(
 		ServerURL:     serverURL,
 		Now:           opts.now,
 		PollInterval:  20 * time.Millisecond,
+		Stopping:      nil,
 
 		Sweeps: nil, Recorder: nil, Jobs: nil, OnAuditFailure: nil, DenialLimiter: nil,
 		OnHandoffRefusalSuppressed: nil, Sessions: nil, Plans: nil, Artifacts: nil,
