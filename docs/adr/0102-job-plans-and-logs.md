@@ -16,6 +16,13 @@ Changed by:
 - ADR 353 extends decision 7: the two plan parts must agree.
 - ADR 378 extends decision 7: the binding of an uploaded plan, with the state
   version that the server records at upload.
+- ADR 437 extends decision 2: the part plan-apply of a Pulumi plan always has
+  the flag secret. The plan of a Pulumi destroy has the readable part
+  only.
+- ADR 437 changes decision 7: what a Pulumi apply promises. The last sentence
+  of the decision does not apply to it. The approval of a Pulumi destroy binds
+  to the state version, and not to a part hash.
+- ADR 437 extends decision 7: the oldest Pulumi CLI version of an apply.
 .
 ## Context
 

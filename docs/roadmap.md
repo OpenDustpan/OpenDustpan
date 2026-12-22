@@ -267,6 +267,8 @@ Pulumi CLI and OpenTofu version in the matrix, the suite does these steps:
    preview` and `pulumi up`, and `tofu plan` and `tofu apply`, on the runner.
    The update and the state version arrive through the tool APIs, and the job
    links to them.
+   An apply needs the Pulumi CLI 3.262.0 or newer. With an older version of
+   the matrix, the job fails with the error that names the version (ADR 437).
 3. **The planner role.** A principal with only the `planner` role starts a
    plan-only job (`unit:run-plan`, ADR 212). An apply job of the same
    principal gives 403.
