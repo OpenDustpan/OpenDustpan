@@ -289,7 +289,7 @@ func TestFortyWorkspacesOnOneConnection(t *testing.T) {
 
 	var wg sync.WaitGroup
 
-	for i := range tokens {
+	for range tokens {
 		wg.Go(func() {
 			if err := r.fetch(t, "acme", id, "acme/infra"); err != nil {
 				t.Errorf("fetch: %v", err)
