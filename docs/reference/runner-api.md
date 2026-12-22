@@ -126,7 +126,7 @@ refusal with the reason `body`.
 | `POST /claims/{operation}/handoff` | none | the handoff token |
 | `POST /claims/{operation}/proxy-handoff` | none | the handoff token of the job proxy |
 | `POST /claims/{operation}/renew` | none | the new expiry, `canceled`, `sessionOpen` |
-| `POST /claims/{operation}/release` | the reason, and `exitCode` for the reason `launcher-exit` | 204, 400 `invalid`, or 409 when the claim has a job session |
+| `POST /claims/{operation}/release` | the reason, `exitCode` for the reason `launcher-exit`, and `refusal` for the reason `operation-pod-refused` | 204, 400 `invalid`, or 409 when the claim has a job session |
 
 Every path but the join needs the header `Dustpan-Proof`:
 `v1 sub=<runner ID> t=<Unix milliseconds> n=<nonce in hex> sig=<signature in base64url>`.
@@ -270,7 +270,15 @@ The server checks the `reason` of a release with an allowlist:
 | --- | --- | --- |
 | `step-user-refused` | none | Releases the claim, then writes the audit entry `claim-refused`. |
 | `launcher-exit` | 64, 65, 66 or 67 | Releases the claim, then writes the audit entry `claim-refused` with the change `exitCode`. |
+| `operation-pod-refused` | none | Releases the claim, then writes the audit entry `claim-refused` with the change `refusal`. |
 | Any other text, or none | ignored | Releases the claim, then writes the audit entry `claim-released` with the reason. |
+
+The reason `operation-pod-refused` is for the pod of an operation. No user can
+start a job in that pod yet, so no coordinator sends this reason. The field
+`refusal` holds one of the refusal codes of
+[the pod of an operation](../guides/runners.md#refusals-of-the-pod). A release
+with this reason and no `refusal`, an unknown code or an `exitCode` gets 400
+`invalid`. A `refusal` with another reason gets 400 `invalid`. The claim stays.
 
 A release with `step-user-refused` and an `exitCode`, or with `launcher-exit`
 and no `exitCode` or another value, gets 400 `invalid`. The claim stays. A claim
@@ -290,11 +298,12 @@ fails, the answer is an error and the release stays.
 
 The audit entry `claim-refused` has the action `runner:claim`, the outcome
 `denied` and the runner as subject. Its changes are `event`, `reason`,
-`exitCode` (only with `launcher-exit`) and `release`. The change `release` is
+`exitCode` (only with `launcher-exit`), `refusal` (only with
+`operation-pod-refused`) and `release`. The change `release` is
 `released`, `failed` or `phase-failed`. If the append fails, the answer is an
 error and the release stays.
 
-Each release with one of the two reasons adds 1 to the count of refusals of the
+Each release with one of the three refusal reasons adds 1 to the count of refusals of the
 phase. The third one fails the phase with the reason
 `the runner refused this phase 3 times.`, and the change `release` is
 `phase-failed`.
@@ -436,8 +445,11 @@ helper socket refused during the step. Each entry has a `reason` and a
 `count`. The `reason` is `peer` (the peer is not the step user), `peercred`
 (the launcher could not read the peer credentials), `request` (the request or
 the answer write failed a check), `limit` (more than 16 open connections) or
-`deadline` (no full line in 5 seconds). The list has at most 5 entries, one
-for each reason, and each `count` is from 1 to 2147483647. The server answers
+`deadline` (no full line in 5 seconds). The server also accepts `key`, `step`
+and the reasons that start with `shared-`. They are for
+[the pod of an operation](../guides/runners.md#refusals-of-the-helper), and no
+launcher sends them yet. The list has at most one entry for each reason, 14 in
+all, and each `count` is from 1 to 2147483647. The server answers
 400 with the code `invalid` for an unknown reason, a reason twice, a list that
 is too long or a count outside the range, and writes one
 `runner.step.end-refused` entry. For each step end with at least one entry,
