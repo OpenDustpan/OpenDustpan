@@ -212,15 +212,9 @@ func TestTokenWarningStopsAtADenial(t *testing.T) {
 	f := serviceFixture()
 	f.twice, f.allow = true, 1
 
-	if _, err := f.service(t).
-		Run(t.Context()); !errors.Is(err, identity.ErrDenied) || f.gets != 1 ||
-		len(f.entries) != 1 {
-		t.Fatalf(
-			"Run = %v after %d reads with %d audit entries, want a denial after one with one",
-			err,
-			f.gets,
-			len(f.entries),
-		)
+	_, err := f.service(t).Run(t.Context())
+	if !errors.Is(err, identity.ErrDenied) || f.gets != 1 || len(f.entries) != 1 {
+		t.Fatalf("Run = %v, %d reads, %d audit entries, want a denial, one and one", err, f.gets, len(f.entries))
 	}
 }
 
@@ -252,10 +246,9 @@ func TestTokenWarningKeepsTheErrorOfANamespaceApart(t *testing.T) {
 			f := serviceFixture()
 			f.twice, f.homeErr = true, fmt.Errorf("read the namespace: %w", homeErr)
 
-			if _, err := f.service(t).
-				Run(t.Context()); err == nil || errors.Is(err, homeErr) || f.gets != 2 ||
-				len(f.entries) != 0 {
-				t.Fatalf("Run = %v after %d reads with %d audit entries, want the fixed error after both with none",
+			_, err := f.service(t).Run(t.Context())
+			if err == nil || errors.Is(err, homeErr) || f.gets != 2 || len(f.entries) != 0 {
+				t.Fatalf("Run = %v, %d reads, %d audit entries, want the fixed error, two and none",
 					err, f.gets, len(f.entries))
 			}
 		})
