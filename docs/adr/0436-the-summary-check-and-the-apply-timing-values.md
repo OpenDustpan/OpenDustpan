@@ -1,6 +1,6 @@
 # 436. The summary check of a review request and the values of the apply timing
 
-Status: accepted · 2026-12-21. Records a decision of the project owner of 21 December 2026 on four points that ADR 359 left open.
+Status: accepted · 2026-12-21. Records a decision of the project owner of 21 December 2026 on four points that ADR 359 left open, and decisions of the lead.
 
 Changes:
 
@@ -41,15 +41,19 @@ answered:
 6. **The order of resolution (owner, 2026-12-21).** If a namespace or a
    collection forbids overrides, its setting wins. If both forbid them, the
    widest one wins. Else the setting closest to the stack or workspace wins.
-7. **An untrusted ref without a preview approval keeps the check pending (lead,
+7. **A preview approval that is due keeps the check pending (lead,
    2026-12-21).** Direction 6 of RFC 143 (owner, 2026-12-05) stands: the check
    stays pending until a valid preview approval exists for the head. The text of
-   the check says so and says who can approve. Decision 3 is about the approval
-   of an apply and does not change this.
+   the check says so and says who can approve. This applies when a plan of an
+   untrusted ref needs a preview approval. A plan that needs none, for example
+   under ADR 413 decision 2, does not wait. Decision 3 is about the approval of
+   an apply and does not change this.
 8. **A review request that affects no unit passes (lead, 2026-12-21).** The text
-   of the check is "No stacks or workspaces affected". The server reports it only
-   after it matched the push with no error, so a failed match never gives a green
-   check.
+   of the check is "No stacks or workspaces affected". The server compares all the
+   changes of the review request with the units, and not only the last push. So a
+   later push that touches no unit does not hide a failed plan. The server reports
+   this result only after the match ended with no error. An error in the match, or
+   a push that the server refused, never gives a green check.
 
 ## Not decided here
 
@@ -59,7 +63,8 @@ table shows resource addresses.
 
 ## Consequences
 
-- A green check says that the plans worked. It does not say that a person
+- A green check says that the plans worked, or that the review request affects
+  no stack or workspace. It does not say that a person
   approved the apply. The docs page of the check says so.
 - A branch protection that requires the check does not wait for the approval of
   an apply. The approval gate of the apply does that.
