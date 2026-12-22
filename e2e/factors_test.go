@@ -120,6 +120,51 @@ func runFirstFactorOnStore(t *testing.T, env *e2e.Env) {
 	requireFactors(t, env)
 
 	alice.csrf = addTOTPWithCode(t, admin, c, alice)
+	alice.csrf = removeTOTP(t, c, alice)
+}
+
+// removeTOTP lists the factors of the person and removes the TOTP factor. The
+// session keeps no fresh step, so it cannot remove a second one. It returns
+// the CSRF value of the new session cookie.
+func removeTOTP(t *testing.T, c localClient, person signedInPerson) string {
+	t.Helper()
+
+	const factors = "/api/dustpan/v1/me/factors"
+
+	list := c.send(t, http.MethodGet, factors, "", asBrowser(person.csrf))
+	list.want(t, "list the factors", http.StatusOK, "")
+
+	var doc struct {
+		Factors []struct {
+			ID   string `json:"id"`
+			Kind string `json:"kind"`
+		} `json:"factors"`
+	}
+
+	if err := json.Unmarshal([]byte(list.body), &doc); err != nil || len(doc.Factors) != 1 ||
+		doc.Factors[0].Kind != "totp" {
+		t.Fatalf("factors = %s (%v), want one TOTP factor", list.body, err)
+	}
+
+	target := factors + "/totp/" + doc.Factors[0].ID
+
+	c.send(t, http.MethodDelete, target, "", asAdmin()).
+		want(t, "remove with a token", http.StatusForbidden, "mfa.fresh-step-required")
+	c.send(t, http.MethodDelete, target, "", asBrowser(person.csrf)).
+		want(t, "remove", http.StatusNoContent, "")
+
+	csrf := c.readSession(t, person.subject)
+	c.send(t, http.MethodDelete, target, "", asBrowser(csrf)).
+		want(t, "remove from the new session", http.StatusForbidden, "mfa.fresh-step-required")
+
+	empty := c.send(t, http.MethodGet, factors, "", asBrowser(csrf))
+	empty.want(t, "list after the remove", http.StatusOK, "")
+
+	if !strings.Contains(empty.body, `"factors":[]`) {
+		t.Fatalf("factors = %s, want none", empty.body)
+	}
+
+	return csrf
 }
 
 // requireFactors turns MFA on for each person.
