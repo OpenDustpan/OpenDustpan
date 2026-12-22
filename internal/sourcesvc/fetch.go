@@ -153,43 +153,39 @@ func (f *Fetch) store(ctx context.Context, in source.FetchInput, s *source.Snaps
 	}
 
 	size, sum, err := f.transfer(ctx, in, s.Request, ref)
-	if err == nil {
-		err = f.cfg.Store.Complete(ctx, in.Snapshot, source.Pack{Blob: ref.Blob, SHA256: sum, Size: size}, fence)
+	if err != nil {
+		f.discard(ctx, ref)
+
+		return err
 	}
 
-	if err == nil {
-		return nil
+	err = f.cfg.Store.Complete(ctx, in.Snapshot, source.Pack{Blob: ref.Blob, SHA256: sum, Size: size}, fence)
+	if errors.Is(err, source.ErrConflict) || errors.Is(err, source.ErrNotFound) {
+		// The store refused the pack, so no snapshot names the blob.
+		f.discard(ctx, ref)
 	}
 
-	return f.settle(ctx, in, ref, err)
+	if err != nil {
+		// Another error can come after the commit, or before a commit that is still
+		// on its way. The snapshot can name the blob then, so the blob stays. The
+		// next attempt finds a ready snapshot, and the sweep deletes a blob that no
+		// snapshot names.
+		return fmt.Errorf("record the pack of a fetch: %w", err)
+	}
+
+	return nil
 }
 
-// settle ends an attempt that got the error cause. An error of Complete can come
-// after its commit: when the snapshot names the blob ref, the attempt succeeded
-// and settle returns nil. Else it deletes the blob and returns cause. The sweep
-// deletes a blob that stays.
-func (f *Fetch) settle(ctx context.Context, in source.FetchInput, ref Ref, cause error) error {
+// discard deletes the blob ref, which no snapshot names. The sweep deletes a blob
+// that stays.
+func (f *Fetch) discard(ctx context.Context, ref Ref) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 
-	now, err := f.cfg.Store.Get(ctx, ref.Namespace, in.Snapshot)
-
-	switch {
-	case err == nil && now.Ready && now.Pack.Blob == ref.Blob:
-		return nil
-	case err != nil && !errors.Is(err, source.ErrNotFound):
-		f.cfg.Logger.WarnContext(ctx, "cannot tell whether a snapshot uses a pack, so the pack stays for the sweep",
-			slog.String("snapshot", in.Snapshot), slog.Any("error", err))
-
-		return cause
-	}
-
-	if err = f.cfg.Blobs.Delete(ctx, ref); err != nil {
+	if err := f.cfg.Blobs.Delete(ctx, ref); err != nil {
 		f.cfg.Logger.WarnContext(ctx, "cannot delete the pack of a failed fetch, so it stays for the sweep",
-			slog.String("snapshot", in.Snapshot), slog.Any("error", err))
+			slog.String("snapshot", ref.Snapshot), slog.Any("error", err))
 	}
-
-	return cause
 }
 
 // errStore reports a pack that the blob store did not take.

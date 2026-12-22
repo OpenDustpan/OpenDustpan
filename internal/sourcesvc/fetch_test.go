@@ -242,11 +242,50 @@ func TestLostAnswerKeepsThePack(t *testing.T) {
 	w := newWorld(t)
 	w.store = lostAnswer{Store: w.store}
 
-	if err := w.run(t, w.input(t), 0); err != nil || !w.now(t).Ready {
-		t.Errorf("the fetch = %v, want nil for a snapshot that is ready", err)
+	if err := w.run(t, w.input(t), 0); !errors.Is(err, errAnswer) || !w.now(t).Ready {
+		t.Errorf("the fetch = %v, want the error of the answer and a ready snapshot", err)
+	}
+
+	if err := w.run(t, w.input(t), 1); err != nil || w.calls != 1 {
+		t.Errorf("the next attempt = %v with %d fetches, want nil and no new fetch", err, w.calls)
 	}
 
 	if keys := w.keys(t); len(keys) != 1 {
+		t.Errorf("the blobs = %v, want the pack of the ready snapshot", keys)
+	}
+}
+
+// lateCommit is a store whose Complete gives an error before its commit. The
+// commit comes after the attempt.
+type lateCommit struct {
+	source.Store
+
+	commit *func() error
+}
+
+func (s lateCommit) Complete(ctx context.Context, id string, p source.Pack, fence namespace.Fence) error {
+	*s.commit = func() error { return s.Store.Complete(context.WithoutCancel(ctx), id, p, fence) }
+
+	return errAnswer
+}
+
+func TestLateCommitKeepsThePack(t *testing.T) {
+	t.Parallel()
+
+	var commit func() error
+
+	w := newWorld(t)
+	w.store = lateCommit{Store: w.store, commit: &commit}
+
+	if err := w.run(t, w.input(t), 0); !errors.Is(err, errAnswer) {
+		t.Fatalf("the fetch = %v, want the error of the answer", err)
+	}
+
+	if err := commit(); err != nil {
+		t.Fatalf("the late commit: %v", err)
+	}
+
+	if keys := w.keys(t); len(keys) != 1 || !strings.HasSuffix(keys[0].String(), w.now(t).Pack.Blob) {
 		t.Errorf("the blobs = %v, want the pack of the ready snapshot", keys)
 	}
 }
