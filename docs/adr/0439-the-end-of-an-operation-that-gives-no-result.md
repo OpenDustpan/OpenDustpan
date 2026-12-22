@@ -98,7 +98,7 @@ the tag "(lead)" is an answer of the lead of 21 or 22 December 2026.
        server writes an audit entry on the job, "result arrived after the
        force-unlock", with the outcome that the result reported.
 
-    By decision 3, the job keeps the outcome that this result reports.
+    By decision 3, the job keeps the outcome that an accepted late result reports.
 
     The reason: the apply can lose its last state write after the lease expired.
 17. **Who releases the lock (lead).** The release of the lock of an unknown
