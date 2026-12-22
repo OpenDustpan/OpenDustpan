@@ -82,6 +82,7 @@ import (
 	"opendustpan.org/opendustpan/internal/storecheck"
 	"opendustpan.org/opendustpan/internal/tokenwarnsvc"
 	"opendustpan.org/opendustpan/internal/unmanaged"
+	"opendustpan.org/opendustpan/internal/writebacksvc"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -758,6 +759,10 @@ type Server struct {
 	// the schedule job.artifact-sweep. It is nil without the ports that it
 	// needs.
 	artifactSweeper *job.ArtifactSweeper
+	// writeBackCleaner takes back what a failed write-back job left on the Git
+	// host: the operation job.abandon. It is nil without the ports that it
+	// needs.
+	writeBackCleaner *writebacksvc.Cleaner
 	// profilePurger purges the deleted profiles whose recovery window ended.
 	// Its zero value runs nothing: the server keeps no profiles.
 	profilePurger profilePurger
@@ -1310,9 +1315,6 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		return nil, err
 	}
 
-	reconciler := workers.reconciler
-	artifactSweeper := workers.sweeper
-
 	started := newStartState()
 
 	srv := &Server{
@@ -1347,7 +1349,8 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		kind:             newKindState(cfg), instances: newInstanceState(cfg),
 		durable:      cfg.durableStore,
 		durableOwner: durableOwner(cfg), profilePurger: workers.purger, sourceFetches: workers.fetches,
-		reconciler: reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
+		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
+		supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
@@ -1363,12 +1366,13 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 }
 
 // assembleWorkersOut holds the background workers of assemble: the denial
-// flusher, the job reconciler with its artifact sweeper, the token warning
-// service and the notification dispatcher.
+// flusher, the job reconciler with its artifact sweeper, the cleanup of
+// write-back jobs, the token warning service and the notification dispatcher.
 type assembleWorkersOut struct {
 	flush      func(context.Context)
 	reconciler *job.Reconciler
 	sweeper    *job.ArtifactSweeper
+	cleaner    *writebacksvc.Cleaner
 	notifier   notifyRunner
 	// fetches gets the code of the runner jobs.
 	fetches sourceFetchRunners
@@ -1402,7 +1406,13 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
+	cleaner, _, err := newWriteBackCleaner(svc, cfg)
+	if err != nil {
+		return assembleWorkersOut{}, err
+	}
+
 	out := assembleWorkersOut{
+		cleaner:    cleaner,
 		purger:     purger,
 		warnings:   nil,
 		flush:      flushDenials,
@@ -2289,6 +2299,7 @@ func newWorkspaceService(
 		MaxPendingVersions: 0,
 		Retention:          cfg.softDeleteRetention,
 		ManualLocks:        locks,
+		JobWrites:          jobStateWrites{claims: newJobClaimSubjects(cfg.jobStore, nil)},
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
 	}
