@@ -427,3 +427,16 @@ func TestJobReadsItsOwnSecretName(t *testing.T) {
 		t.Fatalf("CheckRead = %+v, %v, want a read that no rule limits", decision, err)
 	}
 }
+
+// TestCheckReadNeedsTheState proves that the check of a job never takes the
+// latest state for a caller that names none.
+func TestCheckReadNeedsTheState(t *testing.T) {
+	t.Parallel()
+
+	f := newJobReadFixture(t)
+	f.share(outputshare.AllPlain())
+	f.request.Latest = ""
+
+	_, err := f.checker.CheckRead(t.Context(), &f.request)
+	wantDenial(t, err, outputshare.CheckLatest, identity.ErrDenied)
+}
