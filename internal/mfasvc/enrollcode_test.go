@@ -277,6 +277,10 @@ func issueRefusals() []issueRefusal {
 			change: func(_ *mfasvc.Actor, in *mfasvc.IssueInput) { in.PersonID = glass },
 		},
 		{
+			name: "demo person", role: admin, want: mfa.ErrInvalid, cause: "the person is the demo person",
+			change: func(_ *mfasvc.Actor, in *mfasvc.IssueInput) { in.PersonID = "prn-demo" },
+		},
+		{
 			name: "disabled person", role: admin, want: mfa.ErrInvalid, cause: "the person is disabled",
 			change: func(_ *mfasvc.Actor, in *mfasvc.IssueInput) { in.PersonID = "prn-off" },
 		},
@@ -298,6 +302,7 @@ func TestEnrollmentCodeIssueRefusals(t *testing.T) {
 
 			f := newBreakGlassFixture(t)
 			seedCaller(t, f, "prn-off", "off")
+			seedCaller(t, f, "prn-demo", principal.DemoSubject)
 
 			if err := f.store.DisablePrincipal(t.Context(), "prn-off", base(f.clock.now(), "off")); err != nil {
 				t.Fatalf("disable: %v", err)
@@ -315,7 +320,7 @@ func TestEnrollmentCodeIssueRefusals(t *testing.T) {
 
 			wantOneEnrollmentRefusal(t, f, audit.OutcomeDenied, tc.cause)
 
-			for _, id := range []string{alice, issuer, glass, "prn-off"} {
+			for _, id := range []string{alice, issuer, glass, "prn-off", "prn-demo"} {
 				if _, err = f.store.EnrollmentCodeOf(t.Context(), id); !errors.Is(err, mfa.ErrNotFound) {
 					t.Errorf("code of %s = %v, want ErrNotFound", id, err)
 				}

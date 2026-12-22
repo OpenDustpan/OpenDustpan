@@ -52,7 +52,8 @@ The answer holds the code:
 - A person has at most one open code. A new code ends the old one.
 - You cannot issue a code for your own account. Another administrator must do
   it.
-- A disabled person and a break-glass account get no code. If you disable a
+- A disabled person, a break-glass account and the demo person of
+  `opendustpan dev --demo` get no code. If you disable a
   person who has an open code, revoke the code. Else the code works again when
   you enable the person before the code ends.
 - Your grants must cover each grant of the person.
@@ -65,7 +66,7 @@ change a code that is open.
 
 | Status | Error code | Cause |
 | --- | --- | --- |
-| 400 | `mfa.enrollment-code-invalid` | The body has no valid reason, the ID names no person, or the person is disabled or is a break-glass account. |
+| 400 | `mfa.enrollment-code-invalid` | The body has no valid reason, the ID names no person, or the person is disabled, is a break-glass account or is the demo person. |
 | 403 | `mfa.fresh-step-required` | The issue has no fresh step. |
 | 403 | `local-user.outside-reach` | Your grants do not cover each grant of the person. |
 | 404 | `mfa.enrollment-code-not-found` | The person has no open code with this ID. |
