@@ -186,9 +186,8 @@ func (s *Service) publishNamespace(ctx context.Context, c *Caller, name namespac
 // rec for a publish of the given kind. A denial returns errPublishRefused (it
 // wraps identity.ErrDenied), the error of a namespace that does not exist, and
 // an authorizer failure returns registry.ErrAuthorizeFailed: the cause goes to
-// the log only. Each refusal writes one entry in the installation scope, and
-// none in the audit log of the namespace, because a caller that lacks the
-// action must not write there. The entry names the subject, the action and the
+// the log only. Each refusal writes one entry, in the log that denyInNamespace
+// selects. The entry names the subject, the action and the
 // namespace as text, and the name of the provider or plugin when it is valid.
 // A caller can repeat the refusal, so the entry goes through the shared denial
 // limiter.
@@ -224,12 +223,12 @@ func (s *Service) authorizePublish(
 			slog.String("kind", string(kind)), slog.Any("cause", err))
 
 		d.outcome, d.reason = audit.OutcomeFailure, reasonAuthorizeError
-		s.denyServerLimitedWith(ctx, c, d)
+		s.denyInNamespace(ctx, c, rec.Name, d)
 
 		return registry.ErrAuthorizeFailed
 	}
 
-	s.denyServerLimitedWith(ctx, c, d)
+	s.denyInNamespace(ctx, c, rec.Name, d)
 
 	return errPublishRefused
 }

@@ -52,6 +52,12 @@ type Namespaces interface {
 	Get(ctx context.Context, name namespace.Name) (namespace.Namespace, error)
 }
 
+// GrantHolders tells whether a principal holds a grant that applies to a
+// namespace. The Authorizer of package access implements it.
+type GrantHolders interface {
+	HoldsGrantIn(ctx context.Context, p identity.Principal, ns namespace.Name) (bool, error)
+}
+
 // Bounds of the text that an entry takes from a request. Each value is cut
 // after it is cleaned.
 const (
@@ -104,6 +110,9 @@ type Recorder struct {
 	surface    string
 	pause      *backoff
 	now        func() time.Time
+	// scoped is true for a Recorder that WithGrantScope made.
+	scoped  bool
+	holders GrantHolders
 }
 
 // Denial is what a refusal was about: the action, the object and the reason.
@@ -181,6 +190,20 @@ func (r *Recorder) WithSurface(name string) *Recorder {
 	return r
 }
 
+// WithGrantScope returns a copy of r that writes a refusal about a namespace in
+// the log of that namespace only when the caller holds a grant that applies to
+// it. Every other refusal goes to the installation scope, so a caller with no
+// grant cannot add entries to the log of a namespace. The count of a window
+// follows the entry of its key. The copy shares the limiter and the back-off of
+// r. With a nil h no caller is known to hold a grant, so each refusal goes to
+// the installation scope.
+func (r *Recorder) WithGrantScope(h GrantHolders) *Recorder {
+	c := *r
+	c.scoped, c.holders = true, h
+
+	return &c
+}
+
 // New returns a Recorder. OnFailure runs when an append fails. Nil means no
 // counter. It returns ErrNoStore when store is nil.
 func New(
@@ -206,6 +229,8 @@ func New(
 		surface:    "",
 		pause:      new(backoff),
 		now:        time.Now,
+		scoped:     false,
+		holders:    nil,
 		limiter: denylimit.New(
 			denylimit.Config{Window: 0, MaxKeys: 0, MaxFlush: 0, Now: nil, MaxKeysPerPrincipal: 0},
 		),
@@ -313,6 +338,12 @@ func (r *Recorder) RecordVersion(
 	}
 
 	target := r.resolve(ctx, scope)
+
+	if r.scoped && !target.unknown && scope != audit.ServerScope && !r.holdsGrant(ctx, p, hint, scope) {
+		scope = audit.ServerScope
+		target = r.resolve(ctx, scope)
+	}
+
 	key := r.limiterKey(req, p, d, hint, target)
 
 	var decision denylimit.Decision
@@ -353,6 +384,27 @@ func (r *Recorder) RecordVersion(
 		return false
 	}
 	return true
+}
+
+// holdsGrant reports whether p holds a grant that applies to ns. It fails
+// closed: a caller that no credential verified, a Recorder with no holders and a
+// failed read give false. The log has the cause of a failed read.
+func (r *Recorder) holdsGrant(
+	ctx context.Context, p identity.Principal, hint KeyHint, ns namespace.Name,
+) bool {
+	if hint.ByClient || r.holders == nil {
+		return false
+	}
+
+	held, err := r.holders.HoldsGrantIn(ctx, p, ns)
+	if err != nil {
+		faultlog.LogFault(ctx, r.logger, "read of the grants failed for a refused request",
+			faultlog.Cause(err), "refusal.grants")
+
+		return false
+	}
+
+	return held
 }
 
 // ipv6KeyBits is the length of the prefix that the key of an IPv6 client holds.

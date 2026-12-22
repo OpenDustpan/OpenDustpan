@@ -102,7 +102,12 @@ func (s *Service) ResolvePluginPackage(
 	// the service. This check stays so that a new caller cannot reach a store
 	// with a request outside them. It does not rely on the route.
 	if !validPackageRequest(req) {
-		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonInvalidRequest)
+		s.denyInNamespace(ctx, c, req.Namespace, serverDenial{
+			action:  identity.ActionRegistryRead,
+			outcome: audit.OutcomeDenied,
+			reason:  reasonInvalidRequest,
+			changes: nil,
+		})
 
 		return none, fmt.Errorf("%w: %w", registry.ErrNotFound, errPluginRequest)
 	}

@@ -54,6 +54,7 @@ func TestNewHandlerRefusesNoNamespaces(t *testing.T) {
 	f := newFixture(t)
 
 	_, err := apiregistry.NewHandler(apiregistry.Config{
+		Grants:      nil,
 		AddressGate: nil,
 		Service:     &service.Service{}, Authenticator: testAuthn{}, Authorizer: testAuthz{deny: nil},
 		Audit: f.store, Namespaces: nil,

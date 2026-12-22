@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	registryapi "opendustpan.org/opendustpan/internal/api/registry"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/registry/pluginurl"
@@ -44,7 +45,9 @@ type registrySettings struct {
 // newRegistryService builds the registry service, or returns nil when no
 // registry store is set. onFailure counts a refused publish whose audit entry
 // could not be written.
-func newRegistryService(cfg *settings, ring *sessionkeysvc.Ring, onFailure func()) (*service.Service, error) {
+func newRegistryService(
+	cfg *settings, grants refusal.GrantHolders, ring *sessionkeysvc.Ring, onFailure func(),
+) (*service.Service, error) {
 	// Defense in depth: the start check of the binary and service.New refuse a
 	// negative bound too. This check stays so that a program that embeds the
 	// server gets an error that names the option, also with no registry store.
@@ -98,6 +101,7 @@ func newRegistryService(cfg *settings, ring *sessionkeysvc.Ring, onFailure func(
 		Blobs:                       cfg.blobStore,
 		Namespaces:                  cfg.namespaceStore,
 		Authorizer:                  cfg.authorizer,
+		Grants:                      grants,
 		Audit:                       entries,
 		ServerAudit:                 serverEntries,
 		DenialLimiter:               cfg.denialLimiter,
@@ -118,12 +122,27 @@ func newRegistryService(cfg *settings, ring *sessionkeysvc.Ring, onFailure func(
 	return svc, nil
 }
 
+// grantHoldersOf returns the port that tells whether a caller holds a grant that
+// applies to a namespace, or nil for a server that keeps no grants. A nil
+// *access.Service must not become a non-nil interface.
+//
+//nolint:ireturn // The port is the interface.
+func grantHoldersOf(svc services) refusal.GrantHolders {
+	if svc.access == nil {
+		return nil
+	}
+
+	return svc.access.Authorizer()
+}
+
 // newRegistryHandler builds the registry API, or returns nil when no registry
 // store is set.
 func newRegistryHandler(
 	svc services, cfg *settings, ring *sessionkeysvc.Ring, onFailure func(),
 ) (http.Handler, error) {
-	regSvc, err := newRegistryService(cfg, ring, onFailure)
+	grants := grantHoldersOf(svc)
+
+	regSvc, err := newRegistryService(cfg, grants, ring, onFailure)
 	if err != nil || regSvc == nil {
 		return nil, err
 	}
@@ -141,7 +160,8 @@ func newRegistryHandler(
 	handler, err := registryapi.NewHandler(registryapi.Config{
 		AddressGate: routeAddressGate(cfg),
 		Service:     regSvc, Authenticator: cfg.authenticator, Authorizer: cfg.authorizer,
-		Audit: entries, Namespaces: svc.namespaces,
+		Grants: grants,
+		Audit:  entries, Namespaces: svc.namespaces,
 		OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter, Sessions: cfg.sessionCookies,
 		Idempotency: idem, Logger: cfg.logger,
 	})
@@ -166,9 +186,9 @@ var errRegistryNoSessionKeys = errors.New("the registry protocol needs the sessi
 // without one every request would fail. The file URLs are signed with a
 // purpose key of ring, so each instance of the installation verifies them.
 func newRegistryProtocol(
-	cfg *settings, publicURL string, ring *sessionkeysvc.Ring, onFailure func(),
+	cfg *settings, grants refusal.GrantHolders, publicURL string, ring *sessionkeysvc.Ring, onFailure func(),
 ) (*tfe.RegistryConfig, error) {
-	regSvc, err := newRegistryService(cfg, nil, onFailure)
+	regSvc, err := newRegistryService(cfg, grants, nil, onFailure)
 	if err != nil || regSvc == nil || publicURL == "" {
 		return nil, err
 	}
@@ -190,7 +210,12 @@ func newRegistryProtocol(
 	}
 
 	return &tfe.RegistryConfig{
-		Service: regSvc, Host: strings.ToLower(u.Host), DefaultPort: port, URLKeys: ring.PurposeKeys(), Now: cfg.now,
+		Service:     regSvc,
+		Grants:      grants,
+		Host:        strings.ToLower(u.Host),
+		DefaultPort: port,
+		URLKeys:     ring.PurposeKeys(),
+		Now:         cfg.now,
 	}, nil
 }
 

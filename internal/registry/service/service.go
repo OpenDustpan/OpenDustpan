@@ -93,6 +93,11 @@ type Config struct {
 	// download and the registry publish action of each plugin publish at the
 	// point of use.
 	Authorizer Authorizer
+	// Grants tells whether a refused caller holds a grant that applies to the
+	// namespace, which decides the audit log of the refusal. Nil means that no
+	// caller is known to hold one: each such entry goes to the installation
+	// scope.
+	Grants GrantHolders
 	// Audit is required: it records the refused publishes.
 	Audit Auditor
 	// ServerAudit is required: it records the refusals that name no namespace
@@ -158,6 +163,12 @@ type Authorizer interface {
 	Authorize(ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object) error
 }
 
+// GrantHolders tells whether a principal holds a grant that applies to a
+// namespace. The Authorizer of package access implements it.
+type GrantHolders interface {
+	HoldsGrantIn(ctx context.Context, p identity.Principal, ns namespace.Name) (bool, error)
+}
+
 // Service implements the use cases of the registry.
 type Service struct {
 	store      registry.Store
@@ -167,6 +178,7 @@ type Service struct {
 	blobs      blob.Store
 	namespaces Namespaces
 	authorizer Authorizer
+	grants     GrantHolders
 	auditor    Auditor
 	// server writes the entries of the installation scope.
 	server audit.ServerStore
@@ -248,6 +260,7 @@ func New(cfg Config) (*Service, error) {
 		blobs:      cfg.Blobs,
 		namespaces: cfg.Namespaces,
 		authorizer: cfg.Authorizer,
+		grants:     cfg.Grants,
 		auditor:    cfg.Audit,
 		server:     cfg.ServerAudit,
 		limiter:    cfg.DenialLimiter,

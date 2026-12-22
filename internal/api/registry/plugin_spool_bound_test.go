@@ -81,12 +81,12 @@ func checkSpoolsBusyAnswer(t *testing.T, p publishedPlugin, got response) {
 	}
 }
 
-// spoolDenials counts the denied entries of reader in the installation scope
+// spoolDenials counts the denied entries of reader in the log of acme
 // with the reason of a download over the spool bound.
 func spoolDenials(t *testing.T, p publishedPlugin) int {
 	t.Helper()
 
-	page, err := p.f.store.List(t.Context(), audit.ServerScope, audit.Page{Size: 100, Before: 0})
+	page, err := p.f.store.List(t.Context(), "acme", audit.Page{Size: 100, Before: 0})
 	if err != nil {
 		t.Fatalf("list audit: %v", err)
 	}
@@ -107,7 +107,7 @@ func spoolDenials(t *testing.T, p publishedPlugin) int {
 // TestPluginRoutes_SpoolsBusy proves the answer of the download route when all
 // download spools of the server are in use: 503 with Retry-After, the code
 // registry.spools-busy and the text that names the setting, no archive byte,
-// and a denied entry in the installation scope. A closed download frees its
+// and a denied entry in the log of the namespace, where reader holds a grant. A closed download frees its
 // slot, and the next download gets the archive. It fails when the 503 branch
 // of the handler is removed (the answer is then 500 with no Retry-After).
 func TestPluginRoutes_SpoolsBusy(t *testing.T) {
@@ -120,7 +120,7 @@ func TestPluginRoutes_SpoolsBusy(t *testing.T) {
 	checkSpoolsBusyAnswer(t, p, got)
 
 	if denied := spoolDenials(t, p); denied != 1 {
-		t.Errorf("denied spool entries in the installation scope = %d, want 1", denied)
+		t.Errorf("denied spool entries in the namespace = %d, want 1", denied)
 	}
 
 	if closeErr := held[0].Close(); closeErr != nil {
@@ -150,6 +150,6 @@ func TestPluginSpoolsBusy_Answer(t *testing.T) {
 
 	// The limiter writes the entry of the first refusal of the window only.
 	if denied := spoolDenials(t, p); denied != 1 {
-		t.Errorf("denied spool entries in the installation scope = %d, want 1", denied)
+		t.Errorf("denied spool entries in the namespace = %d, want 1", denied)
 	}
 }
