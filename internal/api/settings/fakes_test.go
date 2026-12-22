@@ -568,6 +568,7 @@ func newRigFull(t *testing.T, sg unitsettingssvc.Suggester, opts rigOptions, hol
 	}
 
 	cfg := settings.Config{
+		AddressGate: nil,
 		Idempotency: idem, Records: records,
 		Namespaces: namespaces, Units: fakeInventory{}, Service: svc, Suggestions: sg,
 		Authenticator: tokenAuthenticator{}, Authorizer: r.authz, Audit: r.audit, OnAuditFailure: nil,
