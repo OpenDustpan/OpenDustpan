@@ -6,7 +6,7 @@
 
 ## 2. Build
 
-- [x] 2.1 Append in the three write paths of `internal/store/jobstore`.
+- [x] 2.1 Append in the four write paths of `internal/store/jobstore`.
 - [x] 2.2 `AppendNotice` in `internal/store/sqlite` and `internal/store/postgres`.
 - [x] 2.3 The type `job.blocked` in `pkg/notify/notify.go`.
 

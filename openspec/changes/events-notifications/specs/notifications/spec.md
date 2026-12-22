@@ -12,6 +12,10 @@ When a job enters the state running, awaiting-approval or a terminal state, the 
 - **WHEN** a job enters awaiting-approval, at its create or later
 - **THEN** the outbox holds one `job.awaiting-approval` with the severity `warning`
 
+#### Scenario: A default approval is added to a queued job
+- **WHEN** the server adds the default approval of a namespace to a queued job
+- **THEN** the outbox holds one `job.awaiting-approval`
+
 #### Scenario: Each other end
 - **WHEN** a job fails, is canceled, is rejected, expires or is blocked
 - **THEN** the outbox holds one notification of the type of that state
@@ -47,3 +51,11 @@ A notification of a job SHALL hold names, IDs, the operation, the purpose and th
 #### Scenario: The reason holds a secret
 - **WHEN** a job fails with a reason that holds a secret
 - **THEN** no field of the notification and no webhook body holds the reason
+
+### Requirement: Access to a job notification follows the stable ID of its unit
+
+Before each send, the server SHALL check that the creator of the subscription can read the unit with the stable ID in the notification. It SHALL NOT use the name of the unit for this check, and it SHALL refuse a notification of a unit with no stable ID.
+
+#### Scenario: Another unit has the name now
+- **WHEN** a workspace is deleted, a new one gets its name, and a job of the old one ends
+- **THEN** a creator who can read only the new workspace gets no notification of the job
