@@ -196,19 +196,33 @@ func TestChangePlannedWithoutFactsAndRecord(t *testing.T) {
 	}
 }
 
-// TestChangePlannedWithoutFactsEndedCall has a call whose context ended. The
-// change is refused with the error of the context and no record.
+// endingUnits ends the call at the first read of a unit, and fails that read.
+type endingUnits struct {
+	swUnits
+
+	end context.CancelFunc
+}
+
+func (u endingUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
+	u.end()
+
+	return gate.UnitInfo{Collection: "", Labels: nil}, errReadDetail
+}
+
+// TestChangePlannedWithoutFactsEndedCall has a call whose context ends while the
+// server reads the unit. The change is refused with the error of the read, and
+// the service does not try to write a record.
 func TestChangePlannedWithoutFactsEndedCall(t *testing.T) {
 	t.Parallel()
 
 	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
+	defer cancel()
 
-	e := newPlannedEnv(t, nil)
+	e := newPlannedEnvWith(t, endingUnits{swUnits: plannedUnits(t), end: cancel}, nil, nil)
 
 	err := e.evaluateNoRecord(ctx, t, e.change(t, "web"))
-	if err == nil || strings.Contains(err.Error(), "decision record") {
-		t.Fatalf("Evaluate() = %v, want an error, and no try to write a record", err)
+	if !errors.Is(err, errReadDetail) || strings.Contains(err.Error(), "decision record") {
+		t.Fatalf("Evaluate() = %v, want the error of the read, and no try to write a record", err)
 	}
 
 	if rs := e.plannedRecords(t); len(rs) != 0 {
