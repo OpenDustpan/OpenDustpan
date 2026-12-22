@@ -1,6 +1,7 @@
 package dustpan_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -21,15 +22,16 @@ import (
 )
 
 // claimKeeperGroup is the group of TestSignInRefusesAClaimAddThatGivesMoreReach.
-// It holds token-manager on a service principal of a namespace. The group is
-// not protected: a principal of a namespace is confined to its namespace.
+// It holds token-manager on a service principal of the installation, so the
+// group is protected. It trusts the identity provider, so only the cover rule
+// can refuse a claim add.
 const claimKeeperGroup = "bot-keepers"
 
 // TestSignInRefusesAClaimAddThatGivesMoreReach signs alice in through the
 // route of the server with an LDAP provider whose directory puts alice in the
 // group bot-keepers, which has a mapping. The group holds token-manager on a
-// service principal of the namespace acme, and that service holds viewer on
-// acme. Alice holds no grant, so her reach does not cover the reach of the
+// service principal of the installation, and that service holds viewer on
+// acme. The group trusts the identity provider. Alice holds no grant, so her reach does not cover the reach of the
 // service. The server refuses the add with an audit entry, as a member add
 // through the API does. Remove the cover rule of the claim add and the test
 // fails.
@@ -123,8 +125,8 @@ func signInAlice(t *testing.T, srv *dustpan.Server) {
 	}
 }
 
-// seedKeeperGroup stores the namespace acme, a service principal of acme with
-// viewer on acme, the group bot-keepers with token-manager on that service, and
+// seedKeeperGroup stores the namespace acme, a service principal of the
+// installation with viewer on acme, the trusted group bot-keepers with token-manager on that service, and
 // a mapping of the group for the provider tls-ldap. It returns the group ID.
 func seedKeeperGroup(t *testing.T, st *sqlite.Store) string {
 	t.Helper()
@@ -142,12 +144,10 @@ func seedKeeperGroup(t *testing.T, st *sqlite.Store) string {
 	bot := principal.Principal{
 		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-acmebot", Subject: "acme-bot",
 		DisplayName: "acme-bot", Kind: principal.KindService, Source: principal.SourceLocal,
-		Namespace: "acme", GroupCount: 0, BreakGlass: false,
+		Namespace: "", GroupCount: 0, BreakGlass: false,
 	}
-
-	fence, e := storetest.GrantWrite(t, st, identity.NamespaceObject("acme"), at, principal.Ref(bot.ID))
-	if err := st.CreateNamespacePrincipal(t.Context(), bot, fence, e); err != nil {
-		t.Fatalf("create the service of acme: %v", err)
+	if err := st.CreatePrincipal(t.Context(), bot, storetest.ServerChange(at, principal.Ref(bot.ID))); err != nil {
+		t.Fatalf("create the service: %v", err)
 	}
 
 	g := principal.Group{
@@ -176,6 +176,16 @@ func seedKeeperGroup(t *testing.T, st *sqlite.Store) string {
 		ID: "grt-claim-keepers", Role: access.RoleTokenManager, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectGroup, ID: g.ID},
 	})
+
+	trust, trustErr := principal.NewGroupTrust("admin", at)
+	if trustErr != nil {
+		t.Fatalf("NewGroupTrust: %v", trustErr)
+	}
+
+	allow := func(context.Context, principal.GroupReads) error { return nil }
+	if err := st.SetGroupTrust(t.Context(), g.ID, trust, storetest.ServerChange(at, "group:"+g.ID), allow); err != nil {
+		t.Fatalf("trust the identity provider for %s: %v", claimKeeperGroup, err)
+	}
 
 	return g.ID
 }
