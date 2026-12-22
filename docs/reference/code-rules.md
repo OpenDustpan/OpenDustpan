@@ -441,6 +441,15 @@ records `unit:write` with outcome `denied` in the audit log.
   until the number of namespaces with a list is 1000 or fewer
   ([Limits](../guides/ip-allowlists.md#limits)).
 
+## Log of a registry refusal
+
+- The server writes the entry of a refused registry request in the log of the
+  namespace only when the principal holds a grant that applies to the namespace.
+  Otherwise the entry is in the installation log (`@server`), so a principal with
+  no grant cannot add entries to the log of a namespace. The entry with the count
+  of repeated refusals follows the same rule. See Denial entries in
+  `docs/guides/audit-log.md`.
+
 ## Background operations
 
 - A background operation (a durable operation) whose holder cannot renew its

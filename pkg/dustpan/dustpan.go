@@ -2034,8 +2034,10 @@ func newTFEHandler(
 		return nil, err
 	}
 
+	grants := grantHolders{access: svc.access}
+
 	registryProtocol, err := newRegistryProtocol(
-		cfg, base.String(), deps.console.ring, func() { observed.IncAuditAppendFailure() },
+		cfg, grants, base.String(), deps.console.ring, func() { observed.IncAuditAppendFailure() },
 	)
 	if err != nil {
 		return nil, err
@@ -3219,7 +3221,14 @@ func newPulumiHandler(
 		sessionPolicy = policies
 	}
 
-	regSvc, err := newRegistryService(cfg, deps.console.ring, func() { observed.IncAuditAppendFailure() })
+	grants := grantHolders{access: svc.access}
+
+	regSvc, err := newRegistryService(
+		cfg,
+		grants,
+		deps.console.ring,
+		func() { observed.IncAuditAppendFailure() },
+	)
 	if err != nil {
 		return nil, err
 	}
