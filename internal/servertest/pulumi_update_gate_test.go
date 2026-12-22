@@ -58,10 +58,10 @@ func (e rmGateEnv) putReviewRule() {
 func (e rmGateEnv) records() []gate.Record {
 	e.t.Helper()
 
-	now := time.Now()
-
 	recs, err := e.store.Records().Query(e.t.Context(), "acme", gate.RecordQuery{
-		Point: gate.PointStateWrite, From: now.Add(-time.Hour), To: now.Add(time.Hour), Limit: 10,
+		Point: gate.PointStateWrite, Limit: 10,
+		From: time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC),
+		To:   time.Date(3000, time.January, 1, 0, 0, 0, 0, time.UTC),
 	})
 	if err != nil {
 		e.t.Fatalf("decision records: %v", err)
