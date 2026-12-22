@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -22,9 +23,10 @@ const (
 	reasonTarget     = "the branch has an open review request into a different target branch"
 	reasonMoved      = "a person pushed to the branch during the delete"
 	reasonRefused    = "the Git host refused the delete of the branch"
-	reasonRepository = "the Git host does not show the repository, so the branch can still exist"
+	reasonRepository = "the Git host does not show the repository or the target branch, so the branch can still exist"
 	reasonConnection = "the Git host connection cannot do the cleanup, so the branch can still exist"
 	reasonNoAnswer   = "the Git host did not answer, so the branch can still exist"
+	reasonServer     = "the server could not do the cleanup, so the branch can still exist"
 )
 
 // look is one look at the Git host for one job.
@@ -38,6 +40,11 @@ type look struct {
 // run does the look and records its result. An error means that a retry can
 // help.
 func (l *look) run(ctx context.Context) error {
+	err := l.c.cfg.Ready(ctx)
+	if err != nil {
+		return fmt.Errorf("ask for the state of the installation: %w", err)
+	}
+
 	allowed, err := l.authorize(ctx)
 	if err != nil || !allowed {
 		return err
@@ -135,7 +142,7 @@ func (l *look) authorize(ctx context.Context) (bool, error) {
 	e := l.entry(reason)
 	e.Outcome = audit.OutcomeDenied
 
-	return false, l.keep(ctx, reason, e)
+	return false, l.unseen(ctx, reason, e)
 }
 
 // review returns the review request of the branch, or nil when there is none, and
@@ -191,7 +198,16 @@ func (l *look) commit(ctx context.Context) (string, error) {
 // closeReview writes why, and closes the review request. A person who merges at
 // the same time wins: the next try sees the merge.
 func (l *look) closeReview(ctx context.Context, review *forge.Review) error {
-	_, err := l.host.UpsertComment(ctx, l.repo(), review.ID, forge.CommentRequest{
+	// The record comes first, so the Git host never has a change with no entry.
+	start := l.entry("the job ended with the state " + string(l.job.State) + ": the close of its review request starts")
+	start.Changes = append(start.Changes, change("reviewRequest", review.ID))
+
+	err := l.set(ctx, job.CleanupClosing, "", start)
+	if err != nil {
+		return err
+	}
+
+	_, err = l.host.UpsertComment(ctx, l.repo(), review.ID, forge.CommentRequest{
 		Marker: commentMarker,
 		Body: fmt.Sprintf("OpenDustpan closes this review request, because its job %s ended with the state %s.",
 			l.job.ID, l.job.State),
@@ -205,7 +221,7 @@ func (l *look) closeReview(ctx context.Context, review *forge.Review) error {
 
 	if err != nil {
 		l.c.cfg.Logger.WarnContext(ctx, "write-back cleanup wrote no comment", slog.String("job", string(l.job.ID)),
-			slog.Any("error", err))
+			slog.String("error", durable.ErrorClass(err)))
 	}
 
 	err = l.host.CloseReview(ctx, l.repo(), review.ID)
@@ -276,7 +292,7 @@ func (l *look) remove(ctx context.Context, head string) error {
 func (l *look) gone(ctx context.Context, result job.CleanupState) error {
 	_, err := l.host.Head(ctx, l.repo(), l.job.Spec.Location.Ref)
 	if errors.Is(err, forge.ErrNotFound) {
-		return l.keep(ctx, reasonRepository, l.entry("the cleanup deleted no branch: "+reasonRepository))
+		return l.unseen(ctx, reasonRepository, l.entry("the cleanup cannot see the branch: "+reasonRepository))
 	}
 
 	if err != nil {
@@ -293,30 +309,45 @@ func (l *look) failed(ctx context.Context, what string, err error) error {
 	}
 
 	l.c.cfg.Logger.WarnContext(ctx, "write-back cleanup stopped", slog.String("job", string(l.job.ID)),
-		slog.String("call", what), slog.Any("error", err))
+		slog.String("call", what), slog.String("error", durable.ErrorClass(err)))
 
-	e := l.entry("the cleanup deleted no branch: " + reasonConnection)
+	e := l.entry("the cleanup cannot see the branch: " + reasonConnection)
 	e.Outcome = audit.OutcomeFailure
 
-	return l.keep(ctx, reasonConnection, e)
+	return l.unseen(ctx, reasonConnection, e)
 }
 
-// gaveUp records that the last try got no answer. A branch that the server
-// deleted stays deleted.
-func (l *look) gaveUp(ctx context.Context) error {
+// gaveUp records that the last try failed with the error cause.
+func (l *look) gaveUp(ctx context.Context, cause error) error {
+	reason := reasonServer
+	if errors.Is(cause, forge.ErrUnavailable) || errors.Is(cause, context.DeadlineExceeded) {
+		reason = reasonNoAnswer
+	}
+
+	e := l.entry("the cleanup stopped: " + reason)
+	e.Outcome = audit.OutcomeFailure
+
+	return l.unseen(ctx, reason, e)
+}
+
+// unseen records that the branch stays, after a look that did not see it. A
+// branch that the server deleted before stays deleted in the job, because the
+// look tells nothing about it. The entry e is written in both cases.
+func (l *look) unseen(ctx context.Context, reason string, e audit.Entry) error {
 	j, err := l.c.cfg.Jobs.Get(ctx, l.job.ID)
 	if err != nil {
 		return fmt.Errorf("read the job of a cleanup: %w", err)
 	}
 
 	if j.Cleanup != nil && j.Cleanup.State == job.CleanupDeleted {
+		if _, auditErr := l.c.cfg.Audit.Append(ctx, l.fence, e); auditErr != nil {
+			return fmt.Errorf("record the look of a cleanup: %w", auditErr)
+		}
+
 		return nil
 	}
 
-	e := l.entry("the cleanup stopped: " + reasonNoAnswer)
-	e.Outcome = audit.OutcomeFailure
-
-	return l.keep(ctx, reasonNoAnswer, e)
+	return l.keep(ctx, reason, e)
 }
 
 func (l *look) keep(ctx context.Context, reason string, e audit.Entry) error {

@@ -3,6 +3,7 @@ package dustpan
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -36,6 +38,7 @@ const (
 // keys: it stands for the executor that made the commit.
 type abandonWorld struct {
 	cfg    *settings
+	srv    *Server
 	fake   *githubfake.Fake
 	forges *forge.Service
 	url    string
@@ -106,6 +109,7 @@ func newAbandonWorld(t *testing.T) *abandonWorld {
 		t.Fatalf("new server: %v", err)
 	}
 
+	w.srv = srv
 	w.serve(t, srv)
 	w.request(t, http.MethodPost, "/api/server/namespaces", `{"name":"acme"}`, http.StatusCreated)
 	w.connect(t)
@@ -451,6 +455,51 @@ func TestAbandonKeepsTheBranchOfAPerson(t *testing.T) {
 
 	if head, err := w.fake.Head(abandonRepo, branch); err != nil || head.ID != pushed.ID {
 		t.Fatalf("head = %+v, %v; want the commit of the person", head, err)
+	}
+}
+
+// TestAbandonWaitsInMaintenance runs a look while the installation takes no
+// writes: the Git host gets no call, because the server cannot record a change.
+func TestAbandonWaitsInMaintenance(t *testing.T) {
+	t.Parallel()
+
+	w := newAbandonWorld(t)
+	id, _ := w.deliver(t)
+
+	w.request(t, http.MethodPost, "/api/dustpan/v1/namespaces/acme/jobs/"+string(id)+"/cancel", "{}", http.StatusOK)
+	w.cleaned(t, id, job.CleanupDeleted)
+
+	state, ok := w.cfg.namespaceStore.(maintenance.Store)
+	if !ok {
+		t.Fatal("the store keeps no installation state")
+	}
+
+	look := func() (int, error) {
+		var sc durable.StepContext
+
+		sc.Operation.Key = job.AbandonKey(id, time.UnixMilli(1))
+
+		w.fake.ResetRequests()
+
+		_, err := w.srv.writeBackCleaner.Kind().Steps[0].Run(t.Context(), sc)
+
+		return w.fake.Calls(), err
+	}
+
+	if err := state.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
+		t.Fatal(err)
+	}
+
+	if calls, err := look(); calls != 0 || !errors.Is(err, maintenance.ErrInMaintenance) {
+		t.Fatalf("a look in maintenance = %d calls, %v; want none and ErrInMaintenance", calls, err)
+	}
+
+	if err := state.SetState(t.Context(), maintenance.StateNormal); err != nil {
+		t.Fatal(err)
+	}
+
+	if calls, err := look(); calls == 0 || err != nil {
+		t.Fatalf("a look after maintenance = %d calls, %v; want calls", calls, err)
 	}
 }
 

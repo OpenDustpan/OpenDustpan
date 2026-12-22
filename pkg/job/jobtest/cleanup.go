@@ -227,11 +227,15 @@ func testSetCleanup(t *testing.T, h RecorderHarness) {
 	}{
 		{job.CleanupKept, job.CleanupKept, true},
 		{job.CleanupKept, job.CleanupKept, false},
+		{job.CleanupClosing, job.CleanupClosing, true},
+		{job.CleanupClosing, job.CleanupClosing, false},
 		{job.CleanupDeleting, job.CleanupDeleting, true},
 		{job.CleanupDeleting, job.CleanupDeleting, false},
 		{job.CleanupAbsent, job.CleanupDeleting, false},
 		{job.CleanupDeleted, job.CleanupDeleted, true},
 		{job.CleanupAbsent, job.CleanupDeleted, false},
+		{job.CleanupClosing, job.CleanupClosing, true},
+		{job.CleanupAbsent, job.CleanupAbsent, true},
 	} {
 		before, entries := jobOf(t, h.Harness, j.ID), countEntries(t, h, f)
 		e := []audit.Entry{entry(j.Spec.Unit, job.ActionJobRead)}

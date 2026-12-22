@@ -406,7 +406,7 @@ func TestKeys(t *testing.T) {
 	}{
 		{"phase 0", job.PhaseKey("job-a", 0), "job-a/0"},
 		{"phase 1", job.PhaseKey("job-a", 1), "job-a/1"},
-		{"abandon", job.FollowUpKey("job-a", job.KindAbandon), "job-a/job.abandon"},
+		{"abandon", job.AbandonKey("job-a", time.UnixMilli(7)), "job-a/job.abandon/7"},
 		{"runner kind", string(job.RunnerKind("rpl-1")), "job.runner.rpl-1"},
 	}
 

@@ -24,9 +24,13 @@ import (
 const (
 	// CleanupAttempts is the most failed tries of one cleanup. The runner of
 	// job.KindAbandon must have the same limit.
-	CleanupAttempts = 10
-	// CleanupMaxBackoff is the longest wait between two tries.
-	CleanupMaxBackoff = 5 * time.Minute
+	CleanupAttempts = 12
+	// CleanupMaxBackoff is the longest wait between two tries. With
+	// CleanupBackoff and CleanupAttempts, the tries last longer than an hour,
+	// which is the longest wait that a Git host gives after too many calls.
+	CleanupMaxBackoff = time.Hour
+	// CleanupBackoff is the wait after the first failed try. It doubles.
+	CleanupBackoff = 5 * time.Second
 	// CleanupVersion is the version of the steps of the cleanup.
 	CleanupVersion = 1
 
@@ -79,6 +83,12 @@ type CleanerConfig struct {
 	Jobs       CleanupJobs
 	Namespaces job.NamespaceReader
 	OpenHost   OpenCleanupHost
+	// Ready returns an error when the installation takes no writes. The cleanup
+	// asks before each look, so that it changes nothing on the Git host that it
+	// cannot record.
+	Ready func(ctx context.Context) error
+	// Audit takes the entry of a look that failed and that changes no job.
+	Audit job.DenialAuditor
 	// Principal is the identity that the cleanup acts as, and Authorizer
 	// decides, before each look, whether it may do identity.ActionJobCleanUp on
 	// the unit of the job.
@@ -104,7 +114,8 @@ type Cleaner struct {
 // NewCleaner returns the cleaner. It returns ErrConfig when a dependency is
 // missing.
 func NewCleaner(cfg CleanerConfig) (*Cleaner, error) {
-	if cfg.Jobs == nil || cfg.Namespaces == nil || cfg.OpenHost == nil || cfg.Principal.Subject == "" ||
+	if cfg.Jobs == nil || cfg.Namespaces == nil || cfg.OpenHost == nil || cfg.Ready == nil ||
+		cfg.Audit == nil || cfg.Principal.Subject == "" ||
 		cfg.Authorizer == nil || cfg.Logger == nil {
 		return nil, fmt.Errorf("%w: a dependency of the cleanup is missing", ErrConfig)
 	}
@@ -189,7 +200,8 @@ func (c *Cleaner) target(ctx context.Context, op *durable.Operation) (job.Job, b
 	// Defense in depth: the store starts the operation only for such a job, and
 	// Store.SetCleanup refuses a different one. This check stays so that an
 	// operation with a wrong job, or of a direct push, never calls the Git host.
-	// With no intent, no executor called the Git host.
+	// With no intent, the job has no record of a branch, and the cleanup never
+	// guesses one.
 	return j, j.NeedsAbandon() && j.Intent != nil, nil
 }
 
@@ -210,13 +222,13 @@ func (c *Cleaner) look(ctx context.Context, op *durable.Operation, j *job.Job) e
 	}
 
 	c.cfg.Logger.WarnContext(ctx, "write-back cleanup failed", slog.String("job", string(j.ID)),
-		slog.Any("error", err))
+		slog.String("error", durable.ErrorClass(err)))
 
 	if op.Failures+1 < CleanupAttempts {
 		return err
 	}
 
-	return errors.Join(err, l.gaveUp(ctx))
+	return errors.Join(err, l.gaveUp(ctx, err))
 }
 
 // settle waits until no call of the executor of j can still land.

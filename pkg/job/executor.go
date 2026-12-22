@@ -20,9 +20,9 @@ const (
 	// KindWriteBack is the kind of a deliver phase. The server instances
 	// claim it with a durable.Runner.
 	KindWriteBack durable.Kind = "job.write-back"
-	// KindAbandon calls Executor.Abandon for a job that ended and can have
-	// left a branch or an open review request (Job.NeedsAbandon). The store
-	// starts it in the transaction of the end.
+	// KindAbandon cleans up after a job that ended and can have left a branch
+	// or an open review request (Job.NeedsAbandon). The store starts it with
+	// AbandonKey in the transaction of the end.
 	KindAbandon durable.Kind = "job.abandon"
 	// KindVerify asks the forge whether the commit of the closing state
 	// version contains the delivered commit, and records the
@@ -54,7 +54,7 @@ func PhaseKey(id ID, phase int) string {
 }
 
 // FollowUpKey returns the durable start key of the follow-up operation of
-// kind k of the job id: one for each job and kind.
+// kind k of the job id: one for each job and kind. KindAbandon has AbandonKey.
 func FollowUpKey(id ID, k durable.Kind) string {
 	return string(id) + "/" + string(k)
 }

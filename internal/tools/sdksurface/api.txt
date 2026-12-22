@@ -1037,6 +1037,7 @@ const pkg/job.ChunkHashMismatch pkg/job.ChunkRule = "hash-mismatch"
 const pkg/job.ChunkNameOrNumberInvalid pkg/job.ChunkRule = "name-or-number-invalid"
 const pkg/job.ChunkOutOfOrder pkg/job.ChunkRule = "out-of-order"
 const pkg/job.CleanupAbsent pkg/job.CleanupState = "absent"
+const pkg/job.CleanupClosing pkg/job.CleanupState = "closing"
 const pkg/job.CleanupDeleted pkg/job.CleanupState = "deleted"
 const pkg/job.CleanupDeleting pkg/job.CleanupState = "deleting"
 const pkg/job.CleanupKept pkg/job.CleanupState = "kept"
@@ -4795,6 +4796,7 @@ func pkg/ipallow.NewGate(next pkg/identity.Authorizer, rules pkg/ipallow.Rules, 
 func pkg/ipallow.ParseList(items []string) (pkg/ipallow.List, error)
 func pkg/ipallow.RecordLock(ctx context.Context, store pkg/audit.ConditionalAppender, fence pkg/namespace.Fence, on bool) error
 func pkg/ipallow.SettingDeclarations() []pkg/setting.Declaration
+func pkg/job.AbandonKey(id pkg/job.ID, ended time.Time) string
 func pkg/job.AbandonedJob(key string) (pkg/job.ID, bool)
 func pkg/job.AfterLostClaim(steps []pkg/job.Step, records []pkg/job.StepRecord, ev pkg/job.Event) (pkg/job.Event, string)
 func pkg/job.AfterOperationEnded(o *pkg/job.Orphan) (pkg/job.Event, string, error)

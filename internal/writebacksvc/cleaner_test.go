@@ -62,6 +62,9 @@ type world struct {
 	storeErr error
 	authz    error
 	openErr  error
+	readyErr error
+	auditErr error
+	deadline bool // each call of the Git host had a deadline
 }
 
 // newWorld returns a world with a job that failed after its commit and its
@@ -125,6 +128,8 @@ func (w *world) config() writebacksvc.CleanerConfig {
 
 			return worldHost{w}, w.openErr
 		},
+		Ready:      func(context.Context) error { return w.readyErr },
+		Audit:      worldAudit{w},
 		Principal:  p,
 		Authorizer: worldAuthz{Authorizer: nil, w: w},
 		Now:        func() time.Time { return w.now },
@@ -149,7 +154,7 @@ func (w *world) step(i, failures int) error {
 
 	var sc durable.StepContext
 
-	sc.Operation.Key, sc.Operation.Failures = job.FollowUpKey(jobID, job.KindAbandon), failures
+	sc.Operation.Key, sc.Operation.Failures = job.AbandonKey(jobID, ended()), failures
 	_, err = c.Kind().Steps[i].Run(w.t.Context(), sc)
 
 	return err
@@ -174,7 +179,9 @@ func (w *world) begin(method string) error {
 
 type worldHost struct{ w *world }
 
-func (h worldHost) Head(_ context.Context, r, ref string) (forge.Commit, error) {
+func (h worldHost) Head(ctx context.Context, r, ref string) (forge.Commit, error) {
+	_, h.w.deadline = ctx.Deadline()
+
 	if err := h.w.begin("Head"); err != nil {
 		return forge.Commit{}, err
 	}
@@ -305,6 +312,22 @@ func (s worldJobs) SetCleanup(
 	return nil
 }
 
+type worldAudit struct{ w *world }
+
+func (a worldAudit) Append(_ context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	if fence.FailoverVersion != 4 {
+		a.w.t.Errorf("Append with the fence %+v", fence)
+	}
+
+	if a.w.auditErr != nil {
+		return e, a.w.auditErr
+	}
+
+	a.w.entries = append(a.w.entries, e)
+
+	return e, nil
+}
+
 type worldNamespaces struct{}
 
 func (worldNamespaces) GetNamespace(_ context.Context, name namespace.Name) (namespace.Namespace, error) {
@@ -403,7 +426,7 @@ func TestCleanup(t *testing.T) {
 	}{
 		{
 			"commit and review request", func(*world) {},
-			result{job.CleanupDeleted, "", forge.ReviewClosed, true, 1},
+			result{job.CleanupDeleted, "", forge.ReviewClosed, true, 2},
 			false,
 		},
 		{
@@ -445,7 +468,7 @@ func TestCleanup(t *testing.T) {
 		},
 		{
 			"a commit of a person on top", func(w *world) { w.heads[jobBranch] = pushed },
-			result{job.CleanupKept, "a person pushed to it", forge.ReviewClosed, false, 1},
+			result{job.CleanupKept, "a person pushed to it", forge.ReviewClosed, false, 2},
 			false,
 		},
 		{
@@ -462,24 +485,24 @@ func TestCleanup(t *testing.T) {
 		{
 			"a push during the delete",
 			func(w *world) { w.before["DeleteBranch"] = func() { w.heads[jobBranch] = pushed } },
-			result{job.CleanupKept, "during the delete", forge.ReviewClosed, false, 2},
+			result{job.CleanupKept, "during the delete", forge.ReviewClosed, false, 3},
 			false,
 		},
 		{
 			"a person deletes the branch at the same time",
 			func(w *world) { w.before["DeleteBranch"] = func() { delete(w.heads, jobBranch) } },
-			result{job.CleanupDeleted, "", forge.ReviewClosed, false, 1},
+			result{job.CleanupDeleted, "", forge.ReviewClosed, false, 2},
 			false,
 		},
 		{
 			"a protected branch", func(w *world) { w.fail["DeleteBranch"] = []error{refused} },
-			result{job.CleanupKept, "refused the delete", forge.ReviewClosed, false, 2},
+			result{job.CleanupKept, "refused the delete", forge.ReviewClosed, false, 3},
 			false,
 		},
 		{
 			"a repository that is hidden during the delete",
 			func(w *world) { w.before["DeleteBranch"] = func() { clear(w.heads) } },
-			result{job.CleanupKept, "does not show the repository", forge.ReviewClosed, false, 2},
+			result{job.CleanupKept, "does not show the repository", forge.ReviewClosed, false, 3},
 			false,
 		},
 		{
@@ -494,7 +517,7 @@ func TestCleanup(t *testing.T) {
 		},
 		{
 			"no permission for comments", func(w *world) { w.fail["UpsertComment"] = []error{refused} },
-			result{job.CleanupDeleted, "", forge.ReviewClosed, true, 1},
+			result{job.CleanupDeleted, "", forge.ReviewClosed, true, 2},
 			false,
 		},
 		{
@@ -509,17 +532,17 @@ func TestCleanup(t *testing.T) {
 		},
 		{
 			"a merge during the cleanup", func(w *world) { w.fail["CloseReview"] = []error{forge.ErrConflict} },
-			result{"", "", forge.ReviewOpen, false, 0},
+			result{job.CleanupClosing, "", forge.ReviewOpen, false, 1},
 			true,
 		},
 		{
 			"no answer for the comment", func(w *world) { w.fail["UpsertComment"] = []error{unavailable} },
-			result{"", "", forge.ReviewOpen, false, 0},
+			result{job.CleanupClosing, "", forge.ReviewOpen, false, 1},
 			true,
 		},
 		{
 			"no answer for the delete", func(w *world) { w.fail["DeleteBranch"] = []error{unavailable} },
-			result{job.CleanupDeleting, "", forge.ReviewClosed, false, 1},
+			result{job.CleanupDeleting, "", forge.ReviewClosed, false, 2},
 			true,
 		},
 		{
@@ -529,7 +552,7 @@ func TestCleanup(t *testing.T) {
 		},
 		{
 			"no answer for the head", func(w *world) { w.fail["Head"] = []error{unavailable} },
-			result{"", "", forge.ReviewClosed, false, 0},
+			result{job.CleanupClosing, "", forge.ReviewClosed, false, 1},
 			true,
 		},
 		{
@@ -565,8 +588,35 @@ func TestCleanup(t *testing.T) {
 		},
 		{
 			"a store that does not answer", func(w *world) { w.storeErr = errStore },
-			result{"", "", forge.ReviewClosed, false, 0},
+			result{"", "", forge.ReviewOpen, false, 0},
 			true,
+		},
+		{
+			"an installation that takes no writes", func(w *world) { w.readyErr = errStore },
+			result{"", "", forge.ReviewOpen, false, 0},
+			true,
+		},
+		{
+			"no answer for the close", func(w *world) { w.fail["CloseReview"] = []error{unavailable} },
+			result{job.CleanupClosing, "", forge.ReviewOpen, false, 1},
+			true,
+		},
+		{
+			"a review request that is gone at the close",
+			func(w *world) { w.fail["CloseReview"] = []error{forge.ErrNotFound} },
+			result{job.CleanupDeleted, "", forge.ReviewOpen, true, 2},
+			false,
+		},
+		{
+			"a refused close", func(w *world) { w.fail["CloseReview"] = []error{refused} },
+			result{job.CleanupKept, "connection cannot do the cleanup", forge.ReviewOpen, false, 2},
+			false,
+		},
+		{
+			"a branch that a person deletes after the close",
+			func(w *world) { w.before["Head"] = func() { delete(w.heads, jobBranch) } },
+			result{job.CleanupAbsent, "", forge.ReviewClosed, false, 1},
+			false,
 		},
 	}
 
@@ -583,8 +633,8 @@ func TestCleanup(t *testing.T) {
 
 			w.check(tt.want)
 
-			if w.authz != nil && len(w.calls) != 0 {
-				t.Errorf("calls with no permission = %v", w.calls)
+			if (w.authz != nil || w.readyErr != nil) && len(w.calls) != 0 {
+				t.Errorf("calls with no permission or no store = %v", w.calls)
 			}
 		})
 	}
@@ -767,7 +817,7 @@ func TestCleanupAfterAStop(t *testing.T) {
 				t.Fatalf("the second try = %v", err)
 			}
 
-			w.check(result{job.CleanupDeleted, "", forge.ReviewClosed, !happened, 1})
+			w.check(result{job.CleanupDeleted, "", forge.ReviewClosed, !happened, 2})
 		})
 	}
 }
@@ -807,7 +857,163 @@ func TestCleanupGivesUp(t *testing.T) {
 		t.Fatal("the last try of the second look = nil, want an error")
 	}
 
-	w.check(result{job.CleanupDeleted, "", forge.ReviewClosed, true, 1})
+	// The close, the delete, and the look that got no answer.
+	w.check(result{job.CleanupDeleted, "", forge.ReviewClosed, true, 3})
+
+	// An error of the server is not an error of the Git host.
+	w = newWorld(t)
+	w.authz = errStore
+
+	if err := w.step(0, last); err == nil {
+		t.Fatal("the last try with no authorizer = nil, want an error")
+	}
+
+	w.check(result{job.CleanupKept, "the server could not do the cleanup", forge.ReviewOpen, false, 1})
+}
+
+// TestCleanupStopsWithItsWorker checks that a worker that lost its lease records
+// no end: another worker has the operation.
+func TestCleanupStopsWithItsWorker(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	w := newWorld(t)
+	w.fail["FindReview"] = []error{forge.ErrUnavailable}
+	w.before["FindReview"] = cancel
+
+	c, err := writebacksvc.NewCleaner(w.config())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var sc durable.StepContext
+
+	sc.Operation.Key, sc.Operation.Failures = job.AbandonKey(jobID, ended()), writebacksvc.CleanupAttempts-1
+
+	if _, err := c.Kind().Steps[0].Run(ctx, sc); err == nil {
+		t.Fatal("a stopped worker = nil, want an error")
+	}
+
+	w.check(result{"", "", forge.ReviewOpen, false, 0})
+}
+
+// TestCleanupKeepsTheRecordOfADelete checks a second look that does not see the
+// branch after the first look deleted it: the job keeps deleted, and the audit
+// log has the look.
+func TestCleanupKeepsTheRecordOfADelete(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		set     func(w *world)
+		outcome audit.Outcome
+	}{
+		"a revoked grant":        {func(w *world) { w.authz = identity.ErrDenied }, audit.OutcomeDenied},
+		"a deleted connection":   {func(w *world) { w.openErr = forge.ErrConnectionNotFound }, audit.OutcomeFailure},
+		"a hidden target branch": {func(w *world) { clear(w.heads) }, audit.OutcomeSuccess},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			w := newWorld(t)
+			if err := w.step(0, 0); err != nil {
+				t.Fatal(err)
+			}
+
+			tt.set(w)
+			w.auditErr = errStore
+
+			if err := w.step(1, 0); !errors.Is(err, errStore) {
+				t.Fatalf("a look with no audit log = %v, want the error of the log", err)
+			}
+
+			w.auditErr = nil
+
+			if err := w.step(1, 1); err != nil {
+				t.Fatal(err)
+			}
+
+			w.check(result{job.CleanupDeleted, "", forge.ReviewClosed, true, 3})
+
+			if got := w.entries[2]; got.Outcome != tt.outcome || strings.Contains(got.Reason, "deleted no branch") {
+				t.Fatalf("entry = %s, %q; want %s", got.Outcome, got.Reason, tt.outcome)
+			}
+		})
+	}
+}
+
+// TestCleanupEntries checks the kind, the outcome and the text of each entry,
+// and the commit and the review request that it names.
+func TestCleanupEntries(t *testing.T) {
+	t.Parallel()
+
+	const (
+		closes  = "change success: the job ended with the state failed: the close of its review request starts 7"
+		deletes = "change success: the job ended with the state failed: the delete of its branch starts " + made
+	)
+
+	for name, tt := range map[string]struct {
+		set  func(w *world)
+		want []string
+	}{
+		"a delete": {func(*world) {}, []string{closes, deletes}},
+		"a merge": {
+			func(w *world) { w.review.State, w.review.MergeCommit = forge.ReviewMerged, merged },
+			[]string{"change success: the cleanup changed nothing: a person merged the review request as commit " + merged},
+		},
+		"an untrusted commit": {
+			func(w *world) { w.untrusted = true },
+			[]string{"security denied: the cleanup changed nothing: a commit with the trailer of the job is not from " +
+				"the server, so the branch stays as evidence"},
+		},
+		"no permission": {
+			func(w *world) { w.authz = identity.ErrDenied },
+			[]string{"change denied: denied: " + cleaner + " may not job:clean-up"},
+		},
+		"a connection that is gone": {
+			func(w *world) { w.openErr = forge.ErrConnectionNotFound },
+			[]string{"change failure: the cleanup cannot see the branch: the Git host connection cannot do the " +
+				"cleanup, so the branch can still exist"},
+		},
+		"a push during the delete": {
+			func(w *world) { w.before["DeleteBranch"] = func() { w.heads[jobBranch] = pushed } },
+			[]string{closes, deletes, "change failure: the delete of the branch changed nothing: a person pushed to " +
+				"the branch during the delete"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			w := newWorld(t)
+			tt.set(w)
+
+			if err := w.step(0, 0); err != nil {
+				t.Fatal(err)
+			}
+
+			got := make([]string, 0, len(w.entries))
+
+			for i := range w.entries {
+				e := &w.entries[i]
+				text := fmt.Sprintf("%s %s: %s", e.Kind, e.Outcome, e.Reason)
+
+				for _, c := range e.Changes {
+					if c.Key == "commit" || c.Key == "reviewRequest" {
+						text += fmt.Sprintf(" %v", c.New)
+					}
+				}
+
+				got = append(got, text)
+			}
+
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("entries = %q, want %q", got, tt.want)
+			}
+
+			if len(w.deletes) == 1 && !w.deadline {
+				t.Error("the calls to the Git host have no deadline")
+			}
+		})
+	}
 }
 
 // TestCleanupRefusesAnOperationOfNoJob checks an operation whose key names no
@@ -822,7 +1028,7 @@ func TestCleanupRefusesAnOperationOfNoJob(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, key := range []string{"", "job-1", "job-1/job.verify", "/job.abandon"} {
+	for _, key := range []string{"", "job-1", "job-1/job.verify", "job-1/job.abandon", "job-1/job.abandon/x", "/job.abandon/7"} {
 		var sc durable.StepContext
 
 		sc.Operation.Key = key
@@ -846,6 +1052,8 @@ func TestNewCleanerNeedsEachDependency(t *testing.T) {
 		"host":       func(c *writebacksvc.CleanerConfig) { c.OpenHost = nil },
 		"principal":  func(c *writebacksvc.CleanerConfig) { c.Principal.Subject = "" },
 		"authorizer": func(c *writebacksvc.CleanerConfig) { c.Authorizer = nil },
+		"state":      func(c *writebacksvc.CleanerConfig) { c.Ready = nil },
+		"audit":      func(c *writebacksvc.CleanerConfig) { c.Audit = nil },
 		"logger":     func(c *writebacksvc.CleanerConfig) { c.Logger = nil },
 	} {
 		cfg := newWorld(t).config()
