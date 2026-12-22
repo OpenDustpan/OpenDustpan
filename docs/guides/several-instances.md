@@ -61,10 +61,11 @@ These decisions still use the clock of the instance that serves the request:
 | Decision | What a difference between the clocks does |
 | --- | --- |
 | Lease of the claim of an OpenTofu apply that no job runs | The client renews the lease of 90 seconds each 30 seconds. An instance that is 60 seconds ahead ends the claim of an apply that runs. After one missed renewal, 30 seconds are enough. Another apply can then get the claim. |
-| Job token | An instance that is ahead refuses the token of a job that runs: from 60 seconds with a lease of 90 seconds, and from 30 seconds after one missed renewal. An instance that is behind accepts the token for longer. |
-| Proof of a runner | An instance refuses a proof with a time more than 60 seconds from its clock. When two instances differ by more than 60 seconds, one of them can accept a proof that the other one already accepted. |
-| File address of the registry | When the instance that made the address is more than 60 seconds ahead of the instance that serves the file, the server refuses the address. When it is behind, the address ends earlier. |
-| Access token, grant with an expiry, console session, code of a sign-in or a password reset, join token of a runner, break-glass pass, quota reservation, freeze window | The end moves by the difference. |
+| Job token | An instance that is 60 seconds ahead refuses the token of a job that runs. This is the value for a lease of 90 seconds. After one missed renewal, 30 seconds are enough. An instance that is behind accepts the token for longer. |
+| Proof of a runner | An instance refuses a proof with a time more than 60 seconds from its clock. With a difference of more than 60 seconds, two instances can accept the same proof. |
+| File address of the registry | One instance makes the address, and another one can serve the file. If the first one is more than 60 seconds ahead, the second one refuses the address. If the first one is behind, the address ends earlier. |
+| Access token, console session, code of a sign-in or a password reset, join token of a runner | The end moves by the difference. |
+| Grant with an expiry, break-glass pass, quota reservation, freeze window | The end moves by the difference. |
 
 ## The public URL
 
