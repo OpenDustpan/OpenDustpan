@@ -44,12 +44,16 @@ When the job service refuses the plan of one follower, the server SHALL record t
 - **WHEN** the job service refuses one follower
 - **THEN** the server stores the error on that trigger and starts the other followers.
 
-### Requirement: Saver read check
+### Requirement: Read check of a trigger plan
 
-While a plan started by a follows trigger reads a source output, the server SHALL allow the read only when the current grants of the last saver hold unit:read-outputs on the source.
+While a plan that a person started through a trigger reads a source output, the server SHALL allow the read only when the current grants of the caller and of the last saver hold unit:read-outputs on the source. While a plan that a follows trigger started on its own reads a source output, the server SHALL use only the current grants of the run-as principal of the trigger. Until the server can prove the start of an automatic plan, it SHALL refuse each such read of another unit.
+
+#### Scenario: Automatic plan
+- **WHEN** the token of an automatic plan asks for a shared output of another unit, and the trigger, the run-as principal, its grants and the sharing rule all match
+- **THEN** the server answers as for an unknown unit (404), returns no output and writes one denied audit entry.
 
 #### Scenario: Missing saver
-- **WHEN** the last saver is missing, deleted or disabled
+- **WHEN** a person started the plan and the last saver is missing, deleted or disabled
 - **THEN** the server denies the read and writes an audit entry.
 
 #### Scenario: Secret output
@@ -62,7 +66,7 @@ While a plan started by a follows trigger reads a source output, the server SHAL
 
 #### Scenario: Cause of a refusal
 - **WHEN** the server denies a read by a trigger job
-- **THEN** the audit entry names one cause class: no valid trigger start, trigger gone, saver gone, grant missing, or a check that could not complete. It never names the subject of the saver.
+- **THEN** the audit entry names one cause class: no valid trigger start, trigger gone, saver gone, run-as principal refused, grant missing, or a check that could not complete. It never names the saver, or a run-as principal that is not the starter of the job.
 
 ### Requirement: Version ID charset
 
