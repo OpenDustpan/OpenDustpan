@@ -326,7 +326,13 @@ func TestAJobThatEndsDuringTheBodyWritesNoState(t *testing.T) {
 	upload := func(send func(*workspace.Service, context.Context, workspace.PendingState, io.Reader) error,
 	) func(context.Context, *workspace.Service, workspace.ID, io.Reader) error {
 		return func(ctx context.Context, svc *workspace.Service, id workspace.ID, body io.Reader) error {
-			pending, err := svc.BeginState(ctx, id, "alice", newState("l1", 9, state), authority(namespace.Overrides{Forced: false, Unlocked: false}, nil))
+			pending, err := svc.BeginState(
+				ctx,
+				id,
+				"alice",
+				newState("l1", 9, state),
+				authority(namespace.Overrides{Forced: false, Unlocked: false}, nil),
+			)
 			if err != nil {
 				return fmt.Errorf("declare: %w", err)
 			}
@@ -423,7 +429,15 @@ func TestAnUploadOfAnEndedJobStoresNothing(t *testing.T) {
 	jobs[0].Ended = true
 	body := strings.NewReader(state)
 
-	if _, err = svc.Upload(t.Context(), pending.Version.ID, pending.Upload, body); !errors.Is(err, workspace.ErrJobWrite) {
+	if _, err = svc.Upload(
+		t.Context(),
+		pending.Version.ID,
+		pending.Upload,
+		body,
+	); !errors.Is(
+		err,
+		workspace.ErrJobWrite,
+	) {
 		t.Fatalf("upload = %v, want ErrJobWrite", err)
 	}
 

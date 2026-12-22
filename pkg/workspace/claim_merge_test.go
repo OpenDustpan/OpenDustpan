@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -3068,4 +3069,52 @@ func foreignBase(t *testing.T, f fixture) workspace.StateVersionID {
 	}
 
 	return sv.ID
+}
+
+// TestAJobThatEndsDuringTheBodyMergesNoState ends the job of a claim while the body
+// of its upload arrives. The merge path reads the job after the body, so the state
+// stays the one before.
+func TestAJobThatEndsDuringTheBodyMergesNoState(t *testing.T) {
+	t.Parallel()
+
+	const claimJob = "job-a"
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	base := claimedFixture(t, f)
+	jobs := jobwritestest.Jobs[workspace.ID]{
+		{ID: claimJob, Holds: f.ws.ID, PassedApply: true, Ended: false, Canceling: false},
+	}
+
+	cfg := configWithJobs(t, f, f.blobs, jobs)
+	cfg.MaxStateBytes = 1 << 20
+
+	svc, err := workspace.NewServiceWithClaims(cfg, f.claims)
+	if err != nil {
+		t.Fatalf("service: %v", err)
+	}
+
+	pending, err := svc.BeginState(asJob(t.Context(), t, f, claimJob), f.ws.ID, "alice",
+		newState("l1", 2, mergeRequest), authority(forcedOnly(), nil))
+	if err != nil {
+		t.Fatalf("declare: %v", err)
+	}
+
+	// The upload URL names no job.
+	_, err = svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload,
+		endingBody{Reader: strings.NewReader(mergeRequest), jobs: jobs})
+	if !errors.Is(err, workspace.ErrJobWrite) {
+		t.Fatalf("merge = %v, want ErrJobWrite", err)
+	}
+
+	if got, curErr := svc.Current(t.Context(), f.ws.ID); curErr != nil || got.ID != base.ID {
+		t.Fatalf("current = %s, %v, want %s", got.ID, curErr, base.ID)
+	}
+
+	jobs[0].Ended = false
+
+	if _, err = svc.MergeStateUpload(
+		t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest),
+	); err != nil {
+		t.Fatalf("merge of a job that runs: %v", err)
+	}
 }

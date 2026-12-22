@@ -3744,7 +3744,8 @@ func (s *Service) uploadHeld(
 	// The body can take longer than the job may write, as in finalizeStream.
 	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
 		return StateVersion{}, errors.Join(
-			fmt.Errorf("finalize state %s: %w", id, jobErr), s.deleteOnCleanup(ctx, w, key))
+			fmt.Errorf("finalize state %s: %w", id, jobErr), s.deleteOnCleanup(ctx, w, key),
+		)
 	}
 
 	if err := s.states.FinalizeStateVersion(ctx, sv, fence); err != nil {
