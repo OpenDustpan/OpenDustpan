@@ -36,9 +36,7 @@ type lenientStore struct{ setting.Store }
 func (s lenientStore) Update(
 	ctx context.Context, scope setting.Scope, fence namespace.Fence, in setting.ChangeInput,
 ) (setting.Result, error) {
-	if in.Fresh == setting.FreshStepNotAsked {
-		in.Fresh = setting.FreshStepPassed
-	}
+	in.Fresh = setting.FreshStepPassed
 
 	return s.Store.Update(ctx, scope, fence, in)
 }
@@ -118,7 +116,7 @@ func TestFreshAuthOffWithNoSignInIsRefused(t *testing.T) {
 		t.Parallel()
 		checkFreshAuthOffRefused(t, newKeyedSettingsEnvPick(t, freshAuthRegistry(t), allowAll{}, keyedPick{
 			signIn: noSignIn, static: nil,
-			store: func(s setting.Store) setting.Store { return lenientStore{Store: s} },
+			store: passEachStep,
 		}))
 	})
 
@@ -130,6 +128,62 @@ func TestFreshAuthOffWithNoSignInIsRefused(t *testing.T) {
 		e.h.SetFreshPolicy(freshstep.NewPolicy(func(context.Context) (bool, error) { return false, nil }))
 		checkFreshAuthOffRefused(t, e)
 	})
+}
+
+// TestFreshAuthDeleteUnderALockToOn checks the delete of the database value
+// under a lock to on, for each layer alone. A delete that removes nothing
+// changes nothing, so it does not stop the edits beside it.
+func TestFreshAuthDeleteUnderALockToOn(t *testing.T) {
+	t.Parallel()
+
+	const body = `{"freshAuthEnabled":null,"test.enabled":false}`
+
+	for name, tc := range map[string]struct {
+		store  func(setting.Store) setting.Store
+		stored string
+		want   int
+	}{
+		"stored on, both layers":        {nil, "true", http.StatusForbidden},
+		"stored on, the handler alone":  {passEachStep, "true", http.StatusForbidden},
+		"stored off":                    {nil, "false", http.StatusOK},
+		"nothing stored":                {nil, "", http.StatusOK},
+		"nothing stored, handler alone": {passEachStep, "", http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			lock := &lateLayer{layer: nil}
+			e := newKeyedSettingsEnvPick(t, freshAuthRegistry(t), allowAll{}, keyedPick{
+				signIn: noSignIn, static: lock, store: tc.store,
+			})
+
+			seed := `{"test.enabled":true}`
+			if tc.stored != "" {
+				seed = `{"test.enabled":true,"freshAuthEnabled":` + tc.stored + `}`
+			}
+
+			wantSettingsStatus(t, e.patch(t, tokenPatch(settingsURL, `"0"`, "key-seed", seed)), http.StatusOK)
+
+			lock.layer = freshAuthLayer(t, []string{"--fresh-auth-enabled=true"}, nil, nil)
+
+			wantSettingsStatus(t, e.patch(t, tokenPatch(settingsURL, `"1"`, "key-delete", body)), tc.want)
+		})
+	}
+}
+
+// passEachStep wraps s so that the service rule never refuses.
+func passEachStep(s setting.Store) setting.Store { return lenientStore{Store: s} }
+
+// lateLayer is a static layer that a test sets after the first change, as a
+// restart with an option does.
+type lateLayer struct{ layer *cli.StaticLayer }
+
+func (l *lateLayer) Lookup(key string) (setting.StaticValue, bool) {
+	if l.layer == nil {
+		return setting.StaticValue{}, false
+	}
+
+	return l.layer.Lookup(key)
 }
 
 // TestFreshAuthLockOfTheOption proves the lock from the option, the variable

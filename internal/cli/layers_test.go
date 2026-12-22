@@ -571,6 +571,13 @@ func TestChanges(t *testing.T) {
 		t.Fatalf("Changes = %v, want %v", got, want)
 	}
 
+	// The server reads a live setting from the static layer at each use, so the
+	// entry must not say that the change waits for a start.
+	live := cli.Changes(resolve(cli.ConfigFile{"freshAuthEnabled": "true"}), resolve(nil))
+	if len(live) != 1 || live[0].Key != "freshAuthEnabled" || live[0].TakesEffect != "" {
+		t.Fatalf("Changes of a live setting = %+v, want one change that applies at once", live)
+	}
+
 	if strings.Contains(fmt.Sprintf("%+v", changes), canaryValue) {
 		t.Fatal("a change holds a sensitive value")
 	}

@@ -3,6 +3,7 @@ package dustpan
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -185,10 +186,13 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 	}
 
 	// The command gives this declaration too, because an option sets its static
-	// value. A caller that gives none still gets the setting.
-	if fresh := setting.FreshAuthEnabledDeclaration(); !given[fresh.Key] {
-		out = append(out, fresh)
-	}
+	// value. The server always uses its own declaration, so that a declaration
+	// of the caller cannot change the default or the security rule of the key.
+	fresh := setting.FreshAuthEnabledDeclaration()
+	out = slices.DeleteFunc(out, func(d setting.Declaration) bool {
+		return d.Key == fresh.Key && d.Level == fresh.Level
+	})
+	out = append(out, fresh)
 
 	out = append(out, ipAllowlistNamespaceDeclarations()...)
 

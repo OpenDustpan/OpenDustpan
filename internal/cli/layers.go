@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // Source is the layer that gives a setting its value (ADR 63 decision 7).
@@ -233,14 +234,40 @@ func fingerprint(value string) *fingerprintValue {
 	return &out
 }
 
-// TakesEffectNextStart is when a changed setting applies. No setting is
-// live yet (RFC 68 keeps that open), so each change applies at the next
-// start.
+// TakesEffectNextStart is when a changed setting applies that the server reads
+// only at its start.
 const TakesEffectNextStart = "next start"
+
+// takesEffect answers when a change of each setting in the configuration file
+// applies, by the name of the setting. A setting that the settings API
+// declares as live applies at once, because the server reads the static layer
+// at each use: its text is empty, as in the entry of a change through the API.
+func takesEffect() map[string]string {
+	declared := SettingDeclarations()
+	live := make(map[string]bool, len(declared))
+
+	for i := range declared {
+		if declared[i].Level == setting.LevelInstallation && declared[i].Apply == setting.ApplyLive {
+			live[declared[i].Key] = true
+		}
+	}
+
+	out := make(map[string]string, len(declared))
+
+	for _, s := range ServeSettings() {
+		out[s.Name()] = TakesEffectNextStart
+		if s.File != "" && live[s.File] {
+			out[s.Name()] = ""
+		}
+	}
+
+	return out
+}
 
 // Changes answers the settings whose effective value differs between old and
 // current, sorted by key, as audit changes with the old and the new value,
-// the new layer and TakesEffectNextStart (ADR 63 decision 9). A sensitive setting shows only set
+// the new layer and when the new value applies: TakesEffectNextStart, or
+// empty for a value that applies at once. A sensitive setting shows only set
 // or not set, also when its value changed from one secret to another. A
 // setting that only one of the two lists holds is not a change.
 func Changes(old, current []Resolved) []audit.Change {
@@ -251,16 +278,24 @@ func Changes(old, current []Resolved) []audit.Change {
 
 	var out []audit.Change
 
+	effect := takesEffect()
+
 	for _, r := range current {
 		prev, ok := before[r.Setting.Name()]
 		if !ok || sameFingerprint(prev.fingerprint, r.fingerprint) {
 			continue
 		}
 
+		// A setting that serve does not declare is read only at a start.
+		when, known := effect[r.Setting.Name()]
+		if !known {
+			when = TakesEffectNextStart
+		}
+
 		oldValue := prev.Value
 		out = append(out, audit.Change{
 			Key: r.Setting.Name(), Old: &oldValue, New: r.Value, Layer: string(r.Source),
-			TakesEffect: TakesEffectNextStart,
+			TakesEffect: when,
 		})
 	}
 
@@ -274,6 +309,11 @@ func Changes(old, current []Resolved) []audit.Change {
 // values of a sensitive setting are only set or not set.
 func LogChanges(ctx context.Context, logger *slog.Logger, changes []audit.Change) {
 	for _, change := range changes {
+		when := change.TakesEffect
+		if when == "" {
+			when = "at once"
+		}
+
 		old := ""
 		if change.Old != nil {
 			old = *change.Old
@@ -284,7 +324,7 @@ func LogChanges(ctx context.Context, logger *slog.Logger, changes []audit.Change
 			slog.String("old", old),
 			slog.String("value", change.New),
 			slog.String("layer", change.Layer),
-			slog.String("takes_effect", change.TakesEffect),
+			slog.String("takes_effect", when),
 		)
 	}
 }
