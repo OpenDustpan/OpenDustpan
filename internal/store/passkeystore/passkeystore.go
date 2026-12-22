@@ -268,8 +268,8 @@ func AddPasskey(ctx context.Context, tx Tx, p mfa.Passkey) error {
 		return err
 	}
 
-	// The service refuses the first passkey of the demo person too. This check
-	// does not rely on it, and it is the only one for a person with a factor.
+	// Defense in depth: the service refuses a passkey of the demo person too.
+	// This check does not rely on it.
 	if found && u.Demo {
 		return localuser.ErrDemoFixed
 	}

@@ -106,7 +106,14 @@ func TestFirstPasskeyWithCode(t *testing.T) {
 		t.Fatalf("refused codes = %d, want 0: no code is not a wrong code", len(refused))
 	}
 
-	if err := f.finish(t, f.stale(t), "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YA"); !errors.Is(err, mfasvc.ErrSecondFactorFailed) {
+	if err := f.finish(
+		t,
+		f.stale(t),
+		"ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YA",
+	); !errors.Is(
+		err,
+		mfasvc.ErrSecondFactorFailed,
+	) {
 		t.Fatalf("wrong code: err = %v, want ErrSecondFactorFailed", err)
 	}
 
@@ -233,13 +240,22 @@ func TestFirstPasskeyOfBreakGlassIsRefused(t *testing.T) {
 	demo := glass
 	demo.BreakGlass, demo.Subject = false, principal.DemoSubject
 
+	down := fixedPerson{err: errStoreDown, person: glass}
+
 	for name, tc := range map[string]struct {
-		persons fixedPerson
 		want    error
+		persons fixedPerson
+		fresh   bool
 	}{
-		"break-glass account":  {persons: fixedPerson{err: nil, person: glass}, want: mfasvc.ErrBreakGlassFactor},
-		"demo person":          {persons: fixedPerson{err: nil, person: demo}, want: localuser.ErrDemoFixed},
-		"the persons are down": {persons: fixedPerson{err: errStoreDown, person: glass}, want: mfa.ErrUnavailable},
+		"break-glass account": {
+			persons: fixedPerson{err: nil, person: glass}, fresh: false, want: mfasvc.ErrBreakGlassFactor,
+		},
+		"demo person": {persons: fixedPerson{err: nil, person: demo}, fresh: false, want: localuser.ErrDemoFixed},
+		"demo person with a fresh step": {
+			persons: fixedPerson{err: nil, person: demo}, fresh: true, want: localuser.ErrDemoFixed,
+		},
+		"the persons are down":                   {persons: down, fresh: false, want: mfa.ErrUnavailable},
+		"the persons are down with a fresh step": {persons: down, fresh: true, want: mfa.ErrUnavailable},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -253,7 +269,10 @@ func TestFirstPasskeyOfBreakGlassIsRefused(t *testing.T) {
 
 			f.fixture.svc.AllowFirstEnrollment(first)
 
-			if _, err = f.fixture.svc.BeginRegistration(t.Context(), f.stale(t), personOf(alice)); !errors.Is(err, tc.want) {
+			a := f.stale(t)
+			a.Fresh = tc.fresh
+
+			if _, err = f.fixture.svc.BeginRegistration(t.Context(), a, personOf(alice)); !errors.Is(err, tc.want) {
 				t.Fatalf("begin: err = %v, want %v", err, tc.want)
 			}
 

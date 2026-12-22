@@ -61,7 +61,7 @@ func (s *Service) MayAddFirst(ctx context.Context, personID string) (bool, error
 // rely on it, so that a new caller of the service cannot skip it.
 func (s *Service) checkProof(ctx context.Context, a *Actor, refused target) error {
 	if a.Fresh {
-		return nil
+		return s.refuseDemo(ctx, a, refused)
 	}
 
 	first, err := s.MayAddFirst(ctx, a.PrincipalID)
@@ -86,8 +86,26 @@ func (s *Service) checkProof(ctx context.Context, a *Actor, refused target) erro
 		return s.refuse(ctx, a.Entry, refused, "the person is a break-glass account", ErrBreakGlassFactor)
 	}
 
-	// Defense in depth: the stores refuse a code and a passkey of the demo
-	// person too, whose password is public. This check does not rely on them.
+	return s.refuseDemo(ctx, a, refused)
+}
+
+// refuseDemo refuses the demo person, whose password is public. A password
+// sign-in can give the demo person a fresh step, so the check runs with a fresh
+// step too.
+//
+// Defense in depth: the stores refuse a code and a passkey of the demo person
+// too. This check does not rely on them.
+func (s *Service) refuseDemo(ctx context.Context, a *Actor, refused target) error {
+	if s.first == nil {
+		return nil
+	}
+
+	p, err := s.first.persons.GetPrincipal(ctx, a.PrincipalID)
+	if err != nil {
+		return s.refuse(ctx, a.Entry, refused, "the person cannot be read",
+			fmt.Errorf("%w: read the person: %w", mfa.ErrUnavailable, err))
+	}
+
 	if p.Subject == principal.DemoSubject {
 		return s.refuse(ctx, a.Entry, refused, "the person is the demo person", localuser.ErrDemoFixed)
 	}
