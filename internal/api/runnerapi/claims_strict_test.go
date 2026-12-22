@@ -109,7 +109,7 @@ func (w *claimWorld) wantTurns(t *testing.T, want workspace.StrictCase) {
 		t.Fatalf("stored refusal = %+v, want the case %s", stored, want)
 	}
 
-	reason := job.BlockReason(first.ID, "", string(want))
+	reason := job.BlockCaseReason(first.ID, string(want))
 	if got := w.jobOf(t, "job-2"); got.State != job.StateBlocked || got.Reason != reason {
 		t.Fatalf("job = %s, reason %q; want blocked with %q", got.State, got.Reason, reason)
 	}

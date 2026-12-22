@@ -214,7 +214,7 @@ func TestBlockWithHostileAddress(t *testing.T) {
 			c, store := blockClaimer(t)
 			fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}
 
-			err := c.Block(t.Context(), "job-1", "clm-1", address, "", fence)
+			err := c.Block(t.Context(), "job-1", "clm-1", address, fence)
 			if err != nil {
 				t.Fatalf("Block = %v, want nil", err)
 			}
@@ -270,7 +270,7 @@ func TestBlockReasonBoundedTo500(t *testing.T) {
 
 	fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}
 
-	err := c.Block(t.Context(), "job-1", blocker, "aws_instance.a", "", fence)
+	err := c.Block(t.Context(), "job-1", blocker, "aws_instance.a", fence)
 	if err != nil {
 		t.Fatalf("Block = %v, want nil", err)
 	}
@@ -303,7 +303,7 @@ func TestBlockReasonFixedTextFallback(t *testing.T) {
 
 	fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}
 
-	err := c.Block(t.Context(), "job-1", "clm-\x01x", "aws_instance.a", "", fence)
+	err := c.Block(t.Context(), "job-1", "clm-\x01x", "aws_instance.a", fence)
 	if err != nil {
 		t.Fatalf("Block = %v, want nil", err)
 	}
@@ -324,20 +324,48 @@ func TestBlockRefusesStaleFence(t *testing.T) {
 
 	c, store := blockClaimer(t)
 
-	err := c.Block(
-		t.Context(),
-		"job-1",
-		"clm-1", "aws_instance.a", "",
-		namespace.Fence{
-			Namespace: "acme", FailoverVersion: 2,
-		},
-	)
+	err := c.Block(t.Context(), "job-1", "clm-1", "aws_instance.a", namespace.Fence{
+		Namespace: "acme", FailoverVersion: 2,
+	})
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("Block = %v, want ErrFenced", err)
 	}
 
 	if store.applied {
 		t.Fatal("Block changed the job with a stale fence")
+	}
+}
+
+// TestBlockForCase proves that a block for a strict case names the blocker and
+// the safe form of the case, and refuses a block that names nothing.
+func TestBlockForCase(t *testing.T) {
+	t.Parallel()
+
+	fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}
+
+	for name, tc := range map[string]struct {
+		blocker, strictCase, want string
+		err                       error
+	}{
+		"a case":         {"clm-1", "data-source", "takes turns with claim clm-1, case data-source", nil},
+		"a hostile case": {"clm-1", "a\nb", "takes turns with claim clm-1, case a?b", nil},
+		"no case":        {"clm-1", "", "", job.ErrInvalid},
+		"no blocker":     {"", "data-source", "", job.ErrInvalid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c, store := blockClaimer(t)
+
+			err := c.BlockForCase(t.Context(), "job-1", tc.blocker, tc.strictCase, fence)
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("BlockForCase = %v, want %v", err, tc.err)
+			}
+
+			if got := store.reason; got != tc.want {
+				t.Fatalf("reason = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -354,12 +382,7 @@ func TestBlockRefusesEmptyBlockerOrAddress(t *testing.T) {
 
 			c, store := blockClaimer(t)
 
-			err := c.Block(
-				t.Context(),
-				"job-1",
-				in[0], in[1], "",
-				namespace.Fence{Namespace: "acme", FailoverVersion: 1},
-			)
+			err := c.Block(t.Context(), "job-1", in[0], in[1], namespace.Fence{Namespace: "acme", FailoverVersion: 1})
 			if !errors.Is(err, job.ErrInvalid) {
 				t.Fatalf("Block = %v, want ErrInvalid", err)
 			}

@@ -2887,7 +2887,8 @@ func (*pkg/job.DenialRecordedError).Error() string
 func (*pkg/job.DenialRecordedError).Unwrap() error
 func (*pkg/job.DeniedError).Error() string
 func (*pkg/job.DeniedError).Unwrap() error
-func (*pkg/job.DurableClaimer).Block(ctx context.Context, id pkg/job.ID, blockerClaimID string, address string, strictCase string, fence pkg/namespace.Fence) error
+func (*pkg/job.DurableClaimer).Block(ctx context.Context, id pkg/job.ID, blockerClaimID string, address string, fence pkg/namespace.Fence) error
+func (*pkg/job.DurableClaimer).BlockForCase(ctx context.Context, id pkg/job.ID, blockerClaimID string, strictCase string, fence pkg/namespace.Fence) error
 func (*pkg/job.DurableClaimer).Claim(ctx context.Context, req pkg/job.ClaimRequest) (pkg/job.Assignment, error)
 func (*pkg/job.DurableClaimer).Finish(ctx context.Context, pc pkg/job.PhaseClaim, o pkg/job.Outcome) error
 func (*pkg/job.DurableClaimer).FlushGiveBackAudit(ctx context.Context)
@@ -4795,7 +4796,8 @@ func pkg/job.AfterOperationEnded(o *pkg/job.Orphan) (pkg/job.Event, string, erro
 func pkg/job.AllowsEnd(ev pkg/job.Event) bool
 func pkg/job.ArtifactBlobFamily() internal/scopeaudit.Family
 func pkg/job.BeginStepRecord(j *pkg/job.Job, k pkg/job.StepKey, now time.Time) (bool, error)
-func pkg/job.BlockReason(blockerClaimID string, address string, strictCase string) string
+func pkg/job.BlockCaseReason(blockerClaimID string, strictCase string) string
+func pkg/job.BlockReason(blockerClaimID string, address string) string
 func pkg/job.CheckAgent(spec *pkg/job.Spec, a pkg/job.Actor, sw pkg/job.DirectSwitches) (bool, error)
 func pkg/job.CheckCancel(j *pkg/job.Job) error
 func pkg/job.CheckChunkKey(step string, seq int) error
@@ -6598,7 +6600,7 @@ type pkg/job.ArtifactSweepResult struct{Skipped string "json:\"skipped,omitempty
 type pkg/job.ArtifactSweeper struct{}
 type pkg/job.ArtifactSweeperConfig struct{Jobs pkg/job.Store; Names pkg/job.ArtifactKeyStore; Blobs *pkg/job.ArtifactBlobs; Namespaces pkg/job.NamespaceReader; Guard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; Clock pkg/blob.DatabaseClock; Operations pkg/job.PhaseOperations; Audit pkg/audit.ServerStore; Principal pkg/identity.Principal; Authorizer pkg/identity.Authorizer; Logger *log/slog.Logger; Now func() time.Time}
 type pkg/job.Assignment struct{Claim pkg/job.PhaseClaim; Job pkg/job.Job; Plan *pkg/job.PlanRef; Profile string}
-type pkg/job.Blocker interface{Block(ctx context.Context, id pkg/job.ID, blockerClaimID string, address string, strictCase string, fence pkg/namespace.Fence) error}
+type pkg/job.Blocker interface{Block(ctx context.Context, id pkg/job.ID, blockerClaimID string, address string, fence pkg/namespace.Fence) error; BlockForCase(ctx context.Context, id pkg/job.ID, blockerClaimID string, strictCase string, fence pkg/namespace.Fence) error}
 type pkg/job.BreakGlass struct{Reason string; Freeze string}
 type pkg/job.CappedChunk struct{Step string; Seq int; Body io.Reader; Caps pkg/job.LogCaps}
 type pkg/job.Change struct{Job pkg/job.ID; Version int64; Event pkg/job.Event; Wait pkg/job.WaitReason; Reason string; Dispatch *pkg/durable.StartRequest; PlanNotBefore time.Time; Executor string; Claim *pkg/durable.Claim; Delivery *pkg/job.DeliveryResult; MergedAt time.Time; Approval *pkg/job.Approval; End *pkg/job.OperationEnd}

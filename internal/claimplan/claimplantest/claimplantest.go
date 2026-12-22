@@ -166,6 +166,8 @@ type Managed struct{}
 func ManagedID(job string) string { return PlanID(job, 0) }
 
 // ReadClaimPlan implements Plans.
+//
+//nolint:unparam // The signature of the port.
 func (Managed) ReadClaimPlan(
 	_ context.Context, _ namespace.Name, _ workspace.ID, jobID string,
 ) (string, bool, error) {
