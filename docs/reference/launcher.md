@@ -166,8 +166,9 @@ refused, and the launcher does not start it again.
 
 The first argument of a step is a clean absolute path, or a bare name that
 the launcher finds in the absolute directories of its own `PATH`. The
-launcher refuses a relative path and an argument with a NUL byte. The
-directory of a step must be inside the checkout, also through a link.
+launcher refuses a relative path and an argument with a NUL byte. A
+step runs in the directory of the code location, or in a directory below it. That
+directory must be inside the checkout, also through a link.
 
 A step never gets the environment of the launcher. It gets `PATH`, `HOME`,
 `TMPDIR`, `LANG=C.UTF-8`, the variables of the launcher, and its own

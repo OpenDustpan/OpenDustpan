@@ -10,6 +10,8 @@ import (
 	"testing/synctest"
 
 	"opendustpan.org/opendustpan/pkg/launcher/checkout"
+	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // errWork is an error of the work on a source.
@@ -30,6 +32,59 @@ func sourcePhase(t *testing.T) *phaseRun {
 	}
 
 	return r
+}
+
+// TestWorkDir proves that a step runs in the directory of the code location, and that
+// neither that directory nor the one of the step leads out of its parent.
+func TestWorkDir(t *testing.T) {
+	t.Parallel()
+
+	r := sourcePhase(t)
+	r.sess = new(session.Session)
+
+	for _, dir := range []string{"infra/net/sub", "other"} {
+		if err := os.MkdirAll(filepath.Join(r.checkout, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tt := range []struct {
+		source *protocol.Source
+		dir    string
+		want   string
+	}{
+		{nil, "", "."},
+		{nil, "other", "other"},
+		{codeIn(""), "other", "other"},
+		{codeIn("infra/net"), "", "infra/net"},
+		{codeIn("infra/net"), "sub", "infra/net/sub"},
+		{codeIn("infra/net"), "../../other", ""},
+		{codeIn("infra/net"), "/", ""},
+		{codeIn("../checkout/infra"), "", ""},
+		{codeIn("infra/net"), "gone", ""},
+	} {
+		r.sess.Assignment.Source = tt.source
+
+		got, err := r.workDir(tt.dir)
+		if tt.want == "" {
+			if !errors.Is(err, ErrStepRefused) {
+				t.Errorf("workDir(%q) of %+v = %q, %v; want ErrStepRefused", tt.dir, tt.source, got, err)
+			}
+
+			continue
+		}
+
+		if want := filepath.Join(r.checkout, tt.want); err != nil || got != want {
+			t.Errorf("workDir(%q) of %+v = %q, %v; want %q", tt.dir, tt.source, got, err, want)
+		}
+	}
+}
+
+// codeIn returns a source whose code location has the directory dir.
+func codeIn(dir string) *protocol.Source {
+	return &protocol.Source{
+		Commit: "", ObjectFormat: "", PackSHA256: "", PackSize: 0, Directory: dir, Submodules: nil, LargeFiles: nil,
+	}
 }
 
 // TestStopEndsTheSource proves that a stop ends the context of the work with no other

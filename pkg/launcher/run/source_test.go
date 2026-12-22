@@ -105,8 +105,6 @@ func newCodeServer(tb testing.TB) *codeServer {
 	tb.Helper()
 
 	show := step("show", "cat", "main.tf")
-	show.Dir = "infra"
-
 	commit, pack := codePack(tb, "the code of the job")
 	f := newFake(show)
 	f.assignment.Source = &protocol.Source{
