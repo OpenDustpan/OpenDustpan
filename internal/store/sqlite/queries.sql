@@ -3205,6 +3205,21 @@ WHERE id = sqlc.arg('id') AND ended_at_ms IS NULL
 UPDATE sessions SET ended_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER), end_reason = sqlc.arg('end_reason')
 WHERE id = sqlc.arg('id') AND ended_at_ms IS NULL;
 
+-- name: RenewSession :execrows
+-- Gives a live session a new secret and the generation of the change of a
+-- credential. The deadlines and the ID stay. An ended session, a generation
+-- that is not the stored one, a generation that is not newer than the one of
+-- the session, and a taken digest change nothing.
+UPDATE sessions SET digest = sqlc.arg('digest'), generation = CAST(sqlc.arg('generation') AS INTEGER)
+WHERE sessions.id = sqlc.arg('id') AND sessions.principal_id = sqlc.arg('principal_id')
+  AND sessions.ended_at_ms IS NULL AND sessions.generation < CAST(sqlc.arg('generation') AS INTEGER)
+  AND NOT EXISTS (SELECT 1 FROM sessions x WHERE x.digest = sqlc.arg('digest'))
+  AND EXISTS (
+    SELECT 1 FROM principals p LEFT JOIN principal_session_generations g ON g.principal_id = p.id
+    WHERE p.id = sqlc.arg('principal_id') AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+      AND p.kind = 'person' AND COALESCE(g.generation, 1) = CAST(sqlc.arg('generation') AS INTEGER)
+  );
+
 -- name: CountSession :one
 SELECT COUNT(*) FROM sessions WHERE id = ?;
 

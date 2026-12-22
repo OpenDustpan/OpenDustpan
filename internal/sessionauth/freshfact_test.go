@@ -151,12 +151,13 @@ func TestBindFact(t *testing.T) {
 		t.Fatalf("BindFact = %+v, want the passkey fact of the sign-in", got)
 	}
 
-	// A session that a store gave the generation 0 at the sign-in still binds.
+	// Claims with no generation bind to nothing: a renewal keeps the ID of the
+	// session, so they would outlive the change of a credential.
 	zero := s
 	zero.Generation = 0
 
-	if got := sessionauth.BindFact(bound(zero, sessionauth.SignInSSO), matchOf(s), now); got.Kind != session.FreshSSO {
-		t.Fatalf("BindFact with no generation in the claims = %+v, want the SSO fact", got)
+	if got := sessionauth.BindFact(bound(zero, sessionauth.SignInSSO), matchOf(s), now); !got.IsZero() {
+		t.Fatalf("BindFact with no generation in the claims = %+v, want no fact", got)
 	}
 }
 
