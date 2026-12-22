@@ -13,16 +13,18 @@ import (
 func TestCheckRevealFreshNeedsTheSessionOfAPerson(t *testing.T) {
 	t.Parallel()
 
+	now := time.Unix(1_000_000_000, 0)
+
 	var (
 		h      Handler
 		person identity.Principal
 	)
 
 	h.freshGuard = newDestroyFreshGuard(nil)
-	h.clock = time.Now
+	h.clock = func() time.Time { return now }
 	person.Kind, person.Credential = identity.KindPerson, identity.CredentialSession
 
-	proof := &verdictProof{owner: "", at: time.Now(), auth: job.ConfirmAuth(""), window: time.Hour}
+	proof := &verdictProof{owner: "", at: now, auth: job.ConfirmAuth(""), window: time.Hour}
 
 	for name, tc := range map[string]struct {
 		change  func(p *identity.Principal)
