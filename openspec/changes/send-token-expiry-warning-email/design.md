@@ -13,7 +13,7 @@ The server stores a notification for a token that expires soon. The dispatcher r
 7. **The answer of the relay decides the class.** A 4xx answer and a network fault are `notify.ErrTemporary`. A 5xx answer is `notify.ErrPermanent`. A refused plain connection and a refused address are `egress.ErrRefused`. The log and the delivery hold the class, and the log also names the relay host and the setting that refused, for example `smtp.tls`. The text of the relay stays out of both, because it can repeat the address.
 8. **The address belongs to the sign-in.** The sign-in service writes the address in the transaction of the sign-in, with the ID of the provider that stated it. A later sign-in with another verified address replaces it at once. A sign-in with no verified address changes nothing. An unlink that ends the source of the address removes it. No route writes it.
 9. **One stored record for each change.** A change is a replace or a remove of the stored address, and a new address after a remove. Each change adds one row to `principal_email_changes`: an ID, the person, the old address, the time, and `confirmed`, which is false because this change has no fresh step. After a remove, the old address of the next change is the last one that was stored. So an unlink before a new sign-in gives two records and two notices to the same old address, and two quick changes give a notice to each old address. A first address is no change. The same address from another provider changes only `ProviderID`, writes an audit entry and is no change.
-10. **The notice to the old address.** `RecordEmailChange` writes the address, the change, the audit entry, the notification `principal.email-changed` (severity `critical`) and one delivery to the old address in one transaction. The notification has no `Recipients`, so the dispatcher makes no other delivery and the new address gets none. Its data holds the ID of the change and no address. With no relay, the delivery is stored as skipped with `no-sender`. Before each attempt, the server compares the person and the contact with the row of that change. `StillTrue` answers yes while the row exists, because a change stays a fact. A person who is disabled still gets the notice, and a purge of the person removes the rows. The subject is "Your email address changed". The body says when, that this address gets no more notices, and what to do: contact an administrator. It shows a new address only as its first character and its domain, for example `d***@example.com`.
+10. **The notice to the old address.** `RecordEmailChange` writes the address, the change, the audit entry, the notification `principal.email-changed` (severity `critical`) and one delivery to the old address in one transaction. The notification has no `Recipients`, so the dispatcher makes no other delivery and the new address gets none. Its data holds the ID of the change and no address. With no relay, the delivery is stored as skipped with `no-sender`. Before each attempt, the server compares the person and the contact with the row of that change. `StillTrue` answers yes while the row exists, because a change stays a fact. A person who is disabled gets no email, as for each other notice, and the delivery is skipped. A purge of the person removes the rows. The subject is "Your email address changed". The body says when, that this address gets no more notices, and what to do: contact an administrator. It does not show the new address.
 11. **A skip is a record.** A delivery to a person with no contact, or on a server with no sender, is stored in the state `skipped` with a reason. The unique key of the deliveries stays for a subscription, because the principal of a subscription can change between two rounds. A delivery to a person has a key of its own: scope, notification, contact and principal. Without the principal, two recipients with no contact, or with one shared address, would share one row. The principal of a skip for a group is `group:` and the ID of the group, and for the administrators it is `administrators`. Neither is the ID of a person. `Enqueue` accepts a delivery in the state `skipped` with a reason, no attempts and the time of the skip. A skip writes no audit entry. The person reads it in `GET /api/dustpan/v1/me/notification-deliveries`.
 12. **The check before each send.** `BeforeAttempt` calls a new port `Freshness`. For `token.expiry-warning`, the adapter reads the token by its ID. It answers no when the token is not active, when a rotation replaced it, when its owner is another principal, or when its expiry is not the expiry of the notification. The type `token.expiry-warning` still never goes to a subscription.
 13. **The owner reads the own warning.** The object of the warning is the notifications of the server, so the rule of `ScopeActions` asks for `server:observe` and `server:manage-notifications`, which a Developer does not have. `CanRead` gets one rule for `token.expiry-warning`, and it comes first: the principal reads it only when it is the current owner of the token `token.id`. No grant gives this right, and a grant does not replace it. `principal.email-changed` has the same kind of rule: only the person of the change reads it. `notify.Route` excludes both types, and both are in the catalog of notification types. The rule goes in the catalog of code rules and in the guide.
@@ -108,15 +108,18 @@ type EmailChange struct {
 // store refuses a write that has one of the three without the others.
 type EmailWrite struct {
 	PrincipalID string
-	Email       *VerifiedEmail
-	Entry       audit.Entry
-	Change      *EmailChange
-	Notice      *notify.Notification
-	Delivery    *notify.Delivery
+	// ExpectedAddress is the stored address that the caller read. It is empty
+	// when the person has none, also after a remove.
+	ExpectedAddress string
+	Email           *VerifiedEmail
+	Entry           audit.Entry
+	Change          *EmailChange
+	Notice          *notify.Notification
+	Delivery        *notify.Delivery
 }
 
 // RecordEmailChange stores w in the transaction of a sign-in or an unlink. It
-// compares the stored address with the old address of w and returns
+// compares the stored address with ExpectedAddress and returns
 // ErrConcurrentModification when they differ. It returns ErrNotFound for an
 // unknown or deleted principal and ErrInvalid for an address that is not one
 // bare address.

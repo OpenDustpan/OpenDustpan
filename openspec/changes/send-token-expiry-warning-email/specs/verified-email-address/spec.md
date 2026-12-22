@@ -38,7 +38,7 @@ When a stored address is replaced or removed, the server SHALL write an audit en
 
 #### Scenario: account taken over at the provider
 - **WHEN** another person signs in through the account of the person with a new verified address
-- **THEN** the old address gets one email that says when the address changed, and the email does not hold the new address in full
+- **THEN** the old address gets one email that says when the address changed, and the email does not hold the new address
 
 #### Scenario: unlink before the change
 - **WHEN** the link ends, and a later sign-in states a new address
