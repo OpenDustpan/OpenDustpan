@@ -1096,7 +1096,7 @@ func on(action, object string) target {
 const denyTimeout = 5 * time.Second
 
 // finishTimeout is the longest time that the checks of the end of a sign-in
-// take after its client went away.
+// take. It applies also to a client that waits.
 const finishTimeout = 10 * time.Second
 
 // refuse appends the entry of a refusal of the target with the cause, and

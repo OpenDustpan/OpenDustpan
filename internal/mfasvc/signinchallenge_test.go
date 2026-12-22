@@ -58,6 +58,11 @@ func (r *recordingStore) UseTicket(
 		return r.refuse
 	}
 
+	// The end of a sign-in outlives its client, so it needs a time limit.
+	if _, limited := ctx.Deadline(); !limited {
+		return errors.New("the context has no deadline")
+	}
+
 	if err := r.used.UseTicket(ctx, providerID, d, at, until); err != nil {
 		return fmt.Errorf("use the ticket: %w", err)
 	}

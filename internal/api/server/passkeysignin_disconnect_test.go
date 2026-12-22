@@ -216,3 +216,97 @@ func TestPasskeySignInOverTheBudgetIsRecorded(t *testing.T) {
 		})
 	}
 }
+
+// TestPasskeySignInOfAClientThatLeftAfterTheCheck sends good responses for a
+// client that closed its connection. The passkey is checked and the response
+// is used up, so the log shows the result: the refusal or the session.
+func TestPasskeySignInOfAClientThatLeftAfterTheCheck(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, code       string
+		status, failures int
+		breakGlass       bool
+		disabled         bool
+	}{
+		{"disabled person", errcode.MFASignInFailed, http.StatusUnauthorized, 1, false, true},
+		{"break-glass account with no reason", errcode.MFABreakGlassReasonRequired, http.StatusBadRequest, 0, true, false},
+		{"good sign-in", "", http.StatusNoContent, 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newPasskeySignInEnv(t)
+			if tc.disabled {
+				if err := e.f.store.DisablePrincipal(t.Context(), "prn-lena", disableEntry()); err != nil {
+					t.Fatalf("disable: %v", err)
+				}
+			}
+
+			cred := e.lena
+			if tc.breakGlass {
+				cred = e.ana
+			}
+
+			response, err := e.auth.Assert(cred, webauthntest.For(e.begin(t)))
+			if err != nil {
+				t.Fatalf("assert: %v", err)
+			}
+
+			mark := lastSequence(serverEntries(t, e.f.store))
+			rec := e.leave(t, signInFinishBody(t, response, ""), e.cookie)
+
+			if rec.Code != tc.status || e.failures.count() != tc.failures {
+				t.Fatalf("status = %d, body %s, failures = %d, want %d and %d",
+					rec.Code, rec.Body, e.failures.count(), tc.status, tc.failures)
+			}
+
+			fresh := entriesAfter(serverEntries(t, e.f.store), mark)
+			if tc.code != "" {
+				want(t, tc.name, rec, tc.status, tc.code)
+
+				if !hasRefusal(fresh) {
+					t.Errorf("entries = %+v, want the refusal", fresh)
+				}
+
+				return
+			}
+
+			for i := range fresh {
+				if fresh[i].Action == string(session.ActionSignIn) && fresh[i].Outcome == audit.OutcomeSuccess {
+					return
+				}
+			}
+
+			t.Errorf("entries = %+v, want the start of the session", fresh)
+		})
+	}
+}
+
+// TestPasskeySignInInvalidReasonIsNoFlood sends many ends with an invalid
+// reason and no start. They spend no unit of a budget, so the limiter of the
+// refusals bounds the entries: one for each address in the window.
+func TestPasskeySignInInvalidReasonIsNoFlood(t *testing.T) {
+	t.Parallel()
+
+	e := newPasskeySignInEnv(t)
+	mark := lastSequence(serverEntries(t, e.f.store))
+	body := signInFinishBody(t, []byte("{}"), "\u200b")
+
+	for _, remote := range []string{"198.51.100.7:4000", "203.0.113.9:4000"} {
+		e.remote = remote
+
+		for range 20 {
+			want(t, "invalid reason", e.post(t, signInFinishTarget, body, nil), http.StatusBadRequest,
+				errcode.MFABreakGlassReasonRequired)
+		}
+	}
+
+	if n := len(entriesAfter(serverEntries(t, e.f.store), mark)); n != 2 || e.freeRefusals(t, mark, "reason not valid") != 2 {
+		t.Errorf("entries = %d, want one for each of the 2 addresses", n)
+	}
+
+	if e.failures.count() != 0 {
+		t.Errorf("failures = %d, want 0", e.failures.count())
+	}
+}

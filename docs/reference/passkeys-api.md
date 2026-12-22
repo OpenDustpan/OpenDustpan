@@ -180,9 +180,12 @@ request: an IPv4 address, or the first 64 bits of an IPv6 address.
 The address is the client address that the server resolves, never the value of
 a request header from a peer that is not a trusted proxy.
 
-The server writes a denied audit entry for an address that a budget refuses. It
-writes one entry for each address in a minute, and the next entry holds the
-count of the refusals between them.
+Some refusals spend no unit of a budget: a budget that refuses the address, an
+invalid `reason`, a challenge cookie that the server cannot open during an outage,
+and a request of another site. For each of these causes, a server process writes
+at most one denied audit entry for an address in a minute, and the next entry
+holds the count of the refusals between them. When very many addresses send such
+requests, one entry can stand for a network of addresses.
 
 No limit counts the starts or the failures of all addresses together. An
 address that sent nothing gets its full budgets, whatever the other addresses
@@ -206,7 +209,8 @@ the reason and refuses a reason made entirely of spaces.
 The finish checks a `reason` that is not empty before it checks the passkey,
 for every account. An invalid reason gets the same 400 answer and a denied
 audit entry, also for an account that is not a break-glass account. This
-refusal does not count as a failed sign-in of the source address. An empty
+refusal does not count as a failed sign-in of the source address, so the limit
+of one entry in a minute applies to it. An empty
 `reason` passes this check, and only a break-glass account needs one.
 
 A good break-glass sign-in does these things in one database transaction:

@@ -32,9 +32,10 @@ package server
 // A failure of any check answers one text, so that the answer tells nothing
 // about a passkey or a person. Every refusal writes an audit entry: the
 // service writes the entry of a refusal that it makes, and this adapter writes
-// the entry of a refusal that it makes before the service runs. The refusals
-// of a budget and of a request of another site have one entry for each address
-// and window. A client that closes its connection stops no entry.
+// the entry of a refusal that it makes before the service runs. A refusal of
+// this adapter that spends no unit of a budget goes through the limiter of the
+// refusals, so that no client writes an entry with each request. A client that
+// closes its connection stops no entry.
 
 import (
 	"context"
@@ -64,11 +65,15 @@ const (
 	signInWebauthnBeginPath  = "/api/dustpan/v1/sign-in/passkey/begin"
 	signInWebauthnFinishPath = "/api/dustpan/v1/sign-in/passkey/finish"
 	signInWebauthnAuditActor = "sign-in:passkey"
-	// reasonOverBudget is the reason of the entry of an address over a budget,
-	// and overBudgetCode keeps its entry apart from the refusals of a request
-	// of another site, which have the same address and action.
-	reasonOverBudget = "too many passkey sign-ins from this address"
-	overBudgetCode   = "sign-in:passkey:budget"
+	// The reasons of the refusals that spend no unit of a budget. Each one has
+	// its own code, which keeps its entry apart from the other refusals of the
+	// same address.
+	reasonOverBudget   = "too many passkey sign-ins from this address"
+	overBudgetCode     = "sign-in:passkey:budget"
+	reasonBadReason    = "reason not valid"
+	badReasonCode      = "sign-in:passkey:reason"
+	reasonCookieOutage = "challenge cookie cannot be opened"
+	cookieOutageCode   = "sign-in:passkey:cookie"
 	// passkeySignInRefused is the audit action of a refusal that this adapter
 	// makes before the service of the passkeys runs.
 	passkeySignInRefused = "passkey.sign-in-refused"
@@ -195,23 +200,28 @@ func (h *Handler) admitPasskeyStart(ctx context.Context) error {
 	return nil
 }
 
-// refuseOverBudget answers err, the error of a budget of the address of r. A
-// source over its budget can send without end, so the limiter of the refusals
-// writes one entry for each address and window and counts the others: the
-// entries are no new flood.
+// refuseOverBudget answers err, the error of a budget of the address of r.
 func (h *Handler) refuseOverBudget(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, identity.ErrRateLimited) {
-		var p identity.Principal
-
-		p.Subject = signInWebauthnAuditActor
-
-		h.guard.RecordKeyed(r.Context(), r, p, denials.Denial{
-			Action: identity.Action(session.ActionSignIn), Object: identity.ServerObject(),
-			Reason: reasonOverBudget, ReasonWithin: nil, Window: 0,
-		}, denials.KeyHint{Code: overBudgetCode, ByClient: true})
+		h.recordFreeRefusal(r, reasonOverBudget, overBudgetCode)
 	}
 
 	h.writeError(r.Context(), w, err)
+}
+
+// recordFreeRefusal records a refusal that spends no unit of a budget. The
+// client can send such a request without end, so the limiter of the refusals
+// writes one entry for each client and code in a window and counts the others:
+// the entries are no flood. The entry outlives the request.
+func (h *Handler) recordFreeRefusal(r *http.Request, reason, code string) {
+	var p identity.Principal
+
+	p.Subject = signInWebauthnAuditActor
+
+	h.guard.RecordKeyed(r.Context(), r, p, denials.Denial{
+		Action: identity.Action(session.ActionSignIn), Object: identity.ServerObject(),
+		Reason: reason, ReasonWithin: nil, Window: 0,
+	}, denials.KeyHint{Code: code, ByClient: true})
 }
 
 // refusalAppendTimeout is the longest time that the append of a refusal takes.
@@ -277,7 +287,7 @@ func (h *Handler) openChallenge(r *http.Request) (signinchallenge.Claims, string
 	default:
 		h.logger.WarnContext(ctx, "open the challenge cookie", slog.String("error", err.Error()))
 
-		return none, "challenge cookie cannot be opened", errPasskeySignInUnavailable
+		return none, reasonCookieOutage, errPasskeySignInUnavailable
 	}
 }
 
@@ -438,26 +448,30 @@ func (h *Handler) readPasskeyFinish(
 	// characters, before the ceremony ends, and it does not rely on the
 	// check of the service. An empty reason passes here: only the service
 	// knows whether the account is a break-glass account that needs one.
-	// This refusal does not count as a failed sign-in: the begin budget of
-	// the address limits the retries, and the passkey was not checked.
+	// This refusal does not count as a failed sign-in, because the passkey was
+	// not checked. The limiter of the refusals bounds its entries.
 	if req.Reason != "" && audit.ValidateReason(req.Reason) != nil {
-		h.refusePasskeySignIn(w, r, "reason not valid", errBreakGlassReason)
+		h.recordFreeRefusal(r, reasonBadReason, badReasonCode)
+		h.writeError(ctx, w, errBreakGlassReason)
 
 		return req, none, false
 	}
 
 	start, cause, err := h.openChallenge(r)
-	if err != nil {
-		if errors.Is(err, errPasskeySignInFailed) {
-			h.signIn.passkeyFailures.Fail(ctx)
-		}
 
+	switch {
+	case err == nil:
+		return req, start, true
+	case errors.Is(err, errPasskeySignInFailed):
+		h.signIn.passkeyFailures.Fail(ctx)
 		h.refusePasskeySignIn(w, r, cause, err)
-
-		return req, none, false
+	default:
+		// The client did not cause the outage, so it spends no unit.
+		h.recordFreeRefusal(r, cause, cookieOutageCode)
+		h.writeError(ctx, w, err)
 	}
 
-	return req, start, true
+	return req, none, false
 }
 
 // completePasskey gives the passkey sign-in in to the sign-in service and

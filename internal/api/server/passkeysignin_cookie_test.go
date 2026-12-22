@@ -54,6 +54,24 @@ func (e *passkeySignInEnv) causeOf(t *testing.T, mark int64) string {
 	return ""
 }
 
+// freeRefusals returns how many entries after mark hold the refusal reason of
+// the limiter of the refusals.
+func (e *passkeySignInEnv) freeRefusals(t *testing.T, mark int64, reason string) int {
+	t.Helper()
+
+	n := 0
+
+	fresh := entriesAfter(serverEntries(t, e.f.store), mark)
+	for i := range fresh {
+		if fresh[i].Action == string(session.ActionSignIn) && fresh[i].Outcome == audit.OutcomeDenied &&
+			fresh[i].Subject == "sign-in:passkey" && strings.Contains(fresh[i].Reason, reason) {
+			n++
+		}
+	}
+
+	return n
+}
+
 // wantExpired fails the test unless rec deletes the challenge cookie.
 func wantExpired(t *testing.T, what string, rec *httptest.ResponseRecorder) {
 	t.Helper()
@@ -394,7 +412,7 @@ func TestPasskeySignInFailsClosedWithNoKeyRing(t *testing.T) {
 		seal, open          bool
 	}{
 		{name: "start", target: signInBeginTarget, cause: "challenge cannot be sealed", seal: true, open: false},
-		{name: "end", target: signInFinishTarget, cause: "challenge cookie cannot be opened", seal: false, open: true},
+		{name: "end", target: signInFinishTarget, cause: "", seal: false, open: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -416,6 +434,21 @@ func TestPasskeySignInFailsClosedWithNoKeyRing(t *testing.T) {
 
 			if got := e.causeOf(t, mark); got != tc.cause || e.failures.count() != 0 {
 				t.Errorf("cause = %q, failures = %d, want %q and 0", got, e.failures.count(), tc.cause)
+			}
+
+			if !tc.open {
+				return
+			}
+
+			// The outage spends no unit, so more ends of the client write no
+			// more entries.
+			for range 20 {
+				e.cookie = &http.Cookie{Name: signinchallenge.Cookie, Value: "any"}
+				want(t, tc.name, e.post(t, tc.target, body, nil), http.StatusServiceUnavailable, errcode.MFAUnavailable)
+			}
+
+			if n := e.freeRefusals(t, mark, "challenge cookie cannot be opened"); n != 1 {
+				t.Errorf("entries = %d, want 1", n)
 			}
 		})
 	}
