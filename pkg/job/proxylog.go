@@ -1,0 +1,305 @@
+package job
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/jobproxy"
+)
+
+// ProxyLogStep is the step name that the store gives to the chunks of a proxy
+// log. No step can have it, because the name of a step is never empty.
+const ProxyLogStep = ""
+
+// proxyLogReason is the reason of the audit entry of the proxy logs of a phase.
+const proxyLogReason = "proxy-phase-ended"
+
+// maxProxySession is the longest ID of a proxy session in a proxy log.
+const maxProxySession = 128
+
+// proxySessionBytes are the bytes of the ID of a proxy session.
+const proxySessionBytes = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+
+// ProxyLog is the log of the requests that the job proxy of one claim handled.
+type ProxyLog struct {
+	// Token is the token of the claim, and Owner is the subject that held it.
+	Token int64
+	Owner string
+	// Session is the ID of the proxy session.
+	Session string
+	// RulesDigest is the digest of the proxy rules that the job proxy applied.
+	RulesDigest string
+	OpenedAt    time.Time
+	// EndedAt is the time that the phase ended, or the zero time. The audit
+	// entry of the phase counts the log at this time, and only then.
+	EndedAt time.Time
+	// Counts are the requests in the stored chunks.
+	Counts jobproxy.RecordCounts
+	// Log is the log version that holds the chunks, or nil before the first
+	// one.
+	Log *LogRef
+}
+
+// ProxyLogOpen is what the open of a proxy log records.
+type ProxyLogOpen struct {
+	Session     string
+	RulesDigest string
+}
+
+// validate returns ErrInvalid for a session or a digest that is not valid. The
+// two values go to an audit entry.
+func (o ProxyLogOpen) validate() error {
+	if o.Session == "" || len(o.Session) > maxProxySession {
+		return fmt.Errorf("%w: a proxy session ID has 1 to %d bytes", ErrInvalid, maxProxySession)
+	}
+
+	if strings.ContainsFunc(o.Session, func(r rune) bool { return !strings.ContainsRune(proxySessionBytes, r) }) {
+		return fmt.Errorf("%w: a proxy session ID has letters, digits, '-' and '_'", ErrInvalid)
+	}
+
+	if !ValidHash(o.RulesDigest) {
+		return fmt.Errorf("%w: the digest of the proxy rules is not a SHA-256", ErrInvalid)
+	}
+
+	return nil
+}
+
+// ProxyAppend is one batch of records that a proxy session appends.
+type ProxyAppend struct {
+	Session string
+	// Seq is the number of the batch, from 0.
+	Seq   int
+	Batch jobproxy.RecordBatch
+	// MaxChunks and MaxBytes are the limits of the proxy log.
+	MaxChunks int
+	MaxBytes  int64
+}
+
+// ProxyRecorder is the port that stores the records of a job proxy. Each call
+// checks the claim, as a call of Recorder does: a claim that is not live is
+// ErrClaimLost.
+type ProxyRecorder interface {
+	// OpenProxyLog records that the proxy session of o runs under the claim c.
+	// A second call with the same values changes nothing. Another session under
+	// the same claim is ErrConflict, and a value that is not valid is
+	// ErrInvalid.
+	OpenProxyLog(ctx context.Context, c PhaseClaim, o ProxyLogOpen) error
+	// AppendProxyRecords stores the batch a.Seq. The same number with the same
+	// records changes nothing, and with other records it is ErrConflict. It
+	// returns ErrInvalid for a number that is not the next one, for an empty
+	// batch, for a batch above MaxLogChunk bytes, and for a session with no open
+	// proxy log under c. A batch above a limit is a LogCapError.
+	AppendProxyRecords(ctx context.Context, c PhaseClaim, a ProxyAppend) error
+}
+
+var _ ProxyRecorder = (*DurableRecorder)(nil)
+
+// openProxyLog returns the proxy log of the claim token in p that did not end,
+// or nil.
+func openProxyLog(p *Phase, token int64) *ProxyLog {
+	for i := range p.ProxyLogs {
+		if l := &p.ProxyLogs[i]; l.Token == token && l.EndedAt.IsZero() {
+			return l
+		}
+	}
+
+	return nil
+}
+
+// proxyLogVersion returns the log version with the ID version of a proxy log of
+// p, or nil.
+func proxyLogVersion(p *Phase, version string) *LogRef {
+	for i := range p.ProxyLogs {
+		if l := p.ProxyLogs[i].Log; l != nil && l.ID == version {
+			return l
+		}
+	}
+
+	return nil
+}
+
+// OpenProxyLogRecord applies the open o under the claim pc to j, at the time
+// now. It reports whether j changed. The rules are the ones of
+// ProxyRecorder.OpenProxyLog.
+func OpenProxyLogRecord(j *Job, pc *PhaseClaim, o ProxyLogOpen, now time.Time) (bool, error) {
+	// Defense in depth: the recorder checks the values too. This check stays so
+	// that another caller of the store cannot skip it.
+	if err := o.validate(); err != nil {
+		return false, err
+	}
+
+	if pc.Phase < 0 || pc.Phase >= len(j.Phases) {
+		return false, fmt.Errorf("%w: job %s has no phase %d", ErrInvalid, j.ID, pc.Phase)
+	}
+
+	p := &j.Phases[pc.Phase]
+
+	if l := openProxyLog(p, pc.Claim.Token); l != nil {
+		if l.Session == o.Session && l.RulesDigest == o.RulesDigest {
+			return false, nil
+		}
+
+		return false, fmt.Errorf("%w: claim %d has the proxy session %s", ErrConflict, pc.Claim.Token, l.Session)
+	}
+
+	p.ProxyLogs = append(p.ProxyLogs, ProxyLog{
+		Token: pc.Claim.Token, Owner: pc.Claim.Owner, Session: o.Session, RulesDigest: o.RulesDigest, OpenedAt: now,
+		EndedAt: time.Time{}, Counts: jobproxy.RecordCounts{Allowed: 0, Refused: 0}, Log: nil,
+	})
+
+	return true, nil
+}
+
+// CountProxyRecords adds the counts n of a confirmed chunk to the proxy log of
+// the claim in k. It does nothing for a chunk of a step log.
+func CountProxyRecords(j *Job, k StepKey, n jobproxy.RecordCounts) {
+	if k.Name != ProxyLogStep || k.Phase < 0 || k.Phase >= len(j.Phases) {
+		return
+	}
+
+	if l := openProxyLog(&j.Phases[k.Phase], k.Token); l != nil {
+		l.Counts.Allowed += n.Allowed
+		l.Counts.Refused += n.Refused
+	}
+}
+
+// EndProxyLogs ends the open proxy logs of the phase at index phase of j, at
+// the time now, and returns the audit entry of the phase. It returns nil when
+// the phase has no open proxy log, so a phase never gets a second entry.
+func EndProxyLogs(j *Job, phase int, now time.Time) *audit.Entry {
+	if phase < 0 || phase >= len(j.Phases) {
+		return nil
+	}
+
+	var (
+		total jobproxy.RecordCounts
+		last  *ProxyLog
+		ended int
+	)
+
+	for i := range j.Phases[phase].ProxyLogs {
+		l := &j.Phases[phase].ProxyLogs[i]
+		if !l.EndedAt.IsZero() {
+			continue
+		}
+
+		l.EndedAt = now
+		if l.Log != nil {
+			l.Log.ClosedAt = now
+		}
+
+		total.Allowed += l.Counts.Allowed
+		total.Refused += l.Counts.Refused
+		last = l
+		ended++
+	}
+
+	if last == nil {
+		return nil
+	}
+
+	entry := proxyEntry(j, phase, now, []audit.Change{
+		textChange("phase", string(j.Phases[phase].Kind)),
+		textChange("allowed", strconv.FormatInt(total.Allowed, 10)),
+		textChange("refused", strconv.FormatInt(total.Refused, 10)),
+		textChange("rulesDigest", last.RulesDigest),
+		textChange("sessions", strconv.Itoa(ended)),
+		textChange("lastSession", last.Session),
+	})
+
+	return &entry
+}
+
+// textChange returns the change of an entry that records a value.
+func textChange(key, value string) audit.Change {
+	return audit.Change{Key: key, Old: nil, New: value, Layer: "", TakesEffect: ""}
+}
+
+// proxyEntry returns the audit entry of the proxy logs of a phase. The server
+// writes it, because a phase can end with no live claim. It holds no host and
+// no path.
+func proxyEntry(j *Job, phase int, now time.Time, changes []audit.Change) audit.Entry {
+	unit := j.Spec.Unit
+
+	return audit.Entry{
+		At: now.UTC(), Namespace: unit.Namespace(), Subject: history.ServerSubject, IDPSubject: "", TokenID: "",
+		Action: string(ActionRunnerClaim), Object: unit.String(), Version: j.Phases[phase].Operation, ValuePath: "",
+		ValueCount: nil, Changes: changes, SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI,
+		Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: unit.UnitID(), PrevHash: "",
+		Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: audit.PrincipalKindService, JobID: string(j.ID),
+		Reason: proxyLogReason, Origin: nil,
+	}
+}
+
+// OpenProxyLog implements ProxyRecorder.
+func (r *DurableRecorder) OpenProxyLog(ctx context.Context, c PhaseClaim, o ProxyLogOpen) error {
+	if err := o.validate(); err != nil {
+		return err
+	}
+
+	kind, err := r.kindOf(ctx, c)
+	if err != nil {
+		return err
+	}
+
+	if gateErr := r.requireApplyClaim(ctx, c, kind); gateErr != nil {
+		return gateErr
+	}
+
+	return r.store.OpenProxyLog(ctx, c, o)
+}
+
+// AppendProxyRecords implements ProxyRecorder.
+func (r *DurableRecorder) AppendProxyRecords(ctx context.Context, c PhaseClaim, a ProxyAppend) error {
+	if a.Seq < 0 || a.Seq >= MaxLogChunks {
+		return fmt.Errorf("%w: batch number %d is not 0 to %d", ErrInvalid, a.Seq, MaxLogChunks-1)
+	}
+
+	lines, err := a.Batch.Lines()
+	if err != nil {
+		return fmt.Errorf("proxy records: %w", err)
+	}
+
+	if len(lines) == 0 {
+		return fmt.Errorf("%w: a batch of proxy records is empty", ErrInvalid)
+	}
+
+	read, err := readAppend(&chunkAppend{
+		step: ProxyLogStep, seq: a.Seq, chunk: bytes.NewReader(lines), caps: proxyCaps(&a), counts: a.Batch.Counts(),
+	})
+	if err != nil {
+		return err
+	}
+
+	j, err := r.jobOf(ctx, c)
+	if err != nil {
+		return err
+	}
+
+	if c.Phase < 0 || c.Phase >= len(j.Phases) {
+		return fmt.Errorf("%w: job %s has no phase %d", ErrNotFound, j.ID, c.Phase)
+	}
+
+	// Defense in depth: the handler takes the session from the credential, and
+	// the store finds the log by the token of the live claim. This check stays
+	// so that a session of another claim never writes to this log.
+	if l := openProxyLog(&j.Phases[c.Phase], c.Claim.Token); l == nil || l.Session != a.Session {
+		return fmt.Errorf("%w: the proxy session has no open proxy log under claim %d", ErrInvalid, c.Claim.Token)
+	}
+
+	return r.storeChunkOf(ctx, c, &j, read)
+}
+
+// proxyCaps returns the caps of a proxy log. The caps of the phase are for the
+// step logs only, so a step with a long log does not stop the records.
+func proxyCaps(a *ProxyAppend) *LogCaps {
+	const none = 1 << 62
+
+	return &LogCaps{ChunksPerStep: a.MaxChunks, BytesPerStep: a.MaxBytes, ChunksPerPhase: none, BytesPerPhase: none}
+}

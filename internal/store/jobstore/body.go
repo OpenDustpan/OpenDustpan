@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/jobproxy"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -112,6 +113,19 @@ type stepRecordBody struct {
 	RunAs *runAsBody `json:"runAs,omitempty"`
 }
 
+// proxyLogBody is the stored form of job.ProxyLog.
+type proxyLogBody struct {
+	Token       int64     `json:"token"`
+	Owner       string    `json:"owner"`
+	Session     string    `json:"session"`
+	RulesDigest string    `json:"rulesDigest"`
+	OpenedAt    time.Time `json:"openedAt"`
+	EndedAt     time.Time `json:"endedAt"`
+	Allowed     int64     `json:"allowed"`
+	Refused     int64     `json:"refused"`
+	Log         *logBody  `json:"log"`
+}
+
 // runAsBody is the stored form of job.RunAs.
 type runAsBody struct {
 	UID uint32 `json:"uid"`
@@ -180,18 +194,20 @@ type approvalBody struct {
 }
 
 type phaseBody struct {
-	Kind         string           `json:"kind"`
-	Operation    string           `json:"operation"`
-	Claims       int              `json:"claims"`
-	Refusals     int              `json:"refusals"`
-	Executor     string           `json:"executor"`
-	Steps        []stepRecordBody `json:"steps"`
-	StateVersion string           `json:"stateVersion"`
-	Plan         *planBody        `json:"plan"`
-	Gates        []gateBody       `json:"gates"`
-	Approvals    []approvalBody   `json:"approvals"`
-	StartedAt    time.Time        `json:"startedAt"`
-	FinishedAt   time.Time        `json:"finishedAt"`
+	Kind      string           `json:"kind"`
+	Operation string           `json:"operation"`
+	Claims    int              `json:"claims"`
+	Refusals  int              `json:"refusals"`
+	Executor  string           `json:"executor"`
+	Steps     []stepRecordBody `json:"steps"`
+	// ProxyLogs is absent from the body of a phase with no job proxy.
+	ProxyLogs    []proxyLogBody `json:"proxyLogs,omitempty"`
+	StateVersion string         `json:"stateVersion"`
+	Plan         *planBody      `json:"plan"`
+	Gates        []gateBody     `json:"gates"`
+	Approvals    []approvalBody `json:"approvals"`
+	StartedAt    time.Time      `json:"startedAt"`
+	FinishedAt   time.Time      `json:"finishedAt"`
 }
 
 type deliveryBody struct {
@@ -369,6 +385,45 @@ func decodeLog(b *logBody) *job.LogRef {
 	}
 }
 
+func encodeProxyLogs(in []job.ProxyLog) []proxyLogBody {
+	// Keep a nil slice for a phase with no proxy log, so that the decoded job
+	// equals the original.
+	if len(in) == 0 {
+		return nil
+	}
+
+	out := make([]proxyLogBody, 0, len(in))
+
+	for i := range in {
+		l := &in[i]
+		out = append(out, proxyLogBody{
+			Token: l.Token, Owner: l.Owner, Session: l.Session, RulesDigest: l.RulesDigest, OpenedAt: l.OpenedAt,
+			EndedAt: l.EndedAt, Allowed: l.Counts.Allowed, Refused: l.Counts.Refused, Log: encodeLog(l.Log),
+		})
+	}
+
+	return out
+}
+
+func decodeProxyLogs(in []proxyLogBody) []job.ProxyLog {
+	if len(in) == 0 {
+		return nil
+	}
+
+	out := make([]job.ProxyLog, 0, len(in))
+
+	for i := range in {
+		b := &in[i]
+		out = append(out, job.ProxyLog{
+			Token: b.Token, Owner: b.Owner, Session: b.Session, RulesDigest: b.RulesDigest, OpenedAt: b.OpenedAt,
+			EndedAt: b.EndedAt, Counts: jobproxy.RecordCounts{Allowed: b.Allowed, Refused: b.Refused},
+			Log: decodeLog(b.Log),
+		})
+	}
+
+	return out
+}
+
 func encodePlan(p *job.PlanRef) *planBody {
 	if p == nil {
 		return nil
@@ -449,6 +504,7 @@ func encodePhase(p *job.Phase) phaseBody {
 		Refusals:     p.Refusals,
 		Executor:     p.Executor,
 		Steps:        nil,
+		ProxyLogs:    encodeProxyLogs(p.ProxyLogs),
 		StateVersion: p.StateVersion,
 		Plan:         encodePlan(p.Plan),
 		Gates:        nil,
@@ -525,6 +581,7 @@ func storedGateScope(g *gateBody, unit identity.Object) (gate.Scope, bool) {
 func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 	out := job.Phase{
 		Kind: job.PhaseKind(b.Kind), Operation: b.Operation, Claims: b.Claims, Executor: b.Executor, Steps: nil,
+		ProxyLogs:    decodeProxyLogs(b.ProxyLogs),
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
 		FinishedAt: b.FinishedAt,
 		Refusals:   b.Refusals,

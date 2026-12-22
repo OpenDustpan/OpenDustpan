@@ -1557,6 +1557,15 @@ func copyJob(j *job.Job) job.Job {
 			}
 		}
 
+		out.Phases[i].ProxyLogs = slices.Clone(out.Phases[i].ProxyLogs)
+
+		for k := range out.Phases[i].ProxyLogs {
+			if l := out.Phases[i].ProxyLogs[k].Log; l != nil {
+				c := *l
+				out.Phases[i].ProxyLogs[k].Log = &c
+			}
+		}
+
 		if p := out.Phases[i].Plan; p != nil {
 			c := *p
 			c.Parts = slices.Clone(p.Parts)
@@ -1706,7 +1715,19 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 		return err
 	}
 
-	return m.afterChange(ctx, cur, next, c.Event)
+	if err := m.afterChange(ctx, cur, next, c.Event); err != nil {
+		return err
+	}
+
+	if next.Current == cur.Current && !next.State.Terminal() {
+		return nil
+	}
+
+	if e := job.EndProxyLogs(next, cur.Current, now); e != nil {
+		m.audit[e.Namespace] = append(m.audit[e.Namespace], *e)
+	}
+
+	return nil
 }
 
 // appendAudit appends e to the audit log of the namespace of the job stored,

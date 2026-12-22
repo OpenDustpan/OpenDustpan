@@ -91,19 +91,7 @@ func applyIn(ctx context.Context, tx Tx, c *job.Change, ns namespace.Name, readF
 
 	settle(&next, to, c, cur.Version, updated)
 
-	if err := closeLate(ctx, tx, &next, c.Event); err != nil {
-		return job.Job{}, err
-	}
-
-	if err := endOperation(ctx, tx, &cur, c); err != nil {
-		return job.Job{}, err
-	}
-
-	if err := bindClaim(ctx, tx, &cur, c); err != nil {
-		return job.Job{}, err
-	}
-
-	if err := afterChange(ctx, tx, &cur, &next, c.Event); err != nil {
+	if err := effects(ctx, tx, &transition{cur: &cur, next: &next, change: c}, rules.now); err != nil {
 		return job.Job{}, err
 	}
 
@@ -116,6 +104,53 @@ func applyIn(ctx context.Context, tx Tx, c *job.Change, ns namespace.Name, readF
 	}
 
 	return next, nil
+}
+
+// transition is the change of a job from cur to next.
+type transition struct {
+	cur, next *job.Job
+	change    *job.Change
+}
+
+// effects makes the writes that belong to the transition t, besides the row of
+// the job, in the transaction tx.
+func effects(ctx context.Context, tx Tx, t *transition, now time.Time) error {
+	cur, next, c := t.cur, t.next, t.change
+
+	if err := endProxyLogs(ctx, tx, cur, next, now); err != nil {
+		return err
+	}
+
+	if err := closeLate(ctx, tx, next, c.Event); err != nil {
+		return err
+	}
+
+	if err := endOperation(ctx, tx, cur, c); err != nil {
+		return err
+	}
+
+	if err := bindClaim(ctx, tx, cur, c); err != nil {
+		return err
+	}
+
+	return afterChange(ctx, tx, cur, next, c.Event)
+}
+
+// endProxyLogs ends the proxy logs of the phase that the change of cur to next
+// ends, and appends their audit entry in the transaction tx. A phase ends when
+// the job leaves it or when the job ends. A takeover or a release keeps the
+// phase, so its proxy logs stay open for the entry.
+func endProxyLogs(ctx context.Context, tx Tx, cur, next *job.Job, now time.Time) error {
+	if next.Current == cur.Current && !next.State.Terminal() {
+		return nil
+	}
+
+	entry := job.EndProxyLogs(next, cur.Current, now)
+	if entry == nil {
+		return nil
+	}
+
+	return tx.AppendAudit(ctx, []audit.Entry{*entry})
 }
 
 // changeIn makes the change c on next in the transaction tx with the rules

@@ -426,7 +426,11 @@ func (m *memDB) ReserveLogChunk(
 		}
 
 		log.ItemKey = key.ID
-		job.CreateLogRecord(&next, memKey(&pc, step), &log)
+
+		if createErr := job.CreateLogRecord(&next, memKey(&pc, step), &log); createErr != nil {
+			return job.ChunkPlan{}, fmt.Errorf("reserve log chunk: %w", createErr)
+		}
+
 		m.records.logs[plan.Version] = memLogEntry{job: next.ID, phase: pc.Phase, step: step, token: pc.Claim.Token}
 		m.records.chunks[plan.Version] = map[int]job.ChunkRow{}
 
@@ -510,10 +514,35 @@ func (m *memDB) ConfirmLogChunk(ctx context.Context, pc job.PhaseClaim, c job.Ch
 	m.records.chunks[c.Version][c.Seq] = row
 
 	if changed {
+		job.CountProxyRecords(&next, memKey(&pc, c.Step), c.Counts)
 		m.store(&next, time.Now().UTC())
 	}
 
 	return true, nil
+}
+
+// OpenProxyLog implements job.RecordStore.
+func (m *memDB) OpenProxyLog(ctx context.Context, pc job.PhaseClaim, o job.ProxyLogOpen) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	next, err := m.guard(ctx, pc)
+	if err != nil {
+		return err
+	}
+
+	now := time.Now().UTC()
+
+	changed, err := job.OpenProxyLogRecord(&next, &pc, o, now)
+	if err != nil {
+		return fmt.Errorf("open proxy log: %w", err)
+	}
+
+	if changed {
+		m.store(&next, now)
+	}
+
+	return nil
 }
 
 // gatePlan applies the rules of a plan write. For a stale plan it fails the
@@ -759,6 +788,12 @@ func (m *memDB) Log(_ context.Context, ns namespace.Name, version string) (job.A
 		return job.ArtifactRecord{}, job.ErrNotFound
 	}
 
+	if l := memProxyLog(&j.Phases[e.phase], &e, version); l != nil {
+		return job.ArtifactRecord{
+			Job: j.ID, Unit: j.Spec.Unit, Step: e.step, Plan: nil, Log: l, ChunkKeys: m.chunkKeys(version),
+		}, nil
+	}
+
 	for i := range j.Phases[e.phase].Steps {
 		r := &j.Phases[e.phase].Steps[i]
 		if r.Name == e.step && r.Token == e.token && r.Log != nil && r.Log.ID == version {
@@ -771,6 +806,20 @@ func (m *memDB) Log(_ context.Context, ns namespace.Name, version string) (job.A
 	}
 
 	return job.ArtifactRecord{}, job.ErrNotFound
+}
+
+// memProxyLog returns a copy of the log version in the proxy logs of p, or nil.
+func memProxyLog(p *job.Phase, e *memLogEntry, version string) *job.LogRef {
+	for i := range p.ProxyLogs {
+		r := &p.ProxyLogs[i]
+		if e.step == job.ProxyLogStep && r.Token == e.token && r.Log != nil && r.Log.ID == version {
+			l := *r.Log
+
+			return &l
+		}
+	}
+
+	return nil
 }
 
 // ArtifactNames implements job.ArtifactKeyStore.

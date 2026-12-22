@@ -64,48 +64,19 @@ func (f *redactionStoreFixture) RedactItem(
 func (f *redactionStoreFixture) SeedJob(t *testing.T, ns namespace.Name, id job.ID, versions []job.LogRef) {
 	t.Helper()
 
-	ctx := t.Context()
+	j := seedJob(t, ns, id, versions)
+	f.seedVersions(t, ns, &j, versions)
+}
 
-	stored, err := f.GetNamespace(ctx, ns)
-	if err != nil {
-		t.Fatalf("get namespace %s: %v", ns, err)
-	}
+// SeedProxyLog implements jobtest.RedactionStoreFixture.
+func (f *redactionStoreFixture) SeedProxyLog(t *testing.T, ns namespace.Name, id job.ID, version job.LogRef) {
+	t.Helper()
 
-	fence := stored.Fence()
-	unit := history.Unit{Namespace: ns, Tool: "opentofu", ID: "unt-store"}
-	at := time.Date(2026, time.October, 17, 9, 0, 0, 0, time.UTC)
+	j := seedJob(t, ns, id, []job.LogRef{version})
+	j.Phases[0].Steps = nil
+	j.Phases[0].ProxyLogs = []job.ProxyLog{jobtest.SeededProxyLog(version)}
 
-	for i := range versions {
-		ref, refErr := job.LogItem(unit, versions[i].ID).KeyRef()
-		if refErr != nil {
-			t.Fatalf("key ref of %s: %v", versions[i].ID, refErr)
-		}
-
-		k := secret.ItemKey{
-			CreatedAt: at, ShreddedAt: time.Time{}, Ref: ref, ID: versions[i].ItemKey, WrapperID: "builtin-1",
-			Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{1}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
-		}
-		if _, keyErr := f.CreateItemKey(ctx, k, fence); keyErr != nil {
-			t.Fatalf("create item key of %s: %v", versions[i].ID, keyErr)
-		}
-	}
-
-	f.makeUnitLive(t, ns)
-
-	if _, created, createErr := f.jobs.Create(ctx, seedJob(t, ns, id, versions), nil, fence, nil); createErr != nil ||
-		!created {
-		t.Fatalf("create job %s: created %v, error %v", id, created, createErr)
-	}
-
-	for i := range versions {
-		insertErr := f.ExecForTest(ctx,
-			`INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms)
-			 SELECT ?, n.id, ?, 0, 'plan', 1, 0 FROM namespaces AS n WHERE n.name = ?`,
-			versions[i].ID, string(id), ns.String())
-		if insertErr != nil {
-			t.Fatalf("insert log row of %s: %v", versions[i].ID, insertErr)
-		}
-	}
+	f.seedVersions(t, ns, &j, []job.LogRef{version})
 }
 
 // planRowBody is the JSON body of a plan row, with the field names that the job
@@ -304,6 +275,61 @@ func (f *redactionStoreFixture) AuditEntries(ctx context.Context, ns namespace.N
 	slices.SortFunc(out, func(a, b audit.Entry) int { return int(a.Sequence - b.Sequence) })
 
 	return out, nil
+}
+
+// seedVersions stores the job j, an item key record for each version, and the
+// lookup row of each version. The versions are of the step of j, or of its proxy
+// log when j has no step.
+func (f *redactionStoreFixture) seedVersions(t *testing.T, ns namespace.Name, j *job.Job, versions []job.LogRef) {
+	t.Helper()
+
+	step := job.ProxyLogStep
+	if len(j.Phases[0].Steps) > 0 {
+		step = j.Phases[0].Steps[0].Name
+	}
+
+	ctx := t.Context()
+
+	stored, err := f.GetNamespace(ctx, ns)
+	if err != nil {
+		t.Fatalf("get namespace %s: %v", ns, err)
+	}
+
+	fence := stored.Fence()
+	unit := history.Unit{Namespace: ns, Tool: "opentofu", ID: "unt-store"}
+	at := time.Date(2026, time.October, 17, 9, 0, 0, 0, time.UTC)
+
+	for i := range versions {
+		ref, refErr := job.LogItem(unit, versions[i].ID).KeyRef()
+		if refErr != nil {
+			t.Fatalf("key ref of %s: %v", versions[i].ID, refErr)
+		}
+
+		k := secret.ItemKey{
+			CreatedAt: at, ShreddedAt: time.Time{}, Ref: ref, ID: versions[i].ItemKey, WrapperID: "builtin-1",
+			Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{1}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
+		}
+		if _, keyErr := f.CreateItemKey(ctx, k, fence); keyErr != nil {
+			t.Fatalf("create item key of %s: %v", versions[i].ID, keyErr)
+		}
+	}
+
+	f.makeUnitLive(t, ns)
+
+	if _, created, createErr := f.jobs.Create(ctx, *j, nil, fence, nil); createErr != nil ||
+		!created {
+		t.Fatalf("create job %s: created %v, error %v", j.ID, created, createErr)
+	}
+
+	for i := range versions {
+		insertErr := f.ExecForTest(ctx,
+			`INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms)
+			 SELECT ?, n.id, ?, 0, ?, 1, 0 FROM namespaces AS n WHERE n.name = ?`,
+			versions[i].ID, string(j.ID), step, ns.String())
+		if insertErr != nil {
+			t.Fatalf("insert log row of %s: %v", versions[i].ID, insertErr)
+		}
+	}
 }
 
 // makeUnitLive makes the unit of the seeded jobs live in the inventory of the

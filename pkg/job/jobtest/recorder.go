@@ -33,6 +33,8 @@ type RecorderHarness struct {
 
 	// Recorder is the job.Recorder under test.
 	Recorder job.CheckedRecorder
+	// Proxy is the job.ProxyRecorder under test.
+	Proxy job.ProxyRecorder
 	// Reader is the job.ArtifactReader under test.
 	Reader job.ArtifactReader
 	// Records is the job.RecordStore under the recorder. The cases call its
@@ -196,7 +198,7 @@ func NewRecorderHarnessWithRetention(
 	}
 
 	return RecorderHarness{
-		Harness: parts.Harness, Recorder: rec, Reader: reader, Records: parts.Records, Blobs: parts.Blobs,
+		Harness: parts.Harness, Recorder: rec, Proxy: rec, Reader: reader, Records: parts.Records, Blobs: parts.Blobs,
 		ItemKeys:  parts.ItemKeys,
 		Retention: retention, Sealer: sealer,
 	}
@@ -225,7 +227,8 @@ func RunRecorder(t *testing.T, newHarness RecorderFactory) {
 	t.Helper()
 
 	cases := slices.Concat(stepCases(), claimRuleCases(), logCases(), logReadCases(), planCases(), planPartCases(),
-		planReadCases(), reserveBindingCases(), deliveryCases(), keyTxCases(), chunkKeyCases(), logCapCases())
+		planReadCases(), reserveBindingCases(), deliveryCases(), keyTxCases(), chunkKeyCases(), logCapCases(),
+		proxyLogCases())
 
 	runRecorderCases(t, newHarness, cases)
 
@@ -775,6 +778,11 @@ func writes() []write {
 			t.Helper()
 
 			return h.Recorder.Delivered(t.Context(), a.Claim, delivered("abc123", job.DeliveryDirectPush))
+		}},
+		{"OpenProxyLog", func(t *testing.T, h RecorderHarness, a *job.Assignment) error {
+			t.Helper()
+
+			return h.Proxy.OpenProxyLog(t.Context(), a.Claim, proxyOpen(sessionOne))
 		}},
 	}
 }
