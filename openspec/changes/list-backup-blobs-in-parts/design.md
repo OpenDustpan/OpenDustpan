@@ -207,8 +207,12 @@ The API: `manifest` in the answers of `GET /api/dustpan/v1/backups/{id}` and `GE
 | `blobCount`, `blobBytes` | - | number, bytes |
 | `damagedCount` | - | number |
 | `registryFileCount`, `registryFileBytes` | - | number, bytes |
+| `unverified` | the list | the list stays, with its limit of 10,000 |
+| `unverifiedCount` | - | number |
 
-The five new members have one rule: `manifest` always has each of them, also with the value 0. The Go fields have no `omitempty`, and the API description lists the five names under `required`. The console refuses a manifest without `damagedCount`.
+Next to `manifest`, the answer of `GET /api/dustpan/v1/backups/{id}` on main has `unverifiedKeyCount` and `unverifiedKeyLimit`. The answer of a restore has no such number. `unverifiedKeyCount` is removed, unless the console reads it, so that the number has one place. `unverifiedKeyLimit` stays.
+
+The six new members have one rule: `manifest` always has each of them, also with the value 0. The Go fields have no `omitempty`, and the API description lists the six names under `required`. The console refuses a manifest without `damagedCount`.
 
 A backup that has no manifest yet, for example one that runs or that failed, has no member `manifest` in its answer, as on main. It never has a `manifest` with zeros. So a zero always means a finished backup with no such object.
 

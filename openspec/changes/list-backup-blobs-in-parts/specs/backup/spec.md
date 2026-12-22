@@ -144,11 +144,11 @@ A restore SHALL pin the SHA-256 of the exact bytes of `manifest.json`, SHALL ref
 
 ### Requirement: Backup answers give numbers
 
-The answers of the read of a backup and of the read of a restore SHALL give the number and the bytes of the blobs and of the registry files and the number of the damaged blobs, and SHALL NOT give the entries of these lists. An answer with a manifest SHALL always hold `blobCount`, `blobBytes`, `damagedCount`, `registryFileCount` and `registryFileBytes`, also with the value 0. An answer for a backup that has no manifest SHALL NOT hold the member `manifest`.
+The answers of the read of a backup and of the read of a restore SHALL give the number and the bytes of the blobs and of the registry files and the number of the damaged blobs, and SHALL NOT give the entries of these lists. An answer with a manifest SHALL always hold `blobCount`, `blobBytes`, `damagedCount`, `registryFileCount`, `registryFileBytes` and `unverifiedCount`, also with the value 0. An answer for a backup that has no manifest SHALL NOT hold the member `manifest`.
 
 #### Scenario: Backup with no blob
-- **WHEN** a client reads a finished backup with no blob, no damaged blob and no registry file
-- **THEN** its `manifest` holds each of the five members with the value 0
+- **WHEN** a client reads a finished backup with no blob, no damaged blob, no registry file and no unverified key
+- **THEN** its `manifest` holds each of the six members with the value 0
 
 #### Scenario: Backup with no manifest
 - **WHEN** a client reads a backup that runs, or that failed before its manifest
