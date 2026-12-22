@@ -1387,7 +1387,7 @@ const pkg/launcher/stepchild.CheckoutOK untyped string = "ok"
 const pkg/launcher/stepchild.CheckoutTooLarge untyped string = "too-large"
 const pkg/launcher/stepchild.HelperLink untyped string = "terraform-credentials-dustpan"
 const pkg/launcher/stepchild.HelperSocket untyped string = "helper.sock"
-const pkg/launcher/stepchild.MaxCheckout time.Duration = 1800000000000
+const pkg/launcher/stepchild.MaxCheckout time.Duration = 600000000000
 const pkg/launcher/stepchild.MaxCheckoutAnswer untyped int = 65536
 const pkg/launcher/stepchild.MaxCheckoutReason untyped int = 1024
 const pkg/launcher/stepchild.MaxFileName untyped int = 63
@@ -8632,6 +8632,7 @@ var pkg/launcher/session.ErrSourceNotReady error
 var pkg/launcher/session.ErrUnavailable error
 var pkg/launcher/session.ErrVersionAhead error
 var pkg/launcher/session.ErrVersionUnsupported error
+var pkg/launcher/session.ErrWrite error
 var pkg/launcher/stepchild.ErrArgs error
 var pkg/launcher/stepchild.ErrCheckout error
 var pkg/launcher/stepchild.ErrEnvironment error

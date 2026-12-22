@@ -350,6 +350,7 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		checkout:        filepath.Join(workDir, "checkout"),
 		home:            filepath.Join(workDir, "home"),
 		tmp:             filepath.Join(workDir, "tmp"),
+		codeDir:         "",
 	}
 }
 

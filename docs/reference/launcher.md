@@ -114,22 +114,28 @@ once, closes the pipe, and never writes the token to its output or to a log.
 ### The code of a job
 
 When the assignment names a commit, the launcher gets the code before the first
-step. When it names none, the steps run in an empty checkout directory. A phase
+step. When it names none, the steps run in an empty checkout directory, and
+the log of the launcher says so. A phase
 that changes resources never runs with no code: the launcher ends it with the
 exit code 68.
 
 1. The launcher asks for the code at `GET /runner/v1/session/source`. While the
    server still gets it from the Git host, the launcher asks again after the
-   time of `Retry-After`. It waits at most 10 minutes for the code and its
-   bytes together.
+   time of `Retry-After`. The launcher has at most 10 minutes for this download
+   and the checkout together. When the time ends, the reason of the phase says
+   how much of it each part used.
 2. It writes the git pack to a file on the disk of the work directory. The file
    has no name, so no step can open it.
 3. It compares the commit, the size and the SHA-256 of the pack with the
    assignment and with the headers of the answer.
 4. It computes the ID of each object from its content, and checks each path,
    mode and symbolic link that the commit reaches. Then it writes the files to
-   the checkout, with no `.git` directory. This has at most 30 minutes. With a
+   the checkout, with no `.git` directory. With a
    step user, a child of the launcher does it as that user.
+5. It opens the directory of the code location in the checkout. The steps start
+   there. The directory of a step is relative to it. A directory that the commit
+   does not have, a file, or a link that leads out of the checkout ends the phase
+   before the first step, with the exit code 68.
 
 The launcher renews its claim during this work. A cancel, a lost claim or a stop
 of the launcher ends it. After any error, no step starts, and the reason of the

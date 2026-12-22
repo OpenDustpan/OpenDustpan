@@ -83,7 +83,7 @@ type Config struct {
 	// childExe is the program that starts as the step child. A test replaces it.
 	// Empty takes the launcher itself.
 	childExe string
-	// sourceLimit is the longest time for the source to come. A test sets it.
+	// sourceLimit is the longest time for the download and the checkout together. A test sets it.
 	// Zero takes runner.SourceWait.
 	sourceLimit time.Duration
 	// stepRootRandom is the source of the name of the step root. A test
@@ -161,6 +161,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		checkout:        "",
 		home:            "",
 		tmp:             "",
+		codeDir:         "",
 		identity:        stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: childExe},
 		stepRoot:        "",
 		stepRootDir:     nil,
@@ -377,6 +378,9 @@ type phaseRun struct {
 	checkout string
 	home     string
 	tmp      string
+	// codeDir is the directory of the code location, relative to the checkout.
+	// Empty is the top. enterCode sets it before the first step.
+	codeDir string
 	// identity is the checked user of the steps. It is the one field of the
 	// run that holds a user of a step.
 	identity stepIdentity

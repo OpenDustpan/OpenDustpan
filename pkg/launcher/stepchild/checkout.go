@@ -18,8 +18,9 @@ import (
 
 // Limits of the operation checkout.
 const (
-	// MaxCheckout is the longest time of the operation checkout.
-	MaxCheckout = 30 * time.Minute
+	// MaxCheckout is the longest time of the operation checkout. It is the time that
+	// a launcher has for the download and the checkout together.
+	MaxCheckout = 10 * time.Minute
 	// MaxCheckoutAnswer is the largest answer of the operation checkout.
 	MaxCheckoutAnswer = 64 << 10
 	// MaxCheckoutReason is the longest reason of an answer.
