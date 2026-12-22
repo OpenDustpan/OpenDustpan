@@ -304,6 +304,8 @@ func TestStartFailure(t *testing.T) {
 		{err: job.ErrInvalid, want: selfservice.StateFailed, final: true},
 		{err: job.ErrUnsupported, want: selfservice.StateFailed, final: true},
 		{err: fmt.Errorf("start: %w", runner.ErrPoolRequired), want: selfservice.StateFailed, final: true},
+		{err: fmt.Errorf("start: %w", job.ErrRefNotFound), want: selfservice.StateFailed, final: true},
+		{err: fmt.Errorf("start: %w", job.ErrSourceUnavailable), want: "", final: false},
 		{err: errDatabase, want: "", final: false},
 	}
 

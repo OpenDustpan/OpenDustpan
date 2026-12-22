@@ -271,14 +271,14 @@ func ExpiryOf(r *Revision, j *job.Job, now time.Time) (Expiry, error) {
 // StartFailure returns the state of a revision whose job start failed with
 // err, and false for an error that the start operation tries again: a
 // policy denial, a freeze and an agent denial reject the revision, and a
-// limit, a request that is not valid and an operation that the executor
-// does not support fail it.
+// limit, a request that is not valid, a ref that does not exist and an
+// operation that the executor does not support fail it.
 func StartFailure(err error) (RevisionState, bool) {
 	switch {
 	case errors.Is(err, job.ErrPolicyDenied), errors.Is(err, job.ErrFrozen), errors.Is(err, job.ErrAgentDenied):
 		return StateRejected, true
 	case errors.Is(err, job.ErrLimit), errors.Is(err, job.ErrInvalid), errors.Is(err, job.ErrUnsupported),
-		errors.Is(err, runner.ErrPoolRequired):
+		errors.Is(err, runner.ErrPoolRequired), errors.Is(err, job.ErrRefNotFound):
 		return StateFailed, true
 	default:
 		return "", false

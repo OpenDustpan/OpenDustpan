@@ -384,9 +384,14 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 	return classifyJobHold(err)
 }
 
-// classifyJobHold maps a freeze and a limit that hold a job back. An error
+// classifyJobHold maps a freeze and a limit that hold a job back, and a start
+// with no code. An error
 // that no case knows goes on to classifyApproval.
 func classifyJobHold(err error) (problem.Problem, bool) {
+	if p, ok := problem.JobCode(err); ok {
+		return p, true
+	}
+
 	switch {
 	case errors.Is(err, job.ErrFrozen), errors.Is(err, job.ErrFreezeActive):
 		return problem.Refused(err, http.StatusConflict, errcode.JobFrozen), true

@@ -586,6 +586,14 @@ func TestStartMapsTheErrorsOfTheService(t *testing.T) {
 		},
 		{job.ErrFrozen, http.StatusConflict, "job.frozen", "freeze"},
 		{job.ErrLimit, http.StatusTooManyRequests, "job.limit", "too many"},
+		{
+			&job.RefNotFoundError{Repository: "acme/infra", Ref: "gone"}, http.StatusUnprocessableEntity,
+			"job.ref-not-found", "the connection finds no ref",
+		},
+		{
+			&job.SourceUnavailableError{After: 0}, http.StatusServiceUnavailable, "job.source-unavailable",
+			"start the job again later",
+		},
 		{job.ErrKeyConflict, http.StatusUnprocessableEntity, "request.idempotency-key-reused", "key"},
 		{
 			&job.GateError{Gates: []job.EnforcedGate{

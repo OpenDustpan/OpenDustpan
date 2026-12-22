@@ -3582,8 +3582,10 @@
           "job.plan-changed",
           "job.plan-stale",
           "job.policy-denied",
+          "job.ref-not-found",
           "job.self-approval",
           "job.source-filter-unavailable",
+          "job.source-unavailable",
           "job.unsupported",
           "job.wrong-state",
           "journal.batch-invalid",
@@ -5106,6 +5108,9 @@
             "type": "string"
           },
           "revision": {
+            "type": "string"
+          },
+          "revisionSource": {
             "type": "string"
           },
           "source": {

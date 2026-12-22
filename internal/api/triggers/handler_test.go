@@ -565,6 +565,22 @@ func fireCases() []fireCase {
 		{"a freeze", ``, func(r *rig) { r.disp.err = job.ErrFrozen }, http.StatusConflict, "job.frozen", ""},
 		{"a limit", ``, func(r *rig) { r.disp.err = job.ErrLimit }, http.StatusTooManyRequests, "job.limit", ""},
 		{
+			"a ref that does not exist",
+			``,
+			func(r *rig) { r.disp.err = &job.RefNotFoundError{Repository: "acme/infra", Ref: "gone"} },
+			http.StatusUnprocessableEntity,
+			"job.ref-not-found",
+			"",
+		},
+		{
+			"a Git host that gives no answer",
+			``,
+			func(r *rig) { r.disp.err = &job.SourceUnavailableError{After: 0} },
+			http.StatusServiceUnavailable,
+			"job.source-unavailable",
+			"",
+		},
+		{
 			"a unit outside the fence with driver text",
 			``,
 			func(r *rig) {

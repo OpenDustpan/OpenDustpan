@@ -248,6 +248,14 @@ func TestStartCheckErrors(t *testing.T) {
 		{"fenced", namespace.ErrFenced, http.StatusConflict, "namespace.fenced"},
 		{"limit", job.ErrLimit, http.StatusTooManyRequests, "job.limit"},
 		{
+			"no such ref", &job.RefNotFoundError{Repository: "acme/infra", Ref: "gone"},
+			http.StatusUnprocessableEntity, "job.ref-not-found",
+		},
+		{
+			"no answer of the Git host", &job.SourceUnavailableError{After: 0},
+			http.StatusServiceUnavailable, "job.source-unavailable",
+		},
+		{
 			"policy denied that also wraps denied",
 			fmt.Errorf("%w: %w", identity.ErrDenied, job.ErrPolicyDenied),
 			http.StatusForbidden,
