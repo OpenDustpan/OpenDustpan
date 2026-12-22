@@ -3,7 +3,6 @@ package jobs_test
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,8 +12,6 @@ import (
 	"opendustpan.org/opendustpan/internal/tofuplan"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
-
-var updatePlanAnswers = flag.Bool("update-plan-answers", false, "write the golden files of the plan summary")
 
 // TestPlanSummaryAnswers compares the whole answer for a real plan of each tool
 // with a golden file. The console uses these files as its test data.
@@ -65,18 +62,12 @@ func TestPlanSummaryAnswers(t *testing.T) {
 func checkPlanAnswer(t *testing.T, golden string, got []byte) {
 	t.Helper()
 
-	if *updatePlanAnswers {
-		if err := os.WriteFile(golden, got, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
 	want, err := os.ReadFile(filepath.Clean(golden))
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	if !bytes.Equal(got, want) {
-		t.Errorf("the answer is not %s. Run this test with -update-plan-answers and read the change:\n%s", golden, got)
+		t.Errorf("the answer is not %s. If the change is correct, write this text to the file:\n%s", golden, got)
 	}
 }
