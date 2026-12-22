@@ -204,9 +204,14 @@ func (p writeBackPeople) onGitHub(ctx context.Context, ns namespace.Name, connec
 		return false, fmt.Errorf("read the registration: %w", err)
 	}
 
-	u, err := url.Parse(reg.BaseURL)
+	return conn.Kind == forge.KindGitHub && isGitHubAPI(reg.BaseURL), nil
+}
 
-	return err == nil && conn.Kind == forge.KindGitHub && u.Scheme == "https" && u.Host == githubAPIHost, nil
+// isGitHubAPI reports whether base is an address of the API of github.com.
+func isGitHubAPI(base string) bool {
+	u, err := url.Parse(base)
+
+	return err == nil && u != nil && u.Scheme == "https" && u.Host == githubAPIHost
 }
 
 // noReplyAddress returns the no-reply address of the account of l, or an empty
@@ -240,7 +245,7 @@ func newWriteBackPlanner(svc services, cfg *settings) (editPlanner, *writebacksv
 	}
 
 	executor, ok, err := newWriteBackExecutor(svc, cfg)
-	if err != nil || !ok {
+	if err != nil || !ok || executor == nil {
 		return p, nil, err
 	}
 
