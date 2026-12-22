@@ -729,6 +729,49 @@ func TestMigrationKeepsTheMarksOfAnotherWriter(t *testing.T) {
 	}
 }
 
+// TestMigrationKeepsALaterChange stops a worker between the entries of its
+// migration and its last write of the record. Another worker ends the
+// migration, and a person approves the opposite change, which also ends. The
+// first worker then continues. It must not store its old state.
+func TestMigrationKeepsALaterChange(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range []audit.ChainState{audit.ChainStateOn, audit.ChainStateOff} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeChain()
+			f.put(walkEntry(1))
+
+			later := recordOf(audit.ChainStateOff, 9)
+			if state == audit.ChainStateOff {
+				later = recordOf(audit.ChainStateOn, 9)
+			}
+
+			later.ChangedBy = "bob"
+
+			f.beforeSwap = func() {
+				// To on, the first write comes before the entries.
+				if state == audit.ChainStateOff || f.rec.State == audit.ChainStateOn && f.rec.ChangedBy == "alice" {
+					f.rec = later
+				}
+			}
+
+			change := audit.ChainChange{At: time.UnixMilli(5000).UTC(), By: "alice", To: state}
+			fences := []namespace.Fence{{Namespace: "acme", FailoverVersion: 0}}
+
+			err := audit.MigrateChain(t.Context(), f, fences, change)
+			if !errors.Is(err, audit.ErrChainRecordChanged) {
+				t.Errorf("migrate after a later change: err = %v, want ErrChainRecordChanged", err)
+			}
+
+			if f.rec != later {
+				t.Fatalf("record after the old migration = %+v, want the later change %+v", f.rec, later)
+			}
+		})
+	}
+}
+
 // TestUpdateChainRecordStops proves that an update whose writes always lose
 // ends with ErrChainRecordChanged, and that an error of the change stops it
 // with no write.

@@ -24,12 +24,12 @@ Errors the person may hit, and the one command that helps:
 ## What Changes
 
 - Each write of the audit chain record compares the stored record with the record that the writer read, in one statement. A start or a migration that loses reads again and decides again.
-- Each text field of an audit entry has a byte limit, so a complete entry has one.
+- Each text field of an audit entry has a byte limit.
 - The lease of a Pulumi update gets its times from the database clock. The read that decides the expiry returns the time of the database in the same statement.
 
 Out of scope:
 
-- Stored console sessions and stored sign-in requests. ADR 297 replaces both (see the ADR check).
+- Stored console sessions and stored sign-in requests. ADR 297 replaces both on purpose with sealed cookies on the clock of the issuer. #5622 carries that build, and a comment on #670 says so (see the ADR check).
 - The other expiry decisions. `design.md` lists each one with the clock that decides it.
 - The other items of #670.
 - Restore steps (`track-medium-low-items-several-durable-fenced-restore`).
@@ -64,7 +64,7 @@ These parts of the first version of this proposal need no change:
 - Quote (decision 1): "The issuer computes each deadline and each expiry from its own clock at the issue."
 - Quote (title of decision 23): "No session in the database or a backup."
 - Quote (status): "The state of a sign-in is in sealed cookies."
-- Effect: #670 item M23 also names sessions and sign-in requests. ADR 297 is newer than the item and replaces both stored rows with sealed cookies on the clock of the issuer. A move of the rows to the database clock would go against the direction of the owner, and the fresh sign-in check, which reads the access cookie on the clock of the instance, would then compare two clocks. So this change leaves them out. Until the cookies replace the rows, the operator keeps the clocks of the instances in sync, and the guide says so.
+- Effect: #670 item M23 also names sessions and sign-in requests. ADR 297 is newer than the item and replaces both stored rows with sealed cookies on the clock of the issuer. A move of the rows to the database clock would go against the direction of the owner, and the fresh sign-in check, which reads the access cookie on the clock of the instance, would then compare two clocks. So this change leaves them out. #5622 carries the build of the cookies. Until then, the operator keeps the clocks of the instances in sync, and the guide says so.
 - Conflict: none, because the two parts are out of scope.
 
 **ADR 298: PostgreSQL failover readiness** (not owner-tagged). Decisions 4 and 11 apply. Current rule: this ADR, with ADR 337.
