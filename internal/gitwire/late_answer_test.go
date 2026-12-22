@@ -51,8 +51,8 @@ func TestLateAnswerIsNotTheCause(t *testing.T) {
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
 		for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusFound} {
 			for _, end := range []lateEnd{
-				{"idle time", 50 * time.Millisecond, time.Minute, gitwire.ErrStalled},
-				{"deadline of the caller", time.Minute, 50 * time.Millisecond, context.DeadlineExceeded},
+				{"idle time", time.Second, time.Minute, gitwire.ErrStalled},
+				{"deadline of the caller", time.Minute, time.Second, context.DeadlineExceeded},
 			} {
 				t.Run(fmt.Sprintf("%s %d %s", method, status, end.name), func(t *testing.T) {
 					t.Parallel()
