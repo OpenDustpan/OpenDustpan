@@ -17,6 +17,8 @@
 - [ ] 2.3.1 Connect the inventory dependents route to the graph with caller access and unit facts. Check that the route counts hidden followers without returning their names and that the stack conflict names only readable followers.
   - [ ] Add a batch lookup for the owners of graph units that the caller can read.
   - [ ] Connect caller access and unit facts to the inventory dependents route and test visibility.
+  - [ ] Return firstSeen when the graph supplies the first observation time.
+  - [ ] Include other dependency evidence and verify completeness beyond declared followers.
 - [ ] 2.3.2 Implement workspace safe-delete on the TFE-compatible API. Check that both safe-delete routes refuse a declared follower with 409 and no names, and that DELETE stays forced. Cover the CLI paths in the end-to-end suite.
   - [ ] Read the current state version and distinguish no managed instances, managed instances present and unavailable evidence. `ReadWriteChange` compares addresses, including data sources. It can skip missing instance lists. An empty comparison cannot prove that the workspace is empty. Exclude data sources. Treat unknown formats, malformed state, client encryption and read failures as unavailable. Decide how to count deposed instances. Recheck the version at deletion.
 - [ ] 2.4 Verify the complete path from an automatic follows job to a source output read. See run-triggers task 2.0.
