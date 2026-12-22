@@ -205,7 +205,9 @@ func (u *unpacker) link(e entry, number int) error {
 // one of the operating system.
 func linkError(number int, err error) error {
 	var errno syscall.Errno
-	if errors.As(err, &errno) && !errors.Is(err, fs.ErrNotExist) {
+
+	bad := errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP)
+	if errors.As(err, &errno) && !bad {
 		return failedAt(number, err)
 	}
 

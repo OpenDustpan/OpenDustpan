@@ -325,6 +325,9 @@ func digestOf(raw []byte) string {
 	return digestPrefix + hex.EncodeToString(sum[:])
 }
 
+// errRead stands for the error that a source remembers.
+var errRead = errors.New("the read failed")
+
 // source remembers the error of its reader, so that a caller can tell a
 // failed read from data that is not valid.
 type source struct {
@@ -334,22 +337,17 @@ type source struct {
 
 func (s *source) Read(p []byte) (int, error) {
 	n, err := s.r.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) {
-		s.err = err
-	}
 
-	return n, readError(err)
-}
-
-// readError wraps an error of a reader. io.EOF stays as it is, because a caller
-// can compare it with ==.
-func readError(err error) error {
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, io.EOF):
-		return io.EOF
+	// Only io.EOF itself is the end. An error that wraps it is a failed read, so
+	// the caller gets an error that wraps nothing and takes the cause from err.
+	switch err {
+	case nil:
+		return n, nil
+	case io.EOF:
+		return n, io.EOF
 	default:
-		return fmt.Errorf("read: %w", err)
+		s.err = err
+
+		return n, errRead
 	}
 }

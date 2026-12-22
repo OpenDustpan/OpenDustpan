@@ -144,8 +144,8 @@ type archive struct {
 	dirs   []item
 	limits Limits
 	offset int64
-	// names is the size of all paths and targets. The manifest holds each one,
-	// so it is never smaller.
+	// names is the size of the paths and targets of all files and links. The
+	// manifest holds each one, so it is never smaller.
 	names int64
 	// count is the number of entries of every type.
 	count int
@@ -243,40 +243,58 @@ func (a *archive) add(hdr *tar.Header, content io.Reader) error {
 		}
 	}
 
+	// The tar reader gives a part of the text of the extended header. A copy lets
+	// go of the rest.
 	it := item{
-		Path: hdr.Name, Mode: modeFile, Size: hdr.Size, SHA256: "", Target: "", number: a.count, offset: a.offset,
+		Path: strings.Clone(hdr.Name), Mode: modeFile, Size: hdr.Size, SHA256: "", Target: "",
+		number: a.count, offset: a.offset,
 	}
 
-	a.names += int64(len(it.Path)) + int64(len(hdr.Linkname))
-	if a.names > a.limits.Manifest {
-		return tooLargeManifest(a.limits)
-	}
-
-	// Defense in depth: newTree checks each path and target too. The checks
-	// here stay, because they stop an entry before its content fills the spool.
 	switch hdr.Typeflag {
 	case tar.TypeReg:
-		if !validPath(it.Path) {
-			return badPath(ErrArchive, it.number)
-		}
-
 		return a.addFile(it, hdr.Mode, content)
 	case tar.TypeSymlink:
-		it.Mode, it.Target = modeSymlink, hdr.Linkname
-		if err := checkEntry(ErrArchive, it, a.limits); err != nil {
-			return err
-		}
+		it.Mode, it.Target = modeSymlink, strings.Clone(hdr.Linkname)
 
-		a.items = append(a.items, it)
+		return a.addLink(it)
 	case tar.TypeDir:
-		it.Path = strings.TrimSuffix(it.Path, "/")
-		if !validPath(it.Path) {
-			return refuse(ErrArchive, it.number, "is a directory that is not valid")
-		}
-
-		a.dirs = append(a.dirs, it)
+		return a.addDir(it)
 	default:
 		return refuse(ErrArchive, it.number, "is not a file, a directory or a symbolic link")
+	}
+}
+
+func (a *archive) addDir(it item) error {
+	it.Path = strings.TrimSuffix(it.Path, "/")
+	if !validPath(it.Path) || it.Size != 0 {
+		return refuse(ErrArchive, it.number, "is a directory that is not valid")
+	}
+
+	a.dirs = append(a.dirs, it)
+
+	return nil
+}
+
+func (a *archive) addLink(it item) error {
+	// Defense in depth: newTree checks each entry too. This check stays, because
+	// it stops the archive before more content fills the spool.
+	if err := checkEntry(ErrArchive, it, a.limits); err != nil {
+		return err
+	}
+
+	if err := a.addNames(it); err != nil {
+		return err
+	}
+
+	a.items = append(a.items, it)
+
+	return nil
+}
+
+func (a *archive) addNames(it item) error {
+	a.names += int64(len(it.Path) + len(it.Target))
+	if a.names > a.limits.Manifest {
+		return tooLargeManifest(a.limits)
 	}
 
 	return nil
@@ -286,6 +304,16 @@ func (a *archive) addFile(it item, mode int64, content io.Reader) error {
 	const ownerExecute = 0o100
 	if mode&ownerExecute != 0 {
 		it.Mode = modeExecutable
+	}
+
+	// Defense in depth: newTree checks each path too. This check stays, because
+	// it stops the archive before the content fills the spool.
+	if !validPath(it.Path) {
+		return badPath(ErrArchive, it.number)
+	}
+
+	if err := a.addNames(it); err != nil {
+		return err
 	}
 
 	// Defense in depth: newTree checks the two limits too. These checks stay,
@@ -377,7 +405,15 @@ func (c *capped) Read(p []byte) (int, error) {
 	c.left -= int64(n)
 	c.data = c.data || hasData(p[:n])
 
-	return n, readError(err)
+	if errors.Is(err, io.EOF) {
+		return n, io.EOF
+	}
+
+	if err != nil {
+		return n, fmt.Errorf("read: %w", err)
+	}
+
+	return n, nil
 }
 
 func (c *capped) startHeader() { c.used, c.inHeader, c.data = 0, true, false }
