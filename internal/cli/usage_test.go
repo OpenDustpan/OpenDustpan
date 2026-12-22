@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"flag"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -43,14 +44,20 @@ func TestARegisteredFlagHidesTheValueOfItsVariable(t *testing.T) {
 			texts := flag.NewFlagSet("text", flag.ContinueOnError)
 			s.String(texts, &text)
 
+			var looked string
+
+			lookups := flag.NewFlagSet("lookup", flag.ContinueOnError)
+			s.StringWith(lookups, &looked, os.LookupEnv)
+
 			lists := flag.NewFlagSet("list", flag.ContinueOnError)
 			s.List(lists, &list)
 
-			if !strings.Contains(text, usageCanary) || !strings.Contains(strings.Join(list, " "), usageCanary) {
+			if looked != text || !strings.Contains(text, usageCanary) ||
+				!strings.Contains(strings.Join(list, " "), usageCanary) {
 				t.Errorf("the flags read %q and %q, want the value of the variable", text, list)
 			}
 
-			for _, fs := range []*flag.FlagSet{texts, lists} {
+			for _, fs := range []*flag.FlagSet{texts, lookups, lists} {
 				if strings.Contains(usageOf(fs, fs.PrintDefaults), usageCanary) {
 					t.Errorf("the usage text of the %s flag shows the value of the variable", fs.Name())
 				}
@@ -68,7 +75,7 @@ func TestPrintDefaultsHidesTheValueOfAVariable(t *testing.T) {
 	database := cli.ByFlag("database")
 	fs.String(database.Flag, usageCanary, database.Help)
 
-	got := usageOf(fs, func() { cli.PrintDefaults(fs) })
+	got := usageOf(fs, func() { cli.PrintDefaults(fs, cli.Settings) })
 	if strings.Contains(got, usageCanary) || !strings.Contains(got, "-database") {
 		t.Errorf("PrintDefaults = %q, want the flag with no value", got)
 	}
