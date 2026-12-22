@@ -42,14 +42,20 @@ func CheckRunVariable(name string) error {
 func reservedVariables() []string {
 	return []string{
 		"PATH", "HOME", "TMPDIR", "SHELL", "ENV", "BASH_ENV", "IFS",
-		"NODE_OPTIONS", "PYTHONPATH", "PYTHONSTARTUP", "PERL5OPT", "RUBYOPT",
+		"NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PYTHONUSERBASE",
+		"PERL5OPT", "PERL5LIB", "PERLLIB", "PERL5DB", "RUBYOPT", "RUBYLIB",
+		"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "DOTNET_STARTUP_HOOKS", "GOFLAGS",
+		"GCONV_PATH", "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES",
 		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY",
 	}
 }
 
 // reservedVariablePrefixes are the first letters that CheckRunVariable refuses.
+// Git and OpenTofu read their configuration, and OpenTofu a program for its
+// credentials, from the directories that the XDG_ variables name.
 func reservedVariablePrefixes() []string {
 	return []string{
 		"LD_", "DYLD_", "GIT_", "SSH_", "TF_", "TOFU_", "PULUMI_", "DUSTPAN_", "OPENDUSTPAN_", "RUNNER_", "BASH_FUNC_",
+		"XDG_", "NPM_CONFIG_",
 	}
 }

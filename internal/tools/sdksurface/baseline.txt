@@ -754,6 +754,9 @@ pkg/profile: Evaluator is not reachable
 pkg/profile: Exports is not reachable
 pkg/profile: Issuer is not reachable
 pkg/profile: JWKS is not reachable
+pkg/profile: JobFile is not reachable
+pkg/profile: JobOpen is not reachable
+pkg/profile: JobValues is not reachable
 pkg/profile: NewProfile is not reachable
 pkg/profile: OpenContext is not reachable
 pkg/profile: OpenInput is not reachable
