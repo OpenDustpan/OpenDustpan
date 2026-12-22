@@ -35,6 +35,7 @@ type checkLiveStore struct {
 	keyErr       error
 	staged       backup.Summary
 	stageErr     error
+	discardErr   error
 	stageCalls   int
 	discardCalls int
 	present      bool
@@ -107,6 +108,11 @@ func (s *checkLiveStore) DiscardStaging(_ context.Context) error {
 	defer s.mu.Unlock()
 
 	s.discardCalls++
+
+	if s.discardErr != nil {
+		return s.discardErr
+	}
+
 	s.present = false
 
 	return nil
@@ -172,6 +178,7 @@ func newCheckSetup(t *testing.T) *checkSetup {
 		keyErr:       nil,
 		staged:       stagedSummary(t, manifest),
 		stageErr:     nil,
+		discardErr:   nil,
 		stageCalls:   0,
 		discardCalls: 0,
 		present:      false,
@@ -650,6 +657,30 @@ func TestCheckRestoreStageFailureRemovesStaging(t *testing.T) {
 	}
 
 	s.assertTargetIntact(t)
+}
+
+// TestCheckRestoreReportsAStagingAreaThatStays proves that a failed discard
+// after a failed check does not hide the cause: the error holds both, the
+// cause first, and says that the staging area can remain.
+func TestCheckRestoreReportsAStagingAreaThatStays(t *testing.T) {
+	t.Parallel()
+
+	s := newCheckSetup(t)
+	s.live.staged.WrapperIDs = []string{"kek-lost-1"}
+	s.live.discardErr = errStageBoom
+
+	_, _, err := s.check(t, testWrapper(), "")
+
+	missing, ok := errors.AsType[*backup.MissingKeysError](err)
+	if !ok || !errors.Is(err, secret.ErrWrapperMismatch) || !errors.Is(err, errStageBoom) {
+		t.Fatalf("err = %v, want the missing key and the failed discard", err)
+	}
+
+	text := err.Error()
+	if cause, stays := strings.Index(text, missing.Error()), strings.Index(text, "staging area may remain"); cause < 0 ||
+		stays < cause {
+		t.Fatalf("err = %q, want the cause and then the staging area that stays", text)
+	}
 }
 
 // TestCheckRefusesForeignDescriptorPath proves Check and CheckRestore refuse a

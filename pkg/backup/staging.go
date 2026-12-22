@@ -105,20 +105,12 @@ func CheckRestore(ctx context.Context, in CheckInput) (Summary, string, error) {
 	}
 
 	if keyErr := check.runRecords(ctx, staged.WrapperIDs); keyErr != nil {
-		// Best-effort cleanup: the staging area must go, and the error below
-		// names the cause.
-		_ = in.Live.DiscardStaging(context.WithoutCancel(ctx)) //nolint:errcheck // Best-effort cleanup.
-
-		return none, "", keyErr
+		return none, "", discardAfter(ctx, in.Live, keyErr)
 	}
 
 	if in.AfterStage != nil {
 		if afterErr := in.AfterStage(ctx); afterErr != nil {
-			// Best-effort cleanup: the staging area must go, and the error
-			// below names the cause.
-			_ = in.Live.DiscardStaging(context.WithoutCancel(ctx)) //nolint:errcheck // Best-effort cleanup.
-
-			return none, "", fmt.Errorf("check restore of backup %s: %w", in.ID, afterErr)
+			return none, "", discardAfter(ctx, in.Live, fmt.Errorf("check restore of backup %s: %w", in.ID, afterErr))
 		}
 	}
 
@@ -205,14 +197,23 @@ func stageBackup(
 		plan.opts,
 	)
 	if stageErr != nil {
-		// Best-effort cleanup after a failed stage: the staging area must go,
-		// and the error below already names the cause.
-		_ = live.DiscardStaging(context.WithoutCancel(ctx)) //nolint:errcheck // Best-effort cleanup.
-
-		return none, fmt.Errorf("check restore of backup %s: %w", id, stageErr)
+		return none, discardAfter(ctx, live, fmt.Errorf("check restore of backup %s: %w", id, stageErr))
 	}
 
 	return staged, nil
+}
+
+// discardAfter discards the staging area after a check that failed with
+// cause, also when ctx is canceled, and returns cause. When the discard fails
+// too, it returns both errors, cause first, so that the operator sees that the
+// staging area can remain.
+func discardAfter(ctx context.Context, live CheckStore, cause error) error {
+	if err := live.DiscardStaging(context.WithoutCancel(ctx)); err != nil {
+		return errors.Join(cause,
+			fmt.Errorf("discard staging area: %w (staging area may remain, discard it again)", err))
+	}
+
+	return cause
 }
 
 // discardSink is a sink that keeps no bytes: a summary reads the store through it.
