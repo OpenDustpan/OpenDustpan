@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/configedit"
-	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -47,7 +47,8 @@ type run struct {
 	// unrecorded is true while a commit can exist that the job does not name: from
 	// the start of a commit until a search says that there is none.
 	unrecorded bool
-	// late is true after a commit call with no clear answer. The Git host can make
+	// late is true after a commit call with no clear answer, also one that an
+	// earlier claim started a short time ago. The Git host can make
 	// that commit after the search, so the search does not clear unrecorded.
 	late bool
 }
@@ -233,13 +234,13 @@ func (r *run) commit(ctx context.Context) (forge.Commit, error) {
 			return c, err
 		}
 
-		if r.exhausted() {
+		if r.exhausted(nil) {
 			return c, failure{fmt.Sprintf("the server stopped %d times before it made the commit", r.phase().Claims-1)}
 		}
 	}
 
 	if err := r.begin(ctx); err != nil {
-		return forge.Commit{}, err
+		return r.landed(ctx, err)
 	}
 
 	for attempt := 1; ; attempt++ {
@@ -256,6 +257,29 @@ func (r *run) commit(ctx context.Context) (forge.Commit, error) {
 			return forge.Commit{}, waitErr
 		}
 	}
+}
+
+// inFlight reports whether a commit call of an earlier claim can still land.
+func (r *run) inFlight() bool {
+	return slices.ContainsFunc(r.phase().Steps, func(s job.StepRecord) bool {
+		return s.Name == job.WriteBackStepCommit && r.s.cfg.Now().Sub(s.StartedAt) < settleTime
+	})
+}
+
+// landed handles the error err of begin. The commit of an earlier claim can land
+// between the search and the checks, and the checks then see it as the change of
+// another person. So it searches one more time.
+func (r *run) landed(ctx context.Context, err error) (forge.Commit, error) {
+	if !r.late || lost(err) || errors.Is(err, errCanceled) {
+		return forge.Commit{}, err
+	}
+
+	c, findErr := r.find(ctx)
+	if errors.Is(findErr, forge.ErrNotFound) {
+		return forge.Commit{}, err
+	}
+
+	return c, findErr
 }
 
 // tryCommit asks the Git host one time for the commit. When the call fails and
@@ -547,11 +571,11 @@ func lost(err error) bool {
 func (r *run) end(ctx context.Context, err error) error {
 	untrusted := errors.Is(err, forge.ErrUntrustedCommit)
 
-	if err != nil {
+	if err != nil && !errors.Is(err, errCanceled) {
 		// The reason of the job has a fixed text. The class of the error helps the
 		// operator, and has no text of the Git host.
 		r.s.cfg.Logger.WarnContext(ctx, "write-back did not end well", slog.String("job", string(r.job.ID)),
-			slog.String("error", durable.ErrorClass(err)))
+			slog.String("error", errorClass(err)))
 	}
 
 	switch {
@@ -582,12 +606,14 @@ func (r *run) end(ctx context.Context, err error) error {
 	return r.finish(ctx, job.Outcome{Succeeded: false, Message: reason})
 }
 
-// exhausted reports whether the phase had too many claims. A short failure of a
-// store uses many claims, so the time since the first claim counts too.
-func (r *run) exhausted() bool {
+// exhausted reports whether the phase had too many claims to try again after
+// err. A short failure of a store uses many claims, so the time since the first
+// claim counts too. A panic comes from the job itself in most cases, so the time
+// does not help it.
+func (r *run) exhausted(err error) bool {
 	p := r.phase()
 
-	return p.Claims > maxClaims && r.s.cfg.Now().Sub(p.StartedAt) > giveUpAfter
+	return p.Claims > maxClaims && (errors.Is(err, errPanic) || r.s.cfg.Now().Sub(p.StartedAt) > giveUpAfter)
 }
 
 // reason returns the text for the job, and false when a next claim can help.
@@ -595,7 +621,7 @@ func (r *run) reason(err error) (string, bool) {
 	reason, final := reasonOf(err)
 
 	switch {
-	case !final && !r.exhausted():
+	case !final && !r.exhausted(err):
 		return "", false
 	case errors.Is(err, forge.ErrUntrustedCommit):
 		return reason, true
