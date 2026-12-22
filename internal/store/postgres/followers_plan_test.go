@@ -40,9 +40,9 @@ func TestListDeclaredFollowersOfSourcePlan(t *testing.T) {
 		`INSERT INTO namespaces (name, primary_installation, failover_version, created_at_ms, id)
 			SELECT 'plan-' || n, 'eu-west', 1, 0, 'ns-plan-' || n FROM generate_series(1, 200) AS n`,
 		`INSERT INTO triggers (namespace_id, id, unit_tool, unit_id, kind, preset, cron, source_namespace,
-				source_tool, source_unit_id, enabled, last_saver_subject, last_saver_id, created_at_ms, updated_at_ms)
+				source_tool, source_unit_id, enabled, last_saver_subject, last_saver_id, created_at_ms, updated_at_ms, paths)
 			SELECT 'ns-plan-' || n, 'trigger-' || k, 'opentofu', 'unit-' || k, 'follows', '', '', 'plan-' || n,
-				'pulumi', 'source-' || k, 1, 'user', 'user', 0, 0
+				'pulumi', 'source-' || k, 1, 'user', 'user', 0, 0, ''
 			FROM generate_series(1, 200) AS n, generate_series(1, 200) AS k`,
 		`ANALYZE triggers`,
 	} {

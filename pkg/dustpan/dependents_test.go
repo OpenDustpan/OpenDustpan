@@ -289,6 +289,7 @@ func runFollowers(t *testing.T, dialect, path string) {
 			Source:      graph.Unit{Namespace: "acme", Tool: "pulumi", ID: ids["source"]},
 			Enabled:     false,
 			Frequency:   trigger.Frequency{Preset: "", Cron: ""},
+			Paths:       trigger.StoredPaths(""),
 			LastSaver:   "operator",
 			RunAsID:     "",
 			LastSaverID: "prn-alice",
