@@ -3538,6 +3538,7 @@ func (pkg/accesstoken.Token).ExpiryWarningAt(now time.Time) pkg/accesstoken.Expi
 func (pkg/accesstoken.Token).IPAllowlist() pkg/ipallow.List
 func (pkg/accesstoken.Token).StatusAt(now time.Time) pkg/accesstoken.Status
 func (pkg/accesstoken.Token).WithIPAllowlist(list pkg/ipallow.List) pkg/accesstoken.Token
+func (pkg/audit.ChainMigration).Validate() error
 func (pkg/audit.ChainSetting).State() pkg/audit.ChainState
 func (pkg/audit.ChainSetting).String() string
 func (pkg/audit.CheckMark).Validate() error
@@ -4248,6 +4249,7 @@ func pkg/accesstoken.WithTokenAddress(ctx context.Context, addr net/netip.Addr, 
 func pkg/accesstoken/accesstokentest.AllowFixture(context.Context, pkg/access.ReachReads) error
 func pkg/accesstoken/accesstokentest.Run(t *testing.T, newStore pkg/accesstoken/accesstokentest.Factory)
 func pkg/audit.ChainSetEntry(caller pkg/audit.Entry, change pkg/audit.ChainChange) pkg/audit.Entry
+func pkg/audit.ChangeOf(rec pkg/audit.ChainRecord) pkg/audit.ChainChange
 func pkg/audit.ChannelFrom(ctx context.Context) pkg/audit.Channel
 func pkg/audit.CheckScopes(ctx context.Context, store pkg/audit.Store, scopes []pkg/namespace.Name) (int, error)
 func pkg/audit.CheckpointKey(epoch int64, scope pkg/namespace.Name, seq int64, attempt string) (pkg/blob.Key, error)
@@ -4265,7 +4267,7 @@ func pkg/audit.LogAgrees(ctx context.Context, store pkg/audit.ChainStore, scopes
 func pkg/audit.MarkerDone(last *pkg/audit.Entry, state pkg/audit.ChainState) bool
 func pkg/audit.MarshalCheckpoint(c pkg/audit.Checkpoint) ([]byte, error)
 func pkg/audit.MarshalEpoch(e pkg/audit.EpochRecord) ([]byte, error)
-func pkg/audit.MigrateChain(ctx context.Context, store pkg/audit.ChainStore, fences []pkg/namespace.Fence, change pkg/audit.ChainChange) error
+func pkg/audit.MigrateChain(ctx context.Context, store pkg/audit.ChainStore, fences []pkg/namespace.Fence, m pkg/audit.ChainMigration) error
 func pkg/audit.NewAttempt() (string, error)
 func pkg/audit.NewChainWalk(scope pkg/audit.ChainScope) *pkg/audit.ChainWalk
 func pkg/audit.NewCheckpoints(cfg pkg/audit.CheckpointsConfig) *pkg/audit.Checkpoints
@@ -4288,6 +4290,7 @@ func pkg/audit.WithChannel(ctx context.Context, c pkg/audit.Channel) context.Con
 func pkg/audit/audittest.All(tb testing.TB, s pkg/audit.Store, scope pkg/namespace.Name) []pkg/audit.Entry
 func pkg/audit/audittest.CheckEpochChangeStopsWrite(t *testing.T, s pkg/audit/audittest.EntryStore, blobs pkg/blob.Store)
 func pkg/audit/audittest.CheckShipperRefusesLeaselessStore(t *testing.T, s pkg/audit/audittest.FeedStore)
+func pkg/audit/audittest.Migrate(ctx context.Context, s pkg/audit.ChainStore, fences []pkg/namespace.Fence, change pkg/audit.ChainChange) error
 func pkg/audit/audittest.Run(t *testing.T, newStore pkg/audit/audittest.Factory)
 func pkg/audit/audittest.RunChain(t *testing.T, newStore pkg/audit/audittest.ChainFactory)
 func pkg/audit/audittest.RunEntryReader(t *testing.T, newStore pkg/audit/audittest.EntryFactory)
@@ -5876,6 +5879,7 @@ type pkg/accesstoken/accesstokentest.BaseStore interface{pkg/accesstoken.Store; 
 type pkg/accesstoken/accesstokentest.Factory func(t *testing.T) pkg/accesstoken/accesstokentest.Store
 type pkg/accesstoken/accesstokentest.Store interface{BreakRestores(ctx context.Context) error; CorruptTokenList(ctx context.Context, id string) error; HoldRestoreStart(ctx context.Context, id string) (commit func() error, err error); InsertRawRestore(ctx context.Context, id string, state string) error; InsertRawToken(ctx context.Context, t pkg/accesstoken.Token, d pkg/accesstoken.Digest) error; pkg/accesstoken/accesstokentest.BaseStore}
 type pkg/audit.ChainChange struct{At time.Time "json:\"at\""; By string "json:\"by\""; To pkg/audit.ChainState "json:\"to\""}
+type pkg/audit.ChainMigration struct{Change pkg/audit.ChainChange "json:\"change\""; Started pkg/audit.ChainChange "json:\"started\""}
 type pkg/audit.ChainRecord struct{ChangedAt time.Time; ChangedBy string; State pkg/audit.ChainState; Pending bool; EnteredMaintenance bool; MigratingAt time.Time; LogReplaced bool}
 type pkg/audit.ChainScope struct{Record pkg/audit.ChainRecord; Start int64}
 type pkg/audit.ChainSetting uint8
@@ -8159,6 +8163,7 @@ var pkg/audit.ErrInvalidCheckState error
 var pkg/audit.ErrInvalidEntry error
 var pkg/audit.ErrInvalidEpoch error
 var pkg/audit.ErrInvalidLeaseTiming error
+var pkg/audit.ErrInvalidMigration error
 var pkg/audit.ErrInvalidOrigin error
 var pkg/audit.ErrInvalidPage error
 var pkg/audit.ErrInvalidReason error

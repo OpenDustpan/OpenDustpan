@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"strconv"
@@ -81,6 +82,17 @@ func StoreRecord(ctx context.Context, s audit.ChainStore, rec audit.ChainRecord)
 	})
 
 	return err
+}
+
+// Migrate runs the migration of change in s, as after an approval of change on
+// the record that s holds.
+func Migrate(ctx context.Context, s audit.ChainStore, fences []namespace.Fence, change audit.ChainChange) error {
+	rec, err := s.ChainRecord(ctx)
+	if err != nil {
+		return fmt.Errorf("read the chain record: %w", err)
+	}
+
+	return audit.MigrateChain(ctx, s, fences, audit.ChainMigration{Change: change, Started: audit.ChangeOf(rec)})
 }
 
 // RunChain executes the conformance cases of audit.ChainStore and of the
@@ -216,7 +228,7 @@ func (tl *timeline) migrate(state audit.ChainState) {
 	fences := []namespace.Fence{tl.ns.Fence(), audit.ServerFence()}
 	change := audit.ChainChange{At: tl.tick(), By: "alice", To: state}
 
-	if err := audit.MigrateChain(tl.t.Context(), tl.s, fences, change); err != nil {
+	if err := Migrate(tl.t.Context(), tl.s, fences, change); err != nil {
 		tl.t.Fatalf("migrate the chain %s: %v", state, err)
 	}
 }

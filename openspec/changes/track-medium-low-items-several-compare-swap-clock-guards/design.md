@@ -7,7 +7,8 @@ Several instances share one database, and each has its own process clock. The sp
 1. **The port has no write of the chain record without a comparison.** `SwapChainRecord(ctx, old, next)` replaces `SaveChainRecord`. The statement is one `UPDATE` that compares every column. So a writer cannot forget the comparison.
 2. **Two ways to use it.** `audit.UpdateChainRecord` reads, calls a function and swaps, and does it again after a loss. A change of one field uses it. A decision that also reads the log or the operations runs through `auditChain.decide`, which runs the complete decision again after a loss. Both stop after 10 losses with `ErrChainRecordChanged`, so a start fails closed.
 3. **A migration keeps the marks of others.** The two writes of a migration keep `EnteredMaintenance` and `LogReplaced` of the record that they replace.
-4. **A migration never replaces a later change.** A migration reads the record before its first write. Each write then needs the state, the time and the person of that record or of its own change. Else a later approved change came between, and the migration ends with `ErrChainRecordChanged`, with no retry.
+4. **A migration never replaces a later change.** The approval puts two things into the input of the durable operation: the change, and the change that the record held at the approval (`audit.ChainMigration`). So the start of a run never comes from a read of the worker. Before each scope and at each write of the record, the record must hold one of these two. Else a later approved change came, and the migration ends with `ErrChainRecordChanged`, with no retry.
+   A migration to `on` holds its own time in `migrating_at` while it runs. So a record of its own change with no such time means that the change ended. The run then writes nothing, also when an instance waits for another change since then. After it, the server leaves maintenance mode only while no change waits.
 5. **A clear of the maintenance note keeps a wait.** The decision comes from the record that is stored at the write. A record that waits keeps its note.
 6. **The swap of a restore and a write of the record never overlap (PostgreSQL).** The swap copies the record into the restored schema. So a write takes the swap lock in shared form first, as a snapshot read does. It commits before the copy, or it waits for the end of the swap and then compares with the record of the restored schema. SQLite has the lock of the store.
 7. **The read that decides returns the clock.** `GetUpdate` reads the clock of the database in the statement that reads the row. The domain compares the expiry with that time. There is no second read and no other source: a failed statement gives no row and no time.
@@ -45,19 +46,17 @@ No table, route or CLI output changes.
 | Store, chain record | The comparison in the statement of the write. | Eight writers from one record have one winner. A difference in each field alone refuses the write. |
 | Server, chain record | A lost decision runs again from the new record. | A start that read "on" before another instance stored "off" keeps "off". |
 | Server, chain record | A clear of the note keeps a wait of another instance. | The other instance sets the wait before the clear writes. The wait and the note stay. |
-| Domain, chain record | A migration writes only over its own change or the record of its start. | A worker stops before its last write, and a later change ends. The later change stays. |
+| Domain, chain record | A migration writes only over its own running change or the change of the approval. | A worker stops before its first read, between two scopes or before its last write, and a later change ends. The later change stays, and no scope gets an entry. |
+| Domain, chain record | A run of an ended change writes nothing. | An instance waits for another change. The wait stays, for a change to `on` and to `off`. |
+| Server, chain record | A migration that lost does not run again. | A later change ends before the claim. The step runs one time, and the operation fails. |
+| Server, chain record | Maintenance mode stays while a change waits. | Another instance waits when a migration ends. Maintenance mode stays. |
 | Store, chain record | The swap lock in shared form (PostgreSQL). | A write during the swap of a restore is in the record after the swap, or it is refused. |
 | Server, chain record | The limit of the attempts. | A start whose writes all lose ends with an error and stores nothing. |
 | Domain, entry | The byte limit of each text field. | A field one byte over its limit refuses the entry, and the head stays. |
 | Domain, lease | The expiry against the time of the read. | A process clock one hour ahead or behind changes no answer. |
 | Store, lease | Each write checks the lease digest and the status in its transaction. | On main: `pkg/store/storetest/updates.go`. |
 
-Two windows of a stale migration worker stay, and each can lose a write (#5769). The durable operation ends the context of a worker before its claim expires, so a worker needs a stop of the process to reach them:
-
-- A worker that stops between its claim and its first read takes a later change as the record of its start. It then stores its old change over the later one.
-- A worker that continues after another worker ended the same change stores the record with no wait. So it clears a wait that an instance set in between.
-
-In both windows, an instance whose setting differs from the stored state refuses requests. A fix must check the claim of the operation in the transaction of each write.
+One window of a stale migration worker stays (#5769). The check of the record and the marker entry of one scope are two transactions. A worker that stops between the two, for longer than its claim, can write a start or an end entry in that one scope after a later change ended. It cannot change the record. The durable operation ends the context of a worker before its claim expires, so the process must stop to reach this. A complete fix checks the claim of the operation in the transaction of each marker entry.
 
 A lost swap is not a refusal of a caller, so it writes no denied entry. The start logs its error.
 

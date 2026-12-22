@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -150,7 +151,7 @@ func TestCheckStagedAuditChainAcceptsAScopeAfterTheChainWentOff(t *testing.T) {
 	}
 
 	fences := []namespace.Fence{audit.ServerFence(), {Namespace: "acme", FailoverVersion: 1}}
-	if err := audit.MigrateChain(t.Context(), s, fences, change); err != nil {
+	if err := audittest.Migrate(t.Context(), s, fences, change); err != nil {
 		t.Fatalf("migrate the chain: %v", err)
 	}
 
