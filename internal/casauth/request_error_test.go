@@ -23,8 +23,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
-// certMarker is a name that only the certificate of the hostile server holds.
-const certMarker = "marker-of-the-certificate"
+// certMarker is a name that only the certificate of the hostile server holds. It
+// has the text of a refused TLS version, so it must not give that advice.
+const certMarker = "marker protocol version not supported"
 
 // hostileServer is a TLS server whose certificate has a marker in each name. It
 // answers each request with the request line, which holds the ticket and the
@@ -56,7 +57,7 @@ func startHostile(t *testing.T, o hostileOptions) hostileServer {
 	template.Subject.CommonName, template.Subject.Organization = certMarker, []string{certMarker}
 	template.DNSNames = []string{certMarker + ".example"}
 	template.IPAddresses = []net.IP{o.ip}
-	template.NotBefore, template.NotAfter = o.notAfter.Add(-48*time.Hour), o.notAfter
+	template.NotBefore, template.NotAfter = time.Date(2019, 1, 1, 0, 0, 0, 0, time.UTC), o.notAfter
 	template.IsCA, template.BasicConstraintsValid = true, true
 
 	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
@@ -129,8 +130,7 @@ func echoRequestLine(conn net.Conn) {
 func finishAt(t *testing.T, srv hostileServer, pool *x509.CertPool) (session.Callback, error) {
 	t.Helper()
 
-	start := time.Now().Truncate(time.Millisecond)
-	now := func() time.Time { return start }
+	now := func() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) }
 	good := castest.New(t, castest.Config{Now: now, RedirectTo: "", SlowFor: 0})
 
 	cfg := baseConfig(good, sessiontest.NewMemoryTickets(now), &atomic.Bool{}, now)
@@ -181,7 +181,9 @@ func TestFinishErrorHasAFixedText(t *testing.T) {
 	t.Parallel()
 
 	loopback, other := net.IPv4(127, 0, 0, 1), net.IPv4(192, 0, 2, 1)
-	later, before := time.Now().Add(24*time.Hour), time.Now().Add(-time.Hour)
+	// The TLS client compares the certificate with the wall clock, so the dates are
+	// far from every run of this test.
+	later, before := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 
 	for _, tc := range []struct {
 		name    string

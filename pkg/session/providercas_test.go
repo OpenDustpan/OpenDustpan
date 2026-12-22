@@ -179,6 +179,9 @@ func casBindingProvider(serverURL, attribute string) session.Provider {
 	}
 }
 
+// casBoundAt is the time of each bind of the tests.
+func casBoundAt() time.Time { return time.Date(2026, time.October, 16, 9, 0, 0, 0, time.UTC) }
+
 // TestBindProvidersCAS proves that a CAS provider ID stays with its server and
 // its subject attribute: another form of the same URL is the same server, and
 // another server or attribute is refused.
@@ -199,7 +202,7 @@ func TestBindProvidersCAS(t *testing.T) {
 	} {
 		p := casBindingProvider(tc.url, tc.attribute)
 
-		err := session.BindProviders(t.Context(), store, []session.Provider{p}, time.Now())
+		err := session.BindProviders(t.Context(), store, []session.Provider{p}, casBoundAt())
 		if !errors.Is(err, tc.want) {
 			t.Errorf("bind %s with %s = %v, want %v", tc.url, tc.attribute, err, tc.want)
 		}
@@ -223,7 +226,7 @@ func TestBindProvidersRefusesACASProviderThatIsNotValid(t *testing.T) {
 	} {
 		store := &memoryProviders{err: nil, issuers: map[string]string{}}
 
-		err := session.BindProviders(t.Context(), store, []session.Provider{p}, time.Now())
+		err := session.BindProviders(t.Context(), store, []session.Provider{p}, casBoundAt())
 		if err == nil || !errors.Is(err, session.ErrInvalidProvider) || strings.Contains(err.Error(), "p@") {
 			t.Errorf("bind %q with %q = %v, want ErrInvalidProvider with no password", p.CASServerURL,
 				p.CASSubjectAttribute, err)

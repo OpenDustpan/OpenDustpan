@@ -414,18 +414,21 @@ func requestError(err error) error {
 		err = urlErr.Err
 	}
 
+	// The class of a refused TLS version comes from the text of the error, and the
+	// CAS server chooses the names in its certificate. So the certificate comes
+	// first: a name in it can never give the advice to allow an older TLS version.
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return certificateError(err)
+	}
+
 	// The cause of a refused TLS version can be a *net.OpError, so this class
-	// comes first. If not, the error loses the setting that helps.
+	// comes before it. If not, the error loses the setting that helps.
 	if errors.Is(err, tlspolicy.ErrVersionRefused) {
 		return errTLSVersion
 	}
 
 	if refused, ok := errors.AsType[*net.OpError](err); ok {
 		return refused
-	}
-
-	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
-		return certificateError(err)
 	}
 
 	timeout, ok := errors.AsType[net.Error](err)
@@ -471,11 +474,28 @@ func answerOf(body []byte) (Response, error) {
 	switch {
 	case parsed.Success:
 		return parsed, nil
-	case parsed.FailureCode == "INTERNAL_ERROR":
+	case parsed.FailureCode == codeInternalError:
 		return Response{}, fmt.Errorf("%w: the CAS server answered %s", session.ErrMethodUnavailable,
-			parsed.FailureCode)
+			codeInternalError)
 	default:
-		return Response{}, fmt.Errorf("%w: the CAS server answered %s", session.ErrMethodRejected, parsed.FailureCode)
+		return Response{}, fmt.Errorf("%w: the CAS server answered %s", session.ErrMethodRejected,
+			knownCode(parsed.FailureCode))
+	}
+}
+
+// codeInternalError is the failure code of a fault in the CAS server.
+const codeInternalError = "INTERNAL_ERROR"
+
+// knownCode returns code when the CAS protocol defines it, and a fixed text for
+// any other code. The CAS server chooses the code, and a hostile one can put the
+// ticket in it, so another code never goes to the log.
+func knownCode(code string) string {
+	switch code {
+	case "INVALID_REQUEST", "INVALID_TICKET_SPEC", "UNAUTHORIZED_SERVICE", "UNAUTHORIZED_SERVICE_PROXY",
+		"INVALID_PROXY_CALLBACK", "INVALID_TICKET", "INVALID_SERVICE":
+		return code
+	default:
+		return "a code that the CAS protocol does not define"
 	}
 }
 

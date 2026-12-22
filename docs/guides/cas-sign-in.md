@@ -72,7 +72,7 @@ The state is a random value of each sign-in. It binds the ticket to the
 browser that started the sign-in. Register a service pattern that allows
 this URL with any value of `state`. For example, in a service registry of
 the CAS server, use a pattern such as
-`^https://dustpan\.example/api/server/sign-in/corp/callback\?state=.*$`.
+`^https://dustpan\.example/api/server/sign-in/campus/callback\?state=.*$`.
 
 The server never reads the service URL from a request. It builds the URL
 again when it checks the ticket. A ticket that the CAS server issued for
@@ -161,7 +161,7 @@ the future.
 | --- | --- |
 | Size of the answer | 64 KiB |
 | Depth of the XML elements | 64 |
-| Time of the check | 10 seconds |
+| Time of the check | 30 seconds |
 | Redirects | none |
 
 The server refuses an answer with a document type declaration (DTD), an
@@ -195,8 +195,13 @@ curl https://dustpan.example/api/server/sign-in-providers/campus \
   -H "Authorization: Bearer $TOKEN"
 ```
 
-When you remove a range that a provider needs, a sign-in through the provider
-answers 502, and the log names the refused address.
+A range outside the private-network addresses opens nothing, although the list
+shows it.
+
+When you remove a range that a provider needs, each sign-in through the provider
+fails. With an IP address in `cas.serverURL`, the start answers 502. With a host
+name, the browser goes to the CAS server first, and the callback then answers
+400. The log names the refused address.
 
 The server checks the certificate of the CAS server against the system roots
 and the host name of the URL. It requires TLS 1.3 by default. For a CAS server
