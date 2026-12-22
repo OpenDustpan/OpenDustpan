@@ -2161,6 +2161,7 @@ func mustRefuseUnchanged(t *testing.T, setup *restoreServiceSetup, id backup.Res
 
 	entry := last[len(last)-1]
 	if entry.Outcome != audit.OutcomeDenied || !strings.Contains(entry.Reason, "current access tables") ||
+		!strings.Contains(entry.Reason, "read the restore for the namespaces") ||
 		strings.Contains(entry.Reason+entry.Object, "acme") {
 		t.Errorf("last audit entry = %+v, want denied with a reason that names no namespace", entry)
 	}

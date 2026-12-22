@@ -208,7 +208,8 @@ func TestCheckRefusesAnotherEntity(t *testing.T) {
 				return
 			}
 
-			if !errors.Is(err, backup.ErrRestoreAccessMismatch) || !strings.Contains(err.Error(), tc.want) {
+			if err == nil || !errors.Is(err, backup.ErrRestoreAccessMismatch) ||
+				!strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("check = %v, want ErrRestoreAccessMismatch with %q", err, tc.want)
 			}
 		})

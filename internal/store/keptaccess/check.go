@@ -146,7 +146,7 @@ func (r keptRefs) namespacesOf(column Column) (map[string]bool, bool, error) {
 	case NamespaceID:
 		return r.ids, true, nil
 	case NoRef, KeptRow, GrantObject:
-		return nil, false, nil
+		return map[string]bool{}, false, nil
 	default:
 		return nil, false, fmt.Errorf("check the kept access rows, column %s.%s has no kind: %w",
 			column.Table, column.Name, backup.ErrExportRead)

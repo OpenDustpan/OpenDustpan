@@ -415,7 +415,7 @@ func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end,
 // refusalAccessMismatch is the reason of the end entry of a restore that
 // ErrRestoreAccessMismatch stopped.
 const refusalAccessMismatch = "the backup was refused: it does not agree with the current access tables, " +
-	"which this restore keeps"
+	"which this restore keeps; read the restore for the namespaces"
 
 // refusalReason returns the reason of the end entry of a restore that cause
 // stopped: the text of the rule when a rule refused the backup, and empty for
