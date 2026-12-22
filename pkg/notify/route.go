@@ -636,6 +636,9 @@ const (
 	ActionReadUnit = "unit:read"
 	// ActionReadJob is the action to read the jobs of a unit.
 	ActionReadJob = "job:read"
+	// ActionManagePrincipalTokens is the action to list the access tokens of
+	// the service principals of a namespace.
+	ActionManagePrincipalTokens = "namespace:manage-principal-tokens"
 	// ActionObserve is the read action on the server scope.
 	ActionObserve = "server:observe"
 	// ActionManage is the action to manage the notifications of a
@@ -649,12 +652,13 @@ const (
 // ScopeActions returns the actions on the scope of n that a principal
 // needs to read n, in addition to the read action of its object: the read
 // action of the scope; for a cost or budget notification also
-// ActionReadCost; and for a notification of NotificationsObject of the
-// scope also the action to manage the notifications of the scope. So a
-// cost estimate or a budget threshold reaches no list, subscription or
-// notice of a principal that cannot read costs, and a notice about the
-// sinks and subscriptions of a scope reaches only a principal that can
-// manage them.
+// ActionReadCost; for a warning about a token of a service principal also
+// ActionManagePrincipalTokens, the action that lists these tokens; and for a
+// notification of NotificationsObject of the scope also the action to manage
+// the notifications of the scope. So a cost estimate or a budget threshold
+// reaches no list, subscription or notice of a principal that cannot read
+// costs, and a notice about the sinks and subscriptions of a scope reaches
+// only a principal that can manage them.
 func ScopeActions(n Notification) []string {
 	settings := n.Object == NotificationsObject(n.Scope)
 
@@ -667,6 +671,8 @@ func ScopeActions(n Notification) []string {
 		return []string{ActionRead, ActionManage}
 	case n.Type == CostEstimated || n.Type == BudgetThreshold:
 		return []string{ActionRead, ActionReadCost}
+	case n.Type == ServiceTokenExpiryWarning:
+		return []string{ActionRead, ActionManagePrincipalTokens}
 	default:
 		return []string{ActionRead}
 	}

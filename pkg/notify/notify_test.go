@@ -1053,6 +1053,10 @@ func TestScopeActions(t *testing.T) {
 		{"a job notification", withType(notify.JobFailed, shopScope), "[namespace:read]"},
 		{"a cost estimate", withType(notify.CostEstimated, shopScope), "[namespace:read namespace:read-cost]"},
 		{"a budget threshold", withType(notify.BudgetThreshold, shopScope), "[namespace:read namespace:read-cost]"},
+		{
+			"a warning about a service token", withType(notify.ServiceTokenExpiryWarning, shopScope),
+			"[namespace:read namespace:manage-principal-tokens]",
+		},
 		{"a notification of the server", withType(notify.SubscriptionSuspended, serverScope), "[server:observe]"},
 		{
 			"a notice about the notifications of a namespace",
