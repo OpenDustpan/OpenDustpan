@@ -7,6 +7,7 @@ import (
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/webauthntest"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -229,11 +230,15 @@ func TestFirstPasskeyOfBreakGlassIsRefused(t *testing.T) {
 	var glass principal.Principal
 	glass.ID, glass.Kind, glass.BreakGlass = alice, principal.KindPerson, true
 
+	demo := glass
+	demo.BreakGlass, demo.Subject = false, principal.DemoSubject
+
 	for name, tc := range map[string]struct {
 		persons fixedPerson
 		want    error
 	}{
 		"break-glass account":  {persons: fixedPerson{err: nil, person: glass}, want: mfasvc.ErrBreakGlassFactor},
+		"demo person":          {persons: fixedPerson{err: nil, person: demo}, want: localuser.ErrDemoFixed},
 		"the persons are down": {persons: fixedPerson{err: errStoreDown, person: glass}, want: mfa.ErrUnavailable},
 	} {
 		t.Run(name, func(t *testing.T) {

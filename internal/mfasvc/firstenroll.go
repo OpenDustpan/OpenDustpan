@@ -5,7 +5,9 @@ import (
 	"fmt"
 
 	"opendustpan.org/opendustpan/internal/stepup"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // FirstEnrollment lets a person with no second factor add the first one with an
@@ -82,6 +84,12 @@ func (s *Service) checkProof(ctx context.Context, a *Actor, refused target) erro
 	// not rely on them.
 	if p.BreakGlass {
 		return s.refuse(ctx, a.Entry, refused, "the person is a break-glass account", ErrBreakGlassFactor)
+	}
+
+	// Defense in depth: the stores refuse a code and a passkey of the demo
+	// person too, whose password is public. This check does not rely on them.
+	if p.Subject == principal.DemoSubject {
+		return s.refuse(ctx, a.Entry, refused, "the person is the demo person", localuser.ErrDemoFixed)
 	}
 
 	return nil
