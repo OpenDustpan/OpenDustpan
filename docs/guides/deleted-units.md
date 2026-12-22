@@ -64,9 +64,10 @@ workspace.
 ```
 
 The server counts the resources that the state lists. It does not look at the
-cloud. When someone already deleted the resources by hand, run `tofu destroy` too:
-OpenTofu finds that they are gone and writes a state without them. Then delete the
-workspace.
+cloud. When someone already deleted the resources by hand, run
+`tofu apply -refresh-only` first. OpenTofu compares the state with the cloud, shows
+the resources that are gone, and writes a state without them after you answer `yes`.
+Then delete the workspace.
 
 The server counts the resources of the current state for each delete. It keeps no
 count. When it cannot read the state, it needs `unit:delete-forced` too. This is
@@ -76,8 +77,9 @@ with no `-force`. `tofu destroy` does not help here. Ask an admin to delete the
 workspace.
 
 An accepted delete of a workspace with resources, or with a state that the server
-cannot read, writes its audit entry with the action `unit:delete-forced`. The delete of a workspace with no resources needs
-`unit:manage` only, and its entry has the action `unit:manage`.
+cannot read, writes its audit entry with the action `unit:delete-forced`. The
+delete of a workspace with no resources needs `unit:manage` only, and its entry has
+the action `unit:manage`.
 
 When a run writes a new state during the delete, the server answers 409 with
 `The state changed during the delete. Run the command again.` The workspace stays.

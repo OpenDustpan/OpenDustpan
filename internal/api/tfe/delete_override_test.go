@@ -15,8 +15,10 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -33,20 +35,14 @@ type countedWorkspaces struct {
 	refusal  error
 	entries  *[]audit.Entry
 	// size is the size of the current state, and zero means no state.
-	size int64
+	size    int64
+	sizeErr error
 	// onCount, when set, runs at each count.
 	onCount func()
 }
 
-func (c countedWorkspaces) Current(context.Context, workspace.ID) (workspace.StateVersion, error) {
-	if c.size == 0 {
-		return workspace.StateVersion{}, workspace.ErrNoState
-	}
-
-	sv := stubStateVersion()
-	sv.Size = c.size
-
-	return sv, nil
+func (c countedWorkspaces) StateSize(context.Context, workspace.Ref) (int64, error) {
+	return c.size, c.sizeErr
 }
 
 func (c countedWorkspaces) CheckState(context.Context, workspace.Ref) (workspace.CheckedState, error) {
@@ -145,9 +141,17 @@ func TestForcedDeleteOfAWorkspaceWithResourcesNeedsTheOverride(t *testing.T) {
 			allowAll(), workspace.ResourcesNone, nil, workspace.ErrStateChanged, http.StatusConflict,
 			"Run the command again.", manage, "",
 		},
-		"the service alone finds the refusal": {
-			allowAll(), workspace.ResourcesNone, nil, workspace.ErrDeleteOverride, http.StatusForbidden,
+		"the service alone finds the refusal, no override": {
+			denied, workspace.ResourcesNone, nil, workspace.ErrDeleteOverride, http.StatusForbidden,
 			"unit:delete-forced", manage, override,
+		},
+		"the service alone finds the refusal, override": {
+			allowAll(), workspace.ResourcesNone, nil, workspace.ErrDeleteOverride, http.StatusConflict,
+			"Run the command again.", manage, "",
+		},
+		"the service alone finds the refusal, the authorizer fails": {
+			broken, workspace.ResourcesNone, nil, workspace.ErrDeleteOverride, http.StatusInternalServerError,
+			"internal error", manage, override,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -159,7 +163,7 @@ func TestForcedDeleteOfAWorkspaceWithResourcesNeedsTheOverride(t *testing.T) {
 
 			handler := newDeleteHandler(t, tc.auth, countedWorkspaces{
 				stubWorkspaces: stubWorkspaces{}, count: tc.count, countErr: tc.countErr, refusal: tc.refusal,
-				entries: &passed, size: 0, onCount: nil,
+				entries: &passed, size: 0, sizeErr: nil, onCount: nil,
 			}, appended, nil)
 
 			rec := httptest.NewRecorder()
@@ -226,19 +230,22 @@ func TestDeleteHoldsTheBudgetOfItsState(t *testing.T) {
 	for name, tc := range map[string]struct {
 		size, budget, want int64
 		count              workspace.ResourceCount
-		refusal            error
+		refusal, sizeErr   error
 		wantCode           int
 	}{
-		"no state in a full budget": {0, 1, 0, workspace.ResourcesNone, nil, http.StatusNoContent},
-		"small state":               {100, 100, 100, workspace.ResourcesNone, nil, http.StatusNoContent},
+		"no state in a full budget": {0, 1, 0, workspace.ResourcesNone, nil, nil, http.StatusNoContent},
+		"small state":               {100, 100, 100, workspace.ResourcesNone, nil, nil, http.StatusNoContent},
 		"large state": {
-			64 << 20, bodygate.StreamCost, bodygate.StreamCost, workspace.ResourcesNone, nil, http.StatusNoContent,
+			64 << 20, bodygate.StreamCost, bodygate.StreamCost, workspace.ResourcesNone, nil, nil, http.StatusNoContent,
 		},
-		"refused": {100, 100, 100, workspace.ResourcesSome, nil, http.StatusForbidden},
+		"refused": {100, 100, 100, workspace.ResourcesSome, nil, nil, http.StatusForbidden},
 		"changed": {
-			100, 100, 100, workspace.ResourcesNone, workspace.ErrStateChanged, http.StatusConflict,
+			100, 100, 100, workspace.ResourcesNone, workspace.ErrStateChanged, nil, http.StatusConflict,
 		},
-		"no room": {101, 100, -1, workspace.ResourcesNone, nil, http.StatusServiceUnavailable},
+		"no room": {101, 100, -1, workspace.ResourcesNone, nil, nil, http.StatusServiceUnavailable},
+		"the size is not known": {
+			0, 100, -1, workspace.ResourcesNone, nil, errAppendBoom, http.StatusInternalServerError,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -249,7 +256,7 @@ func TestDeleteHoldsTheBudgetOfItsState(t *testing.T) {
 			held := int64(-1) // No count ran.
 			handler := newDeleteHandler(t, denied, countedWorkspaces{
 				stubWorkspaces: stubWorkspaces{}, count: tc.count, countErr: nil, refusal: tc.refusal,
-				entries: &passed, size: tc.size, onCount: func() { held = budget.InFlight() },
+				entries: &passed, size: tc.size, sizeErr: tc.sizeErr, onCount: func() { held = budget.InFlight() },
 			}, &memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}, budget)
 
 			rec := httptest.NewRecorder()
@@ -274,6 +281,111 @@ func TestDeleteHoldsTheBudgetOfItsState(t *testing.T) {
 			}
 		})
 	}
+}
+
+// damagedOutputs is a store whose current state version has outputs that do not
+// open.
+type damagedOutputs struct {
+	*sqlite.Store
+}
+
+func (d damagedOutputs) CurrentStateVersion(
+	ctx context.Context, id workspace.ID,
+) (workspace.StateVersion, error) {
+	sv, err := d.Store.CurrentStateVersion(ctx, id)
+	if err != nil {
+		return sv, fmt.Errorf("current state of the test: %w", err)
+	}
+
+	sv.Outputs = []byte("no sealed outputs")
+
+	return sv, nil
+}
+
+// TestDeleteOfAWorkspaceWithDamagedOutputs deletes through the real service. The
+// delete does not need the outputs, so damaged outputs must not stop it. With lost
+// content too, the server cannot read the state, and the delete needs the override.
+func TestDeleteOfAWorkspaceWithDamagedOutputs(t *testing.T) {
+	t.Parallel()
+
+	denied := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitDeleteForced: true}}
+
+	for name, tc := range map[string]struct {
+		auth     identity.Authorizer
+		lost     bool
+		wantCode int
+		refused  string
+	}{
+		"good content, no override": {denied, false, http.StatusNoContent, ""},
+		"lost content, override":    {allowAll(), true, http.StatusNoContent, ""},
+		"lost content, no override": {
+			denied, true, http.StatusForbidden, string(identity.ActionUnitDeleteForced),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			store := sealedTestStore(t)
+			namespaces := sealedTestNamespaces(t, store)
+			blobs := sealedTestBlobs(t)
+			secrets := sealedTestSecrets(t, store, namespaces)
+			svc := sealedTestWorkspaces(t, damagedOutputs{Store: store}, namespaces, secrets, blobs)
+			ws := sealedTestWorkspace(t, store, namespaces, svc)
+			sv := uploadTestState(t, svc, ws.ID)
+
+			if tc.lost {
+				if err := blobs.Delete(t.Context(), sv.Content); err != nil {
+					t.Fatalf("delete the content: %v", err)
+				}
+			}
+
+			appended := &memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}
+			rec := httptest.NewRecorder()
+			newDeleteHandler(t, tc.auth, svc, appended, nil).ServeHTTP(rec, workspaceRequest(
+				t, http.MethodDelete, "/api/v2/organizations/acme/workspaces/web", "",
+			))
+
+			if rec.Code != tc.wantCode {
+				t.Fatalf("delete answers %d %s, want %d", rec.Code, rec.Body, tc.wantCode)
+			}
+
+			checkOneAction(t, "handler", appended.entries, tc.refused, audit.OutcomeDenied)
+		})
+	}
+}
+
+// uploadTestState stores a state with outputs and no resources, and unlocks the
+// workspace id.
+func uploadTestState(t *testing.T, svc *workspace.Service, id workspace.ID) workspace.StateVersion {
+	t.Helper()
+
+	content := sealedStateContent()
+
+	pending, err := svc.BeginState(t.Context(), id, "tester", workspace.NewState{
+		MD5:     stateMD5(content),
+		Outputs: []byte(stateCreateOutputs()),
+		Lineage: "seed-lineage",
+		Serial:  4,
+		Force:   false,
+	}, workspace.Authority{
+		Allow:      namespace.Overrides{Forced: false, Unlocked: false},
+		Record:     nil,
+		HeldLockID: "",
+	})
+	if err != nil {
+		t.Fatalf("declare the state: %v", err)
+	}
+
+	sv, err := svc.Upload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(content))
+	if err != nil {
+		t.Fatalf("upload the state: %v", err)
+	}
+
+	if _, err := svc.Unlock(t.Context(), id, "tester"); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+
+	return sv
 }
 
 // checkOneAction checks that entries holds one entry with action and outcome, or

@@ -146,7 +146,7 @@ No schema changes.
 ## Risks
 
 - A forced delete with `unit:manage` reads the state two times. Such a state holds no resources, so it is small in most cases.
-- A delete reads the whole state, up to the largest state of the installation. The read uses the budget for large bodies (`--max-body-bytes-in-flight`), like the other full reads. A delete reserves the size of the state, at most 8 MiB, and nothing for a workspace with no state. The count comes before the check of the locks, so a delete of a locked workspace costs one read too.
+- A delete reads the whole state, up to the largest state of the installation. The read uses the budget for large bodies (`--max-body-bytes-in-flight`), like the other full reads. A delete reserves the size of the state, at most 8 MiB, and nothing for a workspace with no state. The count comes before the check of the locks, so a delete of a locked workspace reads the state too, and up to two times with `unit:manage` only.
 - A current state version whose row is missing makes each delete answer 409, also for an admin. This needs a damaged database, and nothing is deleted.
 - The delete of the workspace service and of its store has callers in the TFE handler, the store suites and the tests of `pkg/dustpan`. An embedder reaches the service through `Server.Workspaces()`. Each caller changes, and the release notes name the change.
 - A script that runs `tofu workspace delete -force` as a maintainer now gets 403 for a workspace with resources.

@@ -160,6 +160,28 @@ func (s *Service) CheckState(ctx context.Context, ref Ref) (CheckedState, error)
 	return NewCheckedState(w.ID, sv.ID, count)
 }
 
+// StateSize returns the size in bytes of the current state of ref, or 0 when the
+// workspace has no state. It reads the record of the state only. It opens neither
+// the content nor the outputs, so it also answers for a damaged state. It returns
+// ErrNotFound if no live workspace has ref.
+func (s *Service) StateSize(ctx context.Context, ref Ref) (int64, error) {
+	w, err := s.Get(ctx, ref)
+	if err != nil {
+		return 0, fmt.Errorf("read the size of the state of %s: %w", ref, err)
+	}
+
+	sv, err := s.states.CurrentStateVersion(ctx, w.ID)
+	if errors.Is(err, ErrNoState) {
+		return 0, nil
+	}
+
+	if err != nil {
+		return 0, fmt.Errorf("read the size of the state of %s: %w", ref, err)
+	}
+
+	return sv.Size, nil
+}
+
 // countVersion counts the managed resources of the state version sv of w.
 func (s *Service) countVersion(ctx context.Context, w Workspace, sv StateVersion) (ResourceCount, error) {
 	// Defense in depth: the store keeps the version of a workspace under that

@@ -329,6 +329,9 @@ func (stubWorkspaces) Get(_ context.Context, ref workspace.Ref) (workspace.Works
 	}
 }
 
+// StateSize answers that no workspace has a state.
+func (stubWorkspaces) StateSize(context.Context, workspace.Ref) (int64, error) { return 0, nil }
+
 // CheckState answers that no workspace manages resources.
 func (stubWorkspaces) CheckState(context.Context, workspace.Ref) (workspace.CheckedState, error) {
 	checked, err := workspace.NewCheckedState("ws-stub", "", workspace.ResourcesNone)
@@ -1891,6 +1894,10 @@ func (rerrorWorkspaces errorWorkspaces) UploadActor(
 
 func (errorWorkspaces) Create(_ context.Context, _ workspace.Ref, _ workspace.Placement) (workspace.Workspace, error) {
 	return workspace.Workspace{}, errTestInternal
+}
+
+func (errorWorkspaces) StateSize(context.Context, workspace.Ref) (int64, error) {
+	return 0, errTestInternal
 }
 
 func (errorWorkspaces) CheckState(context.Context, workspace.Ref) (workspace.CheckedState, error) {

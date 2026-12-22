@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -235,14 +234,16 @@ func (h *Handler) deleteWorkspace(
 
 	ref := workspace.Ref{Namespace: ns, Name: name}
 
-	cost, err := h.countCost(ctx, ref)
+	size, err := h.workspaces.StateSize(ctx, ref)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	release, ok := h.hold(w, r, cost)
+	// The count reads the state as a stream. A large state costs the fixed
+	// buffers, a small one its size, and a workspace with no state nothing.
+	release, ok := h.hold(w, r, min(size, bodygate.StreamCost))
 	if !ok {
 		return
 	}
@@ -256,27 +257,6 @@ func (h *Handler) deleteWorkspace(
 	}
 
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// countCost returns the bytes that the count of the resources of ref reserves. The
-// count reads the state as a stream, so a large state costs the fixed buffers, a
-// small one its size, and a workspace with no state nothing.
-func (h *Handler) countCost(ctx context.Context, ref workspace.Ref) (int64, error) {
-	ws, err := h.workspaces.Get(ctx, ref)
-	if err != nil {
-		return 0, fmt.Errorf("read workspace %s: %w", ref, err)
-	}
-
-	sv, err := h.workspaces.Current(ctx, ws.ID)
-	if errors.Is(err, workspace.ErrNoState) {
-		return 0, nil
-	}
-
-	if err != nil {
-		return 0, fmt.Errorf("read the current state of workspace %s: %w", ref, err)
-	}
-
-	return min(max(sv.Size, 0), bodygate.StreamCost), nil
 }
 
 // forceDelete deletes the workspace ref as tofu workspace delete -force asks. A
@@ -296,33 +276,43 @@ func (h *Handler) forceDelete(
 	}
 
 	if checked.NeedsOverride() {
-		authErr := h.guard.Authorize(ctx, r, p, identity.ActionUnitDeleteForced, obj)
-		if errors.Is(authErr, identity.ErrDenied) {
-			// OpenTofu prints the detail of the answer, so a refusal answers the
-			// text that names the action and the next command. The recorder wrote
-			// the denied entry already.
-			return fmt.Errorf("authorize %s: %w", identity.ActionUnitDeleteForced, workspace.ErrDeleteOverride)
-		}
-
-		if authErr != nil {
-			return fmt.Errorf("authorize %s: %w", identity.ActionUnitDeleteForced, authErr)
+		if err := h.authorizeOverride(r, p, obj); err != nil {
+			return err
 		}
 
 		entry.Action = string(identity.ActionUnitDeleteForced)
 	}
 
 	if err := h.workspaces.ForceDelete(ctx, ref, checked, entry); err != nil {
-		// The service counts again. It can find that the state needs the override
-		// when the first count did not, for example when the content was lost in
-		// between. No authorization ran then, so this writes the denied entry.
-		if errors.Is(err, workspace.ErrDeleteOverride) {
-			h.guard.Record(ctx, r, p, refusal.Denial{
-				Action: identity.ActionUnitDeleteForced, Object: obj, Reason: "override needed",
-				ReasonWithin: nil, Window: 0,
-			})
+		if !errors.Is(err, workspace.ErrDeleteOverride) {
+			return fmt.Errorf("force the delete of workspace %s: %w", ref, err)
 		}
 
-		return fmt.Errorf("force the delete of workspace %s: %w", ref, err)
+		// The service counts again. It can find that the state needs the override
+		// when the first count did not, for example when the content was lost in
+		// between. A caller without the action gets the refusal and its audit
+		// entry. A caller with the action runs the command again.
+		if err := h.authorizeOverride(r, p, obj); err != nil {
+			return err
+		}
+
+		return fmt.Errorf("force the delete of workspace %s: %w", ref, workspace.ErrStateChanged)
+	}
+
+	return nil
+}
+
+// authorizeOverride checks unit:delete-forced on obj. A refusal writes a denied
+// audit entry and returns workspace.ErrDeleteOverride: OpenTofu prints the detail
+// of the answer, which names the action and the next command.
+func (h *Handler) authorizeOverride(r *http.Request, p identity.Principal, obj identity.Object) error {
+	err := h.guard.Authorize(r.Context(), r, p, identity.ActionUnitDeleteForced, obj)
+	if errors.Is(err, identity.ErrDenied) {
+		return fmt.Errorf("authorize %s: %w", identity.ActionUnitDeleteForced, workspace.ErrDeleteOverride)
+	}
+
+	if err != nil {
+		return fmt.Errorf("authorize %s: %w", identity.ActionUnitDeleteForced, err)
 	}
 
 	return nil

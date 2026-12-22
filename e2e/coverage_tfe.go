@@ -76,6 +76,10 @@ func (rcoverageWorkspaces coverageWorkspaces) ReadStateForClaim(
 	return rcoverageWorkspaces.Current(ctx, id)
 }
 
+func (coverageWorkspaces) StateSize(context.Context, workspace.Ref) (int64, error) {
+	return 0, workspace.ErrNotFound
+}
+
 func (coverageWorkspaces) CheckState(context.Context, workspace.Ref) (workspace.CheckedState, error) {
 	return workspace.CheckedState{}, workspace.ErrNotFound
 }

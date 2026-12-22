@@ -473,7 +473,8 @@ var Settings = []*Setting{
 		"concurrent large bodies in bytes, 0 means the default of 134217728 (128 MiB) "+
 			"(DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT)",
 		"`134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. "+
-			"The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs "+
+			"The budget covers OpenTofu state uploads as well, and the read of the state in the delete of an "+
+			"OpenTofu workspace. An upload whose OpenTofu state has a large outputs "+
 			"document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes "+
 			"about 72 MiB of the budget. Installations with large outputs should raise this value. An upload "+
 			"that can never fit answers 413.",

@@ -3512,6 +3512,7 @@ func (*pkg/workspace.Service).RestoreExpecting(ctx context.Context, id pkg/works
 func (*pkg/workspace.Service).SafeDelete(ctx context.Context, ref pkg/workspace.Ref, e pkg/audit.Entry) error
 func (*pkg/workspace.Service).SetOverrides(ctx context.Context, id pkg/workspace.ID, ov pkg/namespace.Overrides) (pkg/workspace.Workspace, error)
 func (*pkg/workspace.Service).StateClientEncrypted(ctx context.Context, id pkg/workspace.StateVersionID) (bool, error)
+func (*pkg/workspace.Service).StateSize(ctx context.Context, ref pkg/workspace.Ref) (int64, error)
 func (*pkg/workspace.Service).StateVersionWorkspace(ctx context.Context, id pkg/workspace.StateVersionID) (pkg/workspace.ID, error)
 func (*pkg/workspace.Service).Unlock(ctx context.Context, id pkg/workspace.ID, holder string) (pkg/workspace.Workspace, error)
 func (*pkg/workspace.Service).UnlockLock(ctx context.Context, id pkg/workspace.ID, lockID string, holder string) (pkg/workspace.Workspace, error)

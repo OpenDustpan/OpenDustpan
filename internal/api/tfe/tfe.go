@@ -93,6 +93,9 @@ type StateLocator interface {
 
 // WorkspaceDeleter is what the workspace delete route needs.
 type WorkspaceDeleter interface {
+	// StateSize returns the size of the current state of ref, or 0 for no state.
+	// It opens no content, so it also answers for a damaged state.
+	StateSize(ctx context.Context, ref workspace.Ref) (int64, error)
 	// CheckState counts the managed resources of the current state of ref.
 	CheckState(ctx context.Context, ref workspace.Ref) (workspace.CheckedState, error)
 	// ForceDelete soft-deletes the workspace called ref, whose state checked

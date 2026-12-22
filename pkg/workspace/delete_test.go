@@ -112,6 +112,15 @@ func changeStateDigest(_ *testing.T, f fixture) {
 	f.store.versions[id] = sv
 }
 
+// damageStateOutputs replaces the sealed outputs of the current state. The content
+// stays good.
+func damageStateOutputs(f fixture) {
+	id := f.store.current[f.ws.ID]
+	sv := f.store.versions[id]
+	sv.Outputs = []byte("no sealed outputs")
+	f.store.versions[id] = sv
+}
+
 // deleteAs returns the audit entry of a delete with action.
 func deleteAs(action string) audit.Entry {
 	e := retentionEntry()
@@ -274,6 +283,37 @@ func TestForceDeleteOfADamagedState(t *testing.T) {
 				requireOutcome(t, f, want)
 			})
 		}
+	}
+}
+
+// TestStateSizeOpensNothing reads the size of a state whose outputs and content are
+// damaged. A size that needs them would stop the delete of such a workspace, also
+// for a caller with the override.
+func TestStateSizeOpensNothing(t *testing.T) {
+	t.Parallel()
+
+	f := deleteFixture(t, stateOfNothing)
+	damageStateOutputs(f)
+
+	if _, err := f.svc.Current(t.Context(), f.ws.ID); !errors.Is(err, workspace.ErrSealedContent) {
+		t.Fatalf("read the damaged state = %v, want ErrSealedContent", err)
+	}
+
+	removeStateBlobs(t, f)
+
+	size, err := f.svc.StateSize(t.Context(), f.ws.Ref)
+	if err != nil || size != int64(len(stateOfNothing)) {
+		t.Fatalf("size = %d, %v, want %d", size, err, len(stateOfNothing))
+	}
+
+	empty := deleteFixture(t, "")
+	if size, err := empty.svc.StateSize(t.Context(), empty.ws.Ref); err != nil || size != 0 {
+		t.Errorf("size with no state = %d, %v, want 0", size, err)
+	}
+
+	missing := workspace.Ref{Namespace: "acme", Name: "ghost"}
+	if _, err := empty.svc.StateSize(t.Context(), missing); !errors.Is(err, workspace.ErrNotFound) {
+		t.Errorf("size of a missing workspace = %v, want ErrNotFound", err)
 	}
 }
 
