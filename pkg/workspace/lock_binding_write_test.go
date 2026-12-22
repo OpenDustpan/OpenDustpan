@@ -61,7 +61,17 @@ func bindingCases() []bindingCase {
 		bindRow("a job token under an access token lock", tokA, jobA, "alice", mismatch),
 		// A lock with no stored token and no job keeps the subject rule.
 		bindRow("any token under a lock with no binding", [2]string{"", ""}, [2]string{"tok-b", ""}, "alice", nil),
-		bindRow("a job of the holder under a lock with no binding", [2]string{"", ""}, jobA, "alice", mismatch),
+		// A job acts as the person who started it. The lock of that person is not its lock.
+		bindRow("a job under a lock with no binding", [2]string{"", ""}, jobA, "alice", mismatch),
+		unnamed(
+			bindRow(
+				"a job that names no token under a lock with no binding",
+				[2]string{"", ""},
+				jobA,
+				"alice",
+				mismatch,
+			),
+		),
 		bindRow("the token of a lock of another subject", tokA, tokA, "bob", workspace.ErrLockedByOther),
 	}
 }

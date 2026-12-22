@@ -58,6 +58,45 @@ Read `state` in the response.
 | `failed` | Check the job logs and the resources before you retry. |
 | `awaiting-state` | The job already delivered its commit. If its pull request or merge request is not merged, you can send the cancel request again. Otherwise, wait for the state version and read the job again. |
 
+## What the job can still do
+
+After the cancel request, the job starts no new step and gets no new
+credential. The job token that a step already has can do two things only:
+
+- Write state under the lock that the job took itself. Only a phase that
+  passed the apply decision can do this. The state then contains the resources
+  that the tool made before it stopped.
+- Release this lock.
+
+The server refuses each other request with the job token, for example a read, a
+new lock or a request for another unit. A request that the job token does not
+allow gets 403 or 404 and a denied audit entry. Some requests that conflict with
+a lock, for example an unlock of a free workspace, get 409 or 423 and have no
+entry.
+
+The token ends when the job ends. It ends at the latest 12 minutes after the
+cancel request: the longest grace period of a step (10 minutes) and the time for
+the last report (2 minutes). If the clock of the server is more than one minute
+behind the clock of its database, the server refuses the token until its clock
+is less than one minute behind the time of the cancel. After the end, the server
+refuses the state write and the lock stays. Read the logs of the job. Then
+remove the lock with `tofu force-unlock LOCK_ID`.
+
+The first apply of a workspace is a limit. OpenTofu reads the state again before
+the first save of a workspace that has no state, and the server refuses this read
+after the cancel. OpenTofu then writes the state to `errored.tfstate` in the work
+directory of the runner. On Kubernetes, this directory goes away with the pod, so
+the file can be lost. Check the resources of the first apply before you retry.
+
+A `pulumi` command writes its state with the lease of its update, not with the
+job token. It can complete its update after the cancel. The 12 minutes and the
+end of the job do not end this lease. The server encrypts no new value for the
+job after the cancel. So the save of a state with a new secret can fail. Check
+the resources of the stack before you retry.
+
+The runner itself can still upload the plan of a step that made one before it
+stopped. This plan starts nothing: a canceled job has no next step.
+
 ## If the request fails
 
 | HTTP status | What to do |

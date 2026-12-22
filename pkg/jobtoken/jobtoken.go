@@ -169,6 +169,14 @@ func JobStateLive(s job.State) bool {
 	return false
 }
 
+// JobStateIssues reports whether a job in the state s gets a new job token: the
+// job is dispatched or running. A canceling job gets none, so a step that starts
+// after a cancel has no credential. Every other state, including the empty state
+// and an unknown state, gets none.
+func JobStateIssues(s job.State) bool {
+	return s == job.StateDispatched || s == job.StateRunning
+}
+
 // LooksLikeSecret reports whether raw has the form of a secret: the prefix
 // and 43 base64url characters. A check of the form needs no store read, so a
 // random value never reaches the store.
@@ -252,8 +260,8 @@ func (t Token) validateTimes() error {
 
 // Claim is the live state that the store reads at the same time as a token
 // record: the state of the durable operation, its claim token, the end of its
-// lease, the ID of the job, the state of the job, the current operation of the
-// job, the unit ID of the job, the principal that started the job, the starter
+// lease, the ID of the job, the state of the job and the time of its last change,
+// the current operation of the job, the unit ID of the job, the principal that started the job, the starter
 // principal and whether the starter is enabled. JobID is the ID of the job
 // that the store read. JobStarterID is the ID of the live principal that the
 // store read by the ID in job.StartedByID; an ID that no live principal has
@@ -266,6 +274,7 @@ type Claim struct {
 	LeaseEndsAt         time.Time
 	JobID               job.ID
 	JobState            job.State
+	JobStateChangedAt   time.Time
 	JobOperation        durable.ID
 	JobUnitID           string
 	JobStarterID        string

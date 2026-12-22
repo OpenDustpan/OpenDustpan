@@ -161,7 +161,17 @@ func (s jobSeen) Unlock(ctx context.Context, _ workspace.ID, _ string) (workspac
 	return none, fmt.Errorf("unlock: %w", workspace.ErrJobWrite)
 }
 
-// TestServiceSeesEachJobMark declares state, unlocks and force-unlocks as a
+func (s jobSeen) LockForJobInCollection(
+	_ context.Context, _ workspace.ID, _, _, jobID string,
+) (workspace.Workspace, error) {
+	*s.job = jobID
+
+	var none workspace.Workspace
+
+	return none, fmt.Errorf("lock: %w", workspace.ErrJobWrite)
+}
+
+// TestServiceSeesEachJobMark locks, declares state, unlocks and force-unlocks as a
 // principal with only one mark of a job token, while the authorizer and the guard
 // allow it. The service gets a job that no job has, so it does not take the caller
 // for a person. The declare runs in a free workspace, because the handler refuses a
@@ -177,6 +187,11 @@ func TestServiceSeesEachJobMark(t *testing.T) {
 				t.Helper()
 
 				return createStateRequest(t, "/api/v2/workspaces/ws-test123/state-versions", stateCreateBody(1, "{}"))
+			},
+			"lock": func(t *testing.T) *http.Request {
+				t.Helper()
+
+				return httptest.NewRequestWithContext(t.Context(), http.MethodPost, actions+"lock", http.NoBody)
 			},
 			"unlock": func(t *testing.T) *http.Request {
 				t.Helper()
@@ -194,7 +209,13 @@ func TestServiceSeesEachJobMark(t *testing.T) {
 
 				var job string
 
-				held := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "", jobID: ""}
+				// A lock request reaches the service only for a free workspace.
+				holder := "tester"
+				if name == "lock" {
+					holder = ""
+				}
+
+				held := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: holder, tokenID: "", jobID: ""}
 				if name == "declare" {
 					held.holder = ""
 				}

@@ -310,6 +310,7 @@ func (e claimMergeEnv) body(name string) string {
 // token bearer, and returns the answer.
 func (e claimMergeEnv) createAs(t *testing.T, bearer, content string) *httptest.ResponseRecorder {
 	t.Helper()
+	e.lockFor(t, map[string]string{"token-job": "job-b", "token-job-a": "job-a"}[bearer])
 	req := createStateRequest(t, "/api/v2/workspaces/"+e.ws.String()+"/state-versions",
 		strings.Replace(sealedCreateBody(content), `"serial":4`, `"serial":5`, 1))
 	req.Header.Set("Authorization", "Bearer "+bearer)
@@ -317,6 +318,24 @@ func (e claimMergeEnv) createAs(t *testing.T, bearer, content string) *httptest.
 	e.handler.ServeHTTP(rec, req)
 
 	return rec
+}
+
+// lockFor gives the lock of the workspace to the job jobID, or to the person for an
+// empty ID. A job writes only under the lock that it took.
+func (e claimMergeEnv) lockFor(t *testing.T, jobID string) {
+	t.Helper()
+
+	w, err := e.store.GetWorkspaceByID(t.Context(), e.ws)
+	if err != nil {
+		t.Fatalf("read the workspace: %v", err)
+	}
+
+	w.Revision++
+	w.Lock.JobID = jobID
+
+	if err = e.store.SaveWorkspace(t.Context(), w, e.fence); err != nil {
+		t.Fatalf("give the lock to the job %q: %v", jobID, err)
+	}
 }
 
 // create creates a state version with content and the job token bearer, under the

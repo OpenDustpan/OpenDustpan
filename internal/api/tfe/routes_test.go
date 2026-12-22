@@ -1287,6 +1287,14 @@ func TestNoPulumiImport(t *testing.T) {
 	}
 }
 
+// lastWritePatterns returns the only routes that the job token of a canceling job may
+// use: the state write under its lock and the release of this lock.
+func lastWritePatterns() []string {
+	return []string{
+		"POST /api/v2/workspaces/{id}/actions/unlock", "POST /api/v2/workspaces/{id}/state-versions",
+	}
+}
+
 // errInvalidRoute reports a route table row that fails the scope check.
 var errInvalidRoute = errors.New("invalid route")
 
@@ -1301,6 +1309,12 @@ func validateRoute(route tfe.Route, public map[string]bool) error {
 	case tfe.ScopeConsole:
 		if route.Method+" "+route.Path != revealPattern() {
 			return fmt.Errorf("%w: %q uses the console scope", errInvalidRoute, route.Path)
+		}
+
+		return validateAuthorizedRoute(route, public)
+	case tfe.ScopeLastWrite:
+		if !slices.Contains(lastWritePatterns(), route.Method+" "+route.Path) {
+			return fmt.Errorf("%w: %q uses the last write scope", errInvalidRoute, route.Path)
 		}
 
 		return validateAuthorizedRoute(route, public)
@@ -1551,7 +1565,7 @@ func checkAuthTable(t *testing.T, handler *tfe.Handler) {
 	t.Helper()
 
 	for _, route := range handler.Routes() {
-		if route.Scope != tfe.ScopeAuthorized {
+		if route.Scope != tfe.ScopeAuthorized && route.Scope != tfe.ScopeLastWrite {
 			continue
 		}
 
@@ -2156,7 +2170,7 @@ func checkRouteObject(t *testing.T, route tfe.Route) {
 		checkUploadRouteObject(t, route)
 
 		return
-	case tfe.ScopeAuthorized, tfe.ScopeConsole, tfe.ScopeDiscovery:
+	case tfe.ScopeAuthorized, tfe.ScopeConsole, tfe.ScopeDiscovery, tfe.ScopeLastWrite:
 		checkAuthorizedRouteObject(t, route)
 
 		return

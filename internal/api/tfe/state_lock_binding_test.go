@@ -151,9 +151,10 @@ func TestDeclareBindsTheLockToTheTokenThatTookIt(t *testing.T) {
 
 // TestDeclareRefusesALockWithNoTokenID holds the lock with an empty token ID,
 // as a lock that a console session, a job token or the bootstrap token took.
-// A job token of the same subject declares. The job did not take the lock, so
-// the route answers 409 with one denied audit entry and no declare, before any
-// guard runs. It fails when a job passes under a lock that names no job.
+// A job token of the same subject declares. The lock names no one token, so
+// the job token does not pass as the holder: the route answers 409 with one denied
+// audit entry and no declare, before any guard runs. It fails when the holder
+// check accepts an empty token ID.
 func TestDeclareRefusesALockWithNoTokenID(t *testing.T) {
 	t.Parallel()
 
@@ -296,8 +297,8 @@ func TestLockRouteStoresTheCallerToken(t *testing.T) {
 // binding and declares from callers of one subject. A job token passes only
 // when the lock names its own job. Another job of the subject and an access
 // token under a bound lock get 409 with one denied audit entry and no declare,
-// before any guard runs. A lock that names no token and no job is no lock of a
-// job, so a job gets 409 there too. It
+// before any guard runs. A lock that names no token and no job is not the lock
+// of a job. For an access token it keeps the subject rule: the caller meets the full guard, which refuses with 403. It
 // fails when the holder check accepts an empty job ID, ignores the job ID, or
 // stops reading the token ID of an access token.
 func TestDeclareBindsTheLockToTheJobThatTookIt(t *testing.T) {
@@ -334,6 +335,10 @@ func TestDeclareBindsTheLockToTheJobThatTookIt(t *testing.T) {
 			wantCode: http.StatusConflict, wantGuard: 0,
 		},
 		{
+			name: "an access token under a lock with no binding", tokenID: "", jobID: "", caller: "token-a",
+			wantCode: http.StatusForbidden, wantGuard: 1,
+		},
+		{
 			name: "a session under a job lock", tokenID: "", jobID: "job-a", caller: "token-session",
 			wantCode: http.StatusConflict, wantGuard: 0,
 		},
@@ -364,7 +369,17 @@ func TestDeclareBindsTheLockToTheJobThatTookIt(t *testing.T) {
 				return
 			}
 
-			checkBindingConflict(t, rec, entries, ws.count())
+			if tc.wantCode == http.StatusConflict {
+				checkBindingConflict(t, rec, entries, ws.count())
+
+				return
+			}
+
+			denied := countDeniedEntries(entries)
+
+			if denied != 1 || ws.count() != 0 {
+				t.Fatalf("denied entries = %d, declares = %d, want 1 and 0", denied, ws.count())
+			}
 		})
 	}
 }
