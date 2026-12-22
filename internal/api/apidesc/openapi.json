@@ -3517,6 +3517,7 @@
           "claim.ended",
           "collection.already-exists",
           "collection.changed",
+          "collection.gate-conflict",
           "collection.invalid-name",
           "collection.move-out-locked",
           "collection.not-empty",

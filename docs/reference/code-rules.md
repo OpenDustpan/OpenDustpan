@@ -121,6 +121,9 @@ suffix" for each reason that gets this text.
   error `receipts-full`, and nothing is stored. A receipt that hits a key of
   an earlier delivery is a duplicate, also when the table is at the bound,
   because it adds no row. A restore leaves the receipts and the counter empty.
+- A receipt and the operation that acts on its event commit together. An event
+  whose operation exists already, and whose receipt is gone, is refused with the
+  reason `already-handled`: nothing is stored and nothing runs.
 
 ## Break-glass accounts
 
@@ -441,6 +444,15 @@ records `unit:write` with outcome `denied` in the audit log.
   refuses each list request of a principal whose scope covers every object
   until the number of namespaces with a list is 1000 or fewer
   ([Limits](../guides/ip-allowlists.md#limits)).
+
+## Log of a registry refusal
+
+- The server writes the entry of a refused registry request in the log of the
+  namespace only when the principal holds a grant that applies to the namespace.
+  Otherwise the entry is in the installation log (`@server`), so a principal with
+  no grant cannot add entries to the log of a namespace. The entry with the count
+  of repeated refusals follows the same rule. See Denial entries in
+  `docs/guides/audit-log.md`.
 
 ## Background operations
 
