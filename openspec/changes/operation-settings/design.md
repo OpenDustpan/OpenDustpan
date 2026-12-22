@@ -18,8 +18,8 @@ The unit pins the settings branch (default, the protected branch).
 Under the [21 December decision](proposal.md#what-changes), require protection
 for pinned execution settings only if the unit enables "require a protected branch".
 This setting defaults to off. Show its effective value and the protection
-status of the pinned branch in the API. At implementation, record the change
-to ADR 417 decision 3 in an ADR.
+status of the pinned branch in the API. ADR 438 records the change to
+ADR 417 decision 3. An apply uses the commit SHA of its plan.
 Read repository rules only from the protected branch.
 Never take rules from a proposed revision or a commit that a request names.
 Refuse a missing or unreadable selection without fallback.
@@ -27,7 +27,8 @@ Refuse a missing or unreadable selection without fallback.
 A resolver that opens no credentials does not isolate a workload. Every
 step, including a hook, can inherit the service account's cloud identity.
 The workload can read a cloud token that the cluster adds (ADR 434).
-The owner must decide the isolation boundary before implementation.
+The owner accepted this reach (ADR 438 decision 8). The guide says so. The
+credentials that OpenDustpan delivers still go only to the tool step.
 
 ## Preview input
 
@@ -73,7 +74,8 @@ denied, the unit, the source, the revision and the reason.
    the trusted value in silence: the whole file is refused.
 2. **Document boundary.** Refuse a settings document larger than 64 KiB
    (65,536 bytes) before decoding. Stop the read at byte 65,537.
-   The scope and write check for stored profiles remain open (finding 6).
+   The limit counts the execution block only. The write of a profile checks
+   the block too, so a stored block never exceeds the limit.
    Check repository files at the boundary:
    - The decode is strict: one document, no unknown field, no duplicate key.
    - The path is clean and relative. A path with `..`, an absolute path, or
@@ -90,16 +92,24 @@ denied, the unit, the source, the revision and the reason.
 5. **Stored custom steps.** At operation start, refuse a unit that still
    stores custom steps and selects another execution settings source.
    Name the unit and give the single command to move the steps into its
-   profile. Leave the steps in place and dispatch nothing. The target and
-   the warning when that profile is inactive remain open (findings 3 and 5).
+   profile. Leave the steps in place and dispatch nothing. The command names
+   its target profile. It gives a warning when the unit does not select that
+   profile, because the steps then do not run.
 
 ## Contract
 
-Finding 1 has an answer. The [remaining findings](proposal.md#open-questions)
-still need review. Before implementation, pin the command to move
-steps, the document format and fields, the file path, affected port
-signatures, status codes, action names, audit fields and storage changes in
-this section. Keep new state under the namespace fence. Never wait for a
+The repository file is `.opendustpan/execution.yaml`. It has the block
+`execution` in the profile document format, with the image, the commands for
+each operation kind and the timeouts. A profile has the same block.
+The source of the execution settings and the pinned branch need `unit:manage`
+and `unit:define-steps`. The preview mode needs `unit:manage`. The source of the
+rules needs `namespace:manage-gates`. The move command needs `profile:write` on
+the target profile, and `unit:manage` and `unit:define-steps` on the unit. The
+write of an execution block in a profile needs `profile:write`, as on main.
+
+Before implementation, pin the port signatures, the status codes, the audit
+fields and the storage changes in this section. Keep new state under the
+namespace fence. Never wait for a
 peer installation. Refuse missing evidence before any side effect.
 
 Publish the resolution contract before operation-preview and operation-job.
