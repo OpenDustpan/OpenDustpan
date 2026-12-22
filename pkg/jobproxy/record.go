@@ -123,6 +123,9 @@ func (r Record) Clean() Record {
 	return r
 }
 
+// fieldReason is the name of the field for the reason in an error.
+const fieldReason = "reason"
+
 // badField returns the name of the first field of r with a value that a record
 // must not hold, or "".
 func (r Record) badField() string {
@@ -140,7 +143,7 @@ func (r Record) badField() string {
 		{"host", recordHost(r.Host)},
 		{"path", recordPath(r.Path)},
 		{"rule", r.Rule == "" || (len(r.Rule) <= MaxIDBytes && namePattern.MatchString(r.Rule))},
-		{"reason", r.Reason.Valid()},
+		{fieldReason, r.Reason.Valid()},
 		{"status", r.Status >= 0 && r.Status <= maxStatus},
 		{"bytes", r.Bytes >= 0},
 	}
@@ -160,11 +163,11 @@ func (r Record) badField() string {
 func (r Record) badResult() string {
 	switch {
 	case r.Part == PartRefused && r.Reason == RecordReasonNone:
-		return "reason"
+		return fieldReason
 	case r.Part != PartStart:
 		return ""
 	case r.Reason != RecordReasonNone:
-		return "reason"
+		return fieldReason
 	case r.Status != 0:
 		return "status"
 	case r.Bytes != 0:
