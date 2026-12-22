@@ -190,8 +190,12 @@ func (h *Handler) refusePasskeySignIn(w http.ResponseWriter, r *http.Request, ca
 	e.Object = passkeySignInObject
 	e.Changes = []audit.Change{{Key: "cause", Old: nil, New: cause, Layer: "", TakesEffect: ""}}
 
-	if _, appendErr := h.audit.AppendServer(r.Context(), e); appendErr != nil {
-		h.failAudit(r.Context())
+	// A client that goes away cannot stop the entry of its own refusal.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), refusalAppendTimeout)
+	defer cancel()
+
+	if _, appendErr := h.audit.AppendServer(ctx, e); appendErr != nil {
+		h.failAudit(ctx)
 	}
 
 	h.writeError(r.Context(), w, err)

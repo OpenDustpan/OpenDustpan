@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/webauthntest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -957,5 +958,55 @@ func TestPasskeySecondFactorIsBoundToThePendingSignIn(t *testing.T) {
 	got, err := finish(first)
 	if err != nil || got.Session.PrincipalID != alice {
 		t.Fatalf("passkey = %+v, %v", got.Session, err)
+	}
+}
+
+// goneClient closes the connection of the client before each append, and
+// appends with the context of the call.
+type goneClient struct {
+	mfasvc.Auditor
+
+	leave context.CancelFunc
+}
+
+func (c goneClient) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	c.leave()
+
+	return c.Auditor.AppendServer(ctx, e)
+}
+
+// TestClosedConnectionKeepsThePasskeyRefusal checks that a client that goes
+// away after the check of a passkey cannot stop the entry of the refusal.
+func TestClosedConnectionKeepsThePasskeyRefusal(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	rp, err := gowebauthn.New(externalURL)
+	if err != nil {
+		t.Fatalf("relying party: %v", err)
+	}
+
+	cred, _ := f.register(t, alice, "laptop")
+	st := second("psi-1")
+	response := f.assertion(t, st, cred, webauthntest.Ceremony.WithBadSignature)
+	before := len(f.entries(t, mfasvc.ActionCeremonyRefused))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	svc, err := mfasvc.New(mfasvc.Config{
+		Store: f.store, RP: rp, Audit: goneClient{Auditor: f.store, leave: cancel}, Now: f.clock.now, Log: nil,
+		Authorizer: nil, Reach: nil, FreshWindow: nil,
+	})
+	if err != nil {
+		t.Fatalf("service: %v", err)
+	}
+
+	_, err = svc.FinishAssertion(ctx, st.a, st.kind, st.b, response)
+
+	got := len(f.entries(t, mfasvc.ActionCeremonyRefused)) - before
+	if !errors.Is(err, mfa.ErrVerification) || got != 1 {
+		t.Fatalf("err = %v with %d new entries; want ErrVerification and 1", err, got)
 	}
 }
