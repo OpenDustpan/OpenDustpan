@@ -79,22 +79,28 @@ func (o ownerOps) Beat(ctx context.Context, owner string, lease time.Duration) e
 	return o.DurableOperations.Beat(ctx, owner, lease)
 }
 
+// portOf gives the port P to the server.
+type portOf[P any] struct{ port P }
+
+// DurableOperationsPort returns the port.
+func (p portOf[P]) DurableOperationsPort() P { return p.port }
+
+// innerStore is the store below ownerStore. The method of portOf is less deep
+// than the one of the store, so the server finds the port of portOf.
+type innerStore struct{ *sqlite.Store }
+
 // ownerStore is the store of a server that records the owners of its work.
 type ownerStore struct {
-	*sqlite.Store
+	innerStore
+	portOf[durable.Store]
 
-	ops ownerOps
+	log *ownerLog
 }
-
-// DurableOperationsPort returns the recording store of the durable operations.
-//
-//nolint:ireturn // The server finds the port through this method, which returns the interface.
-func (s ownerStore) DurableOperationsPort() durable.Store { return s.ops }
 
 func (s ownerStore) AcquireSinkLease(
 	ctx context.Context, sink, holder string, ttl time.Duration,
 ) (durable.Claim, error) {
-	s.ops.log.note("sink lease", holder)
+	s.log.note("sink lease", holder)
 
 	return s.Store.AcquireSinkLease(ctx, sink, holder, ttl)
 }
@@ -163,10 +169,11 @@ func runForOwner(t *testing.T, extra ...Option) string {
 	}
 
 	log := &ownerLog{mu: sync.Mutex{}, owners: map[string]map[string]bool{}}
-	store := ownerStore{Store: st, ops: ownerOps{DurableOperations: st.DurableOperations(), log: log}}
+	ops := ownerOps{DurableOperations: st.DurableOperations(), log: log}
+	store := ownerStore{Store: st, port: ops, log: log}
 
 	opts := append(ownerServerOptions(t, store),
-		WithDurableStore(store.ops), WithBackupTarget(target, "dir:test"),
+		WithDurableStore(ops), WithBackupTarget(target, "dir:test"),
 		WithAuditSinks(audit.ShipSink{
 			Sink: dropSink{}, Name: "siem", Kind: "test", Interval: 10 * time.Millisecond,
 		}))
