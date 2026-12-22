@@ -942,7 +942,8 @@ CREATE TABLE profile_attachments (
     UNIQUE (namespace_id, object_kind, object_id, position),
     UNIQUE (namespace_id, object_kind, object_id, profile_id),
     FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles (namespace_id, id),
-    CHECK (id GLOB 'pat-?*' AND id NOT GLOB '*[^a-z0-9-]*' AND length(id) <= 67),
+    -- length and GLOB stop at a NUL, so instr looks for one.
+    CHECK (id GLOB 'pat-?*' AND id NOT GLOB '*[^a-z0-9-]*' AND length(id) <= 67 AND instr(id, char(0)) = 0),
     CHECK ((object_kind = 'namespace' AND object_id = '')
         OR (object_kind IN ('collection', 'unit') AND object_id <> '')),
     CHECK (length(tag) BETWEEN 1 AND 63),
