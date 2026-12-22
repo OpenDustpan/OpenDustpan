@@ -232,5 +232,9 @@ func (s *automaticStart) dispatch(t *testing.T) ([]trigger.Outcome, error) {
 		t.Fatalf("newTriggerManager: %v", err)
 	}
 
+	if dispatcher == nil {
+		t.Fatal("newTriggerManager built no dispatcher")
+	}
+
 	return dispatcher.Upstream(t.Context(), trigger.Applied{Unit: s.source, Version: "v-2"})
 }
