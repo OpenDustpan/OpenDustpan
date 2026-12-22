@@ -134,9 +134,9 @@ One run takes at most one minute, because other schedules of the instance wait
 for it. The next run goes on. Each run starts at a random ID, so a delete that
 fails at each run does not stop the others.
 
-A restore can remove a namespace that is newer than the backup. The sweep does
-not delete the blobs of that namespace. They stay in the blob store under
-`namespaces/<namespace ID>/`.
+After a restore, a namespace that is newer than the backup does not exist. The
+sweep does not delete the blobs of that namespace. They stay in the blob store
+under `namespaces/<namespace ID>/`.
 
 Each run of `source.sweep` keeps a record of what it did:
 
