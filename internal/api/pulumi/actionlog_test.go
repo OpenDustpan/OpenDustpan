@@ -60,7 +60,6 @@ func loggedUpdateFixture(t *testing.T, authz identity.Authorizer, buf *bytes.Buf
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
-			JobWrites:   nil,
 		},
 	)
 	if err != nil {

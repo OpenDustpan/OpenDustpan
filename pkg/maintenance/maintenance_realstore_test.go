@@ -79,7 +79,6 @@ func newRealStack(t *testing.T) *realStack {
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
-			JobWrites:   nil,
 		},
 	)
 	if err != nil {

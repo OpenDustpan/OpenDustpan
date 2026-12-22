@@ -169,7 +169,6 @@ func newCrashFixture(
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
-			JobWrites:   nil,
 		},
 	)
 	if err != nil {
@@ -196,7 +195,6 @@ func newCrashFixture(
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
-			JobWrites:   nil,
 		},
 	)
 	if err != nil {

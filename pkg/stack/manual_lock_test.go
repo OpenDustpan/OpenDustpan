@@ -488,7 +488,6 @@ func newStackService(t *testing.T, locks stack.ManualLocks, store stack.Store) (
 	svc, err := stack.NewService(stack.Config{
 		Store: store, Namespaces: namespaces, Now: func() time.Time { return now }, State: nil, Retention: 0,
 		ManualLocks: locks,
-		JobWrites:   nil,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)

@@ -164,7 +164,7 @@ func permissiveService(t *testing.T) (*stack.Service, stack.Ref) {
 
 	svc, err := stack.NewService(stack.Config{
 		Store: acceptAnyPlacement{Store: inner}, Namespaces: namespaces, Now: nil, State: nil,
-		Retention: 0, ManualLocks: nil, JobWrites: nil,
+		Retention: 0, ManualLocks: nil,
 	})
 	if err != nil {
 		t.Fatalf("stack service: %v", err)
@@ -206,7 +206,7 @@ func recordingPlacedService(t *testing.T) (*stack.Service, *placedRecorder, stac
 	rec := &placedRecorder{Store: inner, mu: sync.Mutex{}, creates: 0, last: noStack, lastPlan: noPlacement}
 
 	svc, err := stack.NewService(stack.Config{
-		Store: rec, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil, JobWrites: nil,
+		Store: rec, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil,
 	})
 	if err != nil {
 		t.Fatalf("stack service: %v", err)
@@ -257,7 +257,7 @@ func TestCreatePlacedNeedsAPlacedStore(t *testing.T) {
 	}
 
 	svc, err := stack.NewService(stack.Config{
-		Store: st, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil, JobWrites: nil,
+		Store: st, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil,
 	})
 	if err != nil {
 		t.Fatalf("stack service: %v", err)

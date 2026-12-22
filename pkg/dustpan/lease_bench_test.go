@@ -130,7 +130,6 @@ func benchLeaseCheck(b *testing.B, s leaseStores) {
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
-			JobWrites:   nil,
 		},
 	)
 	if err != nil {

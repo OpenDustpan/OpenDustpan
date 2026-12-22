@@ -271,7 +271,7 @@ func (r *blobDeleteRig) buildServices(t *testing.T, nsSvc *namespace.Service) {
 	}
 
 	r.stacks, err = stack.NewService(stack.Config{
-		Store: r.store, Namespaces: nsSvc, Now: nil, State: nil, Retention: 0, ManualLocks: nil, JobWrites: nil,
+		Store: r.store, Namespaces: nsSvc, Now: nil, State: nil, Retention: 0, ManualLocks: nil,
 	})
 	if err != nil {
 		t.Fatalf("stack service: %v", err)

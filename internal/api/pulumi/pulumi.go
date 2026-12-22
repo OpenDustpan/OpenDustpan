@@ -907,6 +907,18 @@ func (h *Handler) updateStackTags(
 ) {
 	ctx := r.Context()
 
+	// The tags are part of the control of a stack, for example an incident tag, so
+	// no job changes them in any phase. No command of the Pulumi CLI that a job
+	// runs sends this request.
+	//
+	// Defense in depth: the stack service refuses a job too. This check does not
+	// rely on it, or on the rule of job tokens.
+	if p.JobID != "" || p.Credential == identity.CredentialJobToken {
+		h.writeStateError(w, r, p, obj, fmt.Errorf("%w: a job changes no tags", stack.ErrJobWrite))
+
+		return
+	}
+
 	ref, err := stack.ParseRef(r.PathValue("namespace"), r.PathValue("project"), r.PathValue("stack"))
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -934,12 +946,6 @@ func (h *Handler) updateStackTags(
 	if err := checkTagBoundary(tags); err != nil {
 		h.writeTagRefusal(ctx, w, err)
 
-		return
-	}
-
-	// The tags are part of the record of the stack, so a job meets the job model
-	// here as for a state write.
-	if !h.guardJobWrite(w, r, p, obj) {
 		return
 	}
 

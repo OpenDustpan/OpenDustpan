@@ -28,7 +28,7 @@ func jobTokenWriteRoutes() map[string]string {
 	)
 
 	return map[string]string{
-		"PATCH " + stack + "/tags":                                       guard,
+		"PATCH " + stack + "/tags":                                       "the handler and the service refuse each job",
 		"POST " + stack + "/update":                                      guard,
 		"POST " + stack + "/refresh":                                     guard,
 		"POST " + stack + "/destroy":                                     guard,
@@ -217,5 +217,36 @@ func TestJobTokenRemovesNoManualLock(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// TestJobTokenChangesNoTagsOfItsStack sends a change of the tags with the job
+// token of the stack, in each phase. The starter of the job may make the change.
+func TestJobTokenChangesNoTagsOfItsStack(t *testing.T) {
+	t.Parallel()
+
+	for phase, phaseName := range []string{"plan", "apply"} {
+		t.Run(phaseName, func(t *testing.T) {
+			t.Parallel()
+
+			e := setupJobTokenStateGate(t)
+			e.bindJobToStack(t)
+			e.setPhase(t, "job-1", phase)
+
+			req := stackReq(http.MethodPatch, "/tags", `{"owner":"mallory"}`)
+
+			if status, body := e.send(t, e.token, req); status != http.StatusForbidden {
+				t.Errorf("answer to the job token = %d %s, want 403", status, body)
+			}
+
+			if got := e.deniedEntries(t, identity.ActionUnitWrite); got != 1 {
+				t.Errorf("denied entries = %d, want 1", got)
+			}
+
+			// The control: the request is valid, so the refusal is the rule.
+			if status, body := e.send(t, adminToken, req); status != http.StatusOK {
+				t.Errorf("answer to the administrator = %d %s, want 200", status, body)
+			}
+		})
 	}
 }

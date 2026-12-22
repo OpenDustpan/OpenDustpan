@@ -470,7 +470,6 @@ func newTestHandlerWith(
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
-			JobWrites:   nil,
 		},
 	)
 	if err != nil {
@@ -570,7 +569,6 @@ func newPlacingHandler(
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
-			JobWrites:   nil,
 		},
 	)
 	if err != nil {
@@ -1870,7 +1868,6 @@ func buildDeleteHandler(t *testing.T, o deleteFixtureOptions) (*pulumi.Handler, 
 			State:       o.state,
 			Retention:   0,
 			ManualLocks: nil,
-			JobWrites:   nil,
 		},
 	)
 	if err != nil {

@@ -233,7 +233,6 @@ func newUserHandlerWithOptions(
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
-			JobWrites:   nil,
 		},
 	)
 	if err != nil {

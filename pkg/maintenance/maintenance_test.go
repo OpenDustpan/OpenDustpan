@@ -665,7 +665,6 @@ func newFixtureWith(
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
-			JobWrites:   nil,
 		},
 	)
 	if err != nil {
@@ -851,7 +850,6 @@ func TestNewServiceRequiresDependencies(t *testing.T) {
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
-			JobWrites:   nil,
 		},
 	)
 	if err != nil {

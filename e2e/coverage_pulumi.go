@@ -68,7 +68,6 @@ func coveragePulumiRoutes(tb testing.TB, namespaces *namespace.Service) []RouteR
 
 	stacks, err := stack.NewService(stack.Config{
 		Store: coverageStackStore{}, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil,
-		JobWrites: nil,
 	})
 	if err != nil {
 		tb.Fatalf("stack service: %v", err)

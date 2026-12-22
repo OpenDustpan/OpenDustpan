@@ -67,7 +67,6 @@ func newUpdateFixtureWithAddressGate(
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
-			JobWrites:   nil,
 		},
 	)
 	if err != nil {
@@ -270,7 +269,6 @@ func newSharedLeaseServices(t *testing.T) sharedLeaseSetup {
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
-			JobWrites:   nil,
 		},
 	)
 	if err != nil {
