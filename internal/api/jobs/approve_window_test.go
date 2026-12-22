@@ -179,6 +179,64 @@ func TestGetJobShowsTheWindowOfEachGate(t *testing.T) {
 	}
 }
 
+// TestApproveAsksAStepOnlyWhenItHelps checks the window at the handler for a
+// caller that the service would not refuse, and for a rejection, which needs
+// no step. The service of the test accepts everything.
+func TestApproveAsksAStepOnlyWhenItHelps(t *testing.T) {
+	t.Parallel()
+
+	starter := func(j *job.Job) {
+		j.StartedBy = "ada"
+		j.Phases[j.Current].Gates[0].AllowSelf = true
+	}
+	confirmed := func(j *job.Job) {
+		var ap job.Approval
+		ap.Subject, ap.Verdict, ap.Gate = "ada", job.VerdictApprove, job.GateConfirmation
+		j.Phases[j.Current].Approvals = []job.Approval{ap}
+	}
+
+	for _, tc := range []struct {
+		name string
+		edit func(*job.Job)
+		body string
+		ok   bool
+	}{
+		{"starter with allowSelf", starter, goodApprove, false},
+		{"person who confirmed", confirmed, goodApprove, false},
+		{"rejection", func(*job.Job) {}, `{"verdict":"reject"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			proof := proofCase{"password", sessionauth.SignInPassword, time.Minute, ""}
+			req, v, checker := signedVerdict(t, proof, approvalsURL(testJob), tc.body)
+			policy := freshstep.PolicyFunc(func(context.Context) bool { return true })
+			r := proofRig(t, policy, identity.KindPerson, func(cfg *jobsapi.Config) {
+				j := windowJob(t, gate.FreshAuth{Set: true, Seconds: int(requestWindow / time.Second)})
+				tc.edit(&j)
+				cfg.Sessions, cfg.Now, cfg.Jobs = checker, v.Now, newFakeJobs(j)
+				cfg.Authorizer = newAuthorizer(
+					append(holdsApprove(), string(job.ActionJobCancel)+" opentofu:acme/net")...,
+				)
+			})
+
+			rec := httptest.NewRecorder()
+			r.h.ServeHTTP(rec, req)
+
+			if !tc.ok {
+				checkWindowRefusal(t, r, rec)
+
+				return
+			}
+
+			if len(r.svc.called()) != 1 {
+				t.Fatalf("%d service calls, answer %d %s, want one call", len(r.svc.called()), rec.Code,
+					rec.Body.String())
+			}
+		})
+	}
+}
+
 // TestApproveNamesTheRealRefusal checks that a step that no gate accepts never
 // hides a refusal that a new step does not change.
 func TestApproveNamesTheRealRefusal(t *testing.T) {

@@ -408,6 +408,9 @@ func (run *reconcileRun) openWaiting(ctx context.Context) error {
 
 // openJob applies EventApproved to the waiting job j when its phase has gates
 // and all of them are open.
+//
+// Defense in depth: the store counts the gates again in the transaction of the
+// change. This count stays, because only it applies the approver policy.
 func (run *reconcileRun) openJob(ctx context.Context, j *Job) error {
 	if j.Current < 0 || j.Current >= len(j.Phases) {
 		run.fail(j, "open", fmt.Errorf("%w: job %s waits with no phase left", ErrInvalid, j.ID))
@@ -433,7 +436,7 @@ func (run *reconcileRun) openJob(ctx context.Context, j *Job) error {
 		Job: j.ID, Version: j.Version, Event: EventApproved, Wait: WaitNone, Reason: "", Dispatch: nil,
 		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
 		End: nil,
-	}, action, "the recorded approvals meet every requirement of phase "+string(p.Kind))
+	}, action, "the recorded approvals meet every requirement of phase "+string(p.Kind)+" under the current settings")
 	if err != nil {
 		return err
 	}

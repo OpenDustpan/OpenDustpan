@@ -72,7 +72,7 @@ func applyIn(ctx context.Context, tx Tx, c *job.Change, ns namespace.Name, readF
 		return job.Job{}, err
 	}
 
-	rules, err := rulesFor(ctx, tx, &cur, c.Approval, readFresh)
+	rules, err := rulesFor(ctx, tx, &cur, c, readFresh)
 	if err != nil {
 		return job.Job{}, err
 	}

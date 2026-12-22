@@ -62,8 +62,9 @@ const (
 	// ConfirmAuthNone is the record of an approval of a destroy that needed no
 	// fresh step, because the installation setting freshAuthEnabled is off and
 	// the service recorded it for a person. It is not a fresh authentication:
-	// Valid is false for it. The gate accepts it only while the setting is off:
-	// the setting is read when the gate is evaluated, not when it is recorded.
+	// Valid is false for it. A gate with a window and a confirmation gate accept
+	// it only while the setting is off: the setting is read when the gate is
+	// evaluated, not when it is recorded. A gate with no window reads no step.
 	ConfirmAuthNone ConfirmAuth = "none"
 )
 
@@ -397,7 +398,7 @@ func (g Gate) counts(a *Approval, startedBy string, policy gate.ApproverPolicy, 
 // freshAuth reports whether a has a valid fresh authentication at most
 // ConfirmFreshness before a, and not after it. An approval that the service
 // recorded with the authentication none counts only while freshRequired is
-// false.
+// false. Only a confirmation gate and a gate with a window use this rule.
 //
 // Defense in depth: the handler, the service and the store each check the
 // setting and the kind of the approver before they record none. This gate
