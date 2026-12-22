@@ -23,7 +23,8 @@ const (
 	// maxPinIDLength is the longest stable ID of a pin.
 	maxPinIDLength = 64
 	// MaxProfileImports is the largest number of imports of one job, over all
-	// its pins: 32 imports in each revision.
+	// its pins. An import that two pins share counts two times, because the row of
+	// the job stores it two times.
 	MaxProfileImports = 32 * MaxProfileRevisions
 	// The prefixes of the stable IDs of a pin.
 	pinAttachmentPrefix = "pat-"
