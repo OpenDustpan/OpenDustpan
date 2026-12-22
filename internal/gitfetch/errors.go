@@ -36,9 +36,15 @@ const (
 // forgeError maps an error of the Forge port to the errors of the port
 // source.Fetcher. A connection or a repository that is not there, a
 // credential that the forge refuses and a forge with no token for the git
-// protocol fail the fetch for good. A forge that does not answer can pass.
+// protocol fail the fetch for good. A forge that does not answer can pass, also when
+// the error is a forge.ErrAuth too: then the credential was not refused.
 func forgeError(op string, err error) error {
 	cause := fmt.Errorf("%s: %w", op, err)
+
+	// A refused address stays refused, whatever else the error says.
+	if errors.Is(err, forge.ErrUnavailable) && !errors.Is(err, forge.ErrAddressRefused) {
+		return cause
+	}
 
 	for _, final := range []error{
 		forge.ErrConnectionNotFound, forge.ErrNotFound, forge.ErrAuth, forge.ErrUnsupported, forge.ErrInvalid,

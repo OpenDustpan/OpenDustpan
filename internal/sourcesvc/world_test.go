@@ -71,7 +71,7 @@ func newWorld(t *testing.T) *world {
 
 	w := &world{
 		ns: namespace.Namespace{
-			ID: namespace.NewID(), CreatedAt: time.Now(), Name: acme, PrimaryInstallation: "one", FailoverVersion: 3,
+			ID: namespace.NewID(), CreatedAt: time.Unix(1, 0), Name: acme, PrimaryInstallation: "one", FailoverVersion: 3,
 			Overrides: namespace.Overrides{Forced: false, Unlocked: false},
 		},
 		store: st.SourceSnapshots(), files: nil, secrets: nil,
