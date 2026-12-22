@@ -194,6 +194,10 @@ func hostileRouteCases() []hostileCase {
 			"local provider on a method route", signinsvc.ReasonProviderKind, failed,
 		},
 		{
+			func(p *signinsvc.Provider, _ *session.Assertion) { p.ID = "housekeeping" },
+			"provider with a reserved subject prefix", signinsvc.ReasonProviderKind, failed,
+		},
+		{
 			func(p *signinsvc.Provider, _ *session.Assertion) { p.ID = "" },
 			"empty provider ID", signinsvc.ReasonProviderKind, failed,
 		},
@@ -989,7 +993,7 @@ func hostileLookups() []lookupCase {
 	return []lookupCase{
 		{func(w *world) { w.principal.Subject = "other:sub-9" }, nil, "other subject"},
 		{func(w *world) { w.principal.Kind = principal.KindService }, nil, "not a person"},
-		{func(w *world) { w.principal.Namespace = "team-a" }, nil, "principal of a namespace"},
+		{func(w *world) { w.principal.Namespace = "team-a" }, nil, "principal of the housekeeping"},
 		{func(w *world) { w.principal.BreakGlass = true }, nil, "break-glass account"},
 		{func(w *world) { w.tempAdmin = true }, nil, "temporary administrator"},
 		{

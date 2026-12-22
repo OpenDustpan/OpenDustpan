@@ -157,3 +157,40 @@ func TestGroupsFailedAuditsANoSourceRefusal(t *testing.T) {
 		t.Fatalf("groupsFailed of another error = %v, want the error as it is and no entry", err)
 	}
 }
+
+// TestRefusalNamesNoReservedSubject gives the audit write a refusal of a
+// provider with a reserved ID, as if each check of the ID had failed to stop
+// it. The entry names the provider, and never a principal of the server.
+func TestRefusalNamesNoReservedSubject(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		cause error
+		id    string
+	}{
+		{id: "housekeeping", cause: nil},
+		{id: "sign-in", cause: nil},
+		{id: "system", cause: nil},
+		{id: session.DevProviderID, cause: nil},
+		{id: session.LocalProviderID, cause: nil},
+		{id: "corp", cause: fmt.Errorf("sign in: %w", principal.ErrReservedSubject)},
+	} {
+		rec := &recordingAudit{entries: nil}
+
+		var cfg Config
+		cfg.Audit, cfg.Sessions, cfg.Logger = rec, fixedClock{}, slog.New(slog.DiscardHandler)
+
+		s := &Service{cfg: cfg}
+
+		var req Request
+		req.Provider = Provider{ID: tc.id, Kind: session.MethodOIDC, AutoCreate: false, Stored: false}
+
+		s.record(t.Context(), &req, &refusal{
+			cause: tc.cause, reason: ReasonSubject, idpSubject: "token-sweep", answer: AnswerRefused,
+		})
+
+		if len(rec.entries) != 1 || rec.entries[0].Subject != "sign-in:"+tc.id {
+			t.Errorf("entries of the provider %q = %+v, want one with the subject of the route", tc.id, rec.entries)
+		}
+	}
+}

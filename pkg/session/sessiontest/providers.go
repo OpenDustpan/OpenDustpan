@@ -184,6 +184,14 @@ func testProviderRefusesInvalid(t *testing.T, s Store) {
 	if _, err := s.GetProviderConfig(t.Context(), "corp"); !errors.Is(err, session.ErrProviderNotFound) {
 		t.Fatalf("get after a refused create = %v, want ErrProviderNotFound", err)
 	}
+
+	for _, id := range []string{session.DevProviderID, session.LocalProviderID, "housekeeping", "sign-in", "system"} {
+		if err := s.CreateProviderConfig(t.Context(), newProviderConfig(id), providerEntry(id, at(5))); !errors.Is(
+			err, session.ErrInvalidProvider,
+		) {
+			t.Errorf("create with the reserved ID %q = %v, want ErrInvalidProvider", id, err)
+		}
+	}
 }
 
 // testProviderUpdate proves the version check of an update: the next
