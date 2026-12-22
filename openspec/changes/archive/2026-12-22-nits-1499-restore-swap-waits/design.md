@@ -5,15 +5,12 @@ PostgreSQL snapshot reads and the swap lock from #1499: the swap wait is silent,
 ## Decisions
 
 1. **Visible swap wait.** Each swap attempt waits at most 100 ms in the scope of one swap attempt. The holder logs one warning after 500 ms of total wait in the scope of one restore apply holder, once per holder. Apply keeps waiting until the snapshot read ends or the operator cancels the restore.
-2. **One-statement page and mapped conflicts.** QueryUnits reads labels with array_agg in the page query, ordered by label key, with NULL as empty, in one statement with no extra transaction, 1 statement per page in the scope of one page read. The swap non-queue test bound is 500 ms per swap attempt sequence in the scope of one test run, which is 5 times swapLockTimeout. StateAt and WorkspaceStateAt pass begin and read errors through readConflict to ErrUnavailable.
+2. **One-statement page and mapped conflicts.** `QueryUnits` reads the labels with `array_agg` in the page query, ordered by label key, with no extra transaction. A unit with no labels has an empty map. `StateAt` and `WorkspaceStateAt` pass each begin and read error through `readConflict` to `ErrUnavailable`.
+3. **No client clock in the bound test.** The test of new reads during a waiting swap uses a lock timeout on the server. The live spec `server-restore` holds this rule.
 
 ## Structure
 
-The warning state is the unexported field warned of the unexported type holderWait, made only by newHolderWait with a start time. No other code can make or reset it, so one holder logs once.
-
-## Risks
-
-- A 500 ms test bound can flake on a slow CI runner.
+Only `newHolderWait` makes the unexported type `holderWait`. It starts one timer, and the timer runs its function one time. So one holder logs one warning, also when it tries the lock many times.
 
 ## Layers (defense in depth)
 
@@ -81,7 +78,7 @@ Q-->D
 | Boundary | STRIDE | Threat | Layer | Guard | Hostile test |
 | --- | --- | --- | --- | --- | --- |
 | Client boundary | D | A backup snapshot read holds the swap and a restore stays in applying with no visible reason. | boundary check | Restore status requires an access token with restore read rights. | Call restore status with no token and check refusal. |
-| Client boundary | D | A backup snapshot read holds the swap and a restore stays in applying with no visible reason. | encode or contain | Log text encodes the restore ID and holder ID with no input bytes. | Start a restore with hostile ID text and check the log holds no raw bytes. |
+| Client boundary | D | A backup snapshot read holds the swap and a restore stays in applying with no visible reason. | encode or contain | The log text is fixed and holds no restore ID and no input bytes. | Compare the whole log line with the fixed text. |
 | Client boundary | D | A backup snapshot read holds the swap and a restore stays in applying with no visible reason. | limit | One warning per holder after 500 ms bounds log growth. | Hold the swap for 10 s and count one warning. |
 | Client boundary | D | A backup snapshot read holds the swap and a restore stays in applying with no visible reason. | authorize at point of use | Restore cancel checks authorization on the restore object at the point of use. | Cancel another installation restore and check refusal. |
 | Client boundary | D | A backup snapshot read holds the swap and a restore stays in applying with no visible reason. | fail closed | A failed swap attempt denies and retries with the 100 ms timeout. | Force swap busy and check the holder waits with no apply. |

@@ -1,54 +1,35 @@
 ---
-version: 3
+version: 4
 ---
 
 Issue: #1511.
 
 ## Problem
 
-An operator runs a restore on one installation and watches apply. The swap can wait behind a backup snapshot read with maintenance mode on and no log line, so the operator cannot tell what blocks the restore.
+An operator runs a restore on one installation. The swap of the restore can wait behind the snapshot read of a backup. With no log line, the operator cannot tell what blocks the restore.
 
-## Evidence
+## What main does
 
-- The swap lock timeout is 100 ms. Proof: internal/store/postgres/maintenance_revocations.go:239:	swapLockTimeout      = 100 * time.Millisecond
-- A swap busy error helper exists. Proof: internal/store/postgres/maintenance_revocations.go:230:func errSwapLockBusy(ctx context.Context) error {
-- The postgres StateAt maps its read errors through readConflict. Proof: internal/store/postgres/state_at.go:25:		return stack.StateAt{}, fmt.Errorf("begin read transaction: %w", readConflict(err))
-- No non-test code names checkSwapDoesNotQueueReads, so the bound lives in a test file. Proof: rg -n -F --glob '!*_test.go' 'checkSwapDoesNotQueueReads' pkg internal cmd matches 0
+The work of this change is on main. This version corrects the text to match main, and changes no code.
 
-## Fix boundary
+- The swap logs one warning after 500 ms of waiting. (`internal/store/postgres/maintenance_revocations.go`, func `newHolderWait`)
+- The unit page reads its labels with `array_agg` in the page statement. (`internal/store/postgres/inventory_query.go`, func `Store.QueryUnits`)
+- `StateAt` and `WorkspaceStateAt` map a conflict at begin and at each read with `readConflict`. (`internal/store/postgres/state_at.go` and `workspace_state_at.go`)
+- The high availability guide describes the wait and the warning. (`docs/guides/high-availability.md`)
 
-- Log one warning per holder after 500 ms when restore apply waits for the swap lock behind a snapshot read. Each swap attempt keeps the 100 ms timeout.
-- Tighten the swap non-queue test bound to 500 ms.
-- Read QueryUnits labels with array_agg in the page query, with no extra transaction.
-- Route StateAt and WorkspaceStateAt begin and reads through readConflict to ErrUnavailable.
+## Differences between the first draft and main
+
+| First draft | Main |
+| --- | --- |
+| The bound of new reads during a waiting swap is 500 ms, measured by the test. | The server measures the lock wait of each new read with a lock timeout. The change `swap-reads-lock-timeout-proof` replaced the client clock, because a stopped test process counted as lock wait. The live spec `server-restore` holds this rule. |
+| The bound test and the conflict test fail on main before the change. | Main already had both behaviors when the tests came, so the tests passed at once. The tests keep the behavior. |
+| The warning names the restore and the holder. | The warning holds a fixed text with no restore data. |
 
 Out of scope:
 
-- Refusal of a new backup during restore apply.
+- Refusal of a new backup during a restore.
 - A total maximum wait for the swap.
-- Change of inventory page shape or filter semantics.
-
-## Check
-
-- Add a test in NEW file internal/store/postgres/swap_wait_test.go that the swap logs one warning after 500 ms and none before 500 ms. Check: `go test ./internal/store/postgres -run TestSwapWaitLogsOnce -count=1` fails on main
-- Set the swap non-queue bound to 500 ms in the test that calls checkSwapDoesNotQueueReads, in NEW file internal/store/postgres/swap_bound_test.go. Check: `go test ./internal/store/postgres -run TestSwapNonQueueBound -count=1` fails on main
-- Add a test in NEW file internal/store/postgres/inventory_query_labels_test.go of QueryUnits labels (internal/store/postgres/inventory_query.go, func Store.QueryUnits) in one statement with empty and ordered labels. Check: `go test ./internal/store/postgres -run TestQueryUnitsLabelsOneStatement -count=1` fails on main
-- Add a test in NEW file internal/store/postgres/state_at_conflict_test.go that StateAt (internal/store/postgres/state_at.go:20) and WorkspaceStateAt begin and read conflicts map to ErrUnavailable. Check: `go test ./internal/store/postgres -run TestStateAtConflictMapsUnavailable -count=1` fails on main
-- Implement the four changes and add the swap wait to the high-availability docs page. The change adds no route. The existing restore routes keep their access token authorization. Check: `make check` with zero findings
-
-Depends on:
-
-- track-medium-low-items-several-durable-fenced-restore
-- database-outage-503-shape
-
-## What main already does
-
-Each fact names its file, line and function on main. The change specifies only the difference.
-
-- The swap lock timeout is 100 ms. (`internal/store/postgres/maintenance_revocations.go:239`)
-- The postgres store has a readConflict function that maps read conflicts. (`internal/store/postgres/postgres.go:1323 (func readConflict)`)
-- The postgres store implements the unit page query. (`internal/store/postgres/inventory_query.go:51 (func Store.QueryUnits)`)
-- StateAt begins a snapshot read transaction. (`internal/store/postgres/state_at.go:20 (func Store.StateAt)`)
+- Change of the page shape or the filters of the inventory.
 
 ## ADR check
 
