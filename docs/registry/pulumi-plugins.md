@@ -251,8 +251,16 @@ Notes:
    backup, end each URL within 1 minute. They end the console sessions of
    those versions too.
 6. A revoke of the access token does not end a URL that the token already got.
-   The URL can work for at most 360 seconds more. To stop it at once, revoke
-   the grant that gives `registry:read`, or disable the principal.
+   The URL works for at most 360 seconds after the server made it. To stop it
+   before that, revoke the grant that gives `registry:read`, or disable the
+   principal. The bootstrap administrator has no grant and no principal record.
+   To stop its URL, [end each signed URL](../guides/session-keys.md#end-each-session-and-each-signed-url)
+   with `retireAll`. Each instance refuses the URL within 60 seconds. This also
+   ends each console session. A download that already runs continues.
+7. The server checks the IP allowlist of an access token when the token asks
+   for the URL, not at the download. A URL from a token that is limited to one
+   network also works from another network until the URL expires. The
+   installation list and the namespace list still apply to the download.
 
 At the download, the server checks again that the principal who asked for the
 URL holds `registry:read` in the namespace, that nobody deleted or disabled

@@ -359,7 +359,7 @@ A refusal of a registry request has one more rule. The entry is in the log of th
 There are two kinds of signed download URL:
 
 - The file URL of a provider or a module (OpenTofu) names no principal. A bad signature or a wrong host writes its entry in the installation log. The server can also refuse a file when the signature is good, for example a file of a revoked version. That entry is in the log of the namespace, because the server issued the URL for that file.
-- The download URL of a plugin (Pulumi) names the principal that asked for it. A bad signature writes its entry in the installation log and names no principal of the URL. A refusal of a URL with a good signature names the principal:
+- The download URL of a plugin (Pulumi) names the principal that asked for it. A bad signature, an expired URL or a wrong file name writes its entry in the installation log and names no principal. A refusal after these checks names the principal:
   - When the principal has no read access, the rule above applies. The entry is in the log of the namespace only when the principal holds a grant that applies there. Else it is in the installation log.
   - When the version is not available, for example a revoked version, the entry is in the log of the namespace.
   - When an administrator deleted or disabled the principal, the entry is in the installation log. The same applies when the namespace of the URL is gone, also when a new one has its name.
