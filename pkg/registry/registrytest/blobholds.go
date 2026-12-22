@@ -58,6 +58,7 @@ func RunBlobHolds(t *testing.T, newHarness StoreFactory) {
 
 	for _, tc := range []holdCase{
 		{"a publish needs a live hold", testPublishNeedsHold},
+		{"two publishes of the same files", testTwoPublishes},
 		{"a repeat needs no live hold", testRepeatNeedsNoHold},
 		{"a delete refuses a named blob", testDeleteRefusesNamed},
 		{"a delete refuses a blob that a damaged row names", testDeleteRefusesDamaged},
@@ -238,6 +239,61 @@ func testPublishNeedsHold(t *testing.T, h *Harness) {
 	mustPublish(t, *h, r, f)
 }
 
+// testTwoPublishes holds the same files for two publishes. The hold of one
+// publish does not count for the other one. A hold on every file but one, for
+// each of the files in turn, stores no release, also while another publish
+// holds the missing file. A delete of one file refuses the whole hold, and the
+// refused hold keeps no other file.
+func testTwoPublishes(t *testing.T, h *Harness) {
+	t.Helper()
+
+	f := homed(t, *h, acme)
+	c := h.claim(t)
+	r := provider("payments", v100)
+	files := r.FileHashes()
+
+	first, second := holdOf(t, files...), holdOf(t, files...)
+	h.mustHold(t, first, f)
+	h.mustHold(t, second, f)
+
+	if err := h.Store.ReleaseBlobs(t.Context(), first, f); err != nil {
+		t.Fatalf("ReleaseBlobs: %v", err)
+	}
+
+	refused := func(name string, hold registry.BlobHold) {
+		t.Helper()
+
+		if err := h.Store.Publish(t.Context(), r, hold, f, entry(acme)); !errors.Is(err, registry.ErrHoldEnded) {
+			t.Fatalf("Publish with %s = %v, want ErrHoldEnded", name, err)
+		}
+	}
+
+	refused("the released hold of the first publish", first)
+
+	for i := range files {
+		part := holdOf(t, slices.Delete(slices.Clone(files), i, i+1)...)
+		h.mustHold(t, part, f)
+		refused("a hold with no file "+files[i], part)
+	}
+
+	expectNoReleases(t, *h, r.Address)
+
+	if err := h.Store.Publish(t.Context(), r, second, f, entry(acme)); err != nil {
+		t.Fatalf("Publish with the hold of the second publish: %v", err)
+	}
+
+	del := h.deleteOf(t, acme, sumD, c)
+	h.mustTake(t, del, f)
+
+	err := h.Store.HoldBlobs(t.Context(), holdOf(t, hashNo(1), sumD, hashNo(0)), f)
+	if !errors.Is(err, registry.ErrBlobDeleting) {
+		t.Fatalf("HoldBlobs with one file under delete = %v, want ErrBlobDeleting", err)
+	}
+
+	h.mustTake(t, h.deleteOf(t, acme, hashNo(0), c), f)
+	h.mustTake(t, h.deleteOf(t, acme, hashNo(1), c), f)
+}
+
 func testRepeatNeedsNoHold(t *testing.T, h *Harness) {
 	t.Helper()
 
@@ -380,7 +436,7 @@ func testPublishDeleteRace(t *testing.T, h *Harness) {
 	c := h.claim(t)
 
 	for i := range raceRounds {
-		hash := h1Hash(i)
+		hash := hashNo(i)
 		hold, del := holdOf(t, hash), h.deleteOf(t, acme, hash, c)
 
 		var (
@@ -401,8 +457,8 @@ func testPublishDeleteRace(t *testing.T, h *Harness) {
 	}
 }
 
-// h1Hash returns a content hash for the number i.
-func h1Hash(i int) string {
+// hashNo returns a content hash for the number i.
+func hashNo(i int) string {
 	const digits = "0123456789abcdef"
 
 	tail := string(digits[i/len(digits)]) + string(digits[i%len(digits)])

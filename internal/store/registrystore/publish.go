@@ -55,7 +55,8 @@ func CheckPublish(
 	}
 
 	if e.Namespace != fence.Namespace {
-		return Publishing{}, fmt.Errorf("%w: entry names %q, fence names %q", audit.ErrInvalidEntry, e.Namespace, fence.Namespace)
+		return Publishing{}, fmt.Errorf("%w: entry names %q, fence names %q",
+			audit.ErrInvalidEntry, e.Namespace, fence.Namespace)
 	}
 
 	return Publishing{Release: rel, Hold: hold, Archives: archives, StoredFiles: storedFiles}, nil

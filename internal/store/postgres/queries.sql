@@ -6094,31 +6094,38 @@ FROM saved_views AS v
 WHERE v.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)) AND v.owner = sqlc.arg(owner)
 ORDER BY v.id COLLATE "C";
 
--- name: AddRegistryBlobHold :exec
--- The caller locks the namespace and checks the fence in the same transaction.
+-- name: AddRegistryBlobHolds :execrows
+-- Adds one hold for each content hash, in one statement. It adds no hold when a
+-- live hold of the purpose blocked_by is on one of the hashes. The caller locks
+-- the namespace and checks the fence in the same transaction.
 INSERT INTO registry_blob_holds (namespace_id, sha256, holder, purpose, expires_at_ms)
-VALUES (
-    (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(sha256), sqlc.arg(holder),
-    sqlc.arg(purpose), sqlc.arg(expires_at_ms)
+SELECT n.id, h.sha256, sqlc.arg(holder)::text, sqlc.arg(purpose)::text, sqlc.arg(expires_at_ms)::bigint
+FROM namespaces AS n CROSS JOIN unnest(sqlc.arg(hashes)::text[]) AS h (sha256)
+WHERE n.name = sqlc.arg(namespace) AND NOT EXISTS (
+    SELECT 1 FROM registry_blob_holds AS o
+    WHERE o.namespace_id = n.id AND o.sha256 = ANY(sqlc.arg(hashes)::text[])
+      AND o.purpose = sqlc.arg(blocked_by)::text AND o.expires_at_ms > sqlc.arg(now_ms)::bigint
 );
 
--- name: CountRegistryBlobHolds :one
--- The live holds of one purpose on one content hash.
-SELECT COUNT(*) FROM registry_blob_holds
-WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
-  AND sha256 = sqlc.arg(sha256) AND purpose = sqlc.arg(purpose) AND expires_at_ms > sqlc.arg(now_ms);
-
 -- name: CountRegistryBlobHoldsOfHolder :one
--- The live holds of one publish on one content hash.
-SELECT COUNT(*) FROM registry_blob_holds
+-- The number of the content hashes on which one publish has a live hold, by the
+-- clock of the database.
+SELECT COUNT(DISTINCT sha256) FROM registry_blob_holds
 WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
-  AND sha256 = sqlc.arg(sha256) AND holder = sqlc.arg(holder) AND purpose = 'publish'
-  AND expires_at_ms > sqlc.arg(now_ms);
+  AND sha256 = ANY(sqlc.arg(hashes)::text[]) AND holder = sqlc.arg(holder) AND purpose = 'publish'
+  AND expires_at_ms > FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint;
 
--- name: DeleteEndedRegistryBlobHolds :exec
-DELETE FROM registry_blob_holds
-WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
-  AND expires_at_ms <= sqlc.arg(now_ms);
+-- name: EndRegistryBlobHolds :one
+-- Deletes the holds of the namespace that ended, and answers the clock of the
+-- database that decided it.
+WITH clock AS MATERIALIZED (
+    SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
+), ended AS (
+    DELETE FROM registry_blob_holds AS h USING clock AS c
+    WHERE h.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+      AND h.expires_at_ms <= c.now_ms
+)
+SELECT clock.now_ms FROM clock;
 
 -- name: DeleteRegistryBlobHoldsOfHolder :exec
 DELETE FROM registry_blob_holds

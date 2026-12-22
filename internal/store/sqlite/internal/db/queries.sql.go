@@ -366,32 +366,46 @@ func (q *Queries) AddQuotaSettled(ctx context.Context, arg AddQuotaSettledParams
 	return err
 }
 
-const addRegistryBlobHold = `-- name: AddRegistryBlobHold :exec
+const addRegistryBlobHolds = `-- name: AddRegistryBlobHolds :execrows
 INSERT INTO registry_blob_holds (namespace_id, sha256, holder, purpose, expires_at_ms)
-VALUES (
-    (SELECT n.id FROM namespaces AS n WHERE n.name = ?1), ?2, ?3,
-    ?4, ?5
+SELECT (SELECT n.id FROM namespaces AS n WHERE n.name = ?1), CAST(h.value AS TEXT),
+    CAST(?2 AS TEXT), CAST(?3 AS TEXT), CAST(?4 AS INTEGER)
+FROM json_each(?5) AS h
+WHERE NOT EXISTS (
+    SELECT 1 FROM registry_blob_holds AS o
+    WHERE o.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
+      AND o.sha256 IN (SELECT value FROM json_each(?5))
+      AND o.purpose = ?6 AND o.expires_at_ms > ?7
 )
 `
 
-type AddRegistryBlobHoldParams struct {
+type AddRegistryBlobHoldsParams struct {
 	Namespace   string
-	Sha256      string
 	Holder      string
 	Purpose     string
 	ExpiresAtMs int64
+	Hashes      interface{}
+	BlockedBy   string
+	NowMs       int64
 }
 
-// The caller locks the namespace and checks the fence in the same transaction.
-func (q *Queries) AddRegistryBlobHold(ctx context.Context, arg AddRegistryBlobHoldParams) error {
-	_, err := q.db.ExecContext(ctx, addRegistryBlobHold,
+// Adds one hold for each content hash of the JSON list hashes, in one statement.
+// It adds no hold when a live hold of the purpose blocked_by is on one of the
+// hashes. The caller checks the fence in the same transaction.
+func (q *Queries) AddRegistryBlobHolds(ctx context.Context, arg AddRegistryBlobHoldsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, addRegistryBlobHolds,
 		arg.Namespace,
-		arg.Sha256,
 		arg.Holder,
 		arg.Purpose,
 		arg.ExpiresAtMs,
+		arg.Hashes,
+		arg.BlockedBy,
+		arg.NowMs,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const addSignInFailure = `-- name: AddSignInFailure :one
@@ -2159,51 +2173,26 @@ func (q *Queries) CountQuotaReserved(ctx context.Context, arg CountQuotaReserved
 	return count, err
 }
 
-const countRegistryBlobHolds = `-- name: CountRegistryBlobHolds :one
-SELECT COUNT(*) FROM registry_blob_holds
-WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
-  AND sha256 = ?2 AND purpose = ?3 AND expires_at_ms > ?4
-`
-
-type CountRegistryBlobHoldsParams struct {
-	Namespace string
-	Sha256    string
-	Purpose   string
-	NowMs     int64
-}
-
-// The live holds of one purpose on one content hash.
-func (q *Queries) CountRegistryBlobHolds(ctx context.Context, arg CountRegistryBlobHoldsParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countRegistryBlobHolds,
-		arg.Namespace,
-		arg.Sha256,
-		arg.Purpose,
-		arg.NowMs,
-	)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countRegistryBlobHoldsOfHolder = `-- name: CountRegistryBlobHoldsOfHolder :one
-SELECT COUNT(*) FROM registry_blob_holds
+SELECT COUNT(DISTINCT sha256) FROM registry_blob_holds
 WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
-  AND sha256 = ?2 AND holder = ?3 AND purpose = 'publish'
-  AND expires_at_ms > ?4
+  AND sha256 IN (SELECT value FROM json_each(?2)) AND holder = ?3
+  AND purpose = 'publish' AND expires_at_ms > ?4
 `
 
 type CountRegistryBlobHoldsOfHolderParams struct {
 	Namespace string
-	Sha256    string
+	Hashes    interface{}
 	Holder    string
 	NowMs     int64
 }
 
-// The live holds of one publish on one content hash.
+// The number of the content hashes of the JSON list hashes on which one publish
+// has a live hold.
 func (q *Queries) CountRegistryBlobHoldsOfHolder(ctx context.Context, arg CountRegistryBlobHoldsOfHolderParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countRegistryBlobHoldsOfHolder,
 		arg.Namespace,
-		arg.Sha256,
+		arg.Hashes,
 		arg.Holder,
 		arg.NowMs,
 	)

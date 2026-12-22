@@ -33,14 +33,14 @@ func (s *Service) commit(
 		return registry.Release{}, fmt.Errorf("hold the files of the release: %w", err)
 	}
 
-	if err := s.holdBlobs(ctx, p.rec, hold); err != nil {
-		return registry.Release{}, err
+	if holdErr := s.holdBlobs(ctx, p.rec, hold); holdErr != nil {
+		return registry.Release{}, holdErr
 	}
 
-	if err = s.move(ctx, p.view, p.rec.ID, files); err != nil {
+	if moveErr := s.move(ctx, p.view, p.rec.ID, files); moveErr != nil {
 		s.releaseBlobs(ctx, p.rec, hold)
 
-		return registry.Release{}, err
+		return registry.Release{}, moveErr
 	}
 
 	stored, err := s.record(ctx, c, p, hold, rel)

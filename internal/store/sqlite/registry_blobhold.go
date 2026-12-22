@@ -22,30 +22,13 @@ func (r registryStore) HoldBlobs(ctx context.Context, hold registry.BlobHold, fe
 	defer r.s.mu.RUnlock()
 
 	return r.s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		now, err := endRegistryBlobHolds(ctx, q, fence.Namespace)
+		added, err := addRegistryBlobHolds(ctx, q, fence.Namespace, registrystore.PublishHolds(hold))
 		if err != nil {
 			return err
 		}
 
-		for _, hash := range hold.Hashes() {
-			held, heldErr := registryBlobHeld(ctx, q, db.CountRegistryBlobHoldsParams{
-				Namespace: fence.Namespace.String(), Sha256: hash, Purpose: registrystore.HoldDelete, NowMs: now,
-			})
-			if heldErr != nil {
-				return heldErr
-			}
-
-			if held {
-				return registry.ErrBlobDeleting
-			}
-
-			addErr := q.AddRegistryBlobHold(ctx, db.AddRegistryBlobHoldParams{
-				Namespace: fence.Namespace.String(), Sha256: hash, Holder: hold.Holder(),
-				Purpose: registrystore.HoldPublish, ExpiresAtMs: now + registry.PublishHoldTTL.Milliseconds(),
-			})
-			if addErr != nil {
-				return fmt.Errorf("insert registry blob hold: %w", addErr)
-			}
+		if !added {
+			return registry.ErrBlobDeleting
 		}
 
 		return nil
@@ -149,22 +132,6 @@ func checkBlobDelete(ctx context.Context, q *db.Queries, d registry.BlobDelete, 
 // holdBlobDelete takes the hold of the delete of the content hash. It returns
 // registry.ErrBlobInUse when a release names the hash or a publish holds it.
 func holdBlobDelete(ctx context.Context, q *db.Queries, ns namespace.Name, hash, holder string) error {
-	now, err := endRegistryBlobHolds(ctx, q, ns)
-	if err != nil {
-		return err
-	}
-
-	held, err := registryBlobHeld(ctx, q, db.CountRegistryBlobHoldsParams{
-		Namespace: ns.String(), Sha256: hash, Purpose: registrystore.HoldPublish, NowMs: now,
-	})
-	if err != nil {
-		return err
-	}
-
-	if held {
-		return fmt.Errorf("%w: a publish holds it", registry.ErrBlobInUse)
-	}
-
 	named, err := q.RegistryBlobNamed(ctx, db.RegistryBlobNamedParams{Namespace: ns.String(), Sha256: hash})
 	if err != nil {
 		return fmt.Errorf("select the releases that name a registry blob: %w", err)
@@ -174,12 +141,13 @@ func holdBlobDelete(ctx context.Context, q *db.Queries, ns namespace.Name, hash,
 		return fmt.Errorf("%w: a release names it", registry.ErrBlobInUse)
 	}
 
-	err = q.AddRegistryBlobHold(ctx, db.AddRegistryBlobHoldParams{
-		Namespace: ns.String(), Sha256: hash, Holder: holder,
-		Purpose: registrystore.HoldDelete, ExpiresAtMs: now + registry.DeleteHoldTTL.Milliseconds(),
-	})
+	added, err := addRegistryBlobHolds(ctx, q, ns, registrystore.DeleteHolds(holder, hash))
 	if err != nil {
-		return fmt.Errorf("insert registry blob hold: %w", err)
+		return err
+	}
+
+	if !added {
+		return fmt.Errorf("%w: a publish holds it", registry.ErrBlobInUse)
 	}
 
 	return nil
@@ -240,43 +208,52 @@ func checkPublishHold(ctx context.Context, q *db.Queries, rel registry.Release, 
 		return err
 	}
 
-	for _, hash := range rel.FileHashes() {
-		n, countErr := q.CountRegistryBlobHoldsOfHolder(ctx, db.CountRegistryBlobHoldsOfHolderParams{
-			Namespace: rel.Address.Namespace.String(), Sha256: hash, Holder: hold.Holder(), NowMs: now,
-		})
-		if countErr != nil {
-			return fmt.Errorf("select registry blob hold: %w", countErr)
-		}
+	hashes := rel.FileHashes()
 
-		if n == 0 {
-			return registry.ErrHoldEnded
-		}
+	list, err := jsonList(hashes)
+	if err != nil {
+		return err
+	}
+
+	n, err := q.CountRegistryBlobHoldsOfHolder(ctx, db.CountRegistryBlobHoldsOfHolderParams{
+		Namespace: rel.Address.Namespace.String(), Hashes: list, Holder: hold.Holder(), NowMs: now,
+	})
+	if err != nil {
+		return fmt.Errorf("select registry blob holds: %w", err)
+	}
+
+	if n != int64(len(hashes)) {
+		return registry.ErrHoldEnded
 	}
 
 	return nil
 }
 
-// endRegistryBlobHolds deletes the holds of the namespace that ended, and
-// returns the clock of the database.
-func endRegistryBlobHolds(ctx context.Context, q *db.Queries, ns namespace.Name) (int64, error) {
+// addRegistryBlobHolds takes the holds h and deletes the holds of the namespace
+// that ended. It returns false, and takes no hold, when a live hold of the other
+// purpose is on one of the hashes.
+func addRegistryBlobHolds(ctx context.Context, q *db.Queries, ns namespace.Name, h registrystore.Holds) (bool, error) {
 	now, err := storeNow(ctx, q)
 	if err != nil {
-		return 0, err
+		return false, err
 	}
 
 	err = q.DeleteEndedRegistryBlobHolds(ctx, db.DeleteEndedRegistryBlobHoldsParams{Namespace: ns.String(), NowMs: now})
 	if err != nil {
-		return 0, fmt.Errorf("delete ended registry blob holds: %w", err)
+		return false, fmt.Errorf("delete ended registry blob holds: %w", err)
 	}
 
-	return now, nil
-}
-
-// registryBlobHeld reports whether a live hold matches want.
-func registryBlobHeld(ctx context.Context, q *db.Queries, want db.CountRegistryBlobHoldsParams) (bool, error) {
-	n, err := q.CountRegistryBlobHolds(ctx, want)
+	list, err := jsonList(h.Hashes)
 	if err != nil {
-		return false, fmt.Errorf("select registry blob holds: %w", err)
+		return false, err
+	}
+
+	n, err := q.AddRegistryBlobHolds(ctx, db.AddRegistryBlobHoldsParams{
+		Namespace: ns.String(), Hashes: list, Holder: h.Holder, Purpose: h.Purpose,
+		BlockedBy: h.BlockedBy, NowMs: now, ExpiresAtMs: now + h.TTL.Milliseconds(),
+	})
+	if err != nil {
+		return false, fmt.Errorf("insert registry blob holds: %w", err)
 	}
 
 	return n > 0, nil

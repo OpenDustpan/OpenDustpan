@@ -5544,26 +5544,28 @@ FROM saved_views AS v
 WHERE v.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)) AND v.owner = sqlc.arg(owner)
 ORDER BY v.id;
 
--- name: AddRegistryBlobHold :exec
--- The caller locks the namespace and checks the fence in the same transaction.
+-- name: AddRegistryBlobHolds :execrows
+-- Adds one hold for each content hash of the JSON list hashes, in one statement.
+-- It adds no hold when a live hold of the purpose blocked_by is on one of the
+-- hashes. The caller checks the fence in the same transaction.
 INSERT INTO registry_blob_holds (namespace_id, sha256, holder, purpose, expires_at_ms)
-VALUES (
-    (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(sha256), sqlc.arg(holder),
-    sqlc.arg(purpose), sqlc.arg(expires_at_ms)
+SELECT (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), CAST(h.value AS TEXT),
+    CAST(sqlc.arg(holder) AS TEXT), CAST(sqlc.arg(purpose) AS TEXT), CAST(sqlc.arg(expires_at_ms) AS INTEGER)
+FROM json_each(sqlc.arg(hashes)) AS h
+WHERE NOT EXISTS (
+    SELECT 1 FROM registry_blob_holds AS o
+    WHERE o.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+      AND o.sha256 IN (SELECT value FROM json_each(sqlc.arg(hashes)))
+      AND o.purpose = sqlc.arg(blocked_by) AND o.expires_at_ms > sqlc.arg(now_ms)
 );
 
--- name: CountRegistryBlobHolds :one
--- The live holds of one purpose on one content hash.
-SELECT COUNT(*) FROM registry_blob_holds
-WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
-  AND sha256 = sqlc.arg(sha256) AND purpose = sqlc.arg(purpose) AND expires_at_ms > sqlc.arg(now_ms);
-
 -- name: CountRegistryBlobHoldsOfHolder :one
--- The live holds of one publish on one content hash.
-SELECT COUNT(*) FROM registry_blob_holds
+-- The number of the content hashes of the JSON list hashes on which one publish
+-- has a live hold.
+SELECT COUNT(DISTINCT sha256) FROM registry_blob_holds
 WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
-  AND sha256 = sqlc.arg(sha256) AND holder = sqlc.arg(holder) AND purpose = 'publish'
-  AND expires_at_ms > sqlc.arg(now_ms);
+  AND sha256 IN (SELECT value FROM json_each(sqlc.arg(hashes))) AND holder = sqlc.arg(holder)
+  AND purpose = 'publish' AND expires_at_ms > sqlc.arg(now_ms);
 
 -- name: DeleteEndedRegistryBlobHolds :exec
 DELETE FROM registry_blob_holds

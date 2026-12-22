@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -89,4 +90,31 @@ func (u *Unnamed) Hashes() []string {
 
 		return !ok
 	})
+}
+
+// Holds is a set of holds of one holder, for one statement of a store.
+type Holds struct {
+	Holder  string
+	Purpose string
+	// BlockedBy is the purpose of a live hold that refuses the set.
+	BlockedBy string
+	Hashes    []string
+	TTL       time.Duration
+}
+
+// PublishHolds returns the holds of a publish. A live delete refuses them.
+func PublishHolds(hold registry.BlobHold) Holds {
+	return Holds{
+		Holder: hold.Holder(), Purpose: HoldPublish, BlockedBy: HoldDelete, Hashes: hold.Hashes(),
+		TTL: registry.PublishHoldTTL,
+	}
+}
+
+// DeleteHolds returns the hold of the delete holder on one content hash. A live
+// publish refuses it.
+func DeleteHolds(holder, hash string) Holds {
+	return Holds{
+		Holder: holder, Purpose: HoldDelete, BlockedBy: HoldPublish, Hashes: []string{hash},
+		TTL: registry.DeleteHoldTTL,
+	}
 }

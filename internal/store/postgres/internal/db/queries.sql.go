@@ -372,32 +372,44 @@ func (q *Queries) AddQuotaSettled(ctx context.Context, arg AddQuotaSettledParams
 	return err
 }
 
-const addRegistryBlobHold = `-- name: AddRegistryBlobHold :exec
+const addRegistryBlobHolds = `-- name: AddRegistryBlobHolds :execrows
 INSERT INTO registry_blob_holds (namespace_id, sha256, holder, purpose, expires_at_ms)
-VALUES (
-    (SELECT n.id FROM namespaces AS n WHERE n.name = $1), $2, $3,
-    $4, $5
+SELECT n.id, h.sha256, $1::text, $2::text, $3::bigint
+FROM namespaces AS n CROSS JOIN unnest($4::text[]) AS h (sha256)
+WHERE n.name = $5 AND NOT EXISTS (
+    SELECT 1 FROM registry_blob_holds AS o
+    WHERE o.namespace_id = n.id AND o.sha256 = ANY($4::text[])
+      AND o.purpose = $6::text AND o.expires_at_ms > $7::bigint
 )
 `
 
-type AddRegistryBlobHoldParams struct {
-	Namespace   string
-	Sha256      string
+type AddRegistryBlobHoldsParams struct {
 	Holder      string
 	Purpose     string
 	ExpiresAtMs int64
+	Hashes      []string
+	Namespace   string
+	BlockedBy   string
+	NowMs       int64
 }
 
-// The caller locks the namespace and checks the fence in the same transaction.
-func (q *Queries) AddRegistryBlobHold(ctx context.Context, arg AddRegistryBlobHoldParams) error {
-	_, err := q.db.Exec(ctx, addRegistryBlobHold,
-		arg.Namespace,
-		arg.Sha256,
+// Adds one hold for each content hash, in one statement. It adds no hold when a
+// live hold of the purpose blocked_by is on one of the hashes. The caller locks
+// the namespace and checks the fence in the same transaction.
+func (q *Queries) AddRegistryBlobHolds(ctx context.Context, arg AddRegistryBlobHoldsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addRegistryBlobHolds,
 		arg.Holder,
 		arg.Purpose,
 		arg.ExpiresAtMs,
+		arg.Hashes,
+		arg.Namespace,
+		arg.BlockedBy,
+		arg.NowMs,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const addSignInFailure = `-- name: AddSignInFailure :one
@@ -2602,54 +2614,23 @@ func (q *Queries) CountQuotaReserved(ctx context.Context, arg CountQuotaReserved
 	return count, err
 }
 
-const countRegistryBlobHolds = `-- name: CountRegistryBlobHolds :one
-SELECT COUNT(*) FROM registry_blob_holds
-WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
-  AND sha256 = $2 AND purpose = $3 AND expires_at_ms > $4
-`
-
-type CountRegistryBlobHoldsParams struct {
-	Namespace string
-	Sha256    string
-	Purpose   string
-	NowMs     int64
-}
-
-// The live holds of one purpose on one content hash.
-func (q *Queries) CountRegistryBlobHolds(ctx context.Context, arg CountRegistryBlobHoldsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countRegistryBlobHolds,
-		arg.Namespace,
-		arg.Sha256,
-		arg.Purpose,
-		arg.NowMs,
-	)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countRegistryBlobHoldsOfHolder = `-- name: CountRegistryBlobHoldsOfHolder :one
-SELECT COUNT(*) FROM registry_blob_holds
+SELECT COUNT(DISTINCT sha256) FROM registry_blob_holds
 WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
-  AND sha256 = $2 AND holder = $3 AND purpose = 'publish'
-  AND expires_at_ms > $4
+  AND sha256 = ANY($2::text[]) AND holder = $3 AND purpose = 'publish'
+  AND expires_at_ms > FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint
 `
 
 type CountRegistryBlobHoldsOfHolderParams struct {
 	Namespace string
-	Sha256    string
+	Hashes    []string
 	Holder    string
-	NowMs     int64
 }
 
-// The live holds of one publish on one content hash.
+// The number of the content hashes on which one publish has a live hold, by the
+// clock of the database.
 func (q *Queries) CountRegistryBlobHoldsOfHolder(ctx context.Context, arg CountRegistryBlobHoldsOfHolderParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countRegistryBlobHoldsOfHolder,
-		arg.Namespace,
-		arg.Sha256,
-		arg.Holder,
-		arg.NowMs,
-	)
+	row := q.db.QueryRow(ctx, countRegistryBlobHoldsOfHolder, arg.Namespace, arg.Hashes, arg.Holder)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -4696,22 +4677,6 @@ func (q *Queries) DeleteEndedProfileOpenSessions(ctx context.Context, arg Delete
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const deleteEndedRegistryBlobHolds = `-- name: DeleteEndedRegistryBlobHolds :exec
-DELETE FROM registry_blob_holds
-WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
-  AND expires_at_ms <= $2
-`
-
-type DeleteEndedRegistryBlobHoldsParams struct {
-	Namespace string
-	NowMs     int64
-}
-
-func (q *Queries) DeleteEndedRegistryBlobHolds(ctx context.Context, arg DeleteEndedRegistryBlobHoldsParams) error {
-	_, err := q.db.Exec(ctx, deleteEndedRegistryBlobHolds, arg.Namespace, arg.NowMs)
-	return err
 }
 
 const deleteEndedTicket = `-- name: DeleteEndedTicket :execrows
@@ -6801,6 +6766,26 @@ type EndMembershipsOfPrincipalParams struct {
 func (q *Queries) EndMembershipsOfPrincipal(ctx context.Context, arg EndMembershipsOfPrincipalParams) error {
 	_, err := q.db.Exec(ctx, endMembershipsOfPrincipal, arg.RemovedAtMs, arg.PrincipalID)
 	return err
+}
+
+const endRegistryBlobHolds = `-- name: EndRegistryBlobHolds :one
+WITH clock AS MATERIALIZED (
+    SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
+), ended AS (
+    DELETE FROM registry_blob_holds AS h USING clock AS c
+    WHERE h.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+      AND h.expires_at_ms <= c.now_ms
+)
+SELECT clock.now_ms FROM clock
+`
+
+// Deletes the holds of the namespace that ended, and answers the clock of the
+// database that decided it.
+func (q *Queries) EndRegistryBlobHolds(ctx context.Context, namespace string) (int64, error) {
+	row := q.db.QueryRow(ctx, endRegistryBlobHolds, namespace)
+	var now_ms int64
+	err := row.Scan(&now_ms)
+	return now_ms, err
 }
 
 const endRestore = `-- name: EndRestore :execrows
