@@ -13,9 +13,9 @@ Status: discussing.
 
 The launcher of a job gets the credentials of each tool step from the server. It sends one request,
 `POST /runner/v1/session/credentials`, with a proof of the key of its **job session** (ADR 133
-decisions 11 and 12). The server opens the profiles of the step in this request, and then makes the
-**job token** of the step. So the profile opens before a job token exists, and a refused open gives the
-launcher no token.
+decisions 11 and 12). The answer has the **job token** of the step. Main opens no profile here yet. ADR 203
+decision 6 puts the open in this request, and the design of `open-profiles-in-runner-jobs` (not merged)
+puts it before the issue of the job token, so that a refused open gives the launcher no token.
 
 A profile can have a block `outputs/opendustpan`, which reads the outputs of another unit. ADR 273
 decision 5 says how the server decides that read. The `Checker` reads the attachment "for the job of
@@ -30,7 +30,9 @@ rest of ADR 273 decision 5 stay in each option.
 
 **What it blocks.** The change `add-outputs-opendustpan-provider`, which builds this block. The change
 `open-profiles-in-runner-jobs` refuses each provider block, so it does not wait. Step 13 of the exit test
-of milestone 5 needs an output of each tool in a job of the other tool. OpenTofu has no built-in way to
+of milestone 5 needs an output of each tool in a job of the other tool. A job
+can already read these outputs through the REST API with its job token. The guide tells users not to copy
+that token into a script, so a tool has no ready way to use the route. OpenTofu has no built-in way to
 read a Pulumi stack, and ADR 207 decision 7 makes this block the bridge. The roadmap text of step 13
 describes the read with a job token, where the grants of the starter decide. For this block, the
 attachment authority decides.
@@ -59,8 +61,9 @@ The `Checker` reads the live claim and its job from the store. It gets no job ID
 | No value leaves the server when the claim ends during the open. | Exists in part: the issue of the job token checks the claim, the job and the starter after the open | The job ends during the open, and the answer holds no value. |
 | A renewal of the credentials (ADR 203 decision 7) follows the same rules. It issues no job token, so it checks the claim again before it answers. | New: no route serves it | A takeover during the renewal, and the answer holds no value. |
 
-- Gives: a refused open leaves no token record. A caller other than the route needs a live claim token, and
-  a job ID is not enough.
+- Gives: a refused open leaves no token record. The `Checker` sees a takeover alone, and no caller
+  names a job. The claim token is a counter and not a secret, so the claim does not authenticate a caller.
+  The proof of the session key at the route does that.
 - Costs:
   - A second kind of input for the `Checker`, and a small port that reads a claim. The store has such a
     read (`LookupClaim`).
@@ -85,7 +88,8 @@ The server makes the job token, and opens the profiles with it. The text of both
 
 ### Option C. Do nothing
 
-A job cannot read an output of another unit through a profile.
+A job cannot read an output of another unit through a profile. The reads with the job
+token stay.
 
 ## Proposal
 
@@ -97,7 +101,7 @@ Option A, with the claim and not a bare job ID. The ADR would say:
 >   session.
 > - When the request authenticates with a job token, the server takes the job from the job-ID claim of the
 >   token, as before.
-> - The server accepts no other source.
+> - The server accepts no other source for the job. A direct open has no job, and keeps its rule.
 >
 > An open through a job session is a job open, as an open with a job token is.
 
