@@ -253,14 +253,16 @@ func TestStuckStoresHoldThePollForAShortTime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ops := newHeldOps(10)
 		ops.stuck = true
-		start := time.Now()
+		tooLate := time.NewTimer(10*time.Second + 1)
 
 		if err := pollOnce(t, ops.claimer()); !errors.Is(err, errGiveBackJobRead) {
 			t.Fatalf("Claim = %v, want the read error", err)
 		}
 
-		if got := time.Since(start); got > 10*time.Second {
-			t.Fatalf("the poll took %v, want 10s at most", got)
+		select {
+		case <-tooLate.C:
+			t.Fatal("the poll took more than 10s")
+		default:
 		}
 	})
 }
