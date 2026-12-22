@@ -417,7 +417,9 @@ func TestMethodErrorLogHoldsNoRequestURL(t *testing.T) {
 
 	_, err := w.service(t).Complete(t.Context(),
 		requestOf(oidcProvider(), none, fmt.Errorf("%w: call: %w", session.ErrMethodUnavailable, cause)))
-	refusalOf(t, err)
+	if !errors.Is(refusalOf(t, err), errDriver) {
+		t.Fatalf("refusal = %v, want the cause", err)
+	}
 
 	got := w.logs.text()
 	if !strings.Contains(got, "sign-in refused") || !strings.Contains(got, errDriver.Error()) {

@@ -328,17 +328,6 @@ func (a *ProviderAdmin) Update(
 	return a.write(ctx, e, &writeInput{old: old, p: p, c: c, at: at, disable: disable})
 }
 
-// checkMerged reports whether c only disables the provider, and validates the
-// merged row p when it does not. A change that only disables the provider
-// sets no field, so it checks no field.
-func (a *ProviderAdmin) checkMerged(old, p ProviderConfig, c ProviderChange) (bool, error) {
-	if disablesOnly(old, p, c) {
-		return true, nil
-	}
-
-	return false, a.validate(p)
-}
-
 // disablesOnly reports whether the change from old to p, made by c, sets the
 // provider to disabled and nothing else: p equals old except for the flag,
 // the update time and the version, and the change holds no new client secret.
@@ -393,6 +382,17 @@ func (a *ProviderAdmin) Delete(ctx context.Context, e audit.Entry, id string) er
 	a.alert(ctx, id, alertDelete, nil)
 
 	return nil
+}
+
+// checkMerged reports whether c only disables the provider, and validates the
+// merged row p when it does not. A change that only disables the provider
+// sets no field, so it checks no field.
+func (a *ProviderAdmin) checkMerged(old, p ProviderConfig, c ProviderChange) (bool, error) {
+	if disablesOnly(old, p, c) {
+		return true, nil
+	}
+
+	return false, a.validate(p)
 }
 
 // writeInput is a change that passed its checks: p is old with c applied, at

@@ -92,9 +92,28 @@ func refusedServerURLs() []string {
 	}
 }
 
+// casInput returns the new CAS provider campus with the server URL.
+func casInput(serverURL string) session.ProviderInput {
+	in := corpInput()
+	in.ID, in.Mode, in.Issuer, in.ClientID, in.ClientSecret = "campus", session.ModeCAS, "", "", ""
+	in.Scopes, in.CASServerURL, in.CASSubjectAttribute = nil, serverURL, "employeeNumber"
+
+	return in
+}
+
+// requireEgressRefusal fails unless err is a refusal of the provider by the
+// egress rules.
+func requireEgressRefusal(t *testing.T, action string, err error) {
+	t.Helper()
+
+	if !errors.Is(err, session.ErrInvalidProvider) || !errors.Is(err, egress.ErrRefused) {
+		t.Fatalf("%s = %v, want ErrInvalidProvider of the egress rules", action, err)
+	}
+}
+
 // TestProviderAdminRefusesACASServerAddress proves that a create and a change
-// refuse a CAS server URL that the egress rules refuse, and store and bind
-// nothing. A stored row with such a URL can still be disabled.
+// refuse a CAS server URL that the egress rules refuse, and that the create
+// stores and binds nothing.
 func TestProviderAdminRefusesACASServerAddress(t *testing.T) {
 	t.Parallel()
 
@@ -103,22 +122,15 @@ func TestProviderAdminRefusesACASServerAddress(t *testing.T) {
 			t.Parallel()
 
 			f := newAdminFixture(t)
-			in := corpInput()
-			in.ID, in.Mode, in.Issuer, in.ClientID, in.ClientSecret = "campus", session.ModeCAS, "", "", ""
-			in.Scopes, in.CASServerURL, in.CASSubjectAttribute = nil, serverURL, "employeeNumber"
 
-			_, err := f.admin.Create(t.Context(), sessionCallerEntry(), in)
-			if !errors.Is(err, session.ErrInvalidProvider) || !errors.Is(err, egress.ErrRefused) {
-				t.Fatalf("create = %v, want ErrInvalidProvider of the egress rules", err)
-			}
+			_, err := f.admin.Create(t.Context(), sessionCallerEntry(), casInput(serverURL))
+			requireEgressRefusal(t, "create", err)
 
 			if len(f.store.providers) != 0 || len(f.binder.issuers) != 0 {
 				t.Fatalf("the refused create left %v and %v", f.store.providers, f.binder.issuers)
 			}
 
-			in.CASServerURL = "https://cas.example/cas"
-
-			p, err := f.admin.Create(t.Context(), sessionCallerEntry(), in)
+			p, err := f.admin.Create(t.Context(), sessionCallerEntry(), casInput("https://cas.example/cas"))
 			if err != nil {
 				t.Fatalf("create with a public name: %v", err)
 			}
@@ -127,22 +139,35 @@ func TestProviderAdminRefusesACASServerAddress(t *testing.T) {
 
 			change.Version, change.CASServerURL = p.Version, &serverURL
 
-			if _, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, change); !errors.Is(err, egress.ErrRefused) {
-				t.Fatalf("change = %v, want a refusal of the egress rules", err)
-			}
-
-			p.CASServerURL = serverURL
-			f.store.providers[p.ID] = p
-			off := false
-
-			var disable session.ProviderChange
-
-			disable.Version, disable.Enabled = p.Version, &off
-
-			if _, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, disable); err != nil {
-				t.Fatalf("disable of a stored row with the URL: %v", err)
-			}
+			_, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, change)
+			requireEgressRefusal(t, "change", err)
 		})
+	}
+}
+
+// TestProviderAdminDisablesARefusedCASServer proves that an administrator can
+// disable a stored row whose server URL the egress rules refuse.
+func TestProviderAdminDisablesARefusedCASServer(t *testing.T) {
+	t.Parallel()
+
+	f := newAdminFixture(t)
+
+	p, err := f.admin.Create(t.Context(), sessionCallerEntry(), casInput("https://cas.example/cas"))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	p.CASServerURL = "https://10.0.0.5/cas"
+	f.store.providers[p.ID] = p
+
+	off := false
+
+	var disable session.ProviderChange
+
+	disable.Version, disable.Enabled = p.Version, &off
+
+	if _, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, disable); err != nil {
+		t.Fatalf("disable: %v", err)
 	}
 }
 
