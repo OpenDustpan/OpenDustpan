@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
@@ -87,9 +88,11 @@ func plannerStartsPlanOnly(t *testing.T, env *e2e.Env, cli e2e.Install, bin stri
 	modules.release()
 
 	env.StartMachineRunner(ctx, t, e2e.MachineRunnerConfig{
-		Launcher: bin, CLI: cli, SecretsDir: memoryDir,
-		CodeDir: realRunCode(t, modules.url()),
-		Join:    e2e.RunnerJoin{Namespace: e2e.Namespace, Pool: poolID, Name: "host-1", Labels: nil, Isolation: ""},
+		Launcher:   func(args, env []string) *exec.Cmd { return process(bin, args, env) },
+		CLI:        cli,
+		SecretsDir: memoryDir,
+		CodeDir:    realRunCode(t, modules.url()),
+		Join:       e2e.RunnerJoin{Namespace: e2e.Namespace, Pool: poolID, Name: "host-1", Labels: nil, Isolation: ""},
 	})
 
 	// The refusals come first, so the list of jobs shows that they store none.
