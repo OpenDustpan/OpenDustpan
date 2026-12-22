@@ -69,6 +69,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
 	"opendustpan.org/opendustpan/internal/issuersvc"
+	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/internal/jobunits"
 	"opendustpan.org/opendustpan/internal/lockwatchsvc"
 	"opendustpan.org/opendustpan/internal/metrics"
@@ -2285,6 +2286,7 @@ func newWorkspaceService(
 		MaxPendingVersions: 0,
 		Retention:          cfg.softDeleteRetention,
 		ManualLocks:        locks,
+		JobWrites:          jobStateWrites{claims: newJobClaimSubjects(cfg.jobStore, nil)},
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
 	}
@@ -4396,6 +4398,9 @@ func withRequestLog(
 
 		ctx = requestid.WithContext(ctx, id)
 		ctx = authgate.WithRequest(ctx, gateSource(resolved))
+		// The gate answers the adapter from memory, so the check of the durable
+		// claim must have its place before this first authentication.
+		ctx = jobclaim.WithRequest(ctx)
 		// The request log and the adapter resolve the token separately. The
 		// scope keeps one sign-in entry of a temporary administrator for
 		// the request.
