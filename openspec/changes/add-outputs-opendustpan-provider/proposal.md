@@ -97,9 +97,7 @@ rule shares).
 - **ADR 273 decision 5** (changed by ADR 393): "check 2 uses `unit:read-outputs` in
   place of `unit:read`." So this change checks `unit:read-outputs`. "the profile service passes only
   a reference (`ReadRequest.Attachment`)" and "The `Checker` does not trust the reference." The change
-  keeps both. **One point departs from the text:** ADR 273 reads the attachment "for the job of the
-  job-ID claim of the job token". The server opens the profile before it makes that token, so the
-  `Checker` reads the live job from the claim of the job session. Open question 2 asks for the decision.
+  keeps both. The job comes from the live claim of the job session, as ADR 451 decides.
 - **ADR 393** (owner): decision 5, "The producer can limit a rule to chosen fields." Decision 1, a rule stores stable IDs. Decision 3, "Check 2 of ADR 273 decision
   5 stays for reads inside one namespace only." Decision 7, a linked unit carries a
   read across a boundary. The change follows each. No secret value leaves the
@@ -129,17 +127,15 @@ rule shares).
 
 ## Open questions
 
-1. **The shape of the provider port.** The outputs of this block depend on its inputs, and
-   the port has a fixed list. The checker needs the job and the reference of the block, and
-   the port has only a free map of claims. `BlockError` must also pass three more error
-   classes. `design.md` proposes a change. Decides: the
-   owner of the port, `add-profile-provider-port-its`.
-2. **The source of the job ID.** ADR 273 decision 5 names the claim of the job token, and no such
-   token exists at the open. Proposal: the `Checker` reads the live job from the claim of the job
-   session, which the credentials route authenticated. RFC 148 (#5658) has the question and the options. Decides: the project owner.
+1. **The shape of the provider port.** The outputs of this block depend on its inputs, and the port has
+   a fixed list. The checker needs the claim of the job session and the reference of the block, and the
+   port has only a free map of claims. `BlockError` must also pass three more error classes. `design.md`
+   proposes a change. Decides: the owner of the port, `add-profile-provider-port-its`.
 
 Considered and answered:
 
+- The source of the job at an open through a job session: the live claim of that session (owner,
+  2026-12-22, ADR 451).
 - An output that holds a secret deep inside an object: the open refuses it as a secret
   output. A partial value with a marker in it would reach the tool as if it were the value.
 - A secret output: a refusal that names the output, and never an empty value.

@@ -10,7 +10,7 @@
   `ReadRequest.Attachment`, and the `Checker` reads the attachment, the producer and the authority
   through the port `Attachments`. One thing differs: the open comes before the server makes the job
   token. So the caller passes the claim of the job session, which the credentials route
-  checked, and the `Checker` reads the live job from it. No caller names a job. The open question 2 is about this.
+  checked, and the `Checker` reads the live job from it. No caller names a job (ADR 451).
 - **The ID and not the name.** The open reads the stored ID of the unit. It never looks up
   the text of `unit`.
 
@@ -170,7 +170,7 @@ type Output struct {
 
 // Request gets Origin, which the open fills. The zero value is refused.
 type Origin struct {
-	Job          string             // empty for a direct open
+	Claim        durable.Claim      // of the job session; zero for a direct open
 	RefProtected bool               // from the stored spec
 	Principal    identity.Principal // for a direct open only
 	Attachment   outputshare.AttachmentRef
