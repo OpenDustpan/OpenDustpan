@@ -157,7 +157,9 @@ Keep the object store available.
 
 These limits count in the database, so they hold for the whole installation, not for one instance:
 
-- The sign-in failure budget.
+- The sign-in failure budget. An instance applies a spent budget after the next failed sign-in that it gets from that address.
+- The lockouts by user name.
+- The limits of open jobs of a stack or workspace, and of a namespace.
 - The limit of pending state versions of a workspace.
 - The limits of the test of a notification destination.
 
