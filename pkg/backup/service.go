@@ -389,28 +389,18 @@ func sleep(ctx context.Context, d time.Duration) {
 // running. When the instance that runs the backup stops, another instance
 // takes the operation over after the lease ends.
 func (s *Service) Start(ctx context.Context, id ID) error {
-	return s.begin(ctx, id, stopAtDamage, "")
+	return s.begin(ctx, id)
 }
 
-// StartBeforeRestore starts backup id as Start does, for the backup of the
-// live data before a restore. This backup does not stop at a live blob that
-// is missing or that does not match its own live row: it records the blob in
-// the Damaged list of its manifest and goes on, so that the restore can name
+// RunBeforeRestore starts backup id of the live data before restore, and runs
+// it on the goroutine of the caller. This backup does not stop at a live blob
+// that is missing or that does not match its own live row: it records the blob
+// in the Damaged list of its manifest and goes on, so that the restore can name
 // every such blob before it changes live data, and so that this backup can
-// still undo the restore. Every other read error still stops the backup.
+// still undo the restore. Every other read error still stops the backup. The
+// operation input names restore. See StartedForRestore.
 //
-// The operation input names restore, so the record of the operation tells
-// which restore started the backup. See StartedForRestore.
-func (s *Service) StartBeforeRestore(ctx context.Context, id ID, restore RestoreID) error {
-	if _, err := ParseRestoreID(restore.String()); err != nil {
-		return fmt.Errorf("begin backup %s: %w", id, err)
-	}
-
-	return s.begin(ctx, id, recordDamage, restore)
-}
-
-// RunBeforeRestore starts backup id for restore as StartBeforeRestore does,
-// and runs it on the goroutine of the caller. The start claims the operation
+// The start claims the operation
 // for the runner of this service in its own transaction, so no worker can
 // take it while the caller runs it: the backup before a restore always runs
 // on the restore that starts it. When the caller stops before the end, the
@@ -436,10 +426,17 @@ func (s *Service) RunBeforeRestore(ctx context.Context, id ID, restore RestoreID
 		return fmt.Errorf("create backup %s: %w", id, err)
 	}
 
+	runErr := s.runner.RunClaimed(ctx, op, claimedAt)
+	if errors.Is(runErr, durable.ErrInvalid) {
+		// The runner refused the operation and ran nothing: a fault of this
+		// program. A wait for the backup would hide it.
+		return fmt.Errorf("run backup %s before restore %s: %w", id, restore, runErr)
+	}
+
 	// The outcome of the operation is in the store. A claim that the runner
 	// lost, or a stop of ctx, leaves the operation to the next claimer, and
 	// Await reads the row.
-	if runErr := s.runner.RunClaimed(ctx, op, claimedAt); runErr != nil && ctx.Err() == nil {
+	if runErr != nil && ctx.Err() == nil {
 		s.logger.WarnContext(ctx, "the backup before a restore did not run to its end on the restore",
 			slog.String("backup", id.String()), slog.String("error", durable.ErrorClass(runErr)))
 	}
@@ -648,7 +645,7 @@ func (s *Service) PreserveAfterRestore(ctx context.Context, rec Record) error {
 }
 
 // StartedForRestore returns the restore that started backup id with
-// StartBeforeRestore or RunBeforeRestore, as the input of its durable operation names it. It
+// RunBeforeRestore, as the input of its durable operation names it. It
 // returns an empty ID when no operation of backup id exists, when the input
 // names no restore, or when the input does not decode or names an ID that is
 // not valid: the caller then treats the backup as one that it did not start.
@@ -713,7 +710,7 @@ func restoreOfInput(raw []byte, id ID) RestoreID {
 		return ""
 	}
 
-	// Defense in depth: StartBeforeRestore checks the ID before it stores
+	// Defense in depth: RunBeforeRestore checks the ID before it stores
 	// it. This check stays so that a row from another version cannot name a
 	// restore that is not valid.
 	if _, err := ParseRestoreID(in.Restore.String()); err != nil {
@@ -724,9 +721,9 @@ func restoreOfInput(raw []byte, id ID) RestoreID {
 }
 
 // begin stores id as a running row and starts its durable operation. See
-// Start and StartBeforeRestore.
-func (s *Service) begin(ctx context.Context, id ID, policy damagePolicy, restore RestoreID) error {
-	create, start, err := s.request(ctx, id, policy, restore)
+// Start.
+func (s *Service) begin(ctx context.Context, id ID) error {
+	create, start, err := s.request(ctx, id, stopAtDamage, "")
 	if err != nil {
 		return err
 	}
