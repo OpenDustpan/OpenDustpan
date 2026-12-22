@@ -131,8 +131,11 @@ func (s *ConfigService) resolveMachines(
 
 		switch {
 		case errors.Is(err, ErrNotFound):
-			return newApproversError(ApproversMachineMissing, "machineIds holds a value that is not the ID of an enabled "+
-				"service principal or person: give the ID of the principal, not its name")
+			return newApproversError(
+				ApproversMachineMissing,
+				"machineIds holds a value that is not the ID of an enabled "+
+					"service principal or person: give the ID of the principal, not its name",
+			)
 		case err != nil:
 			return fmt.Errorf("%w: resolve the machine: %w", ErrUnavailable, err)
 		case ref.ID != id:

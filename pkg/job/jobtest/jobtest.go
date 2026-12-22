@@ -406,6 +406,14 @@ func setUp(t *testing.T, h Harness) fixture {
 		t.Fatalf("CreateUnit: %v", err)
 	}
 
+	// The people of the approval cases. The store reads the kind of each
+	// approver.
+	for _, subject := range []string{"cy", "di", "ed"} {
+		if err := h.Domain.CreatePrincipal(t.Context(), subject, identity.KindPerson); err != nil {
+			t.Fatalf("CreatePrincipal(%s): %v", subject, err)
+		}
+	}
+
 	return fixture{fence: fence, unit: unit}
 }
 

@@ -472,12 +472,21 @@ func TestGateRefusesRuleWithoutApprover(t *testing.T) {
 func TestRuleApproversReadsAnEmptyListAsNoApprover(t *testing.T) {
 	t.Parallel()
 
-	got := gate.RuleApprovers(gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil})
+	got := gate.RuleApprovers(
+		gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil},
+	)
 	if len(got.Users) != 1 || got.Users[0] != gate.NoApprover || len(got.Groups) != 0 || got.UnitOwners {
 		t.Errorf("RuleApprovers(empty) = %+v, want Users [NoApprover]", got)
 	}
 
-	keep := gate.Approvers{Groups: []string{"sre"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil}
+	keep := gate.Approvers{
+		Groups:     []string{"sre"},
+		GroupIDs:   nil,
+		Users:      nil,
+		UnitOwners: false,
+		UserIDs:    nil,
+		MachineIDs: nil,
+	}
 	if got := gate.RuleApprovers(keep); len(got.Users) != 0 || len(got.Groups) != 1 {
 		t.Errorf("RuleApprovers(groups) = %+v, want unchanged", got)
 	}
@@ -543,7 +552,14 @@ func TestApproverPolicyValidate(t *testing.T) {
 
 			policy := gate.ApproverPolicy{Production: tc.production, IsDev: principalpkg.IsDevSubject}
 			err := policy.Validate(
-				gate.Approvers{Groups: nil, GroupIDs: nil, Users: tc.users, UnitOwners: false, UserIDs: nil, MachineIDs: nil},
+				gate.Approvers{
+					Groups:     nil,
+					GroupIDs:   nil,
+					Users:      tc.users,
+					UnitOwners: false,
+					UserIDs:    nil,
+					MachineIDs: nil,
+				},
 			)
 			if (err != nil) != tc.wantErr || (err != nil && !errors.Is(err, gate.ErrInvalid)) {
 				t.Errorf("ValidateApprovers(%v) = %v, want error %v wrapping ErrInvalid", tc.users, err, tc.wantErr)

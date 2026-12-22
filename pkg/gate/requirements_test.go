@@ -36,9 +36,16 @@ func want(
 	groups ...string,
 ) gate.Requirement {
 	return gate.Requirement{
-		Name:             name,
-		Version:          version,
-		Approvers:        gate.Approvers{Groups: groups, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil},
+		Name:    name,
+		Version: version,
+		Approvers: gate.Approvers{
+			Groups:     groups,
+			GroupIDs:   nil,
+			Users:      nil,
+			UnitOwners: false,
+			UserIDs:    nil,
+			MachineIDs: nil,
+		},
 		Count:            count,
 		AuthorMayApprove: false,
 		FreshAuth:        fresh,

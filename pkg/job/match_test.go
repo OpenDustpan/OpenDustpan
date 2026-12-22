@@ -27,8 +27,18 @@ func matchGate(name string, n int, allowSelf bool) job.Gate {
 // names.
 func matchApproval(subject string, names ...string) job.Approval {
 	return job.Approval{
-		Gate: job.GateApproval, For: names, Subject: subject, Agent: "", Verdict: job.VerdictApprove,
-		Comment: "", Plan: nil, At: time.Time{}, Auth: "", AuthAt: time.Time{}, Credential: identity.CredentialSession, MachineID: "",
+		Gate:       job.GateApproval,
+		For:        names,
+		Subject:    subject,
+		Agent:      "",
+		Verdict:    job.VerdictApprove,
+		Comment:    "",
+		Plan:       nil,
+		At:         time.Time{},
+		Auth:       "",
+		AuthAt:     time.Time{},
+		Credential: identity.CredentialSession,
+		MachineID:  "",
 	}
 }
 

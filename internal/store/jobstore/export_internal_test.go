@@ -46,6 +46,14 @@ func CheckDestroyProofStepOff(j *job.Job, ap *job.Approval, now time.Time, appro
 	return checkDestroyProof(j, ap, rules)
 }
 
+// CheckWindowProofStepOn exposes checkWindowProof with the setting
+// freshAuthEnabled on to the black-box tests.
+func CheckWindowProofStepOn(j *job.Job, ap *job.Approval, now time.Time, approver identity.Kind, found bool) error {
+	rules := writeRules{now: now, freshRequired: true, approverFound: found, approverKind: approver}
+
+	return checkWindowProof(j, ap, rules)
+}
+
 // ReadFreshRequired exposes freshRequired of s, read in the transaction tx, to
 // the black-box tests.
 func ReadFreshRequired(ctx context.Context, s *Store, tx Tx) (bool, error) {

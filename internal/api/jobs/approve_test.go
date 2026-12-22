@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -83,7 +84,7 @@ const goodApprove = `{"verdict":"approve","planBinding":{"plan":"pln-1","display
 const rejectNo = `{"verdict":"reject","comment":"no"}`
 
 // The service deliberately allows the request. The handler must refuse a
-// destroy without session proof without help from the service.
+// destroy by a named machine with no session proof, without help from the service.
 func TestApproveDestroyHandlerNeedsFreshStep(t *testing.T) {
 	t.Parallel()
 
@@ -110,11 +111,11 @@ func TestApproveDestroyHandlerNeedsFreshStep(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			r := newApproveRig(t, holdsApprove()...)
-			j := runningJob(t, testJob)
-			j.Spec.Operation = job.OperationDestroy
-			j.State = tc.state
-			r.h = newStartHandler(t, r.authz, newFakeJobs(j), r.svc, r.entries)
+			r := proofRig(t, nil, identity.KindPerson, func(cfg *jobsapi.Config) {
+				j := machineJob(t, job.OperationDestroy, machineGate("default", gate.NoFreshAuth(), "prn-1"))
+				j.State = tc.state
+				cfg.Jobs = newFakeJobs(j)
+			})
 
 			rec := r.send(t, testJob, tc.body)
 			if rec.Code != tc.status || len(r.svc.called()) != 0 {

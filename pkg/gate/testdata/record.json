@@ -150,6 +150,7 @@
         ],
         "users": [],
         "userIds": null,
+        "machineIds": null,
         "unitOwners": false
       },
       "count": 2,
@@ -180,6 +181,7 @@
           "carol"
         ],
         "userIds": null,
+        "machineIds": null,
         "unitOwners": true
       },
       "count": 1,

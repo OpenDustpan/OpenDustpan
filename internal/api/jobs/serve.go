@@ -518,8 +518,16 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 	for i := range p.Approvals {
 		a := &p.Approvals[i]
 		out.Approvals = append(out.Approvals, approvalResponse{
-			Gate: string(a.Gate), For: a.For, Subject: a.Subject, Machine: a.Machine(), Agent: a.Agent, Verdict: string(a.Verdict),
-			Comment: a.Comment, At: a.At,
+			Gate: string(
+				a.Gate,
+			),
+			For:     a.For,
+			Subject: a.Subject,
+			Machine: a.Machine(),
+			Agent:   a.Agent,
+			Verdict: string(a.Verdict),
+			Comment: a.Comment,
+			At:      a.At,
 		})
 	}
 

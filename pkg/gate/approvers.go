@@ -69,8 +69,10 @@ func RuleApprovers(a Approvers) Approvers {
 		return a
 	}
 
-	return Approvers{Groups: a.Groups, GroupIDs: nil, Users: []string{NoApprover}, UnitOwners: false, UserIDs: nil,
-		MachineIDs: nil}
+	return Approvers{
+		Groups: a.Groups, GroupIDs: nil, Users: []string{NoApprover}, UnitOwners: false, UserIDs: nil,
+		MachineIDs: nil,
+	}
 }
 
 // NamesNobody reports whether nobody can meet a: it holds no group and no

@@ -100,7 +100,11 @@ func MachineRefusal(id string, gates []Gate, unit identity.Object) error {
 
 	fix := "this principal has no stored ID"
 	if id != "" {
-		fix = fmt.Sprintf("add %s to machineIds of %s, or approve in a console session", clip(id), requirementNames(gates))
+		fix = fmt.Sprintf(
+			"add %s to machineIds of %s, or approve in a console session",
+			clip(id),
+			requirementNames(gates),
+		)
 	}
 
 	return &DeniedError{

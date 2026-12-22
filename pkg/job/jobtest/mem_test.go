@@ -1306,6 +1306,10 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 		return err
 	}
 
+	if err := checkApprover(next, c.Approval, kind); err != nil {
+		return err
+	}
+
 	if err := countRefusal(next, c); err != nil {
 		return err
 	}
@@ -1350,6 +1354,31 @@ func checkDestroyProof(j *job.Job, ap *job.Approval, kind identity.Kind, now tim
 	// Defense in depth: the handler and service check the verdict too.
 	// Keep this check so that a direct store caller cannot skip it.
 	return checkSignature(j, ap, now)
+}
+
+// checkApprover refuses an approval by a principal that is neither a person in
+// a session nor a machine that each named gate accepts, as the real store does.
+func checkApprover(j *job.Job, ap *job.Approval, kind identity.Kind) error {
+	if ap == nil || ap.Verdict != job.VerdictApprove || ap.Gate == job.GateConfirmation {
+		return nil
+	}
+
+	if ap.Credential == identity.CredentialSession && kind == identity.KindPerson {
+		return nil
+	}
+
+	accepted := ap.Machine() && ap.MachineID == "prn-"+ap.Subject && kind == identity.KindService && len(ap.For) > 0
+	for _, name := range ap.For {
+		accepted = accepted && slices.ContainsFunc(j.Phases[j.Current].Gates, func(g job.Gate) bool {
+			return g.Name == name && g.AcceptsMachine(ap.MachineID)
+		})
+	}
+
+	if !accepted {
+		return job.ErrApproverCredential
+	}
+
+	return nil
 }
 
 func checkRejection(j *job.Job, ap *job.Approval, kind identity.Kind) error {

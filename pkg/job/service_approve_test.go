@@ -167,6 +167,7 @@ func approvedBy(subject string) job.Approval {
 // actorWithToken is actorOf with the ID of the access token of the request.
 func actorWithToken(subject, tokenID string) job.Actor {
 	a := actorOf(subject)
+	a.Principal.Credential = identity.CredentialAccessToken
 	a.Principal.TokenID = tokenID
 
 	return a

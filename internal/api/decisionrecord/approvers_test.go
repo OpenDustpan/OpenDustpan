@@ -101,7 +101,14 @@ func TestReadAnswersEmptyApproverSlices(t *testing.T) {
 				t.Parallel()
 
 				full := []string{"f"}
-				a := gate.Approvers{Groups: full, GroupIDs: full, Users: full, UserIDs: full, MachineIDs: nil, UnitOwners: false}
+				a := gate.Approvers{
+					Groups:     full,
+					GroupIDs:   full,
+					Users:      full,
+					UserIDs:    full,
+					MachineIDs: nil,
+					UnitOwners: false,
+				}
 				set(&a, st.value)
 
 				stored := withApprovers("acme", recordID, a)
@@ -189,7 +196,14 @@ func TestReadAnswersUserIDsOfAnOldBody(t *testing.T) {
 func TestRoutesAnswerNoNullApprovers(t *testing.T) {
 	t.Parallel()
 
-	nilApprovers := gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UserIDs: nil, MachineIDs: nil, UnitOwners: false}
+	nilApprovers := gate.Approvers{
+		Groups:     nil,
+		GroupIDs:   nil,
+		Users:      nil,
+		UserIDs:    nil,
+		MachineIDs: nil,
+		UnitOwners: false,
+	}
 
 	cases := []struct {
 		name  string

@@ -442,8 +442,18 @@ func testReconcileSeveralGates(t *testing.T, h Harness, people ...string) {
 
 	for _, who := range people {
 		j.Phases[0].Approvals = append(j.Phases[0].Approvals, job.Approval{
-			Gate: job.GateApproval, For: forOf[who], Subject: who, Agent: "", Verdict: job.VerdictApprove,
-			Comment: "", Plan: nil, At: time.Now().UTC(), Auth: "", AuthAt: time.Time{}, Credential: identity.CredentialSession, MachineID: "",
+			Gate:       job.GateApproval,
+			For:        forOf[who],
+			Subject:    who,
+			Agent:      "",
+			Verdict:    job.VerdictApprove,
+			Comment:    "",
+			Plan:       nil,
+			At:         time.Now().UTC(),
+			Auth:       "",
+			AuthAt:     time.Time{},
+			Credential: identity.CredentialSession,
+			MachineID:  "",
 		})
 	}
 
@@ -540,6 +550,7 @@ func queuedWithStep(t *testing.T, h Harness, age time.Duration) job.ID {
 	j.Phases[0].Approvals = []job.Approval{{
 		Gate: job.GateApproval, For: []string{recheckName}, Subject: "bo", Agent: "", Verdict: job.VerdictApprove,
 		Comment: "", Plan: nil, At: now, Auth: job.ConfirmAuthMFA, AuthAt: now.Add(-age),
+		Credential: identity.CredentialSession, MachineID: "",
 	}}
 
 	return create(t, h, f, j, nil).ID
@@ -610,10 +621,6 @@ func testReconcileApproverLeftGroup(t *testing.T, h Harness) {
 
 	ctx := t.Context()
 	f := setUp(t, h)
-
-	if err := h.Domain.CreatePrincipal(ctx, subject, identity.KindPerson); err != nil {
-		t.Fatalf("create approver: %v", err)
-	}
 
 	id, err := h.Domain.CreateGroupWithMember(ctx, group, subject)
 	if err != nil {
@@ -1082,7 +1089,15 @@ func testRequireDefaults(t *testing.T, h Harness) {
 			For:     []string{recheckName},
 			Subject: "bo",
 			Verdict: job.VerdictApprove,
-			At:      time.Unix(0, 0).UTC(), Agent: "", Auth: "", AuthAt: time.Time{}, Credential: identity.CredentialSession, MachineID: "", Comment: "", Plan: nil,
+			At: time.Unix(0, 0).
+				UTC(),
+			Agent:      "",
+			Auth:       "",
+			AuthAt:     time.Time{},
+			Credential: identity.CredentialSession,
+			MachineID:  "",
+			Comment:    "",
+			Plan:       nil,
 		},
 	}
 	stored := create(t, h, f, j, nil)

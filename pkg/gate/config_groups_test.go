@@ -141,7 +141,14 @@ func TestConfigServiceStoresGroupIDs(t *testing.T) {
 		},
 		{
 			"no group",
-			gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{"alice"}, UnitOwners: false, UserIDs: nil, MachineIDs: nil},
+			gate.Approvers{
+				Groups:     nil,
+				GroupIDs:   nil,
+				Users:      []string{"alice"},
+				UnitOwners: false,
+				UserIDs:    nil,
+				MachineIDs: nil,
+			},
 			[]string{},
 			[]string{},
 		},

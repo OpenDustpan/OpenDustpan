@@ -633,7 +633,14 @@ func caseRuleFieldsValid(t *testing.T, e *env) {
 		{
 			"no approver",
 			func(r *gate.ApprovalRule) {
-				r.Approvers = gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil}
+				r.Approvers = gate.Approvers{
+					Groups:     nil,
+					GroupIDs:   nil,
+					Users:      nil,
+					UnitOwners: false,
+					UserIDs:    nil,
+					MachineIDs: nil,
+				}
 			},
 		},
 		{"empty approver name", func(r *gate.ApprovalRule) {

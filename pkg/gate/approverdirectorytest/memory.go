@@ -35,7 +35,13 @@ type memberRow struct {
 // NewMemory returns a fixture over a directory that keeps its groups in
 // memory.
 func NewMemory(_ *testing.T) Fixture {
-	m := &memory{users: map[string]gate.UserRef{}, machines: map[string]gate.UserRef{}, mu: sync.Mutex{}, groups: map[string]*memoryGroup{}, nextRow: 0}
+	m := &memory{
+		users:    map[string]gate.UserRef{},
+		machines: map[string]gate.UserRef{},
+		mu:       sync.Mutex{},
+		groups:   map[string]*memoryGroup{},
+		nextRow:  0,
+	}
 
 	return Fixture{
 		Directory: m,

@@ -46,8 +46,18 @@ func TestGetJobListsTheGatesWithTheirFilledSlots(t *testing.T) {
 
 	approval := func(subject string, names ...string) job.Approval {
 		return job.Approval{
-			Gate: job.GateApproval, For: names, Subject: subject, Agent: "", Verdict: job.VerdictApprove,
-			Comment: "", Plan: nil, At: time.Unix(1, 0).UTC(), Auth: "", AuthAt: time.Time{}, Credential: identity.CredentialSession, MachineID: "",
+			Gate:       job.GateApproval,
+			For:        names,
+			Subject:    subject,
+			Agent:      "",
+			Verdict:    job.VerdictApprove,
+			Comment:    "",
+			Plan:       nil,
+			At:         time.Unix(1, 0).UTC(),
+			Auth:       "",
+			AuthAt:     time.Time{},
+			Credential: identity.CredentialSession,
+			MachineID:  "",
 		}
 	}
 
