@@ -33,10 +33,12 @@ Each error answer has the header `Cache-Control: no-store`.
 | --- | --- | --- |
 | 400 | `namespace.invalid-name` | The name of the namespace is not valid |
 | 400 | `instance.invalid-id` | The instance ID of a `DELETE /api/server/instances/{id}` request has a character that is not allowed, or a wrong length |
+| 400 | `agreement.invalid-id` | The ID of a `DELETE /api/dustpan/v1/audit-signing-keys/{id}` or `DELETE /api/dustpan/v1/bootstrap-tokens/{id}` request does not have the form of such an ID |
 | 401 | `auth.unauthenticated` | The request has no valid token and no valid session |
 | 403 | `access.denied`, `access.ip-not-allowed`, `session.csrf`, `session.other-site` | See the error codes of a 403 answer |
 | 404 | `namespace.not-found` | No namespace with this name |
 | 404 | `instance.not-found` | No instance version row has this ID |
+| 404 | `agreement.not-found` | No recorded audit signing key or bootstrap admin token has this ID |
 | 400 | `storecheck.invalid-target` | The target of a store check is not `blobs` or `backup` |
 | 404 | `storecheck.not-found` | No store check has this ID, or the ID has a form that the server never makes |
 | 409 | `storecheck.running` | Another store check runs. One check runs at a time |

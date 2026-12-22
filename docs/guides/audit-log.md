@@ -890,7 +890,7 @@ With several server processes, each process must know the new public key before 
 This command writes the public key of a new key file, with OpenSSL 3:
 
 ```sh
-{ printf '302e020100300506032b657004220420' | xxd -r -p; base64 -d < audit-signing.key; } |
+{ printf '\060\056\002\001\000\060\005\006\003\053\145\160\004\042\004\040'; base64 -d < audit-signing.key; } |
   openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64
 ```
 

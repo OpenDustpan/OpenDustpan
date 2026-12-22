@@ -272,18 +272,21 @@ func (h *Handler) deleteAgreementRow(
 // answers 400, and an ID without a row answers 404. The texts are fixed, so
 // the ID of the request never reaches an answer.
 func classifyAgreement(err error) (failure, bool) {
-	switch {
-	case errors.Is(err, installation.ErrInvalidAgreement):
+	if errors.Is(err, installation.ErrInvalidAgreement) {
 		return failCoded(http.StatusBadRequest,
 			"invalid ID: use an ID that the GET request of the same path lists", errcode.AgreementInvalidID), true
-	case errors.Is(err, installation.ErrSigningKeyNotFound):
+	}
+
+	if errors.Is(err, installation.ErrSigningKeyNotFound) {
 		return failCoded(http.StatusNotFound,
 			"recorded signing key not found: GET "+signingKeysPath+" lists the IDs", errcode.AgreementNotFound), true
-	case errors.Is(err, installation.ErrTokenRecordNotFound):
+	}
+
+	if errors.Is(err, installation.ErrTokenRecordNotFound) {
 		return failCoded(http.StatusNotFound,
 			"recorded bootstrap token not found: GET "+bootstrapTokensPath+" lists the IDs",
 			errcode.AgreementNotFound), true
-	default:
-		return fail(0, ""), false
 	}
+
+	return fail(0, ""), false
 }

@@ -20,7 +20,7 @@ import (
 const (
 	signingKeysRoute     = "/api/dustpan/v1/audit-signing-keys"
 	bootstrapTokensRoute = "/api/dustpan/v1/bootstrap-tokens"
-	agreementVerifier    = "stored-verifier"
+	agreementVerifier    = "storedVerifier"
 )
 
 // seedAgreement records one signing key and two tokens, and returns the ID of

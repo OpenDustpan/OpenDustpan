@@ -600,6 +600,13 @@ func (e *Env) SetInstanceName(name string) {
 	e.backendCfg.instanceName = name
 }
 
+// SetServerEnv sets the NAME=value pairs that the next StartServer adds to the
+// environment of the server. A pair replaces the variable of the same name, so
+// a step gives the server other admin tokens. No pair removes the earlier ones.
+func (e *Env) SetServerEnv(pairs ...string) {
+	e.backendCfg.serverEnv = pairs
+}
+
 // TryServe runs binPath `serve` once on the database, blob directory,
 // certificate and port of the environment and returns what it printed. The
 // environment server must be stopped first. A refusal exits at once with a

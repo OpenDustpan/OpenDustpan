@@ -93,7 +93,7 @@ The record cannot show an instance that already runs. If you leave out step 2 on
 A start in the wrong order gives this error:
 
 ```text
---audit-verify-keys-file (DUSTPAN_AUDIT_VERIFY_KEYS_FILE): a recorded audit signing key is not known: 1f0e2d3c4b5a6978: add each public key at the end of this text as a line of that file, and start again: 11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=
+--audit-verify-keys-file (DUSTPAN_AUDIT_VERIFY_KEYS_FILE): a recorded audit signing key is not known: 21fe31dfa154a261: add each public key at the end of this text as a line of that file, and start again: 11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=
 ```
 
 Before you add the key, compare its key ID with a start log line `audit checkpoints are on` of an instance that used it. A person who can write to the database can add a key to the record. The server therefore never takes a key from the record by itself.
