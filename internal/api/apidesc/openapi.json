@@ -3815,6 +3815,7 @@
           "settings.unavailable",
           "settings.value-invalid",
           "sign-in.failed",
+          "sign-in.provider-busy",
           "sign-in.refused",
           "sign-in.unavailable",
           "sink.access-token",

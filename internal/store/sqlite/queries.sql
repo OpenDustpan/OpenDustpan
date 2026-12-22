@@ -3248,18 +3248,6 @@ WHERE id = sqlc.arg('id') AND ended_at_ms IS NULL;
 -- name: CountSession :one
 SELECT COUNT(*) FROM sessions WHERE id = ?;
 
--- name: CreateSignInRequest :execrows
-INSERT INTO sign_in_requests (digest, provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, max_age_ms)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT DO NOTHING;
-
--- name: TakeSignInRequest :one
-DELETE FROM sign_in_requests WHERE digest = ?
-RETURNING provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, max_age_ms;
-
--- name: PruneSignInRequests :execrows
-DELETE FROM sign_in_requests WHERE expires_at_ms <= ?;
-
 -- name: DeleteEndedTicket :execrows
 DELETE FROM used_tickets WHERE provider_id = ? AND ticket_digest = ? AND until_ms <= ?;
 

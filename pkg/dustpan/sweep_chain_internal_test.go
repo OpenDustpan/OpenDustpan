@@ -78,8 +78,6 @@ func sweepChainServer(
 		shipper:              nil,
 		beforeServe:          nil,
 		deleted:              deleted,
-		signInRequests:       nil,
-		signInPruneEvery:     0,
 		signInProviders:      providerBinding{store: nil, providers: nil},
 		durable:              nil,
 		components:           AllComponents(),

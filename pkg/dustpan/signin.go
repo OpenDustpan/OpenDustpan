@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -162,7 +161,7 @@ func newSignIn(
 		DevCode:             nil,
 		DevAdmin:            noDevAdmin,
 		OnDevRefused:        devRefusalAudit(cfg),
-		Sealer:              nil,
+		Sealer:              nil, StateSealer: nil, OnExchangeLimit: exchangeLimitHook(cfg),
 	}
 
 	if cfg.devSignIn != nil {
@@ -234,6 +233,16 @@ func staticSignInProviders(cfg *settings, base string) ([]serverapi.SignInProvid
 	return providers, nil
 }
 
+// exchangeLimitHook counts each sign-in callback that meets the limit of the token
+// requests. A server with no metrics counts nothing.
+func exchangeLimitHook(cfg *settings) func(serverapi.ExchangeLimit) {
+	return func(l serverapi.ExchangeLimit) {
+		if cfg.observed != nil {
+			cfg.observed.IncSignInExchangeLimit(string(l))
+		}
+	}
+}
+
 // newConsoleSignIn builds the session policy service and the console
 // sign-in of cfg, and sets the session cookie check of cfg for the APIs
 // other than the installation API. A session applies the account
@@ -254,14 +263,14 @@ func newConsoleSignIn(
 	}
 
 	if signIn != nil {
-		// The sign-in seals the access cookie with the ring. A store with no
+		// The sign-in seals the access cookie and the request cookie with the ring. A store with no
 		// session key ring cannot carry a console sign-in.
 		if ring == nil {
 			return nil, nil, fmt.Errorf("%w: the console sign-in needs the session key ring of the store",
 				errSignInSetup)
 		}
 
-		signIn.Sealer = ring.Sealer()
+		signIn.Sealer, signIn.StateSealer = ring.Sealer(), ring.StateSealer()
 	}
 
 	if cfg.sessionCookies, err = sessionCookies(signIn, cfg); err != nil {
@@ -366,49 +375,6 @@ func (tokenInactivity) AccountInactive(o session.Owner, p session.AccountPolicy,
 		ActiveAt: o.ActiveAt, DisabledAt: o.DisabledAt, ID: o.ID, Subject: o.Subject, DisplayName: o.DisplayName,
 		Kind: o.Kind, BreakGlass: o.BreakGlass,
 	}, now)
-}
-
-// signInRequestPruneEvery is the period of the deletion of the expired
-// sign-in requests: one lifetime of a request.
-const signInRequestPruneEvery = session.RequestLifetime
-
-// pruneSignInRequests deletes the expired sign-in requests once each
-// signInPruneEvery, until ctx is done. A failed run logs no error
-// text, which may hold driver detail, and the next run tries again.
-func (s *Server) pruneSignInRequests(ctx context.Context) {
-	if s.signInRequests == nil {
-		return
-	}
-
-	every := s.signInPruneEvery
-	if every <= 0 {
-		every = signInRequestPruneEvery
-	}
-
-	ticker := time.NewTicker(every)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			s.pruneSignInRequestsOnce(ctx)
-		}
-	}
-}
-
-// pruneSignInRequestsOnce deletes the expired sign-in requests once.
-func (s *Server) pruneSignInRequestsOnce(ctx context.Context) {
-	n, err := s.signInRequests.PruneRequests(ctx)
-
-	switch {
-	case err != nil && !errors.Is(ctx.Err(), context.Canceled):
-		s.logger.WarnContext(ctx, "prune of the expired sign-in requests failed")
-	case n > 0:
-		s.logger.InfoContext(ctx, "pruned the expired sign-in requests", slog.Int64("requests", n))
-	default:
-	}
 }
 
 // signInOrigin returns the origin of the public URL base, which the

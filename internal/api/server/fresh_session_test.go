@@ -215,6 +215,8 @@ func (s storeSessions) signIn() *apiserver.SignIn {
 		Service:             s.service,
 		OnDevRefused:        nil,
 		Sealer:              testSealer(),
+		StateSealer:         testStateSealer(),
+		OnExchangeLimit:     nil,
 		DevCode:             nil,
 		DevAdmin:            noBootstrapAdmin,
 		Sessions:            s.svc,

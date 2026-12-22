@@ -269,7 +269,7 @@ func TestSSOWithNoAuthTime(t *testing.T) {
 }
 
 // TestSignInNeedsASealer proves that a handler with a console sign-in and no
-// sealer of the access cookie refuses to start.
+// sealer of the access cookie, or of the request cookie, refuses to start.
 func TestSignInNeedsASealer(t *testing.T) {
 	t.Parallel()
 
@@ -280,12 +280,17 @@ func TestSignInNeedsASealer(t *testing.T) {
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	cfg := settingsConfig(t, st, namespaces, allowEach(), nil)
-	cfg.SignIn = newStoreSessions(t, st).signIn()
-	cfg.SignIn.Sealer = nil
+	for want, remove := range map[string]func(*apiserver.SignIn){
+		"sealer of the access cookie":  func(in *apiserver.SignIn) { in.Sealer = nil },
+		"sealer of the request cookie": func(in *apiserver.SignIn) { in.StateSealer = nil },
+	} {
+		cfg := settingsConfig(t, st, namespaces, allowEach(), nil)
+		cfg.SignIn = newStoreSessions(t, st).signIn()
+		remove(cfg.SignIn)
 
-	_, err = apiserver.NewHandler(cfg)
-	if !errors.Is(err, apiserver.ErrMissingDependency) || !strings.Contains(err.Error(), "sealer") {
-		t.Fatalf("NewHandler with no sealer = %v, want %v for the sealer", err, apiserver.ErrMissingDependency)
+		_, err = apiserver.NewHandler(cfg)
+		if !errors.Is(err, apiserver.ErrMissingDependency) || !strings.Contains(err.Error(), want) {
+			t.Fatalf("NewHandler = %v, want %v for the %s", err, apiserver.ErrMissingDependency, want)
+		}
 	}
 }

@@ -1788,17 +1788,6 @@ CREATE TABLE sign_in_providers (
     CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text])))
 );
 
-CREATE TABLE sign_in_requests (
-    digest text NOT NULL,
-    provider text NOT NULL,
-    nonce text NOT NULL,
-    verifier text NOT NULL,
-    return_path text NOT NULL,
-    created_at_ms bigint NOT NULL,
-    expires_at_ms bigint NOT NULL,
-    max_age_ms bigint
-);
-
 CREATE TABLE stack_tags (
     stack_id text NOT NULL,
     name text NOT NULL,
@@ -2629,9 +2618,6 @@ ALTER TABLE ONLY sign_in_failures
 ALTER TABLE ONLY sign_in_providers
     ADD CONSTRAINT sign_in_providers_pkey PRIMARY KEY (provider_id);
 
-ALTER TABLE ONLY sign_in_requests
-    ADD CONSTRAINT sign_in_requests_pkey PRIMARY KEY (digest);
-
 ALTER TABLE ONLY stack_tags
     ADD CONSTRAINT stack_tags_pkey PRIMARY KEY (stack_id, name);
 
@@ -2937,8 +2923,6 @@ CREATE UNIQUE INDEX sessions_digest ON sessions USING btree (digest);
 CREATE INDEX sessions_principal ON sessions USING btree (principal_id, created_at_ms DESC, id COLLATE "C" DESC);
 
 CREATE INDEX sign_in_failures_window_end ON sign_in_failures USING btree (window_end_ms);
-
-CREATE INDEX sign_in_requests_expiry ON sign_in_requests USING btree (expires_at_ms);
 
 CREATE INDEX stack_tags_name_value ON stack_tags USING btree (name, value, stack_id);
 

@@ -2034,7 +2034,7 @@ const attemptClaimTrips = 23
 //
 // The fixed part also holds forgeStripClassTrips: the dev strip counts the rows
 // of the two Git host classes that a principal owns, one statement for each,
-// as it counts the eleven classes that were there before them.
+// as it counts the ten classes that were there before them.
 //
 // The fixed part also holds blobDeleteLeaseTrips: the waits for the blob
 // deleters.

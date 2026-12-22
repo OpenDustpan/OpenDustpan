@@ -404,12 +404,14 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		t.Fatalf("sessions: %v", err)
 	}
 
-	passwords := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
+	passwords := &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false}
 
 	signIn := &apiserver.SignIn{
 		Service:             newTestSignInService(t, st, sessions, principals),
 		OnDevRefused:        nil,
 		Sealer:              testSealer(),
+		StateSealer:         testStateSealer(),
+		OnExchangeLimit:     nil,
 		DevCode:             nil,
 		DevAdmin:            noBootstrapAdmin,
 		Sessions:            sessions,

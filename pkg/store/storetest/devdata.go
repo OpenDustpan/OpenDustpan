@@ -478,18 +478,15 @@ func devStripBaseCases() []devStripCase {
 			},
 		},
 		{
-			name: "a provider with the reserved ID, its issuer record and its sign-in requests",
+			name: "a provider with the reserved ID and its issuer record",
 			add: func(t *testing.T, e *devExport) *devExport {
 				t.Helper()
 
 				out := e.with(t, "sign_in_providers", DevProviderRow("dev"), DevProviderRow("google"))
-				out = out.with(t, "oidc_providers", DevIssuerRow("dev"), DevIssuerRow("DEV"), DevIssuerRow("google"))
 
-				return out.with(t, "sign_in_requests",
-					DevSignInRequestRow("req-1", "dev"), DevSignInRequestRow("req-2", "Dev"),
-					DevSignInRequestRow("req-3", "google"))
+				return out.with(t, "oidc_providers", DevIssuerRow("dev"), DevIssuerRow("DEV"), DevIssuerRow("google"))
 			},
-			classes: map[backup.DevRemovalClass]int64{backup.RemovedProviders: 3, backup.RemovedSignInRequests: 2},
+			classes: map[backup.DevRemovalClass]int64{backup.RemovedProviders: 3},
 		},
 		{
 			name: "a session of the reserved provider for a person who is not a dev person",
@@ -1339,11 +1336,6 @@ func devSwapCases() []struct {
 			t.Helper()
 
 			return e.with(t, "sign_in_providers", DevProviderRow("dev"))
-		}},
-		{name: "a sign-in request of the reserved provider", add: func(t *testing.T, e *devExport) *devExport {
-			t.Helper()
-
-			return e.with(t, "sign_in_requests", DevSignInRequestRow("req-1", "dev"))
 		}},
 		{name: "a grant whose text subject names a dev principal", add: func(t *testing.T, e *devExport) *devExport {
 			t.Helper()

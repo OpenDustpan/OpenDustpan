@@ -809,14 +809,6 @@ func pgCopySessionTables() []pgCopyTable {
 			orderBy: []string{"id"},
 		},
 		{
-			table: "sign_in_requests",
-			columns: []string{
-				pgColDigest, "provider", "nonce", "verifier", "return_path", pgColCreatedAtMs, pgColExpiresAtMs,
-				"max_age_ms",
-			},
-			orderBy: []string{pgColDigest},
-		},
-		{
 			table:   "oidc_providers",
 			columns: []string{pgColProviderID, pgColIssuer, pgColCreatedAtMs},
 			orderBy: []string{pgColProviderID},

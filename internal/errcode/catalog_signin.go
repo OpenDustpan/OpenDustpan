@@ -1,6 +1,6 @@
 package errcode
 
-// Codes of a sign-in with a password at a directory.
+// Codes of a sign-in.
 const (
 	// SignInFailed means that the user name or the password is wrong, or that the
 	// person cannot sign in now. The answer tells nothing more, so it does not
@@ -9,6 +9,9 @@ const (
 	// SignInUnavailable means that the directory of the sign-in provider does not
 	// answer.
 	SignInUnavailable = "sign-in.unavailable"
+	// SignInProviderBusy means that too many sign-ins wait for the identity
+	// provider on this server.
+	SignInProviderBusy = "sign-in.provider-busy"
 )
 
 // signInSpecs are the codes of the sign-in.
@@ -27,6 +30,11 @@ func signInSpecs() []Spec {
 		{
 			Code:    SignInUnavailable,
 			Meaning: "the directory of the sign-in provider does not answer",
+			Args:    nil,
+		},
+		{
+			Code:    SignInProviderBusy,
+			Meaning: "too many sign-ins wait for the identity provider on this server",
 			Args:    nil,
 		},
 	}

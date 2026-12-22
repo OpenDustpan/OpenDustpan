@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"maps"
@@ -63,8 +64,8 @@ type SessionsConfig struct {
 	Now        func() time.Time
 }
 
-// Sessions starts, checks and ends console sessions, and keeps the sign-in
-// requests between the start and the callback of a sign-in.
+// Sessions starts, checks and ends console sessions. It also makes and checks
+// the sign-in request, which the browser keeps sealed.
 type Sessions struct {
 	store      Store
 	providers  ProviderSessionStore
@@ -260,10 +261,10 @@ type Begin struct {
 	HasMaxAge  bool
 }
 
-// BeginRequest stores a new sign-in request, keyed by the digest of its
-// state. The request expires after RequestLifetime. It returns ErrInvalid
-// when in fails validation, and ErrAlreadyExists when the state is taken.
-func (s *Sessions) BeginRequest(ctx context.Context, in Begin) error {
+// NewRequest returns the claims of the sign-in request cookie of in: the
+// request, which expires after RequestLifetime, and the digest of its state.
+// It returns ErrInvalid when in fails validation.
+func (s *Sessions) NewRequest(in Begin) (RequestClaims, error) {
 	at := s.Now()
 	r := Request{
 		CreatedAt:  at,
@@ -276,34 +277,33 @@ func (s *Sessions) BeginRequest(ctx context.Context, in Begin) error {
 		HasMaxAge:  in.HasMaxAge,
 	}
 
-	if err := s.store.CreateRequest(ctx, r, DigestOf(in.State)); err != nil {
-		return fmt.Errorf("begin sign-in: %w", err)
+	if err := r.Validate(); err != nil {
+		return RequestClaims{}, fmt.Errorf("begin sign-in: %w", err)
 	}
 
-	return nil
+	return RequestClaims{Request: r, StateDigest: DigestOf(in.State), RefreshKey: Thumbprint{}}, nil
 }
 
-// TakeRequest returns the sign-in request with the state and deletes it, so
-// that it works once. It returns ErrNotFound when no request has the
-// state, or when it expired.
-func (s *Sessions) TakeRequest(ctx context.Context, state Secret) (Request, error) {
-	r, err := s.store.TakeRequest(ctx, DigestOf(state), s.Now())
-	if err != nil {
-		return Request{}, fmt.Errorf("take sign-in request: %w", err)
+// MatchRequest returns the request of the opened cookie c for a callback of
+// the provider with the state of its query. It returns ErrNotFound when the
+// digest of state is not the one of c, when c is of another provider, when
+// it expired, or when its request is not one that NewRequest makes.
+func (s *Sessions) MatchRequest(c RequestClaims, state Secret, provider string) (Request, error) {
+	digest, now, r := DigestOf(state), s.Now(), c.Request
+
+	if subtle.ConstantTimeCompare(digest[:], c.StateDigest[:]) != 1 || r.Provider != provider {
+		return Request{}, fmt.Errorf("%w: the sign-in request is not the one of the callback", ErrNotFound)
+	}
+
+	// Defense in depth: the open of the cookie refuses an expired one too, and
+	// the start validates each request before the seal. These checks stay so
+	// that a sealer that omits them, or a cookie that other code sealed, gives
+	// no long life and no return path to another host.
+	if !now.Before(r.ExpiresAt) || r.ExpiresAt.Sub(r.CreatedAt) > RequestLifetime || r.Validate() != nil {
+		return Request{}, fmt.Errorf("%w: the sign-in request expired or is not valid", ErrNotFound)
 	}
 
 	return r, nil
-}
-
-// PruneRequests deletes the sign-in requests that expired at or before
-// now, and returns how many it deleted.
-func (s *Sessions) PruneRequests(ctx context.Context) (int64, error) {
-	n, err := s.store.PruneRequests(ctx, s.Now())
-	if err != nil {
-		return 0, fmt.Errorf("prune sign-in requests: %w", err)
-	}
-
-	return n, nil
 }
 
 // entry completes the entry of the caller for one change of the record

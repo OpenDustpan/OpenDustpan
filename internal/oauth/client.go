@@ -12,8 +12,9 @@
 //
 // The package holds no state between requests. The caller stores the
 // Pending value of each authorization request. At the callback, the caller
-// checks the state with CheckState, deletes the stored Pending value so
-// that it works once, and then gives it to Finish.
+// checks the state first, and then gives the Pending value to Finish. The
+// package does not stop a second use of a Pending value: the provider accepts
+// each code once.
 package oauth
 
 import (
@@ -48,9 +49,6 @@ var (
 	ErrProvider = errors.New("identity provider refused the request")
 	// ErrIDToken reports an ID token that the client refuses.
 	ErrIDToken = errors.New("ID token is not valid")
-	// ErrState reports a callback whose state is empty or does not match
-	// the pending request.
-	ErrState = errors.New("state does not match the sign-in request")
 )
 
 // Errors of the HTTP client of the provider.
@@ -398,17 +396,6 @@ type Pending struct {
 	HasMaxAge bool
 }
 
-// CheckState returns ErrState when got, the state of the callback, is
-// empty or differs from the state of the pending request p. The compare
-// takes constant time.
-func CheckState(got string, p Pending) error {
-	if got == "" || p.State == "" || subtle.ConstantTimeCompare([]byte(got), []byte(p.State)) != 1 {
-		return ErrState
-	}
-
-	return nil
-}
-
 // Begin returns the authorization URL to send the browser to, and the
 // Pending value of the request. Each call makes a new state, nonce and
 // PKCE verifier. The request sends MaxAge in whole seconds, and a
@@ -450,8 +437,7 @@ type Identity struct {
 
 // Finish exchanges the code of the callback for tokens and checks the ID
 // token against the pending request p. Before it calls Finish, the caller
-// checks the state of the callback with CheckState and deletes the stored
-// p, so that a pending request works once. Finish answers
+// checks the state of the callback. Finish answers
 // ErrProvider when the token endpoint refuses the code, and ErrIDToken
 // when the ID token is missing or fails a check.
 func (c *Client) Finish(ctx context.Context, code string, p Pending) (Identity, error) {

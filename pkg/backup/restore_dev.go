@@ -236,7 +236,7 @@ func devAuditObjects(id RestoreID, backupID ID, report DevStripReport) []string 
 	}
 
 	for _, class := range []DevRemovalClass{
-		RemovedProviders, RemovedSignInRequests, RemovedApprovers, RemovedDangling,
+		RemovedProviders, RemovedApprovers, RemovedDangling,
 	} {
 		if n := report.Classes[class]; n > 0 {
 			out = append(out, prefix+strconv.FormatInt(n, 10)+" "+string(class)+approverNames(class, report))

@@ -68,7 +68,7 @@ func allowedTables() []string {
 		"gate_objects", "group_members", "grants", "job_tokens", "local_users", "mfa_totp_factors", "oidc_providers",
 		"passkeys",
 		"person_preferences", "principal_session_generations", "principals", "sessions", "sign_in_providers",
-		"sign_in_requests", "temp_admins", "trust_rules",
+		"temp_admins", "trust_rules",
 	}
 }
 

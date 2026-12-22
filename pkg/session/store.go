@@ -7,7 +7,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 )
 
-// Store is the persistence port for sessions and sign-in requests. Sessions
+// Store is the persistence port for sessions. Sessions
 // belong to the installation, so no write carries a namespace fence.
 //
 // Each change of a session takes the audit entry of the change, in the scope
@@ -47,16 +47,4 @@ type Store interface {
 	// ErrInvalid for a reason that ValidEndReason refuses, ErrNotFound when
 	// no such session exists, and ErrEnded when it ended.
 	EndSession(ctx context.Context, id string, reason EndReason, e audit.Entry) error
-	// CreateRequest persists the sign-in request r, keyed by the digest d of
-	// its state. It returns ErrInvalid when r fails validation, and
-	// ErrAlreadyExists when the digest is taken.
-	CreateRequest(ctx context.Context, r Request, d Digest) error
-	// TakeRequest deletes the sign-in request with the state digest d and
-	// returns it, so that a request works once. It returns ErrNotFound when
-	// no request has the digest, or when it expired at or before at; it
-	// deletes an expired request too.
-	TakeRequest(ctx context.Context, d Digest, at time.Time) (Request, error)
-	// PruneRequests deletes the sign-in requests that expired at or before
-	// at, and returns how many it deleted.
-	PruneRequests(ctx context.Context, at time.Time) (int64, error)
 }

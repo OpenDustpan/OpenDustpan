@@ -75,8 +75,8 @@ func (s plainSetup) signIn(t *testing.T, opts oauth.Options) plainResult {
 
 	back := authorize(t, s.provider, authURL)
 
-	if stateErr := oauth.CheckState(back.state, pending); stateErr != nil {
-		t.Fatalf("state of the callback: %v", stateErr)
+	if back.state == "" || back.state != pending.State {
+		t.Fatal("the callback has another state than the request")
 	}
 
 	id, err := s.client.Finish(t.Context(), back.code, pending)

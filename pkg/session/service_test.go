@@ -3,6 +3,7 @@ package session_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -614,85 +615,94 @@ func begin(t *testing.T, returnPath string) (session.Secret, session.Begin) {
 	}
 }
 
-func TestSessionsRequestWorksOnce(t *testing.T) {
-	t.Parallel()
-
-	f := newSessionsFixture(t)
+// newClaims returns the claims of a new sign-in request, with its state.
+func (f sessionsFixture) newClaims(t *testing.T) (session.Secret, session.RequestClaims) {
+	t.Helper()
 
 	state, in := begin(t, "/console/tokens")
-	if err := f.svc.BeginRequest(t.Context(), in); err != nil {
-		t.Fatalf("begin: %v", err)
+
+	c, err := f.svc.NewRequest(in)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
 	}
 
-	if err := f.svc.BeginRequest(t.Context(), in); !errors.Is(err, session.ErrAlreadyExists) {
-		t.Fatalf("begin with a taken state = %v, want ErrAlreadyExists", err)
+	return state, c
+}
+
+func TestNewRequestHoldsTheDigestOfTheState(t *testing.T) {
+	t.Parallel()
+
+	f := newSessionsFixture(t)
+	now := f.clock.Now()
+	state, c := f.newClaims(t)
+
+	if c.StateDigest != session.DigestOf(state) || strings.Contains(fmt.Sprintf("%+v", c), state.Reveal()) {
+		t.Error("the claims do not hold the digest of the state only")
 	}
 
-	r, err := f.svc.TakeRequest(t.Context(), state)
-	if err != nil || r.ReturnPath != "/console/tokens" || r.Provider != "corp" {
-		t.Fatalf("take = %+v, %v", r, err)
+	if !c.Request.CreatedAt.Equal(now) || !c.Request.ExpiresAt.Equal(now.Add(session.RequestLifetime)) {
+		t.Errorf("request from %s to %s, want one lifetime from now", c.Request.CreatedAt, c.Request.ExpiresAt)
 	}
 
-	if _, err := f.svc.TakeRequest(t.Context(), state); !errors.Is(err, session.ErrNotFound) {
-		t.Fatalf("second take = %v, want ErrNotFound", err)
+	r, err := f.svc.MatchRequest(c, state, "corp")
+	if err != nil || r != c.Request {
+		t.Fatalf("match = %+v, %v; want the request of the start", r, err)
 	}
 }
 
-func TestSessionsRequestExpires(t *testing.T) {
+func TestNewRequestRefusesHostileInput(t *testing.T) {
 	t.Parallel()
 
 	f := newSessionsFixture(t)
 
-	state, in := begin(t, "/")
-	if err := f.svc.BeginRequest(t.Context(), in); err != nil {
-		t.Fatalf("begin: %v", err)
-	}
+	for name, change := range map[string]func(*session.Begin){
+		"a provider that is not an identifier":  func(in *session.Begin) { in.Provider = "" },
+		"a short nonce":                         func(in *session.Begin) { in.Nonce = "abc" },
+		"a short verifier":                      func(in *session.Begin) { in.Verifier = "short" },
+		"a verifier with a space":               func(in *session.Begin) { in.Verifier = strings.Repeat("a", 42) + " " },
+		"a return path to another host":         func(in *session.Begin) { in.ReturnPath = "//evil.example/" },
+		"an absolute return URL":                func(in *session.Begin) { in.ReturnPath = "https://evil.example/" },
+		"a relative return path":                func(in *session.Begin) { in.ReturnPath = "relative" },
+		"a return path with a backslash":        func(in *session.Begin) { in.ReturnPath = "/\\evil.example" },
+		"a max_age that the start did not send": func(in *session.Begin) { in.MaxAge = time.Minute },
+	} {
+		_, in := begin(t, "/")
+		change(&in)
 
-	f.clock.Add(session.RequestLifetime)
-
-	if _, err := f.svc.TakeRequest(t.Context(), state); !errors.Is(err, session.ErrNotFound) {
-		t.Fatalf("take after the lifetime = %v, want ErrNotFound", err)
+		if _, err := f.svc.NewRequest(in); !errors.Is(err, session.ErrInvalid) {
+			t.Errorf("new request with %s = %v, want ErrInvalid", name, err)
+		}
 	}
 }
 
-func TestSessionsPruneRequests(t *testing.T) {
+// TestMatchRequestRefusesHostileClaims sends claims straight to the check of
+// the callback, as if the seal and the open of the cookie had failed.
+func TestMatchRequestRefusesHostileClaims(t *testing.T) {
 	t.Parallel()
 
 	f := newSessionsFixture(t)
 
-	_, old := begin(t, "/")
-	if err := f.svc.BeginRequest(t.Context(), old); err != nil {
-		t.Fatalf("begin: %v", err)
-	}
+	var none session.Request
 
-	f.clock.Add(session.RequestLifetime / 2)
+	for name, change := range map[string]func(*session.RequestClaims){
+		"the digest of another state": func(c *session.RequestClaims) { c.StateDigest[31] ^= 1 },
+		"no digest":                   func(c *session.RequestClaims) { c.StateDigest = session.Digest{} },
+		"another provider":            func(c *session.RequestClaims) { c.Request.Provider = "partner" },
+		"an expiry at this time": func(c *session.RequestClaims) {
+			c.Request.CreatedAt = c.Request.CreatedAt.Add(-session.RequestLifetime)
+			c.Request.ExpiresAt = c.Request.ExpiresAt.Add(-session.RequestLifetime)
+		},
+		"a lifetime over the limit": func(c *session.RequestClaims) {
+			c.Request.ExpiresAt = c.Request.ExpiresAt.Add(time.Millisecond)
+		},
+		"a return path to another host": func(c *session.RequestClaims) { c.Request.ReturnPath = "//evil.example/" },
+	} {
+		state, c := f.newClaims(t)
+		change(&c)
 
-	fresh, in := begin(t, "/")
-	if err := f.svc.BeginRequest(t.Context(), in); err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-
-	f.clock.Add(session.RequestLifetime / 2)
-
-	n, err := f.svc.PruneRequests(t.Context())
-	if err != nil || n != 1 {
-		t.Fatalf("prune = %d, %v; want 1 expired request", n, err)
-	}
-
-	if _, err := f.svc.TakeRequest(t.Context(), fresh); err != nil {
-		t.Fatalf("take of the request that did not expire: %v", err)
-	}
-}
-
-func TestSessionsRequestRefusesReturnPath(t *testing.T) {
-	t.Parallel()
-
-	f := newSessionsFixture(t)
-
-	for _, path := range []string{"https://evil.example/", "//evil.example/", "relative"} {
-		_, in := begin(t, path)
-		if err := f.svc.BeginRequest(t.Context(), in); !errors.Is(err, session.ErrInvalid) {
-			t.Errorf("begin with return path %q = %v, want ErrInvalid", path, err)
+		r, err := f.svc.MatchRequest(c, state, "corp")
+		if !errors.Is(err, session.ErrNotFound) || r != none {
+			t.Errorf("match with %s = %+v, %v; want ErrNotFound and no request", name, r, err)
 		}
 	}
 }
@@ -718,5 +728,30 @@ func TestStartStoredNeedsProviderSessions(t *testing.T) {
 
 	if _, _, err := f.svc.Start(t.Context(), signInEntry(), in); !errors.Is(err, session.ErrMissingDependency) {
 		t.Fatalf("stored start with no provider session store = %v, want ErrMissingDependency", err)
+	}
+}
+
+// TestMatchStateNeedsTheStateAndItsDigest proves that each of the two values
+// refuses a callback alone.
+func TestMatchStateNeedsTheStateAndItsDigest(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, callback, state, digestOf string
+		want                            bool
+	}{
+		{name: "same state", callback: "state-1", state: "state-1", digestOf: "state-1", want: true},
+		{name: "another state", callback: "state-1", state: "state-2", digestOf: "state-1", want: false},
+		{name: "another digest", callback: "state-1", state: "state-1", digestOf: "state-2", want: false},
+		{name: "a prefix", callback: "state", state: "state-1", digestOf: "state-1", want: false},
+		{name: "no state", callback: "", state: "", digestOf: "", want: false},
+	} {
+		var p session.PendingRedirect
+
+		p.State, p.StateDigest = tc.state, session.StateDigest(tc.digestOf)
+
+		if got := p.MatchState(tc.callback); got != tc.want {
+			t.Errorf("%s: match = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

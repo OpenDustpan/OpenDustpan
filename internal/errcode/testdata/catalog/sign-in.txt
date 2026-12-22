@@ -1,3 +1,4 @@
 sign-in.refused
 sign-in.failed
 sign-in.unavailable
+sign-in.provider-busy

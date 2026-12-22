@@ -118,10 +118,6 @@ const (
 	RemovedForgeLinks DevRemovalClass = "git-host-links"
 	// RemovedForgeLinkRequests counts the link requests of a removed principal.
 	RemovedForgeLinkRequests DevRemovalClass = "git-host-link-requests"
-	// RemovedSignInRequests counts open sign-in requests that name the
-	// reserved provider ID. A sign-in request holds no principal, so the class
-	// has no principal.
-	RemovedSignInRequests DevRemovalClass = "sign-in-requests"
 	// RemovedProviders counts sign-in providers and issuer records with the
 	// reserved provider ID.
 	RemovedProviders DevRemovalClass = "providers"

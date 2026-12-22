@@ -29,7 +29,6 @@ const (
 	TableRoles             = "roles"
 	TableGrants            = "grants"
 	TableSessions          = "sessions"
-	TableSignInRequests    = "sign_in_requests"
 	TableAccessTokenPolicy = "access_token_policy"
 	TableSessionPolicy     = "session_policy"
 	// TableOIDCProviders keeps the issuer of each sign-in provider ID. A
@@ -128,7 +127,6 @@ var AccessTables = []string{ //nolint:gochecknoglobals // Shared frozen list, li
 	TableRoles,
 	TableGrants,
 	TableSessions,
-	TableSignInRequests,
 	TableAccessTokenPolicy,
 	TableSessionPolicy,
 	TableOIDCProviders,

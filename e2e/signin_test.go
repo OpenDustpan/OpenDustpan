@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -241,6 +242,7 @@ func runSignInOnStore(t *testing.T, cli, tofu e2e.Install, store e2e.Store) {
 
 	checkConsoleAPIsTakeTheCookie(t, b)
 	checkCallbackOfAnotherState(t, b)
+	checkCallbackTwice(t, b)
 	checkTokensFromSession(t, b, tofu)
 
 	// The fresh-authentication window, the idle limit and the maximum length
@@ -497,6 +499,40 @@ func checkCallbackOfAnotherState(t *testing.T, b browser) {
 
 	if a := b.do(t, b.server, http.MethodGet, callback.String(), nil); a.status != http.StatusBadRequest {
 		t.Fatalf("callback with another state = %d, want 400: %s", a.status, a.body)
+	}
+}
+
+// checkCallbackTwice proves that a copy of the callback URL and of the sign-in
+// cookie signs nobody in again: the server sends the code of a state once.
+func checkCallbackTwice(t *testing.T, b browser) {
+	t.Helper()
+
+	callback := b.startAndAuthorize(t)
+	name, refused := "__Host-dustpan_signin", "sign-in value was used before"
+	before := strings.Count(providerAuditPage(t, b.env, ""), refused)
+
+	held := slices.IndexFunc(b.server.Jar.Cookies(callback), func(c *http.Cookie) bool { return c.Name == name })
+	if held < 0 {
+		t.Fatalf("the browser holds no cookie %s", name)
+	}
+
+	stolen := http.Header{"Cookie": {name + "=" + b.server.Jar.Cookies(callback)[held].Value}}
+
+	if a := b.do(t, b.server, http.MethodGet, callback.String(), nil); a.status != http.StatusSeeOther {
+		t.Fatalf("callback = %d, want 303: %s", a.status, a.body)
+	}
+
+	// The first callback deleted the cookie of the browser, so the copy goes
+	// into the header of a client with no jar.
+	thief := *b.server
+	thief.Jar = nil
+
+	if a := b.do(t, &thief, http.MethodGet, callback.String(), stolen); a.status != http.StatusBadRequest {
+		t.Fatalf("second callback = %d, want 400: %s", a.status, a.body)
+	}
+
+	if n := strings.Count(providerAuditPage(t, b.env, ""), refused) - before; n != 1 {
+		t.Fatalf("the second callback wrote %d audit entries with the reason %q, want 1", n, refused)
 	}
 }
 

@@ -81,8 +81,7 @@ var settingFields = map[string]string{ //nolint:gochecknoglobals // A fixed decl
 // decides which of the two it is.
 //
 // The worker component runs the job sweeps (the inactivity disable, the
-// deleted-object purge, the pruning of sign-in requests and of replay
-// records), the audit shipper and the audit chain check. A function that
+// deleted-object purge, the pruning of replay records), the audit shipper and the audit chain check. A function that
 // builds a service for the routes is "api" even though every process builds it.
 // The metrics route of a worker-only process takes the CORS rule, and the
 // request log of that process takes the client address rule, so buildMux and

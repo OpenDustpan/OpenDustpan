@@ -15,7 +15,7 @@ The sign-in service (internal/signinsvc) already runs one order for OIDC, plain 
    - A refused header gets an audit entry (ADR 321 decision 37). Difference: `Strip` (`internal/headerauth/headerauth.go:252`) removes the headers and writes nothing. Task 3.4 writes the entry.
    - A peer outside the list gives `session.ErrUntrustedSource`, which the service maps to a reason without a code (`internal/signinsvc/refuse.go:143-144`). Difference: the code `sign-in.untrusted-proxy` and the peer address. Task 3.3.
 3. **CAS subject.** The subject attribute becomes required. Main allows an empty attribute and then uses the CAS user (`internal/casauth/casauth.go:91-94`, `internal/casauth/assertion.go:98-104`). That is the one gap of the CAS adapter. The other gaps are wiring: settings, store, API, the stored-provider build and the ticket in the callback (`internal/api/server/signin.go:544`).
-4. **One-time IDs.** No new store. The sign-in request store and the used-ticket store of main cover the state and the CAS ticket, and both fail closed (`internal/api/server/signin.go:531-535`, `pkg/session/usedtickets.go:24-33`).
+4. **One-time IDs.** No new store. The sealed sign-in cookie holds the state, and the used-ticket store of main covers the CAS ticket. Both fail closed (`internal/api/server/signin.go (parseCallback)`, `pkg/session/usedtickets.go (TicketStore)`). The wiring of CAS adds a schedule that prunes the used tickets.
 5. **Codes as audit reasons.** `sign-in.subject-missing` and `sign-in.untrusted-proxy` are catalog codes, and the service writes them as the reason of the audit entry, as `internal/signinsvc/service.go:684` does with a code. The browser answer of the OAuth and CAS callbacks stays the generic `errSignInFailed`.
 
 ## Structure
@@ -73,7 +73,7 @@ C->>R: GET /api/server/sign-in/{provider}
 R->>AZ: no action (ScopePublic)
 R->>H: startSignIn
 H->>Flogger: WarnContext
-H->>Fsessions: BeginRequest
+H->>Fsessions: NewRequest (sealed into the cookie)
 H-->>C: answer
 ```
 
@@ -88,7 +88,7 @@ participant Fsessions as sessions
 participant S as signinsvc
 C->>R: GET /api/server/sign-in/{provider}/callback
 R->>H: finishSignIn
-H->>Fsessions: TakeRequest (works once)
+H->>Fsessions: MatchRequest (request from the sealed cookie)
 H->>S: Complete
 H-->>C: session cookie, or 400 generic
 ```

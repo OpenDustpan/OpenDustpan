@@ -43,7 +43,6 @@ const (
 	expiryWarningName       = "token-expiry-warning"
 	tokenWarningInterval    = time.Hour
 	deletedScheduleName     = "deleted-sweep"
-	signInPruneScheduleName = "signin-prune"
 	idempotencyScheduleName = "idempotency-sweep"
 	auditChainScheduleName  = "audit-chain-check"
 	// nameLockPruneScheduleName is the schedule of the prune of the counts
@@ -61,7 +60,6 @@ const (
 	kindInactivity   durable.Kind = inactivityScheduleName
 	kindTokenWarning durable.Kind = expiryWarningName
 	kindDeleted      durable.Kind = deletedScheduleName
-	kindSignInPrune  durable.Kind = signInPruneScheduleName
 	kindIdempotency  durable.Kind = idempotencyScheduleName
 	kindAuditChain   durable.Kind = auditChainScheduleName
 
@@ -79,8 +77,8 @@ func durableOwner(cfg *settings) string {
 }
 
 // servicePruneSchedules returns the schedules that prune the data of the
-// services of the server: the inactivity of sessions, the deleted units, the
-// sign-in requests and the idempotency keys. Each one is left out when its
+// services of the server: the inactivity of sessions, the deleted units
+// and the idempotency keys. Each one is left out when its
 // service is nil.
 func (s *Server) servicePruneSchedules() []durable.ScheduleSpec {
 	var specs []durable.ScheduleSpec
@@ -103,13 +101,6 @@ func (s *Server) servicePruneSchedules() []durable.ScheduleSpec {
 		specs = append(specs, durable.ScheduleSpec{
 			Name: deletedScheduleName, Kind: kindDeleted, Version: jobScheduleVersion,
 			Interval: s.deletedEvery, Input: nil,
-		})
-	}
-
-	if s.signInRequests != nil {
-		specs = append(specs, durable.ScheduleSpec{
-			Name: signInPruneScheduleName, Kind: kindSignInPrune, Version: jobScheduleVersion,
-			Interval: s.signInPruneEvery, Input: nil,
 		})
 	}
 
@@ -196,10 +187,6 @@ func (s *Server) jobKinds() []durable.KindSpec {
 	}
 
 	kinds = append(kinds, s.expirySweepKinds()...)
-
-	if s.signInRequests != nil {
-		kinds = append(kinds, jobKind(kindSignInPrune, s.pruneSignInRequestsOnce))
-	}
 
 	if s.idempotency != nil {
 		kinds = append(kinds, jobKind(kindIdempotency, s.sweepIdempotencyOnce))
@@ -593,7 +580,6 @@ func (s *Server) startSweeps(ctx context.Context, sweeps *sync.WaitGroup) error 
 		sweeps.Go(func() { s.sweepInactive(ctx) })
 		sweeps.Go(func() { s.sweepDeleted(ctx) })
 		sweeps.Go(func() { s.sweepClaims(ctx) })
-		sweeps.Go(func() { s.pruneSignInRequests(ctx) })
 		sweeps.Go(func() { s.sweepIdempotency(ctx) })
 		sweeps.Go(func() { s.sweepProfileSessions(ctx) })
 

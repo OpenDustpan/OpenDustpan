@@ -194,8 +194,7 @@ func groupCounts(ctx context.Context, q Querier, c class, args []any) (map[strin
 	return counts, nil
 }
 
-// remove removes the dev principals, the providers with the reserved ID and
-// the sign-in requests that name it.
+// remove removes the dev principals and the providers with the reserved ID.
 func (r *reporter) remove(ctx context.Context, q Querier, d Dialect) error {
 	steps := []struct {
 		class backup.DevRemovalClass
@@ -206,7 +205,6 @@ func (r *reporter) remove(ctx context.Context, q Querier, d Dialect) error {
 		{class: backup.RemovedPrincipals, table: "principals", where: d.matchSubject(), skip: true},
 		{class: backup.RemovedProviders, table: "sign_in_providers", where: d.provider("provider_id"), skip: false},
 		{class: backup.RemovedProviders, table: "oidc_providers", where: d.provider("provider_id"), skip: false},
-		{class: backup.RemovedSignInRequests, table: "sign_in_requests", where: d.provider("provider"), skip: false},
 	}
 
 	for _, step := range steps {

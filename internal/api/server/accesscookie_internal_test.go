@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,5 +139,47 @@ func TestNewSignInStateNeedsASealer(t *testing.T) {
 	_, err = newSignInState(cfg, installation.KindProduction)
 	if !errors.Is(err, ErrMissingDependency) {
 		t.Fatalf("newSignInState with no sealer = %v, want %v", err, ErrMissingDependency)
+	}
+
+	cfg.Sealer = &countingSealer{Sealer: nil, seals: 0}
+
+	_, err = newSignInState(cfg, installation.KindProduction)
+	if !errors.Is(err, ErrMissingDependency) || !strings.Contains(err.Error(), "request cookie") {
+		t.Fatalf("newSignInState with no state sealer = %v, want %v", err, ErrMissingDependency)
+	}
+}
+
+// TestNewSignInStateCountsTheExchangeLimit proves that the hook of the configuration
+// gets each result of the limit.
+func TestNewSignInStateCountsTheExchangeLimit(t *testing.T) {
+	t.Parallel()
+
+	sessions, err := session.NewSessions(session.SessionsConfig{
+		Store: unusedSessionStore{Store: nil}, Providers: nil, Inactivity: nil, Now: nil,
+	})
+	if err != nil {
+		t.Fatalf("sessions: %v", err)
+	}
+
+	var seen []ExchangeLimit
+
+	cfg := new(SignIn)
+	cfg.Sessions, cfg.Service = sessions, new(signinsvc.Service)
+	cfg.Sealer, cfg.StateSealer = &countingSealer{Sealer: nil, seals: 0}, new(stubStateSealer)
+	cfg.OnExchangeLimit = func(l ExchangeLimit) { seen = append(seen, l) }
+
+	state, err := newSignInState(cfg, installation.KindProduction)
+	if err != nil {
+		t.Fatalf("newSignInState: %v", err)
+	}
+
+	if state == nil {
+		t.Fatal("newSignInState returned no state")
+	}
+
+	state.exchanges.onLimit(ExchangeRefused)
+
+	if len(seen) != 1 || seen[0] != ExchangeRefused {
+		t.Errorf("hook calls = %v, want %v", seen, ExchangeRefused)
 	}
 }

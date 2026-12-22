@@ -8,7 +8,6 @@ package casauth
 
 import (
 	"context"
-	"crypto/subtle"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -272,8 +271,16 @@ func (m *Method) Begin(ctx context.Context, in session.BeginInput) (session.Redi
 	login.RawQuery = q.Encode()
 
 	return session.Redirect{URL: login.String(), Pending: session.PendingRedirect{
-		StartedAt: m.now(), ProviderID: m.providerID, State: in.State, Nonce: "", Verifier: "",
-		RequestID: "", PrincipalID: "", SignInID: "", Fresh: in.Fresh,
+		StartedAt:   m.now(),
+		ProviderID:  m.providerID,
+		State:       in.State,
+		StateDigest: session.StateDigest(in.State),
+		Nonce:       "",
+		Verifier:    "",
+		RequestID:   "",
+		PrincipalID: "",
+		SignInID:    "",
+		Fresh:       in.Fresh,
 	}}, nil
 }
 
@@ -482,8 +489,7 @@ func (m *Method) bind(cb session.Callback) error {
 		return fmt.Errorf("%w: the sign-in request is of another provider", session.ErrRequestBinding)
 	}
 
-	if cb.State == "" || cb.Pending.State == "" ||
-		subtle.ConstantTimeCompare([]byte(cb.State), []byte(cb.Pending.State)) != 1 {
+	if !cb.Pending.MatchState(cb.State) {
 		return fmt.Errorf("%w: the state does not match", session.ErrRequestBinding)
 	}
 

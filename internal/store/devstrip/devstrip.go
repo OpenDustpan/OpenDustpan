@@ -252,7 +252,6 @@ func Count(ctx context.Context, q Querier, d Dialect) (int64, error) {
 		"SELECT COUNT(*) FROM principals WHERE "+d.matchSubject(),
 		"SELECT COUNT(*) FROM sign_in_providers WHERE "+d.provider("provider_id"),
 		"SELECT COUNT(*) FROM oidc_providers WHERE "+d.provider("provider_id"),
-		"SELECT COUNT(*) FROM sign_in_requests WHERE "+d.provider("provider"),
 	)
 
 	for _, c := range classes {

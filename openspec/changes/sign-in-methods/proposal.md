@@ -76,7 +76,7 @@ Each fact names its file, line and function on main. The change specifies only t
 - Neither adapter is wired: the provider settings refuse the modes, the store allows `oidc` and `oauth` only, and the build of a stored provider refuses the other modes. (`pkg/session/providerconfig.go:179-183`, `internal/store/sqlite/migrations/0168_baseline.sql:482`, `internal/store/postgres/migrations/0168_baseline.sql:1442`, `pkg/dustpan/storedproviders.go:217`)
 - A create, change or delete of a stored sign-in provider needs server:manage-sign-in and writes its audit entry in the same store write as the change. It writes no log line. (`internal/api/server/providers.go:159-183`, `pkg/session/provideradmin.go:339-399 (Delete, write)`)
 - The callback never fills the CAS ticket. (`internal/api/server/signin.go:544 (parseCallback)`)
-- The one-time IDs of these methods already have stores. The OAuth and OIDC state is a sign-in request that works once, with an expiry and a prune. (`internal/store/sqlite/migrations/0168_baseline.sql:386-394`, `pkg/session/service.go:257 (BeginRequest)`, `pkg/session/service.go:280 (TakeRequest)`, `pkg/session/service.go:291 (PruneRequests)`) A CAS ticket is recorded as used, with a one-hour life. (`internal/store/sqlite/migrations/0168_baseline.sql:1655-1662`, `pkg/session/usedtickets.go:14`, `pkg/session/usedtickets.go:24-33`) A failed take of the request, a store error included, refuses the callback. (`internal/api/server/signin.go:531-535`)
+- The one-time IDs of these methods already have a guard. The OAuth and OIDC request is in a sealed cookie with an expiry, and the identity provider accepts each code once. (`internal/api/server/signin.go (parseCallback)`, `pkg/session/service.go (MatchRequest)`) A CAS ticket is recorded as used, with a one-hour life. (`pkg/session/usedtickets.go (TicketStore)`) No production code writes or prunes these records yet. This change adds both.
 
 ## Owner decisions that apply
 
@@ -130,6 +130,6 @@ Questions considered and answered:
 - Does the matrix run with MFA on? No. With MFA off no fresh step applies (ADR 301 decision 12); the MFA path belongs to another change.
 - Does the browser answer name the missing `sub`? No. The answer stays the generic answer of main; the code `sign-in.subject-missing` goes to the audit entry only.
 - Which change adds the alert for a change of a sign-in provider or a claim mapping? This change, because it owns the sign-in provider routes (lead, 2026-12-08).
-- Does this change need a new one-time ID store? No. Main has the sign-in request store and the used-ticket store. SAML needs a store of assertion IDs, and SAML is out of scope.
+- Does this change need a new one-time ID store? No. The sealed sign-in cookie and the used-ticket store of main cover the methods. SAML needs a store of assertion IDs, and SAML is out of scope.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
