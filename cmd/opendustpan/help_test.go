@@ -51,6 +51,7 @@ func TestUsageGroupsByIntent(t *testing.T) {
 				"registry release deprecate",
 				"registry release yank",
 				"registry release revoke",
+				"registry plugin install",
 				"host create-temp-admin",
 				"audit-chain status",
 				"audit-chain approve",

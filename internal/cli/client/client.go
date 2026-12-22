@@ -43,6 +43,7 @@ var ErrUsage = errors.New(
 		"  opendustpan registry release deprecate --namespace <namespace>\n" +
 		"  opendustpan registry release yank --namespace <namespace>\n" +
 		"  opendustpan registry release revoke --namespace <namespace>\n" +
+		"  opendustpan registry plugin install <namespace>/<name> <version>\n" +
 		"  opendustpan host create-temp-admin <person>\n" +
 		"  opendustpan audit-chain status\n" +
 		"  opendustpan audit-chain approve\n" +
