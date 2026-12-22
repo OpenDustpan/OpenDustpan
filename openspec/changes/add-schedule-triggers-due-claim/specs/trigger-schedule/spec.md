@@ -2,11 +2,11 @@
 
 ### Requirement: Claim one slot once
 
-When two instances claim a due trigger at the same time, the server SHALL store one run for the slot and start at most one plan job for it.
+When two instances claim a due trigger at the same time, the server SHALL store one delivery for the slot and start at most one plan job for it.
 
 #### Scenario: Two instances race
 - **WHEN** two instances call ClaimDue for the same trigger at the same time
-- **THEN** one claim stores one pending run, and the other returns ErrNotDue and stores nothing
+- **THEN** one claim stores one pending delivery, and the other returns ErrNotDue and stores nothing
 
 ### Requirement: Catch up after outage
 
@@ -16,9 +16,9 @@ When the tick resumes after missed periods, the server SHALL start one plan job 
 - **WHEN** the tick resumes after missed periods
 - **THEN** one plan job starts for the latest missed slot and none for older slots, and the audit entry of the claim gives the number of skipped periods
 
-#### Scenario: Older run pending after an outage
-- **WHEN** the 10:00 run of an hourly trigger is pending and all servers stop until 15:30
-- **THEN** the claim of the 15:00 slot ends the 10:00 run as superseded, and one plan job starts
+#### Scenario: Older delivery pending after an outage
+- **WHEN** the 10:00 delivery of an hourly trigger is pending and all servers stop until 15:30
+- **THEN** the 10:00 delivery ends as superseded and one plan job starts, for the 15:00 slot, also when the worker tries the 10:00 delivery before the tick claims the newer slot
 
 ### Requirement: Refuse foreign slot
 
@@ -28,9 +28,9 @@ The server SHALL select a slot only from the stored next slot, the frequency and
 - **WHEN** the tick claims a due trigger
 - **THEN** the store selects the slot in the transaction of the claim, and the time of the tick has no effect on it
 
-#### Scenario: Foreign slot in a run
-- **WHEN** a pending run holds a slot that the frequency does not give
-- **THEN** the server starts no job and ends the run with one audit entry
+#### Scenario: Foreign slot in a delivery
+- **WHEN** a pending delivery holds a slot that the frequency does not give
+- **THEN** the server starts no job and ends the delivery with one audit entry
 
 ### Requirement: Refuse short frequency
 
@@ -61,12 +61,12 @@ When a schedule trigger starts a plan, the server SHALL run the start as the run
 - **THEN** the plan starts
 
 #### Scenario: Missing grant
-- **WHEN** the stored grants of the run-as principal are revoked or missing at tick time
-- **THEN** the tick starts nothing and writes a record that names the missing grant
+- **WHEN** the stored grants of the run-as principal are revoked or missing when the server tries the start
+- **THEN** no job starts, and one denied audit entry names the principal, the slot and the missing action
 
 ### Requirement: Claim without job
 
-The server SHALL keep each claimed slot in a run until the run has an outcome. While an outage or a full limit of open jobs stops the run, the server SHALL try the same slot again until a newer slot is due or 24 hours passed. When a rule refuses the start, the server SHALL end the run as refused with one audit entry that names the slot and the cause.
+The server SHALL keep each claimed slot in a delivery until the delivery has an outcome. While an outage or a full limit of open jobs stops the delivery, the server SHALL try the same slot again until a newer slot is due or 24 hours passed. When a rule refuses the start, the server SHALL end the delivery as refused with one audit entry that names the slot and the cause.
 
 #### Scenario: Crash after the claim
 - **WHEN** the server stops after the claim and before the start
@@ -78,11 +78,11 @@ The server SHALL keep each claimed slot in a run until the run has an outcome. W
 
 #### Scenario: Refused start
 - **WHEN** the start is refused, for example because of a missing grant
-- **THEN** the run ends as refused with one denied audit entry, and the server does not try that slot again
+- **THEN** the delivery ends as refused with one denied audit entry, and the server does not try that slot again
 
-#### Scenario: Newer slot while a run waits
-- **WHEN** a newer slot is claimed while an older run waits
-- **THEN** the older run ends as superseded and names the newer slot
+#### Scenario: Newer slot while a delivery waits
+- **WHEN** a newer slot is claimed while an older delivery waits
+- **THEN** the older delivery ends as superseded and names the newer slot
 
 ### Requirement: Advance next slot
 
@@ -93,12 +93,12 @@ When the server claims a slot, it SHALL move the stored next slot to the next ti
 - **THEN** the next slot is the first time of the frequency after the claimed slot
 
 #### Scenario: Failed claim
-- **WHEN** the audit entry or the run of the claim cannot be written
-- **THEN** the next slot does not move and no run is stored
+- **WHEN** the audit entry or the delivery of the claim cannot be written
+- **THEN** the next slot does not move and no delivery is stored
 
 ### Requirement: Pause on repeated failure
 
-When 5 slots in a row of a trigger end as refused, the server SHALL pause the trigger, SHALL write one audit entry and SHALL send one notification. An outage, a full job limit, and a superseded, canceled or expired run SHALL NOT count. A started run SHALL set the count to 0.
+When 5 slots in a row of a trigger end as refused, the server SHALL pause the trigger, SHALL write one audit entry and SHALL send one notification. An outage, a full job limit, and a superseded, canceled or expired delivery SHALL NOT count. A started delivery SHALL set the count to 0.
 
 #### Scenario: Five refused slots pause
 - **WHEN** the starts of 5 slots in a row are refused
@@ -134,7 +134,7 @@ When a person re-enables a disabled trigger, the server SHALL recompute the next
 
 ### Requirement: Tick idempotence
 
-When a tick runs two times or late, the server SHALL store at most one run for a slot.
+When a tick runs two times or late, the server SHALL store at most one delivery for a slot.
 
 #### Scenario: Duplicate tick
 - **WHEN** two ticks read the same due trigger
@@ -164,9 +164,9 @@ When a scheduled job holds a phase that writes state, the server SHALL hold the 
 - **WHEN** a scheduled job holds a phase that writes state
 - **THEN** the job waits for approval
 
-### Requirement: Save while a run waits
+### Requirement: Save while a delivery waits
 
-When a save changes the frequency, the run-as principal or enabled of a trigger, the server SHALL cancel its pending run with one audit entry and give the count in the answer. The server SHALL keep the run for any other save.
+When a save changes the frequency, the run-as principal or enabled of a trigger, the server SHALL cancel its pending delivery with one audit entry and give the count in the answer. The server SHALL keep the delivery for any other save.
 
 #### Scenario: Another frequency before the start
 - **WHEN** a person saves another frequency after the claim and before the start
@@ -174,10 +174,10 @@ When a save changes the frequency, the run-as principal or enabled of a trigger,
 
 #### Scenario: Save by another person
 - **WHEN** another person saves the same frequency, run-as principal and enabled
-- **THEN** the run stays pending and starts
+- **THEN** the delivery stays pending and starts
 
 #### Scenario: Save during a try
-- **WHEN** a save commits after the checks of a try and before its commit
+- **WHEN** a save that changes the frequency, the run-as principal or enabled commits after the checks of a try and before its commit
 - **THEN** the server stores no job for the claimed slot
 
 ### Requirement: Refuse a schedule trigger without a runner pool
@@ -190,7 +190,7 @@ When a person saves or enables a schedule trigger in a namespace that has no run
 
 ### Requirement: Due slot without a runner pool
 
-When a claimed slot is due and the namespace has no runner pool with the purpose `jobs`, the server SHALL end the run as refused, count the slot toward the pause after 5 refused slots and SHALL write an audit entry with the code `runner.pool-required`.
+When a claimed slot is due and the namespace has no runner pool with the purpose `jobs`, the server SHALL end the delivery as refused, count the slot toward the pause after 5 refused slots and SHALL write an audit entry with the code `runner.pool-required`.
 
 #### Scenario: No runner pool when due
 - **WHEN** the last runner pool for jobs of the namespace was deleted and a claimed slot is due
@@ -198,8 +198,8 @@ When a claimed slot is due and the namespace has no runner pool with the purpose
 
 ### Requirement: Restore starts no old slot
 
-After the restore of a backup the server SHALL cancel each pending run and SHALL start at most one catch-up run for each trigger.
+After the restore of a backup the server SHALL cancel each pending delivery and SHALL start at most one catch-up job for each trigger.
 
-#### Scenario: Pending run in a backup
-- **WHEN** a backup of Monday with a pending run is restored on Friday
-- **THEN** no job starts for the slot of Monday, and an audit entry of the namespace holds the count of canceled runs
+#### Scenario: Pending delivery in a backup
+- **WHEN** a backup of Monday with a pending delivery is restored on Friday
+- **THEN** no job starts for the slot of Monday, and an audit entry of the namespace holds the count of canceled deliveries
