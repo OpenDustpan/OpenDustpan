@@ -200,8 +200,10 @@ func buildLauncherBinary(t *testing.T) string {
 }
 
 // writePlan is the part of a tofu shim that writes the plan file which the
-// argument -out names. The launcher fails a plan phase that leaves no plan file.
+// argument -out names, and the readable plan of the command show. The launcher
+// fails a plan phase that leaves one of them out.
 const writePlan = `for a in "$@"; do case "$a" in -out=*) echo plan > "${a#-out=}" ;; esac; done
+if [ "$1" = show ]; then echo '{}'; fi
 `
 
 // runLauncher runs the launcher binary in the mode run against env, with the
