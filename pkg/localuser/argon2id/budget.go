@@ -20,11 +20,18 @@ type waiter struct {
 	granted bool
 }
 
+// maxWaiters is the longest list of waiters. In localuser.HashWait the default
+// budget runs about this number of default hashes, so a call behind them would
+// fail at the end of its wait. The count of the failed sign-ins of a name starts
+// after the hash has its memory, so it does not limit this list.
+const maxWaiters = 256
+
 // Budget is the memory that the password hashes of one instance can use at
 // the same time, in KiB. Each hash takes its own memory cost from it and
 // gives it back when it ends. A hash that finds no room, or finds other
 // hashes that wait, joins the end of the list of waiters and waits at most
-// the wait of the budget, and then fails with localuser.ErrHashBusy.
+// the wait of the budget, and then fails with localuser.ErrHashBusy. It fails at
+// once when the list has maxWaiters calls.
 type Budget struct {
 	// waiters are the Acquire calls that wait, first come first.
 	waiters  []*waiter
@@ -66,7 +73,8 @@ func NewBudgetWithWait(capacityKiB uint32, wait time.Duration) (*Budget, error) 
 // they called it: a call that finds waiters joins the end of the list, also
 // when the free memory is enough for it. It waits until the budget gives it
 // memory, the wait of the budget ends (localuser.ErrHashBusy), or ctx ends
-// (the error of ctx). It returns localuser.ErrInvalid for 0 or for more than
+// (the error of ctx). It does not wait when maxWaiters calls wait already
+// (localuser.ErrHashBusy). It returns localuser.ErrInvalid for 0 or for more than
 // the capacity. The caller calls the returned function once, when the hash
 // ends.
 func (b *Budget) Acquire(ctx context.Context, kib uint32) (func(), error) {
@@ -81,6 +89,12 @@ func (b *Budget) Acquire(ctx context.Context, kib uint32) (func(), error) {
 		b.mu.Unlock()
 
 		return b.releaser(kib), nil
+	}
+
+	if len(b.waiters) >= maxWaiters {
+		b.mu.Unlock()
+
+		return nil, fmt.Errorf("%w: %d hashes wait already", localuser.ErrHashBusy, maxWaiters)
 	}
 
 	w := &waiter{ready: make(chan struct{}), kib: kib, granted: false}

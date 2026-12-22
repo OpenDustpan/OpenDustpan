@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/crypto/argon2"
@@ -649,6 +650,66 @@ func TestBudgetServesWaitersInOrder(t *testing.T) {
 	if b.InUse() != 0 {
 		t.Errorf("in use at the end = %d, want 0", b.InUse())
 	}
+}
+
+// TestBudgetLimitsTheWaiters proves that the list of waiters has a limit, and
+// that a waiter that leaves makes room for a new one.
+//
+// Removal test: delete the check of maxWaiters in Acquire.
+func TestBudgetLimitsTheWaiters(t *testing.T) {
+	t.Parallel()
+
+	const limit = 256
+
+	synctest.Test(t, func(t *testing.T) {
+		b, err := argon2id.NewBudgetWithWait(localuser.MinHashMemoryBudgetKiB, time.Hour)
+		if err != nil {
+			t.Fatalf("new budget: %v", err)
+		}
+
+		hold, err := b.Acquire(t.Context(), localuser.MaxMemoryKiB)
+		if err != nil {
+			t.Fatalf("acquire the hold: %v", err)
+		}
+
+		ctx, leave := context.WithCancel(t.Context())
+		defer leave()
+
+		acquireAsync(ctx, b, localuser.MinMemoryKiB)
+
+		for range limit - 1 {
+			acquireAsync(t.Context(), b, localuser.MinMemoryKiB)
+		}
+
+		synctest.Wait()
+
+		waited := time.NewTimer(1)
+
+		if _, err = b.Acquire(t.Context(), localuser.MinMemoryKiB); !errors.Is(err, localuser.ErrHashBusy) {
+			t.Errorf("acquire behind %d waiters = %v, want ErrHashBusy", limit, err)
+		}
+
+		select {
+		case <-waited.C:
+			t.Error("the refusal came after a wait")
+		default:
+		}
+
+		leave()
+		synctest.Wait()
+
+		last := acquireAsync(t.Context(), b, localuser.MinMemoryKiB)
+
+		synctest.Wait()
+
+		select {
+		case got := <-last:
+			t.Errorf("acquire after a waiter left = %v, want a wait", got.err)
+		default:
+		}
+
+		hold()
+	})
 }
 
 func TestBudgetNewAcquireDoesNotPassAWaiter(t *testing.T) {
