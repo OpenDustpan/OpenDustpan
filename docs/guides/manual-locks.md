@@ -385,6 +385,8 @@ a denied entry with the action `unit:write-unlocked`. The server records the use
 of the unlocked-write switch before it writes the state. When a lock arrives
 during the write, the audit log can thus hold that entry and the denied entry
 for one write. The denied entry says that the server did not keep the state.
+Repeated refusals of one person in one namespace within one minute give one
+denied entry, which names the first workspace.
 
 Each lock and each removal writes an audit entry in the same transaction as the
 change. The entry names the person, the action, the object and the reason. A

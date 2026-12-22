@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -109,13 +110,15 @@ func (u Rules) RecordOverrideRefusal(
 ) {
 	if errors.Is(err, manuallock.ErrLocked) {
 		// A manual lock stops only a write that holds no tool lock.
-		u.Guard.Record(ctx, r, p, refusal.Denial{
+		// The code keeps this refusal apart from a refusal of the switch in the
+		// same window: one of them must not hide the other.
+		u.Guard.RecordKeyed(ctx, r, p, refusal.Denial{
 			Action:       identity.ActionUnitWriteUnlocked,
 			Object:       obj,
 			Reason:       ReasonManualLock,
 			ReasonWithin: nil,
 			Window:       0,
-		})
+		}, refusal.KeyHint{Code: errcode.LockLocked, ByClient: false})
 
 		return
 	}

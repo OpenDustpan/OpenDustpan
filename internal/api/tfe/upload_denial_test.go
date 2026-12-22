@@ -188,6 +188,7 @@ func TestUploadStateUnderManualLockIsAudited(t *testing.T) {
 	defer store.mu.Unlock()
 
 	if len(store.entries) != 1 || store.entries[0].Outcome != audit.OutcomeDenied ||
+		store.entries[0].Action != string(identity.ActionUnitWriteUnlocked) ||
 		!strings.Contains(store.entries[0].Reason, "manual lock") ||
 		strings.Contains(store.entries[0].Reason, "text of the holder") {
 		t.Fatalf("entries = %+v, want one denied entry with the fixed reason", store.entries)
