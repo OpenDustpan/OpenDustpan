@@ -58,7 +58,7 @@ func (e signedEnv) download(t *testing.T, token string) response {
 func (e signedEnv) entries(t *testing.T) []audit.Entry {
 	t.Helper()
 
-	var out []audit.Entry
+	out := []audit.Entry{}
 
 	for _, scope := range []namespace.Name{"acme", audit.ServerScope} {
 		page, err := e.f.store.List(t.Context(), scope, audit.Page{Size: 100, Before: 0})
@@ -108,7 +108,7 @@ func signedCases() []signedCase {
 			t.Helper()
 			wantCode(t, "revoke", e.f.call(t, "admin", http.MethodPost, lifecyclePath+"/revoke",
 				[]byte(`{"reason":"unsafe"}`)), http.StatusNoContent)
-		}, http.StatusConflict, audit.OutcomeDenied, ""},
+		}, http.StatusConflict, audit.OutcomeDenied, fixtureGrant},
 		{
 			"a grant that ended", func(_ *testing.T, e signedEnv) { e.off.Store(true) },
 			http.StatusNotFound, audit.OutcomeDenied, "",

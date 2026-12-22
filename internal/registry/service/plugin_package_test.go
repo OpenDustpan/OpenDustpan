@@ -469,8 +469,9 @@ func TestOpenSignedPluginArchive_NamespaceMadeAgain(t *testing.T) {
 	denied := e.aud.serverEntries()
 	if len(denied) != 1 || denied[0].Outcome != audit.OutcomeDenied || denied[0].Subject != "alice" ||
 		changeOf(&denied[0], "registry.urlIssuance") != pkg.URL.IssuanceID ||
-		changeOf(&denied[0], "registry.urlKeyId") != pkg.URL.KeyID {
-		t.Fatalf("denied entries = %+v, want one that names the URL", denied)
+		changeOf(&denied[0], "registry.urlKeyId") != pkg.URL.KeyID ||
+		changeOf(&denied[0], "registry.readGrants") != "none" {
+		t.Fatalf("denied entries = %+v, want one that names the URL and its grants", denied)
 	}
 }
 

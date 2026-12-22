@@ -1436,6 +1436,38 @@ func TestGrantIDsFor(t *testing.T) {
 	}
 }
 
+// TestGrantIDsFor_NoGrantGives stores a role that names a self action and an
+// action that no family holds, as a row from another source could, and grants
+// it on the installation. Authorize gives the first and denies the second
+// through no grant, so the answer names none.
+func TestGrantIDsFor_NoGrantGives(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	p := f.person(t, "alice")
+	at := time.Unix(0, 0)
+	unknown := identity.Action("unit:unknown")
+
+	r := access.Role{
+		CreatedAt: at, UpdatedAt: at, ID: "rol-odd", Name: "odd", Description: "", BuiltIn: false,
+		Actions: []identity.Action{identity.ActionCallerRead, unknown, identity.ActionServerBackup},
+	}
+	if err := f.store.CreateRole(t.Context(), r, storetest.ServerChange(at, "role:rol-odd")); err != nil {
+		t.Fatalf("create role: %v", err)
+	}
+
+	f.grant(t, prn("alice"), r.ID, identity.ServerObject())
+
+	for action, want := range map[identity.Action]int{
+		identity.ActionCallerRead: 0, unknown: 0, identity.ActionServerBackup: 1,
+	} {
+		got, err := f.authz.GrantIDsFor(t.Context(), p, action, identity.ServerObject())
+		if err != nil || len(got) != want {
+			t.Errorf("grants of %s = %v, %v; want %d", action, got, err, want)
+		}
+	}
+}
+
 // TestExplainListsOnlyGrantsThatGive proves that an answer lists only the
 // grants that give an action: not a grant whose custom role no longer
 // exists, and not a grant below the installation whose role gives no data
