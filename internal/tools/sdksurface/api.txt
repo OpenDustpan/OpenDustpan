@@ -1249,7 +1249,9 @@ const pkg/launcher.EnvNamespace untyped string = "DUSTPAN_NAMESPACE"
 const pkg/launcher.EnvOpenTofuConfig untyped string = "TF_CLI_CONFIG_FILE"
 const pkg/launcher.EnvPhase untyped string = "DUSTPAN_PHASE"
 const pkg/launcher.EnvPulumiBackend untyped string = "PULUMI_BACKEND_URL"
+const pkg/launcher.EnvPulumiHelper untyped string = "PULUMI_CREDENTIAL_HELPER"
 const pkg/launcher.EnvPulumiHome untyped string = "PULUMI_HOME"
+const pkg/launcher.EnvPulumiStore untyped string = "PULUMI_CREDENTIAL_STORE"
 const pkg/launcher.EnvServer untyped string = "DUSTPAN_SERVER_URL"
 const pkg/launcher.EnvStep untyped string = "DUSTPAN_STEP"
 const pkg/launcher.EnvSweepReport untyped string = "DUSTPAN_SWEEP_REPORT"
@@ -1294,6 +1296,8 @@ const pkg/launcher.ModeRun pkg/launcher.Mode = "run"
 const pkg/launcher.ModeSocket untyped int = 384
 const pkg/launcher.ModeStepChild pkg/launcher.Mode = "step-child"
 const pkg/launcher.ModeSweepHelper pkg/launcher.Mode = "sweep-helper"
+const pkg/launcher.PulumiHelperNone untyped string = "none"
+const pkg/launcher.PulumiStorePlaintext untyped string = "plaintext"
 const pkg/launcher.RefusedAdmittedMismatch pkg/launcher.PodRefusalCode = "admitted-mismatch"
 const pkg/launcher.RefusedCapability pkg/launcher.PodRefusalCode = "capability"
 const pkg/launcher.RefusedField pkg/launcher.PodRefusalCode = "field"
@@ -1374,6 +1378,7 @@ const pkg/launcher/run.HandoffReadTimeout time.Duration = 5000000000
 const pkg/launcher/run.HandoffSandbox untyped string = "sandbox"
 const pkg/launcher/run.MaxHandoffLine untyped int = 128
 const pkg/launcher/run.SocketHandoff untyped string = "handoff.sock"
+const pkg/launcher/stepchild.HelperLink untyped string = "terraform-credentials-dustpan"
 const pkg/launcher/stepchild.HelperSocket untyped string = "helper.sock"
 const pkg/launcher/stepchild.MaxFileName untyped int = 63
 const pkg/launcher/stepchild.MaxRun time.Duration = 5000000000
@@ -4945,6 +4950,8 @@ func pkg/launcher/run.Run(ctx context.Context, cfg *pkg/launcher/run.Config) pkg
 func pkg/launcher/session.Open(ctx context.Context, c *pkg/launcher/session.Client, handoff string) (*pkg/launcher/session.Session, error)
 func pkg/launcher/session.Sign(key crypto/ed25519.PrivateKey, subject string, signed pkg/runner.Signed, now time.Time) (string, error)
 func pkg/launcher/session.StepPath(pattern string, step string, seq int) string
+func pkg/launcher/stepchild.LinkHelper(home string, exe string) error
+func pkg/launcher/stepchild.LinkPluginCache(sDir string, home string) error
 func pkg/launcher/stepchild.Main(args []string, stderr io.Writer, in *pkg/launcher/stepchild.IO) int
 func pkg/launcher/stepchild.Real() pkg/launcher/stepchild.System
 func pkg/localuser.DefaultHashParams() pkg/localuser.HashParams
@@ -8538,6 +8545,7 @@ var pkg/launcher/run.ErrStepState error
 var pkg/launcher/run.ErrStepUserCapability error
 var pkg/launcher/run.ErrStepUserInvalid error
 var pkg/launcher/run.ErrStepUserWorkDir error
+var pkg/launcher/run.ErrToolFiles error
 var pkg/launcher/run.ErrVolumeMode error
 var pkg/launcher/session.ErrClaimLost error
 var pkg/launcher/session.ErrInvalid error
@@ -8546,11 +8554,16 @@ var pkg/launcher/session.ErrUnavailable error
 var pkg/launcher/session.ErrVersionAhead error
 var pkg/launcher/session.ErrVersionUnsupported error
 var pkg/launcher/stepchild.ErrArgs error
+var pkg/launcher/stepchild.ErrEntry error
 var pkg/launcher/stepchild.ErrEnvironment error
+var pkg/launcher/stepchild.ErrFile error
 var pkg/launcher/stepchild.ErrHarden error
+var pkg/launcher/stepchild.ErrHelperProgram error
 var pkg/launcher/stepchild.ErrNoChannel error
 var pkg/launcher/stepchild.ErrNotDirectory error
 var pkg/launcher/stepchild.ErrOwner error
+var pkg/launcher/stepchild.ErrPlanted error
+var pkg/launcher/stepchild.ErrPluginDir error
 var pkg/launcher/stepchild.ErrSocketNode error
 var pkg/launcher/stepchild.ErrSocketPath error
 var pkg/launcher/stepchild.ErrTooLarge error

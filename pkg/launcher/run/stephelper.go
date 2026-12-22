@@ -98,7 +98,7 @@ func (r *phaseRun) openToolHelper(
 		files[name] = path
 	}
 
-	err = r.addToolFiles(sDir, files)
+	err = r.addToolFiles(sDir, creds.Token, files)
 	if err != nil {
 		return nil, err
 	}

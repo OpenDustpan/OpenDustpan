@@ -32,7 +32,7 @@ var (
 	// start in place of the launcher as its credentials helper.
 	ErrPlanted = errors.New("another OpenTofu credentials helper with the name dustpan is in the home of the steps")
 	// ErrPluginDir reports a plugin directory that is a link or not a directory.
-	ErrPluginDir = errors.New("the OpenTofu plugin directory in the home of the steps is not a directory")
+	ErrPluginDir = errors.New("the plugin directory in the home of the steps is not a directory")
 	// ErrHelperProgram reports a launcher binary that the step user cannot run.
 	ErrHelperProgram = errors.New("the step user cannot run the launcher binary as the credentials helper")
 )

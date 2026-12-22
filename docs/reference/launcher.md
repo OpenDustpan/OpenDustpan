@@ -132,6 +132,22 @@ credentials helper `dustpan` and holds no token. The launcher links itself as
 looks for the helper. A step that sets `TF_CLI_CONFIG_FILE` itself fails
 before its program starts.
 
+A step of the role `tool` of a Pulumi job gets these variables instead:
+
+| Variable | Value |
+| --- | --- |
+| `PULUMI_HOME` | The directory `pulumi-home` in the directory of the step. Its file `credentials.json` holds the job token, with mode 0600. |
+| `PULUMI_BACKEND_URL` | The URL of the server. |
+| `PULUMI_CREDENTIAL_STORE` | `plaintext`: the CLI reads the credentials file. |
+| `PULUMI_CREDENTIAL_HELPER` | `none`: the CLI starts no program `pulumi-credential-helper` that it finds on the `PATH`. |
+
+The launcher deletes `pulumi-home` when the step ends. The plugins stay for the
+next step: `pulumi-home/plugins` is a link to `.pulumi/plugins` in `HOME`. The
+CLI does not use the plugins in the home directory of the image user. Put a
+plugin on the `PATH` of the image if the step must not download it.
+
+A tool step fails before its program starts when the server gives no job token.
+
 The steps of a phase share one `HOME`. OpenTofu prefers a helper with a
 version in its name. So the launcher refuses a tool step when it finds another
 entry whose name starts with `terraform-credentials-dustpan` in
@@ -148,7 +164,8 @@ each directory of its path the search permission for the step user.
 The launcher replaces each secret value that it holds with `[masked]` in the
 log of each step, also when the value arrives in two reads or two chunks. A
 value shorter than 4 bytes is not masked. In this release, the launcher masks
-the handoff token.
+the handoff token, the job token of a tool step, the git token and the content
+of each credential file.
 
 ### Timeouts, cancels and signals
 

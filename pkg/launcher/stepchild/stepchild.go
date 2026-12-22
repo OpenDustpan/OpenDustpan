@@ -50,6 +50,8 @@ const (
 	opGroup  = "group"
 	opBind   = "bind"
 	opLink   = "link"
+	opCheck  = "check"
+	opCache  = "plugins"
 )
 
 // The names that a directory operation accepts.
@@ -60,11 +62,17 @@ const (
 	nameProfile  = "profile"
 	// nameStepDir names the directory of the step itself in a write.
 	nameStepDir = "."
+	// namePulumiHome is the Pulumi home directory of a step.
+	namePulumiHome = "pulumi-home"
 )
 
 // fileOpenTofuConfig is the only file that a write makes in the directory of
 // the step itself: the OpenTofu CLI configuration.
 const fileOpenTofuConfig = "tofu.tfrc"
+
+// filePulumiCredentials is the only file that a write makes in the Pulumi home
+// directory of a step.
+const filePulumiCredentials = "credentials.json"
 
 // Errors of the child. Each one is the one line on its standard error.
 var (
@@ -175,21 +183,16 @@ func run(args []string, in *IO) error {
 		return fmt.Errorf("%w: %w", ErrHarden, err)
 	}
 
-	switch o.kind {
-	case opMkdir:
-		return doMkdir(&o, in)
-	case opWrite:
-		return doWrite(&o, in)
-	case opRemove:
-		return doRemove(&o)
-	case opRead:
-		return doRead(&o, in)
-	case opBind:
-		return doBind(&o, in)
-	case opLink:
-		return doLink(&o, in)
-	default:
-		return doGroup(&o, in)
+	return operations()[o.kind](&o, in)
+}
+
+// operations returns the action of each kind of operation. parse makes only
+// these kinds.
+func operations() map[string]func(o *op, in *IO) error {
+	return map[string]func(o *op, in *IO) error{
+		opMkdir: doMkdir, opWrite: doWrite, opRead: doRead, opGroup: doGroup, opBind: doBind,
+		opLink: doLink, opCheck: doCheck, opCache: doPluginCache,
+		opRemove: func(o *op, _ *IO) error { return doRemove(o) },
 	}
 }
 
@@ -220,6 +223,10 @@ func parse(args []string) (op, error) {
 		return parseBind(args)
 	case opLink:
 		return parseLink(args)
+	case opCheck:
+		return parseCheck(args)
+	case opCache:
+		return parsePluginCache(args)
 	default:
 		return op{}, fmt.Errorf("%w: unknown operation", ErrArgs)
 	}
@@ -249,8 +256,8 @@ func dirName(dir, name string) bool {
 	switch name {
 	case nameCheckout, nameHome, nameTmp:
 		return true
-	case nameProfile:
-		// The profile directory is in the directory of a step.
+	case nameProfile, namePulumiHome:
+		// These directories are in the directory of a step.
 		return stepDirIndex(filepath.Base(dir))
 	default:
 		return stepDirIndex(name)
@@ -278,8 +285,8 @@ func parseWrite(args []string) (op, error) {
 
 	if len(args) != argc || !cleanAbs(args[1]) || !stepDirIndex(filepath.Base(args[1])) ||
 		!writeTarget(args[2], args[3]) {
-		return op{}, fmt.Errorf("%w: write takes a step directory, profile and a file name, or . and %s",
-			ErrArgs, fileOpenTofuConfig)
+		return op{}, fmt.Errorf("%w: write takes a step directory, profile and a file name, . and %s, or %s and %s",
+			ErrArgs, fileOpenTofuConfig, namePulumiHome, filePulumiCredentials)
 	}
 
 	o := newOp(opWrite, args[1], args[2])
@@ -290,13 +297,16 @@ func parseWrite(args []string) (op, error) {
 
 // writeTarget reports whether a write accepts the file name in the directory
 // dir of a step: a file name of the allowlist in profile, and only the
-// OpenTofu configuration in the directory of the step itself.
+// OpenTofu configuration in the directory of the step itself, and only the
+// credentials file in the Pulumi home directory.
 func writeTarget(dir, name string) bool {
 	switch dir {
 	case nameProfile:
 		return fileNameRe.MatchString(name) && !strings.Contains(name, "..")
 	case nameStepDir:
 		return name == fileOpenTofuConfig
+	case namePulumiHome:
+		return name == filePulumiCredentials
 	default:
 		return false
 	}

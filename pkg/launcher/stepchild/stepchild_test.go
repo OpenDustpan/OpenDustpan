@@ -183,6 +183,16 @@ func TestStepChildRefuses(t *testing.T) {
 		{"link with a second argument", nil, "", []string{"link", root + "/home", "/bin/sh"}},
 		{"link with no home", nil, "", []string{"link"}},
 		{"link in a missing home", nil, "", []string{"link", root + "/home"}},
+		{"write of another file in the Pulumi home", nil, "x", []string{"write", sdir, "pulumi-home", "config.json"}},
+		{"Pulumi home outside a step directory", nil, "", []string{"mkdir", root, "pulumi-home"}},
+		{"check outside a step directory", nil, "", []string{"check", root, "profile"}},
+		{"check of the step directory", nil, "", []string{"check", sdir, "."}},
+		{"check of a file name that a write refuses", nil, "", []string{"check", sdir, "profile", "../profile/ok"}},
+		{"check of a missing directory", nil, "", []string{"check", sdir, "pulumi-home"}},
+		{"check with no directory", nil, "", []string{"check", sdir}},
+		{"plugins outside a step directory", nil, "", []string{"plugins", root, root + "/home"}},
+		{"plugins of a directory that is not the home", nil, "", []string{"plugins", sdir, root}},
+		{"plugins of an unclean home", nil, "", []string{"plugins", sdir, root + "/x/../home"}},
 		{"remove of a name outside the allowlist", nil, "", []string{"remove", root, "etc"}},
 	}
 

@@ -17,8 +17,9 @@ tool step. So today:
   credentials of profile "<name>"`. The server does not send the files of a
   profile yet.
 - A tool step of an OpenTofu job gets the configuration file that names the
-  helper, so OpenTofu asks the launcher for the token. A tool step of a Pulumi
-  job gets the socket only: the Pulumi CLI does not use it.
+  helper, so OpenTofu asks the launcher for the token.
+- A tool step of a Pulumi job gets a Pulumi home directory with the job token in
+  its credentials file, and the URL of the server.
 
 ## What a tool step gets
 
@@ -30,6 +31,7 @@ belongs to the step user:
 | --- | --- |
 | `<step directory>/helper.sock` | The helper socket, mode 0600. The environment variable `DUSTPAN_HELPER_SOCKET` names it. |
 | `<step directory>/tofu.tfrc` | The OpenTofu CLI configuration, mode 0600, for an OpenTofu job only. `TF_CLI_CONFIG_FILE` names it. It holds no token. |
+| `<step directory>/pulumi-home` | The Pulumi home directory, mode 0700, for a Pulumi job only. `PULUMI_HOME` names it. Its file `credentials.json`, mode 0600, holds the job token. |
 | `<step directory>/profile/<file name>` | One credential file for each entry of `exports.files`, mode 0600. |
 
 For each file, the launcher sets one variable to the path of the file. For
