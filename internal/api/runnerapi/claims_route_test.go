@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -550,8 +552,10 @@ func checkAccepted(t *testing.T, w *claimWorld, name string, doc claimDoc) {
 		t.Errorf("%s claim base = %q, want %s", name, doc.Base, w.base)
 	}
 
-	if doc.Principal != "ada" {
-		t.Errorf("%s claim principal = %q, want ada", name, doc.Principal)
+	// The world reads with job tokens, so each answer names the job of the claim
+	// and not the person ada, who started it.
+	if doc.JobID == "" || doc.Principal != doc.JobID {
+		t.Errorf("%s claim principal = %q, want the job %q", name, doc.Principal, doc.JobID)
 	}
 
 	if doc.StartedAt == "" {
@@ -708,6 +712,48 @@ func TestClaimLocalWrapperAccepted(t *testing.T) {
 
 	if doc.Principal != "ada" {
 		t.Errorf("wrapper claim principal = %q, want ada", doc.Principal)
+	}
+}
+
+// TestClaimListNamesNoPersonToAJob lists the claim of a person and the claim of a
+// job that the same person started. A job token gets a neutral word and the job. An
+// access token gets the person for both.
+func TestClaimListNamesNoPersonToAJob(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	w.registerClaim(t, "job-1", "aws_instance.a")
+
+	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), "token "+adminToken,
+		map[string]any{"base": w.base, "addresses": []string{"aws_instance.b"}})
+	if status != http.StatusCreated {
+		t.Fatalf("register as the person = %d %s, want 201", status, raw)
+	}
+
+	for _, tc := range []struct {
+		name, auth string
+		want       []string
+	}{
+		{"job token", w.bearer("job-2"), []string{holdername.Other, "job-1"}},
+		{"access token", "token " + adminToken, []string{"ada", "ada"}},
+	} {
+		status, raw := w.call(t, http.MethodGet, claimPath(w.wsID), tc.auth, nil)
+		if status != http.StatusOK {
+			t.Fatalf("%s: list = %d %s, want 200", tc.name, status, raw)
+		}
+
+		listed := decodeClaimList(t, raw).Claims
+
+		got := make([]string, 0, len(listed))
+		for _, claim := range listed {
+			got = append(got, claim.Principal)
+		}
+
+		slices.Sort(got)
+
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: principals = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

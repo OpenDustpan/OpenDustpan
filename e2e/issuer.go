@@ -131,6 +131,16 @@ func (e *Env) TofuDirWithToken(tb testing.TB, token string) string {
 	return dir
 }
 
+// TofuDirOfWorkspace is TofuDirWithToken for another workspace of Namespace.
+func (e *Env) TofuDirOfWorkspace(tb testing.TB, token, workspaceName string) string {
+	tb.Helper()
+
+	dir := e.TofuDirWithToken(tb, token)
+	e.write(tb, filepath.Join(dir, "main.tf"), fmt.Sprintf(tofuConfig, e.Host(), Namespace, workspaceName))
+
+	return dir
+}
+
 // RunTofuIn runs the OpenTofu CLI tofu with args in dir, a directory from
 // TofuDirWithToken. A non-zero exit is reported in the Result, not as an
 // error.

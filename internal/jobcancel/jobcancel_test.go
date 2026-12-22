@@ -1,25 +1,27 @@
-package identity_test
+package jobcancel_test
 
 import (
 	"context"
 	"errors"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // errCancelsDown is a cancel read that fails for a cause other than a missing job.
 var errCancelsDown = errors.New("the job store is down")
 
-// fakeJobCancels is an identity.JobCancels with one answer. It counts its reads.
-type fakeJobCancels struct {
+// fakeReader is an jobcancel.Reader with one answer. It counts its reads.
+type fakeReader struct {
 	canceling bool
 	err       error
 	reads     int
 }
 
-// Canceling implements identity.JobCancels.
-func (f *fakeJobCancels) Canceling(context.Context, string) (bool, error) {
+// Canceling implements jobcancel.Reader.
+func (f *fakeReader) Canceling(context.Context, string) (bool, error) {
 	f.reads++
 
 	return f.canceling, f.err
@@ -36,9 +38,9 @@ func cancelRulePrincipal(jobID string) identity.Principal {
 	return p
 }
 
-// TestCancelingJobRuleAuthorize sends each request straight to the rule, with a next
+// TestRuleAuthorize sends each request straight to the rule, with a next
 // authorizer that allows everything. So only the rule can refuse.
-func TestCancelingJobRuleAuthorize(t *testing.T) {
+func TestRuleAuthorize(t *testing.T) {
 	t.Parallel()
 
 	unit := jobUnitObject(t, "acme", "web/prod", "unt-1")
@@ -49,48 +51,48 @@ func TestCancelingJobRuleAuthorize(t *testing.T) {
 	tests := []struct {
 		name   string
 		p      identity.Principal
-		jobs   identity.JobCancels
+		jobs   jobcancel.Reader
 		mark   bool
 		action identity.Action
 		want   error
 	}{
 		{
 			"the last write of a canceling job", cancelRulePrincipal("job-1"),
-			&fakeJobCancels{canceling: true, err: nil, reads: 0}, true, identity.ActionUnitWrite, nil,
+			&fakeReader{canceling: true, err: nil, reads: 0}, true, identity.ActionUnitWrite, nil,
 		},
 		{
 			"a write of a canceling job on another route", cancelRulePrincipal("job-1"),
-			&fakeJobCancels{canceling: true, err: nil, reads: 0}, false, identity.ActionUnitWrite,
+			&fakeReader{canceling: true, err: nil, reads: 0}, false, identity.ActionUnitWrite,
 			identity.ErrJobCanceling,
 		},
 		{
 			"a read of a canceling job on a marked route", cancelRulePrincipal("job-1"),
-			&fakeJobCancels{canceling: true, err: nil, reads: 0}, true, identity.ActionUnitRead,
+			&fakeReader{canceling: true, err: nil, reads: 0}, true, identity.ActionUnitRead,
 			identity.ErrJobCanceling,
 		},
 		{
 			"a forced write of a canceling job on a marked route", cancelRulePrincipal("job-1"),
-			&fakeJobCancels{canceling: true, err: nil, reads: 0}, true, identity.ActionUnitWriteForced,
+			&fakeReader{canceling: true, err: nil, reads: 0}, true, identity.ActionUnitWriteForced,
 			identity.ErrJobCanceling,
 		},
 		{
 			"the secrets of a canceling job", cancelRulePrincipal("job-1"),
-			&fakeJobCancels{canceling: true, err: nil, reads: 0}, false, identity.ActionUnitReadSecrets,
+			&fakeReader{canceling: true, err: nil, reads: 0}, false, identity.ActionUnitReadSecrets,
 			identity.ErrJobCanceling,
 		},
 		{
 			"a job that runs", cancelRulePrincipal("job-1"),
-			&fakeJobCancels{canceling: false, err: nil, reads: 0}, false, identity.ActionUnitRead, nil,
+			&fakeReader{canceling: false, err: nil, reads: 0}, false, identity.ActionUnitRead, nil,
 		},
 		{
 			"a job store that cannot answer", cancelRulePrincipal("job-1"),
-			&fakeJobCancels{canceling: false, err: errCancelsDown, reads: 0}, true, identity.ActionUnitWrite,
+			&fakeReader{canceling: false, err: errCancelsDown, reads: 0}, true, identity.ActionUnitWrite,
 			errCancelsDown,
 		},
 		{"no port", cancelRulePrincipal("job-1"), nil, true, identity.ActionUnitWrite, errNoPort},
 		{
 			"a person during a cancel", person,
-			&fakeJobCancels{canceling: true, err: nil, reads: 0}, false, identity.ActionUnitRead, nil,
+			&fakeReader{canceling: true, err: nil, reads: 0}, false, identity.ActionUnitRead, nil,
 		},
 	}
 
@@ -99,11 +101,11 @@ func TestCancelingJobRuleAuthorize(t *testing.T) {
 			t.Parallel()
 
 			next := new(allowingAuthorizer)
-			rule := identity.CancelingJobRule{Next: next, Jobs: tc.jobs}
+			rule := jobcancel.Rule{Next: next, Jobs: tc.jobs}
 
 			ctx := t.Context()
 			if tc.mark {
-				ctx = identity.WithLastWrite(ctx)
+				ctx = jobcancel.WithLastWrite(ctx)
 			}
 
 			err := rule.Authorize(ctx, tc.p, tc.action, unit)
@@ -147,16 +149,16 @@ func checkCancelAnswer(t *testing.T, err, want error, action identity.Action) {
 // errNoPort marks the case of a rule with no port.
 var errNoPort = errors.New("no port")
 
-// TestCancelingJobRuleAnUnknownJobGoesToTheNextRule proves that the rule gives a job
+// TestRuleAnUnknownJobGoesToTheNextRule proves that the rule gives a job
 // that does not exist no right: the next rule decides, and it refuses such a token.
-func TestCancelingJobRuleAnUnknownJobGoesToTheNextRule(t *testing.T) {
+func TestRuleAnUnknownJobGoesToTheNextRule(t *testing.T) {
 	t.Parallel()
 
 	next := new(allowingAuthorizer)
 	next.err = identity.ErrDenied
 
-	rule := identity.CancelingJobRule{
-		Next: next, Jobs: &fakeJobCancels{canceling: false, err: identity.ErrJobNotFound, reads: 0},
+	rule := jobcancel.Rule{
+		Next: next, Jobs: &fakeReader{canceling: false, err: identity.ErrJobNotFound, reads: 0},
 	}
 
 	err := rule.Authorize(
@@ -170,9 +172,9 @@ func TestCancelingJobRuleAnUnknownJobGoesToTheNextRule(t *testing.T) {
 	}
 }
 
-// TestCancelingJobRuleListObjects proves that a canceling job lists nothing, also on
+// TestRuleListObjects proves that a canceling job lists nothing, also on
 // a marked route, and that a failed read lists nothing.
-func TestCancelingJobRuleListObjects(t *testing.T) {
+func TestRuleListObjects(t *testing.T) {
 	t.Parallel()
 
 	wide := identity.Scope{
@@ -182,14 +184,14 @@ func TestCancelingJobRuleListObjects(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		jobs    *fakeJobCancels
+		jobs    *fakeReader
 		wantAll bool
 		wantErr error
 	}{
-		{"a canceling job", &fakeJobCancels{canceling: true, err: nil, reads: 0}, false, nil},
-		{"a job that runs", &fakeJobCancels{canceling: false, err: nil, reads: 0}, true, nil},
+		{"a canceling job", &fakeReader{canceling: true, err: nil, reads: 0}, false, nil},
+		{"a job that runs", &fakeReader{canceling: false, err: nil, reads: 0}, true, nil},
 		{
-			"a job store that cannot answer", &fakeJobCancels{canceling: false, err: errCancelsDown, reads: 0}, false,
+			"a job store that cannot answer", &fakeReader{canceling: false, err: errCancelsDown, reads: 0}, false,
 			errCancelsDown,
 		},
 	}
@@ -201,12 +203,55 @@ func TestCancelingJobRuleListObjects(t *testing.T) {
 			next := new(allowingAuthorizer)
 			next.scope = wide
 
-			scope, err := identity.CancelingJobRule{Next: next, Jobs: tc.jobs}.ListObjects(
-				identity.WithLastWrite(t.Context()), cancelRulePrincipal("job-1"), identity.ActionUnitRead,
+			scope, err := jobcancel.Rule{Next: next, Jobs: tc.jobs}.ListObjects(
+				jobcancel.WithLastWrite(t.Context()), cancelRulePrincipal("job-1"), identity.ActionUnitRead,
 			)
 			if !errors.Is(err, tc.wantErr) || (len(scope.Units) != 0) != tc.wantAll {
 				t.Fatalf("ListObjects = %+v, %v, want all = %v and %v", scope, err, tc.wantAll, tc.wantErr)
 			}
 		})
 	}
+}
+
+// allowingAuthorizer is a hostile Authorizer of an embedder that allows every
+// check. It keeps the principal of each check, so a case sees the marks that
+// the rule cleared before it asked.
+type allowingAuthorizer struct {
+	seen  []identity.Principal
+	scope identity.Scope
+	err   error
+}
+
+// Authorize implements identity.Authorizer. It allows every check.
+func (a *allowingAuthorizer) Authorize(
+	_ context.Context, p identity.Principal, _ identity.Action, _ identity.Object,
+) error {
+	a.seen = append(a.seen, p)
+
+	return a.err
+}
+
+// ListObjects implements identity.Authorizer. It answers the scope of the case.
+func (a *allowingAuthorizer) ListObjects(
+	_ context.Context, p identity.Principal, _ identity.Action,
+) (identity.Scope, error) {
+	a.seen = append(a.seen, p)
+
+	if a.err != nil {
+		return identity.Scope{Namespaces: nil, Collections: nil, Units: nil, Principals: nil}, a.err
+	}
+
+	return a.scope, nil
+}
+
+// jobUnitObject returns the reference of a unit with the stable ID id.
+func jobUnitObject(t *testing.T, ns namespace.Name, name, id string) identity.Object {
+	t.Helper()
+
+	obj, err := identity.UnitObject("pulumi", ns, name)
+	if err != nil {
+		t.Fatalf("unit %s/%s of pulumi: %v", ns, name, err)
+	}
+
+	return obj.WithUnitID(id)
 }
