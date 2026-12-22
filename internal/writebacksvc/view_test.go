@@ -286,24 +286,11 @@ func TestViewKeepsTheLastViews(t *testing.T) {
 		t.Fatalf("View = %v", err)
 	}
 
-	// A caller that changes its answer does not change the next one.
-	want := show(first)
-	clear(first.Values[0].Before)
-	clear(first.Values[0].After)
-
 	w.now = w.now.Add(5*time.Minute - time.Second)
 
 	again, err := w.view()
-	if err != nil || show(again) != want || w.count("Open") != 1 || len(w.entries) != 2 {
+	if err != nil || show(again) != show(first) || w.count("Open") != 1 || len(w.entries) != 2 {
 		t.Errorf("View again = %s, %v after %d calls and %d entries", show(again), err, w.count("Open"), len(w.entries))
-	}
-
-	// The same applies to an answer from memory.
-	clear(again.Values[0].After)
-
-	third, err := w.view()
-	if err != nil || show(third) != want || w.count("Open") != 1 {
-		t.Errorf("third View = %s, %v, want %s", show(third), err, want)
 	}
 
 	holds := w.holds
@@ -324,6 +311,33 @@ func TestViewKeepsTheLastViews(t *testing.T) {
 
 	if _, err = w.view(); err != nil || w.count("Open") != 2 {
 		t.Errorf("View later = %v after %d calls, want 2 calls", err, w.count("Open"))
+	}
+}
+
+// TestViewGivesCopies checks that a caller that changes its answer does not change
+// the next one, for an answer from the Git host and for one from memory.
+func TestViewGivesCopies(t *testing.T) {
+	t.Parallel()
+
+	w := newView(t)
+	want := ""
+
+	for i := range 3 {
+		got, err := w.view()
+		if err != nil {
+			t.Fatalf("View = %v", err)
+		}
+
+		if want == "" {
+			want = show(got)
+		}
+
+		if show(got) != want || w.count("Open") != 1 {
+			t.Errorf("View %d = %s after %d calls, want %s", i, show(got), w.count("Open"), want)
+		}
+
+		clear(got.Values[0].Before)
+		clear(got.Values[0].After)
 	}
 }
 
