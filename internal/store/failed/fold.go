@@ -171,8 +171,9 @@ func Winner(ns namespace.ID, unit string, ends ...End) (Result, error) {
 	return latest(results), nil
 }
 
-// Check returns ErrEvidence when Winner would refuse e for the unit. A rebuild
-// uses it to leave out and log one bad row. An ignored end passes.
+// Check returns ErrEvidence when Winner would refuse e for the unit. The writers
+// and the rebuild use it to leave out and log one bad row, so that it stops no
+// completion and no restore. An ignored end passes.
 func (e End) Check(ns namespace.ID, unit string) error {
 	var ignored End
 	if e == ignored {
