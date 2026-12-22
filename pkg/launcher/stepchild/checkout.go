@@ -1,6 +1,7 @@
 package stepchild
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,7 +50,7 @@ const (
 var ErrNoCode = errors.New("the directory of the code location is not in the source")
 
 // errEmptyCode is the cause for a directory with no entry.
-var errEmptyCode = errors.New("the directory has no files, for example because it is a submodule")
+var errEmptyCode = errors.New("the directory has no files, and the files of a submodule are not in the source")
 
 // ErrCheckout reports an input of the operation checkout that is not valid.
 var ErrCheckout = errors.New("the input of the checkout is not valid")
@@ -305,8 +306,8 @@ func WriteCheckout(ctx context.Context, input *CheckoutInput, pack, spool *os.Fi
 		},
 		Pack: pack, Spool: spool,
 	}, root, input.Limits)
-	if err == nil && input.Code != "" {
-		err = findCode(root, input.Code)
+	if err == nil {
+		err = findCode(root, cmp.Or(input.Code, "."))
 	}
 
 	return closeRoot(root, err)
@@ -314,7 +315,7 @@ func WriteCheckout(ctx context.Context, input *CheckoutInput, pack, spool *os.Fi
 
 // findCode returns ErrNoCode when the checkout in root has no directory dir with an
 // entry. Git keeps no empty directory, so an empty one is a submodule, whose files are
-// in another repository.
+// in another repository, or the top of a commit with no files.
 func findCode(root *os.Root, dir string) error {
 	f, err := root.Open(dir)
 	if err != nil {

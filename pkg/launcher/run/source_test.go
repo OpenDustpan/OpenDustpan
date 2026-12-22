@@ -35,7 +35,8 @@ const codeAtTop = "the code at the top"
 
 // codePack returns a pack with one commit and the ID of the commit. The commit has a
 // file main.tf at its top, in infra and in infra/net, each with other content: infra
-// has content. The link live leads to infra, and mod is a submodule.
+// has content. The link live leads to infra, and mod is a submodule. With no content, the
+// commit has no files.
 func codePack(tb testing.TB, content string) (string, []byte) {
 	tb.Helper()
 
@@ -81,10 +82,16 @@ func codePack(tb testing.TB, content string) (string, []byte) {
 	file := add(gitpack.Blob, content)
 	net := add(gitpack.Tree, entry("100644", "main.tf", add(gitpack.Blob, "the code of the network")))
 	infra := add(gitpack.Tree, entry("100644", "main.tf", file)+entry("40000", "net", net))
-	top := add(gitpack.Tree, entry("40000", "infra", infra)+
-		entry("120000", "live", add(gitpack.Blob, "infra"))+
-		entry("100644", "main.tf", add(gitpack.Blob, codeAtTop))+
-		entry("160000", "mod", sum("a commit of another repository")))
+	root := entry("40000", "infra", infra) +
+		entry("120000", "live", add(gitpack.Blob, "infra")) +
+		entry("100644", "main.tf", add(gitpack.Blob, codeAtTop)) +
+		entry("160000", "mod", sum("a commit of another repository"))
+
+	if content == "" {
+		root = ""
+	}
+
+	top := add(gitpack.Tree, root)
 	commit := add(gitpack.Commit, "tree "+top+"\nauthor a <a@example.com> 1 +0000\n\nmessage\n")
 
 	pack := binary.BigEndian.AppendUint32([]byte("PACK"), 2)
@@ -408,10 +415,21 @@ type sourceRefusal struct {
 	reason string
 }
 
-func sourceRefusals() []sourceRefusal {
+func sourceRefusals(tb testing.TB) []sourceRefusal {
+	tb.Helper()
+
+	noFiles := func(c *codeServer) {
+		c.commit, c.pack = codePack(tb, "")
+		c.hash = sum(string(c.pack))
+
+		src := c.assignment.Source
+		src.Commit, src.PackSHA256, src.PackSize, src.Directory = c.commit, c.hash, int64(len(c.pack)), ""
+	}
+
 	return []sourceRefusal{
 		{"a directory that the commit does not have", codeDirectory("prod"), noCodeDirectory},
 		{"a submodule as the directory", codeDirectory("mod"), noCodeDirectory},
+		{"a commit with no files", noFiles, "the directory has no files"},
 		{"a file as the directory", codeDirectory("infra/main.tf"), noCodeDirectory},
 		{"a directory above", codeDirectory("../checkout"), notClean},
 		{"an absolute directory", codeDirectory("/etc"), notClean},
@@ -491,7 +509,7 @@ func sourceRefusals() []sourceRefusal {
 func TestHostileDownload(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range sourceRefusals() {
+	for _, tc := range sourceRefusals(t) {
 		for name, user := range eachUser() {
 			t.Run(tc.name+"/"+name, func(t *testing.T) {
 				t.Parallel()
