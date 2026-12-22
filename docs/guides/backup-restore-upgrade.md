@@ -424,9 +424,29 @@ PostgreSQL database, leave out these schemas:
 pg_dump --exclude-schema='restore_*' "$DATABASE_URL"
 ```
 
+Before you put such a dump back, do the steps of
+[Before you put a database back outside the backup feature](#before-you-put-a-database-back-outside-the-backup-feature).
+
 The restore never deletes a live blob and never writes over one. When a live
 blob is damaged, or has other bytes that differ from the backup, the restore
 stops and writes nothing over it. See [Restore a backup](#restore-a-backup).
+
+### Before you put a database back outside the backup feature
+
+This applies to a dump, a volume snapshot, a point-in-time restore and a copied
+database file. Before you put the database back:
+
+1. Stop every server and every runner that uses this installation.
+2. Make sure that no `tofu` or `pulumi` command runs against it. A command that
+   still runs may write its old state into the database that is back.
+3. Put the database back. Then start the servers and the runners on that
+   database only.
+
+The failover versions go back too, so the database cannot tell an old process
+from a new one and can accept a write of an old server or an old runner.
+
+When you can, use `opendustpan backup` and `opendustpan restore` instead: the
+end-to-end tests of the project cover that way.
 
 ### Blob keys that a restore refuses
 
