@@ -30,47 +30,63 @@ func (f *floorFake) CreateNamespace(ctx context.Context, ns namespace.Namespace)
 	return f.idFake.CreateNamespace(ctx, ns)
 }
 
+// newFloorService returns a service on a floorFake.
+func newFloorService(t *testing.T, floor, step int64) (*namespace.Service, *floorFake) {
+	t.Helper()
+
+	f := new(floorFake)
+	f.floor, f.step = floor, step
+
+	svc, err := namespace.NewService(namespace.Config{Store: f, Now: nil, Installation: "eu-west"})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	return svc, f
+}
+
 func TestCreateTakesTheVersionThatTheStoreAccepts(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name        string
-		floor, step int64
-		tries       int
-		want        int64
+		name  string
+		floor int64
+		tries int
+		want  int64
 	}{
-		{"no restore", 0, 0, 1, 1},
-		{"after a restore", 7, 0, 2, 7},
-		{"a restore on every try", 7, 1, 4, 0},
+		{"no restore", 0, 1, 1},
+		{"after a restore", 7, 2, 7},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := &floorFake{
-				idFake: idFake{storeOnly: storeOnly{}, created: nil}, floor: tc.floor, step: tc.step, tries: 0,
-			}
-
-			svc, err := namespace.NewService(namespace.Config{Store: f, Now: nil, Installation: "eu-west"})
-			if err != nil {
-				t.Fatalf("new service: %v", err)
-			}
+			svc, f := newFloorService(t, tc.floor, 0)
 
 			ns, err := svc.Create(t.Context(), "acme")
-			if f.tries != tc.tries {
-				t.Errorf("tries = %d, want %d", f.tries, tc.tries)
+			if err != nil || f.tries != tc.tries {
+				t.Fatalf("create = %v after %d tries, want nil after %d", err, f.tries, tc.tries)
 			}
 
-			if tc.want == 0 {
-				if _, ok := errors.AsType[*namespace.VersionTooLowError](err); !ok || len(f.created) != 0 {
-					t.Fatalf("create = %v with %d stored, want the refusal and none", err, len(f.created))
-				}
-
-				return
-			}
-
-			if err != nil || len(f.created) != 1 || f.created[0] != ns || ns.FailoverVersion != tc.want {
-				t.Fatalf("create = %+v, %v, stored %+v, want version %d", ns, err, f.created, tc.want)
+			if len(f.created) != 1 || f.created[0] != ns || ns.FailoverVersion != tc.want {
+				t.Fatalf("create = %+v, stored %+v, want version %d", ns, f.created, tc.want)
 			}
 		})
+	}
+}
+
+// TestCreateStopsWhenEachTryMeetsARestore proves that Create ends: a store
+// that raises its least version after each refusal gets four tries.
+func TestCreateStopsWhenEachTryMeetsARestore(t *testing.T) {
+	t.Parallel()
+
+	svc, f := newFloorService(t, 7, 1)
+
+	_, err := svc.Create(t.Context(), "acme")
+	if _, ok := errors.AsType[*namespace.VersionTooLowError](err); !ok {
+		t.Errorf("create = %v, want the refusal of the store", err)
+	}
+
+	if f.tries != 4 || len(f.created) != 0 {
+		t.Errorf("%d tries and %d stored, want 4 and 0", f.tries, len(f.created))
 	}
 }

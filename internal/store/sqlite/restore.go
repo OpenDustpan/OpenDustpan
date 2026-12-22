@@ -566,20 +566,7 @@ func applyStagedFence(
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
-	if err := writeStagedBookkeeping(ctx, tx, keep); err != nil {
-		return 0, errors.Join(err, tx.Rollback())
-	}
-
-	if err := resetStagedRuntimeRows(ctx, tx); err != nil {
-		return 0, errors.Join(err, tx.Rollback())
-	}
-
-	if err := copyControlTablesWithFactors(ctx, tx, keep); err != nil {
-		return 0, errors.Join(err, tx.Rollback())
-	}
-
-	// After the copy: the copy brings the installation row of before the swap.
-	if err := storeStagedVersionFloor(ctx, tx, version); err != nil {
+	if err := writeStagedControlRows(ctx, tx, keep, version); err != nil {
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
@@ -606,6 +593,26 @@ func applyStagedFence(
 	}
 
 	return expired, nil
+}
+
+// writeStagedControlRows writes the bookkeeping row, resets the runtime rows,
+// copies the control tables and stores version as the highest failover version
+// that the installation used.
+func writeStagedControlRows(ctx context.Context, tx *sql.Tx, keep bookkeeping, version int64) error {
+	if err := writeStagedBookkeeping(ctx, tx, keep); err != nil {
+		return err
+	}
+
+	if err := resetStagedRuntimeRows(ctx, tx); err != nil {
+		return err
+	}
+
+	if err := copyControlTablesWithFactors(ctx, tx, keep); err != nil {
+		return err
+	}
+
+	// After the copy: the copy brings the installation row of before the swap.
+	return storeStagedVersionFloor(ctx, tx, version)
 }
 
 // fenceStagedNamespaces gives every staged namespace one new failover version,

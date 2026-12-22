@@ -564,8 +564,8 @@ func nextFailoverVersion(ctx context.Context, tx pgx.Tx, live, previous string) 
 // errNoInstallationRow reports a control schema without its installation row.
 var errNoInstallationRow = errors.New("the installation row is missing")
 
-// fenceRestored gives every namespace of the restored schema live the failover
-// version version (see nextFailoverVersion), and stores it as the highest one
+// fenceRestored gives every namespace of the restored schema live the new
+// failover version (see nextFailoverVersion), and stores it as the highest one
 // that the installation used. So a later restore gives a version above it, and
 // a later namespace does not start below it. One statement writes both, so
 // neither can miss.

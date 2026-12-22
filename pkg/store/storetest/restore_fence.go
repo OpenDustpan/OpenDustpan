@@ -7,6 +7,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -504,12 +505,13 @@ func testCreateAcrossRestore(t *testing.T, newStore RestoreFactory) {
 	r.bump(t, 2)
 
 	tries := 0
+	restoreOnce := sync.OnceFunc(func() { r.restore(t, empty) })
 
 	ns, err := r.service(t).CreateWith(t.Context(), "acme",
 		func(ctx context.Context, ns namespace.Namespace) error {
-			if tries++; tries == 1 {
-				r.restore(t, empty)
-			}
+			tries++
+
+			restoreOnce()
 
 			return r.s.CreateNamespace(ctx, ns)
 		})
