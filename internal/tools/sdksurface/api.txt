@@ -3259,7 +3259,6 @@ func (*pkg/session.ProviderAdmin).Update(ctx context.Context, e pkg/audit.Entry,
 func (*pkg/session.Sessions).Authenticate(ctx context.Context, secret pkg/session.Secret) (pkg/session.Match, error)
 func (*pkg/session.Sessions).BeginRequest(ctx context.Context, in pkg/session.Begin) error
 func (*pkg/session.Sessions).BreakGlassMaxLength(ctx context.Context) (time.Duration, error)
-func (*pkg/session.Sessions).Draft(e *pkg/audit.Entry, in *pkg/session.Start) (pkg/session.Session, pkg/session.Secret, error)
 func (*pkg/session.Sessions).Now() time.Time
 func (*pkg/session.Sessions).PruneRequests(ctx context.Context) (int64, error)
 func (*pkg/session.Sessions).SetBreakGlassLimit(read pkg/session.BreakGlassLimit, failed func(ctx context.Context, err error)) error

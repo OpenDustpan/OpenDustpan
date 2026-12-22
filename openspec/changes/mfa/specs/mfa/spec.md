@@ -42,7 +42,7 @@ When a person gives a second factor for a pending sign-in, the server SHALL acce
 
 #### Scenario: Valid code
 - **WHEN** a person gives a valid TOTP code for a pending sign-in
-- **THEN** the server issues a session through `CompletePending`
+- **THEN** the server issues a session and clears the count of the person
 
 #### Scenario: Replayed code
 - **WHEN** a person gives a TOTP code that the server already accepted
@@ -58,23 +58,31 @@ A pending sign-in SHALL hold the session generation that the password check read
 
 ### Requirement: count-before-compare
 
-When a person gives a TOTP code for a pending sign-in, the server SHALL count the attempt before it compares the code: one count on the pending sign-in (`PendingStore.FailPending`) and one count on the factor (`stepup.TOTPStore.FailSignInStep`). The server SHALL compare the code only when both counts pass. A valid code resets the count of the factor through `AcceptSignInStep`. Of requests at the same time, the server SHALL compare no more than `mfa.PendingMaxFailures` codes for one pending sign-in and no more than `stepup.TOTPSignInMaxFailures` codes for one factor before the sign-in lock.
+When a person gives a second factor for a pending sign-in, the server SHALL add 1 to the count of the person before it checks the factor. The count holds for every pending sign-in and every kind of factor. The attempt that takes the count to 10 SHALL lock the factors of the person for 30 minutes. While the lock holds, the server SHALL check no factor and give no passkey options. Only a session SHALL clear the count.
 
-#### Scenario: Parallel guesses on one pending sign-in
-- **WHEN** 20 requests with wrong TOTP codes for one pending sign-in arrive at the same time
-- **THEN** the server compares no more than 5 codes, the pending sign-in is void, and the server issues no session
+#### Scenario: Parallel guesses
+- **WHEN** 30 requests with wrong TOTP codes for one person arrive at the same time, on one pending sign-in or on many
+- **THEN** the server compares no more than 10 codes, locks the factors, writes one audit entry of the lock and issues no session
 
-#### Scenario: Parallel guesses across pending sign-ins
-- **WHEN** a person who has the password starts 10 pending sign-ins and sends wrong TOTP codes on all of them at the same time
-- **THEN** the server compares no more than 5 codes for the factor, sets the sign-in lock, and a valid code then gets the 401 answer until the lock ends
+#### Scenario: Another kind of factor under the lock
+- **WHEN** 10 wrong recovery codes locked the factors of a person, and the person gives a valid TOTP code
+- **THEN** the server refuses it and issues no session
 
-#### Scenario: Valid code after the lock
-- **WHEN** the sign-in lock of a factor ended and a person gives a valid TOTP code on a new pending sign-in
-- **THEN** the server issues a session, sets the count of the factor to 0 and ends the lock
+#### Scenario: Recovery code under the lock
+- **WHEN** the factors of a person are locked and the person gives a good recovery code
+- **THEN** the server refuses it and keeps the recovery code
 
 #### Scenario: Count fails
-- **WHEN** a count call returns an error or the lock
-- **THEN** the server does not compare the code, issues no session and appends a denial audit entry
+- **WHEN** the count cannot be written
+- **THEN** the server checks no factor, issues no session and appends an audit entry
+
+### Requirement: pending-sign-in-is-a-cookie
+
+The server SHALL keep a pending sign-in only in the sealed cookie `__Host-dustpan_pending`, for at most 5 minutes, and SHALL store no row for it.
+
+#### Scenario: Copy of the cookie
+- **WHEN** a copy of the cookie comes back with a factor that the server already accepted
+- **THEN** the server refuses it and issues no session
 
 ### Requirement: second-factor-route
 
@@ -88,16 +96,16 @@ POST /api/dustpan/v1/sign-in/second-factor/passkey-options takes the pending coo
 
 A store that cannot answer gives 503 with the code `mfa.unavailable`, issues no session and spends no budget.
 
-The 401 answer is {"code": 401, "message": "The second factor is not valid. Run `opendustpan status` and sign in again."}. The routes are public. A request with no pending cookie, an expired or void pending sign-in, an unknown method, or a field that the method does not name gets the 401 answer. Each failure spends one unit of the sign-in budget of the source address, and each refusal appends an audit entry.
+The 401 answer is {"code": 401, "message": "The second factor is not valid. Run `opendustpan status` and sign in again."}. The routes are public. A request with no pending cookie, an expired pending sign-in, a lock of the factors, an unknown method, or a field that the method does not name gets the 401 answer. Each failure spends one unit of the sign-in budget of the source address, and each refusal appends an audit entry.
 
 #### Scenario: Valid TOTP code
 - **WHEN** a person gives a valid TOTP code with a pending cookie
-- **THEN** the server answers 204 with the session cookie and deletes the pending sign-in
+- **THEN** the server answers 204 with the session cookie and expires the pending cookie
 
 #### Scenario: No pending cookie
 - **WHEN** a request has no pending cookie
 - **THEN** the server answers 401 and issues no session
 
-#### Scenario: Wrong factors until void
-- **WHEN** a person gives 5 wrong factors
-- **THEN** the pending sign-in is void and a valid factor then gets the 401 answer
+#### Scenario: Wrong factors until the lock
+- **WHEN** a person gives 10 wrong factors
+- **THEN** a valid factor then gets the 401 answer until the lock ends

@@ -34,6 +34,7 @@ type world struct {
 	firsts    []mfasvc.FirstFactor
 	ssoNext   bool
 	ssoErr    error
+	stateErr  error
 
 	mu sync.Mutex
 
@@ -112,12 +113,12 @@ func (h *capturedLog) text() string {
 }
 
 // PrincipalState implements signinsvc.States: each person has the generation 5.
-func (*world) PrincipalState(context.Context, string) (session.PrincipalState, error) {
+func (w *world) PrincipalState(context.Context, string) (session.PrincipalState, error) {
 	var st session.PrincipalState
 
 	st.Generation = 5
 
-	return st, nil
+	return st, w.stateErr
 }
 
 // fakeGate is the second-factor gate over a world.

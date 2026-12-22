@@ -33,6 +33,7 @@ const (
 	bearerScheme    = "bearerAuth"
 	cookieScheme    = "sessionCookie"
 	accessScheme    = "accessCookie"
+	pendingScheme   = "pendingCookie"
 	apiKeyType      = "apiKey"
 	csrfScheme      = "csrfHeader"
 	idempotencyName = "IdempotencyKey"
@@ -233,6 +234,12 @@ func componentsObject(bodies object, codes []string, variants []ErrorVariant) ob
 					"each sign-in, and it carries the time and the kind of the last fresh authentication. It " +
 					"authenticates nothing alone: the server reads it only after the session cookie authenticated " +
 					"the request.",
+			},
+			pendingScheme: object{
+				keyType: apiKeyType, "in": "cookie", keyName: PendingCookie,
+				keyDescription: "The sealed cookie of a password that waits for its second factor. The server sets " +
+					"it with the answer 202 of a password sign-in. Only the operations signInWithSecondFactor and " +
+					"beginSecondFactorPasskey read it, and it gives access to nothing else.",
 			},
 			csrfScheme: object{
 				keyType: apiKeyType, "in": "header", keyName: CSRFHeader,

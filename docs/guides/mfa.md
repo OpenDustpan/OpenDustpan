@@ -126,8 +126,18 @@ window ends.
 
 ## Limits
 
-- A pending sign-in takes 4 attempts. The fifth attempt ends it, also with a
-  good factor. The person then gives the password again.
+- 10 wrong factors in a row lock every factor of the person for 30 minutes. The
+  count holds for each kind of factor and for every pending sign-in, and only a
+  session clears it. A sign-in with a passkey alone still works.
+- The lock sends the notification `sign-in.locked` to the administrators. The
+  notification also names the person as a recipient, but the server cannot
+  deliver a notification to one person yet. Each attempt comes after a correct
+  password, so another person can know the password. Change it. An administrator
+  can end the lock of a local user
+  ([Lockout by user name](local-users.md#lockout-by-user-name)).
+- A change of the sign-in settings does not end a pending sign-in, so a person
+  who gave the password before the change can finish it for up to 5 minutes. To
+  end it at once, end the sessions of the person.
 - Each refusal also counts for the source address, in the same budget as a
   wrong password.
 - The server clears the failed passwords of a person only after the second
@@ -140,6 +150,7 @@ window ends.
 | --- | --- |
 | `sign-in.second-factor-asked` | A correct password waits for its second factor. |
 | `sign-in.second-factor-refused` | A second factor gave no session. The entry names the cause. |
+| `sign-in.name-locked` with the scope `factor` | 10 wrong factors locked the factors of the person. |
 | `session:sign-in` | The session started. The change `secondFactor` names the factor. |
 
 An entry `sign-in.second-factor-asked` with no `session:sign-in` after it can
@@ -148,7 +159,7 @@ mean that another person knows the password. Reset the password
 
 ## After a restore
 
-A backup does not hold the recovery codes or the pending sign-ins. A restore
+A backup does not hold the recovery codes . A restore
 that replaces the access tables removes the recovery codes, and each person then
 makes new codes. It also replaces the passkeys with the ones of the backup. See
 [Backup, restore and upgrade](backup-restore-upgrade.md).
@@ -157,7 +168,7 @@ makes new codes. It also replaces the passkeys with the ones of the backup. See
 
 | Answer | Cause | What to do |
 | --- | --- | --- |
-| `401` `mfa.second-factor-failed` | The factor is wrong, or the pending sign-in is over. The audit log has the cause. | Sign in again with the password. |
+| `401` `mfa.second-factor-failed` | The factor is wrong, the pending sign-in is over, or the factors are locked. The audit log has the cause. | Sign in again with the password. |
 | `403` `local-user.second-factor-required` | An identity provider exists, and `mfa.enabled` is `false`. | Set `mfa.enabled` to `true`. |
 | `429` | The source address used its budget. | Wait for the time in `Retry-After`. |
 | `503` `mfa.unavailable` | The server cannot read a policy, a factor or a store. It gives no session. | Read the server log, then try again. |

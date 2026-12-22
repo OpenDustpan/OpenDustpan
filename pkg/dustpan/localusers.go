@@ -166,13 +166,15 @@ func wireSignIn(cfg *settings, deps installationDeps, in signInWiring) error {
 	// A nil gate never goes into the interface: the handler would mount the
 	// second-factor route on a gate that is not there.
 	if gate.gate != nil {
-		deps.signIn.SecondFactor, deps.signIn.MFA = gate.gate, gate.policy
+		deps.signIn.SecondFactor = gate.gate
 	}
+
+	deps.signIn.MFA = gate.policy
 
 	deps.signIn.Service, err = newSignInService(signInServiceInputs{
 		principals: in.principals, store: cfg.namespaceStore, sessions: deps.signIn.Sessions, audit: in.audit,
 		logger: cfg.logger, onAuditFailure: deps.observed.IncAuditAppendFailure, removals: wiring.service,
-		reach: reach, cover: coverCheckOf(deps.services.access), secondFactor: gate.gate, nextToSSO: nextToSSO,
+		reach: reach, cover: coverCheckOf(deps.services.access), secondFactor: gate.password, nextToSSO: nextToSSO,
 	})
 	if err != nil {
 		return err

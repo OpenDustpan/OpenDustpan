@@ -143,24 +143,6 @@ type AlertStore interface {
 // object. It returns the errors of Store.CreateSession, or of
 // ProviderSessionStore.CreateProviderSession when in.Stored.
 func (s *Sessions) Start(ctx context.Context, e audit.Entry, in Start) (Session, Secret, error) {
-	sess, secret, err := s.Draft(&e, &in)
-	if err != nil {
-		return Session{}, Secret{}, err
-	}
-
-	if err := s.create(ctx, in, sess, DigestOf(secret), e); err != nil {
-		return Session{}, Secret{}, fmt.Errorf("start session: %w", err)
-	}
-
-	return sess, secret, nil
-}
-
-// Draft makes the session of in and its secret as Start does, sets the time,
-// the scope, the kind, the outcome and the object of the entry e, and stores
-// nothing. A caller that stores the session in a transaction of its
-// own uses it, so that one rule set makes each session. It ignores in.Stored
-// and in.Alert.
-func (s *Sessions) Draft(e *audit.Entry, in *Start) (Session, Secret, error) {
 	secret, err := NewSecret()
 	if err != nil {
 		return Session{}, Secret{}, err
@@ -191,7 +173,10 @@ func (s *Sessions) Draft(e *audit.Entry, in *Start) (Session, Secret, error) {
 		return Session{}, Secret{}, err
 	}
 
-	*e = entry(*e, at, FullRef(in.PrincipalID, sess.ID))
+	change := entry(e, at, FullRef(in.PrincipalID, sess.ID))
+	if err := s.create(ctx, in, sess, DigestOf(secret), change); err != nil {
+		return Session{}, Secret{}, fmt.Errorf("start session: %w", err)
+	}
 
 	return sess, secret, nil
 }

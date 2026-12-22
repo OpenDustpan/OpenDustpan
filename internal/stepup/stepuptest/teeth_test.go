@@ -169,16 +169,6 @@ func teethRows() []teethRow {
 			mutation: "fail-locked-extends",
 			find:     "a failed check while locked counts nothing",
 		},
-		{
-			name:     "signin-own-lock-refused",
-			mutation: "signin-own-lock-refused",
-			find:     "the attempt that set the lock passes",
-		},
-		{
-			name:     "signin-success-keeps-lock",
-			mutation: "signin-success-keeps-lock",
-			find:     "the attempt that set the lock passes",
-		},
 		{name: "signin-lock-end-inclusive", mutation: "signin-lock-end-inclusive", find: "the lock ends"},
 		{
 			name:     "signin-success-keeps-count",

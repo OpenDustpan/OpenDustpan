@@ -149,27 +149,8 @@ func testSignInFifthLocks(t *testing.T, s TOTPStore) {
 	// The good code reset the count, so five new failures lock.
 	lockout := lockSignIn(t, f, at)
 	countAbout(t, s, lockout, 1)
-	f.refuseSignIn(firstStep+1, at.Add(time.Millisecond), stepup.ErrLocked)
+	f.refuseSignIn(firstStep+1, at, stepup.ErrLocked)
 	f.wantState(0, firstStep, stateActive)
-}
-
-func testSignInOwnLock(t *testing.T, s TOTPStore) {
-	t.Helper()
-	f := newFixture(t, s, personOne, factorOne)
-	at := totpAt(startSecond)
-	lockSignIn(t, f, at)
-	// The first attempt after the lock counts, and locks again at once. Its
-	// own code still passes, and ends the lock and the count.
-	after := at.Add(stepup.TOTPLockDuration)
-	if r := f.fail(after); r.err != nil {
-		t.Fatalf("count after the end of the lock: %v", r.err)
-	}
-	f.refuseSignIn(firstStep, after.Add(time.Millisecond), stepup.ErrLocked)
-	f.mustSignIn(firstStep, after)
-	for _, r := range f.failN(stepup.TOTPSignInMaxFailures-1, after.Add(time.Millisecond)) {
-		wantCountedFailEntries(t, s, r)
-	}
-	f.mustSignIn(firstStep+1, after.Add(time.Millisecond))
 }
 
 func testSignInLockedGood(t *testing.T, s TOTPStore) {
@@ -177,7 +158,7 @@ func testSignInLockedGood(t *testing.T, s TOTPStore) {
 	f := newFixture(t, s, personOne, factorOne)
 	at := totpAt(startSecond)
 	lockSignIn(t, f, at)
-	f.refuseSignIn(firstStep, at.Add(time.Millisecond), stepup.ErrLocked)
+	f.refuseSignIn(firstStep, at, stepup.ErrLocked)
 	f.refuseSignIn(firstStep, at.Add(stepup.TOTPLockDuration/twice), stepup.ErrLocked)
 	f.wantState(0, 0, stateActive)
 }

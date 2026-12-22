@@ -440,7 +440,7 @@ func (s *Service) CompleteLocal(ctx context.Context, req *LocalRequest) (Result,
 	}
 
 	pending, err := s.secondFactor(ctx, e, &mfasvc.FirstFactor{
-		AuthTime: a.AuthTime, PersonID: a.PrincipalID, Provider: session.LocalProviderID, Method: mfa.FirstPassword,
+		AuthTime: a.AuthTime, PersonID: a.PrincipalID, Provider: session.LocalProviderID,
 		Generation: req.Generation, Counts: req.Counts,
 		SSOProviderExists: req.SecondFactorRequired, LocalPasswordSet: req.SecondFactorRequired,
 	})
@@ -587,7 +587,7 @@ func (s *Service) directorySecondFactor(
 
 	state, err := s.cfg.States.PrincipalState(ctx, f.PersonID)
 	if err != nil {
-		return none, fmt.Errorf("read the state of the person of a password: %w", err)
+		return none, s.stateUnavailable(ctx, e, f.PersonID, err)
 	}
 
 	f.Generation = state.Generation
@@ -608,6 +608,25 @@ func (s *Service) directorySecondFactor(
 	}
 
 	return s.secondFactor(ctx, e, f)
+}
+
+// stateUnavailable writes the entry of a password whose person cannot be read,
+// and returns an error that wraps mfa.ErrUnavailable. The sign-in fails closed.
+func (s *Service) stateUnavailable(ctx context.Context, e audit.Entry, person string, cause error) error {
+	e.At, e.Namespace, e.Kind = s.cfg.Sessions.Now(), audit.ServerScope, audit.KindSecurity
+	e.Action, e.Outcome, e.Object = mfasvc.ActionSecondFactorRefused, audit.OutcomeDenied, principal.Ref(person)
+	e.Changes = []audit.Change{change("cause", "the state of the person cannot be read")}
+
+	if _, err := s.cfg.Audit.AppendServer(ctx, e); err != nil {
+		if s.cfg.OnAuditFailure != nil {
+			s.cfg.OnAuditFailure()
+		}
+
+		s.cfg.Logger.ErrorContext(ctx, "the entry of a refused sign-in was not written",
+			slog.String("cause", causeType(err)))
+	}
+
+	return fmt.Errorf("%w: read the state of the person of a password: %w", mfa.ErrUnavailable, cause)
 }
 
 // pendingResult returns the Result of a pending sign-in: it has no session.
@@ -719,7 +738,7 @@ func (s *Service) startOrPend(
 
 	if req.Provider.Kind == session.MethodLDAP {
 		pending, beginErr := s.directorySecondFactor(ctx, e, &mfasvc.FirstFactor{
-			AuthTime: at, PersonID: person, Provider: req.Provider.ID, Method: mfa.FirstLDAP, Generation: 0,
+			AuthTime: at, PersonID: person, Provider: req.Provider.ID, Generation: 0,
 			Counts: counts, SSOProviderExists: false, LocalPasswordSet: false,
 		})
 		if beginErr != nil || pending.Needed {

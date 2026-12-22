@@ -711,9 +711,7 @@ type Server struct {
 	// signInRequests deletes the expired sign-in requests on a schedule, or
 	// is nil with no console sign-in. signInPruneEvery is the period of
 	// that schedule.
-	signInRequests *session.Sessions
-	// pendingSignIns deletes the expired pending sign-ins with them.
-	pendingSignIns   pendingSweep
+	signInRequests   *session.Sessions
 	signInPruneEvery time.Duration
 	// idempotency deletes the expired replay records on a schedule, or is nil
 	// without a store of them. idempotencyEvery is the period of that
@@ -1332,7 +1330,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		shipper:     shipper,
 		beforeServe: cfg.beforeServe,
 		deleted:     svc.deleted, claimSweeper: svc.claimSweeper,
-		signInRequests:   mount.signInSessions(), pendingSignIns: newPendingSweep(cfg.namespaceStore),
+		signInRequests:   mount.signInSessions(),
 		signInPruneEvery: signInRequestPruneEvery,
 		signInProviders:  bindingOf(cfg, mount.signIn),
 		kind:             newKindState(cfg), instances: newInstanceState(cfg),
