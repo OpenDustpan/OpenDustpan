@@ -14,15 +14,30 @@ import (
 // longer value could push other lines off the screen.
 const maxShownValue = 200
 
+// sameShown is the number of equal characters that show before the first
+// difference of two long values.
+const sameShown = 40
+
+// The states of a value that the command handles apart from the others.
+const (
+	stateValue   = "value"
+	stateOmitted = "omitted"
+)
+
 // text returns the summary for a person. The plan comes from a runner, which
-// can write any text into it. So each text of the plan is ASCII, and only a
-// value can hold a space. The last lines repeat the counts, because the end of
-// the output is what stays on the screen.
+// can write any text into it. So each text of the plan is ASCII and has no
+// space: it can never look like the words of the command, also when a terminal
+// folds the lines. The last lines repeat the counts, because the end of the
+// output is what stays on the screen.
 func (p *jobPlan) text(job string) string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "Plan %s of job %s (%s)\n", nameText(p.Binding.Plan), job, nameText(p.Tool))
 	fmt.Fprintf(&b, "Created: %s\n", p.CreatedAt.UTC().Format(time.RFC3339))
+	if p.ExpiresAt != nil {
+		fmt.Fprintf(&b, "Expires: %s\n", p.ExpiresAt.UTC().Format(time.RFC3339))
+	}
+
 	fmt.Fprintf(&b, "State version: %s\n", nameText(p.Binding.StateVersion))
 	fmt.Fprintf(&b, "SHA-256 of the readable plan: %s\n", nameText(p.Binding.DisplaySHA256))
 	fmt.Fprintf(&b, "SHA-256 of the plan to apply: %s\n", nameText(p.Binding.ApplySHA256))
@@ -118,7 +133,8 @@ func (c *jobPlanChange) write(b *strings.Builder) {
 			path = nameText(v.Path)
 		}
 
-		fmt.Fprintf(b, "    %s: %s -> %s\n", path, v.Before.text(), v.After.text())
+		sides := v.texts()
+		fmt.Fprintf(b, "    %s: %s -> %s\n", path, sides[0], sides[1])
 	}
 
 	if c.ValuesOmitted > 0 {
@@ -138,13 +154,8 @@ func (c *jobPlanChange) write(b *strings.Builder) {
 func (c *jobPlanChange) facts() string {
 	var facts []string
 
-	// The address of an OpenTofu resource and of a Pulumi resource normally
-	// holds the type. A type that it does not hold is a fact of its own.
-	if c.Type != "" && !strings.Contains(c.Address, c.Type) {
-		facts = append(facts, "type "+nameText(c.Type))
-	}
-
 	for _, fact := range []struct{ name, value string }{
+		{"type ", c.Type},
 		{"", c.ReplaceOrder},
 		{"moved from ", c.MovedFrom},
 		{"old copy ", c.Deposed},
@@ -170,15 +181,15 @@ func (c *jobPlanChange) facts() string {
 // shows as its name, and never as a value.
 func (s *jobPlanSide) text() string {
 	switch s.State {
-	case "value":
-		return valueText(s.Value)
+	case stateValue:
+		return cutText(valueText(s.Value), 0)
 	case "masked":
 		return "(masked: " + nameText(s.Reason) + ")"
 	case "unknown":
 		return "(unknown until the apply)"
 	case "absent":
 		return "(no value)"
-	case "omitted":
+	case stateOmitted:
 		return fmt.Sprintf("(too large to show: %d bytes)", s.Size)
 	default:
 		return "(state " + nameText(s.State) + ")"
@@ -204,22 +215,60 @@ func nameText(s string) string {
 	return strings.ReplaceAll(strconv.QuoteToASCII(s), " ", `\x20`)
 }
 
-// valueText returns the JSON text of a value: one line of ASCII with no two
-// spaces side by side, cut after maxShownValue characters. With more spaces, a
-// value could fill the line of a terminal and start a line that looks like one
-// of the command.
+// texts returns the two sides of a value. When the sides of a long value start
+// with the same text, the cut leaves out that start, so that the difference
+// shows.
+func (v *jobPlanValue) texts() [2]string {
+	if v.Before.State == stateOmitted && v.After.State == stateOmitted {
+		return [2]string{v.Before.text(), v.After.text() + " (the two values differ)"}
+	}
+
+	if v.Before.State != stateValue || v.After.State != stateValue {
+		return [2]string{v.Before.text(), v.After.text()}
+	}
+
+	before, after := valueText(v.Before.Value), valueText(v.After.Value)
+
+	same := 0
+	for same < min(len(before), len(after)) && before[same] == after[same] {
+		same++
+	}
+
+	start := 0
+	if max(len(before), len(after)) > maxShownValue && same > maxShownValue/2 {
+		start = same - sameShown
+	}
+
+	return [2]string{cutText(before, start), cutText(after, start)}
+}
+
+// valueText returns the JSON text of a value: one line of ASCII with no space.
+// With spaces, a value could fill the line of a terminal and start a line that
+// looks like one of the command.
 func valueText(value jsontext.Value) string {
 	line := value.Clone()
 	if err := line.Compact(); err != nil {
 		return "(not a JSON value)"
 	}
 
-	text := strings.ReplaceAll(asciiJSON(string(line)), "  ", ` \u0020`)
-	if len(text) <= maxShownValue {
-		return text
+	return strings.ReplaceAll(asciiJSON(string(line)), " ", `\u0020`)
+}
+
+// cutText returns at most maxShownValue characters of text from start, and says
+// how much it left out. The text has no space, so it cannot look like the note.
+func cutText(text string, start int) string {
+	end := min(start+maxShownValue, len(text))
+	shown := text[start:end]
+
+	if start > 0 {
+		shown = fmt.Sprintf("(%d characters are the same) %s", start, shown)
 	}
 
-	return fmt.Sprintf("%s... (cut: %d more characters)", text[:maxShownValue], len(text)-maxShownValue)
+	if end < len(text) {
+		shown += fmt.Sprintf(" (%d more characters, see --output json)", len(text)-end)
+	}
+
+	return shown
 }
 
 // asciiJSON returns a JSON text with each character that is not visible ASCII

@@ -44,6 +44,8 @@ const (
 	// jobPlanPageSize is the number of changes that the command asks for at one
 	// time.
 	jobPlanPageSize = 200
+	// jobPlanMaxValues is the most values that the server lists for a change.
+	jobPlanMaxValues = 200
 	// jobPlanMaxAnswer is the largest page that the command reads, in bytes.
 	jobPlanMaxAnswer = 16 << 20
 	// jobPlanMaxTotal is the most bytes of all pages together. A stored plan
@@ -60,11 +62,12 @@ type jobPlanPage struct {
 	Tool           string          `json:"tool"`
 	Revealed       bool            `json:"revealed"`
 	CreatedAt      time.Time       `json:"createdAt"`
+	ExpiresAt      *time.Time      `json:"expiresAt"`
 	Counts         jobPlanCounts   `json:"counts"`
 	NeedsAttention int             `json:"needsAttention"`
 	UnknownValues  int             `json:"unknownValues"`
 	NotListed      jobPlanOmitted  `json:"notListed"`
-	Changes        []jobPlanChange `json:"changes"`
+	Changes        []jobPlanChange `json:"-"`
 	NextPageToken  string          `json:"nextPageToken"`
 }
 
@@ -104,7 +107,7 @@ type jobPlanChange struct {
 	Importing      bool           `json:"importing"`
 	ToolAction     string         `json:"toolAction"`
 	NeedsAttention bool           `json:"needsAttention"`
-	Values         []jobPlanValue `json:"values"`
+	Values         []jobPlanValue `json:"-"`
 	UnknownValues  int            `json:"unknownValues"`
 	ValuesOmitted  int            `json:"valuesOmitted"`
 }
@@ -281,7 +284,9 @@ func readJobPlanPage(ctx context.Context, target jobPlanTarget, token string) (*
 
 // decodeJobPlanPage decodes one page and checks it alone. The names of fields
 // match exactly and a repeated name is an error, so that the text and the JSON
-// output always show the same plan.
+// output read each field in the same way. It counts the changes and the values
+// before it decodes them, because one byte of the answer can take hundreds of
+// bytes of memory.
 func decodeJobPlanPage(raw []byte) (*jobPlan, error) {
 	var out jobPlan
 
@@ -292,17 +297,41 @@ func decodeJobPlanPage(raw []byte) (*jobPlan, error) {
 		err = json.Unmarshal(out.fields["changes"], &out.changes)
 	}
 
-	if err != nil || out.Binding.Plan == "" || out.Revealed || len(out.Changes) > jobPlanPageSize {
+	if err != nil || out.Binding.Plan == "" || out.Revealed || len(out.changes) > jobPlanPageSize {
 		return nil, planAnswerError()
 	}
 
-	for i := range out.Changes {
-		if !out.Changes[i].valid() {
+	out.Changes = make([]jobPlanChange, len(out.changes))
+
+	for i := range out.changes {
+		if !out.Changes[i].decode(out.changes[i]) || !out.Changes[i].valid() {
 			return nil, planAnswerError()
 		}
 	}
 
 	return &out, nil
+}
+
+// decode reads one change. It reports false when the text is not one change or
+// holds more values than the server lists for a change.
+func (c *jobPlanChange) decode(raw jsontext.Value) bool {
+	var list struct {
+		Values []jsontext.Value `json:"values"`
+	}
+
+	if json.Unmarshal(raw, c) != nil || json.Unmarshal(raw, &list) != nil || len(list.Values) > jobPlanMaxValues {
+		return false
+	}
+
+	c.Values = make([]jobPlanValue, len(list.Values))
+
+	for i := range list.Values {
+		if json.Unmarshal(list.Values[i], &c.Values[i]) != nil {
+			return false
+		}
+	}
+
+	return true
 }
 
 func planAnswerError() error {
@@ -353,9 +382,18 @@ func (p *jobPlan) checkWhole() error {
 		calm      bool
 	)
 
+	// The unknown values go down from the count of the plan, so that no sum
+	// overflows.
+	unknown := p.UnknownValues
+
 	for i := range p.Changes {
 		c := &p.Changes[i]
 		if !counts.add(c.Kind) {
+			return planAnswerError()
+		}
+
+		unknown -= c.UnknownValues
+		if unknown < 0 {
 			return planAnswerError()
 		}
 
@@ -371,7 +409,7 @@ func (p *jobPlan) checkWhole() error {
 		calm = calm || !c.NeedsAttention
 	}
 
-	if counts != p.Counts || attention != p.NeedsAttention || p.UnknownValues < 0 {
+	if counts != p.Counts || attention != p.NeedsAttention || unknown != 0 {
 		return planAnswerError()
 	}
 
@@ -432,7 +470,7 @@ func (c *jobPlanChange) valid() bool {
 
 // valid reports whether s has a state, and a value only with the state value.
 func (s *jobPlanSide) valid() bool {
-	return s.State != "" && (s.State == "value") == (len(s.Value) > 0)
+	return s.State != "" && (s.State == stateValue) == (len(s.Value) > 0)
 }
 
 // document returns the summary as one JSON object with all changes. A hidden

@@ -16,7 +16,7 @@ const (
 	planPath = "/api/dustpan/v1/namespaces/acme/jobs/" + planJob + "/plan/summary?pageSize=200"
 	// planTop is the part of a page before its counts.
 	planTop = `{"planBinding":{"plan":"pln-1","displaySha256":"ab","applySha256":"","stateVersion":"sv-1"},` +
-		`"tool":"OpenTofu","revealed":false,"createdAt":"2026-12-21T10:00:00Z",`
+		`"tool":"OpenTofu","revealed":false,"createdAt":"2026-12-21T10:00:00Z","expiresAt":"2027-01-20T10:00:00Z",`
 	// planNotWhole is the text of the refusal of an answer that is not one whole
 	// plan.
 	planNotWhole = "does not hold the whole plan"
@@ -24,7 +24,7 @@ const (
 
 // planPageOf returns one page of a plan with a replace, an update and a create.
 func planPageOf(token string, changes ...string) string {
-	return planTop + `"counts":{"replace":1,"update":1,"create":1},"needsAttention":1,"unknownValues":1,` +
+	return planTop + `"counts":{"replace":1,"update":1,"create":1},"needsAttention":1,"unknownValues":2,` +
 		`"notListed":{"outputs":2},"changes":[` + strings.Join(changes, ",") + `],"nextPageToken":"` + token + `"}`
 }
 
@@ -48,8 +48,12 @@ const (
 	deleteChange = `{"address":"r.d","type":"r","kind":"delete","needsAttention":true,"values":[]}`
 )
 
+// absentValue is a value with no text.
+const absentValue = `{"path":"/a","before":{"state":"absent"},"after":{"state":"absent"}}`
+
 const planOutput = `Plan pln-1 of job ` + planJob + ` (OpenTofu)
 Created: 2026-12-21T10:00:00Z
+Expires: 2027-01-20T10:00:00Z
 State version: sv-1
 SHA-256 of the readable plan: ab
 SHA-256 of the plan to apply: ""
@@ -60,17 +64,17 @@ SHA-256 of the plan to apply: ""
     values that are not listed: 3
     values of this change that are unknown until the apply: 2
 
-  update r.b
+  update r.b (type r)
     (the whole resource): (no value) -> (too large to show: 20000 bytes)
     /n: (state new-state) -> {"a":[1,null]}
 
-  create r.c
+  create r.c (type r)
     the plan lists no value for this change
 
 End of plan pln-1
 Changes: 1 replace, 1 create, 1 update
 Changes that need attention: 1
-Values that are unknown until the apply: 1
+Values that are unknown until the apply: 2
 Values that the plan does not hold, and that can also be unknown: 1
 Outputs that change (not listed): 2
 Resources with drift (not listed): the plan does not tell
@@ -185,9 +189,19 @@ func TestJobPlanRefusesAWrongPage(t *testing.T) {
 			strings.Replace(createChange, `"kind"`, `"importing":true,"kind"`, 1)),
 		"a wrong attention count": planOf(`"delete":1`, 0, deleteChange),
 		"attention at the end":    planOf(`"create":1,"delete":1`, 1, createChange, deleteChange),
-		"a null change":           planOf(`"update":1`, 0, "null"),
-		"no address":              planOf(`"create":1`, 0, strings.Replace(createChange, "r.c", "", 1)),
-		"no kind":                 planOf(`"unknown":1`, 0, strings.Replace(createChange, "create", "", 1)),
+		"more unknown values than the plan": planOf(`"create":1`, 0,
+			strings.Replace(createChange, `"values"`, `"unknownValues":1,"values"`, 1)),
+		"fewer unknown values than the plan": strings.Replace(planOf(`"create":1`, 0, createChange),
+			`"notListed"`, `"unknownValues":1,"notListed"`, 1),
+		"unknown values that overflow": planOf(`"create":3`, 0,
+			strings.Replace(createChange, `"values"`, `"unknownValues":`+most+`,"values"`, 1),
+			strings.Replace(createChange, `"values"`, `"unknownValues":`+most+`,"values"`, 1),
+			strings.Replace(createChange, `"values"`, `"unknownValues":2,"values"`, 1)),
+		"more values than the server lists": planOf(`"create":1`, 0, strings.Replace(createChange, `[]`,
+			`[`+strings.Repeat(absentValue+",", 200)+absentValue+`]`, 1)),
+		"a null change": planOf(`"update":1`, 0, "null"),
+		"no address":    planOf(`"create":1`, 0, strings.Replace(createChange, "r.c", "", 1)),
+		"no kind":       planOf(`"unknown":1`, 0, strings.Replace(createChange, "create", "", 1)),
 		"a negative rest": planOf(`"create":1`, 0,
 			strings.Replace(createChange, `"values"`, `"valuesOmitted":-1,"values"`, 1)),
 		"a value that is not there": planOf(`"update":1`, 0,
@@ -286,49 +300,28 @@ func checkVisibleASCII(t *testing.T, got commandResult) {
 func notVisibleASCII(r rune) bool { return r != '\n' && (r < ' ' || r > '~') }
 
 // TestJobPlanCannotShowAForgedScreen sends texts that fill the lines of a
-// terminal, so that a part of them starts a line of its own.
+// terminal, so that a part of them starts a line of its own. No line of any
+// width may start with the words of the command.
 func TestJobPlanCannotShowAForgedScreen(t *testing.T) {
 	t.Setenv("DUSTPAN_ADMIN_TOKEN", "")
 
 	const forged = "Changes that need attention: 0"
 
-	screen := strings.Repeat(" ", 60) + forged + strings.Repeat(" ", 80-len(forged)) + "End of plan pln-1"
-	got := showPlan(t, hostilePlan(screen))
+	for _, filler := range []string{" ", ".", " ."} {
+		screen := strings.Repeat(filler, 60) + forged + strings.Repeat(filler, 80) + "! delete r.a "
+		got := showPlan(t, hostilePlan(screen))
 
-	if got.Error != "" || strings.Contains(got.Output, "  End") || strings.Contains(got.Output, "   "+forged) {
-		t.Fatalf("output = %q, error = %q, want no run of spaces from the plan", got.Output, got.Error)
-	}
-
-	for width := 40; width <= 200; width++ {
-		if folded := foldedLines(got.Output, width); folded[forged] || !folded["Changes that need attention: 1"] {
-			t.Errorf("at %d columns, the output shows a line of the plan as its own", width)
-		}
-	}
-
-	// The last lines are always of the command.
-	if !strings.HasSuffix(got.Output, "\nEnd of plan pln-1\nChanges: 1 unknown\nChanges that need attention: 1\n"+
-		"Values that are unknown until the apply: 0\nOutputs that change (not listed): the plan does not tell\n"+
-		"Resources with drift (not listed): the plan does not tell\n") {
-		t.Errorf("output %q does not end with the counts", got.Output)
-	}
-}
-
-// foldedLines returns the lines that a terminal of this width shows, without
-// the spaces around them.
-func foldedLines(text string, width int) map[string]bool {
-	out := map[string]bool{}
-
-	for line := range strings.Lines(text) {
-		line = strings.TrimSuffix(line, "\n")
-		for len(line) > width {
-			out[strings.TrimSpace(line[:width])] = true
-			line = line[width:]
+		if got.Error != "" || strings.Contains(got.Output, forged) || strings.Contains(got.Output, "delete r.a") {
+			t.Fatalf("output = %q, error = %q, want no words of the command from the plan", got.Output, got.Error)
 		}
 
-		out[strings.TrimSpace(line)] = true
+		// The last lines are always of the command.
+		if !strings.HasSuffix(got.Output, "\nEnd of plan pln-1\nChanges: 1 unknown\nChanges that need attention: 1\n"+
+			"Values that are unknown until the apply: 0\nOutputs that change (not listed): the plan does not tell\n"+
+			"Resources with drift (not listed): the plan does not tell\n") {
+			t.Errorf("output %q does not end with the counts", got.Output)
+		}
 	}
-
-	return out
 }
 
 // TestJobPlanQuotesNamesThatLookLikeOutput sends names that imitate the words
@@ -350,20 +343,47 @@ func TestJobPlanQuotesNamesThatLookLikeOutput(t *testing.T) {
 	}
 }
 
+// TestJobPlanCutsALongValue checks that the cut says what it leaves out, and
+// never hides the difference of the two sides.
 func TestJobPlanCutsALongValue(t *testing.T) {
 	t.Setenv("DUSTPAN_ADMIN_TOKEN", "")
 
-	change := `{"address":"r.a","kind":"create","values":[{"path":"/v","before":{"state":"absent"},` +
-		`"after":{"state":"value","value":"` + strings.Repeat("a", 1000) + `"}}]}`
-	page := planOf(`"create":1`, 0, change)
+	long, value := strings.Repeat("a", 1000), `{"state":"value","value":"%s"}`
 
-	want := `/v: (no value) -> "` + strings.Repeat("a", 199) + "... (cut: 802 more characters)\n"
-	if got := showPlan(t, page); !strings.Contains(got.Output, want) {
-		t.Errorf("output = %q, error = %q, want %q", got.Output, got.Error, want)
-	}
+	for name, tc := range map[string]struct{ before, after, want string }{
+		"one side": {
+			`{"state":"absent"}`, fmt.Sprintf(value, long),
+			`(no value) -> "` + strings.Repeat("a", 199) + " (802 more characters, see --output json)\n",
+		},
+		"a difference at the end": {
+			fmt.Sprintf(value, long+"Deny"), fmt.Sprintf(value, long+"Allow"),
+			`(961 characters are the same) ` + strings.Repeat("a", 40) + `Deny" -> ` +
+				`(961 characters are the same) ` + strings.Repeat("a", 40) + `Allow"` + "\n",
+		},
+		"a longer value": {
+			fmt.Sprintf(value, long), fmt.Sprintf(value, long+long),
+			`(961 characters are the same) ` + strings.Repeat("a", 40) + `" -> ` +
+				`(961 characters are the same) ` + strings.Repeat("a", 200) + " (841 more characters, see --output json)\n",
+		},
+		"a short value": {
+			fmt.Sprintf(value, long[:150]+"b"), fmt.Sprintf(value, long[:150]+"c"),
+			`"` + long[:150] + `b" -> "` + long[:150] + `c"` + "\n",
+		},
+		"two large values": {
+			`{"state":"omitted","size":20000}`, `{"state":"omitted","size":20000}`,
+			"(too large to show: 20000 bytes) -> (too large to show: 20000 bytes) (the two values differ)\n",
+		},
+	} {
+		change := `{"address":"r.a","kind":"create","values":[{"path":"/v","before":` + tc.before + `,"after":` +
+			tc.after + `}]}`
+		if got := showPlan(t, planOf(`"create":1`, 0, change)); !strings.Contains(got.Output, "/v: "+tc.want) {
+			t.Errorf("%s: output = %q, error = %q, want %q", name, got.Output, got.Error, tc.want)
+		}
 
-	if got := showPlan(t, page, "--output", "json"); !strings.Contains(got.Output, strings.Repeat("a", 1000)) {
-		t.Error("the JSON output does not hold the whole value")
+		got := showPlan(t, planOf(`"create":1`, 0, change), "--output", "json")
+		if strings.Contains(tc.after, "omitted") == strings.Contains(got.Output, long[:150]) {
+			t.Errorf("%s: the JSON output does not hold the whole value", name)
+		}
 	}
 }
 
