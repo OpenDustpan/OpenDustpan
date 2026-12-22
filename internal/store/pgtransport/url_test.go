@@ -102,6 +102,7 @@ func TestParseConfigHidesTheTextOfTheDriver(t *testing.T) {
 
 	for name, raw := range map[string]string{
 		"a bad sslmode":  "postgres://db.example/app?sslmode=" + urlCanary,
+		"a second =":     "postgres://db.example/app?application_name=a=" + urlCanary,
 		"a missing file": "postgres://db.example/app?sslmode=verify-full&sslrootcert=/none/" + urlCanary,
 	} {
 		t.Run(name, func(t *testing.T) {

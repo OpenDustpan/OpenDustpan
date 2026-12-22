@@ -230,22 +230,14 @@ func liveSchemaName(searchPath string) string {
 // readFailoverSettings). It also sets the search path of each new connection.
 // The other pgxpool settings of the URL stay as the URL gives them.
 func poolConfig(url string) (*pgxpool.Config, FailoverSettings, error) {
-	// Defense in depth: each command checks the form of the URL before it opens
-	// the store, and ParseConfig checks it again. This check stays because the
-	// store does not rely on its caller, and because the error of a failover
-	// setting shows a value of the query. readFailoverSettings refuses a text
-	// that is not a URL.
-	if strings.Contains(url, "://") {
-		if err := pgtransport.CheckURL(url); err != nil {
-			return nil, FailoverSettings{}, fmt.Errorf("open postgres pool: %w", err)
-		}
-	}
-
 	plan, err := readFailoverSettings(url)
 	if err != nil {
 		return nil, FailoverSettings{}, fmt.Errorf("open postgres pool: %w", err)
 	}
 
+	// Defense in depth: each command checks the form of the URL before it opens
+	// the store. ParseConfig checks it again, because the store does not rely
+	// on its caller, and its error holds no part of the URL.
 	cfg, err := pgtransport.ParseConfig(url)
 	if err != nil {
 		return nil, FailoverSettings{}, fmt.Errorf("open postgres pool: %w", err)
@@ -259,8 +251,7 @@ func poolConfig(url string) (*pgxpool.Config, FailoverSettings, error) {
 	// name that this check misses still cannot end the quoted identifier.
 	if identErr := checkIdent(live); identErr != nil {
 		return nil, FailoverSettings{}, fmt.Errorf(
-			"open postgres store: schema %q of the search path: %w",
-			live,
+			"open postgres store: the schema of the search path in the database URL: %w",
 			identErr,
 		)
 	}

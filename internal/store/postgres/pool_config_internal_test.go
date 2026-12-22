@@ -8,8 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"opendustpan.org/opendustpan/internal/store/pgtransport"
 )
 
 // poolBase is the database URL that each case of the pool tests extends.
@@ -174,7 +172,7 @@ func checkReport(t *testing.T, report FailoverSettings, want map[string]string) 
 
 // TestPoolConfigRefusesFailoverSetting proves that each value outside the
 // allowlist fails the open with ErrFailoverSetting, and that the error names
-// the setting and holds no part of the URL besides the value.
+// the setting and holds no other part of the URL.
 func TestPoolConfigRefusesFailoverSetting(t *testing.T) {
 	t.Parallel()
 
@@ -317,8 +315,8 @@ func TestPoolConfigRefusesURLThatDoesNotParse(t *testing.T) {
 
 	const badPort = "postgres://user:hunter2@db.example:bad port/dustpan" // trufflehog:ignore fake address, invalid URL
 	_, _, err := poolConfig(badPort)
-	if !errors.Is(err, pgtransport.ErrUnclear) {
-		t.Fatalf("poolConfig = %v, want ErrUnclear", err)
+	if !errors.Is(err, ErrFailoverSetting) {
+		t.Fatalf("poolConfig = %v, want ErrFailoverSetting", err)
 	}
 
 	if strings.Contains(err.Error(), "hunter2") {

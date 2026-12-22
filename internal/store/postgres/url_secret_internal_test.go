@@ -8,9 +8,8 @@ import (
 	"opendustpan.org/opendustpan/internal/store/pgtransport"
 )
 
-// TestPoolConfigHidesTheURL sends URLs that are not clear to the pool, as if
-// the check of the command had failed. In the first case, a failover setting
-// is wrong too, and its error would show a part of the password.
+// TestPoolConfigHidesTheURL sends URLs with a wrong part to the pool, as if
+// the check of the command had failed. No error holds a part of the URL.
 func TestPoolConfigHidesTheURL(t *testing.T) {
 	t.Parallel()
 
@@ -20,8 +19,15 @@ func TestPoolConfigHidesTheURL(t *testing.T) {
 		url  string
 		want error
 	}{
-		"an unclear URL with a wrong failover setting": {
-			"postgres://db.example/app?connect_timeout=x@" + canary, pgtransport.ErrUnclear,
+		"an unclear URL": {
+			"postgres://db.example/app?application_name=x@" + canary, pgtransport.ErrUnclear,
+		},
+		"a wrong timeout":   {"postgres://db.example/app?connect_timeout=5=" + canary, ErrFailoverSetting},
+		"a wrong duration":  {"postgres://db.example/app?pool_max_conn_lifetime=" + canary, ErrFailoverSetting},
+		"a wrong attribute": {"postgres://db.example/app?target_session_attrs=" + canary, ErrFailoverSetting},
+		"a wrong schema":    {"postgres://db.example/app?search_path=%22" + canary, errIdentifier},
+		"a second = in a parameter": {
+			"postgres://db.example/app?application_name=a=" + canary, pgtransport.ErrDriver,
 		},
 		"a setting that the driver refuses": {
 			"postgres://db.example/app?sslmode=" + canary, pgtransport.ErrDriver,
