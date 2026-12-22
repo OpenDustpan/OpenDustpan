@@ -131,7 +131,7 @@ func (t *tree) reaches(p, target string) bool {
 	}
 
 	resolved := strings.Join(slices.Concat(dir, rest), "/")
-	if resolved == "" || strings.HasPrefix(p+"/", resolved+"/") {
+	if strings.HasPrefix(p+"/", resolved+"/") {
 		return false
 	}
 
@@ -151,7 +151,7 @@ func (t *tree) sortedDirs() []string {
 // checkEntry checks the rules that need one entry only.
 func checkEntry(kind error, it item, l Limits) error {
 	if !validPath(it.Path) {
-		return refuse(kind, it.number, "has a path that is not valid")
+		return badPath(kind, it.number)
 	}
 
 	switch it.Mode {
@@ -176,6 +176,14 @@ func checkEntry(kind error, it item, l Limits) error {
 	}
 
 	return nil
+}
+
+func tooLargeManifest(l Limits) error {
+	return fmt.Errorf("%w: the manifest has more than %d bytes", ErrLimit, l.Manifest)
+}
+
+func badPath(kind error, number int) error {
+	return refuse(kind, number, "has a path that is not valid")
 }
 
 func tooLargeFile(number int, l Limits) error {

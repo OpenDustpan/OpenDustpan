@@ -2,7 +2,7 @@
 // has no git commit. A file set is a manifest, one JSON document in the
 // canonical form of RFC 8785, and a tar file. The digest of the manifest pins
 // both, because the manifest holds the hash of the tar file and of each file.
-// The same content gives the same bytes.
+// The same content from the same producer gives the same bytes.
 //
 // Convert makes a file set from an archive of an untrusted client. Read checks
 // a manifest against its digest. Set.Unpack checks the tar file against the
@@ -92,9 +92,18 @@ func DefaultLimits() Limits {
 	}
 }
 
-// tar returns the largest size of a tar file with these limits.
+// tar returns the largest size of a tar file with these limits. It bounds each
+// term, so that no limit makes the sum negative.
 func (l Limits) tar() int64 {
-	return l.Content + int64(l.Entries)*maxEntryOverhead + endSize
+	const (
+		maxContent = 1 << 50
+		maxEntries = 1 << 30
+	)
+
+	content := min(max(l.Content, 0), maxContent)
+	entries := min(max(int64(l.Entries), 0), maxEntries)
+
+	return content + entries*maxEntryOverhead + endSize
 }
 
 // Set is a file set whose manifest passed every check. Only Convert and Read
@@ -162,12 +171,12 @@ func encode(p Producer, entries []entry, tar blobRef) ([]byte, error) {
 		list = append(list, manifestEntry{Size: &e.Size, Path: e.Path, Mode: e.Mode, SHA256: e.SHA256, Target: ""})
 	}
 
-	rawEntries, err := json.Marshal(list)
+	rawEntries, err := marshal(list)
 	if err != nil {
 		return nil, fmt.Errorf("encode the entries: %w", err)
 	}
 
-	raw, err := json.Marshal(manifest{
+	raw, err := marshal(manifest{
 		MediaType: mediaType, Producer: p, Entries: rawEntries, Mounts: []mount{}, Tar: tar,
 		SchemaVersion: schemaVersion,
 	})
@@ -183,12 +192,27 @@ func encode(p Producer, entries []entry, tar blobRef) ([]byte, error) {
 	return out, nil
 }
 
+// marshal writes "<", ">" and "&" as they are. json.Marshal writes six bytes for
+// each one, which the canonical form does not have.
+func marshal(v any) ([]byte, error) {
+	var buf bytes.Buffer
+
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+
+	if err := enc.Encode(v); err != nil {
+		return nil, fmt.Errorf("encode JSON: %w", err)
+	}
+
+	return buf.Bytes(), nil
+}
+
 // Read returns the file set whose manifest has the digest digest. It returns
 // ErrCorrupt for a manifest that does not match the digest, that breaks a rule
 // or that is not in the canonical form, and ErrLimit for a limit.
 func Read(raw []byte, digest string, l Limits) (*Set, error) {
 	if int64(len(raw)) > l.Manifest {
-		return nil, fmt.Errorf("%w: the manifest has more than %d bytes", ErrLimit, l.Manifest)
+		return nil, tooLargeManifest(l)
 	}
 
 	if digestOf(raw) != digest {
@@ -314,5 +338,18 @@ func (s *source) Read(p []byte) (int, error) {
 		s.err = err
 	}
 
-	return n, err //nolint:wrapcheck // A reader passes io.EOF on as it is.
+	return n, readError(err)
+}
+
+// readError wraps an error of a reader. io.EOF stays as it is, because a caller
+// can compare it with ==.
+func readError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, io.EOF):
+		return io.EOF
+	default:
+		return fmt.Errorf("read: %w", err)
+	}
 }
