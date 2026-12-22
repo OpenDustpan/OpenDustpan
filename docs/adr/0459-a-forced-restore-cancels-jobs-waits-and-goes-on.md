@@ -5,7 +5,7 @@ Status: proposed · 2026-12-22. The lead proposes it. The project owner did not 
 Changes:
 
 - Extends ADR 38 decision 5: the jobs, the wait, the hold of new changes, the skip, and the lock after the swap.
-- Changes ADR 213 decision 10, with option B of question 1: the server can set a manual lock, and its release needs `unit:write-forced`.
+- Changes ADR 213 decision 10: with option B of question 1, the server sets a manual lock, and its release needs unit:write-forced.
 
 ## Context
 
