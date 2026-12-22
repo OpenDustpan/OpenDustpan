@@ -18,7 +18,12 @@ type signInOriginCase struct {
 	headers map[string]string
 	name    string
 	body    string
-	want    int
+	want    signInOriginAnswer
+}
+
+// passes is the answer of a request that the check lets through.
+func passes() signInOriginAnswer {
+	return signInOriginAnswer{status: http.StatusNoContent, code: "", reason: ""}
 }
 
 // signInOriginCases returns the requests of TestPasswordSignInRefusesAnotherSite.
@@ -34,32 +39,32 @@ func signInOriginCases() []signInOriginCase {
 		{
 			name: "a text/plain request of another site",
 			body: jsonBody,
-			want: http.StatusUnauthorized,
+			want: fromOtherSite(),
 			headers: map[string]string{
 				"Content-Type": "text/plain", "Origin": evil, "Sec-Fetch-Site": "cross-site",
 			},
 		},
-		{name: "a URL-encoded form", body: jsonBody, want: http.StatusUnauthorized, headers: map[string]string{
+		{name: "a URL-encoded form", body: jsonBody, want: notJSON(), headers: map[string]string{
 			"Content-Type": "application/x-www-form-urlencoded",
 		}},
-		{name: "a multipart form", body: jsonBody, want: http.StatusUnauthorized, headers: map[string]string{
+		{name: "a multipart form", body: jsonBody, want: notJSON(), headers: map[string]string{
 			"Content-Type": "multipart/form-data; boundary=x",
 		}},
-		{name: "no media type", body: jsonBody, want: http.StatusUnauthorized, headers: map[string]string{}},
-		{name: "JSON from a foreign origin", body: jsonBody, want: http.StatusUnauthorized, headers: map[string]string{
+		{name: "no media type", body: jsonBody, want: notJSON(), headers: map[string]string{}},
+		{name: "JSON from a foreign origin", body: jsonBody, want: fromOtherSite(), headers: map[string]string{
 			"Content-Type": "application/json", "Origin": evil,
 		}},
-		{name: "JSON from the null origin", body: jsonBody, want: http.StatusUnauthorized, headers: map[string]string{
+		{name: "JSON from the null origin", body: jsonBody, want: fromOtherSite(), headers: map[string]string{
 			"Content-Type": "application/json", "Origin": "null",
 		}},
-		{name: "JSON marked cross-site", body: jsonBody, want: http.StatusUnauthorized, headers: map[string]string{
+		{name: "JSON marked cross-site", body: jsonBody, want: fromOtherSite(), headers: map[string]string{
 			"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site",
 		}},
-		{name: "JSON from the console", body: jsonBody, want: http.StatusNoContent, headers: map[string]string{
+		{name: "JSON from the console", body: jsonBody, want: passes(), headers: map[string]string{
 			"Content-Type": "application/json", "Origin": signInBase, "Sec-Fetch-Site": "same-origin",
 		}},
 		{
-			name: "JSON of a client that is not a browser", body: jsonBody, want: http.StatusNoContent,
+			name: "JSON of a client that is not a browser", body: jsonBody, want: passes(),
 			headers: map[string]string{"Content-Type": "application/json"},
 		},
 	}
@@ -67,7 +72,7 @@ func signInOriginCases() []signInOriginCase {
 
 // TestPasswordSignInRefusesAnotherSite proves the check against login CSRF at
 // the route of the password sign-in of a local user: a request that another
-// site can send gets the answer of a failed sign-in, no cookie, and spends no
+// site can send gets the answer of its own cause, no cookie, and spends no
 // unit of the password budget, also with the right password. A request of
 // the console or of a client that is not a browser signs in.
 func TestPasswordSignInRefusesAnotherSite(t *testing.T) {
@@ -88,21 +93,18 @@ func TestPasswordSignInRefusesAnotherSite(t *testing.T) {
 		rec := httptest.NewRecorder()
 		f.handler.ServeHTTP(rec, req)
 
-		if rec.Code != tc.want {
-			t.Fatalf("%s: answer = %d %s, want %d", tc.name, rec.Code, rec.Body.String(), tc.want)
-		}
+		if tc.want.status == http.StatusNoContent {
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("%s: answer = %d %s, want 204", tc.name, rec.Code, rec.Body.String())
+			}
 
-		if tc.want != http.StatusUnauthorized {
 			continue
 		}
 
-		if code := errorCodeOf(t, rec.Body.String()); code != "local-user.sign-in-failed" {
-			t.Fatalf("%s: code = %q, want the code of a failed sign-in", tc.name, code)
-		}
+		tc.want.check(t, tc.name, rec)
 
-		if len(rec.Result().Cookies()) != 0 || f.passwords.count() != before {
-			t.Fatalf("%s: the refusal set a cookie or spent the budget (%d to %d)", tc.name, before,
-				f.passwords.count())
+		if f.passwords.count() != before {
+			t.Fatalf("%s: the refusal spent the budget (%d to %d)", tc.name, before, f.passwords.count())
 		}
 	}
 }
@@ -131,22 +133,22 @@ func TestPasswordSignInOfAnotherSiteIsAudited(t *testing.T) {
 
 			f.handler.ServeHTTP(httptest.NewRecorder(), req)
 
-			want := 0
-			if tc.want == http.StatusUnauthorized {
-				want = 1
+			want := 1
+			if tc.want.status == http.StatusNoContent {
+				want = 0
 			}
 
-			if got := otherSiteEntries(t, f); got != want {
+			if got := otherSiteEntries(t, f, tc.want.reason); got != want {
 				t.Fatalf("denied sign-in entries = %d, want %d", got, want)
 			}
 		})
 	}
 }
 
-// otherSiteEntries counts the denied entries of a sign-in of another site in
-// the installation scope of f, whatever their subject, and fails t for an
-// entry whose subject is not the fixed sign-in route.
-func otherSiteEntries(t *testing.T, f accessFixture) int {
+// otherSiteEntries counts the denied entries of a sign-in with a reason that
+// starts with reason in the installation scope of f, whatever their subject,
+// and fails t for an entry whose subject is not the fixed sign-in route.
+func otherSiteEntries(t *testing.T, f accessFixture, reason string) int {
 	t.Helper()
 
 	n := 0
@@ -155,7 +157,7 @@ func otherSiteEntries(t *testing.T, f accessFixture) int {
 	for i := range entries {
 		e := &entries[i]
 		if e.Outcome == audit.OutcomeDenied && e.Action == session.ActionSignIn &&
-			strings.HasPrefix(e.Subject, "sign-in:") && strings.Contains(e.Reason, "another site") {
+			strings.HasPrefix(e.Subject, "sign-in:") && strings.HasPrefix(e.Reason, reason) {
 			if e.Subject != "sign-in:local" {
 				t.Errorf("denied sign-in entry with the subject %q, want the fixed route sign-in:local", e.Subject)
 			}
@@ -189,12 +191,12 @@ func TestPasswordSignInOfAnotherSiteHasABoundedAudit(t *testing.T) {
 		rec := httptest.NewRecorder()
 		f.handler.ServeHTTP(rec, req)
 
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("refusal %d = %d %s, want 401", i, rec.Code, rec.Body.String())
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("refusal %d = %d %s, want 403", i, rec.Code, rec.Body.String())
 		}
 	}
 
-	if got := otherSiteEntries(t, f); got != 1 {
+	if got := otherSiteEntries(t, f, fromOtherSite().reason); got != 1 {
 		t.Fatalf("denied sign-in entries after 50 refusals = %d, want 1", got)
 	}
 
@@ -206,7 +208,7 @@ func TestPasswordSignInOfAnotherSiteHasABoundedAudit(t *testing.T) {
 
 	f.handler.ServeHTTP(httptest.NewRecorder(), other)
 
-	if got := otherSiteEntries(t, f); got != 2 {
+	if got := otherSiteEntries(t, f, fromOtherSite().reason); got != 2 {
 		t.Fatalf("denied sign-in entries after a second client = %d, want 2", got)
 	}
 

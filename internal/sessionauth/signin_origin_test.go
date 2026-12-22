@@ -1,6 +1,7 @@
 package sessionauth_test
 
 import (
+	"errors"
 	"net/http"
 	"testing"
 
@@ -21,41 +22,49 @@ func TestSignInFromBodyRefusesAnotherSite(t *testing.T) {
 		cross = "cross-site"
 	)
 
+	var (
+		site  = sessionauth.ErrSignInOtherSite
+		media = sessionauth.ErrSignInMediaType
+	)
+
 	cases := []struct {
 		name    string
 		headers map[string]string
-		want    bool
+		want    error
 	}{
-		{"a form of text/plain", map[string]string{"Content-Type": "text/plain"}, false},
-		{"a form of text/plain with a charset", map[string]string{"Content-Type": "text/plain; charset=utf-8"}, false},
-		{"a URL-encoded form", map[string]string{"Content-Type": "application/x-www-form-urlencoded"}, false},
-		{"a multipart form", map[string]string{"Content-Type": "multipart/form-data; boundary=x"}, false},
-		{"no media type", map[string]string{}, false},
-		{"a media type that does not parse", map[string]string{"Content-Type": "application/json; ="}, false},
-		{"a JSON look-alike", map[string]string{"Content-Type": "application/json-seq"}, false},
-		{"JSON from a foreign origin", map[string]string{"Content-Type": json, "Origin": evil}, false},
-		{"JSON from the null origin", map[string]string{"Content-Type": json, "Origin": "null"}, false},
+		{"a form of text/plain", map[string]string{"Content-Type": "text/plain"}, media},
+		{"a form of text/plain with a charset", map[string]string{"Content-Type": "text/plain; charset=utf-8"}, media},
+		{"a URL-encoded form", map[string]string{"Content-Type": "application/x-www-form-urlencoded"}, media},
+		{"a multipart form", map[string]string{"Content-Type": "multipart/form-data; boundary=x"}, media},
+		{"no media type", map[string]string{}, media},
+		{"a media type that does not parse", map[string]string{"Content-Type": "application/json; ="}, media},
+		{"a JSON look-alike", map[string]string{"Content-Type": "application/json-seq"}, media},
+		{"JSON from a foreign origin", map[string]string{"Content-Type": json, "Origin": evil}, site},
+		{"JSON from the null origin", map[string]string{"Content-Type": json, "Origin": "null"}, site},
 		{"JSON from an origin with another port", map[string]string{
 			"Content-Type": json, "Origin": consoleOrigin + ":8443",
-		}, false},
-		{"JSON marked cross-site", map[string]string{"Content-Type": json, "Sec-Fetch-Site": cross}, false},
+		}, site},
+		{"JSON marked cross-site", map[string]string{"Content-Type": json, "Sec-Fetch-Site": cross}, site},
 		{"JSON from the console marked cross-site", map[string]string{
 			"Content-Type": json, "Origin": consoleOrigin, "Sec-Fetch-Site": cross,
-		}, false},
+		}, site},
 		{"text/plain from the console", map[string]string{
 			"Content-Type": "text/plain", "Origin": consoleOrigin, "Sec-Fetch-Site": "same-origin",
-		}, false},
+		}, media},
+		{"text/plain of another site", map[string]string{
+			"Content-Type": "text/plain", "Origin": evil, "Sec-Fetch-Site": cross,
+		}, site},
 		{"JSON from the console", map[string]string{
 			"Content-Type": json, "Origin": consoleOrigin, "Sec-Fetch-Site": "same-origin",
-		}, true},
+		}, nil},
 		{"JSON with a charset from the console", map[string]string{
 			"Content-Type": "application/json; charset=utf-8", "Origin": consoleOrigin,
-		}, true},
+		}, nil},
 		{"JSON marked same-origin with no origin", map[string]string{
 			"Content-Type": json, "Sec-Fetch-Site": "same-origin",
-		}, true},
-		{"JSON of a client that is not a browser", map[string]string{"Content-Type": json}, true},
-		{"JSON in upper case", map[string]string{"Content-Type": "APPLICATION/JSON"}, true},
+		}, nil},
+		{"JSON of a client that is not a browser", map[string]string{"Content-Type": json}, nil},
+		{"JSON in upper case", map[string]string{"Content-Type": "APPLICATION/JSON"}, nil},
 	}
 
 	var none session.Match
@@ -67,8 +76,8 @@ func TestSignInFromBodyRefusesAnotherSite(t *testing.T) {
 			t.Parallel()
 
 			r := request(t, http.MethodPost, "", tc.headers)
-			if got := c.SignInFromBody(r); got != tc.want {
-				t.Fatalf("SignInFromBody = %t, want %t", got, tc.want)
+			if got := c.SignInFromBody(r); !errors.Is(got, tc.want) {
+				t.Fatalf("SignInFromBody = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -84,15 +93,16 @@ func TestSignInFromBodyReadsTheFirstMediaType(t *testing.T) {
 	var none session.Match
 
 	c := newChecker(t, &fakeSessions{err: nil, match: none, calls: 0})
+	media := sessionauth.ErrSignInMediaType
 
 	for _, tc := range []struct {
 		name  string
 		types []string
-		want  bool
+		want  error
 	}{
-		{name: "JSON first", types: []string{"application/json", "text/plain"}, want: true},
-		{name: "text/plain first", types: []string{"text/plain", "application/json"}, want: false},
-		{name: "joined by fetch", types: []string{"application/json, text/plain"}, want: false},
+		{name: "JSON first", types: []string{"application/json", "text/plain"}, want: nil},
+		{name: "text/plain first", types: []string{"text/plain", "application/json"}, want: media},
+		{name: "joined by fetch", types: []string{"application/json, text/plain"}, want: media},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -102,8 +112,8 @@ func TestSignInFromBodyReadsTheFirstMediaType(t *testing.T) {
 				r.Header.Add("Content-Type", v)
 			}
 
-			if got := c.SignInFromBody(r); got != tc.want {
-				t.Fatalf("SignInFromBody with %q = %t, want %t", tc.types, got, tc.want)
+			if got := c.SignInFromBody(r); !errors.Is(got, tc.want) {
+				t.Fatalf("SignInFromBody with %q = %v, want %v", tc.types, got, tc.want)
 			}
 		})
 	}
@@ -120,22 +130,27 @@ func TestSignInFromOriginRefusesAnotherSite(t *testing.T) {
 		cross = "cross-site"
 	)
 
+	var (
+		site  = sessionauth.ErrSignInOtherSite
+		media = sessionauth.ErrSignInMediaType
+	)
+
 	cases := []struct {
 		name    string
 		headers map[string]string
-		want    bool
+		want    error
 	}{
-		{"a foreign origin", map[string]string{"Origin": evil}, false},
-		{"the null origin", map[string]string{"Origin": "null"}, false},
-		{"an origin with another port", map[string]string{"Origin": consoleOrigin + ":8443"}, false},
-		{"marked cross-site", map[string]string{"Sec-Fetch-Site": cross}, false},
-		{"the console marked cross-site", map[string]string{"Origin": consoleOrigin, "Sec-Fetch-Site": cross}, false},
+		{"a foreign origin", map[string]string{"Origin": evil}, site},
+		{"the null origin", map[string]string{"Origin": "null"}, site},
+		{"an origin with another port", map[string]string{"Origin": consoleOrigin + ":8443"}, site},
+		{"marked cross-site", map[string]string{"Sec-Fetch-Site": cross}, site},
+		{"the console marked cross-site", map[string]string{"Origin": consoleOrigin, "Sec-Fetch-Site": cross}, site},
 		{"text/plain of another site", map[string]string{
 			"Content-Type": "text/plain", "Origin": evil, "Sec-Fetch-Site": cross,
-		}, false},
-		{"the console with no body", map[string]string{"Origin": consoleOrigin, "Sec-Fetch-Site": "same-origin"}, true},
-		{"the console with text/plain", map[string]string{"Content-Type": "text/plain", "Origin": consoleOrigin}, true},
-		{"a client that is not a browser", map[string]string{}, true},
+		}, site},
+		{"the console with no body", map[string]string{"Origin": consoleOrigin, "Sec-Fetch-Site": "same-origin"}, nil},
+		{"the console with text/plain", map[string]string{"Content-Type": "text/plain", "Origin": consoleOrigin}, nil},
+		{"a client that is not a browser", map[string]string{}, nil},
 	}
 
 	var none session.Match
@@ -147,8 +162,8 @@ func TestSignInFromOriginRefusesAnotherSite(t *testing.T) {
 			t.Parallel()
 
 			r := request(t, http.MethodPost, "", tc.headers)
-			if got := c.SignInFromOrigin(r); got != tc.want {
-				t.Fatalf("SignInFromOrigin = %t, want %t", got, tc.want)
+			if got := c.SignInFromOrigin(r); !errors.Is(got, tc.want) {
+				t.Fatalf("SignInFromOrigin = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -163,11 +178,13 @@ func TestSignInChecksOfANilCheckerRefuse(t *testing.T) {
 
 	headers := map[string]string{"Content-Type": "application/json", "Origin": consoleOrigin}
 
-	if c.SignInFromBody(request(t, http.MethodPost, "", headers)) {
-		t.Fatal("SignInFromBody of a nil checker = true, want false")
+	err := c.SignInFromBody(request(t, http.MethodPost, "", headers))
+	if !errors.Is(err, sessionauth.ErrSignInOtherSite) {
+		t.Fatalf("SignInFromBody of a nil checker = %v, want a refusal", err)
 	}
 
-	if c.SignInFromOrigin(request(t, http.MethodPost, "", headers)) {
-		t.Fatal("SignInFromOrigin of a nil checker = true, want false")
+	err = c.SignInFromOrigin(request(t, http.MethodPost, "", headers))
+	if !errors.Is(err, sessionauth.ErrSignInOtherSite) {
+		t.Fatalf("SignInFromOrigin of a nil checker = %v, want a refusal", err)
 	}
 }

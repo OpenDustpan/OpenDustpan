@@ -1,7 +1,11 @@
 package errcode
 
-// Codes of a sign-in with a password at a directory.
+// Codes of a sign-in.
 const (
+	// SignInOtherSite means that the sign-in request comes from another site: its
+	// Origin is not an allowed origin of the console, or the browser marked it as
+	// cross-site. It tells nothing about the person.
+	SignInOtherSite = "sign-in.other-site"
 	// SignInFailed means that the user name or the password is wrong, or that the
 	// person cannot sign in now. The answer tells nothing more, so it does not
 	// tell that a user exists.
@@ -22,6 +26,11 @@ func signInSpecs() []Spec {
 		{
 			Code:    SignInFailed,
 			Meaning: "the user name or the password is wrong, or the person cannot sign in now",
+			Args:    nil,
+		},
+		{
+			Code:    SignInOtherSite,
+			Meaning: "the sign-in request comes from another site: open the server at its public URL",
 			Args:    nil,
 		},
 		{

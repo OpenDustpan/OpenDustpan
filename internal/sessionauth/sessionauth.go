@@ -43,6 +43,17 @@ var (
 	ErrCSRF      = fmt.Errorf("%w: the X-Dustpan-CSRF header is missing or wrong", identity.ErrDenied)
 )
 
+// Errors of the check against login CSRF. The request carries no credential
+// yet, so neither one is a denial of a principal.
+var (
+	// ErrSignInOtherSite reports a sign-in request that comes from another
+	// site, by its Origin or its Sec-Fetch-Site header.
+	ErrSignInOtherSite = errors.New("the sign-in request comes from another site")
+	// ErrSignInMediaType reports a sign-in request whose body is not
+	// application/json.
+	ErrSignInMediaType = errors.New("the body of the sign-in request is not application/json")
+)
+
 // errNoSessions reports a Checker with no session service.
 var errNoSessions = errors.New("sessionauth: no session service")
 
@@ -186,34 +197,39 @@ func (c *Checker) Now() time.Time {
 	return time.Now().UTC()
 }
 
-// SignInFromBody reports whether a sign-in that starts a session from the
+// SignInFromBody returns nil when a sign-in that starts a session from the
 // body of r may come from where it comes from. It is the check against login
 // CSRF: another site must not sign the browser of a visitor in to an account
 // of the attacker. The request has no session cookie yet, so Authenticate
 // does not check it. The route calls this check before any store or
 // directory call, and refuses a request that fails it.
 //
+//   - The Origin header, when present, must be an allowed origin. "null" is
+//     not one.
+//   - The Sec-Fetch-Site header, when present, must not be cross-site.
 //   - The media type of the body must be application/json. A form of another
 //     site can send only text/plain, application/x-www-form-urlencoded or
 //     multipart/form-data without a CORS preflight, and the server answers
 //     no preflight.
-//   - The Origin header, when present, must be an allowed origin. "null" is
-//     not one.
-//   - The Sec-Fetch-Site header, when present, must not be cross-site.
 //
-// A request with neither header comes from a client that is not a browser,
+// It returns ErrSignInOtherSite for the first two, and ErrSignInMediaType for
+// the last one. A request with neither header comes from a client that is not a browser,
 // for example curl, and passes when its media type is JSON. A nil Checker
 // refuses every request: SignInFromOrigin refuses it.
-func (c *Checker) SignInFromBody(r *http.Request) bool {
-	mediaType, _, err := mime.ParseMediaType(apidesc.Header(r, "Content-Type"))
-	if err != nil || mediaType != jsonMediaType {
-		return false
+func (c *Checker) SignInFromBody(r *http.Request) error {
+	if err := c.SignInFromOrigin(r); err != nil {
+		return err
 	}
 
-	return c.SignInFromOrigin(r)
+	mediaType, _, err := mime.ParseMediaType(apidesc.Header(r, "Content-Type"))
+	if err != nil || mediaType != jsonMediaType {
+		return ErrSignInMediaType
+	}
+
+	return nil
 }
 
-// SignInFromOrigin reports whether a sign-in step that takes no body may come
+// SignInFromOrigin returns nil when a sign-in step that takes no body may come
 // from where it comes from. It is the part of SignInFromBody that does not
 // read the media type: the start of a passkey sign-in takes no body, so a
 // client can send it with no Content-Type.
@@ -222,18 +238,22 @@ func (c *Checker) SignInFromBody(r *http.Request) bool {
 //     not one.
 //   - The Sec-Fetch-Site header, when present, must not be cross-site.
 //
-// A nil Checker refuses every request.
-func (c *Checker) SignInFromOrigin(r *http.Request) bool {
+// Each refusal is ErrSignInOtherSite. A nil Checker refuses every request.
+func (c *Checker) SignInFromOrigin(r *http.Request) error {
 	// Fail closed: a route that has no checker refuses the sign-in.
 	if c == nil {
-		return false
+		return ErrSignInOtherSite
 	}
 
 	if origin := apidesc.Header(r, "Origin"); origin != "" && !slices.Contains(c.origins, origin) {
-		return false
+		return ErrSignInOtherSite
 	}
 
-	return apidesc.Header(r, "Sec-Fetch-Site") != "cross-site"
+	if apidesc.Header(r, "Sec-Fetch-Site") == "cross-site" {
+		return ErrSignInOtherSite
+	}
+
+	return nil
 }
 
 // jsonMediaType is the only media type of the body of a sign-in.

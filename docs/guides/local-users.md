@@ -191,8 +191,12 @@ another site cannot sign your browser in to an account of the attacker. The
 request must have the media type `application/json`. When the browser sends
 an `Origin` header, it must be one of the allowed origins of the console.
 When the browser sends `Sec-Fetch-Site`, it must not be `cross-site`. A
-request that fails this check gets the same `401` answer before the server
-reads the store, and spends no unit of the password budget. A client that is
+request from another site gets `403` with the code `sign-in.other-site`. Open
+the server at its public URL then. A request with another media type gets
+`415` with the code `request.content-type-unsupported`. The server gives both
+answers before it reads the store, and they spend no unit of the password
+budget. The log of the server and the audit entry `session:sign-in` name the
+public URL. A client that is
 not a browser, for example curl, sends neither header and passes with the
 JSON media type.
 
