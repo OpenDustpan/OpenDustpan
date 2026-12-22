@@ -11,7 +11,7 @@
 
 ## 2. Side effects
 
-- [x] 2.1 No request flow changes, so the round-trip budgets stay. This version adds a test and changes no other code.
+- [x] 2.1 This version changes no request flow; #5619 updated the budgets of a restore. It adds a test and changes no other code.
 
 ## 3. Definition of done
 
