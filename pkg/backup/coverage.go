@@ -65,6 +65,7 @@ var ControlTables = []string{
 // EmptiedTables lists the tables of the schema that a backup leaves out and
 // a restore leaves empty: the replay records of the Idempotency-Key header and
 // the server key of their fingerprints, the heartbeats of the workers, the
+// expired claims that the store can check again against those heartbeats, the
 // reset codes and set-up codes of local users, the open passkey ceremonies,
 // the pending sign-ins and the recovery codes of a second factor,
 // the job tokens, the place of the walk of the job artifact sweep, the event
@@ -74,7 +75,8 @@ var ControlTables = []string{
 // the time of the restore. A ceremony lives 300 seconds, and a restore that
 // brought one back would let an old challenge work again. A
 // heartbeat describes the workers that run now, and the next beat of a worker
-// makes its row again. A replay record answers for the state
+// makes its row again. The count of the expiries of an operation stays in its
+// row, so an expired claim that a restore drops still counts. A replay record answers for the state
 // at the time of the first request, so a replay after a restore of older state
 // would answer for state that the restore removed. A restored job token would
 // let a runner of an old job authenticate again. The place of the walk of the
@@ -102,6 +104,7 @@ var ControlTables = []string{
 var EmptiedTables = []string{
 	"agent_connection_pending",
 	"agent_probes",
+	TableDurableExpiries,
 	TableDurableHeartbeats,
 	TableFirstAdministratorCodes,
 	TableGateBreakGlassPasses,

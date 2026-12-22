@@ -646,6 +646,16 @@ CREATE TABLE durable_operations (
         CHECK (json_valid(required_labels) AND json_type(required_labels) = 'object')
 ) STRICT;
 
+-- The expired claims that durable_operations.expiries counts, so that a later
+-- heartbeat of the owner can take one back.
+CREATE TABLE durable_expiries (
+    operation_id  TEXT    NOT NULL REFERENCES durable_operations (id) ON DELETE CASCADE,
+    claim_token   INTEGER NOT NULL,
+    owner         TEXT    NOT NULL,
+    expired_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (operation_id, claim_token)
+) STRICT;
+
 CREATE TABLE durable_steps (
     operation_id TEXT    NOT NULL REFERENCES durable_operations (id) ON DELETE CASCADE,
     name         TEXT    NOT NULL,

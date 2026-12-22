@@ -57,8 +57,9 @@ var (
 	// ErrStepPanic reports a step that panicked.
 	ErrStepPanic = errors.New("durable operation step panicked")
 	// ErrDeferred reports an attempt that the runner released without a
-	// failure because a step error matched RunnerConfig.Deferred. RunOnce
-	// returns it, and Run waits the claim backoff before the next claim.
+	// failure because a step error matched RunnerConfig.Deferred, or because
+	// the database could not be reached. RunOnce returns it, and Run waits the
+	// claim backoff before the next claim.
 	ErrDeferred = errors.New("durable operation deferred")
 	// errStepsDone stops the renewal after the last step.
 	errStepsDone = errors.New("steps done")
@@ -127,8 +128,9 @@ type RunnerConfig struct {
 	// It counts step errors only: a release or a takeover does not count.
 	MaxAttempts int
 	// ExpiryLimit is the number of holders that may stop without an end
-	// write. At a claim that reaches it, the runner ends the operation
-	// failed.
+	// write. At a claim that reaches it, the store checks each expiry again
+	// (Store.RecheckExpiries), and the runner ends the operation failed when
+	// the count still reaches the limit.
 	ExpiryLimit int
 	// DeadlineReleaseLimit is the number of releases in a row that a holder
 	// may make because it could not renew its claim in time. A renewal that
@@ -150,7 +152,9 @@ type RunnerConfig struct {
 	// the operation must wait and not fail, for example because the
 	// installation is in maintenance mode. The runner then releases the claim
 	// with no failure, so the attempt does not count toward MaxAttempts, and
-	// waits the claim backoff before it claims again. Nil defers nothing.
+	// waits the claim backoff before it claims again. Every runner also
+	// defers a step error that wraps namespace.ErrUnreachable, unless
+	// Permanent marked it. Nil defers nothing more.
 	Deferred func(err error) bool
 	// StopOnRenewalError stops the step at the first renewal that fails,
 	// with the rules of a stop near the end of the lease: the runner
@@ -425,7 +429,7 @@ func (r *Runner) runHeld(ctx context.Context, op Operation, claimedAt time.Time)
 		slog.Int("attempt", op.Attempt), slog.String("owner", r.cfg.Owner))
 	claim := op.Claim
 
-	if done, err := r.check(ctx, op, log); done {
+	if done, err := r.check(ctx, &op, log); done {
 		return err
 	}
 
@@ -466,7 +470,7 @@ func (r *Runner) runHeld(ctx context.Context, op Operation, claimedAt time.Time)
 		// After a cancel, Release ends the operation canceled. At shutdown,
 		// it returns the operation to pending for another instance.
 		r.release(ctx, claim, log)
-	case stepErr != nil && r.cfg.Deferred != nil && r.cfg.Deferred(stepErr):
+	case stepErr != nil && r.defers(stepErr):
 		log.InfoContext(ctx, "durable operation deferred", slog.String("error", ErrorClass(stepErr)))
 		r.release(ctx, claim, log)
 
@@ -480,21 +484,90 @@ func (r *Runner) runHeld(ctx context.Context, op Operation, claimedAt time.Time)
 	return nil
 }
 
+// defers reports whether the step error err gives the attempt back with no
+// count: the Deferred function of the runner matches it, or the database could
+// not be reached. A database that answers too late, or that has no free
+// connection, does not match: that error counts, so an operation that always
+// meets it ends. A permanent error of a gap does not match either: the step
+// already decided the end of its own records, and a new attempt would find
+// them ended.
+func (r *Runner) defers(err error) bool {
+	if r.cfg.Deferred != nil && r.cfg.Deferred(err) {
+		return true
+	}
+
+	return errors.Is(err, namespace.ErrUnreachable) && !isPermanent(err)
+}
+
+// recheckExpiries sets the count of the expiries of op that stays when op
+// reached ExpiryLimit. Before the runner ends an operation because of its
+// expiries, the store checks each one again: a holder that lived through a
+// database gap can write its heartbeat after the takeover that counted it.
+func (r *Runner) recheckExpiries(ctx context.Context, op *Operation, log *slog.Logger) error {
+	if op.Expiries < r.cfg.ExpiryLimit {
+		return nil
+	}
+
+	wctx, cancel := r.writeContext(ctx)
+	defer cancel()
+
+	left, err := r.cfg.Store.RecheckExpiries(wctx, op.Claim)
+	if err != nil {
+		return fmt.Errorf("check the expiries again: %w", err)
+	}
+
+	if left < op.Expiries {
+		log.InfoContext(ctx, "durable operation expiries do not count: the holders lived through a gap",
+			slog.Int("expiries_before", op.Expiries), slog.Int("expiries", left))
+	}
+
+	op.Expiries = left
+
+	return nil
+}
+
+// endUnchecked ends the attempt of op whose expiries the store could not check
+// again. An expiry that nobody checked must not end the operation, so the
+// attempt ends as after a step error: a gap gives it back with no count, and
+// any other error counts as a failure, so MaxAttempts bounds the retries.
+func (r *Runner) endUnchecked(ctx context.Context, op Operation, err error, log *slog.Logger) error {
+	switch {
+	case errors.Is(err, ErrClaimLost):
+		log.WarnContext(ctx, "durable operation claim lost; another instance can own the operation")
+
+		return nil
+	case r.defers(err):
+		log.InfoContext(ctx, "durable operation deferred", slog.String("error", ErrorClass(err)))
+		r.release(ctx, op.Claim, log)
+
+		return ErrDeferred
+	default:
+		r.fail(ctx, op.Claim, op, err, log)
+
+		return nil
+	}
+}
+
 // check ends the attempt before any step when op cannot run here: too many
 // holders stopped, its version is outside the versions of this binary, or
 // it has a recorded step that its kind does not define. done is true when
-// check ended the attempt.
-func (r *Runner) check(ctx context.Context, op Operation, log *slog.Logger) (bool, error) {
+// check ended the attempt. check updates the expiries of op when the store
+// checked them again.
+func (r *Runner) check(ctx context.Context, op *Operation, log *slog.Logger) (bool, error) {
 	spec := r.kinds[op.Kind]
+
+	if err := r.recheckExpiries(ctx, op, log); err != nil {
+		return true, r.endUnchecked(ctx, *op, err, log)
+	}
 
 	switch {
 	case op.Expiries >= r.cfg.ExpiryLimit:
-		r.fail(ctx, op.Claim, op, Permanent(fmt.Errorf("%w: %d holders stopped, and the limit is %d",
+		r.fail(ctx, op.Claim, *op, Permanent(fmt.Errorf("%w: %d holders stopped, and the limit is %d",
 			ErrExpiryLimit, op.Expiries, r.cfg.ExpiryLimit)), log)
 
 		return true, nil
 	case op.DeadlineReleases >= r.cfg.DeadlineReleaseLimit:
-		r.fail(ctx, op.Claim, op, Permanent(fmt.Errorf("%w: %d releases in a row, and the limit is %d",
+		r.fail(ctx, op.Claim, *op, Permanent(fmt.Errorf("%w: %d releases in a row, and the limit is %d",
 			ErrDeadlineReleaseLimit, op.DeadlineReleases, r.cfg.DeadlineReleaseLimit)), log)
 
 		return true, nil
@@ -506,7 +579,7 @@ func (r *Runner) check(ctx context.Context, op Operation, log *slog.Logger) (boo
 		return true, fmt.Errorf("%w: operation %s has version %d, and this binary runs %d to %d",
 			ErrNewerVersion, op.ID, op.Version, spec.MinVersion, spec.Version)
 	case op.Version < spec.MinVersion:
-		r.fail(ctx, op.Claim, op, Permanent(fmt.Errorf("%w: version %d, and this binary runs %d to %d",
+		r.fail(ctx, op.Claim, *op, Permanent(fmt.Errorf("%w: version %d, and this binary runs %d to %d",
 			ErrOlderVersion, op.Version, spec.MinVersion, spec.Version)), log)
 
 		return true, nil
@@ -514,7 +587,7 @@ func (r *Runner) check(ctx context.Context, op Operation, log *slog.Logger) (boo
 
 	for _, rec := range op.Steps {
 		if !slices.ContainsFunc(spec.Steps, func(s Step) bool { return s.Name == rec.Name }) {
-			r.fail(ctx, op.Claim, op, Permanent(fmt.Errorf(
+			r.fail(ctx, op.Claim, *op, Permanent(fmt.Errorf(
 				"%w: step %q of kind %q version %d, and this binary runs versions %d to %d", ErrUnknownStep,
 				rec.Name, op.Kind, op.Version, spec.MinVersion, spec.Version,
 			)), log)

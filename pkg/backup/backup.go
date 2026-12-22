@@ -74,6 +74,7 @@ const (
 // block with the lease tables, but a restore keeps its live rows: see
 // ControlTables.
 const (
+	TableDurableExpiries   = "durable_expiries"
 	TableDurableHeartbeats = "durable_heartbeats"
 	// TableFirstAdministratorCodes holds the digest of the one open code of
 	// the first administrator. A backup leaves it out and a restore empties

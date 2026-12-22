@@ -490,7 +490,7 @@ func pgControlTables() []pgCopyTable {
 			table: backup.TableDurableOperations,
 			columns: []string{
 				"id", "start_key", "kind", "input", pgColVersion, "state", "attempt", "expiries",
-				"deadline_releases", "failures", "last_error", "claim_owner", "claim_token",
+				"deadline_releases", "failures", "last_error", "claim_owner", pgColClaimToken,
 				"claim_expires_at_ms", "cancel_requested",
 				"cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms", "required_labels",
 			},
@@ -672,6 +672,18 @@ func pgSessionKeyTables() []pgCopyTable {
 	}
 }
 
+// pgColClaimToken is the column that holds the token of a claim.
+const pgColClaimToken = "claim_token"
+
+// pgDurableExpiries is the emptied table of the counted expiries.
+func pgDurableExpiries() pgCopyTable {
+	return pgCopyTable{
+		table:   backup.TableDurableExpiries,
+		columns: []string{pgColOperationID, pgColClaimToken, pgColOwner, "expired_at_ms"},
+		orderBy: []string{pgColOperationID, pgColClaimToken},
+	}
+}
+
 // pgEmptiedBaseTables lists the emptied tables that are not claim tables.
 func pgEmptiedBaseTables() []pgCopyTable {
 	return []pgCopyTable{
@@ -688,6 +700,7 @@ func pgEmptiedBaseTables() []pgCopyTable {
 			columns: []string{"id", "wrapped_key", pgColWrapperID},
 			orderBy: []string{"id"},
 		},
+		pgDurableExpiries(),
 		{
 			table:   backup.TableDurableHeartbeats,
 			columns: []string{pgColOwner, pgColAtMs, "lease_ms"},
@@ -725,7 +738,7 @@ func pgEmptiedBaseTables() []pgCopyTable {
 			table: backup.TableJobTokens,
 			columns: []string{
 				pgColDigest, pgColNamespaceID, "starter_id", pgColJobID, "unit_tool",
-				pgColUnitID, "claim_operation", "claim_token", pgColExpiresAtMs, pgColCreatedAtMs,
+				pgColUnitID, "claim_operation", pgColClaimToken, pgColExpiresAtMs, pgColCreatedAtMs,
 			},
 			orderBy: []string{"digest"},
 		},

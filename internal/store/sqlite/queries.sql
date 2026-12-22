@@ -3679,6 +3679,26 @@ SET state = ?, attempt = ?, expiries = ?, deadline_releases = ?, failures = ?, l
     claim_expires_at_ms = ?, cancel_requested = ?, cancel_requested_at_ms = ?, not_before_ms = ?, updated_at_ms = ?
 WHERE id = ?;
 
+-- name: CountDurableHeartbeatAfter :one
+-- Counts the heartbeat of the owner when its time is after the expiry of a
+-- claim: 1 when the owner lived past the expiry, else 0.
+SELECT COUNT(*) FROM durable_heartbeats
+WHERE owner = sqlc.arg('owner') AND at_ms > sqlc.arg('expired_at_ms');
+
+-- name: InsertDurableExpiry :exec
+-- Keeps an expired claim that a takeover counts.
+INSERT INTO durable_expiries (operation_id, claim_token, owner, expired_at_ms)
+VALUES (sqlc.arg('operation_id'), sqlc.arg('claim_token'), sqlc.arg('owner'), sqlc.arg('expired_at_ms'));
+
+-- name: DeleteRefutedDurableExpiries :execrows
+-- Deletes the counted expiries of one operation whose owner wrote a heartbeat
+-- after the expiry: that instance lived through a gap.
+DELETE FROM durable_expiries
+WHERE operation_id = sqlc.arg('operation_id') AND EXISTS (
+    SELECT 1 FROM durable_heartbeats AS h
+    WHERE h.owner = durable_expiries.owner AND h.at_ms > durable_expiries.expired_at_ms
+);
+
 -- name: ListDurableSteps :many
 SELECT name, result, done_at_ms FROM durable_steps WHERE operation_id = ? ORDER BY seq;
 

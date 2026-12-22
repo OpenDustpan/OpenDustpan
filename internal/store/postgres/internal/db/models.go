@@ -304,6 +304,13 @@ type DriftResult struct {
 	ResourcesJson string
 }
 
+type DurableExpiry struct {
+	OperationID string
+	ClaimToken  int64
+	Owner       string
+	ExpiredAtMs int64
+}
+
 type DurableHeartbeat struct {
 	Owner   string
 	AtMs    int64

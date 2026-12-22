@@ -70,7 +70,11 @@ type Store interface {
 	// The claim sets the state to running, increments the token and the
 	// attempt, records req.Owner, and sets the expiry to now plus req.Lease.
 	// A claim of a running operation whose claim expired also increments
-	// Expiries.
+	// Expiries, unless the store holds a heartbeat of the owner of the
+	// expired claim with a time after the expiry: that instance lived through
+	// a gap and did not crash. The store reads the heartbeat in the
+	// transaction of the claim. It keeps the owner and the expiry of each
+	// claim that it counts, for RecheckExpiries.
 	// An operation with an expired claim and a requested cancel ends
 	// canceled instead, and Claim looks for another one, unless
 	// req.TakeCanceled is true: then the claim takes it like any expired
@@ -139,6 +143,16 @@ type Store interface {
 	// with its cancel until the claim expires, and a Claim with
 	// TakeCanceled then gives it to a holder that ends both.
 	GiveBack(ctx context.Context, c Claim) error
+
+	// RecheckExpiries checks again each expiry that Expiries of the operation
+	// of c counts, and returns the count that stays. An expiry does not stay
+	// when the store now holds a heartbeat of the owner of the expired claim
+	// with a time after the expiry: the owner wrote it after the takeover. The
+	// store takes such an expiry from Expiries, so that it never counts again.
+	// A holder calls it before it ends an operation because of its expiries.
+	// It returns ErrClaimLost when c is not the live claim. A requested cancel
+	// changes nothing here. On an error it changes nothing.
+	RecheckExpiries(ctx context.Context, c Claim) (int, error)
 
 	// Cancel stops the operation id. A pending operation ends canceled at
 	// once. A running operation records the request. Its holder then gets

@@ -165,6 +165,8 @@ type devLiveState struct {
 	order *orderLog
 	// appendErr fails the audit appends after the swap.
 	appendErr error
+	// finishErr fails the end write of a restore.
+	finishErr error
 
 	stageOpts []backup.StageOptions
 	strips    []backup.DevStripMode
@@ -2156,7 +2158,7 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 		decisions:     nil,
 		dev: devLiveState{
 			kind: installation.KindProduction, kindErr: nil, detect: emptyReport(), remove: emptyReport(),
-			stripErr: map[backup.DevStripMode]error{}, expiredLeases: 0, order: nil, appendErr: nil,
+			stripErr: map[backup.DevStripMode]error{}, expiredLeases: 0, order: nil, appendErr: nil, finishErr: nil,
 			stageOpts: nil, strips: nil, records: nil, appends: nil, discards: 0,
 		},
 		ops:        durabletest.NewMem().Store(),

@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // FormatVersion is the manifest format number of the portable format. Check
@@ -856,7 +857,7 @@ func (s *Service) failEnded(ctx context.Context) {
 // files records its attempt on the backups row in the same fenced transaction
 // that records this step, so the database decides which attempt counts. A
 // stop of the runner (the context ends, the claim moves or a cancel wins)
-// returns with no write to the row: the next claim runs the step again. Any
+// and a database that cannot be reached return with no write to the row: the next claim runs the step again. Any
 // other error marks the row failed with the fence of this claim and ends the
 // operation.
 func (s *Service) stepWrite(ctx context.Context, sc durable.StepContext) ([]byte, error) {
@@ -893,7 +894,10 @@ func (s *Service) stepWrite(ctx context.Context, sc durable.StepContext) ([]byte
 		return nil, nil
 	}
 
-	if ctx.Err() != nil || errors.Is(backupErr, durable.ErrClaimLost) || errors.Is(backupErr, durable.ErrCanceled) {
+	// A database gap is no failure of the backup: the row stays running, and
+	// the next claim runs the step again.
+	if ctx.Err() != nil || errors.Is(backupErr, durable.ErrClaimLost) || errors.Is(backupErr, durable.ErrCanceled) ||
+		errors.Is(backupErr, namespace.ErrUnreachable) {
 		return nil, backupErr
 	}
 
@@ -966,7 +970,8 @@ func (s *Service) clearPartial(ctx context.Context, p attemptPrefix) error {
 // failRow marks backup id failed under fence and returns the error that ends
 // operation: the backup error as a permanent error, or the error of the write
 // when the claim is lost or the operation is canceled, which the runner reads
-// as a stop. A failed row keeps the attempt that it holds: the finish commit
+// as a stop, or when the database cannot be reached, which defers the step. A failed row keeps the attempt that it
+// holds: the finish commit
 // compares the attempt only for a row that reads succeeded, so this call
 // passes none.
 func (s *Service) failRow(ctx context.Context, fence durable.StepFence, id ID, backupErr error) error {
@@ -977,6 +982,10 @@ func (s *Service) failRow(ctx context.Context, fence durable.StepFence, id ID, b
 		return durable.Permanent(backupErr)
 	case errors.Is(finishErr, durable.ErrClaimLost), errors.Is(finishErr, durable.ErrCanceled):
 		return finishErr
+	case errors.Is(finishErr, namespace.ErrUnreachable):
+		// The row still runs and nothing recorded its end, so the operation
+		// must not end. The next claim runs the step again.
+		return fmt.Errorf("mark backup %s failed: %w", id, finishErr)
 	default:
 		return durable.Permanent(errors.Join(backupErr, fmt.Errorf("mark backup %s failed: %w", id, finishErr)))
 	}
@@ -1105,8 +1114,9 @@ func (s *Service) writeFinishPointer(
 }
 
 // commitFinishAttempt commits the row and the step record in one fenced
-// transaction. A lost claim or a cancel ends the step; any other finish
-// error is permanent.
+// transaction. A lost claim or a cancel ends the step, and a database that
+// cannot be reached lets the next claim run it again. Any other finish error is
+// permanent.
 func (s *Service) commitFinishAttempt(ctx context.Context, fence durable.StepFence, id ID, prefix attemptPrefix) error {
 	_, finishErr := s.registry.FinishBackup(ctx, fence, id, StateSucceeded, "", s.now().UTC(), prefix.attempt)
 
@@ -1115,6 +1125,10 @@ func (s *Service) commitFinishAttempt(ctx context.Context, fence durable.StepFen
 		return nil
 	case errors.Is(finishErr, durable.ErrClaimLost), errors.Is(finishErr, durable.ErrCanceled):
 		return finishErr
+	case errors.Is(finishErr, namespace.ErrUnreachable):
+		// The database cannot be reached. The next claim runs the step again
+		// and commits, or finds the step recorded.
+		return fmt.Errorf("finish backup %s: %w", id, finishErr)
 	default:
 		return durable.Permanent(fmt.Errorf("finish backup %s: %w", id, finishErr))
 	}

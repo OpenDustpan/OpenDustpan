@@ -91,7 +91,8 @@ type Operation struct {
 	// Expiries is the number of claims that took the operation over after
 	// the claim before them expired: the number of holders that stopped
 	// without an end write. A release, a retry and a first claim do not
-	// count.
+	// count. An expiry whose holder wrote a heartbeat after it does not count
+	// either: that holder lived through a gap.
 	Expiries int
 	// DeadlineReleases is the number of releases in a row that the holder
 	// made because it could not renew its claim in time: the store did not

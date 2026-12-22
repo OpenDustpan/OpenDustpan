@@ -415,6 +415,14 @@ func durablePaths() []controlPath {
 			}),
 		},
 		{
+			name: "check durable expiries again", openReason: "",
+			prepare: claimedControl(func(ctx context.Context, s ControlStore, c durable.Claim) error {
+				_, err := s.Durable.RecheckExpiries(ctx, c)
+
+				return err
+			}),
+		},
+		{
 			name: "record durable step", openReason: "",
 			prepare: claimedControl(func(ctx context.Context, s ControlStore, c durable.Claim) error {
 				return s.Durable.RecordStep(ctx, c.Step("first"), nil)

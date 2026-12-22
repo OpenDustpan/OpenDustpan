@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -204,9 +205,11 @@ func (s *RestoreService) guarded(body restoreStepFunc) durable.StepFunc {
 
 // deferredRestoreError keeps the step guard and the runner in agreement.
 // Waiting for blob deletes or a lock on the old data can outlast the retry
-// budget. The runner backs off and resumes the same step after either wait.
+// budget, and so can a database that cannot be reached. The runner backs off
+// and resumes the same step after each wait.
 func deferredRestoreError(err error) bool {
-	return errors.Is(err, ErrLiveBlobDeletes) || errors.Is(err, ErrRestoreBusy)
+	return errors.Is(err, ErrLiveBlobDeletes) || errors.Is(err, ErrRestoreBusy) ||
+		errors.Is(err, namespace.ErrUnreachable)
 }
 
 // permanentRestoreError reports whether err is a failure that no retry of
@@ -290,6 +293,10 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 		return durable.Permanent(cause)
 	case errors.Is(finishErr, durable.ErrClaimLost), errors.Is(finishErr, durable.ErrCanceled):
 		return finishErr
+	case errors.Is(finishErr, namespace.ErrUnreachable):
+		// Nothing recorded the end of the restore, so the operation must not
+		// end. The next claim runs the step again.
+		return fmt.Errorf("mark restore %s failed: %w", in.ID, finishErr)
 	default:
 		return durable.Permanent(errors.Join(cause, fmt.Errorf("mark restore %s failed: %w", in.ID, finishErr)))
 	}
@@ -318,7 +325,8 @@ func refusedReport(op durable.Operation, cause error, code RestoreErrorCode) *De
 // auditAfterSwap writes the audit entries of a restore that fails after its
 // swap, under the fence of the after-apply step, unless that step recorded
 // them. A failed append adds the warning audit-append-failed to end. It
-// returns the error of a lost claim or a cancel, which stops the failure.
+// returns the error of a lost claim or a cancel, which stops the failure, and
+// the error of a database that cannot be reached, which defers it.
 func (s *RestoreService) auditAfterSwap(
 	ctx context.Context, sc durable.StepContext, in restoreInput, end *RestoreEnd,
 ) error {
@@ -334,7 +342,8 @@ func (s *RestoreService) auditAfterSwap(
 	switch {
 	case err == nil, errors.Is(err, durable.ErrStepDone):
 		return nil
-	case errors.Is(err, durable.ErrClaimLost), errors.Is(err, durable.ErrCanceled):
+	case errors.Is(err, durable.ErrClaimLost), errors.Is(err, durable.ErrCanceled),
+		errors.Is(err, namespace.ErrUnreachable):
 		return err
 	}
 
@@ -1198,7 +1207,7 @@ func (s *RestoreService) stepAfterApply(ctx context.Context, sc durable.StepCont
 	case err == nil:
 		return nil, nil
 	case ctx.Err() != nil, errors.Is(err, durable.ErrClaimLost), errors.Is(err, durable.ErrCanceled),
-		errors.Is(err, durable.ErrStepDone):
+		errors.Is(err, durable.ErrStepDone), errors.Is(err, namespace.ErrUnreachable):
 		return nil, err
 	case sc.Operation.Failures+1 < durable.DefaultMaxAttempts:
 		return nil, fmt.Errorf("append the audit entries of restore %s: %w", in.ID, err)

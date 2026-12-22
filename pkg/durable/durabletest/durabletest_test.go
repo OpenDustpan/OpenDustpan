@@ -204,6 +204,10 @@ func TestSuiteSensitivity(t *testing.T) {
 		{durabletest.BreakLive, "a_live_claim_blocks_another_claim"},
 		{durabletest.BreakTxStart, "a_claim_that_expires_inside_a_step_transaction_cannot_write"},
 		{durabletest.BreakExpiryCount, "only_a_takeover_of_an_expired_claim_counts_an_expiry"},
+		{durabletest.BreakGapCount, "an_expiry_does_not_count_when_its_holder_beat_after_it"},
+		{durabletest.BreakBeatBefore, "an_expiry_counts_when_its_holder_beat_only_before_it"},
+		{durabletest.BreakBeatOwner, "an_expiry_counts_when_only_another_owner_beat_after_it"},
+		{durabletest.BreakRecheck, "a_second_check_takes_back_an_expiry_whose_holder_beat_after_the_takeover"},
 		{durabletest.BreakMaxVersions, "a_claim_skips_a_version_above_its_limit"},
 	}
 

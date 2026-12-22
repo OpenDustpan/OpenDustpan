@@ -144,6 +144,14 @@ const (
 	breakTxStart = "tx-start"
 	// breakExpiryCount counts every claim as an expiry.
 	breakExpiryCount = "expiry-count"
+	// breakGapCount counts an expiry also when its owner beat after it.
+	breakGapCount = "gap-count"
+	// breakBeatBefore takes a beat from before the expiry as a sign of life.
+	breakBeatBefore = "beat-before"
+	// breakBeatOwner takes the beat of any owner as a sign of life.
+	breakBeatOwner = "beat-owner"
+	// breakRecheck changes no count at a second check.
+	breakRecheck = "recheck"
 	// breakMaxVersions ignores the version limits of a claim.
 	breakMaxVersions = "max-versions"
 	// breakTickBacklog moves the next run of a schedule by one interval
@@ -163,7 +171,9 @@ type memDB struct {
 	// labels holds the required labels of each operation. Its key is the
 	// operation itself, so that a rollback, which puts the old maps of ops
 	// back, cannot give the labels of a rolled-back operation to another one.
-	labels    map[*durable.Operation]map[string]string
+	labels map[*durable.Operation]map[string]string
+	// expired holds the expired claims that Expiries of each operation counts.
+	expired   map[*durable.Operation][]durable.Claim
 	schedules map[string]*memSchedule
 	beats     map[string]memBeat
 	fences    map[namespace.Name]int64
@@ -181,6 +191,7 @@ func newMemDB(broken string) *memDB {
 		ops:       map[durable.ID]*durable.Operation{},
 		byKey:     map[string]durable.ID{},
 		labels:    map[*durable.Operation]map[string]string{},
+		expired:   map[*durable.Operation][]durable.Claim{},
 		schedules: map[string]*memSchedule{},
 		beats:     map[string]memBeat{},
 		fences:    map[namespace.Name]int64{},
@@ -475,11 +486,37 @@ func (m *memDB) takeOver(op *durable.Operation, due dueKind, req durable.ClaimRe
 		op.Steps = nil
 	}
 
-	if due == dueTakeover || m.broken == breakExpiryCount {
+	if m.broken == breakExpiryCount {
 		op.Expiries++
 	}
 
+	if due == dueTakeover && m.broken != breakExpiryCount && !m.livedPast(op.Claim) {
+		op.Expiries++
+		m.expired[op] = append(m.expired[op], op.Claim)
+	}
+
 	m.take(op, req, now)
+}
+
+// livedPast reports whether the owner of the expired claim c wrote a
+// heartbeat after the expiry of c.
+func (m *memDB) livedPast(c durable.Claim) bool {
+	switch m.broken {
+	case breakGapCount:
+		return false
+	case breakBeatBefore:
+		return !m.beats[c.Owner].at.IsZero()
+	case breakBeatOwner:
+		for _, beat := range m.beats {
+			if beat.at.After(c.ExpiresAt) {
+				return true
+			}
+		}
+
+		return false
+	default:
+		return m.beats[c.Owner].at.After(c.ExpiresAt)
+	}
 }
 
 // dueKind says whether a claim can take an operation, and how.
@@ -621,6 +658,28 @@ func (s memStore) GiveBack(_ context.Context, c durable.Claim) error {
 		op.NotBefore = now
 		op.DeadlineReleases = 0
 	})
+}
+
+func (s memStore) RecheckExpiries(_ context.Context, c durable.Claim) (int, error) {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+
+	op, err := s.db.live(c, s.db.clock(s.skew), checkExpiry)
+	if err != nil {
+		return 0, err
+	}
+
+	if s.db.broken == breakRecheck {
+		return op.Expiries, nil
+	}
+
+	counted := s.db.expired[op]
+	stay := slices.DeleteFunc(slices.Clone(counted), s.db.livedPast)
+
+	op.Expiries -= len(counted) - len(stay)
+	s.db.expired[op] = stay
+
+	return op.Expiries, nil
 }
 
 func (s memStore) Cancel(_ context.Context, id durable.ID) error {

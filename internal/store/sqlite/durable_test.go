@@ -314,3 +314,15 @@ func TestDurableStepWaitsBehindWriteLock(t *testing.T) {
 
 	checkNothingRecorded(t, h, other, held.ID)
 }
+
+// TestExpiryInGapDoesNotCount proves that the expiry of a claim counts after a
+// crash of its holder, and not after a gap that the holder lived through.
+func TestExpiryInGapDoesNotCount(t *testing.T) {
+	t.Parallel()
+
+	durabletest.RunExpiryInGap(t, func(t *testing.T) durabletest.Harness {
+		t.Helper()
+
+		return durableHarness(t)
+	})
+}

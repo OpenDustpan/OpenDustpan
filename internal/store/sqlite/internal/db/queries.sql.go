@@ -1265,6 +1265,25 @@ func (q *Queries) CountDeclaredFollowers(ctx context.Context, arg CountDeclaredF
 	return count, err
 }
 
+const countDurableHeartbeatAfter = `-- name: CountDurableHeartbeatAfter :one
+SELECT COUNT(*) FROM durable_heartbeats
+WHERE owner = ?1 AND at_ms > ?2
+`
+
+type CountDurableHeartbeatAfterParams struct {
+	Owner       string
+	ExpiredAtMs int64
+}
+
+// Counts the heartbeat of the owner when its time is after the expiry of a
+// claim: 1 when the owner lived past the expiry, else 0.
+func (q *Queries) CountDurableHeartbeatAfter(ctx context.Context, arg CountDurableHeartbeatAfterParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countDurableHeartbeatAfter, arg.Owner, arg.ExpiredAtMs)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countDurableStep = `-- name: CountDurableStep :one
 SELECT COUNT(*) FROM durable_steps WHERE operation_id = ? AND name = ?
 `
@@ -5346,6 +5365,24 @@ func (q *Queries) DeleteProxyRuleSet(ctx context.Context, arg DeleteProxyRuleSet
 		arg.UnitID,
 		arg.Version,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteRefutedDurableExpiries = `-- name: DeleteRefutedDurableExpiries :execrows
+DELETE FROM durable_expiries
+WHERE operation_id = ?1 AND EXISTS (
+    SELECT 1 FROM durable_heartbeats AS h
+    WHERE h.owner = durable_expiries.owner AND h.at_ms > durable_expiries.expired_at_ms
+)
+`
+
+// Deletes the counted expiries of one operation whose owner wrote a heartbeat
+// after the expiry: that instance lived through a gap.
+func (q *Queries) DeleteRefutedDurableExpiries(ctx context.Context, operationID string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteRefutedDurableExpiries, operationID)
 	if err != nil {
 		return 0, err
 	}
@@ -14141,6 +14178,29 @@ func (q *Queries) InsertDeletedInventory(ctx context.Context, arg InsertDeletedI
 		arg.Name,
 		arg.DeletedAtMs,
 		arg.PurgeAfterMs,
+	)
+	return err
+}
+
+const insertDurableExpiry = `-- name: InsertDurableExpiry :exec
+INSERT INTO durable_expiries (operation_id, claim_token, owner, expired_at_ms)
+VALUES (?1, ?2, ?3, ?4)
+`
+
+type InsertDurableExpiryParams struct {
+	OperationID string
+	ClaimToken  int64
+	Owner       string
+	ExpiredAtMs int64
+}
+
+// Keeps an expired claim that a takeover counts.
+func (q *Queries) InsertDurableExpiry(ctx context.Context, arg InsertDurableExpiryParams) error {
+	_, err := q.db.ExecContext(ctx, insertDurableExpiry,
+		arg.OperationID,
+		arg.ClaimToken,
+		arg.Owner,
+		arg.ExpiredAtMs,
 	)
 	return err
 }

@@ -342,6 +342,14 @@ func (l *restoreServiceLive) AppendRestoreAudit(
 func (l *restoreServiceLive) FinishRestore(
 	ctx context.Context, f durable.StepFence, end backup.RestoreEnd,
 ) (backup.RestoreRecord, error) {
+	l.mu.Lock()
+	finishErr := l.dev.finishErr
+	l.mu.Unlock()
+
+	if finishErr != nil {
+		return backup.RestoreRecord{}, finishErr
+	}
+
 	if err := l.recordFence(ctx, f, end.ID, nil); err != nil {
 		return backup.RestoreRecord{}, err
 	}

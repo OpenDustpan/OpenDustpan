@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // input is the input of a check operation.
@@ -176,6 +177,11 @@ func (s *Service) stepFinish(ctx context.Context, sc durable.StepContext) ([]byt
 	if finishErr := s.records.FinishCheck(ctx, sc.Fence, in.ID, end); finishErr != nil {
 		if errors.Is(finishErr, durable.ErrClaimLost) || errors.Is(finishErr, durable.ErrCanceled) {
 			return nil, finishErr
+		}
+
+		// The database cannot be reached: the next claim runs the step again.
+		if errors.Is(finishErr, namespace.ErrUnreachable) {
+			return nil, fmt.Errorf("finish store check %s: %w", in.ID, finishErr)
 		}
 
 		return nil, durable.Permanent(fmt.Errorf("finish store check %s: %w", in.ID, finishErr))

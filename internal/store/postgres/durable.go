@@ -510,6 +510,41 @@ func (d *DurableOperations) GiveBack(ctx context.Context, c durable.Claim) error
 	return nil
 }
 
+// RecheckExpiries implements durable.Store. It locks the operation row, so no
+// other write of the holder runs between the check and the new count.
+func (d *DurableOperations) RecheckExpiries(ctx context.Context, c durable.Claim) (int, error) {
+	var left int64
+
+	err := d.store.inMinimumTx(ctx, func(q *db.Queries) error {
+		row, now, err := lockLive(ctx, q, c.Operation, c.Token)
+		if err != nil {
+			return err
+		}
+
+		refuted, err := q.DeleteRefutedDurableExpiries(ctx, row.ID)
+		if err != nil {
+			return fmt.Errorf("delete the refuted expiries: %w", err)
+		}
+
+		left = row.Expiries - refuted
+		if refuted == 0 {
+			return nil
+		}
+
+		err = q.TakeBackDurableExpiries(ctx, db.TakeBackDurableExpiriesParams{Refuted: refuted, NowMs: now, ID: row.ID})
+		if err != nil {
+			return fmt.Errorf("take back the refuted expiries: %w", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("check the expiries of durable operation %s: %w", c.Operation, err)
+	}
+
+	return int(left), nil
+}
+
 // Cancel implements durable.Store.
 func (d *DurableOperations) Cancel(ctx context.Context, id durable.ID) error {
 	err := d.store.inMinimumTx(ctx, func(q *db.Queries) error {

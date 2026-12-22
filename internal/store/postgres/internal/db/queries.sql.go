@@ -955,11 +955,29 @@ func (q *Queries) CancelUnmanagedScansOfTarget(ctx context.Context, arg CancelUn
 	return result.RowsAffected(), nil
 }
 
+const checkSweepLockConnection = `-- name: CheckSweepLockConnection :one
+SELECT 1::int AS alive
+`
+
+// Proves that the session of the sweep lock still runs. The sweep calls it on
+// the lock connection before each batch.
+func (q *Queries) CheckSweepLockConnection(ctx context.Context) (int32, error) {
+	row := q.db.QueryRow(ctx, checkSweepLockConnection)
+	var alive int32
+	err := row.Scan(&alive)
+	return alive, err
+}
+
 const claimDurableOperation = `-- name: ClaimDurableOperation :one
 WITH c AS MATERIALIZED (
   SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
 ), pick AS (
-  SELECT o.id FROM durable_operations o, c
+  SELECT o.id, o.claim_token, COALESCE(o.claim_owner, '') AS claim_owner,
+    COALESCE(o.claim_expires_at_ms, 0) AS claim_expires_at_ms,
+    (o.state = 'running' AND NOT EXISTS (
+      SELECT 1 FROM durable_heartbeats h WHERE h.owner = o.claim_owner AND h.at_ms > o.claim_expires_at_ms
+    )) AS counts
+  FROM durable_operations o, c
   WHERE o.kind = ANY($3::text[])
     AND o.version <= ($4::bigint[])[array_position($3::text[], o.kind)] AND (
     (o.state = 'pending' AND o.not_before_ms <= c.now_ms)
@@ -970,10 +988,13 @@ WITH c AS MATERIALIZED (
   ORDER BY o.created_at_ms, o.id
   LIMIT 1
   FOR UPDATE OF o SKIP LOCKED
+), counted AS (
+  INSERT INTO durable_expiries (operation_id, claim_token, owner, expired_at_ms)
+  SELECT pick.id, pick.claim_token, pick.claim_owner, pick.claim_expires_at_ms FROM pick WHERE pick.counts
 )
 UPDATE durable_operations o
 SET state = 'running', attempt = o.attempt + 1, claim_token = o.claim_token + 1,
-  expiries = o.expiries + CASE WHEN o.state = 'running' THEN 1 ELSE 0 END,
+  expiries = o.expiries + CASE WHEN pick.counts THEN 1 ELSE 0 END,
   claim_owner = $1::text, claim_expires_at_ms = c.now_ms + $2::bigint,
   updated_at_ms = c.now_ms
 FROM c, pick
@@ -998,9 +1019,13 @@ type ClaimDurableOperationParams struct {
 // cancel request, unless take_canceled is true. A row that another claim holds is skipped, so of several
 // concurrent claims of one operation at most one gets it. The expiry is the
 // database clock plus the lease. A claim that takes over an expired claim
-// counts one more expiry. The labels of the claim, one JSON object, must
-// hold each required label of the operation with the same value: jsonb
-// containment of two objects of strings is that subset match.
+// counts one more expiry, unless the owner of the expired claim wrote a
+// heartbeat after the expiry: that instance lived through a gap. The
+// statement keeps the owner and the expiry of each claim that it counts, for
+// DeleteRefutedDurableExpiries. A row with no owner always counts. The labels
+// of the claim, one JSON object, must hold each required label of the
+// operation with the same value: jsonb containment of two objects of strings
+// is that subset match.
 func (q *Queries) ClaimDurableOperation(ctx context.Context, arg ClaimDurableOperationParams) (DurableOperation, error) {
 	row := q.db.QueryRow(ctx, claimDurableOperation,
 		arg.Owner,
@@ -5806,6 +5831,21 @@ func (q *Queries) DeleteProxyRuleSet(ctx context.Context, arg DeleteProxyRuleSet
 		arg.UnitID,
 		arg.Version,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteRefutedDurableExpiries = `-- name: DeleteRefutedDurableExpiries :execrows
+DELETE FROM durable_expiries e USING durable_heartbeats h
+WHERE e.operation_id = $1::text AND h.owner = e.owner AND h.at_ms > e.expired_at_ms
+`
+
+// Deletes the counted expiries of one operation whose owner wrote a heartbeat
+// after the expiry: that instance lived through a gap.
+func (q *Queries) DeleteRefutedDurableExpiries(ctx context.Context, operationID string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteRefutedDurableExpiries, operationID)
 	if err != nil {
 		return 0, err
 	}
@@ -31474,6 +31514,24 @@ func (q *Queries) SweepIdempotencyRecords(ctx context.Context, arg SweepIdempote
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const takeBackDurableExpiries = `-- name: TakeBackDurableExpiries :exec
+UPDATE durable_operations
+SET expiries = expiries - $1::bigint, updated_at_ms = $2::bigint
+WHERE id = $3::text
+`
+
+type TakeBackDurableExpiriesParams struct {
+	Refuted int64
+	NowMs   int64
+	ID      string
+}
+
+// Takes the deleted expiries from the count of the operation.
+func (q *Queries) TakeBackDurableExpiries(ctx context.Context, arg TakeBackDurableExpiriesParams) error {
+	_, err := q.db.Exec(ctx, takeBackDurableExpiries, arg.Refuted, arg.NowMs, arg.ID)
+	return err
 }
 
 const takeBlobDeleteLease = `-- name: TakeBlobDeleteLease :one

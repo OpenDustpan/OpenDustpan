@@ -2450,6 +2450,11 @@ SELECT pg_advisory_xact_lock(
 -- schema, so two installations in one database do not wait for each other.
 SELECT pg_try_advisory_lock(sqlc.arg(class)::int, hashtext(current_schema()))::boolean AS held;
 
+-- name: CheckSweepLockConnection :one
+-- Proves that the session of the sweep lock still runs. The sweep calls it on
+-- the lock connection before each batch.
+SELECT 1::int AS alive;
+
 -- name: UnlockSweep :one
 -- Gives up the session lock of TryLockSweep. It answers false when the
 -- session does not hold the lock.
@@ -4074,13 +4079,22 @@ WHERE o.id = ended.id;
 -- cancel request, unless take_canceled is true. A row that another claim holds is skipped, so of several
 -- concurrent claims of one operation at most one gets it. The expiry is the
 -- database clock plus the lease. A claim that takes over an expired claim
--- counts one more expiry. The labels of the claim, one JSON object, must
--- hold each required label of the operation with the same value: jsonb
--- containment of two objects of strings is that subset match.
+-- counts one more expiry, unless the owner of the expired claim wrote a
+-- heartbeat after the expiry: that instance lived through a gap. The
+-- statement keeps the owner and the expiry of each claim that it counts, for
+-- DeleteRefutedDurableExpiries. A row with no owner always counts. The labels
+-- of the claim, one JSON object, must hold each required label of the
+-- operation with the same value: jsonb containment of two objects of strings
+-- is that subset match.
 WITH c AS MATERIALIZED (
   SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
 ), pick AS (
-  SELECT o.id FROM durable_operations o, c
+  SELECT o.id, o.claim_token, COALESCE(o.claim_owner, '') AS claim_owner,
+    COALESCE(o.claim_expires_at_ms, 0) AS claim_expires_at_ms,
+    (o.state = 'running' AND NOT EXISTS (
+      SELECT 1 FROM durable_heartbeats h WHERE h.owner = o.claim_owner AND h.at_ms > o.claim_expires_at_ms
+    )) AS counts
+  FROM durable_operations o, c
   WHERE o.kind = ANY(sqlc.arg('kinds')::text[])
     AND o.version <= (sqlc.arg('max_versions')::bigint[])[array_position(sqlc.arg('kinds')::text[], o.kind)] AND (
     (o.state = 'pending' AND o.not_before_ms <= c.now_ms)
@@ -4091,10 +4105,13 @@ WITH c AS MATERIALIZED (
   ORDER BY o.created_at_ms, o.id
   LIMIT 1
   FOR UPDATE OF o SKIP LOCKED
+), counted AS (
+  INSERT INTO durable_expiries (operation_id, claim_token, owner, expired_at_ms)
+  SELECT pick.id, pick.claim_token, pick.claim_owner, pick.claim_expires_at_ms FROM pick WHERE pick.counts
 )
 UPDATE durable_operations o
 SET state = 'running', attempt = o.attempt + 1, claim_token = o.claim_token + 1,
-  expiries = o.expiries + CASE WHEN o.state = 'running' THEN 1 ELSE 0 END,
+  expiries = o.expiries + CASE WHEN pick.counts THEN 1 ELSE 0 END,
   claim_owner = sqlc.arg('owner')::text, claim_expires_at_ms = c.now_ms + sqlc.arg('lease_ms')::bigint,
   updated_at_ms = c.now_ms
 FROM c, pick
@@ -4125,6 +4142,18 @@ RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.e
 -- is: a renewal whose reply came too late shows nothing about the holder.
 UPDATE durable_operations
 SET claim_expires_at_ms = sqlc.arg('expires_at_ms')::bigint, updated_at_ms = sqlc.arg('now_ms')::bigint
+WHERE id = sqlc.arg('id')::text;
+
+-- name: DeleteRefutedDurableExpiries :execrows
+-- Deletes the counted expiries of one operation whose owner wrote a heartbeat
+-- after the expiry: that instance lived through a gap.
+DELETE FROM durable_expiries e USING durable_heartbeats h
+WHERE e.operation_id = sqlc.arg('operation_id')::text AND h.owner = e.owner AND h.at_ms > e.expired_at_ms;
+
+-- name: TakeBackDurableExpiries :exec
+-- Takes the deleted expiries from the count of the operation.
+UPDATE durable_operations
+SET expiries = expiries - sqlc.arg('refuted')::bigint, updated_at_ms = sqlc.arg('now_ms')::bigint
 WHERE id = sqlc.arg('id')::text;
 
 -- name: DurableStepExists :one

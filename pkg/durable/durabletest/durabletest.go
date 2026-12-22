@@ -31,6 +31,8 @@ var ErrInjected = errors.New("durabletest: injected failure")
 type Harness struct {
 	// Open returns a new store handle on the database of the harness. Two
 	// handles act as two instances. Each case opens the handles it needs.
+	// Each handle also implements durable.HeartbeatStore: a takeover reads
+	// the heartbeats.
 	// skew is the offset of the clock of the instance that holds the
 	// handle. An adapter must take an injected clock for every time that it
 	// reads in Go, and Open must give the handle a clock at time.Now plus
@@ -193,7 +195,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a step write from before a restore fails", testStepWriteAfterRestore},
 	}
 
-	for _, tc := range slices.Concat(cases, labelCases()) {
+	for _, tc := range slices.Concat(cases, labelCases(), gapCases()) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tc.run(t, newHarness(t))

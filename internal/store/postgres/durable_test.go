@@ -31,38 +31,62 @@ func TestDurableConformance(t *testing.T) {
 	durabletest.Run(t, func(t *testing.T) durabletest.Harness {
 		t.Helper()
 
-		schemaURL := isolatedURL(t, base)
-
-		first, err := postgres.Open(t.Context(), schemaURL)
-		if err != nil {
-			t.Fatalf("open store: %v", err)
-		}
-
-		t.Cleanup(first.Close)
-
-		domain, err := postgres.DurableDomainForTest(t.Context(), first)
-		if err != nil {
-			t.Fatalf("domain: %v", err)
-		}
-
-		return durabletest.Harness{
-			// The adapter reads every time from the database clock and none
-			// in Go, so the skew of an instance has nothing to move.
-			Open: func(t *testing.T, _ time.Duration) durable.Store {
-				t.Helper()
-
-				s, openErr := postgres.Open(t.Context(), schemaURL)
-				if openErr != nil {
-					t.Fatalf("open store: %v", openErr)
-				}
-
-				t.Cleanup(s.Close)
-
-				return s.DurableOperations()
-			},
-			Domain: domain,
-		}
+		return durableHarness(t, base)
 	})
+}
+
+// TestExpiryInGapDoesNotCount proves that the expiry of a claim counts after a
+// crash of its holder, and not after a gap that the holder lived through.
+func TestExpiryInGapDoesNotCount(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL durable operations suite", envURL)
+	}
+
+	durabletest.RunExpiryInGap(t, func(t *testing.T) durabletest.Harness {
+		t.Helper()
+
+		return durableHarness(t, base)
+	})
+}
+
+// durableHarness opens the stores of one case on a fresh schema.
+func durableHarness(t *testing.T, base string) durabletest.Harness {
+	t.Helper()
+
+	schemaURL := isolatedURL(t, base)
+
+	first, err := postgres.Open(t.Context(), schemaURL)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+
+	t.Cleanup(first.Close)
+
+	domain, err := postgres.DurableDomainForTest(t.Context(), first)
+	if err != nil {
+		t.Fatalf("domain: %v", err)
+	}
+
+	return durabletest.Harness{
+		// The adapter reads every time from the database clock and none
+		// in Go, so the skew of an instance has nothing to move.
+		Open: func(t *testing.T, _ time.Duration) durable.Store {
+			t.Helper()
+
+			s, openErr := postgres.Open(t.Context(), schemaURL)
+			if openErr != nil {
+				t.Fatalf("open store: %v", openErr)
+			}
+
+			t.Cleanup(s.Close)
+
+			return s.DurableOperations()
+		},
+		Domain: domain,
+	}
 }
 
 // TestDurableScheduleConformance runs the schedule suite. Each case gets a

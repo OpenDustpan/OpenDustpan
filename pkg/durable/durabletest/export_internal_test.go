@@ -17,6 +17,10 @@ const (
 	BreakLive          = breakLive
 	BreakTxStart       = breakTxStart
 	BreakExpiryCount   = breakExpiryCount
+	BreakGapCount      = breakGapCount
+	BreakBeatBefore    = breakBeatBefore
+	BreakBeatOwner     = breakBeatOwner
+	BreakRecheck       = breakRecheck
 	BreakMaxVersions   = breakMaxVersions
 	BreakTickBacklog   = breakTickBacklog
 	BreakNoSchedule    = breakNoScheduleOnNoWork

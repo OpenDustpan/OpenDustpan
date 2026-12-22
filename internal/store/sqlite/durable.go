@@ -345,16 +345,33 @@ func claimNext(
 			continue
 		}
 
-		row = takeClaim(row, req, now)
+		op, claimErr := claimDue(ctx, q, row, req, now)
 
-		if writeErr := writeDurable(ctx, q, row); writeErr != nil {
-			return durable.Operation{}, false, writeErr
-		}
-
-		op, loadErr := loadDurable(ctx, q, row)
-
-		return op, true, loadErr
+		return op, claimErr == nil, claimErr
 	}
+}
+
+// claimDue claims the due operation row for req, and counts the expiry of the
+// claim that it takes over.
+func claimDue(
+	ctx context.Context, q *db.Queries, row db.DurableOperation, req durable.ClaimRequest, now int64,
+) (durable.Operation, error) {
+	counts, err := countExpiry(ctx, q, row)
+	if err != nil {
+		return durable.Operation{}, err
+	}
+
+	if counts {
+		row.Expiries++
+	}
+
+	row = takeClaim(row, req, now)
+
+	if err := writeDurable(ctx, q, row); err != nil {
+		return durable.Operation{}, err
+	}
+
+	return loadDurable(ctx, q, row)
 }
 
 // claimStarted claims the pending operation id that the transaction of q
@@ -392,14 +409,40 @@ func claimStarted(
 	return loadDurable(ctx, q, row)
 }
 
-// takeClaim gives row a new claim for req at now.
-func takeClaim(row db.DurableOperation, req durable.ClaimRequest, now int64) db.DurableOperation {
-	if row.State == string(durable.StateRunning) {
-		// A running operation is due only when its claim expired: its
-		// holder stopped without an end write.
-		row.Expiries++
+// countExpiry reports whether a claim of the due operation row counts an
+// expiry, and keeps the expired claim when it does. A running operation is due
+// only when its claim expired: its holder stopped without an end write. The
+// expiry does not count when the holder wrote a heartbeat after it: that
+// instance lived through a gap. A row with no owner always counts.
+func countExpiry(ctx context.Context, q *db.Queries, row db.DurableOperation) (bool, error) {
+	if row.State != string(durable.StateRunning) {
+		return false, nil
 	}
 
+	alive, err := q.CountDurableHeartbeatAfter(ctx, db.CountDurableHeartbeatAfterParams{
+		Owner: row.ClaimOwner.String, ExpiredAtMs: row.ClaimExpiresAtMs.Int64,
+	})
+	if err != nil {
+		return false, fmt.Errorf("read the heartbeat of the holder: %w", err)
+	}
+
+	if alive > 0 {
+		return false, nil
+	}
+
+	err = q.InsertDurableExpiry(ctx, db.InsertDurableExpiryParams{
+		OperationID: row.ID, ClaimToken: row.ClaimToken,
+		Owner: row.ClaimOwner.String, ExpiredAtMs: row.ClaimExpiresAtMs.Int64,
+	})
+	if err != nil {
+		return false, fmt.Errorf("keep the expired claim: %w", err)
+	}
+
+	return true, nil
+}
+
+// takeClaim gives row a new claim for req at now.
+func takeClaim(row db.DurableOperation, req durable.ClaimRequest, now int64) db.DurableOperation {
 	row.State = string(durable.StateRunning)
 	row.Attempt++
 	// The token grows on each claim and never goes back, also when a claim
@@ -554,6 +597,42 @@ func (o *DurableOperations) ReleaseAtDeadline(ctx context.Context, c durable.Cla
 // GiveBack implements durable.Store.
 func (o *DurableOperations) GiveBack(ctx context.Context, c durable.Claim) error {
 	return o.store.endAttempt(ctx, c, giveBackEnd, o.store.inControlTx)
+}
+
+// RecheckExpiries implements durable.Store.
+func (o *DurableOperations) RecheckExpiries(ctx context.Context, c durable.Claim) (int, error) {
+	s := o.store
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var left int64
+
+	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
+		row, now, err := liveDurable(ctx, q, c.Operation, c.Token)
+		if err != nil {
+			return err
+		}
+
+		refuted, err := q.DeleteRefutedDurableExpiries(ctx, row.ID)
+		if err != nil {
+			return fmt.Errorf("delete the refuted expiries: %w", err)
+		}
+
+		left = row.Expiries - refuted
+		if refuted == 0 {
+			return nil
+		}
+
+		row.Expiries, row.UpdatedAtMs = left, now
+
+		return writeDurable(ctx, q, row)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("check the expiries of durable operation %s: %w", c.Operation, err)
+	}
+
+	return int(left), nil
 }
 
 // txRunner is a transaction of the store that runs fn with the queries of the
