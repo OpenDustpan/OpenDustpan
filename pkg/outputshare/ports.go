@@ -31,7 +31,7 @@ import (
 //
 // The store checks no grant. The caller checks the actions on the producer.
 // The store binds each call that names a rule to the producer of the route
-// (Get and Delete), so that a holder of an action on one producer cannot
+// (Get, Replace and Delete), so that a holder of an action on one producer cannot
 // reach a rule of another producer.
 type Store interface {
 	// Put creates the rule r at version 1. In one transaction it checks the fence, runs
@@ -76,7 +76,8 @@ type Store interface {
 	// producer of the rule is exactly c.Producer, as Get matches it, and
 	// c.Version is the current version of the rule. It adds 1 to the version, appends the audit
 	// entry e in the transaction and returns the new rule. It returns:
-	//   - ErrNotFound for an unknown rule and for a rule of another producer.
+	//   - ErrNotFound for an unknown rule, for a rule of another producer and for
+	//     a stored rule that is not valid.
 	//   - ErrConflict when the rule has another version.
 	//   - ErrInvalid when a field of c is not valid, and for an entry with no
 	//     time.

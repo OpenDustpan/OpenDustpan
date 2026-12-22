@@ -57,7 +57,7 @@ func outputShareHarness(t *testing.T) outputsharetest.Harness {
 		DeleteUnit:   nil,
 		DeleteOnRead: nil,
 		RemoveUnit:   nil, PurgeUnit: nil, RenameUnit: nil, MoveUnit: nil, RemakeCollection: nil,
-		Settings: s.OutputSharingSettings(),
+		Settings: s.OutputSharing(),
 		Namespace: func(t *testing.T, name string) namespace.Fence {
 			t.Helper()
 
@@ -320,7 +320,7 @@ func TestSettingTransactionRefusesAForeignFence(t *testing.T) {
 	}
 
 	for _, ns := range []namespace.Name{"acme", "globex"} {
-		got, getErr := s.OutputSharingSettings().Setting(ctx, ns)
+		got, getErr := s.OutputSharing().Setting(ctx, ns)
 		if getErr != nil || got != outputshare.DefaultNobody {
 			t.Fatalf("Setting(%s) = %q, %v, want nobody and no error", ns, got, getErr)
 		}
@@ -358,7 +358,7 @@ func TestSettingAuditOldValueIsReadInTheTransaction(t *testing.T) {
 	first := outputsharetest.EntryForSetting(fence, outputshare.DefaultNamespace)
 	first.Changes[0].Old = &lie
 
-	settings := s.OutputSharingSettings()
+	settings := s.OutputSharing()
 
 	err := settings.SetSetting(ctx, "acme", outputshare.DefaultNamespace, fence, first)
 	if err != nil {
@@ -399,7 +399,7 @@ func TestSettingPreCheckRefusesAForeignFenceAlone(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	err := s.OutputSharingSettings().SetSetting(ctx, "acme", outputshare.DefaultNamespace, globex,
+	err := s.OutputSharing().SetSetting(ctx, "acme", outputshare.DefaultNamespace, globex,
 		outputsharetest.EntryForSetting(globex, outputshare.DefaultNamespace))
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("SetSetting under the fence of globex with a canceled context = %v, want namespace.ErrFenced", err)
@@ -416,7 +416,7 @@ func TestSettingRepairsAnInvalidStoredValue(t *testing.T) {
 	s, path := openOutputShare(t)
 	fence := ensureNamespace(t, s, "acme")
 	ctx := t.Context()
-	settings := s.OutputSharingSettings()
+	settings := s.OutputSharing()
 
 	plantSettingRow(t, path, "acme", "every one")
 
@@ -458,7 +458,7 @@ func TestOutputSharingSettingSurvivesABackupRestore(t *testing.T) {
 
 	ctx := t.Context()
 	fence := ensureNamespace(t, st.Store, "acme")
-	settings := st.OutputSharingSettings()
+	settings := st.OutputSharing()
 
 	err := settings.SetSetting(
 		ctx,
@@ -471,11 +471,11 @@ func TestOutputSharingSettingSurvivesABackupRestore(t *testing.T) {
 		t.Fatalf("set namespace: %v", err)
 	}
 
-	rule := outputsharetest.RuleInBackup(t, st.OutputSharingStore(), fence)
+	outputsharetest.PutBackupRule(t, st.OutputSharing(), fence)
 
 	files, sum, descs := storetest.PortableFiles(t, ps)
 
-	rule.Change(t)
+	outputsharetest.ChangeBackupRule(t, st.OutputSharing(), fence)
 
 	err = settings.SetSetting(
 		ctx,
@@ -509,7 +509,7 @@ func TestOutputSharingSettingSurvivesABackupRestore(t *testing.T) {
 		t.Fatalf("Setting after the restore = %q, %v, want namespace", got, err)
 	}
 
-	rule.Check(t)
+	outputsharetest.CheckBackupRule(t, st.OutputSharing(), fence)
 }
 
 // TestSharingRuleTableRefusesAnotherKind proves the layer of the table alone:
@@ -548,20 +548,34 @@ func TestSharingRuleTableRefusesAnotherKind(t *testing.T) {
 func TestSharingRuleOutputTableRefusesHostileRows(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range outputsharetest.HostileOutputRows() {
-		t.Run(tc.Name, func(t *testing.T) {
-			t.Parallel()
+	s, path := openOutputShare(t)
+	outputsharetest.RuleWithOutput(t, s.OutputSharing(), ensureNamespace(t, s, "acme"))
 
-			s, path := openOutputShare(t)
-			outputsharetest.RuleWithOutput(t, s.OutputSharingStore(), ensureNamespace(t, s, "acme"))
+	raw := rawSettingDB(t, path)
 
-			_, err := rawSettingDB(t, path).ExecContext(
-				t.Context(), outputsharetest.RawOutputInsertSQLite(), "acme", tc.Rule, tc.Output, true,
-			)
+	outputsharetest.RefuseHostileOutputs(t, func(rule, output string) error {
+		_, err := raw.ExecContext(t.Context(), outputsharetest.RawOutputInsertSQLite(), "acme", rule, output, true)
+		if err != nil {
+			return fmt.Errorf("insert the output: %w", err)
+		}
 
-			if tc.OK != (err == nil) {
-				t.Fatalf("insert %s = %v, want accepted %t", tc.Name, err, tc.OK)
-			}
-		})
+		return nil
+	})
+}
+
+// TestSharingRuleTablesRefuseHostileValues proves the constraints on the version
+// and on the marks alone, with no store code.
+func TestSharingRuleTablesRefuseHostileValues(t *testing.T) {
+	t.Parallel()
+
+	s, path := openOutputShare(t)
+	outputsharetest.RuleWithOutput(t, s.OutputSharingStore(), ensureNamespace(t, s, "acme"))
+
+	raw := rawSettingDB(t, path)
+
+	for _, statement := range outputsharetest.HostileRuleUpdates() {
+		if _, err := raw.ExecContext(t.Context(), statement); err == nil {
+			t.Errorf("the table accepted %q", statement)
+		}
 	}
 }

@@ -32631,6 +32631,9 @@ type UpdateOutputSharingRuleSelectionParams struct {
 
 // Changes the rule only at the version that the caller read, and only when its
 // producer is the producer of the call.
+// Defense in depth: the store reads the rule of this producer first. The producer
+// stays in the condition so that a new caller cannot change a rule of another
+// producer.
 func (q *Queries) UpdateOutputSharingRuleSelection(ctx context.Context, arg UpdateOutputSharingRuleSelectionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateOutputSharingRuleSelection,
 		arg.SharesEachPlain,

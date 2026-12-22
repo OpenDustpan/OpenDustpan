@@ -214,6 +214,9 @@ ORDER BY r.id;
 -- name: UpdateOutputSharingRuleSelection :execrows
 -- Changes the rule only at the version that the caller read, and only when its
 -- producer is the producer of the call.
+-- Defense in depth: the store reads the rule of this producer first. The producer
+-- stays in the condition so that a new caller cannot change a rule of another
+-- producer.
 UPDATE output_sharing_rules
 SET shares_each_plain = CAST(sqlc.arg(shares_each_plain) AS BIGINT) = 1, version = version + 1
 WHERE namespace = sqlc.arg(namespace) AND id = sqlc.arg(id)

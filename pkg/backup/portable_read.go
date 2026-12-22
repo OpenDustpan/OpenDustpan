@@ -653,8 +653,9 @@ func checkOutputSharingRuleValue(column string, value any) error {
 	case "id", "producer_kind", "consumer_kind", portColConsumerID, portColCreatedBy, portColConsumerNamespace:
 		err = checkRuleText(column, value)
 	default:
-		// The other columns hold the stable ID of the producer and the time. The table
-		// CHECKs and the store read check their shape.
+		// The other columns hold the stable ID of the producer, the time, the mark
+		// that shares each plain output and the version. The table CHECKs and the
+		// store read check them.
 	}
 
 	if err != nil {

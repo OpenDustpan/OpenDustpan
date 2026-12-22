@@ -122,11 +122,12 @@ SELECT EXISTS (SELECT 1 FROM inventory WHERE namespace = sqlc.arg(namespace) AND
 -- One rule by ID, when its producer is the producer of the call. The producer
 -- names are the names that its stable ID has now.
 -- Each output of the rule is p (plain) or s (secret) and the bytes of its name
--- in hexadecimal, with a comma between two outputs.
+-- in hexadecimal, with a comma between two outputs. A secret mark that is not
+-- 0 or 1 gives x, and the store then leaves out the rule.
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
     r.created_by, r.created_at_ms, r.shares_each_plain, r.version,
     CAST(COALESCE((
-        SELECT group_concat(CASE WHEN o.secret = 1 THEN 's' ELSE 'p' END || hex(o.name), ',')
+        SELECT group_concat(CASE o.secret WHEN 1 THEN 's' WHEN 0 THEN 'p' ELSE 'x' END || hex(o.name), ',')
         FROM output_sharing_rule_outputs AS o
         WHERE o.namespace = r.namespace AND o.rule_id = r.id
     ), '') AS TEXT) AS outputs,
@@ -163,7 +164,7 @@ VALUES (sqlc.arg(namespace), sqlc.arg(rule_id), sqlc.arg(name), sqlc.arg(secret)
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
     r.created_by, r.created_at_ms, r.shares_each_plain, r.version,
     CAST(COALESCE((
-        SELECT group_concat(CASE WHEN o.secret = 1 THEN 's' ELSE 'p' END || hex(o.name), ',')
+        SELECT group_concat(CASE o.secret WHEN 1 THEN 's' WHEN 0 THEN 'p' ELSE 'x' END || hex(o.name), ',')
         FROM output_sharing_rule_outputs AS o
         WHERE o.namespace = r.namespace AND o.rule_id = r.id
     ), '') AS TEXT) AS outputs,
@@ -186,7 +187,7 @@ ORDER BY r.id;
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
     r.created_by, r.created_at_ms, r.shares_each_plain, r.version,
     CAST(COALESCE((
-        SELECT group_concat(CASE WHEN o.secret = 1 THEN 's' ELSE 'p' END || hex(o.name), ',')
+        SELECT group_concat(CASE o.secret WHEN 1 THEN 's' WHEN 0 THEN 'p' ELSE 'x' END || hex(o.name), ',')
         FROM output_sharing_rule_outputs AS o
         WHERE o.namespace = r.namespace AND o.rule_id = r.id
     ), '') AS TEXT) AS outputs,
@@ -214,6 +215,9 @@ ORDER BY r.id;
 -- name: UpdateOutputSharingRuleSelection :execrows
 -- Changes the rule only at the version that the caller read, and only when its
 -- producer is the producer of the call.
+-- Defense in depth: the store reads the rule of this producer first. The producer
+-- stays in the condition so that a new caller cannot change a rule of another
+-- producer.
 UPDATE output_sharing_rules
 SET shares_each_plain = sqlc.arg(shares_each_plain), version = version + 1
 WHERE namespace = sqlc.arg(namespace) AND id = sqlc.arg(id)

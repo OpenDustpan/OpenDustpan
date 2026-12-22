@@ -17,7 +17,7 @@ import (
 const (
 	plainOutput  = "vpc_id"
 	secretOutput = "db_password"
-	// heldRule is the rule of HostileOutputRows.
+	// heldRule is the rule of RuleWithOutput.
 	heldRule = "rule-1"
 )
 
@@ -34,6 +34,7 @@ func ruleSelectionCases() []suiteCase {
 		},
 		{testSelectionReplaceInvalid, "store: replace refuses an invalid selection, version, ID, producer and entry"},
 		{testSelectionReplaceFence, "store: replace refuses a stale fence and a fence of another namespace"},
+		{testSelectionOtherNamespace, "store: rules of two namespaces with one ID keep their own outputs and version"},
 		{testSelectionDelete, "store: a rule with the ID of a deleted rule does not get its outputs"},
 		{testSelectionPurge, "store: the purge of a unit removes a rule that names outputs"},
 		{testSelectionDamaged, "store: a rule with a stored output that is not valid matches nothing"},
@@ -300,6 +301,68 @@ func testSelectionReplaceFence(t *testing.T, h Harness) {
 	}
 }
 
+// wantOnlyRule fails the test unless rule is the one rule of its producer, at the
+// version and with its own outputs.
+func wantOnlyRule(t *testing.T, h Harness, rule *outputshare.Rule, version int64) {
+	t.Helper()
+
+	got, err := h.Store.Get(t.Context(), rule.Producer, rule.ID)
+	if err != nil || got.Version != version || !reflect.DeepEqual(got.Shares, rule.Shares) {
+		t.Fatalf("Get in %s = %+v, %v, want version %d with %+v",
+			rule.Producer.Namespace(), got, err, version, rule.Shares)
+	}
+
+	list, err := h.Store.List(t.Context(), rule.Producer)
+	if err != nil || len(list) != 1 || !reflect.DeepEqual(list[0].Shares, rule.Shares) {
+		t.Fatalf("List in %s = %+v, %v, want %+v", rule.Producer.Namespace(), list, err, rule.Shares)
+	}
+}
+
+// testSelectionOtherNamespace saves one rule ID in two namespaces. The ID is
+// unique in one namespace only, so each read and each change must also match
+// the namespace.
+func testSelectionOtherNamespace(t *testing.T, h Harness) {
+	t.Helper()
+
+	fences := []namespace.Fence{h.Namespace(t, acme.String()), h.Namespace(t, globex.String())}
+	names := [][]string{{"acme_output"}, {"globex_output", plainOutput}}
+	rules := make([]*outputshare.Rule, 0, len(fences))
+
+	for i, fence := range fences {
+		rule := namespaceRule(fence, "rule-same", mustNamed(t, names[i], nil))
+		if err := h.Store.Put(t.Context(), *rule, fence, ruleEntry(fence, *rule)); err != nil {
+			t.Fatalf("Put in %s: %v", fence.Namespace, err)
+		}
+
+		rules = append(rules, rule)
+	}
+
+	wantOnlyRule(t, h, rules[0], 1)
+	wantOnlyRule(t, h, rules[1], 1)
+
+	rules[0].Shares = mustNamed(t, []string{"new_output"}, nil)
+
+	_, err := h.Store.Replace(t.Context(), outputshare.Change{
+		Producer: rules[0].Producer, ID: rules[0].ID, Version: 1, Shares: rules[0].Shares,
+	}, fences[0], replaceEntry(fences[0], rules[0].Producer, rules[0].ID))
+	if err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+
+	const changed = 2
+
+	wantOnlyRule(t, h, rules[0], changed)
+	wantOnlyRule(t, h, rules[1], 1)
+
+	r := newRuleRig(t, h)
+	a, b := r.unit("a", ""), r.unit("b", "")
+
+	found, err := r.find(a, b)
+	if err != nil || len(found) != 1 || !reflect.DeepEqual(found[0].Shares, rules[0].Shares) {
+		t.Fatalf("Find = %+v, %v, want the outputs %+v", found, err, rules[0].Shares)
+	}
+}
+
 func testSelectionDelete(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -375,48 +438,48 @@ func testSelectionDamaged(t *testing.T, h Harness) {
 	}
 }
 
-// BackupRule is a rule that names outputs, for a test of a backup and a restore.
-type BackupRule struct {
-	store outputshare.Store
-	rule  *outputshare.Rule
-	fence namespace.Fence
-}
-
-// RuleInBackup saves a rule that names outputs, before a backup.
-func RuleInBackup(t *testing.T, store outputshare.Store, fence namespace.Fence) *BackupRule {
+// backupRule returns a rule that names outputs, for a test of a backup and a
+// restore.
+func backupRule(t *testing.T, fence namespace.Fence) *outputshare.Rule {
 	t.Helper()
 
-	rule := namespaceRule(fence, "rule-backup", mustNamed(t, []string{plainOutput, "é"}, []string{secretOutput}))
+	return namespaceRule(fence, "rule-backup", mustNamed(t, []string{plainOutput, "é"}, []string{secretOutput}))
+}
+
+// PutBackupRule saves a rule that names outputs, before a backup.
+func PutBackupRule(t *testing.T, store outputshare.Store, fence namespace.Fence) {
+	t.Helper()
+
+	rule := backupRule(t, fence)
 
 	if err := store.Put(t.Context(), *rule, fence, ruleEntry(fence, *rule)); err != nil {
 		t.Fatalf("put the rule before the backup: %v", err)
 	}
-
-	return &BackupRule{store: store, rule: rule, fence: fence}
 }
 
-// Change gives the rule other outputs, after the backup.
-func (b *BackupRule) Change(t *testing.T) {
+// ChangeBackupRule gives the rule of PutBackupRule other outputs, after the
+// backup.
+func ChangeBackupRule(t *testing.T, store outputshare.Store, fence namespace.Fence) {
 	t.Helper()
 
-	c := outputshare.Change{
-		Producer: b.rule.Producer, ID: b.rule.ID, Version: 1, Shares: outputshare.AllPlain(),
-	}
+	rule := backupRule(t, fence)
+	c := outputshare.Change{Producer: rule.Producer, ID: rule.ID, Version: 1, Shares: outputshare.AllPlain()}
 
-	_, err := b.store.Replace(t.Context(), c, b.fence, replaceEntry(b.fence, b.rule.Producer, b.rule.ID))
-	if err != nil {
+	if _, err := store.Replace(t.Context(), c, fence, replaceEntry(fence, rule.Producer, rule.ID)); err != nil {
 		t.Fatalf("replace the outputs after the backup: %v", err)
 	}
 }
 
-// Check fails the test unless the rule has the outputs and the version of the
-// backup.
-func (b *BackupRule) Check(t *testing.T) {
+// CheckBackupRule fails the test unless the rule of PutBackupRule has the
+// outputs and the version of the backup.
+func CheckBackupRule(t *testing.T, store outputshare.Store, fence namespace.Fence) {
 	t.Helper()
 
-	got, err := b.store.Get(t.Context(), b.rule.Producer, b.rule.ID)
-	if err != nil || got.Version != 1 || !reflect.DeepEqual(got.Shares, b.rule.Shares) {
-		t.Fatalf("the rule after the restore = %+v, %v, want version 1 with %+v", got, err, b.rule.Shares)
+	rule := backupRule(t, fence)
+
+	got, err := store.Get(t.Context(), rule.Producer, rule.ID)
+	if err != nil || got.Version != 1 || !reflect.DeepEqual(got.Shares, rule.Shares) {
+		t.Fatalf("the rule after the restore = %+v, %v, want version 1 with %+v", got, err, rule.Shares)
 	}
 }
 
@@ -433,37 +496,51 @@ func namespaceRule(fence namespace.Fence, id outputshare.ID, s outputshare.Selec
 	return rule
 }
 
-// HostileOutputRow is one row for the table test of the outputs of a rule.
-type HostileOutputRow struct {
-	// Name says what is wrong with the row.
-	Name string
-	// Rule is the rule ID and Output the name of the output.
-	Rule, Output string
-	// OK is true for the rows that the table accepts.
-	OK bool
-}
+// RefuseHostileOutputs proves that the table of the outputs refuses each row that
+// no writer could make, and that it accepts a good row. The rule rule-1 of
+// RuleWithOutput has the output taken. insert writes one row into the table with
+// no store code.
+func RefuseHostileOutputs(t *testing.T, insert func(rule, output string) error) {
+	t.Helper()
 
-// HostileOutputRows are rows that the table of the outputs refuses, each for one
-// reason, and one row that it accepts. The harness saves the rule rule-1 with the
-// output taken first.
-func HostileOutputRows() []HostileOutputRow {
-	return []HostileOutputRow{
-		{Name: "a name", Rule: heldRule, Output: plainOutput, OK: true},
-		{Name: "an empty name", Rule: heldRule, Output: "", OK: false},
+	for _, tc := range []struct {
+		name, rule, output string
+		ok                 bool
+	}{
+		{name: "an empty name", rule: heldRule, output: "", ok: false},
 		{
-			Name: "a name that is too long", Rule: heldRule,
-			Output: strings.Repeat("n", outputshare.MaxOutputNameBytes+1), OK: false,
+			name: "a name that is too long", rule: heldRule,
+			output: strings.Repeat("n", outputshare.MaxOutputNameBytes+1), ok: false,
 		},
 		{
-			Name: "a name that is too long in bytes", Rule: heldRule,
-			Output: strings.Repeat("é", outputshare.MaxOutputNameBytes/2+1), OK: false,
+			name: "a name that is too long in bytes", rule: heldRule,
+			output: strings.Repeat("é", outputshare.MaxOutputNameBytes/2+1), ok: false,
 		},
-		{Name: "a name that the rule has", Rule: heldRule, Output: "taken", OK: false},
-		{Name: "a rule that does not exist", Rule: "rule-2", Output: plainOutput, OK: false},
+		{name: "a name that the rule has", rule: heldRule, output: "taken", ok: false},
+		{name: "a rule that does not exist", rule: "rule-2", output: plainOutput, ok: false},
+		{name: "a good row", rule: heldRule, output: plainOutput, ok: true},
+	} {
+		if err := insert(tc.rule, tc.output); tc.ok != (err == nil) {
+			t.Errorf("insert %s = %v, want accepted %t", tc.name, err, tc.ok)
+		}
 	}
 }
 
-// RuleWithOutput saves the rule rule-1 of HostileOutputRows.
+// HostileRuleUpdates are statements that set a value that no writer could make,
+// on the rule rule-1 of RuleWithOutput. The constraints of the tables refuse
+// each of them.
+func HostileRuleUpdates() []string {
+	return []string{
+		"UPDATE output_sharing_rules SET version = 0",
+		"UPDATE output_sharing_rules SET version = NULL",
+		"UPDATE output_sharing_rules SET shares_each_plain = 2",
+		"UPDATE output_sharing_rules SET shares_each_plain = NULL",
+		"UPDATE output_sharing_rule_outputs SET secret = 2",
+		"UPDATE output_sharing_rule_outputs SET secret = NULL",
+	}
+}
+
+// RuleWithOutput saves the rule rule-1, which names the output taken.
 func RuleWithOutput(t *testing.T, store outputshare.Store, fence namespace.Fence) {
 	t.Helper()
 
