@@ -515,6 +515,7 @@ func portableSpec() []PortableTable {
 				{Name: "parent_version_id", Kind: KindText},
 				{Name: "base_version_id", Kind: KindText},
 				{Name: "claim_id", Kind: KindText},
+				{Name: "origin_attempt", Kind: KindText},
 			},
 		},
 		{

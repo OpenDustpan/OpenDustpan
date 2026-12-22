@@ -57,6 +57,8 @@ type fakeUnits struct {
 	created int
 	// written counts the state writes that reached WriteState.
 	written int
+	// writeAttempts holds the job and the attempt of each state write.
+	writeAttempts []string
 	// lockJobs holds the job ID of each lock request.
 	lockJobs []string
 	// forced holds the audit entry template of each force-unlock.
@@ -89,20 +91,21 @@ func newFakeUnits(exists bool) *fakeUnits {
 			Overrides:   on, Origin: identity.StateOrigin{Job: "", Commit: ""},
 			InCollection: true,
 		},
-		exists:    exists,
-		hideOnce:  false,
-		createErr: nil,
-		writeErr:  nil,
-		lockErr:   nil,
-		admitErr:  nil,
-		created:   0,
-		written:   0,
-		lockJobs:  nil,
-		forced:    nil,
-		change:    workspace.RollbackChange{Current: "sv-1", Resources: 1, Removed: []string{}, Encrypted: false},
-		changeErr: nil,
-		expects:   nil,
-		maxState:  1 << 20,
+		exists:        exists,
+		hideOnce:      false,
+		createErr:     nil,
+		writeErr:      nil,
+		lockErr:       nil,
+		admitErr:      nil,
+		created:       0,
+		written:       0,
+		writeAttempts: nil,
+		lockJobs:      nil,
+		forced:        nil,
+		change:        workspace.RollbackChange{Current: "sv-1", Resources: 1, Removed: []string{}, Encrypted: false},
+		changeErr:     nil,
+		expects:       nil,
+		maxState:      1 << 20,
 	}
 }
 
@@ -265,10 +268,12 @@ func (f *fakeUnits) Open(context.Context, workspace.StateVersion) (io.ReadCloser
 
 // WriteState applies the lock rules of a streamed write, then drains the body.
 func (f *fakeUnits) WriteState(
-	_ context.Context, _ workspace.ID, in workspace.StreamInput, _ workspace.StreamAuthority, body io.Reader,
+	ctx context.Context, _ workspace.ID, in workspace.StreamInput, _ workspace.StreamAuthority, body io.Reader,
 ) (workspace.StateVersion, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	f.writeAttempts = append(f.writeAttempts, workspace.JobFrom(ctx)+" "+string(workspace.JobAttemptFrom(ctx)))
 
 	var none workspace.StateVersion
 
@@ -353,7 +358,7 @@ func (tokenAuth) AuthenticateToken(_ context.Context, token string) (identity.Pr
 			Kind:           "",
 			Credential:     cred,
 			JobID:          "job-1",
-		}, nil
+		}.WithJobAttempt("op-1/1"), nil
 	case userToken:
 		return identity.Principal{
 			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},

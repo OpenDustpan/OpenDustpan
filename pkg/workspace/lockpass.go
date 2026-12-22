@@ -10,6 +10,7 @@ import (
 type (
 	lockPassKey  struct{}
 	jobKey       struct{}
+	attemptKey   struct{}
 	lockTokenKey struct{}
 )
 
@@ -25,6 +26,22 @@ func WithJob(ctx context.Context, jobID string) context.Context {
 func JobFrom(ctx context.Context) string {
 	if id, ok := ctx.Value(jobKey{}).(string); ok {
 		return id
+	}
+
+	return ""
+}
+
+// WithJobAttempt returns a context that names the attempt of the job that WithJob
+// names. The declare of a state version stores it with the version, so that a
+// later upload of the same attempt finds its own versions.
+func WithJobAttempt(ctx context.Context, attempt identity.JobAttempt) context.Context {
+	return context.WithValue(ctx, attemptKey{}, attempt)
+}
+
+// JobAttemptFrom returns the attempt that WithJobAttempt set, or the empty value.
+func JobAttemptFrom(ctx context.Context) identity.JobAttempt {
+	if a, ok := ctx.Value(attemptKey{}).(identity.JobAttempt); ok {
+		return a
 	}
 
 	return ""
@@ -48,12 +65,12 @@ func LockTokenFrom(ctx context.Context) string {
 }
 
 // originFrom returns the origin of the state write that the request in ctx
-// makes: the job whose job token made it. The commit stays empty, because
+// makes: the job whose job token made it, with its attempt. The commit stays empty, because
 // OpenTofu reports none: a job write takes it from the spec of the job when
 // the store publishes the version. A request with another credential gives an
 // empty origin.
 func originFrom(ctx context.Context) identity.StateOrigin {
-	return identity.StateOrigin{Job: JobFrom(ctx), Commit: ""}
+	return identity.StateOrigin{Job: JobFrom(ctx), Commit: ""}.WithAttempt(JobAttemptFrom(ctx))
 }
 
 // WithLockPass returns a context for Store.CreateWorkspace. startedAt is when

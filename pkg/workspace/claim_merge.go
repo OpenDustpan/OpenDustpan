@@ -560,6 +560,8 @@ type mergeViews struct {
 	allowed map[string]struct{}
 	changed map[string]struct{}
 	merged  map[string]map[string]any
+	// again reports that this attempt of the job committed under the claim before.
+	again bool
 }
 
 type baseResource struct {
@@ -777,7 +779,9 @@ func (v mergeViews) mergeAll() error {
 			return err
 		}
 	}
-	if len(v.changed) == 0 {
+	// A later upload of one apply can hold the state that the attempt already
+	// stored. Its refusal would end an apply that changed resources.
+	if len(v.changed) == 0 && !v.again {
 		return errEmptyUpload
 	}
 	return v.checkSupersededSet()
@@ -810,9 +814,11 @@ func orderedResources(curDoc, uploadDoc map[string]any, merged map[string]map[st
 
 func mergeClaimState(
 	cm claimMerge,
-	baseDoc, curDoc, uploadDoc map[string]any,
+	docs mergeDocs,
+	uploadDoc map[string]any,
 	opts mergeStrictOptions,
 ) (map[string]any, map[string]struct{}, error) {
+	baseDoc, curDoc := docs.base, docs.cur
 	if err := checkMergeDocs(cm, baseDoc, curDoc, uploadDoc, opts); err != nil {
 		return nil, nil, err
 	}
@@ -829,13 +835,22 @@ func mergeClaimState(
 		return nil, nil, err
 	}
 
+	allowed := claimAddresses(cm.claim)
+	if docs.own != nil {
+		baseRes, err = resourcesOfOwnBase(baseRes, docs.own, upRes, allowed)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
 	v := mergeViews{
 		base:    baseRes,
 		cur:     curRes,
 		upload:  upRes,
-		allowed: claimAddresses(cm.claim),
+		allowed: allowed,
 		changed: map[string]struct{}{},
 		merged:  make(map[string]map[string]any, len(curRes)),
+		again:   docs.own != nil,
 	}
 	maps.Copy(v.merged, curRes)
 	if mergeErr := v.mergeAll(); mergeErr != nil {
@@ -1122,10 +1137,13 @@ func (s *Service) readMergeUpload(
 	return data, uploadDoc, nil
 }
 
-// mergeDocs are the base and current state documents of a merge.
+// mergeDocs are the base and current state documents of a merge. own is the
+// document of the last version that this attempt of the job committed under the
+// claim, or nil.
 type mergeDocs struct {
 	base map[string]any
 	cur  map[string]any
+	own  map[string]any
 }
 
 // loadMergeDocs reads the base and current state documents of a merge.
@@ -1144,7 +1162,7 @@ func (s *Service) loadMergeDocs(
 	if curErr != nil {
 		return mergeDocs{}, curErr
 	}
-	return mergeDocs{base: baseDoc, cur: curDoc}, nil
+	return mergeDocs{base: baseDoc, cur: curDoc, own: nil}, nil
 }
 
 const (
@@ -1279,6 +1297,20 @@ func (s *Service) finalizeMergedVersion(
 		}
 		return StateVersion{}, wrapped
 	}
+	if touchErr := s.touchMerged(ctx, in, &sv); touchErr != nil {
+		return StateVersion{}, touchErr
+	}
+	return sv, nil
+}
+
+// touchMerged records the addresses that the committed version sv changed as a touch
+// of the workspace.
+func (s *Service) touchMerged(ctx context.Context, in *finalizeMergedInput, sv *StateVersion) error {
+	if len(in.changed) == 0 && in.claim.StrictCase == StrictNone {
+		// The upload holds what the attempt already stored, and the touch of that
+		// version names the addresses.
+		return nil
+	}
 	touch := ClaimTouch{Version: "", FinalizedAt: time.Time{}, Addresses: nil, All: true}
 	if in.claim.StrictCase == StrictNone {
 		touch.Addresses, touch.All = slices.Sorted(maps.Keys(in.changed)), false
@@ -1286,7 +1318,7 @@ func (s *Service) finalizeMergedVersion(
 	// The touch runs in its own fenced transaction after the commit. A failed
 	// touch leaves the commit: the per-instance check of each later merge does
 	// not rely on the touch.
-	if touchErr := s.registry.recordTouch(ctx, in.fence, &sv, touch); touchErr != nil {
+	if touchErr := s.registry.recordTouch(ctx, in.fence, sv, touch); touchErr != nil {
 		s.logger.ErrorContext(
 			ctx,
 			"record touched addresses of committed state version",
@@ -1294,9 +1326,9 @@ func (s *Service) finalizeMergedVersion(
 			slog.String("version", sv.ID.String()),
 			slog.String("error", touchErr.Error()),
 		)
-		return StateVersion{}, touchErr
+		return touchErr
 	}
-	return sv, nil
+	return nil
 }
 
 // MergeStateUpload merges the upload of a claim-bound version and gives every
@@ -1411,7 +1443,11 @@ func (s *Service) computeMerge(
 	if strict {
 		return strictDocument(resolution.merge, docs, uploadDoc)
 	}
-	return mergeClaimState(resolution.merge, docs.base, docs.cur, uploadDoc, mergeStrictOptions{forced: sv.Force})
+	docs.own, docsErr = s.ownDocument(ctx, &sv, &resolution.claim)
+	if docsErr != nil {
+		return nil, nil, docsErr
+	}
+	return mergeClaimState(resolution.merge, docs, uploadDoc, mergeStrictOptions{forced: sv.Force})
 }
 
 // UploadActor identifies the holder of a state upload for the audit log.

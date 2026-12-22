@@ -41,7 +41,7 @@ func (twoTokenAuthenticator) AuthenticateToken(_ context.Context, raw string) (i
 			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
 			Subject: "tester", DisplayName: "Tester", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 			Kind: "", Credential: identity.CredentialJobToken, JobID: jobID,
-		}, nil
+		}.WithJobAttempt(identity.NewJobAttempt("op-"+jobID, 1)), nil
 	}
 
 	return identity.Principal{

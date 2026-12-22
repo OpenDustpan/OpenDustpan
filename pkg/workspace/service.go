@@ -253,6 +253,10 @@ type StateStore interface {
 		ctx context.Context, w Workspace, sv StateVersion, expect StateVersionID, fence namespace.Fence,
 		e audit.Entry,
 	) error
+	// LatestStateVersionOfClaim returns the version that
+	// FinalizeStateVersionForClaim committed last under the claim claimID on the
+	// workspace, or ErrStateVersionNotFound. An empty claimID matches no version.
+	LatestStateVersionOfClaim(ctx context.Context, workspace ID, claimID string) (StateVersion, error)
 	// CurrentStateVersion returns the workspace's current state, or ErrNoState.
 	CurrentStateVersion(ctx context.Context, workspace ID) (StateVersion, error)
 	// ListStateVersions returns the finalized versions of workspace, newest

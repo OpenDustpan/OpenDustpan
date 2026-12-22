@@ -34,6 +34,11 @@ func (h *Handler) writeStateRoutes() []Route {
 	}
 }
 
+// jobContext returns ctx with the job and the attempt of a job token.
+func jobContext(ctx context.Context, p identity.Principal) context.Context {
+	return workspace.WithJobAttempt(workspace.WithJob(ctx, p.JobTokenID()), p.JobAttempt())
+}
+
 // postState serves POST: one state version streamed from the body. The write
 // creates the workspace on first use, after the caller holds unit:manage on it
 // (ADR 49, decision 5). Its ?ID= names the lock; a write without it needs an
@@ -55,7 +60,7 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 	// The job of a job token is the origin of the version this write
 	// publishes. Any other token passes no job. The stored token of the caller
 	// lets the domain check the binding of a lock that the TFE API took.
-	ctx = workspace.WithLockToken(workspace.WithJob(ctx, c.principal.JobTokenID()), c.principal.TokenID)
+	ctx = workspace.WithLockToken(jobContext(ctx, c.principal), c.principal.TokenID)
 
 	sum, err := contentMD5(r)
 	if err != nil {
