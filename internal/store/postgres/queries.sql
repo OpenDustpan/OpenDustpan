@@ -1450,7 +1450,8 @@ FROM backups
 WHERE id = $1;
 
 -- name: GetBackupStatus :one
-SELECT sqlc.embed(b), CAST(COALESCE(o.expiries, 0) AS bigint) AS expiry_count
+SELECT sqlc.embed(b), CAST(COALESCE(o.expiries, 0) AS bigint) AS expiry_count,
+  CAST(COALESCE(o.living_expiries, 0) AS bigint) AS living_expiry_count
 FROM backups b
 LEFT JOIN durable_operations o
   ON o.start_key = sqlc.arg('prefix')::text || b.id AND o.kind = sqlc.arg('kind')
@@ -4014,24 +4015,24 @@ SELECT COUNT(*) FROM principals WHERE starts_with(subject, sqlc.arg('prefix'));
 -- Creates a pending operation that can run at once. It inserts nothing when
 -- the start key names an operation, and then returns no row.
 INSERT INTO durable_operations (
-  id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
+  id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 )
 SELECT sqlc.arg('id')::text, sqlc.arg('start_key')::text, sqlc.arg('kind')::text, sqlc.arg('input')::bytea,
-  sqlc.arg('version')::bigint, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, FALSE, 0, c.now_ms, c.now_ms, c.now_ms,
+  sqlc.arg('version')::bigint, 'pending', 0, 0, 0, 0, 0, '', NULL, 0, NULL, FALSE, 0, c.now_ms, c.now_ms, c.now_ms,
   sqlc.arg('required_labels')::text
 FROM (SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms) c
 ON CONFLICT (start_key) DO NOTHING
-RETURNING id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
+RETURNING id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels;
 
 -- name: GetDurableOperation :one
-SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
+SELECT id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE id = $1;
 
 -- name: GetDurableOperationByKey :one
-SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
+SELECT id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE start_key = $1;
 
@@ -4065,7 +4066,7 @@ SELECT COUNT(*) FROM durable_operations WHERE kind = $1 AND state IN ('pending',
 -- name: LockDurableOperation :one
 -- Holds the row of one operation until the transaction ends, so the checks
 -- and the write of a holder see one state.
-SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
+SELECT id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE id = $1
 FOR UPDATE;
@@ -4073,7 +4074,7 @@ FOR UPDATE;
 -- name: ListDurableOperations :many
 -- An empty kind or state list matches every operation. A limit of 0 means
 -- no limit.
-SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
+SELECT id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations
 WHERE (sqlc.arg('kind')::text = '' OR kind = sqlc.arg('kind')::text)
@@ -4114,8 +4115,8 @@ WHERE o.id = ended.id;
 -- concurrent claims of one operation at most one gets it. The expiry is the
 -- database clock plus the lease. A claim that takes over an expired claim
 -- counts one more expiry, unless the owner of the expired claim wrote a
--- heartbeat after the expiry: that instance lived through a gap. The
--- statement keeps the owner and the expiry of each claim that it counts, for
+-- heartbeat after the expiry: that instance lived through a gap, and the claim
+-- counts one more living expiry instead. The statement keeps the owner and the expiry of each claim that it counts, for
 -- DeleteRefutedDurableExpiries. A row with no owner always counts. The labels
 -- of the claim, one JSON object, must hold each required label of the
 -- operation with the same value: jsonb containment of two objects of strings
@@ -4125,9 +4126,7 @@ WITH c AS MATERIALIZED (
 ), pick AS (
   SELECT o.id, o.claim_token, COALESCE(o.claim_owner, '') AS claim_owner,
     COALESCE(o.claim_expires_at_ms, 0) AS claim_expires_at_ms,
-    (o.state = 'running' AND NOT EXISTS (
-      SELECT 1 FROM durable_heartbeats h WHERE h.owner = o.claim_owner AND h.at_ms > o.claim_expires_at_ms
-    )) AS counts
+    o.state = 'running' AS expired
   FROM durable_operations o, c
   WHERE o.kind = ANY(sqlc.arg('kinds')::text[])
     AND o.version <= (sqlc.arg('max_versions')::bigint[])[array_position(sqlc.arg('kinds')::text[], o.kind)] AND (
@@ -4139,18 +4138,24 @@ WITH c AS MATERIALIZED (
   ORDER BY o.created_at_ms, o.id
   LIMIT 1
   FOR UPDATE OF o SKIP LOCKED
+), judged AS (
+  SELECT pick.*, EXISTS (
+    SELECT 1 FROM durable_heartbeats h WHERE h.owner = pick.claim_owner AND h.at_ms > pick.claim_expires_at_ms
+  ) AS lived
+  FROM pick
 ), counted AS (
   INSERT INTO durable_expiries (operation_id, claim_token, owner, expired_at_ms)
-  SELECT pick.id, pick.claim_token, pick.claim_owner, pick.claim_expires_at_ms FROM pick WHERE pick.counts
+  SELECT j.id, j.claim_token, j.claim_owner, j.claim_expires_at_ms FROM judged j WHERE j.expired AND NOT j.lived
 )
 UPDATE durable_operations o
 SET state = 'running', attempt = o.attempt + 1, claim_token = o.claim_token + 1,
-  expiries = o.expiries + CASE WHEN pick.counts THEN 1 ELSE 0 END,
+  expiries = o.expiries + CASE WHEN judged.expired AND NOT judged.lived THEN 1 ELSE 0 END,
+  living_expiries = o.living_expiries + CASE WHEN judged.expired AND judged.lived THEN 1 ELSE 0 END,
   claim_owner = sqlc.arg('owner')::text, claim_expires_at_ms = c.now_ms + sqlc.arg('lease_ms')::bigint,
   updated_at_ms = c.now_ms
-FROM c, pick
-WHERE o.id = pick.id
-RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
+FROM c, judged
+WHERE o.id = judged.id
+RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.living_expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
   o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms,
   o.required_labels;
 
@@ -4167,7 +4172,7 @@ SET state = 'running', attempt = o.attempt + 1, claim_token = o.claim_token + 1,
   updated_at_ms = c.now_ms
 FROM c
 WHERE o.id = sqlc.arg('id')::text AND o.state = 'pending'
-RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
+RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.living_expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
   o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms,
   o.required_labels;
 
@@ -4178,16 +4183,23 @@ UPDATE durable_operations
 SET claim_expires_at_ms = sqlc.arg('expires_at_ms')::bigint, updated_at_ms = sqlc.arg('now_ms')::bigint
 WHERE id = sqlc.arg('id')::text;
 
--- name: DeleteRefutedDurableExpiries :execrows
+-- name: LastDurableStepAt :one
+-- Returns the time of the last recorded step of an operation, or 0.
+SELECT CAST(COALESCE(MAX(done_at_ms), 0) AS bigint) AS done_at_ms FROM durable_steps WHERE operation_id = $1;
+
+-- name: DeleteRefutedDurableExpiries :many
 -- Deletes the counted expiries of one operation whose owner wrote a heartbeat
 -- after the expiry: that instance lived through a gap.
 DELETE FROM durable_expiries e USING durable_heartbeats h
-WHERE e.operation_id = sqlc.arg('operation_id')::text AND h.owner = e.owner AND h.at_ms > e.expired_at_ms;
+WHERE e.operation_id = sqlc.arg('operation_id')::text AND h.owner = e.owner AND h.at_ms > e.expired_at_ms
+RETURNING e.expired_at_ms;
 
 -- name: TakeBackDurableExpiries :exec
--- Takes the deleted expiries from the count of the operation.
+-- Takes the deleted expiries from the count of the operation, and adds those
+-- after its last step to its living expiries.
 UPDATE durable_operations
-SET expiries = expiries - sqlc.arg('refuted')::bigint, updated_at_ms = sqlc.arg('now_ms')::bigint
+SET expiries = expiries - sqlc.arg('refuted')::bigint,
+  living_expiries = living_expiries + sqlc.arg('living')::bigint, updated_at_ms = sqlc.arg('now_ms')::bigint
 WHERE id = sqlc.arg('id')::text;
 
 -- name: DurableStepExists :one
@@ -4200,8 +4212,9 @@ SELECT sqlc.arg('operation_id')::text, sqlc.arg('name')::text, COALESCE(MAX(seq)
   sqlc.arg('result')::bytea, sqlc.arg('now_ms')::bigint
 FROM durable_steps WHERE operation_id = sqlc.arg('operation_id')::text;
 
--- name: TouchDurableOperation :exec
-UPDATE durable_operations SET updated_at_ms = sqlc.arg('now_ms')::bigint WHERE id = sqlc.arg('id')::text;
+-- name: TouchDurableOperationStep :exec
+-- Follows a recorded step: the step ended, so its living expiries end too.
+UPDATE durable_operations SET living_expiries = 0, updated_at_ms = sqlc.arg('now_ms')::bigint WHERE id = sqlc.arg('id')::text;
 
 -- name: EndDurableClaim :exec
 -- Ends the claim of an operation with its next state, adds add_failures to

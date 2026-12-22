@@ -203,6 +203,47 @@ func (s *RestoreService) guarded(body restoreStepFunc) durable.StepFunc {
 	}
 }
 
+// ErrRestoreDataNotChecked reports a restore that stopped after its swap and
+// before the end of the check of the restored data: the restored data is live,
+// and nothing checked it.
+var ErrRestoreDataNotChecked = errors.New("the restored data is live, but it is not checked")
+
+// endStuck ends the restore of sc because one of its steps did not end. It
+// takes the path of every restore that fails, so a restore after its swap
+// follows the rule of that path and never ends succeeded. When the after-apply
+// step did not run after the swap, the cause also says that the data is not
+// checked.
+func (s *RestoreService) endStuck(ctx context.Context, sc durable.StepContext, cause error) error {
+	in, err := readRestoreInput(sc.Operation)
+	if err != nil {
+		return err
+	}
+
+	_, swapped := sc.Operation.Step(RestoreStepSwap)
+	_, checked := sc.Operation.Step(RestoreStepAfterApply)
+
+	if swapped && !checked {
+		cause = fmt.Errorf("%w: %w", ErrRestoreDataNotChecked, cause)
+	}
+
+	return s.failRestore(ctx, sc, in, cause)
+}
+
+// stuckRestoreText returns the stored text of a restore whose step did not
+// end. It holds the fixed texts and the name of a step of the restore only.
+func stuckRestoreText(err error) (string, bool) {
+	stuck, ok := errors.AsType[durable.StuckStepError](err)
+	if !ok {
+		return "", false
+	}
+
+	if errors.Is(err, ErrRestoreDataNotChecked) {
+		return ErrRestoreDataNotChecked.Error() + ": " + stuck.Error(), true
+	}
+
+	return stuck.Error(), true
+}
+
 // deferredRestoreError keeps the step guard and the runner in agreement.
 // Waiting for blob deletes or a lock on the old data can outlast the retry
 // budget, and so can a database that cannot be reached. The runner backs off

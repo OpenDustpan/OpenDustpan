@@ -66,9 +66,11 @@ func (r *recorder) count(name string) int {
 // attempts, no jitter.
 func testConfig(store durable.Store, owner string, steps ...durable.Step) durable.RunnerConfig {
 	return durable.RunnerConfig{
-		Store:                store,
-		Owner:                owner,
-		Kinds:                []durable.KindSpec{{Kind: testKind, Version: 1, MinVersion: 1, Steps: steps}},
+		Store: store,
+		Owner: owner,
+		Kinds: []durable.KindSpec{
+			{Kind: testKind, Version: 1, MinVersion: 1, Steps: steps, EndStuck: nil},
+		},
 		Lease:                testLease,
 		RenewEvery:           testRenew,
 		PollEvery:            testPoll,
@@ -819,39 +821,54 @@ func TestRunnerFailsUnknownStep(t *testing.T) {
 func TestRunnerEndsARecordedFailure(t *testing.T) {
 	t.Parallel()
 
-	for _, recorded := range []bool{false, true} {
-		store := durabletest.NewMem().Store()
-		rec := newRecorder()
-		r := newTestRunner(t, store, "a", rec.step("one", func(ctx context.Context, sc durable.StepContext) ([]byte, error) {
-			if recorded {
-				if err := store.RecordStep(ctx, sc.Fence, nil); err != nil {
+	for name, steps := range map[string][]string{
+		"open step": {durable.StepFailed}, "recorded step": {"one", durable.StepFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			endWithLostAnswer(t, steps)
+		})
+	}
+}
+
+// endWithLostAnswer runs an operation whose step records steps and then gets no
+// answer, and checks the end of the next claim.
+func endWithLostAnswer(t *testing.T, steps []string) {
+	t.Helper()
+
+	store := durabletest.NewMem().Store()
+	rec := newRecorder()
+	r := newTestRunner(
+		t,
+		store,
+		"a",
+		rec.step("one", func(ctx context.Context, sc durable.StepContext) ([]byte, error) {
+			for _, name := range steps {
+				if err := store.RecordStep(ctx, sc.Operation.Claim.Step(name), nil); err != nil {
 					return nil, err
 				}
 			}
 
-			if err := store.RecordStep(ctx, sc.Operation.Claim.Step(durable.StepFailed), nil); err != nil {
-				return nil, err
-			}
-
 			return nil, gapError()
-		}))
+		}),
+	)
 
-		op := start(t, store, "k")
+	op := start(t, store, "k")
 
-		if err := r.RunOnce(t.Context()); !errors.Is(err, durable.ErrDeferred) {
-			t.Fatalf("first run = %v, want ErrDeferred", err)
-		}
+	if err := r.RunOnce(t.Context()); !errors.Is(err, durable.ErrDeferred) {
+		t.Fatalf("first run = %v, want ErrDeferred", err)
+	}
 
-		if err := r.RunOnce(t.Context()); err != nil {
-			t.Fatalf("second run: %v", err)
-		}
+	if err := r.RunOnce(t.Context()); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
 
-		got := mustGet(t, store, op.ID)
-		if got.State != durable.StateFailed || !strings.Contains(got.LastError, durable.ErrFailureRecorded.Error()) ||
-			rec.count("one") != 1 {
-			t.Fatalf("operation = %+v after %d steps, want failed with %v after 1", got, rec.count("one"),
-				durable.ErrFailureRecorded)
-		}
+	got := mustGet(t, store, op.ID)
+	if got.State != durable.StateFailed || !strings.Contains(got.LastError, durable.ErrFailureRecorded.Error()) ||
+		rec.count("one") != 1 {
+		t.Fatalf("operation = %+v after %d steps, want failed with %v after 1", got, rec.count("one"),
+			durable.ErrFailureRecorded)
 	}
 }
 

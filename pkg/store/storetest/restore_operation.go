@@ -1109,8 +1109,11 @@ func testRestoreOpFinishAudit(t *testing.T, newStore RestoreFactory) {
 		},
 	}
 
+	invalid := ServerChange(now(), "restore "+id.String()+" failed")
+	invalid.Action = ""
+
 	refused := end
-	refused.Audit = append(slices.Clone(end.Audit), audit.Entry{})
+	refused.Audit = append(slices.Clone(end.Audit), invalid)
 
 	if _, err := ops.FinishRestore(ctx, fence, refused); err == nil {
 		t.Fatal("finish with an entry that is not valid = nil, want an error")

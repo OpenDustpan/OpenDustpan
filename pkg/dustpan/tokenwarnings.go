@@ -79,5 +79,6 @@ func (s *Server) tokenWarningKind() durable.KindSpec {
 				return nil, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }

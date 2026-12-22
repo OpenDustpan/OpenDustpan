@@ -839,10 +839,24 @@ func (m *mem) ClaimSweep(
 	m.ops[id] = o
 
 	return durable.Operation{
-		ID: id, Key: o.key, Kind: o.kind, Version: 0, Input: nil, State: durable.StateRunning,
-		Steps: nil, Attempt: int(o.token), Failures: 0, Expiries: 0, DeadlineReleases: 0, LastError: "",
-		Claim:           durable.Claim{Operation: id, Owner: req.Owner, Token: o.token, ExpiresAt: o.expires},
-		CancelRequested: false, NotBefore: time.Time{}, CreatedAt: time.Time{}, UpdatedAt: time.Time{},
+		ID:               id,
+		Key:              o.key,
+		Kind:             o.kind,
+		Version:          0,
+		Input:            nil,
+		State:            durable.StateRunning,
+		Steps:            nil,
+		Attempt:          int(o.token),
+		Failures:         0,
+		Expiries:         0,
+		LivingExpiries:   0,
+		DeadlineReleases: 0,
+		LastError:        "",
+		Claim:            durable.Claim{Operation: id, Owner: req.Owner, Token: o.token, ExpiresAt: o.expires},
+		CancelRequested:  false,
+		NotBefore:        time.Time{},
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
 	}, nil
 }
 

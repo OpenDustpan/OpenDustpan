@@ -88,7 +88,7 @@ func mustRecheck(t *testing.T, s durable.Store, c durable.Claim) int {
 		t.Fatalf("RecheckExpiries: %v", err)
 	}
 
-	return n
+	return n.Expiries
 }
 
 func testGapDoesNotCount(t *testing.T, h Harness) {
@@ -339,7 +339,7 @@ func gapRunner(t *testing.T, s durable.Store) *durable.Runner {
 		Kinds: []durable.KindSpec{{Kind: kindA, Version: 1, MinVersion: 0, Steps: []durable.Step{{
 			Name: "one",
 			Run:  func(context.Context, durable.StepContext) ([]byte, error) { return nil, nil },
-		}}}},
+		}}, EndStuck: nil}},
 	})
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)

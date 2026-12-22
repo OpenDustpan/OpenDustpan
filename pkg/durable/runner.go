@@ -119,6 +119,13 @@ type KindSpec struct {
 	Version    int
 	MinVersion int
 	Steps      []Step
+	// EndStuck, when it is not nil, ends the work of an operation whose step
+	// reached StuckStepLimit, in place of that step: sc is the context of the
+	// step, and cause wraps a StuckStepError. It marks the row of the domain
+	// under the fence of StepFailed and returns the error that ends the
+	// attempt, with the rules of a step error. The operation ends failed also
+	// when it returns nil.
+	EndStuck func(ctx context.Context, sc StepContext, cause error) error
 }
 
 // RunnerConfig configures a Runner. A zero duration, count or policy takes
@@ -527,17 +534,18 @@ func (r *Runner) recheckExpiries(ctx context.Context, op *Operation, log *slog.L
 	wctx, cancel := r.writeContext(ctx)
 	defer cancel()
 
-	left, err := r.cfg.Store.RecheckExpiries(wctx, op.Claim)
+	counts, err := r.cfg.Store.RecheckExpiries(wctx, op.Claim)
 	if err != nil {
 		return fmt.Errorf("check the expiries again: %w", err)
 	}
 
-	if left < op.Expiries {
+	if counts.Expiries < op.Expiries {
 		log.InfoContext(ctx, "durable operation expiries do not count: the holders lived through a gap",
-			slog.Int("expiries_before", op.Expiries), slog.Int("expiries", left))
+			slog.Int("expiries_before", op.Expiries), slog.Int("expiries", counts.Expiries),
+			slog.Int("living_expiries", counts.Living))
 	}
 
-	op.Expiries = left
+	op.Expiries, op.LivingExpiries = counts.Expiries, counts.Living
 
 	return nil
 }
@@ -660,7 +668,7 @@ func (r *Runner) runSteps(ctx context.Context, op *Operation, log *slog.Logger) 
 
 		fence := op.Claim.Step(st.Name)
 
-		result, err := r.runStep(ctx, st, StepContext{Operation: *op, Fence: fence}, log)
+		result, err := r.runStep(ctx, r.stepOf(st, op), StepContext{Operation: *op, Fence: fence}, log)
 		if ctx.Err() != nil {
 			return outcomeDone, fmt.Errorf("step %q stopped: %w", st.Name, context.Cause(ctx))
 		}
@@ -684,6 +692,36 @@ func (r *Runner) runSteps(ctx context.Context, op *Operation, log *slog.Logger) 
 	}
 
 	return outcomeDone, nil
+}
+
+// stepOf returns st, or the end of the operation in place of st when st
+// reached StuckStepLimit.
+func (r *Runner) stepOf(st Step, op *Operation) Step {
+	if op.LivingExpiries >= StuckStepLimit {
+		st.Run = r.endStuck(st.Name)
+	}
+
+	return st
+}
+
+// endStuck returns the function that runs in place of the step called name,
+// which reached StuckStepLimit: it ends the row of the domain, and always
+// returns the error that ends the attempt.
+func (r *Runner) endStuck(name string) StepFunc {
+	return func(ctx context.Context, sc StepContext) ([]byte, error) {
+		cause := Permanent(StuckStepError{Step: name, Expiries: sc.Operation.LivingExpiries})
+
+		end := r.kinds[sc.Operation.Kind].EndStuck
+		if end == nil {
+			return nil, cause
+		}
+
+		if err := end(ctx, sc, cause); err != nil {
+			return nil, err
+		}
+
+		return nil, cause
+	}
 }
 
 // runStep runs st and turns a panic into a permanent error that names the
@@ -852,6 +890,12 @@ func (r *Runner) fail(ctx context.Context, claim Claim, op Operation, stepErr er
 	wctx, cancel := r.writeContext(ctx)
 	defer cancel()
 
+	if stuck, ok := errors.AsType[StuckStepError](stepErr); ok && final {
+		r.end(wctx, log, "fail stuck", r.cfg.Store.FailStuck(wctx, claim, stuck))
+
+		return
+	}
+
 	err := r.cfg.Store.Fail(wctx, claim, Failure{Message: stepErr.Error(), Final: final, RetryAfter: delay})
 	r.end(wctx, log, "fail", err)
 }
@@ -969,6 +1013,7 @@ func ErrorClass(err error) string {
 		{ErrOlderVersion, "older_version"},
 		{ErrExpiryLimit, "expiry_limit"},
 		{ErrDeadlineReleaseLimit, "deadline_release_limit"},
+		{ErrStuckStep, "stuck_step"},
 		{ErrStepPanic, "step_panic"},
 		{ErrInvalid, "invalid"},
 		{ErrNotFound, "not_found"},

@@ -68,10 +68,11 @@ const unknownBackupHelp = "set --backup to an ID that opendustpan backup printed
 // configured target holds every object the manifest names with the recorded
 // size and checksum, with the first missing, short or changed object in Error.
 type CheckBackupAnswer struct {
-	ExpiryCount *int64 `json:"expiryCount"`
-	ID          string `json:"id"`
-	Complete    bool   `json:"complete"`
-	Error       string `json:"error"`
+	ExpiryCount       *int64 `json:"expiryCount"`
+	LivingExpiryCount *int64 `json:"livingExpiryCount"`
+	ID                string `json:"id"`
+	Complete          bool   `json:"complete"`
+	Error             string `json:"error"`
 }
 
 // BackupCheck runs `opendustpan backup check --server <url> --backup <id>`:
@@ -140,13 +141,14 @@ func BackupCheck(ctx context.Context, args []string, stdout, stderr io.Writer) e
 func writeCheckVerdict(stdout io.Writer, id string, answer CheckBackupAnswer) error {
 	if !answer.Complete {
 		// The count goes to stdout before the verdict, so the error stays one line.
-		if _, err := io.WriteString(stdout, backupExpiryLine(answer.ExpiryCount)); err != nil {
+		line := backupExpiryLine(answer.ExpiryCount, answer.LivingExpiryCount)
+		if _, err := io.WriteString(stdout, line); err != nil {
 			return fmt.Errorf("write output: %w", err)
 		}
 		return checkFailure(id, answer.Error)
 	}
 
-	line := backupExpiryLine(answer.ExpiryCount)
+	line := backupExpiryLine(answer.ExpiryCount, answer.LivingExpiryCount)
 	if _, err := fmt.Fprintf(stdout, "backup %s is complete\n%s", id, line); err != nil {
 		return fmt.Errorf("write output: %w", err)
 	}

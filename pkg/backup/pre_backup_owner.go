@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -49,13 +50,19 @@ const (
 	// CodeBreakGlassPassword is the code of a restore that stopped because
 	// the restored data holds a break-glass account with a local password.
 	CodeBreakGlassPassword RestoreErrorCode = "principal.break-glass-password"
+	// CodeDataNotChecked is the code of a restore that stopped after its swap,
+	// before the end of the check of the restored data.
+	CodeDataNotChecked RestoreErrorCode = "restore.data-not-checked"
+	// CodeStuckStep is the code of a restore whose step did not end while the
+	// process that ran it lived.
+	CodeStuckStep RestoreErrorCode = "restore.stuck-step"
 )
 
 // RestoreErrorCodes lists every code that a restore row can hold.
 func RestoreErrorCodes() []RestoreErrorCode {
 	return []RestoreErrorCode{
 		CodeBlobsNotBacked, CodeLiveBlobsDamaged, CodeLiveBlobsMissing, CodePreBackupForeign,
-		CodeNoWorkingBreakGlass, CodeBreakGlassPassword,
+		CodeNoWorkingBreakGlass, CodeBreakGlassPassword, CodeDataNotChecked, CodeStuckStep,
 	}
 }
 
@@ -75,6 +82,10 @@ func restoreErrorCode(err error) RestoreErrorCode {
 		return CodeNoWorkingBreakGlass
 	case errors.Is(err, principal.ErrBreakGlassPassword):
 		return CodeBreakGlassPassword
+	case errors.Is(err, ErrRestoreDataNotChecked):
+		return CodeDataNotChecked
+	case errors.Is(err, durable.ErrStuckStep):
+		return CodeStuckStep
 	default:
 		return ""
 	}

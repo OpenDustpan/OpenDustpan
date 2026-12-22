@@ -326,7 +326,8 @@ func (s *Store) ConfirmRestoreMaintenance(
 		state, err := q.GetInstallationState(ctx)
 		if err != nil {
 			return fmt.Errorf(
-				"read installation state postgres database: %w", storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
+				"read installation state postgres database: %w",
+				storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
 			)
 		}
 
@@ -730,6 +731,11 @@ func appendRestoreEntries(
 		return nil, backup.ErrRestoreNotRunning
 	}
 
+	return appendServerEntries(ctx, tx, entries)
+}
+
+// appendServerEntries appends entries, in order, in the locked transaction tx.
+func appendServerEntries(ctx context.Context, tx serverAuditTx, entries []audit.Entry) ([]audit.Entry, error) {
 	stored := make([]audit.Entry, 0, len(entries))
 
 	for i := range entries {
@@ -752,10 +758,8 @@ func (s *Store) FinishRestore(
 		return backup.RestoreRecord{}, backup.ErrRestoreNotRunning
 	}
 
-	for i := range end.Audit {
-		if err := validServerEntry(end.Audit[i]); err != nil {
-			return backup.RestoreRecord{}, err
-		}
+	if err := validServerEntries(end.Audit); err != nil {
+		return backup.RestoreRecord{}, err
 	}
 
 	var out backup.RestoreRecord
@@ -778,13 +782,9 @@ func (s *Store) FinishRestore(
 				return finishErr
 			}
 
-			for i := range end.Audit {
-				if _, appendErr := appendServerEntry(ctx, tx, end.Audit[i]); appendErr != nil {
-					return appendErr
-				}
-			}
+			_, appendErr := appendServerEntries(ctx, tx, end.Audit)
 
-			return nil
+			return appendErr
 		})
 	}
 
@@ -821,6 +821,18 @@ func finishRestore(
 	return restoreRecord(got)
 }
 
+// validServerEntries returns the error of the first entry that is not a valid
+// entry of the installation.
+func validServerEntries(entries []audit.Entry) error {
+	for i := range entries {
+		if err := validServerEntry(entries[i]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // closeRestore ends the running restore end.ID in the transaction of q. With
 // end.LeaveMaintenance, and when row says that the restore entered
 // maintenance mode, it leaves maintenance mode first.
@@ -843,7 +855,9 @@ func leaveAtRestoreEnd(ctx context.Context, q *db.Queries, id backup.RestoreID) 
 	}
 	if _, err := q.SetInstallationStateIf(ctx, params); err != nil {
 		return fmt.Errorf(
-			"leave maintenance mode at the end of restore %s: %w", id, storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
+			"leave maintenance mode at the end of restore %s: %w",
+			id,
+			storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
 		)
 	}
 
@@ -1216,7 +1230,8 @@ func (s *Store) checkSwapStart(
 	state, err := q.LockInstallationState(ctx)
 	if err != nil {
 		return fmt.Errorf(
-			"read installation state postgres database: %w", storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
+			"read installation state postgres database: %w",
+			storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
 		)
 	}
 

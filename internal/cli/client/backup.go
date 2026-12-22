@@ -171,11 +171,12 @@ type BackupManifest struct {
 // BackupStatusResponse answers one backup: its state and, when the backup
 // succeeded, the manifest.
 type BackupStatusResponse struct {
-	ExpiryCount *int64          `json:"expiryCount"`
-	ID          string          `json:"id"`
-	State       string          `json:"state"`
-	Error       string          `json:"error"`
-	Manifest    *BackupManifest `json:"manifest"`
+	ExpiryCount       *int64          `json:"expiryCount"`
+	LivingExpiryCount *int64          `json:"livingExpiryCount"`
+	ID                string          `json:"id"`
+	State             string          `json:"state"`
+	Error             string          `json:"error"`
+	Manifest          *BackupManifest `json:"manifest"`
 }
 
 // BackupCommand runs `opendustpan backup`: it starts a backup, waits until
@@ -507,12 +508,18 @@ func backupRegistryFilesText(doc BackupStatusResponse) string {
 	return fmt.Sprintf("registry files: %d files, %d bytes", report.Count, report.TotalBytes)
 }
 
-// backupExpiryLine leaves output unchanged for a server that omits the count.
-func backupExpiryLine(count *int64) string {
-	if count == nil {
-		return ""
+// backupExpiryLine leaves output unchanged for a server that omits a count.
+func backupExpiryLine(count, living *int64) string {
+	line := ""
+	if count != nil {
+		line = fmt.Sprintf("claim expiries: %d\n", *count)
 	}
-	return fmt.Sprintf("claim expiries: %d\n", *count)
+
+	if living != nil {
+		line += fmt.Sprintf("claim expiries in a row with a live process: %d\n", *living)
+	}
+
+	return line
 }
 
 // writeBackupReport prints the ID, the state, the SQL size and the registry
@@ -521,7 +528,7 @@ func backupExpiryLine(count *int64) string {
 // sealed OpenTofu state, so the operator protects the target and keeps the
 // key apart from it (ADR 41 decision 10).
 func writeBackupReport(stdout io.Writer, doc BackupStatusResponse) error {
-	line := backupExpiryLine(doc.ExpiryCount)
+	line := backupExpiryLine(doc.ExpiryCount, doc.LivingExpiryCount)
 	if _, err := fmt.Fprintf(stdout, "backup %s %s%s\n%s", doc.ID, doc.State, backupSizeText(doc), line); err != nil {
 		return fmt.Errorf("write output: %w", err)
 	}

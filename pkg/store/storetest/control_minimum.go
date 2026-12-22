@@ -507,6 +507,16 @@ func durablePaths() []controlPath {
 			}),
 		},
 		{
+			name: "fail a stuck durable operation", openReason: "",
+			prepare: claimedControl(func(ctx context.Context, s ControlStore, c durable.Claim) error {
+				return s.Durable.FailStuck(
+					ctx,
+					c,
+					durable.StuckStepError{Step: "first", Expiries: durable.StuckStepLimit},
+				)
+			}),
+		},
+		{
 			name: "release durable claim",
 			openReason: "an old worker hands its claim back when it stops, so a new worker takes the " +
 				"operation at once and not at the end of the lease",
@@ -665,6 +675,7 @@ func RunControlMinimumRunner(t *testing.T, h ControlMinimumHarness) {
 
 			return nil, nil
 		}}},
+		EndStuck: nil,
 	}
 
 	runnerOf := func(t *testing.T, s ControlStore, owner string) *durable.Runner {

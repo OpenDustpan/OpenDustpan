@@ -72,7 +72,8 @@ type Store interface {
 	// A claim of a running operation whose claim expired also increments
 	// Expiries, unless the store holds a heartbeat of the owner of the
 	// expired claim with a time after the expiry: that instance lived through
-	// a gap and did not crash. The store reads the heartbeat in the
+	// a gap and did not crash. Such a claim increments LivingExpiries instead.
+	// The store reads the heartbeat in the
 	// transaction of the claim. It keeps the owner and the expiry of each
 	// claim that it counts, for RecheckExpiries.
 	// An operation with an expired claim and a requested cancel ends
@@ -145,14 +146,26 @@ type Store interface {
 	GiveBack(ctx context.Context, c Claim) error
 
 	// RecheckExpiries checks again each expiry that Expiries of the operation
-	// of c counts, and returns the count that stays. An expiry does not stay
+	// of c counts, and returns the counts after the check. An expiry does not stay
 	// when the store now holds a heartbeat of the owner of the expired claim
 	// with a time after the expiry: the owner wrote it after the takeover. The
 	// store takes such an expiry from Expiries, so that it never counts again.
+	// It adds the expiry to LivingExpiries when the claim expired after the
+	// last recorded step.
 	// A holder calls it before it ends an operation because of its expiries.
 	// It returns ErrClaimLost when c is not the live claim. A requested cancel
 	// changes nothing here. On an error it changes nothing.
-	RecheckExpiries(ctx context.Context, c Claim) (int, error)
+	RecheckExpiries(ctx context.Context, c Claim) (ExpiryCounts, error)
+
+	// FailStuck ends the operation of c failed because of stuck, as Fail with
+	// a final failure does, with the text of stuck as the last error. It
+	// appends one audit entry in the scope of the installation, in the same
+	// transaction: the entry names the operation, its kind, the step and the
+	// count. It returns ErrClaimLost when c is not the live claim, and
+	// ErrInvalid for a stuck without a step or a count, and then changes
+	// nothing. When a cancel is requested, it ends the operation canceled
+	// instead, appends no entry, and returns nil.
+	FailStuck(ctx context.Context, c Claim, stuck StuckStepError) error
 
 	// Cancel stops the operation id. A pending operation ends canceled at
 	// once. A running operation records the request. Its holder then gets

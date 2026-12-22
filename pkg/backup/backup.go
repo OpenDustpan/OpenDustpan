@@ -510,11 +510,11 @@ func OperationKey(id ID) string {
 type RegistryReader interface {
 	// GetBackup returns the backup row id, or ErrNotFound.
 	GetBackup(ctx context.Context, id ID) (Record, error)
-	// GetBackupStatus returns the backup row id and the number of claim
+	// GetBackupStatus returns the backup row id and the counts of the claim
 	// expiries that its operation recorded, read in one snapshot. A release
 	// of a claim adds no expiry. A row with no operation has zero. It
 	// returns ErrNotFound if id does not exist.
-	GetBackupStatus(ctx context.Context, id ID) (Record, int64, error)
+	GetBackupStatus(ctx context.Context, id ID) (Record, durable.ExpiryCounts, error)
 	// ListBackups returns every backup row, newest first.
 	ListBackups(ctx context.Context) ([]Record, error)
 }

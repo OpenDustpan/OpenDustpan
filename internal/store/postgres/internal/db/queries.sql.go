@@ -974,9 +974,7 @@ WITH c AS MATERIALIZED (
 ), pick AS (
   SELECT o.id, o.claim_token, COALESCE(o.claim_owner, '') AS claim_owner,
     COALESCE(o.claim_expires_at_ms, 0) AS claim_expires_at_ms,
-    (o.state = 'running' AND NOT EXISTS (
-      SELECT 1 FROM durable_heartbeats h WHERE h.owner = o.claim_owner AND h.at_ms > o.claim_expires_at_ms
-    )) AS counts
+    o.state = 'running' AS expired
   FROM durable_operations o, c
   WHERE o.kind = ANY($3::text[])
     AND o.version <= ($4::bigint[])[array_position($3::text[], o.kind)] AND (
@@ -988,18 +986,24 @@ WITH c AS MATERIALIZED (
   ORDER BY o.created_at_ms, o.id
   LIMIT 1
   FOR UPDATE OF o SKIP LOCKED
+), judged AS (
+  SELECT pick.id, pick.claim_token, pick.claim_owner, pick.claim_expires_at_ms, pick.expired, EXISTS (
+    SELECT 1 FROM durable_heartbeats h WHERE h.owner = pick.claim_owner AND h.at_ms > pick.claim_expires_at_ms
+  ) AS lived
+  FROM pick
 ), counted AS (
   INSERT INTO durable_expiries (operation_id, claim_token, owner, expired_at_ms)
-  SELECT pick.id, pick.claim_token, pick.claim_owner, pick.claim_expires_at_ms FROM pick WHERE pick.counts
+  SELECT j.id, j.claim_token, j.claim_owner, j.claim_expires_at_ms FROM judged j WHERE j.expired AND NOT j.lived
 )
 UPDATE durable_operations o
 SET state = 'running', attempt = o.attempt + 1, claim_token = o.claim_token + 1,
-  expiries = o.expiries + CASE WHEN pick.counts THEN 1 ELSE 0 END,
+  expiries = o.expiries + CASE WHEN judged.expired AND NOT judged.lived THEN 1 ELSE 0 END,
+  living_expiries = o.living_expiries + CASE WHEN judged.expired AND judged.lived THEN 1 ELSE 0 END,
   claim_owner = $1::text, claim_expires_at_ms = c.now_ms + $2::bigint,
   updated_at_ms = c.now_ms
-FROM c, pick
-WHERE o.id = pick.id
-RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
+FROM c, judged
+WHERE o.id = judged.id
+RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.living_expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
   o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms,
   o.required_labels
 `
@@ -1020,8 +1024,8 @@ type ClaimDurableOperationParams struct {
 // concurrent claims of one operation at most one gets it. The expiry is the
 // database clock plus the lease. A claim that takes over an expired claim
 // counts one more expiry, unless the owner of the expired claim wrote a
-// heartbeat after the expiry: that instance lived through a gap. The
-// statement keeps the owner and the expiry of each claim that it counts, for
+// heartbeat after the expiry: that instance lived through a gap, and the claim
+// counts one more living expiry instead. The statement keeps the owner and the expiry of each claim that it counts, for
 // DeleteRefutedDurableExpiries. A row with no owner always counts. The labels
 // of the claim, one JSON object, must hold each required label of the
 // operation with the same value: jsonb containment of two objects of strings
@@ -1045,6 +1049,7 @@ func (q *Queries) ClaimDurableOperation(ctx context.Context, arg ClaimDurableOpe
 		&i.State,
 		&i.Attempt,
 		&i.Expiries,
+		&i.LivingExpiries,
 		&i.DeadlineReleases,
 		&i.Failures,
 		&i.LastError,
@@ -1246,7 +1251,7 @@ SET state = 'running', attempt = o.attempt + 1, claim_token = o.claim_token + 1,
   updated_at_ms = c.now_ms
 FROM c
 WHERE o.id = $3::text AND o.state = 'pending'
-RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
+RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.living_expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
   o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms,
   o.required_labels
 `
@@ -1272,6 +1277,7 @@ func (q *Queries) ClaimStartedDurableOperation(ctx context.Context, arg ClaimSta
 		&i.State,
 		&i.Attempt,
 		&i.Expiries,
+		&i.LivingExpiries,
 		&i.DeadlineReleases,
 		&i.Failures,
 		&i.LastError,
@@ -5837,19 +5843,32 @@ func (q *Queries) DeleteProxyRuleSet(ctx context.Context, arg DeleteProxyRuleSet
 	return result.RowsAffected(), nil
 }
 
-const deleteRefutedDurableExpiries = `-- name: DeleteRefutedDurableExpiries :execrows
+const deleteRefutedDurableExpiries = `-- name: DeleteRefutedDurableExpiries :many
 DELETE FROM durable_expiries e USING durable_heartbeats h
 WHERE e.operation_id = $1::text AND h.owner = e.owner AND h.at_ms > e.expired_at_ms
+RETURNING e.expired_at_ms
 `
 
 // Deletes the counted expiries of one operation whose owner wrote a heartbeat
 // after the expiry: that instance lived through a gap.
-func (q *Queries) DeleteRefutedDurableExpiries(ctx context.Context, operationID string) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteRefutedDurableExpiries, operationID)
+func (q *Queries) DeleteRefutedDurableExpiries(ctx context.Context, operationID string) ([]int64, error) {
+	rows, err := q.db.Query(ctx, deleteRefutedDurableExpiries, operationID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var expired_at_ms int64
+		if err := rows.Scan(&expired_at_ms); err != nil {
+			return nil, err
+		}
+		items = append(items, expired_at_ms)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deleteRegistryKey = `-- name: DeleteRegistryKey :execrows
@@ -8023,7 +8042,8 @@ func (q *Queries) GetBackup(ctx context.Context, id string) (Backup, error) {
 }
 
 const getBackupStatus = `-- name: GetBackupStatus :one
-SELECT b.id, b.state, b.started_at_ms, b.ended_at_ms, b.target, b.error, b.attempt, CAST(COALESCE(o.expiries, 0) AS bigint) AS expiry_count
+SELECT b.id, b.state, b.started_at_ms, b.ended_at_ms, b.target, b.error, b.attempt, CAST(COALESCE(o.expiries, 0) AS bigint) AS expiry_count,
+  CAST(COALESCE(o.living_expiries, 0) AS bigint) AS living_expiry_count
 FROM backups b
 LEFT JOIN durable_operations o
   ON o.start_key = $1::text || b.id AND o.kind = $2
@@ -8037,8 +8057,9 @@ type GetBackupStatusParams struct {
 }
 
 type GetBackupStatusRow struct {
-	Backup      Backup
-	ExpiryCount int64
+	Backup            Backup
+	ExpiryCount       int64
+	LivingExpiryCount int64
 }
 
 func (q *Queries) GetBackupStatus(ctx context.Context, arg GetBackupStatusParams) (GetBackupStatusRow, error) {
@@ -8053,6 +8074,7 @@ func (q *Queries) GetBackupStatus(ctx context.Context, arg GetBackupStatusParams
 		&i.Backup.Error,
 		&i.Backup.Attempt,
 		&i.ExpiryCount,
+		&i.LivingExpiryCount,
 	)
 	return i, err
 }
@@ -8803,7 +8825,7 @@ func (q *Queries) GetDriftResult(ctx context.Context, arg GetDriftResultParams) 
 }
 
 const getDurableOperation = `-- name: GetDurableOperation :one
-SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
+SELECT id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE id = $1
 `
@@ -8820,6 +8842,7 @@ func (q *Queries) GetDurableOperation(ctx context.Context, id string) (DurableOp
 		&i.State,
 		&i.Attempt,
 		&i.Expiries,
+		&i.LivingExpiries,
 		&i.DeadlineReleases,
 		&i.Failures,
 		&i.LastError,
@@ -8837,7 +8860,7 @@ func (q *Queries) GetDurableOperation(ctx context.Context, id string) (DurableOp
 }
 
 const getDurableOperationByKey = `-- name: GetDurableOperationByKey :one
-SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
+SELECT id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE start_key = $1
 `
@@ -8854,6 +8877,7 @@ func (q *Queries) GetDurableOperationByKey(ctx context.Context, startKey string)
 		&i.State,
 		&i.Attempt,
 		&i.Expiries,
+		&i.LivingExpiries,
 		&i.DeadlineReleases,
 		&i.Failures,
 		&i.LastError,
@@ -15051,15 +15075,15 @@ func (q *Queries) InsertDeletedInventory(ctx context.Context, arg InsertDeletedI
 const insertDurableOperation = `-- name: InsertDurableOperation :one
 
 INSERT INTO durable_operations (
-  id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
+  id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 )
 SELECT $1::text, $2::text, $3::text, $4::bytea,
-  $5::bigint, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, FALSE, 0, c.now_ms, c.now_ms, c.now_ms,
+  $5::bigint, 'pending', 0, 0, 0, 0, 0, '', NULL, 0, NULL, FALSE, 0, c.now_ms, c.now_ms, c.now_ms,
   $6::text
 FROM (SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms) c
 ON CONFLICT (start_key) DO NOTHING
-RETURNING id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
+RETURNING id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 `
 
@@ -15096,6 +15120,7 @@ func (q *Queries) InsertDurableOperation(ctx context.Context, arg InsertDurableO
 		&i.State,
 		&i.Attempt,
 		&i.Expiries,
+		&i.LivingExpiries,
 		&i.DeadlineReleases,
 		&i.Failures,
 		&i.LastError,
@@ -18197,6 +18222,18 @@ func (q *Queries) LastAuditEntryOfAction(ctx context.Context, arg LastAuditEntry
 	return i, err
 }
 
+const lastDurableStepAt = `-- name: LastDurableStepAt :one
+SELECT CAST(COALESCE(MAX(done_at_ms), 0) AS bigint) AS done_at_ms FROM durable_steps WHERE operation_id = $1
+`
+
+// Returns the time of the last recorded step of an operation, or 0.
+func (q *Queries) LastDurableStepAt(ctx context.Context, operationID string) (int64, error) {
+	row := q.db.QueryRow(ctx, lastDurableStepAt, operationID)
+	var done_at_ms int64
+	err := row.Scan(&done_at_ms)
+	return done_at_ms, err
+}
+
 const lastSelfServiceBlueprintVersion = `-- name: LastSelfServiceBlueprintVersion :one
 SELECT CAST(COALESCE(MAX(v.number), 0) AS BIGINT) AS number
 FROM self_service_blueprint_versions AS v
@@ -19721,7 +19758,7 @@ func (q *Queries) ListDueNotificationDeliveryScopes(ctx context.Context, nowMs i
 }
 
 const listDurableOperations = `-- name: ListDurableOperations :many
-SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
+SELECT id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations
 WHERE ($1::text = '' OR kind = $1::text)
@@ -19756,6 +19793,7 @@ func (q *Queries) ListDurableOperations(ctx context.Context, arg ListDurableOper
 			&i.State,
 			&i.Attempt,
 			&i.Expiries,
+			&i.LivingExpiries,
 			&i.DeadlineReleases,
 			&i.Failures,
 			&i.LastError,
@@ -26724,7 +26762,7 @@ func (q *Queries) LockChangeOrderCreates(ctx context.Context, namespace string) 
 }
 
 const lockDurableOperation = `-- name: LockDurableOperation :one
-SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
+SELECT id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE id = $1
 FOR UPDATE
@@ -26744,6 +26782,7 @@ func (q *Queries) LockDurableOperation(ctx context.Context, id string) (DurableO
 		&i.State,
 		&i.Attempt,
 		&i.Expiries,
+		&i.LivingExpiries,
 		&i.DeadlineReleases,
 		&i.Failures,
 		&i.LastError,
@@ -31820,19 +31859,27 @@ func (q *Queries) SweepIdempotencyRecords(ctx context.Context, arg SweepIdempote
 
 const takeBackDurableExpiries = `-- name: TakeBackDurableExpiries :exec
 UPDATE durable_operations
-SET expiries = expiries - $1::bigint, updated_at_ms = $2::bigint
-WHERE id = $3::text
+SET expiries = expiries - $1::bigint,
+  living_expiries = living_expiries + $2::bigint, updated_at_ms = $3::bigint
+WHERE id = $4::text
 `
 
 type TakeBackDurableExpiriesParams struct {
 	Refuted int64
+	Living  int64
 	NowMs   int64
 	ID      string
 }
 
-// Takes the deleted expiries from the count of the operation.
+// Takes the deleted expiries from the count of the operation, and adds those
+// after its last step to its living expiries.
 func (q *Queries) TakeBackDurableExpiries(ctx context.Context, arg TakeBackDurableExpiriesParams) error {
-	_, err := q.db.Exec(ctx, takeBackDurableExpiries, arg.Refuted, arg.NowMs, arg.ID)
+	_, err := q.db.Exec(ctx, takeBackDurableExpiries,
+		arg.Refuted,
+		arg.Living,
+		arg.NowMs,
+		arg.ID,
+	)
 	return err
 }
 
@@ -31950,17 +31997,18 @@ func (q *Queries) TouchAccessToken(ctx context.Context, arg TouchAccessTokenPara
 	return err
 }
 
-const touchDurableOperation = `-- name: TouchDurableOperation :exec
-UPDATE durable_operations SET updated_at_ms = $1::bigint WHERE id = $2::text
+const touchDurableOperationStep = `-- name: TouchDurableOperationStep :exec
+UPDATE durable_operations SET living_expiries = 0, updated_at_ms = $1::bigint WHERE id = $2::text
 `
 
-type TouchDurableOperationParams struct {
+type TouchDurableOperationStepParams struct {
 	NowMs int64
 	ID    string
 }
 
-func (q *Queries) TouchDurableOperation(ctx context.Context, arg TouchDurableOperationParams) error {
-	_, err := q.db.Exec(ctx, touchDurableOperation, arg.NowMs, arg.ID)
+// Follows a recorded step: the step ended, so its living expiries end too.
+func (q *Queries) TouchDurableOperationStep(ctx context.Context, arg TouchDurableOperationStepParams) error {
+	_, err := q.db.Exec(ctx, touchDurableOperationStep, arg.NowMs, arg.ID)
 	return err
 }
 

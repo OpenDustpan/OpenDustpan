@@ -466,6 +466,7 @@ func (s *RestoreService) newRunner(cfg RestoreConfig) (*durable.Runner, error) {
 			Version:    RestoreOperationVersion,
 			MinVersion: RestoreOperationVersion,
 			Steps:      s.steps(),
+			EndStuck:   s.endStuck,
 		}},
 		Lease:                cfg.Lease,
 		RenewEvery:           0,
@@ -923,6 +924,10 @@ type pinnedManifest struct {
 // which object to look for. The server log keeps the full error.
 func sanitizeRestoreError(err error) string {
 	if text, ok := secretRestoreMessage(err); ok {
+		return text
+	}
+
+	if text, ok := stuckRestoreText(err); ok {
 		return text
 	}
 

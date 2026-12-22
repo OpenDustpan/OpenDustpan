@@ -23,6 +23,10 @@ const (
 	BreakBeatOwner     = breakBeatOwner
 	BreakRecheck       = breakRecheck
 	BreakRecheckBefore = breakRecheckBefore
+	BreakLivingCount   = breakLivingCount
+	BreakLivingDead    = breakLivingDead
+	BreakLivingReset   = breakLivingReset
+	BreakRecheckLiving = breakRecheckLiving
 	BreakMaxVersions   = breakMaxVersions
 	BreakTickBacklog   = breakTickBacklog
 	BreakNoSchedule    = breakNoScheduleOnNoWork

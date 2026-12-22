@@ -83,9 +83,9 @@ type recheckStore struct {
 	before func() error
 }
 
-func (s recheckStore) RecheckExpiries(ctx context.Context, c durable.Claim) (int, error) {
+func (s recheckStore) RecheckExpiries(ctx context.Context, c durable.Claim) (durable.ExpiryCounts, error) {
 	if err := s.before(); err != nil {
-		return 0, err
+		return durable.ExpiryCounts{}, err
 	}
 
 	return s.Store.RecheckExpiries(ctx, c)
@@ -283,5 +283,85 @@ func TestRandomDelayStaysInTheUpperHalf(t *testing.T) {
 
 	if len(seen) == 1 {
 		t.Fatal("50 delays are the same, want random ones")
+	}
+}
+
+// TestStuckStepRunsTheEndOfItsKind proves that a runner runs EndStuck in place
+// of a step at the limit, that a gap in EndStuck gives the attempt back, and
+// that the operation ends failed with the step and the count also when
+// EndStuck returns nil or does not exist.
+func TestStuckStepRunsTheEndOfItsKind(t *testing.T) {
+	t.Parallel()
+
+	cases := []stuckEnd{
+		{"no function", nil, durable.StateFailed},
+		{"returns the cause", func(_ context.Context, _ durable.StepContext, cause error) error {
+			return cause
+		}, durable.StateFailed},
+		{"returns nil", func(context.Context, durable.StepContext, error) error { return nil }, durable.StateFailed},
+		{"the database cannot be reached", func(context.Context, durable.StepContext, error) error {
+			return gapError()
+		}, durable.StatePending},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc.run(t)
+		})
+	}
+}
+
+// TestStuckStepHasItsOwnClass proves that the log names the end of a stuck
+// step.
+func TestStuckStepHasItsOwnClass(t *testing.T) {
+	t.Parallel()
+
+	err := durable.Permanent(durable.StuckStepError{Step: "one", Expiries: durable.StuckStepLimit})
+	if got := durable.ErrorClass(err); got != "stuck_step" {
+		t.Errorf("error class = %q, want stuck_step", got)
+	}
+}
+
+// stuckEnd is a function EndStuck and the state in which it leaves the
+// operation.
+type stuckEnd struct {
+	name  string
+	end   func(ctx context.Context, sc durable.StepContext, cause error) error
+	state durable.State
+}
+
+func (e stuckEnd) run(t *testing.T) {
+	t.Helper()
+
+	mem := durabletest.NewMem().Store()
+	store := durabletest.StuckStore{Store: mem, Canceler: nil, Stuck: func(durable.Operation) bool { return true }}
+	op := start(t, mem, "k")
+	cfg := testConfig(store, "a", newRecorder().step("one", nil))
+	ended := 0
+
+	if e.end != nil {
+		cfg.Kinds[0].EndStuck = func(ctx context.Context, sc durable.StepContext, cause error) error {
+			ended++
+
+			if !errors.Is(cause, durable.ErrStuckStep) {
+				t.Errorf("cause = %v, want ErrStuckStep", cause)
+			}
+
+			return e.end(ctx, sc, cause)
+		}
+	}
+
+	err := newRunner(t, cfg).RunOnce(t.Context())
+	got := mustGet(t, mem, op.ID)
+
+	if got.State != e.state || len(got.Steps) != 0 || (ended == 1) != (e.end != nil) {
+		t.Fatalf("RunOnce = %v with operation %+v after %d ends, want %s and no step", err, got, ended, e.state)
+	}
+
+	want := durable.StuckStepError{Step: "one", Expiries: durable.StuckStepLimit}.Error()
+	if e.state == durable.StateFailed && !strings.Contains(got.LastError, want) {
+		t.Fatalf("last error = %q, want %q", got.LastError, want)
 	}
 }

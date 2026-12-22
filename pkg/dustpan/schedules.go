@@ -260,6 +260,7 @@ func (s *Server) reconcileKind() durable.KindSpec {
 				return nil, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 
@@ -295,6 +296,7 @@ func (s *Server) artifactSweepKind() durable.KindSpec {
 				return out, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 
@@ -342,6 +344,7 @@ func (s *Server) supersededSweepKind() durable.KindSpec {
 				return out, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 
@@ -384,6 +387,7 @@ func (s *Server) nameLockPruneKind() durable.KindSpec {
 				return out, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 
@@ -420,6 +424,7 @@ func (s *Server) decisionRecordPruneKind() durable.KindSpec {
 				return out, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 
@@ -474,6 +479,7 @@ func jobKind(kind durable.Kind, body func(context.Context)) durable.KindSpec {
 				return nil, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 

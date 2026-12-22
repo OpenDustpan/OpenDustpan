@@ -1314,7 +1314,8 @@ FROM backups
 WHERE id = ?;
 
 -- name: GetBackupStatus :one
-SELECT sqlc.embed(b), CAST(COALESCE(o.expiries, 0) AS INTEGER) AS expiry_count
+SELECT sqlc.embed(b), CAST(COALESCE(o.expiries, 0) AS INTEGER) AS expiry_count,
+    CAST(COALESCE(o.living_expiries, 0) AS INTEGER) AS living_expiry_count
 FROM backups b
 LEFT JOIN durable_operations o
   ON o.start_key = sqlc.arg('prefix') || b.id AND o.kind = sqlc.arg('kind')
@@ -3683,19 +3684,19 @@ SELECT COUNT(*) FROM principals WHERE substr(subject, 1, length(sqlc.arg('prefix
 
 -- name: InsertDurableOperation :exec
 INSERT INTO durable_operations (
-    id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
+    id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner,
     claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
     required_labels
-) VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, 0, 0, ?, ?, ?, ?);
+) VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, 0, 0, '', NULL, 0, NULL, 0, 0, ?, ?, ?, ?);
 
 -- name: GetDurableOperation :one
-SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
+SELECT id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner,
     claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
     required_labels
 FROM durable_operations WHERE id = ?;
 
 -- name: GetDurableOperationByKey :one
-SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
+SELECT id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner,
     claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
     required_labels
 FROM durable_operations WHERE start_key = ?;
@@ -3709,7 +3710,7 @@ SELECT COUNT(*) FROM durable_operations WHERE kind = ? AND state IN ('pending', 
 -- name: UpdateDurableOperation :exec
 -- Writes every column that changes after the start of an operation.
 UPDATE durable_operations
-SET state = ?, attempt = ?, expiries = ?, deadline_releases = ?, failures = ?, last_error = ?, claim_owner = ?, claim_token = ?,
+SET state = ?, attempt = ?, expiries = ?, living_expiries = ?, deadline_releases = ?, failures = ?, last_error = ?, claim_owner = ?, claim_token = ?,
     claim_expires_at_ms = ?, cancel_requested = ?, cancel_requested_at_ms = ?, not_before_ms = ?, updated_at_ms = ?
 WHERE id = ?;
 
@@ -3724,14 +3725,19 @@ WHERE owner = sqlc.arg('owner') AND at_ms > sqlc.arg('expired_at_ms');
 INSERT INTO durable_expiries (operation_id, claim_token, owner, expired_at_ms)
 VALUES (sqlc.arg('operation_id'), sqlc.arg('claim_token'), sqlc.arg('owner'), sqlc.arg('expired_at_ms'));
 
--- name: DeleteRefutedDurableExpiries :execrows
+-- name: LastDurableStepAt :one
+-- Returns the time of the last recorded step of an operation, or 0.
+SELECT CAST(COALESCE(MAX(done_at_ms), 0) AS INTEGER) AS done_at_ms FROM durable_steps WHERE operation_id = ?;
+
+-- name: DeleteRefutedDurableExpiries :many
 -- Deletes the counted expiries of one operation whose owner wrote a heartbeat
 -- after the expiry: that instance lived through a gap.
 DELETE FROM durable_expiries
 WHERE operation_id = sqlc.arg('operation_id') AND EXISTS (
     SELECT 1 FROM durable_heartbeats AS h
     WHERE h.owner = durable_expiries.owner AND h.at_ms > durable_expiries.expired_at_ms
-);
+)
+RETURNING expired_at_ms;
 
 -- name: ListDurableSteps :many
 SELECT name, result, done_at_ms FROM durable_steps WHERE operation_id = ? ORDER BY seq;

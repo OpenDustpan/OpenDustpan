@@ -345,6 +345,9 @@ type fakeRegistry struct {
 	// state and the attempt of the call. A test sets it to hold the holder
 	// between two steps of the finish flow. It runs with no lock held.
 	beforeFinish func(state backup.State, attempt string)
+	// afterFinish, when it is not nil, gives the answer of a finish write that
+	// committed.
+	afterFinish func() error
 }
 
 func newFakeRegistry() *fakeRegistry {
@@ -372,6 +375,7 @@ func newFakeRegistry() *fakeRegistry {
 		lostFinishes: atomic.Int64{},
 
 		beforeFinish: nil,
+		afterFinish:  nil,
 	}
 }
 
@@ -489,6 +493,12 @@ func (f *fakeRegistry) FinishBackup(
 		return backup.Record{}, fmt.Errorf("finish backup %s: %w", id, err)
 	}
 
+	if f.afterFinish != nil {
+		if err := f.afterFinish(); err != nil {
+			return backup.Record{}, err
+		}
+	}
+
 	return finished, nil
 }
 
@@ -550,26 +560,26 @@ func (f *fakeRegistry) GetBackup(_ context.Context, id backup.ID) (backup.Record
 
 // GetBackupStatus reads the operations first, without the row lock, as
 // FailEndedBackups does.
-func (f *fakeRegistry) GetBackupStatus(ctx context.Context, id backup.ID) (backup.Record, int64, error) {
+func (f *fakeRegistry) GetBackupStatus(ctx context.Context, id backup.ID) (backup.Record, durable.ExpiryCounts, error) {
 	ops, err := f.ops.List(ctx, durable.Filter{Kind: backup.OperationKind, States: nil, Limit: 0})
 	if err != nil {
-		return backup.Record{}, 0, fmt.Errorf("list the backup operations: %w", err)
+		return backup.Record{}, durable.ExpiryCounts{}, fmt.Errorf("list the backup operations: %w", err)
 	}
 
 	r, err := f.GetBackup(ctx, id)
 	if err != nil {
-		return backup.Record{}, 0, err
+		return backup.Record{}, durable.ExpiryCounts{}, err
 	}
 
 	key := backup.OperationKey(id)
 
 	for i := range ops {
 		if ops[i].Key == key {
-			return r, int64(ops[i].Expiries), nil
+			return r, durable.ExpiryCounts{Expiries: ops[i].Expiries, Living: ops[i].LivingExpiries}, nil
 		}
 	}
 
-	return r, 0, nil
+	return r, durable.ExpiryCounts{Expiries: 0, Living: 0}, nil
 }
 
 func (f *fakeRegistry) ListBackups(_ context.Context) ([]backup.Record, error) {

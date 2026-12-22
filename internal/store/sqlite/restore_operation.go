@@ -716,6 +716,11 @@ func appendRestoreEntries(
 		return nil, backup.ErrRestoreNotRunning
 	}
 
+	return appendEntries(ctx, q, entries)
+}
+
+// appendEntries appends entries, in order, in the transaction of q.
+func appendEntries(ctx context.Context, q *db.Queries, entries []audit.Entry) ([]audit.Entry, error) {
 	stored := make([]audit.Entry, 0, len(entries))
 
 	for i := range entries {
@@ -738,10 +743,8 @@ func (s *Store) FinishRestore(
 		return backup.RestoreRecord{}, backup.ErrRestoreNotRunning
 	}
 
-	for i := range end.Audit {
-		if err := validServerEntry(end.Audit[i]); err != nil {
-			return backup.RestoreRecord{}, err
-		}
+	if err := validServerEntries(end.Audit); err != nil {
+		return backup.RestoreRecord{}, err
 	}
 
 	s.mu.RLock()
@@ -763,10 +766,8 @@ func (s *Store) FinishRestore(
 			return endErr
 		}
 
-		for i := range end.Audit {
-			if _, appendErr := appendAuditEntry(ctx, q, end.Audit[i]); appendErr != nil {
-				return appendErr
-			}
+		if _, appendErr := appendEntries(ctx, q, end.Audit); appendErr != nil {
+			return appendErr
 		}
 
 		got, err := q.GetRestore(ctx, end.ID.String())
@@ -783,6 +784,18 @@ func (s *Store) FinishRestore(
 	}
 
 	return out, nil
+}
+
+// validServerEntries returns the error of the first entry that is not a valid
+// entry of the installation.
+func validServerEntries(entries []audit.Entry) error {
+	for i := range entries {
+		if err := validServerEntry(entries[i]); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // closeRestore ends the running restore end.ID in the transaction of q. With

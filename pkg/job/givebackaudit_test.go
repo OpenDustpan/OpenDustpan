@@ -43,9 +43,24 @@ func (o *giveBackOps) Claim(context.Context, durable.ClaimRequest) (durable.Oper
 	claim := durable.Claim{Operation: "op-1", Owner: "runner-1", Token: 1, ExpiresAt: time.Time{}}
 
 	return durable.Operation{
-		ID: "op-1", Key: job.PhaseKey(o.jobID(), 0), Kind: "", Version: 0, Input: nil, State: durable.StateRunning,
-		Steps: nil, Attempt: 0, Failures: 0, Expiries: 0, DeadlineReleases: 0, LastError: "", Claim: claim,
-		CancelRequested: false, NotBefore: time.Time{}, CreatedAt: time.Time{}, UpdatedAt: time.Time{},
+		ID:               "op-1",
+		Key:              job.PhaseKey(o.jobID(), 0),
+		Kind:             "",
+		Version:          0,
+		Input:            nil,
+		State:            durable.StateRunning,
+		Steps:            nil,
+		Attempt:          0,
+		Failures:         0,
+		Expiries:         0,
+		LivingExpiries:   0,
+		DeadlineReleases: 0,
+		LastError:        "",
+		Claim:            claim,
+		CancelRequested:  false,
+		NotBefore:        time.Time{},
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
 	}, nil
 }
 

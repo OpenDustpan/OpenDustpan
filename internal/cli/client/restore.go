@@ -111,6 +111,11 @@ const restoreBreakGlassHelp = "restore a backup that holds at least 2 working br
 // with a local password.
 const restoreBreakGlassPasswordHelp = "restore a backup that holds no break-glass account with a local password"
 
+// restoreDataNotCheckedHelp names the action that helps after a restore that
+// stopped after its swap, before the end of the check of the restored data.
+const restoreDataNotCheckedHelp = "the restored data is live; run opendustpan backup and opendustpan backup check " +
+	"to check it, or restore the backup before restore"
+
 // restoreFlags holds the settings of the restore subcommand.
 type restoreFlags struct {
 	server     string
@@ -635,12 +640,14 @@ func restoreFailureHelp(doc RestoreStatusResponse, f restoreFlags, server, id st
 		return fmt.Sprintf(restoreMissingHelp, server, server, id)
 	case backup.CodeBlobsNotBacked:
 		return fmt.Sprintf(restoreCorruptHelp, server, id)
-	case backup.CodePreBackupForeign:
+	case backup.CodePreBackupForeign, backup.CodeStuckStep:
 		return fmt.Sprintf(restoreRerunHelp, server, id)
 	case backup.CodeNoWorkingBreakGlass:
 		return restoreBreakGlassHelp
 	case backup.CodeBreakGlassPassword:
 		return restoreBreakGlassPasswordHelp
+	case backup.CodeDataNotChecked:
+		return restoreDataNotCheckedHelp
 	}
 
 	if strings.HasPrefix(strings.TrimSpace(doc.Error), backup.DamagedJobPrefix) {

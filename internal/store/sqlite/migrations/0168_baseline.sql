@@ -646,6 +646,7 @@ CREATE TABLE durable_operations (
         CHECK (state IN ('pending', 'running', 'succeeded', 'failed', 'canceled')),
     attempt             INTEGER NOT NULL,
     expiries            INTEGER NOT NULL DEFAULT 0,
+    living_expiries     INTEGER NOT NULL DEFAULT 0,
     deadline_releases   INTEGER NOT NULL DEFAULT 0,
     failures            INTEGER NOT NULL DEFAULT 0,
     last_error          TEXT    NOT NULL,

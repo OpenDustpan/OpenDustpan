@@ -215,6 +215,10 @@ func TestSuiteSensitivity(t *testing.T) {
 		{durabletest.BreakBeatOwner, "an_expiry_counts_when_only_another_owner_beat_after_it"},
 		{durabletest.BreakRecheck, "a_second_check_takes_back_an_expiry_whose_holder_beat_after_the_takeover"},
 		{durabletest.BreakRecheckBefore, "a_second_check_keeps_the_expiry_of_a_holder_that_beat_only_before_it"},
+		{durabletest.BreakLivingCount, "a_runner_ends_an_operation_at_20_living_expiries_in_a_row"},
+		{durabletest.BreakLivingReset, "a_recorded_step_sets_the_living_expiries_to_0"},
+		{durabletest.BreakLivingDead, "a_stopped_holder_does_not_change_the_living_expiries"},
+		{durabletest.BreakRecheckLiving, "a_second_check_adds_a_living_expiry_of_the_open_step_only"},
 		{durabletest.BreakMaxVersions, "a_claim_skips_a_version_above_its_limit"},
 	}
 

@@ -57,20 +57,19 @@ type gapLive struct {
 func (g gapLive) FinishRestore(
 	ctx context.Context, f durable.StepFence, end backup.RestoreEnd,
 ) (backup.RestoreRecord, error) {
-	none := backup.RestoreRecord{}
 	first := g.met.CompareAndSwap(false, true)
 
 	if first && g.at == gapBeforeEnd {
-		return none, fmt.Errorf("begin the end write: %w", namespace.ErrUnreachable)
+		return backup.RestoreRecord{}, fmt.Errorf("begin the end write: %w", namespace.ErrUnreachable)
 	}
 
 	row, err := g.RestoreLive.FinishRestore(ctx, f, end)
 	if err != nil {
-		return none, fmt.Errorf("finish restore: %w", err)
+		return backup.RestoreRecord{}, fmt.Errorf("finish restore: %w", err)
 	}
 
 	if first {
-		return none, fmt.Errorf("read the answer of the commit: %w", namespace.ErrUnreachable)
+		return backup.RestoreRecord{}, fmt.Errorf("read the answer of the commit: %w", namespace.ErrUnreachable)
 	}
 
 	return row, nil

@@ -247,5 +247,6 @@ func ReapKind(cfg ReapConfig) durable.KindSpec {
 
 			return out, nil
 		}}},
+		EndStuck: nil,
 	}
 }

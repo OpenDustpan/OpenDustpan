@@ -313,6 +313,7 @@ func newChainRunner(cfg *settings, chain *auditChain) (*durable.Runner, error) {
 				Version:    auditChainVersion,
 				MinVersion: auditChainVersion,
 				Steps:      []durable.Step{{Name: auditChainStep, Run: chain.runMigrationStep}},
+				EndStuck:   nil,
 			},
 		},
 		Lease:                cfg.operationLease,

@@ -116,6 +116,7 @@ func (s *Server) profilePurgeKind() []durable.KindSpec {
 				return s.profilePurger.run(ctx)
 			}},
 		},
+		EndStuck: nil,
 	}}
 }
 

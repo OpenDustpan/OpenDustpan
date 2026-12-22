@@ -157,6 +157,15 @@ const (
 	// breakRecheckBefore takes a beat from before the expiry as a sign of life
 	// at a second check only.
 	breakRecheckBefore = "recheck-before"
+	// breakLivingCount counts no expiry of a living holder.
+	breakLivingCount = "living-count"
+	// breakLivingDead counts the expiry of a stopped holder as a living one too.
+	breakLivingDead = "living-dead"
+	// breakLivingReset keeps the count of living expiries at a recorded step.
+	breakLivingReset = "living-reset"
+	// breakRecheckLiving counts an expiry from before the last step in the
+	// second check.
+	breakRecheckLiving = "recheck-living"
 	// breakMaxVersions ignores the version limits of a claim.
 	breakMaxVersions = "max-versions"
 	// breakTickBacklog moves the next run of a schedule by one interval
@@ -346,6 +355,7 @@ func (m *memDB) start(req durable.StartRequest, now time.Time) (durable.Operatio
 		Steps:            nil,
 		Attempt:          0,
 		Expiries:         0,
+		LivingExpiries:   0,
 		DeadlineReleases: 0,
 		Failures:         0,
 		LastError:        "",
@@ -495,9 +505,8 @@ func (m *memDB) takeOver(op *durable.Operation, due dueKind, req durable.ClaimRe
 		op.Expiries++
 	}
 
-	if due == dueTakeover && m.broken != breakExpiryCount && !m.livedPast(op.Claim) {
-		op.Expiries++
-		m.expired[op] = append(m.expired[op], op.Claim)
+	if due == dueTakeover && m.broken != breakExpiryCount {
+		m.countExpiry(op)
 	}
 
 	m.take(op, req, now)
@@ -523,6 +532,25 @@ func (m *memDB) livedPast(c durable.Claim) bool {
 		return false
 	default:
 		return m.beats[c.Owner].at.After(c.ExpiresAt)
+	}
+}
+
+// countExpiry counts the expiry of the claim of op: a living one when its
+// holder wrote a heartbeat after it.
+func (m *memDB) countExpiry(op *durable.Operation) {
+	if m.livedPast(op.Claim) {
+		if m.broken != breakLivingCount {
+			op.LivingExpiries++
+		}
+
+		return
+	}
+
+	op.Expiries++
+	m.expired[op] = append(m.expired[op], op.Claim)
+
+	if m.broken == breakLivingDead {
+		op.LivingExpiries++
 	}
 }
 
@@ -617,6 +645,10 @@ func (s memStore) RecordStep(_ context.Context, f durable.StepFence, result []by
 	op.Steps = append(op.Steps, durable.StepRecord{Name: f.Step, Result: slices.Clone(result), DoneAt: now})
 	op.UpdatedAt = now
 
+	if s.db.broken != breakLivingReset {
+		op.LivingExpiries = 0
+	}
+
 	return nil
 }
 
@@ -667,17 +699,17 @@ func (s memStore) GiveBack(_ context.Context, c durable.Claim) error {
 	})
 }
 
-func (s memStore) RecheckExpiries(_ context.Context, c durable.Claim) (int, error) {
+func (s memStore) RecheckExpiries(_ context.Context, c durable.Claim) (durable.ExpiryCounts, error) {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 
 	op, err := s.db.live(c, s.db.clock(s.skew), checkExpiry)
 	if err != nil {
-		return 0, err
+		return durable.ExpiryCounts{}, err
 	}
 
 	if s.db.broken == breakRecheck {
-		return op.Expiries, nil
+		return durable.ExpiryCounts{Expiries: op.Expiries, Living: op.LivingExpiries}, nil
 	}
 
 	refuted := s.db.livedPast
@@ -691,7 +723,31 @@ func (s memStore) RecheckExpiries(_ context.Context, c durable.Claim) (int, erro
 	op.Expiries -= len(counted) - len(stay)
 	s.db.expired[op] = stay
 
-	return op.Expiries, nil
+	for _, claim := range counted {
+		if refuted(claim) && (s.db.broken == breakRecheckLiving || afterLastStep(op, claim.ExpiresAt)) {
+			op.LivingExpiries++
+		}
+	}
+
+	return durable.ExpiryCounts{Expiries: op.Expiries, Living: op.LivingExpiries}, nil
+}
+
+// afterLastStep reports whether at is after the last recorded step of op.
+func afterLastStep(op *durable.Operation, at time.Time) bool {
+	return len(op.Steps) == 0 || at.After(op.Steps[len(op.Steps)-1].DoneAt)
+}
+
+func (s memStore) FailStuck(_ context.Context, c durable.Claim, stuck durable.StuckStepError) error {
+	if err := stuck.Validate(); err != nil {
+		return err
+	}
+
+	return s.end(c, endOnCancel, func(op *durable.Operation, _ time.Time) {
+		op.State = durable.StateFailed
+		op.DeadlineReleases = 0
+		op.Failures++
+		op.LastError = stuck.Error()
+	})
 }
 
 func (s memStore) Cancel(_ context.Context, id durable.ID) error {

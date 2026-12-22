@@ -517,12 +517,12 @@ func (s *Service) Get(ctx context.Context, id ID) (Record, error) {
 	return record, nil
 }
 
-// Status returns the backup and the number of recorded claim expiries.
+// Status returns the backup and the counts of its recorded claim expiries.
 // A release adds none. A backup created without an operation has zero.
-func (s *Service) Status(ctx context.Context, id ID) (Record, int64, error) {
+func (s *Service) Status(ctx context.Context, id ID) (Record, durable.ExpiryCounts, error) {
 	record, count, err := s.registry.GetBackupStatus(ctx, id)
 	if err != nil {
-		return Record{}, 0, fmt.Errorf("get the status of backup %s: %w", id, err)
+		return Record{}, durable.ExpiryCounts{}, fmt.Errorf("get the status of backup %s: %w", id, err)
 	}
 
 	return record, count, nil
@@ -800,6 +800,7 @@ func (s *Service) newRunner(cfg Config) (*durable.Runner, error) {
 				{Name: StepWrite, Run: s.stepWrite},
 				{Name: StepFinish, Run: s.stepFinish},
 			},
+			EndStuck: s.endStuck,
 		}},
 		Lease:                cfg.Lease,
 		RenewEvery:           0,
@@ -967,6 +968,16 @@ func (s *Service) clearPartial(ctx context.Context, p attemptPrefix) error {
 	}
 
 	return nil
+}
+
+// endStuck marks the backup of sc failed because one of its steps did not end.
+func (s *Service) endStuck(ctx context.Context, sc durable.StepContext, cause error) error {
+	in, err := readInput(sc.Operation)
+	if err != nil {
+		return err
+	}
+
+	return s.failRow(ctx, sc.Fence, in.ID, cause)
 }
 
 // failRow marks backup id failed under the claim of fence and returns the

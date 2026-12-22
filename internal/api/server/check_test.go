@@ -233,11 +233,12 @@ func TestBackupExpiryCountWithoutOperation(t *testing.T) {
 		path := "/api/dustpan/v1/backups/" + row.ID.String() + suffix
 		status, body := serveBackup(t, held.fixture.handler, http.MethodGet, path)
 		var got struct {
-			ExpiryCount *int `json:"expiryCount"`
+			ExpiryCount       *int `json:"expiryCount"`
+			LivingExpiryCount *int `json:"livingExpiryCount"`
 		}
 		if status != http.StatusOK || json.Unmarshal([]byte(body), &got) != nil || got.ExpiryCount == nil ||
-			*got.ExpiryCount != 0 {
-			t.Errorf("GET %s = %d %s, want 200 with expiryCount 0", path, status, body)
+			*got.ExpiryCount != 0 || got.LivingExpiryCount == nil || *got.LivingExpiryCount != 0 {
+			t.Errorf("GET %s = %d %s, want 200 with expiryCount 0 and livingExpiryCount 0", path, status, body)
 		}
 	}
 }

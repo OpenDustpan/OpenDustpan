@@ -2545,26 +2545,29 @@ func (s *fakeBackupStore) GetBackup(_ context.Context, id backup.ID) (backup.Rec
 // GetBackupStatus implements backup.Registry. It reads the operations
 // before it takes the row lock, as the store transaction of the fake takes
 // its own lock first.
-func (s *fakeBackupStore) GetBackupStatus(ctx context.Context, id backup.ID) (backup.Record, int64, error) {
+func (s *fakeBackupStore) GetBackupStatus(
+	ctx context.Context,
+	id backup.ID,
+) (backup.Record, durable.ExpiryCounts, error) {
 	ops, err := s.mem.Store().List(ctx, durable.Filter{Kind: backup.OperationKind, States: nil, Limit: 0})
 	if err != nil {
-		return backup.Record{}, 0, fmt.Errorf("list the backup operations: %w", err)
+		return backup.Record{}, durable.ExpiryCounts{}, fmt.Errorf("list the backup operations: %w", err)
 	}
 
 	r, err := s.GetBackup(ctx, id)
 	if err != nil {
-		return backup.Record{}, 0, err
+		return backup.Record{}, durable.ExpiryCounts{}, err
 	}
 
 	key := backup.OperationKey(id)
 
 	for i := range ops {
 		if ops[i].Key == key {
-			return r, int64(ops[i].Expiries), nil
+			return r, durable.ExpiryCounts{Expiries: ops[i].Expiries, Living: ops[i].LivingExpiries}, nil
 		}
 	}
 
-	return r, 0, nil
+	return r, durable.ExpiryCounts{Expiries: 0, Living: 0}, nil
 }
 
 // ListBackups implements backup.Registry, newest first, or oldest first
