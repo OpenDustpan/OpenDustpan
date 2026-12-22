@@ -142,7 +142,23 @@ The site administrator SHALL be able to mark named records that the server prove
 
 #### Scenario: Restore with a marked item key
 - **WHEN** That backup is restored on a server with B alone.
-- **THEN** The restore succeeds, both records keep the mark, the answer and one audit entry name the item key without a blob, and a read of its history item says that its key is excluded.
+- **THEN** The restore succeeds, both records keep the mark, and the answer and the audit log give the number of the marked records and name both.
+
+#### Scenario: Preview of a restore with marked records
+- **WHEN** A check-only restore reads that backup.
+- **THEN** The answer gives the number of the marked records for each family and wrapper ID and names them, and nothing changes.
+
+#### Scenario: One unmarked record of the missing key
+- **WHEN** A backup holds many marked records of the key A and one record of A without a mark, and the server holds B alone.
+- **THEN** The restore refuses before maintenance mode, names the ID of A, and the live data stays the same.
+
+#### Scenario: Forged mark
+- **WHEN** A person who can write to the backup target sets the mark on a record and corrects each digest of the backup, with no proof, with the proof of another record or with a proof under a key that the server does not hold.
+- **THEN** The record counts as unmarked, and the restore refuses when the server does not hold its key.
+
+#### Scenario: Read of a marked record
+- **WHEN** A person or a tool reads a marked record, or a history item that needs it, before or after a restore.
+- **THEN** The answer is an error that says that the record is excluded. It is never an empty value, an empty list or "not found".
 
 #### Scenario: Manifest and record disagree
 - **WHEN** The manifest names an item key whose staged record has no mark, or a marked record has no blob and the manifest does not name it, or the manifest names another kind of blob.

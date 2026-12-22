@@ -280,7 +280,7 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 - Quote 21: "The rewrap command of ADR 23 decision 4 wraps each namespace key version and each sign-in secret again. It does not touch customer keys. A restore of a backup made before a rotation of the key-encryption key needs the old key-encryption key, because the backup holds the wraps under it."
 - Effect: main has no namespace key version, so the rewrap acts on the records that the key-encryption key wraps directly today. When the namespace key lands, the rewrap changes to its records in that change. Decision 21 is the reason that the rewrap never deletes old item key blobs in a backup target (owner, 2026-11-20, question 4). The restore rule holds as written.
 - Quote 23: "**A restore of the installation** needs the key-encryption key. The check before apply (ADR 38 decision 3) opens each namespace key version."
-- Effect of 21 and 23: a restore keeps its need for the key of each record that a key can open. A backup from before the finish needs the old key, and design decision 10 gives the steps. A backup from after the finish needs the new key. It can hold marked records under the old ID, and the restore does not ask for the old key for these: the server proved, with the old key in its hand, that this key does not open them (design decision 19, rule 9). The lead must confirm this reading (section "Open questions").
+- Effect of 21 and 23: a restore keeps its need for the key of each record that a key can open. A backup from before the finish needs the old key, and design decision 10 gives the steps. A backup from after the finish needs the new key. It can hold marked records under the old ID, and the restore does not ask for the old key for these: the server proved, with the old key in its hand, that this key does not open them (design decision 19, rule 9). The owner decides on this reading (section "Open questions").
 - Conflict: none for the rotation itself. A restore that goes on without a key that would open records is a conflict, and this change does not have it. The wording "namespace key version" in decision 21 is not met on main; this change records the difference and does not edit the ADR.
 
 **ADR 151: Redaction, and an item key for each history item** (not owner-tagged).
@@ -385,9 +385,16 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 
 ## Open questions
 
-One question is open, for the lead:
+One question is open, for the owner:
 
-**Q-4.** ADR 217 decision 23 (owner, by its title) says that a restore of the installation needs the key-encryption key. May a restore pass without the old key when only marked records name it? The recommendation is yes: each of these records was proven unreadable while the old key was held, so the key would open none of them. A "no" takes rule 9 of design decision 19 out, and a backup that holds a marked record then needs the old key too. The rest of the change does not depend on the answer. The lead can answer it or take it to the owner together with the question of the change `missing-key-encryption-keys`.
+**Q-4.** ADR 217 decision 23 (owner, by its title) says that a restore of the installation needs the key-encryption key. May a restore pass without the old key when only marked records name it? The recommendation is yes: each of these records was proven unreadable while the old key was held, so the key would open none of them. The question goes to the owner (lead, 2026-12-22). A yes holds only with four conditions of the lead:
+
+1. The mark in the backup is authenticated. Main does not authenticate a backup: `docs/guides/backup-restore-upgrade.md` says "The manifest of a backup is not signed", and `rg -i "hmac|ed25519" pkg/backup --glob "*.go"` finds no authentication code. A digest that the backup holds is no proof against a person who can write to the target. So each mark carries its own proof under the key-encryption key (design decision 19, rules 1 and 9).
+2. The restore names the marked records and their number, in the check-only answer and in the audit log.
+3. A backup in which one unmarked record names the missing key stays a refusal.
+4. After the restore, a marked record answers as unreadable, never as empty.
+
+ A "no" takes rule 9 of design decision 19 out, and a backup that holds a marked record then needs the old key too. The rest of the change does not depend on the answer. The lead takes it to the owner together with the question of the change `missing-key-encryption-keys`.
 
 Until this section says "none", no part of this change is ready to build.
 
