@@ -95,6 +95,7 @@ func (f *markFixture) startUpdate(t *testing.T, id string) stack.Update {
 
 	ctx := t.Context()
 	u := stack.Update{
+		JobClaim:        stack.JobClaim{Operation: "", Token: 0},
 		TokenID:         "",
 		JournalVersion:  0,
 		CLIVersion:      "",

@@ -144,6 +144,8 @@ func portableSpec() []PortableTable {
 				{Name: "journal_records_changed", Kind: KindBool},
 				{Name: portColJobID, Kind: KindText},
 				{Name: "git_head", Kind: KindText},
+				{Name: "job_operation", Kind: KindText},
+				{Name: "job_claim", Kind: KindInteger},
 			},
 		},
 		{

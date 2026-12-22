@@ -1775,6 +1775,8 @@ type Update struct {
 	TokenID               string
 	JournalRecordsChanged bool
 	JobID                 string
+	JobOperation          string
+	JobClaim              int64
 	GitHead               string
 	CliVersion            string
 }

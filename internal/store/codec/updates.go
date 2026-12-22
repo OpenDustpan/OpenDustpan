@@ -45,6 +45,11 @@ type UpdateRow struct {
 	// is the commit the client reported with the update, or empty.
 	JobID   string
 	GitHead string
+	// JobOperation and JobClaim are the durable operation and the claim token
+	// of the claim that the job had when the update started. They are empty
+	// and 0 for an update that no job started.
+	JobOperation string
+	JobClaim     int64
 }
 
 // CheckpointRow is the column representation of a checkpoint. Features is a
@@ -125,6 +130,8 @@ func ToUpdateRow(u stack.Update, stackID stack.ID) (UpdateRow, error) {
 		TokenID:          u.TokenID,
 		JobID:            u.JobID,
 		GitHead:          u.GitHead,
+		JobOperation:     u.JobClaim.Operation,
+		JobClaim:         u.JobClaim.Token,
 	}, nil
 }
 
@@ -174,6 +181,7 @@ func FromUpdateRow(row UpdateRow, ref stack.Ref) (stack.Update, error) {
 		TokenID:         row.TokenID,
 		JobID:           row.JobID,
 		GitHead:         row.GitHead,
+		JobClaim:        stack.JobClaim{Operation: row.JobOperation, Token: row.JobClaim},
 	}, nil
 }
 

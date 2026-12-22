@@ -106,7 +106,7 @@ func (q *Queries) ActivateTOTPFactor(ctx context.Context, arg ActivateTOTPFactor
 const activeUpdate = `-- name: ActiveUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -139,6 +139,8 @@ type ActiveUpdateRow struct {
 	JournalVersion   int64
 	TokenID          string
 	JobID            string
+	JobOperation     string
+	JobClaim         int64
 	GitHead          string
 	CliVersion       string
 	CheckpointBytes  int64
@@ -167,6 +169,8 @@ func (q *Queries) ActiveUpdate(ctx context.Context, arg ActiveUpdateParams) (Act
 		&i.JournalVersion,
 		&i.TokenID,
 		&i.JobID,
+		&i.JobOperation,
+		&i.JobClaim,
 		&i.GitHead,
 		&i.CliVersion,
 		&i.CheckpointBytes,
@@ -178,7 +182,7 @@ const activeUpdatesInNamespace = `-- name: ActiveUpdatesInNamespace :many
 SELECT st.project, st.name AS stack_name,
        u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -208,6 +212,8 @@ type ActiveUpdatesInNamespaceRow struct {
 	JournalVersion   int64
 	TokenID          string
 	JobID            string
+	JobOperation     string
+	JobClaim         int64
 	GitHead          string
 	CliVersion       string
 	CheckpointBytes  int64
@@ -244,6 +250,8 @@ func (q *Queries) ActiveUpdatesInNamespace(ctx context.Context, namespace string
 			&i.JournalVersion,
 			&i.TokenID,
 			&i.JobID,
+			&i.JobOperation,
+			&i.JobClaim,
 			&i.GitHead,
 			&i.CliVersion,
 			&i.CheckpointBytes,
@@ -4212,8 +4220,8 @@ const createUpdate = `-- name: CreateUpdate :exec
 INSERT INTO updates (
     stack_id, id, kind, dry_run, status, version, revision,
     lease_digest, lease_expires_at_ms, created_at_ms, started_at_ms, ended_at_ms,
-    created_by, restored_from, token_id, job_id, git_head, cli_version
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+    created_by, restored_from, token_id, job_id, job_operation, job_claim, git_head, cli_version
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 `
 
 type CreateUpdateParams struct {
@@ -4233,6 +4241,8 @@ type CreateUpdateParams struct {
 	RestoredFrom     int64
 	TokenID          string
 	JobID            string
+	JobOperation     string
+	JobClaim         int64
 	GitHead          string
 	CliVersion       string
 }
@@ -4255,6 +4265,8 @@ func (q *Queries) CreateUpdate(ctx context.Context, arg CreateUpdateParams) erro
 		arg.RestoredFrom,
 		arg.TokenID,
 		arg.JobID,
+		arg.JobOperation,
+		arg.JobClaim,
 		arg.GitHead,
 		arg.CliVersion,
 	)
@@ -9934,6 +9946,83 @@ func (q *Queries) GetJobByKey(ctx context.Context, arg GetJobByKeyParams) (GetJo
 	return i, err
 }
 
+const getJobClaim = `-- name: GetJobClaim :one
+SELECT j.state AS job_state, o.id AS operation_id, o.state AS operation_state,
+       o.claim_owner, o.claim_token, o.claim_expires_at_ms
+FROM jobs AS j JOIN durable_operations AS o ON o.id = j.current_operation
+WHERE j.id = $1 AND j.unit_id = $2
+`
+
+type GetJobClaimParams struct {
+	ID     string
+	UnitID string
+}
+
+type GetJobClaimRow struct {
+	JobState         string
+	OperationID      string
+	OperationState   string
+	ClaimOwner       pgtype.Text
+	ClaimToken       int64
+	ClaimExpiresAtMs pgtype.Int8
+}
+
+// The claim that one job has now on the operation of its current phase, for
+// the check of an update that a job started. A job of another unit and a job
+// with no operation give no row.
+func (q *Queries) GetJobClaim(ctx context.Context, arg GetJobClaimParams) (GetJobClaimRow, error) {
+	row := q.db.QueryRow(ctx, getJobClaim, arg.ID, arg.UnitID)
+	var i GetJobClaimRow
+	err := row.Scan(
+		&i.JobState,
+		&i.OperationID,
+		&i.OperationState,
+		&i.ClaimOwner,
+		&i.ClaimToken,
+		&i.ClaimExpiresAtMs,
+	)
+	return i, err
+}
+
+const getJobClaimForShare = `-- name: GetJobClaimForShare :one
+SELECT j.state AS job_state, o.id AS operation_id, o.state AS operation_state,
+       o.claim_owner, o.claim_token, o.claim_expires_at_ms
+FROM jobs AS j JOIN durable_operations AS o ON o.id = j.current_operation
+WHERE j.id = $1 AND j.unit_id = $2
+FOR SHARE OF j, o
+`
+
+type GetJobClaimForShareParams struct {
+	ID     string
+	UnitID string
+}
+
+type GetJobClaimForShareRow struct {
+	JobState         string
+	OperationID      string
+	OperationState   string
+	ClaimOwner       pgtype.Text
+	ClaimToken       int64
+	ClaimExpiresAtMs pgtype.Int8
+}
+
+// GetJobClaim with the row of the job and then the row of the operation held
+// until the transaction ends, so that a cancel, a takeover or a move to
+// another phase cannot commit between the check and the write.
+func (q *Queries) GetJobClaimForShare(ctx context.Context, arg GetJobClaimForShareParams) (GetJobClaimForShareRow, error) {
+	row := q.db.QueryRow(ctx, getJobClaimForShare, arg.ID, arg.UnitID)
+	var i GetJobClaimForShareRow
+	err := row.Scan(
+		&i.JobState,
+		&i.OperationID,
+		&i.OperationState,
+		&i.ClaimOwner,
+		&i.ClaimToken,
+		&i.ClaimExpiresAtMs,
+	)
+	return i, err
+}
+
 const getJobFreeze = `-- name: GetJobFreeze :one
 SELECT f.id, n.name AS namespace, f.reason, f.starts_at_ms, f.ends_at_ms, f.created_by, f.ended_by
 FROM job_freezes AS f
@@ -13914,7 +14003,7 @@ func (q *Queries) GetUnmanagedTarget(ctx context.Context, arg GetUnmanagedTarget
 const getUpdate = `-- name: GetUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -13947,6 +14036,8 @@ type GetUpdateRow struct {
 	JournalVersion   int64
 	TokenID          string
 	JobID            string
+	JobOperation     string
+	JobClaim         int64
 	GitHead          string
 	CliVersion       string
 	CheckpointBytes  int64
@@ -13980,10 +14071,39 @@ func (q *Queries) GetUpdate(ctx context.Context, arg GetUpdateParams) (GetUpdate
 		&i.JournalVersion,
 		&i.TokenID,
 		&i.JobID,
+		&i.JobOperation,
+		&i.JobClaim,
 		&i.GitHead,
 		&i.CliVersion,
 		&i.CheckpointBytes,
 	)
+	return i, err
+}
+
+const getUpdateJob = `-- name: GetUpdateJob :one
+SELECT job_id, job_operation, job_claim
+FROM updates
+WHERE stack_id = $1 AND id = $2
+`
+
+type GetUpdateJobParams struct {
+	StackID string
+	ID      string
+}
+
+type GetUpdateJobRow struct {
+	JobID        string
+	JobOperation string
+	JobClaim     int64
+}
+
+// The job of an update and the claim that it had at the start. Only the start
+// of the update writes these columns, and the caller holds the row of the
+// stack that each start locks, so the read takes no lock on the update.
+func (q *Queries) GetUpdateJob(ctx context.Context, arg GetUpdateJobParams) (GetUpdateJobRow, error) {
+	row := q.db.QueryRow(ctx, getUpdateJob, arg.StackID, arg.ID)
+	var i GetUpdateJobRow
+	err := row.Scan(&i.JobID, &i.JobOperation, &i.JobClaim)
 	return i, err
 }
 
@@ -14013,7 +14133,7 @@ func (q *Queries) GetUpdateKindForShare(ctx context.Context, arg GetUpdateKindFo
 }
 
 const getUpdateLeaseForShare = `-- name: GetUpdateLeaseForShare :one
-SELECT status, lease_digest
+SELECT status, lease_digest, job_id, job_operation, job_claim
 FROM updates
 WHERE stack_id = $1 AND id = $2
 FOR SHARE
@@ -14025,15 +14145,24 @@ type GetUpdateLeaseForShareParams struct {
 }
 
 type GetUpdateLeaseForShareRow struct {
-	Status      string
-	LeaseDigest []byte
+	Status       string
+	LeaseDigest  []byte
+	JobID        string
+	JobOperation string
+	JobClaim     int64
 }
 
 // Locks the update so a concurrent cancel waits until this write commits.
 func (q *Queries) GetUpdateLeaseForShare(ctx context.Context, arg GetUpdateLeaseForShareParams) (GetUpdateLeaseForShareRow, error) {
 	row := q.db.QueryRow(ctx, getUpdateLeaseForShare, arg.StackID, arg.ID)
 	var i GetUpdateLeaseForShareRow
-	err := row.Scan(&i.Status, &i.LeaseDigest)
+	err := row.Scan(
+		&i.Status,
+		&i.LeaseDigest,
+		&i.JobID,
+		&i.JobOperation,
+		&i.JobClaim,
+	)
 	return i, err
 }
 
@@ -26008,7 +26137,7 @@ func (q *Queries) ListUnmanagedTargets(ctx context.Context, namespace string) ([
 const listUpdates = `-- name: ListUpdates :many
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -26042,6 +26171,8 @@ type ListUpdatesRow struct {
 	JournalVersion   int64
 	TokenID          string
 	JobID            string
+	JobOperation     string
+	JobClaim         int64
 	GitHead          string
 	CliVersion       string
 	CheckpointBytes  int64
@@ -26074,6 +26205,8 @@ func (q *Queries) ListUpdates(ctx context.Context, arg ListUpdatesParams) ([]Lis
 			&i.JournalVersion,
 			&i.TokenID,
 			&i.JobID,
+			&i.JobOperation,
+			&i.JobClaim,
 			&i.GitHead,
 			&i.CliVersion,
 			&i.CheckpointBytes,
@@ -30215,9 +30348,10 @@ SET status = $1, version = $2, revision = $3,
     lease_digest = $4, lease_expires_at_ms = $5,
     started_at_ms = $6, ended_at_ms = $7,
     journal_version = $8, token_id = $9, job_id = $10,
-    cli_version = $11
-WHERE stack_id = $12 AND id = $13
-  AND revision = $14
+    job_operation = $11, job_claim = $12,
+    cli_version = $13
+WHERE stack_id = $14 AND id = $15
+  AND revision = $16
 `
 
 type SaveUpdateParams struct {
@@ -30231,6 +30365,8 @@ type SaveUpdateParams struct {
 	JournalVersion   int64
 	TokenID          string
 	JobID            string
+	JobOperation     string
+	JobClaim         int64
 	CliVersion       string
 	StackID          string
 	ID               string
@@ -30251,6 +30387,8 @@ func (q *Queries) SaveUpdate(ctx context.Context, arg SaveUpdateParams) (int64, 
 		arg.JournalVersion,
 		arg.TokenID,
 		arg.JobID,
+		arg.JobOperation,
+		arg.JobClaim,
 		arg.CliVersion,
 		arg.StackID,
 		arg.ID,

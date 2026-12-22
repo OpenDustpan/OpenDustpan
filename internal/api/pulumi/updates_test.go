@@ -225,6 +225,14 @@ func (m *memUpdateStore) SaveUpdateWithEntry(
 	return nil
 }
 
+// SaveLeasedUpdate saves u as SaveUpdate does.
+func (m *memUpdateStore) SaveLeasedUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
+	return m.SaveUpdate(ctx, u, fence)
+}
+
+// CheckJobClaim accepts every update: the store holds no jobs.
+func (*memUpdateStore) CheckJobClaim(context.Context, stack.Update) error { return nil }
+
 func (m *memUpdateStore) SaveUpdate(_ context.Context, u stack.Update, _ namespace.Fence) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

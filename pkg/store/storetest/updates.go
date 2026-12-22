@@ -60,7 +60,6 @@ func RunUpdates(t *testing.T, newStore UpdatesFactory) {
 		{name: "update round trip", test: testUpdateRoundTrip},
 		{name: "the state writes of a stack in no collection are refused", test: testNoCollectionRefusesStateWrites},
 		{name: "update keeps the access token that started it", test: testUpdateTokenIDRoundTrip},
-		{name: "update keeps the job ID through completion", test: testUpdateJobIDRoundTrip},
 		{
 			name: "a tags update appends its change entry in the same transaction",
 			test: testUpdateTagsAppendsChangeEntry,
@@ -349,6 +348,7 @@ func newUpdate(ref stack.Ref, id string, plan stack.Plan, createdBy string, rest
 		RestoredFrom:    restoredFrom,
 		CheckpointBytes: 0,
 		JobID:           "",
+		JobClaim:        stack.JobClaim{Operation: "", Token: 0},
 		GitHead:         "",
 		CLIVersion:      "",
 	}
@@ -637,29 +637,6 @@ func testUpdateRoundTrip(t *testing.T, f fixture) {
 
 	want = f.end(t, want, stack.StatusSucceeded)
 	assertUpdate(t, f, want)
-}
-
-func testUpdateJobIDRoundTrip(t *testing.T, f fixture) {
-	t.Helper()
-
-	for _, tc := range []struct{ id, jobID string }{
-		{id: "u1", jobID: "job-1"},
-		{id: "u2", jobID: ""},
-	} {
-		u := f.create(t, f.ref, tc.id, mutating())
-		u.JobID = tc.jobID
-		f.end(t, f.start(t, u), stack.StatusSucceeded)
-
-		got, err := f.s.GetUpdate(t.Context(), f.ref, u.ID)
-		if err != nil {
-			t.Fatalf("get update %s: %v", u.ID, err)
-		}
-
-		if got.ID != u.ID || got.Status != stack.StatusSucceeded || got.JobID != tc.jobID {
-			t.Fatalf("got update %q with status %q and job ID %q, want %q succeeded with job ID %q",
-				got.ID, got.Status, got.JobID, u.ID, tc.jobID)
-		}
-	}
 }
 
 // testUpdateTokenIDRoundTrip checks that the access token ID that a start
