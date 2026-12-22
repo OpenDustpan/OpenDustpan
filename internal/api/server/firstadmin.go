@@ -477,7 +477,7 @@ func (h *Handler) redeemFirstAdministrator(
 func (h *Handler) checkRedeemFreshness(r *http.Request, caller *sessionCaller) error {
 	window := h.freshnessWindow(r.Context())
 	refusal := reauthenticateError{
-		url:    reauthenticateURL(caller.Match.Session.Provider),
+		url:    sessionauth.FreshSignInPath(caller.Match.Session.Provider),
 		window: window.duration(),
 	}
 

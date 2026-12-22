@@ -448,7 +448,10 @@ With the setting `freshAuthEnabled` on, an access token, a job token, a trust
 token or an agent cannot give the fresh step for a destroy approval. A break-glass session does not bypass this check.
 The refusal changes no approval and writes an approval denial to the audit log.
 
-The refusal names `/api/server/sign-in/{provider}?fresh=1` for a new sign-in.
+For a console session, the refusal holds the path of the sign-in that helps in the field `reauthenticate`. For
+the approval of a destroy, it is the sign-in with a passkey, `/api/dustpan/v1/sign-in/passkey/begin`. For a job
+confirmation, it is the sign-in at the identity provider of the session, for example
+`/api/server/sign-in/corp?fresh=1`, or the sign-in with a passkey for a local user.
 A person with no factor must first open the factor enrollment page. The first
 factor needs an email code, a key that the Git host lists, or an enrollment
 code from an administrator. A session alone is not proof of an enrolled factor.

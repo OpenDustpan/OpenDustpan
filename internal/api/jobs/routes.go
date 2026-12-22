@@ -41,9 +41,12 @@ const maxIDLength = 64
 type target struct {
 	proof        *verdictProof
 	sessionOwner *string
-	ns           namespace.Namespace
-	job          job.Job
-	obj          identity.Object
+	// provider is the sign-in provider of the session that signed a verdict,
+	// or "" for a request with no session.
+	provider string
+	ns       namespace.Namespace
+	job      job.Job
+	obj      identity.Object
 	// damaged is true when the stored row of the job cannot be read. The job
 	// then holds the ID and the unit of the row only, and no other value.
 	damaged bool
@@ -334,6 +337,7 @@ func (h *Handler) resolveNamespace(r *http.Request) (target, error) {
 
 	return target{
 		sessionOwner: nil,
+		provider:     "",
 		proof:        nil,
 		ns:           ns,
 		job:          noJob,
@@ -417,7 +421,7 @@ func (h *Handler) loadTarget(ctx context.Context, ns namespace.Namespace, id job
 		return target{}, errNotFound
 	}
 
-	return target{sessionOwner: nil, proof: nil, ns: ns, job: j, obj: j.Spec.Unit, damaged: false}, nil
+	return target{sessionOwner: nil, provider: "", proof: nil, ns: ns, job: j, obj: j.Spec.Unit, damaged: false}, nil
 }
 
 // errRepaired is the answer when the row of a job was repaired between the
@@ -475,7 +479,7 @@ func (h *Handler) damagedTarget(ctx context.Context, ns namespace.Namespace, id 
 
 	stub.ID, stub.Spec.Unit = id, unit
 
-	return target{sessionOwner: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true}, nil
+	return target{sessionOwner: nil, provider: "", proof: nil, ns: ns, job: stub, obj: unit, damaged: true}, nil
 }
 
 // enforce wraps one route table row: it authenticates, finds the object,
@@ -550,6 +554,7 @@ func (rt *Route) resolveRequest(r *http.Request, caller *sessionauth.Caller) (ta
 	t.proof = proofOf(caller)
 	if caller != nil {
 		t.sessionOwner = &caller.Match.Owner.ID
+		t.provider = caller.Match.Session.Provider
 	}
 
 	return t, nil

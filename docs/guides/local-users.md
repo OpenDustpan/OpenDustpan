@@ -371,8 +371,9 @@ password. A change from a session that another change already ended answers
 one session at the same time, one passes and the other gets that answer.
 
 A change that needs a recent sign-in, from a session of the password sign-in
-with an old sign-in, answers `401` with no `reauthenticate` link. Sign in
-again with the password, and then make the change.
+with an old sign-in, answers `401`. Its field `reauthenticate` is
+`/api/dustpan/v1/sign-in/password`. Sign in again with the password, through a
+`POST` to that path, and then make the change.
 
 ## Reset a password
 

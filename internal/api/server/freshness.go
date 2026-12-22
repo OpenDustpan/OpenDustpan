@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -13,7 +12,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
@@ -47,17 +45,6 @@ func (e reauthenticateError) Error() string {
 
 	return fmt.Sprintf("the sign-in of this console session is older than %s, so sign in again at the identity "+
 		"provider before this change", e.window)
-}
-
-// reauthenticateURL returns the path of a new sign-in for the provider of a
-// session: the start path with ?fresh=1 for an identity provider, and the
-// password route for the password sign-in, which has no start route.
-func reauthenticateURL(provider string) string {
-	if provider == localuser.ProviderID {
-		return localSignInPath
-	}
-
-	return sessionauth.SignInStartPrefix + url.PathEscape(provider) + "?fresh=1"
 }
 
 // Unwrap returns errReauthenticate.
@@ -309,7 +296,7 @@ func (h *Handler) checkSignInFreshness(r *http.Request) error {
 
 	window := h.freshnessWindow(r.Context())
 	stale := reauthenticateError{
-		url:    reauthenticateURL(caller.Match.Session.Provider),
+		url:    sessionauth.FreshSignInPath(caller.Match.Session.Provider),
 		window: window.duration(),
 	}
 

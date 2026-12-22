@@ -95,7 +95,7 @@ func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.
 	j, err := h.starter.Confirm(ctx, actor, t.job.ID, verdict, bound)
 	if err != nil {
 		h.recordConfirmRefusal(r, p, t, err)
-		h.writeError(ctx, w, wrongState(err))
+		h.writeError(ctx, w, confirmStepError(wrongState(err), t))
 
 		return
 	}
