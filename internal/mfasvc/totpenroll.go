@@ -27,7 +27,10 @@ const (
 	// ActionTOTPConfirmed is the first valid code, which makes the factor
 	// active.
 	ActionTOTPConfirmed = "totp.confirmed"
-	// ActionTOTPRefused is an enroll or a confirm that changed no factor.
+	// ActionTOTPRemoved is a remove of the active factor by its person.
+	ActionTOTPRemoved = "totp.removed"
+	// ActionTOTPRefused is an enroll, a confirm or a remove that changed no
+	// factor.
 	ActionTOTPRefused = "totp.refused"
 )
 
@@ -72,6 +75,7 @@ type TOTPEnrollmentConfig struct {
 
 // TOTPEnrollment adds the TOTP factor of a person in two steps: the enroll
 // gives the secret, and the confirm proves that the app of the person has it.
+// It also lists the factors of the person and removes the TOTP factor.
 type TOTPEnrollment struct {
 	guards
 
@@ -240,6 +244,108 @@ func (s *TOTPEnrollment) Confirm(ctx context.Context, a *Actor, in ConfirmTOTPIn
 	}
 }
 
+// Factor kinds of a list.
+const (
+	FactorKindPasskey = "passkey"
+	FactorKindTOTP    = "totp"
+)
+
+// Factor is one second factor of a person. It holds no secret and no key.
+// Suspended reports a factor that the server refuses. Name is empty for a TOTP
+// factor.
+type Factor struct {
+	ID        string
+	Kind      string
+	Name      string
+	Suspended bool
+}
+
+// Factors returns the passkeys and the active TOTP factor of the caller a. A
+// pending TOTP factor is not in the list. It returns mfa.ErrWrongPerson for a
+// caller with no person or no session, and mfa.ErrUnavailable. Each refusal
+// writes one denial entry.
+func (s *TOTPEnrollment) Factors(ctx context.Context, a *Actor) ([]Factor, error) {
+	refused, err := s.checkCaller(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+
+	keys, err := s.cfg.Passkeys.Passkeys(ctx, a.PrincipalID)
+	if err != nil {
+		return nil, s.unavailable(ctx, a, refused, "the factors cannot be read", err)
+	}
+
+	out := make([]Factor, 0, len(keys)+1)
+	for i := range keys {
+		out = append(out, Factor{
+			ID: keys[i].ID, Kind: FactorKindPasskey, Name: keys[i].Name, Suspended: !keys[i].SuspendedAt.IsZero(),
+		})
+	}
+
+	f, err := s.cfg.TOTP.TOTP(ctx, a.PrincipalID)
+
+	switch {
+	case err == nil:
+		return append(out, Factor{ID: f.ID, Kind: FactorKindTOTP, Name: "", Suspended: f.Disabled}), nil
+	case errors.Is(err, stepup.ErrNotFound):
+		return out, nil
+	default:
+		return nil, s.unavailable(ctx, a, refused, "the factors cannot be read", err)
+	}
+}
+
+// Remove deletes the active TOTP factor id of the caller a, and returns the new
+// session generation of the person. generation is the one of the sign-in of the
+// caller, and is required. The remove ends every session of the person, also
+// the one of the caller, who gets new cookies with the new generation.
+//
+// It needs a fresh step, whatever the settings are. It returns
+// mfa.ErrFreshStep, mfa.ErrNotFound for an ID that is not the active factor of
+// the person, session.ErrGenerationChanged for a sign-in that ended, and
+// mfa.ErrUnavailable. Each refusal writes one denial entry.
+func (s *TOTPEnrollment) Remove(ctx context.Context, a *Actor, id string, generation uint64) (uint64, error) {
+	refused, err := s.checkCaller(ctx, a)
+	if err != nil {
+		return 0, err
+	}
+
+	// Defense in depth: the route checks the fresh step too. This check stays so
+	// that a caller with no fresh step removes nothing.
+	if !a.Fresh {
+		return 0, s.refuse(ctx, a.Entry, refused, "no fresh step", mfa.ErrFreshStep)
+	}
+
+	// Defense in depth: the HTTP adapter passes the generation of the session
+	// that it authenticated, never 0. This check stays so that a caller with no
+	// generation never makes an unconditional change.
+	if generation == 0 {
+		return 0, s.refuse(ctx, a.Entry, refused, "no session generation", session.ErrGenerationChanged)
+	}
+
+	// Defense in depth: the handler and the store check the ID too. This check
+	// stays so that no ID that no factor can have reaches the audit entry.
+	if !ident.Valid(id, mfa.MaxIDLength) {
+		return 0, s.refuse(ctx, a.Entry, refused, "the factor ID is not valid", mfa.ErrNotFound)
+	}
+
+	g, err := s.cfg.TOTP.RemoveTOTP(
+		ctx, stepup.TOTPRemoval{TOTPRef: stepup.TOTPRef{PersonID: a.PrincipalID, ID: id}, Generation: generation},
+		s.success(a, ActionTOTPRemoved, id), s.denied(a, "no such factor"),
+	)
+
+	switch {
+	case err == nil:
+		return g, nil
+	case errors.Is(err, stepup.ErrNotFound), errors.Is(err, stepup.ErrInvalid):
+		// The store wrote the denial in its transaction.
+		return 0, mfa.ErrNotFound
+	case errors.Is(err, session.ErrGenerationChanged):
+		return 0, s.refuse(ctx, a.Entry, refused, "the sign-in ended", session.ErrGenerationChanged)
+	default:
+		return 0, s.unavailable(ctx, a, refused, "the factor cannot be removed", err)
+	}
+}
+
 // match counts the attempt, and returns the time step of the code when it is a
 // code of the pending factor of in.
 func (s *TOTPEnrollment) match(ctx context.Context, a *Actor, refused target, in ConfirmTOTPInput) (int64, error) {
@@ -323,6 +429,10 @@ func (s *TOTPEnrollment) unavailable(ctx context.Context, a *Actor, refused targ
 func (s *TOTPEnrollment) success(a *Actor, action, id string) audit.Entry {
 	e := s.entry(a.Entry, action, principal.Ref(a.PrincipalID), audit.KindSecurity, audit.OutcomeSuccess)
 	e.Changes = []audit.Change{{Key: "totpFactor", Old: nil, New: id, Layer: "", TakesEffect: ""}}
+
+	if action == ActionTOTPRemoved {
+		e.Changes[0].Old, e.Changes[0].New = &id, ""
+	}
 
 	return e
 }

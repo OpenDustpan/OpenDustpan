@@ -25,6 +25,8 @@ import (
 const (
 	totpEnrollPath  = "/api/dustpan/v1/me/factors/totp/enroll"
 	totpConfirmPath = "/api/dustpan/v1/me/factors/totp/{id}/confirm"
+	totpPath        = "/api/dustpan/v1/me/factors/totp/{id}"
+	ownFactorsPath  = "/api/dustpan/v1/me/factors"
 	tagFactors      = "factors"
 )
 
@@ -50,11 +52,35 @@ var (
 	}
 )
 
-// TOTPEnrollmentService adds the TOTP factor of a person.
+// errFactorNotFound is the one answer of an ID that is not the active factor of
+// the caller, also when another person holds it.
+var errFactorNotFound = &codedError{
+	status: http.StatusNotFound, code: errcode.MFAFactorNotFound, args: nil,
+	message: "no active factor with this ID. To see your factors, send GET " + ownFactorsPath,
+}
+
+// TOTPEnrollmentService adds and removes the TOTP factor of a person, and lists
+// the factors of the person.
 // *mfasvc.TOTPEnrollment meets it.
 type TOTPEnrollmentService interface {
 	Enroll(ctx context.Context, a *mfasvc.Actor, code string) (mfasvc.NewTOTP, error)
 	Confirm(ctx context.Context, a *mfasvc.Actor, in mfasvc.ConfirmTOTPInput) (uint64, error)
+	Factors(ctx context.Context, a *mfasvc.Actor) ([]mfasvc.Factor, error)
+	Remove(ctx context.Context, a *mfasvc.Actor, id string, generation uint64) (uint64, error)
+}
+
+// factorBody is one second factor of the caller. It holds no secret. The name of
+// a TOTP factor is empty.
+type factorBody struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Suspended bool   `json:"suspended"`
+}
+
+// factorsResponse is the second factors of the caller.
+type factorsResponse struct {
+	Factors []factorBody `json:"factors"`
 }
 
 // enrollTOTPRequest is the body of an enroll.
@@ -78,7 +104,7 @@ type confirmTOTPRequest struct {
 // totpFactorRoutes returns the rows of the TOTP factor. A handler with no
 // service or no console sign-in mounts none.
 //
-// The routes do not use freshAlways, because a person with no factor has no
+// The enroll and the confirm do not use freshAlways, because a person with no factor has no
 // fresh step and proves the enroll with a code. The service refuses a request
 // with neither.
 func (h *Handler) totpFactorRoutes() []Route {
@@ -91,6 +117,10 @@ func (h *Handler) totpFactorRoutes() []Route {
 	return []Route{
 		authorizedRoute(http.MethodPost, totpEnrollPath, actions, resolveCaller, h.enrollTOTP),
 		authorizedRoute(http.MethodPost, totpConfirmPath, actions, resolveCaller, h.confirmTOTP),
+		authorizedRoute(http.MethodDelete, totpPath, actions, resolveCaller,
+			h.freshAlways(identity.ActionCallerManageSignIn, h.removeTOTP)),
+		authorizedRoute(http.MethodGet, ownFactorsPath, []identity.Action{identity.ActionCallerRead}, resolveCaller,
+			h.listFactors),
 	}
 }
 
@@ -170,6 +200,72 @@ func (h *Handler) confirmTOTP(w http.ResponseWriter, r *http.Request, p identity
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// removeTOTP removes the active TOTP factor of the caller and answers 204. It
+// ends every session of the person, and the browser of the remove gets new
+// cookies. A factor of another person answers like one that does not exist.
+func (h *Handler) removeTOTP(w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object) {
+	ctx := h.withFreshness(r.Context())
+	r = r.WithContext(ctx)
+
+	noStore(w)
+
+	caller, person, ok := h.passkeyCaller(w, r, p, unknownFactor())
+	if !ok {
+		return
+	}
+
+	id := r.PathValue("id")
+
+	// Defense in depth: the service and the store check the ID again. This check
+	// stays so that a path with a character that no factor ID has never reaches
+	// them.
+	if !ident.Valid(id, mfa.MaxIDLength) {
+		h.refusePasskey(w, r, p, factorRefusal(person.ID), errFactorNotFound)
+
+		return
+	}
+
+	actor := h.passkeyActor(r, p, &caller, identity.ActionCallerManageSignIn)
+
+	g, err := h.totpEnrollment.Remove(ctx, &actor, id, caller.Match.Session.Generation)
+	if err != nil {
+		h.writeError(ctx, w, h.factorError(r, err))
+
+		return
+	}
+
+	h.renewSession(ctx, w, r, &caller, g)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// listFactors answers the second factors of the caller.
+func (h *Handler) listFactors(w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object) {
+	ctx := r.Context()
+
+	noStore(w)
+
+	caller, _, ok := h.passkeyCaller(w, r, p, unknownFactor())
+	if !ok {
+		return
+	}
+
+	actor := h.passkeyActor(r, p, &caller, identity.ActionCallerRead)
+
+	factors, err := h.totpEnrollment.Factors(ctx, &actor)
+	if err != nil {
+		h.writeError(ctx, w, h.factorError(r, err))
+
+		return
+	}
+
+	out := factorsResponse{Factors: make([]factorBody, 0, len(factors))}
+	for _, f := range factors {
+		out.Factors = append(out.Factors, factorBody(f))
+	}
+
+	h.writeJSON(ctx, w, http.StatusOK, out)
+}
+
 // decodeFactorBody reads the body of a request about the factor of the person
 // id into v. It answers 400 after a denial entry, and returns false, for a body
 // that is not valid. The entry holds no part of the body.
@@ -208,6 +304,8 @@ func (h *Handler) factorError(r *http.Request, err error) error {
 		return errFreshStepRequired
 	case errors.Is(err, mfa.ErrWrongPerson):
 		return errPasskeySessionRequired
+	case errors.Is(err, mfa.ErrNotFound):
+		return errFactorNotFound
 	case errors.Is(err, mfa.ErrInvalid):
 		return errFactorBody
 	default:

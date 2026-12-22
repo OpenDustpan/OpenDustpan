@@ -215,6 +215,11 @@ func teethRows() []teethRow {
 			mutation: "id-unchecked",
 			find:     "FailSignInStep: a person ID or a factor ID that is not valid fails",
 		},
+		{name: "remove-any-factor", mutation: "remove-any-factor", find: "a remove of another factor"},
+		{name: "remove-any-generation", mutation: "remove-any-generation", find: "a remove that expects another"},
+		{name: "remove-takes-pending", mutation: "remove-takes-pending", find: "a remove deletes the active factor"},
+		{name: "remove-no-bump", mutation: "remove-no-bump", find: "a remove deletes the active factor"},
+		{name: "remove-id-unchecked", mutation: "remove-id-unchecked", find: "RemoveTOTP: an ID that is not valid"},
 		{name: "reset-id-unchecked", mutation: "reset-id-unchecked", find: "ResetTOTP: a person ID that is not valid"},
 		{
 			name:     "accept-entry-late",

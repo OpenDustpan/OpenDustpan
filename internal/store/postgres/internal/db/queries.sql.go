@@ -6108,6 +6108,24 @@ func (q *Queries) DeleteSupersededMark(ctx context.Context, arg DeleteSuperseded
 	return result.RowsAffected(), nil
 }
 
+const deleteTOTPFactor = `-- name: DeleteTOTPFactor :execrows
+DELETE FROM mfa_totp_factors WHERE person_id = $1 AND id = $2 AND pending = FALSE
+`
+
+type DeleteTOTPFactorParams struct {
+	PersonID string
+	ID       string
+}
+
+// The remove of one active factor. The reservations of the factor end with it.
+func (q *Queries) DeleteTOTPFactor(ctx context.Context, arg DeleteTOTPFactorParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTOTPFactor, arg.PersonID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteTempAdmin = `-- name: DeleteTempAdmin :execrows
 DELETE FROM temp_admins WHERE principal_id = $1
 `

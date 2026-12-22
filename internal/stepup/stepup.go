@@ -676,6 +676,15 @@ type TOTPConfirm struct {
 	Generation uint64
 }
 
+// TOTPRemoval is the remove of the active factor of a person.
+type TOTPRemoval struct {
+	TOTPRef
+
+	// Generation is the session generation of the sign-in that removes. 0
+	// expects no generation.
+	Generation uint64
+}
+
 // ReservationTTL is how long the reservation of a TOTP attempt lasts. The
 // service checks a code at once after BeginTOTPAttempt, so a reservation that
 // is older than this is not a live attempt.
@@ -840,6 +849,17 @@ type TOTPStore interface {
 	// sign-in count stays at or above TOTPSignInMaxFailures after the lock
 	// ends, so the next wrong code locks again at once.
 	FailSignInStep(ctx context.Context, r TOTPRef, at time.Time, refusal, lockout audit.Entry) error
+	// RemoveTOTP deletes the active factor r.ID of the person r.PersonID, adds
+	// 1 to the session generation of the person for session.BumpFactor, and
+	// appends e and the entry of the bump, in one transaction. It returns the
+	// new generation, so every other sign-in of the person ends. It keeps a
+	// pending factor. It returns ErrInvalid for an ID that is not valid, with
+	// the rule of BeginTOTPAttempt, and ErrNotFound for no active factor with
+	// that ID, also when another person holds it. Both append refusal instead
+	// of e. With an r.Generation other than 0, it returns
+	// session.ErrGenerationChanged when the person has another generation, and
+	// then writes nothing at all.
+	RemoveTOTP(ctx context.Context, r TOTPRemoval, e, refusal audit.Entry) (uint64, error)
 	// ResetTOTP deletes the active and the pending factor and appends e,
 	// in one transaction. It returns ErrInvalid for a person ID that is not
 	// valid, appends refusal and changes nothing else. The store keeps no

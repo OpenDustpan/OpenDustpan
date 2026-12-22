@@ -7646,6 +7646,10 @@ DELETE FROM mfa_recovery_codes WHERE person_id = ?;
 -- The pending factor of a person.
 DELETE FROM mfa_totp_factors WHERE person_id = ? AND pending = 1;
 
+-- name: DeleteTOTPFactor :execrows
+-- The remove of one active factor. The reservations of the factor end with it.
+DELETE FROM mfa_totp_factors WHERE person_id = ? AND id = ? AND pending = 0;
+
 -- name: DisableTOTPFactor :execrows
 -- The disable after the upper limit of step-up failures.
 UPDATE mfa_totp_factors SET disabled = 1 WHERE id = ? AND pending = 0;

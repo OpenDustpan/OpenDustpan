@@ -20,5 +20,12 @@ func totpFactorOperationLabels() map[string]apidesc.Label {
 			WithStatus(http.StatusNoContent).
 			On(apidesc.KindCaller).
 			WithBodies(apidesc.Typed[confirmTOTPRequest]("ConfirmTOTPFactorRequest"), apidesc.NoBody),
+		apidesc.Pattern(http.MethodDelete, totpPath): apidesc.Name("removeTOTPFactor", tagFactors).
+			WithStatus(http.StatusNoContent).
+			On(apidesc.KindCaller).
+			WithBodies(apidesc.NoBody, apidesc.NoBody),
+		apidesc.Pattern(http.MethodGet, ownFactorsPath): apidesc.Name("listOwnFactors", tagFactors).
+			On(apidesc.KindCaller).
+			WithBodies(apidesc.NoBody, apidesc.Typed[factorsResponse]("OwnFactors")),
 	}
 }

@@ -219,6 +219,22 @@ func totpRefusalCases() []totpCase {
 			test: testAcceptForeignRefusal,
 		},
 		{
+			name: "RemoveTOTP: a remove deletes the active factor, keeps the pending one and adds 1 to the session generation",
+			test: testRemove,
+		},
+		{
+			name: "RemoveTOTP: a remove of another factor, of a pending one or of another person fails with ErrNotFound",
+			test: testRemoveOther,
+		},
+		{
+			name: "RemoveTOTP: a remove that expects another session generation changes nothing and appends no entry",
+			test: testRemoveOtherGeneration,
+		},
+		{
+			name: "RemoveTOTP: an ID that is not valid fails with ErrInvalid and appends one entry",
+			test: testRemoveBadID,
+		},
+		{
 			name: "ResetTOTP: a person ID that is not valid fails with ErrInvalid and appends one entry",
 			test: testResetBadID,
 		},

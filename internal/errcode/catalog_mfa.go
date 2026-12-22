@@ -17,6 +17,8 @@ const (
 	MFAEnrollmentCodeNotFound = "mfa.enrollment-code-not-found"
 	// MFAFactorInvalid means that the request for a TOTP factor has a body that is not valid.
 	MFAFactorInvalid = "mfa.factor-invalid"
+	// MFAFactorNotFound means that the caller holds no second factor with this ID.
+	MFAFactorNotFound = "mfa.factor-not-found"
 	// MFAFreshStepRequired means that the write needs a fresh authentication step.
 	MFAFreshStepRequired = "mfa.fresh-step-required"
 	// MFAKeyExists means that a person already holds the passkey of the authenticator.
@@ -78,6 +80,7 @@ func mfaSpecs() []Spec {
 			Args:    nil,
 		},
 		{Code: MFAFactorInvalid, Meaning: "the request for a TOTP factor has a body that is not valid", Args: nil},
+		{Code: MFAFactorNotFound, Meaning: "the caller holds no second factor with this ID", Args: nil},
 		{Code: MFAFreshStepRequired, Meaning: "the write needs a fresh authentication step", Args: nil},
 		{
 			Code:    MFAKeyExists,

@@ -326,6 +326,38 @@ func (s *fakeTOTPStore) FailSignInStep(
 	return nil
 }
 
+func (s *fakeTOTPStore) RemoveTOTP(
+	_ context.Context, r stepup.TOTPRemoval, e, refusalEntry audit.Entry,
+) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := errors.Join(entryErr(e), entryErr(refusalEntry)); err != nil {
+		return 0, err
+	}
+	if (!s.idOK(r.PersonID) || !s.idOK(r.ID)) && !s.is("remove-id-unchecked") {
+		s.appendEntry(refusalEntry)
+		return 0, fmt.Errorf("%w: person ID %q", stepup.ErrInvalid, r.PersonID)
+	}
+	f := s.active[r.PersonID]
+	if f == nil || (f.ID != r.ID && !s.is("remove-any-factor")) {
+		s.appendEntry(refusalEntry)
+		return 0, stepup.ErrNotFound
+	}
+	if r.Generation != 0 && r.Generation != s.generations[r.PersonID]+1 && !s.is("remove-any-generation") {
+		return 0, session.ErrGenerationChanged
+	}
+	delete(s.active, r.PersonID)
+	s.forgetReservations(r.PersonID)
+	if s.is("remove-takes-pending") {
+		delete(s.pending, r.PersonID)
+	}
+	s.appendEntry(e)
+	if !s.is("remove-no-bump") {
+		s.generations[r.PersonID]++
+	}
+	return s.generations[r.PersonID] + 1, nil
+}
+
 func (s *fakeTOTPStore) ResetTOTP(
 	_ context.Context, personID string, e, refusalEntry audit.Entry,
 ) error {

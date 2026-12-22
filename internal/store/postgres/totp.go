@@ -671,6 +671,56 @@ func countSignInFailure(
 	return count, nil
 }
 
+// RemoveTOTP implements stepup.TOTPStore. A refusal commits the entry
+// refusalEntry.
+func (s *Store) RemoveTOTP(
+	ctx context.Context, r stepup.TOTPRemoval, e, refusalEntry audit.Entry,
+) (uint64, error) {
+	if err := validServerEntry(e); err != nil {
+		return 0, err
+	}
+
+	if err := validServerEntry(refusalEntry); err != nil {
+		return 0, err
+	}
+
+	var generation uint64
+
+	err := s.inRefusingTx(ctx, refusalEntry, func(tx serverAuditTx) error {
+		// Defense in depth: the handler and the service check the ID too. This
+		// check stays so that a new caller cannot skip it.
+		if !ident.Valid(r.PersonID, totpIDMax) || !ident.Valid(r.ID, totpIDMax) {
+			return refusal{fmt.Errorf("%w: an ID is not valid", stepup.ErrInvalid)}
+		}
+
+		n, err := tx.q.DeleteTOTPFactor(ctx, db.DeleteTOTPFactorParams{PersonID: r.PersonID, ID: r.ID})
+		if err != nil {
+			return fmt.Errorf("delete TOTP factor: %w", err)
+		}
+
+		if n != 1 {
+			return refusal{stepup.ErrNotFound}
+		}
+
+		if err = appendEntryIn(ctx, tx, e); err != nil {
+			return err
+		}
+
+		// A generation that changed is not a refusal: it rolls the delete back
+		// too.
+		generation, err = bumpFor(ctx, tx, generationstore.Request{
+			ID: r.PersonID, Cause: session.BumpFactor, Expected: r.Generation,
+		}, &e)
+
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	return generation, nil
+}
+
 // ResetTOTP implements stepup.TOTPStore.
 func (s *Store) ResetTOTP(ctx context.Context, personID string, e, refusalEntry audit.Entry) error {
 	if err := validServerEntry(e); err != nil {
