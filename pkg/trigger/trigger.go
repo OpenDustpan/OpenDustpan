@@ -174,9 +174,9 @@ func (f Frequency) Expression(unit graph.Unit) (string, error) {
 //
 // LastSaver is the subject of the principal that saved the trigger last. The
 // server sets it at each save from the caller, and a client never gives it.
-// The grants that the trigger needs for reads and for the start check come
-// from its last saver, at the time of each use. A trigger with no saver, and
-// a trigger whose saver is a reserved subject, does not validate.
+// Manual starts check the grants of the last saver. Automatic follows starts
+// check the grants of the bound service. A trigger with no saver or with a
+// reserved subject as its saver does not validate.
 //
 // LastSaverID is the stable ID of the principal record of the last saver. The
 // subject of a deleted principal can name a new principal later, so a start

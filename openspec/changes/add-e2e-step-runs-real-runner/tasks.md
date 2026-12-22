@@ -4,7 +4,8 @@
 
 ## 1. Failing e2e tests first
 
-- [ ] 1.1 Add failing e2e tests that drive ANY /api/runners/{}/pools with an access token and ANY /runner/v1 join with a join token, and list each route in e2e ServedRoutes (e2e/coverage.go:42). Write the tests in NEW file e2e/runner_real_test.go. Check: `TestRunnerE2EPoolJoinTokenList` fails on main because no e2e step drives the pool routes.
+- [x] 1.1 Check the operator lists on SQLite and PostgreSQL in `e2e/runner_real_test.go`. `TestRunnerE2EPoolJoinTokenList` uses the token of the bootstrap administrator to list pools at `GET /api/dustpan/v1/namespaces/{namespace}/runner-pools` and to list `/{pool}/join-tokens` and `/{pool}/runners` under that path. It checks scope, token redaction and membership before and after a signed `POST /runner/v1/join` with a join token. A wrong pool returns 400 and reuse returns 401. Neither refusal changes the listed tokens or membership.
+- [ ] 1.1a List the operator and join routes in `ServedRoutes` in `e2e/coverage.go`. The current inventory omits them.
 - [ ] 1.2 Add failing e2e tests that drive ANY /runner/v1 poll and claim with a runner key and ANY /api/runners/{}/runners/{}/drain and ANY /api/runners/{}/runners/{}/retire with an access token. Write the tests in NEW file e2e/runner_real_flow_test.go. Check: `TestRunnerE2EPlanApplyCancelDrainRetire` fails on main because no real runner claims the jobs.
 
 ## 2. Wiring and routes
@@ -26,4 +27,4 @@
 ## 5. Runner credentials on the current routes
 
 - [x] 5.1 Exercise a signed join with a revoked token and verify no runner was added. Join with a fresh token, verify the runner ID and drain state, retire it, then check that the signed production loop stops with ErrRetired on SQLite and PostgreSQL.
-- [ ] 5.2 Reconcile the proposed 404 with the current 401 token-used for a revoked join token. The production loop test does not run the sandboxed launcher, exercise retirement during a claim or verify idempotency replay.
+- [ ] 5.2 Reconcile the 404 of the proposal, the design and the spec with the current 401 token-used for a revoked join token and for a used one. The runner API reference gives 401. The production loop test does not run the sandboxed launcher, exercise retirement during a claim or verify idempotency replay.
