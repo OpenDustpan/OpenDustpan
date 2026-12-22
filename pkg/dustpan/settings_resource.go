@@ -191,6 +191,10 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 	// security rule of a key.
 	own := append(mfa.SettingDeclarations(), setting.FreshAuthEnabledDeclaration())
 	for i := range own {
+		if cfg.requireForAllAllowed && own[i].Key == mfa.SettingRequireForAll {
+			own[i].Check = nil
+		}
+
 		out = slices.DeleteFunc(out, func(d setting.Declaration) bool {
 			return d.Key == own[i].Key && d.Level == own[i].Level
 		})
@@ -257,6 +261,16 @@ func checkSettingDeclarations(cfg *settings) error {
 		}
 	}
 
+	// The resource does not check a static value, so check this one here: it
+	// would lock out each person with no factor.
+	if static := cfg.settingsConfig.static; static != nil && !cfg.requireForAllAllowed {
+		if v, set := static.Lookup(mfa.SettingRequireForAll); set {
+			if err := checkRequireForAll(v.Value); err != nil {
+				return err
+			}
+		}
+	}
+
 	if static := cfg.settingsConfig.static; static != nil && len(cfg.auditSinks) > 0 {
 		if _, set := static.Lookup(sinkLagKey); set {
 			return fmt.Errorf("%s is read only: %w", sinkLagKey, ErrInvalidOption)
@@ -265,6 +279,24 @@ func checkSettingDeclarations(cfg *settings) error {
 
 	if _, err := setting.NewRegistry(settingDeclarations(cfg)); err != nil {
 		return fmt.Errorf("settings: %w", err)
+	}
+
+	return nil
+}
+
+// checkRequireForAll refuses a static value of mfa.requireForAll that the
+// declaration refuses.
+func checkRequireForAll(value string) error {
+	decls := mfa.SettingDeclarations()
+
+	for i := range decls {
+		if decls[i].Key != mfa.SettingRequireForAll {
+			continue
+		}
+
+		if err := decls[i].CheckValue(value); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidOption, err)
+		}
 	}
 
 	return nil
