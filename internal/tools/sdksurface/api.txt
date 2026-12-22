@@ -3126,6 +3126,7 @@ func (*pkg/profile.RoutingError).Error() string
 func (*pkg/profile.RoutingError).Unwrap() error
 func (*pkg/profile.Service).Create(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, in pkg/profile.NewProfile) (pkg/profile.Profile, pkg/profile.Revision, error)
 func (*pkg/profile.Service).Delete(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, in pkg/profile.Removal) error
+func (*pkg/profile.Service).EndDeniedSession(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, id string)
 func (*pkg/profile.Service).Get(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, error)
 func (*pkg/profile.Service).LabelKeys(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name) ([]pkg/profile.LabelKey, error)
 func (*pkg/profile.Service).Labels(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, []pkg/profile.Label, error)
