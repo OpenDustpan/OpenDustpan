@@ -357,7 +357,7 @@ func (f *fakeTx) AppendNotice(context.Context, namespace.Name, notify.Notificati
 func newFakeTx(now time.Time) *fakeTx {
 	return &fakeTx{
 		Tx: nil, now: now, rows: map[job.ID]jobstore.Row{}, order: nil, keyRead: nil, audits: nil, auditErr: nil,
-		noticeErr: nil, restarted: nil,
+		noticeErr: nil, restarted: nil, held: 0,
 	}
 }
 

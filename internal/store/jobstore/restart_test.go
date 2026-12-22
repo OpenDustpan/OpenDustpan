@@ -23,15 +23,17 @@ func TestDispatchRestartsOnlyAPlanOrHeldPhase(t *testing.T) {
 		claims   int
 		held     int64
 		begun    bool
+		finished bool
 		restarts int
 		want     error
 	}{
-		{"a plan phase with no claim", job.PhasePlan, 0, 0, false, 0, nil},
-		{"a plan phase after a replan", job.PhasePlan, 1, 0, false, 1, nil},
-		{"an apply phase with no claim", job.PhaseApply, 0, 0, false, 0, nil},
-		{"an apply phase that had a claim", job.PhaseApply, 1, 0, false, 0, job.ErrInvalid},
-		{"a held apply phase", job.PhaseApply, 1, 7, false, 1, nil},
-		{"a held apply phase that began a change", job.PhaseApply, 1, 7, true, 0, job.ErrInvalid},
+		{"a plan phase with no claim", job.PhasePlan, 0, 0, false, false, 0, nil},
+		{"a plan phase after a replan", job.PhasePlan, 1, 0, false, false, 1, nil},
+		{"an apply phase with no claim", job.PhaseApply, 0, 0, false, false, 0, nil},
+		{"an apply phase that had a claim", job.PhaseApply, 1, 0, false, false, 0, job.ErrInvalid},
+		{"a held apply phase", job.PhaseApply, 1, 7, false, false, 1, nil},
+		{"a held apply phase that began a change", job.PhaseApply, 1, 7, true, false, 0, job.ErrInvalid},
+		{"a held apply phase that ended", job.PhaseApply, 1, 7, false, true, 0, job.ErrInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -40,6 +42,10 @@ func TestDispatchRestartsOnlyAPlanOrHeldPhase(t *testing.T) {
 			j := testJob(testUnit(t), clock)
 			j.Phases[0] = testPhase(tc.kind, "")
 			j.Phases[0].Claims, j.Phases[0].HeldToken = tc.claims, tc.held
+
+			if tc.finished {
+				j.Phases[0].FinishedAt = clock
+			}
 
 			if tc.begun {
 				j.Phases[0].Steps = []job.StepRecord{{

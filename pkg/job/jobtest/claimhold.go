@@ -74,8 +74,15 @@ func testClaimHeld(t *testing.T, h Harness) {
 			t.Fatalf("%s: dispatch = %v, want %v", tc.name, err, tc.refusal)
 		}
 
+		if res := runReconcile(t, h, 0); res.Waiting != 1 || res.Dispatched != 0 {
+			t.Fatalf("%s: reconcile = %+v; want one job that waits", tc.name, res)
+		}
+
 		end()
-		apply(t, h, f, dispatch(&held))
+
+		if res := runReconcile(t, h, 0); res.Dispatched != 1 {
+			t.Fatalf("%s: reconcile after the stop = %+v; want one dispatch", tc.name, res)
+		}
 
 		a := claimOf(t, h, runnerOne, longRenew, kind)
 		if p := &a.Job.Phases[0]; a.Job.ID != j.ID || p.Claims != 2 || p.HeldToken != 0 || a.Claim.Claim.Token < 2 {
