@@ -1,6 +1,6 @@
 # 462. A job token has a fixed list of actions for each phase
 
-Status: proposed · 2026-12-22. The project owner did not decide yet
+Status: accepted · 2026-12-22. Decided by the project owner
 
 Changes:
 
@@ -17,6 +17,11 @@ A test through HTTP showed the effect. A runner got the job token of a plan that
 an administrator of the namespace started. With this token, it gave the role
 `admin` on the unit to another principal. The grant named the administrator as
 its creator, had no expiry, and stayed after the job ended.
+
+The question to the project owner was: "Limit a job to a short, fixed list of
+permissions, even if an admin started it?" The answer on 2026-12-22 was: "Sure, but
+keep the OpenDustpan provider's UX in mind when designing this." Decisions 4, 8 and 9
+come from this condition.
 
 ## Decision
 
@@ -38,21 +43,77 @@ its creator, had no expiry, and stayed after the job ended.
 
 3. **Each other action is refused.** This includes access, principals, tokens,
    trust rules, approvals, gates, unit settings, sharing rules, tags, manual
-   locks, delete, rename, move, forced writes, profiles, and the start or cancel
-   of a job. It also includes the logs and the plans of jobs. A new action is refused until a change adds it to a list. A test
-   reads the catalog of actions and fails for an action with no decision.
-4. **A list of routes.** One action can open many routes, for example `unit:read`.
+   locks, delete, rename, move, forced writes, and the start or cancel of a job. It
+   also includes each change of a profile, and the logs and the plans of jobs. A new
+   action is refused until a change adds it to a list. A test reads the catalog of
+   actions and fails for an action with no decision.
+4. **The profiles of the job.** A job opens the profiles that its spec fixed, at the
+   revisions that the spec fixed, in both phases. This is the job open of ADR 203
+   decision 4, ADR 209 decisions 4 and 5, and ADR 451. The plan opens with the access
+   `read`, and the apply with `write`. The attachments decide, so this open is not on
+   the list of decision 2, and the starter needs no `profile:open`. The server checks
+   the attachment authority at each open. A job token opens no other profile and no
+   other revision. It reads only a session that the same job opened. It lists no
+   profile, and reads no revision, no difference, no tag and no settings.
+5. **A list of routes.** One action can open many routes, for example `unit:read`.
    So a job token reaches only the routes that its tool uses, the claim routes, the
    shared outputs of ADR 213 and the document of its own job. A new route is closed
-   until a change adds it to the list.
-5. **Only its own work.** A job acts only on what it started itself: its claim, its
+   until a change adds it to the list. These routes serve decision 4:
+
+   | Route | Caller |
+   |---|---|
+   | `POST /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}/open` | The OpenDustpan provider |
+   | `GET /api/dustpan/v1/namespaces/{namespace}/profile-sessions/{session}` | The OpenDustpan provider |
+   | `POST /api/esc/environments/{org}/yaml/open` | The Pulumi CLI |
+   | `GET /api/esc/environments/{org}/yaml/open/{id}` | The Pulumi CLI |
+
+   The change that builds the job open adds the first two. The change that builds the
+   paths of the Pulumi CLI adds the other two. The provider needs no other route to
+   read a profile.
+6. **Only its own work.** A job acts only on what it started itself: its claim, its
    lock, its update lease and its upload. It never restores an older state version.
    It never starts or cancels an update of another job or of a person.
-6. **More than one layer.** The services that write state, tags, locks and access
+7. **More than one layer.** The services that write state, tags, locks and access
    refuse the same writes of a job token without help from the lists.
-7. **A refusal.** The server answers 403 with a text that names the job token as
-   the reason, and writes a denied audit entry with the job ID. A request for an
-   object that the token must not know about gets 404.
+8. **The job token never manages OpenDustpan.** A team can manage namespaces, grants,
+   pools and other objects with the OpenDustpan provider in a job. The provider then
+   uses a separate short-lived credential of a service principal, and the stored grants
+   of that principal decide. The plan gets a principal that reads, and the apply gets
+   one that writes. Nobody copies a long-lived token. A separate ADR decides which credential this is.
+9. **A refusal that a person can act on.** The server answers 403 and writes a denied
+   audit entry with the job ID. The text has three parts: the action, the fact that the
+   job token lacks it (and not the person), and one next step. The OpenDustpan provider
+   and the CLIs show this text, not only the number 403. A request for an object that
+   the token must not know about gets 404.
+
+   ```text
+   job token may not do the action unit:manage-access in the current phase of the job.
+   It has a short list of actions, not the rights of the person who started the job.
+   Do this outside the job with your own access token.
+   ```
+
+## Example: read a profile in a job
+
+This example needs the job open of decision 4 and the provider of ADR 209. The code
+has neither yet: the profile service refuses each open with a job token.
+
+The unit `payments/prod` attaches the profile `payments/aws-prod`. The module has:
+
+```hcl
+provider "opendustpan" {}
+
+ephemeral "opendustpan_profile" "prod" {
+  profile = "payments/aws-prod"
+}
+```
+
+The provider block is empty. The launcher gives the job token to the provider through
+the credentials helper. The plan opens the profile with the access `read`, and the
+apply opens it again with `write`. When the unit does not attach the profile, the open
+fails, and the error names the attachment to make.
+
+The second example, how to manage OpenDustpan from a job, comes with the ADR that
+decides the credential of decision 8.
 
 ## Consequences
 
@@ -66,3 +127,7 @@ its creator, had no expiry, and stayed after the job ended.
   question of who can join a runner.
 - `unit:read-secrets` stays in the plan list, so a step of a plan can still read
   the state of its unit.
+- The code of a plan can read each value that the profiles of its spec give for the
+  access `read`. ADR 203 decision 4 says this too. An administrator who starts the plan
+  does not change it: the attachments decide.
+- The guide pages for the two examples come with the changes that build them.
