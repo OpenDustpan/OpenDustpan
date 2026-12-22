@@ -444,7 +444,7 @@ func TestUnverifiedEndRefusalKeyBoundsAddress(t *testing.T) {
 	const flood = 20
 
 	f := newHandoffFixture(t)
-	prefix := strings.Repeat("1", 200)
+	prefix := strings.Repeat("1", 300)
 
 	for i := range flood {
 		runnerapi.RecordUnverifiedEndRefusal(t.Context(), f.handler, f.request, prefix+strconv.Itoa(i), "release")
@@ -604,12 +604,12 @@ func TestHandoffRefusalOverflowWritesAggregateEntry(t *testing.T) {
 		f.refuseFrom(t, addr, runner.ErrTokenUsed)
 	}
 
-	if got := f.entryCount(t); got != 3 {
-		t.Fatalf("entries = %d, want 3: two keys and the aggregate", got)
+	if got := f.entryCount(t); got != 2 {
+		t.Fatalf("entries = %d, want 2: the one key for clients and the aggregate", got)
 	}
 
-	if dropped.Load() != 1 {
-		t.Errorf("dropped = %d, want 1", dropped.Load())
+	if dropped.Load() != 2 {
+		t.Errorf("dropped = %d, want 2", dropped.Load())
 	}
 
 	f.clock.Advance(denylimit.DefaultWindow + time.Second)
@@ -621,13 +621,69 @@ func TestHandoffRefusalOverflowWritesAggregateEntry(t *testing.T) {
 		if e.Subject == "denial-limiter" {
 			aggregates++
 
-			if strings.Contains(e.Reason, "1 refusals") && f.failures.Load() == 0 {
+			if strings.Contains(e.Reason, "2 refusals") && f.failures.Load() == 0 {
 				aggregates += 10
 			}
 		}
 	}
 
 	if aggregates != 12 {
-		t.Errorf("aggregate check = %d, want 12: two aggregate entries, one with the count 1", aggregates)
+		t.Errorf("aggregate check = %d, want 12: two aggregate entries, one with the count 2", aggregates)
 	}
+}
+
+// TestHandoffRefusalKeysOfARunnerAndANetwork proves the two keys of the limiter:
+// a runner that the server authenticated has one key for all its addresses,
+// and the clients of one network that have no key of their own share one entry,
+// which names the network, as does the entry of their count.
+//
+// Removal test: use the address for a runner, and it writes an entry for each
+// address. Drop the network, and no entry names it.
+func TestHandoffRefusalKeysOfARunnerAndANetwork(t *testing.T) {
+	t.Parallel()
+
+	f := newHandoffFixture(t)
+	limiter := denylimit.New(limiterConfig(8, f.clock.Now))
+	runnerapi.LimitHandoffRefusals(f.handler, limiter, nil)
+
+	for i := range 5 {
+		r := f.request.Clone(t.Context())
+		r.RemoteAddr = fmt.Sprintf("[2001:db8:%x::1]:4000", i+1)
+		runnerapi.RecordHandoffClaimRefusal(t.Context(), f.handler, r, runner.ErrClaimLost, runnerOf("rn-abc123"))
+	}
+
+	if got := limiter.Len(); got != 1 {
+		t.Fatalf("keys of one runner with 5 addresses = %d, want 1", got)
+	}
+
+	// One client has the only key for single clients, and the others share the
+	// key of their network.
+	for i := range 5 {
+		f.refuseFrom(t, fmt.Sprintf("10.0.0.%d", i+1), runner.ErrTokenUsed)
+	}
+
+	named := 0
+
+	for _, e := range f.entries(t) {
+		if changeOf(&e, "network") == "10.0.0.0/24" {
+			named++
+		}
+	}
+
+	if named != 1 {
+		t.Fatalf("entries that name the network = %d, want 1", named)
+	}
+
+	f.clock.Advance(2 * denylimit.DefaultWindow)
+	f.refuseFrom(t, "192.0.2.1", runner.ErrTokenUsed)
+
+	const want = "3 further refusals of clients of network 10.0.0.0/24 were not recorded one by one; first client 10.0.0.2"
+
+	for _, e := range f.entries(t) {
+		if e.Reason == want {
+			return
+		}
+	}
+
+	t.Fatalf("entries = %+v, want one with the reason %q", f.entries(t), want)
 }

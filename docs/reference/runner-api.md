@@ -234,7 +234,10 @@ these checks, writes the
 entry `handoff-refused`. The server limits the entries for each client address
 (an IPv4 address in full, an IPv6 address by its first 64 bits), each reason code
 and each window, so a flood of one reason from one address does
-not hide a refusal of another reason. It writes one count entry for the refusals
+not hide a refusal of another reason. For a runner that the server authenticated, the
+limit is for the runner and not for the address. When too many addresses
+send refusals, the clients of one network (an IPv4 /24, an IPv6 /48) share one
+entry, which has the change `network`. It writes one count entry for the refusals
 that it holds back. The refusal stands when the limit or a failed write stops an
 entry.
 
@@ -544,15 +547,17 @@ no entry. For `helperDenials` and `sweepFailure`, the reason then ends with
 change `suppressed`. When the launcher sends no more step ends, the number goes
 to one entry in the installation log, as
 [each other limited refusal does](../guides/audit-log.md). That entry has the
-outcome `denied`, also for a failed sweep. It names the session and the step in
-its object, and not the job.
+outcome `denied`, also for a failed sweep. Its subject is the session, its
+object names the step, and it does not name the job.
 
 A later step end in the same minute can have other reasons. Its reasons get no
 entry, only the number does. A session has a limit of 64 keys, one for each
 report of each step. The reports above the limit share one key, so they get one
-report in each minute. When the server has no room for a new key, it writes one
-report in each minute for all the keys without room. The others are only in the
-number of the entry with the action `denials:suppressed`.
+report in each minute. When the server has no room for a new key, the report can
+get no entry of its own: the entry with the action `denials:suppressed` then has
+the number of such reports and refusals. Clients that the server did not
+authenticate cannot cause this, because their keys have one quarter of the room
+at most.
 
 Read the entries of a failed sweep with:
 

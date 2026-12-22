@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -175,6 +177,16 @@ func TestStepEndReportKeys(t *testing.T) {
 	}
 }
 
+// reportCounts returns, for each entry, whether it has a count of earlier reports.
+func reportCounts(entries []audit.Entry) []bool {
+	counts := make([]bool, 0, len(entries))
+	for i := range entries {
+		counts = append(counts, strings.Contains(entries[i].Reason, "further reports"))
+	}
+
+	return counts
+}
+
 // TestStepEndReportAuditFails proves that a report is not lost when the audit
 // store fails: the end answers 503, and the retry in the same minute writes the
 // entry. The rows use a limiter with room and a full one, whose count needs an
@@ -206,8 +218,13 @@ func TestStepEndReportAuditFails(t *testing.T) {
 				fail.Store(false)
 				l.expect(t, "retry", rep.end(l, "init"), http.StatusNoContent, "")
 
-				if got := log.entriesOf(rep.action); len(got) != 1 {
-					t.Fatalf("entries after the retry = %+v, want one", got)
+				// The count of a full limiter is the count of other keys too, so only a
+				// limiter with room puts a count in the entry of the report.
+				if got := reportCounts(log.entriesOf(rep.action)); !slices.Equal(got, []bool{room == "room"}) {
+					t.Fatalf(
+						"counts in the entries after the retry = %v, want one entry, and a count only with room",
+						got,
+					)
 				}
 
 				if got := len(log.suppressedEntries()); got != map[string]int{"room": 0, "no room": 1}[room] {
@@ -263,6 +280,51 @@ func TestFailedReportsWriteNoCounts(t *testing.T) {
 
 			if got := log.suppressedEntries(); len(got) != 0 {
 				t.Fatalf("entries with a count = %+v, want none", got)
+			}
+		})
+	}
+}
+
+// TestAnonymousFloodLeavesRoomForReports proves that a client with no
+// credential and many addresses cannot fill the table of the limiter, with one
+// network or with many: the first failed sweep of a session still has its entry.
+//
+// Removal test: call Allow for these clients, and the entry is missing.
+func TestAnonymousFloodLeavesRoomForReports(t *testing.T) {
+	t.Parallel()
+
+	const maxKeys = 32
+
+	for name, address := range map[string]string{
+		"addresses of one network": "[2001:db8::%x]:4000",
+		"many networks":            "[2001:db8:%x::1]:4000",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			limiter := denylimit.New(limiterConfig(maxKeys, newFakeClock().Now))
+			s, log := newAuditedSessionEnv(t, wiringBackends()[0], limiter)
+			l := s.launch()
+			l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), http.StatusNoContent, "")
+
+			setAddress := actAs(t, s, "192.0.2.1:4000")
+
+			for i := range maxKeys + 2 {
+				setAddress(fmt.Sprintf(address, i+1))
+				s.sendExchange(s.newExchange(runner.HandoffTokenPrefix + "unknown-token-of-the-flood-test"))
+			}
+
+			if got := limiter.Len(); got == 0 || got > maxKeys/4 {
+				t.Fatalf("keys after the flood = %d, want 1 to %d", got, maxKeys/4)
+			}
+
+			setAddress("192.0.2.1:4000")
+
+			rep := stepReports()["a failed sweep"]
+			l.expect(t, "end", rep.end(l, "init"), http.StatusNoContent, "")
+
+			if got := log.entriesOf(rep.action); len(got) != 1 {
+				t.Fatalf("entries of the failed sweep = %+v, want one", got)
 			}
 		})
 	}

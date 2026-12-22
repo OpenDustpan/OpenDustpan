@@ -62,13 +62,19 @@ func (h *Handler) recordHandoffRefusal(
 	// entries need a bound. The key holds the client address, the reason and
 	// the scope. The limiter bounds its own number of keys.
 	key := denylimit.Key{
-		Principal: refusal.Clean(clientip.String(r), maxSessionID),
+		Principal: "",
 		Action:    string(runner.AuditRules()[ref.Event()].Action),
 		Kind:      handoffKeyKind + string(ref.Reason),
 		Scope:     handoffScope(ns),
 	}
 
-	decision := h.limiter.Allow(key)
+	var decision denylimit.Decision
+	if ref.Verified && runner.ValidRunnerID(ref.Runner) {
+		key.Principal = ref.Runner
+		decision = h.limiter.Allow(key)
+	} else {
+		decision = h.allowClient(key, clientip.String(r))
+	}
 
 	// The counts of earlier windows go out after the entry of this refusal, so a
 	// slow store cannot use up the time of that entry. Each flush write has its
@@ -96,11 +102,25 @@ func (h *Handler) recordHandoffRefusal(
 		return
 	}
 
-	if appendErr := h.appendHandoffRefusal(ctx, r, ref, ns, decision.Suppressed); appendErr != nil {
+	if appendErr := h.appendHandoffRefusal(ctx, r, ref, ns, decision); appendErr != nil {
 		// Give the write back, so the next refusal of this key writes an entry.
 		h.limiter.Release(key, decision)
 		h.handoffAppendFailed(ctx, appendErr)
 	}
+}
+
+// allowClient asks the limiter for a request that no credential verified, from
+// the client address addr. The keys of such clients have a part of the table of
+// their own. So a client with many addresses cannot fill the table, and the
+// reports of the sessions keep their room.
+//
+// Defense in depth: the client address parser returns a parsed IP address
+// only; refusal.ClientKey cleans and bounds any other text, so a new source of
+// addr cannot put CR, LF or an unbounded value into the key.
+func (h *Handler) allowClient(key denylimit.Key, addr string) denylimit.Decision {
+	key.Principal = refusal.ClientKey(addr)
+
+	return h.limiter.AllowClient(key, refusal.ClientNetwork(addr), 0)
 }
 
 // handoffAppendFailed logs and counts an append that failed. The log holds the
@@ -171,6 +191,14 @@ func (h *Handler) handoffPendingEntry(r *http.Request, p *denylimit.Pending) aud
 	e.Object = refusal.Clean(p.Key.Kind, audit.MaxReasonLen)
 	e.Outcome = audit.OutcomeDenied
 	e.Reason = fmt.Sprintf("%d further refusals in the last window were not recorded one by one", p.Suppressed)
+	if p.Network != "" {
+		e.Reason = fmt.Sprintf(
+			"%d further refusals of clients of network %s were not recorded one by one; first client %s",
+			p.Suppressed,
+			refusal.Clean(p.Network, maxSessionID),
+			refusal.Clean(p.First, maxSessionID),
+		)
+	}
 
 	return e
 }
@@ -229,16 +257,13 @@ func (h *Handler) recordUnverifiedEndRefusal(ctx context.Context, r *http.Reques
 	// a bound. The key holds the client address, the action, the reason and the
 	// scope.
 	key := denylimit.Key{
-		// Defense in depth: the client address parser returns a parsed IP
-		// address only; this cleaning stays so that a new source of addr cannot
-		// put CR, LF or an unbounded value into the key.
-		Principal: refusal.Clean(addr, maxSessionID),
+		Principal: "",
 		Action:    string(actionStepEndRefused),
 		Kind:      endRefusalKeyKind + why,
 		Scope:     handoffScope(""),
 	}
 
-	decision := h.limiter.Allow(key)
+	decision := h.allowClient(key, addr)
 
 	defer h.flushHandoffPending(ctx, r, decision.Flush)
 
@@ -259,7 +284,7 @@ func (h *Handler) recordUnverifiedEndRefusal(ctx context.Context, r *http.Reques
 		return
 	}
 
-	e := h.unverifiedEndRefusalEntry(r, addr, why, sessionID, decision.Suppressed)
+	e := h.unverifiedEndRefusalEntry(r, addr, why, sessionID, decision)
 	if appendErr := h.appendServerEntry(ctx, e); appendErr != nil {
 		h.limiter.Release(key, decision)
 		h.handoffAppendFailed(ctx, appendErr)
@@ -269,7 +294,11 @@ func (h *Handler) recordUnverifiedEndRefusal(ctx context.Context, r *http.Reques
 // unverifiedEndRefusalEntry returns the entry of an exit report refused for the
 // reason why before the proof check, or at it. It has the session hash only
 // when sessionID is not empty. addr is the client address of r.
-func (h *Handler) unverifiedEndRefusalEntry(r *http.Request, addr, why, sessionID string, suppressed int) audit.Entry {
+func (h *Handler) unverifiedEndRefusalEntry(
+	r *http.Request,
+	addr, why, sessionID string,
+	d denylimit.Decision,
+) audit.Entry {
 	e := h.entry(r, audit.ServerScope, unverifiedSubject, runner.AuditRules()[runner.EventHandoffRefused], h.now())
 	// Defense in depth: the client address parser returns a parsed IP address
 	// only; this cleaning stays so that a new source of addr cannot put CR, LF
@@ -288,11 +317,26 @@ func (h *Handler) unverifiedEndRefusalEntry(r *http.Request, addr, why, sessionI
 
 	e.Changes = append(e.Changes, auditChange("sessionVerified", "false"))
 
-	if suppressed > 0 {
-		e.Changes = append(e.Changes, auditChange("suppressed", strconv.Itoa(suppressed)))
-	}
+	e.Changes = append(e.Changes, limitChanges(d)...)
 
 	return e
+}
+
+// limitChanges returns the changes that say what an entry stands for: the number
+// of earlier refusals that no entry carries, and the network when the entry
+// stands for each client of it.
+func limitChanges(d denylimit.Decision) []audit.Change {
+	var changes []audit.Change
+
+	if d.Suppressed > 0 {
+		changes = append(changes, auditChange("suppressed", strconv.Itoa(d.Suppressed)))
+	}
+
+	if d.Network != "" {
+		changes = append(changes, auditChange("network", d.Network))
+	}
+
+	return changes
 }
 
 // auditChange returns the change of key to value, with no old value.
@@ -303,7 +347,7 @@ func auditChange(key, value string) audit.Change {
 // appendHandoffRefusal appends the entry of ref in the namespace ns, or in the
 // installation scope when ns is empty or does not exist.
 func (h *Handler) appendHandoffRefusal(
-	ctx context.Context, r *http.Request, ref *runner.HandoffRefusal, ns namespace.Name, suppressed int,
+	ctx context.Context, r *http.Request, ref *runner.HandoffRefusal, ns namespace.Name, d denylimit.Decision,
 ) error {
 	// Fail closed to the installation scope: with no namespace reader, the
 	// entry still lands somewhere an administrator reads.
@@ -312,7 +356,7 @@ func (h *Handler) appendHandoffRefusal(
 
 		switch {
 		case err == nil:
-			if _, err = h.audit.Append(ctx, n.Fence(), h.handoffRefusalEntry(r, ref, ns, suppressed)); err != nil {
+			if _, err = h.audit.Append(ctx, n.Fence(), h.handoffRefusalEntry(r, ref, ns, d)); err != nil {
 				return fmt.Errorf("append entry: %w", err)
 			}
 
@@ -327,7 +371,7 @@ func (h *Handler) appendHandoffRefusal(
 		return errNoServerAudit
 	}
 
-	if _, err := ss.AppendServer(ctx, h.handoffRefusalEntry(r, ref, audit.ServerScope, suppressed)); err != nil {
+	if _, err := ss.AppendServer(ctx, h.handoffRefusalEntry(r, ref, audit.ServerScope, d)); err != nil {
 		return fmt.Errorf("append installation entry: %w", err)
 	}
 
@@ -348,10 +392,10 @@ func handoffScope(ns namespace.Name) namespace.Name {
 }
 
 // handoffRefusalEntry returns the entry of ref in the scope. Its outcome is
-// denied and its reason is the reason code. suppressed is the number of earlier
-// refusals of this key that no entry carries.
+// denied and its reason is the reason code. d is the decision of the limiter,
+// with the count of the earlier refusals of this key that no entry carries.
 func (h *Handler) handoffRefusalEntry(
-	r *http.Request, ref *runner.HandoffRefusal, scope namespace.Name, suppressed int,
+	r *http.Request, ref *runner.HandoffRefusal, scope namespace.Name, d denylimit.Decision,
 ) audit.Entry {
 	rule := runner.AuditRules()[ref.Event()]
 
@@ -388,10 +432,7 @@ func (h *Handler) handoffRefusalEntry(
 		{Key: "runnerVerified", Old: nil, New: strconv.FormatBool(ref.Verified), Layer: "", TakesEffect: ""},
 	}
 
-	if suppressed > 0 {
-		e.Changes = append(e.Changes,
-			audit.Change{Key: "suppressed", Old: nil, New: strconv.Itoa(suppressed), Layer: "", TakesEffect: ""})
-	}
+	e.Changes = append(e.Changes, limitChanges(d)...)
 
 	return e
 }
