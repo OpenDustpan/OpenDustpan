@@ -186,6 +186,7 @@ func (t *workspaceClaimTx) Insert(ctx context.Context, c workspace.Claim, entry 
 		ID:             c.ID,
 		WorkspaceID:    c.WorkspaceID.String(),
 		Base:           c.Base.String(),
+		NoState:        c.NoState,
 		Addresses:      addresses,
 		Principal:      c.Principal,
 		JobID:          c.JobID,
@@ -242,7 +243,7 @@ func (t *workspaceClaimTx) EndSuperseded(ctx context.Context, claimID, planID st
 		[]endingClaim{{
 			ID: claimID, WorkspaceID: t.ws.String(), JobID: claims[i].JobID, Name: w.Ref.Name.String(),
 		}},
-		claimEnd{at: at, cause: workspace.ClaimEndedByNewPlan})
+		claimEnd{at: at, cause: workspace.SupersededCause(claims[i].PlanID, planID)})
 	if err != nil {
 		return err
 	}

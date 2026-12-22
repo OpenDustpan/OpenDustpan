@@ -20,7 +20,7 @@ func TestClaimFromRowRefusesDamagedRows(t *testing.T) {
 		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: `["a","b"]`, Principal: "ada", JobID: "job-1",
 		TriggerName: "", State: "accepted", StartedAtMs: 1_700_000_000_000, EndedAtMs: 0,
 		LeaseEndsAtMs: 0, RenewedAtMs: 0, BlockerID: "", OverlapAddress: "",
-		StrictCase: "", RefusalCase: "", PlanID: "pln-1",
+		StrictCase: "", RefusalCase: "", PlanID: "pln-1", NoState: false,
 	}
 
 	claim, err := codec.ClaimFromRow(good)
@@ -40,6 +40,14 @@ func TestClaimFromRowRefusesDamagedRows(t *testing.T) {
 	if err != nil || got.LeaseEndsAt.UnixMilli() != wrapper.LeaseEndsAtMs ||
 		got.RenewedAt.UnixMilli() != wrapper.RenewedAtMs {
 		t.Fatalf("wrapper row = %+v, %v, want its lease and renewal time", got, err)
+	}
+
+	whole := good
+	whole.StrictCase, whole.Addresses, whole.Base, whole.NoState = "whole-workspace", "[]", "", true
+
+	got, err = codec.ClaimFromRow(whole)
+	if err != nil || !got.NoState || got.Base != "" || got.StrictCase != workspace.StrictWholeWorkspace {
+		t.Fatalf("whole claim with no state = %+v, %v, want its mark", got, err)
 	}
 
 	for _, c := range []struct {
@@ -63,6 +71,19 @@ func TestClaimFromRowRefusesDamagedRows(t *testing.T) {
 		{"ended claim with no end time", func(r *codec.ClaimRow) { r.State = "ended"; r.EndedAtMs = 0 }},
 		{"empty principal", func(r *codec.ClaimRow) { r.Principal = "" }},
 		{"empty base", func(r *codec.ClaimRow) { r.Base = "" }},
+		{"empty base with the mark on a claim with addresses", func(r *codec.ClaimRow) {
+			r.Base, r.NoState = "", true
+		}},
+		{"whole claim with an address", func(r *codec.ClaimRow) { r.StrictCase = "whole-workspace" }},
+		{"whole claim with no base and no mark", func(r *codec.ClaimRow) {
+			r.StrictCase, r.Addresses, r.Base = "whole-workspace", "[]", ""
+		}},
+		{"whole claim with a base and the mark", func(r *codec.ClaimRow) {
+			r.StrictCase, r.Addresses, r.NoState = "whole-workspace", "[]", true
+		}},
+		{"whole claim with null addresses", func(r *codec.ClaimRow) {
+			r.StrictCase, r.Addresses = "whole-workspace", "null"
+		}},
 		{"empty ID", func(r *codec.ClaimRow) { r.ID = "" }},
 		{"empty workspace", func(r *codec.ClaimRow) { r.WorkspaceID = "" }},
 		{"claim of a job with a lease", func(r *codec.ClaimRow) { r.LeaseEndsAtMs = 1 }},
@@ -110,7 +131,7 @@ func TestClaimFromRowReadsRefusedRow(t *testing.T) {
 		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: `["a","b"]`, Principal: "ada", JobID: "job-1",
 		TriggerName: "", State: "refused", StartedAtMs: 1_700_000_000_000, EndedAtMs: 0,
 		LeaseEndsAtMs: 0, RenewedAtMs: 0, BlockerID: "clm-0", OverlapAddress: "b",
-		StrictCase: "", RefusalCase: "", PlanID: "pln-1",
+		StrictCase: "", RefusalCase: "", PlanID: "pln-1", NoState: false,
 	}
 
 	refused, err := codec.ClaimFromRow(row)

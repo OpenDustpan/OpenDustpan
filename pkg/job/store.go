@@ -47,7 +47,7 @@ type Change struct {
 	MergedAt time.Time
 	// Approval is set when the change records an approval.
 	Approval *Approval
-	// End is set on EventRelease, EventHold, EventPhaseFailed, EventPhaseDone,
+	// End is set on EventRelease, EventHold, EventBlocked, EventPhaseFailed, EventPhaseDone,
 	// EventLastPhaseDone and EventDelivered of a claimed phase: the store
 	// ends the durable operation of the claim in the transaction of the
 	// change, and so the end and the event commit together or not at all.
@@ -126,7 +126,7 @@ func (c *Change) ValidateClaim() error {
 // give back a claimed phase.
 func AllowsEnd(ev Event) bool {
 	switch ev { //nolint:exhaustive // Every other event ends no claim.
-	case EventRelease, EventHold, EventPhaseFailed, EventPhaseDone, EventLastPhaseDone, EventDelivered:
+	case EventRelease, EventHold, EventBlocked, EventPhaseFailed, EventPhaseDone, EventLastPhaseDone, EventDelivered:
 		return true
 	default:
 		return false
@@ -340,6 +340,13 @@ type Store interface {
 	//     applies EventHold, or EventPhaseFailed after ErrUnitGone. The claim
 	//     of a plan phase meets none of them, and so does the claim of a
 	//     deliver phase that began its commit.
+	//   - EventClaim of an apply phase of an OpenTofu workspace: the store claims
+	//     the whole workspace for the job in the same transaction, for the plan
+	//     of the plan phase before it and the state version that the plan read.
+	//     It is a UnitHeldError while another holder has a live claim or the lock
+	//     of the workspace, and ErrPlanStale, as in EventDispatch, for another
+	//     current state version. The caller applies EventBlocked after the first
+	//     and EventHold after the second. A takeover keeps the claim.
 	//   - EventHold of a phase that changes resources, with c.End of the kind
 	//     EndComplete: it counts the claim, keeps its token in
 	//     Phase.HeldToken and clears the operation of the phase, so that the

@@ -1897,6 +1897,7 @@ type WorkspaceClaim struct {
 	StrictCase     string
 	RefusalCase    string
 	PlanID         string
+	NoState        bool
 }
 
 type WorkspaceClaimTouch struct {

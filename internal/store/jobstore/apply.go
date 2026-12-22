@@ -36,7 +36,7 @@ func (s *Store) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 			return freshRequired(ctx, s.fresh, tx)
 		}
 
-		req := applyRequest{change: &c, ns: fence.Namespace, by: actorOf(e), readFresh: readFresh}
+		req := applyRequest{change: &c, fence: fence, by: actorOf(e), readFresh: readFresh}
 
 		next, err := applyIn(ctx, tx, req)
 		if err != nil {
@@ -55,24 +55,24 @@ func (s *Store) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 	return out, err
 }
 
-// applyRequest is one change of a job of the namespace ns. by is the subject
+// applyRequest is one change of a job of the namespace of fence. by is the subject
 // that caused it, or empty for the server. readFresh tells whether the
 // installation requires a fresh step.
 type applyRequest struct {
 	change    *job.Change
-	ns        namespace.Name
+	fence     namespace.Fence
 	by        string
 	readFresh freshFunc
 }
 
 // applyIn makes the change of req in the transaction tx, and returns the job
-// after it. The job must belong to the namespace of req. applyIn calls
+// after it. The job must belong to the namespace of the fence of req. applyIn calls
 // readFresh only for the approval of a destroy, because no other change uses
 // the answer.
 func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 	c := req.change
 
-	cur, err := loadJob(ctx, tx, c.Job, req.ns)
+	cur, err := loadJob(ctx, tx, c.Job, req.fence.Namespace)
 	if err != nil {
 		return job.Job{}, err
 	}
@@ -114,6 +114,10 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 	}
 
 	if err := bindClaim(ctx, tx, &cur, c); err != nil {
+		return job.Job{}, err
+	}
+
+	if err := takeWorkspace(ctx, tx, &next, c.Event, req.fence, rules.now); err != nil {
 		return job.Job{}, err
 	}
 

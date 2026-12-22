@@ -72,6 +72,8 @@ type ClaimRow struct {
 	RefusalCase string
 	// PlanID is the stored plan of the claim of a job, or empty.
 	PlanID string
+	// NoState is set when the plan of the claim found no state.
+	NoState bool
 }
 
 // LeaseMillis returns the stored form of the end of a lease: Unix
@@ -92,7 +94,7 @@ func ClaimFromRow(r ClaimRow) (workspace.Claim, error) {
 		return workspace.Claim{}, err
 	}
 
-	if setErr := checkClaimSet(addresses); setErr != nil {
+	if setErr := checkClaimSet(addresses, workspace.StrictCase(r.StrictCase)); setErr != nil {
 		return workspace.Claim{}, setErr
 	}
 
@@ -122,6 +124,7 @@ func ClaimFromRow(r ClaimRow) (workspace.Claim, error) {
 		ID:          r.ID,
 		WorkspaceID: workspace.ID(r.WorkspaceID),
 		Base:        workspace.StateVersionID(r.Base),
+		NoState:     r.NoState,
 		Addresses:   addresses,
 		Principal:   r.Principal,
 		JobID:       r.JobID,
@@ -139,6 +142,10 @@ func ClaimFromRow(r ClaimRow) (workspace.Claim, error) {
 		PlanID:         r.PlanID,
 	}
 
+	if !workspace.ValidClaimBase(&claim) {
+		return workspace.Claim{}, fmt.Errorf("%w: the base of the claim is not explicit", ErrClaimRow)
+	}
+
 	// A claim of a job that names no plan and takes no turns never reads as a
 	// claim that is compared by its addresses.
 	if !workspace.ValidClaimPlan(&claim) {
@@ -150,9 +157,17 @@ func ClaimFromRow(r ClaimRow) (workspace.Claim, error) {
 
 // checkClaimSet checks that the stored address set of a claim is what the
 // registry stores: not empty, within the bounds, with no empty address, and
-// trimmed, sorted and without duplicates. A row that is not is ErrClaimRow.
-func checkClaimSet(addresses []string) error {
+// trimmed, sorted and without duplicates. A claim of the whole workspace is the
+// only one with an empty set, and it has no other. A row that is not is
+// ErrClaimRow.
+func checkClaimSet(addresses []string, strict workspace.StrictCase) error {
+	whole := strict == workspace.StrictWholeWorkspace
+
 	switch {
+	case whole && len(addresses) != 0:
+		return fmt.Errorf("%w: a claim of the whole workspace names an address", ErrClaimRow)
+	case whole:
+		return nil
 	case len(addresses) == 0:
 		return fmt.Errorf("%w: the address set is empty", ErrClaimRow)
 	case len(addresses) > workspace.MaxClaimAddresses:
@@ -229,8 +244,8 @@ func checkClaimFields(r *ClaimRow) error {
 		return fmt.Errorf("%w: unknown strict case", ErrClaimRow)
 	case leaseDamaged(r):
 		return fmt.Errorf("%w: the lease of the claim does not agree with its job", ErrClaimRow)
-	case r.ID == "" || r.WorkspaceID == "" || r.Base == "" || r.Principal == "":
-		return fmt.Errorf("%w: a claim has an empty ID, workspace, base or principal", ErrClaimRow)
+	case r.ID == "" || r.WorkspaceID == "" || r.Principal == "":
+		return fmt.Errorf("%w: a claim has an empty ID, workspace or principal", ErrClaimRow)
 	default:
 		return nil
 	}

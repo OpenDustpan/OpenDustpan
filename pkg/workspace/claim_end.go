@@ -24,6 +24,9 @@ const (
 	// ClaimEndedByNewPlan is the cause of an end that follows a new plan of the
 	// job of the claim: the job registered a claim for its newer plan.
 	ClaimEndedByNewPlan = "the job planned again"
+	// ClaimEndedByWholeClaim is the cause of an end that follows the claim of the
+	// whole workspace that the server makes for the same plan of the job.
+	ClaimEndedByWholeClaim = "the server claimed the whole workspace for the job"
 )
 
 // ValidClaimEndCause reports whether cause is one of the causes of an
@@ -31,11 +34,21 @@ const (
 // entry never holds a cause that the code did not write.
 func ValidClaimEndCause(cause string) bool {
 	switch cause {
-	case ClaimEndedByJob, ClaimEndedByExpiry, ClaimEndedByLostRun, ClaimEndedByNewPlan:
+	case ClaimEndedByJob, ClaimEndedByExpiry, ClaimEndedByLostRun, ClaimEndedByNewPlan, ClaimEndedByWholeClaim:
 		return true
 	default:
 		return false
 	}
+}
+
+// SupersededCause returns the cause of the end of a claim of a job for the plan
+// old, when the claim for the plan next replaces it.
+func SupersededCause(old, next string) string {
+	if old == next {
+		return ClaimEndedByWholeClaim
+	}
+
+	return ClaimEndedByNewPlan
 }
 
 // ClaimEnd names one automatic end of a claim: where it was, which claim and

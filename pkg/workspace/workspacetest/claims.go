@@ -177,7 +177,7 @@ func RunClaimStore(t *testing.T, newBackend ClaimBackendFactory) {
 		{"parallel registrations", claimParallel},
 	}
 
-	for _, c := range append(cases, strictCases()...) {
+	for _, c := range slices.Concat(cases, strictCases(), wholeCases()) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 

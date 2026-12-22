@@ -174,6 +174,7 @@ func (t *workspaceClaimTx) Insert(ctx context.Context, c workspace.Claim, entry 
 		ID:             c.ID,
 		WorkspaceID:    c.WorkspaceID.String(),
 		Base:           c.Base.String(),
+		NoState:        codec.Flag(c.NoState),
 		Addresses:      addresses,
 		Principal:      c.Principal,
 		JobID:          c.JobID,
@@ -230,7 +231,7 @@ func (t *workspaceClaimTx) EndSuperseded(ctx context.Context, claimID, planID st
 		[]endingClaim{{
 			ID: claimID, WorkspaceID: t.ws.String(), JobID: claims[i].JobID, Name: w.Ref.Name.String(),
 		}},
-		claimEnd{at: at, cause: workspace.ClaimEndedByNewPlan})
+		claimEnd{at: at, cause: workspace.SupersededCause(claims[i].PlanID, planID)})
 	if err != nil {
 		return err
 	}
@@ -252,7 +253,7 @@ func readWorkspaceClaims(ctx context.Context, q *db.Queries, ws workspace.ID) ([
 	out := make([]workspace.Claim, 0, len(rows))
 
 	for i := range rows {
-		claim, convErr := codec.ClaimFromRow(codec.ClaimRow(rows[i]))
+		claim, convErr := codec.ClaimFromRow(claimRow(&rows[i]))
 		if convErr != nil {
 			return nil, convErr
 		}
@@ -261,6 +262,18 @@ func readWorkspaceClaims(ctx context.Context, q *db.Queries, ws workspace.ID) ([
 	}
 
 	return out, nil
+}
+
+// claimRow returns the codec form of a claim row. SQLite holds the flag as an
+// integer.
+func claimRow(r *db.ListWorkspaceClaimsRow) codec.ClaimRow {
+	return codec.ClaimRow{
+		ID: r.ID, WorkspaceID: r.WorkspaceID, Base: r.Base, Addresses: r.Addresses, Principal: r.Principal,
+		JobID: r.JobID, TriggerName: r.TriggerName, State: r.State, StartedAtMs: r.StartedAtMs,
+		EndedAtMs: r.EndedAtMs, LeaseEndsAtMs: r.LeaseEndsAtMs, RenewedAtMs: r.RenewedAtMs, BlockerID: r.BlockerID,
+		OverlapAddress: r.OverlapAddress, StrictCase: r.StrictCase, RefusalCase: r.RefusalCase, PlanID: r.PlanID,
+		NoState: r.NoState != 0,
+	}
 }
 
 // ListClaims implements workspace.ClaimStore.
@@ -451,7 +464,7 @@ func renewClaimRow(ctx context.Context, q claimRenewer, r workspace.ClaimRenewal
 		return workspace.Claim{}, fmt.Errorf("renew claim: %w", err)
 	}
 
-	claim, err := codec.ClaimFromRow(codec.ClaimRow(row))
+	claim, err := codec.ClaimFromRow(claimRow(new(db.ListWorkspaceClaimsRow(row))))
 	if err != nil {
 		return workspace.Claim{}, err
 	}

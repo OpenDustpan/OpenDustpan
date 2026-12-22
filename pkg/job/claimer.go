@@ -469,6 +469,34 @@ func BlockCaseReason(blockerClaimID, strictCase string) string {
 	return "takes turns with claim " + blockerClaimID + ", case " + safeBlockText(strictCase)
 }
 
+// UnitHeldError is the refusal of the claim of an apply phase: another holder has
+// the workspace. It matches ErrUnitHeld.
+type UnitHeldError struct {
+	// Claim is the live claim of the holder, or empty for the lock of the
+	// workspace.
+	Claim string
+	// Job is the job of the claim, or empty for a person with the local wrapper.
+	Job ID
+	// Holder is the subject that has the claim or the lock.
+	Holder string
+}
+
+// Error names the holder, in the safe form of BlockReason. It is the reason of the
+// blocked job.
+func (e *UnitHeldError) Error() string {
+	switch {
+	case e.Claim == "":
+		return "the workspace is locked by " + safeBlockText(e.Holder)
+	case e.Job != "":
+		return "claim " + e.Claim + " of job " + safeBlockText(string(e.Job)) + " holds the workspace"
+	default:
+		return "claim " + e.Claim + " of " + safeBlockText(e.Holder) + " holds the workspace"
+	}
+}
+
+// Is reports whether the target is ErrUnitHeld.
+func (e *UnitHeldError) Is(target error) bool { return target == ErrUnitHeld }
+
 // safeBlockText returns the safe form of a text for a block reason.
 func safeBlockText(text string) string {
 	var b strings.Builder
@@ -1042,7 +1070,7 @@ func (c *DurableClaimer) applyClaim(
 		return none, false, nil
 	case errors.Is(err, ErrConflict) || errors.Is(err, namespace.ErrFenced):
 		return none, false, fmt.Errorf("%w: %w", errRetryClaim, err)
-	case errors.Is(err, ErrFrozen) || errors.Is(err, ErrLocked) || errors.Is(err, ErrUnitGone):
+	case stopsClaim(err):
 		return none, false, c.endPhase(ctx, op.Claim, j, fence, c.stoppedClaim(op, j, err))
 	case err != nil:
 		return none, false, c.giveBack(ctx, op.Claim, err)
@@ -1051,17 +1079,33 @@ func (c *DurableClaimer) applyClaim(
 	}
 }
 
+// stopsClaim reports whether err is a refusal of the store that ends the claim of
+// a phase and says what happens to the job.
+func stopsClaim(err error) bool {
+	for _, stop := range []error{ErrFrozen, ErrLocked, ErrUnitGone, ErrUnitHeld, ErrPlanStale, ErrPlanChanged} {
+		if errors.Is(err, stop) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // The reasons of the audit entry of a claim that the store refused for a freeze,
-// a manual lock or a unit that left. The last one is also the reason of the job.
+// a manual lock, a plan that is out of date or a unit that left. The last one is
+// also the reason of the job.
 const (
 	reasonHeldFrozen = "the claim waits: a change freeze is active"
 	reasonHeldLocked = "the claim waits: a manual lock covers the unit"
+	reasonHeldStale  = "the claim waits for a new plan: the state or the plan changed after the dispatch"
 	reasonUnitGone   = "the claim is refused: the unit is not in the inventory"
 )
 
 // stoppedClaim returns the end of the phase of j after the store refused its
 // claim op with refusal. A freeze or a manual lock that started after the
-// dispatch sends the job back to queued. A unit that left the inventory fails
+// dispatch sends the job back to queued, and so does a plan that is out of date: the
+// next dispatch plans again. A workspace that another holder has blocks the job, and
+// the reason names the holder. A unit that left the inventory fails
 // the job, because nothing says that it comes back. The runner gets no phase in each case. The
 // write ends the operation, so that no runner claims it while the job waits, and
 // it holds an audit entry of the refused claim.
@@ -1076,6 +1120,10 @@ func (c *DurableClaimer) stoppedClaim(op *durable.Operation, j *Job, refusal err
 	case errors.Is(refusal, ErrFrozen):
 	case errors.Is(refusal, ErrLocked):
 		pe.wait, reason = WaitLocked, reasonHeldLocked
+	case errors.Is(refusal, ErrPlanStale) || errors.Is(refusal, ErrPlanChanged):
+		pe.wait, reason = WaitNone, reasonHeldStale
+	case errors.Is(refusal, ErrUnitHeld):
+		return c.blockedClaim(op, j, refusal)
 	default:
 		pe.event, pe.reason, pe.wait, reason = EventPhaseFailed, reasonUnitGone, WaitNone, reasonUnitGone
 		pe.operation.Kind = EndFail
@@ -1085,6 +1133,27 @@ func (c *DurableClaimer) stoppedClaim(op *durable.Operation, j *Job, refusal err
 	pe.entries = []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)}
 
 	return pe
+}
+
+// blockedClaim returns the end of the phase of j after the store refused its claim
+// op, because another holder has the workspace. The job ends blocked, the
+// operation ends with it, and the audit entry of the server names the holder.
+func (c *DurableClaimer) blockedClaim(op *durable.Operation, j *Job, refusal error) phaseEnd {
+	text := ErrUnitHeld.Error()
+	if held, ok := errors.AsType[*UnitHeldError](refusal); ok {
+		text = held.Error()
+	}
+
+	reason := auditSafeBlockReason(text)
+
+	return phaseEnd{
+		event: EventBlocked, reason: reason, wait: WaitNone, delivery: nil,
+		operation: OperationEnd{
+			Claim: op.Claim, Kind: EndFail, Refusal: false,
+			Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
+		},
+		entries: []audit.Entry{c.blockEntry(j, reason)},
+	}
 }
 
 // claimEvent returns the event of a new claim on the current phase of j and,

@@ -181,10 +181,24 @@ func registerJobClaim(t *testing.T, h Harness, f fixture, jobID job.ID, address 
 	wsID := workspace.ID(f.unit.UnitID())
 	id := "clm-" + string(jobID)
 	claim := workspace.Claim{
-		ID: id, WorkspaceID: wsID, Base: "sv-1", Addresses: []string{address}, Principal: "al", JobID: string(jobID),
-		Trigger: "", State: workspace.ClaimAccepted, StartedAt: time.Now().UTC().Truncate(time.Millisecond),
-		EndedAt: time.Time{}, LeaseEndsAt: time.Time{}, RenewedAt: time.Time{}, BlockerID: "", OverlapAddress: "",
-		StrictCase: workspace.StrictNone, RefusalCase: workspace.StrictNone, PlanID: "pln-1",
+		ID:             id,
+		WorkspaceID:    wsID,
+		Base:           "sv-1",
+		NoState:        false,
+		Addresses:      []string{address},
+		Principal:      "al",
+		JobID:          string(jobID),
+		Trigger:        "",
+		State:          workspace.ClaimAccepted,
+		StartedAt:      time.Now().UTC().Truncate(time.Millisecond),
+		EndedAt:        time.Time{},
+		LeaseEndsAt:    time.Time{},
+		RenewedAt:      time.Time{},
+		BlockerID:      "",
+		OverlapAddress: "",
+		StrictCase:     workspace.StrictNone,
+		RefusalCase:    workspace.StrictNone,
+		PlanID:         "pln-1",
 	}
 	e := entry(f.unit, identity.ActionUnitClaimRegister)
 	e.ObjectID = id

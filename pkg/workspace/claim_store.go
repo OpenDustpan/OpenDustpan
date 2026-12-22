@@ -188,7 +188,7 @@ type ClaimTx interface {
 	// nothing and returns audit.ErrInvalidEntry.
 	Insert(ctx context.Context, c Claim, entry audit.Entry) error
 	// EndSuperseded ends the accepted claim claimID of the workspace at the time
-	// at, for the cause ClaimEndedByNewPlan, and appends its ClaimEndEntry in the
+	// at, for the cause of SupersededCause, and appends its ClaimEndEntry in the
 	// same transaction. planID is the plan that replaces the plan of the claim. A
 	// claim that is not an accepted claim of a job on the workspace changes
 	// nothing and returns ErrClaimNotFound. It reads the job in the transaction:
@@ -667,12 +667,12 @@ func (t *memoryClaimTx) Insert(_ context.Context, c Claim, entry audit.Entry) er
 
 // EndSuperseded implements ClaimTx.
 func (t *memoryClaimTx) EndSuperseded(ctx context.Context, claimID, planID string, at time.Time) error {
-	jobID := ""
+	jobID, oldPlan := "", ""
 
 	list := t.store.claims[t.ws]
 	for i := range list {
 		if c := &list[i]; c.ID == claimID && c.State == ClaimAccepted {
-			jobID = c.JobID
+			jobID, oldPlan = c.JobID, c.PlanID
 		}
 	}
 
@@ -693,7 +693,7 @@ func (t *memoryClaimTx) EndSuperseded(ctx context.Context, claimID, planID strin
 
 	entry, err := ClaimEndEntry(&ClaimEnd{
 		Namespace: t.fence.Namespace, Workspace: w.Ref.Name, ClaimID: claimID, JobID: jobID,
-		Cause: ClaimEndedByNewPlan, At: at,
+		Cause: SupersededCause(oldPlan, planID), At: at,
 	})
 	if err != nil {
 		return err
@@ -811,13 +811,15 @@ func checkClaimAddress(a string) error {
 // the last layer under the registry.
 func ValidateNewClaim(c Claim) error {
 	switch {
-	case c.ID == "" || c.WorkspaceID == "" || c.Base == "" || c.Principal == "":
-		return fmt.Errorf("%w: ID, workspace, base and principal are required", ErrClaimInvalid)
+	case c.ID == "" || c.WorkspaceID == "" || c.Principal == "" || !ValidClaimBase(&c):
+		return fmt.Errorf("%w: ID, workspace, an explicit base and principal are required", ErrClaimInvalid)
 	case (c.State != ClaimAccepted && c.State != ClaimRefused) || !c.EndedAt.IsZero():
 		return fmt.Errorf("%w: a new claim is accepted or refused and has no end time", ErrClaimInvalid)
 	case !c.RenewedAt.IsZero():
 		return fmt.Errorf("%w: a new claim has no renewal time", ErrClaimInvalid)
-	case len(c.Addresses) == 0:
+	case c.StrictCase == StrictWholeWorkspace && len(c.Addresses) != 0:
+		return fmt.Errorf("%w: a claim of the whole workspace names no address", ErrClaimInvalid)
+	case c.StrictCase != StrictWholeWorkspace && len(c.Addresses) == 0:
 		return ErrClaimEmptySet
 	}
 

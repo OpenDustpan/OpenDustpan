@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // JobStore is the persistence of jobs and change freezes: job.Store and
@@ -490,6 +491,20 @@ func (t *jobTx) CoveringLocks(ctx context.Context, ns namespace.Name, unitID str
 	}
 
 	return locks, err
+}
+
+// UnitClaims implements jobstore.Tx. The claim lock of the workspace comes before
+// the write of the job row, as in the commit of a state version.
+func (t *jobTx) UnitClaims(
+	ctx context.Context, fence namespace.Fence, unitID string,
+) (workspace.ClaimTx, error) {
+	ws := workspace.ID(unitID)
+
+	if err := lockWorkspaceForClaims(ctx, t.q, ws, fence); err != nil {
+		return nil, err
+	}
+
+	return &workspaceClaimTx{q: t.q, ws: ws, fence: fence}, nil
 }
 
 // StateVersion implements jobstore.Tx.

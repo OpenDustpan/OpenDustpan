@@ -26,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // ErrHolderIndex is what a Tx returns from InsertJob or UpdateJob when the
@@ -210,6 +211,11 @@ type Tx interface {
 	// covers the unit, and ErrUnitNotInInventory when the inventory holds no
 	// such unit.
 	CoveringLocks(ctx context.Context, ns namespace.Name, unitID string) ([]manuallock.Lock, error)
+	// UnitClaims returns the claims of the live workspace with the stable ID
+	// unitID in the namespace of fence, under the claim lock of the workspace.
+	// What the caller writes through it commits with this transaction. It
+	// returns workspace.ErrNotFound when the namespace has no such workspace.
+	UnitClaims(ctx context.Context, fence namespace.Fence, unitID string) (workspace.ClaimTx, error)
 	// StateVersion returns the current state version of the unit of the
 	// namespace ns, or empty.
 	StateVersion(ctx context.Context, ns namespace.Name, unitID string) (string, error)

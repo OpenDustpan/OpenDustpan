@@ -220,3 +220,40 @@ VALUES (?, ?, ?, 'sv-acme', '["a"]', 'ada', 'job-1', '', ?, 1, 0, 0, 0, 'pln-1',
 		}
 	}
 }
+
+// TestClaimTableRefusesADamagedWholeClaim sends claims of the whole workspace whose
+// addresses, base and mark for no state do not agree straight to the database. A
+// good row of each kind goes in.
+func TestClaimTableRefusesADamagedWholeClaim(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	_, ws := workspacetest.SeedClaimWorkspace(t, s)
+
+	const insert = `INSERT INTO workspace_claims
+(id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, plan_id,
+ strict_case, no_state)
+VALUES (?, ?, ?, ?, ?, '@server', 'job-1', '', 'accepted', 1, 'pln-1', ?, ?)`
+
+	const whole = "whole-workspace"
+
+	for i, c := range []struct {
+		name, base, addresses, strict string
+		noState, ok                   bool
+	}{
+		{"whole claim", "sv-acme", "[]", whole, false, true},
+		{"whole claim with no state", "", "[]", whole, true, true},
+		{"whole claim with an address", "sv-acme", `["a"]`, whole, false, false},
+		{"whole claim with no base and no mark", "", "[]", whole, false, false},
+		{"whole claim with a base and the mark", "sv-acme", "[]", whole, true, false},
+		{"claim with addresses and the mark", "", `["a"]`, "", true, false},
+		{"claim with no address and no case", "sv-acme", "[]", "", false, false},
+	} {
+		_, err := s.conn.ExecContext(
+			t.Context(), insert, "clm-"+c.name, ws.String(), i+1, c.base, c.addresses, c.strict, c.noState,
+		)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: insert = %v, want ok %v", c.name, err, c.ok)
+		}
+	}
+}

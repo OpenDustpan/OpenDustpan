@@ -565,3 +565,57 @@ func (b claimBackend) CreatePlannedJob(ctx context.Context, j *job.Job, fence na
 
 	return err
 }
+
+// TestClaimTableRefusesADamagedWholeClaim sends claims of the whole workspace whose
+// addresses, base and mark for no state do not agree straight to the database. A
+// good row of each kind goes in.
+func TestClaimTableRefusesADamagedWholeClaim(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	schemaURL := isolatedURL(t, base)
+	s := openURL(t, schemaURL)
+	_, ws := workspacetest.SeedClaimWorkspace(t, s)
+
+	conn, err := pgx.Connect(t.Context(), schemaURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := conn.Close(context.Background()); closeErr != nil {
+			t.Errorf("close the connection: %v", closeErr)
+		}
+	})
+
+	const insert = `INSERT INTO workspace_claims
+(id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, plan_id,
+ strict_case, no_state)
+VALUES ($1, $2, $3, $4, $5, '@server', 'job-1', '', 'accepted', 1, 'pln-1', $6, $7)`
+
+	const whole = "whole-workspace"
+
+	for i, c := range []struct {
+		name, base, addresses, strict string
+		noState, ok                   bool
+	}{
+		{"whole claim", "sv-acme", "[]", whole, false, true},
+		{"whole claim with no state", "", "[]", whole, true, true},
+		{"whole claim with an address", "sv-acme", `["a"]`, whole, false, false},
+		{"whole claim with no base and no mark", "", "[]", whole, false, false},
+		{"whole claim with a base and the mark", "sv-acme", "[]", whole, true, false},
+		{"claim with addresses and the mark", "", `["a"]`, "", true, false},
+		{"claim with no address and no case", "sv-acme", "[]", "", false, false},
+	} {
+		_, execErr := conn.Exec(
+			t.Context(), insert, "clm-"+c.name, ws.String(), i+1, c.base, c.addresses, c.strict, c.noState,
+		)
+		if (execErr == nil) != c.ok {
+			t.Errorf("%s: insert = %v, want ok %v", c.name, execErr, c.ok)
+		}
+	}
+}

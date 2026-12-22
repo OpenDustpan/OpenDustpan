@@ -116,14 +116,19 @@ type claimRegisterRequest struct {
 
 // claimResponse is one claim in an answer.
 type claimResponse struct {
-	ID          string   `json:"id"`
-	WorkspaceID string   `json:"workspaceID"`
-	Base        string   `json:"base"`
-	Addresses   []string `json:"addresses"`
-	Principal   string   `json:"principal"`
-	JobID       string   `json:"jobID,omitempty"`
-	Trigger     string   `json:"trigger,omitempty"`
-	State       string   `json:"state"`
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspaceID"`
+	Base        string `json:"base"`
+	// NoState is set for a claim whose plan found a workspace with no state. Base
+	// is then empty.
+	NoState bool `json:"noState,omitempty"`
+	// Addresses is empty for a claim of the whole workspace, which holds every
+	// address.
+	Addresses []string `json:"addresses"`
+	Principal string   `json:"principal"`
+	JobID     string   `json:"jobID,omitempty"`
+	Trigger   string   `json:"trigger,omitempty"`
+	State     string   `json:"state"`
 	// Blocker is the accepted claim that refused this one, for a refused
 	// claim only.
 	Blocker string `json:"blockerID,omitempty"`
@@ -131,7 +136,8 @@ type claimResponse struct {
 	// for a refused claim only.
 	Overlap string `json:"overlapAddress,omitempty"`
 	// StrictCase is why this claim takes turns with every other claim of the
-	// workspace: data-source or data-source-unproven.
+	// workspace: data-source, data-source-unproven or
+	// whole-workspace.
 	StrictCase string `json:"strictCase,omitempty"`
 	// RefusalCase is the case for which the blocker and this claim take turns,
 	// for a refused claim with no overlap address only.
@@ -681,7 +687,8 @@ func newClaimResponse(claim workspace.Claim) claimResponse {
 		ID:          claim.ID,
 		WorkspaceID: string(claim.WorkspaceID),
 		Base:        string(claim.Base),
-		Addresses:   append([]string(nil), claim.Addresses...),
+		NoState:     claim.NoState,
+		Addresses:   append([]string{}, claim.Addresses...),
 		Principal:   claim.Principal,
 		JobID:       claim.JobID,
 		Trigger:     claim.Trigger,
