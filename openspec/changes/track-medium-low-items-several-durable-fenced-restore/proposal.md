@@ -28,6 +28,7 @@ Errors the person may hit:
 - The cleanup step checks the claim just before it deletes the temporary blob keys of the restore.
 - Two tests kill the holder of a restore, one inside the copy and one inside the open swap transaction. A second worker on the same PostgreSQL database ends the restore.
 - The tests of a refused start and a refused cancel check the denied audit entry.
+- The swap refuses when the right of the person who started the restore was revoked. This part comes in its own pull request (task 5.1).
 
 Out of scope:
 
@@ -43,7 +44,7 @@ The first draft named a design that main does not have. This version states what
 | First draft | Main |
 | --- | --- |
 | The staging name `restore-staging-<restore-id>` is stored in the restore row. | The name comes from the restore ID and the claim token, so two holders never share an area. The stage step result holds the area. The hostile name test runs on both stores. |
-| A start raises the failover version. | The swap raises it in its own transaction. A restore that stops after it entered maintenance mode raises it too. |
+| A start raises the failover version. | The swap raises the version of each restored namespace by one in its own transaction. A restore that stops after it entered maintenance mode raises it too. |
 | Drop-old waits 12 times and ends with the code `restore.lock-wait`. | The cleanup waits 10 times, 5 s each, and ends the restore failed with a reason on the row and an audit entry. No request answers this error, so it has no code. |
 | The codes `restore.running`, `restore.forbidden` and `restore.worker-absent`. | The codes `restore.already-running`, `access.denied` and `worker.absent`. |
 | The 503 answer has Retry-After. | The answer names the command that starts a worker, as ADR 249 decision 6 says. It has no Retry-After, because a wait alone does not start a worker. |
@@ -103,4 +104,4 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 none
 
-Two tasks keep this change open, and neither blocks the work above. Task 4.2 waits for the high availability test. Task 5.1 waits for a decision of the project owner.
+Two tasks keep this change open, and neither blocks the work above. Task 4.2 waits for the high availability test. Task 5.1 has a decision, and its own pull request comes after this one.

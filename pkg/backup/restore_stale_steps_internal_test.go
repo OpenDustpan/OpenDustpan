@@ -38,7 +38,7 @@ func (s *listedStore) ListPage(context.Context, blob.PageRequest) (blob.Page, er
 	page := blob.Page{Objects: nil, Next: ""}
 
 	for key := range s.objects {
-		page.Objects = append(page.Objects, blob.Object{Key: blob.Key(key)})
+		page.Objects = append(page.Objects, blob.Object{Key: blob.Key(key), ModifiedAt: time.Time{}})
 	}
 
 	return page, nil
@@ -73,9 +73,7 @@ func TestStepCleanupChecksTheClaimBeforeTheDeletes(t *testing.T) {
 			log := []string{}
 			in := keyInput()
 			live := &countingCleanup{
-				fenceLive: fenceLive{
-					RestoreLive: nil, log: &log, events: nil, eventErr: nil, fenceErr: tc.fence, onFence: nil,
-				},
+				RestoreLive: nil, log: &log, events: nil, eventErr: nil, fenceErr: tc.fence, onFence: nil,
 				drops: 0,
 			}
 			blobs := &listedStore{mapStore: newMapStore(true, nil), deletes: 0}
@@ -86,7 +84,9 @@ func TestStepCleanupChecksTheClaimBeforeTheDeletes(t *testing.T) {
 
 			fence := durable.StepFence{Operation: "op", Token: 1, Step: RestoreStepCleanup}
 
-			_, err := svc.stepCleanup(t.Context(), durable.StepContext{Operation: durable.Operation{}, Fence: fence}, in)
+			var op durable.Operation
+
+			_, err := svc.stepCleanup(t.Context(), durable.StepContext{Operation: op, Fence: fence}, in)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("stepCleanup: err = %v, want %v", err, tc.want)
 			}

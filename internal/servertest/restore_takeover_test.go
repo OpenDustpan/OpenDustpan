@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/servertest"
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/blob"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
@@ -61,6 +62,8 @@ type takeoverRig struct {
 	gate     *copyGate
 	blobs    *blobfs.Store
 	backupID string
+	// limit ends a stuck wait of the test.
+	limit stucktest.Deadline
 }
 
 // newTakeoverRig starts the cluster, takes the backup, and then changes the
@@ -103,7 +106,7 @@ func newTakeoverRig(t *testing.T) *takeoverRig {
 		t.Fatalf("backup ended %q (%s), want succeeded", got.State, got.Error)
 	}
 
-	r := &takeoverRig{c: c, gate: gate, blobs: blobs, backupID: id}
+	r := &takeoverRig{c: c, gate: gate, blobs: blobs, backupID: id, limit: stucktest.Start(t)}
 	r.deleteStateBlob(t)
 	writeWorkspace(t, c, "later")
 
@@ -222,19 +225,27 @@ func (r *takeoverRig) mustTakenOver(t *testing.T, id string, dead durable.Claim)
 func (r *takeoverRig) endedOperation(t *testing.T) durable.Operation {
 	t.Helper()
 
-	deadline := time.Now().Add(takeoverDeadline)
+	var op durable.Operation
 
-	for {
-		op := r.operation(t)
-		if op.State.Terminal() || time.Now().After(deadline) {
-			return op
-		}
+	r.poll(t, "the end of the restore operation", func() bool {
+		op = r.operation(t)
 
-		select {
-		case <-t.Context().Done():
-			t.Fatalf("wait for the restore operation: %v", t.Context().Err())
-		case <-time.After(20 * time.Millisecond):
-		}
+		return op.State.Terminal()
+	})
+
+	return op
+}
+
+// poll calls done until it reports true. The limit of the test ends a stuck
+// wait. It is no deadline for the code under test.
+func (r *takeoverRig) poll(t *testing.T, what string, done func() bool) {
+	t.Helper()
+
+	ticks := time.NewTicker(20 * time.Millisecond)
+	defer ticks.Stop()
+
+	for !done() {
+		stucktest.Receive(r.limit, ticks.C, what)
 	}
 }
 
@@ -309,9 +320,8 @@ func (r *takeoverRig) waitSwapQueued(t *testing.T) {
 	}
 
 	conn := r.connect(t)
-	deadline := time.Now().Add(takeoverDeadline)
 
-	for time.Now().Before(deadline) {
+	r.poll(t, "the wait of the swap for its lock", func() bool {
 		var n int
 
 		err := conn.QueryRow(t.Context(),
@@ -322,18 +332,8 @@ func (r *takeoverRig) waitSwapQueued(t *testing.T) {
 			t.Fatalf("read the waiting sessions: %v", err)
 		}
 
-		if n > 0 {
-			return
-		}
-
-		select {
-		case <-t.Context().Done():
-			t.Fatalf("wait for the swap: %v", t.Context().Err())
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
-
-	t.Fatalf("no swap waits for the lock; the operation is %+v", r.operation(t))
+		return n > 0
+	})
 }
 
 // TestRestoreTakeoverAfterKillInCopy proves that another instance ends a
@@ -344,11 +344,7 @@ func TestRestoreTakeoverAfterKillInCopy(t *testing.T) {
 	r := newTakeoverRig(t)
 	id := startRestore(t, r.c, r.backupID)
 
-	select {
-	case <-r.gate.entered:
-	case <-time.After(takeoverDeadline):
-		t.Fatalf("the restore did not reach its copy; the operation is %+v", r.operation(t))
-	}
+	stucktest.Receive(r.limit, r.gate.entered, "the copy of the restore")
 
 	dead := r.killHolder(t, backup.RestoreStepCopyBlobs, backup.RestoreStepPreBackup)
 	r.mustTakenOver(t, id, dead)

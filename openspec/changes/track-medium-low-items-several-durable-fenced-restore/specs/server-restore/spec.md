@@ -16,6 +16,38 @@ The server SHALL run a restore as a durable operation of the kind `restore`. Whe
 - **WHEN** the holder dies after its swap committed
 - **THEN** the next worker reads the recorded swap step and continues with no second swap
 
+### Requirement: The swap raises the failover version of each restored namespace
+
+The swap of a restore SHALL set the failover version of each restored namespace to one more than the version in the backup, in the transaction that makes the data live. The server SHALL refuse a write whose fence does not have the current version with `namespace.ErrFenced`.
+
+#### Scenario: Write with the version of the backup
+- **WHEN** the swap committed and a write comes with the fence version that the backup holds
+- **THEN** the server refuses the write and changes nothing
+
+### Requirement: The swap refuses a revoked right
+
+Before the swap changes data, the server SHALL check in the swap transaction that the right `server:restore` of the person who started the restore was not revoked. When the restore replaces the access tables because that person held `server:restore-access` at the start, the server SHALL check that right too. A person who is disabled or deleted SHALL count as revoked, except when the expiry of a temporary administrator disabled the person. A right that only expired SHALL NOT stop the swap. When the check fails with an error, the server SHALL NOT swap.
+
+#### Scenario: Right revoked during the restore
+- **WHEN** an administrator revokes the right of the person after the start and before the swap
+- **THEN** the restore ends failed, the live data stays, the error names the person and the revocation and says that another administrator can start the restore again, and the audit log holds a denied entry
+
+#### Scenario: Right expired during the restore
+- **WHEN** the right of the person expires after the start and before the swap
+- **THEN** the restore continues and swaps
+
+#### Scenario: Same subject made again
+- **WHEN** the person is deleted and a new principal gets the same subject before the swap
+- **THEN** the rights of the new principal do not count and the restore ends failed
+
+#### Scenario: Error of the check
+- **WHEN** the server cannot read the rights
+- **THEN** the restore stops before the swap and the live data stays
+
+#### Scenario: Token of the start revoked
+- **WHEN** the access token that started the restore is revoked and the right of the person stays
+- **THEN** the restore continues, and the restore row and its audit entry name the ID of the token
+
 ### Requirement: A stale holder of a restore changes nothing
 
 The server SHALL check the claim of a restore before the stage step copies the backup, before each write of a live blob, before the cleanup deletes temporary blob keys, and in the transaction of the swap and of each drop of an area. A holder whose claim another worker took SHALL be refused with `durable.ErrClaimLost`.

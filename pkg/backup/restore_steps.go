@@ -505,8 +505,8 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 		return nil, err
 	}
 
-	if err := s.checkStageClaim(ctx, sc.Fence, in.ID); err != nil {
-		return nil, err
+	if claimErr := s.checkStageClaim(ctx, sc.Fence, in.ID); claimErr != nil {
+		return nil, claimErr
 	}
 
 	staged, report, err := s.live.StageRestore(ctx, area, stage)

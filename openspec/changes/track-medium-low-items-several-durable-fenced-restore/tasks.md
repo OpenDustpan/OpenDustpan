@@ -18,7 +18,7 @@
 
 ## 3. Side effects
 
-- [x] 3.1 Not applicable: no request flow changes. The two checks run in the worker, so the round-trip budgets stay.
+- [x] 3.1 Set the round-trip count of a restore. Each of the 2 new checks makes 7 round trips, so a restore makes 14 more, with any count of units. No request of a client changes. Check: `TestRoundTripsOfBackup` and `TestRoundTripsOfRestoreWithSwapConflict` with the terms `stageClaimCheckTrips` and `cleanupClaimCheckTrips`.
 - [x] 3.2 Not applicable: this change adds no ADR, no schema change and no error code.
 
 ## 4. Definition of done
@@ -28,6 +28,7 @@
 - [x] 4.3 The guides describe the behavior. Check: `docs/guides/several-instances.md` and `docs/guides/backup-restore-upgrade.md`, on main.
 - [ ] 4.4 `make check` has zero findings. Confirmed by: CI.
 
-## 5. Decision
+## 5. Revoked right at the swap
 
-- [ ] 5.1 The project owner decides if the swap checks again that the person who started the restore still holds `server:restore` and `server:restore-access`. The first draft asked for a check in each step. Main checks at the start and at the cancel only. Build the check with a test that revokes the right between the start and the swap, or record the decision that the check at the start is enough.
+- [ ] 5.1 SECURITY. Check in the swap transaction, on SQLite and PostgreSQL, that `server:restore` of the person who started the restore was not revoked, and also `server:restore-access` when the restore replaces the access tables because that person held it. An expired right does not stop the swap. Its own pull request, after this one. Check: a table with each way to lose the right (grant revoked, membership removed, group deleted, role changed, principal disabled, deleted, and made again with the same subject), an expired right, an error of the check, a denied audit entry, and a run without the guard that fails.
+- [ ] 5.2 Name the ID of the access token that started the restore on the restore row, in the audit entry, in the API and in the CLI. The guide on a stolen token says to look for a running restore and to cancel it. In the pull request of task 5.1. Check: a test of the API and of the CLI, and no value of a token in the answer.
