@@ -162,7 +162,7 @@ func NewRegistryServiceForTest(opts ...Option) error {
 		opt(cfg)
 	}
 
-	_, err := newRegistryService(cfg, nil, func() {})
+	_, err := newRegistryService(cfg, nil, nil, func() {})
 
 	return err
 }
@@ -176,7 +176,7 @@ func NewRegistryProtocolForTest(publicURL string, ring *sessionkeysvc.Ring, opts
 		opt(cfg)
 	}
 
-	_, err := newRegistryProtocol(cfg, publicURL, ring, func() {})
+	_, err := newRegistryProtocol(cfg, nil, publicURL, ring, func() {})
 
 	return err
 }

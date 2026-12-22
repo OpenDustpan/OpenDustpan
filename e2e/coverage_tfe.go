@@ -51,6 +51,7 @@ func coverageTFERoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 			DefaultPort: "",
 			URLKeys:     coverageURLKeys{},
 			Now:         nil,
+			Grants:      nil,
 		},
 	})
 	if err != nil {

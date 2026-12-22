@@ -65,6 +65,7 @@ func fixtureWithNamespaces(t *testing.T, authz identity.Authorizer, n tfe.Regist
 
 	return buildRegistryFixtureKeys(t, registryParts{
 		host: registryHost, authn: tokenAuthenticator{}, authz: authz, svc: nil, keys: nil, namespaces: n,
+		noGrants: false,
 	})
 }
 

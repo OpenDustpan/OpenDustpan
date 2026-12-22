@@ -17,10 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/registry/service"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
@@ -242,10 +244,17 @@ func fixtureRelease() registry.Release {
 	}
 }
 
+// acmeGrants says that the subject tester holds a grant in the namespace acme.
+type acmeGrants struct{}
+
+func (acmeGrants) HoldsGrantIn(_ context.Context, p identity.Principal, ns namespace.Name) (bool, error) {
+	return p.Subject == "tester" && ns == "acme", nil
+}
+
 type registryFixture struct {
 	handler *tfe.Handler
 	reg     *fakeRegistry
-	audits  *memAuditStore
+	audits  *serverAudit
 	clock   *time.Time
 	// keys are the purpose keys of the fixture. A fixture built with the
 	// keys of another fixture verifies its URLs, as two instances of one
@@ -297,7 +306,7 @@ func buildRegistryFixture(
 
 	return buildRegistryFixtureKeys(
 		t,
-		registryParts{host: host, authn: authn, authz: authz, svc: svc, keys: nil, namespaces: nil},
+		registryParts{host: host, authn: authn, authz: authz, svc: svc, keys: nil, namespaces: nil, noGrants: false},
 	)
 }
 
@@ -312,6 +321,8 @@ type registryParts struct {
 	keys  tfe.URLKeys
 	// namespaces nil is an empty registryNamespaces: no namespace has an ID.
 	namespaces tfe.RegistryNamespaces
+	// noGrants makes a fixture in which no caller holds a grant.
+	noGrants bool
 }
 
 // buildRegistryFixtureKeys builds a handler from parts.
@@ -328,12 +339,17 @@ func buildRegistryFixtureKeys(t *testing.T, parts registryParts) registryFixture
 		namespaces = registryNamespaces{found: nil, err: nil}
 	}
 
+	var grants refusal.GrantHolders = acmeGrants{}
+	if parts.noGrants {
+		grants = nil
+	}
+
 	reg := newFakeRegistry()
 	if svc == nil {
 		svc = reg
 	}
 
-	audits := &memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}
+	audits := &serverAudit{memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}}
 	now := time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC)
 
 	public, err := baseurl.Parse("https://" + registryHost)
@@ -363,7 +379,7 @@ func buildRegistryFixtureKeys(t *testing.T, parts registryParts) registryFixture
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
 		Registry: &tfe.RegistryConfig{
-			Service: svc, Namespaces: namespaces, Host: host, DefaultPort: "443", URLKeys: keys,
+			Service: svc, Namespaces: namespaces, Grants: grants, Host: host, DefaultPort: "443", URLKeys: keys,
 			Now: func() time.Time { return now },
 		},
 	})
@@ -624,7 +640,7 @@ func TestRegistryHostGateWritesAnAuditEntryAndAnswersAsMissing(t *testing.T) {
 	}
 
 	e := f.audits.entries[0]
-	if e.Outcome != "denied" || e.Action != "registry:read" || e.Namespace != "acme" ||
+	if e.Outcome != "denied" || e.Action != "registry:read" || e.Namespace != audit.ServerScope ||
 		!strings.Contains(e.Reason, "another host") {
 		t.Fatalf("audit entry = %+v", e)
 	}
@@ -654,7 +670,7 @@ func TestMirrorHostGateAuditsAPathHostnameRefusal(t *testing.T) {
 		e := f.audits.entries[0]
 		f.audits.mu.Unlock()
 
-		if e.Outcome != "denied" || e.Action != "registry:read" || e.Namespace != "acme" ||
+		if e.Outcome != "denied" || e.Action != "registry:read" || e.Namespace != audit.ServerScope ||
 			!strings.Contains(e.Reason, "another host") {
 			t.Fatalf("%s audit entry = %+v", target, e)
 		}
@@ -991,6 +1007,7 @@ func newRegistryHandlerError(t *testing.T, keys tfe.URLKeys, namespaces tfe.Regi
 				state:        registry.Published,
 			},
 			Namespaces:  namespaces,
+			Grants:      nil,
 			Host:        registryHost,
 			DefaultPort: "443",
 			URLKeys:     keys,

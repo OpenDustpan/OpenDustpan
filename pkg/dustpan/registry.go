@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -8,12 +9,16 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	registryapi "opendustpan.org/opendustpan/internal/api/registry"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/registry/pluginurl"
 	"opendustpan.org/opendustpan/internal/registry/service"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/registry/pgpverify"
 )
@@ -47,7 +52,9 @@ type registrySettings struct {
 // newRegistryService builds the registry service, or returns nil when no
 // registry store is set. onFailure counts a refused publish whose audit entry
 // could not be written.
-func newRegistryService(cfg *settings, ring *sessionkeysvc.Ring, onFailure func()) (*service.Service, error) {
+func newRegistryService(
+	cfg *settings, grants refusal.GrantHolders, ring *sessionkeysvc.Ring, onFailure func(),
+) (*service.Service, error) {
 	// Defense in depth: the start check of the binary and service.New refuse a
 	// negative bound too. This check stays so that a program that embeds the
 	// server gets an error that names the option, also with no registry store.
@@ -101,6 +108,7 @@ func newRegistryService(cfg *settings, ring *sessionkeysvc.Ring, onFailure func(
 		Blobs:                       cfg.blobStore,
 		Namespaces:                  cfg.namespaceStore,
 		Authorizer:                  cfg.authorizer,
+		Grants:                      grants,
 		Audit:                       entries,
 		ServerAudit:                 serverEntries,
 		DenialLimiter:               cfg.denialLimiter,
@@ -121,12 +129,32 @@ func newRegistryService(cfg *settings, ring *sessionkeysvc.Ring, onFailure func(
 	return svc, nil
 }
 
+// grantHolders tells whether a caller holds a grant that applies to a
+// namespace. A server that keeps no grants gives no holder for any caller.
+type grantHolders struct{ access *access.Service }
+
+// HoldsGrantIn implements refusal.GrantHolders.
+func (g grantHolders) HoldsGrantIn(ctx context.Context, p identity.Principal, ns namespace.Name) (bool, error) {
+	if g.access == nil {
+		return false, nil
+	}
+
+	held, err := g.access.Authorizer().HoldsGrantIn(ctx, p, ns)
+	if err != nil {
+		return false, fmt.Errorf("read the grants of the caller: %w", err)
+	}
+
+	return held, nil
+}
+
 // newRegistryHandler builds the registry API, or returns nil when no registry
 // store is set.
 func newRegistryHandler(
 	svc services, cfg *settings, ring *sessionkeysvc.Ring, onFailure func(),
 ) (http.Handler, error) {
-	regSvc, err := newRegistryService(cfg, ring, onFailure)
+	grants := grantHolders{access: svc.access}
+
+	regSvc, err := newRegistryService(cfg, grants, ring, onFailure)
 	if err != nil || regSvc == nil {
 		return nil, err
 	}
@@ -144,7 +172,8 @@ func newRegistryHandler(
 	handler, err := registryapi.NewHandler(registryapi.Config{
 		AddressGate: routeAddressGate(cfg),
 		Service:     regSvc, Authenticator: cfg.authenticator, Authorizer: cfg.authorizer,
-		Audit: entries, Namespaces: svc.namespaces,
+		Grants: grants,
+		Audit:  entries, Namespaces: svc.namespaces,
 		OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter, Sessions: cfg.sessionCookies,
 		Idempotency: idem, Logger: cfg.logger,
 	})
@@ -169,9 +198,9 @@ var errRegistryNoSessionKeys = errors.New("the registry protocol needs the sessi
 // without one every request would fail. The file URLs are signed with a
 // purpose key of ring, so each instance of the installation verifies them.
 func newRegistryProtocol(
-	cfg *settings, publicURL string, ring *sessionkeysvc.Ring, onFailure func(),
+	cfg *settings, grants refusal.GrantHolders, publicURL string, ring *sessionkeysvc.Ring, onFailure func(),
 ) (*tfe.RegistryConfig, error) {
-	regSvc, err := newRegistryService(cfg, nil, onFailure)
+	regSvc, err := newRegistryService(cfg, grants, nil, onFailure)
 	if err != nil || regSvc == nil || publicURL == "" {
 		return nil, err
 	}
@@ -204,6 +233,7 @@ func newRegistryProtocol(
 	return &tfe.RegistryConfig{
 		Service:     regSvc,
 		Namespaces:  cfg.issuerStore,
+		Grants:      grants,
 		Host:        strings.ToLower(u.Host),
 		DefaultPort: port,
 		URLKeys:     ring.PurposeKeys(),
