@@ -1,11 +1,11 @@
 ---
-rfc: 148
+rfc: 149
 title: A rotation of signing keys and the subscriptions
 status: draft
 created: 2026-12-22
 ---
 
-# RFC 148. A rotation of signing keys and the subscriptions
+# RFC 149. A rotation of signing keys and the subscriptions
 
 Status: draft.
 
