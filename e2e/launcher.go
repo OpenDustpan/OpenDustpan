@@ -168,7 +168,7 @@ func (e *Env) JoinWithToken(ctx context.Context, tb testing.TB, j RunnerJoin, to
 	}
 
 	resp, err := e.protocolClient().Send(ctx, &session.Request{
-		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil,
+		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil, NewConn: false,
 	})
 	if err != nil || resp.Status != http.StatusOK {
 		tb.Fatalf("join = %+v, %v; want 200", resp, err)
@@ -301,7 +301,7 @@ func (r *FakeRunner) response(ctx context.Context, tb testing.TB, path string, b
 	}
 
 	resp, err := r.env.protocolClient().Signed(ctx, r.priv, r.id, &session.Request{
-		Method: http.MethodPost, Path: path, Body: raw, Header: nil,
+		Method: http.MethodPost, Path: path, Body: raw, Header: nil, NewConn: false,
 	}, nil)
 	if err != nil {
 		tb.Fatalf("POST %s: %v", path, err)

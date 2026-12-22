@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,14 +28,14 @@ func TestTransport(t *testing.T) {
 
 	resp, err := tr.Do(t.Context(), &session.Request{
 		Method: http.MethodPost, Path: "/runner/v1/session/renew", Body: nil,
-		Header: map[string]string{"Dustpan-Release": "0.0.1"},
+		Header: map[string]string{"Dustpan-Release": "0.0.1"}, NewConn: false,
 	})
 	if err != nil || resp.Status != http.StatusServiceUnavailable || resp.RetryAfter.Seconds() != 7 {
 		t.Fatalf("Do = %+v, %v; want 503 with a wait of 7s", resp, err)
 	}
 
 	for _, path := range []string{"/big", "/redirect", "//elsewhere.example.com/x", "relative", "@evil/x"} {
-		req := &session.Request{Method: http.MethodGet, Path: path, Body: nil, Header: nil}
+		req := &session.Request{Method: http.MethodGet, Path: path, Body: nil, Header: nil, NewConn: false}
 		if resp, err := tr.Do(t.Context(), req); err == nil {
 			t.Errorf("Do(%q) = %+v, want an error", path, resp)
 		}
@@ -79,7 +81,7 @@ func TestRetryAfterCap(t *testing.T) {
 	for _, tc := range cases {
 		resp, err := tr.Do(t.Context(), &session.Request{
 			Method: http.MethodPost, Path: tc.path, Body: nil,
-			Header: map[string]string{"Dustpan-Release": "0.0.1"},
+			Header: map[string]string{"Dustpan-Release": "0.0.1"}, NewConn: false,
 		})
 		if err != nil {
 			t.Fatalf("Do(%q): %v", tc.path, err)
@@ -147,4 +149,79 @@ func transportHandler(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "7")
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
+}
+
+// TestTransportNewConn checks that a request with NewConn makes a new CONNECT
+// through the job proxy, and that the next request does not use its connection.
+// A server with HTTP/2 shares one connection between requests, so it has a case
+// of its own.
+func TestTransportNewConn(t *testing.T) {
+	t.Parallel()
+
+	for name, h2 := range map[string]bool{"HTTP/1.1": false, "HTTP/2": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var conns atomic.Int64
+
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			srv.EnableHTTP2 = h2
+			srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+				if s == http.StateNew {
+					conns.Add(1)
+				}
+			}
+			srv.StartTLS()
+			t.Cleanup(srv.Close)
+
+			tr, err := newTransport(srv.URL, tlspolicy.Policy{})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			tr.client.Transport, tr.once.Transport = trusting(t, tr.client, srv), trusting(t, tr.once, srv)
+
+			for i, step := range []struct {
+				newConn bool
+				want    int64
+			}{{false, 1}, {false, 1}, {true, 2}, {true, 3}, {false, 3}} {
+				resp, err := tr.Do(t.Context(), &session.Request{
+					Method: http.MethodPost, Path: "/x", Body: nil, Header: nil, NewConn: step.newConn,
+				})
+				if err != nil || resp.Status != http.StatusNoContent || conns.Load() != step.want {
+					t.Fatalf(
+						"request %d = %+v, %v after %d connections, want 204 after %d",
+						i,
+						resp,
+						err,
+						conns.Load(),
+						step.want,
+					)
+				}
+			}
+		})
+	}
+}
+
+// trusting returns the transport of c with the roots and the protocols of the
+// client of srv. It keeps the use of connections of c.
+func trusting(t *testing.T, c *http.Client, srv *httptest.Server) *http.Transport {
+	t.Helper()
+
+	own, ok := c.Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("the transport has an unknown type")
+	}
+
+	of, ok := srv.Client().Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("the transport of the test server has an unknown type")
+	}
+
+	out := of.Clone()
+	out.DisableKeepAlives = own.DisableKeepAlives
+
+	return out
 }

@@ -299,7 +299,7 @@ func (e *openerEnv) joinRunner(pool, name string) openerRunner {
 	}
 
 	resp, err := e.client.Send(e.t.Context(), &session.Request{
-		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil,
+		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil, NewConn: false,
 	})
 	if err != nil || resp.Status != http.StatusOK {
 		e.t.Fatalf("join of %s = %+v, %v; want 200", name, resp, err)
@@ -342,7 +342,7 @@ func (e *openerEnv) claimFor(rn openerRunner, jobID string) openerClaim {
 	resp, err := e.client.Signed(e.t.Context(), rn.key, rn.id, &session.Request{
 		Method: http.MethodPost, Path: protocol.PathPoll,
 		Body:   openerJSON(e.t, protocol.PollRequest{Wait: 0, AssignmentVersion: runner.AssignmentVersion}),
-		Header: nil,
+		Header: nil, NewConn: false,
 	}, nil)
 	if err != nil || resp.Status != http.StatusOK {
 		e.t.Fatalf("poll of %s = %+v, %v; want 200", rn.id, resp, err)
@@ -356,7 +356,7 @@ func (e *openerEnv) claimFor(rn openerRunner, jobID string) openerClaim {
 	path := strings.NewReplacer("{operation}", work.Operation).Replace(protocol.PathClaimHandoff)
 
 	resp, err = e.client.Signed(e.t.Context(), rn.key, rn.id, &session.Request{
-		Method: http.MethodPost, Path: path, Body: nil, Header: nil,
+		Method: http.MethodPost, Path: path, Body: nil, Header: nil, NewConn: false,
 	}, nil)
 	if err != nil || resp.Status != http.StatusOK {
 		e.t.Fatalf("handoff of %s = %+v, %v; want 200", rn.id, resp, err)
@@ -510,7 +510,7 @@ func TestOpenerHostileCases(t *testing.T) {
 		path := strings.NewReplacer("{operation}", e.claim[0].operation).Replace(protocol.PathClaimProxyHandoff)
 
 		resp, err := e.client.Signed(t.Context(), e.noClaim.key, e.noClaim.id, &session.Request{
-			Method: http.MethodPost, Path: path, Body: nil, Header: nil,
+			Method: http.MethodPost, Path: path, Body: nil, Header: nil, NewConn: false,
 		}, nil)
 		if err != nil {
 			t.Fatalf("proxy handoff of the runner with no claim: %v", err)
@@ -530,7 +530,7 @@ func (e *openerEnv) openerHandoffToken(t *testing.T, c openerClaim) string {
 	path := strings.NewReplacer("{operation}", c.operation).Replace(protocol.PathClaimProxyHandoff)
 
 	resp, err := e.client.Signed(t.Context(), c.runner.key, c.runner.id, &session.Request{
-		Method: http.MethodPost, Path: path, Body: nil, Header: nil,
+		Method: http.MethodPost, Path: path, Body: nil, Header: nil, NewConn: false,
 	}, nil)
 	if err != nil || resp.Status != http.StatusOK {
 		t.Fatalf("proxy handoff = %+v, %v; want 200", resp, err)
@@ -569,7 +569,7 @@ func openerExchange(t *testing.T, e *openerEnv, bodyToken, proofToken string) *s
 
 	resp, err := e.client.Signed(t.Context(), priv, hex.EncodeToString(tok[:]), &session.Request{
 		Method: http.MethodPost, Path: protocol.PathProxySession, Body: raw,
-		Header: map[string]string{"Content-Type": "application/json"},
+		Header: map[string]string{"Content-Type": "application/json"}, NewConn: false,
 	}, nil)
 	if err != nil {
 		t.Fatalf("exchange the proxy session: %v", err)

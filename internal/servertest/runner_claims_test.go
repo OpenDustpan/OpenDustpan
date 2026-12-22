@@ -71,7 +71,7 @@ func joinPoolRunner(h *rtHarness, client *session.Client, poolID, name string) p
 	})
 
 	resp, err := client.Send(h.t.Context(), &session.Request{
-		Method: http.MethodPost, Path: protocol.PathJoin, Body: body, Header: nil,
+		Method: http.MethodPost, Path: protocol.PathJoin, Body: body, Header: nil, NewConn: false,
 	})
 	if err != nil || resp.Status != http.StatusOK {
 		h.t.Fatalf("join of %s = %+v, %v; want 200", name, resp, err)
@@ -119,7 +119,7 @@ func runnerPost(h *rtHarness, client *session.Client, rn poolRunner, path string
 	}
 
 	resp, err := client.Signed(h.t.Context(), rn.key, rn.id, &session.Request{
-		Method: http.MethodPost, Path: path, Body: raw, Header: nil,
+		Method: http.MethodPost, Path: path, Body: raw, Header: nil, NewConn: false,
 	}, nil)
 	if err != nil {
 		h.t.Fatalf("POST %s: %v", path, err)
@@ -482,7 +482,11 @@ func TestReplayedOrBadPollProofGetsNoWork(t *testing.T) {
 	// Hostile case: a body that the proof does not sign.
 	rec.change = func(req *session.Request) *session.Request {
 		return &session.Request{
-			Method: req.Method, Path: req.Path, Body: append(slices.Clone(req.Body), ' '), Header: req.Header,
+			Method:  req.Method,
+			Path:    req.Path,
+			Body:    append(slices.Clone(req.Body), ' '),
+			Header:  req.Header,
+			NewConn: false,
 		}
 	}
 

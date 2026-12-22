@@ -74,7 +74,7 @@ none
 Questions considered and answered:
 
 - What happens to a record that the job proxy makes after the phase ended? The session is no longer valid, so the server refuses it. The rule "the proxy sends all waiting records before it connects to the server" makes the case small: the launcher ends the phase over such a connection. Only the end of a request that was still open can be lost, and its start record is stored.
-- Can the launcher end the phase over a connection that was open before? Yes, so the launcher closes its idle connections first. The next request then opens a new one.
+- Can the launcher end the phase over a connection that was open before? Yes, so the launcher sends the end of a phase on a new connection.
 - Who counts the requests for the audit entry? The server, from the records that it stored. A count that the job proxy sends could differ from the records.
 - Can a step fill the log with records? The proxy log has the limits of one step log (`protocol.MaxLogChunksPerStep`, `protocol.MaxLogBytesPerStep`). At the limit the server refuses the next batch, the buffer of the job proxy fills, and the job proxy refuses new requests. ADR 330 asks for this.
 - Which action reads the records? `job:read-logs`, because the ADR calls the records a kind of job log.

@@ -228,7 +228,7 @@ func sendLoopJoin(
 	joinClient := &session.Client{Server: env.URL, Transport: rec.inner, Release: loopRelease, Now: now, StepUser: nil}
 
 	resp, err := joinClient.Send(t.Context(), &session.Request{
-		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil,
+		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil, NewConn: false,
 	})
 	if err != nil {
 		t.Fatalf("send join: %v", err)

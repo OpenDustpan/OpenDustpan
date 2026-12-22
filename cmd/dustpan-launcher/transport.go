@@ -41,6 +41,9 @@ const (
 type httpTransport struct {
 	base   *url.URL
 	client *http.Client
+	// once sends each request on a new connection, and closes it after the
+	// answer.
+	once *http.Client
 }
 
 // newTransport returns the transport to the server at base, an https URL.
@@ -61,10 +64,19 @@ func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) 
 	tr.TLSClientConfig = &tls.Config{MinVersion: policy.MinVersionFor(serverAddress(u))}
 	tr.DialTLSContext = policyDialTLS(tr, policy)
 
-	return &httpTransport{base: u, client: &http.Client{
+	once := tr.Clone()
+	once.DisableKeepAlives = true
+	once.DialTLSContext = policyDialTLS(once, policy)
+
+	return &httpTransport{base: u, client: newClient(tr), once: newClient(once)}, nil
+}
+
+// newClient returns a client with the transport tr that follows no redirect.
+func newClient(tr http.RoundTripper) *http.Client {
+	return &http.Client{
 		Transport: tr, Timeout: callTimeout, Jar: nil,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errRedirect },
-	}}, nil
+	}
 }
 
 // dialTimeout limits the TCP connect and the TLS handshake of one dial.
@@ -128,7 +140,12 @@ func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.
 		hr.Header.Set(k, v)
 	}
 
-	resp, err := t.client.Do(hr)
+	client := t.client
+	if req.NewConn {
+		client = t.once
+	}
+
+	resp, err := client.Do(hr)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"send the request: %w",

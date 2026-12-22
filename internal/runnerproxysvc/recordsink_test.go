@@ -33,6 +33,11 @@ type fakeSender struct {
 	sent []sentBatch
 }
 
+// newSender returns a sender that answers its first calls with errs.
+func newSender(errs ...error) *fakeSender {
+	return &fakeSender{mu: sync.Mutex{}, errs: errs, sent: nil}
+}
+
 func (s *fakeSender) SendRecords(_ context.Context, seq int, records []jobproxy.Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -70,24 +75,26 @@ func sinkRecord(id int64, host string) proxy.Record {
 func TestRecordSenderNumbers(t *testing.T) {
 	t.Parallel()
 
-	sender := &fakeSender{errs: []error{net.ErrClosed}}
+	sender := newSender(net.ErrClosed)
 	log := &strings.Builder{}
 	sink := runnerproxysvc.NewServerSinkForTest(t, log, sender)
 
 	first, second := []proxy.Record{sinkRecord(1, "a.example.com")}, []proxy.Record{sinkRecord(2, "b.example.com")}
 
-	if err := sink.Write(first); err == nil || errors.Is(err, proxy.ErrRecordsRefused) {
+	if err := sink(first); err == nil || errors.Is(err, proxy.ErrRecordsRefused) {
 		t.Errorf("a failure of the network = %v, want an error that is not final", err)
 	}
 
 	for _, b := range [][]proxy.Record{first, second} {
-		if err := sink.Write(b); err != nil {
+		if err := sink(b); err != nil {
 			t.Errorf("Write = %v", err)
 		}
 	}
 
-	var seqs []int
-	for _, b := range sender.batches() {
+	sent := sender.batches()
+	seqs := make([]int, 0, len(sent))
+
+	for _, b := range sent {
 		seqs = append(seqs, b.seq)
 	}
 
@@ -106,9 +113,9 @@ func TestRecordSenderRefused(t *testing.T) {
 	t.Parallel()
 
 	log := &strings.Builder{}
-	sink := runnerproxysvc.NewServerSinkForTest(t, log, &fakeSender{errs: []error{proxy.ErrRecordsRefused}})
+	sink := runnerproxysvc.NewServerSinkForTest(t, log, newSender(proxy.ErrRecordsRefused))
 
-	if err := sink.Write([]proxy.Record{sinkRecord(1, "a.example.com")}); !errors.Is(err, proxy.ErrRecordsRefused) {
+	if err := sink([]proxy.Record{sinkRecord(1, "a.example.com")}); !errors.Is(err, proxy.ErrRecordsRefused) {
 		t.Errorf("Write = %v, want %v", err, proxy.ErrRecordsRefused)
 	}
 
@@ -127,16 +134,15 @@ func TestRecordSenderCleans(t *testing.T) {
 	r := sinkRecord(1, "a\r\nforged")
 	r.Method, r.Path = "get it", "/a?token=x"
 
-	sender := &fakeSender{errs: nil}
-	if err := runnerproxysvc.NewServerSinkForTest(t, &strings.Builder{}, sender).Write([]proxy.Record{r}); err != nil {
+	sender := newSender()
+	if err := runnerproxysvc.NewServerSinkForTest(t, &strings.Builder{}, sender)([]proxy.Record{r}); err != nil {
 		t.Fatal(err)
 	}
 
 	got := sender.batches()[0].records
-	if _, err := jobproxy.NewRecordBatch(
-		got,
-	); err != nil || got[0].Host != "" || got[0].Path != "" ||
-		got[0].Method != "" {
+
+	_, err := jobproxy.NewRecordBatch(got)
+	if err != nil || got[0].Host != "" || got[0].Path != "" || got[0].Method != "" {
 		t.Errorf("records = %+v, %v; want an empty method, host and path", got, err)
 	}
 }
@@ -214,7 +220,20 @@ func TestSessionSender(t *testing.T) {
 
 			serr := runnerproxysvc.NewSessionSender(client, "rps-one", key).SendRecords(t.Context(), 7,
 				[]jobproxy.Record{
-					{ID: 1, Part: jobproxy.PartStart, Host: "a.example.com", Reason: jobproxy.RecordReasonNone},
+					{
+						ID:        1,
+						Part:      jobproxy.PartStart,
+						Time:      time.Time{},
+						Operation: jobproxy.OperationPlan,
+						Mode:      "",
+						Method:    "",
+						Host:      "a.example.com",
+						Path:      "",
+						Rule:      "",
+						Reason:    jobproxy.RecordReasonNone,
+						Status:    0,
+						Bytes:     0,
+					},
 				})
 			if (serr == nil) != tt.ok || errors.Is(serr, proxy.ErrRecordsRefused) != tt.final {
 				t.Errorf("SendRecords = %v, want ok %t and final %t", serr, tt.ok, tt.final)
@@ -258,16 +277,16 @@ func (b *brokenLog) Write(p []byte) (int, error) {
 func TestLogSinkWritesEachLineOnce(t *testing.T) {
 	t.Parallel()
 
-	log := &brokenLog{fail: 2}
+	log := &brokenLog{text: strings.Builder{}, fail: 2, writes: 0}
 	sink := runnerproxysvc.NewLogSinkForTest(t, log)
 	batch := []proxy.Record{sinkRecord(1, "a.example.com"), sinkRecord(2, "b.example.com")}
 
-	if err := sink.Write(batch); err == nil {
+	if err := sink(batch); err == nil {
 		t.Error("Write = nil with a job log that fails")
 	}
 
 	for _, b := range [][]proxy.Record{batch, {sinkRecord(3, "c.example.com")}} {
-		if err := sink.Write(b); err != nil {
+		if err := sink(b); err != nil {
 			t.Errorf("Write = %v", err)
 		}
 	}

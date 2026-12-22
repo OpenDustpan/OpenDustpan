@@ -15,7 +15,7 @@
 - [x] 2.1 SECURITY. Add the route `POST /runner/v1/proxy/session/records/{seq}` in internal/api/runnerapi/proxyroutes.go with the hostile table of the handler. The open of a proxy session opens the proxy log. Check: `go test -race ./internal/api/runnerapi/ -run TestProxyRecords -count=1` passes.
 - [x] 2.2 Split the record of an allowed request in `start` and `end` in pkg/launcher/proxy. The start is in the buffer before the dial. Check: `go test -race ./pkg/launcher/proxy/ -run TestRecordBeforeDial -count=1` passes, and fails when the start comes after the dial.
 - [x] 2.3 Add the sink that sends batches, and the barrier before a CONNECT to the server, in internal/runnerproxysvc. Check: `go test -race ./internal/runnerproxysvc/ -run TestRecordSender -count=1` passes with a server that does not answer, answers 400, and answers the second try.
-- [ ] 2.4 Close the idle connections of the launcher before it ends a phase, in pkg/launcher/session. Check: a test with a proxy that counts the CONNECT requests sees a new one before the end of the phase.
+- [x] 2.4 Make the launcher end a phase on a new connection, in pkg/launcher/session and cmd/dustpan-launcher. Check: `go test ./cmd/dustpan-launcher/ -run TestTransportNewConn -count=1` passes: a request with `NewConn` makes a new connection, over HTTP/1.1 and HTTP/2.
 
 ## 3. The read route (one pull request)
 

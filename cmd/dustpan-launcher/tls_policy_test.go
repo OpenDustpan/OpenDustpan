@@ -48,17 +48,31 @@ func callTLSLauncher(t *testing.T, srv *httptest.Server, keys []string) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport, ok := tr.client.Transport.(*http.Transport)
-	if !ok {
-		t.Fatal("expected HTTP transport")
+	// The two clients of the transport have the same policy.
+	errs := make([]error, 0, 2)
+	for i, client := range []*http.Client{tr.client, tr.once} {
+		transport, ok := client.Transport.(*http.Transport)
+		if !ok {
+			t.Fatal("expected HTTP transport")
+		}
+		transport.TLSClientConfig.RootCAs = x509.NewCertPool()
+		transport.TLSClientConfig.RootCAs.AddCert(srv.Certificate())
+		_, err = tr.Do(
+			t.Context(),
+			&session.Request{
+				Method:  http.MethodPost,
+				Path:    "/runner/v1/session/renew",
+				Header:  nil,
+				Body:    nil,
+				NewConn: i == 1,
+			},
+		)
+		errs = append(errs, err)
 	}
-	transport.TLSClientConfig.RootCAs = x509.NewCertPool()
-	transport.TLSClientConfig.RootCAs.AddCert(srv.Certificate())
-	_, err = tr.Do(
-		t.Context(),
-		&session.Request{Method: http.MethodPost, Path: "/runner/v1/session/renew", Header: nil, Body: nil},
-	)
-	return err
+	if (errs[0] == nil) != (errs[1] == nil) {
+		t.Errorf("one client refuses and the other one does not: %v", errs)
+	}
+	return errors.Join(errs...)
 }
 
 func TestTransportDefaultPort(t *testing.T) {
@@ -130,23 +144,31 @@ func TestServerKeyDoesNotLowerTheProxy(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		transport, ok := tr.client.Transport.(*http.Transport)
-		if !ok {
-			t.Fatal("expected HTTP transport")
-		}
+		for i, client := range []*http.Client{tr.client, tr.once} {
+			transport, ok := client.Transport.(*http.Transport)
+			if !ok {
+				t.Fatal("expected HTTP transport")
+			}
 
-		transport.Proxy = http.ProxyURL(proxyURL)
-		transport.TLSClientConfig.RootCAs = x509.NewCertPool()
-		transport.TLSClientConfig.RootCAs.AddCert(proxy.Certificate())
-		t.Cleanup(transport.CloseIdleConnections)
+			transport.Proxy = http.ProxyURL(proxyURL)
+			transport.TLSClientConfig.RootCAs = x509.NewCertPool()
+			transport.TLSClientConfig.RootCAs.AddCert(proxy.Certificate())
+			t.Cleanup(transport.CloseIdleConnections)
 
-		_, err = tr.Do(
-			t.Context(),
-			&session.Request{Method: http.MethodPost, Path: "/runner/v1/session/renew", Header: nil, Body: nil},
-		)
-		if !errors.Is(err, tlspolicy.ErrVersionRefused) ||
-			!strings.Contains(err.Error(), "--tls12-destinations "+proxyURL.Host) {
-			t.Fatalf("keys %v: err = %v, want a version refusal that names the proxy", keys, err)
+			_, err := tr.Do(
+				t.Context(),
+				&session.Request{
+					Method:  http.MethodPost,
+					Path:    "/runner/v1/session/renew",
+					Header:  nil,
+					Body:    nil,
+					NewConn: i == 1,
+				},
+			)
+			if !errors.Is(err, tlspolicy.ErrVersionRefused) ||
+				!strings.Contains(err.Error(), "--tls12-destinations "+proxyURL.Host) {
+				t.Fatalf("keys %v: err = %v, want a version refusal that names the proxy", keys, err)
+			}
 		}
 	}
 }

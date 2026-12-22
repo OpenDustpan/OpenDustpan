@@ -74,7 +74,7 @@ func (s *SessionSender) SendRecords(ctx context.Context, seq int, records []jobp
 	path := strings.NewReplacer("{seq}", strconv.Itoa(seq)).Replace(protocol.PathProxyRecords)
 
 	resp, err := s.client.Signed(ctx, s.key, s.id, &session.Request{
-		Method: methodPost, Path: path, Body: raw, Header: jsonContentType(),
+		Method: methodPost, Path: path, Body: raw, Header: jsonContentType(), NewConn: false,
 	}, nil)
 	if err != nil {
 		return fmt.Errorf("send batch %d of the records: %w", seq, err)

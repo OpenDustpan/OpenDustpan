@@ -119,7 +119,7 @@ func (c *OpenerClient) Release(ctx context.Context, operation string, r protocol
 	path := strings.NewReplacer("{operation}", operation).Replace(protocol.PathClaimRelease)
 
 	resp, err := c.client.Signed(ctx, c.key, c.runnerID, &session.Request{
-		Method: methodPost, Path: path, Body: raw, Header: jsonContentType(),
+		Method: methodPost, Path: path, Body: raw, Header: jsonContentType(), NewConn: false,
 	}, nil)
 	if err != nil {
 		return fmt.Errorf("release the claim: %w", err)
@@ -144,7 +144,7 @@ func (c *OpenerClient) proxyHandoff(ctx context.Context, operation string) (stri
 	path := strings.NewReplacer("{operation}", operation).Replace(protocol.PathClaimProxyHandoff)
 
 	resp, err := c.client.Signed(ctx, c.key, c.runnerID, &session.Request{
-		Method: methodPost, Path: path, Body: nil, Header: nil,
+		Method: methodPost, Path: path, Body: nil, Header: nil, NewConn: false,
 	}, nil)
 	if err != nil {
 		return "", fmt.Errorf("ask for the proxy handoff token: %w", err)
@@ -187,7 +187,7 @@ func (c *OpenerClient) openSession(ctx context.Context, token string) (*proxySes
 	tok := sha256.Sum256([]byte(token))
 
 	resp, err := c.client.Signed(ctx, priv, hex.EncodeToString(tok[:]), &session.Request{
-		Method: methodPost, Path: protocol.PathProxySession, Body: raw, Header: jsonContentType(),
+		Method: methodPost, Path: protocol.PathProxySession, Body: raw, Header: jsonContentType(), NewConn: false,
 	}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("open the proxy session: %w", err)
@@ -213,7 +213,7 @@ func (c *OpenerClient) upstreamCredential(ctx context.Context, sess *proxySessio
 	*protocol.UpstreamCredentialResponse, bool, error,
 ) {
 	resp, err := c.client.Signed(ctx, sess.key, sess.id, &session.Request{
-		Method: methodPost, Path: protocol.PathProxyUpstreamCredential, Body: nil, Header: nil,
+		Method: methodPost, Path: protocol.PathProxyUpstreamCredential, Body: nil, Header: nil, NewConn: false,
 	}, nil)
 	if err != nil {
 		return nil, false, fmt.Errorf("ask for the credential of the upstream proxy: %w", err)
