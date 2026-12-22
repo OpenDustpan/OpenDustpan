@@ -209,6 +209,50 @@ func TestOpenItemKeyWithoutACopy(t *testing.T) {
 	}
 }
 
+// TestFindItemKeysSkipsADamagedOne proves that the check opens an item key that
+// the backup holds, also when an item key with a damaged blob comes first.
+func TestFindItemKeysSkipsADamagedOne(t *testing.T) {
+	t.Parallel()
+
+	ns := namespace.NewID()
+
+	var (
+		records [2]secret.ItemKey
+		keys    [2]string
+	)
+
+	for i := range records {
+		records[i].ID = secret.NewItemKeyID()
+		records[i].Blob = secret.ItemKeyBlobInfo{
+			Version: 1, Size: 60, MD5: [16]byte{1}, Attempt: "abcdefghij0123456789",
+		}
+
+		key, err := secret.ItemKeyBlobKey(ns, records[i])
+		if err != nil {
+			t.Fatalf("item key blob key: %v", err)
+		}
+
+		keys[i] = key.String()
+	}
+
+	var (
+		check   backupKeyCheck
+		damaged DamagedBlob
+		held    BlobRef
+	)
+
+	damaged.Key, held.Key = keys[0], keys[1]
+	check.peeker = itemKeyFile{ns: ns, records: records[:], err: nil}
+	check.manifest.Damaged = []DamagedBlob{damaged}
+	check.manifest.Blobs = []BlobRef{held}
+	check.key = namedWrapper("kek-1")
+
+	found, err := check.findItemKeys(t.Context(), nil)
+	if err != nil || found.record.ID != records[1].ID || found.notHeld != 1 || found.missing != "" {
+		t.Errorf("item keys = %+v, %v, want the record %s and one damaged", found, err, records[1].ID)
+	}
+}
+
 // namedWrapper is a wrapper that has only an ID.
 type namedWrapper string
 
