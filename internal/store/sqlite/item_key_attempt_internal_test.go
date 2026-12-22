@@ -2,9 +2,13 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
+
+	sqlite3 "github.com/ncruces/go-sqlite3"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -38,6 +42,19 @@ func TestAttemptErrorMapsTheDeadline(t *testing.T) {
 			context.DeadlineExceeded, true,
 		},
 		{"an error after the deadline of a write", false, &itemKeyAttempt{deadline: past, wrote: true, now: atNow}, plain, true},
+		{
+			"a statement that the deadline interrupts", false, &itemKeyAttempt{deadline: past, wrote: false, now: atNow},
+			fmt.Errorf("insert: %w", sqlite3.INTERRUPT), true,
+		},
+		{"another error after the deadline", false, &itemKeyAttempt{deadline: past, wrote: false, now: atNow}, plain, false},
+		{
+			"an interrupt before the deadline", false, &itemKeyAttempt{deadline: future, wrote: false, now: atNow},
+			sqlite3.INTERRUPT, false,
+		},
+		{
+			"an interrupt of a caller that canceled", true, &itemKeyAttempt{deadline: past, wrote: false, now: atNow},
+			sqlite3.INTERRUPT, false,
+		},
 		{"an error before the deadline", false, &itemKeyAttempt{deadline: future, wrote: true, now: atNow}, plain, false},
 		{"a cancel of the caller", true, &itemKeyAttempt{deadline: past, wrote: true, now: atNow}, context.Canceled, false},
 		{"no error", false, &itemKeyAttempt{deadline: past, wrote: true, now: atNow}, nil, false},
@@ -120,6 +137,36 @@ func TestTheContextEndsALateCommit(t *testing.T) {
 
 	if _, getErr := s.GetItemKey(t.Context(), late.Ref); !errors.Is(getErr, secret.ErrKeyNotFound) {
 		t.Errorf("a late commit left a record: err = %v", getErr)
+	}
+}
+
+// TestTheDeadlineInterruptsAStatement runs a statement that does not end until
+// the deadline of the attempt passes. The transaction wrote no record, and the
+// error of the driver maps to ErrItemKeyAttemptExpired.
+// Real time: it proves that a real context deadline interrupts a statement.
+func TestTheDeadlineInterruptsAStatement(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	ref := seedItemKey(t, s)
+	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
+
+	s.attemptDeadline = func(_ context.Context, start time.Time) time.Time {
+		return start.Add(300 * time.Millisecond)
+	}
+
+	attempt, txCtx, cancel := s.newAttempt(t.Context())
+	defer cancel()
+
+	err := s.inFencedTxHandle(txCtx, fence, func(tx *sql.Tx, _ *db.Queries) error {
+		var n int64
+
+		return tx.QueryRowContext(txCtx,
+			"WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c").Scan(&n)
+	})
+
+	if got := attempt.attemptError(t.Context(), err); !errors.Is(got, secret.ErrItemKeyAttemptExpired) {
+		t.Fatalf("an interrupted statement = %v, want ErrItemKeyAttemptExpired (from %v)", got, err)
 	}
 }
 
