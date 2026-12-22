@@ -321,7 +321,8 @@ for each token and expiry time. A new token with 2 days left gets only the
 second warning. After rotation, the checks skip the old token. They also
 skip disabled or deleted owners and revoked, disabled or expired tokens.
 A token that is revoked or rotated while a check runs can still get one
-warning in the outbox. That warning names only the owner of the token.
+warning in the outbox. That warning names only the owner of the token, and for
+a service token also its namespace.
 The check runs as the housekeeping principal `housekeeping:token-sweep`. Its
 grant gives it `server:manage-token-policy` on the installation. If that grant
 is revoked, the check reads no token, records no warning and writes one audit
