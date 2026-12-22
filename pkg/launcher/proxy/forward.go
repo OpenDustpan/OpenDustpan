@@ -496,7 +496,7 @@ func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record, mov
 
 	for {
 		n, err := src.Read(buf)
-		if n > 0 && !emit(w, rc, buf[:n], moves.idle) {
+		if n > 0 && !emit(w, rc, buf[:n], moves.writeLimit) {
 			rec.Reason = moves.reason()
 
 			panic(http.ErrAbortHandler)
@@ -528,10 +528,10 @@ func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record, mov
 }
 
 // emit writes a chunk to the client and flushes it. It returns false when the
-// client is gone, or does not take the chunk in the idle time. The connection of an
+// client is gone, or does not take the chunk in the time limit. The connection of an
 // HTTP/2 client has other requests, so its idle limit does not end this one.
-func emit(w io.Writer, rc *http.ResponseController, b []byte, idle time.Duration) bool {
-	if !supported(rc.SetWriteDeadline(time.Now().Add(idle))) {
+func emit(w io.Writer, rc *http.ResponseController, b []byte, limit time.Duration) bool {
+	if !supported(rc.SetWriteDeadline(time.Now().Add(limit))) {
 		return false
 	}
 

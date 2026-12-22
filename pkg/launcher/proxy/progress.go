@@ -23,7 +23,11 @@ var errStalled = errors.New("the request moved no byte in the idle time")
 type progress struct {
 	timer *time.Timer
 	idle  time.Duration
-	end   context.CancelCauseFunc
+	// writeLimit is the time that a client has to take one chunk. It is longer
+	// than idle, so the watch ends a request before its write fails, and the record
+	// has the reason timeout.
+	writeLimit time.Duration
+	end        context.CancelCauseFunc
 	// cause returns the cause of the end of the request, or nil.
 	cause func() error
 }
@@ -36,11 +40,12 @@ const watchShare = 16
 // watch returns the progress of a request with the context parent, and the
 // context that ends with it.
 func watch(parent context.Context, idle time.Duration) (context.Context, *progress) {
+	writeLimit := idle
 	idle -= idle / watchShare
 	ctx, end := context.WithCancelCause(parent)
 
 	return ctx, &progress{
-		timer: time.AfterFunc(idle, func() { end(errStalled) }), idle: idle, end: end,
+		timer: time.AfterFunc(idle, func() { end(errStalled) }), idle: idle, writeLimit: writeLimit, end: end,
 		cause: func() error { return context.Cause(ctx) },
 	}
 }
