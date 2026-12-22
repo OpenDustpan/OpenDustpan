@@ -30,8 +30,10 @@ const (
 )
 
 // readTokenSkew is how long before its expiry the adapter stops to use an
-// installation token for reads.
-const readTokenSkew = time.Minute
+// installation token. Callers share the tokens, so a method that makes several
+// requests can start with an old one: the token must live until its last
+// request. It is less than readTokenFallback.
+const readTokenSkew = 4 * time.Minute
 
 // readTokenFallback is the life that the adapter assumes for an installation
 // token when GitHub gives no usable expiry.
@@ -45,6 +47,8 @@ const keyExpiresAt = "expires_at"
 type readToken struct {
 	value   string
 	expires time.Time
+	// minted is the time when the adapter asked for the token.
+	minted time.Time
 	// given is true when the expiry came from the answer of GitHub, and false
 	// when the adapter used readTokenFallback.
 	given bool
@@ -321,6 +325,11 @@ func hasErrorCode(body []byte, code string) bool {
 // (ErrRefused, because the push is what the installation does not allow).
 func (f *gitHub) mintStatus(level string) func(response) error {
 	return func(r response) error {
+		// The installation was removed or suspended. A rate limit is not that.
+		if r.status == http.StatusNotFound || r.status == http.StatusForbidden && !limited(r.header) {
+			f.markStale()
+		}
+
 		if r.status != http.StatusUnprocessableEntity {
 			return f.notFound(r)
 		}
@@ -398,7 +407,7 @@ func (f *gitHub) reviewReadBearer(ctx context.Context, r repoName) (string, erro
 // apart from the token that reads the contents.
 func hasOwnKey(level string) bool {
 	switch level {
-	case levelWrite, levelReview, levelReviewRead, levelStatus, levelComment, levelCommentRead:
+	case levelWrite, levelReview, levelReviewRead, levelStatus, levelComment, levelCommentRead, levelGit:
 		return true
 	default:
 		return false
@@ -425,25 +434,26 @@ func (f *gitHub) bearer(ctx context.Context, r repoName, level string) (string, 
 
 	key := tokenKey(r, level)
 
-	f.mu.Lock()
-	t, found := f.readTokens[key]
-	f.mu.Unlock()
-
+	t, found := f.keptToken(key)
 	if found && t.expires.Sub(f.o.now()) > readTokenSkew {
 		return t.value, nil
 	}
 
-	// Defense in depth: the token request names the repository, and GitHub
-	// refuses a repository that the installation cannot see. This check stays
-	// so that a connection never asks for a repository of another account,
-	// also when the app of the connection is installed there.
-	owner, err := f.installationOwner(ctx)
+	done, err := f.turn(ctx, key)
 	if err != nil {
 		return "", err
 	}
 
-	if !strings.EqualFold(owner, r.owner) {
-		return "", fmt.Errorf("%w: the repository is not in the account of the installation", forge.ErrNotFound)
+	defer done()
+
+	// Another caller may have asked for the token while this one waited.
+	t, found = f.keptToken(key)
+	if found && t.expires.Sub(f.o.now()) > readTokenSkew {
+		return t.value, nil
+	}
+
+	if accountErr := f.requireAccount(ctx, r); accountErr != nil {
+		return "", accountErr
 	}
 
 	t, err = f.mintToken(ctx, r.name, level)
@@ -456,6 +466,17 @@ func (f *gitHub) bearer(ctx context.Context, r repoName, level string) (string, 
 	f.mu.Unlock()
 
 	return t.value, nil
+}
+
+// keptToken returns the token under key, and whether there is one. The caller
+// checks its age.
+func (f *gitHub) keptToken(key string) (readToken, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	t, found := f.readTokens[key]
+
+	return t, found
 }
 
 // keepReadToken stores t under key and keeps the number of tokens at
@@ -487,11 +508,20 @@ func (f *gitHub) dropReadToken() {
 // installationOwner returns the login of the account of the installation. It
 // reads the installation once, unless Check read it.
 func (f *gitHub) installationOwner(ctx context.Context) (string, error) {
-	f.mu.Lock()
-	owner := f.owner
-	f.mu.Unlock()
+	if owner := f.keptOwner(); owner != "" {
+		return owner, nil
+	}
 
-	if owner != "" {
+	// The key of the turn is empty: no token has an empty key.
+	done, err := f.turn(ctx, "")
+	if err != nil {
+		return "", err
+	}
+
+	defer done()
+
+	// Another caller may have read the installation while this one waited.
+	if owner := f.keptOwner(); owner != "" {
 		return owner, nil
 	}
 
@@ -519,7 +549,9 @@ func (f *gitHub) installationOwner(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	f.learn(acct.Login, inst.Permissions)
+	f.mu.Lock()
+	f.owner, f.ownerAt = acct.Login, f.o.now()
+	f.mu.Unlock()
 
 	return acct.Login, nil
 }
@@ -529,7 +561,9 @@ func (f *gitHub) installationOwner(ctx context.Context) (string, error) {
 // token that GitHub makes with more permission, or for more repositories, than
 // it asked for.
 func (f *gitHub) mintToken(ctx context.Context, name, level string) (readToken, error) {
-	jwt, err := signJWT(f.key, f.appID, f.o.now())
+	started := f.o.now()
+
+	jwt, err := signJWT(f.key, f.appID, started)
 	if err != nil {
 		return readToken{}, err
 	}
@@ -574,7 +608,7 @@ func (f *gitHub) mintToken(ctx context.Context, name, level string) (readToken, 
 		given = true
 	}
 
-	return readToken{value: value, expires: expires, given: given}, nil
+	return readToken{value: value, expires: expires, minted: started, given: given}, nil
 }
 
 // tokenPermissions returns the permissions that a token of the level asks for.
@@ -657,6 +691,7 @@ func (f *gitHub) forget(r repoName, err error) error {
 		delete(f.readTokens, tokenKey(r, levelStatus))
 		delete(f.readTokens, tokenKey(r, levelComment))
 		delete(f.readTokens, tokenKey(r, levelCommentRead))
+		delete(f.readTokens, tokenKey(r, levelGit))
 		f.mu.Unlock()
 	}
 

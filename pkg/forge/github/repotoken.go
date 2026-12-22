@@ -22,15 +22,20 @@ const repoTokenLife = time.Hour
 // answers. A token with this life or less is refused.
 const repoTokenMargin = time.Minute
 
+// repoTokenReuse is how long RepoToken answers the token that it asked for
+// before. It is the most life that a caller loses against a new token.
+const repoTokenReuse = 5 * time.Minute
+
 // RepoToken returns a token for the git protocol over HTTPS for repo.
 //
-// An app connection answers a new installation token for that repository
+// An app connection answers an installation token for that repository
 // only, with the permission to read the contents and no other, and an expiry
-// of at most one hour from the call, with Scoped set. It never answers a
-// cached token: the caller may give the token to a runner and needs the full
-// life. It returns an error, and no token, when GitHub gives a token for more
-// repositories or with more permissions than the request, or a token that has
-// expired.
+// of at most one hour from the call, with Scoped set. Calls for one repository
+// in repoTokenReuse answer the same token, so that many jobs that start
+// together sign one call. An older token is never answered: the caller may
+// give the token to a runner and needs almost the full life. It returns an
+// error, and no token, when GitHub gives a token for more repositories or with
+// more permissions than the request, or a token that has expired.
 //
 // A token connection answers its own token with Scoped not set, after one
 // read of the repository, so that a missing repository is forge.ErrNotFound
@@ -54,51 +59,79 @@ func (f *gitHub) RepoToken(ctx context.Context, repo string) (forge.Token, error
 		}, nil
 	}
 
-	started := f.o.now()
-
-	// Defense in depth: the token request names the repository, and GitHub
-	// refuses a repository that the installation cannot see. This check stays
-	// so that a connection never asks for a token for a repository of another
-	// account, whose name may equal the name of a repository of the
-	// installation. It does not rely on GitHub or on the caller.
-	owner, err := f.installationOwner(ctx)
+	t, err := f.gitToken(ctx, r)
 	if err != nil {
 		return forge.Token{}, err
 	}
 
-	if !strings.EqualFold(owner, r.owner) {
-		return forge.Token{}, fmt.Errorf(
-			"%w: the repository is not in the account of the installation",
-			forge.ErrNotFound,
-		)
+	return forge.Token{
+		Username:  repoTokenUser,
+		Value:     []byte(t.value),
+		ExpiresAt: t.expires,
+		Scoped:    true,
+	}, nil
+}
+
+// gitToken returns the token of an app connection for the git protocol for r:
+// the last one while it is younger than repoTokenReuse, or a new one.
+func (f *gitHub) gitToken(ctx context.Context, r repoName) (readToken, error) {
+	key := tokenKey(r, levelGit)
+
+	if t, found := f.keptToken(key); found && f.gitTokenFresh(t) {
+		return t, nil
+	}
+
+	done, err := f.turn(ctx, key)
+	if err != nil {
+		return readToken{}, err
+	}
+
+	defer done()
+
+	// Another caller may have asked for the token while this one waited.
+	if t, found := f.keptToken(key); found && f.gitTokenFresh(t) {
+		return t, nil
+	}
+
+	started := f.o.now()
+
+	if accountErr := f.requireAccount(ctx, r); accountErr != nil {
+		return readToken{}, accountErr
 	}
 
 	t, err := f.mintToken(ctx, r.name, levelRead)
 	if err != nil {
-		return forge.Token{}, err
+		return readToken{}, err
 	}
 
 	// A repository token goes to a runner, so its expiry must be known. Do
 	// not use the assumed life of a read token here: refuse the token.
 	if !t.given {
-		return forge.Token{}, forge.Unavailable(0, "GitHub gave a repository token with no valid expiry")
+		return readToken{}, forge.Unavailable(0, "GitHub gave a repository token with no valid expiry")
 	}
 
 	// The one-hour limit starts at the call. Check the earlier expiry again
 	// after the requests because either deadline can pass while we wait. The
 	// token must stay valid for more than repoTokenMargin, so that it does
 	// not expire before the runner uses it.
-	expires := earlier(t.expires, started.Add(repoTokenLife))
-	if expires.Sub(f.o.now()) <= repoTokenMargin {
-		return forge.Token{}, forge.Unavailable(0, "the repository token expires in one minute or less")
+	t.expires = earlier(t.expires, started.Add(repoTokenLife))
+	if t.expires.Sub(f.o.now()) <= repoTokenMargin {
+		return readToken{}, forge.Unavailable(0, "the repository token expires in one minute or less")
 	}
 
-	return forge.Token{
-		Username:  repoTokenUser,
-		Value:     []byte(t.value),
-		ExpiresAt: expires,
-		Scoped:    true,
-	}, nil
+	f.mu.Lock()
+	f.keepReadToken(key, t)
+	f.mu.Unlock()
+
+	return t, nil
+}
+
+// gitTokenFresh reports whether RepoToken may answer t again.
+func (f *gitHub) gitTokenFresh(t readToken) bool {
+	now := f.o.now()
+	age := now.Sub(t.minted)
+
+	return age >= 0 && age < repoTokenReuse && t.expires.Sub(now) > repoTokenMargin
 }
 
 // The hosts of GitHub whose API has a host name of its own.

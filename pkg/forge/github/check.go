@@ -47,7 +47,12 @@ type response struct {
 // it signs a JWT, reads the installation, and asks for an installation
 // token to prove that the installation can make one. For a token it reads
 // the user of the token and the expiry that GitHub gives it.
+//
+// Check keeps the permissions of the installation for Capabilities. They are
+// the state of this one use, so the gitHub is stale from now on.
 func (f *gitHub) Check(ctx context.Context) (forge.Account, error) {
+	f.markStale()
+
 	if f.auth == forge.AuthApp {
 		return f.checkApp(ctx)
 	}
@@ -56,7 +61,8 @@ func (f *gitHub) Check(ctx context.Context) (forge.Account, error) {
 }
 
 // learn keeps the login of the account of the installation and whether the
-// installation can read and write the contents, for the reads and for Capabilities.
+// installation can read and write the contents, for Capabilities. Only Check
+// calls it.
 func (f *gitHub) learn(login string, permissions map[string]string) {
 	read, write := contentsMissing, contentsMissing
 	if level := permissions[permContents]; level == levelRead || level == levelWrite {
@@ -85,7 +91,8 @@ func (f *gitHub) learn(login string, permissions map[string]string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.owner, f.contents, f.writes, f.pulls, f.statuses, f.issues = login, read, write, pulls, statuses, issues
+	f.owner, f.ownerAt = login, f.o.now()
+	f.contents, f.writes, f.pulls, f.statuses, f.issues = read, write, pulls, statuses, issues
 }
 
 // The names of the permission and of its levels that the adapter reads.
@@ -115,6 +122,10 @@ const (
 	// levelCommentRead is the level of a token for the call that reads a
 	// comment: the read of the issues.
 	levelCommentRead = "comment-read"
+	// levelGit is the key of a token for the git protocol, and not a level that
+	// a request asks for: such a token has levelRead. It has a key of its own,
+	// because it can leave the server and its age has another limit.
+	levelGit = "git"
 )
 
 // installation is the part of the installation answer that Check reads.
@@ -381,6 +392,11 @@ func (f *gitHub) answer(c call, resp *http.Response) (response, error) {
 	}
 
 	out := response{status: resp.StatusCode, header: resp.Header, body: data}
+
+	// GitHub refused the credential itself: the key or the token was revoked.
+	if out.status == http.StatusUnauthorized {
+		f.markStale()
+	}
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		if c.status != nil {
