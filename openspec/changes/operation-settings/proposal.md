@@ -20,7 +20,8 @@ custom image that the platform team allows.
    `PUT /api/dustpan/v1/namespaces/acme/units/{unit_id}/settings`. The current
    PUT requires read access and `unit:manage` (`internal/api/settings/routes.go`).
    The refusal for a reader without permission is 403 with an audit entry. The
-   same action sets the pinned branch and the preview mode (ADR 438).
+   source and the pinned branch also need `unit:define-steps`. The refusal names
+   the missing action. The preview mode needs only `unit:manage` (ADR 438).
 3. **CLI.** She checks that the pool exists with
    `opendustpan runner pools list --namespace acme`. A pool that the platform
    limits do not allow gives an error that names the pool and this command.
@@ -81,6 +82,9 @@ for a refusal. Keep secret values out of the result.
   settings in previews. After the correction, decision 2 still applies to
   repository rules. ADR 438 records this change
   and the change to ADR 417 decision 3.
+- ADR 101 decision 8 and ADR 103 decision 8: a change of the custom steps of a
+  unit needs `unit:define-steps`. This change asks for the same action for each
+  choice that decides which commands run.
 - ADR 418 (owner), current rule "this ADR". Decision 1: "Trusted (default)
   uses the trusted settings." Decision 6: "Automatic mode never applies to a
   fork, or to an author without a stored grant on the unit." Decision 3:
@@ -101,13 +105,8 @@ on 21 December 2026. ADR 438 records the answers. The lead answered question 8.
 | 1. Pinned branch | Protection is optional and off by default (ADR 438 decision 3). |
 | 2. Ambient credentials | The cloud identity of the pod reaches each step, also a hook. The guide says so (ADR 438 decision 8). |
 | 3 and 5. Move command and its target | The command names its target profile. It gives a warning when the unit does not select that profile (ADR 438 decision 7). |
-| 4. Authority | `unit:manage` for the execution source, the pinned branch and the preview mode (ADR 438 decision 6). The source of the rules is out of scope of this change, see below. |
+| 4. Authority | `unit:manage` and `unit:define-steps` for the execution source and the pinned branch, `unit:manage` for the preview mode, and `namespace:manage-gates` for the source of the rules (ADR 438 decision 6). |
 | 6. Size | 64 KiB for the execution block only, also checked at the write of the profile (ADR 438 decision 2). |
 | 7. Branch movement | An apply uses the commit SHA of its plan (ADR 438 decision 5). |
-| 8. Related changes | The grace of a cancel is a setting of the runner pool (ADR 439 decision 5). |
+| 8. Related changes | The grace of a cancel is a setting of the runner pool (ADR 439 decision 9). |
 
-## Out of scope
-
-The selector for the source of the rules needs an action that is stronger than
-`unit:manage`. The owner accepts that action first. A later change adds the
-selector. Until then, the rules come from the source that main uses.

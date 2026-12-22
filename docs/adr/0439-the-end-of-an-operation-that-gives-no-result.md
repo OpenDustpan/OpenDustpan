@@ -4,7 +4,8 @@ Status: accepted · 2026-12-21. Records decisions of the project owner of 18, 19
 
 Changes:
 
-- Extends ADR 416 decision 3: the outcome of a changing command with no result, and the wait for the end of the pod.
+- Changes ADR 416 decision 3: a job with a signed result and incomplete logs keeps its result. The decision also gets the outcome of a changing command with no result, and the wait for the end of the pod.
+- Changes ADR 134 decision 9: one grace, a setting of the runner pool, replaces the values of 10 minutes and 10 seconds.
 - Extends ADR 136 decision 6: the coordinator names the UID of the Job when it deletes the Job.
 
 ## Context
@@ -27,9 +28,11 @@ the tag "(lead)" is an answer of the lead of 21 December 2026.
 2. **One outcome (lead).** The job has one outcome for this case: unknown. "End
    not confirmed" is a reason of it and not a second outcome. The outcome is
    the same when the pod does not exist now.
-3. **A failure of the cleanup (owner, 21 December 2026).** A failure of the
-   cleanup after the signed result does not change the outcome. The server
-   records the failure.
+3. **A failure after the result (owner, 21 December 2026).** "A failure after
+   the signed result arrives: the job keeps its recorded result." This includes
+   a failure of the cleanup. The lead applies it to the logs too. The server
+   records the failure. The job shows that its logs are incomplete, so that nobody reads a short log
+   as the whole log.
 4. **The evidence of the end (owner, 18 December 2026).** The Kubernetes API
    confirms that every container of the pod terminated, also an added sidecar,
    or that the pod with the recorded UID does not exist.
@@ -45,18 +48,22 @@ the tag "(lead)" is an answer of the lead of 21 December 2026.
 8. **The order after that plan (lead).** The server first ends the claim, then
    releases the lock of the claim, and then allows a new run.
 9. **The grace of a cancel (owner, 19 December 2026).** The runner pool sets the
-   grace. The default is 5 minutes. The range is 30 seconds to 30 minutes. The
-   API shows the effective value.
+   grace: "a grace of 5 minutes by default (a pool setting,
+   30 s to 30 min, effective value in the API)".
 10. **The limits of that range (lead).** Exactly 30 seconds and exactly
     30 minutes are valid values. The Job stores the grace at its start, so a
-    later change of the pool has no effect on a pod that runs.
+    later change of the pool has no effect on a pod that runs. The wait after
+    a timeout of a step uses the same value, for each kind of step. A step that
+    ends sooner ends the wait at once. The claim ends at the grace plus 2
+    minutes.
 11. **The deletion (owner, 21 December 2026).** The coordinator deletes the Job
     in the foreground, with the UID of the Job as a precondition. It gets no
     permission to delete a pod.
 12. **The job token during a cancel (owner, 21 December 2026).** The server
     refuses new steps and new credentials at once. The job token can still write
     state under its own lock and release that lock, until the process ends or
-    5 minutes pass.
+    the grace of decision 9 ends (lead: the owner named 5 minutes, which is the
+    default of that grace).
 13. **A transient error (owner, 21 December 2026).** An error of the contact with
     the cluster never causes a revocation.
 14. **An expired lease (lead).** The refusal of a token whose lease expired is not
@@ -64,11 +71,21 @@ the tag "(lead)" is an answer of the lead of 21 December 2026.
 15. **The alert (owner, 19 December 2026).** The server sends a separate event
     with a high severity through the notification sinks. The page of the unit and
     the page of the job show a banner until the audited force-unlock.
+16. **A result after the lease (lead).** The server accepts the signed result
+    until the deadline of decision 6, if the result belongs to the claim that
+    started the step and no other runner took the claim. The state lock stays
+    held until the result arrives or a person releases it.
+17. **Who releases the lock (lead).** The release of the lock of an unknown
+    outcome needs `unit:write-forced`, for OpenTofu and for Pulumi. The cancel
+    of a Pulumi update that runs normally keeps `unit:write`.
 
 ## Consequences
 
 - An apply whose node disappeared after a complete change still shows an unknown
   outcome. A person must examine the infrastructure.
+- An apply gets 5 minutes after the signal, and not 10. A team whose tool
+  needs more time to write its state sets a longer grace on the pool. A plan
+  gets 5 minutes, and not 10 seconds.
 - A Job that another principal made under the same name has another UID, so the
   precondition refuses its deletion.
 - Kubernetes deletes the pod of a deleted Job through its owner reference. The coordinator

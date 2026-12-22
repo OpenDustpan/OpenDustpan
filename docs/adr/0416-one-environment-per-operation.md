@@ -6,7 +6,7 @@ Changed by:
 
 - ADR 427 extends decision 3: the handoff socket, the evidence of termination and the size limit of a read.
 - ADR 429 extends decision 4: the owner decides the goal and the exit test of milestone 9.
-- ADR 439 extends decision 3: the outcome of a changing command with no result, and the wait for the end of the pod.
+- ADR 439 changes decision 3: a job with a signed result and incomplete logs keeps its result. A missing result gives an unknown outcome.
 
 Changes:
 

@@ -17,8 +17,9 @@ three cases for apply and destroy.
   makes the server report an unknown outcome, also when the pod is gone. The
   outcome has a reason, for example "end not confirmed". Give context only when
   available. Keep the state lock until a person performs an audited force-unlock.
-- After the signed result arrives, keep the recorded result and log any
-  cleanup failure. The failure does not change the outcome.
+- After the signed result arrives, keep the recorded result and record a
+  failure of the cleanup or of the logs. The failure does not change the
+  outcome. The job shows that its logs are incomplete.
 
 Infrastructure trouble that leaves the pod running, for example a
 coordinator restart, a cluster API timeout or a server restart, does not
@@ -31,7 +32,7 @@ operation signs the finish request, as on main.
 Revoke the job token and step credentials immediately when the server
 confirms that the pod ended. At a cancel, refuse new steps and new credentials
 at once. The job token can still write state under its own lock and release that
-lock, until the process ends or 5 minutes pass. Another change builds the part
+lock, until the process ends or the grace of the pool ends. Another change builds the part
 about the cancel. A transient
 error when the server or coordinator contacts the cluster never triggers
 revocation. The refusal of a token whose lease expired is another rule and
@@ -49,8 +50,8 @@ form of proof. A failed read, a delete request, a Job condition or a
 workload report alone proves neither.
 
 Pod absence satisfies the termination check. It cannot prove that provider
-writes stopped on a partitioned node. Require the authenticated result,
-closed logs and consistent evidence for success. Report a tool failure even
+writes stopped on a partitioned node. Require the authenticated result for
+success, and refuse it when the evidence of termination disagrees with it. Report a tool failure even
 if the helper exits zero.
 
 ### Cancellation
@@ -61,7 +62,9 @@ the pool grace period (default 5 minutes, range 30 seconds to 30 minutes).
 Show the effective value in the API. Both limits are valid values. At expiry,
 the coordinator deletes the Job in the foreground with the recorded UID of the
 Job as a precondition. It gets no permission to delete a pod. The Job stores
-the grace at its start.
+the grace at its start. The grace replaces the constants `GraceChanges` and
+`GraceOther`, also after a timeout of a step. A step that ends sooner ends the
+wait at once. The claim ends at the grace plus 2 minutes.
 
 ### Node loss
 
@@ -71,7 +74,10 @@ For apply or destroy, wait up to 15 minutes for the Kubernetes API to
 confirm that the recorded pod UID is gone. Keep the no-replay rule after
 a recorded start. The wait starts when the lease of the claim expires. Store
 the deadline on the job, so a restart or a takeover does not move it. Refuse a
-result, a log or a state write that arrives after the lease expired.
+log or a state write that arrives after the lease expired. Accept the signed
+result until the deadline, if it belongs to the claim that started the step and
+no other runner took the claim. Decide the result and the takeover in one
+transaction, so only one of them wins. The state lock stays held.
 
 For an unknown outcome, keep the state lock and prohibit replay. Show the evidence
 present and missing in the jobs API and on the job page. Send a distinct
@@ -90,8 +96,10 @@ denied, the claim, the pod UID and the reason.
 
 1. **The completion record.** Only the constructor of the unexported type
    `completionRecord` makes one. It takes the bound claim, the bound pod UID,
-   the authenticated result, the log closure and the termination evidence,
-   and refuses when one is missing or when they disagree.
+   the authenticated result, the termination evidence and the state of the
+   logs (closed or incomplete). It refuses when the result is missing or when
+   the evidence disagrees with the result. Incomplete logs do not refuse: the
+   record keeps that state, and the API shows it.
 2. **The result message.** The server accepts a result only when it is
    authenticated for the bound claim and the bound pod UID, and only once. A
    forged message, a replayed message, or a result for another claim or

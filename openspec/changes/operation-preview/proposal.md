@@ -53,8 +53,10 @@ for a refusal. Keep secret values out of the result.
 Implement the internal decision and the second check over verified inputs, and
 the stored preview mode. This change ships the three modes. It has no
 exemption: the exemption of ADR 418 decision 4 is a separate change. The owner
-decided on 19 December 2026 that each exemption has an expiry, a notice before
-it ends and a required reason. That change records the decision.
+decided on 19 December 2026 that the creator picks the expiry date, that an
+exemption with no expiry is allowed and shown loudly, that the server sends a
+notice before the end, and that a reason is required. That change records the
+decision.
 This change adds no emergency route and no bypass.
 
 ## Open questions

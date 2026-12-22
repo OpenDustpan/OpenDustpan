@@ -234,8 +234,10 @@ owner decides.
    credentials](../research/rfc-145-credential-groups.md) gives the options
    and a recommendation for that point. It decides nothing.
 4. **The end of a preview exemption.** Whether an exemption of ADR 418
-   decision 4 has an expiry. Answered (owner, 2026-12-19): each exemption has
-   an expiry, a notice before it ends and a required reason. A separate change
+   decision 4 has an expiry. Answered (owner, 2026-12-19): the
+   creator picks the expiry date of each exemption. An exemption with no expiry
+   is allowed, and the console and the API show it loudly. The server sends a
+   notice before an exemption ends. A reason is required. A separate change
    builds the exemptions.
 
 On 2026-12-19 the owner sent questions 2 and 3 to research: "I don't

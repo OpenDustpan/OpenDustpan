@@ -53,7 +53,7 @@ Extend the evidence available from runner.Cluster.JobEnded. Construct a private 
   A transient cluster contact error never triggers revocation.
   A later answer of the same day changes the part about a cancel: the job
   token can still write state under its own lock and release it, until the
-  process ends or 5 minutes pass (ADR 439 decision 12).
+  process ends or the grace of the pool ends (ADR 439 decision 12).
 
 ## Impact
 
@@ -63,7 +63,7 @@ the decision record for a refusal. Keep secret values out of the result.
 
 ## ADR check
 
-- ADR 416 decision 3 (owner): "The server requires the recorded result, closed logs and consistent termination evidence. A helper exit of zero alone cannot prove success." and "Never replay a changing command after a recorded start." Changed by: ADR 427 extends decision 3, ADR 429 extends decision 4, ADR 439 extends decision 3. Current rule: this ADR, with ADR 427, 429, 439.
+- ADR 416 decision 3 (owner): "The server requires the recorded result, closed logs and consistent termination evidence. A helper exit of zero alone cannot prove success." and "Never replay a changing command after a recorded start." Changed by: ADR 427 extends decision 3, ADR 429 extends decision 4, ADR 439 changes decision 3. Current rule: this ADR, with ADR 427, 429, 439.
 - ADR 427 decisions 1 and 2 (owner): "The handoff is a Unix socket" and "The server counts a workload as ended only when the API server reports that each container of the pod terminated, or that the pod with the recorded UID does not exist." Changed by: ADR 434 changes decision 4. Current rule: this ADR, with ADR 434.
 - ADR 434 decision 3 (untagged): "A container that the cluster adds counts for the evidence of termination (ADR 427 decision 2)." Changed by: none. Current rule: this ADR.
 - ADR 136 decision 1 (owner): "One Job for each claim",
@@ -72,6 +72,7 @@ the decision record for a refusal. Keep secret values out of the result.
   fills a pod template of the team", "delete on Jobs, get on pods", "It needs no
   other permission." and "When the heartbeat answer lists a claim as lost, the
   coordinator deletes its Job in the foreground." Changed by: ADR 139, ADR 305, ADR 416 changes decisions 2 and 5, ADR 439 extends decision 6. Current rule: this ADR, with ADR 139, 305, 416, 439.
+- ADR 134 decision 9 (owner): "After the grace period, 10 minutes for a step that changes resources and 10 seconds for any other step, it sends `SIGKILL` to the group." Changed by: ADR 414 extends decision 9, ADR 439 changes decision 9. Current rule: this ADR, with ADR 414 and 439.
 - ADR 239 decision 1 (untagged): "A force-unlock needs `unit:write-forced` on the workspace unit, on the TFE-compatible API and on the http backend." Changed by: none. Current rule: this ADR.
 - ADR 100 decision 9 (untagged): "A takeover never repeats a change". Changed by: no item of the list names decision 9 (`awk '/^Changed by:/,/^## /' docs/adr/0100-*.md | grep "decision 9"` gives no output); ADR 125, 130, 145, 286 and 314 change ADR 100 with no decision number, and none of them is about a takeover. Current rule: this ADR, with ADR 110, 125, 128, 130, 135, 139, 144, 145, 148, 190, 213, 258, 263, 286, 299, 304, 314, 353, 386. It stays in force under ADR 416.
 
@@ -87,16 +88,16 @@ none
 
 | Question | Answer |
 | --- | --- |
-| 1. "End not confirmed" and an unknown outcome | One outcome, unknown. "End not confirmed" is a reason of it. It applies also when the pod is gone. A signed result that arrived keeps its outcome when the cleanup or the logs fail after it (ADR 439 decisions 1 to 3). |
+| 1. "End not confirmed" and an unknown outcome | One outcome, unknown. "End not confirmed" is a reason of it. It applies also when the pod is gone. A signed result that arrived keeps its outcome when the cleanup or the logs fail after it, and the job then shows that its logs are incomplete (ADR 439 decisions 1 to 3). |
 | 2. Node loss during the grace of a cancel | The same limit of 15 minutes and the same outcome (ADR 439 decision 6). |
 | 3. Who deletes the pod | The coordinator deletes the Job in the foreground with the UID of the Job as a precondition. It gets no permission to delete a pod (ADR 439 decision 11). The Job stores the grace of the pool at its start (lead), so a later change of the pool has no effect on a pod that runs. |
-| 4. Tokens and late messages after a node loss | The refusal of a token whose lease expired stays, and it is not a revocation (ADR 439 decision 14). A result, a log or a state write that arrives after the lease expired is refused with a denied audit entry. |
+| 4. Tokens and late messages after a node loss | The refusal of a token whose lease expired stays, and it is not a revocation (ADR 439 decision 14). A log or a state write that arrives after the lease expired is refused with a denied audit entry. The signed result is accepted until the stored deadline, if it belongs to the claim that started the step and no other runner took the claim (ADR 439 decision 16). |
 | 5. The pod UID and the limits of the helper | This change owns them (lead). The change that creates the pod for a claim records the UID of the Job and of the pod on the claim. The coordinator refuses a Job under the claim name with another owner, another UID, or other values of `parallelism`, `completions` and `backoffLimit`. The design rules 4 to 6 give the limits of the helper and the entry of a refusal outside a session. |
 | 6. The start of the wait | The wait starts when the lease of the claim expires. The server stores the deadline on the job (ADR 439 decision 6). |
 | 7. The authentication of the result | Main has the protocol: the session key of the operation signs the finish request, and the server binds the key to the operation and the claim token. The server accepts one finish. This change adds the recorded pod UID to that binding. |
-| 8. The release of the lock | OpenTofu: the force-unlock with `unit:write-forced` (ADR 239). Pulumi: the cancel of the update. Main asks for `unit:write` and writes only a log line for it. This change adds the audit entry. The action for an unknown outcome waits for an answer. The audited event of each tool clears both banners. |
+| 8. The release of the lock | OpenTofu: the force-unlock with `unit:write-forced` (ADR 239). Pulumi: the cancel of the update. Main asks for `unit:write` and writes only a log line for it. This change adds the audit entry, and asks for `unit:write-forced` when the outcome is unknown (ADR 439 decision 17). The audited event of each tool clears both banners. |
 | 9. The order after a failed plan | End the claim, release its lock, then allow a new run (ADR 439 decision 8). |
-| 10. The limits of the grace | Exactly 30 seconds and exactly 30 minutes are valid (ADR 439 decision 10). |
+| 10. The limits of the grace | Exactly 30 seconds and exactly 30 minutes are valid. The grace replaces both values of ADR 134 decision 9, and the claim ends at the grace plus 2 minutes (ADR 439 decisions 9 and 10). |
 
 ## Out of scope
 

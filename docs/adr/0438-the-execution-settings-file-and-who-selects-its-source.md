@@ -43,7 +43,12 @@ which step can use this identity.
 6. **Who selects (owner, 21 December 2026).** The action `unit:manage` sets the
    source of the execution settings, the pinned branch and the preview mode.
    The source of the rules needs a stronger action, because that choice decides
-   who writes the rules.
+   who writes the rules. The lead gave the other actions on 21 December 2026:
+   - The source of the execution settings and the pinned branch also need
+     `unit:define-steps`. They decide which commands run, as custom steps do
+     (ADR 101 decision 8).
+   - The source of the rules needs `namespace:manage-gates`.
+   - A refusal names the missing action.
 7. **The move of stored steps (owner, 19 and 21 December 2026).** The server
    refuses the start of an operation if the unit stores custom steps and selects
    another source. The refusal gives one command that moves the steps into a
@@ -65,5 +70,5 @@ which step can use this identity.
   step (ADR 134 decision 7).
 - A stored profile with an execution block above the limit cannot exist, so a
   start does not fail because of the size of a profile.
-- The action for the source of the rules is open. No selector for that source
-  exists before the owner accepts an action.
+- A person with only `unit:manage` cannot move a unit to rules that this person
+  writes, and cannot select commands that this person writes.

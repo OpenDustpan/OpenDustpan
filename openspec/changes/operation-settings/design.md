@@ -101,8 +101,15 @@ denied, the unit, the source, the revision and the reason.
 The repository file is `.opendustpan/execution.yaml`. It has the block
 `execution` in the profile document format, with the image, the commands for
 each operation kind and the timeouts. A profile has the same block.
-The action is `unit:manage`. Before implementation, pin the port signatures,
-the status codes, the audit fields and the storage changes in this section. Keep new state under the namespace fence. Never wait for a
+The source of the execution settings and the pinned branch need `unit:manage`
+and `unit:define-steps`. The preview mode needs `unit:manage`. The source of the
+rules needs `namespace:manage-gates`. The move command needs `profile:write` on
+the target profile, and `unit:manage` and `unit:define-steps` on the unit. The
+write of an execution block in a profile needs `profile:write`, as on main.
+
+Before implementation, pin the port signatures, the status codes, the audit
+fields and the storage changes in this section. Keep new state under the
+namespace fence. Never wait for a
 peer installation. Refuse missing evidence before any side effect.
 
 Publish the resolution contract before operation-preview and operation-job.

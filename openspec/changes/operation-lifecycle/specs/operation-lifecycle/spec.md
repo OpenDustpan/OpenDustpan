@@ -20,7 +20,7 @@ The system SHALL report a failed operation with the tool exit status.
 
 #### Scenario: Success without evidence
 
-- **WHEN** the helper reports success and the result, the log closure or the termination evidence is missing or disagrees
+- **WHEN** the helper reports success and the signed result is missing, or the termination evidence disagrees with the result
 - **THEN** the system must refuse success and write an audit entry with the outcome denied
 
 ### Requirement: Duplicate pod
@@ -73,6 +73,21 @@ The system SHALL report an unknown outcome, keep the state lock and prevent repl
 
 - **WHEN** the cleanup fails after the signed result arrived
 - **THEN** the system must keep the recorded outcome and record the failure
+
+#### Scenario: Logs fail after the result
+
+- **WHEN** the signed result arrived and the logs did not close
+- **THEN** the system must keep the recorded outcome and show that the logs are incomplete
+
+#### Scenario: Release without the action
+
+- **WHEN** a caller without `unit:write-forced` releases the lock of an unknown outcome
+- **THEN** the system must refuse the release, name the missing action and write an audit entry with the outcome denied
+
+#### Scenario: Result after the lease
+
+- **WHEN** the lease expired and the signed result of the claim that started the step arrives before the stored deadline
+- **THEN** the system must accept the result only if no other runner took the claim
 
 #### Scenario: Plan on a lost node
 

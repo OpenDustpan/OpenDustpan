@@ -119,3 +119,12 @@ The system SHALL check the pinned file at the boundary, as it checks a proposed 
 
 - **WHEN** the pinned file is above the size limit or has an unknown field
 - **THEN** the system must refuse the start and write an audit entry with the outcome denied
+
+### Requirement: Selection of a source
+
+The system SHALL require `unit:manage` and `unit:define-steps` for the source of the execution settings and the pinned branch, and `namespace:manage-gates` for the source of the rules.
+
+#### Scenario: Source selected without the action
+
+- **WHEN** a caller without one of these actions changes the choice that needs it
+- **THEN** the system must refuse the change with 403, name the missing action and write an audit entry with the outcome denied
