@@ -448,6 +448,56 @@ func TestCanReadUnitReadDenialAction(t *testing.T) {
 	t.Fatal("the row of the unit read check is missing from the table")
 }
 
+// TestCanReadServiceTokenWarning checks that a principal reads a warning about
+// a service token only with the permission to list the tokens, and that the
+// denial names that permission.
+func TestCanReadServiceTokenWarning(t *testing.T) {
+	t.Parallel()
+
+	const (
+		read   = "alice|namespace:read|shop"
+		tokens = "alice|namespace:manage-principal-tokens|shop"
+	)
+
+	alice := testPrincipal()
+	alice.ID, alice.Subject, alice.Kind = "prn-alice", "alice", principal.KindPerson
+
+	n := readerNotification(notify.NewNamespaceScope("ns-shop-2", "shop"), "shop")
+	n.Type, n.ObjectID = notify.ServiceTokenExpiryWarning, "ns-shop-2"
+
+	for name, tc := range map[string]struct {
+		allow  map[string]bool
+		want   bool
+		denied string
+	}{
+		"both permissions": {map[string]bool{read: true, tokens: true}, true, ""},
+		"read only":        {map[string]bool{read: true}, false, "namespace:manage-principal-tokens"},
+		"tokens only":      {map[string]bool{tokens: true}, false, "namespace:read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var denials stubDenials
+
+			r := newCaseReader(&readerCase{
+				name: name, id: "", principals: stubPrincipals{p: alice, err: nil},
+				namespaces: stubNamespaces{ns: liveShop(), err: nil}, authz: stubAuthz{allow: tc.allow, err: nil},
+				denials: stubDenials{entries: nil, err: nil}, n: n, want: tc.want, wantErr: nil, wantActor: "",
+				wantReason: "",
+			}, &denials)
+
+			got, err := r.CanRead(t.Context(), "prn-alice", n)
+			if got != tc.want || err != nil {
+				t.Fatalf("CanRead = %t (%v), want %t", got, err, tc.want)
+			}
+
+			if !tc.want && (len(denials.entries) != 1 || denials.entries[0].Action != tc.denied) {
+				t.Fatalf("denial entries = %+v, want one with the action %s", denials.entries, tc.denied)
+			}
+		})
+	}
+}
+
 // TestCanReadDenialEntry is the denial-entry test of the reader: each row of
 // the hostile table that refuses writes one audit entry, with the actor and
 // the reason. Remove a deny call and this test fails on that row.
