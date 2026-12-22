@@ -169,6 +169,12 @@ func (p *Proxy) forwardReserved(rw http.ResponseWriter, r *http.Request, t targe
 // exchange checks the request, sends it to the host and relays the response.
 // It returns a refusal when nothing was sent to the client yet.
 func (p *Proxy) exchange(w *statusWriter, r *http.Request, t target, pathQuery string, rec *Record) *refusal {
+	// A client below HTTP/1.1 sees the end of the connection as the end of the
+	// answer. It cannot tell an answer that the job proxy cut from a complete one.
+	if !r.ProtoAtLeast(1, 1) {
+		return newRefusal(http.StatusHTTPVersionNotSupported, ReasonBadRequest)
+	}
+
 	adm, ref := p.admit(r, t, pathQuery, rec)
 	if ref != nil {
 		return ref
@@ -491,19 +497,17 @@ func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record, mov
 		src = scan.reader(resp.Body)
 	}
 
-	rc := http.NewResponseController(w)
+	out := &emitter{w: w, rc: http.NewResponseController(w), rec: rec, moves: moves}
 	buf := make([]byte, copyChunk)
+
+	// The headers go to the client at once, and they count as progress. The host can
+	// wait before the first byte of its body.
+	out.emit(nil)
 
 	for {
 		n, err := src.Read(buf)
-		if n > 0 && !emit(w, rc, buf[:n], moves.writeLimit) {
-			rec.Reason = moves.reason()
-
-			panic(http.ErrAbortHandler)
-		}
-
 		if n > 0 {
-			moves.moved()
+			out.emit(buf[:n])
 		}
 
 		if err == nil {
@@ -527,20 +531,44 @@ func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record, mov
 	}
 }
 
-// emit writes a chunk to the client and flushes it. It returns false when the
-// client is gone, or does not take the chunk in the time limit. The connection of an
-// HTTP/2 client has other requests, so its idle limit does not end this one.
-func emit(w io.Writer, rc *http.ResponseController, b []byte, limit time.Duration) bool {
-	if !supported(rc.SetWriteDeadline(time.Now().Add(limit))) {
+// emitter writes an answer to its client.
+type emitter struct {
+	w     io.Writer
+	rc    *http.ResponseController
+	rec   *Record
+	moves *progress
+}
+
+// emit writes a chunk to the client and flushes it. The bytes count as progress. It
+// aborts the handler when the client is gone, or does not take the chunk in the time
+// limit.
+func (e *emitter) emit(b []byte) {
+	began := time.Now()
+
+	if !e.write(b) {
+		e.rec.Reason = e.moves.emitReason(began)
+
+		panic(http.ErrAbortHandler)
+	}
+
+	e.moves.moved()
+}
+
+// write writes and flushes b, and reports whether the client took it. The connection
+// of an HTTP/2 client has other requests, so its idle limit does not end this one.
+func (e *emitter) write(b []byte) bool {
+	if !supported(e.rc.SetWriteDeadline(time.Now().Add(e.moves.writeLimit))) {
 		return false
 	}
 
-	if _, err := w.Write(b); err != nil {
-		return false
+	if len(b) > 0 {
+		if _, err := e.w.Write(b); err != nil {
+			return false
+		}
 	}
 
 	// The next answer on the connection has its own limit.
-	return supported(rc.Flush()) && supported(rc.SetWriteDeadline(time.Time{}))
+	return supported(e.rc.Flush()) && supported(e.rc.SetWriteDeadline(time.Time{}))
 }
 
 // supported reports whether a call of a ResponseController worked, or is one that

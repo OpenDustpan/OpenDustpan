@@ -24,8 +24,7 @@ type progress struct {
 	timer *time.Timer
 	idle  time.Duration
 	// writeLimit is the time that a client has to take one chunk. It is longer
-	// than idle, so the watch ends a request before its write fails, and the record
-	// has the reason timeout.
+	// than idle, so the watch ends a request before its write fails.
 	writeLimit time.Duration
 	end        context.CancelCauseFunc
 	// cause returns the cause of the end of the request, or nil.
@@ -69,6 +68,17 @@ func (p *progress) reason() Reason {
 	}
 
 	return ReasonUpstreamFailed
+}
+
+// emitReason returns the reason for the record of an answer whose chunk the client
+// did not take. began is the time at which the write of the chunk began. The bytes
+// of an upload can keep the watch of the request quiet while its answer waits.
+func (p *progress) emitReason(began time.Time) Reason {
+	if time.Since(began) >= p.idle {
+		return ReasonTimeout
+	}
+
+	return p.reason()
 }
 
 // reader returns r, whose bytes count as progress.

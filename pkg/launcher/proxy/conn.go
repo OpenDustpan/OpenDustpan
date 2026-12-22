@@ -34,7 +34,8 @@ type idleConn struct {
 	idle time.Duration
 
 	mu sync.Mutex
-	// written is the time of the last byte that the connection wrote.
+	// written is the time at which the last write began, or at which it wrote its
+	// last byte.
 	written time.Time
 	// readEnd and writeEnd are the deadlines that the owner set, or the zero
 	// time.
@@ -70,8 +71,14 @@ func (c *idleConn) Write(b []byte) (int, error) {
 		return 0, err
 	}
 
+	// A write that runs has its own limit. A read must not end before it: the
+	// background read of net/http would end the request in the middle of the write.
+	c.wrote()
+
 	n, err := c.Conn.Write(b)
-	c.wrote(n)
+	if n > 0 {
+		c.wrote()
+	}
 
 	return same(n, err)
 }
@@ -120,12 +127,8 @@ func (c *idleConn) CloseWrite() error {
 	return sameErr(c.Close())
 }
 
-// wrote records that the connection wrote n bytes.
-func (c *idleConn) wrote(n int) {
-	if n <= 0 {
-		return
-	}
-
+// wrote records that a write began, or that it wrote bytes.
+func (c *idleConn) wrote() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 

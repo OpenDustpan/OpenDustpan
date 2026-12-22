@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -215,7 +216,7 @@ func TestSmallBodyReads(t *testing.T) {
 // TestSlowClientAndSlowHost checks that the bytes that a slow client takes count
 // as progress: the host then has the whole idle time for its next bytes.
 //
-// Guard under test: moved after emit.
+// Guard under test: moved in emit.
 func TestSlowClientAndSlowHost(t *testing.T) {
 	t.Parallel()
 
@@ -233,12 +234,13 @@ func TestSlowClientAndSlowHost(t *testing.T) {
 
 		c := dialUnbound(t, e, e.caPool())
 		send(t, c, "GET /v1/items HTTP/1.1\r\nHost: "+testHost+":"+portOf(e)+"\r\nConnection: close\r\n\r\n")
-		pause(t, slowPause)
 
 		resp, err := http.ReadResponse(newReader(c), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
+
+		pause(t, slowPause)
 
 		got, err := io.ReadAll(resp.Body)
 		if err = errors.Join(err, resp.Body.Close()); err != nil || len(got) != 2*slowPart {
@@ -250,7 +252,7 @@ func TestSlowClientAndSlowHost(t *testing.T) {
 // TestClientThatDoesNotRead checks that the client of an endpoint that does not
 // read an answer cannot hold the request.
 //
-// Guards under test: the write deadline in emit, and idleListener.
+// Guards under test: the write deadline in emitter.write, and idleListener.
 func TestClientThatDoesNotRead(t *testing.T) {
 	t.Parallel()
 
@@ -273,8 +275,8 @@ func TestClientThatDoesNotRead(t *testing.T) {
 		pause(t, slowIdle+slowPause)
 		synctest.Wait()
 
-		if len(e.sink.all()) == 0 {
-			t.Error("the request waits for a client that does not read")
+		if recs := e.sink.requestRecords(); len(recs) != 1 || recs[0].Reason != proxy.ReasonTimeout {
+			t.Errorf("records = %+v, want one with the reason timeout", recs)
 		}
 
 		<-over
@@ -331,7 +333,7 @@ func checkCutAnswer(t *testing.T) {
 // TestStreamThatIsNotRead checks that an answer that an HTTP/2 client does not read
 // ends, also when other requests use the connection of the client.
 //
-// Guard under test: the write deadline in emit.
+// Guard under test: the write deadline in emitter.write.
 func TestStreamThatIsNotRead(t *testing.T) {
 	t.Parallel()
 
@@ -410,4 +412,216 @@ func TestTunnelClientStopsReading(t *testing.T) {
 			t.Error("the tunnel waits for a client that takes no bytes")
 		}
 	})
+}
+
+// TestLateHeadersAreProgress checks that a host that sends its headers late has the
+// whole idle time for the first byte of its body.
+//
+// Guard under test: the emit of the headers in relay.
+func TestLateHeadersAreProgress(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		limits := slowLimits()
+		limits.ResponseHeaderTimeout = slowIdle
+
+		e := newPipeEnv(t, withLimits(limits), withHandler(func(w http.ResponseWriter, _ *http.Request) {
+			pause(t, slowPause)
+
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				t.Errorf("flush: %v", err)
+			}
+
+			pause(t, slowPause)
+			write(w, strings.Repeat("x", slowPart))
+		}))
+
+		c := dialUnbound(t, e, e.caPool())
+		send(t, c, "GET /v1/items HTTP/1.1\r\nHost: "+testHost+":"+portOf(e)+"\r\nConnection: close\r\n\r\n")
+
+		resp, err := http.ReadResponse(newReader(c), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := io.ReadAll(resp.Body)
+		if err = errors.Join(err, resp.Body.Close()); err != nil || len(got) != slowPart {
+			t.Errorf("the client got %d bytes, %v; want %d", len(got), err, slowPart)
+		}
+	})
+}
+
+// TestIdleConnReadWaitsForAWrite checks that a read does not end while a write runs.
+// The write began a pause after the read, and the peer takes its bytes after the time
+// at which the read alone would end.
+//
+// Guards under test: wrote before and after the write in idleConn.
+func TestIdleConnReadWaitsForAWrite(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r := newIdleRead(t)
+
+		pause(t, slowPause)
+
+		sent := make(chan error, 1)
+
+		go func() {
+			_, err := r.conn.Write([]byte("x"))
+			sent <- err
+		}()
+
+		pause(t, slowPause)
+		synctest.Wait()
+
+		if len(r.ended) != 0 {
+			t.Errorf("the read ended with %v during a write", <-r.ended)
+		}
+
+		if _, err := io.ReadFull(r.peer, make([]byte, 1)); err != nil {
+			t.Errorf("the peer: %v", err)
+		}
+
+		if err := <-sent; err != nil {
+			t.Errorf("the write = %v", err)
+		}
+
+		// The peer took the byte at the end of the write, so the time starts there.
+		pause(t, slowPause)
+		synctest.Wait()
+
+		if len(r.ended) != 0 {
+			t.Errorf("the read ended with %v after a write", <-r.ended)
+		}
+
+		r.shut(t)
+	})
+}
+
+// TestUploadDoesNotHideAnUnreadAnswer checks the reason of an answer that the client
+// does not read while it still sends the body of its request, a part in each pause.
+//
+// Guard under test: emitReason.
+func TestUploadDoesNotHideAnUnreadAnswer(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newPipeEnv(t, withLimits(slowLimits()), withHandler(readAndAnswer(t)))
+
+		client := e.client(t, http2)
+		client.Timeout = 0
+
+		body, upload := io.Pipe()
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, e.base()+"/v1/large", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var sender sync.WaitGroup
+		defer sender.Wait()
+
+		sender.Go(func() { sendSlowly(t, upload) })
+
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		pause(t, slowIdle+slowPause)
+		synctest.Wait()
+
+		if recs := e.sink.requestRecords(); len(recs) != 1 || recs[0].Reason != proxy.ReasonTimeout {
+			t.Errorf("records = %+v, want one with the reason timeout", recs)
+		}
+
+		if err = errors.Join(resp.Body.Close(), body.Close()); err != nil {
+			t.Logf("close: %v", err)
+		}
+	})
+}
+
+// readAndAnswer returns a host that reads the body and sends a large answer at the
+// same time.
+func readAndAnswer(t *testing.T) http.HandlerFunc {
+	t.Helper()
+
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body sync.WaitGroup
+		defer body.Wait()
+
+		body.Go(func() {
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				t.Logf("read the body: %v", err)
+			}
+		})
+
+		largeAnswer(w, r)
+	}
+}
+
+// sendSlowly writes one byte each minute, until the reader is gone.
+func sendSlowly(t *testing.T, w io.Writer) {
+	t.Helper()
+
+	for range slowParts {
+		if _, err := w.Write([]byte("x")); err != nil {
+			return
+		}
+
+		pause(t, time.Minute)
+	}
+}
+
+// TestOldProtocolIsRefused checks that the job proxy refuses a request below HTTP/1.1
+// for each kind of listener, before the host sees it.
+//
+// Guard under test: the protocol check in exchange.
+func TestOldProtocolIsRefused(t *testing.T) {
+	t.Parallel()
+
+	dialPlain := func(t *testing.T, e *env) net.Conn {
+		t.Helper()
+
+		c, err := e.pipe.dial(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return c
+	}
+
+	for name, tt := range map[string]struct {
+		rules  func(int) string
+		dial   func(t *testing.T, e *env) net.Conn
+		target string
+	}{
+		"endpoint": {endpointRules, dialEndpoint, ""},
+		"inspect":  {defaultRules, dialInspect, ""},
+		"plain":    {defaultRules, dialPlain, "http://" + testHost},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			e := newPipeEnv(
+				t,
+				withRules(tt.rules),
+				withLimits(slowLimits()),
+				withHandler(
+					func(http.ResponseWriter, *http.Request) { t.Errorf("%s: the host got the request", name) },
+				),
+			)
+
+			c := tt.dial(t, e)
+			send(t, c, "GET "+tt.target+"/v1/items HTTP/1.0\r\nHost: "+testHost+":"+portOf(e)+"\r\n\r\n")
+
+			if got := <-statusLater(c); got != http.StatusHTTPVersionNotSupported {
+				t.Errorf("%s: HTTP/1.0 = %d, want 505", name, got)
+			}
+
+			synctest.Wait()
+
+			if recs := e.sink.requestRecords(); len(recs) != 1 || recs[0].Reason != proxy.ReasonBadRequest {
+				t.Errorf("%s: records = %+v, want one with the reason bad-request", name, recs)
+			}
+		})
+	}
 }
