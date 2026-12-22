@@ -1,0 +1,105 @@
+// Package jobwritestest holds the conformance suite of the port that answers
+// whether a job may write the state of a unit, and adapters of the port for
+// tests. The state service of each tool has such a port with its own ID type.
+package jobwritestest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/identity"
+)
+
+// suiteJob is the job of the suite.
+const suiteJob = "job-a"
+
+// Port answers whether the job jobID may write the state of the unit id.
+type Port[ID ~string] interface {
+	CheckStateWrite(ctx context.Context, jobID string, id ID) error
+}
+
+// Job is the job that an adapter must know in one case of the suite.
+type Job[ID ~string] struct {
+	// ID is the ID of the job.
+	ID string
+	// Holds is the unit that the job holds.
+	Holds ID
+	// PassedApply reports whether the current phase passed change.apply.
+	PassedApply bool
+	// Ended reports whether the job ended.
+	Ended bool
+	// Canceling reports whether a cancel of the job runs.
+	Canceling bool
+}
+
+// AnyJob is a Port that lets each job write. It is for a test
+// of a rule that is not the job model.
+type AnyJob[ID ~string] struct{}
+
+// CheckStateWrite implements Port.
+func (AnyJob[ID]) CheckStateWrite(context.Context, string, ID) error { return nil }
+
+// Jobs is a Port in memory. It knows the jobs that it holds.
+type Jobs[ID ~string] []Job[ID]
+
+// CheckStateWrite implements Port.
+func (w Jobs[ID]) CheckStateWrite(_ context.Context, jobID string, id ID) error {
+	for _, j := range w {
+		if jobID != "" && id != "" && j.ID == jobID && j.Holds == id && j.PassedApply && !j.Ended {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: the job writes no state", identity.ErrDenied)
+}
+
+// RunSuite checks the contract of the port. newPort returns an adapter that
+// knows only the job j.
+func RunSuite[ID ~string](t *testing.T, newPort func(t *testing.T, j Job[ID]) Port[ID]) {
+	t.Helper()
+
+	held, other := ID("unit-held"), ID("unit-other")
+
+	apply := Job[ID]{ID: suiteJob, Holds: held, PassedApply: true, Ended: false, Canceling: false}
+	plan, ended, canceling, noUnit := apply, apply, apply, apply
+	plan.PassedApply = false
+	ended.Ended = true
+	canceling.Canceling = true
+	noUnit.Holds = ""
+
+	tests := []struct {
+		name    string
+		job     Job[ID]
+		ask     string
+		id      ID
+		allowed bool
+	}{
+		{name: "an apply phase writes its unit", job: apply, ask: suiteJob, id: held, allowed: true},
+		{name: "a canceling apply phase writes its unit", job: canceling, ask: suiteJob, id: held, allowed: true},
+		{name: "a plan phase writes nothing", job: plan, ask: suiteJob, id: held, allowed: false},
+		{name: "a job writes no other unit", job: apply, ask: suiteJob, id: other, allowed: false},
+		{name: "a job that ended writes nothing", job: ended, ask: suiteJob, id: held, allowed: false},
+		{name: "an unknown job writes nothing", job: apply, ask: "job-b", id: held, allowed: false},
+		{name: "an empty job ID writes nothing", job: apply, ask: "", id: held, allowed: false},
+		{name: "a blank job ID writes nothing", job: apply, ask: " \t", id: held, allowed: false},
+		{name: "an empty unit ID matches no unit", job: noUnit, ask: suiteJob, id: "", allowed: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := newPort(t, tc.job).CheckStateWrite(t.Context(), tc.ask, tc.id)
+
+			if tc.allowed && err != nil {
+				t.Fatalf("CheckStateWrite() = %v, want nil", err)
+			}
+
+			if !tc.allowed && !errors.Is(err, identity.ErrDenied) {
+				t.Fatalf("CheckStateWrite() = %v, want identity.ErrDenied", err)
+			}
+		})
+	}
+}

@@ -80,6 +80,12 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 				Ref: "", RefProtected: false, EventSource: "",
 			}
 		}
+	case "mixed":
+		// A subject source with a fault: a job claim with another credential.
+		s.Job = &gate.JobClaim{
+			Job: "42", Phase: "apply", PassedApply: true, Units: []identity.Object{p42Unit()},
+			Ref: "", RefProtected: false, EventSource: "",
+		}
 	case "glass":
 		s.BreakGlassAccount = true
 	case "stale":
@@ -88,6 +94,16 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 	}
 
 	return s, nil
+}
+
+// p42Unit is the unit that the job 42 of the test subjects holds.
+func p42Unit() identity.Object {
+	obj, err := identity.UnitObject("opentofu", "acme", "web")
+	if err != nil {
+		panic(err)
+	}
+
+	return obj
 }
 
 // swFences gives the fence of the namespaces of the test service.
