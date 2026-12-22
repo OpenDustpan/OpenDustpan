@@ -258,12 +258,21 @@ type ChainChange struct {
 // an end entry but before the stored state changes writes no hash, because
 // the last entry is an end entry. A scope without entries gets no entry:
 // its first entry starts the chain, or comes after the chain went off. A
-// second start entry does no harm, because its digest covers the first.
+// second start entry does no harm, because its digest covers the first. When
+// another approved change came after the start of the run, the next store of the
+// record returns ErrChainRecordChanged and changes nothing.
 func MigrateChain(
 	ctx context.Context, store ChainStore, fences []namespace.Fence, change ChainChange,
 ) error {
+	started, err := store.ChainRecord(ctx)
+	if err != nil {
+		return fmt.Errorf("read audit chain state: %w", err)
+	}
+
+	m := migration{store: store, change: change, started: started}
+
 	if change.To == ChainStateOn {
-		if err := storeMigration(ctx, store, change, true); err != nil {
+		if err := m.save(ctx, true); err != nil {
 			return err
 		}
 	}
@@ -274,22 +283,56 @@ func MigrateChain(
 		}
 	}
 
-	return storeMigration(ctx, store, change, false)
+	return m.save(ctx, false)
 }
 
-// storeMigration stores the record of change with the wait pending. It keeps
-// EnteredMaintenance and LogReplaced of the record that it replaces, so a
-// mark that another writer sets while the migration runs is not lost.
-func storeMigration(ctx context.Context, store ChainStore, change ChainChange, pending bool) error {
-	_, err := UpdateChainRecord(ctx, store, func(rec ChainRecord) (ChainRecord, error) {
-		return ChainRecord{
-			ChangedAt: change.At, ChangedBy: change.By, State: change.To, Pending: pending,
-			EnteredMaintenance: rec.EnteredMaintenance,
-			MigratingAt:        time.Time{}, LogReplaced: rec.LogReplaced,
-		}, nil
+// migration is one run of MigrateChain: its change, and the record that it read
+// before its first write.
+type migration struct {
+	store   ChainStore
+	change  ChainChange
+	started ChainRecord
+}
+
+// save stores the record of the change with the wait pending. It keeps
+// EnteredMaintenance and LogReplaced of the record that it replaces, so a mark
+// that another writer sets while the migration runs is not lost.
+//
+// It decides from the record that it reads. The state, its time and its person
+// must be those of the start of the run or those of the change. Else another
+// approved change came after this one, and save returns ErrChainRecordChanged
+// and stores nothing.
+//
+// Defense in depth: the durable operation ends the context of a worker before
+// its claim expires. This check stays so that a worker that was stopped for a
+// long time and then continues cannot store an old state. It does not rely on
+// the claim.
+func (m migration) save(ctx context.Context, pending bool) error {
+	change := m.change
+	next := ChainRecord{
+		ChangedAt: change.At, ChangedBy: change.By, State: change.To, Pending: pending,
+		EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
+	}
+
+	_, err := UpdateChainRecord(ctx, m.store, func(rec ChainRecord) (ChainRecord, error) {
+		if !sameChange(rec, m.started) && !sameChange(rec, next) {
+			return rec, fmt.Errorf("the migration of %s is not the last change: %w",
+				change.At.UTC().Format(time.RFC3339), ErrChainRecordChanged)
+		}
+
+		saved := next
+		saved.EnteredMaintenance, saved.LogReplaced = rec.EnteredMaintenance, rec.LogReplaced
+
+		return saved, nil
 	})
 
 	return err
+}
+
+// sameChange reports whether a and b are records of the same approved change:
+// the same state, person and time. The stores keep times to the millisecond.
+func sameChange(a, b ChainRecord) bool {
+	return a.State == b.State && a.ChangedBy == b.ChangedBy && a.ChangedAt.UnixMilli() == b.ChangedAt.UnixMilli()
 }
 
 // migrateScope writes the start or the end entry of change in the scope of

@@ -100,6 +100,9 @@ type Store struct {
 	// snapshotBegin is the statement that starts a snapshot read: BEGIN, then
 	// the lock that makes the read wait for a restore swap (see inSnapshotTx).
 	snapshotBegin string
+	// swapShareLock is the statement that takes the swap lock in shared form
+	// (see inSwapSharedTx).
+	swapShareLock string
 	// beforeLockDelete, when set, runs in the removal of a manual lock between
 	// the read of the lock and the delete, inside the transaction. Tests change
 	// the lock there to reach the changed-lock check. Nil in production.
@@ -284,6 +287,7 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 		swapBeforeLockHook:  nil,
 		betweenProfileReads: atomic.Pointer[func()]{},
 		snapshotBegin:       snapshotBeginQuery(liveSchemaName(cfg.ConnConfig.RuntimeParams["search_path"])),
+		swapShareLock:       swapShareLockQuery(liveSchemaName(cfg.ConnConfig.RuntimeParams["search_path"])),
 		beforeLockDelete:    nil,
 		afterSequenceCheck:  nil,
 		stateLockWait:       0,
@@ -1348,6 +1352,21 @@ func (s *Store) inMinimumTx(ctx context.Context, fn func(q *db.Queries) error) e
 	return s.runTx(ctx, fn, func(tx pgx.Tx) error { return s.checkTxMinimum(ctx, tx) })
 }
 
+// inSwapSharedTx is inMinimumTx with the swap lock in ACCESS SHARE mode as the
+// first lock of the transaction, as a snapshot read takes it. A control write
+// of a row that the swap of a restore copies uses it: the swap and the write
+// never overlap. A lock on the row or on its table is not enough, because a
+// write that waited for it can still name the table that the swap replaced.
+func (s *Store) inSwapSharedTx(ctx context.Context, fn func(q *db.Queries) error) error {
+	return s.runTx(ctx, fn, func(tx pgx.Tx) error {
+		if _, err := statementOf(s.swapShareLock).exec(ctx, tx); err != nil {
+			return fmt.Errorf("wait for a restore swap: %w", err)
+		}
+
+		return s.checkTxMinimum(ctx, tx)
+	})
+}
+
 // writeTxOptions returns the options of a write transaction: READ COMMITTED,
 // READ WRITE. The transaction pins the level, so a server default of REPEATABLE
 // READ does not change it. A write takes a lock first (the shared write lock,
@@ -1550,8 +1569,13 @@ func (s *Store) snapshotOptions() pgx.TxOptions {
 // statement fails (for example, the context ends while it waits for a swap),
 // pgx closes the connection and does not roll it back. The read fails closed.
 func snapshotBeginQuery(live string) string {
-	return "BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ; " +
-		"LOCK TABLE " + swapLockTable(live) + " IN ACCESS SHARE MODE"
+	return "BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ; " + swapShareLockQuery(live)
+}
+
+// swapShareLockQuery returns the statement that takes the swap lock of the live
+// schema live in ACCESS SHARE mode. It conflicts only with the lock of the swap.
+func swapShareLockQuery(live string) string {
+	return "LOCK TABLE " + swapLockTable(live) + " IN ACCESS SHARE MODE"
 }
 
 // SQLSTATE codes of a transaction that PostgreSQL ended to resolve a

@@ -28,6 +28,18 @@ When another instance changed the audit chain record after the read of a start, 
 - **WHEN** one instance notes that the chain entered maintenance mode while another instance notes that a change waits
 - **THEN** the record holds both notes
 
+#### Scenario: A cleared note and a wait at the same time
+- **WHEN** an instance left maintenance mode and clears the note, and another instance notes before the write that a change waits
+- **THEN** the record keeps the wait and the note of maintenance mode
+
+#### Scenario: A migration that continues after a later change
+- **WHEN** the worker of a migration stops before its last write, and a later approved change ends before the worker continues
+- **THEN** the migration ends with `audit.ErrChainRecordChanged`, and the record holds the later change
+
+#### Scenario: The swap of a restore and a write
+- **WHEN** an instance writes the record while the swap of a restore runs
+- **THEN** the write is in the record after the swap, or it returns `audit.ErrChainRecordChanged`
+
 #### Scenario: A migration and a mark
 - **WHEN** a mark of maintenance mode or of a replaced log is stored while a migration runs
 - **THEN** the record after the migration holds the new state and the mark
@@ -38,7 +50,7 @@ When another instance changed the audit chain record after the read of a start, 
 
 ### Requirement: Each audit entry has a byte limit
 
-The store SHALL refuse an entry with a text field over the byte limit of the field with `audit.ErrInvalidEntry`, before it writes a row. Each text field that a writer sets SHALL have a limit, so a complete entry has one.
+The store SHALL refuse an entry with a text field over the byte limit of the field with `audit.ErrInvalidEntry`, before it writes a row. Each text field that a writer sets SHALL have a limit.
 
 #### Scenario: Each field one byte over its limit
 - **WHEN** a writer appends an entry with one text field one byte over its limit

@@ -190,3 +190,34 @@ func TestStartFailsClosedWhenEachWriteLoses(t *testing.T) {
 
 	checkRecord(t, chain, raceRecord(audit.ChainStateOn, ""))
 }
+
+// TestClearedNoteKeepsTheWaitOfAnotherInstance clears the maintenance note
+// after this instance left maintenance mode. Before the write, another
+// instance sets a wait and enters maintenance mode for it. The wait and its
+// note must stay, or no instance leaves maintenance mode later.
+func TestClearedNoteKeepsTheWaitOfAnotherInstance(t *testing.T) {
+	t.Parallel()
+
+	noted := raceRecord(audit.ChainStateOn, "")
+	noted.EnteredMaintenance = true
+
+	waiting := noted
+	waiting.Pending = true
+
+	chain, racing := newRacingChain(t, audit.ChainOn, noted, waiting)
+
+	got, err := chain.clearMaintenanceNote(t.Context())
+	if err != nil {
+		t.Fatalf("clear the maintenance note: %v", err)
+	}
+
+	if racing.swaps == 0 {
+		t.Fatal("the clear tried no write, so the test proves no race")
+	}
+
+	if got != waiting {
+		t.Fatalf("returned record = %+v, want the wait of the other instance %+v", got, waiting)
+	}
+
+	checkRecord(t, chain, waiting)
+}
