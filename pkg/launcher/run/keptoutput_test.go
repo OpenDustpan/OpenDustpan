@@ -137,7 +137,13 @@ func TestACancelEndsTheProgram(t *testing.T) {
 		}
 
 		return answer(
-			200, &protocol.RenewResponse{ExpiresAt: time.Time{}, Lease: 0, Canceled: true, SessionOpen: false},
+			200,
+			&protocol.RenewResponse{
+				ExpiresAt:   time.Time{},
+				Lease:       protocol.FromStd(time.Minute),
+				Canceled:    true,
+				SessionOpen: false,
+			},
 		)
 	}
 
