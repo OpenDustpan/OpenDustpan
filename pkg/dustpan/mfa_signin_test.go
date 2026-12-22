@@ -438,7 +438,8 @@ func TestServerRefusesRequireForAll(t *testing.T) {
 	st, blobs, authn := requireServerPorts(t)
 
 	_, err := dustpan.NewServer(append(fullServerOptions(t, st, blobs, authn), dustpan.WithSettings(
-		st.SettingStore(), nil, settingtest.StaticMap{mfa.SettingRequireForAll: settingtest.File("true")}))...)
+		st.SettingStore(), nil, settingtest.StaticMap{mfa.SettingRequireForAll: settingtest.File("true")},
+	))...)
 	if !errors.Is(err, dustpan.ErrInvalidOption) || !strings.Contains(err.Error(), mfa.SettingRequireForAll) {
 		t.Errorf("NewServer with a static value = %v, want ErrInvalidOption that names the setting", err)
 	}
