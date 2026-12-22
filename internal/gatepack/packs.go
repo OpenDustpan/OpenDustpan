@@ -2,6 +2,7 @@
 package gatepack
 
 import (
+	"errors"
 	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -34,6 +35,37 @@ func List() ([]Pack, error) {
 		return nil, err
 	}
 	return []Pack{p}, nil
+}
+
+// ErrNotFound reports an ID that no shipped pack has.
+var ErrNotFound = errors.New("no such starter pack")
+
+// Find returns a fresh copy of the shipped pack id, or ErrNotFound.
+func Find(id string) (Pack, error) {
+	packs, err := List()
+	if err != nil {
+		return Pack{}, err
+	}
+	for i := range packs {
+		if packs[i].ID == id {
+			return packs[i], nil
+		}
+	}
+	return Pack{}, ErrNotFound
+}
+
+// GateAt returns the gate of the pack as a new gate of scope. It returns
+// gate.ErrInvalid for a pack that Validate refuses.
+//
+// Defense in depth: List refuses such a pack too. This check does not rely on
+// it, so a pack that comes another way cannot install a gate in enforce mode.
+func (p *Pack) GateAt(scope gate.Scope) (gate.Gate, error) {
+	if err := p.Validate(); err != nil {
+		return gate.Gate{}, err
+	}
+	g := p.File.Gate
+	g.Scope = scope
+	return g, nil
 }
 
 // Validate accepts only the shipped wording and evaluate mode. An exact

@@ -2455,11 +2455,19 @@ func (s *Store) ListBackups(ctx context.Context) ([]backup.Record, error) {
 // error of the operation. Open does not call it: a reconnect must preserve
 // running rows, which the conformance suite replays.
 func (s *Store) FailEndedBackups(ctx context.Context, endedAt time.Time) (int, error) {
-	n, err := s.queries.FailEndedBackups(ctx, db.FailEndedBackupsParams{
-		Fallback:  backup.EndedWithoutFinishText,
-		EndedAtMs: backupEndedAt(endedAt),
-		Prefix:    backup.OperationKeyPrefix,
-		Kind:      string(backup.OperationKind),
+	var n int64
+
+	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
+		var err error
+
+		n, err = q.FailEndedBackups(ctx, db.FailEndedBackupsParams{
+			Fallback:  backup.EndedWithoutFinishText,
+			EndedAtMs: backupEndedAt(endedAt),
+			Prefix:    backup.OperationKeyPrefix,
+			Kind:      string(backup.OperationKind),
+		})
+
+		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("fail ended backups: %w", err)
