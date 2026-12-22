@@ -112,9 +112,10 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 70: Act-as reach, identity provider groups and break-glass accounts** (not owner-tagged).
 
-- Decisions that apply: 11 (changed), 12 (extended), 14 (extended), 18 (current), 21 (extended).
+- Decisions that apply: 11 (changed), 12 (extended), 14 (extended), 18 (current), 21 (extended), 22 (extended).
 - Changed by: ADR 142 changes decision 26; ADR 142 extends decision 13; ADR 210 changes; ADR 216 changes decisions 11, 23, 24 and 28; ADR 222 extends decisions 16, 17 and 23; ADR 227 extends decisions 16, 17 and 23; ADR 245 changes decisions 26 and 27; ADR 306 changes decisions 24, 25 and 26; ADR 306 extends decision 21; ADR 320 extends decision 12; ADR 321 extends decision 19; ADR 332 extends decisions 12, 14, 16 and 22; ADR 354 changes decision 13; ADR 369 changes decision 9; ADR 372 changes; ADR 388 changes decision 6; ADR 403 extends decision 24. Chain to the end: ADR 142, ADR 210, ADR 216, ADR 222, ADR 227, ADR 245, ADR 306, ADR 320, ADR 321, ADR 332, ADR 354, ADR 369, ADR 372, ADR 388, ADR 403, ADR 149, ADR 297, ADR 247, ADR 286, ADR 273, ADR 393, ADR 407, ADR 335, ADR 351, ADR 411, ADR 301, ADR 339, ADR 373, ADR 385, ADR 390, ADR 295, ADR 425, ADR 397, ADR 376, ADR 402, ADR 406, ADR 370, ADR 378, ADR 333, ADR 420, ADR 391, ADR 409, ADR 412, ADR 413, ADR 377, ADR 395, ADR 417, ADR 418, ADR 431, ADR 394, ADR 426, ADR 424, ADR 410, ADR 433.
 - Current rule: this ADR, with ADR 142, 210, 216, 222, 227, 245, 306, 320, 321, 332, 354, 369, 372, 388, 403.
+- Quote: "Each change raises an alert."
 - Quote: "Each membership records its source."
 - Quote: "The identity provider cannot add a member to a protected group."
 - Quote: "Decisions 13 to 17 and 19 to 21 apply in the same way to a SCIM change and to a group claim at sign-in."

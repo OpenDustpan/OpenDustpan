@@ -24,6 +24,30 @@ If a PATCH changes the directory URL of a stored provider, then the server SHALL
 - **WHEN** a PATCH names another URL
 - **THEN** the server answers 409, names the rebind route and keeps the record
 
+### Requirement: Fix the subject attribute
+
+If a PATCH changes the subject attribute of a stored provider, then the server SHALL refuse the change with 409. If the static provider ID names another subject attribute than the recorded one, then the server SHALL refuse to start. Each person would get a new subject, and the old principal would lose its owner.
+
+#### Scenario: PATCH of the subject attribute
+- **WHEN** a PATCH changes `entryUUID` to `objectGUID`
+- **THEN** the server answers 409 and keeps the record
+
+#### Scenario: Static provider with another subject attribute
+- **WHEN** the server recorded `entryUUID` for the static provider ID and starts with `--ldap-subject objectGUID`
+- **THEN** the server refuses to start and names both values
+
+### Requirement: Alert on a provider change
+
+When a create, a change, a disable, a delete or a rebind of an LDAP provider succeeds, the server SHALL raise an alert that names the caller and the provider.
+
+#### Scenario: Rebind raises an alert
+- **WHEN** a rebind succeeds
+- **THEN** the server stores one alert in the transaction of the rebind
+
+#### Scenario: Change raises an alert
+- **WHEN** a PATCH of the user filter succeeds
+- **THEN** the server stores one alert in the transaction of the change
+
 ### Requirement: Delete or disable a provider
 
 While a principal has a subject of a stored LDAP provider, the server SHALL refuse the delete of the provider with 409. When a site administrator disables a stored LDAP provider, the server SHALL end the sessions of the provider. This requirement is provisional until the project owner answers open question 1.
@@ -263,6 +287,14 @@ When a site administrator with the action `server:manage-sign-in` calls `POST /a
 #### Scenario: Lost record restored
 - **WHEN** the server runs without the LDAP flags and the rebind route is called for an ID that has principals and no recorded URL
 - **THEN** the server records the URL and the next start with that URL succeeds
+
+#### Scenario: Provider of another mode
+- **WHEN** the rebind route is called for an ID whose record or stored provider is not an LDAP provider
+- **THEN** the server answers 409 and changes no record
+
+#### Scenario: Lost record with no proof of the mode
+- **WHEN** the rebind route is called for an ID that has principals, no record and no stored provider, and a principal of the ID did not come from an LDAP sign-in
+- **THEN** the server answers 409, because the principals can belong to another identity provider
 
 #### Scenario: Audit content
 - **WHEN** the rebind succeeds
