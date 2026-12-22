@@ -375,7 +375,9 @@ func (s *Service) MakeDefault(
 // installation-level app it reads the map at each call, and refuses with an
 // error that wraps ErrAuth when the map does not assign the installation to
 // ns or cannot be read. The refusal is audited and counted, and no older
-// credential applies. The API address and the app ID come from the registration
+// credential applies. When a read of the map or of the registration failed, the
+// error wraps ErrUnavailable too, so that a caller can tell that a retry can help. The API address and the app ID come
+// from the registration
 // and never from the connection. e is the entry of the caller for the audit
 // of a refusal.
 //
@@ -396,14 +398,14 @@ func (s *Service) Open(ctx context.Context, e audit.Entry, ns namespace.Name, id
 	if assignErr := s.requireAssigned(ctx, rec.InstallationID, ns); assignErr != nil {
 		s.refuse(ctx, e, rec, ReasonInstallationNotAssigned)
 
-		return nil, fmt.Errorf("%w: %w", ErrAuth, ErrInstallationNotAssigned)
+		return nil, openRefusal(ErrInstallationNotAssigned, assignErr)
 	}
 
 	reg, err := s.store.GetRegistration(ctx, rec.Kind)
 	if err != nil {
 		s.refuse(ctx, e, rec, ReasonNoRegistration)
 
-		return nil, fmt.Errorf("%w: %w", ErrAuth, ErrNoRegistration)
+		return nil, openRefusal(ErrNoRegistration, err)
 	}
 
 	// Defense in depth: the store checks the digest when it reads the
@@ -418,6 +420,16 @@ func (s *Service) Open(ctx context.Context, e audit.Entry, ns namespace.Name, id
 	}
 
 	return s.openWith(ctx, e, rec, &reg)
+}
+
+// openRefusal returns the refusal of Open for the reason want. cause is the
+// error of the read. Its text can come from the database, so it stays out.
+func openRefusal(want, cause error) error {
+	if errors.Is(cause, want) {
+		return fmt.Errorf("%w: %w", ErrAuth, want)
+	}
+
+	return fmt.Errorf("%w: %w: %w", ErrAuth, want, ErrUnavailable)
 }
 
 // Check opens the connection id of ns, calls the Git host and returns the
