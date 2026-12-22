@@ -123,7 +123,9 @@ func TestStateWriteUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 			refused:   true,
 		},
 		{name: "a job token under a token lock", lockToken: "tok-a", lockJob: "", caller: "bind-job-a", refused: true},
+		{name: "an access token under a job lock", lockToken: "", lockJob: "job-a", caller: "bind-token-a", refused: true},
 		{name: "a lock with no binding", lockToken: "", lockJob: "", caller: "bind-token-b", refused: false},
+		{name: "a job under a lock that stores no job", lockToken: "", lockJob: "", caller: "bind-job-a", refused: false},
 	}
 
 	for _, tc := range tests {

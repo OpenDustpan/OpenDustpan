@@ -234,10 +234,12 @@ func TestRestoreOfAFreeWorkspaceReleasesItsOwnLock(t *testing.T) {
 	}
 }
 
-// TestLockWithIDForJobBindsTheJob takes the lock as the HTTP backend does for
-// the job token of job-a. The lock names the job, so job-a writes, and another
-// job or an access token of the same subject does not write, through either
-// API. It fails when the lock does not store the job.
+// TestLockWithIDForJobBindsTheJob proves that a lock with a lock ID of the
+// client, as the OpenTofu HTTP backend takes it, stores the job that took it. A
+// write of state under it needs the same job, through the declare of the
+// TFE-compatible API and through the streamed write of the HTTP backend. The
+// person who started the job still releases the lock by its ID. It fails when the
+// lock does not store the job.
 func TestLockWithIDForJobBindsTheJob(t *testing.T) {
 	t.Parallel()
 
@@ -248,51 +250,61 @@ func TestLockWithIDForJobBindsTheJob(t *testing.T) {
 		bindRow("the job that took the lock", jobA, jobA, "alice", nil),
 		bindRow("another job of the same subject", jobA, [2]string{"", "job-b"}, "alice", mismatch),
 		bindRow("an access token of the same subject", jobA, [2]string{"tok-a", ""}, "alice", mismatch),
-		// A lock that no job took keeps the subject and lock ID rules.
-		bindRow("another job under a lock of no job", [2]string{"", ""}, jobA, "alice", nil),
+		// A lock from a server that did not store the job names none, as the lock
+		// of a person does. It keeps the subject and lock ID rules, so the job
+		// that runs over the upgrade can still save its state.
+		bindRow("a job under a lock that stores no job", [2]string{"", ""}, jobA, "alice", nil),
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			const lockID = "lock-of-the-client"
-
-			lock := func(t *testing.T) fixture {
-				t.Helper()
-
-				f := newFixture(t)
-				putInCollection(f)
-
-				locked, err := f.svc.LockWithIDForJob(t.Context(), f.ws.ID, workspace.LockRequest{
-					Holder: tc.lockHolder, Reason: "apply", LockID: lockID, JobID: tc.lockJob,
-				})
-				if err != nil {
-					t.Fatalf("lock: %v", err)
-				}
-
-				if locked.Lock.JobID != tc.lockJob || locked.Lock.ID != lockID || locked.Lock.TokenID != "" {
-					t.Errorf("lock = %+v, want the ID %q, the job %q and no token", locked.Lock, lockID, tc.lockJob)
-				}
-
-				return f
-			}
-
 			allow := namespace.Overrides{Forced: true, Unlocked: true}
 
-			f := lock(t)
+			f := lockWithIDFor(t, tc)
 			_, err := f.svc.BeginStateInCollection(
 				callerContext(t, tc), f.ws.ID, "alice", newState("lin-bind", 1, "{}"),
 				authority(allow, func(workspace.Override) error { return nil }),
 			)
 			checkBindingErr(t, tc, err)
 
-			f = lock(t)
+			f = lockWithIDFor(t, tc)
 			_, err = f.svc.WriteState(
 				callerContext(t, tc), f.ws.ID,
-				workspace.StreamInput{Holder: "alice", LockID: lockID, MD5: "", ExpectCurrent: nil},
+				workspace.StreamInput{Holder: "alice", LockID: clientLockID, MD5: "", ExpectCurrent: nil},
 				streamAuthority(allow, func(workspace.Override, int64) error { return nil }),
 				strings.NewReader(`{"serial":1,"lineage":"lin-bind"}`),
 			)
 			checkBindingErr(t, tc, err)
+
+			f = lockWithIDFor(t, tc)
+			if _, err = f.svc.UnlockLock(t.Context(), f.ws.ID, clientLockID, "alice"); err != nil {
+				t.Fatalf("unlock by the lock ID: %v", err)
+			}
 		})
 	}
+}
+
+// clientLockID is a lock ID that the client of the HTTP backend chose.
+const clientLockID = "lock-of-the-client"
+
+// lockWithIDFor returns a fixture whose workspace has the lock of tc, taken as
+// the HTTP backend takes it.
+func lockWithIDFor(t *testing.T, tc bindingCase) fixture {
+	t.Helper()
+
+	f := newFixture(t)
+	putInCollection(f)
+
+	locked, err := f.svc.LockWithIDForJob(t.Context(), f.ws.ID, workspace.LockRequest{
+		Holder: tc.lockHolder, Reason: "apply", LockID: clientLockID, JobID: tc.lockJob,
+	})
+	if err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+
+	if locked.Lock.JobID != tc.lockJob || locked.Lock.ID != clientLockID || locked.Lock.TokenID != "" {
+		t.Errorf("lock = %+v, want the ID %q, the job %q and no token", locked.Lock, clientLockID, tc.lockJob)
+	}
+
+	return f
 }

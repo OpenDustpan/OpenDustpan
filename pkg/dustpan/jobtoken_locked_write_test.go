@@ -2,6 +2,7 @@ package dustpan_test
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -157,5 +158,77 @@ func TestJobTokenThatReturnsToAPlanPhaseWritesNoState(t *testing.T) {
 			status, body := e.send(t, e.token, tc.write(e))
 			checkGateAnswer(t, status, body, http.StatusForbidden)
 		})
+	}
+}
+
+// TestAnotherJobWritesNoStateUnderAJobLock takes the lock through the HTTP
+// backend with the job token of job-1, and writes state with the job token of
+// job-2. One person started both jobs, so both tokens have the subject that
+// holds the lock, and job-2 names the lock ID. Each API refuses the write as a
+// lock conflict with one denied audit entry, also after job-1 ended, and the
+// current state stays. It fails when the lock does not store job-1.
+func TestAnotherJobWritesNoStateUnderAJobLock(t *testing.T) {
+	t.Parallel()
+
+	refused := map[string]int{"opentofu http backend": http.StatusLocked, "tfe declare": http.StatusConflict}
+	lock := tofuReq("LOCK", "web", `{"ID":"job-lock"}`)
+
+	for _, tc := range lockedWrites() {
+		for _, state := range []job.State{job.StateRunning, job.StateFailed} {
+			t.Run(tc.name+"/job-1 "+string(state), func(t *testing.T) {
+				t.Parallel()
+
+				e := setupJobTokenStateGate(t)
+				e.setApplyPhase(t, "job-1")
+
+				other := e.addJobToken(t, "job-2")
+				before := e.currentVersion(t)
+
+				if status, body := e.send(t, e.token, lock); status != http.StatusOK {
+					t.Fatalf("lock = %d %s, want 200", status, body)
+				}
+
+				e.jobs.update(t, "job-1", func(j *job.Job) { j.State = state })
+
+				if status, body := e.send(t, other, tc.write(e)); status != refused[tc.name] {
+					t.Errorf("write of job-2 = %d %s, want %d", status, body, refused[tc.name])
+				}
+
+				if got := e.deniedStateWrites(t); got != 1 {
+					t.Errorf("denied unit:write entries = %d, want 1", got)
+				}
+
+				if after := e.currentVersion(t); after != before {
+					t.Errorf("current version = %s, want %s", after, before)
+				}
+			})
+		}
+	}
+}
+
+// TestJobRunThroughTheHTTPBackend sends the requests of one apply of OpenTofu
+// with a job token, with the LOCK and the UNLOCK that OpenTofu repeats when an
+// answer is lost. Each one succeeds, and the workspace is free at the end.
+func TestJobRunThroughTheHTTPBackend(t *testing.T) {
+	t.Parallel()
+
+	e := setupJobTokenStateGate(t)
+	e.setApplyPhase(t, "job-1")
+
+	const lockBody = `{"ID":"job-lock"}`
+
+	for _, r := range []gateReq{
+		tofuReq("LOCK", "web", lockBody),
+		tofuReq("LOCK", "web", lockBody),
+		tofuReq(http.MethodGet, "web", ""),
+		tofuReq(http.MethodPost, "web?ID=job-lock", gateState),
+		tofuReq(http.MethodPost, "web?ID=job-lock", strings.Replace(gateState, `"serial":2`, `"serial":3`, 1)),
+		tofuReq("UNLOCK", "web", lockBody),
+		tofuReq("UNLOCK", "web", lockBody),
+		tofuReq("LOCK", "web", `{"ID":"next-lock"}`),
+	} {
+		if status, body := e.send(t, e.token, r); status != http.StatusOK {
+			t.Fatalf("%s %s = %d %s, want 200", r.method, r.path, status, body)
+		}
 	}
 }
