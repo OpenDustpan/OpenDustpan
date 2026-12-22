@@ -264,7 +264,7 @@ func runModeWith(args *launcher.Args, log *slog.Logger, runPhase phaseFunc, prob
 
 	return runPhase(context.Background(), &run.Config{
 		Client: client, Handoff: handoff, WorkDir: args.WorkDir, Path: os.Getenv("PATH"), Logger: log, Stop: stop,
-		Grace: nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil,
+		Grace: nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil, Clock: nil,
 		StepState: state, Audit: logAudit{log: log},
 		StepUser: args.StepUser, SecretsDir: args.SecretsDir, Capabilities: run.ReadCapabilities,
 	})

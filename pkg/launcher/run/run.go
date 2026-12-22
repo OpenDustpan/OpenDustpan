@@ -63,6 +63,10 @@ type Config struct {
 	// Sleep waits before a retry of a call and reports false when the
 	// wait ended before the duration. Nil waits on the clock.
 	Sleep func(ctx context.Context, d time.Duration) bool
+	// Clock returns the time since a fixed moment, and also counts the time
+	// that the machine was suspended. The launcher measures the lease of the
+	// claim on it. Nil takes the clock of the machine.
+	Clock func() (time.Duration, error)
 	// StepState is the durable local state of the steps. Run refuses a nil
 	// store: a step must resume after a restart.
 	StepState *StepStore
@@ -150,6 +154,9 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		store:           cfg.StepState,
 		audit:           cfg.Audit,
 		mu:              sync.Mutex{},
+		leaseEnds:       0,
+		lease:           0,
+		clock:           clockOf(cfg),
 		lost:            false,
 		canceled:        false,
 		logStateStopped: false,
@@ -304,6 +311,15 @@ func closeConns(conns [2]*net.UnixConn, extra net.Conn) {
 	}
 }
 
+// clockOf returns the clock of cfg, or the clock of the machine.
+func clockOf(cfg *Config) func() (time.Duration, error) {
+	if cfg.Clock == nil {
+		return bootClock
+	}
+
+	return cfg.Clock
+}
+
 // logger returns the logger of cfg, or a logger that writes nothing.
 func logger(cfg *Config) *slog.Logger {
 	if cfg == nil || cfg.Logger == nil {
@@ -336,6 +352,8 @@ type phaseRun struct {
 	kill func(pid int, sig syscall.Signal) error
 	// now returns the time of the step state. A test replaces it.
 	now func() time.Time
+	// clock measures the lease (Config.Clock).
+	clock func() (time.Duration, error)
 	// sys holds the system calls of the sweep and of the wait for a step.
 	sys procSys
 	// sweep ends the processes that a step left. selectSweeper made it at the
@@ -360,9 +378,14 @@ type phaseRun struct {
 	// startLimitValue is the longest wait for the start of a step. Zero
 	// takes startWait, the constant. A test sets it.
 	startLimitValue time.Duration
-	// mu guards lost, canceled, logStateStopped and signalErr, which the
-	// renewal, the log sink and the signals set.
-	mu              sync.Mutex
+	// mu guards leaseEnds, lease, lost, canceled, logStateStopped and signalErr, which
+	// the renewal, the log sink and the signals set.
+	mu sync.Mutex
+	// leaseEnds is the time on clock at which the claim counts as lost. Each
+	// accepted renewal moves it.
+	leaseEnds time.Duration
+	// lease is the lease that the last accepted renewal started.
+	lease           time.Duration
 	lost            bool
 	canceled        bool
 	logStateStopped bool
@@ -586,14 +609,16 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 		return r.finish(ctx, protocol.Finish{Succeeded: false, Message: reason}, code)
 	}
 
+	if code, ok := r.startLease(ctx); !ok {
+		return code
+	}
+
 	renewCtx, stopRenew := context.WithCancel(ctx)
-	done := make(chan struct{})
 
-	go func() {
-		defer close(done)
+	var loops sync.WaitGroup
 
-		r.renewLoop(renewCtx)
-	}()
+	loops.Go(func() { r.renewLoop(renewCtx) })
+	loops.Go(func() { r.watchLease(renewCtx) })
 
 	outcome := r.runSteps(ctx)
 
@@ -605,7 +630,7 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 	}
 
 	stopRenew()
-	<-done
+	loops.Wait()
 
 	if r.isLost() {
 		r.log.WarnContext(ctx, "the claim is lost: the launcher reports nothing more")
@@ -702,12 +727,7 @@ func (r *phaseRun) sleep(ctx context.Context, d time.Duration) bool {
 // renewLoop renews the claim until ctx ends. It records a cancel and a lost
 // claim, and signals each change on events.
 func (r *phaseRun) renewLoop(ctx context.Context) {
-	every := r.cfg.RenewEvery
-	if every <= 0 {
-		every = max(r.sess.Lease/renewParts, minRenewEvery)
-	}
-
-	t := time.NewTicker(every)
+	t := time.NewTimer(r.renewEvery())
 	defer t.Stop()
 
 	for {
@@ -717,22 +737,16 @@ func (r *phaseRun) renewLoop(ctx context.Context) {
 		case <-t.C:
 		}
 
-		resp, err := r.sess.Renew(ctx)
-
-		switch {
-		case errors.Is(err, session.ErrClaimLost):
-			r.set(func() { r.lost = true })
-
+		err := r.renewClaim(ctx)
+		if r.isLost() {
 			return
-		case err != nil:
-			if ctx.Err() == nil {
-				r.log.WarnContext(ctx, "renew the claim", slog.Any("error", err))
-			}
-		case resp.Canceled:
-			r.set(func() { r.canceled = true })
-		default:
-			// The claim is live and no cancel stops the work.
 		}
+
+		if err != nil && ctx.Err() == nil {
+			r.log.WarnContext(ctx, "renew the claim", slog.Any("error", err))
+		}
+
+		t.Reset(r.renewEvery())
 	}
 }
 

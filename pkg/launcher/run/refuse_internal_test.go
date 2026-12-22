@@ -7,6 +7,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -42,6 +43,7 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 			step.Name, step.Role, step.Args = "hook", string(job.RoleHook), []string{"true"}
 
 			r := &phaseRun{
+				clock: stillClock, leaseEnds: time.Hour, lease: time.Hour,
 				cfg: &cfg, log: slog.New(slog.DiscardHandler), sess: nil, profile: "", claim: "",
 				store: nil, audit: nil, processIdent: nil, members: nil, kill: nil, now: guardClock, claimKey: nil,
 				sys: nil, sweep: processGroupSweeperValue(), sweepInitErr: nil, sweepFailure: "", helperBound: 0,
@@ -180,6 +182,7 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 	var cfg Config
 
 	return &phaseRun{
+		clock: stillClock, leaseEnds: time.Hour, lease: time.Hour,
 		cfg: &cfg, log: slog.New(slog.DiscardHandler), sess: nil, profile: "", claim: "claim-1",
 		store: nil, audit: audit, processIdent: nil, members: nil, kill: nil, now: guardClock, claimKey: nil,
 		sys: nil, sweep: processGroupSweeperValue(), sweepInitErr: nil, sweepFailure: "", helperBound: 0,

@@ -868,6 +868,15 @@ func (r *phaseRun) endReason() string {
 		return claimLostReason
 	}
 
+	// Defense in depth: watchLease records the end of the lease too, once each
+	// second; this check stays so that no step starts in that second, for
+	// example when the machine was suspended.
+	if r.leaseEnded() {
+		r.markLost()
+
+		return claimLostReason
+	}
+
 	// Defense in depth: the renewal loop records a cancel, and the wait loop
 	// interrupts a step that runs; this check stays so that a canceled step
 	// never starts a process.

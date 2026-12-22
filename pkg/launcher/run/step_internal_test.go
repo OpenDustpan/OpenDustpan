@@ -151,7 +151,9 @@ func (t *guardTransport) openAnswer() (*session.Response, error) {
 
 // renewAnswer answers the renewal.
 func (t *guardTransport) renewAnswer() (*session.Response, error) {
-	body, err := json.Marshal(protocol.RenewResponse{ExpiresAt: guardClock(), Canceled: false, SessionOpen: false})
+	body, err := json.Marshal(
+		protocol.RenewResponse{ExpiresAt: guardClock(), Lease: 0, Canceled: false, SessionOpen: false},
+	)
 	if err != nil {
 		return nil, fmt.Errorf("encode the renewal answer: %w", err)
 	}
@@ -314,6 +316,7 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 	t.Cleanup(func() { closeRoot(stepRoot) })
 
 	return &phaseRun{
+		clock: stillClock, leaseEnds: time.Hour, lease: time.Hour,
 		cfg:             cfg,
 		identity:        stepIdentity{user: nil, self: testOwner(t), exe: childExe},
 		stepRoot:        "",
@@ -1369,3 +1372,6 @@ func wantRefusedKill(t *testing.T, rec *killRecorder, cmd *exec.Cmd) {
 		}
 	}
 }
+
+// stillClock is a lease clock that stands still.
+func stillClock() (time.Duration, error) { return 0, nil }

@@ -641,7 +641,7 @@ func TestACancelStopsTheProcessGroup(t *testing.T) {
 			return nil
 		}
 
-		return answer(200, &protocol.RenewResponse{ExpiresAt: time.Now(), Canceled: true, SessionOpen: false})
+		return answer(200, &protocol.RenewResponse{ExpiresAt: time.Now(), Lease: 0, Canceled: true, SessionOpen: false})
 	}
 
 	wantExit(t, config(t, f), launcher.ExitOK)

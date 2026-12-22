@@ -569,6 +569,11 @@ func renewOf(t *testing.T, l *launcher) protocol.RenewResponse {
 
 	decode(t, body, &resp)
 
+	// The launcher measures the end of its claim with this lease.
+	if resp.Lease.Std() != runner.DefaultLease {
+		t.Fatalf("lease of the renewal = %v, want the lease of the pool, %v", resp.Lease.Std(), runner.DefaultLease)
+	}
+
 	return resp
 }
 
