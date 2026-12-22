@@ -1,0 +1,353 @@
+package workspace_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/workspace"
+)
+
+const (
+	stateHead      = `{"version":4,"serial":1,"lineage":"l1","outputs":{},"resources":[`
+	stateOfNothing = stateHead + `]}`
+	stateOfOne     = stateHead + `{"mode":"managed","type":"t","name":"n","instances":[{"attributes":{"id":"i-1"}}]}]}`
+	stateOfNoMode  = stateHead + `{"mode":"other","type":"t","name":"n","instances":[]}]}`
+)
+
+// TestNewCheckedState checks which results of a count a caller can make.
+func TestNewCheckedState(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		id      workspace.ID
+		current workspace.StateVersionID
+		count   workspace.ResourceCount
+		want    error
+	}{
+		"no state version": {"ws-1", "", workspace.ResourcesNone, nil},
+		"no resources":     {"ws-1", "sv-1", workspace.ResourcesNone, nil},
+		"resources":        {"ws-1", "sv-1", workspace.ResourcesSome, nil},
+		"not readable":     {"ws-1", "sv-1", workspace.ResourcesNotReadable, nil},
+		"no workspace":     {"", "sv-1", workspace.ResourcesNone, workspace.ErrInvalid},
+		"no count":         {"ws-1", "sv-1", 0, workspace.ErrInvalid},
+		"unknown count":    {"ws-1", "sv-1", workspace.ResourcesSome + 1, workspace.ErrInvalid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			checked, err := workspace.NewCheckedState(tc.id, tc.current, tc.count)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+
+			if got := checked.Count(); got != tc.count {
+				t.Errorf("count = %d, want %d", got, tc.count)
+			}
+
+			if got, want := checked.NeedsOverride(), tc.count != workspace.ResourcesNone; got != want {
+				t.Errorf("needs the override = %t, want %t", got, want)
+			}
+		})
+	}
+
+	if !(workspace.CheckedState{}).NeedsOverride() {
+		t.Error("the zero value needs no override, want one")
+	}
+}
+
+// deleteFixture returns a fixture whose workspace holds content, and is not
+// locked. An empty content gives a workspace with no state.
+func deleteFixture(t *testing.T, content string) fixture {
+	t.Helper()
+
+	f := newSealedFixture(t)
+	if content == "" {
+		return f
+	}
+
+	uploadSealedState(t, f, content, "x")
+
+	if _, err := f.svc.Unlock(t.Context(), f.ws.ID, "alice"); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+
+	return f
+}
+
+// removeStateBlobs deletes the content of the state of the fixture workspace.
+func removeStateBlobs(t *testing.T, f fixture) {
+	t.Helper()
+
+	for _, obj := range listStateBlobs(t, f.blobs, f.ws.ID) {
+		if err := f.blobs.Delete(t.Context(), obj.Key); err != nil {
+			t.Fatalf("delete %s: %v", obj.Key, err)
+		}
+	}
+}
+
+// deleteAs returns the audit entry of a delete with action.
+func deleteAs(action string) audit.Entry {
+	e := retentionEntry()
+	e.Action = action
+
+	return e
+}
+
+// requireLive fails unless the workspace of the fixture exists.
+func requireLive(t *testing.T, f fixture) {
+	t.Helper()
+
+	if _, err := f.svc.Get(t.Context(), f.ws.Ref); err != nil {
+		t.Fatalf("get the workspace: %v, want it to stay", err)
+	}
+}
+
+// requireOutcome fails unless a refused delete kept the workspace, and an accepted
+// one, with a nil refusal, deleted it.
+func requireOutcome(t *testing.T, f fixture, refusal error) {
+	t.Helper()
+
+	if refusal != nil {
+		requireLive(t, f)
+
+		return
+	}
+
+	if _, err := f.svc.Get(t.Context(), f.ws.Ref); !errors.Is(err, workspace.ErrNotFound) {
+		t.Fatalf("get the workspace: %v, want ErrNotFound", err)
+	}
+}
+
+// TestSafeDeleteRefusesResources asks for a safe delete as each caller, also one
+// whose entry names the override. A workspace with resources, or with a state
+// that the server cannot read, stays. The store of the test does not check the
+// count, so the refusal comes from the service.
+func TestSafeDeleteRefusesResources(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		state string
+		lost  bool
+		want  error
+	}{
+		"no state":              {"", false, nil},
+		"no resources":          {stateOfNothing, false, nil},
+		"resources":             {stateOfOne, false, workspace.ErrHasResources},
+		"unknown resource mode": {stateOfNoMode, false, workspace.ErrStateNotReadable},
+		"content is gone":       {stateOfNothing, true, workspace.ErrStateNotReadable},
+	} {
+		for _, action := range []string{"unit:manage", string(identity.ActionUnitDeleteForced)} {
+			t.Run(name+" as "+action, func(t *testing.T) {
+				t.Parallel()
+
+				f := deleteFixture(t, tc.state)
+				f.store.trusting = true
+
+				if tc.lost {
+					removeStateBlobs(t, f)
+				}
+
+				if err := f.svc.SafeDelete(t.Context(), f.ws.Ref, deleteAs(action)); !errors.Is(err, tc.want) {
+					t.Fatalf("safe delete = %v, want %v", err, tc.want)
+				}
+
+				requireOutcome(t, f, tc.want)
+			})
+		}
+	}
+}
+
+// TestForceDeleteNeedsTheOverride asks for a forced delete with hostile entries
+// and counts. Only the exact action deletes a workspace with resources, and a
+// caller that says "none" does not change that. The store of the test does not
+// check the count, so the refusal comes from the service.
+func TestForceDeleteNeedsTheOverride(t *testing.T) {
+	t.Parallel()
+
+	const forced = string(identity.ActionUnitDeleteForced)
+
+	for name, tc := range map[string]struct {
+		state  string
+		action string
+		forged workspace.ResourceCount
+		want   error
+	}{
+		"resources with the override":        {stateOfOne, forced, 0, nil},
+		"not readable with the override":     {stateOfNoMode, forced, 0, nil},
+		"no resources with unit:manage":      {stateOfNothing, "unit:manage", 0, nil},
+		"no state with unit:manage":          {"", "unit:manage", 0, nil},
+		"resources with unit:manage":         {stateOfOne, "unit:manage", 0, workspace.ErrDeleteOverride},
+		"not readable with unit:manage":      {stateOfNoMode, "unit:manage", 0, workspace.ErrDeleteOverride},
+		"resources with no action":           {stateOfOne, "", 0, workspace.ErrDeleteOverride},
+		"action in another case":             {stateOfOne, "Unit:Delete-Forced", 0, workspace.ErrDeleteOverride},
+		"action with a space":                {stateOfOne, forced + " ", 0, workspace.ErrDeleteOverride},
+		"forged count of none":               {stateOfOne, "unit:manage", workspace.ResourcesNone, workspace.ErrDeleteOverride},
+		"forged count of a state not read":   {stateOfNoMode, "unit:manage", workspace.ResourcesNone, workspace.ErrDeleteOverride},
+		"count of some for an empty state":   {stateOfNothing, "unit:manage", workspace.ResourcesSome, workspace.ErrDeleteOverride},
+		"forged count of none, no authority": {stateOfOne, "", workspace.ResourcesNone, workspace.ErrDeleteOverride},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := deleteFixture(t, tc.state)
+			f.store.trusting = true
+
+			checked, err := f.svc.CheckState(t.Context(), f.ws.Ref)
+			if err != nil {
+				t.Fatalf("check the state: %v", err)
+			}
+
+			if tc.forged != 0 {
+				checked, err = workspace.NewCheckedState(f.ws.ID, f.store.current[f.ws.ID], tc.forged)
+				if err != nil {
+					t.Fatalf("forge a count: %v", err)
+				}
+			}
+
+			if err := f.svc.ForceDelete(t.Context(), f.ws.Ref, checked, deleteAs(tc.action)); !errors.Is(err, tc.want) {
+				t.Fatalf("forced delete = %v, want %v", err, tc.want)
+			}
+
+			requireOutcome(t, f, tc.want)
+		})
+	}
+}
+
+// TestForceDeleteRefusesAnotherState gives the count of another workspace, of an
+// older state, and no count at all.
+func TestForceDeleteRefusesAnotherState(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		id      workspace.ID
+		current workspace.StateVersionID
+		want    error
+	}{
+		"no count":          {"", "", workspace.ErrInvalid},
+		"another workspace": {"ws-other", "", workspace.ErrStateChanged},
+		"an older state":    {"this", "sv-old", workspace.ErrStateChanged},
+		"before the state":  {"this", "", workspace.ErrStateChanged},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := deleteFixture(t, stateOfOne)
+			if tc.id == "this" {
+				tc.id = f.ws.ID
+			}
+
+			// An invalid result is the zero value of a caller that ignores the error.
+			checked, err := workspace.NewCheckedState(tc.id, tc.current, workspace.ResourcesNone)
+			if (err != nil) != errors.Is(tc.want, workspace.ErrInvalid) {
+				t.Fatalf("new checked state: %v", err)
+			}
+
+			entry := deleteAs(string(identity.ActionUnitDeleteForced))
+			if err := f.svc.ForceDelete(t.Context(), f.ws.Ref, checked, entry); !errors.Is(err, tc.want) {
+				t.Fatalf("forced delete = %v, want %v", err, tc.want)
+			}
+
+			requireLive(t, f)
+		})
+	}
+}
+
+// TestForceDeleteNamesARaceBeforeThePermission deletes as unit:manage. The first
+// count does not describe the current state. The answer must be ErrStateChanged and
+// not ErrDeleteOverride: the caller may have the permission and must count again.
+// The store of the test does not check the count.
+func TestForceDeleteNamesARaceBeforeThePermission(t *testing.T) {
+	t.Parallel()
+
+	for name, count := range map[string]workspace.ResourceCount{
+		"no resources before": workspace.ResourcesNone,
+		"resources before":    workspace.ResourcesSome,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := deleteFixture(t, "")
+			f.store.trusting = true
+
+			// Each count differs in one part only: the workspace has no state.
+			for id, current := range map[workspace.ID]workspace.StateVersionID{f.ws.ID: "sv-old", "ws-other": ""} {
+				checked, err := workspace.NewCheckedState(id, current, count)
+				if err != nil {
+					t.Fatalf("new checked state: %v", err)
+				}
+
+				err = f.svc.ForceDelete(t.Context(), f.ws.Ref, checked, deleteAs("unit:manage"))
+				if !errors.Is(err, workspace.ErrStateChanged) || errors.Is(err, workspace.ErrDeleteOverride) {
+					t.Errorf("forced delete with the count of %s = %v, want ErrStateChanged only", id, err)
+				}
+			}
+
+			requireLive(t, f)
+		})
+	}
+}
+
+// TestForceDeleteStopsAtAStateThatLandsBetweenTheCounts counts an empty workspace,
+// and then a state with resources lands. A delete with unit:manage must answer
+// ErrStateChanged.
+func TestForceDeleteStopsAtAStateThatLandsBetweenTheCounts(t *testing.T) {
+	t.Parallel()
+
+	f := newSealedFixture(t)
+	f.store.trusting = true
+
+	checked, err := f.svc.CheckState(t.Context(), f.ws.Ref)
+	if err != nil {
+		t.Fatalf("count the resources: %v", err)
+	}
+
+	uploadSealedState(t, f, stateOfOne, "x")
+
+	if _, err = f.svc.Unlock(t.Context(), f.ws.ID, "alice"); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+
+	err = f.svc.ForceDelete(t.Context(), f.ws.Ref, checked, deleteAs("unit:manage"))
+	if !errors.Is(err, workspace.ErrStateChanged) || errors.Is(err, workspace.ErrDeleteOverride) {
+		t.Fatalf("forced delete = %v, want ErrStateChanged only", err)
+	}
+
+	requireLive(t, f)
+}
+
+// TestDeleteRefusesNoCount gives the zero value of a caller that ignores an
+// error, with the action of the override. The service refuses it with no help
+// from the store.
+func TestDeleteRefusesNoCount(t *testing.T) {
+	t.Parallel()
+
+	f := deleteFixture(t, stateOfNothing)
+	f.store.trusting = true
+
+	entry := deleteAs(string(identity.ActionUnitDeleteForced))
+
+	err := f.svc.ForceDelete(t.Context(), f.ws.Ref, workspace.CheckedState{}, entry)
+	if !errors.Is(err, workspace.ErrInvalid) {
+		t.Fatalf("forced delete = %v, want ErrInvalid", err)
+	}
+
+	requireLive(t, f)
+}
+
+// TestCheckStateFailsWhenTheStoreFails ends the request before the read. The
+// result must be an error, not "not readable".
+func TestCheckStateFailsWhenTheStoreFails(t *testing.T) {
+	t.Parallel()
+
+	f := deleteFixture(t, stateOfOne)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if checked, err := f.svc.CheckState(ctx, f.ws.Ref); err == nil {
+		t.Fatalf("check the state = %+v, want an error", checked)
+	}
+}

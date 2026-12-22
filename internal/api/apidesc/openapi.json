@@ -3934,6 +3934,7 @@
           "workspace.already-exists",
           "workspace.changed-concurrently",
           "workspace.client-encrypted",
+          "workspace.delete-override",
           "workspace.invalid-name",
           "workspace.lock-mismatch",
           "workspace.locked",
@@ -3943,6 +3944,7 @@
           "workspace.not-locked",
           "workspace.override-refused",
           "workspace.pending-state-version",
+          "workspace.state-changed",
           "workspace.too-many-pending"
         ],
         "type": "string"

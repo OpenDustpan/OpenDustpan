@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // reachStore is what the reach cases need: the grants and roles, the
@@ -615,7 +616,8 @@ func testReachDeletedUnit(t *testing.T, s access.Store) {
 		access.Units
 		namespace.Store
 		CreateWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
-		DeleteWorkspace(ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion) error
+		workspace.Store
+		workspace.StateStore
 	})
 	if !ok {
 		t.Skip("the store keeps no workspaces")
@@ -640,8 +642,8 @@ func testReachDeletedUnit(t *testing.T, s access.Store) {
 	deleted.Namespace, deleted.Action, deleted.Object = "acme", "unit:manage", "opentofu:acme/gone"
 	deletion := inventory.Deletion{Entry: deleted, PurgeAfter: deleted.At.Add(time.Hour)}
 
-	deleteErr := ws.DeleteWorkspace(
-		ctx,
+	deleteErr := workspacetest.ForceDelete(
+		ctx, ws,
 		workspace.Ref{Namespace: "acme", Name: name},
 		fenceOf(t, s, "acme"),
 		deletion,

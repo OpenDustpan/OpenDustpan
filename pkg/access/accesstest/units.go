@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // UnitStore is a store that answers the stable ID of a unit and keeps the
@@ -20,7 +21,8 @@ type UnitStore interface {
 	namespace.Store
 	CreateStack(ctx context.Context, st stack.Stack, fence namespace.Fence) error
 	CreateWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
-	DeleteWorkspace(ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion) error
+	workspace.Store
+	workspace.StateStore
 }
 
 // unitCases are the cases of access.Units. A store that does not keep
@@ -181,7 +183,7 @@ func testDeletedUnit(t *testing.T, s access.Store) {
 
 	ref := workspace.Ref{Namespace: "acme", Name: name}
 	deletion := inventory.Deletion{Entry: gone, PurgeAfter: gone.At.Add(time.Hour)}
-	if deleteErr := us.DeleteWorkspace(ctx, ref, ns.Fence(), deletion); deleteErr != nil {
+	if deleteErr := workspacetest.ForceDelete(ctx, us, ref, ns.Fence(), deletion); deleteErr != nil {
 		t.Fatalf("delete workspace: %v", deleteErr)
 	}
 

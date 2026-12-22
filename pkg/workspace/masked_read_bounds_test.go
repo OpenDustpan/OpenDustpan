@@ -619,7 +619,7 @@ func replaceWorkspace(t *testing.T, h *maskedHostile) {
 		t.Errorf("unlock: %v", err)
 	}
 
-	if err := h.f.svc.Delete(t.Context(), h.f.ws.Ref, retentionEntry()); err != nil {
+	if err := workspacetest.CheckedDelete(t.Context(), h.f.svc, h.f.ws.Ref, retentionEntry()); err != nil {
 		t.Errorf("delete: %v", err)
 	}
 

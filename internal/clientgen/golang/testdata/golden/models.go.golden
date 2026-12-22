@@ -584,6 +584,7 @@ const (
 	ErrorCodeWorkspaceAlreadyExists                ErrorCode = "workspace.already-exists"
 	ErrorCodeWorkspaceChangedConcurrently          ErrorCode = "workspace.changed-concurrently"
 	ErrorCodeWorkspaceClientEncrypted              ErrorCode = "workspace.client-encrypted"
+	ErrorCodeWorkspaceDeleteOverride               ErrorCode = "workspace.delete-override"
 	ErrorCodeWorkspaceInvalidName                  ErrorCode = "workspace.invalid-name"
 	ErrorCodeWorkspaceLockMismatch                 ErrorCode = "workspace.lock-mismatch"
 	ErrorCodeWorkspaceLocked                       ErrorCode = "workspace.locked"
@@ -593,6 +594,7 @@ const (
 	ErrorCodeWorkspaceNotLocked                    ErrorCode = "workspace.not-locked"
 	ErrorCodeWorkspaceOverrideRefused              ErrorCode = "workspace.override-refused"
 	ErrorCodeWorkspacePendingStateVersion          ErrorCode = "workspace.pending-state-version"
+	ErrorCodeWorkspaceStateChanged                 ErrorCode = "workspace.state-changed"
 	ErrorCodeWorkspaceTooManyPending               ErrorCode = "workspace.too-many-pending"
 )
 

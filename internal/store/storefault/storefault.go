@@ -729,13 +729,14 @@ func (s *Store) SaveReleased(
 // DeleteWorkspace soft-deletes the workspace called ref, unless a fault
 // fires first.
 func (s *Store) DeleteWorkspace(
-	ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion,
+	ctx context.Context, ref workspace.Ref, guard workspace.DeleteGuard, fence namespace.Fence,
+	d inventory.Deletion,
 ) error {
 	if err := s.before(ctx, "DeleteWorkspace"); err != nil {
 		return err
 	}
 
-	return s.inner.DeleteWorkspace(ctx, ref, fence, d)
+	return s.inner.DeleteWorkspace(ctx, ref, guard, fence, d)
 }
 
 // RestoreWorkspace brings back a deleted workspace, unless a fault fires

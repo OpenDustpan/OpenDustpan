@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // GateStore is every port that RunGate needs: the gate store, and the ports
@@ -31,7 +32,7 @@ type GateStore interface {
 	collection.Store
 	stack.Store
 	workspace.Store
-	workspace.DeletedStore
+	workspace.StateStore
 	audit.Store
 	// BumpFailoverVersions adds 1 to the failover version of every namespace.
 	BumpFailoverVersions(ctx context.Context) (int64, error)
@@ -248,7 +249,7 @@ func testGatePurgeUnit(t *testing.T, s GateStore) {
 	}
 
 	del := inventory.Deletion{Entry: gateEntry("acme", "workspace:delete"), PurgeAfter: gateTime()}
-	if err = s.DeleteWorkspace(t.Context(), ref, fence, del); err != nil {
+	if err = workspacetest.ForceDelete(t.Context(), s, ref, fence, del); err != nil {
 		t.Fatalf("DeleteWorkspace() = %v", err)
 	}
 
@@ -533,7 +534,7 @@ func (d gateDomain) DeleteUnit(ctx context.Context, ns namespace.Name, tool, nam
 		return "", fmt.Errorf("get workspace %s: %w", name, err)
 	}
 
-	if err = d.s.DeleteWorkspace(ctx, ref, n.Fence(), del); err != nil {
+	if err = workspacetest.ForceDelete(ctx, d.s, ref, n.Fence(), del); err != nil {
 		return "", fmt.Errorf("delete workspace %s: %w", name, err)
 	}
 
@@ -944,7 +945,7 @@ func softDeleteUnitID(t *testing.T, s GateStore, tc gateUnitCase, fence namespac
 		t.Fatalf("GetWorkspace() = %v", err)
 	}
 
-	if err = s.DeleteWorkspace(t.Context(), ref, fence, del); err != nil {
+	if err = workspacetest.ForceDelete(t.Context(), s, ref, fence, del); err != nil {
 		t.Fatalf("DeleteWorkspace() = %v", err)
 	}
 

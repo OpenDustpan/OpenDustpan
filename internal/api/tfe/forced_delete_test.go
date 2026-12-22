@@ -156,9 +156,11 @@ func (p *deleteProbe) Get(ctx context.Context, ref workspace.Ref) (workspace.Wor
 	return p.WorkspaceService.Get(ctx, ref)
 }
 
-func (p *deleteProbe) Delete(ctx context.Context, ref workspace.Ref, e audit.Entry) error {
+func (p *deleteProbe) ForceDelete(
+	ctx context.Context, ref workspace.Ref, checked workspace.CheckedState, e audit.Entry,
+) error {
 	p.calls++
-	return p.WorkspaceService.Delete(ctx, ref, e)
+	return p.WorkspaceService.ForceDelete(ctx, ref, checked, e)
 }
 
 func declareFollower(

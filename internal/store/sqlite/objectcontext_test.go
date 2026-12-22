@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/objectcontext"
 	"opendustpan.org/opendustpan/pkg/objectcontext/objectcontexttest"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // contextNamespace makes the namespace name in s and returns its fence.
@@ -119,7 +120,7 @@ func contextPurge(t *testing.T, s *sqlite.Store, u graph.Unit) {
 	d := inventory.Deletion{Entry: e, PurgeAfter: e.At}
 	ref := workspace.Ref{Namespace: n.Name, Name: name}
 
-	if err = s.DeleteWorkspace(t.Context(), ref, n.Fence(), d); err != nil {
+	if err = workspacetest.ForceDelete(t.Context(), s, ref, n.Fence(), d); err != nil {
 		t.Fatalf("delete workspace %s: %v", u.ID, err)
 	}
 

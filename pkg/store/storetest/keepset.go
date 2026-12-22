@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // A sweep lists the blobs of an owner (a stack, a workspace) and deletes each
@@ -409,7 +410,7 @@ func addKeepSetWorkspace(
 		softDelete: func(t *testing.T) {
 			t.Helper()
 
-			err := s.DeleteWorkspace(t.Context(), w.Ref, ns.Fence(), inventory.Deletion{
+			err := workspacetest.ForceDelete(t.Context(), s, w.Ref, ns.Fence(), inventory.Deletion{
 				Entry: deleteEntry(ns.Name), PurgeAfter: purgeAt(),
 			})
 			if err != nil {

@@ -168,6 +168,10 @@ Keep it until the target works. Then delete a stack with `pulumi stack rm`
 while you are logged in to OpenDustpan. Delete a workspace with `tofu
 workspace delete` through the remote backend.
 
+The state in OpenDustpan still lists your resources, so both commands need
+`--force` (`-force` for OpenTofu) and the action `unit:delete-forced`, which the
+`admin` role holds. The delete does not touch the resources.
+
 A delete is a soft delete. The unit leaves every list and its name
 is free at once, but OpenDustpan keeps its state, its history and its secrets
 until the retention period ends. See [Deleted units](deleted-units.md).

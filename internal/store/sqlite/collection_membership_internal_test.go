@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // membershipSetup returns a store with the namespace acme, the workspace web
@@ -102,7 +103,7 @@ func softDeleteWorkspace(t *testing.T, s *Store, ns namespace.Namespace, ref wor
 	e := membershipEntry(time.UnixMilli(1_700_000_100_000).UTC(), ns.Name, "workspace:delete")
 	d := inventory.Deletion{Entry: e, PurgeAfter: e.At.Add(time.Hour)}
 
-	if err := s.DeleteWorkspace(t.Context(), ref, ns.Fence(), d); err != nil {
+	if err := workspacetest.ForceDelete(t.Context(), s, ref, ns.Fence(), d); err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}
 

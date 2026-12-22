@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // CollectionStore supplies the lookup and the writes for the fixture.
@@ -21,7 +22,8 @@ type CollectionStore interface {
 	GraphCollections(ctx context.Context, units []graph.Unit) (map[graph.Unit]collection.Name, error)
 	GetWorkspace(ctx context.Context, ref workspace.Ref) (workspace.Workspace, error)
 	CreateWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
-	DeleteWorkspace(ctx context.Context, ref workspace.Ref, fence namespace.Fence, deletion inventory.Deletion) error
+	workspace.Store
+	workspace.StateStore
 	CreateCollection(ctx context.Context, c collection.Collection, fence namespace.Fence, entry audit.Entry) error
 	SetUnitCollection(ctx context.Context, move collection.Move, fence namespace.Fence, entry audit.Entry) error
 }
@@ -40,7 +42,7 @@ func RunCollections(t *testing.T, s CollectionStore, ns namespace.Namespace, ent
 	checkCollections(t, s, []graph.Unit{old}, want)
 
 	d := inventory.Deletion{Entry: entry, PurgeAfter: entry.At.Add(time.Hour)}
-	if err := s.DeleteWorkspace(ctx, w.Ref, ns.Fence(), d); err != nil {
+	if err := workspacetest.ForceDelete(ctx, s, w.Ref, ns.Fence(), d); err != nil {
 		t.Fatal(err)
 	}
 	w.ID = workspace.ID(ident.NewID("ws-"))

@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/blob/blobtest"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // purgedWorkspace pushes one state version to the fixture workspace, then
@@ -27,7 +28,7 @@ func purgedWorkspace(t *testing.T, f fixture) string {
 		t.Fatalf("unlock: %v", err)
 	}
 
-	if err := f.svc.Delete(t.Context(), f.ws.Ref, retentionEntry()); err != nil {
+	if err := workspacetest.CheckedDelete(t.Context(), f.svc, f.ws.Ref, retentionEntry()); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 

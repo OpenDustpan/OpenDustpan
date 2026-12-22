@@ -34,6 +34,11 @@ const (
 	// WorkspaceOverrideRefused means that the write needs an override that the workspace, its namespace or the
 	// permissions of the caller do not allow.
 	WorkspaceOverrideRefused = "workspace.override-refused"
+	// WorkspaceDeleteOverride means that the workspace still manages resources, or that the server cannot read its
+	// state, and that the caller does not hold the action unit:delete-forced.
+	WorkspaceDeleteOverride = "workspace.delete-override"
+	// WorkspaceStateChanged means that the state of the workspace changed during the delete.
+	WorkspaceStateChanged = "workspace.state-changed"
 )
 
 // workspaceSpecs are the codes of the workspaces of the TFE-compatible API.
@@ -102,6 +107,17 @@ func workspaceSpecs() []Spec {
 		{
 			Code:    WorkspaceOverrideRefused,
 			Meaning: "the write needs an override that the workspace, its namespace or the permissions of the caller do not allow",
+			Args:    nil,
+		},
+		{
+			Code: WorkspaceDeleteOverride,
+			Meaning: "the workspace still manages resources, or the server cannot read its state, " +
+				"and the caller does not hold the action unit:delete-forced",
+			Args: nil,
+		},
+		{
+			Code:    WorkspaceStateChanged,
+			Meaning: "the state of the workspace changed during the delete",
 			Args:    nil,
 		},
 	}

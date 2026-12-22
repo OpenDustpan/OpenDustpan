@@ -107,7 +107,12 @@ type Store interface {
 	// if e fails validation or names another namespace. While a manual lock
 	// covers the workspace, its collection or its namespace, the error matches
 	// ErrLocked and manuallock.ErrLocked.
-	DeleteWorkspace(ctx context.Context, ref Ref, fence namespace.Fence, d inventory.Deletion) error
+	//
+	// The transaction calls guard.Allow with the action of the entry, and the ID
+	// and the current state version of the row, and returns its error. With
+	// DeleteSafe, it returns dependency.ErrHasDependents for a workspace with
+	// followers. With DeleteForced, it records their number on the entry.
+	DeleteWorkspace(ctx context.Context, ref Ref, guard DeleteGuard, fence namespace.Fence, d inventory.Deletion) error
 	DeletedStore
 }
 
@@ -628,62 +633,6 @@ func newWorkspaceOf(ref Ref) Workspace {
 		Origin:       identity.StateOrigin{Job: "", Commit: ""},
 		InCollection: false,
 	}
-}
-
-// Delete soft-deletes the workspace called ref (ADR 47): the workspace leaves
-// every lookup by name or ID and every list, and its name is free at once,
-// but its state versions and data key stay until the final delete. It first
-// sweeps the expired pending versions of the workspace with their attempted
-// content, as a declare does, so only a pending version that has not expired
-// blocks the delete. The sweep runs before the lock check, the pending check
-// and the not-found check, so a refused delete still removes expired pending
-// rows. It returns ErrLocked while the workspace is locked, ErrPendingState
-// while it has a pending state version, and ErrNotFound if no live workspace
-// has ref. The write is fenced on the namespace's failover version
-// and only allowed in its primary installation. The delete and the audit entry e,
-// stamped with the time of the delete, commit together or not at all (ADR 60,
-// fail closed).
-func (s *Service) Delete(ctx context.Context, ref Ref, e audit.Entry) error {
-	fence, err := s.fence(ctx, ref.Namespace)
-	if err != nil {
-		return err
-	}
-
-	// A manual lock stops the delete of the workspace. The workspace must exist
-	// to be covered: a missing one falls through to the not-found answer of the
-	// store. Any other read error refuses the delete (fail closed).
-	w, getErr := s.Get(ctx, ref)
-	if getErr != nil && !errors.Is(getErr, ErrNotFound) {
-		return fmt.Errorf("delete workspace %s: %w", ref, getErr)
-	}
-
-	if getErr == nil {
-		if lockErr := s.refuseManualLock(ctx, w, ""); lockErr != nil {
-			return fmt.Errorf("delete workspace %s: %w", ref, lockErr)
-		}
-
-		if sweepErr := s.sweepExpiredRows(ctx, w); sweepErr != nil {
-			s.logger.WarnContext(
-				ctx,
-				"sweep expired state",
-				slog.String("workspace", w.ID.String()),
-				slog.String("error", sweepErr.Error()),
-			)
-		}
-	}
-
-	e.At = s.clock()
-	err = s.workspaces.DeleteWorkspace(
-		ctx,
-		ref,
-		fence,
-		inventory.Deletion{Entry: e, PurgeAfter: e.At.Add(s.retention)},
-	)
-	if err != nil {
-		return fmt.Errorf("delete workspace %s: %w", ref, err)
-	}
-
-	return nil
 }
 
 // RestoreDeleted brings back the deleted workspace id of ns under newName, or under
