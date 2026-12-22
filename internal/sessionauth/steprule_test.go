@@ -15,6 +15,9 @@ var errStepRule = errors.New("no answer")
 // noSessions is a session service that no test reaches.
 type noSessions struct{}
 
+// Now returns the fixed time of the cases.
+func (noSessions) Now() time.Time { return stepNow() }
+
 func (noSessions) Authenticate(context.Context, session.Secret) (session.Match, error) {
 	return session.Match{}, session.ErrUnauthenticated
 }
@@ -40,7 +43,7 @@ func (tc *stepRuleCase) check(t *testing.T) {
 
 	c.SetStepRule(tc.rule)
 
-	at := time.Now()
+	at := stepNow()
 	if tc.old {
 		at = at.Add(-time.Hour)
 	}

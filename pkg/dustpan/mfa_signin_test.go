@@ -33,12 +33,15 @@ type mfaServer struct {
 	person string
 }
 
+// mfaNow is the fixed time of an mfaServer.
+func mfaNow() time.Time { return time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC) }
+
 func newMFAServer(t *testing.T, extra ...dustpan.Option) mfaServer {
 	t.Helper()
 
 	st, blobs, authn := requireServerPorts(t)
 	opts := append(fullServerOptions(t, st, blobs, authn),
-		localUserSettings(st), dustpan.WithPublicURL(localPublicURL),
+		localUserSettings(st), dustpan.WithPublicURL(localPublicURL), dustpan.WithClock(mfaNow),
 		dustpan.WithTrustRules(st.TrustRules()), dustpan.WithIdempotencyStore(st.Idempotency(testWrapper(t))))
 
 	srv, err := dustpan.NewServer(append(opts, extra...)...)
@@ -83,7 +86,7 @@ func (s mfaServer) set(t *testing.T, patch string) {
 func (s mfaServer) entry(outcome audit.Outcome) audit.Entry {
 	var e audit.Entry
 
-	e.At, e.Namespace, e.Subject = time.Now().UTC().Truncate(time.Millisecond), audit.ServerScope, "test"
+	e.At, e.Namespace, e.Subject = mfaNow(), audit.ServerScope, "test"
 	e.Action, e.Object, e.Channel = "test", "principal:"+s.person, audit.ChannelAPI
 	e.Kind, e.Outcome = audit.KindChange, outcome
 
@@ -96,7 +99,7 @@ func (s mfaServer) enroll(t *testing.T) []byte {
 	t.Helper()
 
 	secrets, err := secret.NewInstallationSecrets(secret.InstallationConfig{
-		Keys: s.st, Wrapper: testWrapper(t), Now: time.Now,
+		Keys: s.st, Wrapper: testWrapper(t), Now: mfaNow,
 	})
 	if err != nil {
 		t.Fatalf("secrets: %v", err)
@@ -119,7 +122,7 @@ func (s mfaServer) enroll(t *testing.T) []byte {
 		t.Fatalf("seal: %v", err)
 	}
 
-	at := time.Now().UTC().Truncate(time.Millisecond)
+	at := mfaNow()
 
 	err = s.st.EnrollTOTP(t.Context(), stepup.TOTP{
 		ID: ref.ID, PersonID: s.person, Sealed: sealed, Pending: true, PendingUntil: at.Add(time.Minute), LastStep: 0,
@@ -292,7 +295,7 @@ func TestMfaLocalPasswordNeedsSecondFactor(t *testing.T) {
 	s.pending(t, "a factor")
 
 	cookie := s.pending(t, "a factor, again")
-	code := totp.Code(key, totp.StepOf(time.Now()))
+	code := totp.Code(key, totp.StepOf(mfaNow()))
 	s.wantSession(t, "TOTP", s.factor(t, cookie, totpBody(code), nil))
 
 	// The code works once.
@@ -323,7 +326,7 @@ func TestSecondFactorAskedNextToSSO(t *testing.T) {
 
 	key := s.enroll(t)
 	cookie := s.pending(t, "MFA on, a factor")
-	s.wantSession(t, "TOTP", s.factor(t, cookie, totpBody(totp.Code(key, totp.StepOf(time.Now()))), nil))
+	s.wantSession(t, "TOTP", s.factor(t, cookie, totpBody(totp.Code(key, totp.StepOf(mfaNow()))), nil))
 }
 
 // TestSecondFactorRefusesHostileRequests sends each hostile request with a good
