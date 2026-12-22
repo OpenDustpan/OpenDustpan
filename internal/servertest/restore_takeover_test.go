@@ -101,12 +101,14 @@ func newTakeoverRig(t *testing.T) *takeoverRig {
 		writeWorkspace(t, c, name)
 	}
 
+	limit := stucktest.Start(t)
+
 	id := startBackup(t, c, 0)
-	if got := waitBackup(t, c, 0, id, restoreLimit); got.State != string(backup.StateSucceeded) {
+	if got := waitBackup(t, c, 0, id, limit); got.State != string(backup.StateSucceeded) {
 		t.Fatalf("backup ended %q (%s), want succeeded", got.State, got.Error)
 	}
 
-	r := &takeoverRig{c: c, gate: gate, blobs: blobs, backupID: id, limit: stucktest.Start(t)}
+	r := &takeoverRig{c: c, gate: gate, blobs: blobs, backupID: id, limit: limit}
 	r.deleteStateBlob(t)
 	writeWorkspace(t, c, "later")
 
@@ -152,7 +154,7 @@ func (r *takeoverRig) operation(t *testing.T) durable.Operation {
 }
 
 // killHolder kills the server that holds the claim of the restore, and proves
-// that the restore stopped inside step: the step before it is recorded, and
+// that the restore stopped in step: the step before it is recorded, and
 // step is not. It returns the claim of the killed holder.
 func (r *takeoverRig) killHolder(t *testing.T, step, before string) durable.Claim {
 	t.Helper()
@@ -191,7 +193,7 @@ func (r *takeoverRig) killHolder(t *testing.T, step, before string) durable.Clai
 func (r *takeoverRig) mustTakenOver(t *testing.T, id string, dead durable.Claim) {
 	t.Helper()
 
-	if got := waitRestoreEnd(t, r.c, id); got.State != string(backup.RestoreSucceeded) {
+	if got := waitRestoreEnd(t, r.c, id, r.limit); got.State != string(backup.RestoreSucceeded) {
 		t.Fatalf("restore ended %q (%s) after the takeover, want succeeded", got.State, got.Error)
 	}
 
@@ -309,8 +311,8 @@ func (r *takeoverRig) holdSwap(t *testing.T) func() {
 	}
 }
 
-// waitSwapQueued waits until the swap of a server waits for the swap lock, in
-// its open transaction.
+// waitSwapQueued waits until the swap of a server tries to take the swap lock
+// and waits for it.
 func (r *takeoverRig) waitSwapQueued(t *testing.T) {
 	t.Helper()
 
@@ -350,11 +352,12 @@ func TestRestoreTakeoverAfterKillInCopy(t *testing.T) {
 	r.mustTakenOver(t, id, dead)
 }
 
-// TestRestoreTakeoverAfterKillInSwap proves that another instance ends a
-// restore whose holder died inside its open swap transaction. The swap of the
-// dead holder rolls back, so the live data stays until the swap of the other
-// instance.
-func TestRestoreTakeoverAfterKillInSwap(t *testing.T) {
+// TestRestoreTakeoverAfterKillWhileSwapWaits proves that another instance ends
+// a restore whose holder died in the swap step, while its swap waited for the
+// swap lock. The swap takes this lock before its first change, in short
+// attempts with a pause between them, so the dead holder changed nothing. The
+// test does not prove the rollback of a swap that changed data.
+func TestRestoreTakeoverAfterKillWhileSwapWaits(t *testing.T) {
 	t.Parallel()
 
 	r := newTakeoverRig(t)

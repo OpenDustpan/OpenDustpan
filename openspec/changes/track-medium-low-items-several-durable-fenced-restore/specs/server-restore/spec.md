@@ -8,9 +8,9 @@ The server SHALL run a restore as a durable operation of the kind `restore`. Whe
 - **WHEN** the holder dies while it copies a blob into the live blob store
 - **THEN** another worker runs the copy again, the restore succeeds, and no staging area and no temporary blob key stays
 
-#### Scenario: Holder dies inside the swap
-- **WHEN** the holder dies inside its open swap transaction
-- **THEN** the transaction rolls back, another worker swaps, and the restore succeeds with the data of the backup
+#### Scenario: Holder dies while its swap waits
+- **WHEN** the holder dies in the swap step, while its swap waits for the swap lock
+- **THEN** the dead holder changed no live data, another worker swaps, and the restore succeeds with the data of the backup
 
 #### Scenario: Holder dies after the swap commits
 - **WHEN** the holder dies after its swap committed
@@ -50,7 +50,7 @@ Before the swap changes data, the server SHALL check in the swap transaction tha
 
 ### Requirement: A stale holder of a restore changes nothing
 
-The server SHALL check the claim of a restore before the stage step copies the backup, before each write of a live blob, before the cleanup deletes temporary blob keys, and in the transaction of the swap and of each drop of an area. A holder whose claim another worker took SHALL be refused with `durable.ErrClaimLost`.
+The server SHALL check the claim of a restore before the stage step copies the backup, before each write of a live blob, before the cleanup deletes temporary blob keys, in the transaction of the swap, and before the first drop of an area. On PostgreSQL the check and the drops SHALL share one transaction. On SQLite an area is a file, so the server SHALL remove the files after the transaction of the check. A holder whose claim another worker took SHALL be refused with `durable.ErrClaimLost`.
 
 #### Scenario: Stale holder stages
 - **WHEN** a holder whose claim another worker took runs the stage step

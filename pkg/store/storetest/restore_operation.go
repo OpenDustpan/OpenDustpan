@@ -529,6 +529,10 @@ func testRestoreOpFenceRefused(t *testing.T, newStore RestoreFactory) {
 			held := mustClaimRestoreOp(t, durableOps, "instance-a")
 			fence := tc.fence(t, durableOps, held)
 
+			if err := ops.RecordRestoreReport(t.Context(), fence, id, devReport(1)); !errors.Is(err, tc.want) {
+				t.Fatalf("record the report with %s: error = %v, want %v", tc.name, err, tc.want)
+			}
+
 			if err := ops.MarkRestoreApplying(t.Context(), fence, id, "bkp-pre", nil); !errors.Is(err, tc.want) {
 				t.Fatalf("mark applying with %s: error = %v, want %v", tc.name, err, tc.want)
 			}
@@ -541,7 +545,8 @@ func testRestoreOpFenceRefused(t *testing.T, newStore RestoreFactory) {
 				t.Fatalf("finish with %s: error = %v, want %v", tc.name, err, tc.want)
 			}
 
-			if row := mustGetRestore(t, s, id); row.State != backup.RestoreChecking || row.PreBackupID != "" {
+			if row := mustGetRestore(t, s, id); row.State != backup.RestoreChecking || row.PreBackupID != "" ||
+				row.DevReport != nil {
 				t.Fatalf("restore after refused writes = %+v, want it checking and unchanged", row)
 			}
 
