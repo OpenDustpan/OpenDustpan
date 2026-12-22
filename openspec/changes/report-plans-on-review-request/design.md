@@ -6,7 +6,7 @@ Reporting sits above jobs and change orders. The Forge port gets a check method 
 
 1. **Pure renderer.** The renderer takes unit status, counts, addresses with their kind of change and links. It has no input for a value. It cuts the whole comment at 60,000 characters.
 2. **Fixed check name.** The summary check name is the constant opendustpan/plans. A unit check name is the constant, a slash and the unit name.
-3. **Summary rule.** The summary check passes only when every unit plan has succeeded or has no change. A failed plan, an approval wait, an unfinished plan and a Git host error give a failing or pending summary. A review request with zero units gives a passing summary that says no unit changed. The check binds to the head commit of the plans. A push event whose head differs from the plans commit writes nothing.
+3. **Summary rule.** The summary check passes only when every unit plan has succeeded or has no change. A plan that has not finished keeps it pending, also when another plan failed. At the end of every plan, a failed or missing plan fails it. A unit that waits for an approval does not fail it: the approval blocks the apply. The server writes the state pending for a new head commit before its plans run, and a check belongs to one commit. So a Git host error leaves the check of that commit pending or missing, and never shows the result of an older commit. A review request with zero units gives a passing summary that says no unit changed. The check binds to the head commit of the plans. A push event whose head differs from the plans commit writes nothing.
 4. **Fenced edits.** Each review request has one stored row with the comment ID and a version number. A write checks the version in the same transaction and fails if it is older.
 5. **Comment repair.** The server finds its comment by marker and author. A comment with the marker by another author is ignored. If two own comments hold the marker, the server edits the oldest and deletes the others. A deleted comment gets one new comment.
 6. **Catch-up.** A write that failed is retried by one durable operation with backoff, so a check does not stay pending when no new event comes.
@@ -19,7 +19,7 @@ An unexported type planComment with the constructor NewPlanComment. It sorts uni
 ## Risks
 
 - A second push posts a second comment.
-- The summary stays green while a unit waits.
+- A person reads a green summary as an approval. The docs page and the row of the unit say that the approval is still due.
 - A comment exceeds the limit of the Git host.
 
 ## Layers (defense in depth)

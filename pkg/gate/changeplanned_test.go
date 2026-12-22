@@ -974,7 +974,7 @@ func TestChangePlannedInvalidGateKeepsItsDiagnostic(t *testing.T) {
 
 	for name, tc := range map[string]struct{ evaluate, check error }{
 		"no answer to the evaluation":      {evaluate: noAnswer(), check: nil},
-		"no answer to the check of gate b": {evaluate: nil, check: lateCheckError{gate: "b"}},
+		"no answer to the check of gate b": {evaluate: nil, check: lateCheckError{gate: "b", err: noAnswer()}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

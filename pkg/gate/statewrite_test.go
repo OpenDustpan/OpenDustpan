@@ -132,8 +132,17 @@ func (e swEngine) Evaluate(ctx context.Context, set gate.PolicySet, reqs []gate.
 		return fixed.answers, nil
 	}
 
-	if e.fail != nil {
-		return nil, e.fail
+	fail := e.fail
+	if units, ok := errors.AsType[unitErrorsError](fail); ok {
+		fail = units.of(reqs)
+	}
+
+	if late, ok := errors.AsType[lateCheckError](e.failCheck); ok && fail == nil {
+		fail = late.refuse(set)
+	}
+
+	if fail != nil {
+		return nil, fail
 	}
 
 	return e.Engine.Evaluate(ctx, set, reqs)
@@ -750,12 +759,24 @@ func TestEngineAnswerIsRefused(t *testing.T) {
 	}
 }
 
-// lateCheckError is an engine with no answer to the check of one gate only.
-type lateCheckError struct{ gate gate.ID }
+// lateCheckError is an engine that fails the check of one gate only, with err.
+type lateCheckError struct {
+	gate gate.ID
+	err  error
+}
 
-func (lateCheckError) Error() string { return "no answer to the check" }
+func (e lateCheckError) Error() string { return "the check of a gate failed: " + e.err.Error() }
 
-func (lateCheckError) Unwrap() error { return gate.ErrNoAnswer }
+func (e lateCheckError) Unwrap() error { return e.err }
+
+// refuse returns an error for a set that holds the gate, which has no check.
+func (e lateCheckError) refuse(set gate.PolicySet) error {
+	if slices.ContainsFunc(set.Policies, func(p gate.Policy) bool { return p.ID.ID == e.gate }) {
+		return errEngineDown
+	}
+
+	return nil
+}
 
 // answersError makes swEngine give answers and no error.
 type answersError struct{ answers []gate.Answer }
