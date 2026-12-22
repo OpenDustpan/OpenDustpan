@@ -228,8 +228,10 @@ type Tx interface {
 	// steps of the operation, so that the next run skips none. It changes
 	// nothing for an operation that is pending or runs. It returns
 	// durable.ErrFinished for a failed or canceled operation, and
-	// durable.ErrNotFound for an unknown one.
-	RestartOperation(ctx context.Context, id durable.ID) error
+	// durable.ErrNotFound for an unknown one. A held that is not 0 is the
+	// token of the last claim that the caller knows: the store returns
+	// durable.ErrFinished when a later claim took the succeeded operation.
+	RestartOperation(ctx context.Context, id durable.ID, held int64) error
 	// AppendNotice appends n as CloseTx.AppendNotice does.
 	AppendNotice(ctx context.Context, ns namespace.Name, n notify.Notification) error
 	// CancelOperation applies the rules of durable.Store.Cancel to the

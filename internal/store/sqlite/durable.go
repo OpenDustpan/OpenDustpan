@@ -1020,8 +1020,11 @@ func storeNow(ctx context.Context, q *db.Queries) (int64, error) {
 // restartDurable makes the succeeded operation id pending again in the
 // transaction of q, and returns its kind and whether it did. The count of its
 // claims and its token stay, so that no earlier claim is live again. It
-// changes nothing for an operation that is pending or runs.
-func restartDurable(ctx context.Context, q *db.Queries, id durable.ID) (durable.Kind, bool, error) {
+// changes nothing for an operation that is pending or runs. A held that is not
+// 0 must be the token of the last claim of the operation.
+func restartDurable(
+	ctx context.Context, q *db.Queries, id durable.ID, held int64,
+) (durable.Kind, bool, error) {
 	row, err := q.GetDurableOperation(ctx, string(id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, durable.ErrNotFound
@@ -1035,6 +1038,9 @@ func restartDurable(ctx context.Context, q *db.Queries, id durable.ID) (durable.
 	case durable.StatePending, durable.StateRunning:
 		return "", false, nil
 	case durable.StateSucceeded:
+		if held != 0 && row.ClaimToken != held {
+			return "", false, durable.ErrFinished
+		}
 	case durable.StateFailed, durable.StateCanceled:
 		return "", false, durable.ErrFinished
 	default:

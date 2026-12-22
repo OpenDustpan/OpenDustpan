@@ -8,7 +8,11 @@ To try the commands on your machine, see [Start a local server for these guides]
 A change freeze stops the jobs that change a unit on a namespace. While a freeze
 is active, the server refuses a start and a dispatch of a phase that applies,
 refreshes or destroys a unit. A plan still runs. A cancel of a job still
-succeeds. A phase that already runs when the freeze starts runs to its end. A
+succeeds. A phase that already runs when the freeze starts runs to its end. When
+no runner took the phase before the freeze starts, the phase waits: the job goes
+back to `queued` with the wait reason `frozen`, and the audit log records the
+refused claim. The phase dispatches again after the freeze ends. The approvals
+stay, but the server checks the age of the plan again. A
 freeze does not stop state writes from a tool. Reads, lists and logs keep
 working.
 

@@ -355,7 +355,7 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 
 	if ev == EventPhaseFailed {
 		return phaseEnd{
-			event: ev, reason: why, delivery: nil, entries: nil,
+			event: ev, reason: why, wait: WaitNone, delivery: nil, entries: nil,
 			operation: OperationEnd{
 				Claim:   claim,
 				Kind:    EndFail,
@@ -366,7 +366,7 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 	}
 
 	return phaseEnd{
-		event: ev, reason: why, delivery: nil, entries: nil,
+		event: ev, reason: why, wait: WaitNone, delivery: nil, entries: nil,
 		operation: OperationEnd{Claim: claim, Kind: EndRelease, Refusal: false, Failure: noFailure()},
 	}
 }
@@ -414,7 +414,7 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 
 		if o.Succeeded {
 			return phaseEnd{
-				event: ev, reason: "", delivery: delivery, entries: nil,
+				event: ev, reason: "", wait: WaitNone, delivery: delivery, entries: nil,
 				operation: OperationEnd{Claim: pc.Claim, Kind: EndComplete, Refusal: false, Failure: noFailure()},
 			}, nil
 		}
@@ -425,7 +425,7 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 		}
 
 		return phaseEnd{
-			event: ev, reason: reason, delivery: delivery, entries: nil,
+			event: ev, reason: reason, wait: WaitNone, delivery: delivery, entries: nil,
 			operation: OperationEnd{
 				Claim:   pc.Claim,
 				Kind:    EndFail,
@@ -654,8 +654,10 @@ func noFailure() durable.Failure {
 // phaseEnd is how a phase ends: the event of the job, its reason and delivery,
 // and the end of the durable operation that commits with it.
 type phaseEnd struct {
-	event     Event
-	reason    string
+	event  Event
+	reason string
+	// wait is the wait reason of a job that goes back to queued.
+	wait      WaitReason
 	delivery  *DeliveryResult
 	operation OperationEnd
 	// entries are the audit entries that commit with the end, or nil.
@@ -802,7 +804,7 @@ func (c *DurableClaimer) claimOnce(
 
 	if ev == EventPhaseFailed {
 		pe := phaseEnd{
-			event: ev, reason: why, delivery: nil, entries: nil,
+			event: ev, reason: why, wait: WaitNone, delivery: nil, entries: nil,
 			operation: OperationEnd{
 				Claim:   op.Claim,
 				Kind:    EndFail,
@@ -867,13 +869,13 @@ func (c *DurableClaimer) gateRefusal(ctx context.Context, op *durable.Operation,
 
 	if !refused {
 		return phaseEnd{
-			event: "", reason: "", delivery: nil, entries: nil,
+			event: "", reason: "", wait: WaitNone, delivery: nil, entries: nil,
 			operation: OperationEnd{Claim: op.Claim, Kind: "", Refusal: false, Failure: noFailure()},
 		}, false, nil
 	}
 
 	return phaseEnd{
-		event: EventPhaseFailed, reason: reason, delivery: nil,
+		event: EventPhaseFailed, reason: reason, wait: WaitNone, delivery: nil,
 		operation: OperationEnd{
 			Claim:   op.Claim,
 			Kind:    EndFail,
@@ -980,11 +982,49 @@ func (c *DurableClaimer) applyClaim(
 		return none, false, nil
 	case errors.Is(err, ErrConflict) || errors.Is(err, namespace.ErrFenced):
 		return none, false, fmt.Errorf("%w: %w", errRetryClaim, err)
+	case errors.Is(err, ErrFrozen) || errors.Is(err, ErrLocked) || errors.Is(err, ErrUnitGone):
+		return none, false, c.holdPhase(ctx, op, j, fence, err)
 	case err != nil:
 		return none, false, c.giveBack(ctx, op.Claim, err)
 	default:
 		return assignmentOf(op, fence, &claimed), true, nil
 	}
+}
+
+// The reasons of the audit entry of a claim that waits.
+const (
+	reasonHeldFrozen = "the claim waits: a change freeze is active"
+	reasonHeldLocked = "the claim waits: a manual lock covers the unit"
+	reasonHeldGone   = "the claim waits: the unit is not in the inventory, so no lock can be read"
+)
+
+// holdOf returns the wait reason of a job whose claim the store refused with
+// refusal, and the reason of the audit entry.
+func holdOf(refusal error) (WaitReason, string) {
+	switch {
+	case errors.Is(refusal, ErrFrozen):
+		return WaitFrozen, reasonHeldFrozen
+	case errors.Is(refusal, ErrLocked):
+		return WaitLocked, reasonHeldLocked
+	default:
+		return WaitNone, reasonHeldGone
+	}
+}
+
+// holdPhase sends j back to queued after the store refused its claim op with
+// refusal: a freeze or a manual lock started after the dispatch. The runner
+// gets no phase. The write ends the operation, so that no runner claims it
+// while the job waits, and it holds an audit entry of the refused claim.
+func (c *DurableClaimer) holdPhase(
+	ctx context.Context, op *durable.Operation, j *Job, fence namespace.Fence, refusal error,
+) error {
+	wait, reason := holdOf(refusal)
+
+	return c.endPhase(ctx, op.Claim, j, fence, phaseEnd{
+		event: EventHold, reason: "", wait: wait, delivery: nil,
+		operation: OperationEnd{Claim: op.Claim, Kind: EndComplete, Refusal: false, Failure: noFailure()},
+		entries:   []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)},
+	})
 }
 
 // claimEvent returns the event of a new claim on the current phase of j and,
@@ -1029,7 +1069,7 @@ func (c *DurableClaimer) endPhase(
 	ctx context.Context, claim durable.Claim, j *Job, fence namespace.Fence, pe phaseEnd,
 ) error {
 	_, err := c.jobs.Apply(ctx, Change{
-		Job: j.ID, Version: j.Version, Event: pe.event, Wait: WaitNone, Reason: pe.reason, Dispatch: nil,
+		Job: j.ID, Version: j.Version, Event: pe.event, Wait: pe.wait, Reason: pe.reason, Dispatch: nil,
 		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
 		End: &pe.operation,
 	}, fence, pe.entries)

@@ -32,6 +32,22 @@ Before the server dispatches a queued job, it SHALL read the approval defaults o
 - **WHEN** the server cannot read the approval defaults at the dispatch
 - **THEN** the job is not dispatched, it stays `queued` with the wait reason `approval-defaults`, and the audit log holds a denied entry of the check
 
+### Requirement: The claim of a phase that changes meets the freeze and the lock again
+
+When a runner claims a phase that changes resources, the server SHALL check the change freeze and the manual lock of the unit again, in the transaction of the claim. While one of them stops the phase, the runner SHALL get no phase, and the job SHALL go back to `queued` with the wait reason `frozen` or `locked` and an audit entry of the refused claim. The server SHALL NOT dispatch again a phase whose earlier claim began a change.
+
+#### Scenario: A freeze starts after the dispatch
+- **WHEN** a freeze starts after the dispatch of an apply phase and before a runner claims it
+- **THEN** the runner gets no phase, the job is `queued` with the wait reason `frozen`, and the phase dispatches again after the freeze ends
+
+#### Scenario: A break-glass that the start recorded stays valid
+- **WHEN** a runner claims the phase of a job whose break-glass names the active freeze
+- **THEN** the runner gets the phase
+
+#### Scenario: A plan phase does not wait
+- **WHEN** a freeze or a manual lock starts after the dispatch of a plan phase
+- **THEN** a runner can claim the plan phase
+
 ### Requirement: The audit entry of a start names the policy version
 
 When the policy of a start decides, the audit entry of the start SHALL name the policy version of the decision.

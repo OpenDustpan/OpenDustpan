@@ -11,23 +11,27 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
-// TestDispatchRestartsOnlyAPlanPhase proves that the store itself starts the
-// ended operation of a plan phase again, and never one of a phase that changes
-// resources. The row of the last case is damaged: no event gives it.
-func TestDispatchRestartsOnlyAPlanPhase(t *testing.T) {
+// TestDispatchRestartsOnlyAPlanOrHeldPhase proves that the store itself starts the
+// ended operation of a plan phase or of a held phase again, and never one of a
+// phase that ran or that began a change. No event gives the refused rows.
+func TestDispatchRestartsOnlyAPlanOrHeldPhase(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
 		name     string
 		kind     job.PhaseKind
 		claims   int
+		held     int64
+		begun    bool
 		restarts int
 		want     error
 	}{
-		{"a plan phase with no claim", job.PhasePlan, 0, 0, nil},
-		{"a plan phase after a replan", job.PhasePlan, 1, 1, nil},
-		{"an apply phase with no claim", job.PhaseApply, 0, 0, nil},
-		{"an apply phase that had a claim", job.PhaseApply, 1, 0, job.ErrInvalid},
+		{"a plan phase with no claim", job.PhasePlan, 0, 0, false, 0, nil},
+		{"a plan phase after a replan", job.PhasePlan, 1, 0, false, 1, nil},
+		{"an apply phase with no claim", job.PhaseApply, 0, 0, false, 0, nil},
+		{"an apply phase that had a claim", job.PhaseApply, 1, 0, false, 0, job.ErrInvalid},
+		{"a held apply phase", job.PhaseApply, 1, 7, false, 1, nil},
+		{"a held apply phase that began a change", job.PhaseApply, 1, 7, true, 0, job.ErrInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -35,7 +39,14 @@ func TestDispatchRestartsOnlyAPlanPhase(t *testing.T) {
 			clock := time.UnixMilli(testClockMs).UTC()
 			j := testJob(testUnit(t), clock)
 			j.Phases[0] = testPhase(tc.kind, "")
-			j.Phases[0].Claims = tc.claims
+			j.Phases[0].Claims, j.Phases[0].HeldToken = tc.claims, tc.held
+
+			if tc.begun {
+				j.Phases[0].Steps = []job.StepRecord{{
+					Name: "apply", Token: 1, ExitCode: 0, StartedAt: clock, FinishedAt: time.Time{}, Log: nil,
+					Earlier: nil, CleanupMode: "", RunAs: nil,
+				}}
+			}
 
 			tx := newFakeTx(clock)
 			tx.put(t, &j)
@@ -48,7 +59,7 @@ func TestDispatchRestartsOnlyAPlanPhase(t *testing.T) {
 			s := jobstore.New(fakeRunner{tx: tx}, idempotency.JobStartRetention())
 
 			_, err := s.Apply(t.Context(), c, testFence(), nil)
-			if !errors.Is(err, tc.want) || len(tx.restarted) != tc.restarts {
+			if !errors.Is(err, tc.want) || len(tx.restarted) != tc.restarts || tc.want == nil && tx.held != tc.held {
 				t.Fatalf("dispatch = %v with %d restarts, want %v and %d", err, len(tx.restarted), tc.want, tc.restarts)
 			}
 		})

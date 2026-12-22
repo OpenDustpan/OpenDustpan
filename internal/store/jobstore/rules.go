@@ -66,7 +66,7 @@ func startDispatch(ctx context.Context, tx Tx, j *job.Job, d *durable.StartReque
 		return fmt.Errorf("start %s: %w", d.Kind, err)
 	}
 
-	if err := restartPhase(ctx, tx, &j.Phases[j.Current], durable.ID(op)); err != nil {
+	if err := restartPhase(ctx, tx, j, durable.ID(op)); err != nil {
 		return err
 	}
 
@@ -75,26 +75,32 @@ func startDispatch(ctx context.Context, tx Tx, j *job.Job, d *durable.StartReque
 	return nil
 }
 
-// restartPhase starts the operation op of a plan phase again when the phase had
-// a claim: the phase runs again after a replan. Its start key names the
-// operation of the run before, which has ended, and no runner can claim an
-// ended operation. A phase with no claim has a new operation.
+// restartPhase starts the operation op of the current phase of j again when the
+// phase had a claim: a plan phase after a replan, or a phase that changes after a
+// hold. Its start key names the operation of the run before, which has ended, and
+// no runner can claim an ended operation. A phase with no claim has a new
+// operation.
 //
-// Defense in depth: no event sends another phase that had a claim back to the
+// Defense in depth: no event sends a phase that began a change back to the
 // queue, and the reconcile refuses such a job. This check relies on neither, so
-// that a damaged row or a new caller never repeats a change of resources.
-func restartPhase(ctx context.Context, tx Tx, p *job.Phase, op durable.ID) error {
+// that a damaged row or a new caller never repeats a change of resources. The
+// token of the hold does the same for a restored job row that is older than its
+// operation.
+func restartPhase(ctx context.Context, tx Tx, j *job.Job, op durable.ID) error {
+	p := &j.Phases[j.Current]
 	if p.Claims == 0 {
 		return nil
 	}
 
-	if p.Kind != job.PhasePlan {
-		return fmt.Errorf("%w: the phase %s had a claim, and only a plan phase runs again", job.ErrInvalid, p.Kind)
+	if p.Kind != job.PhasePlan && !p.CanRunHeldAgain(j.Spec.Steps) {
+		return fmt.Errorf("%w: the phase %s had a claim, and it was not held", job.ErrInvalid, p.Kind)
 	}
 
-	if err := tx.RestartOperation(ctx, op); err != nil {
+	if err := tx.RestartOperation(ctx, op, p.HeldToken); err != nil {
 		return fmt.Errorf("restart %s: %w", op, err)
 	}
+
+	p.HeldToken = 0
 
 	return nil
 }

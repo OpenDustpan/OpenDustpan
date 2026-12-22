@@ -1068,6 +1068,7 @@ const pkg/job.EventClaim pkg/job.Event = "claim"
 const pkg/job.EventDelivered pkg/job.Event = "delivered"
 const pkg/job.EventDispatch pkg/job.Event = "dispatch"
 const pkg/job.EventExpire pkg/job.Event = "expire"
+const pkg/job.EventHold pkg/job.Event = "hold"
 const pkg/job.EventLastPhaseDone pkg/job.Event = "last-phase-done"
 const pkg/job.EventMerged pkg/job.Event = "merged"
 const pkg/job.EventNeedApproval pkg/job.Event = "need-approval"
@@ -2747,7 +2748,7 @@ func (*pkg/durable.Scheduler).FirstDelay(spec pkg/durable.ScheduleSpec) time.Dur
 func (*pkg/durable.Scheduler).Run(ctx context.Context)
 func (*pkg/durable/durabletest.Mem).Harness() pkg/durable/durabletest.Harness
 func (*pkg/durable/durabletest.Mem).HeartbeatHarness() pkg/durable/durabletest.HeartbeatHarness
-func (*pkg/durable/durabletest.Mem).Restart(id pkg/durable.ID) error
+func (*pkg/durable/durabletest.Mem).Restart(id pkg/durable.ID, held int64) error
 func (*pkg/durable/durabletest.Mem).ScheduleHarness() pkg/durable/durabletest.ScheduleHarness
 func (*pkg/durable/durabletest.Mem).ScheduleStore(skew time.Duration) pkg/durable/durabletest.ScheduledStore
 func (*pkg/durable/durabletest.Mem).StartClaimedWith(_ context.Context, req pkg/durable.StartRequest, claim pkg/durable.StartClaim, hooks pkg/durable/durabletest.Hooks) (pkg/durable.Operation, error)
@@ -2925,6 +2926,7 @@ func (*pkg/job.LogCapError).Error() string
 func (*pkg/job.LogCapError).Is(target error) bool
 func (*pkg/job.LogCaps).PlanChunk(j *pkg/job.Job, k pkg/job.StepKey, c pkg/job.ChunkReserve, newLog *pkg/job.LogRef, lookup func(version string, seq int) (pkg/job.ChunkRow, bool, error)) (pkg/job.ChunkPlan, error)
 func (*pkg/job.OperationEnd).Validate() error
+func (*pkg/job.Phase).CanRunHeldAgain(steps []pkg/job.Step) bool
 func (*pkg/job.PlanRef).Binding() pkg/job.PlanBinding
 func (*pkg/job.PlanRef).Part(k pkg/job.OutputKind) *pkg/job.PlanPart
 func (*pkg/job.Reconciler).Reconcile(ctx context.Context) (pkg/job.ReconcileResult, error)
@@ -6699,7 +6701,7 @@ type pkg/job.Outcome struct{Succeeded bool; Message string}
 type pkg/job.Output struct{Kind pkg/job.OutputKind; Path string}
 type pkg/job.OutputKind string
 type pkg/job.Page struct{Jobs []pkg/job.Job; Damaged []pkg/job.DamagedRow; After pkg/job.ID}
-type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Refusals int; Executor string; Steps []pkg/job.StepRecord; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; StartedAt time.Time; FinishedAt time.Time}
+type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Refusals int; HeldToken int64; Executor string; Steps []pkg/job.StepRecord; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; StartedAt time.Time; FinishedAt time.Time}
 type pkg/job.PhaseClaim struct{Job pkg/job.ID; Phase int; Claim pkg/durable.Claim; Fence pkg/namespace.Fence}
 type pkg/job.PhaseClock struct{Jobs pkg/job.Store}
 type pkg/job.PhaseKind string
@@ -7893,7 +7895,7 @@ type pkg/store/storetest.RawRevocation struct{Kind string; Target string; Actor 
 type pkg/store/storetest.RemovalBackupFactory func(t *testing.T) pkg/store/storetest.RemovalBackupStore
 type pkg/store/storetest.RemovalBackupStore interface{pkg/store/storetest.PortableRestoreStore; pkg/principal.RemovalLog}
 type pkg/store/storetest.Reopener interface{Close() error; Reopen() pkg/store/storetest.BackupStore; pkg/store/storetest.BackupStore}
-type pkg/store/storetest.RestartWorld struct{Durable pkg/durable.Store; Restart func(ctx context.Context, id pkg/durable.ID) error; Subscribe func(kinds []pkg/durable.Kind) (<-chan struct{}, func())}
+type pkg/store/storetest.RestartWorld struct{Durable pkg/durable.Store; Restart func(ctx context.Context, id pkg/durable.ID, held int64) error; Subscribe func(kinds []pkg/durable.Kind) (<-chan struct{}, func())}
 type pkg/store/storetest.RestoreAreaDropper interface{DropRestoreArea(ctx context.Context, a pkg/backup.StagingArea) error}
 type pkg/store/storetest.RestoreFactory func(t *testing.T) pkg/store/storetest.RestoreStore
 type pkg/store/storetest.RestoreReopener interface{Close() error; Reopen() pkg/store/storetest.BackupStore; pkg/store/storetest.RestoreStore}

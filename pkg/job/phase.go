@@ -111,6 +111,19 @@ func AfterLostClaim(steps []Step, records []StepRecord, ev Event) (Event, string
 	return ev, ""
 }
 
+// CanRunHeldAgain reports whether the phase p of a job with steps waits after a
+// claim that a freeze or a manual lock stopped, and no claim of it began a
+// change. Only such a phase that changes may dispatch after a claim.
+func (p *Phase) CanRunHeldAgain(steps []Step) bool {
+	if p.HeldToken <= 0 || !p.FinishedAt.IsZero() {
+		return false
+	}
+
+	ev, _ := AfterLostClaim(steps, p.Steps, EventClaim)
+
+	return ev == EventClaim
+}
+
 // stepNamed returns the step called name, and false when steps has none.
 func stepNamed(steps []Step, name string) (*Step, bool) {
 	i := slices.IndexFunc(steps, func(s Step) bool { return s.Name == name })

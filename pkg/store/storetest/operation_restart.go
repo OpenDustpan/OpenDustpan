@@ -13,7 +13,7 @@ import (
 type RestartWorld struct {
 	Durable durable.Store
 	// Restart runs RestartOperation in a write transaction of the job stores.
-	Restart func(ctx context.Context, id durable.ID) error
+	Restart func(ctx context.Context, id durable.ID, held int64) error
 	// Subscribe reports the committed starts of the kinds.
 	Subscribe func(kinds []durable.Kind) (<-chan struct{}, func())
 }
@@ -48,6 +48,7 @@ func RunOperationRestart(t *testing.T, newWorld func(t *testing.T) RestartWorld)
 		{"canceled", func(s durable.Store, ctx context.Context, c durable.Claim) error {
 			return errors.Join(s.Release(ctx, c), s.Cancel(ctx, c.Operation))
 		}, durable.ErrFinished, durable.StateCanceled, 1},
+		{"taken by a later claim", completeLater, durable.ErrFinished, durable.StateSucceeded, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -59,7 +60,7 @@ func RunOperationRestart(t *testing.T, newWorld func(t *testing.T) RestartWorld)
 				t.Fatalf("end the operation = %v", err)
 			}
 
-			if err := w.Restart(t.Context(), c.Operation); !errors.Is(err, tc.want) {
+			if err := w.Restart(t.Context(), c.Operation, c.Token); !errors.Is(err, tc.want) {
 				t.Fatalf("RestartOperation = %v, want %v", err, tc.want)
 			}
 
@@ -85,7 +86,7 @@ func RunOperationRestart(t *testing.T, newWorld func(t *testing.T) RestartWorld)
 	t.Run("an unknown operation", func(t *testing.T) {
 		t.Parallel()
 
-		if err := newWorld(t).Restart(t.Context(), "op-gone"); !errors.Is(err, durable.ErrNotFound) {
+		if err := newWorld(t).Restart(t.Context(), "op-gone", 0); !errors.Is(err, durable.ErrNotFound) {
 			t.Fatalf("RestartOperation = %v, want ErrNotFound", err)
 		}
 	})
@@ -98,7 +99,10 @@ func checkNextClaim(t *testing.T, w RestartWorld) {
 
 	first := restartClaim(t, w)
 
-	if err := errors.Join(w.Durable.Complete(t.Context(), first), w.Restart(t.Context(), first.Operation)); err != nil {
+	if err := errors.Join(
+		w.Durable.Complete(t.Context(), first),
+		w.Restart(t.Context(), first.Operation, first.Token),
+	); err != nil {
 		t.Fatalf("complete and restart = %v", err)
 	}
 
@@ -110,6 +114,21 @@ func checkNextClaim(t *testing.T, w RestartWorld) {
 	if err := w.Durable.Complete(t.Context(), first); !errors.Is(err, durable.ErrClaimLost) {
 		t.Fatalf("Complete with the claim before the restart = %v, want ErrClaimLost", err)
 	}
+}
+
+// completeLater gives the operation of c back and completes it with a later
+// claim.
+func completeLater(s durable.Store, ctx context.Context, c durable.Claim) error {
+	if err := s.Release(ctx, c); err != nil {
+		return err //nolint:wrapcheck // The case prints the error of the store.
+	}
+
+	op, err := s.Claim(ctx, restartRequest())
+	if err != nil {
+		return err //nolint:wrapcheck // The case prints the error of the store.
+	}
+
+	return s.Complete(ctx, op.Claim) //nolint:wrapcheck // The case prints the error of the store.
 }
 
 // checkRestartCounters proves that the failures of the run before do not count
@@ -132,7 +151,7 @@ func checkRestartCounters(t *testing.T, w RestartWorld) {
 	wake, stop := w.Subscribe([]durable.Kind{restartKind})
 	defer stop()
 
-	if err := w.Restart(t.Context(), c.Operation); err != nil {
+	if err := w.Restart(t.Context(), c.Operation, 0); err != nil {
 		t.Fatalf("RestartOperation = %v", err)
 	}
 
@@ -167,14 +186,19 @@ func restartClaim(t *testing.T, w RestartWorld) durable.Claim {
 	return c
 }
 
+// restartRequest is the claim request of the cases.
+func restartRequest() durable.ClaimRequest {
+	return durable.ClaimRequest{
+		Owner: "runner-1", Kinds: []durable.Kind{restartKind}, MaxVersions: nil, Lease: time.Hour,
+		TakeCanceled: false,
+	}
+}
+
 // claimRestartKind claims the operation of the cases.
 func claimRestartKind(t *testing.T, w RestartWorld) durable.Claim {
 	t.Helper()
 
-	op, err := w.Durable.Claim(t.Context(), durable.ClaimRequest{
-		Owner: "runner-1", Kinds: []durable.Kind{restartKind}, MaxVersions: nil, Lease: time.Hour,
-		TakeCanceled: false,
-	})
+	op, err := w.Durable.Claim(t.Context(), restartRequest())
 	if err != nil {
 		t.Fatalf("Claim = %v", err)
 	}

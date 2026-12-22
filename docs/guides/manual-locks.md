@@ -58,6 +58,9 @@ A manual lock stops the jobs of the stacks and workspaces that it covers:
 - A queued phase of a covered unit does not dispatch. A job that waits for the
   next phase, for example the apply phase after an approved plan, stays queued
   with the reason `locked`.
+- A dispatched phase that changes a unit, and that no runner took before the lock,
+  goes back to `queued` with the reason `locked`. The audit log records the
+  refused claim. A dispatched plan phase still runs.
 - A queued job keeps its queue timeout. It expires after the same time as a job
   that waits for another reason. A job that waits behind a lock does not wait for
   ever.
