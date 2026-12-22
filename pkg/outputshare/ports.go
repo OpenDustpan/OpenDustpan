@@ -463,6 +463,10 @@ type Output struct {
 	// output. A secret inside a plain object or list stays a marker of the
 	// tool, with no plain value and no ciphertext.
 	Value json.RawMessage
+	// HoldsSecret is true for a plain output with such a marker inside its
+	// value. Only the source knows the marker of its tool: a plain object can
+	// have the same shape.
+	HoldsSecret bool
 }
 
 // Outputs reads the root outputs of the latest state of a unit. The store of

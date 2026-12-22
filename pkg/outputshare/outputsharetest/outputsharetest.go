@@ -92,8 +92,8 @@ type Harness struct {
 	// when encrypted is true, and returns its ID as State.ID names it.
 	SaveState func(t *testing.T, unit outputshare.Placement, encrypted bool) string
 	// SaveOutputs is an optional hook: it saves a new latest state of the
-	// unit that holds the root outputs OutputPlainName, OutputSecretName and
-	// OutputNestedName, and returns its ID as State.ID names it. A case of
+	// unit that holds the root outputs OutputPlainName, OutputSecretName,
+	// OutputNestedName and OutputShapeName, and returns its ID as State.ID names it. A case of
 	// the Outputs port skips when it is nil.
 	SaveOutputs func(t *testing.T, unit outputshare.Placement) string
 	// DeleteUnit is an optional hook: it deletes the unit, also when the

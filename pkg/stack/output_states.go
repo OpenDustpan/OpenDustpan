@@ -224,40 +224,63 @@ func rootOutputs(ctx context.Context, deployment []byte) ([]outputshare.Output, 
 		return []outputshare.Output{}, nil
 	}
 
+	secrets := secretsOfOutputs(masked.Masked)
 	out := make([]outputshare.Output, 0, len(root))
 
 	for _, name := range slices.Sorted(maps.Keys(root)) {
-		output, err := rootOutput(name, root[name])
-		if err != nil {
-			return nil, err
+		mark := secrets[EscapePointerToken(name)]
+		if mark.whole {
+			out = append(out, outputshare.Output{Name: name, Secret: true, Value: nil, HoldsSecret: false})
+
+			continue
 		}
 
-		out = append(out, output)
+		// A secret inside an object or a list stays a marker in the value, so the
+		// answer holds no ciphertext either.
+		raw, err := json.Marshal(root[name])
+		if err != nil {
+			return nil, fmt.Errorf("encode output %q: %w", name, err)
+		}
+
+		out = append(out, outputshare.Output{Name: name, Secret: false, Value: raw, HoldsSecret: mark.inside})
 	}
 
 	return out, nil
 }
 
-// rootOutput returns one root output of a stack from its masked value. A
-// value that the masked read replaced by the secret marker is a secret output
-// with no value. A secret inside an object or a list stays a marker in the
-// value, so the answer holds no ciphertext either.
-func rootOutput(name string, masked any) (outputshare.Output, error) {
-	if marker, ok := masked.(map[string]any); ok && len(marker) == secretMarkerFields {
-		_, hasPath := marker["path"].(string)
-		if secret, isBool := marker["secret"].(bool); isBool && secret && hasPath {
-			return outputshare.Output{Name: name, Secret: true, Value: nil}, nil
-		}
-	}
-
-	raw, err := json.Marshal(masked)
-	if err != nil {
-		return outputshare.Output{}, fmt.Errorf("encode output %q: %w", name, err)
-	}
-
-	return outputshare.Output{Name: name, Secret: false, Value: raw}, nil
+// secretMark says where the masked read found a secret in one root output.
+type secretMark struct {
+	// whole is true when the output itself is a secret.
+	whole bool
+	// inside is true when an object or a list of the output holds a secret.
+	inside bool
 }
 
-// secretMarkerFields is the number of members of the marker that the masked
-// read puts in place of a secret value: secret and path.
-const secretMarkerFields = 2
+// outputToken is the place of the name of a root output in the path of a
+// secret: /resources/<index>/outputs/<name>, split at each slash.
+const outputToken = 4
+
+// secretsOfOutputs returns the marks of the root outputs from the paths of the
+// masked read, by the escaped name of the output. The paths are the only proof
+// of a secret: a plain value can have the shape of the marker.
+func secretsOfOutputs(paths []string) map[string]secretMark {
+	marks := make(map[string]secretMark, len(paths))
+
+	for _, path := range paths {
+		tokens := strings.Split(path, "/")
+		if len(tokens) <= outputToken {
+			continue
+		}
+
+		mark := marks[tokens[outputToken]]
+		if len(tokens) == outputToken+1 {
+			mark.whole = true
+		} else {
+			mark.inside = true
+		}
+
+		marks[tokens[outputToken]] = mark
+	}
+
+	return marks
+}

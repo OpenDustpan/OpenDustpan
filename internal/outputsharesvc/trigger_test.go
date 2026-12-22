@@ -100,7 +100,9 @@ func TestTriggerReadRechecksSaverAfterLoad(t *testing.T) {
 			source := new(pinnedSource)
 			source.state.ID = latestID
 			source.after = func() { tc.change(s) }
-			source.outputs = []outputshare.Output{{Name: "count", Secret: false, Value: []byte("1")}}
+			source.outputs = []outputshare.Output{
+				{Name: "count", Secret: false, Value: []byte("1"), HoldsSecret: false},
+			}
 			reader, err := outputsharesvc.NewReader(outputsharesvc.ReaderConfig{
 				States: f.states, Checker: f.checker, Sources: map[string]outputshare.Outputs{"opentofu": source},
 			})
