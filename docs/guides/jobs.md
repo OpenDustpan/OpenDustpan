@@ -142,12 +142,12 @@ approve a plan in its first 24 hours only.
 
 | Text | Meaning |
 | --- | --- |
-| `(masked: sensitive)` | The value is a secret. To see it, use the reveal below. |
-| `(masked: unclassified)` | The server cannot tell if the value is a secret. The reveal shows it. |
+| `(masked: sensitive)` | The value is a secret, or it holds a copy of one. To see it, use the reveal below. |
+| `(masked: unclassified)` | The server cannot tell if the value is a secret. The reveal shows it when the plan holds it. |
 | `(masked: not-stored)` | The plan does not hold the value, so nobody can see it. It can also be unknown. |
 | `(unknown until the apply)` | The tool knows the value only after the apply. |
 | `(no value)` | The value does not exist on this side. |
-| `(too large to show: 20000 bytes)` | The value is larger than 16 KiB. No answer shows it. |
+| `(too large to show: 20000 bytes)` | The value is larger than 16 KiB. No answer shows it, and the reveal does not show it either. |
 | `(the whole resource)` | The value is the resource, and not one of its fields. |
 | `also imports` | The tool also takes a resource that exists into its state. |
 | `old copy` | The change is about a copy that a failed replacement left behind. |
@@ -169,12 +169,18 @@ url="$SERVER/api/dustpan/v1/namespaces/acme/jobs/<job_id>/plan/summary"
 page=
 while :; do
   body=$(curl -fsS -G -H "Authorization: Bearer $TOKEN" -d pageSize=200 \
-    ${page:+--data-urlencode "pageToken=$page"} "$url") || break
-  printf '%s\n' "$body" | jq -r '.changes[] | [.needsAttention, .kind, .address] | @tsv'
+    ${page:+--data-urlencode "pageToken=$page"} "$url") ||
+    { page=failed; break; }
+  printf '%s\n' "$body" | jq -ac '.changes[] | [.needsAttention, .kind, .address]'
   page=$(printf '%s\n' "$body" | jq -r '.nextPageToken // empty')
   [ -n "$page" ] || break
 done
+[ -z "$page" ] || { echo "The plan is not complete. Start again." >&2; false; }
 ```
+
+The option `-a` of `jq` prints ASCII only. Keep it, because the text of a plan can
+hold characters that change what your terminal shows. For an approval, use the
+command `job plan`: it also compares the changes with the counts.
 
 The [jobs API reference](../reference/jobs-api.md#read-what-a-job-will-change) lists
 each field and each error.

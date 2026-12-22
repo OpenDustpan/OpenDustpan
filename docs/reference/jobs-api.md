@@ -457,7 +457,9 @@ The route gives the errors of the summary, and these:
 
 A plan does not hold each value. The Pulumi CLI writes `[secret]` in place of a
 secret, so the server cannot show it: the value stays `masked` with the reason
-`not-stored`.
+`not-stored`. A value with the reason `unclassified` also stays `masked` when the plan
+does not hold it in a form that the server can read. A value above 16 KiB is
+`omitted` here too.
 
 ## What the server does with a job on its own
 
