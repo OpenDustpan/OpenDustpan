@@ -11,6 +11,7 @@ The parts land in this order, each in its own pull request: the spec, 1, 2, 3, 4
 - [ ] 1.5 SECURITY. The fuzz target `FuzzRead`: no input makes a panic, and each object of an accepted pack has the ID of its content.
 - [ ] 1.6 SECURITY. The second read. Tests: `TestChangeAfterRead`, `TestExactRead` and `TestOpenDiskError`: a pack or a spool that changed gives `ErrCorrupt`, also to a caller that reads exactly the size, and a disk error stays a disk error. Removal tests as 1.2. Denial entry: none, as 1.2.
 - [ ] 1.7 Add `pkg/source/gitpack` to the depguard rule `launcher`. Check: an import of `internal/` in the package fails the lint.
+- [ ] 1.8 `TestDeltaOfDelta` has a reference delta before its base in the pack, and `TestDeltaMakesItsOwnBase` a delta whose result is an object that the pack has already: the reader ends, and each object has the ID of its content.
 
 ## 2. The checkout (`pkg/launcher/checkout`)
 
