@@ -304,6 +304,8 @@ each later request.
   `ready-for-human`, `wontfix` (`docs/agents/triage-labels.md`).
 - Domain docs: one `GLOSSARY.md` and `docs/adr/` at the root
   (`docs/agents/domain.md`).
+- Stacked pull requests: use the `stacked-prs` skill, not `gh stack`. It uses
+  the REST API, because a cloud session has no GraphQL access.
 
 <!-- rtk-instructions v2 -->
 
