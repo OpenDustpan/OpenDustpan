@@ -110,9 +110,9 @@ func TestReservedProviderIDCoversTheReservedSubjects(t *testing.T) {
 	t.Parallel()
 
 	purposes := principal.HousekeepingPurposes()
-	subjects := make([]string, 0, len(purposes)+3)
+	subjects := make([]string, 0, len(purposes)+4)
 	subjects = append(subjects, principal.DevAdminSubject, principal.LocalSubjectPrefix+"alice",
-		identity.NamespaceServicePrefix+"acme")
+		identity.NamespaceServicePrefix+"acme", principal.NamespaceSubjectPrefix+"prn-1")
 
 	for _, p := range purposes {
 		subjects = append(subjects, p.Subject())

@@ -967,7 +967,7 @@ func TestReservedProviderIDsAreRefused(t *testing.T) {
 
 	e := newProviderEnv(t)
 
-	for _, id := range []string{session.DevProviderID, session.LocalProviderID, "housekeeping", "sign-in", "system"} {
+	for _, id := range []string{session.DevProviderID, session.LocalProviderID, "housekeeping", "namespace-principal", "sign-in", "system"} {
 		body := `{"id":"` + id + `","mode":"oauth","displayName":"Reserved","clientID":"dustpan",` +
 			`"clientSecret":"` + hubSecret + `","authorizationURL":"` + e.hub.AuthorizationEndpoint() +
 			`","tokenURL":"` + e.hub.TokenEndpoint() + `","userinfoURL":"` + e.hub.UserinfoEndpoint() +

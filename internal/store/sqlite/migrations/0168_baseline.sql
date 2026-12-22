@@ -642,7 +642,7 @@ CREATE TABLE sign_in_providers (
     updated_at_ms INTEGER NOT NULL,
     version       INTEGER NOT NULL
 , mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', subject_claim TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '',
-    CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'local', 'sign-in', 'system'))) STRICT;
+    CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'local', 'namespace-principal', 'sign-in', 'system'))) STRICT;
 
 CREATE TABLE durable_operations (
     id                  TEXT    NOT NULL PRIMARY KEY,

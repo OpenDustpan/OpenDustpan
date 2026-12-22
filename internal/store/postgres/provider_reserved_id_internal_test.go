@@ -17,7 +17,7 @@ func TestReservedProviderIDConstraint(t *testing.T) {
   scopes, auto_create, enabled, created_at_ms, updated_at_ms, version)
 VALUES ($1, 'https://idp.example', 'd', 'c', '', '', true, false, 1, 1, 1)`
 
-	for _, id := range []string{"housekeeping", "local", "sign-in", "system"} {
+	for _, id := range []string{"housekeeping", "local", "namespace-principal", "sign-in", "system"} {
 		_, err := st.pool.Exec(t.Context(), insert, id)
 		if err == nil || !strings.Contains(err.Error(), "sign_in_providers_reserved_id") {
 			t.Errorf("provider %q: err = %v, want a refusal by the constraint", id, err)

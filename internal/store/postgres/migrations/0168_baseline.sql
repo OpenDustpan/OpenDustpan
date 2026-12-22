@@ -1781,7 +1781,7 @@ CREATE TABLE sign_in_providers (
     username_claim text DEFAULT ''::text NOT NULL,
     email_claim text DEFAULT ''::text NOT NULL,
     CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text]))),
-    CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'local', 'sign-in', 'system'))
+    CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'local', 'namespace-principal', 'sign-in', 'system'))
 );
 
 CREATE TABLE sign_in_requests (
