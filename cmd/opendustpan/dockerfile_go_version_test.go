@@ -21,23 +21,25 @@ func TestDockerfileGoVersion(t *testing.T) {
 
 	want := "go" + string(mod[1])
 
-	images := regexp.MustCompile(`(?mi)^FROM\s.*\bgolang\b.*$`).FindAll(readRepoFile(t, "Dockerfile"), -1)
+	text := regexp.MustCompile(`(?m)^\s*#.*$`).ReplaceAll(readRepoFile(t, "Dockerfile"), nil)
+
+	images := regexp.MustCompile(`\bgolang\b\S*`).FindAll(text, -1)
 	if len(images) == 0 {
-		t.Fatal("the Dockerfile has no stage from a golang image")
+		t.Fatal("the Dockerfile has no golang image")
 	}
 
-	tag := regexp.MustCompile(`golang:(\d+\.\d+\.\d+)-`)
+	tag := regexp.MustCompile(`^golang:(\d+\.\d+(?:\.\d+|rc\d+)?)(?:[-@].*)?$`)
 
-	for _, line := range images {
-		m := tag.FindSubmatch(line)
+	for _, image := range images {
+		m := tag.FindSubmatch(image)
 		if m == nil {
-			t.Errorf("%q names no full Go version", line)
+			t.Errorf("the image %q has no Go version in its tag. Write the version in the Dockerfile.", image)
 
 			continue
 		}
 
 		if have := "go" + string(m[1]); goversion.Compare(have, want) < 0 {
-			t.Errorf("%q has %s, and go.mod needs %s. Change the tag in the Dockerfile.", line, have, want)
+			t.Errorf("the image %q has %s, and go.mod needs %s. Change the tag in the Dockerfile.", image, have, want)
 		}
 	}
 }
