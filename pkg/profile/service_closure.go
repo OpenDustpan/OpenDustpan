@@ -156,7 +156,7 @@ func (w *closureWalk) reads(ctx context.Context, p Profile, rev Revision) (int, 
 	levels := 0
 
 	for _, ref := range refs {
-		target, at, readErr := w.svc.importTarget(ctx, w.ns, rev, ref)
+		target, at, readErr := importTarget(rev, ref, func(name Name) (Profile, error) { return w.get(ctx, name) })
 		if readErr != nil {
 			return 0, fmt.Errorf("%s %q of %s: %w", ref.Kind, ref, p.Name, readErr)
 		}
@@ -172,14 +172,12 @@ func (w *closureWalk) reads(ctx context.Context, p Profile, rev Revision) (int, 
 	return levels, nil
 }
 
-// importTarget finds the live profile that ref names. The save of rev resolved each
-// name to an ID. A name that now belongs to another ID is refused, so a
+// importTarget finds the live profile that ref names, through get. The save of
+// rev resolved each name to an ID. A name that now belongs to another ID is refused, so a
 // profile that someone made again under the name never takes the place of the
 // first one.
-func (s *Service) importTarget(
-	ctx context.Context, ns namespace.Name, rev Revision, ref reference,
-) (Profile, At, error) {
-	p, err := w.get(ctx, ref.Name)
+func importTarget(rev Revision, ref reference, get func(Name) (Profile, error)) (Profile, At, error) {
+	p, err := get(ref.Name)
 	if errors.Is(err, ErrNotFound) {
 		return Profile{}, At{}, fmt.Errorf("%w: no profile %s exists", ErrReference, ref.Name)
 	}
@@ -209,7 +207,7 @@ func (w *closureWalk) get(ctx context.Context, name Name) (Profile, error) {
 		return p, nil
 	}
 
-	p, err := s.store.Get(ctx, ns, RefByName(name))
+	p, err := w.svc.store.Get(ctx, w.ns, RefByName(name))
 	if err != nil {
 		return Profile{}, fmt.Errorf("read profile %s: %w", name, err)
 	}

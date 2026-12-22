@@ -11,7 +11,7 @@ import (
 
 // jobRevision is one profile revision that a job reads.
 type jobRevision struct {
-	at      FixedProfile
+	at      fixedProfile
 	doc     *Document
 	imports []jobImport
 }
@@ -19,10 +19,10 @@ type jobRevision struct {
 // jobImport is one import of a revision, in the order of the document.
 type jobImport struct {
 	reference string
-	target    FixedProfile
+	target    fixedProfile
 }
 
-func (p FixedProfile) key() revisionKey { return revisionKey{id: p.ID, number: p.Revision} }
+func (p fixedProfile) key() revisionKey { return revisionKey{id: p.ID, number: p.Revision} }
 
 // jobTrees are the computed values and exports of one revision, with those of
 // its imports. levels is the number of levels of imports below it.
@@ -39,12 +39,12 @@ type jobEval struct {
 	// at the start of a job, which opens no secret.
 	secrets func(ctx context.Context, rev *jobRevision) (map[string]string, error)
 	done    map[revisionKey]*jobTrees
-	path    []FixedProfile
+	path    []fixedProfile
 }
 
 // compute merges the roots in order. Each root was computed in its own tree
 // before, so no expression sees a value of another attachment.
-func (e *jobEval) compute(ctx context.Context, roots []FixedProfile) (*jobTrees, error) {
+func (e *jobEval) compute(ctx context.Context, roots []fixedProfile) (*jobTrees, error) {
 	out := &jobTrees{values: newJobNode(), exports: newJobNode(), levels: 0}
 
 	for _, root := range roots {
@@ -75,8 +75,8 @@ func (t *jobTrees) merge(src *jobTrees, by Name) error {
 // Defense in depth: the walk that found the revisions, and the save, refuse a
 // cycle too. The checks of the cycle and of the depth stay, because the
 // revisions of a running job come from a stored row.
-func (e *jobEval) revision(ctx context.Context, at FixedProfile) (*jobTrees, error) {
-	if slices.ContainsFunc(e.path, func(p FixedProfile) bool { return p.ID == at.ID }) {
+func (e *jobEval) revision(ctx context.Context, at fixedProfile) (*jobTrees, error) {
+	if slices.ContainsFunc(e.path, func(p fixedProfile) bool { return p.ID == at.ID }) {
 		return nil, fmt.Errorf("%w: %s", ErrImportCycle, e.names(at))
 	}
 
@@ -120,7 +120,7 @@ func (e *jobEval) revision(ctx context.Context, at FixedProfile) (*jobTrees, err
 	return out, nil
 }
 
-func (e *jobEval) checkDepth(at FixedProfile, below int) error {
+func (e *jobEval) checkDepth(at fixedProfile, below int) error {
 	if len(e.path)+below <= MaxOpenDepth {
 		return nil
 	}
@@ -128,7 +128,7 @@ func (e *jobEval) checkDepth(at FixedProfile, below int) error {
 	return fmt.Errorf("%w: imports are deeper than %d levels: %s", ErrLimit, MaxOpenDepth, e.names(at))
 }
 
-func (e *jobEval) names(last FixedProfile) string {
+func (e *jobEval) names(last fixedProfile) string {
 	out := make([]string, 0, len(e.path)+1)
 	for _, p := range e.path {
 		out = append(out, string(p.Name))

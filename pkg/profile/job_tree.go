@@ -10,7 +10,7 @@ import (
 // jobSecret is one secret leaf of values that feeds a value of a job.
 type jobSecret struct {
 	path string
-	from FixedProfile
+	from fixedProfile
 	// text is empty when the tree was computed without the secrets.
 	text string
 }
@@ -39,7 +39,7 @@ type jobLeaf struct {
 	// unknown reports a value that needs a secret, in a tree that was computed
 	// without the secrets.
 	unknown bool
-	from    FixedProfile
+	from    fixedProfile
 }
 
 // jobNode is one key of a job tree: a leaf, or a map of keys.

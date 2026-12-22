@@ -75,16 +75,16 @@ type Service struct {
 	// returns ErrFreshRequired, so a refusal of the guard means that the
 	// reveal needs the check of the caller.
 	freshGuard freshstep.Guard
-	// attachments and authorities serve the jobs. Without them FixForUnit fails.
+	// attachments and authority serve the jobs. Without them FixForUnit fails.
 	attachments Attachments
-	authorities Authorities
+	authority   authorityReader
 }
 
 // options holds the values that the options of NewService set.
 type options struct {
 	freshPolicy freshstep.Policy
 	attachments Attachments
-	authorities Authorities
+	authority   authorityReader
 }
 
 // Option changes a Service that NewService makes.
@@ -230,14 +230,14 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 		logger:      logger,
 		freshGuard:  guard,
 		attachments: o.attachments,
-		authorities: o.authorities,
+		authority:   o.authority,
 	}
 
 	return s, nil
 }
 
 func optionsOf(opts []Option) options {
-	o := options{freshPolicy: nil, attachments: nil, authorities: nil}
+	o := options{freshPolicy: nil, attachments: nil, authority: nil}
 
 	for _, opt := range opts {
 		if opt != nil {

@@ -14,7 +14,7 @@ import (
 func exportLeaf(value any) *jobLeaf {
 	return &jobLeaf{
 		value: value, marks: jobMarks{secrets: nil, never: false}, final: false, unknown: false,
-		from: FixedProfile{ID: "prf-1", Name: "app", Revision: 1},
+		from: fixedProfile{ID: "prf-1", Name: "app", Revision: 1},
 	}
 }
 

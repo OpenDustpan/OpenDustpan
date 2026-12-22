@@ -9,6 +9,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -20,47 +21,47 @@ var (
 	ErrSecretVariable = errors.New("a variable of the profile holds a secret")
 )
 
-// Authorities reads the principal of an attachment authority.
-type Authorities interface {
-	// LivePrincipal returns the principal with the stable ID, with its subject
-	// and its kind as they are now. It returns ErrAttachmentAuthority for a
-	// principal that is disabled, deleted or not known.
-	LivePrincipal(ctx context.Context, ns namespace.Name, id string) (identity.Principal, error)
-}
+// authorityReader returns the principal of ns with the stable ID.
+type authorityReader = func(ctx context.Context, ns namespace.Name, id string) (identity.Principal, error)
 
-// Fixed is one attachment at fixed revisions.
-type Fixed struct {
+// fixedPin is one attachment at fixed revisions.
+type fixedPin struct {
 	Attachment AttachmentID
 	// Object is the object of the attachment, with its stable ID.
 	Object identity.Object
 	// Authority is the stable ID of the principal.
 	Authority string
-	Root      FixedProfile
-	Reads     []FixedRead
+	Root      fixedProfile
+	Reads     []fixedRead
 }
 
-// FixedProfile is one revision of one profile. Name is the name at the start of
+// fixedProfile is one revision of one profile. Name is the name at the start of
 // the job, for people only.
-type FixedProfile struct {
+type fixedProfile struct {
 	ID       ID
 	Name     Name
 	Revision int
 }
 
-// FixedRead is one import of one profile.
-type FixedRead struct {
+// fixedRead is one import of one profile.
+type fixedRead struct {
 	// By is the profile whose document holds the import.
 	By ID
 	// Reference is the import as the document names it, for example
 	// "aws/prod@stable".
 	Reference string
-	Target    FixedProfile
+	Target    fixedProfile
 }
 
-// WithJobs gives the service the ports that FixForUnit needs. Without them
-// FixForUnit fails.
-func WithJobs(attachments Attachments, authorities Authorities) Option {
-	return func(o *options) { o.attachments, o.authorities = attachments, authorities }
+// WithJobs gives the service what FixForUnit needs. Without it, FixForUnit
+// fails. The function authority returns the principal with the stable ID, with
+// its subject and its kind as they are now. It returns ErrAttachmentAuthority
+// for a principal that is disabled, deleted or not known.
+func WithJobs(
+	attachments Attachments,
+	authority func(ctx context.Context, ns namespace.Name, id string) (identity.Principal, error),
+) Option {
+	return func(o *options) { o.attachments, o.authority = attachments, authority }
 }
 
 // FixForUnit resolves the attachments that cover the unit to fixed revisions,
@@ -73,9 +74,9 @@ func WithJobs(attachments Attachments, authorities Authorities) Option {
 // ErrNeverStore, ErrSecretVariable, ErrLimit, ErrInvalid, and
 // ErrMissingDependency for a service with no WithJobs. An error names the
 // attachment or the profile, and never a value.
-func (s *Service) FixForUnit(ctx context.Context, unit identity.Object) ([]Fixed, error) {
-	if s.attachments == nil || s.authorities == nil {
-		return nil, fmt.Errorf("%w: attachments and authorities", ErrMissingDependency)
+func (s *Service) FixForUnit(ctx context.Context, unit identity.Object) ([]job.ProfilePin, error) {
+	if s.attachments == nil || s.authority == nil {
+		return nil, fmt.Errorf("%w: attachments and the reader of an authority", ErrMissingDependency)
 	}
 
 	found, err := s.attachments.AttachmentsFor(ctx, unit)
@@ -85,21 +86,21 @@ func (s *Service) FixForUnit(ctx context.Context, unit identity.Object) ([]Fixed
 
 	l := newJobLoader(s, unit.Namespace())
 
-	out := make([]Fixed, 0, len(found))
-	roots := make([]FixedProfile, 0, len(found))
+	fixed := make([]fixedPin, 0, len(found))
+	roots := make([]fixedProfile, 0, len(found))
 
 	for i := range found {
-		fixed, fixErr := l.fix(ctx, found[i])
+		pin, fixErr := l.fix(ctx, found[i])
 		if fixErr != nil {
 			return nil, fmt.Errorf("profile attachment %s: %w", found[i].ID(), fixErr)
 		}
 
-		out, roots = append(out, fixed), append(roots, fixed.Root)
+		fixed, roots = append(fixed, pin), append(roots, pin.Root)
 	}
 
-	for i := range out {
-		if err = s.checkAuthority(ctx, l.ns, &out[i]); err != nil {
-			return nil, fmt.Errorf("profile attachment %s: %w", out[i].Attachment, err)
+	for i := range fixed {
+		if err = s.checkAuthority(ctx, l.ns, &fixed[i]); err != nil {
+			return nil, fmt.Errorf("profile attachment %s: %w", fixed[i].Attachment, err)
 		}
 	}
 
@@ -114,13 +115,54 @@ func (s *Service) FixForUnit(ctx context.Context, unit identity.Object) ([]Fixed
 		return nil, err
 	}
 
+	return pinsOf(fixed)
+}
+
+// pinsOf returns the pins that a job stores.
+func pinsOf(fixed []fixedPin) ([]job.ProfilePin, error) {
+	out := make([]job.ProfilePin, 0, len(fixed))
+
+	for i := range fixed {
+		f := &fixed[i]
+		p := job.ProfilePinParams{
+			Attachment: string(
+				f.Attachment,
+			),
+			Authority: f.Authority,
+			Object:    f.Object,
+			Root:      f.Root.pinned(),
+			Reads:     nil,
+		}
+
+		for _, r := range f.Reads {
+			p.Reads = append(p.Reads, job.ProfilePinRead{
+				By: string(r.By), Reference: r.Reference, Target: r.Target.pinned(),
+			})
+		}
+
+		pin, err := job.NewProfilePin(p)
+		if err != nil {
+			return nil, fmt.Errorf("%w: profile attachment %s: %w", ErrInvalid, f.Attachment, err)
+		}
+
+		out = append(out, pin)
+	}
+
+	if err := job.CheckProfilePins(out); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrLimit, err)
+	}
+
 	return out, nil
+}
+
+func (p fixedProfile) pinned() job.ProfileRevision {
+	return job.ProfileRevision{ID: string(p.ID), Name: string(p.Name), Revision: p.Revision}
 }
 
 // checkAuthority fails with ErrAttachmentAuthority when the authority of f is
 // not live, or lost an action of an attach.
-func (s *Service) checkAuthority(ctx context.Context, ns namespace.Name, f *Fixed) error {
-	who, err := s.authorities.LivePrincipal(ctx, ns, f.Authority)
+func (s *Service) checkAuthority(ctx context.Context, ns namespace.Name, f *fixedPin) error {
+	who, err := s.authority(ctx, ns, f.Authority)
 	if err != nil {
 		return fmt.Errorf("read the authority %s: %w", f.Authority, err)
 	}
@@ -160,7 +202,7 @@ func (s *Service) checkAuthority(ctx context.Context, ns namespace.Name, f *Fixe
 	return nil
 }
 
-func readIDs(reads []FixedRead) []ID {
+func readIDs(reads []fixedRead) []ID {
 	out := make([]ID, 0, len(reads))
 	for i := range reads {
 		out = append(out, reads[i].Target.ID)
@@ -172,7 +214,7 @@ func readIDs(reads []FixedRead) []ID {
 // authorityMay checks one action of the authority of f. An error of the check
 // that is not a refusal fails too, with its own error.
 func (s *Service) authorityMay(
-	ctx context.Context, who identity.Principal, f *Fixed, action identity.Action, obj identity.Object,
+	ctx context.Context, who identity.Principal, f *fixedPin, action identity.Action, obj identity.Object,
 ) error {
 	err := s.authz.Authorize(ctx, who, action, obj)
 	if err == nil {
@@ -199,16 +241,16 @@ type jobLoader struct {
 	ns        namespace.Name
 	revisions map[revisionKey]*jobRevision
 	// target finds the revision that an import names.
-	target func(ctx context.Context, by FixedProfile, rev Revision, ref reference) (ID, At, error)
+	target func(ctx context.Context, by fixedProfile, rev Revision, ref reference) (ID, At, error)
 	// named holds each import that the loader resolved, so that one import of
 	// one profile names one revision in the whole job.
-	named map[importKey]FixedProfile
+	named map[importKey]fixedProfile
 }
 
 // newJobLoader returns a loader that finds each import by its name now.
 func newJobLoader(s *Service, ns namespace.Name) *jobLoader {
 	l := &jobLoader{
-		svc: s, ns: ns, revisions: map[revisionKey]*jobRevision{}, target: nil, named: map[importKey]FixedProfile{},
+		svc: s, ns: ns, revisions: map[revisionKey]*jobRevision{}, target: nil, named: map[importKey]fixedProfile{},
 	}
 	l.target = l.byName
 
@@ -216,7 +258,7 @@ func newJobLoader(s *Service, ns namespace.Name) *jobLoader {
 }
 
 // fix reads the revisions of one attachment.
-func (l *jobLoader) fix(ctx context.Context, a Attachment) (Fixed, error) {
+func (l *jobLoader) fix(ctx context.Context, a Attachment) (fixedPin, error) {
 	at := At{Number: 0, Tag: a.Tag()}
 	if a.Tag() == TagLatest {
 		at.Tag = ""
@@ -224,18 +266,18 @@ func (l *jobLoader) fix(ctx context.Context, a Attachment) (Fixed, error) {
 
 	root, err := l.load(ctx, a.Profile(), at)
 	if err != nil {
-		return Fixed{}, err
+		return fixedPin{}, err
 	}
 
-	return Fixed{
+	return fixedPin{
 		Attachment: a.ID(), Object: a.Object(), Authority: a.Authority(), Root: root, Reads: l.reads(root),
 	}, nil
 }
 
 // load reads the revision at of the profile id and each revision that it
 // imports. It reads each revision once.
-func (l *jobLoader) load(ctx context.Context, id ID, at At) (FixedProfile, error) {
-	var none FixedProfile
+func (l *jobLoader) load(ctx context.Context, id ID, at At) (fixedProfile, error) {
+	var none fixedProfile
 
 	p, err := l.svc.store.Get(ctx, l.ns, RefByID(id))
 	if err != nil {
@@ -247,7 +289,7 @@ func (l *jobLoader) load(ctx context.Context, id ID, at At) (FixedProfile, error
 		return none, fmt.Errorf("read %s of %s: %w", describeAt(at), p.Name, err)
 	}
 
-	fixed := FixedProfile{ID: p.ID, Name: p.Name, Revision: rev.Number}
+	fixed := fixedProfile{ID: p.ID, Name: p.Name, Revision: rev.Number}
 	if l.revisions[fixed.key()] != nil {
 		return fixed, nil
 	}
@@ -291,15 +333,15 @@ func (l *jobLoader) load(ctx context.Context, id ID, at At) (FixedProfile, error
 }
 
 // follow loads the revision that the import ref of rev names.
-func (l *jobLoader) follow(ctx context.Context, by FixedProfile, rev Revision, ref reference) (FixedProfile, error) {
+func (l *jobLoader) follow(ctx context.Context, by fixedProfile, rev Revision, ref reference) (fixedProfile, error) {
 	id, at, err := l.target(ctx, by, rev, ref)
 	if err != nil {
-		return FixedProfile{}, err
+		return fixedProfile{}, err
 	}
 
 	got, err := l.load(ctx, id, at)
 	if err != nil {
-		return FixedProfile{}, err
+		return fixedProfile{}, err
 	}
 
 	l.named[importKey{by: by.ID, reference: ref.String()}] = got
@@ -309,8 +351,10 @@ func (l *jobLoader) follow(ctx context.Context, by FixedProfile, rev Revision, r
 
 // byName finds the profile that an import names now. It must be the profile
 // that the name gave at the save of rev.
-func (l *jobLoader) byName(ctx context.Context, by FixedProfile, rev Revision, ref reference) (ID, At, error) {
-	p, at, err := l.svc.importTarget(ctx, l.ns, rev, ref)
+func (l *jobLoader) byName(ctx context.Context, by fixedProfile, rev Revision, ref reference) (ID, At, error) {
+	p, at, err := importTarget(rev, ref, func(name Name) (Profile, error) {
+		return l.svc.store.Get(ctx, l.ns, RefByName(name))
+	})
 	if err != nil {
 		return "", At{}, err
 	}
@@ -323,14 +367,14 @@ func (l *jobLoader) byName(ctx context.Context, by FixedProfile, rev Revision, r
 }
 
 // reads returns each import below root, each once.
-func (l *jobLoader) reads(root FixedProfile) []FixedRead {
-	var out []FixedRead
+func (l *jobLoader) reads(root fixedProfile) []fixedRead {
+	var out []fixedRead
 
 	seen := map[revisionKey]bool{root.key(): true}
 
-	for queue := []FixedProfile{root}; len(queue) > 0; queue = queue[1:] {
+	for queue := []fixedProfile{root}; len(queue) > 0; queue = queue[1:] {
 		for _, imp := range l.revisions[queue[0].key()].imports {
-			read := FixedRead{By: queue[0].ID, Reference: imp.reference, Target: imp.target}
+			read := fixedRead{By: queue[0].ID, Reference: imp.reference, Target: imp.target}
 			if !slices.Contains(out, read) {
 				out = append(out, read)
 			}

@@ -3136,7 +3136,7 @@ func (*pkg/profile.RoutingError).Error() string
 func (*pkg/profile.RoutingError).Unwrap() error
 func (*pkg/profile.Service).Create(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, in pkg/profile.NewProfile) (pkg/profile.Profile, pkg/profile.Revision, error)
 func (*pkg/profile.Service).Delete(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, in pkg/profile.Removal) error
-func (*pkg/profile.Service).FixForUnit(ctx context.Context, unit pkg/identity.Object) ([]pkg/profile.Fixed, error)
+func (*pkg/profile.Service).FixForUnit(ctx context.Context, unit pkg/identity.Object) ([]pkg/job.ProfilePin, error)
 func (*pkg/profile.Service).Get(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, error)
 func (*pkg/profile.Service).LabelKeys(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name) ([]pkg/profile.LabelKey, error)
 func (*pkg/profile.Service).Labels(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, []pkg/profile.Label, error)
@@ -5279,7 +5279,7 @@ func pkg/profile.RoutingChanges(before *pkg/profile.Document, after *pkg/profile
 func pkg/profile.SameIssuer(a string, b string) bool
 func pkg/profile.SubjectKeys() []string
 func pkg/profile.WithFreshPolicy(p pkg/freshstep.Policy) pkg/profile.Option
-func pkg/profile.WithJobs(attachments pkg/profile.Attachments, authorities pkg/profile.Authorities) pkg/profile.Option
+func pkg/profile.WithJobs(attachments pkg/profile.Attachments, authority func(ctx context.Context, ns pkg/namespace.Name, id string) (pkg/identity.Principal, error)) pkg/profile.Option
 func pkg/profile/profiletest.HasOpenSession(t *testing.T, s pkg/profile/profiletest.Store, name string, id string) bool
 func pkg/profile/profiletest.Run(t *testing.T, newStore pkg/profile/profiletest.Factory)
 func pkg/profile/profiletest.RunAttachments(t *testing.T, newStore pkg/profile/profiletest.Factory)
@@ -7247,7 +7247,6 @@ type pkg/profile.AttachmentID string
 type pkg/profile.AttachmentKind string
 type pkg/profile.AttachmentParams struct{ID pkg/profile.AttachmentID; Profile pkg/profile.ID; Object pkg/identity.Object; Tag pkg/profile.TagName; Position int; Authority string; CreatedBy string; CreatedAt time.Time; Version int}
 type pkg/profile.Attachments interface{Attach(ctx context.Context, a pkg/profile.Attachment, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Attachment(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.AttachmentID) (pkg/profile.Attachment, error); AttachmentsFor(ctx context.Context, unit pkg/identity.Object) ([]pkg/profile.Attachment, error); Detach(ctx context.Context, at pkg/profile.AttachmentAnchor, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; ListAttachments(ctx context.Context, f pkg/profile.AttachmentFilter) ([]pkg/profile.Attachment, error); Reauthorize(ctx context.Context, at pkg/profile.AttachmentAnchor, authority string, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Attachment, error)}
-type pkg/profile.Authorities interface{LivePrincipal(ctx context.Context, ns pkg/namespace.Name, id string) (pkg/identity.Principal, error)}
 type pkg/profile.Change struct{Base int; Document []byte; Reason string}
 type pkg/profile.Config struct{Store pkg/profile.Store; Namespaces pkg/namespace.Store; Sealer pkg/profile.Sealer; Audit pkg/audit.Store; Authorizer pkg/identity.Authorizer; Sessions pkg/profile.Sessions; Evaluator pkg/profile.Evaluator; Notifier pkg/notify.Outbox; Now func() time.Time; Retention time.Duration; Logger *log/slog.Logger}
 type pkg/profile.Consumer string
@@ -7266,9 +7265,6 @@ type pkg/profile.Evaluator interface{Eval(ctx context.Context, source string, va
 type pkg/profile.ExpiredCursor struct{PurgeAfter time.Time; Namespace pkg/namespace.Name; ID pkg/profile.ID}
 type pkg/profile.Exports map[string]any
 type pkg/profile.Filter struct{Namespace pkg/namespace.Name; Folder string; After pkg/profile.Name; Limit int}
-type pkg/profile.Fixed struct{Attachment pkg/profile.AttachmentID; Object pkg/identity.Object; Authority string; Root pkg/profile.FixedProfile; Reads []pkg/profile.FixedRead}
-type pkg/profile.FixedProfile struct{ID pkg/profile.ID; Name pkg/profile.Name; Revision int}
-type pkg/profile.FixedRead struct{By pkg/profile.ID; Reference string; Target pkg/profile.FixedProfile}
 type pkg/profile.ID string
 type pkg/profile.InUseError struct{Profile pkg/profile.Name; Referrers []pkg/profile.Referrer; Attached []pkg/identity.Object; AttachedCount int}
 type pkg/profile.Issuer interface{Adapter(ctx context.Context, o pkg/profile.OpenContext, block string, aud string, body []byte) (pkg/profile.Token, error); Login(ctx context.Context, o pkg/profile.OpenContext, block string, aud string, lifetime time.Duration) (pkg/profile.Token, error)}

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
@@ -51,7 +52,7 @@ func newJobFixture(t *testing.T) jobFixture {
 	t.Helper()
 
 	w := &jobWorld{Attachments: nil, covers: nil, gone: map[string]bool{}, fail: nil}
-	fx := newOpenFixture(t, profile.WithJobs(w, w))
+	fx := newOpenFixture(t, profile.WithJobs(w, w.LivePrincipal))
 	fx.grants["boss"] = []identity.Action{attachAction, open, manageUnit}
 
 	return jobFixture{openFixture: fx, world: w, unit: jobUnit(t)}
@@ -136,19 +137,21 @@ func TestFixForUnitPins(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	old := profile.FixedProfile{ID: base.ID, Name: "base", Revision: 1}
-	want := []profile.Fixed{
+	want := []job.ProfilePinParams{
 		{
 			Attachment: "pat-1", Object: fx.unit, Authority: "prn-boss",
-			Root:  profile.FixedProfile{ID: app.ID, Name: "app", Revision: 1},
-			Reads: []profile.FixedRead{{By: app.ID, Reference: "base@stable", Target: old}},
+			Root: job.ProfileRevision{ID: string(app.ID), Name: "app", Revision: 1},
+			Reads: []job.ProfilePinRead{{
+				By: string(app.ID), Reference: "base@stable",
+				Target: job.ProfileRevision{ID: string(base.ID), Name: "base", Revision: 1},
+			}},
 		},
 		{
 			Attachment: "pat-2", Object: fx.unit, Authority: "prn-boss",
-			Root: profile.FixedProfile{ID: base.ID, Name: "base", Revision: 2}, Reads: nil,
+			Root: job.ProfileRevision{ID: string(base.ID), Name: "base", Revision: 2}, Reads: nil,
 		},
 	}
-	if !reflect.DeepEqual(got, want) {
+	if len(got) != len(want) || !reflect.DeepEqual([]job.ProfilePinParams{got[0].Params(), got[1].Params()}, want) {
 		t.Errorf("FixForUnit = %+v, want %+v", got, want)
 	}
 
@@ -156,7 +159,7 @@ func TestFixForUnitPins(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got, err = fx.svc.FixForUnit(t.Context(), fx.unit); err != nil || got[0].Reads[0].Target.Revision != 2 {
+	if got, err = fx.svc.FixForUnit(t.Context(), fx.unit); err != nil || got[0].Revisions()[1].Revision != 2 {
 		t.Errorf("after the tag moved = %+v, %v, want base at revision 2", got, err)
 	}
 }
