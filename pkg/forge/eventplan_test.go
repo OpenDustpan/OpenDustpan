@@ -15,16 +15,38 @@ import (
 	"opendustpan.org/opendustpan/pkg/forge"
 )
 
+// eventPlanner is the form of a planner.
+type eventPlanner = func(forge.Event, forge.Kind, string) (durable.StartRequest, bool, error)
+
+// planOf returns a planner that starts one operation of kind with the ID of the
+// review request as its input. It sets a key, which the service replaces.
+func planOf(kind durable.Kind, version int) eventPlanner {
+	return func(ev forge.Event, _ forge.Kind, _ string) (durable.StartRequest, bool, error) {
+		var req durable.StartRequest
+
+		req.Key, req.Kind, req.Version, req.Input = "a key of the planner", kind, version, []byte(ev.ReviewID)
+
+		return req, true, nil
+	}
+}
+
+// planNothing is a planner that needs no operation.
+func planNothing(forge.Event, forge.Kind, string) (durable.StartRequest, bool, error) {
+	var none durable.StartRequest
+
+	return none, false, nil
+}
+
 const eventOpKind = "git-host-event.review"
 
 var errPlan = errors.New("the planner cannot plan")
 
 // planned returns a rig whose service has planner for a review event, and the
 // hook ID.
-func planned(t *testing.T, planner forge.EventPlanner) (*rig, string) {
+func planned(t *testing.T, planner eventPlanner) (*rig, string) {
 	t.Helper()
 
-	r := newRigWith(t, map[forge.EventKind]forge.EventPlanner{forge.EventReview: planner})
+	r := newRigWith(t, map[forge.EventKind]eventPlanner{forge.EventReview: planner})
 	view := r.register(t)
 	r.assign(t, "101", "acme")
 
@@ -33,7 +55,7 @@ func planned(t *testing.T, planner forge.EventPlanner) (*rig, string) {
 
 func TestReceiveEventStartsTheOperationOfItsPlanner(t *testing.T) {
 	t.Parallel()
-	r, hook := planned(t, forge.HintPlanner(eventOpKind, 2))
+	r, hook := planned(t, planOf(eventOpKind, 2))
 	req := request(secretCanary)
 
 	got, err := r.svc.ReceiveEvent(t.Context(), hook, req)
@@ -58,22 +80,8 @@ func TestReceiveEventStartsTheOperationOfItsPlanner(t *testing.T) {
 		t.Fatalf("start = %+v, want the kind and the version of the planner", start)
 	}
 
-	hint, err := forge.ParseEventHint(start.Input)
-	if err != nil {
-		t.Fatalf("parse the hint: %v", err)
-	}
-
-	want := forge.EventHint{
-		Forge:          forge.KindGitHub,
-		APIAddress:     apiURL,
-		InstallationID: "101",
-		RepoID:         "44",
-		Repo:           "acme/app",
-		ReviewID:       "7",
-		DeliveryID:     "delivery-1",
-	}
-	if hint != want {
-		t.Fatalf("hint = %+v, want %+v", hint, want)
+	if string(start.Input) != "7" {
+		t.Fatalf("input = %q, want the one of the planner", start.Input)
 	}
 }
 
@@ -83,12 +91,16 @@ func TestReceiveEventStartsTheOperationOfItsPlanner(t *testing.T) {
 func TestThePlannerGetsTheAddressOfTheRegistration(t *testing.T) {
 	t.Parallel()
 
-	var got forge.VerifiedEvent
+	var (
+		got     forge.Event
+		kind    forge.Kind
+		address string
+	)
 
-	r, hook := planned(t, func(ev forge.VerifiedEvent) (forge.EventOperation, bool, error) {
-		got = ev
+	r, hook := planned(t, func(ev forge.Event, k forge.Kind, a string) (durable.StartRequest, bool, error) {
+		got, kind, address = ev, k, a
 
-		return forge.EventOperation{Kind: "", Version: 0, Input: nil}, false, nil
+		return planNothing(ev, k, a)
 	})
 
 	if _, err := r.svc.ReceiveEvent(t.Context(), hook, request(secretCanary)); err != nil {
@@ -96,14 +108,14 @@ func TestThePlannerGetsTheAddressOfTheRegistration(t *testing.T) {
 	}
 
 	reg := r.registration(t)
-	if got.Forge != reg.Kind || got.APIAddress != reg.BaseURL || got.APIAddress == "" || got.Repo != "acme/app" {
-		t.Fatalf("the planner got %+v, want the kind and the address of the registration", got)
+	if kind != reg.Kind || address != reg.BaseURL || address == "" || got.Repo != "acme/app" {
+		t.Fatalf("the planner got %+v, %q, %q, want the kind and the address of the registration", got, kind, address)
 	}
 }
 
 func TestReceiveEventOfAKindWithNoPlannerStartsNothing(t *testing.T) {
 	t.Parallel()
-	r, hook := planned(t, forge.HintPlanner(eventOpKind, 0))
+	r, hook := planned(t, planOf(eventOpKind, 0))
 
 	if _, err := r.svc.ReceiveEvent(t.Context(), hook, request(secretCanary, "Kind", "ping")); err != nil {
 		t.Fatalf("receive: %v", err)
@@ -116,9 +128,7 @@ func TestReceiveEventOfAKindWithNoPlannerStartsNothing(t *testing.T) {
 
 func TestReceiveEventThatThePlannerSkipsStartsNothing(t *testing.T) {
 	t.Parallel()
-	r, hook := planned(t, func(forge.VerifiedEvent) (forge.EventOperation, bool, error) {
-		return forge.EventOperation{Kind: "", Version: 0, Input: nil}, false, nil
-	})
+	r, hook := planned(t, planNothing)
 
 	if _, err := r.svc.ReceiveEvent(t.Context(), hook, request(secretCanary)); err != nil {
 		t.Fatalf("receive: %v", err)
@@ -135,20 +145,20 @@ func TestReceiveEventThatThePlannerSkipsStartsNothing(t *testing.T) {
 func TestReceiveEventThatCannotBePlannedIsRefused(t *testing.T) {
 	t.Parallel()
 
-	for name, planner := range map[string]forge.EventPlanner{
-		"the planner fails": func(forge.VerifiedEvent) (forge.EventOperation, bool, error) {
-			return forge.EventOperation{Kind: "", Version: 0, Input: nil}, false, errPlan
-		},
-		"the operation has no kind": func(forge.VerifiedEvent) (forge.EventOperation, bool, error) {
-			return forge.EventOperation{Kind: "", Version: 0, Input: nil}, true, nil
-		},
-		"the operation has a bad version": func(forge.VerifiedEvent) (forge.EventOperation, bool, error) {
-			return forge.EventOperation{Kind: eventOpKind, Version: -1, Input: nil}, true, nil
-		},
-		"the input is too large": func(forge.VerifiedEvent) (forge.EventOperation, bool, error) {
-			big := make([]byte, forge.MaxEventInputBytes+1)
+	for name, planner := range map[string]eventPlanner{
+		"the planner fails": func(forge.Event, forge.Kind, string) (durable.StartRequest, bool, error) {
+			var none durable.StartRequest
 
-			return forge.EventOperation{Kind: eventOpKind, Version: 0, Input: big}, true, nil
+			return none, false, errPlan
+		},
+		"the operation has no kind":       planOf("", 0),
+		"the operation has a bad version": planOf(eventOpKind, -1),
+		"the input is too large": func(forge.Event, forge.Kind, string) (durable.StartRequest, bool, error) {
+			var req durable.StartRequest
+
+			req.Kind, req.Input = eventOpKind, make([]byte, forge.MaxEventInputBytes+1)
+
+			return req, true, nil
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -169,10 +179,10 @@ func TestReceiveEventThatCannotBePlannedIsRefused(t *testing.T) {
 // event that passed each check of the intake.
 func TestAnEventThatFailsACheckIsNotPlanned(t *testing.T) {
 	t.Parallel()
-	r, hook := planned(t, func(forge.VerifiedEvent) (forge.EventOperation, bool, error) {
+	r, hook := planned(t, func(ev forge.Event, kind forge.Kind, address string) (durable.StartRequest, bool, error) {
 		t.Error("the planner got an event that a check refuses")
 
-		return forge.EventOperation{Kind: "", Version: 0, Input: nil}, false, nil
+		return planNothing(ev, kind, address)
 	})
 
 	_, err := r.svc.ReceiveEvent(t.Context(), hook, request("a secret that the registration does not hold"))
@@ -187,20 +197,6 @@ func TestAnEventThatFailsACheckIsNotPlanned(t *testing.T) {
 
 	_, err = r.svc.ReceiveEvent(t.Context(), hook, request(secretCanary))
 	wantRefusal(t, err, forge.EventReasonNotPrimary)
-}
-
-// TestHintPlannerRefusesAnEventWithNoObject proves that no operation starts that
-// could never read its input.
-func TestHintPlannerRefusesAnEventWithNoObject(t *testing.T) {
-	t.Parallel()
-
-	var ev forge.VerifiedEvent
-
-	ev.Forge, ev.APIAddress, ev.InstallationID, ev.DeliveryID = forge.KindGitHub, apiURL, "101", "d-1"
-
-	if _, needed, err := forge.HintPlanner(eventOpKind, 0)(ev); needed || !errors.Is(err, forge.ErrInvalid) {
-		t.Fatalf("plan = %t, %v, want ErrInvalid", needed, err)
-	}
 }
 
 // TestARefusalOfTheStoreLogsItsStep proves that the log tells a fault of the
@@ -219,7 +215,7 @@ func TestARefusalOfTheStoreLogsItsStep(t *testing.T) {
 		var buf bytes.Buffer
 
 		svc, err := forge.NewService(forge.Config{
-			EventPlanners: map[forge.EventKind]forge.EventPlanner{forge.EventReview: forge.HintPlanner(eventOpKind, 0)},
+			EventPlanners: map[forge.EventKind]eventPlanner{forge.EventReview: planOf(eventOpKind, 0)},
 			Store:         r.store, Namespaces: r.ns, Secrets: r.sealer, Audit: r.audit,
 			Openers: []forge.Opener{r.opener}, CheckURL: testCheckURL, OnAuditFailure: nil, OnRefused: nil,
 			CheckLimits: nil, Logger: slog.New(slog.NewJSONHandler(&buf, nil)),
@@ -239,60 +235,12 @@ func TestARefusalOfTheStoreLogsItsStep(t *testing.T) {
 	}
 }
 
-// goodHint is the encoding of one hint.
-const goodHint = `{"forge":"github","apiAddress":"https://api.github.com","installationID":"101","repoID":"44","repo":"acme/app",` +
-	`"reviewID":"7","deliveryID":"d-1"}`
-
-func TestParseEventHintRefusesHostileInput(t *testing.T) {
-	t.Parallel()
-
-	if _, err := forge.ParseEventHint([]byte(goodHint)); err != nil {
-		t.Fatalf("parse a good hint: %v", err)
-	}
-
-	swap := func(old, replacement string) string { return strings.Replace(goodHint, old, replacement, 1) }
-
-	for name, input := range map[string]string{
-		"empty":                     "",
-		"null":                      "null",
-		"a list":                    "[]",
-		"an unknown field":          swap(`"d-1"}`, `"d-1","extra":1}`),
-		"two values":                goodHint + goodHint,
-		"a field twice":             swap(`"repoID"`, `"installationID":"102","repoID"`),
-		"a field in other letters":  swap(`"forge"`, `"FORGE"`),
-		"no forge":                  swap(`"forge":"github",`, ""),
-		"an unknown forge":          swap(`"github"`, `"nope"`),
-		"a wrong type":              swap(`"github"`, "1"),
-		"no address":                swap(`"apiAddress":"https://api.github.com",`, ""),
-		"a plain address":           swap("https:", "http:"),
-		"an address with a user":    swap("https://", "https://a@"),
-		"no installation":           swap(`"installationID":"101",`, ""),
-		"a hostile installation":    swap(`"101"`, `"1/../2"`),
-		"no repository ID":          swap(`"repoID":"44",`, ""),
-		"a hostile repository ID":   swap(`"44"`, `"44?x"`),
-		"no repository":             swap(`"repo":"acme/app",`, ""),
-		"a repository with a query": swap("acme/app", "acme/app?x"),
-		"a repository with dots":    swap("acme/app", "../app"),
-		"a repository that is long": swap("acme/app", "acme/"+strings.Repeat("a", 300)),
-		"no review":                 swap(`"reviewID":"7",`, ""),
-		"a hostile review":          swap(`"7"`, `"7/../8"`),
-		"no delivery":               swap(`,"deliveryID":"d-1"`, ""),
-		"a delivery with a newline": swap("d-1", `d\n1`),
-		"a delivery that is long":   swap("d-1", strings.Repeat("d", 300)),
-		"an input that is large":    goodHint + strings.Repeat(" ", forge.MaxEventInputBytes),
-	} {
-		if _, err := forge.ParseEventHint([]byte(input)); !errors.Is(err, forge.ErrInvalid) {
-			t.Errorf("parse %s = %v, want ErrInvalid", name, err)
-		}
-	}
-}
-
 // TestReceiveEventThatWasHandledSaysSo proves that a delivery whose operation
 // exists already, and whose receipt expired, has its own reason. An operator
 // sees that the delivery had no effect.
 func TestReceiveEventThatWasHandledSaysSo(t *testing.T) {
 	t.Parallel()
-	r, hook := planned(t, forge.HintPlanner(eventOpKind, 0))
+	r, hook := planned(t, planOf(eventOpKind, 0))
 	r.store.receiptErr = forge.ErrEventHandled
 
 	_, err := r.svc.ReceiveEvent(t.Context(), hook, request(secretCanary))
@@ -306,18 +254,18 @@ func TestNewServiceRefusesAPlannerThatCannotRun(t *testing.T) {
 	r := newRig(t)
 
 	for name, tc := range map[string]struct {
-		planners map[forge.EventKind]forge.EventPlanner
+		planners map[forge.EventKind]eventPlanner
 		want     error
 	}{
 		"no planner": {
-			planners: map[forge.EventKind]forge.EventPlanner{forge.EventReview: nil}, want: forge.ErrMissingDependency,
+			planners: map[forge.EventKind]eventPlanner{forge.EventReview: nil}, want: forge.ErrMissingDependency,
 		},
 		"a ping": {
-			planners: map[forge.EventKind]forge.EventPlanner{forge.EventPing: forge.HintPlanner(eventOpKind, 0)},
+			planners: map[forge.EventKind]eventPlanner{forge.EventPing: planOf(eventOpKind, 0)},
 			want:     forge.ErrInvalid,
 		},
 		"an unknown kind": {
-			planners: map[forge.EventKind]forge.EventPlanner{"nope": forge.HintPlanner(eventOpKind, 0)},
+			planners: map[forge.EventKind]eventPlanner{"nope": planOf(eventOpKind, 0)},
 			want:     forge.ErrInvalid,
 		},
 	} {

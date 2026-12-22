@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -89,8 +90,19 @@ type Config struct {
 	CheckLimits *CheckLimits
 	// EventPlanners gives the durable operation that acts on an event, for each
 	// kind of event that has a consumer. An event of a kind with no planner
-	// gets a receipt and starts nothing.
-	EventPlanners map[EventKind]EventPlanner
+	// gets a receipt and starts nothing. A planner gets the kind and the API
+	// address of the Git host from the registration that verified the event. It
+	// returns false for an event that needs no operation. The service sets the
+	// key of the request.
+	//
+	// The input holds IDs, names and hashes, and never the text of a comment, a
+	// title or a branch: the store keeps it. A planner runs in the request of the
+	// delivery, so it makes no call to a store or to a Git host. The operation
+	// does that work: it reads the installation map and the primary installation
+	// of the namespace again, takes a fence for its writes, and reads the object
+	// through the API before it changes a record. An error refuses the delivery
+	// and stores no receipt.
+	EventPlanners map[EventKind]func(ev Event, kind Kind, apiAddress string) (durable.StartRequest, bool, error)
 	// Logger receives the warnings of the service. Nil means a logger that
 	// discards.
 	Logger *slog.Logger
@@ -115,7 +127,7 @@ type Service struct {
 	onRefused  func(reason string)
 	onAuditErr func()
 	checks     *checkLimiter
-	planners   map[EventKind]EventPlanner
+	planners   map[EventKind]eventPlanner
 	now        func() time.Time
 	logger     *slog.Logger
 }

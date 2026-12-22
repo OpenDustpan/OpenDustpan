@@ -490,7 +490,7 @@ func newRig(t *testing.T) *rig {
 }
 
 // newRigWith returns a rig whose service has the planners.
-func newRigWith(t *testing.T, planners map[forge.EventKind]forge.EventPlanner) *rig {
+func newRigWith(t *testing.T, planners map[forge.EventKind]eventPlanner) *rig {
 	t.Helper()
 
 	r := &rig{

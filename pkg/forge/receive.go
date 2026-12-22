@@ -106,9 +106,7 @@ func (s *Service) ReceiveEvent(ctx context.Context, hookID string, r EventReques
 	sum := sha256.Sum256(r.Body)
 	receipt.Kind, receipt.BodyDigest, receipt.ReceivedAt = reg.Kind, hex.EncodeToString(sum[:]), now
 
-	verified := VerifiedEvent{Event: ev, Forge: reg.Kind, APIAddress: reg.BaseURL}
-
-	if err = s.planEvent(&receipt, verified); err != nil {
+	if err = s.planEvent(&receipt, ev, reg.BaseURL); err != nil {
 		s.warnEvent(ctx, "plan", ev.Kind)
 
 		return EventReceipt{}, refuse(EventReasonOther)

@@ -6,43 +6,38 @@
 
 The receipt carries the start request (`EventReceipt.Start`), and the port has one method that writes both. There is no method that marks a receipt as handled and no second step, so the state "receipt without its operation" cannot exist after a commit.
 
-A planner gets the event only after `ReceiveEvent` did each check. The service builds the start key itself. A planner returns `EventOperation`, which has no key field, so a planner cannot choose a key that is not covered by the signature.
+A planner gets the event only after `ReceiveEvent` did each check. The service builds the start key itself. It replaces a key that a planner sets, so a planner cannot choose a key that is not covered by the signature.
 
 ## Contract
 
 Package `pkg/forge`:
 
 ```go
-type EventOperation struct {
-	Kind    durable.Kind
-	Version int
-	Input   []byte
+type Config struct {
+	EventPlanners map[EventKind]func(ev Event, kind Kind, apiAddress string) (durable.StartRequest, bool, error)
+	// the other fields do not change
 }
-
-type VerifiedEvent struct {
-	Event
-
-	Forge      Kind
-	APIAddress string // of the registration that verified the event
-}
-
-type EventPlanner func(ev VerifiedEvent) (EventOperation, bool, error)
-
-type EventHint struct {
-	Forge          Kind   `json:"forge"`
-	APIAddress     string `json:"apiAddress"`
-	InstallationID string `json:"installationID"`
-	RepoID         string `json:"repoID"`
-	Repo           string `json:"repo"`
-	ReviewID       string `json:"reviewID"`
-	DeliveryID     string `json:"deliveryID"`
-}
-
-func HintPlanner(kind durable.Kind, version int) EventPlanner
-func ParseEventHint(input []byte) (EventHint, error) // ErrInvalid
 ```
 
-- `Config.EventPlanners map[EventKind]EventPlanner`: nil means no consumer.
+Package `internal/githostevent`:
+
+```go
+type Hint struct {
+	Forge          forge.Kind `json:"forge"`
+	APIAddress     string     `json:"apiAddress"`
+	InstallationID string     `json:"installationID"`
+	RepoID         string     `json:"repoID"`
+	Repo           string     `json:"repo"`
+	ReviewID       string     `json:"reviewID"`
+	DeliveryID     string     `json:"deliveryID"`
+}
+
+func PlanHint(kind durable.Kind, version int) func(forge.Event, forge.Kind, string) (durable.StartRequest, bool, error)
+func ParseHint(input []byte) (Hint, error) // forge.ErrInvalid
+```
+
+- The hint is not a part of the public SDK, so it is in `internal/`.
+- `Config.EventPlanners`: nil means no consumer. The kind and the address come from the registration that verified the event.
 - `EventReceipt.Start *durable.StartRequest`: nil means no operation.
 - `ReceiptStore.RecordEventReceipt(ctx, r) (bool, error)`: the signature does not change. It returns `ErrInvalid` for a start request that is not valid, `durable.ErrKeyConflict` for a start key that names an operation of another kind, `ErrEventHandled` when the operation exists already, and `ErrReceiptsFull` at the bound. Each error stores no receipt and starts no operation.
 - `forge.Event` gets `RepoID`, the stable ID of the repository. `Repo` is its name, for the calls that take a name.
@@ -64,7 +59,7 @@ No table and no column changes.
 | Service, the plan | A failed plan, or an operation that is not valid, refuses the delivery and sends no receipt to the store. | `TestReceiveEventThatCannotBePlannedIsRefused` |
 | Service, the key | The key holds the digest of the signed body, not the delivery ID. | `TestReceiveEventStartsTheOperationOfItsPlanner` |
 | Store | The adapter checks the start request again, and the unique start key refuses a second operation after the receipt is purged. | "a receipt whose operation does not start stores nothing", "a receipt whose operation exists is refused and stores nothing", "a receipt with a large input stores nothing" |
-| Operation, the input | `ParseEventHint` refuses input that is not the exact encoding of one hint, or a field with another form. It checks the form only. | `TestParseEventHintRefusesHostileInput` |
+| Operation, the input | `ParseHint` refuses input that is not the exact encoding of one hint, or a field with another form. It checks the form only. | `TestParseHintRefusesHostileInput` |
 
 ## Risks
 

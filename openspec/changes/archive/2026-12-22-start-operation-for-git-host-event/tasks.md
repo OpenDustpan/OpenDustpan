@@ -8,7 +8,7 @@
 
 - [x] 2.1 Add the planners and the start key in `pkg/forge/eventplan.go`, `pkg/forge/receive.go` and `pkg/forge/service.go`. Check: `TestReceiveEventStartsTheOperationOfItsPlanner`, `TestReceiveEventOfAKindWithNoPlannerStartsNothing` and `TestReceiveEventThatThePlannerSkipsStartsNothing` pass.
 - [x] 2.2 Guard: a plan that fails refuses the delivery before the store. Removal test: `TestReceiveEventThatCannotBePlannedIsRefused`. Denial entry: `TestIntakeReasonsAreCountedAndAudited` in `internal/api/githubwebhook` reads the entry `git-host-event:receive` with the outcome denied for the reason `other`.
-- [x] 2.3 Guard: `ParseEventHint` refuses input that is not one complete hint. Removal test: `TestParseEventHintRefusesHostileInput`. The guard reads a stored row and has no caller to deny, so it writes no entry here. The consumer records the failed operation.
+- [x] 2.3 Guard: `ParseHint` refuses input that is not one complete hint. Removal test: `TestParseHintRefusesHostileInput`. The guard reads a stored row and has no caller to deny, so it writes no entry here. The consumer records the failed operation.
 
 ## 3. Definition of done
 

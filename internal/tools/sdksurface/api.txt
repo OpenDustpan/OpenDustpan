@@ -4586,7 +4586,6 @@ func pkg/forge.Consumers() []pkg/forge.Consumer
 func pkg/forge.DefaultCheckLimits() pkg/forge.CheckLimits
 func pkg/forge.DeliveryOf(req pkg/forge.CommitRequest) pkg/forge.Delivery
 func pkg/forge.EventSecretScope(kind pkg/forge.Kind) string
-func pkg/forge.HintPlanner(kind pkg/durable.Kind, version int) pkg/forge.EventPlanner
 func pkg/forge.IsWriteBackBranch(name string) bool
 func pkg/forge.KeyScope(kind pkg/forge.Kind) string
 func pkg/forge.Needs(consumer pkg/forge.Consumer) pkg/forge.Capabilities
@@ -4595,7 +4594,6 @@ func pkg/forge.NewConnectionID() string
 func pkg/forge.NewHookID() string
 func pkg/forge.NewService(cfg pkg/forge.Config) (*pkg/forge.Service, error)
 func pkg/forge.NewSetID() string
-func pkg/forge.ParseEventHint(input []byte) (pkg/forge.EventHint, error)
 func pkg/forge.RateLimitWait(err error) (time.Duration, bool)
 func pkg/forge.RetryAfter(err error) (time.Duration, bool)
 func pkg/forge.Unavailable(after time.Duration, reason string) error
@@ -6219,7 +6217,7 @@ type pkg/forge.Commit struct{ID string; Time time.Time}
 type pkg/forge.CommitRequest struct{Branch string; NewBranch bool; Base string; Message string; Trailer string; Author pkg/forge.Person; Changes []pkg/forge.FileChange}
 type pkg/forge.Commits interface{Commit(ctx context.Context, repo string, req pkg/forge.CommitRequest) (pkg/forge.Commit, error); FindCommit(ctx context.Context, repo string, ref string, d pkg/forge.Delivery, since time.Time) (pkg/forge.Commit, error)}
 type pkg/forge.Comparison struct{Files []pkg/forge.ChangedFile; Patch []byte; Truncated bool; BaseIsAncestor bool}
-type pkg/forge.Config struct{Store pkg/forge.Store; Namespaces pkg/forge.Namespaces; Secrets pkg/forge.SecretSealer; Audit pkg/audit.Store; Openers []pkg/forge.Opener; CheckURL func(raw string) error; OnAuditFailure func(); OnRefused func(reason string); CheckLimits *pkg/forge.CheckLimits; EventPlanners map[pkg/forge.EventKind]pkg/forge.EventPlanner; Logger *log/slog.Logger; Now func() time.Time}
+type pkg/forge.Config struct{Store pkg/forge.Store; Namespaces pkg/forge.Namespaces; Secrets pkg/forge.SecretSealer; Audit pkg/audit.Store; Openers []pkg/forge.Opener; CheckURL func(raw string) error; OnAuditFailure func(); OnRefused func(reason string); CheckLimits *pkg/forge.CheckLimits; EventPlanners map[pkg/forge.EventKind]func(ev pkg/forge.Event, kind pkg/forge.Kind, apiAddress string) (pkg/durable.StartRequest, bool, error); Logger *log/slog.Logger; Now func() time.Time}
 type pkg/forge.Connection struct{ID string; Kind pkg/forge.Kind; Auth pkg/forge.AuthKind; BaseURL string; Params map[string]string; Push bool}
 type pkg/forge.ConnectionInput struct{Kind pkg/forge.Kind; Auth pkg/forge.AuthKind; InstallationID string; Push bool}
 type pkg/forge.ConnectionRecord struct{CreatedAt time.Time; UpdatedAt time.Time; Namespace pkg/namespace.Name; ID string; Kind pkg/forge.Kind; Auth pkg/forge.AuthKind; Scope pkg/forge.AppScope; InstallationID string; Version int64; Push bool; Default bool}
@@ -6230,10 +6228,7 @@ type pkg/forge.ConsumerNeeds struct{Consumer pkg/forge.Consumer; Missing pkg/for
 type pkg/forge.Credential struct{SetID string; Secret []byte; CreatedAt time.Time}
 type pkg/forge.Delivery struct{Trailer string; Base string; Branch string; Changes string}
 type pkg/forge.Event struct{DeliveryID string; Kind pkg/forge.EventKind; Repo string; RepoID string; ReviewID string; InstallationID string; Sender pkg/forge.Account}
-type pkg/forge.EventHint struct{Forge pkg/forge.Kind "json:\"forge\""; APIAddress string "json:\"apiAddress\""; InstallationID string "json:\"installationID\""; RepoID string "json:\"repoID\""; Repo string "json:\"repo\""; ReviewID string "json:\"reviewID\""; DeliveryID string "json:\"deliveryID\""}
 type pkg/forge.EventKind string
-type pkg/forge.EventOperation struct{Kind pkg/durable.Kind; Version int; Input []byte}
-type pkg/forge.EventPlanner func(ev pkg/forge.VerifiedEvent) (pkg/forge.EventOperation, bool, error)
 type pkg/forge.EventReceipt struct{ReceivedAt time.Time; Audit *pkg/audit.Entry; Start *pkg/durable.StartRequest; Kind pkg/forge.Kind; DeliveryID string; BodyDigest string; InstallationID string; EventKind pkg/forge.EventKind; Repo string; ReviewID string}
 type pkg/forge.EventRefusalError struct{Reason string}
 type pkg/forge.EventRequest struct{Header map[string][]string; Body []byte}
@@ -6273,7 +6268,6 @@ type pkg/forge.Tokens interface{GitURL(repo string) (string, error); RepoToken(c
 type pkg/forge.TreeEntry struct{Path string; Name string; Kind pkg/forge.TreeKind; ID string; Size int64}
 type pkg/forge.TreeKind string
 type pkg/forge.UnavailableError struct{After time.Duration; Reason string}
-type pkg/forge.VerifiedEvent struct{pkg/forge.Event; Forge pkg/forge.Kind; APIAddress string}
 type pkg/forge/connectiontest.Factory func(t *testing.T) pkg/forge/connectiontest.Harness
 type pkg/forge/connectiontest.Harness struct{Store pkg/forge.Store; Operations pkg/durable.Store; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Audit func(t *testing.T, scope pkg/namespace.Name) []pkg/audit.Entry; SeedReceipts func(t *testing.T, n int, receivedAt time.Time); BreakAuditAppends func(t *testing.T)}
 type pkg/forge/forgetest.Access struct{Read bool; Write bool}

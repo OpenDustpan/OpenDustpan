@@ -292,9 +292,6 @@ pkg/forge: ConsumerNeeds is not reachable
 pkg/forge: Credential is not reachable
 pkg/forge: Delivery is not reachable
 pkg/forge: Event is not reachable
-pkg/forge: EventHint is not reachable
-pkg/forge: EventOperation is not reachable
-pkg/forge: EventPlanner is not reachable
 pkg/forge: EventRequest is not reachable
 pkg/forge: Events is not reachable
 pkg/forge: File is not reachable
@@ -323,7 +320,6 @@ pkg/forge: Token is not reachable
 pkg/forge: Tokens is not reachable
 pkg/forge: TreeEntry is not reachable
 pkg/forge: TreeKind is not reachable
-pkg/forge: VerifiedEvent is not reachable
 pkg/forgelink/forgelinktest: Mem.Domain names internal/opsmem.Domain
 pkg/forgelink/forgelinktest: suite parent is outside the SDK
 pkg/forgelink: no type is reachable from pkg/dustpan or a store port
