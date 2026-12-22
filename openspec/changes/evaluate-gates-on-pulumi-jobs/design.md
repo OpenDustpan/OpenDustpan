@@ -9,6 +9,12 @@ Pulumi jobs run through the job service and the runner. CLI writes enter through
 3. **A job token meets state.write too.** The job model decides first. A write that it refuses runs no gate and has no record. After it allows the write, the gates of state.write run and the server writes a decision record (ADR 395). The start of an update with a job token meets the same check, with the stored kind and the stored option `dryRun`, because the start gives the lease that saves state and another principal can have created the update.
 4. **Reuse of the OpenTofu slice.** Reuse the gate service and fact producers. Add only Pulumi call sites and fact values.
 
+5. **Evaluation before the call site.** The evaluation of change.planned lives in `pkg/gate` and knows no tool. Its call from the job path is a pull request of its own.
+6. **OpenTofu jobs first.** The server refuses to start a Pulumi job on a runner. So the job points reach OpenTofu jobs first, through the same call site.
+7. **One engine request set for each unit.** Two units can hold different path sets, and a policy set has one schema. So the service asks the engine once for each unit.
+8. **A failed producer gives a warning.** The result is then warn and not allow, so a change with facts that are not known does not apply by itself.
+9. **Break-glass.** A break-glass at change.planned is refused in this change.
+
 ## Structure
 
 Unexported evaluator type with a constructor that loads the compiled policy set, the fact schema version and the scope chain. Only the constructor makes a value, and it refuses an unknown decision point.

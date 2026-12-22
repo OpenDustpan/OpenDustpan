@@ -474,3 +474,119 @@ func (e gateEnv) putStackGateOn(t *testing.T, mode gate.Mode, operation string) 
 		t.Fatalf("put gate: %v", err)
 	}
 }
+
+// hostileToken is a job token that must not change the stack acme/web/prod.
+type hostileToken struct {
+	name string
+	// make moves the jobs of the server and returns the token.
+	make func(t *testing.T, e gateEnv) string
+}
+
+// hostileTokens returns a token of the plan phase of the job of the stack, and
+// tokens of each phase of a job that holds another unit.
+func hostileTokens() []hostileToken {
+	other := func(phase int) func(*testing.T, gateEnv) string {
+		return func(t *testing.T, e gateEnv) string {
+			t.Helper()
+
+			// job-2 is made before job-1 moves to the stack, so it holds the
+			// workspace acme/web.
+			token := e.addJobToken(t, "job-2")
+			e.setPhase(t, "job-2", phase)
+			e.bindJobToStack(t)
+			e.setApplyPhase(t, "job-1")
+
+			return token
+		}
+	}
+
+	return []hostileToken{
+		{"plan phase", func(t *testing.T, e gateEnv) string {
+			t.Helper()
+			e.bindJobToStack(t)
+			e.setPhase(t, "job-1", 0)
+
+			return e.token
+		}},
+		{"plan phase of a job of another unit", other(0)},
+		{"apply phase of a job of another unit", other(1)},
+	}
+}
+
+// updateWrites returns the create of each kind of update that writes state, the
+// start of the update waiting, and each write route of the update running with a
+// body that its lease accepts. A route of the running update comes two times:
+// with the token in place of the access token and in place of the lease.
+func updateWrites(waiting, running string) []gateReq {
+	writes := []gateReq{
+		pulumiReq(http.MethodPost, "/cancel", ""),
+		pulumiReq(http.MethodPost, "/complete", `{"status":"succeeded"}`),
+		pulumiReq(http.MethodPost, "/renew_lease", `{"token":"","duration":300}`),
+		pulumiReq(http.MethodPost, "/events/batch", `{"events":[]}`),
+		pulumiReq(http.MethodPatch, journalSave().suffix, journalSave().body),
+	}
+
+	saves := checkpointSaves()
+	writes = slices.Grow(writes, len(saves))
+
+	for _, s := range saves {
+		writes = append(writes, pulumiReq(http.MethodPatch, s.suffix, s.body))
+	}
+
+	creates := []gateReq{
+		pulumiReq(http.MethodPost, "/update", `{}`),
+		pulumiReq(http.MethodPost, "/refresh", `{}`),
+		pulumiReq(http.MethodPost, "/destroy", `{}`),
+		pulumiReq(http.MethodPost, "/update/"+waiting, `{}`),
+	}
+
+	out := slices.Grow(creates, len(writes)+len(writes))
+
+	for _, r := range writes {
+		r.path = strings.Replace(r.path, webProd, webProd+"/update/"+running, 1)
+		lease := r
+		lease.scheme = schemeLease
+		out = append(out, r, lease)
+	}
+
+	return out
+}
+
+// TestJobTokenWritesNoUpdateOfAnother sends a hostile job token to each write
+// route of a Pulumi update: the create, the start, and each route of the update
+// that a person runs, with the token in place of the access token and in place
+// of the lease. Each request is refused, and the
+// update of the person then saves its state and ends as usual.
+func TestJobTokenWritesNoUpdateOfAnother(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range hostileTokens() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := setupJobTokenStateGate(t)
+			token := tc.make(t, env)
+
+			waiting := env.createByPerson(t, "update", `{}`)
+			running := env.startStackUpdate(t)
+
+			for _, r := range updateWrites(waiting, running.id) {
+				env.checkRefused(t, token, r)
+			}
+
+			sendSave(t, env.f, running, checkpointSaves()[0], http.StatusOK)
+			endPulumi(t, env.f, running)
+		})
+	}
+}
+
+// checkRefused sends r with token and fails the test when the answer is not 401
+// or 403.
+func (e gateEnv) checkRefused(t *testing.T, token string, r gateReq) {
+	t.Helper()
+
+	status, body := e.send(t, token, r)
+	if status != http.StatusForbidden && status != http.StatusUnauthorized {
+		t.Errorf("%s %s with the scheme %s = %d %s, want 401 or 403", r.method, r.path, r.scheme, status, body)
+	}
+}

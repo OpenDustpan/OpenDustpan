@@ -540,13 +540,37 @@ func TestEveryWriteRouteMeetsTheGates(t *testing.T) {
 }
 
 // jobAuthenticator authenticates each token as the token of a job.
-type jobAuthenticator struct{ tokenAuthenticator }
+type jobAuthenticator struct {
+	tokenAuthenticator
+
+	credential identity.Credential
+	job        string
+}
 
 func (a jobAuthenticator) AuthenticateToken(ctx context.Context, token string) (identity.Principal, error) {
 	p, err := a.tokenAuthenticator.AuthenticateToken(ctx, token)
-	p.Credential, p.JobID = identity.CredentialJobToken, "job-1"
+	p.Credential, p.JobID = a.credential, a.job
 
 	return p, err
+}
+
+// jobFixture returns an update fixture with guard, on which each access token is
+// the token of a job.
+func jobFixture(t *testing.T, guard stategate.Guard) updateFixture {
+	t.Helper()
+
+	return claimFixture(t, guard, identity.CredentialJobToken, "job-1")
+}
+
+// claimFixture is jobFixture for a principal with credential and job.
+func claimFixture(t *testing.T, guard stategate.Guard, credential identity.Credential, job string) updateFixture {
+	t.Helper()
+
+	auth := jobAuthenticator{tokenAuthenticator: tokenAuthenticator{}, credential: credential, job: job}
+
+	return newUpdateFixtureWithAuthenticator(t, allowAll(), auth, fixtureOptions{
+		manual: nil, checker: nil, limit: 0, cutoff: 0, replayer: nil, guard: guard, placer: nil, placement: nil,
+	})
 }
 
 // TestJobTokenStartFailsClosedOnAFailedRead starts an update with a job token
@@ -556,9 +580,7 @@ func TestJobTokenStartFailsClosedOnAFailedRead(t *testing.T) {
 	t.Parallel()
 
 	guard := newStateGuard(gate.ResultAllow, nil)
-	f := newUpdateFixtureWithAuthenticator(t, allowAll(), jobAuthenticator{tokenAuthenticator{}}, fixtureOptions{
-		manual: nil, checker: nil, limit: 0, cutoff: 0, replayer: nil, guard: guard, placer: nil, placement: nil,
-	})
+	f := jobFixture(t, guard)
 
 	u, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",

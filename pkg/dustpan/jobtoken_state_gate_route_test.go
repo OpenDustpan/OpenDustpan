@@ -529,6 +529,8 @@ const (
 	schemeBasic  = "basic"
 	schemeBearer = "bearer"
 	schemeToken  = "token"
+	// schemeLease carries the token in place of the lease of a Pulumi update.
+	schemeLease = "update-token"
 )
 
 // gateReq is one request with a job token.
@@ -577,8 +579,8 @@ func (e gateEnv) send(t *testing.T, token string, r gateReq) (int, string) {
 	case schemeBearer:
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/vnd.api+json")
-	case schemeToken:
-		req.Header.Set("Authorization", "token "+token)
+	case schemeToken, schemeLease:
+		req.Header.Set("Authorization", r.scheme+" "+token)
 	default:
 		t.Fatalf("unknown scheme %q", r.scheme)
 	}
