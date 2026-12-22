@@ -475,8 +475,8 @@ func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key str
 
 	// The pool and the code location decide which hosts run which code. The
 	// body may name them, and the service then checks the extra actions:
-	// namespace:manage-runners for a pool and unit:define-steps for a
-	// location. Without them the server takes the only job pool of the
+	// namespace:manage-runners for a pool, unit:define-steps for a location and
+	// namespace:use-git-host-connection for its connection. Without them the server takes the only job pool of the
 	// namespace, and refuses a unit with no code location.
 	var loc job.Location
 	if l := b.Location; l != nil {

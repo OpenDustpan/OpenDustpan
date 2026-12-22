@@ -44,7 +44,7 @@ code location, so a fire names one in its body (see "Fire a trigger").
 | Read or list triggers | `unit:read` |
 | Save, replace or delete a trigger | `unit:manage` and `unit:run-plan`. A delete needs `unit:manage` only. |
 | Save a `follows` trigger | `unit:read` on the source, too. Without it, a person could learn when a stack applies without the right to read the stack. |
-| Fire a trigger | `unit:run-plan`. A fire with a code location needs `unit:define-steps`, as a plan job that you start with the jobs API. |
+| Fire a trigger | `unit:run-plan`. A fire with a code location needs `unit:define-steps`, as a plan job that you start with the jobs API. A code location with a `connection` also needs `namespace:use-git-host-connection`. |
 
 The built-in role `admin` of a namespace holds these actions. A caller who
 lacks `unit:read` gets 404, the same answer as for a trigger that does not

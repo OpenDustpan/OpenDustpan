@@ -172,7 +172,8 @@ func checkRequest(r *http.Request, t *target, b *startBody) drift.CheckRequest {
 
 	// The pool and the code location decide which hosts run which code. The
 	// body may name them, and the job service then checks the extra actions:
-	// namespace:manage-runners for a pool and unit:define-steps for a location.
+	// namespace:manage-runners for a pool, unit:define-steps for a location and
+	// namespace:use-git-host-connection for the connection of a location.
 	if b.Pool != nil {
 		req.Pool = *b.Pool
 	}
