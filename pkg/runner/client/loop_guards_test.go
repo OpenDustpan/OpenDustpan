@@ -120,7 +120,11 @@ func TestLoopStopsTheWorkOnAnUndecodableRenewalAnswer(t *testing.T) {
 	go ticks.fire(t.Context(), t, runner.RenewEvery(lease))
 
 	if res := boundedRun(t, l); !errors.Is(res.stopped, client.ErrInvalid) || !errors.Is(res.run, client.ErrRetired) {
-		t.Errorf("work stopped with %v, Run = %v; want ErrInvalid, and ErrRetired of the next poll", res.stopped, res.run)
+		t.Errorf(
+			"work stopped with %v, Run = %v; want ErrInvalid, and ErrRetired of the next poll",
+			res.stopped,
+			res.run,
+		)
 	}
 
 	if !logs.has(slog.LevelWarn, refusedMessage, "the answer is not a renewal") {

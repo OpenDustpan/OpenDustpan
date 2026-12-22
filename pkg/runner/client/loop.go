@@ -962,8 +962,15 @@ func (l *Loop) poll(ctx context.Context) (protocol.Work, bool, error) {
 		return none, false, aerr
 	}
 
-	var w protocol.Work
-	if json.Unmarshal(resp.Body, &w) != nil {
+	return l.pollWork(ctx, resp.Body)
+}
+
+// pollWork reads the work in the answer body of a poll, and refuses work that
+// the loop cannot renew.
+func (l *Loop) pollWork(ctx context.Context, body []byte) (protocol.Work, bool, error) {
+	var none, w protocol.Work
+
+	if json.Unmarshal(body, &w) != nil {
 		l.refused(ctx, protocol.PathPoll, "the answer is not work")
 
 		return none, false, fmt.Errorf("%w: the answer to the poll is not work", ErrInvalid)

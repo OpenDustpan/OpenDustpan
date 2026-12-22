@@ -69,7 +69,11 @@ func TestLoopRefusesANilRenewalAnswer(t *testing.T) {
 
 	res := boundedRun(t, l)
 	if !errors.Is(res.stopped, client.ErrInvalid) || !errors.Is(res.run, client.ErrRetired) {
-		t.Errorf("Run = %v, work stopped with %v; want ErrRetired of the next poll, and ErrInvalid", res.run, res.stopped)
+		t.Errorf(
+			"Run = %v, work stopped with %v; want ErrRetired of the next poll, and ErrInvalid",
+			res.run,
+			res.stopped,
+		)
 	}
 
 	if !logs.has(slog.LevelWarn, refusedMessage, noAnswerReason) {

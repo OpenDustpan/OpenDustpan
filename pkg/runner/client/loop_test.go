@@ -250,9 +250,20 @@ func testConfig(t *testing.T, srv *fakeServer, ticks *fakeTicks) client.Config {
 	}
 
 	return client.Config{
-		Server: testServer, Transport: srv, RunnerID: testRunner, Key: priv, NextKey: nil, Keys: nil, Release: "0.0.1",
+		Server:      testServer,
+		Transport:   srv,
+		RunnerID:    testRunner,
+		Key:         priv,
+		NextKey:     nil,
+		Keys:        nil,
+		Release:     "0.0.1",
 		Concurrency: 0,
-		Lease:       runner.DefaultLease, Wait: time.Second, Ticker: ticks.ticker, Now: testNow, Random: nil, Logger: nil,
+		Lease:       runner.DefaultLease,
+		Wait:        time.Second,
+		Ticker:      ticks.ticker,
+		Now:         testNow,
+		Random:      nil,
+		Logger:      nil,
 	}
 }
 
