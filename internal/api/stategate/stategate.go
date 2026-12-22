@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/schema"
@@ -247,7 +248,7 @@ const (
 	NoGuardText = "The server has no state.write guard, so the write is refused."
 	// StoreLostReason is the reason in the audit entry of a write that the
 	// server could not decide, because the store was lost.
-	StoreLostReason = "the store did not answer"
+	StoreLostReason = refusal.ReasonStoreLost
 	// NoRecorderText is the message when the adapter cannot write the audit
 	// entry of a refusal.
 	NoRecorderText = "The server cannot record a refusal of this write, so the write is refused."

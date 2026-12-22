@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -141,6 +142,38 @@ func TestRestoreRefusesAStateThatCannotBeRead(t *testing.T) {
 
 			checkDenied(t, entries, identity.ActionUnitWrite)
 		})
+	}
+}
+
+// TestRestoreWithALostStore proves that a store that does not answer the read
+// of the state is an outage and not a refusal: the restore answers 503 with
+// Retry-After, writes nothing, and the audit entry names the outage.
+func TestRestoreWithALostStore(t *testing.T) {
+	t.Parallel()
+
+	ws := &rollbackWorkspaces{
+		writeCounter: newWriteCounter(),
+		change:       workspace.RollbackChange{Current: "", Resources: 0, Removed: nil, Encrypted: false},
+		readErr:      fmt.Errorf("read the state: %w", namespace.ErrUnavailable),
+		restoreErr:   nil,
+		reads:        0,
+	}
+	guard, entries := newFakeGuard(nil), newTestAudit()
+
+	rec := serveGuarded(t, newAuditedHandler(t, ws, guard, entries), restoreRoute())
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("restore answers %d, Retry-After %q, want 503 with a time: %s",
+			rec.Code, rec.Header().Get("Retry-After"), rec.Body)
+	}
+
+	if ws.count() != 0 || len(guard.seen) != 0 {
+		t.Fatalf("%d writes and %d guard checks, want 0 and 0", ws.count(), len(guard.seen))
+	}
+
+	checkDenied(t, entries, identity.ActionUnitWrite)
+
+	if got := entries.entries[0].Reason; !strings.HasPrefix(got, stategate.StoreLostReason) {
+		t.Fatalf("audit reason = %q, want %q", got, stategate.StoreLostReason)
 	}
 }
 

@@ -1425,6 +1425,8 @@ func (h *Handler) refuseInstallationReach(
 
 		if err == nil {
 			reason = reachReasonSetting
+		} else {
+			reason = denials.FailureReason(err)
 		}
 	}
 

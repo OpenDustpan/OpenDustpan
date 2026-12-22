@@ -421,7 +421,7 @@ func (h *Handler) checkMoveOutOfLock(
 	// reason once.
 	if authErr := h.authz.Authorize(ctx, p, identity.ActionUnitManage, obj); authErr != nil {
 		if !errors.Is(authErr, identity.ErrDenied) {
-			h.recordMoveOutRefusal(r, p, obj, refusal.ReasonFailed)
+			h.recordMoveOutRefusal(r, p, obj, refusal.FailureReason(authErr))
 
 			return "", fmt.Errorf("authorize %s: %w", identity.ActionUnitManage, authErr)
 		}
