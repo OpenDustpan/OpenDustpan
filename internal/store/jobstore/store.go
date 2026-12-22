@@ -53,7 +53,8 @@ var (
 	_ job.FinalVersionReader = (*Store)(nil)
 )
 
-// FreshResolver says whether the approval of a destroy needs a fresh step.
+// FreshResolver says whether the installation requires a fresh step: for the
+// approval of a destroy and for a gate with a fresh authentication window.
 // It gets the database value of the setting freshAuthEnabled that the write
 // transaction read, and nil when no row holds it. It applies the effective
 // value of the setting: the static layer, then the database value, then the
@@ -67,21 +68,21 @@ const KeyExpiredAction = "job:key-expired"
 
 // New returns the job stores over run. keep is the retention of a job-start
 // key: a key names its job for keep from the creation of that job. Its
-// resolver is nil, so each approval of a destroy needs the step until
-// SetFreshResolver runs.
+// resolver is nil, so the store requires each fresh step until SetFreshResolver
+// runs.
 func New(run Runner, keep idempotency.Retention) *Store {
 	return &Store{run: run, fresh: nil, keep: keep}
 }
 
-// SetFreshResolver sets the resolver that says if the approval of a destroy
-// needs a fresh step. The server sets it once, before the store serves a
-// request. With no resolver, each approval of a destroy needs the step.
+// SetFreshResolver sets the resolver that says if the installation
+// requires a fresh step. The server sets it once, before the store serves a
+// request. With no resolver, the store requires each fresh step.
 func (s *Store) SetFreshResolver(r FreshResolver) {
 	s.fresh = r
 }
 
-// freshFunc reports whether the approval of a destroy in the transaction tx
-// needs a fresh step.
+// freshFunc reports whether the installation requires a fresh step, in the
+// transaction tx.
 type freshFunc func(ctx context.Context, tx Tx) (bool, error)
 
 // alwaysFresh is a freshFunc for a write that reads no setting: the step is
@@ -91,8 +92,7 @@ func alwaysFresh(context.Context, Tx) (bool, error) {
 }
 
 // approvesDestroy reports whether the approval ap approves the destroy job j.
-// Only such an approval uses the answer of the setting (checkDestroyProof),
-// so only such a change reads it.
+// checkDestroyProof uses the answer of the setting for such an approval.
 func approvesDestroy(j *job.Job, ap *job.Approval) bool {
 	return ap != nil && ap.Verdict == job.VerdictApprove && j.Spec.Operation == job.OperationDestroy
 }
@@ -143,8 +143,8 @@ func rulesFor(ctx context.Context, tx Tx, j *job.Job, c *job.Change, readFresh f
 	return writeRules{now: now, freshRequired: fresh, approverFound: false, approverKind: ""}, nil
 }
 
-// freshRequired reports whether the approval of a destroy in the transaction
-// tx needs a fresh step. The stored value is read in tx, so the rule uses the
+// freshRequired reports whether the installation requires a fresh step, in the
+// transaction tx. The stored value is read in tx, so the rule uses the
 // value that the write commits with. With no resolver, or when the resolver
 // fails, the step is required (fail closed). A failed read of the row fails
 // the write.

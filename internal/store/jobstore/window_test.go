@@ -136,6 +136,9 @@ func TestApplyChecksTheWindow(t *testing.T) {
 // the gates.
 var errPastGates = errors.New("the count of the gates passed")
 
+// errSettingRead is the error of a failed read of the setting.
+var errSettingRead = errors.New("the setting could not be read")
+
 // gatesTx fails the first read that a dispatch does after it counts the gates.
 type gatesTx struct{ settingTx }
 
@@ -227,4 +230,43 @@ func gatesStore(t *testing.T, setting string, stored *job.Job) *jobstore.Store {
 	s.SetFreshResolver(testResolver())
 
 	return s
+}
+
+// TestStoreRefusesGatesWhenTheSettingFails proves that a failed read of the
+// setting refuses each way to pass a gate, also for an approval with a step in
+// the window.
+func TestStoreRefusesGatesWhenTheSettingFails(t *testing.T) {
+	t.Parallel()
+
+	now := time.UnixMilli(testClockMs).UTC()
+
+	j := testJob(testUnit(t), now)
+	j.Phases[0].Gates = []job.Gate{windowGate("window", gate.FreshAuth{Set: true, Seconds: 300})}
+	j.Phases[0].Approvals = []job.Approval{{
+		Gate: job.GateApproval, For: []string{"window"}, Subject: "bo", Agent: "",
+		Verdict: job.VerdictApprove, Comment: "", Plan: nil, At: now, Auth: job.ConfirmAuthMFA, AuthAt: now,
+	}}
+
+	fake := newFakeTx(now)
+	runner := changingRunner{
+		tx:          gatesTx{settingTx: settingTx{fakeTx: fake, settings: nil, err: errSettingRead}},
+		beforeWrite: func() {},
+	}
+	s := jobstore.New(runner, idempotency.JobStartRetention())
+	s.SetFreshResolver(testResolver())
+
+	start := &durable.StartRequest{Key: "k", Kind: job.KindVerify, Version: 1, Input: nil}
+
+	if _, _, err := s.Create(t.Context(), j, start, testFence(), nil); !errors.Is(err, errSettingRead) {
+		t.Errorf("Create with a dispatch = %v, want the error of the read", err)
+	}
+
+	fake.put(t, &j)
+
+	c := changeOf(j.ID, j.Version, job.EventDispatch)
+	c.Dispatch = start
+
+	if _, err := s.Apply(t.Context(), c, testFence(), nil); !errors.Is(err, errSettingRead) {
+		t.Errorf("Apply(dispatch) = %v, want the error of the read", err)
+	}
 }
