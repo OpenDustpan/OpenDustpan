@@ -4689,6 +4689,21 @@
         ],
         "type": "object"
       },
+      "InstallGatePackResponse": {
+        "properties": {
+          "gate": {
+            "$ref": "#/components/schemas/Gate"
+          },
+          "pack": {
+            "$ref": "#/components/schemas/GatePack"
+          }
+        },
+        "required": [
+          "gate",
+          "pack"
+        ],
+        "type": "object"
+      },
       "IssuerCopyCheck": {
         "properties": {
           "at": {
@@ -19913,6 +19928,65 @@
         "x-dustpan-actions": [
           {
             "action": "namespace:read-gates",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/gate-packs/{id}/install": {
+      "post": {
+        "operationId": "installGatePack",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallGatePackResponse"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "gates"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-gates",
             "object": "namespace"
           }
         ]

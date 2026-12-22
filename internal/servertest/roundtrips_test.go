@@ -2050,13 +2050,19 @@ func restoreModel() costModel {
 			stagedAuditChainTrips + changeOrderTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
-			profileTagTrips - profileLabelTrips - profileRetractionTrips,
+			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
 		perUnit:      0,
 	}
 }
+
+// endedBackupMinimumTrips is the change in the fixed part for the write that
+// marks ended backups failed. It was one statement, and is now a transaction
+// that checks the minimum binary version first: begin, minimum version, write,
+// commit. The count does not grow with the units.
+const endedBackupMinimumTrips = 3
 
 // restoredSignInPathTrips is the change in the fixed part for the rule of a
 // sign-in path in the swap transaction: it reads the installation settings of
