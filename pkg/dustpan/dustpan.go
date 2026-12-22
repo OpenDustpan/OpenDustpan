@@ -3284,11 +3284,19 @@ func newAuditHandler(svc services, cfg *settings, onFailure func()) (http.Handle
 		reader = nil
 	}
 
+	// A store that keeps no ObjectLister answers 501 on a list with objectID;
+	// the SQL stores keep one.
+	objects, ok := cfg.namespaceStore.(audit.ObjectLister)
+	if !ok {
+		objects = nil
+	}
+
 	handler, err := auditapi.NewHandler(auditapi.Config{
 		AddressGate:   routeAddressGate(cfg),
 		Namespaces:    svc.namespaces,
 		Entries:       entries,
 		EntryReader:   reader,
+		ObjectLister:  objects,
 		Authenticator: cfg.authenticator,
 		Authorizer:    cfg.authorizer,
 		Sessions:      cfg.sessionCookies,
@@ -3473,7 +3481,7 @@ func newInventoryHandler(svc services, cfg *settings, onFailure func()) (http.Ha
 		return nil, err
 	}
 
-	handler, err := inventoryapi.NewHandler(inventoryapi.Config{
+	handler, err := inventoryapi.NewHandlerWithDependents(inventoryapi.Config{
 		AddressGate:   routeAddressGate(cfg),
 		Views:         views,
 		OutputSharing: outputSharing,
@@ -3503,7 +3511,7 @@ func newInventoryHandler(svc services, cfg *settings, onFailure func()) (http.Ha
 		OnAuditFailure: onFailure,
 		DenialLimiter:  cfg.denialLimiter,
 		StateGuard:     svc.stateWrite.guard,
-	})
+	}, dependentSources(cfg, svc.collections))
 	if err != nil {
 		return nil, fmt.Errorf("inventory api: %w", err)
 	}

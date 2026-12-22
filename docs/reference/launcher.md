@@ -127,6 +127,35 @@ variables. The variables of the launcher are `DUSTPAN_JOB_ID`,
 `LANG`, that starts with `DUSTPAN_`, or that names a credential, fails the
 step before its program starts.
 
+A step of the role `tool` of an OpenTofu job also gets `TF_CLI_CONFIG_FILE`.
+It names the file `tofu.tfrc` in the directory of the step. The file names the
+credentials helper `dustpan` and holds no token. The launcher links itself as
+`.terraform.d/plugins/terraform-credentials-dustpan` in `HOME`, where OpenTofu
+looks for the helper. A step that sets `TF_CLI_CONFIG_FILE` itself fails
+before its program starts.
+
+The steps of a phase share one `HOME`. OpenTofu prefers a helper with a
+version in its name. So the launcher refuses a tool step when it finds another
+entry whose name starts with `terraform-credentials-dustpan` in
+`.terraform.d/plugins` or in the directory of a platform in it. The reason
+names the entry. Delete the command that makes this file from the earlier step.
+OpenTofu also looks for a helper in the directory that `XDG_DATA_HOME` names. A
+tool step of an OpenTofu job that sets this variable fails before its program
+starts.
+
+A hook step runs as the same user as a tool step, with the same `HOME` and the
+same checkout. The launcher gives it no credential, but its commands can change
+what the next tool step runs: the code in the checkout, a provider in
+`.terraform.d/plugins`, or a git hook that `.gitconfig` names. That code runs in
+the tool step and can read its credentials. So run only commands that you trust
+in a hook step.
+
+The step user must be able to run the launcher binary, and must not be able to
+replace it. With a separate step user, the launcher refuses a tool step of an
+OpenTofu job when the step user owns or can write the binary or a directory of
+its path. Give the binary to another user
+with the mode 0711, as `copy` does.
+
 ### Masks
 
 The launcher replaces each secret value that it holds with `[masked]` in the

@@ -56,6 +56,14 @@ func (f *backupCheckFlags) register(fs *flag.FlagSet) error {
 	return allowTLS12Err
 }
 
+// brokenBackupHelp is the help of a backup that lost an object or holds a
+// changed one.
+const brokenBackupHelp = "run opendustpan backup to make a new backup"
+
+// unknownBackupHelp is the help of an ID that the installation has no record
+// of.
+const unknownBackupHelp = "set --backup to an ID that opendustpan backup printed"
+
 // CheckBackupAnswer is the server answer the backup check reads: whether the
 // configured target holds every object the manifest names with the recorded
 // size and checksum, with the first missing, short or changed object in Error.
@@ -183,6 +191,10 @@ func readBackupCheck(
 		_ = resp.Body.Close() //nolint:errcheck // The body was read to completion below.
 	}()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return none, fmt.Errorf("%w %s: %s: %s", ErrBackupRead, id, decodeErrorAnswer(resp), unknownBackupHelp)
+	}
+
 	if resp.StatusCode != http.StatusOK {
 		const hint = "check the server log and run opendustpan backup check again"
 
@@ -220,6 +232,12 @@ func checkFailure(id, text string) error {
 
 	if strings.HasPrefix(rest, backup.DamagedJobPrefix) {
 		return fmt.Errorf("%w: %s: %s", backup.ErrCorrupt, text, restoreDamagedJobHelp)
+	}
+
+	// A broken backup never becomes complete. A backup that still runs or that
+	// failed gives another text, and that text gets no help of a broken backup.
+	if strings.HasSuffix(rest, backup.ErrCorrupt.Error()) {
+		return fmt.Errorf("%w: %s: %s", backup.ErrCorrupt, text, brokenBackupHelp)
 	}
 
 	return fmt.Errorf("%w: %s", backup.ErrCorrupt, text)
