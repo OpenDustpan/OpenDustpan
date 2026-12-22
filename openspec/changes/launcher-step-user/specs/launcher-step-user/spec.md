@@ -42,11 +42,7 @@ The launcher SHALL check the step user once, before the session exchange. It SHA
 
 ### Requirement: Capability sets of the launcher
 
-In `run` mode with a step user, the launcher SHALL read its capability sets once, before the session exchange. Permitted and effective SHALL be exactly `CAP_SETUID` and `CAP_SETGID`, and ambient empty. `NoNewPrivs` SHALL be 1. The bounding set SHALL not be checked. With no step user, the launcher SHALL not drop, read or check the capability sets. A refusal SHALL end with `ExitSandbox`. The launcher SHALL be built with `CGO_ENABLED=0`.
-
-#### Scenario: no step user and no capability check
-- **WHEN** a root launcher with its default capabilities and no step user starts `run`
-- **THEN** the launcher does not read or check its capability sets, and starts the session exchange
+In `run` mode with a step user, the launcher SHALL read its capability sets once, before the session exchange. Permitted and effective SHALL be exactly `CAP_SETUID` and `CAP_SETGID`, and ambient empty. `NoNewPrivs` SHALL be 1. The bounding set SHALL not be checked. The rule for a launcher with no step user is in the capability `launcher-no-step-user-capability-drop`. A refusal SHALL end with `ExitSandbox`. The launcher SHALL be built with `CGO_ENABLED=0`.
 
 #### Scenario: capability missing
 - **WHEN** the step user is `3000:3000` and the effective set has no `CAP_SETUID`
