@@ -41,8 +41,12 @@ type Profiles interface {
 // it.
 type Reads interface {
 	// ReadClosure returns each profile that the revision at of the profile
-	// id reads, also through other profiles.
-	ReadClosure(ctx context.Context, ns namespace.Name, id profile.ID, at profile.At) ([]profile.Profile, error)
+	// id reads, also through other profiles. It calls check for each one
+	// before it reads its content, and answers the error of check.
+	ReadClosure(
+		ctx context.Context, ns namespace.Name, id profile.ID, at profile.At,
+		check func(context.Context, profile.Profile) error,
+	) ([]profile.Profile, error)
 }
 
 // Objects finds the live object with a stable ID.

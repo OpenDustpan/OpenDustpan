@@ -3,6 +3,7 @@ package profile_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -288,13 +289,13 @@ func TestReauthorizeReplayWithNoTag(t *testing.T) {
 type exactAuthz struct{ allow map[string]bool }
 
 func (a exactAuthz) Authorize(
-	_ context.Context, _ identity.Principal, action identity.Action, obj identity.Object,
+	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
 	if a.allow[string(action)+" "+obj.String()] {
 		return nil
 	}
 
-	return fmt.Errorf("%w: %s on %s", identity.ErrDenied, action, obj)
+	return &identity.DeniedError{Subject: p.Subject, Action: action, Object: obj}
 }
 
 func (exactAuthz) ListObjects(_ context.Context, p identity.Principal, _ identity.Action) (identity.Scope, error) {
@@ -354,6 +355,62 @@ func TestAttachWithoutPrincipal(t *testing.T) {
 	}
 }
 
+// lostAudit is an audit log whose database does not answer.
+type lostAudit struct{ audit.Store }
+
+var errDatabase = errors.New("connection to host=db.internal failed")
+
+func (lostAudit) Append(context.Context, namespace.Fence, audit.Entry) (audit.Entry, error) {
+	return audit.Entry{}, errDatabase
+}
+
+// TestAttachWithoutPrincipalHidesTheDatabase proves that the answer holds no text of
+// the audit log that fails.
+func TestAttachWithoutPrincipalHidesTheDatabase(t *testing.T) {
+	t.Parallel()
+
+	f := buildFixtureWith(t, noMiddleware,
+		func(cfg *apiprofile.Config, store *sqlite.Store, _ *namespace.Service) {
+			cfg.Attachments = testAttachments(t, store, lostAudit{Store: store}, cfg.Profiles, cfg.Authorizer)
+		})
+	f.create(t, "aws", minimalDoc)
+
+	got := f.do(t, send("bootstrap", http.MethodPost, attachBase, attachJSON(t, "aws", "namespace", "", 1)))
+	if got.code != http.StatusForbidden || !strings.Contains(got.body, "profile.attachment-authority") ||
+		strings.Contains(got.body, "db.internal") {
+		t.Errorf("attach = %d %s, want the fixed text", got.code, got.body)
+	}
+}
+
+// TestRefusalDoesNotTellThatAProfileExists compares the whole answers for a
+// profile that exists and for one that does not.
+func TestRefusalDoesNotTellThatAProfileExists(t *testing.T) {
+	t.Parallel()
+
+	parts := newFixtureParts(t)
+	allow := map[string]bool{}
+	whole := identity.NamespaceObject("acme").String()
+	allow[string(write)+" "+whole], allow[string(open)+" "+whole] = true, true
+	parts.authz, parts.denied = exactAuthz{allow: allow}, map[identity.Action]bool{}
+
+	f := buildFixtureOn(t, parts, noMiddleware, nil)
+	f.create(t, "aws", minimalDoc)
+	clear(allow)
+
+	for name, call := range map[string]func(string) response{
+		"read": func(name string) response { return f.do(t, get("reader", base+"/"+name)) },
+		"attach": func(name string) response {
+			return f.do(t, send("reader", http.MethodPost, attachBase, attachJSON(t, name, "namespace", "", 1)))
+		},
+	} {
+		there, gone := call("aws"), call("gcp")
+		if there.code != http.StatusForbidden || there.code != gone.code || there.body != gone.body {
+			t.Errorf("%s = %d %s for a profile, %d %s for none, want one answer",
+				name, there.code, there.body, gone.code, gone.body)
+		}
+	}
+}
+
 // TestAttachDenialIsRecorded proves that a refusal of the route writes one
 // audit entry in the namespace.
 func TestAttachDenialIsRecorded(t *testing.T) {
@@ -400,7 +457,7 @@ func (testPrincipals) IDOf(_ context.Context, subject string) (string, error) {
 
 // testAttachments returns the attachment service over the store.
 func testAttachments(
-	t *testing.T, store *sqlite.Store, profiles *profile.Service, authz identity.Authorizer,
+	t *testing.T, store *sqlite.Store, log audit.Store, profiles *profile.Service, authz identity.Authorizer,
 ) *profileattachsvc.Service {
 	t.Helper()
 
@@ -411,7 +468,7 @@ func testAttachments(
 
 	svc, err := profileattachsvc.New(profileattachsvc.Config{
 		Attachments: store.ProfileAttachments(), Profiles: store.Profiles(), Reads: profiles, Objects: objects,
-		Principals: testPrincipals{}, Namespaces: store, Audit: store, Authorizer: authz, Now: nil,
+		Principals: testPrincipals{}, Namespaces: store, Audit: log, Authorizer: authz, Now: nil,
 	})
 	if err != nil {
 		t.Fatal(err)
