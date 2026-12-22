@@ -151,7 +151,7 @@ func (s *Store) StartChain(ctx context.Context, fence namespace.Fence, e audit.E
 		var digest audit.Digest
 
 		add := func(row db.AuditEntry) error {
-			entry, err := fromAuditRow(row)
+			entry, err := fromAuditRow(&row)
 			if err != nil {
 				return err
 			}
@@ -253,7 +253,7 @@ func lastEntry(ctx context.Context, q *db.Queries, scope namespace.Name) (*audit
 		return nil, fmt.Errorf("read last audit entry: %w", err)
 	}
 
-	e, err := fromAuditRow(row)
+	e, err := fromAuditRow(&row)
 	if err != nil {
 		return nil, err
 	}

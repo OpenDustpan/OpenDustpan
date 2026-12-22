@@ -110,4 +110,45 @@ func TestNamespacePrincipalsWithOneNameStayApart(t *testing.T) {
 	if !strings.Contains(answer, first.Subject) || !strings.Contains(answer, again.Subject) {
 		t.Errorf("approvals = %s, want one of %s and one of %s", answer, first.Subject, again.Subject)
 	}
+
+	checkAuditNames(h, name, first.Subject, again.Subject)
+}
+
+// namedAuditEntry is the subject of an audit entry with its name.
+type namedAuditEntry struct {
+	Subject   string `json:"subject"`
+	Name      string `json:"subjectName"`
+	Namespace string `json:"subjectNamespace"`
+}
+
+// checkAuditNames fails unless the audit log of acme holds an entry of each
+// subject, and each one has the name and the namespace of its principal.
+func checkAuditNames(h *rtHarness, name string, subjects ...string) {
+	h.t.Helper()
+	h.token = ""
+
+	var list struct {
+		Entries []namedAuditEntry `json:"entries"`
+	}
+	h.decode(h.call(http.MethodGet, "/api/audit/entries?organization=acme", "", http.StatusOK), &list)
+
+	for _, subject := range subjects {
+		found := 0
+
+		for _, e := range list.Entries {
+			if e.Subject != subject {
+				continue
+			}
+
+			found++
+
+			if e.Name != name || e.Namespace != "acme" {
+				h.t.Errorf("entry of %s = %q of %q, want %q of acme", subject, e.Name, e.Namespace, name)
+			}
+		}
+
+		if found == 0 {
+			h.t.Errorf("no audit entry of %s", subject)
+		}
+	}
 }

@@ -11,7 +11,7 @@
 
 ## 2. The audit log
 
-- [ ] 2.1 Conformance tests of the audit stores: the name and the namespace come from the row, an entry keeps them after a delete, and a changed column breaks the chain. Check: the audit suites fail on main and pass after 2.2.
-- [ ] 2.2 The columns, the hash, the append, the backup and the log sinks. Check: the suites pass on SQLite and PostgreSQL.
-- [ ] 2.3 `subjectName` and `subjectNamespace` in the audit routes and the export. Check: `go test ./internal/api/audit`.
-- [ ] 2.4 `docs/guides/audit-log.md`. Check: `make docs-lint` passes.
+- [x] 2.1 Conformance tests of the audit stores: the name and the namespace come from the row, an entry keeps them after a delete, and a changed column breaks the chain. Check: the audit suites fail on main and pass after 2.2.
+- [x] 2.2 The columns, the hash, the append, the backup and the log sinks. Check: the suites pass on SQLite and PostgreSQL.
+- [x] 2.3 `subjectName` and `subjectNamespace` in the audit routes and the export. Check: `go test ./internal/api/audit`.
+- [x] 2.4 `docs/guides/audit-log.md`. Check: `make docs-lint` passes.

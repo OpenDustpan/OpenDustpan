@@ -28,7 +28,7 @@ func (s *Store) After(ctx context.Context, ns namespace.Name, after int64, limit
 
 	entries := make([]audit.Entry, 0, len(rows))
 	for i := range rows {
-		e, err := fromAuditRow(rows[i])
+		e, err := fromAuditRow(&rows[i])
 		if err != nil {
 			return nil, err
 		}

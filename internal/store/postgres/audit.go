@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -15,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 var (
@@ -455,7 +457,7 @@ func appendConditionalAuditEntry(ctx context.Context, q *db.Queries, rec audit.C
 	case err != nil:
 		return zero, false, fmt.Errorf("read last audit entry of action: %w", err)
 	default:
-		newest, err = fromAuditRow(row)
+		newest, err = fromAuditRow(&row)
 		if err != nil {
 			return zero, false, err
 		}
@@ -539,7 +541,7 @@ func placeAuditEntry(ctx context.Context, q *db.Queries, e audit.Entry) (placedE
 			e.At = codec.FromMillis(row.AtMs)
 		}
 
-		stored, err := fromAuditRow(row)
+		stored, err := fromAuditRow(&row)
 		if err != nil {
 			return placedEntry{}, err
 		}
@@ -566,17 +568,8 @@ func insertAuditEntry(
 	return err
 }
 
-// insertPlacedEntry hashes placed as mode says and inserts it as the next
-// entry of its scope. placed already holds the sequence and the other fields
-// that the transaction knows, and prevHash is the hash of the entry before
-// it.
-func insertPlacedEntry(
-	ctx context.Context, q *db.Queries, e audit.Entry, prevHash string, mode hashMode,
-) (audit.Entry, error) {
-	if err := auditbatch.CheckInsert(e); err != nil {
-		return audit.Entry{}, err
-	}
-
+// chainEntry returns e with the hashes that mode says.
+func chainEntry(e audit.Entry, prevHash string, mode hashMode) audit.Entry {
 	e.PrevHash, e.Hash = "", ""
 
 	// With the chain off, the entry holds no hash. A start entry begins a
@@ -589,6 +582,27 @@ func insertPlacedEntry(
 	if mode == hashStart {
 		e.Hash = audit.ComputeHash(e, "")
 	}
+
+	return e
+}
+
+// insertPlacedEntry hashes placed as mode says and inserts it as the next
+// entry of its scope. placed already holds the sequence and the other fields
+// that the transaction knows, and prevHash is the hash of the entry before
+// it.
+func insertPlacedEntry(
+	ctx context.Context, q *db.Queries, e audit.Entry, prevHash string, mode hashMode,
+) (audit.Entry, error) {
+	if err := auditbatch.CheckInsert(e); err != nil {
+		return audit.Entry{}, err
+	}
+
+	e, err := nameAuditSubject(ctx, q, e)
+	if err != nil {
+		return audit.Entry{}, err
+	}
+
+	e = chainEntry(e, prevHash, mode)
 
 	// A nil origin writes the empty value in the seven columns.
 	origin := e.Origin
@@ -626,6 +640,9 @@ func insertPlacedEntry(
 		PrincipalKind: e.PrincipalKind,
 		JobID:         e.JobID,
 		Reason:        e.Reason,
+
+		SubjectName:      e.SubjectName(),
+		SubjectNamespace: e.SubjectNamespace().String(),
 	})
 	if insertErr != nil {
 		return audit.Entry{}, fmt.Errorf("insert audit entry: %w", insertErr)
@@ -704,6 +721,31 @@ func checkFenceForUpdate(ctx context.Context, q *db.Queries, fence namespace.Fen
 	return nil
 }
 
+// nameAuditSubject returns e with the short name and the namespace of its
+// subject, as the principal row holds them in the transaction of the append.
+// The hash covers them. It replaces each value that the caller set, so no
+// caller chooses them. An entry of another subject, or of a subject with no
+// row, has none.
+func nameAuditSubject(ctx context.Context, q *db.Queries, e audit.Entry) (audit.Entry, error) {
+	e = e.WithSubjectName("", "")
+
+	id, ok := strings.CutPrefix(e.Subject, principal.NamespaceSubjectPrefix)
+	if !ok {
+		return e, nil
+	}
+
+	row, err := q.GetAuditSubjectName(ctx, db.GetAuditSubjectNameParams{ID: id, Subject: e.Subject})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return e, nil
+	}
+
+	if err != nil {
+		return audit.Entry{}, fmt.Errorf("read the name of the audit subject: %w", err)
+	}
+
+	return e.WithSubjectName(row.Name, namespace.Name(row.Namespace)), nil
+}
+
 // auditFenceVersion answers the failover version of the namespace scope in
 // q, read in the transaction of the append, so the hash of the entry covers
 // the fence it was written under. ServerScope, and a scope without a
@@ -761,7 +803,7 @@ func (s *Store) List(ctx context.Context, ns namespace.Name, page audit.Page) (a
 			break
 		}
 
-		e, err := fromAuditRow(rows[i])
+		e, err := fromAuditRow(&rows[i])
 		if err != nil {
 			return audit.Listing{Entries: nil, More: false}, err
 		}
@@ -867,7 +909,7 @@ func checkScope(
 
 		checked++
 
-		entry, rowErr := fromAuditRow(row)
+		entry, rowErr := fromAuditRow(&row)
 		if rowErr != nil {
 			return rowErr
 		}
@@ -898,7 +940,7 @@ func checkScope(
 // All seven agent columns empty read as a nil Origin. A row with a partial
 // set is refused: the write path validates the origin, so such a row names
 // a database that another writer changed by hand.
-func fromAuditRow(row db.AuditEntry) (audit.Entry, error) {
+func fromAuditRow(row *db.AuditEntry) (audit.Entry, error) {
 	ns := namespace.Name(row.Namespace)
 
 	changes, err := audit.DecodeChanges(row.Changes.String)
@@ -946,7 +988,7 @@ func fromAuditRow(row db.AuditEntry) (audit.Entry, error) {
 		PrincipalKind: row.PrincipalKind,
 		JobID:         row.JobID,
 		Reason:        row.Reason,
-	}, nil
+	}.WithSubjectName(row.SubjectName, namespace.Name(row.SubjectNamespace)), nil
 }
 
 // toInt8 maps a nil count to NULL: only a decrypt call stores a count.

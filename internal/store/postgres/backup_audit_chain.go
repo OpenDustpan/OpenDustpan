@@ -18,7 +18,7 @@ import (
 const stagedAuditColumns = "namespace, sequence, subject, idp_subject, token_id, action, object, version, " +
 	"value_path, at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, " +
 	"delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, " +
-	"object_id, fence_version, reason, principal_kind, job_id"
+	"object_id, fence_version, reason, principal_kind, job_id, subject_name, subject_namespace"
 
 // checkStagedAuditChain checks the hash chain of each scope of the audit log
 // of the staging schema before the swap. It walks each scope with the walk
@@ -164,7 +164,7 @@ func (r stagedChainReader) chainRecord(ctx context.Context) (audit.ChainRecord, 
 		return audit.ChainRecord{}, fmt.Errorf("read staged audit chain change: %w", backup.ErrExportRead)
 	}
 
-	set, err := fromAuditRow(row)
+	set, err := fromAuditRow(&row)
 	if err != nil {
 		return audit.ChainRecord{}, fmt.Errorf("staged audit chain change: %w", backup.ErrCorrupt)
 	}
@@ -209,6 +209,7 @@ func scanStagedAuditRow(rows pgx.Rows) (db.AuditEntry, error) {
 		&i.AgentSession, &i.ArgsDigest, &i.BreakGlass, &i.DelegationID, &i.SecretStage, &i.Tool,
 		&i.Kind, &i.Outcome, &i.RequestID, &i.PrevHash, &i.Hash, &i.ValueCount, &i.Changes,
 		&i.ObjectID, &i.FenceVersion, &i.Reason, &i.PrincipalKind, &i.JobID,
+		&i.SubjectName, &i.SubjectNamespace,
 	)
 	if err != nil {
 		return db.AuditEntry{}, fmt.Errorf("scan staged audit row: %w", err)

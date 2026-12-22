@@ -122,7 +122,9 @@ CREATE TABLE audit_entries (
     fence_version bigint DEFAULT 0 NOT NULL,
     reason text DEFAULT ''::text NOT NULL,
     principal_kind text DEFAULT ''::text NOT NULL,
-    job_id text DEFAULT ''::text NOT NULL
+    job_id text DEFAULT ''::text NOT NULL,
+    subject_name text DEFAULT ''::text NOT NULL,
+    subject_namespace text DEFAULT ''::text NOT NULL
 );
 
 CREATE TABLE audit_sink_cursors (

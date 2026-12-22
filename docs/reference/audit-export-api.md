@@ -80,7 +80,9 @@ sign, as the CEF format requires. Every other control character (below
 U+0020, U+007F to U+009F, U+2028 and U+2029) leaves as `\u` and four hex
 digits, so a value never ends a line. The CEF line does not hold every field that
 the hash covers (for example `tokenID`, `version` and `changes`), so the
-offline check needs the `json` format.
+offline check needs the `json` format. For a service principal of a namespace,
+`suser` holds the ID. The CEF line does not hold `subjectName` and
+`subjectNamespace`.
 
 ## The entry of the export
 

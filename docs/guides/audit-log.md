@@ -126,6 +126,13 @@ An entry holds these fields:
 - `principalKind`: the kind of the principal record that acted: `person`,
   `service` or `workload`. It is omitted when the server cannot name the
   kind, for example for the bootstrap admin token.
+- `subjectName` and `subjectNamespace`: the short name and the namespace of a
+  service principal of a namespace, at the time of the action. The `subject` of
+  such a principal holds its ID, for example
+  `namespace-principal:prn-4sc2fzaafdx7rwmffhyg`. The server reads them from the
+  principal when it writes the entry, and a later delete does not change them.
+  They are omitted for every other subject. Two principals can have the same
+  name at different times, so use `subject` to tell them apart.
 - `jobID`: the job whose token acted, else omitted.
 - `agent`: the agent block of an entry with agent data, else omitted. It
   holds `agentRun` (the run ID of a call of the built-in agent),
@@ -151,11 +158,12 @@ An entry holds these fields:
   The encoding writes each field as its length in bytes (decimal), a
   colon and the bytes of the field, with nothing between the fields. For
   example, the subject `admin` is `5:admin` and an empty field is `0:`.
-  After `prevHash`, the encoding always writes seven more fields, in this
+  After `prevHash`, the encoding always writes nine more fields, in this
   fixed order: the decimal value count, the stable ID of the unit, the
   canonical JSON of the changes (sorted by key) as the store holds it, the
   decimal failover version of the namespace (0 in `@server`), the principal
-   kind, the job ID and the reason. The reason stays last. No release shipped
+   kind, the subject name, the subject namespace, the job ID and the reason.
+   The reason stays last. No release shipped
    an audit entry, so the order can change, and an entry from an earlier build
    does not keep its hash. No field is optional. An entry with no value count
    writes one `-` in place of the count, so an entry with no count (`-`) and an entry with the count 0

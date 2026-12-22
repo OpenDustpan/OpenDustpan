@@ -680,6 +680,22 @@ func TestToRecordCarriesChanges(t *testing.T) {
 	}
 }
 
+// TestToRecordHoldsTheSubjectName proves that a record holds the name and the
+// namespace of a service principal of a namespace, and that a record of
+// another subject has neither key.
+func TestToRecordHoldsTheSubjectName(t *testing.T) {
+	t.Parallel()
+
+	rec := audit.ToRecord(entryAt("acme", 1).WithSubjectName("ci-deploy", "acme"))
+	if !hasAttr(rec, "subjectName", "ci-deploy") || !hasAttr(rec, "subjectNamespace", "acme") {
+		t.Errorf("record = %+v, want the name and the namespace of the subject", rec)
+	}
+
+	if rec := audit.ToRecord(entryAt("acme", 2)); hasKey(rec, "subjectName") || hasKey(rec, "subjectNamespace") {
+		t.Errorf("record = %+v, want no name of the subject", rec)
+	}
+}
+
 // TestToRecordCarriesTheObjectID proves that a record carries the stable ID
 // of the unit of an entry (ADR 47) only when the entry has one.
 func TestToRecordCarriesTheObjectID(t *testing.T) {

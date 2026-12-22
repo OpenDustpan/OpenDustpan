@@ -173,6 +173,12 @@ type auditEntry struct {
 	// "person", "service" or "workload". It is omitted when the server
 	// cannot name the kind.
 	PrincipalKind string `json:"principalKind,omitempty"`
+	// SubjectName and SubjectNamespace are the short name and the namespace
+	// of a service principal of a namespace at the time of the action. The
+	// subject of such a principal holds its ID. They are omitted for every
+	// other subject.
+	SubjectName      string `json:"subjectName,omitempty"`
+	SubjectNamespace string `json:"subjectNamespace,omitempty"`
 	// JobID is the job whose token acted. It is omitted for every other
 	// credential.
 	JobID string `json:"jobID,omitempty"`
@@ -229,6 +235,9 @@ func toAuditEntry(e audit.Entry) auditEntry {
 		PrincipalKind: e.PrincipalKind,
 		JobID:         e.JobID,
 		Agent:         nil,
+
+		SubjectName:      e.SubjectName(),
+		SubjectNamespace: e.SubjectNamespace().String(),
 	}
 
 	if o := e.Origin; o != nil {

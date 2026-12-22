@@ -41,7 +41,8 @@ type TestStore struct {
 	// TamperEntry changes one stored field of the entry with seq in ns.
 	// Field names a column of the entry: subject, idp_subject, token_id,
 	// action, object, version, value_path, value_count, source_ip,
-	// user_agent, channel, kind, outcome, request_id, object_id or changes.
+	// user_agent, channel, kind, outcome, request_id, object_id, changes,
+	// subject_name or subject_namespace.
 	TamperEntry func(ctx context.Context, ns namespace.Name, seq int64, field, value string) error
 	// DeleteEntry removes the entry with seq in ns.
 	DeleteEntry func(ctx context.Context, ns namespace.Name, seq int64) error
@@ -128,6 +129,9 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "a reason with a control character is refused", test: testReasonRefused},
 		{name: "a principal kind and a job ID round-trip with a valid chain", test: testPrincipalRoundTrip},
 		{name: "an unknown principal kind is refused", test: testPrincipalKindRefused},
+		{name: "check finds a changed subject name", test: testCheckChangedColumn("subject_name", "admin")},
+		{name: "check finds a changed subject namespace", test: testCheckChangedColumn("subject_namespace", "other")},
+		{name: "a service principal of a namespace gets its name from its row", test: testSubjectName},
 	}
 
 	for _, tc := range cases {

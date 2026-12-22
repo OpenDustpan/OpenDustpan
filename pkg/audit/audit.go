@@ -423,6 +423,50 @@ type Entry struct {
 	JobID         string
 	Reason        string
 	Origin        *Origin
+
+	label *subjectLabel
+}
+
+// subjectLabel is the short name and the namespace of a subject that is a
+// service principal of a namespace. It is nil for each other subject.
+type subjectLabel struct {
+	name string
+	home namespace.Name
+}
+
+// WithSubjectName returns e with the short name and the namespace of a subject
+// that is a service principal of a namespace. The subject of such a principal
+// holds only its ID. A store calls it in the transaction of the append with
+// the values of the principal row, and for each entry that it reads. It
+// ignores the values that a caller of the append set.
+func (e Entry) WithSubjectName(name string, ns namespace.Name) Entry {
+	e.label = nil
+	if name != "" || ns != "" {
+		e.label = &subjectLabel{name: name, home: ns}
+	}
+
+	return e
+}
+
+// SubjectName returns the short name that the subject had at the time of the
+// action, or an empty text for a subject that is not a service principal of a
+// namespace. It is a label for people: Subject is the reference.
+func (e Entry) SubjectName() string {
+	if e.label == nil {
+		return ""
+	}
+
+	return e.label.name
+}
+
+// SubjectNamespace returns the namespace of SubjectName, by its name at the
+// time of the action.
+func (e Entry) SubjectNamespace() namespace.Name {
+	if e.label == nil {
+		return ""
+	}
+
+	return e.label.home
 }
 
 // AtMs returns the time of the entry in Unix milliseconds, as stored.
@@ -648,7 +692,8 @@ const agentBlockVersion = "agent/1"
 // token ID, action, object, version, value path, time (Unix milliseconds),
 // source IP, user agent, channel, kind, outcome, request ID, previous hash,
 // value count, object ID, changes (the canonical JSON of EncodeChanges, empty
-// when e has no changes), fence version, principal kind, job ID and reason.
+// when e has no changes), fence version, principal kind, subject name, subject
+// namespace, job ID and reason.
 // Numeric fields use decimal text. The reason stays last. No tag shipped an
 // audit entry, so an entry from an earlier build does not keep its hash.
 // A value count that is not set writes one "-" in place of the field, so no
@@ -716,6 +761,8 @@ func hashWithChanges(e Entry, prevHash, changesText string) string {
 	write(changesText)
 	write(strconv.FormatInt(e.FenceVersion, 10))
 	write(e.PrincipalKind)
+	write(e.SubjectName())
+	write(e.SubjectNamespace().String())
 	write(e.JobID)
 	write(e.Reason)
 

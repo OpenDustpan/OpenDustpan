@@ -72,7 +72,7 @@ func stagedChainRecord(ctx context.Context, q *db.Queries) (audit.ChainRecord, e
 		return audit.ChainRecord{}, fmt.Errorf("read staged audit chain change: %w", backup.ErrExportRead)
 	}
 
-	set, err := fromAuditRow(row)
+	set, err := fromAuditRow(&row)
 	if err != nil {
 		return audit.ChainRecord{}, fmt.Errorf("staged audit chain change: %w", backup.ErrCorrupt)
 	}

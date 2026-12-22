@@ -3542,7 +3542,10 @@ func (pkg/audit.CheckState).StandingFrom(epoch int64) int
 func (pkg/audit.Checkpoint).Message() []byte
 func (pkg/audit.Entry).AtMs() int64
 func (pkg/audit.Entry).HasAgentBlock() bool
+func (pkg/audit.Entry).SubjectName() string
+func (pkg/audit.Entry).SubjectNamespace() pkg/namespace.Name
 func (pkg/audit.Entry).Validate() error
+func (pkg/audit.Entry).WithSubjectName(name string, ns pkg/namespace.Name) pkg/audit.Entry
 func (pkg/audit.EpochRecord).Message() []byte
 func (pkg/audit.Page).Normalized() (pkg/audit.Page, error)
 func (pkg/backup.BlobFindings).Empty() bool

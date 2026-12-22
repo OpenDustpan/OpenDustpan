@@ -295,6 +295,7 @@ CREATE TABLE "audit_entries" (
     prev_hash    TEXT    NOT NULL DEFAULT '',
     hash         TEXT    NOT NULL,
     value_count  INTEGER, changes TEXT, object_id TEXT NOT NULL DEFAULT '', fence_version INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', principal_kind TEXT NOT NULL DEFAULT '', job_id TEXT NOT NULL DEFAULT '',
+    subject_name TEXT NOT NULL DEFAULT '', subject_namespace TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (namespace, sequence)
 ) STRICT;
 
