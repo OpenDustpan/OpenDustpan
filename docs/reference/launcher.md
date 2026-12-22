@@ -153,11 +153,21 @@ version in its name. So the launcher refuses a tool step when it finds another
 entry whose name starts with `terraform-credentials-dustpan` in
 `.terraform.d/plugins` or in the directory of a platform in it. The reason
 names the entry. Remove the command that makes this file from the earlier step.
+OpenTofu also looks for a helper in the directory that `XDG_DATA_HOME` names. A
+tool step of an OpenTofu job that sets this variable fails before its program
+starts.
 
-The step user must be able to run the launcher binary. If not, the tool step
-fails with the reason `the step user cannot run the launcher binary as the
-credentials helper`. Give the binary the mode 0711, as `copy` does, and give
-each directory of its path the search permission for the step user.
+A hook step runs as the same user as a tool step, with the same `HOME` and the
+same checkout. The launcher gives it no credential, but its commands can change
+what the next tool step runs: the code in the checkout, a provider in
+`.terraform.d/plugins`, a plugin in `.pulumi/plugins`, or a git hook that
+`.gitconfig` names. That code runs in the tool step and can read its
+credentials. So run only commands that you trust in a hook step.
+
+The step user must be able to run the launcher binary, and must not be able to
+replace it. The launcher refuses the tool step when the step user owns or can
+write the binary or a directory of its path. Give the binary to another user
+with the mode 0711, as `copy` does.
 
 ### Masks
 

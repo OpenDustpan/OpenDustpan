@@ -17,11 +17,15 @@ import (
 // The step does not start.
 var ErrToolFiles = errors.New("the files of the tool could not be made")
 
+// envDataHome names a second directory where OpenTofu looks for plugins.
+const envDataHome = "XDG_DATA_HOME"
+
 // addToolFiles makes the files with which the tool of the job finds the server
 // and its credentials, and adds their variables to files. sDir is the directory
-// of the step. A tool that the launcher does not know and an empty token are
-// refused: a tool with no credentials would use what it finds in the image.
-func (r *phaseRun) addToolFiles(sDir, token string, files map[string]string) error {
+// of the step, and stepVars holds the variables that the step sets. A tool that
+// the launcher does not know and an empty token are refused: a tool with no
+// credentials would use what it finds in the image.
+func (r *phaseRun) addToolFiles(sDir, token string, stepVars, files map[string]string) error {
 	delivery, err := launcher.DeliveryFor(launcher.Tool(r.sess.Assignment.Tool))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrToolFiles, err)
@@ -33,6 +37,12 @@ func (r *phaseRun) addToolFiles(sDir, token string, files map[string]string) err
 
 	if delivery == launcher.DeliveryFile {
 		return r.addPulumi(sDir, token, files)
+	}
+
+	// OpenTofu also looks for a credentials helper in the directory that this
+	// variable names, and an earlier step could leave a program there.
+	if _, set := stepVars[envDataHome]; set {
+		return fmt.Errorf("%w: a tool step of OpenTofu cannot set %s", ErrToolFiles, envDataHome)
 	}
 
 	path, err := r.identity.openTofuFiles(sDir, r.home)

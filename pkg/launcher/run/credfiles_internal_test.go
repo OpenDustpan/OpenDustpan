@@ -594,7 +594,8 @@ func cfWideFileRefused(t *testing.T) {
 		t.Fatalf("chmod: %v", err)
 	}
 
-	if err := checkOwnedFile(filepath.Join(sDir, profileDir), "wide.json", cfIdentity(t).owner()); !errors.Is(err, ErrStepOwner) {
+	err := checkOwnedFile(filepath.Join(sDir, profileDir), "wide.json", cfIdentity(t).owner())
+	if !errors.Is(err, ErrStepOwner) {
 		t.Fatalf("checkOwnedFile = %v, want ErrStepOwner", err)
 	}
 }

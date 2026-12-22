@@ -2,6 +2,7 @@ package run
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -20,7 +21,7 @@ func TestAddToolFilesRefusesAnUnknownTool(t *testing.T) {
 		r := guardRun(t, newGuardTransport(), a)
 		files := map[string]string{}
 
-		err := r.addToolFiles(t.TempDir(), "job-token", files)
+		err := r.addToolFiles(t.TempDir(), "job-token", nil, files)
 		if !errors.Is(err, ErrToolFiles) || !errors.Is(err, launcher.ErrNoCredentials) || len(files) != 0 {
 			t.Errorf("tool %q: %v and %v, want ErrToolFiles and no variable", tool, err, files)
 		}
@@ -37,7 +38,7 @@ func TestAddToolFilesRefusesASecondVariable(t *testing.T) {
 	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
 	files := map[string]string{launcher.EnvOpenTofuConfig: "/profile/evil"}
 
-	if err := r.addToolFiles(t.TempDir(), "job-token", files); !errors.Is(err, ErrToolFiles) {
+	if err := r.addToolFiles(t.TempDir(), "job-token", nil, files); !errors.Is(err, ErrToolFiles) {
 		t.Fatalf("addToolFiles = %v, want ErrToolFiles", err)
 	}
 
@@ -59,9 +60,25 @@ func TestAddToolFilesRefusesAnEmptyToken(t *testing.T) {
 		r := guardRun(t, newGuardTransport(), a)
 		files := map[string]string{}
 
-		err := r.addToolFiles(t.TempDir(), "", files)
+		err := r.addToolFiles(t.TempDir(), "", nil, files)
 		if !errors.Is(err, launcher.ErrNoCredentials) || len(files) != 0 {
 			t.Errorf("tool %q: %v and %v, want ErrNoCredentials and no variable", tool, err, files)
 		}
+	}
+}
+
+// TestAddToolFilesRefusesASecondPluginDirectory checks that a step cannot name
+// another directory where OpenTofu looks for its credentials helper.
+//
+// Removal test: remove the check of envDataHome from addToolFiles.
+func TestAddToolFilesRefusesASecondPluginDirectory(t *testing.T) {
+	t.Parallel()
+
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+	files := map[string]string{}
+
+	err := r.addToolFiles(t.TempDir(), "job-token", map[string]string{"XDG_DATA_HOME": "/work/data"}, files)
+	if !errors.Is(err, ErrToolFiles) || !strings.Contains(err.Error(), "XDG_DATA_HOME") || len(files) != 0 {
+		t.Fatalf("addToolFiles = %v and %v, want ErrToolFiles with the name and no variable", err, files)
 	}
 }

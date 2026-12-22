@@ -6,8 +6,8 @@
 
 - [ ] 1.1 Write failing report tests for one summary check, three unit checks and one edited comment in pkg/reviewrequest/report_test.go (NEW). Check: reviewrequesttest report cases fail on main.
 - [ ] 1.2 Write failing Forge conformance cases for the check method in pkg/forge/github/review_test.go (the Forge interface is at pkg/forge/forge.go:214). Check: forgetest check cases fail on main.
-- [ ] 1.3 Write failing renderer and summary tests in pkg/reviewrequest/render_test.go (NEW): pending, failed, no change, zero units, stale head, Git host error, deleted comment, duplicate marker, foreign marker, long list. Check: renderer table test fails on main.
-- [ ] 1.4 Write failing timing tests in pkg/unitsettings/timing_test.go (NEW) across three levels, with an unset level, a later forbid, a bad value and audit entries. Check: unitsettings timing matrix test fails on main.
+- [ ] 1.3 Write failing renderer and summary tests in pkg/reviewrequest/render_test.go (NEW): pending, failed, failed while another plan runs, missing plan, passed with an approval that is due, no change, zero units, stale head, Git host error, deleted comment, duplicate marker, foreign marker, long list. Check: renderer table test fails on main.
+- [ ] 1.4 Write failing timing tests in pkg/unitsettings/timing_test.go (NEW) across three levels, with an unset level, a later forbid, a bad value, a caller without the permission at each level, and audit entries. Check: unitsettings timing matrix test fails on main.
 
 - [ ] 1.5 SECURITY. Write a failing hostile test for the webhook intake layer in pkg/reviewrequest/report_test.go (NEW), test name TestWebhookIntakeRefusesBadSignatureAndReplay. It sends a payload with a bad signature and a replayed payload straight to the intake. Check: the test fails on main and passes when the intake reports nothing for both payloads.
 
@@ -16,5 +16,5 @@
 - [ ] 2.1 Implement the report service, renderer, GitHub adapter and timing setting. Check: go test ./pkg/reviewrequest/... ./pkg/forge/... ./pkg/unitsettings/... passes.
 - [ ] 2.2 Wire the settings routes with their authorization actions and the webhook intake. Check: The route test passes with an action on each route.
 - [ ] 2.3 Add the e2e step in e2e/report_plans_on_review_request_test.go (NEW) with the fake GitHub API: three units, one push, one second push, then PUT to /api/dustpan/v1/namespaces/{namespace}/settings with an access token of a principal that holds the settings manage grant. BLOCKED by the push-to-plan item (start-plan-on-push-review) for the plan results. Check: make e2e shows one summary check, three unit checks and one edited comment.
-- [ ] 2.4 Write the docs page docs/guides/review-request-plan-report.md (NEW) and run the usability check from the page alone. Check: make docs-lint passes.
+- [ ] 2.4 Write the docs page docs/guides/review-request-plan-report.md (NEW) and run the usability check from the page alone. The page says that a green check does not mean that a person approved the apply. Check: make docs-lint passes.
 - [ ] 2.5 Run the full check. Check: make check reports zero findings. Confirmed by: CI (the agent runs the fast checks only).

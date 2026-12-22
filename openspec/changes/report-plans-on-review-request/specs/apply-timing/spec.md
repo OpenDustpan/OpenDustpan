@@ -51,3 +51,11 @@ When a person writes an apply timing value, the server SHALL write an audit entr
 #### Scenario: Write audited
 - **WHEN** a namespace administrator sets the namespace value
 - **THEN** one audit entry holds the level, both values and the principal
+
+### Requirement: Setting authorization
+
+The server SHALL allow a write of the apply timing or of its override flag only to a principal that can manage the settings of that level.
+
+#### Scenario: Denied setting change
+- **WHEN** a principal without that permission writes the value at a level
+- **THEN** the server refuses the write, changes nothing and writes a denied audit entry

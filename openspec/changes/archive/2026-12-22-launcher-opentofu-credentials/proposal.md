@@ -25,6 +25,8 @@ A test with the real OpenTofu 1.10.10, 1.11.14 and 1.12.12 on Linux, with a scri
 | A link in `.terraform.d/plugins` | The link |
 | A link in `.terraform.d/plugins/linux_amd64` | The link |
 | A link in `$XDG_CONFIG_HOME/opentofu/plugins` | None, and no error |
+| A link in `$XDG_DATA_HOME/opentofu/plugins`, with the variable set | The link |
+| A link in `.local/share/opentofu/plugins`, with the variable not set | None, and no error |
 | No helper | None, and no error |
 | The link, and `terraform-credentials-dustpan_v9.9.9` in the same directory | The file with the version |
 
@@ -33,7 +35,7 @@ The last row is an attack: the steps of a phase share one home. A hook step gets
 ## ADR check
 
 - ADR 134 decision 7 (owner): "The launcher writes a CLI configuration that names the credentials helper `dustpan` and nothing else (`launcher.OpenTofuConfig`), and links itself as `terraform-credentials-dustpan` in the plugin directory of the home of the step." and "The variable `TF_CLI_CONFIG_FILE` names the configuration." This change does that. The table above answers the open question of ADR 134 about the plugin directory: OpenTofu finds the helper there, and needs no other path.
-- ADR 134 decision 7 (owner): "A step of the role `hook` gets nothing." The refusal of a planted helper keeps this true.
+- ADR 134 decision 7 (owner): "A step of the role `hook` gets nothing." The launcher gives a hook step no file, no variable and no socket. This does not make a hook step safe for untrusted code: see the limit in the design.
 - ADR 250: each layer has its own check and its own test. See the design.
 
 ## Open questions

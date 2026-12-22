@@ -8561,6 +8561,7 @@ var pkg/launcher/stepchild.ErrHarden error
 var pkg/launcher/stepchild.ErrHelperProgram error
 var pkg/launcher/stepchild.ErrNoChannel error
 var pkg/launcher/stepchild.ErrNotDirectory error
+var pkg/launcher/stepchild.ErrOpenProgram error
 var pkg/launcher/stepchild.ErrOwner error
 var pkg/launcher/stepchild.ErrPlanted error
 var pkg/launcher/stepchild.ErrPluginDir error
