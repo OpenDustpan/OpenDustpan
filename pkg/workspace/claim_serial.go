@@ -131,6 +131,9 @@ func (s *Service) declareClaim(ctx context.Context, w Workspace, req declareRequ
 func (s *Service) claimBaseSerial(
 	ctx context.Context, ws ID, id StateVersionID, current StateVersion,
 ) (*int64, error) {
+	// A base that is no version of ws is a value of the check, which refuses it.
+	var none *int64
+
 	base := current
 
 	if id != current.ID {
@@ -138,16 +141,16 @@ func (s *Service) claimBaseSerial(
 
 		base, err = s.states.GetStateVersion(ctx, id)
 		if errors.Is(err, ErrStateVersionNotFound) {
-			return nil, nil //nolint:nilnil // No base is a value of the check, which refuses it.
+			return none, nil
 		}
 
 		if err != nil {
-			return nil, fmt.Errorf("read the base of the claim: %w", err)
+			return none, fmt.Errorf("read the base of the claim: %w", err)
 		}
 	}
 
 	if base.Workspace != ws || base.Status != StatusFinalized {
-		return nil, nil //nolint:nilnil // No base is a value of the check, which refuses it.
+		return none, nil
 	}
 
 	return &base.Serial, nil

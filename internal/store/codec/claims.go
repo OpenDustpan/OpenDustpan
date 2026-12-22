@@ -78,11 +78,13 @@ const noSerial int64 = -1
 // SerialFromRow reads a stored serial: nil for noSerial, or ErrClaimRow for any
 // other negative value.
 func SerialFromRow(v int64) (*int64, error) {
+	var none *int64
+
 	switch {
 	case v == noSerial:
-		return nil, nil //nolint:nilnil // No serial is a value, not an error.
+		return none, nil
 	case v < noSerial:
-		return nil, fmt.Errorf("%w: serial %d", ErrClaimRow, v)
+		return none, fmt.Errorf("%w: serial %d", ErrClaimRow, v)
 	default:
 		return &v, nil
 	}

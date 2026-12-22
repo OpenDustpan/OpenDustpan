@@ -747,9 +747,9 @@ func ValidateNewClaim(c Claim) error {
 }
 
 // validateNewClaimState checks the client serial, which a new claim does not
-// have, and the fields that depend on the state of the claim. An accepted claim has no blocker, and has a lease exactly when it has
-// no job. A refused claim has a job, a blocker and an address of its own set,
-// and no lease.
+// have, and the fields that depend on the state of the claim. An accepted claim
+// has no blocker, and has a lease exactly when it has no job. A refused claim
+// has a job, a blocker and an address of its own set, and no lease.
 func validateNewClaimState(c *Claim) error {
 	if c.LastClientSerial != nil {
 		return fmt.Errorf("%w: a new claim has no client serial", ErrClaimInvalid)

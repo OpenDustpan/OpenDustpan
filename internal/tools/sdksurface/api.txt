@@ -7795,7 +7795,7 @@ type pkg/store/storetest.BreakableCounter struct{}
 type pkg/store/storetest.BusyFactory func(t *testing.T) (pkg/store/storetest.Store, pkg/store/storetest.BusyHarness)
 type pkg/store/storetest.BusyHarness struct{Hold func(t *testing.T) (release func())}
 type pkg/store/storetest.ClaimFinalizeFactory func(t *testing.T) pkg/store/storetest.ClaimFinalizeStore
-type pkg/store/storetest.ClaimFinalizeReopener interface{Reopen(t *testing.T) pkg/store/storetest.ClaimFinalizeStore}
+type pkg/store/storetest.ClaimFinalizeReopener interface{Reopen(t *testing.T)}
 type pkg/store/storetest.ClaimFinalizeStore interface{pkg/store/storetest.WorkspaceStore; pkg/workspace.ClaimStore}
 type pkg/store/storetest.ClaimLeaseForcer interface{ForceClaimLease(ctx context.Context, claimID string, endsAt time.Time) error}
 type pkg/store/storetest.ClaimTouchStore interface{pkg/workspace.ClaimStore; pkg/workspace.ClaimWorkspaces; pkg/workspace.ClaimVersions}

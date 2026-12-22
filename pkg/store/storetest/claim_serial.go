@@ -14,6 +14,8 @@ import (
 const (
 	claimSerialHigh = 9
 	claimSerialNext = claimSerialHigh + 1
+	// noClientSerial stands for a claim with no last client serial.
+	noClientSerial = -1
 )
 
 // claimSerials names the client serial and the server serial of one upload.
@@ -63,8 +65,8 @@ func (w *claimFinalizeWorld) mustCommitAfter(
 }
 
 // assertLastSerial fails t unless the claim id holds the last client serial
-// want. A nil want means that the claim has none.
-func assertLastSerial(t *testing.T, s ClaimFinalizeStore, ws workspace.ID, id string, want *int64) {
+// want, or none when want is noClientSerial.
+func assertLastSerial(t *testing.T, s ClaimFinalizeStore, ws workspace.ID, id string, want int64) {
 	t.Helper()
 
 	claims, err := s.ListClaims(t.Context(), ws)
@@ -77,24 +79,19 @@ func assertLastSerial(t *testing.T, s ClaimFinalizeStore, ws workspace.ID, id st
 			continue
 		}
 
-		got := claims[i].LastClientSerial
-		if (got == nil) != (want == nil) || (got != nil && *got != *want) {
-			t.Fatalf("last client serial of %s = %v, want %v", id, serialText(got), serialText(want))
+		got := int64(noClientSerial)
+		if last := claims[i].LastClientSerial; last != nil {
+			got = *last
+		}
+
+		if got != want {
+			t.Fatalf("last client serial of %s = %d, want %d", id, got, want)
 		}
 
 		return
 	}
 
 	t.Fatalf("claim %s is not in the list", id)
-}
-
-// serialText returns the text of a serial for a test message.
-func serialText(v *int64) any {
-	if v == nil {
-		return "none"
-	}
-
-	return *v
 }
 
 // wantStaleClient fails t unless err is the stale client serial refusal that
@@ -115,7 +112,7 @@ func testClaimSerialReplay(t *testing.T, s ClaimFinalizeStore) {
 	t.Helper()
 
 	w := newClaimFinalizeWorld(t, s)
-	assertLastSerial(t, s, w.ws.ID, w.claimID, nil)
+	assertLastSerial(t, s, w.ws.ID, w.claimID, noClientSerial)
 
 	first := w.declareFor(t, s, "job-a", claimSerials{client: claimSerialHigh, server: 2}, false)
 	same := w.declareFor(t, s, "job-a", claimSerials{client: claimSerialHigh, server: 3}, false)
@@ -126,7 +123,7 @@ func testClaimSerialReplay(t *testing.T, s ClaimFinalizeStore) {
 
 	// The last client serial outlives the process that recorded it.
 	if reopener, ok := s.(ClaimFinalizeReopener); ok {
-		s = reopener.Reopen(t)
+		reopener.Reopen(t)
 	}
 
 	last := int64(claimSerialHigh)
@@ -134,13 +131,13 @@ func testClaimSerialReplay(t *testing.T, s ClaimFinalizeStore) {
 	for _, sv := range []*workspace.StateVersion{&same, &older} {
 		wantStaleClient(t, w.commitAfter(t, s, w.claimID, *sv, first.ID), last)
 		w.assertPendingAndCurrent(t, s, sv.ID, first.ID)
-		assertLastSerial(t, s, w.ws.ID, w.claimID, &last)
+		assertLastSerial(t, s, w.ws.ID, w.claimID, last)
 	}
 
 	w.mustCommitAfter(t, s, w.claimID, next, first.ID)
 
 	last = claimSerialNext
-	assertLastSerial(t, s, w.ws.ID, w.claimID, &last)
+	assertLastSerial(t, s, w.ws.ID, w.claimID, last)
 }
 
 // testClaimSerialFirstUpload proves that the first upload of a claim follows
@@ -162,7 +159,7 @@ func testClaimSerialFirstUpload(t *testing.T, s ClaimFinalizeStore) {
 	b := w.declareFor(t, s, "job-b", claimSerials{client: 2, server: 3}, false)
 
 	w.mustCommitAfter(t, s, w.claimID, a, w.base.ID)
-	assertLastSerial(t, s, w.ws.ID, "clm-b", nil)
+	assertLastSerial(t, s, w.ws.ID, "clm-b", noClientSerial)
 	w.mustCommitAfter(t, s, "clm-b", b, a.ID)
 
 	stored, err := s.CurrentStateVersion(t.Context(), w.ws.ID)
@@ -219,7 +216,7 @@ func testClaimSerialForced(t *testing.T, s ClaimFinalizeStore) {
 
 	var last int64
 
-	assertLastSerial(t, s, w.ws.ID, w.claimID, &last)
+	assertLastSerial(t, s, w.ws.ID, w.claimID, last)
 	wantStaleClient(t, w.commitAfter(t, s, w.claimID, same, forced.ID), last)
 	w.mustCommitAfter(t, s, w.claimID, next, forced.ID)
 }

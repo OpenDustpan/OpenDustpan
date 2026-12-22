@@ -1507,9 +1507,7 @@ func (s *auditedWorkspaces) ForceClaimLease(ctx context.Context, claimID string,
 var _ storetest.ClaimFinalizeReopener = (*auditedWorkspaces)(nil)
 
 // Reopen implements storetest.ClaimFinalizeReopener.
-//
-//nolint:ireturn // The signature of the port returns the interface.
-func (s *auditedWorkspaces) Reopen(t *testing.T) storetest.ClaimFinalizeStore {
+func (s *auditedWorkspaces) Reopen(t *testing.T) {
 	t.Helper()
 
 	// One process at a time holds the database file.
@@ -1528,7 +1526,7 @@ func (s *auditedWorkspaces) Reopen(t *testing.T) storetest.ClaimFinalizeStore {
 		}
 	})
 
-	return &auditedWorkspaces{Store: again, path: s.path}
+	s.Store = again
 }
 
 var _ storetest.VersionClaimForcer = (*auditedWorkspaces)(nil)

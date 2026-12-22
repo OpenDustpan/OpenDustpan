@@ -42,14 +42,12 @@ type VersionClaimForcer interface {
 }
 
 // ClaimFinalizeReopener is an optional capability of the claim finalize store.
-// Reopen returns a new store on the same database, as a server that starts
-// again opens it. An adapter that keeps its rows only in memory does not
-// implement it.
+// Reopen opens its database again, as a server that starts again does. An
+// adapter that keeps its rows only in memory does not implement it.
 type ClaimFinalizeReopener interface {
-	// Reopen opens the database again. It may close the first store, so the
-	// caller uses only the new one. The adapter closes the new store with
-	// t.Cleanup.
-	Reopen(t *testing.T) ClaimFinalizeStore
+	// Reopen replaces the open store of the receiver with a new one on the
+	// same database. The adapter closes the new store with t.Cleanup.
+	Reopen(t *testing.T)
 }
 
 // ClaimFinalizeFactory returns a fresh, empty store for one subtest.
@@ -372,7 +370,9 @@ func testClaimFinalizeLease(t *testing.T, s ClaimFinalizeStore) {
 	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{
 		id: "clm-lease-past", job: "job-a", base: w.base.ID, lease: time.Time{},
 	})
-	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-lease-now", job: "job-a", base: w.base.ID, lease: time.Time{}})
+	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{
+		id: "clm-lease-now", job: "job-a", base: w.base.ID, lease: time.Time{},
+	})
 	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-lease-later", job: "job-a", base: w.base.ID, lease: time.Time{}})
 
 	for id, end := range map[string]time.Time{
@@ -456,7 +456,7 @@ func testClaimFinalizeIncompleteRecord(t *testing.T, s ClaimFinalizeStore) {
 	}
 
 	w.assertNothingWritten(t, s, w.version.ID)
-	assertLastSerial(t, s, w.ws.ID, w.claimID, nil)
+	assertLastSerial(t, s, w.ws.ID, w.claimID, noClientSerial)
 
 	if err := finalizeForClaim(t, s, w.ns.Fence(), w.version, w.claimAt(w.claimID)); err != nil {
 		t.Fatalf("finalize with the time: %v", err)

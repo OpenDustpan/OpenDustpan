@@ -216,20 +216,6 @@ func whenArmed(
 	}
 }
 
-// countingReader counts the reads of an upload body.
-type countingReader struct {
-	*strings.Reader
-
-	reads int
-}
-
-// Read implements io.Reader.
-func (r *countingReader) Read(p []byte) (int, error) {
-	r.reads++
-
-	return r.Reader.Read(p)
-}
-
 // TestClaimSerial_UploadRefusedBeforeTheMerge proves the check of the upload on
 // its own: a second version with the same client serial is refused before the
 // server reads its body.
@@ -241,11 +227,11 @@ func TestClaimSerial_UploadRefusedBeforeTheMerge(t *testing.T) {
 	second := mustDeclareAs(t, f, "job-a", 2, content)
 	mustPublish(t, f, "job-a", content, publishSerials{client: 2, server: 2})
 
-	body := &countingReader{Reader: strings.NewReader(content), reads: 0}
+	body := strings.NewReader(content)
 
 	_, err := f.svc.MergeStateUpload(t.Context(), second.Version.ID, second.Upload, body)
-	if !errors.Is(err, workspace.ErrStaleSerial) || body.reads != 0 {
-		t.Fatalf("second upload: %v after %d reads, want ErrStaleSerial after none", err, body.reads)
+	if !errors.Is(err, workspace.ErrStaleSerial) || body.Len() != len(content) {
+		t.Fatalf("second upload: %v with %d bytes left, want ErrStaleSerial with %d", err, body.Len(), len(content))
 	}
 }
 
