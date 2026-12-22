@@ -6,11 +6,13 @@ package errcodetest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -54,14 +56,14 @@ func Causes(tb testing.TB) []Cause {
 		tb.Fatalf("parse list: %v", err)
 	}
 
-	gate, err := ipallow.NewGate(nil, rules{list: list}, func(context.Context) (bool, error) {
+	addresses, err := ipallow.NewGate(nil, rules{list: list}, func(context.Context) (bool, error) {
 		return true, nil
 	}, nil)
 	if err != nil {
 		tb.Fatalf("new gate: %v", err)
 	}
 
-	ipErr := gate.CheckAddress(context.Background(), "acme")
+	ipErr := addresses.CheckAddress(context.Background(), "acme")
 	if ipErr == nil {
 		tb.Fatal("the gate allowed an address that is not on the list")
 	}
@@ -83,7 +85,22 @@ func Causes(tb testing.TB) []Cause {
 			Name: "other site", Err: sessionauth.ErrOtherSite, Code: errcode.SessionOtherSite,
 			Message: sessionauth.ErrOtherSite.Error(), Fixed: false,
 		},
+		{
+			Name: "access limit that cannot name the principal", Err: LimitPrincipalError(),
+			Code: errcode.GateLimitPrincipal, Message: "forbidden: " + limitPrincipalMessage, Fixed: false,
+		},
 	}
+}
+
+// limitPrincipalMessage is the message of LimitPrincipalError.
+const limitPrincipalMessage = "the access limit namespace:acme/no-agents covers this object"
+
+// LimitPrincipalError returns the refusal of a principal that the server cannot
+// evaluate an access limit for, as the authorizer with the limits returns it.
+func LimitPrincipalError() error {
+	return fmt.Errorf("%w: %w", identity.ErrDenied, &gate.RefusalError{
+		Err: gate.ErrLimitPrincipal, Record: "", Messages: []string{limitPrincipalMessage}, Job: nil,
+	})
 }
 
 // Authorizer refuses every action with Err.

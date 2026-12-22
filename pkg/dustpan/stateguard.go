@@ -133,30 +133,39 @@ func newStateWriteGates(
 	return stateWriteGates{svc: svc, guard: svc}, nil
 }
 
+// limitedAuthority is the last authorizer chain of the server and the gate
+// service that it asks for the access limits.
+type limitedAuthority struct {
+	authz identity.Authorizer
+	gates stateWriteGates
+}
+
 // limitedChain builds the gate service over the authorizer chain authz, and
 // returns the chain with the access limits as its outermost check: each
 // authorized call of the server meets the grants first and the limits next. A
 // store that keeps no gates keeps no limit, so it gets authz as it is.
-func limitedChain(cfg *settings, authz identity.Authorizer) (identity.Authorizer, stateWriteGates, error) {
-	none := stateWriteGates{svc: nil, guard: nil}
+func limitedChain(cfg *settings, authz identity.Authorizer) (limitedAuthority, error) {
+	none := limitedAuthority{authz: nil, gates: stateWriteGates{svc: nil, guard: nil}}
 
 	if _, ok := cfg.namespaceStore.(gate.Store); !ok {
-		return authz, stateWriteGates{svc: nil, guard: stategate.Off(reasonNoGateStore)}, nil
+		return limitedAuthority{
+			authz: authz, gates: stateWriteGates{svc: nil, guard: stategate.Off(reasonNoGateStore)},
+		}, nil
 	}
 
 	namespaces, err := namespace.NewService(
 		namespace.Config{Store: cfg.namespaceStore, Now: cfg.now, Installation: cfg.installation},
 	)
 	if err != nil {
-		return nil, none, fmt.Errorf("namespace service of the gates: %w", err)
+		return none, fmt.Errorf("namespace service of the gates: %w", err)
 	}
 
 	gates, err := newStateWriteGates(cfg, namespaces, authz)
 	if err != nil {
-		return nil, none, err
+		return none, err
 	}
 
-	return gate.LimitedAuthorizer(authz, gates.svc), gates, nil
+	return limitedAuthority{authz: gate.LimitedAuthorizer(authz, gates.svc), gates: gates}, nil
 }
 
 // installationKindReader reads the installation kind of a store. The SQL
@@ -505,7 +514,7 @@ func eligibleRecord(subject string, record principal.Principal) error {
 	}
 
 	if stored == principal.KindAgent {
-		return fmt.Errorf("%w: the principal %q is an agent", identity.ErrDenied, subject)
+		return unsupported(fmt.Sprintf("the principal %q is an agent", subject))
 	}
 
 	// Defense in depth: the access token service and the session
@@ -517,6 +526,11 @@ func eligibleRecord(subject string, record principal.Principal) error {
 	}
 
 	return nil
+}
+
+// unsupported returns the denial of a principal that the gates cannot name.
+func unsupported(reason string) error {
+	return fmt.Errorf("%w: %w: %s", identity.ErrDenied, gate.ErrPrincipalUnsupported, reason)
 }
 
 // subjectKind returns the kind of the gate subject of a request principal. It
@@ -531,9 +545,9 @@ func subjectKind(k identity.Kind) (gate.PrincipalKind, error) {
 		return gate.PrincipalService, nil
 	case identity.KindAgent:
 		// An agent label alone does not establish a delegated action.
-		return "", fmt.Errorf("%w: the gates do not know an agent principal", identity.ErrDenied)
+		return "", unsupported("the gates do not know an agent principal")
 	default:
-		return "", fmt.Errorf("%w: the gates do not know the principal kind %q", identity.ErrDenied, k)
+		return "", unsupported(fmt.Sprintf("the gates do not know the principal kind %q", k))
 	}
 }
 
@@ -554,9 +568,9 @@ func credentialKind(c identity.Credential) (gate.CredentialKind, error) {
 	case identity.CredentialServer:
 		// The namespace service principal has no kind of credential in the
 		// gates yet. Until a gate names it, the gates deny it: fail closed.
-		return "", fmt.Errorf("%w: the gates do not know the server credential", identity.ErrDenied)
+		return "", unsupported("the gates do not know the server credential")
 	default:
-		return "", fmt.Errorf("%w: the principal has an unknown kind of credential", identity.ErrDenied)
+		return "", unsupported("the principal has an unknown kind of credential")
 	}
 }
 

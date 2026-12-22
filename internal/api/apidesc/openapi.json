@@ -3637,6 +3637,7 @@
           "gate.limit",
           "gate.limit-group-reach",
           "gate.limit-membership",
+          "gate.limit-principal",
           "gate.limited",
           "gate.not-found",
           "gate.not-in-error",

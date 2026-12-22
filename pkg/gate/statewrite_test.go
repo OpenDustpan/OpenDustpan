@@ -45,6 +45,10 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 		return gate.Subject{}, fmt.Errorf("%w: job 42 is canceled", identity.ErrDenied)
 	}
 
+	if p.Subject == "nameless" {
+		return gate.Subject{}, fmt.Errorf("%w: %w: an agent", identity.ErrDenied, gate.ErrPrincipalUnsupported)
+	}
+
 	s := gate.Subject{
 		ID:                p.Subject,
 		PrincipalID:       "",

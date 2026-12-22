@@ -103,7 +103,7 @@ last unit of a loop are the same unit.
 | 401 | `auth.unauthenticated` | The request has no valid credential |
 | 429 | `auth.rate-limited` | Too many sign-ins from the address of the request failed |
 | 403 | `access.denied` | The caller lacks an action, or the stack or workspace to change does not exist |
-| 403 | `access.ip-not-allowed`, `session.csrf`, `session.other-site`, `gate.limited`, `gate.rule-failed` | Another cause of a 403, for example an address outside the IP allowlist of the namespace |
+| 403 | `access.ip-not-allowed`, `session.csrf`, `session.other-site`, `gate.limited`, `gate.limit-principal`, `gate.rule-failed` | Another cause of a 403, for example an address outside the IP allowlist of the namespace |
 | 404 | `trigger.not-found` | The namespace, the unit or the trigger does not exist, or the caller cannot read it. One code answers all of these |
 | 421 | `namespace.not-home` | The namespace has another primary installation |
 | 503 | `maintenance.in-maintenance` | The installation is in maintenance mode |

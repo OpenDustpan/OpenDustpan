@@ -382,7 +382,7 @@ func (wr Writer) denied(err error) Problem {
 		}
 	}
 
-	return answer(http.StatusForbidden, errcode.Forbidden(err), "forbidden")
+	return answer(http.StatusForbidden, errcode.Forbidden(err), errcode.ForbiddenText(err, "forbidden"))
 }
 
 // StoreRetryAfter is the wait that every API names in Retry-After when the
@@ -459,7 +459,7 @@ func Auth(err error) (Problem, bool) {
 	}
 
 	if errors.Is(err, identity.ErrDenied) {
-		return answer(http.StatusForbidden, errcode.Forbidden(err), "forbidden"), true
+		return answer(http.StatusForbidden, errcode.Forbidden(err), errcode.ForbiddenText(err, "forbidden")), true
 	}
 
 	return Pass()

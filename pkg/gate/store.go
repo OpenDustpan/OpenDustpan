@@ -241,17 +241,8 @@ type Records interface {
 	) ([]RecordID, error)
 }
 
-// Store bundles the persistence ports of the package. Each SQL adapter
-// serves them from one database, so a check that reads several kinds runs
-// in one transaction.
-type Store interface {
-	Gates() Objects[Gate]
-	AccessLimits() Objects[AccessLimit]
-	ApprovalRules() Objects[ApprovalRule]
-	OwnershipRules() Objects[OwnershipRule]
-	PathSets() Objects[PathSet]
-	Settings() Settings
-	Records() Records
+// ConfigReader reads the configuration of more than one scope for a check.
+type ConfigReader interface {
 	// HasAccessLimits reports whether any scope of the installation holds an
 	// access limit. The check of a call asks it first, so a server with no
 	// limit reads no unit and no configuration for a call.
@@ -263,4 +254,18 @@ type Store interface {
 	// store of that object and are empty here. It returns ErrInvalid for a
 	// zero scope.
 	Snapshot(ctx context.Context, scopes []Scope) (Config, error)
+}
+
+// Store bundles the persistence ports of the package. Each SQL adapter
+// serves them from one database, so a check that reads several kinds runs
+// in one transaction.
+type Store interface {
+	Gates() Objects[Gate]
+	AccessLimits() Objects[AccessLimit]
+	ApprovalRules() Objects[ApprovalRule]
+	OwnershipRules() Objects[OwnershipRule]
+	PathSets() Objects[PathSet]
+	Settings() Settings
+	Records() Records
+	ConfigReader
 }

@@ -368,6 +368,27 @@ server shows the ID of each principal and group in its API. The server knows the
 session. A session of a break-glass account is outside the access limits, and
 an access token of that account is not.
 
+An access limit covers each object in its scope. A limit of the installation
+covers every object of the server. A limit of a namespace covers the namespace
+and its profiles, collections and units. The server checks the limits after the
+grants, on each API that checks a grant.
+
+A limit that covers a unit stops each automatic start and each agent on that
+unit. The text of the limit does not matter. The server cannot evaluate a limit
+for these principals yet, so it refuses them with the code
+`gate.limit-principal`. The message names the limit, and the refusal has a
+decision record. This stays so until a limit can name these principals. To let
+automatic starts and agents continue, put the limit on a scope that does not
+hold their units.
+
+The server refuses an action when it cannot read the limits, also when no limit
+exists. A unit that the inventory does not know yet, for example a unit that the
+request makes, has no collection. Only the limits of the installation and of the
+namespace cover it.
+
+A list can show an object that a limit forbids to read. The server checks the
+limits for the namespace of the list, and not for each object in it.
+
 The access-limit context also carries the token claims of the run when the
 request uses a job token: `context.ref`, `context.refProtected` and
 `context.eventSource`. For a call that does not use a job token, or for a job
@@ -519,6 +540,7 @@ a gate in error, and 503 when the engine does not answer.
 | --- | --- |
 | `gate.denied` | A gate in `enforce` mode denies the write, or an approval outcome matched. |
 | `gate.limited` | An access limit forbids the call. |
+| `gate.limit-principal` | An access limit covers the object, and the server cannot evaluate a limit for this kind of principal yet. |
 | `gate.rule-failed` | A gate gave an error, or its message cannot render. |
 | `gate.unavailable` | The policy engine did not answer. |
 

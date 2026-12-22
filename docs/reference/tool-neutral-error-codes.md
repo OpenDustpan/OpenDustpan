@@ -69,6 +69,7 @@ Each error answer has the header `Cache-Control: no-store`.
 | 400 | `audit.reason-invalid` | The reason is not valid |
 | 403 | `view.not-person` | The caller is not a person: sign in as a person to use saved views |
 | 403 | `gate.denied`, `gate.limited` | A gate or an access limit refused a state write |
+| 403 | `gate.limit-principal` | An access limit covers the object, and the server cannot evaluate a limit for this kind of principal yet |
 | 404 | `unit.not-found` | No unit, no unit that the caller may read, or the unit is not in the collection |
 | 404 | `unit.deleted-not-found` | No deleted unit with this name |
 | 404 | `collection.not-found` | No collection with this name |

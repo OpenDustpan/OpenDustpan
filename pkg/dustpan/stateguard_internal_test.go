@@ -354,9 +354,10 @@ func TestSubjectRefusesAgentKind(t *testing.T) {
 				t.Context(), gatePrincipal("alice", kind, identity.CredentialAccessToken),
 			)
 
-			if !errors.Is(err, identity.ErrDenied) || reads.calls != 0 {
-				t.Fatalf("Subject() = %+v, %v, after %d group reads, want %v and no read",
-					s, err, reads.calls, identity.ErrDenied)
+			if !errors.Is(err, identity.ErrDenied) || !errors.Is(err, gate.ErrPrincipalUnsupported) ||
+				reads.calls != 0 {
+				t.Fatalf("Subject() = %+v, %v, after %d group reads, want %v, %v and no read",
+					s, err, reads.calls, identity.ErrDenied, gate.ErrPrincipalUnsupported)
 			}
 		})
 	}

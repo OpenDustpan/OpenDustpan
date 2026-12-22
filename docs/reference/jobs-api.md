@@ -158,6 +158,7 @@ The `errorCode` is a stable code for a program.
 | 403 | `access.denied` | The caller lacks the action for the operation, or lacks `namespace:manage-runners` for a pool or `unit:define-steps` for a location. The connection of the location is not usable. |
 | 403 | `access.ip-not-allowed` | The client address is outside the IP allowlist of the namespace |
 | 403 | `gate.limited` | An access limit forbids the start |
+| 403 | `gate.limit-principal` | An access limit covers the unit, and the server cannot evaluate a limit for this kind of principal yet |
 | 403 | `gate.rule-failed` | An access limit failed to evaluate, so the start is refused |
 | 403 | `job.policy-denied` | The policy refused the start. A job token cannot start a job, even when it holds the start grants. |
 | 503 | `gate.unavailable` | An approval default names unit owners, lacks approver IDs, sets `freshAuthSeconds`, or has an `unless` body. The message names the requirement. Change the default, and start the job again |

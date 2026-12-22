@@ -81,6 +81,26 @@ When any route asks for an action on a unit, namespace, collection or installati
 - **WHEN** a limit refuses a call on a namespace
 - **THEN** the call returns 403 gate.limited
 
+#### Scenario: Every route
+- **WHEN** a limit of the installation forbids everything, and a caller with every grant calls a route that checks a grant
+- **THEN** the server asks for the limits as often as the grants allow an action, and refuses the call
+
+#### Scenario: The limits cannot be read
+- **WHEN** the server cannot read the access limits
+- **THEN** the call is refused, also when no limit exists
+
+### Requirement: Principals that a limit cannot name
+
+When an access limit covers the object of a call, and the policies have no name for the kind of the principal or of its credential, the server SHALL refuse the call, SHALL name each limit in the answer, and SHALL write a decision record with each limit in error.
+
+#### Scenario: Agent under a limit
+- **WHEN** an agent or an automatic start calls for a unit that a limit covers
+- **THEN** the call returns 403 gate.limit-principal, and the record names the limit
+
+#### Scenario: Agent under no limit
+- **WHEN** no limit covers the object
+- **THEN** the grants alone decide
+
 ### Requirement: Break-glass
 
 While a break-glass session calls a route, the server SHALL skip the access limits and hold the gates.

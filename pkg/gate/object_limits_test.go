@@ -462,8 +462,15 @@ func TestLimitMemoServesOneRequest(t *testing.T) {
 
 	var asked atomic.Int64
 
-	e := newWrappedSWEnv(t, swUnits{collections: nil, labels: nil}, nil, func(st *sqlite.Store) gate.Store {
-		return countingExistenceStore{Store: st, asked: &asked}
+	// The clock of the service: the seconds after start.
+	var elapsed atomic.Int64
+
+	start := time.Now()
+	e := newBreakGlassSWEnv(t, swSetup{
+		units: swUnits{collections: nil, labels: nil}, engineErr: nil, checkErr: nil,
+		wrap:       func(st *sqlite.Store) gate.Store { return countingExistenceStore{Store: st, asked: &asked} },
+		breakGlass: nil, producers: nil, kinds: fixedKind("production"),
+		now: func() time.Time { return start.Add(time.Duration(elapsed.Load()) * time.Second) },
 	})
 	check := func(ctx context.Context) error {
 		return e.svc.CheckAccess(ctx, gate.AccessCall{
@@ -495,10 +502,17 @@ func TestLimitMemoServesOneRequest(t *testing.T) {
 		}
 	}
 
-	// A request that waits does not keep the answer.
-	time.Sleep(1100 * time.Millisecond)
+	if err := check(request); err != nil {
+		t.Errorf("CheckAccess of the same request = %v, want the answer that it keeps", err)
+	}
 
-	if err := check(request); !errors.Is(err, gate.ErrLimited) {
-		t.Errorf("CheckAccess of a long request after a new limit = %v, want ErrLimited", err)
+	// A request that waits does not keep the answer, and neither does a request
+	// under a clock that goes back.
+	for _, seconds := range []int64{1, -1} {
+		elapsed.Store(seconds)
+
+		if err := check(request); !errors.Is(err, gate.ErrLimited) {
+			t.Errorf("CheckAccess %d seconds later = %v, want ErrLimited", seconds, err)
+		}
 	}
 }

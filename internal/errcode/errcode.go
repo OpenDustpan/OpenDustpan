@@ -5,6 +5,7 @@ package errcode
 
 import (
 	"errors"
+	"strings"
 
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -22,6 +23,9 @@ const (
 	AccessIPNotAllowed = "access.ip-not-allowed"
 	// GateLimited is a request that an access limit forbids.
 	GateLimited = "gate.limited"
+	// GateLimitPrincipal is a request on an object that an access limit covers,
+	// from a principal that the server cannot evaluate a limit for.
+	GateLimitPrincipal = "gate.limit-principal"
 	// GateRuleFailed is a request that a gate or an access limit refused
 	// because it failed to evaluate.
 	GateRuleFailed = "gate.rule-failed"
@@ -84,6 +88,8 @@ func Forbidden(err error) string {
 		// The limited authorizer wraps this refusal in identity.ErrDenied, so
 		// it comes before the missing permission.
 		return GateLimited
+	case errors.Is(err, gate.ErrLimitPrincipal):
+		return GateLimitPrincipal
 	case errors.Is(err, gate.ErrRuleFailed):
 		return GateRuleFailed
 	case errors.Is(err, accesstoken.ErrReachExceeded):
@@ -95,6 +101,18 @@ func Forbidden(err error) string {
 	default:
 		return ""
 	}
+}
+
+// ForbiddenText returns the text of a 403 that err causes. A refusal of a
+// principal that no access limit can be evaluated for names the limits, because
+// no grant and no change of the request helps: only a change of the limit does.
+// Each other cause gets the text fallback.
+func ForbiddenText(err error, fallback string) string {
+	if refused, ok := errors.AsType[*gate.RefusalError](err); ok && errors.Is(refused, gate.ErrLimitPrincipal) {
+		return "forbidden: " + strings.Join(refused.Messages, "; ")
+	}
+
+	return fallback
 }
 
 // InvalidList returns the code of a 400 that err causes when a list holds a

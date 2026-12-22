@@ -1169,10 +1169,12 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 	// The access limits come last, after every rule that can refuse: a limit
 	// only takes away what the rest of the chain allows. No code after this
 	// line sees the chain without them.
-	authz, stateWrite, err := limitedChain(cfg, authz)
+	limited, err := limitedChain(cfg, authz)
 	if err != nil {
 		return none, err
 	}
+
+	authz, stateWrite := limited.authz, limited.gates
 
 	marks, marked, err := tempAdminDecorator(authn, authz, cfg.namespaceStore, cfg.now, cfg.logger)
 	if err != nil {

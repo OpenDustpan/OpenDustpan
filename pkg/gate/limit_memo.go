@@ -45,11 +45,14 @@ func (s *Service) noLimits(ctx context.Context) bool {
 	memo.mu.Lock()
 	defer memo.mu.Unlock()
 
-	if !memo.noneAt.IsZero() && time.Since(memo.noneAt) < limitMemoAge {
+	asked := s.now()
+
+	// A clock that went back gives a negative age. The answer has no known age
+	// then, so the server asks again.
+	if age := asked.Sub(memo.noneAt); !memo.noneAt.IsZero() && age >= 0 && age < limitMemoAge {
 		return true
 	}
 
-	asked := time.Now()
 	if !s.readNoLimits(ctx) {
 		return false
 	}

@@ -247,12 +247,7 @@ type ServiceConfig struct {
 // logger is nil, for two producers of one group, and for a producer of a group
 // that the service fills itself.
 func NewService(cfg ServiceConfig) (*Service, error) {
-	if cfg.Store == nil || cfg.Engine == nil || cfg.Units == nil || cfg.Subjects == nil || cfg.Fences == nil ||
-		cfg.KindReader == nil || cfg.IsDev == nil || cfg.Log == nil {
-		return nil, fmt.Errorf("%w: the gate service needs each port and a logger", ErrInvalid)
-	}
-
-	if err := errors.Join(checkProducers(cfg.Producers), checkBreakGlassPorts(&cfg)); err != nil {
+	if err := errors.Join(checkPorts(&cfg), checkProducers(cfg.Producers), checkBreakGlassPorts(&cfg)); err != nil {
 		return nil, err
 	}
 
@@ -280,6 +275,17 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	}
 
 	return s, nil
+}
+
+// checkPorts returns ErrInvalid when a port that each service needs, or the
+// logger, is nil.
+func checkPorts(cfg *ServiceConfig) error {
+	if cfg.Store == nil || cfg.Engine == nil || cfg.Units == nil || cfg.Subjects == nil || cfg.Fences == nil ||
+		cfg.KindReader == nil || cfg.IsDev == nil || cfg.Log == nil {
+		return fmt.Errorf("%w: the gate service needs each port and a logger", ErrInvalid)
+	}
+
+	return nil
 }
 
 // checkBreakGlassPorts returns ErrInvalid for a pass store with no authorizer:
@@ -433,8 +439,9 @@ func jobTokenWrite(c Change) error {
 //
 // It returns nil when no limit forbids the call, and for a session of a
 // break-glass account. A refusal is a *RefusalError that wraps ErrLimited
-// and names the limit, or ErrRuleFailed for a limit that gave an engine
-// error. It writes the record of a refusal with Records.NoteRefusal and
+// and names the limit, ErrLimitPrincipal for a principal that no limit can be
+// evaluated for, or ErrRuleFailed for a limit that gave an engine error. It
+// writes the record of a refusal with Records.NoteRefusal and
 // AccessRefusalWindow.
 //
 // The limits of each scope that holds the object count: see ObjectChain. The
@@ -461,6 +468,10 @@ func (s *Service) CheckAccess(ctx context.Context, call AccessCall) error {
 	}
 
 	subject, err := s.subjects.Subject(ctx, call.Principal)
+	if errors.Is(err, ErrPrincipalUnsupported) && limitsErr == nil {
+		return s.refusePrincipal(ctx, call)
+	}
+
 	if err != nil {
 		return fmt.Errorf("access limits of %s: %w", call.Action, errors.Join(err, limitsErr))
 	}
