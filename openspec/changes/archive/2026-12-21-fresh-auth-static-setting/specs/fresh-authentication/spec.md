@@ -26,6 +26,10 @@ A server with no console sign-in SHALL refuse a change of `freshAuthEnabled` fro
 - **WHEN** the setting is off, the server has no console sign-in, and a request turns the setting on
 - **THEN** the change needs no step, and an audit entry holds both values
 
+#### Scenario: Delete under a lock to on
+- **WHEN** the static layer locks the setting on, the database value is `true`, the server has no console sign-in, and a request with an access token deletes the database value
+- **THEN** the answer is 403 `mfa.fresh-step-required` and the database value stays
+
 ## MODIFIED Requirements
 
 ### Requirement: Turning the setting off is a weaker change

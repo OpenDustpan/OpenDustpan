@@ -188,6 +188,7 @@ A restore puts the installation in maintenance mode, and each instance refuses w
 
 On PostgreSQL, a snapshot read such as a backup can hold the lock that a restore needs to swap schemas.
 Each lock attempt waits at most 100 ms. The worker pauses between attempts so that new snapshot reads can start.
+The restore holds no lock during a pause. So an instance can start, and the writes that maintenance mode allows continue, for example the revocation of a grant.
 After 500 ms of total wait, including the pauses, the worker logs one warning.
 It continues to try without another warning for the same claim.
 If another worker claims the restore, its wait starts at zero.
