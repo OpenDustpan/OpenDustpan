@@ -8,8 +8,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -62,12 +64,8 @@ func strictFixture(t *testing.T, base string) (fixture, workspace.StateVersion) 
 		t.Fatalf("unlock: %v", err)
 	}
 
-	if err := tryRegister(
-		t,
-		f,
-		plannedJob{plans: planAnswer("pln-1", true, nil), job: "job-a"},
-		stored.ID,
-	); err != nil {
+	planned := plannedJob{plans: planAnswer("pln-1", true, nil), job: "job-a"}
+	if err := tryRegister(t, f, planned, stored.ID); err != nil {
 		t.Fatalf("register the strict claim: %v", err)
 	}
 
@@ -395,6 +393,35 @@ func TestWriteDuringStrictClaim(t *testing.T) {
 				t.Fatalf("write after the end of the claim: %v", err)
 			}
 		})
+	}
+}
+
+// TestUploadDuringStrictClaimWithNoJob stores a strict claim that names no job, as
+// if the registry had let it in, and proves that an upload with no job is refused.
+func TestUploadDuringStrictClaimWithNoJob(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	f, base := strictFixture(t, strictBase())
+	endClaimOfJobA(ctx, t, f)
+
+	fence := namespace.Fence{Namespace: f.ws.Ref.Namespace, FailoverVersion: 1}
+
+	err := f.claims.WithClaims(ctx, f.ws.ID, fence, func(tx workspace.ClaimTx) error {
+		return tx.Insert(ctx, workspace.Claim{
+			ID: "clm-no-job", WorkspaceID: f.ws.ID, Base: base.ID,
+			Addresses: workspace.NormalizeClaimAddresses([]string{"null_resource.a"}), Principal: "alice",
+			JobID: "", Trigger: "", State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "",
+			StartedAt: *f.now, EndedAt: time.Time{}, LeaseEndsAt: time.Time{}, RenewedAt: time.Time{},
+			StrictCase: workspace.StrictDataSource, RefusalCase: workspace.StrictNone, PlanID: "",
+		}, claimMergeAudit(f.ws.Ref.Namespace))
+	})
+	if err != nil {
+		t.Fatalf("insert the claim: %v", err)
+	}
+
+	if err = beginAndUpload(ctx, f, strictUpload()); !errors.Is(err, workspace.ErrWholeUnitLocked) {
+		t.Fatalf("upload with no job = %v, want ErrWholeUnitLocked", err)
 	}
 }
 
