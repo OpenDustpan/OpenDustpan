@@ -3,6 +3,7 @@ package client
 import (
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -40,5 +41,24 @@ func TestErrorAnswerRemovesTheTokenWithoutTheTransport(t *testing.T) {
 
 	if got := answerMessage(http.StatusBadRequest, []byte(fakeToken)); strings.Contains(got, fakeToken) {
 		t.Errorf("answerMessage = %q", got)
+	}
+}
+
+// TestHealthHoldsNoToken asks a server that knows the token of the environment.
+// The probe sends no token, so only the text layer can remove it.
+func TestHealthHoldsNoToken(t *testing.T) {
+	const fakeToken = "fake-token-for-tests"
+
+	t.Setenv(AdminTokenEnvVar, fakeToken)
+	t.Setenv(AdminTokenFileEnvVar, "")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "not ready "+fakeToken, http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	err := RunHealth(t.Context(), []string{"--listen", strings.TrimPrefix(srv.URL, "http://")}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "not ready "+servertext.Removed) {
+		t.Errorf("error = %v, want no token", err)
 	}
 }
