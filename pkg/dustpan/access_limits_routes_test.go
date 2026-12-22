@@ -354,11 +354,8 @@ func TestBreakGlassSessionIsOutsideTheAccessLimits(t *testing.T) {
 			BreakGlass: breakGlass,
 		}
 
-		if err := l.store.CreatePrincipal(
-			t.Context(),
-			person,
-			storetest.ServerChange(at, principal.Ref(id)),
-		); err != nil {
+		entry := storetest.ServerChange(at, principal.Ref(id))
+		if err := l.store.CreatePrincipal(t.Context(), person, entry); err != nil {
 			t.Fatalf("make %s: %v", id, err)
 		}
 	}
