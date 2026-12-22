@@ -18,15 +18,23 @@ When a principal without the run grant on the workspace starts a remote plan, th
 
 ### Requirement: Configuration upload is a file set
 
-When the CLI uploads a configuration version to an agent workspace, the server SHALL hold it as a file set through a single signed upload with a short expiry.
+When the CLI uploads a configuration version to an agent workspace, the server SHALL hold it as a file set through one signed upload URL with a short expiry.
 
 #### Scenario: Bad archive refused
 - **WHEN** the CLI uploads an archive that fails the checks
 - **THEN** the server refuses the version with a JSON:API error and never changes the archive.
 
-#### Scenario: Upload URL is single use
-- **WHEN** the CLI uploads through the signed URL a second time
-- **THEN** the second upload fails closed.
+#### Scenario: Upload URL takes one content
+- **WHEN** the CLI sends other bytes through the signed URL after an upload
+- **THEN** the server refuses them, and the first content stays.
+
+#### Scenario: Same upload again
+- **WHEN** the CLI sends the same bytes again before the expiry
+- **THEN** the server answers 200 and changes nothing.
+
+#### Scenario: Unchanged configuration after the retention period
+- **WHEN** the file set of an old upload is redacted and the CLI uploads the same configuration
+- **THEN** the server stores a new file set and the plan runs.
 
 ### Requirement: Speculative plan on runner
 
@@ -74,7 +82,7 @@ When the gates of change propose refuse the remote plan, the server SHALL end th
 
 #### Scenario: Gate refusal names record
 - **WHEN** the gates of change propose refuse the remote plan
-- **THEN** the run ends as errored and the log names the decision record.
+- **THEN** the run ends as errored, and the CLI shows a log that names the gate or the decision record.
 
 ### Requirement: Refuse non-speculative run
 
@@ -102,7 +110,15 @@ When the CLI cancels a speculative plan run, the server SHALL cancel its plan jo
 
 ### Requirement: Variables stay secret
 
-When the CLI sends a run variable, the server SHALL seal it in the job spec and give it only to the runner of the claim.
+When the CLI sends a run variable, the server SHALL seal it for the run only, give it only to the runner of the claim, and delete it when the job ends.
+
+#### Scenario: Too many values to mask
+- **WHEN** the variables hold more strings than the masker takes
+- **THEN** the server answers 422 with the limit and the count, and starts no job.
+
+#### Scenario: Job at its end
+- **WHEN** the job ends in any state
+- **THEN** the server holds no value of its variables.
 
 #### Scenario: Secret variable masked
 - **WHEN** the CLI sends a run variable
@@ -133,5 +149,5 @@ When the CLI reads the log through the signed URL, the server SHALL allow only t
 When the CLI polls during a remote plan, the server SHALL answer the poll routes without 404.
 
 #### Scenario: Poll routes answer
-- **WHEN** the CLI polls run-events, task stages, queue or capacity during a remote plan
+- **WHEN** the CLI polls run-events, task stages, the runs of the workspace, queue or capacity during a remote plan
 - **THEN** each route answers without 404.
