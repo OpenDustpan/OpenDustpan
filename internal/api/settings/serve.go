@@ -500,7 +500,7 @@ func (h *Handler) bulkTarget(
 	read := identity.ActionUnitRead
 	manage := identity.ActionUnitManage
 
-	g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: nil}
+	g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addresses}
 	checks := route.Checks{
 		Namespace:     identity.NamespaceObject(ns.ns.Name),
 		Reads:         []identity.Action{read},

@@ -4943,3 +4943,27 @@ decisions:
   accepted_artifact: "docs/adr/0436-the-summary-check-and-the-apply-timing-values.md"
   evidence:
   - "docs/adr/0436-the-summary-check-and-the-apply-timing-values.md"
+- id: "adr-0440"
+  title: "ADR 440: The sandbox `process` uses the network of the host, and the operator names it"
+  decision: "1. **The network of the host.** A sandbox of the isolation `process` uses the network of the host. It gets no network namespace. Its other namespaces and its seccomp filter stay as ADR 137 decision 2 says.\n2. **The operator names it.** The operator gives `--network host` at the join. There is no default. A join with the isolation `process` and no `--network host` fails before the runner reads the join token. The error says what a step can reach, and gives the full command to copy.\n3. **A warning at each start.** The runner logs a warning at each start. It says that a step can reach the services on localhost and the metadata address 169.254.169.254 of a cloud machine.\n4. **The other isolations.** The isolations `gvisor` and `firecracker` keep their own network, as ADR 137 decision 6 and ADR 430 say. The runner refuses `--network host` for them.\n5. **Proxy rules.** A claim with proxy rules never runs on `process`. This rule does not change."
+  reason: "ADR 137 decision 6 gives each sandbox its own network namespace, with a NAT of the coordinator to the network of the host. A NAT needs an administrator capability on the network of the host. The sandbox `process` runs as an ordinary user, and the runner refuses to start it as root. So the runner cannot make the NAT for it."
+  scope:
+  - "docs/adr/0440-the-process-sandbox-uses-the-network-of-the-host.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-22"
+  accepted_artifact: "docs/adr/0440-the-process-sandbox-uses-the-network-of-the-host.md"
+  evidence:
+  - "docs/adr/0440-the-process-sandbox-uses-the-network-of-the-host.md"
+- id: "adr-0451"
+  title: "ADR 451: An open through a job session takes the job from the live claim"
+  decision: "1. **The source of the job (owner, 2026-12-22).** For a read of outputs inside one namespace by an open of a profile: - When the request authenticates with a job session, the server takes the job from the live claim of that session. - When the request authenticates with a job token, the server takes the job from the job-ID claim of the token, as before. - The server accepts no other source for the job.\n2. **A job open (owner, 2026-12-22).** An open through a job session is a job open. Each rule of ADR 203 for a job open applies to it. A direct open has no job, and keeps its rules.\n3. **The checker reads the claim.** The route gives the `Checker` the claim, and never a job ID. The `Checker` reads the live claim and its job again, without the help of the route. It denies when the claim is not live, the job is not live, or the job runs another operation. The claim does not authenticate a caller. The proof of the session key at the route does that.\n4. **A claim that ends during the open.** The server checks the claim and the job again after the open. When one of them is not live, no value leaves the server. The issue of the job token makes this check. A renewal of credentials (ADR 203 decision 7) issues no job token, so it makes the check itself.\nDecisions 3 and 4 are the rules of option A in RFC 148."
+  reason: "The launcher asks the server for the credentials of each step with its job session (ADR 133 decisions 11 and 12). ADR 203 decision 6 puts the open of the profiles in that request. The design of the change `open-profiles-in-runner-jobs` puts it before the issue of the job token, so that a refused open gives the launcher no token."
+  scope:
+  - "docs/adr/0451-the-job-of-a-profile-open-through-a-job-session.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-22"
+  accepted_artifact: "docs/adr/0451-the-job-of-a-profile-open-through-a-job-session.md"
+  evidence:
+  - "docs/adr/0451-the-job-of-a-profile-open-through-a-job-session.md"
