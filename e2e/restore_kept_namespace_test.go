@@ -81,18 +81,15 @@ func keptNamespaceScenario(t *testing.T, store e2e.Store) {
 
 	firstID := makeKeptNamespace(ctx, t, env, first)
 
-	removed := endKeptRestore(ctx, t, env, env.TokenA(), `{"backupID":"`+older+`"}`)
-	if removed.State != "succeeded" || removed.PreBackupID == "" {
-		t.Fatalf("restore of the older backup = %+v, want succeeded with a pre-backup", removed)
-	}
+	before := mustKeptRestore(ctx, t, env, env.TokenA(), `{"backupID":"`+older+`"}`)
 
 	secondID := makeKeptNamespace(ctx, t, env, second)
 	if secondID == firstID {
 		t.Fatalf("the new namespace has the ID %s of the old one", firstID)
 	}
 
-	full := `{"backupID":"` + removed.PreBackupID + `"}`
-	preview := `{"backupID":"` + removed.PreBackupID + `","checkOnly":true}`
+	full := `{"backupID":"` + before + `"}`
+	preview := `{"backupID":"` + before + `","checkOnly":true}`
 
 	for name, body := range map[string]string{"preview": preview, "run": full} {
 		got := endKeptRestore(ctx, t, env, operator, body)
@@ -108,28 +105,17 @@ func keptNamespaceScenario(t *testing.T, store e2e.Store) {
 
 	// The step that the refusal names: a site administrator restores the same
 	// backup with its access tables, and the first owner has the access again.
-	back := endKeptRestore(ctx, t, env, env.TokenA(), full)
-	if back.State != "succeeded" || back.PreBackupID == "" {
-		t.Fatalf("site administrator restore = %+v, want succeeded with a pre-backup", back)
-	}
+	newer := mustKeptRestore(ctx, t, env, env.TokenA(), full)
 
 	checkKeptState(ctx, t, env, firstID, map[string]bool{first.secret: true, second.secret: false})
 
 	// Back to the second namespace. With no grant left on the name, the
 	// operator restore runs. The first namespace comes back with no holder:
 	// only the installation administers it.
-	again := `{"backupID":"` + back.PreBackupID + `"}`
-	if got := endKeptRestore(ctx, t, env, env.TokenA(), again); got.State != "succeeded" {
-		t.Fatalf("restore of the second namespace = %+v, want succeeded", got)
-	}
-
+	mustKeptRestore(ctx, t, env, env.TokenA(), `{"backupID":"`+newer+`"}`)
 	checkKeptState(ctx, t, env, secondID, map[string]bool{first.secret: false, second.secret: true})
 	revokeKeptGrants(ctx, t, env)
-
-	if got := endKeptRestore(ctx, t, env, operator, full); got.State != "succeeded" {
-		t.Fatalf("operator restore with no grant on the namespace = %+v, want succeeded", got)
-	}
-
+	mustKeptRestore(ctx, t, env, operator, full)
 	checkKeptState(ctx, t, env, firstID, map[string]bool{first.secret: false, second.secret: false})
 	env.NoteStep(t, "a restore that keeps access refuses another namespace with the same name",
 		"the operator was refused and the site administrator brought the first namespace back")
@@ -172,8 +158,21 @@ func makeKeptNamespace(ctx context.Context, t *testing.T, env *e2e.Env, owner ke
 	return doc.ID
 }
 
+// mustKeptRestore runs a restore with the token secret, fails unless it
+// succeeds, and returns the ID of the backup that it made before the swap.
+func mustKeptRestore(ctx context.Context, t *testing.T, env *e2e.Env, secret, request string) string {
+	t.Helper()
+
+	got := endKeptRestore(ctx, t, env, secret, request)
+	if got.State != "succeeded" || got.PreBackupID == "" {
+		t.Fatalf("restore %s = %+v, want succeeded with a pre-backup", request, got)
+	}
+
+	return got.PreBackupID
+}
+
 // endKeptRestore starts a restore with the token secret, waits for its end and
-// returns it. The caller of the restore reads it.
+// returns it.
 func endKeptRestore(ctx context.Context, t *testing.T, env *e2e.Env, secret, request string) keptRestoreDoc {
 	t.Helper()
 
