@@ -10,7 +10,7 @@ import (
 )
 
 // TestExportRefusesAQueryItCannotRead proves that the export refuses a query
-// that does not give one readable value for each bound, before it writes its
+// that does not give one readable value for each bound, or that holds an unknown name, before it writes its
 // audit entry and before it sends a line. The parser leaves out a pair that it
 // cannot read, so without the refusal the export drops the bound and sends more
 // entries than the caller asked for.
@@ -29,6 +29,10 @@ func TestExportRefusesAQueryItCannotRead(t *testing.T) {
 		{name: "two fromSequence values", query: "fromSequence=1&fromSequence=2"},
 		{name: "two format values", query: "format=json&format=cef"},
 		{name: "two organizations", query: "organization=globex"},
+		{name: "a from with a capital letter", query: "From=9000"},
+		{name: "a fromSequence in lower case", query: "fromsequence=2"},
+		{name: "a from with a space", query: "from%20=9000"},
+		{name: "a filter of the entry list", query: "objectID=id-first"},
 		{name: "an empty from", query: "from="},
 		{name: "an empty to", query: "to="},
 		{name: "an empty fromSequence", query: "fromSequence="},

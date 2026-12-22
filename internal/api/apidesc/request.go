@@ -146,10 +146,17 @@ func (q Query) Undeclared() []string {
 		return nil
 	}
 
+	return q.Except(q.declared...)
+}
+
+// Except returns the names of the query that are not in known, sorted. A route
+// that the description does not hold has no declared names, so its handler
+// names the ones that it reads.
+func (q Query) Except(known ...string) []string {
 	var out []string
 
 	for name := range q.values {
-		if !slices.Contains(q.declared, name) {
+		if !slices.Contains(known, name) {
 			out = append(out, name)
 		}
 	}
