@@ -1,4 +1,14 @@
 // Package uploadframe checks the lengths and plaintext hashes of a plan upload.
+//
+// A frame has these fields, with no padding and nothing after them:
+//
+//	bytes 0 to 7     length of the display, unsigned, big-endian
+//	bytes 8 to 15    length of the saved plan, unsigned, big-endian
+//	bytes 16 to 47   SHA-256 of the display
+//	bytes 48 to 79   SHA-256 of the saved plan
+//	then             the display, then the saved plan
+//
+// Each part has 1 byte to 256 MiB.
 package uploadframe
 
 import (
@@ -15,23 +25,32 @@ const (
 )
 
 var (
-	// ErrInvalid reports a malformed or incomplete frame.
+	// ErrInvalid reports a malformed or incomplete frame, also one that the
+	// connection cut.
 	ErrInvalid = errors.New("invalid plan upload")
 	// ErrTooLarge reports a part or body over its limit.
 	ErrTooLarge = errors.New("plan upload exceeds the size limit")
 	// ErrDigest reports a plaintext hash mismatch.
 	ErrDigest = errors.New("plan digest mismatch")
-	// ErrIO reports a read or staging failure without dependency text.
-	ErrIO = errors.New("cannot read or stage plan upload")
+	// ErrRead reports a body that cannot be read, without the cause. The fault is
+	// on the side of the sender or of the connection, so it is no outage of the
+	// server.
+	ErrRead = errors.New("cannot read plan upload")
+	// ErrStage reports a failed write to a staging writer, without the cause.
+	ErrStage = errors.New("cannot stage plan upload")
 )
 
 // Read copies the display and saved plan to private staging writers.
 // Use -1 for an unknown content length. Discard both outputs on any error.
 // Success does not establish that the plans are valid or correspond.
+// Read stops at the greatest frame, so the body needs no other size limit. It
+// has no time limit: the caller sets the deadline of the body.
 func Read(body io.Reader, contentLength int64, display, saved io.Writer) error {
 	if contentLength > headerSize+2*maxPart {
 		return ErrTooLarge
 	}
+	// Defense in depth: checkLengths refuses this length too, after it read the
+	// header. This check reads nothing.
 	if contentLength < -1 {
 		return ErrInvalid
 	}
@@ -74,7 +93,7 @@ func copyPart(body io.Reader, dst io.Writer, remaining uint64, buf []byte) ([sha
 			return sum, err
 		}
 		if _, err := out.Write(chunk); err != nil {
-			return sum, ErrIO
+			return sum, ErrStage
 		}
 		remaining -= uint64(len(chunk))
 	}
@@ -87,7 +106,7 @@ func fill(body io.Reader, dst []byte) error {
 	for len(dst) > 0 {
 		n, err := readSome(body, dst)
 		if err != nil && !errors.Is(err, io.EOF) {
-			return ErrIO
+			return err
 		}
 		dst = dst[n:]
 		if errors.Is(err, io.EOF) && len(dst) > 0 {
@@ -107,7 +126,7 @@ func checkEnd(body io.Reader, size uint64) error {
 		return ErrInvalid
 	}
 	if !errors.Is(err, io.EOF) {
-		return ErrIO
+		return err
 	}
 	return nil
 }
@@ -126,7 +145,8 @@ func checkLengths(d, a uint64, contentLength int64) error {
 	return nil
 }
 
-// Allow empty reads, but stop if the reader makes no progress.
+// readSome returns io.EOF, ErrInvalid or ErrRead. It allows empty reads, but stops
+// if the reader makes no progress.
 func readSome(body io.Reader, dst []byte) (int, error) {
 	const attempts = 100
 	for range attempts {
@@ -140,8 +160,12 @@ func readSome(body io.Reader, dst []byte) (int, error) {
 				return n, nil
 			}
 		default:
-			return 0, ErrIO
+			// The HTTP server gives this error when the connection ends too early.
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				return 0, ErrInvalid
+			}
+			return 0, ErrRead
 		}
 	}
-	return 0, ErrIO
+	return 0, ErrRead
 }

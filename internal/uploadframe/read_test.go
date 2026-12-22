@@ -72,7 +72,7 @@ func TestUploadPartsLengths(t *testing.T) {
 			var out bytes.Buffer
 			err := uploadframe.Read(body, tc.length, &out, &out)
 			if !errors.Is(err, tc.want) || out.Len() != 0 ||
-				body.Len() < 2 {
+				body.Len() < 2 || tc.length < -1 && body.Len() != len(b) {
 				t.Fatalf("length check returned %v, read %d and wrote %d bytes", err, len(b)-body.Len(), out.Len())
 			}
 		})
@@ -133,8 +133,8 @@ func TestUploadPartsIO(t *testing.T) {
 	for _, end := range []int{0, 80, 81, 82} {
 		body := io.MultiReader(bytes.NewReader(b[:end]), iotest.ErrReader(failure))
 		err := uploadframe.Read(body, -1, io.Discard, io.Discard)
-		if err == nil || !errors.Is(err, uploadframe.ErrIO) ||
-			err.Error() != uploadframe.ErrIO.Error() {
+		if err == nil || !errors.Is(err, uploadframe.ErrRead) ||
+			err.Error() != uploadframe.ErrRead.Error() {
 			t.Fatalf("read at %d returned the wrong error", end)
 		}
 	}
@@ -152,7 +152,7 @@ func TestUploadPartsIO(t *testing.T) {
 			t.Parallel()
 			body := bytes.NewReader(b)
 			err := uploadframe.Read(body, -1, tc.display, tc.saved)
-			if err == nil || !errors.Is(err, uploadframe.ErrIO) || err.Error() != uploadframe.ErrIO.Error() ||
+			if err == nil || !errors.Is(err, uploadframe.ErrStage) || err.Error() != uploadframe.ErrStage.Error() ||
 				body.Len() != tc.left {
 				t.Fatal("did not stop at the failed write")
 			}
@@ -207,7 +207,7 @@ func TestUploadPartsReadFailureWithData(t *testing.T) {
 	body := lastByteFailure{Reader: bytes.NewReader(frame("dd", "a"))}
 	var saved bytes.Buffer
 	err := uploadframe.Read(body, -1, io.Discard, &saved)
-	if err == nil || !errors.Is(err, uploadframe.ErrIO) || saved.Len() != 0 {
+	if err == nil || !errors.Is(err, uploadframe.ErrRead) || saved.Len() != 0 {
 		t.Fatal("accepted bytes from a failed read")
 	}
 }
@@ -218,7 +218,7 @@ func (stalled) Read([]byte) (int, error) { return 0, nil }
 
 func TestUploadPartsStalled(t *testing.T) {
 	t.Parallel()
-	if err := uploadframe.Read(stalled{}, -1, io.Discard, io.Discard); !errors.Is(err, uploadframe.ErrIO) {
+	if err := uploadframe.Read(stalled{}, -1, io.Discard, io.Discard); !errors.Is(err, uploadframe.ErrRead) {
 		t.Fatal("expected a read failure")
 	}
 }
@@ -226,7 +226,7 @@ func TestUploadPartsStalled(t *testing.T) {
 func TestUploadPartsProbeFailure(t *testing.T) {
 	t.Parallel()
 	body := io.MultiReader(bytes.NewReader(frame("d", "a")), iotest.ErrReader(errors.Join(io.EOF, errCanary)))
-	if err := uploadframe.Read(body, -1, io.Discard, io.Discard); !errors.Is(err, uploadframe.ErrIO) {
+	if err := uploadframe.Read(body, -1, io.Discard, io.Discard); !errors.Is(err, uploadframe.ErrRead) {
 		t.Fatal("accepted a failed probe")
 	}
 }
