@@ -515,8 +515,8 @@ func refusesRunner(err error) bool {
 // Drain makes the loop take no more work. Run then returns nil after the running
 // claims end. An open poll ends first, after Config.Wait and pollGrace at most:
 // the server can have given it a claim, and the loop runs that claim. A wait of
-// the loop after a failed poll also ends first, after maxWait at most. The context
-// of a running Config.BeforePoll ends at once.
+// the loop after a failed poll or a failed check also ends first, after maxWait at
+// most. The context of a running Config.BeforePoll ends at once.
 func (l *Loop) Drain() {
 	l.endAfterWork(nil)
 }

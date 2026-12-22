@@ -83,8 +83,10 @@ func TestLoopPollsOnlyAfterTheCheck(t *testing.T) {
 			t.Fatalf("checks = %d and polls = %d, want 4 and 2", calls, polls)
 		}
 
-		if !logs.has(slog.LevelWarn, "the check before the poll failed", "") {
-			t.Error("no log record of the failed check")
+		// The text of the error has no line break in the log.
+		want := map[string]string{"error.text": "no /dev/kvmon this host"}
+		if !logs.hasAttrs("the check before the poll failed", want) {
+			t.Errorf("records = %+v, want one of the failed check with %v", logs.all(), want)
 		}
 	})
 }
