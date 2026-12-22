@@ -382,6 +382,26 @@ func TestBreakGlassRefusedRequestIsRecorded(t *testing.T) {
 	}
 }
 
+// TestBreakGlassRefusedRequestWithNoName checks that a refused request whose entry
+// has no valid method and route leaves a log line and no entry.
+func TestBreakGlassRefusedRequestWithNoName(t *testing.T) {
+	t.Parallel()
+
+	f := newSessionsFixture(t)
+	f.addBreakGlass(t)
+
+	_, secret := f.startGlass(t, signInReason)
+	f.clock.Add(session.DefaultBreakGlassMaxLength)
+
+	_, err := f.svc.Authenticate(t.Context(), secret, requestOf("GET\r\nX", sessionRoute))
+	if !errors.Is(err, session.ErrUnauthenticated) {
+		t.Fatalf("Authenticate() = %v, want ErrUnauthenticated", err)
+	}
+
+	f.requests.checkRefused(t, 0, "")
+	f.requests.checkUnnamed(t, 1)
+}
+
 // TestBreakGlassRequestNeedsARecorder checks that a service with no recorder
 // refuses a break-glass session and serves another person, and that the setter
 // refuses a recorder with a missing function.

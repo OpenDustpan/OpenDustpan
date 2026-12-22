@@ -148,7 +148,15 @@ func (s *Sessions) admitRequest(ctx context.Context, m *Match, e *audit.Entry, n
 // refuseRequest records the refusal of the session m for the request e, when m
 // is of a break-glass account. cause is fixed text.
 func (s *Sessions) refuseRequest(ctx context.Context, m *Match, e *audit.Entry, now time.Time, cause string) {
-	if !m.Owner.BreakGlass || s.recordRefused == nil || !namesRequest(e) {
+	if !m.Owner.BreakGlass || s.recordRefused == nil {
+		return
+	}
+
+	// The audit log would refuse the entry or hold a hostile name, so this
+	// request gets a log line in place of the entry.
+	if !namesRequest(e) {
+		s.requestUnnamed(ctx)
+
 		return
 	}
 

@@ -271,6 +271,12 @@ These requests write no such entry:
   request from another site.
 - The two requests of the sign-in. The sign-in writes its own entry and the
   alert.
+- A request that the server refuses because it cannot read the limit of the
+  session. It writes the entry `session:break-glass-limit-unread`.
+
+A stream, for example the log of a job, writes one entry at its start. A log
+stream that is open at the end of the session can go on for at most 10 minutes
+after its start.
 
 A page of the console that refreshes its data makes a request each time, and
 each one writes an entry. Close the console when you do not use it.
