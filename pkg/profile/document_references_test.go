@@ -69,7 +69,7 @@ func TestRoutingChangesKeepsPathsApart(t *testing.T) {
 		decoy, read, want string
 	}{
 		"empty key and the whole tree": {`values[""]`, `values`, "values"},
-		"NUL in a key":                 {`values["a\x00b"]`, `values.a.b`, "values.a.b"},
+		"NUL in a key":                 {"values[\"a\x00b\"]", `values.a.b`, "values.a.b"},
 		"dot in a key":                 {`values["a.b"]`, `values.a.b`, "values.a.b"},
 	} {
 		t.Run(name, func(t *testing.T) {
