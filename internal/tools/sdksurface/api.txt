@@ -2086,6 +2086,8 @@ const pkg/runner.MaxSkew untyped int = 2
 const pkg/runner.MaxStepID untyped int = 4294967294
 const pkg/runner.MinLease time.Duration = 30000000000
 const pkg/runner.MinNonce untyped int = 32
+const pkg/runner.NetworkHost pkg/runner.Network = "host"
+const pkg/runner.NetworkSeparate pkg/runner.Network = "separate"
 const pkg/runner.NonceTTL time.Duration = 120000000000
 const pkg/runner.OfflineAfter time.Duration = 120000000000
 const pkg/runner.PodCheckDesigned pkg/runner.PodCheck = "designed"
@@ -4124,6 +4126,7 @@ func (pkg/runner.Capability).String() string
 func (pkg/runner.GitCredentials).Validate() error
 func (pkg/runner.HandoffRefusal).Event() pkg/runner.Event
 func (pkg/runner.Isolation).Fits(r pkg/runner.Kind) bool
+func (pkg/runner.Isolation).Network() pkg/runner.Network
 func (pkg/runner.Isolation).Valid() bool
 func (pkg/runner.Key).ExpiredAt(now time.Time) bool
 func (pkg/runner.Key).ID() string
@@ -7496,6 +7499,7 @@ type pkg/runner.KubernetesJob struct{Name string; Namespace string; Labels map[s
 type pkg/runner.Limits struct{Deadline time.Duration; Grace time.Duration}
 type pkg/runner.MemberLister interface{Runners(ctx context.Context, pool string) ([]pkg/runner.Runner, error)}
 type pkg/runner.MemberStore interface{Heartbeat(ctx context.Context, id string, rel pkg/runner.Release, now time.Time) (pkg/runner.Runner, error); Join(ctx context.Context, j pkg/runner.Joining, fence pkg/namespace.Fence, e pkg/runner.JoinAudit) (pkg/runner.Joined, error); LookupJoin(ctx context.Context, sha256 string) (pkg/runner.JoinToken, pkg/runner.Pool, error); Retire(ctx context.Context, id string, now time.Time, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; RotateKey(ctx context.Context, r pkg/runner.Rotation, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/runner.Runner, error); Runner(ctx context.Context, id string) (pkg/runner.Runner, error); Runners(ctx context.Context, pool string) ([]pkg/runner.Runner, error); SetDraining(ctx context.Context, id string, draining bool, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
+type pkg/runner.Network string
 type pkg/runner.PodCheck string
 type pkg/runner.PodIdentity struct{Namespace string; Name string; UID string; ServiceAccount string; Job string; Labels map[string]string}
 type pkg/runner.Pool struct{ID string; Namespace pkg/namespace.Name; Name string; Purpose pkg/runner.Purpose; Lease time.Duration; Concurrency int; Isolation []pkg/runner.Isolation; GitCredentials pkg/runner.GitCredentials; PodCheck pkg/runner.PodCheck; CreatedAt time.Time; UpdatedAt time.Time}
