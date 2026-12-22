@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
@@ -80,7 +81,8 @@ func auditedUpstream(
 ) ([]trigger.Outcome, error) {
 	t.Helper()
 	d, err := trigger.NewDispatcher(trigger.DispatcherConfig{
-		Follows: h.Doubles, Store: selectedStore{h.Store}, Starter: rec, Savers: h.Doubles,
+		Follows: selectedService{Doubles: h.Doubles, AdminOnly: identity.AdminOnly{}},
+		Store:   selectedStore{Store: h.Store, d: h.Doubles}, Starter: rec, Savers: h.Doubles,
 		Units: h.Doubles, Audit: log, Fences: log.fences,
 		Versions: h.Doubles, Now: func() time.Time { return at(0) },
 	})

@@ -286,7 +286,10 @@ func TestFollowsActorRefusal(t *testing.T) {
 func checkActorRefusal(t *testing.T, mode string, row trigger.Trigger, records *followsRecord) {
 	t.Helper()
 	store, starter, log := newStore(), newStarter(), newAudit()
-	store.stray = []trigger.Trigger{row}
+	store.triggers[row.ID] = row
+	if !row.Enabled {
+		store.stray = []trigger.Trigger{row}
+	}
 	cfg := trigger.DispatcherConfig{
 		Follows:  records,
 		Store:    store,

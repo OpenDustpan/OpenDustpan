@@ -84,7 +84,7 @@ func enableInstallationList(t *testing.T, store setting.Store, list string) {
 			PrincipalKind: "", JobID: "", Origin: nil,
 		},
 		IfMatch: stored.Revision,
-		Fresh:   true,
+		Fresh:   setting.FreshStepPassed,
 	})
 	if err != nil {
 		t.Fatalf("enable the installation list: %v", err)

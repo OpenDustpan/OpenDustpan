@@ -1,0 +1,98 @@
+package access
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/principal"
+)
+
+// GroupTrustCheck implements principal.GroupReach. A trusted group takes
+// members from the identity provider, so the caller gives the identity
+// provider the right to hand out the whole reach of the group: the grants of
+// the group and the reach of each service principal that they let a member act
+// as. The caller must hold all of it.
+//
+// The check reads the grants, the roles and the principals in the write
+// transaction, so a grant that commits first counts.
+func (s *Service) GroupTrustCheck(
+	ctx context.Context, caller identity.Principal, groupID string,
+) principal.MemberCheck {
+	if !caller.Admin {
+		w := *s
+		w.snapshotReach(ctx)
+		s = &w
+	}
+
+	return func(ctx context.Context, r principal.GroupReads) error {
+		if caller.Admin {
+			return nil
+		}
+
+		reads, ok := r.(ReachReads)
+		if !ok {
+			return fmt.Errorf("%w: the store passed reads that do not implement access.ReachReads", identity.ErrDenied)
+		}
+
+		server := identity.ServerObject()
+		w, ctx := s.within(ctx, reads, server, []identity.Object{server})
+
+		// Defense in depth: the route authorized the action before the write.
+		// This check does not rely on it: a revoke that commits first counts.
+		if err := w.authz.Authorize(ctx, caller, identity.ActionServerManageSignIn, server); err != nil {
+			return err
+		}
+
+		return w.coverGroup(ctx, caller, groupID)
+	}
+}
+
+// coverGroup refuses when the reach of caller does not cover the reach of the
+// group groupID. It fails closed: a missing port, a caller with no principal
+// record and a failed read refuse.
+func (s *Service) coverGroup(ctx context.Context, caller identity.Principal, groupID string) error {
+	if err := s.reachReady(); err != nil {
+		return groupReachRefusal(groupID, nil, err)
+	}
+
+	p, err := s.directory.GetPrincipalBySubject(ctx, caller.Subject)
+	if err != nil {
+		return groupReachRefusal(groupID, nil, fmt.Errorf("read the principal of the caller: %w", err))
+	}
+
+	holder, err := ReachOf(ctx, s.reach, p.ID)
+	if err != nil {
+		return groupReachRefusal(groupID, nil, fmt.Errorf("read the reach of the caller: %w", err))
+	}
+
+	target, err := GroupReachOf(ctx, s.reach, groupID)
+	if err != nil {
+		return groupReachRefusal(groupID, nil, fmt.Errorf("read the reach of the group: %w", err))
+	}
+
+	proof, missing, err := newCoverProof(ctx, holder, target)
+	if err != nil || len(missing) > 0 {
+		return groupReachRefusal(groupID, missing, err)
+	}
+
+	// Defense in depth: the missing actions above are empty only when the
+	// compare approved the reach. This check stays so that a new caller cannot
+	// skip the proof.
+	if err := requireCoverProof(proof); err != nil {
+		return groupReachRefusal(groupID, nil, err)
+	}
+
+	return nil
+}
+
+// groupReachRefusal returns the refusal of a trust change of the group
+// groupID. Its text never holds cause, which may hold driver detail. missing
+// holds the actions that the caller does not hold, for the audit entry.
+func groupReachRefusal(groupID string, missing []HeldAction, cause error) error {
+	return &principalReachError{
+		text:    fmt.Sprintf("the reach of group %q is not inside the reach of the caller", groupID),
+		missing: slices.Clone(missing), cause: cause,
+	}
+}
