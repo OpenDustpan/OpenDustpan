@@ -2,7 +2,7 @@
 
 ### Requirement: A namespace gets a warning before a service token expires
 
-For each active access token of an active service principal of a namespace, the server SHALL append one `service-token.expiry-warning` in the scope of that namespace for each warning level and expiry time. The warning SHALL name the token and the service principal, and SHALL hold no secret, digest or prefix of a secret.
+For each active access token of an active service principal of a namespace, the server SHALL append one `service-token.expiry-warning` in the scope of that namespace for each expiry time and each warning level that the token did not have at its creation. The warning SHALL name the token and the service principal, and SHALL hold no secret, digest or prefix of a secret.
 
 #### Scenario: A token expires in 5 days
 - **WHEN** a token of a service principal of a namespace expires in 5 days and the check runs two times
@@ -11,6 +11,10 @@ For each active access token of an active service principal of a namespace, the 
 #### Scenario: A token with no warning
 - **WHEN** a token is revoked, disabled or replaced, its principal is disabled or belongs to no namespace, or a client got the token by an exchange
 - **THEN** the check writes no warning for it
+
+#### Scenario: A short token
+- **WHEN** a token had the level `imminent` already when a pipeline made it
+- **THEN** the check writes no warning for that level
 
 #### Scenario: One namespace takes no warning
 - **WHEN** the append for one namespace fails
