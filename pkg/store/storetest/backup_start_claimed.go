@@ -67,7 +67,8 @@ func testBackupStartClaimed(t *testing.T, newStore BackupFactory) {
 
 // checkClaimedStartIsAClaim starts a backup in the empty store s and claims it
 // with a second call, and proves that op, the operation of a claimed start, has
-// the same fields: an adapter can have two statements for the two claims.
+// the same fields: an adapter can have two statements for the two claims. The
+// times are not equal, so it checks each one in its own operation.
 func checkClaimedStartIsAClaim(t *testing.T, s BackupStore, op durable.Operation) {
 	t.Helper()
 
@@ -81,9 +82,8 @@ func checkClaimedStartIsAClaim(t *testing.T, s BackupStore, op durable.Operation
 		t.Fatalf("claim after a start = %+v, %v; want the operation of backup %s", want, err, r.ID)
 	}
 
-	if op.UpdatedAt.Before(op.CreatedAt) {
-		t.Errorf("a claimed start: updated %v, before the start %v", op.UpdatedAt, op.CreatedAt)
-	}
+	checkClaimTimes(t, "a claimed start", op)
+	checkClaimTimes(t, "a claim after a start", want)
 
 	// The two operations differ only in the backup and in the times.
 	op.ID, op.Key, op.Input, op.Claim.Operation = want.ID, want.Key, want.Input, want.Claim.Operation
@@ -92,6 +92,36 @@ func checkClaimedStartIsAClaim(t *testing.T, s BackupStore, op durable.Operation
 
 	if !reflect.DeepEqual(op, want) {
 		t.Errorf("operation of a claimed start = %+v, want the fields of a claim: %+v", op, want)
+	}
+}
+
+// startClaimSlack is the longest time between two times that the store writes in
+// one start or one claim, and between the clocks of the test and the store.
+const startClaimSlack = time.Minute
+
+// checkClaimTimes checks the times of the operation op, which got its claim just
+// now with backupLongLease.
+func checkClaimTimes(t *testing.T, name string, op durable.Operation) {
+	t.Helper()
+
+	for field, got := range map[string]time.Duration{
+		"start":               time.Since(op.CreatedAt),
+		"update":              time.Since(op.UpdatedAt),
+		"start to due time":   op.NotBefore.Sub(op.CreatedAt),
+		"start to the update": op.UpdatedAt.Sub(op.CreatedAt),
+	} {
+		if got.Abs() > startClaimSlack {
+			t.Errorf("%s: %s is off by %v, want at most %v: %+v", name, field, got, startClaimSlack, op)
+		}
+	}
+
+	// One read of the store clock gives the time of the claim and its expiry.
+	if got := op.Claim.ExpiresAt.Sub(op.UpdatedAt); got != backupLongLease {
+		t.Errorf("%s: the claim ends %v after the update, want %v", name, got, backupLongLease)
+	}
+
+	if op.UpdatedAt.Before(op.CreatedAt) {
+		t.Errorf("%s: updated %v, before the start %v", name, op.UpdatedAt, op.CreatedAt)
 	}
 }
 
