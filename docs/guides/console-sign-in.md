@@ -318,7 +318,7 @@ only because of one of these limits gets `401` with the code
 other cause, a cookie that does not sign in gets `401` with the code
 `auth.unauthenticated` and one same text, also when the session is past its time
 too. Examples are a sign-out, the end of all sessions of the person and an unknown
-cookie. Another code, for example `mfa.fresh-step-required`, does not say that the
+cookie. The code `mfa.fresh-step-required` does not say that the
 session ended. After a restore, the server knows only the
 sessions of the backup, with the last use that the backup holds.
 

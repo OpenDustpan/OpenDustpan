@@ -54,7 +54,12 @@ func TestEndedByTime(t *testing.T) {
 			t.Errorf("%s: ended by time = %t, want %t", tc.subject, got, tc.want)
 		}
 
-		if dev := tc.subject == "dev:admin"; dev != slices.Equal(refused, []string{"dev:admin"}) {
+		var wantRefused []string
+		if tc.subject == "dev:admin" {
+			wantRefused = []string{tc.subject}
+		}
+
+		if !slices.Equal(refused, wantRefused) {
 			t.Errorf("%s: calls of the audit hook = %q", tc.subject, refused)
 		}
 	}
