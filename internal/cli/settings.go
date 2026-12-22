@@ -710,8 +710,8 @@ var Settings = []*Setting{
 		"ldap-subject",
 		"DUSTPAN_LDAP_SUBJECT",
 		"entryUUID",
-		"attribute that gives the subject of a person: entryUUID, objectGUID, or the name of another attribute; never the DN, uid or email (DUSTPAN_LDAP_SUBJECT)",
-		"`entryUUID`. Use `objectGUID` for Active Directory. The subject must not change when a person changes a name or an email.",
+		"attribute that gives the subject of a person: entryUUID or objectGUID, and no other attribute (DUSTPAN_LDAP_SUBJECT)",
+		"`entryUUID`. Use `objectGUID` for Active Directory. The server refuses each other attribute. The subject must not change when a person changes a name or an email.",
 	).WithFile("ldap.subject"),
 	intSetting(
 		"ldap-subject-failure-limit",

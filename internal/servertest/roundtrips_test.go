@@ -1221,7 +1221,9 @@ func requestFlows() []requestFlow {
 		// post-commit answer path in internal/api/jobs/serve.go answerStartedJob
 		// and poolName, which reads the runner pool after the cancel commit; that
 		// step reads the reach setting again without the access request cache.
-		{"job cancel", 49 + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		// The end of the job also appends its notification in the same
+		// transaction, noticeTrips round trips.
+		{"job cancel", 49 + noticeTrips + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			jobID := h.startPlanJob()
 			h.measure(func() {
 				h.call(http.MethodPost, "/api/dustpan/v1/namespaces/acme/jobs/"+jobID+"/cancel",
@@ -1909,6 +1911,12 @@ const triggerPoolCheckTrips = 1 + 1 + 4 + 4*(5+reachSettingReadTrips)
 // GetSettingsState), two statements. The backup path counts no settings
 // statement, so backupModel does not hold it.
 const reachSettingReadTrips = settingReadTrips
+
+// noticeTrips is the cost of one notification of a job, in the transaction of
+// the job write: the namespace ID, the counter row of the scope (insert and
+// read), the check of the dedupe key, the check of the ID, the insert and the
+// new counter.
+const noticeTrips = 7
 
 // attemptClaimTrips is the number of round trips that the reads of the claim
 // before the writes that are not a table file add to the fixed part of a
