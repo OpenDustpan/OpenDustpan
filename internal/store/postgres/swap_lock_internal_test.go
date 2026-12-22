@@ -55,7 +55,11 @@ func TestSwapWaitCountsAFailedAttempt(t *testing.T) {
 
 		err := wait.try(t.Context(), func() error { return errSwapLockHeld })
 		if !errors.Is(err, errSwapLockHeld) || wait.locked {
-			t.Fatalf("attempt that does not get the lock = %v, locked %t; want errSwapLockHeld, false", err, wait.locked)
+			t.Fatalf(
+				"attempt that does not get the lock = %v, locked %t; want errSwapLockHeld, false",
+				err,
+				wait.locked,
+			)
 		}
 
 		<-time.NewTimer(swapWarningDelay).C
@@ -162,7 +166,7 @@ func TestLockSwapNamesTheCauseOfAnEndedWait(t *testing.T) {
 	defer cancel()
 
 	err := lockSwap(ctx, endedLockTx{Tx: nil, end: cancel}, "live", &swapWait{logger: nil, holder: nil, locked: false})
-	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "a snapshot read") {
+	if err == nil || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "a snapshot read") {
 		t.Fatalf("error of a wait that ended = %v, want a canceled context and the snapshot read", err)
 	}
 }
