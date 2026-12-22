@@ -16,5 +16,5 @@
 
 - [x] 3.1 Run both phases of a job with the real launcher and the real OpenTofu CLI. Check: `E2E_SERVER=binary`, `TestLauncherAppliesTheStoredPlan` on SQLite and PostgreSQL.
 - [x] 3.2 Update `docs/reference/launcher.md` and `docs/reference/runner-api.md`. Check: `make docs-lint`.
-- [ ] 3.3 Usability check: read the section "The plan of a job" and find the plan of a job and the cause of each refusal in its log. Check: the pull request body records where the path costs time.
+- [x] 3.3 Usability check: read the section "The plan of a job" and find the plan of a job and the cause of each refusal in its log. Check: the pull request body records where the path costs time.
 - [x] 3.4 `make check` passes. Confirmed by: CI.

@@ -187,6 +187,9 @@ An OpenTofu plan file can hold secret values in plain text. The server encrypts
 it, and gives it only to the apply phase of the same job. No API route gives it
 to a person.
 
+To read the log of a phase, call
+`GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/{phase}`.
+
 The phase fails with one of these reasons. The log of the step holds the
 reason too. In an apply phase, the launcher also records a refusal.
 
