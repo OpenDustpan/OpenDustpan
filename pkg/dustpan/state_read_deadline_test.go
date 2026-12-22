@@ -1,6 +1,7 @@
 package dustpan_test
 
 import (
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -25,7 +26,7 @@ type deadlineListener struct {
 func (l *deadlineListener) Accept() (net.Conn, error) {
 	c, err := l.Listener.Accept()
 	if err != nil {
-		return nil, err //nolint:wrapcheck // The server compares the error of the listener.
+		return nil, fmt.Errorf("accept: %w", err)
 	}
 
 	return &deadlineConn{Conn: c, listener: l}, nil
@@ -53,7 +54,11 @@ type deadlineConn struct {
 func (c *deadlineConn) SetReadDeadline(t time.Time) error {
 	c.listener.add(t)
 
-	return c.Conn.SetReadDeadline(t) //nolint:wrapcheck // Transparent wrapper.
+	if err := c.Conn.SetReadDeadline(t); err != nil {
+		return fmt.Errorf("set read deadline: %w", err)
+	}
+
+	return nil
 }
 
 // TestStateReadDeadlineReachesTheConnection sends an unlocked state write
