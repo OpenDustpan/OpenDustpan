@@ -53,6 +53,36 @@ func TestDigestTellsNodesApart(t *testing.T) {
 	}
 }
 
+// TestDigestTellsKeysApartAsTheReaderDoes compares each pair of forms of a key. Two
+// forms can share a digest only when the reader of the values gives them one path.
+func TestDigestTellsKeysApartAsTheReaderDoes(t *testing.T) {
+	t.Parallel()
+
+	keys := []string{
+		"null", "Null", "NULL", "~", "'null'", "'~'", "1", "0x1", "01", "1.0", "'1'", "true", "True", "TRUE",
+		"'true'", "yes", "a", "'a'", "A", "!!str a", "!!str 1", "!!null x",
+	}
+	path := func(key string) string {
+		entries := parsed(t, "values:\n  "+key+": x\n").Entries()
+		if len(entries) != 1 {
+			t.Fatalf("the key %s gives %d entries, want 1", key, len(entries))
+		}
+
+		return entries[0].Path
+	}
+
+	for _, a := range keys {
+		for _, b := range keys {
+			one, two := parsed(t, "values:\n  "+a+": x\n"), parsed(t, "values:\n  "+b+": x\n")
+
+			same := newDigests(false).of(one.root) == newDigests(false).of(two.root)
+			if same && path(a) != path(b) {
+				t.Errorf("the keys %s and %s have one digest and the paths %q and %q", a, b, path(a), path(b))
+			}
+		}
+	}
+}
+
 // TestDigestIsComputedOnce changes a node after its digest. The digest that the walk of
 // its parent kept is the answer.
 func TestDigestIsComputedOnce(t *testing.T) {
@@ -60,6 +90,11 @@ func TestDigestIsComputedOnce(t *testing.T) {
 
 	doc := parsed(t, "values:\n  a: x\n")
 	sums, child := newDigests(false), doc.nodeAt([]string{"a"})
+
+	if child == nil {
+		t.Fatal("the document has no node at a")
+	}
+
 	sums.of(doc.root)
 
 	want := newDigests(false).of(child)
