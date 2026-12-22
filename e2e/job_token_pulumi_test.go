@@ -73,9 +73,9 @@ func jobTokenRunsPulumi(t *testing.T, env *e2e.Env, cli e2e.Install) {
 	t.Helper()
 
 	ctx := t.Context()
-	jobID, token := jobTokenOfAStack(t, env)
+	started := jobTokenOfAStack(t, env)
 
-	jobTokenReadsOnlyItsUser(t, env, jobID, token)
+	jobTokenReadsOnlyItsUser(t, env, started)
 
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "Pulumi.yaml"), []byte(jobPulumiProgram), 0o600); err != nil {
@@ -99,7 +99,7 @@ func jobTokenRunsPulumi(t *testing.T, env *e2e.Env, cli e2e.Install) {
 		t.Fatalf("pulumi config set = %d, %v:\n%s", set.ExitCode, err, set.Stdout+set.Stderr)
 	}
 
-	extra := []string{"PULUMI_ACCESS_TOKEN=" + token, "PULUMI_HOME=" + pulumiHomeWithDefaultOrg(t, env)}
+	extra := []string{"PULUMI_ACCESS_TOKEN=" + started.token, "PULUMI_HOME=" + pulumiHomeWithDefaultOrg(t, env)}
 
 	run := func(ok bool, args ...string) {
 		t.Helper()
@@ -114,16 +114,18 @@ func jobTokenRunsPulumi(t *testing.T, env *e2e.Env, cli e2e.Install) {
 	run(true, "preview")
 	run(false, "up", "--yes", "--skip-preview")
 
-	env.PassApplyOfJob(ctx, t, jobID)
+	env.PassApplyOfJob(ctx, t, started.id)
 
 	run(true, "up", "--yes")
 	run(true, "destroy", "--yes")
 }
 
-// jobTokenOfAStack starts a job on the stack jobPulumiStack. It returns the ID of the
-// job and then the job token of its first step. The starter creates a second
+// stackJob is a job on the stack jobPulumiStack and the job token of its first step.
+type stackJob struct{ id, token string }
+
+// jobTokenOfAStack starts a job on the stack jobPulumiStack. The starter creates a second
 // organization and so has a grant on it.
-func jobTokenOfAStack(t *testing.T, env *e2e.Env) (string, string) {
+func jobTokenOfAStack(t *testing.T, env *e2e.Env) stackJob {
 	t.Helper()
 
 	ctx := t.Context()
@@ -143,12 +145,12 @@ func jobTokenOfAStack(t *testing.T, env *e2e.Env) (string, string) {
 	work := fake.Poll(ctx, t, pollWait)
 	launcher := env.OpenSession(ctx, t, fake.Handoff(ctx, t, work.Operation))
 
-	return started.job, launcher.JobToken(ctx, t, launcher.Assignment.Steps[0].Name).Token
+	return stackJob{id: started.job, token: launcher.JobToken(ctx, t, launcher.Assignment.Steps[0].Name).Token}
 }
 
 // jobTokenReadsOnlyItsUser proves that the person sees both organizations, while the
 // job token sees only the name of its job and the organization of its job.
-func jobTokenReadsOnlyItsUser(t *testing.T, env *e2e.Env, jobID, token string) {
+func jobTokenReadsOnlyItsUser(t *testing.T, env *e2e.Env, started stackJob) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -158,10 +160,10 @@ func jobTokenReadsOnlyItsUser(t *testing.T, env *e2e.Env, jobID, token string) {
 		t.Fatalf("GET /api/user of the person = %d, %v, want both organizations: %s", status, err, person)
 	}
 
-	want := `{"githubLogin":"` + jobID + `","name":"` + jobID + `","organizations":[{"githubLogin":"` +
+	want := `{"githubLogin":"` + started.id + `","name":"` + started.id + `","organizations":[{"githubLogin":"` +
 		e2e.Namespace + `","name":"` + e2e.Namespace + `"}]}`
 
-	status, body, err := env.APIStatusAs(ctx, token, http.MethodGet, "/api/user", "")
+	status, body, err := env.APIStatusAs(ctx, started.token, http.MethodGet, "/api/user", "")
 	if err != nil || status != http.StatusOK || strings.TrimSpace(body) != want {
 		t.Fatalf("GET /api/user of the job token = %d, %v: %s, want %s", status, err, body, want)
 	}
