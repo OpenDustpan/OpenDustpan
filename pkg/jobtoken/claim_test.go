@@ -214,7 +214,7 @@ func checkAuthority(ctx context.Context, t *testing.T, p identity.Principal, sto
 	} {
 		store.err = failure
 		// The text must be the fixed one, so no text of the store leaves the check.
-		if got := jobclaim.Recheck(ctx, p, &j); !errors.Is(got, want) || got.Error() != want.Error() {
+		if got := jobclaim.Recheck(ctx, p, &j); got == nil || !errors.Is(got, want) || got.Error() != want.Error() {
 			t.Errorf("Recheck after the lookup error %v = %v, want %v", failure, got, want)
 		}
 	}

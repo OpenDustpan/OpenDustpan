@@ -33,14 +33,15 @@ func (claimAuth) AuthenticateToken(ctx context.Context, raw string) (identity.Pr
 type claimReader struct {
 	*outputsharesvc.Checker
 
-	ctx     context.Context //nolint:containedctx // The test uses the context after the request.
-	p       identity.Principal
 	checked bool
+	// again rechecks the claim with a context that outlives the request.
+	again func() error
 }
 
 func (c *claimReader) SharedJobRead(ctx context.Context, p identity.Principal, u identity.Object) (bool, error) {
 	var j job.Job
-	c.ctx, c.p = context.WithoutCancel(ctx), p
+	detached := context.WithoutCancel(ctx)
+	c.again = func() error { return jobclaim.Recheck(detached, p, &j) }
 	c.checked = jobclaim.Recheck(ctx, p, &j) == nil
 	return c.Checker.SharedJobRead(ctx, p, u)
 }
@@ -56,8 +57,10 @@ func TestOutputRequestCarriesClaim(t *testing.T) {
 	if !checker.checked || rec.Code != http.StatusOK {
 		t.Fatalf("claim checked = %t, status = %d", checker.checked, rec.Code)
 	}
-	var j job.Job
-	if err := jobclaim.Recheck(checker.ctx, checker.p, &j); !errors.Is(err, jobclaim.ErrNotBound) {
+	if checker.again == nil {
+		t.Fatal("the route did not ask the checker")
+	}
+	if err := checker.again(); !errors.Is(err, jobclaim.ErrNotBound) {
 		t.Fatalf("Recheck after the response = %v, want ErrNotBound", err)
 	}
 }
