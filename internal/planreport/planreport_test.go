@@ -3,6 +3,7 @@ package planreport_test
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -111,7 +112,7 @@ func TestUnitChecks(t *testing.T) {
 	t.Parallel()
 
 	long := unit("u2", planreport.StateFailed)
-	long.Name = strings.Repeat("\u00e9", 256)
+	long.Name = "a" + strings.Repeat("\u00e9", 255)
 	long.URL = "http://dustpan.internal/changes/u2"
 
 	checks := report(t, long, unit("u1", planreport.StateRunning), unit("u3", planreport.StateUnchanged)).UnitChecks()
@@ -205,7 +206,7 @@ func TestCommentEncodesHostileText(t *testing.T) {
 	for _, bad := range []string{
 		"a|b", "a`b`", "</code><img src=x onerror=alert(1)>", "@acme/admins", "#12", "[x](https://evil.example)",
 		"https://evil.example", "www.evil.example", "<!-- opendustpan:plan -->", "**b**", "__b__", "~~b~~", `a\|b`,
-		"&lt;script&gt;", "a\n| b | c |", "a\r\nb", "a\u202eb", "a\u2028b", "a\x00b", "a\xffb", "$x$", "\"onclick=\"",
+		"&lt;script&gt;", "a\n| b | c |", "a\r\nb", "a\u202eb", "a\u2028b", "a\x00b", "a\xffb", "$x$", "&#64;x", "ada@example.com", "![x](y)", "a;b", "\"onclick=\"",
 	} {
 		u := unit("u1", planreport.StateChanged)
 		u.Changes[0].Address = bad
@@ -213,8 +214,9 @@ func TestCommentEncodesHostileText(t *testing.T) {
 
 		_, row, _ := strings.Cut(got, "<br>create <code>")
 		cell, _, _ := strings.Cut(row, "</code></details>")
+		cell = strings.ReplaceAll(cell, "<span>&#64;</span>", "")
 
-		if cell == "" || strings.ContainsAny(cell, "|`<>@[]*_~\\\"'$:.\n\r\u202e\u2028\x00") ||
+		if cell == "" || strings.ContainsAny(plainText(cell), "&#;!()|`<>@[]*_~\\\"'$:.\n\r\u202e\u2028\x00") ||
 			!utf8.ValidString(cell) {
 			t.Errorf("the address %q gives the cell %q", bad, cell)
 		}
@@ -233,13 +235,16 @@ func TestCommentKeepsANameInCode(t *testing.T) {
 	u := unit("u1", planreport.StateFailed)
 	u.Name = "@acme/admins"
 
-	const inCode = "<code>&#64;acme/admins</code>"
+	const inCode = "<code><span>&#64;</span>acme/admins</code>"
 
 	got := report(t, u).Comment()
 	if n := strings.Count(got, "acme/admins"); n != 1 || !strings.Contains(got, inCode) {
 		t.Errorf("the name is %d times in the comment, want one time in code:\n%s", n, got)
 	}
 }
+
+// plainText returns the text of cell with no character reference.
+func plainText(cell string) string { return regexp.MustCompile(`&#\d+;`).ReplaceAllString(cell, "") }
 
 // TestCommentFits gives long lists and many rows, and checks the limit, the
 // notices and that no tag is cut.
@@ -259,11 +264,7 @@ func TestCommentFits(t *testing.T) {
 		return u
 	}
 
-	many := make([]planreport.Unit, 0, planreport.MaxUnits)
-	for i := range planreport.MaxUnits {
-		many = append(many, unit(fmt.Sprintf("u%04d", i), planreport.StateChanged))
-	}
-
+	many := manyUnits(planreport.MaxUnits)
 	many[len(many)-1] = unit("u9999", planreport.StateFailed)
 
 	for name, tt := range map[string]struct {
@@ -311,25 +312,35 @@ func TestNewRefuses(t *testing.T) {
 	t.Parallel()
 
 	for name, change := range map[string]func(*planreport.Unit){
-		"no ID":                        func(u *planreport.Unit) { u.ID = "" },
-		"hostile ID":                   func(u *planreport.Unit) { u.ID = "a\nb" },
-		"no name":                      func(u *planreport.Unit) { u.Name = "" },
-		"long name":                    func(u *planreport.Unit) { u.Name = strings.Repeat("a", 513) },
-		"hidden character":             func(u *planreport.Unit) { u.Name = "a\u202eb" },
-		"no state":                     func(u *planreport.Unit) { u.State = "" },
-		"unknown state":                func(u *planreport.Unit) { u.State = "good" },
-		"changed, no list":             func(u *planreport.Unit) { u.Changes = nil },
-		"failed and a list":            func(u *planreport.Unit) { u.State = planreport.StateFailed },
-		"unknown kind":                 func(u *planreport.Unit) { u.Changes[0].Kind = "read" },
-		"no address":                   func(u *planreport.Unit) { u.Changes[0].Address = "" },
-		"long address":                 func(u *planreport.Unit) { u.Changes[0].Address = strings.Repeat("a", 4097) },
-		"approvers of a plan that ran": func(u *planreport.Unit) { u.Approvers = approvers },
-		"no approvers":                 func(u *planreport.Unit) { u.State, u.Changes = planreport.StateNeedsApproval, nil },
-		"no URL":                       func(u *planreport.Unit) { u.URL = "" },
-		"script URL":                   func(u *planreport.Unit) { u.URL = "javascript:alert(1)" },
-		"relative URL":                 func(u *planreport.Unit) { u.URL = "/changes/1" },
-		"URL with a user":              func(u *planreport.Unit) { u.URL = "https://ada@example.com/" },
-		"long URL":                     func(u *planreport.Unit) { u.URL = "https://example.com/" + strings.Repeat("a", 2048) },
+		"no ID":                             func(u *planreport.Unit) { u.ID = "" },
+		"hostile ID":                        func(u *planreport.Unit) { u.ID = "a\nb" },
+		"no name":                           func(u *planreport.Unit) { u.Name = "" },
+		"long name":                         func(u *planreport.Unit) { u.Name = strings.Repeat("a", 513) },
+		"hidden character":                  func(u *planreport.Unit) { u.Name = "a\u202eb" },
+		"no state":                          func(u *planreport.Unit) { u.State = "" },
+		"unknown state":                     func(u *planreport.Unit) { u.State = "good" },
+		"failed and a list":                 func(u *planreport.Unit) { u.State = planreport.StateFailed },
+		"unknown kind":                      func(u *planreport.Unit) { u.Changes[0].Kind = "read" },
+		"no address":                        func(u *planreport.Unit) { u.Changes[0].Address = "" },
+		"long address":                      func(u *planreport.Unit) { u.Changes[0].Address = strings.Repeat("a", 4097) },
+		"approvers of a plan that ran":      func(u *planreport.Unit) { u.Approvers = approvers },
+		"no approvers":                      func(u *planreport.Unit) { u.State, u.Changes = planreport.StateNeedsApproval, nil },
+		"long approvers":                    func(u *planreport.Unit) { needApproval(u, strings.Repeat("a", 81)) },
+		"hidden character in the approvers": func(u *planreport.Unit) { needApproval(u, "a\u202eb") },
+		"approvers that are not UTF-8":      func(u *planreport.Unit) { needApproval(u, "a\xffb") },
+		"name that is not UTF-8":            func(u *planreport.Unit) { u.Name = "a\xffb" },
+		"failed and an approval":            func(u *planreport.Unit) { u.State, u.Changes, u.ApprovalDue = planreport.StateFailed, nil, true },
+		"script URL with a host":            func(u *planreport.Unit) { u.URL = "javascript://example.com/%0aalert(1)" },
+		"URL with no host":                  func(u *planreport.Unit) { u.URL = "https:///x" },
+		"http URL with no host":             func(u *planreport.Unit) { u.URL = "http:///x" },
+		"URL with a fragment":               func(u *planreport.Unit) { u.URL = "https://example.com/#/c/1" },
+		"URL with a space":                  func(u *planreport.Unit) { u.URL = "https://example.com/a b" },
+		"URL with a hidden character":       func(u *planreport.Unit) { u.URL = "http://example.com/\u202ea" },
+		"no URL":                            func(u *planreport.Unit) { u.URL = "" },
+		"script URL":                        func(u *planreport.Unit) { u.URL = "javascript:alert(1)" },
+		"relative URL":                      func(u *planreport.Unit) { u.URL = "/changes/1" },
+		"URL with a user":                   func(u *planreport.Unit) { u.URL = "https://ada@example.com/" },
+		"long URL":                          func(u *planreport.Unit) { u.URL = "https://example.com/" + strings.Repeat("a", 2048) },
 	} {
 		u := unit("u1", planreport.StateChanged)
 		change(&u)
@@ -343,11 +354,109 @@ func TestNewRefuses(t *testing.T) {
 	for name, err := range map[string]error{
 		"two of one ID":  newErr(commit, one, one),
 		"a branch name":  newErr("main", one),
-		"too many units": newErr(commit, make([]planreport.Unit, planreport.MaxUnits+1)...),
+		"too many units": newErr(commit, manyUnits(planreport.MaxUnits+1)...),
 	} {
 		if !errors.Is(err, planreport.ErrInvalid) {
 			t.Errorf("%s: New = %v, want ErrInvalid", name, err)
 		}
+	}
+}
+
+func needApproval(u *planreport.Unit, by string) {
+	u.State, u.Changes, u.Approvers = planreport.StateNeedsApproval, nil, by
+}
+
+func manyUnits(n int) []planreport.Unit {
+	out := make([]planreport.Unit, 0, n)
+	for i := range n {
+		out = append(out, unit(fmt.Sprintf("u%04d", i), planreport.StateChanged))
+	}
+
+	return out
+}
+
+// TestZeroReportFails proves that a report that no constructor made never passes.
+func TestZeroReportFails(t *testing.T) {
+	t.Parallel()
+
+	var r planreport.Report
+
+	if s := r.Summary(); s.State != forge.StatusFailure {
+		t.Errorf("Summary of the zero value = %+v, want a failure", s)
+	}
+
+	if got := r.Comment(); strings.Contains(got, "affected") {
+		t.Errorf("the comment of the zero value is\n%s", got)
+	}
+}
+
+// TestApprovers names the approvers in the check, and in code in the comment.
+func TestApprovers(t *testing.T) {
+	t.Parallel()
+
+	one, two := unit("u1", planreport.StateNeedsApproval), unit("u2", planreport.StateNeedsApproval)
+	one.Approvers = "@acme/admins #12"
+
+	r := report(t, one, two)
+	if s := r.Summary(); s.Description != "2 of 2 wait for a preview approval by @acme/admins #12 and others." {
+		t.Errorf("Description = %q", s.Description)
+	}
+
+	got := r.Comment()
+	n := strings.Count(got, "by <code><span>&#64;</span>acme/admins &#35;12</code>")
+	if n != 2 || strings.Contains(got, "@") {
+		t.Errorf("the approvers are %d times in code, want 2:\n%s", n, got)
+	}
+
+	one.Approvers, two.Approvers = strings.Repeat("a", 80), strings.Repeat("b", 80)
+	if err := forge.ValidateStatus(report(t, one, two).Summary()); err != nil {
+		t.Errorf("ValidateStatus: %v", err)
+	}
+}
+
+// TestResourcesAreNeverHidden has a cell that says so when a list does not fit
+// and when a plan changes no resource.
+func TestResourcesAreNeverHidden(t *testing.T) {
+	t.Parallel()
+
+	long := unit("u1", planreport.StateChanged)
+	long.Changes = []planreport.Change{
+		{Address: strings.Repeat("|", 4096), Kind: reviewrequest.OperationCreate},
+		{Address: "aws_db.prod", Kind: reviewrequest.OperationDelete},
+	}
+
+	if got := report(t, long).Comment(); !strings.Contains(got, "delete <code>aws&#95;db&#46;prod</code>") {
+		t.Errorf("a long address hides the next one:\n%s", got)
+	}
+
+	if got := report(t, long).Comment(); strings.Count(got, "&#124;") != 200 {
+		t.Error("the long address is not cut")
+	}
+
+	if got := report(t, manyUnits(250)...).Comment(); strings.Contains(got, "| - |") ||
+		!strings.Contains(got, "| 1 not shown. Open the details. |") {
+		t.Error("a row with a change and no list does not say so")
+	}
+
+	outputs := unit("u1", planreport.StateChanged)
+	outputs.Changes = nil
+
+	got := report(t, outputs).Comment()
+	if !strings.Contains(got, "| Changes | 0 | 0 | 0 | 0 | No resource changes |") {
+		t.Errorf("the row of a plan that changes only an output is wrong:\n%s", got)
+	}
+}
+
+// TestReportKeepsItsOwnCopy changes the list of the caller after New.
+func TestReportKeepsItsOwnCopy(t *testing.T) {
+	t.Parallel()
+
+	u := unit("u1", planreport.StateChanged)
+	r := report(t, u)
+	u.Changes[0].Address = "other"
+
+	if strings.Contains(r.Comment(), "other") {
+		t.Error("a change after New is in the report")
 	}
 }
 

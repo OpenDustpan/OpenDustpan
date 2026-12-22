@@ -10,7 +10,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -77,13 +76,13 @@ type Unit struct {
 	Name  string
 	State State
 	// Changes are the resources that the plan changes. Only a unit in
-	// StateChanged has them.
+	// StateChanged has them. It has none when only an output changes.
 	Changes []Change
 	// Approvers says who can approve the preview, for example "a person with the
 	// role operator". Only a unit in StateNeedsApproval has it.
 	Approvers string
-	// ApprovalDue is true when the apply waits for an approval. It does not
-	// change the state of a check. The approval blocks the apply.
+	// ApprovalDue is true when the apply waits for an approval. Only a unit in
+	// StateChanged has it. It does not change the state of a check. The approval blocks the apply.
 	ApprovalDue bool
 	// URL is the https or http address of the change order or of the job.
 	URL string
@@ -149,22 +148,27 @@ func (u *Unit) check() error {
 			ErrInvalid, u.ID, maxNameBytes)
 	}
 
-	if u.stateText() == "" {
+	if u.stateText("") == "" {
 		return fmt.Errorf("%w: the state %q of the unit %q is not known", ErrInvalid, u.State, u.ID)
-	}
-
-	if (u.State == StateChanged) != (len(u.Changes) > 0) {
-		return fmt.Errorf(
-			"%w: the unit %q has %d changes, and its state is %s",
-			ErrInvalid,
-			u.ID,
-			len(u.Changes),
-			u.State,
-		)
 	}
 
 	if err := u.checkApprovers(); err != nil {
 		return err
+	}
+
+	if err := u.checkChanges(); err != nil {
+		return err
+	}
+
+	return checkURL(u.URL)
+}
+
+// checkChanges returns an error that wraps ErrInvalid for changes that do not fit
+// the state. A plan can change only an output, so StateChanged needs no resource.
+func (u *Unit) checkChanges() error {
+	if u.State != StateChanged && (len(u.Changes) > 0 || u.ApprovalDue) {
+		return fmt.Errorf("%w: the unit %q has changes or an approval that is due, and its state is %s",
+			ErrInvalid, u.ID, u.State)
 	}
 
 	for i := range u.Changes {
@@ -173,7 +177,7 @@ func (u *Unit) check() error {
 		}
 	}
 
-	return checkURL(u.URL)
+	return nil
 }
 
 // checkApprovers returns an error that wraps ErrInvalid for a unit that needs an
@@ -207,13 +211,22 @@ func (c Change) check() error {
 }
 
 // checkURL refuses an address that is not a plain web address. A script address
-// or an address with a password never becomes a link.
+// or an address with a password never becomes a link. The rules for an https
+// address are the rules of forge.ValidateStatus.
 func checkURL(raw string) error {
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil ||
-		len(raw) > forge.MaxStatusURLBytes {
-		return fmt.Errorf("%w: the address of a unit must be an https or http address with a host and no user name",
-			ErrInvalid)
+	if raw == "" {
+		return fmt.Errorf("%w: a unit needs an address", ErrInvalid)
+	}
+
+	target := raw
+	if rest, ok := strings.CutPrefix(raw, "http://"); ok {
+		target = "https://" + rest
+	}
+
+	probe := forge.Status{State: forge.StatusPending, Context: SummaryContext, Description: "", TargetURL: target}
+	if err := forge.ValidateStatus(probe); err != nil {
+		return fmt.Errorf("%w: the address of a unit must be an https or http address with a host, "+
+			"no user name and no fragment: %w", ErrInvalid, err)
 	}
 
 	return nil
@@ -221,12 +234,17 @@ func checkURL(raw string) error {
 
 // Summary returns the summary check. It is pending while a plan runs or waits for
 // a preview approval, also when another plan failed. Then it is a failure when a
-// plan failed or is missing. Else it is a success.
+// plan failed or is missing. Else it is a success. The zero value of Report is a
+// failure.
 func (r *Report) Summary() forge.Status {
 	t := r.tally()
-	s := forge.Status{State: forge.StatusSuccess, Context: SummaryContext, Description: r.headline(), TargetURL: ""}
+	s := forge.Status{
+		State: forge.StatusSuccess, Context: SummaryContext, Description: r.headline(t.approvers), TargetURL: "",
+	}
 
 	switch {
+	case r.commit == "":
+		s.State = forge.StatusFailure
 	case t.waiting+t.running > 0:
 		s.State = forge.StatusPending
 	case t.bad == 1:
@@ -249,12 +267,12 @@ func (r *Report) UnitChecks() []forge.Status {
 		u := &r.units[i]
 		s := forge.Status{
 			State: u.status(), Context: SummaryContext + "/" + u.ID,
-			Description: fitDescription("", u.Name, ": "+u.stateText()), TargetURL: "",
+			Description: fitDescription("", u.Name, ": "+u.stateText(u.Approvers)), TargetURL: "",
 		}
 
 		// The Git host takes only an https address in a check. The comment has the
 		// link for a server with http.
-		if strings.HasPrefix(u.URL, "https://") {
+		if !strings.HasPrefix(u.URL, "http://") {
 			s.TargetURL = u.URL
 		}
 
@@ -270,10 +288,12 @@ type tally struct {
 	// approvers says who can approve the first unit that waits, and firstBad is
 	// the name of the first unit with no good plan.
 	approvers, firstBad string
+	// moreApprovers is true when the units that wait have different approvers.
+	moreApprovers bool
 }
 
 func (r *Report) tally() tally {
-	t := tally{running: 0, waiting: 0, bad: 0, approvers: "", firstBad: ""}
+	t := tally{running: 0, waiting: 0, bad: 0, approvers: "", firstBad: "", moreApprovers: false}
 
 	for i := range r.units {
 		u := &r.units[i]
@@ -281,6 +301,7 @@ func (r *Report) tally() tally {
 		switch {
 		case u.State == StateNeedsApproval:
 			t.approvers = cmp.Or(t.approvers, u.Approvers)
+			t.moreApprovers = t.moreApprovers || t.approvers != u.Approvers
 			t.waiting++
 		case u.status() == forge.StatusPending:
 			t.running++
@@ -295,13 +316,17 @@ func (r *Report) tally() tally {
 }
 
 // headline is the result in at most the bytes of a description, with no name of
-// a unit. Approvers is a text of the server.
-func (r *Report) headline() string {
+// a unit. approvers says who can approve the first unit that waits.
+func (r *Report) headline(approvers string) string {
 	t := r.tally()
 
 	switch {
+	case r.commit == "":
+		return "The server has no result."
+	case t.moreApprovers:
+		return fmt.Sprintf("%d of %d wait for a preview approval by %s and others.", t.waiting, len(r.units), approvers)
 	case t.waiting > 0:
-		return fmt.Sprintf("%d of %d wait for a preview approval by %s.", t.waiting, len(r.units), t.approvers)
+		return fmt.Sprintf("%d of %d wait for a preview approval by %s.", t.waiting, len(r.units), approvers)
 	case t.running > 0:
 		return fmt.Sprintf("%d of %d plans still run.", t.running, len(r.units))
 	case t.bad > 0:
@@ -351,7 +376,8 @@ func cutText(s string, n int) string {
 }
 
 // stateText is the state as a person reads it, or empty for an unknown state.
-func (u *Unit) stateText() string {
+// approvers is u.Approvers, or its encoded form for a comment.
+func (u *Unit) stateText(approvers string) string {
 	switch u.State {
 	case StateRunning:
 		return "the plan runs"
@@ -364,7 +390,7 @@ func (u *Unit) stateText() string {
 	case StateMissing:
 		return "no plan started"
 	case StateNeedsApproval:
-		return "waits for a preview approval by " + u.Approvers
+		return "waits for a preview approval by " + approvers
 	default:
 		return ""
 	}

@@ -12,13 +12,15 @@ import (
 )
 
 const (
-	tableHead  = "| Stack or workspace | Plan | Create | Update | Replace | Delete | Resources | Details |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n"
-	listOpen   = "<details><summary>Show</summary>"
-	listClose  = "</details>"
-	noList     = "-"
-	shortSHA   = 12
-	moreFormat = "<br>and %d more. Open the details."
-	rowsFormat = "\n%d more stacks and workspaces are not in this table, because the comment is too long.\n"
+	tableHead = "| Stack or workspace | Plan | Create | Update | Replace | Delete | Resources | Details |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+	listOpen  = "<details><summary>Show</summary>"
+	listClose = "</details>"
+	noList    = "-"
+	shortSHA  = 12
+	// maxShownAddress is the most bytes of an address in the comment.
+	maxShownAddress = 200
+	moreFormat      = "<br>and %d more. Open the details."
+	rowsFormat      = "\n%d more stacks and workspaces are not in this table, because the comment is too long.\n"
 	// reservedBytes keeps room for the notice of the rows that do not fit.
 	reservedBytes = 200
 )
@@ -34,7 +36,7 @@ func (r *Report) Comment() string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "### Plans of %s\n\n", code(cutText(r.commit, shortSHA)))
-	fmt.Fprintf(&b, "%s\n\n", escape(r.headline()))
+	fmt.Fprintf(&b, "%s\n\n", r.headline(code(r.tally().approvers)))
 
 	if len(r.units) == 0 {
 		return b.String()
@@ -49,7 +51,7 @@ func (r *Report) Comment() string {
 		// Each row gets an equal part of the room that is left, so that one long
 		// list does not hide the lists of the other units.
 		list := shown[i].unit.resourceList(room / (len(shown) - i))
-		room -= len(list) - len(noList)
+		room -= len(list) - len(shown[i].unit.shortList())
 
 		b.WriteString(shown[i].before + list + shown[i].after)
 	}
@@ -87,7 +89,7 @@ func (r *Report) rows() []row {
 // room that they leave.
 func fitRows(rows []row, room int) ([]row, int) {
 	for i := range rows {
-		n := len(rows[i].before) + len(noList) + len(rows[i].after)
+		n := len(rows[i].before) + len(rows[i].unit.shortList()) + len(rows[i].after)
 		if n > room {
 			return rows[:i], room
 		}
@@ -100,7 +102,7 @@ func fitRows(rows []row, room int) ([]row, int) {
 
 // row returns the line of u.
 func (u *Unit) row() row {
-	state := escape(sentence(u.stateText()))
+	state := sentence(u.stateText(code(u.Approvers)))
 	if u.ApprovalDue {
 		state += ". Waits for an approval"
 	}
@@ -127,11 +129,25 @@ func (u *Unit) counts() string {
 	return fmt.Sprintf("%d | %d | %d | %d", n["create"], n["update"], n["replace"], n["delete"])
 }
 
-// resourceList returns the changed resources in at most room bytes more than
-// noList, or noList when there are none or when not one fits.
-func (u *Unit) resourceList(room int) string {
-	if len(u.Changes) == 0 {
+// shortList is the cell of the resources with no list. It never hides that there
+// are resources.
+func (u *Unit) shortList() string {
+	switch {
+	case len(u.Changes) > 0:
+		return fmt.Sprintf("%d not shown. Open the details.", len(u.Changes))
+	case u.State == StateChanged:
+		return "No resource changes"
+	default:
 		return noList
+	}
+}
+
+// resourceList returns the changed resources in at most room bytes more than
+// shortList, or shortList when there are none or when not one fits.
+func (u *Unit) resourceList(room int) string {
+	short := u.shortList()
+	if len(u.Changes) == 0 {
+		return short
 	}
 
 	var b strings.Builder
@@ -141,10 +157,10 @@ func (u *Unit) resourceList(room int) string {
 	reserve := len(listClose) + len(moreFormat) + len(strconv.Itoa(len(u.Changes)))
 
 	for i := range u.Changes {
-		line := "<br>" + kindWord(u.Changes[i].Kind) + " " + code(u.Changes[i].Address)
-		if b.Len()+len(line)+reserve > room+len(noList) {
+		line := "<br>" + kindWord(u.Changes[i].Kind) + " " + code(shortAddress(u.Changes[i].Address))
+		if b.Len()+len(line)+reserve > room+len(short) {
 			if i == 0 {
-				return noList
+				return short
 			}
 
 			fmt.Fprintf(&b, moreFormat, len(u.Changes)-i)
@@ -163,9 +179,21 @@ func (u *Unit) resourceList(room int) string {
 // sentence returns s with a capital first letter. s is a text of this package.
 func sentence(s string) string { return strings.ToUpper(s[:1]) + s[1:] }
 
+// shortAddress cuts a long address, so that it does not take the room of others.
+func shortAddress(s string) string {
+	if len(s) <= maxShownAddress {
+		return s
+	}
+
+	return cutText(s, maxShownAddress) + ellipsis
+}
+
 // code returns s as code. A Git host makes no mention and no reference to an
-// issue inside code.
-func code(s string) string { return "<code>" + escape(s) + "</code>" }
+// issue inside code. It still makes a link of a mail address, because it decodes
+// the text first. The element around "@" stops that.
+func code(s string) string {
+	return "<code>" + strings.ReplaceAll(escape(s), "&#64;", "<span>&#64;</span>") + "</code>"
+}
 
 // escape returns s as text that is safe in Markdown, in a table cell and in an
 // HTML attribute. Letters and digits of ASCII, the space, "/" and "-" stay. Each
