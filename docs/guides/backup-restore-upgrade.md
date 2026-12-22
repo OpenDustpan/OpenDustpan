@@ -94,9 +94,9 @@ Check a backup with the check command. It asks the server to check the backup in
 opendustpan backup check --server https://dustpan.example --ca-file ca.pem --backup bkp-aaa
 ```
 
-The command takes only `--server`, `--ca-file` and `--backup`. A complete backup prints `backup bkp-aaa is complete` and exits with status 0. A broken backup exits with status 1 and names the first missing object by key, or the total that does not match.
+The command takes only `--server`, `--ca-file` and `--backup`. A complete backup prints `backup bkp-aaa is complete` and exits with status 0. A broken backup exits with status 1 and names the first missing object by key, or the total that does not match. The error tells you to run `opendustpan backup`, which makes a new backup.
 
-`backup check` checks only a backup that this installation made: it reads the record of the backup in the database. A backup that you copied to the target of another installation has no record there, and `backup check` answers `404 Not Found: backup not found`. To check such a backup, run `opendustpan restore --backup <id> --check-only`. It runs the same checks on the target and changes no data.
+`backup check` checks only a backup that this installation made: it reads the record of the backup in the database. A backup that you copied to the target of another installation has no record there, and `backup check` answers `404 Not Found: backup not found`. The error then tells you to set `--backup` to an ID that `opendustpan backup` printed. To check such a backup, run `opendustpan restore --backup <id> --check-only`. It runs the same checks on the target and changes no data.
 
 The backup report and `backup check` print the count as `claim expiries: N`.
 A failed check prints the line before the error.
