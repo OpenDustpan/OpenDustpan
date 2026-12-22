@@ -3,6 +3,7 @@ package servertest_test
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"runtime"
 	"slices"
@@ -39,25 +40,6 @@ type commitLoser struct {
 
 var _ pgx.QueryTracer = (*commitLoser)(nil)
 
-// arm loses the answer of commit n of the next request, counted from 1.
-func (l *commitLoser) arm(n int) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	l.left = n
-}
-
-// disarm stops the count and reports whether a commit lost its answer.
-func (l *commitLoser) disarm() bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	fired := l.left == 0
-	l.left = 0
-
-	return fired
-}
-
 // TraceQueryStart implements pgx.QueryTracer.
 func (l *commitLoser) TraceQueryStart(
 	ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData,
@@ -83,6 +65,25 @@ func (l *commitLoser) TraceQueryStart(
 
 // TraceQueryEnd implements pgx.QueryTracer.
 func (*commitLoser) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// arm loses the answer of commit n of the next request, counted from 1.
+func (l *commitLoser) arm(n int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.left = n
+}
+
+// disarm stops the count and reports whether a commit lost its answer.
+func (l *commitLoser) disarm() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	fired := l.left == 0
+	l.left = 0
+
+	return fired
+}
 
 // servesRequest reports whether the calling goroutine serves an HTTP request.
 func servesRequest() bool {
@@ -216,9 +217,9 @@ func tofuLock(id string) string {
 		`"Created":"2026-10-13T00:00:00Z","Path":""}`
 }
 
-// tfeRequest returns a request of the TFE-compatible API.
-func tfeRequest(method, path, body string) wireRequest {
-	return wireRequest{method: method, path: path, auth: "Bearer " + servertest.Token, body: body, agent: ""}
+// tfeRequest returns a POST of the TFE-compatible API.
+func tfeRequest(path, body string) wireRequest {
+	return wireRequest{method: http.MethodPost, path: path, auth: "Bearer " + servertest.Token, body: body, agent: ""}
 }
 
 // updateRequest returns a request with the lease token of a running update.
@@ -261,59 +262,127 @@ func TestLostCommitAnswer(t *testing.T) {
 	}
 }
 
+// lostTally counts the answers of one write over its lost commits.
+type lostTally struct {
+	unavailable int
+	refused     int
+}
+
 // loseEachCommit runs the write once for each of its commits.
 func loseEachCommit(t *testing.T, write lostWrite) {
 	t.Helper()
 
 	lab := newLostLab(t)
-	unavailable, refused := 0, 0
+	tally := lostTally{unavailable: 0, refused: 0}
 
-	for n := 1; ; n++ {
-		if n > maxLostCommits {
-			t.Fatalf("the request commits more than %d times", maxLostCommits)
-		}
-
-		q := write.prepare(lab)
-
-		lab.loser.arm(n)
-		status, answer := lab.do(q)
-
-		if !lab.loser.disarm() {
-			if status != write.success {
-				t.Fatalf("with no fault: %d %s, want %d", status, answer, write.success)
-			}
-
-			break
-		}
-
-		switch status {
-		case http.StatusServiceUnavailable:
-			unavailable++
-		case write.success:
-		default:
-			t.Fatalf("commit %d lost: %d %s, want 503 or %d", n, status, answer, write.success)
-		}
-
-		repeat, answer := lab.do(q)
-		if repeat != write.success && (write.refused == 0 || repeat != write.refused) {
-			t.Fatalf("commit %d lost, repeat: %d %s, want %d", n, repeat, answer, write.success)
-		}
-
-		if repeat == write.refused {
-			refused++
-		}
-
-		t.Logf("commit %d lost: %d, repeat: %d", n, status, repeat)
-		write.next(lab, q)
+	n := 1
+	for ; n <= maxLostCommits && loseCommit(lab, write, n, &tally); n++ {
 	}
 
-	if unavailable == 0 {
+	if n > maxLostCommits {
+		t.Fatalf("the request commits more than %d times", maxLostCommits)
+	}
+
+	if tally.unavailable == 0 {
 		t.Error("no lost commit gave 503: the test lost no commit of the write itself")
 	}
 
-	if write.refused != 0 && refused == 0 {
+	if write.refused != 0 && tally.refused == 0 {
 		t.Errorf("no repeat gave %d: remove the exception from the table and from the guide", write.refused)
 	}
+}
+
+// loseCommit runs the write on a new unit and loses the answer of its commit
+// n. It then repeats the write and runs the next command. It returns false when
+// the write has fewer than n commits, so that no fault occurred.
+func loseCommit(lab *lostLab, write lostWrite, n int, tally *lostTally) bool {
+	lab.t.Helper()
+
+	q := write.prepare(lab)
+
+	lab.loser.arm(n)
+	status, answer := lab.do(q)
+
+	if !lab.loser.disarm() {
+		if status != write.success {
+			lab.t.Fatalf("with no fault: %d %s, want %d", status, answer, write.success)
+		}
+
+		return false
+	}
+
+	if status == http.StatusServiceUnavailable {
+		tally.unavailable++
+	} else if status != write.success {
+		lab.t.Fatalf("commit %d lost: %d %s, want 503 or %d", n, status, answer, write.success)
+	}
+
+	repeat, answer := lab.do(q)
+	if repeat != write.success && (write.refused == 0 || repeat != write.refused) {
+		lab.t.Fatalf("commit %d lost, repeat: %d %s, want %d", n, repeat, answer, write.success)
+	}
+
+	if repeat == write.refused {
+		tally.refused++
+	}
+
+	lab.t.Logf("commit %d lost: %d, repeat: %d", n, status, repeat)
+	write.next(lab, q)
+
+	return true
+}
+
+// TestRepeatedStateWriteAddsNoRow sends the same state write of the HTTP
+// backend two times with no fault. The repeat succeeds, and the database gets
+// no second version, audit entry or notification for it.
+func TestRepeatedStateWriteAddsNoRow(t *testing.T) {
+	t.Parallel()
+
+	lab := newLostLab(t)
+	name := lab.freshWorkspace()
+	lab.want(tofuRequest("LOCK", name, "", servertest.Token, tofuLock("first")), http.StatusOK)
+
+	write := tofuRequest(http.MethodPost, name, "?ID=first", servertest.Token, firstState)
+	before := lab.writeRows()
+
+	lab.want(write, http.StatusOK)
+
+	after := lab.writeRows()
+	if after.versions != before.versions+1 {
+		t.Fatalf("the first write: %+v, then %+v, want one more version", before, after)
+	}
+
+	lab.want(write, http.StatusOK)
+
+	if got := lab.writeRows(); got != after {
+		t.Fatalf("the repeat: %+v, then %+v, want no new row", after, got)
+	}
+}
+
+// writeRows counts the rows that a state write can add.
+type writeRows struct {
+	versions, audits, notifications int
+}
+
+// writeRows reads the counts from the database.
+func (l *lostLab) writeRows() writeRows {
+	l.t.Helper()
+
+	conn, err := pgx.Connect(l.t.Context(), l.cluster.SchemaURL())
+	if err != nil {
+		l.t.Fatalf("connect: %v", err)
+	}
+
+	var rows writeRows
+
+	err = conn.QueryRow(l.t.Context(), `SELECT (SELECT count(*) FROM state_versions),
+		(SELECT count(*) FROM audit_entries), (SELECT count(*) FROM notification_deliveries)`).
+		Scan(&rows.versions, &rows.audits, &rows.notifications)
+	if err = errors.Join(err, conn.Close(l.t.Context())); err != nil {
+		l.t.Fatalf("count the rows: %v", err)
+	}
+
+	return rows
 }
 
 // updatePathOf returns the update path of the stack of the lab.
@@ -321,9 +390,9 @@ func (l *lostLab) updatePathOf() string {
 	return "/api/stacks/acme/web/" + l.stack + "/update"
 }
 
-// pulumiRequest returns a request with the token of the user.
-func pulumiRequest(method, path, body string) wireRequest {
-	return wireRequest{method: method, path: path, auth: "token " + servertest.Token, body: body, agent: ""}
+// pulumiRequest returns a POST with the token of the user.
+func pulumiRequest(path, body string) wireRequest {
+	return wireRequest{method: http.MethodPost, path: path, auth: "token " + servertest.Token, body: body, agent: ""}
 }
 
 // wholeUpdate runs one update from the start to the end.
@@ -376,9 +445,9 @@ func startJournal(l *lostLab) updateRun {
 		UpdateID string `json:"updateID"`
 	}
 
-	l.decode(l.want(pulumiRequest(http.MethodPost, l.updatePathOf(), "{}"), http.StatusOK), &created)
+	l.decode(l.want(pulumiRequest(l.updatePathOf(), "{}"), http.StatusOK), &created)
 
-	start := pulumiRequest(http.MethodPost, l.updatePathOf()+"/"+created.UpdateID, `{"journalVersion":2}`)
+	start := pulumiRequest(l.updatePathOf()+"/"+created.UpdateID, `{"journalVersion":2}`)
 	start.agent = journalAgent
 
 	var started struct {
@@ -405,7 +474,7 @@ func pulumiWrites() []lostWrite {
 			prepare: func(l *lostLab) wireRequest {
 				l.stack = l.nextName()
 
-				return pulumiRequest(http.MethodPost, "/api/stacks/acme/web", `{"stackName":"`+l.stack+`"}`)
+				return pulumiRequest("/api/stacks/acme/web", `{"stackName":"`+l.stack+`"}`)
 			},
 			success: http.StatusOK, refused: http.StatusConflict,
 			next: func(l *lostLab, _ wireRequest) { wholeUpdate(l) },
@@ -415,7 +484,7 @@ func pulumiWrites() []lostWrite {
 			prepare: func(l *lostLab) wireRequest {
 				l.freshStack()
 
-				return pulumiRequest(http.MethodPost, l.updatePathOf(), "{}")
+				return pulumiRequest(l.updatePathOf(), "{}")
 			},
 			success: http.StatusOK, refused: 0,
 			next: func(l *lostLab, _ wireRequest) { wholeUpdate(l) },
@@ -431,13 +500,13 @@ func pulumiWrites() []lostWrite {
 					UpdateID string `json:"updateID"`
 				}
 
-				l.decode(l.want(pulumiRequest(http.MethodPost, l.updatePathOf(), "{}"), http.StatusOK), &created)
+				l.decode(l.want(pulumiRequest(l.updatePathOf(), "{}"), http.StatusOK), &created)
 
-				return pulumiRequest(http.MethodPost, l.updatePathOf()+"/"+created.UpdateID, "{}")
+				return pulumiRequest(l.updatePathOf()+"/"+created.UpdateID, "{}")
 			},
 			success: http.StatusOK, refused: http.StatusConflict,
 			next: func(l *lostLab, q wireRequest) {
-				l.want(pulumiRequest(http.MethodPost, q.path+"/cancel", ""), http.StatusOK)
+				l.want(pulumiRequest(q.path+"/cancel", ""), http.StatusOK)
 				wholeUpdate(l)
 			},
 		},
@@ -529,7 +598,7 @@ func (l *lostLab) actionPath(action string) string {
 
 // declareState returns the declaration of the first state version.
 func declareState(l *lostLab) wireRequest {
-	return tfeRequest(http.MethodPost, "/api/v2/workspaces/"+l.workspace+"/state-versions",
+	return tfeRequest("/api/v2/workspaces/"+l.workspace+"/state-versions",
 		`{"data":{"attributes":{"serial":1,"lineage":"round-trips","md5":"`+stateSums()[0]+`"}}}`)
 }
 
@@ -548,11 +617,11 @@ func tfeWrites() []lostWrite {
 			prepare: func(l *lostLab) wireRequest {
 				l.freshWorkspace()
 
-				return tfeRequest(http.MethodPost, l.actionPath("lock"), `{"reason":"run"}`)
+				return tfeRequest(l.actionPath("lock"), `{"reason":"run"}`)
 			},
 			success: http.StatusOK, refused: http.StatusConflict,
 			next: func(l *lostLab, _ wireRequest) {
-				l.want(tfeRequest(http.MethodPost, l.actionPath("force-unlock"), ""), http.StatusOK)
+				l.want(tfeRequest(l.actionPath("force-unlock"), ""), http.StatusOK)
 				wholeRun(l)
 			},
 		},
@@ -562,7 +631,7 @@ func tfeWrites() []lostWrite {
 				l.freshWorkspace()
 				l.lock()
 
-				return tfeRequest(http.MethodPost, l.actionPath("unlock"), "")
+				return tfeRequest(l.actionPath("unlock"), "")
 			},
 			success: http.StatusOK, refused: 0,
 			next: func(l *lostLab, _ wireRequest) { wholeRun(l) },
@@ -573,7 +642,7 @@ func tfeWrites() []lostWrite {
 				l.freshWorkspace()
 				l.lock()
 
-				q := tfeRequest(http.MethodPost, l.actionPath("force-unlock"), "")
+				q := tfeRequest(l.actionPath("force-unlock"), "")
 				q.auth = "Bearer " + otherToken
 
 				return q
@@ -581,7 +650,7 @@ func tfeWrites() []lostWrite {
 			success: http.StatusOK, refused: 0,
 			next: func(l *lostLab, _ wireRequest) {
 				// The holder learns that another principal broke the lock.
-				l.want(tfeRequest(http.MethodPost, l.actionPath("unlock"), ""), http.StatusConflict)
+				l.want(tfeRequest(l.actionPath("unlock"), ""), http.StatusConflict)
 				wholeRun(l)
 			},
 		},

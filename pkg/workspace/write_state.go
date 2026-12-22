@@ -350,10 +350,10 @@ func (s *Service) finalizeStream(ctx context.Context, sw *streamWrite, sv StateV
 // nothing. When the current version is the one that the same write made, the
 // client has what it asked for, so repeatedWrite returns that version and true.
 // Any other refusal stays: it returns false also when it cannot read the
-// current version.
+// current version, and the version that it then returns has no meaning.
 func (s *Service) repeatedWrite(ctx context.Context, sv StateVersion, refused error) (StateVersion, bool) {
 	if !errors.Is(refused, ErrStaleSerial) {
-		return StateVersion{}, false
+		return sv, false
 	}
 
 	current, err := s.states.CurrentStateVersion(ctx, sv.Workspace)
@@ -361,7 +361,7 @@ func (s *Service) repeatedWrite(ctx context.Context, sv StateVersion, refused er
 		s.logger.WarnContext(ctx, "read the current state to compare a repeated write",
 			slog.String("workspace", sv.Workspace.String()), slog.String("error", err.Error()))
 
-		return StateVersion{}, false
+		return sv, false
 	}
 
 	return current, sv.repeats(current)

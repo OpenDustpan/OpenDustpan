@@ -17,6 +17,7 @@ func TestStateVersionRepeats(t *testing.T) {
 		return sv
 	}
 
+	none := UploadReceipt{MD5: [16]byte{}, Size: 0}
 	first := version("lock-1", "alice", receipt)
 
 	newer, foreign := first, first
@@ -46,7 +47,7 @@ func TestStateVersionRepeats(t *testing.T) {
 		},
 		{
 			name: "a current version with no receipt",
-			sent: version("lock-1", "alice", UploadReceipt{}), current: version("lock-1", "alice", UploadReceipt{}),
+			sent: version("lock-1", "alice", none), current: version("lock-1", "alice", none),
 			want: false,
 		},
 	}

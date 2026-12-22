@@ -1,6 +1,7 @@
 package workspace_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5" //nolint:gosec // The test checks the MD5 the service records, which the protocol names.
 	"encoding/hex"
@@ -219,17 +220,7 @@ func TestWriteStateRepeated(t *testing.T) {
 
 			f := lockedFixture(t)
 
-			write := func(holder, lock, body string) (workspace.StateVersion, error) {
-				return f.svc.WriteState(
-					t.Context(),
-					f.ws.ID,
-					workspace.StreamInput{Holder: holder, LockID: lock, MD5: "", ExpectCurrent: nil},
-					streamAuthority(noOverrides(), nil),
-					strings.NewReader(body),
-				)
-			}
-
-			first, err := write("alice", "lock-1", doc)
+			first, err := writeAs(t, f, "alice", "lock-1", doc)
 			if err != nil {
 				t.Fatalf("first write: %v", err)
 			}
@@ -238,26 +229,55 @@ func TestWriteStateRepeated(t *testing.T) {
 				tc.between(t, f)
 			}
 
-			again, err := write(tc.holder, tc.lock, tc.doc)
+			again, err := writeAs(t, f, tc.holder, tc.lock, tc.doc)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("second write: err = %v, want %v", err, tc.want)
 			}
 
-			if tc.want == nil && (again.ID != first.ID || string(again.Outputs) != string(first.Outputs)) {
+			if tc.want == nil && (again.ID != first.ID || !bytes.Equal(again.Outputs, first.Outputs)) {
 				t.Fatalf("second write = %s %s, want %s %s", again.ID, again.Outputs, first.ID, first.Outputs)
 			}
 
-			current, err := f.svc.Current(t.Context(), f.ws.ID)
-			if err != nil {
-				t.Fatalf("current: %v", err)
-			}
-
-			if current.ID != first.ID {
-				t.Fatalf("current = %s, want %s", current.ID, first.ID)
-			}
-
+			assertOnlyVersion(t, f, first.ID)
 			assertNoOrphanBlobs(t, f)
 		})
+	}
+}
+
+// writeAs streams body as a state write of holder under the lock.
+func writeAs(t *testing.T, f fixture, holder, lock, body string) (workspace.StateVersion, error) {
+	t.Helper()
+
+	return f.svc.WriteState(
+		t.Context(),
+		f.ws.ID,
+		workspace.StreamInput{Holder: holder, LockID: lock, MD5: "", ExpectCurrent: nil},
+		streamAuthority(noOverrides(), nil),
+		strings.NewReader(body),
+	)
+}
+
+// assertOnlyVersion checks that id is the current version, and that no other
+// version was finalized.
+func assertOnlyVersion(t *testing.T, f fixture, id workspace.StateVersionID) {
+	t.Helper()
+
+	current, err := f.svc.Current(t.Context(), f.ws.ID)
+	if err != nil {
+		t.Fatalf("current: %v", err)
+	}
+
+	if current.ID != id {
+		t.Fatalf("current = %s, want %s", current.ID, id)
+	}
+
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+
+	for other := range f.store.versions {
+		if other != id && f.store.versions[other].Status == workspace.StatusFinalized {
+			t.Fatalf("version %s is finalized beside %s", other, id)
+		}
 	}
 }
 
