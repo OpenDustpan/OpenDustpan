@@ -101,6 +101,8 @@ func strictClaimOpenTofu(t *testing.T, env *e2e.Env, cli e2e.Install) {
 	c, credC := nextJobToken(ctx, t, env, "builder-3")
 	storeClaimPlan(ctx, t, c, display)
 	claim := run.register(t, c.job, credC.Token, "terraform_data.a")
+	// Only a job that passed the apply decision writes state.
+	env.PassApplyOfJob(ctx, t, c.job)
 
 	tofu("apply", "-input=false", "-no-color", "saved.tfplan")
 
