@@ -736,24 +736,35 @@ func TestMigrationKeepsTheMarksOfAnotherWriter(t *testing.T) {
 func TestMigrationKeepsALaterChange(t *testing.T) {
 	t.Parallel()
 
-	for _, state := range []audit.ChainState{audit.ChainStateOn, audit.ChainStateOff} {
+	bob := recordOf(audit.ChainStateOn, 9)
+	bob.ChangedBy = "bob"
+	bobOff := bob
+	bobOff.State = audit.ChainStateOff
+
+	tests := map[audit.ChainState]struct {
+		later audit.ChainRecord
+		// from reports whether the later change ends before the write that
+		// finds rec.
+		from func(rec audit.ChainRecord) bool
+	}{
+		// To on, the first write comes before the entries, so the later change
+		// ends before the second one.
+		audit.ChainStateOn: {bobOff, func(rec audit.ChainRecord) bool {
+			return rec.State == audit.ChainStateOn && rec.ChangedBy == "alice"
+		}},
+		audit.ChainStateOff: {bob, func(audit.ChainRecord) bool { return true }},
+	}
+
+	for state, tc := range tests {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
 
 			f := newFakeChain()
 			f.put(walkEntry(1))
 
-			later := recordOf(audit.ChainStateOff, 9)
-			if state == audit.ChainStateOff {
-				later = recordOf(audit.ChainStateOn, 9)
-			}
-
-			later.ChangedBy = "bob"
-
 			f.beforeSwap = func() {
-				// To on, the first write comes before the entries.
-				if state == audit.ChainStateOff || f.rec.State == audit.ChainStateOn && f.rec.ChangedBy == "alice" {
-					f.rec = later
+				if tc.from(f.rec) {
+					f.rec = tc.later
 				}
 			}
 
@@ -765,8 +776,8 @@ func TestMigrationKeepsALaterChange(t *testing.T) {
 				t.Errorf("migrate after a later change: err = %v, want ErrChainRecordChanged", err)
 			}
 
-			if f.rec != later {
-				t.Fatalf("record after the old migration = %+v, want the later change %+v", f.rec, later)
+			if f.rec != tc.later {
+				t.Fatalf("record after the old migration = %+v, want the later change %+v", f.rec, tc.later)
 			}
 		})
 	}
