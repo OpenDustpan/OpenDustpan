@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -92,9 +93,11 @@ func realRunnerTofuPlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string)
 	modules := newHeldModule(t)
 
 	cfg := e2e.MachineRunnerConfig{
-		Launcher: bin, CLI: cli, SecretsDir: memoryDir,
-		CodeDir: realRunCode(t, modules.url()),
-		Join:    e2e.RunnerJoin{Namespace: e2e.Namespace, Pool: poolID, Name: "host-1", Labels: nil, Isolation: ""},
+		Launcher:   func(args, env []string) *exec.Cmd { return process(bin, args, env) },
+		CLI:        cli,
+		SecretsDir: memoryDir,
+		CodeDir:    realRunCode(t, modules.url()),
+		Join:       e2e.RunnerJoin{Namespace: e2e.Namespace, Pool: poolID, Name: "host-1", Labels: nil, Isolation: ""},
 	}
 
 	// The job that no runner can take starts first, so it is the oldest one

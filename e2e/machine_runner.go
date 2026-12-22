@@ -48,8 +48,9 @@ const noExitCode = -1
 
 // MachineRunnerConfig is the configuration of a MachineRunner.
 type MachineRunnerConfig struct {
-	// Launcher is the path of the dustpan-launcher binary.
-	Launcher string
+	// Launcher returns the command of the dustpan-launcher binary with the
+	// arguments args and the environment env. The command does not run yet.
+	Launcher func(args, env []string) *exec.Cmd
 	// SecretsDir is a directory on a memory-backed volume. Each claim gets a
 	// directory of its own in it, which goes away with the claim.
 	SecretsDir string
@@ -411,18 +412,17 @@ func (*processSandboxOf[H]) Check(context.Context) error { return nil }
 
 // Start implements runner.Sandbox. The handoff token goes to the launcher on
 // the pipe of file descriptor 3.
-func (s *processSandboxOf[H]) Start(ctx context.Context, spec runner.SandboxSpec, handoff io.Reader) (H, error) {
+//
+// The end of the context does not kill the launcher: stopWithClaim interrupts
+// it, so that the launcher stops its step and reports to the server.
+func (s *processSandboxOf[H]) Start(_ context.Context, spec runner.SandboxSpec, handoff io.Reader) (H, error) {
 	var none H
 
-	// The end of ctx does not kill the launcher: stopWithClaim interrupts it, so
-	// that the launcher stops its step and reports to the server.
-	//nolint:gosec // The test runs the launcher that it built.
-	cmd := exec.CommandContext(context.WithoutCancel(ctx), s.m.cfg.Launcher, spec.Args[1:]...)
-	cmd.Stdout, cmd.Stderr = s.m, s.m
-	cmd.Env = append([]string{
+	cmd := s.m.cfg.Launcher(spec.Args[1:], append([]string{
 		"PATH=" + s.m.tools + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"SSL_CERT_FILE=" + s.m.runner.env.CABundle(),
-	}, spec.Env...)
+	}, spec.Env...))
+	cmd.Stdout, cmd.Stderr = s.m, s.m
 
 	if err := startWithHandoff(cmd, handoff); err != nil {
 		return none, err
