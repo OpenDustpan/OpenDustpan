@@ -3387,6 +3387,7 @@ func (*pkg/trigger.Manager).MayBind(ctx context.Context, caller pkg/identity.Pri
 func (*pkg/trigger.Manager).Replace(ctx context.Context, caller pkg/identity.Principal, info pkg/trigger.RequestInfo, id pkg/trigger.ID, in pkg/trigger.SaveInput) (pkg/trigger.Trigger, error)
 func (*pkg/trigger.Manager).SaverOK(ctx context.Context, t *pkg/trigger.Trigger) bool
 func (*pkg/trigger.OutputReadCheck).Allow(ctx context.Context, in pkg/trigger.OutputRead) error
+func (*pkg/trigger.OutputReadCheck).CheckFollowsGrants(ctx context.Context, in pkg/trigger.OutputRead, records pkg/trigger.runAsRecords, starterID string, subject string) error
 func (*pkg/trigger/jobstarter.Starter).StartPlan(ctx context.Context, actor pkg/job.Actor, unit pkg/graph.Unit, req pkg/trigger.PlanRequest) (pkg/job.ID, error)
 func (*pkg/trigger/triggertest.Doubles).Append(_ context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/audit.Entry, error)
 func (*pkg/trigger/triggertest.Doubles).CheckSave(_ context.Context, t pkg/trigger.Trigger) error
