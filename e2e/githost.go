@@ -36,6 +36,22 @@ type GitHostFake struct {
 func NewGitHostFake(tb testing.TB) *GitHostFake {
 	tb.Helper()
 
+	return newGitHostFake(tb, nil)
+}
+
+// NewGitHostFakeInRealTime is NewGitHostFake with the real time, so that the
+// server and git accept the expiry of its tokens.
+func NewGitHostFakeInRealTime(tb testing.TB) *GitHostFake {
+	tb.Helper()
+
+	return newGitHostFake(tb, time.Now)
+}
+
+// newGitHostFake starts the fake with the clock now. Nil means the clock of the
+// fake.
+func newGitHostFake(tb testing.TB, now func() time.Time) *GitHostFake {
+	tb.Helper()
+
 	return &GitHostFake{fake: githubfake.New(tb, githubfake.Config{
 		AppID:          "",
 		AppSlug:        "",
@@ -50,7 +66,7 @@ func NewGitHostFake(tb testing.TB) *GitHostFake {
 		Permissions:   nil,
 		ContentsLimit: 0,
 		Key:           nil,
-		Now:           nil,
+		Now:           now,
 		WebhookClient: nil,
 	})}
 }
