@@ -20,6 +20,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -49,7 +50,8 @@ const noExitCode = -1
 type MachineRunnerConfig struct {
 	// Launcher is the path of the dustpan-launcher binary.
 	Launcher string
-	// SecretsDir is a directory on a memory-backed volume.
+	// SecretsDir is a directory on a memory-backed volume. Each claim gets a
+	// directory of its own in it, which goes away with the claim.
 	SecretsDir string
 	// CodeDir is copied to the checkout of each claim. The launcher cannot
 	// download the source of a job yet, so the runner puts the code there.
@@ -62,8 +64,11 @@ type MachineRunnerConfig struct {
 
 // MachineRunner is a runner on this host that is made of the parts of the
 // project: the poll loop of pkg/runner/client, the coordinator, and the
-// launcher binary in a child process (the isolation process). Only the sandbox
-// adapter, which starts that process, is code of the suite.
+// launcher binary in a child process (the isolation process). The code of the
+// suite is what a runner program adds to these parts: the join, the transport
+// of the loop, the handler of a claim with its request for the handoff token,
+// and the sandbox adapter. The suite also copies the code to the checkout and
+// gives the CLI its certificate authority.
 type MachineRunner struct {
 	runner *FakeRunner
 	cfg    MachineRunnerConfig
@@ -71,6 +76,8 @@ type MachineRunner struct {
 	coord  *runnerproxysvc.Coordinator
 	// tools is the directory of the CLI. It is first on the PATH of the steps.
 	tools string
+	// work holds the work directory of each claim.
+	work string
 
 	stop context.CancelFunc
 	done chan error
@@ -83,7 +90,8 @@ type MachineRunner struct {
 }
 
 // StartMachineRunner joins a runner to the pool of cfg and starts its loop.
-// The loop ends with Stop, with Kill or with the test.
+// The loop ends with Stop, with Kill or with the test. The end of the test
+// kills a launcher that still runs, so a step that waits cannot hold the test.
 func (e *Env) StartMachineRunner(ctx context.Context, tb testing.TB, cfg MachineRunnerConfig) *MachineRunner {
 	tb.Helper()
 
@@ -92,8 +100,8 @@ func (e *Env) StartMachineRunner(ctx context.Context, tb testing.TB, cfg Machine
 	loopCtx, stop := context.WithCancel(ctx)
 	m := &MachineRunner{
 		runner: e.JoinFakeRunnerAs(ctx, tb, cfg.Join), cfg: cfg, tb: tb, coord: nil,
-		tools: e.stepCLI(tb, cfg.CLI),
-		stop:  stop, done: make(chan error, 1),
+		tools: e.stepCLI(tb, cfg.CLI), work: tb.TempDir(),
+		stop: stop, done: make(chan error, 1),
 		mu: sync.Mutex{}, gone: false, claims: 0, live: nil, output: bytes.Buffer{},
 	}
 	m.coord = runnerproxysvc.NewCoordinator(&processSandbox{m: m}, m.runner.Opener(),
@@ -113,8 +121,10 @@ func (e *Env) StartMachineRunner(ctx context.Context, tb testing.TB, cfg Machine
 	go func() { m.done <- loop.Run(loopCtx, m.runClaim) }()
 
 	tb.Cleanup(func() {
-		if endErr := m.Stop(); tb.Failed() {
-			tb.Logf("runner %s ended with %v:\n%s", cfg.Join.Name, endErr, m.Output())
+		m.Kill()
+
+		if tb.Failed() {
+			tb.Logf("runner %s:\n%s", cfg.Join.Name, m.Output())
 		}
 	})
 
@@ -122,11 +132,15 @@ func (e *Env) StartMachineRunner(ctx context.Context, tb testing.TB, cfg Machine
 }
 
 // cliProgram is the program that starts the real CLI in a step. The arguments
-// of the format are the certificate bundle, the directory of the CLI and the CLI.
+// of the format are the certificate bundle, the directory of the CLI and the
+// CLI, each as a word of the shell.
 const cliProgram = `#!/bin/sh
-export SSL_CERT_FILE='%s' PATH="$PATH:%s"
-exec '%s' "$@"
+export SSL_CERT_FILE=%s PATH="$PATH":%s
+exec %s "$@"
 `
+
+// shellWord returns s as one quoted word of the shell.
+func shellWord(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // stepCLI returns a directory with a program that has the name of the CLI and
 // starts the real one with the certificate authority of the server. The launcher
@@ -137,7 +151,7 @@ func (e *Env) stepCLI(tb testing.TB, cli Install) string {
 
 	dir := tb.TempDir()
 	program := filepath.Join(dir, filepath.Base(cli.Binary()))
-	script := fmt.Sprintf(cliProgram, e.CABundle(), cli.Dir, cli.Binary())
+	script := fmt.Sprintf(cliProgram, shellWord(e.CABundle()), shellWord(cli.Dir), shellWord(cli.Binary()))
 
 	if err := os.WriteFile(program, []byte(script), programMode); err != nil {
 		tb.Fatalf("write the program of the CLI: %v", err)
@@ -145,6 +159,9 @@ func (e *Env) stepCLI(tb testing.TB, cli Install) string {
 
 	return dir
 }
+
+// ID returns the ID that the server gave the runner.
+func (m *MachineRunner) ID() string { return m.runner.id }
 
 // Write appends to the messages of the runner and its launchers.
 func (m *MachineRunner) Write(p []byte) (int, error) {
@@ -168,6 +185,7 @@ func (m *MachineRunner) Output() string {
 }
 
 // Stop ends the loop of the runner, waits for it and returns its error. A
+// launcher that runs gets an interrupt, and SIGKILL after the grace period. A
 // second call returns the same error.
 func (m *MachineRunner) Stop() error {
 	m.stop()
@@ -178,9 +196,10 @@ func (m *MachineRunner) Stop() error {
 	return err
 }
 
-// Kill ends the runner as the loss of its host does: no request leaves the
-// host any more, and the launcher and each process of its steps get SIGKILL.
-// The server gets no report.
+// Kill ends the runner as the loss of its host does: the loop sends no request
+// any more, and the launcher and each process of its steps get SIGKILL. The
+// server gets no report. A launcher that starts at the same time gets SIGKILL
+// at its start.
 func (m *MachineRunner) Kill() {
 	m.mu.Lock()
 	m.gone = true
@@ -194,7 +213,7 @@ func (m *MachineRunner) Kill() {
 	}
 
 	if err := m.Stop(); err != nil {
-		m.tb.Logf("the loop of the lost runner ended with %v", err)
+		m.tb.Logf("the loop of the runner ended with %v", err)
 	}
 }
 
@@ -231,13 +250,28 @@ func (m *MachineRunner) launch(ctx context.Context, w *protocol.Work) (int, erro
 		return noExitCode, err
 	}
 
+	secrets, err := os.MkdirTemp(m.cfg.SecretsDir, "claim-")
+	if err != nil {
+		return noExitCode, fmt.Errorf("make the secrets directory: %w", err)
+	}
+
+	code, err := m.runLauncher(ctx, w, token, work, secrets)
+
+	return code, errors.Join(err, os.RemoveAll(secrets))
+}
+
+// runLauncher starts the launcher of the claim w through the coordinator, waits
+// for its end and returns its exit code. The end of ctx stops the launcher.
+func (m *MachineRunner) runLauncher(
+	ctx context.Context, w *protocol.Work, token, work, secrets string,
+) (int, error) {
 	phase, err := m.coord.Start(ctx, &runnerproxysvc.Claim{
 		Operation: w.Operation,
 		Spec: runner.SandboxSpec{
 			Name: runner.KubernetesJobName(w.Operation, w.Token), Image: w.Image,
 			Args: launcher.Command("/dustpan/bin", &launcher.Args{
 				Mode: launcher.ModeRun, Server: m.runner.env.URL, Handoff: runner.HandoffPipe,
-				Coordinator: "", CAFile: "", TokenFile: "", WorkDir: work, SecretsDir: m.cfg.SecretsDir, Dest: "",
+				Coordinator: "", CAFile: "", TokenFile: "", WorkDir: work, SecretsDir: secrets, Dest: "",
 				HelperArgs: nil, StepUser: nil, AllowTLS12: false, TLS12Destinations: nil,
 			}),
 			Env: nil, Deadline: w.Deadline.Std(), Grace: w.Grace.Std(), MemoryVolumeSize: 0, CPU: 0, Memory: 0,
@@ -249,6 +283,11 @@ func (m *MachineRunner) launch(ctx context.Context, w *protocol.Work) (int, erro
 		return noExitCode, fmt.Errorf("start the claim: %w", err)
 	}
 
+	ended := make(chan struct{})
+	defer close(ended)
+
+	go m.stopWithClaim(ctx, ended, w.Grace.Std())
+
 	out, err := phase.Wait(context.WithoutCancel(ctx))
 	if err != nil {
 		return out.ExitCode, fmt.Errorf("wait for the claim: %w", err)
@@ -257,8 +296,47 @@ func (m *MachineRunner) launch(ctx context.Context, w *protocol.Work) (int, erro
 	return out.ExitCode, nil
 }
 
+// stopWithClaim stops the launcher when ctx ends before the launcher does: the
+// claim is lost or canceled, or the loop ends. The launcher gets an interrupt,
+// and SIGKILL after grace.
+func (m *MachineRunner) stopWithClaim(ctx context.Context, ended <-chan struct{}, grace time.Duration) {
+	select {
+	case <-ended:
+		return
+	case <-ctx.Done():
+	}
+
+	m.mu.Lock()
+	live := m.live
+	m.mu.Unlock()
+
+	if live == nil {
+		return
+	}
+
+	err := live.Interrupt(ctx)
+
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+
+	select {
+	case <-ended:
+	case <-timer.C:
+		err = errors.Join(err, live.killTree())
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	fmt.Fprintf(&m.output, "the runner stopped the launcher: error %v\n", err)
+}
+
 // handoff asks for the handoff token of the claim of operation.
 func (m *MachineRunner) handoff(ctx context.Context, operation string) (string, error) {
+	if m.isGone() {
+		return "", errHostGone
+	}
+
 	path := strings.NewReplacer("{operation}", operation).Replace(protocol.PathClaimHandoff)
 
 	resp, err := m.runner.env.protocolClient().Signed(ctx, m.runner.priv, m.runner.id, &session.Request{
@@ -288,7 +366,7 @@ func (m *MachineRunner) claimDir() (string, error) {
 	name := "claim-" + strconv.Itoa(m.claims)
 	m.mu.Unlock()
 
-	work := filepath.Join(m.tb.TempDir(), name)
+	work := filepath.Join(m.work, name)
 	if err := os.Mkdir(work, claimDirMode); err != nil {
 		return "", fmt.Errorf("make the work directory: %w", err)
 	}
@@ -356,7 +434,14 @@ func (s *processSandboxOf[H]) Start(_ context.Context, spec runner.SandboxSpec, 
 
 	s.m.mu.Lock()
 	s.m.live = h
+	gone := s.m.gone
 	s.m.mu.Unlock()
+
+	if gone {
+		if err := h.killTree(); err != nil {
+			return none, err
+		}
+	}
 
 	out, ok := any(h).(H)
 	if !ok {
@@ -402,14 +487,15 @@ func (h *processHandle) Wait(context.Context) (int, error) {
 
 // Interrupt implements runner.SandboxHandle.
 func (h *processHandle) Interrupt(context.Context) error {
-	if err := h.cmd.Process.Signal(os.Interrupt); err != nil {
+	if err := h.cmd.Process.Signal(os.Interrupt); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return fmt.Errorf("interrupt the launcher: %w", err)
 	}
 
 	return nil
 }
 
-// Destroy implements runner.SandboxHandle.
+// Destroy implements runner.SandboxHandle. The handler of the claim removes the
+// secrets directory after the end of the launcher.
 func (h *processHandle) Destroy(context.Context) error {
 	return h.killTree()
 }
