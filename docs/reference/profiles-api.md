@@ -100,11 +100,6 @@ starts with `$` is allowed only under `values`. In `providers`, `rotators`,
 server writes the document again from its tree when the document has a
 `$secret`. Comments and the order of keys stay, and the spacing can change.
 
-An expression in `${ }` holds no comment, and a text between backticks holds
-no `\`. An open refuses such an expression, because a quote in it can hide a
-read of a secret. A computed value that reads a secret is a secret too, and one
-that reads a `$neverStore` value is not in the session.
-
 A document has at most 256 KiB, 4,096 leaves in `values`, a depth of 32
 levels, 64 provider blocks, 16 rotator blocks and 32 imports. A namespace
 has at most 1,000 profiles. An answer with status 422 names the limit.
@@ -255,6 +250,11 @@ import cannot change: the open answers 422. An expression reads `values`
 only: any other name answers 422. A profile with a provider block answers
 422, because no provider runs yet.
 
+A value that an expression computes from a secret is a secret too. The server
+finds the reads in the syntax of the expression. An index that is not a string
+literal, for example `values.db[values.key]`, counts as a read of all of
+`values.db`.
+
 An open needs `profile:open` only, with no fresh sign-in. A personal token
 opens with no recent sign-in. A job token answers 403. This differs from the
 reveal, which needs a console session with a recent sign-in. An open writes
@@ -263,7 +263,9 @@ profiles that it read, and never a value. A denial writes one entry with the
 outcome `denied`.
 
 An open reads at most 64 revisions, follows imports at most 16 levels deep,
-and answers at most 4 MiB. The server sets no limit on the number of live
+and answers at most 4 MiB. The values that its expressions compute have the
+same limit of 4 MiB in total. Each computed value also counts 24 bytes of
+overhead, so many small values reach the limit earlier. The server sets no limit on the number of live
 sessions of an owner.
 
 ## Read an open session

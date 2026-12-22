@@ -2,7 +2,6 @@ package profile
 
 import (
 	"regexp"
-	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -16,48 +15,64 @@ var (
 	valuesRef = regexp.MustCompile(
 		`\bvalues((?:\.` + identifier + `|\[\s*"[^"\\]*"\s*\]|\[\s*'[^'\\]*'\s*\])*)`,
 	)
-	valuesWord  = regexp.MustCompile(`\bvalues\b`)
-	plainKey    = regexp.MustCompile(`^[\w.\-]*$`)
 	pathSegment = regexp.MustCompile(`\.(` + identifier + `)|\[\s*"([^"\\]*)"\s*\]|\[\s*'([^'\\]*)'\s*\]`)
 )
 
+// readsOf answers the paths under values that one expression reads, as the method
+// Reads of Evaluator does.
+type readsOf = func(source string) ([][]string, error)
+
 // refsIn returns the paths under values that the expressions in n read. A
 // computed index stops the path, so the path then names the whole subtree.
-func refsIn(n *yaml.Node) [][]string {
+func refsIn(n *yaml.Node, reads readsOf) [][]string {
 	var out [][]string
 
 	if n.Kind == yaml.ScalarNode {
-		out = append(out, refsInText(n.Value)...)
+		out = append(out, refsInText(n.Value, reads)...)
 	}
 
 	for _, c := range n.Content {
-		out = append(out, refsIn(c)...)
+		out = append(out, refsIn(c, reads)...)
 	}
 
 	return out
 }
 
-// refsInText returns the paths under values that the expressions in text
-// read. A scalar with an expression is scanned whole, because a "}" inside a
-// string in the expression ends a match of "${...}" early. A scalar that
-// reads $env may build the name of a key, so it reads the whole values tree. A
-// quoted key that can hide a read does this too.
-func refsInText(text string) [][]string {
+// refsInText returns the paths under values that the expressions in text read. It
+// splits the text as the open does. A text that does not split, or an expression
+// that reads cannot follow, counts as a read of the whole values tree.
+func refsInText(text string, reads readsOf) [][]string {
 	if !strings.Contains(text, "${") {
 		return nil
 	}
 
-	out := pathsInText(text)
+	whole := [][]string{{}}
 
-	hidden := slices.ContainsFunc(out, func(path []string) bool { return slices.ContainsFunc(path, hidesRead) })
-	if hidden || strings.Contains(text, "$env") {
-		out = append(out, []string{})
+	spans, err := splitTemplate(text)
+	if err != nil {
+		return whole
+	}
+
+	var out [][]string
+
+	for _, span := range spans {
+		if !span.expr {
+			continue
+		}
+
+		paths, err := reads(span.text)
+		if err != nil {
+			return whole
+		}
+
+		out = append(out, paths...)
 	}
 
 	return out
 }
 
-// pathsInText returns the path of each reference into values in text.
+// pathsInText returns the path of each reference into values in text. Use it only
+// for a text that soleValuesRef matches: a scan does not see each form of a read.
 func pathsInText(text string) [][]string {
 	found := valuesRef.FindAllStringSubmatch(text, -1)
 	out := make([][]string, 0, len(found))
@@ -74,12 +89,4 @@ func pathsInText(text string) [][]string {
 	}
 
 	return out
-}
-
-// hidesRead reports whether a quoted key can hold a read of values that is not in
-// quotes for the engine, as in "values['" + values.a + "']". The scan does not
-// know where a string starts, so it takes the text between the two single quotes
-// for a key. Such a text has the word values and the end of a string or a comment.
-func hidesRead(key string) bool {
-	return valuesWord.MatchString(key) && !plainKey.MatchString(key)
 }
