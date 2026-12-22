@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -139,6 +140,8 @@ func planPartsScenario(t *testing.T, env *e2e.Env) {
 	wantPlanSummary(t, env, run.job, http.StatusOK, display.SHA256, apply.SHA256, `"kind":"replace"`,
 		`"state":"masked"`)
 
+	wantPlanReveal(ctx, t, env, run.job)
+
 	if env.InProcess() {
 		return
 	}
@@ -171,6 +174,41 @@ func wantPlanSummary(t *testing.T, env *e2e.Env, id string, status int, texts ..
 
 			return nil
 		},
+	})
+}
+
+// wantPlanReveal reads the plain values of the plan of the job id, and sends a
+// reveal of a plan that the job does not have.
+func wantPlanReveal(ctx context.Context, t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
+
+	var summary struct {
+		PlanBinding map[string]string `json:"planBinding"`
+	}
+
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "read the plan ID", Method: http.MethodGet,
+		Path: jobPath(e2e.Namespace, id) + "/plan/summary", Body: "", Want: http.StatusOK, Scheme: "token",
+		Check: func(body string) error { return json.Unmarshal([]byte(body), &summary) },
+	})
+
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "reveal the plan", Method: http.MethodPost,
+		Path: jobPath(e2e.Namespace, id) + "/plan/reveal", Body: `{"plan":"` + summary.PlanBinding["plan"] + `"}`,
+		Want: http.StatusOK, Scheme: "token",
+		Check: func(body string) error {
+			if !strings.Contains(body, planDisplaySecret) || !strings.Contains(body, `"revealed":true`) {
+				return fmt.Errorf("%w: the reveal lacks the plain value of the plan", errLauncherFlow)
+			}
+
+			return nil
+		},
+	})
+
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "reveal another plan", Method: http.MethodPost,
+		Path: jobPath(e2e.Namespace, id) + "/plan/reveal", Body: `{"plan":"pln-other"}`,
+		Want: http.StatusConflict, Scheme: "token", Check: nil,
 	})
 }
 
