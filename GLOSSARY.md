@@ -272,7 +272,7 @@ A proposed change on a forge that people review before a merge: a pull request o
 _Avoid_: Pull request, merge request (except when naming the feature of one forge), PR, MR
 
 **Apply timing**:
-The setting that says when an apply of a review request can run: `post-merge`, from the default branch, or `pre-merge`, from the branch of the review request. A namespace can set it for its units and forbid another value. In code: `unitsettings.ApplyTiming`.
+The setting that says when an apply of a review request can run. `post-merge` applies from the default branch. `pre-merge` can apply from the branch of the review request. A namespace can set it for its units and forbid another value. In code: `unitsettings.ApplyTiming`.
 _Avoid_: Apply mode, merge mode, deploy strategy
 
 **Merge state**:
