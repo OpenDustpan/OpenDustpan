@@ -169,6 +169,28 @@ func (r *RefusalError) Unwrap() error {
 	return r.Err
 }
 
+// UnrecordedRefusalError says that the gates refused a change and that the
+// store then failed to write the decision record. It is in the chain of the
+// *RefusalError of the lost record, so that a caller can still tell the audit
+// log what the gates decided. Unwrap gives only Err, so Code and errors.Is
+// answer for the lost record and never for the refusal.
+type UnrecordedRefusalError struct {
+	// Refusal is the refusal of the gates. It is never nil.
+	Refusal *RefusalError
+	// Err is the error of the store.
+	Err error
+}
+
+// Error returns the text of the error of the store.
+func (e *UnrecordedRefusalError) Error() string {
+	return e.Err.Error()
+}
+
+// Unwrap returns the error of the store.
+func (e *UnrecordedRefusalError) Unwrap() error {
+	return e.Err
+}
+
 // DecisionPoint is a fixed moment where the server evaluates the gates of
 // a change. It is also the Cedar action of each gate policy. A new
 // decision point needs a new design decision.

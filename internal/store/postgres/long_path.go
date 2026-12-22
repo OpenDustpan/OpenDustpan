@@ -182,7 +182,7 @@ func setLocalBounds(ctx context.Context, tx pgx.Tx, bound longBound) error {
 	idle := strconv.FormatInt(bound.idle.Milliseconds(), 10)
 
 	if _, err := statementOf(query).exec(ctx, tx, statement, idle); err != nil {
-		return fmt.Errorf("set the bounds of the %s: %w", bound.name, translate(err))
+		return fmt.Errorf("set the bounds of the %s: %w", bound.name, translateFor(ctx.Err(), err))
 	}
 
 	return nil
@@ -204,7 +204,7 @@ func (s *Store) inLongTx(
 
 	tx, err := conn.BeginTx(ctx, opts)
 	if err != nil {
-		return fmt.Errorf("begin %s transaction: %w", bound.name, translate(err))
+		return fmt.Errorf("begin %s transaction: %w", bound.name, translateFor(ctx.Err(), err))
 	}
 
 	if err := setLocalBounds(ctx, tx, bound); err != nil {
@@ -216,7 +216,7 @@ func (s *Store) inLongTx(
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit %s transaction: %w", bound.name, translate(err))
+		return fmt.Errorf("commit %s transaction: %w", bound.name, translateFor(ctx.Err(), err))
 	}
 
 	return nil
@@ -225,7 +225,7 @@ func (s *Store) inLongTx(
 // rollback rolls tx back and names bound in its error.
 func rollback(ctx context.Context, tx pgx.Tx, bound longBound) error {
 	if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
-		return fmt.Errorf("roll back %s transaction: %w", bound.name, translate(err))
+		return fmt.Errorf("roll back %s transaction: %w", bound.name, translateFor(ctx.Err(), err))
 	}
 
 	return nil
