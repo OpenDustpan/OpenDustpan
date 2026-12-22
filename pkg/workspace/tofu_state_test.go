@@ -797,6 +797,7 @@ func newMaskedFixture(t *testing.T) maskedFixture {
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Workspaces:         store,
 		States:             store,
 		Blobs:              openFixtureBlobs(t),
