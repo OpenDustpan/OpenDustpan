@@ -27,9 +27,7 @@ type blockInputs struct {
 	name  string
 	reads readsOf
 	seen  map[*yaml.Node]bool
-	// order is the position of each expression in the order of the open, and last
-	// the latest position at or under a node.
-	order, last map[*yaml.Node]int
+	order leafOrder
 	// reader is the path of the expression that follow reads, and position its
 	// place in order.
 	reader   string
@@ -59,13 +57,7 @@ func (d *Document) checkFlaggedBlocks() error {
 
 // checkFlaggedInputs checks what each login block with a flag reads.
 func (d *Document) checkFlaggedInputs(reads readsOf) error {
-	order, last := map[*yaml.Node]int{}, map[*yaml.Node]int{}
-
-	for i, l := range d.leaves {
-		if text, ok := l.entry.Value.(string); ok && strings.Contains(text, "${") {
-			order[l.node] = i
-		}
-	}
+	order := d.leafOrder()
 
 	for _, b := range d.blocks {
 		if !b.entry.AllowUntrustedPreviews {
@@ -73,7 +65,7 @@ func (d *Document) checkFlaggedInputs(reads readsOf) error {
 		}
 
 		in := blockInputs{
-			doc: d, name: b.entry.Path, reads: reads, seen: map[*yaml.Node]bool{}, order: order, last: last,
+			doc: d, name: b.entry.Path, reads: reads, seen: map[*yaml.Node]bool{}, order: order,
 			reader: "", position: notInOrder,
 		}
 		if err := in.follow(b.node); err != nil {
@@ -164,7 +156,7 @@ func (in *blockInputs) followPath(p []string) error {
 
 	// The open computes the expressions in order, so the reader of a later one gets
 	// the value of an import. This check runs for each reader of the node.
-	if in.position != notInOrder && in.latest(n) >= in.position {
+	if in.position != notInOrder && in.order.latest(n) >= in.position {
 		return in.refuse(at + " in " + in.reader + ", because it comes later: move it up")
 	}
 
@@ -177,28 +169,6 @@ func (in *blockInputs) followPath(p []string) error {
 	}
 
 	return in.followValue(at, n)
-}
-
-// latest returns the last position of an expression at or under n.
-func (in *blockInputs) latest(n *yaml.Node) int {
-	if at, ok := in.last[n]; ok {
-		return at
-	}
-
-	out := notInOrder
-	if at, ok := in.order[n]; ok {
-		out = at
-	}
-
-	if n.Kind == yaml.MappingNode && !isEntryMap(n) {
-		for i := 1; i < len(n.Content); i += pairSize {
-			out = max(out, in.latest(n.Content[i]))
-		}
-	}
-
-	in.last[n] = out
-
-	return out
 }
 
 // followValue checks the leaves under n.
@@ -226,7 +196,7 @@ func (in *blockInputs) followValue(at string, n *yaml.Node) error {
 	reader, position := in.reader, in.position
 	in.reader, in.position = at, notInOrder
 
-	if own, ok := in.order[n]; ok {
+	if own, ok := in.order.at[n]; ok {
 		in.position = own
 	}
 

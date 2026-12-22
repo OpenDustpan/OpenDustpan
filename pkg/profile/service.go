@@ -380,6 +380,13 @@ func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (
 
 	v := View{Profile: p, Revision: r, Entries: doc.Entries(), Blocks: doc.LoginBlocks(), Secrets: nil}
 
+	computed := doc.computedAccess(s.evaluator.Reads)
+	for i := range v.Entries {
+		if access, ok := computed[v.Entries[i].Path]; ok {
+			v.Entries[i].Access = access
+		}
+	}
+
 	if !o.Reveal {
 		return v, nil
 	}

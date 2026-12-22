@@ -8379,7 +8379,7 @@
       "ProfileEntry": {
         "properties": {
           "access": {
-            "description": "Who can get the secret: read, write or read+write (default). No job opens a profile yet, so today this is a record only and protects nothing.",
+            "description": "Who can get the secret: read, write or read+write (default). An expression can also have none or unknown. No job opens a profile yet, so today this is a record only and protects nothing.",
             "type": "string"
           },
           "allowReviewUnitApplies": {

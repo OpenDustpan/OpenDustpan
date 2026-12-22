@@ -96,7 +96,8 @@ type entryValue struct {
 	Kind        string `json:"kind,omitempty"`
 	// ID is the stable ID of an entry map.
 	ID string `json:"id,omitempty"`
-	// Access is read, write or read+write (default), for a static secret.
+	// Access is read, write or read+write (default), for a static secret. An
+	// expression can also have none or unknown.
 	Access string `json:"access,omitempty"`
 	// AllowUntrustedPreviews gives a read secret to the plan of an untrusted ref.
 	AllowUntrustedPreviews bool `json:"allowUntrustedPreviews"`
