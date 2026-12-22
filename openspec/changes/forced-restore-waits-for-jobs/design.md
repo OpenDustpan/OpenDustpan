@@ -12,8 +12,8 @@ starts a new wait. So the bound belongs to the restore.
    deadline. The end is the start plus the longest grace in use plus `runner.ReportTime`, on the clock of the database.
 2. **The longest grace in use.** On main, this is the constant `runner.GraceChanges`, so the wait
    is `runner.SessionCancelBound`. When the grace becomes a setting of the pool, the change that
-   adds it uses the longest grace that the active jobs stored at their start. No text of this
-   change names a number of minutes.
+   adds it uses the longest grace that the active jobs stored at their start. No text of the
+   product names a number of minutes. ADR 459 gives the numbers of today for its reader.
 3. **The loop.** The step lists the active jobs, cancels each one that is not canceling yet,
    stores the list on the row, and lists again after 5 seconds. It ends when no job that can
    save its state is left, or at the deadline. The runner of the restore renews its claim during the wait. A
@@ -34,12 +34,13 @@ starts a new wait. So the bound belongs to the restore.
    first release of a workspace lock. Before the deadline, a job that is still in its grace stops the enter
    there, and the loop goes on. So no update and no lock of a job is taken away in its grace. At the deadline,
    the enter goes on. It cancels the updates and the runs of the users as on main. It does not release the
-   lock of a job, also after the deadline: only a person releases the lock of an operation that
+   lock of a job whose phase changes the unit (`jobs.current_changes`) or whose row does
+   not exist, for example after an earlier restore, also after the deadline: only a person releases the lock of an operation that
    gave no result (ADR 439 decisions 1 and 16.3). The column `workspaces.lock_job_id` tells which lock it is.
    The same is true for a Pulumi update that belongs to a job (`updates.job_id`): the enter does not cancel it,
    because that cancel is a release that needs a person (ADR 439 decision 17). The update keeps its stack locked, and its
    lease ends with the claim of the job, or with the higher failover version of the restore. A warning names each lock and
-   each update that the enter left. The lock and the update of a job in the restored data belong to the fix of the issue.
+   each update that the enter left. Decision 15 gives what the swap does with them. The lock of a job in a plan phase is released as on main.
 7. **A stop in the wait changes nothing live.** On main, `touchedLive` (`pkg/backup/restore_service.go`) reports
    a restore that stored an audit event, and `fenceEnded` then raises the failover version of every
    namespace. Each lease, lock and token is stale after that, and a tool in its grace cannot save its state. So the
@@ -95,6 +96,25 @@ starts a new wait. So the bound belongs to the restore.
     of a change and at its approval. A job in a changing phase now refuses both. At the start, the server writes the warning of
     main, and the approval enters again. At the approval, the answer is the refusal of active work, and it names the jobs. The person
     approves again after the jobs ended.
+15. **The lock after the swap.** On main, the swap releases every workspace lock (`fenceRestored` on PostgreSQL,
+    `releaseStagedWorkspaceLocks` on SQLite), and the updates come from the backup. So a lock that the enter left would
+    be gone. The swap can set it again, because both dialects read the old live data in the transaction of the swap.
+    - **Which locks.** Each workspace of the old live data with a `lock_job_id`, when the row of that job says that its phase
+      changes the unit, or when the old live data does not hold that job. The second part keeps the lock through a
+      second restore. The swap reads the old data itself and takes no list from an earlier step.
+    - **The new lock.** The swap finds the restored workspace by its stable ID. After it released all locks, it writes
+      `lock_id`, `lock_holder`, `lock_reason`, `lock_job_id` and `locked_at_ms`, and the lock of the inventory entry.
+      The lock ID is new, so the old tool cannot write or unlock with the ID that it knows. The token ID is
+      empty, and the holder is the principal of the server that runs the restore, so no person and no job is the holder. The reason is
+      `a job of before the restore gave no result: restore <restore ID>, job <job ID>`.
+    - **The release.** Only a force-unlock with `unit:write-forced` ends it. No lease, no end of a job and no
+      housekeeping ends it. A later restore with no `force` stops at it, as at each lock, and one with `force` carries it.
+    - **A workspace that the backup does not hold** gets no lock. The warning `job-locks-lost` names it.
+    - **A Pulumi stack.** Only a running update holds a stack. The swap makes no update, because an update has a program, a lease
+      and a checkpoint, and history would show an operation that never ran. So the stack is in `job-locks-lost` with the job. ADR 459
+      decision 10 asks the owner if a manual lock must close this gap.
+    - This applies to each restore that swaps, also with no `force`: the lock of an unknown outcome can be there with no active job.
+    - The swap returns the two lists. The step stores them in its result, and the warnings and the audit entries read them there.
 
 ## Structure
 
@@ -197,7 +217,8 @@ the wait, `waiting` is false and `jobs` names the jobs that were left. `unit` is
 absent only when the unit does not exist.
 
 Warnings of a restore, each with a stable code: `jobs-left-running` (with the jobs in `jobWait`),
-`jobs-not-canceled` (with the jobs), `job-locks-kept` (with the units), `jobs-unreadable` (with the units and the sentence on the backup), `job-list-failed`.
+`jobs-not-canceled` (with the jobs), `job-locks-kept` (the workspaces that hold a lock after the swap, or before it when the
+restore ended there), `job-locks-lost` (the stacks and workspaces with no lock after the swap, each with its job), `jobs-unreadable` (with the units and the sentence on the backup), `job-list-failed`.
 
 CLI output, one line on standard error at the first read and at each change of the list:
 
@@ -214,6 +235,7 @@ waiting for 2 jobs until 2026-12-22T03:40:00Z: job-a (opentofu:acme/network), jo
 | Go on with jobs left | `@server` | each job and its unit, at most 100, and a count of the rest |
 | Refused start of an update or a run | the namespace of the unit | the unit, the restore, the outcome `denied` |
 | Skip of the wait | `@server` | the person, and each job as above |
+| Lock set by the swap, or not possible | the namespace of the unit | the unit, the restore, the job, and that a person must examine the infrastructure |
 
 The swap replaces the audit log. So the restore keeps its own `@server` events in `job_wait_events` and writes them
 again after the swap, as it does today for the canceled units. The names of the canceled jobs are in them. Two places
@@ -231,6 +253,8 @@ the reason, and the entry of the wait records the hold.
 | Store | the wait is written under the fence of the step | write it with a stale fence |
 | Store | the write of the hold waits for each write in flight | a dispatch that read no hold and did not commit yet |
 | Store | the hold is read in the transaction of the dispatch, of the start of an update and of the lock of a workspace | each one from a second instance during the wait |
+| Store | the swap sets the lock of a job again in its transaction | remove the write and run a `tofu apply` after the restore |
+| Store | the new lock has a new ID | write state and unlock with the old lock ID after the restore |
 | Use | a stored end that is later than the longest bound counts as ended | store the year 9999 and see the restore go on |
 | Limit | at most 100 jobs in the row and in an entry | 101 jobs |
 | Fail closed, without `force` | an unreadable row or a list that fails refuses the restore | damage a row |

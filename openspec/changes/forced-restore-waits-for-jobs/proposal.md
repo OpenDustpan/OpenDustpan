@@ -62,6 +62,8 @@ The user path after this change:
   already runs can save and end. Each forced restore has this hold, also when it finds no job.
 - `POST /maintenance/enter` never cancels a job. It refuses and names the jobs, also with `force`.
 - The restore shows the wait in the API and in the CLI.
+- The swap of each restore sets a new lock on a restored workspace that a job with no result held. Only a
+  person with the right to force-unlock releases it. A Pulumi stack gets no such lock, and a warning names it.
 - NEW `skipJobWait` and `--skip-job-wait`: cancel, and go on with no wait.
 
 Not in this change:
@@ -94,7 +96,14 @@ Not in this change:
   is the audited force-unlock". Decision 17 (lead): "The release of the lock of an unknown
   outcome or of a result after the lease needs `unit:write-forced`, for OpenTofu
   and for Pulumi." So this change takes no lock of a job away and cancels no Pulumi update of a job, not before the
-  deadline and not after it (design, decision 6).
+  deadline and not after it, and the swap sets the lock of a workspace again (design, decisions 6 and 15). For a Pulumi
+  stack nothing equal exists. ADR 459 decision 10 asks the owner about this gap.
+- **ADR 439 decisions 5, 6, 16.1 and 16.2**: Decision 5 (owner): "the server waits at most 15 minutes for the evidence". Decision 6
+  (lead): "The wait starts when the lease of the claim expires." Decision 16.1 (lead): "The server accepts the signed
+  result until the deadline of decision 6". Decision 16.2 (owner): "The server records this result, but the state
+  lock stays held until a person examines the infrastructure". The deadline of a forced restore can come before this evidence.
+  The restore then goes on, and the restored data decides. A result for a job that the restored data does not hold
+  is refused. The lock of decision 15 of the design stays until a person releases it.
 - **ADR 100 decision 13**: "A phase that changes resources never dispatches again because of a
   restore." This change does not touch it. The hold ends when the restore ends.
 - **ADR 103 decision 4** (changed by ADR 141 and others): "While a freeze is active, no phase
@@ -111,7 +120,8 @@ Not in this change:
 - **ADR 439 decision 9** (owner): "The runner pool sets the
   grace". The design follows the longest grace in use, so the two fit.
 
-No conflict with an owner-tagged decision.
+One gap against an owner-tagged decision: a Pulumi stack after the swap (ADR 439 decision 1). ADR 459 decision 10
+holds the question, and no code merges before the answer. No other conflict.
 
 ## Open questions
 

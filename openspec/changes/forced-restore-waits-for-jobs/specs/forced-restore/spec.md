@@ -84,6 +84,42 @@ When a restore with `force` finds active jobs, the server SHALL cancel each one 
 - **WHEN** the restore is check-only
 - **THEN** the server cancels no job, does not wait, and refuses no start
 
+### Requirement: Lock of a job with no result after the swap
+
+When the live data holds the workspace lock of a job whose phase changes the unit, the server SHALL set a new lock on the restored workspace in the transaction of the swap. The lock SHALL name the restore and the job. Only a force-unlock with `unit:write-forced` SHALL release it. The restore SHALL name in a warning each workspace that has this lock, and each stack and workspace that cannot have it.
+
+#### Scenario: Workspace in the backup
+- **WHEN** a job holds the lock of a workspace at the deadline, and the backup holds the workspace with no lock
+- **THEN** the restored workspace is locked, its reason names the restore and the job, and the warning `job-locks-kept` names the workspace
+
+#### Scenario: Apply after the restore
+- **WHEN** a person runs `tofu apply` on this workspace after the restore
+- **THEN** the server refuses the lock and shows the reason
+
+#### Scenario: Old tool
+- **WHEN** the tool of the job writes state or unlocks with its old lock ID after the restore
+- **THEN** the server refuses it, and the workspace stays locked
+
+#### Scenario: Release
+- **WHEN** a person with `unit:write` only unlocks the workspace, and then a person with `unit:write-forced` force-unlocks it
+- **THEN** the first request is refused with a denial entry, and the second one releases the lock with an audit entry
+
+#### Scenario: Second restore
+- **WHEN** a second restore with `force` runs before a person released the lock
+- **THEN** the workspace is locked after it, and the reason names the job
+
+#### Scenario: Workspace that is not in the backup
+- **WHEN** the backup does not hold the workspace
+- **THEN** the server sets no lock, and the warning `job-locks-lost` names the workspace and the job
+
+#### Scenario: Pulumi stack
+- **WHEN** a Pulumi update of a job still ran at the deadline
+- **THEN** the server sets no lock on the restored stack, and the warning `job-locks-lost` and an audit entry name the stack and the job
+
+#### Scenario: Plan lock
+- **WHEN** a job in its plan phase holds the lock of a workspace at the swap
+- **THEN** the restored workspace is not locked
+
 ### Requirement: Restore does not wait longer than its deadline
 
 A restore with `force` SHALL NOT wait for a job after the deadline, whatever the state of the jobs, and SHALL name each job that is left in a warning and in an audit entry. A restore that a database error ends before maintenance mode SHALL change no live data.
