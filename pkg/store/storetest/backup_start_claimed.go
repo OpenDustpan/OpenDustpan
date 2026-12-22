@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -59,6 +60,38 @@ func testBackupStartClaimed(t *testing.T, newStore BackupFactory) {
 
 	if _, err := ops.Extend(ctx, op.Claim, backupLongLease); err != nil {
 		t.Fatalf("renewal of the claim of the start = %v, want nil", err)
+	}
+
+	checkClaimedStartIsAClaim(t, newStore(t), op)
+}
+
+// checkClaimedStartIsAClaim starts a backup in the empty store s and claims it
+// with a second call, and proves that op, the operation of a claimed start, has
+// the same fields: an adapter can have two statements for the two claims.
+func checkClaimedStartIsAClaim(t *testing.T, s BackupStore, op durable.Operation) {
+	t.Helper()
+
+	r := mustStartBackup(t, s, newBackupRecord(backup.ID(ident.NewID("bkp-")), now()))
+
+	want, err := s.DurableOperationsPort().Claim(t.Context(), durable.ClaimRequest{
+		Owner: startClaimOwner, Kinds: []durable.Kind{backup.OperationKind}, MaxVersions: nil, Lease: backupLongLease,
+		TakeCanceled: false,
+	})
+	if err != nil || want.Key != backup.OperationKey(r.ID) {
+		t.Fatalf("claim after a start = %+v, %v; want the operation of backup %s", want, err, r.ID)
+	}
+
+	if op.UpdatedAt.Before(op.CreatedAt) {
+		t.Errorf("a claimed start: updated %v, before the start %v", op.UpdatedAt, op.CreatedAt)
+	}
+
+	// The two operations differ only in the backup and in the times.
+	op.ID, op.Key, op.Input, op.Claim.Operation = want.ID, want.Key, want.Input, want.Claim.Operation
+	op.Claim.ExpiresAt, op.NotBefore = want.Claim.ExpiresAt, want.NotBefore
+	op.CreatedAt, op.UpdatedAt = want.CreatedAt, want.UpdatedAt
+
+	if !reflect.DeepEqual(op, want) {
+		t.Errorf("operation of a claimed start = %+v, want the fields of a claim: %+v", op, want)
 	}
 }
 
