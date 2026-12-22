@@ -106,7 +106,7 @@ func (s *Service) FixForUnit(ctx context.Context, unit identity.Object) ([]job.P
 
 	eval := jobEval{
 		svc: s, revisions: l.revisions, secrets: nil, done: map[revisionKey]*jobTrees{}, path: nil,
-		budget: MaxResultBytes, work: MaxJobWork,
+		budget: MaxResultBytes, work: MaxJobWork, limit: jobComputeTime,
 	}
 
 	trees, err := eval.computeInTime(ctx, roots)

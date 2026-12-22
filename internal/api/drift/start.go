@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/admit"
@@ -199,7 +198,6 @@ const (
 	reasonAgentDenied  = "an agent cannot do this"
 	reasonFrozen       = "a change freeze is active"
 	reasonLimit        = "too many open jobs"
-	reasonGate         = "an enforced gate covers the unit"
 	reasonUnsupported  = "the server cannot start this job"
 	// reasonLocation is the reason of the entry of a start whose code location
 	// names a repository that the server refuses.
@@ -210,8 +208,6 @@ const (
 // an error that is not a refusal of the server: a request that is not valid
 // and a failure of the server write no denial entry.
 func refusalReason(err error) (string, bool) {
-	var gates *job.GateError
-
 	// The authority of an attachment is not the caller, so its denial has its
 	// own reason.
 	if reason, ok := startrefusal.Reason(err); ok {
@@ -221,18 +217,15 @@ func refusalReason(err error) (string, bool) {
 	// A denial comes first, as in the answer: an error that also wraps a
 	// specific refusal names the policy, and the entry never names the state of
 	// an object the caller has no right on.
-	switch {
-	case errors.Is(err, identity.ErrDenied):
+	if errors.Is(err, identity.ErrDenied) {
 		return refusal.ReasonPolicy, true
-	case errors.As(err, &gates):
-		ids := make([]string, 0, len(gates.Gates))
-		for _, g := range gates.Gates {
-			ids = append(ids, g.ID)
-		}
+	}
 
-		return reasonGate + ": " + strings.Join(ids, ", "), true
-	case errors.Is(err, job.ErrGateEnforced):
-		return reasonGate, true
+	if reason, ok := startrefusal.GateReason(err); ok {
+		return reason, true
+	}
+
+	switch {
 	case errors.Is(err, job.ErrPolicyDenied):
 		return reasonPolicyDenied, true
 	case errors.Is(err, job.ErrAgentDenied):

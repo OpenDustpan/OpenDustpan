@@ -58,6 +58,29 @@ The server SHALL refuse the start of a job whose unit has an attachment and whos
 - **THEN** the step gets no value and no job token, and the job log names the setting `repository`
 - **AND** an audit entry holds the refusal
 
+### Requirement: A change of the location of a covered unit needs the profile actions
+The server SHALL refuse a write of the settings of a unit that changes its effective connection or its repository, when a profile covers the unit and the caller lacks `profile:attach` or `profile:open` on a profile that covers it, with 403 and a denied audit entry. A covered unit with no repository SHALL take its first one only from a caller with these actions. For the profile of an attachment on the collection of the unit, `collection:create-unit` on that collection SHALL also be enough. The server SHALL store an approved location only with an approval, SHALL show it in the settings API and in the audit entry, and SHALL refuse a job, at the start and at each open, whose location is not the stored one or whose unit has none, with `job.secrets-withheld`.
+
+#### Scenario: Location changed with unit:manage alone
+- **WHEN** a caller with `unit:manage` and no action on the profile sets another repository in the settings of a covered unit
+- **THEN** the server answers 403, the settings do not change, and the audit log has a denied entry
+
+#### Scenario: Unit covered through its collection
+- **WHEN** the same caller changes the repository of a unit whose collection has the attachment
+- **THEN** the server answers 403
+
+#### Scenario: First repository of an attached unit
+- **WHEN** a caller with `unit:manage` and no other action sets the first repository of a unit that has an attachment
+- **THEN** the server answers 403
+
+#### Scenario: Write with no approval
+- **WHEN** a location is in the settings of a covered unit with no approval, for example after a restore
+- **THEN** the server answers 409 `job.secrets-withheld` to a start
+
+#### Scenario: Default connection changed
+- **WHEN** the default connection of the namespace changes, and a person starts a plan of a covered unit that uses the default connection
+- **THEN** the server answers 409 `job.secrets-withheld`, and the message says who can save the settings again
+
 ### Requirement: An unprotected ref opens no profile
 The server SHALL refuse the start of a job whose unit has an attachment and whose ref is not a protected branch, with `job.secrets-withheld`. A start by commit hash or by file set is not a protected branch. The rule holds for each source kind, and also for another branch of the repository of the unit. The server SHALL check the ref of the stored job against the protected branches of that time again at each open of a profile for the job.
 

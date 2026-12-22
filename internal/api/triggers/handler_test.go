@@ -658,6 +658,16 @@ func TestFireStartDenial(t *testing.T) {
 		},
 		{"secret variable", profile.ErrSecretVariable, "a job cannot open a profile of the unit"},
 		{"attachment authority", profile.ErrAttachmentAuthority, "a job cannot open a profile of the unit"},
+		{
+			"enforced gate", &job.GateError{Gates: []job.EnforcedGate{
+				{Scope: "unit/acme/opentofu/net", ID: "no-opens", Point: "profile.open"},
+			}},
+			"an enforced gate covers the unit: no-opens",
+		},
+		{
+			"gate that cannot be read", fmt.Errorf("%w: unreadable", job.ErrGateEnforced),
+			"an enforced gate covers the unit",
+		},
 		{"server failure", errDatabaseDown, ""},
 		{"denial takes precedence", denied, refusal.ReasonPolicy},
 	} {

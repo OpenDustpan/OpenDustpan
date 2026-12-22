@@ -400,6 +400,14 @@ func (h *Handler) recordFireRefusal(r *http.Request, p identity.Principal, obj i
 		return
 	}
 
+	if reason, ok := startrefusal.GateReason(err); ok {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action: trigger.StartAction, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
+		})
+
+		return
+	}
+
 	answer, ok := classify(err)
 	if !ok || (answer.Code != errcode.RunnerPoolRequired && answer.Code != errcode.JobUnsupported) {
 		return
