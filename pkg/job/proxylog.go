@@ -11,7 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
-	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 )
 
 // ProxyLogStep is the step name that the store gives to the chunks of a proxy
@@ -41,7 +41,7 @@ type ProxyLog struct {
 	// entry of the phase counts the log at this time, and only then.
 	EndedAt time.Time
 	// Counts are the requests in the stored chunks.
-	Counts jobproxy.RecordCounts
+	Counts proxyrecord.RecordCounts
 	// Log is the log version that holds the chunks, or nil before the first
 	// one.
 	Log *LogRef
@@ -76,7 +76,7 @@ type ProxyAppend struct {
 	Session string
 	// Seq is the number of the batch, from 0.
 	Seq   int
-	Batch jobproxy.RecordBatch
+	Batch proxyrecord.RecordBatch
 	// MaxChunks and MaxBytes are the limits of the proxy log.
 	MaxChunks int
 	MaxBytes  int64
@@ -152,7 +152,7 @@ func OpenProxyLogRecord(j *Job, pc *PhaseClaim, o ProxyLogOpen, now time.Time) (
 
 	p.ProxyLogs = append(p.ProxyLogs, ProxyLog{
 		Token: pc.Claim.Token, Owner: pc.Claim.Owner, Session: o.Session, RulesDigest: o.RulesDigest, OpenedAt: now,
-		EndedAt: time.Time{}, Counts: jobproxy.RecordCounts{Allowed: 0, Refused: 0}, Log: nil,
+		EndedAt: time.Time{}, Counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0}, Log: nil,
 	})
 
 	return true, nil
@@ -161,7 +161,7 @@ func OpenProxyLogRecord(j *Job, pc *PhaseClaim, o ProxyLogOpen, now time.Time) (
 // CountProxyRecords adds the counts n of a confirmed chunk to the proxy log of
 // the claim in k. It does nothing for a chunk of a step log. It returns
 // ErrInvalid when the claim has no open proxy log, so no chunk goes uncounted.
-func CountProxyRecords(j *Job, k StepKey, n jobproxy.RecordCounts) error {
+func CountProxyRecords(j *Job, k StepKey, n proxyrecord.RecordCounts) error {
 	if k.Name != ProxyLogStep {
 		return nil
 	}
@@ -190,7 +190,7 @@ func EndProxyLogs(j *Job, phase int, now time.Time) *audit.Entry {
 	}
 
 	var (
-		total jobproxy.RecordCounts
+		total proxyrecord.RecordCounts
 		last  *ProxyLog
 		ended int
 	)

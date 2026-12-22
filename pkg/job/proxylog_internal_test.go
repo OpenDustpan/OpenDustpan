@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 )
 
 // TestAppendProxyRecordsStopsBeforeTheStore checks the guards of the recorder
@@ -24,11 +25,24 @@ import (
 func TestAppendProxyRecordsStopsBeforeTheStore(t *testing.T) {
 	t.Parallel()
 
-	batch, err := jobproxy.NewRecordBatch([]jobproxy.Record{{
-		ID: 1, Part: jobproxy.PartStart, Time: time.Date(2026, time.December, 21, 10, 0, 0, 0, time.UTC),
-		Operation: jobproxy.OperationPlan, Mode: jobproxy.ModeInspect, Method: "GET", Host: "api.example.com",
-		Path: "/v1", Rule: "r", Reason: jobproxy.RecordReasonNone, Status: 0, Bytes: 0,
-	}})
+	batch, err := proxyrecord.NewRecordBatch([]proxyrecord.Record{
+		{
+			ID:   1,
+			Part: proxyrecord.PartStart,
+			Time: time.Date(2026, time.December, 21, 10, 0, 0, 0, time.UTC),
+			Operation: proxyrecord.Operation(
+				jobproxy.OperationPlan,
+			),
+			Mode:   proxyrecord.Mode(jobproxy.ModeInspect),
+			Method: "GET",
+			Host:   "api.example.com",
+			Path:   "/v1",
+			Rule:   "r",
+			Reason: proxyrecord.RecordReasonNone,
+			Status: 0,
+			Bytes:  0,
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

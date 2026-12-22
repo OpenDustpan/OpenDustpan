@@ -11,7 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -103,7 +103,7 @@ type ChunkConfirm struct {
 	// Counts are the requests of the chunk of a proxy log. They are zero for a
 	// chunk of a step log. The store adds them in the transaction that counts
 	// the chunk.
-	Counts jobproxy.RecordCounts
+	Counts proxyrecord.RecordCounts
 }
 
 // ChunkPlan is what PlanChunk decides for a reserve of a chunk.

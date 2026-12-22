@@ -18,20 +18,20 @@ The job proxy makes a record for each request and gives it to `proxy.Records`. I
 
 ## Contract
 
-- `job.ProxyLog{Token int64, Owner, Session, RulesDigest string, OpenedAt, EndedAt time.Time, Counts jobproxy.RecordCounts, Log *LogRef}`. `Counts.Allowed` counts the parts `start`, and `Counts.Refused` the parts `refused`. `EndedAt` is the time that the phase ended. The audit entry of the phase counts a log only when it sets this time.
+- `job.ProxyLog{Token int64, Owner, Session, RulesDigest string, OpenedAt, EndedAt time.Time, Counts proxyrecord.RecordCounts, Log *LogRef}`. `Counts.Allowed` counts the parts `start`, and `Counts.Refused` the parts `refused`. `EndedAt` is the time that the phase ended. The audit entry of the phase counts a log only when it sets this time.
 - `job.ProxyRecorder`, a NEW port that `*job.DurableRecorder` implements:
   - `OpenProxyLog(ctx, c PhaseClaim, o ProxyLogOpen{Session, RulesDigest}) error`. A second call with the same values changes nothing. Another session under the same token is `job.ErrConflict`.
   - `AppendProxyRecords(ctx, c PhaseClaim, a ProxyAppend{Session, Seq, Batch, MaxChunks, MaxBytes}) error`. The same `Seq` with the same content changes nothing. Other content is `job.ErrConflict`. A `Seq` that is not the next one is `job.ErrInvalid`. A batch above a limit is a `job.LogCapError`.
   - Both return `job.ErrClaimLost` when the claim is not live.
-- `jobproxy.RecordBatch` has an unexported field. `jobproxy.NewRecordBatch(records []Record) (RecordBatch, error)` checks each record and returns `jobproxy.ErrRecord` with the index and the field, never the value. The types are in `pkg/jobproxy`, because the job proxy, the runner API and the job store all use them.
-- `jobproxy.Record.Clean()` empties a method, a host or a path that a record must not hold. The job proxy calls it before it sends a record. So a hostile request of a step cannot make the server refuse a batch.
+- `proxyrecord.RecordBatch` has an unexported field. `proxyrecord.NewRecordBatch(records []Record) (RecordBatch, error)` checks each record and returns `jobproxy.ErrRecord` with the index and the field, never the value. The types are in `pkg/jobproxy`, because the job proxy, the runner API and the job store all use them.
+- `proxyrecord.Record.Clean()` empties a method, a host or a path that a record must not hold. The job proxy calls it before it sends a record. So a hostile request of a step cannot make the server refuse a batch.
 - `POST /runner/v1/proxy/session/records/{seq}` with `{"records": [...]}`, 1 to 1000 records and at most 1 MiB. A proxy log has at most 50,000 batches and 256 MiB, so one batch each second is possible for more than 13 hours, and four small batches each second for more than 3 hours. Full batches have no wait between them, so a step that sends requests all the time can reach the limit of 256 MiB in minutes. The answer is 204. A launcher session gets 403 `wrong-session-kind`. A refused batch gets an audit entry with the action `runner.proxy-records.refused` and a fixed reason.
 - `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/proxy-records?phase=plan&after=<cursor>&limit=<1 to 1000>`. The default limit is 100. The answer is `{"proxied": bool, "rulesDigest": "...", "allowed": n, "refused": n, "records": [...], "next": "<cursor>"}`. It has one record for each request, with `id`, `time`, `mode`, `method`, `host`, `path`, `rule`, `allowed`, `reason`, `status`, `bytes` and `end`. `end` is `recorded` or `not-recorded`. For `not-recorded`, `status` and `bytes` are absent.
 - Audit entry: action `runner:claim`, kind `change`, the reason `proxy-phase-ended`, the object of the unit, the job, and the changes `phase`, `allowed`, `refused`, `rulesDigest`, `sessions` and `lastSession`. The digest is the one of the last session.
 
 ## Structure
 
-`jobproxy.RecordBatch` has an unexported field and one constructor, so a store or a handler cannot get a record that no check saw. The recorder accepts only a `RecordBatch`.
+`proxyrecord.RecordBatch` has an unexported field and one constructor, so a store or a handler cannot get a record that no check saw. The recorder accepts only a `RecordBatch`.
 
 ## Risks
 

@@ -17,7 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -267,7 +267,7 @@ func stepRecordOf(j *Job, c PhaseClaim, name string) (*StepRecord, bool) {
 // blob.
 func (r *DurableRecorder) AppendLog(ctx context.Context, c PhaseClaim, step string, seq int, chunk io.Reader) error {
 	return r.storeLogChunk(ctx, c, &chunkAppend{
-		step: step, seq: seq, chunk: chunk, caps: nil, counts: jobproxy.RecordCounts{Allowed: 0, Refused: 0},
+		step: step, seq: seq, chunk: chunk, caps: nil, counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0},
 	})
 }
 
@@ -276,7 +276,7 @@ func (r *DurableRecorder) AppendLog(ctx context.Context, c PhaseClaim, step stri
 func (r *DurableRecorder) AppendLogCapped(ctx context.Context, c PhaseClaim, chunk CappedChunk) error {
 	return r.storeLogChunk(ctx, c, &chunkAppend{
 		step: chunk.Step, seq: chunk.Seq, chunk: chunk.Body, caps: &chunk.Caps,
-		counts: jobproxy.RecordCounts{Allowed: 0, Refused: 0},
+		counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0},
 	})
 }
 
@@ -471,7 +471,7 @@ type chunkWrite struct {
 	version string
 	seq     int
 	data    []byte
-	counts  jobproxy.RecordCounts
+	counts  proxyrecord.RecordCounts
 }
 
 // chunkAppend is one chunk that AppendLog or AppendLogCapped stores, with the
@@ -482,7 +482,7 @@ type chunkAppend struct {
 	chunk io.Reader
 	caps  *LogCaps
 	// counts are the requests of a chunk of a proxy log.
-	counts jobproxy.RecordCounts
+	counts proxyrecord.RecordCounts
 }
 
 // requireApplyClaim denies an apply write of the recorder without an accepted

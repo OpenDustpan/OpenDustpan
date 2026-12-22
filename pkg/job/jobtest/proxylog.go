@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 )
 
 // Values of the cases of the proxy log.
@@ -65,39 +66,50 @@ func proxyOpen(session string) job.ProxyLogOpen {
 
 // proxyBatch returns a batch with one record for each part. The IDs start at
 // 1.
-func proxyBatch(t *testing.T, parts ...jobproxy.RecordPart) jobproxy.RecordBatch {
+func proxyBatch(t *testing.T, parts ...proxyrecord.RecordPart) proxyrecord.RecordBatch {
 	t.Helper()
 
 	return proxyBatchOf(t, job.OperationPlan, parts...)
 }
 
 // proxyBatchOf is proxyBatch for the operation op.
-func proxyBatchOf(t *testing.T, op job.Operation, parts ...jobproxy.RecordPart) jobproxy.RecordBatch {
+func proxyBatchOf(t *testing.T, op job.Operation, parts ...proxyrecord.RecordPart) proxyrecord.RecordBatch {
 	t.Helper()
 
-	records := make([]jobproxy.Record, 0, len(parts))
+	records := make([]proxyrecord.Record, 0, len(parts))
 
 	for i, p := range parts {
-		reason, status := jobproxy.RecordReasonNone, 0
+		reason, status := proxyrecord.RecordReasonNone, 0
 
 		switch p {
-		case jobproxy.PartStart:
-		case jobproxy.PartEnd:
+		case proxyrecord.PartStart:
+		case proxyrecord.PartEnd:
 			status = proxyStatus
-		case jobproxy.PartRefused:
-			reason = jobproxy.RecordReasonNoRuleMatched
+		case proxyrecord.PartRefused:
+			reason = proxyrecord.RecordReasonNoRuleMatched
 		default:
 			t.Fatalf("unknown part %q", p)
 		}
 
-		records = append(records, jobproxy.Record{
-			ID: int64(i) + 1, Part: p, Time: time.Date(2026, 12, 21, 10, 0, i, 0, time.UTC),
-			Operation: jobproxy.Operation(op), Mode: jobproxy.ModeInspect, Method: "GET", Host: proxyHost,
-			Path: "/v1/items", Rule: "registry", Reason: reason, Status: status, Bytes: 0,
+		records = append(records, proxyrecord.Record{
+			ID:   int64(i) + 1,
+			Part: p,
+			Time: time.Date(2026, 12, 21, 10, 0, i, 0, time.UTC),
+			Operation: proxyrecord.Operation(
+				op,
+			),
+			Mode:   proxyrecord.Mode(jobproxy.ModeInspect),
+			Method: "GET",
+			Host:   proxyHost,
+			Path:   "/v1/items",
+			Rule:   "registry",
+			Reason: reason,
+			Status: status,
+			Bytes:  0,
 		})
 	}
 
-	b, err := jobproxy.NewRecordBatch(records)
+	b, err := proxyrecord.NewRecordBatch(records)
 	if err != nil {
 		t.Fatalf("NewRecordBatch = %v", err)
 	}
@@ -106,7 +118,7 @@ func proxyBatchOf(t *testing.T, op job.Operation, parts ...jobproxy.RecordPart) 
 }
 
 // appendProxy appends the batch b with the number seq for the session one.
-func appendProxy(t *testing.T, h RecorderHarness, a *job.Assignment, seq int, b jobproxy.RecordBatch) error {
+func appendProxy(t *testing.T, h RecorderHarness, a *job.Assignment, seq int, b proxyrecord.RecordBatch) error {
 	t.Helper()
 
 	return h.Proxy.AppendProxyRecords(t.Context(), a.Claim, job.ProxyAppend{
@@ -132,7 +144,7 @@ func mustOpenProxy(t *testing.T, h RecorderHarness, a *job.Assignment, session s
 	}
 }
 
-func mustAppendProxy(t *testing.T, h RecorderHarness, a *job.Assignment, seq int, b jobproxy.RecordBatch) {
+func mustAppendProxy(t *testing.T, h RecorderHarness, a *job.Assignment, seq int, b proxyrecord.RecordBatch) {
 	t.Helper()
 
 	if err := appendProxy(t, h, a, seq, b); err != nil {
@@ -233,14 +245,14 @@ func testProxyAppend(t *testing.T, h RecorderHarness) {
 	t.Helper()
 
 	a := openedProxy(t, h, setUp(t, h.Harness))
-	first := proxyBatch(t, jobproxy.PartStart, jobproxy.PartRefused)
-	second := proxyBatch(t, jobproxy.PartEnd, jobproxy.PartStart)
+	first := proxyBatch(t, proxyrecord.PartStart, proxyrecord.PartRefused)
+	second := proxyBatch(t, proxyrecord.PartEnd, proxyrecord.PartStart)
 
 	mustAppendProxy(t, h, a, 0, first)
 	mustAppendProxy(t, h, a, 1, second)
 
 	logs := proxyLogsOf(t, h, a)
-	if len(logs) != 1 || logs[0].Counts != (jobproxy.RecordCounts{Allowed: chunksPair, Refused: 1}) ||
+	if len(logs) != 1 || logs[0].Counts != (proxyrecord.RecordCounts{Allowed: chunksPair, Refused: 1}) ||
 		logs[0].Log == nil ||
 		logs[0].Log.Chunks != chunksPair ||
 		!logs[0].Log.ExpiresAt.Equal(history.ExpiresAt(logs[0].Log.CreatedAt, h.Retention.JobLog)) {
@@ -269,7 +281,7 @@ func testProxyAppend(t *testing.T, h RecorderHarness) {
 }
 
 // linesOf returns the stored form of b.
-func linesOf(t *testing.T, b jobproxy.RecordBatch) string {
+func linesOf(t *testing.T, b proxyrecord.RecordBatch) string {
 	t.Helper()
 
 	return string(b.Lines())
@@ -279,17 +291,17 @@ func testProxyRepeat(t *testing.T, h RecorderHarness) {
 	t.Helper()
 
 	a := openedProxy(t, h, setUp(t, h.Harness))
-	b := proxyBatch(t, jobproxy.PartStart)
+	b := proxyBatch(t, proxyrecord.PartStart)
 
 	mustAppendProxy(t, h, a, 0, b)
 	mustAppendProxy(t, h, a, 0, b)
 
-	err := appendProxy(t, h, a, 0, proxyBatch(t, jobproxy.PartRefused))
+	err := appendProxy(t, h, a, 0, proxyBatch(t, proxyrecord.PartRefused))
 	if !errors.Is(err, job.ErrConflict) {
 		t.Fatalf("the number 0 with other records = %v; want ErrConflict", err)
 	}
 
-	if logs := proxyLogsOf(t, h, a); logs[0].Counts != (jobproxy.RecordCounts{Allowed: 1, Refused: 0}) {
+	if logs := proxyLogsOf(t, h, a); logs[0].Counts != (proxyrecord.RecordCounts{Allowed: 1, Refused: 0}) {
 		t.Fatalf("counts = %+v; want 1 allowed", logs[0].Counts)
 	}
 }
@@ -299,7 +311,7 @@ func testProxyInvalid(t *testing.T, h RecorderHarness) {
 
 	f := setUp(t, h.Harness)
 	a := openedProxy(t, h, f)
-	b := proxyBatch(t, jobproxy.PartStart)
+	b := proxyBatch(t, proxyrecord.PartStart)
 
 	for name, p := range map[string]job.ProxyAppend{
 		"a number that is not the next one": {Session: sessionOne, Seq: 1, Batch: b, MaxChunks: proxyChunks, MaxBytes: proxyBytes},
@@ -307,9 +319,9 @@ func testProxyInvalid(t *testing.T, h RecorderHarness) {
 		"a number above the limit": {
 			Session: sessionOne, Seq: job.MaxLogChunks, Batch: b, MaxChunks: proxyChunks, MaxBytes: proxyBytes,
 		},
-		"an empty batch": {Session: sessionOne, Seq: 0, Batch: jobproxy.RecordBatch{}, MaxChunks: proxyChunks, MaxBytes: proxyBytes},
+		"an empty batch": {Session: sessionOne, Seq: 0, Batch: proxyrecord.RecordBatch{}, MaxChunks: proxyChunks, MaxBytes: proxyBytes},
 		"records of another operation": {
-			Session: sessionOne, Seq: 0, Batch: proxyBatchOf(t, job.OperationApply, jobproxy.PartStart), MaxChunks: proxyChunks,
+			Session: sessionOne, Seq: 0, Batch: proxyBatchOf(t, job.OperationApply, proxyrecord.PartStart), MaxChunks: proxyChunks,
 			MaxBytes: proxyBytes,
 		},
 		"another session": {Session: sessionTwo, Seq: 0, Batch: b, MaxChunks: proxyChunks, MaxBytes: proxyBytes},
@@ -333,7 +345,7 @@ func testProxyCaps(t *testing.T, h RecorderHarness) {
 	t.Helper()
 
 	a := openedProxy(t, h, setUp(t, h.Harness))
-	b := proxyBatch(t, jobproxy.PartStart)
+	b := proxyBatch(t, proxyrecord.PartStart)
 	size := int64(len(linesOf(t, b)))
 
 	mustAppendProxy(t, h, a, 0, b)
@@ -359,7 +371,7 @@ func testProxyAppendLost(t *testing.T, h RecorderHarness) {
 	f := setUp(t, h.Harness)
 	pair := proxyTakenOver(t, h, f)
 	first, second := pair.first, pair.second
-	b := proxyBatch(t, jobproxy.PartStart)
+	b := proxyBatch(t, proxyrecord.PartStart)
 
 	if err := appendProxy(t, h, first, 1, b); !errors.Is(err, job.ErrClaimLost) {
 		t.Errorf("append by the replaced claim = %v; want ErrClaimLost", err)
@@ -386,7 +398,7 @@ func proxyTakenOver(t *testing.T, h RecorderHarness, f fixture) takenPair {
 	first := claimOf(t, h.Harness, runnerOne, longRenew, runnerKind(&j))
 
 	mustOpenProxy(t, h, first, sessionOne)
-	mustAppendProxy(t, h, first, 0, proxyBatch(t, jobproxy.PartStart))
+	mustAppendProxy(t, h, first, 0, proxyBatch(t, proxyrecord.PartStart))
 	lapse(t, h.Harness, first)
 
 	second, err := claimAgainOf(t, h.Harness, runnerTwo, runnerKind(&j))
@@ -402,7 +414,7 @@ func testProxySealed(t *testing.T, h RecorderHarness) {
 
 	f := setUp(t, h.Harness)
 	a := openedProxy(t, h, f)
-	mustAppendProxy(t, h, a, 0, proxyBatch(t, jobproxy.PartStart))
+	mustAppendProxy(t, h, a, 0, proxyBatch(t, proxyrecord.PartStart))
 
 	blobs := blobsUnder(t, h, f.fence.Namespace)
 	if len(blobs) != 1 {
@@ -490,7 +502,7 @@ func testProxyEntry(t *testing.T, h RecorderHarness) {
 			h,
 			a,
 			0,
-			proxyBatchOf(t, tc.op, jobproxy.PartStart, jobproxy.PartRefused, jobproxy.PartRefused),
+			proxyBatchOf(t, tc.op, proxyrecord.PartStart, proxyrecord.PartRefused, proxyrecord.PartRefused),
 		)
 
 		if got := proxyEntries(t, h, f, j.ID); len(got) != 0 {
@@ -513,7 +525,7 @@ func testProxyEntryStalePlan(t *testing.T, h RecorderHarness) {
 
 	a := openPlan(t, h, f, "")
 	mustOpenProxy(t, h, a, sessionOne)
-	mustAppendProxy(t, h, a, 0, proxyBatch(t, jobproxy.PartStart, jobproxy.PartRefused, jobproxy.PartRefused))
+	mustAppendProxy(t, h, a, 0, proxyBatch(t, proxyrecord.PartStart, proxyrecord.PartRefused, proxyrecord.PartRefused))
 	writeState(t, h.Harness, f, false)
 
 	if _, err := h.Recorder.PutPlan(t.Context(), a.Claim, planParts("a", "b")); !errors.Is(err, job.ErrPlanStale) {
@@ -575,7 +587,7 @@ func testProxyTakeover(t *testing.T, h RecorderHarness) {
 	mustOpenProxy(t, h, second, sessionTwo)
 
 	err := h.Proxy.AppendProxyRecords(t.Context(), second.Claim, job.ProxyAppend{
-		Session: sessionTwo, Seq: 0, Batch: proxyBatch(t, jobproxy.PartStart, jobproxy.PartRefused),
+		Session: sessionTwo, Seq: 0, Batch: proxyBatch(t, proxyrecord.PartStart, proxyrecord.PartRefused),
 		MaxChunks: proxyChunks, MaxBytes: proxyBytes,
 	})
 	if err != nil {
@@ -597,7 +609,7 @@ func testProxyRedactionRule(t *testing.T, h RecorderHarness) {
 	t.Helper()
 
 	a := openedProxy(t, h, setUp(t, h.Harness))
-	mustAppendProxy(t, h, a, 0, proxyBatch(t, jobproxy.PartStart))
+	mustAppendProxy(t, h, a, 0, proxyBatch(t, proxyrecord.PartStart))
 
 	open := proxyLogsOf(t, h, a)[0].Log
 	if err := job.CheckLogRedaction(open, true, history.CauseRetention); !errors.Is(err, history.ErrInProgress) {

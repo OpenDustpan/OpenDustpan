@@ -16,7 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 )
 
 // ArtifactSweepHarness is a recorder harness with the job.ArtifactKeyStore of
@@ -462,8 +462,8 @@ func testSweepProxyLog(t *testing.T, h ArtifactSweepHarness) {
 	t.Helper()
 
 	a := openedProxy(t, h.RecorderHarness, setUp(t, h.Harness))
-	mustAppendProxy(t, h.RecorderHarness, a, 0, proxyBatch(t, jobproxy.PartStart))
-	mustAppendProxy(t, h.RecorderHarness, a, 1, proxyBatch(t, jobproxy.PartEnd))
+	mustAppendProxy(t, h.RecorderHarness, a, 0, proxyBatch(t, proxyrecord.PartStart))
+	mustAppendProxy(t, h.RecorderHarness, a, 1, proxyBatch(t, proxyrecord.PartEnd))
 
 	version := proxyLogsOf(t, h.RecorderHarness, a)[0].Log.ID
 	ns := namespacePrefix(t, h, a)
