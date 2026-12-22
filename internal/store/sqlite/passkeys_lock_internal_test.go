@@ -2,7 +2,6 @@ package sqlite
 
 import (
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
@@ -27,9 +26,9 @@ func TestPasskeyWritesHoldTheSwapLock(t *testing.T) {
 	e.Action, e.Channel, e.Kind, e.Outcome = "mfa:changed", audit.ChannelAPI, audit.KindChange, audit.OutcomeSuccess
 
 	for name, call := range map[string]func() error{
-		"add":    func() error { _, err := s.AddPasskey(t.Context(), key, 1, e); return err },
-		"remove": func() error { _, err := s.RemovePasskey(t.Context(), "prn-x", "pky-1", 1, e); return err },
-		"rotate": func() error { return s.RotatePasskey(t.Context(), "prn-x", "pky-1", key, e) },
+		"AddPasskey":    func() error { _, err := s.AddPasskey(t.Context(), key, 1, e); return err },
+		"RemovePasskey": func() error { _, err := s.RemovePasskey(t.Context(), "prn-x", "pky-1", 1, e); return err },
+		"RotatePasskey": func() error { return s.RotatePasskey(t.Context(), "prn-x", "pky-1", key, e) },
 	} {
 		done := make(chan error, 1)
 
@@ -37,16 +36,17 @@ func TestPasskeyWritesHoldTheSwapLock(t *testing.T) {
 
 		go func() { done <- call() }()
 
-		select {
-		case err := <-done:
-			s.mu.Unlock()
-			t.Errorf("%s ran while the swap held the lock: %v", name, err)
-		case <-time.After(200 * time.Millisecond):
-			s.mu.Unlock()
+		waits, err := waitsForLock(name, done)
+		s.mu.Unlock()
 
-			if err := <-done; err == nil {
-				t.Errorf("%s for an unknown person passed", name)
-			}
+		if !waits {
+			t.Errorf("%s ran while the swap held the lock: %v", name, err)
+
+			continue
+		}
+
+		if err = <-done; err == nil {
+			t.Errorf("%s for an unknown person passed", name)
 		}
 	}
 }
