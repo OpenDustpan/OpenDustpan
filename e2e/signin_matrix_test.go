@@ -192,7 +192,7 @@ func matrixMethods(env *e2e.Env) []matrixMethod {
 
 				forged := b.do(t, b.server, http.MethodGet, target,
 					http.Header{proxytest.Header: {proxy.ForgedToken(t, "1001")}})
-				if forged.status != http.StatusUnauthorized {
+				if forged.status != http.StatusBadRequest {
 					t.Fatalf("sign-in with a forged token = %d: %s", forged.status, forged.body)
 				}
 
