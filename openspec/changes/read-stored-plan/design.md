@@ -72,7 +72,7 @@ type PlanRevealer interface {
 
 `replaceOrder` is `create-first` or `delete-first`, on a replace whose order the tool gives. `movedFrom` is the previous address. `deposed` is the key of an old copy of the resource that a failed replacement left behind: the change is about that copy. A count of `notListed` is missing when the plan does not tell: a Pulumi preview tells neither. `importing` is true on a change that also imports. `toolAction` is the action word of the tool, on the kind `unknown` only. The reasons of a mask are `sensitive`, `unclassified` and `not-stored`. The states of a value are `value` (with `value`), `masked` (with `reason`), `unknown`, `absent` and `omitted` (with `size`, in bytes).
 
-`POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/plan/reveal` with `{"plan": "pln-", "pageSize": 50, "pageToken": ""}`
+`POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/plan/reveal?pageSize=50&pageToken=` with `{"plan": "pln-"}`
 
 - Actions: `namespace:read`, `job:read`, `job:read-plans`, `unit:read-secrets`, and a fresh authentication when the installation asks for one.
 - It answers the same document with `revealed: true`. A `plan` that is not the stored plan answers 409 `job.plan-changed`.
