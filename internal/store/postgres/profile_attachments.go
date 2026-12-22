@@ -214,33 +214,18 @@ func (p *ProfileAttachments) ListAttachments(
 			return fmt.Errorf("select profile attachments: %w", err)
 		}
 
-		out, err = attachmentsOf(f.Namespace, rows, func(r db.ListProfileAttachmentsRow) codec.ProfileAttachmentRow {
-			return codec.ProfileAttachmentRow(r)
-		})
+		out, err = codec.ProfileAttachmentsFromRows(
+			f.Namespace,
+			rows,
+			func(r db.ListProfileAttachmentsRow) codec.ProfileAttachmentRow {
+				return codec.ProfileAttachmentRow(r)
+			},
+		)
 
 		return err
 	})
 	if err != nil {
 		return nil, err
-	}
-
-	return out, nil
-}
-
-// attachmentsOf decodes the rows of a list. A row that fails its checks fails
-// the list.
-func attachmentsOf[R any](
-	ns namespace.Name, rows []R, convert func(R) codec.ProfileAttachmentRow,
-) ([]profile.Attachment, error) {
-	out := make([]profile.Attachment, 0, len(rows))
-
-	for i := range rows {
-		a, err := codec.ProfileAttachmentFromRow(ns, convert(rows[i]))
-		if err != nil {
-			return nil, err
-		}
-
-		out = append(out, a)
 	}
 
 	return out, nil
@@ -279,7 +264,7 @@ func (p *ProfileAttachments) AttachmentsFor(
 			return fmt.Errorf("select profile attachments of the unit: %w", listErr)
 		}
 
-		out, err = attachmentsOf(unit.Namespace(), rows,
+		out, err = codec.ProfileAttachmentsFromRows(unit.Namespace(), rows,
 			func(r db.ListProfileAttachmentsForUnitRow) codec.ProfileAttachmentRow {
 				return codec.ProfileAttachmentRow(r)
 			})
@@ -301,7 +286,12 @@ func (p *ProfileAttachments) Reauthorize(
 
 	err := p.store.inAuditedWrite(ctx, fence, e, func() any { return next },
 		func(q *db.Queries) error {
-			nsID, a, err := attachmentAt(ctx, q, at, fence)
+			nsID, err := attachmentNamespace(ctx, q, at, fence)
+			if err != nil {
+				return err
+			}
+
+			a, err := profileAttachment(ctx, q, at.Namespace, nsID, at.ID)
 			if err != nil {
 				return err
 			}
@@ -319,7 +309,7 @@ func (p *ProfileAttachments) Reauthorize(
 			}
 
 			if n == 0 {
-				return fmt.Errorf("%w: attachment %s changed", profile.ErrConflict, at.ID)
+				return attachmentChanged(ctx, q, nsID, at)
 			}
 
 			return nil
@@ -331,43 +321,48 @@ func (p *ProfileAttachments) Reauthorize(
 	return next, nil
 }
 
-// attachmentAt reads the attachment of a write in its transaction, and the
-// stable ID of its namespace. ErrConflict when it has another version.
-func attachmentAt(
+// attachmentNamespace returns the stable ID of the namespace of a write on the
+// attachment at.
+func attachmentNamespace(
 	ctx context.Context, q *db.Queries, at profile.AttachmentAnchor, fence namespace.Fence,
-) (string, profile.Attachment, error) {
+) (string, error) {
 	// Defense in depth: the fence check of the transaction compares the
 	// namespace of the fence only. This check stays so that nobody changes an
 	// attachment of one namespace under the fence of another.
 	if at.Namespace != fence.Namespace {
-		return "", profile.Attachment{}, fmt.Errorf("%w: the attachment is in %q, the fence names %q",
+		return "", fmt.Errorf("%w: the attachment is in %q, the fence names %q",
 			profile.ErrInvalid, at.Namespace, fence.Namespace)
 	}
 
-	nsID, err := profileNamespaceID(ctx, q, at.Namespace)
-	if err != nil {
-		return "", profile.Attachment{}, err
-	}
-
-	a, err := profileAttachment(ctx, q, at.Namespace, nsID, at.ID)
-	if err != nil {
-		return "", profile.Attachment{}, err
-	}
-
-	if a.Version() != at.Version {
-		return "", profile.Attachment{}, fmt.Errorf("%w: attachment %s has version %d, not %d",
-			profile.ErrConflict, at.ID, a.Version(), at.Version)
-	}
-
-	return nsID, a, nil
+	return profileNamespaceID(ctx, q, at.Namespace)
 }
 
-// Detach implements profile.Attachments.
+// attachmentChanged returns the error of a write that found no attachment at
+// its version: ErrConflict for another version, else ErrNotFound.
+func attachmentChanged(
+	ctx context.Context, q *db.Queries, nsID string, at profile.AttachmentAnchor,
+) error {
+	version, err := q.GetProfileAttachmentVersion(ctx, db.GetProfileAttachmentVersionParams{
+		NamespaceID: nsID, ID: string(at.ID),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: attachment %q", profile.ErrNotFound, at.ID)
+	}
+
+	if err != nil {
+		return fmt.Errorf("select profile attachment version: %w", err)
+	}
+
+	return fmt.Errorf("%w: attachment %q has version %d, not %d", profile.ErrConflict, at.ID, version, at.Version)
+}
+
+// Detach implements profile.Attachments. It does not decode the row, so it
+// removes a damaged row too.
 func (p *ProfileAttachments) Detach(
 	ctx context.Context, at profile.AttachmentAnchor, fence namespace.Fence, e []audit.Entry,
 ) error {
 	return p.store.inAuditedWrite(ctx, fence, e, func() any { return nil }, func(q *db.Queries) error {
-		nsID, _, err := attachmentAt(ctx, q, at, fence)
+		nsID, err := attachmentNamespace(ctx, q, at, fence)
 		if err != nil {
 			return err
 		}
@@ -380,37 +375,41 @@ func (p *ProfileAttachments) Detach(
 		}
 
 		if n == 0 {
-			return fmt.Errorf("%w: attachment %s changed", profile.ErrConflict, at.ID)
+			return attachmentChanged(ctx, q, nsID, at)
 		}
 
 		return nil
 	})
 }
 
-// attachedObjects names each object that holds an attachment of the profile
-// id, for the refusal of its delete.
+// attachedObjects returns the first objects that hold an attachment of the
+// profile id, and the number of its attachments, for the refusal of its delete.
 func attachedObjects(
 	ctx context.Context, q *db.Queries, ns namespace.Name, nsID, id string,
-) ([]string, error) {
-	rows, err := q.ListProfileAttachmentsOfProfile(ctx, db.ListProfileAttachmentsOfProfileParams{
+) ([]identity.Object, int, error) {
+	count, err := q.CountProfileAttachmentsOfProfile(ctx, db.CountProfileAttachmentsOfProfileParams{
 		NamespaceID: nsID, ProfileID: id,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("select attachments of the profile: %w", err)
+		return nil, 0, fmt.Errorf("count attachments of the profile: %w", err)
 	}
 
-	out := make([]string, 0, len(rows))
-
-	for i := range rows {
-		a, err := codec.ProfileAttachmentFromRow(ns, codec.ProfileAttachmentRow(rows[i]))
-		if err != nil {
-			return nil, err
-		}
-
-		out = append(out, a.Object().String())
+	rows, err := q.ListProfileAttachmentsOfProfile(ctx, db.ListProfileAttachmentsOfProfileParams{
+		NamespaceID: nsID, ProfileID: id, PageLimit: profile.MaxNamedAttached,
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("select attachments of the profile: %w", err)
 	}
 
-	return out, nil
+	objects := codec.AttachedObjects(
+		ns,
+		rows,
+		func(r db.ListProfileAttachmentsOfProfileRow) codec.ProfileAttachmentRow {
+			return codec.ProfileAttachmentRow(r)
+		},
+	)
+
+	return objects, int(count), nil
 }
 
 // removedObject is a unit or a collection that a write removes for good.
@@ -434,6 +433,33 @@ func deleteObjectAttachments(
 
 	if c, ok := codec.RemovedProfileAttachments(ids); ok {
 		e.Changes = append(e.Changes, c)
+	}
+
+	return nil
+}
+
+// deleteProfileAttachments removes the attachments of a deleted profile in the
+// transaction of its purge, and appends an entry that lists them. A delete
+// refuses a profile with an attachment, so only a restored backup holds one.
+func deleteProfileAttachments(
+	ctx context.Context, q *db.Queries, nsID string, id profile.ID, purge audit.Entry,
+) error {
+	ids, err := q.DeleteProfileAttachmentsOfProfile(ctx, db.DeleteProfileAttachmentsOfProfileParams{
+		NamespaceID: nsID, ProfileID: string(id),
+	})
+	if err != nil {
+		return fmt.Errorf("delete attachments of profile %s: %w", id, err)
+	}
+
+	c, ok := codec.RemovedProfileAttachments(ids)
+	if !ok {
+		return nil
+	}
+
+	purge.Changes = []audit.Change{c}
+
+	if _, err = appendAuditEntry(ctx, q, purge); err != nil {
+		return fmt.Errorf("append audit entry: %w", err)
 	}
 
 	return nil

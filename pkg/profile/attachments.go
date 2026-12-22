@@ -331,7 +331,8 @@ type Attachments interface {
 	// above MaxAttachmentsPerObject.
 	Attach(ctx context.Context, a Attachment, fence namespace.Fence, e []audit.Entry) error
 	// Attachment reads one attachment. ErrNotFound, also for an ID that is
-	// not an attachment ID.
+	// not an attachment ID. ErrInvalid for a stored row that fails
+	// NewAttachment.
 	Attachment(ctx context.Context, ns namespace.Name, id AttachmentID) (Attachment, error)
 	// ListAttachments reads one page, ordered by ID. ErrInvalid for a filter
 	// that Check refuses. An unknown namespace reads as an empty page.
@@ -341,7 +342,10 @@ type Attachments interface {
 	// now, and of the unit, each by position. ErrInvalid for an object that is
 	// not a unit with a stable ID, ErrUnknownObject for a unit that is not
 	// live in its namespace. A stored row that fails NewAttachment is an
-	// error: the store never leaves out an attachment.
+	// error: the store never leaves out an attachment. It does not check the
+	// profile: a caller must refuse a profile that is not live, for example
+	// after a restore of a backup, and a tag that does not exist any more. A
+	// caller never reads latest in place of a missing tag.
 	AttachmentsFor(ctx context.Context, unit identity.Object) ([]Attachment, error)
 	// Reauthorize sets the authority of the attachment at, adds 1 to its
 	// version and returns the attachment. ErrInvalid for an authority that is
@@ -349,6 +353,6 @@ type Attachments interface {
 	Reauthorize(ctx context.Context, at AttachmentAnchor, authority string, fence namespace.Fence,
 		e []audit.Entry) (Attachment, error)
 	// Detach removes the attachment at. ErrNotFound, ErrConflict for another
-	// version.
+	// version. It removes a stored row that fails NewAttachment too.
 	Detach(ctx context.Context, at AttachmentAnchor, fence namespace.Fence, e []audit.Entry) error
 }

@@ -56,6 +56,13 @@ type Store struct {
 	// each other column by name. The row stands for a hostile row of a
 	// restored backup. A store that leaves it nil skips the cases that use it.
 	InsertAttachmentRow func(t *testing.T, ns namespace.Name, columns map[string]any) error
+	// RunStatement runs one SQL statement that holds no argument, with no check
+	// of the store. A case uses it to make the damaged rows of a restored
+	// backup. A store that leaves it nil skips the cases that use it.
+	RunStatement func(t *testing.T, statement string) error
+	// DropAttachmentChecks turns off the CHECK constraints of the attachment
+	// table, so that a case reaches the check behind them.
+	DropAttachmentChecks func(t *testing.T)
 	// Keys is the store of the data keys. The purge deletes the data key of
 	// the profile in its transaction, and the cases of the purge read it
 	// here.
