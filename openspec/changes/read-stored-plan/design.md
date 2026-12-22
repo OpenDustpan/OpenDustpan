@@ -9,8 +9,8 @@
 5. **Attention first.** The changes with `needsAttention` come first over all pages: `delete`, `replace`, `forget`, `move`, `import`, `unknown`, and each change with `movedFrom` or `importing`. A page never hides that a later page holds one.
    In a change, unknown values come first. `unknownValues` counts them before any limit, for the change and for the plan.
 6. **The binding comes from the plan record that was read.** The answer has the shape that the approval takes.
-7. **Bounded work.** The part is at most 64 MiB. The reader decodes one resource change at a time. At most 2 reads for each principal and 4 for the server run at one time. A value above 16 KiB answers `omitted` with its size. A change lists at most 200 value paths and counts the rest in `valuesOmitted`.
-8. **What Pulumi does not store.** `pulumi preview --json` writes `[secret]` in place of each secret, also with `--show-secrets` (tested on 3.262.0). Such a value has the reason `not-stored`, also in a reveal. The reader compares the inputs of a resource, because they are what the program asks for and what `pulumi up --plan` checks. A preview lists a renamed resource only with `--show-sames`.
+7. **Bounded work.** The part is at most 64 MiB. The reader decodes one resource change at a time, with at most 250,000 values. A summary lists at most 500,000 values. At most 2 reads for each principal and 4 for the server run at one time. A value above 16 KiB answers `omitted` with its size. A change lists at most 200 value paths and counts the rest in `valuesOmitted`.
+8. **What Pulumi does not store.** `pulumi preview --json` writes `[secret]` in place of each secret, also with `--show-secrets` (tested on 3.262.0). Such a value has the reason `not-stored`, also in a reveal. The CLI also writes `[secret]` for a secret that is not known before the apply. So the summary always lists a `not-stored` value, and the text beside it says that it can also be open. The reader compares the inputs of a resource, because they are what the program asks for and what `pulumi up --plan` checks. A preview lists a renamed resource only with `--show-sames`.
 
 ## Structure
 
@@ -91,5 +91,6 @@ CLI: `opendustpan job plan --namespace <namespace> [--output json] <job_id>`. Th
 
 ## Risks
 
+- The summary cannot tell whether a secret property of a Pulumi plan is open. Only the part `plan-apply` could, and no person reads that part.
 - A value that the tool does not mark shows in the summary. ADR 102 accepts this ("Consequences"). An unmarked text that only contains a marked value also shows.
 - The runner is not trusted. A hostile runner can store a plan with no mark on a secret that it holds. It can also print that secret to its log. The binding to the hash and ADR 353 cover a plan that differs from the applied plan.

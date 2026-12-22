@@ -25,6 +25,11 @@ The server SHALL answer a tool-neutral summary of the stored plan of one job to 
 ### Requirement: The summary shows what the plan leaves open
 The server SHALL show each value that the plan leaves unknown as `unknown`, before the other values of its change, and SHALL count them for the change and for the plan before it applies a limit.
 
+#### Scenario: A secret that the plan does not hold
+- **GIVEN** a Pulumi preview with `[secret]` for one input
+- **WHEN** a developer reads the summary
+- **THEN** the input is listed as `masked` with the reason `not-stored`, also when both sides have the same text
+
 #### Scenario: More values than the limit
 - **GIVEN** a change with 300 known values and 1 unknown value
 - **WHEN** a developer reads the summary
