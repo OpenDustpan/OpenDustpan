@@ -537,6 +537,16 @@ func caseOwnershipReplace(t *testing.T, e *env) {
 	_, err = rules.Replace(t.Context(), next, other, e.acme, entry("acme"))
 	wantErr(t, "Replace(over a rule with another ID)", err, gate.ErrInvalid)
 
+	other = read
+	other.Scope = e.fx.prod
+	_, err = rules.Replace(t.Context(), next, other, e.acme, entry("acme"))
+	wantErr(t, "Replace(over a rule of another scope)", err, gate.ErrInvalid)
+
+	other = read
+	other.Version = 0
+	_, err = rules.Replace(t.Context(), next, other, e.acme, entry("acme"))
+	wantErr(t, "Replace(over a rule with no version)", err, gate.ErrInvalid)
+
 	v, err := rules.Replace(t.Context(), next, read, e.acme, entry("acme"))
 	mustNil(t, "Replace(over the second rule)", err)
 
