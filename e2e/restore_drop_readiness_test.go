@@ -20,6 +20,8 @@ const (
 	// dropWaitLimit bounds the wait for the first cleanup try that a lock on the
 	// old data stops: the lock timeout of a try is 5 s.
 	dropWaitLimit = time.Minute
+	// dropPollEvery is the time between two polls of the server.
+	dropPollEvery = 250 * time.Millisecond
 	// sinkLagAge is the age that the test gives to the waiting audit entries:
 	// more than the limit of 300 s.
 	sinkLagAge = 10 * time.Minute
@@ -113,6 +115,11 @@ func waitRestoreCleanupWait(ctx context.Context, t *testing.T, env *e2e.Env, id 
 	ctx, cancel := context.WithTimeout(ctx, dropWaitLimit)
 	defer cancel()
 
+	// The server is another process, so the test polls it and has no clock to
+	// inject.
+	tick := time.NewTicker(dropPollEvery)
+	defer tick.Stop()
+
 	for {
 		status, body, err := env.ServerAPIStatus(ctx, http.MethodGet, "/api/dustpan/v1/restores/"+id, "")
 
@@ -134,7 +141,7 @@ func waitRestoreCleanupWait(ctx context.Context, t *testing.T, env *e2e.Env, id 
 		select {
 		case <-ctx.Done():
 			t.Fatalf("restore %s shows no cleanup wait (last: %d %v %s)", id, status, err, body)
-		case <-time.After(100 * time.Millisecond):
+		case <-tick.C:
 		}
 	}
 }
@@ -218,6 +225,11 @@ func waitSinkCaughtUp(ctx context.Context, t *testing.T, env *e2e.Env, limit tim
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
+	// The server is another process, so the test polls it and has no clock to
+	// inject.
+	tick := time.NewTicker(dropPollEvery)
+	defer tick.Stop()
+
 	for {
 		status, body, err := env.APIStatus(ctx, http.MethodGet, healthReadyPath, "")
 		if err == nil && status == http.StatusOK {
@@ -227,7 +239,7 @@ func waitSinkCaughtUp(ctx context.Context, t *testing.T, env *e2e.Env, limit tim
 		select {
 		case <-ctx.Done():
 			t.Fatalf("GET %s does not answer 200 within %s (last: %d %v %s)", healthReadyPath, limit, status, err, body)
-		case <-time.After(250 * time.Millisecond):
+		case <-tick.C:
 		}
 	}
 }
