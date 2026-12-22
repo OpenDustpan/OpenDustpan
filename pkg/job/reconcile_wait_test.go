@@ -271,6 +271,18 @@ func TestReconcileRecordsAFreezeOneTime(t *testing.T) {
 			shows(s, "frz-0")
 			c.Store = frozenBy(s)
 		}, 1, []string{"frz-1"}},
+		{"another freeze with no ID", func(c *job.ReconcilerConfig, s *queuedStore) {
+			shows(s, "frz-1")
+
+			c.Store = refusingStore{freezingStore: defaultsFixture(s), refusal: new(job.FrozenError)}
+		}, 0, []string{""}},
+		{"another freeze with an ID that is not valid", func(c *job.ReconcilerConfig, s *queuedStore) {
+			shows(s, "frz-1")
+
+			frozen := new(job.FrozenError)
+			frozen.Freeze = "a b"
+			c.Store = refusingStore{freezingStore: defaultsFixture(s), refusal: frozen}
+		}, 0, []string{""}},
 		{"a failed read", func(c *job.ReconcilerConfig, s *queuedStore) {
 			shows(s, "frz-1")
 

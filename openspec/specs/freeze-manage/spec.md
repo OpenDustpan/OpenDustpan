@@ -117,6 +117,14 @@ The server SHALL write one denial audit entry for each refusal of a start by the
 - **WHEN** the reconcile loop refuses a queued job because of an active freeze, and the write of the wait into the job fails or is not permitted
 - **THEN** the server writes one denial audit entry in that pass, and tries the write of the wait again in the next pass
 
+#### Scenario: Job that waits again after a new plan
+- **WHEN** a job that showed a freeze runs a new plan phase and then waits again in the same freeze
+- **THEN** the server writes one more denial audit entry for that job, and none in the next passes
+
+#### Scenario: Another freeze with an ID that is not valid
+- **WHEN** a queued job shows a freeze, and a freeze with an empty ID or an ID that is not valid refuses its dispatch
+- **THEN** the server writes one denial audit entry in that pass
+
 ### Requirement: Permit break-glass start
 
 When a principal with the break-freeze action on the namespace starts a job during an active freeze with breakFreezeReason of 1 to 500 characters, the server SHALL start the job.

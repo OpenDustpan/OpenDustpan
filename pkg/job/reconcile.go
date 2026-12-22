@@ -468,10 +468,11 @@ func (run *reconcileRun) checkFreeze(ctx context.Context, j *Job) error {
 // The job shows the wait and the freeze. A freeze that the job does not show yet
 // is written with the denial entry, in one transaction. A job that shows the freeze
 // already has that entry, so the next passes write none. A job that cannot show the
-// freeze gets an entry at each pass, and so does a refusal that is not ErrFrozen.
+// freeze gets an entry at each pass. So does a freeze with an ID that is not valid,
+// after another freeze, and a refusal that is not ErrFrozen.
 func (run *reconcileRun) denyFrozen(ctx context.Context, j *Job, refusal error) {
 	frozen := errors.Is(refusal, ErrFrozen)
-	if frozen && j.shows(holdOf(refusal)) {
+	if frozen && j.Hold() == holdOf(refusal) {
 		return
 	}
 
