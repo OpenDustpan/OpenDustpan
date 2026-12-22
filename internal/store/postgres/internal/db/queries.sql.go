@@ -18625,6 +18625,84 @@ func (q *Queries) ListAuditEntriesBefore(ctx context.Context, arg ListAuditEntri
 	return items, nil
 }
 
+const listAuditEntriesOfObjectBefore = `-- name: ListAuditEntriesOfObjectBefore :many
+SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
+       at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
+       fence_version, reason, principal_kind, job_id
+FROM audit_entries
+WHERE namespace = $1 AND object_id = $2 AND sequence < $3
+ORDER BY sequence DESC
+LIMIT $4
+`
+
+type ListAuditEntriesOfObjectBeforeParams struct {
+	Namespace string
+	ObjectID  string
+	Sequence  int64
+	Limit     int32
+}
+
+// One page of the entries of one object of a namespace below a sequence,
+// newest first. It reads the index audit_entries_ns_object, so a page reads no
+// entry of another object.
+func (q *Queries) ListAuditEntriesOfObjectBefore(ctx context.Context, arg ListAuditEntriesOfObjectBeforeParams) ([]AuditEntry, error) {
+	rows, err := q.db.Query(ctx, listAuditEntriesOfObjectBefore,
+		arg.Namespace,
+		arg.ObjectID,
+		arg.Sequence,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditEntry
+	for rows.Next() {
+		var i AuditEntry
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.Sequence,
+			&i.Subject,
+			&i.IdpSubject,
+			&i.TokenID,
+			&i.Action,
+			&i.Object,
+			&i.Version,
+			&i.ValuePath,
+			&i.AtMs,
+			&i.SourceIp,
+			&i.UserAgent,
+			&i.Channel,
+			&i.AgentRun,
+			&i.AgentSession,
+			&i.ArgsDigest,
+			&i.BreakGlass,
+			&i.DelegationID,
+			&i.SecretStage,
+			&i.Tool,
+			&i.Kind,
+			&i.Outcome,
+			&i.RequestID,
+			&i.PrevHash,
+			&i.Hash,
+			&i.ValueCount,
+			&i.Changes,
+			&i.ObjectID,
+			&i.FenceVersion,
+			&i.Reason,
+			&i.PrincipalKind,
+			&i.JobID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAuditSinkPending = `-- name: ListAuditSinkPending :many
 SELECT pending.at_ms, pending.agent_run, pending.agent_session, pending.tool,
        pending.args_digest, pending.break_glass, pending.delegation_id, pending.secret_stage
@@ -19279,6 +19357,102 @@ func (q *Queries) ListDeclaredFollowers(ctx context.Context, arg ListDeclaredFol
 	var items []ListDeclaredFollowersRow
 	for rows.Next() {
 		var i ListDeclaredFollowersRow
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.ID,
+			&i.UnitTool,
+			&i.UnitID,
+			&i.Kind,
+			&i.Preset,
+			&i.Cron,
+			&i.SourceNamespace,
+			&i.SourceTool,
+			&i.SourceUnitID,
+			&i.Enabled,
+			&i.LastSaverSubject,
+			&i.LastSaverID,
+			&i.RunAsID,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.NextSlotMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDeclaredFollowersOfSource = `-- name: ListDeclaredFollowersOfSource :many
+WITH ranked AS (
+    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
+        row_number() OVER (PARTITION BY t.unit_tool, t.unit_id
+                           ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
+    FROM triggers AS t
+    JOIN namespaces AS n ON n.id = t.namespace_id
+    WHERE t.namespace_id = (SELECT owner.id FROM namespaces AS owner WHERE owner.name = $2)
+      AND t.kind = 'follows' AND t.source_namespace = n.name
+      AND t.source_tool = $3 AND t.source_unit_id = $4
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
+)
+SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
+    source_unit_id, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
+FROM ranked
+WHERE position_in_pair = 1
+ORDER BY unit_tool COLLATE "C", unit_id COLLATE "C"
+LIMIT $1
+`
+
+type ListDeclaredFollowersOfSourceParams struct {
+	MaxRows      int32
+	Namespace    string
+	SourceTool   string
+	SourceUnitID string
+}
+
+type ListDeclaredFollowersOfSourceRow struct {
+	Namespace        string
+	ID               string
+	UnitTool         string
+	UnitID           string
+	Kind             string
+	Preset           string
+	Cron             string
+	SourceNamespace  string
+	SourceTool       string
+	SourceUnitID     string
+	Enabled          int64
+	LastSaverSubject string
+	LastSaverID      string
+	RunAsID          string
+	CreatedAtMs      int64
+	UpdatedAtMs      int64
+	NextSlotMs       int64
+}
+
+// List the dependents that CountDeclaredFollowers counts. The delete runs it
+// under its locks. The subquery lets the planner search the triggers of one
+// namespace instead of a scan of all of them.
+func (q *Queries) ListDeclaredFollowersOfSource(ctx context.Context, arg ListDeclaredFollowersOfSourceParams) ([]ListDeclaredFollowersOfSourceRow, error) {
+	rows, err := q.db.Query(ctx, listDeclaredFollowersOfSource,
+		arg.MaxRows,
+		arg.Namespace,
+		arg.SourceTool,
+		arg.SourceUnitID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDeclaredFollowersOfSourceRow
+	for rows.Next() {
+		var i ListDeclaredFollowersOfSourceRow
 		if err := rows.Scan(
 			&i.Namespace,
 			&i.ID,
