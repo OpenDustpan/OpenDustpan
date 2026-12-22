@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"opendustpan.org/opendustpan/pkg/job"
 )
 
 // sqliteFileScheme is the URL scheme of a SQLite database file.
@@ -159,7 +161,7 @@ func movedJobBody(tb testing.TB, stored string, stack StackRef) string {
 func (e *Env) PassApplyOfJob(ctx context.Context, tb testing.TB, id string) {
 	tb.Helper()
 
-	e.moveJobPhase(ctx, tb, id, phaseMove{operation: "refresh", from: "plan", to: "apply"})
+	e.moveJobPhase(ctx, tb, id, phaseMove{operation: job.OperationRefresh, from: job.PhasePlan, to: job.PhaseApply})
 }
 
 // ReturnToPlanOfJob undoes PassApplyOfJob. The claim of the job names the plan of
@@ -169,15 +171,15 @@ func (e *Env) PassApplyOfJob(ctx context.Context, tb testing.TB, id string) {
 func (e *Env) ReturnToPlanOfJob(ctx context.Context, tb testing.TB, id string) {
 	tb.Helper()
 
-	e.moveJobPhase(ctx, tb, id, phaseMove{operation: "plan", from: "apply", to: "plan"})
+	e.moveJobPhase(ctx, tb, id, phaseMove{operation: job.OperationPlan, from: job.PhaseApply, to: job.PhasePlan})
 }
 
 // phaseMove is the operation and the kind of the first phase that a stored job
 // gets, and the kind that the phase has before.
 type phaseMove struct {
-	operation string
-	from      string
-	to        string
+	operation job.Operation
+	from      job.PhaseKind
+	to        job.PhaseKind
 }
 
 // moveJobPhase makes the change m in the stored job id.
@@ -225,7 +227,7 @@ func (e *Env) moveSQLitePhase(ctx context.Context, tb testing.TB, id string, m p
 
 	res, err := conn.ExecContext(ctx,
 		`UPDATE jobs SET body = json_set(body, '$.spec.operation', ?, '$.phases[0].kind', ?)
-WHERE id = ? AND json_extract(body, '$.phases[0].kind') = ?`, m.operation, m.to, id, m.from)
+WHERE id = ? AND json_extract(body, '$.phases[0].kind') = ?`, string(m.operation), string(m.to), id, string(m.from))
 	if err != nil {
 		return 0, fmt.Errorf("update the job: %w", err)
 	}
@@ -256,7 +258,7 @@ func (e *Env) movePostgresPhase(ctx context.Context, tb testing.TB, id string, m
 	tag, err := conn.Exec(ctx,
 		`UPDATE jobs SET body = jsonb_set(
 	jsonb_set(body::jsonb, '{spec,operation}', to_jsonb($1::text)), '{phases,0,kind}', to_jsonb($2::text))::text
-WHERE id = $3 AND body::jsonb #>> '{phases,0,kind}' = $4`, m.operation, m.to, id, m.from)
+WHERE id = $3 AND body::jsonb #>> '{phases,0,kind}' = $4`, string(m.operation), string(m.to), id, string(m.from))
 	if err != nil {
 		return 0, fmt.Errorf("update the job: %w", err)
 	}
