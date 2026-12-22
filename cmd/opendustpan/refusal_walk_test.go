@@ -502,6 +502,10 @@ func checkReload(t *testing.T, s *cli.Setting, value string) {
 		t.Fatalf("results = %v, want one result %v:\n%s", got, accepts, fx.logs.String())
 	}
 
+	if got := fx.logs.String(); strings.Contains(got, "invalid --") && !strings.Contains(got, ", set by the key ") {
+		t.Errorf("the log does not name the source of the value:\n%s", got)
+	}
+
 	if strings.Contains(fx.logs.String(), usageCanary) && (!accepts || s.Sensitive) {
 		t.Errorf("the log shows the value:\n%s", fx.logs.String())
 	}
