@@ -75,9 +75,10 @@ const (
 // when it last changed and who changed it. Pending reports that a change of
 // the chain waits for a person to approve it, which keeps the installation
 // in maintenance mode. EnteredMaintenance reports whether the chain entered
-// maintenance mode itself. MigratingAt is the time of the approved change to
-// on while its migration runs, and zero else. So a wait of a migration is not
-// the wait of an instance that asks for another change. LogReplaced reports that
+// maintenance mode itself. MigratingAt is the time of the approved change whose
+// migration runs, from the approval to the last store of the migration, and zero
+// for a change that no person approved. So a wait of a migration is not the wait
+// of an instance that asks for another change. LogReplaced reports that
 // the swap of a restore replaced the log and the server has not compared it with
 // the state yet. A backup does
 // not carry the record: a restore keeps the record of the target
@@ -240,6 +241,30 @@ func ServerFence() namespace.Fence {
 	return namespace.Fence{Namespace: ServerScope, FailoverVersion: 0}
 }
 
+// ApproveWait returns the record that an approval at the time at stores in place
+// of rec: the wait, with the time of the approval in MigratingAt. started is the
+// change that the record held when the approval was decided. A store calls it in
+// the transaction that starts the migration, and stores the answer only over rec.
+// So a withdrawal of the wait and an approval exclude each other: the one that
+// comes second finds another record. It returns ErrNoChainChange when no change
+// waits, ErrChainRecordChanged when another change ended after started, and
+// ErrInvalidMigration when at is zero.
+func ApproveWait(rec ChainRecord, started ChainChange, at time.Time) (ChainRecord, error) {
+	switch {
+	case at.IsZero():
+		return ChainRecord{}, fmt.Errorf("%w: the approval names no time", ErrInvalidMigration)
+	case !rec.Pending:
+		return ChainRecord{}, ErrNoChainChange
+	case !ChangeOf(rec).same(started):
+		return ChainRecord{}, fmt.Errorf("the change of the approval is not the change that waits: %w",
+			ErrChainRecordChanged)
+	default:
+		rec.MigratingAt = at
+
+		return rec, nil
+	}
+}
+
 // ChainChange is one approved change of the chain: the state it moves to,
 // who approved it and when.
 type ChainChange struct {
@@ -296,7 +321,8 @@ func validateMigration(change, started ChainChange) error {
 // before its first read would take a later change as its start.
 //
 // Before each scope and at each store of the record, the record must hold
-// started or change. When another approved change came after this one,
+// started or change, with the wait of this approval (see ApproveWait). When
+// another approved change came after this one, or an instance withdrew the wait,
 // MigrateChain returns ErrChainRecordChanged and writes nothing more. It returns
 // ErrInvalidMigration when change or started is not complete.
 func MigrateChain(
@@ -352,28 +378,31 @@ func (m migration) run(ctx context.Context, fences []namespace.Fence) error {
 	return m.end(ctx)
 }
 
-// check returns nil when this run may write while the record is rec. It returns
+// check returns nil when this run may write while the record is rec: the record
+// holds the wait that the approval of the run marked. It returns
 // errMigrationEnded when the change of the run ended, and ErrChainRecordChanged
-// when another approved change came after it.
+// when another approved change came after it or an instance withdrew the wait.
 //
-// A change to off ends with its one store of the record. A change to on ends
-// with the store that clears MigratingAt. A wait on a record of an ended change
-// is of an instance that asks for another change, so the run must not touch it.
+// A wait with no time or with another time in MigratingAt is of an instance that
+// asks for another change, so the run must not touch it. Pending alone does not
+// tell: an instance can withdraw the wait, and another can wait again.
 //
-// Defense in depth: the durable operation ends the context of a worker before
-// its claim expires. This check stays so that a worker that was stopped for a
-// long time and then continues cannot store an old state. It does not rely on
-// the claim.
+// Defense in depth: the approval marks the wait in the transaction that starts
+// the operation, so a withdrawal cannot win after it. The durable operation ends
+// the context of a worker before its claim expires. This check stays so that a
+// worker that was stopped for a long time and then continues cannot store an old
+// state. It relies neither on the approval nor on the claim.
 func (m migration) check(rec ChainRecord) error {
 	held := ChangeOf(rec)
+	waits := rec.Pending && rec.MigratingAt.UnixMilli() == m.change.At.UnixMilli()
 
 	switch {
-	case held.same(m.change) && rec.MigratingAt.IsZero():
+	case held.same(m.change) && !waits:
 		return errMigrationEnded
-	case held.same(m.change), held.same(m.started):
+	case waits && (held.same(m.change) || held.same(m.started)):
 		return nil
 	default:
-		return fmt.Errorf("the migration of %s is not the last change: %w",
+		return fmt.Errorf("the migration of %s is not the approved change that waits: %w",
 			m.change.At.UTC().Format(time.RFC3339), ErrChainRecordChanged)
 	}
 }

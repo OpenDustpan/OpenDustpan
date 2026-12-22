@@ -8,7 +8,9 @@ Several instances share one database, and each has its own process clock. The sp
 2. **Two ways to use it.** `audit.UpdateChainRecord` reads, calls a function and swaps, and does it again after a loss. A change of one field uses it. A decision that also reads the log or the operations runs through `auditChain.decide`, which runs the complete decision again after a loss. Both stop after 10 losses with `ErrChainRecordChanged`, so a start fails closed.
 3. **A migration keeps the marks of others.** The two writes of a migration keep `EnteredMaintenance` and `LogReplaced` of the record that they replace.
 4. **A migration never replaces a later change.** The approval puts two things into the input of the durable operation: the change, and the change that the record held at the approval. So the start of a run never comes from a read of the worker. Before each scope and at each write of the record, the record must hold one of these two. Else a later approved change came, and the migration ends with `ErrChainRecordChanged`, with no retry.
-   A migration to `on` holds its own time in `migrating_at` while it runs. So a record of its own change with no such time means that the change ended. The run then writes nothing, also when an instance waits for another change since then. After it, the server leaves maintenance mode only while no change waits.
+   The record holds the time of the approved change in `migrating_at` from the approval to the last write of the migration, for a change to `on` and to `off`. So a run writes only while its own wait is in the record. A record of its own change with no such time means that the change ended. A wait with no time or with another time is the wait of an instance that asks for another change. The run then writes nothing. After it, the server leaves maintenance mode only while no change waits.
+   **An approval and a withdrawal have one winner.** An instance withdraws a wait when its setting is the stored state. The approval compares the record with the record that the person decided from, writes `migrating_at`, starts the operation and adds the entry, all in one transaction. So a withdrawal that read the record before the approval loses its write. It then logs no withdrawal and does not leave maintenance mode. An approval after a withdrawal gets `ErrNoChainChange` and starts nothing. On PostgreSQL the approval locks the row of the record first, so a withdrawal at the same time waits for it. The rule is `audit.ApproveWait`, and the two stores use it.
+   An operation from before this change has no such time in the record. It fails after one run, the change still waits, and a person approves it again.
 5. **A clear of the maintenance note keeps a wait.** The decision comes from the record that is stored at the write. A record that waits keeps its note.
 6. **The swap of a restore and a write of the record never overlap (PostgreSQL).** The swap copies the record into the restored schema. So a write takes the swap lock in shared form first, as a snapshot read does. It commits before the copy, or it waits for the end of the swap and then compares with the record of the restored schema. SQLite has the lock of the store.
 7. **The read that decides returns the clock.** `GetUpdate` reads the clock of the database in the statement that reads the row. The domain compares the expiry with that time. There is no second read and no other source: a failed statement gives no row and no time.
@@ -24,6 +26,8 @@ The bug class "a write of the record from an old read" goes away with the uncond
 `pkg/audit`:
 
 ```go
+func ApproveWait(rec ChainRecord, started ChainChange, at time.Time) (ChainRecord, error)
+
 type ChainStore interface {
 	ChainRecord(ctx context.Context) (ChainRecord, error)
 	SwapChainRecord(ctx context.Context, old, next ChainRecord) error
@@ -37,6 +41,8 @@ func UpdateChainRecord(
 
 `SwapChainRecord` returns `ErrChainRecordChanged` (the stored record is not `old`) and `ErrChainStateMissing` (no row).
 
+`ApproveChainChange` of the approval port in `pkg/dustpan` gets the parameter `started audit.ChainChange`. It returns `ErrNoChainChange` (no change waits) and `ErrChainRecordChanged` (another change ended after `started`). The API answers 409 for both.
+
 No table, route or CLI output changes.
 
 ## Layers (defense in depth)
@@ -48,6 +54,9 @@ No table, route or CLI output changes.
 | Server, chain record | A clear of the note keeps a wait of another instance. | The other instance sets the wait before the clear writes. The wait and the note stay. |
 | Domain, chain record | A migration writes only over its own running change or the change of the approval. | A worker stops before its first read, between two scopes or before its last write, and a later change ends. The later change stays, and no scope gets an entry. |
 | Domain, chain record | A run of an ended change writes nothing. | An instance waits for another change. The wait stays, for a change to `on` and to `off`. |
+| Store, chain record | The approval writes its time over the record that the person decided from. | An approval and a withdrawal in both orders and at the same time have one winner. Only a winning approval has an entry and an operation. |
+| Domain, chain record | A migration writes only while the wait of its approval is in the record. | An instance withdraws the wait before each call of the worker, with and without a new wait after it. The record stays. |
+| Server, chain record | A withdrawal that lost decides again. | A person approves between the read and the write of a start. The log names no withdrawal, and maintenance mode stays until the migration ends. |
 | Server, chain record | A migration that lost does not run again. | A later change ends before the claim. The step runs one time, and the operation fails. |
 | Server, chain record | Maintenance mode stays while a change waits. | Another instance waits when a migration ends. Maintenance mode stays. |
 | Store, chain record | The swap lock in shared form (PostgreSQL). | A write during the swap of a restore is in the record after the swap, or it is refused. |
@@ -56,7 +65,13 @@ No table, route or CLI output changes.
 | Domain, lease | The expiry against the time of the read. | A process clock one hour ahead or behind changes no answer. |
 | Store, lease | Each write checks the lease digest and the status in its transaction. | On main: `pkg/store/storetest/updates.go`. |
 
-One window of a stale migration worker stays (#5769). The check of the record and the marker entry of one scope are two transactions. A worker that stops between the two, for longer than its claim, can write a start or an end entry in that one scope after a later change ended. It cannot change the record. The durable operation ends the context of a worker before its claim expires, so the process must stop to reach this. A complete fix checks the claim of the operation in the transaction of each marker entry.
+One window of a stale migration worker stays (#5769). The check of the record and the marker entry of one scope are two transactions. A worker that stops between the two, for longer than its claim, can write a start or an end entry in that one scope after a later change ended. It does not change the record. The effect, measured on SQLite and PostgreSQL:
+
+- **An end entry while the state is `on`.** The chain check of the scope fails. Later entries of the scope have no hash. An approved change to `off` makes the check pass, and an approved change to `on` after it gives new entries a hash again.
+- **A start entry while the state is `off`.** The chain check of the scope fails. An approved change to `on` makes it pass, and a change to `off` after it goes back to the setting.
+- **A restart repairs neither.** The setting is the stored state, so no change waits.
+
+The durable operation ends the context of a worker before its claim expires, so the process must stop to reach this. A complete fix checks the claim of the operation in the transaction of each marker entry.
 
 A lost swap is not a refusal of a caller, so it writes no denied entry. The start logs its error.
 

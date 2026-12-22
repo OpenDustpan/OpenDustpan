@@ -959,6 +959,8 @@ func classifyMaintenance(err error) (failure, bool) {
 	case errors.Is(err, audit.ErrNoChainChange), errors.Is(err, audit.ErrChainMigrating),
 		errors.Is(err, audit.ErrChainChangeWaits):
 		return fail(http.StatusConflict, err.Error()), true
+	case errors.Is(err, audit.ErrChainRecordChanged):
+		return fail(http.StatusConflict, audit.ErrChainRecordChanged.Error()+": read the state and try again"), true
 	case errors.Is(err, audit.ErrChainMigrationsStopped):
 		return fail(http.StatusServiceUnavailable, audit.ErrChainMigrationsStopped.Error()), true
 	case errors.Is(err, audit.ErrChainStepRequired):

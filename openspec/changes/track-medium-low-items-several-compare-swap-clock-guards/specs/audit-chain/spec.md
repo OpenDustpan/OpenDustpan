@@ -40,6 +40,10 @@ When another instance changed the audit chain record after the read of a start, 
 - **WHEN** a migration worker stops before its first read or before its last write, another worker ends the same change, and an instance then waits for another change
 - **THEN** the first worker writes nothing, and the wait and its maintenance mode stay
 
+#### Scenario: A migration whose change was withdrawn
+- **WHEN** an instance withdraws the waiting change while the worker of its migration is stopped, also when an instance then waits again
+- **THEN** the worker writes nothing more, and the record stays
+
 #### Scenario: The swap of a restore and a write
 - **WHEN** an instance writes the record while the swap of a restore runs
 - **THEN** the write is in the record after the swap, or it returns `audit.ErrChainRecordChanged`
@@ -51,6 +55,26 @@ When another instance changed the audit chain record after the read of a start, 
 #### Scenario: Each write loses
 - **WHEN** each write of a starting instance loses
 - **THEN** the start ends with an error, and the instance serves no request
+
+### Requirement: An approval and a withdrawal of a chain change have one winner
+
+The store SHALL start the migration of an approved change only when the change still waits in the record that the person decided from. It SHALL write the time of the approval to the record in the same transaction as the operation and the audit entry. An instance SHALL withdraw a waiting change only when no person approved it after the instance read the record.
+
+#### Scenario: The withdrawal comes first
+- **WHEN** an instance withdraws the change, and a person then approves it from an earlier read
+- **THEN** the approval answers 409 with `audit.ErrNoChainChange`, and there is no operation and no entry of the approval
+
+#### Scenario: The approval comes first
+- **WHEN** a person approves the change after an instance read the record to withdraw it
+- **THEN** the withdrawal stores nothing, the log names no withdrawal, and maintenance mode stays until the migration ends
+
+#### Scenario: Another change ended first
+- **WHEN** another change ends after the person decided, and an instance then waits again
+- **THEN** the approval answers 409 with `audit.ErrChainRecordChanged`, and there is no operation and no entry of the approval
+
+#### Scenario: An operation of an earlier version
+- **WHEN** a migration runs and the record has no time of its approval
+- **THEN** the migration fails after one run, the change still waits, and a new approval works
 
 ### Requirement: Each audit entry has a byte limit
 

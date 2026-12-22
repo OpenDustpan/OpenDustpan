@@ -170,15 +170,16 @@ const (
 // chainApprovalStore appends an audit chain approval entry and starts its
 // migration operation in one transaction, so only the approval whose start
 // wins leaves an entry. It answers audit.ErrNoChainChange when no change
-// waits and audit.ErrChainMigrating while a migration can run, both without
-// an entry. When the fixed request names an ended operation, it starts the
+// waits, audit.ErrChainRecordChanged when another change ended after started,
+// and audit.ErrChainMigrating while a migration can run, all without an entry. When the fixed request names an ended operation, it starts the
 // operation of retryKey instead. A failed start changes nothing.
 type chainApprovalStore interface {
 	// ApproveChainChange appends e and starts fixed, or the operation of
-	// retryKey when fixed names an ended operation, in one transaction. It
+	// retryKey when fixed names an ended operation, in one transaction that
+	// also marks the wait with the time of e (see audit.ApproveWait). It
 	// returns the started operation.
 	ApproveChainChange(
-		ctx context.Context, e audit.Entry, fixed durable.StartRequest, retryKey string,
+		ctx context.Context, e audit.Entry, started audit.ChainChange, fixed durable.StartRequest, retryKey string,
 	) (durable.Operation, error)
 }
 
@@ -509,7 +510,7 @@ func (c *auditChain) commitApproval(ctx context.Context, caller audit.Entry, app
 	}
 
 	_, err = c.approve.ApproveChainChange(
-		ctx, audit.ChainSetEntry(caller, approved.Change), fixed, auditChainRetryKey(),
+		ctx, audit.ChainSetEntry(caller, approved.Change), approved.Started, fixed, auditChainRetryKey(),
 	)
 	if err != nil {
 		return fmt.Errorf("approve audit chain change: %w", err)
@@ -850,6 +851,9 @@ func (c *auditChain) markWaitingChange(ctx context.Context, rec audit.ChainRecor
 		return rec, nil
 	}
 
+	// Defense in depth: the end of a migration and a withdrawal clear
+	// MigratingAt, so it is zero here. This clear stays so that a new wait never
+	// has the mark of an approval that a stopped worker could take as its own.
 	next := rec
 	next.Pending, next.MigratingAt = true, time.Time{}
 
@@ -863,7 +867,8 @@ func (c *auditChain) markWaitingChange(ctx context.Context, rec audit.ChainRecor
 // cancelWaitingChange clears a waiting change when the setting matches the
 // stored state, the log agrees with it and no migration runs. A log that
 // does not agree keeps the wait. It saves the cleared record and logs the
-// end. It leaves maintenance mode only when the chain entered it itself and
+// end. A migration that failed leaves its mark in MigratingAt, and this clears it.
+// It leaves maintenance mode only when the chain entered it itself and
 // no restore runs, else it keeps maintenance mode.
 func (c *auditChain) cancelWaitingChange(ctx context.Context, rec audit.ChainRecord) (audit.ChainRecord, error) {
 	if !rec.Pending || c.setting.State() != rec.State {
@@ -893,6 +898,9 @@ func (c *auditChain) cancelWaitingChange(ctx context.Context, rec audit.ChainRec
 		return rec, nil
 	}
 
+	// The swap loses when a person approved the change after the read of rec,
+	// because the approval sets MigratingAt. This start then logs no withdrawal,
+	// keeps maintenance mode, and decides again from the new record.
 	next := rec
 	next.Pending, next.MigratingAt = false, time.Time{}
 
