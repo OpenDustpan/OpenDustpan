@@ -112,7 +112,24 @@ func TestMergeStateUpload_DeposedObjects(t *testing.T) {
 			a: instanceObject("a1", ""), b: instanceObject("b0", "0000000b"), err: workspace.ErrOutsideClaim,
 		},
 		"the upload adds a second object outside the claim": {
-			a: instanceObject("a1", ""), b: instanceObject("evil", "") + "," + baseB, err: workspace.ErrOutsideClaim,
+			a: instanceObject("a1", ""), b: baseB + "," + instanceObject("evil", "0000000d"), err: workspace.ErrOutsideClaim,
+		},
+		"the upload changes only the deposed key outside the claim": {
+			a:   instanceObject("a1", ""),
+			b:   instanceObject("b-old", "0000000d") + "," + instanceObject("b0", ""),
+			err: workspace.ErrOutsideClaim,
+		},
+		"the upload lists the objects outside the claim in another order": {
+			a:    instanceObject("a1", ""),
+			b:    instanceObject("b0", "") + "," + instanceObject("b-old", "0000000b"),
+			want: []string{"a//a1", "b//b0", "b/0000000b/b-old"},
+		},
+		"the upload holds two current objects": {
+			a: instanceObject("a1", "") + "," + instanceObject("a2", ""), b: baseB, err: workspace.ErrInvalidState,
+		},
+		"the upload holds two deposed objects with one key": {
+			a: instanceObject("a1", "0000000a") + "," + instanceObject("a2", "0000000a"), b: baseB,
+			err: workspace.ErrInvalidState,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -142,5 +159,39 @@ func TestMergeStateUpload_DeposedObjects(t *testing.T) {
 				t.Fatalf("objects = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestMergeStateUpload_DeposedObjectConflict proves that two uploads of one
+// instance that agree on its current object and not on its deposed one are a
+// conflict. The second upload would otherwise replace the result of the first.
+func TestMergeStateUpload_DeposedObjectConflict(t *testing.T) {
+	t.Parallel()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	b := instanceObject("b0", "")
+	old := instanceObject("a-old", "0000000a")
+
+	pushPairBase(t, f, deposedState(instanceObject("a0", "")+","+old, b))
+
+	upload := func(a string) (workspace.StateVersion, error) {
+		var in mergeInput
+
+		in.job, in.content = "job-a", strings.Replace(deposedState(a, b), `"serial":1`, `"serial":2`, 1)
+
+		return mergeUpload(t.Context(), t, f, in)
+	}
+
+	first, err := upload(instanceObject("a1", "") + "," + old)
+	if err != nil {
+		t.Fatalf("first merge: %v", err)
+	}
+
+	if _, err = upload(instanceObject("a1", "")); !errors.Is(err, workspace.ErrInstanceConflict) {
+		t.Fatalf("second merge = %v, want ErrInstanceConflict", err)
+	}
+
+	if cur, curErr := f.svc.Current(t.Context(), f.ws.ID); curErr != nil || cur.ID != first.ID {
+		t.Fatalf("current = %s, %v, want %s", cur.ID, curErr, first.ID)
 	}
 }

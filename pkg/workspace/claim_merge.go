@@ -249,6 +249,20 @@ func instanceMap(obj map[string]any) instanceObjects {
 	return out
 }
 
+// checkOneObjectPerKey refuses an uploaded resource that holds two current
+// objects of one instance, or two deposed objects with the same key. No state
+// can hold both, and the merge cannot know which one is real.
+func checkOneObjectPerKey(obj map[string]any) error {
+	for addr, objects := range instanceMap(obj) {
+		for i := 1; i < len(objects); i++ {
+			if tofuField(objects[i-1], deposedFieldName) == tofuField(objects[i], deposedFieldName) {
+				return fmt.Errorf("%w: %s has two objects with the same key", errBadState, addr)
+			}
+		}
+	}
+	return nil
+}
+
 func changedInstanceAddresses(base, other map[string]any) (map[string]struct{}, error) {
 	if err := checkTofuInstanceShapes(base, nil); err != nil {
 		return nil, fmt.Errorf("%w: %w", errBadState, err)
@@ -535,6 +549,9 @@ func (v mergeViews) resourcesOf(b string) baseResource {
 }
 
 func (v mergeViews) uploadChanges(r baseResource) (map[string]struct{}, error) {
+	if err := checkOneObjectPerKey(r.upload); err != nil {
+		return nil, err
+	}
 	instChanges, err := changedInstanceAddresses(r.base, r.upload)
 	if err != nil {
 		return nil, err
