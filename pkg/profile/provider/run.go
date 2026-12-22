@@ -29,6 +29,8 @@ type Block struct {
 	Login string
 	// Timeout is the deadline of the block. Zero means DefaultTimeout.
 	Timeout time.Duration
+	// Origin says for whom the open runs this block. The adapter gets a copy.
+	Origin Origin
 }
 
 // Call holds what Run gives each block of one open.
@@ -133,8 +135,9 @@ const minTokenPart = 16
 // Run evaluates blocks in order for one open. It checks every block before
 // it opens the first one: an unknown use, an input that the spec or the
 // adapter refuses, a block name that repeats or is not valid, a timeout above
-// MaxTimeout, a limit above MaxRunTime and a login reference that names no
-// earlier login block all fail with profile.ErrInvalid, and no adapter is
+// MaxTimeout, a limit above MaxRunTime, a login reference that names no
+// earlier login block, an origin that is not valid and declared outputs that
+// fail CheckDeclared all fail with profile.ErrInvalid, and no adapter is
 // opened. It then opens each block with its deadline, and all blocks within
 // the limit of the open. Run enforces each deadline itself: it does not wait
 // for an adapter that ignores its context. On the first error it returns a
@@ -165,7 +168,7 @@ func (r *Registry) Run(ctx context.Context, blocks []Block, c Call) (Outcome, er
 	rctx, cancel := context.WithTimeoutCause(ctx, limit, errRunLimit)
 	defer cancel()
 
-	entries, err := r.checkBlocks(rctx, blocks, c)
+	checked, err := r.checkBlocks(rctx, blocks, c)
 	if err != nil {
 		return out, limitError(rctx, err, limit)
 	}
@@ -175,7 +178,7 @@ func (r *Registry) Run(ctx context.Context, blocks []Block, c Call) (Outcome, er
 	for i := range blocks {
 		b := &blocks[i]
 
-		res, issued, err := r.open(rctx, b, &entries[i], c, results)
+		res, issued, err := r.open(rctx, b, &checked[i], c, results)
 		out.Tokens = append(out.Tokens, issued...)
 
 		if err != nil {
@@ -204,17 +207,35 @@ func limitError(ctx context.Context, err error, limit time.Duration) error {
 
 	be := &BlockError{Err: ErrUnavailable, Block: "", Use: "", Message: ""}
 	if errors.As(err, &be) {
-		return blockFailure(&Block{Name: be.Block, Use: be.Use, Inputs: nil, Login: "", Timeout: 0},
+		return blockFailure(&Block{Name: be.Block, Use: be.Use, Inputs: nil, Login: "", Timeout: 0, Origin: noOrigin()},
 			ErrUnavailable, fmt.Sprintf("the provider blocks did not end in %s", limit))
 	}
 
 	return fmt.Errorf("%w: the provider blocks did not end in %s", ErrUnavailable, limit)
 }
 
+// checkedBlock is the adapter of one block after the checks of the block.
+type checkedBlock struct {
+	entry
+
+	// outputs are the outputs that a DynamicOutputs declared for the block. It is nil
+	// for each other adapter.
+	outputs []Output
+}
+
+// checkResult validates the result of the block.
+func (e *checkedBlock) checkResult(res *Result, now time.Time) error {
+	if e.outputs != nil {
+		return CheckDynamicResult(e.p.Kind(), e.outputs, res, now)
+	}
+
+	return CheckResult(e.p.Kind(), &e.spec, res, now)
+}
+
 // checkBlocks checks every block with no network and returns the adapter of
 // each block.
-func (r *Registry) checkBlocks(ctx context.Context, blocks []Block, c Call) ([]entry, error) {
-	entries := make([]entry, len(blocks))
+func (r *Registry) checkBlocks(ctx context.Context, blocks []Block, c Call) ([]checkedBlock, error) {
+	checked := make([]checkedBlock, len(blocks))
 	kinds := make(map[string]Kind, len(blocks))
 
 	for i := range blocks {
@@ -230,33 +251,41 @@ func (r *Registry) checkBlocks(ctx context.Context, blocks []Block, c Call) ([]e
 				"the open has no token source or no receiver of late tokens")
 		}
 
-		entries[i] = e
+		checked[i] = e
 		kinds[b.Name] = e.p.Kind()
 	}
 
-	return entries, nil
+	return checked, nil
 }
 
-func (r *Registry) checkBlock(ctx context.Context, b *Block, kinds map[string]Kind) (entry, error) {
+func (r *Registry) checkBlock(ctx context.Context, b *Block, kinds map[string]Kind) (checkedBlock, error) {
 	if err := checkName(b.Name); err != nil {
-		return entry{}, fmt.Errorf("a provider block: %w", err)
+		return checkedBlock{}, fmt.Errorf("a provider block: %w", err)
 	}
 
 	if _, dup := kinds[b.Name]; dup {
-		return entry{}, blockFailure(b, profile.ErrInvalid, "the block name repeats")
+		return checkedBlock{}, blockFailure(b, profile.ErrInvalid, "the block name repeats")
 	}
 
 	if b.Timeout < 0 || b.Timeout > MaxTimeout {
-		return entry{}, blockFailure(b, profile.ErrInvalid, fmt.Sprintf("the timeout is from 0 to %s", MaxTimeout))
+		return checkedBlock{}, blockFailure(
+			b,
+			profile.ErrInvalid,
+			fmt.Sprintf("the timeout is from 0 to %s", MaxTimeout),
+		)
 	}
 
 	e, err := r.lookup(b.Use)
 	if err != nil {
-		return entry{}, blockFailure(b, profile.ErrInvalid, "no provider adapter has this use")
+		return checkedBlock{}, blockFailure(b, profile.ErrInvalid, "no provider adapter has this use")
 	}
 
 	if b.Login != "" && kinds[b.Login] != KindLogin {
-		return entry{}, blockFailure(b, profile.ErrInvalid, "login names no earlier login block")
+		return checkedBlock{}, blockFailure(b, profile.ErrInvalid, "login names no earlier login block")
+	}
+
+	if err := b.Origin.check(b.Name); err != nil {
+		return checkedBlock{}, newBlockError(b, err, secretsOf(b.Inputs))
 	}
 
 	// Defense in depth: each adapter checks its inputs in Check and again in
@@ -264,14 +293,15 @@ func (r *Registry) checkBlock(ctx context.Context, b *Block, kinds map[string]Ki
 	// Check misses an input cannot get a value of another type or a plain
 	// value for a secret input.
 	if err := CheckInputs(&e.spec, b.Inputs); err != nil {
-		return entry{}, newBlockError(b, err, secretsOf(b.Inputs))
+		return checkedBlock{}, newBlockError(b, err, secretsOf(b.Inputs))
 	}
 
-	if err := callCheck(ctx, e.p, cloneValue(b.Inputs)); err != nil {
-		return entry{}, newBlockError(b, err, secretsOf(b.Inputs))
+	outputs, checkErr := callCheck(ctx, e.p, b.Inputs)
+	if checkErr != nil {
+		return checkedBlock{}, newBlockError(b, checkErr, secretsOf(b.Inputs))
 	}
 
-	return e, nil
+	return checkedBlock{entry: e, outputs: outputs}, nil
 }
 
 // opened is the answer of one call of Open.
@@ -281,7 +311,7 @@ type opened struct {
 }
 
 func (r *Registry) open(
-	ctx context.Context, b *Block, e *entry, c Call, results map[string]Result,
+	ctx context.Context, b *Block, e *checkedBlock, c Call, results map[string]Result,
 ) (Result, []Issued, error) {
 	timeout := b.Timeout
 	if timeout == 0 {
@@ -292,8 +322,10 @@ func (r *Registry) open(
 	defer cancel()
 
 	// Each adapter gets deep copies, so that it cannot change the inputs,
-	// the claims or the result of an earlier block after their checks.
-	req := Request{Inputs: cloneValue(b.Inputs), Claims: cloneClaims(c.Claims), Tokens: nil, Login: nil}
+	// the claims, the origin or the result of an earlier block after their checks.
+	req := Request{
+		Inputs: cloneValue(b.Inputs), Claims: cloneClaims(c.Claims), Tokens: nil, Login: nil, Origin: b.Origin.clone(),
+	}
 
 	var tokens *recordingTokens
 
@@ -336,39 +368,82 @@ func (r *Registry) open(
 
 	// Check and keep a copy: the adapter goroutine may still hold res.
 	res = cloneResult(res)
-	if err := CheckResult(e.p.Kind(), &e.spec, &res, r.now()); err != nil {
+	if err := e.checkResult(&res, r.now()); err != nil {
 		return Result{}, issued, newBlockError(b, err, secrets)
 	}
 
 	return res, issued, nil
 }
 
-// callCheck calls p.Check in its own goroutine and returns when Check
+// declared is the answer of the checks of one adapter.
+type declared struct {
+	err     error
+	outputs []Output
+}
+
+// callCheck calls checkAdapter in its own goroutine and returns when it
 // returns or ctx ends, as callOpen does for Open. A panic of the adapter is
 // an ErrAdapter with no text of the panic.
-func callCheck(ctx context.Context, p Provider, in Value) error {
-	done := make(chan error, 1)
+func callCheck(ctx context.Context, p Provider, in Value) ([]Output, error) {
+	done := make(chan declared, 1)
+	in = cloneValue(in)
 
 	go func() {
 		defer func() {
 			if v := recover(); v != nil {
-				done <- fmt.Errorf("%w: the check of the adapter stopped with a panic", ErrAdapter)
+				done <- declared{
+					err: fmt.Errorf("%w: the check of the adapter stopped with a panic", ErrAdapter), outputs: nil,
+				}
 			}
 		}()
 
-		done <- p.Check(in)
+		outputs, err := checkAdapter(p, in)
+		done <- declared{err: err, outputs: outputs}
 	}()
 
 	select {
-	case err := <-done:
-		return err
+	case d := <-done:
+		return d.outputs, d.err
 	case <-ctx.Done():
 		if errors.Is(context.Cause(ctx), errRunLimit) {
-			return fmt.Errorf("%w: the check of the block did not end before the limit of the open", ErrUnavailable)
+			return nil, fmt.Errorf(
+				"%w: the check of the block did not end before the limit of the open",
+				ErrUnavailable,
+			)
 		}
 
-		return fmt.Errorf("%w: the open ended before the check of the block", ErrUnavailable)
+		return nil, fmt.Errorf("%w: the open ended before the check of the block", ErrUnavailable)
 	}
+}
+
+// checkAdapter calls the check of p. For a DynamicOutputs it also returns a copy of
+// the outputs that p declares, after CheckDeclared.
+func checkAdapter(p Provider, in Value) ([]Output, error) {
+	if err := p.Check(cloneValue(in)); err != nil {
+		return nil, err
+	}
+
+	d, ok := p.(DynamicOutputs)
+	if !ok {
+		return nil, nil
+	}
+
+	outs, err := d.Outputs(cloneValue(in))
+	if err != nil {
+		return nil, err
+	}
+
+	// The copy comes first: the adapter may still hold its answer.
+	outs = slices.Clone(outs)
+	for i := range outs {
+		outs[i].Path = slices.Clone(outs[i].Path)
+	}
+
+	if err := CheckDeclared(p.Kind(), outs); err != nil {
+		return nil, err
+	}
+
+	return outs, nil
 }
 
 // callOpen calls p.Open in its own goroutine and returns when Open returns
@@ -408,6 +483,12 @@ func CheckResult(k Kind, s *Spec, res *Result, now time.Time) error {
 		return err
 	}
 
+	return checkResultLimits(k, res, now)
+}
+
+// checkResultLimits checks what each result must have, also one of a DynamicOutputs:
+// the size, the expiry of a login and an identity with no secret.
+func checkResultLimits(k Kind, res *Result, now time.Time) error {
 	raw, err := json.Marshal(res.Value)
 	if err != nil {
 		return fmt.Errorf("%w: the result does not encode", ErrAdapter)

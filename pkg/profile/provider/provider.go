@@ -123,6 +123,8 @@ type Request struct {
 	Tokens TokenSource
 	// Login is the result of the login block that this block names, or nil.
 	Login *Result
+	// Origin says for whom the open runs. It is a copy for this call.
+	Origin Origin
 }
 
 // Result is the outputs of one block.
