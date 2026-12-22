@@ -140,6 +140,10 @@ If eligible ends of one change identity disagree, the server SHALL treat that id
 
 The server SHALL group eligible ends by stable namespace, unit and change identity, take the latest server millisecond and any failure per group, then choose the greatest time and break ties by greater identity. A success SHALL retain its ordering key.
 
+#### Scenario: slow clock of one server
+- **WHEN** A job fails, and a later update succeeds through a server whose clock is 5 seconds behind the database
+- **THEN** Failed is clear, because both ends have the clock of the store.
+
 #### Scenario: late failure after a clear
 - **WHEN** A succeeds at 30, B fails at 20 and C fails at 10 in that delivery order
 - **THEN** Failed stays clear, including after restart or takeover.
@@ -168,6 +172,10 @@ The server SHALL leave both the failure bit and the winning key unchanged for al
 - **WHEN** An apply or destroy loses its claim during a resource-changing step or after that step finishes but before the phase ends
 - **THEN** Claim expiry alone leaves the winner unchanged. When the store commits the failed job transition, that failure counts at the job transition time, even if the job was canceling.
 
+#### Scenario: state version closes a write-back job
+- **WHEN** A write-back job waits for a state version and a failed CI update, a refresh or a bare state upload publishes one
+- **THEN** The close of the job gives no end. Failed shows when the CI update failed, and an older failure stays for the refresh and the upload.
+
 #### Scenario: cancellation races a real result
 - **WHEN** An apply in canceling ends failed or succeeded instead of canceled
 - **THEN** That terminal result counts. A canceled linked update cannot reverse it.
@@ -177,15 +185,19 @@ The server SHALL leave both the failure bit and the winning key unchanged for al
 The server SHALL commit each eligible end and its result together under the same fence and stable namespace and unit IDs.
 
 #### Scenario: invalid write
-- **WHEN** Either writer encounters a stale fence, conflicting unit binding or evidence read error
+- **WHEN** Either writer has a stale fence, or a read of the evidence fails in the database
 - **THEN** Neither the transition nor a new result commits.
+
+#### Scenario: damaged or foreign job of a linked update
+- **WHEN** A linked update ends with success and its job row does not decode, or names another namespace or unit
+- **THEN** The update commits, the change counts as failed at the end time of the update, and the answer shows nothing of the job.
 
 #### Scenario: deletion wins the race
 - **WHEN** A late end arrives after deletion commits
 - **THEN** No failed result is recreated for the deleted unit or written to its replacement.
 
 #### Scenario: restore and replacement
-- **WHEN** A deleted unit returns under the same ID or a same-version portable backup restores its retained ends
+- **WHEN** A deleted unit returns under the same ID or a portable backup restores its retained ends, also one of an older schema version
 - **THEN** Inventory shows the same winner and since as a replay, with no transfer to a same-name replacement or another namespace.
 
 #### Scenario: matching unit beyond the first page

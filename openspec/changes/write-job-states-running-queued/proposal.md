@@ -32,8 +32,7 @@ Evidence for the claims above:
 
 ## What Changes
 
-- Job model writes running, queued and awaiting-approval in the transaction of each job change with the fence
-- Job model and stack package write failed for apply or destroy jobs and Pulumi updates of kind update, destroy or import; latest ended change wins by server end time with tie break, fail-closed same-change disagreement, single-end sets failed, and no acknowledge
+- Job model and stack package write failed for apply or destroy jobs and Pulumi updates of kind update, destroy or import; latest ended change wins by the clock of the store with tie break, fail-closed same-change disagreement, single-end sets failed, and no acknowledge
 - Job model writes apply-needed for a ready stored plan with unapplied changes and clears it on apply, supersede, expiry or invalid plan
 - Stored state facts feed the states slice under unit:read; this change adds no states field and no badge order
 - Inventory reads queued and awaiting-approval from the stored job rows of the namespace of the unit: the job state and its stored transition time. These two waits need no new table, and the jobs are already in the backup. ListUnits, GetUnit and QueryUnits show the oldest open wait of each kind.
@@ -87,6 +86,46 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "`failed` means that the latest change to end failed."
 - Quote: "`apply-needed` has one first source."
 - Effect: The change writes only the states that ADR 265 assigns to the job model and to the stack package, each in the transaction of its own write with the fence.
+- Conflict: none.
+
+**ADR 42: A portable backup format** (not owner-tagged).
+
+- Decision that applies: 10.
+- Changed by: ADR 248 changes. ADR 253 changes decision 4. Current rule: this ADR, with ADR 248, 253.
+- Quote: "A portable backup of an older schema version"
+- Effect: The rebuild of the results runs after all migrations of the staged rows. The table is not in the backup.
+- Conflict: none.
+
+**ADR 152: History policy for job artifacts** (not owner-tagged).
+
+- Decision that applies: 1.
+- Changed by: ADR 199 changes decision 4. ADR 210 changes. Current rule: this ADR, with ADR 199, 210.
+- Quote: "The job model owns the artifacts."
+- Effect: The expiry of plans and logs leaves the job rows, so the ends stay.
+- Conflict: none.
+
+**ADR 322: No migrations or compatibility code before the first tag** (decisions 1 and 2 are of the owner).
+
+- Decisions that apply: 1, 2.
+- Changed by: ADR 325 changes decisions 1, 5 and 6. ADR 326 extends decision 1. ADR 362 changes decision 5. Current rule: this ADR, with ADR 325, 326, 362.
+- Quote: "No migration or compatibility code for untagged shapes (owner)."
+- Effect: The table and the indexes go into the baseline of each dialect in place.
+- Conflict: none.
+
+**ADR 324: A schema mismatch refuses, and `opendustpan dev reset` starts again** (decision 1 is of the owner).
+
+- Decision that applies: 1.
+- Changed by: -. Current rule: this ADR.
+- Quote: "Every command refuses a schema mismatch (owner)."
+- Effect: No code fills the table of a database with another baseline.
+- Conflict: none.
+
+**ADR 362: Stable IDs, store order, MySQL, baseline hashes and portable backups** (owner).
+
+- Decision that applies: 1.
+- Changed by: ADR 363 extends decision 2. ADR 424 and ADR 435 extend decision 1. Current rule: this ADR, with ADR 363, 424, 435.
+- Quote: "I literally have no idea why we would ever use natural keys for any entity the user can rename or delete and recreate."
+- Effect: The result has the stable IDs of the namespace and the unit, so a new unit with an old name starts empty.
 - Conflict: none.
 
 ## Open questions
