@@ -219,7 +219,7 @@ func (m *memUpdateStore) StartUpdate(ctx context.Context, u stack.Update, _ name
 }
 
 // SaveUpdateWithEntry saves u as SaveUpdate does and keeps the audit entry e
-// of the restore.
+// of the restore or of the end before the start.
 func (m *memUpdateStore) SaveUpdateWithEntry(
 	ctx context.Context, u stack.Update, fence namespace.Fence, e audit.Entry,
 ) error {

@@ -58,6 +58,7 @@ func RunUpdates(t *testing.T, newStore UpdatesFactory) {
 		name string
 	}{
 		{name: "update round trip", test: testUpdateRoundTrip},
+		{name: "the end before the start appends its audit entry", test: testUnstartedEndAppends},
 		{name: "update keeps the gate basis and the end reason", test: testUpdateGateFieldsRoundTrip},
 		{
 			name: "a start after a change of the gates of the stack is refused and changes nothing",

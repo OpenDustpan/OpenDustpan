@@ -84,11 +84,12 @@ type UpdateStore interface {
 	// ends, the stack's Version becomes u.Version in the same transaction.
 	// It keeps the CreatedBy and RestoredFrom of u.
 	SaveUpdate(ctx context.Context, u Update, fence namespace.Fence) error
-	// SaveUpdateWithEntry works as SaveUpdate for the succeeded restore u, and
-	// appends the audit entry e of the restore in the same transaction. It
+	// SaveUpdateWithEntry works as SaveUpdate for the update u, which is a
+	// succeeded restore or an update that ends as canceled before its start.
+	// It appends the audit entry e of that end in the same transaction. It
 	// returns audit.ErrInvalidEntry, and writes nothing, if e fails
 	// validation, names another namespace than fence, or is not the entry of
-	// the restore u (CheckRestoreEntry) of the stack that the transaction
+	// the end of u (CheckEndEntry) of the stack that the transaction
 	// resolves. Every error of SaveUpdate keeps its meaning.
 	SaveUpdateWithEntry(ctx context.Context, u Update, fence namespace.Fence, e audit.Entry) error
 	// ActiveUpdate returns the stack's running update that Mutates, or ErrUpdateNotFound.
@@ -708,10 +709,20 @@ func (s *Updates) RefuseExpired(u Update) error {
 }
 
 // EndUnstarted ends an update that did not start as canceled and stores the
-// reason. It holds no lock, so nothing is freed. It returns ErrUpdateNotFound,
-// ErrWrongUpdateState for an update that started or ended, and
-// ErrConcurrentModification when another request changed the update.
-func (s *Updates) EndUnstarted(ctx context.Context, ref Ref, id UpdateID, reason string) (Update, error) {
+// reason. The end and its audit entry commit in one transaction, also when the
+// caller gives up. e is the template of the entry: an entry of the kind change
+// with the outcome success, which the caller fills with the facts of the
+// request. The service adds the time, the stack ID and the change update. It
+// holds no lock, so nothing is freed. It returns ErrUpdateNotFound,
+// ErrWrongUpdateState for an update that started or ended,
+// ErrConcurrentModification when another request changed the update, and
+// audit.ErrInvalidEntry for a template that does not fit.
+func (s *Updates) EndUnstarted(
+	ctx context.Context, ref Ref, id UpdateID, reason string, e audit.Entry,
+) (Update, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+	defer cancel()
+
 	fence, err := s.fence(ctx, ref)
 	if err != nil {
 		return Update{}, err
@@ -722,11 +733,16 @@ func (s *Updates) EndUnstarted(ctx context.Context, ref Ref, id UpdateID, reason
 		return Update{}, err
 	}
 
+	st, err := s.stacks.GetStack(ctx, ref)
+	if err != nil {
+		return Update{}, fmt.Errorf("end update %s of %s before its start: %w", id, ref, err)
+	}
+
 	if u, err = u.endUnstarted(s.clock(), reason); err != nil {
 		return Update{}, err
 	}
 
-	if err = s.updates.SaveUpdate(ctx, u, fence); err != nil {
+	if err = s.updates.SaveUpdateWithEntry(ctx, u, fence, unstartedEntry(e, st.ID, u)); err != nil {
 		return Update{}, fmt.Errorf("end update %s of %s before its start: %w", id, ref, err)
 	}
 

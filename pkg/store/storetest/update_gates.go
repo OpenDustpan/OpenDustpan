@@ -136,6 +136,63 @@ func putStartGate(t *testing.T, gates gate.Objects[gate.Gate], scope gate.Scope,
 	}
 }
 
+// testUnstartedEndAppends proves that the end of an update that did not start
+// and its audit entry commit together. A hostile entry writes nothing.
+func testUnstartedEndAppends(t *testing.T, f fixture) {
+	t.Helper()
+
+	u := f.create(t, f.ref, "u1", mutating())
+
+	st, err := f.s.GetStack(t.Context(), f.ref)
+	if err != nil {
+		t.Fatalf("get stack: %v", err)
+	}
+
+	done := u
+	done.Status, done.EndedAt, done.EndReason, done.Revision = stack.StatusCanceled, now(), "refused by a gate", u.Revision+1
+
+	entry := func() audit.Entry {
+		e := lifecycleEntry(f.ref.Namespace, "unit:write")
+		e.At, e.ObjectID = done.EndedAt, st.ID.String()
+		e.Changes = []audit.Change{
+			{Key: stack.EndChangeUpdate, Old: nil, New: u.ID.String(), Layer: "", TakesEffect: ""},
+		}
+
+		return e
+	}
+	before := len(listAudit(t, f.s, f.ref.Namespace))
+
+	for name, edit := range map[string]func(*audit.Entry){
+		"an entry with no subject":      func(e *audit.Entry) { e.Subject = "" },
+		"an entry of another namespace": func(e *audit.Entry) { e.Namespace = "other-" + e.Namespace },
+		"an entry of another stack":     func(e *audit.Entry) { e.ObjectID = "stk-other" },
+		"an entry of another update":    func(e *audit.Entry) { e.Changes[0].New = "upd-other" },
+	} {
+		e := entry()
+		edit(&e)
+
+		if err = f.s.SaveUpdateWithEntry(t.Context(), done, f.fence, e); err == nil {
+			t.Fatalf("%s: save err = nil, want a refusal", name)
+		}
+
+		assertUpdate(t, f, u)
+
+		if got := len(listAudit(t, f.s, f.ref.Namespace)); got != before {
+			t.Fatalf("%s: %d audit entries, want %d", name, got, before)
+		}
+	}
+
+	if err = f.s.SaveUpdateWithEntry(t.Context(), done, f.fence, entry()); err != nil {
+		t.Fatalf("end the update: %v", err)
+	}
+
+	assertUpdate(t, f, done)
+
+	if got := len(listAudit(t, f.s, f.ref.Namespace)); got != before+1 {
+		t.Fatalf("%d audit entries after the end, want %d", got, before+1)
+	}
+}
+
 // testUpdateGateFieldsRoundTrip checks that the basis of the create and the
 // reason of the end survive.
 func testUpdateGateFieldsRoundTrip(t *testing.T, f fixture) {

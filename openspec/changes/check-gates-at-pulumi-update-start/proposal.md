@@ -21,8 +21,8 @@ Errors that the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| A gate that changed after the create refuses the start | 403 with the message of the gate, `gate.denied` and the ID of the decision record. The update ends as canceled | `curl -H "Authorization: Bearer $TOKEN" "$DUSTPAN_URL/api/dustpan/v1/namespaces/{namespace}/decision-records/{id}"` |
-| The update is 24 hours old or older | 409 with `update.expired`. The update ends as canceled | `pulumi up` |
+| A gate that changed after the create refuses the start | 403 with the message of the gate, `gate.denied` and the ID of the decision record. The update ends as canceled when its creator started it | `curl -H "Authorization: Bearer $TOKEN" "$DUSTPAN_URL/api/dustpan/v1/namespaces/{namespace}/decision-records/{id}"` |
+| The update is 24 hours old or older | 409 with `update.expired`. The update ends as canceled when a person started it | `pulumi up` |
 | The gates change again during each of three checks of one start | 503 with `gate.unavailable`. The update stays, and the client can start it again | `pulumi up` |
 
 Evidence for the claims above:
@@ -37,8 +37,8 @@ Evidence for the claims above:
 - The start compares the digest with the values of that moment. When they are the same, the decision of the create holds. When they differ, or when no digest is stored, the server evaluates the gates again and writes a decision record.
 - The access limits of the action hold at each start.
 - The store compares the revision of the gate configuration in the transaction of the start, so a gate that commits between the check and the start is seen.
-- A refusal at the start ends the update as canceled and keeps the reason.
-- An update that no client started within 24 hours of its create cannot start. The start ends it as canceled with the reason. No background job does this.
+- When the gates refuse the creator, the update ends as canceled and keeps the reason. A refusal of another person, or of a job token, leaves the update.
+- An update that no client started within 24 hours of its create cannot start. The start of a person ends it as canceled with the reason. The start of a job token only refuses. No background job does this.
 
 Out of scope:
 

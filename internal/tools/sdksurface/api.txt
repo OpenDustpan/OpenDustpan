@@ -2382,6 +2382,7 @@ const pkg/source.MaxPatterns untyped int = 64
 const pkg/stack.DefaultLease time.Duration = 300000000000
 const pkg/stack.DefaultMaxCheckpointBytes untyped int = 33554432
 const pkg/stack.DefaultSupersededGraceMinutes int = 60
+const pkg/stack.EndChangeUpdate untyped string = "update"
 const pkg/stack.InventoryTool untyped string = "pulumi"
 const pkg/stack.JournalTotalFactor untyped int = 4
 const pkg/stack.KindDestroy pkg/stack.UpdateKind = "destroy"
@@ -3340,7 +3341,7 @@ func (*pkg/stack.Updates).CheckLease(ctx context.Context, ref pkg/stack.Ref, id 
 func (*pkg/stack.Updates).Complete(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, tok internal/token.Token, status pkg/stack.UpdateStatus) (pkg/stack.Update, error)
 func (*pkg/stack.Updates).Create(ctx context.Context, ref pkg/stack.Ref, plan pkg/stack.Plan) (pkg/stack.Update, error)
 func (*pkg/stack.Updates).DeleteStackBlobs(ctx context.Context, ns pkg/namespace.ID, stackID pkg/stack.ID) error
-func (*pkg/stack.Updates).EndUnstarted(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, reason string) (pkg/stack.Update, error)
+func (*pkg/stack.Updates).EndUnstarted(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, reason string, e pkg/audit.Entry) (pkg/stack.Update, error)
 func (*pkg/stack.Updates).Events(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, after int64, limit int) ([]pkg/stack.Event, error)
 func (*pkg/stack.Updates).Export(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Checkpoint, error)
 func (*pkg/stack.Updates).ExportAt(ctx context.Context, ref pkg/stack.Ref, at time.Time) (pkg/stack.Checkpoint, pkg/stack.StateAt, error)
@@ -5506,6 +5507,7 @@ func pkg/source/sourcetest.Run(t *testing.T, newHarness pkg/source/sourcetest.Fa
 func pkg/stack.BatchOverLimit(size int, limit int) error
 func pkg/stack.BlobFamily() internal/scopeaudit.Family
 func pkg/stack.CheckCheckpointBlobKey(ns pkg/namespace.ID, stackID pkg/stack.ID, update pkg/stack.UpdateID, key pkg/blob.Key) error
+func pkg/stack.CheckEndEntry(u pkg/stack.Update, stackID pkg/stack.ID, e pkg/audit.Entry) error
 func pkg/stack.CheckJournalBlobKey(ns pkg/namespace.ID, stackID pkg/stack.ID, update pkg/stack.UpdateID, key pkg/blob.Key) error
 func pkg/stack.CheckJournalSequenceIDs(seqs []int64) error
 func pkg/stack.CheckRestoreEntry(u pkg/stack.Update, stackID pkg/stack.ID, e pkg/audit.Entry) error

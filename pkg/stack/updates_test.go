@@ -314,7 +314,7 @@ func (m *memUpdates) SaveUpdateWithEntry(
 		return stack.ErrUpdateNotFound
 	}
 
-	if err := stack.CheckRestoreEntry(u, st.ID, e); err != nil {
+	if err := stack.CheckEndEntry(u, st.ID, e); err != nil {
 		return err
 	}
 
@@ -1275,27 +1275,66 @@ func TestEndUnstarted(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	done, err := f.svc.EndUnstarted(ctx, f.ref, u.ID, "refused by a gate")
+	done, err := f.svc.EndUnstarted(ctx, f.ref, u.ID, "refused by a gate", restoreTemplate(f.ref))
 	if err != nil || done.Status != stack.StatusCanceled || done.EndReason != "refused by a gate" ||
 		done.EndedAt.IsZero() || !done.StartedAt.IsZero() {
 		t.Fatalf("end = %+v, %v, want canceled with the reason and never started", done, err)
+	}
+
+	entries := restoreEntriesOf(f.store)
+	if len(entries) != 1 || entries[0].Reason != restoreTemplate(f.ref).Reason || !entries[0].At.Equal(done.EndedAt) {
+		t.Fatalf("audit entries = %+v, want the one entry of the end at %s", entries, done.EndedAt)
 	}
 
 	if stored, getErr := f.svc.Get(ctx, f.ref, u.ID); getErr != nil || stored.EndReason != done.EndReason {
 		t.Fatalf("stored update = %+v, %v, want the reason", stored, getErr)
 	}
 
-	if _, err = f.svc.EndUnstarted(ctx, f.ref, u.ID, "again"); !errors.Is(err, stack.ErrWrongUpdateState) {
+	if _, err = f.svc.EndUnstarted(ctx, f.ref, u.ID, "again", restoreTemplate(f.ref)); !errors.Is(err, stack.ErrWrongUpdateState) {
 		t.Errorf("second end: err = %v, want stack.ErrWrongUpdateState", err)
 	}
 
 	running := f.started(t, stack.KindUpdate)
-	if _, err = f.svc.EndUnstarted(ctx, f.ref, running.Update.ID, "x"); !errors.Is(err, stack.ErrWrongUpdateState) {
+	if _, err = f.svc.EndUnstarted(ctx, f.ref, running.Update.ID, "x", restoreTemplate(f.ref)); !errors.Is(err, stack.ErrWrongUpdateState) {
 		t.Errorf("end of a running update: err = %v, want stack.ErrWrongUpdateState", err)
 	}
 
-	if _, err = f.svc.EndUnstarted(ctx, f.ref, "missing", "x"); !errors.Is(err, stack.ErrUpdateNotFound) {
+	if _, err = f.svc.EndUnstarted(ctx, f.ref, "missing", "x", restoreTemplate(f.ref)); !errors.Is(err, stack.ErrUpdateNotFound) {
 		t.Errorf("end of a missing update: err = %v, want stack.ErrUpdateNotFound", err)
+	}
+}
+
+// TestEndUnstartedFailures proves that a bad entry ends nothing, and that the
+// end commits also when the caller gives up.
+func TestEndUnstartedFailures(t *testing.T) {
+	t.Parallel()
+
+	f := newUpdates(t)
+
+	u, err := f.svc.Create(t.Context(), f.ref, stack.Plan{
+		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: "",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	bad := restoreTemplate(f.ref)
+	bad.Subject = ""
+
+	if _, err = f.svc.EndUnstarted(t.Context(), f.ref, u.ID, "x", bad); !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("end with a bad entry: err = %v, want audit.ErrInvalidEntry", err)
+	}
+
+	if u, err = f.svc.Get(t.Context(), f.ref, u.ID); err != nil || u.Status != stack.StatusNotStarted {
+		t.Fatalf("update after the refusal = %+v, %v, want not started", u, err)
+	}
+
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	done, err := f.svc.EndUnstarted(gone, f.ref, u.ID, "x", restoreTemplate(f.ref))
+	if err != nil || done.Status != stack.StatusCanceled {
+		t.Fatalf("end for a caller that is gone = %+v, %v, want canceled", done, err)
 	}
 }
 

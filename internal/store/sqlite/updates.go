@@ -286,10 +286,10 @@ func (s *Store) SaveUpdateWithEntry(ctx context.Context, u stack.Update, fence n
 	})
 }
 
-// saveUpdateTx saves u in the transaction of q. When restore is set, it is the
-// audit entry of the restore u, and the save refuses it unless it fits u and
+// saveUpdateTx saves u in the transaction of q. When end is set, it is the
+// audit entry of the end of u, and the save refuses it unless it fits u and
 // the stack of the transaction.
-func (s *Store) saveUpdateTx(ctx context.Context, q *db.Queries, u stack.Update, restore *audit.Entry) error {
+func (s *Store) saveUpdateTx(ctx context.Context, q *db.Queries, u stack.Update, end *audit.Entry) error {
 	stackID, err := stackIDFor(ctx, q, u.Ref)
 	if errors.Is(err, stack.ErrNotFound) {
 		return stack.ErrUpdateNotFound
@@ -299,8 +299,8 @@ func (s *Store) saveUpdateTx(ctx context.Context, q *db.Queries, u stack.Update,
 		return err
 	}
 
-	if restore != nil {
-		if entryErr := stack.CheckRestoreEntry(u, stack.ID(stackID), *restore); entryErr != nil {
+	if end != nil {
+		if entryErr := stack.CheckEndEntry(u, stack.ID(stackID), *end); entryErr != nil {
 			return entryErr
 		}
 	}

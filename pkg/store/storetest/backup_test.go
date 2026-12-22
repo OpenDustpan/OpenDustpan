@@ -645,7 +645,7 @@ func (s *fakeBackupStore) SaveUpdateWithEntry(
 		return stack.ErrUpdateNotFound
 	}
 
-	if err := stack.CheckRestoreEntry(u, stack.ID(stackID), e); err != nil {
+	if err := stack.CheckEndEntry(u, stack.ID(stackID), e); err != nil {
 		return err
 	}
 

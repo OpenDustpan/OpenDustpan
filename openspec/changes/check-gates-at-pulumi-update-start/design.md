@@ -53,8 +53,10 @@ const StartLifetime = 24 * time.Hour
 func (s *Updates) RefuseExpired(u Update) error
 
 // EndUnstarted ends an update that did not start as canceled with reason.
-// Errors: ErrUpdateNotFound, ErrWrongUpdateState, ErrConcurrentModification.
-func (s *Updates) EndUnstarted(ctx context.Context, ref Ref, id UpdateID, reason string) (Update, error)
+// The audit entry e commits in the transaction of the end.
+// Errors: ErrUpdateNotFound, ErrWrongUpdateState, ErrConcurrentModification,
+// audit.ErrInvalidEntry.
+func (s *Updates) EndUnstarted(ctx context.Context, ref Ref, id UpdateID, reason string, e audit.Entry) (Update, error)
 ```
 
 `UpdateStore.StartUpdate` also returns `ErrGatesChanged`, and then it stores nothing. The revision is an input of the start and is not stored. The service gives it to the store in the context, as it gives the lock pass:
@@ -98,6 +100,7 @@ Each refusal writes an audit entry with the outcome denied.
 | --- | --- | --- |
 | Evaluation | The store cannot take the record | 503. The update did not start and can start later |
 | End of the refused update | The write fails | The start stays refused with the answer of the gate. The next start checks again, because the stored basis still differs |
+| Audit entry of the end | The store refuses the entry | The end and its entry commit together, so the update did not end. A log line names the update. The start stays refused |
 | Store check | The configuration cannot be read | The start fails. No lease exists |
 
 ## Risks

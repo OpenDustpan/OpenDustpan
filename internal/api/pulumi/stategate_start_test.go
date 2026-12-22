@@ -41,19 +41,24 @@ type startRefusal struct {
 // ends returns the reasons of the audit entries of f that record the end of an
 // update by the server.
 func ends(f updateFixture) []string {
-	f.audit.mu.Lock()
-	defer f.audit.mu.Unlock()
+	f.mem.mu.Lock()
+	defer f.mem.mu.Unlock()
 
 	var out []string
 
-	for i := range f.audit.entries {
-		if e := &f.audit.entries[i]; e.Outcome == audit.OutcomeSuccess &&
+	for i := range f.mem.restores {
+		if e := &f.mem.restores[i]; e.Outcome == audit.OutcomeSuccess &&
 			strings.Contains(e.Reason, "the server ended update") {
 			out = append(out, e.Reason)
 		}
 	}
 
 	return out
+}
+
+// endTemplate is a template of the audit entry of the end of an update of f.
+func endTemplate(f updateFixture) audit.Entry {
+	return restoreTemplate(f.ref)
 }
 
 // checkEnd checks the status of the only update of f. An update that the server
@@ -89,7 +94,7 @@ func TestUpdateStartWithAJobToken(t *testing.T) {
 	checkEnd(t, f, stack.StatusNotStarted)
 
 	u := storedUpdate(t, f)
-	if _, err := f.updates.EndUnstarted(t.Context(), u.Ref, u.ID, "test"); err != nil {
+	if _, err := f.updates.EndUnstarted(t.Context(), u.Ref, u.ID, "test", endTemplate(f)); err != nil {
 		t.Fatalf("end: %v", err)
 	}
 
