@@ -40,7 +40,7 @@ The message never repeats the value that you sent. These are the valid values:
 | `concurrency` | 0, or 1 to 64. Zero takes 1. |
 | `isolation` | A list of `kubernetes`, `firecracker`, `gvisor` or `process`. |
 | `gitCredentials.mode` | `none`, `forge` or `custom`. |
-| `podCheck` | `designed` or `strict`. An empty value takes `designed`. The answer always shows the value in effect. See [the pod of an operation](runners.md#parts-that-the-cluster-adds). |
+| `podCheck` | `designed` or `strict`. An empty value takes `designed`. The answer always shows the effective value. The setting has no effect on a job yet, because no user can start a job in the pod of an operation. See [the pod of an operation](runners.md#parts-that-the-cluster-adds). |
 
 ## List the pools
 
