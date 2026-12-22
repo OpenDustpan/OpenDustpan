@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"path/filepath"
@@ -224,12 +225,14 @@ func TestGitHelperRefused(t *testing.T) {
 			t.Fatalf("%q: helper = %q, %v; want no output and ErrRefused", reason, run.out, err)
 		}
 
-		if !strings.Contains(err.Error(), want) {
+		text := fmt.Sprint(err)
+
+		if !strings.Contains(text, want) {
 			t.Errorf("%q: error = %q, want %q", reason, err, want)
 		}
 
 		for _, bad := range []string{"canary", "evil", sampleAnswer, "\n"} {
-			if strings.Contains(err.Error(), bad) {
+			if strings.Contains(text, bad) {
 				t.Errorf("%q: the error %q holds %q", reason, err, bad)
 			}
 		}

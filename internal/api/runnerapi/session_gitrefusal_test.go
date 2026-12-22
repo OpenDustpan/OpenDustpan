@@ -129,13 +129,15 @@ func TestCheckGitRefusals(t *testing.T) {
 
 	for name, tc := range hostileGitRefusals() {
 		err := runnerapi.RunGitRefusalsCheck(tc.list)
-		if !errors.Is(err, runner.ErrInvalid) || !strings.Contains(err.Error(), tc.want) {
+		text := fmt.Sprint(err)
+
+		if !errors.Is(err, runner.ErrInvalid) || !strings.Contains(text, tc.want) {
 			t.Errorf("%s: check = %v, want ErrInvalid with %q", name, err, tc.want)
 
 			continue
 		}
 
-		if strings.Contains(err.Error(), "canary") {
+		if strings.Contains(text, "canary") {
 			t.Errorf("%s: the error %q holds the text of the launcher", name, err)
 		}
 	}
