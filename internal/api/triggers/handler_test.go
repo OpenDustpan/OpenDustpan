@@ -655,8 +655,8 @@ func TestFireRecordsEachRefusedStart(t *testing.T) {
 }
 
 // TestFireRecordsARefusedRepository proves that a fire with a repository that no
-// start takes writes the entry of the other routes, with no repository in it,
-// and reaches no dispatcher.
+// start takes writes the entry of the other routes, and that the entry does not
+// hold the repository.
 func TestFireRecordsARefusedRepository(t *testing.T) {
 	t.Parallel()
 
@@ -681,7 +681,8 @@ func TestFireRecordsARefusedRepository(t *testing.T) {
 
 		got := store.denied()
 		if len(got) != 1 || got[0].Action != string(trigger.StartAction) || got[0].ObjectID != netID ||
-			!strings.HasPrefix(got[0].Reason, "the repository of the code location is not valid on POST ") {
+			!strings.HasPrefix(got[0].Reason, "the repository of the code location is not valid on POST ") ||
+			strings.Contains(got[0].Reason, repo) {
 			t.Errorf("%s: entries = %+v, want one for the repository", repo, got)
 		}
 	}
