@@ -35,7 +35,8 @@ const (
 	// one lease of 30 seconds from its start at least. The rest is a margin for
 	// the start of the first launcher.
 	realRunLeaseGap = 25 * time.Second
-	// realRunHangup is the longest time that a tool may run after its runner died. A
+	// realRunHangup is the longest time that a tool may run after its runner died or
+	// after a cancel, which the runner gets within a third of the lease. A
 	// launcher that stays alive renews its claim, so its tool does not end by itself.
 	realRunHangup = 20 * time.Second
 	// realRunTick is the time between two reads of a job.
@@ -201,7 +202,9 @@ func checkRunnerProgram(t *testing.T, path string) string {
 // each version of the tool in the matrix. It proves that the job log streams while the tool
 // runs, that a runner that dies during a job loses its claim and another
 // runner takes the job, and that a job whose label no runner has stays
-// queued while the runner does other work, and that a runner with the label takes it.
+// queued while the runner does other work, and that a runner with the label takes it. It
+// also proves that the cancel of a job ends its tool, and that the runner then takes
+// the next job.
 func realRunnerPlans(t *testing.T, runs *realRunTool, kind realRunnerKind) {
 	t.Helper()
 
@@ -254,6 +257,8 @@ func realRunnerPlan(t *testing.T, env *e2e.Env, runs *realRunTool, parts *realRu
 	// in the queue for the rest of the test.
 	unmatched := realRunStart(t, env, runs.unit, `,"requiredLabels":{"gpu":"a100"}`)
 	first := start("host-1", nil)
+
+	realRunCancels(t, env, runs, held, first)
 
 	jobID := realRunStart(t, env, runs.unit, "")
 
@@ -333,6 +338,33 @@ func realRunTakesLabel(t *testing.T, env *e2e.Env, id string, start startRealRun
 	if doc := realRunRead(t, env, id); len(doc.Phases) != 1 || doc.Phases[0].Claims != 1 ||
 		doc.Phases[0].Executor != labeled.ID() {
 		t.Fatalf("phases = %+v, want one claim of the runner with the label, %s", doc.Phases, labeled.ID())
+	}
+}
+
+// realRunCancels starts a job and cancels it while its tool waits for the held file.
+// It fails if the tool does not end, or if the job does not end as canceled with the
+// one claim of runner.
+func realRunCancels(t *testing.T, env *e2e.Env, runs *realRunTool, held *heldFile, runner realRunner) {
+	t.Helper()
+
+	id := realRunStart(t, env, runs.unit, "")
+	held.waitForRequest(t, env, id)
+
+	env.APIStepA(t.Context(), t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "real runner: cancel the job", Method: http.MethodPost,
+		Path: jobPath(e2e.Namespace, id) + "/cancel", Body: `{"reason":"wrong branch"}`,
+		Want: http.StatusOK, Scheme: "token",
+		Check: claimedJobState(id, "canceling"),
+	})
+
+	// The runner learns of the cancel with its next heartbeat. Nobody releases the
+	// held file, so the tool ends only because of the cancel.
+	held.waitForHangup(t)
+	realRunWaitFor(t, env, id, "canceled")
+
+	doc := realRunRead(t, env, id)
+	if len(doc.Phases) != 1 || doc.Phases[0].Claims != 1 || doc.Phases[0].Executor != runner.ID() {
+		t.Fatalf("phases of the canceled job = %+v, want one claim of runner %s", doc.Phases, runner.ID())
 	}
 }
 
@@ -482,12 +514,17 @@ func realRunRead(t *testing.T, env *e2e.Env, id string) realRunDoc {
 	return doc
 }
 
-// realRunWait waits until the job id succeeds. It fails at once on another final
-// state.
+// realRunWait waits until the job id succeeds.
 func realRunWait(t *testing.T, env *e2e.Env, id string) {
 	t.Helper()
 
-	const want = "succeeded"
+	realRunWaitFor(t, env, id, "succeeded")
+}
+
+// realRunWaitFor waits until the job id has the state want. It fails at once on
+// another final state.
+func realRunWaitFor(t *testing.T, env *e2e.Env, id, want string) {
+	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), realRunLimit)
 	defer cancel()
@@ -612,7 +649,7 @@ func (h *heldFile) waitForHangup(t *testing.T) {
 	select {
 	case <-h.hungUp:
 	case <-ctx.Done():
-		t.Fatalf("the tool still runs %v after the end of its runner", realRunHangup)
+		t.Fatalf("the tool still runs after %v, but its runner died or its job was canceled", realRunHangup)
 	}
 }
 
