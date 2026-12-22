@@ -273,6 +273,14 @@ func (c *Client) send(ctx context.Context, x *call) (*http.Response, error) {
 
 	body.body, resp.Body = resp.Body, body
 
+	// An answer can arrive when the idle time or the context has already
+	// ended the request. It is then not the cause of the end, so the client
+	// does not judge it: the caller tries again after a limit, and never
+	// after a refused answer.
+	if ended := ctx.Err(); ended != nil {
+		return nil, finish(fmt.Errorf("%s %s: %w", x.method, x.target.Redacted(), body.cause(ended)), resp.Body.Close())
+	}
+
 	if err = checkAnswer(resp, x.target, x.accept); err != nil {
 		return nil, finish(fmt.Errorf("%s %s: %w", x.method, x.target.Redacted(), err), resp.Body.Close())
 	}
