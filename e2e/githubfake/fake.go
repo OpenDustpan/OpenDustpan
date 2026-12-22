@@ -53,7 +53,7 @@
 //	GET    /repos/{owner}/{repo}/pulls/{number}        one pull request, with its mergeable state
 //	PATCH  /repos/{owner}/{repo}/pulls/{number}        close a pull request
 //	DELETE /repos/{owner}/{repo}/git/refs/heads/{name} delete a branch
-//	POST   /graphql                                    the mutation createCommitOnBranch
+//	POST   /graphql                                    the mutations createCommitOnBranch and updateRefs (delete)
 //
 // A call that the fake does not have answers 404. A test adds a call to the
 // fake before an adapter method needs it.

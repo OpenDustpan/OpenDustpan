@@ -137,9 +137,9 @@ Tick --> Store --> Dispatcher --> Jobs
 - A public claim commits the cursor and audit together.
 - A retry uses the original schedule key and a new token.
 
-## Runner pool required
+## Runner pool required (owner decision Q43-3, 2026-12-05)
 
-The schedule spec requires a jobs pool at setup and again at start.
+Owner decision Q43-3 of 5 Dec 2026 (ADR 407): a feature that needs the server to act is not available without runners. The API says why. The schedule spec requires a jobs pool at setup and again at start.
 
 - **Check.** The service reads the pools of the namespace with `runner.PoolStore.Pools` and keeps the pools with the purpose `jobs`. When none is left, it returns the sentinel `runner.ErrPoolRequired`. The check runs after the boundary check of the input and after the authorization check of the request. A caller without the action gets the existing denial, never 409.
 - **Code.** The handler maps `runner.ErrPoolRequired` to 409 and the code `runner.pool-required` in `internal/errcode/catalog_runner.go`. The errorArgs are `purpose` (`jobs`) and `feature` (`schedule-triggers`).
