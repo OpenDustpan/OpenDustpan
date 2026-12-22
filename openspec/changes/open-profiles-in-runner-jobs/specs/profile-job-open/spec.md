@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A job fixes its profiles at start
-The server SHALL store in the job each attached profile and each profile that it reads, by stable ID and revision. A later change of an attachment, a tag or a profile MUST NOT change the job.
+The server SHALL store in the job each attached profile and each profile that it reads, by stable ID and revision. A later change of an attachment, a tag or a profile MUST NOT change the job, except a retraction of a revision that it fixed, which stops the next open.
 
 #### Scenario: New revision after the start
 - **WHEN** a person saves a new revision after a job started
@@ -32,6 +32,18 @@ The server SHALL merge the values and the exports of the attached profiles in me
 #### Scenario: Final value
 - **WHEN** the profile of the unit replaces a final value of the profile of the namespace
 - **THEN** the start fails with `profile.final` and names the path and both profiles
+
+#### Scenario: One profile on two paths
+- **WHEN** the namespace attaches a profile with a final value, and the profile of the unit imports the same revision of it
+- **THEN** the job starts
+
+#### Scenario: One variable from two files
+- **WHEN** two attached profiles export files with different names and one variable
+- **THEN** the start fails and names the variable and both files
+
+#### Scenario: Import that is not merged
+- **WHEN** an attached profile has an import with `merge: false`
+- **THEN** the start fails with `profile.reference` and names the import
 
 ### Requirement: Another repository opens no profile
 The server SHALL refuse the start of a job whose unit has an attachment and whose connection or repository is not that of the settings of the unit, with `job.secrets-withheld`.
@@ -93,6 +105,10 @@ The launcher SHALL mask each secret that feeds a file or a value of the profile 
 #### Scenario: Secret inside a file
 - **WHEN** a file of the profile holds a secret between other text, and the tool prints one line of the file
 - **THEN** the job log shows `[masked]` in place of the secret
+
+#### Scenario: Secret below a computed map
+- **WHEN** `values.db` is the result of an expression that reads a map with a secret, and `exports.variables` reads `values.db.password`
+- **THEN** the start fails with `profile.secret-variable` and names the variable
 
 #### Scenario: Secret of three characters
 - **WHEN** a secret of 1 to 3 bytes feeds an export

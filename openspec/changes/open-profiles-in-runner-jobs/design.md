@@ -105,10 +105,10 @@ type FixedProfile struct {
 	Revision int
 }
 
-// FixedRead is one import or one read with profiles[...], in one revision.
+// FixedRead is one import of one revision.
 type FixedRead struct {
-	By        ID     // the profile whose document holds the reference
-	Reference string // the reference as written, for example "aws/prod@stable"
+	By        ID     // the profile whose document holds the import
+	Reference string // reference.String(): the name, and "@" with the revision, for example "aws/prod@stable"
 	Target    FixedProfile
 }
 
@@ -119,10 +119,13 @@ type JobOpen struct {
 	Phase     string
 	Step      string
 	Unit      identity.Object
-	Access    Access // read for a plan and a refresh, write for an apply and a destroy
+	Access    Access // the phase decides: read in a plan phase, write in an apply phase
 	Tool      string // the tool of the unit: it selects the export key of the tool
 	Profiles  []Fixed
 }
+
+// Access is a new type of pkg/profile. The zero value is not valid.
+type Access string // "read", "write"
 
 type JobValues struct {
 	Files     []JobFile         // the variable and the content
@@ -131,9 +134,9 @@ type JobValues struct {
 	Secrets   [][]byte          // each secret leaf that feeds Files or Values
 }
 
-// OpenForJob: ErrAttachmentAuthority, ErrNotFound, ErrInvalid (a retracted
-// revision, a reference that no pin holds), ErrFinal, ErrNeverStore,
-// ErrSecretVariable, ErrProvider, ErrReference, ErrLimit. An error answers no value.
+// OpenForJob: ErrAttachmentAuthority, ErrNotFound, ErrRetracted, ErrInvalid (a
+// reference that no pin holds), ErrFinal, ErrNeverStore, ErrSecretVariable,
+// ErrProvider, ErrReference, ErrLimit. An error answers no value.
 // It writes the audit entry before it answers. When the write fails, it answers the
 // error and no value.
 func (s *Service) OpenForJob(ctx context.Context, in JobOpen) (JobValues, error)
@@ -150,6 +153,15 @@ type ProfileFixer interface {
 }
 
 func NewProfilePin(p ProfilePinParams) (ProfilePin, error) // ErrInvalid
+
+// ProfilePinParams has the fields of profile.Fixed in the types of pkg/job, which
+// does not import pkg/profile: each ID and name is a string.
+type ProfilePinParams struct {
+	Attachment, Authority string
+	Object                identity.Object
+	Root                  ProfileRevision   // ID, Name, Revision
+	Reads                 []ProfilePinRead  // By, Reference, Target ProfileRevision
+}
 
 // Spec.Profiles []ProfilePin replaces Spec.Profile string.
 var ErrSecretsWithheld error
@@ -190,7 +202,9 @@ profile as a user or a service account."
 
 Error codes of the attachment routes: `profile.not-found` (404),
 `profile.object-not-found` (404, `ErrUnknownObject`), `profile.conflict` (409),
-`profile.limit` (409), `profile.invalid` (400), `profile.attachment-authority` (409).
+`profile.limit` (422), `profile.invalid` (400), `profile.attachment-authority` (409).
+`ErrAttachmentAuthority` wraps `identity.ErrDenied`, so its row comes before the row
+that answers 403. A test sends this error through each error table.
 
 ### Refusals at job start
 
@@ -202,18 +216,30 @@ the outcome denied. The error names the attachment and the profile, never a valu
 | The ref is not protected, or the start names a commit | `job.ErrSecretsWithheld` | 409 `job.secrets-withheld` |
 | The location is not the connection and repository of the settings | `job.ErrSecretsWithheld` | 409 `job.secrets-withheld` |
 | The authority is not live, or lacks an action | `profile.ErrAttachmentAuthority` | 409 `profile.attachment-authority` |
-| A pinned revision is retracted | `profile.ErrInvalid` | 409 `profile.invalid` |
+| A pinned revision is retracted | `profile.ErrRetracted`, a new sentinel | 409 `profile.retracted` |
 | A narrower attachment replaces a final value | `profile.ErrFinal` | 422 `profile.final` |
 | A never-store value in `exports.opentofu` of an OpenTofu unit | `profile.ErrNeverStore` | 422 `profile.never-store` |
 | A secret in `exports.variables` | `profile.ErrSecretVariable` | 422 `profile.secret-variable` |
-| A variable name outside the rule of "Delivery" | `profile.ErrInvalid` | 422 `profile.invalid` |
-| A provider block, or a profile with `checks` | `profile.ErrProvider`, `profile.ErrInvalid` | 422 `profile.provider`, `profile.invalid` |
+| A variable name outside the rule of "Delivery" | `profile.ErrInvalid` | 400 `profile.invalid` |
+| One variable from two exports: two files, or a file and a variable | `profile.ErrInvalid` | 400 `profile.invalid` |
+| An export that has not the shape of "Shapes" | `profile.ErrInvalid` | 400 `profile.invalid` |
+| An import with `merge: false`, or an expression that reads `profiles[...]` or `imports[...]` | `profile.ErrReference` | 422 `profile.reference` |
+| A provider block | `profile.ErrProvider` | 422 `profile.provider` |
+| A profile with `checks` | `profile.ErrInvalid` | 400 `profile.invalid` |
 | A reference that does not resolve, or a cycle | `profile.ErrReference`, `profile.ErrImportCycle` | 422, with the code on main |
 | More than 64 revisions in the whole job | `profile.ErrLimit` | 422 `profile.limit` |
 
 The marks of a value come from the syntax tree, so the start finds a secret with no
-decrypt. The size limits need the values: `OpenForJob` checks them, and the step
-fails.
+decrypt. An expression can read below a computed map: `db: ${ values.m }` and then
+`${ values.db.password }`. So the marks of a path are the marks of each leaf at the
+path, below it and above it. The code on main takes the first two only
+(`marksOf`, `pkg/profile/open_merge.go`).
+
+Some checks need the values: the size limits, and a shape that depends on the result
+of an expression. `OpenForJob` makes them, and the step fails.
+
+Each sentinel keeps the status that it has on main. `ErrRetracted` is new, so that a
+retraction does not answer as a bad request.
 
 ### The location of a job
 
@@ -230,19 +256,29 @@ profile. The guide says this. The rule does not try to stop it (ADR 203 decision
 
 ### Pins and references
 
-`FixForUnit` walks the documents from each attached revision. For each import and
-each `profiles[...]` read it stores the profile that holds the reference, the text
-as written, and the ID and the revision of the target. `@tag` gives the revision of
+`FixForUnit` walks the documents from each attached revision. For each import it
+stores the profile that holds the reference, the text of `reference.String()`, and
+the ID and the revision of the target. An import can be a map with `at`, and this
+text is the same for both forms. `@tag` gives the revision of
 the tag now, `@number` gives this number, and no `@` gives the tag `latest`.
 
-The target ID comes from `Revision.Reads` of the referring revision, which the save
-resolved. A name that now has another ID fails with `profile.ErrReference`: the
-profile was deleted and made again, or renamed. The open finds each reference in the
+The start looks up the live profile with the name. Its ID must be in
+`Revision.Reads` of the referring revision, which the save resolved. If not, the
+start fails with `profile.ErrReference`: the profile was deleted and made again.
+`CheckRestoreReads` on main uses the same rule. `Reads` is a set of IDs and does not
+say which name gave which ID. Main cannot rename a profile, so one name cannot take
+the ID of another. A change that adds a rename must first store the pairs of text
+and ID, because two swapped names would pass this rule. The open finds each reference in the
 pins by the pair (referring ID, text). A reference that no pin holds fails with
 `profile.ErrInvalid`. The open never looks up a name.
 
 Main drops the `@tag` of an import and reads the newest revision (`resolveDoc`,
 `pkg/profile/open_resolve.go`). The job path does not call this code for a name.
+
+Main also merges an import with `merge: false`, and its evaluator knows only
+`values`. ADR 201 decision 3 keeps such an import out of the values. So the job path
+refuses `merge: false`, `profiles[...]` and `imports[...]` at the start until the
+evaluator supports them. The attach still checks `profile:open` on each of them.
 
 ### Merge and exports
 
@@ -254,12 +290,25 @@ in merge order, so one merge rule serves imports and attachments:
 2. The computed `values` and `exports` merge key by key. A later one wins, a `null`
    removes the key, and a list or a scalar replaces the earlier value.
 3. A `$final` value of a wider attachment stays. A replace or a remove fails with
-   `profile.ErrFinal`, which names the path and both profiles.
-4. The marks go with each leaf. `ExportsFor` then picks the keys of the consumer
-   `launcher` and the tool from the merged exports.
+   `profile.ErrFinal`, which names the path, the profile of the final value and the
+   attached profile that replaces it. A leaf with the same origin profile and the
+   same revision is not a replace: the namespace attaches `base`, the unit attaches
+   `app`, and `app` imports `base`.
+4. The marks go with each leaf. `profile.MergedExports(exports Exports, consumer
+   Consumer) (Exports, error)` then picks the keys of the consumer from the merged
+   exports. It and `ExportsFor` use the same allowlist, `consumerKeys`, and the same
+   `proxyOnlyForJobProxy`.
 
-So one file or variable name in two attachments is a merge with a stated winner, and
-the job never gets it twice. The limits hold for the whole job: 64 revisions, 4 MiB
+So one file name or one variable name in two attachments is a merge with a stated
+winner. Two files with different names can still set one variable. After the merge,
+`FixForUnit` refuses each variable that two exports set, across `files` and
+`variables`, and names both. The launcher keeps its own check of a duplicate.
+
+**Shapes.** `exports.variables` is a map from a name to a text, a number or a
+boolean. A number and a boolean become their JSON text. A list, a map and `null` are
+refused. `exports.opentofu` is a map from an OpenTofu variable name
+(`^[A-Za-z_][A-Za-z0-9_-]{0,127}$`) to any JSON value. `exports.files` has the shape
+that main checks. The limits hold for the whole job: 64 revisions, 4 MiB
 of values, 16 levels of imports.
 
 ### Time of the checks
@@ -268,17 +317,29 @@ of values, 16 levels of imports.
 | --- | --- |
 | A new revision, a moved tag, a detach, a re-authorize | None for this job. The pin holds the attachment, the object, the authority and each revision. |
 | The pinned authority loses an action, or is disabled | The next open fails with `profile.ErrAttachmentAuthority`. |
-| A retraction of a pinned revision | The next open fails with `profile.ErrInvalid`. A retraction says that nobody opens the revision. |
+| A retraction of a pinned revision | The next open fails with `profile.ErrRetracted`. A retraction says that nobody opens the revision. |
 | A delete of a pinned profile | Refused with `profile.in-use` while the job is not terminal. |
+| The unit moves to another collection | None for this job. The next job gets the attachments of the new collection. |
+| The collection of a pinned attachment is deleted | The next open fails with `profile.ErrAttachmentAuthority`: nobody holds `unit:manage` on an object that does not exist. |
 
 The detach rule follows ADR 203 decision 5: "A later change of an attachment or of a
 tag does not change the job". To stop a running job, cancel it or remove the grant.
 
-The delete reads the pins through the port `profile.JobReads` in the transaction of
-the delete: `JobsReading(ctx, ns, id) ([]string, error)`, at most 10 job IDs.
-`InUseError.Jobs` names them. The jobs that are not terminal have one row for each
-pinned profile in `job_profiles` (`namespace_id`, `job_id`, `profile_id`), which the
-job write makes and the end of the job deletes.
+The jobs that are not terminal have one row for each pinned profile in
+`job_profiles` (`namespace_id`, `job_id`, `profile_id`), with the imports.
+
+- **Create.** The write of the job checks in its transaction that each pinned
+  profile is live, and writes the rows. A profile that was deleted after
+  `FixForUnit` fails the start with `profile.ErrNotFound`, and no job exists.
+- **Delete.** The profile store reads `job_profiles` in the transaction of the
+  delete. `InUseError.Jobs` names at most 10 jobs.
+- **End.** Each write that makes a job terminal deletes its rows, also the cancel of
+  a damaged job (`CancelDamaged`). Otherwise a damaged job would block the delete of
+  the profile with no end.
+
+**A retry of a start.** The job store compares the specs of two starts with one
+idempotency key (`sameSpec`). It leaves the pins out: a retry after a new revision
+answers the first job with its first pins, and not a key conflict.
 
 Stored schema, both dialects, table `profile_attachments`:
 
@@ -325,10 +386,15 @@ Secrets   [][]byte             `json:"secrets,omitempty"`   // each secret that 
   the tool starts. The error names the variable and the step.
 - **Masks.** The launcher adds each of `Secrets` to the masker before it writes a
   file. The server sends each secret leaf, also a leaf that is only a part of a file.
-  For a leaf with more than one line it sends each line of 4 or more bytes too. For
-  each it adds the JSON-escaped form and the base64 form when they are different. The
-  masker holds 256 values of at most 64 KiB. Above this, `OpenForJob` fails with
-  `profile.ErrLimit`.
+  For a leaf with more than one line it sends each line of 4 or more bytes too. It
+  adds the JSON-escaped form of each leaf and each line, and the base64 form of each
+  leaf, when they are different. A line gets no base64 form.
+- **Mask limits.** The masker holds 256 values of at most 64 KiB. They also hold the
+  tokens of the job and each whole file. So the server sends at most 192 forms, and
+  64 places stay for the launcher. Each form is at most 64 KiB, so a secret of more
+  than 48 KiB does not fit, because of its base64 form. Above a limit, `OpenForJob`
+  fails with `profile.ErrLimit`, which names the path. The launcher fails the step
+  when its masker is full, and never drops a value.
 - **Short secrets.** The masker does not hide a value of 1 to 3 bytes. So
   `OpenForJob` refuses such a secret leaf in an export with `profile.ErrInvalid`,
   which names the path. An empty secret passes.
@@ -337,7 +403,7 @@ Secrets   [][]byte             `json:"secrets,omitempty"`   // each secret that 
   mode 0600. It adds `-var-file=<path>` directly after the subcommand when argument 1
   of the step is `plan`, `refresh`, `apply` with no plan file, or `destroy`, and
   argument 0 is `tofu`. The server marks the steps that take the file at the start
-  (`protocol.Step.TakesValues`), so the launcher never guesses from a custom command.
+  (the new field `protocol.Step.TakesValues`, `json:"takesValues,omitempty"`), so the launcher never guesses from a custom command.
   An `apply` of a saved plan gets no flag, because the plan holds the values.
 - **Versions.** `runner.AssignmentVersion` rises by 1. The claim never gives an
   operation above the version that a runner sends. So an old runner gets no new job

@@ -15,14 +15,15 @@
 
 ## 3. Job start
 
-- [ ] 3.1 `Service.FixForUnit` pins each attachment, each import and each `profiles[...]` read by ID, and refuses each row of the table "Refusals at job start". Hostile cases: a moved tag, an import made again, a retracted import, 65 revisions. Removal and denial entry test: `TestFixForUnit`. Check: `go test -run TestFixForUnit ./pkg/profile/profiletest/`.
+- [ ] 3.1 `Service.FixForUnit` pins each attachment, each import by ID, and refuses each row of the table "Refusals at job start". Hostile cases: a moved tag, an import made again, a retracted import, 65 revisions, `merge: false`, `profiles[...]`, one variable from two files, a secret below a computed map, and a final value that arrives on two paths (this one passes). Removal and denial entry test: `TestFixForUnit`. Check: `go test -run TestFixForUnit ./pkg/profile/profiletest/`.
 - [ ] 3.2 `StartOnce` calls `job.ProfileFixer` after `fixServerFacts` and `authorize`. It refuses an unprotected ref, a commit, another connection, another repository and pins of the planner. Removal and denial entry test: `TestStartProfiles`. Check: `go test -run TestStartProfiles ./pkg/job/`.
 - [ ] 3.3 The jobs API shows `profiles` with the name, the ID and the revision. `Spec.Profile`, `DefaultedProfile` and the field `profile` go. Check: `go test ./internal/api/jobs/ ./pkg/job/...`.
-- [ ] 3.4 `job_profiles` in both baselines and in the backup. A profile that a job which is not terminal reads cannot be deleted, and `InUseError.Jobs` names the job. Check: a `jobtest` and a `profiletest` case on both stores.
+- [ ] 3.4 `job_profiles` in both baselines and in the backup. A profile that a job which is not terminal reads cannot be deleted, and `InUseError.Jobs` names the job. A delete between the pins and the create fails the start. Each terminal write deletes the rows, `CancelDamaged` too. A retry with the same key after a new revision answers the first job. Check: `jobtest` and `profiletest` cases on both stores.
+- [ ] 3.5 The wiring in `pkg/dustpan`: the adapters of `job.ProfileFixer` and `profile.Authorities`. A nil port refuses the start of each job (fail closed). `internal/api/jobs` answers each new error with the code of the refusal table. Check: `go test ./pkg/dustpan/ ./internal/api/jobs/`.
 
 ## 4. Open and delivery
 
-- [ ] 4.1 `Service.OpenForJob` reads the pins, checks the authority, the retraction and the refusal table again, and writes the audit entry with the job, the phase and the unit before it answers. Removal and denial entry test: `TestOpenForJob`, with a failing audit store. Check: `go test -run TestOpenForJob ./pkg/profile/profiletest/`.
+- [ ] 4.1 `Service.OpenForJob` reads the pins, checks the authority, the retraction and the refusal table again, and writes the audit entry with the job, the phase and the unit before it answers. Removal and denial entry test: `TestOpenForJob`, with a failing audit store, a secret below a computed map, and 193 mask forms. Check: `go test -run TestOpenForJob ./pkg/profile/profiletest/`.
 - [ ] 4.2 `profile.CheckRunVariable`, with one hostile row for each name and prefix of the rule. Check: `go test -run TestCheckRunVariable ./pkg/profile/`.
 - [ ] 4.3 The credentials route opens before it issues the token, and answers a step of the role `tool` only. Removal and denial entry test: `TestCredentialsProfileHostile`. Check: `go test -run TestCredentials ./internal/api/runnerapi/`.
 - [ ] 4.4 The launcher masks, writes and passes them, checks each variable again, and `refuseStep` no longer refuses a profile. `AssignmentVersion` rises, with its rows in `TestAssignmentVersionFields`. Removal test: `TestProfileDelivery`. Check: `go test ./pkg/launcher/... ./pkg/runner/...`.
@@ -30,5 +31,5 @@
 ## 5. The exit step
 
 - [ ] 5.1 The e2e step with the real runner and OpenTofu, on SQLite and PostgreSQL: a plan reads a variable, a file and a secret of its profile; the job log holds no secret; a new revision changes the next job and not the job that ran. Check: `go test -tags e2e -run TestProfileInRunnerJob ./e2e/`.
-- [ ] 5.2 `docs/guides/profiles-in-jobs.md`, with three warnings: the code of the unit and a holder of `unit:define-steps` can read each value; an attachment on a namespace refuses each plan of an unprotected branch in it; a drift check follows the same rules. Check: `make docs-lint`, and the usability walk from the page alone.
+- [ ] 5.2 `docs/guides/profiles-in-jobs.md`, with three warnings: the code of the unit and a holder of `unit:define-steps` can read each value; an attachment on a namespace refuses each plan of an unprotected branch in it; a drift check follows the same rules. The page also says that an attachment on a namespace gives its values to each unit of it, also to a unit that is made later. Check: `make docs-lint`, and the usability walk from the page alone.
 - [ ] 5.3 `GLOSSARY.md`: "Profile attachment" and "Attachment authority", each with its _Avoid_ line. Check: `make docs-lint`.

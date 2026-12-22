@@ -25,7 +25,8 @@ The user path after this change:
    - the ref of the job is not a protected branch: 409
      `job.secrets-withheld`. The fix: start the job from a protected branch.
    - the job names a repository that the settings of the unit do not name: 409
-     `job.secrets-withheld`. The fix: start the job with no `location`.
+     `job.secrets-withheld`. The fix: start the job with no
+     `location`, or set the code location of the unit first when it has none.
    - the attachment authority lost an action: 409
      `profile.attachment-authority`. The error names the attachment and the
      action. The one command that helps: `POST
@@ -98,7 +99,9 @@ Not in this change:
   `read`, and the apply phase with `write`."
 - ADR 405 decision 1 and ADR 409 decision 1 (owner): "An unprotected ref, or a
   start by hash or file set, opens no profile under `none`." The setting does
-  not exist on main, so its default `none` applies to each job.
+  not exist on main, so its default `none` applies to each job. The error of ADR
+  405 names this setting. The error of this change does not, until the setting
+  exists.
 - ADR 413 decisions 1 and 2 (owner): a plan never gets a write-only secret. This
   change passes the access of the phase to the open. #4788 adds the field and the
   refusal. Until then a document cannot say that a secret is write-only.
