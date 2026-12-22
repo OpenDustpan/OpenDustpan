@@ -4764,6 +4764,7 @@ func pkg/identity.Every(except ...pkg/namespace.Name) pkg/identity.Scope
 func pkg/identity.HasExactScope(a pkg/identity.Authorizer) bool
 func pkg/identity.IsNamespaceServiceSubject(subject string) bool
 func pkg/identity.JobTokenApplyActions() []pkg/identity.Action
+func pkg/identity.JobTokenNeverActions() []pkg/identity.Action
 func pkg/identity.JobTokenPlanActions() []pkg/identity.Action
 func pkg/identity.Kinds() []pkg/identity.Kind
 func pkg/identity.NamespaceObject(ns pkg/namespace.Name) pkg/identity.Object
@@ -4777,6 +4778,8 @@ func pkg/identity.ParsePrincipalObject(id string) (pkg/identity.Object, error)
 func pkg/identity.PrincipalObject(id string) pkg/identity.Object
 func pkg/identity.ProfileFolderObject(ns pkg/namespace.Name, folder string) (pkg/identity.Object, error)
 func pkg/identity.ProfileObject(ns pkg/namespace.Name, id string) (pkg/identity.Object, error)
+func pkg/identity.RefuseJobAction(p *pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
+func pkg/identity.RefuseJobChange(jobID string, callers ...*pkg/identity.Principal) error
 func pkg/identity.ServerObject() pkg/identity.Object
 func pkg/identity.UnitObject(tool string, ns pkg/namespace.Name, name string) (pkg/identity.Object, error)
 func pkg/identity/identitytest.CheckExactScope(ctx context.Context, t *testing.T, c pkg/identity/identitytest.ListCheck)
