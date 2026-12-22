@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
@@ -19,7 +20,11 @@ import (
 // package's own tests is one.
 type ProfileSeeder interface {
 	ProfileStore() profile.Store
-	ProfileAttachmentStore() profile.Attachments
+	// AttachProfile stores the attachment, as profile.Attachments.Attach does.
+	AttachProfile(ctx context.Context, a profile.Attachment, fence namespace.Fence, e []audit.Entry) error
+	// ProfileAttachment reads one attachment, as
+	// profile.Attachments.Attachment does.
+	ProfileAttachment(ctx context.Context, ns namespace.Name, id profile.AttachmentID) (profile.Attachment, error)
 }
 
 // profileTables returns the profile tables in backup.Tables.
@@ -152,7 +157,7 @@ func seedBackupProfiles(t *testing.T, s BackupStore, acme namespace.Namespace) *
 		t.Fatalf("delete profile %s: %v", seeded.gone, err)
 	}
 
-	seeded.attachment = seedBackupAttachment(t, seeder.ProfileAttachmentStore(), acme, keptID)
+	seeded.attachment = seedBackupAttachment(t, seeder, acme, keptID)
 
 	return seeded
 }
@@ -160,7 +165,7 @@ func seedBackupProfiles(t *testing.T, s BackupStore, acme namespace.Namespace) *
 // seedBackupAttachment attaches the profile id to the namespace acme, so the
 // round trip carries an attachment.
 func seedBackupAttachment(
-	t *testing.T, store profile.Attachments, acme namespace.Namespace, id profile.ID,
+	t *testing.T, seeder ProfileSeeder, acme namespace.Namespace, id profile.ID,
 ) profile.Attachment {
 	t.Helper()
 
@@ -172,7 +177,7 @@ func seedBackupAttachment(
 		t.Fatalf("new attachment: %v", err)
 	}
 
-	err = store.Attach(t.Context(), a, acme.Fence(), []audit.Entry{lifecycleEntry(acme.Name, "profile:attach")})
+	err = seeder.AttachProfile(t.Context(), a, acme.Fence(), []audit.Entry{lifecycleEntry(acme.Name, "profile:attach")})
 	if err != nil {
 		t.Fatalf("attach profile %s: %v", id, err)
 	}
@@ -244,17 +249,17 @@ func checkRestoredProfiles(t *testing.T, dst RestoreStore, acme namespace.Namesp
 	checkRestoredTag(t, store, acme, kept.ID)
 	checkRestoredLabels(t, store, acme, kept.ID)
 
-	checkRestoredAttachment(t, seeder.ProfileAttachmentStore(), acme, seeded.attachment)
+	checkRestoredAttachment(t, seeder, acme, seeded.attachment)
 }
 
 // checkRestoredAttachment checks that the store holds the attachment want after
 // a restore.
 func checkRestoredAttachment(
-	t *testing.T, store profile.Attachments, acme namespace.Namespace, want profile.Attachment,
+	t *testing.T, seeder ProfileSeeder, acme namespace.Namespace, want profile.Attachment,
 ) {
 	t.Helper()
 
-	got, err := store.Attachment(t.Context(), acme.Name, want.ID())
+	got, err := seeder.ProfileAttachment(t.Context(), acme.Name, want.ID())
 	if err != nil || got != want {
 		t.Errorf("restored attachment = %+v, %v, want %+v", got, err, want)
 	}

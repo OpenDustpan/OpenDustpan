@@ -5483,7 +5483,7 @@ WHERE a.namespace_id = sqlc.arg(namespace_id) AND a.id COLLATE "C" > sqlc.arg(af
     AND (sqlc.arg(object_kind)::text = ''
         OR (a.object_kind = sqlc.arg(object_kind) AND a.object_id = sqlc.arg(object_id)))
 ORDER BY a.id COLLATE "C"
-LIMIT sqlc.arg(page_limit);
+LIMIT sqlc.arg(page_limit)::bigint;
 
 -- name: ListProfileAttachmentsForUnit :many
 -- The attachments that cover a unit, in merge order: the namespace, the

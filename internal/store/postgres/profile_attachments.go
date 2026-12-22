@@ -208,7 +208,7 @@ func (p *ProfileAttachments) ListAttachments(
 			ProfileID:   string(f.Profile),
 			ObjectKind:  string(kind),
 			ObjectID:    objectID,
-			PageLimit:   int32(f.Limit), //nolint:gosec // Check bounds the limit to MaxAttachmentPage.
+			PageLimit:   int64(f.Limit),
 		})
 		if err != nil {
 			return fmt.Errorf("select profile attachments: %w", err)

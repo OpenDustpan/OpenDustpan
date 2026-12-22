@@ -131,8 +131,8 @@ func (m *mem) nextID(prefix string) string {
 func (m *mem) dropAttachments(o identity.Object) {
 	var ids []string
 
-	for id := range m.attachments {
-		if m.attachments[id].Object() == o {
+	for id, a := range m.attachments {
+		if a.Object() == o {
 			ids = append(ids, string(id))
 			delete(m.attachments, id)
 		}
@@ -170,9 +170,9 @@ func (m *mem) attachedTo(id profile.ID) []string {
 func (m *mem) liveObject(o identity.Object) bool {
 	switch {
 	case o.IsUnit():
-		u, ok := m.units[o.UnitID()]
+		u := m.units[o.UnitID()]
 
-		return ok && !u.deleted && u.object == o
+		return u != nil && !u.deleted && u.object == o
 	case o.IsCollection():
 		return m.collections[o.CollectionID()] == o
 	default:
@@ -282,8 +282,8 @@ func (s memAttachments) AttachmentsFor(_ context.Context, unit identity.Object) 
 	s.m.mu.Lock()
 	defer s.m.mu.Unlock()
 
-	u, ok := s.m.units[unit.UnitID()]
-	if !ok || u.deleted || u.object.Namespace() != unit.Namespace() {
+	u := s.m.units[unit.UnitID()]
+	if u == nil || u.deleted || u.object.Namespace() != unit.Namespace() {
 		return nil, profile.ErrUnknownObject
 	}
 

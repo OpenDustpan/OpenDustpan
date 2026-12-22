@@ -7888,7 +7888,7 @@ type pkg/store/storetest.PortableFactory func(t *testing.T) pkg/store/storetest.
 type pkg/store/storetest.PortableRestoreStore interface{pkg/store/storetest.RestoreStore; pkg/backup.PortableExporter; pkg/backup.PortableStager}
 type pkg/store/storetest.PortableStore interface{pkg/store/storetest.BackupStore; pkg/backup.PortableExporter; pkg/backup.PortableStager}
 type pkg/store/storetest.ProfileReadInterleaver interface{InterleaveProfileRead(fn func()); pkg/store/storetest.RestoreStore}
-type pkg/store/storetest.ProfileSeeder interface{ProfileAttachmentStore() pkg/profile.Attachments; ProfileStore() pkg/profile.Store}
+type pkg/store/storetest.ProfileSeeder interface{AttachProfile(ctx context.Context, a pkg/profile.Attachment, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; ProfileAttachment(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.AttachmentID) (pkg/profile.Attachment, error); ProfileStore() pkg/profile.Store}
 type pkg/store/storetest.RawRevocation struct{Kind string; Target string; Actor string; Object string; AtMs int64}
 type pkg/store/storetest.RemovalBackupFactory func(t *testing.T) pkg/store/storetest.RemovalBackupStore
 type pkg/store/storetest.RemovalBackupStore interface{pkg/store/storetest.PortableRestoreStore; pkg/principal.RemovalLog}

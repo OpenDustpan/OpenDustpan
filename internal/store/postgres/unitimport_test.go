@@ -115,11 +115,18 @@ func (s *backupStore) SettingPorts() storetest.SettingPorts {
 	return storetest.SettingPorts{Store: s.SettingStore()}
 }
 
-// ProfileAttachmentStore implements storetest.ProfileSeeder.
-//
-//nolint:ireturn // The method implements storetest.ProfileSeeder, which returns the port.
-func (s *backupStore) ProfileAttachmentStore() profile.Attachments {
-	return s.ProfileAttachments()
+// AttachProfile implements storetest.ProfileSeeder.
+func (s *backupStore) AttachProfile(
+	ctx context.Context, a profile.Attachment, fence namespace.Fence, e []audit.Entry,
+) error {
+	return s.ProfileAttachments().Attach(ctx, a, fence, e)
+}
+
+// ProfileAttachment implements storetest.ProfileSeeder.
+func (s *backupStore) ProfileAttachment(
+	ctx context.Context, ns namespace.Name, id profile.AttachmentID,
+) (profile.Attachment, error) {
+	return s.ProfileAttachments().Attachment(ctx, ns, id)
 }
 
 // ProfileStore implements storetest.ProfileSeeder.

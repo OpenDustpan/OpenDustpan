@@ -23484,7 +23484,7 @@ WHERE a.namespace_id = $1 AND a.id COLLATE "C" > $2
     AND ($4::text = ''
         OR (a.object_kind = $4 AND a.object_id = $5))
 ORDER BY a.id COLLATE "C"
-LIMIT $6
+LIMIT $6::bigint
 `
 
 type ListProfileAttachmentsParams struct {
@@ -23493,7 +23493,7 @@ type ListProfileAttachmentsParams struct {
 	ProfileID   string
 	ObjectKind  string
 	ObjectID    string
-	PageLimit   int32
+	PageLimit   int64
 }
 
 type ListProfileAttachmentsRow struct {
