@@ -67,3 +67,12 @@ that the first release notes must hold.
 - A release with another reason writes the audit entry `claim-released`.
 - What to do: send a short reason with no control characters. The runner and
   the launcher of this build send only the two refusal reasons.
+
+### An import of a profile reads its revision and refuses `merge: false`
+
+- An import with `@<tag>`, `@<number>` or `at` now opens that revision. Earlier
+  builds always opened the newest revision.
+- A save with `merge: false` in an import answers 400. An open of a revision
+  that holds it answers 400 too. Earlier builds saved it and merged the import.
+- What to do: remove the key `merge` to merge the import, or remove the import.
+  Check each import that names a revision before you open the profile.
