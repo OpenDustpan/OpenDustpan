@@ -377,6 +377,16 @@ func (s *Service) authorize(ctx context.Context, p identity.Principal, action id
 		return fmt.Errorf("authorize %s on %s: %w: %w", action, t, ErrInvalidTarget, err)
 	}
 
+	// A manual lock stops jobs, so no job changes one, in any phase and with the
+	// grants of any person.
+	//
+	// Defense in depth: the rule of job tokens does not give these actions to a job.
+	// This check does not rely on the rule or on the Authorizer.
+	if p.ClaimsJob() && (action == identity.ActionUnitLock || action == identity.ActionUnitManage) {
+		return fmt.Errorf("authorize %s on %s: a job changes no manual lock: %w", action, t,
+			&identity.DeniedError{Subject: p.Subject, Action: action, Object: obj})
+	}
+
 	if err := s.authorizer.Authorize(ctx, p, action, obj); err != nil {
 		if !errors.Is(err, identity.ErrDenied) {
 			return fmt.Errorf("authorize %s on %s: %w: %w", action, t, ErrAuthorizerFailed, err)

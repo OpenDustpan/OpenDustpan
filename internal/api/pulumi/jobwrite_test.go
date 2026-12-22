@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -169,16 +171,109 @@ func TestJobWriteAuditsTheRefusalOfTheStackService(t *testing.T) {
 	}
 }
 
-// TestJobTokenChangesNoTags changes the tags of a stack with a job token. The
-// state guard and the port of the job allow each write. The body is not valid, so
-// the answer 403 comes from the check of the handler, before the stack service.
+// markedAuthenticator resolves each token to a principal with the marks of a job
+// token that the test sets.
+type markedAuthenticator struct {
+	job        string
+	credential identity.Credential
+}
+
+func (a markedAuthenticator) AuthenticateToken(ctx context.Context, _ string) (identity.Principal, error) {
+	p, err := tokenAuthenticator{}.AuthenticateToken(ctx, "test-token")
+	p.JobID, p.Credential = a.job, a.credential
+
+	return p, err
+}
+
+// jobMarks are the principals with any mark of a job token.
+func jobMarks() map[string]markedAuthenticator {
+	return map[string]markedAuthenticator{
+		"a job token":                   {job: "job-a", credential: identity.CredentialJobToken},
+		"a job ID with an access token": {job: "job-a", credential: identity.CredentialAccessToken},
+		"a job token with no job ID":    {job: "", credential: identity.CredentialJobToken},
+	}
+}
+
+func markedFixture(t *testing.T, authn markedAuthenticator, jobs stack.JobWrites) updateFixture {
+	t.Helper()
+
+	return newUpdateFixtureWithAuthenticator(t, allowAll(), authn, fixtureOptions{
+		manual: nil, jobs: jobs, checker: nil, limit: 0, cutoff: 0, replayer: nil,
+		guard: newStateGuard(gate.ResultAllow, nil), placer: nil, placement: nil,
+	})
+}
+
+// TestJobTokenChangesNoTags changes the tags of a stack with each mark of a job
+// token. The state guard and the port of the job allow each write. The body is
+// not valid, so the answer 403 comes from the check of the handler, before the
+// stack service.
 func TestJobTokenChangesNoTags(t *testing.T) {
 	t.Parallel()
 
-	f := jobFixture(t, newStateGuard(gate.ResultAllow, nil), anyJob{})
+	for name, authn := range jobMarks() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	status, body := f.doUpdate(t, accessRequest(http.MethodPatch, "/api/stacks/acme/web/prod/tags", "not JSON"))
-	if status != http.StatusForbidden || deniedCount(f) != 1 {
-		t.Fatalf("answer = %d with %d denied entries, want 403 and 1: %s", status, deniedCount(f), body)
+			f := markedFixture(t, authn, anyJob{})
+
+			status, body := f.doUpdate(t, accessRequest(http.MethodPatch, "/api/stacks/acme/web/prod/tags", "not JSON"))
+			if status != http.StatusForbidden || deniedCount(f) != 1 {
+				t.Fatalf("answer = %d with %d denied entries, want 403 and 1: %s", status, deniedCount(f), body)
+			}
+		})
+	}
+}
+
+// TestStackServiceSeesEachJobMark starts an update with each mark of a job token.
+// The state guard allows it, and the stack service has no job port. So the answer
+// is 403 only when the route tells the service that a job makes the request.
+func TestStackServiceSeesEachJobMark(t *testing.T) {
+	t.Parallel()
+
+	for name, authn := range jobMarks() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := markedFixture(t, authn, nil)
+
+			got := createAndStart(t, f, "/update", "{}")
+			if got.started != http.StatusForbidden && got.created != http.StatusForbidden {
+				t.Fatalf("answers = %+v, want 403 from the stack service", got)
+			}
+		})
+	}
+}
+
+// TestStackServiceRefusalOfTagsIsAudited calls the handler of the tags with a
+// principal that has no mark of a job, while the context names a job. So only the
+// stack service refuses, and the refusal still writes one denied entry.
+func TestStackServiceRefusalOfTagsIsAudited(t *testing.T) {
+	t.Parallel()
+
+	f := newUpdateFixture(t, allowAll())
+
+	p, err := tokenAuthenticator{}.AuthenticateToken(t.Context(), "test-token")
+	if err != nil {
+		t.Fatalf("principal: %v", err)
+	}
+
+	obj, err := identity.UnitObject("pulumi", "acme", "web/prod")
+	if err != nil {
+		t.Fatalf("object: %v", err)
+	}
+
+	req := httptest.NewRequestWithContext(
+		stack.WithJob(t.Context(), "job-a"), http.MethodPatch, "/api/stacks/acme/web/prod/tags",
+		strings.NewReader(`{"owner":"mallory"}`),
+	)
+	req.SetPathValue("namespace", "acme")
+	req.SetPathValue("project", "web")
+	req.SetPathValue("stack", "prod")
+
+	rec := httptest.NewRecorder()
+	f.handler.UpdateStackTags(rec, req, p, obj)
+
+	if rec.Code != http.StatusForbidden || deniedCount(f) != 1 {
+		t.Fatalf("answer = %d with %d denied entries, want 403 and 1: %s", rec.Code, deniedCount(f), rec.Body)
 	}
 }

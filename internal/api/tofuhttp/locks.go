@@ -470,7 +470,7 @@ func (h *Handler) unlockHeld(w http.ResponseWriter, r *http.Request, c call, id 
 
 	// The job of a job token is the origin of the release: the state version
 	// that the release publishes records it.
-	_, err := h.ws.UnlockLock(workspace.WithJob(ctx, c.principal.JobTokenID()), id, lockID, c.principal.Subject)
+	_, err := h.ws.UnlockLock(workspace.WithJob(ctx, c.principal.JobMark()), id, lockID, c.principal.Subject)
 	if errors.Is(err, workspace.ErrLockedByOther) || errors.Is(err, workspace.ErrNotLocked) ||
 		errors.Is(err, workspace.ErrLockMismatch) {
 		h.recordLockRefusal(ctx, r, c, "the lock changed or is held by another principal")

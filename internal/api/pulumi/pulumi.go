@@ -913,7 +913,7 @@ func (h *Handler) updateStackTags(
 	//
 	// Defense in depth: the stack service refuses a job too. This check does not
 	// rely on it, or on the rule of job tokens.
-	if p.JobID != "" || p.Credential == identity.CredentialJobToken {
+	if p.ClaimsJob() {
 		h.writeStateError(w, r, p, obj, fmt.Errorf("%w: a job changes no tags", stack.ErrJobWrite))
 
 		return

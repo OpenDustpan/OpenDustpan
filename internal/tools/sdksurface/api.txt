@@ -3800,6 +3800,8 @@ func (pkg/identity.Object).UnitName() string
 func (pkg/identity.Object).WithCollectionID(id string) pkg/identity.Object
 func (pkg/identity.Object).WithUnitID(id string) pkg/identity.Object
 func (pkg/identity.Principal).ActsAsPerson() bool
+func (pkg/identity.Principal).ClaimsJob() bool
+func (pkg/identity.Principal).JobMark() string
 func (pkg/identity.Principal).JobTokenID() string
 func (pkg/identity.Scope).Contains(o pkg/identity.Object) bool
 func (pkg/identity.Scope).CoversEveryObject() bool
