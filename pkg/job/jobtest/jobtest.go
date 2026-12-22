@@ -224,6 +224,14 @@ func testCreateNoneServiceDestroy(t *testing.T, h Harness) {
 	}
 }
 
+// pinCases returns the cases of the profile pins of a new job.
+func pinCases() []suiteCase {
+	return []suiteCase{
+		{"a create with the pin of another unit", testCreateForeignPins},
+		{"a repeat of a create with other profile pins gives the first job", testCreateKeyOtherPins},
+	}
+}
+
 // Run executes the conformance suite against harnesses from newHarness.
 func Run(t *testing.T, newHarness Factory) {
 	t.Helper()
@@ -232,8 +240,6 @@ func Run(t *testing.T, newHarness Factory) {
 		{"create stores a queued job and get returns it", testCreateGet},
 		{"create keeps the trigger reference of a job, and a job with none reads back with none", testCreateTrigger},
 		{"create keeps the list of defaulted values, and a job with none reads back with none", testCreateDefaulted},
-		{"a create with the pin of another unit", testCreateForeignPins},
-		{"a repeat of a create with other profile pins gives the first job", testCreateKeyOtherPins},
 		{"create keeps the ref protected flag, and an absent flag reads false", testCreateRefProtected},
 		{"get of an unknown ID is ErrNotFound", testGetUnknown},
 		{"two creates with one key and one spec give one job", testCreateKeyOnce},
@@ -281,7 +287,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a dispatch of a unit that left the inventory is refused", testUnitGone},
 		{"parallel creates in several namespaces, then paging returns every job", testParallelNamespaces},
 		{"parallel creates in one namespace, then paging returns every job", testParallelCreatesOneNamespace},
-	}, concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), approveCases(), damagedCases(), claimerCases(),
+	}, pinCases(), concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), approveCases(), damagedCases(), claimerCases(),
 		missingNamespaceCases(), inventoryCases(), cancelCases(),
 		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases())
 
