@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
@@ -1142,6 +1143,24 @@ func (m *memDB) byKey(key string, j *job.Job) (*job.Job, bool) {
 	}
 
 	return m.lookup(id)
+}
+
+// JobOfKey implements job.Store.
+func (m *memDB) JobOfKey(_ context.Context, ns namespace.Name, key string) (job.Job, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	id, ok := m.keys[string(ns)+"/"+key]
+	if key == "" || !ok {
+		return job.Job{}, false, nil
+	}
+
+	j, ok := m.lookup(id)
+	if !ok || time.Since(j.CreatedAt) > idempotency.MinRetention {
+		return job.Job{}, false, nil
+	}
+
+	return copyJob(j), true, nil
 }
 
 // checkFence returns namespace.ErrFenced when f is stale.

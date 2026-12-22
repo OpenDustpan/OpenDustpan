@@ -42,6 +42,8 @@ type svcStore struct {
 	jobs     map[job.ID]job.Job
 	// keys holds the job of each idempotency key, as the store contract says.
 	keys map[string]job.Job
+	// keyErr fails JobOfKey.
+	keyErr error
 	// damaged holds the rows that Get reports as damaged: the row and the
 	// namespace of the row.
 	damaged map[job.ID]damagedRow
@@ -142,6 +144,7 @@ func newSvcStore() *svcStore {
 		applyErr:         nil,
 		jobs:             map[job.ID]job.Job{},
 		keys:             map[string]job.Job{},
+		keyErr:           nil,
 	}
 }
 
@@ -217,6 +220,15 @@ func (s *svcStore) Create(
 	}
 
 	return j, true, nil
+}
+
+func (s *svcStore) JobOfKey(_ context.Context, _ namespace.Name, key string) (job.Job, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	j, ok := s.keys[key]
+
+	return j, ok, s.keyErr
 }
 
 func (s *svcStore) Get(_ context.Context, id job.ID) (job.Job, error) {

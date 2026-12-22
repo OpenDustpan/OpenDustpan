@@ -51,5 +51,12 @@ func (s *service) replay(
 		return none, false, ErrKeyConflict
 	}
 
+	// Defense in depth: preAuthorize ran, and it accepts the start action of
+	// any executor. This check asks for the actions of the job itself, so a
+	// caller who lost them gets no answer with the job.
+	if err = s.authorize(ctx, a, &first.Spec, req); err != nil {
+		return none, false, err
+	}
+
 	return first, true, nil
 }
