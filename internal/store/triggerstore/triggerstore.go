@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/cron"
+	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -411,10 +412,12 @@ type WriteChecks struct {
 
 var errSchedulePools = errors.New("cannot read runner pools for schedule")
 
-// CheckSchedulePool checks the pool read made under the namespace fence.
+// CheckSchedulePool checks the pool read made under the namespace fence. For a
+// failed read its error keeps only a database that does not answer, so that the
+// caller can try again. The text of another cause stays out.
 func CheckSchedulePool(ns namespace.Name, pools []runner.Pool, readErr error) error {
 	if readErr != nil {
-		return errSchedulePools
+		return storeerr.Sentinel(errSchedulePools, readErr)
 	}
 	for i := range pools {
 		// Defense in depth: never trust the namespace of a restored row.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/cron"
+	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/internal/store/triggerstore"
 	"opendustpan.org/opendustpan/internal/triggerlimit"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -1165,5 +1166,9 @@ func TestCheckSchedulePool(t *testing.T) {
 	err = triggerstore.CheckSchedulePool("acme", []runner.Pool{pool}, errPoolCanary)
 	if err == nil || errors.Is(err, runner.ErrPoolRequired) || strings.Contains(err.Error(), "private-canary") {
 		t.Fatal("partial read must fail without disclosing the cause")
+	}
+	err = triggerstore.CheckSchedulePool("acme", nil, storeerr.New(storeerr.ConnectionFailed, errPoolCanary))
+	if !errors.Is(err, namespace.ErrUnavailable) || strings.Contains(err.Error(), "private-canary") {
+		t.Fatalf("lost database = %v, want ErrUnavailable without the cause", err)
 	}
 }
