@@ -208,6 +208,10 @@ The API: `manifest` in the answers of `GET /api/dustpan/v1/backups/{id}` and `GE
 | `damagedCount` | - | number |
 | `registryFileCount`, `registryFileBytes` | - | number, bytes |
 
+The five new members have one rule: `manifest` always has each of them, also with the value 0. The Go fields have no `omitempty`, and the API description lists the five names under `required`. The console refuses a manifest without `damagedCount`.
+
+A backup that has no manifest yet, for example one that runs or that failed, has no member `manifest` in its answer, as on main. It never has a `manifest` with zeros. So a zero always means a finished backup with no such object.
+
 The answer of `GET /api/dustpan/v1/backups/{id}` also gets `warnings`, next to `manifest`:
 
 ```json
