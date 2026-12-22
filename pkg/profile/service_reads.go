@@ -288,7 +288,10 @@ func (s *Service) resolveRead(ctx context.Context, ns namespace.Name, ref refere
 // back to the profile fails with ErrImportCycle, which names the path. A path
 // of more than MaxOpenDepth levels fails with ErrLimit.
 func checkReadGraph(ctx context.Context, save *saveReads, job readsJob, targets []readTarget) error {
-	w := readWalk{save: save, root: job.id, path: []string{string(job.name)}, height: map[readRevision]int{}}
+	w := readWalk{
+		save: save, root: job.id, path: []string{string(job.name)},
+		height: map[readRevision]int{}, onPath: map[readRevision]bool{},
+	}
 
 	for i := range targets {
 		if _, err := w.visit(ctx, &targets[i], 1); err != nil {
@@ -309,6 +312,9 @@ type readWalk struct {
 	// the walk follows each revision once. Another revision of the same
 	// profile can have other reads.
 	height map[readRevision]int
+	// onPath holds the revisions of path. Another revision of a profile on the
+	// path can have other reads, so the walk follows it.
+	onPath map[readRevision]bool
 }
 
 // visit walks the reads of t, which is depth levels below the saved profile,
@@ -323,7 +329,12 @@ func (w *readWalk) visit(ctx context.Context, t *readTarget, depth int) (int, er
 	}
 
 	w.path = append(w.path, string(t.p.Name))
-	defer func() { w.path = w.path[:len(w.path)-1] }()
+	w.onPath[t.revision()] = true
+
+	defer func() {
+		w.path = w.path[:len(w.path)-1]
+		delete(w.onPath, t.revision())
+	}()
 
 	below := 0
 
@@ -360,7 +371,7 @@ func (w *readWalk) step(ctx context.Context, id ID, depth int) (int, error) {
 		return 0, nil
 	}
 
-	if slices.Contains(w.path, string(next.p.Name)) {
+	if w.onPath[next.revision()] {
 		// A cycle that does not pass through the saved profile is a cycle
 		// of stored revisions. The open refuses it. The walk does not
 		// follow it again.

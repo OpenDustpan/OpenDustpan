@@ -244,3 +244,34 @@ func TestSaveChecksEachRevisionOfAProfile(t *testing.T) {
 		}
 	}
 }
+
+// TestSaveFindsACycleBehindAnOlderRevision reads an older revision of leaf, whose
+// reads lead to the newest one, and that one reads the saved profile. The path
+// holds the same name twice, and the save must still follow it.
+func TestSaveFindsACycleBehindAnOlderRevision(t *testing.T) {
+	t.Parallel()
+
+	for _, imports := range [][]string{{"leaf@1"}, {"leaf@1", "middle"}, {"middle", "leaf@1"}, {"middle"}} {
+		t.Run(strings.Join(imports, " "), func(t *testing.T) {
+			t.Parallel()
+
+			fx := newOpenFixture(t)
+			createOpenProfile(t, fx, "root", importDoc())
+			createOpenProfile(t, fx, "middle", importDoc())
+			createOpenProfile(t, fx, "leaf", importDoc("middle"))
+
+			if _, err := saveAs(t, fx, "admin", "leaf", importDoc("root")); err != nil {
+				t.Fatalf("save the second revision of leaf: %v", err)
+			}
+
+			if _, err := saveAs(t, fx, "admin", "middle", importDoc("leaf")); err != nil {
+				t.Fatalf("save middle: %v", err)
+			}
+
+			_, err := saveAs(t, fx, "admin", "root", importDoc(imports...))
+			if !errors.Is(err, profile.ErrImportCycle) {
+				t.Errorf("save error = %v, want ErrImportCycle", err)
+			}
+		})
+	}
+}
