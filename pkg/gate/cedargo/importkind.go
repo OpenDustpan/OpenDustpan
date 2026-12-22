@@ -62,20 +62,64 @@ func comparison(n xast.IsNode) (xast.BinaryNode, bool) {
 // member of a set or a record, or a branch of an if. It does not look into a
 // comparison, because the result of one is true or false and never a kind.
 func carries(n xast.IsNode, match func(xast.IsNode) bool) bool {
-	if match(n) {
-		return true
+	return slices.ContainsFunc(values(n), func(v xast.IsNode) bool {
+		if match(v) {
+			return true
+		}
+
+		switch v := v.(type) {
+		case xast.NodeTypeSet:
+			return slices.ContainsFunc(v.Elements, func(e xast.IsNode) bool { return carries(e, match) })
+		case xast.NodeTypeRecord:
+			return slices.ContainsFunc(
+				v.Elements,
+				func(e xast.RecordElementNode) bool { return carries(e.Value, match) },
+			)
+		default:
+			return false
+		}
+	})
+}
+
+// values returns the expressions that n can give the value of: each branch of
+// an if, and the member that an access takes from a record in the text. So
+// {"k": context.operation.kind}.k gives context.operation.kind.
+func values(n xast.IsNode) []xast.IsNode {
+	switch n := n.(type) {
+	case xast.NodeTypeIfThenElse:
+		return slices.Concat(values(n.Then), values(n.Else))
+	case xast.NodeTypeAccess:
+		var out []xast.IsNode
+
+		for _, arg := range values(n.Arg) {
+			out = append(out, member(arg, n)...)
+		}
+
+		return out
+	default:
+		return []xast.IsNode{n}
+	}
+}
+
+// member returns the expressions that the access acc can give when its argument
+// is arg.
+func member(arg xast.IsNode, acc xast.NodeTypeAccess) []xast.IsNode {
+	rec, ok := arg.(xast.NodeTypeRecord)
+	if !ok {
+		acc.Arg = arg
+
+		return []xast.IsNode{acc}
 	}
 
-	switch n := n.(type) {
-	case xast.NodeTypeSet:
-		return slices.ContainsFunc(n.Elements, func(e xast.IsNode) bool { return carries(e, match) })
-	case xast.NodeTypeRecord:
-		return slices.ContainsFunc(n.Elements, func(e xast.RecordElementNode) bool { return carries(e.Value, match) })
-	case xast.NodeTypeIfThenElse:
-		return carries(n.Then, match) || carries(n.Else, match)
-	default:
-		return false
+	var out []xast.IsNode
+
+	for _, e := range rec.Elements {
+		if e.Key == acc.Value {
+			out = append(out, values(e.Value)...)
+		}
 	}
+
+	return out
 }
 
 // isOperationKind reports whether n is context.operation.kind, or the whole

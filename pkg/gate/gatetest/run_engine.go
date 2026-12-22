@@ -717,8 +717,10 @@ func runCheckRefusesImportAtStateWrite(t *testing.T, e gate.Engine) {
 	diags := check(t, e, schemaOf(string(gate.PointStateWrite)), gatePolicy(id, gate.PointStateWrite, importOnly, ""))
 	wantDiagnostics(t, diags, id)
 
-	if !strings.Contains(diags[0].Message, string(gate.OperationApply)) {
-		t.Errorf("diagnostic %q does not name the kind %s", diags[0].Message, gate.OperationApply)
+	for i := range diags {
+		if !strings.Contains(diags[i].Message, string(gate.OperationApply)) {
+			t.Errorf("diagnostic %q does not name the kind %s", diags[i].Message, gate.OperationApply)
+		}
 	}
 
 	wantDiagnostics(t, check(t, e, plannedSchema(), gatePolicy(id, pointPlanned, importOnly, "")))
