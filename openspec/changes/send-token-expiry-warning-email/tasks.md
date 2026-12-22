@@ -9,13 +9,14 @@ Each guard task names its removal test. The removal test sends the hostile input
 
 ## 1. SMTP settings and sender (#2945)
 
+- [ ] 1.0 Add the English message file and `Message` to `internal/locale`. Check: NEW `TestMessage`: an unknown key, a missing and an extra argument, an argument with braces that stays text, and a file with `plural` that fails at the load. The results match FormatJS for the same messages.
 - [ ] 1.1 Declare the SMTP settings as static, with the flags, the variables and the `*_FILE` variable of the password in `internal/cli/settings.go`. Check: NEW `TestSMTPSettings` covers each key, the 409 of a `PATCH`, and a password that no answer, log or error holds. The configuration reference is regenerated.
 - [ ] 1.2 Add `internal/smtpsend` with `New` and its table of refused values. Check: NEW `TestNewRefusesABadRelay`, with one row for each rule. Removal: each row fails when its rule is removed.
 - [ ] 1.3 Add the connection with the three TLS modes. Check: NEW `TestTLSBeforeCredentials` against a test relay: no STARTTLS, an expired, a self-signed and a wrong-name certificate, `none` to a public address. The relay records that it saw no `AUTH` and no `MAIL`. Removal: the test fails without the STARTTLS check, without the certificate check and without the address check.
-- [ ] 1.0 Add the English message file and `Message` to `internal/locale`. Check: NEW `TestMessage`: an unknown key, a missing and an extra argument, an argument with braces that stays text, and a file with `plural` that fails at the load. The results match FormatJS for the same messages.
 - [ ] 1.4 Add the message with its two parts. Check: NEW `TestMessageRefusesInjection` and NEW `TestMessageShowsHostileTextAsText`. Removal: the first test fails without the check in `newHeader`.
 - [ ] 1.5 Add the classes of the answers and the limits. Check: NEW `TestSendClasses`, NEW `TestSendIsBounded` with a silent relay and an endless line, and NEW `TestSendErrorHoldsNoRelayText`.
 - [ ] 1.6 Run the sender suite of `notifytest` for the sender. Check: `go test ./internal/smtpsend/...` passes.
+- [ ] 1.7 Change the two texts that say an SMTP login sends its password in clear text on a plain connection: `pkg/egress/plainconn/plainconn.go` and `docs/reference/settings-api.md`. Check: `rg -n -i "smtp" pkg/egress/plainconn docs/reference/settings-api.md` prints no such claim.
 
 ## 2. Verified address
 

@@ -57,7 +57,7 @@ const (
 	SkipNoSender    SkipReason = "no-sender"
 	SkipNotPerson   SkipReason = "not-a-person" // a group or the administrators
 	SkipNoAccess    SkipReason = "no-access"
-	SkipOutdated    SkipReason = "outdated"
+	SkipOutdated    SkipReason = "outdated" // also when the notification no longer exists
 )
 
 // Delivery gets the field SkipReason. It is empty unless State is

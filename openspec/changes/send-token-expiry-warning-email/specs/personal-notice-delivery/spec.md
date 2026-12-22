@@ -69,7 +69,7 @@ The server SHALL send a personal notice of the severity `info` or `warning` in b
 - **THEN** the email goes on Monday at 09:00 UTC
 
 #### Scenario: retry at night
-- **WHEN** the relay fails at 16:59 UTC on a Friday
+- **WHEN** the relay fails at 16:59:45 UTC on a Friday, and the first retry is due 30 seconds later
 - **THEN** the next attempt of a `warning` is on Monday at 09:00 UTC
 
 #### Scenario: wait into the next level

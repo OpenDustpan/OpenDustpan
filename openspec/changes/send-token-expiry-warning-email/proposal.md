@@ -30,9 +30,9 @@ Errors that a person can meet, and the one command that helps:
 
 ## What Changes
 
-- **Settings.** Add the SMTP settings of the installation (see "Open questions" for the names). All of them are static: a flag, an environment variable or the configuration file. The password comes only from an environment variable or a `*_FILE` file.
-- **Sender.** Add an SMTP sender for the sink kind `email`, with `net/smtp` of the standard library. It uses TLS with a full certificate check. It refuses a plain connection, except to a loopback address or when `egress.allowPlainConnections` is on. It reads that setting for each connection.
-- **Verified address.** Store the email address of a person when the sign-in states that it is verified. Remove it when a later sign-in of the same provider states another one or none.
+- **Settings.** Add the SMTP settings of the installation (the names are under "Considered and answered"). All of them are static: a flag, an environment variable or the configuration file. The password comes only from an environment variable or a `*_FILE` file.
+- **Sender.** Add an SMTP sender for the sink kind `email`, with `net/smtp` of the standard library. It uses TLS with a full certificate check. It refuses a plain connection, except to a loopback address or when `egress.allowPlainConnections` is on, and never with a user name or a password. It reads that setting for each connection.
+- **Verified address.** Store the email address of a person when the sign-in states that it is verified. A later sign-in of the same provider replaces it (open question 1) or, with no verified address, removes it.
 - **Own address.** Add `GET /api/dustpan/v1/me/contact`, so that a person sees the address that the server uses. No route writes it.
 - **Contacts.** Implement `notify.Contacts.ContactsOf` on the stored address. A person who is disabled or deleted has no contact.
 - **Routing.** The dispatcher makes one delivery for each contact of each person that a notification names in `Recipients`. It records a skipped delivery with a reason when no contact or no sender exists.
@@ -114,7 +114,8 @@ The chains come from `docs/adr/INDEX.md`.
 **ADR 292: Plain LDAP and SMTP connections** (owner-tagged).
 
 - Quote (1): "Refused by default (owner). The server refuses an LDAP connection and an SMTP connection that has no TLS, except to a loopback address. (owner)"
-- Effect: the sender applies it for each connection. Conflict: none.
+- Quote (2): "An installation can allow plain connections with one setting."
+- Effect: the sender applies both for each connection. One rule is stricter than decision 2: a plain relay with a user name or a password is refused, also when the setting is on. Open question 2 asks the owner to confirm it.
 
 **ADR 301: Fresh step for OAuth and trusted-header sign-in** (decision 15 is owner-tagged).
 
@@ -129,7 +130,9 @@ The chains come from `docs/adr/INDEX.md`.
 
 1. **A new address of the same provider (the project owner, through the project lead).** A sign-in can state another verified address than the stored one. ADR 301 decision 15 asks for a fresh step or an administrator before a change, for the address that gets an enrollment code. The proposal is: a notice uses the new address at once, because a notice holds no secret and gives no access. The server stores the time of the last change, and the later work on the enrollment code must refuse an address that changed with no fresh step. The other choice is that the old address stays in use until a fresh step.
 
-No task starts before the answer.
+2. **A plain relay with a sign-in (the project owner, through the project lead).** ADR 292 decision 2 lets an installation allow plain connections with one setting. The project lead wants the server to refuse a plain SMTP connection with a user name or a password in each case, because it sends the password in clear text (2026-12-22). This narrows the decision of the owner. The proposal is to confirm the stricter rule for SMTP. LDAP does not change.
+
+No task starts before the answers.
 
 Considered and answered:
 
