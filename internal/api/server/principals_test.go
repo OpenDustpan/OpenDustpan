@@ -632,12 +632,7 @@ func TestGroupIdentityProviderSwitch(t *testing.T) {
 		t.Fatalf("group page = %+v, want one closed group", page.Groups)
 	}
 
-	var open groupDoc
-	mustCall(t, h, apiCall{
-		http.MethodPatch, path, `{"closedToIdentityProvider":false}`, http.StatusOK,
-	}, &open)
-
-	if open.ClosedToIdentityProvider {
+	if open := openGroup(t, h, path); open.ClosedToIdentityProvider {
 		t.Fatalf("group after the clear = %+v, want it open", open)
 	}
 
@@ -655,6 +650,27 @@ func TestGroupIdentityProviderSwitch(t *testing.T) {
 	}
 }
 
+// openGroup opens the group at path in a console session with a sign-in now.
+func openGroup(t *testing.T, h testHandler, path string) groupDoc {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, path,
+		strings.NewReader(`{"closedToIdentityProvider":false}`))
+	startSession(t, h, req, 0)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("open the group = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+
+	var open groupDoc
+	decodeInto(t, rec.Body.String(), &open)
+
+	return open
+}
+
 // checkGroupSwitchEntries proves that each change of the switch wrote an
 // entry for the group that names the new permission of the identity
 // provider. The newest entry is the last change.
@@ -666,9 +682,11 @@ func checkGroupSwitchEntries(t *testing.T, st *sqlite.Store, groupID string) {
 		t.Fatalf("list server entries: %v", err)
 	}
 
-	entries := afterInstallEntries(t, listing.Entries)
+	entries := slices.DeleteFunc(afterInstallEntries(t, listing.Entries), func(e audit.Entry) bool {
+		return e.Action != string(identity.ActionServerManageGroups)
+	})
 	if len(entries) != 3 {
-		t.Fatalf("server entries = %d, want the create and the two changes: %+v", len(entries), entries)
+		t.Fatalf("group entries = %d, want the create and the two changes: %+v", len(entries), entries)
 	}
 
 	want := []string{
