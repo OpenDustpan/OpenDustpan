@@ -2039,7 +2039,7 @@ func restoreModel() costModel {
 			firstAdministratorTrips + claimTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips +
 			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
-			stagedAuditChainTrips + changeOrderTablesTrips +
+			stagedAuditChainTrips + changeOrderTablesTrips + selfServiceRequestTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips,
@@ -2473,6 +2473,15 @@ const redactionTablesTrips = -4
 // The runs save no change order, so the tables are empty. The count does not
 // grow with the units.
 const changeOrderTablesTrips = -2*2 + 2
+
+// selfServiceRequestTablesTrips is the change in the fixed part for the tables
+// self_service_requests and self_service_revisions, which are in Tables. The
+// dev strip counts no rows in them, so each costs 2 round trips fewer than a
+// table in the model, 4 fewer in all. The check of the staged requests and the
+// check of the staged revisions make one query each, 2 more in all. The runs
+// save no request, so the tables are empty. The count does not grow with the
+// units.
+const selfServiceRequestTablesTrips = -2*2 + 2
 
 // removalAlertTrips is the change in the fixed part for the table
 // member_removal_alerts. Like member_removals, it costs 2 round trips fewer
