@@ -40,6 +40,11 @@ func googleProvider() session.ProviderConfig {
 	return p
 }
 
+// govSignerARN is a load balancer outside the standard partition of AWS. The
+// administrator sets its key URL.
+const govSignerARN = "arn:aws-us-gov:elasticloadbalancing:us-gov-west-1:111122223333:loadbalancer/app/test/" +
+	"50dc6c495c0c9188"
+
 // albProvider returns a valid provider of an AWS Application Load Balancer.
 func albProvider() session.ProviderConfig {
 	p := validHeaderProvider()
@@ -151,8 +156,15 @@ func headerSettingCases() []headerCase {
 		{alb, func(p *session.ProviderConfig) { p.HeaderClientID = "a\nb" }, "ALB client ID with a line feed"},
 		{
 			alb,
-			func(p *session.ProviderConfig) { p.HeaderKeyURL = "https://keys.example/a" },
+			func(p *session.ProviderConfig) {
+				p.HeaderSignerARN, p.HeaderKeyURL = govSignerARN, "https://keys.example/a"
+			},
 			"ALB key URL with no slash",
+		},
+		{
+			alb,
+			func(p *session.ProviderConfig) { p.HeaderKeyURL = "https://evil.example/" },
+			"ALB in the standard partition with another key URL",
 		},
 		{alb, func(p *session.ProviderConfig) { p.HeaderName = "X-Auth" }, "ALB with a header name"},
 		{
@@ -272,6 +284,9 @@ func TestBindProvidersHeader(t *testing.T) {
 		"another key URL": {validHeaderProvider, func(p *session.ProviderConfig) {
 			p.HeaderKeyURL = "https://evil.example/jwks"
 		}, session.ErrIssuerChanged},
+		"another key URL of a load balancer": {albProvider, func(p *session.ProviderConfig) {
+			p.HeaderKeyURL = "https://evil.example/"
+		}, session.ErrIssuerChanged},
 		"another load balancer": {albProvider, func(p *session.ProviderConfig) {
 			p.HeaderSignerARN = strings.Replace(testSignerARN, "111122223333", "999922223333", 1)
 		}, session.ErrIssuerChanged},
@@ -307,6 +322,11 @@ func TestBindProvidersRefusesAHeaderProviderThatIsNotValid(t *testing.T) {
 		func(p *session.Provider) { p.HeaderKeySource = "http://proxy.example/jwks" },
 		func(p *session.Provider) { p.HeaderKeySource = userinfo },
 		func(p *session.Provider) { p.HeaderKeySource = "arn:aws:iam::111122223333:role/x" },
+		func(p *session.Provider) { p.HeaderKeySource = testSignerARN },
+		func(p *session.Provider) { p.HeaderKeySource = testSignerARN + "#http://proxy.example/" },
+		func(p *session.Provider) {
+			p.HeaderKeySource = "arn:aws:iam::111122223333:role/x#https://proxy.example/"
+		},
 	} {
 		store := &memoryProviders{err: nil, issuers: map[string]string{}}
 		p := validHeaderProvider().Binding()

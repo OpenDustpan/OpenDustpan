@@ -323,6 +323,64 @@ func TestHeaderProviderRequests(t *testing.T) {
 	checkHeaderChanges(t, &e, path, valid)
 }
 
+// TestALBProviderKeepsItsKeyURL proves that no change and no new provider with
+// the same ID moves the keys of a load balancer to another host. The signer ARN
+// is a public text of the token, so who controls the key URL could sign in as
+// each person.
+func TestALBProviderKeepsItsKeyURL(t *testing.T) {
+	t.Parallel()
+
+	const path = "/api/server/sign-in-providers"
+
+	body := func(partition, region, keyURL string) string {
+		return `{"id":"iap","displayName":"ALB","mode":"header","header":{"preset":"aws-alb","issuer":"https://idp.example",` +
+			`"signerArn":"arn:` + partition + `:elasticloadbalancing:` + region +
+			`:111122223333:loadbalancer/app/test/50dc6c495c0c9188","keyURL":"` + keyURL +
+			`","trustedProxies":["10.0.0.5"]}}`
+	}
+
+	for name, tc := range map[string]struct {
+		partition, region, keyURL string
+		want                      int
+	}{
+		"standard partition": {
+			"aws", "eu-west-1", "https://public-keys.auth.elb.eu-west-1.amazonaws.com/", http.StatusBadRequest,
+		},
+		"another partition": {"aws-us-gov", "us-gov-west-1", "https://keys.example/", http.StatusConflict},
+	} {
+		e := newProviderEnv(t)
+
+		if rec := e.adminDo(
+			t,
+			http.MethodPost,
+			path,
+			body(tc.partition, tc.region, tc.keyURL),
+		); rec.Code != http.StatusCreated {
+			t.Fatalf("%s: create = %d %s", name, rec.Code, rec.Body.String())
+		}
+
+		change := `{"version":1,"header":{"keyURL":"https://evil.example/"}}`
+		if rec := e.adminDo(t, http.MethodPatch, path+"/iap", change); rec.Code != tc.want {
+			t.Errorf("%s: change of the key URL = %d %s, want %d", name, rec.Code, rec.Body.String(), tc.want)
+		}
+
+		if rec := e.adminDo(t, http.MethodDelete, path+"/iap", ""); rec.Code/100 != 2 {
+			t.Fatalf("%s: delete = %d %s", name, rec.Code, rec.Body.String())
+		}
+
+		again := body(tc.partition, tc.region, "https://evil.example/")
+		if rec := e.adminDo(t, http.MethodPost, path, again); rec.Code != tc.want {
+			t.Errorf(
+				"%s: the same ID with another key URL = %d %s, want %d",
+				name,
+				rec.Code,
+				rec.Body.String(),
+				tc.want,
+			)
+		}
+	}
+}
+
 // checkHeaderChanges proves that the create of the body valid shows the settings,
 // that a change to settings that a provider cannot have is refused and changes
 // nothing, and that a change of the proxies works.

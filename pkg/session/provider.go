@@ -59,7 +59,8 @@ func (issuerChangedError) Unwrap() error { return ErrIssuerChanged }
 // the URL of its directory, identifies its people. For a CAS provider, only
 // CASServerURL and CASSubjectAttribute are set, and both identify its people.
 // For a header provider, only HeaderIssuer and HeaderKeySource are set: the
-// issuer of the signed token, and the key URL or the ARN of the load balancer.
+// issuer of the signed token, and the key URL. The ARN of the load balancer and
+// a "#" come before the key URL of an AWS load balancer.
 type Provider struct {
 	ID                  string
 	Issuer              string
