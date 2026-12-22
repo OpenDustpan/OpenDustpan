@@ -9273,13 +9273,6 @@
       },
       "RevealJobPlanRequest": {
         "properties": {
-          "pageSize": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "pageToken": {
-            "type": "string"
-          },
           "plan": {
             "type": "string"
           }
@@ -21567,6 +21560,25 @@
             "in": "path",
             "name": "job_id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The largest number of changes on the page.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The nextPageToken of the page before, for the same plan.",
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
             "schema": {
               "type": "string"
             }

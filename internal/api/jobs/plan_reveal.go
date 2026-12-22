@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
@@ -23,8 +22,8 @@ const (
 	// planRevealPath is the path of the readable plan with its plain values.
 	planRevealPath = jobPath + "/plan/reveal"
 	// maxPlanRevealBody bounds the body of a reveal, in bytes. The body holds
-	// one ID, one number and one page token.
-	maxPlanRevealBody = 8 << 10
+	// one ID.
+	maxPlanRevealBody = 1 << 10
 	// planRevealReadTimeout is the longest time that the read of the body takes.
 	planRevealReadTimeout = 10 * time.Second
 	// reasonRevealStale is the reason of the audit entry of a reveal without a
@@ -46,10 +45,6 @@ var (
 type planRevealBody struct {
 	// Plan is the ID of the plan that the person looks at.
 	Plan string `json:"plan"`
-	// PageSize is the largest number of changes on the page. No value takes
-	// the default.
-	PageSize  *int   `json:"pageSize,omitempty"`
-	PageToken string `json:"pageToken,omitempty"`
 }
 
 // planRevealRoute returns the route that answers a stored plan with its plain
@@ -81,7 +76,14 @@ func (h *Handler) revealPlan(w http.ResponseWriter, r *http.Request, p identity.
 
 	// The read of the body comes before the check of the step. A slow body must
 	// not keep an old step fresh.
-	planID, page, err := readRevealBody(w, r)
+	planID, err := readRevealBody(w, r)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	page, err := parsePlanQuery(r)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -152,14 +154,12 @@ func (h *Handler) revealAnswer(
 	return answer, nil
 }
 
-// readRevealBody returns the plan and the page that the request asks for.
-func readRevealBody(w http.ResponseWriter, r *http.Request) (string, planPage, error) {
-	var none planPage
-
+// readRevealBody returns the ID of the plan that the request asks for.
+func readRevealBody(w http.ResponseWriter, r *http.Request) (string, error) {
 	// The route takes no idempotency key. Refuse it with an error, so the
 	// server never ignores a key in silence.
 	if len(apidesc.HeaderValues(r, idempotencyHeader)) > 0 {
-		return "", none, fmt.Errorf("%w: this route takes no Idempotency-Key", idempotency.ErrInvalidKey)
+		return "", fmt.Errorf("%w: this route takes no Idempotency-Key", idempotency.ErrInvalidKey)
 	}
 
 	rc := http.NewResponseController(w)
@@ -168,38 +168,27 @@ func readRevealBody(w http.ResponseWriter, r *http.Request) (string, planPage, e
 	// keeps that check recent.
 	err := rc.SetReadDeadline(time.Now().Add(planRevealReadTimeout))
 	if err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return "", none, fmt.Errorf("set the time limit of the body: %w", err)
+		return "", fmt.Errorf("set the time limit of the body: %w", err)
 	}
 
 	var body planRevealBody
 
 	err = textbody.Decode(w, r, maxPlanRevealBody, &body, textbody.Object())
 	if err != nil {
-		return "", none, err
+		return "", err
 	}
 
 	// The connection can serve another request.
 	err = rc.SetReadDeadline(time.Time{})
 	if err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return "", none, fmt.Errorf("remove the time limit of the body: %w", err)
+		return "", fmt.Errorf("remove the time limit of the body: %w", err)
 	}
 
 	if body.Plan == "" {
-		return "", none, fmt.Errorf("%w: plan must be the ID of the plan", errUnprocessable)
+		return "", fmt.Errorf("%w: plan must be the ID of the plan", errUnprocessable)
 	}
 
-	size := defaultPageSize
-
-	if body.PageSize != nil {
-		size, err = parsePageSize(strconv.Itoa(*body.PageSize))
-		if err != nil {
-			return "", none, fmt.Errorf("%w: pageSize must be a number from 1 to %d", errUnprocessable, maxPageSize)
-		}
-	}
-
-	page, err := parsePlanToken(body.PageToken, size)
-
-	return body.Plan, page, err
+	return body.Plan, nil
 }
 
 // checkRevealFresh refuses a reveal without a fresh authentication step when
