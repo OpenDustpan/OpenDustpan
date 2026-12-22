@@ -147,8 +147,12 @@ func checkStrictHistory(t *testing.T, m mergeRun, version, claim string) error {
 	path := mergeGuidePath(t, "/api/dustpan/v1/namespaces/", "ws-example", m.ws)
 
 	status, body, err := m.env.TFEStatusA(t.Context(), http.MethodGet, path, "")
-	if err != nil || status != http.StatusOK {
-		return fmt.Errorf("%w: history = %d, %v", errStrictOpenTofu, status, err) //nolint:errorlint // The error can be nil.
+	if err != nil {
+		return fmt.Errorf("read the history: %w", err)
+	}
+
+	if status != http.StatusOK {
+		return fmt.Errorf("%w: history = %d", errStrictOpenTofu, status)
 	}
 
 	type item struct {
@@ -175,7 +179,12 @@ func checkStrictHistory(t *testing.T, m mergeRun, version, claim string) error {
 
 	newest, first := doc.Units[0].Versions[0], doc.Units[0].Versions[1]
 	if newest != (item{ID: version, Claim: claim, StrictCase: "data-source"}) || first.StrictCase != "" {
-		return fmt.Errorf("%w: history %+v names no case on version %s", errStrictOpenTofu, doc.Units[0].Versions, version)
+		return fmt.Errorf(
+			"%w: history %+v names no case on version %s",
+			errStrictOpenTofu,
+			doc.Units[0].Versions,
+			version,
+		)
 	}
 
 	return nil
