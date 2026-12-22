@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // Store is every persistence port the suite exercises.
@@ -785,7 +786,7 @@ func restoreWorkspaceUnderLock(t *testing.T, f *fixture, unit collection.UnitRef
 	}
 
 	deletion := inventory.Deletion{Entry: auditFor(fence), PurgeAfter: now().Add(time.Hour)}
-	if delErr := f.s.DeleteWorkspace(ctx, ws.Ref, fence, deletion); delErr != nil {
+	if delErr := workspacetest.ForceDelete(ctx, f.s, ws.Ref, fence, deletion); delErr != nil {
 		t.Fatalf("DeleteWorkspace: %v", delErr)
 	}
 

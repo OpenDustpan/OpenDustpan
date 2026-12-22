@@ -7004,13 +7004,7 @@ type pkg/manuallock.Target struct{Kind pkg/manuallock.Kind; Unit pkg/collection.
 type pkg/manuallock.Unit struct{Ref pkg/collection.UnitRef; NamespaceID pkg/namespace.ID; UnitID string}
 type pkg/manuallock/manuallocktest.Factory func(t *testing.T) pkg/manuallock/manuallocktest.Store
 type pkg/manuallock/manuallocktest.Records func(t *testing.T, s pkg/manuallock/manuallocktest.Store) pkg/idempotency.Store
-<<<<<<< LEFT
-type pkg/manuallock/manuallocktest.Store interface{pkg/manuallock.Store; pkg/collection.Store; pkg/namespace.Store; pkg/manuallock/manuallocktest.workspaceStores; pkg/stack.Store; pkg/stack.UpdateStore; pkg/inventory.Reader; pkg/audit.Store}
-||||||| BASE
-type pkg/manuallock/manuallocktest.Store interface{pkg/manuallock.Store; pkg/collection.Store; pkg/namespace.Store; pkg/workspace.Store; pkg/stack.Store; pkg/stack.UpdateStore; pkg/inventory.Reader; pkg/audit.Store}
-=======
 type pkg/manuallock/manuallocktest.Store interface{pkg/manuallock.Store; pkg/collection.Store; pkg/namespace.Store; pkg/manuallock/manuallocktest.workspaceStore; pkg/stack.Store; pkg/stack.UpdateStore; pkg/inventory.Reader; pkg/audit.Store}
->>>>>>> RIGHT
 type pkg/mfa.AAGUIDScope string
 type pkg/mfa.Assertion struct{SignCount uint32; UserVerified bool}
 type pkg/mfa.Ceremony string
