@@ -60,9 +60,12 @@ If another version became current after the base, the server answers 409.
 
 A refused upload comes after the apply made its changes. One possible cause is a
 managed resource outside the claim that changed outside OpenTofu: the plan can
-hold its new values, and then the upload holds them too. Start a new job on the workspace. Its
-plan reads the real resources again. A resource that the refused apply created is
-not in the state: import it, or delete it.
+hold its new values, and then the upload holds them too. Start a new job on the
+workspace. Its plan reads the real resources again. The new claim must also name
+each resource that changed outside OpenTofu. If it does not, the server refuses
+the next upload for the same reason. Alternatively, first change that resource
+back to the values in the state. A resource that the refused apply created is not
+in the state: import it, or delete it.
 
 Do not force-unlock the workspace while the job applies. A force-unlock can write
 a state version that replaces the base. The server then refuses the upload of

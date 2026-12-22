@@ -107,6 +107,7 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, c.principal, obj, err)
 		h.recordLockBindingRefusal(r, c, obj, err)
+		h.recordClaimRefusal(r, c, obj, err)
 		h.writeStateRefusal(ctx, w, c, err)
 
 		return
@@ -306,6 +307,20 @@ func (h *Handler) recordLockBindingRefusal(r *http.Request, c call, obj identity
 	if errors.Is(err, workspace.ErrLockTokenMismatch) {
 		h.recordLockBindingDenied(r.Context(), r, c, obj)
 	}
+}
+
+// recordClaimRefusal writes the denied unit:write entry of a write that a live
+// claim of a runner job refuses, or whose base is superseded. Each other error
+// writes nothing here. The entry names no claim: the answer does.
+func (h *Handler) recordClaimRefusal(r *http.Request, c call, obj identity.Object, err error) {
+	if !errors.Is(err, workspace.ErrWholeUnitLocked) && !errors.Is(err, workspace.ErrBaseSuperseded) {
+		return
+	}
+
+	h.guard.Record(r.Context(), r, c.principal, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj, Reason: "an apply holds the workspace",
+		ReasonWithin: nil, Window: 0,
+	})
 }
 
 // recordLockBindingDenied writes the denied unit:write entry of a state write

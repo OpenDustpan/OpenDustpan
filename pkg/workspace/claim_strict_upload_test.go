@@ -415,6 +415,37 @@ func refuseStrictClaim(t *testing.T, f fixture, job string, base workspace.State
 	}
 }
 
+// TestStrictJobWriteAfterAnotherVersion proves that the job of the live strict
+// claim cannot write over a version that another writer made after the base. The
+// force-unlock makes that version.
+func TestStrictJobWriteAfterAnotherVersion(t *testing.T) {
+	t.Parallel()
+
+	f, base := strictFixture(t, strictBase())
+
+	if _, _, err := f.svc.ForceUnlock(t.Context(), f.ws.ID, "admin", noOverrides(), nil, forceEntry()); err != nil {
+		t.Fatalf("force-unlock: %v", err)
+	}
+
+	other := currentOf(t, f)
+	if other.ID == base.ID {
+		t.Fatal("the force-unlock made no version")
+	}
+
+	if _, err := f.svc.Lock(t.Context(), f.ws.ID, "alice", "apply"); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+
+	err := streamState(workspace.WithJob(t.Context(), "job-a"), f, strictUpload())
+	if !errors.Is(err, workspace.ErrBaseSuperseded) {
+		t.Fatalf("write = %v, want ErrBaseSuperseded", err)
+	}
+
+	if cur := currentOf(t, f); cur.ID != other.ID {
+		t.Fatalf("current = %s, want %s", cur.ID, other.ID)
+	}
+}
+
 // TestStrictUploadKeepsEachObject proves that the upload of a strict claim stores
 // each object of an instance: the new object of a claimed instance next to the
 // deposed one, whose destroy failed, and both objects of an instance outside the

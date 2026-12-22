@@ -127,3 +127,27 @@ func TestHeldWorkspaceIsARejectedWrite(t *testing.T) {
 		t.Fatal("rejected = false, want true")
 	}
 }
+
+// TestJobHoldsHostile proves that a write with no job never passes as the job of
+// a claim, also when a damaged claim has no job.
+func TestJobHoldsHostile(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		claim, job string
+		want       bool
+	}{
+		"the job of the claim": {"job-a", "job-a", true},
+		"another job":          {"job-a", "job-b", false},
+		"no job":               {"job-a", "", false},
+		"no job on both sides": {"", "", false},
+	} {
+		var c Claim
+
+		c.JobID = tc.claim
+
+		if got := jobHolds(&c, tc.job); got != tc.want {
+			t.Errorf("%s: jobHolds = %t, want %t", name, got, tc.want)
+		}
+	}
+}

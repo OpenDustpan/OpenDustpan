@@ -1228,7 +1228,7 @@ func checkNoStrictClaim(ctx context.Context, q *db.Queries, row codec.StateVersi
 	}
 
 	// The job of the claim writes its own state.
-	if held.JobID != "" && held.JobID == row.OriginJob {
+	if codec.SameJob(held.JobID, row.OriginJob) {
 		return nil
 	}
 

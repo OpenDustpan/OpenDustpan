@@ -48,9 +48,11 @@ func (e *WholeUnitHeldError) Unwrap() error { return ErrWholeUnitLocked }
 // real resources that the state must hold. The current version must then be the
 // base of the claim or a version of the job.
 //
-// Defense in depth: the finalize of the store checks the same rule in its
-// transaction. This check does not rely on it; it stays so that a write is
-// refused before its body is read, also with a store that skips the check.
+// Defense in depth: the finalize of the store refuses the write of another job in
+// its transaction. This check does not rely on it; it stays so that a write is
+// refused before its body is read, also with a store that skips the check. The
+// check of the current version has no second layer in the store: the lock, the
+// serial and the lineage of the write still apply.
 func (s *Service) refuseDuringStrictClaim(ctx context.Context, ws ID, jobID string) error {
 	if s.claims == nil {
 		return nil
@@ -66,7 +68,7 @@ func (s *Service) refuseDuringStrictClaim(ctx context.Context, ws ID, jobID stri
 		return nil
 	}
 
-	if jobID == "" || held.JobID != jobID {
+	if !jobHolds(held, jobID) {
 		return &WholeUnitHeldError{Claim: held.ID, Job: held.JobID, Case: held.StrictCase}
 	}
 
@@ -76,6 +78,15 @@ func (s *Service) refuseDuringStrictClaim(ctx context.Context, ws ID, jobID stri
 	}
 
 	return checkStrictCurrent(held, &cur)
+}
+
+// jobHolds reports whether jobID is the job of the claim.
+//
+// Defense in depth: a strict claim always has a job, so an empty jobID never
+// equals its job. The check of the empty jobID does not rely on the registry; it
+// stays so that a damaged claim with no job never lets a write with no job pass.
+func jobHolds(claim *Claim, jobID string) bool {
+	return jobID != "" && claim.JobID == jobID
 }
 
 // liveStrictClaim returns the strict claim that holds the workspace ws at now, or
@@ -101,7 +112,7 @@ func checkStrictCurrent(claim *Claim, cur *StateVersion) error {
 		return fmt.Errorf("%w: current version of another workspace", ErrBaseSuperseded)
 	}
 
-	if cur.ID == claim.Base || (claim.JobID != "" && cur.Origin.Job == claim.JobID) {
+	if cur.ID == claim.Base || jobHolds(claim, cur.Origin.Job) {
 		return nil
 	}
 
@@ -111,9 +122,9 @@ func checkStrictCurrent(claim *Claim, cur *StateVersion) error {
 // strictDocument returns the state document that the upload of a strict claim
 // commits, and the managed instances that the upload changed. The data
 // resources, the outputs and every other top-level member come from the
-// upload. A managed instance comes from the upload when the claim names it. An
-// attribute change of another managed instance is ErrOutsideClaim, and any
-// other difference of that instance keeps the stored form. The serial is the
+// upload. A managed instance comes from the upload when the claim names it. A
+// change of another managed instance is ErrOutsideClaim. A difference in a member
+// that refreshedMembers names is no change: that instance keeps its stored form. The serial is the
 // next one of the current state.
 //
 // The managed instances are compared with the base and not with the current

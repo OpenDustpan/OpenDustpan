@@ -70,6 +70,31 @@ func TestDirectWriteDuringStrictClaim(t *testing.T) {
 	}
 }
 
+// TestRestoreDuringStrictClaim proves that a restore during a strict claim is
+// refused with the claim in the answer, and writes one denial.
+func TestRestoreDuringStrictClaim(t *testing.T) {
+	t.Parallel()
+
+	e := newClaimEnv(t, claimplantest.DataSource, "a")
+	before, denials := e.current(t), len(deniedEntriesWithReason(e.entries, ""))
+
+	req := createStateRequest(t, "/api/v2/state-versions/"+e.base.ID+"/actions/restore", `{}`)
+	req.Header.Set("Authorization", "Bearer token-a")
+
+	rec := httptest.NewRecorder()
+	e.handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusLocked || !strings.Contains(rec.Body.String(), "of job job-a holds the workspace") {
+		t.Fatalf("restore = %d %s, want 423 with the claim", rec.Code, rec.Body)
+	}
+
+	checkCaseDenials(t, deniedSince(e.entries, denials), "tester")
+
+	if got := e.current(t); got != before {
+		t.Fatalf("current = %s, want the unchanged version %s", got, before)
+	}
+}
+
 // TestStrictHistoryNamesCase uploads the state of a strict claim through the
 // routes. The version holds the data resource, and the history names the case
 // of that version alone.
