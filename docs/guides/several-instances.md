@@ -34,7 +34,7 @@ Set the value in `DUSTPAN_KEY_ENCRYPTION_KEY`, or in a file that `DUSTPAN_KEY_EN
 
 Give each instance the same key. The server makes no key, so an instance with a different key file cannot read a secret that another instance encrypts.
 
-The key-encryption key also opens the session keys in the database (see [Session keys](session-keys.md)). Each instance signs the file addresses of the OpenTofu registry with a key of that ring. So `tofu init` through the load balancer can download a file from any instance. An address is valid for 300 seconds, and each instance accepts 60 more seconds for the difference between the clocks. Keep the clocks of the hosts within 60 seconds of each other, for example with NTP.
+The key-encryption key also opens the session keys in the database (see [Session keys](session-keys.md)). Each instance signs the file addresses of the OpenTofu registry with a key of that ring. So `tofu init` through the load balancer can download a file from any instance. An address is valid for 300 seconds, and each instance accepts 60 more seconds for the difference between the clocks. Keep the clocks in sync (see [Clocks](#clocks)).
 
 When the database holds secrets, a start with a different key stops with an error. The error names the wrapper IDs of the database and of the server. Start the instance with the key that wrapped the database. No command rewraps a database yet. When the database holds no secrets yet, the start cannot compare the keys. Two keys then stay in use without an error.
 
@@ -52,9 +52,19 @@ Give each instance the same sign-in providers and client secrets. The browser re
 
 ## Clocks
 
-Keep the clocks of the instances and of the database in sync, for example with NTP. Keep the clocks of two instances within 5 seconds of each other.
+Keep the clocks of all instances and of the database in sync, for example with NTP. Keep the difference between two of these clocks below 30 seconds. If you give a runner pool a lease shorter than 90 seconds, keep the difference below one third of that lease.
 
 The lease of a Pulumi update uses the clock of the database only. A wrong clock on one instance does not end the lease early and does not keep it.
+
+These decisions still use the clock of the instance that serves the request:
+
+| Decision | What a difference between the clocks does |
+| --- | --- |
+| Lease of the claim of an OpenTofu apply that no job runs | The client renews the lease of 90 seconds each 30 seconds. An instance that is 60 seconds ahead ends the claim of an apply that runs. After one missed renewal, 30 seconds are enough. Another apply can then get the claim. |
+| Job token | An instance that is ahead refuses the token of a job that runs: from 60 seconds with a lease of 90 seconds, and from 30 seconds after one missed renewal. An instance that is behind accepts the token for longer. |
+| Proof of a runner | An instance refuses a proof with a time more than 60 seconds from its clock. When two instances differ by more than 60 seconds, one of them can accept a proof that the other one already accepted. |
+| File address of the registry | When the instance that made the address is more than 60 seconds ahead of the instance that serves the file, the server refuses the address. When it is behind, the address ends earlier. |
+| Access token, grant with an expiry, console session, code of a sign-in or a password reset, join token of a runner, break-glass pass, quota reservation, freeze window | The end moves by the difference. |
 
 ## The public URL
 
