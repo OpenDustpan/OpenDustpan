@@ -28,10 +28,12 @@ type pipeListener struct {
 	conns chan net.Conn
 	done  chan struct{}
 	once  sync.Once
+	// wrap, when set, changes the server end of each pipe.
+	wrap func(net.Conn) net.Conn
 }
 
 func newPipeListener() *pipeListener {
-	return &pipeListener{conns: make(chan net.Conn), done: make(chan struct{}), once: sync.Once{}}
+	return &pipeListener{conns: make(chan net.Conn), done: make(chan struct{}), once: sync.Once{}, wrap: nil}
 }
 
 // Accept returns the server end of the next pipe that dial opens.
@@ -57,6 +59,9 @@ func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
 // dial opens a pipe and returns its client end. Accept returns its server end.
 func (l *pipeListener) dial(ctx context.Context) (net.Conn, error) {
 	client, server := net.Pipe()
+	if l.wrap != nil {
+		server = l.wrap(server)
+	}
 
 	select {
 	case l.conns <- server:
@@ -113,6 +118,7 @@ func newPipeEnv(t *testing.T, opts ...option) *env {
 		maxTLS: 0,
 		rules:  defaultRules, creds: nil, egress: egress.Rules{Allow: nil, LoopbackForTests: true},
 		res: loopbackResolver(), limits: noLimits(), buffer: 0, handler: nil, upstream: nil, edit: nil,
+		host: nil,
 	}
 	for _, f := range opts {
 		f(&o)
@@ -130,6 +136,8 @@ func newPipeEnv(t *testing.T, opts ...option) *env {
 	}
 
 	hostL := newPipeListener()
+	hostL.wrap = o.host
+
 	serveTLS(t, &http.Server{
 		Handler:           h,
 		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},

@@ -4,11 +4,14 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -61,7 +64,7 @@ func slowParted(t *testing.T) http.HandlerFunc {
 // limit. The client sends no byte in that time. It runs on pipes in a synctest
 // bubble, so the limits run on a fake clock.
 //
-// Guard under test: moved in idleConn. Without it, the job proxy ends the
+// Guard under test: written in idleConn. Without it, the job proxy ends the
 // connection after the idle limit.
 func TestSlowTransfer(t *testing.T) {
 	t.Parallel()
@@ -247,4 +250,239 @@ func (r *idleRead) shut(t *testing.T) {
 	if err := errors.Join(r.conn.Close(), r.peer.Close()); err != nil {
 		t.Errorf("close: %v", err)
 	}
+}
+
+// deadHost makes the first connection of the fake host dead after its first
+// answer: it takes each byte and sends none, as when a load balancer forgets the
+// connection.
+type deadHost struct {
+	conns atomic.Int64
+	dead  atomic.Bool
+}
+
+// wrap returns the connection of the host.
+func (d *deadHost) wrap(c net.Conn) net.Conn {
+	return &deadConn{Conn: c, host: d, first: d.conns.Add(1) == 1}
+}
+
+type deadConn struct {
+	net.Conn
+
+	host  *deadHost
+	first bool
+}
+
+func (c *deadConn) Write(b []byte) (int, error) {
+	if c.first && c.host.dead.Load() {
+		return len(b), nil
+	}
+
+	n, err := c.Conn.Write(b)
+	if err != nil {
+		return n, fmt.Errorf("write: %w", err)
+	}
+
+	return n, nil
+}
+
+// TestDeadSharedConnection checks that the job proxy leaves a dead HTTP/2
+// connection to a host while new requests keep coming.
+//
+// Guard under test: needAnswers in idleConn. Without it, each new request keeps
+// the dead connection open.
+func TestDeadSharedConnection(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		host := &deadHost{conns: atomic.Int64{}, dead: atomic.Bool{}}
+		limits := slowLimits()
+		limits.ResponseHeaderTimeout = time.Minute
+
+		var protos sync.Map
+
+		e := newPipeEnv(t, withLimits(limits), func(o *options) { o.host = host.wrap },
+			withHandler(func(w http.ResponseWriter, r *http.Request) {
+				protos.Store(r.Proto, true)
+				write(w, "ok")
+			}))
+
+		if got := unboundStatus(t, e); got != http.StatusOK {
+			t.Fatalf("the first request = %d, want 200", got)
+		}
+
+		if _, ok := protos.Load("HTTP/2.0"); !ok {
+			t.Fatal("the request to the host did not use HTTP/2")
+		}
+
+		host.dead.Store(true)
+
+		var got []int
+
+		for range slowParts {
+			got = append(got, unboundStatus(t, e))
+			if got[len(got)-1] == http.StatusOK {
+				return
+			}
+
+			pause(t, 20*time.Second)
+		}
+
+		t.Errorf("the requests after the host died = %v, want a new connection and 200", got)
+	})
+}
+
+// unboundStatus sends one request on its own connection and returns the status.
+func unboundStatus(t *testing.T, e *env) int {
+	t.Helper()
+
+	c := dialUnbound(t, e, e.caPool())
+	send(t, c, "GET /v1/items HTTP/1.1\r\nHost: "+testHost+":"+portOf(e)+"\r\nConnection: close\r\n\r\n")
+
+	resp, err := http.ReadResponse(newReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err = resp.Body.Close(); err != nil {
+		t.Errorf("close the body: %v", err)
+	}
+
+	return resp.StatusCode
+}
+
+// TestIdleConnDeadlines checks the time at which a read and a write end when the
+// peer does nothing: the idle limit, or the deadline of the owner when that is
+// earlier. A deadline after the idle limit does not extend it.
+//
+// Guards under test: the limits in Read and Write, and readEnd and writeEnd.
+func TestIdleConnDeadlines(t *testing.T) {
+	t.Parallel()
+
+	read := func(c net.Conn) error {
+		if _, err := c.Read(make([]byte, 1)); err != nil {
+			return fmt.Errorf("read: %w", err)
+		}
+
+		return nil
+	}
+	write := func(c net.Conn) error {
+		if _, err := c.Write([]byte("x")); err != nil {
+			return fmt.Errorf("write: %w", err)
+		}
+
+		return nil
+	}
+
+	for name, tt := range map[string]struct {
+		set  func(c net.Conn, t time.Time) error
+		end  time.Duration
+		call func(c net.Conn) error
+		want time.Duration
+	}{
+		"read, no deadline":         {nil, 0, read, slowIdle},
+		"read, early deadline":      {net.Conn.SetReadDeadline, time.Second, read, time.Second},
+		"read, late deadline":       {net.Conn.SetReadDeadline, time.Hour, read, slowIdle},
+		"read, deadline for both":   {net.Conn.SetDeadline, time.Second, read, time.Second},
+		"read, deadline of a write": {net.Conn.SetWriteDeadline, time.Second, read, slowIdle},
+		"write, no deadline":        {nil, 0, write, slowIdle},
+		"write, early deadline":     {net.Conn.SetWriteDeadline, time.Second, write, time.Second},
+		"write, past deadline":      {net.Conn.SetWriteDeadline, -time.Second, write, 0},
+		"write, late deadline":      {net.Conn.SetWriteDeadline, time.Hour, write, slowIdle},
+		"write, deadline for both":  {net.Conn.SetDeadline, time.Second, write, time.Second},
+		"write, deadline of a read": {net.Conn.SetReadDeadline, time.Second, write, slowIdle},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			inner, peer := net.Pipe()
+			c := proxy.NewIdleConnForTest(inner, slowIdle)
+			if tt.set != nil {
+				if err := tt.set(c, bubbleStart().Add(tt.end)); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+			}
+
+			endsAfter(t, name, func() error { return tt.call(c) }, tt.want)
+
+			if err := errors.Join(c.Close(), peer.Close()); err != nil {
+				t.Errorf("%s: close: %v", name, err)
+			}
+		})
+	}
+}
+
+// endsAfter checks that call ends with a timeout after want, and not before it.
+func endsAfter(t *testing.T, name string, call func() error, want time.Duration) {
+	t.Helper()
+
+	ended := make(chan error, 1)
+
+	go func() { ended <- call() }()
+
+	if want > 0 {
+		pause(t, want-time.Millisecond)
+		synctest.Wait()
+
+		if len(ended) != 0 {
+			t.Errorf("%s ended before %v", name, want)
+		}
+
+		pause(t, time.Millisecond)
+	}
+
+	synctest.Wait()
+
+	if len(ended) == 0 {
+		t.Errorf("%s waits after %v", name, want)
+	}
+
+	if err := <-ended; !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("%s = %v, want a timeout", name, err)
+	}
+}
+
+// bubbleStart is the time at which the clock of each synctest bubble starts.
+func bubbleStart() time.Time { return time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC) }
+
+// TestTunnelHostStopsReading checks that a tunnel ends when the host takes no
+// more bytes. The step still sends, so only the limits of the host side end it.
+//
+// Guard under test: the idle limit of the host side of a tunnel.
+func TestTunnelHostStopsReading(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const body = 1 << 20
+
+		over := make(chan struct{})
+
+		e := newPipeEnv(t, withRules(tunnelRules), withLimits(slowLimits()),
+			withHandler(func(http.ResponseWriter, *http.Request) { <-over }))
+
+		c := dialUnbound(t, e, e.up.pool)
+		sent := make(chan bool, 1)
+
+		go func() {
+			sent <- trySend(c, fmt.Sprintf("POST /v1/items HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n\r\n%s",
+				testHost, body, strings.Repeat("x", body)))
+		}()
+
+		pause(t, slowIdle+slowPause)
+		synctest.Wait()
+
+		if len(sent) == 0 {
+			t.Error("the tunnel waits for a host that takes no bytes")
+
+			if err := e.p.Close(); err != nil {
+				t.Errorf("close: %v", err)
+			}
+		}
+
+		if <-sent {
+			t.Error("the host took the whole body")
+		}
+
+		// The server of net/http waits for half a second before it closes a
+		// connection with an unread body.
+		close(over)
+		pause(t, time.Second)
+	})
 }

@@ -547,17 +547,15 @@ func (p *Proxy) transport(rule jobproxy.RenderedRule, k kind) (*http.Transport, 
 		MaxResponseHeaderBytes: maxResponseHeaderBytes,
 	}
 
-	dialGuarded := func(ctx context.Context) (net.Conn, error) {
-		c, err := p.guard.DialContext(ctx, rule.Host, rule.Port)
-		if err != nil {
-			return nil, err
-		}
-
-		return newIdleConn(c, lim.IdleTimeout), nil
-	}
-
 	if plain {
-		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) { return dialGuarded(ctx) }
+		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			c, err := p.dialHost(ctx, rule)
+			if err != nil {
+				return nil, err
+			}
+
+			return c, nil
+		}
 		p.transports[key] = tr
 
 		return tr, nil
@@ -569,19 +567,9 @@ func (p *Proxy) transport(rule jobproxy.RenderedRule, k kind) (*http.Transport, 
 	}
 
 	tr.DialTLSContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-		raw, derr := dialGuarded(ctx)
+		tc, derr := p.dialHostTLS(ctx, rule, cfg)
 		if derr != nil {
 			return nil, derr
-		}
-
-		tc := tls.Client(raw, cfg)
-
-		hctx, cancel := context.WithTimeout(ctx, lim.DialTimeout)
-		defer cancel()
-
-		if herr := tc.HandshakeContext(hctx); herr != nil {
-			p.shut(raw)
-			return nil, upstreamHandshakeError(herr, rule)
 		}
 
 		return tc, nil
@@ -589,6 +577,42 @@ func (p *Proxy) transport(rule jobproxy.RenderedRule, k kind) (*http.Transport, 
 	p.transports[key] = tr
 
 	return tr, nil
+}
+
+// dialHost connects to the host of a proxy rule, with the outbound guard and
+// the idle limit.
+func (p *Proxy) dialHost(ctx context.Context, rule jobproxy.RenderedRule) (*idleConn, error) {
+	c, err := p.guard.DialContext(ctx, rule.Host, rule.Port)
+	if err != nil {
+		return nil, err
+	}
+
+	return newIdleConn(c, p.cfg.Limits.IdleTimeout), nil
+}
+
+// dialHostTLS is dialHost with the TLS handshake of cfg.
+func (p *Proxy) dialHostTLS(ctx context.Context, rule jobproxy.RenderedRule, cfg *tls.Config) (*tls.Conn, error) {
+	raw, err := p.dialHost(ctx, rule)
+	if err != nil {
+		return nil, err
+	}
+
+	tc := tls.Client(raw, cfg)
+
+	hctx, cancel := context.WithTimeout(ctx, p.cfg.Limits.DialTimeout)
+	defer cancel()
+
+	if err = tc.HandshakeContext(hctx); err != nil {
+		p.shut(raw)
+
+		return nil, upstreamHandshakeError(err, rule)
+	}
+
+	if tc.ConnectionState().NegotiatedProtocol == "h2" {
+		raw.needAnswers()
+	}
+
+	return tc, nil
 }
 
 func upstreamHandshakeError(err error, rule jobproxy.RenderedRule) error {

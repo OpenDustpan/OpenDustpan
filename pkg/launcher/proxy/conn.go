@@ -22,24 +22,33 @@ const defaultHTTPPort = 80
 // directions is the number of copy directions of a tunnel.
 const directions = 2
 
-// idleConn ends a connection that moves no byte in either direction for the
-// idle time. A transfer in one direction keeps a read of the other direction
-// open: during a long download the client sends nothing.
+// idleConn ends a read that gets no byte for the idle time, and a write that
+// the peer does not take in that time. The bytes that the connection writes keep
+// its read open: during a long upload over HTTP/1.1, or in a tunnel, the peer can
+// send nothing. A blocked write has no such rule, so a peer that does not read
+// cannot hold the connection.
 type idleConn struct {
 	net.Conn
 
 	idle time.Duration
 
 	mu sync.Mutex
-	// moved is the time of the last byte in either direction.
-	moved time.Time
-	// readEnd is the read deadline that the owner set, or the zero time.
-	readEnd time.Time
+	// written is the time of the last byte that the connection wrote.
+	written time.Time
+	// answers is true when a write does not keep the read open.
+	answers bool
+	// readEnd and writeEnd are the deadlines that the owner set, or the zero
+	// time.
+	readEnd  time.Time
+	writeEnd time.Time
 }
 
 // newIdleConn returns c with the idle limit idle.
 func newIdleConn(c net.Conn, idle time.Duration) *idleConn {
-	return &idleConn{Conn: c, idle: idle, mu: sync.Mutex{}, moved: time.Time{}, readEnd: time.Time{}}
+	return &idleConn{
+		Conn: c, idle: idle, mu: sync.Mutex{}, written: time.Time{}, answers: false,
+		readEnd: time.Time{}, writeEnd: time.Time{},
+	}
 }
 
 func (c *idleConn) Read(b []byte) (int, error) {
@@ -51,8 +60,6 @@ func (c *idleConn) Read(b []byte) (int, error) {
 		}
 
 		n, err := c.Conn.Read(b)
-		c.touch(n)
-
 		if n > 0 || !errors.Is(err, os.ErrDeadlineExceeded) || !c.waitsOn(start) {
 			return same(n, err)
 		}
@@ -60,12 +67,12 @@ func (c *idleConn) Read(b []byte) (int, error) {
 }
 
 func (c *idleConn) Write(b []byte) (int, error) {
-	if err := c.SetWriteDeadline(time.Now().Add(c.idle)); err != nil {
-		return 0, fmt.Errorf("set the write deadline: %w", err)
+	if err := c.limitWrite(); err != nil {
+		return 0, err
 	}
 
 	n, err := c.Conn.Write(b)
-	c.touch(n)
+	c.wrote(n)
 
 	return same(n, err)
 }
@@ -79,6 +86,17 @@ func (c *idleConn) SetReadDeadline(t time.Time) error {
 	c.mu.Unlock()
 
 	return c.limitRead(time.Now())
+}
+
+// SetWriteDeadline sets the deadline of the owner. The idle limit can end a
+// write before it. crypto/tls gives its last alert a short deadline, so a write
+// must not replace it.
+func (c *idleConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.writeEnd = t
+	c.mu.Unlock()
+
+	return c.limitWrite()
 }
 
 // SetDeadline sets the deadlines of the owner for reads and writes.
@@ -103,8 +121,19 @@ func (c *idleConn) CloseWrite() error {
 	return sameErr(c.Close())
 }
 
-// touch records that n bytes moved.
-func (c *idleConn) touch(n int) {
+// needAnswers makes the limit of a read independent of the writes. It is for
+// HTTP/2 to a host. Many requests share that connection, so the bytes of new
+// requests would keep a dead connection open. A host that takes a large upload
+// over HTTP/2 sends window updates, which are bytes to read.
+func (c *idleConn) needAnswers() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.answers = true
+}
+
+// wrote records that the connection wrote n bytes.
+func (c *idleConn) wrote(n int) {
 	if n <= 0 {
 		return
 	}
@@ -112,7 +141,30 @@ func (c *idleConn) touch(n int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.moved = time.Now()
+	c.written = time.Now()
+}
+
+// limitWrite sets the deadline of a write that begins now: the idle time, or
+// the deadline of the owner when that is earlier.
+func (c *idleConn) limitWrite() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if err := c.Conn.SetWriteDeadline(earlier(time.Now().Add(c.idle), c.writeEnd)); err != nil {
+		return fmt.Errorf("set the write deadline: %w", err)
+	}
+
+	return nil
+}
+
+// earlier returns the earlier of end and owner. The zero time of owner is no
+// deadline.
+func earlier(end, owner time.Time) time.Time {
+	if !owner.IsZero() && owner.Before(end) {
+		return owner
+	}
+
+	return end
 }
 
 // limitRead sets the deadline of a read that began at start.
@@ -136,20 +188,15 @@ func (c *idleConn) waitsOn(start time.Time) bool {
 }
 
 // endOfRead returns the time at which a read that began at start ends: the idle
-// time after the start or after the last byte, or the deadline of the owner when
+// time after the start or after the last write, or the deadline of the owner when
 // that is earlier. The caller holds the lock.
 func (c *idleConn) endOfRead(start time.Time) time.Time {
 	last := start
-	if c.moved.After(last) {
-		last = c.moved
+	if !c.answers && c.written.After(last) {
+		last = c.written
 	}
 
-	end := last.Add(c.idle)
-	if !c.readEnd.IsZero() && c.readEnd.Before(end) {
-		return c.readEnd
-	}
-
-	return end
+	return earlier(last.Add(c.idle), c.readEnd)
 }
 
 // bufConn reads first from the buffer that a hijack returned.

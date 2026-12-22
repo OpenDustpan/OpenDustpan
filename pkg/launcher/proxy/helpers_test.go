@@ -443,6 +443,8 @@ type options struct {
 	upstream *proxy.UpstreamProxy
 	// edit, when set, changes the Config before newEnv builds the proxy.
 	edit func(proxy.Config) proxy.Config
+	// host, when set, changes each connection of the fake host of newPipeEnv.
+	host func(net.Conn) net.Conn
 }
 
 // option changes options.
@@ -526,7 +528,7 @@ func newEnv(t *testing.T, opts ...option) *env {
 	o := options{
 		maxTLS: 0,
 		rules:  defaultRules, creds: nil, egress: egress.Rules{Allow: nil, LoopbackForTests: true},
-		res: loopbackResolver(), limits: noLimits(), buffer: 0, handler: nil, upstream: nil, edit: nil,
+		res: loopbackResolver(), limits: noLimits(), buffer: 0, handler: nil, upstream: nil, edit: nil, host: nil,
 	}
 	for _, f := range opts {
 		f(&o)
