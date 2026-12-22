@@ -1685,7 +1685,7 @@ func TestOpenBackupTargetS3BadValue(t *testing.T) {
 	for _, raw := range []string{"s3://", "s3://mybucket/a//b"} {
 		target, err := openBackupTarget(
 			t.Context(),
-			s3StoreConfig{raw: raw, endpoint: "", region: "", tls: tlspolicy.Policy{}, formErr: errBackupTarget},
+			s3StoreConfig{raw: raw, endpoint: "", region: "", tls: tlspolicy.Policy{}, formErr: refuse("backup-target", errBackupTarget, nil)},
 			nil,
 		)
 		if target != nil {

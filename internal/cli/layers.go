@@ -120,7 +120,7 @@ func Resolve(fs *flag.FlagSet, settings []*Setting, lookup LookupFunc, file Conf
 			winner = layers[0]
 		}
 
-		if err := setting.CheckURL(winner.Value); err != nil {
+		if err := setting.CheckURL(winner.Source, winner.Value); err != nil {
 			return nil, err
 		}
 
@@ -164,7 +164,7 @@ func applyWinner(fs *flag.FlagSet, setting *Setting, winner Layer) error {
 	}
 
 	if err := fs.Set(setting.Flag, winner.Value); err != nil {
-		return fmt.Errorf("setting %s from %s: %w", setting.Name(), winner.Source, err)
+		return setting.Refuse(winner.Source, valueReason(f.Value), err)
 	}
 
 	return nil

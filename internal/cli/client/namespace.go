@@ -110,7 +110,7 @@ func CreateNamespace(ctx context.Context, args []string, stdout, stderr io.Write
 		return fmt.Errorf("read settings: %w", err)
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := cli.Parse(fs, args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -128,7 +128,7 @@ func CreateNamespace(ctx context.Context, args []string, stdout, stderr io.Write
 		)
 	}
 
-	if err := cli.ByFlag("server").CheckURL(server); err != nil {
+	if err := cli.CheckServer(cli.ByFlag("server").SourceIn(fs), server); err != nil {
 		return err
 	}
 

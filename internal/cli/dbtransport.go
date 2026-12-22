@@ -2,11 +2,13 @@ package cli
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/store/pgtransport"
 )
+
+// databaseFlag is the name of the flag of the database URL.
+const databaseFlag = "database"
 
 // AllowInsecureDatabaseFlag is the name of the flag that lets serve and the
 // host command open a PostgreSQL store with a transport that does not verify
@@ -22,35 +24,60 @@ const allowInsecureDatabaseEnv = "DUSTPAN_ALLOW_INSECURE_DATABASE"
 // unknown shape.
 var ErrDatabaseTransport = errors.New("the database transport is refused")
 
-// databaseTransportError is the text of a refusal. It wraps
-// ErrDatabaseTransport and the error of the classifier, when one exists.
-type databaseTransportError struct {
-	text  string
-	cause error
-}
+// The parts of the reasons below.
+const (
+	// verifyFullFix is the fix that each refusal names.
+	verifyFullFix = "Set sslmode=verify-full in the database URL, with sslrootcert=<file> for a private CA."
 
-// Error answers the text of the refusal.
-func (e *databaseTransportError) Error() string { return e.text }
+	acceptFallback = ", which can fall back to plain text. " + verifyFullFix +
+		" To accept a connection without verified TLS, set sslmode=disable, require or verify-ca, and --" +
+		AllowInsecureDatabaseFlag + " (" + allowInsecureDatabaseEnv + ")."
+	acceptInsecure = ", which does not verify the server. " + verifyFullFix +
+		" To accept a connection without verified TLS, set --" + AllowInsecureDatabaseFlag +
+		" (" + allowInsecureDatabaseEnv + ")."
+)
 
-// Unwrap answers ErrDatabaseTransport and the cause.
-func (e *databaseTransportError) Unwrap() []error {
-	if e.cause == nil {
-		return []error{ErrDatabaseTransport}
-	}
+// The reasons for a PostgreSQL URL that a command refuses.
+const (
+	// ErrDatabaseUnclear is a URL whose user part, host or port is not clear.
+	ErrDatabaseUnclear = Reason("the user part, the host or the port of the URL is not clear: encode @ as %40 in the " +
+		"password, and encode each other character that is not a letter or a digit in it too, for example / as %2F")
 
-	return []error{ErrDatabaseTransport, e.cause}
-}
-
-// verifyFullFix is the fix that each refusal names.
-const verifyFullFix = "Set sslmode=verify-full in the database URL, with sslrootcert=<file> for a private CA."
+	errDatabaseDriver = Reason("the database driver refuses the URL: check each setting after the ?, for example " +
+		"sslmode and sslrootcert")
+	errDatabaseTLSForm = Reason("the database URL has a TLS configuration of an unknown form. " + verifyFullFix)
+	errDatabaseAllow   = Reason("the database URL uses sslmode allow" + acceptFallback)
+	errDatabasePrefer  = Reason("the database URL uses sslmode prefer or has no sslmode" + acceptFallback)
+	errDatabaseCA      = Reason("the database URL uses sslmode verify-ca" + acceptInsecure)
+	errDatabaseRequire = Reason("the database URL uses sslmode require" + acceptInsecure)
+	errDatabasePlain   = Reason("the database URL uses sslmode disable" + acceptInsecure)
+	errDatabaseSocket  = Reason("the database URL uses a Unix socket (sslmode unix-socket)" + acceptInsecure)
+)
 
 // DatabaseSettings holds the settings that decide whether serve may open its
 // database with the transport of the URL.
 type DatabaseSettings struct {
 	// URL is the value of --database.
 	URL string
+	// Source is the source of URL, for the text of a refusal.
+	Source Source
 	// AllowInsecure is the value of --allow-insecure-database.
 	AllowInsecure bool
+}
+
+// CheckDatabaseURL refuses a PostgreSQL URL whose user part, host or port is
+// not clear, before the driver reads it. A value of another form passes: the
+// form checks of the caller and of the store refuse it.
+func CheckDatabaseURL(source Source, value string) error {
+	if !IsPostgresURL(value) {
+		return nil
+	}
+
+	if err := pgtransport.CheckURL(value); err != nil {
+		return ByFlag(databaseFlag).Refuse(source, ErrDatabaseUnclear, err)
+	}
+
+	return nil
 }
 
 // DatabaseTransport parses a PostgreSQL --database URL and applies the rule
@@ -67,9 +94,13 @@ func DatabaseTransport(s DatabaseSettings) (pgtransport.Transport, error) {
 		return none, nil
 	}
 
+	if err := CheckDatabaseURL(s.Source, s.URL); err != nil {
+		return none, err
+	}
+
 	transport, err := pgtransport.Parse(s.URL)
 	if err != nil {
-		return none, parseRefusal(err)
+		return none, s.parseRefusal(err)
 	}
 
 	if checkErr := CheckDatabaseTransport(s, transport); checkErr != nil {
@@ -84,32 +115,27 @@ func IsPostgresURL(database string) bool {
 	return strings.HasPrefix(database, "postgres://") || strings.HasPrefix(database, "postgresql://")
 }
 
-// parseRefusal answers the refusal of a URL that the classifier refused.
-func parseRefusal(err error) error {
+// refuse answers the refusal of the transport of s.
+func (s DatabaseSettings) refuse(reason Reason, cause error) error {
+	return ByFlag(databaseFlag).Refuse(s.Source, reason, errors.Join(ErrDatabaseTransport, cause))
+}
+
+// parseRefusal answers the refusal of a URL that the classifier refused. The
+// text of err does not go in it: that text can show a part of the URL.
+func (s DatabaseSettings) parseRefusal(err error) error {
 	if fallback, ok := errors.AsType[*pgtransport.FallbackError](err); ok {
-		return &databaseTransportError{
-			text: fmt.Sprintf(
-				"the database URL uses sslmode %s for host %s, which can fall back to plain text. %s "+
-					"To accept a connection without verified TLS, set sslmode=disable, require or verify-ca, "+
-					"and --%s (%s).",
-				fallback.Mode, fallback.Host, verifyFullFix, AllowInsecureDatabaseFlag, allowInsecureDatabaseEnv,
-			),
-			cause: err,
+		if fallback.Mode == "allow" {
+			return s.refuse(errDatabaseAllow, err)
 		}
+
+		return s.refuse(errDatabasePrefer, err)
 	}
 
 	if errors.Is(err, pgtransport.ErrUnknown) {
-		return &databaseTransportError{
-			text: fmt.Sprintf(
-				"the database URL has a TLS configuration of an unknown form (%v). %s",
-				err,
-				verifyFullFix,
-			),
-			cause: err,
-		}
+		return s.refuse(errDatabaseTLSForm, err)
 	}
 
-	return fmt.Errorf("check --database: %w", err)
+	return ByFlag(databaseFlag).Refuse(s.Source, errDatabaseDriver, err)
 }
 
 // CheckDatabaseTransport applies the transport rule of the start to t:
@@ -117,28 +143,28 @@ func parseRefusal(err error) error {
 // caller logs a warning when a weaker mode passes. An unknown mode fails
 // closed, also with s.AllowInsecure. It does not read s.URL.
 func CheckDatabaseTransport(s DatabaseSettings, t pgtransport.Transport) error {
+	var reason Reason
+
 	switch t.Mode {
 	case pgtransport.ModeVerifyFull:
 		return nil
-	case pgtransport.ModeVerifyCA, pgtransport.ModeRequire, pgtransport.ModeDisable, pgtransport.ModeUnixSocket:
-		if s.AllowInsecure {
-			return nil
-		}
-
-		return &databaseTransportError{
-			text: fmt.Sprintf(
-				"the database URL uses sslmode %s for host %s, which does not verify the server. %s "+
-					"To accept a connection without verified TLS, set --%s (%s).",
-				t.Mode, t.Host, verifyFullFix, AllowInsecureDatabaseFlag, allowInsecureDatabaseEnv,
-			),
-			cause: nil,
-		}
+	case pgtransport.ModeVerifyCA:
+		reason = errDatabaseCA
+	case pgtransport.ModeRequire:
+		reason = errDatabaseRequire
+	case pgtransport.ModeDisable:
+		reason = errDatabasePlain
+	case pgtransport.ModeUnixSocket:
+		reason = errDatabaseSocket
+	default:
+		return s.refuse(errDatabaseTLSForm, pgtransport.ErrUnknown)
 	}
 
-	return &databaseTransportError{
-		text:  fmt.Sprintf("the database URL has a transport of an unknown mode %q. %s", string(t.Mode), verifyFullFix),
-		cause: pgtransport.ErrUnknown,
+	if s.AllowInsecure {
+		return nil
 	}
+
+	return s.refuse(reason, nil)
 }
 
 // DatabaseTransportWarning is the message of the warning that serve logs at

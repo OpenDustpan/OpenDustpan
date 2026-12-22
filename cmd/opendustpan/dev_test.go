@@ -885,8 +885,8 @@ func TestDevRefusesBadFlags(t *testing.T) {
 			args: []string{"--ephemeral", "--data-dir", "/x"},
 			want: "--ephemeral and --data-dir exclude each other",
 		},
-		{name: "a log level that is not known", args: []string{"--log-level", "loud"}, want: "log level"},
-		{name: "a log format that is not known", args: []string{"--log-format", "xml"}, want: "log format"},
+		{name: "a log level that is not known", args: []string{"--log-level", "loud"}, want: "--log-level"},
+		{name: "a log format that is not known", args: []string{"--log-format", "xml"}, want: "--log-format"},
 		{name: "a negative size limit", args: []string{"--max-state-bytes", "-1"}, want: "size limits"},
 		{
 			name: "a listen address with no port",

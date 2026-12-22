@@ -75,6 +75,9 @@ func dynamicEnvReadsAllowed() map[string]siteAllowance {
 			"the layered lookup of the settings; its name comes from the Settings table",
 			1,
 		},
+		"internal/cli/refusal.go#Setting.SourceIn": {
+			reason: "the name comes from the declaration, and only the presence of the value is used", sites: 1,
+		},
 		"internal/cli/setting.go#EnvInt": {
 			"the layered lookup of the settings; its name comes from the Settings table",
 			1,

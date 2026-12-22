@@ -310,7 +310,7 @@ func TestServeRefusesTheRemovedKeyFlag(t *testing.T) {
 	var logs lockedBuffer
 
 	err := serveWithIO(t.Context(), []string{"--generate-key-encryption-key"}, &logs, false)
-	if err == nil || !strings.Contains(logs.String(), "flag provided but not defined: -generate-key-encryption-key") {
+	if err == nil || !strings.Contains(err.Error(), "flag provided but not defined: -generate-key-encryption-key") {
 		t.Fatalf("serve with the removed flag: err = %v, output:\n%s", err, logs.String())
 	}
 }

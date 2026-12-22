@@ -58,10 +58,14 @@ type checkResult struct {
 // read through the layers: the flag, the environment and the configuration
 // file.
 type doctorSettings struct {
-	fs     *flag.FlagSet
-	file   cli.ConfigFile
-	lookup cli.LookupFunc
+	fs       *flag.FlagSet
+	file     cli.ConfigFile
+	lookup   cli.LookupFunc
+	resolved []cli.Resolved
 }
+
+// source answers the source of the effective value of the flag name.
+func (d doctorSettings) source(name string) cli.Source { return cli.SourceOf(d.resolved, name) }
 
 // value answers the effective value of the flag name, without space around it.
 func (d doctorSettings) value(name string) string {
@@ -112,7 +116,7 @@ func readDoctorSettings(args []string, stderr io.Writer) (doctorSettings, error)
 		return doctorSettings{}, fmt.Errorf("resolve settings: %w", err)
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := cli.Parse(fs, args); err != nil {
 		return doctorSettings{}, fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -142,7 +146,9 @@ func readDoctorSettings(args []string, stderr io.Writer) (doctorSettings, error)
 		return doctorSettings{}, fmt.Errorf("check the flags: %w", err)
 	}
 
-	return doctorSettings{fs: fs, file: file, lookup: cli.LayeredLookup(os.LookupEnv, file)}, nil
+	return doctorSettings{
+		fs: fs, file: file, lookup: cli.LayeredLookup(os.LookupEnv, file), resolved: resolved,
+	}, nil
 }
 
 // registerAll registers each setting as a flag by its kind. The values stay in

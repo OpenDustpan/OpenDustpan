@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,7 +14,6 @@ import (
 	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/internal/ldapauth"
 	"opendustpan.org/opendustpan/pkg/dustpan"
-	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -29,7 +29,6 @@ const (
 var (
 	errNoLDAPPassword = errors.New("the LDAP sign-in needs the password of the service account")
 	errNoLDAPURL      = errors.New("an LDAP setting needs --ldap-url")
-	errLDAPMask       = errors.New("--ldap-disabled-mask must be an unsigned decimal number")
 )
 
 // ldapFlags are the settings of the LDAP sign-in provider.
@@ -153,7 +152,7 @@ func (f *serveFlags) ldapProviders(
 ) ([]dustpan.LDAPProvider, error) {
 	set, err := dustpan.ParseComponents(f.components)
 	if err != nil {
-		return nil, fmt.Errorf("--components: %w", err)
+		return nil, refuse("components", errComponents, err)
 	}
 
 	if !set.Has(dustpan.ComponentAPI) {
@@ -196,27 +195,52 @@ func (f *serveFlags) ldapProviders(
 	return []dustpan.LDAPProvider{p}, nil
 }
 
+// ldapValues are the parsed values of the LDAP settings that have a form of
+// their own.
+type ldapValues struct {
+	mask   uint64
+	ranges []netip.Prefix
+}
+
+// parsed checks the mask, the subject and the address ranges of l and answers
+// their values. It needs no password.
+func (l *ldapFlags) parsed() (ldapValues, error) {
+	var out ldapValues
+
+	if text := strings.TrimSpace(l.disabledMask); text != "" {
+		mask, err := strconv.ParseUint(text, 10, 64)
+		if err != nil || mask == 0 {
+			return ldapValues{}, refuse("ldap-disabled-mask", errLDAPMask, nil)
+		}
+
+		out.mask = mask
+	}
+
+	if err := l.checkSubject(); err != nil {
+		return ldapValues{}, err
+	}
+
+	ranges, err := parseRanges("ldap-allowed-ranges", l.allowedRanges)
+	if err != nil {
+		return ldapValues{}, err
+	}
+
+	out.ranges = ranges
+
+	return out, nil
+}
+
 // provider returns the provider of l with the password of the service account
 // and the layer that sets the lockout limit.
 func (l *ldapFlags) provider(password, limitSource string) (dustpan.LDAPProvider, error) {
 	var (
 		none  dustpan.LDAPProvider
-		mask  uint64
 		roots *x509.CertPool
-		err   error
 	)
 
-	if strings.TrimSpace(l.disabledMask) != "" {
-		parsed, parseErr := strconv.ParseUint(strings.TrimSpace(l.disabledMask), 10, 64)
-		if parseErr != nil || parsed == 0 {
-			return none, errLDAPMask
-		}
-
-		mask = parsed
-	}
-
-	if subErr := l.checkSubject(); subErr != nil {
-		return none, subErr
+	values, err := l.parsed()
+	if err != nil {
+		return none, err
 	}
 
 	// No CA file means the system roots: a nil pool.
@@ -226,15 +250,10 @@ func (l *ldapFlags) provider(password, limitSource string) (dustpan.LDAPProvider
 		}
 	}
 
-	ranges, err := egress.ParseAllowedRanges(splitList(l.allowedRanges))
-	if err != nil {
-		return none, fmt.Errorf("invalid --ldap-allowed-ranges %q: %w", l.allowedRanges, err)
-	}
-
 	return dustpan.LDAPProvider{
 		RootCAs:                   roots,
 		CAFile:                    strings.TrimSpace(l.caFile),
-		AllowedRanges:             ranges,
+		AllowedRanges:             values.ranges,
 		ID:                        l.providerID,
 		DisplayName:               l.displayName,
 		URL:                       strings.TrimSpace(l.url),
@@ -254,7 +273,7 @@ func (l *ldapFlags) provider(password, limitSource string) (dustpan.LDAPProvider
 		GroupMemberOfAttribute:    l.groupMemberOfAttribute,
 		GroupNameAttribute:        l.groupNameAttribute,
 		DisabledValues:            splitList(l.disabledValues),
-		DisabledMask:              mask,
+		DisabledMask:              values.mask,
 		StartTLS:                  l.startTLS,
 		AutoCreate:                !l.noAutoCreate,
 		SubjectFailureLimit:       int(l.subjectFailureLimit),
@@ -275,14 +294,12 @@ func (l *ldapFlags) checkSubject() error {
 	// Refuse a space around the name. Do not trim it: the allowlist check
 	// runs on the exact value.
 	if l.subject != strings.TrimSpace(l.subject) {
-		return fmt.Errorf("--ldap-subject: %w: the name has a space at its start or its end, "+
-			"so use entryUUID or objectGUID",
-			ldapauth.ErrSubjectAttribute)
+		return refuse("ldap-subject", errLDAPSubjectSpace, ldapauth.ErrSubjectAttribute)
 	}
 
 	taken := []string{l.userNameAttribute, l.emailAttribute, l.nameAttribute}
 	if _, err := ldapauth.ParseSubject(l.subject, taken...); err != nil {
-		return fmt.Errorf("--ldap-subject: %w", err)
+		return refuse("ldap-subject", errLDAPSubject, err)
 	}
 
 	return nil
@@ -295,7 +312,7 @@ func (l *ldapFlags) checkSubject() error {
 func ldapRoots(path string) (*x509.CertPool, error) {
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
-		return nil, fmt.Errorf("--ldap-ca-file %q: %w", path, unwrapPathError(err))
+		return nil, refuse("ldap-ca-file", errTLSFile, err)
 	}
 
 	pem, err := root.ReadFile(filepath.Base(path))
@@ -304,12 +321,12 @@ func ldapRoots(path string) (*x509.CertPool, error) {
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("--ldap-ca-file %q: %w", path, unwrapPathError(err))
+		return nil, refuse("ldap-ca-file", errTLSFile, err)
 	}
 
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(pem) {
-		return nil, fmt.Errorf("--ldap-ca-file %q: %w", path, errNoCertificates)
+		return nil, refuse("ldap-ca-file", errNoPEM, errNoCertificates)
 	}
 
 	return pool, nil

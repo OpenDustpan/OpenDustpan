@@ -114,15 +114,15 @@ func TestOIDCIssuerFlagRefusesAHostileIssuer(t *testing.T) {
 }
 
 // TestLDAPSubjectFlagErrorNamesTheAcceptedValues checks the text that an
-// operator reads: the flag, the refused name and the two accepted values.
+// operator reads: the flag and the two accepted values.
 func TestLDAPSubjectFlagErrorNamesTheAcceptedValues(t *testing.T) {
 	t.Parallel()
 
 	l := completeLDAP()
 	l.subject = "nsUniqueId"
 
-	const want = `--ldap-subject: the subject attribute is not allowed: "nsUniqueId" is not on the list, ` +
-		`so use entryUUID or objectGUID`
+	const want = "invalid --ldap-subject (DUSTPAN_LDAP_SUBJECT): use entryUUID or objectGUID, with no space, " +
+		"and not the attribute of the user name, the email or the display name"
 
 	if err := l.checkSubject(); err == nil || err.Error() != want {
 		t.Fatalf("checkSubject() = %v, want %s", err, want)

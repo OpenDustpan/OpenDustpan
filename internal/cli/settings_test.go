@@ -335,7 +335,7 @@ func checkRefusesUserInfo(t *testing.T, s *cli.Setting, password string) {
 		"s3://user:" + password + "@bucket/prefix",
 		"http://" + password + "@[::1",
 	} {
-		err := s.CheckURL(value)
+		err := s.CheckURL(cli.SourceFlag, value)
 		if err == nil {
 			t.Errorf("%s.CheckURL refused nothing", s.Name())
 
@@ -346,7 +346,7 @@ func checkRefusesUserInfo(t *testing.T, s *cli.Setting, password string) {
 			t.Errorf("%s.CheckURL = %v, want a URL error", s.Name(), err)
 		}
 
-		if strings.Contains(err.Error(), password) || !strings.Contains(err.Error(), s.Name()) {
+		if strings.Contains(err.Error(), password) || !strings.Contains(err.Error(), s.Label()) {
 			t.Errorf("%s.CheckURL error %q holds the value or does not name the setting", s.Name(), err)
 		}
 	}
@@ -365,7 +365,7 @@ func TestURLSettingsRefuseUserInfo(t *testing.T) {
 		checkRefusesUserInfo(t, s, "pw-"+canaryValue)
 
 		for _, value := range []string{"", "https://dustpan.example", "s3://bucket/prefix", "fs", "dir:/var/backups"} {
-			if err := s.CheckURL(value); err != nil {
+			if err := s.CheckURL(cli.SourceFlag, value); err != nil {
 				t.Errorf("%s.CheckURL(%q) = %v, want nil", s.Name(), value, err)
 			}
 		}

@@ -75,7 +75,7 @@ func RunHealth(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	fs.SetOutput(stderr)
 	f.Register(fs)
 
-	if err := fs.Parse(args); err != nil {
+	if err := cli.Parse(fs, args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -83,7 +83,7 @@ func RunHealth(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		return ErrUsage
 	}
 
-	url, err := HealthURL(f.Listen, f.TLSCert)
+	url, err := HealthURL(cli.ByFlag("listen").SourceIn(fs), f.Listen, f.TLSCert)
 	if err != nil {
 		return err
 	}
@@ -116,13 +116,13 @@ func RunHealth(ctx context.Context, args []string, stdout, stderr io.Writer) err
 // HealthURL answers the readiness address for listen with the scheme that
 // tlsCert selects: https when set, else http. An empty or wildcard host
 // probes loopback, so a server that binds every interface still answers.
-func HealthURL(listen, tlsCert string) (string, error) {
+func HealthURL(source cli.Source, listen, tlsCert string) (string, error) {
 	host, port, err := net.SplitHostPort(strings.TrimSpace(listen))
 	if err != nil || strings.TrimSpace(port) == "" {
 		return "", fmt.Errorf(
-			"%w: listen address %q: set --listen (DUSTPAN_LISTEN) to host:port and run opendustpan health again",
+			"%w: %w, and run opendustpan health again",
 			ErrHealthFailed,
-			listen,
+			cli.ByFlag("listen").Refuse(source, cli.ErrListenForm, nil),
 		)
 	}
 

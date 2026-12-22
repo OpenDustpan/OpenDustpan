@@ -101,7 +101,7 @@ func devReset(ctx context.Context, args []string, stderr io.Writer, proc devProc
 	flags.SetOutput(stderr)
 	cli.DevByFlag("data-dir").String(flags, &dataDir)
 
-	if err := flags.Parse(args); err != nil {
+	if err := cli.Parse(flags, args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 

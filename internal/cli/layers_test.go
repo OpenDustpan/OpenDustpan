@@ -696,7 +696,8 @@ func TestResolveRefusesBadBoolEnv(t *testing.T) {
 				t.Errorf("error does not name the variable, or holds a raw line break: %q", err)
 			}
 
-			if tc.bad && strings.Contains(err.Error(), strings.TrimSpace(tc.value)) {
+			// One letter is in each text, so it proves nothing.
+			if tc.bad && len(tc.value) > 1 && strings.Contains(err.Error(), strings.TrimSpace(tc.value)) {
 				t.Errorf("error holds the value of the variable: %q", err)
 			}
 		})

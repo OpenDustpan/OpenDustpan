@@ -103,7 +103,7 @@ func callAuditChain(ctx context.Context, args []string, stderr io.Writer) (Audit
 		return none, fmt.Errorf("read settings: %w", err)
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := cli.Parse(fs, args); err != nil {
 		return none, fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -119,7 +119,7 @@ func callAuditChain(ctx context.Context, args []string, stderr io.Writer) (Audit
 			ErrAuditChainNeedsServer, BackupServerEnvVar, rerun)
 	}
 
-	if err := cli.ByFlag("server").CheckURL(server); err != nil {
+	if err := cli.CheckServer(cli.ByFlag("server").SourceIn(fs), server); err != nil {
 		return none, err
 	}
 

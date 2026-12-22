@@ -354,8 +354,9 @@ func TestBackupCommandBadCAFile(t *testing.T) {
 		t.Fatal("backup with a missing CA file succeeded, want an error for exit code 1")
 	}
 
-	if !strings.Contains(err.Error(), missing) {
-		t.Fatalf("backup error = %v, want it to name %s", err, missing)
+	// The error does not hold the path: it can be a secret in the wrong flag.
+	if !strings.Contains(err.Error(), "invalid --ca-file, set by the flag") || strings.Contains(err.Error(), missing) {
+		t.Fatalf("backup error = %v, want the flag and not the path", err)
 	}
 }
 

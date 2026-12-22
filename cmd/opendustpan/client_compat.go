@@ -11,6 +11,7 @@ import (
 	"context"
 	"io"
 
+	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/internal/cli/client"
 )
 
@@ -70,7 +71,7 @@ func restoreCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 
 // healthURL answers the readiness address through the client package.
 func healthURL(listen, tlsCert string) (string, error) {
-	return client.HealthURL(listen, tlsCert)
+	return client.HealthURL(cli.SourceDefault, listen, tlsCert)
 }
 
 // backupToken returns the access token through the client package.

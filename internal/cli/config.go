@@ -82,14 +82,14 @@ func ReadConfigFile(path string) (ConfigFile, error) {
 func ReadConfigBytes(path string) ([]byte, error) {
 	file, err := os.Open(path) //nolint:gosec // The operator names the file with --config.
 	if err != nil {
-		return nil, fmt.Errorf("open config file: %w", err)
+		return nil, ByFlag("config").Refuse(SourceDefault, ErrFileRead, err)
 	}
 
 	data, readErr := io.ReadAll(io.LimitReader(file, MaxConfigBytes+1))
 	closeErr := file.Close()
 
 	if readErr != nil {
-		return nil, fmt.Errorf("read config file: %w", readErr)
+		return nil, ByFlag("config").Refuse(SourceDefault, ErrFileRead, readErr)
 	}
 
 	if closeErr != nil {

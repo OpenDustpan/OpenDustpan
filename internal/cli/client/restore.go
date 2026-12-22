@@ -294,7 +294,7 @@ func parseRestoreArgs(args []string, stderr io.Writer) (restoreRun, error) {
 		return restoreRun{}, fmt.Errorf("read settings: %w", err)
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := cli.Parse(fs, args); err != nil {
 		return restoreRun{}, fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -311,7 +311,7 @@ func parseRestoreArgs(args []string, stderr io.Writer) (restoreRun, error) {
 		)
 	}
 
-	if err := cli.ByFlag("server").CheckURL(server); err != nil {
+	if err := cli.CheckServer(cli.ByFlag("server").SourceIn(fs), server); err != nil {
 		return restoreRun{}, err
 	}
 

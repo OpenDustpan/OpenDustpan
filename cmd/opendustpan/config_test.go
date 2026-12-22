@@ -261,7 +261,7 @@ func TestServeRefusesBadConfigFile(t *testing.T) {
 
 	t.Run("missing file", func(t *testing.T) {
 		err := serve(t.Context(), []string{"--config", filepath.Join(t.TempDir(), "none.yaml")}, os.Stderr)
-		if err == nil || !strings.Contains(err.Error(), "open config file") {
+		if err == nil || !strings.Contains(err.Error(), "invalid --config (DUSTPAN_CONFIG)") {
 			t.Fatalf("serve = %v, want the open error", err)
 		}
 	})

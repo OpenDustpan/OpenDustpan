@@ -49,8 +49,9 @@ func TestCheckDatabaseTransport(t *testing.T) {
 	}
 }
 
-// TestDatabaseTransportText checks the exact text of each refusal: the mode,
-// the host, the fix and the setting.
+// TestDatabaseTransportText checks the exact text of each refusal: the
+// setting, its source, the mode, the fix and the opt-in. It does not hold the
+// host: a part of a password can stand in the place of the host.
 func TestDatabaseTransportText(t *testing.T) {
 	t.Parallel()
 
@@ -61,20 +62,23 @@ func TestDatabaseTransportText(t *testing.T) {
 	}{
 		{
 			"postgres://db.example/app?sslmode=require", false,
-			"the database URL uses sslmode require for host db.example:5432, which does not verify the server. " +
+			"invalid --database (DUSTPAN_DATABASE), set by the flag: the database URL uses sslmode require, which does not verify the server. " +
 				"Set sslmode=verify-full in the database URL, with sslrootcert=<file> for a private CA. " +
 				"To accept a connection without verified TLS, set --allow-insecure-database " +
 				"(DUSTPAN_ALLOW_INSECURE_DATABASE).",
 		},
 		{
 			"postgres://db.example/app", true,
-			"the database URL uses sslmode prefer for host db.example:5432, which can fall back to plain text. " +
+			"invalid --database (DUSTPAN_DATABASE), set by the flag: the database URL uses sslmode prefer or has no " +
+				"sslmode, which can fall back to plain text. " +
 				"Set sslmode=verify-full in the database URL, with sslrootcert=<file> for a private CA. " +
 				"To accept a connection without verified TLS, set sslmode=disable, require or verify-ca, " +
 				"and --allow-insecure-database (DUSTPAN_ALLOW_INSECURE_DATABASE).",
 		},
 	} {
-		_, err := cli.DatabaseTransport(cli.DatabaseSettings{URL: tc.url, AllowInsecure: tc.allow})
+		_, err := cli.DatabaseTransport(cli.DatabaseSettings{
+			URL: tc.url, Source: cli.SourceFlag, AllowInsecure: tc.allow,
+		})
 		if err == nil || err.Error() != tc.want {
 			t.Fatalf("%s: err =\n%v\nwant\n%s", tc.url, err, tc.want)
 		}

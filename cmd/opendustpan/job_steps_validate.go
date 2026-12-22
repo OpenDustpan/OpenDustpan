@@ -121,7 +121,7 @@ func stepsFileArg(args []string, stdout io.Writer) (string, error) {
 	fs := flag.NewFlagSet("job steps validate", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
-	if err := fs.Parse(args); err != nil {
+	if err := cli.Parse(fs, args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			return "", &stepInvalidError{text: stepsValidateUsage}
 		}

@@ -280,7 +280,7 @@ func (f *serveFlags) resolveReload(data []byte) ([]cli.Resolved, error) {
 		return nil, fmt.Errorf("read settings: %w", registerErr)
 	}
 
-	if parseErr := fs.Parse(f.args); parseErr != nil {
+	if parseErr := cli.Parse(fs, f.args); parseErr != nil {
 		return nil, fmt.Errorf("parse flags: %w", parseErr)
 	}
 
@@ -289,8 +289,11 @@ func (f *serveFlags) resolveReload(data []byte) ([]cli.Resolved, error) {
 		return nil, fmt.Errorf("resolve settings: %w", resolveErr)
 	}
 
+	// A refusal of check names the source of the value.
+	scratch.resolved = resolved
+
 	if checkErr := scratch.check(); checkErr != nil {
-		return nil, checkErr
+		return nil, scratch.nameSource(checkErr)
 	}
 
 	// A database URL from a variable reads as a fingerprint token in the
@@ -298,7 +301,7 @@ func (f *serveFlags) resolveReload(data []byte) ([]cli.Resolved, error) {
 	// only a value from the flag or the file gets the check again.
 	if databaseSource(resolved) != cli.SourceEnv {
 		if dbErr := checkDatabaseFlag(scratch.database, scratch.allowInsecureDatabase); dbErr != nil {
-			return nil, dbErr
+			return nil, scratch.nameSource(dbErr)
 		}
 	}
 

@@ -39,8 +39,8 @@ import (
 	"io"
 	"log/slog"
 	"math"
-	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -76,31 +76,10 @@ var (
 	errKeyFilePermissions = errors.New("key file allows group or other access")
 	// errServeArgument reports an argument of serve that is not a flag.
 	errServeArgument = errors.New("serve takes flags only: remove the argument")
-	// errListenAddress reports a --listen value that is not host:port.
-	errListenAddress = errors.New("invalid --listen (DUSTPAN_LISTEN): use host:port, for example :8080")
-	// errListenPort reports a --listen port that is a number outside 0 to 65535.
-	errListenPort = errors.New(
-		"invalid --listen (DUSTPAN_LISTEN): the port must be a number from 0 to 65535, for example :8080",
-	)
-	// errPublicURL reports a --public-url value that is not an absolute http or https URL.
-	errPublicURL = errors.New(
-		"invalid --public-url (DUSTPAN_PUBLIC_URL): use an absolute http or https URL with a host, " +
-			"no query and no fragment, for example https://dustpan.example.com",
-	)
 	// errSQLitePathEmpty reports a --database value of sqlite: with no file path.
 	errSQLitePathEmpty = errors.New(
 		"the file path in --database (DUSTPAN_DATABASE) is empty: write the path after sqlite:, " +
 			"for example sqlite:/var/lib/opendustpan/dustpan.db",
-	)
-	// errInstallationName reports an --installation value that is not valid.
-	errInstallationName = errors.New(
-		"invalid --installation (DUSTPAN_INSTALLATION): use 1 to 100 letters, digits, '-', '_' and '.', " +
-			"and do not start with '.' or '-'",
-	)
-	// errInstanceName reports an --instance-name value that is not valid.
-	errInstanceName = errors.New(
-		"invalid --instance-name (DUSTPAN_INSTANCE_NAME): use 1 to 64 lowercase letters, digits, '.' and '-', " +
-			"start and end with a letter or a digit, and do not start with 'ins-'",
 	)
 	// errTLSCertMissing reports --tls-key without --tls-cert.
 	errTLSCertMissing = errors.New(
@@ -110,14 +89,6 @@ var (
 	errTLSKeyMissing = errors.New(
 		"TLS key is missing: set --tls-key (DUSTPAN_TLS_KEY) or clear --tls-cert",
 	)
-	// errLogLevel reports an unknown --log-level value.
-	errLogLevel = errors.New(
-		"log level must be debug, info, warn or error: set --log-level (DUSTPAN_LOG_LEVEL)",
-	)
-	// errLogFormat reports an unknown --log-format value.
-	errLogFormat = errors.New(
-		"log format must be json or text: set --log-format (DUSTPAN_LOG_FORMAT)",
-	)
 	// errSizeLimit reports a negative size limit.
 	errSizeLimit = errors.New(
 		"size limits must not be negative: set --max-checkpoint-bytes, --max-secret-batch-bytes, --max-state-bytes, --max-body-bytes-in-flight or --blob-cache-bytes to 0 or more",
@@ -126,32 +97,10 @@ var (
 	errPluginSpools = errors.New(
 		"the plugin spool bound must not be negative: set --max-plugin-spools (DUSTPAN_MAX_PLUGIN_SPOOLS) and --max-plugin-spools-per-principal (DUSTPAN_MAX_PLUGIN_SPOOLS_PER_PRINCIPAL) to 0 or more",
 	)
-	// errRetention reports a soft-delete retention that is not a duration of
-	// at least one hour.
-	errRetention = errors.New(
-		"soft-delete retention must be a duration of at least 1h, for example 720h: " +
-			"set --soft-delete-retention (DUSTPAN_SOFT_DELETE_RETENTION)",
-	)
 	// errDeltaCutoff reports a negative checkpoint delta cutoff. Zero turns
 	// the delta capability off, so only negative values fail.
 	errDeltaCutoff = errors.New(
 		"checkpoint delta cutoff must not be negative: set --checkpoint-delta-cutoff (DUSTPAN_CHECKPOINT_DELTA_CUTOFF) to 0 or more",
-	)
-	// errBackupTarget reports a backup target with an unknown form. It shows
-	// the allowed forms, so the operator knows what to set. Only the serve
-	// flag --backup-target takes it.
-	errBackupTarget = errors.New(
-		"backup target must be dir:/path or s3://<bucket>[/<prefix>]: set --backup-target (DUSTPAN_BACKUP_TARGET)",
-	)
-	// errBlobStore reports a blob store with an unknown form. It shows the
-	// allowed forms, so the operator knows what to set.
-	errBlobStore = errors.New(
-		"blob store must be fs or s3://<bucket>[/<prefix>]: set --blob-store (DUSTPAN_BLOB_STORE)",
-	)
-	// errS3Endpoint reports an S3 endpoint that is not an http(s) URL. It
-	// names the flag, so the operator knows what to set.
-	errS3Endpoint = errors.New(
-		"s3 endpoint must be an http(s) URL with a host: set --s3-endpoint (DUSTPAN_S3_ENDPOINT)",
 	)
 	// errNoKey reports serve with no key-encryption key. Serve returns it
 	// before it opens the database.
@@ -276,7 +225,7 @@ func serveWith(ctx context.Context, args []string, stderr io.Writer, terminal bo
 		return fmt.Errorf("read settings: %w", err)
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := cli.Parse(fs, args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -305,11 +254,11 @@ func serveWith(ctx context.Context, args []string, stderr io.Writer, terminal bo
 	}
 
 	if err := f.check(); err != nil {
-		return err
+		return f.nameSource(err)
 	}
 
 	if err := f.checkTLSFiles(); err != nil {
-		return err
+		return f.nameSource(err)
 	}
 
 	if err := f.requireDecisions(terminal, os.LookupEnv); err != nil {
@@ -319,10 +268,20 @@ func serveWith(ctx context.Context, args []string, stderr io.Writer, terminal bo
 	// The key and the database come first: with neither, the person most
 	// likely wants a trial, and that error names dev.
 	if err := f.checkPlainHTTP(); err != nil {
-		return err
+		return f.nameSource(err)
 	}
 
-	return schemaRefusal(kindRefusal(f.run(ctx, stderr), commandServe), commandServe, "")
+	if err := checkDatabaseFlag(f.database, f.allowInsecureDatabase); err != nil {
+		return f.nameSource(err)
+	}
+
+	// The log of the settings shows each path, so a path that names no file is
+	// refused before it: it can be a secret that was put in the wrong setting.
+	if err := f.checkSecretFiles(); err != nil {
+		return f.nameSource(err)
+	}
+
+	return schemaRefusal(kindRefusal(f.nameSource(f.run(ctx, stderr)), commandServe), commandServe, "")
 }
 
 // serveFlags holds the settings of the serve subcommand.
@@ -474,7 +433,7 @@ func (f *serveFlags) check() error {
 	}
 
 	if _, err := dustpan.ParseComponents(f.components); err != nil {
-		return err
+		return refuse("components", errComponents, err)
 	}
 
 	if err := checkLogFlags(f.logLevel, f.logFormat); err != nil {
@@ -486,7 +445,7 @@ func (f *serveFlags) check() error {
 	}
 
 	if _, err := audit.ParseChainSetting(f.auditChain); err != nil {
-		return fmt.Errorf("--audit-chain: %w", err)
+		return refuse("audit-chain", errAuditChain, err)
 	}
 
 	retention, err := parseRetention(f.softDeleteRetention)
@@ -508,12 +467,16 @@ func (f *serveFlags) check() error {
 		return err
 	}
 
-	ranges, parseErr := egress.ParseAllowedRanges(splitList(f.auditSinkAllowedRanges))
+	ranges, parseErr := parseRanges("audit-sink-allowed-ranges", f.auditSinkAllowedRanges)
 	if parseErr != nil {
-		return fmt.Errorf("invalid --audit-sink-allowed-ranges: %w", parseErr)
+		return parseErr
 	}
 
 	f.auditSinkRanges = ranges
+
+	if err := f.checkStorageFlags(); err != nil {
+		return err
+	}
 
 	return f.checkFlagValues()
 }
@@ -540,21 +503,19 @@ func (f *serveFlags) checkNames() error {
 		return err
 	}
 
-	if _, port, err := net.SplitHostPort(f.listen); err != nil || port == "" {
-		return fmt.Errorf("%w: %q", errListenAddress, f.listen)
-	} else if !validListenPort(port) {
-		return fmt.Errorf("%w: %q", errListenPort, f.listen)
+	if err := cli.CheckListenForm(cli.SourceDefault, f.listen); err != nil {
+		return err
 	}
 
 	// Defense in depth: the server parses the public URL again when it
 	// starts; this check stays so that the error names the flag and comes
 	// before the database opens. It rejects the value and never changes it.
 	if _, err := baseurl.Parse(f.publicURL); err != nil {
-		return errPublicURL
+		return refuse("public-url", errPublicURL, nil)
 	}
 
 	if _, err := namespace.ParseInstallationName(f.installation); err != nil {
-		return fmt.Errorf("%w: %q", errInstallationName, f.installation)
+		return refuse("installation", errInstallationName, err)
 	}
 
 	// Defense in depth: the server and the store check the name too; this
@@ -564,26 +525,11 @@ func (f *serveFlags) checkNames() error {
 	// output.
 	if f.instanceName != "" {
 		if err := instance.CheckName(f.instanceName); err != nil {
-			return errInstanceName
+			return refuse("instance-name", errInstanceName, err)
 		}
 	}
 
 	return nil
-}
-
-// validListenPort reports whether port is not a number above 65535. A port
-// that is not a number, for example a service name, passes: the listen call
-// resolves it.
-func validListenPort(port string) bool {
-	for _, r := range port {
-		if r < '0' || r > '9' {
-			return true
-		}
-	}
-
-	n, err := strconv.ParseUint(port, 10, 32)
-
-	return err == nil && n <= 65535
 }
 
 // checkProxyFlags refuses a trusted proxy list or header that the server
@@ -592,16 +538,20 @@ func validListenPort(port string) bool {
 func checkProxyFlags(list, header string) error {
 	prefixes, err := clientip.ParseList(list)
 	if err != nil {
-		return fmt.Errorf("invalid --trusted-proxies: %w", err)
+		return refuseItem("trusted-proxies", errProxies, err, splitList(list), func(item string) bool {
+			_, itemErr := clientip.ParseList(item)
+
+			return itemErr == nil
+		})
 	}
 
 	parsed, err := clientip.ParseHeader(header)
 	if err != nil {
-		return fmt.Errorf("invalid --trusted-proxy-header: %w", err)
+		return refuse("trusted-proxy-header", errProxyHeader, err)
 	}
 
 	if _, err := clientip.NewResolver(prefixes, parsed); err != nil {
-		return fmt.Errorf("invalid --trusted-proxies: %w", err)
+		return refuse("trusted-proxies", errProxies, err)
 	}
 
 	return nil
@@ -781,7 +731,9 @@ func (f *serveFlags) run(ctx context.Context, stderr io.Writer) error {
 		return dbErr
 	}
 
-	warnInsecureDatabase(ctx, logger, cli.DatabaseSettings{URL: f.database, AllowInsecure: f.allowInsecureDatabase})
+	warnInsecureDatabase(ctx, logger, cli.DatabaseSettings{
+		URL: f.database, Source: cli.SourceDefault, AllowInsecure: f.allowInsecureDatabase,
+	})
 
 	authn, authErr := adminAuthenticator(cli.LayeredLookup(os.LookupEnv, f.file))
 	if authErr != nil {
@@ -930,11 +882,11 @@ func checkDatabaseTransport(database string, allowInsecure bool) error {
 		return nil
 	}
 
-	if _, err := cli.DatabaseTransport(cli.DatabaseSettings{URL: database, AllowInsecure: allowInsecure}); err != nil {
-		return fmt.Errorf("check --database: %w", err)
-	}
+	_, err := cli.DatabaseTransport(cli.DatabaseSettings{
+		URL: database, Source: cli.SourceDefault, AllowInsecure: allowInsecure,
+	})
 
-	return nil
+	return err
 }
 
 // warnInsecureDatabase logs one warning when --allow-insecure-database is set
@@ -1087,7 +1039,7 @@ func directKeyWrapper() (secret.Wrapper, bool, error) {
 		return nil, true, fmt.Errorf("%s: clear variable: %w", keyEnvVar, err)
 	}
 
-	key, err := decodeKey(keyEnvVar, raw)
+	key, err := decodeKeyOf(keyEnvVar, raw)
 	if err != nil {
 		return nil, true, err
 	}
@@ -1302,7 +1254,7 @@ func (f *serveFlags) openBlobStores(
 			endpoint: f.s3Endpoint,
 			region:   f.s3Region,
 			tls:      policy,
-			formErr:  errBackupTarget,
+			formErr:  refuse("backup-target", errBackupTarget, nil),
 		},
 		logger,
 	)
@@ -1383,7 +1335,7 @@ func closeTargetStore(ctx context.Context, logger *slog.Logger, s blob.Store) {
 func (f *serveFlags) logComponents(ctx context.Context, logger *slog.Logger) error {
 	set, err := dustpan.ParseComponents(f.components)
 	if err != nil {
-		return fmt.Errorf("--components: %w", err)
+		return refuse("components", errComponents, err)
 	}
 
 	logger.LogAttrs(ctx, slog.LevelInfo, "instance",
@@ -1427,7 +1379,7 @@ func (f *serveFlags) serverOptions(
 ) ([]dustpan.Option, error) {
 	proxies, parseErr := clientip.ParseList(f.trustedProxies)
 	if parseErr != nil {
-		return nil, fmt.Errorf("invalid --trusted-proxies %q: %w", f.trustedProxies, parseErr)
+		return nil, refuse("trusted-proxies", errProxies, parseErr)
 	}
 
 	signIn, signInErr := f.signInOptions(os.LookupEnv)
@@ -1438,7 +1390,7 @@ func (f *serveFlags) serverOptions(
 	// check refused a bad value, so the parse fails only on a bug.
 	chain, chainErr := audit.ParseChainSetting(f.auditChain)
 	if chainErr != nil {
-		return nil, fmt.Errorf("--audit-chain: %w", chainErr)
+		return nil, refuse("audit-chain", errAuditChain, chainErr)
 	}
 
 	checkpoints, cpErr := f.checkpointOptions()
@@ -1499,9 +1451,9 @@ func (f *serveFlags) publicOnly() egress.PublicOnly {
 // a Git host may reach. check refused a bad value, so the parse fails only on a
 // bug.
 func (f *serveFlags) gitHostOptions() ([]dustpan.Option, error) {
-	ranges, err := egress.ParseAllowedRanges(splitList(f.gitHostAllowedRanges))
+	ranges, err := parseRanges("git-host-allowed-ranges", f.gitHostAllowedRanges)
 	if err != nil {
-		return nil, fmt.Errorf("invalid --git-host-allowed-ranges %q: %w", f.gitHostAllowedRanges, err)
+		return nil, err
 	}
 
 	return []dustpan.Option{dustpan.WithGitHostAllowedRanges(ranges...)}, nil
@@ -1512,7 +1464,7 @@ func (f *serveFlags) gitHostOptions() ([]dustpan.Option, error) {
 func (f *serveFlags) storeOptions(st store) ([]dustpan.Option, error) {
 	set, err := dustpan.ParseComponents(f.components)
 	if err != nil {
-		return nil, fmt.Errorf("--components: %w", err)
+		return nil, refuse("components", errComponents, err)
 	}
 
 	gitHostOpts, err := f.gitHostOptions()
@@ -1544,9 +1496,6 @@ func builtinStoreOption(st store) dustpan.Option {
 	return dustpan.WithBuiltinStore(st.builtin())
 }
 
-// errDestinationPorts reports a --destination-ports item that is no port.
-var errDestinationPorts = errors.New("--destination-ports: each item is a port number from 1 to 65535")
-
 // sinkPorts parses --destination-ports: whole port numbers, separated by
 // commas. It returns an error that names the flag for an item that is not a
 // port, and never repeats the value.
@@ -1561,7 +1510,7 @@ func parseSinkPorts(value string) (egress.Ports, error) {
 	for _, item := range splitList(value) {
 		port, err := strconv.Atoi(item)
 		if err != nil {
-			return egress.Ports{}, errDestinationPorts
+			return egress.Ports{}, refuse("destination-ports", errDestinationPorts, nil)
 		}
 
 		extra = append(extra, port)
@@ -1569,7 +1518,7 @@ func parseSinkPorts(value string) (egress.Ports, error) {
 
 	ports, err := egress.NewPorts(extra...)
 	if err != nil {
-		return egress.Ports{}, errDestinationPorts
+		return egress.Ports{}, refuse("destination-ports", errDestinationPorts, nil)
 	}
 
 	return ports, nil
@@ -1603,11 +1552,11 @@ func openBlobs(ctx context.Context, cfg blobOpenConfig, logger *slog.Logger) (bl
 			endpoint: cfg.endpoint,
 			region:   cfg.region,
 			tls:      cfg.tls,
-			formErr:  errBlobStore,
+			formErr:  refuse("blob-store", errBlobStore, nil),
 		}, logger)
 	}
 
-	return nil, fmt.Errorf("blob store %q: %w", trimmed, errBlobStore)
+	return nil, refuse("blob-store", errBlobStore, nil)
 }
 
 // openFSBlobs creates the state content directory and opens it.
@@ -1617,12 +1566,12 @@ func openFSBlobs(database, flagDir string) (blob.Store, error) {
 	blobDir := cli.DefaultBlobDir(database, flagDir)
 
 	if err := os.MkdirAll(blobDir, blobDirPerm); err != nil {
-		return nil, fmt.Errorf("create blob directory: %w", err)
+		return nil, refuse("blob-dir", errDirectory, err)
 	}
 
 	blobs, err := blobfs.Open(blobDir)
 	if err != nil {
-		return nil, err
+		return nil, refuse("blob-dir", errDirectory, err)
 	}
 
 	return blobs, nil
@@ -1638,7 +1587,7 @@ func openFSBlobs(database, flagDir string) (blob.Store, error) {
 func parseS3Target(raw string, formErr error) (string, string, error) {
 	rest, ok := strings.CutPrefix(strings.TrimSpace(raw), "s3://")
 	if !ok {
-		return "", "", fmt.Errorf("parse %q: %w", raw, formErr)
+		return "", "", formErr
 	}
 
 	bucket, prefix, _ := strings.Cut(strings.TrimSpace(rest), "/")
@@ -1647,12 +1596,12 @@ func parseS3Target(raw string, formErr error) (string, string, error) {
 	prefix = strings.Trim(strings.TrimSpace(prefix), "/")
 
 	if bucket == "" || strings.Contains(bucket, " ") {
-		return "", "", fmt.Errorf("parse %q: %w", raw, formErr)
+		return "", "", formErr
 	}
 
 	if prefix != "" {
 		if _, err := blob.ParseKey(prefix); err != nil {
-			return "", "", fmt.Errorf("parse %q: %w", raw, formErr)
+			return "", "", formErr
 		}
 	}
 
@@ -1668,48 +1617,25 @@ func resolveS3Region(region string) string {
 	return defaultS3Region
 }
 
-// checkS3Endpoint rejects an endpoint that is not an http(s) URL with a host.
+// checkS3Endpoint rejects an endpoint that is not an http(s) URL with a host,
+// and one with user information, a query or a fragment.
 func checkS3Endpoint(endpoint string) error {
 	trimmed := strings.TrimSpace(endpoint)
 	if trimmed == "" {
 		return nil
 	}
 
-	parsed, err := parseEndpoint(trimmed)
-	if err != nil {
-		return err
-	}
-
-	if parsed != schemeHTTP && parsed != schemeHTTPS {
-		return errS3Endpoint
+	// Defense in depth: the resolve of the settings refuses user information, a
+	// query and a fragment too, and so does the S3 store. This check stays
+	// because it does not rely on them: the endpoint goes in log lines and in
+	// the errors of the store.
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || strings.ContainsAny(trimmed, "?#") ||
+		parsed.Scheme != schemeHTTP && parsed.Scheme != schemeHTTPS {
+		return refuse("s3-endpoint", errS3Endpoint, nil)
 	}
 
 	return nil
-}
-
-// parseEndpoint returns the scheme of endpoint when it has a host.
-func parseEndpoint(endpoint string) (string, error) {
-	lower := strings.ToLower(strings.TrimSpace(endpoint))
-
-	var scheme string
-
-	switch {
-	case strings.HasPrefix(lower, "http://"):
-		scheme = schemeHTTP
-	case strings.HasPrefix(lower, "https://"):
-		scheme = schemeHTTPS
-	default:
-		return "", errS3Endpoint
-	}
-
-	host := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(lower, "http://"), "https://"))
-	host, _, _ = strings.Cut(host, "/")
-
-	if strings.TrimSpace(host) == "" {
-		return "", errS3Endpoint
-	}
-
-	return scheme, nil
 }
 
 // warnPlainHTTP logs a warning for a plain http:// endpoint, so the operator
@@ -1806,18 +1732,18 @@ func openBackupTarget(
 
 	dir, ok := strings.CutPrefix(trimmed, "dir:")
 	if !ok || strings.TrimSpace(dir) == "" {
-		return nil, fmt.Errorf("backup target %q: %w", trimmed, errBackupTarget)
+		return nil, cfg.formErr
 	}
 
 	dir = strings.TrimSpace(dir)
 
 	if err := os.MkdirAll(dir, blobDirPerm); err != nil {
-		return nil, fmt.Errorf("create backup target directory: %w", err)
+		return nil, refuse("backup-target", errDirectory, err)
 	}
 
 	target, err := blobfs.Open(dir)
 	if err != nil {
-		return nil, err
+		return nil, refuse("backup-target", errDirectory, err)
 	}
 
 	return target, nil
@@ -1886,13 +1812,13 @@ func checkLogFlags(level, format string) error {
 	switch normalizeLogLevel(level) {
 	case "debug", "info", "warn", "error":
 	default:
-		return errLogLevel
+		return refuse("log-level", errLogLevel, nil)
 	}
 
 	switch normalizeLogLevel(format) {
 	case "json", "text":
 	default:
-		return errLogFormat
+		return refuse("log-format", errLogFormat, nil)
 	}
 
 	return nil
@@ -2065,7 +1991,7 @@ const minRetention = dustpan.MinSoftDeleteRetention
 func parseRetention(s string) (time.Duration, error) {
 	d, err := time.ParseDuration(s)
 	if err != nil || d < minRetention {
-		return 0, errRetention
+		return 0, refuse("soft-delete-retention", errRetention, nil)
 	}
 
 	return d, nil
@@ -2162,7 +2088,7 @@ func loadKeyEncryptionKey() ([]byte, error) {
 			return nil, fmt.Errorf("%s: clear variable: %w", keyEnvVar, err)
 		}
 
-		return decodeKey(keyEnvVar, raw)
+		return decodeKeyOf(keyEnvVar, raw)
 	}
 
 	return loadKeyEncryptionKeyFrom(os.LookupEnv)
@@ -2172,7 +2098,7 @@ func loadKeyEncryptionKey() ([]byte, error) {
 // of the process environment, so tests stay hermetic.
 func loadKeyEncryptionKeyFrom(lookup func(key string) (string, bool)) ([]byte, error) {
 	if raw, ok := lookup(keyEnvVar); ok && strings.TrimSpace(raw) != "" {
-		return decodeKey(keyEnvVar, raw)
+		return decodeKeyOf(keyEnvVar, raw)
 	}
 
 	if path, ok := lookup(keyFileEnvVar); ok && strings.TrimSpace(path) != "" {
@@ -2182,16 +2108,26 @@ func loadKeyEncryptionKeyFrom(lookup func(key string) (string, bool)) ([]byte, e
 	return nil, nil
 }
 
-// decodeKey decodes a base64 key-encryption key from setting source and
-// checks its size.
-func decodeKey(source, raw string) ([]byte, error) {
+// decodeKey decodes a base64 key-encryption key and checks its size. The error
+// holds no part of the key.
+func decodeKey(raw string) ([]byte, error) {
 	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(raw))
 	if err != nil {
-		return nil, fmt.Errorf("%s: not valid base64: %w", source, err)
+		return nil, fmt.Errorf("not valid base64: %w", err)
 	}
 
 	if _, err := secret.NewBuiltinWrapper(key); err != nil {
-		return nil, fmt.Errorf("%s: %w", source, err)
+		return nil, fmt.Errorf("check the key: %w", err)
+	}
+
+	return key, nil
+}
+
+// decodeKeyOf is decodeKey for the key of the setting name.
+func decodeKeyOf(name, raw string) ([]byte, error) {
+	key, err := decodeKey(raw)
+	if err != nil {
+		return nil, refuse(name, errKeyEncryption, err)
 	}
 
 	return key, nil
@@ -2203,25 +2139,19 @@ func decodeKey(source, raw string) ([]byte, error) {
 func readKeyFile(path string) ([]byte, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, fmt.Errorf("%s: stat file: %w", keyFileEnvVar, err)
+		return nil, refuse(keyFileEnvVar, cli.ErrFileRead, err)
 	}
 
 	if perm := info.Mode().Perm(); perm&keyFilePrivateBits != 0 {
-		return nil, fmt.Errorf(
-			"%s: %w %q (mode %04o): run chmod 600 on the file",
-			keyFileEnvVar,
-			errKeyFilePermissions,
-			path,
-			perm,
-		)
+		return nil, refuse(keyFileEnvVar, cli.ErrFileMode, errKeyFilePermissions)
 	}
 
 	raw, err := os.ReadFile(path) //nolint:gosec // The operator names the key file through the environment.
 	if err != nil {
-		return nil, fmt.Errorf("%s: read file: %w", keyFileEnvVar, err)
+		return nil, refuse(keyFileEnvVar, cli.ErrFileRead, err)
 	}
 
-	return decodeKey(keyFileEnvVar, string(raw))
+	return decodeKeyOf(keyFileEnvVar, string(raw))
 }
 
 // writeErrorLine writes "<prefix>: <error text>" and a newline to w. The
@@ -2345,11 +2275,28 @@ func blobStoreKind(v string) string {
 	}
 }
 
+// parseRanges parses the address ranges of the setting name. A refusal names
+// the item by its position.
+func parseRanges(name, value string) ([]netip.Prefix, error) {
+	items := splitList(value)
+
+	ranges, err := egress.ParseAllowedRanges(items)
+	if err != nil {
+		return nil, refuseItem(name, errRanges, err, items, func(item string) bool {
+			_, itemErr := egress.ParseAllowedRanges([]string{item})
+
+			return itemErr == nil
+		})
+	}
+
+	return ranges, nil
+}
+
 // checkEgressFlags stops the start for a range of a Git host or a value of
 // the profile provider settings that does not parse.
 func (f *serveFlags) checkEgressFlags() error {
-	if _, err := egress.ParseAllowedRanges(splitList(f.gitHostAllowedRanges)); err != nil {
-		return fmt.Errorf("invalid --git-host-allowed-ranges: %w", err)
+	if _, err := parseRanges("git-host-allowed-ranges", f.gitHostAllowedRanges); err != nil {
+		return err
 	}
 
 	return checkProviderSettings(f.profileProviderNetworks, f.profileCACertificates)
@@ -2360,11 +2307,12 @@ func (f *serveFlags) checkEgressFlags() error {
 // the value.
 func checkProviderSettings(networks, cas string) error {
 	if err := providernet.CheckNetworks(networks); err != nil {
-		return fmt.Errorf("invalid --profile-provider-networks: %w", err)
+		return refuseItem("profile-provider-networks", errNetworks, err, strings.Split(networks, ";"),
+			func(item string) bool { return providernet.CheckNetworks(item) == nil })
 	}
 
 	if _, err := providernet.ParseCACertificates(cas); err != nil {
-		return fmt.Errorf("invalid --profile-ca-certificates: %w", err)
+		return refuse("profile-ca-certificates", errCACertificates, err)
 	}
 
 	return nil

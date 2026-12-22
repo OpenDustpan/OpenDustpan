@@ -18,6 +18,7 @@ var errListenNotTCP = errors.New("listen: the bound address is not a TCP address
 func (f *serveFlags) listenSettings() cli.ListenSettings {
 	return cli.ListenSettings{
 		Address:        f.listen,
+		Source:         cli.SourceDefault,
 		TLSCert:        f.tlsCert,
 		TLSKey:         f.tlsKey,
 		PublicURL:      f.publicURL,
