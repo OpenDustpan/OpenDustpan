@@ -32,11 +32,30 @@ func firstPortableRow(
 	ctx context.Context, open backup.PortableOpener, file backup.PortableFile, name string,
 	match func(row portableRow) bool,
 ) (portableRow, bool, error) {
-	var none portableRow
+	var first portableRow
 
+	found := false
+
+	err := eachPortableRow(ctx, open, file, name, func(row portableRow) error {
+		if !found && match(row) {
+			first, found = portableRow{columns: row.columns, values: slices.Clone(row.values)}, true
+		}
+
+		return nil
+	})
+
+	return first, found, err
+}
+
+// eachPortableRow calls visit for each row of file, a file of the table name.
+// The values of a row are valid only during the call.
+func eachPortableRow(
+	ctx context.Context, open backup.PortableOpener, file backup.PortableFile, name string,
+	visit func(row portableRow) error,
+) error {
 	table, ok := portableTableSpec(name)
 	if !ok {
-		return none, false, fmt.Errorf("portable spec holds no %s table: %w", name, backup.ErrCoverage)
+		return fmt.Errorf("portable spec holds no %s table: %w", name, backup.ErrCoverage)
 	}
 
 	columns := make(map[string]int, len(table.Columns))
@@ -44,91 +63,85 @@ func firstPortableRow(
 		columns[column.Name] = i
 	}
 
-	first, found := none, false
-
 	err := backup.ReadPortableTable(ctx, open, file, table, func(values []any) error {
-		row := portableRow{columns: columns, values: values}
-		if !found && match(row) {
-			first, found = portableRow{columns: columns, values: slices.Clone(values)}, true
+		return visit(portableRow{columns: columns, values: values})
+	})
+	if err != nil {
+		return fmt.Errorf("read backup data key: %w", err)
+	}
+
+	return nil
+}
+
+// VisitPortableItemKeys calls visit for each item key record of wrapperID in
+// the item_keys file of a portable backup that is not shredded, with the ID of
+// its namespace, without loading any store. The name of each namespace comes
+// from the namespaces file. It returns backup.ErrCorrupt for a list with no
+// such file, for a record with no namespace and for a row that is not valid.
+func VisitPortableItemKeys(
+	ctx context.Context, open backup.PortableOpener, files []backup.PortableFile, wrapperID string,
+	visit backup.ItemKeyVisitor,
+) error {
+	names := make(map[string]string)
+
+	err := eachRowOf(ctx, open, files, "namespaces", func(row portableRow) error {
+		var id, name string
+		if !setValue(&id, row.value("id")) || !setValue(&name, row.value("name")) {
+			return fmt.Errorf("namespace row of the backup is malformed: %w", backup.ErrCorrupt)
 		}
+
+		names[id] = name
 
 		return nil
 	})
 	if err != nil {
-		return none, false, fmt.Errorf("read backup data key: %w", err)
+		return err
 	}
 
-	return first, found, nil
+	return eachRowOf(ctx, open, files, "item_keys", func(row portableRow) error {
+		if row.value(colWrapperID) != wrapperID || row.value("shredded_at_ms") != int64(0) {
+			return nil
+		}
+
+		ns, record, err := itemKeyFromPortable(row, names)
+		if err != nil {
+			return err
+		}
+
+		visit(ns, record)
+
+		return nil
+	})
 }
 
-// PeekPortableItemKey returns the first item key record of wrapperID in the
-// item_keys file of a portable backup that is not shredded, and the ID of its
-// namespace, without loading any store. The name of the namespace comes from
-// the namespaces file. It returns backup.ErrNoDataKey when no row matches,
-// and backup.ErrCorrupt for a row that is not valid.
-func PeekPortableItemKey(
-	ctx context.Context, open backup.PortableOpener, files []backup.PortableFile, wrapperID string,
-) (namespace.ID, secret.ItemKey, error) {
-	var none secret.ItemKey
-
-	key, found, err := firstRowOf(ctx, open, files, "item_keys", func(row portableRow) bool {
-		return row.value(colWrapperID) == wrapperID && row.value("shredded_at_ms") == int64(0)
-	})
-	if err != nil {
-		return "", none, err
-	}
-
-	if !found {
-		return "", none, fmt.Errorf("item_keys of the backup holds no item key of wrapper %q: %w",
-			wrapperID, backup.ErrNoDataKey)
-	}
-
-	id := key.value("namespace_id")
-
-	ns, found, err := firstRowOf(ctx, open, files, "namespaces", func(row portableRow) bool {
-		return row.value("id") == id
-	})
-	if err != nil {
-		return "", none, err
-	}
-
-	if !found {
-		return "", none, fmt.Errorf("item key of the backup has no namespace: %w", backup.ErrCorrupt)
-	}
-
-	return itemKeyFromPortable(key, ns)
-}
-
-// firstRowOf is firstPortableRow for the file of table in files. The list
-// comes from the backup: a list with no such file, also an empty one, is
+// eachRowOf is eachPortableRow for the file of table in files. The list comes
+// from the backup: a list with no such file, also an empty one, is
 // backup.ErrCorrupt.
-func firstRowOf(
+func eachRowOf(
 	ctx context.Context, open backup.PortableOpener, files []backup.PortableFile, table string,
-	match func(row portableRow) bool,
-) (portableRow, bool, error) {
+	visit func(row portableRow) error,
+) error {
 	for _, file := range files {
 		if file.Table == table {
-			return firstPortableRow(ctx, open, file, table, match)
+			return eachPortableRow(ctx, open, file, table, visit)
 		}
 	}
 
-	var none portableRow
-
-	return none, false, fmt.Errorf("the SQL part holds no %s file: %w", table, backup.ErrCorrupt)
+	return fmt.Errorf("the SQL part holds no %s file: %w", table, backup.ErrCorrupt)
 }
 
-// itemKeyFromPortable converts one decoded row of item_keys, and the row of
-// its namespace, to its record. A value of an unexpected Go type and a record
-// that is not valid are a corrupt file.
-func itemKeyFromPortable(key, ns portableRow) (namespace.ID, secret.ItemKey, error) {
+// itemKeyFromPortable converts one decoded row of item_keys to its record.
+// names holds the name of each namespace by its ID. A value of an unexpected Go
+// type, a namespace that names does not hold and a record that is not valid are
+// a corrupt file.
+func itemKeyFromPortable(key portableRow, names map[string]string) (namespace.ID, secret.ItemKey, error) {
 	var (
 		row  ItemKeyRow
 		nsID string
 	)
 
 	valid := slices.Index([]bool{
-		setValue(&nsID, ns.value("id")),
-		setValue(&row.Namespace, ns.value("name")),
+		setValue(&nsID, key.value("namespace_id")),
 		setValue(&row.ID, key.value("id")),
 		setValue(&row.ScopeID, key.value("scope_id")),
 		setValue(&row.Kind, key.value("kind")),
@@ -144,6 +157,13 @@ func itemKeyFromPortable(key, ns portableRow) (namespace.ID, secret.ItemKey, err
 	if !valid {
 		return "", secret.ItemKey{}, fmt.Errorf("item key row of the backup is malformed: %w", backup.ErrCorrupt)
 	}
+
+	name, ok := names[nsID]
+	if !ok {
+		return "", secret.ItemKey{}, fmt.Errorf("item key of the backup has no namespace: %w", backup.ErrCorrupt)
+	}
+
+	row.Namespace = name
 
 	record, err := FromItemKeyRow(row)
 	if err != nil {

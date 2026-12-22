@@ -67,15 +67,117 @@ func (e *MissingKeysError) names() string {
 	return text
 }
 
-// openItemKey proves that the key-encryption key opens one item key of the
-// backup. The SQL part holds the record of an item key, and the target holds
-// the wrapped key as a blob.
-func (c backupKeyCheck) openItemKey(ctx context.Context, open PortableOpener) error {
-	ns, record, err := c.peeker.PeekPortableItemKey(ctx, open, c.manifest.SQLFiles, c.key.ID())
-	if err != nil {
-		return fmt.Errorf("read an item key of the backup: %w", err)
+// UnprovenKey is a key-encryption key that a restore could not prove, because
+// the backup holds no copy of any key that it wraps: the backup before an
+// earlier restore found the blob of each of these item keys missing or damaged.
+// A count of zero means that no key is unproven.
+type UnprovenKey struct {
+	// WrapperID names the key-encryption key. It holds no key material.
+	WrapperID string `json:"wrapperID"`
+	// ItemKeys counts the item keys that the key wraps. Not one of them has a
+	// copy in the backup.
+	ItemKeys int64 `json:"itemKeys"`
+}
+
+// itemKeyCopies says where the item keys of one key-encryption key are.
+type itemKeyCopies struct {
+	// namespace and record are the first item key with a copy in the backup.
+	// The namespace is empty when no item key has one.
+	namespace namespace.ID
+	record    secret.ItemKey
+	// notHeld counts the item keys whose blob the damaged list names.
+	notHeld int64
+	// missing is the first blob key that neither list of the manifest names.
+	missing string
+}
+
+// findItemKeys reads the item keys of the key-encryption key of c and looks
+// for the blob of each one in the lists of the manifest.
+func (c backupKeyCheck) findItemKeys(ctx context.Context, open PortableOpener) (itemKeyCopies, error) {
+	held := make(map[string]struct{}, len(c.manifest.Blobs))
+	for _, ref := range c.manifest.Blobs {
+		held[ref.Key] = struct{}{}
 	}
 
+	damaged := make(map[string]struct{}, len(c.manifest.Damaged))
+	for _, ref := range c.manifest.Damaged {
+		damaged[ref.Key] = struct{}{}
+	}
+
+	var (
+		out    itemKeyCopies
+		keyErr error
+	)
+
+	err := c.peeker.VisitPortableItemKeys(ctx, open, c.manifest.SQLFiles, c.key.ID(),
+		func(ns namespace.ID, record secret.ItemKey) {
+			live, err := secret.ItemKeyBlobKey(ns, record)
+			if err != nil {
+				keyErr = errors.Join(keyErr, fmt.Errorf("item key blob of the backup: %w: %w", err, ErrCorrupt))
+
+				return
+			}
+
+			if _, ok := held[live.String()]; ok {
+				if out.namespace == "" {
+					out.namespace, out.record = ns, record
+				}
+
+				return
+			}
+
+			if _, ok := damaged[live.String()]; ok {
+				out.notHeld++
+
+				return
+			}
+
+			if out.missing == "" {
+				out.missing = live.String()
+			}
+		})
+	if err != nil {
+		return out, fmt.Errorf("read the item keys of the backup: %w", err)
+	}
+
+	return out, keyErr
+}
+
+// openItemKey proves that the key-encryption key opens one item key of the
+// backup. The SQL part holds the record of an item key, and the target holds
+// the wrapped key as a blob. It opens the first record whose blob the manifest
+// lists. When there is none, and the damaged list of the manifest names the
+// blob of each record, the backup has nothing that this key can open or lose:
+// it returns an UnprovenKey. Every other record with no blob in the backup
+// refuses the restore.
+func (c backupKeyCheck) openItemKey(ctx context.Context, open PortableOpener) (UnprovenKey, error) {
+	none := UnprovenKey{WrapperID: "", ItemKeys: 0}
+
+	found, err := c.findItemKeys(ctx, open)
+	if err != nil {
+		return none, err
+	}
+
+	switch {
+	case found.namespace != "":
+		return none, c.openItemKeyRecord(ctx, found.namespace, found.record)
+	case found.missing != "":
+		key, err := blob.ParseKey("blobs/" + found.missing)
+		if err != nil {
+			return none, fmt.Errorf("item key blob of the backup: %w: %w", err, ErrCorrupt)
+		}
+
+		return none, &MissingObjectError{Key: key}
+	case found.notHeld == 0:
+		return none, fmt.Errorf("the backup holds no key of %q: %w", c.key.ID(), ErrNoDataKey)
+	default:
+		return UnprovenKey{WrapperID: c.key.ID(), ItemKeys: found.notHeld}, nil
+	}
+}
+
+// openItemKeyRecord proves that the key-encryption key opens the blob of
+// record, an item key of the namespace ns.
+func (c backupKeyCheck) openItemKeyRecord(ctx context.Context, ns namespace.ID, record secret.ItemKey) error {
 	wrapped, err := readTargetItemKey(ctx, c.target, ns, record)
 	if err != nil {
 		return err

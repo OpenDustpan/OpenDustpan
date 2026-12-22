@@ -74,6 +74,8 @@ var warningTexts = map[RestoreWarningCode]string{
 	WarnBlobsNotHeld: "This backup holds no copy of some blobs that its data names, because the backup before an " +
 		"earlier restore found them missing or damaged. The restore leaves those live keys as they are. The " +
 		"answer names the first keys.",
+	WarnKeyNotProven: "The backup holds no copy of the item keys that the key-encryption key of this server wraps, " +
+		"so the restore compared only the ID of the key. The answer names the key and the number of item keys.",
 }
 
 // WarningFor returns the warning of code, and false for an unknown code.
@@ -179,6 +181,7 @@ func emptyDevReport() DevStripReport {
 		Warnings:        nil,
 		PreBackupFound:  nil,
 		NotHeld:         nil,
+		UnprovenKey:     nil,
 		ErrorCode:       "",
 	}
 }

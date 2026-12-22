@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/backup"
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -63,12 +62,12 @@ func (s *checkLiveStore) PeekPortableKey(
 	return s.key, nil
 }
 
-// PeekPortableItemKey implements backup.KeyPeeker over a backup with no item
+// VisitPortableItemKeys implements backup.KeyPeeker over a backup with no item
 // key.
-func (*checkLiveStore) PeekPortableItemKey(
-	context.Context, backup.PortableOpener, []backup.PortableFile, string,
-) (namespace.ID, secret.ItemKey, error) {
-	return "", secret.ItemKey{}, backup.ErrNoDataKey
+func (*checkLiveStore) VisitPortableItemKeys(
+	context.Context, backup.PortableOpener, []backup.PortableFile, string, backup.ItemKeyVisitor,
+) error {
+	return nil
 }
 
 func (s *checkLiveStore) StagePortable(

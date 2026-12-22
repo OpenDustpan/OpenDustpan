@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -57,9 +58,32 @@ func testPortableItemKeyWrapperIDs(t *testing.T, newStore PortableFactory) {
 	discardStaging(t, dst)
 }
 
-// testPortablePeekItemKey reads one item key record of a backup without
-// loading it. The record equals the stored one. A shredded record and a
-// wrapper with no record are ErrNoDataKey, and a row that no store writes is
+// itemKeyVisits reads the item key records of wrapperID with s, which loads
+// nothing.
+func itemKeyVisits(
+	t *testing.T, s backup.KeyPeeker, open backup.PortableOpener, files []backup.PortableFile, wrapperID string,
+) ([]secret.ItemKey, []namespace.ID, error) {
+	t.Helper()
+
+	var (
+		records []secret.ItemKey
+		owners  []namespace.ID
+	)
+
+	err := s.VisitPortableItemKeys(t.Context(), open, files, wrapperID, func(ns namespace.ID, record secret.ItemKey) {
+		records, owners = append(records, record), append(owners, ns)
+	})
+
+	if err != nil {
+		return records, owners, fmt.Errorf("visit the item keys: %w", err)
+	}
+
+	return records, owners, nil
+}
+
+// testPortablePeekItemKey reads the item key records of a backup without
+// loading it. The records equal the stored ones. A shredded record and a
+// wrapper with no record give no visit, and a row that no store writes is
 // ErrCorrupt.
 func testPortablePeekItemKey(t *testing.T, newStore PortableFactory) {
 	t.Helper()
@@ -74,30 +98,37 @@ func testPortablePeekItemKey(t *testing.T, newStore PortableFactory) {
 	dst := newStore(t)
 
 	ns := newNamespace(t, src, "acme")
-	live := storeItemKeyRecord(t, items, ns, "pln-live", "kek-live")
+	refs := []secret.ItemRef{
+		storeItemKeyRecord(t, items, ns, "pln-live", "kek-live"),
+		storeItemKeyRecord(t, items, ns, "pln-live-2", "kek-live"),
+	}
 	shredded := storeItemKeyRecord(t, items, ns, "pln-shredded", "kek-shredded")
 
 	if _, err := items.ShredItemKey(t.Context(), shredded, now(), ns.Fence()); err != nil {
 		t.Fatalf("shred item key: %v", err)
 	}
 
-	want, err := items.GetItemKey(t.Context(), live)
-	if err != nil {
-		t.Fatalf("get item key: %v", err)
-	}
-
 	sink, sum, files := exportPortable(t, src)
 
-	gotNS, got, err := dst.PeekPortableItemKey(t.Context(), sink.read, files, "kek-live")
-	if err != nil || gotNS != ns.ID || got != want {
-		t.Fatalf("peek item key = %q %+v, %v, want %q %+v", gotNS, got, err, ns.ID, want)
+	got, owners, err := itemKeyVisits(t, dst, sink.read, files, "kek-live")
+	if err != nil || !slices.Equal(owners, []namespace.ID{ns.ID, ns.ID}) {
+		t.Fatalf("item keys of kek-live = %+v in %v, %v, want 2 in %s", got, owners, err, ns.ID)
+	}
+
+	for _, ref := range refs {
+		want, err := items.GetItemKey(t.Context(), ref)
+		if err != nil {
+			t.Fatalf("get item key: %v", err)
+		}
+
+		if !slices.Contains(got, want) {
+			t.Errorf("item keys of kek-live = %+v, want %+v among them", got, want)
+		}
 	}
 
 	for _, wrapper := range []string{"kek-shredded", "kek-unknown"} {
-		if _, _, err := dst.PeekPortableItemKey(t.Context(), sink.read, files, wrapper); !errors.Is(
-			err, backup.ErrNoDataKey,
-		) {
-			t.Errorf("peek item key of %q: err = %v, want ErrNoDataKey", wrapper, err)
+		if got, _, err := itemKeyVisits(t, dst, sink.read, files, wrapper); err != nil || len(got) != 0 {
+			t.Errorf("item keys of %q = %+v, %v, want none", wrapper, got, err)
 		}
 	}
 
@@ -107,10 +138,8 @@ func testPortablePeekItemKey(t *testing.T, newStore PortableFactory) {
 		"no item_keys file":  withoutTable(files, "item_keys"),
 		"no namespaces file": withoutTable(files, "namespaces"),
 	} {
-		if _, _, err := dst.PeekPortableItemKey(t.Context(), sink.read, list, "kek-live"); !errors.Is(
-			err, backup.ErrCorrupt,
-		) {
-			t.Errorf("peek item key in a backup with %s: err = %v, want ErrCorrupt", name, err)
+		if _, _, err := itemKeyVisits(t, dst, sink.read, list, "kek-live"); !errors.Is(err, backup.ErrCorrupt) {
+			t.Errorf("item keys in a backup with %s: err = %v, want ErrCorrupt", name, err)
 		}
 	}
 
@@ -125,10 +154,9 @@ func testPortablePeekItemKey(t *testing.T, newStore PortableFactory) {
 	)
 	sink.files[table] = bytes.NewBuffer(edited[table])
 
-	if _, _, err := dst.PeekPortableItemKey(t.Context(), sink.read, descs, "kek-hostile"); !errors.Is(
-		err, backup.ErrCorrupt,
-	) || errors.Is(err, backup.ErrNoDataKey) {
-		t.Errorf("peek a hostile item key row: err = %v, want ErrCorrupt", err)
+	if got, _, err := itemKeyVisits(t, dst, sink.read, descs, "kek-hostile"); !errors.Is(err, backup.ErrCorrupt) ||
+		len(got) != 0 {
+		t.Errorf("a hostile item key row = %+v, %v, want no visit and ErrCorrupt", got, err)
 	}
 }
 

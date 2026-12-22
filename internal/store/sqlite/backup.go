@@ -758,12 +758,13 @@ func (s *Store) PeekPortableInstallationKey(
 	return codec.PeekPortableInstallationKey(ctx, open, file, wrapperID)
 }
 
-// PeekPortableItemKey implements backup.KeyPeeker: it reads one item key
-// record of wrapperID from the table files of a backup, without loading it.
-func (s *Store) PeekPortableItemKey(
+// VisitPortableItemKeys implements backup.KeyPeeker: it reads the item key
+// records of a backup without loading it into the store.
+func (s *Store) VisitPortableItemKeys(
 	ctx context.Context, open backup.PortableOpener, files []backup.PortableFile, wrapperID string,
-) (namespace.ID, secret.ItemKey, error) {
-	return codec.PeekPortableItemKey(ctx, open, files, wrapperID)
+	visit backup.ItemKeyVisitor,
+) error {
+	return codec.VisitPortableItemKeys(ctx, open, files, wrapperID, visit)
 }
 
 // capture copies the database into a new file with VACUUM INTO and returns

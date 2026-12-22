@@ -196,7 +196,7 @@ A restore that went on after the backup before restore found missing blobs succe
 
 The manifest must include a `registryFiles` object, even if it is empty. If the object is missing or `null`, the restore stops before staging any data. Run `opendustpan backup` again on the source installation, then restore the new backup.
 
-A backup before restore that has a `damaged` list stays restorable, so that it can undo the restore. Only a backup that a restore of this installation started can have this list. `opendustpan backup check` and a restore refuse any other backup with a `damaged` list as corrupt. `opendustpan backup check` checks the objects that it holds. The backup holds no copy of the blobs of the `damaged` list. So a restore of it writes nothing to those keys and leaves them as they are. That restore succeeds with the warning `blobs-not-held`, and its answer has `notHeld` with the counts and the first keys.
+A backup before restore that has a `damaged` list stays restorable, so that it can undo the restore. Only a backup that a restore of this installation started can have this list. `opendustpan backup check` and a restore refuse any other backup with a `damaged` list as corrupt. `opendustpan backup check` checks the objects that it holds. The backup holds no copy of the blobs of the `damaged` list. So a restore of it writes nothing to those keys and leaves them as they are. That restore succeeds with the warning `blobs-not-held`, and its answer has `notHeld` with the counts and the first keys. When the list names the blob of each item key that the key-encryption key wraps, the restore has no key to open. It then compares only the ID of the key with the backup. It succeeds with the warning `key-not-proven`, and its answer has `unprovenKey` with the ID and the number of item keys. The audit log holds an entry with both.
 
 The restore does not rely on the conditional writes of the blob store. It reads the key again just before it writes. It also reads the staged copy of the blob and checks it against the manifest before it writes the live key. A staged copy that differs stops the restore, and the live key stays absent. Before each write of a blob, the restore checks that its worker still holds the claim on the restore.
 
@@ -286,7 +286,9 @@ The server checks the key that it started with before it writes anything. The
 the server has no key, or its key does not open the backup, the restore stops,
 names the key settings of the server, and leaves the live data unchanged. The
 key must be the key of each record in the backup that a key-encryption key
-wraps. When a record needs another key, the error names the ID of that key. To
+wraps. When a record needs another key, the error names the ID of that key. A
+restore that an earlier version of the server staged stops before maintenance
+mode, because that version did not check each record. Run the restore again. To
 restore a backup on a new server, start that server with the key of the server
 that made the backup (`DUSTPAN_KEY_ENCRYPTION_KEY` or
 `DUSTPAN_KEY_ENCRYPTION_KEY_FILE`), then run the restore.

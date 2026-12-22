@@ -33,18 +33,24 @@ type KeyPeeker interface {
 		file PortableFile,
 		wrapperID string,
 	) (secret.WrappedKey, error)
-	// PeekPortableItemKey returns one item key record of wrapperID that is not
-	// shredded, with the ID of its namespace. The restore check opens it when
-	// the backup holds no data key of wrapperID. It returns ErrNoDataKey when
-	// files hold no such record, and ErrCorrupt for a bad file or a record
-	// that is not valid.
-	PeekPortableItemKey(
+	// VisitPortableItemKeys calls visit for each item key record of wrapperID
+	// that is not shredded, in the order of the file, with the ID of its
+	// namespace. The restore check opens one of them when the backup holds no
+	// data key of wrapperID. It returns ErrCorrupt for a bad file or a record
+	// that is not valid, also when visit already saw other records, and nil
+	// when files hold no record of wrapperID.
+	VisitPortableItemKeys(
 		ctx context.Context,
 		open PortableOpener,
 		files []PortableFile,
 		wrapperID string,
-	) (namespace.ID, secret.ItemKey, error)
+		visit ItemKeyVisitor,
+	) error
 }
+
+// ItemKeyVisitor takes one item key record of a backup and the ID of its
+// namespace.
+type ItemKeyVisitor func(ns namespace.ID, record secret.ItemKey)
 
 // InstallationKeyPeeker reads one wrapped data key from the table file of
 // installation_secret_keys without loading it into a store. A KeyPeeker

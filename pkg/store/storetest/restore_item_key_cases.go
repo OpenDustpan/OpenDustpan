@@ -2,13 +2,18 @@ package storetest
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -34,6 +39,26 @@ func restoreItemKeyCases() []restoreCase {
 		{
 			name: "a restore refuses a key that does not open the item key blob of the backup",
 			test: testWorkerItemKeyBlobOfAnotherKey,
+		},
+		{
+			name: "a restore of a manifest that lists no wrapper succeeds with the key of the item keys",
+			test: testWorkerManifestWithoutWrappers,
+		},
+		{
+			name: "a restore whose stage did not store the wrapper IDs of the records is refused before maintenance mode",
+			test: testWorkerStageWithoutRecordIDs,
+		},
+		{
+			name: "a restore of the backup before a restore opens an item key that the backup holds",
+			test: testWorkerPreBackupOpensHeldItemKey,
+		},
+		{
+			name: "a restore of the backup before a restore names a key whose item keys are all damaged",
+			test: testWorkerPreBackupNamesUnprovenKey,
+		},
+		{
+			name: "a restore refuses an item key blob that the backup neither holds nor lists as damaged",
+			test: testWorkerPreBackupUnlistedItemKey,
 		},
 	}
 }
@@ -123,14 +148,7 @@ func testWorkerItemKeysOnly(t *testing.T, newStore RestoreFactory) {
 		t.Fatalf("restore with the key of the backup = %q (%s), want succeeded", row.State, row.Error)
 	}
 
-	sealer, _ := itemKeySealerOf(
-		t, &ItemKeyBackupRig{Store: r.st, Backups: nil, Restores: nil, Live: r.live.Store}, r.key,
-	)
-
-	got, err := openAll(t, sealer, r.seed.liveRef, r.seed.binding, r.seed.sealedOfLive)
-	if err != nil || !bytes.Equal(got, r.seed.plain) {
-		t.Fatalf("open the restored content = %q, %v, want %q", got, err, r.seed.plain)
-	}
+	r.mustOpenLive(t)
 }
 
 func testWorkerItemKeysOnlyRefused(t *testing.T, newStore RestoreFactory) {
@@ -162,7 +180,212 @@ func testWorkerManifestWithoutItemKey(t *testing.T, newStore RestoreFactory) {
 	other := randomWrapper(t)
 	r.addItemKeyOf(t, other)
 	r.editManifest(t, func(m *backup.Manifest) { m.WrapperIDs = []string{r.key.ID()} })
-	r.mustRefuseKeys(t, r.restoreWithKey(t, r.key), other.ID())
+	held := r.key
+	r.mustRefuseKeys(t, r.restoreWithKey(t, held), other.ID())
+
+	// A server that holds neither key learns both at once.
+	r.mustRefuseKeys(t, r.restoreWithKey(t, randomWrapper(t)), held.ID(), other.ID())
+}
+
+func testWorkerManifestWithoutWrappers(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r := newWorkerRigOf(t, newStore, seedItemKeysOnly)
+	r.editManifest(t, func(m *backup.Manifest) { m.WrapperIDs = []string{} })
+
+	if row := r.restoreWithKey(t, r.key); row.State != backup.RestoreSucceeded {
+		t.Fatalf("restore with the key of the backup = %q (%s), want succeeded", row.State, row.Error)
+	}
+
+	r.mustOpenLive(t)
+}
+
+// earlierStage is the durable store of a server whose stage step stores the
+// wrapper IDs of the manifest and not those of the staged records.
+type earlierStage struct {
+	durable.Store
+	durable.StepCanceler
+
+	t *testing.T
+	// listed are the wrapper IDs of the manifest.
+	listed []string
+}
+
+// RecordStep implements durable.Store. For the stage step it answers that the
+// step is done, so that the runner reads the stored result, as it does on
+// another instance.
+func (s earlierStage) RecordStep(ctx context.Context, f durable.StepFence, result []byte) error {
+	stage := f.Step == backup.RestoreStepStage
+	if stage {
+		result = s.earlierResult(result)
+	}
+
+	if err := s.Store.RecordStep(ctx, f, result); err != nil {
+		return fmt.Errorf("record step: %w", err)
+	}
+
+	if stage {
+		return durable.ErrStepDone
+	}
+
+	return nil
+}
+
+// earlierResult returns the stage result with the wrapper IDs of the manifest
+// in place of those of the staged records.
+func (s earlierStage) earlierResult(result []byte) []byte {
+	var fields map[string]any
+	if err := json.Unmarshal(result, &fields); err != nil {
+		s.t.Errorf("decode the stage result: %v", err)
+	}
+
+	if _, ok := fields["recordWrapperIDs"]; !ok {
+		s.t.Error("the stage result has no recordWrapperIDs")
+	}
+
+	delete(fields, "recordWrapperIDs")
+	fields["wrapperIDs"] = s.listed
+
+	data, err := json.Marshal(fields)
+	if err != nil {
+		s.t.Errorf("encode the stage result: %v", err)
+	}
+
+	return data
+}
+
+func testWorkerStageWithoutRecordIDs(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r := newWorkerRigOf(t, newStore, seedItemKeysOnly)
+
+	canceler, ok := r.ops.(durable.StepCanceler)
+	if !ok {
+		t.Fatal("the durable store does not implement durable.StepCanceler")
+	}
+
+	// The refusal does not depend on the key or on the list of the manifest.
+	for _, listed := range [][]string{{}, {r.key.ID()}} {
+		a := r.service(t, workerService{
+			owner: "instance-a", ops: earlierStage{Store: r.ops, StepCanceler: canceler, t: t, listed: listed},
+			live: nil, maint: nil, blobs: nil, lockWait: 0, afterApply: nil,
+		})
+
+		row := r.driveToEnd(t, a, r.start(t, a, false, false))
+		if row.State != backup.RestoreFailed || !strings.Contains(row.Error, "run opendustpan restore again") {
+			t.Fatalf("restore with the listed wrappers %q = %q %q, want failed with the command that helps",
+				listed, row.State, row.Error)
+		}
+
+		if row.PreBackupID != "" {
+			t.Errorf("backup before the refused restore = %s, want none: the refusal comes before maintenance mode",
+				row.PreBackupID)
+		}
+
+		r.mustUnchanged(t)
+		mustState(t, r.st, maintenance.StateNormal)
+	}
+}
+
+// mustOpenLive proves that the key of the rig opens the live item of the seed.
+func (r *workerRig) mustOpenLive(t *testing.T) {
+	t.Helper()
+
+	sealer, _ := itemKeySealerOf(
+		t, &ItemKeyBackupRig{Store: r.st, Backups: nil, Restores: nil, Live: r.live.Store}, r.key,
+	)
+
+	got, err := openAll(t, sealer, r.seed.liveRef, r.seed.binding, r.seed.sealedOfLive)
+	if err != nil || !bytes.Equal(got, r.seed.plain) {
+		t.Fatalf("open the restored content = %q, %v, want %q", got, err, r.seed.plain)
+	}
+}
+
+// restoreAfterLoss deletes the live blob lost and restores the backup of the
+// rig, so that the backup before that restore lists the blob as damaged. It
+// makes that backup the backup of the rig.
+func (r *workerRig) restoreAfterLoss(t *testing.T, lost blob.Key) {
+	t.Helper()
+
+	if err := r.live.Store.Delete(t.Context(), lost); err != nil {
+		t.Fatalf("delete the live blob %s: %v", lost, err)
+	}
+
+	row := r.restoreWithKey(t, r.key)
+	if row.State != backup.RestoreSucceeded {
+		t.Fatalf("first restore = %q (%s), want succeeded", row.State, row.Error)
+	}
+
+	manifest, err := r.backups.ReadManifest(t.Context(), row.PreBackupID)
+	if err != nil || len(manifest.Damaged) != 1 {
+		t.Fatalf("damaged entries of backup %s = %+v, %v, want 1", row.PreBackupID, manifest.Damaged, err)
+	}
+
+	r.backupID = row.PreBackupID
+}
+
+func testWorkerPreBackupOpensHeldItemKey(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	// One of the two records is the first one of the table file. The case
+	// loses each one in turn, so that it does not depend on the order.
+	for lost := range 2 {
+		r := newWorkerRigOf(t, newStore, seedItemKeysOnly)
+		blobs := []blob.Key{r.seed.liveBlob, r.addItemKeyOf(t, r.key)}
+		r.restoreAfterLoss(t, blobs[lost])
+
+		row := r.restoreWithKey(t, r.key)
+		if row.State != backup.RestoreSucceeded {
+			t.Fatalf("restore of the backup before a restore = %q (%s), want succeeded", row.State, row.Error)
+		}
+
+		if row.DevReport == nil || row.DevReport.UnprovenKey != nil {
+			t.Errorf("report = %+v, want no unproven key: the backup holds an item key that opens", row.DevReport)
+		}
+	}
+}
+
+func testWorkerPreBackupNamesUnprovenKey(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r := newWorkerRigOf(t, newStore, seedItemKeysOnly)
+	r.restoreAfterLoss(t, r.seed.liveBlob)
+
+	// Another key stays refused: only the ID of the key of the server matches.
+	id := r.key
+	if row := r.restoreWithKey(t, randomWrapper(t)); row.State != backup.RestoreFailed ||
+		!strings.Contains(row.Error, id.ID()) {
+		t.Fatalf("restore with another key = %q %q, want failed with the ID %s", row.State, row.Error, id.ID())
+	}
+
+	row := r.restoreWithKey(t, id)
+	if row.State != backup.RestoreSucceeded {
+		t.Fatalf("restore of the backup before a restore = %q (%s), want succeeded", row.State, row.Error)
+	}
+
+	want := backup.UnprovenKey{WrapperID: id.ID(), ItemKeys: 1}
+	if row.DevReport == nil || row.DevReport.UnprovenKey == nil || *row.DevReport.UnprovenKey != want ||
+		!slices.Contains(warningCodes(row), backup.WarnKeyNotProven) {
+		t.Errorf("report = %+v with warnings %v, want the unproven key %+v", row.DevReport, warningCodes(row), want)
+	}
+
+	entry := "restore " + row.ID.String() + " did not check the key-encryption key " + strconv.Quote(id.ID())
+	if n := r.restoreEntries(t, entry); n != 1 {
+		t.Errorf("audit entries of the unproven key = %d, want 1", n)
+	}
+}
+
+func testWorkerPreBackupUnlistedItemKey(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r := newWorkerRigOf(t, newStore, seedItemKeysOnly)
+	r.restoreAfterLoss(t, r.seed.liveBlob)
+	r.editManifest(t, func(m *backup.Manifest) { m.Damaged = nil })
+
+	if row := r.restoreWithKey(t, r.key); row.State != backup.RestoreFailed || row.PreBackupID != "" {
+		t.Fatalf("restore of a backup with an item key blob that no list names = %q with the backup %q before it, "+
+			"want failed before the backup", row.State, row.PreBackupID)
+	}
 }
 
 func testWorkerItemKeyBlobOfAnotherKey(t *testing.T, newStore RestoreFactory) {
@@ -184,9 +407,9 @@ type renamedWrapper struct {
 // ID implements secret.Wrapper.
 func (w renamedWrapper) ID() string { return w.id }
 
-// addItemKeyOf makes an item key of wrapper in the live store of the rig, and
-// takes the backup of the rig again.
-func (r *workerRig) addItemKeyOf(t *testing.T, wrapper secret.Wrapper) {
+// addItemKeyOf makes an item key of wrapper in the live store of the rig, takes
+// the backup of the rig again, and returns the key of the live blob.
+func (r *workerRig) addItemKeyOf(t *testing.T, wrapper secret.Wrapper) blob.Key {
 	t.Helper()
 
 	source := &ItemKeyBackupRig{Store: r.st, Backups: nil, Restores: nil, Live: r.live.Store}
@@ -196,7 +419,9 @@ func (r *workerRig) addItemKeyOf(t *testing.T, wrapper secret.Wrapper) {
 		t.Fatalf("get namespace acme: %v", err)
 	}
 
-	sealer, _ := itemKeySealerOf(t, source, wrapper)
-	newItemKeyIn(t, source, sealer, ns, mustItemRef(t, r.seed.liveRef.Scope, "pln-other"))
+	sealer, blobs := itemKeySealerOf(t, source, wrapper)
+	made := newItemKeyIn(t, source, sealer, ns, mustItemRef(t, r.seed.liveRef.Scope, "pln-other"))
 	r.takeBackup(t)
+
+	return itemKeyBlobKey(t, blobs, ns.ID, made)
 }
