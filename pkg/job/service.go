@@ -194,8 +194,11 @@ type ServiceConfig struct {
 	// RefProtected tells whether the ref of a start is protected. Nil keeps
 	// Spec.RefProtected false for every start.
 	RefProtected RefProtected
-	Executors    []Executor
-	Decider      Decider
+	// Profiles finds the attached profiles of a unit. It is required: a service
+	// with no port would start a job without the profiles that cover its unit.
+	Profiles  profileFixer
+	Executors []Executor
+	Decider   Decider
 	// Authorizer decides the start actions. The server gives it the access
 	// limits of the starter (gate.LimitedAuthorizer).
 	Authorizer identity.Authorizer
@@ -277,6 +280,7 @@ type service struct {
 	units        UnitResolver
 	planner      Planner
 	refProtected RefProtected
+	profiles     profileFixer
 	executors    map[ExecutorKind]Executor
 	decider      Decider
 	authorizer   identity.Authorizer
@@ -327,6 +331,7 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		units:        cfg.Units,
 		planner:      cfg.Planner,
 		refProtected: cfg.RefProtected,
+		profiles:     cfg.Profiles,
 		executors:    executors,
 		decider:      cfg.Decider,
 		authorizer:   cfg.Authorizer,
@@ -437,8 +442,9 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 
 	// Fail closed on the gates that this version cannot evaluate. The caller
 	// holds the start actions, so the answer names the gate. From here on a
-	// refusal names the start action of the planned job.
-	err = s.checkGates(ctx, unit)
+	// refusal names the start action of the planned job. The attached profiles
+	// come next: a job that cannot open them does not start.
+	err = s.checkUnitRules(ctx, unit, &req, &spec)
 	if err != nil {
 		return Job{}, false, startRefusal(&spec, err)
 	}

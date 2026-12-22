@@ -38,6 +38,10 @@ const (
 	// ProfileAttachmentAuthority means that the authority of a profile
 	// attachment may not open the profile.
 	ProfileAttachmentAuthority = "profile.attachment-authority"
+	// ProfileRetracted means that a job needs a retracted revision.
+	ProfileRetracted = "profile.retracted"
+	// ProfileSecretVariable means that exports.variables holds a secret.
+	ProfileSecretVariable = "profile.secret-variable"
 )
 
 // profileSpecs are the codes of the profiles.
@@ -48,6 +52,8 @@ func profileSpecs() []Spec {
 			Code:    ProfileAttachmentAuthority,
 			Meaning: "the authority of the profile attachment may not open the profile", Args: nil,
 		},
+		{Code: ProfileRetracted, Meaning: "a job needs a retracted revision of the profile", Args: nil},
+		{Code: ProfileSecretVariable, Meaning: "a variable that the profile exports holds a secret", Args: nil},
 		{Code: ProfileConflict, Meaning: "the profile changed since the caller read it", Args: nil},
 		{Code: ProfileInvalid, Meaning: "the profile is not valid", Args: nil},
 		{Code: ProfileLimit, Meaning: "the profile is over a limit", Args: nil},

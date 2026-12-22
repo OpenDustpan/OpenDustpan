@@ -6738,7 +6738,7 @@ type pkg/job.ReleaseReason string
 type pkg/job.Requirement struct{Action pkg/identity.Action; Object pkg/identity.Object}
 type pkg/job.RunAs struct{UID uint32; GID uint32}
 type pkg/job.Service interface{Approve(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding, comment string) (pkg/job.Job, error); Cancel(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, reason string) (pkg/job.Job, error); Confirm(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding) (pkg/job.Job, error); Get(ctx context.Context, a pkg/job.Actor, id pkg/job.ID) (pkg/job.Job, error); RedactLog(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, req pkg/job.RedactRequest) (pkg/job.LogRef, error); Start(ctx context.Context, a pkg/job.Actor, req pkg/job.StartRequest) (pkg/job.Job, error)}
-type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; RefProtected pkg/job.RefProtected; Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs; Owners pkg/job.UnitOwnerReader; GroupNames pkg/job.GroupNames; MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard}
+type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; RefProtected pkg/job.RefProtected; Profiles pkg/job.profileFixer; Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs; Owners pkg/job.UnitOwnerReader; GroupNames pkg/job.GroupNames; MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard}
 type pkg/job.SourceFilterError struct{Namespace pkg/namespace.Name; Err error}
 type pkg/job.SourceKind string
 type pkg/job.Spec struct{Unit pkg/identity.Object; Operation pkg/job.Operation; Purpose pkg/job.Purpose; Executor pkg/job.ExecutorKind; Location pkg/job.Location; LocationSource pkg/job.LocationSource; Steps []pkg/job.Step; Pool string; Profiles []pkg/job.ProfilePin; Edits []pkg/job.FileEdit; Delivery pkg/job.Delivery; Defaulted []string; RefProtected bool}
@@ -8515,6 +8515,7 @@ var pkg/job.ErrNotRequester error
 var pkg/job.ErrPlanChanged error
 var pkg/job.ErrPlanStale error
 var pkg/job.ErrPolicyDenied error
+var pkg/job.ErrSecretsWithheld error
 var pkg/job.ErrSelfApproval error
 var pkg/job.ErrSourceFilterUnavailable error
 var pkg/job.ErrTooManyFreezes error

@@ -30,6 +30,7 @@ import (
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -293,6 +294,12 @@ func keepDenied(err error) (problem.Problem, bool) {
 			http.StatusForbidden, errcode.JobNoRequirement), true
 	}
 
+	// The authority of an attachment is not the caller, so the standard answer
+	// would send the caller to ask for an action that does not help.
+	if errors.Is(err, profile.ErrAttachmentAuthority) {
+		return classifyProfiles(err)
+	}
+
 	return problem.Pass()
 }
 
@@ -317,6 +324,10 @@ func classify(err error) (problem.Problem, bool) {
 	case errors.Is(err, errInvalidQuery):
 		return problem.New(http.StatusBadRequest, errcode.RequestInvalidQuery, err.Error()), true
 	default:
+		if answer, ok := classifyProfiles(err); ok {
+			return answer, true
+		}
+
 		return classifyStart(err)
 	}
 }

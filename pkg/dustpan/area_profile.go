@@ -37,12 +37,15 @@ type profileSettings struct {
 	// attachments keeps the profile attachments. It is set with the store:
 	// without it the server does not start.
 	attachments profile.Attachments
+	// service is the one profile service of the server. sharedProfileService
+	// makes it at the first call of the assembly.
+	service *profile.Service
 }
 
 // defaultProfileSettings returns the profile settings before any option
 // runs: no store.
 func defaultProfileSettings() profileSettings {
-	return profileSettings{store: nil, sessions: nil, attachments: nil}
+	return profileSettings{store: nil, sessions: nil, attachments: nil, service: nil}
 }
 
 // WithProfileStore sets the store of profiles. It is optional: without it the
@@ -74,6 +77,9 @@ type profileInputs struct {
 	openSessions profile.Sessions
 	// attachments keeps the profile attachments.
 	attachments profile.Attachments
+	// profiles is the profile service, or nil: then the server serves no
+	// profile route.
+	profiles *profile.Service
 	// entries is the namespace store. It must keep audit entries too.
 	entries    namespace.Store
 	namespaces *namespace.Service
@@ -121,10 +127,11 @@ func newProfileHandler(in profileInputs) (http.Handler, error) {
 		return nil, fmt.Errorf("%w: profile attachments", ErrMissingOption)
 	}
 
-	profiles, err := newProfileService(in)
-	if err != nil {
-		return nil, err
+	if in.profiles == nil {
+		return nil, fmt.Errorf("%w: profile service", ErrMissingOption)
 	}
+
+	profiles := in.profiles
 
 	entries, ok := in.entries.(audit.Store)
 	if !ok {
@@ -214,7 +221,7 @@ func newProfileAttachments(
 
 // newProfileService builds the profile service of the inputs in. The store and
 // the sessions are set.
-func newProfileService(in profileInputs) (*profile.Service, error) {
+func newProfileService(in profileInputs, opts ...profile.Option) (*profile.Service, error) {
 	entries, ok := in.entries.(audit.Store)
 	if !ok {
 		return nil, fmt.Errorf("namespace store keeps no audit entries: %w", ErrMissingOption)
@@ -240,7 +247,7 @@ func newProfileService(in profileInputs) (*profile.Service, error) {
 		Retention:  in.retention,
 		Notifier:   in.notifier,
 		Logger:     in.logger,
-	}, profile.WithFreshPolicy(in.fresh))
+	}, append(opts, profile.WithFreshPolicy(in.fresh))...)
 	if err != nil {
 		return nil, fmt.Errorf("profile service: %w", err)
 	}

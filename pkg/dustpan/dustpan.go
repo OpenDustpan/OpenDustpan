@@ -1782,22 +1782,20 @@ func newProfileAPIs(
 		return profileAPIs{}, err
 	}
 
-	// The outbox of the sink store receives the notifications of profile
-	// changes. A sink store with no outbox leaves it nil.
-	profileOutbox, hasOutbox := cfg.sinks.store.(notify.Outbox)
-	if !hasOutbox {
-		profileOutbox = nil
+	service, err := sharedProfileService(svc, cfg)
+	if err != nil {
+		return profileAPIs{}, err
 	}
 
 	profiles, err := newProfileHandler(profileInputs{
-		store: cfg.profiles.store, openSessions: cfg.profiles.sessions,
+		profiles: service, store: cfg.profiles.store, openSessions: cfg.profiles.sessions,
 		attachments: cfg.profiles.attachments, entries: cfg.namespaceStore,
 		namespaces: svc.namespaces, sealer: svc.secrets,
 		authenticator: cfg.authenticator, authorizer: cfg.authorizer,
 		addressGate: routeAddressGate(cfg),
 		sessions:    cfg.sessionCookies, policies: policies, idempotency: idem,
 		denialLimiter: cfg.denialLimiter, onFailure: onFailure, logger: cfg.logger, now: cfg.now,
-		retention: cfg.softDeleteRetention, fresh: freshPolicyOf(cfg), notifier: profileOutbox,
+		retention: cfg.softDeleteRetention, fresh: freshPolicyOf(cfg), notifier: profileOutboxOf(cfg),
 	})
 	if err != nil {
 		return profileAPIs{}, err

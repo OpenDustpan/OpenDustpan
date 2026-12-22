@@ -488,6 +488,7 @@ type rig struct {
 	gates        *svcGates
 	denials      *svcDenials
 	refProtected job.RefProtected
+	profiles     *svcProfiles
 	unit         identity.Object
 	now          time.Time
 }
@@ -514,6 +515,15 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		svc:          nil,
 		store:        newSvcStore(),
 		refProtected: nil,
+		profiles: &svcProfiles{
+			mu:     sync.Mutex{},
+			asked:  nil,
+			pins:   nil,
+			own:    true,
+			hasErr: nil,
+			ownErr: nil,
+			fixErr: nil,
+		},
 		planner: &svcPlanner{
 			mu: sync.Mutex{}, calls: 0, err: nil,
 			spec: func(u identity.Object, req *job.StartRequest) job.Spec {
@@ -575,14 +585,14 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 
 	cfg := job.ServiceConfig{
 		Store: r.store, Units: svcUnits{unit: unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
-		RefProtected: r.refProtected,
-		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
-		Decider:      r.decider,
-		Authorizer:   r.authz,
-		Gates:        r.gates,
-		Fences:       svcFences{err: nil},
-		Denials:      r.denials,
-		Freezes:      svcFreezes{list: nil, err: nil}, Switches: nil,
+		RefProtected: r.refProtected, Profiles: r.profiles,
+		Executors:  []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
+		Decider:    r.decider,
+		Authorizer: r.authz,
+		Gates:      r.gates,
+		Fences:     svcFences{err: nil},
+		Denials:    r.denials,
+		Freezes:    svcFreezes{list: nil, err: nil}, Switches: nil,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
@@ -1211,14 +1221,14 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 
 	cfg := job.ServiceConfig{
 		Store: r.store, Units: svcUnits{unit: r.unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
-		RefProtected: r.refProtected,
-		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
-		Decider:      r.decider,
-		Authorizer:   r.authz,
-		Gates:        r.gates,
-		Fences:       svcFences{err: nil},
-		Denials:      r.denials,
-		Freezes:      svcFreezes{list: nil, err: nil}, Switches: nil,
+		RefProtected: r.refProtected, Profiles: r.profiles,
+		Executors:  []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
+		Decider:    r.decider,
+		Authorizer: r.authz,
+		Gates:      r.gates,
+		Fences:     svcFences{err: nil},
+		Denials:    r.denials,
+		Freezes:    svcFreezes{list: nil, err: nil}, Switches: nil,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
@@ -1938,15 +1948,15 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			Denials:      r.denials,
 			Freezes:      nil,
 			Switches:     nil,
-			RefProtected: r.refProtected,
-			Now:          nil,
-			NewID:        nil,
-			Log:          slog.New(slog.DiscardHandler),
-			Approvers:    nil,
-			MaxPlanAge:   0,
-			Groups:       nil,
-			Principals:   nil,
-			Owners:       nil, GroupNames: nil,
+			RefProtected: r.refProtected, Profiles: r.profiles,
+			Now:        nil,
+			NewID:      nil,
+			Log:        slog.New(slog.DiscardHandler),
+			Approvers:  nil,
+			MaxPlanAge: 0,
+			Groups:     nil,
+			Principals: nil,
+			Owners:     nil, GroupNames: nil,
 			Artifacts:  nil,
 			FreshGuard: freshstep.Guard{},
 		}
@@ -1962,6 +1972,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 		{name: "no decider", mutate: func(c *job.ServiceConfig) { c.Decider = nil }},
 		{name: "no authorizer", mutate: func(c *job.ServiceConfig) { c.Authorizer = nil }},
 		{name: "no gates", mutate: func(c *job.ServiceConfig) { c.Gates = nil }},
+		{name: "no profile port", mutate: func(c *job.ServiceConfig) { c.Profiles = nil }},
 		{name: "no fences", mutate: func(c *job.ServiceConfig) { c.Fences = nil }},
 		{name: "no denial auditor", mutate: func(c *job.ServiceConfig) { c.Denials = nil }},
 		{name: "no logger", mutate: func(c *job.ServiceConfig) { c.Log = nil }},

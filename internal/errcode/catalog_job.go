@@ -35,6 +35,9 @@ const (
 	JobPlanStale = "job.plan-stale"
 	// JobPolicyDenied means that the policy refuses the job.
 	JobPolicyDenied = "job.policy-denied"
+	// JobSecretsWithheld means that an attached profile covers the unit, and the
+	// code of the job is not a protected branch of the repository of the unit.
+	JobSecretsWithheld = "job.secrets-withheld"
 	// JobSelfApproval means that the person who started the job cannot approve it.
 	JobSelfApproval = "job.self-approval"
 	// JobSourceFilterUnavailable means that the source filter of the namespace
@@ -65,6 +68,10 @@ func jobSpecs() []Spec {
 		{JobPlanChanged, "the plan of the approval is not the stored plan"},
 		{JobPlanStale, "the stored plan is too old, or was redacted"},
 		{JobPolicyDenied, "the policy refuses the job"},
+		{
+			JobSecretsWithheld,
+			"a profile covers the unit, and the code is not a protected branch of the repository of the unit",
+		},
 		{JobSelfApproval, "the person who started the job cannot approve it"},
 		{
 			JobSourceFilterUnavailable,

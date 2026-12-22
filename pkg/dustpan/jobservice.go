@@ -79,8 +79,15 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 
 	readers := NewJobApprovalReaders(principalStoreOf(cfg))
 	owners := NewJobOwnerReaders(cfg.namespaceStore, facts, principalStoreOf(cfg))
+	planner := newJobPlanner(cfg)
+
+	profiles, err := newJobProfiles(svc, cfg, planner)
+	if err != nil {
+		return nil, err
+	}
+
 	svcCfg := job.ServiceConfig{
-		Store: cfg.jobStore, Units: jobUnits{facts: facts}, Planner: newJobPlanner(cfg),
+		Store: cfg.jobStore, Units: jobUnits{facts: facts}, Planner: planner, Profiles: profiles,
 		Executors: []job.Executor{executor}, Decider: decider,
 		// The access limits of the starter hold for the start action, as for a
 		// call of any route. The limits of the lock of the plan are evaluated

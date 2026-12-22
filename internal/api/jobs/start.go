@@ -247,6 +247,10 @@ func refusalReason(err error) (string, bool) {
 		return reason, true
 	}
 
+	if reason, ok := profileReason(err); ok {
+		return reason, true
+	}
+
 	switch {
 	case errors.Is(err, identity.ErrDenied):
 		return refusal.ReasonPolicy, true

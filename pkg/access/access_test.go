@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/identity/identitytest"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/stack"
@@ -1054,6 +1055,7 @@ func newRedactService(t *testing.T, f *fixture, unit identity.Object) *redactSer
 		Denials:      redactDenials{},
 		Freezes:      nil,
 		RefProtected: nil,
+		Profiles:     jobtest.NoProfiles{},
 		Switches:     nil,
 		Now:          nil,
 		NewID:        nil,
