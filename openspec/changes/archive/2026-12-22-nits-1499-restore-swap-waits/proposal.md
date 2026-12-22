@@ -10,11 +10,11 @@ An operator runs a restore on one installation. The swap of the restore can wait
 
 ## What main does
 
-The work of this change is on main. This version corrects the text to match main, and changes no code.
+The work of this change is on main. This version corrects the text to match main, and changes no code. It adds one test, which covers each later read of a past state.
 
 - The swap logs one warning after 500 ms of waiting. (`internal/store/postgres/maintenance_revocations.go`, func `newHolderWait`)
 - The unit page reads its labels with `array_agg` in the page statement. (`internal/store/postgres/inventory_query.go`, func `Store.QueryUnits`)
-- `StateAt` and `WorkspaceStateAt` map a conflict at begin and at each read with `readConflict`. (`internal/store/postgres/state_at.go` and `workspace_state_at.go`)
+- `StateAt` and `WorkspaceStateAt` map a conflict at begin and at each read with `readConflict`. (`internal/store/postgres/state_at.go` and `workspace_state_at.go`) The Pulumi Cloud-compatible API and the TFE-compatible API answer it with 503.
 - The high availability guide describes the wait and the warning. (`docs/guides/high-availability.md`)
 
 ## Differences between the first draft and main
@@ -24,10 +24,12 @@ The work of this change is on main. This version corrects the text to match main
 | The bound of new reads during a waiting swap is 500 ms, measured by the test. | The server measures the lock wait of each new read with a lock timeout. The change `swap-reads-lock-timeout-proof` replaced the client clock, because a stopped test process counted as lock wait. The live spec `server-restore` holds this rule. |
 | The bound test and the conflict test fail on main before the change. | Main already had both behaviors when the tests came, so the tests passed at once. The tests keep the behavior. |
 | The warning names the restore and the holder. | The warning holds a fixed text with no restore data. |
+| The server logs one warning for each holder (scenario "Retry logs once"). | The server logs one warning for each swap. A swap that rolls back and starts again is a new swap. |
+| The page returns the labels ordered by label key (scenario "Label order"). | The statement orders the keys and the values in the same way, so that they match. The server returns the labels as a map, which has no order. This version drops the scenario. |
 
 Out of scope:
 
-- Refusal of a new backup during a restore.
+- Refusal of a new backup during a restore. The issue #1511 stays open for its item 2.
 - A total maximum wait for the swap.
 - Change of the page shape or the filters of the inventory.
 
@@ -68,19 +70,12 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 none
 
-Each question below has a provisional answer by the PM decision rule (a benchmark, no persona upset or an escape hatch, not wrong after a step back). The owner reviews them on 14 Nov. No provisional answer changes the words of an owner decision.
-
-1. May a new backup be refused while a restore is in apply, given that ADR 280 decision 7 says the backup takes no lock and never waits?
-   - Options: Refuse new backups during restore apply with a NEW error code; Allow new backups and keep the visible swap wait.
-   - Provisional decision (owner review 14 Nov): Allow new backups and keep the visible swap wait.
-   - Reason: This follows the owner decision as written and needs no change to its words. The warning makes the wait visible. Benchmark: AWS: RDS refuses some operations during a database restore and names the blocker.
-   - Persona impact: An operator sees one warning in the log and uses restore cancel if the wait is too long. No backup is blocked by this change. Escape hatch: Restore cancel ends a stuck apply. A refused backup is retried after the restore ends.
-   - Owner-tagged ADRs involved: ADR 280 (their words do not change).
+Out of scope, and open in item 2 of #1511: may the server refuse a new backup while a restore is in its apply step? The lead decides it there. Main allows a new backup during a restore today.
 
 Questions considered and answered:
 
-- Does the swap need a total maximum wait? No. The restore waited for the export before #1499 too. The warning makes the wait visible. Restore cancel ends a stuck apply. The backup refusal stays an owner question.
+- Does the swap need a total maximum wait? No. The restore waited for the export before #1499 too. The warning makes the wait visible. Restore cancel ends a stuck apply. The question about the backup stays open in item 2 of #1511.
 - Does mapping StateAt conflicts through readConflict follow the 503 rule? Yes. ADR 280 decision 4 and ADR 298 decision 2 require 503 with Retry-After for store conflicts.
-- Does one-statement QueryUnits change the page contract? No. The page shape stays the same. Labels are ordered by label key and NULL reads as empty.
+- Does one-statement QueryUnits change the page contract? No. The page shape stays the same. A unit with no labels has an empty map. The labels have no order.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

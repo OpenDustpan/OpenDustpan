@@ -6,12 +6,12 @@
 
 - [x] 1.1 One warning after 500 ms, and none before. Check: `TestSwapWaitLogsOnce` and `TestSwapWaitThreshold`.
 - [x] 1.2 New reads do not wait for the long read while the swap waits. Check: `TestSwapNonQueueBound`. Main had the behavior before the test, so the test had no failure on main.
-- [x] 1.3 Labels of a unit page in one statement, with empty and ordered labels. Check: `TestQueryUnitsLabelsOneStatement`.
-- [x] 1.4 A conflict at begin and at a read maps to `ErrUnavailable`. Check: `TestStateAtConflictMapsUnavailable` and `TestStateAtReportsReadConflictAsUnavailable`. Main had the behavior before the test, so the test had no failure on main.
+- [x] 1.3 Labels of a unit page in one statement, with no labels and with labels. Check: `TestQueryUnitsLabelsOneStatement`.
+- [x] 1.4 A conflict at begin and at a read maps to `ErrUnavailable`. Check: `TestStateAtEachReadMapsConflict`, with one case for each read, `TestStateAtConflictMapsUnavailable` and `TestStateAtReportsReadConflictAsUnavailable`. Main had the behavior before the test, so the test had no failure on main.
 
 ## 2. Side effects
 
-- [x] 2.1 No request flow changes, so the round-trip budgets stay. This version changes no code.
+- [x] 2.1 No request flow changes, so the round-trip budgets stay. This version adds a test and changes no other code.
 
 ## 3. Definition of done
 

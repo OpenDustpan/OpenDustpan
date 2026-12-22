@@ -19,12 +19,12 @@ When a caller reads one page of units on PostgreSQL, the server SHALL read the u
 
 ### Requirement: Mapped snapshot conflicts
 
-When a read of a past state on PostgreSQL fails with SQLSTATE 40P01 or 40001, the store SHALL return `namespace.ErrUnavailable` with no driver text. The Pulumi Cloud-compatible API SHALL answer this error with 503 and `Retry-After`.
+When a read of a past state on PostgreSQL fails with SQLSTATE 40P01 or 40001, the store SHALL return `namespace.ErrUnavailable` with no driver text. The Pulumi Cloud-compatible API, for a past stack state, and the TFE-compatible API, for a past workspace state, SHALL answer this error with 503 and `Retry-After`.
 
 #### Scenario: Conflict at begin
 - **WHEN** the begin of the read of a past stack state or workspace state fails with 40P01 or 40001
 - **THEN** the store returns `namespace.ErrUnavailable`
 
 #### Scenario: Conflict at a read
-- **WHEN** a statement after the begin fails with 40P01 or 40001
+- **WHEN** any statement after the begin fails with 40P01 or 40001, also the read of the first state for a time before it
 - **THEN** the store returns `namespace.ErrUnavailable`
