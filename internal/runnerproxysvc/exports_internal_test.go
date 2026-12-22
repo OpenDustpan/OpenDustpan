@@ -2,6 +2,7 @@ package runnerproxysvc
 
 import (
 	"io"
+	"io/fs"
 	"net"
 	"time"
 
@@ -51,4 +52,10 @@ func NewSessionListenerForTest(l net.Listener, limit int) net.Listener {
 // slot, the credential and the idle limit idle.
 func NewIdleListenerForTest(l net.Listener, credential string, idle time.Duration) net.Listener {
 	return newSessionListener(l, sessionValue(credential), nil, 1, idle)
+}
+
+// ParentProblemForTest is the check of the mode and the owner of a parent of
+// the socket directory.
+func ParentProblemForTest(mode fs.FileMode, uid, self int) string {
+	return parentProblem(mode, uid, self)
 }

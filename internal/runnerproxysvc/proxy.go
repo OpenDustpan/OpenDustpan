@@ -176,9 +176,9 @@ func keepErr(err error) error { return err }
 // passes every byte to the core of the proxy. Each read goes through br, so
 // the bytes that the check peeked are not lost.
 //
-// Defense in depth: the sandbox route lets one claim reach its own proxy only;
+// Defense in depth: the sandbox of a claim gets the socket of its own proxy only;
 // this check stays so that a claim that reaches the proxy of a neighbor claim
-// gets no service. It does not rely on the route, on the isolation kind or on
+// gets no service. It does not rely on the socket, on the isolation kind or on
 // the secrecy of the proxy address.
 type sessionConn struct {
 	net.Conn
