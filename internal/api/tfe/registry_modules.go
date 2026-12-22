@@ -203,7 +203,7 @@ func (h *Handler) moduleFile(w http.ResponseWriter, r *http.Request, _ identity.
 	// The signature is checked before the store is read, so a request without a
 	// valid signature learns nothing about what exists.
 	if verifyErr := h.registry.verifySigned(ctx, r, signedKindModule, addr.fields(sum)...); verifyErr != nil {
-		h.refuseSigned(w, r, ns, verifyErr)
+		h.refuseSigned(w, r, verifyErr)
 
 		return
 	}

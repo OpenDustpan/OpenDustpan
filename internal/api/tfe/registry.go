@@ -345,11 +345,12 @@ func (h *Handler) registryNotFound(ctx context.Context, w http.ResponseWriter) {
 	h.writeRegistryError(ctx, w, http.StatusNotFound, notFoundDetail, errcode.RegistryNotFound)
 }
 
-// hostGateObject returns the object of the audit entry of the host check, which
-// runs before sign-in and reads no store: the namespace that the path names, or
-// the server for an ID and for a value that is not a name. An ID is never taken
+// unverifiedObject returns the object of the audit entry of a check that runs
+// before sign-in and reads no store, such as the host check and the check of a
+// signed file URL: the namespace that the path names, or the server for an ID and
+// for a value that is not a name. An ID is never taken
 // as a name, because a namespace can have it as its name.
-func hostGateObject(r *http.Request) identity.Object {
+func unverifiedObject(r *http.Request) identity.Object {
 	ns, err := namespace.ParseName(r.PathValue("namespace"))
 	if err != nil || addressID(r) != "" {
 		return identity.ServerObject()
@@ -388,7 +389,7 @@ func (h *Handler) enforceRegistry(route Route) http.HandlerFunc {
 		ctx := r.Context()
 
 		if !h.registry.hostAllowed(r) {
-			h.denyHost(w, r, hostGateObject(r))
+			h.denyHost(w, r, unverifiedObject(r))
 
 			return
 		}
@@ -401,20 +402,32 @@ func (h *Handler) enforceRegistry(route Route) http.HandlerFunc {
 		}
 
 		obj, err := route.Resolve(w, r)
-		if err != nil && !errors.Is(err, namespace.ErrInvalidName) {
-			h.registryServiceError(ctx, w, err)
+		if errors.Is(err, namespace.ErrInvalidName) {
+			h.registryNotFound(ctx, w)
 
 			return
 		}
 
-		if err != nil {
-			h.registryNotFound(ctx, w)
+		// An ID that no namespace has gets the same check as a namespace, on the
+		// installation: a caller without the action gets the denial and its audit
+		// entry, and so cannot learn which IDs exist.
+		unknown := errors.Is(err, namespace.ErrNotFound)
+		if unknown {
+			obj = identity.ServerObject()
+		} else if err != nil {
+			h.registryServiceError(ctx, w, err)
 
 			return
 		}
 
 		if authErr := h.registryAuthorize(ctx, r, route, p, obj); authErr != nil {
 			h.writeRegistryDenial(ctx, w, authErr)
+
+			return
+		}
+
+		if unknown {
+			h.registryNotFound(ctx, w)
 
 			return
 		}
@@ -473,7 +486,7 @@ func (h *Handler) writeRegistryDenial(ctx context.Context, w http.ResponseWriter
 func (h *Handler) enforceSigned(route Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !h.registry.hostAllowed(r) {
-			h.denyHost(w, r, hostGateObject(r))
+			h.denyHost(w, r, unverifiedObject(r))
 
 			return
 		}
@@ -804,7 +817,7 @@ func (h *Handler) registryFile(w http.ResponseWriter, r *http.Request, _ identit
 	// valid signature learns nothing about what exists.
 	file := registryFile{ns, name, version, sum}
 	if verifyErr := h.registry.verifySigned(ctx, r, signedKindProvider, file.fields()...); verifyErr != nil {
-		h.refuseSigned(w, r, ns, verifyErr)
+		h.refuseSigned(w, r, verifyErr)
 
 		return
 	}

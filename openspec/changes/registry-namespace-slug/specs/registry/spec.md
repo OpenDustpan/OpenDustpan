@@ -9,12 +9,16 @@ The install routes of the registry SHALL accept the namespace ID in the place of
 - **THEN** the answer is the answer of the same request under the namespace name
 
 #### Scenario: Unknown ID
-- **WHEN** a signed-in client requests an ID that no namespace has, also when a namespace has this value as its name
+- **WHEN** a client with `registry:read` on the installation requests an ID that no namespace has, also when a namespace has this value as its name
 - **THEN** the server answers 404 with the code `registry.not-found`
 
 #### Scenario: No grant on the namespace
 - **WHEN** a client without `registry:read` on the namespace requests its ID
 - **THEN** the server answers 403, the answer does not hold the name of the namespace, and one denied audit entry names the namespace
+
+#### Scenario: Unknown ID and no grant
+- **WHEN** a client without `registry:read` on the installation requests an ID that no namespace has
+- **THEN** the server gives the answer of a namespace that the client cannot read, 403 with the code `access.denied`, and writes one denied audit entry in the installation scope
 
 #### Scenario: The namespace read fails
 - **WHEN** the store cannot read the namespace of an ID

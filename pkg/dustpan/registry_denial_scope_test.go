@@ -1,6 +1,7 @@
 package dustpan_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -85,4 +86,65 @@ func registryDenials(t *testing.T, st *sqlite.Store, scope namespace.Name, subje
 	}
 
 	return n
+}
+
+// TestRegistryReadHidesUnknownNamespaces reads a namespace that exists and one
+// that does not. A caller without the action must get the same answer for both,
+// on the install routes by name and by ID as on the other routes of a namespace.
+func TestRegistryReadHidesUnknownNamespaces(t *testing.T) {
+	t.Parallel()
+
+	srv, st := discoveryServer(
+		t,
+		access.RoleViewer,
+		func(st *sqlite.Store) dustpan.Option { return dustpan.WithRegistry(st.Registry(), st.RegistryKeys()) },
+		func(st *sqlite.Store) dustpan.Option { return dustpan.WithIssuerStore(st.Issuer()) },
+		func(st *sqlite.Store) dustpan.Option {
+			return dustpan.WithIdempotencyStore(st.Idempotency(testWrapper(t)))
+		},
+	)
+	h := startedHandler(t, srv)
+
+	acme, err := st.GetNamespace(t.Context(), "acme")
+	if err != nil {
+		t.Fatalf("get namespace: %v", err)
+	}
+
+	read := func(token, path string) (int, string) {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+token)
+
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		return rec.Code, rec.Body.String()
+	}
+
+	const (
+		unknownID = "ns-bbbbbbbbbbbbbbbbbbbb"
+		providers = "https://dustpan.example/v1/providers/%s/payments/versions"
+		modules   = "https://dustpan.example/v1/modules/%s/vpc/aws/versions"
+	)
+
+	for _, tc := range []struct{ route, known, unknown string }{
+		{"/api/dustpan/v1/namespaces/%s/registry/keys", "acme", "missing"},
+		{"/api/dustpan/v1/namespaces/%s/units", "acme", "missing"},
+		{"/api/dustpan/v1/namespaces/%s/collections", "acme", "missing"},
+		{providers, "acme", "missing"},
+		{modules, "acme", "missing"},
+		{providers, acme.ID.String(), unknownID},
+		{modules, acme.ID.String(), unknownID},
+	} {
+		for subject, token := range map[string]string{"alice": discoveryAliceToken, "bob": discoveryBobToken} {
+			code, body := read(token, fmt.Sprintf(tc.route, tc.known))
+			if code != http.StatusForbidden {
+				t.Errorf("%s reads %s of %s = %d %s, want 403", subject, tc.route, tc.known, code, body)
+			}
+
+			if gotCode, got := read(token, fmt.Sprintf(tc.route, tc.unknown)); gotCode != code || got != body {
+				t.Errorf("%s reads %s of %s = %d %s, want the answer of %s: %d %s",
+					subject, tc.route, tc.unknown, gotCode, got, tc.known, code, body)
+			}
+		}
+	}
 }

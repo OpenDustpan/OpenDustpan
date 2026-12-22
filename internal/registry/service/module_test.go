@@ -104,12 +104,12 @@ func plainZip(t *testing.T) []byte {
 
 // moduleAddr returns the address of the module vpc/aws in ns.
 func moduleAddr(ns namespace.Name) registry.Address {
-	return moduleAt(ns, "vpc", "aws")
+	return moduleAt(ns, "aws")
 }
 
-// moduleAt returns the address of the module name/system in ns.
-func moduleAt(ns namespace.Name, name, system string) registry.Address {
-	return registry.Address{Namespace: ns, Kind: registry.KindModule, Name: name, System: system}
+// moduleAt returns the address of the module vpc/system in ns.
+func moduleAt(ns namespace.Name, system string) registry.Address {
+	return registry.Address{Namespace: ns, Kind: registry.KindModule, Name: "vpc", System: system}
 }
 
 // publishModule stages data and publishes it as vpc/aws version v in acme.
@@ -355,7 +355,7 @@ func TestOpenModuleFileRefusesAProviderAddress(t *testing.T) {
 		t.Fatalf("PublishModule: %v", err)
 	}
 
-	rel, err := e.svc.ModuleRelease(ctx, moduleAt(acme, "vpc", "aws"), "1.2.0", "")
+	rel, err := e.svc.ModuleRelease(ctx, moduleAt(acme, "aws"), "1.2.0", "")
 	if err != nil {
 		t.Fatalf("ModuleRelease: %v", err)
 	}
@@ -411,7 +411,7 @@ func (e *env) checkNothingKept(t *testing.T) {
 		t.Fatalf("a refusal wrote %d audit entries", len(e.store.audits))
 	}
 
-	_, err := e.svc.ModuleRelease(context.Background(), moduleAt(acme, "vpc", "aws"), "1.0.0", "")
+	_, err := e.svc.ModuleRelease(context.Background(), moduleAt(acme, "aws"), "1.0.0", "")
 	if !errors.Is(err, registry.ErrNotFound) {
 		t.Fatalf("ModuleRelease after a refusal = %v, want ErrNotFound", err)
 	}
@@ -550,21 +550,21 @@ func TestModuleReadsRefuseWhatIsNotPublished(t *testing.T) {
 		{
 			"unknown system",
 			func() error {
-				_, err := e.svc.ModuleRelease(ctx, moduleAt(acme, "vpc", "gcp"), "1.0.0", "")
+				_, err := e.svc.ModuleRelease(ctx, moduleAt(acme, "gcp"), "1.0.0", "")
 				return err
 			},
 		},
 		{
 			"unknown version",
 			func() error {
-				_, err := e.svc.ModuleRelease(ctx, moduleAt(acme, "vpc", "aws"), "2.0.0", "")
+				_, err := e.svc.ModuleRelease(ctx, moduleAt(acme, "aws"), "2.0.0", "")
 				return err
 			},
 		},
 		{
 			"another namespace",
 			func() error {
-				_, err := e.svc.ModuleRelease(ctx, moduleAt(beta, "vpc", "aws"), "1.0.0", "")
+				_, err := e.svc.ModuleRelease(ctx, moduleAt(beta, "aws"), "1.0.0", "")
 				return err
 			},
 		},

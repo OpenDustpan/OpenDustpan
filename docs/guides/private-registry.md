@@ -247,7 +247,8 @@ accept only the name.
 
 A value of `ns-` and 20 lowercase letters and digits is always an ID here,
 never a name. An ID that no namespace has gets 404 with the code
-`registry.not-found`. Run the command above to read the ID.
+`registry.not-found`, or 403 when the token cannot read the registry of each
+namespace. Run the command above to read the ID.
 The server refuses a new namespace with a name of this form.
 
 ## Install through the provider mirror

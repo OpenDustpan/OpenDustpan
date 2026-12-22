@@ -279,6 +279,11 @@ A request for a host other than the host of the public URL, a name outside the
 rule, a missing namespace, provider or version, and a release whose key the
 namespace removed all answer 404. The answer does not tell the causes apart.
 
+A caller without `registry:read` on the namespace gets 403 with the code
+`access.denied`. A name or an ID that no namespace has gives the same answer,
+unless the caller has `registry:read` on the installation. So the answer does
+not show which namespaces exist.
+
 ## Module registry protocol
 
 OpenTofu reads these routes. The service discovery document names them as

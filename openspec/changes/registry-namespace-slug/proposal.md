@@ -18,7 +18,7 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| The address holds an ID that no namespace has. | 404 with the code `registry.not-found`. | `curl .../api/server/namespaces` |
+| The address holds an ID that no namespace has. | 404 with the code `registry.not-found`, or 403 when the token has no `registry:read` on the installation. | `curl .../api/server/namespaces` |
 | The token has no `registry:read` on the namespace. | 403 with the code of the denial. | Ask the namespace administrator for the grant. |
 
 ## What Changes
@@ -71,5 +71,5 @@ none
 Questions considered and answered:
 
 - What if the name of a namespace has the form of an ID? The value is always an ID. The namespace is not served under that name, but it is served under its own ID. A fallback to the name would let one namespace take the address of another one. New names of this form are refused, and the lookup is safe without that refusal, because an old database can hold such a name.
-- Does the 404 of an unknown ID and the 403 of a known one show that an ID exists? Yes, to a signed-in caller who already holds the ID. The ID is random and it is not a secret. The answer does not hold the name.
+- Does the answer show that an ID exists? No, not to a caller without `registry:read` on the installation. An unknown ID and a known ID without a grant both answer 403, as the other routes of a namespace do for a name.
 - Does OpenTofu see two providers? Yes. The guide says to use one address in a configuration and in its state.

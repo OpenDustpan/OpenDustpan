@@ -320,3 +320,57 @@ func TestRegistryAddressWithNamespaceIDDenied(t *testing.T) {
 		}
 	}
 }
+
+// TestRegistryAddressWithUnknownIDDenied proves that a caller without the read
+// action gets the answer of a namespace that exists for an ID that no namespace
+// has, with one denied entry of the server.
+func TestRegistryAddressWithUnknownIDDenied(t *testing.T) {
+	t.Parallel()
+
+	denied := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionRegistryRead: true}}
+
+	for _, target := range protocolPaths() {
+		f := fixtureWithNamespaces(t, denied, acmeByID())
+
+		known, unknown := f.get(t, withNamespace(target, acmeID)), f.get(t, withNamespace(target, unknownID))
+		if unknown.Code != http.StatusForbidden || unknown.Code != known.Code ||
+			unknown.Body.String() != known.Body.String() {
+			t.Errorf("GET %s with an unknown ID and no grant = %d %s, want the answer of a known ID: %d %s",
+				target, unknown.Code, unknown.Body, known.Code, known.Body)
+		}
+
+		entries := auditEntries(f)
+		if len(entries) != 2 || entries[1].Object != identity.ServerObject().String() ||
+			entries[1].Outcome != audit.OutcomeDenied {
+			t.Errorf("GET %s wrote %+v, want a second denied entry for the server", target, entries)
+		}
+	}
+}
+
+// TestRegistryFileRefusalWithNamespaceID sends a file request with a bad
+// signature. The entry must not take an ID in the path as the name of a
+// namespace.
+func TestRegistryFileRefusalWithNamespaceID(t *testing.T) {
+	t.Parallel()
+
+	sum := strings.Repeat("a", 64)
+
+	for value, want := range map[string]identity.Object{
+		acmeID: identity.ServerObject(), "acme": identity.NamespaceObject("acme"),
+	} {
+		for _, target := range []string{
+			"/v1/providers/" + value + "/payments/1.0.0/files/" + sum,
+			"/v1/modules/" + value + "/vpc/aws/1.0.0/files/" + sum,
+		} {
+			f := fixtureWithNamespaces(t, allowAll(), acmeByID())
+
+			if rec := f.get(t, target); rec.Code != http.StatusForbidden {
+				t.Errorf("GET %s with no signature = %d %s, want 403", target, rec.Code, rec.Body)
+			}
+
+			if entries := auditEntries(f); len(entries) != 1 || entries[0].Object != want.String() {
+				t.Errorf("GET %s wrote %+v, want one entry for %q", target, entries, want.String())
+			}
+		}
+	}
+}

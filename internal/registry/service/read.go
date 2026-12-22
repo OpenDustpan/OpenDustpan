@@ -64,8 +64,10 @@ var ErrNamespaceMoved = fmt.Errorf(
 
 // checkNamespaceID checks that the namespace ns still has the ID id. An empty
 // id is an address with a name, which any namespace of this name serves. A
-// caller checks after its last read of the store: an ID never comes back, so a
-// match proves that each earlier read was of this namespace.
+// caller checks after its reads of the releases. A match shows that ns has the ID
+// now. It does not show who had the name before: a name that went to another
+// namespace and came back between two reads passes. No code gives a name away
+// today.
 func (s *Service) checkNamespaceID(ctx context.Context, ns namespace.Name, id namespace.ID) error {
 	if id == "" {
 		return nil
