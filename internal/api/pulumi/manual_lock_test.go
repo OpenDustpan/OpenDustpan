@@ -123,6 +123,7 @@ func TestUpdateStartMeetsAManualLock(t *testing.T) {
 				manual: manualLockHolder{
 					lock: lock,
 				},
+				jobs:      nil,
 				checker:   nil,
 				limit:     0,
 				cutoff:    0,

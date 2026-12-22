@@ -155,13 +155,13 @@ func planOf(kind stack.UpdateKind, dryRun bool) stack.Plan {
 func withManualLocks(t *testing.T, f updatesFixture, locks stack.ManualLocks) *stack.Updates {
 	t.Helper()
 
-	return withManualLocksAndStacks(t, f, locks, f.store)
+	return withManualLocksAndStacks(t, f, locks, stacktest.AnyJob{}, f.store)
 }
 
 // withManualLocksAndStacks returns the update service of f with the manual lock
-// port locks and the stack reads through stacks.
+// port locks, the job port jobs and the stack reads through stacks.
 func withManualLocksAndStacks(
-	t *testing.T, f updatesFixture, locks stack.ManualLocks, stacks stack.CheckpointStacks,
+	t *testing.T, f updatesFixture, locks stack.ManualLocks, jobs stack.JobWrites, stacks stack.CheckpointStacks,
 ) *stack.Updates {
 	t.Helper()
 
@@ -172,6 +172,7 @@ func withManualLocksAndStacks(
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        locks,
+		JobWrites:          jobs,
 		Updates:            f.store,
 		Tokens:             nil,
 		Checkpoints:        f.store,
@@ -487,6 +488,7 @@ func newStackService(t *testing.T, locks stack.ManualLocks, store stack.Store) (
 	svc, err := stack.NewService(stack.Config{
 		Store: store, Namespaces: namespaces, Now: func() time.Time { return now }, State: nil, Retention: 0,
 		ManualLocks: locks,
+		JobWrites:   nil,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
@@ -697,7 +699,7 @@ func runStartOnUnreadableStack(t *testing.T, locks *fakeManualLocks) (bool, erro
 
 	f := newUpdates(t)
 	stacks := unreadableCheckpointStacks{CheckpointStacks: f.store, err: errStackRead}
-	svc := withManualLocksAndStacks(t, f, locks, stacks)
+	svc := withManualLocksAndStacks(t, f, locks, nil, stacks)
 
 	u, err := svc.Create(t.Context(), f.ref, planOf(stack.KindUpdate, false))
 	if err != nil {

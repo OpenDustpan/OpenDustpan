@@ -993,6 +993,9 @@ pkg/source: HTTPSURL is not reachable
 pkg/stack/replayertest: Case is not reachable
 pkg/stack/stackhistorytest: Factory is not reachable
 pkg/stack/stackhistorytest: Store is not reachable
+pkg/stack/stacktest: AnyJob is not reachable
+pkg/stack/stacktest: JobWrite is not reachable
+pkg/stack/stacktest: JobWrites is not reachable
 pkg/stack/stacktest: Membership is not reachable
 pkg/stack/stacktest: OutputCiphertextsFactory is not reachable
 pkg/stack/stacktest: OutputCiphertextsHarness is not reachable
@@ -1013,6 +1016,7 @@ pkg/stack: CompletedCheckpoint is not reachable
 pkg/stack: Config is not reachable
 pkg/stack: DeltaInput is not reachable
 pkg/stack: EventBatch.Lease names internal/token.Digest
+pkg/stack: JobWrites is not reachable
 pkg/stack: JournalBatch is not reachable
 pkg/stack: JournalBatch.Lease names internal/token.Digest
 pkg/stack: JournalBatchRef is not reachable

@@ -144,6 +144,17 @@ No gate runs again. A phase that passed the apply decision writes under its
 lock, also while a cancel of the job runs. The TFE-compatible API gives an
 upload URL for a declared version. The upload does not read the job again.
 
+The same rule holds for a Pulumi stack. A phase that did not pass the apply
+decision can create, start and complete a preview. The server refuses the
+create and the start of an update, a refresh or a destroy, and it refuses a
+change of the stack tags. So such a phase gets no lease that writes a
+checkpoint.
+
+A job token acts as the person who started the job. So the server compares the
+job too: an `UNLOCK` of the HTTP backend with a job token releases only the
+lock that this job took. An `UNLOCK` of the lock of that person, or of another
+job of that person, is a force-unlock, and a job token cannot make one.
+
 The TFE-compatible API sends no lock ID, so the server stores the access token
 that took the lock. A job token has no stored token ID, so the server stores
 the ID of its job instead. Only that token or that job writes a state version
@@ -198,6 +209,12 @@ update, a refresh or a destroy) and a state version with no lock through the
 TFE-compatible API. They keep their earlier behavior. The
 `unchecked` list of the effective value names them (see
 [Check that the gates are on](#check-that-the-gates-are-on)).
+
+A phase that did not pass the apply decision can use only a fixed list of
+actions with its job token (see
+[Jobs and agents](../reference/code-rules.md#jobs-and-agents)). The server
+answers `403` with the code `access.denied` to each other action before it
+reads a gate.
 
 A write with the token of a job is refused with `403`, unless it is one of two
 writes. The first is the lock or lease of the plan of a phase that did not pass

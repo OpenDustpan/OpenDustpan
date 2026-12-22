@@ -430,13 +430,19 @@ func (h *Handler) createUpdate(
 		}
 	}
 
-	u, err := h.updates.Create(ctx, ref, stack.Plan{
+	plan := stack.Plan{
 		Kind: kind, DryRun: req.Options.DryRun, CreatedBy: p.Subject, RestoredFrom: 0,
 		// The commit is what the tool reported. It is never an authenticated
 		// claim, and no decision may trust it. The check at the boundary keeps
 		// a value that is not a commit ID out of the stored state.
 		GitHead: acceptedGitHead(req.Metadata.Environment[gitHeadKey]),
-	})
+	}
+
+	if plan.Mutates() && !h.guardJobWrite(w, r, p, obj) {
+		return
+	}
+
+	u, err := h.updates.Create(ctx, ref, plan)
 	if err != nil {
 		h.writeStateError(w, r, p, obj, err)
 
@@ -459,6 +465,10 @@ func (h *Handler) startUpdate(w http.ResponseWriter, r *http.Request, p identity
 
 	offer, ok := h.startOffer(w, r)
 	if !ok {
+		return
+	}
+
+	if !h.guardJobStart(w, r, p, obj, startTarget{ref: ref, id: id}) {
 		return
 	}
 

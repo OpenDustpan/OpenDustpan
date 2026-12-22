@@ -8,6 +8,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/stack"
 )
 
 // stateCheck says what a route writes: the action that the route needs and the
@@ -69,18 +70,76 @@ func (h *Handler) guardStateWrite(
 func (h *Handler) admitStateWrite(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, check stateCheck,
 ) (gate.RecordID, bool) {
-	ctx := r.Context()
-
 	// The facts of the group state stay not available: State is nil. The
 	// server gives no fact that it did not read.
-	out := h.admit.Admit(ctx, stategate.Write{
+	return h.answerOutcome(w, r, h.admit.Admit(r.Context(), stategate.Write{
 		Principal: p, Unit: obj, Operation: check.op, Action: check.action, Source: gate.SourceCLI,
 		State: nil, StateErr: nil,
-	}, func(ctx context.Context, reason string) {
+	}, h.refusalRecorder(r, p, obj, check.action)))
+}
+
+// startTarget names the update that a request starts.
+type startTarget struct {
+	ref stack.Ref
+	id  stack.UpdateID
+}
+
+// guardJobStart asks the state guard about the start of the update target when
+// a job token starts it and the update writes state. The kind comes from the
+// stored update, never from the request: the route of the start does not name
+// it. When it returns false, the answer is written.
+func (h *Handler) guardJobStart(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, target startTarget,
+) bool {
+	if p.JobID == "" && p.Credential != identity.CredentialJobToken {
+		return true
+	}
+
+	u, err := h.updates.Get(r.Context(), target.ref, target.id)
+	if err != nil {
+		h.writeStateError(w, r, p, obj, err)
+
+		return false
+	}
+
+	return !u.Mutates() || h.guardJobWrite(w, r, p, obj)
+}
+
+// guardJobWrite asks the state guard about an update that writes state. Only
+// the job model runs here: the gates of state.write do not check an update of
+// a person yet. It returns true when the update may go on. When it returns
+// false, the answer and the audit entry are written, as for guardStateWrite.
+//
+// Defense in depth: the stack service checks the job at the start of the update
+// too. This check does not rely on it.
+func (h *Handler) guardJobWrite(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) bool {
+	_, ok := h.answerOutcome(w, r, h.admit.AdmitUnderLock(r.Context(), stategate.Write{
+		Principal: p, Unit: obj, Operation: gate.OperationApply, Action: identity.ActionUnitWrite,
+		Source: gate.SourceCLI, State: nil, StateErr: nil,
+	}, h.refusalRecorder(r, p, obj, identity.ActionUnitWrite)))
+
+	return ok
+}
+
+// refusalRecorder returns the recorder of the denied entry of action on obj.
+func (h *Handler) refusalRecorder(
+	r *http.Request, p identity.Principal, obj identity.Object, action identity.Action,
+) stategate.Recorder {
+	return func(ctx context.Context, reason string) {
 		h.guard.Record(ctx, r, p, refusal.Denial{
-			Action: check.action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
+			Action: action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
 		})
-	})
+	}
+}
+
+// answerOutcome writes the answer of a refused write. It returns the ID of the
+// decision record of an allowed write, and whether the write may go on.
+func (h *Handler) answerOutcome(
+	w http.ResponseWriter, r *http.Request, out stategate.Outcome,
+) (gate.RecordID, bool) {
+	ctx := r.Context()
 
 	switch {
 	case out.Allowed:

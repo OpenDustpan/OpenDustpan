@@ -353,6 +353,16 @@ wrapper cannot upload while a runner applies a change. The server answers
 records `unit:write` with outcome `denied` in the audit log.
 
 
+<!-- code-rule: identity.ErrJobTokenPhase -->
+- The token of a job whose phase did not pass the apply decision can use only
+  these actions on the unit of the job: `unit:read`, `unit:read-outputs`,
+  `unit:read-secrets`, `unit:read-access`, `unit:decrypt`, `unit:write`,
+  `job:read`, `job:read-logs` and `job:read-plans`. No grant of the person who
+  started the job adds an action. The action `unit:write` is for the lock of
+  the plan, or for the lease of a Pulumi preview: the server refuses each
+  state write of such a phase. The reason: a plan runs code of the unit before
+  a person approves a change. The server answers 403 with the code
+  `access.denied` and writes an audit entry with the outcome `denied`.
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the
   phase sets `allowSelf`. This also covers a person who approves a job that

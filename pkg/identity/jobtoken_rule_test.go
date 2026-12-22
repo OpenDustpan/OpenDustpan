@@ -3,6 +3,8 @@ package identity_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -74,7 +76,7 @@ func (a *allowingAuthorizer) ListObjects(
 func unitOfJob(t *testing.T, obj identity.Object) identity.JobUnit {
 	t.Helper()
 
-	unit, err := identity.NewJobUnit(obj)
+	unit, err := identity.NewJobUnit(obj, true)
 	if err != nil {
 		t.Fatalf("unit of a job: %v", err)
 	}
@@ -293,6 +295,87 @@ func TestJobTokenRuleOtherUnitError(t *testing.T) {
 
 	if len(next.seen) != 0 {
 		t.Errorf("the next authorizer was asked %d times, want 0", len(next.seen))
+	}
+}
+
+// planActionsWanted are the actions of a token of a plan phase, written by hand
+// so that a change of the list of the rule fails the test.
+func planActionsWanted() []identity.Action {
+	return []identity.Action{
+		"unit:read", "unit:read-outputs", "unit:read-secrets", "unit:read-access", "unit:decrypt",
+		"unit:write", "job:read", "job:read-logs", "job:read-plans",
+	}
+}
+
+// TestJobTokenRulePlanPhase asks the rule for each action of the project on the
+// unit of the job, and for an action that does not exist, with a next
+// authorizer that allows everything. A token of a phase that did not pass the
+// apply decision gets the listed actions only, in Authorize and in
+// ListObjects. A token of a later phase gets the answer of the next
+// authorizer. It fails when the rule stops reading the phase and when the list
+// changes.
+func TestJobTokenRulePlanPhase(t *testing.T) {
+	t.Parallel()
+
+	unit := jobUnitObject(t, "acme", "web/prod", "unt-1")
+
+	for _, passed := range []bool{false, true} {
+		for _, action := range append(identity.Actions(), "unit:not-an-action") {
+			t.Run(fmt.Sprintf("%s/passed apply %t", action, passed), func(t *testing.T) {
+				t.Parallel()
+
+				job, err := identity.NewJobUnit(unit, passed)
+				if err != nil {
+					t.Fatalf("unit of the job: %v", err)
+				}
+
+				next := &allowingAuthorizer{seen: nil, scope: unitScope(unit), err: nil}
+				rule := identity.JobTokenRule{
+					Next:    next,
+					Units:   &fakeJobUnits{units: map[string]identity.JobUnit{"job-1": job}, err: nil, reads: nil},
+					UnitIDs: nil,
+				}
+
+				if passed || slices.Contains(planActionsWanted(), action) {
+					checkActionAllowed(t, rule, action, unit)
+				} else {
+					checkActionRefused(t, rule, action, unit)
+				}
+			})
+		}
+	}
+}
+
+// checkActionAllowed fails t unless rule allows action on unit and lists unit
+// for it.
+func checkActionAllowed(t *testing.T, rule identity.JobTokenRule, action identity.Action, unit identity.Object) {
+	t.Helper()
+
+	if err := rule.Authorize(t.Context(), jobToken(), action, unit); err != nil {
+		t.Errorf("Authorize = %v, want allowed", err)
+	}
+
+	scope, err := rule.ListObjects(t.Context(), jobToken(), action)
+	if err != nil || len(scope.Units) != 1 {
+		t.Errorf("ListObjects = %d units, %v, want 1", len(scope.Units), err)
+	}
+}
+
+// checkActionRefused fails t unless rule refuses action on unit for the phase of
+// the job and lists no unit for it.
+func checkActionRefused(t *testing.T, rule identity.JobTokenRule, action identity.Action, unit identity.Object) {
+	t.Helper()
+
+	err := rule.Authorize(t.Context(), jobToken(), action, unit)
+
+	var denied *identity.DeniedError
+	if !errors.Is(err, identity.ErrJobTokenPhase) || !errors.Is(err, identity.ErrDenied) || !errors.As(err, &denied) {
+		t.Errorf("Authorize = %v, want ErrJobTokenPhase with the denial", err)
+	}
+
+	scope, err := rule.ListObjects(t.Context(), jobToken(), action)
+	if err != nil || len(scope.Units) != 0 {
+		t.Errorf("ListObjects = %d units, %v, want 0", len(scope.Units), err)
 	}
 }
 

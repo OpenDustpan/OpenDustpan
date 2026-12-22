@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -771,9 +772,34 @@ func TestJobTokenStateGatePlanOnly(t *testing.T) {
 			tc.prep(t, env)
 
 			status, body := env.send(t, env.token, tc.req(t, env))
+
+			// The rule of job tokens refuses these routes before the guard: a
+			// plan phase does not get their action.
+			if refusedByTheRule(tc.name) {
+				if status != http.StatusForbidden || strings.Contains(body, gateDeniedCode) {
+					t.Fatalf("status %d, body %s, want the 403 of the rule", status, body)
+				}
+
+				// The force-unlock of the HTTP backend asks the grants with no
+				// action of a route, so its answer names no phase.
+				if tc.name != "opentofu force unlock" && !strings.Contains(body, identity.JobTokenPhaseText) {
+					t.Fatalf("body %s, want the text that names the phase", body)
+				}
+
+				return
+			}
+
 			checkGateAnswer(t, status, body, tc.planOnly)
 		})
 	}
+}
+
+// refusedByTheRule reports whether the route needs an action that a job token
+// does not get before the apply phase.
+func refusedByTheRule(name string) bool {
+	return slices.Contains([]string{
+		"opentofu force unlock", "tfe force unlock", "tfe delete", "pulumi delete", "pulumi rename",
+	}, name)
 }
 
 // TestJobTokenStateGateApplyPhase proves that the job token of a job in its

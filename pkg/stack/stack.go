@@ -362,6 +362,10 @@ type Config struct {
 	// ManualLocks refuses the delete and the rename of a stack that a manual
 	// lock covers. A nil port refuses nothing.
 	ManualLocks ManualLocks
+	// JobWrites answers whether the job of a job token may change the tags of
+	// a stack. Nil refuses each change that names a job with WithJob: the
+	// service fails closed. A change that names no job never asks it.
+	JobWrites JobWrites
 }
 
 // Service implements the stack use cases.
@@ -372,6 +376,7 @@ type Service struct {
 	state      LatestState
 	retention  time.Duration
 	manual     ManualLocks
+	jobWrites  JobWrites
 }
 
 // NewService returns a Service. Store and Namespaces are required; Now defaults to time.Now.
@@ -396,7 +401,7 @@ func NewService(cfg Config) (*Service, error) {
 
 	return &Service{
 		store: cfg.Store, namespaces: cfg.Namespaces, now: now,
-		state: cfg.State, retention: retention, manual: cfg.ManualLocks,
+		state: cfg.State, retention: retention, manual: cfg.ManualLocks, jobWrites: cfg.JobWrites,
 	}, nil
 }
 
@@ -693,6 +698,7 @@ func (s *Service) PurgeExpired(
 // failover version and only allowed in its primary installation. The update
 // and the audit entry e, stamped with the time of the update, commit together
 // or not at all. The entry names the tag keys that changed, never their values.
+// It returns ErrJobWrite when ctx names a job that may not write the stack.
 func (s *Service) UpdateTags(
 	ctx context.Context, ref Ref, tags map[string]string, e audit.Entry,
 ) (Stack, error) {
@@ -703,6 +709,10 @@ func (s *Service) UpdateTags(
 	ns, err := s.namespaces.WritableHere(ctx, ref.Namespace)
 	if err != nil {
 		return Stack{}, fmt.Errorf("update tags of %s: %w", ref, err)
+	}
+
+	if jobErr := refuseJobWrite(ctx, s.jobWrites, s.store, ref, JobFrom(ctx)); jobErr != nil {
+		return Stack{}, fmt.Errorf("update tags of %s: %w", ref, jobErr)
 	}
 
 	now := s.now().UTC()

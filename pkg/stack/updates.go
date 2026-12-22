@@ -2,6 +2,7 @@ package stack
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/md5" //nolint:gosec // The backup manifest records MD5 of stored bytes, for integrity, not security.
@@ -278,6 +279,10 @@ type UpdatesConfig struct {
 	// ManualLocks refuses the start of a mutating update on a stack that a
 	// manual lock covers. Nil turns the check off.
 	ManualLocks ManualLocks
+	// JobWrites answers whether the job of a job token may write the state of
+	// a stack. Nil refuses the start of each mutating update that names a job:
+	// the service fails closed. A start that names no job never asks it.
+	JobWrites JobWrites
 	// Sealer creates the item key of each update and seals the payload of
 	// each event of the update with it. Required: no event is stored as the
 	// CLI sent it.
@@ -342,6 +347,7 @@ type Updates struct {
 	journal        *JournalEntries
 	replayer       JournalReplayer
 	manual         ManualLocks
+	jobWrites      JobWrites
 	guard          blobguard.Leases
 	onDeleteWait   blobguard.WaitCounter
 	sealer         secret.ItemSealer
@@ -419,6 +425,7 @@ func buildUpdates(cfg *UpdatesConfig, access blobAccess) *Updates {
 		journal:        cfg.Journal,
 		replayer:       cfg.Replayer,
 		manual:         cfg.ManualLocks,
+		jobWrites:      cfg.JobWrites,
 		guard:          cfg.BlobGuard,
 		onDeleteWait:   cfg.OnDeleteWait,
 		sealer:         cfg.Sealer,
@@ -619,6 +626,10 @@ func (s *Updates) StartBy(
 	// one request, the same as a job phase that started before the lock. The
 	// update that started keeps running, and the next start meets the lock.
 	if u.Mutates() {
+		if jobErr := refuseJobWrite(ctx, s.jobWrites, s.stacks, ref, cmp.Or(by.JobID, JobFrom(ctx))); jobErr != nil {
+			return Started{}, fmt.Errorf("start update %s of %s: %w", id, ref, jobErr)
+		}
+
 		if lockErr := s.checkManualLock(ctx, ref, by.JobID); lockErr != nil {
 			return Started{}, lockErr
 		}

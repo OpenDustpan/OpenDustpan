@@ -50,6 +50,15 @@ func (r *tagRecorder) count() int {
 func tagService(t *testing.T, at time.Time) (*stack.Service, *tagRecorder, stack.Ref) {
 	t.Helper()
 
+	return tagServiceWithJobs(t, at, nil)
+}
+
+// tagServiceWithJobs is tagService with the job port jobs.
+func tagServiceWithJobs(
+	t *testing.T, at time.Time, jobs stack.JobWrites,
+) (*stack.Service, *tagRecorder, stack.Ref) {
+	t.Helper()
+
 	inner := wrapCrashSQL(t, nil)
 
 	ns := namespace.Namespace{
@@ -69,7 +78,7 @@ func tagService(t *testing.T, at time.Time) (*stack.Service, *tagRecorder, stack
 
 	svc, err := stack.NewService(stack.Config{
 		Store: rec, Namespaces: namespaces, Now: func() time.Time { return at }, State: nil,
-		Retention: 0, ManualLocks: nil,
+		Retention: 0, ManualLocks: nil, JobWrites: jobs,
 	})
 	if err != nil {
 		t.Fatalf("stack service: %v", err)

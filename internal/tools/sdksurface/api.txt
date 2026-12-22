@@ -962,6 +962,7 @@ const pkg/identity.CredentialSession pkg/identity.Credential = "session"
 const pkg/identity.CredentialTrustToken pkg/identity.Credential = "trust-token"
 const pkg/identity.JobTokenEndedText untyped string = "job token ended. Read the job state."
 const pkg/identity.JobTokenOtherUnitText untyped string = "job token is for one unit only. Read the job to see its unit."
+const pkg/identity.JobTokenPhaseText untyped string = "job token may not do this: the phase of the job did not pass the apply decision. Read the job to see its phase."
 const pkg/identity.KindAgent pkg/identity.Kind = "agent"
 const pkg/identity.KindPerson pkg/identity.Kind = "person"
 const pkg/identity.KindService pkg/identity.Kind = "service"
@@ -2908,6 +2909,7 @@ func (*pkg/job.FrozenError).Unwrap() error
 func (*pkg/job.GateError).Error() string
 func (*pkg/job.GateError).Unwrap() error
 func (*pkg/job.Job).ClosedBy(v pkg/job.StateVersion) bool
+func (*pkg/job.Job).PassedApply() bool
 func (*pkg/job.LogCapError).Error() string
 func (*pkg/job.LogCapError).Is(target error) bool
 func (*pkg/job.LogCaps).PlanChunk(j *pkg/job.Job, k pkg/job.StepKey, c pkg/job.ChunkReserve, newLog *pkg/job.LogRef, lookup func(version string, seq int) (pkg/job.ChunkRow, bool, error)) (pkg/job.ChunkPlan, error)
@@ -3771,6 +3773,7 @@ func (pkg/identity.JobTokenRule).Authorize(ctx context.Context, p pkg/identity.P
 func (pkg/identity.JobTokenRule).ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/identity.Scope, error)
 func (pkg/identity.JobTokenRule).ScopeExact() bool
 func (pkg/identity.JobUnit).Object() pkg/identity.Object
+func (pkg/identity.JobUnit).PassedApply() bool
 func (pkg/identity.JobUnit).UnitID() string
 func (pkg/identity.Kind).Known() bool
 func (pkg/identity.NamespaceServiceRule).Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
@@ -4123,6 +4126,7 @@ func (pkg/stack.Name).String() string
 func (pkg/stack.PageQuery).PageLimit() int
 func (pkg/stack.PageQuery).Ranges() []pkg/stack.NamespaceRange
 func (pkg/stack.Placement).Complete(ns pkg/namespace.Name) bool
+func (pkg/stack.Plan).Mutates() bool
 func (pkg/stack.ProjectName).String() string
 func (pkg/stack.Ref).String() string
 func (pkg/stack.SelectedState).VersionLabel() string
@@ -4131,6 +4135,8 @@ func (pkg/stack.Update).Origin() pkg/identity.StateOrigin
 func (pkg/stack.UpdateID).String() string
 func (pkg/stack.UpdateKey).RefFor(ns pkg/namespace.Name, stackID pkg/stack.ID, id pkg/stack.UpdateID) (pkg/secret.ItemRef, error)
 func (pkg/stack.UpdateStatus).Terminal() bool
+func (pkg/stack/stacktest.AnyJob).CheckStateWrite(context.Context, string, pkg/stack.ID) error
+func (pkg/stack/stacktest.JobWrites).CheckStateWrite(_ context.Context, jobID string, id pkg/stack.ID) error
 func (pkg/stack/stacktest.Membership).CollectionOf(context.Context, pkg/stack.Ref) (string, bool, error)
 func (pkg/store/storetest.DriftBackend).FixtureCheck(t *testing.T, u pkg/graph.Unit, address string) pkg/drift.Result
 func (pkg/store/storetest.StateMaintenance).EnterWith(ctx context.Context, opts pkg/maintenance.EnterOptions) (pkg/maintenance.EnterResult, error)
@@ -4735,11 +4741,12 @@ func pkg/identity.CollectionObject(ns pkg/namespace.Name, name string) pkg/ident
 func pkg/identity.Every(except ...pkg/namespace.Name) pkg/identity.Scope
 func pkg/identity.HasExactScope(a pkg/identity.Authorizer) bool
 func pkg/identity.IsNamespaceServiceSubject(subject string) bool
+func pkg/identity.JobTokenPlanActions() []pkg/identity.Action
 func pkg/identity.Kinds() []pkg/identity.Kind
 func pkg/identity.NamespaceObject(ns pkg/namespace.Name) pkg/identity.Object
 func pkg/identity.NamespaceServiceOf(subject string) (pkg/namespace.Name, bool)
 func pkg/identity.NamespaceServiceSubject(ns pkg/namespace.Name) string
-func pkg/identity.NewJobUnit(obj pkg/identity.Object) (pkg/identity.JobUnit, error)
+func pkg/identity.NewJobUnit(obj pkg/identity.Object, passedApply bool) (pkg/identity.JobUnit, error)
 func pkg/identity.NewStaticToken(subject string, token string) (*pkg/identity.StaticToken, error)
 func pkg/identity.NewStaticTokens(tokens ...string) (*pkg/identity.StaticTokens, error)
 func pkg/identity.ParseObject(s string) (pkg/identity.Object, error)
@@ -5488,6 +5495,7 @@ func pkg/stack.CursorOf(st pkg/stack.Stack) pkg/stack.PageCursor
 func pkg/stack.DiffStates(ctx context.Context, from []byte, to []byte, cursor string, limit int) (pkg/stack.StateDiff, error)
 func pkg/stack.EmptyGuard() pkg/stack.DeleteGuard
 func pkg/stack.EscapePointerToken(s string) string
+func pkg/stack.JobFrom(ctx context.Context) string
 func pkg/stack.KnownOperationIDs(stored []string) ([]int64, error)
 func pkg/stack.ListPage(ctx context.Context, list func(context.Context, pkg/stack.Filter) ([]pkg/stack.Stack, error), q pkg/stack.PageQuery) ([]pkg/stack.Stack, error)
 func pkg/stack.ListStateResources(ctx context.Context, current []byte, previous []byte, q pkg/stack.StateListQuery) (pkg/stack.StatePage, error)
@@ -5522,6 +5530,7 @@ func pkg/stack.TagChanges(old map[string]string, next map[string]string) []pkg/a
 func pkg/stack.TooLargeMessage(err error) (string, bool)
 func pkg/stack.UpdateItem(ns pkg/namespace.Name, stackID pkg/stack.ID, id pkg/stack.UpdateID) (pkg/secret.ItemRef, error)
 func pkg/stack.ValidCLIVersion(s string) bool
+func pkg/stack.WithJob(ctx context.Context, jobID string) context.Context
 func pkg/stack/batchreadertest.Run(t *testing.T, r pkg/stack.BatchReader)
 func pkg/stack/replayertest.Equal(t *testing.T, what string, got []byte, want []byte)
 func pkg/stack/replayertest.LoadCorpus(t *testing.T, corpus io/fs.FS) []pkg/stack/replayertest.Case
@@ -5533,6 +5542,7 @@ func pkg/stack/stacktest.CheckpointSweepPrincipal(tb testing.TB) pkg/identity.Pr
 func pkg/stack/stacktest.NewRefusals() *pkg/stack/stacktest.Refusals
 func pkg/stack/stacktest.OutputCiphertextsCaseNames() []string
 func pkg/stack/stacktest.PlacedAll() pkg/stack/stacktest.Membership
+func pkg/stack/stacktest.RunJobWritesSuite(t *testing.T, newPort func(t *testing.T, j pkg/stack/stacktest.JobWrite) pkg/stack.JobWrites)
 func pkg/stack/stacktest.RunOutputCiphertexts(t *testing.T, newHarness pkg/stack/stacktest.OutputCiphertextsFactory)
 func pkg/store/storetest.AddPortableRows(t *testing.T, files map[string][]byte, descs []pkg/backup.PortableFile, sum pkg/backup.Summary, table string, rows ...map[string]any) (map[string][]byte, []pkg/backup.PortableFile, pkg/backup.Summary)
 func pkg/store/storetest.BenchLimitGroups(b *testing.B, s pkg/store/storetest.LimitGroupsBenchStore)
@@ -7691,7 +7701,7 @@ type pkg/stack.CheckpointStacks interface{GetStack(ctx context.Context, ref pkg/
 type pkg/stack.CheckpointStore interface{CheckpointByUpdate(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID) (pkg/stack.Checkpoint, error); DropSupersededMark(ctx context.Context, stackID pkg/stack.ID, key pkg/blob.Key) (keep bool, err error); PutCheckpoint(ctx context.Context, cp pkg/stack.Checkpoint, fence pkg/namespace.Fence) (known bool, err error); ReferencedBlobKeys(ctx context.Context, stackID pkg/stack.ID) ([]pkg/blob.Key, error); SupersededBlobs(ctx context.Context, stackID pkg/stack.ID) ([]pkg/stack.SupersededBlob, error); SupersededMarks(ctx context.Context, after pkg/stack.SupersededCursor, olderThan time.Time, limit int) ([]pkg/stack.SupersededMark, error); pkg/stack.CheckpointReader}
 type pkg/stack.CollectionMembership struct{}
 type pkg/stack.CompletedCheckpoint struct{}
-type pkg/stack.Config struct{Store pkg/stack.Store; Namespaces *pkg/namespace.Service; Now func() time.Time; State pkg/stack.LatestState; Retention time.Duration; ManualLocks pkg/stack.ManualLocks}
+type pkg/stack.Config struct{Store pkg/stack.Store; Namespaces *pkg/namespace.Service; Now func() time.Time; State pkg/stack.LatestState; Retention time.Duration; ManualLocks pkg/stack.ManualLocks; JobWrites pkg/stack.JobWrites}
 type pkg/stack.DeleteGuard struct{UpdateID pkg/stack.UpdateID; Digest [32]byte; HasCheckpoint bool; HasResources bool}
 type pkg/stack.DeletedStore interface{PurgeStack(ctx context.Context, id pkg/stack.ID, fence pkg/namespace.Fence, dueBy time.Time, e pkg/audit.Entry) error; RestoreStack(ctx context.Context, id pkg/stack.ID, newName pkg/stack.Name, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/stack.Ref, error)}
 type pkg/stack.DeltaInput struct{SchemaVersion int; Sequence int64; Hash string; Delta []byte}
@@ -7700,6 +7710,7 @@ type pkg/stack.EventBatch struct{Events []pkg/stack.Event; Ref pkg/stack.Ref; Up
 type pkg/stack.EventStore interface{AppendEvents(ctx context.Context, batch pkg/stack.EventBatch, fence pkg/namespace.Fence) error; ListEvents(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, after int64, limit int) ([]pkg/stack.Event, error)}
 type pkg/stack.Filter struct{Namespace pkg/namespace.Name; Project pkg/stack.ProjectName}
 type pkg/stack.ID string
+type pkg/stack.JobWrites interface{CheckStateWrite(ctx context.Context, jobID string, id pkg/stack.ID) error}
 type pkg/stack.JournalBatch struct{Ref pkg/stack.Ref; Namespace pkg/namespace.ID; StackID pkg/stack.ID; Update pkg/stack.UpdateID; Lease internal/token.Digest; Content []byte; Version int; StartedAt time.Time}
 type pkg/stack.JournalBatchRef struct{Key pkg/blob.Key; SHA256 [32]byte; Size int64}
 type pkg/stack.JournalEntries struct{}
@@ -7767,11 +7778,14 @@ type pkg/stack.UpdateKind string
 type pkg/stack.UpdateStatus string
 type pkg/stack.UpdateStore interface{ActiveUpdate(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Update, error); ActiveUpdatesInNamespace(ctx context.Context, ns pkg/namespace.Name) ([]pkg/stack.Update, error); CreateUpdate(ctx context.Context, u pkg/stack.Update, key pkg/stack.UpdateKey, fence pkg/namespace.Fence) error; GetUpdate(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID) (pkg/stack.Update, error); ListUpdates(ctx context.Context, ref pkg/stack.Ref, page pkg/stack.Page) ([]pkg/stack.Update, error); SaveUpdate(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence) error; SaveUpdateWithEntry(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence, e pkg/audit.Entry) error; StartUpdate(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence) (pkg/stack.Update, error)}
 type pkg/stack.Updates struct{}
-type pkg/stack.UpdatesConfig struct{Updates pkg/stack.UpdateStore; Membership pkg/stack.Membership; Checkpoints pkg/stack.CheckpointStore; Events pkg/stack.EventStore; Namespaces *pkg/namespace.Service; Tokens pkg/stack.TokenChecker; Stacks pkg/stack.CheckpointStacks; Blobs pkg/blob.Store; Refusals internal/scopeaudit.Recorder; Now func() time.Time; Logger *log/slog.Logger; MaxCheckpointBytes int; Journal *pkg/stack.JournalEntries; Replayer pkg/stack.JournalReplayer; ManualLocks pkg/stack.ManualLocks; Sealer pkg/secret.ItemSealer; BlobGuard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; CheckpointSweep pkg/stack.SweepAccess; SupersededGrace func(ctx context.Context) (time.Duration, error)}
+type pkg/stack.UpdatesConfig struct{Updates pkg/stack.UpdateStore; Membership pkg/stack.Membership; Checkpoints pkg/stack.CheckpointStore; Events pkg/stack.EventStore; Namespaces *pkg/namespace.Service; Tokens pkg/stack.TokenChecker; Stacks pkg/stack.CheckpointStacks; Blobs pkg/blob.Store; Refusals internal/scopeaudit.Recorder; Now func() time.Time; Logger *log/slog.Logger; MaxCheckpointBytes int; Journal *pkg/stack.JournalEntries; Replayer pkg/stack.JournalReplayer; ManualLocks pkg/stack.ManualLocks; JobWrites pkg/stack.JobWrites; Sealer pkg/secret.ItemSealer; BlobGuard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; CheckpointSweep pkg/stack.SweepAccess; SupersededGrace func(ctx context.Context) (time.Duration, error)}
 type pkg/stack.VersionBlame struct{Stack pkg/stack.ID; Changes []pkg/stack.ResourceChange; Version int}
 type pkg/stack/replayertest.Case struct{Name string; Base []byte; Batches [][]byte; Export []byte}
 type pkg/stack/stackhistorytest.Factory func(t *testing.T) pkg/stack/stackhistorytest.Store
 type pkg/stack/stackhistorytest.Store interface{pkg/namespace.Store; pkg/stack.BlameStore}
+type pkg/stack/stacktest.AnyJob struct{}
+type pkg/stack/stacktest.JobWrite struct{ID string; Holds pkg/stack.ID; PassedApply bool; Ended bool; Canceling bool}
+type pkg/stack/stacktest.JobWrites []pkg/stack/stacktest.JobWrite
 type pkg/stack/stacktest.Membership struct{Err error; Collection string; Found bool}
 type pkg/stack/stacktest.OutputCiphertextsFactory func(t *testing.T) pkg/stack/stacktest.OutputCiphertextsHarness
 type pkg/stack/stacktest.OutputCiphertextsHarness struct{Port pkg/stack.OutputCiphertexts; Save func(t *testing.T, ref pkg/stack.Ref, deployment []byte)}
@@ -8424,6 +8438,7 @@ var pkg/identity.ErrInvalidObject error
 var pkg/identity.ErrJobNotFound error
 var pkg/identity.ErrJobTokenEnded error
 var pkg/identity.ErrJobTokenOtherUnit error
+var pkg/identity.ErrJobTokenPhase error
 var pkg/identity.ErrRateLimited error
 var pkg/identity.ErrUnauthenticated error
 var pkg/identity.ErrWeakToken error
@@ -8921,6 +8936,7 @@ var pkg/stack.ErrInvalidTags error
 var pkg/stack.ErrInvalidUpdate error
 var pkg/stack.ErrInvalidUpdateKey error
 var pkg/stack.ErrItemKeyUnavailable error
+var pkg/stack.ErrJobWrite error
 var pkg/stack.ErrJournalBatch error
 var pkg/stack.ErrJournalBuildTimeout error
 var pkg/stack.ErrJournalConflict error

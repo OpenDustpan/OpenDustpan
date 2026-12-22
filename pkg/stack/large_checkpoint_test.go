@@ -98,6 +98,7 @@ func openLargeCheckpointFixture(t *testing.T) *largeCheckpointFixture {
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Updates:            store,
 		Tokens:             nil,
 		Checkpoints:        store,

@@ -937,6 +937,12 @@ func (h *Handler) updateStackTags(
 		return
 	}
 
+	// The tags are part of the record of the stack, so a job meets the job model
+	// here as for a state write.
+	if !h.guardJobWrite(w, r, p, obj) {
+		return
+	}
+
 	entry := changeEntry(changeAudit{
 		request:   r,
 		principal: p,
@@ -945,7 +951,7 @@ func (h *Handler) updateStackTags(
 	})
 
 	if _, err := h.stacks.UpdateTags(ctx, ref, tags, entry); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeStateError(w, r, p, obj, err)
 
 		return
 	}
@@ -1360,6 +1366,8 @@ func classifyAuth(err error) (failure, bool) {
 		return coded(http.StatusForbidden, err.Error(), errcode.UpdateConsoleSession), true
 	case errors.Is(err, errSessionSecrets):
 		return coded(http.StatusForbidden, err.Error(), errcode.SecretConsoleSession), true
+	case errors.Is(err, identity.ErrJobTokenPhase):
+		return coded(http.StatusForbidden, identity.JobTokenPhaseText, errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrDenied):
 		return coded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
 	}

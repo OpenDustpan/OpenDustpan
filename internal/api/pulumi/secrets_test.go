@@ -358,6 +358,7 @@ func buildSecretFixture(
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
+			JobWrites:   nil,
 		},
 	)
 	if err != nil {
@@ -1145,6 +1146,7 @@ func TestSecretsMissingKey(t *testing.T) {
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
+			JobWrites:   nil,
 		},
 	)
 	if stacksErr != nil {
@@ -1577,6 +1579,7 @@ func newKeylessSecretFixture(t *testing.T) (secretFixture, string) {
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
+			JobWrites:   nil,
 		},
 	)
 	if stacksErr != nil {
@@ -1736,6 +1739,7 @@ func newTwoStackServices(t *testing.T) twoStackServices {
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
+			JobWrites:   nil,
 		},
 	)
 	if err != nil {
@@ -1972,6 +1976,7 @@ func newSecretFixtureWithLogger(t *testing.T, logged *bytes.Buffer) secretFixtur
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
+			JobWrites:   nil,
 		},
 	)
 	if err != nil {
@@ -2055,6 +2060,7 @@ func newFailingHandler(t *testing.T, err error) *pulumi.Handler {
 			State:       nil,
 			Retention:   0,
 			ManualLocks: nil,
+			JobWrites:   nil,
 		},
 	)
 	if stacksErr != nil {
