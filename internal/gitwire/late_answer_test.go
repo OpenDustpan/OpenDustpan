@@ -50,41 +50,45 @@ func TestLateAnswerIsNotTheCause(t *testing.T) {
 
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
 		for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusFound} {
-			for _, idleEnds := range []bool{true, false} {
-				t.Run(fmt.Sprintf("%s %d idle time %t", method, status, idleEnds), func(t *testing.T) {
+			for _, end := range []lateEnd{
+				{"idle time", 50 * time.Millisecond, time.Minute, gitwire.ErrStalled},
+				{"deadline of the caller", time.Minute, 50 * time.Millisecond, context.DeadlineExceeded},
+			} {
+				t.Run(fmt.Sprintf("%s %d %s", method, status, end.name), func(t *testing.T) {
 					t.Parallel()
 
-					fetchLate(t, method, status, idleEnds)
+					fetchLate(t, method, status, end)
 				})
 			}
 		}
 	}
 }
 
-// fetchLate fetches with a late answer to method. The idle time ends the
-// request, or the deadline of the caller does.
-func fetchLate(t *testing.T, method string, status int, idleEnds bool) {
+// lateEnd is the limit that ends the request of a case.
+type lateEnd struct {
+	name        string
+	idle, limit time.Duration
+	want        error
+}
+
+// fetchLate fetches with a late answer to method, after the end of the request
+// by end.
+func fetchLate(t *testing.T, method string, status int, end lateEnd) {
 	t.Helper()
 
-	const short = 50 * time.Millisecond
-
-	idle, limit, want := time.Minute, short, context.DeadlineExceeded
-	if idleEnds {
-		idle, limit, want = short, time.Minute, gitwire.ErrStalled
-	}
-
+	want := end.want
 	if status == http.StatusFound {
 		want = gitwire.ErrRedirect
 	}
 
 	client, err := gitwire.NewClient(clientOf(lateAnswer{
 		next: newFakeDoer(advertFor(gitwire.SHA1), ""), method: method, status: status,
-	}), idle)
+	}), end.idle)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), limit)
+	ctx, cancel := context.WithTimeout(t.Context(), end.limit)
 	defer cancel()
 
 	_, err = client.Fetch(ctx, gitwire.Request{
