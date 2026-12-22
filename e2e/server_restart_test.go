@@ -11,8 +11,6 @@ import (
 // TestServerRestartOutlivesItsSubtest proves that a server that a subtest
 // starts again serves until the test that made the environment ends. The
 // subtest passes its own test and its own context, and both end first.
-//
-//nolint:tparallel // The check after the subtest needs its restart, so the subtest cannot be parallel.
 func TestServerRestartOutlivesItsSubtest(t *testing.T) {
 	t.Parallel()
 
@@ -20,9 +18,29 @@ func TestServerRestartOutlivesItsSubtest(t *testing.T) {
 		t.Skip("needs E2E_SERVER=binary: the test restarts the server")
 	}
 
-	env := e2e.NewEnv(t.Context(), t, e2e.NoCLI(), e2e.StoreSQLite)
+	databases, err := e2e.Databases()
+	if err != nil {
+		t.Fatalf("stores: %v", err)
+	}
 
-	// The subtest is not parallel: the check after it needs its restart.
+	for _, db := range databases {
+		t.Run(string(db), func(t *testing.T) {
+			t.Parallel()
+
+			if db == e2e.StorePostgres && e2e.PostgresURL() == "" {
+				t.Skip("set DUSTPAN_TEST_POSTGRES_URL to run the PostgreSQL suite")
+			}
+
+			restartInSubtest(t, e2e.NewEnv(t.Context(), t, e2e.NoCLI(), db))
+		})
+	}
+}
+
+// restartInSubtest restarts the server of env in a subtest, and fails unless
+// the server still serves after the subtest.
+func restartInSubtest(t *testing.T, env *e2e.Env) {
+	t.Helper()
+
 	t.Run("restart", func(t *testing.T) {
 		env.StopServer(t.Context(), t)
 		env.StartServer(t.Context(), t)

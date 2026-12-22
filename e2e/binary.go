@@ -620,18 +620,17 @@ func serveArgs(cfg backendConfig, port string) []string {
 // listening log, so no test closes a listener and binds its port again. A
 // restart passes the bound port again, so the proxy target stays valid.
 //
-// The process lives as long as owner, the test that made the environment: it
-// runs with the context of owner, and a cleanup of owner kills a child that
-// still runs and logs the process output. tb is the test that calls, which can
-// be a subtest that ends before owner. ctx and tb bound only the start.
+// The process ends with owner, the test that made the environment, and not
+// with ctx or tb: a cleanup of owner kills a child that still runs and logs the
+// process output. tb is the test that calls, which can be a subtest that ends
+// before owner. ctx and tb bound only the start.
 func launchBinaryBackend(
 	ctx context.Context, tb, owner testing.TB, cfg backendConfig, port string,
 ) *binaryHandle {
 	tb.Helper()
 
-	//nolint:contextcheck // The process must live until owner ends, and ctx can end with a subtest.
 	cmd, out := spawnUntilListening(ctx, tb, func() (*exec.Cmd, *lockedBuffer, error) {
-		return spawnBinaryBackend(owner.Context(), cfg, port)
+		return spawnBinaryBackend(context.WithoutCancel(ctx), cfg, port)
 	})
 
 	owner.Cleanup(func() {
