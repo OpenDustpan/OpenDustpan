@@ -217,9 +217,11 @@ func (s *Set) Unpack(r io.Reader, root *os.Root) error
 | `GET /api/v2/logs/{job_id}/{phase}/{token}` | the token, then `job:read-logs` of the principal in it | 200 |
 | `GET /api/v2/organizations/{organization}/runs/queue` and `/capacity` | `namespace:read`, jobs filtered by `job:read` | 200 |
 | `GET /api/v2/workspaces/{workspace_id}/runs` | `unit:read`, runs filtered by `job:read` | 200 |
-| `PATCH /api/v2/workspaces/{workspace_id}` and the route by name, with `execution-mode` | `unit:manage` | 200 |
+| `PATCH /api/v2/workspaces/{workspace_id}` and the route by name, with `execution-mode` and `agent-pool-id` | `unit:manage` | 200 |
 
-A job token gets 403 on each route that writes: a configuration version, a run, a cancel, an apply, a discard and `execution-mode`. The adapter and the service each check this.
+A job token gets 403 on each route that writes: a configuration version, a run, a cancel, an apply, a discard, `execution-mode` and `agent-pool-id`. The adapter and the service each check this.
+
+`agent-pool-id` is the ID of the runner pool of the unit settings (ADR 452 decision 7). The unit settings are its one home: a write goes through the service of the tool-neutral settings route, with its authorization, its version check and its audit entry, and a read answers the ID from there. A pool of another namespace, a pool that takes no jobs and an unknown pool get the same 422, `unit-settings.pool-unknown`.
 
 The fields that the CLI reads before it starts a run:
 
