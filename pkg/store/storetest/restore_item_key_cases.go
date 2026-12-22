@@ -250,8 +250,10 @@ func (s earlierStage) RecordStep(ctx context.Context, f durable.StepFence, resul
 // in place of those of the staged records.
 func (s earlierStage) earlierResult(result []byte) []byte {
 	var fields map[string]any
-	if err := json.Unmarshal(result, &fields); err != nil {
-		s.t.Errorf("decode the stage result: %v", err)
+	if err := json.Unmarshal(result, &fields); err != nil || fields == nil {
+		s.t.Errorf("decode the stage result: %v, want an object", err)
+
+		return result
 	}
 
 	if _, ok := fields["recordWrapperIDs"]; !ok {
