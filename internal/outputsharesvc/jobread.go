@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/denylimit"
@@ -495,19 +496,32 @@ func (c *Checker) SharedJobRead(ctx context.Context, p identity.Principal, u ide
 	if c.jobs == nil {
 		return false, nil
 	}
-	// Defense in depth: the claim checked at authentication can change
-	// before the TFE route checks the grants of the starter.
+	refusal := jobRefusal{check: outputshare.CheckCaller, cause: ""}
 	j, err := c.liveJob(ctx, p)
-	if err != nil || j.Spec.Unit.Namespace() != u.Namespace() ||
-		j.Source == job.SourceTrigger && jobclaim.Recheck(ctx, p, j) != nil {
-		c.writeJobRefusal(
-			ctx,
-			p,
-			u.Namespace().String(),
-			u.UnitID(),
-			jobRefusal{check: outputshare.CheckCaller, cause: ""},
-		)
+	allowed := err == nil && j.Spec.Unit.Namespace() == u.Namespace()
+	if allowed && j.Source == job.SourceTrigger {
+		// Defense in depth: the claim checked at authentication can change
+		// before the TFE route checks the grants of the starter. The check of
+		// the trigger start refuses this job later too.
+		claimErr := jobclaim.Recheck(ctx, p, j)
+		allowed = claimErr == nil
+		if errors.Is(claimErr, jobclaim.ErrUnavailable) {
+			refusal.cause = errTriggerStore
+			c.logClaimOutage(ctx, p)
+		}
+	}
+	if !allowed {
+		c.writeJobRefusal(ctx, p, u.Namespace().String(), u.UnitID(), refusal)
 		return false, outputshare.ErrUnknownProducer
 	}
 	return j.Spec.Unit.UnitID() != u.UnitID(), nil
+}
+
+// logClaimOutage tells an operator that a store failure, and not a lost claim,
+// refused the read of a job. A request that ended is no outage.
+func (c *Checker) logClaimOutage(ctx context.Context, p identity.Principal) {
+	if ctx.Err() != nil {
+		return
+	}
+	c.logger.WarnContext(ctx, "check of the claim of a job could not complete", slog.String("job", p.JobTokenID()))
 }

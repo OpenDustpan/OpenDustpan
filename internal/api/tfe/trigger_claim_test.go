@@ -1,6 +1,7 @@
 package tfe_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ type claimStore struct {
 
 	match  jobtoken.Match
 	reads  int
+	from   int
 	change func(*jobtoken.Match) error
 }
 
@@ -35,7 +37,7 @@ func (s *claimStore) GetByDigest(_ context.Context, d jobtoken.Digest) (jobtoken
 	s.reads++
 	m := s.match
 	m.Token.Digest = d
-	if s.reads > 1 && s.change != nil {
+	if s.reads >= s.from && s.change != nil {
 		err := s.change(&m)
 		return m, err
 	}
@@ -110,8 +112,9 @@ func claimConsumer(t *testing.T, now time.Time) (*claimJobs, *claimStore) {
 func claimChecker(
 	t *testing.T, jobs *claimJobs, lookups *claimLookups,
 	entries *testAudit, now func() time.Time,
-) *outputsharesvc.Checker {
+) (*outputsharesvc.Checker, *bytes.Buffer) {
 	t.Helper()
+	logs := new(bytes.Buffer)
 	base := outputRules{Store: nil, missing: false}
 	rules := claimRules{outputRules: base, lookups: lookups}
 	reads, err := outputsharesvc.NewJobReads(jobs, outputUnits{Reader: nil}, new(collection.Service), rules, nil)
@@ -119,17 +122,20 @@ func claimChecker(
 		t.Fatal(err)
 	}
 	checker, err := outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
-		JobReads: reads, Authorizer: lookups, Namespaces: newTestNamespaces(t), Audit: entries,
-		Logger: slog.New(slog.DiscardHandler), Now: now, States: stubStates{workspaces: lookups, encrypted: ""},
+		JobReads: reads, Authorizer: lookups, Namespaces: newTestNamespaces(t), Audit: entries, Now: now,
+		Logger: slog.New(slog.NewTextHandler(logs, nil)),
+		States: stubStates{workspaces: lookups, encrypted: ""},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return checker
+	return checker, logs
 }
 
 const (
 	callerRefusal = "read of outputs denied by the check caller for job job-1 on unit (invalid) of namespace acme"
+	outageRefusal = callerRefusal + ": the trigger check could not complete"
+	lateRefusal   = "read of outputs denied by the check caller for job job-1 on unit ws-test123 of namespace acme"
 	startRefusal  = "read of outputs denied by the check grant for stk-1: the job has no valid trigger start"
 )
 
@@ -143,6 +149,8 @@ type claimCase struct {
 	reason string
 }
 
+func loseClaim(m *jobtoken.Match) error { m.Claim.OperationClaimToken++; return nil }
+
 func TestTriggerClaimAtOutputScope(t *testing.T) {
 	t.Parallel()
 	now := func() time.Time { return time.UnixMilli(1_790_000_000_000) }
@@ -153,7 +161,7 @@ func TestTriggerClaimAtOutputScope(t *testing.T) {
 		{"invalid phase", func(j *job.Job) { j.Current = -1 }, nil, 1, callerRefusal},
 		{"owner", func(j *job.Job) { j.StartedByID = "prn-other" }, nil, 1, callerRefusal},
 		{"expired", nil, func(m *jobtoken.Match) error { m.Claim.LeaseEndsAt = now(); return nil }, 2, callerRefusal},
-		{"unavailable", nil, func(*jobtoken.Match) error { return errClaimDriver }, 2, callerRefusal},
+		{"unavailable", nil, func(*jobtoken.Match) error { return errClaimDriver }, 2, outageRefusal},
 		{"manual", func(j *job.Job) { j.Source = job.SourceAPI }, nil, 0, startRefusal},
 		{"API", func(j *job.Job) { j.Source = job.SourceAPI; j.Trigger = nil }, nil, 0, ""},
 	} {
@@ -175,7 +183,7 @@ func (tc claimCase) check(t *testing.T, now func() time.Time, target string) {
 	if tc.edit != nil {
 		tc.edit(&jobs.consumer)
 	}
-	store.change = tc.change
+	store.change, store.from = tc.change, 2
 	req := stateRequest(t, target)
 	var auth identity.Authenticator = jobTokenAuthenticator{}
 	if tc.reads > 0 {
@@ -188,10 +196,14 @@ func (tc claimCase) check(t *testing.T, now func() time.Time, target string) {
 	}
 	entries, lookups := newTestAudit(), new(claimLookups)
 	rec := httptest.NewRecorder()
-	checker := claimChecker(t, jobs, lookups, entries, now)
+	checker, logs := claimChecker(t, jobs, lookups, entries, now)
 	ports := outputPorts{authz: lookups, checker: checker, auth: auth, ws: lookups, entries: entries}
 	outputHandlerOver(t, ports).ServeHTTP(rec, req)
 	tc.checkLookups(t, target, store, lookups)
+	if got := strings.Contains(logs.String(), "could not complete"); got != (tc.reason == outageRefusal) ||
+		strings.Contains(logs.String(), errClaimDriver.Error()) {
+		t.Errorf("the log must name an outage only, without driver text: %q", logs.String())
+	}
 	if tc.reason == "" {
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "greeting") {
 			t.Errorf("API output status = %d", rec.Code)
@@ -211,7 +223,8 @@ func (tc claimCase) checkLookups(t *testing.T, target string, store *claimStore,
 	if store.reads != want {
 		t.Errorf("claim reads = %d, want %d", store.reads, want)
 	}
-	if tc.reason == callerRefusal && (lookups.grants != 0 || lookups.current != 0 || lookups.rules != 0) {
+	early := strings.HasPrefix(tc.reason, callerRefusal)
+	if early && (lookups.grants != 0 || lookups.current != 0 || lookups.rules != 0) {
 		t.Errorf("grants/current/rules = %d/%d/%d", lookups.grants, lookups.current, lookups.rules)
 	}
 }
@@ -227,9 +240,11 @@ func checkClaimRefusal(t *testing.T, rec *httptest.ResponseRecorder, entries *te
 
 func checkClaimAudit(t *testing.T, entries *testAudit, reason string) {
 	t.Helper()
-	object := "unit:acme/(invalid)"
-	if reason == startRefusal {
-		object = "opentofu:acme/web"
+	objects := map[string]string{
+		callerRefusal: "unit:acme/(invalid)",
+		outageRefusal: "unit:acme/(invalid)",
+		lateRefusal:   "unit:acme/ws-test123",
+		startRefusal:  "opentofu:acme/web",
 	}
 	if len(entries.entries) != 1 {
 		t.Fatalf("entries = %d, want one", len(entries.entries))
@@ -237,8 +252,8 @@ func checkClaimAudit(t *testing.T, entries *testAudit, reason string) {
 	e := entries.entries[0]
 	if e.Namespace != "acme" || e.JobID != "job-1" || e.Subject != "tester" ||
 		e.Action != string(identity.ActionUnitReadOutputs) || e.Outcome != audit.OutcomeDenied ||
-		e.Reason != reason || e.Object != object {
-		t.Error("wrong refusal scope, caller, action, outcome or reason")
+		e.Reason != reason || e.Object != objects[reason] {
+		t.Errorf("wrong refusal scope, caller, action, outcome or reason: %q on %q", e.Reason, e.Object)
 	}
 	checkClaimMetadata(t, &e)
 }
@@ -248,6 +263,44 @@ func checkClaimMetadata(t *testing.T, e *audit.Entry) {
 	if e.Version != "" || e.ValuePath != "" || e.ValueCount != nil || len(e.Changes) != 0 ||
 		strings.Contains(fmt.Sprint(e), "driver-canary") {
 		t.Error("refusal contains success data or driver text")
+	}
+}
+
+// TestTriggerClaimLostLater loses the claim after the first scope check passed.
+// Each later scope check must refuse alone, before it reads a sharing rule.
+func TestTriggerClaimLostLater(t *testing.T) {
+	t.Parallel()
+	now := func() time.Time { return time.UnixMilli(1_790_000_000_000) }
+	for _, tc := range []struct {
+		name, target string
+		from         int
+	}{
+		{"list", outputsList, 3},
+		{"version", outputsCurrent + "greeting", 3},
+		{"output", outputsCurrent + "greeting", 4},
+		{"absent output", outputsCurrent + "missing", 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			jobs, store := claimConsumer(t, now())
+			store.change, store.from = loseClaim, tc.from
+			secret, err := jobtoken.NewSecret()
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := stateRequest(t, tc.target)
+			req.Header.Set("Authorization", "Bearer "+secret.Reveal())
+			entries, lookups := newTestAudit(), new(claimLookups)
+			checker, _ := claimChecker(t, jobs, lookups, entries, now)
+			auth := jobtoken.NewService(store, now)
+			ports := outputPorts{authz: lookups, checker: checker, auth: auth, ws: lookups, entries: entries}
+			rec := httptest.NewRecorder()
+			outputHandlerOver(t, ports).ServeHTTP(rec, req)
+			if store.reads != tc.from || lookups.rules != 0 {
+				t.Errorf("claim reads = %d and rule reads = %d, want %d and 0", store.reads, lookups.rules, tc.from)
+			}
+			checkClaimRefusal(t, rec, entries, lateRefusal)
+		})
 	}
 }
 
@@ -277,7 +330,7 @@ func TestTriggerClaimAfterLiveScope(t *testing.T) {
 			jobs, _ := claimConsumer(t, now())
 			tc.edit(&jobs.consumer)
 			entries := newTestAudit()
-			checker := claimChecker(t, jobs, new(claimLookups), entries, now)
+			checker, _ := claimChecker(t, jobs, new(claimLookups), entries, now)
 			ctx, release := jobclaim.Capture(t.Context(), []identity.Action{identity.ActionUnitReadOutputs})
 			defer release()
 			jobclaim.Bind(ctx, func(context.Context, identity.Principal, *job.Job) error {
