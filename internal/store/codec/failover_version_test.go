@@ -42,7 +42,8 @@ func TestCheckBackupFailoverVersion(t *testing.T) {
 				return
 			}
 
-			if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), `"acme"`) {
+			if err == nil || !errors.Is(err, backup.ErrCorrupt) ||
+				!strings.Contains(err.Error(), `"acme"`) {
 				t.Fatalf("check = %v, want ErrCorrupt that names the namespace", err)
 			}
 		})

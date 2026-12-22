@@ -595,7 +595,8 @@ func testStageRefusesFailoverVersion(t *testing.T, newStore RestoreFactory) {
 		b := other.backup(t)
 
 		_, err := r.s.StagePortable(t.Context(), b.sink.read, b.sum, b.files, StageAs(t, r.s))
-		if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), strconv.FormatInt(version, 10)) {
+		if err == nil || !errors.Is(err, backup.ErrCorrupt) ||
+			!strings.Contains(err.Error(), strconv.FormatInt(version, 10)) {
 			t.Errorf("stage a backup with the version %d = %v, want ErrCorrupt that names it", version, err)
 		}
 	}
