@@ -308,8 +308,9 @@ now was taken under the gates of that time. A new gate does not change it: the
 holder can write state under the lock until it ends. The new gate applies at
 the next lock.
 
-A Pulumi update takes no such lock. The gate runs when the CLI creates the
-update, and the save does not list an update that a client created before. Such an
+For a Pulumi update, the gate runs when the CLI creates the update. The update
+holds the lock from its start to its end. An update that a client created before
+the save, and did not start, holds no lock, so the save does not list it. Such an
 update can still start and write state.
 
 The save of a gate at `state.write` that compares `context.operation.kind` with

@@ -40,6 +40,7 @@ func TestImportKindAtStateWrite(t *testing.T) {
 		{"member of a branch", `(if context.source.kind == "cli" then context.operation else context.operation).kind == "import"`, "", true},
 		{"group in a record", `{"c": context.operation}.c.kind == "import"`, "", true},
 		{"context in a record", `{"c": context}.c.operation.kind == "import"`, "", true},
+		{"branch in the member of a record", `{"k": if context.source.kind == "cli" then context.operation.kind else "a"}.k == "import"`, "", true},
 		{"record in a record", `{"a": {"b": context.operation.kind}}.a.b == "import"`, "", true},
 
 		{"other member of a record", `{"k": context.operation.kind, "s": context.source.kind}.s == "import"`, "", false},
