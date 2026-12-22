@@ -136,8 +136,7 @@ rule shares).
    owner of the port, `add-profile-provider-port-its`.
 2. **The source of the job ID.** ADR 273 decision 5 names the claim of the job token, and no such
    token exists at the open. Proposal: the claim of the job session, which the credentials route
-   checks. `openspec/project.md` asks for an RFC when a change conflicts with an ADR. Decides: the
-   project lead, who says if this point needs an RFC.
+   checks. RFC 148 has the question and the options. Decides: the project owner.
 
 Considered and answered:
 

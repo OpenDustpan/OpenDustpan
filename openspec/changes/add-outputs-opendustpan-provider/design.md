@@ -82,6 +82,12 @@ type PinnedBlock struct {
 // ReadRequest gets Job string: the stored job of a read by an attachment, from the claim of the
 // job session. A request with Attachment and Job has a zero Caller, and is ReadByAttachment. The
 // checker refuses with ErrInvalid each other mix of Attachment, Job and Caller.
+//
+// The checker reads the facts of the audit entry from the stored job, because Caller is zero: the
+// subject and its kind are those of the starter, as for each read by a job on main, and JobID is
+// Job. The change "authority" names the principal whose grants decided. An unknown job has the
+// fixed subject "unknown-job". The key of the denial limit is Job, so one job never uses the
+// budget of another job.
 
 // internal/outputsharesvc
 type AttachmentRead struct {
@@ -114,7 +120,8 @@ The checker gets the port `profile.Authorities` of `open-profiles-in-runner-jobs
 live principal of an authority. A checker with no such port refuses each read by an attachment.
 
 The profile service fills `BlockOpen` from the stored job: `OpenForJob` has the namespace and the job,
-and it gets the protection of the ref from the spec. The job ID comes only from the claim of the job
+and this change adds `RefProtected bool` to `JobOpen`, which the credentials route fills from the
+stored job. A missing value is false, and the block refuses. The job ID comes only from the claim of the job
 session. The reader finds the present name of a producer by its stable ID, as it does for a read by
 a job on main.
 
@@ -229,7 +236,7 @@ of this table replace it.
    narrowed during step 2 counts here.
 4. The final check writes the audit entry. When the write fails, the open answers no value.
 
-A state that moved before step 4 starts the read again one time. It is not a denial: it writes no denied
+A Pulumi source is pinned to one completed checkpoint, so it never moves. A workspace state that moved before step 4 starts the read again one time. It is not a denial: it writes no denied
 entry and does not count toward the limit.
 
 ## Audit

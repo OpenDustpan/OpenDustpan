@@ -24,7 +24,7 @@ When an open runs a block `outputs/opendustpan`, the server SHALL answer the nam
 - **THEN** the open fails and says that the source unit has no such output
 
 #### Scenario: State that moves
-- **WHEN** a new state comes in during the read, and again during the second read
+- **WHEN** a new state of a source workspace comes in during the read, and again during the second read
 - **THEN** the open fails and answers no value
 
 #### Scenario: State that the client encrypted
@@ -115,6 +115,10 @@ The server SHALL write one audit entry for each source unit of each allowed open
 #### Scenario: Entry of a read
 - **WHEN** a job reads two source units through one block
 - **THEN** the audit log has two entries, and each one names its source unit, the state, the outputs, the job and the authority, with no value
+
+#### Scenario: Denials of two jobs
+- **WHEN** one job uses up its limit on denied reads, and another job of the namespace has a denied open
+- **THEN** the audit log has the denied entry of the other job
 
 #### Scenario: Audit write fails
 - **WHEN** the audit store fails during an open
