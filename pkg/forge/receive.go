@@ -108,7 +108,7 @@ func (s *Service) ReceiveEvent(ctx context.Context, hookID string, r EventReques
 
 	verified := VerifiedEvent{Event: ev, Forge: reg.Kind, APIAddress: reg.BaseURL}
 
-	if receipt.Start, err = s.planEvent(verified, receipt.BodyDigest); err != nil {
+	if err = s.planEvent(&receipt, verified); err != nil {
 		s.warnEvent(ctx, "plan", ev.Kind)
 
 		return EventReceipt{}, refuse(EventReasonOther)

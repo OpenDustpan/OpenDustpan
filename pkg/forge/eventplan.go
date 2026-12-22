@@ -138,8 +138,11 @@ func (h EventHint) valid() bool {
 // validHintAddress reports whether address is an https address with a host.
 func validHintAddress(address string) bool {
 	u, err := url.Parse(address)
+	if err != nil || u == nil {
+		return false
+	}
 
-	return err == nil && len(address) <= maxHintTextBytes && u.Scheme == "https" && u.Host != "" && u.User == nil
+	return len(address) <= maxHintTextBytes && u.Scheme == "https" && u.Host != "" && u.User == nil
 }
 
 // validHintRepo reports whether repo is a repository path with no part that
@@ -174,42 +177,44 @@ func checkPlanners(planners map[EventKind]EventPlanner) error {
 	return nil
 }
 
-// planEvent returns the start request of the operation of ev, or nil when no
-// planner is set for its kind or the planner needs no operation.
+// planEvent sets the start request of the operation of ev in receipt. It sets
+// none when no planner is set for its kind or the planner needs no operation.
 //
 // The start key holds the digest of the signed body. The delivery ID is in a
 // header that no signature covers, so a key with the delivery ID would let a
 // replay of an old body start the operation a second time after the store
 // deleted its receipt.
-func (s *Service) planEvent(ev VerifiedEvent, bodyDigest string) (*durable.StartRequest, error) {
+func (s *Service) planEvent(receipt *EventReceipt, ev VerifiedEvent) error {
 	planner := s.planners[ev.Kind]
 	if planner == nil {
-		return nil, nil //nolint:nilnil // No operation: the event has no consumer.
+		return nil
 	}
 
 	op, needed, err := planner(ev)
 	if err != nil {
-		return nil, fmt.Errorf("plan the operation of an event: %w", err)
+		return fmt.Errorf("plan the operation of an event: %w", err)
 	}
 
 	if !needed {
-		return nil, nil //nolint:nilnil // No operation: the planner needs none for this event.
+		return nil
 	}
 
 	var req durable.StartRequest
 
-	req.Key = eventStartPrefix + string(ev.Forge) + "/" + bodyDigest
+	req.Key = eventStartPrefix + string(ev.Forge) + "/" + receipt.BodyDigest
 	req.Kind, req.Version, req.Input = op.Kind, op.Version, op.Input
 
 	if err := req.Validate(); err != nil {
-		return nil, fmt.Errorf("plan the operation of an event: %w", err)
+		return fmt.Errorf("plan the operation of an event: %w", err)
 	}
 
 	// Defense in depth: the store checks the size too. This check stays so that
 	// a planner that copies text of the event never reaches a store with it.
 	if len(req.Input) > MaxEventInputBytes {
-		return nil, fmt.Errorf("%w: the input of the operation of an event is too large", ErrInvalid)
+		return fmt.Errorf("%w: the input of the operation of an event is too large", ErrInvalid)
 	}
 
-	return &req, nil
+	receipt.Start = &req
+
+	return nil
 }
