@@ -50,7 +50,7 @@ The server SHALL refuse a SAML response body above 256 KiB, a compressed value, 
 
 ### Requirement: Assertion replay
 
-The server SHALL accept each assertion ID once for each provider, SHALL keep it until its `NotOnOrAfter`, and SHALL refuse an assertion with no `NotOnOrAfter` or with a `NotOnOrAfter` more than 1 hour after receipt.
+The server SHALL accept each assertion ID once for each provider, SHALL keep a digest of it until 120 seconds after its `NotOnOrAfter`, and SHALL refuse an assertion with no `NotOnOrAfter` or with a `NotOnOrAfter` more than 1 hour after receipt.
 
 #### Scenario: Replayed response
 - **WHEN** a browser posts a response whose assertion ID a sign-in used before
@@ -134,8 +134,8 @@ The server SHALL take the subject from a persistent `NameID` or from the attribu
 
 ### Requirement: ACS page headers
 
-The server SHALL send the ACS page with `Content-Security-Policy` `default-src 'none'` and `form-action 'self'`, a script only by its `sha256` hash and never `'unsafe-inline'`, `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+The server SHALL send the ACS page with `Content-Security-Policy` `default-src 'none'` and `form-action 'self'`, a script only by its `sha256` hash and never `'unsafe-inline'`, `Cache-Control: no-store` and `Referrer-Policy: same-origin`.
 
 #### Scenario: Headers of the page
 - **WHEN** the ACS route answers a valid form
-- **THEN** the answer has a `Content-Security-Policy` with `default-src 'none'`, `form-action 'self'` and no `'unsafe-inline'`, `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+- **THEN** the answer has a `Content-Security-Policy` with `default-src 'none'`, `form-action 'self'` and no `'unsafe-inline'`, `Cache-Control: no-store` and `Referrer-Policy: same-origin`.
