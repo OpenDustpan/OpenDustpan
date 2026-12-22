@@ -445,3 +445,34 @@ func TestConvertFileOverTarLimit(t *testing.T) {
 		t.Errorf("Convert = %v, want ErrLimit", err)
 	}
 }
+
+// TestLongestTarget unpacks a link with the longest target that the system
+// accepts, and refuses one more byte in Convert and in Read.
+func TestLongestTarget(t *testing.T) {
+	t.Parallel()
+
+	const longest = 4095
+
+	up := strings.Repeat("../", 15)
+	deep := strings.Repeat("d/", 15) + "l"
+
+	name := strings.Repeat(strings.Repeat("n", 250)+"/", 16)
+	name += strings.Repeat("n", longest-len(up)-len(name))
+
+	set, raw := mustConvert(t, file(name, "x"), link(deep, up+name))
+	if err := set.Unpack(bytes.NewReader(raw), openRoot(t)); err != nil {
+		t.Errorf("Unpack of a target with %d bytes: %v", longest, err)
+	}
+
+	longer := name + "n"
+
+	_, _, err := convert(t, archiveOf(t, file(longer, "x"), link(deep, up+longer)), fileset.DefaultLimits())
+	if !errors.Is(err, fileset.ErrArchive) {
+		t.Errorf("Convert of a target with %d bytes = %v, want ErrArchive", longest+1, err)
+	}
+
+	manifest := bytes.ReplaceAll(set.Manifest(), []byte(name), []byte(longer))
+	if _, err = fileset.Read(manifest, digest(manifest), fileset.DefaultLimits()); !errors.Is(err, fileset.ErrCorrupt) {
+		t.Errorf("Read of a target with %d bytes = %v, want ErrCorrupt", longest+1, err)
+	}
+}
