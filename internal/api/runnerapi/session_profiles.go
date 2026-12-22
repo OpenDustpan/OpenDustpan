@@ -143,4 +143,3 @@ func classifyProfile(err error) (int, protocol.Error, bool) {
 		Code: protocol.ErrorProfileRefused, Message: err.Error(), Supported: "",
 	}, true
 }
-
