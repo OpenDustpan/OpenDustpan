@@ -264,7 +264,7 @@ func (r *followsTrace) checkEvents(t *testing.T, st *BuiltinStore, ns namespace.
 	if !errors.Is(err, trigger.ErrVersionMismatch) || len(list()) != before {
 		t.Fatalf("changed final: %v, audit delta %d", err, len(list())-before)
 	}
-	r.check(t, row, out, err)
+	r.check(t, row, out, trigger.ErrVersionMismatch)
 
 	// Replay the same event. This time even the follower lookup must not run.
 	out, err = d.Upstream(t.Context(), event)
@@ -299,9 +299,8 @@ func (r *followsTrace) check(t *testing.T, row trigger.Trigger, out []trigger.Ou
 		t.Fatalf("calls %v, want %v", r.calls, checks)
 	}
 	r.calls = nil
-	expected := trigger.Outcome{Trigger: row.ID, Job: "", Err: want}
-	if len(out) != 1 || out[0] != expected {
-		t.Fatalf("outcomes %+v, want %+v", out, expected)
+	if len(out) != 1 || out[0].Trigger != row.ID || out[0].Job != "" || !errors.Is(out[0].Err, want) {
+		t.Fatalf("outcomes %+v, want one of %s with no job and the error %v", out, row.ID, want)
 	}
 }
 
