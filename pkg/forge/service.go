@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -86,6 +87,10 @@ type Config struct {
 	OnRefused func(reason string)
 	// CheckLimits bounds the Check calls. Nil means DefaultCheckLimits.
 	CheckLimits *CheckLimits
+	// EventPlanners gives the durable operation that acts on an event, for each
+	// kind of event that has a consumer. An event of a kind with no planner
+	// gets a receipt and starts nothing.
+	EventPlanners map[EventKind]EventPlanner
 	// Logger receives the warnings of the service. Nil means a logger that
 	// discards.
 	Logger *slog.Logger
@@ -110,6 +115,7 @@ type Service struct {
 	onRefused  func(reason string)
 	onAuditErr func()
 	checks     *checkLimiter
+	planners   map[EventKind]EventPlanner
 	now        func() time.Time
 	logger     *slog.Logger
 }
@@ -195,7 +201,7 @@ func NewService(cfg Config) (*Service, error) {
 		checks: newCheckLimiter(limits),
 		store:  cfg.Store, namespaces: cfg.Namespaces, secrets: cfg.Secrets, audit: cfg.Audit, openers: openers,
 		checkURL: cfg.CheckURL, onRefused: cfg.OnRefused, onAuditErr: cfg.OnAuditFailure, now: now,
-		logger: logger,
+		logger: logger, planners: maps.Clone(cfg.EventPlanners),
 	}, nil
 }
 

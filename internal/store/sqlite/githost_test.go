@@ -27,7 +27,8 @@ func gitHostHarness(t *testing.T) connectiontest.Harness {
 	base := len(allAuditEntries(t, s, audit.ServerScope))
 
 	return connectiontest.Harness{
-		Store: s.GitHost(),
+		Store:      s.GitHost(),
+		Operations: s.DurableOperations(),
 		Namespace: func(t *testing.T, name string) namespace.Fence {
 			t.Helper()
 

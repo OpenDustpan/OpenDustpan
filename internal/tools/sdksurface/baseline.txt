@@ -292,6 +292,9 @@ pkg/forge: ConsumerNeeds is not reachable
 pkg/forge: Credential is not reachable
 pkg/forge: Delivery is not reachable
 pkg/forge: Event is not reachable
+pkg/forge: EventHint is not reachable
+pkg/forge: EventOperation is not reachable
+pkg/forge: EventPlanner is not reachable
 pkg/forge: EventRequest is not reachable
 pkg/forge: Events is not reachable
 pkg/forge: File is not reachable

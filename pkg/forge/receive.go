@@ -62,7 +62,9 @@ func verifyReason(err error) string {
 // the value of the hook ID, the size of the body (at most MaxEventBodyBytes), the registration, the address digest, the
 // signature (the current secret, then the old secret in its window), the kind
 // of the event, the installation map and the primary installation of its
-// namespace, and the receipt with the rule of duplicates. The signature is the
+// namespace, the plan of the operation that acts on the event, and the receipt
+// with the rule of duplicates. The store starts the operation in the
+// transaction of the receipt. The signature is the
 // credential: the service writes nothing for a delivery that it did not verify.
 func (s *Service) ReceiveEvent(ctx context.Context, hookID string, r EventRequest) (EventReceipt, error) {
 	// One clock reading decides the window and stamps the receipt.
@@ -100,6 +102,10 @@ func (s *Service) ReceiveEvent(ctx context.Context, hookID string, r EventReques
 
 	sum := sha256.Sum256(r.Body)
 	receipt.Kind, receipt.BodyDigest, receipt.ReceivedAt = reg.Kind, hex.EncodeToString(sum[:]), now
+
+	if receipt.Start, err = s.planEvent(reg.Kind, ev, receipt.BodyDigest); err != nil {
+		return EventReceipt{}, refuse(EventReasonOther)
+	}
 
 	if usedOld {
 		receipt.Audit = oldSecretEntry(&reg, now)
@@ -213,7 +219,7 @@ func (s *Service) verifyEvent(
 // the port names is refused.
 func (s *Service) mapEvent(ctx context.Context, ev Event) (EventReceipt, error) {
 	receipt := EventReceipt{
-		ReceivedAt: time.Time{}, Audit: nil, Kind: "", DeliveryID: ev.DeliveryID, BodyDigest: "",
+		ReceivedAt: time.Time{}, Audit: nil, Start: nil, Kind: "", DeliveryID: ev.DeliveryID, BodyDigest: "",
 		InstallationID: "", EventKind: ev.Kind, Repo: "", ReviewID: "",
 	}
 

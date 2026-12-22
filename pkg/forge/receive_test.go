@@ -84,9 +84,17 @@ func TestReceiveEventAReviewEventIsRecordedAsAHint(t *testing.T) {
 	sum := sha256.Sum256(req.Body)
 
 	want := forge.EventReceipt{
-		ReceivedAt: time.UnixMilli(r.clock.Load()).UTC(), Audit: nil, Kind: forge.KindGitHub, DeliveryID: "delivery-1",
-		BodyDigest: hex.EncodeToString(sum[:]), InstallationID: "101", EventKind: forge.EventReview,
-		Repo: "acme/app", ReviewID: "7",
+		ReceivedAt: time.UnixMilli(r.clock.Load()).
+			UTC(),
+		Audit:          nil,
+		Start:          nil,
+		Kind:           forge.KindGitHub,
+		DeliveryID:     "delivery-1",
+		BodyDigest:     hex.EncodeToString(sum[:]),
+		InstallationID: "101",
+		EventKind:      forge.EventReview,
+		Repo:           "acme/app",
+		ReviewID:       "7",
 	}
 	if got != want {
 		t.Fatalf("receipt = %+v, want %+v", got, want)

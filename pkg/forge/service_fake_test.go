@@ -486,6 +486,13 @@ func (r *rig) advance(d time.Duration) {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 
+	return newRigWith(t, nil)
+}
+
+// newRigWith returns a rig whose service has the planners.
+func newRigWith(t *testing.T, planners map[forge.EventKind]forge.EventPlanner) *rig {
+	t.Helper()
+
 	r := &rig{
 		clock: atomic.Int64{},
 		svc:   nil, store: newMemStore(), audit: &memAudit{mu: sync.Mutex{}, entries: nil},
@@ -513,8 +520,8 @@ func newRig(t *testing.T) *rig {
 
 			r.refused = append(r.refused, reason)
 		},
-		Logger: nil,
-		Now:    func() time.Time { return time.UnixMilli(r.clock.Load()) },
+		Logger: nil, EventPlanners: planners,
+		Now: func() time.Time { return time.UnixMilli(r.clock.Load()) },
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
