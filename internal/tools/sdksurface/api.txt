@@ -5266,7 +5266,7 @@ func pkg/profile.PlanRotation(keys []pkg/profile.Key, now time.Time, o pkg/profi
 func pkg/profile.PrincipalOwner(subject string) pkg/profile.SessionOwner
 func pkg/profile.RefByID(id pkg/profile.ID) pkg/profile.Ref
 func pkg/profile.RefByName(name pkg/profile.Name) pkg/profile.Ref
-func pkg/profile.RoutingChanges(before *pkg/profile.Document, after *pkg/profile.Document) []string
+func pkg/profile.RoutingChanges(before *pkg/profile.Document, after *pkg/profile.Document, reads func(source string) ([][]string, error)) []string
 func pkg/profile.SameIssuer(a string, b string) bool
 func pkg/profile.SubjectKeys() []string
 func pkg/profile.WithFreshPolicy(p pkg/freshstep.Policy) pkg/profile.Option
