@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -142,28 +143,15 @@ func TestMergeStateUpload_RemovedConfiguredMember(t *testing.T) {
 func TestMergeStateUpload_TwoJobsWriteMembers(t *testing.T) {
 	t.Parallel()
 
-	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
-	pushPairBase(t, f, deposedState(instanceObject("a0", ""), instanceObject("b0", "")))
-
-	upload := func(job, a, b, serial string) string {
-		var in mergeInput
-
-		in.job = job
-		in.content = strings.Replace(deposedState(a, b), `"serial":1`, `"serial":`+serial, 1)
-
-		sv, err := mergeUpload(t.Context(), t, f, in)
-		if err != nil {
-			t.Fatalf("upload of %s: %v", job, err)
-		}
-
-		return readBody(t, f, sv)
-	}
-
-	upload("job-a", instanceObject("a1", ""),
-		withMember(t, "b0", `"skip_destroy":true,"dependencies":["null_resource.a"]`), "2")
-
-	body := upload("job-b", withMember(t, "a0", `"skip_destroy":true`),
-		withMember(t, "b1", `"dependencies":["null_resource.c"]`), "3")
+	flaggedB := withMember(t, "b0", `"skip_destroy":true,"dependencies":["null_resource.a"]`)
+	flaggedA := withMember(t, "a0", `"skip_destroy":true`)
+	body := uploadPair(t,
+		mergeInput{job: "job-a", content: deposedState(instanceObject("a1", ""), flaggedB), serial: 0},
+		mergeInput{
+			job:     "job-b",
+			content: deposedState(flaggedA, withMember(t, "b1", `"dependencies":["null_resource.c"]`)),
+			serial:  0,
+		})
 
 	for name, want := range map[string]string{
 		"a": withMember(t, "a1", `"skip_destroy":true`),
@@ -212,6 +200,66 @@ func TestMergeStateUpload_UnchangedClaimAfterMember(t *testing.T) {
 			t.Errorf("instance after %s = %v, want %s", step.job, got, flagged)
 		}
 	}
+}
+
+// TestMergeStateUpload_RemovedResourceStaysRemoved proves that a new configured
+// member of an instance does not bring back a resource that another job removed.
+func TestMergeStateUpload_RemovedResourceStaysRemoved(t *testing.T) {
+	t.Parallel()
+
+	onlyA := deposedState(instanceObject("a0", ""), instanceObject("b0", ""))
+	onlyA = onlyA[:strings.LastIndex(onlyA, `,{"mode":"managed"`)] + `]}`
+
+	body := uploadPair(t,
+		mergeInput{job: "job-b", content: onlyA, serial: 0},
+		mergeInput{
+			job:     "job-a",
+			content: deposedState(instanceObject("a1", ""), withMember(t, "b0", `"skip_destroy":true`)),
+			serial:  0,
+		})
+	if strings.Contains(body, `"name":"b"`) {
+		t.Errorf("state = %s, want no resource b", body)
+	}
+}
+
+// TestMergeStateUpload_SecondUploadWithNewPrivateData proves that a job can upload
+// again when only the private data of its claimed instance differs. The state takes
+// the private data of the second upload.
+func TestMergeStateUpload_SecondUploadWithNewPrivateData(t *testing.T) {
+	t.Parallel()
+
+	second := withMember(t, "a1", `"private":"new"`)
+
+	body := uploadPair(t,
+		mergeInput{job: "job-a", content: deposedState(instanceObject("a1", ""), instanceObject("b0", "")), serial: 0},
+		mergeInput{job: "job-a", content: deposedState(second, instanceObject("b0", "")), serial: 0})
+	if got := instanceOf(t, body, "a"); !reflect.DeepEqual(got, decodeObject(t, second)) {
+		t.Errorf("claimed instance = %v, want %s", got, second)
+	}
+}
+
+// uploadPair stores a base with one instance of null_resource.a and one of
+// null_resource.b, uploads first and then second, and returns the last state.
+func uploadPair(t *testing.T, first, second mergeInput) string {
+	t.Helper()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	pushPairBase(t, f, deposedState(instanceObject("a0", ""), instanceObject("b0", "")))
+
+	body := ""
+
+	for i, in := range []mergeInput{first, second} {
+		in.content = strings.Replace(in.content, `"serial":1`, `"serial":`+strconv.Itoa(i+2), 1)
+
+		sv, err := mergeUpload(t.Context(), t, f, in)
+		if err != nil {
+			t.Fatalf("upload %d of %s: %v", i+1, in.job, err)
+		}
+
+		body = readBody(t, f, sv)
+	}
+
+	return body
 }
 
 // TestMergeStateUpload_MemberChangesBack proves that no taint stays with no error

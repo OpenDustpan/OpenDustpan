@@ -613,15 +613,13 @@ func (v mergeViews) checkCurrent(r baseResource, instChanges map[string]struct{}
 	return checkInstanceConflicts(instChanges, curChanges, instanceMap(r.upload), instanceMap(r.cur))
 }
 
-// configuredChanges returns the instances outside the claim whose configured
-// members differ between the base and the upload, and that the current state still
-// holds.
-func (v mergeViews) configuredChanges(r baseResource) map[string]struct{} {
+// configuredChanges returns the instances whose configured members differ between
+// the base and the upload, and that the current state still holds.
+func configuredChanges(r baseResource) map[string]struct{} {
 	upload, cur := instanceMap(r.upload), instanceMap(r.cur)
 	out := map[string]struct{}{}
 	for addr, objects := range instanceMap(r.base) {
-		_, claimed := v.allowed[addr]
-		if claimed || len(cur[addr]) == 0 {
+		if len(cur[addr]) == 0 {
 			continue
 		}
 		same := slices.EqualFunc(objects, upload[addr], func(a, b map[string]any) bool {
@@ -684,7 +682,7 @@ func (v mergeViews) writeBase(b string, r baseResource, instChanges map[string]s
 	}
 	mergedInst, curInst := instanceMap(mergedObj), instanceMap(r.cur)
 	baseInst := instanceMap(r.base)
-	for addr := range v.configuredChanges(r) {
+	for addr := range configuredChanges(r) {
 		takeConfigured(mergedInst[addr], baseInst[addr], upInst[addr])
 	}
 	for addr := range instChanges {
@@ -721,7 +719,7 @@ func (v mergeViews) mergeBase(b string) error {
 	if err != nil {
 		return err
 	}
-	if len(instChanges) == 0 && len(v.configuredChanges(r)) == 0 {
+	if len(instChanges) == 0 && len(configuredChanges(r)) == 0 {
 		return nil
 	}
 	if err := v.checkCurrent(r, instChanges); err != nil {
