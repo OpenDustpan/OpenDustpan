@@ -1348,6 +1348,22 @@ func (q *Queries) ClearNameLocks(ctx context.Context, arg ClearNameLocksParams) 
 	return result.RowsAffected(), nil
 }
 
+const clearUncheckedRestores = `-- name: ClearUncheckedRestores :execrows
+UPDATE restores
+SET data_unchecked = false, maintenance_entered = false
+WHERE data_unchecked = true
+`
+
+// Clears the mark of each restore whose live data did not pass its checks,
+// with its maintenance flag.
+func (q *Queries) ClearUncheckedRestores(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, clearUncheckedRestores)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const closeJournal = `-- name: CloseJournal :exec
 UPDATE updates SET journal_closed = TRUE
 WHERE stack_id = $1 AND id = $2
@@ -6692,26 +6708,31 @@ func (q *Queries) EndMembershipsOfPrincipal(ctx context.Context, arg EndMembersh
 
 const endRestore = `-- name: EndRestore :execrows
 UPDATE restores
-SET state = $1, error = $2, ended_at_ms = $3, dev_report = $4, maintenance_entered = false
-WHERE id = $5 AND state IN ('checking', 'applying')
+SET state = $1, error = $2, ended_at_ms = $3,
+    dev_report = $4, data_unchecked = $5::boolean,
+    maintenance_entered = maintenance_entered AND $5::boolean
+WHERE id = $6 AND state IN ('checking', 'applying')
 `
 
 type EndRestoreParams struct {
-	State     string
-	Error     string
-	EndedAtMs pgtype.Int8
-	DevReport string
-	ID        string
+	State         string
+	Error         string
+	EndedAtMs     pgtype.Int8
+	DevReport     string
+	DataUnchecked bool
+	ID            string
 }
 
 // Moves one running restore to its end state with its final dev report, and
-// clears its maintenance flag. A finished restore matches no row.
+// clears its maintenance flag, unless its live data did not pass its checks.
+// A finished restore matches no row.
 func (q *Queries) EndRestore(ctx context.Context, arg EndRestoreParams) (int64, error) {
 	result, err := q.db.Exec(ctx, endRestore,
 		arg.State,
 		arg.Error,
 		arg.EndedAtMs,
 		arg.DevReport,
+		arg.DataUnchecked,
 		arg.ID,
 	)
 	if err != nil {
@@ -12173,7 +12194,7 @@ func (q *Queries) GetRegistryRelease(ctx context.Context, arg GetRegistryRelease
 
 const getRestore = `-- name: GetRestore :one
 SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
-       cleanup_deferrals, cleanup_wait
+       cleanup_deferrals, cleanup_wait, data_unchecked
 FROM restores
 WHERE id = $1
 `
@@ -12190,6 +12211,7 @@ type GetRestoreRow struct {
 	DevReport        string
 	CleanupDeferrals int32
 	CleanupWait      string
+	DataUnchecked    bool
 }
 
 func (q *Queries) GetRestore(ctx context.Context, id string) (GetRestoreRow, error) {
@@ -12207,6 +12229,7 @@ func (q *Queries) GetRestore(ctx context.Context, id string) (GetRestoreRow, err
 		&i.DevReport,
 		&i.CleanupDeferrals,
 		&i.CleanupWait,
+		&i.DataUnchecked,
 	)
 	return i, err
 }
@@ -13654,6 +13677,28 @@ func (q *Queries) GetTrustRulePrincipal(ctx context.Context, id string) (GetTrus
 	row := q.db.QueryRow(ctx, getTrustRulePrincipal, id)
 	var i GetTrustRulePrincipalRow
 	err := row.Scan(&i.Kind, &i.Namespace, &i.DeletedAtMs)
+	return i, err
+}
+
+const getUncheckedRestore = `-- name: GetUncheckedRestore :one
+SELECT id, error, maintenance_entered
+FROM restores
+WHERE data_unchecked = true
+ORDER BY ended_at_ms DESC, id ASC
+LIMIT 1
+`
+
+type GetUncheckedRestoreRow struct {
+	ID                 string
+	Error              string
+	MaintenanceEntered bool
+}
+
+// Reads the newest ended restore whose live data did not pass its checks.
+func (q *Queries) GetUncheckedRestore(ctx context.Context) (GetUncheckedRestoreRow, error) {
+	row := q.db.QueryRow(ctx, getUncheckedRestore)
+	var i GetUncheckedRestoreRow
+	err := row.Scan(&i.ID, &i.Error, &i.MaintenanceEntered)
 	return i, err
 }
 
@@ -24018,7 +24063,7 @@ func (q *Queries) ListRegistryReleases(ctx context.Context, arg ListRegistryRele
 
 const listRestores = `-- name: ListRestores :many
 SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
-       cleanup_deferrals, cleanup_wait
+       cleanup_deferrals, cleanup_wait, data_unchecked
 FROM restores
 ORDER BY started_at_ms DESC, id ASC
 `
@@ -24035,6 +24080,7 @@ type ListRestoresRow struct {
 	DevReport        string
 	CleanupDeferrals int32
 	CleanupWait      string
+	DataUnchecked    bool
 }
 
 func (q *Queries) ListRestores(ctx context.Context) ([]ListRestoresRow, error) {
@@ -24058,6 +24104,7 @@ func (q *Queries) ListRestores(ctx context.Context) ([]ListRestoresRow, error) {
 			&i.DevReport,
 			&i.CleanupDeferrals,
 			&i.CleanupWait,
+			&i.DataUnchecked,
 		); err != nil {
 			return nil, err
 		}

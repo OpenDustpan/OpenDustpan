@@ -111,6 +111,11 @@ const restoreBreakGlassHelp = "restore a backup that holds at least 2 working br
 // with a local password.
 const restoreBreakGlassPasswordHelp = "restore a backup that holds no break-glass account with a local password"
 
+// restoreUncheckedHelp names the code of a restore whose live data did not pass
+// its checks, and the command that helps: the restore of another backup. The
+// error text of the server names the other way out.
+const restoreUncheckedHelp = "%s: run opendustpan restore --server %s with --backup and the ID of another backup"
+
 // restoreFlags holds the settings of the restore subcommand.
 type restoreFlags struct {
 	server     string
@@ -641,6 +646,8 @@ func restoreFailureHelp(doc RestoreStatusResponse, f restoreFlags, server, id st
 		return restoreBreakGlassHelp
 	case backup.CodeBreakGlassPassword:
 		return restoreBreakGlassPasswordHelp
+	case backup.CodeDataUnchecked:
+		return fmt.Sprintf(restoreUncheckedHelp, doc.ErrorCode, server)
 	}
 
 	if strings.HasPrefix(strings.TrimSpace(doc.Error), backup.DamagedJobPrefix) {

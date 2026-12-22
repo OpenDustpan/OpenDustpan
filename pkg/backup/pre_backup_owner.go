@@ -49,13 +49,16 @@ const (
 	// CodeBreakGlassPassword is the code of a restore that stopped because
 	// the restored data holds a break-glass account with a local password.
 	CodeBreakGlassPassword RestoreErrorCode = "principal.break-glass-password"
+	// CodeDataUnchecked is the code of a restore whose data is live and did
+	// not pass its checks. The installation stays in maintenance mode.
+	CodeDataUnchecked RestoreErrorCode = "restore.data-unchecked"
 )
 
 // RestoreErrorCodes lists every code that a restore row can hold.
 func RestoreErrorCodes() []RestoreErrorCode {
 	return []RestoreErrorCode{
 		CodeBlobsNotBacked, CodeLiveBlobsDamaged, CodeLiveBlobsMissing, CodePreBackupForeign,
-		CodeNoWorkingBreakGlass, CodeBreakGlassPassword,
+		CodeNoWorkingBreakGlass, CodeBreakGlassPassword, CodeDataUnchecked,
 	}
 }
 

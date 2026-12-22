@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -663,7 +664,7 @@ func (s *RestoreService) failEndedOnce(ctx context.Context) {
 		return
 	}
 
-	rows, err := s.live.FailEndedRestores(ctx, s.now().UTC(), !held)
+	rows, err := s.live.FailEndedRestores(ctx, s.now().UTC(), !held, endedData(ops))
 	if err != nil && ctx.Err() == nil {
 		s.logger.WarnContext(ctx, "restore rows of ended operations were not marked failed",
 			slog.String("error", durable.ErrorClass(err)))
@@ -677,6 +678,66 @@ func (s *RestoreService) failEndedOnce(ctx context.Context) {
 			s.auditEnded(ctx, op)
 		}
 	}
+}
+
+// endedData returns what each ended restore of ops did to the live data. An
+// operation whose input does not decode names no restore here: it ran no step
+// that changes the live data.
+func endedData(ops map[string]durable.Operation) map[RestoreID]RestoreData {
+	out := make(map[RestoreID]RestoreData, len(ops))
+
+	for key := range ops {
+		if in, err := readRestoreInput(ops[key]); err == nil {
+			out[in.ID] = restoredDataOf(ops[key])
+		}
+	}
+
+	return out
+}
+
+// Unchecked returns the newest restore whose live data did not pass its
+// checks, and false when there is none.
+func (s *RestoreService) Unchecked(ctx context.Context) (UncheckedRestore, bool, error) {
+	out, found, err := s.live.UncheckedRestore(ctx)
+	if err != nil {
+		return UncheckedRestore{}, false, fmt.Errorf("read the restore with unchecked data: %w", err)
+	}
+
+	return out, found, nil
+}
+
+// LeaveUnchecked leaves the maintenance mode that the restore id keeps, for an
+// operator who checked the data. The entry in the audit log names the restore
+// and the check that did not pass. The hold of the server refuses it with
+// maintenance.ErrHeld.
+func (s *RestoreService) LeaveUnchecked(ctx context.Context, restore UncheckedRestore, entry audit.Entry) error {
+	held, err := s.maintenance.Held(ctx)
+	if err != nil {
+		return fmt.Errorf("read the maintenance hold: %w", err)
+	}
+
+	if held {
+		return maintenance.ErrHeld
+	}
+
+	// The stored text is data of the database. A text that no restore writes
+	// does not reach the audit log.
+	text := restore.Error
+	if !validFailureText(text) {
+		text = unknownRestoreFailureText
+	}
+
+	entry.At = s.now().UTC()
+	entry.Namespace = audit.ServerScope
+	entry.Kind = audit.KindChange
+	entry.Outcome = audit.OutcomeSuccess
+	entry.Object = "leave maintenance mode; restore " + restore.ID.String() + " failed: " + text
+
+	if err := s.live.LeaveUncheckedRestore(ctx, restore.ID, entry); err != nil {
+		return fmt.Errorf("leave the maintenance mode of restore %s: %w", restore.ID, err)
+	}
+
+	return nil
 }
 
 // endedOperations returns the operations of the checking or applying restore

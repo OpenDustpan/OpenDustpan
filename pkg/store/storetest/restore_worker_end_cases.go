@@ -256,7 +256,7 @@ func testTakeoverEndsFailed(t *testing.T, newStore RestoreFactory, at endCommit)
 	id, b := r.stopAfter(t, at, 0, func(context.Context) error { return errHookCorrupt })
 
 	r.driveToEnd(t, b, id)
-	r.mustFailedAfterSwap(t, id, backup.ErrCorrupt)
+	r.mustFailedAfterSwap(t, id, backup.ErrCorrupt.Error(), backup.RestoreDataUnchecked)
 
 	failed := "restore " + id.String() + " of backup "
 	if n := r.restoreEntries(t, failed); n != 1 {
@@ -273,20 +273,24 @@ func testTakeoverEndsCleanupLimit(t *testing.T, newStore RestoreFactory, at endC
 	id, b := r.stopAfter(t, at, backup.MaxCleanupDeferrals, nil)
 
 	r.driveToEnd(t, b, id)
-	r.mustFailedAfterSwap(t, id, backup.ErrCleanupDeferralLimit)
+	r.mustFailedAfterSwap(t, id, backup.ErrCleanupDeferralLimit.Error(), backup.RestoreDataChecked)
 }
 
 // mustFailedAfterSwap proves that restore id ended failed with the text of
-// want: its row and its operation, with the data of the backup live.
-func (r *workerRig) mustFailedAfterSwap(t *testing.T, id backup.RestoreID, want error) {
+// text: its row and its operation, with the data of the backup live. The
+// installation stays in maintenance mode only for data that was not checked.
+func (r *workerRig) mustFailedAfterSwap(t *testing.T, id backup.RestoreID, text string, data backup.RestoreData) {
 	t.Helper()
+
+	want := backup.RestoreEndText(text, data)
+	unchecked := data == backup.RestoreDataUnchecked
 
 	row, err := r.st.GetRestore(t.Context(), id)
 	if err != nil {
 		t.Fatalf("get restore %s: %v", id, err)
 	}
 
-	if row.State != backup.RestoreFailed || row.Error != want.Error() {
+	if row.State != backup.RestoreFailed || row.Error != want || row.DataUnchecked != unchecked {
 		t.Fatalf("restore %s = %q (%s), want failed with %q; operation: %+v", id, row.State, row.Error, want, r.opOf(t, id))
 	}
 
@@ -298,5 +302,10 @@ func (r *workerRig) mustFailedAfterSwap(t *testing.T, id backup.RestoreID, want 
 		t.Fatalf("namespace %s survived the swap of restore %s", laterNamespace, id)
 	}
 
-	mustState(t, r.st, maintenance.StateNormal)
+	state := maintenance.StateNormal
+	if unchecked {
+		state = maintenance.StateMaintenance
+	}
+
+	mustState(t, r.st, state)
 }

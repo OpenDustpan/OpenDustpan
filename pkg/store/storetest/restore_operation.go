@@ -362,7 +362,8 @@ func testRestoreOpCheckFence(t *testing.T, newStore RestoreFactory) {
 	}
 
 	_, err := ops.FinishRestore(ctx, taken.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
-		ID: id, State: backup.RestoreFailed, Error: "stopped", EndedAt: now(), DevReport: nil, LeaveMaintenance: false,
+		ID: id, State: backup.RestoreFailed, Error: "stopped", EndedAt: now(), DevReport: nil,
+		LeaveMaintenance: false, Data: backup.RestoreDataUnchanged,
 	})
 	if err != nil {
 		t.Fatalf("finish: %v", err)
@@ -445,7 +446,8 @@ func testRestoreOpFencedWrites(t *testing.T, newStore RestoreFactory) {
 	final := devReport(2)
 
 	row, err := ops.FinishRestore(ctx, held.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
-		ID: id, State: backup.RestoreSucceeded, Error: "", EndedAt: ended, DevReport: &final, LeaveMaintenance: false,
+		ID: id, State: backup.RestoreSucceeded, Error: "", EndedAt: ended, DevReport: &final,
+		LeaveMaintenance: false, Data: backup.RestoreDataUnchanged,
 	})
 	if err != nil {
 		t.Fatalf("finish: %v", err)
@@ -459,7 +461,8 @@ func testRestoreOpFencedWrites(t *testing.T, newStore RestoreFactory) {
 	}
 
 	_, err = ops.FinishRestore(ctx, held.Claim.Step("finish-again"), backup.RestoreEnd{
-		ID: id, State: backup.RestoreFailed, Error: "late", EndedAt: ended, DevReport: nil, LeaveMaintenance: false,
+		ID: id, State: backup.RestoreFailed, Error: "late", EndedAt: ended, DevReport: nil,
+		LeaveMaintenance: false, Data: backup.RestoreDataUnchanged,
 	})
 	if !errors.Is(err, backup.ErrRestoreNotRunning) {
 		t.Fatalf("second finish: error = %v, want ErrRestoreNotRunning", err)
@@ -535,7 +538,7 @@ func testRestoreOpFenceRefused(t *testing.T, newStore RestoreFactory) {
 
 			_, err := ops.FinishRestore(t.Context(), fence, backup.RestoreEnd{
 				ID: id, State: backup.RestoreFailed, Error: "stale", EndedAt: now(), DevReport: nil,
-				LeaveMaintenance: false,
+				LeaveMaintenance: false, Data: backup.RestoreDataUnchanged,
 			})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("finish with %s: error = %v, want %v", tc.name, err, tc.want)
@@ -557,11 +560,20 @@ func testRestoreOpFinishLeaves(t *testing.T, newStore RestoreFactory) {
 		name     string
 		operator bool
 		leave    bool
+		data     backup.RestoreData
 		want     maintenance.State
 	}{
 		{name: "entered by the restore, leave", operator: false, leave: true, want: maintenance.StateNormal},
 		{name: "entered by the restore, stay", operator: false, leave: false, want: maintenance.StateMaintenance},
 		{name: "entered by an operator, leave", operator: true, leave: true, want: maintenance.StateMaintenance},
+		{
+			name: "entered by the restore, live data not checked", leave: true, data: backup.RestoreDataUnchecked,
+			want: maintenance.StateMaintenance,
+		},
+		{
+			name: "entered by the restore, live data checked", leave: true, data: backup.RestoreDataChecked,
+			want: maintenance.StateNormal,
+		},
 	}
 
 	for _, tc := range cases {
@@ -581,7 +593,7 @@ func testRestoreOpFinishLeaves(t *testing.T, newStore RestoreFactory) {
 
 			_, err := ops.FinishRestore(t.Context(), held.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
 				ID: id, State: backup.RestoreFailed, Error: "corrupt", EndedAt: now(), DevReport: nil,
-				LeaveMaintenance: tc.leave,
+				LeaveMaintenance: tc.leave, Data: tc.data,
 			})
 			if err != nil {
 				t.Fatalf("finish failed: %v", err)
@@ -618,6 +630,12 @@ func testRestoreOpFailEnded(t *testing.T, newStore RestoreFactory) {
 			name: "failed with no end write", end: failFinal, enter: enterRestore, leave: true,
 			text: backup.RestoreStoppedText, state: maintenance.StateNormal,
 		},
+		{
+			name: "failed with no end write and live data that was not checked", end: failFinal, enter: enterRestore,
+			leave: true, data: backup.RestoreDataUnchecked,
+			text:  backup.RestoreEndText(backup.RestoreStoppedText, backup.RestoreDataUnchecked),
+			state: maintenance.StateMaintenance,
+		},
 	}
 
 	for _, tc := range cases {
@@ -636,6 +654,7 @@ type failEndedCase struct {
 	end   func(t *testing.T, s durable.Store, held durable.Operation)
 	enter enterBy
 	leave bool
+	data  backup.RestoreData
 	text  string
 	state maintenance.State
 }
@@ -666,7 +685,9 @@ func runFailEnded(t *testing.T, s RestoreStore, tc failEndedCase) {
 
 	ended := now()
 
-	failed, err := ops.FailEndedRestores(t.Context(), ended, tc.leave)
+	data := map[backup.RestoreID]backup.RestoreData{id: tc.data}
+
+	failed, err := ops.FailEndedRestores(t.Context(), ended, tc.leave, data)
 	if err != nil || len(failed) != 1 || failed[0].ID != id {
 		t.Fatalf("fail ended restores = %+v, %v, want the row of %s", failed, err, id)
 	}
@@ -680,7 +701,7 @@ func runFailEnded(t *testing.T, s RestoreStore, tc failEndedCase) {
 		t.Fatalf("installation state after the fail = %s, %v, want %s", got, stateErr, tc.state)
 	}
 
-	again, err := ops.FailEndedRestores(t.Context(), ended, tc.leave)
+	again, err := ops.FailEndedRestores(t.Context(), ended, tc.leave, data)
 	if err != nil || len(again) != 0 {
 		t.Fatalf("second fail of ended restores = %+v, %v, want none", again, err)
 	}
@@ -784,7 +805,7 @@ func testRestoreOpFailEndedLive(t *testing.T, newStore RestoreFactory) {
 			}
 		}
 
-		failed, err := ops.FailEndedRestores(t.Context(), now(), true)
+		failed, err := ops.FailEndedRestores(t.Context(), now(), true, nil)
 		if err != nil || len(failed) != 0 {
 			t.Fatalf("fail ended restores with a %s operation = %+v, %v, want none", phase.name, failed, err)
 		}
@@ -920,7 +941,8 @@ func testRestoreOpEnterRaced(t *testing.T, newStore RestoreFactory) {
 	enterByOperator(t, s)
 
 	_, err = ops.FinishRestore(t.Context(), held.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
-		ID: id, State: backup.RestoreFailed, Error: "raced", EndedAt: now(), DevReport: nil, LeaveMaintenance: true,
+		ID: id, State: backup.RestoreFailed, Error: "raced", EndedAt: now(), DevReport: nil,
+		LeaveMaintenance: true, Data: backup.RestoreDataUnchanged,
 	})
 	if err != nil {
 		t.Fatalf("finish: %v", err)

@@ -17,12 +17,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 )
@@ -59,6 +62,18 @@ type Maintenance interface {
 // maintenanceStateResponse answers the installation state.
 type maintenanceStateResponse struct {
 	State string `json:"state"`
+	// UncheckedRestore is the restore that keeps maintenance mode, because its
+	// live data did not pass its checks. It is absent for any other reason.
+	UncheckedRestore *uncheckedRestoreJSON `json:"uncheckedRestore,omitempty"`
+}
+
+// uncheckedRestoreJSON names a restore whose live data did not pass its
+// checks. Code is an error code of the catalog, and Message a fixed text of the
+// server. The error text of the restore is only in the restore answer.
+type uncheckedRestoreJSON struct {
+	ID      string `json:"id"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 // enterMaintenanceRequest asks to enter maintenance mode. Force cancels the
@@ -98,7 +113,40 @@ func (h *Handler) getMaintenance(
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, maintenanceStateResponse{State: state.String()})
+	doc := maintenanceStateResponse{State: state.String(), UncheckedRestore: nil}
+
+	if state == maintenance.StateMaintenance {
+		restore, found, err := h.uncheckedRestore(ctx)
+		if err != nil {
+			h.writeError(ctx, w, err)
+
+			return
+		}
+
+		if found {
+			doc.UncheckedRestore = &uncheckedRestoreJSON{
+				ID: restore.ID.String(), Code: errcode.RestoreDataUnchecked, Message: backup.UncheckedRestoreMessage,
+			}
+		}
+	}
+
+	h.writeJSON(ctx, w, http.StatusOK, doc)
+}
+
+// uncheckedRestore returns the newest restore whose live data did not pass its
+// checks. A server with no backup target has no restore service and reports
+// none.
+func (h *Handler) uncheckedRestore(ctx context.Context) (backup.UncheckedRestore, bool, error) {
+	if h.restores == nil {
+		return backup.UncheckedRestore{}, false, nil
+	}
+
+	restore, found, err := h.restores.Unchecked(ctx)
+	if err != nil {
+		return backup.UncheckedRestore{}, false, fmt.Errorf("unchecked restore: %w", err)
+	}
+
+	return restore, found, nil
 }
 
 // enterMaintenance moves the installation to maintenance mode. An empty body
@@ -206,17 +254,48 @@ func parseEnterRequest(w http.ResponseWriter, r *http.Request) (enterMaintenance
 	return req, nil
 }
 
-// leaveMaintenance moves the installation back to normal operation.
+// leaveMaintenance moves the installation back to normal operation. When a
+// restore keeps maintenance mode because its live data did not pass its
+// checks, the leave writes an audit entry that names the restore and the check.
 func (h *Handler) leaveMaintenance(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object,
 ) {
 	ctx := r.Context()
 
-	if err := h.maintenance.Leave(ctx); err != nil {
+	if err := h.leaveOf(ctx, callerEntry(r, p, identity.ActionServerMaintenance)); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, maintenanceStateResponse{State: maintenance.StateNormal.String()})
+	h.writeJSON(ctx, w, http.StatusOK, maintenanceStateResponse{
+		State: maintenance.StateNormal.String(), UncheckedRestore: nil,
+	})
+}
+
+// leaveOf leaves maintenance mode for the caller of entry.
+func (h *Handler) leaveOf(ctx context.Context, entry audit.Entry) error {
+	state, err := h.maintenance.Get(ctx)
+	if err != nil {
+		return fmt.Errorf("read the installation state: %w", err)
+	}
+
+	restore, found, err := h.uncheckedRestore(ctx)
+	if err != nil {
+		return err
+	}
+
+	if state != maintenance.StateMaintenance || !found {
+		if err := h.maintenance.Leave(ctx); err != nil {
+			return fmt.Errorf("leave maintenance mode: %w", err)
+		}
+
+		return nil
+	}
+
+	if err := h.restores.LeaveUnchecked(ctx, restore, entry); err != nil {
+		return fmt.Errorf("leave maintenance mode: %w", err)
+	}
+
+	return nil
 }

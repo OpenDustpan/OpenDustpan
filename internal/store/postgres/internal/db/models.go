@@ -1338,6 +1338,7 @@ type Restore struct {
 	CleanupDeferrals   int32
 	CleanupWait        string
 	SwapTries          int32
+	DataUnchecked      bool
 }
 
 type Role struct {

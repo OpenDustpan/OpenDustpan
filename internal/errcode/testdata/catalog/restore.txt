@@ -1,5 +1,6 @@
 restore.already-running restore:identifier
 restore.blobs-missing
+restore.data-unchecked
 restore.ended restore:identifier
 restore.live-blobs-damaged
 restore.live-blobs-missing

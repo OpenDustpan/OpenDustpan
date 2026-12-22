@@ -410,6 +410,7 @@ const (
 	ErrorCodeRequestPreconditionRequired           ErrorCode = "request.precondition-required"
 	ErrorCodeRestoreAlreadyRunning                 ErrorCode = "restore.already-running"
 	ErrorCodeRestoreBlobsMissing                   ErrorCode = "restore.blobs-missing"
+	ErrorCodeRestoreDataUnchecked                  ErrorCode = "restore.data-unchecked"
 	ErrorCodeRestoreEnded                          ErrorCode = "restore.ended"
 	ErrorCodeRestoreLiveBlobsDamaged               ErrorCode = "restore.live-blobs-damaged"
 	ErrorCodeRestoreLiveBlobsMissing               ErrorCode = "restore.live-blobs-missing"

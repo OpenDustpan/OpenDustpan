@@ -48,6 +48,48 @@ Before the swap changes data, the server SHALL check in the swap transaction tha
 - **WHEN** the access token that started the restore is revoked and the right of the person stays
 - **THEN** the restore continues, and the restore row and its audit entry name the ID of the token
 
+### Requirement: A restore that failed after its swap ends failed
+
+When a step fails after the swap, the server SHALL record the failure under the claim before it does any other work of the end. Another worker that takes the restore over SHALL end it failed with the recorded error, and SHALL never end it succeeded from the recorded steps. A failure record that is not valid SHALL count as a failure.
+
+#### Scenario: Worker stops after it recorded the failure
+- **WHEN** a check of the restored data fails and the worker stops at any point before the end of the restore
+- **THEN** another worker ends the restore failed with the error of the check
+
+#### Scenario: Worker stops on the success path
+- **WHEN** a worker stops at any point after the swap and no step failed
+- **THEN** another worker does the remaining steps and ends the restore succeeded with one swap
+
+### Requirement: Unchecked data keeps maintenance mode
+
+When a restore fails after its swap and the restored data did not pass its checks, the installation SHALL stay in maintenance mode. It SHALL stay so until a later restore ends with data that passed its checks, or an operator leaves the mode. A failure or a cancel before the swap SHALL leave the mode that the restore entered, unless the data of an earlier restore is unchecked. A maintenance mode that an operator entered SHALL stay.
+
+While the mode is on, `GET /api/dustpan/v1/maintenance` SHALL name the restore with its ID, the code `restore.data-unchecked` and a fixed text. The answer SHALL hold no part of the stored error. The server SHALL give this part only to a principal with `server:maintenance`. The leave SHALL write an audit entry that names the restore and its error, in the transaction of the leave.
+
+#### Scenario: Check of the restored data fails
+- **WHEN** a check of the restored data fails after the swap
+- **THEN** the restore ends failed, the installation stays in maintenance mode, and the answer names the restore
+
+#### Scenario: Checks passed before the failure
+- **WHEN** the restored data passed its checks and a later step fails
+- **THEN** the restore ends failed and the server leaves the maintenance mode that the restore entered
+
+#### Scenario: Operator leaves
+- **WHEN** an operator leaves the mode that an unchecked restore keeps
+- **THEN** the installation is open and one audit entry names the restore and its error
+
+#### Scenario: Later restore passes its checks
+- **WHEN** a later restore ends with data that passed its checks
+- **THEN** the server leaves the mode and names no unchecked restore
+
+#### Scenario: Error text with a path and a host
+- **WHEN** the stored error of the restore holds a file path and a host name
+- **THEN** the maintenance answer holds neither of them
+
+#### Scenario: Caller without the right
+- **WHEN** a caller without `server:maintenance`, or with no credential, reads the maintenance state or a health probe
+- **THEN** no answer names the restore
+
 ### Requirement: A stale holder of a restore changes nothing
 
 The server SHALL check the claim of a restore before the stage step copies the backup, before each write of a live blob, before the cleanup deletes temporary blob keys, and in the transaction of the swap and of each drop of an area. A holder whose claim another worker took SHALL be refused with `durable.ErrClaimLost`.

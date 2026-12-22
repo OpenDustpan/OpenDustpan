@@ -3760,6 +3760,7 @@
           "request.precondition-required",
           "restore.already-running",
           "restore.blobs-missing",
+          "restore.data-unchecked",
           "restore.ended",
           "restore.live-blobs-damaged",
           "restore.live-blobs-missing",
@@ -6451,6 +6452,9 @@
         "properties": {
           "state": {
             "type": "string"
+          },
+          "uncheckedRestore": {
+            "$ref": "#/components/schemas/UncheckedRestoreJSON"
           }
         },
         "required": [
@@ -11853,6 +11857,25 @@
         },
         "required": [
           "rules"
+        ],
+        "type": "object"
+      },
+      "UncheckedRestoreJSON": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "id",
+          "message"
         ],
         "type": "object"
       },

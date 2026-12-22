@@ -482,7 +482,8 @@ func testFailureAfterSwapAudits(t *testing.T, newStore RestoreFactory) {
 		t.Fatalf("audit entries of restore %s = %d, want 1", id, n)
 	}
 
-	mustState(t, r.st, maintenance.StateNormal)
+	// The check of the live data did not pass, so the installation stays closed.
+	mustState(t, r.st, maintenance.StateMaintenance)
 }
 
 func testCancelInCheckFencesNothing(t *testing.T, newStore RestoreFactory) {

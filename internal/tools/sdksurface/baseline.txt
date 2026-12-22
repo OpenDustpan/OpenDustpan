@@ -166,6 +166,7 @@ pkg/backup: RegistryFileReport is not reachable
 pkg/backup: RegistryFileStore is not reachable
 pkg/backup: RegistryReader is not reachable
 pkg/backup: RestoreConfig is not reachable
+pkg/backup: RestoreData is not reachable
 pkg/backup: RestoreEnd is not reachable
 pkg/backup: RestoreLive is not reachable
 pkg/backup: RestoreMaintenance is not reachable

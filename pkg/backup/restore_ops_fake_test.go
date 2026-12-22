@@ -357,7 +357,7 @@ func (l *restoreServiceLive) end(ctx context.Context, end backup.RestoreEnd) (ba
 	l.entered[end.ID] = false
 	l.mu.Unlock()
 
-	if entered && end.LeaveMaintenance {
+	if entered && end.LeaveMaintenance && end.Data != backup.RestoreDataUnchecked {
 		l.maint.leaveAtEnd()
 	}
 
@@ -372,7 +372,7 @@ func (l *restoreServiceLive) end(ctx context.Context, end backup.RestoreEnd) (ba
 
 // FailEndedRestores implements backup.RestoreOperations.
 func (l *restoreServiceLive) FailEndedRestores(
-	ctx context.Context, endedAt time.Time, leave bool,
+	ctx context.Context, endedAt time.Time, leave bool, data map[backup.RestoreID]backup.RestoreData,
 ) ([]backup.RestoreRecord, error) {
 	rows, err := l.registry.ListRestores(ctx)
 	if err != nil {
@@ -401,8 +401,9 @@ func (l *restoreServiceLive) FailEndedRestores(
 		}
 
 		row, err := l.end(ctx, backup.RestoreEnd{
-			ID: rows[i].ID, State: backup.RestoreFailed, Error: text, EndedAt: endedAt, DevReport: nil,
-			LeaveMaintenance: leave,
+			ID: rows[i].ID, State: backup.RestoreFailed, Error: backup.RestoreEndText(text, data[rows[i].ID]),
+			EndedAt: endedAt, DevReport: nil,
+			LeaveMaintenance: leave, Data: data[rows[i].ID],
 		})
 		if err != nil {
 			return failed, err
@@ -412,6 +413,17 @@ func (l *restoreServiceLive) FailEndedRestores(
 	}
 
 	return failed, nil
+}
+
+// UncheckedRestore implements backup.RestoreOperations. The store suites prove
+// the mark of unchecked data: this fake holds none.
+func (l *restoreServiceLive) UncheckedRestore(context.Context) (backup.UncheckedRestore, bool, error) {
+	return backup.UncheckedRestore{ID: "", Error: ""}, false, nil
+}
+
+// LeaveUncheckedRestore implements backup.RestoreOperations.
+func (l *restoreServiceLive) LeaveUncheckedRestore(context.Context, backup.RestoreID, audit.Entry) error {
+	return backup.ErrRestoreNotFound
 }
 
 // endedText returns the error text of a restore whose operation is in

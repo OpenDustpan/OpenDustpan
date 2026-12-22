@@ -381,7 +381,50 @@ type RestoreEnd struct {
 	// transaction of the end, but only when the maintenance flag of the row
 	// says that this restore entered maintenance mode and the state is still
 	// maintenance. A failed restore whose maintenance hold is false sets it.
+	//
+	// Data RestoreDataUnchecked keeps maintenance mode, whatever this field
+	// says. So does the mark of another restore, for Data RestoreDataUnchanged.
 	LeaveMaintenance bool
+	// Data says what this restore did to the live data.
+	Data RestoreData
+}
+
+// RestoreData says what an ended restore did to the live data.
+type RestoreData int
+
+const (
+	// RestoreDataUnchanged is a restore that did not swap its data in.
+	RestoreDataUnchanged RestoreData = iota
+	// RestoreDataUnchecked is a restore whose data is live, and did not pass
+	// its checks. The installation stays in maintenance mode.
+	RestoreDataUnchecked
+	// RestoreDataChecked is a restore whose data is live and passed its
+	// checks. The end clears the mark of each earlier restore.
+	RestoreDataChecked
+)
+
+// UncheckedRestoreMessage says what an operator can do about a restore with
+// the code CodeDataUnchecked. It is a fixed text: it holds no part of the error
+// of the restore.
+const UncheckedRestoreMessage = "the restored data is live and did not pass its checks, so the installation stays " +
+	"in maintenance mode: restore another backup, or check the data and leave maintenance mode"
+
+// RestoreEndText returns text as the error of a restore that ended with data:
+// for RestoreDataUnchecked it adds what an operator can do.
+func RestoreEndText(text string, data RestoreData) string {
+	if data == RestoreDataUnchecked {
+		return text + "; " + UncheckedRestoreMessage
+	}
+
+	return text
+}
+
+// UncheckedRestore is a restore whose live data did not pass its checks.
+type UncheckedRestore struct {
+	ID RestoreID
+	// Error is the error text of the restore: the check that did not pass. It
+	// is for the audit entry. An API answer gives UncheckedRestoreMessage.
+	Error string
 }
 
 // RestoreOperations is the registry of the restores table for restores that
@@ -529,6 +572,8 @@ type RestoreOperations interface {
 	// end.State, with the error text, the end time and end.DevReport, and
 	// records the step of f, in one transaction. With end.LeaveMaintenance
 	// it leaves maintenance mode as RestoreEnd says, and clears the flag. It
+	// marks the row for end.Data RestoreDataUnchecked, and clears the mark of
+	// each other row for RestoreDataChecked. It
 	// returns the finished row. It returns ErrRestoreNotRunning for a state
 	// other than RestoreSucceeded and RestoreFailed.
 	FinishRestore(ctx context.Context, f durable.StepFence, end RestoreEnd) (RestoreRecord, error)
@@ -541,8 +586,23 @@ type RestoreOperations interface {
 	// clears the flag, in the transaction of that row. It keeps a row whose
 	// operation is pending or runs, also with an expired claim. It returns
 	// the rows that it marked failed. It takes no fence: it changes only rows
-	// whose operation ended.
-	FailEndedRestores(ctx context.Context, endedAt time.Time, leave bool) ([]RestoreRecord, error)
+	// whose operation ended. data holds the RestoreData of each restore that
+	// changed the live data, with the rules of FinishRestore.
+	FailEndedRestores(
+		ctx context.Context, endedAt time.Time, leave bool, data map[RestoreID]RestoreData,
+	) ([]RestoreRecord, error)
+
+	// UncheckedRestore returns the newest restore whose live data did not pass
+	// its checks, and false when there is none.
+	UncheckedRestore(ctx context.Context) (UncheckedRestore, bool, error)
+
+	// LeaveUncheckedRestore moves the installation from maintenance mode to
+	// normal operation, clears the mark of the restore id and appends entry to
+	// the audit log, in one transaction. It returns ErrRestoreNotFound when id
+	// is not the restore that UncheckedRestore returns, and
+	// maintenance.ErrStateChanged when the installation is not in maintenance
+	// mode, and changes nothing then.
+	LeaveUncheckedRestore(ctx context.Context, id RestoreID, entry audit.Entry) error
 }
 
 // The error texts that FailEndedRestores stores.

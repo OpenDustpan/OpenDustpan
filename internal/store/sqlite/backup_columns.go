@@ -646,6 +646,7 @@ func sqliteControlTables() []sqliteBackupTable {
 				"cleanup_deferrals",
 				"cleanup_wait",
 				"swap_tries",
+				"data_unchecked",
 			},
 		},
 		{

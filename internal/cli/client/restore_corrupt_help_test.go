@@ -140,6 +140,12 @@ func TestRestoreStoppedAtLiveBlobsNamesTheRepair(t *testing.T) {
 			errText: `restore holds 1 break-glass accounts with a local password: break-glass account must have ` +
 				`no local password: remove the password first`,
 		},
+		{
+			name: "live data that did not pass its checks", code: "restore.data-unchecked",
+			help: "restore.data-unchecked: run opendustpan restore --server %s with --backup and the ID of another backup",
+			errText: "backup data is corrupt; the restored data is live and did not pass its checks, so the " +
+				"installation stays in maintenance mode: restore another backup, or check the data and leave maintenance mode",
+		},
 	} {
 		srv := serveCodedRestore(t, tc.errText, tc.code)
 

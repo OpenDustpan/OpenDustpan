@@ -237,8 +237,12 @@ answer 503. A write to the installation API also answers 503 with
 grants, groups, roles, namespaces and policies, and a write in this time
 would be lost. Reads of the installation API, the maintenance routes and the
 backup and restore routes stay available. The server leaves maintenance mode
-when the restore ends, also after a failure or a cancel. A maintenance mode
-that an operator entered before the restore stays. The server does not enter
+after the checks of the restored data passed, and after a failure or a cancel
+before the swap. A maintenance mode that an operator entered before the restore
+stays. If the restore fails after the swap and the restored data did not pass
+its checks, the installation stays in maintenance mode: see
+[A restore that failed after the swap](#a-restore-that-failed-after-the-swap).
+The server does not enter
 maintenance mode while an update or a run is active, unless the request sets
 `--force`, which cancels them first and names them. If work starts during a
 forced enter, the server tries again and cancels that work too, up to three
@@ -263,6 +267,44 @@ The audit log keeps its entries in maintenance mode: an entry that records a
 refusal, a sign-in or a restore is never dropped. A console session that
 exists stays valid, but its last-use time does not change. A new sign-in is
 not possible until the server leaves maintenance mode.
+
+### A restore that failed after the swap
+
+After the swap, the restored data is live. The server then checks it. When a
+check fails, the restore ends `failed` with the code `restore.data-unchecked`,
+also when another server took the restore over. The installation stays in
+maintenance mode, because nobody checked the live data.
+`GET /api/dustpan/v1/maintenance` names the restore while the mode is on:
+
+```json
+{
+  "state": "maintenance",
+  "uncheckedRestore": {
+    "id": "rst-kxhi2mzykvpfartzahi4",
+    "code": "restore.data-unchecked",
+    "message": "the restored data is live and did not pass its checks, so the installation stays in maintenance mode: restore another backup, or check the data and leave maintenance mode"
+  }
+}
+```
+
+The answer holds no detail of the failed check. Read the error text in
+`GET /api/dustpan/v1/restores/{id}`. There are 2 ways out:
+
+- Restore another backup, for example the backup that the server took before
+  the restore. When the data of that restore passes its checks, the server
+  leaves maintenance mode.
+- Check the data, then leave maintenance mode:
+
+  ```sh
+  curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+    https://dustpan.example/api/dustpan/v1/maintenance/leave
+  ```
+
+  The server writes an audit entry that names the restore and its error.
+
+The restore can replace the access tables, so your own access token can stop
+working. The bootstrap administrator token is a setting of the server and still
+works.
 
 The restore increments the failover version of every namespace. Leases,
 update tokens, locks and upload capabilities from before the restore stop
@@ -360,7 +402,8 @@ curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
 
 Each cancel of a known restore writes an audit entry. A canceled restore
 leaves the live data unchanged. The server leaves the maintenance mode that
-it entered, so the state of the installation is `normal` when the restore
+it entered, unless an earlier restore left live data that did not pass its
+checks. In all other cases the state of the installation is `normal` when the restore
 is `failed`. The audit log of a restore that stopped before the swap holds an
 entry with the outcome `failure` and the text `canceled before the swap` (or
 `failed before the swap`, or `stopped before the swap` for a restore that

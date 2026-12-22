@@ -249,8 +249,10 @@ func permanentRestoreError(err error) bool {
 // it failed too, whatever steps are recorded. An error of that record ends
 // only this try of the step.
 func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext, in restoreInput, cause error) error {
-	if _, swapped := sc.Operation.Step(RestoreStepSwap); swapped {
-		failure := &restoreFailureError{Text: sanitizeRestoreError(cause), Code: restoreErrorCode(cause)}
+	if data := restoredDataOf(sc.Operation); data != RestoreDataUnchanged {
+		failure := &restoreFailureError{
+			Text: sanitizeRestoreError(cause), Code: restoreErrorCode(cause), Checked: data == RestoreDataChecked,
+		}
 		if err := s.recordFailure(ctx, sc, failure); err != nil {
 			return err
 		}
@@ -261,7 +263,8 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 
 // endFailed ends the restore of sc failed with the stable text of cause,
 // under a fence of its own, and leaves the maintenance mode that it
-// entered unless the hold of the server keeps it. After the swap it first
+// entered. It keeps that mode when the restored data is live and did not pass
+// its checks, and when the hold of the server keeps it. After the swap it first
 // writes the audit entries of the restore under the fence of the after-apply
 // step, as that step does: the swap replaced the audit log. Before the swap
 // it writes the audit events of the restore after the end, into the audit
@@ -276,12 +279,19 @@ func (s *RestoreService) endFailed(ctx context.Context, sc durable.StepContext, 
 		held = true
 	}
 
-	text := sanitizeRestoreError(cause)
+	data := restoredDataOf(sc.Operation)
+	text := RestoreEndText(sanitizeRestoreError(cause), data)
 	end := RestoreEnd{
-		ID: in.ID, State: RestoreFailed, Error: text, EndedAt: s.now().UTC(), DevReport: nil, LeaveMaintenance: !held,
+		ID: in.ID, State: RestoreFailed, Error: text, EndedAt: s.now().UTC(), DevReport: nil,
+		LeaveMaintenance: !held, Data: data,
 	}
 
-	if code := restoreErrorCode(cause); code != "" {
+	code := restoreErrorCode(cause)
+	if data == RestoreDataUnchecked {
+		code = CodeDataUnchecked
+	}
+
+	if code != "" {
 		end.DevReport = refusedReport(sc.Operation, cause, code)
 	}
 
@@ -1566,7 +1576,7 @@ func (s *RestoreService) stepFinish(ctx context.Context, sc durable.StepContext,
 
 	end := RestoreEnd{
 		ID: in.ID, State: RestoreSucceeded, Error: "", EndedAt: s.now().UTC(), DevReport: &report,
-		LeaveMaintenance: false,
+		LeaveMaintenance: false, Data: restoredDataOf(sc.Operation),
 	}
 
 	if _, err := s.live.FinishRestore(ctx, sc.Fence, end); err != nil {

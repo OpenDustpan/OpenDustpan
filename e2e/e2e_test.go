@@ -14141,8 +14141,7 @@ func runMaintenanceOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	checkMaintenanceShapes(ctx, t, env)
 	checkMaintenanceProbes(ctx, t, env)
 	checkMaintenanceUnauthorized(ctx, t, env)
-
-	leaveMaintenance(ctx, t, env)
+	checkUncheckedRestore(ctx, t, env)
 	waitForMaintenanceServe(ctx, t, env)
 
 	// The force freed the stack lock, so a new update starts at once.

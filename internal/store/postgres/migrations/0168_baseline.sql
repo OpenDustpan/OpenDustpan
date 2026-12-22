@@ -3338,6 +3338,7 @@ CREATE TABLE restores (
     cleanup_deferrals integer DEFAULT 0 NOT NULL,
     cleanup_wait text DEFAULT ''::text NOT NULL,
     swap_tries integer DEFAULT 0 NOT NULL,
+    data_unchecked boolean DEFAULT false NOT NULL,
     CONSTRAINT restores_cleanup_deferrals CHECK ((cleanup_deferrals >= 0)),
     CONSTRAINT restores_swap_tries CHECK ((swap_tries >= 0))
 );

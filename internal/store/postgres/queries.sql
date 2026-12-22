@@ -1802,13 +1802,13 @@ ON CONFLICT DO NOTHING;
 
 -- name: GetRestore :one
 SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
-       cleanup_deferrals, cleanup_wait
+       cleanup_deferrals, cleanup_wait, data_unchecked
 FROM restores
 WHERE id = $1;
 
 -- name: ListRestores :many
 SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
-       cleanup_deferrals, cleanup_wait
+       cleanup_deferrals, cleanup_wait, data_unchecked
 FROM restores
 ORDER BY started_at_ms DESC, id ASC;
 
@@ -1820,6 +1820,21 @@ SELECT id
 FROM restores
 WHERE state IN ('checking', 'applying')
 ORDER BY id;
+
+-- name: ClearUncheckedRestores :execrows
+-- Clears the mark of each restore whose live data did not pass its checks,
+-- with its maintenance flag.
+UPDATE restores
+SET data_unchecked = false, maintenance_entered = false
+WHERE data_unchecked = true;
+
+-- name: GetUncheckedRestore :one
+-- Reads the newest ended restore whose live data did not pass its checks.
+SELECT id, error, maintenance_entered
+FROM restores
+WHERE data_unchecked = true
+ORDER BY ended_at_ms DESC, id ASC
+LIMIT 1;
 
 -- name: GetRestoreMaintenance :one
 -- Reads the state of one restore and whether it holds the maintenance mode
@@ -1860,10 +1875,13 @@ RETURNING cleanup_deferrals;
 
 -- name: EndRestore :execrows
 -- Moves one running restore to its end state with its final dev report, and
--- clears its maintenance flag. A finished restore matches no row.
+-- clears its maintenance flag, unless its live data did not pass its checks.
+-- A finished restore matches no row.
 UPDATE restores
-SET state = $1, error = $2, ended_at_ms = $3, dev_report = $4, maintenance_entered = false
-WHERE id = $5 AND state IN ('checking', 'applying');
+SET state = sqlc.arg(state), error = sqlc.arg(error), ended_at_ms = sqlc.arg(ended_at_ms),
+    dev_report = sqlc.arg(dev_report), data_unchecked = sqlc.arg(data_unchecked)::boolean,
+    maintenance_entered = maintenance_entered AND sqlc.arg(data_unchecked)::boolean
+WHERE id = sqlc.arg(id) AND state IN ('checking', 'applying');
 
 -- name: MarkRestoreApplying :execrows
 -- Moves one checking restore to applying with the backup taken before the
