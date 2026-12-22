@@ -210,8 +210,8 @@ TFE-compatible API. They keep their earlier behavior. The
 `unchecked` list of the effective value names them (see
 [Check that the gates are on](#check-that-the-gates-are-on)).
 
-A phase that did not pass the apply decision can use only a fixed list of
-actions with its job token (see
+A job token can use only a fixed list of actions on the unit of its job. The
+list is shorter before the phase passed the apply decision (see
 [Jobs and agents](../reference/code-rules.md#jobs-and-agents)). The server
 answers `403` with the code `access.denied` to each other action before it
 reads a gate.

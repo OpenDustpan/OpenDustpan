@@ -1,0 +1,159 @@
+package dustpan_test
+
+import (
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/pkg/identity"
+)
+
+// jobTokenWriteRoutes returns each route that is not a read and whose actions a
+// job token can hold on the unit of its job. The value names what stops a phase
+// that did not pass the apply decision, or why the route changes no unit.
+//
+// A new route with one of these actions fails the test below. Before you add it
+// here, give it a guard for such a phase, and a test of the guard.
+func jobTokenWriteRoutes() map[string]string {
+	const (
+		stack  = "/api/stacks/{namespace}/{project}/{stack}"
+		update = stack + "/update/{update}"
+		guard  = "the state.write guard and the service refuse the job"
+		lease  = "the start of each update that writes state is guarded, and a preview stores no checkpoint"
+		list   = "the action is not on the list of a plan"
+		none   = "it changes no unit"
+	)
+
+	return map[string]string{
+		"PATCH " + stack + "/tags":                                       guard,
+		"POST " + stack + "/update":                                      guard,
+		"POST " + stack + "/refresh":                                     guard,
+		"POST " + stack + "/destroy":                                     guard,
+		"POST " + stack + "/import":                                      guard,
+		"POST " + stack + "/restore/{version}":                           guard,
+		"POST " + update:                                                 guard,
+		"POST " + update + "/cancel":                                     guard,
+		"POST " + stack + "/preview":                                     none,
+		"PATCH " + update + "/checkpoint":                                lease,
+		"PATCH " + update + "/checkpointdelta":                           lease,
+		"PATCH " + update + "/checkpointverbatim":                        lease,
+		"PATCH " + update + "/journalentries":                            lease,
+		"POST " + update + "/complete":                                   lease,
+		"POST " + update + "/events/batch":                               lease,
+		"POST " + update + "/renew_lease":                                lease,
+		"POST " + stack + "/encrypt":                                     list,
+		"POST " + stack + "/batch-encrypt":                               list,
+		"POST " + stack + "/decrypt":                                     none,
+		"POST " + stack + "/batch-decrypt":                               none,
+		"POST " + stack + "/decrypt/log-decryption":                      none,
+		"POST " + stack + "/decrypt/log-batch-decryption":                none,
+		"POST " + stack + "/state/{version}/reveal":                      none,
+		"POST /runner/v1/workspaces/{id}/claims":                         list,
+		"POST /runner/v1/workspaces/{id}/claims/{claimID}/renew":         list,
+		"POST /api/v2/workspaces/{id}/state-versions":                    guard,
+		"POST /api/v2/state-versions/{state_version_id}/actions/restore": guard,
+		"PUT /api/v2/state-uploads/{id}/{token}":                         "only a declared version has an upload URL, and the declare is guarded",
+		"PUT /api/v2/json-state-uploads/{id}/{token}":                    "only a declared version has an upload URL, and the declare is guarded",
+		"POST /api/v2/state-versions/{state_version_id}/actions/reveal":  none,
+		"POST /api/v2/workspaces/{id}/actions/lock":                      "a plan takes the lock of its own run",
+		"POST /api/v2/workspaces/{id}/actions/unlock":                    "a job releases only its own lock",
+		"LOCK /tofu/state/{namespace}/{workspace}":                       "a plan takes the lock of its own run",
+		"UNLOCK /tofu/state/{namespace}/{workspace}":                     "a job releases only its own lock",
+		"POST /tofu/state/{namespace}/{workspace}":                       guard,
+	}
+}
+
+// TestEachWriteRouteOfAJobTokenIsKnown reads the route tables of a server with
+// every module. It fails when a route that is not a read gets only actions that a
+// job token can hold, and the list above does not name it.
+func TestEachWriteRouteOfAJobTokenIsKnown(t *testing.T) {
+	t.Parallel()
+
+	known := jobTokenWriteRoutes()
+	found := map[string]bool{}
+
+	for _, d := range factsOf(t, newEveryModuleServer(t)).declarations {
+		if strings.HasPrefix(d.Pattern, "GET ") || d.Scope == dustpan.RouteScopePublic || len(d.Actions) == 0 {
+			continue
+		}
+
+		if slices.ContainsFunc(d.Actions, func(a identity.Action) bool {
+			return !slices.Contains(identity.JobTokenApplyActions(), a)
+		}) {
+			continue
+		}
+
+		found[d.Pattern] = true
+
+		if known[d.Pattern] == "" {
+			t.Errorf("%s of %s: a job token can use it, and no entry names what stops a plan", d.Pattern, d.Adapter)
+		}
+	}
+
+	for _, pattern := range slices.Sorted(maps.Keys(known)) {
+		if !found[pattern] {
+			t.Errorf("%s: the server has no such route for a job token, so remove the entry", pattern)
+		}
+	}
+}
+
+// TestJobTokenChangesNoControlOfItsUnit sends the requests that put a manual lock
+// on the unit of the job, remove it, give a role on the unit and change its
+// override switches. A person may do each one. The job token of this person gets
+// 403 in each phase, and each refusal writes a denied entry.
+func TestJobTokenChangesNoControlOfItsUnit(t *testing.T) {
+	t.Parallel()
+
+	const unit = "?unit=opentofu:acme/web"
+
+	for _, tc := range []struct {
+		name, method, path, body string
+		action                   identity.Action
+		want                     int
+	}{
+		{
+			"manual lock", http.MethodPut, "/api/inventory/unit-lock" + unit, `{"reason":"x"}`,
+			identity.ActionUnitLock, http.StatusOK,
+		},
+		{
+			"grant", http.MethodPost, "/api/server/namespaces/acme/unit-grants?tool=opentofu&unit=web",
+			`{"subject":"principal:prn-alice","role":"admin"}`,
+			identity.ActionUnitManageAccess, http.StatusCreated,
+		},
+		{
+			"override switches", http.MethodPut, "/api/v2/workspaces/{ws}/override-switches",
+			`{"allow-forced-writes":true,"allow-unlocked-writes":true}`,
+			identity.ActionUnitSetOverrides, http.StatusOK,
+		},
+	} {
+		for phase, phaseName := range []string{"plan", "apply"} {
+			t.Run(tc.name+"/"+phaseName, func(t *testing.T) {
+				t.Parallel()
+
+				e := setupJobTokenStateGate(t)
+				e.setPhase(t, "job-1", phase)
+
+				req := gateReq{
+					method: tc.method, path: strings.ReplaceAll(tc.path, "{ws}", e.wsID), body: tc.body,
+					scheme: schemeBearer, user: "",
+				}
+
+				if status, body := e.send(t, e.token, req); status != http.StatusForbidden {
+					t.Errorf("answer to the job token = %d %s, want 403", status, body)
+				}
+
+				if got := e.deniedEntries(t, tc.action); got != 1 {
+					t.Errorf("denied %s entries = %d, want 1", tc.action, got)
+				}
+
+				// The control: the request is valid, so the refusal is the rule.
+				if status, body := e.send(t, adminToken, req); status != tc.want {
+					t.Errorf("answer to the person = %d %s, want %d", status, body, tc.want)
+				}
+			})
+		}
+	}
+}

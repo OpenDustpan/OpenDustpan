@@ -601,6 +601,25 @@ func (e gateEnv) send(t *testing.T, token string, r gateReq) (int, string) {
 	return resp.StatusCode, string(data)
 }
 
+// lockAndWrite takes the lock of the workspace web with token, writes its state
+// under that lock and returns the answer of the write. user is the basic-auth
+// username of both requests.
+func (e gateEnv) lockAndWrite(t *testing.T, token, user string) (int, string) {
+	t.Helper()
+
+	lock := tofuReq("LOCK", "web", `{"ID":"job-lock"}`)
+	lock.user = user
+
+	if status, body := e.send(t, token, lock); status != http.StatusOK {
+		t.Fatalf("lock: status %d, body %s", status, body)
+	}
+
+	write := tofuReq(http.MethodPost, "web?ID=job-lock", gateState)
+	write.user = user
+
+	return e.send(t, token, write)
+}
+
 // gateRoute is one route that asks the state.write guard, with what it
 // answers for a plan-only job and for a job that passed change.apply.
 type gateRoute struct {
@@ -642,7 +661,7 @@ func gateRoutes() []gateRoute {
 			req: func(*testing.T, gateEnv) gateReq {
 				return tofuReq(http.MethodPost, "web", gateState)
 			},
-			planOnly: http.StatusForbidden, afterPlan: http.StatusOK,
+			planOnly: http.StatusForbidden, afterPlan: http.StatusForbidden,
 		},
 		{
 			name: "opentofu force unlock",
@@ -650,7 +669,7 @@ func gateRoutes() []gateRoute {
 			req: func(*testing.T, gateEnv) gateReq {
 				return tofuReq("UNLOCK", "web", `{"ID":"admin-lock"}`)
 			},
-			planOnly: http.StatusForbidden, afterPlan: http.StatusOK,
+			planOnly: http.StatusForbidden, afterPlan: http.StatusForbidden,
 		},
 		{
 			name: "tfe force unlock",
@@ -661,7 +680,7 @@ func gateRoutes() []gateRoute {
 					scheme: schemeBearer, user: "",
 				}
 			},
-			planOnly: http.StatusForbidden, afterPlan: http.StatusOK,
+			planOnly: http.StatusForbidden, afterPlan: http.StatusForbidden,
 		},
 		{
 			name: "tfe restore",
@@ -687,7 +706,7 @@ func gateRoutes() []gateRoute {
 					scheme: schemeBearer, user: "",
 				}
 			},
-			planOnly: http.StatusForbidden, afterPlan: http.StatusNoContent,
+			planOnly: http.StatusForbidden, afterPlan: http.StatusForbidden,
 		},
 		{
 			name: "pulumi delete",
@@ -695,7 +714,7 @@ func gateRoutes() []gateRoute {
 			req: func(*testing.T, gateEnv) gateReq {
 				return pulumiReq(http.MethodDelete, "", "")
 			},
-			planOnly: http.StatusForbidden, afterPlan: http.StatusNoContent,
+			planOnly: http.StatusForbidden, afterPlan: http.StatusForbidden,
 		},
 		{
 			name: "pulumi rename",
@@ -703,7 +722,7 @@ func gateRoutes() []gateRoute {
 			req: func(*testing.T, gateEnv) gateReq {
 				return pulumiReq(http.MethodPost, "/rename", `{"newName":"prod"}`)
 			},
-			planOnly: http.StatusForbidden, afterPlan: http.StatusOK,
+			planOnly: http.StatusForbidden, afterPlan: http.StatusForbidden,
 		},
 		{
 			name: "pulumi import",
@@ -773,18 +792,8 @@ func TestJobTokenStateGatePlanOnly(t *testing.T) {
 
 			status, body := env.send(t, env.token, tc.req(t, env))
 
-			// The rule of job tokens refuses these routes before the guard: a
-			// plan phase does not get their action.
 			if refusedByTheRule(tc.name) {
-				if status != http.StatusForbidden || strings.Contains(body, gateDeniedCode) {
-					t.Fatalf("status %d, body %s, want the 403 of the rule", status, body)
-				}
-
-				// The force-unlock of the HTTP backend asks the grants with no
-				// action of a route, so its answer names no phase.
-				if tc.name != "opentofu force unlock" && !strings.Contains(body, identity.JobTokenPhaseText) {
-					t.Fatalf("body %s, want the text that names the phase", body)
-				}
+				checkRuleAnswer(t, tc.name, status, body)
 
 				return
 			}
@@ -795,15 +804,31 @@ func TestJobTokenStateGatePlanOnly(t *testing.T) {
 }
 
 // refusedByTheRule reports whether the route needs an action that a job token
-// does not get before the apply phase.
+// gets in no phase. The rule of job tokens refuses it before the guard.
 func refusedByTheRule(name string) bool {
 	return slices.Contains([]string{
 		"opentofu force unlock", "tfe force unlock", "tfe delete", "pulumi delete", "pulumi rename",
 	}, name)
 }
 
+// checkRuleAnswer fails the test when the answer of the route is not the refusal
+// of the rule of job tokens. The force-unlock of the HTTP backend asks the grants
+// with no action of a route, so its answer names no phase.
+func checkRuleAnswer(t *testing.T, name string, status int, body string) {
+	t.Helper()
+
+	if status != http.StatusForbidden || strings.Contains(body, gateDeniedCode) {
+		t.Fatalf("status %d, body %s, want the 403 of the rule", status, body)
+	}
+
+	if name != "opentofu force unlock" && !strings.Contains(body, identity.JobTokenPhaseText) {
+		t.Fatalf("body %s, want the text that names the phase", body)
+	}
+}
+
 // TestJobTokenStateGateApplyPhase proves that the job token of a job in its
-// apply phase writes past the lock of its plan on each route.
+// apply phase takes its lock and writes state, and that it cannot delete, rename
+// or force-unlock its unit or write without a lock.
 func TestJobTokenStateGateApplyPhase(t *testing.T) {
 	t.Parallel()
 
@@ -816,7 +841,18 @@ func TestJobTokenStateGateApplyPhase(t *testing.T) {
 			env.setApplyPhase(t, "job-1")
 
 			status, body := env.send(t, env.token, tc.req(t, env))
-			checkGateAnswer(t, status, body, tc.afterPlan)
+
+			switch {
+			case refusedByTheRule(tc.name):
+				checkRuleAnswer(t, tc.name, status, body)
+			case tc.name == "opentofu unlocked state write":
+				// The unlocked write is an override, and no job token gets it.
+				if status != http.StatusForbidden || !strings.Contains(body, "not locked") {
+					t.Fatalf("status %d, body %s, want the 403 of a write with no lock", status, body)
+				}
+			default:
+				checkGateAnswer(t, status, body, tc.afterPlan)
+			}
 		})
 	}
 }
@@ -1003,9 +1039,7 @@ func TestJobTokenStateGateForgedToken(t *testing.T) {
 
 	// The control: the issued token makes the server read the job, so the
 	// count above can see a read.
-	status, body := env.send(t, env.token, gateReq{
-		method: http.MethodPost, path: "/tofu/state/acme/web", body: gateState, scheme: schemeBasic, user: "",
-	})
+	status, body := env.lockAndWrite(t, env.token, "job-1")
 	if status != http.StatusOK {
 		t.Fatalf("write with the issued token: status %d, body %s, want 200", status, body)
 	}
@@ -1039,9 +1073,7 @@ func TestJobTokenStateGateClientJobIgnored(t *testing.T) {
 
 	// The control: job-2 itself may write, so the refusal above is the claim
 	// of job-1.
-	write.user = "job-1"
-
-	status, body = env.send(t, job2Token, write)
+	status, body = env.lockAndWrite(t, job2Token, "job-1")
 	checkGateAnswer(t, status, body, http.StatusOK)
 }
 

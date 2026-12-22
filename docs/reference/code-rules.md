@@ -354,14 +354,17 @@ records `unit:write` with outcome `denied` in the audit log.
 
 
 <!-- code-rule: identity.ErrJobTokenPhase -->
-- The token of a job whose phase did not pass the apply decision can use only
-  these actions on the unit of the job: `unit:read`, `unit:read-outputs`,
-  `unit:read-secrets`, `unit:read-access`, `unit:decrypt`, `unit:write`,
-  `job:read`, `job:read-logs` and `job:read-plans`. No grant of the person who
-  started the job adds an action. The action `unit:write` is for the lock of
-  the plan, or for the lease of a Pulumi preview: the server refuses each
-  state write of such a phase. The reason: a plan runs code of the unit before
-  a person approves a change. The server answers 403 with the code
+- A job token can use only a fixed list of actions on the unit of its job. No
+  grant of the person who started the job adds an action. Before the phase
+  passed the apply decision, the list is `unit:read`, `unit:read-outputs`,
+  `unit:read-secrets`, `unit:decrypt`, `unit:write`, `job:read`,
+  `job:read-logs` and `job:read-plans`. The action `unit:write` is then for the
+  lock of the plan, or for the lease of a Pulumi preview: the server refuses
+  each state write of such a phase. After the apply decision, the list also has
+  `unit:encrypt` and `unit:claim-register`, and the job can write state. The
+  reason: a plan runs code of the unit before a person approves a change, and
+  no job can approve itself, start a job, give access or change the settings of
+  its unit. The server answers 403 with the code
   `access.denied` and writes an audit entry with the outcome `denied`.
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the
