@@ -1,5 +1,11 @@
 # Run the operation in a disposable Job
 
+State on main when this change was archived: the checks, the pool setting and
+the audit entries exist. No coordinator creates the pod, no code starts the
+handoff server, and the supervisor does not exist. No user can start a job in
+this pod yet. The change `operation-lifecycle` owns these parts (task 2.1a).
+The delta spec states only what main does.
+
 Construct the pod from a private validated template. Keep the session in the helper. Give the workload a PID 1 supervisor, its own temporary home and a shared emptyDir checkout. Pin images and verify the admitted identity, mounts and security settings before handoff. Reuse runner.ServiceAccountFor. No user command runs in the helper.
 
 ## Execution and failure handling
@@ -89,7 +95,9 @@ denied, the claim, the pod and the reason.
    that check again before each delivery of credentials. A pod that gets an
    ephemeral container, or any change of a checked field, gets no more
    credentials.
-8. **Parts that the cluster adds (ADR 427 decision 4).** A mutating
+8. **Parts that the cluster adds (ADR 427 decision 4).** ADR 434 changed the
+   limits and the codes of this rule. The spec `operation-pod-check` has the
+   current rule. A mutating
    admission can add a container, an init container or a volume. The check
    of the admitted pod takes the pod check of the pool:
 

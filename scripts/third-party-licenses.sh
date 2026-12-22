@@ -2,6 +2,7 @@
 # Collect the license files of the code that is linked into the server binary.
 # Usage: scripts/third-party-licenses.sh <goos> <goarch> <outdir>
 #        scripts/third-party-licenses.sh --check <goos>/<goarch>...
+#        scripts/third-party-licenses.sh --selftest
 #
 # The script asks the Go tool which packages the binary links for one
 # platform. For each package outside this module it copies the license files
@@ -24,6 +25,7 @@ set -euo pipefail
 usage() {
   echo "usage: third-party-licenses.sh <goos> <goarch> <outdir>" >&2
   echo "       third-party-licenses.sh --check <goos>/<goarch>..." >&2
+  echo "       third-party-licenses.sh --selftest" >&2
   exit 1
 }
 
@@ -82,7 +84,19 @@ collect() {
   mkdir -p "$out"
 
   # One line for each linked package outside the standard library and outside
-  # this module: module path, module directory, package directory.
+  # this module: module path, module directory, package directory. The list
+  # goes to a variable first, so that a failed go command stops the script. A
+  # process substitution would hide the failure and pass the check.
+  local packages
+  packages="$(
+    cd "$root" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go list -deps \
+      -f '{{if not .Standard}}{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Dir}}{{"\t"}}{{$.Dir}}{{end}}{{end}}{{end}}' \
+      ./cmd/opendustpan
+  )"
+  if [[ -z "$packages" ]]; then
+    echo "third-party-licenses: go list gave no linked module for $goos/$goarch" >&2
+    exit 1
+  fi
   while IFS=$'\t' read -r module module_dir package_dir; do
     dir="$package_dir"
     while :; do
@@ -98,16 +112,19 @@ collect() {
       echo "third-party-licenses: module $module has no license file in $module_dir" >&2
       exit 1
     fi
-  done < <(
-    cd "$root" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go list -deps \
-      -f '{{if not .Standard}}{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Dir}}{{"\t"}}{{$.Dir}}{{end}}{{end}}{{end}}' \
-      ./cmd/opendustpan
-  )
+  done <<< "$packages"
 
   # The copies of files of other projects in linked packages of this module.
-  local project
+  local project projects
+  packages="$(
+    cd "$root" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go list -deps \
+      -f '{{if not .Standard}}{{with .Module}}{{if .Main}}{{$.Dir}}{{end}}{{end}}{{end}}' \
+      ./cmd/opendustpan
+  )"
   while IFS= read -r package_dir; do
     [[ -d "$package_dir/third_party" ]] || continue
+    projects="$(find "$package_dir/third_party" -type f ! -iname 'LICENSE*' ! -iname 'README*' -exec dirname {} \; | sort -u)"
+    [[ -n "$projects" ]] || continue
     while IFS= read -r project; do
       rel="${project#"$package_dir/third_party/"}"
       copy_license_files "$project" "$out/$rel"
@@ -115,12 +132,8 @@ collect() {
         echo "third-party-licenses: $project holds a third-party file and no license file" >&2
         exit 1
       fi
-    done < <(find "$package_dir/third_party" -type f ! -iname 'LICENSE*' ! -iname 'README*' -exec dirname {} \; | sort -u)
-  done < <(
-    cd "$root" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go list -deps \
-      -f '{{if not .Standard}}{{with .Module}}{{if .Main}}{{$.Dir}}{{end}}{{end}}{{end}}' \
-      ./cmd/opendustpan
-  )
+    done <<< "$projects"
+  done <<< "$packages"
 
   # The Go distribution. Homebrew keeps LICENSE one level above GOROOT.
   goroot="$(go env GOROOT)"
@@ -141,6 +154,48 @@ collect() {
     install -m 0644 "$goroot/PATENTS" "$out/go/PATENTS"
   fi
 }
+
+# selftest runs this script with a go command whose list command fails, and
+# fails unless the script fails too. The two list calls are tested apart.
+selftest() {
+  local fake real broken
+  real="$(command -v go)"
+  fake="$(mktemp -d)"
+  # The path is expanded now, because the variable is local.
+  # shellcheck disable=SC2064
+  trap "rm -rf '$fake'" EXIT
+  cat > "$fake/go" <<'FAKE'
+#!/usr/bin/env bash
+# A list call whose template has the text of SELFTEST_BROKEN fails.
+if [[ "$1" == list && "$*" == *"$SELFTEST_BROKEN"* ]]; then
+  touch "$SELFTEST_MARK"
+  exit 1
+fi
+exec "$SELFTEST_GO" "$@"
+FAKE
+  chmod +x "$fake/go"
+
+  for broken in '{{if not .Main}}' '{{if .Main}}'; do
+    rm -f "$fake/mark"
+    if SELFTEST_MARK="$fake/mark" SELFTEST_BROKEN="$broken" SELFTEST_GO="$real" PATH="$fake:$PATH" \
+      "$root/scripts/third-party-licenses.sh" --check linux/amd64 > /dev/null 2>&1; then
+      echo "third-party-licenses selftest: a failed go list ($broken) must fail the check" >&2
+      exit 1
+    fi
+    # The script can also fail before this call, and that proves nothing.
+    if [[ ! -e "$fake/mark" ]]; then
+      echo "third-party-licenses selftest: the script failed before the broken go list ($broken); run it with --check to see the error" >&2
+      exit 1
+    fi
+  done
+
+  echo "third-party-licenses selftest: ok"
+}
+
+if [[ "${1:-}" == "--selftest" ]]; then
+  selftest
+  exit 0
+fi
 
 if [[ "${1:-}" == "--check" ]]; then
   shift
