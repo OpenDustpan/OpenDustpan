@@ -10,6 +10,9 @@ import (
 	"testing"
 )
 
+// applyWord is the operation, the phase, the step and the command of an apply.
+const applyWord = "apply"
+
 // AddApplyPhase makes the stored plan job id an apply job of OpenTofu, with
 // direct SQL in the database of the server: it adds an apply phase, and the
 // steps "apply-init" and "apply", which applies the file tfplan. The plan phase
@@ -67,7 +70,7 @@ func applyJobBody(tb testing.TB, stored string) string {
 	spec, specOK := doc["spec"].(map[string]any)
 	phases, phasesOK := doc["phases"].([]any)
 
-	if !specOK || !phasesOK || len(phases) != 1 {
+	if doc == nil || !specOK || !phasesOK || len(phases) != 1 {
 		tb.Fatal("the job body has no spec with one phase")
 	}
 
@@ -84,12 +87,12 @@ func applyJobBody(tb testing.TB, stored string) string {
 	}
 
 	initStep, applyStep, applyPhase := maps.Clone(first), maps.Clone(first), maps.Clone(plan)
-	initStep["name"], initStep["phase"] = "apply-init", "apply"
-	applyStep["name"], applyStep["phase"], applyStep["changesResources"] = "apply", "apply", true
-	applyStep["args"] = []any{"tofu", "apply", "-input=false", "tfplan"}
-	applyPhase["kind"], applyPhase["operation"], applyPhase["claims"] = "apply", "", 0
+	initStep["name"], initStep["phase"] = "apply-init", applyWord
+	applyStep["name"], applyStep["phase"], applyStep["changesResources"] = applyWord, applyWord, true
+	applyStep["args"] = []any{"tofu", applyWord, "-input=false", "tfplan"}
+	applyPhase["kind"], applyPhase["operation"], applyPhase["claims"] = applyWord, "", 0
 
-	spec["operation"] = "apply"
+	spec["operation"] = applyWord
 	spec["steps"] = append(steps, initStep, applyStep)
 	doc["phases"] = append(phases, applyPhase)
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -54,11 +55,14 @@ func (f *fakeServer) Stream(_ context.Context, req *session.StreamRequest) (*ses
 	f.streams++
 
 	if f.streamAnswer != nil {
-		if resp, err := f.streamAnswer(f.streams, req); resp != nil || err != nil {
-			return resp, err
-		}
+		return f.streamAnswer(f.streams, req)
 	}
 
+	return f.servePart(req)
+}
+
+// servePart stores or sends a part of a plan. The caller holds the lock.
+func (f *fakeServer) servePart(req *session.StreamRequest) (*session.Response, error) {
 	if kind, ok := strings.CutPrefix(req.Request.Path, "/runner/v1/session/plan/uploads/"); ok {
 		body, err := io.ReadAll(req.Body)
 		if err != nil || int64(len(body)) != req.Size ||
@@ -79,7 +83,7 @@ func (f *fakeServer) Stream(_ context.Context, req *session.StreamRequest) (*ses
 	}
 
 	if _, err := io.Copy(req.Sink, strings.NewReader(text)); err != nil {
-		return nil, err //nolint:wrapcheck // A fake transport gives the error of the sink.
+		return nil, fmt.Errorf("sink: %w", err)
 	}
 
 	return &session.Response{Status: 200, Body: nil, RetryAfter: 0}, nil
@@ -270,11 +274,11 @@ func TestPlanUploadIsTriedAgain(t *testing.T) {
 	f := newFake(planStep("plan", "printf %s '"+planText+"' > tfplan", output(planKind, planPath)))
 	f.streamAnswer = func(n int, req *session.StreamRequest) (*session.Response, error) {
 		if n > 1 {
-			return nil, nil //nolint:nilnil // The fake gives its default answer.
+			return f.servePart(req)
 		}
 
 		if _, err := io.CopyN(io.Discard, req.Body, 5); err != nil {
-			return nil, err //nolint:wrapcheck // A fake transport gives the error of the body.
+			return nil, fmt.Errorf("body: %w", err)
 		}
 
 		return nil, io.ErrUnexpectedEOF
@@ -505,7 +509,7 @@ func TestThePlanDownloadIsTriedAgain(t *testing.T) {
 	f := applyFake(step("apply", "cat", planPath))
 	f.streamAnswer = func(n int, req *session.StreamRequest) (*session.Response, error) {
 		if n > 1 {
-			return nil, nil //nolint:nilnil // The fake gives its default answer.
+			return f.servePart(req)
 		}
 
 		_, err := io.Copy(
@@ -513,7 +517,7 @@ func TestThePlanDownloadIsTriedAgain(t *testing.T) {
 			bytes.NewReader([]byte("a longer part of another content, then nothing")),
 		)
 		if err != nil {
-			return nil, err //nolint:wrapcheck // A fake transport gives the error of the sink.
+			return nil, fmt.Errorf("sink: %w", err)
 		}
 
 		return nil, io.ErrUnexpectedEOF

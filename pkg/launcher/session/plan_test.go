@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -29,7 +30,7 @@ func (s *streamServer) Stream(ctx context.Context, req *session.StreamRequest) (
 	if req.Body != nil {
 		b, err := io.ReadAll(req.Body)
 		if err != nil {
-			return nil, err //nolint:wrapcheck // A fake transport gives the error of the body.
+			return nil, fmt.Errorf("body: %w", err)
 		}
 
 		s.body = string(b)

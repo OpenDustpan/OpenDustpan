@@ -95,11 +95,7 @@ func appliesTheStoredPlan(t *testing.T, env *e2e.Env, bin, sync, shim string) {
 	c := claimAPhaseOf(t, env, func(id string) {
 		env.AddApplyPhase(ctx, t, id)
 
-		ws = env.WorkspaceIDByName(ctx, t, jobsUnit)
-		mergeLock(t, env, ws, "lock", env.TokenA())
-		base = declareMerge(t, env, ws, env.TokenA(), mergeState{serial: 1, resources: ""})
-		base.put(t, env)
-		mergeLock(t, env, ws, "unlock", env.TokenA())
+		ws, base = seedState(t, env)
 	})
 	env.LogJobStepsOnFailure(t, e2e.Namespace, c.job, c.handoff)
 
@@ -157,9 +153,25 @@ func checkStoredPlanLogs(t *testing.T, env *e2e.Env, job string) {
 	}
 
 	log := read("apply")
-	if !strings.Contains(log, "1 added") || !strings.Contains(log, `"planned"`) || strings.Contains(log, "changed after") {
+	if !strings.Contains(log, "1 added") || !strings.Contains(log, `"planned"`) ||
+		strings.Contains(log, "changed after") {
 		t.Fatalf("log of apply = %q, want the value of the plan applied", log)
 	}
+}
+
+// seedState stores the first state of the workspace and returns the ID of the
+// workspace and the upload.
+func seedState(t *testing.T, env *e2e.Env) (string, mergeUpload) {
+	t.Helper()
+
+	ws := env.WorkspaceIDByName(t.Context(), t, jobsUnit)
+	mergeLock(t, env, ws, "lock", env.TokenA())
+
+	base := declareMerge(t, env, ws, env.TokenA(), mergeState{serial: 1, resources: ""})
+	base.put(t, env)
+	mergeLock(t, env, ws, "unlock", env.TokenA())
+
+	return ws, base
 }
 
 // pollFor polls with the runner of c until it gets the next phase of the job,
@@ -190,8 +202,22 @@ func tokenOfTheStep(t *testing.T, sync string) string {
 		Token string `json:"token"`
 	}
 
-	for end := time.Now().Add(launcherLimit); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
-		data, err := os.ReadFile(filepath.Join(sync, "own"))
+	root, err := os.OpenRoot(sync)
+	if err != nil {
+		t.Fatalf("open the shared directory: %v", err)
+	}
+
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil {
+			t.Errorf("close the shared directory: %v", closeErr)
+		}
+	}()
+
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+
+	for end := time.Now().Add(launcherLimit); time.Now().Before(end); <-tick.C {
+		data, err := root.ReadFile("own")
 		if err != nil {
 			continue
 		}
