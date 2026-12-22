@@ -20,7 +20,7 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| A scheduled start is refused, for example because of a missing grant or pool | The trigger shows the refused run and its reason. After 5 refused slots in a row it shows the pause. Remove the reason, then resume the trigger. | `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}/resume` |
+| A scheduled start is refused, for example because of a missing grant or pool | The trigger shows the refused delivery and its reason. After 5 refused slots in a row it shows the pause. Remove the reason, then resume the trigger. | `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}/resume` |
 | Save refuses a frequency below one hour or a never-run expression | Trigger save refused: the frequency is below one hour or never runs. Use a preset or a 5-field UTC expression with an interval of one hour or more. | `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` |
 | Scheduled job waits for approval or gate decision | The job waits as any scheduled job waits. Read the job to see the gate. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | A schedule trigger save fails with 409 `runner.pool-required`. | The namespace has no runner pool for jobs, so the schedule cannot start a plan. Make a pool, then save the trigger again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
@@ -64,7 +64,7 @@ Where the path still costs the person time or surprises them:
 - The hash spread surprises a person who expects an exact start time; the docs page shows how to read the next slot.
 - UTC-only cron surprises a person in another time zone; the page gives an example.
 - A refused save names the one hour minimum and the save command.
-- A schedule that is refused pauses only after 5 slots, for a daily schedule after 5 days. The trigger shows the refused run from the first day.
+- A schedule that is refused pauses only after 5 slots, for a daily schedule after 5 days. The trigger shows the refused delivery from the first day.
 - A save does not end a pause. The trigger shows the pause, and the docs page names the resume route.
 
 ## What main already does
@@ -154,7 +154,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 **ADR 145: One notification model with sinks for email, chat and signed webhooks**.
 
 - Decision that applies: 1.
-- Changed by: ADR 424 (owner) changes decision 14: a filter names a unit by its stable ID. The other changes are in the index and do not touch decision 1, except ADR 234, which extends it.
+- Changed by: ADR 424 (owner) changes decision 14: a filter names a unit by its stable ID. ADR 234 extends decision 1. ADR 210 changes route paths and action names. ADR 262 and ADR 315 add events and a pointer. The other changes in the index name other decisions.
 - Quote: "type from one catalog, a scope (a namespace or `@server`), the object and"
 - Effect: The new type `trigger.schedule-paused` is in the catalog and names the target unit by its stable ID.
 - Conflict: none.

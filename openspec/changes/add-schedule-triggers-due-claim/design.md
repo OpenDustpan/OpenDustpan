@@ -8,7 +8,7 @@ This design keeps the claimed slot in a row until the slot has an outcome.
 
 The [proposal](proposal.md#adr-check) holds the ADR check. Three rules shape this design:
 
-- ADR 267 decision 18 (product manager): "After an outage, at most one catch-up job starts, for the latest missed slot."
+- ADR 267 decision 18 (product manager): "After an outage, at most one catch-up run starts, for the latest missed slot."
 - ADR 369 decision 7 (owner): the job acts as the run-as principal of the trigger, "not with the grants of the last saver".
 - ADR 370 decision 1 (owner): no fallback to a principal of the namespace.
 
@@ -16,7 +16,7 @@ The [proposal](proposal.md#adr-check) holds the ADR check. Three rules shape thi
 
 These points are proposals of the agent. None of them is an owner decision.
 
-1. **The claim writes a delivery.** The transaction that moves the cursor also writes one `pending` row in `schedule_deliveries`. Both are stored, or none is.
+1. **The claim writes a delivery.** The transaction that moves the cursor also writes one `pending` row in `schedule_deliveries`. Both are stored, or none is. The one exception is a slot that was used before, see "The claim".
 2. **The store selects the slot.** `ClaimDue` takes no slot from its caller. In its transaction it reads the trigger, the cursor and the clock of the store, and takes the latest due slot (`LatestSlot`). It checks the slot with `CheckClaim` before the write. So no caller can give a foreign, old or future slot, and the time of the tick is not an input.
 3. **A newer slot wins.** The claim of a newer slot ends an older pending delivery of the trigger as `superseded`, in the same transaction. A try and its commit also refuse a slot when a newer one is due. So the order of the tick and the worker after an outage does not matter: at most one job starts, for the latest slot.
 4. **One delivery engine.** A delivery uses the delivery worker, the claim of a try, the waits, `classify`, `job.ErrCheckUnavailable`, `StartForDelivery` and the retention of the change `write-state-version-unit-state-follows-trigger-start`. This design states only the differences. That change lands first.
@@ -28,7 +28,7 @@ These points are proposals of the agent. None of them is an owner decision.
 
 ## Structure
 
-- **No claim without a delivery.** `ClaimDue` is the only writer of the cursor after a save or a resume, and it always writes the delivery. There is no second claim path.
+- **No claim without a delivery.** `ClaimDue` is the only writer of the cursor after a save or a resume, and it writes the delivery, except for a slot that was used before. There is no second claim path.
 - **No slot from outside.** No port, route or operation takes a slot. The worker reads it from the delivery, and checks it again with `IsSlot` before the start.
 - **One way to start.** The activation removes `Dispatcher.Scheduled`. The job starter accepts a schedule start only from a claimed delivery that is not the zero value, as for a follows delivery. A start for a forge event stays refused.
 
@@ -56,8 +56,8 @@ In one transaction, in this order:
 
 A failure of a step changes nothing. The same slot is due at the next tick. Two cases commit something else:
 
-- **The slot was used.** The clock of the store moved back, and a save then computed a slot that has a row. The claim moves the cursor, writes no delivery and returns `ErrNotDue`.
-- **The row does not validate, or the cursor is not a time of the frequency.** The claim pauses the trigger with the reason `trigger.delivery-corrupt`, appends one denied entry that holds no value of the row, and returns `ErrInvalid`. So a damaged row does not come back each minute.
+- **The slot was used.** The clock of the store moved back, and a save then computed a slot that has a row. The claim moves the cursor, writes no delivery, appends one audit entry with the slot and the reason `slot-used`, and returns `ErrNotDue`.
+- **The row does not validate, or the cursor is not a time of the frequency.** The claim pauses the trigger with the reason `trigger.delivery-corrupt`, appends one denied entry that holds no value of the row, and returns `ErrInvalid`. So a damaged row does not come back each minute. When the target unit is valid, it also sends the notification `trigger.schedule-paused`, because the API cannot show a row that does not validate.
 
 ## The try
 
@@ -75,7 +75,7 @@ The checks of a try, in this order. Each one that fails stops the try before the
 
 **Lock order**, the same as for a follows delivery: the grant lock, the fence (the namespace row), the trigger row, the delivery, the job rows. The claim, a save and a resume take no grant lock, except the save with a binding (`PutBound`), which takes it first. No step goes back.
 
-**The clock.** Each time comes from the clock of the store, read after the locks. When that clock moves back, a try that is planned more than 61 minutes ahead is due at once, because no wait is longer than the claim and 60 minutes. This rule is in the shared `Claim`, so it holds for both kinds.
+**The clock.** Each time comes from the clock of the store, read after the locks. When that clock moves back, a try that is planned more than 61 minutes ahead is due at once, because no wait is longer than the claim and 60 minutes. This rule is in the shared `Claim` and in `DueNamespaces`, so it holds for both kinds.
 
 ## Results
 
@@ -88,7 +88,7 @@ The table "Results of one try" of the follows design applies, with these differe
 | A newer slot is due | `superseded` | none, the row names the newer slot | no change |
 | 24 hours after the claim | `expired` | the code of the last try | no change |
 
-A refusal by the job service writes no entry of its own (`StartForDelivery`). The end of the delivery writes the one entry. The actor is the run-as principal, and the entry names the trigger, the slot, the reason and the last saver as the configurer. The entry of a claim has the same actor. When the server cannot resolve the principal, the entry names the actor that the dispatcher uses today for that refusal, and no value from the row.
+A refusal by the job service writes no entry of its own (`StartForDelivery`). The end of the delivery writes the one entry. The actor is the run-as principal, and the entry names the trigger, the slot, the reason and the last saver as the configurer. The entry of a claim has the same actor. A `superseded` delivery that a try ended has no entry of its own, as for a follows delivery: the row is the record. When the server cannot resolve the principal, the entry names the actor that the dispatcher uses today for that refusal, and no value from the row.
 
 An outage of 20 minutes or more appends the notification `trigger.delivery-delayed`, one for each trigger and outage, as for a follows delivery. For a schedule it has the attribute `triggerKind` = `schedule` and no source, and `notify.Reader` checks `unit:read` on the target only. A notification of a follows trigger with no source is still refused.
 
@@ -96,7 +96,7 @@ An outage of 20 minutes or more appends the notification `trigger.delivery-delay
 
 The transaction that ends the fifth refused delivery in a row also sets the pause with the last reason, and appends one notification `trigger.schedule-paused` and one audit entry `trigger.schedule-paused`. The store builds both from the entry of the refusal, with the same actor and object, because only the store knows the count. A paused trigger gets no claim. A fire by hand still works, as the caller.
 
-`POST .../resume` needs `unit:manage` on the target. It clears the pause and the count, sets the cursor to the first slot after the clock of the store, and appends an audit entry that names the person. So no catch-up jobs for the paused time. It checks the runner pool, as a save does. On a trigger that is not paused it changes nothing and answers 200. On a paused trigger that is off it ends the pause and sets no next slot. On a damaged trigger it is refused until a save repairs the row. A refusal goes through the shared denial limiter, as for a save.
+`POST .../resume` needs `unit:manage` on the target. It clears the pause and the count, sets the cursor to the first slot after the clock of the store, and appends an audit entry that names the person. So no catch-up job starts for the paused time. It checks the runner pool, as a save does. On a trigger that is not paused it changes nothing and answers 200. On a paused trigger that is off it ends the pause and sets no next slot. It computes a new next slot, so it also repairs a wrong cursor. A row that does not validate answers 404 on each route except the delete, as today. A person deletes that trigger and makes it again. The audit entry of the pause is the record. A refusal goes through the shared denial limiter, as for a save.
 
 ## Saves, deletes and restore
 
@@ -219,7 +219,7 @@ Each row names the guard of one layer. The hostile test sends its input straight
 | Worker | D | An outage pauses each schedule. | fail closed and record | Only `refused` counts. | Fail each read of a try for 5 slots. No pause. |
 | Worker | R | A refusal has no record, or two. | fail closed and record | The outcome, the count and the entry are one transaction with one writer. | Fail the audit write. The delivery stays pending and the count does not change. |
 | Resume | E | A person with no right starts a paused schedule again. | authorize at point of use | `unit:manage` in the route and in the manager. | Call each layer without the grant. 404 or 403 as for a save, and one denied entry. |
-| Restore | T | A backup starts an old slot. | fail closed | The restore cancels pending deliveries. | Restore a pending delivery that is due. No try deliveries. |
+| Restore | T | A backup starts an old slot. | fail closed | The restore cancels pending deliveries. | Restore a pending delivery that is due. No try runs. |
 
 ## Failure modes
 
@@ -250,9 +250,12 @@ Times are Unix milliseconds in the store and RFC 3339 in UTC in the JSON.
 DueTriggers(ctx context.Context, after DueCursor, limit, perNamespace int) ([]DueTrigger, error)
 // ClaimDue takes the latest due slot of the trigger and writes its pending
 // delivery. It returns ErrNotDue when no slot is due, when the trigger is off or
-// paused, or when its run-as principal is not d.RunAs. It returns ErrInvalid
+// paused, or when its run-as principal is not d.RunAsID, and for a slot that was used
+// before. It returns ErrInvalid
 // for a damaged row, which it pauses, and ErrNotFound, namespace.ErrFenced and
-// audit.ErrInvalidEntry. e holds the actor; the store adds the slots.
+// audit.ErrInvalidEntry. e holds the actor. The store adds the target
+// unit, the slots and the last saver as the configurer. For a damaged row it
+// makes the entry a denied one with no value of the row.
 ClaimDue(ctx context.Context, d DueTrigger, fence namespace.Fence, e audit.Entry) (time.Time, error)
 // Resume ends the pause of the trigger. It returns ErrNotFound, ErrInvalid for
 // a trigger of another kind, and namespace.ErrFenced.
@@ -266,13 +269,15 @@ type DueCursor struct {
 type DueTrigger struct {
 	Cursor DueCursor
 	Name   namespace.Name
-	RunAs  identity.ID // empty when the trigger names no principal
+	// RunAsID is the stable ID of the run-as principal. It is empty when the
+	// trigger names none.
+	RunAsID string
 }
 ```
 
 `ErrDisabled` leaves the errors of `ClaimDue`: the tick reads only enabled triggers, so a trigger that is off is not due.
 
-Each method of `DeliveryStore` serves both tables. `DueNamespaces` returns a namespace with a due row in either one. `Claim` takes the row with the oldest `next_attempt_ms` of both, and on a tie the follows delivery. `LastDelivery` reads the table of the kind of the trigger. `DeliveryEnd` gets the constructor `SupersededSlot(slot time.Time)` next to `Superseded(version)`, and `End` refuses the one of the other kind. `ClaimedDelivery` and `Delivery` get the method `Slot() (time.Time, bool)`, `Trigger` gets `FailedStarts int`, `PausedAt time.Time` and `PauseReason string`, and `job.DeliveryRef` gets the field `Slot time.Time`, which is zero for a follows delivery. A value has a version or a slot, never both, and the constructor checks it.
+Each method of `DeliveryStore` serves both tables. `DueNamespaces` returns a namespace with a due row in either one. `Claim` takes the row with the oldest `next_attempt_ms` of both, and on a tie the follows delivery. `LastDelivery` reads the table of the kind of the trigger. `DeliveryEnd` gets the constructor `SupersededSlot(slot time.Time)` next to `Superseded(version)`, and `End` refuses the one of the other kind. `ClaimedDelivery` and `Delivery` get the method `Slot() (time.Time, bool)`, `Trigger` gets `FailedStarts int`, `PausedAt time.Time` and `PauseReason string`, which `Put` and `PutBound` ignore: they keep the stored values, so a save cannot end a pause, and `job.DeliveryRef` gets the field `Slot time.Time`, which is zero for a follows delivery. A value has a version or a slot, never both, and the constructor checks it.
 
 **Tables.** IDs, outcomes and codes are `TEXT`. Times and counts are `INTEGER` on SQLite and `BIGINT` on PostgreSQL.
 

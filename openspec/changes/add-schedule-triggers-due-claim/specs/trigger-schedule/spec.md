@@ -203,3 +203,19 @@ After the restore of a backup the server SHALL cancel each pending delivery and 
 #### Scenario: Pending delivery in a backup
 - **WHEN** a backup of Monday with a pending delivery is restored on Friday
 - **THEN** no job starts for the slot of Monday, and an audit entry of the namespace holds the count of canceled deliveries
+
+### Requirement: Record a slot that cannot be claimed
+
+When a due slot already has a delivery, the server SHALL move the next slot, store no second delivery and write one audit entry. If the stored trigger is damaged, then the server SHALL pause it with one denied audit entry.
+
+#### Scenario: Used slot
+- **WHEN** the clock of the store moved back and a due slot already has a delivery
+- **THEN** the next slot moves, no job starts, and one audit entry names the slot
+
+#### Scenario: Wrong next slot
+- **WHEN** the stored next slot is not a time of the frequency
+- **THEN** the trigger pauses with one denied audit entry, and a resume computes a new next slot
+
+#### Scenario: Row that does not validate
+- **WHEN** the stored row of a due trigger does not validate
+- **THEN** the trigger pauses with one denied audit entry that holds no value of the row, later ticks do not claim it, and a person can delete it
