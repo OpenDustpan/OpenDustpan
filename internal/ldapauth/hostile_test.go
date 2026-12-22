@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-ldap/ldap/v3"
+
 	"opendustpan.org/opendustpan/internal/egress/egresshttp"
 	"opendustpan.org/opendustpan/internal/ldapauth"
 	"opendustpan.org/opendustpan/internal/ldaptest"
@@ -335,6 +337,10 @@ func TestASubjectOfTheWrongFormIsErrMethodAnswer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			// The value says that the person is not disabled, so that the
+			// disabled rule does not refuse the entry.
+			tc.attrs["userAccountControl"] = []string{"512"}
+
 			s := newSetup(t)
 			s.dir.AddUser(ldaptest.User{Attributes: tc.attrs, UserName: "alice", Password: goodPassword})
 
@@ -345,6 +351,71 @@ func TestASubjectOfTheWrongFormIsErrMethodAnswer(t *testing.T) {
 				t.Fatalf("Verify() = %+v, %v, want ErrMethodAnswer", a, err)
 			}
 		})
+	}
+}
+
+// TestSubjectOfRefusesAHostileEntry sends each entry directly to the read of
+// the subject. The text of the error names the guard, so a later guard that
+// refuses the same entry does not make the test pass.
+func TestSubjectOfRefusesAHostileEntry(t *testing.T) {
+	t.Parallel()
+
+	const (
+		count   = "values of the subject attribute, not 1"
+		notUUID = "an entryUUID is not UUID text"
+		zeros   = "only zero"
+	)
+
+	one := func(name string, values ...string) *ldap.EntryAttribute { return ldap.NewEntryAttribute(name, values) }
+
+	cases := []struct {
+		name    string
+		subject ldapauth.SubjectKind
+		want    string
+		attrs   []*ldap.EntryAttribute
+	}{
+		{"no value", ldapauth.SubjectEntryUUID, count, nil},
+		{
+			"two values",
+			ldapauth.SubjectEntryUUID,
+			count,
+			[]*ldap.EntryAttribute{one("entryUUID", hostileUUID, hostileUUID)},
+		},
+		{
+			"the name two times with a different case", ldapauth.SubjectEntryUUID, count,
+			[]*ldap.EntryAttribute{one("entryUUID", hostileUUID), one("ENTRYUUID", hostileUUID)},
+		},
+		{"an option", ldapauth.SubjectEntryUUID, count, []*ldap.EntryAttribute{one("entryUUID;binary", hostileUUID)}},
+		{
+			"binary",
+			ldapauth.SubjectEntryUUID,
+			notUUID,
+			[]*ldap.EntryAttribute{one("entryUUID", strings.Repeat("\xff", 36))},
+		},
+		{"a line end", ldapauth.SubjectEntryUUID, notUUID, []*ldap.EntryAttribute{one("entryUUID", hostileUUID+"\n")}},
+		{
+			"a UUID of zeros", ldapauth.SubjectEntryUUID, zeros,
+			[]*ldap.EntryAttribute{one("entryUUID", "00000000-0000-0000-0000-000000000000")},
+		},
+		{
+			"a GUID of 15 bytes", ldapauth.SubjectObjectGUID, "an objectGUID has 15 bytes",
+			[]*ldap.EntryAttribute{one("objectGUID", strings.Repeat("a", 15))},
+		},
+		{
+			"a GUID of zeros", ldapauth.SubjectObjectGUID, zeros,
+			[]*ldap.EntryAttribute{one("objectGUID", strings.Repeat("\x00", 16))},
+		},
+	}
+
+	s := newSetup(t)
+
+	for _, tc := range cases {
+		m := newMethod(t, s.configWith(func(c *ldapauth.Config) { c.Subject = tc.subject }))
+
+		got, err := ldapauth.SubjectOfForTest(m, &ldap.Entry{DN: "uid=alice", Attributes: tc.attrs})
+		if got != "" || err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: subjectOf() = %q, %v, want an error with %q", tc.name, got, err, tc.want)
+		}
 	}
 }
 

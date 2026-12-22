@@ -297,7 +297,12 @@ The bytes `01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10` give the text
 `04030201-0605-0807-090a-0b0c0d0e0f10`.
 
 The server refuses the sign-in when the entry has no value or two values of
-the subject attribute, or when the value has the wrong form.
+the subject attribute, when the value has the wrong form, or when the value has
+only zeros.
+
+Do not change the subject attribute after the first sign-in. Each person then
+gets a new subject. With automatic creation on, that is a new principal with no
+grant and no group.
 
 ## Directory binding
 
