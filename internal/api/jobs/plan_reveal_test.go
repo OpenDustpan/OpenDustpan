@@ -72,7 +72,16 @@ func newRevealRig(t *testing.T, freshOn bool, configure func(*jobsapi.Config)) *
 func reveal(t *testing.T, h http.Handler, body string, headers ...string) (*httptest.ResponseRecorder, planAnswer) {
 	t.Helper()
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, revealURL, strings.NewReader(body))
+	return revealPage(t, h, "", body, headers...)
+}
+
+// revealPage sends a reveal with a query.
+func revealPage(
+	t *testing.T, h http.Handler, query, body string, headers ...string,
+) (*httptest.ResponseRecorder, planAnswer) {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, revealURL+query, strings.NewReader(body))
 	req.Header.Set("Authorization", "token "+testToken)
 
 	for i := 0; i+1 < len(headers); i += 2 {
@@ -151,12 +160,12 @@ func TestPlanRevealWritesAnEntryForEachPage(t *testing.T) {
 
 	r := newRevealRig(t, false, nil)
 
-	_, first := reveal(t, r.h, `{"plan":"pln-1","pageSize":2}`)
+	_, first := revealPage(t, r.h, "?pageSize=2", revealBody)
 	if len(first.Changes) != 2 || first.NextPageToken == "" {
 		t.Fatalf("page = %+v, want 2 changes and a token", first)
 	}
 
-	rec, second := reveal(t, r.h, `{"plan":"pln-1","pageSize":2,"pageToken":"`+first.NextPageToken+`"}`)
+	rec, second := revealPage(t, r.h, "?pageSize=2&pageToken="+first.NextPageToken, revealBody)
 	if rec.Code != http.StatusOK || len(second.Changes) == 0 || second.Changes[0] == first.Changes[0] {
 		t.Errorf("second page = %d %+v", rec.Code, second.Changes)
 	}
@@ -225,15 +234,7 @@ func TestPlanRevealRefusesABadRequest(t *testing.T) {
 		{"two plans", `{"plan":"pln-0","plan":"pln-1"}`, http.StatusBadRequest, errcode.RequestBodyInvalid, nil},
 		{"null", `null`, http.StatusBadRequest, errcode.RequestBodyInvalid, nil},
 		{"no plan", `{}`, http.StatusUnprocessableEntity, errcode.JobInvalid, nil},
-		{"no size", `{"plan":"pln-1","pageSize":0}`, http.StatusUnprocessableEntity, errcode.JobInvalid, nil},
-		{"a large size", `{"plan":"pln-1","pageSize":201}`, http.StatusUnprocessableEntity, errcode.JobInvalid, nil},
-		{
-			"a bad token",
-			`{"plan":"pln-1","pageToken":"x"}`,
-			http.StatusBadRequest,
-			errcode.RequestPageTokenInvalid,
-			nil,
-		},
+		{"a size in the body", `{"plan":"pln-1","pageSize":2}`, http.StatusBadRequest, errcode.RequestBodyInvalid, nil},
 		{"another plan", `{"plan":"pln-0"}`, http.StatusConflict, errcode.JobPlanChanged, nil},
 		{"an idempotency key", revealBody, http.StatusBadRequest, "", []string{"Idempotency-Key", "k-1"}},
 	}
@@ -253,6 +254,27 @@ func TestPlanRevealRefusesABadRequest(t *testing.T) {
 				t.Errorf("opened %q and wrote %d entries, want none", r.plans.opens, len(r.entries.entries))
 			}
 		})
+	}
+}
+
+func TestPlanRevealRefusesABadPage(t *testing.T) {
+	t.Parallel()
+
+	for query, code := range map[string]string{
+		"?pageSize=0":           errcode.RequestInvalidQuery,
+		"?pageSize=201":         errcode.RequestInvalidQuery,
+		"?pageSize=1e2":         errcode.RequestInvalidQuery,
+		"?pageSize=1;x":         errcode.RequestInvalidQuery,
+		"?pageToken=not-a-page": errcode.RequestPageTokenInvalid,
+	} {
+		r := newRevealRig(t, false, nil)
+
+		rec, got := revealPage(t, r.h, query, revealBody)
+		if rec.Code != http.StatusBadRequest || got.ErrorCode != code || len(r.plans.opens) != 0 ||
+			len(r.entries.entries) != 0 {
+			t.Errorf("%s = %d %s, opens %q; want 400 %s and no read", query, rec.Code, rec.Body.String(),
+				r.plans.opens, code)
+		}
 	}
 }
 

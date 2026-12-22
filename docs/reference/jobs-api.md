@@ -434,11 +434,9 @@ writes one audit entry of the kind `reveal` with the action `unit:read-secrets`
 and with the plan ID as the version. When the server cannot write the entry, it
 answers 500 and no value.
 
-| Field | Contents |
-|---|---|
-| `plan` | Required. The ID of the plan that you look at, from `planBinding.plan` of the summary |
-| `pageSize` | The largest number of changes on the page, from 1 to 200. The default is 50 |
-| `pageToken` | The `nextPageToken` of the page before |
+The body has one field, `plan`. It is the ID of the plan that you look at, from
+`planBinding.plan` of the summary. The query takes the same `pageSize` and
+`pageToken` as the summary.
 
 When the installation has the setting `freshAuthEnabled` on, the reveal needs a
 console session with a fresh sign-in: with a passkey, with a second factor or with
@@ -450,12 +448,12 @@ The route gives the errors of the summary, and these:
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `request.body-invalid` | The body is not one JSON object with these fields |
+| 400 | `request.body-invalid` | The body is not one JSON object with the field `plan` only |
 | 403 | `access.denied` | The caller lacks `job:read-plans` or `unit:read-secrets` |
 | 403 | `mfa.fresh-step-required` | The reveal needs a fresh sign-in. The first refusal in a minute writes an audit entry, and the next ones add to its count |
 | 409 | `job.plan-changed` | The job has another plan now. Read the summary again |
-| 413 | `request.body-too-large` | The body is larger than 8 KiB |
-| 422 | `job.invalid` | `plan` is missing, or `pageSize` is not a number from 1 to 200 |
+| 413 | `request.body-too-large` | The body is larger than 1 KiB |
+| 422 | `job.invalid` | `plan` is missing |
 
 A plan does not hold each value. The Pulumi CLI writes `[secret]` in place of a
 secret, so the server cannot show it: the value stays `masked` with the reason
