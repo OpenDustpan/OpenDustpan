@@ -18,6 +18,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
 	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -27,7 +28,7 @@ import (
 // sentBatch is one call of a sender.
 type sentBatch struct {
 	seq     int
-	records []jobproxy.Record
+	records []proxyrecord.Record
 }
 
 // fakeSender keeps the batches. It answers the first calls with errs, and then
@@ -43,7 +44,7 @@ func newSender(errs ...error) *fakeSender {
 	return &fakeSender{mu: sync.Mutex{}, errs: errs, sent: nil}
 }
 
-func (s *fakeSender) SendRecords(_ context.Context, seq int, records []jobproxy.Record) error {
+func (s *fakeSender) SendRecords(_ context.Context, seq int, records []proxyrecord.Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -69,7 +70,7 @@ func (s *fakeSender) batches() []sentBatch {
 // sinkRecord returns a refused record.
 func sinkRecord(id int64, host string) proxy.Record {
 	r := recordOf(http.MethodGet, host, "/v1", proxy.ReasonNoRuleMatched)
-	r.ID, r.Part, r.Operation = id, jobproxy.PartRefused, jobproxy.OperationPlan
+	r.ID, r.Part, r.Operation = id, proxyrecord.PartRefused, jobproxy.OperationPlan
 	r.Time = time.Date(2026, time.December, 22, 10, 0, 0, 0, time.UTC)
 
 	return r
@@ -146,7 +147,7 @@ func TestRecordSenderCleans(t *testing.T) {
 
 	got := sender.batches()[0].records
 
-	_, err := jobproxy.NewRecordBatch(got)
+	_, err := proxyrecord.NewRecordBatch(got)
 	if err != nil || got[0].Host != "" || got[0].Path != "" || got[0].Method != "" {
 		t.Errorf("records = %+v, %v; want an empty method, host and path", got, err)
 	}
@@ -165,7 +166,7 @@ func TestEachReasonIsARecordReason(t *testing.T) {
 		proxy.ReasonEncodedResponse, proxy.ReasonBodyTooLarge, proxy.ReasonTooBusy, proxy.ReasonTimeout,
 		proxy.ReasonRecordsUnavailable,
 	} {
-		if !jobproxy.RecordReason(r).Valid() {
+		if !proxyrecord.RecordReason(r).Valid() {
 			t.Errorf("the reason %q is not a record reason", r)
 		}
 	}
@@ -233,18 +234,18 @@ func TestSessionSender(t *testing.T) {
 			}
 
 			serr := runnerproxysvc.NewSessionSender(client, "rps-one", key).SendRecords(t.Context(), 7,
-				[]jobproxy.Record{
+				[]proxyrecord.Record{
 					{
 						ID:        1,
-						Part:      jobproxy.PartStart,
+						Part:      proxyrecord.PartStart,
 						Time:      time.Time{},
-						Operation: jobproxy.OperationPlan,
+						Operation: proxyrecord.Operation(jobproxy.OperationPlan),
 						Mode:      "",
 						Method:    "",
 						Host:      "a.example.com",
 						Path:      "",
 						Rule:      "",
-						Reason:    jobproxy.RecordReasonNone,
+						Reason:    proxyrecord.RecordReasonNone,
 						Status:    0,
 						Bytes:     0,
 					},
@@ -488,7 +489,7 @@ func TestRefusedRecordsLine(t *testing.T) {
 // hangingSender answers only when its context ends.
 type hangingSender struct{}
 
-func (hangingSender) SendRecords(ctx context.Context, _ int, _ []jobproxy.Record) error {
+func (hangingSender) SendRecords(ctx context.Context, _ int, _ []proxyrecord.Record) error {
 	<-ctx.Done()
 
 	return fmt.Errorf("no answer: %w", ctx.Err())

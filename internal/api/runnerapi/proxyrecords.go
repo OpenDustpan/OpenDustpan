@@ -12,7 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -127,8 +127,8 @@ func (h *Handler) proxyRecords(w http.ResponseWriter, r *http.Request, c *call) 
 }
 
 // readProxyRecords checks the number and the body of a batch.
-func readProxyRecords(number string, body []byte) (int, jobproxy.RecordBatch, *recordsRefusalError) {
-	var none jobproxy.RecordBatch
+func readProxyRecords(number string, body []byte) (int, proxyrecord.RecordBatch, *recordsRefusalError) {
+	var none proxyrecord.RecordBatch
 
 	// The canonical form only: "+1" and "01" are not other names of batch 1.
 	seq, err := strconv.Atoi(number)
@@ -155,7 +155,7 @@ func readProxyRecords(number string, body []byte) (int, jobproxy.RecordBatch, *r
 			fmt.Sprintf("a batch has 1 to %d proxy records", protocol.MaxProxyRecords))
 	}
 
-	batch, err := jobproxy.NewRecordBatch(recordsOf(req.Records))
+	batch, err := proxyrecord.NewRecordBatch(recordsOf(req.Records))
 	if err != nil {
 		// The text names the record and the field, and never the value.
 		return 0, none, invalidRecords(recordsRefusedContent, err.Error())
@@ -166,15 +166,15 @@ func readProxyRecords(number string, body []byte) (int, jobproxy.RecordBatch, *r
 
 // recordsOf returns the domain form of the records of a request. It checks
 // nothing: NewRecordBatch does.
-func recordsOf(in []protocol.ProxyRecord) []jobproxy.Record {
-	out := make([]jobproxy.Record, len(in))
+func recordsOf(in []protocol.ProxyRecord) []proxyrecord.Record {
+	out := make([]proxyrecord.Record, len(in))
 
 	for i := range in {
 		r := &in[i]
-		out[i] = jobproxy.Record{
-			ID: r.ID, Part: jobproxy.RecordPart(r.Part), Time: r.Time, Operation: jobproxy.Operation(r.Operation),
-			Mode: jobproxy.Mode(r.Mode), Method: r.Method, Host: r.Host, Path: r.Path, Rule: r.Rule,
-			Reason: jobproxy.RecordReason(r.Reason), Status: r.Status, Bytes: r.Bytes,
+		out[i] = proxyrecord.Record{
+			ID: r.ID, Part: proxyrecord.RecordPart(r.Part), Time: r.Time, Operation: proxyrecord.Operation(r.Operation),
+			Mode: proxyrecord.Mode(r.Mode), Method: r.Method, Host: r.Host, Path: r.Path, Rule: r.Rule,
+			Reason: proxyrecord.RecordReason(r.Reason), Status: r.Status, Bytes: r.Bytes,
 		}
 	}
 

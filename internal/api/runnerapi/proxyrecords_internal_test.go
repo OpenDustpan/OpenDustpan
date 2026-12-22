@@ -90,7 +90,7 @@ func TestOpenProxyLogChecksTheDigest(t *testing.T) {
 }
 
 // TestReadProxyRecordsBeforeTheConversion checks that a long list stops in the
-// handler, and not only in jobproxy.NewRecordBatch.
+// handler, and not only in proxyrecord.NewRecordBatch.
 //
 // Guard under test: the limit of the records in readProxyRecords.
 func TestReadProxyRecordsBeforeTheConversion(t *testing.T) {

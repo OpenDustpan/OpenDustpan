@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
-	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -96,7 +96,7 @@ func (l *logBuf) waitLine(t *testing.T, want string) string {
 func recordOf(method, host, path string, reason proxy.Reason) proxy.Record {
 	return proxy.Record{
 		ID:        0,
-		Part:      jobproxy.PartRefused,
+		Part:      proxyrecord.PartRefused,
 		Job:       "",
 		Phase:     "",
 		Unit:      "",

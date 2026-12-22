@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 )
 
@@ -428,7 +429,7 @@ func checkPair(t *testing.T, e *env, method string) {
 	}
 
 	end := endOf(t, e, start.ID)
-	if end.Part != jobproxy.PartEnd || !end.Allowed || end.Reason != proxy.ReasonDialFailed {
+	if end.Part != proxyrecord.PartEnd || !end.Allowed || end.Reason != proxy.ReasonDialFailed {
 		t.Errorf("end = %+v, want the end of an allowed request with the reason dial-failed", end)
 	}
 }
@@ -473,7 +474,7 @@ func TestRefusedRequestHasOneRecord(t *testing.T) {
 	e.sink.fail.Store(false)
 
 	for i, r := range e.sink.waitFor(t, 2) {
-		if r.Part != jobproxy.PartRefused || r.Allowed || r.ID != int64(i+1) {
+		if r.Part != proxyrecord.PartRefused || r.Allowed || r.ID != int64(i+1) {
 			t.Errorf("record %d = %+v, want one refused part with the ID %d", i, r, i+1)
 		}
 	}
@@ -769,7 +770,7 @@ func TestCloseWaitsForTheRequests(t *testing.T) {
 		t.Errorf("Close = %v", err)
 	}
 
-	if got := e.sink.requestRecords(); len(got) != 1 || got[0].Part != jobproxy.PartEnd {
+	if got := e.sink.requestRecords(); len(got) != 1 || got[0].Part != proxyrecord.PartEnd {
 		t.Errorf("records after Close = %+v, want the end of the request", got)
 	}
 

@@ -37,6 +37,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
@@ -561,13 +562,13 @@ func (p *Proxy) peerOf(key hostKey) peer {
 func (p *Proxy) start(rec *Record, to peer) bool {
 	cleanRecord(rec)
 	first := *rec
-	first.Allowed, first.Part, first.Time = true, jobproxy.PartStart, p.cfg.Now()
+	first.Allowed, first.Part, first.Time = true, proxyrecord.PartStart, p.cfg.Now()
 
 	if p.queue.start(queued{rec: first, to: to, size: 0}) != nil {
 		return false
 	}
 
-	rec.Allowed, rec.Part = true, jobproxy.PartEnd
+	rec.Allowed, rec.Part = true, proxyrecord.PartEnd
 
 	return true
 }
@@ -579,7 +580,7 @@ func (p *Proxy) finish(rec *Record, to peer) {
 	cleanRecord(rec)
 	p.queue.put(queued{rec: *rec, to: to, size: 0})
 
-	if rec.Part == jobproxy.PartRefused {
+	if rec.Part == proxyrecord.PartRefused {
 		p.queue.free(1)
 	}
 
@@ -603,7 +604,7 @@ func (p *Proxy) note(rec *Record) {
 // Defense in depth: the sink of the server cleans a record too. This call does not
 // rely on it.
 func cleanRecord(rec *Record) {
-	var c jobproxy.Record
+	var c proxyrecord.Record
 
 	c.Method, c.Host, c.Path = rec.Method, rec.Host, rec.Path
 	c = c.Clean()
@@ -614,7 +615,7 @@ func cleanRecord(rec *Record) {
 // newRecord returns the record of a request that no rule allowed yet.
 func (p *Proxy) newRecord(method, host string, mode jobproxy.Mode) Record {
 	return Record{
-		ID: p.requests.Add(1), Part: jobproxy.PartRefused,
+		ID: p.requests.Add(1), Part: proxyrecord.PartRefused,
 		Job: p.cfg.Job, Phase: p.cfg.Phase, Unit: p.cfg.Unit, Operation: p.cfg.Operation,
 		Mode: mode, Method: method, Host: host, Path: "", RuleID: "", Allowed: false,
 		Reason: ReasonNone, Status: 0, Bytes: 0, Time: time.Time{},
