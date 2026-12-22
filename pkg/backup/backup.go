@@ -159,6 +159,8 @@ const (
 	// TableOutputSharingRules holds the sharing rules of the producers of a
 	// namespace.
 	TableOutputSharingRules = "output_sharing_rules"
+	// TableOutputSharingRuleOutputs holds the outputs that a sharing rule names.
+	TableOutputSharingRuleOutputs = "output_sharing_rule_outputs"
 	// TableStoreChecks holds the rows of the store checks of the installation.
 	// A check describes the store of this installation at the time of the
 	// check, so a restore keeps the live rows and a backup leaves them out.
@@ -207,6 +209,7 @@ var Tables = []string{
 	"collection_members",
 	"placement_rules",
 	TableOutputSharingRules,
+	TableOutputSharingRuleOutputs,
 	"object_context",
 	"object_context_owners",
 	"gate_objects",
