@@ -16,7 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
-// claimProbe is an authorizer that rechecks the job claim of each output
+// claimProbe is an authorizer that rechecks the durable claim of each output
 // read of a job token, as an output reader does.
 type claimProbe struct {
 	identity.Authorizer
