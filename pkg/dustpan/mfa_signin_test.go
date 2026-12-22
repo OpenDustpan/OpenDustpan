@@ -404,7 +404,12 @@ func TestSecondFactorLockAfterWrongFactors(t *testing.T) {
 
 	for name, held := range map[string]string{"the old cookie": cookie, "a new cookie": s.pending(t, "password")} {
 		before := s.denials(t)
-		s.wantRefused(t, "good factor under the lock, "+name, s.factor(t, held, recoveryBody("recovery-a"), nil), before)
+		s.wantRefused(
+			t,
+			"good factor under the lock, "+name,
+			s.factor(t, held, recoveryBody("recovery-a"), nil),
+			before,
+		)
 	}
 }
 

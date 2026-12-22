@@ -97,9 +97,10 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 			return none, gateErr
 		}
 
-		if wireErr := wireSignIn(cfg, deps, signInWiring{
+		wireErr := wireSignIn(cfg, deps, signInWiring{
 			principals: principals, settings: settingsSvc, audit: serverAudit, gate: gate, localUsers: localUsers,
-		}); wireErr != nil {
+		})
+		if wireErr != nil {
 			return none, wireErr
 		}
 	}

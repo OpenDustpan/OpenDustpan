@@ -7,9 +7,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 	"log/slog"
 	"net/netip"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/authgate"
@@ -239,7 +239,8 @@ type Lock struct {
 
 // Locks returns the state of each count of the name of the local user of the
 // person principalID, in both scopes of the password, and the count of the
-// second factors of the person, to the administrator a. It returns localuser.ErrNotFound for a person with no local user, and
+// second factors of the person, to the administrator a. It returns localuser.ErrNotFound for a person with no local
+// user, and
 // localuser.ErrOutsideReach when the reach of a does not cover the reach of
 // the person. A refusal writes a denied audit entry.
 func (s *Service) Locks(ctx context.Context, a Actor, principalID string) ([]Lock, error) {

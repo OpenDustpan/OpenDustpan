@@ -78,7 +78,9 @@ func TestSecondFactorClearsTheCountsLast(t *testing.T) {
 			}
 
 			want := []string{
-				authgate.ScopeFactor + " " + alice + " ", authgate.ScopePassword + " digest 192.0.2.0/24", authgate.ScopePasswordName + " digest ",
+				authgate.ScopeFactor + " " + alice + " ",
+				authgate.ScopePassword + " digest 192.0.2.0/24",
+				authgate.ScopePasswordName + " digest ",
 			}
 			slices.Sort(want)
 

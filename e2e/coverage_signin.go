@@ -325,9 +325,20 @@ func coverageSignInService(
 	tb.Helper()
 
 	service, err := signinsvc.New(signinsvc.Config{
-		Principals: principals, Disabler: st, Generations: st, Sessions: sessions, Audit: st,
-		TempAdmins: st, Groups: nil,
-		Removals: nil, States: st, SecondFactor: nil, NextToSSO: nil, Locks: st, NameKeys: st, Logger: slog.New(slog.DiscardHandler),
+		Principals:     principals,
+		Disabler:       st,
+		Generations:    st,
+		Sessions:       sessions,
+		Audit:          st,
+		TempAdmins:     st,
+		Groups:         nil,
+		Removals:       nil,
+		States:         st,
+		SecondFactor:   nil,
+		NextToSSO:      nil,
+		Locks:          st,
+		NameKeys:       st,
+		Logger:         slog.New(slog.DiscardHandler),
 		OnAuditFailure: nil,
 	})
 	if err != nil {

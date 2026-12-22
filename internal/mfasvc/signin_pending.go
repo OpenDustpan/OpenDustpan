@@ -240,7 +240,7 @@ func (g *Gate) PasskeyOptions(ctx context.Context, base audit.Entry, cookie stri
 		return nil, err
 	}
 
-	if err := g.checkLock(ctx, base, o.claims.PrincipalID); err != nil {
+	if err = g.checkLock(ctx, base, o.claims.PrincipalID); err != nil {
 		return nil, err
 	}
 
@@ -593,7 +593,7 @@ func (g *Gate) entry(base audit.Entry, person, action string, outcome audit.Outc
 	e.Outcome = outcome
 	e.Action = action
 	e.Object = unknownPerson
-	e.Changes = []audit.Change{{Key: "cause", Old: nil, New: cause, Layer: "", TakesEffect: ""}}
+	e.Changes = []audit.Change{{Key: causeKey, Old: nil, New: cause, Layer: "", TakesEffect: ""}}
 
 	if person != "" {
 		e.Object = principal.Ref(person)

@@ -36,11 +36,9 @@ func NewClosedGate(
 // Begin asks for no second factor while built-in MFA is off. Else it returns
 // mfa.ErrUnavailable after the audit entry of the denial.
 func (g *ClosedGate) Begin(ctx context.Context, base audit.Entry, f *FirstFactor) (PendingSignIn, error) {
-	var none PendingSignIn
-
 	p, err := g.policy.Policy(ctx)
 	if err == nil && !p.Enabled {
-		return none, nil
+		return passwordAlone(), nil
 	}
 
 	cause := "the server cannot keep a second factor"
@@ -51,7 +49,7 @@ func (g *ClosedGate) Begin(ctx context.Context, base audit.Entry, f *FirstFactor
 	e := base
 	e.At, e.Namespace, e.Kind, e.Outcome = g.now(), audit.ServerScope, audit.KindSecurity, audit.OutcomeDenied
 	e.Action, e.Object = ActionSecondFactorRefused, principal.Ref(f.PersonID)
-	e.Changes = []audit.Change{{Key: "cause", Old: nil, New: cause, Layer: "", TakesEffect: ""}}
+	e.Changes = []audit.Change{{Key: causeKey, Old: nil, New: cause, Layer: "", TakesEffect: ""}}
 
 	if _, auditErr := g.audit.AppendServer(ctx, e); auditErr != nil {
 		g.log.ErrorContext(ctx, "the entry of a refused sign-in was not written",
@@ -59,8 +57,13 @@ func (g *ClosedGate) Begin(ctx context.Context, base audit.Entry, f *FirstFactor
 	}
 
 	if err != nil {
-		return none, fmt.Errorf("%w: %s: %w", mfa.ErrUnavailable, cause, err)
+		return passwordAlone(), fmt.Errorf("%w: %s: %w", mfa.ErrUnavailable, cause, err)
 	}
 
-	return none, fmt.Errorf("%w: %s", mfa.ErrUnavailable, cause)
+	return passwordAlone(), fmt.Errorf("%w: %s", mfa.ErrUnavailable, cause)
+}
+
+// passwordAlone is the answer of a gate that asks for no second factor.
+func passwordAlone() PendingSignIn {
+	return PendingSignIn{ExpiresAt: time.Time{}, Cookie: "", Needed: false}
 }

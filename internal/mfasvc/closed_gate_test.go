@@ -32,7 +32,12 @@ func TestClosedGate(t *testing.T) {
 			p := mfa.DefaultPolicy()
 			p.Enabled = tc.enabled
 
-			closed, err := mfasvc.NewClosedGate(fixedPolicy{err: tc.err, policy: p}, g.cfg.Audit, g.clock.now, slog.Default())
+			closed, err := mfasvc.NewClosedGate(
+				fixedPolicy{err: tc.err, policy: p},
+				g.cfg.Audit,
+				g.clock.now,
+				slog.Default(),
+			)
 			if err != nil {
 				t.Fatalf("new closed gate: %v", err)
 			}
