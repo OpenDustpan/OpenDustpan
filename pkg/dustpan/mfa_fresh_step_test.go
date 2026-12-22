@@ -92,6 +92,17 @@ func (s mfaServer) seedReveal(t *testing.T) []stepRoute {
 	}
 }
 
+// cookieOf returns the value of the cookie name of rec, or "".
+func cookieOf(rec *httptest.ResponseRecorder, name string) string {
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == name {
+			return c.Value
+		}
+	}
+
+	return ""
+}
+
 // step sends the request of route with the session cookie and the access cookie
 // that the sign-in signIn set.
 func (s mfaServer) step(t *testing.T, signIn *httptest.ResponseRecorder, route stepRoute) *httptest.ResponseRecorder {
