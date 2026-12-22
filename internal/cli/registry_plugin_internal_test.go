@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/fakecred"
+	"opendustpan.org/opendustpan/internal/servertext"
 	"opendustpan.org/opendustpan/internal/testchild"
 )
 
@@ -318,6 +319,55 @@ func TestRegistryPluginInstall_SizeBound(t *testing.T) {
 		}
 
 		r.wantNothingLeft(t)
+	}
+}
+
+// zeros is a stream of zero bytes with no end.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+
+	return len(p), nil
+}
+
+// TestRegistryPluginInstall_LargeArchive proves that an archive above the
+// limit of other answers arrives as it is, also when it holds the bytes of the
+// token.
+func TestRegistryPluginInstall_LargeArchive(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+
+	const size = servertext.MaxAnswer + 1<<20
+
+	archive := func() io.Reader {
+		return io.MultiReader(strings.NewReader("test-token"), io.LimitReader(zeros{}, size))
+	}
+
+	hash := sha256.New()
+	if _, err := io.Copy(hash, archive()); err != nil {
+		t.Fatal(err)
+	}
+
+	sum := hex.EncodeToString(hash.Sum(nil))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(pluginChecksumHeader, sum)
+
+		if _, err := io.Copy(w, archive()); err != nil {
+			t.Errorf("write the archive: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	var r installRun
+
+	pulumi := r.fakePulumi(t)
+	if err := r.run(t.Context(), srv.URL, pulumi, maxPluginDownloadBytes, "acme/payments", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := sha256.Sum256([]byte(r.read(t, "archive"))); hex.EncodeToString(got[:]) != sum {
+		t.Error("the Pulumi CLI got another archive")
 	}
 }
 

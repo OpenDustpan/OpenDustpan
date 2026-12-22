@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/servertext"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
@@ -430,6 +431,9 @@ func (f *pluginInstallFlags) download(
 	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 
 	route := inventoryPath("namespaces", f.plugin.Namespace.String(), "registry", "plugins", f.archiveName())
+
+	// The archive goes to a file and is never printed. save limits its size.
+	ctx = servertext.KeepFileBody(ctx)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(conn.server, "/")+route, http.NoBody)
 	if err != nil {
