@@ -57,7 +57,9 @@ func TestGatePackFailedAuthorization(t *testing.T) {
 		t,
 		st,
 		"acme",
-		func(e *audit.Entry) bool { return e.Action == string(identity.ActionNamespaceReadGates) },
+		// The check of the address fails first, and it names the read of the
+		// namespace.
+		func(e *audit.Entry) bool { return e.Action == string(identity.ActionNamespaceRead) },
 	)
 	const reason = denials.ReasonFailed + " on GET /api/dustpan/v1/namespaces/{namespace}/gate-packs"
 	if len(entries) != 1 || entries[0].Reason != reason || entries[0].Outcome != audit.OutcomeDenied ||
