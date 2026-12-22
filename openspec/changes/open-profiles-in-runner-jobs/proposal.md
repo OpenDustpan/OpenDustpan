@@ -70,8 +70,11 @@ Not in this change:
 - `exports.pulumi` and the `api/esc` paths of ADR 209 decision 5. The next change
   builds them. No runner runs the Pulumi CLI on main (`checkRunnerTool`). Files
   and variables do not depend on the tool.
-- The gate `profile.open` (#1035), and the setting `reviewRequestPlans.profiles`
-  (ADR 405).
+- The evaluation of the gate `profile.open` (#1035). Until then an enforced gate
+  refuses the job, and does not make it wait (ADR 300 decision 2).
+- The setting `reviewRequestPlans.profiles` (ADR 405).
+- The check of `$type` after the merge (ADR 201 decision 10). No open on main has it.
+  A computed value of another type reaches the job. #5841 holds it.
 - Attachments that the server makes for a blueprint, the daily authority check and
   its notification.
 - The filter `authority=invalid` of the list (ADR 203 decision 4). A job start and an
@@ -94,6 +97,9 @@ Not in this change:
   "A job open ... opens only the profiles that the spec of the job fixed, at the
   revisions that the spec fixed." "The server checks the authority again at each
   open of a job". The change checks at the job start and at each tool step.
+- ADR 451 (owner; changes ADR 203 decision 4 for the source of the job): the server
+  takes the job from the live claim of the job session. "The server checks the claim
+  and the job again after the open." The credentials route does both.
 - ADR 203 decision 6 (extended by ADR 413): `exports.files`, `exports.variables`
   and `exports.opentofu` reach the runner. "The plan phase opens with the access
   `read`, and the apply phase with `write`."
@@ -110,8 +116,8 @@ Not in this change:
 - Another connection or repository (lead, 2026-12-22): no ADR has this rule. The start
   and each open refuse the job. Without the rule, the ref rule of ADR 409 decision 1
   has no effect: a caller names their own repository, and its branch `main` has the
-  name of a protected branch. The rule is in the catalog of code rules
-  (`docs/reference/code-rules.md`).
+  name of a protected branch. The layer of the job start adds the rule to the catalog of
+  code rules (`docs/reference/code-rules.md`).
 - ADR 413 decisions 1 and 2 (owner): a plan never gets a write-only secret. This
   change passes the access of the phase to the open. #4788 adds the field and the
   refusal. Until then a document cannot say that a secret is write-only.

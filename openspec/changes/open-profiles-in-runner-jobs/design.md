@@ -213,6 +213,7 @@ the outcome denied. The error names the attachment and the profile, never a valu
 | One variable from two exports: two files, or a file and a variable | `profile.ErrInvalid` | 400 `profile.invalid` |
 | An export that has not the shape of "Shapes" | `profile.ErrInvalid` | 400 `profile.invalid` |
 | An import with `merge: false`, or an expression that reads `profiles[...]` or `imports[...]` | `profile.ErrReference` | 422 `profile.reference` |
+| An enforced gate at `profile.open` on the unit, its collection, its namespace, or a fixed profile | `job.GateError` | 403 `job.gate-enforced` |
 | A provider block | `profile.ErrProvider` | 422 `profile.provider` |
 | A profile with `checks` | `profile.ErrInvalid` | 400 `profile.invalid` |
 | A reference that does not resolve, or a cycle | `profile.ErrReference`, `profile.ErrImportCycle` | 422, with the code on main |
@@ -256,8 +257,8 @@ The rule is a decision of the lead (2026-12-22). No ADR has it.
   #5836 adds a stable ID.
 - **When.** At the job start, and at each open for the job, because the settings of the
   unit can change in between. The open compares the location in the stored job with the
-  settings of that time. A difference fails the step. The ref rule needs no second
-  check: the stored job holds the ref.
+  settings of that time. A difference fails the step. The open also compares the ref of
+  the stored job with the protected branches of that time, because they can change too.
 - **The refusal.** It names the setting that differs, `connection` or `repository`, and
   writes an audit entry.
 - **What it does not compare.** The directory. Another directory of a protected branch
@@ -345,17 +346,19 @@ of values, 16 levels of imports.
 The detach rule follows ADR 203 decision 5: "A later change of an attachment or of a
 tag does not change the job". To stop a running job, cancel it or remove the grant.
 
-The jobs that are not terminal have one row for each pinned profile in
-`job_profiles` (`namespace_id`, `job_id`, `profile_id`), with the imports.
+The job row holds the pins, so no table repeats them. A second copy could be
+different from the job after a restore.
 
 - **Create.** The write of the job checks in its transaction that each pinned
-  profile is live, and writes the rows. A profile that was deleted after
-  `FixForUnit` fails the start with `profile.ErrNotFound`, and no job exists.
-- **Delete.** The profile store reads `job_profiles` in the transaction of the
-  delete. `InUseError.Jobs` names at most 10 jobs.
-- **End.** Each write that makes a job terminal deletes its rows, also the cancel of
-  a damaged job (`CancelDamaged`). Otherwise a damaged job would block the delete of
-  the profile with no end.
+  profile and each import is live. A profile that was deleted after `FixForUnit`
+  fails the start with `profile.ErrNotFound`, and no job exists.
+- **Delete.** The transaction of the delete reads the jobs of the namespace that are
+  not terminal and whose body holds the ID of the profile, and decodes each one. A
+  namespace holds at most 1,000 such jobs. `InUseError.Jobs` names at most 10 jobs,
+  and the service leaves out each job that the caller may not read. The two writes
+  hold the fence of the namespace, so they cannot run at the same time.
+- **Damaged job.** A job that does not decode, and whose body holds the ID, blocks the
+  delete: another version of the server may read it. `CancelDamaged` ends it.
 
 **A retry of a start.** The job store compares the specs of two starts with one
 idempotency key (`sameSpec`). It leaves the pins out: a retry after a new revision
@@ -441,7 +444,7 @@ Secrets   [][]byte             `json:"secrets,omitempty"`   // each secret that 
 | Job start | job service | protected ref, own location, no pins from the planner | `TestStartProfiles` |
 | Job start | profile service | authority, retracted revision, references by ID, the refusal table | `TestFixForUnit` |
 | Credentials request | runner API | a step of the role `tool` of the live phase only | `TestCredentialsProfileHostile` |
-| Job open | service | pins only, location again, authority again, retraction again, the refusal table again, limits | `TestOpenForJob` |
+| Job open | service | pins only, location and ref again, enforced gates again, authority again, retraction again, the refusal table again, limits | `TestOpenForJob` |
 | Files and variables | launcher | `CheckRunVariable` again, clash with the step, size, mask before write | `TestProfileDelivery` |
 
 Each refusal after the session check writes one audit entry with the outcome
