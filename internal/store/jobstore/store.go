@@ -664,6 +664,12 @@ func checkUnitNamespace(ctx context.Context, tx Tx, j *job.Job, ns namespace.Nam
 	return nil
 }
 
+// readFresh is the freshFunc that reads the setting in tx with the resolver of
+// the store.
+func (s *Store) readFresh(ctx context.Context, tx Tx) (bool, error) {
+	return freshRequired(ctx, s.fresh, tx)
+}
+
 // createIn stores the job of req in the transaction tx, or returns the job that
 // its idempotency key already names.
 func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Job, bool, error) {
@@ -704,11 +710,9 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 	}
 
 	if d != nil {
-		if err := startDispatch(ctx, tx, &stored, d, dispatchTimes{notBefore: time.Time{}, now: now}); err != nil {
+		if err := s.dispatchNew(ctx, tx, &stored, d, now); err != nil {
 			return job.Job{}, false, err
 		}
-
-		stored.State = job.StateDispatched
 	}
 
 	if err := insert(ctx, tx, &stored); err != nil {
@@ -716,6 +720,33 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 	}
 
 	return stored, true, tx.AppendAudit(ctx, e)
+}
+
+// dispatchNew dispatches the first phase of the new job j. It counts the gates
+// of the phase, as the event of a dispatch does.
+func (s *Store) dispatchNew(ctx context.Context, tx Tx, j *job.Job, d *durable.StartRequest, now time.Time) error {
+	rules := writeRules{now: now, freshRequired: true, approverFound: false, approverKind: ""}
+
+	if passesGates(j, job.EventDispatch) {
+		fresh, err := s.readFresh(ctx, tx)
+		if err != nil {
+			return err
+		}
+
+		rules.freshRequired = fresh
+	}
+
+	if err := checkGates(j, job.EventDispatch, rules); err != nil {
+		return err
+	}
+
+	if err := startDispatch(ctx, tx, j, d, dispatchTimes{notBefore: time.Time{}, now: now}); err != nil {
+		return err
+	}
+
+	j.State = job.StateDispatched
+
+	return nil
 }
 
 // createOnce stores j in one transaction, or returns the job that its

@@ -986,4 +986,16 @@ func testDispatchClosedGates(t *testing.T, h Harness) {
 	}
 
 	assertState(t, h, j.ID, job.StateQueued)
+
+	direct := newJob(f.unit, job.OperationRefresh, "direct")
+	direct.Phases[0].Gates = []job.Gate{windowDefault(shortWindow)}
+
+	_, _, err := h.Jobs.Create(t.Context(), *direct, dispatchOf(direct), f.fence, nil)
+	if !errors.Is(err, job.ErrTransition) {
+		t.Fatalf("create and dispatch behind a waiting gate = %v, want ErrTransition", err)
+	}
+
+	if _, err := h.Jobs.Get(t.Context(), direct.ID); !errors.Is(err, job.ErrNotFound) {
+		t.Fatalf("read the refused job = %v, want ErrNotFound", err)
+	}
 }

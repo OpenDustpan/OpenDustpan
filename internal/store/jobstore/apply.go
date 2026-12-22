@@ -32,11 +32,7 @@ func (s *Store) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 	err := s.run.Write(ctx, fence, func(tx Tx) error {
 		// The setting is read in the transaction of the write, so that the
 		// approval decides with the value that the write commits with.
-		readFresh := func(ctx context.Context, tx Tx) (bool, error) {
-			return freshRequired(ctx, s.fresh, tx)
-		}
-
-		next, err := applyIn(ctx, tx, &c, fence.Namespace, readFresh)
+		next, err := applyIn(ctx, tx, &c, fence.Namespace, s.readFresh)
 		if err != nil {
 			return err
 		}
