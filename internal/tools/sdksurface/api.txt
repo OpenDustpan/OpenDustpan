@@ -7268,14 +7268,13 @@ type pkg/profile.ExpiredCursor struct{PurgeAfter time.Time; Namespace pkg/namesp
 type pkg/profile.Exports map[string]any
 type pkg/profile.Filter struct{Namespace pkg/namespace.Name; Folder string; After pkg/profile.Name; Limit int}
 type pkg/profile.ID string
-type pkg/profile.InUseError struct{Profile pkg/profile.Name; Referrers []pkg/profile.Referrer; Attached []pkg/identity.Object; AttachedCount int; Jobs []pkg/profile.JobUse; JobsCount int}
+type pkg/profile.InUseError struct{Profile pkg/profile.Name; Referrers []pkg/profile.Referrer; Attached []pkg/identity.Object; AttachedCount int; Jobs map[pkg/job.ID]pkg/identity.Object; JobsCount int}
 type pkg/profile.Issuer interface{Adapter(ctx context.Context, o pkg/profile.OpenContext, block string, aud string, body []byte) (pkg/profile.Token, error); Login(ctx context.Context, o pkg/profile.OpenContext, block string, aud string, lifetime time.Duration) (pkg/profile.Token, error)}
 type pkg/profile.IssuerSettings struct{UpdatedAt time.Time; CopyCheck *pkg/profile.CopyCheck; Namespace pkg/namespace.Name; IssuerURL string; UpdatedBy string; SubjectTemplate []string; Version int64; AllowBlockSubjects bool; IncludeActorName bool}
 type pkg/profile.IssuerSettingsStore interface{GetIssuerSettings(ctx context.Context, ns pkg/namespace.Name) (pkg/profile.IssuerSettings, error); IssuerURLs(ctx context.Context) ([]string, error); PutIssuerSettings(ctx context.Context, s pkg/profile.IssuerSettings, ifVersion int64, f pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.IssuerSettings, error); RecordCopyCheck(ctx context.Context, ns pkg/namespace.Name, c pkg/profile.CopyCheck, f pkg/namespace.Fence, e []pkg/audit.Entry) error}
 type pkg/profile.IssuerStore interface{pkg/profile.Keys; pkg/profile.IssuerSettingsStore; pkg/profile.NamespaceResolver}
 type pkg/profile.JWK struct{Kty string "json:\"kty\""; Use string "json:\"use\""; Alg string "json:\"alg\""; Kid string "json:\"kid\""; N string "json:\"n\""; E string "json:\"e\""}
 type pkg/profile.JWKS struct{Keys []pkg/profile.JWK "json:\"keys\""}
-type pkg/profile.JobUse struct{ID string; Unit pkg/identity.Object}
 type pkg/profile.Key struct{CreatedAt time.Time; ActivatedAt time.Time; RetiredAt time.Time; DeletedAt time.Time; ID pkg/profile.KeyID; Namespace pkg/namespace.Name; State pkg/profile.KeyState; Public []byte; Sealed []byte}
 type pkg/profile.KeyChange struct{Add []pkg/profile.Key; Move []pkg/profile.KeyMove; Initial bool}
 type pkg/profile.KeyID string
