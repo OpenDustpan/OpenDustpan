@@ -12,7 +12,7 @@ const tagInstallation = "installation"
 // The descriptions of the fields of the unchecked restore. The limits are a
 // promise to clients, which can refuse an answer outside them.
 const (
-	uncheckedIDDescription = "The ID of the restore. It has 1 to 128 characters: letters, digits, _ . : and -."
+	uncheckedIDDescription   = "The ID of the restore. It has 1 to 128 characters: letters, digits, _ . : and -."
 	uncheckedCodeDescription = "The error code of the restore. It starts with a lowercase letter, " +
 		"has at most 64 characters, and holds lowercase letters, digits, . and - only."
 	uncheckedMessageDescription = "A fixed text of the server for a person. It has 1 to 1000 characters. " +
