@@ -254,6 +254,28 @@ type pullListed struct {
 	State  string      `json:"state"`
 	Head   pullEnd     `json:"head"`
 	Base   pullEnd     `json:"base"`
+	merged bool
+}
+
+// UnmarshalJSON reads an item. It merged when GitHub gives a merge time.
+func (p *pullListed) UnmarshalJSON(data []byte) error {
+	type item pullListed
+
+	var (
+		plain  item
+		fields map[string]json.RawMessage
+	)
+
+	if err := errors.Join(json.Unmarshal(data, &plain), json.Unmarshal(data, &fields)); err != nil {
+		return err
+	}
+
+	*p = pullListed(plain)
+
+	at, found := fields[keyMergedAt]
+	p.merged = found && string(at) != "null"
+
+	return nil
 }
 
 // sameRepo reports whether the head and the base are in the same repository,
@@ -303,10 +325,10 @@ func (f *gitHub) ReadReview(ctx context.Context, repo, id string) (forge.Review,
 }
 
 // FindReview returns the pull request whose head is branch in the repository
-// itself: the open one, or else the one with the highest number. It ignores a
-// pull request from a fork. It returns forge.ErrUnavailable when the first page
-// of the list is full and has none, because another page can have one.
-func (f *gitHub) FindReview(ctx context.Context, repo, branch string) (forge.Review, error) {
+// itself, in the order of comparePulls. It ignores a pull request from a fork.
+// It returns forge.ErrUnavailable when the first page of the list is full,
+// because another page can have a better one.
+func (f *gitHub) FindReview(ctx context.Context, repo, branch, target string) (forge.Review, error) {
 	if err := f.reviewAllowed("FindReview"); err != nil {
 		return forge.Review{}, err
 	}
@@ -320,17 +342,25 @@ func (f *gitHub) FindReview(ctx context.Context, repo, branch string) (forge.Rev
 		return forge.Review{}, fmt.Errorf("%w: the branch is not one of a write-back", forge.ErrInvalid)
 	}
 
+	if refErr := validateRef(target); refErr != nil {
+		return forge.Review{}, refErr
+	}
+
 	bearer, err := f.reviewReadBearer(ctx, r)
 	if err != nil {
 		return forge.Review{}, f.forget(r, err)
 	}
 
-	id, err := f.newestOf(ctx, r, bearer, branch)
+	id, err := f.newestOf(ctx, r, bearer, branch, target)
 	if err != nil {
 		return forge.Review{}, f.forget(r, err)
 	}
 
 	got, err := f.fetchReview(ctx, r, bearer, id)
+	if errors.Is(err, forge.ErrNotFound) {
+		return forge.Review{}, f.forget(r, forge.Unavailable(0, "GitHub does not show a pull request of its own list"))
+	}
+
 	if err != nil {
 		return forge.Review{}, f.forget(r, err)
 	}
@@ -346,13 +376,17 @@ func (f *gitHub) FindReview(ctx context.Context, repo, branch string) (forge.Rev
 }
 
 // newestOf returns the number of the pull request that FindReview reads.
-func (f *gitHub) newestOf(ctx context.Context, r repoName, bearer, branch string) (string, error) {
+func (f *gitHub) newestOf(ctx context.Context, r repoName, bearer, branch, target string) (string, error) {
 	query := "?state=all&sort=created&direction=desc&per_page=" + strconv.Itoa(findPerPage) +
 		"&head=" + url.QueryEscape(r.owner+":"+branch)
 
 	list, err := f.listPulls(ctx, r, bearer, query, findPerPage)
 	if err != nil {
 		return "", err
+	}
+
+	if len(list) == findPerPage {
+		return "", forge.Unavailable(0, "GitHub has more pull requests of the branch than the adapter reads")
 	}
 
 	var own []pullListed
@@ -363,29 +397,41 @@ func (f *gitHub) newestOf(ctx context.Context, r repoName, bearer, branch string
 		}
 	}
 
-	switch {
-	case len(own) > 0:
-		return string(slices.MaxFunc(own, comparePulls).Number), nil
-	case len(list) == findPerPage:
-		return "", forge.Unavailable(0, "GitHub has more pull requests of the branch than the adapter reads")
-	default:
+	if len(own) == 0 {
 		return "", fmt.Errorf("%w: the branch has no pull request", forge.ErrNotFound)
+	}
+
+	return string(slices.MaxFunc(own, comparePulls(target)).Number), nil
+}
+
+// comparePulls returns the order of the pull requests of one branch. The last
+// one is the answer of FindReview: one into target comes after one into another
+// branch, then one that merged after one that did not, then an open one after a
+// closed one, and then a higher number after a lower one. Both numbers passed
+// positiveNumber, so they have no zero at the start and the longer one is the
+// higher one.
+func comparePulls(target string) func(a, b pullListed) int {
+	return func(a, b pullListed) int {
+		return cmp.Or(
+			compareBool(a.Base.Ref == target, b.Base.Ref == target),
+			compareBool(a.merged, b.merged),
+			compareBool(a.State == stateOpen, b.State == stateOpen),
+			cmp.Compare(len(a.Number), len(b.Number)),
+			cmp.Compare(a.Number, b.Number),
+		)
 	}
 }
 
-// comparePulls orders an open pull request after each other one, and then a
-// higher number after a lower one. Both numbers passed positiveNumber, so they
-// have no zero at the start and the longer one is the higher one.
-func comparePulls(a, b pullListed) int {
-	if aOpen, bOpen := a.State == stateOpen, b.State == stateOpen; aOpen != bOpen {
-		if aOpen {
-			return 1
-		}
-
+// compareBool orders true after false.
+func compareBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	default:
 		return -1
 	}
-
-	return cmp.Or(cmp.Compare(len(a.Number), len(b.Number)), cmp.Compare(a.Number, b.Number))
 }
 
 // FindReviewCommit returns the commit of the delivery d in the pull request id.
@@ -562,7 +608,8 @@ func (f *gitHub) patchClosed(ctx context.Context, r repoName, bearer string, got
 // It returns forge.ErrInvalid for a name that fails the checks, before any
 // call. It returns forge.ErrRefused for the default branch, for a protected
 // branch and for a missing permission, and forge.ErrNotFound for a missing
-// repository or branch.
+// repository or branch. After the delete call, only a read of the branch gives
+// forge.ErrNotFound.
 func (f *gitHub) DeleteBranch(ctx context.Context, repo, branch, head string) error {
 	if err := f.reviewAllowed("DeleteBranch"); err != nil {
 		return err
@@ -696,8 +743,10 @@ type refsData struct {
 type refsPayload struct{}
 
 // deleteRef deletes the branch b when its head is b.head. GitHub does not
-// document the type of the error for another head. So for each error the adapter
-// reads the branch again, and the head at that time decides.
+// document the type of the error for another head. So after each failure the
+// adapter reads the branch again. Only that read gives forge.ErrNotFound and
+// forge.ErrConflict: a caller reads ErrNotFound as a branch that is gone, and
+// GitHub can give NOT_FOUND or 404 to a credential for a branch that exists.
 func (f *gitHub) deleteRef(ctx context.Context, r repoName, bearer, repoID string, b branchAt) error {
 	body, err := json.Marshal(refsRequest{Query: deleteMutation, Variables: refsVariables{Input: map[string]any{
 		keyRepositoryID: repoID,
@@ -711,20 +760,43 @@ func (f *gitHub) deleteRef(ctx context.Context, r repoName, bearer, repoID strin
 		method: http.MethodPost, path: "", bearer: bearer, body: body, status: f.commitStatus, oversize: nil,
 		target: f.graphqlTarget(),
 	})
-	if err != nil {
+	if err == nil {
+		err = readDelete(resp.body)
+	}
+
+	if err == nil {
+		return nil
+	}
+
+	if headErr := f.requireHead(ctx, r, bearer, b); headErr != nil {
+		return headErr
+	}
+
+	return notDeleted(err)
+}
+
+// notDeleted returns the error for a delete that failed while the branch still
+// has the expected head.
+func notDeleted(err error) error {
+	switch {
+	case errors.Is(err, forge.ErrNotFound), errors.Is(err, forge.ErrRefused), errors.Is(err, forge.ErrInvalid):
+		return fmt.Errorf("%w: a missing permission or a rule of GitHub stops the delete", forge.ErrRefused)
+	case errors.Is(err, forge.ErrConflict):
+		return forge.Unavailable(0, "GitHub gave a conflict for the delete of a branch that did not move")
+	default:
+		return err
+	}
+}
+
+// readDelete returns nil when the answer to deleteMutation says that GitHub made
+// the change. An answer with an error is a failure, also when it has data.
+func readDelete(body []byte) error {
+	var answer refsAnswer
+	if err := decode(body, &answer); err != nil {
 		return err
 	}
 
-	var answer refsAnswer
-	if decodeErr := decode(resp.body, &answer); decodeErr != nil {
-		return decodeErr
-	}
-
 	if len(answer.Errors) > 0 {
-		if headErr := f.requireHead(ctx, r, bearer, b); headErr != nil {
-			return headErr
-		}
-
 		return gqlFailure(answer.Errors)
 	}
 

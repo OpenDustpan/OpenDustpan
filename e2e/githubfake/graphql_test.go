@@ -228,7 +228,16 @@ func TestUpdateRefsDeletesABranch(t *testing.T) {
 	wantStatus(t, c.do(http.MethodPost, "/repos/acme/infra/git/refs", f.UserToken(),
 		`{"ref":"refs/heads/dustpan/j-1","sha":"`+first.ID+`"}`), http.StatusCreated)
 
+	wantStatus(t, c.do(http.MethodPost, "/repos/acme/infra/git/refs", f.UserToken(),
+		`{"ref":"refs/heads/dustpan/locked","sha":"`+first.ID+`"}`), http.StatusCreated)
+
+	if err := f.Protect("acme/infra", "dustpan/locked"); err != nil {
+		t.Fatal(err)
+	}
+
 	for name, body := range map[string]string{
+		"a protected branch": refsMutation(t, id, "refs/heads/dustpan/locked", first.ID, zero),
+		"no expected head":   refsMutation(t, id, "refs/heads/dustpan/j-1", "", zero),
 		"another head":       refsMutation(t, id, "refs/heads/dustpan/j-1", strings.Repeat("a", 40), zero),
 		"a missing branch":   refsMutation(t, id, "refs/heads/dustpan/j-2", first.ID, zero),
 		"a short name":       refsMutation(t, id, "dustpan/j-1", first.ID, zero),
@@ -245,8 +254,15 @@ func TestUpdateRefsDeletesABranch(t *testing.T) {
 
 	wantStatus(t, c.do(http.MethodGet, branch, f.UserToken(), ""), http.StatusOK)
 
-	out := decode[gqlOut](t, c.do(http.MethodPost, "/graphql", f.UserToken(),
-		refsMutation(t, id, "refs/heads/dustpan/j-1", first.ID, zero)).body)
+	remove := refsMutation(t, id, "refs/heads/dustpan/j-1", first.ID, zero)
+
+	reader := installationToken(t, c, "")
+	if out := decode[gqlOut](t, c.do(http.MethodPost, "/graphql", reader, remove).body); len(out.Errors) != 1 ||
+		out.Errors[0].Type != "FORBIDDEN" {
+		t.Errorf("a delete with contents read: answer = %+v, want FORBIDDEN", out)
+	}
+
+	out := decode[gqlOut](t, c.do(http.MethodPost, "/graphql", f.UserToken(), remove).body)
 	if len(out.Errors) != 0 {
 		t.Fatalf("answer = %+v, want no error", out)
 	}

@@ -276,6 +276,13 @@ func refuseWithNoCall(t *testing.T, fg rawClient) {
 	if !errors.Is(findErr, forge.ErrUnsupported) {
 		t.Errorf("FindCommit = %v, want ErrUnsupported", findErr)
 	}
+
+	d.Branch = "dustpan/j-1"
+
+	_, reviewErr := fg.FindReviewCommit(t.Context(), "acme/infra", "7", d, time.Unix(0, 0))
+	if !errors.Is(reviewErr, forge.ErrUnsupported) {
+		t.Errorf("FindReviewCommit = %v, want ErrUnsupported", reviewErr)
+	}
 }
 
 // TestCommitFailsClosedWhenTheProofCannotBeSealed checks that a Prover that is

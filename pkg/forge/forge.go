@@ -345,15 +345,21 @@ type Reviews interface {
 	// the caller reads the review request again later.
 	ReadReview(ctx context.Context, repo, id string) (Review, error)
 	// FindReview returns the review request whose head is the branch of a
-	// write-back in the repository itself, in every state: the open one, or
-	// else the newest one. A review request from a fork never counts. It
-	// returns ErrInvalid for a name that fails IsWriteBackBranch, before any
-	// call, and ErrNotFound when there is none. A person with push access can
-	// open a review request from the branch too, so the caller finds its
-	// commit with FindReviewCommit before it relies on the answer. A takeover
+	// write-back in the repository itself, in every state. When there is more
+	// than one, one into target comes first, then one that merged, then the open
+	// one, then the newest one. A review request from a fork never counts. It
+	// returns ErrInvalid for a name that fails IsWriteBackBranch and for a
+	// target that is not a ref name, before any call, and ErrNotFound for a
+	// branch with no review request and for a missing repository. It returns
+	// ErrUnavailable when the forge has more of them than the adapter reads.
+	//
+	// The answer can be a review request of a person: a person with push access
+	// can open one from the branch, and can change the target of the one of the
+	// write-back. So the caller finds its commit with FindReviewCommit before it
+	// relies on the answer, and compares Target. A takeover
 	// of a write-back calls it, because a person can merge or close the review
 	// request, and the forge can delete the branch, before the takeover.
-	FindReview(ctx context.Context, repo, branch string) (Review, error)
+	FindReview(ctx context.Context, repo, branch, target string) (Review, error)
 	// FindReviewCommit returns the commit of the delivery d in the review
 	// request id. It searches as FindCommit does and with the same checks and
 	// errors, but from the head commit of the review request and not from the
@@ -383,7 +389,9 @@ type Reviews interface {
 	// default branch of the repository, for a protected branch, for a
 	// branch that an open review request has as its head or its base, and for a missing
 	// permission. It returns ErrNotFound for a missing repository or branch,
-	// so a caller that wants an idempotent delete ignores ErrNotFound.
+	// so a caller that wants an idempotent delete ignores ErrNotFound. After a
+	// delete that failed, it returns ErrNotFound only when the forge does not
+	// show the branch any more.
 	DeleteBranch(ctx context.Context, repo, branch, head string) error
 }
 

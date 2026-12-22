@@ -164,7 +164,7 @@ func (r *repo) refuseDelete(u refUpdate) *wireGQLError {
 	switch {
 	case u.AfterOid != zeroOid:
 		return &wireGQLError{Type: gqlBadInput, Message: "the fake GitHub host only deletes refs"}
-	case !isBranch || !found || u.BeforeOid != "" && u.BeforeOid != head:
+	case !isBranch || !found || u.BeforeOid != head:
 		return &wireGQLError{Type: gqlBadInput, Message: "the ref " + u.Name + " does not point to the expected object"}
 	case r.protected[name]:
 		return &wireGQLError{Type: gqlForbidden, Message: "Cannot delete this protected branch"}

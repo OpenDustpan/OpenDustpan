@@ -3,6 +3,7 @@ package github_test
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +24,21 @@ func listedPull(number any, state string) map[string]any {
 	item["number"], item["state"] = number, state
 
 	return item
+}
+
+// with returns item with the field key set to value.
+func with(item map[string]any, key string, value any) map[string]any {
+	item[key] = value
+
+	return item
+}
+
+func mergedPull(number int) map[string]any {
+	return with(listedPull(number, "closed"), "merged_at", "2026-01-01T00:00:00Z")
+}
+
+func intoRelease(number int) map[string]any {
+	return with(listItem(number, "dustpan/j-1", "release", 900), "state", "open")
 }
 
 // TestFindReviewReadsTheList gives FindReview lists that the host can answer,
@@ -53,6 +69,13 @@ func TestFindReviewReadsTheList(t *testing.T) {
 			nil,
 		},
 		{"another target", okAnswer([]any{listItem(7, "dustpan/j-1", "release", 900)}), nil},
+		{"the target before an open one", okAnswer([]any{listedPull(7, "closed"), intoRelease(9)}), nil},
+		{"the merged one before an open one", okAnswer([]any{listedPull(9, "open"), mergedPull(7)}), nil},
+		{
+			"the target before a merged one",
+			okAnswer([]any{listedPull(7, "open"), with(mergedPull(9), "base", intoRelease(9)["base"])}),
+			nil,
+		},
 		{
 			"items of a fork and of another branch",
 			okAnswer(
@@ -67,6 +90,7 @@ func TestFindReviewReadsTheList(t *testing.T) {
 		{"an empty list", okAnswer([]any{}), forge.ErrNotFound},
 		{"only a fork", okAnswer([]any{listItem(9, "dustpan/j-1", "main", 901)}), forge.ErrNotFound},
 		{"a full page of other branches", okAnswer(full), forge.ErrUnavailable},
+		{"a full page with a match", okAnswer(append(full[1:20:20], listedPull(7, "closed"))), forge.ErrUnavailable},
 		{"more items than the page has", okAnswer(append(full, listedPull(7, "open"))), forge.ErrUnavailable},
 		{
 			"an item with no number",
@@ -76,6 +100,12 @@ func TestFindReviewReadsTheList(t *testing.T) {
 		{"a negative number", okAnswer([]any{listedPull(-7, "open")}), forge.ErrUnavailable},
 		{"a number that is text", okAnswer([]any{listedPull("7/../8", "open")}), forge.ErrUnavailable},
 		{"no list", okAnswer(map[string]any{}), forge.ErrUnavailable},
+		{"an item that is no object", okAnswer([]any{"7"}), forge.ErrUnavailable},
+		{
+			"an answer above the size limit",
+			okAnswer([]any{with(listedPull(7, "open"), "title", strings.Repeat("x", 1<<20))}),
+			forge.ErrUnavailable,
+		},
 		{"a missing repository", statusAnswer(http.StatusNotFound, ""), forge.ErrNotFound},
 		{"a host that fails", statusAnswer(http.StatusBadGateway, ""), forge.ErrUnavailable},
 	}
@@ -86,7 +116,7 @@ func TestFindReviewReadsTheList(t *testing.T) {
 
 			f := cannedForge(t, map[string]hostAnswer{listPath: tt.list, pullPath: okAnswer(pullJSON())})
 
-			got, err := f.FindReview(t.Context(), "acme/infra", "dustpan/j-1")
+			got, err := f.FindReview(t.Context(), "acme/infra", "dustpan/j-1", "main")
 			if !errors.Is(err, tt.want) || (tt.want == nil) != (got.ID == "7") {
 				t.Fatalf("FindReview = %+v, %v; calls %v; want the error %v", got, err, f.calls(), tt.want)
 			}
@@ -115,10 +145,33 @@ func TestFindReviewChecksThePullRequest(t *testing.T) {
 			listPath: okAnswer([]any{listedPull(7, "open")}), pullPath: okAnswer(pull),
 		})
 
-		got, err := f.FindReview(t.Context(), "acme/infra", "dustpan/j-1")
+		got, err := f.FindReview(t.Context(), "acme/infra", "dustpan/j-1", "main")
 		if !errors.Is(err, forge.ErrUnavailable) || got.ID != "" {
 			t.Errorf("%s: FindReview = %+v, %v; want ErrUnavailable", name, got, err)
 		}
+	}
+}
+
+// TestFindReviewComparesNumbers checks the query of the list, that 10 is newer than 9, and that a pull
+// request of the list that the host then does not show is not a branch without a
+// review request.
+func TestFindReviewComparesNumbers(t *testing.T) {
+	t.Parallel()
+
+	f := cannedForge(t, map[string]hostAnswer{
+		listPath + "?state=all&sort=created&direction=desc&per_page=20&head=acme%3Adustpan%2Fj-1": okAnswer(
+			[]any{listedPull(9, "closed"), listedPull(10, "closed")},
+		),
+		"GET /repos/acme/infra/pulls/10": statusAnswer(http.StatusNotFound, ""),
+	})
+
+	if _, err := f.FindReview(t.Context(), "acme/infra", "dustpan/j-1", "main"); !errors.Is(err, forge.ErrUnavailable) {
+		t.Fatalf("FindReview = %v, want ErrUnavailable after the read of number 10", err)
+	}
+
+	calls := strings.Join(f.calls(), "\n")
+	if !strings.Contains(calls, "/pulls/10") {
+		t.Fatalf("calls = %s, want a read of number 10", calls)
 	}
 }
 

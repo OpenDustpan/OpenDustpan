@@ -45,7 +45,7 @@ func delivered(t *testing.T, h Harness, job string) (forge.Commit, forge.CommitR
 func findReview(t *testing.T, h Harness, branch, wantID string, wantState forge.ReviewState) {
 	t.Helper()
 
-	got, err := h.Forge.FindReview(t.Context(), h.Repo, branch)
+	got, err := h.Forge.FindReview(t.Context(), h.Repo, branch, "main")
 	if err != nil || got.ID != wantID || got.State != wantState || got.Branch != branch || got.FromFork() {
 		t.Fatalf("FindReview(%s) = %+v, %v; want the review request %s in the state %s",
 			branch, got, err, wantID, wantState)
@@ -77,7 +77,7 @@ func caseFindReviewStates(t *testing.T, h Harness) {
 	findReview(t, h, "dustpan/j-30", merged.ID, forge.ReviewMerged)
 }
 
-func caseFindReviewPrefersOpen(t *testing.T, h Harness) {
+func caseFindReviewOrder(t *testing.T, h Harness) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -92,21 +92,45 @@ func caseFindReviewPrefersOpen(t *testing.T, h Harness) {
 		t.Fatalf("OpenReview = %v", err)
 	}
 
-	// Two that are open: the newest one, whatever its target.
-	findReview(t, h, "dustpan/j-32", second.ID, forge.ReviewOpen)
-
-	if err := h.Fixture.Close(ctx, second.ID); err != nil {
-		t.Fatalf("close: %v", err)
-	}
-
-	// The open one, also when a newer one is closed.
+	// Two that are open: the one into the target, and not the newest one.
 	findReview(t, h, "dustpan/j-32", first.ID, forge.ReviewOpen)
 
-	if err := h.Fixture.Close(ctx, first.ID); err != nil {
+	if err := h.Fixture.Merge(ctx, first.ID); err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+
+	// The one into the target that merged, and not the open one of a person into
+	// another branch.
+	findReview(t, h, "dustpan/j-32", first.ID, forge.ReviewMerged)
+
+	if got, err := h.Forge.FindReview(ctx, h.Repo, "dustpan/j-32", "release"); err != nil || got.ID != second.ID {
+		t.Fatalf("FindReview into release = %+v, %v; want %s", got, err, second.ID)
+	}
+}
+
+func caseFindReviewNewest(t *testing.T, h Harness) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	closed := openReview(t, h, "dustpan/j-38")
+	if err := h.Fixture.Close(ctx, closed.ID); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 
-	findReview(t, h, "dustpan/j-32", second.ID, forge.ReviewClosed)
+	again, err := h.Forge.OpenReview(ctx, h.Repo, reviewOn("dustpan/j-38", "main"))
+	if err != nil {
+		t.Fatalf("OpenReview = %v", err)
+	}
+
+	// The open one, and the newest one after its close.
+	findReview(t, h, "dustpan/j-38", again.ID, forge.ReviewOpen)
+
+	if err := h.Fixture.Close(ctx, again.ID); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	findReview(t, h, "dustpan/j-38", again.ID, forge.ReviewClosed)
 }
 
 func caseFindReviewNone(t *testing.T, h Harness) {
@@ -120,7 +144,13 @@ func caseFindReviewNone(t *testing.T, h Harness) {
 	}
 
 	for _, branch := range []string{"dustpan/j-33", "dustpan/no-such-branch"} {
-		if got, err := h.Forge.FindReview(ctx, h.Repo, branch); !errors.Is(err, forge.ErrNotFound) || got.ID != "" {
+		if got, err := h.Forge.FindReview(
+			ctx,
+			h.Repo,
+			branch,
+			"main",
+		); !errors.Is(err, forge.ErrNotFound) ||
+			got.ID != "" {
 			t.Errorf("FindReview(%s) = %+v, %v; want ErrNotFound", branch, got, err)
 		}
 	}
@@ -136,8 +166,14 @@ func caseFindReviewInvalid(t *testing.T, h Harness) {
 		"", "main", "dustpan", "dustpan/", "dustpan/../main", "dustpan/a b", "dustpan/a\nb", "Dustpan/j-1",
 		"dustpan/a:b", "refs/heads/dustpan/j-1",
 	} {
-		if _, err := h.Forge.FindReview(ctx, h.Repo, branch); !errors.Is(err, forge.ErrInvalid) {
+		if _, err := h.Forge.FindReview(ctx, h.Repo, branch, "main"); !errors.Is(err, forge.ErrInvalid) {
 			t.Errorf("FindReview(%q) = %v, want ErrInvalid", branch, err)
+		}
+	}
+
+	for _, target := range []string{"", "../main", "a b", "main\n"} {
+		if _, err := h.Forge.FindReview(ctx, h.Repo, "dustpan/j-1", target); !errors.Is(err, forge.ErrInvalid) {
+			t.Errorf("FindReview into %q = %v, want ErrInvalid", target, err)
 		}
 	}
 
@@ -181,7 +217,7 @@ func caseFindReviewCommitChecks(t *testing.T, h Harness) {
 	t.Helper()
 
 	ctx := t.Context()
-	_, req, review := delivered(t, h, "j-35")
+	c, req, review := delivered(t, h, "j-35")
 	_, other, _ := delivered(t, h, "j-36")
 
 	forkID, err := h.Fixture.ForkReview(ctx, req.Branch, "main")
@@ -215,6 +251,11 @@ func caseFindReviewCommitChecks(t *testing.T, h Harness) {
 		if problem := judgeFind(got, findErr, "", tt.want); problem != "" {
 			t.Errorf("%s: %s", tt.name, problem)
 		}
+	}
+
+	late, err := h.Forge.FindReviewCommit(ctx, h.Repo, review.ID, forge.DeliveryOf(req), c.Time.Add(time.Hour))
+	if problem := judgeFind(late, err, "", forge.ErrNotFound); problem != "" {
+		t.Errorf("a search from an hour after the commit: %s", problem)
 	}
 
 	// A person who pushes to the branch with the trailer is not the connection.

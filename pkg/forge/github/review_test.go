@@ -868,6 +868,10 @@ func TestDeleteBranchAnswer(t *testing.T) {
 	t.Parallel()
 
 	gone, moved, same := statusAnswer(404, ""), headAnswer(mergeSHA), headAnswer(headSHA)
+	half := okAnswer(map[string]any{
+		"data":   map[string]any{"updateRefs": map[string]any{"clientMutationId": nil}},
+		"errors": []any{map[string]any{"type": "FORBIDDEN", "message": "x"}},
+	})
 
 	tests := []struct {
 		name   string
@@ -876,24 +880,30 @@ func TestDeleteBranchAnswer(t *testing.T) {
 		want   error
 	}{
 		{"deleted", deletedAnswer(), none(), nil},
-		{"no data", okAnswer(map[string]any{"data": nil}), none(), forge.ErrUnavailable},
+		{"no data", okAnswer(map[string]any{"data": nil}), same, forge.ErrUnavailable},
 		{
 			"the data of another call",
 			okAnswer(map[string]any{"data": map[string]any{"x": 1}}),
-			none(),
+			same,
 			forge.ErrUnavailable,
 		},
-		{"an answer that does not parse", statusAnswer(200, "{"), none(), forge.ErrUnavailable},
+		{"an answer that does not parse", statusAnswer(200, "{"), same, forge.ErrUnavailable},
 		{"a push at the same time", errorAnswer("UNPROCESSABLE"), moved, forge.ErrConflict},
 		{"a push at the same time and an unknown type", errorAnswer("NEW_TYPE"), moved, forge.ErrConflict},
 		{"another person deleted it", errorAnswer("UNPROCESSABLE"), gone, forge.ErrNotFound},
 		{"a branch rule", errorAnswer("FORBIDDEN"), same, forge.ErrRefused},
+		{"an error with the data of a change", half, same, forge.ErrRefused},
+		{"a repository that GraphQL does not show", errorAnswer("NOT_FOUND"), same, forge.ErrRefused},
+		{"a delete that GitHub does not accept", errorAnswer("UNPROCESSABLE"), same, forge.ErrRefused},
+		{"a conflict for a branch that did not move", errorAnswer("STALE_DATA"), same, forge.ErrUnavailable},
+		{"a lost answer after the delete", statusAnswer(502, ""), gone, forge.ErrNotFound},
 		{"an unknown type", errorAnswer("NEW_TYPE"), same, forge.ErrUnavailable},
 		{"no type", errorAnswer(""), same, forge.ErrUnavailable},
 		{"an error and no answer for the head", errorAnswer("FORBIDDEN"), statusAnswer(500, ""), forge.ErrUnavailable},
-		{"a missing permission", statusAnswer(403, `{"message":"Resource not accessible"}`), none(), forge.ErrRefused},
-		{"a missing repository", statusAnswer(404, ""), none(), forge.ErrNotFound},
-		{"a server error", statusAnswer(500, ""), none(), forge.ErrUnavailable},
+		{"a missing permission", statusAnswer(403, `{"message":"Resource not accessible"}`), same, forge.ErrRefused},
+		{"a path that the host does not serve", statusAnswer(404, ""), same, forge.ErrRefused},
+		{"a request that the host does not accept", statusAnswer(422, ""), same, forge.ErrRefused},
+		{"a server error", statusAnswer(500, ""), same, forge.ErrUnavailable},
 	}
 
 	for _, tt := range tests {
@@ -1009,7 +1019,7 @@ func TestReviewMethodsNeedThePullRequestPermission(t *testing.T) {
 	for name, err := range map[string]error{
 		"OpenReview": second(f.OpenReview(t.Context(), conformanceRepo, reviewRequest())),
 		"ReadReview": second(f.ReadReview(t.Context(), conformanceRepo, "1")),
-		"FindReview": second(f.FindReview(t.Context(), conformanceRepo, "dustpan/j-1")),
+		"FindReview": second(f.FindReview(t.Context(), conformanceRepo, "dustpan/j-1", "main")),
 		"FindReviewCommit": second(
 			f.FindReviewCommit(t.Context(), conformanceRepo, "1", reviewDelivery(), time.Unix(0, 0)),
 		),
@@ -1049,7 +1059,7 @@ func TestTokenPermissionsOfEachMethod(t *testing.T) {
 			return second(f.ReadReview(ctx, conformanceRepo, "1"))
 		}, readOnly},
 		{"FindReview", func(ctx context.Context, f forge.Forge) error {
-			return second(f.FindReview(ctx, conformanceRepo, "dustpan/j-1"))
+			return second(f.FindReview(ctx, conformanceRepo, "dustpan/j-1", "main"))
 		}, readOnly},
 		{"FindReviewCommit", func(ctx context.Context, f forge.Forge) error {
 			return second(f.FindReviewCommit(ctx, conformanceRepo, "1", reviewDelivery(), time.Unix(0, 0)))

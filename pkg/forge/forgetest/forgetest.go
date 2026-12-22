@@ -337,7 +337,8 @@ func cases() []testCase {
 			caseReviewUnknownHasNoTestMerge,
 		},
 		{"find the review request of a branch in every state", forge.CapReview, caseFindReviewStates},
-		{"find review request prefers the open one, then the newest", forge.CapReview, caseFindReviewPrefersOpen},
+		{"find review request prefers the target, then the merged one", forge.CapReview, caseFindReviewOrder},
+		{"find review request prefers the open one, then the newest", forge.CapReview, caseFindReviewNewest},
 		{"find review request with none, or only one of a fork, is not found", forge.CapReview, caseFindReviewNone},
 		{
 			"find review request of a branch outside the write-back is invalid and makes no call",
