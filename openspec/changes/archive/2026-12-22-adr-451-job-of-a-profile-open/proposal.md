@@ -1,6 +1,6 @@
 Issue: #4123.
 
-Short form: an RFC only. No product code, no spec delta.
+Short form: an RFC and the ADR that records its answer. No product code, no spec delta.
 
 ## Problem
 
@@ -22,8 +22,11 @@ followed as it is written.
 
 ## Fix boundary
 
-Add `docs/rfc/0148-the-job-id-of-a-profile-open.md` with status `discussing`, and its row in
-`docs/rfc/README.md`. No code, no ADR, no spec.
+- Add `docs/rfc/0148-the-job-id-of-a-profile-open.md` with status `accepted`, and its row in
+  `docs/rfc/README.md`.
+- Add ADR 451 with the decision of the owner of 2026-12-22, option A. Add the "Changed by" items of
+  ADR 203 and ADR 273, and run the generators of the index.
+- No code, no spec.
 
 ## Check
 
@@ -31,12 +34,14 @@ Add `docs/rfc/0148-the-job-id-of-a-profile-open.md` with status `discussing`, an
 
 ## ADR check
 
-- ADR 15 (not owner-tagged): an open question goes in an RFC. This change writes an RFC and no ADR.
+- ADR 15 (not owner-tagged): an open question goes in an RFC. The RFC asked it. ADR 451 follows
+  the answer of the owner.
 - ADR 273 decision 5 (not owner-tagged; ADR 393 changes it): "for the job of the job-ID claim of the
-  job token". The RFC asks to change this source and lists each check that stays.
-- ADR 203 decision 4 (not owner-tagged): "A job open is each open with a job token". The RFC
-  asks to change it, so that an open through a job session is a job open too.
-- ADR 393 (owner): it changes ADR 273 decision 5 for a read from another namespace. The RFC covers a
+  job token". ADR 451 changes this source with the decision of the owner, and each other check
+  stays.
+- ADR 203 decision 4 (not owner-tagged): "A job open is each open with a job token". ADR 451
+  changes it with the decision of the owner, so that an open through a job session is a job open too.
+- ADR 393 (owner): it changes ADR 273 decision 5 for a read from another namespace. ADR 451 covers a
   read inside one namespace only.
 - ADR 209 decisions 4 and 5 (owner): opens with a job token. The RFC keeps them as they are.
 - ADR 133 decisions 11 (owner) and 12: the job session and the credentials of each step. The RFC
@@ -46,6 +51,6 @@ Add `docs/rfc/0148-the-job-id-of-a-profile-open.md` with status `discussing`, an
 
 none
 
-This section is about this change only. Considered: (1) how the server knows the job: open, and recorded
-as the open question of the RFC, which the owner decides; (2) the RFC number: 148 is free on main and
+This section is about this change only. Considered: (1) how the server knows the job: the owner
+accepted option A on 2026-12-22; (2) the RFC number: 148 is free on main and
 in each branch of the repository.

@@ -192,4 +192,4 @@ both together.
 | [145](0145-one-environment-per-operation.md) | One disposable environment per operation | accepted |
 | [146](0146-the-stored-form-of-a-notification-filter.md) | The stored form of a notification filter, and where name patterns fit | accepted (ADR 424) |
 | [147](0147-profile-entries-api.md) | An entries API to edit one value of a profile | draft |
-| [148](0148-the-job-id-of-a-profile-open.md) | How the server knows the job when a job session opens a profile | discussing |
+| [148](0148-the-job-id-of-a-profile-open.md) | How the server knows the job when a job session opens a profile | accepted (ADR 451) |

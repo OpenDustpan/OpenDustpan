@@ -1,13 +1,14 @@
 ---
 rfc: 148
 title: How the server knows the job when a job session opens a profile
-status: discussing
+status: accepted
 created: 2026-12-22
+adr: 451
 ---
 
 # RFC 148. How the server knows the job when a job session opens a profile
 
-Status: discussing.
+Status: accepted. The owner accepted option A on 2026-12-22. ADR 451 records the decision. Issue #4123.
 
 ## Problem
 
@@ -109,4 +110,4 @@ It would change ADR 273 decision 5 and ADR 203 decision 4.
 
 ## Open questions
 
-1. Does the owner accept option A?
+None. The owner accepted option A on 2026-12-22.
