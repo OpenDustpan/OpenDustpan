@@ -30,11 +30,15 @@ When the same final version is published again, the server SHALL start no new jo
 
 ### Requirement: Older version is refused
 
-If a call of Dispatcher.Upstream names a version older than the last final version of the unit, then the server SHALL return ErrVersionMismatch.
+If an event or a delivery names a version older than the last final version of the source, then the server SHALL start no plan for it. While `Dispatcher.Upstream` exists, it SHALL return ErrVersionMismatch for that version.
 
 #### Scenario: Older version
 - **WHEN** an event names an older version
 - **THEN** the server returns ErrVersionMismatch and starts nothing.
+
+#### Scenario: Only a claimed delivery starts a plan
+- **WHEN** a caller asks the job starter for an automatic start of a follows trigger without a claimed delivery, or for a schedule or forge trigger
+- **THEN** the job starter refuses it and stores no job.
 
 ### Requirement: Delivery stored with the state version
 
@@ -78,7 +82,7 @@ When a newer final version is published, the server SHALL end each older pending
 
 ### Requirement: One outcome with one record
 
-The server SHALL store the outcome of a delivery, its audit entry and, for a start, its job in one transaction.
+The server SHALL store the outcome of a delivery, its audit entry and, for a start, its job in one transaction. The entry SHALL name the last saver of the trigger as the configurer by its stable ID. A superseded delivery has no audit entry: its row names the newer version.
 
 #### Scenario: Two workers
 - **WHEN** two workers try the same delivery, or a worker continues after another one took its claim
@@ -101,15 +105,15 @@ When a rule refuses the plan of one follower, the server SHALL end that delivery
 - **THEN** the server stores the reason on that delivery and starts the other follower.
 
 #### Scenario: Freeze
-- **WHEN** a change freeze refuses the plan
-- **THEN** the delivery is refused with `job.frozen`, there is one denied audit entry, and the end of the freeze starts nothing.
+- **WHEN** a change freeze is active in the namespace and the source gets a final version
+- **THEN** the follower plan starts, because a plan changes nothing.
 
 #### Scenario: Policy
 - **WHEN** a policy denies the plan
 - **THEN** the delivery is refused with `job.policy-denied` and one denied audit entry.
 
 #### Scenario: Missing grant
-- **WHEN** the run-as principal is missing, disabled or holds no grant for the start
+- **WHEN** the run-as principal is missing or disabled, or holds no grant for the start on the target or for `unit:read` on the source
 - **THEN** the delivery is refused with `trigger.run-as-denied` and one denied audit entry.
 
 #### Scenario: Corrupt delivery
@@ -123,6 +127,10 @@ While an outage or a full limit of open jobs stops a delivery, the server SHALL 
 #### Scenario: Recovery
 - **WHEN** a dependency fails three times and then works
 - **THEN** no try runs early, the fourth try starts one plan, and no failed try has a denied audit entry.
+
+#### Scenario: Failed read is not a refusal
+- **WHEN** the read of the gates, the trigger, the run-as principal, a grant, a unit or the freezes fails one time
+- **THEN** the delivery stays pending with the reason `unavailable`, there is no denied audit entry, and a later try starts the plan.
 
 #### Scenario: Maximum age
 - **WHEN** the dependency fails for 24 hours
@@ -188,6 +196,14 @@ When an authorized caller fires one trigger with a version, the server SHALL sta
 - **WHEN** a caller fires a version whose delivery is started
 - **THEN** the server answers 409 `trigger.version-processed` with the job and starts nothing.
 
+#### Scenario: Another version in the same minute
+- **WHEN** one person fires the trigger without a version, or with the version that was then the last one, and in the same minute with a newer final version
+- **THEN** the second fire starts its own job, and the delivery names that job.
+
+#### Scenario: One key for two versions
+- **WHEN** a caller sends the same `Idempotency-Key` with another version
+- **THEN** the server answers with the key conflict of the job service, and no delivery changes.
+
 #### Scenario: Delivery still pending
 - **WHEN** a caller fires a version whose delivery is pending
 - **THEN** the server answers 409 `trigger.delivery-pending` with the time of the next try and starts nothing.
@@ -203,6 +219,18 @@ When an authorized caller fires one trigger with a version, the server SHALL sta
 #### Scenario: Fire without a version
 - **WHEN** a caller fires the trigger without a version while a delivery waits
 - **THEN** the server starts the plan as the caller, and the delivery does not change.
+
+### Requirement: Old deliveries go
+
+The server SHALL keep a started delivery as long as its job, the newest delivery of each trigger that exists, and each other ended delivery for at least 30 days. Each publication SHALL delete at most 100 older rows of its namespace.
+
+#### Scenario: Row past its time
+- **WHEN** a source gets a final version and a deleted trigger of the namespace has a refused delivery that ended 31 days ago
+- **THEN** the server deletes that row and keeps its audit entry.
+
+#### Scenario: Rows that stay
+- **WHEN** a started delivery and the newest delivery of a trigger ended 31 days ago
+- **THEN** both rows stay.
 
 ### Requirement: Visible delivery
 
@@ -254,10 +282,14 @@ After the restore of a backup the server SHALL start no follower for a version t
 
 ### Requirement: Read check of a trigger plan
 
-While a plan that a person started through a trigger reads a source output, the server SHALL allow the read only when the current grants of the caller and of the last saver hold unit:read-outputs on the source. While a plan that a follows trigger started on its own reads a source output, the server SHALL use only the current grants of the run-as principal of the trigger. Until the server can prove the start of an automatic plan, it SHALL refuse each such read of another unit.
+While a plan that a person started through a trigger reads a source output, the server SHALL allow the read only when the current grants of the caller and of the last saver hold unit:read-outputs on the source. While a plan that a follows trigger started on its own reads a source output, the server SHALL use only the current grants of the run-as principal of the trigger. The server SHALL refuse the read of another unit by an automatic plan unless a started delivery of that trigger names the job. While no delivery exists, it SHALL refuse each such read.
 
 #### Scenario: Automatic plan
-- **WHEN** the token of an automatic plan asks for a shared output of another unit, and the trigger, the run-as principal, its grants and the sharing rule all match
+- **WHEN** the token of an automatic plan asks for a shared output of another unit, a started delivery of its trigger names the job, and the trigger, the run-as principal, its grants and the sharing rule all match
+- **THEN** the server returns the output.
+
+#### Scenario: Automatic plan without a proof of the start
+- **WHEN** all of these match, but no started delivery of that trigger names the job
 - **THEN** the server answers as for an unknown unit (404), returns no output and writes one denied audit entry.
 
 #### Scenario: Missing saver

@@ -20,7 +20,7 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | Fire of a version that is not the last final version of the source. | 409 `trigger.version-mismatch`. Read the trigger to see the newest version. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
-| A rule refuses the plan of one follower, for example a freeze or a missing pool. | The trigger shows `refused` and the reason code. The other followers continue. Remove the reason, then fire the version. | `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}/fire` |
+| A rule refuses the plan of one follower, for example a policy or a missing pool. | The trigger shows `refused` and the reason code. The other followers continue. Remove the reason, then fire the version. | `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}/fire` |
 | An outage or a full job limit stops the plan. | The trigger shows `pending` and the time of the next try, or `expired` after 24 hours. Then fire the version. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
 | A plan that a person fired reads a source output, and the caller or the last saver lacks the grant. | The server denies the read and writes an audit entry. Ask a namespace administrator to change the grants. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` |
 | A fire fails with 409 `runner.pool-required`. | The namespace has no runner pool for jobs, so no follows trigger can start a plan. Make a pool, then fire again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
@@ -38,7 +38,7 @@ Evidence for the claims above:
 - The trigger read route shows the newest delivery. A save that cancels a delivery says so.
 - One notification for each trigger and outage, through the present subscriptions.
 - A restore cancels pending deliveries and starts no follower for a restored version.
-- The job carries the trigger ID. Each read of a source output checks the current grants of the caller and the last saver for a plan that a person fired, and only those of the run-as principal for an automatic plan. It denies when a principal is missing, deleted or disabled. The server refuses the read of another unit by an automatic plan until it can prove the start.
+- The job carries the trigger ID. Each read of a source output checks the current grants of the caller and the last saver for a plan that a person fired, and only those of the run-as principal for an automatic plan. It denies when a principal is missing, deleted or disabled. The server refuses the read of another unit by an automatic plan unless a started delivery names the job.
 - Follows triggers publish a declared dependency edge for the graph and safe delete.
 - The trigger fire route takes an optional version, and starts the plan of that trigger for a version that it missed.
 - A docs page names which runs count as an apply.
@@ -64,7 +64,8 @@ Depends on:
 Where the path still costs the person time or surprises them:
 
 - A Developer who expects a plan after every run is surprised that a plan with no state change starts nothing; the docs page says only a final state version counts.
-- A plan that a freeze refused does not start when the freeze ends. The trigger shows `job.frozen`, and the person fires the version.
+- A plan that a rule refused does not start when the reason is gone. The trigger shows the code, for example `runner.pool-required`, and the person fires the version.
+- A change freeze does not stop the plan of a follower, because a plan changes nothing.
 - A refire needs the version ID. The trigger read route shows it to a caller that can read the source.
 - After a restore, the followers wait for the next apply or for a fire by hand. The page on restores says so.
 
@@ -89,7 +90,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "The gates, the approval rules, the change freezes, the manual locks and the limits of open jobs apply to the job as to any job."
 - Quote: "For OpenTofu over the state backend, any final state version counts."
 - Quote: "A trigger starts a plan and nothing else. The acceptance criteria name a plan for each kind."
-- Effect: The delivery starts a plan through the job service. A freeze refuses it. A full job limit holds it back until open jobs end. Nothing crosses a namespace.
+- Effect: The delivery starts a plan through the job service. A change freeze does not refuse a plan, as for any plan job. A full job limit holds it back until open jobs end. Nothing crosses a namespace.
 - Conflict: none.
 
 **ADR 369: The actor of a job** (owner).
@@ -97,8 +98,8 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Decision that applies: 7.
 - Changed by: ADR 370 changes. ADR 378 extends decision 1. Current rule: this ADR, with ADR 370, 378.
 - Quote: "The run-as principal must be a service principal."
-- Quote: "The audit entry names the run-as principal as the actor, the automation and its trigger."
-- Effect: The try, the commit and each read use the run-as principal. The last saver gives no right to an automatic plan.
+- Quote: "The audit entry names the run-as principal as the actor, the automation and its trigger. The person who configured the automation is recorded as the configurer."
+- Effect: The try, the commit and each read use the run-as principal. The last saver gives no right to an automatic plan. The entry holds the stable ID of the last saver as the configurer.
 - Conflict: none.
 
 **ADR 370: Housekeeping principals replace the namespace service principal** (owner).
@@ -112,7 +113,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 **ADR 362: Stable IDs** (owner).
 
 - Decision that applies: 1.
-- Changed by: ADR 363 extends decision 2. ADR 424 extends decision 1. Current rule: this ADR, with ADR 363, 424.
+- Changed by: ADR 363 extends decision 2. ADR 424 and ADR 435 extend decision 1. Current rule: this ADR, with ADR 363, 424, 435.
 - Quote: "Every stored reference to an entity uses the stable ID of the entity when a user can rename the entity, or delete and recreate it."
 - Effect: The row and the restore rule use the IDs of the trigger, the units, the principal and the version.
 - Conflict: none.
@@ -153,11 +154,11 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 273: Output sharing: the read-outputs action and sharing rules on the producer** (not owner-tagged).
 
-- Decisions that apply: 5 (current).
-- Changed by: ADR 286 changes. ADR 391 changes decision 3. ADR 393 changes decision 5 and supersedes decision 3.
-- Current rule: this ADR, with ADR 286, 391, 393.
+- Decisions that apply: 5 (changed).
+- Changed by: ADR 286 changes. ADR 391 changes decision 3. ADR 393 changes decision 5 and supersedes decision 3. ADR 451 changes decision 5 (owner, 2026-12-22).
+- Current rule: this ADR, with ADR 286, 391, 393, 451.
 - Quote: "Check 2: the principal that started the job holds `unit:read-outputs` on the producer with its own current grants, and `unit:read-secrets` for a secret output."
-- Effect: The read uses the caller and the last saver, or the run-as principal for an automatic plan, with unit:read-outputs and unit:read-secrets, fail closed.
+- Effect: The read uses the caller and the last saver, or the run-as principal for an automatic plan, with unit:read-outputs and unit:read-secrets, fail closed. The job comes from the job token or, for an open through a job session, from the live claim (ADR 451 decision 1). The proof of the start uses that job.
 - Conflict: none.
 
 **ADR 214: A user-facing feature needs its docs page in the same pull request** (not owner-tagged).
