@@ -593,6 +593,12 @@ func (e *Env) SetAuditChain(setting string) {
 	e.backendCfg.auditChain = setting
 }
 
+// SetComponents sets the --components value of the next StartServer of a single
+// server. "" keeps the default of the server: every component.
+func (e *Env) SetComponents(raw string) {
+	e.backendCfg.components = raw
+}
+
 // SetInstanceName sets the --instance-name value that the next StartServer
 // uses. Empty starts the server with no instance name.
 func (e *Env) SetInstanceName(name string) {
