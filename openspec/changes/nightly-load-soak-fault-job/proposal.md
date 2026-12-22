@@ -31,7 +31,7 @@ Evidence for the claims above:
 Everything below is a new file. No server code, no harness code and no soak code changes.
 
 - NEW `perf/compare/`: a Go package with three adapters (load report, soak CSV, fault test events) that write the common measurements file, the budget comparison and the issue sync. NEW `cmd/perfcompare/main.go` is its command line. A prior branch holds a first version of both (see the design, "Reuse of prior work").
-- NEW `perf/run-load.sh`, `perf/run-soak.sh`, `perf/run-toxiproxy.sh`: thin wrappers around `go run -tags journalrecording ./load`, `make soak` and `make faults`, on PostgreSQL.
+- NEW `perf/run-load.sh`, `perf/run-soak.sh`, `perf/run-toxiproxy.sh`: thin wrappers around `go run ./load`, `make soak` and `make faults`, on PostgreSQL.
 - NEW `.github/workflows/nightly-perf.yml`, delivered as a workflow patch in the pull request body (a cloud session cannot push workflow files).
 - The two existing guides get the section "The nightly run", and lose the bullets of "What this guide does not cover" that this change answers.
 
@@ -57,16 +57,16 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- `make load` runs `go run ./load -out load-report.json`. (`Makefile:337 (make target load)`)
-- `make soak` runs the soak test with `SOAK_DURATION` (default 30m), the worker counts and `SOAK_REPORT_DIR`. (`Makefile:403 (make target soak)`)
+- `make load` runs `go run ./load -out load-report.json`. (`Makefile:466 (make target load)`)
+- `make soak` runs the soak test with `SOAK_DURATION` (default 30m), the worker counts and `SOAK_REPORT_DIR`. (`Makefile:570 (make target soak)`)
 - The soak test writes `soak-<store>-<stamp>.csv` and `.md` into the report directory. (`e2e/soak_test.go:467 (func soakWriteReports)`)
-- `make faults` runs the fault tests and reads `TOXIPROXY_URL`. (`Makefile:378 (make target faults)`)
+- `make faults` runs the fault tests and reads `TOXIPROXY_URL`. (`Makefile:545 (make target faults)`)
 - The fault tests assert and write no numbers. The PostgreSQL test joins when `DUSTPAN_TEST_POSTGRES_URL` is set. No test in the fault suite has an S3 consumer. (`e2e/faults/faults_test.go:473 (func TestPostgresCutThroughProxy)`)
-- The S3 latency benchmark is `make bench-s3`. It is not one of the three suites. (`Makefile:340 (make target bench-s3)`)
-- The load guide says "the nightly budget job" at line 11 and ends with a list "What this guide does not cover" that holds the bullet "Budget thresholds for the nightly job." (`docs/guides/load.md:339`)
+- The S3 latency benchmark is `make bench-s3`. It is not one of the three suites. (`Makefile:469 (make target bench-s3)`)
+- The load guide says "the nightly budget job" at line 11 and ends with a list "What this guide does not cover" that holds the bullet "Budget thresholds for the nightly job." (`docs/guides/load.md:343`)
 - The soak guide says "The first nightly run records values, and a person accepts them as budgets." at line 82, and its list "What this guide does not cover" holds two nightly bullets. (`docs/guides/soak.md:102`)
 
-More facts on main, in paths that the fact check does not read. The harness report type is `Report` in (read only) `load/harness.go` (line 232); times are milliseconds. The default run set of the harness is `all`, in (read only) `load/main.go` (line 117). Without the `journalrecording` tag the report has no journal runs (read only `load/harness.go`, line 185), and the load guide says the nightly run uses the tag. The package `soak` is importable: `Assess` (read only `soak/soak.go`, line 192) computes the slopes and the verdict from the samples, and `WriteCSV` (read only `soak/soak.go`, line 290) writes the samples; the `.md` holds the verdict only. The staged workflow `.github/workflows/ci.yml` runs `make faults` on a digest-pinned Toxiproxy service container, on pull requests that touch the e2e paths and not on the schedule ((read only) `.github/workflows/ci.yml` (line 902)). The nightly workflow pattern is `schedule` with a minute other than 0, `workflow_dispatch` and `permissions: contents: read`, as the existing nightly workflows of the project do (no such file is on main yet, so this change cites none). The issue pattern is a text search `in:title` and `gh issue create`, as an existing watch workflow does (not on main yet, so this change cites none); the search is not an exact title match, so the new job does not copy it as it is.
+More facts on main, in paths that the fact check does not read. The harness report type is `Report` in (read only) `load/harness.go` (line 231); times are milliseconds. The default run set of the harness is `all`, in (read only) `load/main.go` (line 119). Main has no build tag for the journal: the server supports it in each build, and the report says so in `journal.supported` (read only `load/harness.go`, line 186). The package `soak` is importable: `Assess` (read only `soak/soak.go`, line 192) computes the slopes and the verdict from the samples, and `WriteCSV` (read only `soak/soak.go`, line 290) writes the samples; the `.md` holds the verdict only. The staged workflow `.github/workflows/ci.yml` runs `make faults` on a digest-pinned Toxiproxy service container, on pull requests that touch the e2e paths and not on the schedule ((read only) `.github/workflows/ci.yml` (line 1281)). The nightly workflow pattern is `schedule` with a minute other than 0, `workflow_dispatch` and `permissions: contents: read`, as (read only) `.github/workflows/e2e-ha-nightly.yml` does. The issue pattern is a text search `in:title` and `gh issue create`, as (read only) `.github/workflows/cli-release-watch.yml` does; the search is not an exact title match, so the new job does not copy it as it is.
 
 New in this change (does not exist on main, checked with `ls perf .github/workflows/nightly-perf.yml`): the `perf/` directory, `perf/budgets.json`, `perf/compare`, `cmd/perfcompare/main.go`, `perf/run-*.sh` and `.github/workflows/nightly-perf.yml`. Every measurement name and every Go name in this change is NEW.
 
@@ -99,7 +99,7 @@ none
 Questions considered and answered:
 
 - Where do load, soak and fault tests run and what happens on regression? ADR 40 decisions 6 and 7: a nightly job runs them, compares with repository budgets, fails and opens an issue.
-- Which entry points does the job use? The three on main: `go run -tags journalrecording ./load`, `make soak` and `make faults`. No new harness.
+- Which entry points does the job use? The three on main: `go run ./load`, `make soak` and `make faults`. No new harness.
 - Does the load report give p95? No. Most fields are one median (`p50Ms`) or one timing. The measurements file has optional `p50`, `p95` and `max`, and each adapter fills only what its source has (design, decision 2).
 - Is an S3 service container needed? No. Load runs the default `fs` blob store, soak and faults have no S3 consumer. See the ADR check.
 - How does the soak growth rule map to a budget? The adapter recomputes the slopes from the CSV with `soak.Assess` and emits each slope as a measurement. The budget bounds the slope. The built-in verdict stays. See design, decision 3.
