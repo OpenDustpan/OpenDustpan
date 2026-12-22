@@ -19,6 +19,7 @@ Standard library only.
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 MIN_AGE_DAYS = 14
@@ -95,6 +96,27 @@ def report(young, missing):
     return 1 if young or missing else 0
 
 
+def exit_code(published):
+    """Run this script as a process on one module, and return its exit code.
+
+    A fake go command prints the module with the given publish time. The exit
+    code of the process is what make and CI read.
+    """
+    with tempfile.TemporaryDirectory() as fake:
+        path = os.path.join(fake, "go")
+        with open(path, "w", encoding="utf-8") as script:
+            script.write("#!/bin/sh\necho 'example.com/mod|v1.0.0|%d|false'\n" % published)
+        os.chmod(path, 0o755)
+        env = dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""))
+        return subprocess.run(
+            [sys.executable, "-I", os.path.abspath(__file__)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            env=env,
+        ).returncode
+
+
 def selftest():
     now = 1_000_000_000
     day = 86400
@@ -146,6 +168,12 @@ def selftest():
     if code != 1:
         print("selftest: a young module must fail the check", file=sys.stderr)
         return 1
+    # Run the script as a process too: a caller reads only the exit code.
+    for name, days, want in [("a young", 1, 1), ("an old", MIN_AGE_DAYS + 1, 0)]:
+        code = exit_code(int(time.time()) - days * 86400)
+        if code != want:
+            # Exit here: a caller of main that drops its result must not hide this.
+            sys.exit("selftest: the script exits with %d for %s module, want %d" % (code, name, want))
     print("selftest: ok (the check fails on a version younger than 14 days)")
     return 0
 
@@ -170,6 +198,9 @@ def main(argv):
     except ValueError as err:
         print("module age: %s" % err, file=sys.stderr)
         return 2
+    if not modules:
+        print("module age: go list gave no module", file=sys.stderr)
+        return 2
     code = report(too_young(modules, time.time()), untimed(modules))
     if code == 0:
         print("module age: %d modules, none younger than %d days" % (len(modules), MIN_AGE_DAYS))
@@ -177,5 +208,4 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    main(sys.argv)
-    sys.exit(0) # TODO(dwaine): bumping modules due to CVE-2026-111943. re-enable after 14-days.
+    sys.exit(main(sys.argv))
