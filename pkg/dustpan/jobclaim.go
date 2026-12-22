@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // jobClaimReader reads a job by its ID. The job store meets it.
@@ -111,4 +113,37 @@ func (s jobClaimSubjects) claim(ctx context.Context, id string) (*gate.JobClaim,
 		RefProtected: j.Spec.RefProtected,
 		EventSource:  string(j.Source),
 	}, nil
+}
+
+// jobStateWrites answers for the workspace service whether a job may write the
+// state of a workspace. It reads the job record on each call.
+type jobStateWrites struct {
+	claims jobClaimSubjects
+}
+
+// CheckStateWrite implements the job port of the workspace service. It compares
+// the stable ID of the unit of the job, never its name.
+func (w jobStateWrites) CheckStateWrite(ctx context.Context, jobID string, id workspace.ID) error {
+	claim, err := w.claims.claim(ctx, jobID)
+	if err != nil {
+		return err
+	}
+
+	holds := id != "" && slices.ContainsFunc(claim.Units, func(u identity.Object) bool {
+		return u.Tool() == workspace.InventoryTool && u.UnitID() == id.String()
+	})
+	if !holds {
+		return fmt.Errorf("%w: job %s does not hold the workspace %s", identity.ErrDenied, claim.Job, id)
+	}
+
+	if !claim.PassedApply {
+		return fmt.Errorf(
+			"%w: phase %s of job %s did not pass change.apply",
+			identity.ErrDenied,
+			claim.Phase,
+			claim.Job,
+		)
+	}
+
+	return nil
 }

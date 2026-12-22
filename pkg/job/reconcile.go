@@ -846,8 +846,9 @@ func (run *reconcileRun) afterApply(ctx context.Context, j *Job, c *Change, err 
 
 // afterRefusedDispatch handles the error of a dispatch. A busy unit, a freeze
 // and a manual lock are waits: the job stays queued, and it shows the wait and what
-// holds it. A stale plan sends the job back to its plan phase. Any other error is a
-// failure of this job.
+// holds it. A stale plan sends the job back to its plan phase. A missing plan and a
+// unit that is gone end the job. Any other error is a failure of this pass, and the
+// job stays queued.
 func (run *reconcileRun) afterRefusedDispatch(ctx context.Context, j *Job, err error) (bool, error) {
 	switch {
 	case errors.Is(err, ErrFrozen):
@@ -866,7 +867,11 @@ func (run *reconcileRun) afterRefusedDispatch(ctx context.Context, j *Job, err e
 		// Checked before ErrPlanStale, which an ErrNoPlan error also wraps: a
 		// new plan phase would store no plan either, so the job would plan
 		// again with no end.
-		return false, run.failNoPlan(ctx, j)
+		return false, run.failQueued(ctx, j, ReasonNoPlan)
+	case errors.Is(err, ErrUnitGone):
+		// A new unit with the name gets a new ID. A restore of the deleted unit
+		// brings the ID back, but its state can be older than the plan of the job.
+		return false, run.failQueued(ctx, j, ReasonUnitGone)
 	case errors.Is(err, ErrPlanStale):
 		return false, run.replan(ctx, j, err)
 	default:
@@ -881,21 +886,25 @@ func (run *reconcileRun) afterRefusedDispatch(ctx context.Context, j *Job, err e
 const ReasonNoPlan = "the plan phase stored no plan, so the next phase cannot run: read the log of the plan phase " +
 	"and start a new job"
 
-// failNoPlan applies EventPhaseFailed to the queued job j whose plan phase
-// stored no plan, with the reason ReasonNoPlan.
-func (run *reconcileRun) failNoPlan(ctx context.Context, j *Job) error {
+// ReasonUnitGone is the reason of a job that failed because its unit left the
+// inventory while the job was in the queue.
+const ReasonUnitGone = "the stack or workspace of the job does not exist: it was deleted while the job was in the queue"
+
+// failQueued applies EventPhaseFailed to the queued job j with the reason. No
+// later pass could dispatch the job.
+func (run *reconcileRun) failQueued(ctx context.Context, j *Job, reason string) error {
 	action, err := reconcileAction(j)
 	if err != nil {
-		run.fail(j, "fail no plan", err)
+		run.fail(j, "end the queued job", err)
 
 		return nil
 	}
 
 	changed, err := run.apply(ctx, j, &Change{
-		Job: j.ID, Version: j.Version, Event: EventPhaseFailed, Wait: WaitNone, Reason: ReasonNoPlan, Dispatch: nil,
+		Job: j.ID, Version: j.Version, Event: EventPhaseFailed, Wait: WaitNone, Reason: reason, Dispatch: nil,
 		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
 		End: nil,
-	}, action, ReasonNoPlan)
+	}, action, reason)
 	if err != nil {
 		return err
 	}
@@ -1018,6 +1027,9 @@ func (run *reconcileRun) recheck(ctx context.Context, j *Job) (bool, error) {
 	var request Job
 	request.ID, request.NamespaceID, request.Spec = j.ID, j.NamespaceID, j.Spec
 	d, err := read(ctx, &request)
+	if errors.Is(err, ErrUnitGone) {
+		return false, run.failQueued(ctx, j, ReasonUnitGone)
+	}
 	kind := j.Phases[j.Current].Kind
 	defaults, found := d.Gates[kind]
 	if err != nil || !d.Allow || len(d.Gates) > 0 && (!found || len(defaults) == 0 || len(d.Gates) != 1) {
