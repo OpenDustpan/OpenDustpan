@@ -614,16 +614,24 @@ const pkg/gate.AuditDeleteAccessLimit untyped string = "namespace:delete-access-
 const pkg/gate.AuditDeleteApprovalDefault untyped string = "namespace:delete-approval-default"
 const pkg/gate.AuditDeleteApprovalRule untyped string = "namespace:delete-approval-rule"
 const pkg/gate.AuditDeleteGate untyped string = "namespace:delete-gate"
+const pkg/gate.AuditDeleteOwnershipRule untyped string = "namespace:delete-ownership-rule"
+const pkg/gate.AuditDeletePathSet untyped string = "namespace:delete-path-set"
 const pkg/gate.AuditInstallationDeleteAccessLimit untyped string = "installation:delete-access-limit"
 const pkg/gate.AuditInstallationDeleteApprovalRule untyped string = "installation:delete-approval-rule"
 const pkg/gate.AuditInstallationDeleteGate untyped string = "installation:delete-gate"
+const pkg/gate.AuditInstallationDeleteOwnershipRule untyped string = "installation:delete-ownership-rule"
+const pkg/gate.AuditInstallationDeletePathSet untyped string = "installation:delete-path-set"
 const pkg/gate.AuditInstallationSetAccessLimit untyped string = "installation:set-access-limit"
 const pkg/gate.AuditInstallationSetApprovalRule untyped string = "installation:set-approval-rule"
 const pkg/gate.AuditInstallationSetGate untyped string = "installation:set-gate"
+const pkg/gate.AuditInstallationSetOwnershipRule untyped string = "installation:set-ownership-rule"
+const pkg/gate.AuditInstallationSetPathSet untyped string = "installation:set-path-set"
 const pkg/gate.AuditSetAccessLimit untyped string = "namespace:set-access-limit"
 const pkg/gate.AuditSetApprovalDefault untyped string = "namespace:set-approval-default"
 const pkg/gate.AuditSetApprovalRule untyped string = "namespace:set-approval-rule"
 const pkg/gate.AuditSetGate untyped string = "namespace:set-gate"
+const pkg/gate.AuditSetOwnershipRule untyped string = "namespace:set-ownership-rule"
+const pkg/gate.AuditSetPathSet untyped string = "namespace:set-path-set"
 const pkg/gate.BreakGateErrorAction untyped string = "namespace:break-gate-error"
 const pkg/gate.BreakGlassPassWindow time.Duration = 900000000000
 const pkg/gate.BudgetExceeded pkg/gate.BudgetLevel = "exceeded"
@@ -694,7 +702,10 @@ const pkg/gate.MaxGatesPerScope untyped int = 256
 const pkg/gate.MaxHeldLockBytes untyped int = 512
 const pkg/gate.MaxHeldLocks untyped int = 1000
 const pkg/gate.MaxMessageBytes untyped int = 1024
+const pkg/gate.MaxOwnershipEntries untyped int = 20
+const pkg/gate.MaxOwnershipPaths untyped int = 64
 const pkg/gate.MaxOwnershipRulesPerScope untyped int = 256
+const pkg/gate.MaxPathSetBytes untyped int = 8192
 const pkg/gate.MaxPathSetGlobs untyped int = 64
 const pkg/gate.MaxPathSetsPerScope untyped int = 64
 const pkg/gate.MaxPolicyIDLength int = 1179
@@ -746,9 +757,11 @@ const pkg/gate.ProfileRead pkg/gate.ProfileAccess = "read"
 const pkg/gate.ProfileWrite pkg/gate.ProfileAccess = "write"
 const pkg/gate.ReasonKey untyped string = "reason"
 const pkg/gate.ResultAllow pkg/gate.Result = "allow"
+const pkg/gate.ResultAuto pkg/gate.OwnershipResult = "auto"
 const pkg/gate.ResultAwaitingApproval pkg/gate.Result = "awaiting-approval"
 const pkg/gate.ResultDeny pkg/gate.Result = "deny"
 const pkg/gate.ResultError pkg/gate.Result = "error"
+const pkg/gate.ResultNever pkg/gate.OwnershipResult = "never"
 const pkg/gate.ResultWarn pkg/gate.Result = "warn"
 const pkg/gate.RetentionKey untyped string = "decisionRecords.retentionHours"
 const pkg/gate.SchemaAccess untyped string = "access"
@@ -2804,12 +2817,20 @@ func (*pkg/gate.ConfigService).DeleteAccessLimit(ctx context.Context, ref pkg/ga
 func (*pkg/gate.ConfigService).DeleteApprovalDefault(ctx context.Context, scope pkg/gate.Scope, prev int64, e pkg/audit.Entry) error
 func (*pkg/gate.ConfigService).DeleteApprovalRule(ctx context.Context, ref pkg/gate.ObjectRef, e pkg/audit.Entry) error
 func (*pkg/gate.ConfigService).DeleteGate(ctx context.Context, ref pkg/gate.ObjectRef, reason string, e pkg/audit.Entry) error
+func (*pkg/gate.ConfigService).DeleteOwnershipRule(ctx context.Context, ref pkg/gate.ObjectRef, e pkg/audit.Entry) error
+func (*pkg/gate.ConfigService).DeletePathSet(ctx context.Context, ref pkg/gate.ObjectRef, reason string, e pkg/audit.Entry) error
 func (*pkg/gate.ConfigService).Gate(ctx context.Context, scope pkg/gate.Scope, id pkg/gate.ID) (pkg/gate.Gate, error)
 func (*pkg/gate.ConfigService).Gates(ctx context.Context, scope pkg/gate.Scope) ([]pkg/gate.Gate, error)
+func (*pkg/gate.ConfigService).OwnershipRule(ctx context.Context, scope pkg/gate.Scope, id pkg/gate.ID) (pkg/gate.OwnershipRule, error)
+func (*pkg/gate.ConfigService).OwnershipRules(ctx context.Context, scope pkg/gate.Scope) ([]pkg/gate.OwnershipRule, error)
+func (*pkg/gate.ConfigService).PathSet(ctx context.Context, scope pkg/gate.Scope, id pkg/gate.ID) (pkg/gate.PathSet, error)
+func (*pkg/gate.ConfigService).PathSets(ctx context.Context, scope pkg/gate.Scope) ([]pkg/gate.PathSet, error)
 func (*pkg/gate.ConfigService).PutAccessLimit(ctx context.Context, l pkg/gate.AccessLimit, prev int64, caller pkg/identity.Principal, e pkg/audit.Entry) (pkg/gate.AccessLimit, error)
 func (*pkg/gate.ConfigService).PutApprovalDefault(ctx context.Context, d pkg/gate.ApprovalDefault, prev int64, e pkg/audit.Entry) (pkg/gate.ApprovalDefault, error)
 func (*pkg/gate.ConfigService).PutApprovalRule(ctx context.Context, r pkg/gate.ApprovalRule, prev int64, e pkg/audit.Entry) (pkg/gate.ApprovalRule, error)
 func (*pkg/gate.ConfigService).PutGate(ctx context.Context, g pkg/gate.Gate, prev int64, reason string, e pkg/audit.Entry) (pkg/gate.Gate, error)
+func (*pkg/gate.ConfigService).PutOwnershipRule(ctx context.Context, r pkg/gate.OwnershipRule, prev int64, e pkg/audit.Entry) (pkg/gate.OwnershipRule, error)
+func (*pkg/gate.ConfigService).PutPathSet(ctx context.Context, p pkg/gate.PathSet, prev int64, reason string, e pkg/audit.Entry) (pkg/gate.PathSet, error)
 func (*pkg/gate.FreshAuth).UnmarshalJSON(data []byte) error
 func (*pkg/gate.PolicyID).UnmarshalText(text []byte) error
 func (*pkg/gate.RecordID).UnmarshalText(text []byte) error
@@ -3714,7 +3735,9 @@ func (pkg/gate.ID).IsBuiltin() bool
 func (pkg/gate.Outcome).Rule() (pkg/gate.ID, bool)
 func (pkg/gate.OwnershipRule).Ref() pkg/gate.ObjectRef
 func (pkg/gate.OwnershipRule).Unmeetable() bool
+func (pkg/gate.OwnershipRule).Validate() error
 func (pkg/gate.PathSet).Ref() pkg/gate.ObjectRef
+func (pkg/gate.PathSet).Validate() error
 func (pkg/gate.PolicyID).MarshalText() ([]byte, error)
 func (pkg/gate.PolicyID).String() string
 func (pkg/gate.PruneRequest).Batch() int
@@ -6324,7 +6347,7 @@ type pkg/gate.CheckError struct{Diagnostics []pkg/gate.Diagnostic}
 type pkg/gate.CheckedWith struct{Engine string; Schema pkg/gate.SchemaVersion}
 type pkg/gate.Config struct{Gates []pkg/gate.Gate; AccessLimits []pkg/gate.AccessLimit; ApprovalRules []pkg/gate.ApprovalRule; OwnershipRules []pkg/gate.OwnershipRule; PathSets []pkg/gate.PathSet; ApprovalDefaults []pkg/gate.ApprovalDefault; CarryOver []pkg/gate.CarryOverSetting}
 type pkg/gate.ConfigService struct{}
-type pkg/gate.ConfigServiceConfig struct{Store pkg/gate.Store; Namespaces pkg/gate.NamespaceSource; Approvers pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver; Engine pkg/gate.Engine; LimitGroups func(ctx context.Context, caller pkg/identity.Principal, text string) error; Now func() time.Time}
+type pkg/gate.ConfigServiceConfig struct{Store pkg/gate.Store; Namespaces pkg/gate.NamespaceSource; Approvers pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver; Engine pkg/gate.Engine; LimitGroups func(ctx context.Context, caller pkg/identity.Principal, text string) error; Fresh func(ctx context.Context) error; Now func() time.Time}
 type pkg/gate.CostFacts struct{Available bool "json:\"available\""; DeltaMonthly int64 "json:\"deltaMonthly\""; TotalMonthly int64 "json:\"totalMonthly\""; Currency string "json:\"currency\""}
 type pkg/gate.CredentialKind string
 type pkg/gate.Decision struct{Record pkg/gate.RecordID; Result pkg/gate.Result; Requirements []pkg/gate.Requirement; Warnings []string; AutoApply bool}
@@ -6360,7 +6383,9 @@ type pkg/gate.OnError string
 type pkg/gate.OperationFacts struct{Kind pkg/gate.OperationKind "json:\"kind\""}
 type pkg/gate.OperationKind string
 type pkg/gate.Outcome string
-type pkg/gate.OwnershipRule struct{Scope pkg/gate.Scope; ID pkg/gate.ID; Version int64; Mode pkg/gate.Mode; Paths []string; When string; Approvers pkg/gate.Approvers; Count int; FreshAuth pkg/gate.FreshAuth; Reads []pkg/gate.ID}
+type pkg/gate.OwnershipEntry struct{If string; Result pkg/gate.OwnershipResult}
+type pkg/gate.OwnershipResult string
+type pkg/gate.OwnershipRule struct{Scope pkg/gate.Scope; ID pkg/gate.ID; Version int64; Mode pkg/gate.Mode; Paths []string; When []pkg/gate.OwnershipEntry; Approvers pkg/gate.Approvers; Count int; FreshAuth pkg/gate.FreshAuth; Reads []pkg/gate.ID}
 type pkg/gate.PathFacts struct{Available bool "json:\"available\""; Touches map[pkg/gate.ID]bool "json:\"touches\""; Only map[pkg/gate.ID]bool "json:\"only\""}
 type pkg/gate.PathSet struct{Scope pkg/gate.Scope; ID pkg/gate.ID; Version int64; Globs []string}
 type pkg/gate.PathSetVersion struct{Scope pkg/gate.Scope "json:\"scope\""; ID pkg/gate.ID "json:\"id\""; Version int64 "json:\"version\""}
@@ -8379,6 +8404,7 @@ var pkg/gate.ErrAuthorApproval error
 var pkg/gate.ErrConflict error
 var pkg/gate.ErrDenied error
 var pkg/gate.ErrFinal error
+var pkg/gate.ErrFreshRequired error
 var pkg/gate.ErrInvalid error
 var pkg/gate.ErrInvalidRetention error
 var pkg/gate.ErrLimit error

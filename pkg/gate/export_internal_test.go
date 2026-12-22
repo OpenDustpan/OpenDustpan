@@ -49,3 +49,24 @@ func OwnershipChangeStep(stored, next OwnershipRule) OwnershipStep {
 
 // OwnershipDeleteStep exposes the rule of a delete.
 func OwnershipDeleteStep(stored OwnershipRule) OwnershipStep { return ownershipDeleteStep(stored) }
+||||||| BASE
+
+// ChangedPaths exposes the paths of a change to black-box tests.
+type ChangedPaths = changedPaths
+
+// PathList exposes the list that a source gives to black-box tests.
+type PathList = pathList
+
+// The limits of a list of changed paths, for black-box tests.
+const (
+	MaxChangedPaths      = maxChangedPaths
+	MaxChangedPathsBytes = maxChangedPathsBytes
+)
+
+// NewChangedPaths exposes the check of a list of changed paths.
+func NewChangedPaths(list PathList) (ChangedPaths, error) { return newChangedPaths(list) }
+
+// ComputePathFacts exposes the path facts of a change.
+func ComputePathFacts(ctx context.Context, changed ChangedPaths, sets []PathSet) PathFacts {
+	return computePathFacts(ctx, changed, sets)
+}

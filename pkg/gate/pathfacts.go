@@ -11,22 +11,22 @@ import (
 // The limits of a list of changed paths. Above a limit, the server does not
 // know the changed paths, so the path facts are not available.
 const (
-	// MaxChangedPaths is the most paths of a list.
-	MaxChangedPaths = 4096
-	// MaxChangedPathsBytes bounds the sum of the bytes of the paths.
-	MaxChangedPathsBytes = 1 << 20
+	// maxChangedPaths is the most paths of a list.
+	maxChangedPaths = 4096
+	// maxChangedPathsBytes bounds the sum of the bytes of the paths.
+	maxChangedPathsBytes = 1 << 20
 )
 
-// ChangedPaths is the full list of the paths that a change adds, changes or
-// deletes. NewChangedPaths makes it. The zero value is a list that the server
+// changedPaths is the full list of the paths that a change adds, changes or
+// deletes. newChangedPaths makes it. The zero value is a list that the server
 // does not know.
-type ChangedPaths struct {
+type changedPaths struct {
 	paths [][]string
 	known bool
 }
 
-// PathList is the list of changed paths that a source gives.
-type PathList struct {
+// pathList is the list of changed paths that a source gives.
+type pathList struct {
 	// Paths are relative to the root of the repository, with "/" between their
 	// segments.
 	Paths []string
@@ -34,42 +34,42 @@ type PathList struct {
 	Truncated bool
 }
 
-// NewChangedPaths returns the changed paths of list. For a truncated list, the
+// newChangedPaths returns the changed paths of list. For a truncated list, the
 // result is the zero value, because a part of the paths says nothing about the
 // rest. It returns the zero value and
-// an error that wraps ErrLimit above MaxChangedPaths or MaxChangedPathsBytes,
+// an error that wraps ErrLimit above maxChangedPaths or maxChangedPathsBytes,
 // and one that wraps ErrInvalid for a path that is not clean. It never repairs a
 // path: a repaired path could match another set than the file does.
-func NewChangedPaths(list PathList) (ChangedPaths, error) {
+func newChangedPaths(list pathList) (changedPaths, error) {
 	if list.Truncated {
-		return ChangedPaths{paths: nil, known: false}, nil
+		return changedPaths{paths: nil, known: false}, nil
 	}
 
 	paths := list.Paths
-	if len(paths) > MaxChangedPaths {
-		return ChangedPaths{paths: nil, known: false},
-			fmt.Errorf("%w: the change has %d paths, above %d", ErrLimit, len(paths), MaxChangedPaths)
+	if len(paths) > maxChangedPaths {
+		return changedPaths{paths: nil, known: false},
+			fmt.Errorf("%w: the change has %d paths, above %d", ErrLimit, len(paths), maxChangedPaths)
 	}
 
 	size := 0
 	split := make([][]string, 0, len(paths))
 
 	for i, p := range paths {
-		if size += len(p); size > MaxChangedPathsBytes {
-			return ChangedPaths{paths: nil, known: false},
-				fmt.Errorf("%w: the changed paths hold more than %d bytes", ErrLimit, MaxChangedPathsBytes)
+		if size += len(p); size > maxChangedPathsBytes {
+			return changedPaths{paths: nil, known: false},
+				fmt.Errorf("%w: the changed paths hold more than %d bytes", ErrLimit, maxChangedPathsBytes)
 		}
 
 		segments := strings.Split(p, "/")
 		if !cleanPath(p, segments) {
-			return ChangedPaths{paths: nil, known: false},
+			return changedPaths{paths: nil, known: false},
 				fmt.Errorf("%w: the changed path %d is not a clean relative path: %.200q", ErrInvalid, i, p)
 		}
 
 		split = append(split, segments)
 	}
 
-	return ChangedPaths{paths: split, known: true}, nil
+	return changedPaths{paths: split, known: true}, nil
 }
 
 // cleanPath reports whether p, with its segments, is a clean relative path. It
@@ -83,12 +83,12 @@ func cleanPath(p string, segments []string) bool {
 	return !slices.ContainsFunc(segments, func(s string) bool { return s == "" || s == "." || s == ".." })
 }
 
-// ComputePathFacts returns the path facts of a change for sets, the path sets
+// computePathFacts returns the path facts of a change for sets, the path sets
 // that hold for the unit. Touches is true for a set that at least one path
 // matches. Only is true for a set that each path matches, when at least one path
 // changed. The facts are not available when changed is not known, when a set is
 // not valid, or when ctx ends first: the caller bounds the time with ctx.
-func ComputePathFacts(ctx context.Context, changed ChangedPaths, sets []PathSet) PathFacts {
+func computePathFacts(ctx context.Context, changed changedPaths, sets []PathSet) PathFacts {
 	unknown := PathFacts{Available: false, Touches: nil, Only: nil}
 	if !changed.known {
 		return unknown

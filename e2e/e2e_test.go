@@ -5275,6 +5275,24 @@ func checkInventoryUnitByID(ctx context.Context, t *testing.T, env *e2e.Env, ref
 	}
 
 	readInventoryUnitByID(ctx, t, env, "no-such-unit", http.StatusNotFound)
+	checkInventoryDependents(ctx, t, env, unit)
+}
+
+func checkInventoryDependents(ctx context.Context, t *testing.T, env *e2e.Env, unit inventoryUnitDoc) {
+	t.Helper()
+	path := "/api/dustpan/v1/namespaces/" + unit.Namespace + "/units/" + unit.UnitID + "/dependents"
+	got, err := env.StatusWithHeader(ctx, "token "+env.TokenA(), http.MethodGet, path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Scope    string `json:"scope"`
+		Complete *bool  `json:"complete"`
+	}
+	if got.Status != http.StatusOK || json.Unmarshal([]byte(got.Body), &result) != nil ||
+		result.Scope != "declaredFollowers" || result.Complete == nil || *result.Complete {
+		t.Fatalf("GET dependents: status %d, want an incomplete list of declared followers", got.Status)
+	}
 }
 
 // checkInventoryUnlockedByID proves the inventory entry of ref holds no lock
