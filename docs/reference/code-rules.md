@@ -495,12 +495,20 @@ records `unit:write` with outcome `denied` in the audit log.
   operation over. It compares them again for each counted expiry before it ends
   an operation with this limit. The log has a line when the count goes down. No grant, setting or
   administrator changes the limit of 3.
-- An operation that never renews its claim, in an instance that lives, has no
-  limit. Each claim expires, the heartbeat of the instance shows that it lives,
-  and the server counts no expiry. The operation then runs again without an end.
-  The number of attempts of the operation goes up at each run. A cancel stops a
-  job, and it stops a restore before its swap. Other background operations have no
-  cancel.
+- A living expiry is an expiry whose holder wrote a heartbeat after it: the
+  instance lived, but the step did not end in the claim. The server counts the
+  living expiries in a row for each step. A completed step sets the count to 0.
+  The expiry of an instance that crashed does not change it. A database gap gives
+  one living expiry, because no instance claims while the database is away. At
+  20, the server does not run the step again and ends the operation failed. The
+  error names the step and the count: "durable operation step did not end". The
+  audit log gets one entry with the action `operation:end-stuck-step`. The answer
+  of a backup shows the count as `livingExpiryCount`. No grant, setting or
+  administrator changes the limit of 20.
+- A restore that reaches this limit after its swap, before the end of the step
+  `after-apply`, has the error code `restore.data-not-checked`: the restored data
+  is live, and that step did not end. It never ends succeeded. At another step,
+  the code is `restore.stuck-step`.
 - Before each batch of 100 units or records, the retention sweep sends a query on
   the database connection that holds its lock. When the query fails, the sweep
   stops, and the next sweep does the rest.

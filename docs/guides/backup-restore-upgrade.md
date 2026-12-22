@@ -31,6 +31,7 @@ The command takes only `--server` and `--ca-file`. The command prints the backup
 ```text
 backup bkp-opx3krqgb4d7iqglf5gq succeeded (SQL 163840 bytes)
 claim expiries: 0
+claim expiries in a row with a live process: 0
 registry files: 3 files, 1024 bytes
 A backup cannot decrypt secrets without DUSTPAN_KEY_ENCRYPTION_KEY.
 A backup holds OpenTofu state that the server encrypted: protect the target.
@@ -101,7 +102,9 @@ The command takes only `--server`, `--ca-file` and `--backup`. A complete backup
 The backup report and `backup check` print the count as `claim expiries: N`.
 A failed check prints the line before the error.
 The status and check APIs return the count in the field `expiryCount`.
-It counts how many times a worker took over the backup after a claim expired.
+It counts how many times a worker took over the backup after a claim expired and its process stopped.
+The next line and the field `livingExpiryCount` count the claims in a row that expired in one step while the process lived.
+A completed step sets this count to 0. At 20, the backup ends failed, and the error names the step.
 A clean stop releases the claim and does not increase the count.
 A backup without an operation has zero recorded expiries.
 
@@ -181,6 +184,8 @@ When the command cannot read a restore that started, for example while the datab
 Each of these stops has an error code in the restore answer (`errorCode`): `restore.live-blobs-damaged` or `restore.live-blobs-missing`. `opendustpan restore` chooses its next step from the code.
 
 A restore always takes a new backup before restore. A pre-backup ID can name a backup that exists, or a backup that another restore started. Then the restore stops before any live change with the code `restore.pre-backup-foreign`. Run the restore again.
+
+A step of a restore can fail to end while the process that runs it lives. After 20 claims in a row that expired in this step, the server ends the restore. The code is `restore.stuck-step`. When the swap ran and the check of the restored data did not end, the code is `restore.data-not-checked`. The restored data is then live, but nothing checked it. Run `opendustpan backup` and `opendustpan backup check`, or restore the backup before restore.
 
 No setting changes the bound. The answers of `POST /api/dustpan/v1/restores` and `GET /api/dustpan/v1/restores/{id}` show it as `missingBlobLimit`, with `count` (10), `percent` (20) and `percentAbove` (1).
 
