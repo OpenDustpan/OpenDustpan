@@ -1163,6 +1163,11 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 		}
 
 		authz = identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}
+
+		// A cancel ends each right of a job token but the last state write and
+		// the unlock. The rule is the outermost one, so no other rule can give a
+		// right back.
+		authz = identity.CancelingJobRule{Next: authz, Jobs: units}
 	}
 
 	marks, marked, err := tempAdminDecorator(authn, authz, cfg.namespaceStore, cfg.now, cfg.logger)
@@ -2276,7 +2281,7 @@ func newWorkspaceService(
 		MaxPendingVersions: 0,
 		Retention:          cfg.softDeleteRetention,
 		ManualLocks:        locks,
-		JobWrites:          jobStateWrites{claims: newJobClaimSubjects(cfg.jobStore, nil)},
+		JobWrites:          jobStateWrites{claims: newJobClaimSubjects(cfg.jobStore, nil).withClock(cfg.now)},
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
 	}
@@ -2379,7 +2384,7 @@ func newUpdateService(
 		Journal:            journal,
 		Replayer:           cliVersionReplayer{inner: pulumijournal.NewReplayer(clockOf(cfg), "")},
 		ManualLocks:        locks,
-		JobWrites:          jobStackWrites{claims: newJobClaimSubjects(cfg.jobStore, nil)},
+		JobWrites:          jobStackWrites{claims: newJobClaimSubjects(cfg.jobStore, nil).withClock(cfg.now)},
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
 		Sealer:             sealer,
