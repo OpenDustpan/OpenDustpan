@@ -218,6 +218,17 @@ func (e *Env) jobLayers(cfg JobImageConfig) ([]imageLayer, error) {
 
 	cli := imageLayer{{name: "e2e/cli/" + name, source: cfg.CLI.Binary(), data: nil, mode: program}}
 
+	// The Pulumi CLI starts the language host from its own directory. No other tool
+	// has this file.
+	const host = "pulumi-language-yaml"
+
+	source := filepath.Join(filepath.Dir(cfg.CLI.Binary()), host)
+	if _, err = os.Stat(source); err == nil {
+		cli = append(cli, imageFile{name: "e2e/cli/" + host, source: source, data: nil, mode: program})
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("find the language host: %w", err)
+	}
+
 	return []imageLayer{cli, top}, nil
 }
 

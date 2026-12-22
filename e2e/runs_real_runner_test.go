@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -115,11 +117,30 @@ func TestRealRunnerOpenTofuPlan(t *testing.T) {
 	realRunnerPlans(t, tofuRuns(), machineRunners)
 }
 
+// TestRealRunnerPulumiPlan runs the same cases with the Pulumi CLI.
+func TestRealRunnerPulumiPlan(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" || !onMemoryVolume() {
+		t.Skip("the launcher needs Linux and " + memoryDir + " on tmpfs")
+	}
+
+	realRunnerPlans(t, pulumiRuns(), machineRunners)
+}
+
 // TestRunnerProgramOpenTofuPlan runs the same cases with the program dustpan-runner.
 func TestRunnerProgramOpenTofuPlan(t *testing.T) {
 	t.Parallel()
 
 	realRunnerPlans(t, tofuRuns(), programRunners(t, e2e.OpenTofu()))
+}
+
+// TestRunnerProgramPulumiPlan runs the cases of the Pulumi CLI with the program
+// dustpan-runner.
+func TestRunnerProgramPulumiPlan(t *testing.T) {
+	t.Parallel()
+
+	realRunnerPlans(t, pulumiRuns(), programRunners(t, e2e.Pulumi()))
 }
 
 // programRunners returns the kind of the program dustpan-runner for tool.
@@ -548,6 +569,55 @@ func tofuRuns() *realRunTool {
 	}
 }
 
+// pulumiRuns returns the cases of the Pulumi CLI: the preview downloads a provider
+// plugin. The CLI reads the stack from the server with the token of the job.
+func pulumiRuns() *realRunTool {
+	return &realRunTool{
+		tool: e2e.Pulumi(),
+		unit: `{"tool":"pulumi","name":"` + exportProject + "/" + exportOwn + `"}`,
+		prepare: func(t *testing.T, env *e2e.Env) {
+			t.Helper()
+			createStack(t.Context(), t, env, jobPulumiStack)
+		},
+		file: "Pulumi.yaml",
+		code: func(url string) string {
+			return "name: " + exportProject + `
+runtime: yaml
+resources:
+  held:
+    type: pulumi:providers:terraform
+    options:
+      version: ` + e2e.TerraformPluginVersion + `
+      pluginDownloadURL: ` + url + `
+`
+		},
+		held:    pluginArchive,
+		waiting: "Previewing update",
+		step:    "preview",
+		planned: "+ 2 to create",
+	}
+}
+
+// pluginArchive returns the archive of a provider plugin of the Pulumi CLI.
+func pluginArchive(t *testing.T) []byte {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), installLimit)
+	defer cancel()
+
+	path, err := sharedFetcher(t).TerraformPlugin(ctx)
+	if err != nil {
+		t.Fatalf("fetch the plugin: %v", err)
+	}
+
+	data, err := fs.ReadFile(os.DirFS(filepath.Dir(path)), filepath.Base(path))
+	if err != nil {
+		t.Fatalf("read the plugin: %v", err)
+	}
+
+	return data
+}
+
 // heldFile serves one archive. It holds each answer until release.
 type heldFile struct {
 	server    *httptest.Server
@@ -586,6 +656,8 @@ func newHeldFile(t *testing.T, archive []byte) *heldFile {
 		}
 
 		w.Header().Set("Content-Type", "application/gzip")
+		// The Pulumi CLI refuses a plugin whose answer does not name its length.
+		w.Header().Set("Content-Length", strconv.Itoa(len(archive)))
 
 		if _, err := w.Write(archive); err != nil {
 			t.Logf("send the file: %v", err)
