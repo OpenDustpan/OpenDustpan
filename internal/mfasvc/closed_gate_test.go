@@ -61,8 +61,9 @@ func (g *gateFixture) deniedFactors(t *testing.T) int {
 
 	n := 0
 
-	for _, e := range g.entries(t, mfasvc.ActionSecondFactorRefused) {
-		if e.Outcome == audit.OutcomeDenied {
+	entries := g.entries(t, mfasvc.ActionSecondFactorRefused)
+	for i := range entries {
+		if entries[i].Outcome == audit.OutcomeDenied {
 			n++
 		}
 	}
