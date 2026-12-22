@@ -440,7 +440,7 @@ func idAFakeSystem() stepchild.System {
 		Harden: func() error { return errIDAHarden },
 		Umask:  func(int) int { return 0 },
 		Kill:   func(int, syscall.Signal) error { return syscall.EPERM },
-		Euid:   func() int { return -1 },
+		File:   nil, Euid: func() int { return -1 },
 	}
 }
 

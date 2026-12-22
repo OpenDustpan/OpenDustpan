@@ -438,8 +438,26 @@ func TestUnsupportedAssignments(t *testing.T) {
 		message string
 	}{
 		{
-			"source", func(f *fakeServer) { f.assignment.Source = source() }, launcher.ExitSource,
-			"cannot download a source snapshot",
+			"submodule",
+			func(f *fakeServer) {
+				f.assignment.Source = source()
+				f.assignment.Source.Submodules = []protocol.Submodule{
+					{Path: "mod", Commit: "abc", PackSHA256: "", PackSize: 0},
+				}
+			},
+			launcher.ExitSource, "cannot download a submodule",
+		},
+		{
+			"large file",
+			func(f *fakeServer) {
+				f.assignment.Source = source()
+				f.assignment.Source.LargeFiles = []protocol.LargeFile{{OID: "abc", Size: 1}}
+			},
+			launcher.ExitSource, "cannot download a submodule or a large file",
+		},
+		{
+			"a change with no source", func(f *fakeServer) { f.assignment.Phase = "apply" }, launcher.ExitSource,
+			"the phase changes resources, and the assignment has no source",
 		},
 		{
 			"plan",

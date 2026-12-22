@@ -4,6 +4,7 @@ package stepchild
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"syscall"
 )
@@ -20,7 +21,7 @@ const (
 // Real returns the calls of the Linux kernel. Harden sets no_new_privs and not
 // dumpable before any other call.
 func Real() System {
-	return System{Harden: harden, Umask: syscall.Umask, Kill: syscall.Kill, Euid: syscall.Geteuid}
+	return System{Harden: harden, Umask: syscall.Umask, Kill: syscall.Kill, Euid: syscall.Geteuid, File: os.NewFile}
 }
 
 func harden() error {
