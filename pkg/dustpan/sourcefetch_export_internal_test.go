@@ -16,6 +16,9 @@ import (
 // SourceSnapshotsOption is withSourceSnapshots for the tests outside the package.
 func SourceSnapshotsOption(st source.Store) Option { return withSourceSnapshots(st) }
 
+// errNoGitHostService reports options without the store of the service.
+var errNoGitHostService = errors.New("the options have no store of the Git host service")
+
 // GitHostService returns the Git host service that a server with opts uses.
 func GitHostService(opts ...Option) (*forge.Service, error) {
 	cfg := defaultSettings()
@@ -32,7 +35,7 @@ func GitHostService(opts ...Option) (*forge.Service, error) {
 
 	svc, err := newGitHostService(cfg, ns, metrics.NewServerMetrics("test", time.Now()))
 	if err == nil && svc == nil {
-		return nil, errors.New("the options have no store of the Git host service")
+		return nil, errNoGitHostService
 	}
 
 	return svc, err
