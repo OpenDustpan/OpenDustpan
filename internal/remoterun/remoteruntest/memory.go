@@ -118,10 +118,6 @@ func (b *MemoryBackend) CreateConfigVersion(
 		return err
 	}
 
-	if _, taken := b.configs[cv.ID]; taken {
-		return remoterun.ErrVersionExists
-	}
-
 	waiting := 0
 
 	for id := range b.configs {
@@ -133,6 +129,10 @@ func (b *MemoryBackend) CreateConfigVersion(
 
 	if waiting >= remoterun.MaxPendingVersions {
 		return remoterun.ErrTooManyVersions
+	}
+
+	if _, taken := b.configs[cv.ID]; taken {
+		return remoterun.ErrVersionExists
 	}
 
 	b.configs[cv.ID] = cv

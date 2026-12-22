@@ -143,6 +143,8 @@ Two tables in the baseline of both dialects, in the domain package `workspace`, 
 - `configuration_versions`: the ID `cv-`, the workspace, the creator, `speculative`, the state (`pending`, `uploaded`, `errored`), the hash of the upload token and its expiry, the SHA-256 of the uploaded body, and the digest of the file set. The manifest and the keys are only in the record of the file set, so one redaction reaches each copy.
 - `remote_runs`: the ID `run-` and the ID of the job without its prefix, the workspace, the configuration version, the principal, the message, and the reason of a run that has no job. The run and its configuration version name the same workspace, and the store checks this in the insert.
 
+The create of a version, an accepted upload and the create of a run write no audit entry, as the create of a pending state version writes none. The rows hold who made them and when. The entry of the start of the job covers a run that has a job, and `EndRemoteRun` writes the entry of a run that has none. A refused upload writes a denial entry.
+
 The server makes the ID of the job before the start and stores the run first. `StartRequest` gets the field `ID`, which no API sets. So a crash between the two writes leaves a run with no job. A read of such a run answers `errored` after 1 minute, and never `pending` with no end. The read that finds it stores the end of the run, and the start of a job checks that the run did not end. Each of the two checks is in the transaction of its write, under the lock of the namespace: the end refuses a run whose job exists, and the insert of the job refuses a run that ended. So a slow start never shows `errored` and then `pending`.
 
 ### The upload
