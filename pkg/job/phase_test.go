@@ -186,21 +186,24 @@ func checkLostClaimEvent(t *testing.T, ev, got job.Event) {
 	}
 }
 
+// lostCase is a job whose operation ended with no Finish, and the end that it gets.
+type lostCase struct {
+	name    string
+	state   job.State
+	records []job.StepRecord
+	missing bool
+	want    job.Event
+	end     job.State
+	reason  string
+}
+
 func TestAfterOperationEnded(t *testing.T) {
 	t.Parallel()
 
 	changeBegun := []job.StepRecord{ended("init", 1), begun("apply", 1)}
 	changeDone := []job.StepRecord{ended("init", 1), ended("apply", 1)}
 
-	tests := []struct {
-		name    string
-		state   job.State
-		records []job.StepRecord
-		missing bool
-		want    job.Event
-		end     job.State
-		reason  string
-	}{
+	tests := []lostCase{
 		{"dispatched, ended", job.StateDispatched, nil, false, job.EventPhaseFailed, job.StateFailed, ""},
 		{
 			"dispatched, restored", job.StateDispatched, nil, true, job.EventPhaseFailed, job.StateFailed,
@@ -228,6 +231,20 @@ func TestAfterOperationEnded(t *testing.T) {
 			job.StateCanceled, job.ReasonRestored,
 		},
 	}
+
+	unknown := []job.StepRecord{begun("other", 1)}
+	tests = append(tests, []lostCase{
+		{"canceling, unknown step", job.StateCanceling, unknown, false, job.EventPhaseFailed, job.StateFailed, ""},
+		{
+			"canceling, restored, unknown step",
+			job.StateCanceling,
+			unknown,
+			true,
+			job.EventPhaseFailed,
+			job.StateFailed,
+			"",
+		},
+	}...)
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

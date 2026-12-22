@@ -434,8 +434,9 @@ runs each tick. The schedule does these steps in this order:
    durable operation of its phase ended with no result for the job, or does not
    exist. A restore of a backup makes jobs of the second kind. A `dispatched`
    job or a `running` job ends `failed`. A `canceling` job ends `canceled`,
-   unless a step that changes resources began. Then it ends `failed`. The
-   `reason` of a job that a restore left is `restored`.
+   unless a step that changes resources or a commit began. Then it ends `failed`.
+   The `reason` of a job that a restore left is `restored`. A `canceling` job that
+   ends `canceled` keeps the reason of its cancel.
 2. It ends each job that stays too long in one state, with the state `expired`
    and a `reason` that names the state and the time. A job does not start again
    after this. The limits are 7 days for `queued`, 1 day for `dispatched` and
@@ -462,7 +463,7 @@ schedule.
 | `executor` | `runner` or `write-back` |
 | `state` | `queued`, `awaiting-approval`, `dispatched`, `running`, `canceling`, `awaiting-state`, `succeeded`, `failed`, `canceled`, `rejected`, `blocked` or `expired` |
 | `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen`, `locked` or `approval-defaults`. `approval-defaults` means that the server cannot read the approval defaults of the unit before the dispatch of a phase that changes. The job stays queued, and the server reads the defaults again at its next check. The field is not there when nothing holds the job. |
-| `reason` | Why a job that ended did end, or why a job that plans again did so. The field is not there for a job that runs. |
+| `reason` | Why a job that ended did end, why a job that plans again did so, or who canceled a job that is `canceling`. The field is not there for a job that is `running`. |
 | `location` | Where the program and the config of the stack or workspace are in git: `connection`, `repository`, `ref`, `directory` and `revision`. The field `source` says where the effective location came from: `request`, `unit` or `namespace`. `namespace` means that the default connection of the namespace gave the connection. A stored `repository` that the server does not accept is answered empty, so the answer never holds credentials. |
 | `pool` | The name of the runner pool of a runner job. A start request takes the same value. The field is not there when the pool no longer exists. It is not there when the pool belongs to another namespace. A `POST` that made the job cannot always read the pool. Then the answer is 201 with no `pool`. The server writes a warning with the job ID to its log. A `GET` that cannot read the pool answers 500. |
 | `poolID` | The ID of the runner pool of a runner job. The field stays when the pool no longer exists. |

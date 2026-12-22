@@ -53,7 +53,7 @@ Read `state` in the response.
 | State | What to do |
 | --- | --- |
 | `canceling` | Wait and read the job again. |
-| `canceled` | The job stopped, and no step that changes resources began. If the job was running, `reason` names the person who canceled it and the time. |
+| `canceled` | The job stopped, and the server has no record of a step that changes resources. The runner sends these records. If the job was running, `reason` names the person who canceled it and the time. |
 | `succeeded` | The last phase finished before the runner saw the request. Check the result. |
 | `failed` | A step that changes resources began, or the server has no record that shows that none began. Check the job logs and the resources before you retry. |
 | `awaiting-state` | The job already delivered its commit. If its pull request or merge request is not merged, you can send the cancel request again. Otherwise, wait for the state version and read the job again. |

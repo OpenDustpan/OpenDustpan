@@ -112,9 +112,8 @@ func AfterLostClaim(steps []Step, records []StepRecord, ev Event) (Event, string
 }
 
 // ChangeBegan reports whether a phase of j up to the current one can have changed
-// something: it recorded the begin of a step that changes resources, or it delivers a
-// commit. It reads only the records of the server, and never what an executor says about
-// its end. It fails closed: a record of a step that the job does not have, a phase other
+// something. It reads only the step records of the server, and never what an executor says
+// about its end. It fails closed: beside a recorded change, a deliver phase, a phase other
 // than a plan phase with no record of a step, and a job with no current phase count as a
 // change.
 func (j *Job) ChangeBegan() bool {
@@ -122,26 +121,58 @@ func (j *Job) ChangeBegan() bool {
 		return true
 	}
 
-	for i := range j.Phases[:j.Current+1] {
-		p := &j.Phases[i]
+	if _, ok := j.recordedChange(); ok {
+		return true
+	}
+
+	return slices.ContainsFunc(j.Phases[:j.Current+1], func(p Phase) bool {
+		// Defense in depth: a commit can be in git with no record of its step. This check
+		// does not rely on the check of the records.
 		if p.Kind == PhaseDeliver {
 			return true
 		}
 
 		// An executor said that this phase ended, so a phase that can change resources
 		// has a record of its first step. With no record, nobody knows what ran.
-		if p.Kind != PhasePlan && len(p.Steps) == 0 {
-			return true
-		}
+		return p.Kind != PhasePlan && len(p.Steps) == 0
+	})
+}
+
+// recordedChange returns the first recorded step of j that can have changed something, and
+// false when no record tells of one. A step that changes resources counts, and each step of
+// a deliver phase, and a step that the job does not have.
+func (j *Job) recordedChange() (string, bool) {
+	for i := range j.Phases[:min(max(j.Current+1, 0), len(j.Phases))] {
+		p := &j.Phases[i]
 
 		for k := range p.Steps {
-			if s, ok := stepNamed(j.Spec.Steps, p.Steps[k].Name); !ok || s.ChangesResources {
-				return true
+			name := p.Steps[k].Name
+			if s, ok := stepNamed(j.Spec.Steps, name); !ok || s.ChangesResources || p.Kind == PhaseDeliver {
+				return name, true
 			}
 		}
 	}
 
-	return false
+	return "", false
+}
+
+// afterRelease returns the event of a phase of j whose claim ended with no end write and
+// with no takeover, from the result ev and why of AfterLostClaim. A canceling job takes a
+// stricter rule: its state canceled says that nothing changed, so a commit that began and a
+// step that the job does not have fail the phase too. A running job waits for the next
+// claim, which looks for the commit.
+func (j *Job) afterRelease(ev Event, why string) (Event, string) {
+	if ev == EventPhaseFailed || j.State != StateCanceling {
+		return ev, why
+	}
+
+	name, ok := j.recordedChange()
+	if !ok {
+		return ev, why
+	}
+
+	return EventPhaseFailed, fmt.Sprintf("the executor stopped after it began step %q, which can have made a "+
+		"change: read the state of the unit and its repository before you start a new job", name)
 }
 
 // stepNamed returns the step called name, and false when steps has none.
@@ -164,10 +195,13 @@ const ReasonRestored = "restored"
 // Finish, or does not exist (o.Missing, after a restore). Store.Orphans
 // returns such jobs. The rule:
 //   - Dispatched: EventPhaseFailed. No executor saw the phase.
-//   - Running or canceling: the rule of AfterLostClaim with EventRelease.
-//     A step that changes resources and began under any claim fails the
-//     phase. Else a canceling job ends canceled (EventRelease), and a
-//     running job fails, because its operation cannot run again.
+//   - Running or canceling: the rule of AfterLostClaim with EventRelease,
+//
+// and for a canceling job also the rule of Job.afterRelease. A step that changes resources and began under any claim
+// fails the
+//
+//	phase. Else a canceling job ends canceled (EventRelease), and a
+//	running job fails, because its operation cannot run again.
 //
 // The reason is ReasonRestored for a missing operation, unless a change
 // began. It returns ErrTransition for a job in another state.
@@ -192,7 +226,7 @@ func AfterOperationEnded(o *Orphan) (Event, string, error) {
 		records = j.Phases[j.Current].Steps
 	}
 
-	ev, why := AfterLostClaim(j.Spec.Steps, records, EventRelease)
+	ev, why := j.afterRelease(AfterLostClaim(j.Spec.Steps, records, EventRelease))
 	switch {
 	case ev == EventPhaseFailed:
 		return ev, why, nil

@@ -1,5 +1,25 @@
 ## MODIFIED Requirements
 
+### Requirement: Cancel of a running job ends both records through the executor
+
+When a developer cancels a running job, the server SHALL move the job to canceling and record the cancel request on the durable operation. When the executor then gives back its claim, the server SHALL end both in one transaction. The durable operation SHALL end as canceled. The job SHALL end as canceled, or as failed when a step that changes resources, a step of a deliver phase or a step that the job does not have began.
+
+#### Scenario: Cancel of a running job
+- **WHEN** a developer cancels a running job
+- **THEN** the job state reads canceling, and the durable operation holds the cancel request and stays open
+
+#### Scenario: Executor ends a canceling job
+- **WHEN** the executor of a canceling job gives back its claim, and no step that changes resources began
+- **THEN** the job state and the durable operation both read canceled
+
+#### Scenario: Executor ends a canceling job after a change began
+- **WHEN** the executor of a canceling job gives back its claim, and a step that changes resources began
+- **THEN** the job state reads failed, and the durable operation reads canceled
+
+#### Scenario: Executor ends a canceling job after a commit began
+- **WHEN** the executor of a canceling write-back job gives back its claim, and the commit step began
+- **THEN** the job state reads failed, and the durable operation reads canceled
+
 ### Requirement: Phase that finishes during a cancel
 
 When the executor of a canceling job finishes its phase instead of giving back its claim, the server SHALL end the durable operation as canceled and move the job by the result of the phase, in one transaction. When the phase failed, the job SHALL end as canceled if no change began, and as failed if a change began.
@@ -34,4 +54,22 @@ A job that ends as canceled after a person canceled it while it ran SHALL have a
 
 #### Scenario: Deliver phase succeeded
 - **WHEN** the deliver phase of a canceling write-back job finishes with a recorded delivery
-- **THEN** the job state reads awaiting-state, and the durable operation reads canceled
+- **THEN** the job state reads awaiting-state with no reason, and the durable operation reads canceled
+
+### Requirement: Claim that is lost during a cancel
+
+If the claim of a canceling job expires before the executor ends it, then the next claim that takes the operation SHALL end the job and the operation in one transaction, and SHALL give no work to the runner. The durable operation SHALL end as canceled. The job SHALL end as canceled, or as failed when a step that changes resources, a step of a deliver phase or a step that the job does not have began. Until that claim, the job stays in canceling.
+
+If the operation of a canceling job ended without the job, or does not exist after a restore, then the reconcile schedule SHALL end the job by the same rule.
+
+#### Scenario: Claim expires and no change began
+- **WHEN** the claim of a canceling job expires, no step that changes resources began, and a runner of the pool polls
+- **THEN** the job state and the durable operation both read canceled, and the unit is free for the next job
+
+#### Scenario: Claim expires after a change began
+- **WHEN** the claim of a canceling job expires, a step that changes resources began, and a runner of the pool polls
+- **THEN** the job state reads failed, and the durable operation reads canceled
+
+#### Scenario: Operation ended without the job
+- **WHEN** the operation of a canceling job ended, no step that changes resources began, and the reconcile schedule runs
+- **THEN** the job state reads canceled

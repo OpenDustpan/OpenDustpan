@@ -1137,6 +1137,7 @@ func testFinishCancel(t *testing.T, h Harness) {
 	}
 
 	checkFailedDeliverCancel(t, h, f)
+	checkReleasedDeliverCancel(t, h, f)
 }
 
 // cancelWithReason cancels the running job id with the reason canceledBy, two times. The
@@ -1172,6 +1173,39 @@ func checkFailedDeliverCancel(t *testing.T, h Harness, f fixture) {
 	if got := jobOf(t, h, j.ID); got.State != job.StateFailed || got.Reason != refused.Message {
 		t.Fatalf("job after a failed deliver phase during a cancel = %s, %q; want failed with the message", got.State,
 			got.Reason)
+	}
+}
+
+// checkReleasedDeliverCancel checks a deliver phase that the executor gives back during a
+// cancel. The job ends failed when the commit began, because it can be in git, and canceled
+// when no step began.
+func checkReleasedDeliverCancel(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	for _, tc := range []struct {
+		name, unit string
+		began      bool
+		want       job.State
+	}{
+		{"a commit that began", "unit-commit-began", true, job.StateFailed},
+		{"no step", "unit-no-commit", false, job.StateCanceled},
+	} {
+		j := deliverJob(t, h, f, tc.unit)
+		a := claim(t, h, "instance-a", time.Minute, job.KindWriteBack)
+
+		if tc.began {
+			record(t, h, &a, begun(&a, job.WriteBackStepCommit))
+		}
+
+		cancelWithReason(t, h, f, j.ID)
+
+		if err := h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err != nil {
+			t.Fatalf("Release of a deliver phase with %s during a cancel = %v", tc.name, err)
+		}
+
+		if got := jobOf(t, h, j.ID); got.State != tc.want {
+			t.Fatalf("job after a release with %s during a cancel = %s, want %s", tc.name, got.State, tc.want)
+		}
 	}
 }
 

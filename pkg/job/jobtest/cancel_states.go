@@ -158,9 +158,7 @@ func testDeliveredFinishCancel(t *testing.T, h RecorderHarness) {
 	f := setUp(t, h.Harness)
 	a := openDeliver(t, h, f)
 
-	if got := cancelJob(t, h.Harness, f, a.Claim.Job); got.State != job.StateCanceling {
-		t.Fatalf("cancel of a deliver phase = %s, want canceling", got.State)
-	}
+	cancelWithReason(t, h.Harness, f, a.Claim.Job)
 
 	if err := h.Recorder.Delivered(t.Context(), a.Claim, delivered(commitDef, job.DeliveryDirectPush)); err != nil {
 		t.Fatalf("Delivered during a cancel = %v", err)
@@ -170,7 +168,11 @@ func testDeliveredFinishCancel(t *testing.T, h RecorderHarness) {
 		t.Fatalf("Finish of a deliver phase during a cancel = %v", err)
 	}
 
-	assertState(t, h.Harness, a.Claim.Job, job.StateAwaitingState)
+	// The commit is in git, so the job does not say that somebody canceled it.
+	if got := jobOf(t, h.Harness, a.Claim.Job); got.State != job.StateAwaitingState || got.Reason != "" {
+		t.Fatalf("job after a delivery during a cancel = %s, %q; want awaiting-state with no reason", got.State,
+			got.Reason)
+	}
 
 	if op := opState(t, h.Harness, a.Claim); op.State != durable.StateCanceled {
 		t.Fatalf("operation of the deliver phase = %s, want canceled", op.State)

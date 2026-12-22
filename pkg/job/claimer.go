@@ -347,11 +347,11 @@ func (c *DurableClaimer) Release(ctx context.Context, pc PhaseClaim, reason Rele
 
 // releaseEnd returns the end of the phase of j that the holder of claim gives
 // back, or that a claimer finds with a requested cancel: the rule of
-// AfterLostClaim with EventRelease. A step that changes resources and began
-// fails the phase. Else the event is EventRelease, which ends a canceling job
+// AfterLostClaim with EventRelease, and Job.afterRelease for a canceling job.
+// A step that changes resources and began fails the phase. Else the event is EventRelease, which ends a canceling job
 // canceled and returns a running job to its dispatch.
 func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
-	ev, why := AfterLostClaim(j.Spec.Steps, j.Phases[phase].Steps, EventRelease)
+	ev, why := j.afterRelease(AfterLostClaim(j.Spec.Steps, j.Phases[phase].Steps, EventRelease))
 
 	if ev == EventPhaseFailed {
 		return phaseEnd{

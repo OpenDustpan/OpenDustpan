@@ -28,8 +28,8 @@ const (
 	// state version that closes it.
 	StateSucceeded State = "succeeded"
 	// StateFailed: a phase failed, or its executor stopped during a step
-	// that changes resources. A failure during a cancel also ends here, so
-	// the job never hides that a change began.
+	// that changes resources. A failure during a cancel also ends here when
+	// a change began, so the job never hides that change.
 	StateFailed State = "failed"
 	// StateCanceled: a principal canceled the job.
 	StateCanceled State = "canceled"
@@ -233,8 +233,8 @@ var transitions = map[State]map[Event]State{
 		// (AfterLostClaim), so it never ends canceled.
 		EventRelease:   StateCanceled,
 		EventPhaseDone: StateCanceled,
-		// A failure is never hidden behind the cancel: a step can have
-		// changed resources before it stopped.
+		// A change is never hidden behind the cancel. A failure before any
+		// change is EventRelease instead (Job.ChangeBegan).
 		EventPhaseFailed: StateFailed,
 		// The last phase finished before the executor saw the cancel. The
 		// change happened, so the job tells the truth.
@@ -262,7 +262,9 @@ var transitions = map[State]map[Event]State{
 func SetsReason(from, to State, ev Event) bool {
 	switch {
 	case from == StateCanceling:
-		return to.Terminal() && to != StateCanceled
+		// Awaiting-state too: the change happened, so the job does not keep the
+		// reason of a cancel that came too late.
+		return to != StateCanceling && to != StateCanceled
 	case to == StateCanceling:
 		return true
 	default:

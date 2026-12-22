@@ -38,7 +38,12 @@ as canceled".
    change began:
    - A step that changes resources began, in this phase or an earlier one.
    - The record names a step that the job does not have.
-   - A phase that can change resources ended with no record of a step.
+   - A step of a deliver phase began. Its commit can be in git.
+   - The executor reports the failure of a deliver phase, or of another phase that
+     can change resources, with no record of a step.
+
+   The first three rules also apply when the executor gives back its claim or loses
+   it.
 4. **The reason names the person.** The reason of the job says who canceled it, the
    time and the reason that the person gave. A second cancel does not replace it.
    The durable operation keeps the message of the executor.
@@ -57,5 +62,9 @@ Decisions 2 to 4 are the rules that carry out decision 1.
   read `failed`, because decision 3 cannot tell "no step began" from "no record".
   It reads `failed` only when the executor reports the phase as failed. When the
   executor gives back its claim, the job reads `canceled`, as before.
+- The runner reports the begin of each step, and the server writes the record. A
+  runner that hides the begin of a step can make a job read `canceled` after a
+  change. The server cannot see that. A runner that runs the change can hide it in
+  other ways too.
 - A phase that succeeds during a cancel does not change: ADR 100 decision 7 decides
   it.
