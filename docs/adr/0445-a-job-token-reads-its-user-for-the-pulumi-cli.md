@@ -25,7 +25,7 @@ covers it.
 
 `GET /api/user` tells a person their name, their email address and each
 organization that they may read. A plan runs code of the stack before a person
-approved a change, so that code must not read this from the token.
+approved a change, so that code must not read this from the answer.
 
 ## Decision
 
@@ -33,7 +33,7 @@ approved a change, so that code must not read this from the token.
    call `GET /api/user`. "the answer has only the name and the organization of
    the job. It extends ADR 428 decision 1."
 2. **The limits of the read (PM, 2026-12-22).** The limit holds one route, and
-   only the method `GET`. The answer has no other organization, no email address
+   only the method `GET`, not `HEAD`. The answer has no other organization, no email address
    and no other field. It has a type of its own, so that a new field of the
    answer to a person does not reach a job. The stored grants of the person who
    started the job must still open the namespace, as ADR 428 decision 2 says.

@@ -53,40 +53,59 @@ func jobStartupAnswer(path string, p identity.Principal, ns namespace.Name) (any
 	}
 }
 
+// jobStartup is the allowed answer to a start-up read of a job token.
+type jobStartup struct {
+	body any
+	// item is the item of the limit of the token that allows the read.
+	item string
+	// grantID is the grant that opens the organization, or empty.
+	grantID string
+}
+
+// decideJobStartup returns the answer to the job token p for the route, or the
+// refusal.
+//
+// Defense in depth: the checks of the method, the job, the path, the organization
+// and the grant ID do not rely on the authorizer, on the scope of the route or on
+// the router, which also sends a HEAD request to a GET route.
+func (h *Handler) decideJobStartup(
+	ctx context.Context, method string, p identity.Principal, route Route,
+) (jobStartup, error) {
+	var none jobStartup
+
+	denied := &identity.DeniedError{
+		Subject: p.Subject, Action: identity.ActionCallerRead, Object: identity.CallerObject(),
+	}
+
+	reader, ok := h.authz.(jobOrganizationReader)
+	if !ok || method != http.MethodGet || p.JobTokenID() == "" {
+		return none, denied
+	}
+
+	ns, grantID, err := reader.JobOrganization(ctx, p)
+	if err != nil {
+		return none, err
+	}
+
+	if grantID != "" && !access.ValidGrantID(grantID) {
+		return none, access.ErrInvalidDiscoveryGrantID
+	}
+
+	body, item := jobStartupAnswer(route.Path, p, ns)
+	if body == nil || ns == "" {
+		return none, denied
+	}
+
+	return jobStartup{body: body, item: item, grantID: grantID}, nil
+}
+
 // serveJobStartup answers a start-up read of the Pulumi CLI for a job token. The
 // handler of a person never runs for a job token. A refusal answers 403 and
 // writes a denied entry.
-//
-// Defense in depth: the rule of job tokens refuses caller:read, so a route of
-// another scope answers no job token. This check of the path does not rely on it.
 func (h *Handler) serveJobStartup(w http.ResponseWriter, r *http.Request, p identity.Principal, route Route) {
 	ctx := r.Context()
 
-	var (
-		ns      namespace.Name
-		grantID string
-		err     error = &identity.DeniedError{
-			Subject: p.Subject, Action: identity.ActionCallerRead, Object: identity.CallerObject(),
-		}
-	)
-
-	if reader, ok := h.authz.(jobOrganizationReader); ok {
-		ns, grantID, err = reader.JobOrganization(ctx, p)
-	}
-
-	// Defense in depth: the ID goes into a response header, and the authorizer
-	// that names it is not trusted to give a valid ID.
-	if err == nil && grantID != "" && !access.ValidGrantID(grantID) {
-		err = access.ErrInvalidDiscoveryGrantID
-	}
-
-	answer, item := jobStartupAnswer(route.Path, p, ns)
-	if err == nil && answer == nil {
-		err = &identity.DeniedError{
-			Subject: p.Subject, Action: identity.ActionCallerRead, Object: identity.CallerObject(),
-		}
-	}
-
+	answer, err := h.decideJobStartup(ctx, r.Method, p, route)
 	if err != nil {
 		h.guard.Record(ctx, r, p, refusal.Denial{
 			Action: identity.ActionCallerRead, Object: identity.CallerObject(), Reason: refusal.ReasonFor(err),
@@ -97,11 +116,11 @@ func (h *Handler) serveJobStartup(w http.ResponseWriter, r *http.Request, p iden
 		return
 	}
 
-	w.Header().Set(identity.HeaderJobLimitItem, item)
+	w.Header().Set(identity.HeaderJobLimitItem, answer.item)
 
-	if grantID != "" {
-		w.Header().Set(access.HeaderDiscoveryGrant, grantID)
+	if answer.grantID != "" {
+		w.Header().Set(access.HeaderDiscoveryGrant, answer.grantID)
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, answer)
+	h.writeJSON(ctx, w, http.StatusOK, answer.body)
 }
