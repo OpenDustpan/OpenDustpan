@@ -104,6 +104,7 @@ var jobDeclarations = []apidesc.Declaration{
 	apidesc.Named[breakGlassBody]("JobBreakGlass"),
 	apidesc.Named[triggerResponse]("JobTrigger"),
 	apidesc.Named[deliveryResponse]("JobDelivery"),
+	apidesc.Named[cleanupResponse]("JobCleanup"),
 	apidesc.Named[closedResponse]("JobClosed"),
 }
 

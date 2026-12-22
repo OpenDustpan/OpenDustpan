@@ -69,6 +69,15 @@ func (f *sessionJobs) BeginStep(_ context.Context, _ job.PhaseClaim, name string
 	return f.failure["begin"]
 }
 
+func (f *sessionJobs) BeginCommit(context.Context, job.PhaseClaim, job.DeliveryIntent) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, "begin-commit")
+
+	return job.ErrInvalid
+}
+
 func (f *sessionJobs) EndStep(_ context.Context, c job.PhaseClaim, r job.StepRecord) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

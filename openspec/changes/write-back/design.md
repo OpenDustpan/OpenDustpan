@@ -22,6 +22,7 @@ Write-back is the executor that commits API config edits to the git host. It run
 
    - It reads the review request of the branch. A merged one ends the look: nothing changes on the Git host, the result is `kept` with the merge commit in the reason, and an audit entry names the merge commit.
    - It looks for the commit of the job on the branch, with its proof. An untrusted commit ends the look: the branch and the review request stay, because they are the evidence.
+   - An open review request that a different account opened, or that has a different target, ends the look. A person can open one from the branch, and it can hide the one of the job. The delete of the branch would close it, so the branch stays too.
    - When the commit of the job is there, it writes a comment that says why, and closes the open review request. A second comment is never written, because the comment has a marker.
    - It deletes the branch only when its head is the commit of the job, or the base commit. The adapter makes the branch at the base commit before it makes the commit, so a refused commit leaves a branch with nothing in it. A branch with another head stays. When a person replaced the history of the branch and the commit of the job is gone, the review request stays open too, because it shows the work of the person.
 

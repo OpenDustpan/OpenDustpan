@@ -13,9 +13,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
-// deliver stores a write-back job of unit with the delivery d that
-// delivered and waits for a state version.
-func deliver(t *testing.T, h Harness, f fixture, unit identity.Object, d job.Delivery) job.Job {
+// writeBack stores a write-back job of unit with the delivery d.
+func writeBack(t *testing.T, h Harness, f fixture, unit identity.Object, d job.Delivery) job.Job {
 	t.Helper()
 
 	j := newJob(unit, job.OperationApply, "")
@@ -24,13 +23,29 @@ func deliver(t *testing.T, h Harness, f fixture, unit identity.Object, d job.Del
 	j.Phases = j.Phases[:1]
 	j.Phases[0].Kind = job.PhaseDeliver
 
-	stored := create(t, h, f, j, dispatchOf(j))
+	return create(t, h, f, j, dispatchOf(j))
+}
+
+// claimedWriteBack stores a write-back job that an instance runs.
+func claimedWriteBack(t *testing.T, h Harness, f fixture, unit identity.Object, d job.Delivery) job.Job {
+	t.Helper()
+
+	stored := writeBack(t, h, f, unit, d)
 	claimOp(t, h, "instance-a", job.KindWriteBack, time.Minute)
-	stored = claimed(t, h, f, &stored, "instance-a")
+
+	return claimed(t, h, f, &stored, "instance-a")
+}
+
+// deliver stores a write-back job of unit with the delivery d that
+// delivered and waits for a state version.
+func deliver(t *testing.T, h Harness, f fixture, unit identity.Object, d job.Delivery) job.Job {
+	t.Helper()
+
+	stored := claimedWriteBack(t, h, f, unit, d)
 
 	branch, review := mainRef, ""
 	if d == job.DeliveryReviewRequest {
-		branch, review = "dustpan/"+string(j.ID), "https://forge.example/acme/infra/pull/7"
+		branch, review = "dustpan/"+string(stored.ID), "https://forge.example/acme/infra/pull/7"
 	}
 
 	done := change(&stored, job.EventDelivered)
@@ -76,6 +91,37 @@ func testCancelAwaitingState(t *testing.T, h Harness) {
 
 	if !followUp(t, h, j.ID, job.KindAbandon) {
 		t.Fatalf("cancel in awaiting-state started no %s operation", job.KindAbandon)
+	}
+}
+
+// testEndWithoutDelivery ends write-back jobs that recorded no delivery. The
+// executor can have made the branch before it stopped, so a job with a review
+// request that an instance claimed starts an abandon.
+func testEndWithoutDelivery(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	failed := claimedWriteBack(t, h, f, f.unit, job.DeliveryReviewRequest)
+	failed = apply(t, h, f, change(&failed, job.EventPhaseFailed))
+
+	canceled := claimedWriteBack(t, h, f, f.unit, job.DeliveryReviewRequest)
+	canceled = apply(t, h, f, change(&canceled, job.EventCancel))
+
+	if canceled.State != job.StateCanceling || !followUp(t, h, failed.ID, job.KindAbandon) {
+		t.Fatalf("canceled job = %s, want canceling; the failed job must start %s", canceled.State, job.KindAbandon)
+	}
+
+	canceled = apply(t, h, f, change(&canceled, job.EventRelease))
+	if canceled.State != job.StateCanceled || !followUp(t, h, canceled.ID, job.KindAbandon) {
+		t.Fatalf("released job = %s, want canceled with %s", canceled.State, job.KindAbandon)
+	}
+
+	pushed := claimedWriteBack(t, h, f, f.unit, job.DeliveryDirectPush)
+	pushed = apply(t, h, f, change(&pushed, job.EventPhaseFailed))
+
+	if followUp(t, h, pushed.ID, job.KindAbandon) {
+		t.Fatalf("a failed direct push started %s, want none", job.KindAbandon)
 	}
 }
 

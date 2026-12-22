@@ -320,12 +320,10 @@ func followUp(ctx context.Context, tx CloseTx, id job.ID, k durable.Kind) error 
 // to next starts, and false when it starts none.
 func followUpOf(next *job.Job, ev job.Event) (durable.Kind, bool) {
 	switch {
-	case next.Delivery == nil:
-		return "", false
-	case ev == job.EventDelivered && next.Delivery.Delivery == job.DeliveryReviewRequest &&
-		next.State == job.StateAwaitingState:
+	case ev == job.EventDelivered && next.Delivery != nil &&
+		next.Delivery.Delivery == job.DeliveryReviewRequest && next.State == job.StateAwaitingState:
 		return job.KindReviewWatch, true
-	case ev == job.EventCancel || ev == job.EventRejected || ev == job.EventExpire:
+	case next.NeedsAbandon():
 		return job.KindAbandon, true
 	default:
 		return "", false

@@ -167,6 +167,12 @@ func (f *fakeJobs) SetVerification(context.Context, job.ID, job.Verification, na
 	return errUnexpected
 }
 
+func (f *fakeJobs) SetCleanup(context.Context, job.ID, job.Cleanup, namespace.Fence, []audit.Entry) error {
+	f.note("SetCleanup")
+
+	return errUnexpected
+}
+
 func (f *fakeJobs) Orphans(context.Context, int) ([]job.Orphan, []job.DamagedRow, error) {
 	f.note("Orphans")
 
@@ -469,6 +475,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 		Trigger:        nil,
 		Delivery:       nil,
 		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
 		Verification:   job.VerificationNone,
 		IdempotencyKey: "key-1",
 		RequestHash:    "",
@@ -1198,6 +1206,51 @@ func jobDocumentWithMode(t *testing.T, mode job.CleanupMode) string {
 	}
 
 	return rec.Body.String()
+}
+
+// TestJobDocumentNamesTheCleanup checks the result of the cleanup of a write-back
+// job: it names the branch, and it is not there before the first result.
+func TestJobDocumentNamesTheCleanup(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC)
+
+	for name, tt := range map[string]struct {
+		cleanup *job.Cleanup
+		want    string
+	}{
+		"no result": {nil, ""},
+		"deleted": {
+			&job.Cleanup{State: job.CleanupDeleted, Reason: "", At: at},
+			`"cleanup":{"state":"deleted","branch":"dustpan/job-1","at":"2026-10-20T09:00:00Z"}`,
+		},
+		"kept": {
+			&job.Cleanup{State: job.CleanupKept, Reason: "a person pushed", At: at},
+			`"cleanup":{"state":"kept","branch":"dustpan/job-1","reason":"a person pushed","at":"2026-10-20T09:00:00Z"}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			j := runningJob(t, testJob)
+			j.Intent, j.Cleanup = &job.DeliveryIntent{
+				Branch:  "dustpan/job-1",
+				Changes: "digest-of-the-changes",
+			}, tt.cleanup
+
+			handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+			rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+			doc := rec.Body.String()
+
+			if rec.Code != http.StatusOK || !strings.Contains(doc, tt.want) || strings.Contains(doc, "digest-of") {
+				t.Fatalf("status = %d %s, want %s and no digest", rec.Code, doc, tt.want)
+			}
+
+			if tt.want == "" && strings.Contains(doc, `"cleanup"`) {
+				t.Fatalf("job document = %s, want no cleanup", doc)
+			}
+		})
+	}
 }
 
 type requesterIDs struct{}

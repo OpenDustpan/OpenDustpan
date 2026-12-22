@@ -377,6 +377,8 @@ func jobIn(s job.State, d *job.DeliveryResult) job.Job {
 		Trigger:        nil,
 		Delivery:       d,
 		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
 		Verification:   job.VerificationNone,
 		IdempotencyKey: "",
 		RequestHash:    "",

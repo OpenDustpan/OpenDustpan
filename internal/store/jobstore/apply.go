@@ -430,6 +430,43 @@ func (s *Store) SetVerification(ctx context.Context, id job.ID, v job.Verificati
 	})
 }
 
+// SetCleanup implements job.Store.
+func (s *Store) SetCleanup(ctx context.Context, id job.ID, c job.Cleanup, fence namespace.Fence,
+	e []audit.Entry,
+) error {
+	if err := checkEntries(e, fence); err != nil {
+		return err
+	}
+
+	return s.run.Write(ctx, fence, func(tx Tx) error {
+		j, err := loadJob(ctx, tx, id, fence.Namespace)
+		if err != nil {
+			return err
+		}
+
+		now, err := tx.Now(ctx)
+		if err != nil {
+			return err
+		}
+
+		now = nextUpdateAt(now, j.UpdatedAt)
+
+		changed, err := job.SetCleanupRecord(&j, c, now)
+		if err != nil || !changed {
+			return err
+		}
+
+		prev := j.Version
+		j.Version, j.UpdatedAt = prev+1, now
+
+		if err := update(ctx, tx, &j, prev); err != nil {
+			return err
+		}
+
+		return tx.AppendAudit(ctx, e)
+	})
+}
+
 // setVerificationIn records v as the verification of the closed job id, and
 // reports whether it changed the job.
 func setVerificationIn(

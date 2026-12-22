@@ -766,6 +766,44 @@ func (m *memDB) SetVerification(_ context.Context, id job.ID, v job.Verification
 	return nil
 }
 
+// SetCleanup implements job.Store.
+func (m *memDB) SetCleanup(_ context.Context, id job.ID, c job.Cleanup, fence namespace.Fence,
+	e []audit.Entry,
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.checkFence(fence); err != nil {
+		return err
+	}
+
+	j, ok := m.lookup(id)
+	if !ok || j.Spec.Unit.Namespace() != fence.Namespace {
+		return job.ErrNotFound
+	}
+
+	if err := checkNamespace(fence.Namespace, fence, e); err != nil {
+		return err
+	}
+
+	next := copyJob(j)
+
+	changed, err := job.SetCleanupRecord(&next, c, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("set cleanup: %w", err)
+	}
+
+	if !changed {
+		return nil
+	}
+
+	next.Version++
+	m.jobs[id] = &next
+	m.audit[next.Spec.Unit.Namespace()] = append(m.audit[next.Spec.Unit.Namespace()], e...)
+
+	return nil
+}
+
 // Orphans implements job.Store.
 func (m *memDB) Orphans(ctx context.Context, limit int) ([]job.Orphan, []job.DamagedRow, error) {
 	if limit <= 0 {
@@ -1462,12 +1500,10 @@ func (m *memDB) afterChange(ctx context.Context, cur, next *job.Job, ev job.Even
 // to next starts, and false when it starts none.
 func followUpOf(next *job.Job, ev job.Event) (durable.Kind, bool) {
 	switch {
-	case next.Delivery == nil:
-		return "", false
-	case ev == job.EventDelivered && next.Delivery.Delivery == job.DeliveryReviewRequest &&
-		next.State == job.StateAwaitingState:
+	case ev == job.EventDelivered && next.Delivery != nil &&
+		next.Delivery.Delivery == job.DeliveryReviewRequest && next.State == job.StateAwaitingState:
 		return job.KindReviewWatch, true
-	case ev == job.EventCancel || ev == job.EventRejected || ev == job.EventExpire:
+	case next.NeedsAbandon():
 		return job.KindAbandon, true
 	default:
 		return "", false
