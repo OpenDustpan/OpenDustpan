@@ -142,6 +142,9 @@ func (s stepIdentity) pulumiFiles(sDir, home, server, token string) (string, err
 		return "", fmt.Errorf("write %s: %w", name, err)
 	}
 
+	// Defense in depth: the child that writes the file checks it too. The check
+	// here stays so that a swap after the write cannot give the step a file of
+	// another user.
 	if err = s.checkStepFile(sDir, dir, name); err != nil {
 		return "", fmt.Errorf("check %s: %w", name, err)
 	}

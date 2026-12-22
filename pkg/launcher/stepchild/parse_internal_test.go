@@ -50,7 +50,8 @@ func TestParseRefusesOneBadArgument(t *testing.T) {
 // TestOpenOwnedRefusesALink checks that a directory that a step moved and
 // replaced with a link is refused, and a directory of another user.
 //
-// Removal test: open the directory with openRoot.
+// Removal test: open the directory with openRoot, or remove the check of
+// os.SameFile from openSame.
 func TestOpenOwnedRefusesALink(t *testing.T) {
 	t.Parallel()
 
@@ -62,8 +63,18 @@ func TestOpenOwnedRefusesALink(t *testing.T) {
 	for name, call := range map[string]func() error{
 		"home of the helper":  func() error { return LinkHelper(link, testProgram(t)) },
 		"home of the plugins": func() error { return LinkPluginCache(dir, link) },
-		"open":                func() error { _, err := openOwned(link, os.Geteuid()); return err },
-		"another user":        func() error { _, err := openOwned(dir, os.Geteuid()+1); return err },
+		"another directory": func() error {
+			info, err := os.Stat(t.TempDir())
+			if err != nil {
+				t.Fatalf("stat: %v", err)
+			}
+
+			_, err = openSame(dir, info)
+
+			return err
+		},
+		"open":         func() error { _, err := openOwned(link, os.Geteuid()); return err },
+		"another user": func() error { _, err := openOwned(dir, os.Geteuid()+1); return err },
 	} {
 		if err := call(); err == nil {
 			t.Errorf("%s: no error", name)
@@ -144,5 +155,28 @@ func TestReplaceable(t *testing.T) {
 		if got := replaceable(info, tt.uid, tt.writable); got != tt.want {
 			t.Errorf("%s: replaceable = %t, want %t", name, got, tt.want)
 		}
+	}
+}
+
+// TestOpenLockedRefusesALink checks that the unlock of a directory does not
+// follow a link and changes no mode behind it.
+//
+// Removal test: remove the check of the type from openLocked.
+func TestOpenLockedRefusesALink(t *testing.T) {
+	t.Parallel()
+
+	const mode = 0o500
+
+	dir, link := t.TempDir(), filepath.Join(t.TempDir(), "s-0")
+	if err := errors.Join(os.Chmod(dir, mode), os.Symlink(dir, link)); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+
+	if _, err := openLocked(link); !errors.Is(err, ErrNotDirectory) {
+		t.Errorf("openLocked = %v, want ErrNotDirectory", err)
+	}
+
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != mode {
+		t.Errorf("the directory behind the link = %v, %v, want the mode %o", info, err, mode)
 	}
 }

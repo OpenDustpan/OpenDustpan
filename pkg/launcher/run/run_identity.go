@@ -139,26 +139,54 @@ func (r *phaseRun) beginStepDir(i int) error {
 		return err
 	}
 
-	if err := r.identity.mkdir(r.stepRootDir, name); err != nil {
+	err = r.identity.mkdir(r.stepRootDir, name)
+	if err != nil {
 		return err
 	}
 
-	r.stepDirPath = filepath.Join(r.stepRoot, name)
+	info, err := r.stepRootDir.Lstat(name)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrStepOwner, err)
+	}
+
+	r.stepDirPath, r.stepDirInfo = filepath.Join(r.stepRoot, name), info
 
 	return nil
 }
 
 // endStepDir removes the directory of the step with the index i. A failed
-// removal starts no later step.
+// removal starts no later step. A step can move its directory, so the removal
+// fails also when the directory at the name is not the one that the launcher
+// made: the files of the step are in another place then.
 func (r *phaseRun) endStepDir(i int) error {
-	r.stepDirPath = ""
+	made := r.stepDirInfo
+	r.stepDirPath, r.stepDirInfo = "", nil
 
 	name, err := stepDirName(i)
 	if err != nil {
 		return err
 	}
 
+	if err = checkSameDir(r.stepRootDir, name, made); err != nil {
+		// What is at the name now goes all the same.
+		return errors.Join(err, r.identity.remove(r.stepRootDir, name))
+	}
+
 	return r.identity.remove(r.stepRootDir, name)
+}
+
+// checkSameDir checks that the entry name of root is the directory made.
+func checkSameDir(root *os.Root, name string, made os.FileInfo) error {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return fmt.Errorf("%w: the step moved its directory: %w", ErrStepDirRemove, err)
+	}
+
+	if made == nil || !os.SameFile(made, info) {
+		return fmt.Errorf("%w: the step replaced its directory", ErrStepDirRemove)
+	}
+
+	return nil
 }
 
 // processOwner returns the user and the group of the launcher process.
