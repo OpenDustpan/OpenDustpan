@@ -151,19 +151,20 @@ func (m *mem) dropAttachments(o identity.Object) {
 	m.entries[o.Namespace()] = append(m.entries[o.Namespace()], e)
 }
 
-// attachedTo names the objects that hold an attachment of the profile id.
-func (m *mem) attachedTo(id profile.ID) []string {
-	var out []string
+// attachedTo returns the first objects that hold an attachment of the profile
+// id, and the number of its attachments.
+func (m *mem) attachedTo(id profile.ID) ([]identity.Object, int) {
+	var out []identity.Object
 
 	for _, a := range m.attachments {
 		if a.Profile() == id {
-			out = append(out, a.Object().String())
+			out = append(out, a.Object())
 		}
 	}
 
-	slices.Sort(out)
+	slices.SortFunc(out, func(x, y identity.Object) int { return cmp.Compare(x.String(), y.String()) })
 
-	return out
+	return out[:min(len(out), profile.MaxNamedAttached)], len(out)
 }
 
 // liveObject reports whether o is live under its name and its stable ID.

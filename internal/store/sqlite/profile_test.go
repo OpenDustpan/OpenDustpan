@@ -27,7 +27,7 @@ func TestProfileConformance(t *testing.T) {
 			Profiles: s.Profiles(), Namespaces: s, Audit: s, Records: s.Idempotency(wrapper),
 			Sessions: s.ProfileSessions(), Keys: s,
 			Attachments: nil, NewUnit: nil, MoveUnit: nil, RemoveUnit: nil, PurgeUnit: nil, RemakeCollection: nil,
-			InsertAttachmentRow: nil,
+			InsertAttachmentRow: nil, RunStatement: nil, DropAttachmentChecks: nil,
 			Remnants: func(t *testing.T, ns namespace.Name, id profile.ID) int {
 				t.Helper()
 

@@ -97,17 +97,18 @@ func checkProfileDeletable(
 		return fmt.Errorf("select profile referrers: %w", err)
 	}
 
-	attached, err := attachedObjects(ctx, q, ns, nsID, row.ID)
+	attached, count, err := attachedObjects(ctx, q, ns, nsID, row.ID)
 	if err != nil {
 		return err
 	}
 
-	if len(refs) == 0 && len(attached) == 0 {
+	if len(refs) == 0 && count == 0 {
 		return nil
 	}
 
 	inUse := &profile.InUseError{
 		Profile: profile.Name(row.Name), Referrers: make([]profile.Referrer, 0, len(refs)), Attached: attached,
+		AttachedCount: count,
 	}
 	for _, r := range refs {
 		inUse.Referrers = append(inUse.Referrers,
@@ -364,6 +365,11 @@ func (p *Profiles) Purge(
 
 		if row.PurgeAfterMs > dueBy.UnixMilli() {
 			return fmt.Errorf("%w: the recovery window of %s has not ended", profile.ErrNotFound, at.ID)
+		}
+
+		// inAuditedTx refused an empty list of entries.
+		if err := deleteProfileAttachments(ctx, q, nsID, at.ID, e[len(e)-1]); err != nil {
+			return err
 		}
 
 		return purgeProfileRows(ctx, q, profilePurge{nsID: nsID, ns: at.Namespace, id: at.ID, dueBy: dueBy})

@@ -1,12 +1,57 @@
 ## ADDED Requirements
 
 ### Requirement: A job fixes its profiles at start
-The server SHALL store in the job each attached profile and each profile that it reads, by stable ID and revision. A later change of an attachment, a tag or a profile MUST NOT change the job.
+The server SHALL store in the job each attached profile and each profile that it reads, by stable ID and revision. A later change of an attachment, a tag or a profile MUST NOT change the job, except a retraction of a revision that it fixed, which stops the next open.
 
 #### Scenario: New revision after the start
 - **WHEN** a person saves a new revision after a job started
 - **THEN** each phase of that job reads the old revision
 - **AND** the next job reads the new revision
+
+#### Scenario: Detach during a job
+- **WHEN** a person detaches the profile, or re-authorizes the attachment, after a job started
+- **THEN** the job keeps its profile and the authority that it fixed
+- **AND** the next job uses the new state
+
+#### Scenario: Import with a tag that moves
+- **WHEN** an attached profile imports `aws/prod@stable` and the tag moves after the start
+- **THEN** each phase of the job reads the revision that the tag named at the start
+
+#### Scenario: Import that was made again
+- **WHEN** the name of an import now belongs to another profile than at the save
+- **THEN** the start fails and names the reference
+- **AND** no job exists
+
+### Requirement: Attachments merge as imports do
+The server SHALL merge the values and the exports of the attached profiles in merge order, each computed in the tree of its own profile. A narrower attachment MUST NOT replace or remove a final value of a wider one.
+
+#### Scenario: Same variable in two attachments
+- **WHEN** the namespace and the unit attach profiles that both export the variable `REGION`
+- **THEN** the tool gets the value of the unit
+
+#### Scenario: Final value
+- **WHEN** the profile of the unit replaces a final value of the profile of the namespace
+- **THEN** the start fails with `profile.final` and names the path and both profiles
+
+#### Scenario: One profile on two paths
+- **WHEN** the namespace attaches a profile with a final value, and the profile of the unit imports the same revision of it
+- **THEN** the job starts
+
+#### Scenario: One variable from two files
+- **WHEN** two attached profiles export files with different names and one variable
+- **THEN** the start fails and names the variable and both files
+
+#### Scenario: Import that is not merged
+- **WHEN** an attached profile has an import with `merge: false`
+- **THEN** the start fails with `profile.reference` and names the import
+
+### Requirement: Another repository opens no profile
+The server SHALL refuse the start of a job whose unit has an attachment and whose connection or repository is not that of the settings of the unit, with `job.secrets-withheld`.
+
+#### Scenario: Location in another repository
+- **WHEN** a caller starts a plan with a `location` in another repository, on a branch with the name of a protected branch
+- **THEN** the server answers 409 `job.secrets-withheld` and names the repository
+- **AND** no job exists
 
 ### Requirement: An unprotected ref opens no profile
 The server SHALL refuse the start of a job whose unit has an attachment and whose ref is not a protected branch, with `job.secrets-withheld`. A start by commit hash is not a protected branch.
@@ -23,6 +68,14 @@ The server SHALL check at the job start and at each tool step that the authority
 - **WHEN** the authority loses `profile:open` before a tool step
 - **THEN** the credentials request fails, the tool does not start and the step names the attachment
 
+#### Scenario: Revision retracted during a job
+- **WHEN** a person retracts a revision that a running job fixed
+- **THEN** the next credentials request of the job fails and names the profile and the revision
+
+#### Scenario: Audit entry fails
+- **WHEN** the server cannot write the audit entry of a job open
+- **THEN** the request fails and answers no token and no value
+
 ### Requirement: The tool step gets the exports of its profiles
 The server SHALL answer `exports.files`, `exports.variables` and, for OpenTofu, `exports.opentofu` only to a step of the role `tool` of the live phase. A secret in `exports.variables` and a value marked never store in `exports.opentofu` MUST be refused.
 
@@ -30,13 +83,33 @@ The server SHALL answer `exports.files`, `exports.variables` and, for OpenTofu, 
 - **WHEN** a plan job of a workspace with an attached profile runs on a runner
 - **THEN** OpenTofu reads the variable, the file and the value of the profile
 
+#### Scenario: Variable that changes the tool
+- **WHEN** `exports.variables` holds `LD_PRELOAD`, `TF_CLI_ARGS` or `GIT_CONFIG_COUNT`
+- **THEN** the start fails and names the variable
+
+#### Scenario: Variable that the step sets
+- **WHEN** a custom step sets a variable that the profile exports too
+- **THEN** the step fails before its process starts and names the variable
+
 #### Scenario: Hook step
 - **WHEN** a step of the role `hook` asks for its credentials
 - **THEN** the server refuses the request and the step gets no value of a profile
 
 ### Requirement: No log holds a secret of a profile
-The launcher SHALL mask each secret of the profile before it writes a file or starts the tool.
+The launcher SHALL mask each secret that feeds a file or a value of the profile before it writes a file or starts the tool. The server MUST refuse an open whose secrets the masker cannot hold or hide.
 
 #### Scenario: Tool prints a secret
 - **WHEN** the tool prints a secret of the profile
 - **THEN** the job log shows `[masked]` in its place
+
+#### Scenario: Secret inside a file
+- **WHEN** a file of the profile holds a secret between other text, and the tool prints one line of the file
+- **THEN** the job log shows `[masked]` in place of the secret
+
+#### Scenario: Secret below a computed map
+- **WHEN** `values.db` is the result of an expression that reads a map with a secret, and `exports.variables` reads `values.db.password`
+- **THEN** the start fails with `profile.secret-variable` and names the variable
+
+#### Scenario: Secret of three characters
+- **WHEN** a secret of 1 to 3 bytes feeds an export
+- **THEN** the open fails and names the path

@@ -2032,6 +2032,25 @@ func (q *Queries) CountPrincipalsWithSubjectPrefix(ctx context.Context, prefix i
 	return count, err
 }
 
+const countProfileAttachmentsOfProfile = `-- name: CountProfileAttachmentsOfProfile :one
+SELECT COUNT(*)
+FROM profile_attachments
+WHERE namespace_id = ?1 AND profile_id = ?2
+`
+
+type CountProfileAttachmentsOfProfileParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The number of attachments of one profile.
+func (q *Queries) CountProfileAttachmentsOfProfile(ctx context.Context, arg CountProfileAttachmentsOfProfileParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countProfileAttachmentsOfProfile, arg.NamespaceID, arg.ProfileID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countProfileTags = `-- name: CountProfileTags :one
 SELECT COUNT(*)
 FROM profile_tags
@@ -5192,6 +5211,41 @@ type DeleteProfileAttachmentsOfObjectParams struct {
 // when the object goes for good.
 func (q *Queries) DeleteProfileAttachmentsOfObject(ctx context.Context, arg DeleteProfileAttachmentsOfObjectParams) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, deleteProfileAttachmentsOfObject, arg.Namespace, arg.ObjectKind, arg.ObjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deleteProfileAttachmentsOfProfile = `-- name: DeleteProfileAttachmentsOfProfile :many
+DELETE FROM profile_attachments
+WHERE namespace_id = ?1 AND profile_id = ?2
+RETURNING id
+`
+
+type DeleteProfileAttachmentsOfProfileParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// Removes the attachments of a deleted profile before its purge.
+func (q *Queries) DeleteProfileAttachmentsOfProfile(ctx context.Context, arg DeleteProfileAttachmentsOfProfileParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, deleteProfileAttachmentsOfProfile, arg.NamespaceID, arg.ProfileID)
 	if err != nil {
 		return nil, err
 	}
@@ -10959,6 +11013,26 @@ func (q *Queries) GetProfileAttachment(ctx context.Context, arg GetProfileAttach
 		&i.CollectionName,
 	)
 	return i, err
+}
+
+const getProfileAttachmentVersion = `-- name: GetProfileAttachmentVersion :one
+SELECT version
+FROM profile_attachments
+WHERE namespace_id = ?1 AND id = ?2
+`
+
+type GetProfileAttachmentVersionParams struct {
+	NamespaceID string
+	ID          string
+}
+
+// The version of one attachment, with no other column: a detach reads it from a
+// row that does not decode.
+func (q *Queries) GetProfileAttachmentVersion(ctx context.Context, arg GetProfileAttachmentVersionParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getProfileAttachmentVersion, arg.NamespaceID, arg.ID)
+	var version int64
+	err := row.Scan(&version)
+	return version, err
 }
 
 const getProfileOpenSession = `-- name: GetProfileOpenSession :one
@@ -23068,11 +23142,13 @@ LEFT JOIN inventory_deleted AS d ON a.object_kind = 'unit' AND d.namespace = n.n
 LEFT JOIN collections AS c ON a.object_kind = 'collection' AND c.namespace = n.name AND c.id = a.object_id
 WHERE a.namespace_id = ?1 AND a.profile_id = ?2
 ORDER BY a.id
+LIMIT ?3
 `
 
 type ListProfileAttachmentsOfProfileParams struct {
 	NamespaceID string
 	ProfileID   string
+	PageLimit   int64
 }
 
 type ListProfileAttachmentsOfProfileRow struct {
@@ -23091,9 +23167,9 @@ type ListProfileAttachmentsOfProfileRow struct {
 	CollectionName string
 }
 
-// Each attachment of one profile, ordered by ID.
+// The first attachments of one profile, ordered by ID.
 func (q *Queries) ListProfileAttachmentsOfProfile(ctx context.Context, arg ListProfileAttachmentsOfProfileParams) ([]ListProfileAttachmentsOfProfileRow, error) {
-	rows, err := q.db.QueryContext(ctx, listProfileAttachmentsOfProfile, arg.NamespaceID, arg.ProfileID)
+	rows, err := q.db.QueryContext(ctx, listProfileAttachmentsOfProfile, arg.NamespaceID, arg.ProfileID, arg.PageLimit)
 	if err != nil {
 		return nil, err
 	}

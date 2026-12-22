@@ -1883,6 +1883,7 @@ const pkg/profile.MaxImports untyped int = 32
 const pkg/profile.MaxIssuerURLBytes untyped int = 2048
 const pkg/profile.MaxLabels untyped int = 32
 const pkg/profile.MaxLeaves untyped int = 4096
+const pkg/profile.MaxNamedAttached untyped int = 10
 const pkg/profile.MaxOpenDepth untyped int = 16
 const pkg/profile.MaxOpenRevisions untyped int = 64
 const pkg/profile.MaxProfiles untyped int = 1000
@@ -7253,7 +7254,7 @@ type pkg/profile.ExpiredCursor struct{PurgeAfter time.Time; Namespace pkg/namesp
 type pkg/profile.Exports map[string]any
 type pkg/profile.Filter struct{Namespace pkg/namespace.Name; Folder string; After pkg/profile.Name; Limit int}
 type pkg/profile.ID string
-type pkg/profile.InUseError struct{Profile pkg/profile.Name; Referrers []pkg/profile.Referrer; Attached []string}
+type pkg/profile.InUseError struct{Profile pkg/profile.Name; Referrers []pkg/profile.Referrer; Attached []pkg/identity.Object; AttachedCount int}
 type pkg/profile.Issuer interface{Adapter(ctx context.Context, o pkg/profile.OpenContext, block string, aud string, body []byte) (pkg/profile.Token, error); Login(ctx context.Context, o pkg/profile.OpenContext, block string, aud string, lifetime time.Duration) (pkg/profile.Token, error)}
 type pkg/profile.IssuerSettings struct{UpdatedAt time.Time; CopyCheck *pkg/profile.CopyCheck; Namespace pkg/namespace.Name; IssuerURL string; UpdatedBy string; SubjectTemplate []string; Version int64; AllowBlockSubjects bool; IncludeActorName bool}
 type pkg/profile.IssuerSettingsStore interface{GetIssuerSettings(ctx context.Context, ns pkg/namespace.Name) (pkg/profile.IssuerSettings, error); IssuerURLs(ctx context.Context) ([]string, error); PutIssuerSettings(ctx context.Context, s pkg/profile.IssuerSettings, ifVersion int64, f pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.IssuerSettings, error); RecordCopyCheck(ctx context.Context, ns pkg/namespace.Name, c pkg/profile.CopyCheck, f pkg/namespace.Fence, e []pkg/audit.Entry) error}
@@ -7322,7 +7323,7 @@ type pkg/profile/profiletest.Expect struct{Now time.Time; Issuer string; Audienc
 type pkg/profile/profiletest.Factory func(t *testing.T) pkg/profile/profiletest.Store
 type pkg/profile/profiletest.IssuerFactory func(t *testing.T) pkg/profile/profiletest.IssuerStore
 type pkg/profile/profiletest.IssuerStore struct{Issuer pkg/profile.IssuerStore; Namespaces pkg/namespace.Store}
-type pkg/profile/profiletest.Store struct{Profiles pkg/profile.Store; Namespaces pkg/namespace.Store; Audit pkg/audit.Store; Records pkg/idempotency.Store; Sessions pkg/profile.Sessions; Attachments pkg/profile.Attachments; NewUnit func(t *testing.T, ns pkg/namespace.Name, name string, collection string) (unit pkg/identity.Object, coll pkg/identity.Object); MoveUnit func(t *testing.T, unit pkg/identity.Object, from pkg/identity.Object, to string) pkg/identity.Object; RemoveUnit func(t *testing.T, unit pkg/identity.Object); PurgeUnit func(t *testing.T, unit pkg/identity.Object); RemakeCollection func(t *testing.T, ns pkg/namespace.Name, name string) pkg/identity.Object; InsertAttachmentRow func(t *testing.T, ns pkg/namespace.Name, columns map[string]any) error; Keys pkg/secret.KeyStore; Remnants func(t *testing.T, ns pkg/namespace.Name, id pkg/profile.ID) int; RenameTag func(t *testing.T, id pkg/profile.ID, from string, to string); SetStoredLabel func(t *testing.T, id pkg/profile.ID, key string, newKey string, newValue string); LabelCollation func(t *testing.T)}
+type pkg/profile/profiletest.Store struct{Profiles pkg/profile.Store; Namespaces pkg/namespace.Store; Audit pkg/audit.Store; Records pkg/idempotency.Store; Sessions pkg/profile.Sessions; Attachments pkg/profile.Attachments; NewUnit func(t *testing.T, ns pkg/namespace.Name, name string, collection string) (unit pkg/identity.Object, coll pkg/identity.Object); MoveUnit func(t *testing.T, unit pkg/identity.Object, from pkg/identity.Object, to string) pkg/identity.Object; RemoveUnit func(t *testing.T, unit pkg/identity.Object); PurgeUnit func(t *testing.T, unit pkg/identity.Object); RemakeCollection func(t *testing.T, ns pkg/namespace.Name, name string) pkg/identity.Object; InsertAttachmentRow func(t *testing.T, ns pkg/namespace.Name, columns map[string]any) error; RunStatement func(t *testing.T, statement string) error; DropAttachmentChecks func(t *testing.T); Keys pkg/secret.KeyStore; Remnants func(t *testing.T, ns pkg/namespace.Name, id pkg/profile.ID) int; RenameTag func(t *testing.T, id pkg/profile.ID, from string, to string); SetStoredLabel func(t *testing.T, id pkg/profile.ID, key string, newKey string, newValue string); LabelCollation func(t *testing.T)}
 type pkg/profile/provider.Adapters struct{Providers []pkg/profile/provider.Provider; Rotators []pkg/profile/provider.Rotator}
 type pkg/profile/provider.Block struct{Name string; Use string; Inputs pkg/profile/provider.Value; Login string; Timeout time.Duration}
 type pkg/profile/provider.BlockError struct{Err error; Block string; Use string; Message string}

@@ -68,5 +68,19 @@ func withAttachments(s *sqlite.Store, out profiletest.Store) profiletest.Store {
 		)
 	}
 
+	out.RunStatement = func(t *testing.T, statement string) error {
+		t.Helper()
+
+		return s.ExecForTest(t.Context(), statement)
+	}
+	out.DropAttachmentChecks = func(t *testing.T) {
+		t.Helper()
+
+		err := s.ExecForTest(t.Context(), `PRAGMA ignore_check_constraints = ON`)
+		if err != nil {
+			t.Fatalf("drop the checks: %v", err)
+		}
+	}
+
 	return out
 }

@@ -131,17 +131,17 @@ func TestGetQueryGuards(t *testing.T) {
 	s := openInternalTemplated(t)
 	ports := profiletest.Store{
 		Attachments: nil, NewUnit: nil, MoveUnit: nil, RemoveUnit: nil, PurgeUnit: nil, RemakeCollection: nil,
-		InsertAttachmentRow: nil,
-		Profiles:            s.Profiles(),
-		Namespaces:          s,
-		Audit:               s,
-		Records:             nil,
-		Sessions:            s.ProfileSessions(),
-		Keys:                nil,
-		Remnants:            nil,
-		RenameTag:           nil,
-		SetStoredLabel:      nil,
-		LabelCollation:      nil,
+		InsertAttachmentRow: nil, RunStatement: nil, DropAttachmentChecks: nil,
+		Profiles:       s.Profiles(),
+		Namespaces:     s,
+		Audit:          s,
+		Records:        nil,
+		Sessions:       s.ProfileSessions(),
+		Keys:           nil,
+		Remnants:       nil,
+		RenameTag:      nil,
+		SetStoredLabel: nil,
+		LabelCollation: nil,
 	}
 	id := profiletest.SeedOpenSession(t, ports, "acme")
 	other := profiletest.SeedOpenSession(t, ports, "globex")

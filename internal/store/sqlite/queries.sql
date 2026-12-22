@@ -4921,6 +4921,12 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id
 ORDER BY number DESC
 LIMIT sqlc.arg(page_limit);
 
+-- name: CountProfileAttachmentsOfProfile :one
+-- The number of attachments of one profile.
+SELECT COUNT(*)
+FROM profile_attachments
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id);
+
 -- name: DeleteProfileAttachment :execrows
 DELETE FROM profile_attachments
 WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND version = sqlc.arg(version);
@@ -4931,6 +4937,12 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND version = 
 DELETE FROM profile_attachments
 WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
     AND object_kind = sqlc.arg(object_kind) AND object_id = sqlc.arg(object_id)
+RETURNING id;
+
+-- name: DeleteProfileAttachmentsOfProfile :many
+-- Removes the attachments of a deleted profile before its purge.
+DELETE FROM profile_attachments
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id)
 RETURNING id;
 
 -- name: GetProfileAttachment :one
@@ -4947,6 +4959,13 @@ LEFT JOIN inventory AS u ON a.object_kind = 'unit' AND u.namespace = n.name AND 
 LEFT JOIN inventory_deleted AS d ON a.object_kind = 'unit' AND d.namespace = n.name AND d.unit_id = a.object_id
 LEFT JOIN collections AS c ON a.object_kind = 'collection' AND c.namespace = n.name AND c.id = a.object_id
 WHERE a.namespace_id = sqlc.arg(namespace_id) AND a.id = sqlc.arg(id);
+
+-- name: GetProfileAttachmentVersion :one
+-- The version of one attachment, with no other column: a detach reads it from a
+-- row that does not decode.
+SELECT version
+FROM profile_attachments
+WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id);
 
 -- name: InsertProfileAttachment :exec
 INSERT INTO profile_attachments (
@@ -5003,7 +5022,7 @@ WHERE a.namespace_id = sqlc.arg(namespace_id)
 ORDER BY CASE a.object_kind WHEN 'namespace' THEN 1 WHEN 'collection' THEN 2 ELSE 3 END, a.position;
 
 -- name: ListProfileAttachmentsOfProfile :many
--- Each attachment of one profile, ordered by ID.
+-- The first attachments of one profile, ordered by ID.
 SELECT a.id, a.profile_id, a.object_kind, a.object_id, a.tag, a.position, a.authority_id, a.created_by,
     a.created_at_ms, a.version,
     CAST(COALESCE(u.tool, d.tool, '') AS TEXT) AS unit_tool,
@@ -5015,7 +5034,8 @@ LEFT JOIN inventory AS u ON a.object_kind = 'unit' AND u.namespace = n.name AND 
 LEFT JOIN inventory_deleted AS d ON a.object_kind = 'unit' AND d.namespace = n.name AND d.unit_id = a.object_id
 LEFT JOIN collections AS c ON a.object_kind = 'collection' AND c.namespace = n.name AND c.id = a.object_id
 WHERE a.namespace_id = sqlc.arg(namespace_id) AND a.profile_id = sqlc.arg(profile_id)
-ORDER BY a.id;
+ORDER BY a.id
+LIMIT sqlc.arg(page_limit);
 
 -- name: ListProfileAttachmentSlots :many
 -- The profile and the position of each attachment that one object holds.

@@ -68,5 +68,22 @@ func withAttachments(s *postgres.Store, out profiletest.Store) profiletest.Store
 		)
 	}
 
+	out.RunStatement = func(t *testing.T, statement string) error {
+		t.Helper()
+
+		return s.ExecForTest(t.Context(), statement)
+	}
+	out.DropAttachmentChecks = func(t *testing.T) {
+		t.Helper()
+
+		err := s.ExecForTest(
+			t.Context(),
+			`ALTER TABLE profile_attachments DROP CONSTRAINT profile_attachments_id_check`,
+		)
+		if err != nil {
+			t.Fatalf("drop the checks: %v", err)
+		}
+	}
+
 	return out
 }

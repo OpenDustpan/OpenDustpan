@@ -30,9 +30,10 @@ func newLifecycleFixture(t *testing.T, retention time.Duration, wrap func(*mem) 
 	svc, err := profile.NewService(profile.Config{
 		Store: store, Namespaces: memNamespaces{m: f.m}, Sealer: scopedSealer{}, Audit: memAudit{m: f.m},
 		Authorizer: grants{
-			"writer":  {read, write},
-			"reader":  {read},
-			"manager": {read, manage},
+			"writer":   {read, write},
+			"reader":   {read},
+			"manager":  {read, manage},
+			"operator": {manage, identity.ActionUnitRead},
 		},
 		Sessions: memSessions{m: f.m}, Evaluator: stubEvaluator{}, Notifier: nil, Now: lifecycleNow, Logger: nil,
 		Retention: retention,
@@ -264,6 +265,59 @@ func TestDeleteInUseNamesEachReferrer(t *testing.T) {
 		"remove each read, then delete the profile"
 	if inUse.Error() != want {
 		t.Errorf("message = %q, want %q", inUse.Error(), want)
+	}
+}
+
+// attachedStore refuses each delete of a profile with a list of objects.
+type attachedStore struct {
+	*mem
+
+	objects []identity.Object
+}
+
+func (s attachedStore) Delete(
+	context.Context, profile.Deletion, namespace.Fence, []audit.Entry,
+) error {
+	return &profile.InUseError{
+		Profile: "aws-prod", Referrers: nil, Attached: s.objects, AttachedCount: len(s.objects),
+	}
+}
+
+// TestDeleteNamesReadableObjectsOnly proves that a refused delete names no
+// object that the caller may not read. It still counts each attachment.
+func TestDeleteNamesReadableObjectsOnly(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "network")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	objects := []identity.Object{
+		identity.NamespaceObject("acme"), identity.CollectionObject("acme", "payments"), unit,
+	}
+
+	for caller, want := range map[string]string{
+		"manager": "profile aws-prod is in use: it has 3 attachments: detach each one, then delete the profile",
+		"operator": "profile aws-prod is in use: it has 3 attachments, for example on " + unit.String() +
+			": detach each one, then delete the profile",
+	} {
+		t.Run(caller, func(t *testing.T) {
+			t.Parallel()
+
+			f := newLifecycleFixture(
+				t,
+				0,
+				func(m *mem) profile.Store { return attachedStore{mem: m, objects: objects} },
+			)
+			p := f.create(t)
+
+			err := f.svc.Delete(t.Context(), actor(caller), f.target(profile.RefByID(p.ID)),
+				profile.Removal{IfLatest: 0, Reason: ""})
+			if !errors.Is(err, profile.ErrInUse) || err.Error() != want {
+				t.Errorf("Delete error = %v, want %q", err, want)
+			}
+		})
 	}
 }
 

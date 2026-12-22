@@ -38,7 +38,7 @@ type ProfileAttachmentRow struct {
 func ProfileAttachmentFromRow(ns namespace.Name, r ProfileAttachmentRow) (profile.Attachment, error) {
 	object, err := attachmentObject(ns, r)
 	if err != nil {
-		return profile.Attachment{}, fmt.Errorf("stored attachment %q: %w", r.ID, err)
+		return profile.Attachment{}, fmt.Errorf("stored attachment %q, version %d: %w", r.ID, r.Version, err)
 	}
 
 	// Defense in depth: the CHECK constraints of the table refuse a row of the
@@ -50,10 +50,56 @@ func ProfileAttachmentFromRow(ns namespace.Name, r ProfileAttachmentRow) (profil
 		CreatedAt: FromMillis(r.CreatedAtMs), Version: int(r.Version),
 	})
 	if err != nil {
-		return profile.Attachment{}, fmt.Errorf("stored attachment %q: %w", r.ID, err)
+		return profile.Attachment{}, fmt.Errorf("stored attachment %q, version %d: %w", r.ID, r.Version, err)
 	}
 
 	return a, nil
+}
+
+// ProfileAttachmentsFromRows decodes the rows of a list with convert. A row that
+// fails its checks fails the list.
+func ProfileAttachmentsFromRows[R any](
+	ns namespace.Name, rows []R, convert func(R) ProfileAttachmentRow,
+) ([]profile.Attachment, error) {
+	out := make([]profile.Attachment, 0, len(rows))
+	seen := make(map[profile.AttachmentID]bool, len(rows))
+
+	for i := range rows {
+		a, err := ProfileAttachmentFromRow(ns, convert(rows[i]))
+		if err != nil {
+			return nil, err
+		}
+
+		// Defense in depth: a stable ID names one unit, so the joins of the
+		// query give one row for each attachment. This check stays so that two
+		// units with one ID, for example from a restored backup, fail closed.
+		if seen[a.ID()] {
+			return nil, fmt.Errorf("%w: stored attachment %q names more than one object", profile.ErrInvalid, a.ID())
+		}
+
+		seen[a.ID()] = true
+
+		out = append(out, a)
+	}
+
+	return out, nil
+}
+
+// AttachedObjects returns the objects of the rows that decode. A delete of the
+// profile is refused for a damaged row too, so the caller counts each row.
+func AttachedObjects[R any](
+	ns namespace.Name, rows []R, convert func(R) ProfileAttachmentRow,
+) []identity.Object {
+	out := make([]identity.Object, 0, len(rows))
+
+	for i := range rows {
+		a, err := ProfileAttachmentFromRow(ns, convert(rows[i]))
+		if err == nil && !slices.Contains(out, a.Object()) {
+			out = append(out, a.Object())
+		}
+	}
+
+	return out
 }
 
 func attachmentObject(ns namespace.Name, r ProfileAttachmentRow) (identity.Object, error) {
@@ -130,18 +176,41 @@ func CheckProfileAttachmentUnit(unit identity.Object) (string, error) {
 // attachments that the purge of a unit or the delete of a collection removed.
 const removedAttachmentsKey = "profile-attachments"
 
+// maxRemovedAttachments is the largest number of IDs in the audit change of
+// RemovedProfileAttachments.
+const maxRemovedAttachments = 100
+
+// badAttachmentID stands in an audit change for a stored ID that is not valid.
+const badAttachmentID = "(an ID that is not valid)"
+
 // RemovedProfileAttachments returns the audit change that lists the IDs of the
 // removed attachments, one on each line in ID order, and false when there is
-// none. The removal is an automatic action, and this change is its record. An
-// object holds at most profile.MaxAttachmentsPerObject attachments, so the
-// change has a bound.
+// none. The removal is an automatic action, and this change is its record. The
+// change lists at most 100 IDs and counts the others.
 func RemovedProfileAttachments(ids []string) (audit.Change, bool) {
 	if len(ids) == 0 {
 		return audit.Change{Key: "", Old: nil, New: "", Layer: "", TakesEffect: ""}, false
 	}
 
 	sorted := slices.Sorted(slices.Values(ids))
-	text := strings.Join(sorted, "\n")
+	lines := make([]string, 0, min(len(sorted), maxRemovedAttachments)+1)
+
+	for _, id := range sorted[:min(len(sorted), maxRemovedAttachments)] {
+		// Defense in depth: a CHECK constraint refuses such an ID, and Attach
+		// takes a checked Attachment. This check stays so that a stored ID with
+		// a line break never forges a line of the audit log.
+		if _, err := profile.ParseAttachmentID(id); err != nil {
+			id = badAttachmentID
+		}
+
+		lines = append(lines, id)
+	}
+
+	if more := len(sorted) - maxRemovedAttachments; more > 0 {
+		lines = append(lines, fmt.Sprintf("and %d more", more))
+	}
+
+	text := strings.Join(lines, "\n")
 
 	return audit.Change{Key: removedAttachmentsKey, Old: &text, New: "", Layer: "", TakesEffect: ""}, true
 }

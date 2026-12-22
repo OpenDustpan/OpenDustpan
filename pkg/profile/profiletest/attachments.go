@@ -57,6 +57,16 @@ func RunAttachments(t *testing.T, newStore Factory) {
 		{"a collection made again does not get the attachments", testAttachRemadeCollection},
 		{"the table refuses a hostile row", testAttachHostileRow},
 		{"a stored row that fails the rules fails each read", testAttachBadRowFailsClosed},
+		{"a damaged attachment can be detached", testDetachDamaged},
+		{"a refused delete counts each attachment", testInUseCount},
+		{"a write changes no row of another namespace", testAttachTenants},
+		{"an object of another namespace gives no name", testAttachForeignObject},
+		{"a unit of another namespace with one ID gives no attachment", testAttachSharedUnitID},
+		{"a collection of another namespace gives no attachment", testAttachForeignCollection},
+		{"two units with one ID fail closed", testAttachRepeatedRow},
+		{"a hostile stored ID stays out of the audit log", testAttachHostileID},
+		{"the purge of a profile removes its attachments", testPurgeAttachedProfile},
+		{"a collection with capital letters takes an attachment", testAttachMixedCase},
 	}
 
 	runCases(t, withAttachments, cases)
@@ -354,6 +364,14 @@ func testAttachConflicts(t *testing.T, s Store) {
 
 	// The same profile and position on another object is no conflict.
 	attach(t, s, ns, attachSpec{object: unit, profile: a.ID, tag: "", position: 1})
+
+	// The namespace object has no ID, so only the namespace tells two of them
+	// apart. One tenant never uses the positions of another.
+	other := newNamespace(t, s, "globex")
+	c := create(t, s, other, "c")
+	attach(t, s, other, attachSpec{
+		object: identity.NamespaceObject(other.Name), profile: c.ID, tag: "", position: 1,
+	})
 }
 
 func testAttachLimit(t *testing.T, s Store) {
@@ -686,7 +704,8 @@ func testAttachedProfileInUse(t *testing.T, s Store) {
 	var inUse *profile.InUseError
 
 	err := del()
-	if !errors.As(err, &inUse) || !slices.Equal(inUse.Attached, []string{unit.String()}) {
+	if !errors.As(err, &inUse) || inUse.AttachedCount != 1 ||
+		!slices.Equal(inUse.Attached, []identity.Object{unit}) {
 		t.Fatalf("delete of an attached profile = %v, want an InUseError that names %s", err, unit)
 	}
 
@@ -817,6 +836,9 @@ func testAttachHostileRow(t *testing.T, s Store) {
 	}{
 		{"an ID with another prefix", func(r *attachmentRow) { r.ID = "xyz-1" }},
 		{"an ID that is only the prefix", func(r *attachmentRow) { r.ID = "pat-" }},
+		{"an ID with a line break", func(r *attachmentRow) { r.ID = "pat-a\npat-b" }},
+		{"an ID with a capital letter", func(r *attachmentRow) { r.ID = "pat-A" }},
+		{"a long ID", func(r *attachmentRow) { r.ID = "pat-" + strings.Repeat("a", 64) }},
 		{"an unknown profile", func(r *attachmentRow) { r.ProfileID = "prf-ghost" }},
 		{"an unknown kind", func(r *attachmentRow) { r.ObjectKind, r.ObjectID = "principal", "usr-1" }},
 		{"a namespace with an ID", func(r *attachmentRow) { r.ObjectID = "ws-1" }},

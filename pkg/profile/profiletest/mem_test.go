@@ -39,7 +39,7 @@ func TestMemoryStore(t *testing.T) {
 				m: m,
 			},
 			Attachments: memAttachments{m: m}, NewUnit: nil, MoveUnit: nil, RemoveUnit: nil, PurgeUnit: nil,
-			RemakeCollection: nil, InsertAttachmentRow: nil,
+			RemakeCollection: nil, InsertAttachmentRow: nil, RunStatement: nil, DropAttachmentChecks: nil,
 			Keys:           memKeys{m: m},
 			Remnants:       m.remnants,
 			RenameTag:      nil,
