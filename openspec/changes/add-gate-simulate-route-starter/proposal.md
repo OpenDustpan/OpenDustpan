@@ -75,7 +75,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "It evaluates the drafts against the stored fact documents, and gives for each record the stored result and the new result."
 - Quote: "A starter pack is a set of gates and approval rules that the server ships."
 - Quote: "A pack installs in `evaluate` mode."
-- Effect: The change follows decisions 6 and 7. ADR 286 carries no numbered decisions and only renames catalog and promotion, so it does not alter decisions 6 and 7.
+- Effect: The change follows decisions 6 and 7. ADR 286 carries no numbered decisions and only renames catalog and promotion, so it does not alter decisions 6 and 7. Packs of one gate and no approval rule are the first slice of decision 7, which describes a set of gates and approval rules. A pack with more needs an install in one transaction in a later change.
 - Conflict: none.
 
 **ADR 230: Gate configuration: actions, routes, errors and audit entries** (not owner-tagged).
