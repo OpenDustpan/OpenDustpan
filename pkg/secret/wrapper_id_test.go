@@ -46,7 +46,7 @@ func TestCheckWrapperID(t *testing.T) {
 
 	for name, id := range invalidWrapperIDs() {
 		err := secret.CheckWrapperID(id)
-		if !errors.Is(err, secret.ErrInvalidWrapperID) {
+		if err == nil || !errors.Is(err, secret.ErrInvalidWrapperID) {
 			t.Errorf("%s: err = %v, want ErrInvalidWrapperID", name, err)
 
 			continue
