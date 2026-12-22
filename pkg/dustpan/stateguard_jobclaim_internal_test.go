@@ -122,6 +122,7 @@ func newClaimGuardSettings(t *testing.T, jobs job.Store) (*settings, *namespace.
 	createClaimGuardWorkspace(t, st, ns.Fence(), "web")
 
 	cfg := new(settings)
+	cfg.authorizer = allowAllAuthorizer{}
 	cfg.namespaceStore, cfg.inventoryReader, cfg.now = st, st, time.Now
 	cfg.installationKind = installation.KindProduction
 	cfg.jobStore = jobs

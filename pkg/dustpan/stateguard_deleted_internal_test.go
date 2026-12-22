@@ -122,6 +122,7 @@ func newDeletedGuard(t *testing.T) deletedGuard {
 	w := seedDeletedWorkspace(t, st, n)
 
 	cfg := new(settings)
+	cfg.authorizer = allowAllAuthorizer{}
 	cfg.namespaceStore, cfg.inventoryReader, cfg.now = st, st, time.Now
 	cfg.installationKind = installation.KindProduction
 
