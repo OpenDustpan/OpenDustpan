@@ -123,7 +123,7 @@ func TestJobCannotProbeForAnOutputName(t *testing.T) {
 type secretDecisionChecker struct{ *outputsharesvc.Checker }
 
 func (secretDecisionChecker) CheckRead(
-	_ context.Context, req outputshare.ReadRequest,
+	_ context.Context, _ outputshare.ReadRequest,
 ) (outputshare.Decision, error) {
 	s, err := outputshare.OnlyNamed(nil, []string{"secret"})
 	if err != nil {
@@ -133,7 +133,9 @@ func (secretDecisionChecker) CheckRead(
 	var rule outputshare.Rule
 	rule.ID, rule.Shares = "rule-1", s
 
-	return outputshare.SharedBy(outputshare.ReadByJob, []outputshare.Rule{rule}, req.Loaded), nil
+	loaded := []outputshare.OutputName{{Name: "secret", Secret: true}}
+
+	return outputshare.SharedBy(outputshare.ReadByJob, []outputshare.Rule{rule}, loaded), nil
 }
 
 // TestSharedSecretNeedsNoChecker proves the check of the handler alone: a job
