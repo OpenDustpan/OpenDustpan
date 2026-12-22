@@ -47,33 +47,62 @@ func ExtractSoak(r io.Reader) ([]Measurement, error) {
 		return nil, fmt.Errorf("the soak run ended no CLI run: %w", ErrNoMeasurement)
 	}
 
-	ms, err := slopes(assessed)
-	if err != nil {
+	if err := errors.Join(checkGauges(samples), checkEnd(samples)); err != nil {
 		return nil, err
 	}
 
-	return append(ms, soakFigure("soak.error-rate", unitRatio, assessed.ErrorRate)), checkEnd(samples)
+	return append(slopes(assessed), soakFigure("soak.error-rate", unitRatio, assessed.ErrorRate)), nil
 }
 
-// checkEnd refuses a run whose last samples ended no CLI run. The server or the
-// workers stopped, and the slopes of an idle server look good.
-func checkEnd(samples []soak.Sample) error {
-	runs := 0
-	for _, sample := range samples[len(samples)-soak.MinSamples:] {
-		runs += sample.Runs
+// maxMissing is the largest part of the samples of the growth rule that may
+// have no goroutines or no heap. One read of the metrics can fail on a busy
+// machine, but a slope over a few points is no measurement.
+const maxMissing = 0.05
+
+// checkGauges refuses a run that lost the goroutines or the heap. The server
+// always exports both. soak.Assess leaves out a sample without a value and
+// needs only two others. The file descriptors are readable on Linux only.
+func checkGauges(samples []soak.Sample) error {
+	// The growth rule leaves out the first third of the run.
+	window := samples[len(samples)/3:]
+	missing := 0
+
+	for i, sample := range window {
+		if sample.Goroutines >= 0 && sample.HeapBytes >= 0 {
+			continue
+		}
+
+		if i >= len(window)-soak.MinSamples {
+			return fmt.Errorf("the last %d soak samples lack goroutines or heap: %w", soak.MinSamples, ErrMissingField)
+		}
+
+		missing++
 	}
 
-	if runs == 0 {
-		return fmt.Errorf("the last %d soak samples ended no CLI run: %w", soak.MinSamples, ErrIncomplete)
+	if float64(missing) > maxMissing*float64(len(window)) {
+		return fmt.Errorf("%d of %d soak samples lack goroutines or heap: %w", missing, len(window), ErrMissingField)
 	}
 
 	return nil
 }
 
-// slopes answers the slope of each series. The server always exports its
-// goroutines and its heap. The file descriptors are readable on Linux only, so
-// only that series may have no data.
-func slopes(assessed soak.Assessment) ([]Measurement, error) {
+// checkEnd refuses a run whose last samples have no CLI run that passed. The
+// server or the workers stopped, and the slopes of an idle server look good.
+func checkEnd(samples []soak.Sample) error {
+	passed := 0
+	for _, sample := range samples[len(samples)-soak.MinSamples:] {
+		passed += sample.Runs - sample.Failures
+	}
+
+	if passed <= 0 {
+		return fmt.Errorf("no CLI run passed in the last %d soak samples: %w", soak.MinSamples, ErrIncomplete)
+	}
+
+	return nil
+}
+
+// slopes answers the slope of each series that has data.
+func slopes(assessed soak.Assessment) []Measurement {
 	var ms []Measurement
 
 	for _, verdict := range assessed.Metrics {
@@ -92,12 +121,10 @@ func slopes(assessed soak.Assessment) ([]Measurement, error) {
 
 		if !verdict.Skipped {
 			ms = append(ms, soakFigure(name, unit, verdict.SlopePerMinute))
-		} else if verdict.Name != soak.MetricFDs {
-			return nil, fmt.Errorf("soak csv: %s has no data: %w", verdict.Name, ErrMissingField)
 		}
 	}
 
-	return ms, nil
+	return ms
 }
 
 func soakFigure(name, unit string, v float64) Measurement {

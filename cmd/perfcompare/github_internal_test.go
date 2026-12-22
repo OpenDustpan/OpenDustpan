@@ -194,7 +194,7 @@ func TestCheckIssues(t *testing.T) {
 		{"no budget", `{}`, measured, "42", nil, 0, "1 record-only", "", nil},
 		{"within budget", budget("11"), measured, "42", nil, 0, "No measurement is over", "", []string{firstPage}},
 		{"recovery", budget("11"), measured, "42", []string{own}, 0, "No measurement is over", "", []string{
-			firstPage, secondPage, comment + "Recovered: a.x", `PATCH /repos/o/r/issues/7 {"state":"closed"}`,
+			firstPage, secondPage, `PATCH /repos/o/r/issues/7 {"state":"closed"}`, comment + "Recovered: a.x",
 		}},
 		{"breach", budget("10"), measured, "42", nil, 1, summary, "gh run view 42", []string{firstPage, open}},
 		{"repeat breach", budget("10"), measured, "42", []string{own}, 1, summary, "gh run view 42", []string{
@@ -206,17 +206,17 @@ func TestCheckIssues(t *testing.T) {
 			1, summary, "",
 			[]string{firstPage, secondPage, thirdPage, comment},
 		},
+		// The list has a filter, so this answer means that the filter failed.
 		{
-			"issue of a stranger", budget("10"), measured, "42",
+			"breach with the issue of a stranger", budget("10"), measured, "42",
 			[]string{`[` + issue(title, "stranger", "User", "") + `]`},
-			1,
-			summary, "",
-			[]string{firstPage, secondPage, open},
+			2, summary, "another author",
+			[]string{firstPage, secondPage},
 		},
 		{
-			"user with the login of the app", budget("11"), measured, "42",
+			"recovery with a user of the same login", budget("11"), measured, "42",
 			[]string{`[` + issue(title, "github-actions[bot]", "User", "") + `]`},
-			0, "", "",
+			2, "", "another author",
 			[]string{firstPage, secondPage},
 		},
 		{
@@ -228,8 +228,14 @@ func TestCheckIssues(t *testing.T) {
 		{"null list", budget("10"), measured, "42", []string{`null`}, 2, summary, "not a list of issues", []string{firstPage}},
 		{"list that is not JSON", budget("10"), measured, "42", []string{`<html>`}, 2, summary, "decode issues", []string{firstPage}},
 		{
-			"stale budget", `{"b":{"max":1,"unit":"ms","scope":"load"}}`, measured, "42", nil, 0,
-			"with no measurement:\n\n- b\n", "budget b\n", nil,
+			"budget with no measurement", `{"b":{"max":1,"unit":"ms","scope":"load"}}`, measured, "42", nil, 2,
+			"with no measurement:\n\n- b\n", "no measurement for these budgets: b. Also, 0 of 1", nil,
+		},
+		{
+			"breach and a budget with no measurement",
+			`{"a.x":{"p50":1,"max":10,"unit":"ms","scope":"load"}}`, measured, "42", nil, 2,
+			"- a.x (p50)\n", "a.x (p50). Also, 1 of 1 measurements are over budget",
+			[]string{firstPage, open},
 		},
 		{"no measurement", budget("10"), empty, "42", nil, 2, "", "no measurement", nil},
 		{"bad measurements", budget("10"), `x`, "42", nil, 2, "", "decode", nil},
@@ -427,11 +433,25 @@ func TestHostileSettings(t *testing.T) {
 	}
 }
 
+// The close comes first, so a close that fails adds no comment each night.
+func TestCloseFails(t *testing.T) {
+	t.Parallel()
+
+	server := newFakeGitHub(t, `[`+ownIssue("[nightly-perf] a.x")+`]`)
+	server.answers["PATCH /7"] = answer{http.StatusForbidden, "no"}
+
+	got := runCheck(t, budget("11"), measured, "42", server.tracker)
+	if got.status != statusFailed || len(server.calls) != 3 || !strings.HasPrefix(server.calls[2], "PATCH ") {
+		t.Errorf("exit %d after %q, want no comment", got.status, server.calls)
+	}
+}
+
 // The binary sends the token to one host, over https, with a time limit and no
 // redirect. No variable changes the host.
 func TestGitHubFromEnvironment(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", fakeAccess)
 	t.Setenv("GITHUB_REPOSITORY", "o/r")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "1")
 	t.Setenv("GITHUB_API_URL", "https://other.example")
 	t.Setenv("GH_HOST", "other.example")
 

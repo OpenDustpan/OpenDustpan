@@ -13,7 +13,7 @@
 //
 // The exit status is 0 when no measurement is over its budget, and 1 when at
 // least one is, after the issue calls. It is 2 for each other failure: an input
-// that is not valid, a run with no measurement, or a failed GitHub call. The error
+// that is not valid, a budget with no measurement, or a failed GitHub call. The error
 // of a failed GitHub call names the number of breaches.
 package main
 
@@ -47,6 +47,7 @@ var (
 	errCheckFlags = errors.New("check needs -run-id and at least one measurements file")
 	errRunID      = errors.New("the run id must hold only letters, digits, dots, hyphens and underscores")
 	errOverBudget = errors.New("over budget")
+	errStale      = errors.New("the run gave no measurement for these budgets")
 )
 
 // runIDRE is the allowlist for a run id. The id goes into issues and into a
@@ -167,7 +168,7 @@ func (c command) check(ctx context.Context, args []string) error {
 		return err
 	}
 
-	if err := writeSummary(c.out, c.errOut, res, total, *runID); err != nil {
+	if err := writeSummary(c.out, res, total, *runID); err != nil {
 		return err
 	}
 
@@ -176,6 +177,11 @@ func (c command) check(ctx context.Context, args []string) error {
 			return fmt.Errorf("%d of %d measurements are over budget, and the issues are not complete: %w",
 				len(res.Breaches), total, err)
 		}
+	}
+
+	if len(res.Stale) > 0 {
+		return fmt.Errorf("%w: %s. Also, %d of %d measurements are over budget",
+			errStale, strings.Join(res.Stale, ", "), len(res.Breaches), total)
 	}
 
 	if len(res.Breaches) > 0 {
@@ -227,18 +233,8 @@ func evaluate(budgetsPath string, paths []string) (compare.Result, int, error) {
 	return res, len(all), nil
 }
 
-// writeSummary writes the Markdown summary to out and one warning for each
-// stale budget to errOut.
-func writeSummary(out, errOut io.Writer, res compare.Result, total int, runID string) error {
-	var warnings strings.Builder
-	for _, name := range res.Stale {
-		fmt.Fprintf(&warnings, "warning: the run gave no measurement for budget %s\n", name)
-	}
-
-	if _, err := io.WriteString(errOut, warnings.String()); err != nil {
-		return fmt.Errorf("write warnings: %w", err)
-	}
-
+// writeSummary writes the Markdown summary to out.
+func writeSummary(out io.Writer, res compare.Result, total int, runID string) error {
 	summary := fmt.Sprintf("%d measurements, %d with a budget, %d record-only.\n\n%s",
 		total, total-len(res.RecordOnly), len(res.RecordOnly), compare.Table(res, runID))
 	if _, err := io.WriteString(out, summary); err != nil {

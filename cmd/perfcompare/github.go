@@ -36,9 +36,12 @@ const (
 var (
 	errToken      = errors.New("set GITHUB_TOKEN to a GitHub token")
 	errRepository = errors.New("set GITHUB_REPOSITORY to the owner and the name of the repository, as owner/name")
-	errStatus     = errors.New("unexpected status")
-	errNoList     = errors.New("the answer is not a list of issues")
-	errPages      = errors.New("the repository has more issue pages than the limit, so an issue may be missing")
+	errAttempt    = errors.New(
+		"GITHUB_RUN_ATTEMPT is not 1, and a repeated run changes no issue: start a new run with: gh workflow run nightly-perf.yml",
+	)
+	errStatus = errors.New("unexpected status")
+	errNoList = errors.New("the answer is not a list of issues")
+	errPages  = errors.New("the repository has more issue pages than the limit, so an issue may be missing")
 )
 
 var (
@@ -61,7 +64,14 @@ type github struct {
 
 // githubFromEnvironment makes the client of the binary. It accepts public
 // addresses and the certificate authorities of the system only.
+//
+// A repeated run would change the issues from the figures of an old night, so
+// only the first attempt of a workflow run gets a client.
 func githubFromEnvironment() (*github, error) {
+	if os.Getenv("GITHUB_RUN_ATTEMPT") != "1" {
+		return nil, errAttempt
+	}
+
 	return newGitHub(
 		httpClient(egress.Rules{Allow: nil, LoopbackForTests: false}, nil),
 		githubURL,
@@ -126,13 +136,15 @@ func (g *github) Comment(ctx context.Context, number int, body string) error {
 	return g.send(ctx, http.MethodPost, path, map[string]string{"body": body}, http.StatusCreated)
 }
 
-// Close adds the comment first, so that a closed issue always says why.
+// Close closes the issue before it adds the comment. The other order would add
+// one more comment each night while the close fails.
 func (g *github) Close(ctx context.Context, number int, body string) error {
-	if err := g.Comment(ctx, number, body); err != nil {
+	path := "/" + strconv.Itoa(number)
+	if err := g.send(ctx, http.MethodPatch, path, map[string]string{"state": "closed"}, http.StatusOK); err != nil {
 		return err
 	}
 
-	return g.send(ctx, http.MethodPatch, "/"+strconv.Itoa(number), map[string]string{"state": "closed"}, http.StatusOK)
+	return g.Comment(ctx, number, body)
 }
 
 func (g *github) list(ctx context.Context) ([]compare.Issue, error) {

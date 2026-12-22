@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -209,9 +210,25 @@ func TestBudgetsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, parseErr := compare.ParseBudgets(file)
+	budgets, parseErr := compare.ParseBudgets(file)
 	if err := errors.Join(parseErr, file.Close()); err != nil {
 		t.Fatalf("perf/budgets.json: %v", err)
+	}
+
+	// A failed fault test must fail the night, so each one has a budget of 0.
+	ms, extractErr := compare.ExtractFaults(strings.NewReader(fixture(t, "faults.jsonl")))
+	if extractErr != nil {
+		t.Fatal(extractErr)
+	}
+
+	for _, got := range ms {
+		if !strings.HasPrefix(got.Name, "faults.failed.") {
+			continue
+		}
+
+		if limit := budgets[got.Name].Max; limit == nil || *limit != 0 {
+			t.Errorf("perf/budgets.json has no max of 0 for %s", got.Name)
+		}
 	}
 }
 
@@ -509,7 +526,7 @@ func soakSamples(n int) []soak.Sample {
 	samples := make([]soak.Sample, 0, n)
 	for i := range n {
 		samples = append(samples, soak.Sample{
-			ElapsedSeconds: float64(10 * (i + 1)), Goroutines: float64(100 - i), HeapBytes: float64(1000 * i),
+			ElapsedSeconds: float64(10 * (i + 1)), Goroutines: float64(1000 - i), HeapBytes: float64(1000 * i),
 			FDs: -1, DBConns: -1, Runs: 4, Failures: i % 2, ErrorRate: float64(i%2) / 4,
 		})
 	}
@@ -588,15 +605,60 @@ func TestExtractSoakFixture(t *testing.T) {
 	}
 }
 
+// soakCase is a change of a run of 9 samples and the error that it gives.
+type soakCase struct {
+	name   string
+	change func(i int, sample *soak.Sample)
+	want   error
+}
+
+func checkSoak(t *testing.T, cases []soakCase) {
+	t.Helper()
+
+	for _, tc := range cases {
+		samples := soakSamples(9)
+		for i := range samples {
+			tc.change(i, &samples[i])
+		}
+
+		if err := soakErr(soakCSV(t, samples)); !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+}
+
 func TestExtractSoakLostPart(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		name   string
-		change func(i int, sample *soak.Sample)
-		want   error
-	}{
+	checkSoak(t, []soakCase{
 		{"no goroutines", func(_ int, s *soak.Sample) { s.Goroutines = -1 }, compare.ErrMissingField},
+		{"no goroutines in a late sample", func(i int, s *soak.Sample) {
+			if i == 6 {
+				s.Goroutines = -1
+			}
+		}, compare.ErrMissingField},
+		{"no heap in one of 6 samples", func(i int, s *soak.Sample) {
+			if i == 3 {
+				s.HeapBytes = -1
+			}
+		}, compare.ErrMissingField},
+		{"no heap before the growth rule starts", func(i int, s *soak.Sample) {
+			if i < 3 {
+				s.HeapBytes = -1
+			}
+		}, nil},
+	})
+}
+
+func TestExtractSoakEnd(t *testing.T) {
+	t.Parallel()
+
+	checkSoak(t, []soakCase{
+		{"only failed CLI runs at the end", func(i int, s *soak.Sample) {
+			if i >= 5 {
+				s.Failures = s.Runs
+			}
+		}, compare.ErrIncomplete},
 		{"no heap", func(_ int, s *soak.Sample) { s.HeapBytes = -1 }, compare.ErrMissingField},
 		{"no CLI run at the end", func(i int, s *soak.Sample) {
 			if i >= 5 {
@@ -623,10 +685,33 @@ func TestExtractSoakLostPart(t *testing.T) {
 				s.ElapsedSeconds -= 10
 			}
 		}, nil},
+	})
+}
+
+// The fixture is a run of the four fault tests through a real Toxiproxy server.
+// go test gives 0 seconds for a test whose work is in a parallel subtest.
+// One failed read of the metrics is no lost series in a run of 30 minutes, but a
+// server that stops after a third of the run is.
+func TestExtractSoakLongRun(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name          string
+		first, beyond int
+		failed        bool
+		want          error
+	}{
+		{"6 of 120 samples", 60, 66, false, nil},
+		{"7 of 120 samples", 60, 67, false, compare.ErrMissingField},
+		{"the server stopped", 63, 180, true, compare.ErrMissingField},
 	} {
-		samples := soakSamples(9)
-		for i := range samples {
-			tc.change(i, &samples[i])
+		samples := soakSamples(180)
+		for i := tc.first; i < tc.beyond; i++ {
+			samples[i].Goroutines, samples[i].HeapBytes = -1, -1
+
+			if tc.failed {
+				samples[i].Failures = samples[i].Runs
+			}
 		}
 
 		if err := soakErr(soakCSV(t, samples)); !errors.Is(err, tc.want) {
@@ -635,8 +720,43 @@ func TestExtractSoakLostPart(t *testing.T) {
 	}
 }
 
-// The fixture is a run of the four fault tests through a real Toxiproxy server.
-// go test gives 0 seconds for a test whose work is in a parallel subtest.
+// The name of a size stays the same when the size differs by a few bytes.
+func TestExtractLoadRoundsSizes(t *testing.T) {
+	t.Parallel()
+
+	for size, want := range map[string]string{
+		"1048999": "1024k", "1048575": "1024k", "1048064": "1024k", "1048063": "1023k",
+	} {
+		report := strings.Replace(fixture(t, "load.json"), `"sizeBytes": 1048999`, `"sizeBytes": `+size, 1)
+
+		ms, err := compare.ExtractLoad(strings.NewReader(report))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !slices.ContainsFunc(
+			ms,
+			func(m compare.Measurement) bool { return m.Name == "load.checkpoint.full."+want },
+		) {
+			t.Errorf("a body of %s bytes gives no load.checkpoint.full.%s", size, want)
+		}
+	}
+}
+
+// The harness gives 0 for a median without samples.
+func TestExtractLoadZero(t *testing.T) {
+	t.Parallel()
+
+	report := fixture(t, "load.json")
+
+	for _, field := range []string{"fullMs", "fullPeakAllocBytes", "secondP50Ms", "gateRefusedP50Ms"} {
+		zero := regexp.MustCompile(`"`+field+`": [0-9.]+`).ReplaceAllString(report, `"`+field+`": 0`)
+		if _, err := compare.ExtractLoad(strings.NewReader(zero)); !errors.Is(err, compare.ErrInvalidFigure) {
+			t.Errorf("%s is 0: err = %v, want ErrInvalidFigure", field, err)
+		}
+	}
+}
+
 func TestExtractFaultsFixture(t *testing.T) {
 	t.Parallel()
 
@@ -706,6 +826,19 @@ func TestExtractFaultsNotComplete(t *testing.T) {
 		},
 		{"failure after the tests", finished + `{"Action":"fail"}`, compare.ErrIncomplete},
 		{"cut after a test", finished, compare.ErrIncomplete},
+		{
+			"second package with no result",
+			finished + `{"Action":"pass"}{"Action":"start","Package":"q"}`, compare.ErrIncomplete,
+		},
+		{
+			"second package cut in a test",
+			finished + `{"Action":"pass"}{"Action":"skip","Package":"q","Test":"TestB"}`, compare.ErrIncomplete,
+		},
+		{
+			"second package failed outside a test",
+			`{"Action":"fail","Test":"TestA"}{"Action":"fail"}{"Action":"fail","Package":"q"}`, compare.ErrIncomplete,
+		},
+		{"a pass after the failure of a package", finished + `{"Action":"fail"}{"Action":"pass"}`, compare.ErrDuplicate},
 	} {
 		if _, err := compare.ExtractFaults(strings.NewReader(tc.in)); !errors.Is(err, tc.want) {
 			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
@@ -1034,16 +1167,18 @@ func TestHostileIssuesAuthor(t *testing.T) {
 		{Login: compare.IssueAuthor, Type: ""},
 		{Login: "", Type: ""},
 	} {
-		for want, res := range map[string]compare.Result{"open [nightly-perf] a.x": breach, "": within} {
+		for _, res := range []compare.Result{breach, within} {
 			issues := newFakeIssues("[nightly-perf] a.x")
 			issues.open[0].Author = author
 
-			if err := compare.Sync(t.Context(), issues, res, "r"); err != nil {
-				t.Fatal(err)
-			}
-
-			if got := strings.Join(issues.calls, ", "); got != want {
-				t.Errorf("calls with an issue of %+v = %q, want %q", author, got, want)
+			err := compare.Sync(t.Context(), issues, res, "r")
+			if !errors.Is(err, compare.ErrIssueAuthor) || len(issues.calls) != 0 {
+				t.Errorf(
+					"an issue of %+v: calls = %q, err = %v, want none and ErrIssueAuthor",
+					author,
+					issues.calls,
+					err,
+				)
 			}
 		}
 	}

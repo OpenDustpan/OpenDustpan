@@ -25,13 +25,12 @@ verdict="$(sed -n -E 's/^Overall: (PASS|FAIL)$/\1/p' "${csv%.csv}.md" 2>/dev/nul
 [ -n "$verdict" ] || perf_fail "the soak report has no verdict: ${csv%.csv}.md"
 
 # A run that fails only its own rule is a measurement, and the budgets decide.
-# Each other failure of make soak is not. The test looks for a goroutine leak only
-# after a verdict of PASS, so the log can show only a data race or a panic here.
+# Each other failure of make soak that shows is not. A failure can stay hidden:
+# the test looks for a goroutine leak only when it passes, and only the test
+# process has the race detector, not the server.
+perf_crash soak "$log"
 if [ "$status" -ne 0 ]; then
 	[ "$verdict" = FAIL ] || perf_fail "make soak failed, and not because of its own rule"
-	if grep -q -E 'WARNING: DATA RACE|race detected during execution|^panic: ' "$log"; then
-		perf_fail "make soak found a data race or a panic"
-	fi
 	echo "perf: the soak run failed its own rule. The run counts as a measurement." >&2
 fi
 

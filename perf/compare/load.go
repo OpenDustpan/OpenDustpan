@@ -132,7 +132,8 @@ func (b *loadBuilder) check(field string, v *float64) {
 	switch {
 	case v == nil:
 		b.fail(field, ErrMissingField)
-	case !validFigure(*v, 0):
+	// The harness gives 0 for a median without samples, so 0 is no measurement.
+	case !validFigure(*v, 0) || *v == 0:
 		b.fail(field, ErrInvalidFigure)
 	default:
 	}

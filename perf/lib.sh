@@ -27,6 +27,17 @@ perf_dir() {
 		(cd "$PERF_OUT/$1" && pwd)
 }
 
+# Stop when the output of a suite shows a data race, a panic or a fatal error:
+# perf_crash <suite> <file>. The harness indents the log of the server, and go
+# test -json puts each line after "Output":". A panic that the server recovered
+# from also stops the run, because it is a defect and the figures are in doubt.
+perf_crash() {
+	local start='(^|"Output":")([[:space:]]|\\t)*'
+	if grep -q -E "$start(panic: |fatal error: )|WARNING: DATA RACE|race detected during execution|http: panic serving|step panicked" "$2"; then
+		perf_fail "the $1 suite had a data race, a panic or a fatal error"
+	fi
+}
+
 # Turn a report into measurements.json: perf_extract <scope> <report> <directory>.
 # The file appears only when the adapter accepts the report.
 perf_extract() {

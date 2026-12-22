@@ -19,4 +19,5 @@ events="$dir/faults.jsonl"
 # a time limit and a failure outside a test.
 go test -json -tags faults -race -count=1 -timeout 20m ./e2e/faults/... >"$events" ||
 	echo "perf: go test failed. A failed test counts as a measurement." >&2
+perf_crash faults "$events"
 perf_extract faults "$events" "$dir"

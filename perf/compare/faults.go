@@ -23,16 +23,18 @@ var testNameRE = regexp.MustCompile(`^Test[A-Za-z0-9_]{0,99}$`)
 
 // Actions of the test2json stream.
 const (
-	actionRun  = "run"
-	actionPass = "pass"
-	actionFail = "fail"
-	actionSkip = "skip"
+	actionStart = "start"
+	actionRun   = "run"
+	actionPass  = "pass"
+	actionFail  = "fail"
+	actionSkip  = "skip"
 )
 
 // testEvent is one event of go test -json. The JSON decoder ignores the case
 // of a key, so the tags also match the capitalized keys of the stream.
 type testEvent struct {
 	Action  string   `json:"action"`
+	Package string   `json:"package"`
 	Test    string   `json:"test"`
 	Elapsed *float64 `json:"elapsed"`
 }
@@ -41,8 +43,9 @@ type testEvent struct {
 type faultRun struct {
 	// tests holds the last event of each top-level test.
 	tests map[string]testEvent
-	// ended and failed are the result of the package.
-	ended, failed bool
+	// packages holds the result of each package. It is empty until the package
+	// ends.
+	packages map[string]string
 }
 
 // ExtractFaults turns the test2json output of the fault tests into two
@@ -56,7 +59,8 @@ func ExtractFaults(r io.Reader) ([]Measurement, error) {
 
 	var ms []Measurement
 
-	testFailed := false
+	// testFailed holds the packages with a failed test.
+	testFailed := map[string]bool{}
 
 	for _, name := range slices.Sorted(maps.Keys(run.tests)) {
 		last := run.tests[name]
@@ -66,7 +70,7 @@ func ExtractFaults(r io.Reader) ([]Measurement, error) {
 			ms = append(ms, faultFigure("faults.test."+name, unitSeconds, last.Elapsed),
 				faultFigure("faults.failed."+name, unitTests, new(0.0)))
 		case actionFail:
-			testFailed = true
+			testFailed[last.Package] = true
 			ms = append(ms, faultFigure("faults.failed."+name, unitTests, new(1.0)))
 		case actionSkip:
 		default:
@@ -74,16 +78,37 @@ func ExtractFaults(r io.Reader) ([]Measurement, error) {
 		}
 	}
 
-	switch {
-	case run.failed && !testFailed:
-		return nil, fmt.Errorf("fault tests: the package failed and no test failed: %w", ErrIncomplete)
-	case len(ms) == 0:
-		return nil, fmt.Errorf("fault tests: %w", ErrNoMeasurement)
-	case !run.ended:
-		return nil, fmt.Errorf("fault tests: the package has no result: %w", ErrIncomplete)
-	default:
-		return ms, nil
+	if err := run.checkPackages(testFailed); err != nil {
+		return nil, err
 	}
+
+	if len(ms) == 0 {
+		return nil, fmt.Errorf("fault tests: %w", ErrNoMeasurement)
+	}
+
+	return ms, nil
+}
+
+// checkPackages refuses a package with no result, and a failed package with no
+// failed test.
+func (f *faultRun) checkPackages(testFailed map[string]bool) error {
+	for _, name := range slices.Sorted(maps.Keys(f.packages)) {
+		result := f.packages[name]
+
+		switch {
+		case result == "":
+			return fmt.Errorf("fault tests: the package %q has no result: %w", name, ErrIncomplete)
+		case result == actionFail && !testFailed[name]:
+			return fmt.Errorf(
+				"fault tests: the package %q failed and none of its tests failed: %w",
+				name,
+				ErrIncomplete,
+			)
+		default:
+		}
+	}
+
+	return nil
 }
 
 func faultFigure(name, unit string, v *float64) Measurement {
@@ -91,7 +116,7 @@ func faultFigure(name, unit string, v *float64) Measurement {
 }
 
 func readFaultRun(r io.Reader) (faultRun, error) {
-	run := faultRun{tests: map[string]testEvent{}, ended: false, failed: false}
+	run := faultRun{tests: map[string]testEvent{}, packages: map[string]string{}}
 
 	data, err := readInput(r)
 	if err != nil {
@@ -120,16 +145,18 @@ func readFaultRun(r io.Reader) (faultRun, error) {
 
 // add takes one event into the state. A subtest belongs to its top-level test.
 func (f *faultRun) add(ev testEvent) error {
-	known := slices.Contains([]string{actionRun, actionPass, actionFail, actionSkip}, ev.Action)
+	known := slices.Contains([]string{actionStart, actionRun, actionPass, actionFail, actionSkip}, ev.Action)
 	if !known || strings.Contains(ev.Test, "/") {
 		return nil
 	}
 
 	if ev.Test == "" {
-		f.ended = true
-		f.failed = f.failed || ev.Action == actionFail
+		return f.addPackage(ev)
+	}
 
-		return nil
+	// A test makes its package known, so a package cannot end without a result.
+	if _, ok := f.packages[ev.Package]; !ok {
+		f.packages[ev.Package] = ""
 	}
 
 	if err := checkEvent(ev); err != nil {
@@ -142,6 +169,21 @@ func (f *faultRun) add(ev testEvent) error {
 	}
 
 	f.tests[ev.Test] = ev
+
+	return nil
+}
+
+// addPackage takes the start or the result of a package.
+func (f *faultRun) addPackage(ev testEvent) error {
+	// A second result could hide the failure of the first one.
+	if f.packages[ev.Package] != "" {
+		return fmt.Errorf("fault tests: package %q: %w", ev.Package, ErrDuplicate)
+	}
+
+	f.packages[ev.Package] = ""
+	if ev.Action != actionStart {
+		f.packages[ev.Package] = ev.Action
+	}
 
 	return nil
 }

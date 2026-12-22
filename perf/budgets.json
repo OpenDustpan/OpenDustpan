@@ -1,1 +1,6 @@
-{}
+{
+  "faults.failed.TestLatencyThroughProxy": { "max": 0, "unit": "tests", "scope": "faults" },
+  "faults.failed.TestLimitDataKeepsOldState": { "max": 0, "unit": "tests", "scope": "faults" },
+  "faults.failed.TestPostgresCutThroughProxy": { "max": 0, "unit": "tests", "scope": "faults" },
+  "faults.failed.TestTimeoutThroughProxy": { "max": 0, "unit": "tests", "scope": "faults" }
+}

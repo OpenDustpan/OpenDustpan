@@ -100,6 +100,10 @@ func TestCheckExitStatus(t *testing.T) {
 	c := newCommand(t)
 	write(t, filepath.Join(c.work, "m.json"), measured)
 
+	const first = "GITHUB_RUN_ATTEMPT=1"
+
+	all := []string{"GITHUB_REPOSITORY=o/r", "GITHUB_TOKEN=t"}
+
 	for _, tc := range []struct {
 		name, budgets, flag string
 		status              int
@@ -109,8 +113,10 @@ func TestCheckExitStatus(t *testing.T) {
 		{"no breach", budget("11"), "", 0, "", nil},
 		{"breach", budget("10"), "", 1, "gh run view 42", nil},
 		{"bad budgets", budget("-1"), "", 2, "negative", nil},
-		{"no token", budget("10"), "-issues", 2, "set GITHUB_TOKEN", []string{"GITHUB_REPOSITORY=o/r"}},
-		{"no repository", budget("10"), "-issues", 2, "set GITHUB_REPOSITORY", []string{"GITHUB_TOKEN=t"}},
+		{"repeated run", budget("10"), "-issues", 2, "start a new run", append(all, "GITHUB_RUN_ATTEMPT=2")},
+		{"unknown attempt", budget("10"), "-issues", 2, "start a new run", all},
+		{"no token", budget("10"), "-issues", 2, "set GITHUB_TOKEN", []string{first, "GITHUB_REPOSITORY=o/r"}},
+		{"no repository", budget("10"), "-issues", 2, "set GITHUB_REPOSITORY", []string{first, "GITHUB_TOKEN=t"}},
 	} {
 		write(t, filepath.Join(c.work, "b.json"), tc.budgets)
 

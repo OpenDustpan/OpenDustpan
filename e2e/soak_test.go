@@ -87,6 +87,13 @@ func TestSoak(t *testing.T) {
 	stopWorkers()
 	driver.workers.Wait()
 
+	// A server that ended during the run also fails the rules of the run. It gets
+	// no report, so that nobody reads its figures as a measurement.
+	status, _, err := env.ServerAPIStatus(ctx, http.MethodGet, "/api/server/metrics", "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("soak: the server does not answer at the end of the run: status %d: %v", status, err)
+	}
+
 	assessed, err := soak.Assess(string(cfg.store), samples)
 	if err != nil {
 		t.Fatalf("assess soak samples: %v", err)

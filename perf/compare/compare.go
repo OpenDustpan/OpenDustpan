@@ -42,6 +42,8 @@ var (
 	// ErrMissingField means that a report, a budget or a measurement lacks a
 	// field that it must have.
 	ErrMissingField = errors.New("field is missing")
+	// ErrIssueAuthor means that the tracker gave an issue of another author.
+	ErrIssueAuthor = errors.New("another author opened the issue")
 	// ErrDuplicate means that a name or a JSON key appears twice.
 	ErrDuplicate = errors.New("name appears twice")
 	// ErrTrailingData means that a JSON input holds data after its value.
@@ -632,11 +634,12 @@ func report(ctx context.Context, issues Issues, name, body string) error {
 
 // findExact returns the first open issue that the nightly job opened with
 // exactly this title. A title that differs in case, spaces or extra text is
-// another issue, and so is an issue of a person or of another app.
+// another issue.
 //
-// Defense in depth: the list of the tracker asks for the author too. This
-// check does not rely on it, so an answer with other issues cannot make the job
-// comment on or close them.
+// Defense in depth: the list of the tracker holds only the issues of the job.
+// This check does not rely on that. An issue of another author means that the
+// filter failed. Then the job cannot know its own issues, so it stops, and it
+// does not open a duplicate each night.
 func findExact(ctx context.Context, issues Issues, title string) (int, bool, error) {
 	candidates, err := issues.Find(ctx, title)
 	if err != nil {
@@ -644,9 +647,15 @@ func findExact(ctx context.Context, issues Issues, title string) (int, bool, err
 	}
 
 	for _, issue := range candidates {
-		if issue.Title == title && issue.Author == (Author{Login: IssueAuthor, Type: issueAuthorType}) {
-			return issue.Number, true, nil
+		if issue.Title != title {
+			continue
 		}
+
+		if issue.Author != (Author{Login: IssueAuthor, Type: issueAuthorType}) {
+			return 0, false, fmt.Errorf("issue %d with the title %q: %w", issue.Number, title, ErrIssueAuthor)
+		}
+
+		return issue.Number, true, nil
 	}
 
 	return 0, false, nil
