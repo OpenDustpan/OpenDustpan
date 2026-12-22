@@ -1306,6 +1306,9 @@
       },
       "BulkUnitSettingsItem": {
         "properties": {
+          "approvalNotice": {
+            "type": "string"
+          },
           "error": {
             "$ref": "#/components/schemas/BulkUnitSettingsError"
           },
@@ -12452,6 +12455,9 @@
       },
       "UnitSettings": {
         "properties": {
+          "approvalNotice": {
+            "type": "string"
+          },
           "approvedLocation": {
             "$ref": "#/components/schemas/ApprovedBody"
           },
@@ -12476,6 +12482,7 @@
           }
         },
         "required": [
+          "approvalNotice",
           "approvedLocation",
           "effective",
           "namespace",
