@@ -85,7 +85,9 @@ const capHexDigits = 16
 
 // ReadCapabilitySets reads the lines CapPrm, CapEff, CapAmb and NoNewPrivs of
 // the text of /proc/self/status. Each line must be there once. A capability
-// value has 16 hexadecimal digits, and NoNewPrivs is 0 or 1.
+// value has 16 hexadecimal digits, and NoNewPrivs is 0 or 1. The error for a
+// line that is not there names the line and gives an old gVisor as a possible
+// reason: in the gVisor source, old versions write no CapAmb and no NoNewPrivs.
 func ReadCapabilitySets(status string) (CapabilitySets, error) {
 	var (
 		sets CapabilitySets
@@ -117,7 +119,10 @@ func ReadCapabilitySets(status string) (CapabilitySets, error) {
 
 	for _, key := range []string{keyPermitted, keyEffective, keyAmbient, keyNoNewPrivs} {
 		if !seen[key] {
-			return CapabilitySets{}, fmt.Errorf("%w: the line %s is missing", ErrCapabilityStatus, key)
+			return CapabilitySets{}, fmt.Errorf(
+				"%w: the line %s is missing. In a gVisor sandbox, the gVisor version may be too old",
+				ErrCapabilityStatus, key,
+			)
 		}
 	}
 

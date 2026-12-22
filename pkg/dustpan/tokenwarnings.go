@@ -8,6 +8,7 @@ import (
 	"opendustpan.org/opendustpan/internal/tokenwarnsvc"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
@@ -57,13 +58,20 @@ func (out *assembleWorkersOut) configureTokenWarnings(cfg *settings, tokens *acc
 	return nil
 }
 
-// Return failures to the durable runner. A retry uses the same dedupe keys.
+// tokenWarningKind returns the kind of the hourly run. A failure goes back to the
+// runner, and a retry uses the same dedupe keys. A denied run is final: it wrote
+// its audit entry, a retry writes one more, and the next hourly run asks again.
+// A denied run whose entry was not written is retried, so that the entry exists.
 func (s *Server) tokenWarningKind() durable.KindSpec {
 	return durable.KindSpec{
 		Kind: kindTokenWarning, Version: jobScheduleVersion, MinVersion: jobScheduleVersion,
 		Steps: []durable.Step{
 			{Name: jobStepName, Run: func(ctx context.Context, _ durable.StepContext) ([]byte, error) {
 				_, err := s.tokenWarnings.Run(ctx)
+				if errors.Is(err, identity.ErrDenied) && !errors.Is(err, tokenwarnsvc.ErrAudit) {
+					return nil, durable.Permanent(fmt.Errorf("run token warnings: %w", err))
+				}
+
 				if err != nil {
 					return nil, fmt.Errorf("run token warnings: %w", err)
 				}
