@@ -319,10 +319,11 @@ type settings struct {
 	// audit and Pulumi APIs. newAdapters sets it before it builds them; nil
 	// means no console sign-in.
 	sessionCookies *sessionauth.Checker
-	// requireForAllAllowed lets the settings take mfa.requireForAll. No option
-	// of the package sets it: only a test does, to drive the gate. False, the
-	// zero value, refuses the setting.
-	requireForAllAllowed bool
+	// mfaLockoutAllowed lets the settings take mfa.requireForAll, and
+	// mfa.enabled with a password sign-in that is set to "true". No option of
+	// the package sets it: only a test does, to drive the gate. False, the zero
+	// value, refuses both.
+	mfaLockoutAllowed bool
 	// consoleSignIn is the condition that decides whether the server has a
 	// console sign-in. newAdapters sets it with sessionCookies. Empty before
 	// that, which is off.
@@ -795,6 +796,8 @@ type Server struct {
 	// signInPath is what the start needs to check that a sign-in path
 	// remains when the static layer turns the password sign-in off.
 	signInPath signInPathStart
+	// storedSettings is what the start needs to check the stored settings.
+	storedSettings storedSettingsStart
 	// notifyDispatcher routes the notification outbox to deliveries.
 	notifyDispatcher notifyRunner
 	tokenWarnings    *tokenwarnsvc.Service
@@ -929,7 +932,7 @@ func defaultSettings() *settings {
 		claimTiming:                 claimTiming{lease: 0, every: 0},
 		signInHTTPClient:            nil,
 		sessionCookies:              nil,
-		requireForAllAllowed:        false,
+		mfaLockoutAllowed:           false,
 		consoleSignIn:               "",
 		version:                     "",
 		maxCheckpointBytes:          0,
@@ -1315,45 +1318,75 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 	started := newStartState()
 
 	srv := &Server{
-		flushDenials: workers.flush,
-		handler:      withStartGate(handlers.served, started, cfg.logger),
-		started:      started,
-		ungated:      handlers.ungated, mounted: &mount, root: handlers.root, manualLocks: svc.manualLocks,
-		logger:        cfg.logger,
-		listenAddr:    cfg.listenAddr,
-		listener:      cfg.listener,
-		secrets:       svc.secrets,
-		secretKeys:    cfg.secretKeys,
-		secretWrapper: cfg.secretWrapper,
-		workspaces:    svc.workspaces,
-		backups:       early.backups,
-		restores:      mount.restores,
-		storeChecks:   mount.storeChecks, sessionKeys: mount.sessionKeys,
-		now:         cfg.now,
-		registry:    observed.Registry(),
-		tlsCertFile: cfg.tlsCertFile,
-		tlsKeyFile:  cfg.tlsKeyFile, tlsPolicy: cfg.tlsPolicy,
-		observed: observed,
-		chain:    mount.chain,
-		ready:    mount.ready, drainPeriod: cfg.drainPeriod, polls: cfg.pollStop,
-		tokens: svc.tokens, tempAdmins: tempAdminSweepOf(cfg, svc.tempAdmins), grantExpiry: svc.grantExpiry,
-		shipper:     shipper,
-		beforeServe: cfg.beforeServe,
-		deleted:     svc.deleted, claimSweeper: svc.claimSweeper,
-		signInRequests:   mount.signInSessions(),
-		signInPruneEvery: signInRequestPruneEvery,
-		signInProviders:  bindingOf(cfg, mount.signIn),
-		kind:             newKindState(cfg), instances: newInstanceState(cfg),
-		durable:      cfg.durableStore,
-		durableOwner: durableOwner(cfg), profilePurger: workers.purger,
-		reconciler: reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
-		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
-		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
-		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
-		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
-		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery,
-		watch: cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
-		notifyDispatcher: workers.notifier, lockWatch: lockWatchOf(cfg), tokenWarnings: workers.warnings,
+		flushDenials:      workers.flush,
+		handler:           withStartGate(handlers.served, started, cfg.logger),
+		started:           started,
+		ungated:           handlers.ungated,
+		mounted:           &mount,
+		root:              handlers.root,
+		manualLocks:       svc.manualLocks,
+		logger:            cfg.logger,
+		listenAddr:        cfg.listenAddr,
+		listener:          cfg.listener,
+		secrets:           svc.secrets,
+		secretKeys:        cfg.secretKeys,
+		secretWrapper:     cfg.secretWrapper,
+		workspaces:        svc.workspaces,
+		backups:           early.backups,
+		restores:          mount.restores,
+		storeChecks:       mount.storeChecks,
+		sessionKeys:       mount.sessionKeys,
+		now:               cfg.now,
+		registry:          observed.Registry(),
+		tlsCertFile:       cfg.tlsCertFile,
+		tlsKeyFile:        cfg.tlsKeyFile,
+		tlsPolicy:         cfg.tlsPolicy,
+		observed:          observed,
+		chain:             mount.chain,
+		ready:             mount.ready,
+		drainPeriod:       cfg.drainPeriod,
+		polls:             cfg.pollStop,
+		tokens:            svc.tokens,
+		tempAdmins:        tempAdminSweepOf(cfg, svc.tempAdmins),
+		grantExpiry:       svc.grantExpiry,
+		shipper:           shipper,
+		beforeServe:       cfg.beforeServe,
+		deleted:           svc.deleted,
+		claimSweeper:      svc.claimSweeper,
+		signInRequests:    mount.signInSessions(),
+		signInPruneEvery:  signInRequestPruneEvery,
+		signInProviders:   bindingOf(cfg, mount.signIn),
+		kind:              newKindState(cfg),
+		instances:         newInstanceState(cfg),
+		durable:           cfg.durableStore,
+		durableOwner:      durableOwner(cfg),
+		profilePurger:     workers.purger,
+		reconciler:        reconciler,
+		artifactSweeper:   artifactSweeper,
+		supersededSweeper: svc.updates,
+		issuer:            svc.issuer,
+		inactivityEvery:   sweepEvery,
+		deletedEvery:      deletedSweepEvery,
+		ipLock:            newIPAllowlistLockStart(cfg),
+		idempotency:       cfg.idempotencyStore,
+		idempotencyEvery:  idempotencySweepEvery,
+		signInPath:        newSignInPathStart(cfg),
+		storedSettings: newStoredSettingsStart(
+			cfg,
+		),
+		profileSessions:      cfg.profiles.sessions,
+		profileSessionsEvery: profileSessionSweepEvery,
+		components:           cfg.components,
+		nameLocks:            nameLocksOf(cfg),
+		closeBuiltin:         nil,
+		recordPrune:          recordPrunerOf(cfg),
+		recordPruneEvery:     decisionRecordPruneEvery,
+		watch:                cfg.watch,
+		auditChainEvery:      cfg.auditChainInterval,
+		stateWrite:           newStateWriteStart(cfg, svc),
+		notifyDispatcher:     workers.notifier,
+		lockWatch:            lockWatchOf(cfg),
+		tokenWarnings:        workers.warnings,
 	}
 
 	cfg.watch.attach(srv, observed.Registry())

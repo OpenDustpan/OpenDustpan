@@ -39,6 +39,7 @@ type settingsItem struct {
 	Locked        bool   `json:"locked"`
 	DatabaseLayer bool   `json:"databaseLayer"`
 	Apply         string `json:"apply"`
+	IgnoredReason string `json:"ignoredReason"`
 
 	MayReduceSecurity bool `json:"mayReduceSecurity"`
 }

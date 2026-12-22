@@ -33,7 +33,9 @@ of these cases:
 
 - The person has a factor.
 - The installation has an identity provider or an LDAP provider, and
-  `signIn.localPassword.enabled` is `"true"`.
+  `signIn.localPassword.enabled` is `"true"`. This version refuses that value
+  while `mfa.enabled` is `true`. See
+  [Before you use MFA next to an identity provider](#before-you-use-mfa-next-to-an-identity-provider).
 
 In each other case, the password gives a session. While `mfa.enabled` is
 `false`, a local password next to an identity provider answers `403` with
@@ -65,17 +67,22 @@ sign-in.
 
 ## Before you use MFA next to an identity provider
 
-> **Warning:** While `mfa.enabled` is `true` and the installation has an
-> identity provider, a local user with no factor cannot sign in with a password.
-> The person cannot add a first factor either, because that needs a session.
+Next to an identity provider, each local password needs a second factor. A
+person with no factor could not sign in, and could not add a first factor
+either, because that needs a session. So this version refuses `mfa.enabled` at
+`true` together with `signIn.localPassword.enabled` at `"true"`:
 
-Do these steps before you add an identity provider, or before you turn built-in
-MFA on next to one:
+- The settings API answers `400` with the reason, for each order of the changes.
+- The server does not start when a static value makes the two values `true`.
+- When the two values are in the database, for example after a restore, the
+  server starts and writes a warning to the log. Change one of the two values.
 
-1. Ask each local user to add a passkey.
-2. Sign in as an administrator with a password and a passkey, and keep that
-   session open.
-3. Make sure that a second administrator can sign in with a passkey.
+The rule applies also with no identity provider, because you can add one later.
+Without a value of its own, `signIn.localPassword.enabled` is on when the
+installation has no identity provider, and off when it has one. So with
+`mfa.enabled` on, local users sign in with a password until you add an identity
+provider. Ask each local user to add a passkey before you add it: the passkey
+sign-in stays on.
 
 The setting `mfa.requireForAll` gives the same condition to each person with a
 password. This version refuses the value `true`, in the settings API and at the

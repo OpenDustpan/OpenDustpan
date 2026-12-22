@@ -72,9 +72,24 @@ func (f *fakeSettings) Effective(_ context.Context, _ setting.Scope, key string)
 		}
 
 		return setting.Item{
-			Key: key, Level: d.Level, Kind: d.Kind, Value: value, Default: d.Default, Source: setting.SourceDefault,
-			Locked: false, LockedBy: "", DatabaseValue: "", HasDatabaseValue: false, Shadowed: false, Apply: d.Apply,
-			Secret: false, Set: true, Database: true, ReducesSecurity: false, Doc: d.Doc,
+			Key:              key,
+			Level:            d.Level,
+			Kind:             d.Kind,
+			Value:            value,
+			Default:          d.Default,
+			Source:           setting.SourceDefault,
+			Locked:           false,
+			LockedBy:         "",
+			DatabaseValue:    "",
+			HasDatabaseValue: false,
+			Ignored:          "",
+			Shadowed:         false,
+			Apply:            d.Apply,
+			Secret:           false,
+			Set:              true,
+			Database:         true,
+			ReducesSecurity:  false,
+			Doc:              d.Doc,
 		}, nil
 	}
 

@@ -10506,6 +10506,9 @@
           "description": {
             "type": "string"
           },
+          "ignoredReason": {
+            "type": "string"
+          },
           "key": {
             "type": "string"
           },
@@ -10546,6 +10549,7 @@
           "databaseValue",
           "default",
           "description",
+          "ignoredReason",
           "key",
           "kind",
           "locked",

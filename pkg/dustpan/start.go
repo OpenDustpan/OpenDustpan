@@ -71,6 +71,7 @@ func (s *Server) startSteps(ctx context.Context) error {
 		s.recordStateWriteGates,
 		s.recordIPAllowlistLock,
 		s.refuseSignInLockout,
+		s.checkStoredSettings,
 		s.bindSignInProviders,
 	}
 

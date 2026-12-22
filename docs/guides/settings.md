@@ -40,6 +40,7 @@ revision of the resource. Each item has these fields:
 | `source` | The layer that gives the value: `default`, `database`, `file`, `env` or `flag`. |
 | `locked` | `true` when the static layer sets the key. A locked key shows `lockedBy`. |
 | `shadowed` | `true` when a database value exists, but a static value hides it. |
+| `ignoredReason` | Why the server does not read a stored value, or an empty string. The key then has its default. |
 | `databaseValue` | The database value, or `null`. |
 | `apply` | When a change takes effect: `live` at once, or `restart` after the server starts again. |
 | `secret` | `true` when the value is a secret. The API never shows it. |

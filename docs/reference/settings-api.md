@@ -61,6 +61,7 @@ namespace has no static layer.
       "locked": false,
       "lockedBy": "",
       "shadowed": false,
+      "ignoredReason": "",
       "databaseValue": "high-contrast",
       "apply": "live",
       "secret": false,
@@ -86,6 +87,7 @@ The settings are in key order.
 | `locked` | `true` when the API cannot set the key |
 | `lockedBy` | Why the key is locked: the flag, the variable or the file key that sets it. For a setting that only the static layer can set, it says so. |
 | `shadowed` | `true` when the key is locked and the database layer also holds a value. The static value wins. |
+| `ignoredReason` | Why the server does not read the stored value, or an empty string. For example, another version stored a value that this version refuses. The key then has its default. When the key has a database layer, send `null` to delete the stored value. |
 | `databaseValue` | The value in the database layer, or `null` |
 | `apply` | `live` when a new value takes effect with no restart. `restart` when it takes effect at the next start. |
 | `secret` | `true` when the value is a secret |
