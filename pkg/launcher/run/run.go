@@ -78,8 +78,7 @@ type Config struct {
 	// SecretsDir is the memory volume directory. Run makes the step root in it.
 	SecretsDir string
 	// Capabilities reads the capability sets of the launcher. Run refuses a nil
-	// function with a step user: the capability rule must run. A launcher with
-	// no step user reads nothing.
+	// function: the capability rule must run, with and without a step user.
 	Capabilities func() (runner.CapabilitySets, error)
 	// sweepSys holds the system calls of the sweep. A test replaces it. Nil
 	// takes the system calls of the platform.
@@ -135,7 +134,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 	// to call Run without them; this check stays so that a new caller cannot
 	// run a step with no resume state or no audit record.
 	if cfg == nil || cfg.StepState == nil || cfg.Audit == nil || cfg.SecretsDir == "" ||
-		(cfg.StepUser != nil && cfg.Capabilities == nil) {
+		cfg.Capabilities == nil {
 		logger(cfg).WarnContext(ctx, "the launcher has no step state, audit, capability reader or memory volume")
 
 		return launcher.ExitSandbox
@@ -620,18 +619,20 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 		return code
 	}
 
+	// The end of the claim ends each call that still waits for the server. The
+	// function is set before the loops start, because each of them can end the
+	// claim.
+	work, endWork := context.WithCancel(ctx)
+	defer endWork()
+
+	r.set(func() { r.endWork = endWork })
+
 	renewCtx, stopRenew := context.WithCancel(ctx)
 
 	var loops sync.WaitGroup
 
 	loops.Go(func() { r.renewLoop(renewCtx) })
 	loops.Go(func() { r.watchLease(renewCtx) })
-
-	// The end of the claim ends each call that still waits for the server.
-	work, endWork := context.WithCancel(ctx)
-	defer endWork()
-
-	r.set(func() { r.endWork = endWork })
 
 	outcome := r.runSteps(work)
 
@@ -699,6 +700,12 @@ func (r *phaseRun) finish(ctx context.Context, f protocol.Finish, code launcher.
 // wait raises the wait, up to runner.MinLease: the shortest claim lease, so
 // one wait never outlasts a lease. The backoff of the next wait is unchanged.
 func (r *phaseRun) retry(ctx context.Context, call func() error) error {
+	return r.retryWithin(ctx, call)
+}
+
+// retryWithin is retry with a context that ends only the waits: a call that
+// runs goes on until it has its answer.
+func (r *phaseRun) retryWithin(waits context.Context, call func() error) error {
 	wait := r.cfg.Retry
 	if wait <= 0 {
 		wait = DefaultRetry
@@ -716,7 +723,7 @@ func (r *phaseRun) retry(ctx context.Context, call func() error) error {
 			d = min(serr.RetryAfter, runner.MinLease)
 		}
 
-		if !r.sleep(ctx, d) {
+		if !r.sleep(waits, d) {
 			return err
 		}
 
