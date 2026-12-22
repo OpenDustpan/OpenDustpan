@@ -95,6 +95,9 @@ of reach. The audit entry of the phase still has the counts.
 
 ## What the records do not have
 
+The records come from the proxy, and they can miss requests when the runner or its
+machine dies. They also do not have:
+
 - A request that got 503 because the buffer of the proxy was full, and a
   connection that did not send the session credential of its claim. They reach no
   host.

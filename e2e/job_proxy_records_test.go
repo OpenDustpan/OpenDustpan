@@ -152,7 +152,7 @@ func readsJobProxyRecords(t *testing.T, env *e2e.Env, job string) {
 			},
 			{
 				Seq: 2, Host: "other.example.com", Path: "/v1/items", Allowed: false,
-				Reason: string(proxy.ReasonNoRuleHost), Status: http.StatusForbidden, End: "",
+				Reason: string(proxy.ReasonNoRuleHost), Status: http.StatusForbidden, End: "recorded",
 			},
 		},
 	})
