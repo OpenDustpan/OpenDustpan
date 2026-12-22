@@ -26,11 +26,19 @@ The transaction of the start of a runner job SHALL store the full commit ID on t
 
 #### Scenario: A ref that does not exist
 - **WHEN** a developer starts a job on a ref that the repository does not have
-- **THEN** the answer is 422 `job.ref-not-found`, it names the ref and the repository, and no job exists
+- **THEN** the answer is 422 `job.ref-not-found`, it names the ref and the repository, no job exists, and one denied audit entry has the refusal and no text of the request
 
 #### Scenario: A Git host that does not answer
 - **WHEN** a developer starts a job and the Git host does not give the commit
-- **THEN** the answer is 503 `job.source-unavailable` with `Retry-After`, and no job exists
+- **THEN** the answer is 503 `job.source-unavailable` with `Retry-After`, no job exists, and one denied audit entry has the refusal
+
+#### Scenario: A ref that is not a branch or a tag
+- **WHEN** a developer starts a job on the ref `pull/7/head`
+- **THEN** the answer is 422 `job.ref-not-found`, also when the Git host has a commit for it
+
+#### Scenario: Too many starts with no job
+- **WHEN** 10 starts of one caller in one minute asked the Git host and made no job, and the caller starts another one
+- **THEN** the answer is 429 `job.source-limit` with `Retry-After`, the server does not ask the Git host, one denied audit entry has the limit and the later refusals are counted, and a start of another caller in another namespace makes its job
 
 #### Scenario: A retry after the branch moved
 - **WHEN** a client sends a start again with the same `Idempotency-Key` after a push to the branch

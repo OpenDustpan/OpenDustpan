@@ -35,6 +35,7 @@ Read the job. The field `location.revision` is the commit, and
 | --- | --- |
 | 422 with the code `job.ref-not-found` | Name a `ref` and a `repository` that exist, and give the connection access to the repository. |
 | 503 with the code `job.source-unavailable` | Wait for the time in the header `Retry-After`, and start the job again. |
+| 429 with the code `job.source-limit` | Too many starts made no job. Change the location, wait for the time in the header `Retry-After`, and start the job again. |
 | 403 with the code `access.denied` | The namespace must be able to use the connection, and you need `unit:define-steps`. |
 
 [The commit of a job](../reference/jobs-api.md#the-commit-of-a-job) has the

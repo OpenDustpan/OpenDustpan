@@ -73,10 +73,14 @@ The `Location` header names the job.
 | 422 | `job.unsupported` | The start selects no pool from multiple pools for jobs, the request has no code location, or the tool has no refresh-only plan. |
 | 422 | `job.ref-not-found` | The connection of the location does not find the ref, the commit or the repository. The server makes no job. |
 | 503 | `job.source-unavailable` | The Git host did not give the commit of the location. The server makes no job. Start it again after the time in the header `Retry-After`. |
+| 503 | `job.source-filter-unavailable` | The server cannot read the source filter of the namespace. The server makes no job. Start it again later. |
+| 429 | `job.source-limit` | Too many starts of the caller or of the namespace asked the Git host and [made no job](jobs-api.md#limit-of-the-starts-that-make-no-job). Start it again after the time in the header `Retry-After`. |
 | 429 | `job.limit` | The namespace has too many open jobs. |
 
 A start writes one audit entry in the same transaction as the job. Each refusal of
-a start by a caller who may read the workspace writes an entry of the refusal.
+a start by a caller who may read the workspace writes an entry of the refusal, also
+for a ref that does not exist and for a Git host that does not answer. The server
+[counts repeated refusals](jobs-api.md#start-a-job).
 A location whose repository the server refuses (400, `job.invalid`) also writes
 an entry. It has the action `unit:run-plan`, the workspace and the reason "the
 repository of the code location is not valid". It does not hold the repository.
