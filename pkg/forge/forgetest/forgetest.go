@@ -131,6 +131,10 @@ type Fixture interface { //nolint:interfacebloat // One fixture changes the repo
 	// person opens a review request from the branch of the fork into target
 	// of the repository, and the method returns its ID.
 	ForkReview(ctx context.Context, branch, target string) (string, error)
+	// PersonReview opens a review request into target from branch of the
+	// repository itself, as an account that is not the one of the connection,
+	// and returns its ID.
+	PersonReview(ctx context.Context, branch, target string) (string, error)
 	// SetMergeState makes the forge answer the merge state state, as a text of
 	// the forge, for the review request id. The text "unknown" is the state
 	// before the forge computes the merge.
@@ -336,6 +340,18 @@ func cases() []testCase {
 			forge.CapReview,
 			caseReviewUnknownHasNoTestMerge,
 		},
+		{"find the review request of a branch in every state", forge.CapReview, caseFindReviewStates},
+		{"find review request prefers the target, then the merged one", forge.CapReview, caseFindReviewOrder},
+		{"find names the review request of a person, and close refuses it", forge.CapReview, caseFindReviewOfAPerson},
+		{"find review request prefers the open one, then the newest", forge.CapReview, caseFindReviewNewest},
+		{"find review request with none, or only one of a fork, is not found", forge.CapReview, caseFindReviewNone},
+		{
+			"find review request of a branch outside the write-back is invalid and makes no call",
+			forge.CapReview,
+			caseFindReviewInvalid,
+		},
+		{"find the commit of a review request, also with no branch", forge.CapReview, caseFindReviewCommit},
+		{"find the commit of a review request checks the delivery", forge.CapReview, caseFindReviewCommitChecks},
 		{"close review request twice is nil", forge.CapReview, caseReviewCloseTwice},
 		{"close a missing review request is not found", forge.CapReview, caseReviewCloseMissing},
 		{"close of a merged review request is a conflict", forge.CapReview, caseReviewCloseMerged},
@@ -352,6 +368,7 @@ func cases() []testCase {
 			caseDeleteBranchBaseOfOpenReview,
 		},
 		{"delete a missing branch is not found", forge.CapReview, caseDeleteBranchMissing},
+		{"delete a branch that moved is a conflict and keeps it", forge.CapReview, caseDeleteBranchMoved},
 		{
 			"delete a branch outside the write-back is invalid and makes no call",
 			forge.CapReview,
