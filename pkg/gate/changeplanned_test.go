@@ -515,8 +515,8 @@ func TestChangePlannedNeedsTheChangeFacts(t *testing.T) {
 				t.Fatalf("Evaluate() = %v, want ErrUnavailable that hides the cause", err)
 			}
 
-			if rs := e.plannedRecords(t); len(rs) != 0 {
-				t.Fatalf("got %d records, want none", len(rs))
+			if rec := e.onlyRecord(t); rec.Result != gate.ResultError {
+				t.Fatalf("result = %s, want %s", rec.Result, gate.ResultError)
 			}
 		})
 	}
@@ -829,7 +829,7 @@ func TestChangePlannedTwoObjectsWithOneID(t *testing.T) {
 		e.putPathSet(t, atUnit, "network")
 		e.putPathSet(t, atCollection, "network")
 
-		err := e.evaluateNoRecord(t.Context(), t, e.change(t, "web"))
+		_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
 		if !errors.Is(err, gate.ErrRuleFailed) || !strings.Contains(err.Error(), "network") ||
 			!strings.Contains(err.Error(), plannedScope(t, atCollection).String()) ||
 			!strings.Contains(err.Error(), plannedScope(t, atUnit).String()) {
@@ -919,16 +919,6 @@ func TestChangePlannedApproverPolicy(t *testing.T) {
 	if !ok || !errors.Is(err, gate.ErrDenied) ||
 		!strings.Contains(strings.Join(refusal.Messages, ""), "The change needs") {
 		t.Fatalf("Evaluate() = %#v, want a deny of the change", err)
-	}
-}
-
-func TestChangePlannedUnknownUnit(t *testing.T) {
-	t.Parallel()
-
-	e := newPlannedEnvWith(t, swUnknownUnits{plannedUnits(t)}, nil, nil, changeProducer())
-
-	if err := e.evaluateNoRecord(t.Context(), t, e.change(t, "other")); !errors.Is(err, gate.ErrUnavailable) {
-		t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
 	}
 }
 

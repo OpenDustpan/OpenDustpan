@@ -75,6 +75,7 @@ func record(t *testing.T, ns namespace.Name, change gate.ChangeRef, at time.Time
 					Skipped: false, BrokenBy: "audit-7", Message: "cost goes up by 150",
 				},
 			},
+			Cause:  "",
 			Result: gate.ResultAwaitingApproval,
 		}},
 		Requirements: []gate.Requirement{

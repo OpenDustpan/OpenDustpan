@@ -361,27 +361,28 @@ func (s *Service) newStateWriteRun(ctx context.Context, c Change, policy Approve
 	return run, nil
 }
 
-// record builds the decision record of the run and decides the result.
-func (r *gateRun) record() Record {
-	at := r.svc.now()
+// newRecord returns a decision record of the change c with a new ID, the time of
+// now and no evaluation yet.
+func (s *Service) newRecord(c Change) Record {
+	at := s.now()
 	id := NewRecordID()
 
 	// A state write has no change object, so its record names itself.
-	ref := r.change.Ref
-	if r.change.Point == PointStateWrite {
+	ref := c.Ref
+	if c.Point == PointStateWrite {
 		ref = ChangeRef{Kind: ChangeStateWrite, ID: string(id)}
 	}
 
-	rec := Record{
+	return Record{
 		ID:           id,
-		Point:        r.change.Point,
+		Point:        c.Point,
 		Change:       ref,
-		Namespace:    r.change.Namespace,
+		Namespace:    c.Namespace,
 		At:           at,
-		Subject:      r.change.Subject.ID,
-		Schema:       schemaOf(r.change.Point),
-		PathSets:     pathSetVersions(r.units),
-		Units:        make([]UnitResult, 0, len(r.units)),
+		Subject:      c.Subject.ID,
+		Schema:       schemaOf(c.Point),
+		PathSets:     nil,
+		Units:        make([]UnitResult, 0, len(c.Units)),
 		Requirements: nil,
 		Warnings:     nil,
 		AutoApply:    false,
@@ -392,6 +393,12 @@ func (r *gateRun) record() Record {
 		Count:        1,
 		LastAt:       at,
 	}
+}
+
+// record builds the decision record of the run and decides the result.
+func (r *gateRun) record() Record {
+	rec := r.svc.newRecord(r.change)
+	rec.PathSets = pathSetVersions(r.units)
 
 	total := unitEffect{denies: nil, errs: nil, approvals: nil, warns: nil, blocked: false}
 
@@ -700,7 +707,8 @@ func (r *gateRun) unitResult(i int) (UnitResult, *unitEffect) {
 	}
 
 	res := UnitResult{
-		Unit: UnitRef{Object: u.unit}, Facts: u.facts, Digest: digest, Gates: []PolicyResult{}, Result: ResultAllow,
+		Unit: UnitRef{Object: u.unit}, Facts: u.facts, Digest: digest, Gates: []PolicyResult{}, Cause: "",
+		Result: ResultAllow,
 	}
 	eff := &unitEffect{denies: nil, errs: nil, approvals: nil, warns: nil, blocked: false}
 
