@@ -46,6 +46,10 @@ func (s *Service) noteFailure(ctx context.Context, base audit.Entry, key *mfa.Pa
 		return
 	}
 
+	// A client that goes away cannot keep its failure out of the count.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)
+	defer cancel()
+
 	p, err := s.watch.principals.GetPrincipal(ctx, key.PersonID)
 	if err != nil {
 		s.log.WarnContext(ctx, "the person of a failed assertion cannot be read", slog.String("error", err.Error()))

@@ -206,6 +206,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		beforeServe:          nil,
 		deleted:              nil,
 		signInRequests:       nil,
+		usedTickets:          nil,
 		signInPruneEvery:     0,
 		signInProviders:      providerBinding{store: nil, providers: nil},
 		durable:              durableStore,

@@ -164,6 +164,7 @@ func newSignIn(
 		DevAdmin:            noDevAdmin,
 		OnDevRefused:        devRefusalAudit(cfg),
 		Sealer:              nil,
+		ChallengeSealer:     nil,
 	}
 
 	if cfg.devSignIn != nil {
@@ -263,6 +264,7 @@ func newConsoleSignIn(
 		}
 
 		signIn.Sealer = ring.Sealer()
+		signIn.ChallengeSealer = ring.StateSealer()
 	}
 
 	if cfg.sessionCookies, err = sessionCookies(signIn, cfg); err != nil {
@@ -399,7 +401,24 @@ func (s *Server) pruneSignInRequests(ctx context.Context) {
 	}
 }
 
-// pruneSignInRequestsOnce deletes the expired sign-in requests once.
+// usedTicketPruner deletes the ended records of used sign-in responses.
+type usedTicketPruner struct {
+	store session.TicketStore
+}
+
+// usedTicketsOf returns the pruner of the used sign-in responses of the store
+// of cfg, or nil when the store keeps none. Both SQL adapters keep them.
+func usedTicketsOf(cfg *settings) *usedTicketPruner {
+	store, ok := cfg.namespaceStore.(session.TicketStore)
+	if !ok {
+		return nil
+	}
+
+	return &usedTicketPruner{store: store}
+}
+
+// pruneSignInRequestsOnce deletes the expired sign-in requests and the ended
+// records of used sign-in responses once.
 func (s *Server) pruneSignInRequestsOnce(ctx context.Context) {
 	n, err := s.signInRequests.PruneRequests(ctx)
 
@@ -408,6 +427,22 @@ func (s *Server) pruneSignInRequestsOnce(ctx context.Context) {
 		s.logger.WarnContext(ctx, "prune of the expired sign-in requests failed")
 	case n > 0:
 		s.logger.InfoContext(ctx, "pruned the expired sign-in requests", slog.Int64("requests", n))
+	default:
+	}
+
+	if s.usedTickets == nil {
+		return
+	}
+
+	// An ended record refuses nothing, so this delete changes no answer. It
+	// keeps the table small.
+	n, err = s.usedTickets.store.PruneTickets(ctx, s.signInRequests.Now())
+
+	switch {
+	case err != nil && !errors.Is(ctx.Err(), context.Canceled):
+		s.logger.WarnContext(ctx, "prune of the used sign-in responses failed")
+	case n > 0:
+		s.logger.InfoContext(ctx, "pruned the used sign-in responses", slog.Int64("records", n))
 	default:
 	}
 }

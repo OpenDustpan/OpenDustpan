@@ -619,9 +619,6 @@ func (g *Gate) unavailable(ctx context.Context, base audit.Entry, person, cause 
 		fmt.Errorf("%w: %s: %w", mfa.ErrUnavailable, cause, err))
 }
 
-// denyTimeout is the longest time that the append of a refusal takes.
-const denyTimeout = 5 * time.Second
-
 // deny appends e and returns err. A client that closes its connection cannot
 // stop the append.
 func (g *Gate) deny(ctx context.Context, e audit.Entry, err error) error {

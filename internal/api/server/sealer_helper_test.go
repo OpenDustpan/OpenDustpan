@@ -18,7 +18,11 @@ const testKeyBytes = 32
 // testSealer returns the sealer of a loaded session key ring over a store in
 // memory, for the sign-in of a test handler. It panics on an error: a test
 // helper with no *testing.T cannot fail a test.
-func testSealer() sessionkeysvc.RingSealer {
+func testSealer() sessionkeysvc.RingSealer { return testRing().Sealer() }
+
+// testRing returns a loaded session key ring over a store in memory, for a
+// test that seals the cookies of more than one kind.
+func testRing() *sessionkeysvc.Ring {
 	key := make([]byte, testKeyBytes)
 	_, _ = rand.Read(key)
 
@@ -38,5 +42,5 @@ func testSealer() sessionkeysvc.RingSealer {
 		panic(err)
 	}
 
-	return ring.Sealer()
+	return ring
 }

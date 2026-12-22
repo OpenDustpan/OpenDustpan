@@ -110,7 +110,7 @@ func TestNilActorFailsClosed(t *testing.T) {
 	}
 
 	quiet, err := mfasvc.New(mfasvc.Config{
-		Store: f.store, RP: rp, Audit: failingAuditor{}, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
+		Store: f.store, Used: f.store, RP: rp, Audit: failingAuditor{}, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
 		FreshWindow: nil,
 	})
 	if err != nil {
