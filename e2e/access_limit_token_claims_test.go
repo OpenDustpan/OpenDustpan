@@ -196,6 +196,9 @@ func claimLimitJobToken(ctx context.Context, t *testing.T, env *e2e.Env, ref, ke
 	handoff := fake.Handoff(ctx, t, work.Operation)
 	launcher := env.OpenSession(ctx, t, handoff)
 	issued := launcher.JobToken(ctx, t, launcher.Assignment.Steps[0].Name)
+	// Only a job that passed the apply decision writes state. Each job passed it
+	// here, so the access limit is the only rule that tells the refs apart.
+	env.PassApplyOfJob(ctx, t, jobID)
 	return issued.Token
 }
 
