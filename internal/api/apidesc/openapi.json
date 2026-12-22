@@ -3468,6 +3468,7 @@
           "access.ip-not-allowed",
           "access.last-site-administrator",
           "access.no-action",
+          "access.trust-decision-required",
           "agent-connection.allowlist-invalid",
           "agent-connection.not-connected",
           "agent-connection.secret-in-use",

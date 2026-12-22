@@ -100,7 +100,7 @@ func (s *Service) GrantWithProofForTest(
 func (s *Service) GrantWithReferenceForTest(
 	ctx context.Context, e audit.Entry, granter identity.Principal, in GrantInput,
 ) (*grantReference, error) {
-	_, ref, err := grantWithReference(ctx, s, e, granter, in)
+	_, ref, err := grantWithReference(ctx, s, e, granter, decidedInput{GrantInput: in, decision: nil})
 
 	return ref, err
 }
@@ -108,6 +108,14 @@ func (s *Service) GrantWithReferenceForTest(
 // RoleReachForTest reports whether the role supplies the reference.
 func (r *grantReference) RoleReachForTest() ([]HeldAction, bool) {
 	return r.roleReach, r.proof == nil && r.principalReach == nil
+}
+
+// TrustDecisionCheckForTest returns the check of the decision on the trust of
+// the group of g, without the other checks of a grant.
+func (s *Service) TrustDecisionCheckForTest(
+	ctx context.Context, granter identity.Principal, g Grant, decision *bool,
+) GrantCheck {
+	return s.trustDecisionCheck(ctx, granter, g, decision)
 }
 
 // PrincipalReachForTest returns only the administrator reference.

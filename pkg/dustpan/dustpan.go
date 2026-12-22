@@ -4072,7 +4072,12 @@ func newAccessService(cfg *settings) (*access.Service, error) {
 		return nil, fmt.Errorf("access service: %w", err)
 	}
 
-	return svc, nil
+	fresh, err := tokenFreshGuardOf(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("access service freshness: %w", err)
+	}
+
+	return svc.WithTrustDecisions(fresh), nil
 }
 
 // newIdentityServices builds the role and grant service and the access

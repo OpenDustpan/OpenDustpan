@@ -118,6 +118,7 @@ const (
 	ErrorCodeAccessIpNotAllowed                    ErrorCode = "access.ip-not-allowed"
 	ErrorCodeAccessLastSiteAdministrator           ErrorCode = "access.last-site-administrator"
 	ErrorCodeAccessNoAction                        ErrorCode = "access.no-action"
+	ErrorCodeAccessTrustDecisionRequired           ErrorCode = "access.trust-decision-required"
 	ErrorCodeAgentConnectionAllowlistInvalid       ErrorCode = "agent-connection.allowlist-invalid"
 	ErrorCodeAgentConnectionNotConnected           ErrorCode = "agent-connection.not-connected"
 	ErrorCodeAgentConnectionSecretInUse            ErrorCode = "agent-connection.secret-in-use"

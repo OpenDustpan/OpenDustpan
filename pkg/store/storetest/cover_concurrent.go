@@ -103,6 +103,9 @@ func RunCoverConcurrent(t *testing.T, newStore CoverConcurrentFactory) {
 			name: "the audit entry of a unit purge keeps its object ID and changes",
 			test: testPurgeUnitAuditEntryPreserved,
 		},
+		{name: "the trust state of a group counts the members of an identity provider", test: testGroupTrustState},
+		{name: "a grant and its trust decision commit together", test: testGrantWithTrust},
+		{name: "a refused grant writes no trust decision", test: testGrantWithTrustRefused},
 	}
 
 	for _, tc := range cases {

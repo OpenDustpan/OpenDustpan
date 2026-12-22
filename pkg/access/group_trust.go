@@ -20,9 +20,15 @@ import (
 func (s *Service) GroupTrustCheck(
 	ctx context.Context, caller identity.Principal, groupID string,
 ) principal.MemberCheck {
-	return s.inWriteReachCheck(ctx, caller, groupID, func(ctx context.Context, w *Service) error {
+	return s.inWriteReachCheck(ctx, caller, groupID, manageSignIn(caller))
+}
+
+// manageSignIn returns the rule that caller holds server:manage-sign-in, with
+// the reads of a write transaction.
+func manageSignIn(caller identity.Principal) func(ctx context.Context, w *Service) error {
+	return func(ctx context.Context, w *Service) error {
 		return w.authz.Authorize(ctx, caller, identity.ActionServerManageSignIn, identity.ServerObject())
-	})
+	}
 }
 
 // GroupOpenCheck implements principal.GroupReach. The closed switch stops
@@ -78,26 +84,37 @@ func (s *Service) inWriteReachCheck(
 
 		reads, ok := r.(ReachReads)
 		if !ok {
-			return fmt.Errorf("%w: the store passed reads that do not implement access.ReachReads", identity.ErrDenied)
+			return errNotReachReads
 		}
 
-		server := identity.ServerObject()
-		w, ctx := s.within(ctx, reads, server, []identity.Object{server})
-
-		// Defense in depth: the route authorized the action before the write.
-		// This check does not rely on it: a revoke that commits first counts.
-		if err := authorize(ctx, w); err != nil {
-			return err
-		}
-
-		return w.coverGroup(ctx, caller, groupID)
+		return s.coverInWrite(ctx, caller, groupID, reads, authorize)
 	}
 }
 
+// coverInWrite runs authorize and the cover check of the group groupID with the
+// reads of a write transaction.
+func (s *Service) coverInWrite(
+	ctx context.Context, caller identity.Principal, groupID string, reads ReachReads,
+	authorize func(ctx context.Context, w *Service) error,
+) error {
+	server := identity.ServerObject()
+	w, ctx := s.within(ctx, reads, server, []identity.Object{server})
+
+	// Defense in depth: the route authorized the action before the write. This
+	// check does not rely on it: a revoke that commits first counts.
+	if err := authorize(ctx, w); err != nil {
+		return err
+	}
+
+	return w.coverGroup(ctx, caller, groupID, w.reach)
+}
+
 // coverGroup refuses when the reach of caller does not cover the reach of the
-// group groupID. It fails closed: a missing port, a caller with no principal
+// group groupID, which the ports of groupReach give. It fails closed: a missing port, a caller with no principal
 // record and a failed read refuse.
-func (s *Service) coverGroup(ctx context.Context, caller identity.Principal, groupID string) error {
+func (s *Service) coverGroup(
+	ctx context.Context, caller identity.Principal, groupID string, groupReach ReachConfig,
+) error {
 	if err := s.reachReady(); err != nil {
 		return groupReachRefusal(groupID, nil, err)
 	}
@@ -112,7 +129,7 @@ func (s *Service) coverGroup(ctx context.Context, caller identity.Principal, gro
 		return groupReachRefusal(groupID, nil, fmt.Errorf("read the reach of the caller: %w", err))
 	}
 
-	target, err := GroupReachOf(ctx, s.reach, groupID)
+	target, err := GroupReachOf(ctx, groupReach, groupID)
 	if err != nil {
 		return groupReachRefusal(groupID, nil, fmt.Errorf("read the reach of the group: %w", err))
 	}

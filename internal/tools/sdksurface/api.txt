@@ -2554,6 +2554,7 @@ func (*pkg/access.Service).DeleteRole(ctx context.Context, e pkg/audit.Entry, id
 func (*pkg/access.Service).GetGrant(ctx context.Context, id string) (pkg/access.Grant, error)
 func (*pkg/access.Service).GetRole(ctx context.Context, id string) (pkg/access.Role, error)
 func (*pkg/access.Service).Grant(ctx context.Context, e pkg/audit.Entry, granter pkg/identity.Principal, in pkg/access.GrantInput) (pkg/access.Grant, error)
+func (*pkg/access.Service).GrantWithTrust(ctx context.Context, e pkg/audit.Entry, granter pkg/identity.Principal, in pkg/access.GrantInput, decision *bool) (pkg/access.Grant, error)
 func (*pkg/access.Service).GrantsOf(ctx context.Context, subject pkg/access.Subject) ([]pkg/access.Grant, error)
 func (*pkg/access.Service).GroupOpenCheck(ctx context.Context, caller pkg/identity.Principal, groupID string) pkg/principal.MemberCheck
 func (*pkg/access.Service).GroupReachCheck(ctx context.Context, caller pkg/identity.Principal, groupID string) pkg/principal.MemberCheck
@@ -2567,6 +2568,7 @@ func (*pkg/access.Service).Revoke(ctx context.Context, e pkg/audit.Entry, caller
 func (*pkg/access.Service).RevokeByID(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) (pkg/access.Grant, error)
 func (*pkg/access.Service).TokenManagers(ctx context.Context, id string) ([]string, error)
 func (*pkg/access.Service).UpdateRole(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string, in pkg/access.RoleInput) (pkg/access.Role, error)
+func (*pkg/access.Service).WithTrustDecisions(fresh pkg/freshstep.Guard) *pkg/access.Service
 func (*pkg/accesstoken.AddressDeniedError).Error() string
 func (*pkg/accesstoken.AddressDeniedError).Unwrap() error
 func (*pkg/accesstoken.HostIssuer).Recover(ctx context.Context, e pkg/audit.Entry, in pkg/accesstoken.HostInput) (pkg/accesstoken.HostResult, error)
@@ -5800,7 +5802,7 @@ type pkg/access.GrantInput struct{ExpiresAt *time.Time; Object pkg/identity.Obje
 type pkg/access.GrantLookups interface{GrantsOf(ctx context.Context, subject pkg/access.Subject) ([]pkg/access.Grant, error); GrantsOfSubjects(ctx context.Context, subjects []pkg/access.Subject) ([]pkg/access.Grant, error); RoleGrantedBelowInstallation(ctx context.Context, role string) (bool, error); RoleGrantedOnPrincipal(ctx context.Context, role string) (bool, error)}
 type pkg/access.GrantQuery struct{AfterSubject string; AfterRole string; Subject string; Role string; Limit int}
 type pkg/access.GrantReads interface{GetRoles(ctx context.Context, ids []string) ([]pkg/access.Role, error); GrantsOf(ctx context.Context, subject pkg/access.Subject) ([]pkg/access.Grant, error); GrantsOn(ctx context.Context, subjects []pkg/access.Subject, objects []pkg/identity.Object) ([]pkg/access.Grant, error); RoleGrantedBelowInstallation(ctx context.Context, role string) (bool, error); RoleGrantedOnPrincipal(ctx context.Context, role string) (bool, error); UnitCollectionID(ctx context.Context, unitID string) (string, bool, error); pkg/access.Callers}
-type pkg/access.GrantStore interface{CreateGrant(ctx context.Context, g pkg/access.Grant, fence pkg/namespace.Fence, e pkg/audit.Entry, check pkg/access.GrantCheck) error; CreateNamespaceWithGrants(ctx context.Context, ns pkg/namespace.Namespace, grants []pkg/access.Grant, d *pkg/access.NamespaceDefault, e pkg/audit.Entry) error; GetGrant(ctx context.Context, id string) (pkg/access.Grant, error); GrantsOn(ctx context.Context, subjects []pkg/access.Subject, objects []pkg/identity.Object) ([]pkg/access.Grant, error); GrantsWithRoles(ctx context.Context, subjects []pkg/access.Subject, roles []string) ([]pkg/access.Grant, error); ListGrantsOn(ctx context.Context, obj pkg/identity.Object, q pkg/access.GrantQuery) ([]pkg/access.ListedGrant, int64, error); RevokeGrant(ctx context.Context, id string, fence pkg/namespace.Fence, e pkg/audit.Entry, check pkg/access.GrantCheck) error}
+type pkg/access.GrantStore interface{CreateGrant(ctx context.Context, g pkg/access.Grant, fence pkg/namespace.Fence, e pkg/audit.Entry, check pkg/access.GrantCheck) error; CreateGrantWithTrust(ctx context.Context, g pkg/access.Grant, d pkg/access.TrustDecision, e pkg/audit.Entry, check pkg/access.GrantCheck) error; CreateNamespaceWithGrants(ctx context.Context, ns pkg/namespace.Namespace, grants []pkg/access.Grant, d *pkg/access.NamespaceDefault, e pkg/audit.Entry) error; GetGrant(ctx context.Context, id string) (pkg/access.Grant, error); GrantsOn(ctx context.Context, subjects []pkg/access.Subject, objects []pkg/identity.Object) ([]pkg/access.Grant, error); GrantsWithRoles(ctx context.Context, subjects []pkg/access.Subject, roles []string) ([]pkg/access.Grant, error); ListGrantsOn(ctx context.Context, obj pkg/identity.Object, q pkg/access.GrantQuery) ([]pkg/access.ListedGrant, int64, error); RevokeGrant(ctx context.Context, id string, fence pkg/namespace.Fence, e pkg/audit.Entry, check pkg/access.GrantCheck) error}
 type pkg/access.HeldAction struct{Action pkg/identity.Action; Object pkg/identity.Object}
 type pkg/access.Holder struct{Name string; Kind string}
 type pkg/access.LimitGroups interface{LimitLiftedBy(ctx context.Context, groupID string, newName string, change pkg/principal.GroupChange) (pkg/access.LimitRef, bool, error)}
@@ -5821,7 +5823,7 @@ type pkg/access.PageRequest struct{Cursor string; Holder string; Role string; Li
 type pkg/access.PrincipalNamespaces interface{GetPrincipal(ctx context.Context, id string) (pkg/principal.Principal, error); ListNamespacePrincipals(ctx context.Context, ns pkg/namespace.Name, q pkg/principal.Query) ([]pkg/principal.Principal, int64, error)}
 type pkg/access.Reach struct{}
 type pkg/access.ReachConfig struct{Grants pkg/access.GrantLookups; Roles pkg/access.RoleStore; Callers pkg/access.Callers; Principals pkg/access.PrincipalNamespaces; Collections pkg/access.UnitCollections; Units pkg/access.Units; Settings pkg/access.Settings; Now func() time.Time}
-type pkg/access.ReachReads interface{CollectionID(ctx context.Context, collection pkg/identity.Object) (string, bool, error); CollectionOf(ctx context.Context, unit pkg/identity.Object) (string, bool, error); GetPrincipal(ctx context.Context, id string) (pkg/principal.Principal, error); GetPrincipalBySubject(ctx context.Context, subject string) (pkg/principal.Principal, error); ListNamespacePrincipals(ctx context.Context, ns pkg/namespace.Name, q pkg/principal.Query) ([]pkg/principal.Principal, int64, error); UnitID(ctx context.Context, obj pkg/identity.Object) (string, bool, error); UnitObjects(ctx context.Context, ids []string) (map[string]pkg/identity.Object, error); pkg/access.GrantReads}
+type pkg/access.ReachReads interface{GetPrincipal(ctx context.Context, id string) (pkg/principal.Principal, error); GetPrincipalBySubject(ctx context.Context, subject string) (pkg/principal.Principal, error); GroupTrustState(ctx context.Context, groupID string) (pkg/principal.GroupTrust, bool, error); ListNamespacePrincipals(ctx context.Context, ns pkg/namespace.Name, q pkg/principal.Query) ([]pkg/principal.Principal, int64, error); ProfileFolder(ctx context.Context, profile pkg/identity.Object) (string, bool, error); pkg/access.GrantReads; pkg/access.Units; pkg/access.UnitCollections}
 type pkg/access.ReachRefusal interface{MissingActions() []pkg/access.HeldAction; error}
 type pkg/access.RecordingCreator interface{CreateNamespaceWithGrantsRecording(ctx context.Context, ns pkg/namespace.Namespace, initial pkg/access.NamespaceGrants, e pkg/audit.Entry, rec pkg/audit.Conditional) error}
 type pkg/access.RecordingOptions struct{Options pkg/access.CreateOptions; Record pkg/audit.Conditional}
@@ -5844,6 +5846,7 @@ type pkg/access.Settings interface{Effective(ctx context.Context, scope pkg/sett
 type pkg/access.Store interface{pkg/audit.ServerStore; pkg/access.GrantStore; pkg/access.GrantLookups; pkg/access.RoleStore}
 type pkg/access.Subject struct{Kind pkg/access.SubjectKind; ID string}
 type pkg/access.SubjectKind string
+type pkg/access.TrustDecision struct{Entry pkg/audit.Entry; Trust pkg/principal.GroupTrust}
 type pkg/access.UnitCollections interface{CollectionID(ctx context.Context, collection pkg/identity.Object) (string, bool, error); CollectionOf(ctx context.Context, unit pkg/identity.Object) (string, bool, error)}
 type pkg/access.UnitRef struct{ID string; Namespace pkg/namespace.Name}
 type pkg/access.UnitState struct{Object pkg/identity.Object; Deleted bool}
@@ -8149,10 +8152,13 @@ var pkg/access.ErrInvalidDiscoveryGrantID error
 var pkg/access.ErrLastSiteAdministrator error
 var pkg/access.ErrMissingDependency error
 var pkg/access.ErrNoReview error
+var pkg/access.ErrNoTrustDecision error
 var pkg/access.ErrNotFound error
+var pkg/access.ErrProtectionUnreadable error
 var pkg/access.ErrRecordingUnsupported error
 var pkg/access.ErrReviewSource error
 var pkg/access.ErrStoredSource error
+var pkg/access.ErrTrustDecisionDenied error
 var pkg/access.ErrUnitMissing error
 var pkg/access.ErrUnitMoved error
 var pkg/access.ErrUnknownAction error

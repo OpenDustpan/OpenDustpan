@@ -26,10 +26,16 @@ type ReachReads interface {
 	ListNamespacePrincipals(
 		ctx context.Context, ns namespace.Name, q principal.Query,
 	) ([]principal.Principal, int64, error)
-	UnitObjects(ctx context.Context, ids []string) (map[string]identity.Object, error)
-	CollectionID(ctx context.Context, collection identity.Object) (string, bool, error)
-	CollectionOf(ctx context.Context, unit identity.Object) (string, bool, error)
-	UnitID(ctx context.Context, obj identity.Object) (string, bool, error)
+	Units
+	UnitCollections
+	// ProfileFolder returns the folder of the profile that profile names, and
+	// whether the profile exists.
+	ProfileFolder(ctx context.Context, profile identity.Object) (string, bool, error)
+	// GroupTrustState returns the trust of the group groupID, and whether the
+	// group has a current membership that an identity provider manages, active
+	// or suspended. It returns principal.ErrNotFound for a group that does not
+	// exist.
+	GroupTrustState(ctx context.Context, groupID string) (principal.GroupTrust, bool, error)
 }
 
 // errNoPrincipalReadInWrite marks a principal read that the transaction of a
@@ -69,14 +75,13 @@ type writeReach struct {
 }
 
 // ProfileFolder reads the folder of a profile inside the transaction of a
-// write. Reads that do not answer the folder of a profile fail closed.
+// write.
 func (r writeReach) ProfileFolder(ctx context.Context, profile identity.Object) (string, bool, error) {
-	folders, ok := r.reads.(profileFolders)
-	if !ok {
+	if r.reads == nil {
 		return "", false, fmt.Errorf("%w: profile %q", errNoReachReadInWrite, profile.String())
 	}
 
-	folder, found, err := folders.ProfileFolder(ctx, profile)
+	folder, found, err := r.reads.ProfileFolder(ctx, profile)
 	if err != nil {
 		return "", false, fmt.Errorf("read profile %q in the write: %w", profile.String(), err)
 	}

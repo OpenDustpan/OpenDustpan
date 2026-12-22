@@ -46,6 +46,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // Sentinel errors returned by this package and by Store implementations.
@@ -540,6 +541,14 @@ type ListedGrant struct {
 	Grant  Grant
 }
 
+// TrustDecision is a decision on the trust of a group that goes with a grant to
+// the group. A zero Trust is the decision not to trust the identity provider.
+type TrustDecision struct {
+	// Entry is the audit entry of the decision on the group.
+	Entry audit.Entry
+	Trust principal.GroupTrust
+}
+
 // GrantStore keeps the grants.
 //
 // Each write takes the fence of the namespace of the grant and the audit
@@ -566,6 +575,18 @@ type GrantStore interface {
 	// with no record at all is the Service's to check. It runs check, when
 	// it is not nil, as a GrantCheck runs, and returns its error.
 	CreateGrant(ctx context.Context, g Grant, fence namespace.Fence, e audit.Entry, check GrantCheck) error
+	// CreateGrantWithTrust is CreateGrant for a grant on the installation or
+	// on a principal of the installation to a group, with the decision d on the
+	// trust of that group. The grant, the trust and the two entries commit
+	// together, or none does. The entry of d gets GroupTrustChange with the value
+	// that the write replaced. A zero trust for a group that is not trusted writes the entry and
+	// keeps the group. It returns ErrInvalid for a nil check, for a subject
+	// that is not a group and for an object in a namespace. It returns the
+	// error of principal.GroupTrustStore.SetGroupTrust for a group that takes
+	// no trust.
+	CreateGrantWithTrust(
+		ctx context.Context, g Grant, d TrustDecision, e audit.Entry, check GrantCheck,
+	) error
 	// GetGrant returns the current grant with the ID id, or ErrNotFound.
 	GetGrant(ctx context.Context, id string) (Grant, error)
 	// RevokeGrant ends the current grant with the ID id at e.At. fence

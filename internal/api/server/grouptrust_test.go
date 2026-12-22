@@ -212,15 +212,19 @@ func checkTrustRefusal(t *testing.T, method string, tc *trustRefusal) {
 	path := trustPath(id)
 
 	// The clear starts from a trusted group.
+	decision := ""
+
 	if method == http.MethodDelete {
 		f.mustTrust(t, http.MethodPut, path)
+
+		decision = `,"trustIdentityProvider":true`
 	}
 
 	// The group then holds a role that the caller does not cover.
 	if tc.operator {
 		f.as(t, "admin", apiCall{
 			http.MethodPost, "/api/server/grants",
-			`{"subject":"group:` + id + `#member","role":"` + access.RoleInstallationOperator + `"}`,
+			`{"subject":"group:` + id + `#member","role":"` + access.RoleInstallationOperator + `"` + decision + `}`,
 			http.StatusCreated,
 		}, nil)
 	}
