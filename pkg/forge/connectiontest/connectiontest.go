@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -28,11 +29,14 @@ import (
 // bound cases need it, because n is the bound of the table. BreakAuditAppends
 // makes every later insert of an audit entry fail inside its transaction, as
 // only SQL can; the cases that prove a change and its entry commit together
-// need it, and skip without it. Settings and Jobs are the stores of the same
-// database. Unit makes a workspace called name. SetJobState writes the state of a
-// job with no check of the transitions.
+// need it, and skip without it. Operations is the durable store over the same
+// database: the cases read the operations that a receipt started from it.
+// Settings and Jobs are the stores of the same database. Unit makes a workspace
+// called name. SetJobState writes the state of a job with no check of the
+// transitions.
 type Harness struct {
 	Store             forge.Store
+	Operations        durable.Store
 	Namespace         func(t *testing.T, name string) namespace.Fence
 	Audit             func(t *testing.T, scope namespace.Name) []audit.Entry
 	SeedReceipts      func(t *testing.T, n int, receivedAt time.Time)
@@ -93,5 +97,7 @@ func cases() []suiteCase {
 		rotationCases(),
 		// The event receipts: the hint and the replay rule.
 		receiptCases(),
+		// The operation that a receipt starts.
+		receiptStartCases(),
 	)
 }
