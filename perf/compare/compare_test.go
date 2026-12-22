@@ -229,7 +229,7 @@ type fakeIssues struct {
 
 // nightlyJob is the author of the issues that the workflow token opens.
 func nightlyJob() compare.Author {
-	return compare.Author{Login: compare.IssueAuthor}
+	return compare.Author{Login: compare.IssueAuthor, Type: "Bot"}
 }
 
 func newFakeIssues(titles ...string) *fakeIssues {
@@ -1017,7 +1017,7 @@ func TestHostileIssues(t *testing.T) {
 }
 
 // TestHostileIssuesAuthor gives an issue with the exact title that the nightly
-// job did not open. The fake returns it, as if the filter of gh failed.
+// job did not open. The fake returns it, as if the creator filter failed.
 func TestHostileIssuesAuthor(t *testing.T) {
 	t.Parallel()
 
@@ -1026,11 +1026,13 @@ func TestHostileIssuesAuthor(t *testing.T) {
 	within := evaluate(t, budgets, m("a.x", 1, 1, 1))
 
 	for _, author := range []compare.Author{
-		{Login: "stranger"},
-		{Login: "github-actions"},
-		{Login: "App/GitHub-Actions"},
-		{Login: "app/other"},
-		{Login: ""},
+		{Login: "stranger", Type: "User"},
+		{Login: "github-actions", Type: "Bot"},
+		{Login: "GitHub-Actions[bot]", Type: "Bot"},
+		{Login: "other[bot]", Type: "Bot"},
+		{Login: compare.IssueAuthor, Type: "User"},
+		{Login: compare.IssueAuthor, Type: ""},
+		{Login: "", Type: ""},
 	} {
 		for want, res := range map[string]compare.Result{"open [nightly-perf] a.x": breach, "": within} {
 			issues := newFakeIssues("[nightly-perf] a.x")

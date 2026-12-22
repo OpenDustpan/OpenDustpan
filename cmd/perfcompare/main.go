@@ -8,13 +8,13 @@
 //	perfcompare check -budgets perf/budgets.json -run-id ID [-issues] measurements.json...
 //
 // The check command writes the summary of the run to standard output. With
-// -issues it also opens, updates and closes issues through the gh command,
-// which gets its access from GH_TOKEN.
+// -issues it also opens, updates and closes issues through the REST API of
+// GitHub, with the token in GITHUB_TOKEN and the repository in GITHUB_REPOSITORY.
 //
 // The exit status is 0 when no measurement is over its budget, and 1 when at
 // least one is, after the issue calls. It is 2 for each other failure: an input
-// that is not valid, a run with no measurement, or a failed gh call. The error
-// of a failed gh call names the number of breaches.
+// that is not valid, a run with no measurement, or a failed GitHub call. The error
+// of a failed GitHub call names the number of breaches.
 package main
 
 import (
@@ -27,11 +27,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -49,7 +47,6 @@ var (
 	errCheckFlags = errors.New("check needs -run-id and at least one measurements file")
 	errRunID      = errors.New("the run id must hold only letters, digits, dots, hyphens and underscores")
 	errOverBudget = errors.New("over budget")
-	errFullPage   = errors.New("the issue list is full, so an issue may be missing")
 )
 
 // runIDRE is the allowlist for a run id. The id goes into issues and into a
@@ -58,7 +55,8 @@ var runIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	app := command{in: os.Stdin, out: os.Stdout, errOut: os.Stderr, issues: githubFromEnvironment}
+	err := app.run(ctx, os.Args[1:])
 
 	stop()
 
@@ -67,28 +65,41 @@ func main() {
 	}
 
 	fmt.Fprintln(os.Stderr, "perfcompare:", err)
-
-	if errors.Is(err, errOverBudget) {
-		os.Exit(statusOverBudget)
-	}
-
-	os.Exit(statusFailed)
+	os.Exit(exitStatus(err))
 }
 
-func run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) error {
+// exitStatus answers the exit status for an error of run.
+func exitStatus(err error) int {
+	if errors.Is(err, errOverBudget) {
+		return statusOverBudget
+	}
+
+	return statusFailed
+}
+
+// command is perfcompare with its streams.
+type command struct {
+	in          io.Reader
+	out, errOut io.Writer
+	// issues makes the client of the issue tracker. Only a run with -issues
+	// calls it.
+	issues func() (*github, error)
+}
+
+func (c command) run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return errUsage
 	}
 
 	switch args[0] {
 	case "extract-load":
-		return extract(compare.ExtractLoad, in, out)
+		return extract(compare.ExtractLoad, c.in, c.out)
 	case "extract-soak":
-		return extract(compare.ExtractSoak, in, out)
+		return extract(compare.ExtractSoak, c.in, c.out)
 	case "extract-faults":
-		return extract(compare.ExtractFaults, in, out)
+		return extract(compare.ExtractFaults, c.in, c.out)
 	case "check":
-		return check(ctx, args[1:], out, errOut)
+		return c.check(ctx, args[1:])
 	default:
 		return fmt.Errorf("unknown command %q: %w", args[0], errUsage)
 	}
@@ -131,13 +142,13 @@ func parseFile[T any](path string, parse func(io.Reader) (T, error)) (T, error) 
 	return parsed, nil
 }
 
-func check(ctx context.Context, args []string, out, errOut io.Writer) error {
+func (c command) check(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("check", flag.ContinueOnError)
-	flags.SetOutput(errOut)
+	flags.SetOutput(c.errOut)
 
 	budgetsPath := flags.String("budgets", "perf/budgets.json", "read the budgets from `path`")
 	runID := flags.String("run-id", "", "the `id` of the workflow run")
-	withIssues := flags.Bool("issues", false, "open, update and close issues through gh")
+	withIssues := flags.Bool("issues", false, "open, update and close issues on GitHub")
 
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -156,12 +167,12 @@ func check(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return err
 	}
 
-	if err := writeSummary(out, errOut, res, total, *runID); err != nil {
+	if err := writeSummary(c.out, c.errOut, res, total, *runID); err != nil {
 		return err
 	}
 
 	if *withIssues {
-		if err := compare.Sync(ctx, ghIssues{}, res, *runID); err != nil {
+		if err := c.sync(ctx, res, *runID); err != nil {
 			return fmt.Errorf("%d of %d measurements are over budget, and the issues are not complete: %w",
 				len(res.Breaches), total, err)
 		}
@@ -170,6 +181,20 @@ func check(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if len(res.Breaches) > 0 {
 		return fmt.Errorf("%d of %d measurements %w. Show the run with: gh run view %s",
 			len(res.Breaches), total, errOverBudget, *runID)
+	}
+
+	return nil
+}
+
+func (c command) sync(ctx context.Context, res compare.Result, runID string) error {
+	client, err := c.issues()
+	if err != nil {
+		return err
+	}
+	defer client.client.CloseIdleConnections()
+
+	if err := compare.Sync(ctx, client, res, runID); err != nil {
+		return fmt.Errorf("sync issues: %w", err)
 	}
 
 	return nil
@@ -221,77 +246,4 @@ func writeSummary(out, errOut io.Writer, res compare.Result, total int, runID st
 	}
 
 	return nil
-}
-
-// ghIssues is the issue tracker port on the gh command.
-type ghIssues struct{}
-
-// gh runs one gh issue command with an argument list, never through a shell. A
-// body goes to standard input.
-func gh(ctx context.Context, stdin, verb string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext( //nolint:gosec // The program name is fixed, and there is no shell.
-		ctx, "gh", append([]string{"issue", verb}, args...)...,
-	)
-	cmd.Stdin = strings.NewReader(stdin)
-
-	out, err := cmd.Output()
-	if err != nil {
-		// The quotes keep a line of the answer from being read as a line of the log.
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-			return nil, fmt.Errorf("gh issue %s: %w: %q", verb, err, exit.Stderr)
-		}
-
-		return nil, fmt.Errorf("gh issue %s: %w", verb, err)
-	}
-
-	return out, nil
-}
-
-// pageLimit is the largest number of issues that Find reads.
-const pageLimit = 100
-
-// Find runs the text search of the tracker over the issues that the workflow
-// token opened. It also returns near matches. A full page is an error: the
-// issue may be on the next one, and a second issue for it would be wrong.
-func (ghIssues) Find(ctx context.Context, title string) ([]compare.Issue, error) {
-	out, err := gh(ctx, "", "list", "--state", "open", "--app", "github-actions",
-		"--search", `"`+title+`" in:title`, "--json", "number,title,author", "--limit", strconv.Itoa(pageLimit))
-	if err != nil {
-		return nil, err
-	}
-
-	var issues []compare.Issue
-	if err := json.Unmarshal(out, &issues); err != nil {
-		return nil, fmt.Errorf("decode gh issue list: %w", err)
-	}
-
-	if len(issues) >= pageLimit {
-		return nil, errFullPage
-	}
-
-	return issues, nil
-}
-
-func (ghIssues) Open(ctx context.Context, title, body string) error {
-	_, err := gh(ctx, body, "create", "--title", title, "--body-file", "-")
-
-	return err
-}
-
-func (ghIssues) Comment(ctx context.Context, number int, body string) error {
-	_, err := gh(ctx, body, "comment", strconv.Itoa(number), "--body-file", "-")
-
-	return err
-}
-
-// Close adds the comment first, because gh issue close reads no comment from
-// standard input.
-func (g ghIssues) Close(ctx context.Context, number int, body string) error {
-	if err := g.Comment(ctx, number, body); err != nil {
-		return err
-	}
-
-	_, err := gh(ctx, "", "close", strconv.Itoa(number))
-
-	return err
 }

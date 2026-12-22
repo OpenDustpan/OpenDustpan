@@ -533,26 +533,30 @@ func cell(s string) string {
 }
 
 // IssueAuthor is the login of the app that opens the regression issues, in the
-// form that gh gives for an app. A user name has no slash, so no user has it.
-const IssueAuthor = "app/github-actions"
+// form that the REST API of GitHub gives for an app. A user name has no bracket.
+const IssueAuthor = "github-actions[bot]"
+
+// issueAuthorType is the account type of an app. A user account has another one.
+const issueAuthorType = "Bot"
 
 // Issue is one open issue of the tracker.
 type Issue struct {
 	Number int    `json:"number"`
 	Title  string `json:"title"`
-	Author Author `json:"author"`
+	Author Author `json:"user"`
 }
 
 // Author is the account that opened an issue.
 type Author struct {
 	Login string `json:"login"`
+	Type  string `json:"type"`
 }
 
 // Issues is the port to the issue tracker. Each method returns an error when
 // the tracker call fails.
 type Issues interface {
 	// Find returns the open issues that may have this title. It may return
-	// others too: the text search of a tracker is only a filter. It returns an
+	// others too: the filter of a tracker is only the first check. It returns an
 	// error when the tracker may have more issues than the answer.
 	Find(ctx context.Context, title string) ([]Issue, error)
 	// Open creates an issue.
@@ -630,7 +634,7 @@ func report(ctx context.Context, issues Issues, name, body string) error {
 // exactly this title. A title that differs in case, spaces or extra text is
 // another issue, and so is an issue of a person or of another app.
 //
-// Defense in depth: the search of the tracker asks for the author too. This
+// Defense in depth: the list of the tracker asks for the author too. This
 // check does not rely on it, so an answer with other issues cannot make the job
 // comment on or close them.
 func findExact(ctx context.Context, issues Issues, title string) (int, bool, error) {
@@ -640,7 +644,7 @@ func findExact(ctx context.Context, issues Issues, title string) (int, bool, err
 	}
 
 	for _, issue := range candidates {
-		if issue.Title == title && issue.Author.Login == IssueAuthor {
+		if issue.Title == title && issue.Author == (Author{Login: IssueAuthor, Type: issueAuthorType}) {
 			return issue.Number, true, nil
 		}
 	}

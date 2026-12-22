@@ -102,7 +102,14 @@ func TestMakeSoakQuotesTheDirectory(t *testing.T) {
 		exec.CommandContext(t.Context(), "/usr/bin/make", "-C", "../..", "soak"),
 		"SOAK_REPORT_DIR="+dir,
 	)
-	if log := c.log(t); got.status != 0 || log != dir {
+
+	// The fake go writes the variable that it got to this file.
+	log, err := os.ReadFile(filepath.Join(c.work, "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.status != 0 || string(log) != dir {
 		t.Errorf("exit %d, SOAK_REPORT_DIR = %q, want %q\n%s", got.status, log, dir, got.stderr)
 	}
 }
