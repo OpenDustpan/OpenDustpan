@@ -13,12 +13,15 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // echoRequestID is the request ID that each error text of the echo server
 // holds. It must stay in the error of the command.
 const echoRequestID = "req-0123abcd"
+
+// maxEchoCalls is the number of requests after which the echo server cancels a
+// command. No command that does not poll sends so many.
+const maxEchoCalls = 6
 
 // echoCommands returns the arguments of each command that sends the admin token
 // to a server.
@@ -143,11 +146,15 @@ func TestNoCommandPrintsItsTokenFromAnAnswer(t *testing.T) {
 
 	for name, answer := range echoAnswers(t) {
 		t.Run(name, func(t *testing.T) {
-			var calls atomic.Int64
+			var (
+				calls atomic.Int64
+				stop  atomic.Pointer[context.CancelFunc]
+			)
 
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("Authorization") == "Bearer "+token {
-					calls.Add(1)
+				// A command that polls ends here, not at a time limit.
+				if r.Header.Get("Authorization") == "Bearer "+token && calls.Add(1) == maxEchoCalls {
+					(*stop.Load())()
 				}
 
 				answer(w, r)
@@ -170,8 +177,8 @@ func TestNoCommandPrintsItsTokenFromAnAnswer(t *testing.T) {
 
 				calls.Store(0)
 
-				// A command that polls ends with the context.
-				ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+				ctx, cancel := context.WithCancel(t.Context())
+				stop.Store(&cancel)
 
 				var out bytes.Buffer
 
