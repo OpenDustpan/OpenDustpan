@@ -3573,6 +3573,8 @@
           "job.finished",
           "job.frozen",
           "job.gate-enforced",
+          "job.git-host-refused",
+          "job.git-host-unavailable",
           "job.invalid",
           "job.limit",
           "job.log-not-available",
@@ -4856,6 +4858,9 @@
           "namespace": {
             "type": "string"
           },
+          "notice": {
+            "type": "string"
+          },
           "operation": {
             "type": "string"
           },
@@ -4926,6 +4931,9 @@
           },
           "wait": {
             "type": "string"
+          },
+          "writeBack": {
+            "$ref": "#/components/schemas/JobWriteBack"
           }
         },
         "required": [
@@ -5065,6 +5073,45 @@
         },
         "required": [
           "delivery"
+        ],
+        "type": "object"
+      },
+      "JobEdit": {
+        "properties": {
+          "keys": {
+            "additionalProperties": {
+              "description": "Any JSON value."
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "keys",
+          "path"
+        ],
+        "type": "object"
+      },
+      "JobEditFile": {
+        "properties": {
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "keys",
+          "path"
         ],
         "type": "object"
       },
@@ -5491,6 +5538,28 @@
         "required": [
           "name",
           "tool"
+        ],
+        "type": "object"
+      },
+      "JobWriteBack": {
+        "properties": {
+          "chosenBy": {
+            "type": "string"
+          },
+          "delivery": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/JobEditFile"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "chosenBy",
+          "delivery",
+          "files"
         ],
         "type": "object"
       },
@@ -11015,6 +11084,12 @@
         "properties": {
           "breakFreezeReason": {
             "type": "string"
+          },
+          "edits": {
+            "items": {
+              "$ref": "#/components/schemas/JobEdit"
+            },
+            "type": "array"
           },
           "location": {
             "oneOf": [
@@ -20955,6 +21030,10 @@
           },
           {
             "action": "unit:run-destroy",
+            "object": "unit"
+          },
+          {
+            "action": "unit:write-back",
             "object": "unit"
           },
           {

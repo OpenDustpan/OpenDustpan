@@ -113,7 +113,7 @@ func (r *run) prepare(ctx context.Context) error {
 		return err
 	}
 
-	starter, err := r.s.cfg.People.Starter(ctx, r.job.StartedByID)
+	starter, err := r.s.cfg.People.Starter(ctx, ns, spec.Location.Connection, r.job.StartedByID)
 	if err != nil {
 		return fmt.Errorf("read the person who started the job: %w", err)
 	}

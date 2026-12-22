@@ -49,6 +49,16 @@ type edits struct {
 // that a job row of another version, or a new caller, cannot make a commit
 // that the rules refuse. This function does not rely on the start.
 func newEdits(spec *job.Spec) (*edits, error) {
+	if err := forge.ValidateCommitID(spec.Location.Revision); err != nil {
+		return nil, fmt.Errorf("%w: a write-back needs a base commit", job.ErrInvalid)
+	}
+
+	return checkedEdits(spec)
+}
+
+// checkedEdits checks everything of spec but its base commit. It calls no Git
+// host.
+func checkedEdits(spec *job.Spec) (*edits, error) {
 	switch {
 	case spec.Executor != job.ExecutorWriteBack:
 		return nil, fmt.Errorf("%w: the executor is not write-back", job.ErrInvalid)
@@ -58,10 +68,6 @@ func newEdits(spec *job.Spec) (*edits, error) {
 		return nil, fmt.Errorf("%w: the delivery is not known", job.ErrInvalid)
 	case spec.Location.Repository == "" || spec.Location.Ref == "":
 		return nil, fmt.Errorf("%w: a write-back needs a repository and a branch", job.ErrInvalid)
-	}
-
-	if err := forge.ValidateCommitID(spec.Location.Revision); err != nil {
-		return nil, fmt.Errorf("%w: a write-back needs a base commit", job.ErrInvalid)
 	}
 
 	editable := func(p string) bool { _, ok := formatFor(spec.Unit, p); return ok }

@@ -65,6 +65,7 @@ steps or the profile of a job. The server sets them.
 | `pool` | Optional. The name of a runner pool of the namespace. The pool runs jobs, not sweeps. With no pool, the server uses the only pool of the namespace that runs jobs. With no such pool, the start fails with 409 `runner.pool-required`. With more than one and no selection, it fails with 422 `job.unsupported`. A request that names a pool also needs `namespace:manage-runners` on the namespace. |
 | `location` | Where the program and the config are in git. Give `repository` and `ref`. The fields `connection`, `directory` and `revision` are optional. The directory is relative and stays in the repository. The revision is a commit ID. The `repository` is a path such as `acme/infra`, or an `https://` URL with no user name, password, query or fragment. The host of the URL is a DNS name. An IP address such as `10.0.0.5` or `[fd00::1]`, a number such as `2130706433`, and `localhost` are refused. Any other form fails with 400 and the code `job.invalid`. The error does not repeat the value. Other forms include `ssh://`, `file://`, `git@host:r.git`, and an `https://` URL with a user name or a password. The credential helper of the runner pool gives the credentials for the code. A request with no code location takes the code location of the settings of the unit. A unit with no code location in its settings fails with 422 and the code `job.unsupported`. A request that names a location, also one with only `revision`, needs `unit:define-steps` on the workspace. A caller without the permission gets 403 before the location check. A request with only `revision` then fails the location check with 400 and the code `job.invalid`, because it has no repository. A `connection` must belong to the namespace. The server keeps no connections in this version, so a request that names one gets the same 403 as a refused workspace. |
 | `requiredLabels` | Optional. An object of label keys and string values, for example `{"gpu": "a100"}`. A runner of the pool claims the job only when the runner has each label with the same value. The runner can have more labels. The server sets no default label: a request without the field requires no label. A key has 1 to 63 characters: lowercase letters, digits, `.`, `_` and `-`. A key starts and ends with a letter or a digit. A value has 1 to 63 characters: letters, digits, `.`, `_` and `-`. A request has at most 32 labels. A field that is `null` or is not an object fails with 400 and the code `job.invalid`. So does a value that is not a string. So does a key or a value that breaks these rules. The error does not repeat the value. The audit entry of the start has the change `required-labels` with the pairs in key order, for example `gpu=a100,zone=b`. |
+| `edits` | Optional. A list of changes of the config files of the stack or workspace. With this field, the job is a write-back: the server commits the changes to git. See [Edit config values](#edit-config-values). |
 | `reason` | Optional text for the audit entry. It has at most 500 characters and no control character. |
 
 The handler checks the action before it calls the job service.
@@ -77,6 +78,7 @@ gives 403 `access.denied` and creates no job.
 | `plan` | `unit:run-plan` |
 | `apply` or `refresh` | `unit:run-apply` |
 | `destroy` | `unit:run-destroy` |
+| `apply` with `edits` | `unit:write-back` |
 
 The job service checks the request in this order.
 
@@ -126,6 +128,48 @@ workspace, the plan steps are `tofu init -input=false` and
 starts no job of a Pulumi stack in this version. A job starts with
 no profile, so a runner gives it no secrets of a profile.
 
+### Edit config values
+
+A start with `edits` changes values in the config files of a stack or
+workspace. The server writes them to git. No runner takes the job, but the
+namespace must have a runner pool for jobs.
+
+```json
+{
+  "unit": {"tool": "opentofu", "name": "net"},
+  "operation": "apply",
+  "edits": [{"path": "net.auto.tfvars.json", "keys": {"size": "large", "zone": null}}],
+  "reason": "more memory"
+}
+```
+
+`path` is relative to the directory of the code location. The file must be in
+`writeBack.files` of the [settings of the unit](unit-settings-api.md). `keys` has
+the key paths and the new values as JSON. The value `null` deletes the key. A
+request has 1 to 64 edits, and an edit has 1 to 256 keys. The operation is
+`apply`. The body has at most 64 KiB, as for each start.
+
+The values go into git in plain text. Each reader of the repository can see
+them. Put a secret into a profile, not into an edit. The server refuses an edit
+that replaces or writes an encrypted value of a Pulumi stack settings file. It
+cannot find each secret in a value.
+
+The settings of the unit give the connection, the repository, the branch and the
+delivery. A request with `edits` that also has `location`, `pool` or
+`requiredLabels` fails with 400 and the code `job.invalid`. The field `delivery`
+fails with the same code in each start request.
+
+| `writeBack.delivery` of the unit | What the server does |
+| --- | --- |
+| `review-request` (the default) | Commits to the new branch `dustpan/<job ID>`, and opens a review request into the branch of the code location |
+| `direct-push` | Commits to the branch of the code location |
+
+The answer has the field `writeBack`. It names the delivery, who chose it, and
+the files and keys of the edits. It has no value. The answer to the start also
+has the field `notice` with the text about secrets. The audit entry of the start
+has the delivery, the repository, the branch, the base commit, and the keys of
+each file. It has no value.
+
 ### Retry a start
 
 Send the header `Idempotency-Key` with 1 to 255 printable ASCII characters.
@@ -162,10 +206,12 @@ The `errorCode` is a stable code for a program.
 | 403 | `job.policy-denied` | The policy refused the start. A job token cannot start a job, even when it holds the start grants. |
 | 503 | `gate.unavailable` | An approval default names unit owners, lacks approver IDs, sets `freshAuthSeconds`, or has an `unless` body. The message names the requirement. Change the default, and start the job again |
 | 503 | `job.source-filter-unavailable` | Source filter of <namespace> is not available. Retry the start. |
+| 503 | `job.git-host-unavailable` | The Git host did not answer at the start of a write-back. The server made no job. Retry the start. |
 | 403 | `job.agent-denied` | The agent mode does not allow the start |
 | 403 | `job.gate-enforced` | An enforced gate at `change.propose` or `state.write` covers the workspace, or the server cannot read the gates |
 | 404 | | The namespace does not exist, or the caller cannot read it |
 | 409 | `runner.pool-required` | The namespace has no pool for jobs or the selected pool cannot run jobs there. The error arguments are `purpose=jobs` and `feature=job-start`. |
+| 409 | `job.git-host-refused` | The Git host refused the code location of a write-back, or the namespace does not have the connection. Check the connection, the repository and the branch in the settings of the unit. |
 | 409 | `job.frozen` | A change freeze refuses the start |
 | 409 | `namespace.fenced` | The primary installation of the namespace changed while the request ran: send the request again |
 | 422 | `request.idempotency-key-reused` | The key names a job with another request |
@@ -405,6 +451,8 @@ schedule.
 | `source` | Where the start came from: `api`, `agent`, `self-service`, `forge`, `schedule` or `trigger` |
 | `breakGlass` | `reason` and `freeze`, when the job started through an active change freeze |
 | `trigger` | `id` of the trigger that started the job, and `saver`, the subject of its last saver at the start. The field is not there when no trigger started the job. See the [triggers guide](../guides/run-triggers.md). |
+| `writeBack` | For a write-back job: `delivery` (`review-request` or `direct-push`), `chosenBy` (`unit-settings`, or `request` for a job of Self-service) and `files`. Each file has its `path` and its `keys` in order. The field has no value of an edit. |
+| `notice` | In the answer to the start of a write-back only: the values go into git in plain text. |
 | `delivery` | The result of the deliver phase of a write-back job |
 | `cleanup` | What the server did with the branch of a write-back job that ended without success: `state`, `branch`, `reason` and `at`. The `state` is `closing` (the server starts to close the review request), `deleting`, `deleted`, `absent` (the Git host has no such branch) or `kept`. The `reason` tells why a branch stays, for example because a person pushed to it. The field is not there before the first result, and for a direct push. |
 | `closed` | The state version that ended a write-back job |

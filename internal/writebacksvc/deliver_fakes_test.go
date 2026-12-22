@@ -365,9 +365,11 @@ func (p pools) RequireJobPool(context.Context, namespace.Name) error {
 
 type people struct{ w *delivery }
 
-func (p people) Starter(_ context.Context, id string) (writebacksvc.Starter, error) {
-	if id != p.w.job.StartedByID {
-		p.w.t.Errorf("Starter(%q) is for a different principal", id)
+func (p people) Starter(
+	_ context.Context, ns namespace.Name, connection, id string,
+) (writebacksvc.Starter, error) {
+	if id != p.w.job.StartedByID || ns != "acme" || connection != p.w.job.Spec.Location.Connection {
+		p.w.t.Errorf("Starter(%s, %q, %q) is for a different principal or connection", ns, connection, id)
 	}
 
 	return p.w.starter, p.w.call("Starter")

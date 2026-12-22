@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/internal/unitsettingssvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -77,11 +78,22 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		return nil, fmt.Errorf("job service: %w", err)
 	}
 
+	executors := []job.Executor{executor}
+
+	planner, writeBack, err := newWriteBackPlanner(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	if writeBack != nil {
+		executors = append(executors, writeBack)
+	}
+
 	readers := NewJobApprovalReaders(principalStoreOf(cfg))
 	owners := NewJobOwnerReaders(cfg.namespaceStore, facts, principalStoreOf(cfg))
 	svcCfg := job.ServiceConfig{
-		Store: cfg.jobStore, Units: jobUnits{facts: facts}, Planner: newJobPlanner(cfg),
-		Executors: []job.Executor{executor}, Decider: decider,
+		Store: cfg.jobStore, Units: jobUnits{facts: facts}, Planner: planner,
+		Executors: executors, Decider: decider,
 		// The access limits of the starter hold for the start action, as for a
 		// call of any route. The limits of the lock of the plan are evaluated
 		// for the job token, so this is the only check of the person.
@@ -680,7 +692,7 @@ func (p settingsPlanner) effective(ctx context.Context, unit identity.Object, de
 	}
 
 	return unitsettings.Resolve(current, defaults, unitsettings.Context{
-		DefaultConnection: defaultConn, HasJobPool: true, DefaultFiles: nil,
+		DefaultConnection: defaultConn, HasJobPool: true, DefaultFiles: unitsettingssvc.DefaultFiles(unit),
 	}), nil
 }
 

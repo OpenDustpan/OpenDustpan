@@ -57,8 +57,17 @@ func abandonEntry(ns namespace.Name, action, object string) audit.Entry {
 	return e
 }
 
-// newAbandonWorld starts the server over a new SQLite database.
+// newAbandonWorld starts a server with no write-back executor: the test claims
+// the phases itself.
 func newAbandonWorld(t *testing.T) *abandonWorld {
+	t.Helper()
+
+	return newWriteBackWorld(t, func(srv *Server) { srv.writeBackExecutor = nil })
+}
+
+// newWriteBackWorld starts the server over a new SQLite database, after the
+// changes of set.
+func newWriteBackWorld(t *testing.T, set func(srv *Server)) *abandonWorld {
 	t.Helper()
 
 	var w abandonWorld
@@ -108,6 +117,8 @@ func newAbandonWorld(t *testing.T) *abandonWorld {
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
+
+	set(srv)
 
 	w.srv = srv
 	w.serve(t, srv)

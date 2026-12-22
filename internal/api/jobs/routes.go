@@ -239,11 +239,12 @@ func (h *Handler) freezeRoutes() []Route {
 	}
 }
 
-// startActions lists the runner actions and the optional break-glass action.
+// startActions lists the runner actions, the action of a write-back and the
+// optional break-glass action.
 func startActions() []identity.Action {
 	return []identity.Action{
 		identity.ActionUnitRunPlan, identity.ActionUnitRunApply,
-		identity.ActionUnitRunDestroy, identity.ActionNamespaceBreakFreeze,
+		identity.ActionUnitRunDestroy, identity.ActionUnitWriteBack, identity.ActionNamespaceBreakFreeze,
 	}
 }
 
