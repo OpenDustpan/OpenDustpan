@@ -25,6 +25,10 @@ const expiryRetries = 120
 func TestClaimsLeaseExpires(t *testing.T) {
 	t.Parallel()
 
+	if e2e.UseBinaryServer() {
+		t.Skip("needs the in-process server: the server binary has no setting for the lease and the sweep period")
+	}
+
 	stores, err := e2e.Databases()
 	if err != nil {
 		t.Fatalf("stores: %v", err)
