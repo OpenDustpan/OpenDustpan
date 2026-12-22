@@ -63,3 +63,14 @@ func NewLogSinkForTest(t *testing.T, log io.Writer) SinkForTest {
 
 	return (&logSink{blocked: blocked, logged: 0}).Write
 }
+
+// RecordsRefusedForTest writes the line for the refused records to a job log that
+// is at its limit of lines.
+func RecordsRefusedForTest(w io.Writer, code string) error {
+	b, err := blockedLogWithLimit(w, 0)
+	if err != nil {
+		return err
+	}
+
+	return b.recordsRefused(code)
+}

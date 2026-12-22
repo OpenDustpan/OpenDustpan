@@ -24,6 +24,10 @@ The job proxy SHALL send all waiting records before it answers a CONNECT to the 
 - **WHEN** the server does not take the waiting records in 5 seconds
 - **THEN** the CONNECT gets 503 with the reason `records-unavailable`
 
+#### Scenario: Server refuses the records for good
+- **WHEN** the server gives a final refusal to a batch, for example because the log of the phase is full
+- **THEN** each next request of a step gets 503, a CONNECT to the server passes, and the job log has one line with the code of the refusal
+
 ### Requirement: Only the proxy session of the claim sends records
 
 The server SHALL accept a batch of records only from a live proxy session, and SHALL store it in the proxy log of the claim of that session.

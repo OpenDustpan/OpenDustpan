@@ -22,6 +22,7 @@ var ErrNoLog = errors.New("the job proxy has no job log")
 const (
 	blockedPrefix   = "blocked by the job proxy: "
 	maxMethodBytes  = 16
+	maxCodeBytes    = 32
 	maxHostBytes    = jobproxy.MaxHostBytes
 	maxLoggedPath   = 2048
 	unknownPart     = "-"
@@ -103,6 +104,40 @@ func (b *BlockedLog) Write(rec proxy.Record) error {
 	b.written++
 
 	return nil
+}
+
+// recordsRefused writes the line that tells why the server takes no more records.
+// The code is a code of the runner protocol. The line does not count for the limit
+// of lines: the job proxy writes it one time, and a step that made many refused
+// requests must not hide it.
+func (b *BlockedLog) recordsRefused(code string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	line := blockedPrefix + unknownPart + " " + unknownPart + reasonSeparator +
+		string(proxy.ReasonRecordsUnavailable) + reasonSeparator + safeCode(code) + "\n"
+
+	if _, err := io.WriteString(b.w, line); err != nil {
+		return fmt.Errorf("write the line for the refused records: %w", err)
+	}
+
+	return nil
+}
+
+// safeCode returns code when it is lowercase letters and hyphens, so that no text
+// of an answer reaches the job log.
+func safeCode(code string) string {
+	if code == "" || len(code) > maxCodeBytes {
+		return unknownReason
+	}
+
+	for i := range len(code) {
+		if (code[i] < 'a' || code[i] > 'z') && code[i] != '-' {
+			return unknownReason
+		}
+	}
+
+	return code
 }
 
 // BlockedLine returns the line for a refused or failed request, with the

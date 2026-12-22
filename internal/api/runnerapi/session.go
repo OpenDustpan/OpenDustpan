@@ -245,7 +245,7 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 		return errWrongSessionKind
 	}
 
-	if rt.Scope == ScopeSessionKey && !h.sessionRate.allow(sess.ID, h.now()) {
+	if !h.sessionRate.allow(sess.ID, h.now()) {
 		return h.refuseRate(r, sess.Runner, actionSessionRefused)
 	}
 

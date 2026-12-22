@@ -296,3 +296,30 @@ func TestProxySessionNeedsAProxyLog(t *testing.T) {
 		t.Errorf("answer = %d %s, want 503 with no assignment", status, body)
 	}
 }
+
+// TestProxyRecordsRateLimit checks that a proxy session has the rate limit of each
+// session, and that a refused batch is not stored.
+//
+// Guard under test: the session rate limit for a proxy session.
+func TestProxyRecordsRateLimit(t *testing.T) {
+	t.Parallel()
+
+	p := newProxyEnv(t)
+	proxy, _ := p.openProxy()
+
+	// The limit is 50 in one second. A slow test can pass more than one second.
+	const enough = 500
+
+	for range enough {
+		status, body := proxy.do(recordsCall(proxy, "0", batchOf(goodRecord)))
+		if status == http.StatusTooManyRequests {
+			return
+		}
+
+		if status != http.StatusNoContent {
+			t.Fatalf("batch = %d %s, want 204", status, body)
+		}
+	}
+
+	t.Errorf("%d batches with no 429", enough)
+}

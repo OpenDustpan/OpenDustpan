@@ -577,7 +577,8 @@ type ProxyAssignment struct {
 	Rules []ProxyRule `json:"rules"`
 	// RulesDigest is "sha256:" and the hex SHA-256 of the rendered rules.
 	RulesDigest string `json:"rulesDigest"`
-	// ServerHost is the host of the server, for the tunnel to the server.
+	// ServerHost is the host of the server, for the tunnel to the server. It has a
+	// port, as in "dustpan.example.com:8443", when that is not 443.
 	ServerHost string `json:"serverHost"`
 	// AllowedRanges are the private ranges of the pool that the proxy may
 	// open.

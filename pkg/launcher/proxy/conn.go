@@ -117,17 +117,23 @@ func (l *oneConnListener) Addr() net.Addr { return &net.TCPAddr{IP: nil, Port: 0
 
 // connect serves a CONNECT.
 func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
-	if !p.begin(w) {
+	// Layer 1: the target. The raw request target is parsed, and the Host
+	// that the server derived from it must be the same text.
+	host, port, err := ParseConnectTarget(r.RequestURI)
+
+	to := toHost
+	if err == nil {
+		to = p.peerOf(hostKey{host: host, port: port})
+	}
+
+	if !p.begin(w, to) {
 		return
 	}
 
 	rec := p.newRecord(http.MethodConnect, "", "")
 
-	defer p.finish(&rec)
+	defer func() { p.finish(&rec, to) }()
 
-	// Layer 1: the target. The raw request target is parsed, and the Host
-	// that the server derived from it must be the same text.
-	host, port, err := ParseConnectTarget(r.RequestURI)
 	if err != nil || r.Host != r.RequestURI {
 		rec.Reason, rec.Status = ReasonBadTarget, http.StatusBadRequest
 		refuse(w, rec.Status, "blocked by the job proxy: the CONNECT target is not valid")
@@ -148,8 +154,7 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 	rec.Mode = mode
 
 	if !p.passBarrier(r.Context(), hostKey{host: host, port: port}) {
-		rec.Reason, rec.Status = ReasonRecordsUnavailable, http.StatusServiceUnavailable
-		refuse(w, rec.Status, "blocked by the job proxy: CONNECT "+hostPort(host, port)+": "+string(rec.Reason))
+		refuseRecords(w, &rec, hostKey{host: host, port: port})
 
 		return
 	}
@@ -166,6 +171,12 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		rec.Reason, rec.Status = ReasonModeNotAllowed, http.StatusForbidden
 		refuse(w, rec.Status, "blocked by the job proxy: CONNECT "+hostPort(host, port)+": the mode is not known")
 	}
+}
+
+// refuseRecords refuses a CONNECT whose records the sink does not take.
+func refuseRecords(w http.ResponseWriter, rec *Record, key hostKey) {
+	rec.Reason, rec.Status = ReasonRecordsUnavailable, http.StatusServiceUnavailable
+	refuse(w, rec.Status, "blocked by the job proxy: CONNECT "+hostPort(key.host, key.port)+": "+string(rec.Reason))
 }
 
 // dialReason maps the error of a dial to a fixed reason and a status.
@@ -212,9 +223,6 @@ func (p *Proxy) hijack(w http.ResponseWriter) (net.Conn, bool) {
 
 // tunnel serves a CONNECT of mode tunnel.
 func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, rec *Record, key hostKey) {
-	p.wg.Add(1)
-	defer p.wg.Done()
-
 	dec := jobproxy.Match(p.cfg.Rendered, jobproxy.Request{
 		Operation: p.cfg.Operation, Host: key.host, Port: key.port, Method: "", Path: "", PlainHTTP: false,
 	})
@@ -235,7 +243,11 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, rec *Record, key 
 	}
 	defer p.release()
 
-	p.start(rec)
+	if !p.start(rec, p.peerOf(key)) {
+		refuseRecords(w, rec, key)
+
+		return
+	}
 
 	// Layer: the outbound guard, before the 200.
 	up, err := p.guard.DialContext(r.Context(), key.host, key.port)
@@ -326,7 +338,11 @@ func (p *Proxy) inspect(w http.ResponseWriter, r *http.Request, rec *Record, key
 	}
 	defer p.release()
 
-	p.start(rec)
+	if !p.start(rec, p.peerOf(key)) {
+		refuseRecords(w, rec, key)
+
+		return
+	}
 
 	conn, ok := p.hijack(w)
 	if !ok {
@@ -336,9 +352,6 @@ func (p *Proxy) inspect(w http.ResponseWriter, r *http.Request, rec *Record, key
 	}
 
 	rec.Status = http.StatusOK
-
-	p.wg.Add(1)
-	defer p.wg.Done()
 
 	closed := make(chan struct{})
 	nc := &notifyConn{Conn: conn, once: &sync.Once{}, closed: closed}
@@ -412,7 +425,7 @@ func (p *Proxy) endTLS(ctx context.Context, nc net.Conn, key hostKey) (*tls.Conn
 
 // plain serves a plain proxy request: an absolute-form request to http.
 func (p *Proxy) plain(w http.ResponseWriter, r *http.Request) {
-	if !p.begin(w) {
+	if !p.begin(w, toHost) {
 		return
 	}
 
@@ -428,7 +441,7 @@ func (p *Proxy) plain(w http.ResponseWriter, r *http.Request) {
 		}
 
 		refuse(w, rec.Status, "blocked by the job proxy: the request target is not valid")
-		p.finish(&rec)
+		p.finish(&rec, toHost)
 
 		return
 	}

@@ -129,3 +129,12 @@ func WithPipeDial(cfg Config, dial func(ctx context.Context) (net.Conn, error)) 
 
 	return cfg
 }
+
+// EndRecordsForTest gives each queue of p the final error err, as its sink does.
+func EndRecordsForTest(p *Proxy, err error) {
+	for _, q := range p.queue {
+		q.mu.Lock()
+		q.end(err)
+		q.mu.Unlock()
+	}
+}
