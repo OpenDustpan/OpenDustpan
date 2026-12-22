@@ -669,3 +669,82 @@ func TestCanReadJobNotification(t *testing.T) {
 		})
 	}
 }
+
+// jobReadAuthz allows each action except job:read. It allows job:read only on
+// the unit with the stable ID unitID, and it returns err for it when err is
+// set.
+type jobReadAuthz struct {
+	stubAuthz
+
+	unitID string
+	err    error
+}
+
+func (a jobReadAuthz) Authorize(
+	_ context.Context, _ identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	switch {
+	case action != identity.ActionJobRead:
+		return nil
+	case a.err != nil:
+		return a.err
+	case obj.UnitID() == a.unitID:
+		return nil
+	default:
+		return fmt.Errorf("%w: no grant on the unit %q", identity.ErrDenied, obj.UnitID())
+	}
+}
+
+// TestCanReadJobReadCheck reaches only the check of job:read, because each other
+// action is allowed. The check follows the stable ID of the unit, so a grant on
+// a new unit with the same name does not open the jobs of the old one. An
+// authorizer that cannot decide gives no access.
+func TestCanReadJobReadCheck(t *testing.T) {
+	t.Parallel()
+
+	alice := testPrincipal()
+	alice.ID, alice.Subject, alice.Kind, alice.Namespace = "prn-alice", "alice", principal.KindPerson, "shop"
+
+	noStub := stubAuthz{allow: nil, err: nil}
+
+	for name, tc := range map[string]struct {
+		authz  jobReadAuthz
+		want   bool
+		err    error
+		reason string
+	}{
+		"a grant on the unit of the event": {jobReadAuthz{noStub, "u-1", nil}, true, nil, ""},
+		"a grant on a new unit with the name": {
+			jobReadAuthz{noStub, "u-2", nil}, false, nil, reasonNoGrant,
+		},
+		"an authorizer that cannot decide": {
+			jobReadAuthz{noStub, "u-1", errAuthzPort}, false, errAuthzPort, reasonAuthorizer,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			denials := &stubDenials{entries: nil, err: nil}
+			r := &notifyReader{
+				principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
+				authz: tc.authz, denials: denials,
+			}
+
+			got, err := r.CanRead(t.Context(), alice.ID,
+				readerNotification(notify.NewNamespaceScope("ns-shop-2", "shop"), "opentofu:shop/network"))
+			if got != tc.want || !errors.Is(err, tc.err) {
+				t.Fatalf("CanRead = %t, %v, want %t, %v", got, err, tc.want, tc.err)
+			}
+
+			if tc.reason == "" {
+				return
+			}
+
+			if len(denials.entries) != 1 || denials.entries[0].Reason != tc.reason ||
+				denials.entries[0].Action != string(identity.ActionJobRead) {
+				t.Fatalf("denial entries = %+v, want one for %s with the reason %q",
+					denials.entries, identity.ActionJobRead, tc.reason)
+			}
+		})
+	}
+}
