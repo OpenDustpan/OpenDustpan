@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/plansummary/plansummarytest"
 	"opendustpan.org/opendustpan/internal/pulumiplan"
-	"opendustpan.org/opendustpan/pkg/changeorder/changeordertest"
 )
 
 // realPreview is the text of `pulumi preview --json --show-sames` of Pulumi
@@ -39,19 +39,19 @@ func stepOf(op, states string) string {
 	return `{"op":"` + op + `","urn":"` + urnPrefix + `r::a"` + states + `}`
 }
 
-func fixtures() changeordertest.PlanFixtures {
+func fixtures() plansummarytest.PlanFixtures {
 	const address = urnPrefix + "r::a"
 
-	hostile := func(name, inputs, path string) changeordertest.PlanFixture {
-		return changeordertest.PlanFixture{
+	hostile := func(name, inputs, path string) plansummarytest.PlanFixture {
+		return plansummarytest.PlanFixture{
 			Name: name, Display: previewWith(createOf(inputs)), Changes: nil, UnknownValues: 0,
 			Masked: []string{address + " " + path}, Secrets: []string{"hunter-two"},
 		}
 	}
 
-	return changeordertest.PlanFixtures{
+	return plansummarytest.PlanFixtures{
 		Tool: "pulumi",
-		Readable: []changeordertest.PlanFixture{
+		Readable: []plansummarytest.PlanFixture{
 			{
 				Name: "a real preview", Display: realPreview,
 				Changes: []string{
@@ -86,7 +86,7 @@ func fixtures() changeordertest.PlanFixtures {
 				Secrets:       nil,
 			},
 		},
-		Hostile: []changeordertest.PlanFixture{
+		Hostile: []plansummarytest.PlanFixture{
 			hostile(
 				"an encrypted secret",
 				`{"a":{"`+sigKey+`":"`+secretSig+`","ciphertext":"hunter-two"}}`,
@@ -135,13 +135,13 @@ func fixtures() changeordertest.PlanFixtures {
 func TestSummaryReader(t *testing.T) {
 	t.Parallel()
 
-	changeordertest.RunPlanReader(t, pulumiplan.SummaryReader{}, fixtures())
+	plansummarytest.RunPlanReader(t, pulumiplan.SummaryReader{}, fixtures())
 }
 
 func TestSummaryRevealer(t *testing.T) {
 	t.Parallel()
 
-	changeordertest.RunPlanRevealer(t, pulumiplan.SummaryRevealer{}, fixtures())
+	plansummarytest.RunPlanRevealer(t, pulumiplan.SummaryRevealer{}, fixtures())
 }
 
 // render returns each change as "kind movedFrom importing toolAction: values".

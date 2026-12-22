@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/tofuplan"
-	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -111,7 +111,7 @@ func planHandler(t *testing.T, holds []string, j *job.Job, plans *fakePlans) tes
 
 	return newWorkerHandler(t, newAuthorizer(holds...), handlerDeps{
 		jobs: newFakeJobs(*j), units: nil, starter: nil, entries: nil, artifacts: plans,
-		planReaders: []changeorder.PlanReader{tofuplan.SummaryReader{}}, logs: nil, cursors: nil,
+		planReaders: []plansummary.PlanReader{tofuplan.SummaryReader{}}, logs: nil, cursors: nil,
 	}, nil)
 }
 
@@ -390,7 +390,7 @@ func TestPlanSummaryOfAToolWithNoReader(t *testing.T) {
 		starter:   nil,
 		entries:   nil,
 		artifacts: plansOf(realPlan(t)),
-		planReaders: []changeorder.PlanReader{
+		planReaders: []plansummary.PlanReader{
 			otherTool{SummaryReader: tofuplan.SummaryReader{}},
 		},
 		logs:    nil,
@@ -517,19 +517,35 @@ func TestPlanSummaryLimitsTheWrites(t *testing.T) {
 func TestPlanSummaryEndsALargePage(t *testing.T) {
 	t.Parallel()
 
+	for name, tc := range map[string]struct{ key, value string }{
+		// json.Marshal writes each "<" as six bytes. The answer must hold one.
+		"large values": {"f", strings.Repeat("<", 4000)},
+		// The answer writes each control character as six bytes.
+		"keys of control characters": {strings.Repeat("\x01", 900), "a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			readLargePages(t, tc.key, tc.value)
+		})
+	}
+}
+
+// readLargePages reads a plan whose changes have many fields with this key and
+// value.
+func readLargePages(t *testing.T, key, value string) {
+	t.Helper()
+
 	const (
 		changes = 30
 		pageTop = 5 << 20
 	)
 
-	value := strings.Repeat("<", 4000)
 	fields := make(map[string]string, 40)
 
 	for i := range 40 {
-		fields["f"+strconv.Itoa(i)] = value
+		fields[key+strconv.Itoa(i)] = value
 	}
 
-	// json.Marshal writes each "<" as six bytes. The answer must hold one.
 	after, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatal(err)

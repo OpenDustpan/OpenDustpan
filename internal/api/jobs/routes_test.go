@@ -19,8 +19,8 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/apidesc/apidesctest"
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -343,7 +343,7 @@ type handlerDeps struct {
 	starter     job.Starter
 	entries     audit.Store
 	artifacts   job.ArtifactReader
-	planReaders []changeorder.PlanReader
+	planReaders []plansummary.PlanReader
 	logs        *jobsapi.LogOptions
 	cursors     secret.Wrapper
 }
