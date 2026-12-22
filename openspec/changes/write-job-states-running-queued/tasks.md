@@ -4,7 +4,12 @@
 
 ## 1. Failing tests
 
-- [ ] 1.1 Add failing conformance tests in pkg/job/unit_states_test.go (NEW) for running, queued, awaiting-approval, failed from both writers and both end orders, divergent ends, single ends, out-of-order ends, tie break, cancelled and timed-out ends, and rejected approval. Check: go test ./pkg/job/... -run TestUnitStatesFailedBothOrders -count=1 shows failure on main
+- [ ] 1.1 Add failing cases for failed. Use fixed server milliseconds and check the winner, bit and since separately. Keep live-state coverage in the existing wait and running tests.
+  - [ ] 1.1.1 Table-test the fold against all permutations of A failure 10, B success 20 and A success 30. Include single ends, reversed outcomes, duplicates, equal times and ID collisions. Show that keeping only the last winner loses A's failure.
+  - [ ] 1.1.2 Exercise accepted apply and destroy transitions on both stores. Check cancellation races and each ignored end against both a clear and a failed unit. Follow each with an older eligible end to detect a changed clock.
+  - [ ] 1.1.3 Exercise real Pulumi start and completion with job and CLI credentials. Check both orders, multiple linked updates, forged metadata, excluded kinds and dry runs. Repeat concurrent opposite outcomes on both stores with a barrier.
+  - [ ] 1.1.4 On both stores isolate stale fence, wrong namespace, wrong unit, stale claim or lease, malformed row and failed lookup. Keep other conditions valid. Check existing refusal and audit contracts, no partial write or notice, and remove each new guard separately to prove its test fails.
+
 - [ ] 1.2 Add failing store tests in pkg/inventory/state_test.go that each write carries the fence and runs in the transaction of its own write, including fence-failure rollback and delete cleanup. Check: go test ./pkg/inventory/... -run TestStatesFence -count=1 shows failure on main
 - [x] 1.3 Verify the five stable wire values in the existing `TestStateWireValues` in `pkg/inventory/state_test.go`. It checks the exact string and `Valid()` for `running`, `queued`, `awaiting-approval`, `failed` and `apply-needed`. Check: `go test -run ^TestStateWireValues$ -count=1 ./pkg/inventory/` passes on main.
 - [ ] 1.4 Add failing apply-needed tests in pkg/job/apply_needed_test.go (NEW) for set, consume, supersede, expiry and two ready plans. Check: go test ./pkg/job/... -run TestApplyNeededTwoPlans -count=1 shows failure on main with a fake stored-plan feed
@@ -13,7 +18,13 @@
 
 ## 2. Implementation
 
-- [ ] 2.1 Implement job-model writes in pkg/job/unit_states.go (NEW) and the stack-package write of failed in pkg/stack/unit_states.go (NEW) with fence check, change identity, server-time ordering, tie break, divergent-end, single-end, terminal-end and reconcile rules. Check: go test ./pkg/job/... ./pkg/stack/... -count=1 passes
+- [ ] 2.1 Implement the failed writers in increments. Keep the read integration in 2.2.
+  - [ ] 2.1.1 Implement the internal comparison and combination rules. Pass 1.1.1 without a database.
+  - [ ] 2.1.2 Add the result and lookup indexes in both stores with backup coverage. Verify upgrade from retained ends and round-trip a winning success followed by an older failure. Check both query plans for scoped lookups.
+  - [ ] 2.1.3 Bind and serialize the job transition and result in one fenced transaction. Pass 1.1.2 and job rollback cases in 1.1.4 including retries.
+  - [ ] 2.1.4 Bind the stack save to the same fold and lock. Pass 1.1.3 and update rollback cases in 1.1.4, including standalone changes and failed dependency reads.
+  - [ ] 2.1.5 Verify atomic delete, purge and same-ID rebuild for stacks and workspaces. Race a late end against deletion. Check rename, same-name replacement, damaged backup, restart and takeover against the replay result on both stores.
+
 - [ ] 2.2 Expose stored state facts in pkg/inventory/unit_states.go (NEW) through the internal states provider that the states slice reads, with unit:read on each unit, and include the new table in the backup table list. The task adds the NEW top-level test `TestStoredUnitStates` in a `_test.go` file of `pkg/inventory`, so that the Check runs it. Check: go test ./pkg/inventory/... -run TestStoredUnitStates -count=1 passes
 
 - [x] 2.3 Read queued and awaiting-approval from the fenced job rows and their stored transition times on both stores, and accept both states in the state filter of QueryUnits before the page limit (design decision 3). Jobs already belong to the backup. No additional table for these waits. Check: `go test -run 'TestJobConformance/QueryUnits' ./internal/store/sqlite/ ./internal/store/postgres/` passes.

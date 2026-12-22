@@ -104,13 +104,13 @@ When a later change identity of a unit ends with success, the server SHALL clear
 - **WHEN** A later change identity of the unit ends with success
 - **THEN** Inventory shows no failed for the unit.
 
-#### Scenario: job end first then update end
-- **WHEN** A Pulumi job end arrives first and its update end for the same change identity arrives second
-- **THEN** Inventory shows the same failed value after each arrival.
+#### Scenario: either writer can finish first
+- **WHEN** The job and its linked update both succeed in either order
+- **THEN** The first success clears an older different failure and the second keeps it clear.
 
-#### Scenario: update end first then job end
-- **WHEN** A Pulumi update end arrives first and its job end for the same change identity arrives second
-- **THEN** Inventory shows the same failed value after each arrival.
+#### Scenario: update alone
+- **WHEN** A linked update fails without a job end or a standalone CLI import fails
+- **THEN** The update alone counts using its server end time and its job ID or, for the CLI, its own update ID.
 
 #### Scenario: single job end sets failed
 - **WHEN** A failed apply job end arrives and no update end for that change ever arrives
@@ -118,15 +118,35 @@ When a later change identity of a unit ends with success, the server SHALL clear
 
 ### Requirement: keep-failed-on-same-change-disagreement
 
-If the two ends of one change identity disagree, then the server SHALL keep failed for that unit.
+If eligible ends of one change identity disagree, the server SHALL treat that identity as failed while choosing the winner.
 
-#### Scenario: ends disagree keeps failed
-- **WHEN** The job end and the update end of one change identity disagree on success
-- **THEN** Inventory keeps failed until a later change identity with success clears it.
+#### Scenario: disagreement survives displacement
+- **WHEN** Job A fails at 10, B succeeds at 20 and A's linked update succeeds at 30, in any delivery order
+- **THEN** A wins with failed since 30, even if B cleared the badge before the update arrived.
+
+#### Scenario: older linked failure arrives last
+- **WHEN** A job succeeds at 30 and a linked failure at 10 arrives later, twice
+- **THEN** Failed shows since 30 until a different winning success clears it.
+
+#### Scenario: a different success still wins
+- **WHEN** B succeeds at 30 before A's success at 20 and linked failure at 10 arrive
+- **THEN** B keeps the badge clear in either arrival order for A.
+
+#### Scenario: tied ends of one change
+- **WHEN** One linked update fails and another succeeds at the same millisecond in either order
+- **THEN** The shared job identity fails at that millisecond.
 
 ### Requirement: order-ends-by-server-time
 
-Where two change ends compete, the server SHALL order them by server end time and break ties by greater change identity.
+The server SHALL group eligible ends by stable namespace, unit and change identity, take the latest server millisecond and any failure per group, then choose the greatest time and break ties by greater identity. A success SHALL retain its ordering key.
+
+#### Scenario: late failure after a clear
+- **WHEN** A succeeds at 30, B fails at 20 and C fails at 10 in that delivery order
+- **THEN** Failed stays clear, including after restart or takeover.
+
+#### Scenario: identical ID bytes from distinct sources
+- **WHEN** A standalone update fails and an unrelated job with the same ID succeeds at the same time
+- **THEN** The job wins in either order. Compare raw ID bytes first and rank job above standalone update only on equality.
 
 #### Scenario: late older end does not overwrite
 - **WHEN** A failed end of an older change identity arrives after a newer change identity ended
@@ -135,6 +155,38 @@ Where two change ends compete, the server SHALL order them by server end time an
 #### Scenario: equal end times break by identity
 - **WHEN** Two change identities of one unit carry the same server end time
 - **THEN** Inventory shows the value of the greater change identity.
+
+### Requirement: ignore-nonchange-ends
+
+The server SHALL leave both the failure bit and the winning key unchanged for all ends outside the eligible kinds and outcomes.
+
+#### Scenario: ignored ends cannot advance the clock
+- **WHEN** Between failure at 10 and delivery of a different success at 20, an excluded end at 30 arrives
+- **THEN** Failure stays until the success clears it. Repeat for dry run, preview, refresh, restore, resource import, plan, drift, bare state upload, cancellation, timeout, lost claim, supersession, rejection and denial without a qualifying result.
+
+#### Scenario: cancellation races a real result
+- **WHEN** An apply in canceling ends failed or succeeded instead of canceled
+- **THEN** That terminal result counts. A canceled linked update cannot reverse it.
+
+### Requirement: preserve-failed-scope
+
+The server SHALL commit each eligible end and its result together under the same fence and stable namespace and unit IDs.
+
+#### Scenario: invalid write
+- **WHEN** Either writer encounters a stale fence, conflicting unit binding or evidence read error
+- **THEN** Neither the transition nor a new result commits.
+
+#### Scenario: deletion wins the race
+- **WHEN** A late end arrives after deletion commits
+- **THEN** No failed result is recreated for the deleted unit or written to its replacement.
+
+#### Scenario: restore and replacement
+- **WHEN** A deleted unit returns under the same ID or a backup restores its retained ends
+- **THEN** Inventory shows the same winner and since as a replay, with no transfer to a same-name replacement or another namespace.
+
+#### Scenario: matching unit beyond the first page
+- **WHEN** An authorized query filters for failed with limit one and the first unit has a winning success
+- **THEN** The first matching failed unit fills the page. No change identity crosses the wire.
 
 ### Requirement: clear-live-on-terminal
 
