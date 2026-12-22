@@ -404,6 +404,10 @@ func TestJobTokenOwnJobInAnotherNamespace(t *testing.T) {
 func (e gateEnv) wantRouteRefused(t *testing.T, req gateReq, route string) {
 	t.Helper()
 
+	if route == "an unknown route" {
+		route = "the server has no such route"
+	}
+
 	status, body := e.send(t, e.token, req)
 	if status != http.StatusForbidden || !strings.Contains(body, routeListPage) || !strings.Contains(body, route) {
 		t.Errorf("answer = %d %s, want 403 with %s and %s", status, body, route, routeListPage)

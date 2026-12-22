@@ -111,6 +111,10 @@ func jobTokenRoutes() []string {
 // the list. It has the pattern of the route and never its path, because a path can
 // hold a secret. It names no job and no unit.
 func jobTokenRouteText(method, name string) string {
+	if name == unknownRoute {
+		return "the server has no such route for a job token. Use a route that docs/guides/job-token-routes.md lists."
+	}
+
 	text := "a job token cannot call the route " + name + ". Use a route that docs/guides/job-token-routes.md lists"
 
 	if method == http.MethodGet || method == http.MethodHead {

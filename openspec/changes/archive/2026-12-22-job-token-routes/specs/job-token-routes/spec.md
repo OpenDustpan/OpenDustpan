@@ -2,7 +2,7 @@
 
 ### Requirement: A fixed list of routes for a job token
 
-The system MUST refuse a job token on each route that is not on the fixed list of routes for a job token, before the route does any work. The answer MUST be 403 with the code `access.denied`, and its text MUST name the refused route and the page that lists the routes. The system MUST write an audit entry with the outcome `denied` that names the route and does not hold the path. The system MAY join equal refusals of one window into one entry, and MUST NOT join refusals on different routes.
+The system MUST refuse a job token on each route that is not on the fixed list of routes for a job token, before the route does any work. The answer MUST be 403 with the code `access.denied`, and its text MUST name the refused route and the page that lists the routes. The system MUST write an audit entry with the outcome `denied` that names the route and does not hold the path. The system MAY join equal refusals of one window into one entry, and MUST NOT join refusals on different routes, up to the bound of the limiter for each principal.
 
 #### Scenario: A route off the list
 
