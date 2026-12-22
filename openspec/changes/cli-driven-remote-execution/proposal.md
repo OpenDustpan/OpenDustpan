@@ -101,7 +101,7 @@ A read of main at `8375a57` on 22 December 2026 found these gaps. The first vers
 - Current rule: this ADR, with ADR 286, 310.
 - Quote: "The launcher checks the manifest against the digest, and the tar file against the manifest, before it writes to the work directory."
 - Effect: The upload becomes a file set with a record of its own, the limits of its pool, a retention, a redaction and a purge. This change has no mounts.
-- Conflict: none.
+- Difference from RFC 74 section 8, for the lead to confirm: an upload with equal content gets a new digest, because the producer version is the ID of the upload. `design.md` gives the reason.
 
 Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
 
