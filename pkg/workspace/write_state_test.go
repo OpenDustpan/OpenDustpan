@@ -151,7 +151,7 @@ func TestWriteStateRefusesAStaleSerialAndDeletesItsBlob(t *testing.T) {
 		f.ws.ID,
 		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: "", ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil),
-		strings.NewReader(streamDoc("lin-s", 5)),
+		strings.NewReader(`{"serial":5,"lineage":"lin-s","outputs":{}}`),
 	)
 	if !errors.Is(err, workspace.ErrStaleSerial) {
 		t.Fatalf("equal serial: err = %v, want ErrStaleSerial", err)
@@ -178,6 +178,103 @@ func TestWriteStateRefusesAStaleSerialAndDeletesItsBlob(t *testing.T) {
 	}
 
 	assertNoOrphanBlobs(t, f)
+}
+
+// TestWriteStateRepeated proves that a write that the client sends again gets
+// the version of the first one, and that the current version, the blobs and the
+// pending rows do not change. A write that differs from the first one in the
+// lock, the holder or the bytes is still stale.
+func TestWriteStateRepeated(t *testing.T) {
+	t.Parallel()
+
+	doc := streamDoc("lin-r", 5)
+
+	cases := []struct {
+		name string
+		// between runs after the first write.
+		between func(t *testing.T, f fixture)
+		holder  string
+		lock    string
+		doc     string
+		want    error
+	}{
+		{name: "the same write", between: nil, holder: "alice", lock: "lock-1", doc: doc, want: nil},
+		{
+			name: "other bytes with the same serial", between: nil, holder: "alice", lock: "lock-1",
+			doc: `{"serial":5,"lineage":"lin-r","outputs":{}}`, want: workspace.ErrStaleSerial,
+		},
+		{
+			name: "the same bytes under a later lock", between: relock("alice", "lock-2"), holder: "alice",
+			lock: "lock-2", doc: doc, want: workspace.ErrStaleSerial,
+		},
+		{
+			name: "the same bytes and lock ID from another holder", between: relock("bob", "lock-1"), holder: "bob",
+			lock: "lock-1", doc: doc, want: workspace.ErrStaleSerial,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := lockedFixture(t)
+
+			write := func(holder, lock, body string) (workspace.StateVersion, error) {
+				return f.svc.WriteState(
+					t.Context(),
+					f.ws.ID,
+					workspace.StreamInput{Holder: holder, LockID: lock, MD5: "", ExpectCurrent: nil},
+					streamAuthority(noOverrides(), nil),
+					strings.NewReader(body),
+				)
+			}
+
+			first, err := write("alice", "lock-1", doc)
+			if err != nil {
+				t.Fatalf("first write: %v", err)
+			}
+
+			if tc.between != nil {
+				tc.between(t, f)
+			}
+
+			again, err := write(tc.holder, tc.lock, tc.doc)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("second write: err = %v, want %v", err, tc.want)
+			}
+
+			if tc.want == nil && (again.ID != first.ID || string(again.Outputs) != string(first.Outputs)) {
+				t.Fatalf("second write = %s %s, want %s %s", again.ID, again.Outputs, first.ID, first.Outputs)
+			}
+
+			current, err := f.svc.Current(t.Context(), f.ws.ID)
+			if err != nil {
+				t.Fatalf("current: %v", err)
+			}
+
+			if current.ID != first.ID {
+				t.Fatalf("current = %s, want %s", current.ID, first.ID)
+			}
+
+			assertNoOrphanBlobs(t, f)
+		})
+	}
+}
+
+// relock returns a step that ends the lock of the fixture and locks the unit
+// again for holder under id.
+func relock(holder, id string) func(t *testing.T, f fixture) {
+	return func(t *testing.T, f fixture) {
+		t.Helper()
+
+		if _, err := f.svc.UnlockLock(t.Context(), f.ws.ID, "lock-1", "alice"); err != nil {
+			t.Fatalf("unlock: %v", err)
+		}
+
+		if _, err := f.svc.LockWithID(t.Context(), f.ws.ID, holder, "apply", id); err != nil {
+			t.Fatalf("lock again: %v", err)
+		}
+	}
 }
 
 // TestWriteStateChecksTheDeclaredMD5 proves a body that does not match its

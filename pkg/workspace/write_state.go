@@ -69,6 +69,10 @@ type StreamAuthority struct {
 // blob. The returned version carries the plain outputs of the body, and none for
 // a state the client encrypted.
 //
+// A client sends a write again when it lost the answer of the first one. When
+// the current version is the one that the same write made, WriteState returns
+// that version and changes nothing.
+//
 // An error from the body or from the blob store leaves the attempt for the
 // sweep. The outcome is unknown when a finalize fails for another reason than
 // a refusal, so its blob stays.
@@ -291,7 +295,8 @@ func (s *Service) streamVersion(ctx context.Context, sw *streamWrite, body io.Re
 	sv.Content = sw.key
 	sv.Size = stored.size
 	sv.MD5 = stored.sum
-	// A streamed write has no capability, so no retry reads this receipt.
+	// A repeat of this write has no capability. It finds the first one through
+	// this receipt (see repeats).
 	sv.Received = UploadReceipt{MD5: stored.sum, Size: stored.size}
 	sv.Serial = meta.Serial
 	sv.Lineage = meta.Lineage
@@ -301,7 +306,12 @@ func (s *Service) streamVersion(ctx context.Context, sw *streamWrite, body io.Re
 	sv.ClientEncrypted = NewClientEncrypted(meta.ClientEncrypted)
 
 	if finErr := s.finalizeStream(ctx, sw, sv); finErr != nil {
-		return StateVersion{}, finErr
+		current, repeated := s.repeatedWrite(ctx, sv, finErr)
+		if !repeated {
+			return StateVersion{}, finErr
+		}
+
+		sv = current
 	}
 
 	sv.Outputs = outputs.plain
@@ -333,6 +343,28 @@ func (s *Service) finalizeStream(ctx context.Context, sw *streamWrite, sv StateV
 	}
 
 	return wrapped
+}
+
+// repeatedWrite answers a write that the client sends again after it lost the
+// answer of the first one. The store refused sv with ErrStaleSerial and wrote
+// nothing. When the current version is the one that the same write made, the
+// client has what it asked for, so repeatedWrite returns that version and true.
+// Any other refusal stays: it returns false also when it cannot read the
+// current version.
+func (s *Service) repeatedWrite(ctx context.Context, sv StateVersion, refused error) (StateVersion, bool) {
+	if !errors.Is(refused, ErrStaleSerial) {
+		return StateVersion{}, false
+	}
+
+	current, err := s.states.CurrentStateVersion(ctx, sv.Workspace)
+	if err != nil {
+		s.logger.WarnContext(ctx, "read the current state to compare a repeated write",
+			slog.String("workspace", sv.Workspace.String()), slog.String("error", err.Error()))
+
+		return StateVersion{}, false
+	}
+
+	return current, sv.repeats(current)
 }
 
 // refuseStream ends a streamed write whose outcome is known to be a refusal: no

@@ -246,7 +246,7 @@ A database failover that is longer than these times makes running CLI commands f
 
 Run the same command again after the database answers. The next `pulumi preview` and `tofu plan` show no changes.
 
-### A lost answer to an OpenTofu lock request
+### A lost answer to an OpenTofu request
 
 A write can commit while its answer does not get to the CLI. OpenTofu then sends the same request again. The server keeps a record of the last released lock of each workspace. The record holds the lock ID, the holder and the principal that released the lock. It also holds the time of the release and the kind of release: normal or forced. The server uses the record for 24 hours after the release.
 
@@ -258,6 +258,7 @@ These repeated requests succeed and change nothing:
 - An `UNLOCK` of the HTTP backend with the lock ID of the record, from the holder, after a normal release.
 - An unlock through the TFE-compatible API (`actions/unlock`) from the holder of the record, after a normal release.
 - A force-unlock from the principal that forced the release of the record. For the HTTP backend, this is an `UNLOCK` with the lock ID of the record. For the TFE-compatible API, this is `actions/force-unlock`.
+- A state write of the HTTP backend with the same bytes, from the same holder under the same lock, while that state is the current one.
 
 A repeated request writes no audit entry, because nothing changes.
 
