@@ -4,7 +4,8 @@
 // image puts this program on its PATH as tofu. No release ships it.
 //
 // The first argument selects the action: "init" runs the test mode, "plan"
-// does nothing, and any other argument is refused. The test mode is one line
+// writes the file tfplan, which the launcher stores as the plan of the phase,
+// and any other argument is refused. The test mode is one line
 // of the read-only file /step-helper-mode, which the test mounts:
 //
 //   - setsid-child: start a child in its own session, write its process ID
@@ -36,6 +37,8 @@ import (
 const (
 	// modePath is the file of the test mode.
 	modePath = "/step-helper-mode"
+	// planFile is the plan file of the step "tofu plan", in the work directory.
+	planFile = "tfplan"
 	// maxModeSize is the largest file of the test mode, in bytes.
 	maxModeSize = 4096
 	// childName is Args[0] of a child that the helper starts.
@@ -139,6 +142,10 @@ func dispatch(ctx context.Context, argv []string, stdout io.Writer, sys system) 
 
 	switch argv[1] {
 	case "plan":
+		if err := sys.writeFile(planFile, []byte("plan\n")); err != nil {
+			return fmt.Errorf("write the plan file: %w", err)
+		}
+
 		return nil
 	case "init":
 		return runMode(ctx, stdout, sys)

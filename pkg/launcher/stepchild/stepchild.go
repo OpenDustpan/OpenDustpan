@@ -49,6 +49,8 @@ const (
 	opRead   = "read"
 	opGroup  = "group"
 	opBind   = "bind"
+	opOpen   = "open"
+	opCreate = "create"
 )
 
 // The names that a directory operation accepts.
@@ -177,6 +179,8 @@ func run(args []string, in *IO) error {
 		return doRead(&o, in)
 	case opBind:
 		return doBind(&o, in)
+	case opOpen, opCreate:
+		return doFile(&o, in)
 	default:
 		return doGroup(&o, in)
 	}
@@ -207,6 +211,8 @@ func parse(args []string) (op, error) {
 		return parseGroup(args)
 	case opBind:
 		return parseBind(args)
+	case opOpen, opCreate:
+		return parseFile(args)
 	default:
 		return op{}, fmt.Errorf("%w: unknown operation", ErrArgs)
 	}

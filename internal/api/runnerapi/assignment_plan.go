@@ -101,7 +101,38 @@ func assignmentPlan(j *job.Job, phase int) (protocol.Plan, error) {
 		parts = append(parts, protocol.PlanPart{Kind: string(p.Kind), Size: p.Size, SHA256: p.SHA256})
 	}
 
-	return protocol.Plan{ID: ref.ID, Parts: parts}, nil
+	return protocol.Plan{ID: ref.ID, Parts: parts, ApplyPath: applyPath(j.Spec.Steps)}, nil
+}
+
+// applyPath returns the path of the one output plan-apply that the steps of
+// the plan phase declare. It returns "" when they declare none or more than
+// one, or when the path is not valid: a launcher refuses a plan with no path.
+//
+// Defense in depth: the start of a job checks each output path. This check does
+// not rely on it: a path that another version stored, or that changed in the
+// database, does not go to a launcher.
+func applyPath(steps []job.Step) string {
+	found := ""
+
+	for i := range steps {
+		if steps[i].Phase != job.PhasePlan {
+			continue
+		}
+
+		for _, o := range steps[i].Outputs {
+			if o.Kind != job.OutputPlanApply {
+				continue
+			}
+
+			if found != "" || !job.ValidOutputPath(o.Path) {
+				return ""
+			}
+
+			found = o.Path
+		}
+	}
+
+	return found
 }
 
 // checkStoredPlan checks the stored plan ref of an apply phase with an

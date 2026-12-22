@@ -143,27 +143,9 @@ func sendListener(l *net.UnixListener, conn syscall.Conn, payload []byte) error 
 		return fmt.Errorf("get the descriptor of the listener: %w", err)
 	}
 
-	raw, err := conn.SyscallConn()
-	if err != nil {
-		return errors.Join(fmt.Errorf("get the channel: %w", err), f.Close())
+	if err = sendFile(f, conn, payload); err != nil {
+		err = fmt.Errorf("send the listener: %w", err)
 	}
 
-	var sendErr error
-
-	err = raw.Control(func(ch uintptr) {
-		sendErr = syscall.Sendmsg(int(ch), payload, syscall.UnixRights(int(f.Fd())), nil, 0)
-	})
-	if err != nil {
-		sendErr = errors.Join(sendErr, err)
-	}
-
-	if cerr := f.Close(); cerr != nil {
-		sendErr = errors.Join(sendErr, cerr)
-	}
-
-	if sendErr != nil {
-		return fmt.Errorf("send the listener: %w", sendErr)
-	}
-
-	return nil
+	return joinClose(err, f.Close)
 }

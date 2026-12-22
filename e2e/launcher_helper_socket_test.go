@@ -28,7 +28,7 @@ echo "own:"
 echo "other:"
 %[1]s get other.example.invalid
 echo "socket:${DUSTPAN_HELPER_SOCKET:+set}"
-`
+` + writePlan
 
 // TestLauncherHelperSocket drives the real launcher binary on a job of the
 // server: a tool step runs the credentials helper of OpenTofu. The helper gets
@@ -136,7 +136,7 @@ grep -E '^(CapPrm|CapEff|CapAmb|NoNewPrivs):' /proc/$PPID/status > "$sync/status
 echo "$DUSTPAN_HELPER_SOCKET" > "$sync/sock.tmp"
 mv "$sync/sock.tmp" "$sync/sock"
 while [ ! -e "$sync/done" ]; do sleep 0.1; done
-`
+` + writePlan
 
 // launcherCaps is the value of CapPrm and CapEff of a launcher that holds
 // CAP_SETUID (7) and CAP_SETGID (6) and nothing else.
