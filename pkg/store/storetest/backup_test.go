@@ -2814,8 +2814,9 @@ func (s *fakeBackupStore) ListRestores(_ context.Context) ([]backup.RestoreRecor
 }
 
 // ApplyStaging implements backup.Applier: it swaps the staged copy into the
-// live tables in one locked step, fences every namespace by one version, and
-// drops the staging area. With no staged copy it reports ErrCorrupt and
+// live tables in one locked step, gives every namespace a failover version
+// above the backup and above all the live namespaces, and drops the staging
+// area. With no staged copy it reports ErrCorrupt and
 // changes nothing.
 func (s *fakeBackupStore) ApplyStaging(_ context.Context) error {
 	s.mu.Lock()
@@ -2829,6 +2830,11 @@ func (s *fakeBackupStore) ApplyStaging(_ context.Context) error {
 		return backup.ErrCorrupt
 	}
 
+	var used int64
+	for _, ns := range s.data.namespaces {
+		used = max(used, ns.FailoverVersion)
+	}
+
 	s.data = s.staged
 	s.staged = nil
 
@@ -2838,7 +2844,7 @@ func (s *fakeBackupStore) ApplyStaging(_ context.Context) error {
 	}
 
 	for name, ns := range s.data.namespaces {
-		ns.FailoverVersion++
+		ns.FailoverVersion = max(ns.FailoverVersion, used) + 1
 		s.data.namespaces[name] = ns
 	}
 

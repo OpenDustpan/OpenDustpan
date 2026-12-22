@@ -264,7 +264,9 @@ refusal, a sign-in or a restore is never dropped. A console session that
 exists stays valid, but its last-use time does not change. A new sign-in is
 not possible until the server leaves maintenance mode.
 
-The restore increments the failover version of every namespace. Leases,
+The restore gives every namespace a new failover version. The number is above
+the version in the backup and above each version that was live before the
+restore, so it can increase by more than one. Leases,
 update tokens, locks and upload capabilities from before the restore stop
 working, so no client can write data from before the restore into the
 restored data. The restore also releases every OpenTofu workspace lock that

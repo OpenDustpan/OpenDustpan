@@ -417,6 +417,11 @@ func (s *Store) finishSwap(
 		return err
 	}
 
+	used, err := highestFailoverVersion(ctx, tx, previous)
+	if err != nil {
+		return err
+	}
+
 	// The drop stays in the swap transaction. It waits for each statement in
 	// flight that still reads an old table, so no statement reads the old
 	// tables after the swap commits. A restore that runs as a durable
@@ -435,7 +440,7 @@ func (s *Store) finishSwap(
 		return fmt.Errorf("drop staging control schema: %w", err)
 	}
 
-	if err := fenceRestored(ctx, tx, live, kept); err != nil {
+	if err := fenceRestored(ctx, tx, live, used, kept); err != nil {
 		return err
 	}
 
@@ -496,17 +501,48 @@ func deriveUnitState(ctx context.Context, tx pgx.Tx, live string, logger *slog.L
 	})
 }
 
-// fenceRestored increments the failover version of every namespace of the
-// restored schema live, releases the workspace locks, expires the lease of
+// highestFailoverVersion returns the highest failover version of all the
+// namespaces of the schema previous, the data that was live before the swap,
+// or 0 when it holds no namespace. A swap calls it before it drops previous.
+//
+// It locks the table against each write until tx ends, because a write that
+// raises a version after the read would let that version come back in the
+// restored data. The lock waits for the writes in progress. The fence check of
+// a write only shares the row of its namespace, so it does not wait.
+func highestFailoverVersion(ctx context.Context, tx pgx.Tx, previous string) (int64, error) {
+	table := pgIdent(previous) + ".namespaces"
+
+	if _, err := statementOf("LOCK TABLE "+table+" IN SHARE MODE").exec(ctx, tx); err != nil {
+		return 0, fmt.Errorf("lock the namespaces of the live schema: %w", err)
+	}
+
+	var highest int64
+
+	query := "SELECT COALESCE(MAX(failover_version), 0) FROM " + table
+	if err := statementOf(query).queryRow(ctx, tx).Scan(&highest); err != nil {
+		return 0, fmt.Errorf("read the highest live failover version: %w", err)
+	}
+
+	return highest, nil
+}
+
+// fenceRestored gives every namespace of the restored schema live a failover
+// version above its version in the backup and above used, the highest version
+// of the data that was live before the swap. So a write that read a version
+// before the restore stays fenced. A maximum for each name is not sufficient: a
+// namespace can be in the backup and not in the live data, and its earlier
+// numbers are then known only through the other namespaces.
+//
+// It also releases the workspace locks, expires the lease of
 // every running update and resets the audit sink cursors and leases, in tx. It
 // sets kept.ExpiredUpdateLeases to the count of the expired leases. The
 // control tables stay across the swap, so the running restore row of this
 // installation stays readable during the swap and no restored running row
 // needs failing.
-func fenceRestored(ctx context.Context, tx pgx.Tx, live string, kept *backup.KeepAccessResult) error {
-	fenceNamespaces := "UPDATE " + pgIdent(live) + ".namespaces SET failover_version = failover_version + 1"
+func fenceRestored(ctx context.Context, tx pgx.Tx, live string, used int64, kept *backup.KeepAccessResult) error {
+	fenceNamespaces := "UPDATE " + pgIdent(live) + ".namespaces SET failover_version = GREATEST(failover_version, $1) + 1"
 
-	if _, err := statementOf(fenceNamespaces).exec(ctx, tx); err != nil {
+	if _, err := statementOf(fenceNamespaces).exec(ctx, tx, used); err != nil {
 		return fmt.Errorf("fence namespaces after restore: %w", err)
 	}
 
@@ -1005,9 +1041,10 @@ func hasStagingPrefix(name string) bool {
 }
 
 // BumpFailoverVersions implements backup.Fencer: it increments the failover
-// version of every namespace by one (ADR 38 decision 7) and returns the count
-// of namespaces bumped, so leases and locks from before the restore stop
-// working.
+// version of every namespace by one and returns the count of namespaces
+// bumped, so leases and locks from before a stopped restore stop working. It
+// reads the live versions, so each new number is above every live number of its
+// namespace.
 func (s *Store) BumpFailoverVersions(ctx context.Context) (int64, error) {
 	n, err := s.queries.BumpFailoverVersions(ctx)
 	if err != nil {

@@ -83,12 +83,13 @@ var (
 )
 
 // Applier swaps the staged restore data into the live data in one step and
-// fences it (ADR 38 decisions 6 and 7): a file rename plus a fence for
+// fences it: a file rename plus a fence for
 // SQLite, a schema swap plus a fence in one transaction for PostgreSQL. The
 // staging area holds checked data from the stage step; the apply step moves it
-// live and increments the failover version of every namespace, so leases,
-// locks and update tokens from before the restore stop working even when the
-// server crashes right after the swap.
+// live and gives every namespace a new failover version: the maximum of its
+// version in the backup and the highest version of all the live namespaces,
+// plus one. So leases, locks and update tokens from before the restore stop
+// working even when the server crashes right after the swap.
 type Applier interface {
 	// ApplyStaging swaps the staged restore data into the live data, fences
 	// every namespace, and removes the staging area. It reports ErrCorrupt

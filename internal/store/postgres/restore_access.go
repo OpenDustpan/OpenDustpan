@@ -101,6 +101,11 @@ func (s *Store) swapSchemas(
 		return err
 	}
 
+	used, err := highestFailoverVersion(ctx, tx, previous)
+	if err != nil {
+		return err
+	}
+
 	if names.drop {
 		if _, err := statementOf("DROP SCHEMA "+pgIdent(previous)+" CASCADE").exec(ctx, tx); err != nil {
 			return fmt.Errorf("drop previous schema: %w", err)
@@ -115,7 +120,7 @@ func (s *Store) swapSchemas(
 		return fmt.Errorf("drop staging control schema: %w", err)
 	}
 
-	return fenceRestored(ctx, tx, live, kept)
+	return fenceRestored(ctx, tx, live, used, kept)
 }
 
 // lockLiveAccessTables locks every live access table in share mode, so no

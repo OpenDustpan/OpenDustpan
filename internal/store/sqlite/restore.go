@@ -556,7 +556,15 @@ func applyStagedFence(
 		return 0, fmt.Errorf("fence staged namespaces: %w", err)
 	}
 
-	const fence = `UPDATE main.namespaces SET failover_version = failover_version + 1`
+	// The new version is above the version in the backup and above the highest
+	// version of all the live namespaces, so a write that read a version before
+	// the restore stays fenced. A maximum for each name is not sufficient: a
+	// namespace can be in the backup and not in the live data, and its earlier
+	// numbers are then known only through the other namespaces. No live version
+	// changes between the read and the swap: the transaction holds the write
+	// lock of the live database, and the swap holds the store lock.
+	const fence = `UPDATE main.namespaces SET failover_version = MAX(failover_version,
+		(SELECT COALESCE(MAX(l.failover_version), 0) FROM live.namespaces AS l)) + 1`
 
 	if _, execErr := statementOf(fence).exec(ctx, tx); execErr != nil {
 		return 0, errors.Join(fmt.Errorf("fence staged namespaces: %w", execErr), tx.Rollback())
@@ -770,9 +778,10 @@ func writeStagedBookkeeping(ctx context.Context, tx *sql.Tx, keep bookkeeping) e
 }
 
 // BumpFailoverVersions implements backup.Fencer: it increments the failover
-// version of every namespace by one (ADR 38 decision 7) and returns the count
-// of namespaces bumped, so leases and locks from before the restore stop
-// working.
+// version of every namespace by one and returns the count of namespaces
+// bumped, so leases and locks from before a stopped restore stop working. It
+// reads the live versions, so each new number is above every live number of its
+// namespace.
 func (s *Store) BumpFailoverVersions(ctx context.Context) (int64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

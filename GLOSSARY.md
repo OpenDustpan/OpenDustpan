@@ -486,7 +486,7 @@ The changes that a former primary installation wrote to a namespace after its la
 _Avoid_: Conflict, lost writes, split brain (as a name of the data)
 
 **Failover version**:
-A number that increases by one at each failover of a namespace, and at each restore.
+A number that increases by one at each failover of a namespace. A restore sets it above the version in the backup and above the highest version of all live namespaces.
 _Avoid_: Epoch, generation
 _Copy says_: no name. Say the effect and the one next step: "The namespace changed while this write ran. Run the command again." Where a name is needed, write "the number of changes of the namespace by a failover or a restore".
 

@@ -4943,3 +4943,15 @@ decisions:
   accepted_artifact: "docs/adr/0436-the-summary-check-and-the-apply-timing-values.md"
   evidence:
   - "docs/adr/0436-the-summary-check-and-the-apply-timing-values.md"
+- id: "adr-0454"
+  title: "ADR 454: A restore gives a failover version above each version in use"
+  decision: "1. **The version after a restore (lead, 2026-12-22, owner to confirm).** A restore gives each restored namespace this failover version: the maximum of its version in the backup and the highest version of all live namespaces, plus one. The server reads the live versions in the transaction of the swap. No write can change them between the read and the end of the swap.\n2. **All live namespaces count (lead, 2026-12-22, owner to confirm).** A restore can remove a live namespace that the backup does not hold. A later restore can bring it back. Its own live row is gone then, so a maximum for each name is not sufficient.\n3. **A promotion does not change.** The version still goes up by one at each promotion."
+  reason: "ADR 248 decision 6 says that the failover version goes up by one at each promotion and at each restore. A restore added one to the version in the backup. But the live version can already be that number. For example, the live version is 2, and the backup holds version 1. After the restore, the version is 2 again. The store then accepts a write that read the version before the restore, and the write lands in the restored data."
+  scope:
+  - "docs/adr/0454-the-failover-version-after-a-restore.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-22"
+  accepted_artifact: "docs/adr/0454-the-failover-version-after-a-restore.md"
+  evidence:
+  - "docs/adr/0454-the-failover-version-after-a-restore.md"

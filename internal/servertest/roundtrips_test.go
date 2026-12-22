@@ -2032,7 +2032,7 @@ func restoreModel() costModel {
 			removalAlertTrips + stagedPrincipalCheckTrips + stagedHousekeepingMemberCheckTrips +
 			stagedHousekeepingTrips + swapHousekeepingTrips +
 			stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
-			unitStateTrips + swapFirstPassTrips + swapTryCountTrips +
+			unitStateTrips + swapFirstPassTrips + swapTryCountTrips + liveFailoverVersionTrips +
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
@@ -2398,6 +2398,11 @@ const breakGlassPasswordTrips = 1
 // under the lock makes as many statements as the copy of those tables made
 // before, so it adds none. The count does not grow with the units.
 const swapFirstPassTrips = 4
+
+// liveFailoverVersionTrips is the number of round trips of the read of the
+// highest live failover version in the swap: the lock of the namespaces table
+// and the read. The count does not grow with the namespaces.
+const liveFailoverVersionTrips = 2
 
 // swapTryCountTrips is the number of round trips of the count of one try of
 // the swap step on the restore row, in its own transaction: begin, the
