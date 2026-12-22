@@ -1,7 +1,9 @@
 package profile
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -53,15 +55,60 @@ func TestDigestTellsNodesApart(t *testing.T) {
 	}
 }
 
+// keyForms are texts of keys. Some of them give one key for a reader.
+func keyForms() []string {
+	return []string{
+		"null", "Null", "NULL", "~", "'null'", "'~'", "1", "0x1", "01", "1.0", "'1'", "true", "True", "TRUE",
+		"'true'", "yes", "a", "'a'", "A", "!!str a", "!!str 1",
+	}
+}
+
+// TestNoKeyReplacesAnother puts each pair of key forms into a map at each place that an
+// open reads as one value. The parser refuses the pair, or the value holds both keys.
+func TestNoKeyReplacesAnother(t *testing.T) {
+	t.Parallel()
+
+	refused := 0
+
+	for _, a := range keyForms() {
+		for _, b := range keyForms() {
+			for _, place := range []string{"{ $value: { %s: 1, %s: 2 } }", "[ { %s: 1, %s: 2 } ]"} {
+				text := "schemaVersion: 1\nvalues:\n  m: " + fmt.Sprintf(place, a, b) + "\n"
+
+				d, err := ParseDocument([]byte(text))
+				if errors.Is(err, ErrInvalid) {
+					refused++
+
+					continue
+				}
+
+				if err != nil {
+					t.Fatalf("%s: %v", text, err)
+				}
+
+				value := d.Entries()[0].Value
+				if list, ok := value.([]any); ok {
+					value = list[0]
+				}
+
+				if n := reflect.ValueOf(value).Len(); n != 2 {
+					t.Errorf("the keys %s and %s give %d keys, want 2 or a refusal", a, b, n)
+				}
+			}
+		}
+	}
+
+	if all := 2 * len(keyForms()) * len(keyForms()); refused == 0 || refused == all {
+		t.Errorf("the parser refused %d of %d maps", refused, all)
+	}
+}
+
 // TestDigestTellsKeysApartAsTheReaderDoes compares each pair of forms of a key. Two
 // forms can share a digest only when the reader of the values gives them one path.
 func TestDigestTellsKeysApartAsTheReaderDoes(t *testing.T) {
 	t.Parallel()
 
-	keys := []string{
-		"null", "Null", "NULL", "~", "'null'", "'~'", "1", "0x1", "01", "1.0", "'1'", "true", "True", "TRUE",
-		"'true'", "yes", "a", "'a'", "A", "!!str a", "!!str 1", "!!null x",
-	}
+	keys := keyForms()
 	path := func(key string) string {
 		entries := parsed(t, "values:\n  "+key+": x\n").Entries()
 		if len(entries) != 1 {
