@@ -58,6 +58,29 @@ func RunCancelRollback(t *testing.T, setup func(*testing.T) CancelFault) {
 	}
 }
 
+// rollbackJob stores a job for the case of state. The case of canceling
+// starts from a running job.
+func rollbackJob(t *testing.T, h Harness, f fixture, state job.State) job.Job {
+	t.Helper()
+
+	if state == job.StateAwaitingState {
+		// The helper leaves the claim of the deliver phase open, and the
+		// cancel does not change it.
+		return deliver(t, h, f, f.unit, job.DeliveryReviewRequest)
+	}
+
+	if state == job.StateDispatched || state == job.StateRunning || state == job.StateCanceling {
+		return runApplyPhase(t, h, f)
+	}
+
+	j := queuedAfterPlan(t, h, f)
+	if state == job.StateAwaitingApproval {
+		return apply(t, h, f, change(&j, job.EventNeedApproval))
+	}
+
+	return j
+}
+
 // newRollbackCase stores a job in state, and returns the write that the case
 // makes and what the job and its operation are after it.
 func newRollbackCase(t *testing.T, h Harness, f fixture, state job.State) rollbackCase {
@@ -68,25 +91,20 @@ func newRollbackCase(t *testing.T, h Harness, f fixture, state job.State) rollba
 		a job.Assignment
 	)
 
+	c.before = rollbackJob(t, h, f, state)
 	c.after, c.opAfter = job.StateCanceled, durable.StateCanceled
 
-	switch {
-	case state == job.StateQueued || state == job.StateAwaitingApproval:
-		c.before, c.opAfter = queuedAfterPlan(t, h, f), durable.StateSucceeded
-		if state == job.StateAwaitingApproval {
-			c.before = apply(t, h, f, change(&c.before, job.EventNeedApproval))
-		}
-	case state == job.StateAwaitingState:
-		// The helper leaves the claim of the deliver phase open, and the
-		// cancel does not change it.
-		c.before = deliver(t, h, f, f.unit, job.DeliveryReviewRequest)
+	if state == job.StateQueued || state == job.StateAwaitingApproval {
+		c.opAfter = durable.StateSucceeded
+	}
+
+	if state == job.StateAwaitingState {
 		c.opAfter, c.abandons = durable.StateRunning, true
-	default:
-		c.before = runApplyPhase(t, h, f)
-		if state != job.StateDispatched {
-			a = claim(t, h, runnerOne, longRenew, runnerKind(&c.before))
-			c.before = jobOf(t, h, c.before.ID)
-		}
+	}
+
+	if state == job.StateRunning || state == job.StateCanceling {
+		a = claim(t, h, runnerOne, longRenew, runnerKind(&c.before))
+		c.before = jobOf(t, h, c.before.ID)
 	}
 
 	c.attempt = func() error {
