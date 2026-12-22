@@ -517,6 +517,9 @@ else
 	E2E_REPORT_CHECKS=later exec $(E2E_TEXT) $(E2E_GO_TEST) -run "^($$(echo $$tests | tr ' ' '|'))$$" ./e2e/...
 endif
 
+e2e-step-user: ## Run the e2e tests that need a launcher with user 0, and fail when one of them skips (needs sudo when you are not user 0). Not part of check.
+	./scripts/e2e-step-user.sh $(RACE_TEST_FLAGS)
+
 e2e-report-checks: ## Write the e2e summary and check the route coverage and the CLI contracts on the reports in e2e/report (E2E_REPORT_DIR); the e2e job of CI runs it on the reports of all shards.
 	E2E_REPORT_CHECKS=only go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -timeout 10m -run '^TestReportChecks$$' ./e2e/
 
