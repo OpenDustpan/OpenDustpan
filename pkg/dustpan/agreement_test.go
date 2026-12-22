@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -348,7 +347,7 @@ func TestStartRefusesMovedToken(t *testing.T) {
 	}
 
 	for _, row := range rows {
-		entry := storetest.ServerChange(time.Now(), "bootstrap-tokens/"+row.ID)
+		entry := storetest.ServerChange(row.RecordedAt, "bootstrap-tokens/"+row.ID)
 		if err := st.DeleteBootstrapToken(t.Context(), row.ID, entry); err != nil {
 			t.Fatalf("delete the record: %v", err)
 		}

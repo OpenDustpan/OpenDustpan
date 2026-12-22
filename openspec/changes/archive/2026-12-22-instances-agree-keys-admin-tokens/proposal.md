@@ -15,7 +15,7 @@ Each process reads its own files and environment. Two settings do harm when they
 
 The path after this change:
 
-1. **Docs page.** The operator reads "Change the signing key" and "Change the bootstrap admin tokens" in `docs/guides/several-instances.md`.
+1. **Docs page.** The operator reads "The audit signing key" and "Bootstrap admin tokens" in `docs/guides/several-instances.md`.
 2. **Start.** Each start compares its key and its tokens with one record of the installation in the database. It records a new key or a new token, or it refuses to start.
 3. **API.** `GET /api/dustpan/v1/audit-signing-keys` and `GET /api/dustpan/v1/bootstrap-tokens` show the record. A `DELETE` removes one row.
 
@@ -41,7 +41,7 @@ The path after this change:
 Out of scope:
 
 - A list of the live instances, a heartbeat or a comparison with the instance rows (ADR 72).
-- The key-encryption key (M11), the audit sinks (M15) and the other settings (M14, M18). The last two are the change `settings-drift-warning`.
+- The key-encryption key (M11), the audit sinks (M15) and the other settings (M14, M18). The last two get a later change of their own.
 - A process that already runs and does not know the new key. The record cannot show it, because the record does not know the running processes. The docs page gives the order that prevents it.
 - A token that only some instances have. Such a token fails with 401 on the other instances, and it never gets another subject.
 

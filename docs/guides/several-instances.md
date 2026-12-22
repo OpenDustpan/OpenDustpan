@@ -58,11 +58,11 @@ curl -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" https://dustpan.example/api
 
 ### Replace a token
 
-Change the token at its position on one instance and restart it. Then do the same on the next instance. The old token and the new one sign in as the same subject, so an OpenTofu lock stays valid. Until the last instance has the new token, the load balancer can send a request with one of the tokens to an instance that does not know it. That request answers 401. The request did nothing, so send it again.
+Change the token at its position on one instance and restart it. Then do the same on the next instance. The old token and the new one sign in as the same subject, so an OpenTofu lock stays valid. Until the last instance has the new token, an instance can get a request with a token that it does not know. That request answers 401. The request did nothing, so send it again.
 
-### Remove a token
+### Delete a token
 
-Remove the last token of the list, or replace a token in the middle with a new token that you do not keep. When you remove a token in the middle, each later token moves one position, and the start refuses the list.
+Delete the last token of the list, or replace a token in the middle with a new token that you do not keep. When you delete a token in the middle, each later token moves one position, and the start refuses the list.
 
 ### Change the order
 
@@ -79,7 +79,7 @@ An instance that restarts with the old order between these steps records the old
 
 With `--audit-checkpoints` on, an instance that finds a checkpoint of a key that it does not know reports a changed audit log. The other instances then stop signing too, until a new [epoch](audit-log.md#clear-the-alarm) starts.
 
-So the database keeps a record of each public key that signed. Each start must know every recorded key, as its signing key or as a verify key. Else the start stops before it answers a request, and it marks nothing as changed. This applies also to a single server. The first start on a database with no record records its key.
+So the database keeps a record of each public key that signed. Each start must know every recorded key, as its signing key or as a key of `--audit-verify-keys-file`. Else the start stops before it answers a request, and it marks nothing as changed. This applies also to a single server. The first start on a database with no record records its key.
 
 Change the key in this order:
 

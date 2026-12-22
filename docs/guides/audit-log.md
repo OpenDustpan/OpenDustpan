@@ -919,7 +919,7 @@ A single server refuses in the same way.
 With one server, do these steps:
 
 1. Make a new key file with the command above.
-2. Put the public key of the old key in the verify keys file.
+2. Put the public key of the old key in the file that `--audit-verify-keys-file` names.
    The start log line `audit checkpoints are on` holds it, and so does `GET /api/dustpan/v1/audit-signing-keys`.
 3. Name the new key file in `--audit-signing-key-file`, and restart the server.
 
@@ -932,7 +932,7 @@ This command writes the public key of a new key file, with OpenSSL 3:
   openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64
 ```
 
-Name the verify keys file with `--audit-verify-keys-file` (`DUSTPAN_AUDIT_VERIFY_KEYS_FILE`).
+Name the file of the old public keys with `--audit-verify-keys-file` (`DUSTPAN_AUDIT_VERIFY_KEYS_FILE`).
 The file holds one public key in base64 on each line.
 The server ignores empty lines and lines that start with `#`.
 The server uses these keys only to check checkpoints and never signs with them.
