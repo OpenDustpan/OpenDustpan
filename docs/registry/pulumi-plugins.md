@@ -344,15 +344,20 @@ The Pulumi CLI gets only these variables, when they have a value:
 | --- | --- |
 | `PATH`, `HOME`, `TMPDIR` | The programs, the home directory and the temporary directory. |
 | `PULUMI_HOME` | The Pulumi CLI installs the plugin in `plugins` in this directory. Without the variable, it installs the plugin in `.pulumi/plugins` in the home directory of your user account, also when `HOME` names another directory. |
-| `SSL_CERT_FILE`, `SSL_CERT_DIR` | The root certificates. |
 | `PULUMI_SKIP_UPDATE_CHECK` | The command sets it to `true`. |
 
 It does not get the proxy variables such as `HTTPS_PROXY`, because the install of
-a file needs no network and the address of a proxy can hold a password. The
-download of the command itself uses them. It does not get `PULUMI_ACCESS_TOKEN`
-or a variable of OpenDustpan. A variable
-of the table whose value holds an access token of the command is left out too.
-This check does not find an encoded token, for example one with `%` codes.
+a file sends no request through a proxy and the address of a proxy can hold a
+password. The download of the command itself uses them. A proxy address with a
+wrong `%` code, for example in its password, is ignored: the download then
+connects with no proxy. The Pulumi CLI does not get `PULUMI_ACCESS_TOKEN` or a
+variable of OpenDustpan.
+
+When the value of a variable of the table holds an access token of the command,
+the command names the variable and stops before the download. This check does
+not find an encoded token, for example one with `%` codes.
+
+`plugins` in the directory of `PULUMI_HOME` can be a link to another directory.
 
 Limits of the command:
 
@@ -364,8 +369,12 @@ Limits of the command:
   install: on Linux through `/proc`, on macOS through the file in the temporary
   directory. Another user cannot.
 - The command deletes the archive at the end. When you cancel it, it
-  interrupts the Pulumi CLI, waits at most 10 seconds and deletes the archive.
-  When the terminal closes or the process is killed, a directory
+  interrupts the Pulumi CLI, waits at most 10 seconds, kills it if it still
+  runs, and deletes the archive. The kill does not reach the programs that a
+  wrapper script in `--pulumi` started.
+- An interrupted Pulumi CLI can leave a part of the plugin and a `.partial` file
+  in its `plugins` directory. Run the command again to repair the plugin.
+- When the terminal closes or the process is killed, a directory
   `opendustpan-plugin-*` can stay in the temporary directory. Delete it.
 
 ### With curl

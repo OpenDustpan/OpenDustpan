@@ -112,8 +112,8 @@ func installWithCommand(t *testing.T, env *e2e.Env, cli e2e.Install, block strin
 	}
 }
 
-// installWithNoNetwork proves that the Pulumi CLI needs no network for the
-// install of a file. The command gives it no proxy variable, so a script
+// installWithNoNetwork proves that the Pulumi CLI sends no request through a
+// proxy in the install of a file. The command gives it no proxy variable, so a script
 // between them sets a proxy that refuses and counts each request. An install
 // from the public registry is the control: it must reach the proxy.
 func installWithNoNetwork(t *testing.T, env *e2e.Env, cli e2e.Install) {
@@ -139,14 +139,24 @@ func installWithNoNetwork(t *testing.T, env *e2e.Env, cli e2e.Install) {
 
 	home, vars := fileInstallEnv(t, cli)
 
+	// The directory of the plugins can be a link.
+	plugins := t.TempDir()
+	if err := os.Symlink(plugins, filepath.Join(home, "plugins")); err != nil {
+		t.Fatal(err)
+	}
+
 	res := env.RunBinaryWithEnv(t.Context(), t, append(vars, "DUSTPAN_ADMIN_TOKEN="+env.TokenA()),
 		"registry", "plugin", "install", "--server", env.URL, "--ca-file", env.CABundle(), "--pulumi", script,
 		e2e.Namespace+"/"+pluginName, "1.0.0")
 	if res.ExitCode != 0 || requests.Load() != 0 {
-		t.Fatalf("the install with no network exits %d with %d requests: %s", res.ExitCode, requests.Load(), res.Stderr)
+		t.Fatalf("the install behind the proxy exits %d with %d requests: %s", res.ExitCode, requests.Load(), res.Stderr)
 	}
 
 	wantFileInstalled(t, home)
+
+	if left, err := os.ReadDir(plugins); err != nil || len(left) == 0 {
+		t.Fatalf("the directory behind the link holds %v, %v; want the plugin", left, err)
+	}
 
 	control := exec.CommandContext(t.Context(), script, "plugin", "install", "resource", "random", "4.16.0")
 	control.Dir = t.TempDir()
