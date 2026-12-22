@@ -31,7 +31,12 @@ func TestEnterBusyConformance(t *testing.T) {
 			Hold: func(t *testing.T) func() {
 				t.Helper()
 
-				return postgres.HoldCheckedWriteForTest(t, s)
+				release := postgres.HoldCheckedWriteForTest(t, s)
+
+				return func() {
+					release()
+					postgres.SetStateLockWaitForTest(s, time.Minute)
+				}
 			},
 		}
 	})
