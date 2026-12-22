@@ -29,6 +29,7 @@ func headerLookup(f storedFixture, proxy *proxytest.Proxy, loopback bool) *store
 	return newStoredProviders(&storedProvidersConfig{
 		Admin: f.admin, HTTPClient: nil, TLS: tlspolicy.Policy{}, Now: time.Now, Tickets: f.lookup.tickets,
 		RootCAs: proxy.RootCAs(), Base: "https://dustpan.example", Loopback: loopback,
+		CASAllowed: nil,
 	})
 }
 
@@ -94,7 +95,8 @@ func TestStoredProvidersHeader(t *testing.T) {
 
 // TestStoredProvidersHeaderEgress proves that the read of the keys goes through
 // the egress rules: with no test option, a key server on a loopback address
-// gets no request.
+// gets no request. The error does not tell a refused address from a host that
+// does not answer, so the count of the requests is the proof.
 func TestStoredProvidersHeaderEgress(t *testing.T) {
 	t.Parallel()
 
@@ -106,12 +108,34 @@ func TestStoredProvidersHeaderEgress(t *testing.T) {
 	}
 
 	_, err := headerSignIn(t, headerLookup(f, proxy, false), proxy, "10.0.0.5")
-	if !errors.Is(err, egress.ErrRefused) || !errors.Is(err, session.ErrMethodUnavailable) {
+	if !errors.Is(err, session.ErrMethodUnavailable) {
 		t.Fatalf("sign-in with keys on a loopback address = %v, want a refusal", err)
 	}
 
 	if n := proxy.KeyReads(); n != 0 {
 		t.Fatalf("the key server got %d requests, want 0", n)
+	}
+}
+
+// TestStoredProvidersHeaderHasNoCASRanges proves that an allowed range of the CAS
+// servers does not open the read of the keys of a trusted header.
+func TestStoredProvidersHeaderHasNoCASRanges(t *testing.T) {
+	t.Parallel()
+
+	f := newStoredFixture(t)
+	lookup := newStoredProviders(&storedProvidersConfig{
+		Admin: f.admin, HTTPClient: nil, TLS: tlspolicy.Policy{}, Now: time.Now, Tickets: f.lookup.tickets,
+		RootCAs: nil, Base: "https://dustpan.example", Loopback: false,
+		CASAllowed: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+	})
+
+	addr := netip.MustParseAddr("10.1.2.3")
+	if err := lookup.casRules.CheckAddr(addr); err != nil {
+		t.Fatalf("the rules of the CAS servers refuse %s: %v", addr, err)
+	}
+
+	if err := lookup.headerRules.CheckAddr(addr); !errors.Is(err, egress.ErrRefused) {
+		t.Fatalf("the rules of the key URL answer %v for %s, want a refusal", err, addr)
 	}
 }
 

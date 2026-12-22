@@ -3,6 +3,7 @@ package signinsvc_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"strings"
@@ -185,9 +186,14 @@ func (w *world) Start(_ context.Context, e audit.Entry, in session.Start) (sessi
 
 func (*world) Now() time.Time { return testNow() }
 
-func (w *world) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, error) {
+func (w *world) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+
+	// A store refuses a write with a context that is done.
+	if err := ctx.Err(); err != nil {
+		return audit.Entry{}, fmt.Errorf("append: %w", err)
+	}
 
 	if w.auditErr != nil {
 		return audit.Entry{}, w.auditErr

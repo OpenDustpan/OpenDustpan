@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -46,6 +47,9 @@ func (s *Service) refuse(ctx context.Context, req *Request, r *refusal) error {
 	return &RefusedError{Reason: r.reason, Answer: r.answer, cause: r.cause}
 }
 
+// denyTimeout is the longest time that the append of a refusal takes.
+const denyTimeout = 5 * time.Second
+
 // record writes the audit entry of the refused sign-in r. The entry holds the
 // reason, the provider ID and the kind of the method, and the address of the
 // connection of a sign-in with a trusted header. A failed write is
@@ -76,6 +80,10 @@ func (s *Service) record(ctx context.Context, req *Request, r *refusal) {
 	if req.Peer.IsValid() {
 		e.Changes = append(e.Changes, change("peer", req.Peer.String()))
 	}
+
+	// A client that goes away cannot stop the entry of its own refusal.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)
+	defer cancel()
 
 	if _, err := s.cfg.Audit.AppendServer(ctx, e); err != nil {
 		s.cfg.Logger.ErrorContext(ctx, "the audit entry of a refused sign-in was not written",

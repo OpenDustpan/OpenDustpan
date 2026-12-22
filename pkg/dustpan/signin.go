@@ -148,6 +148,7 @@ func newSignIn(
 		Sessions:          sessions,
 		Limiter:           nil,
 		Stored:            nil,
+		CASAllowedRanges:  rangeTexts(cfg.casAllowed),
 		Admin:             nil,
 		Providers:         providers,
 		PasswordProviders: nil, Origins: append(
@@ -174,7 +175,7 @@ func newSignIn(
 	}
 
 	if stored {
-		admin, adminErr := newProviderAdmin(cfg, stores)
+		admin, adminErr := newProviderAdmin(cfg, stores, base)
 		if adminErr != nil {
 			return nil, adminErr
 		}
@@ -441,6 +442,7 @@ func storedProvidersOf(cfg *settings, admin *session.ProviderAdmin, base string)
 	return newStoredProviders(&storedProvidersConfig{
 		Admin: admin, Base: base, HTTPClient: cfg.signInHTTPClient, TLS: cfg.tlsPolicy, Now: cfg.now,
 		Tickets: ticketStoreOf(cfg), RootCAs: cfg.signInRoots, Loopback: cfg.signInLoopback,
+		CASAllowed: cfg.casAllowed,
 	})
 }
 

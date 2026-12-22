@@ -120,6 +120,9 @@ type SignIn struct {
 	Stored    StoredProviders
 	Admin     *session.ProviderAdmin
 	Providers []SignInProvider
+	// CASAllowedRanges are the private-network ranges that a CAS server can be
+	// in. The answer of a CAS provider shows them.
+	CASAllowedRanges []string
 	// PasswordProviders are the providers of the configuration that check a
 	// user name and a password at a directory. Their route needs
 	// PasswordLimiter too.
@@ -185,7 +188,9 @@ type signInState struct {
 	passkeyFailures SignInLimiter
 	stored          StoredProviders
 	admin           *session.ProviderAdmin
-	providers       map[string]SignInProvider
+	// casAllowedRanges are the ranges that the answer of a CAS provider shows.
+	casAllowedRanges []string
+	providers        map[string]SignInProvider
 	// passwordProviders are the password providers of the configuration,
 	// by ID.
 	passwordProviders map[string]PasswordProvider
@@ -273,12 +278,13 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 	}
 
 	return &signInState{
-		service:       cfg.Service,
-		sessions:      cfg.Sessions,
-		limiter:       cfg.Limiter,
-		passwords:     cfg.PasswordLimiter,
-		passkeys:      cfg.Passkeys,
-		passkeySignIn: cfg.PasskeySignIn, passkeyBegins: cfg.PasskeyBeginLimiter,
+		service:          cfg.Service,
+		sessions:         cfg.Sessions,
+		casAllowedRanges: cfg.CASAllowedRanges,
+		limiter:          cfg.Limiter,
+		passwords:        cfg.PasswordLimiter,
+		passkeys:         cfg.Passkeys,
+		passkeySignIn:    cfg.PasskeySignIn, passkeyBegins: cfg.PasskeyBeginLimiter,
 		passkeyFailures:   cfg.PasskeyLimiter,
 		stored:            cfg.Stored,
 		admin:             cfg.Admin,

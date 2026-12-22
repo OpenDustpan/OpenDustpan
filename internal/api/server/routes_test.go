@@ -406,10 +406,11 @@ func newServiceBackedHandlerAt(
 		SessionPolicy:    sessionPolicies,
 		SessionKeys:      nil,
 		SignIn: &apiserver.SignIn{
-			Service:      newTestSignInService(t, st, sessions, routePrincipals),
-			OnDevRefused: nil,
-			Sealer:       testSealer(),
-			Sessions:     sessions, Limiter: nil, Stored: nil, Admin: nil, PasswordProviders: nil, Origins: nil,
+			CASAllowedRanges: nil,
+			Service:          newTestSignInService(t, st, sessions, routePrincipals),
+			OnDevRefused:     nil,
+			Sealer:           testSealer(),
+			Sessions:         sessions, Limiter: nil, Stored: nil, Admin: nil, PasswordProviders: nil, Origins: nil,
 			PasswordLimiter: &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false},
 			Passkeys:        nil, PasskeySignIn: nil, PasskeyBeginLimiter: nil, PasskeyLimiter: nil,
 			Providers: []apiserver.SignInProvider{
