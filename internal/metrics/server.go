@@ -800,12 +800,13 @@ const (
 	GitHostEventNotPrimary      = "not-primary"
 	GitHostEventSecretNotOpened = "secret-not-opened"
 	GitHostEventReceiptsFull    = "receipts-full"
+	GitHostEventHandled         = "already-handled"
 	// GitHostEventOther counts any other reason, so the label set stays fixed.
 	GitHostEventOther = "other"
 )
 
 // maxGitHostEventRejectedReasons holds one series for each reason.
-const maxGitHostEventRejectedReasons = 12
+const maxGitHostEventRejectedReasons = 13
 
 // newGitHostEventRejectedCounter creates dustpan_git_host_event_rejected_total
 // in reg.
@@ -827,7 +828,7 @@ func (m *ServerMetrics) ObserveGitHostEventRejected(reason string) {
 	switch reason {
 	case GitHostEventUnknownHook, GitHostEventNoRegistration, GitHostEventSignature, GitHostEventTooLarge,
 		GitHostEventMalformed, GitHostEventUnsupported, GitHostEventDuplicate, GitHostEventNotAssigned,
-		GitHostEventNotPrimary, GitHostEventSecretNotOpened, GitHostEventReceiptsFull:
+		GitHostEventNotPrimary, GitHostEventSecretNotOpened, GitHostEventReceiptsFull, GitHostEventHandled:
 	default:
 		reason = GitHostEventOther
 	}
