@@ -252,7 +252,8 @@ The rule is a decision of the lead (2026-12-22). No ADR has it.
 - **What it compares.** The connection by its stable ID. The settings of a unit hold no
   ID of a repository, only its path, so the check compares the exact path. A git host
   may give a free path to another repository after a rename. That repository must then
-  also be one that the connection can read.
+  also be one that the connection can read. The check does not see that case until
+  #5836 adds a stable ID.
 - **When.** At the job start, and at each open for the job, because the settings of the
   unit can change in between. The open compares the location in the stored job with the
   settings of that time. A difference fails the step. The ref rule needs no second
