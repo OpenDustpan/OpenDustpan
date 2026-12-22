@@ -509,15 +509,7 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 			return
 		}
 
-		g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addresses}
-		checks := route.Checks{
-			Namespace:     identity.NamespaceObject(t.ns.Name),
-			Reads:         rt.Reads,
-			Actions:       rt.Actions,
-			NotFound:      errNotFound,
-			RequireAction: false,
-		}
-		if err := g.AuthorizeObject(ctx, r, p, t.obj, checks); err != nil {
+		if err := h.authorizeRow(r, p, &t, &rt); err != nil {
 			h.writeError(ctx, w, err)
 
 			return
@@ -533,6 +525,19 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 
 		rt.Serve(w, r, p, &t)
 	}
+}
+
+// authorizeRow checks the actions of the row rt on the object of t.
+func (h *Handler) authorizeRow(r *http.Request, p identity.Principal, t *target, rt *Route) error {
+	g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addresses}
+
+	return g.AuthorizeObject(r.Context(), r, p, t.obj, route.Checks{
+		Namespace:     identity.NamespaceObject(t.ns.Name),
+		Reads:         rt.Reads,
+		Actions:       rt.Actions,
+		NotFound:      errNotFound,
+		RequireAction: false,
+	})
 }
 
 // provenPath reports whether the route of path reads the proof of a fresh

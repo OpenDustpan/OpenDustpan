@@ -24,8 +24,9 @@ const (
 	// maxPlanRevealBody bounds the body of a reveal, in bytes. The body holds
 	// one ID.
 	maxPlanRevealBody = 1 << 10
-	// planRevealReadTimeout is the longest time that the read of the body takes.
-	planRevealReadTimeout = 10 * time.Second
+	// planRevealBodyTime is the longest time between the check of the
+	// credential and the end of the body.
+	planRevealBodyTime = 10 * time.Second
 	// reasonRevealStale is the reason of the audit entry of a reveal without a
 	// fresh step.
 	reasonRevealStale = "the reveal of a plan needs a fresh authentication step"
@@ -37,6 +38,7 @@ var (
 		"the plain values of a plan need a console session with a fresh authentication step: " +
 			"sign in again in the console with a passkey, with a second factor or with single sign-on",
 	)
+	errRevealSlow  = errors.New("the request body took more than 10 seconds: send the request again")
 	errRevealAudit = errors.New("the audit entry of the reveal was not written")
 )
 
@@ -74,10 +76,18 @@ func (h *Handler) revealPlan(w http.ResponseWriter, r *http.Request, p identity.
 		return
 	}
 
-	// The read of the body comes before the check of the step. A slow body must
-	// not keep an old step fresh.
-	planID, err := readRevealBody(w, r)
+	planID, err := h.readRevealBody(w, r)
 	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// Defense in depth: the route wrapper checks the actions before the body.
+	// The second check stays so that a body that ends late does not outlive a
+	// grant that the caller lost. It does not rely on the time limit of the body.
+	rt := h.planRevealRoute()
+	if err = h.authorizeRow(r, p, t, &rt); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
@@ -154,34 +164,26 @@ func (h *Handler) revealAnswer(
 	return answer, nil
 }
 
-// readRevealBody returns the ID of the plan that the request asks for.
-func readRevealBody(w http.ResponseWriter, r *http.Request) (string, error) {
+// readRevealBody returns the ID of the plan that the request asks for. It
+// refuses a body that took too long, because the credential of the caller was
+// checked before the body. A caller could lose it in that time.
+func (h *Handler) readRevealBody(w http.ResponseWriter, r *http.Request) (string, error) {
 	// The route takes no idempotency key. Refuse it with an error, so the
 	// server never ignores a key in silence.
 	if len(apidesc.HeaderValues(r, idempotencyHeader)) > 0 {
 		return "", fmt.Errorf("%w: this route takes no Idempotency-Key", idempotency.ErrInvalidKey)
 	}
 
-	rc := http.NewResponseController(w)
-
-	// The grants of the caller were checked before the body. The time limit
-	// keeps that check recent.
-	err := rc.SetReadDeadline(time.Now().Add(planRevealReadTimeout))
-	if err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return "", fmt.Errorf("set the time limit of the body: %w", err)
-	}
+	start := h.clock()
 
 	var body planRevealBody
-
-	err = textbody.Decode(w, r, maxPlanRevealBody, &body, textbody.Object())
-	if err != nil {
+	if err := textbody.Decode(w, r, maxPlanRevealBody, &body, textbody.Object()); err != nil {
 		return "", err
 	}
 
-	// The connection can serve another request.
-	err = rc.SetReadDeadline(time.Time{})
-	if err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return "", fmt.Errorf("remove the time limit of the body: %w", err)
+	// A clock that goes back does not tell how long the body took.
+	if took := h.clock().Sub(start); took < 0 || took > planRevealBodyTime {
+		return "", errRevealSlow
 	}
 
 	if body.Plan == "" {
