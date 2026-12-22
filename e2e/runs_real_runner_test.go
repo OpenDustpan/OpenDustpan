@@ -577,7 +577,7 @@ func pulumiRuns() *realRunTool {
 		unit: `{"tool":"pulumi","name":"` + exportProject + "/" + exportOwn + `"}`,
 		prepare: func(t *testing.T, env *e2e.Env) {
 			t.Helper()
-			createStack(t.Context(), t, env, jobPulumiStack)
+			createStack(t.Context(), t, env, e2e.Namespace+"/"+exportProject+"/"+exportOwn)
 		},
 		file: "Pulumi.yaml",
 		code: func(url string) string {
