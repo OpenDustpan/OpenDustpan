@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"io/fs"
 	"strconv"
 )
 
@@ -43,6 +44,9 @@ const (
 func (f Format) newHash() hash.Hash {
 	switch f {
 	case SHA1:
+		// Git names the objects of such a repository with SHA-1. The launcher also
+		// checks the SHA-256 of the complete pack.
+		// nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-sha1.use-of-sha1
 		return sha1.New() //nolint:gosec // The object format SHA-1 of Git names its objects with it.
 	case SHA256:
 		return sha256.New()
@@ -172,7 +176,9 @@ func (p *Pack) Size(name string, t Type) (int64, error) {
 // Open returns the content of the object with the hex ID name. It returns
 // ErrCorrupt as Size. The reader computes the ID again: when the pack or the
 // spool changed after Read, the read of the last byte gives ErrCorrupt. An error
-// of the pack or the spool file stays in the chain of the error.
+// of the pack or the spool file stays in the chain of the error. Open and the
+// reader have no context: a stream of empty blocks can take minutes, so Input.Data
+// must fail when the work of the caller must stop.
 func (p *Pack) Open(name string, t Type) (io.ReadCloser, error) {
 	want, o, err := p.find(name, t)
 	if err != nil {
@@ -191,6 +197,8 @@ func (p *Pack) Open(name string, t Type) (io.ReadCloser, error) {
 		return c, nil
 	}
 
+	// Defense in depth: the section ends before the trailer, but the size and the
+	// ID of the object already refuse content from there.
 	c.src, err = inflate(bufio.NewReader(io.NewSectionReader(c.file, o.offset, p.end-o.offset)))
 	if err != nil {
 		return nil, c.cause()
@@ -306,7 +314,7 @@ func (c *content) Read(b []byte) (int, error) {
 // Close implements io.Closer. The caller owns the pack and the spool, so there
 // is nothing to close.
 func (c *content) Close() error {
-	c.err = io.EOF
+	c.err = fs.ErrClosed
 
 	return nil
 }

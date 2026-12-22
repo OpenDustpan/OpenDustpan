@@ -60,8 +60,8 @@ func (r *reader) resolve() error {
 }
 
 // push adds b to the stack when a delta waits for it. Each delta leaves the
-// waiting lists here, so the work ends also when a delta
-// makes its own base again.
+// waiting lists here, so the work ends also when a delta makes its own base
+// again.
 func (r *reader) push(stack []family, b *base) []family {
 	children := slices.Concat(r.byOffset[b.start], r.byID[b.key])
 	if len(children) == 0 {

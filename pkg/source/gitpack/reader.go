@@ -121,7 +121,20 @@ func (s *source) ReadAt(b []byte, off int64) (int, error) {
 		return n, fmt.Errorf("read the pack: %w", err)
 	}
 
-	return n, err //nolint:wrapcheck // The callers compare io.EOF.
+	return n, readError(err)
+}
+
+// readError returns io.EOF as it is, because the packages bufio, io and zlib
+// compare it with ==, and wraps another error.
+func readError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, io.EOF):
+		return io.EOF
+	default:
+		return fmt.Errorf("read the pack: %w", err)
+	}
 }
 
 func newReader(ctx context.Context, in Input, spool Spool, l Limits) (*reader, error) {
@@ -169,7 +182,7 @@ func (s *scanner) ReadByte() (byte, error) {
 		s.read++
 	}
 
-	return b, err //nolint:wrapcheck // zlib compares io.EOF.
+	return b, readError(err)
 }
 
 // Read implements io.Reader.
@@ -177,12 +190,14 @@ func (s *scanner) Read(b []byte) (int, error) {
 	n, err := s.buf.Read(b)
 	s.read += int64(n)
 
-	return n, err //nolint:wrapcheck // zlib compares io.EOF.
+	return n, readError(err)
 }
 
 // Peek implements peeker.
 func (s *scanner) Peek(n int) ([]byte, error) {
-	return s.buf.Peek(n) //nolint:wrapcheck // checkStream replaces the error.
+	b, err := s.buf.Peek(n)
+
+	return b, readError(err)
 }
 
 // entries reads the header, each entry and the trailer.

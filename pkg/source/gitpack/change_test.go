@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"compress/zlib"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"io"
+	"io/fs"
 	"runtime"
 	"strings"
 	"testing"
@@ -46,7 +48,7 @@ func (c *counting) ReadAt(p []byte, off int64) (int, error) {
 	n, err := c.Reader.ReadAt(p, off)
 	c.n += int64(n)
 
-	return n, err //nolint:wrapcheck // The reader compares io.EOF.
+	return n, ioError(err)
 }
 
 // TestLongEntryStops proves that an entry that is longer than its header says
@@ -64,7 +66,7 @@ func TestLongEntryStops(t *testing.T) {
 
 	_, err := gitpack.Read(
 		t.Context(),
-		gitpack.Input{Data: data, Size: int64(len(raw)), Format: gitpack.SHA1},
+		gitpack.Input{Data: data, Size: int64(len(raw)), Format: gitpack.SHA256},
 		spool(t),
 		wide(),
 	)
@@ -111,7 +113,7 @@ func TestDeltaMemory(t *testing.T) {
 
 	_, err := gitpack.Read(
 		t.Context(),
-		gitpack.Input{Data: bytes.NewReader(raw), Size: int64(len(raw)), Format: gitpack.SHA1},
+		gitpack.Input{Data: bytes.NewReader(raw), Size: int64(len(raw)), Format: gitpack.SHA256},
 		file,
 		gitpack.Limits{Objects: 2, Inflated: 2 * size, Delta: size},
 	)
@@ -157,9 +159,11 @@ func (s *swapped) ReadAt(p []byte, off int64) (int, error) {
 		data = s.then
 	}
 
-	s.done = s.done || off == int64(len(s.first)-20)
+	s.done = s.done || off == int64(len(s.first)-sha256.Size)
 
-	return bytes.NewReader(data).ReadAt(p, off) //nolint:wrapcheck // The reader compares io.EOF.
+	n, err := bytes.NewReader(data).ReadAt(p, off)
+
+	return n, ioError(err)
 }
 
 // TestDeltaGrowsAfterCheck proves that the second read of a delta takes no more
@@ -179,7 +183,7 @@ func TestDeltaGrowsAfterCheck(t *testing.T) {
 	_, err := gitpack.Read(
 		t.Context(),
 		gitpack.Input{
-			Data: &swapped{first: first, then: then, done: false}, Size: int64(len(first)), Format: gitpack.SHA1,
+			Data: &swapped{first: first, then: then, done: false}, Size: int64(len(first)), Format: gitpack.SHA256,
 		},
 		spool(t),
 		wide(),
@@ -254,8 +258,8 @@ func TestReadAfterClose(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	if n, err := r.Read(make([]byte, 4)); n != 0 || !errors.Is(err, io.EOF) {
-		t.Errorf("Read after Close = %d, %v, want 0, io.EOF", n, err)
+	if n, err := r.Read(make([]byte, 4)); n != 0 || !errors.Is(err, fs.ErrClosed) {
+		t.Errorf("Read after Close = %d, %v, want 0, fs.ErrClosed", n, err)
 	}
 }
 
@@ -271,7 +275,9 @@ func (l *laterBroken) ReadAt(p []byte, off int64) (int, error) {
 		return 0, errDisk
 	}
 
-	return l.Spool.ReadAt(p, off) //nolint:wrapcheck // The reader compares io.EOF.
+	n, err := l.Spool.ReadAt(p, off)
+
+	return n, ioError(err)
 }
 
 // TestOpenDiskError proves that an error of the pack file or of the spool is not
@@ -290,7 +296,7 @@ func TestOpenDiskError(t *testing.T) {
 	pack, made := &laterBroken{Spool: file, broken: false}, &laterBroken{Spool: spool(t), broken: false}
 
 	p, err := gitpack.Read(
-		t.Context(), gitpack.Input{Data: pack, Size: int64(len(raw)), Format: gitpack.SHA1}, made, wide(),
+		t.Context(), gitpack.Input{Data: pack, Size: int64(len(raw)), Format: gitpack.SHA256}, made, wide(),
 	)
 	if err != nil {
 		t.Fatalf("Read: %v", err)
@@ -326,7 +332,9 @@ func (o *partOnce) ReadAt(p []byte, off int64) (int, error) {
 		return n, errors.Join(err, errDisk)
 	}
 
-	return o.Spool.ReadAt(p, off) //nolint:wrapcheck // The reader compares io.EOF.
+	n, err := o.Spool.ReadAt(p, off)
+
+	return n, ioError(err)
 }
 
 // TestErrorStays proves that a read after an error does not go on: the bytes of
@@ -340,7 +348,7 @@ func TestErrorStays(t *testing.T) {
 
 	p, err := gitpack.Read(
 		t.Context(),
-		gitpack.Input{Data: bytes.NewReader(raw), Size: int64(len(raw)), Format: gitpack.SHA1},
+		gitpack.Input{Data: bytes.NewReader(raw), Size: int64(len(raw)), Format: gitpack.SHA256},
 		made,
 		wide(),
 	)
@@ -373,7 +381,7 @@ func TestShortSpool(t *testing.T) {
 
 	p, err := gitpack.Read(
 		t.Context(),
-		gitpack.Input{Data: bytes.NewReader(raw), Size: int64(len(raw)), Format: gitpack.SHA1},
+		gitpack.Input{Data: bytes.NewReader(raw), Size: int64(len(raw)), Format: gitpack.SHA256},
 		file,
 		wide(),
 	)
