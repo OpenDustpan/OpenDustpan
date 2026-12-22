@@ -289,13 +289,13 @@ func TestReauthorizeReplayWithNoTag(t *testing.T) {
 type exactAuthz struct{ allow map[string]bool }
 
 func (a exactAuthz) Authorize(
-	_ context.Context, _ identity.Principal, action identity.Action, obj identity.Object,
+	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
 	if a.allow[string(action)+" "+obj.String()] {
 		return nil
 	}
 
-	return fmt.Errorf("%w: %s on %s", identity.ErrDenied, action, obj)
+	return &identity.DeniedError{Subject: p.Subject, Action: action, Object: obj}
 }
 
 func (exactAuthz) ListObjects(_ context.Context, p identity.Principal, _ identity.Action) (identity.Scope, error) {
