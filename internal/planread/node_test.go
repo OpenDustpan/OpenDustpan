@@ -321,3 +321,25 @@ func TestDigests(t *testing.T) {
 		t.Error("the digest of a node is not the digest of its value")
 	}
 }
+
+func TestHidden(t *testing.T) {
+	t.Parallel()
+
+	value := map[string]any{"a": []any{"secret-text"}}
+	plain := planread.Object(fields{"a": planread.List([]*planread.Node{planread.Scalar("secret-text")})})
+
+	got := planread.Compare(planread.Masked(changeorder.MaskSensitive, value), plain.Hidden())
+	if got.Differs || len(got.List) != 0 {
+		t.Errorf("Hidden is another value than the masked one: %+v", got)
+	}
+
+	got = planread.Compare(planread.Absent(), plain.Hidden())
+	if len(got.List) != 1 || got.List[0].After.State() != changeorder.ValueMasked || got.List[0].Path != "" {
+		t.Errorf("Hidden = %+v, want one masked value", got.List)
+	}
+
+	open := planread.Object(fields{"a": planread.Unknown(2), "b": planread.Scalar("secret-text")}).Hidden()
+	if got = planread.Compare(planread.Absent(), open); got.Unknown != 2 {
+		t.Errorf("Hidden has %d unknown values, want 2", got.Unknown)
+	}
+}
