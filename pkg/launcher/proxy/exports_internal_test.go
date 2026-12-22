@@ -129,3 +129,6 @@ func WithPipeDial(cfg Config, dial func(ctx context.Context) (net.Conn, error)) 
 
 	return cfg
 }
+
+// NewIdleConnForTest returns c with the idle limit idle.
+func NewIdleConnForTest(c net.Conn, idle time.Duration) net.Conn { return newIdleConn(c, idle) }

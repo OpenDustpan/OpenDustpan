@@ -553,7 +553,7 @@ func (p *Proxy) transport(rule jobproxy.RenderedRule, k kind) (*http.Transport, 
 			return nil, err
 		}
 
-		return &idleConn{Conn: c, idle: lim.IdleTimeout}, nil
+		return newIdleConn(c, lim.IdleTimeout), nil
 	}
 
 	if plain {

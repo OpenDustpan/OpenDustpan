@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -21,20 +22,41 @@ const defaultHTTPPort = 80
 // directions is the number of copy directions of a tunnel.
 const directions = 2
 
-// idleConn sets a deadline on each read and write, so a peer that moves no
-// byte for the idle time loses the connection.
+// idleConn ends a connection that moves no byte in either direction for the
+// idle time. A transfer in one direction keeps a read of the other direction
+// open: during a long download the client sends nothing.
 type idleConn struct {
 	net.Conn
 
 	idle time.Duration
+
+	mu sync.Mutex
+	// moved is the time of the last byte in either direction.
+	moved time.Time
+	// readEnd is the read deadline that the owner set, or the zero time.
+	readEnd time.Time
+}
+
+// newIdleConn returns c with the idle limit idle.
+func newIdleConn(c net.Conn, idle time.Duration) *idleConn {
+	return &idleConn{Conn: c, idle: idle, mu: sync.Mutex{}, moved: time.Time{}, readEnd: time.Time{}}
 }
 
 func (c *idleConn) Read(b []byte) (int, error) {
-	if err := c.SetReadDeadline(time.Now().Add(c.idle)); err != nil {
-		return 0, fmt.Errorf("set the read deadline: %w", err)
-	}
+	start := time.Now()
 
-	return same(c.Conn.Read(b))
+	for {
+		if err := c.limitRead(start); err != nil {
+			return 0, err
+		}
+
+		n, err := c.Conn.Read(b)
+		c.touch(n)
+
+		if n > 0 || !errors.Is(err, os.ErrDeadlineExceeded) || !c.waitsOn(start) {
+			return same(n, err)
+		}
+	}
 }
 
 func (c *idleConn) Write(b []byte) (int, error) {
@@ -42,7 +64,26 @@ func (c *idleConn) Write(b []byte) (int, error) {
 		return 0, fmt.Errorf("set the write deadline: %w", err)
 	}
 
-	return same(c.Conn.Write(b))
+	n, err := c.Conn.Write(b)
+	c.touch(n)
+
+	return same(n, err)
+}
+
+// SetReadDeadline sets the deadline of the owner. The idle limit can end a read
+// before it. net/http uses a deadline in the past to end a read that waits, so
+// such a read must not start again.
+func (c *idleConn) SetReadDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.readEnd = t
+	c.mu.Unlock()
+
+	return c.limitRead(time.Now())
+}
+
+// SetDeadline sets the deadlines of the owner for reads and writes.
+func (c *idleConn) SetDeadline(t time.Time) error {
+	return errors.Join(c.SetReadDeadline(t), c.SetWriteDeadline(t))
 }
 
 // same returns its arguments. The errors of a connection pass to the caller
@@ -60,6 +101,55 @@ func (c *idleConn) CloseWrite() error {
 	}
 
 	return sameErr(c.Close())
+}
+
+// touch records that n bytes moved.
+func (c *idleConn) touch(n int) {
+	if n <= 0 {
+		return
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.moved = time.Now()
+}
+
+// limitRead sets the deadline of a read that began at start.
+func (c *idleConn) limitRead(start time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if err := c.Conn.SetReadDeadline(c.endOfRead(start)); err != nil {
+		return fmt.Errorf("set the read deadline: %w", err)
+	}
+
+	return nil
+}
+
+// waitsOn reports whether a read that began at start has time left.
+func (c *idleConn) waitsOn(start time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return time.Now().Before(c.endOfRead(start))
+}
+
+// endOfRead returns the time at which a read that began at start ends: the idle
+// time after the start or after the last byte, or the deadline of the owner when
+// that is earlier. The caller holds the lock.
+func (c *idleConn) endOfRead(start time.Time) time.Time {
+	last := start
+	if c.moved.After(last) {
+		last = c.moved
+	}
+
+	end := last.Add(c.idle)
+	if !c.readEnd.IsZero() && c.readEnd.Before(end) {
+		return c.readEnd
+	}
+
+	return end
 }
 
 // bufConn reads first from the buffer that a hijack returned.
@@ -189,7 +279,7 @@ func (p *Proxy) hijack(w http.ResponseWriter) (net.Conn, bool) {
 		return nil, false
 	}
 
-	var c net.Conn = &idleConn{Conn: conn, idle: p.cfg.Limits.IdleTimeout}
+	var c net.Conn = newIdleConn(conn, p.cfg.Limits.IdleTimeout)
 	if brw != nil && brw.Reader.Buffered() > 0 {
 		c = &bufConn{Conn: c, r: brw.Reader}
 	}
@@ -237,7 +327,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, rec *Record, key 
 		return
 	}
 
-	upc := &idleConn{Conn: up, idle: p.cfg.Limits.IdleTimeout}
+	upc := newIdleConn(up, p.cfg.Limits.IdleTimeout)
 
 	client, ok := p.hijack(w)
 	if !ok {
