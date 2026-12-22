@@ -4345,8 +4345,8 @@ func withRequestLog(
 
 		ctx = requestid.WithContext(ctx, id)
 		ctx = authgate.WithRequest(ctx, gateSource(resolved))
-		// The gate answers the adapter from memory, so the check of a job claim
-		// must have its place before this first authentication.
+		// The gate answers the adapter from memory, so the check of the durable
+		// claim must have its place before this first authentication.
 		ctx = jobclaim.WithRequest(ctx)
 		// The request log and the adapter resolve the token separately. The
 		// scope keeps one sign-in entry of a temporary administrator for

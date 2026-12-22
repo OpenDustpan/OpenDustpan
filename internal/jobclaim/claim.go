@@ -1,5 +1,6 @@
-// Package jobclaim carries a private check from bearer authentication to
-// output readers without adding claim data to the public principal.
+// Package jobclaim carries a private check of the durable claim behind a job
+// token from bearer authentication to output readers. The public principal
+// gets no data of the claim.
 package jobclaim
 
 import (
@@ -17,12 +18,12 @@ import (
 var (
 	// ErrNotBound means that no job token authenticated this request, that the
 	// route reads no outputs, or that the request ended.
-	ErrNotBound = errors.New("the request has no job claim")
+	ErrNotBound = errors.New("the request has no job token with a durable claim to check")
 	// ErrChanged means that the claim, the job or the caller is not the one
 	// that authenticated.
-	ErrChanged = errors.New("the job claim changed")
+	ErrChanged = errors.New("the durable claim of the job token changed")
 	// ErrUnavailable means that the check could not complete.
-	ErrUnavailable = errors.New("the job claim check could not complete")
+	ErrUnavailable = errors.New("the check of the durable claim could not complete")
 )
 
 // Verify compares the claim that authenticated with the caller and the
@@ -97,8 +98,14 @@ func Recheck(ctx context.Context, p identity.Principal, consumer *job.Job) error
 		return ErrUnavailable
 	}
 
-	if err := (*verify)(ctx, p, consumer); err != nil {
-		return err
+	switch err := (*verify)(ctx, p, consumer); {
+	case errors.Is(err, ErrChanged):
+		return ErrChanged
+	case err != nil:
+		// Defense in depth: the token service returns only the errors of this
+		// package. This check stays so that no other Verify can put driver text
+		// into the error. It does not rely on the token service.
+		return ErrUnavailable
 	}
 
 	// The request can end while the check reads the store.

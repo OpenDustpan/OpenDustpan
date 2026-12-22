@@ -220,3 +220,40 @@ func checkAuthority(ctx context.Context, t *testing.T, p identity.Principal, sto
 	}
 	store.err = nil
 }
+
+// TestRefusedTokenBindsNoClaim refuses the first token of a request. The
+// request keeps the one place for the claim of a later token that passes.
+func TestRefusedTokenBindsNoClaim(t *testing.T) {
+	t.Parallel()
+	secret, err := jobtoken.NewSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := testNow()
+	var store fakeStore
+	store.match = liveMatch(t, jobtoken.DigestOf(secret), now)
+	svc := jobtoken.NewService(&store, func() time.Time { return now })
+	ctx, release := jobclaim.Capture(
+		jobclaim.WithRequest(t.Context()), []identity.Action{identity.ActionUnitReadOutputs},
+	)
+	if release == nil {
+		t.Fatal("no output scope")
+	}
+	defer release()
+
+	j := consumerJob(&store.match)
+	store.err = jobtoken.ErrNotFound
+	if p, authErr := svc.AuthenticateToken(ctx, secret.Reveal()); authErr == nil ||
+		!errors.Is(jobclaim.Recheck(ctx, p, &j), jobclaim.ErrNotBound) {
+		t.Fatalf("the refused token = %v, or it bound a claim", authErr)
+	}
+
+	store.err = nil
+	p, err := svc.AuthenticateToken(ctx, secret.Reveal())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = jobclaim.Recheck(ctx, p, &j); err != nil {
+		t.Fatalf("Recheck of the good token = %v", err)
+	}
+}

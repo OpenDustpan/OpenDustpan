@@ -3,6 +3,7 @@ package jobclaim_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/jobclaim"
@@ -93,4 +94,37 @@ func TestBindBeforeCapture(t *testing.T) {
 	if err := jobclaim.Recheck(scoped, p, &j); !errors.Is(err, jobclaim.ErrNotBound) || calls != 1 {
 		t.Fatalf("Recheck after the route = %v with %d checks, want ErrNotBound and 1", err, calls)
 	}
+}
+
+// TestRecheckHidesOtherErrors binds checks that break the contract of Verify.
+// Each one denies, and no text of the check leaves Recheck.
+func TestRecheckHidesOtherErrors(t *testing.T) {
+	t.Parallel()
+	var p identity.Principal
+	var j job.Job
+	for name, tc := range map[string]struct {
+		verify jobclaim.Verify
+		want   error
+	}{
+		"no check":      {nil, jobclaim.ErrNotBound},
+		"driver error":  {fails(errDriver), jobclaim.ErrUnavailable},
+		"wrapped claim": {fails(fmt.Errorf("%w: %w", jobclaim.ErrChanged, errDriver)), jobclaim.ErrChanged},
+	} {
+		ctx, release := jobclaim.Capture(t.Context(), []identity.Action{identity.ActionUnitReadOutputs})
+		if release == nil {
+			t.Fatal("no output scope")
+		}
+		jobclaim.Bind(ctx, tc.verify)
+		err := jobclaim.Recheck(ctx, p, &j)
+		if !errors.Is(err, tc.want) || errors.Is(err, errDriver) {
+			t.Errorf("%s: Recheck = %v, want only %v", name, err, tc.want)
+		}
+		release()
+	}
+}
+
+var errDriver = errors.New("driver text")
+
+func fails(err error) jobclaim.Verify {
+	return func(context.Context, identity.Principal, *job.Job) error { return err }
 }
