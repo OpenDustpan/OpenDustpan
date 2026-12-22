@@ -53,6 +53,8 @@ var publicRoutes = map[string]string{
 	"POST /api/dustpan/v1/sign-in/password":                            "the user name and the password in the body are the credential",
 	"POST /api/dustpan/v1/sign-in/providers/{provider}/password":       "the user name and the password in the body are the credential, checked at the directory of the provider",
 	"POST /api/dustpan/v1/sign-in/dev-code":                            "the one-time code of a dev installation is the credential",
+	"POST /api/dustpan/v1/sign-in/second-factor":                       "end of a password sign-in: the sealed pending cookie and the factor are the credential",
+	"POST /api/dustpan/v1/sign-in/second-factor/passkey-options":       "start of a passkey as a second factor: the sealed pending cookie is the credential",
 	"POST /api/dustpan/v1/sign-in/passkey/begin":                       "start of a passkey sign-in: the person has no session, and the options name no person",
 	"POST /api/dustpan/v1/sign-in/passkey/finish":                      "the signed response of the passkey in the body is the credential",
 	"POST /api/dustpan/v1/local-users/redeem":                          "the one-use code in the body is the credential",
