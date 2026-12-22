@@ -223,8 +223,8 @@ func TestCheckChangeArchivedShowsCLIError(t *testing.T) {
 	}
 
 	t.Cleanup(func() {
-		if err := root.Close(); err != nil {
-			t.Error(err)
+		if closeErr := root.Close(); closeErr != nil {
+			t.Error(closeErr)
 		}
 	})
 
