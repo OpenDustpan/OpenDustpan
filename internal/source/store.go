@@ -157,11 +157,13 @@ type Store interface {
 	// with the same pack changes nothing. It returns portsource.ErrInvalid
 	// for a pack that fails Pack.Validate, ErrNotFound for a snapshot that the
 	// namespace of the fence does not have, ErrConflict for a snapshot that
-	// failed or that has another pack, and namespace.ErrFenced.
+	// failed, whose fetch ended without a result or that has another pack, and
+	// namespace.ErrFenced.
 	Complete(ctx context.Context, id string, p Pack, fence namespace.Fence) error
 	// Fail records a fetch that failed for good, with its reason. The jobs
 	// that name the snapshot then fail their phase with the reason. A second
-	// Fail changes nothing and keeps the first reason. It returns
+	// Fail changes nothing and keeps the first reason. The reason that Get
+	// gives for a fetch that ended without a result stays too. It returns
 	// portsource.ErrInvalid for a reason that fails CheckReason, ErrNotFound
 	// as Complete, ErrConflict for a ready snapshot, and
 	// namespace.ErrFenced.
@@ -172,14 +174,26 @@ type Store interface {
 	// OfJob returns the snapshot that the job linked to last, or ErrNotFound.
 	// It gives ErrNotFound for a job of another namespace too.
 	OfJob(ctx context.Context, ns namespace.Name, job string) (Snapshot, error)
+}
+
+// SweepStore is the persistence port for the end of snapshots. The sweep of old
+// snapshots uses it. An adapter of Store implements it over the same records.
+type SweepStore interface {
 	// Expired returns at most limit snapshots of every namespace, in the
 	// order of their IDs, that nothing used since the time before: no open job
 	// names the snapshot, and its creation, each link of a job to it and the
 	// end of each of these jobs are before that time. It also returns each
 	// snapshot that Retire ended and that still has its record, so that a sweep
 	// goes on after a crash. It returns
-	// portsource.ErrInvalid for a limit outside 1 to MaxExpired.
-	Expired(ctx context.Context, before time.Time, limit int) ([]Expired, error)
+	// portsource.ErrInvalid for a limit outside 1 to MaxExpired, and for a
+	// text after that is not empty and not the ID of a snapshot.
+	// The IDs come after the ID after, or from the first one when it is empty,
+	// so a snapshot that a sweep cannot delete does not stop the others.
+	Expired(ctx context.Context, before time.Time, after string, limit int) ([]Expired, error)
+	// Exists reports whether the store has a record of the snapshot id in any
+	// namespace, also one that Retire ended. The sweep of the blobs asks it
+	// before it deletes a blob that no record names.
+	Exists(ctx context.Context, id string) (bool, error)
 	// Retire ends the life of a snapshot, before the caller deletes its blobs.
 	// Begin, Get and OfJob do not find the snapshot after it. It checks the
 	// condition of Expired again and returns ErrConflict when it does not

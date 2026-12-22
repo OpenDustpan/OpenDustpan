@@ -3,9 +3,10 @@ package gitpack_test
 import (
 	"bytes"
 	"compress/zlib"
-	"crypto/sha1" //nolint:gosec // The object format SHA-1 of Git.
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -21,7 +22,7 @@ const (
 	entryRef    gitpack.Type = 7
 )
 
-// builder makes a pack in the format SHA-1 entry by entry, also a pack that Git
+// builder makes a pack in the format SHA-256 entry by entry, also a pack that Git
 // would never make.
 type builder struct {
 	t      testing.TB
@@ -135,7 +136,7 @@ func (b *builder) refDelta(base string, instructions []byte) *builder {
 
 // seal adds the trailer to body.
 func seal(body []byte) []byte {
-	sum := sha1.Sum(body) //nolint:gosec // The trailer of a pack in the format SHA-1.
+	sum := sha256.Sum256(body)
 
 	return append(bytes.Clone(body), sum[:]...)
 }
@@ -152,9 +153,9 @@ func (b *builder) pack() []byte {
 	return seal(b.unsealed(2, b.count))
 }
 
-// blobID returns the ID of a blob in the format SHA-1.
+// blobID returns the ID of a blob in the format SHA-256.
 func blobID(content string) string {
-	sum := sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(content), content))) //nolint:gosec // As above.
+	sum := sha256.Sum256(fmt.Appendf(nil, "blob %d\x00%s", len(content), content))
 
 	return hex.EncodeToString(sum[:])
 }
@@ -186,7 +187,7 @@ func read(tb testing.TB, pack []byte, l gitpack.Limits) (*gitpack.Pack, error) {
 	tb.Helper()
 
 	return gitpack.Read(tb.Context(), gitpack.Input{
-		Data: bytes.NewReader(pack), Size: int64(len(pack)), Format: gitpack.SHA1,
+		Data: bytes.NewReader(pack), Size: int64(len(pack)), Format: gitpack.SHA256,
 	}, spool(tb), l)
 }
 
@@ -219,4 +220,17 @@ func content(tb testing.TB, p *gitpack.Pack, id string, typ gitpack.Type) string
 // join returns one slice with the parts.
 func join(parts ...[]byte) []byte {
 	return bytes.Join(parts, nil)
+}
+
+// ioError returns io.EOF as it is, because the packages bufio and io compare it
+// with ==, and wraps another error.
+func ioError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, io.EOF):
+		return io.EOF
+	default:
+		return fmt.Errorf("a read of the test: %w", err)
+	}
 }

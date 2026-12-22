@@ -27,7 +27,7 @@ The user path after this change:
 3. **The session route `GET /runner/v1/session/source`** and `Assignment.Source`. It answers `source-not-ready` with `Retry-After` while the fetch runs, and `source-failed` with the reason after a failure.
 4. **A reader of a git pack (`pkg/source/gitpack`, new).** It reads a pack of version 2 or 3 with the standard library, resolves each delta, and computes the ID of every object from its content. It holds at most one object in memory, and writes the result of a delta to a spool file. The server can use the same reader later for submodules.
 5. **The checkout (`pkg/launcher/checkout`, new)** and the download in the launcher. The checkout checks the SHA-256 of the pack, every object, path, mode and link that the commit reaches, and the limits. Only then it writes the files, as the step user when there is one.
-6. **The job start.** The server resolves the ref to a full commit ID before the start transaction. The transaction stores the commit and the snapshot on the job and starts `source.fetch`.
+6. **The job start.** The server resolves the ref to a full commit ID before the start transaction. The transaction stores the commit on the job, links the job to the snapshot and starts `source.fetch`.
 7. **The retention.** A sweep deletes a snapshot 7 days after the end of the last job that names it.
 
 ### Not in this change
@@ -52,7 +52,7 @@ Quotes are from `docs/adr/` on main at 6726d8f. "Current rule" is from `docs/adr
 - Decision 4 (owner): "Before it writes a file, the launcher checks" the SHA-256 of the pack, "the hash of each object is its ID, in the object format of the repository, SHA-1 or SHA-256, after the resolution of each delta", that "every tree and blob that the commit reaches is in the pack", that "no path has a part `..`, a part `.git` in any case, or a NUL byte, and no path leaves the work directory" and that "a symbolic link points inside the work directory". Requirements 1 to 4 of the delta spec are these checks. No conflict.
 - Decision 4 (owner): "The launcher reads the pack format with its own code, from the standard library, with no go-git." No module is added. No conflict.
 - Decision 5: "with their modes: regular, executable and symbolic link. It writes no `.git` directory." No conflict.
-- Decision 8: "A pack has at most 2 GiB, a checkout at most 8 GiB and 500,000 files" and "A limit fails [...] the checkout with `source.ErrTooLarge`." The limits are the same. `design.md` adds limits for what ADR 135 does not name, for example the length of a path and the number of the objects. The launcher cannot import `internal/source` (the depguard rule `launcher`), so the new packages have their own error values with the same meaning. No conflict.
+- Decision 8: "A pack has at most 2 GiB, a checkout at most 8 GiB and 500,000 files" and "A limit fails [...] the checkout with `source.ErrTooLarge`." The limits have the same values. This change counts links and directories in the 500,000 too. `design.md` adds limits for what ADR 135 does not name, for example the length of a path and the number of the objects. The launcher cannot import `internal/source` (the depguard rule `launcher`), so the new packages have their own error values with the same meaning. No conflict.
 
 - Decision 2 (owner): "the job store starts one durable operation of the kind `source.fetch`, with the snapshot key as its start key, in the transaction of the start." This change starts it in that transaction, but with the start key `source.fetch/<snapshot ID>`. ADR 441 changes this point and gives the reason. Decision 2 has the mark (owner), so the pull request asks for the confirmation of the owner.
 - Decision 3: "A snapshot that is not ready answers `source-not-ready` with `Retry-After`. The launcher waits up to 10 minutes. A snapshot that failed fails the phase with the reason of the `source.fetch` operation". The route and the launcher do this. No conflict.
@@ -63,7 +63,7 @@ Quotes are from `docs/adr/` on main at 6726d8f. "Current rule" is from `docs/adr
 
 **ADR 134: The launcher.** Changed by: ADR 199 (decisions 4 and 6), ADR 330 (decision 6), ADR 414 and ADR 416. The launcher ends with the exit code 68 when the check of the source fails. No conflict.
 
-**ADR 362 (owner): stable IDs.** The unique index of the live snapshots uses the namespace ID, and the blob keys use it too. The request names the connection by its ID. No conflict.
+**ADR 362 (owner): stable IDs.** The unique index of the live snapshots uses the namespace ID, and the blob keys use it too. The input of the operation has the namespace ID. The request names the connection by its ID. No conflict.
 
 **ADR 139: Runner dependencies and the runner module.** Changed by: ADR 282 (decision 4). It keeps the launcher on the standard library. No dependency is added. No conflict.
 

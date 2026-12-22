@@ -248,6 +248,10 @@ WHERE n.name = sqlc.arg(namespace) AND l.job_id = sqlc.arg(job_id)
 ORDER BY l.linked_at_ms DESC, s.id
 LIMIT 1;
 
+-- name: HasSourceSnapshot :one
+-- Also reports a snapshot in the state deleting.
+SELECT EXISTS (SELECT 1 FROM source_snapshots WHERE id = sqlc.arg(id));
+
 -- name: InsertSourceSnapshot :execrows
 -- Inserts nothing when a live snapshot of the namespace has the key.
 INSERT INTO source_snapshots (
@@ -273,8 +277,15 @@ SELECT EXISTS (
 );
 
 -- name: LinkSourceSnapshotJob :exec
+-- The new link of a job is always later than its other links, also in one
+-- millisecond and after a step back of the clock.
 INSERT INTO source_snapshot_jobs (snapshot_id, job_id, linked_at_ms)
-VALUES (sqlc.arg(snapshot_id), sqlc.arg(job_id), sqlc.arg(linked_at_ms))
+VALUES (
+    sqlc.arg(snapshot_id), sqlc.arg(job_id),
+    max(CAST(sqlc.arg(linked_at_ms) AS INTEGER), (
+        SELECT COALESCE(max(l.linked_at_ms), 0) + 1 FROM source_snapshot_jobs AS l WHERE l.job_id = sqlc.arg(job_id)
+    ))
+)
 ON CONFLICT (snapshot_id, job_id) DO UPDATE SET linked_at_ms = excluded.linked_at_ms;
 
 -- name: ListExpiredSourceSnapshots :many
@@ -284,14 +295,14 @@ ON CONFLICT (snapshot_id, job_id) DO UPDATE SET linked_at_ms = excluded.linked_a
 SELECT s.id, s.namespace_id, n.name AS namespace
 FROM source_snapshots AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
-WHERE s.state = 'deleting' OR s.created_at_ms < sqlc.arg(before_ms) AND NOT EXISTS (
+WHERE s.id > sqlc.arg(after_id) AND (s.state = 'deleting' OR s.created_at_ms < sqlc.arg(before_ms) AND NOT EXISTS (
     SELECT 1 FROM source_snapshot_jobs AS l
     LEFT JOIN jobs AS j ON j.id = l.job_id
     WHERE l.snapshot_id = s.id
       AND (l.linked_at_ms >= sqlc.arg(before_ms)
         OR j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
         OR j.state_changed_at_ms >= sqlc.arg(before_ms))
-)
+))
 ORDER BY s.id
 LIMIT sqlc.arg(page_limit);
 
@@ -6477,6 +6488,31 @@ FROM ranked
 WHERE position_in_pair = 1
 ORDER BY (source_tool || ':' || namespace || '/' || source_unit_id),
          (unit_tool || ':' || namespace || '/' || unit_id)
+LIMIT sqlc.arg(max_rows);
+
+-- name: ListDeclaredFollowersOfSource :many
+-- List the dependents that CountDeclaredFollowers counts. The delete runs it
+-- under its locks. The subquery lets the planner search the triggers of one
+-- namespace instead of a scan of all of them.
+WITH ranked AS (
+    SELECT n.name AS namespace, t.*,
+        row_number() OVER (PARTITION BY t.unit_tool, t.unit_id
+                           ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
+    FROM triggers AS t
+    JOIN namespaces AS n ON n.id = t.namespace_id
+    WHERE t.namespace_id = (SELECT owner.id FROM namespaces AS owner WHERE owner.name = sqlc.arg(namespace))
+      AND t.kind = 'follows' AND t.source_namespace = n.name
+      AND t.source_tool = sqlc.arg(source_tool) AND t.source_unit_id = sqlc.arg(source_unit_id)
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
+)
+SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
+    source_unit_id, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
+FROM ranked
+WHERE position_in_pair = 1
+ORDER BY unit_tool, unit_id
 LIMIT sqlc.arg(max_rows);
 
 -- name: ListEnabledFollowTriggers :many

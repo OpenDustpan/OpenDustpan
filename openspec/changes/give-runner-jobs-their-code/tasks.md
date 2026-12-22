@@ -10,7 +10,8 @@ The parts land in this order, each in its own pull request: the spec, 1, 2, 3, 4
 - [x] 1.4 SECURITY. The limits. Tests: `TestInflatedLimit`, `TestObjectLimit` and `TestDeltaLimit`, each at the limit and one above it. `TestDeltaMemory` proves that a base is one time in memory. Removal tests as 1.2. Denial entry: none, as 1.2.
 - [x] 1.5 SECURITY. The fuzz target `FuzzRead`: no input makes a panic, and each object of an accepted pack has the ID of its content.
 - [x] 1.6 SECURITY. The second read. Tests: `TestChangeAfterRead`, `TestExactRead` and `TestOpenDiskError`: a pack or a spool that changed gives `ErrCorrupt`, also to a caller that reads exactly the size, and a disk error stays a disk error. Removal tests as 1.2. Denial entry: none, as 1.2.
-- [x] 1.7 Add `pkg/source/gitpack` to the depguard rule `launcher`. Check: an import of `internal/` in the package fails the lint.
+- [ ] 1.7 Add `pkg/source/gitpack` to the depguard rule `launcher`. Check: an import of `internal/` in the package fails the lint.
+- [x] 1.8 `TestDeltaOfDelta` has a reference delta before its base in the pack, and `TestDeltaMakesItsOwnBase` a delta whose result is an object that the pack has already: the reader ends, and each object has the ID of its content.
 
 ## 2. The checkout (`pkg/launcher/checkout`)
 
@@ -18,9 +19,10 @@ The parts land in this order, each in its own pull request: the spec, 1, 2, 3, 4
 - [ ] 2.2 SECURITY. The hash and the size of the pack. Test: `TestHostilePackHash`. Removal test: remove the compare, and the test fails. Denial entry: none, as 1.2.
 - [ ] 2.3 SECURITY. The commit and the objects that it reaches. Test: `TestMissingObject`: the commit, a tree or a blob is not in the pack, or the ID names an object of another type; no file is written. Removal test: remove the check of the type, and its row fails. Denial entry: none, as 1.2.
 - [ ] 2.4 SECURITY. The tree reader. Test: `TestHostileTree`: the names ``, `.`, `..`, `.git`, `.GIT`, `.git` with a character that a file system can ignore, `git~1`, a name with `/`, a double name `.git.`, `.git::$INDEX_ALLOCATION`, and an unknown mode; no file is written. Removal test: remove each rule, and its row fails. Denial entry: none, as 1.2.
-- [ ] 2.5 SECURITY. The walk limits. Test: `TestWalkLimits`: a tree that names itself many times through few objects, the entry limit, the byte limit, the tree size, the name length and the path length, each at the limit and one above it. Removal test: remove a limit, and its row fails. Denial entry: none, as 1.2.
+- [ ] 2.5 SECURITY. The walk limits. Test: `TestWalkLimits`, `TestLengthLimits`, `TestFileBytesLimit` and `TestPlanMemory`: a tree that names itself many times through few objects, the entry limit, the byte limit, the tree size, the name length and the path length, each at the limit and one above it. Removal test: remove a limit, and its row fails. Denial entry: none, as 1.2.
 - [ ] 2.6 SECURITY. The link rule. Test: `TestHostileLink`: an absolute target, a target above the directory, `..` after a name, a chain of links that leaves the directory only together, an empty target, a target above its length limit and a target with a NUL byte. Removal test: remove each rule, and its row fails. Denial entry: none, as 1.2.
 - [ ] 2.7 SECURITY. The write layer. Test: `TestWriteLayer` gives a plan with a hostile path or with two equal names straight to the writer, as if the checks before it failed: nothing is written outside the directory, and no file is replaced. A directory that is not empty is refused. `TestModes` runs with the umask 0077 and finds the modes of the commit. Removal test: replace `O_EXCL` and `Mkdir` with calls that accept an existing entry, and the test fails. Denial entry: none, as 1.2.
+- [ ] 2.8 Remove the interface `source.Checkout` from `internal/source`. Check: `rg -n "type Checkout" internal/source` gives no line.
 
 ## 3. The snapshot store
 
@@ -34,19 +36,20 @@ The parts land in this order, each in its own pull request: the spec, 1, 2, 3, 4
 ## 4. The operation `source.fetch`
 
 - [ ] 4.1 The handler, wired in the server with `gitfetch.New` and the address rules, the TLS policy and the root certificates of the Git host connections. Check: `TestFetchOperation` gets a commit from a fake Git host, and the opened blob has the recorded hash.
-- [ ] 4.2 A failure that cannot pass sets the reason. An error that can pass runs again. Test: `TestFetchFailure`, one row for each error of the port. A filter that needs submodules or large files fails with its reason.
+- [ ] 4.2 A failure that cannot pass sets the reason. An error that can pass runs again. Test: `TestFetchFailure`, one row for each error of the port. The last attempt of an error that can pass ends with its class as the reason. A filter that needs submodules or large files fails with its reason.
 - [ ] 4.3 SECURITY. The pack is sealed and bound to the snapshot ID. Test: `TestSourceBlobSwap`: the blob of another snapshot and a changed blob do not open. Removal test: remove the binding, and the test fails. Denial entry: none; the reader fails with an error of the server.
 - [ ] 4.4 A failed fetch does not block its commit (ADR 441). Test: `TestFetchAgainAfterFailure`: a fetch fails because the Git host does not have the commit, the test pushes the commit, and the next job has a new operation that ends `ready`. `TestFetchLost`: the operation ends through the limit of the failures, of the stopped holders and of the releases, each with no call of `Fail`, and the next job gets a new fetch.
-- [ ] 4.5 The sweep of old snapshots, with an audit entry for each delete. Check: `TestSnapshotSweep` keeps a snapshot with an open job, and deletes the row and each blob after 7 days. `TestSweepCrash` stops after each of the three steps, and the next sweep ends the work. `TestSweepOrphans` deletes the blob of a late worker and the blobs after a restore, and keeps the prefix of a snapshot with a row. `TestSweepWaitsForBackup`: a sweep deletes no blob while a backup or a restore runs.
+- [ ] 4.5 The sweep of old snapshots, with an audit entry for each delete. Check: `TestSnapshotSweep` keeps a snapshot with an open job, and deletes the row and each blob after 7 days. `TestSweepCrash` stops after each of the three steps, and the next sweep ends the work. `TestSweepPages` deletes the snapshots after a full page that it cannot delete. `TestSweepOrphans` deletes the blob of a late worker and the blobs after a restore, and keeps the prefix of a snapshot with a row. `TestSweepWaitsForBackup`: a sweep deletes no blob while a backup or a restore runs.
 
 ## 5. The session route and the download
 
 - [ ] 5.1 The route and `Assignment.Source`, with the page `docs/reference/runner-api.md`. Check: a route test for each row of the Contract.
 - [ ] 5.2 SECURITY. The snapshot comes only from the claim. Test: `TestSourceOfAnotherJob`. Removal test: read the ID from the request, and the test fails. Denial entry test: a session with a lost claim writes the entry that the other session paths write.
 - [ ] 5.3 The download in `pkg/launcher/run/source.go`: the wait of at most 10 minutes, the hash, the checkout as the step user, and the exit code 68 with the reason. Check: `TestSourcePhase`, with and without a step user.
-- [ ] 5.4 SECURITY. The operation `checkout` of the step child, as the Contract gives it. Test: `TestCheckoutChild`: a cancel and the time limit stop the child, a child with no result, with two results or with too much output fails the phase, and the child cannot write a file of the launcher. Removal test: remove a compare, and its row fails. Denial entry: none, as 1.2.
+- [ ] 5.4 SECURITY. The operation `checkout` of the step child, as the Contract gives it. Test: `TestCheckoutChild`, with a real second user and no `CAP_KILL`: a cancel and the time limit stop the child, a child with no result, with two results or with too much output fails the phase, and the child cannot write a file of the launcher. Removal test: remove a compare, and its row fails. Denial entry: none, as 1.2.
 - [ ] 5.5 The claim stays renewed during the download and the checkout. Test: `TestSourceRenewal`: a download that is longer than the claim keeps it, and a lost claim ends the download and the checkout.
 - [ ] 5.6 SECURITY. The limits of the download. Test: `TestHostileDownload`: more bytes than the size, fewer bytes, another hash, another commit, a size above the limit. Removal test: remove a compare, and its row fails. Denial entry: none, as 1.2.
+- [ ] 5.7 A job that names a commit and has no snapshot starts no step. Test: `TestSourceAfterRestore`: a restore with a job that waits for a runner, and the phase ends with the reason.
 
 ## 6. The job start and the proof
 

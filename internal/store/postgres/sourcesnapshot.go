@@ -21,12 +21,15 @@ func (s *Store) SourceSnapshots() SourceSnapshotStore {
 	return SourceSnapshotStore{s: s}
 }
 
-// SourceSnapshotStore is source.Store over the database of a Store.
+// SourceSnapshotStore is source.Store and source.SweepStore over the database of a Store.
 type SourceSnapshotStore struct {
 	s *Store
 }
 
-var _ source.Store = SourceSnapshotStore{s: nil}
+var (
+	_ source.Store      = SourceSnapshotStore{s: nil}
+	_ source.SweepStore = SourceSnapshotStore{s: nil}
+)
 
 // Begin implements source.Store.
 func (x SourceSnapshotStore) Begin(
@@ -67,7 +70,7 @@ func (x SourceSnapshotStore) Fail(ctx context.Context, id, reason string, fence 
 	})
 }
 
-// Retire implements source.Store.
+// Retire implements source.SweepStore.
 func (x SourceSnapshotStore) Retire(
 	ctx context.Context, id string, before time.Time, fence namespace.Fence,
 ) error {
@@ -76,7 +79,7 @@ func (x SourceSnapshotStore) Retire(
 	})
 }
 
-// Delete implements source.Store.
+// Delete implements source.SweepStore.
 func (x SourceSnapshotStore) Delete(ctx context.Context, id string, fence namespace.Fence) error {
 	return x.write(ctx, fence, func(tx snapshotstore.Tx) error {
 		return snapshotstore.Delete(ctx, tx, id, fence)
@@ -102,12 +105,7 @@ func (x SourceSnapshotStore) Get(ctx context.Context, ns namespace.Name, id stri
 
 	row := snapshotstore.Row(stored)
 
-	snapshot, err := snapshotstore.Decode(&row)
-	if err != nil {
-		return none, fmt.Errorf("read source snapshot: %w", err)
-	}
-
-	return snapshot, nil
+	return snapshotstore.Decode(&row)
 }
 
 // OfJob implements source.Store.
@@ -134,14 +132,34 @@ func (x SourceSnapshotStore) OfJob(ctx context.Context, ns namespace.Name, job s
 	return snapshotstore.Decode(&row)
 }
 
-// Expired implements source.Store.
-func (x SourceSnapshotStore) Expired(ctx context.Context, t time.Time, limit int) ([]source.Expired, error) {
+// Exists implements source.SweepStore.
+func (x SourceSnapshotStore) Exists(ctx context.Context, id string) (bool, error) {
+	if !source.ValidID(id) {
+		return false, nil
+	}
+
+	found, err := x.s.queries.HasSourceSnapshot(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("select the record of a source snapshot: %w", err)
+	}
+
+	return found, nil
+}
+
+// Expired implements source.SweepStore.
+func (x SourceSnapshotStore) Expired(
+	ctx context.Context, t time.Time, after string, limit int,
+) ([]source.Expired, error) {
+	if after != "" && !source.ValidID(after) {
+		return nil, fmt.Errorf("%w: a page starts after the ID of a snapshot", portsource.ErrInvalid)
+	}
+
 	if limit < 1 || limit > source.MaxExpired {
 		return nil, fmt.Errorf("%w: a page has 1 to %d snapshots", portsource.ErrInvalid, source.MaxExpired)
 	}
 
 	rows, err := x.s.queries.ListExpiredSourceSnapshots(ctx, db.ListExpiredSourceSnapshotsParams{
-		BeforeMs: t.UnixMilli(), PageLimit: int32(limit),
+		BeforeMs: t.UnixMilli(), AfterID: after, PageLimit: int32(limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list expired source snapshots: %w", err)
@@ -183,38 +201,18 @@ func (x sourceSnapshotTx) NowMs(ctx context.Context) (int64, error) {
 func (x sourceSnapshotTx) Live(
 	ctx context.Context, ns namespace.Name, key string,
 ) (snapshotstore.Row, bool, error) {
-	var none snapshotstore.Row
-
-	row, err := x.q.GetLiveSourceSnapshot(ctx, db.GetLiveSourceSnapshotParams{
+	id, err := x.q.LockLiveSourceSnapshot(ctx, db.LockLiveSourceSnapshotParams{
 		Namespace: ns.String(), SnapshotKey: key,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return none, false, nil
-	}
 
-	if err != nil {
-		return none, false, fmt.Errorf("select live source snapshot: %w", err)
-	}
-
-	return snapshotstore.Row(row), true, nil
+	return x.locked(ctx, ns, id, err)
 }
 
 // Row implements snapshotstore.Tx.
 func (x sourceSnapshotTx) Row(ctx context.Context, ns namespace.Name, id string) (snapshotstore.Row, bool, error) {
-	var none snapshotstore.Row
+	id, err := x.q.LockSourceSnapshot(ctx, db.LockSourceSnapshotParams{Namespace: ns.String(), ID: id})
 
-	row, err := x.q.GetSourceSnapshotForUpdate(ctx, db.GetSourceSnapshotForUpdateParams{
-		Namespace: ns.String(), ID: id,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return none, false, nil
-	}
-
-	if err != nil {
-		return none, false, fmt.Errorf("select source snapshot: %w", err)
-	}
-
-	return snapshotstore.Row(row), true, nil
+	return x.locked(ctx, ns, id, err)
 }
 
 // Insert implements snapshotstore.Tx.
@@ -281,4 +279,27 @@ func (x sourceSnapshotTx) Delete(ctx context.Context, id string) error {
 	}
 
 	return nil
+}
+
+// locked reads the row id after a statement locked it with the result err. The
+// new statement sees everything that committed while the lock waited.
+func (x sourceSnapshotTx) locked(
+	ctx context.Context, ns namespace.Name, id string, err error,
+) (snapshotstore.Row, bool, error) {
+	var none snapshotstore.Row
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, false, nil
+	}
+
+	if err != nil {
+		return none, false, fmt.Errorf("lock source snapshot: %w", err)
+	}
+
+	row, err := x.q.GetSourceSnapshot(ctx, db.GetSourceSnapshotParams{Namespace: ns.String(), ID: id})
+	if err != nil {
+		return none, false, fmt.Errorf("select source snapshot: %w", err)
+	}
+
+	return snapshotstore.Row(row), true, nil
 }

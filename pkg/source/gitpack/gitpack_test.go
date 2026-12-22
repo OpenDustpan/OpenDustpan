@@ -3,6 +3,7 @@ package gitpack_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -137,6 +138,12 @@ func TestReadFromGit(t *testing.T) {
 				}
 
 				checkObjects(t, dir, p)
+
+				// The ID of an object in SHA-1 has the same first bytes as this one.
+				long := strings.TrimSpace(string(git(t, dir, "rev-parse", "HEAD"))) + strings.Repeat("0", 24)
+				if _, err = p.Open(long, gitpack.Commit); !errors.Is(err, gitpack.ErrCorrupt) {
+					t.Errorf("Open of zeros after the ID = %v, want ErrCorrupt", err)
+				}
 			})
 		}
 	}
@@ -201,7 +208,7 @@ func TestDeltaSpool(t *testing.T) {
 
 	_, err := gitpack.Read(
 		t.Context(),
-		gitpack.Input{Data: bytes.NewReader(raw), Size: int64(len(raw)), Format: gitpack.SHA1},
+		gitpack.Input{Data: bytes.NewReader(raw), Size: int64(len(raw)), Format: gitpack.SHA256},
 		file,
 		wide(),
 	)
@@ -282,7 +289,7 @@ func TestHostileDelta(t *testing.T) {
 		t.Fatalf("Read with the correct distance: %v", err)
 	}
 
-	first, second := strings.Repeat("11", 20), strings.Repeat("22", 20)
+	first, second := strings.Repeat("11", sha256.Size), strings.Repeat("22", sha256.Size)
 
 	for name, raw := range map[string][]byte{
 		"no sizes":                   ref(),
@@ -398,9 +405,9 @@ func TestFind(t *testing.T) {
 	id := blobID("hello")
 
 	for name, bad := range map[string]string{
-		"another object": blobID("other"), "empty": "", "short": id[:39], "long": id + "0",
-		"zeros after the ID": id + strings.Repeat("0", 24),
-		"uppercase":          strings.ToUpper(id), "not hex": strings.Repeat("z", 40),
+		"another object": blobID("other"), "empty": "", "short": id[:63], "long": id + "0",
+		"zeros after the ID": id + strings.Repeat("0", 64),
+		"uppercase":          strings.ToUpper(id), "not hex": strings.Repeat("z", 64),
 	} {
 		if _, err := p.Open(bad, gitpack.Blob); !errors.Is(err, gitpack.ErrCorrupt) {
 			t.Errorf("Open of %s = %v, want ErrCorrupt", name, err)
@@ -448,7 +455,7 @@ func (b brokenFile) ReadAt(p []byte, off int64) (int, error) {
 
 	n, err := b.Reader.ReadAt(p, off)
 
-	return n, err //nolint:wrapcheck // The test needs the error as it is.
+	return n, ioError(err)
 }
 
 // fullSpool refuses each write.
@@ -467,7 +474,7 @@ func TestOtherErrors(t *testing.T) {
 
 	_, err := gitpack.Read(
 		t.Context(),
-		gitpack.Input{Data: brokenFile{bytes.NewReader(raw), 20}, Size: size, Format: gitpack.SHA1},
+		gitpack.Input{Data: brokenFile{bytes.NewReader(raw), 20}, Size: size, Format: gitpack.SHA256},
 		spool(t),
 		wide(),
 	)
@@ -477,7 +484,7 @@ func TestOtherErrors(t *testing.T) {
 
 	_, err = gitpack.Read(
 		t.Context(),
-		gitpack.Input{Data: bytes.NewReader(raw), Size: size, Format: gitpack.SHA1},
+		gitpack.Input{Data: bytes.NewReader(raw), Size: size, Format: gitpack.SHA256},
 		fullSpool{nil},
 		wide(),
 	)
@@ -490,7 +497,7 @@ func TestOtherErrors(t *testing.T) {
 
 	_, err = gitpack.Read(
 		ctx,
-		gitpack.Input{Data: bytes.NewReader(raw), Size: size, Format: gitpack.SHA1},
+		gitpack.Input{Data: bytes.NewReader(raw), Size: size, Format: gitpack.SHA256},
 		spool(t),
 		wide(),
 	)
@@ -513,7 +520,7 @@ func TestChangeAfterRead(t *testing.T) {
 
 	p, err := gitpack.Read(
 		t.Context(),
-		gitpack.Input{Data: bytes.NewReader(raw), Size: int64(len(raw)), Format: gitpack.SHA1},
+		gitpack.Input{Data: bytes.NewReader(raw), Size: int64(len(raw)), Format: gitpack.SHA256},
 		file,
 		wide(),
 	)
@@ -521,7 +528,7 @@ func TestChangeAfterRead(t *testing.T) {
 		t.Fatalf("Read: %v", err)
 	}
 
-	copy(raw[12:], other[12:len(other)-20])
+	copy(raw[12:], other[12:len(other)-sha256.Size])
 
 	if _, err = file.WriteAt([]byte("y"), 3); err != nil {
 		t.Fatalf("change the spool: %v", err)

@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ func snapshotHarness(base string) sourcetest.Factory {
 
 		return sourcetest.Harness{
 			Store: s.SourceSnapshots(),
+			Sweep: s.SourceSnapshots(),
 			Namespace: func(t *testing.T, name namespace.Name) namespace.Fence {
 				t.Helper()
 
@@ -119,7 +121,7 @@ func TestSourceSnapshotRowOfAnotherVersion(t *testing.T) {
 		}
 
 		// The retention still finds the row.
-		list, listErr := s.SourceSnapshots().Expired(t.Context(), snapshot.CreatedAt.Add(time.Hour), 1)
+		list, listErr := s.SourceSnapshots().Expired(t.Context(), snapshot.CreatedAt.Add(time.Hour), "", 1)
 		if listErr != nil || len(list) != 1 {
 			t.Errorf("Expired with the request %s = %v, %v, want the snapshot", request, list, listErr)
 		}
@@ -198,5 +200,112 @@ func TestSourceSnapshotRowLock(t *testing.T) {
 
 	if _, _, err = store.Begin(t.Context(), sourcetest.Request("acme"), "job-2", fence); err != nil {
 		t.Errorf("Begin after the lock: %v", err)
+	}
+}
+
+// TestSourceSnapshotFetchEndsInTheWait ends the operation of a fetch while Begin
+// waits for the row. Begin must see the end, or the job gets a snapshot that no
+// fetch fills.
+func TestSourceSnapshotFetchEndsInTheWait(t *testing.T) {
+	t.Parallel()
+
+	schemaURL := isolatedURL(t, sourceFilterBase(t))
+	s := openURL(t, schemaURL)
+	conn := rawSettingConn(t, schemaURL)
+
+	t.Cleanup(func() { closeSettingConn(t, conn) })
+
+	fence := ensureNamespace(t, s, "acme")
+	store := s.SourceSnapshots()
+
+	first, _, err := store.Begin(t.Context(), sourcetest.Request("acme"), "job-1", fence)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+
+	tx, err := conn.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+
+	if _, err = tx.Exec(t.Context(), `SELECT id FROM source_snapshots FOR NO KEY UPDATE`); err != nil {
+		t.Fatalf("lock the row: %v", err)
+	}
+
+	type result struct {
+		id      string
+		created bool
+		err     error
+	}
+
+	done := make(chan result, 1)
+
+	go func() {
+		next, created, beginErr := store.Begin(t.Context(), sourcetest.Request("acme"), "job-2", fence)
+		done <- result{id: next.ID, created: created, err: beginErr}
+	}()
+
+	for waits := false; !waits; {
+		err = tx.QueryRow(
+			t.Context(),
+			`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid)))`,
+		).Scan(&waits)
+		if err != nil {
+			t.Fatalf("read the waits: %v", err)
+		}
+	}
+
+	_, err = tx.Exec(
+		t.Context(),
+		`INSERT INTO durable_operations (id, start_key, kind, input, version, state, attempt, last_error,
+		claim_token, cancel_requested, not_before_ms, created_at_ms, updated_at_ms)
+		VALUES ('op-1', $1, $2, '{}', 1, 'failed', 1, '', 0, false, 0, 0, 0)`,
+		source.FetchKey(first.ID), string(source.KindFetch),
+	)
+	if err != nil {
+		t.Fatalf("end the fetch: %v", err)
+	}
+
+	if err = tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	if got := <-done; got.err != nil || !got.created || got.id == first.ID {
+		t.Errorf("Begin = %s, %v, %v, want a new snapshot", got.id, got.created, got.err)
+	}
+}
+
+// TestSourceSnapshotOrderOfLinks sets each link of a job to one time in the
+// future, as after a step back of the clock. The next link is still the last one.
+func TestSourceSnapshotOrderOfLinks(t *testing.T) {
+	t.Parallel()
+
+	schemaURL := isolatedURL(t, sourceFilterBase(t))
+	s := openURL(t, schemaURL)
+	conn := rawSettingConn(t, schemaURL)
+
+	t.Cleanup(func() { closeSettingConn(t, conn) })
+
+	fence := ensureNamespace(t, s, "acme")
+
+	for i := range 10 {
+		r := sourcetest.Request("acme")
+		r.Repository = fmt.Sprintf("acme/repo-%d", i)
+
+		last, _, err := s.SourceSnapshots().Begin(t.Context(), r, "job-1", fence)
+		if err != nil {
+			t.Fatalf("Begin: %v", err)
+		}
+
+		got, err := s.SourceSnapshots().OfJob(t.Context(), "acme", "job-1")
+		if err != nil || got.ID != last.ID {
+			t.Errorf("OfJob = %s, %v, want %s", got.ID, err, last.ID)
+		}
+
+		_, err = conn.Exec(t.Context(), `UPDATE source_snapshot_jobs SET linked_at_ms = $1`,
+			last.CreatedAt.Add(time.Hour).UnixMilli())
+		if err != nil {
+			t.Fatalf("move the links: %v", err)
+		}
 	}
 }
