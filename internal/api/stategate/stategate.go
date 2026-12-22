@@ -427,10 +427,9 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 	// so it also finds the cause inside a refusal that says the decision
 	// record could not be written.
 	if errors.Is(err, schema.ErrBinaryBelowMinimum) || errors.Is(err, namespace.ErrUnavailable) {
-		reason, cause := lostStore(err)
-		log.WarnContext(ctx, "state write not decided: the store is lost", slog.String("reason", reason),
+		log.WarnContext(ctx, "state write not decided: the store is lost",
 			slog.String("object", w.Unit.String()), slog.Any("error", err))
-		record(ctx, reason, cause)
+		recordLostStore(ctx, record, err)
 
 		return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: "", Record: ""}
 	}
@@ -449,17 +448,19 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 	return refuse(ctx, log, w, record, refused)
 }
 
-// lostStore returns the reason and the cause of the audit entry of a write that
-// a lost store stopped. A store that fails at the check of a break-glass pass
-// can have taken the decision record, so the reason names the pass and not the
-// record. Its cause is its own, so that the limiter never hides it behind
-// another failure of the store.
-func lostStore(err error) (string, string) {
+// recordLostStore writes the audit entry of a write that a lost store stopped. A
+// store that fails at the check of a break-glass pass can have taken the
+// decision record, so the entry names the pass and not the record. Its cause is
+// its own, so that the limiter never hides it behind another failure of the
+// store.
+func recordLostStore(ctx context.Context, record Recorder, err error) {
 	if errors.Is(err, gate.ErrPassRefused) {
-		return "the store cannot check the break-glass pass of the request", CausePassRefused
+		record(ctx, "the store cannot check the break-glass pass of the request", CausePassRefused)
+
+		return
 	}
 
-	return "the store cannot take the decision record", ""
+	record(ctx, "the store cannot take the decision record", "")
 }
 
 // jobModelDenial reports whether refused is a refusal of the job model: it
