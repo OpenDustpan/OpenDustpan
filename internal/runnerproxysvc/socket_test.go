@@ -3,6 +3,7 @@ package runnerproxysvc_test
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -337,4 +338,33 @@ func TestCoordinatorRemovesTheDirectoryOfAFailedBind(t *testing.T) {
 	}
 
 	wantEmptyDir(t, dir)
+}
+
+// TestParentProblem checks the owner and the mode of a parent of the socket
+// directory for a runner that is not root, also when the test runs as a user
+// that cannot change an owner.
+//
+// Guards under test: the two checks in parentProblem.
+func TestParentProblem(t *testing.T) {
+	t.Parallel()
+
+	const self, other = 1000, 2000
+
+	for name, tt := range map[string]struct {
+		mode fs.FileMode
+		uid  int
+		ok   bool
+	}{
+		"root":                        {fs.ModeDir | 0o755, 0, true},
+		"the runner":                  {fs.ModeDir | 0o700, self, true},
+		"sticky directory of root":    {fs.ModeDir | fs.ModeSticky | 0o777, 0, true},
+		"another user":                {fs.ModeDir | 0o755, other, false},
+		"sticky directory of another": {fs.ModeDir | fs.ModeSticky | 0o777, other, false},
+		"others can write":            {fs.ModeDir | 0o757, 0, false},
+		"the group can write":         {fs.ModeDir | 0o775, 0, false},
+	} {
+		if got := runnerproxysvc.ParentProblemForTest(tt.mode, tt.uid, self); (got == "") != tt.ok {
+			t.Errorf("%s: problem = %q, want accepted: %v", name, got, tt.ok)
+		}
+	}
 }

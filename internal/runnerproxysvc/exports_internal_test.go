@@ -2,6 +2,7 @@ package runnerproxysvc
 
 import (
 	"io"
+	"io/fs"
 
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 )
@@ -34,4 +35,10 @@ func NewProxyServerForTest(g Guard, b *BlockedLog) (*Server, error) {
 	var pc proxy.Config
 
 	return newProxyServer(g, &pc, b, nil)
+}
+
+// ParentProblemForTest is the check of the mode and the owner of a parent of
+// the socket directory.
+func ParentProblemForTest(mode fs.FileMode, uid, self int) string {
+	return parentProblem(mode, uid, self)
 }

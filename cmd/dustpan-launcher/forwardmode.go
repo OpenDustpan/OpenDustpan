@@ -11,7 +11,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -34,9 +33,12 @@ const (
 	// closes while the step still sends, and the step must get that answer.
 	forwardDrain = 5 * time.Second
 	// forwardIdle is the longest time without a byte from a step after the job
-	// proxy ended its side. A tool can keep such a connection open for reuse,
-	// and it would hold its slot. The job proxy has the same idle limit.
+	// proxy ended its side, and the longest time that a step takes no byte of
+	// its answer. A tool can keep such a connection open, and it would hold its
+	// slot. The job proxy has the same idle limit.
 	forwardIdle = 2 * time.Minute
+	// forwardAcceptWait is the wait after a temporary accept error.
+	forwardAcceptWait = 50 * time.Millisecond
 )
 
 // errForwarder reports a forwarder that cannot be made from its command line.
@@ -196,7 +198,19 @@ func (f *forwarder) serve(ctx context.Context, ln net.Listener) error {
 				return nil
 			}
 
-			return fmt.Errorf("accept: %w", err)
+			if !temporaryAccept(err) {
+				return fmt.Errorf("accept: %w", err)
+			}
+
+			f.log.WarnContext(ctx, "accept a connection of a step again after a wait", slog.Any("error", err))
+
+			<-slots
+
+			if !sleep(ctx, forwardAcceptWait) {
+				return nil
+			}
+
+			continue
 		}
 
 		wg.Go(func() {
@@ -204,6 +218,34 @@ func (f *forwarder) serve(ctx context.Context, ln net.Listener) error {
 
 			f.carry(ctx, c)
 		})
+	}
+}
+
+// temporaryAccept reports whether a later accept can succeed after err. The end
+// of the forwarder leaves the claim with no route, so one accept with no free
+// file descriptor must not end it.
+func temporaryAccept(err error) bool {
+	for _, e := range []error{
+		syscall.EMFILE, syscall.ENFILE, syscall.ENOBUFS, syscall.ENOMEM, syscall.ECONNABORTED, syscall.EINTR,
+	} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// sleep waits for d. It returns false when ctx ends first.
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -230,69 +272,136 @@ func (f *forwarder) carry(ctx context.Context, step net.Conn) {
 	unhook := context.AfterFunc(ctx, closeBoth)
 	defer unhook()
 
+	client := newStepConn(step, f.idle)
+
 	// A failed copy bounds the other one. A deadline that cannot be set closes
 	// both sides, so no connection stays open with no bound.
 	bound := func() {
 		end := time.Now().Add(f.drain)
-		if errors.Join(step.SetDeadline(end), up.SetDeadline(end)) != nil {
+		if errors.Join(client.end(end), up.SetDeadline(end)) != nil {
 			closeBoth()
 		}
 	}
 
 	var wg sync.WaitGroup
 
-	from := &idleReader{Conn: step, idle: f.idle, armed: atomic.Bool{}}
-
-	wg.Go(func() { copyHalf(up, from, bound) })
+	wg.Go(func() { copyHalf(up, client, bound) })
 	wg.Go(func() {
 		// The job proxy ended its side. The step can still send, but a silent
 		// step must not hold the slot. A failed copy has its own, shorter limit.
-		if copyHalf(step, up, bound) && from.arm() != nil {
+		if copyHalf(client, up, bound) && client.arm() != nil {
 			closeBoth()
 		}
 	})
 	wg.Wait()
 }
 
-// idleReader is the connection of a step whose reads get an idle limit after
-// arm.
-type idleReader struct {
+// stepConn is the connection of a step. Each write has an idle limit, because a
+// step that does not read its answer would hold the slot. Each read has one
+// after arm. No limit goes past the time of end.
+type stepConn struct {
 	net.Conn
 
-	idle  time.Duration
-	armed atomic.Bool
+	idle time.Duration
+
+	mu    sync.Mutex
+	armed bool
+	last  time.Time
+}
+
+// newStepConn returns the connection c of a step with the idle limit idle.
+func newStepConn(c net.Conn, idle time.Duration) *stepConn {
+	return &stepConn{Conn: c, idle: idle, mu: sync.Mutex{}, armed: false, last: time.Time{}}
 }
 
 // Read implements net.Conn.
-func (r *idleReader) Read(p []byte) (int, error) {
-	if r.armed.Load() {
-		if err := r.limit(); err != nil {
-			return 0, err
-		}
+func (s *stepConn) Read(p []byte) (int, error) {
+	if err := s.limitRead(); err != nil {
+		return 0, err
 	}
 
-	return keepRead(r.Conn.Read(p))
+	return keepIO(s.Conn.Read(p))
 }
 
-// arm starts the idle limit, also for a read that waits already.
-func (r *idleReader) arm() error {
-	r.armed.Store(true)
+// Write implements net.Conn.
+func (s *stepConn) Write(p []byte) (int, error) {
+	if err := s.limitWrite(); err != nil {
+		return 0, err
+	}
 
-	return r.limit()
+	return keepIO(s.Conn.Write(p))
 }
 
-// limit sets the deadline of the next read.
-func (r *idleReader) limit() error {
-	if err := r.SetReadDeadline(time.Now().Add(r.idle)); err != nil {
+// CloseWrite ends the write side of the step.
+func (s *stepConn) CloseWrite() error {
+	hc, ok := s.Conn.(halfCloser)
+	if !ok {
+		return errors.ErrUnsupported
+	}
+
+	if err := hc.CloseWrite(); err != nil {
+		return fmt.Errorf("end the write side: %w", err)
+	}
+
+	return nil
+}
+
+// arm starts the idle limit of the reads, also for a read that waits already.
+func (s *stepConn) arm() error {
+	s.mu.Lock()
+	s.armed = true
+	s.mu.Unlock()
+
+	return s.limitRead()
+}
+
+// end sets the time at which each read and write ends. A later read or write
+// does not move it.
+func (s *stepConn) end(at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.last = at
+
+	return limitErr(s.SetDeadline(at))
+}
+
+// limitRead sets the deadline of the next read.
+func (s *stepConn) limitRead() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.armed || !s.last.IsZero() {
+		return nil
+	}
+
+	return limitErr(s.SetReadDeadline(time.Now().Add(s.idle)))
+}
+
+// limitWrite sets the deadline of the next write.
+func (s *stepConn) limitWrite() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.last.IsZero() {
+		return nil
+	}
+
+	return limitErr(s.SetWriteDeadline(time.Now().Add(s.idle)))
+}
+
+// limitErr names the failure of a deadline.
+func limitErr(err error) error {
+	if err != nil {
 		return fmt.Errorf("set the idle limit: %w", err)
 	}
 
 	return nil
 }
 
-// keepRead returns its arguments. The error of a connection keeps its
-// identity, because io.Copy compares it with io.EOF.
-func keepRead(n int, err error) (int, error) { return n, err }
+// keepIO returns its arguments. The error of a connection keeps its identity,
+// because io.Copy compares it with io.EOF.
+func keepIO(n int, err error) (int, error) { return n, err }
 
 // halfCloser is a connection that can end its write side alone.
 type halfCloser interface {

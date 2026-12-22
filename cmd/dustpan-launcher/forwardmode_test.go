@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -520,8 +522,9 @@ func (noDeadline) SetDeadline(time.Time) error { return errBrokenStep }
 // the job proxy closed its side and the step stays silent, and that a
 // connection with a broken side that takes no deadline closes at once.
 //
-// Guards under test: the idle limit in carry, and the close in bound when
-// SetDeadline fails. Without one of them, its connection never ends.
+// Guards under test: the idle limit of the reads and of the writes in stepConn,
+// and the close in bound when SetDeadline fails. Without one of them, its
+// connection never ends.
 func TestForwardModeFreesTheSlotOfASilentStep(t *testing.T) {
 	t.Parallel()
 
@@ -529,37 +532,201 @@ func TestForwardModeFreesTheSlotOfASilentStep(t *testing.T) {
 		handle func(net.Conn)
 		wrap   func(net.Conn) net.Conn
 	}{
-		"silent step": {func(c net.Conn) {
-			hc, ok := c.(halfCloser)
-			if !ok || hc.CloseWrite() != nil {
-				t.Errorf("cannot end the write side of a %T", c)
-			}
-
-			if _, err := io.Copy(io.Discard, c); err != nil {
-				t.Logf("the read of the socket ended: %v", err)
-			}
-		}, func(c net.Conn) net.Conn { return halfPipe{c} }},
-		"no deadline": {func(c net.Conn) {
+		"silent step": {func(c net.Conn) { endAndRead(t, c) }, func(c net.Conn) net.Conn { return halfPipe{c} }},
+		// The step never reads, so the write of the answer blocks.
+		"step that does not read": {func(c net.Conn) {
 			if _, err := io.WriteString(c, "x"); err != nil {
 				t.Errorf("answer: %v", err)
 			}
-
-			if _, err := io.Copy(io.Discard, c); err != nil {
-				t.Logf("the read of the socket ended: %v", err)
-			}
-		}, func(c net.Conn) net.Conn { return noDeadline{brokenWrite{c}} }},
+		}, func(c net.Conn) net.Conn { return halfPipe{c} }},
+		"no deadline": {func(c net.Conn) { sendAndRead(t, c) }, func(c net.Conn) net.Conn { return noDeadline{brokenWrite{c}} }},
 	} {
 		f, err := newForwarder("127.0.0.1:0", serveSocket(t, tt.handle), newLogger(io.Discard))
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		f.idle = 50 * time.Millisecond
+		f.idle, f.drain = 50*time.Millisecond, 50*time.Millisecond
 		if name == "no deadline" {
 			f.idle, f.drain = time.Hour, time.Hour
 		}
 
 		carryToItsEnd(t, f, tt.wrap)
+	}
+}
+
+// endAndRead ends the write side of c, and reads until the other side ends.
+func endAndRead(t *testing.T, c net.Conn) {
+	t.Helper()
+
+	hc, ok := c.(halfCloser)
+	if !ok || hc.CloseWrite() != nil {
+		t.Errorf("cannot end the write side of a %T", c)
+	}
+
+	readToEnd(t, c)
+}
+
+// sendAndRead writes one byte to c, and reads until the other side ends.
+func sendAndRead(t *testing.T, c net.Conn) {
+	t.Helper()
+
+	if _, err := io.WriteString(c, "x"); err != nil {
+		t.Errorf("answer: %v", err)
+	}
+
+	readToEnd(t, c)
+}
+
+func readToEnd(t *testing.T, c net.Conn) {
+	t.Helper()
+
+	if _, err := io.Copy(io.Discard, c); err != nil {
+		t.Logf("the read of the socket ended: %v", err)
+	}
+}
+
+// deadlineConn records the deadlines that it gets, and reads and writes at
+// once.
+type deadlineConn struct {
+	net.Conn
+
+	all, reads, writes []time.Time
+}
+
+func (*deadlineConn) Read(p []byte) (int, error)  { return len(p), nil }
+func (*deadlineConn) Write(p []byte) (int, error) { return len(p), nil }
+
+func (c *deadlineConn) SetDeadline(at time.Time) error {
+	c.all = append(c.all, at)
+
+	return nil
+}
+
+func (c *deadlineConn) SetReadDeadline(at time.Time) error {
+	c.reads = append(c.reads, at)
+
+	return nil
+}
+
+func (c *deadlineConn) SetWriteDeadline(at time.Time) error {
+	c.writes = append(c.writes, at)
+
+	return nil
+}
+
+// TestStepConnRenewsItsLimits checks that each byte of a step starts the idle
+// limit again, so that a long upload or download goes on, that a read has no
+// limit before the job proxy ended its side, and that nothing moves the end of
+// a connection with a failed copy.
+func TestStepConnRenewsItsLimits(t *testing.T) {
+	t.Parallel()
+
+	inner := &deadlineConn{Conn: nil, all: nil, reads: nil, writes: nil}
+	c := newStepConn(inner, time.Minute)
+	buf := make([]byte, 1)
+
+	use := func() {
+		_, rerr := c.Read(buf)
+		_, werr := c.Write(buf)
+
+		if err := errors.Join(rerr, werr); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	use()
+	use()
+
+	if len(inner.reads) != 0 || len(inner.writes) != 2 {
+		t.Fatalf("%d read and %d write limits, want 0 and 2", len(inner.reads), len(inner.writes))
+	}
+
+	if err := c.arm(); err != nil {
+		t.Fatal(err)
+	}
+
+	use()
+	use()
+
+	if len(inner.reads) != 3 || len(inner.writes) != 4 {
+		t.Fatalf("%d read and %d write limits after arm, want 3 and 4", len(inner.reads), len(inner.writes))
+	}
+
+	if err := c.end(time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+
+	use()
+
+	if len(inner.all) != 1 || len(inner.reads) != 3 || len(inner.writes) != 4 {
+		t.Error("a read or a write moved the end of the connection")
+	}
+}
+
+// brokenAccept is a listener whose first accept fails with err.
+type brokenAccept struct {
+	net.Listener
+
+	err   error
+	fails atomic.Int64
+}
+
+func (l *brokenAccept) Accept() (net.Conn, error) {
+	if l.fails.Add(1) == 1 {
+		return nil, &net.OpError{Op: "accept", Net: "tcp", Source: nil, Addr: nil, Err: l.err}
+	}
+
+	return l.Listener.Accept() //nolint:wrapcheck // The forwarder must see the error of the listener.
+}
+
+// TestForwardModeAcceptErrors checks that the forwarder goes on after an accept
+// with no free file descriptor, also with one slot, and that it ends with any
+// other error.
+func TestForwardModeAcceptErrors(t *testing.T) {
+	t.Parallel()
+
+	f, err := newForwarder("127.0.0.1:0", serveSocket(t, func(c net.Conn) {
+		if _, werr := io.WriteString(c, "x"); werr != nil {
+			t.Errorf("answer: %v", werr)
+		}
+	}), newLogger(io.Discard))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.maxConns = 1
+
+	for _, tt := range []struct {
+		err  error
+		ends bool
+	}{{syscall.EMFILE, false}, {syscall.EBADF, true}} {
+		var lc net.ListenConfig
+
+		ln, lerr := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if lerr != nil {
+			t.Fatal(lerr)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		served := make(chan error, 1)
+
+		go func() { served <- f.serve(ctx, &brokenAccept{Listener: ln, err: tt.err, fails: atomic.Int64{}}) }()
+
+		if !tt.ends {
+			c := dialForwarder(t, ln.Addr().String())
+			if rerr := readEcho(c); rerr != nil {
+				t.Errorf("the connection after %v: %v", tt.err, rerr)
+			}
+
+			cancel()
+		}
+
+		if serr := <-served; tt.ends != (serr != nil) {
+			t.Errorf("serve after %v = %v, want an error: %v", tt.err, serr, tt.ends)
+		}
+
+		cancel()
 	}
 }
 

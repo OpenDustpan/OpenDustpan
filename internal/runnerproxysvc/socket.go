@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 )
@@ -196,6 +197,10 @@ func checkSocketDir(dir string) error {
 		return fmt.Errorf("%w: %q is not an absolute path in its clean form", ErrSocketDir, dir)
 	}
 
+	if err := checkSocketParents(dir); err != nil {
+		return err
+	}
+
 	info, uid, err := dirOwner(dir)
 
 	switch {
@@ -207,15 +212,25 @@ func checkSocketDir(dir string) error {
 		return fmt.Errorf("%w: other users can write to %q; run chmod go-w on it", ErrSocketDir, dir)
 	}
 
-	for parent := filepath.Dir(dir); ; parent = filepath.Dir(parent) {
-		if err := checkSocketParent(parent); err != nil {
+	return nil
+}
+
+// checkSocketParents checks each parent of dir from the root down, so that the
+// path of each check has only parents that passed.
+func checkSocketParents(dir string) error {
+	parents := []string{filepath.Dir(dir)}
+	for p := parents[0]; p != filepath.Dir(p); {
+		p = filepath.Dir(p)
+		parents = append(parents, p)
+	}
+
+	for _, p := range slices.Backward(parents) {
+		if err := checkSocketParent(p); err != nil {
 			return err
 		}
-
-		if parent == filepath.Dir(parent) {
-			return nil
-		}
 	}
+
+	return nil
 }
 
 // checkSocketParent checks one parent of the socket directory. Other users may
@@ -223,16 +238,27 @@ func checkSocketDir(dir string) error {
 // rename or remove an entry of another user there.
 func checkSocketParent(dir string) error {
 	info, uid, err := dirOwner(dir)
-
-	switch {
-	case err != nil:
+	if err != nil {
 		return err
-	case uid != 0 && uid != os.Geteuid():
-		return fmt.Errorf("%w: another user owns the parent %q", ErrSocketDir, dir)
-	case info.Mode().Perm()&writableByOthers != 0 && info.Mode()&fs.ModeSticky == 0:
-		return fmt.Errorf("%w: other users can replace entries of the parent %q", ErrSocketDir, dir)
+	}
+
+	if problem := parentProblem(info.Mode(), uid, os.Geteuid()); problem != "" {
+		return fmt.Errorf("%w: %s %q", ErrSocketDir, problem, dir)
+	}
+
+	return nil
+}
+
+// parentProblem returns why the user self cannot trust a parent with the mode
+// and the owner uid, or "".
+func parentProblem(mode fs.FileMode, uid, self int) string {
+	switch {
+	case uid != 0 && uid != self:
+		return "another user owns the parent"
+	case mode.Perm()&writableByOthers != 0 && mode&fs.ModeSticky == 0:
+		return "other users can replace entries of the parent"
 	default:
-		return nil
+		return ""
 	}
 }
 
@@ -242,6 +268,10 @@ func dirOwner(dir string) (fs.FileInfo, int, error) {
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return nil, 0, fmt.Errorf("%w: %w", ErrSocketDir, err)
+	}
+
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return nil, 0, fmt.Errorf("%w: %q is a symbolic link; use the path that it names", ErrSocketDir, dir)
 	}
 
 	if !info.IsDir() {
