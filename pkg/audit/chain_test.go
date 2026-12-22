@@ -803,9 +803,15 @@ func opposite(state audit.ChainState) audit.ChainState {
 	return audit.ChainStateOn
 }
 
+// staleMigration is a change and the change that the record held at its approval.
+type staleMigration struct {
+	Change  audit.ChainChange
+	Started audit.ChainChange
+}
+
 // staleRun is a migration by alice that a worker claimed and did not start.
-func staleRun(f *fakeChain, to audit.ChainState) audit.ChainMigration {
-	return audit.ChainMigration{
+func staleRun(f *fakeChain, to audit.ChainState) staleMigration {
+	return staleMigration{
 		Change:  audit.ChainChange{At: time.UnixMilli(5000).UTC(), By: "alice", To: to},
 		Started: audit.ChangeOf(f.rec),
 	}
@@ -828,7 +834,7 @@ func TestStoppedWorkerKeepsALaterChange(t *testing.T) {
 			stale := staleRun(f, to)
 			fences := []namespace.Fence{{Namespace: "acme", FailoverVersion: 0}}
 
-			if err := audit.MigrateChain(t.Context(), f, fences, stale); err != nil {
+			if err := audit.MigrateChain(t.Context(), f, fences, stale.Change, stale.Started); err != nil {
 				t.Fatalf("migration of the second worker: %v", err)
 			}
 
@@ -839,7 +845,7 @@ func TestStoppedWorkerKeepsALaterChange(t *testing.T) {
 
 			rec, entries := f.rec, len(f.scopes["acme"])
 
-			err := audit.MigrateChain(t.Context(), f, fences, stale)
+			err := audit.MigrateChain(t.Context(), f, fences, stale.Change, stale.Started)
 			if !errors.Is(err, audit.ErrChainRecordChanged) {
 				t.Errorf("migration of the stopped worker: err = %v, want ErrChainRecordChanged", err)
 			}
@@ -879,7 +885,7 @@ func TestStoppedWorkerWritesNoEntryAfterALaterChange(t *testing.T) {
 
 			err := audit.MigrateChain(t.Context(), f, []namespace.Fence{
 				{Namespace: "empty", FailoverVersion: 0}, {Namespace: "acme", FailoverVersion: 0},
-			}, stale)
+			}, stale.Change, stale.Started)
 			if !errors.Is(err, audit.ErrChainRecordChanged) || f.rec != later || len(f.scopes["acme"]) != 1 {
 				t.Fatalf("stopped worker: err = %v, record %+v, %d entries, want ErrChainRecordChanged, %+v and 1",
 					err, f.rec, len(f.scopes["acme"]), later)
@@ -920,7 +926,8 @@ func TestStoppedWorkerKeepsTheWaitOfAnotherInstance(t *testing.T) {
 				}
 
 				if err := audit.MigrateChain(
-					t.Context(), f, []namespace.Fence{{Namespace: "acme", FailoverVersion: 0}}, stale,
+					t.Context(), f, []namespace.Fence{{Namespace: "acme", FailoverVersion: 0}},
+					stale.Change, stale.Started,
 				); err != nil {
 					t.Fatalf("migration of the stopped worker: %v", err)
 				}
@@ -938,11 +945,11 @@ func TestStoppedWorkerKeepsTheWaitOfAnotherInstance(t *testing.T) {
 func TestMigrationRefusesAnInputThatIsNotValid(t *testing.T) {
 	t.Parallel()
 
-	for name, change := range map[string]func(m *audit.ChainMigration){
-		"no start":         func(m *audit.ChainMigration) { m.Started = audit.ChainChange{At: time.Time{}, By: "", To: ""} },
-		"no person":        func(m *audit.ChainMigration) { m.Change.By = "" },
-		"no time":          func(m *audit.ChainMigration) { m.Change.At = time.Time{} },
-		"an unknown state": func(m *audit.ChainMigration) { m.Change.To = "auto" },
+	for name, change := range map[string]func(m *staleMigration){
+		"no start":         func(m *staleMigration) { m.Started = audit.ChainChange{At: time.Time{}, By: "", To: ""} },
+		"no person":        func(m *staleMigration) { m.Change.By = "" },
+		"no time":          func(m *staleMigration) { m.Change.At = time.Time{} },
+		"an unknown state": func(m *staleMigration) { m.Change.To = "auto" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -955,7 +962,8 @@ func TestMigrationRefusesAnInputThatIsNotValid(t *testing.T) {
 
 			rec := f.rec
 
-			err := audit.MigrateChain(t.Context(), f, []namespace.Fence{{Namespace: "acme", FailoverVersion: 0}}, m)
+			err := audit.MigrateChain(t.Context(), f, []namespace.Fence{{Namespace: "acme", FailoverVersion: 0}},
+				m.Change, m.Started)
 			if !errors.Is(err, audit.ErrInvalidMigration) || f.rec != rec || len(f.scopes["acme"]) != 1 {
 				t.Fatalf("migrate: err = %v, record %+v, want ErrInvalidMigration and no change", err, f.rec)
 			}

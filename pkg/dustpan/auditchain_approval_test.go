@@ -99,8 +99,8 @@ func approvalCaller() audit.Entry {
 func approvalFixedRequest(t *testing.T, change audit.ChainChange) durable.StartRequest {
 	t.Helper()
 
-	input, err := json.Marshal(audit.ChainMigration{
-		Change: change, Started: audit.ChainChange{At: time.Time{}, By: "", To: audit.ChainStateOn},
+	input, err := json.Marshal(map[string]audit.ChainChange{
+		"change": change, "started": {At: time.Time{}, By: "", To: audit.ChainStateOn},
 	})
 	if err != nil {
 		t.Fatalf("encode migration: %v", err)

@@ -92,7 +92,7 @@ func Migrate(ctx context.Context, s audit.ChainStore, fences []namespace.Fence, 
 		return fmt.Errorf("read the chain record: %w", err)
 	}
 
-	return audit.MigrateChain(ctx, s, fences, audit.ChainMigration{Change: change, Started: audit.ChangeOf(rec)})
+	return audit.MigrateChain(ctx, s, fences, change, audit.ChangeOf(rec))
 }
 
 // RunChain executes the conformance cases of audit.ChainStore and of the

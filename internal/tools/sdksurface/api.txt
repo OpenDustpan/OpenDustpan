@@ -3538,7 +3538,6 @@ func (pkg/accesstoken.Token).ExpiryWarningAt(now time.Time) pkg/accesstoken.Expi
 func (pkg/accesstoken.Token).IPAllowlist() pkg/ipallow.List
 func (pkg/accesstoken.Token).StatusAt(now time.Time) pkg/accesstoken.Status
 func (pkg/accesstoken.Token).WithIPAllowlist(list pkg/ipallow.List) pkg/accesstoken.Token
-func (pkg/audit.ChainMigration).Validate() error
 func (pkg/audit.ChainSetting).State() pkg/audit.ChainState
 func (pkg/audit.ChainSetting).String() string
 func (pkg/audit.CheckMark).Validate() error
@@ -4267,7 +4266,7 @@ func pkg/audit.LogAgrees(ctx context.Context, store pkg/audit.ChainStore, scopes
 func pkg/audit.MarkerDone(last *pkg/audit.Entry, state pkg/audit.ChainState) bool
 func pkg/audit.MarshalCheckpoint(c pkg/audit.Checkpoint) ([]byte, error)
 func pkg/audit.MarshalEpoch(e pkg/audit.EpochRecord) ([]byte, error)
-func pkg/audit.MigrateChain(ctx context.Context, store pkg/audit.ChainStore, fences []pkg/namespace.Fence, m pkg/audit.ChainMigration) error
+func pkg/audit.MigrateChain(ctx context.Context, store pkg/audit.ChainStore, fences []pkg/namespace.Fence, change pkg/audit.ChainChange, started pkg/audit.ChainChange) error
 func pkg/audit.NewAttempt() (string, error)
 func pkg/audit.NewChainWalk(scope pkg/audit.ChainScope) *pkg/audit.ChainWalk
 func pkg/audit.NewCheckpoints(cfg pkg/audit.CheckpointsConfig) *pkg/audit.Checkpoints
@@ -5879,7 +5878,6 @@ type pkg/accesstoken/accesstokentest.BaseStore interface{pkg/accesstoken.Store; 
 type pkg/accesstoken/accesstokentest.Factory func(t *testing.T) pkg/accesstoken/accesstokentest.Store
 type pkg/accesstoken/accesstokentest.Store interface{BreakRestores(ctx context.Context) error; CorruptTokenList(ctx context.Context, id string) error; HoldRestoreStart(ctx context.Context, id string) (commit func() error, err error); InsertRawRestore(ctx context.Context, id string, state string) error; InsertRawToken(ctx context.Context, t pkg/accesstoken.Token, d pkg/accesstoken.Digest) error; pkg/accesstoken/accesstokentest.BaseStore}
 type pkg/audit.ChainChange struct{At time.Time "json:\"at\""; By string "json:\"by\""; To pkg/audit.ChainState "json:\"to\""}
-type pkg/audit.ChainMigration struct{Change pkg/audit.ChainChange "json:\"change\""; Started pkg/audit.ChainChange "json:\"started\""}
 type pkg/audit.ChainRecord struct{ChangedAt time.Time; ChangedBy string; State pkg/audit.ChainState; Pending bool; EnteredMaintenance bool; MigratingAt time.Time; LogReplaced bool}
 type pkg/audit.ChainScope struct{Record pkg/audit.ChainRecord; Start int64}
 type pkg/audit.ChainSetting uint8

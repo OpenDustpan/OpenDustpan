@@ -80,7 +80,7 @@ func startMigration(t *testing.T, chain *auditChain, change audit.ChainChange) d
 		t.Fatalf("chain record: %v", recordErr)
 	}
 
-	input, marshalErr := json.Marshal(audit.ChainMigration{Change: change, Started: audit.ChangeOf(rec)})
+	input, marshalErr := json.Marshal(chainMigration{Change: change, Started: audit.ChangeOf(rec)})
 	if marshalErr != nil {
 		t.Fatalf("encode migration: %v", marshalErr)
 	}
@@ -137,25 +137,43 @@ func TestMigrationAfterALaterChangeFailsAtOnce(t *testing.T) {
 	}
 }
 
-// TestDecodeMigrationRefusesAnInputWithoutStart proves that an operation whose
-// input is no JSON, or names no change at the approval, does not decode.
-func TestDecodeMigrationRefusesAnInputWithoutStart(t *testing.T) {
+// TestMigrationWithoutStartFailsAtOnce runs an operation whose input is no JSON,
+// or names no change at the approval. It must fail after one run of its step and
+// change nothing.
+func TestMigrationWithoutStartFailsAtOnce(t *testing.T) {
 	t.Parallel()
 
 	for name, input := range map[string]string{
-		"no JSON":   "{",
+		"no JSON":   `"text"`,
 		"no change": `{}`,
 		"no start":  `{"change":{"at":"2026-01-02T03:04:05Z","by":"alice","to":"off"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			var op durable.Operation
+			chain := newTestAuditChain(t, audit.ChainOff)
 
-			op.Input = []byte(input)
+			before, err := chain.store.ChainRecord(t.Context())
+			if err != nil {
+				t.Fatalf("chain record: %v", err)
+			}
 
-			if m, err := decodeMigration(op); err == nil {
-				t.Fatalf("decode %s = %+v, want an error", input, m)
+			op, _, err := chain.durableOps.Start(t.Context(), durable.StartRequest{
+				Key: auditChainKey, Kind: auditChainKind, Version: auditChainVersion, Input: []byte(input),
+			})
+			if err != nil {
+				t.Fatalf("start migration operation: %v", err)
+			}
+
+			runs := runTakeoverChainRunner(t, chain).Load()
+
+			got, err := chain.durableOps.Get(t.Context(), op.ID)
+			if err != nil || runs != 1 || got.State != durable.StateFailed {
+				t.Fatalf("operation = %s after %d runs, %v; want %s after 1", got.State, runs, err, durable.StateFailed)
+			}
+
+			if rec, recErr := chain.store.ChainRecord(t.Context()); recErr != nil || rec != before {
+				t.Fatalf("chain record = %+v, %v; want %+v", rec, recErr, before)
 			}
 		})
 	}

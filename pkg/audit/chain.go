@@ -259,32 +259,23 @@ func (c ChainChange) same(o ChainChange) bool {
 	return c.To == o.To && c.By == o.By && c.At.UnixMilli() == o.At.UnixMilli()
 }
 
-// ChainMigration is the input of MigrateChain. Started is the change that the
-// record held at the approval of Change. It comes from the approval, and never
-// from a read of the worker: a worker that stopped before its first read would
-// take a later change as its start.
-type ChainMigration struct {
-	Change  ChainChange `json:"change"`
-	Started ChainChange `json:"started"`
-}
-
-// Validate returns ErrInvalidMigration when the state of one of the two changes
-// is not on or off, or when the change has no person or no time.
-func (m ChainMigration) Validate() error {
-	for _, s := range []ChainState{m.Change.To, m.Started.To} {
+// validateMigration returns ErrInvalidMigration when the state of change or of
+// started is not on or off, or when change has no person or no time.
+func validateMigration(change, started ChainChange) error {
+	for _, s := range []ChainState{change.To, started.To} {
 		if s != ChainStateOn && s != ChainStateOff {
 			return fmt.Errorf("%w: unknown state", ErrInvalidMigration)
 		}
 	}
 
-	if m.Change.By == "" || m.Change.At.IsZero() {
+	if change.By == "" || change.At.IsZero() {
 		return fmt.Errorf("%w: the change names no person or no time", ErrInvalidMigration)
 	}
 
 	return nil
 }
 
-// MigrateChain runs the migration m.Change in the scope of each fence of
+// MigrateChain runs the migration of change in the scope of each fence of
 // fences. To off, it writes an end entry in each scope, then stores the new
 // record with the state off and no wait. To on, it first stores the new record
 // with the state on and a wait. Then it writes a start entry in each scope. Then
@@ -300,16 +291,22 @@ func (m ChainMigration) Validate() error {
 // the chain went off. A second start entry does no harm, because its digest
 // covers the first.
 //
+// started is the change that the record held at the approval of change. It comes
+// from the approval, and never from a read of the worker: a worker that stopped
+// before its first read would take a later change as its start.
+//
 // Before each scope and at each store of the record, the record must hold
-// m.Started or this change. When another approved change came after this one,
+// started or change. When another approved change came after this one,
 // MigrateChain returns ErrChainRecordChanged and writes nothing more. It returns
-// ErrInvalidMigration for an input that Validate refuses.
-func MigrateChain(ctx context.Context, store ChainStore, fences []namespace.Fence, m ChainMigration) error {
-	if err := m.Validate(); err != nil {
+// ErrInvalidMigration when change or started is not complete.
+func MigrateChain(
+	ctx context.Context, store ChainStore, fences []namespace.Fence, change, started ChainChange,
+) error {
+	if err := validateMigration(change, started); err != nil {
 		return err
 	}
 
-	run := migration{store: store, change: m.Change, started: m.Started}
+	run := migration{store: store, change: change, started: started}
 
 	err := run.run(ctx, fences)
 	if errors.Is(err, errMigrationEnded) {

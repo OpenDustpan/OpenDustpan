@@ -477,7 +477,7 @@ func (c *auditChain) Approve(ctx context.Context, caller audit.Entry) error {
 		return err
 	}
 
-	approved := audit.ChainMigration{Change: change, Started: audit.ChangeOf(rec)}
+	approved := chainMigration{Change: change, Started: audit.ChangeOf(rec)}
 
 	if err := c.commitApproval(ctx, caller, approved); err != nil {
 		// The approval did not commit, so no migration runs and none leaves
@@ -495,7 +495,7 @@ func (c *auditChain) Approve(ctx context.Context, caller audit.Entry) error {
 
 // commitApproval starts the migration request and appends the entry of the
 // approval in one transaction.
-func (c *auditChain) commitApproval(ctx context.Context, caller audit.Entry, approved audit.ChainMigration) error {
+func (c *auditChain) commitApproval(ctx context.Context, caller audit.Entry, approved chainMigration) error {
 	input, err := json.Marshal(approved)
 	if err != nil {
 		return fmt.Errorf("encode audit chain change: %w", err)
@@ -1205,15 +1205,18 @@ func (c *auditChain) current(ctx context.Context) audit.ChainRecord {
 	return rec
 }
 
+// chainMigration is the input of the operation: the approved change, and the
+// change that the record held at the approval.
+type chainMigration struct {
+	Change  audit.ChainChange `json:"change"`
+	Started audit.ChainChange `json:"started"`
+}
+
 // decodeMigration answers the approved migration that op carries.
-func decodeMigration(op durable.Operation) (audit.ChainMigration, error) {
-	var m audit.ChainMigration
+func decodeMigration(op durable.Operation) (chainMigration, error) {
+	var m chainMigration
 
 	if err := json.Unmarshal(op.Input, &m); err != nil {
-		return m, fmt.Errorf("decode audit chain change: %w", err)
-	}
-
-	if err := m.Validate(); err != nil {
 		return m, fmt.Errorf("decode audit chain change: %w", err)
 	}
 
@@ -1241,9 +1244,10 @@ func (c *auditChain) runMigrationStep(ctx context.Context, sc durable.StepContex
 		return nil, err
 	}
 
-	err = audit.MigrateChain(ctx, c.store, fences, approved)
-	if errors.Is(err, audit.ErrChainRecordChanged) {
-		// A later change ended, so a retry of this migration cannot succeed.
+	err = audit.MigrateChain(ctx, c.store, fences, approved.Change, approved.Started)
+	if errors.Is(err, audit.ErrChainRecordChanged) || errors.Is(err, audit.ErrInvalidMigration) {
+		// A later change ended, or the input is not complete. A retry of this
+		// migration cannot succeed.
 		return nil, durable.Permanent(fmt.Errorf("migrate audit chain: %w", err))
 	}
 
