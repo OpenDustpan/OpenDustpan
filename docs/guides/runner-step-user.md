@@ -8,9 +8,10 @@ launcher.
 To set `$SERVER` and `$TOKEN` for the job request, see
 [Start a local server for these guides](local-server.md).
 
-The coordinator of a sandbox sets the step user. The Firecracker and the gVisor
-coordinators can set it. The Kubernetes coordinator and the `process` sandbox
-set no step user.
+The coordinator of a sandbox sets the step user. Only a Firecracker or a
+gVisor coordinator can set it. The setting is part of the runner binary, not of
+the server. A runner that has no such setting runs the steps as the user of the
+launcher. The Kubernetes coordinator and the `process` sandbox set no step user.
 
 ## Set the step user
 
@@ -91,6 +92,10 @@ in the sandbox spec and in the command line of the launcher, and it checks both
 again before it starts the sandbox. The launcher rule for the capabilities is
 in [What the launcher needs](#what-the-launcher-needs).
 
+No test of this project runs the launcher in a gVisor sandbox yet. Before you use
+a step user there, read the capability lines in your image with the `grep`
+command of the table below.
+
 The coordinator refuses a claim before it opens a proxy session or starts a
 sandbox, and it gives the claim back to the server. The job log gets one blocked
 line with the reason `start-failed`. The server writes one audit entry with the
@@ -99,15 +104,16 @@ action `runner:claim`, the outcome `denied` and the change `event` with the valu
 
 | Refusal | What the coordinator says | The command that helps |
 | --- | --- | --- |
-| A step user on the isolation `kubernetes` or `process`. | `a step user is for the isolation firecracker or gvisor only, not <isolation>.` | `opendustpan runner pools list --namespace <namespace>` |
-| A user 0, a group 0, or only one of the two. | `the step user must have a user and a group, and neither can be 0.` | `id <user>` in the image |
-| A user or a group above 4294967294. | `the step user must have a user and a group of at most 4294967294.` | `id <user>` in the image |
-| The command line and the spec name different step users. | `the command line names the step user <uid>:<gid>, and the spec names <uid>:<gid>.` | The `curl` command below |
+| A step user on the isolation `kubernetes` or `process`. | `a step user is for the isolation firecracker or gvisor only, not <isolation>` | `opendustpan runner pools list --namespace <namespace>` |
+| A user 0, a group 0, or only one of the two. | `the step user must have a user and a group, and neither can be 0` | `id <user>` in the image |
+| A user or a group above 4294967294. | `the step user must have a user and a group of at most 4294967294` | `id <user>` in the image |
+| The command line and the spec name different step users. | `the command line names the step user <uid>:<gid>, and the spec names <uid>:<gid>` | The `curl` command below |
 | The launcher ends with exit code 64, 65, 66 or 67. | The coordinator gives the claim back with the reason `launcher-exit` and the exit code. | `grep -E '^(Cap\|NoNewPrivs)' /proc/self/status` in the image |
 
-A release that fails leaves the claim to its lease. The claim ends when the lease
-expires, and the next poll takes the operation over. The runner stops its
-renewal of that claim.
+A release that fails leaves the claim to its lease. The coordinator
+logs one line and returns an error, so that the runner can stop its renewal of
+that claim. The claim ends when the lease expires, and the next poll takes the
+operation over.
 
 The server counts each release with the reason `step-user-refused` or
 `launcher-exit` for a phase. The third one fails the phase with the reason

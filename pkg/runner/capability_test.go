@@ -68,6 +68,12 @@ func TestCheckLauncherCapabilities(t *testing.T) {
 			"capability CAP_SETUID is missing from the effective set.",
 		},
 		{
+			"step user, setgid missing from both sets",
+			sets(bitSetuid, bitSetuid, 0, true),
+			true,
+			"capability CAP_SETGID is missing from the effective set.",
+		},
+		{
 			"step user, setgid missing from permitted",
 			sets(bitSetuid, both, 0, true),
 			true,

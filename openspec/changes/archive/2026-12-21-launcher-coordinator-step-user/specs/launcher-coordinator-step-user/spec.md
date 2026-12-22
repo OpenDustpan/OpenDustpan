@@ -2,19 +2,19 @@
 
 ### Requirement: Check of the step user setting
 
-A coordinator SHALL check its step user with `runner.CheckStepUser` at its start, before it joins. The check SHALL accept no step user. It SHALL accept a UID and a GID from 1 to 4294967294 only for the isolation `firecracker` or `gvisor`. Any other value SHALL return `ErrInvalid` with the reason, and the coordinator SHALL NOT join.
+`runner.CheckStepUser` SHALL check the step user of a coordinator setting and of a claim. The check SHALL accept no step user. It SHALL accept a UID and a GID from 1 to 4294967294 only for the isolation `firecracker` or `gvisor`. Any other value SHALL return `ErrInvalid` with the reason. This repository has no coordinator setting: a coordinator that has one calls the check at its start, before it joins.
 
 #### Scenario: step user on a Kubernetes runner
 - **WHEN** `runner.CheckStepUser` gets the isolation `kubernetes` and `3000:3000`
-- **THEN** it returns `ErrInvalid` with the reason `a step user is for the isolation firecracker or gvisor only, not kubernetes.`
+- **THEN** it returns `ErrInvalid` with the reason `a step user is for the isolation firecracker or gvisor only, not kubernetes`
 
 #### Scenario: group 0
 - **WHEN** `runner.CheckStepUser` gets the isolation `gvisor` and `3000:0`
-- **THEN** it returns `ErrInvalid` with the reason `the step user must have a user and a group, and neither can be 0.`
+- **THEN** it returns `ErrInvalid` with the reason `the step user must have a user and a group, and neither can be 0`
 
 #### Scenario: user above the maximum
 - **WHEN** `runner.CheckStepUser` gets the isolation `gvisor` and `4294967295:1`
-- **THEN** it returns `ErrInvalid` with the reason `the step user must have a user and a group of at most 4294967294.`
+- **THEN** it returns `ErrInvalid` with the reason `the step user must have a user and a group of at most 4294967294`
 
 #### Scenario: no step user
 - **WHEN** `runner.CheckStepUser` gets the isolation `process` and `0:0`
@@ -54,7 +54,7 @@ On a refusal of a check at the start of a claim, no proxy session SHALL open, an
 
 ### Requirement: Capability rule of the launcher by reference
 
-The launcher SHALL apply the capability rule of `launcher-step-user`, with `runner.CheckLauncherCapabilities` and the reader of `/proc/self/status` of that change. This change SHALL NOT define a second rule. A launcher that the rule refuses SHALL end with `ExitSandbox`, and the coordinator SHALL release the claim with the reason `launcher-exit` and the exit code 67 (lead, 2026-12-06).
+The launcher SHALL apply the capability rule of `launcher-step-user`, with `runner.CheckLauncherCapabilities` and the reader of `/proc/self/status`. The coordinator SHALL NOT define a second rule. A launcher that the rule refuses SHALL end with `ExitSandbox`, and the coordinator SHALL release the claim with the reason `launcher-exit` and the exit code 67 (lead, 2026-12-06).
 
 #### Scenario: sandbox without a capability
 - **WHEN** a coordinator starts the launcher with `3000:3000` and the sandbox gives no `CAP_SETGID`
@@ -62,7 +62,7 @@ The launcher SHALL apply the capability rule of `launcher-step-user`, with `runn
 
 ### Requirement: Allowlist of release reasons
 
-The server SHALL check the reason and the exit code of a release with an allowlist. `step-user-refused` SHALL have no exit code. `launcher-exit` SHALL have an exit code of `launcher.DispositionRelease`: 64, 65, 66 or 67. Another exit code SHALL give 400 `invalid` and no release. Another reason text SHALL release the claim with no entry (rev2, lead, 2026-12-06).
+The server SHALL check the reason and the exit code of a release with an allowlist. `step-user-refused` SHALL have no exit code. `launcher-exit` SHALL have an exit code of `launcher.DispositionRelease`: 64, 65, 66 or 67. Another exit code SHALL give 400 `invalid` and no release. Another reason text SHALL release the claim, add no refusal and write one audit entry `claim-released` with the reason. A reason that is over 256 bytes or has a character that is not printable SHALL give 400 `invalid` and no release. The reason `operation-pod-refused` is in the capability `operation-job`.
 
 #### Scenario: exit code not allowed
 - **WHEN** a runner releases a claim with `launcher-exit` and the exit code 1
@@ -70,11 +70,11 @@ The server SHALL check the reason and the exit code of a release with an allowli
 
 #### Scenario: other reason text
 - **WHEN** a runner releases a claim with the reason `image pull failed`
-- **THEN** the claim is released, and the audit log gets no entry
+- **THEN** the claim is released, the phase has no more refusals than before, and the audit log gets one entry `claim-released` with the outcome success and that reason
 
 ### Requirement: Record of a refused claim
 
-The coordinator SHALL release a refused claim with `step-user-refused`, or with `launcher-exit` and the exit code. For these two reasons, the server SHALL release the claim first. Then it SHALL write one audit entry: action `claim-refused`, the runner as subject, outcome denied, the reason, the exit code and the release result. If the append fails, the server SHALL answer with an error and log the reason, and the release SHALL stay (rev2, lead, 2026-12-06).
+The coordinator SHALL release a refused claim with `step-user-refused`, or with `launcher-exit` and the exit code. For these two reasons, the server SHALL release the claim first. Then it SHALL write one audit entry: action `runner:claim`, event `claim-refused`, the runner as subject, outcome denied, the reason, the exit code and the release result. If the append fails, the server SHALL answer with an error and log the reason, and the release SHALL stay (rev2, lead, 2026-12-06).
 
 #### Scenario: refusal recorded
 - **WHEN** a claim has a step user mismatch
@@ -86,11 +86,11 @@ The coordinator SHALL release a refused claim with `step-user-refused`, or with 
 
 ### Requirement: A release that fails
 
-If the release of a refused claim fails, the coordinator SHALL log one line with the operation and the reason and return an error that wraps `ErrReleaseFailed`, so that the runner stops the renewal of the claim. The claim SHALL end at the expiry of its lease, and the next poll SHALL take the operation over. The store SHALL add 1 to `durable.Operation.Expiries` (rev2, lead, 2026-12-06).
+If the release of a refused claim fails, the coordinator SHALL log one line with the operation and the reason and return an error that wraps `ErrReleaseFailed`, so that the runner can stop the renewal of the claim. The coordinator itself SHALL renew no claim. The claim SHALL end at the expiry of its lease, and the next poll SHALL take the operation over. The store SHALL add 1 to `durable.Operation.Expiries` (rev2, lead, 2026-12-06).
 
 #### Scenario: release error
 - **WHEN** the release of a refused claim returns an error
-- **THEN** the coordinator does not renew the claim, it logs the message `the release of the claim failed, and the claim ends when its lease expires` with the attributes `operation` and `reason`, the error that it returns wraps `ErrReleaseFailed`, and after the lease expiry a takeover adds 1 to `Expiries`
+- **THEN** the coordinator logs the message `the release of the claim failed, and the claim ends when its lease expires` with the attributes `operation` and `reason`, the error that it returns wraps `ErrReleaseFailed`, and after the lease expiry a takeover adds 1 to `Expiries`
 
 ### Requirement: Bound on refusals
 
@@ -106,8 +106,8 @@ The release of a job phase with `step-user-refused` or `launcher-exit` SHALL add
 
 ### Requirement: Actions as the step user by reference
 
-The rule that each action as the step user runs in a short-lived child is in `launcher-step-user` and `launcher-helper-socket`. This change SHALL NOT add an action as the step user (lead, 2026-12-06).
+The coordinator SHALL do no action as the step user. The rule that each action as the step user runs in a short-lived child of the launcher is in `launcher-step-user` and `launcher-helper-socket` (lead, 2026-12-06).
 
-#### Scenario: no action as the step user here
-- **WHEN** a reviewer reads the diff of this change
-- **THEN** it holds no `exec.Cmd` with a step credential, no `fchown` and no `CAP_CHOWN`
+#### Scenario: no action as the step user in the coordinator
+- **WHEN** a reviewer searches `internal/runnerproxysvc` for a command with a step credential, `Fchown` and `CAP_CHOWN`
+- **THEN** the search finds none
