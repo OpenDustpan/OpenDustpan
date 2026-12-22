@@ -38,7 +38,7 @@ After this change:
 - A restore and a check read the blob list one part at a time.
 - The manifest format goes from 3 to 4, one time. The place for an authentication is decided now, so #5708 needs no new format.
 - The API answers give numbers and no list. The CLI reads these numbers.
-- The audit entries of a restore name the SHA-256 of the manifest (issue #5854).
+- The stage step of a restore writes an audit entry with the SHA-256 of the manifest, and the end and the failure entries name it (issue #5854).
 
 ## The other lists of the manifest
 
@@ -59,6 +59,7 @@ This is the result of reading the writer and the reader on main.
 - The authentication of a backup (#5708). The project owner decides it.
 - The memory for the references of all blobs in the writer and in the check of the staged data. The limit of 10 million blobs is there for this reason. The design gives the number.
 - The objects that a failed or canceled backup leaves in the target (issue #5853).
+- The backup before a restore that stops at a lost registry file (issue #5878). It is a fault on main. The rule of this change for the registry files accepts such a backup.
 - The read of the manifest after the swap with no comparison (issue #5852). It has a pull request of its own, before this change.
 - The console. Its repository needs a change of its own. It reads only `manifest.blobs`, for the number and the sum of the bytes, and it shows an error without that list. It must accept the two forms before a server without the list goes out.
 
@@ -71,10 +72,10 @@ ADR 460 records the decisions of the lead. The project owner did not accept it y
 - **ADR 42 decision 4.** "The manifest format number goes to 2." "Restore refuses a manifest with format 1, before it changes anything". ADR 460 changes the number to 4. The refusal of another number stays.
 - **ADR 253 decision 2.** "The manifest format number rises from 2 to 3." "There is no conversion and no compatibility path." ADR 460 changes the number to 4. The kind stays a required member. The status line says "The project owner decided it." ADR 389 changes decision 6 only.
 - **ADR 253 decision 3.** "The manifest is not authenticated." No change now. #5708 can change it.
-- **ADR 212 decision 5.** Each audit entry of a restore names "the SHA-256 of the backup manifest". Main does not write it (issue #5854). This change writes the SHA-256 of the exact bytes, which covers the parts through their hashes. ADR 460 changes one part: the start entry does not name it, because the server writes that entry before it reads the manifest.
+- **ADR 212 decision 5.** Each audit entry of a restore names "the SHA-256 of the backup manifest". Main does not write it (issue #5854). This change writes the SHA-256 of the exact bytes, which covers the parts through their hashes. ADR 460 changes one part: the start is two entries. The entry of the accepted request has no SHA-256, because the restore did not pin a manifest yet. The stage step writes the second entry with the SHA-256.
 - **ADR 38 decision 3.** The checks before a restore include "every blob that the manifest names: present, with the size and checksum from the manifest". No change in the rule. The names come from the parts.
 - **ADR 72.** A shape that no tag shipped needs no upgrade path. Proof: `git tag` gives no line.
-- **ADR 281.** The database decides which write counts. A part is under the prefix of its attempt, so the clean-up of a stopped attempt deletes it with the other objects.
+- **ADR 281.** The database decides which write counts. A part is under the prefix of its attempt, so a later attempt of the same backup that succeeds deletes it. The parts of a backup that ends failed or canceled stay (issue #5853).
 
 ## Open questions
 

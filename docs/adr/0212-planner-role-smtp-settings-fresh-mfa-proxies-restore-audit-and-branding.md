@@ -15,7 +15,7 @@ Changed by:
   follow the audit switch.
 - ADR 373 extends decision 1: the job and runner actions in the built-in roles.
 - ADR 385 changes decision 3: a fresh step is opt-in. The sentence on built-in MFA off and no SSO provider is replaced.
-- ADR 460 changes decision 5: the start entry of a restore does not name the SHA-256 of the manifest.
+- ADR 460 changes decision 5: the start of a restore is two entries, and the second one names the SHA-256 of the manifest.
 
 ## Context
 

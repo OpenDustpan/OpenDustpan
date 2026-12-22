@@ -7,7 +7,7 @@ Changes:
 - Changes ADR 30 decision 6: the manifest names the parts of the blob list, and not each blob.
 - Changes ADR 42 decision 4: the manifest format number goes to 4.
 - Changes ADR 253 decision 2: the manifest format number goes from 3 to 4.
-- Changes ADR 212 decision 5: the start entry of a restore does not name the SHA-256 of the manifest.
+- Changes ADR 212 decision 5: the start of a restore is two entries, and the second one names the SHA-256 of the manifest.
 
 ## Context
 
@@ -78,10 +78,12 @@ owner accepts it.
    refuses bytes that differ. It does the same for each part. So a member that
    it does not know, a member that is there two times and other white space are
    refused. The digest that a restore pins is the SHA-256 of the exact bytes of
-   `manifest.json`. The end entry and the failure entry of a restore name
-   it, as ADR 212 decision 5 says. The start entry does not: the server writes it
-   when it accepts the request, before it reads the manifest. The restore ID
-   joins the entries.
+   `manifest.json`. The start of a restore is two audit entries. The first
+   one records the accepted request, with no SHA-256, because the restore did not
+   pin a manifest yet. The stage step writes the second one into the live log
+   right after it pins the manifest, with the SHA-256. The end entry and the
+   failure entry name it too. A failure entry of a restore that could read no
+   manifest says so.
 8. **The API does not send the lists.** The answers with a manifest give the
    number and the bytes of the blobs and of the registry files, and the number of
    the damaged blobs. The entries are in the target.
@@ -114,8 +116,10 @@ owner accepts it.
   the staged data still hold one list of the references of all blobs, as now.
   Measured with a small program for 1 million references with a key of 80 bytes:
   134 MB as on main, and 164 MB with the SHA-256. The program had 432 MB of heap
-  from the system, because the list grows by copies. By calculation, 10 million
-  blobs need about 1.6 GB for one list, and more while it grows.
+  from the system, because the list grows by copies. By calculation, one list
+  of 10 million blobs needs about 1.6 GB, and 3 to 5 GB at its peak. The list of
+  the damaged blobs adds to it. So a server with 4 GB of memory can stop below
+  the limit. The guide says this.
 - A backup of format 3 does not restore on a server with this change. No tag
   shipped format 3. An operator who tests main makes a new backup.
 - A backup makes one more write to the target for each 10,000 blobs. Each of

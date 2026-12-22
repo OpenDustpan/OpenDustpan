@@ -60,11 +60,31 @@ Each blob entry of a backup SHALL hold the SHA-256 of the stored bytes in the ta
 
 ### Requirement: Manifest named in the audit entries of a restore
 
-Each audit entry that the server writes for a restore after the stage step SHALL name the SHA-256 of the exact bytes of the manifest.
+The stage step of a restore SHALL write an audit entry with the SHA-256 of the exact bytes of the manifest into the live log right after it pins the manifest, and SHALL NOT go on when this write fails. The end entry and the failure entry SHALL name the same SHA-256, or say that the restore read no manifest. The entry of the accepted request SHALL NOT name a SHA-256.
+
+#### Scenario: Restore that fails in the stage step
+- **WHEN** the stage step pins the manifest and then refuses a part
+- **THEN** the live audit log holds the entry of the stage step and the failure entry, and both name the SHA-256 that `sha256sum` gives for `manifest.json`
 
 #### Scenario: End of a restore
-- **WHEN** a restore succeeds, fails before the swap, or fails after the swap
-- **THEN** its end entry names the SHA-256 that `sha256sum` gives for `manifest.json`
+- **WHEN** a restore succeeds or fails after the swap
+- **THEN** its end entry in the restored log names the SHA-256 of the manifest
+
+#### Scenario: Manifest that cannot be read
+- **WHEN** the target holds no manifest that the restore can read
+- **THEN** no entry names a SHA-256, and the failure entry says that the restore read no manifest
+
+#### Scenario: Stage step that runs again
+- **WHEN** the stage step runs two times for one restore
+- **THEN** the live log can hold its entry two times, each with the SHA-256 that this run pinned
+
+### Requirement: Registry file that a backup before a restore records as damaged
+
+A backup SHALL accept a registry file whose blob is in the damaged list, and a restore of that backup SHALL leave that file out and name it in its answer.
+
+#### Scenario: Lost release file
+- **WHEN** the live store lost one registry file and a restore starts
+- **THEN** the backup before the restore succeeds with the file in its damaged list, and a restore of that backup writes nothing to the key of the file and names it in `notHeld`
 
 ### Requirement: A backup reads what it writes
 

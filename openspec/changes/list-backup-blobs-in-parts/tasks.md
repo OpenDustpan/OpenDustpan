@@ -9,7 +9,7 @@
 ## 2. Parts and limits
 
 - [ ] 2.1 Add `backupLimits` and `ErrListTooLong` to the NEW file `pkg/backup/manifest_limits.go`. Check: `TestLargestManifestIsRead` makes the largest manifest that the limits allow.
-- [ ] 2.2 Add `encodePart` and `decodePart` to the NEW file `pkg/backup/list_parts.go`. Check: the hostile table of the design. A removal test for each guard: the size, the number of bytes read, the SHA-256, the number of entries, the sum of the bytes and its overflow, the order in a part, the order between two parts, the key form, the form of the bytes. Each guard also has a denial entry test: a restore of such a backup writes one audit entry with the outcome `failure`.
+- [ ] 2.2 Add `encodePart` and `decodePart` to the NEW file `pkg/backup/list_parts.go`. Check: the hostile table of the design. A removal test for each guard: the size, the number of bytes read, the SHA-256, the number of entries, the sum of the bytes and its overflow, the order in a part, the order between two parts, the key form, the form of the bytes. Each guard also has a denial entry test: a restore of such a backup writes one audit entry with the outcome `denied`.
 - [ ] 2.3 Add `checkLists` and the type `checkedLists` to `pkg/backup/list_parts.go`, with the rules between the lists. Check: `TestCheckListsRefusesHostileLists` runs the hostile table for each of the three lists. A removal test for each rule between the lists.
 - [ ] 2.4 Fuzz `decodePart`. Check: `FuzzDecodePart` finds no panic, and the entries of each accepted part encode and decode to the same entries.
 - [ ] 2.5 Add the term **List part** to `GLOSSARY.md`. Check: `make docs-lint`.
@@ -18,17 +18,17 @@
 
 - [ ] 3.1 Write and read format 4 in `pkg/backup/service.go`. Check: `TestBackupOfAnInstallationWithManyBlobs` (450,000 blobs) fails on main and passes, and the pull request gives its peak memory. `TestBackupWithATooLongListCopiesNothing` uses a small limit. `TestCollectorStopsAtTheLimit` proves that the list never holds more than the limit.
 - [ ] 3.2 Compute the SHA-256 of each blob in the copy, and compare it in the check, in the copy of a restore and in its end step, before the write to the live key. Removal and denial entry test: bytes with the same size and MD5 and another SHA-256. The test uses a pair of contents with one MD5 that is public. Check: `TestBlobWithTheSameMD5IsRefused` on both stores.
-- [ ] 3.3 Refuse a changed part before the swap in `pkg/backup/restore_steps.go`. Removal and denial entry test: the restore fails with `backup.corrupt`, the audit log has the failed restore, and the live data does not change. Check: `TestRestoreRefusesAChangedPart` on both stores.
-- [ ] 3.4 Call `checkLists` in the end step of a backup, in `Check` and in the stage step. Check: `TestBadPartOfEachListStopsBeforeMaintenanceMode` runs for the three lists, with a full and a check-only restore.
+- [ ] 3.3 Refuse a changed part before the swap in `pkg/backup/restore_steps.go`. Removal and denial entry test: the restore fails with `backup.corrupt`, the audit log has one entry with the outcome `denied`, and the live data does not change. Check: `TestRestoreRefusesAChangedPart` on both stores.
+- [ ] 3.4 Call `checkLists` in the end step of a backup, in `Check`, in `CheckRestore` and in the stage step. Check: `TestBadPartOfEachListStopsBeforeMaintenanceMode` runs for the three lists, with a full restore, a check-only restore and `CheckRestore`. `TestRestoreOfABackupWithADamagedRegistryFile` restores a backup that has a registry file in `damaged`.
 - [ ] 3.5 Read all parts in the end step of a restore before its first write, and give the text for a restored database. Removal and denial entry test: `TestPartChangedAfterTheSwap` on both stores.
 - [ ] 3.6 Pin the exact bytes of the manifest, and refuse an unknown member. Check: `TestPinCoversEachByteOfTheManifest` and `TestManifestRefusesAnUnknownMember`.
-- [ ] 3.7 Name the SHA-256 of the manifest in the audit entries of a restore, for issue #5854. Check: `TestRestoreAuditNamesTheManifest` on both stores, for the end, the failure before the swap and the failure after it.
+- [ ] 3.7 Write the audit entry with the SHA-256 in the stage step, and name the SHA-256 in the end and failure entries, for issue #5854. Check: `TestRestoreAuditNamesTheManifest` on both stores, for a success, a failure inside the stage step, a failure after the swap, a manifest that cannot be read, and a stage step that runs two times.
 - [ ] 3.8 Refuse more than `MaxUnverifiedKeys` in the reader, and delete `recordUnverifiedOverLimit`. Check: `TestReaderRefusesTooManyUnverifiedKeys`.
-- [ ] 3.9 Give numbers in the answers of `internal/api/server/backups.go` and `internal/api/server/restores.go`, and regenerate the API description. Check: `TestGetBackupHasNoBlobList` and `make clients-check`.
+- [ ] 3.9 Give numbers in the answers of `internal/api/server/backups.go` and `internal/api/server/restores.go`, and regenerate the API description. The description says that `blobCount` does not include the damaged blobs. Check: `TestGetBackupHasNoBlobList` and `make clients-check`.
 - [ ] 3.10 The console accepts the two forms of the answer, in its own repository, before this pull request merges. Check: the e2e run of the console on a server with each form.
 - [ ] 3.11 Read the numbers in `internal/cli/client/backup.go` and `internal/cli/client/restore.go`. Check: the output tests keep their text.
 - [ ] 3.12 Add the parts to the model in `internal/servertest/roundtrips_test.go`. Check: `TestRoundTripsOfBackup` and `TestRoundTripsOfRestore`.
-- [ ] 3.13 Update "Layout of a backup" in, and add the limit of 10 million blobs with its error and its command to, `docs/guides/backup-restore-upgrade.md`. Check: `make docs-lint`.
+- [ ] 3.13 Update "Layout of a backup" in, and add the limit of 10 million blobs with its error, its command and the memory near it to, `docs/guides/backup-restore-upgrade.md`. Check: `make docs-lint`.
 - [ ] 3.14 Add an e2e step that changes one byte of a part, runs `opendustpan backup check`, and gets the refusal. Check: `make e2e`.
 
 ## 4. Finish

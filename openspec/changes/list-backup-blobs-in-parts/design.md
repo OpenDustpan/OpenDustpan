@@ -12,12 +12,12 @@ This does not find a list that is too long before the copy, because the parts ex
 
 The reader has one form for the bytes. `parseManifest` and `decodePart` encode the decoded value again and compare the bytes with the input. This is where the strict decode is: `Manifest` has its own `UnmarshalJSON`, which calls `json.Unmarshal`, so `DisallowUnknownFields` on a decoder outside it has no effect. The comparison refuses an unknown member, a member that is there two times, a member name in other case, and other white space. The check of the format number comes before it, so a manifest of another format keeps its own error.
 
-`checkLists(ctx, target, manifest)` reads each part of the three lists one time and checks all rules, also the rules between the lists. It returns the unexported type `checkedLists`, and only it makes one. The end step of a backup, `Check`, and the stage step of a restore call it. A check-only restore runs the stage step. The other steps get their pages from a `checkedLists` or from the pinned manifest, and compare the SHA-256 of each part again.
+`checkLists(ctx, target, manifest)` reads each part of the three lists one time and checks all rules, also the rules between the lists. It returns the unexported type `checkedLists`, and only it makes one. The end step of a backup, `Check`, the stage step of a restore, and the SDK function `CheckRestore` (`pkg/backup/staging.go`) call it. A check-only restore runs the stage step. The other steps get their pages from a `checkedLists` or from the pinned manifest, and compare the SHA-256 of each part again.
 
 `checkLists` checks these rules between the lists:
 
 - A key is in one of `blobs`, `damaged` and `unverified` only, as `damagedOnce` checks now.
-- Each registry file has its blob in `blobs`, with the same size and the same SHA-256.
+- Each registry file has its blob in `blobs`, with the same size and the same SHA-256, or in `damaged`, with the same size. The backup before a restore records a lost file as damaged. A restore of that backup leaves the file out and names it in `notHeld`. On main, such a backup stops (issue #5878).
 
 ## The objects of a backup
 
@@ -92,7 +92,7 @@ Measured on 2026-12-22 with a small Go program that appends 1,000,000 references
 | As on main | 134 MB | 1.3 GB |
 | With the SHA-256 | 164 MB | 1.6 GB |
 
-The program had 432 MB of heap from the system at the end, because a slice grows by copies. So the peak of a backup can be 2 to 3 times the live heap. Task 3.1 measures a backup of 450,000 blobs and writes the number into the guide.
+The program had 432 MB of heap from the system at the end, because a slice grows by copies. So the peak of a backup can be 2 to 3 times the live heap: 3 to 5 GB at 10 million blobs, by calculation. The list of the damaged blobs adds to it. A server with 4 GB of memory can stop below the limit. Task 3.1 measures a backup of 450,000 blobs and writes the number into the guide.
 
 A restore on main accepts more than 10,000 unverified keys and writes an audit event, for manifests of an earlier version. No such version has a tag, and format 4 refuses its manifests. So the reader refuses more than 10,000, and `recordUnverifiedOverLimit` goes away.
 
@@ -104,10 +104,10 @@ A backup has no authentication. A person who writes to the target can make a par
 | --- | --- | --- |
 | Manifest | A size of a part of 0, of -1 and above 8 MiB. 0 entries, 10,001 entries. A part that is not the last one with fewer than 10,000 entries. 1,001 parts. A SHA-256 that is not 64 lowercase hex characters. A list that is missing or null. An unknown member. A sum of entries that does not match the count. A sum that goes above the largest int64. A member two times. White space that the writer does not write | `ErrCorrupt`, before any part is read |
 | Part bytes | A missing part, a cut part, one more byte, one changed byte, two parts in each other's place, a part of another backup, a target that sends bytes with no end | `ErrCorrupt`, and at most the size and one byte are read |
-| Part entries, with a hash that fits | A key two times, in one part and in two parts. Keys that are not in order. A key outside `namespaces/`. An unknown member. A negative size. An empty line. A line with two values. A `bytes` value of the list that is not the sum of the sizes, and sizes whose sum goes above the largest int64 |
+| Part entries, with a hash that fits | A key two times, in one part and in two parts. Keys that are not in order. A key outside `namespaces/`. An unknown member. A negative size. An empty line. A line with two values. A `bytes` value of the list that is not the sum of the sizes, and sizes whose sum goes above the largest int64 | `ErrCorrupt` |
 | Damaged part | The cases of the blob part. An unknown state. A reason that does not fit the state. A key that is also in `blobs` or in `unverified` | `ErrCorrupt` |
-| Registry part | The cases of the blob part. The same SHA-256 two times in one namespace. The namespaces not in order. A file with no blob in `blobs`, or with another size. A size above the limit of a file or of a namespace | `ErrCorrupt` |
-| Blob bytes | Bytes with the size and the MD5 of the entry and another SHA-256 | `ErrCorrupt`, and no write to the live store | `ErrCorrupt` |
+| Registry part | The cases of the blob part. The same SHA-256 two times in one namespace. The namespaces not in order. A file with no blob in `blobs` or `damaged`, or with another size. A size above the limit of a file or of a namespace | `ErrCorrupt` |
+| Blob bytes | Bytes with the size and the MD5 of the entry and another SHA-256 | `ErrCorrupt`, and no write to the live store |
 | Restore | Each case above, for each of the three lists | The restore fails in the stage step. The live data does not change and maintenance mode does not start |
 | Change after the check | A part that changes between the check step and the copy | The copy step stops, and writes no live blob from that part |
 
@@ -164,9 +164,21 @@ func CompareBlobs(ctx context.Context, staged []BlobRef, want BlobPages) error
 
 New sentinel: `ErrListTooLong`. A `*ListTooLongError` matches it and has `List` and `Limit`. It has no number of entries, because the collector stops at the limit. The code of the failed backup is `backup.list-too-long`, with the arguments `list` and `limit`. The text is: "The installation has more than <limit> entries for the list "<list>" of a backup. The backup copied no blob. Delete old history with the retention settings, then run opendustpan backup again."
 
-The object text of the audit entries of a restore gets ` manifest sha256:<64 lowercase hex>` in each entry that the server writes after the stage step: the end, the failure after the swap, and the failure before the swap. The entry of the accepted start does not have it, because the server did not read the manifest then. ADR 460 changes ADR 212 decision 5 for this.
+The audit entries of a restore, on the object text that they have now:
+
+| Entry | Written by | Manifest |
+| --- | --- | --- |
+| The accepted request (`requested`) | The API handler, as now | None. The handler reads the manifest for the check of the kind, but the restore did not pin it |
+| `restore <id> of backup <id> started, manifest sha256:<64 lowercase hex>` (new) | The stage step, right after the pin and before any other check, into the live log | Yes |
+| The end entry and the failure entry | As now | ` manifest sha256:<64 lowercase hex>`, or ` manifest not read` when the restore pinned none |
+
+The stage step writes the new entry with a direct append to the live log. An event of `RecordRestoreEvent` reaches the log only at the end of the restore. When the append fails, the step fails and tries again: no restore goes on without this entry. A step that runs again writes the entry again. This repeat is accepted. Two entries of one restore with two SHA-256 values show that the manifest changed between the tries.
+
+A restore that refuses a manifest or a part ends with a failure entry with the outcome `denied` and the code `backup.corrupt` as its reason. On main the outcome is `failure`. The outcome `failure` stays for an error that is not a refusal, for example a target that does not answer.
 
 The API: `manifest` in the answers of `GET /api/dustpan/v1/backups/{id}` and `GET /api/dustpan/v1/restores/{id}` becomes its own type. The paths, the actions and the status codes do not change. The names in the table are fixed: the console uses them.
+
+`blobCount` and `blobBytes` do not include the damaged blobs, because the backup holds no copy of them. The API description says this.
 
 | Member | Before | After |
 | --- | --- | --- |
