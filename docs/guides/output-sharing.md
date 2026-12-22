@@ -153,6 +153,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 | --- | --- |
 | 403 | Check the rule and the starter's `unit:read-outputs` grant on the producer. Repeat the outputs request after the change. |
 | 404 | Check the producer ID with `GET /api/dustpan/v1/namespaces/acme/units`. A job cannot distinguish a hidden producer from a missing one. |
+| 409 | A new state of the workspace came in while the server read the outputs. Send the request again. A route of the TFE-compatible API answers 403 in this case. |
 | 429 | The job token reached its limit on repeated refusals. Wait for the window to end before you retry. |
 | 500 | If the server cannot write the audit entry, the job gets no outputs. Check the audit store before you retry. |
 

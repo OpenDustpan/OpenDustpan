@@ -3979,6 +3979,7 @@ func (pkg/outputshare.AttachmentRef).IsZero() bool
 func (pkg/outputshare.AttachmentRef).Validate() error
 func (pkg/outputshare.Consumer).String() string
 func (pkg/outputshare.Consumer).Validate() error
+func (pkg/outputshare.Decision).Limited() bool
 func (pkg/outputshare.Decision).Shared() iter.Seq2[string, []pkg/outputshare.ID]
 func (pkg/outputshare.Decision).Shares(name string) bool
 func (pkg/outputshare.Default).Validate() error
