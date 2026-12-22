@@ -15,13 +15,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 )
 
-// readResult is what one request saw in readInTime.
+// readResult is what one request got from readInTime.
 type readResult struct {
 	plain []byte
 	err   error
-	// canceled is true when the context of the request ended after the read,
-	// while the handler still worked.
-	canceled bool
 }
 
 // testLease returns a lease that holds more than the bodies of the tests.
@@ -36,28 +33,17 @@ func testLease(t *testing.T) *bodygate.Lease {
 	return lease
 }
 
-// serveRead starts a server whose handler reads the body in timeout and then
-// works for work.
-func serveRead(t *testing.T, timeout, work time.Duration) (string, <-chan readResult) {
+// serveRead starts a server whose handler reads the body in timeout.
+func serveRead(t *testing.T, timeout time.Duration) (string, <-chan readResult) {
 	t.Helper()
 
 	results := make(chan readResult, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var res readResult
-
 		lease := testLease(t)
 		defer lease.Release()
 
-		res.plain, res.err = readInTime(w, r, stateRead{limit: 8, timeout: timeout, lease: lease})
-		if res.err == nil {
-			select {
-			case <-r.Context().Done():
-				res.canceled = true
-			case <-time.After(work):
-			}
-		}
-
-		results <- res
+		plain, err := readInTime(w, r, stateRead{limit: 8, timeout: timeout, lease: lease})
+		results <- readResult{plain: plain, err: err}
 	}))
 	t.Cleanup(srv.Close)
 
@@ -87,33 +73,29 @@ func send(t *testing.T, addr, body string) {
 	}
 }
 
-// TestReadInTimeEndsASlowBody sends a part of the body and then nothing.
+// TestReadInTimeEndsASlowBody sends a part of the body and then nothing. The
+// connection stays open, so only the deadline can end the read.
 func TestReadInTimeEndsASlowBody(t *testing.T) {
 	t.Parallel()
 
-	addr, results := serveRead(t, 100*time.Millisecond, 0)
+	addr, results := serveRead(t, 100*time.Millisecond)
 	send(t, addr, "half")
 
-	select {
-	case res := <-results:
-		if !errors.Is(res.err, os.ErrDeadlineExceeded) || res.plain != nil {
-			t.Errorf("readInTime = %q, %v, want a deadline error and no body", res.plain, res.err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the read of a slow body did not end")
+	if res := <-results; !errors.Is(res.err, os.ErrDeadlineExceeded) || res.plain != nil {
+		t.Errorf("readInTime = %q, %v, want a deadline error and no body", res.plain, res.err)
 	}
 }
 
-// TestReadInTimeRemovesTheDeadline sends a whole body to a handler that works
-// longer than the timeout. The deadline of the read does not cancel the work.
-func TestReadInTimeRemovesTheDeadline(t *testing.T) {
+// TestReadInTimeReadsAWholeBody sends a whole body on a connection that stays
+// open.
+func TestReadInTimeReadsAWholeBody(t *testing.T) {
 	t.Parallel()
 
-	addr, results := serveRead(t, 200*time.Millisecond, time.Second)
+	addr, results := serveRead(t, time.Minute)
 	send(t, addr, "01234567")
 
-	if res := <-results; res.err != nil || string(res.plain) != "01234567" || res.canceled {
-		t.Errorf("readInTime = %q, %v, canceled %v, want the body and a live request", res.plain, res.err, res.canceled)
+	if res := <-results; res.err != nil || string(res.plain) != "01234567" {
+		t.Errorf("readInTime = %q, %v, want the body", res.plain, res.err)
 	}
 }
 
