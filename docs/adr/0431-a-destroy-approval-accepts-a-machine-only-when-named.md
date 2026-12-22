@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-12-19. Records a decision of the project owner of 19 December 2026 on question 6 of [RFC 134](../rfc/0134-machine-approvers-for-job-approvals.md).
 
+Changed by:
+
+- ADR 435 extends decision 2: the list, the conditions and the marks of a machine approval.
+
 Changes:
 
 - Changes ADR 385 decision 2: with `freshAuthEnabled` off, an access token approves a `destroy` only when the approval requirement names its principal by stable ID. The sentence "an access token that holds the grant may approve a `destroy`" does not apply now.
