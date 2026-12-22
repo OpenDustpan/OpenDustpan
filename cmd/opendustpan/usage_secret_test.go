@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"flag"
+	"io"
 	"strings"
 	"testing"
 
@@ -65,5 +67,33 @@ func TestUsageTextNamesTheDatabaseFlag(t *testing.T) {
 		if args[0] != "dev" && !strings.Contains(outputOf(t, args), "  -database string") {
 			t.Errorf("run %v does not print the flag -database", args)
 		}
+	}
+}
+
+// TestEachUsageFunctionHidesAValue gives each usage function a flag that
+// another registration gave the value of its variable as its default.
+func TestEachUsageFunctionHidesAValue(t *testing.T) {
+	t.Parallel()
+
+	const canary = "canary-7f3a"
+
+	for name, setUsage := range map[string]func(*flag.FlagSet, io.Writer){
+		"serve": setServeUsage, "dev": setDevUsage, "host": setHostUsage,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+
+			fs := flag.NewFlagSet(name, flag.ContinueOnError)
+			fs.SetOutput(&out)
+			fs.String("database", canary, "the database URL")
+			setUsage(fs, &out)
+			fs.Usage()
+
+			if got := out.String(); strings.Contains(got, canary) || !strings.Contains(got, "  -database string") {
+				t.Errorf("usage text = %q, want the flag with no value", got)
+			}
+		})
 	}
 }

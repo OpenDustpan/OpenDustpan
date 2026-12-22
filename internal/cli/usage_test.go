@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"flag"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -98,5 +99,28 @@ func TestUsageTextShowsTheDeclaredDefault(t *testing.T) {
 	if !strings.Contains(got, listen.Default) || strings.Contains(got, "10.0.0.1") ||
 		strings.Contains(got, "(default true)") {
 		t.Errorf("usage text = %q, want the declared default %q", got, listen.Default)
+	}
+}
+
+// TestANumberFlagHidesTheValueOfItsVariable uses a number, because a number
+// flag shows -1 for any other text.
+func TestANumberFlagHidesTheValueOfItsVariable(t *testing.T) {
+	const number = 7315529
+
+	cache := cli.ByFlag("blob-cache-bytes")
+	t.Setenv(cache.Env, strconv.Itoa(number))
+
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+
+	var value int64
+
+	cache.Int64(fs, &value)
+
+	if value != number {
+		t.Fatalf("the flag reads %d, want the value of the variable", value)
+	}
+
+	if got := usageOf(fs, fs.PrintDefaults); strings.Contains(got, strconv.Itoa(number)) {
+		t.Errorf("usage text = %q, want no value of the variable", got)
 	}
 }

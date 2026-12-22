@@ -222,15 +222,8 @@ func ByFile(key string) *Setting {
 // the flag. The flag package puts the value of the variable there, and that
 // value can hold a password. A usage text goes to the log of a container.
 func showDeclaredDefault(fs *flag.FlagSet, s *Setting) {
-	f := fs.Lookup(s.Flag)
-	if f == nil {
-		return
-	}
-
-	f.DefValue = s.Default
-
-	if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
-		f.DefValue = "false"
+	if f := fs.Lookup(s.Flag); f != nil {
+		f.DefValue = s.Default
 	}
 }
 
