@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/textbody"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -82,6 +83,10 @@ func (h *Handler) revealPlan(w http.ResponseWriter, r *http.Request, p identity.
 
 		return
 	}
+
+	// Do not reuse the groups and the roles that the first check read.
+	ctx = access.WithoutRequestCache(ctx)
+	r = r.WithContext(ctx)
 
 	// Defense in depth: the route wrapper checks the actions before the body.
 	// The second check stays so that a body that ends late does not outlive a
