@@ -112,8 +112,8 @@ A person with no factor may have no fresh step to give. This person can send an
 enrollment code in place of it: see the
 [Enrollment codes API](enrollment-codes-api.md).
 
-The begin then needs no fresh step and no code. The finish needs the
-code. The server takes the code only after the response of the browser passed each
+The `begin` route then needs no fresh step and no code. The `finish` route needs
+the code. The server takes the code only after the response of the browser passed each
 check, so a response that is not valid costs no code. When the store then refuses
 the passkey, for example because the credential is registered already, the code
 is used and the person needs a new one. A wrong code answers 403 with
