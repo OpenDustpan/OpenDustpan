@@ -6,12 +6,12 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/planread"
-	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/internal/plansummary"
 )
 
 // newChange returns a change with an address and a kind.
-func newChange(address string, kind changeorder.ChangeKind) changeorder.ResourceChange {
-	var c changeorder.ResourceChange
+func newChange(address string, kind plansummary.ChangeKind) plansummary.ResourceChange {
+	var c plansummary.ResourceChange
 
 	c.Address, c.Kind = address, kind
 
@@ -23,12 +23,12 @@ func TestSummaryPutsAttentionFirst(t *testing.T) {
 
 	var s planread.Summary
 
-	moved := newChange("d", changeorder.ChangeUpdate)
+	moved := newChange("d", plansummary.ChangeUpdate)
 	moved.MovedFrom = "c"
 
-	for _, c := range []changeorder.ResourceChange{
-		newChange("a", changeorder.ChangeCreate), newChange("b", changeorder.ChangeDelete),
-		newChange("c", changeorder.ChangeUpdate), moved, newChange("e", changeorder.ChangeUnknown),
+	for _, c := range []plansummary.ResourceChange{
+		newChange("a", plansummary.ChangeCreate), newChange("b", plansummary.ChangeDelete),
+		newChange("c", plansummary.ChangeUpdate), moved, newChange("e", plansummary.ChangeUnknown),
 	} {
 		if err := s.Add(c, planread.Compare(planread.Absent(), planread.Unknown(1))); err != nil {
 			t.Fatalf("Add: %v", err)
@@ -56,44 +56,44 @@ func TestSummaryLimits(t *testing.T) {
 
 	var none planread.Values
 
-	long := newChange("a", changeorder.ChangeMove)
+	long := newChange("a", plansummary.ChangeMove)
 	long.MovedFrom = strings.Repeat("x", 4097)
 
-	for name, c := range map[string]changeorder.ResourceChange{
-		"no address":              newChange("", changeorder.ChangeCreate),
-		"a long address":          newChange(strings.Repeat("x", 4097), changeorder.ChangeCreate),
+	for name, c := range map[string]plansummary.ResourceChange{
+		"no address":              newChange("", plansummary.ChangeCreate),
+		"a long address":          newChange(strings.Repeat("x", 4097), plansummary.ChangeCreate),
 		"a long previous address": long,
 	} {
 		var s planread.Summary
 
-		if err := s.Add(c, none); !errors.Is(err, changeorder.ErrPlanFormat) || len(s.Changes()) != 0 {
+		if err := s.Add(c, none); !errors.Is(err, plansummary.ErrPlanFormat) || len(s.Changes()) != 0 {
 			t.Errorf("%s: Add = %v; want a format error", name, err)
 		}
 	}
 
 	var changes, values planread.Summary
 
-	for range changeorder.MaxSummaryChanges {
-		if err := changes.Add(newChange("a", changeorder.ChangeCreate), none); err != nil {
+	for range plansummary.MaxSummaryChanges {
+		if err := changes.Add(newChange("a", plansummary.ChangeCreate), none); err != nil {
 			t.Fatalf("Add below the limit: %v", err)
 		}
 	}
 
-	err := changes.Add(newChange("a", changeorder.ChangeCreate), none)
-	if !errors.Is(err, changeorder.ErrPlanTooLarge) {
+	err := changes.Add(newChange("a", plansummary.ChangeCreate), none)
+	if !errors.Is(err, plansummary.ErrPlanTooLarge) {
 		t.Errorf("Add above the limit of changes = %v; want too large", err)
 	}
 
 	full := none
-	full.List = make([]changeorder.ValueChange, planread.MaxListed)
+	full.List = make([]plansummary.ValueChange, planread.MaxListed)
 
-	if err := values.Add(newChange("a", changeorder.ChangeCreate), full); err != nil {
+	if err := values.Add(newChange("a", plansummary.ChangeCreate), full); err != nil {
 		t.Errorf("Add at the limit of values = %v", err)
 	}
 
 	full.List = full.List[:1]
 
-	if err := values.Add(newChange("a", changeorder.ChangeCreate), full); !errors.Is(err, changeorder.ErrPlanTooLarge) {
+	if err := values.Add(newChange("a", plansummary.ChangeCreate), full); !errors.Is(err, plansummary.ErrPlanTooLarge) {
 		t.Errorf("Add above the limit of values = %v; want too large", err)
 	}
 }
@@ -104,22 +104,22 @@ func TestSummaryLimitsItsBytes(t *testing.T) {
 	t.Parallel()
 
 	values := planread.Values{
-		List:    make([]changeorder.ValueChange, planread.MaxValues),
+		List:    make([]plansummary.ValueChange, planread.MaxValues),
 		Differs: true,
 		Unknown: 0,
 		Omitted: 0,
 	}
 	for i := range values.List {
-		values.List[i] = changeorder.ValueChange{
-			Path: strings.Repeat("p", 1000), Before: changeorder.AbsentValue(), After: changeorder.AbsentValue(),
+		values.List[i] = plansummary.ValueChange{
+			Path: strings.Repeat("p", 1000), Before: plansummary.AbsentValue(), After: plansummary.AbsentValue(),
 		}
 	}
 
 	var summary planread.Summary
 
 	for i := range 1000 {
-		err := summary.Add(newChange("r.a", changeorder.ChangeUpdate), values)
-		if errors.Is(err, changeorder.ErrPlanTooLarge) {
+		err := summary.Add(newChange("r.a", plansummary.ChangeUpdate), values)
+		if errors.Is(err, plansummary.ErrPlanTooLarge) {
 			if i < 300 {
 				t.Errorf("the limit is at %d changes, want more than 300", i)
 			}

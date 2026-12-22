@@ -1145,7 +1145,7 @@ The plan that one plan phase of a job keeps, with an ID that has the prefix `pln
 _Avoid_: Plan file (that is the `plan-apply` part for OpenTofu), preview, saved plan
 
 **Plan summary**:
-The readable form of one stored plan, in the same words for each tool (`changeorder.UnitSummary`). It lists each resource change with its kind and the values that change, and never the plan document of the tool. A `changeorder.PlanReader` makes it and masks each value that the tool marks as sensitive, and each value that it cannot classify. A `changeorder.PlanRevealer` makes the same summary with the values unmasked.
+The readable form of one stored plan, in the same words for each tool (`plansummary.UnitSummary`). It lists each resource change with its kind and the values that change, and never the plan document of the tool. A `plansummary.PlanReader` makes it and masks each value that the tool marks as sensitive, and each value that it cannot classify. A `plansummary.PlanRevealer` makes the same summary with the values unmasked.
 _Avoid_: Plan (alone), diff, raw plan
 
 **Plan reserve**:
