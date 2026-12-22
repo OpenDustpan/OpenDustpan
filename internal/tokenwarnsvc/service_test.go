@@ -1,6 +1,7 @@
 package tokenwarnsvc_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -47,6 +48,9 @@ type source struct {
 	asked   namespace.Name
 	// twice lists the token two times.
 	twice bool
+	// once makes fail and homeErr end after the first token.
+	once bool
+	logs *bytes.Buffer
 }
 
 const subject = "housekeeping:token-sweep"
@@ -88,6 +92,7 @@ func fixture() *source {
 	f.current.CreatedAt, f.current.ExpiresAt = f.now.Add(-day), f.now.Add(13*day)
 	f.current.Kind, f.current.CreatedBy = accesstoken.KindPersonal, "maker-canary"
 	f.listed = f.current
+	f.logs = new(bytes.Buffer)
 	f.allow, f.authErr = -1, identity.ErrDenied
 
 	return &f
@@ -112,6 +117,10 @@ func (f *source) List(_ context.Context, req accesstoken.PageRequest) (accesstok
 }
 
 func (f *source) Get(_ context.Context, id string) (accesstoken.Token, error) {
+	if f.once && f.gets == 1 {
+		f.fail, f.homeErr = "", nil
+	}
+
 	f.gets++
 	if f.fail == "removed" {
 		return f.current, accesstoken.ErrNotFound
@@ -209,7 +218,7 @@ func (f *source) config() tokenwarnsvc.Config {
 	purpose, _ := principal.HousekeepingPurposeNamed("token-sweep")
 
 	return tokenwarnsvc.Config{
-		Tokens: f, Owners: f, Namespaces: f, Outbox: f, Logger: slog.New(slog.DiscardHandler),
+		Tokens: f, Owners: f, Namespaces: f, Outbox: f, Logger: slog.New(slog.NewTextHandler(f.logs, nil)),
 		Principal: principal.Housekeeping(purpose), Authorizer: f, Audit: f,
 		Now: func() time.Time { return f.now },
 	}

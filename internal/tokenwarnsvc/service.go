@@ -121,16 +121,16 @@ func (s *Service) Run(ctx context.Context) (int, error) {
 
 		for i := range page.Items {
 			added, warnErr := s.warn(ctx, &page.Items[i])
-			if errors.Is(warnErr, errHome) {
-				// One namespace that takes no warning must not stop the
-				// warnings of the others. The run still fails at its end.
-				failed = errHome
-
-				continue
+			if warnErr != nil && stops(ctx, warnErr) {
+				return count, warnErr
 			}
 
 			if warnErr != nil {
-				return count, warnErr
+				// One token or namespace that fails must not stop the warnings
+				// of the others. The run still fails at its end.
+				failed = warnErr
+
+				continue
 			}
 
 			count += added
@@ -142,6 +142,13 @@ func (s *Service) Run(ctx context.Context) (int, error) {
 
 		req.Cursor = page.NextCursor
 	}
+}
+
+// stops reports whether err ends the run at once: no later token of the run can
+// get a warning after a denial, in the maintenance mode or when the context of
+// the run is done.
+func stops(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, identity.ErrDenied) || errors.Is(err, maintenance.ErrInMaintenance)
 }
 
 // Defense in depth: the expiring filter alone cannot establish that the
@@ -198,6 +205,14 @@ func (s *Service) warn(ctx context.Context, listed *accesstoken.Token) (int, err
 		return 0, nil
 	}
 
+	// A service token that already had this level when a person or a pipeline
+	// made it is short on purpose, for example for one run. A warning about it
+	// tells nobody anything new.
+	if current.Kind == accesstoken.KindService &&
+		accesstoken.WarningFor(current.ExpiresAt, current.CreatedAt) == level {
+		return 0, nil
+	}
+
 	n := warning(&current, level, now)
 	if current.Kind == accesstoken.KindService {
 		n = serviceWarning(n, &owner, &home)
@@ -249,12 +264,25 @@ func (s *Service) home(ctx context.Context, owner *principal.Principal) (namespa
 
 	switch {
 	case errors.Is(err, namespace.ErrNotFound), errors.Is(err, namespace.ErrNotHome):
+		s.cfg.Logger.InfoContext(ctx, "Skipped a token warning for a namespace that this installation does not write.",
+			slog.String("namespace", owner.Namespace.String()))
+
 		return none, false, nil
 	case err != nil || ns.Name != owner.Namespace || ns.ID == "":
+		s.logFailed(ctx, owner.Namespace, "read")
+
 		return none, false, errHome
 	default:
 		return ns, true, nil
 	}
+}
+
+// logFailed names the namespace that took no warning and the step that failed,
+// so that an operator can find it. It leaves out the error, which can contain
+// data of a row.
+func (s *Service) logFailed(ctx context.Context, name namespace.Name, step string) {
+	s.cfg.Logger.WarnContext(ctx, "A namespace took no token warning. The next run tries again.",
+		slog.String("namespace", name.String()), slog.String("step", step))
 }
 
 func (s *Service) appendWarning(ctx context.Context, fence namespace.Fence, n notify.Notification) (int, error) {
@@ -271,6 +299,8 @@ func (s *Service) appendWarning(ctx context.Context, fence namespace.Fence, n no
 		}
 
 		if !n.Scope.IsServer() {
+			s.logFailed(ctx, n.Scope.Name(), "append")
+
 			return 0, errHome
 		}
 

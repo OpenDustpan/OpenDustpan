@@ -32,18 +32,18 @@ var (
 )
 
 // SeedServiceToken stores an access token of the service principal principalID
-// that expires after life, with the ID id and the name name. It returns the
+// that somebody made 60 days ago and that expires after left, with the ID id and the name name. It returns the
 // digest that the store keeps. A create through the API needs a fresh sign-in,
 // which the server with its own listener does not have, so this is a direct
 // store write. Nobody knows a secret of the token.
 func (e *Env) SeedServiceToken(
-	ctx context.Context, tb testing.TB, principalID, id, name string, life time.Duration,
+	ctx context.Context, tb testing.TB, principalID, id, name string, left time.Duration,
 ) string {
 	tb.Helper()
 
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	tok := accesstoken.Token{ //nolint:exhaustruct // The zero times and the empty lists are an active token.
-		CreatedAt: at, ExpiresAt: at.Add(life), ID: id, PrincipalID: principalID, Name: name,
+		CreatedAt: at.AddDate(0, 0, -60), ExpiresAt: at.Add(left), ID: id, PrincipalID: principalID, Name: name,
 		Kind: accesstoken.KindService, CreatedBy: "e2e-token-seed", MakerID: MemberPrincipalID,
 	}
 	digest := accesstoken.Digest(sha256.Sum256([]byte(tb.Name() + id)))

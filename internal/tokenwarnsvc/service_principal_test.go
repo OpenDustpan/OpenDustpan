@@ -1,10 +1,12 @@
 package tokenwarnsvc_test
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -18,7 +20,7 @@ var errHomeRead = errors.New("private-canary of the namespace store")
 func serviceFixture() *source {
 	f := fixture()
 	f.owner.Kind, f.owner.Namespace, f.owner.Subject = principal.KindService, "shop", "svc:shop/deploy"
-	f.current.Kind = accesstoken.KindService
+	f.current.Kind, f.current.CreatedAt = accesstoken.KindService, f.now.Add(-30*day)
 	f.listed = f.current
 	f.home.ID, f.home.Name, f.home.FailoverVersion = "ns-shop-1", "shop", 4
 
@@ -114,6 +116,10 @@ func TestServiceTokenWarningFailure(t *testing.T) {
 			if f.reads != 2 {
 				t.Fatalf("the run read %d owners, want both", f.reads)
 			}
+
+			if logs := f.logs.String(); !strings.Contains(logs, "namespace=shop") || strings.Contains(logs, "canary") {
+				t.Fatalf("logs = %s, want the namespace and no error text", logs)
+			}
 		})
 	}
 }
@@ -136,5 +142,73 @@ func TestServiceTokenWarningHoldsNoSecret(t *testing.T) {
 		if strings.Contains(v, "canary") {
 			t.Errorf("attribute %s holds a secret prefix", k)
 		}
+	}
+}
+
+// TestTokenWarningAfterAFailure proves that a failure of one token does not
+// stop the warning of the next one, and that the run still fails.
+func TestTokenWarningAfterAFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, fail := range []string{"get", "owner", "append", "namespace"} {
+		t.Run(fail, func(t *testing.T) {
+			t.Parallel()
+
+			f := serviceFixture()
+			f.twice, f.once, f.fail = true, true, fail
+
+			if fail == "namespace" {
+				f.homeErr = errHomeRead
+			}
+
+			if count, err := f.service(t).Run(t.Context()); count != 1 || err == nil || len(f.rows) != 1 {
+				t.Fatalf("Run = %d, %v with %d rows, want one warning and an error", count, err, len(f.rows))
+			}
+		})
+	}
+}
+
+// TestTokenWarningStopsWhenCanceled proves that a run with a done context does
+// not read the next token.
+func TestTokenWarningStopsWhenCanceled(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	f := serviceFixture()
+	f.twice, f.fail = true, "get"
+
+	if _, err := f.service(t).Run(ctx); err == nil || f.gets != 1 {
+		t.Fatalf("Run = %v after %d reads, want an error after one", err, f.gets)
+	}
+}
+
+// TestShortServiceTokenWarning proves that a service token gives no warning for
+// a level that it had when it was made, and still gives the next level.
+func TestShortServiceTokenWarning(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		age, left time.Duration
+		want      int
+	}{
+		"8 hours, for one run":       {time.Hour, 7 * time.Hour, 0},
+		"10 days, 8 days left":       {2 * day, 8 * day, 0},
+		"10 days, 2 days left":       {8 * day, 2 * day, 1},
+		"30 days, 8 days left":       {22 * day, 8 * day, 1},
+		"3 days, the shortest level": {day, 2 * day, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := serviceFixture()
+			f.current.CreatedAt, f.current.ExpiresAt = f.now.Add(-tc.age), f.now.Add(tc.left)
+			f.listed = f.current
+
+			if count, err := f.service(t).Run(t.Context()); count != tc.want || err != nil {
+				t.Fatalf("Run = %d, %v, want %d", count, err, tc.want)
+			}
+		})
 	}
 }
