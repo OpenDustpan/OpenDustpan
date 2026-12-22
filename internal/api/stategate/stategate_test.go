@@ -400,6 +400,36 @@ func TestAdmitAnswersAStoreFaultAsUnavailable(t *testing.T) {
 	}
 }
 
+// TestAdmitNamesTheRefusalWhenTheRecordFails checks a denial of the gates
+// whose decision record fails with an error that is no outage. The write stays
+// refused as a guard that could not decide, and the one audit entry names the
+// denial.
+func TestAdmitNamesTheRefusalWhenTheRecordFails(t *testing.T) {
+	t.Parallel()
+
+	for _, failure := range []error{namespace.ErrFenced, errors.New("disk full")} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			t.Parallel()
+
+			guard := &fakeGuard{
+				mu: sync.Mutex{}, decision: decision(gate.ResultAllow, ""), err: unrecorded(gate.ErrDenied, failure), got: nil,
+			}
+			rec := &recorder{mu: sync.Mutex{}, reasons: nil}
+
+			out := newAdmitter(t, guard).Admit(t.Context(), write(t, gate.OperationLock, principal("", "")), rec.record)
+
+			if out.Allowed || out.Unavailable != nil || out.Refusal == nil || out.Code != errcode.GateUnavailable {
+				t.Fatalf("outcome = %+v, want a refusal with %q", out, errcode.GateUnavailable)
+			}
+
+			want := []string{"state.write refused with gate.denied" + stategate.UnrecordedText}
+			if got := rec.entries(); !slices.Equal(got, want) {
+				t.Fatalf("audit entries = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // TestAdmitAnswersALostStateReadAsUnavailable sends a write whose state the
 // adapter could not read because the store was lost. The write does not go on,
 // the guard is not asked, and the audit entry names the outage.
