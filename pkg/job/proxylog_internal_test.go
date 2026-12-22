@@ -2,6 +2,7 @@ package job
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -83,7 +84,7 @@ func TestAppendProxyRecordsStopsBeforeTheStore(t *testing.T) {
 		err = r.AppendProxyRecords(t.Context(), c, ProxyAppend{
 			Session: "rps-1", Seq: tt.seq, Batch: batch, MaxChunks: 1, MaxBytes: 1 << 20,
 		})
-		if !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "api.example.com") {
+		if !errors.Is(err, ErrInvalid) || strings.Contains(fmt.Sprint(err), "api.example.com") {
 			t.Errorf("%s: %v, want ErrInvalid with no host", name, err)
 		}
 

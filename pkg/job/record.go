@@ -503,6 +503,13 @@ func openLogOf(j *Job, k StepKey) (*LogRef, error) {
 	return log, nil
 }
 
+// openWithNoLog reports whether the step k of j is open and has no log.
+func openWithNoLog(j *Job, k StepKey) bool {
+	log, err := openLogOf(j, k)
+
+	return err == nil && log == nil
+}
+
 // openLogSlot returns the field that holds the log of the open step k of p, or
 // nil when the step is not open under the claim. The name ProxyLogStep is the
 // proxy log of the claim.
@@ -547,8 +554,13 @@ func CreateLogRecord(j *Job, k StepKey, newLog *LogRef) error {
 		return err
 	}
 
+	slot := openLogSlot(&j.Phases[k.Phase], k)
+	if slot == nil {
+		return fmt.Errorf("%w: step %q is not open under claim %d", ErrInvalid, k.Name, k.Token)
+	}
+
 	log := *newLog
-	*openLogSlot(&j.Phases[k.Phase], k) = &log
+	*slot = &log
 
 	return nil
 }

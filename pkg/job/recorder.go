@@ -213,9 +213,11 @@ type LogExpectation struct {
 }
 
 // CheckedRecorder is a Recorder that ends a step only when the log of the step
-// is the log that the caller expects.
+// is the log that the caller expects. It also stores the records of a job
+// proxy, so a server that records steps never runs a job proxy without them.
 type CheckedRecorder interface {
 	Recorder
+	ProxyRecorder
 	// EndStepChecked is EndStep with a check that comes before the write: when
 	// the log that the chunks made is not the log of want, it returns
 	// ErrConflict and changes nothing, so the step stays open and its log stays
@@ -845,9 +847,8 @@ func (r *DurableRecorder) jobOf(ctx context.Context, c PhaseClaim) (Job, error) 
 // the store. It returns nil when the step has a log or the chunk is not chunk
 // 0: the store then decides.
 func (r *DurableRecorder) newLogVersion(j *Job, c PhaseClaim, step string, seq int) (*NewLog, error) {
-	log, err := openLogOf(j, StepKey{Phase: c.Phase, Token: c.Claim.Token, Name: step})
-	if err != nil || log != nil || seq != 0 {
-		return nil, nil //nolint:nilnil,nilerr // The store decides a chunk that is not a first chunk.
+	if seq != 0 || !openWithNoLog(j, StepKey{Phase: c.Phase, Token: c.Claim.Token, Name: step}) {
+		return nil, nil //nolint:nilnil // The store decides a chunk that is not a first chunk.
 	}
 
 	version := ident.NewID(LogVersionIDPrefix)

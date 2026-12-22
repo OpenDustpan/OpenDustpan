@@ -21,7 +21,7 @@ type RedactionStoreFixture interface {
 	job.RedactionStore
 	namespace.Store
 	secret.ItemKeyIndex
-	RedactionStoreSeeder
+	redactionStoreSeeder
 	// PlanRecord returns the plan id as its row holds it. It fails the test when
 	// the row is missing.
 	PlanRecord(t *testing.T, ns namespace.Name, id string) job.PlanRef
@@ -31,8 +31,8 @@ type RedactionStoreFixture interface {
 	AuditEntries(ctx context.Context, ns namespace.Name) ([]audit.Entry, error)
 }
 
-// RedactionStoreSeeder stores the jobs of the cases.
-type RedactionStoreSeeder interface {
+// redactionStoreSeeder stores the jobs of the cases.
+type redactionStoreSeeder interface {
 	// SeedJob stores the job id of the namespace ns with one step. Its log
 	// versions are versions, oldest first, and the last one is the current
 	// version. Each version gets an item key record, not shredded, with the ID
