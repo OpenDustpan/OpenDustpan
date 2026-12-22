@@ -78,13 +78,36 @@ log or a state write that arrives after the lease expired. Accept the signed
 result until the deadline, if it belongs to the claim that started the step and
 no other runner took the claim. Only the finish path accepts the expired
 session. Each other path still answers `claim-lost`. Decide the result, the
-takeover and the force-unlock in one transaction, so only one of them wins. A
-force-unlock ends the acceptance of a late result, and a late result releases
-only the lock of its own claim. The state lock stays held until the result
-arrives or a person releases it, also after the deadline.
+takeover and the force-unlock in one transaction, so only one of them wins.
 
-The open question in the proposal is not decided: a late result can release the
-lock over an old state when the last state write of the apply was lost.
+A result after the lease never releases the state lock. The apply can have lost its
+last state write, and the server does not always see that loss, because the
+node can be cut off. So the server records the result and keeps the lock until a
+person releases it with the audited force-unlock. The job gets the same alert
+and the same banners as an unknown outcome. It shows the time of the result and each
+refused state write with its time. The server reads these writes from its own
+audit entries, never from a report of the launcher.
+
+A result after the force-unlock changes nothing. The server writes an audit entry
+on the job, "result arrived after the force-unlock", with the outcome that the
+result reported, because the person who released the lock may need it.
+
+Open point for the build: the server has no safe place for a state that it
+refused, so it does not keep that state as evidence.
+
+### The job document
+
+- The value of `state` stays `failed`. A separate field holds the outcome,
+  because a console that does not know a value of `state` shows no job.
+- A field says if the state lock is still held for this outcome, so that the
+  banner can end when a person released it.
+- The document names who canceled the job, and it keeps the reason of a cancel
+  also when the job was running.
+- A code has its own field. It is not text in `reason`, because a person can type the
+  same word there.
+- A job that a restore rolled back has a mark, also when its operation
+  still exists. The restore writes the mark. The change that builds the restore
+  gives its name.
 
 The job of an unknown outcome ended, so it does not hold the unit. The state lock
 stops the next run.

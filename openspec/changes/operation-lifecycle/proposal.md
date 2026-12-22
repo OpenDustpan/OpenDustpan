@@ -55,6 +55,10 @@ Extend the evidence available from runner.Cluster.JobEnded. Construct a private 
   token can still write state under its own lock and release it, until the
   process ends or the grace of the pool ends (ADR 439 decision 12).
 
+- 22 December, in answer to the question about a late result. A signed result
+  that arrives after the lease is recorded, but the lock stays held until a
+  person checks and releases it (ADR 439 decision 16).
+
 ## Impact
 
 Test operation-job and both adapters together with real cancellation and
@@ -88,14 +92,7 @@ The table below gives the answer to each finding. The answers of
 
 ## Open questions
 
-1. **A late result over an old state.** After the lease expires, the server
-   refuses a state write but accepts the signed result. An apply can change
-   the infrastructure, lose its last state write, and then report a result. The
-   lock is then free and the stored state is old. The server does not always
-   see the lost write, because the node can be cut off. Proposed answer: a
-   result after the lease is recorded, but it does not release the state lock. A
-   person releases it. That changes ADR 439 decisions 1 and 16. Decides: the
-   project owner.
+none
 
 The table gives the questions that have an answer.
 
@@ -104,7 +101,7 @@ The table gives the questions that have an answer.
 | 1. "End not confirmed" and an unknown outcome | One outcome, unknown. "End not confirmed" is a reason of it. It applies also when the pod is gone. A signed result that arrived keeps its outcome when the cleanup or the logs fail after it, and the job then shows that its logs are incomplete (ADR 439 decisions 1 to 3). |
 | 2. Node loss during the grace of a cancel | The same limit of 15 minutes and the same outcome (ADR 439 decision 6). |
 | 3. Who deletes the pod | The coordinator deletes the Job in the foreground with the UID of the Job as a precondition. It gets no permission to delete a pod (ADR 439 decision 11). The Job stores the grace of the pool at its start (lead), so a later change of the pool has no effect on a pod that runs. |
-| 4. Tokens and late messages after a node loss | The refusal of a token whose lease expired stays, and it is not a revocation (ADR 439 decision 14). A log or a state write that arrives after the lease expired is refused with a denied audit entry. The signed result is accepted until the stored deadline, if it belongs to the claim that started the step and no other runner took the claim (ADR 439 decision 16). A force-unlock before the result ends that acceptance, because the lock of the claim does not exist then. |
+| 4. Tokens and late messages after a node loss | The refusal of a token whose lease expired stays, and it is not a revocation (ADR 439 decision 14). A log or a state write that arrives after the lease expired is refused with a denied audit entry. The signed result is accepted until the stored deadline, if it belongs to the claim that started the step and no other runner took the claim (ADR 439 decision 16). The server records it, but the state lock stays held until a person checks and releases it (owner, 22 December 2026). A force-unlock before the result ends that acceptance: the result changes nothing and gets an audit entry. |
 | 5. The pod UID and the limits of the helper | This change owns them (lead). The change that creates the pod for a claim records the UID of the Job and of the pod on the claim. The coordinator refuses a Job under the claim name with another owner, another UID, or other values of `parallelism`, `completions` and `backoffLimit`. The design rules 4 to 6 give the limits of the helper and the entry of a refusal outside a session. |
 | 6. The start of the wait | The wait starts when the lease of the claim expires. The server stores the deadline on the job (ADR 439 decision 6). |
 | 7. The authentication of the result | Main has the protocol: the session key of the operation signs the finish request, and the server binds the key to the operation and the claim token. The server accepts one finish. This change adds the recorded pod UID to that binding. |

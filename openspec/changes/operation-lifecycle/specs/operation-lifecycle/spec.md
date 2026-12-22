@@ -94,6 +94,21 @@ The system SHALL report an unknown outcome, keep the state lock and prevent repl
 - **WHEN** the lease expired and the signed result of the claim that started the step arrives before the stored deadline
 - **THEN** the system must accept the result only if no other runner took the claim and no person released the lock, and must refuse each other result with an audit entry with the outcome denied
 
+#### Scenario: Lock after a late result
+
+- **WHEN** the system accepts a result after the lease of the claim expired
+- **THEN** the system must record the result, keep the state lock held until a person releases it with an audited force-unlock, and show the job, the time of the result and each refused state write
+
+#### Scenario: Result after the force-unlock
+
+- **WHEN** a signed result arrives after a person released the lock
+- **THEN** the system must change nothing and write an audit entry on the job with the outcome that the result reported
+
+#### Scenario: Job document of an unknown outcome
+
+- **WHEN** a person reads a job with an unknown outcome
+- **THEN** the document must have the state `failed`, the outcome in its own field, and a field that says if the state lock is still held
+
 #### Scenario: Plan on a lost node
 
 - **WHEN** a node disappears during a plan
