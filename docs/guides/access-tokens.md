@@ -331,7 +331,10 @@ outcome `denied`.
 **This release sends no warning email.** Delivery needs a verified email
 address for the owner, personal routing, an email sender and SMTP relay
 settings. These are unavailable. The server creates no delivery record for
-the warning. Service and exchange tokens get no warning email.
+the warning. Service and exchange tokens get no warning email. A namespace can
+send the warnings about the tokens of its service principals to a webhook or a
+chat channel: see
+[Get told before a service token expires](notification-destinations.md#get-told-before-a-service-token-expires).
 
 If the access tokens page in the console
 cannot load the warning banner, use the same request to check your tokens.

@@ -245,6 +245,28 @@ A cancel of a job whose stored record is damaged sends no notification,
 because the server cannot read which workspace or stack the job is for. The
 audit log holds the cancel.
 
+### Service token warnings
+
+`service-token.expiry-warning` says that an access token of a service principal
+of the namespace expires soon. The hourly check writes one for each token,
+level and expiry time. `object` is the namespace, `objectId` is its ID and
+`subject` is `@server`. The attributes are:
+
+| Attribute | Content |
+| --- | --- |
+| `token.id` | The ID of the token |
+| `token.name` | The name of the token. Empty when the name contains the prefix of a token secret |
+| `token.expires-at` | The expiry time in RFC 3339 |
+| `level` | `soon` at 14 days or less, with the severity `warning`. `imminent` at 3 days or less, with the severity `critical` |
+| `principal.id` | The ID of the service principal |
+| `principal.subject` | The subject of the service principal |
+
+The creator of a subscription needs `namespace:read` and
+`namespace:manage-principal-tokens` on the namespace to receive it. The check
+skips a token that is revoked, disabled or replaced by a rotation, and the
+tokens of a disabled service principal. It skips the tokens that a client gets
+by an exchange. The primary installation of the namespace sends the warning.
+
 ### Personal token warnings
 
 The server reserves `token.expiry-warning` for the owner of a personal access
