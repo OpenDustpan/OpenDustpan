@@ -412,10 +412,7 @@ func (p *followsPlan) changeBinding(t *testing.T, mode string, row *trigger.Trig
 	case "pool deleted":
 		// The preflight read its own snapshot of the pools, so only the check
 		// of the write transaction can refuse this save.
-		f, e := storetest.GrantWrite(t, p.records, identity.NamespaceObject(row.Unit.Namespace), followsNow(), "runner-pool:test")
-		if err := poolsOf(t, p.records).DeletePool(t.Context(), p.pool, f, []audit.Entry{e}); err != nil {
-			t.Fatal(err)
-		}
+		deleteJobsPool(t, p)
 	case "different row":
 		row.ID = "trg-canary"
 	default:
@@ -554,16 +551,24 @@ func (p *followsPlan) saveScheduleHTTP(
 	}
 }
 
-// poolsOf returns the runner pools of the store st. Each store has its own type.
-func poolsOf(t *testing.T, st followsStore) runner.PoolStore {
+// deleteJobsPool deletes the pool of the plan p in its own transaction. Each store
+// has its own type of pool store.
+func deleteJobsPool(t *testing.T, p *followsPlan) {
 	t.Helper()
-	switch s := st.(type) {
+
+	var pools runner.PoolStore
+	switch s := p.records.(type) {
 	case *sqlite.Store:
-		return s.Runners()
+		pools = s.Runners()
 	case *postgres.Store:
-		return s.Runners()
+		pools = s.Runners()
 	default:
-		t.Fatalf("no runner pools for %T", st)
-		return nil
+		t.Fatalf("no runner pools for %T", s)
+	}
+
+	namespace := identity.NamespaceObject(p.row.Unit.Namespace)
+	f, e := storetest.GrantWrite(t, p.records, namespace, followsNow(), "runner-pool:test")
+	if err := pools.DeletePool(t.Context(), p.pool, f, []audit.Entry{e}); err != nil {
+		t.Fatal(err)
 	}
 }
