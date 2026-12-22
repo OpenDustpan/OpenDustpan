@@ -44,6 +44,21 @@ func TestParseDocument(t *testing.T) {
 			"schemaVersion: 1\nvalues:\n  a:\n    $value:\n      !!binary JHNlY3JldA==: x\n",
 			profile.ErrInvalid,
 		},
+		{
+			"binary value that hides a read",
+			"schemaVersion: 1\nvalues:\n  a: !!binary JHsgdmFsdWVzLmIgfQ==\n  b: 1\n",
+			profile.ErrInvalid,
+		},
+		{
+			"binary value in an entry",
+			"schemaVersion: 1\nvalues:\n  a: { $value: !<tag:yaml.org,2002:binary> JHsgdmFsdWVzLmIgfQ== }\n",
+			profile.ErrInvalid,
+		},
+		{
+			"binary value in a block",
+			"schemaVersion: 1\nproviders:\n  p: { use: login/x, in: { u: !!binary JHsgdmFsdWVzLmIgfQ== } }\n",
+			profile.ErrInvalid,
+		},
 		{"two documents", "schemaVersion: 1\n---\nschemaVersion: 1\n", profile.ErrInvalid},
 		{
 			"entry with two forms",

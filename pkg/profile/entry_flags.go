@@ -138,7 +138,7 @@ func flagChanges(before, after *Document, arrived arrival, reads readsOf) []stri
 		found[t.at] = true
 	}
 
-	flagged := map[string]bool{}
+	sums, flagged := newDigests(true), map[string]bool{}
 	for _, f := range a.flags() {
 		flagged[f.at] = true
 	}
@@ -155,19 +155,13 @@ func flagChanges(before, after *Document, arrived arrival, reads readsOf) []stri
 			continue
 		}
 
-		if !sameBlock(old, block) || inputsChanged(b, a, old.node, block.node, reads) {
+		paths := b.taint(reads, old.node)
+		maps.Copy(paths, a.taint(reads, block.node))
+
+		if !sameBlock(old, block) || len(changedReads(b, a, paths, sums)) > 0 {
 			found[topProviders+"."+block.entry.Path] = true
 		}
 	}
 
 	return slices.Sorted(maps.Keys(found))
-}
-
-// inputsChanged reports whether a value that the block reads differs between the
-// two documents.
-func inputsChanged(b, a *Document, old, block *yaml.Node, reads readsOf) bool {
-	paths := b.taint(reads, old)
-	maps.Copy(paths, a.taint(reads, block))
-
-	return len(changedReads(b, a, paths)) > 0
 }

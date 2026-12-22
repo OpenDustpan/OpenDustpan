@@ -109,5 +109,7 @@ func (d *Document) blockByID(id string) (blockNode, bool) {
 
 // sameBlock reports whether two login blocks have the same text without their IDs.
 func sameBlock(a, b blockNode) bool {
-	return nodeText(withoutBlockID(topProviders, a.node)) == nodeText(withoutBlockID(topProviders, b.node))
+	sums := newDigests(true)
+
+	return sums.of(withoutBlockID(topProviders, a.node)) == sums.of(withoutBlockID(topProviders, b.node))
 }

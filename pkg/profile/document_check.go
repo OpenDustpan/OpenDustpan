@@ -37,10 +37,17 @@ func checkKeys(n *yaml.Node) error {
 	return nil
 }
 
-// checkPlain refuses an alias and a duplicate key, at any depth.
+// checkPlain refuses an alias, a binary value and a duplicate key, at any depth.
 func checkPlain(n *yaml.Node) error {
 	if n.Kind == yaml.AliasNode || n.Anchor != "" {
 		return fmt.Errorf("%w: line %d: anchors and aliases are not allowed", ErrInvalid, n.Line)
+	}
+
+	// The server reads the text of a node to find what it reads. The value of a binary
+	// node is another text, so it could hide a read.
+	if n.ShortTag() == "!!binary" {
+		return fmt.Errorf("%w: line %d: binary values are not allowed: write the base64 text with no tag",
+			ErrInvalid, n.Line)
 	}
 
 	if n.Kind == yaml.MappingNode {

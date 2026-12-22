@@ -177,29 +177,6 @@ func (d *Document) addPair(n *yaml.Node, key, value string) {
 	d.changed = true
 }
 
-// withoutIDs returns n with no $id at any depth. An ID says which entry it is, and
-// not where a value goes, so a comparison of two documents leaves it out.
-func withoutIDs(n *yaml.Node) *yaml.Node {
-	if n == nil || len(n.Content) == 0 {
-		return n
-	}
-
-	out := *n
-	out.Content = make([]*yaml.Node, 0, len(n.Content))
-
-	for i := 0; i < len(n.Content); i++ {
-		if n.Kind == yaml.MappingNode && i%pairSize == 0 && n.Content[i].Value == keyID {
-			i++
-
-			continue
-		}
-
-		out.Content = append(out.Content, withoutIDs(n.Content[i]))
-	}
-
-	return &out
-}
-
 // withoutBlockID returns the block n of group with no ID. Only a login block has
 // an ID.
 func withoutBlockID(group string, n *yaml.Node) *yaml.Node {
