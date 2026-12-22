@@ -37,10 +37,12 @@ import (
 // durable operations and steps before the lock fails, which adds
 // swapTryCountTrips and swapFirstPassTrips. Each attempt keeps the live row of
 // the full sync setting before the lock fails, which adds keptFullSyncTrips.
+// The attempt makes no savepoint around the swap lock, which takes
+// swapLockSavepointTrips off.
 const swapRetryTrips = 47 + forgeStripClassTrips + serverAuditLockTrips +
 	breakGlassFloorRetryTrips + breakGlassScopeListRetryTrips + agentStripClassTrips + swapAccessSettingReadTrips +
 	totpStripClassTrips + mfaFactorStepTrips + swapHousekeepingTrips + swapTryCountTrips + swapFirstPassTrips +
-	keptFullSyncTrips
+	keptFullSyncTrips - swapLockSavepointTrips
 
 // swapAccessSettingReadTrips is the number of round trips of the reads of the
 // restore access setting in the swap decision of one attempt: readAccessSetting
