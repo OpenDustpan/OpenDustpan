@@ -1118,6 +1118,60 @@ func testFinishUnproven(t *testing.T, h Harness) {
 	}
 
 	testFinishAllowedFailure(t, h, f)
+	testFinishNotStarted(t, h, f)
+	testFinishOldRecords(t, h, f)
+}
+
+// testFinishNotStarted checks that an apply does not succeed when its step that
+// changes resources did not start, also when that step may fail.
+func testFinishNotStarted(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	steps := changeSteps()
+	for i := range steps {
+		steps[i].AllowFailure = true
+	}
+
+	j := dispatched(t, h, f, plannedJob{unit: "unit-not-started", op: job.OperationRefresh, steps: steps})
+	a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+
+	for i := range steps {
+		r := ended(&a, steps[i].Name)
+		r.ExitCode = -1
+		record(t, h, &a, r)
+	}
+
+	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""})
+	if !errors.Is(err, job.ErrUnprovenSuccess) {
+		t.Fatalf("Finish of an apply whose steps did not start = %v, want ErrUnprovenSuccess", err)
+	}
+}
+
+// testFinishOldRecords checks that the records of a claim that ended do not support
+// the success of the next claim: that runner ran nothing.
+func testFinishOldRecords(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	j := dispatched(t, h, f, plannedJob{unit: "unit-old-records", op: job.OperationPlan, steps: nil})
+	old := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+	endSteps(t, h, &old)
+	lapse(t, h, &old)
+
+	next, err := claimAgain(t, h, runnerTwo, runnerKind(&j))
+	if err != nil {
+		t.Fatalf("claim after the lease = %v", err)
+	}
+
+	done := job.Outcome{Succeeded: true, Message: ""}
+	if err = h.Claimer.Finish(t.Context(), next.Claim, done); !errors.Is(err, job.ErrUnprovenSuccess) {
+		t.Fatalf("Finish with the records of the old claim = %v, want ErrUnprovenSuccess", err)
+	}
+
+	endSteps(t, h, &next)
+
+	if err = h.Claimer.Finish(t.Context(), next.Claim, done); err != nil {
+		t.Fatalf("Finish after the steps of the new claim = %v", err)
+	}
 }
 
 // testFinishAllowedFailure checks that a step with AllowFailure that failed does

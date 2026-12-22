@@ -50,10 +50,15 @@ func TestFinishNeedsTheStepRecords(t *testing.T) {
 
 	const code = 3
 
-	for name, ended := range map[string]map[string]int{
-		"no record":     {},
-		"a step is not": {"init": 0},
-		"a failed step": {"init": 0, "plan": code},
+	for name, tc := range map[string]struct {
+		ended map[string]int
+		// token is the claim token of the records. The live claim has the token 1.
+		token int64
+	}{
+		"no record":                 {map[string]int{}, 1},
+		"a step is not":             {map[string]int{"init": 0}, 1},
+		"a failed step":             {map[string]int{"init": 0, "plan": code}, 1},
+		"the records of old claims": {map[string]int{"init": 0, "plan": 0}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -62,7 +67,8 @@ func TestFinishNeedsTheStepRecords(t *testing.T) {
 			l := s.launch()
 
 			s.jobs.mu.Lock()
-			maps.Copy(s.jobs.ended, ended)
+			maps.Copy(s.jobs.ended, tc.ended)
+			s.jobs.recordToken = tc.token
 			s.jobs.mu.Unlock()
 
 			l.expect(t, "finish", l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""}),

@@ -77,15 +77,18 @@ func FinishEvent(k PhaseKind, last bool, o Outcome) Event {
 	}
 }
 
+// exitNone is the exit code of a step that did not start or ended on a signal.
+const exitNone = -1
+
 // CheckSuccess returns an error that wraps ErrUnprovenSuccess when the records of the
 // phase do not support a success that the executor of the claim token reports.
 // The report comes from a runner, so the server believes the step records only.
 //
 // Each step of a phase that a runner runs needs an end record under this claim,
 // with the exit code 0 or with AllowFailure. The phase needs one step or more,
-// and an apply phase needs a step that can change resources: a phase that ran
-// nothing did not do its work. A deliver phase has no steps, and its delivery
-// record supports it.
+// and an apply phase needs a step that can change resources and that ended by
+// itself, also when the step may fail: a phase that ran nothing did not do its
+// work. A deliver phase has no steps, and its delivery record supports it.
 func CheckSuccess(j *Job, phase int, token int64) error {
 	if phase < 0 || phase >= len(j.Phases) {
 		return fmt.Errorf("%w: job %s has no phase %d", ErrInvalid, j.ID, phase)
@@ -93,10 +96,39 @@ func CheckSuccess(j *Job, phase int, token int64) error {
 
 	p := &j.Phases[phase]
 	if p.Kind == PhaseDeliver {
+		if j.Delivery == nil {
+			return unproven("the deliver phase has no delivery")
+		}
+
 		return nil
 	}
 
-	ran, changes := false, false
+	work, err := stepsEnded(j, p, token)
+
+	switch {
+	case err != nil:
+		return err
+	case !work.ran:
+		return unproven("the %s phase has no step", p.Kind)
+	case p.Kind == PhaseApply && !work.changed:
+		return unproven("the apply phase ran no step that can change resources")
+	default:
+		return nil
+	}
+}
+
+// phaseWork is what the steps of a phase did under one claim.
+type phaseWork struct {
+	// ran reports whether the phase has a step.
+	ran bool
+	// changed reports whether a step that can change resources ended by itself.
+	changed bool
+}
+
+// stepsEnded checks the end record of each step of the phase p under the claim
+// token, and returns what the steps did.
+func stepsEnded(j *Job, p *Phase, token int64) (phaseWork, error) {
+	work := phaseWork{ran: false, changed: false}
 
 	for i := range j.Spec.Steps {
 		s := &j.Spec.Steps[i]
@@ -105,21 +137,15 @@ func CheckSuccess(j *Job, phase int, token int64) error {
 		}
 
 		if err := checkStepEnded(p, s, token); err != nil {
-			return err
+			return work, err
 		}
 
-		ran = true
-		changes = changes || s.ChangesResources
+		work.ran = true
+		work.changed = work.changed ||
+			s.ChangesResources && p.Steps[recordIndex(p, token, s.Name)].ExitCode != exitNone
 	}
 
-	switch {
-	case !ran:
-		return unproven("the %s phase has no step", p.Kind)
-	case p.Kind == PhaseApply && !changes:
-		return unproven("the apply phase has no step that can change resources")
-	default:
-		return nil
-	}
+	return work, nil
 }
 
 // checkStepEnded returns an error that wraps ErrUnprovenSuccess when the step s has no
