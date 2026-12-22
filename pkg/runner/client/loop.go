@@ -1146,14 +1146,14 @@ func (l *Loop) renewals(
 
 		start := time.Now()
 
-		switch l.renew(wctx, stops{loop: stop, work: stopWork}, w.Operation, every) {
-		case renewalDone:
+		state := l.renew(wctx, stops{loop: stop, work: stopWork}, w.Operation, every)
+		if state == renewalDone {
 			return
-		case renewalStored:
+		}
+
+		if state == renewalStored {
 			// The server counts the lease from a time after start.
 			end.Reset(lease - time.Since(start))
-		case renewalFailed:
-		default:
 		}
 	}
 }
