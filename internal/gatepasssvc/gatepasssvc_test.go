@@ -116,21 +116,23 @@ func newEnv(t *testing.T) *env {
 
 	facts.Operation.Kind = gate.OperationApply
 
-	//nolint:exhaustruct_v5 // The other fields do not matter to a pass.
-	return &env{
-		subject: gate.Subject{
-			ID: "alice", PrincipalID: holderID, Kind: gate.PrincipalPerson, Credential: gate.CredentialSession,
-		},
-		rec: gate.Record{
-			ID: recordID, Point: gate.PointStateWrite, Namespace: "acme", Subject: "alice", SubjectID: holderID,
-			Change: gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""}, Result: gate.ResultError, OnlyGateErrors: true,
-			Units: []gate.UnitResult{{
-				Unit: gate.UnitRef{Object: obj}, UnitID: unitID, Facts: facts, Digest: "",
-				Gates:  []gate.PolicyResult{errorGate(gate.NamespaceScope("acme"), "cost-cap", false)},
-				Result: gate.ResultError,
-			}},
-		},
-	}
+	// A field that a pass does not read keeps its zero value.
+	var e env
+
+	e.subject.ID, e.subject.PrincipalID = "alice", holderID
+	e.subject.Kind, e.subject.Credential = gate.PrincipalPerson, gate.CredentialSession
+
+	e.rec.ID, e.rec.Point, e.rec.Namespace = recordID, gate.PointStateWrite, "acme"
+	e.rec.Subject, e.rec.SubjectID = "alice", holderID
+	e.rec.Change = gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""}
+	e.rec.Result, e.rec.OnlyGateErrors = gate.ResultError, true
+	e.rec.Units = []gate.UnitResult{{
+		Unit: gate.UnitRef{Object: obj}, UnitID: unitID, Facts: facts, Digest: "",
+		Gates:  []gate.PolicyResult{errorGate(gate.NamespaceScope("acme"), "cost-cap", false)},
+		Result: gate.ResultError,
+	}}
+
+	return &e
 }
 
 func (e *env) service(t *testing.T) *gatepasssvc.Service {
@@ -147,12 +149,14 @@ func (e *env) service(t *testing.T) *gatepasssvc.Service {
 }
 
 func request() *gatepasssvc.Request {
-	//nolint:exhaustruct_v5 // The service sets the other fields of the entry.
-	return &gatepasssvc.Request{
-		Principal: identity.Principal{Subject: "alice", Kind: identity.KindPerson},
-		Namespace: "acme", Record: recordID, Reason: reason,
-		Entry: audit.Entry{Channel: audit.ChannelAPI, SourceIP: "192.0.2.1"},
-	}
+	// The service sets the other fields of the entry.
+	var req gatepasssvc.Request
+
+	req.Principal.Subject, req.Principal.Kind = "alice", identity.KindPerson
+	req.Namespace, req.Record, req.Reason = "acme", recordID, reason
+	req.Entry.Channel, req.Entry.SourceIP = audit.ChannelAPI, "192.0.2.1"
+
+	return &req
 }
 
 // signedIn returns the context of a console session that signed in age ago.
@@ -510,8 +514,9 @@ func TestIssueForAFinalGate(t *testing.T) {
 func TestNewNeedsEachPort(t *testing.T) {
 	t.Parallel()
 
-	//nolint:exhaustruct_v5 // The empty config is the case.
-	if _, err := gatepasssvc.New(gatepasssvc.Config{}); !errors.Is(err, gatepasssvc.ErrMissingDependency) {
+	var empty gatepasssvc.Config
+
+	if _, err := gatepasssvc.New(empty); !errors.Is(err, gatepasssvc.ErrMissingDependency) {
 		t.Errorf("New = %v, want ErrMissingDependency", err)
 	}
 }
