@@ -180,6 +180,9 @@ sees the new passkey. An account that is not a break-glass account, or a
 passkey that the account does not hold, answers `404` with the error code
 `break-glass.not-found`. The answer of a change is `204`.
 
+The rotation ends every session of the account. A person who rotates the passkey
+of the own account signs in again with the new passkey.
+
 ## The session limit
 
 A session of a break-glass account ends 1 hour after the sign-in. The limit is

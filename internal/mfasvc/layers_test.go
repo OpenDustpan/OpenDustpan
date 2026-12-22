@@ -104,7 +104,7 @@ func TestRegistrationRefusesAChallengeOfAnotherKind(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 
-	_, err = svc.FinishRegistration(t.Context(), a, personOf(alice), "second", response)
+	_, _, err = svc.FinishRegistration(t.Context(), a, personOf(alice), "second", response)
 	f.wantRefusal(t, "registration with a fresh challenge", err, mfa.ErrWrongPerson, mfasvc.ActionAddRefused)
 
 	if n := rp.creations.Load(); n != 0 {
@@ -156,10 +156,10 @@ func TestRegistrationRefusesEmptyIDs(t *testing.T) {
 		Entry: base(time.Now(), "x"), PrincipalID: "", SessionID: "",
 		Caller:     nil,
 		SignedInAt: time.Time{},
-		Fresh:      true,
+		Fresh:      true, Generation: 1,
 	}
 
-	_, err = svc.FinishRegistration(t.Context(), nobody, mfa.Person{ID: "", Name: "x", DisplayName: ""}, "key",
+	_, _, err = svc.FinishRegistration(t.Context(), nobody, mfa.Person{ID: "", Name: "x", DisplayName: ""}, "key",
 		response)
 	f.wantRefusal(t, "registration with no IDs", err, mfa.ErrWrongPerson, mfasvc.ActionAddRefused)
 

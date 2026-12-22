@@ -30,6 +30,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // Audit actions of the passkeys. They are not authorization actions.
@@ -171,6 +172,10 @@ type Actor struct {
 	// Fresh is true when the caller passed a fresh step; the handler sets
 	// it from a check that the installation setting never turns off.
 	Fresh bool
+	// Generation is the session generation of the sign-in of the caller. An add
+	// and a remove of a passkey need it: when another change ended the sign-in,
+	// they change nothing.
+	Generation uint64
 }
 
 // Binding names what an assertion ceremony belongs to: the person and the
@@ -236,10 +241,12 @@ func registerOfCaller(c mfa.Challenge, a Actor, p mfa.Person) bool {
 
 // FinishRegistration ends the register ceremony of the response, checks
 // it, and stores the passkey for the caller under the given name. p is the
-// person of the caller.
+// person of the caller. The add ends every session of the person, and
+// FinishRegistration returns the new session generation for the new cookies of
+// the caller.
 func (s *Service) FinishRegistration(
 	ctx context.Context, a Actor, p mfa.Person, name string, response []byte,
-) (mfa.Passkey, error) {
+) (mfa.Passkey, uint64, error) {
 	var none mfa.Passkey
 
 	object := principal.Ref(p.ID)
@@ -248,16 +255,24 @@ func (s *Service) FinishRegistration(
 	// call checks it as well; this check stays so that a finish call from a
 	// caller with no fresh step never reaches the store.
 	if !a.Fresh {
-		return none, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "no fresh step", mfa.ErrFreshStep)
+		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "no fresh step", mfa.ErrFreshStep)
+	}
+
+	// Defense in depth: the HTTP adapter passes the generation of the session
+	// that it authenticated, never 0. This check stays so that a caller with no
+	// generation never makes an unconditional change.
+	if a.Generation == 0 {
+		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "no session generation",
+			session.ErrGenerationChanged)
 	}
 
 	if err := mfa.ValidatePasskeyName(name); err != nil {
-		return none, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "name not valid", err)
+		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "name not valid", err)
 	}
 
 	h, c, err := s.take(ctx, response)
 	if err != nil {
-		return none, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "no open register ceremony", err)
+		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "no open register ceremony", err)
 	}
 
 	// The challenge is gone now, so a response works once. The checks below
@@ -269,20 +284,20 @@ func (s *Service) FinishRegistration(
 	// with no person or no session, never reaches the check of a
 	// registration.
 	if !registerOfCaller(c, a, p) {
-		return none, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "ceremony of another person or session",
+		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "ceremony of another person or session",
 			mfa.ErrWrongPerson)
 	}
 
 	reg, err := s.rp.VerifyCreation(p, h.Challenge, response)
 	if err != nil {
-		return none, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "response failed a check", err)
+		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "response failed a check", err)
 	}
 
 	// Defense in depth: the relying party adapter requires user
 	// verification of a registration. This check stays so that a passkey
 	// that can sign in alone always had it.
 	if !reg.UserVerified {
-		return none, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "no user verification", mfa.ErrVerification)
+		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "no user verification", mfa.ErrVerification)
 	}
 
 	key := mfa.Passkey{
@@ -307,11 +322,12 @@ func (s *Service) FinishRegistration(
 		{Key: "backupEligible", Old: nil, New: strconv.FormatBool(key.BackupEligible), Layer: "", TakesEffect: ""},
 	}
 
-	if err := s.store.AddPasskey(ctx, key, e); err != nil {
-		return none, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "store refused the passkey", err)
+	generation, err := s.store.AddPasskey(ctx, key, a.Generation, e)
+	if err != nil {
+		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "store refused the passkey", err)
 	}
 
-	return key, nil
+	return key, generation, nil
 }
 
 // BeginAssertion starts an assertion ceremony of the kind k and returns the
@@ -622,34 +638,44 @@ func (s *Service) Passkeys(ctx context.Context, a Actor) ([]mfa.Passkey, error) 
 
 // RemovePasskey deletes the passkey id of the caller. The store refuses the
 // last passkey of a local user with no password, and of a break-glass
-// person.
-func (s *Service) RemovePasskey(ctx context.Context, a Actor, id string) error {
+// person. The remove ends every session of the person, and RemovePasskey
+// returns the new session generation for the new cookies of the caller.
+func (s *Service) RemovePasskey(ctx context.Context, a Actor, id string) (uint64, error) {
 	object := Object(id)
 
 	if a.PrincipalID == "" {
-		return s.refuse(ctx, a.Entry, on(ActionRemoveRefused, object), "no caller", mfa.ErrWrongPerson)
+		return 0, s.refuse(ctx, a.Entry, on(ActionRemoveRefused, object), "no caller", mfa.ErrWrongPerson)
 	}
 
 	// Defense in depth: the handler checks the fresh step too; this check
 	// stays so that a caller with no fresh step removes nothing.
 	if !a.Fresh {
-		return s.refuse(ctx, a.Entry, on(ActionRemoveRefused, object), "no fresh step", mfa.ErrFreshStep)
+		return 0, s.refuse(ctx, a.Entry, on(ActionRemoveRefused, object), "no fresh step", mfa.ErrFreshStep)
+	}
+
+	// Defense in depth: the HTTP adapter passes the generation of the session
+	// that it authenticated, never 0. This check stays so that a caller with no
+	// generation never makes an unconditional change.
+	if a.Generation == 0 {
+		return 0, s.refuse(ctx, a.Entry, on(ActionRemoveRefused, object), "no session generation",
+			session.ErrGenerationChanged)
 	}
 
 	// Defense in depth: the HTTP adapter checks the ID of the path. This
 	// check stays so that no ID that no passkey can have reaches the store
 	// or the audit object.
 	if !ident.Valid(id, mfa.MaxIDLength) {
-		return s.refuse(ctx, a.Entry, on(ActionRemoveRefused, unknownObject), "passkey ID not valid", mfa.ErrNotFound)
+		return 0, s.refuse(ctx, a.Entry, on(ActionRemoveRefused, unknownObject), "passkey ID not valid", mfa.ErrNotFound)
 	}
 
 	e := s.entry(a.Entry, ActionPasskeyRemoved, object, audit.KindChange, audit.OutcomeSuccess)
 
-	if err := s.store.RemovePasskey(ctx, a.PrincipalID, id, e); err != nil {
-		return s.refuse(ctx, a.Entry, on(ActionRemoveRefused, object), "store refused the removal", err)
+	generation, err := s.store.RemovePasskey(ctx, a.PrincipalID, id, a.Generation, e)
+	if err != nil {
+		return 0, s.refuse(ctx, a.Entry, on(ActionRemoveRefused, object), "store refused the removal", err)
 	}
 
-	return nil
+	return generation, nil
 }
 
 // AddBreakGlassPerson stores a new break-glass person and its first passkey in

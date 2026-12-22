@@ -208,7 +208,7 @@ func seedNamespaceWorkingBreakGlass(t *testing.T, st *sqlite.Store, ns namespace
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 
-	if err := st.AddPasskey(ctx, passkey, storetest.ServerChange(at, "passkey:pky-"+id)); err != nil {
+	if _, err := st.AddPasskey(ctx, passkey, 0, storetest.ServerChange(at, "passkey:pky-"+id)); err != nil {
 		t.Fatalf("add passkey of %q: %v", id, err)
 	}
 
@@ -499,7 +499,7 @@ func seedWorkingBreakGlass(t *testing.T, st *sqlite.Store, id string) {
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 
-	if err := st.AddPasskey(ctx, passkey, storetest.ServerChange(at, "passkey:pky-"+id)); err != nil {
+	if _, err := st.AddPasskey(ctx, passkey, 0, storetest.ServerChange(at, "passkey:pky-"+id)); err != nil {
 		t.Fatalf("add passkey of %q: %v", id, err)
 	}
 

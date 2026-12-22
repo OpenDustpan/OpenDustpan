@@ -286,7 +286,7 @@ func addSecondPasskey(t *testing.T, s breakGlassSeeder, id string) {
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 
-	if err := s.AddPasskey(t.Context(), passkey, ServerChange(now(), "passkey:"+passkey.ID)); err != nil {
+	if _, err := s.AddPasskey(t.Context(), passkey, 0, ServerChange(now(), "passkey:"+passkey.ID)); err != nil {
 		t.Fatalf("add second passkey of %q: %v", id, err)
 	}
 }
@@ -295,7 +295,9 @@ func addSecondPasskey(t *testing.T, s breakGlassSeeder, id string) {
 func removePasskey(t *testing.T, s breakGlassSeeder, id, pkyID string) error {
 	t.Helper()
 
-	return s.RemovePasskey(t.Context(), id, pkyID, ServerChange(now(), "passkey:"+pkyID))
+	_, err := s.RemovePasskey(t.Context(), id, pkyID, 0, ServerChange(now(), "passkey:"+pkyID))
+
+	return err
 }
 
 // testRemoveOnlyPasskeyRefused proves that the removal of the only live
@@ -364,7 +366,7 @@ func seedNamespaceBreakGlass(t *testing.T, s BreakGlassWriteStore, ns namespace.
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 
-	if err := s.AddPasskey(ctx, passkey, ServerChange(now(), "passkey:pky-"+id)); err != nil {
+	if _, err := s.AddPasskey(ctx, passkey, 0, ServerChange(now(), "passkey:pky-"+id)); err != nil {
 		t.Fatalf("add passkey of %q: %v", id, err)
 	}
 

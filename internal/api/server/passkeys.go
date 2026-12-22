@@ -42,6 +42,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // Paths of the passkey routes.
@@ -77,14 +78,15 @@ type PasskeyService interface {
 	// creation options.
 	BeginRegistration(ctx context.Context, a mfasvc.Actor, p mfa.Person) ([]byte, error)
 	// FinishRegistration ends the register ceremony of the response and stores
-	// the passkey under the name.
+	// the passkey under the name. It returns the new session generation.
 	FinishRegistration(
 		ctx context.Context, a mfasvc.Actor, p mfa.Person, name string, response []byte,
-	) (mfa.Passkey, error)
+	) (mfa.Passkey, uint64, error)
 	// Passkeys returns the passkeys of the caller.
 	Passkeys(ctx context.Context, a mfasvc.Actor) ([]mfa.Passkey, error)
-	// RemovePasskey removes the passkey id of the caller.
-	RemovePasskey(ctx context.Context, a mfasvc.Actor, id string) error
+	// RemovePasskey removes the passkey id of the caller. It returns the new
+	// session generation.
+	RemovePasskey(ctx context.Context, a mfasvc.Actor, id string) (uint64, error)
 	// AddBreakGlassPerson stores a new break-glass person and its first
 	// passkey in one transaction, and returns both.
 	AddBreakGlassPerson(
@@ -272,6 +274,7 @@ func (h *Handler) passkeyActor(
 	return mfasvc.Actor{
 		Entry: callerEntry(r, p, action), PrincipalID: caller.Match.Owner.ID, SessionID: caller.Match.Session.ID,
 		Caller: nil, SignedInAt: time.Time{}, Fresh: h.requireAlwaysFresh(r) == nil,
+		Generation: caller.Match.Session.Generation,
 	}
 }
 
@@ -326,7 +329,9 @@ func (h *Handler) beginPasskey(w http.ResponseWriter, r *http.Request, p identit
 	h.writeJSON(ctx, w, http.StatusOK, json.RawMessage(options))
 }
 
-// finishPasskey ends a register ceremony and answers 201 with the passkey.
+// finishPasskey ends a register ceremony and answers 201 with the passkey. The
+// add ends every session of the person, and the browser of the add gets new
+// cookies.
 func (h *Handler) finishPasskey(w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object) {
 	ctx := r.Context()
 
@@ -357,13 +362,14 @@ func (h *Handler) finishPasskey(w http.ResponseWriter, r *http.Request, p identi
 
 	actor := h.passkeyActor(r, p, &caller, identity.ActionCallerManageSignIn)
 
-	key, err := h.passkeys.FinishRegistration(ctx, actor, person, req.Name, req.Response)
+	key, g, err := h.passkeys.FinishRegistration(ctx, actor, person, req.Name, req.Response)
 	if err != nil {
 		h.writeError(ctx, w, ceremonyError(err))
 
 		return
 	}
 
+	h.renewSession(ctx, w, r, &caller, g)
 	h.writeJSON(ctx, w, http.StatusCreated, passkeyBodyOf(key))
 }
 
@@ -394,7 +400,8 @@ func (h *Handler) listPasskeys(w http.ResponseWriter, r *http.Request, p identit
 }
 
 // removePasskey removes one passkey of the caller and answers 204. A passkey
-// of another person answers like a passkey that does not exist.
+// of another person answers like a passkey that does not exist. The remove ends
+// every session of the person, and the browser of the remove gets new cookies.
 func (h *Handler) removePasskey(w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object) {
 	ctx := r.Context()
 
@@ -420,11 +427,14 @@ func (h *Handler) removePasskey(w http.ResponseWriter, r *http.Request, p identi
 
 	actor := h.passkeyActor(r, p, &caller, identity.ActionCallerManageSignIn)
 
-	if err := h.passkeys.RemovePasskey(ctx, actor, id); err != nil {
+	g, err := h.passkeys.RemovePasskey(ctx, actor, id)
+	if err != nil {
 		h.writeError(ctx, w, passkeyError(err))
 
 		return
 	}
+
+	h.renewSession(ctx, w, r, &caller, g)
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -473,6 +483,11 @@ type passkeyMapping struct {
 func passkeyErrors() []passkeyMapping {
 	return []passkeyMapping{
 		{mfa.ErrFreshStep, &codedError{
+			status: http.StatusForbidden, code: errcode.MFAFreshStepRequired, args: nil,
+			message: sessionauth.FreshStepRequiredMessage,
+		}},
+		// Another change ended the sign-in of the caller during the request.
+		{session.ErrGenerationChanged, &codedError{
 			status: http.StatusForbidden, code: errcode.MFAFreshStepRequired, args: nil,
 			message: sessionauth.FreshStepRequiredMessage,
 		}},

@@ -91,7 +91,7 @@ func TestSignInChallengeSource(t *testing.T) {
 			_, err = svc.BeginAssertion(
 				t.Context(), mfasvc.Actor{
 					Entry: entry, PrincipalID: "", SessionID: "", Caller: nil,
-					SignedInAt: time.Time{}, Fresh: true,
+					SignedInAt: time.Time{}, Fresh: true, Generation: 0,
 				}, mfa.CeremonySignIn,
 				mfasvc.Binding{PersonID: "", PendingID: ""},
 			)
@@ -126,7 +126,7 @@ func TestSignInChallengeSourceRefusal(t *testing.T) {
 		_, err := f.svc.BeginAssertion(
 			t.Context(), mfasvc.Actor{
 				Entry: entry, PrincipalID: "", SessionID: "", Caller: nil,
-				SignedInAt: time.Time{}, Fresh: true,
+				SignedInAt: time.Time{}, Fresh: true, Generation: 0,
 			}, mfa.CeremonySignIn,
 			mfasvc.Binding{PersonID: "", PendingID: ""},
 		)

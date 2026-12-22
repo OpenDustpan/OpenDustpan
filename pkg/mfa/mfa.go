@@ -208,7 +208,13 @@ type PasskeyStore interface {
 	// exists, ErrAlreadyExists for a passkey ID or a credential ID that any
 	// person holds, ErrLimit when the person holds MaxPasskeys passkeys, and
 	// localuser.ErrDemoFixed for the demo person.
-	AddPasskey(ctx context.Context, p Passkey, e audit.Entry) error
+	//
+	// The add also adds 1 to the session generation of the person in the same
+	// transaction, which ends every session of the person, and returns the new
+	// generation. generation is the one that the caller expects. When another
+	// change was first, nothing changes and the store returns
+	// session.ErrGenerationChanged. 0 expects no generation.
+	AddPasskey(ctx context.Context, p Passkey, generation uint64, e audit.Entry) (uint64, error)
 	// Passkeys returns the passkeys of the person personID in the order of
 	// the add.
 	Passkeys(ctx context.Context, personID string) ([]Passkey, error)
@@ -227,8 +233,8 @@ type PasskeyStore interface {
 	// the store returns ErrLastCredential for a removal that leaves none, and
 	// for each removal when none is left. It returns ErrNotFound for a
 	// passkey of another person, and localuser.ErrDemoFixed for the demo
-	// person.
-	RemovePasskey(ctx context.Context, personID, id string, e audit.Entry) error
+	// person. The generation works as in AddPasskey.
+	RemovePasskey(ctx context.Context, personID, id string, generation uint64, e audit.Entry) (uint64, error)
 	// RotatePasskey inserts next and ends the passkey oldID of the person
 	// personID, and appends e, in one transaction: the new passkey exists
 	// before the old one ends, and no commit leaves the person without one.
@@ -239,7 +245,8 @@ type PasskeyStore interface {
 	// for oldID that is not a passkey of personID and for a person that is
 	// not a break-glass account, ErrSuspended for a suspended oldID, which
 	// keeps its suspension, and localuser.ErrDemoFixed for the demo person.
-	// A failed insert changes nothing.
+	// A failed insert changes nothing. The rotation also adds 1 to the session
+	// generation of the person, which ends every session of the person.
 	RotatePasskey(ctx context.Context, personID, oldID string, next Passkey, e audit.Entry) error
 	// AddBreakGlassPerson stores the break-glass person p and its first
 	// passkey, and appends e, in one transaction. The person and the passkey

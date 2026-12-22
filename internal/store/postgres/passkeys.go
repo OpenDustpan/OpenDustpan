@@ -9,25 +9,56 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/generationstore"
 	"opendustpan.org/opendustpan/internal/store/passkeystore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 var _ mfa.PasskeyStore = (*Store)(nil)
 
 // AddPasskey implements mfa.PasskeyStore.
-func (s *Store) AddPasskey(ctx context.Context, p mfa.Passkey, e audit.Entry) error {
+func (s *Store) AddPasskey(ctx context.Context, p mfa.Passkey, generation uint64, e audit.Entry) (uint64, error) {
 	if err := p.Validate(); err != nil {
-		return err
+		return 0, err
 	}
 
-	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+	return s.changePasskeys(ctx, p.PersonID, generation, e, func(q *db.Queries) error {
 		return passkeystore.AddPasskey(ctx, passkeyTx{q: q}, p)
 	})
+}
+
+// changePasskeys runs fn, which changes the passkeys of the person personID,
+// and appends e. It adds 1 to the session generation of the person in the same
+// transaction and returns the new generation, so no change of a passkey leaves
+// an earlier session of the person valid.
+func (s *Store) changePasskeys(
+	ctx context.Context, personID string, expected uint64, e audit.Entry, fn func(q *db.Queries) error,
+) (uint64, error) {
+	var generation uint64
+
+	err := s.inAuditedTxOf(ctx, &e, func(tx serverAuditTx) error {
+		if err := fn(tx.q); err != nil {
+			return err
+		}
+
+		var err error
+
+		generation, err = bumpFor(ctx, tx, generationstore.Request{
+			ID: personID, Cause: session.BumpFactor, Expected: expected,
+		}, &e)
+
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	return generation, nil
 }
 
 // Passkeys implements mfa.PasskeyStore.
@@ -114,8 +145,10 @@ func (s *Store) RecordUse(ctx context.Context, u mfa.PasskeyUse, regressed audit
 }
 
 // RemovePasskey implements mfa.PasskeyStore.
-func (s *Store) RemovePasskey(ctx context.Context, personID, id string, e audit.Entry) error {
-	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+func (s *Store) RemovePasskey(
+	ctx context.Context, personID, id string, generation uint64, e audit.Entry,
+) (uint64, error) {
+	return s.changePasskeys(ctx, personID, generation, e, func(q *db.Queries) error {
 		return passkeystore.RemovePasskey(ctx, passkeyTx{q: q}, personID, id)
 	})
 }
@@ -129,9 +162,11 @@ func (s *Store) RotatePasskey(ctx context.Context, personID, oldID string, next 
 		return err
 	}
 
-	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+	_, err := s.changePasskeys(ctx, personID, 0, e, func(q *db.Queries) error {
 		return passkeystore.RotatePasskey(ctx, passkeyTx{q: q}, personID, oldID, next)
 	})
+
+	return err
 }
 
 // AddBreakGlassPerson implements mfa.PasskeyStore. It takes the lock of the

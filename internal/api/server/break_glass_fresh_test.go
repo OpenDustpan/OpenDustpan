@@ -394,7 +394,7 @@ func TestBreakGlassStaleCallerWithPasskeyGetsNoEnrollmentPath(t *testing.T) {
 		Hash: "", Sequence: 0, FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "", Origin: nil,
 	}
 
-	if err := f.store.AddPasskey(t.Context(), key, entry); err != nil {
+	if _, err := f.store.AddPasskey(t.Context(), key, 0, entry); err != nil {
 		t.Fatalf("add the passkey of the caller: %v", err)
 	}
 

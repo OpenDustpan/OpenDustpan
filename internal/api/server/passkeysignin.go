@@ -240,7 +240,7 @@ func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ i
 		SessionID:   "",
 		Caller:      nil,
 		SignedInAt:  time.Time{},
-		Fresh:       false,
+		Fresh:       false, Generation: 0,
 	}
 
 	options, err := h.signIn.passkeySignIn.BeginAssertion(ctx, actor, mfa.CeremonySignIn, mfasvc.Binding{
@@ -315,7 +315,7 @@ func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ 
 
 	signed, err := h.signIn.passkeySignIn.FinishSignIn(
 		ctx, mfasvc.Actor{
-			Entry: entry, PrincipalID: "", SessionID: "", Caller: nil, SignedInAt: time.Time{}, Fresh: false,
+			Entry: entry, PrincipalID: "", SessionID: "", Caller: nil, SignedInAt: time.Time{}, Fresh: false, Generation: 0,
 		}, req.Response,
 	)
 	if err != nil {

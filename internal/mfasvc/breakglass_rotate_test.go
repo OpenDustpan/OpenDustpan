@@ -263,7 +263,7 @@ func storedPasskey(t *testing.T, f *fixture, in storedPasskeyInput) mfa.Passkey 
 	p.CredentialID = []byte(in.body)
 	p.PublicKey = mfatest.ValidPublicKey()
 
-	if err := f.store.AddPasskey(t.Context(), p, base(f.clock.now(), "passkey:"+in.id)); err != nil {
+	if _, err := f.store.AddPasskey(t.Context(), p, 0, base(f.clock.now(), "passkey:"+in.id)); err != nil {
 		t.Fatalf("add passkey %q: %v", in.id, err)
 	}
 

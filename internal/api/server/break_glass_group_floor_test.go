@@ -78,7 +78,7 @@ func (f accessFixture) seedFloorGroup(t *testing.T, subjects ...string) {
 			CredentialID: []byte("credential-" + subject), PublicKey: mfatest.ValidPublicKey(),
 			Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 		}
-		if err := f.store.AddPasskey(ctx, passkey, storetest.ServerChange(at, "passkey:"+passkey.ID)); err != nil {
+		if _, err := f.store.AddPasskey(ctx, passkey, 0, storetest.ServerChange(at, "passkey:"+passkey.ID)); err != nil {
 			t.Fatalf("seed passkey: %v", err)
 		}
 

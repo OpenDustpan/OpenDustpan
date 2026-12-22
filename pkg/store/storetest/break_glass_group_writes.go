@@ -102,7 +102,7 @@ func addMemberPasskey(t *testing.T, s BreakGlassWriteStore, id string) {
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 
-	if err := s.AddPasskey(ctx, pk, ServerChange(now(), "passkey:pky-"+id)); err != nil {
+	if _, err := s.AddPasskey(ctx, pk, 0, ServerChange(now(), "passkey:pky-"+id)); err != nil {
 		t.Fatalf("add passkey of %q: %v", id, err)
 	}
 }

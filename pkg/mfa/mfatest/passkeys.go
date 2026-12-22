@@ -122,6 +122,14 @@ func passkeyCases() []passkeyCase {
 		},
 		{name: "a rotation ends the old passkey and stores the new one", test: testRotate},
 		{
+			name: "an add, a remove and a rotation each add 1 to the session generation of the person only",
+			test: testPasskeyGeneration,
+		},
+		{
+			name: "an add and a remove that expect another session generation change nothing",
+			test: testPasskeyOtherGeneration,
+		},
+		{
 			name: "a rotation whose insert fails keeps the old passkey",
 			test: testRotateInsertFails,
 		},
@@ -498,7 +506,7 @@ func mustAdd(t *testing.T, s PasskeyStore, n int, personID string) mfa.Passkey {
 	t.Helper()
 
 	p := passkeyOf(n, personID)
-	if err := s.AddPasskey(t.Context(), p, entry(passkeyObject(n), at(10+n))); err != nil {
+	if _, err := s.AddPasskey(t.Context(), p, 0, entry(passkeyObject(n), at(10+n))); err != nil {
 		t.Fatalf("add passkey %d: %v", n, err)
 	}
 
@@ -596,7 +604,7 @@ func testAddReads(t *testing.T, s PasskeyStore) {
 	first := mustAdd(t, s, 1, pid)
 	mustAdd(t, s, 2, pid)
 
-	if err := s.AddPasskey(t.Context(), passkeyOf(3, pid), entry(passkeyObject(3), at(13))); err != nil {
+	if _, err := s.AddPasskey(t.Context(), passkeyOf(3, pid), 0, entry(passkeyObject(3), at(13))); err != nil {
 		t.Fatalf("add passkey 3: %v", err)
 	}
 
@@ -656,7 +664,7 @@ func testAddInvalid(t *testing.T, s PasskeyStore) {
 		p := passkeyOf(i+1, pid)
 		c.change(&p)
 
-		err := s.AddPasskey(t.Context(), p, entry(passkeyObject(i+1), at(30)))
+		_, err := s.AddPasskey(t.Context(), p, 0, entry(passkeyObject(i+1), at(30)))
 		wantErr(t, c.name, err, mfa.ErrInvalid)
 	}
 
@@ -672,16 +680,16 @@ func testAddNotPerson(t *testing.T, s PasskeyStore) {
 
 	mustPrincipal(t, s, principalOf("prn-svc", "service-1", principal.KindService))
 
-	err := s.AddPasskey(t.Context(), passkeyOf(1, "prn-svc"), entry(passkeyObject(1), at(11)))
+	_, err := s.AddPasskey(t.Context(), passkeyOf(1, "prn-svc"), 0, entry(passkeyObject(1), at(11)))
 	wantErr(t, "add for a service", err, mfa.ErrInvalid)
 
 	// An agent principal has no passkey: the store adds no passkey and no entry for it.
 	mustPrincipal(t, s, principalOf("prn-agent", principal.AgentSubject, principal.KindAgent))
 
-	err = s.AddPasskey(t.Context(), passkeyOf(3, "prn-agent"), entry(passkeyObject(3), at(13)))
+	_, err = s.AddPasskey(t.Context(), passkeyOf(3, "prn-agent"), 0, entry(passkeyObject(3), at(13)))
 	wantErr(t, "add for an agent", err, mfa.ErrInvalid)
 
-	err = s.AddPasskey(t.Context(), passkeyOf(2, "prn-missing"), entry(passkeyObject(2), at(12)))
+	_, err = s.AddPasskey(t.Context(), passkeyOf(2, "prn-missing"), 0, entry(passkeyObject(2), at(12)))
 	wantErr(t, "add for no principal", err, mfa.ErrInvalid)
 
 	wantEntries(t, s, "passkey:", 0)
@@ -697,13 +705,13 @@ func testAddTaken(t *testing.T, s PasskeyStore) {
 	p := passkeyOf(2, second)
 	p.CredentialID = credential(1)
 
-	err := s.AddPasskey(t.Context(), p, entry(passkeyObject(2), at(12)))
+	_, err := s.AddPasskey(t.Context(), p, 0, entry(passkeyObject(2), at(12)))
 	wantErr(t, "add a credential ID of another person", err, mfa.ErrAlreadyExists)
 
 	same := passkeyOf(1, second)
 	same.CredentialID = credential(9)
 
-	err = s.AddPasskey(t.Context(), same, entry(passkeyObject(1), at(12)))
+	_, err = s.AddPasskey(t.Context(), same, 0, entry(passkeyObject(1), at(12)))
 	wantErr(t, "add a passkey ID that exists", err, mfa.ErrAlreadyExists)
 
 	if n := count(t, s, second); n != 0 {
@@ -725,7 +733,7 @@ func testAddLimit(t *testing.T, s PasskeyStore) {
 	}
 
 	n := mfa.MaxPasskeys + 1
-	err := s.AddPasskey(t.Context(), passkeyOf(n, pid), entry(passkeyObject(n), at(n)))
+	_, err := s.AddPasskey(t.Context(), passkeyOf(n, pid), 0, entry(passkeyObject(n), at(n)))
 	wantErr(t, "add above the limit", err, mfa.ErrLimit)
 
 	if got := count(t, s, pid); got != mfa.MaxPasskeys {
@@ -755,10 +763,10 @@ func testAddLimitRace(t *testing.T, s PasskeyStore) {
 	for i := range racers {
 		wg.Go(func() {
 			n := mfa.MaxPasskeys + i
-			errs[i] = s.AddPasskey(
+			_, errs[i] = s.AddPasskey(
 				context.WithoutCancel(t.Context()),
 				passkeyOf(n, pid),
-				entry(passkeyObject(n), at(n)),
+				0, entry(passkeyObject(n), at(n)),
 			)
 		})
 	}
@@ -799,10 +807,10 @@ func testDemoFixed(t *testing.T, s PasskeyStore) {
 		t.Fatalf("seed the demo password: %v", err)
 	}
 
-	err := s.AddPasskey(t.Context(), passkeyOf(1, "prn-demo"), entry(passkeyObject(1), at(11)))
+	_, err := s.AddPasskey(t.Context(), passkeyOf(1, "prn-demo"), 0, entry(passkeyObject(1), at(11)))
 	wantErr(t, "add a passkey for the demo person", err, localuser.ErrDemoFixed)
 
-	err = s.RemovePasskey(t.Context(), "prn-demo", "pky-1", entry(passkeyObject(1), at(12)))
+	_, err = s.RemovePasskey(t.Context(), "prn-demo", "pky-1", 0, entry(passkeyObject(1), at(12)))
 	if !errors.Is(err, localuser.ErrDemoFixed) && !errors.Is(err, mfa.ErrNotFound) {
 		t.Fatalf("remove a passkey of the demo person: err = %v, want ErrDemoFixed or ErrNotFound", err)
 	}
@@ -865,7 +873,7 @@ func testUseZero(t *testing.T, s PasskeyStore) {
 	p := passkeyOf(1, pid)
 	p.SignCount = 0
 
-	if err := s.AddPasskey(t.Context(), p, entry(passkeyObject(1), at(11))); err != nil {
+	if _, err := s.AddPasskey(t.Context(), p, 0, entry(passkeyObject(1), at(11))); err != nil {
 		t.Fatalf("add: %v", err)
 	}
 
@@ -899,7 +907,7 @@ func testUseRegressed(t *testing.T, s PasskeyStore) {
 		p := passkeyOf(n, pid)
 		p.SignCount = 5
 
-		if err := s.AddPasskey(t.Context(), p, entry(passkeyObject(n), at(11))); err != nil {
+		if _, err := s.AddPasskey(t.Context(), p, 0, entry(passkeyObject(n), at(11))); err != nil {
 			t.Fatalf("%s: add: %v", c.name, err)
 		}
 
@@ -997,7 +1005,7 @@ func testRemove(t *testing.T, s PasskeyStore) {
 	mustAdd(t, s, 1, pid)
 	mustAdd(t, s, 2, pid)
 
-	if err := s.RemovePasskey(t.Context(), pid, "pky-1", entry(passkeyObject(1), at(50))); err != nil {
+	if _, err := s.RemovePasskey(t.Context(), pid, "pky-1", 0, entry(passkeyObject(1), at(50))); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
 
@@ -1011,7 +1019,7 @@ func testRemove(t *testing.T, s PasskeyStore) {
 
 	wantEntries(t, s, passkeyObject(1), 2)
 
-	err := s.RemovePasskey(t.Context(), pid, "pky-1", entry(passkeyObject(1), at(51)))
+	_, err := s.RemovePasskey(t.Context(), pid, "pky-1", 0, entry(passkeyObject(1), at(51)))
 	wantErr(t, "second remove", err, mfa.ErrNotFound)
 	wantEntries(t, s, passkeyObject(1), 2)
 }
@@ -1023,11 +1031,11 @@ func testRemoveLastNoPassword(t *testing.T, s PasskeyStore) {
 	mustAdd(t, s, 1, pid)
 	mustAdd(t, s, 2, pid)
 
-	if err := s.RemovePasskey(t.Context(), pid, "pky-1", entry(passkeyObject(1), at(50))); err != nil {
+	if _, err := s.RemovePasskey(t.Context(), pid, "pky-1", 0, entry(passkeyObject(1), at(50))); err != nil {
 		t.Fatalf("remove the first of two: %v", err)
 	}
 
-	err := s.RemovePasskey(t.Context(), pid, "pky-2", entry(passkeyObject(2), at(51)))
+	_, err := s.RemovePasskey(t.Context(), pid, "pky-2", 0, entry(passkeyObject(2), at(51)))
 	wantErr(t, "remove the last", err, mfa.ErrLastCredential)
 
 	if n := count(t, s, pid); n != 1 {
@@ -1043,7 +1051,7 @@ func testRemoveLastWithPassword(t *testing.T, s PasskeyStore) {
 	pid := mustPasswordUser(t, s, 1)
 	mustAdd(t, s, 1, pid)
 
-	if err := s.RemovePasskey(t.Context(), pid, "pky-1", entry(passkeyObject(1), at(50))); err != nil {
+	if _, err := s.RemovePasskey(t.Context(), pid, "pky-1", 0, entry(passkeyObject(1), at(50))); err != nil {
 		t.Fatalf("remove the last passkey of a user with a password: %v", err)
 	}
 
@@ -1054,7 +1062,7 @@ func testRemoveLastWithPassword(t *testing.T, s PasskeyStore) {
 	other := mustPerson(t, s, 2)
 	mustAdd(t, s, 2, other)
 
-	if err := s.RemovePasskey(t.Context(), other, "pky-2", entry(passkeyObject(2), at(51))); err != nil {
+	if _, err := s.RemovePasskey(t.Context(), other, "pky-2", 0, entry(passkeyObject(2), at(51))); err != nil {
 		t.Fatalf("remove the last passkey of a person with no local user: %v", err)
 	}
 }
@@ -1067,7 +1075,7 @@ func testRemoveBreakGlassPasskey(t *testing.T, s PasskeyStore) {
 	mustPrincipal(t, s, bg)
 	mustAdd(t, s, 1, "prn-bg")
 
-	err := s.RemovePasskey(t.Context(), "prn-bg", "pky-1", entry(passkeyObject(1), at(50)))
+	_, err := s.RemovePasskey(t.Context(), "prn-bg", "pky-1", 0, entry(passkeyObject(1), at(50)))
 	wantErr(t, "remove the last passkey of a break-glass person", err, mfa.ErrLastCredential)
 
 	if n := count(t, s, "prn-bg"); n != 1 {
@@ -1091,7 +1099,7 @@ func testRemoveLastLive(t *testing.T, s PasskeyStore) {
 	mustAdd(t, s, 2, pid)
 	mustSuspend(t, s, 1)
 
-	err := s.RemovePasskey(t.Context(), pid, "pky-2", entry(passkeyObject(2), at(51)))
+	_, err := s.RemovePasskey(t.Context(), pid, "pky-2", 0, entry(passkeyObject(2), at(51)))
 	wantErr(t, "remove the live passkey next to a suspended one", err, mfa.ErrLastCredential)
 
 	if n := count(t, s, pid); n != 2 {
@@ -1109,7 +1117,7 @@ func testRemoveSuspended(t *testing.T, s PasskeyStore) {
 	mustAdd(t, s, 2, pid)
 	mustSuspend(t, s, 1)
 
-	if err := s.RemovePasskey(t.Context(), pid, "pky-1", entry(passkeyObject(1), at(51))); err != nil {
+	if _, err := s.RemovePasskey(t.Context(), pid, "pky-1", 0, entry(passkeyObject(1), at(51))); err != nil {
 		t.Fatalf("remove the suspended passkey: %v", err)
 	}
 
@@ -1130,7 +1138,7 @@ func testRemoveAllSuspended(t *testing.T, s PasskeyStore) {
 	mustSuspend(t, s, 2)
 
 	for _, id := range []string{"pky-1", "pky-2"} {
-		err := s.RemovePasskey(t.Context(), "prn-bg", id, entry("passkey:"+id, at(51)))
+		_, err := s.RemovePasskey(t.Context(), "prn-bg", id, 0, entry("passkey:"+id, at(51)))
 		wantErr(t, "remove "+id+" when all are suspended", err, mfa.ErrLastCredential)
 	}
 
@@ -1147,10 +1155,10 @@ func testRemoveOther(t *testing.T, s PasskeyStore) {
 	mustAdd(t, s, 1, first)
 	mustAdd(t, s, 2, second)
 
-	err := s.RemovePasskey(t.Context(), second, "pky-1", entry(passkeyObject(1), at(50)))
+	_, err := s.RemovePasskey(t.Context(), second, "pky-1", 0, entry(passkeyObject(1), at(50)))
 	wantErr(t, "remove a passkey of another person", err, mfa.ErrNotFound)
 
-	err = s.RemovePasskey(t.Context(), "prn-missing", "pky-1", entry(passkeyObject(1), at(50)))
+	_, err = s.RemovePasskey(t.Context(), "prn-missing", "pky-1", 0, entry(passkeyObject(1), at(50)))
 	wantErr(t, "remove for no principal", err, mfa.ErrNotFound)
 
 	if n := count(t, s, first); n != 1 {
@@ -1173,7 +1181,7 @@ func testRemoveRace(t *testing.T, s PasskeyStore) {
 
 	ctx := context.WithoutCancel(t.Context())
 
-	wg.Go(func() { passkeyErr = s.RemovePasskey(ctx, pid, "pky-1", entry(passkeyObject(1), at(50))) })
+	wg.Go(func() { _, passkeyErr = s.RemovePasskey(ctx, pid, "pky-1", 0, entry(passkeyObject(1), at(50))) })
 	wg.Go(func() { pwdErr = s.RemovePassword(ctx, "lus-1", entry("local-user:lus-1", at(50))) })
 	wg.Wait()
 
@@ -2198,10 +2206,14 @@ func changes(s PasskeyStore, pid string) []struct {
 		name string
 	}{
 		{name: "add", call: func(ctx context.Context, e audit.Entry) error {
-			return s.AddPasskey(ctx, passkeyOf(3, pid), e)
+			_, err := s.AddPasskey(ctx, passkeyOf(3, pid), 0, e)
+
+			return err
 		}},
 		{name: "remove", call: func(ctx context.Context, e audit.Entry) error {
-			return s.RemovePasskey(ctx, pid, "pky-1", e)
+			_, err := s.RemovePasskey(ctx, pid, "pky-1", 0, e)
+
+			return err
 		}},
 		{name: "regressed use", call: func(ctx context.Context, e audit.Entry) error {
 			return s.RecordUse(ctx, use(2, 0, 100), e)

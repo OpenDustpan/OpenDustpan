@@ -198,7 +198,7 @@ func (h *Handler) hasFactor(r *http.Request, caller *sessionCaller) (bool, error
 	// The Actor has no Fresh: this read is part of the fresh check itself.
 	keys, err := h.passkeys.Passkeys(r.Context(), mfasvc.Actor{
 		Entry: callerEntry(r, owner, identity.ActionCallerRead), PrincipalID: caller.Match.Owner.ID,
-		SessionID: caller.Match.Session.ID, Caller: nil, SignedInAt: time.Time{}, Fresh: false,
+		SessionID: caller.Match.Session.ID, Caller: nil, SignedInAt: time.Time{}, Fresh: false, Generation: 0,
 	})
 	if err != nil {
 		return false, fmt.Errorf("read the factors of the person: %w", err)

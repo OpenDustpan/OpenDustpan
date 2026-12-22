@@ -87,7 +87,7 @@ func testFinishNeedsFreshActor(t *testing.T) {
 	a := actor(alice, "ses-alice")
 	a.Fresh = false
 
-	_, err = f.svc.FinishRegistration(t.Context(), a, personOf(alice), "laptop", response)
+	_, _, err = f.svc.FinishRegistration(t.Context(), a, personOf(alice), "laptop", response)
 	if err == nil {
 		t.Fatal("FinishRegistration with no fresh step: err = nil, want a refusal")
 	}
@@ -110,7 +110,7 @@ func testRemoveNeedsFreshActor(t *testing.T) {
 	a := actor(alice, "ses-alice")
 	a.Fresh = false
 
-	err := f.svc.RemovePasskey(t.Context(), a, key.ID)
+	_, err := f.svc.RemovePasskey(t.Context(), a, key.ID)
 	if err == nil {
 		t.Fatal("RemovePasskey with no fresh step: err = nil, want a refusal")
 	}

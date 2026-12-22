@@ -171,7 +171,7 @@ func seedNamespaceBreakGlass(t *testing.T, f accessFixture, ns namespace.Name, s
 		Hash: "", Sequence: 0, FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "", Origin: nil,
 	}
 
-	if err := f.store.AddPasskey(t.Context(), key, entry); err != nil {
+	if _, err := f.store.AddPasskey(t.Context(), key, 0, entry); err != nil {
 		t.Fatalf("seed the passkey of %q: %v", id, err)
 	}
 

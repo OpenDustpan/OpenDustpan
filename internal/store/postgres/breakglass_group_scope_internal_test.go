@@ -129,7 +129,7 @@ func addGroupFloorPasskey(t *testing.T, s *Store, at time.Time, id string) {
 		CredentialID: []byte("credential-" + id), PublicKey: mfatest.ValidPublicKey(),
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
-	if err := s.AddPasskey(t.Context(), passkey, storetest.ServerChange(at, "passkey:pky-"+id)); err != nil {
+	if _, err := s.AddPasskey(t.Context(), passkey, 0, storetest.ServerChange(at, "passkey:pky-"+id)); err != nil {
 		t.Fatalf("add passkey of %q: %v", id, err)
 	}
 }
