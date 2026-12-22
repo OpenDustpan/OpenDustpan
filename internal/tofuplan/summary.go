@@ -113,6 +113,10 @@ func openPlan(display io.Reader) (map[string]json.RawMessage, error) {
 		return nil, fmt.Errorf("%w: its format version is not known", changeorder.ErrPlanFormat)
 	}
 
+	if !isPlan(doc) {
+		return nil, fmt.Errorf("%w: it is not a plan", changeorder.ErrPlanFormat)
+	}
+
 	errored, err := planread.Flag(doc["errored"], "the error flag")
 	if err != nil {
 		return nil, err
@@ -136,6 +140,23 @@ func openPlan(display io.Reader) (map[string]json.RawMessage, error) {
 	}
 
 	return doc, nil
+}
+
+// isPlan reports whether doc is a plan. OpenTofu writes a state with the same
+// command and the same field for the version. A state has the field values, and
+// none of the fields that a plan has.
+func isPlan(doc map[string]json.RawMessage) bool {
+	if _, state := doc["values"]; state {
+		return false
+	}
+
+	for _, name := range []string{"planned_values", "configuration", "resource_changes"} {
+		if !planread.Missing(doc[name]) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // rawChange is one change of a plan with its two sides decoded.

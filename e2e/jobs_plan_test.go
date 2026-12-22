@@ -95,7 +95,7 @@ func planPartsScenario(t *testing.T, env *e2e.Env) {
 	// The parts are staged, not stored: the job has no plan yet.
 	wantNoPlanInTheJob(ctx, t, env, run.job, display.SHA256, apply.SHA256)
 
-	wantPlanSummary(ctx, t, env, run.job, http.StatusNotFound, `"job.plan-not-available"`)
+	wantPlanSummary(t, env, run.job, http.StatusNotFound, `"job.plan-not-available"`)
 
 	// A commit that names another hash than the one the server holds changes
 	// nothing, and the staged parts stay.
@@ -128,9 +128,16 @@ func planPartsScenario(t *testing.T, env *e2e.Env) {
 		},
 	})
 
+	// A tool can fail after it wrote its plan, so the server shows no plan while
+	// the phase runs.
+	wantPlanSummary(t, env, run.job, http.StatusNotFound, `"job.plan-not-available"`)
+	wantNoContent(t, "finish the phase", func() (int, []byte) {
+		return run.launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+	})
+
 	// The summary shows the changes of the plan and the hash that an approval
 	// takes back, and it masks the sensitive value.
-	wantPlanSummary(ctx, t, env, run.job, http.StatusOK, display.SHA256, apply.SHA256, `"kind":"replace"`,
+	wantPlanSummary(t, env, run.job, http.StatusOK, display.SHA256, apply.SHA256, `"kind":"replace"`,
 		`"state":"masked"`)
 
 	wantPlanReveal(ctx, t, env, run.job)
@@ -148,10 +155,10 @@ func planPartsScenario(t *testing.T, env *e2e.Env) {
 // wantPlanSummary reads the summary of the plan of the job id. It fails the test
 // when the answer has another status, lacks one of the texts, or holds the
 // sensitive value of the plan.
-func wantPlanSummary(ctx context.Context, t *testing.T, env *e2e.Env, id string, status int, texts ...string) {
+func wantPlanSummary(t *testing.T, env *e2e.Env, id string, status int, texts ...string) {
 	t.Helper()
 
-	env.APIStepA(ctx, t, e2e.APIStepSpec{
+	env.APIStepA(t.Context(), t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "read the plan summary", Method: http.MethodGet,
 		Path: jobPath(e2e.Namespace, id) + "/plan/summary", Body: "", Want: status, Scheme: "token",
 		Check: func(body string) error {
