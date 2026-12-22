@@ -20,9 +20,16 @@ type noRenewal struct {
 	session.Store
 
 	err error
+	// hangUp, when not nil, ends the request before the renewal fails, as a
+	// client does that closes its connection.
+	hangUp context.CancelFunc
 }
 
 func (s noRenewal) RenewSession(context.Context, session.Renewal, session.Digest, audit.Entry) error {
+	if s.hangUp != nil {
+		s.hangUp()
+	}
+
 	return s.err
 }
 
@@ -38,19 +45,29 @@ func TestRefusedRenewalWritesAnEntry(t *testing.T) {
 		err     error
 		outcome audit.Outcome
 		reason  string
+		hangUp  bool
 	}{
-		"ended":      {session.ErrEnded, audit.OutcomeDenied, session.ErrEnded.Error()},
-		"generation": {session.ErrGenerationChanged, audit.OutcomeDenied, session.ErrGenerationChanged.Error()},
-		"disabled":   {session.ErrPrincipalDisabled, audit.OutcomeDenied, session.ErrPrincipalDisabled.Error()},
-		"store":      {errRenewalStore, audit.OutcomeFailure, "the store cannot renew the session"},
+		"ended":       {session.ErrEnded, audit.OutcomeDenied, session.ErrEnded.Error(), false},
+		"generation":  {session.ErrGenerationChanged, audit.OutcomeDenied, session.ErrGenerationChanged.Error(), false},
+		"disabled":    {session.ErrPrincipalDisabled, audit.OutcomeDenied, session.ErrPrincipalDisabled.Error(), false},
+		"store":       {errRenewalStore, audit.OutcomeFailure, "the store cannot renew the session", false},
+		"client gone": {context.Canceled, audit.OutcomeFailure, "the store cannot renew the session", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			var hangUp context.CancelFunc
+			if tc.hangUp {
+				hangUp = cancel
+			}
+
 			f := newAccessFixtureSignIn(t, func(st *sqlite.Store) auditStore { return st }, nil,
 				func(in *apiserver.SignIn, st *sqlite.Store) {
 					sessions, err := session.NewSessions(session.SessionsConfig{
-						Store: noRenewal{Store: st, err: tc.err}, Providers: st, Inactivity: nil, Now: nil,
+						Store: noRenewal{Store: st, err: tc.err, hangUp: hangUp}, Providers: st, Inactivity: nil, Now: nil,
 					})
 					if err != nil {
 						t.Fatalf("sessions: %v", err)
@@ -59,7 +76,7 @@ func TestRefusedRenewalWritesAnEntry(t *testing.T) {
 					in.Sessions = sessions
 				})
 
-			rec, sess := changeOwnPassword(t, f)
+			rec, sess := changeOwnPassword(ctx, t, f)
 			if rec.Code != http.StatusNoContent {
 				t.Fatalf("change = %d: %s, want 204", rec.Code, rec.Body)
 			}
@@ -82,8 +99,11 @@ func TestRefusedRenewalWritesAnEntry(t *testing.T) {
 }
 
 // changeOwnPassword makes the local user dora, signs in, and changes the
-// password. It returns the answer and the session from before the change.
-func changeOwnPassword(t *testing.T, f accessFixture) (*httptest.ResponseRecorder, session.Session) {
+// password in a request with the context ctx. It returns the answer and the
+// session from before the change.
+func changeOwnPassword(
+	ctx context.Context, t *testing.T, f accessFixture,
+) (*httptest.ResponseRecorder, session.Session) {
 	t.Helper()
 
 	var created struct {
@@ -124,7 +144,7 @@ func changeOwnPassword(t *testing.T, f accessFixture) (*httptest.ResponseRecorde
 		t.Fatalf("session = %d %s: %v", readRec.Code, readRec.Body, err)
 	}
 
-	change := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/dustpan/v1/me/password",
+	change := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/dustpan/v1/me/password",
 		strings.NewReader(`{"currentPassword":"`+routePassword+`","newPassword":"`+routeNewPassword+`"}`))
 	change.AddCookie(cookie)
 	change.Header.Set(apiserver.CSRFHeader, sess.CSRFToken)
