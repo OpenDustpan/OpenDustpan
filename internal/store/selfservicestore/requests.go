@@ -17,6 +17,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
+// ErrNoUnitWriter reports a submit that makes a unit, on a store whose wiring
+// gave no constructor of a selfservice.UnitTx. It wraps selfservice.ErrInvalid.
+var ErrNoUnitWriter = fmt.Errorf("%w: the store has no writer of units", selfservice.ErrInvalid)
+
 // The page sizes of ListRequests.
 const (
 	// DefaultListLimit is the page size of a filter with the limit 0.
@@ -37,11 +41,15 @@ type ListQuery struct {
 }
 
 // RequestTx is one transaction on the tables of requests and revisions. Each
-// dialect implements it with its own SQL. A read returns false when there is
-// no such row.
-//
-//nolint:interfacebloat // One adapter contract for one table set: the requests, the revisions and the writes of a submit share a transaction.
+// dialect implements it with its own SQL.
 type RequestTx interface {
+	RequestReader
+	RequestWriter
+}
+
+// RequestReader has the reads of a RequestTx. A read returns false when there
+// is no such row.
+type RequestReader interface {
 	// Now returns the time of the database.
 	Now(ctx context.Context) (time.Time, error)
 	// Request returns the row of ref.
@@ -58,6 +66,10 @@ type RequestTx interface {
 	CountInFlight(ctx context.Context, ns namespace.Name) (int64, error)
 	// ReservationUsed reports whether a revision holds the reservation id.
 	ReservationUsed(ctx context.Context, id quota.ReservationID) (bool, error)
+}
+
+// RequestWriter has the writes of a RequestTx.
+type RequestWriter interface {
 	// InsertRequest writes a new request.
 	InsertRequest(ctx context.Context, r *RequestRow) error
 	// UpdateRequest writes r at the version before r.Version, and reports
@@ -68,11 +80,11 @@ type RequestTx interface {
 	// UpdateRevision writes the fields of r that can change, and reports
 	// whether the row was in flight.
 	UpdateRevision(ctx context.Context, r *RevisionRow) (bool, error)
-	// Quota returns the quota.Tx of this transaction.
-	Quota() quota.Tx
-	// Units returns a new selfservice.UnitTx on this transaction, or false
-	// when the wiring gave no constructor.
-	Units() (selfservice.UnitTx, bool)
+	// Quota runs fn with the quota.Tx of this transaction.
+	Quota(fn func(q quota.Tx) error) error
+	// Provision runs a new selfservice.UnitTx on this transaction. It returns
+	// ErrNoUnitWriter when the wiring gave no constructor.
+	Provision(ctx context.Context, p selfservice.Provision) (identity.Object, error)
 	// Start starts a durable operation.
 	Start(ctx context.Context, req durable.StartRequest) error
 	// Append appends the audit entries.
@@ -376,7 +388,9 @@ func (w *submit) supersede(ctx context.Context) error {
 				selfservice.ErrInvalid, w.last.Number)
 		}
 
-		err := w.tx.Quota().SetEnd(ctx, quota.ReservationID(w.last.ReservationID), codec.FromMillis(w.rev.DeadlineAtMs))
+		id, end := quota.ReservationID(w.last.ReservationID), codec.FromMillis(w.rev.DeadlineAtMs)
+
+		err := w.tx.Quota(func(tx quota.Tx) error { return tx.SetEnd(ctx, id, end) })
 		if err != nil {
 			return fmt.Errorf("supersede: %w", err)
 		}
@@ -436,7 +450,8 @@ func (w *submit) quota(ctx context.Context) error {
 		at = q.Reservation.At
 	}
 
-	if err := w.tx.Quota().Record(ctx, at, q.Requests); err != nil {
+	err := w.tx.Quota(func(tx quota.Tx) error { return tx.Record(ctx, at, q.Requests) })
+	if err != nil {
 		return fmt.Errorf("record: %w", err)
 	}
 
@@ -457,7 +472,15 @@ func (w *submit) reserve(ctx context.Context, q *selfservice.QuotaWrite) error {
 		return fmt.Errorf("%w: another revision holds the reservation %s", quota.ErrConflict, q.Reservation.ID)
 	}
 
-	got, err := w.tx.Quota().Reserve(ctx, *q.Reservation, q.Units)
+	var got quota.Reservation
+
+	err = w.tx.Quota(func(tx quota.Tx) error {
+		var reserveErr error
+
+		got, reserveErr = tx.Reserve(ctx, *q.Reservation, q.Units)
+
+		return reserveErr
+	})
 	if err != nil {
 		return fmt.Errorf("reserve: %w", err)
 	}
@@ -483,15 +506,10 @@ func (w *submit) provision(ctx context.Context) error {
 		return setUnit(ctx, w.tx, &w.req, w.s.Request.Unit)
 	}
 
-	units, ok := w.tx.Units()
-	if !ok {
-		return fmt.Errorf("%w: the store has no writer of units", selfservice.ErrInvalid)
-	}
-
 	p := *w.s.Provision
 	p.Request = selfservice.RequestID(w.req.ID)
 
-	u, err := units.Provision(ctx, p)
+	u, err := w.tx.Provision(ctx, p)
 	if err != nil {
 		return fmt.Errorf("make the unit %s: %w", p.Unit, err)
 	}
@@ -968,7 +986,10 @@ func (c RequestStore) Extend(
 		}
 
 		if w.rev.Reservation != "" {
-			if endErr := tx.Quota().SetEnd(ctx, w.rev.Reservation, codec.FromMillis(deadline)); endErr != nil {
+			endErr := tx.Quota(func(q quota.Tx) error {
+				return q.SetEnd(ctx, w.rev.Reservation, codec.FromMillis(deadline))
+			})
+			if endErr != nil {
 				return fmt.Errorf("extend: %w", endErr)
 			}
 		}

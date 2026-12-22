@@ -361,21 +361,22 @@ func selfServiceWriteError(what string, err error) error {
 }
 
 // Quota implements selfservicestore.RequestTx.
-//
-//nolint:ireturn // The shared code takes the port, which each dialect implements.
-func (t *selfServiceTx) Quota() quota.Tx {
-	return &quotaTx{q: t.q, fence: t.fence}
+func (t *selfServiceTx) Quota(fn func(q quota.Tx) error) error {
+	return fn(&quotaTx{q: t.q, fence: t.fence})
 }
 
-// Units implements selfservicestore.RequestTx.
-//
-//nolint:ireturn // The wiring gives a constructor of the port.
-func (t *selfServiceTx) Units() (selfservice.UnitTx, bool) {
+// Provision implements selfservicestore.RequestTx.
+func (t *selfServiceTx) Provision(ctx context.Context, p selfservice.Provision) (identity.Object, error) {
 	if t.units == nil {
-		return nil, false
+		return identity.Object{}, selfservicestore.ErrNoUnitWriter
 	}
 
-	return t.units(t.tx), true
+	u, err := t.units(t.tx).Provision(ctx, p)
+	if err != nil {
+		return identity.Object{}, fmt.Errorf("write the unit: %w", err)
+	}
+
+	return u, nil
 }
 
 // Start implements selfservicestore.RequestTx. The runner publishes the kind

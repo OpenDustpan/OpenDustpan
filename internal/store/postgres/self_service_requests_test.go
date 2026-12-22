@@ -110,10 +110,6 @@ type unitTxDouble struct {
 	tx pgx.Tx
 }
 
-func newUnitTxDouble(tx pgx.Tx) selfservice.UnitTx { //nolint:ireturn // The store takes a constructor of the port.
-	return unitTxDouble{tx: tx}
-}
-
 // Provision implements selfservice.UnitTx.
 func (u unitTxDouble) Provision(ctx context.Context, p selfservice.Provision) (identity.Object, error) {
 	o, err := identity.UnitObject(p.Tool, p.Ref.Namespace, p.Unit)
@@ -143,7 +139,7 @@ func selfServiceRequestHarness(base string) selfservicetest.Factory {
 		s := openURL(t, isolatedURL(t, base))
 
 		return selfservicetest.Harness{
-			Requests:   s.SelfServiceRequests(newUnitTxDouble),
+			Requests:   s.SelfServiceRequests(func(tx pgx.Tx) selfservice.UnitTx { return unitTxDouble{tx: tx} }),
 			Blueprints: s.SelfServiceBlueprints(),
 			Domain:     requestDomain{blueprintDomain{t: t, s: s}},
 		}
