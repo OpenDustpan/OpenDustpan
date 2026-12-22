@@ -463,7 +463,7 @@ func (f *Fake) getRepo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	f.writeJSON(w, http.StatusOK, map[string]any{
-		"id": rp.id, fieldFullName: rp.name, fieldDefaultBranch: rp.defaultBranch, "fork": false,
+		"id": rp.id, "node_id": nodeID(rp), fieldFullName: rp.name, fieldDefaultBranch: rp.defaultBranch, "fork": false,
 	})
 }
 

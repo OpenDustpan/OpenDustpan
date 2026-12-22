@@ -362,6 +362,7 @@ func cases() []testCase {
 			caseDeleteBranchBaseOfOpenReview,
 		},
 		{"delete a missing branch is not found", forge.CapReview, caseDeleteBranchMissing},
+		{"delete a branch that moved is a conflict and keeps it", forge.CapReview, caseDeleteBranchMoved},
 		{
 			"delete a branch outside the write-back is invalid and makes no call",
 			forge.CapReview,

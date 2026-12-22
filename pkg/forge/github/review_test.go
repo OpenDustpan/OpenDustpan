@@ -36,6 +36,8 @@ type canned struct {
 	mu      sync.Mutex
 	answers map[string]hostAnswer
 	seen    []string
+	// last is the body of the last call.
+	last string
 }
 
 // answer is the status and the body of one call of a canned host.
@@ -70,12 +72,14 @@ func toJSON(v any) string {
 func (c *canned) serve(w http.ResponseWriter, r *http.Request) {
 	key := r.Method + " " + r.URL.Path
 
-	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
 		return
 	}
 
 	c.mu.Lock()
 	c.seen = append(c.seen, key)
+	c.last = string(body)
 
 	// An answer for the method, the path and the query is more specific than an
 	// answer for the method and the path.
@@ -107,6 +111,14 @@ func (c *canned) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// lastBody returns the body of the last call that the host got.
+func (c *canned) lastBody() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.last
+}
+
 // calls returns the calls that the host got, as "METHOD /path".
 func (c *canned) calls() []string {
 	c.mu.Lock()
@@ -130,7 +142,7 @@ func (c *canned) sent(method string) bool {
 func cannedForge(t *testing.T, answers map[string]hostAnswer) *canned {
 	t.Helper()
 
-	c := &canned{Forge: nil, mu: sync.Mutex{}, answers: answers, seen: nil}
+	c := &canned{Forge: nil, mu: sync.Mutex{}, answers: answers, seen: nil, last: ""}
 	srv := httptest.NewTLSServer(http.HandlerFunc(c.serve))
 	t.Cleanup(srv.Close)
 
@@ -205,7 +217,8 @@ const (
 	listPath   = "GET /repos/acme/infra/pulls"
 	postPath   = "POST /repos/acme/infra/pulls"
 	repoPath   = "GET /repos/acme/infra"
-	refPath    = "DELETE /repos/acme/infra/git/refs/heads/dustpan/j-1"
+	refPath    = "POST /graphql"
+	headPath   = "GET /repos/acme/infra/git/ref/heads/dustpan/j-1"
 )
 
 // TestReadReviewRefusesAnswersThatFailACheck sends an answer to ReadReview
@@ -772,15 +785,27 @@ func TestDeleteBranchChecksTheDefaultBranch(t *testing.T) {
 	}{
 		{
 			"the branch is the default branch",
-			okAnswer(map[string]any{"default_branch": "dustpan/j-1"}),
+			repoAnswer("dustpan/j-1"),
 			forge.ErrRefused,
 			false,
 		},
-		{"another default branch", okAnswer(map[string]any{"default_branch": "main"}), nil, true},
-		{"no default branch in the answer", okAnswer(map[string]any{}), forge.ErrUnavailable, false},
+		{"another default branch", repoAnswer("main"), nil, true},
+		{"no default branch in the answer", okAnswer(map[string]any{"node_id": "R_1"}), forge.ErrUnavailable, false},
 		{
 			"a default branch that is not a name",
-			okAnswer(map[string]any{"default_branch": "../x"}),
+			repoAnswer("../x"),
+			forge.ErrUnavailable,
+			false,
+		},
+		{
+			"no ID in the answer",
+			okAnswer(map[string]any{"default_branch": "main"}),
+			forge.ErrUnavailable,
+			false,
+		},
+		{
+			"an ID with a character that no ID has",
+			okAnswer(map[string]any{"default_branch": "main", "node_id": "R 1\n"}),
 			forge.ErrUnavailable,
 			false,
 		},
@@ -795,16 +820,16 @@ func TestDeleteBranchChecksTheDefaultBranch(t *testing.T) {
 			t.Parallel()
 
 			f := cannedForge(t, deletable(map[string]hostAnswer{
-				repoPath: tt.repo, refPath: {status: http.StatusNoContent, body: "", header: nil, next: nil},
+				repoPath: tt.repo, refPath: deletedAnswer(),
 			}))
 
-			err := f.DeleteBranch(t.Context(), "acme/infra", "dustpan/j-1")
+			err := f.DeleteBranch(t.Context(), "acme/infra", "dustpan/j-1", headSHA)
 			if !errors.Is(err, tt.want) && (tt.want != nil || err != nil) {
 				t.Fatalf("DeleteBranch = %v, want %v", err, tt.want)
 			}
 
-			if sent := f.sent(http.MethodDelete); sent != tt.delete {
-				t.Fatalf("DeleteBranch sent a DELETE = %v, want %v; calls %v", sent, tt.delete, f.calls())
+			if sent := f.sent(http.MethodPost); sent != tt.delete {
+				t.Fatalf("DeleteBranch sent a delete = %v, want %v; calls %v", sent, tt.delete, f.calls())
 			}
 		})
 	}
@@ -821,16 +846,11 @@ func TestDeleteBranchRefusesOtherBranchesWithNoCall(t *testing.T) {
 			t.Parallel()
 
 			f := cannedForge(t, map[string]hostAnswer{
-				repoPath: okAnswer(map[string]any{"default_branch": "trunk"}),
-				"DELETE /repos/acme/infra/git/refs/heads/" + branch: {
-					status: http.StatusNoContent,
-					body:   "",
-					header: nil,
-					next:   nil,
-				},
+				repoPath: repoAnswer("trunk"),
+				refPath:  deletedAnswer(),
 			})
 
-			err := f.DeleteBranch(t.Context(), "acme/infra", branch)
+			err := f.DeleteBranch(t.Context(), "acme/infra", branch, headSHA)
 			if !errors.Is(err, forge.ErrInvalid) {
 				t.Fatalf("DeleteBranch(%q) = %v, want ErrInvalid", branch, err)
 			}
@@ -842,48 +862,121 @@ func TestDeleteBranchRefusesOtherBranchesWithNoCall(t *testing.T) {
 	}
 }
 
-// TestDeleteBranchStatus checks the map from the answer of the delete call.
-func TestDeleteBranchStatus(t *testing.T) {
+// TestDeleteBranchAnswer checks the map from the answer of the delete call. For
+// an error in the answer, the head of the branch after the call decides.
+func TestDeleteBranchAnswer(t *testing.T) {
 	t.Parallel()
+
+	gone, moved, same := statusAnswer(404, ""), headAnswer(mergeSHA), headAnswer(headSHA)
 
 	tests := []struct {
 		name   string
 		answer hostAnswer
+		after  hostAnswer
 		want   error
 	}{
-		{"deleted", statusAnswer(204, ""), nil},
-		{"a success status other than 204", statusAnswer(200, "{}"), forge.ErrUnavailable},
+		{"deleted", deletedAnswer(), none(), nil},
+		{"no data", okAnswer(map[string]any{"data": nil}), none(), forge.ErrUnavailable},
 		{
-			"a branch that does not exist",
-			statusAnswer(422, `{"message":"Reference does not exist"}`),
-			forge.ErrNotFound,
+			"the data of another call",
+			okAnswer(map[string]any{"data": map[string]any{"x": 1}}),
+			none(),
+			forge.ErrUnavailable,
 		},
-		{
-			"a protected branch",
-			statusAnswer(422, `{"message":"Cannot delete this protected branch"}`),
-			forge.ErrRefused,
-		},
-		{"another problem", statusAnswer(422, `{"message":"Something"}`), forge.ErrInvalid},
-		{"a problem that does not parse", statusAnswer(422, "<html>"), forge.ErrInvalid},
-		{"a missing permission", statusAnswer(403, `{"message":"Resource not accessible"}`), forge.ErrRefused},
-		{"a missing repository", statusAnswer(404, ""), forge.ErrNotFound},
-		{"a server error", statusAnswer(500, ""), forge.ErrUnavailable},
+		{"an answer that does not parse", statusAnswer(200, "{"), none(), forge.ErrUnavailable},
+		{"a push at the same time", errorAnswer("UNPROCESSABLE"), moved, forge.ErrConflict},
+		{"a push at the same time and an unknown type", errorAnswer("NEW_TYPE"), moved, forge.ErrConflict},
+		{"another person deleted it", errorAnswer("UNPROCESSABLE"), gone, forge.ErrNotFound},
+		{"a branch rule", errorAnswer("FORBIDDEN"), same, forge.ErrRefused},
+		{"an unknown type", errorAnswer("NEW_TYPE"), same, forge.ErrUnavailable},
+		{"no type", errorAnswer(""), same, forge.ErrUnavailable},
+		{"an error and no answer for the head", errorAnswer("FORBIDDEN"), statusAnswer(500, ""), forge.ErrUnavailable},
+		{"a missing permission", statusAnswer(403, `{"message":"Resource not accessible"}`), none(), forge.ErrRefused},
+		{"a missing repository", statusAnswer(404, ""), none(), forge.ErrNotFound},
+		{"a server error", statusAnswer(500, ""), none(), forge.ErrUnavailable},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := cannedForge(t, deletable(map[string]hostAnswer{
-				repoPath: okAnswer(map[string]any{"default_branch": "main"}), refPath: tt.answer,
-			}))
+			answers := deletable(map[string]hostAnswer{repoPath: repoAnswer("main"), refPath: tt.answer})
+			before := headAnswer(headSHA)
+			before.next = &tt.after
+			answers[headPath] = before
 
-			err := f.DeleteBranch(t.Context(), "acme/infra", "dustpan/j-1")
+			err := cannedForge(t, answers).DeleteBranch(t.Context(), "acme/infra", "dustpan/j-1", headSHA)
 			if !errors.Is(err, tt.want) && (tt.want != nil || err != nil) {
 				t.Fatalf("DeleteBranch = %v, want %v", err, tt.want)
 			}
 		})
 	}
+}
+
+// TestDeleteBranchChecksTheHead checks the read of the head alone: the host
+// would delete the branch at each head.
+func TestDeleteBranchChecksTheHead(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		head hostAnswer
+		want error
+	}{
+		"another head":           {headAnswer(mergeSHA), forge.ErrConflict},
+		"a head that is no ID":   {headAnswer("main"), forge.ErrUnavailable},
+		"a branch that is gone":  {statusAnswer(404, ""), forge.ErrNotFound},
+		"a host that is down":    {statusAnswer(500, ""), forge.ErrUnavailable},
+		"an answer with no JSON": {statusAnswer(200, "{"), forge.ErrUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			answers := deletable(map[string]hostAnswer{repoPath: repoAnswer("main"), refPath: deletedAnswer()})
+			answers[headPath] = tt.head
+			f := cannedForge(t, answers)
+
+			err := f.DeleteBranch(t.Context(), "acme/infra", "dustpan/j-1", headSHA)
+			if !errors.Is(err, tt.want) || f.sent(http.MethodPost) {
+				t.Fatalf("DeleteBranch = %v, want %v and no delete; calls %v", err, tt.want, f.calls())
+			}
+		})
+	}
+}
+
+// TestDeleteBranchNamesTheHead checks the bytes of the delete: the one branch,
+// the head that it must have and the value that deletes it.
+func TestDeleteBranchNamesTheHead(t *testing.T) {
+	t.Parallel()
+
+	f := cannedForge(t, deletable(map[string]hostAnswer{repoPath: repoAnswer("main"), refPath: deletedAnswer()}))
+
+	if err := f.DeleteBranch(t.Context(), "acme/infra", "dustpan/j-1", headSHA); err != nil {
+		t.Fatalf("DeleteBranch = %v", err)
+	}
+
+	want := `"variables":{"input":{"refUpdates":[{"name":"refs/heads/dustpan/j-1","beforeOid":"` +
+		headSHA + `","afterOid":"` + strings.Repeat("0", 40) + `"}],"repositoryId":"R_1"}}`
+	if body := f.lastBody(); !strings.Contains(body, want) {
+		t.Fatalf("the delete has the body %s, want %s", body, want)
+	}
+}
+
+func repoAnswer(defaultBranch string) hostAnswer {
+	return okAnswer(map[string]any{"default_branch": defaultBranch, "node_id": "R_1"})
+}
+
+func headAnswer(sha string) hostAnswer {
+	return okAnswer(map[string]any{"object": map[string]any{"sha": sha}})
+}
+
+func deletedAnswer() hostAnswer {
+	return okAnswer(map[string]any{"data": map[string]any{"updateRefs": map[string]any{"clientMutationId": nil}}})
+}
+
+func errorAnswer(kind string) hostAnswer {
+	return okAnswer(map[string]any{
+		"data": map[string]any{"updateRefs": nil}, "errors": []any{map[string]any{"type": kind, "message": "x"}},
+	})
 }
 
 // TestReviewMethodsNeedThePullRequestPermission checks that an installation
@@ -921,7 +1014,7 @@ func TestReviewMethodsNeedThePullRequestPermission(t *testing.T) {
 			f.FindReviewCommit(t.Context(), conformanceRepo, "1", reviewDelivery(), time.Unix(0, 0)),
 		),
 		"CloseReview":  f.CloseReview(t.Context(), conformanceRepo, "1"),
-		"DeleteBranch": f.DeleteBranch(t.Context(), conformanceRepo, "dustpan/j-1"),
+		"DeleteBranch": f.DeleteBranch(t.Context(), conformanceRepo, "dustpan/j-1", headSHA),
 	} {
 		if !errors.Is(err, forge.ErrUnsupported) {
 			t.Errorf("%s = %v, want ErrUnsupported", name, err)
@@ -968,7 +1061,7 @@ func TestTokenPermissionsOfEachMethod(t *testing.T) {
 			return f.CloseReview(ctx, conformanceRepo, "1")
 		}, writeBoth},
 		{"DeleteBranch", func(ctx context.Context, f forge.Forge) error {
-			return f.DeleteBranch(ctx, conformanceRepo, "dustpan/x")
+			return f.DeleteBranch(ctx, conformanceRepo, "dustpan/x", headSHA)
 		}, writeBoth},
 	}
 
@@ -1004,6 +1097,7 @@ func TestTokenPermissionsOfEachMethod(t *testing.T) {
 func deletable(answers map[string]hostAnswer) map[string]hostAnswer {
 	answers[branchPath] = okAnswer(map[string]any{"name": "dustpan/j-1", "protected": false})
 	answers[listPath] = okAnswer([]any{})
+	answers[headPath] = headAnswer(headSHA)
 
 	return answers
 }
@@ -1048,16 +1142,16 @@ func TestDeleteBranchGuardsTheBranch(t *testing.T) {
 			t.Parallel()
 
 			f := cannedForge(t, map[string]hostAnswer{
-				repoPath: okAnswer(map[string]any{"default_branch": "main"}), branchPath: tt.branch, listPath: tt.list,
-				refPath: {status: http.StatusNoContent, body: "", header: nil, next: nil},
+				repoPath: repoAnswer("main"), branchPath: tt.branch, listPath: tt.list,
+				refPath: deletedAnswer(),
 			})
 
-			if err := f.DeleteBranch(t.Context(), "acme/infra", "dustpan/j-1"); !errors.Is(err, tt.want) {
+			if err := f.DeleteBranch(t.Context(), "acme/infra", "dustpan/j-1", headSHA); !errors.Is(err, tt.want) {
 				t.Fatalf("DeleteBranch = %v, want %v", err, tt.want)
 			}
 
-			if f.sent(http.MethodDelete) {
-				t.Fatalf("DeleteBranch sent a DELETE after the guard refused it; calls %v", f.calls())
+			if f.sent(http.MethodPost) {
+				t.Fatalf("DeleteBranch sent a delete after the guard refused it; calls %v", f.calls())
 			}
 		})
 	}
@@ -1069,20 +1163,20 @@ func TestDeleteBranchRefusesTheBaseOfAnOpenReview(t *testing.T) {
 	t.Parallel()
 
 	answers := deletable(map[string]hostAnswer{
-		repoPath: okAnswer(map[string]any{"default_branch": "main"}),
-		refPath:  {status: http.StatusNoContent, body: "", header: nil, next: nil},
+		repoPath: repoAnswer("main"),
+		refPath:  deletedAnswer(),
 		"GET /repos/acme/infra/pulls?state=open&per_page=1&base=dustpan%2Fj-1": okAnswer(
 			[]any{listItem(7, "feature/x", "dustpan/j-1", 900)},
 		),
 	})
 	f := cannedForge(t, answers)
 
-	if err := f.DeleteBranch(t.Context(), "acme/infra", "dustpan/j-1"); !errors.Is(err, forge.ErrRefused) {
+	if err := f.DeleteBranch(t.Context(), "acme/infra", "dustpan/j-1", headSHA); !errors.Is(err, forge.ErrRefused) {
 		t.Fatalf("DeleteBranch = %v, want ErrRefused", err)
 	}
 
-	if f.sent(http.MethodDelete) {
-		t.Fatalf("DeleteBranch sent a DELETE; calls %v", f.calls())
+	if f.sent(http.MethodPost) {
+		t.Fatalf("DeleteBranch sent a delete; calls %v", f.calls())
 	}
 }
 

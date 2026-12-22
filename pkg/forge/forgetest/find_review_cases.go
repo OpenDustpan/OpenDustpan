@@ -170,7 +170,7 @@ func caseFindReviewCommit(t *testing.T, h Harness) {
 	find("merged")
 
 	// The forge can delete the branch after a merge.
-	if err := h.Forge.DeleteBranch(ctx, h.Repo, req.Branch); err != nil {
+	if err := h.Forge.DeleteBranch(ctx, h.Repo, req.Branch, c.ID); err != nil {
 		t.Fatalf("DeleteBranch = %v", err)
 	}
 

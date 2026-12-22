@@ -536,7 +536,7 @@ func caseDeleteBranchBaseOfOpenReview(t *testing.T, h Harness) {
 	t.Helper()
 
 	ctx := t.Context()
-	pushBranch(t, h, "dustpan/base")
+	head := pushBranch(t, h, "dustpan/base").ID
 	pushBranch(t, h, "feature/z")
 
 	// A review request from feature/z into the write-back branch.
@@ -544,7 +544,7 @@ func caseDeleteBranchBaseOfOpenReview(t *testing.T, h Harness) {
 		t.Fatalf("OpenReview = %v", err)
 	}
 
-	if err := h.Forge.DeleteBranch(ctx, h.Repo, "dustpan/base"); !errors.Is(err, forge.ErrRefused) {
+	if err := h.Forge.DeleteBranch(ctx, h.Repo, "dustpan/base", head); !errors.Is(err, forge.ErrRefused) {
 		t.Fatalf("DeleteBranch of the base of an open review request = %v, want ErrRefused", err)
 	}
 
@@ -563,7 +563,7 @@ func caseDeleteBranch(t *testing.T, h Harness) {
 		t.Fatalf("merge: %v", err)
 	}
 
-	if err := h.Forge.DeleteBranch(ctx, h.Repo, "dustpan/j-16"); err != nil {
+	if err := h.Forge.DeleteBranch(ctx, h.Repo, "dustpan/j-16", opened.Head); err != nil {
 		t.Fatalf("DeleteBranch = %v", err)
 	}
 
@@ -575,15 +575,60 @@ func caseDeleteBranch(t *testing.T, h Harness) {
 		t.Fatalf("ReadReview after DeleteBranch = %+v, want state merged", got)
 	}
 
-	if err := h.Forge.DeleteBranch(ctx, h.Repo, "dustpan/j-16"); !errors.Is(err, forge.ErrNotFound) {
+	if err := h.Forge.DeleteBranch(ctx, h.Repo, "dustpan/j-16", opened.Head); !errors.Is(err, forge.ErrNotFound) {
 		t.Fatalf("DeleteBranch again = %v, want ErrNotFound", err)
+	}
+}
+
+// caseDeleteBranchMoved deletes a branch that a person pushed to. The commit of
+// the person stays.
+func caseDeleteBranchMoved(t *testing.T, h Harness) {
+	t.Helper()
+
+	ctx := t.Context()
+	old := pushBranch(t, h, "dustpan/j-20")
+
+	moved, err := h.Fixture.Push(ctx, "dustpan/j-20", map[string][]byte{"note.txt": []byte("from a person")})
+	if err != nil {
+		t.Fatalf("push: %v", err)
+	}
+
+	for _, head := range []string{old.ID, mainHead(t, h).ID} {
+		deleteErr := h.Forge.DeleteBranch(ctx, h.Repo, "dustpan/j-20", head)
+		if !errors.Is(
+			deleteErr,
+			forge.ErrConflict,
+		) {
+			t.Errorf("DeleteBranch at an old head = %v, want ErrConflict", deleteErr)
+		}
+	}
+
+	before := callCount(ctx, t, h)
+
+	for _, head := range []string{"", "main", "abc", strings.Repeat("0", 39)} {
+		deleteErr := h.Forge.DeleteBranch(ctx, h.Repo, "dustpan/j-20", head)
+		if !errors.Is(
+			deleteErr,
+			forge.ErrInvalid,
+		) {
+			t.Errorf("DeleteBranch at the head %q = %v, want ErrInvalid", head, deleteErr)
+		}
+	}
+
+	if after := callCount(ctx, t, h); after != before {
+		t.Errorf("a head that is not a commit ID made %d calls to the forge, want none", after-before)
+	}
+
+	got, err := h.Forge.Head(ctx, h.Repo, "dustpan/j-20")
+	if err != nil || got.ID != moved.ID {
+		t.Fatalf("the branch is at %q, %v; want the commit of the person %q", got.ID, err, moved.ID)
 	}
 }
 
 func caseDeleteBranchMissing(t *testing.T, h Harness) {
 	t.Helper()
 
-	err := h.Forge.DeleteBranch(t.Context(), h.Repo, "dustpan/no-such-branch")
+	err := h.Forge.DeleteBranch(t.Context(), h.Repo, "dustpan/no-such-branch", validBase)
 	if !errors.Is(err, forge.ErrNotFound) {
 		t.Fatalf("DeleteBranch of a missing branch = %v, want ErrNotFound", err)
 	}
@@ -602,7 +647,7 @@ func caseDeleteBranchOutsideWriteBack(t *testing.T, h Harness) {
 		"main", "feature/x", "dustpan-other", "dustpan/", "release/dustpan/x", "Dustpan/j-1", "",
 		"dustpan/../main", "refs/heads/dustpan/j-1", "dustpan/j 1", "dustpan/j-1\n",
 	} {
-		if err := h.Forge.DeleteBranch(ctx, h.Repo, branch); !errors.Is(err, forge.ErrInvalid) {
+		if err := h.Forge.DeleteBranch(ctx, h.Repo, branch, validBase); !errors.Is(err, forge.ErrInvalid) {
 			t.Errorf("DeleteBranch(%q) = %v, want ErrInvalid", branch, err)
 		}
 	}
@@ -624,7 +669,7 @@ func caseDeleteBranchWithOpenReview(t *testing.T, h Harness) {
 	ctx := t.Context()
 	opened := openReview(t, h, "dustpan/j-19")
 
-	if err := h.Forge.DeleteBranch(ctx, h.Repo, "dustpan/j-19"); !errors.Is(err, forge.ErrRefused) {
+	if err := h.Forge.DeleteBranch(ctx, h.Repo, "dustpan/j-19", opened.Head); !errors.Is(err, forge.ErrRefused) {
 		t.Fatalf("DeleteBranch of the head of an open review request = %v, want ErrRefused", err)
 	}
 
@@ -641,13 +686,13 @@ func caseDeleteDefaultBranch(t *testing.T, h Harness) {
 	t.Helper()
 
 	ctx := t.Context()
-	pushBranch(t, h, "dustpan/trunk")
+	head := pushBranch(t, h, "dustpan/trunk").ID
 
 	if err := h.Fixture.SetDefaultBranch(ctx, "dustpan/trunk"); err != nil {
 		t.Fatalf("set the default branch: %v", err)
 	}
 
-	if err := h.Forge.DeleteBranch(ctx, h.Repo, "dustpan/trunk"); !errors.Is(err, forge.ErrRefused) {
+	if err := h.Forge.DeleteBranch(ctx, h.Repo, "dustpan/trunk", head); !errors.Is(err, forge.ErrRefused) {
 		t.Fatalf("DeleteBranch of the default branch = %v, want ErrRefused", err)
 	}
 
@@ -660,13 +705,13 @@ func caseDeleteProtectedBranch(t *testing.T, h Harness) {
 	t.Helper()
 
 	ctx := t.Context()
-	pushBranch(t, h, "dustpan/j-17")
+	head := pushBranch(t, h, "dustpan/j-17").ID
 
 	if err := h.Fixture.Protect(ctx, "dustpan/j-17"); err != nil {
 		t.Fatalf("protect: %v", err)
 	}
 
-	if err := h.Forge.DeleteBranch(ctx, h.Repo, "dustpan/j-17"); !errors.Is(err, forge.ErrRefused) {
+	if err := h.Forge.DeleteBranch(ctx, h.Repo, "dustpan/j-17", head); !errors.Is(err, forge.ErrRefused) {
 		t.Fatalf("DeleteBranch of a protected branch = %v, want ErrRefused", err)
 	}
 
@@ -701,7 +746,7 @@ func reviewCalls(h Harness, id string) map[string]func(context.Context) error {
 		},
 		"CloseReview": func(ctx context.Context) error { return h.Forge.CloseReview(ctx, h.Repo, id) },
 		"DeleteBranch": func(ctx context.Context) error {
-			return h.Forge.DeleteBranch(ctx, h.Repo, "dustpan/j-18")
+			return h.Forge.DeleteBranch(ctx, h.Repo, "dustpan/j-18", validBase)
 		},
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -562,7 +563,7 @@ func (f *gitHub) patchClosed(ctx context.Context, r repoName, bearer string, got
 // call. It returns forge.ErrRefused for the default branch, for a protected
 // branch and for a missing permission, and forge.ErrNotFound for a missing
 // repository or branch.
-func (f *gitHub) DeleteBranch(ctx context.Context, repo, branch string) error {
+func (f *gitHub) DeleteBranch(ctx context.Context, repo, branch, head string) error {
 	if err := f.reviewAllowed("DeleteBranch"); err != nil {
 		return err
 	}
@@ -586,20 +587,30 @@ func (f *gitHub) DeleteBranch(ctx context.Context, repo, branch string) error {
 		)
 	}
 
+	if headErr := forge.ValidateCommitID(head); headErr != nil {
+		return fmt.Errorf("the head of the branch: %w", headErr)
+	}
+
 	bearer, err := f.reviewBearer(ctx, r)
 	if err != nil {
 		return f.forget(r, err)
 	}
 
-	if deleteErr := f.removeBranch(ctx, r, bearer, branch); deleteErr != nil {
+	if deleteErr := f.removeBranch(ctx, r, bearer, branchAt{name: branch, head: head}); deleteErr != nil {
 		return f.forget(r, deleteErr)
 	}
 
 	return nil
 }
 
-func (f *gitHub) removeBranch(ctx context.Context, r repoName, bearer, branch string) error {
-	def, err := f.defaultBranch(ctx, r, bearer)
+// branchAt is a branch with the commit that its head must be.
+type branchAt struct {
+	name string
+	head string
+}
+
+func (f *gitHub) removeBranch(ctx context.Context, r repoName, bearer string, b branchAt) error {
+	repo, err := f.repository(ctx, r, bearer)
 	if err != nil {
 		return err
 	}
@@ -607,23 +618,117 @@ func (f *gitHub) removeBranch(ctx context.Context, r repoName, bearer, branch st
 	// Defense in depth: the prefix check above refuses most default branches.
 	// This check stays so that a repository whose default branch has the prefix
 	// of the write-back never loses it. It does not rely on the prefix check.
-	if branch == def {
+	if b.name == repo.defaultBranch {
 		return fmt.Errorf("%w: the branch is the default branch of the repository", forge.ErrRefused)
 	}
 
-	if guardErr := f.guardBranch(ctx, r, bearer, branch); guardErr != nil {
+	if guardErr := f.guardBranch(ctx, r, bearer, b.name); guardErr != nil {
 		return guardErr
 	}
 
+	// Defense in depth: GitHub compares the head in the delete too. This check
+	// stays so that a head that moved long ago makes no delete call, and it does
+	// not rely on the answer of GitHub.
+	if headErr := f.requireHead(ctx, r, bearer, b); headErr != nil {
+		return headErr
+	}
+
+	return f.deleteRef(ctx, r, bearer, repo.nodeID, b)
+}
+
+// requireHead returns forge.ErrConflict when the head of the branch is another
+// commit, and forge.ErrNotFound when the branch does not exist.
+func (f *gitHub) requireHead(ctx context.Context, r repoName, bearer string, b branchAt) error {
+	head, err := f.branchHead(ctx, r, bearer, b.name)
+	if err != nil {
+		return err
+	}
+
+	if head != b.head {
+		return fmt.Errorf("%w: the branch has another commit at its head", forge.ErrConflict)
+	}
+
+	return nil
+}
+
+// deleteMutation is the GraphQL call that deletes a branch. GitHub compares
+// beforeOid with the head of the branch in the same step as the delete. The REST
+// call for the delete has no such check.
+const deleteMutation = `mutation($input: UpdateRefsInput!) {` +
+	` updateRefs(input: $input) { clientMutationId } }`
+
+// noCommit is the value of afterOid that deletes a ref.
+const noCommit = "0000000000000000000000000000000000000000"
+
+// The keys of the input of deleteMutation.
+const (
+	keyRepositoryID = "repositoryId"
+	keyRefUpdates   = "refUpdates"
+)
+
+type refsRequest struct {
+	Query     string        `json:"query"`
+	Variables refsVariables `json:"variables"`
+}
+
+type refsVariables struct {
+	// Input has the keys keyRepositoryID and keyRefUpdates.
+	Input map[string]any `json:"input"`
+}
+
+type refUpdate struct {
+	Name      string `json:"name"`
+	BeforeOID string `json:"beforeOid"`
+	AfterOID  string `json:"afterOid"`
+}
+
+// refsAnswer is the part of the answer to deleteMutation that the adapter reads.
+type refsAnswer struct {
+	Data   refsData   `json:"data"`
+	Errors []gqlError `json:"errors"`
+}
+
+type refsData struct {
+	// Update is nil when GitHub did not make the change.
+	Update *refsPayload `json:"updateRefs"`
+}
+
+type refsPayload struct{}
+
+// deleteRef deletes the branch b when its head is b.head. GitHub does not
+// document the type of the error for another head. So for each error the adapter
+// reads the branch again, and the head at that time decides.
+func (f *gitHub) deleteRef(ctx context.Context, r repoName, bearer, repoID string, b branchAt) error {
+	body, err := json.Marshal(refsRequest{Query: deleteMutation, Variables: refsVariables{Input: map[string]any{
+		keyRepositoryID: repoID,
+		keyRefUpdates:   []refUpdate{{Name: "refs/heads/" + b.name, BeforeOID: b.head, AfterOID: noCommit}},
+	}}})
+	if err != nil {
+		return fmt.Errorf("%w: the GitHub delete request does not encode", forge.ErrInvalid)
+	}
+
 	resp, err := f.send(ctx, call{
-		method: http.MethodDelete, path: r.path() + "/git/refs/heads/" + escapePath(branch), bearer: bearer,
-		body: nil, status: f.deleteStatus, oversize: nil, target: "",
+		method: http.MethodPost, path: "", bearer: bearer, body: body, status: f.commitStatus, oversize: nil,
+		target: f.graphqlTarget(),
 	})
 	if err != nil {
 		return err
 	}
 
-	if resp.status != http.StatusNoContent {
+	var answer refsAnswer
+	if decodeErr := decode(resp.body, &answer); decodeErr != nil {
+		return decodeErr
+	}
+
+	if len(answer.Errors) > 0 {
+		if headErr := f.requireHead(ctx, r, bearer, b); headErr != nil {
+			return headErr
+		}
+
+		return gqlFailure(answer.Errors)
+	}
+
+	if answer.Data.Update == nil {
 		return forge.Unavailable(0, "GitHub gave an answer for the delete that is not the expected one")
 	}
 
@@ -702,27 +807,45 @@ func (f *gitHub) refuseOpenReview(ctx context.Context, r repoName, bearer, side 
 // default branch.
 const keyDefaultBranch = "default_branch"
 
-// defaultBranch returns the default branch of the repository.
-func (f *gitHub) defaultBranch(ctx context.Context, r repoName, bearer string) (string, error) {
+// keyNodeID is the field of the answer for a repository that holds its ID in the
+// GraphQL API.
+const keyNodeID = "node_id"
+
+// nodeIDPattern is the form of an ID of the GraphQL API.
+var nodeIDPattern = regexp.MustCompile(`^[A-Za-z0-9_=-]{1,256}$`)
+
+// repository is what the adapter reads about a repository before a delete.
+type repository struct {
+	defaultBranch string
+	nodeID        string
+}
+
+// repository reads the default branch and the ID of the repository. An answer
+// without one of them is forge.ErrUnavailable.
+func (f *gitHub) repository(ctx context.Context, r repoName, bearer string) (repository, error) {
 	resp, err := f.send(ctx, call{
 		method: http.MethodGet, path: r.path(), bearer: bearer, body: nil, status: f.reviewStatus, oversize: nil,
 		target: "",
 	})
 	if err != nil {
-		return "", err
+		return repository{}, err
 	}
 
 	var fields map[string]json.RawMessage
 	if decodeErr := decode(resp.body, &fields); decodeErr != nil {
-		return "", decodeErr
+		return repository{}, decodeErr
 	}
 
-	var def string
-	if json.Unmarshal(fields[keyDefaultBranch], &def) != nil || validateRef(def) != nil {
-		return "", forge.Unavailable(0, "GitHub gave a repository with no default branch")
+	var got repository
+	if json.Unmarshal(fields[keyDefaultBranch], &got.defaultBranch) != nil || validateRef(got.defaultBranch) != nil {
+		return repository{}, forge.Unavailable(0, "GitHub gave a repository with no default branch")
 	}
 
-	return def, nil
+	if json.Unmarshal(fields[keyNodeID], &got.nodeID) != nil || !nodeIDPattern.MatchString(got.nodeID) {
+		return repository{}, forge.Unavailable(0, "GitHub gave a repository with no ID")
+	}
+
+	return got, nil
 }
 
 // reviewExistsError is the answer of GitHub for a pull request that exists.
@@ -767,28 +890,6 @@ func (f *gitHub) reviewStatus(r response) error {
 		case strings.Contains(e.Message, "No commits between"):
 			return fmt.Errorf("%w: the branch has no commit that the target lacks", forge.ErrRefused)
 		}
-	}
-
-	return f.commitStatus(r)
-}
-
-// deleteStatus maps the status of the call that deletes a branch. GitHub
-// answers 422 for a branch that does not exist and for a protected branch.
-func (f *gitHub) deleteStatus(r response) error {
-	if r.status != http.StatusUnprocessableEntity {
-		return f.commitStatus(r)
-	}
-
-	var body errorBody
-	if decode(r.body, &body) != nil {
-		return f.commitStatus(r)
-	}
-
-	switch {
-	case strings.Contains(body.Message, "does not exist"):
-		return fmt.Errorf("%w: GitHub has no such branch", forge.ErrNotFound)
-	case strings.Contains(body.Message, "protected"):
-		return fmt.Errorf("%w: the branch is protected", forge.ErrRefused)
 	}
 
 	return f.commitStatus(r)

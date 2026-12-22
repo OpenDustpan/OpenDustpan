@@ -374,13 +374,17 @@ type Reviews interface {
 	// merged already.
 	CloseReview(ctx context.Context, repo, id string) error
 	// DeleteBranch deletes the branch of a write-back after its review
-	// request closed or merged. It returns ErrInvalid for a name that
-	// fails IsWriteBackBranch, before any call, and ErrRefused for the
+	// request closed or merged, when head is the commit at the head of the
+	// branch. The forge compares head in the same step as the delete, so a
+	// commit that a person pushes at the same time is never lost: for another
+	// head it returns ErrConflict, and the branch stays. It returns ErrInvalid
+	// for a name that fails IsWriteBackBranch and for a head that is not a
+	// commit ID, before any call, and ErrRefused for the
 	// default branch of the repository, for a protected branch, for a
 	// branch that an open review request has as its head or its base, and for a missing
 	// permission. It returns ErrNotFound for a missing repository or branch,
 	// so a caller that wants an idempotent delete ignores ErrNotFound.
-	DeleteBranch(ctx context.Context, repo, branch string) error
+	DeleteBranch(ctx context.Context, repo, branch, head string) error
 }
 
 // Statuses sets the commit status of a review request. The review request

@@ -190,3 +190,66 @@ func TestCreateCommitOnBranchRefusesTheDeleteOfAMissingFile(t *testing.T) {
 		t.Fatalf("head = %+v, %v; want the first commit", head, err)
 	}
 }
+
+// refsMutation returns the call that sets ref from before to after.
+func refsMutation(t *testing.T, repoID, ref, before, after string) string {
+	t.Helper()
+
+	body, err := json.Marshal(map[string]any{
+		"query": "mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }",
+		"variables": map[string]any{"input": map[string]any{
+			"repositoryId": repoID,
+			"refUpdates":   []map[string]string{{"name": ref, "beforeOid": before, "afterOid": after}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(body)
+}
+
+// TestUpdateRefsDeletesABranch checks that the delete compares the head.
+func TestUpdateRefsDeletesABranch(t *testing.T) {
+	t.Parallel()
+
+	f, first := newFake(t)
+	c := newClient(t, f)
+
+	id, isText := decode[map[string]any](
+		t, c.do(http.MethodGet, "/repos/acme/infra", f.UserToken(), "").body,
+	)["node_id"].(string)
+	if !isText {
+		t.Fatal("the repository has no node_id")
+	}
+
+	zero := strings.Repeat("0", 40)
+
+	wantStatus(t, c.do(http.MethodPost, "/repos/acme/infra/git/refs", f.UserToken(),
+		`{"ref":"refs/heads/dustpan/j-1","sha":"`+first.ID+`"}`), http.StatusCreated)
+
+	for name, body := range map[string]string{
+		"another head":       refsMutation(t, id, "refs/heads/dustpan/j-1", strings.Repeat("a", 40), zero),
+		"a missing branch":   refsMutation(t, id, "refs/heads/dustpan/j-2", first.ID, zero),
+		"a short name":       refsMutation(t, id, "dustpan/j-1", first.ID, zero),
+		"an update":          refsMutation(t, id, "refs/heads/dustpan/j-1", first.ID, first.ID),
+		"another repository": refsMutation(t, "R_x", "refs/heads/dustpan/j-1", first.ID, zero),
+	} {
+		out := decode[gqlOut](t, c.do(http.MethodPost, "/graphql", f.UserToken(), body).body)
+		if len(out.Errors) != 1 {
+			t.Errorf("%s: answer = %+v, want one error", name, out)
+		}
+	}
+
+	const branch = "/repos/acme/infra/branches/dustpan/j-1"
+
+	wantStatus(t, c.do(http.MethodGet, branch, f.UserToken(), ""), http.StatusOK)
+
+	out := decode[gqlOut](t, c.do(http.MethodPost, "/graphql", f.UserToken(),
+		refsMutation(t, id, "refs/heads/dustpan/j-1", first.ID, zero)).body)
+	if len(out.Errors) != 0 {
+		t.Fatalf("answer = %+v, want no error", out)
+	}
+
+	wantStatus(t, c.do(http.MethodGet, branch, f.UserToken(), ""), http.StatusNotFound)
+}
