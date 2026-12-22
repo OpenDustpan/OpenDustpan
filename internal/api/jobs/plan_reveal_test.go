@@ -3,10 +3,12 @@ package jobs_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -220,6 +222,8 @@ func TestPlanRevealRefusesABadRequest(t *testing.T) {
 			"a large body", `{"plan":"` + strings.Repeat("a", 9<<10) + `"}`, http.StatusRequestEntityTooLarge,
 			errcode.RequestBodyTooLarge, nil,
 		},
+		{"two plans", `{"plan":"pln-0","plan":"pln-1"}`, http.StatusBadRequest, errcode.RequestBodyInvalid, nil},
+		{"null", `null`, http.StatusBadRequest, errcode.RequestBodyInvalid, nil},
 		{"no plan", `{}`, http.StatusUnprocessableEntity, errcode.JobInvalid, nil},
 		{"no size", `{"plan":"pln-1","pageSize":0}`, http.StatusUnprocessableEntity, errcode.JobInvalid, nil},
 		{"a large size", `{"plan":"pln-1","pageSize":201}`, http.StatusUnprocessableEntity, errcode.JobInvalid, nil},
@@ -320,6 +324,7 @@ func checkRevealDenial(t *testing.T, entries []audit.Entry) {
 
 	if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied || entries[0].Kind != audit.KindReveal ||
 		entries[0].Action != string(identity.ActionUnitReadSecrets) ||
+		entries[0].Version != "pln-1" || !strings.Contains(entries[0].Reason, testJob) ||
 		!strings.HasPrefix(entries[0].Reason, "the reveal of a plan needs a fresh authentication step") {
 		t.Errorf("entries = %+v, want one denial of the reveal", entries)
 	}
@@ -418,5 +423,94 @@ func TestPlanRevealOfAPhaseThatFailed(t *testing.T) {
 	if rec.Code != http.StatusNotFound || got.ErrorCode != errcode.JobPlanNotAvailable ||
 		len(r.entries.entries) != 0 {
 		t.Errorf("reveal = %d %s, want 404 and no entry", rec.Code, rec.Body.String())
+	}
+}
+
+// lateClock moves its clock when something writes to it.
+type lateClock struct{ late atomic.Bool }
+
+func (c *lateClock) Write(p []byte) (int, error) {
+	c.late.Store(true)
+
+	return len(p), nil
+}
+
+// TestPlanRevealChecksTheStepAfterTheBody sends a body that arrives after the
+// step of the session is too old.
+func TestPlanRevealChecksTheStepAfterTheBody(t *testing.T) {
+	t.Parallel()
+
+	req, v, checker := signedVerdict(t,
+		proofCase{"MFA", sessionauth.SignInPasswordMFA, time.Minute, ""}, revealURL, revealBody)
+
+	var clock lateClock
+
+	r := newRevealRig(t, true, func(cfg *jobsapi.Config) {
+		cfg.Sessions = checker
+		cfg.Now = func() time.Time {
+			if clock.late.Load() {
+				return v.Now().Add(5 * time.Hour)
+			}
+
+			return v.Now()
+		}
+	})
+
+	req.Body = io.NopCloser(io.TeeReader(strings.NewReader(revealBody), &clock))
+
+	rec, got := sendReveal(t, r.h, req)
+	if rec.Code != http.StatusForbidden || got.ErrorCode != errcode.MFAFreshStepRequired || len(r.plans.opens) != 0 {
+		t.Errorf("reveal = %d %s, want 403 and no read", rec.Code, rec.Body.String())
+	}
+}
+
+// TestPlanRevealLimitsTheTimeOfTheBody checks that the read of the body has a
+// time limit, and that the limit does not stay on the connection.
+func TestPlanRevealLimitsTheTimeOfTheBody(t *testing.T) {
+	t.Parallel()
+
+	r := newRevealRig(t, false, nil)
+	w := &readDeadlineWriter{ResponseRecorder: httptest.NewRecorder(), deadlines: nil, err: nil}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, revealURL, strings.NewReader(revealBody))
+	req.Header.Set("Authorization", "token "+testToken)
+
+	before := time.Now()
+
+	r.h.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK || len(w.deadlines) != 2 || !w.deadlines[0].After(before) ||
+		w.deadlines[0].After(time.Now().Add(time.Minute)) || !w.deadlines[1].IsZero() {
+		t.Errorf("status %d, read deadlines %v; want one ahead and then none", w.Code, w.deadlines)
+	}
+}
+
+// readDeadlineWriter records the read deadlines that the handler sets.
+type readDeadlineWriter struct {
+	*httptest.ResponseRecorder
+
+	deadlines []time.Time
+	err       error
+}
+
+func (w *readDeadlineWriter) SetReadDeadline(t time.Time) error {
+	w.deadlines = append(w.deadlines, t)
+
+	return w.err
+}
+
+// TestPlanRevealRefusesABodyWithNoTimeLimit answers no value when the server
+// cannot limit the time of the body.
+func TestPlanRevealRefusesABodyWithNoTimeLimit(t *testing.T) {
+	t.Parallel()
+
+	r := newRevealRig(t, false, nil)
+	w := &readDeadlineWriter{ResponseRecorder: httptest.NewRecorder(), deadlines: nil, err: errClientGone}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, revealURL, strings.NewReader(revealBody))
+	req.Header.Set("Authorization", "token "+testToken)
+
+	r.h.ServeHTTP(w, req)
+
+	if w.Code != http.StatusInternalServerError || len(r.plans.opens) != 0 {
+		t.Errorf("status %d, opens %q; want 500 and no read", w.Code, r.plans.opens)
 	}
 }
