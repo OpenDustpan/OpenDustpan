@@ -41,7 +41,7 @@ func checkPulumiKey(key string) error {
 // checkPulumiValue refuses a value that the Pulumi CLI reads in a different
 // way than it is written: the key secure at any level, which marks ciphertext
 // and where a person can write a secret by mistake, a merge key, and a number
-// that loses digits.
+// that loses digits, and a text that breaksBlock refuses.
 func checkPulumiValue(v *value) error {
 	if v.hasKey(secureKey) {
 		return fmt.Errorf("%w: a value with the key %q", ErrSecret, secureKey)
@@ -56,9 +56,27 @@ func checkPulumiValue(v *value) error {
 			return fmt.Errorf("%w: a number has more digits than the Pulumi CLI keeps. Send it as text", ErrInvalid)
 		}
 
+		if v.kind == kindString && breaksBlock(v.text) || slices.ContainsFunc(v.keys, isMultiline) {
+			return fmt.Errorf("%w: a text with more than one line cannot start with a line break or a tab, "+
+				"and a key has one line", ErrInvalid)
+		}
+
 		return nil
 	})
 }
+
+// breaksBlock reports whether the Pulumi CLI can read text as a different text.
+// The CLI parses the file, writes it again and parses the result. It writes a
+// text with more than one line as a block, which loses a line break at the
+// start, and which is not YAML when the text starts with a tab.
+func breaksBlock(text string) bool {
+	return isMultiline(text) && strings.ContainsAny(text[:1], "\n\t\r") ||
+		isMultiline(text) && slices.ContainsFunc([]string{"\u0085", "\u2028", "\u2029"}, func(start string) bool {
+			return strings.HasPrefix(text, start)
+		})
+}
+
+func isMultiline(text string) bool { return strings.Contains(text, "\n") }
 
 // exactNumber reports whether text is an int64, or a number that a float64
 // writes with the same digits.
@@ -235,8 +253,8 @@ func parseSettings(doc []byte) (*settings, error) {
 func checkConfigKeys(config *yaml.Node) error {
 	for _, p := range pairs(config) {
 		if !strings.Contains(p.key.Value, ":") {
-			return fmt.Errorf("%w: the config key %q has no namespace. Write it as <project>:%s",
-				ErrFile, p.key.Value, p.key.Value)
+			return fmt.Errorf("%w: the config key %s has no namespace. Write it as <project>:<name>",
+				ErrFile, shown(p.key.Value))
 		}
 	}
 
@@ -282,16 +300,22 @@ func parseYAML(doc []byte) (*yaml.Node, error) {
 	return root, checkPlain(root)
 }
 
-// checkPlain refuses an anchor, an alias, a tag and a merge key at each level of
-// n. A merge key needs no anchor: its value can be a mapping.
+// checkPlain refuses an anchor, an alias, a tag, a merge key, a key with more
+// than one line and a text that breaksBlock refuses, at each level of n. A merge
+// key needs no anchor: its value can be a mapping.
 func checkPlain(n *yaml.Node) error {
 	if n.Anchor != "" || n.Kind == yaml.AliasNode || n.Style&yaml.TaggedStyle != 0 {
 		return fmt.Errorf("%w: line %d has an anchor, an alias or a tag", ErrFile, n.Line)
 	}
 
+	if n.Kind == yaml.ScalarNode && breaksBlock(n.Value) {
+		return fmt.Errorf("%w: line %d has a text that starts with a line break or a tab, "+
+			"which the Pulumi CLI changes", ErrFile, n.Line)
+	}
+
 	for i, c := range n.Content {
-		if n.Kind == yaml.MappingNode && i%2 == 0 && c.Value == mergeKey {
-			return fmt.Errorf("%w: line %d has a merge key", ErrFile, c.Line)
+		if n.Kind == yaml.MappingNode && i%2 == 0 && (c.Value == mergeKey || isMultiline(c.Value)) {
+			return fmt.Errorf("%w: line %d has a merge key, or a key with more than one line", ErrFile, c.Line)
 		}
 
 		if err := checkPlain(c); err != nil {
@@ -325,7 +349,7 @@ func (s *settings) blockMapping(n *yaml.Node, end int) (mapping, error) {
 
 		name := canonicalKey(e.key.Value)
 		if seen[name] {
-			return mapping{}, fmt.Errorf("%w: it has the key %q twice", ErrFile, name)
+			return mapping{}, errTwice(name)
 		}
 
 		seen[name] = true
@@ -337,15 +361,17 @@ func (s *settings) blockMapping(n *yaml.Node, end int) (mapping, error) {
 }
 
 // trimEnd returns the end of e without the empty lines and the comments that
-// follow its value. They belong to the next key.
+// follow its value. They belong to the next key. In a block text, a line with
+// more indent than the key can look like a comment, so it stays.
 func (s *settings) trimEnd(e entry, indent int) int {
 	end, least := e.end, s.quotedEnd(e)
+	block := lastText(e.value).Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0
 
 	for end > least {
 		line := s.lines[end-1]
 		text := strings.TrimLeft(line, " ")
 
-		if strings.TrimSpace(line) != "" && (text[0] != '#' || len(line)-len(text) > indent) {
+		if strings.TrimSpace(line) != "" && (text[0] != '#' || block && len(line)-len(text) > indent) {
 			break
 		}
 
@@ -355,14 +381,26 @@ func (s *settings) trimEnd(e entry, indent int) int {
 	return end
 }
 
+// lastText returns the last scalar of n that has text in the file. A key of a
+// flow mapping can have no value.
+func lastText(n *yaml.Node) *yaml.Node {
+	for len(n.Content) > 0 {
+		last := len(n.Content) - 1
+		if c := n.Content[last]; n.Kind == yaml.MappingNode && isNull(c) && c.Value == "" {
+			last--
+		}
+
+		n = n.Content[last]
+	}
+
+	return n
+}
+
 // quotedEnd returns the first line that can be after e: the line after the
 // closing quote when the last text of e has quotes, because a line in quotes can
 // look like a comment, and else the line after the key.
 func (s *settings) quotedEnd(e entry) int {
-	last := e.value
-	for len(last.Content) > 0 {
-		last = last.Content[len(last.Content)-1]
-	}
+	last := lastText(e.value)
 
 	quote := byte('"')
 	if last.Style&yaml.SingleQuotedStyle != 0 {
@@ -500,6 +538,9 @@ type place struct {
 func (s *settings) end() (place, error) {
 	if n := len(s.config.entries); n > 0 {
 		at := s.config.entries[n-1].end
+		if err := checkSpace(s.config.indent); err != nil {
+			return place{}, err
+		}
 
 		return place{from: at, to: at, header: nil, indent: strings.Repeat(" ", s.config.indent)}, nil
 	}
@@ -548,6 +589,10 @@ func (s *settings) replaced(i int, text string) (string, error) {
 		}
 
 		tail = before[len(strings.TrimRight(before, " \t")):] + comment
+		if tail == comment {
+			// A quoted value can have its comment with no space before it.
+			tail = " " + comment
+		}
 	default:
 		// The line has no comment.
 	}
@@ -677,7 +722,7 @@ func (p parts) index() (map[string]*yaml.Node, error) {
 	for _, c := range p.config {
 		key := canonicalKey(c.key.Value)
 		if at[key] != nil {
-			return nil, fmt.Errorf("%w: it has the key %q twice", ErrFile, key)
+			return nil, errTwice(key)
 		}
 
 		at[key] = c.value

@@ -295,6 +295,16 @@ func quoteYAML(s string) string {
 	})
 }
 
+// blanks are characters that a font shows as nothing, and that Unicode counts as
+// visible.
+const blanks = "\u2800\U00013441\U00013442\U00016fe4\U0001d159"
+
+// isBlank reports whether a font shows r as nothing.
+func isBlank(r rune) bool {
+	return !unicode.IsPrint(r) || strings.ContainsRune(blanks, r) ||
+		unicode.In(r, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
+}
+
 // quote writes s in double quotes. It escapes each character that shows as
 // nothing, for example one that changes the direction of the text or a variation
 // selector, so that the reviewer of the commit sees it.
@@ -312,7 +322,7 @@ func quote(s string, escape func(b *strings.Builder, r rune)) string {
 			b.WriteString(`\n`)
 		case r == '\t':
 			b.WriteString(`\t`)
-		case !unicode.IsPrint(r) || unicode.In(r, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point):
+		case isBlank(r):
 			escape(&b, r)
 		default:
 			b.WriteRune(r)

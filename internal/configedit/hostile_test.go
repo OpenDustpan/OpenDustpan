@@ -50,6 +50,15 @@ func TestEachReaderRefusesTheFile(t *testing.T) {
 		{"byte order mark", pulumi, good, "\ufeffconfig:\n  a:c: 1\n"},
 		{"NUL", pulumi, good, "config:\n  a:c: 1 # \x00\n"},
 		{"bare CR", pulumi, good, "config:\n  a:c: 1 # x\ry\n"},
+		{"text starts with a line break", pulumi, good, "config:\n  a:c: \"\\nx\"\n"},
+		{"text starts with a tab", pulumi, good, "config:\n  a:c: [\"\\tx\\ny\"]\n"},
+		{"text starts with CR", pulumi, good, "config:\n  a:c: \"\\rx\\ny\"\n"},
+		{"text starts with NEL", pulumi, good, "config:\n  a:c: \"\\Nx\\ny\"\n"},
+		{"text starts with a line separator", pulumi, good, "config:\n  a:c: \"\\Lx\\ny\"\n"},
+		{"text starts with a paragraph separator", pulumi, good, "x: \"\\Px\\ny\"\n"},
+		{"secure behind a line break", pulumi, good, "config:\n  a:b:\n    \"\\nsecure\": v1\n"},
+		{"edited key behind a line break", pulumi, good, "config:\n  \"\\na:b\":\n    secure: v1\n"},
+		{"key with two lines", pulumi, good, "config:\n  a:c: {\"x\\ny\": 1}\n"},
 		{"too large", pulumi, good, good + "# " + strings.Repeat("x", configedit.MaxFileBytes)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -195,6 +204,14 @@ func TestApplyKeepsTheRest(t *testing.T) {
 		{"comment in single quotes", pulumi, "config:\n  a:b: 'é''\n# y'\n# z\n", set{"a:b": `"n"`}, "config:\n  a:b: \"n\"\n# z\n"},
 		{"quotes on one line", pulumi, "config:\n  a:b: 'x' \n  # y'\n", set{"a:b": `"n"`}, "config:\n  a:b: \"n\"\n  # y'\n"},
 		{"comment with no value", pulumi, "config:\n  a:b: # todo\n  a:c: 1\n", set{"a:b": `2`}, "config:\n  a:b: 2 # todo\n  a:c: 1\n"},
+		{"deeper comments after the value", pulumi, "config:\n  a:b: 1 # keep\n\n    # a:c: 2\n    # a:d: 3\n\n  a:c: 1\n", set{"a:b": `3`}, "config:\n  a:b: 3 # keep\n\n    # a:c: 2\n    # a:d: 3\n\n  a:c: 1\n"},
+		{"comment look-alike in a block", pulumi, "config:\n  a:b: |\n    x\n    # y\n  # z\n  a:c: 1\n", set{"a:b": `3`}, "config:\n  a:b: 3\n  # z\n  a:c: 1\n"},
+		{"quoted key with no value", pulumi, "config:\n  a:b: {\"k # j\n    # z\"}\n  a:c: 1\n", set{"a:b": `3`}, "config:\n  a:b: 3\n  a:c: 1\n"},
+		{"quoted key with no value in a list", pulumi, "config:\n  a:b: [? 'a\n    # b']\n  a:c: 1\n", set{"a:b": `null`}, "config:\n  a:c: 1\n"},
+		{"comment with no space before it", pulumi, "config:\n  a:d: 'k'# c\n", set{"a:d": `1`}, "config:\n  a:d: 1 # c\n"},
+		{"text with more than one line", pulumi, "config:\n  a:b: 1\n", set{"a:b": `"x\n\ty\n"`}, "config:\n  a:b: \"x\\n\\ty\\n\"\n"},
+		{"tab and one line", pulumi, "config:\n  a:b: 1\n", set{"a:b": `"\tx"`}, "config:\n  a:b: \"\\tx\"\n"},
+		{"blank characters", pulumi, "config:\n  a:b: 1\n", set{"a:b": "\"\u2800\U0001d159\U00016fe4\U00013441\U00013442\""}, `config:` + "\n" + `  a:b: "\u2800\U0001d159\U00016fe4\U00013441\U00013442"` + "\n"},
 		{"many edits", pulumi, "config:\n  a:a: 1\n  a:b: 1\n  a:c: 1\n  a:d: 1", set{"a:a": `null`, "a:b": `2`, "a:d": `3`, "a:e": `4`, "a:f": `5`}, "config:\n  a:b: 2\n  a:c: 1\n  a:d: 3\n  a:e: 4\n  a:f: 5\n"},
 		{"delete the last and add", pulumi, "config:\n  a:a: 1\n# c\nz: 1\n", set{"a:a": `null`, "a:b": `2`}, "config:\n  a:b: 2\n# c\nz: 1\n"},
 		{"tofu many edits", tofu, `{ "a": 1, "b": 1,  "c": 1, "d": 1 }`, set{"a": `null`, "b": `2`, "d": `null`, "e": `3`}, `{ "b": 2,  "c": 1,  "e": 3 }`},
@@ -228,6 +245,91 @@ func TestChangedReportsAnotherForm(t *testing.T) {
 		t.Fatalf("Changed = %v, %v, want a", got, err)
 	}
 }
+
+// TestApplyRefusesATextThatTheCLIChanges gives values that the Pulumi CLI reads
+// as other values after it writes the file again.
+func TestApplyRefusesATextThatTheCLIChanges(t *testing.T) {
+	t.Parallel()
+
+	for _, value := range []string{
+		`"\n"`, `"\nx"`, `"\tkey\nx"`, `"\rx\ny"`, `"\u0085x\ny"`, `"\u2028x\ny"`, `"\u2029x\ny"`,
+		`["\nx"]`, `{"\nsecure": "x"}`, `{"a\nb": 1}`, `{"a": {"\n%": 1, "%": 2}}`,
+	} {
+		edit := set{"a:c": value}.keys()
+
+		if err := configedit.Check(pulumi, edit); !errors.Is(err, configedit.ErrInvalid) {
+			t.Errorf("Check of %s = %v, want ErrInvalid", value, err)
+		}
+
+		out, err := configedit.Apply(pulumi, []byte("config:\n  a:b: 1\n"), edit)
+		if !errors.Is(err, configedit.ErrInvalid) || out != nil {
+			t.Errorf("Apply of %s = %q, %v, want ErrInvalid", value, out, err)
+		}
+	}
+}
+
+// TestApplyBoundsTheSpace gives files with a large space before the last key,
+// which each new key would repeat.
+func TestApplyBoundsTheSpace(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		space int
+		want  error
+	}{{1024, nil}, {1025, configedit.ErrFile}, {configedit.MaxFileBytes - 100, configedit.ErrFile}} {
+		space := strings.Repeat(" ", tc.space)
+
+		_, err := configedit.Apply(tofu, []byte("{"+space+`"a": 1}`), set{"b": `2`}.keys())
+		if !errors.Is(err, tc.want) {
+			t.Errorf("tofu with %d spaces = %v, want %v", tc.space, err, tc.want)
+		}
+
+		doc := []byte("config:\n" + space + "a:a: 1\n")
+		if _, err := configedit.Apply(pulumi, doc, set{"a:b": `2`}.keys()); !errors.Is(err, tc.want) {
+			t.Errorf("Pulumi with %d spaces = %v, want %v", tc.space, err, tc.want)
+		}
+	}
+}
+
+// TestLimitOfTheKeys gives an edit with the most keys, and with one more.
+func TestLimitOfTheKeys(t *testing.T) {
+	t.Parallel()
+
+	edit := set{}
+	for i := range 256 {
+		edit[fmt.Sprintf("k%d", i)] = `1`
+	}
+
+	if err := configedit.Check(tofu, edit.keys()); err != nil {
+		t.Errorf("Check of 256 keys = %v", err)
+	}
+
+	edit["more"] = `1`
+	if err := configedit.Check(tofu, edit.keys()); !errors.Is(err, configedit.ErrInvalid) {
+		t.Errorf("Check of 257 keys = %v, want ErrInvalid", err)
+	}
+}
+
+// TestErrorsAreShort gives files with long keys, which an error names.
+func TestErrorsAreShort(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("\u00e9", 100_000)
+
+	for name, err := range map[string]error{
+		"tofu key twice": second(configedit.Apply(tofu, []byte(`{"`+long+`": 1, "`+long+`": 1}`), set{"a": `1`}.keys())),
+		"Pulumi key twice": second(configedit.Changed(
+			pulumi, []byte("config:\n  ? "+long+":a\n  : 1\n  ? "+long+":config:a\n  : 1\n"), nil, []string{"a:b"},
+		)),
+		"no namespace": second(configedit.Changed(pulumi, []byte("config:\n  ? "+long+"\n  : 1\n"), nil, []string{"a:b"})),
+	} {
+		if !errors.Is(err, configedit.ErrFile) || len(err.Error()) > 1000 {
+			t.Errorf("%s: want ErrFile with a short text, got %.300v", name, err)
+		}
+	}
+}
+
+func second[T any](_ T, err error) error { return err }
 
 // TestApplyCost shows that the editor parses a file one time and not one time
 // for each edit. A parse allocates memory for each entry of the file, so a

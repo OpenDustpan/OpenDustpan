@@ -97,14 +97,14 @@ func applyTofu(doc []byte, edits []edit) ([]byte, error) {
 		return slices.Clone(doc), nil
 	}
 
-	return obj.write(doc, texts, dropped, added), nil
+	return obj.write(doc, texts, dropped, added)
 }
 
 // write returns doc with the new texts, without the dropped members and with
 // the added keys at the end. It copies each other byte. A dropped member takes
 // the space and the comma before it with it, and a dropped first member those
 // after it.
-func (o *object) write(doc []byte, texts map[string]string, dropped map[string]bool, added []edit) []byte {
+func (o *object) write(doc []byte, texts map[string]string, dropped map[string]bool, added []edit) ([]byte, error) {
 	var kept []int
 
 	for i := range o.members {
@@ -126,11 +126,9 @@ func (o *object) write(doc []byte, texts map[string]string, dropped map[string]b
 		}
 	}
 
-	// A new key gets the space that the last kept key has before it.
-	space := []byte("\n  ")
-	if len(kept) > 0 {
-		space = o.before(doc, kept, len(kept)-1)
-		space = space[bytes.IndexByte(space, ',')+1:]
+	space, err := o.newSpace(doc, kept)
+	if err != nil && len(added) > 0 {
+		return nil, err
 	}
 
 	for n, e := range added {
@@ -150,7 +148,20 @@ func (o *object) write(doc []byte, texts map[string]string, dropped map[string]b
 		// The object is empty now.
 	}
 
-	return append(out, doc[o.end:]...)
+	return append(out, doc[o.end:]...), nil
+}
+
+// newSpace returns the space before a new key: the space that the last kept key
+// has before it.
+func (o *object) newSpace(doc []byte, kept []int) ([]byte, error) {
+	if len(kept) == 0 {
+		return []byte("\n  "), nil
+	}
+
+	space := o.before(doc, kept, len(kept)-1)
+	space = space[bytes.IndexByte(space, ',')+1:]
+
+	return space, checkSpace(len(space))
 }
 
 // before returns the bytes before the key of the member kept[n]: the space
@@ -284,7 +295,7 @@ func parseObject(doc []byte) (*object, error) {
 		// OpenTofu reads two Unicode forms of one text as the same text.
 		name := norm.NFC.String(m.key)
 		if seen[name] {
-			return nil, fmt.Errorf("%w: it has the key %q twice", ErrFile, m.key)
+			return nil, errTwice(m.key)
 		}
 
 		seen[name] = true

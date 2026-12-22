@@ -15,6 +15,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -32,6 +33,17 @@ var (
 
 // MaxFileBytes is the size of the largest file that the package edits.
 const MaxFileBytes = 1 << 20
+
+const (
+	// maxKeys is the most keys of one edit, the same number as the limit of a
+	// job.
+	maxKeys = 256
+	// maxSpace is the most bytes of space before a key that a new key gets too.
+	// The editor writes this space one time for each new key.
+	maxSpace = 1024
+	// maxShownKey is the most bytes of a key of a file in an error.
+	maxShownKey = 200
+)
 
 // Format is the format of a config file.
 type Format int
@@ -160,7 +172,8 @@ func Apply(f Format, doc []byte, keys map[string][]byte) ([]byte, error) {
 
 // Verify refuses the change of a file from before to after when it is not the
 // edit of keys: a key that keys does not name differs, or a key of keys does not
-// have its new value. A nil before is a file that did not exist. The errors
+// have its new value. It compares the data and not the bytes, so it accepts a
+// change of a comment. A nil before is a file that did not exist. The errors
 // wrap ErrInvalid, ErrFile or ErrSecret.
 func Verify(f Format, before, after []byte, keys map[string][]byte) error {
 	ed, edits, err := parseEdits(f, keys)
@@ -254,6 +267,28 @@ func lookup(ed editor, doc []byte, keys []string) (map[string]string, error) {
 	return ed.lookup(doc, keys)
 }
 
+// shown returns key in quotes for an error. It cuts a long key, because the text
+// comes from the file.
+func shown(key string) string {
+	if len(key) > maxShownKey {
+		return fmt.Sprintf("%.200q...", key)
+	}
+
+	return strconv.Quote(key)
+}
+
+func errTwice(key string) error {
+	return fmt.Errorf("%w: it has the key %s twice", ErrFile, shown(key))
+}
+
+func checkSpace(n int) error {
+	if n > maxSpace {
+		return fmt.Errorf("%w: it has more than %d bytes of space before a key", ErrFile, maxSpace)
+	}
+
+	return nil
+}
+
 func checkSize(doc []byte) error {
 	if len(doc) > MaxFileBytes {
 		return fmt.Errorf("%w: it has more than %d bytes", ErrFile, MaxFileBytes)
@@ -274,6 +309,12 @@ func parseEdits(f Format, keys map[string][]byte) (editor, []edit, error) {
 
 	if len(keys) == 0 {
 		return none, nil, fmt.Errorf("%w: it names no key", ErrInvalid)
+	}
+
+	// Defense in depth: the job service limits the keys of a job too. This check
+	// stays so that the work of this package has a limit for each caller.
+	if len(keys) > maxKeys {
+		return none, nil, fmt.Errorf("%w: it names more than %d keys", ErrInvalid, maxKeys)
 	}
 
 	edits := make([]edit, 0, len(keys))
