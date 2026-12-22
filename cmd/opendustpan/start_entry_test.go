@@ -220,9 +220,8 @@ func waitListening(t *testing.T, logs *lockedBuffer, done <-chan error) string {
 // TestServeNeverShowsEnvironmentSecrets starts serve with a canary in the
 // variable of each secret and in each variable that names a file. It proves
 // that the log, the settings API and the audit API hold no canary, and that
-// the log and the audit API name each variable as set.
-//
-//nolint:paralleltest // serve reads process environment, so this test sets it.
+// the log and the audit API name each variable as set. Serve reads the process
+// environment, so the test sets it and does not run in parallel.
 func TestServeNeverShowsEnvironmentSecrets(t *testing.T) {
 	setServeEnv(t, testKeyBase64())
 
