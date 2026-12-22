@@ -157,8 +157,8 @@ func (s *queuedStore) Get(_ context.Context, id job.ID) (job.Job, error) {
 	return s.queued, nil
 }
 
-// activeFreeze returns a freeze of acme that is active at freezeTestNow.
-func activeFreeze() []job.Freeze {
+// releaseFreezes returns a freeze of acme that is active at freezeTestNow.
+func releaseFreezes() []job.Freeze {
 	return []job.Freeze{{
 		ID: "frz-1", Namespace: "acme", Reason: "release week", StartsAt: freezeTestNow().Add(-time.Hour),
 		EndsAt: time.Time{}, CreatedBy: "bo", EndedBy: "",
@@ -209,7 +209,7 @@ func TestDispatchQueuedKeepsTheChecks(t *testing.T) {
 		{"a job that waits for approval", job.StateAwaitingApproval, false, noDefaults, nil, 0, 0, 0},
 		{"a job that ended", job.StateSucceeded, false, noDefaults, nil, 0, 0, 0},
 		{"a job that is not there", job.StateQueued, true, noDefaults, nil, 0, 0, 0},
-		{"a freeze", job.StateQueued, false, noDefaults, activeFreeze(), 0, 1, 0},
+		{"a freeze", job.StateQueued, false, noDefaults, releaseFreezes(), 0, 1, 0},
 		{"no recheck", job.StateQueued, false, nil, nil, 0, 0, 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
