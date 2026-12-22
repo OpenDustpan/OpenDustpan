@@ -44,7 +44,8 @@ func jobOutputsNow() time.Time {
 type runningJob struct {
 	job.Store
 
-	unit identity.Object
+	unit   identity.Object
+	source job.SourceKind
 }
 
 func (j runningJob) Get(_ context.Context, id job.ID) (job.Job, error) {
@@ -55,6 +56,7 @@ func (j runningJob) Get(_ context.Context, id job.ID) (job.Job, error) {
 	var out job.Job
 	out.ID, out.StartedBy, out.State, out.Spec.Unit = "job-1", "alice", job.StateRunning, j.unit
 
+	out.Source = j.source
 	return out, nil
 }
 
@@ -69,15 +71,23 @@ func (noRules) Find(_ context.Context, _, _ outputshare.Placement) ([]outputshar
 
 // newJobOutputsFixture returns the outputs fixture for a job of the unit
 // stk-9 in jobNamespace.
-func newJobOutputsFixture(t *testing.T, jobNamespace namespace.Name) outputsFixture {
+func newJobOutputsFixture(t *testing.T, jobNamespace namespace.Name, source job.SourceKind) outputsFixture {
 	t.Helper()
 
-	return newRuleOutputsFixture(t, jobNamespace, noRules{Store: nil})
+	return newRunningOutputsFixture(t, jobNamespace, source, noRules{Store: nil})
 }
 
 // newRuleOutputsFixture returns the outputs fixture for a job of the unit
 // stk-9 in jobNamespace, with the rule store rules.
 func newRuleOutputsFixture(t *testing.T, jobNamespace namespace.Name, rules outputshare.Store) outputsFixture {
+	t.Helper()
+
+	return newRunningOutputsFixture(t, jobNamespace, "", rules)
+}
+
+func newRunningOutputsFixture(
+	t *testing.T, jobNamespace namespace.Name, source job.SourceKind, rules outputshare.Store,
+) outputsFixture {
 	t.Helper()
 
 	unit, err := identity.UnitObject("pulumi", jobNamespace, "job/unit")
@@ -91,7 +101,7 @@ func newRuleOutputsFixture(t *testing.T, jobNamespace namespace.Name, rules outp
 		jobAuthenticator{},
 		func(units coreinventory.Reader) *outputsharesvc.JobReads {
 			reads, readsErr := outputsharesvc.NewJobReads(
-				runningJob{Store: nil, unit: unit.WithUnitID("stk-9")}, units, new(collection.Service),
+				runningJob{Store: nil, source: source, unit: unit.WithUnitID("stk-9")}, units, new(collection.Service),
 				rules, nil,
 			)
 			if readsErr != nil {
@@ -122,7 +132,7 @@ func TestOutputsRouteRecordsJobRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := newJobOutputsFixture(t, namespace.Name(tc.jobNamespace))
+			f := newJobOutputsFixture(t, namespace.Name(tc.jobNamespace), "")
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.target, http.NoBody)
 			req.Header.Set("Authorization", "token job-token")
 			rec := httptest.NewRecorder()
@@ -153,5 +163,36 @@ func TestOutputsRouteRecordsJobRefusals(t *testing.T) {
 				t.Fatalf("refusal entry: %+v", e)
 			}
 		})
+	}
+}
+
+func TestAutomaticOutputsHiddenBeforeResolution(t *testing.T) {
+	t.Parallel()
+	const body = `{"message":"unit not found","code":404,"errorCode":"unit.not-found"}` + "\n"
+	for _, id := range []string{"ws-1", "ws-404"} {
+		f := newJobOutputsFixture(t, "acme", job.SourceTrigger)
+		req := httptest.NewRequestWithContext(
+			t.Context(),
+			http.MethodGet,
+			strings.Replace(outputsTofu, "ws-1", id, 1),
+			http.NoBody,
+		)
+		req.Header.Set("Authorization", "token job-token")
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound || f.source.reads != 0 || len(f.audit.entries) != 1 {
+			t.Fatalf("status %d reads %d entries %d", rec.Code, f.source.reads, len(f.audit.entries))
+		}
+		if rec.Body.String() != body {
+			t.Fatalf("different hidden response: %q and %q", body, rec.Body.String())
+		}
+		e := f.audit.entries[0]
+		want := "read of outputs denied by the check " + outputshare.CheckGrant + " for job job-1 on unit " + id + " of namespace acme" +
+			": the job has no valid trigger start"
+		if e.Namespace != "acme" || e.JobID != "job-1" || e.ObjectID != id || e.Outcome != audit.OutcomeDenied ||
+			e.Version != "" ||
+			e.Reason != want {
+			t.Fatalf("entry: %+v", e)
+		}
 	}
 }

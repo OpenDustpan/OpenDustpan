@@ -149,7 +149,7 @@ delete is the way to end the sharing.
   "sharesEachPlainOutput": false,
   "outputs": [{"name": "vpc_id", "state": "plain"}, {"name": "zone", "state": "not-found"}],
   "secretOutputs": [{"name": "db_password", "state": "secret", "valueDelivered": false}],
-  "warnings": [{"code": "secret-output-shared", "message": "This rule shares 1 secret output: db_password. This version sends no secret value to a job."}]
+  "warnings": [{"kind": "secret-output-shared", "message": "This rule shares 1 secret output: db_password. This version sends no secret value to a job."}]
 }
 ```
 

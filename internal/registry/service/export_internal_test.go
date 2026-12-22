@@ -15,6 +15,15 @@ func ReasonOfRefusal(err error) (string, bool) {
 	return refusalReason(err)
 }
 
+// NamespaceOfRefusal returns the name of the namespace of a refusal, and whether c
+// holds a grant that applies to it, so that the external tests can send a
+// request to that check that no other method lets through.
+func (s *Service) NamespaceOfRefusal(ctx context.Context, c *Caller, ns namespace.Name) (namespace.Name, bool) {
+	rec, held := s.grantedNamespace(ctx, c, ns)
+
+	return rec.Name, held
+}
+
 // MisroutedPluginRef returns a reference whose download is the archive of rel in
 // rec for down, and whose request is req. The two name different namespaces, as
 // no call of ResolvePluginArchive can make them, so the external tests can send

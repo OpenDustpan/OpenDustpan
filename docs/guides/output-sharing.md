@@ -425,8 +425,8 @@ The `state` of a name says what the present state of the producer has:
 | `unknown` | The server does not tell. The producer is a collection or a namespace, you do not hold `unit:read-outputs` on the unit, or the server could not read the state. |
 
 When an output in `outputs` turns secret, the rule stops sharing it. The answer then
-has the warning `secret-output-not-shared`. The warning `secret-output-shared` lists the
-secret outputs that the rule shares.
+has a warning with the `kind` `secret-output-not-shared`. A warning with the `kind`
+`secret-output-shared` lists the secret outputs that the rule shares.
 
 To change the lists, read the rule and send its version in `If-Match`. The
 new lists replace the old ones. The consumer of a rule cannot change.

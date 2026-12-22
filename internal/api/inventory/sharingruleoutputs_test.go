@@ -44,7 +44,7 @@ type ruleDoc struct {
 }
 
 type ruleWarningDoc struct {
-	Code    string `json:"code"`
+	Kind    string `json:"kind"`
 	Message string `json:"message"`
 }
 
@@ -215,11 +215,11 @@ func TestRuleWarnings(t *testing.T) {
 
 	want := []ruleWarningDoc{
 		{
-			Code:    "secret-output-shared",
+			Kind:    "secret-output-shared",
 			Message: "This rule shares 1 secret output: key. This version sends no secret value to a job.",
 		},
 		{
-			Code: "secret-output-not-shared",
+			Kind: "secret-output-not-shared",
 			Message: "The field outputs names 1 secret output, which the rule does not share: token. " +
 				"To share a secret output, name it in secretOutputs.",
 		},

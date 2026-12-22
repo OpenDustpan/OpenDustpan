@@ -57,7 +57,7 @@ type ruleSecretOutput struct {
 }
 
 type ruleWarning struct {
-	Code    string `json:"code"`
+	Kind    string `json:"kind"`
 	Message string `json:"message"`
 }
 
@@ -115,14 +115,14 @@ func ruleDocument(r *outputshare.Rule, states outputsharesvc.OutputStates) shari
 	}
 
 	if len(secret) > 0 {
-		doc.Warnings = append(doc.Warnings, ruleWarning{Code: warnSecretShared, Message: fmt.Sprintf(
+		doc.Warnings = append(doc.Warnings, ruleWarning{Kind: warnSecretShared, Message: fmt.Sprintf(
 			"This rule shares %s: %s. This version sends no secret value to a job.",
 			secretCount(len(secret)), strings.Join(secret, ", "),
 		)})
 	}
 
 	if len(notShared) > 0 {
-		doc.Warnings = append(doc.Warnings, ruleWarning{Code: warnSecretNotShared, Message: fmt.Sprintf(
+		doc.Warnings = append(doc.Warnings, ruleWarning{Kind: warnSecretNotShared, Message: fmt.Sprintf(
 			"The field outputs names %s, which the rule does not share: %s. To share a secret output, name it in secretOutputs.",
 			secretCount(len(notShared)),
 			strings.Join(notShared, ", "),

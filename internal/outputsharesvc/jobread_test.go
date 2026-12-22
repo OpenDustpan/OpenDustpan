@@ -59,6 +59,7 @@ func (readCollections) GetCollection(_ context.Context, ref collection.Ref) (col
 type storedRules struct {
 	outputshare.Store
 
+	err      error
 	override *outputshare.Rule
 	// all replaces the answer when it is not nil.
 	all     []outputshare.Rule
@@ -68,6 +69,9 @@ type storedRules struct {
 
 func (s *storedRules) Find(_ context.Context, p, c outputshare.Placement) ([]outputshare.Rule, error) {
 	s.calls++
+	if s.err != nil {
+		return nil, s.err
+	}
 	if s.all != nil {
 		return s.all, nil
 	}
@@ -146,7 +150,7 @@ func newJobReadFixtureWith(t *testing.T, triggers *trigger.OutputReadCheck) *job
 	j.State = job.StateRunning
 	j.Spec.Unit = consumer.WithUnitID("stk-2")
 	jobs := &liveJob{Store: nil, current: j}
-	rules := &storedRules{Store: nil, missing: false, calls: 0, override: nil, all: nil}
+	rules := &storedRules{Store: nil, err: nil, missing: false, calls: 0, override: nil, all: nil}
 	units := currentUnits{Reader: nil, units: map[string]inventory.Entry{}}
 	for _, u := range []*identity.Object{&req.Producer.Unit, &j.Spec.Unit} {
 		var e inventory.Entry
@@ -163,7 +167,7 @@ func newJobReadFixtureWith(t *testing.T, triggers *trigger.OutputReadCheck) *job
 	if err != nil {
 		t.Fatal(err)
 	}
-	reads = reads.WithTriggers(triggers)
+	reads = reads.WithTriggers(triggers, nil)
 	rig := newCheckerRig(t)
 	rig.checker, err = outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
 		Authorizer: rig.authz,
