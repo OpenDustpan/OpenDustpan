@@ -326,7 +326,7 @@ func parseEdits(f Format, keys map[string][]byte) (editor, []edit, error) {
 
 		v, err := parseValue(keys[k])
 		if err != nil {
-			return none, nil, fmt.Errorf("key %q: %w", k, err)
+			return none, nil, fmt.Errorf("key %s: %w", shown(k), err)
 		}
 
 		if v.kind == kindNull {
@@ -336,7 +336,7 @@ func parseEdits(f Format, keys map[string][]byte) (editor, []edit, error) {
 		}
 
 		if err := ed.checkValue(v); err != nil {
-			return none, nil, fmt.Errorf("key %q: %w", k, err)
+			return none, nil, fmt.Errorf("key %s: %w", shown(k), err)
 		}
 
 		edits = append(edits, edit{key: k, value: v})

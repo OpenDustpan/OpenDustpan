@@ -32,7 +32,7 @@ var pulumiKey = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_./-]*:[A-Za-z0-9_][A
 
 func checkPulumiKey(key string) error {
 	if !pulumiKey.MatchString(key) {
-		return fmt.Errorf("%w: key %q is not <namespace>:<name>", ErrInvalid, key)
+		return fmt.Errorf("%w: key %s is not <namespace>:<name>", ErrInvalid, shown(key))
 	}
 
 	return nil
@@ -152,7 +152,7 @@ func applyPulumi(doc []byte, edits []edit) ([]byte, error) {
 }
 
 func errEncrypted(key string) error {
-	return fmt.Errorf("%w: key %q is encrypted in the file", ErrSecret, key)
+	return fmt.Errorf("%w: key %s is encrypted in the file", ErrSecret, shown(key))
 }
 
 // entry is one key of a block mapping. first and end are its lines: the line
@@ -406,7 +406,7 @@ func (s *settings) quotedEnd(e entry) int {
 	if last.Style&yaml.SingleQuotedStyle != 0 {
 		quote = '\''
 	} else if last.Style&yaml.DoubleQuotedStyle == 0 {
-		return e.first + 1
+		return max(e.first+1, last.Line)
 	}
 
 	// The column of the parser counts characters.

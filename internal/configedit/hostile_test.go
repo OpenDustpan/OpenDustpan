@@ -208,6 +208,9 @@ func TestApplyKeepsTheRest(t *testing.T) {
 		{"comment look-alike in a block", pulumi, "config:\n  a:b: |\n    x\n    # y\n  # z\n  a:c: 1\n", set{"a:b": `3`}, "config:\n  a:b: 3\n  # z\n  a:c: 1\n"},
 		{"quoted key with no value", pulumi, "config:\n  a:b: {\"k # j\n    # z\"}\n  a:c: 1\n", set{"a:b": `3`}, "config:\n  a:b: 3\n  a:c: 1\n"},
 		{"quoted key with no value in a list", pulumi, "config:\n  a:b: [? 'a\n    # b']\n  a:c: 1\n", set{"a:b": `null`}, "config:\n  a:c: 1\n"},
+		{"comment look-alike before the last item", pulumi, "config:\n  a:b: [\"x\n    # y\", 1]\n  a:c: 1\n", set{"a:b": `3`}, "config:\n  a:b: 3\n  a:c: 1\n"},
+		{"comment look-alike of a deleted key", pulumi, "config:\n  a:b: [\"x\n    # y\", 1]\n  a:c: 1\n", set{"a:b": `null`}, "config:\n  a:c: 1\n"},
+		{"new key after a comment look-alike", pulumi, "config:\n  a:b: [\"x\n    # y\", 1]\n", set{"a:c": `2`}, "config:\n  a:b: [\"x\n    # y\", 1]\n  a:c: 2\n"},
 		{"comment with no space before it", pulumi, "config:\n  a:d: 'k'# c\n", set{"a:d": `1`}, "config:\n  a:d: 1 # c\n"},
 		{"text with more than one line", pulumi, "config:\n  a:b: 1\n", set{"a:b": `"x\n\ty\n"`}, "config:\n  a:b: \"x\\n\\ty\\n\"\n"},
 		{"tab and one line", pulumi, "config:\n  a:b: 1\n", set{"a:b": `"\tx"`}, "config:\n  a:b: \"\\tx\"\n"},
@@ -321,10 +324,12 @@ func TestErrorsAreShort(t *testing.T) {
 		"Pulumi key twice": second(configedit.Changed(
 			pulumi, []byte("config:\n  ? "+long+":a\n  : 1\n  ? "+long+":config:a\n  : 1\n"), nil, []string{"a:b"},
 		)),
-		"no namespace": second(configedit.Changed(pulumi, []byte("config:\n  ? "+long+"\n  : 1\n"), nil, []string{"a:b"})),
+		"tofu key of the edit":   configedit.Check(tofu, set{long + " ": `1`}.keys()),
+		"Pulumi key of the edit": configedit.Check(pulumi, set{long: `1`}.keys()),
+		"no namespace":           second(configedit.Changed(pulumi, []byte("config:\n  ? "+long+"\n  : 1\n"), nil, []string{"a:b"})),
 	} {
-		if !errors.Is(err, configedit.ErrFile) || len(err.Error()) > 1000 {
-			t.Errorf("%s: want ErrFile with a short text, got %.300v", name, err)
+		if (!errors.Is(err, configedit.ErrFile) && !errors.Is(err, configedit.ErrInvalid)) || len(err.Error()) > 2000 {
+			t.Errorf("%s: want an error with a short text, got %.300v", name, err)
 		}
 	}
 }

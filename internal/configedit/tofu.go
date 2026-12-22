@@ -46,11 +46,11 @@ func checkTofuKey(key string) error {
 			continue
 		}
 
-		return fmt.Errorf("%w: key %q is not the name of a variable", ErrInvalid, key)
+		return fmt.Errorf("%w: key %s is not the name of a variable", ErrInvalid, shown(key))
 	}
 
 	if key == "" || !utf8.ValidString(key) || !norm.NFC.IsNormalString(key) {
-		return fmt.Errorf("%w: key %q is not the name of a variable", ErrInvalid, key)
+		return fmt.Errorf("%w: key %s is not the name of a variable", ErrInvalid, shown(key))
 	}
 
 	return nil
