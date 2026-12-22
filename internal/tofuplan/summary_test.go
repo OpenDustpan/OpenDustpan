@@ -79,6 +79,7 @@ func fixtures() plansummarytest.PlanFixtures {
 			"another document":   []byte(`{"steps":[]}`),
 			"an unknown version": []byte(`{"format_version":"2.0","planned_values":{}}`),
 			"only a version":     []byte(`{"format_version":"1.2"}`),
+			"a cut plan":         []byte(`{"format_version":"1.2","configuration":{}}`),
 			"a state": []byte(
 				`{"format_version":"1.0","terraform_version":"1.12.12","values":{"root_module":{}}}`,
 			),
