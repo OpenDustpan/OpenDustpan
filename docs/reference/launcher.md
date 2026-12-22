@@ -111,6 +111,43 @@ once, closes the pipe, and never writes the token to its output or to a log.
    on a step that allows a failure. The first step that fails stops the
    phase, and the finish names the step.
 
+### The code of a job
+
+When the assignment names a commit, the launcher gets the code before the first
+step. When it names none, the steps run in an empty checkout directory. A phase
+that changes resources never runs with no code: the launcher ends it with the
+exit code 68.
+
+1. The launcher asks for the code at `GET /runner/v1/session/source`. While the
+   server still gets it from the Git host, the launcher asks again after the
+   time of `Retry-After`. It waits at most 10 minutes for the code and its
+   bytes together.
+2. It writes the git pack to a file on the disk of the work directory. The file
+   has no name, so no step can open it.
+3. It compares the commit, the size and the SHA-256 of the pack with the
+   assignment and with the headers of the answer.
+4. It computes the ID of each object from its content, and checks each path,
+   mode and symbolic link that the commit reaches. Then it writes the files to
+   the checkout, with no `.git` directory. This has at most 30 minutes. With a
+   step user, a child of the launcher does it as that user.
+
+The launcher renews its claim during this work. A cancel, a lost claim or a stop
+of the launcher ends it. After any error, no step starts, and the launcher
+deletes the checkout. The reason of the phase starts with `source:`.
+
+| Limit | Value |
+| --- | --- |
+| The git pack | 2 GiB |
+| The objects of the pack after decompression, together | 8 GiB |
+| The files of the checkout, together | 8 GiB |
+| The files, links and directories of the checkout | 500,000 |
+| An object that takes part in a delta | 512 MiB |
+
+The work directory needs space for the pack, for the objects that the pack
+stores as deltas, and for the files. The process that writes the checkout holds
+one object of a delta in memory, with the delta itself. So a repository with
+large files that change often needs more memory than a small one.
+
 ### After a launcher restart
 
 The launcher keeps the state of each step in its work directory. When it
@@ -195,7 +232,7 @@ The runner reads the exit code to decide what to do with the claim.
 | 65 | No valid handoff token, or the session exchange failed. No step started. | Releases the claim. |
 | 66 | The server refused the release of the launcher. No step started. | Releases the claim. |
 | 67 | The place is not safe. The secrets directory is not in memory, or the work directory is not an absolute path. Or the launcher has a capability that it must not have, or it cannot read its capability sets. No step started. | Releases the claim. |
-| 68 | The source failed, and the launcher reported the failed phase. In this release, it means that the launcher cannot download a source (see below). | Lets the claim expire. |
+| 68 | The launcher has no code for the steps, and it reported the failed phase with the reason (see [The code of a job](#the-code-of-a-job)). No step started. | Lets the claim expire. |
 | 69 | The claim ended under the launcher. | Deletes the Job or the sandbox. |
 | 70 | The launcher could not report the end of the phase. | Lets the claim expire. |
 | 71 | An error in the launcher. | Lets the claim expire. |
@@ -204,13 +241,9 @@ A helper mode stops with 0 when it answered, and with 1 when it failed.
 
 ## Not in this release
 
-- **Source.** The launcher does not download a source snapshot. A phase with
-  a source fails with the reason "this launcher release cannot download a
-  source snapshot", and the launcher stops with the exit code 68. The
-  contract of the launcher gives 68 to a source that failed its check or
-  its checkout. This release uses it also for a source that it cannot
-  download, because the runner does the same with the claim in both cases.
-  Each step runs in an empty checkout directory.
+- **Submodules and large files.** The launcher does not download the code of a
+  submodule or a Git LFS object. An assignment with one fails with the exit
+  code 68.
 - **Credentials.** Before each step of the role `tool`, the launcher asks
   the server for the job token of the step and serves the helper socket in the
   directory of the step. The variable `DUSTPAN_HELPER_SOCKET` names the

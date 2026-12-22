@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -126,7 +127,8 @@ func (c *codeServer) Download(
 	c.calls++
 	c.mu.Unlock()
 
-	if req.Method != "GET" || req.Path != protocol.PathSessionSource || req.Header[protocol.HeaderProof] == "" {
+	if req.Method != http.MethodGet || req.Path != protocol.PathSessionSource ||
+		req.Header[protocol.HeaderProof] == "" {
 		return &session.Download{Response: *refusal(400, protocol.ErrorInvalid), Header: noHeader, Written: 0}, nil
 	}
 
@@ -176,17 +178,21 @@ func notReady() *session.Response {
 	return resp
 }
 
-// sourceRun returns the config of a run that gets its source from c. With
-// asStepUser, the steps run as the user 3000 through the real step child.
-func sourceRun(t *testing.T, c *codeServer, asStepUser bool) runConfig {
+// stepUserOf sets the user of the steps of a run.
+type stepUserOf func(t *testing.T, rc runConfig)
+
+// asLauncher makes the steps run as the user of the launcher.
+func asLauncher(t *testing.T, _ runConfig) { t.Helper() }
+
+// sourceRun returns the config of a run that gets its source from c, with the user of
+// the steps from user.
+func sourceRun(t *testing.T, c *codeServer, user stepUserOf) runConfig {
 	t.Helper()
 
 	rc := config(t, c.fakeServer)
 	rc.Client.Transport = c
 
-	if asStepUser {
-		withStepUser(t, rc)
-	}
+	user(t, rc)
 
 	return rc
 }
@@ -212,17 +218,9 @@ func checkNoSource(t *testing.T, c *codeServer, rc runConfig) {
 	}
 }
 
-// eachUser runs test with and without a step user.
-func eachUser(t *testing.T, test func(t *testing.T, asStepUser bool)) {
-	t.Helper()
-
-	for name, asStepUser := range map[string]bool{"user of the launcher": false, "step user": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			test(t, asStepUser)
-		})
-	}
+// eachUser gives the user of the launcher and a step user of its own.
+func eachUser() map[string]stepUserOf {
+	return map[string]stepUserOf{"user of the launcher": asLauncher, "step user": withStepUser}
 }
 
 // TestSourcePhase proves that a step runs in the code of the commit, after a wait for
@@ -230,49 +228,53 @@ func eachUser(t *testing.T, test func(t *testing.T, asStepUser bool)) {
 func TestSourcePhase(t *testing.T) {
 	t.Parallel()
 
-	eachUser(t, func(t *testing.T, asStepUser bool) {
-		c := newCodeServer(t)
-		// The server did not have the pack at the exchange.
-		c.assignment.Source.PackSHA256, c.assignment.Source.PackSize = "", 0
-		c.answers = []any{notReady(), notReady(), errBroken}
+	for name, user := range eachUser() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		rc := sourceRun(t, c, asStepUser)
+			c := newCodeServer(t)
+			// The server did not have the pack at the exchange.
+			c.assignment.Source.PackSHA256, c.assignment.Source.PackSize = "", 0
+			c.answers = []any{notReady(), notReady(), errBroken}
 
-		var waits []time.Duration
+			rc := sourceRun(t, c, user)
 
-		rc.Sleep = func(_ context.Context, d time.Duration) bool {
-			waits = append(waits, d)
+			var waits []time.Duration
 
-			return true
-		}
+			rc.Sleep = func(_ context.Context, d time.Duration) bool {
+				waits = append(waits, d)
 
-		var left []string
-
-		c.begin = func(string) *session.Response {
-			found, err := filepath.Glob(filepath.Join(rc.workDir, "source-*"))
-			if err != nil {
-				t.Errorf("list the work directory: %v", err)
+				return true
 			}
 
-			left = found
+			var left []string
 
-			return nil
-		}
+			c.begin = func(string) *session.Response {
+				found, err := filepath.Glob(filepath.Join(rc.workDir, "source-*"))
+				if err != nil {
+					t.Errorf("list the work directory: %v", err)
+				}
 
-		wantExit(t, rc, launcher.ExitOK)
+				left = found
 
-		if got := c.log("show"); !strings.Contains(got, "the code of the job") {
-			t.Errorf("the step printed %q, want the file of the commit", got)
-		}
+				return nil
+			}
 
-		if len(waits) != 3 || waits[0] != 7*time.Second || waits[1] != 7*time.Second {
-			t.Errorf("the waits are %v, want two of 7s and one of the retry", waits)
-		}
+			wantExit(t, rc, launcher.ExitOK)
 
-		if len(left) != 0 {
-			t.Errorf("a step can open %q", left)
-		}
-	})
+			if got := c.log("show"); !strings.Contains(got, "the code of the job") {
+				t.Errorf("the step printed %q, want the file of the commit", got)
+			}
+
+			if len(waits) != 3 || waits[0] != 7*time.Second || waits[1] != 7*time.Second {
+				t.Errorf("the waits are %v, want two of 7s and one of the retry", waits)
+			}
+
+			if len(left) != 0 {
+				t.Errorf("a step can open %q", left)
+			}
+		})
+	}
 }
 
 // sourceRefusal is a source that the launcher refuses, with a part of the reason.
@@ -349,14 +351,14 @@ func TestHostileDownload(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range sourceRefusals() {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+		for name, user := range eachUser() {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
 
-			eachUser(t, func(t *testing.T, asStepUser bool) {
 				c := newCodeServer(t)
 				tc.change(c)
 
-				rc := sourceRun(t, c, asStepUser)
+				rc := sourceRun(t, c, user)
 				wantExit(t, rc, launcher.ExitSource)
 				checkNoSource(t, c, rc)
 
@@ -365,7 +367,7 @@ func TestHostileDownload(t *testing.T) {
 					t.Errorf("finish = %+v, want a failure with %q", c.finish, tc.reason)
 				}
 			})
-		})
+		}
 	}
 }
 
@@ -427,7 +429,7 @@ func TestSourceStops(t *testing.T) {
 
 			c := newCodeServer(t)
 			c.during = untilEnd
-			rc := sourceRun(t, c, false)
+			rc := sourceRun(t, c, asLauncher)
 			tc.change(c, rc)
 
 			wantExit(t, rc, tc.code)
@@ -471,7 +473,7 @@ func TestSourceRenewal(t *testing.T) {
 		}
 	}
 
-	rc := sourceRun(t, c, false)
+	rc := sourceRun(t, c, asLauncher)
 	run.SetSourceLimit(rc.Config, 20*time.Second)
 	wantExit(t, rc, launcher.ExitOK)
 }

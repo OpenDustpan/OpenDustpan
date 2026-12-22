@@ -114,7 +114,14 @@ func TestCheckoutChildAnswer(t *testing.T) {
 func childPID(t *testing.T, dir string) int {
 	t.Helper()
 
-	raw, err := os.ReadFile(filepath.Join(dir, "pid"))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("open the directory: %v", err)
+	}
+
+	defer closeRoot(root)
+
+	raw, err := root.ReadFile("pid")
 	if err != nil {
 		t.Fatalf("read the process ID: %v", err)
 	}
