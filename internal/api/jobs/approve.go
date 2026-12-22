@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -332,6 +333,12 @@ func checkWindowFresh(a job.Actor, t *target, v job.Verdict, step stepRequiremen
 		return nil
 	}
 
+	// The service answers a self-approval and a repeat. A new step does not help
+	// the caller there, so the refusal must not ask for one.
+	if refusedAnyway(a.Principal.Subject, j) {
+		return nil
+	}
+
 	windows := 0
 
 	for i := range j.Phases[j.Current].Gates {
@@ -352,6 +359,21 @@ func checkWindowFresh(a job.Actor, t *target, v job.Verdict, step stepRequiremen
 	}
 
 	return fmt.Errorf("%w: %w", job.ErrAuthStale, job.ErrStepWindow)
+}
+
+// refusedAnyway reports whether the service refuses the approval of subject for
+// j whatever its step is: subject started j and no gate allows that, or subject
+// approved the phase already. The caller checked the phase of j.
+func refusedAnyway(subject string, j *job.Job) bool {
+	p := &j.Phases[j.Current]
+
+	if subject == j.StartedBy && !slices.ContainsFunc(p.Gates, func(g job.Gate) bool { return g.AllowSelf }) {
+		return true
+	}
+
+	return slices.ContainsFunc(p.Approvals, func(ap job.Approval) bool {
+		return ap.Subject == subject && ap.Verdict == job.VerdictApprove && ap.Gate != job.GateConfirmation
+	})
 }
 
 // newDestroyFreshGuard returns the guard of the approval of a destroy. It

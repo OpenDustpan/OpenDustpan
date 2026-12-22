@@ -146,7 +146,8 @@ func TestParseFreshAuth(t *testing.T) {
 		}
 	}
 
-	for _, s := range []int{-1, 1, 59, 901, 86400} {
+	// The last count is 60 seconds after an overflow of the duration.
+	for _, s := range []int{-1, 1, 59, 901, 86400, 60 + 1<<55} {
 		if _, err := gate.ParseFreshAuth(s); !errors.Is(err, gate.ErrInvalid) {
 			t.Fatalf("ParseFreshAuth(%d): err = %v, want ErrInvalid", s, err)
 		}

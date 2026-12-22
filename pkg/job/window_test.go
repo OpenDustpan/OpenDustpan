@@ -264,3 +264,53 @@ func TestQueuedDefaultsRaiseTheWindow(t *testing.T) {
 		})
 	}
 }
+
+// TestConfirmCountsTheWindowWithTheSetting proves that a confirmation opens a
+// phase whose window does not apply. With the setting on, the stored approval
+// with no step fills no slot, so the job waits.
+func TestConfirmCountsTheWindowWithTheSetting(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		fresh bool
+		want  job.Event
+	}{
+		{"setting off", false, job.EventApproved},
+		{"setting on", true, job.EventApprovalRecorded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t, func(cfg *job.ServiceConfig, r *rig) {
+				cfg.Approvers = openPolicy()
+				cfg.FreshGuard = freshOff(t)
+				if tc.fresh {
+					cfg.FreshGuard = freshstep.Guard{}
+				}
+				cfg.Principals = &fakePrincipalIDs{id: "prn-1", err: nil, asked: nil}
+				for _, a := range []identity.Action{job.ActionJobRead, job.ActionUnitRunApply} {
+					r.authz.allow[string(a)+" "+r.unit.String()] = true
+				}
+			})
+			r.seedConfirm(func(j *job.Job) {
+				ap := matchApproval("bo", "default")
+				ap.At = r.now
+				j.Phases[1].Gates = []job.Gate{
+					windowGate("default", windowOf(windowSeconds)),
+					job.ConfirmationGate(true),
+				}
+				j.Phases[1].Approvals = []job.Approval{ap}
+			})
+
+			_, err := r.svc.Confirm(t.Context(), r.requester(), approveID, job.VerdictApprove, r.binding())
+			if err != nil {
+				t.Fatalf("Confirm = %v", err)
+			}
+
+			if got := r.store.applies[0].Event; got != tc.want {
+				t.Fatalf("event = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}

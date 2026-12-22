@@ -31,6 +31,7 @@ func windowJob(t *testing.T, windows ...gate.FreshAuth) job.Job {
 	j := runningJob(t, testJob)
 	j.Spec.Operation = job.OperationApply
 	j.State = job.StateAwaitingApproval
+	j.StartedBy = "bo"
 	j.Phases[j.Current].Gates = nil
 
 	for i, w := range windows {
@@ -175,5 +176,47 @@ func TestGetJobShowsTheWindowOfEachGate(t *testing.T) {
 		if gates[1].FreshAuthSeconds != nil || gates[1].FreshAuthEnforced == nil || *gates[1].FreshAuthEnforced {
 			t.Fatalf("setting %t: %s, want no window on the second gate", on, rec.Body.String())
 		}
+	}
+}
+
+// TestApproveNamesTheRealRefusal checks that a step that no gate accepts never
+// hides a refusal that a new step does not change.
+func TestApproveNamesTheRealRefusal(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		edit func(*job.Job)
+		err  error
+		code string
+	}{
+		{"starter", func(j *job.Job) { j.StartedBy = "ada" }, job.ErrSelfApproval, errcode.JobSelfApproval},
+		{"second approval", func(j *job.Job) {
+			var ap job.Approval
+			ap.Subject, ap.Verdict = "ada", job.VerdictApprove
+			j.Phases[j.Current].Approvals = []job.Approval{ap}
+		}, job.ErrAlreadyApproved, errcode.JobAlreadyApproved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			proof := proofCase{"password", sessionauth.SignInPassword, time.Minute, ""}
+			req, v, checker := signedVerdict(t, proof, approvalsURL(testJob), goodApprove)
+			policy := freshstep.PolicyFunc(func(context.Context) bool { return true })
+			r := proofRig(t, policy, identity.KindPerson, func(cfg *jobsapi.Config) {
+				j := windowJob(t, gate.FreshAuth{Set: true, Seconds: int(requestWindow / time.Second)})
+				tc.edit(&j)
+				cfg.Sessions, cfg.Now, cfg.Jobs = checker, v.Now, newFakeJobs(j)
+			})
+			r.svc.err = tc.err
+
+			rec := httptest.NewRecorder()
+			r.h.ServeHTTP(rec, req)
+
+			if len(r.svc.called()) != 1 || !strings.Contains(rec.Body.String(), tc.code) {
+				t.Fatalf("%d service calls, answer %d %s, want the code %s", len(r.svc.called()), rec.Code,
+					rec.Body.String(), tc.code)
+			}
+		})
 	}
 }

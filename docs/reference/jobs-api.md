@@ -195,7 +195,10 @@ the request, and the server writes nothing to the job.
 2. The job must wait for approval. A job that ended answers 409 with the code `job.finished`.
    A job in another state answers 409 with the code `job.not-awaiting-approval`.
 3. The approval of a `destroy` job needs a fresh MFA step of the caller, at most 15
-   minutes old. A rejection needs none.
+   minutes old. A gate with `freshAuthSeconds` needs an MFA or SSO step in its window.
+   The person who started the job and a person who approved the phase already get the
+   answer of rule 5 or 6 instead. A rejection needs no step. These rules apply only
+   while `freshAuthEnabled` is on.
 4. An agent cannot approve. An agent can reject.
 5. The person who started the job cannot approve it, also when an agent started it for that
    person, unless the gate has `allowSelf`. That person can reject.
@@ -225,9 +228,9 @@ A refusal with the code `access.denied`, `job.no-requirement`, `job.agent-denied
 `denied` to the audit log. A request that is not valid, a job that does not wait, and a
 version conflict add none.
 
-This version cannot give the server the MFA step of a console session yet. So the
-server refuses the approval of a destroy with 403 and the code `mfa.fresh-step-required`, and
-changes nothing. A rejection of a destroy works.
+While `freshAuthEnabled` is on, the server reads the fresh step from the console
+session. An approval of a destroy with no fresh MFA step answers 403 with the code
+`mfa.fresh-step-required`, and changes nothing. A rejection of a destroy needs no step.
 The refusal names the sign-in path and the ways to enroll the first factor.
 See [Destroy approval and the fresh step](../guides/approval-rules.md#destroy-approval-and-the-fresh-step).
 
@@ -257,7 +260,7 @@ The answer is the job document with status 201 and the header `ETag`.
 | 403 | `job.no-requirement` | The caller cannot fill any requirement of the phase. The message names the requirements |
 | 403 | `job.agent-denied` | An agent tried to approve |
 | 403 | `job.self-approval` | The person who started the job tried to approve it |
-| 403 | `mfa.fresh-step-required` | The approval of a destroy has no fresh MFA step |
+| 403 | `mfa.fresh-step-required` | The approval of a destroy has no fresh MFA step, or the step of the caller does not meet the `freshAuthSeconds` of any requirement |
 | 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read it |
 | 409 | `job.already-approved` | The caller approved this phase already |
 | 409 | `job.not-awaiting-approval` | The job waits for no approval |
@@ -369,7 +372,11 @@ runs each tick. The schedule does these steps in this order:
    and a `reason` that names the state and the time. A job does not start again
    after this. The limits are 7 days for `queued`, 1 day for `dispatched` and
    14 days for `awaiting-state`. The time starts when the job enters the state.
-3. It dispatches each `queued` job whose wait ended. A job whose gate needs
+3. It moves each `awaiting-approval` job whose recorded approvals meet every
+   requirement to `queued`. This happens when an administrator turns
+   `freshAuthEnabled` off, or when a default gets a shorter window that the
+   recorded steps still meet.
+4. It dispatches each `queued` job whose wait ended. A job whose gate needs
    approval goes to `awaiting-approval`. A job whose plan is stale goes back to
    its plan phase. A job that still waits for a busy workspace, a change freeze
    or a manual lock stays `queued`, and the server writes nothing for it.
