@@ -207,7 +207,7 @@ func (h *Handler) putLock(w http.ResponseWriter, r *http.Request, p identity.Pri
 
 	l, err := h.lockOne(ctx, r, p, obj, reason)
 	if err != nil {
-		h.recordLockDenial(r, p, lockDenial(obj, identity.ActionUnitLock), err)
+		h.recordLockDenial(r, p, lockDenial(obj), err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -236,7 +236,7 @@ func (h *Handler) deleteLock(w http.ResponseWriter, r *http.Request, p identity.
 	ctx := r.Context()
 
 	if err := h.unlockOne(ctx, r, p, obj); err != nil {
-		h.recordLockDenial(r, p, lockDenial(obj, identity.ActionUnitLock), err)
+		h.recordLockDenial(r, p, lockDenial(obj), err)
 		h.writeError(ctx, w, err)
 
 		return
