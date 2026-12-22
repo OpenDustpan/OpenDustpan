@@ -190,8 +190,8 @@ func TestSummarizeRealPlan(t *testing.T) {
 		t.Fatalf("Summarize: %v", err)
 	}
 
-	if summary.Outputs != 1 || summary.Drift != 0 {
-		t.Errorf("outputs = %d, drift = %d; want 1 and 0", summary.Outputs, summary.Drift)
+	if *summary.Outputs != 1 || *summary.Drift != 0 {
+		t.Errorf("outputs = %d, drift = %d; want 1 and 0", *summary.Outputs, *summary.Drift)
 	}
 
 	type row struct {

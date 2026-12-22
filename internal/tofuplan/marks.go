@@ -1,64 +1,76 @@
 package tofuplan
 
 import (
-	"encoding/json"
 	"slices"
 
 	"opendustpan.org/opendustpan/internal/planread"
 	"opendustpan.org/opendustpan/pkg/changeorder"
 )
 
-// minCopyLength is the shortest text or number that hides its copies. A
-// shorter one, for example "a" or 22, is in too many places of a plan.
-const minCopyLength = 4
-
 // classifier turns the values of a plan into classified nodes.
 type classifier struct {
 	// reveal shows the values that the marks hide.
 	reveal bool
-	// secrets holds each text and number that the plan marks as sensitive at
-	// some path. OpenTofu does not mark each copy of a sensitive value: a
-	// provider can return a sensitive argument as an attribute that is not
-	// sensitive.
-	secrets map[string]struct{}
+	// plan holds the values that the plan marks as sensitive at some path, and
+	// change the ones of the change that the reader reads now.
+	plan, change secretSet
+}
+
+// newClassifier returns a classifier that knows no sensitive value yet.
+func newClassifier() *classifier {
+	return &classifier{
+		reveal: false,
+		plan:   secretSet{digests: map[planread.Digest]struct{}{}, short: false},
+		change: secretSet{digests: map[planread.Digest]struct{}{}, short: true},
+	}
 }
 
 // node classifies value with the marks and the unknown flags of OpenTofu. It
 // shows a value only when the marks are present, have the shape of the value
-// and mark no part of it.
+// and mark no part of it. depth is 0 for a whole resource.
 //
 // OpenTofu writes the marks in the shape of the value: true for a sensitive
 // value with all of its parts, false for a null, a text, a number or a boolean
 // that is not sensitive, and an object or a list for an object or a list. An
 // object leaves out each key whose mark is false.
-func (c *classifier) node(value, marks, unknown any) *planread.Node {
+func (c *classifier) node(depth int, value, marks, unknown any) *planread.Node {
 	switch {
 	case isTrue(unknown):
-		return c.unknown(marks)
+		return c.unknown(marks, unknown)
 	case isTrue(marks) && !c.reveal:
 		return hide(changeorder.MaskSensitive, value, unknown)
 	}
 
+	var out *planread.Node
+
 	switch v := value.(type) {
 	case map[string]any:
-		return c.object(v, marks, unknown)
+		out = c.object(depth, v, marks, unknown)
 	case []any:
-		return c.list(v, marks, unknown)
+		out = c.list(depth, v, marks, unknown)
 	default:
 		return c.scalar(v, marks, unknown)
 	}
+
+	// The digest of a node covers its masked parts too, so a copy of a marked
+	// list or object is found also when a part of it is masked.
+	if !c.reveal && c.holds(out.Digest()) {
+		return hide(changeorder.MaskSensitive, value, unknown)
+	}
+
+	return out
 }
 
 // scalar classifies a null, a text, a number or a boolean.
 func (c *classifier) scalar(value, marks, unknown any) *planread.Node {
 	switch {
 	case holdsTrue(unknown):
-		return c.unknown(marks)
+		return c.unknown(marks, unknown)
 	case c.reveal:
 		return planread.Scalar(value)
 	case !isFalse(marks):
 		return planread.Masked(changeorder.MaskUnclassified, value)
-	case c.copiesSecret(value):
+	case slices.ContainsFunc(copyTexts(value), c.holdsText):
 		return planread.Masked(changeorder.MaskSensitive, value)
 	default:
 		return planread.Scalar(value)
@@ -66,16 +78,17 @@ func (c *classifier) scalar(value, marks, unknown any) *planread.Node {
 }
 
 // object classifies each field of an object.
-func (c *classifier) object(value map[string]any, marks, unknown any) *planread.Node {
+func (c *classifier) object(depth int, value map[string]any, marks, unknown any) *planread.Node {
 	markOf, marked := marks.(map[string]any)
 
-	if !c.reveal && c.keyCopiesSecret(value) {
+	open, ok := unknown.(map[string]any)
+
+	if c.keyCopiesSecret(depth, value) || c.keyCopiesSecret(depth, open) {
 		return hide(changeorder.MaskSensitive, value, unknown)
 	}
 
-	open, ok := unknown.(map[string]any)
 	if !ok && holdsTrue(unknown) {
-		return c.unknown(marks)
+		return c.unknown(marks, unknown)
 	}
 
 	if !c.reveal && (!marked || !fits(markOf, value, open)) {
@@ -85,12 +98,12 @@ func (c *classifier) object(value map[string]any, marks, unknown any) *planread.
 	out := make(map[string]*planread.Node, len(value)+len(open))
 
 	for key, item := range value {
-		out[key] = c.node(item, markAt(markOf, key), open[key])
+		out[key] = c.node(depth+1, item, markAt(markOf, key), open[key])
 	}
 
 	for key, flag := range open {
 		if _, known := value[key]; !known && holdsTrue(flag) {
-			out[key] = c.node(nil, markAt(markOf, key), flag)
+			out[key] = c.node(depth+1, nil, markAt(markOf, key), flag)
 		}
 	}
 
@@ -98,15 +111,21 @@ func (c *classifier) object(value map[string]any, marks, unknown any) *planread.
 }
 
 // list classifies each item of a list.
-func (c *classifier) list(value []any, marks, unknown any) *planread.Node {
+func (c *classifier) list(depth int, value []any, marks, unknown any) *planread.Node {
 	markOf, ok := marks.([]any)
 	if (!ok || len(markOf) != len(value)) && !c.reveal {
 		return hide(changeorder.MaskUnclassified, value, unknown)
 	}
 
 	open, ok := unknown.([]any)
-	if (!ok || len(open) != len(value)) && holdsTrue(unknown) {
-		return c.unknown(marks)
+	if !ok || len(open) != len(value) {
+		if holdsTrue(unknown) {
+			return c.unknown(marks, unknown)
+		}
+
+		// The flags say that nothing is open. The items do not get them, so
+		// that no level reads the same flags again.
+		open = nil
 	}
 
 	out := make([]*planread.Node, len(value))
@@ -122,7 +141,7 @@ func (c *classifier) list(value []any, marks, unknown any) *planread.Node {
 			flag = open[i]
 		}
 
-		out[i] = c.node(item, mark, flag)
+		out[i] = c.node(depth+1, item, mark, flag)
 	}
 
 	return planread.List(out)
@@ -130,19 +149,19 @@ func (c *classifier) list(value []any, marks, unknown any) *planread.Node {
 
 // unknown returns the node of a value that the plan leaves open, in full or in
 // a part that the reader cannot place. The marks can still hide the other side.
-func (c *classifier) unknown(marks any) *planread.Node {
+func (c *classifier) unknown(marks, unknown any) *planread.Node {
 	if holdsTrue(marks) && !c.reveal {
-		return planread.SensitiveUnknown()
+		return planread.SensitiveUnknown(countTrue(unknown))
 	}
 
-	return planread.Unknown()
+	return planread.Unknown(countTrue(unknown))
 }
 
 // hide returns the masked node of value. A value with an unknown part stays
 // unknown, so that a mask never hides that the plan leaves something open.
 func hide(reason changeorder.MaskReason, value, unknown any) *planread.Node {
-	if holdsTrue(unknown) {
-		return planread.SensitiveUnknown()
+	if open := countTrue(unknown); open > 0 {
+		return planread.SensitiveUnknown(open)
 	}
 
 	return planread.Masked(reason, value)
@@ -206,86 +225,24 @@ func holdsTrue(v any) bool {
 	}
 }
 
-// copiesSecret reports whether value is equal to a text or a number that the
-// plan marks as sensitive at some path.
-func (c *classifier) copiesSecret(value any) bool {
-	text, ok := copyText(value)
-	if !ok {
-		return false
-	}
+// countTrue counts the parts of v that are true.
+func countTrue(v any) int {
+	count := 0
 
-	_, found := c.secrets[text]
-
-	return found
-}
-
-// keyCopiesSecret reports whether a key of value is equal to a value that the
-// plan marks as sensitive.
-func (c *classifier) keyCopiesSecret(value map[string]any) bool {
-	for key := range value {
-		if c.copiesSecret(key) {
-			return true
-		}
-	}
-
-	return false
-}
-
-// learn records each text and number of value that marks hides.
-func (c *classifier) learn(value, marks any) {
-	if isTrue(marks) {
-		c.learnAll(value)
-
-		return
-	}
-
-	switch v := value.(type) {
-	case map[string]any:
-		if markOf, ok := marks.(map[string]any); ok {
-			for key, item := range v {
-				c.learn(item, markOf[key])
-			}
-		}
-	case []any:
-		if markOf, ok := marks.([]any); ok {
-			for i := range min(len(v), len(markOf)) {
-				c.learn(v[i], markOf[i])
-			}
-		}
-	default:
-	}
-}
-
-// learnAll records each text and number of value.
-func (c *classifier) learnAll(value any) {
-	switch v := value.(type) {
+	switch v := v.(type) {
 	case map[string]any:
 		for _, item := range v {
-			c.learnAll(item)
+			count += countTrue(item)
 		}
 	case []any:
 		for _, item := range v {
-			c.learnAll(item)
+			count += countTrue(item)
 		}
 	default:
-		if text, ok := copyText(v); ok {
-			c.secrets[text] = struct{}{}
+		if isTrue(v) {
+			count = 1
 		}
 	}
-}
 
-// copyText returns the text of value when it is long enough to hide its
-// copies.
-func copyText(value any) (string, bool) {
-	var text string
-
-	switch v := value.(type) {
-	case string:
-		text = v
-	case json.Number:
-		text = v.String()
-	default:
-	}
-
-	return text, len(text) >= minCopyLength
+	return count
 }
