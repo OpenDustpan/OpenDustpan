@@ -13,6 +13,7 @@ Changed by:
 - ADR 414 extends decision 11: every process of the step ends before the next step.
 - ADR 414 extends: answers the open question on limits of the CPU and the memory.
 - ADR 416 changes decision 11: the Kubernetes workload has its own supervisor and process space.
+- ADR 439 changes decision 9: one grace, a setting of the runner pool, replaces the values of 10 minutes and 10 seconds.
 
 ## Context
 

@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/internal/placementtest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/token"
@@ -1526,6 +1527,7 @@ func newFixtureClaims(
 		BlobGuard:          guard,
 		OnDeleteWait:       wait,
 		ManualLocks:        nil,
+		JobWrites:          jobwritestest.AnyJob[workspace.ID]{},
 		Workspaces:         store,
 		States:             store,
 		Blobs:              blobs,
@@ -1572,6 +1574,7 @@ func TestDeleteRecordsRetention(t *testing.T) {
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Workspaces:         f.store,
 		States:             f.store,
 		Blobs:              f.blobs,
@@ -1688,6 +1691,7 @@ func TestDeleteSweepTreatsGoneRowAsDone(t *testing.T) {
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Workspaces:         f.store,
 		States:             goneStates{StateStore: f.store},
 		Blobs:              f.blobs,
@@ -1803,6 +1807,7 @@ func newStuckBackupFixture(ctx context.Context, t *testing.T) stuckBackupFixture
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Workspaces:         store,
 		States:             store,
 		Blobs:              blobs,
@@ -1982,6 +1987,7 @@ func (f fixture) cappedService(t *testing.T, limit int) *workspace.Service {
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Workspaces:         f.store,
 		States:             f.store,
 		Blobs:              f.blobs,
@@ -3634,6 +3640,7 @@ func newGatedService(t *testing.T, f fixture, gated *gateCounter) *workspace.Ser
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Workspaces:         gated,
 		States:             gated,
 		Blobs:              f.blobs,
@@ -3818,10 +3825,19 @@ func concurrentUploadAcrossServicesOnce(t *testing.T) {
 func newSecondService(t *testing.T, f fixture, blobs blob.Store) *workspace.Service {
 	t.Helper()
 
+	return newServiceWithJobs(t, f, blobs, jobwritestest.AnyJob[workspace.ID]{})
+}
+
+// newServiceWithJobs is newSecondService with the job model jobs. A nil jobs
+// gives a service that cannot read a job.
+func newServiceWithJobs(t *testing.T, f fixture, blobs blob.Store, jobs jobPort) *workspace.Service {
+	t.Helper()
+
 	second, err := workspace.NewService(workspace.Config{
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          jobs,
 		Workspaces:         f.store,
 		States:             f.store,
 		Blobs:              blobs,
@@ -4727,6 +4743,7 @@ func TestRestoreStaleFenceWritesNothing(t *testing.T) {
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Workspaces:         fencedWorkspaces{memStore: f.store},
 		States:             fencedStates{memStore: f.store},
 		Blobs:              blobs,
@@ -4900,6 +4917,7 @@ func TestRestoreLockRaceNamesHolder(t *testing.T) {
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Workspaces:         &raceWorkspaces{memStore: f.store, raced: false},
 		States:             f.store,
 		Blobs:              blobs,
@@ -5099,6 +5117,7 @@ func newSealedFixture(t *testing.T) fixture {
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Workspaces:         store,
 		States:             store,
 		Blobs:              blobs,
@@ -5179,6 +5198,7 @@ func TestNewServiceWithoutSealerFails(t *testing.T) {
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Workspaces:         store,
 		States:             store,
 		Blobs:              openFixtureBlobs(t),
@@ -5983,6 +6003,7 @@ func TestNewServiceWithClaimsRefusesNilStore(t *testing.T) {
 		BlobGuard:          blobguardtest.None{},
 		OnDeleteWait:       nil,
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Workspaces:         f.store,
 		States:             f.store,
 		Blobs:              f.blobs,

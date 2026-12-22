@@ -25,7 +25,7 @@
 
 ## 4. Definition of done
 
-- [ ] 4.1 Add an e2e step with real OpenTofu: a job whose plan reads a data source is refused while another claim is live, a new job applies after that claim ends, and the history names the case. Check: `make e2e` passes.
+- [x] 4.1 Add an e2e step with real OpenTofu: a job whose plan reads a data source is refused while another claim is live, a new job applies after that claim ends, and the history names the case. Check: `make e2e` passes.
 - [x] 4.2 Add the docs page `docs/guides/strict-case-takes-turns.md`. Check: `make docs-lint` passes.
 - [x] 4.3 Run the usability check from the docs page. Check: the pull request body holds the commands and their output.
 - [ ] 4.4 Run the full check, then archive the change. Check: `make check` reports zero findings, and `make openspec-validate` passes.

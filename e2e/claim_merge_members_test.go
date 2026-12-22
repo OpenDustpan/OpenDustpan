@@ -120,6 +120,8 @@ func mergeInstanceMembers(t *testing.T, env *e2e.Env, cli e2e.Install, tc member
 	ws := env.WorkspaceIDByName(ctx, t, jobsUnit)
 	base := publishMerge(t, env, ws, env.TokenA(), mergeStateFile(t, p.dir))
 	mergeRun{env: env, ws: ws, base: base.id}.register(t, job.job, cred.Token, "terraform_data.a")
+	// Only a job that passed the apply decision writes state.
+	env.PassApplyOfJob(ctx, t, job.job)
 
 	tc.change(p)
 

@@ -53,6 +53,8 @@ type passingUnits struct {
 	mu     sync.Mutex
 	writes int
 	tokens []string
+	// jobs holds the job that the context of each write names.
+	jobs []string
 }
 
 func (u *passingUnits) WriteState(
@@ -63,6 +65,7 @@ func (u *passingUnits) WriteState(
 
 	u.writes++
 	u.tokens = append(u.tokens, workspace.LockTokenFrom(ctx))
+	u.jobs = append(u.jobs, workspace.JobFrom(ctx))
 
 	var none workspace.StateVersion
 
@@ -127,7 +130,7 @@ func TestStateWriteUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			units := &passingUnits{fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil}
+			units := &passingUnits{fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil, jobs: nil}
 			units.ws.Lock = workspace.Lock{
 				LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: "alice", Reason: "",
 				TokenID: tc.lockToken, JobID: tc.lockJob,
@@ -164,7 +167,7 @@ func TestStateWriteUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 func TestStateWritePassesTheTokenOfTheCaller(t *testing.T) {
 	t.Parallel()
 
-	units := &passingUnits{fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil}
+	units := &passingUnits{fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil, jobs: nil}
 	units.ws.Lock = workspace.Lock{
 		LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: "alice", Reason: "", TokenID: "tok-a", JobID: "",
 	}

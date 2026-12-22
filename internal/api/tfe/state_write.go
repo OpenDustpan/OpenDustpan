@@ -349,6 +349,12 @@ func (h *Handler) declareGates(
 		return "", false
 	}
 
+	// The lock met the gates, but a plan phase of a job may hold it too. The
+	// job model runs on each declare under it.
+	if heldLockID != "" && !h.guardJobWrite(w, r, p, obj) {
+		return "", false
+	}
+
 	return heldLockID, true
 }
 
@@ -382,11 +388,19 @@ func (h *Handler) refuseLockOfOtherToken(
 }
 
 // recordLockBindingRefusal writes the denied unit:write entry of a write that
-// the workspace service refused because another token or job took the lock.
-// Each other error writes nothing here.
+// the workspace service refused because another token or job took the lock, or
+// because the job of the write may not write state. Each other error writes
+// nothing here.
 func (h *Handler) recordLockBindingRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
 	if errors.Is(err, workspace.ErrLockTokenMismatch) {
 		h.recordLockBindingDenied(r, p, obj)
+	}
+
+	if errors.Is(err, workspace.ErrJobWrite) {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action: identity.ActionUnitWrite, Object: obj, Reason: "the job may not write the state of the workspace",
+			ReasonWithin: nil, Window: 0,
+		})
 	}
 }
 

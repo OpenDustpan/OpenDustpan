@@ -364,6 +364,10 @@ type Config struct {
 	// ManualLocks refuses a lock request on a workspace that a manual lock
 	// covers. Nil turns the check off.
 	ManualLocks ManualLocks
+	// JobWrites answers whether the job of a job token may write the state of
+	// a workspace. Nil refuses each state write that names a job: the service
+	// fails closed. A write that names no job never asks it.
+	JobWrites jobWrites
 	// BlobSweep names the principal that the sweep of state blobs acts as,
 	// the authorizer that checks it, and the audit log that records its
 	// denials. The sweep deletes the content of expired pending versions and
@@ -371,6 +375,17 @@ type Config struct {
 	// authorizer or no audit log is a construction error, and the sweep has no
 	// default principal.
 	BlobSweep SweepAccess
+}
+
+// jobWrites is the job model of a state write. The service asks it before each
+// state write that names a job with WithJob, also under a lock of that job.
+type jobWrites interface {
+	// CheckStateWrite returns nil when the job jobID holds the workspace id
+	// and its current phase passed change.apply. It returns an error that
+	// wraps identity.ErrDenied for each other job, for a job that ended, for
+	// a job that does not exist and for an empty ID. Any other error means
+	// that the answer is not known, and it refuses the write too.
+	CheckStateWrite(ctx context.Context, jobID string, id ID) error
 }
 
 // ManualLocks is the read side of the manual locks of the shared core. A lock
@@ -422,6 +437,7 @@ type Service struct {
 	maxPending   int
 	retention    time.Duration
 	manual       ManualLocks
+	jobWrites    jobWrites
 	blobSweep    SweepAccess
 	claims       ClaimStore
 	registry     *ClaimRegistry
@@ -487,6 +503,7 @@ func NewService(cfg Config) (*Service, error) {
 		maxPending:   cfg.MaxPendingVersions,
 		retention:    cfg.Retention,
 		manual:       cfg.ManualLocks,
+		jobWrites:    cfg.JobWrites,
 		blobSweep:    cfg.BlobSweep,
 		claims:       nil,
 		registry:     nil,
@@ -2215,10 +2232,14 @@ func (s *Service) predecessorIn(
 	return none, false, nil
 }
 
-// takeRestoreLock holds w for holder: it takes the lock when w is free and
-// reports whether the caller must release it afterwards. It takes no lock while a
-// strict claim is live.
+// takeRestoreLock holds w for holder, after the check of the job of ctx. It
+// takes the lock when w is free and reports whether the caller must release it
+// afterwards. It takes no lock while a strict claim is live.
 func (s *Service) takeRestoreLock(ctx context.Context, w Workspace, holder string) (Workspace, bool, error) {
+	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
+		return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, jobErr)
+	}
+
 	if heldErr := s.refuseDuringStrictClaim(ctx, w.ID, ""); heldErr != nil {
 		return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, heldErr)
 	}
@@ -3457,6 +3478,12 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 		return PendingState{}, scopeErr
 	}
 
+	// A declare changes no current state, so it does not look for a strict claim.
+	// The upload and the finalize of the version do.
+	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
+		return PendingState{}, fmt.Errorf("new state for %s: %w", w.Ref, jobErr)
+	}
+
 	current, hasState, err := s.followedState(ctx, w, in)
 	if err != nil {
 		return PendingState{}, err
@@ -3500,6 +3527,35 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 	return s.createPending(ctx, w, in, sum, pendingDeclare{
 		restoredFrom: "", unlocked: unlocked, origin: originFrom(ctx), heldLockID: auth.HeldLockID,
 	})
+}
+
+// checkJobWrite refuses a state write of the job that ctx names when that job
+// may not write the state of w. A context with no job passes.
+//
+// Defense in depth: the adapters ask the state.write guard about the job too.
+// This check does not rely on the guard, on the lock of the workspace or on a
+// server that keeps gates, so an adapter that skips the guard cannot let a
+// plan phase write state.
+func (s *Service) checkJobWrite(ctx context.Context, w Workspace) error {
+	jobID := JobFrom(ctx)
+	if jobID == "" {
+		return nil
+	}
+
+	if s.jobWrites == nil {
+		return fmt.Errorf("%w: the service cannot read the job", ErrJobWrite)
+	}
+
+	err := s.jobWrites.CheckStateWrite(ctx, jobID, w.ID)
+
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, identity.ErrDenied):
+		return fmt.Errorf("%w: %w", ErrJobWrite, err)
+	default:
+		return fmt.Errorf("read the job of the state write: %w", err)
+	}
 }
 
 // checkDeclareScope refuses a declare into a workspace that no collection
