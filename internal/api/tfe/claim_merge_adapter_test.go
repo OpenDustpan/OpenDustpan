@@ -245,13 +245,14 @@ func newClaimMergeEnv(t *testing.T) claimMergeEnv {
 	}
 	registry, err := workspace.NewClaimRegistry(
 		workspace.ClaimRegistryConfig{
-			Workspaces: store,
-			Versions:   store,
-			Deleted:    nil,
-			Manual:     nil,
-			Store:      store,
-			Now:        nil,
-			Lease:      0,
+			Workspaces:    store,
+			Versions:      store,
+			Deleted:       nil,
+			Manual:        nil,
+			CheckApplyJob: anyApplyJob,
+			Store:         store,
+			Now:           nil,
+			Lease:         0,
 		},
 	)
 	if err != nil {
@@ -775,3 +776,6 @@ func checkEndedClaim(t *testing.T, svc *workspace.Service, id workspace.ID, rele
 		t.Fatal("ended claim changed state")
 	}
 }
+
+// anyApplyJob lets each job register a claim.
+func anyApplyJob(context.Context, string, workspace.ID) error { return nil }

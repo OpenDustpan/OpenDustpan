@@ -63,6 +63,12 @@ var (
 	// ErrClaimEnded reports a use of a claim that already ended. The server
 	// refuses the request.
 	ErrClaimEnded = errors.New("claim already ended")
+	// ErrClaimNoApply reports a claim of a job that has no apply phase. A claim
+	// reserves the resources of an apply, so such a job would only block the
+	// applies of others. It wraps identity.ErrDenied. The server answers 403 and
+	// stores no claim. Code rule: only a job with an apply phase registers an
+	// apply claim.
+	ErrClaimNoApply = fmt.Errorf("%w: the job has no apply phase", identity.ErrDenied)
 	// ErrClaimRequired reports an apply of a job that has no accepted claim:
 	// its claim ended, or it has none. The server answers 409. Code rule: the
 	// apply of an OpenTofu job needs an accepted claim, the apply of a Pulumi
@@ -248,7 +254,7 @@ type RegisterClaimRequest struct {
 }
 
 // ClaimRegistryConfig holds the dependencies of a ClaimRegistry. Every
-// port but Deleted and Manual is required.
+// port but Deleted, Manual and Jobs is required.
 type ClaimRegistryConfig struct {
 	// Workspaces reads the workspace of a claim.
 	Workspaces ClaimWorkspaces
@@ -260,6 +266,14 @@ type ClaimRegistryConfig struct {
 	// Manual refuses a claim on a workspace that a manual lock covers.
 	// Nil turns the check off.
 	Manual ManualLocks
+	// CheckApplyJob returns nil when the job jobID holds the workspace id and has
+	// an apply phase. It returns an error that matches ErrClaimNoApply for a job
+	// with no apply phase, and an error that wraps identity.ErrDenied for a job
+	// that does not exist, that ended or that holds another unit. Any other error
+	// means that the answer is not known, and it refuses the claim too. Nil refuses
+	// each claim of a job token, because the registry then cannot know if the job
+	// applies.
+	CheckApplyJob func(ctx context.Context, jobID string, id ID) error
 	// Store persists the claims. It is required: the registry has no
 	// default store, so a server never holds claims in memory by accident.
 	Store ClaimStore
@@ -281,6 +295,7 @@ type ClaimRegistry struct {
 	versions   ClaimVersions
 	deleted    ClaimDeleted
 	manual     ManualLocks
+	applyJob   func(ctx context.Context, jobID string, id ID) error
 	store      ClaimStore
 }
 
@@ -313,6 +328,7 @@ func NewClaimRegistry(cfg ClaimRegistryConfig) (*ClaimRegistry, error) {
 		versions:   cfg.Versions,
 		deleted:    cfg.Deleted,
 		manual:     cfg.Manual,
+		applyJob:   cfg.CheckApplyJob,
 		store:      cfg.Store,
 	}, nil
 }
@@ -775,12 +791,42 @@ func (r *ClaimRegistry) checkRequest(
 		return checkedRequest{}, err
 	}
 
+	if err := r.checkApplyJob(ctx, req); err != nil {
+		return checkedRequest{}, err
+	}
+
 	base, baseErr := r.checkBase(ctx, w, req.Base)
 	if baseErr != nil {
 		return checkedRequest{}, baseErr
 	}
 
 	return checkedRequest{workspace: w, normalized: normalized, base: base}, nil
+}
+
+// checkApplyJob refuses the claim of a job that has no apply phase. A claim with
+// no job, the claim of the local wrapper, passes.
+//
+// Defense in depth: the handler checks the job too. This check does not rely on
+// it, so a new caller of the registry cannot store a claim for a job that never
+// applies.
+func (r *ClaimRegistry) checkApplyJob(ctx context.Context, req *RegisterClaimRequest) error {
+	if r.applyJob == nil {
+		if req.ViaJobToken {
+			return fmt.Errorf("%w: the registry cannot read the job", identity.ErrDenied)
+		}
+
+		return nil
+	}
+
+	if req.JobID == "" {
+		return nil
+	}
+
+	if err := r.applyJob(ctx, req.JobID, req.WorkspaceID); err != nil {
+		return fmt.Errorf("claim of job %s: %w", req.JobID, err)
+	}
+
+	return nil
 }
 
 // checkRegistration checks the workspace of a register call: the fence

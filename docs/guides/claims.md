@@ -27,6 +27,12 @@ token of another workspace answers 404, as a workspace that does not exist.
 The server checks the credential before it reads the workspace, so a request
 with no valid credential answers 401 whether the workspace exists or not.
 
+Only a job with an apply phase registers a claim: a job of the operation
+`apply`, `destroy` or `refresh`. A job that only plans, for example a drift
+check, gets 403 with the text `the job has no apply phase`, and the audit log
+gets a denied entry. Such a claim would block the applies of other jobs and
+protect no apply.
+
 | Route | Action | Object |
 | --- | --- | --- |
 | `POST /runner/v1/workspaces/{id}/claims` | `unit:claim-register` | The unit |

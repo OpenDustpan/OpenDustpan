@@ -119,13 +119,14 @@ func TestServeClaimBase_ReturnsNamedBase(t *testing.T) {
 	}
 
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: f.store,
-		Versions:   f.store,
-		Deleted:    f.store,
-		Manual:     nil,
-		Store:      f.claims,
-		Now:        func() time.Time { return *f.now },
-		Lease:      0,
+		Workspaces:    f.store,
+		Versions:      f.store,
+		Deleted:       f.store,
+		Manual:        nil,
+		CheckApplyJob: nil,
+		Store:         f.claims,
+		Now:           func() time.Time { return *f.now },
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -188,13 +189,14 @@ func TestReadWithoutClaim_ReturnsLatest(t *testing.T) {
 	}
 	// pruned/deleted base refusal
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: f.store,
-		Versions:   f.store,
-		Deleted:    f.store,
-		Manual:     nil,
-		Store:      f.claims,
-		Now:        func() time.Time { return *f.now },
-		Lease:      0,
+		Workspaces:    f.store,
+		Versions:      f.store,
+		Deleted:       f.store,
+		Manual:        nil,
+		CheckApplyJob: nil,
+		Store:         f.claims,
+		Now:           func() time.Time { return *f.now },
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -233,13 +235,14 @@ func registerClaim(t *testing.T, f fixture, job string, base workspace.StateVers
 	t.Helper()
 
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: f.store,
-		Versions:   f.store,
-		Deleted:    f.store,
-		Manual:     nil,
-		Store:      f.claims,
-		Now:        func() time.Time { return *f.now },
-		Lease:      0,
+		Workspaces:    f.store,
+		Versions:      f.store,
+		Deleted:       f.store,
+		Manual:        nil,
+		CheckApplyJob: nil,
+		Store:         f.claims,
+		Now:           func() time.Time { return *f.now },
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -737,13 +740,14 @@ func checkExpiryRefused(t *testing.T, baseContent, up string) {
 		t.Fatalf("expiry begin: %v", err)
 	}
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: ef.store,
-		Versions:   ef.store,
-		Deleted:    ef.store,
-		Manual:     nil,
-		Store:      ef.claims,
-		Now:        func() time.Time { return *ef.now },
-		Lease:      0,
+		Workspaces:    ef.store,
+		Versions:      ef.store,
+		Deleted:       ef.store,
+		Manual:        nil,
+		CheckApplyJob: nil,
+		Store:         ef.claims,
+		Now:           func() time.Time { return *ef.now },
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("expiry registry: %v", err)
@@ -856,13 +860,14 @@ func registerForeignClaim(
 	t.Helper()
 
 	regOther, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: ff.store,
-		Versions:   ff.store,
-		Deleted:    ff.store,
-		Manual:     nil,
-		Store:      ff.claims,
-		Now:        func() time.Time { return *ff.now },
-		Lease:      0,
+		Workspaces:    ff.store,
+		Versions:      ff.store,
+		Deleted:       ff.store,
+		Manual:        nil,
+		CheckApplyJob: nil,
+		Store:         ff.claims,
+		Now:           func() time.Time { return *ff.now },
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("foreign registry: %v", err)
@@ -1132,13 +1137,14 @@ func registerWrapperClaim(lctx context.Context, t *testing.T, lf fixture, lbase 
 	t.Helper()
 
 	reg, regErr := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: lf.store,
-		Versions:   lf.store,
-		Deleted:    lf.store,
-		Manual:     nil,
-		Store:      lf.claims,
-		Now:        func() time.Time { return *lf.now },
-		Lease:      0,
+		Workspaces:    lf.store,
+		Versions:      lf.store,
+		Deleted:       lf.store,
+		Manual:        nil,
+		CheckApplyJob: nil,
+		Store:         lf.claims,
+		Now:           func() time.Time { return *lf.now },
+		Lease:         0,
 	})
 	if regErr != nil {
 		t.Fatalf("local registry: %v", regErr)
@@ -1832,7 +1838,7 @@ func endClaimOfJob(ctx context.Context, t *testing.T, f fixture, job string) {
 	t.Helper()
 
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil,
+		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil, CheckApplyJob: nil,
 		Store: f.claims, Now: func() time.Time { return *f.now }, Lease: 0,
 	})
 	if err != nil {
@@ -2020,7 +2026,7 @@ func registerForeignUploadClaim(
 	t.Helper()
 
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil,
+		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil, CheckApplyJob: nil,
 		Store: f.claims, Now: func() time.Time { return *f.now }, Lease: 0,
 	})
 	if err != nil {

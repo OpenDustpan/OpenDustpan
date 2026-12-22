@@ -194,13 +194,14 @@ func newClaimWorld(t *testing.T, b ClaimBackend) *claimWorld {
 	w.wsAcme2 = w.wsAcme + "-2"
 
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: b,
-		Versions:   b,
-		Deleted:    b,
-		Manual:     nil,
-		Store:      b,
-		Now:        w.now,
-		Lease:      0,
+		Workspaces:    b,
+		Versions:      b,
+		Deleted:       b,
+		Manual:        nil,
+		CheckApplyJob: nil,
+		Store:         b,
+		Now:           w.now,
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -1907,8 +1908,14 @@ func (w *claimWorld) registryOver(
 	t.Helper()
 
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: w.backend, Versions: w.backend, Deleted: w.backend, Manual: manual, Store: st, Now: w.now,
-		Lease: 0,
+		Workspaces:    w.backend,
+		Versions:      w.backend,
+		Deleted:       w.backend,
+		Manual:        manual,
+		CheckApplyJob: nil,
+		Store:         st,
+		Now:           w.now,
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

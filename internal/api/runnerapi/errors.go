@@ -238,7 +238,7 @@ func claimRefused(err error) (int, protocol.Error, bool) {
 	}{
 		{
 			http.StatusForbidden, protocol.ErrorForbidden,
-			[]error{errClaimJobMismatch, identity.ErrDenied},
+			[]error{errClaimJobMismatch, workspace.ErrClaimNoApply, identity.ErrDenied},
 		},
 		{http.StatusConflict, protocol.ErrorClaimClosureUnproven, []error{workspace.ErrClaimReplace}},
 		{http.StatusConflict, protocol.ErrorClaimEnded, []error{workspace.ErrClaimEnded}},

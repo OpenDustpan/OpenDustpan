@@ -86,11 +86,26 @@ func dispatchPlan(t *testing.T, e *env, pool string, unit identity.Object) job.J
 func dispatchJob(t *testing.T, e *env, id job.ID, pool string, unit identity.Object) job.Job {
 	t.Helper()
 
+	return dispatchOperation(t, e, id, dispatchSpec{pool: pool, unit: unit, operation: job.OperationPlan})
+}
+
+// dispatchSpec is what a dispatched job is for.
+type dispatchSpec struct {
+	pool      string
+	unit      identity.Object
+	operation job.Operation
+}
+
+// dispatchOperation is dispatchJob for a job of any operation. A job that applies has
+// an apply phase after its plan phase.
+func dispatchOperation(t *testing.T, e *env, id job.ID, spec dispatchSpec) job.Job {
+	t.Helper()
+
 	j := job.Job{
 		ID:          id,
 		NamespaceID: "",
 		Spec: job.Spec{
-			Unit: unit, Operation: job.OperationPlan, Purpose: "", Executor: job.ExecutorRunner,
+			Unit: spec.unit, Operation: spec.operation, Purpose: "", Executor: job.ExecutorRunner,
 			Location: job.Location{
 				Connection: "github", Repository: "acme/infra", Ref: "main", Directory: "network", Revision: "abc123",
 			},
@@ -99,7 +114,7 @@ func dispatchJob(t *testing.T, e *env, id job.ID, pool string, unit identity.Obj
 				Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil,
 				Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 			}},
-			Pool: pool, Profile: "prf-default", Edits: nil, Delivery: "",
+			Pool: spec.pool, Profile: "prf-default", Edits: nil, Delivery: "",
 			Defaulted:    nil,
 			RefProtected: false,
 		},
@@ -130,7 +145,13 @@ func dispatchJob(t *testing.T, e *env, id job.ID, pool string, unit identity.Obj
 		StartedByID:    "",
 	}
 
-	start := &durable.StartRequest{Key: job.PhaseKey(j.ID, 0), Kind: job.RunnerKind(pool), Version: 1, Input: nil}
+	if spec.operation != job.OperationPlan {
+		apply := j.Phases[0]
+		apply.Kind = job.PhaseApply
+		j.Phases = append(j.Phases, apply)
+	}
+
+	start := &durable.StartRequest{Key: job.PhaseKey(j.ID, 0), Kind: job.RunnerKind(spec.pool), Version: 1, Input: nil}
 
 	stored, created, err := e.store.jobs.Create(t.Context(), j, start, e.fence, nil)
 	if err != nil || !created {

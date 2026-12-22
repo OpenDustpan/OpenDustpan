@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
@@ -94,6 +95,23 @@ func jobTokenClaimsEnd(t *testing.T, env *e2e.Env) {
 
 		return claim.ID
 	}
+
+	// Both jobs only plan, so the server refuses a claim. A job that applies gets one.
+	env.APIStepWithHeadersAs(ctx, t, issuedA.Token, e2e.APIStepSpec{
+		UserAgent: claimsAgent, Name: "job token claims: refuse the claim of a plan job", Method: http.MethodPost,
+		Path: path, Body: fmt.Sprintf(`{"base":%q,"jobID":%q,"addresses":["aws_instance.a"]}`, *base, runA.job),
+		Want: http.StatusForbidden, Scheme: "",
+		Check: func(body string) error {
+			if !strings.Contains(body, "the job has no apply phase") {
+				return fmt.Errorf("%w: the refusal does not say why: %s", errJobTokenClaims, body)
+			}
+
+			return nil
+		},
+	}, headers)
+
+	env.PassApplyOfJob(ctx, t, runA.job)
+	env.PassApplyOfJob(ctx, t, runB.job)
 
 	claimA := register(issuedA.Token, runA.job, "aws_instance.a")
 	claimB := register(issuedB.Token, runB.job, "aws_instance.b")

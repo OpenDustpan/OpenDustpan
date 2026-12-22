@@ -197,6 +197,12 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 		return
 	}
 
+	if applyErr := h.checkApplyJob(r, &caller, &target); applyErr != nil {
+		h.writeError(ctx, w, applyErr)
+
+		return
+	}
+
 	claim, err := h.claims.Register(ctx, &workspace.RegisterClaimRequest{
 		WorkspaceID: wsID,
 		Base:        workspace.StateVersionID(req.Base),
@@ -209,12 +215,77 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 		Audit:       h.claimEntry(r, fence.Namespace, caller.principal, unit),
 	}, fence)
 	if err != nil {
+		h.recordJobDenial(r, &caller, &target, err)
 		h.writeError(ctx, w, h.refusalAnswer(ctx, job.ID(req.JobID), err, fence))
 
 		return
 	}
 
 	h.writeJSON(ctx, w, http.StatusCreated, newClaimResponse(claim))
+}
+
+// checkApplyJob refuses the register call of a job token whose job has no apply
+// phase, and writes a denied entry for a denial. A claim reserves the resources of
+// an apply, so the claim of a job that only plans would block the applies of other
+// jobs. An access token passes.
+//
+// Defense in depth: the registry reads the job too. This check does not rely on
+// it, so a registry with no reader of jobs opens no way.
+func (h *Handler) checkApplyJob(r *http.Request, caller *claimCaller, target *claimTarget) error {
+	if !caller.viaJobToken() {
+		return nil
+	}
+
+	err := h.applyJobError(r.Context(), job.ID(caller.principal.JobID))
+	h.recordJobDenial(r, caller, target, err)
+
+	return err
+}
+
+// applyJobError returns nil for a job with an apply phase.
+func (h *Handler) applyJobError(ctx context.Context, id job.ID) error {
+	if h.jobs == nil {
+		return fmt.Errorf("%w: the server has no job reader", identity.ErrDenied)
+	}
+
+	j, err := h.jobs.Get(ctx, id)
+	if errors.Is(err, job.ErrNotFound) {
+		return fmt.Errorf("%w: the job of the token does not exist", identity.ErrDenied)
+	}
+
+	if err != nil {
+		return fmt.Errorf("read the job of the token: %w", err)
+	}
+
+	if !j.HasApplyPhase() {
+		return workspace.ErrClaimNoApply
+	}
+
+	return nil
+}
+
+// Reasons of the denied entry of a claim that the job of the token cannot register.
+const (
+	reasonNoApply  = "the job has no apply phase"
+	reasonClaimJob = "the job of the token cannot register the claim"
+)
+
+// recordJobDenial writes the denied entry when err refuses the claim because of the
+// job of the caller. An error that is no denial writes nothing.
+func (h *Handler) recordJobDenial(r *http.Request, caller *claimCaller, target *claimTarget, err error) {
+	if !errors.Is(err, identity.ErrDenied) {
+		return
+	}
+
+	reason := reasonClaimJob
+	if errors.Is(err, workspace.ErrClaimNoApply) {
+		reason = reasonNoApply
+	}
+
+	h.refusals.RecordKeyed(r.Context(), r, caller.principal, refusal.Denial{
+		Action: identity.ActionUnitClaimRegister, Object: target.unit,
+		Reason: reason, ReasonWithin: nil, Window: 0,
+	}, refusal.KeyHint{Code: reason, ByClient: false})
 }
 
 // Reasons of the denied entry of a register body that the handler refuses.

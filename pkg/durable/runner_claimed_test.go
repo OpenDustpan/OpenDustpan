@@ -210,13 +210,14 @@ func newClaimEndFixture(t *testing.T) *claimEndFixture {
 	}}
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: spaces,
-		Versions:   claimEndVersions{ws: wsID, base: base},
-		Deleted:    nil,
-		Manual:     nil,
-		Store:      workspace.NewMemoryClaimStore(spaces),
-		Now:        func() time.Time { return now },
-		Lease:      0,
+		Workspaces:    spaces,
+		Versions:      claimEndVersions{ws: wsID, base: base},
+		Deleted:       nil,
+		Manual:        nil,
+		CheckApplyJob: nil,
+		Store:         workspace.NewMemoryClaimStore(spaces),
+		Now:           func() time.Time { return now },
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

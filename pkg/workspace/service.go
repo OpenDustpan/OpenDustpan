@@ -543,13 +543,14 @@ func NewServiceWithClaims(cfg Config, claims ClaimStore) (*Service, error) {
 	}
 
 	registry, err := NewClaimRegistry(ClaimRegistryConfig{
-		Workspaces: cfg.Workspaces,
-		Versions:   cfg.States,
-		Deleted:    nil,
-		Manual:     nil,
-		Store:      claims,
-		Now:        s.now,
-		Lease:      0,
+		Workspaces:    cfg.Workspaces,
+		Versions:      cfg.States,
+		Deleted:       nil,
+		Manual:        nil,
+		CheckApplyJob: nil,
+		Store:         claims,
+		Now:           s.now,
+		Lease:         0,
 	})
 	if err != nil {
 		return nil, err

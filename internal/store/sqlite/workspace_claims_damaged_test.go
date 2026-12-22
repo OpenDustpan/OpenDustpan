@@ -67,7 +67,7 @@ func wantDamagedTouchRefused(t *testing.T, addresses string, all int) {
 	}
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Store: s, Now: nil, Lease: 0,
+		Workspaces: s, Versions: s, Deleted: s, Manual: nil, CheckApplyJob: nil, Store: s, Now: nil, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

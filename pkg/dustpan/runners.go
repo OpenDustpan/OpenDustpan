@@ -118,14 +118,22 @@ func newClaimRegistry(cfg *settings, svc services, store workspace.ClaimStore) (
 		deleted = d
 	}
 
+	// Without a job store the server issues no job token, so no job registers a
+	// claim. The registry then refuses each claim of a job token.
+	var checkApplyJob func(context.Context, string, workspace.ID) error
+	if cfg.jobStore != nil {
+		checkApplyJob = applyJobs{jobs: cfg.jobStore}.CheckApplyJob
+	}
+
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: cfg.workspaceStore,
-		Versions:   cfg.stateStore,
-		Deleted:    deleted,
-		Manual:     manual,
-		Store:      store,
-		Now:        cfg.now,
-		Lease:      cfg.claimTiming.lease,
+		Workspaces:    cfg.workspaceStore,
+		Versions:      cfg.stateStore,
+		Deleted:       deleted,
+		Manual:        manual,
+		CheckApplyJob: checkApplyJob,
+		Store:         store,
+		Now:           cfg.now,
+		Lease:         cfg.claimTiming.lease,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("claim registry: %w", err)

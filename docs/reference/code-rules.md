@@ -414,6 +414,12 @@ records `unit:write` with outcome `denied` in the audit log.
   the code `access.denied` and writes an audit entry with the outcome
   `denied` and the reason `only the person who started the job can confirm
   it`, with the route suffix.
+<!-- code-rule: workspace.ErrClaimNoApply -->
+- Only a job with an apply phase registers an apply claim. A claim reserves
+  resources for an apply, so the claim of a job that only plans would block the
+  applies of other jobs. The server answers 403, stores no claim and writes a
+  denied audit entry. The rule does not apply to the local wrapper, which acts
+  for a person and names no job.
 <!-- code-rule: workspace.ErrClaimRequired -->
 - A write of an apply phase needs an accepted claim of the job on the
   workspace. The writes are: start a step, add a log chunk, end a step and

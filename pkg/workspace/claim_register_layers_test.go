@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -137,9 +138,14 @@ func TestClaimRegistryGuardsRefuseBeforeTheStore(t *testing.T) {
 			}
 
 			r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-				Workspaces: f.workspaces, Versions: f.versions, Deleted: f.deleted, Manual: c.manual,
-				Store: counting, Now: time.Now,
-				Lease: 0,
+				Workspaces:    f.workspaces,
+				Versions:      f.versions,
+				Deleted:       f.deleted,
+				Manual:        c.manual,
+				CheckApplyJob: nil,
+				Store:         counting,
+				Now:           time.Now,
+				Lease:         0,
 			})
 			if err != nil {
 				t.Fatalf("registry: %v", err)
@@ -240,7 +246,14 @@ func TestReleaseByJobRefusesAnUnknownCauseBeforeTheStore(t *testing.T) {
 	store := &endCountingClaimStore{ClaimStore: backend, ends: atomic.Int32{}}
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: backend, Versions: backend, Deleted: nil, Manual: nil, Store: store, Now: nil, Lease: 0,
+		Workspaces:    backend,
+		Versions:      backend,
+		Deleted:       nil,
+		Manual:        nil,
+		CheckApplyJob: nil,
+		Store:         store,
+		Now:           nil,
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -289,5 +302,70 @@ func TestClaimEndEntryRefusesAnUnknownCause(t *testing.T) {
 		if err != nil || e.Reason != "claim ended: "+cause {
 			t.Errorf("entry with cause %q = %q, %v, want the reason of the cause", cause, e.Reason, err)
 		}
+	}
+}
+
+// errApplyJobsDown is the error of a reader of jobs that does not answer.
+var errApplyJobsDown = errors.New("the job store does not answer")
+
+// answerApplyJob returns a check that answers err for each job.
+func answerApplyJob(err error) func(context.Context, string, workspace.ID) error {
+	return func(context.Context, string, workspace.ID) error { return err }
+}
+
+// TestRegistryRefusesAClaimOfAJobThatDoesNotApply sends the claim of a job straight
+// to the registry, as if the handler had checked nothing. The registry refuses it
+// before the store transaction. The claim of the local wrapper has no job and passes.
+func TestRegistryRefusesAClaimOfAJobThatDoesNotApply(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		check func(context.Context, string, workspace.ID) error
+		job   string
+		token bool
+		want  error
+	}{
+		{"no apply phase", answerApplyJob(workspace.ErrClaimNoApply), "job-1", true, workspace.ErrClaimNoApply},
+		{"no apply phase and no mark of a job token", answerApplyJob(workspace.ErrClaimNoApply), "job-1", false, workspace.ErrClaimNoApply},
+		{"a store that does not answer", answerApplyJob(errApplyJobsDown), "job-1", true, errApplyJobsDown},
+		{"a job token with no reader of jobs", nil, "job-1", true, identity.ErrDenied},
+		{"a job that applies", answerApplyJob(nil), "job-1", true, nil},
+		{"the local wrapper", answerApplyJob(workspace.ErrClaimNoApply), "", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newClaimFixture()
+			counting := &countingClaimStore{
+				ClaimStore: workspace.NewMemoryClaimStore(f.workspaces), transactions: atomic.Int32{},
+			}
+
+			r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
+				Workspaces:    f.workspaces,
+				Versions:      f.versions,
+				Deleted:       f.deleted,
+				Manual:        nil,
+				CheckApplyJob: tc.check,
+				Store:         counting,
+				Now:           time.Now,
+				Lease:         0,
+			})
+			if err != nil {
+				t.Fatalf("registry: %v", err)
+			}
+
+			_, err = r.Register(t.Context(), &workspace.RegisterClaimRequest{
+				ViaJobToken: tc.token, Audit: claimAudit(), WorkspaceID: f.ws, Base: f.base,
+				Addresses: []string{"aws_instance.a"}, Replace: false, Principal: "ada", JobID: tc.job, Trigger: "",
+			}, f.fence)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("register = %v, want %v", err, tc.want)
+			}
+
+			if n := counting.transactions.Load(); (n == 0) != (tc.want != nil) {
+				t.Errorf("the store opened %d transactions for the answer %v", n, err)
+			}
+		})
 	}
 }
