@@ -116,5 +116,6 @@ last unit of a loop are the same unit.
 | 409 | `runner.pool-required` | The namespace needs a runner pool with the purpose `jobs` to save or fire any trigger. For a schedule save, `errorArgs` gives `purpose=jobs` and `feature=schedule-triggers`. Other saves and manual fires give `purpose=jobs` and `feature=run-triggers`. The server saves no change. See the [command to make a pool](../guides/runner-pools.md#make-a-pool). |
 | 409, 422, 429 | `job.frozen`, `job.unsupported`, `job.limit` | The refusal of the job service |
 | 403 | `job.policy-denied`, `job.gate-enforced`, `job.agent-denied` | The refusal of the job service |
+| 400, 403, 404, 409, 422 | `job.secrets-withheld` and the `profile.*` codes | An attached profile refuses the start, as in [Start a job](jobs-api.md) |
 
 An error text never holds the text of an internal failure.

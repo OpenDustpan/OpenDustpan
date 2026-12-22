@@ -397,6 +397,18 @@ records `unit:write` with outcome `denied` in the audit log.
   the code `access.denied` and writes an audit entry with the outcome
   `denied` and the reason `only the person who started the job can confirm
   it`, with the route suffix.
+<!-- code-rule: job.ErrSecretsWithheld -->
+- A job of a workspace with an attached profile starts only from a protected
+  branch of the connection and the repository in the settings of the workspace.
+  The defaults of the namespace count too. A start that names a commit, another
+  branch, another connection or another repository starts no job, also when the
+  caller holds each action. The reason: a person who may start a job could run
+  their own code with the secrets of the workspace. The server compares the ID
+  of the connection and the exact path of the repository. It answers 409 with
+  the code `job.secrets-withheld`, and the message names what differs. The audit
+  entry has the outcome `denied` and the reason `the code is not a protected
+  branch of the repository of the unit, and a profile covers the unit`, with
+  the route suffix.
 <!-- code-rule: workspace.ErrClaimRequired -->
 - A write of an apply phase needs an accepted claim of the job on the
   workspace. The writes are: start a step, add a log chunk, end a step and

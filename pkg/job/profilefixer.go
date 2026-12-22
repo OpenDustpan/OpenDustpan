@@ -19,10 +19,12 @@ type profileFixer interface {
 	// HasProfiles reports whether an attached profile covers the unit. It checks
 	// no authority.
 	HasProfiles(ctx context.Context, unit identity.Object) (bool, error)
-	// OwnLocation reports whether the connection and the repository of l are
-	// those of the settings of the unit, or of the defaults of its namespace.
-	// A unit whose settings name no repository owns no location.
-	OwnLocation(ctx context.Context, unit identity.Object, l Location) (bool, error)
+	// CheckLocation returns ErrSecretsWithheld when the connection or the
+	// repository of l is not that of the settings of the unit, or of the defaults
+	// of its namespace. The error names the setting that differs. A unit whose
+	// settings name no repository owns no location. It compares the stable ID of
+	// the connection. A repository has no stored ID, so it compares the exact path.
+	CheckLocation(ctx context.Context, unit identity.Object, l Location) error
 	// FixProfiles returns the attached profiles of the unit at fixed revisions,
 	// in merge order. It fails when a job could not open one of them. The error
 	// names the attachment or the profile, and never a value.
@@ -64,14 +66,8 @@ func fixProfiles(ctx context.Context, port profileFixer, unit identity.Object, r
 		return refErr
 	}
 
-	own, err := port.OwnLocation(ctx, unit, spec.Location)
-	if err != nil {
-		return fmt.Errorf("read the code location of the unit: %w", err)
-	}
-
-	if !own {
-		return fmt.Errorf("%w: repository %q is not the repository in the settings of the unit: "+
-			"start the job from the repository of the unit", ErrSecretsWithheld, spec.Location.Repository)
+	if locErr := port.CheckLocation(ctx, unit, spec.Location); locErr != nil {
+		return fmt.Errorf("check the code location of the job: %w", locErr)
 	}
 
 	pins, err := port.FixProfiles(ctx, unit)

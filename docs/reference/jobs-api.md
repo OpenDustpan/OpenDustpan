@@ -141,7 +141,12 @@ workspace with a profile needs all of these:
 - The connection and the repository are those of the settings of the workspace.
   The defaults of the namespace count too.
 
-Otherwise the answer is 409 `job.secrets-withheld`. The start also fails when
+Otherwise the answer is 409 `job.secrets-withheld`, and the message names the
+setting that differs. Another directory of the same repository passes: its code
+is on the protected branch too. The server compares the path of the repository,
+not an ID. After a rename on the Git host, another repository with the old path
+passes this check. Change the settings of the workspace when you rename its
+repository. The start also fails when
 the job could not open one of the profiles, and the message names the
 attachment. The server never starts such a job without its profile.
 
@@ -185,7 +190,7 @@ The `errorCode` is a stable code for a program.
 | 503 | `gate.unavailable` | An approval default names unit owners, lacks approver IDs, sets `freshAuthSeconds`, or has an `unless` body. The message names the requirement. Change the default, and start the job again |
 | 503 | `job.source-filter-unavailable` | Source filter of <namespace> is not available. Retry the start. |
 | 403 | `job.agent-denied` | The agent mode does not allow the start |
-| 403 | `job.gate-enforced` | An enforced gate at `change.propose` or `state.write` covers the workspace, or the server cannot read the gates |
+| 403 | `job.gate-enforced` | An enforced gate at `change.propose` or `state.write` covers the workspace, or the server cannot read the gates. For a workspace with a profile, a gate at `profile.open` counts too |
 | 404 | | The namespace does not exist, or the caller cannot read it |
 | 409 | `runner.pool-required` | The namespace has no pool for jobs or the selected pool cannot run jobs there. The error arguments are `purpose=jobs` and `feature=job-start`. |
 | 409 | `job.secrets-withheld` | A profile covers the workspace, and the code is not a protected branch of the repository of the workspace |

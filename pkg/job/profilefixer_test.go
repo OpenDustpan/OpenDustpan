@@ -3,6 +3,7 @@ package job_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -38,10 +39,14 @@ func (p *svcProfiles) HasProfiles(context.Context, identity.Object) (bool, error
 	return len(p.pins) > 0 || p.fixErr != nil || p.ownErr != nil, p.hasErr
 }
 
-func (p *svcProfiles) OwnLocation(context.Context, identity.Object, job.Location) (bool, error) {
+func (p *svcProfiles) CheckLocation(_ context.Context, _ identity.Object, l job.Location) error {
 	p.ask("own")
 
-	return p.own, p.ownErr
+	if p.ownErr == nil && !p.own {
+		return fmt.Errorf("%w: repository %q", job.ErrSecretsWithheld, l.Repository)
+	}
+
+	return p.ownErr
 }
 
 func (p *svcProfiles) FixProfiles(context.Context, identity.Object) ([]job.ProfilePin, error) {

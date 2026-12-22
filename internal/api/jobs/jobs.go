@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
+	"opendustpan.org/opendustpan/internal/api/startrefusal"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -30,7 +31,6 @@ import (
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
-	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -294,13 +294,7 @@ func keepDenied(err error) (problem.Problem, bool) {
 			http.StatusForbidden, errcode.JobNoRequirement), true
 	}
 
-	// The authority of an attachment is not the caller, so the standard answer
-	// would send the caller to ask for an action that does not help.
-	if errors.Is(err, profile.ErrAttachmentAuthority) {
-		return classifyProfiles(err)
-	}
-
-	return problem.Pass()
+	return startrefusal.KeepDenied(err)
 }
 
 // classify returns the answer to an error of the jobs API, and false for an
@@ -324,7 +318,7 @@ func classify(err error) (problem.Problem, bool) {
 	case errors.Is(err, errInvalidQuery):
 		return problem.New(http.StatusBadRequest, errcode.RequestInvalidQuery, err.Error()), true
 	default:
-		if answer, ok := classifyProfiles(err); ok {
+		if answer, ok := startrefusal.Classify(err); ok {
 			return answer, true
 		}
 

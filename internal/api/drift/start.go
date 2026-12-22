@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/admit"
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/api/startrefusal"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -210,6 +211,12 @@ const (
 // and a failure of the server write no denial entry.
 func refusalReason(err error) (string, bool) {
 	var gates *job.GateError
+
+	// The authority of an attachment is not the caller, so its denial has its
+	// own reason.
+	if reason, ok := startrefusal.Reason(err); ok {
+		return reason, true
+	}
 
 	// A denial comes first, as in the answer: an error that also wraps a
 	// specific refusal names the policy, and the entry never names the state of

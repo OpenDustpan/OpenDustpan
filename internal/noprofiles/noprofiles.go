@@ -15,9 +15,9 @@ type Port struct{}
 // HasProfiles answers that no profile covers the unit.
 func (Port) HasProfiles(context.Context, identity.Object) (bool, error) { return false, nil }
 
-// OwnLocation answers no.
-func (Port) OwnLocation(context.Context, identity.Object, job.Location) (bool, error) {
-	return false, nil
+// CheckLocation refuses each location.
+func (Port) CheckLocation(context.Context, identity.Object, job.Location) error {
+	return job.ErrSecretsWithheld
 }
 
 // FixProfiles answers no pin.

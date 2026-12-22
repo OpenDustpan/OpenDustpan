@@ -69,7 +69,8 @@ func TestReadsRefuses(t *testing.T) {
 		`values.`:                profile.ErrReference,
 		`$env["values"].a`:       profile.ErrReference,
 		"/* \" */ $env /* \" */": profile.ErrReference,
-		strings.Repeat("a", selfservice.MaxExprBytes+1): profile.ErrLimit,
+		strings.Repeat("a", selfservice.MaxExprBytes+1):     profile.ErrLimit,
+		"values" + strings.Repeat(".a", profile.MaxDepth+1): profile.ErrLimit,
 	} {
 		if _, err := newValueEvaluator(t).Reads(source); !errors.Is(err, want) {
 			t.Errorf("reads of %.30q = %v, want %v", source, err, want)

@@ -1,4 +1,7 @@
-package jobs
+// Package startrefusal answers a job start that an attached profile of the unit
+// refuses. Each API that starts a job uses it, so that all of them give one
+// answer and one audit reason.
+package startrefusal
 
 import (
 	"errors"
@@ -12,7 +15,7 @@ import (
 
 // Reasons of the audit entries of a start that a profile of the unit refuses.
 const (
-	reasonWithheld = "the code is not a protected branch of the unit, and a profile covers the unit"
+	reasonWithheld = "the code is not a protected branch of the repository of the unit, and a profile covers the unit"
 	reasonProfile  = "a job cannot open a profile of the unit"
 )
 
@@ -41,10 +44,10 @@ func profileRefusals() []profileRefusal {
 	}
 }
 
-// classifyProfiles answers a start that a profile of the unit refuses, and
+// Classify answers a start that a profile of the unit refuses, and
 // false for any other error. The text names the attachment or the profile, and
 // never a value.
-func classifyProfiles(err error) (problem.Problem, bool) {
+func Classify(err error) (problem.Problem, bool) {
 	if errors.Is(err, job.ErrSecretsWithheld) {
 		return problem.Refused(err, http.StatusConflict, errcode.JobSecretsWithheld), true
 	}
@@ -58,16 +61,28 @@ func classifyProfiles(err error) (problem.Problem, bool) {
 	return problem.Pass()
 }
 
-// profileReason returns the reason for the audit entry of a start that a
+// Reason returns the reason for the audit entry of a start that a
 // profile of the unit refuses, and false for any other error.
-func profileReason(err error) (string, bool) {
+func Reason(err error) (string, bool) {
 	if errors.Is(err, job.ErrSecretsWithheld) {
 		return reasonWithheld, true
 	}
 
-	if _, refused := classifyProfiles(err); refused {
+	if _, refused := Classify(err); refused {
 		return reasonProfile, true
 	}
 
 	return "", false
+}
+
+// KeepDenied answers the refusal of the authority of an attachment, and false
+// for any other error. This refusal wraps a denial. The authority is not the
+// caller, so the standard answer would send the caller to ask for an action that
+// does not help.
+func KeepDenied(err error) (problem.Problem, bool) {
+	if errors.Is(err, profile.ErrAttachmentAuthority) {
+		return Classify(err)
+	}
+
+	return problem.Pass()
 }

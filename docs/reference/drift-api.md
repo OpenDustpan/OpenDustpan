@@ -69,6 +69,7 @@ The `Location` header names the job.
 | 403 | `job.policy-denied`, `job.gate-enforced`, `job.agent-denied` | A rule of the server refuses the start. |
 | 409 | `runner.pool-required` | The namespace has no runner pool with the purpose `jobs` or the selected pool cannot run jobs there. See the [command to make a pool](../guides/runner-pools.md#make-a-pool). |
 | 409 | `job.frozen`, `namespace.fenced` | A freeze or a failover refuses the start. |
+| 400, 403, 404, 409, 422 | `job.secrets-withheld` and the `profile.*` codes | An attached profile refuses the start, as in [Start a job](jobs-api.md). |
 | 409 | `drift.start-conflict` | The same caller started a drift check of this workspace in the same minute with another pool, location or reason. Wait one minute, or send the same request again. |
 | 422 | `job.unsupported` | The start selects no pool from multiple pools for jobs, the request has no code location, or the tool has no refresh-only plan. |
 | 429 | `job.limit` | The namespace has too many open jobs. |

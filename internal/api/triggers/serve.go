@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/api/startrefusal"
 	"opendustpan.org/opendustpan/internal/cron"
 	"opendustpan.org/opendustpan/internal/driftsvc"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -384,6 +385,16 @@ func idempotencyKey(r *http.Request) (string, error) {
 // recordFireRefusal keeps the manager's denial first, as in the HTTP answer.
 // The planner and executor return start refusals without an audit entry.
 func (h *Handler) recordFireRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
+	// The authority of an attached profile is not the caller, so its denial is
+	// not the denial of the manager.
+	if reason, ok := startrefusal.Reason(err); ok {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action: trigger.StartAction, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
+		})
+
+		return
+	}
+
 	if errors.Is(err, identity.ErrDenied) {
 		h.manageError(r, p, err)
 		return

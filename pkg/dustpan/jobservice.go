@@ -81,7 +81,7 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	owners := NewJobOwnerReaders(cfg.namespaceStore, facts, principalStoreOf(cfg))
 	planner := newJobPlanner(cfg)
 
-	profiles, err := newJobProfiles(svc, cfg, planner)
+	profiles, err := newJobProfiles(svc, cfg, planner, jobGates{snapshots: gates, members: facts})
 	if err != nil {
 		return nil, err
 	}
@@ -460,6 +460,13 @@ type jobGates struct {
 // A gate in error, or in a state that this code does not know, counts as
 // enforced: the answer is a refusal, never a skip.
 func (g jobGates) Enforced(ctx context.Context, unit identity.Object) ([]job.EnforcedGate, error) {
+	return g.enforcedAt(ctx, unit, gate.PointChangePropose, gate.PointStateWrite)
+}
+
+// enforcedAt is Enforced for the gates at points.
+func (g jobGates) enforcedAt(
+	ctx context.Context, unit identity.Object, points ...gate.DecisionPoint,
+) ([]job.EnforcedGate, error) {
 	coll, err := g.members.Collection(ctx, unit)
 
 	switch {
@@ -485,7 +492,7 @@ func (g jobGates) Enforced(ctx context.Context, unit identity.Object) ([]job.Enf
 	for i := range cfg.Gates {
 		gt := &cfg.Gates[i]
 
-		if gt.DecisionPoint != gate.PointChangePropose && gt.DecisionPoint != gate.PointStateWrite {
+		if !slices.Contains(points, gt.DecisionPoint) {
 			continue
 		}
 

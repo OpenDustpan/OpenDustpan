@@ -309,8 +309,12 @@ func (*Evaluator) Reads(source string) ([][]string, error) {
 		return nil, err
 	}
 
-	c := &readCollector{paths: map[ast.Node][]string{}, order: nil, env: false}
+	c := &readCollector{paths: map[ast.Node][]string{}, order: nil, env: false, deep: false}
 	ast.Walk(&tree.Node, c)
+
+	if c.deep {
+		return nil, fmt.Errorf("%w: an expression reads at most %d levels", profile.ErrLimit, profile.MaxDepth)
+	}
 
 	if c.env {
 		return nil, fmt.Errorf("%w: $env is not a name of an open: the environment holds values only",
@@ -368,6 +372,9 @@ type readCollector struct {
 	order []ast.Node
 	// env reports a read of $env, which names the whole environment.
 	env bool
+	// deep reports a path that is deeper than values can be. Each step copies the
+	// path, so a path with no limit costs its square.
+	deep bool
 }
 
 // Visit implements ast.Visitor.
@@ -382,6 +389,12 @@ func (c *readCollector) Visit(node nodeRef) {
 	case *ast.MemberNode:
 		base, isRead := c.paths[n.Node]
 		name, isLiteral := n.Property.(*ast.StringNode)
+
+		if isRead && len(base) >= profile.MaxDepth {
+			c.deep = true
+
+			return
+		}
 
 		if isRead && isLiteral && !n.Optional {
 			delete(c.paths, n.Node)

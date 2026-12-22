@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"reflect"
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -86,9 +89,86 @@ func TestJobExportsLimitFiles(t *testing.T) {
 		leaves[fmt.Sprintf("files/f%d/content", i)] = secretLeaf("s3cret-value")
 	}
 
-	c := jobExports{root: exportTree(t, leaves), names: nil}
-	if err := c.countFiles(); !errors.Is(err, ErrLimit) {
+	c := jobExports{root: exportTree(t, leaves), names: map[string]string{}}
+	if err := c.files(); !errors.Is(err, ErrLimit) {
 		t.Errorf("%d files = %v, want ErrLimit", launcher.MaxCredentialFiles+1, err)
+	}
+}
+
+// TestJobExportsHaveAJSONForm exports a number that JSON cannot hold.
+func TestJobExportsHaveAJSONForm(t *testing.T) {
+	t.Parallel()
+
+	c := jobExports{root: exportTree(t, map[string]*jobLeaf{"opentofu/k": exportLeaf(math.Inf(1))}), names: nil}
+	if err := c.openTofu(); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "JSON") {
+		t.Errorf("an endless number = %v, want ErrInvalid", err)
+	}
+}
+
+// TestValuesAtHoldsOnlyTheReads reads a part of a computed map.
+func TestValuesAtHoldsOnlyTheReads(t *testing.T) {
+	t.Parallel()
+
+	tree := exportTree(t, map[string]*jobLeaf{
+		"m": exportLeaf(map[string]any{"a": 1, "b": 2}), "n/x": exportLeaf(3), "n/y": exportLeaf(4),
+	})
+
+	got := tree.valuesAt([][]string{{"m", "a"}, {"n", "x"}, {"gone", "z"}})
+	want := map[string]any{"m": map[string]any{"a": 1}, "n": map[string]any{"x": 3}}
+
+	delete(got, "gone")
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("valuesAt = %v, want %v", got, want)
+	}
+
+	if all := tree.valuesAt([][]string{{"n", "x"}, {}}); len(all) != 2 {
+		t.Errorf("a read of all values = %v, want the whole tree", all)
+	}
+}
+
+// TestJobLoaderLimitsItsReads loads more revisions than a job holds, with no
+// check of the pins after it.
+func TestJobLoaderLimitsItsReads(t *testing.T) {
+	t.Parallel()
+
+	var svc Service
+
+	svc.store = &movingStore{Store: nil, reads: 0}
+	l := newJobLoader(&svc, "acme")
+
+	for i := range MaxOpenRevisions {
+		if _, err := l.load(t.Context(), ID(fmt.Sprintf("prf-%d", i)), At{Number: 1, Tag: ""}); err != nil {
+			t.Fatalf("revision %d: %v", i, err)
+		}
+	}
+
+	if _, err := l.load(t.Context(), "prf-last", At{Number: 1, Tag: ""}); !errors.Is(err, ErrLimit) {
+		t.Errorf("one more revision = %v, want ErrLimit", err)
+	}
+}
+
+// TestPinsOfChecksThePins gives the pins of one attachment on another unit to the
+// last layer.
+func TestPinsOfChecksThePins(t *testing.T) {
+	t.Parallel()
+
+	web, err := identity.UnitObject("opentofu", "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pin := fixedPin{
+		Attachment: "pat-1", Object: web.WithUnitID("ws-2"), Authority: "prn-boss",
+		Root: fixedProfile{ID: "prf-1", Name: "app", Revision: 1}, Reads: nil,
+	}
+
+	if _, err := pinsOf(web.WithUnitID("ws-2"), []fixedPin{pin}); err != nil {
+		t.Fatalf("own pin = %v, want nil", err)
+	}
+
+	if out, err := pinsOf(web.WithUnitID("ws-1"), []fixedPin{pin}); err == nil {
+		t.Errorf("a pin of another unit = %+v, want an error", out)
 	}
 }
 
