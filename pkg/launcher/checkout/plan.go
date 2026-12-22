@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode"
 
 	"opendustpan.org/opendustpan/pkg/source/gitpack"
 )
@@ -19,6 +20,9 @@ const (
 	maxName = 255
 	// maxTarget is the limit of Linux for the target of a symbolic link.
 	maxTarget = 4095
+	// maxDepth is the largest number of directories above a file. The cost of a
+	// file grows with it.
+	maxDepth = 128
 
 	// top is the parent of an entry at the top of the commit.
 	top = -1
@@ -136,12 +140,13 @@ func (p *planner) root(commit string) (string, error) {
 		_, err = io.Copy(io.Discard, r)
 	}
 
-	if n < len(head) || !bytes.HasPrefix(head, []byte(field)) || head[n-1] != '\n' {
-		return "", fmt.Errorf("%w: commit %s names no tree", ErrCorrupt, commit)
+	// A short commit is an error of its content, and not of a file.
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return "", packError(err)
 	}
 
-	if err != nil {
-		return "", packError(err)
+	if n < len(head) || !bytes.HasPrefix(head, []byte(field)) || head[n-1] != '\n' {
+		return "", fmt.Errorf("%w: commit %s names no tree", ErrCorrupt, commit)
 	}
 
 	return string(head[len(field) : n-1]), nil
@@ -152,7 +157,7 @@ func (p *planner) root(commit string) (string, error) {
 func (p *planner) tree(id string, parent int) error {
 	data, err := p.content(id, gitpack.Tree, p.limits.Tree)
 	if err != nil {
-		return fmt.Errorf("the directory %q: %w", p.path(parent), err)
+		return fmt.Errorf("the directory %s: %w", quote(p.path(parent)), err)
 	}
 
 	seen := map[string]struct{}{}
@@ -161,7 +166,7 @@ func (p *planner) tree(id string, parent int) error {
 	for {
 		next, err := p.next(in)
 		if err != nil {
-			return fmt.Errorf("%w: the tree of the directory %q is broken", ErrCorrupt, p.path(parent))
+			return fmt.Errorf("%w: the tree of the directory %s is broken", ErrCorrupt, quote(p.path(parent)))
 		}
 
 		if next.mode == "" {
@@ -256,11 +261,14 @@ func (p *planner) add(e *entry, mode string) error {
 func (p *planner) checkName(e *entry) error {
 	switch {
 	case len(e.name) > maxName:
-		return fmt.Errorf("%w: a name in the directory %q has more than %d bytes", ErrTooLarge, p.path(e.parent),
+		return fmt.Errorf("%w: a name in the directory %s has more than %d bytes", ErrTooLarge, quote(p.path(e.parent)),
 			maxName)
 	case e.length > maxPath:
-		return fmt.Errorf("%w: a path in the directory %q has more than %d bytes", ErrTooLarge, p.path(e.parent),
+		return fmt.Errorf("%w: a path in the directory %s has more than %d bytes", ErrTooLarge, quote(p.path(e.parent)),
 			maxPath)
+	case e.depth > maxDepth:
+		return fmt.Errorf("%w: a path in the directory %s has more than %d directories", ErrTooLarge,
+			quote(p.path(e.parent)), maxDepth)
 	case e.name == "", e.name == ".", e.name == "..", strings.ContainsRune(e.name, '/'):
 		return p.refuse(e, "its name is not allowed")
 	case isGitDirectory(e.name):
@@ -270,10 +278,11 @@ func (p *planner) checkName(e *entry) error {
 	}
 }
 
-// isGitDirectory reports whether a file system can read name as ".git": HFS+
-// ignores some characters, and NTFS ignores the end of a name after dots,
-// spaces or a colon and has the short name "git~1". The rule is the same on each
-// platform, so one commit gives one answer.
+// isGitDirectory reports whether a file system can read name as ".git", or as a
+// path with ".git" in it: some file systems ignore some characters, and NTFS
+// ignores the end of a name after dots, spaces or a colon, has the short name
+// "git~1" and takes a backslash as a slash. The rule is the same on each platform,
+// so one commit gives one answer.
 func isGitDirectory(name string) bool {
 	name = strings.Map(func(r rune) rune {
 		if isIgnorable(r) {
@@ -283,15 +292,24 @@ func isGitDirectory(name string) bool {
 		return r
 	}, name)
 
-	name, _, _ = strings.Cut(name, ":")
-	name = strings.TrimRight(name, ". ")
+	for part := range strings.SplitSeq(name, `\`) {
+		part, _, _ = strings.Cut(part, ":")
+		part = strings.TrimRight(part, ". ")
 
-	return strings.EqualFold(name, ".git") || strings.EqualFold(name, "git~1")
+		if strings.EqualFold(part, ".git") || strings.EqualFold(part, "git~1") {
+			return true
+		}
+	}
+
+	return false
 }
 
-// isIgnorable reports whether HFS+ ignores r in a name.
+// isIgnorable reports whether a file system can ignore r in a name. HFS+ ignores
+// some characters of the category Cf, and a directory of Linux that does not tell
+// case apart can ignore each character that Unicode calls default ignorable.
 func isIgnorable(r rune) bool {
-	return r >= 0x200c && r <= 0x200f || r >= 0x202a && r <= 0x202e || r >= 0x206a && r <= 0x206f || r == 0xfeff
+	//nolint:forbidigo // The launcher cannot import internal/ident, and this rule is not about hidden text.
+	return unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
 // checkObject checks the object of an entry and counts its bytes.
@@ -318,7 +336,7 @@ func (p *planner) checkObject(e *entry) error {
 func (p *planner) checkTarget(e *entry) error {
 	target, err := p.content(e.id, gitpack.Blob, maxTarget)
 	if err != nil {
-		return fmt.Errorf("the link %q: %w", p.join(e), err)
+		return fmt.Errorf("the link %s: %w", quote(p.join(e)), err)
 	}
 
 	if !insideTarget(string(target), e.depth) {
@@ -375,11 +393,11 @@ func insideTarget(target string, depth int) bool {
 
 // refuse returns ErrCorrupt with the path of e.
 func (p *planner) refuse(e *entry, why string) error {
-	return fmt.Errorf("%w: %q: %s", ErrCorrupt, p.join(e), why)
+	return fmt.Errorf("%w: %s: %s", ErrCorrupt, quote(p.join(e)), why)
 }
 
 func (p *planner) objectError(e *entry, err error) error {
-	return fmt.Errorf("%q: %w", p.join(e), packError(err))
+	return fmt.Errorf("%s: %w", quote(p.join(e)), packError(err))
 }
 
 // path returns the path of the entry with the index i, or "." for top.

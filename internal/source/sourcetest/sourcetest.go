@@ -607,6 +607,7 @@ func testExpiredPage(t *testing.T, h Harness) {
 
 func testDelete(t *testing.T, h Harness) {
 	t.Helper()
+	checkHostileExists(t, h)
 
 	fence := h.Namespace(t, nsAcme)
 
@@ -637,7 +638,7 @@ func testDelete(t *testing.T, h Harness) {
 			t.Fatalf("Delete: %v", err)
 		}
 
-		if exists(t, h, s.ID) || exists(t, h, "job-1") {
+		if exists(t, h, s.ID) {
 			t.Error("Exists after Delete = true, want false")
 		}
 
@@ -647,6 +648,17 @@ func testDelete(t *testing.T, h Harness) {
 		if ids := expired(t, h, s.CreatedAt, page); len(ids) != 0 {
 			t.Errorf("Expired after Delete = %v, want none", ids)
 		}
+	}
+}
+
+// checkHostileExists checks that Exists gives an error for a text that is not an ID,
+// so that a sweep does not take it for a snapshot that is gone.
+func checkHostileExists(t *testing.T, h Harness) {
+	t.Helper()
+
+	for _, id := range []string{"", "job-1", "src-1/x", "SRC-1"} {
+		_, err := h.Sweep.Exists(t.Context(), id)
+		wantErr(t, "Exists of a text that is not an ID", err, portsource.ErrInvalid)
 	}
 }
 

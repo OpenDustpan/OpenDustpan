@@ -2,6 +2,7 @@ package checkout
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -52,11 +53,11 @@ func writeDirectory(dir *os.Root, path string, e *entry) error {
 	}
 
 	if err := dir.Mkdir(path, modeDirectory); err != nil {
-		return fmt.Errorf("make a directory of the commit: %w", err)
+		return fileError("make a directory", path, err)
 	}
 
 	if err := dir.Chmod(path, modeDirectory); err != nil {
-		return fmt.Errorf("set the mode of a directory of the commit: %w", err)
+		return fileError("set the mode of a directory", path, err)
 	}
 
 	return nil
@@ -69,11 +70,11 @@ func (p *plan) writeLink(dir *os.Root, path string, e *entry) error {
 
 	target, err := p.content(e.id, gitpack.Blob, maxTarget)
 	if err != nil {
-		return fmt.Errorf("read the link %q of the commit: %w", path, err)
+		return fileError("read a link", path, err)
 	}
 
 	if err = dir.Symlink(string(target), path); err != nil {
-		return fmt.Errorf("make a link of the commit: %w", err)
+		return fileError("make a link", path, err)
 	}
 
 	return nil
@@ -91,7 +92,7 @@ func (p *plan) writeFile(dir *os.Root, path string, e *entry) error {
 
 	f, err := dir.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, modeNew)
 	if err != nil {
-		return fmt.Errorf("make a file of the commit: %w", err)
+		return fileError("make a file", path, err)
 	}
 
 	err = p.fill(f, e, mode)
@@ -100,7 +101,7 @@ func (p *plan) writeFile(dir *os.Root, path string, e *entry) error {
 	}
 
 	if err != nil {
-		return fmt.Errorf("write the file %q of the commit: %w", path, err)
+		return fileError("write a file", path, err)
 	}
 
 	return nil
@@ -123,4 +124,19 @@ func (p *plan) fill(f *os.File, e *entry, mode os.FileMode) error {
 	}
 
 	return nil
+}
+
+// fileError returns err with the operation op and the path. It takes the cause out
+// of the errors of the package os, because their text has the path and the target
+// of a link as the commit gives them.
+func fileError(op, path string, err error) error {
+	if e, ok := errors.AsType[*os.PathError](err); ok {
+		err = e.Err
+	}
+
+	if e, ok := errors.AsType[*os.LinkError](err); ok {
+		err = e.Err
+	}
+
+	return fmt.Errorf("%s of the commit at %s: %w", op, quote(path), err)
 }

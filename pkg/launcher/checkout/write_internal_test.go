@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -206,6 +207,27 @@ func TestModes(t *testing.T) {
 	} {
 		if info, err := os.Lstat(filepath.Join(dir, name)); err != nil || info.Mode() != want {
 			t.Errorf("mode of %s = %v, %v, want %v", name, info.Mode(), err, want)
+		}
+	}
+}
+
+// TestErrorText has names that a terminal could run, on each call of the writer.
+func TestErrorText(t *testing.T) {
+	t.Parallel()
+
+	pack, id := newFile(t)
+	name := "\x1b]0;x\a\n" + strings.Repeat("\x01", 240)
+
+	for _, k := range []kind{kindFile, kindDirectory, kindModule, kindLink} {
+		p := &plan{pack: pack, entries: []entry{item(name, id, k), item(name, id, k)}}
+
+		err := p.write(t.Context(), openRoot(t, t.TempDir()))
+		if !errors.Is(err, fs.ErrExist) {
+			t.Fatalf("write = %v, want ErrExist", err)
+		}
+
+		if text := err.Error(); strings.ContainsAny(text, "\x1b\x01\a\n") || len(text) > 900 {
+			t.Errorf("the text of the error has %d bytes: %q", len(text), text)
 		}
 	}
 }

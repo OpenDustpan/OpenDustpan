@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/launcher/checkout"
@@ -34,14 +35,23 @@ func newPacker(tb testing.TB) *packer {
 // add adds an object and returns its ID.
 func (p *packer) add(typ gitpack.Type, content string) string {
 	p.t.Helper()
+	p.entry(byte(typ), "", content)
 
-	head := []byte{byte(typ)<<4 | byte(len(content)&0x0f)}
+	return objectID(typ, content)
+}
+
+// entry adds an entry of the pack. base comes before the compressed content.
+func (p *packer) entry(typ byte, base, content string) {
+	p.t.Helper()
+
+	head := []byte{typ<<4 | byte(len(content)&0x0f)}
 	for size := len(content) >> 4; size > 0; size >>= 7 {
 		head[len(head)-1] |= 0x80
 		head = append(head, byte(size&0x7f))
 	}
 
 	p.body.Write(head)
+	p.body.WriteString(base)
 
 	w := zlib.NewWriter(&p.body)
 	if _, err := w.Write([]byte(content)); err != nil {
@@ -53,14 +63,37 @@ func (p *packer) add(typ gitpack.Type, content string) string {
 	}
 
 	p.count++
-
-	return objectID(typ, content)
 }
 
 func objectID(typ gitpack.Type, content string) string {
 	sum := sha256.Sum256(fmt.Appendf(nil, "%s %d\x00%s", typ, len(content), content))
 
 	return hex.EncodeToString(sum[:])
+}
+
+// delta adds an object as a delta of the object base, so the reader keeps it in
+// the spool. The delta has only new bytes.
+func (p *packer) delta(typ gitpack.Type, base, baseText, content string) string {
+	p.t.Helper()
+
+	key, err := hex.DecodeString(base)
+	if err != nil {
+		p.t.Fatalf("ID %q: %v", base, err)
+	}
+
+	text := binary.AppendUvarint(nil, uint64(len(baseText)))
+	text = binary.AppendUvarint(text, uint64(len(content)))
+
+	for chunk := range slices.Chunk([]byte(content), 127) {
+		text = binary.AppendUvarint(text, uint64(len(chunk)))
+		text = append(text, chunk...)
+	}
+
+	const refDelta = 7
+
+	p.entry(refDelta, string(key), string(text))
+
+	return objectID(typ, content)
 }
 
 func (p *packer) blob(content string) string {

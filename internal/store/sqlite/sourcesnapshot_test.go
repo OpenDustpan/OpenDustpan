@@ -2,6 +2,7 @@ package sqlite_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -132,6 +133,37 @@ func TestSourceSnapshotRowOfAnotherVersion(t *testing.T) {
 		_, err = conn.ExecContext(t.Context(), statement)
 		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "check") {
 			t.Errorf("%s = %v, want the refusal of a CHECK", name, err)
+		}
+	}
+}
+
+// TestSourceSnapshotOrderOfLinks moves the links of a job an hour forward, as if
+// the clock went back. The last Begin still gives the snapshot of the job.
+func TestSourceSnapshotOrderOfLinks(t *testing.T) {
+	t.Parallel()
+
+	s, path := openOutputShare(t)
+	conn := rawSettingDB(t, path)
+	fence := ensureNamespace(t, s, "acme")
+
+	for i := range 10 {
+		r := sourcetest.Request("acme")
+		r.Repository = fmt.Sprintf("acme/repo-%d", i)
+
+		last, _, err := s.SourceSnapshots().Begin(t.Context(), r, "job-1", fence)
+		if err != nil {
+			t.Fatalf("Begin: %v", err)
+		}
+
+		got, err := s.SourceSnapshots().OfJob(t.Context(), "acme", "job-1")
+		if err != nil || got.ID != last.ID {
+			t.Errorf("OfJob = %s, %v, want %s", got.ID, err, last.ID)
+		}
+
+		_, err = conn.ExecContext(t.Context(), `UPDATE source_snapshot_jobs SET linked_at_ms = ?`,
+			last.CreatedAt.Add(time.Hour).UnixMilli())
+		if err != nil {
+			t.Fatalf("move the links: %v", err)
 		}
 	}
 }

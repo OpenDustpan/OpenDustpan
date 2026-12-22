@@ -247,6 +247,14 @@ JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND s.id = sqlc.arg(id)
 FOR UPDATE OF s;
 
+-- name: LockSourceSnapshotFetch :execrows
+-- Locks the operation of the fetch, so that it cannot end before the commit of the
+-- caller. Else a reader could see a lost fetch and a pack for one snapshot. The
+-- order of the locks is always the snapshot and then its operation.
+SELECT 1 FROM durable_operations
+WHERE start_key = 'source.fetch/' || sqlc.arg(id)::text
+FOR SHARE;
+
 -- name: GetSourceSnapshotOfJob :one
 -- The snapshot that the job linked to last.
 SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
