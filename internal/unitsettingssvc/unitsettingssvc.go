@@ -204,7 +204,7 @@ func DefaultFiles(unit identity.Object) []string {
 // Needs are the actions that a write needs beyond the action on the unit.
 type Needs struct {
 	// Connection is the effective Git host connection that the write newly
-	// names, or empty when the write names none. The action
+	// names or uses for another repository, or empty. The action
 	// identity.ActionNamespaceUseGitHostConnection applies.
 	Connection string
 	// Steps is true when the write changes the custom steps. The action
@@ -214,9 +214,11 @@ type Needs struct {
 
 // NeedsOf returns the actions that a write of next over the view cur needs.
 // A write needs the use action for a connection when it names a connection
-// that the record did not name, or when the effective connection after the
-// write is not the one before it. It needs the steps action when the steps
-// differ.
+// that the record did not name, when the effective connection after the write
+// is not the one before it, or when it sets another repository that the
+// effective connection reads. The default connection counts too: a person who
+// may not use it cannot choose what it reads. A write needs the steps action
+// when the steps differ.
 func NeedsOf(cur *View, next *unitsettings.Settings) Needs {
 	var n Needs
 
@@ -227,7 +229,10 @@ func NeedsOf(cur *View, next *unitsettings.Settings) Needs {
 		after = cur.DefaultConnection
 	}
 
-	if named || (after != "" && after != cur.Effective.Connection.Value) {
+	repository := next.CodeLocation.Repository
+	moved := repository != "" && repository != cur.Settings.CodeLocation.Repository
+
+	if named || (after != "" && (moved || after != cur.Effective.Connection.Value)) {
 		n.Connection = after
 	}
 
@@ -240,9 +245,16 @@ func NeedsOf(cur *View, next *unitsettings.Settings) Needs {
 // A replay answers from the stored answer and does not run the write, so the
 // server cannot compare the body with the record that the first request
 // changed. A keyed write therefore needs the use action for each connection
-// that the body names, and the steps action when the body sets steps.
-func NeedsKeyed(next *unitsettings.Settings) Needs {
-	return Needs{Connection: next.CodeLocation.Connection, Steps: len(next.Steps) > 0}
+// that the body names, or for the default connection of cur when the body sets
+// a repository and names no connection, and the steps action when the body
+// sets steps.
+func NeedsKeyed(cur *View, next *unitsettings.Settings) Needs {
+	connection := next.CodeLocation.Connection
+	if connection == "" && next.CodeLocation.Repository != "" {
+		connection = cur.DefaultConnection
+	}
+
+	return Needs{Connection: connection, Steps: len(next.Steps) > 0}
 }
 
 func sameSteps(a, b []job.Step) bool {

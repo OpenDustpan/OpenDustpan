@@ -138,7 +138,7 @@ func (h *Handler) preflight(
 		return unitsettingssvc.View{}, fmt.Errorf("read unit settings: %w", err)
 	}
 
-	if authErr := h.authorizeExtra(r, p, t, unitsettingssvc.NeedsKeyed(&in)); authErr != nil {
+	if authErr := h.authorizeExtra(r, p, t, unitsettingssvc.NeedsKeyed(&cur, &in)); authErr != nil {
 		return unitsettingssvc.View{}, authErr
 	}
 

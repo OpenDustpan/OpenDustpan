@@ -407,6 +407,10 @@ func TestNeedsOf(t *testing.T) {
 			needs(connRW, false),
 		},
 		{
+			"sets a repository of the default connection",
+			func(s *unitsettings.Settings) { s.CodeLocation.Repository = "acme/secrets" }, needs(connRW, false),
+		},
+		{
 			"changes the steps", func(s *unitsettings.Settings) { s.Steps = []job.Step{step} },
 			needs("", true),
 		},
@@ -436,6 +440,19 @@ func TestNeedsOfDropsToTheDefaultConnection(t *testing.T) {
 	view, err := r.svc.Put(t.Context(), &s, 0, entry())
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// The unit names a connection already. Another repository of it needs the
+	// action again, and the same location does not.
+	if got := unitsettingssvc.NeedsOf(&view, &s); got.Connection != "" {
+		t.Fatalf("NeedsOf = %+v for the same location, want nothing", got)
+	}
+
+	moved := s
+	moved.CodeLocation.Repository = "acme/secrets"
+
+	if got := unitsettingssvc.NeedsOf(&view, &moved); got.Connection != connRO {
+		t.Fatalf("NeedsOf = %+v for another repository, want the named connection", got)
 	}
 
 	// A write that clears the named connection moves the effective connection

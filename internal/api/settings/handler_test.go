@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -241,8 +243,58 @@ func TestPutNamingAConnectionNeedsTheUseAction(t *testing.T) {
 		t.Fatalf("audit entries = %+v, want the denial of the use action", got)
 	}
 
-	// Without the connection in the body the same caller may write.
-	wantStatus(t, r.call(t, http.MethodPut, settingsPath, validBody, ifMatch(`"0"`)), http.StatusOK, "")
+	// A write that names no connection and no repository needs no such action.
+	pool := `{"pool":"` + poolJobs + `"}`
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, pool, ifMatch(`"0"`)), http.StatusOK, "")
+}
+
+// TestPutOfARepositoryNeedsTheUseAction proves that a caller without the use
+// action cannot choose what the default connection reads: with and without a
+// key, and in a bulk call.
+func TestPutOfARepositoryNeedsTheUseAction(t *testing.T) {
+	t.Parallel()
+
+	const body = `{"codeLocation":{"repository":"acme/secrets"}}`
+
+	for _, tc := range []struct {
+		name, method, path, body string
+		header                   map[string]string
+		status                   int
+	}{
+		{"with no key", http.MethodPut, settingsPath, body, ifMatch(`"0"`), http.StatusForbidden},
+		{"with a key", http.MethodPut, settingsPath, body, keyedHeader("repo-1", `"0"`), http.StatusForbidden},
+		{"in a bulk call", http.MethodPost, bulkPath, bulkBody(body), nil, http.StatusOK},
+		{
+			"in a bulk call with a key", http.MethodPost, bulkPath, bulkBody(body),
+			map[string]string{"Idempotency-Key": "repo-2"},
+			http.StatusOK,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t, slices.DeleteFunc(fullAccess(), func(h string) bool {
+				return h == "namespace:use-git-host-connection acme"
+			})...)
+
+			wantStatus(t, r.call(t, tc.method, tc.path, tc.body, tc.header), tc.status, "")
+
+			if r.store.written() != 0 {
+				t.Fatal("a refused write changed the store")
+			}
+
+			got := r.audit.denied()
+			if len(got) == 0 {
+				t.Fatal("no denial entry")
+			}
+
+			for i := range got {
+				if got[i].Action != string(identity.ActionNamespaceUseGitHostConnection) {
+					t.Errorf("entry %d = %+v, want the denial of the use action", i, got[i])
+				}
+			}
+		})
+	}
 }
 
 func TestPutChangingTheStepsNeedsDefineSteps(t *testing.T) {
@@ -536,7 +588,7 @@ func TestBulkAppliesEachItemOnItsOwn(t *testing.T) {
 
 	// The caller manages net but only reads app.
 	r := newRig(t, "namespace:read acme", "unit:read "+netObject, "unit:manage "+netObject,
-		"unit:read "+appObject)
+		"unit:read "+appObject, "namespace:use-git-host-connection acme")
 
 	body := fmt.Sprintf(
 		`{"units":[{"id":%q,"version":0},{"id":%q,"version":0},{"id":%q,"version":0},{"id":"nope","version":0},{"id":%q,"version":4}],"settings":%s}`,
