@@ -3282,6 +3282,37 @@
         ],
         "type": "object"
       },
+      "EnrollmentCode": {
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "principal": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "createdAt",
+          "createdBy",
+          "expiresAt",
+          "id",
+          "principal",
+          "reason"
+        ],
+        "type": "object"
+      },
       "EnterMaintenanceRequest": {
         "properties": {
           "force": {
@@ -3633,6 +3664,8 @@
           "mfa.ceremony-failed",
           "mfa.ceremony-not-open",
           "mfa.ceremony-wrong-person",
+          "mfa.enrollment-code-invalid",
+          "mfa.enrollment-code-not-found",
           "mfa.fresh-step-required",
           "mfa.passkey-exists",
           "mfa.passkey-invalid",
@@ -4662,6 +4695,52 @@
           "since",
           "tool",
           "unitID"
+        ],
+        "type": "object"
+      },
+      "IssueEnrollmentCodeRequest": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "IssuedEnrollmentCode": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "principal": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "createdAt",
+          "createdBy",
+          "expiresAt",
+          "id",
+          "principal",
+          "reason"
         ],
         "type": "object"
       },
@@ -31028,6 +31107,153 @@
         ]
       }
     },
+    "/api/dustpan/v1/principals/{principal}/enrollment-codes": {
+      "get": {
+        "operationId": "showEnrollmentCode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "principal",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrollmentCode"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "enrollment-codes"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "principal:issue-enrollment-code",
+            "object": "server"
+          }
+        ]
+      },
+      "post": {
+        "operationId": "issueEnrollmentCode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "principal",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueEnrollmentCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedEnrollmentCode"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "enrollment-codes"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "principal:issue-enrollment-code",
+            "object": "server"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/principals/{principal}/enrollment-codes/{code}": {
+      "delete": {
+        "operationId": "revokeEnrollmentCode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "principal",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "enrollment-codes"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "principal:issue-enrollment-code",
+            "object": "server"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/principals/{principal}/linked-accounts/{kind}/{host}/{account}": {
       "delete": {
         "operationId": "deletePrincipalGitHostLink",
@@ -32436,6 +32662,9 @@
     },
     {
       "name": "drift"
+    },
+    {
+      "name": "enrollment-codes"
     },
     {
       "name": "freezes"

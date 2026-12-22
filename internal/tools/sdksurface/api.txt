@@ -320,6 +320,7 @@ const pkg/backup.TableJobArtifactSweepCursor untyped string = "job_artifact_swee
 const pkg/backup.TableJobTokens untyped string = "job_tokens"
 const pkg/backup.TableLocalUserResets untyped string = "local_user_resets"
 const pkg/backup.TableLocalUsers untyped string = "local_users"
+const pkg/backup.TableMFAEnrollmentCodes untyped string = "mfa_enrollment_codes"
 const pkg/backup.TableMFAPendingSignIns untyped string = "mfa_pending_sign_ins"
 const pkg/backup.TableMFARecoveryCodes untyped string = "mfa_recovery_codes"
 const pkg/backup.TableMaintenanceRevocations untyped string = "maintenance_revocations"
@@ -871,6 +872,7 @@ const pkg/identity.ActionNamespaceSetOverrides pkg/identity.Action = "namespace:
 const pkg/identity.ActionNamespaceStartSweep pkg/identity.Action = "namespace:start-sweep"
 const pkg/identity.ActionNamespaceTriageUnmanaged pkg/identity.Action = "namespace:triage-unmanaged"
 const pkg/identity.ActionNamespaceUseGitHostConnection pkg/identity.Action = "namespace:use-git-host-connection"
+const pkg/identity.ActionPrincipalIssueEnrollmentCode pkg/identity.Action = "principal:issue-enrollment-code"
 const pkg/identity.ActionPrincipalManageTokens pkg/identity.Action = "principal:manage-tokens"
 const pkg/identity.ActionProfileManage pkg/identity.Action = "profile:manage"
 const pkg/identity.ActionProfileOpen pkg/identity.Action = "profile:open"
@@ -1480,10 +1482,14 @@ const pkg/mfa.CeremonySecondFactor pkg/mfa.Ceremony = "second-factor"
 const pkg/mfa.CeremonySignIn pkg/mfa.Ceremony = "sign-in"
 const pkg/mfa.ChallengeBytes untyped int = 32
 const pkg/mfa.ChallengeLifetime time.Duration = 300000000000
+const pkg/mfa.DefaultEnrollmentCodeLife time.Duration = 3600000000000
+const pkg/mfa.EnrollmentPruneBatch untyped int = 500
 const pkg/mfa.FirstLDAP pkg/mfa.FirstMethod = "ldap"
 const pkg/mfa.FirstPassword pkg/mfa.FirstMethod = "password"
 const pkg/mfa.MaxCredentialIDBytes untyped int = 1023
+const pkg/mfa.MaxEnrollmentCodeLife time.Duration = 604800000000000
 const pkg/mfa.MaxEnrollmentGraceDays untyped int = 14
+const pkg/mfa.MaxEnrollmentReason untyped int = 1024
 const pkg/mfa.MaxIDLength untyped int = 128
 const pkg/mfa.MaxOpenSignInChallenges untyped int = 10000
 const pkg/mfa.MaxOpenSignInChallengesPerSource untyped int = 20
@@ -1496,6 +1502,7 @@ const pkg/mfa.MaxPendingUserAgentBytes untyped int = 512
 const pkg/mfa.MaxPublicKeyBytes untyped int = 4096
 const pkg/mfa.MaxResponseBytes untyped int = 65536
 const pkg/mfa.MaxSourceBytes untyped int = 64
+const pkg/mfa.MinEnrollmentCodeLife time.Duration = 600000000000
 const pkg/mfa.PasskeyIDPrefix untyped string = "pky-"
 const pkg/mfa.PendingIDPrefix untyped string = "psi-"
 const pkg/mfa.PendingLifetime time.Duration = 300000000000
@@ -1503,6 +1510,7 @@ const pkg/mfa.PendingMaxFailures untyped int = 5
 const pkg/mfa.RecoveryCodeCount untyped int = 10
 const pkg/mfa.RecoveryCodeLength untyped int = 16
 const pkg/mfa.SettingEnabled untyped string = "mfa.enabled"
+const pkg/mfa.SettingEnrollmentCodeLife untyped string = "mfa.enrollmentCodeLife"
 const pkg/mfa.SettingEnrollmentGraceDays untyped string = "mfa.enrollmentGraceDays"
 const pkg/mfa.SettingRequireForAll untyped string = "mfa.requireForAll"
 const pkg/mfa.TransportBLE untyped string = "ble"
@@ -3022,6 +3030,7 @@ func (*pkg/manuallock.Service).Unlock(ctx context.Context, p pkg/identity.Princi
 func (*pkg/mfa.Completion).Digest() pkg/session.Digest
 func (*pkg/mfa.Completion).Entry() pkg/audit.Entry
 func (*pkg/mfa.Completion).Session() pkg/session.Session
+func (*pkg/mfa.EnrollmentCode).Validate() error
 func (*pkg/mfa/gowebauthn.RelyingParty).AllowedOrigin() string
 func (*pkg/mfa/gowebauthn.RelyingParty).CreationOptions(p pkg/mfa.Person, c []byte, exclude []pkg/mfa.Passkey) ([]byte, error)
 func (*pkg/mfa/gowebauthn.RelyingParty).Head(response []byte) (pkg/mfa.ResponseHead, error)
@@ -5011,12 +5020,14 @@ func pkg/mfa.ChallengeExpiry(at time.Time) time.Time
 func pkg/mfa.DefaultPolicy() pkg/mfa.Policy
 func pkg/mfa.DigestOf(b []byte) pkg/mfa.Digest
 func pkg/mfa.NewCompletion(s pkg/session.Session, sd pkg/session.Digest, e pkg/audit.Entry) (pkg/mfa.Completion, error)
+func pkg/mfa.ParseEnrollmentCodeLife(value string) (time.Duration, error)
 func pkg/mfa.ParsePolicy(enabled string, requireForAll string, graceDays string) (pkg/mfa.Policy, error)
 func pkg/mfa.SettingDeclarations() []pkg/setting.Declaration
 func pkg/mfa.StrictPolicy() pkg/mfa.Policy
 func pkg/mfa.ValidCeremony(c pkg/mfa.Ceremony) bool
 func pkg/mfa.ValidSource(source string) bool
 func pkg/mfa.ValidTransport(t string) bool
+func pkg/mfa.ValidateEnrollmentReason(reason string) error
 func pkg/mfa.ValidatePasskeyName(name string) error
 func pkg/mfa.ValidatePublicKey(key []byte) error
 func pkg/mfa.VerificationOf(k pkg/mfa.Ceremony) pkg/mfa.UserVerification
@@ -5026,8 +5037,10 @@ func pkg/mfa/mfatest.BadPublicKeys() []pkg/mfa/mfatest.KeyCase
 func pkg/mfa/mfatest.COSEKey(alg int64) []byte
 func pkg/mfa/mfatest.CaseNames() []string
 func pkg/mfa/mfatest.CheckCase(t *testing.T, name string, newStore pkg/mfa/mfatest.Factory)
+func pkg/mfa/mfatest.EnrollmentCaseNames() []string
 func pkg/mfa/mfatest.PasskeyCaseNames() []string
 func pkg/mfa/mfatest.Run(t *testing.T, newStore pkg/mfa/mfatest.Factory)
+func pkg/mfa/mfatest.RunEnrollment(t *testing.T, newStore pkg/mfa/mfatest.EnrollmentFactory)
 func pkg/mfa/mfatest.RunPasskeys(t *testing.T, newStore pkg/mfa/mfatest.PasskeyFactory)
 func pkg/mfa/mfatest.TestBreakGlassPasskeyKeyValidate(t *testing.T)
 func pkg/mfa/mfatest.ValidPublicKey() []byte
@@ -6914,6 +6927,8 @@ type pkg/mfa.Ceremony string
 type pkg/mfa.Challenge struct{CreatedAt time.Time; ExpiresAt time.Time; Kind pkg/mfa.Ceremony; PersonID string; PendingID string; SessionID string; Source string; SourceGroup string}
 type pkg/mfa.Completion struct{}
 type pkg/mfa.Digest [32]byte
+type pkg/mfa.EnrollmentCode struct{CreatedAt time.Time; ExpiresAt time.Time; ID string; PersonID string; CreatedBy string; Reason string}
+type pkg/mfa.EnrollmentCodeStore interface{EnrollmentCodeOf(ctx context.Context, personID string) (pkg/mfa.EnrollmentCode, error); IssueEnrollmentCode(ctx context.Context, c pkg/mfa.EnrollmentCode, d pkg/mfa.Digest, ended func(old pkg/mfa.EnrollmentCode) pkg/audit.Entry, e pkg/audit.Entry, denial pkg/audit.Entry) error; PruneEnrollmentCodes(ctx context.Context, at time.Time, ended func(old pkg/mfa.EnrollmentCode) pkg/audit.Entry) (int64, error); RevokeEnrollmentCode(ctx context.Context, personID string, id string, e pkg/audit.Entry, denial pkg/audit.Entry) error; UseEnrollmentCode(ctx context.Context, personID string, d pkg/mfa.Digest, at time.Time, e pkg/audit.Entry, denial pkg/audit.Entry) error}
 type pkg/mfa.FirstMethod string
 type pkg/mfa.Passkey struct{CreatedAt time.Time; LastUsedAt time.Time; SuspendedAt time.Time; ID string; PersonID string; Name string; CredentialID []byte; PublicKey []byte; Transports []string; AAGUID [16]byte; SignCount uint32; BackupEligible bool}
 type pkg/mfa.PasskeyStore interface{AddBreakGlassPerson(ctx context.Context, p pkg/principal.Principal, first pkg/mfa.Passkey, e pkg/audit.Entry) error; AddPasskey(ctx context.Context, p pkg/mfa.Passkey, e pkg/audit.Entry) error; PasskeyByCredentialID(ctx context.Context, id []byte) (pkg/mfa.Passkey, error); Passkeys(ctx context.Context, personID string) ([]pkg/mfa.Passkey, error); RecordUse(ctx context.Context, u pkg/mfa.PasskeyUse, regressed pkg/audit.Entry) error; RemovePasskey(ctx context.Context, personID string, id string, e pkg/audit.Entry) error; RotatePasskey(ctx context.Context, personID string, oldID string, next pkg/mfa.Passkey, e pkg/audit.Entry) error; pkg/mfa.SignInChallengeStore}
@@ -6931,6 +6946,8 @@ type pkg/mfa.SignInChallengeStore interface{CreateChallenge(ctx context.Context,
 type pkg/mfa.UserVerification string
 type pkg/mfa/gowebauthn.RelyingParty struct{}
 type pkg/mfa/gowebauthn.Site struct{RPID string; Origin string}
+type pkg/mfa/mfatest.EnrollmentFactory func(t *testing.T) pkg/mfa/mfatest.EnrollmentStore
+type pkg/mfa/mfatest.EnrollmentStore interface{pkg/mfa.EnrollmentCodeStore; pkg/audit.Store; pkg/principal.RecordStore}
 type pkg/mfa/mfatest.Factory func(t *testing.T) pkg/mfa/mfatest.Store
 type pkg/mfa/mfatest.KeyCase struct{Name string; Key []byte}
 type pkg/mfa/mfatest.PasskeyFactory func(t *testing.T) pkg/mfa/mfatest.PasskeyStore
