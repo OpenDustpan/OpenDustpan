@@ -1055,7 +1055,7 @@ func (p jobPlanner) Plan(ctx context.Context, unit identity.Object, req *job.Sta
 		return job.Spec{}, err
 	}
 
-	err = checkRunnerTool(unit.Tool())
+	err = checkRunnerTool(unit.Tool(), req.Operation)
 	if err != nil {
 		return job.Spec{}, err
 	}
@@ -1123,8 +1123,8 @@ func startsOnRunner(op job.Operation) bool {
 // dispatch timeout expires it, and the caller would not know. The Pulumi
 // steps (planSteps, applySteps, destroySteps) stay for the change that lifts
 // this refusal.
-func checkRunnerTool(tool string) error {
-	if tool != opentofuTool {
+func checkRunnerTool(tool string, op job.Operation) error {
+	if tool != opentofuTool && (tool != pulumiTool || op != job.OperationPlan) {
 		return fmt.Errorf("%w: this server does not start jobs of the tool %q on runners yet", job.ErrUnsupported,
 			tool)
 	}
