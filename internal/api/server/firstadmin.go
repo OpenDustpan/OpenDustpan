@@ -472,7 +472,7 @@ func (h *Handler) redeemFirstAdministrator(
 // checkRedeemFreshness refuses a redeem from a console session whose sign-in
 // is older than the freshness window of the session policy. A window of 0
 // asks at each step, so no sign-in passes, and a sign-in after now is too old.
-// It never asks a setting: the redeem needs a fresh sign-in whatever the
+// It never asks if the installation wants fresh steps: the redeem needs a fresh sign-in whatever the
 // installation settings say.
 func (h *Handler) checkRedeemFreshness(r *http.Request, caller *sessionCaller) error {
 	window := h.freshnessWindow(r.Context())
@@ -489,11 +489,30 @@ func (h *Handler) checkRedeemFreshness(r *http.Request, caller *sessionCaller) e
 		return refusal
 	}
 
-	if sessionauth.Fresh(h.signIn.sessions.Now(), caller.Match.Session.AuthTime, window.duration()) {
-		return nil
+	if !sessionauth.Fresh(h.signIn.sessions.Now(), caller.Match.Session.AuthTime, window.duration()) {
+		return refusal
 	}
 
-	return refusal
+	// While built-in MFA is on, the age is not enough: a sign-in with a recovery
+	// code, or with a password only of a person who has a second factor, gives
+	// no fresh step.
+	answer, err := h.StepRule(r.Context(), sessionauth.SignInOf(caller), window.duration())
+
+	switch {
+	case errors.Is(err, sessionauth.ErrMFAOff):
+		return nil
+	case err != nil:
+		// Fail closed: a rule that cannot answer gives no step.
+		return fmt.Errorf("check the fresh step: %w", err)
+	case answer.Verdict == sessionauth.StepPassed:
+		return nil
+	case answer.Verdict == sessionauth.StepStale:
+		refusal.url = answer.Path
+
+		return refusal
+	default:
+		return errFreshStepRequired
+	}
 }
 
 // firstAdminError maps an error of the service or the store to the answer. A

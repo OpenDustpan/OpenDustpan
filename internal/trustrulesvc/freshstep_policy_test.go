@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/trustrulesvc"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -91,6 +93,40 @@ func TestFreshPolicyGatesTheWriteStep(t *testing.T) {
 
 			if reached := len(bundles.deleted) == 1; reached != (tc.wantErr == nil) {
 				t.Errorf("bundle delete reached the store = %v, want %v", reached, tc.wantErr == nil)
+			}
+		})
+	}
+}
+
+// TestSignInCheckDecidesTheFreshStep gives the check of the server each answer.
+// The sign-in of the caller is new, so the age alone would let each write pass.
+func TestSignInCheckDecidesTheFreshStep(t *testing.T) {
+	t.Parallel()
+
+	errDown := errors.New("the policy cannot be read")
+	noFactor := &sessionauth.FactorStepError{Path: sessionauth.LocalSignInPath}
+
+	for name, tc := range map[string]struct{ answer, want error }{
+		"passed":              {answer: nil, want: nil},
+		"no factor counts":    {answer: noFactor, want: noFactor},
+		"too old":             {answer: sessionauth.ErrSignInStale, want: trustrulesvc.ErrStaleToken},
+		"check cannot answer": {answer: errDown, want: errDown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			bundles := &guardBundleStore{saved: 0, rotated: 0, deleted: nil, entries: nil}
+			svc := policyService(t, bundles, trustrulesvc.WithSignInCheck(
+				func(context.Context, sessionauth.SignIn, time.Duration) error { return tc.answer }))
+			ctx := freshSessionContext(t)
+
+			if _, err := svc.Create(ctx, person(), emptyEntry(), "acme", input()); !errors.Is(err, tc.want) {
+				t.Errorf("Create = %v, want %v", err, tc.want)
+			}
+
+			err := svc.DeleteBundleVersion(ctx, person(), emptyEntry(), "acme", 1)
+			if !errors.Is(err, tc.want) || len(bundles.deleted) == 1 != (tc.want == nil) {
+				t.Errorf("DeleteBundleVersion = %v with %d deletes, want %v", err, len(bundles.deleted), tc.want)
 			}
 		})
 	}
