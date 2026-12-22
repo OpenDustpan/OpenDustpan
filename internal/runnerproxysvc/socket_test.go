@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -366,5 +367,40 @@ func TestParentProblem(t *testing.T) {
 		if got := runnerproxysvc.ParentProblemForTest(tt.mode, tt.uid, self); (got == "") != tt.ok {
 			t.Errorf("%s: problem = %q, want accepted: %v", name, got, tt.ok)
 		}
+	}
+}
+
+// TestSocketParentsFromTheRoot checks that the error names the first parent
+// that other users can change, counted from the root. Everything below it is in
+// their hands, so a check of a lower path proves nothing.
+func TestSocketParentsFromTheRoot(t *testing.T) {
+	t.Parallel()
+
+	upper := socketDir(t)
+	lower := filepath.Join(upper, "lower")
+	dir := filepath.Join(lower, "dir")
+
+	err := errors.Join(os.Mkdir(lower, 0o700), os.Mkdir(dir, 0o700))
+	for _, open := range []string{lower, upper} {
+		// The group can write, and the directory has no sticky bit.
+		info, serr := os.Stat(open)
+		if serr != nil {
+			t.Fatal(serr)
+		}
+
+		err = errors.Join(err, os.Chmod(open, info.Mode().Perm()|0o020))
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	claim := claimWith(newLogBuf())
+
+	_, err = runnerproxysvc.NewCoordinator(
+		newFakeSandbox(runner.IsolationGVisor), openerFor(inspectRule(testHost, 443)), dir, nil,
+	).Start(t.Context(), claim)
+	if !errors.Is(err, runnerproxysvc.ErrSocketDir) || !strings.Contains(err.Error(), strconv.Quote(upper)) {
+		t.Errorf("Start = %v, want ErrSocketDir that names %q", err, upper)
 	}
 }

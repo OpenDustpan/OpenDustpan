@@ -37,8 +37,10 @@ const (
 	// its answer. A tool can keep such a connection open, and it would hold its
 	// slot. The job proxy has the same idle limit.
 	forwardIdle = 2 * time.Minute
-	// forwardAcceptWait is the wait after a temporary accept error.
-	forwardAcceptWait = 50 * time.Millisecond
+	// forwardAcceptWait is the wait after the first temporary accept error. Each
+	// further one in a series doubles it, up to forwardAcceptMax.
+	forwardAcceptWait = 5 * time.Millisecond
+	forwardAcceptMax  = time.Second
 )
 
 // errForwarder reports a forwarder that cannot be made from its command line.
@@ -184,6 +186,7 @@ func (f *forwarder) serve(ctx context.Context, ln net.Listener) error {
 	}()
 
 	slots := make(chan struct{}, f.maxConns)
+	wait := forwardAcceptWait
 
 	for {
 		select {
@@ -202,16 +205,25 @@ func (f *forwarder) serve(ctx context.Context, ln net.Listener) error {
 				return fmt.Errorf("accept: %w", err)
 			}
 
-			f.log.WarnContext(ctx, "accept a connection of a step again after a wait", slog.Any("error", err))
+			f.log.WarnContext(
+				ctx,
+				"accept a connection of a step again after a wait",
+				slog.Duration("wait", wait),
+				slog.Any("error", err),
+			)
 
 			<-slots
 
-			if !sleep(ctx, forwardAcceptWait) {
+			if !sleep(ctx, wait) {
 				return nil
 			}
 
+			wait = min(wait+wait, forwardAcceptMax)
+
 			continue
 		}
+
+		wait = forwardAcceptWait
 
 		wg.Go(func() {
 			defer func() { <-slots }()

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -846,4 +847,42 @@ func TestProxyModeSocketRefusesHostilePaths(t *testing.T) {
 			t.Errorf("%s: parseProxyArgv = %v, want ErrUsage", name, err)
 		}
 	}
+}
+
+// fullAccept is a listener with no free file descriptor.
+type fullAccept struct{ calls atomic.Int64 }
+
+func (l *fullAccept) Accept() (net.Conn, error) {
+	l.calls.Add(1)
+
+	return nil, syscall.EMFILE
+}
+
+func (*fullAccept) Close() error   { return nil }
+func (*fullAccept) Addr() net.Addr { return &net.UnixAddr{Name: "test", Net: "unix"} }
+
+// TestForwardModeWaitsAfterAcceptErrors checks that a lasting accept error makes
+// neither a busy loop nor a flood of the log: the waits go up to one second.
+func TestForwardModeWaitsAfterAcceptErrors(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f, err := newForwarder("127.0.0.1:0", "/dustpan/proxy.sock", newLogger(io.Discard))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+
+		ln := &fullAccept{calls: atomic.Int64{}}
+		if err = f.serve(ctx, ln); err != nil {
+			t.Fatalf("serve = %v, want nil at the end of the context", err)
+		}
+
+		// 8 waits of less than one second, and then one try each second.
+		if got := ln.calls.Load(); got < 60 || got > 68 {
+			t.Errorf("%d accepts in one minute, want 60 to 68", got)
+		}
+	})
 }
