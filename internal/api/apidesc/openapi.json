@@ -1678,6 +1678,17 @@
         ],
         "type": "object"
       },
+      "ConfirmTOTPFactorRequest": {
+        "properties": {
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "type": "object"
+      },
       "ConsoleSignInBody": {
         "properties": {
           "condition": {
@@ -3282,6 +3293,37 @@
         ],
         "type": "object"
       },
+      "EnrollTOTPFactorRequest": {
+        "properties": {
+          "enrollmentCode": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "EnrolledTOTPFactor": {
+        "properties": {
+          "expiresAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "secret": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expiresAt",
+          "id",
+          "secret",
+          "uri"
+        ],
+        "type": "object"
+      },
       "EnrollmentCode": {
         "properties": {
           "createdAt": {
@@ -3666,6 +3708,7 @@
           "mfa.ceremony-wrong-person",
           "mfa.enrollment-code-invalid",
           "mfa.enrollment-code-not-found",
+          "mfa.factor-invalid",
           "mfa.fresh-step-required",
           "mfa.passkey-exists",
           "mfa.passkey-invalid",
@@ -15743,6 +15786,101 @@
         "x-dustpan-actions": [
           {
             "action": "caller:read",
+            "object": "caller"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/me/factors/totp/enroll": {
+      "post": {
+        "operationId": "enrollTOTPFactor",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrollTOTPFactorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrolledTOTPFactor"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "factors"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "caller:manage-sign-in",
+            "object": "caller"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/me/factors/totp/{id}/confirm": {
+      "post": {
+        "operationId": "confirmTOTPFactor",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmTOTPFactorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "factors"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "caller:manage-sign-in",
             "object": "caller"
           }
         ]
@@ -32665,6 +32803,9 @@
     },
     {
       "name": "enrollment-codes"
+    },
+    {
+      "name": "factors"
     },
     {
       "name": "freezes"
