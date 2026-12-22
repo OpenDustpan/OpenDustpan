@@ -24,15 +24,20 @@ can block the restore that repairs the installation.
    changes resources, state or the code in git. The answer names each job.
 2. **With `force` (lead, 2026-12-22, owner to confirm).** The restore cancels
    these jobs in the normal way before maintenance mode. It lists the jobs
-   again and cancels new ones. It waits at most until one stored deadline: the
-   longest grace in use plus the report time, from the first cancel. Then it goes
-   on in every case.
-3. **Nothing blocks a forced restore (lead, 2026-12-22, owner to confirm).** A job
-   row that the server cannot read and a lost runner do not stop it. A warning
-   of the restore and the audit log name each job that still runs.
+   again and cancels new ones. It does not wait longer than one stored deadline: the
+   longest grace in use plus the report time, from the first cancel. If the
+   cancel of a job fails, the restore names the job in a warning and goes on at the
+   deadline. A job row that the server cannot read and a lost runner do not stop it. A warning
+   and the audit log name each job that still runs.
+3. **An end before maintenance mode (lead, 2026-12-22, owner to confirm).** A forced
+   restore can still end with an error of the database or by a cancel. In the wait it
+   changed no live data, so it raises no failover version, and a tool in its
+   grace can still save its state. The canceled jobs stay canceled.
 4. **No new change during the wait (lead, 2026-12-22, owner to confirm).** While
-   the forced restore waits, no phase that changes a unit dispatches. The job
-   shows that it waits for a restore.
+   the forced restore waits, no phase of a job that changes a unit dispatches, and no
+   update and no run that changes a unit starts. A job shows that it waits
+   for a restore. The CLI user gets an answer that names the restore. An update or a run that
+   already started can save and end.
 5. **A visible wait (lead, 2026-12-22, owner to confirm).** The API and the
    command show the jobs and the end of the wait.
 6. **The skip (lead, 2026-12-22, owner to confirm).** One explicit option goes on
@@ -41,10 +46,21 @@ can block the restore that repairs the installation.
 7. **The right to cancel (lead, 2026-12-22, owner to confirm).** A forced restore
    needs `server:restore` and no `job:cancel`, as for updates and runs. The guide
    says so.
+8. **The maintenance route (lead, 2026-12-22, owner to confirm).** `POST /maintenance/enter`
+   never cancels a job. It refuses and names the jobs, also with `force`. It lists the
+   jobs before it cancels an update or releases a lock.
+9. **The locks of jobs.** The enter of a forced restore does not release the lock of a job.
+   Only a person releases the lock of an operation that gave no result.
 
 ## Consequences
 
-- A forced restore can take the whole wait when a runner does not answer.
+- A forced restore can take the whole wait when a runner does not answer. No team can
+  start a change in that time.
+- When no worker of the server runs, a stopped restore keeps new changes out until a
+  worker runs again.
+- A job can start after `POST /maintenance/enter` listed the jobs and before it writes the
+  mode. The server then goes back to normal mode, and the answer also names the updates that it
+  canceled.
 - A job that still runs at the deadline can write late. The fence of its
   claim must refuse these writes. This is a separate change.
 - A person who starts a forced restore can stop the work of teams on whose

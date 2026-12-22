@@ -17,7 +17,8 @@ The user path after this change:
    `waiting for 2 jobs until 2026-12-22T03:40:00Z: job-a (opentofu:acme/network), job-b (pulumi:acme/app/prod)`.
 4. **API.** `GET /api/dustpan/v1/restores/{id}` shows the same facts in `jobWait`.
 5. The restore goes on when the jobs ended, or at the end of the wait. A job that is
-   left is in a warning of the restore and in the audit log.
+   left is in a warning of the restore and in the audit log. A person who starts an update
+   or a run during the wait gets an answer that names the restore as the reason.
 6. **CLI.** An operator who cannot wait adds `--skip-job-wait`. Its help says that running
    tools are killed and that their last state can be lost.
 7. **Docs page.** `docs/guides/backup-restore-upgrade.md` walks this path, and tells the
@@ -27,7 +28,8 @@ The user path after this change:
 | --- | --- | --- |
 | A job changes resources, no `--force` | the restore ends `failed`, code `maintenance.active-work`, with each job | `opendustpan restore ... --force` |
 | `--skip-job-wait` with no `--force` | 400 `request.body-invalid`, and a usage error of the CLI that names the flag | the same command with `--force` |
-| The operator does not want to wait more | the state stays `checking` or `applying` with `jobWait` | `POST /restores/{id}/cancel`, then a start with `--skip-job-wait` |
+| A new `pulumi up` or `tofu apply` during the wait | 503 `restore.waiting`: `a restore waits for the running work to end, so no new change can start: run the command again after the restore` | the same command after the restore |
+| The operator does not want to wait more | the state stays `checking` or `applying` with `jobWait` | `POST /restores/{id}/cancel`, a wait for the state `failed`, then a start with `--skip-job-wait` |
 
 ## Evidence (main at f0b1c136)
 
@@ -51,10 +53,13 @@ The user path after this change:
   the code in git (`PhaseKind.Changes()`: `apply` and `deliver`). Without `force`, it refuses
   and names them. The restore row gets the error code `maintenance.active-work`, which a
   restore row does not have on main.
-- A restore with `force` cancels these jobs before maintenance mode, waits for them until a
-  stored deadline, and then goes on in every case.
-- While it waits, no new phase that changes a unit dispatches. The job stays `queued` with
-  the wait reason `restore`.
+- A restore with `force` cancels these jobs before maintenance mode and waits for them until a
+  stored deadline. It does not wait longer. An error of the database can still end it, and then
+  no live data changed.
+- While it waits, no new phase that changes a unit dispatches, and no update and no run that
+  changes a unit starts. A job stays `queued` with the wait reason `restore`. An update that
+  already runs can save and end.
+- `POST /maintenance/enter` never cancels a job. It refuses and names the jobs, also with `force`.
 - The restore shows the wait in the API and in the CLI.
 - NEW `skipJobWait` and `--skip-job-wait`: cancel, and go on with no wait.
 
@@ -81,6 +86,12 @@ Not in this change:
   that no executor holds ends it `canceled` at once, and cancels its operation in the same
   transaction. A cancel of a running job moves it to `canceling`". The forced restore uses
   this cancel and no other one.
+- **ADR 439** is on an open branch and not on main. Decision 1 (owner): "The state lock stays until
+  a person examines the infrastructure and releases the lock with an audited force-unlock."
+  Decision 12 (owner): "The job token can still write state under its own lock and release that
+  lock, until the process ends or the grace of decision 9 ends". Decision 16.3 (owner): "The release
+  is the audited force-unlock". So this change takes no lock of a job away, not before the
+  deadline and not after it (design, decision 6).
 - **ADR 100 decision 13**: "A phase that changes resources never dispatches again because of a
   restore." This change does not touch it. The hold ends when the restore ends.
 - **ADR 103 decision 4** (changed by ADR 141 and others): "While a freeze is active, no phase
@@ -105,12 +116,13 @@ none
 
 Considered:
 
-1. Refuse, or cancel and wait, with `force`. Cancel, wait until a fixed deadline, then go on in
-   every case (lead, 2026-12-22).
+1. Refuse, or cancel and wait, with `force`. Cancel, and wait no longer than a fixed deadline.
+   A failed cancel of a job is a warning. A database that is down can end the restore, and then
+   nothing live changed (lead, 2026-12-22).
 2. A damaged job row or a lost runner. It never blocks a forced restore: the restore can be the
    repair of that row (lead, 2026-12-22).
-3. New applies during the wait. The dispatch refuses them, because one check in an existing
-   place is enough (lead, 2026-12-22: only if it is cheap). A check at the claim is not
+3. New work during the wait. The dispatch refuses new phases, and the start of an update and the
+   lock of a workspace refuse too, so that people cannot hold the wait open (lead, 2026-12-22). A check at the claim is not
    necessary: a phase that dispatched before the hold is in the list of the restore, and the
    restore cancels it.
 4. The skip. One flag, right after the wait, with its own audit entry (lead, 2026-12-22).
@@ -123,9 +135,14 @@ Considered:
    refusal of an enter already shows the unit of each update and run to this caller.
 8. The database does not answer during the wait. The restore waits as each restore step does
    today. This is not a damaged list, and it must not kill an apply.
-9. A person sees the wait and cannot wait any more. A cancel of the restore ends it at the next
-   poll or renewal of the restore, within seconds. The jobs stay canceled. A second start with
+9. A person sees the wait and cannot wait any more. A cancel of the restore ends the wait at the next
+   poll or renewal of the restore. The row stays `checking` until the sweep marks it `failed`, and a
+   second start before that answers 409. The jobs stay canceled. A second start with
    `--skip-job-wait` goes on with them. A second start with no skip waits only for the rest of the
    time of the first cancels. The one cost: the second start reads and checks the backup again. So a
    restore that waits needs no flag of its own, and the guide says it.
 10. The right to cancel without `job:cancel`. The guide says it (lead, 2026-12-22).
+11. The stop of a restore in the wait. It changed nothing live, so it raises no failover version, and
+   a tool in its grace can still save its state (lead, 2026-12-22).
+12. `POST /maintenance/enter`. It cancels no job, because a request cannot wait for the grace, and
+   because its right is `server:maintenance` and not `server:restore` (lead, 2026-12-22).

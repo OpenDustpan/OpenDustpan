@@ -5,20 +5,24 @@
 
 ## 1. Count the jobs (first pull request)
 
-- [ ] 1.1 Add `maintenance.Jobs.ActiveJobs` with its conformance cases for `apply`, `deliver`, `plan`, a canceling job and a damaged row. Check: `go test ./pkg/job/jobtest ./internal/store/sqlite ./internal/store/postgres` fails on main and passes.
-- [ ] 1.2 Refuse an enter without `force` while such a job is active, and name each job. Add the restore error code `maintenance.active-work`. Removal test: `TestEnterRefusesAnActiveJob` fails without the check. Denial entry test: the audit entry of the refused restore has the outcome of the refusal and names the job.
+- [ ] 1.1 Add `maintenance.Jobs.ActiveJobs` over the columns of the row, with its conformance cases for `apply`, `deliver`, `plan`, a canceling job, a damaged row in an apply phase and one in a plan phase. Check: `testActiveJobs...` in `pkg/job/jobtest` passes on SQLite and PostgreSQL.
+- [ ] 1.2 Refuse an enter without `force` while such a job is active, and name each job and unit. Add the restore error code `maintenance.active-work`. Removal test: `TestEnterRefusesAnActiveJob` fails without the check. Denial entry test: `TestRestoreRefusedByAJobHasAnEntry`.
+- [ ] 1.3 Refuse `POST /maintenance/enter` also with `force`, before the first cancel. Removal test: `TestForcedEnterCancelsNothingBeforeAJob`, with a job, an update and a workspace lock. Denial entry test: the same test reads the entry of the 409.
+- [ ] 1.4 Test the two enters of the audit chain: `TestAuditChainStartWithAJob` and `TestAuditChainApprovalNamesAJob`.
 
 ## 2. Cancel and wait (same pull request, or the next one when the size is over the limit)
 
-- [ ] 2.1 Add `CancelJob` with its conformance cases and its audit entry. Check: a dispatched job ends `canceled`, a running job goes to `canceling`, a second call writes no entry.
-- [ ] 2.2 Add the columns and the two store methods with conformance cases: the first deadline wins, a stale fence writes nothing. Removal test of the fence check in both dialects.
-- [ ] 2.3 Add the loop to the step `enter-maintenance`. Check: a test for each scenario of "Bounded wait" and "Restore always goes on".
-- [ ] 2.4 Add the hold to `checkDispatch` in `internal/store/jobstore/rules.go`, the error `job.ErrRestoring` and the wait reason `restore`, with `waitOf` in `pkg/job/service_start.go` and `afterRefusedDispatch` in `pkg/job/reconcile.go`. Removal test: a dispatch during the wait succeeds without the check. Check: the round trips of a dispatch do not change.
+- [ ] 2.1 Add `CancelJob` with its conformance cases and its audit entry. Check: `testCancelJob...`: a dispatched job ends `canceled`, a running job goes to `canceling`, a second call writes no entry, a damaged row ends `canceled`.
+- [ ] 2.2 Add the columns and the store methods with conformance cases: the first deadline wins, 101 jobs give 100 and a count of 1, the year 9999 counts as ended. Removal test: `testJobWaitStaleFence` in both dialects. No denial entry: a stale worker is no caller, and the log line of the lost claim names it.
+- [ ] 2.3 Add the loop to the step `enter-maintenance`. Tests: `TestJobWait` with one case for each scenario of "Bounded wait" and "Restore does not wait longer than its deadline", with the name of the scenario.
+- [ ] 2.3a Keep a stop in the wait out of `touchedLive`. Tests: `TestSaveAfterACanceledWait` and `TestSaveAfterAWaitWithNoFinish` on both stores: the state is saved after the restore ended. They fail when the events of the wait go to `audit_events`.
+- [ ] 2.3b Leave the lock of a job in the enter. Test: `TestForcedEnterKeepsTheLockOfAJob`, before and after the deadline.
+- [ ] 2.4 Add the hold to `checkDispatch` in `internal/store/jobstore/rules.go`, the error `job.ErrRestoring` and the wait reason `restore`, with `waitOf` in `pkg/job/service_start.go` and `afterRefusedDispatch` in `pkg/job/reconcile.go`. Removal test: `testDispatchDuringAJobWait`. No denial entry: the job stays queued and shows the reason, as for a busy unit. Check: the round trips of a dispatch do not change.
+- [ ] 2.4a Add the hold to the start of an update and to the lock of a workspace. Removal tests: `testStartUpdateDuringAJobWait` and `testLockWorkspaceDuringAJobWait` on both stores, with a preview, a save and an unlock that pass. Denial entry tests: one for each API. Check: the round trips of both starts do not change, and the e2e suite shows the text that `pulumi up` and `tofu apply` print.
 - [ ] 2.5 Add the audit entries of the design, before and after the swap. Check: after a restore, the audit log names each job that was left.
 - [ ] 2.6 Add `jobWait` and the warnings to the API, the API description and the clients, and the line of the CLI. Check: `make clients-check`, and a CLI test with the exact line.
-- [ ] 2.7 Let `POST /maintenance/enter` with `force` cancel, answer 409, and pass old cancels and unreadable rows. Check: a handler test for each.
 - [ ] 2.8 Add the e2e step: a real launcher applies, a forced restore waits, the tool saves its state, the restore succeeds. Confirmed by: CI.
-- [ ] 2.9 Write the page `docs/guides/backup-restore-upgrade.md`, the wait reason in `docs/reference/jobs-api.md` and the freeze guide. The guide says that a person with `server:restore` and without `job:cancel` cancels jobs with `--force`. It also says that a cancel of a waiting restore keeps the jobs canceled, and that a second start uses these cancels. Usability check: an operator follows the page alone, and the result is in the pull request.
+- [ ] 2.9 Write the page `docs/guides/backup-restore-upgrade.md`, the wait reason in `docs/reference/jobs-api.md` and the freeze guide. The guide says that a person with `server:restore` and without `job:cancel` cancels jobs with `--force`. It also says that a cancel of a waiting restore keeps the jobs canceled, that the operator waits for the state `failed` before the second start, that this start uses these cancels, and when the hold ends in each case. Usability check: an operator follows the page alone, and the result is in the pull request.
 - [ ] 2.10 Add the term **Job wait** to `GLOSSARY.md` with its _Avoid_ line. Check: `make docs-lint`.
 
 ## 3. Skip the wait (its own pull request, right after)

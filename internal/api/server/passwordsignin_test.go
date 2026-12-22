@@ -72,7 +72,7 @@ func newLDAPRouteEnvAt(t *testing.T, url string) ldapRouteEnv {
 		ProviderID: ldapRouteID, URL: url, BindDN: ldaptest.ServiceDN, BaseDN: ldaptest.BaseDN,
 		UserFilter: "(&(objectClass=person)(uid={user}))", UserNameAttribute: "uid", EmailAttribute: "",
 		NameAttribute: "", BindPassword: session.NewPassword(dir.ServicePassword()),
-		Subject:  ldapauth.Subject{Kind: ldapauth.SubjectEntryUUID, Attribute: ""},
+		Subject:  ldapauth.SubjectEntryUUID,
 		Disabled: ldapauth.Disabled{Attribute: "", Values: nil, Mask: 0},
 		Groups: ldapauth.Groups{
 			Source: ldapauth.GroupsOff, BaseDN: "", Filter: "", MemberAttribute: "", MemberOfAttribute: "",
