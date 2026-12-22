@@ -166,7 +166,7 @@ func (s *Service) checkMoveRouting(ctx context.Context, a *Actor, p Profile, fro
 		}
 	}
 
-	changes := RoutingChanges(before, after)
+	changes := RoutingChanges(before, after, s.evaluator.Reads)
 	if len(changes) == 0 {
 		return nil
 	}
