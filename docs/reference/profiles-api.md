@@ -261,6 +261,11 @@ finds the reads in the syntax of the expression. An index that is not a string
 literal, for example `values.db[values.key]`, counts as a read of all of
 `values.db`.
 
+A value that an expression computes from a secret is a secret too. The server
+finds the reads in the syntax of the expression. An index that is not a string
+literal, for example `values.db[values.key]`, counts as a read of all of
+`values.db`.
+
 An open needs `profile:open` only, with no fresh sign-in. A personal token
 opens with no recent sign-in. A job token answers 403. This differs from the
 reveal, which needs a console session with a recent sign-in. An open writes
