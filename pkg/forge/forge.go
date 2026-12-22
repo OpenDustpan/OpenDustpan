@@ -358,9 +358,8 @@ type Reviews interface {
 	// can hide the one of the write-back. So a caller changes nothing when Own is
 	// false. A person can also change the target of the review request of the
 	// write-back, so the caller compares Target, and finds its commit with
-	// FindReviewCommit before it relies on the answer. A takeover of a write-back calls it, because a person can merge
-	// or
-	// close the review
+	// FindReviewCommit before it relies on the answer. A takeover of a
+	// write-back calls it, because a person can merge or close the review
 	// request, and the forge can delete the branch, before the takeover.
 	FindReview(ctx context.Context, repo, branch, target string) (FoundReview, error)
 	// FindReviewCommit returns the commit of the delivery d in the review
@@ -1336,7 +1335,8 @@ type Review struct {
 
 // FoundReview is the answer of FindReview. Own is true when the account of the
 // connection opened the review request. The adapter compares the stable ID of the
-// account.
+// account. A token connection can use the account of a person. Then a review
+// request that this person opens by hand is also an own one.
 type FoundReview struct {
 	Review
 
