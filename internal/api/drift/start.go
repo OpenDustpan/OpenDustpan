@@ -8,19 +8,16 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/admit"
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/refusal"
-	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/drift"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 const (
@@ -119,11 +116,8 @@ func (h *Handler) startCheck(w http.ResponseWriter, r *http.Request, p identity.
 		// Every refusal of the start writes an audit entry, not only the
 		// refusal of the Authorizer: a policy, an agent mode, a freeze, a
 		// limit and a gate refuse the person too.
-		if reason, ok := refusalReason(err); ok {
-			action, object := refusal.StartTarget(err, t.obj)
-			h.guard.Record(ctx, r, p, refusal.Denial{
-				Action: action, Object: object, Reason: reason, ReasonWithin: nil, Window: 0,
-			})
+		if denial, ok := refusal.Start(err, t.obj); ok {
+			h.guard.Record(ctx, r, p, denial)
 		}
 
 		h.writeError(ctx, w, err)
@@ -193,57 +187,10 @@ func checkRequest(r *http.Request, t *target, b *startBody) drift.CheckRequest {
 	return req
 }
 
-// Reasons of the audit entries of the refusals of a start. The entry never
-// holds the text of the error.
-const (
-	reasonPolicyDenied = "policy denied the job"
-	reasonAgentDenied  = "an agent cannot do this"
-	reasonFrozen       = "a change freeze is active"
-	reasonLimit        = "too many open jobs"
-	reasonGate         = "an enforced gate covers the unit"
-	reasonUnsupported  = "the server cannot start this job"
-	// reasonLocation is the reason of the entry of a start whose code location
-	// names a repository that the server refuses.
-	reasonLocation = "the repository of the code location is not valid"
-)
-
-// refusalReason returns the reason for the audit entry of err, and false for
-// an error that is not a refusal of the server: a request that is not valid
-// and a failure of the server write no denial entry.
-func refusalReason(err error) (string, bool) {
-	var gates *job.GateError
-
-	// A denial comes first, as in the answer: an error that also wraps a
-	// specific refusal names the policy, and the entry never names the state of
-	// an object the caller has no right on.
-	switch {
-	case errors.Is(err, identity.ErrDenied):
-		return refusal.ReasonPolicy, true
-	case errors.As(err, &gates):
-		ids := make([]string, 0, len(gates.Gates))
-		for _, g := range gates.Gates {
-			ids = append(ids, g.ID)
-		}
-
-		return reasonGate + ": " + strings.Join(ids, ", "), true
-	case errors.Is(err, job.ErrGateEnforced):
-		return reasonGate, true
-	case errors.Is(err, job.ErrPolicyDenied):
-		return reasonPolicyDenied, true
-	case errors.Is(err, job.ErrAgentDenied):
-		return reasonAgentDenied, true
-	case errors.Is(err, job.ErrFrozen):
-		return reasonFrozen, true
-	case errors.Is(err, job.ErrLimit):
-		return reasonLimit, true
-	case errors.Is(err, runner.ErrPoolRequired):
-		return errcode.RunnerPoolRequired, true
-	case errors.Is(err, job.ErrUnsupported):
-		return reasonUnsupported, true
-	default:
-		return "", false
-	}
-}
+// reasonLocation is the reason of the entry of a start whose code location
+// names a repository that the server refuses. The entry never holds the text of
+// the error.
+const reasonLocation = "the repository of the code location is not valid"
 
 // readStartBody reads and decodes the optional body. An empty body is no body.
 // It refuses a body above maxStartBody bytes, an unknown field, a value that
