@@ -400,6 +400,12 @@ func manualObject(ns *namespace.Namespace, e *inventory.Entry) (identity.Object,
 		}
 
 		if manuallock.Kind(m.Kind) == manuallock.KindCollection {
+			// Defense in depth: the store builds the object from the kind. This
+			// check stays so that a damaged row never reports a unit with no ID.
+			if !obj.IsCollection() {
+				return identity.Object{}, "", fmt.Errorf("%w: collection lock on %q", errUnknownKind, m.Object)
+			}
+
 			return obj, "", nil
 		}
 
@@ -407,7 +413,7 @@ func manualObject(ns *namespace.Namespace, e *inventory.Entry) (identity.Object,
 		// unit of the row, and the reader of a notification refuses a unit with
 		// no ID. This check stays so that the ID of one unit never goes out with
 		// the name of another one.
-		if e.UnitID == "" || !obj.IsUnit() || m.Object != e.Reference() {
+		if e.UnitID == "" || m.Object != e.Reference() {
 			return identity.Object{}, "", fmt.Errorf("%w: manual lock on %q", errOtherUnit, m.Object)
 		}
 
