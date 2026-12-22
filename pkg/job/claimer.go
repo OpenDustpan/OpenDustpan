@@ -424,6 +424,13 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 			reason = "the executor reported that the phase failed"
 		}
 
+		// A stopped tool reports a failure. When a person canceled the job and no
+		// change began, the cancel is what happened, so the job ends canceled. The
+		// operation keeps the message of the executor.
+		if j.State == StateCanceling && !j.ChangeBegan() {
+			ev, delivery = EventRelease, nil
+		}
+
 		return phaseEnd{
 			event: ev, reason: reason, delivery: delivery, entries: nil,
 			operation: OperationEnd{

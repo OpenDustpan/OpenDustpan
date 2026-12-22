@@ -111,6 +111,32 @@ func AfterLostClaim(steps []Step, records []StepRecord, ev Event) (Event, string
 	return ev, ""
 }
 
+// ChangeBegan reports whether a phase of j up to the current one can have changed
+// something: it recorded the begin of a step that changes resources, or it delivers a
+// commit. It reads only the records of the server, and never what an executor says about
+// its end. It fails closed: a record of a step that the job does not have, and a job with
+// no current phase, count as a change.
+func (j *Job) ChangeBegan() bool {
+	if j.Current < 0 || j.Current >= len(j.Phases) {
+		return true
+	}
+
+	for i := range j.Phases[:j.Current+1] {
+		p := &j.Phases[i]
+		if p.Kind == PhaseDeliver {
+			return true
+		}
+
+		for k := range p.Steps {
+			if s, ok := stepNamed(j.Spec.Steps, p.Steps[k].Name); !ok || s.ChangesResources {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
 // stepNamed returns the step called name, and false when steps has none.
 func stepNamed(steps []Step, name string) (*Step, bool) {
 	i := slices.IndexFunc(steps, func(s Step) bool { return s.Name == name })

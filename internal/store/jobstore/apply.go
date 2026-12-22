@@ -283,6 +283,7 @@ func loadJob(ctx context.Context, tx Tx, id job.ID, ns namespace.Name) (job.Job,
 // the reason of next after the event of c moved the job from the version prev
 // to state to. updated is the update time of the write.
 func settle(next *job.Job, to job.State, c *job.Change, prev int64, updated time.Time) {
+	from := next.State
 	next.State, next.Version, next.UpdatedAt = to, prev+1, updated
 
 	next.Wait = job.WaitNone
@@ -290,9 +291,7 @@ func settle(next *job.Job, to job.State, c *job.Change, prev int64, updated time
 		next.Wait = c.Wait
 	}
 
-	// A terminal state records why the job ended, and a replan records why the
-	// job plans again while it stays queued.
-	if to.Terminal() || c.Event == job.EventReplan {
+	if job.SetsReason(from, to, c.Event) {
 		next.Reason = c.Reason
 	}
 }

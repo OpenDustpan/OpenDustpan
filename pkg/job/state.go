@@ -254,6 +254,22 @@ var transitions = map[State]map[Event]State{
 	},
 }
 
+// SetsReason reports whether the change from the state from to the state to with the event
+// ev writes its reason to the job. A terminal state records why the job ended, and a
+// replan records why the job plans again while it stays queued. A cancel of a running job
+// records who canceled it. A job that then ends canceled keeps this reason: a later event
+// does not know the person.
+func SetsReason(from, to State, ev Event) bool {
+	switch {
+	case from == StateCanceling:
+		return to.Terminal() && to != StateCanceled
+	case to == StateCanceling:
+		return true
+	default:
+		return to.Terminal() || ev == EventReplan
+	}
+}
+
 // Next returns the state of a job in the state from after the event ev. It returns an error
 // that wraps ErrFinished for any event on a terminal state, and ErrTransition
 // for an event that from does not allow.

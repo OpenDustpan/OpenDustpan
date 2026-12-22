@@ -720,6 +720,7 @@ func (m *memDB) CancelDamaged(_ context.Context, id job.ID, fence namespace.Fenc
 // settle sets the state, the version, the wait reason and the reason of next
 // after the event of c moved the job from the version prev to state to.
 func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Time) {
+	from := next.State
 	next.State, next.Version, next.UpdatedAt = to, prev+1, now
 
 	next.Wait = job.WaitNone
@@ -727,9 +728,7 @@ func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Tim
 		next.Wait = c.Wait
 	}
 
-	// A terminal state records why the job ended, and a replan records why the
-	// job plans again while it stays queued.
-	if to.Terminal() || c.Event == job.EventReplan {
+	if job.SetsReason(from, to, c.Event) {
 		next.Reason = c.Reason
 	}
 }
