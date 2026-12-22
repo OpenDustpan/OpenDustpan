@@ -281,9 +281,8 @@ calls. The limits of one connection (10 starts and 8 reads in a minute) keep one
 connection below the budget. Several namespaces together can still use it up.
 A start or a read then answers 503 with the code `git-host.app-budget-spent`. The
 message names the limit and gives the wait, at most 60 seconds. A delivery waits
-and tries again, at most 5 times. A namespace cannot leave the shared budget in this
-release,
-because the installation has one app.
+and tries again, at most 5 times. A namespace cannot leave the shared budget in
+this release, because the installation has one app.
 
 When one namespace uses the budget, the other namespaces wait too. A refused
 check writes a warning to the server log with the namespace, the connection
