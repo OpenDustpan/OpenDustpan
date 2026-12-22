@@ -28,6 +28,10 @@ const sinkChatMarker = "e2e-chat-token-4711"
 
 var errSinkAnswer = errors.New("the sink answer is not the expected one")
 
+// sinkKeyField is the field with the value of a signing key. Only the answer
+// that makes a key has it. The field signingKeys lists IDs and is no secret.
+const sinkKeyField = `"signingKey":`
+
 var sinkKeyPattern = regexp.MustCompile(`"signingKey":"([0-9a-f]{64})"`)
 
 // sinkDoc is the part of a sink answer that the steps read.
@@ -209,10 +213,10 @@ func sinkReadSteps(t *testing.T, env *e2e.Env, hook, chat sinkDoc, key string) {
 				return fmt.Errorf("%w: both sinks are not in %s", errSinkAnswer, body)
 			}
 
-			return sinkNeverContains(sinkChatMarker, key, "signingKey", "/dustpan", "token=")(body)
+			return sinkNeverContains(sinkChatMarker, key, sinkKeyField, "/dustpan", "token=")(body)
 		}))
 	sinkStep(t, env, sinkCase("read the webhook", http.MethodGet, sinksBase+"/"+hook.ID, http.StatusOK).
-		checking(sinkNeverContains(sinkChatMarker, key, "signingKey", "/dustpan", "token=")))
+		checking(sinkNeverContains(sinkChatMarker, key, sinkKeyField, "/dustpan", "token=")))
 	sinkStep(t, env, sinkCase("read the chat sink", http.MethodGet, sinksBase+"/"+chat.ID, http.StatusOK).
 		checking(sinkNeverContains(sinkChatMarker, "/services/")))
 	sinkStep(t, env, sinkCase("rename the webhook", http.MethodPut, sinksBase+"/"+hook.ID, http.StatusOK).
@@ -222,7 +226,7 @@ func sinkReadSteps(t *testing.T, env *e2e.Env, hook, chat sinkDoc, key string) {
 	sinkStep(t, env, sinkCase("set a new URL of the webhook", http.MethodPut, sinksBase+"/"+hook.ID, http.StatusOK).
 		withBody(`{"version":2,"name":"Operations team","target":"https://hooks.example.invalid/second/`+
 			sinkChatMarker+`"}`).
-		checking(sinkNeverContains(sinkChatMarker, "/second", key, "signingKey")))
+		checking(sinkNeverContains(sinkChatMarker, "/second", key, sinkKeyField)))
 }
 
 // sinkHasError checks that the answer is an error with this errorCode and this
