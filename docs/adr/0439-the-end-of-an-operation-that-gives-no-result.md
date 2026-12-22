@@ -6,6 +6,14 @@ Changes:
 
 - Changes ADR 416 decision 3: a job with a signed result and incomplete logs keeps its result. The decision also gets the outcome of a changing command with no result, and the wait for the end of the pod.
 - Changes ADR 134 decision 9: one grace, a setting of the runner pool, replaces the values of 10 minutes and 10 seconds.
+- Changes ADR 131 decision 9: the grace of the runner pool replaces the values of 10 minutes and 10 seconds.
+- Changes ADR 101 decision 13: the grace of the runner pool replaces the values of 10 minutes and 10 seconds.
+- Changes ADR 133 decision 11: after the lease of the claim, the job session can still send one signed finish until the stored deadline.
+- Changes ADR 100 decision 7: a job of a changing command with no result ends with the outcome unknown.
+- Changes ADR 100 decision 9: after a recorded changing start with no result, the outcome is unknown and not failed.
+- Changes ADR 100 decision 14: `job.reconcile` gives the outcome unknown in the same case.
+- Changes ADR 28 decision 6: the release of an unknown outcome through the cancel route needs `unit:write-forced`.
+- Changes ADR 20 decision 2: a person with the right to update the stack may not release an unknown outcome.
 - Extends ADR 136 decision 6: the coordinator names the UID of the Job when it deletes the Job.
 
 ## Context
@@ -64,8 +72,11 @@ the tag "(lead)" is an answer of the lead of 21 December 2026.
     state under its own lock and release that lock, until the process ends or
     the grace of decision 9 ends (lead: the owner named 5 minutes, which is the
     default of that grace).
-13. **A transient error (owner, 21 December 2026).** An error of the contact with
-    the cluster never causes a revocation.
+    This replaces the earlier text of the owner of the same day, which revoked
+    the token at once at a cancel.
+13. **The revocation (owner, 21 December 2026).** The server revokes the job
+    token and the credentials of the step at once when it confirms that the pod
+    ended. An error of the contact with the cluster never causes a revocation.
 14. **An expired lease (lead).** The refusal of a token whose lease expired is not
     a revocation of decision 13, and it stays.
 15. **The alert (owner, 19 December 2026).** The server sends a separate event
@@ -74,7 +85,9 @@ the tag "(lead)" is an answer of the lead of 21 December 2026.
 16. **A result after the lease (lead).** The server accepts the signed result
     until the deadline of decision 6, if the result belongs to the claim that
     started the step and no other runner took the claim. The state lock stays
-    held until the result arrives or a person releases it.
+    held until the result arrives or a person releases it. Only the finish
+    accepts a session after its lease. Each other request of that session still
+    gets `claim-lost`. A force-unlock ends the acceptance of a late result.
 17. **Who releases the lock (lead).** The release of the lock of an unknown
     outcome needs `unit:write-forced`, for OpenTofu and for Pulumi. The cancel
     of a Pulumi update that runs normally keeps `unit:write`.

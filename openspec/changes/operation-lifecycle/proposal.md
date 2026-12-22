@@ -22,7 +22,7 @@ from a lost connection, and he must never repeat a change by accident.
 
 ## What changes
 
-Extend the evidence available from runner.Cluster.JobEnded. Construct a private completion record only for the bound claim and pod after log closure, result and termination agree. Separate helper health from tool status. Store a changing start before permission to execute. Reconcile from durable records after a restart. Accept a result message only when it is authenticated for the bound claim and pod UID, and only once.
+Extend the evidence available from runner.Cluster.JobEnded. Construct a private completion record only for the bound claim and pod, from an authenticated result that no termination evidence contradicts. The record keeps the state of the logs and of the evidence, and incomplete logs do not change the outcome. Separate helper health from tool status. Store a changing start before permission to execute. Reconcile from durable records after a restart. Accept a result message only when it is authenticated for the bound claim and pod UID, and only once.
 
 ## Owner decisions on #4843
 
@@ -72,9 +72,13 @@ the decision record for a refusal. Keep secret values out of the result.
   fills a pod template of the team", "delete on Jobs, get on pods", "It needs no
   other permission." and "When the heartbeat answer lists a claim as lost, the
   coordinator deletes its Job in the foreground." Changed by: ADR 139, ADR 305, ADR 416 changes decisions 2 and 5, ADR 439 extends decision 6. Current rule: this ADR, with ADR 139, 305, 416, 439.
-- ADR 134 decision 9 (owner): "After the grace period, 10 minutes for a step that changes resources and 10 seconds for any other step, it sends `SIGKILL` to the group." Changed by: ADR 414 extends decision 9, ADR 439 changes decision 9. Current rule: this ADR, with ADR 414 and 439.
+- ADR 134 decision 9 (owner): "After the grace period, 10 minutes for a step that changes resources and 10 seconds for any other step, it sends `SIGKILL` to the group." Changed by: ADR 199, ADR 330, ADR 414 extends decision 9, ADR 416, ADR 439 changes decision 9. Current rule: this ADR, with ADR 199, 330, 414, 416 and 439.
 - ADR 239 decision 1 (untagged): "A force-unlock needs `unit:write-forced` on the workspace unit, on the TFE-compatible API and on the http backend." Changed by: none. Current rule: this ADR.
-- ADR 100 decision 9 (untagged): "A takeover never repeats a change". Changed by: no item of the list names decision 9 (`awk '/^Changed by:/,/^## /' docs/adr/0100-*.md | grep "decision 9"` gives no output); ADR 125, 130, 145, 286 and 314 change ADR 100 with no decision number, and none of them is about a takeover. Current rule: this ADR, with ADR 110, 125, 128, 130, 135, 139, 144, 145, 148, 190, 213, 258, 263, 286, 299, 304, 314, 353, 386. It stays in force under ADR 416.
+- ADR 100 decision 9 (untagged): "A takeover never repeats a change". Decision 7 lists the end states of a job, and decision 14 gives the rule of `job.reconcile`. Changed by: ADR 439 changes decisions 7, 9 and 14: the outcome is unknown and not failed. Current rule: this ADR, with ADR 439. The rule that a change is never repeated stays.
+- ADR 131 decision 9 (owner): "The grace period is 10 minutes for a step that changes resources and 10 seconds for other steps". Changed by: ADR 439 changes decision 9. Current rule: this ADR, with ADR 439.
+- ADR 101 decision 13 (untagged): "The grace period is 10 minutes for a step that changes resources, and 10 seconds for other steps." Changed by: ADR 439 changes decision 13. Current rule: this ADR, with ADR 439.
+- ADR 133 decision 11 (owner): "The session lives as long as the claim." Changed by: ADR 439 changes decision 11: one signed finish until the stored deadline. Current rule: this ADR, with ADR 439.
+- ADR 28 decision 6 and ADR 20 decision 2 (untagged): the cancel route needs `unit:write`. Changed by: ADR 439 changes both for an unknown outcome. Current rule: these ADRs, with ADR 439.
 
 ## Independent review
 
@@ -101,6 +105,6 @@ none
 
 ## Out of scope
 
-Another change builds the refusal of new steps and new credentials at a cancel,
-and the limit of the job token after it (ADR 439 decision 12). This change keeps
+The session that owns the cancel builds the refusal of new steps and new credentials at a cancel,
+and the limit of the job token after it (ADR 439 decision 12), under issue #4843. This change keeps
 the scenario "Cancellation refused" and the deletion of the Job.

@@ -76,8 +76,20 @@ a recorded start. The wait starts when the lease of the claim expires. Store
 the deadline on the job, so a restart or a takeover does not move it. Refuse a
 log or a state write that arrives after the lease expired. Accept the signed
 result until the deadline, if it belongs to the claim that started the step and
-no other runner took the claim. Decide the result and the takeover in one
-transaction, so only one of them wins. The state lock stays held.
+no other runner took the claim. Only the finish path accepts the expired
+session. Each other path still answers `claim-lost`. Decide the result, the
+takeover and the force-unlock in one transaction, so only one of them wins. A
+force-unlock ends the acceptance of a late result, and a late result releases
+only the lock of its own claim. The state lock stays held until the result
+arrives or a person releases it, also after the deadline.
+
+If the server refused a state write of the claim after the lease, a late result
+does not release the lock. The change can be complete while the stored state is
+old. The outcome stays unknown, and the page shows the reason "a state write was
+refused".
+
+The job of an unknown outcome ended, so it does not hold the unit. The state lock
+stops the next run.
 
 For an unknown outcome, keep the state lock and prohibit replay. Show the evidence
 present and missing in the jobs API and on the job page. Send a distinct
@@ -98,8 +110,10 @@ denied, the claim, the pod UID and the reason.
    `completionRecord` makes one. It takes the bound claim, the bound pod UID,
    the authenticated result, the termination evidence and the state of the
    logs (closed or incomplete). It refuses when the result is missing or when
-   the evidence disagrees with the result. Incomplete logs do not refuse: the
-   record keeps that state, and the API shows it.
+   the evidence disagrees with the result. Incomplete logs do not refuse, and
+   missing termination evidence does not refuse: the fence ended at the signed
+   result. The record keeps both states, and the API shows them. The environment
+   is not released before the evidence arrives.
 2. **The result message.** The server accepts a result only when it is
    authenticated for the bound claim and the bound pod UID, and only once. A
    forged message, a replayed message, or a result for another claim or

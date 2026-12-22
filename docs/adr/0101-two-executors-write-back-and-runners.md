@@ -16,6 +16,7 @@ Changed by:
 - ADR 164 extends decisions 7, 10, 14 and 15: pool purpose, sweep claims,
   credential flag rule and argument masks.
 - ADR 300 changes decision 1: a job with no profile is valid. It runs with no cloud credentials.
+- ADR 439 changes decision 13: the grace of the runner pool replaces the values of 10 minutes and 10 seconds.
 
 ## Context
 

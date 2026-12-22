@@ -11,6 +11,7 @@ Changed by:
 - ADR 43 changes decision 5: the journaling part of milestone 1 checkpoints.
 - ADR 151 changes: the stored event bodies are sealed with the item key.
 - ADR 213 extends: a manual lock blocks the start of an update.
+- ADR 439 changes decision 2: a person with the right to update the stack may not release an unknown outcome.
 
 ## Context
 

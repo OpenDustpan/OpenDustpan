@@ -61,6 +61,9 @@ which step can use this identity.
 
 ## Consequences
 
+- A person with `profile:write` changes the commands of each unit that selects
+  that profile, also without `unit:define-steps` on those units. The unit gave
+  that right when a person with `unit:define-steps` selected the profile.
 - A person who can write to an unprotected pinned branch can change the image
   and the commands of the next plan and of its apply. The API shows this state,
   and the unit can require a protected branch.

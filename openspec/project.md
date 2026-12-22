@@ -109,10 +109,11 @@ touch, and the plan must list it.
    gives the quoted decision lines. "Open questions: none" lists the questions
    that were considered and why each one is answered. A claim without proof
    counts as unchecked, and the gate refuses it.
-6. **An adversarial second pass.** Before the gate, a model from a provider
-   other than the author's gets one task: list the open questions, failure
+6. **An independent second pass.** Before the gate, a reviewer that did not
+   write the change gets one task: list the open questions, failure
    modes and missing scenarios that the change does not cover. Each answer goes
-   into the proposal, either answered or as an open question.
+   into the proposal, either answered or as an open question. The reviewer can
+   be a model of the same provider (owner, 21 December 2026).
 7. **Delight, for an infrastructure engineer.** The tool is predictable and
    fast, and it gets out of the way:
    - it works the first time from the docs page;

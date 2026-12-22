@@ -87,7 +87,12 @@ The system SHALL report an unknown outcome, keep the state lock and prevent repl
 #### Scenario: Result after the lease
 
 - **WHEN** the lease expired and the signed result of the claim that started the step arrives before the stored deadline
-- **THEN** the system must accept the result only if no other runner took the claim
+- **THEN** the system must accept the result only if no other runner took the claim and no person released the lock, and must refuse each other result with an audit entry with the outcome denied
+
+#### Scenario: Refused state write before a late result
+
+- **WHEN** the system refused a state write of the claim after the lease and then the signed result arrives before the stored deadline
+- **THEN** the system must keep the outcome unknown, keep the state lock and write an audit entry with the outcome denied
 
 #### Scenario: Plan on a lost node
 
@@ -114,12 +119,12 @@ The system SHALL store the deadline of the wait on the job, 15 minutes after the
 
 #### Scenario: Late message
 
-- **WHEN** a log or a state write arrives after the lease of the claim expired
+- **WHEN** a log or a state write arrives after the lease of the claim expired, or a result arrives after the stored deadline
 - **THEN** the system must refuse it, change nothing and write an audit entry with the outcome denied
 
 ### Requirement: Revocation at the end
 
-The system SHALL revoke the job token and the step credentials only on evidence that the pod ended.
+The system SHALL revoke the job token and the step credentials on evidence that the pod ended, and never because of an error of the contact with the cluster.
 
 #### Scenario: Pod ended
 
