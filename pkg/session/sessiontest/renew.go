@@ -84,6 +84,12 @@ func testRenewRefusals(t *testing.T, s Store) {
 	mustPerson(t, s, "prn-2")
 	mustSession(t, s, newSession("ses-2", "prn-2", at(5)), digest(5))
 
+	// prn-2 has the generation of the renewals, so only the owner of the
+	// session can refuse one of them for prn-2.
+	if _, err := s.BumpGeneration(ctx, "prn-2", session.BumpPassword, 1, bumpEntry("prn-2", at(6))); err != nil {
+		t.Fatalf("bump prn-2: %v", err)
+	}
+
 	cases := []struct {
 		want  error
 		name  string

@@ -42,7 +42,7 @@ const (
 	SignInSSO SignInMethod = "sso"
 	// SignInNoStep is a start of a session with no step of this sign-in: a
 	// dev sign-in, an SSO sign-in whose provider gave no time, or the
-	// renewal of a session after a password change.
+	// renewal of a session after a change of a credential.
 	SignInNoStep SignInMethod = "none"
 )
 
