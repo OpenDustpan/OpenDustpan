@@ -12,8 +12,10 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher/session"
@@ -112,7 +114,7 @@ func TestOnlyAHeartbeatEndsARotation(t *testing.T) {
 		next := testKey(t)
 		keys := &noStore{calls: 0}
 		l, tr := scriptLoop(t, next, keys, http.StatusUnauthorized, second, http.StatusUnauthorized)
-		current := slices.Clone(l.keys.key())
+		current := slices.Clone(l.keys.key().key)
 
 		if _, err := l.post(t.Context(), protocol.PathPoll, nil); err != nil {
 			t.Fatalf("post = %v, want nil", err)
@@ -133,7 +135,7 @@ func TestOnlyAHeartbeatEndsARotation(t *testing.T) {
 			want = next
 		}
 
-		if !l.keys.key().Equal(want) {
+		if !l.keys.key().key.Equal(want) {
 			t.Errorf("second answer %d: the wrong key signs the next request", second)
 		}
 	}
@@ -170,7 +172,7 @@ func TestCheckKeysNeedsTheNextKeyAsSigner(t *testing.T) {
 	keys := &noStore{calls: 0}
 	next := testKey(t)
 	l, tr := scriptLoop(t, next, keys)
-	current := l.keys.key()
+	current := l.keys.key().key
 	hr := protocol.HeartbeatResponse{Cancel: nil, Lost: nil, RotateKey: false, Draining: false}
 
 	l.checkKeys(t.Context(), hr, current)
@@ -194,40 +196,254 @@ func TestCheckKeysNeedsTheNextKeyAsSigner(t *testing.T) {
 	}
 }
 
-// slowStore waits for the end of the context of each call.
-type slowStore struct{ deadlines int }
-
-func (s *slowStore) SaveNext(ctx context.Context, _ ed25519.PrivateKey) error { return s.wait(ctx) }
-
-func (s *slowStore) Promote(ctx context.Context, _ ed25519.PrivateKey) error { return s.wait(ctx) }
-
-func (s *slowStore) wait(ctx context.Context) error {
-	if _, ok := ctx.Deadline(); ok {
-		s.deadlines++
-	}
-
-	return errNoSave
+// stuckStore ignores its context until open is closed, as a write to a disk that
+// hangs.
+type stuckStore struct {
+	open  chan struct{}
+	calls atomic.Int64
 }
 
-// TestStoreCallsHaveADeadline checks that each call of the store has one, so
-// that a store that hangs does not stop the heartbeats for ever.
+func (s *stuckStore) SaveNext(context.Context, ed25519.PrivateKey) error { return s.wait() }
+
+func (s *stuckStore) Promote(context.Context, ed25519.PrivateKey) error { return s.wait() }
+
+func (s *stuckStore) wait() error {
+	s.calls.Add(1)
+
+	<-s.open
+
+	return nil
+}
+
+// TestAStuckStoreDoesNotStopTheHeartbeats checks that the loop waits a short time
+// for a store that ignores its context, and starts no other call before the late
+// one ended.
 //
-// Removal test: give the context of the loop to the store.
-func TestStoreCallsHaveADeadline(t *testing.T) {
+// Removal test: call the store in the goroutine of the heartbeats, remove
+// storeTimeout, or remove storeFree.
+func TestAStuckStoreDoesNotStopTheHeartbeats(t *testing.T) {
 	t.Parallel()
 
-	store := &slowStore{deadlines: 0}
-	next := testKey(t)
 	hr := protocol.HeartbeatResponse{Cancel: nil, Lost: nil, RotateKey: true, Draining: false}
 
-	pending, _ := scriptLoop(t, next, store)
-	pending.checkKeys(t.Context(), hr, next)
+	for name, next := range map[string]ed25519.PrivateKey{"SaveNext": nil, "Promote": testKey(t)} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	fresh, _ := scriptLoop(t, nil, store)
-	fresh.checkKeys(t.Context(), hr, fresh.keys.key())
+			synctest.Test(t, func(t *testing.T) { heartbeatsWithAStuckStore(t, hr, next) })
+		})
+	}
+}
 
-	if store.deadlines != 2 {
-		t.Fatalf("%d calls with a deadline, want 2", store.deadlines)
+func heartbeatsWithAStuckStore(t *testing.T, hr protocol.HeartbeatResponse, next ed25519.PrivateKey) {
+	t.Helper()
+
+	store := &stuckStore{open: make(chan struct{}), calls: atomic.Int64{}}
+	l, tr := scriptLoop(t, next, store, http.StatusNoContent)
+
+	signedBy := next
+	if next == nil {
+		signedBy = l.keys.key().key
+	}
+
+	start := time.Now()
+
+	for range 3 {
+		l.checkKeys(t.Context(), hr, signedBy)
+	}
+
+	if took := time.Since(start); took > 10*time.Second || store.calls.Load() != 1 || len(tr.calls) != 0 {
+		t.Errorf("%v, %d calls and %d requests; want 10s at most, 1 call and no request",
+			took, store.calls.Load(), len(tr.calls))
+	}
+
+	close(store.open)
+	synctest.Wait()
+
+	l.checkKeys(t.Context(), hr, signedBy)
+
+	if store.calls.Load() != 2 {
+		t.Error("the loop did not call the store again after the late call ended")
+	}
+}
+
+// TestAStopWaitsForTheStore checks that a stop of the loop does not leave a write
+// of the key store behind: a new start would read the keys before it.
+//
+// Removal test: end the wait of callStore at the end of its context.
+func TestAStopWaitsForTheStore(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		store := &stuckStore{open: make(chan struct{}), calls: atomic.Int64{}}
+		l, _ := scriptLoop(t, nil, store)
+		ctx, cancel := context.WithCancel(t.Context())
+		start := time.Now()
+
+		time.AfterFunc(time.Second, cancel)
+		time.AfterFunc(2*time.Second, func() { close(store.open) })
+
+		if _, err := l.newKey(ctx); err != nil || time.Since(start) != 2*time.Second {
+			t.Fatalf("newKey = %v after %v, want nil after 2s", err, time.Since(start))
+		}
+	})
+}
+
+// hangingTransport gives no answer before the end of the context.
+type hangingTransport struct{}
+
+func (hangingTransport) Do(ctx context.Context, _ *session.Request) (*Answer, error) {
+	<-ctx.Done()
+
+	return nil, fmt.Errorf("the server: %w", ctx.Err())
+}
+
+// TestAStuckRotationHasADeadline checks that a rotation with no answer holds the
+// other requests for a short time only, and that the loop sends it again.
+//
+// Removal test: remove rotateTimeout, or do not report its end as ErrUnavailable.
+func TestAStuckRotationHasADeadline(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		l, _ := scriptLoop(t, testKey(t), &noStore{calls: 0})
+		l.cfg.Transport = hangingTransport{}
+		start := time.Now()
+
+		l.repeatRotation(t.Context())
+
+		if took := time.Since(start); took > 10*time.Second || !l.keys.state().repeat {
+			t.Fatalf("the rotation took %v, repeat = %t; want 10s at most and a repeat", took, l.keys.state().repeat)
+		}
+	})
+}
+
+// TestAnOldRefusalGetsTheCurrentKey checks a request with the next key that the
+// server refused before it had that key, when the rotation ended before the
+// answer came. The refusal says nothing about the current key.
+//
+// Removal test: remove the check of ended from other.
+func TestAnOldRefusalGetsTheCurrentKey(t *testing.T) {
+	t.Parallel()
+
+	next := testKey(t)
+	l, tr := scriptLoop(t, next, &noStore{calls: 0}, http.StatusUnauthorized, http.StatusNoContent)
+	l.keys.prefer(next)
+
+	l.cfg.Transport = transportFunc(func(ctx context.Context, req *session.Request) (*Answer, error) {
+		if len(tr.calls) == 0 {
+			l.keys.promoted(next)
+		}
+
+		return tr.Do(ctx, req)
+	})
+
+	resp, by, err := l.postSigned(t.Context(), protocol.PathPoll, nil)
+	if err != nil || resp.Status != http.StatusNoContent || !by.Equal(next) || len(tr.calls) != 2 {
+		t.Fatalf(
+			"answer %d after %d requests, %v; want 204 after 2 with the current key",
+			resp.Status,
+			len(tr.calls),
+			err,
+		)
+	}
+
+	// With no open rotation, a refused key gets no other try.
+	tr.statuses = append(tr.statuses, http.StatusUnauthorized)
+
+	resp, _, err = l.postSigned(t.Context(), protocol.PathPoll, nil)
+	if err != nil || resp.Status != http.StatusUnauthorized || len(tr.calls) != 3 {
+		t.Fatalf("answer %d after %d requests, %v; want one refusal", resp.Status, len(tr.calls)-2, err)
+	}
+}
+
+type transportFunc func(ctx context.Context, req *session.Request) (*Answer, error)
+
+func (f transportFunc) Do(ctx context.Context, req *session.Request) (*Answer, error) {
+	return f(ctx, req)
+}
+
+// wipeStore clears each key that it gets, and fails with an error that holds it.
+type wipeStore struct{ err bool }
+
+func (s wipeStore) SaveNext(_ context.Context, key ed25519.PrivateKey) error { return s.wipe(key) }
+
+func (s wipeStore) Promote(_ context.Context, key ed25519.PrivateKey) error { return s.wipe(key) }
+
+func (s wipeStore) wipe(key ed25519.PrivateKey) error {
+	text := fmt.Sprintf("SECRET %x", []byte(key))
+
+	clear(key)
+
+	if s.err {
+		return fmt.Errorf("%s: %w", text, errNoSave)
+	}
+
+	return nil
+}
+
+// TestStoreGetsACopyOfTheKey checks that a store that clears its argument does
+// not clear the key of the loop.
+//
+// Removal test: give the key of the ring to the store.
+func TestStoreGetsACopyOfTheKey(t *testing.T) {
+	t.Parallel()
+
+	hr := protocol.HeartbeatResponse{Cancel: nil, Lost: nil, RotateKey: true, Draining: false}
+	l, _ := scriptLoop(t, nil, wipeStore{err: false}, http.StatusNoContent)
+
+	l.checkKeys(t.Context(), hr, l.keys.key().key)
+
+	next := l.keys.state().next
+	if !wholeKey(next) {
+		t.Fatal("SaveNext cleared the next key of the loop")
+	}
+
+	l.checkKeys(t.Context(), hr, next)
+
+	if s := l.keys.state(); s.next != nil || !wholeKey(s.current) {
+		t.Fatal("Promote cleared the current key of the loop")
+	}
+}
+
+// TestRotationLogsNoStoreText checks the log records of both failed calls.
+//
+// Removal test: log the error with errorAttr in promote or in checkKeys.
+func TestRotationLogsNoStoreText(t *testing.T) {
+	t.Parallel()
+
+	hr := protocol.HeartbeatResponse{Cancel: nil, Lost: nil, RotateKey: true, Draining: false}
+
+	for name, next := range map[string]ed25519.PrivateKey{"SaveNext": nil, "Promote": testKey(t)} {
+		var out strings.Builder
+
+		l, _ := scriptLoop(t, next, wipeStore{err: true})
+		l.log = slog.New(slog.NewTextHandler(&out, nil))
+
+		signedBy := next
+		if next == nil {
+			signedBy = l.keys.key().key
+		}
+
+		l.checkKeys(t.Context(), hr, signedBy)
+
+		if got := out.String(); strings.Contains(got, "SECRET") || !strings.Contains(got, "*errors.errorString") {
+			t.Errorf("%s: log = %q, want the type of the error only", name, got)
+		}
+	}
+}
+
+// TestRingTakesTheSameKeyOnce checks the keys that a store gives after a crash in
+// Promote.
+//
+// Removal test: remove the comparison of the keys from newKeyRing.
+func TestRingTakesTheSameKeyOnce(t *testing.T) {
+	t.Parallel()
+
+	key := testKey(t)
+
+	if s := newKeyRing(key, key).state(); s.next != nil || s.repeat {
+		t.Fatal("the same key opened a rotation")
 	}
 }
 
@@ -241,7 +457,7 @@ func TestStoreErrorHidesTheText(t *testing.T) {
 	err := fmt.Errorf("write SECRET: %w", &fs.PathError{Op: "write", Path: "SECRET", Err: syscall.ENOSPC})
 
 	got := storeError(err).Value.String()
-	if strings.Contains(got, "SECRET") || !strings.Contains(got, syscall.ENOSPC.Error()) {
+	if strings.Contains(got, "SECRET") || !strings.Contains(got, "syscall.Errno: "+syscall.ENOSPC.Error()) {
 		t.Fatalf("storeError = %q, want the system error only", got)
 	}
 }

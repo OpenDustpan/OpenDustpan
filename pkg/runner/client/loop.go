@@ -263,6 +263,8 @@ type Loop struct {
 	cfg  Config
 	log  *slog.Logger
 	keys *keyRing
+	// storeFree holds one value while a call of the key store runs.
+	storeFree chan struct{}
 
 	mu       sync.Mutex
 	current  string
@@ -308,7 +310,7 @@ func New(cfg Config) (*Loop, error) {
 	}
 
 	return &Loop{
-		cfg: cfg, log: log, keys: newKeyRing(cfg.Key, cfg.NextKey),
+		cfg: cfg, log: log, keys: newKeyRing(cfg.Key, cfg.NextKey), storeFree: make(chan struct{}, 1),
 		mu: sync.Mutex{}, current: "", stopWork: nil, draining: false,
 	}, nil
 }
@@ -600,8 +602,8 @@ func (l *Loop) postSigned(
 		return session.Response{Status: 0, Body: nil, RetryAfter: 0}, nil, err
 	}
 
-	key := l.keys.key()
-	resp, err := l.postWith(ctx, key, path, raw)
+	by := l.keys.key()
+	resp, err := l.postWith(ctx, by.key, path, raw)
 
 	// The third try is for a rotation that the server stores between the first
 	// try with the new key and the second try with the old one.
@@ -610,20 +612,20 @@ func (l *Loop) postSigned(
 			break
 		}
 
-		other := l.keys.other(key)
-		if other == nil {
+		other, ok := l.keys.other(by)
+		if !ok {
 			break
 		}
 
-		key = other
+		by = other
 
-		resp, err = l.postWith(ctx, key, path, raw)
+		resp, err = l.postWith(ctx, by.key, path, raw)
 		if err == nil && (resp.Status == statusNoContent || answerError(resp) == nil) {
-			l.keys.prefer(key)
+			l.keys.prefer(by.key)
 		}
 	}
 
-	return resp, key, err
+	return resp, by.key, err
 }
 
 // encodeBody returns the JSON of the body of a request to path, or nil for no

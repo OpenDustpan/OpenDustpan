@@ -34,10 +34,16 @@ Only the goroutine of the heartbeats changes the two keys. So no other request c
 | A refused or lost rotation keeps the old key | `TestLoopKeepsBothKeysAfterARefusal`, `TestLoopRotationSurvivesALostWrite` |
 | At most two keys at a time | `checkOneRotation` in each rotation test |
 | Only a refused proof is sent again | `TestPostRepeatsOnlyABadProof` |
-| No private key in the log | `checkOneRotation`, `TestStoreErrorHidesTheText` |
-| Each call of the store has a deadline | `TestStoreCallsHaveADeadline` |
+| No private key in the log | `checkOneRotation`, `TestStoreErrorHidesTheText`, `TestRotationLogsNoStoreText` |
+| A store or a rotation that hangs does not stop the heartbeats | `TestAStuckStoreDoesNotStopTheHeartbeats`, `TestAStuckRotationHasADeadline` |
+| A stop of the loop leaves no write behind | `TestAStopWaitsForTheStore` |
+| A refusal from before the end of the rotation gets the current key | `TestAnOldRefusalGetsTheCurrentKey` |
 | A damaged key signs nothing, and a next key needs a key store | `TestNewDropsADamagedNextKey`, `TestLoopRefusesANextKey` |
 
 The key store of the program protects the file of the keys. This change does not make a store. No program of this repository uses the loop with a key store yet: the runner program does this in its own change.
 
-Limit: the loop cannot see that a program swapped the two keys. It would then rotate back to the old key. The documentation of `Config` says so.
+Limits:
+
+- The loop trusts its server. A false server that accepts a rotation and then a heartbeat makes the loop drop its good key. The runner must then join again.
+- A server whose database goes back to a time before the rotation does not have the new key, and the store does not have the old one. The runner must then join again.
+- The loop cannot see that a program swapped the two keys. It would then rotate back to the old key. The documentation of `Config` says so.

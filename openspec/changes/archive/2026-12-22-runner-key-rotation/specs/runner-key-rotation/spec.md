@@ -18,7 +18,7 @@ The runner loop SHALL send a rotation with a new key when a heartbeat answer has
 - **THEN** the loop sends no rotation and writes a warning to the log
 
 ### Requirement: An interrupted rotation keeps the runner
-The runner loop SHALL keep the old key until a heartbeat with the new key succeeds and the store has the new key as the current key. No other answer SHALL end a rotation. The loop SHALL hold at most two keys. It SHALL repeat a rotation with no known result with the same new key. While a rotation is open and the server refuses the proof of one key, the loop SHALL send the request again with the other key, at most two times.
+The runner loop SHALL keep the old key until a heartbeat with the new key succeeds and the store has the new key as the current key. No other answer SHALL end a rotation. The loop SHALL hold at most two keys. It SHALL repeat a rotation with no known result with the same new key. While a rotation is open and the server refuses the proof of one key, the loop SHALL send the request again with the other key, at most two times. When a refusal comes after the rotation ended, the loop SHALL send the request again with the current key.
 
 #### Scenario: A lost answer
 - **WHEN** the server replaced the key and its answer did not arrive
@@ -37,7 +37,7 @@ The runner loop SHALL keep the old key until a heartbeat with the new key succee
 - **THEN** the loop ends with the error of a refused proof
 
 ### Requirement: The key store cannot harm the runner
-Each call of the key store SHALL have a deadline. The log SHALL hold no text of an error of the key store. The loop SHALL refuse a damaged current key. It SHALL drop a damaged next key and write a log record.
+The loop SHALL wait for a call of the key store for 10 seconds at most, also when the store ignores its context, and SHALL start no other call before the late one ended. A rotation request SHALL have a deadline of 10 seconds. The log SHALL hold no text of an error of the key store. The loop SHALL refuse a damaged current key. It SHALL drop a damaged next key and write a log record.
 
 #### Scenario: A damaged next key
 - **WHEN** the program gives a next key whose public half does not belong to its seed

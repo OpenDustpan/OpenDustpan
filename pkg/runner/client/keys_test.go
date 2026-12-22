@@ -270,6 +270,8 @@ type rotation struct {
 	srv  *keyServer
 	disk *diskKeys
 	logs logCapture
+	// old is the key at the start.
+	old ed25519.PrivateKey
 }
 
 func newRotation(t *testing.T) *rotation {
@@ -304,6 +306,7 @@ func newRotation(t *testing.T) *rotation {
 			crash: func(string) error { return nil },
 		},
 		logs: newLogCapture(),
+		old:  private,
 	}
 }
 
@@ -410,9 +413,17 @@ func (r *rotation) checkOneRotation(t *testing.T) {
 
 	for _, rec := range *r.logs.records {
 		text := fmt.Sprint(rec)
-		if strings.Contains(text, hex.EncodeToString(keys.current.Seed())) ||
-			strings.Contains(text, base64.StdEncoding.EncodeToString(keys.current.Seed())) {
-			t.Fatal("the log holds the private key")
+
+		for _, key := range []ed25519.PrivateKey{r.old, keys.current} {
+			// The base64 of the first 30 bytes is the same for the seed and the key.
+			for _, form := range []string{
+				hex.EncodeToString(key.Seed()), base64.StdEncoding.EncodeToString(key[:30]),
+				base64.RawURLEncoding.EncodeToString(key[:30]), strings.Trim(fmt.Sprintf("%d", key.Seed()), "[]"),
+			} {
+				if strings.Contains(text, form) {
+					t.Fatal("the log holds a private key")
+				}
+			}
 		}
 	}
 }
@@ -696,7 +707,7 @@ func TestLoopRefusesANextKey(t *testing.T) {
 // TestLoopWithNoKeyStoreKeepsItsKey checks that a loop with no store never sends
 // a rotation, and says that the runner must join again.
 //
-// Removal test: remove the check of Keys from rotate.
+// Removal test: remove the check of Keys from checkKeys.
 func TestLoopWithNoKeyStoreKeepsItsKey(t *testing.T) {
 	t.Parallel()
 
