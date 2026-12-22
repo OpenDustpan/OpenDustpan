@@ -243,7 +243,7 @@ func TestStateWriteAuditsTheRefusalOfAClaim(t *testing.T) {
 			h, err := tofuhttp.NewHandler(tofuhttp.Config{
 				Authenticator: bindingAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
 				Workspaces: units, Namespaces: fakeNamespaces{}, Audit: entries, Gate: nil, OnAuditFailure: nil,
-				DenialLimiter: nil, StateGuard: newFakeGuard(gate.ResultAllow, nil), Placer: testPlacer(),
+				DenialLimiter: nil, AddressGate: nil, StateGuard: newFakeGuard(gate.ResultAllow, nil), Placer: testPlacer(),
 			})
 			if err != nil {
 				t.Fatalf("new handler: %v", err)
