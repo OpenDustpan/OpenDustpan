@@ -20,9 +20,13 @@ Another pull request builds the first refusals of a configuration version (`spec
 ## 2. The configuration version and the run
 
 - [ ] 2.1 Conformance first: the suite of the two ports in `pkg/workspace`, one case for each method and error.
-- [ ] 2.2 The two tables, the queries and the adapters. Check: the suite passes on SQLite and PostgreSQL, and the backup covers both tables.
-- [ ] 2.3 SECURITY. The upload token works one time and ends. Test: `TestUploadTokenOnce` and `TestUploadTokenExpired`, sent to the store. Removal test: remove each compare, and its test fails. Denial entry test: part 5 reads the entry of a refused upload.
-- [ ] 2.4 SECURITY. The tar file is sealed and bound to its configuration version. Test: `TestTarSwap`. Removal test: remove the binding, and it fails. Denial entry: none, the reader fails with an error of the server.
+- [ ] 2.2 The two tables, the queries and the adapters. Check: the suite passes on SQLite and PostgreSQL, and the backup covers both tables. A run and a configuration version of two workspaces is refused in the insert.
+- [ ] 2.3 SECURITY. The upload token takes one content and ends. Test: `TestUploadTokenOnce` (the same bytes again change nothing, other bytes are refused, and two uploads at the same time store one) and `TestUploadTokenExpired`, sent to the store. Removal test: remove each compare, and its test fails. Denial entry test: part 5 reads the entry of a refused upload.
+- [ ] 2.4 SECURITY. The tar file is sealed and bound to its file set and its unit. Test: `TestTarSwap`. Removal test: remove the binding, and it fails. Denial entry: none, the reader fails with an error of the server.
+
+- [ ] 2.5 The table `file_sets` with its port in `pkg/source` and its conformance suite. Check: two units with one digest have two records, and two writes of one key give one record.
+- [ ] 2.6 The history item `file-set`: the expiry, the redaction and the purge of RFC 74 section 8. Check: `historytest.RunRedactor` passes, an upload with no run expires after 24 hours, and a redacted tar file is not readable after a restore.
+- [ ] 2.7 The five limits of a pool, with the effective values in the API. Check: a pool with a lower limit refuses an upload that the defaults accept, and the error names the limit and the setting.
 
 ## 3. The inputs of a job
 
@@ -30,9 +34,12 @@ Another pull request builds the first refusals of a configuration version (`spec
 - [ ] 3.2 SECURITY. The values of the variables are in the sealed blob only. Test: `TestVariablesNowhereElse` starts a job with a marker value and searches the job document, the audit entries, the decision record, the server log and the plain bytes of the database and the blob store. Removal test: write the values to the spec, and it fails. Denial entry: none.
 - [ ] 3.3 SECURITY. The three session routes read the job from the claim. Test: `TestInputsOfAnotherJob`, with a lost claim and with the session of another job. Removal test: remove the check of the claim, and it fails. Denial entry test: the lost claim writes the entry that the other session routes write.
 
+- [ ] 3.4 SECURITY. The end of a job deletes its variables. Test: `TestVariablesDeletedAtEnd`, one row for each end state, with a crash before the delete of the blob. Removal test: keep the key, and it fails. Denial entry: none.
+
 ## 4. The launcher
 
-- [ ] 4.1 The download, the check and the unpack as the step user, with exit code 68 and its reason. Check: `TestFileSetPhase`, with and without a step user.
+- [ ] 4.1 The download, the check and the unpack as the step user, with exit code 68 and its reason. The SHA-256 of the tar file comes before the first write, and the tree moves from a staging directory in one step. Check: `TestFileSetPhase`, with and without a step user, and with a tar file whose last byte differs.
+- [ ] 4.1a `TF_FORCE_LOCAL_BACKEND` for each step of an OpenTofu job. Check: `TestStepForcesLocalBackend`, and the e2e step counts one run for one `tofu plan`.
 - [ ] 4.2 SECURITY. The file of the variables: mode 0600, on the memory volume, removed after the step, for tool steps of the plan phase only. Test: `TestVariableFile`. Removal test: skip the remove, and it fails. Denial entry: none.
 - [ ] 4.3 SECURITY. The masking. Test: `TestVariablesMasked` with a value split across two chunks, a string in a list, and an escaped string. Removal test: add the expression only, and a row fails. Denial entry: none.
 
@@ -40,16 +47,18 @@ Another pull request builds the first refusals of a configuration version (`spec
 
 - [ ] 5.1 `execution-mode` of a workspace, stored by the ID of the workspace. Check: `local` by default, and 409 `runner.pool-required` for `agent` with no pool.
 - [ ] 5.1a The removal of the last pool for jobs. Conformance first, in `runnertest`: `ErrPoolNeeded` with the number of the workspaces, and success for a pool that is not the last one, for a pool of the purpose `sweeps`, and after each workspace is `local`. Check: `TestLastPoolRace` runs the removal and the set to `agent` at the same time, in both orders, on SQLite and PostgreSQL, and never ends with an `agent` workspace and no pool. Removal test: remove the count, and then the lock, and a test fails each time.
-- [ ] 5.1b The check of the server names each `agent` workspace of a namespace with no pool. Check: a test restores such a backup, reads the check, and starts a run that answers 409 `runner.pool-required`.
+- [ ] 5.1b `opendustpan doctor` names each `agent` workspace of a namespace with no pool. Check: a test restores such a backup, reads the output, and starts a run that answers 409 `runner.pool-required`.
+- [ ] 5.1c The fields that the CLI reads first (table in `design.md`). Check: `TestRemoteFields` with a principal that has `unit:run-plan` only, and an e2e step with that principal.
 - [ ] 5.2 The routes of the Contract, in NEW file `internal/api/tfe/remoteplan.go`. Check: `go test ./internal/api/tfe/ -run TestRemotePlan` with one test for each scenario of the spec. `TestRemotePlanMissingPoolCode` has a row for a caller without the action, who gets the existing denial and never 409.
-- [ ] 5.3 SECURITY. The allowlist of the arguments of a run. Test: `TestRemotePlanArgumentsHostile`. Removal test: remove a rule, and its row fails. Denial entry: none, a value that is not valid is a 422.
+- [ ] 5.3 SECURITY. The allowlist of the arguments of a run, with the parser of resource addresses for `target-addrs` and `replace-addrs`, and the count of the masked values. Test: `TestRemotePlanArgumentsHostile`, with valid addresses such as `module.a["x"].aws_instance.b[0]`, and `FuzzResourceAddress`. Removal test: remove a rule, and its row fails. Denial entry: none, a value that is not valid is a 422.
 - [ ] 5.4 SECURITY. The signed log URL (`internal/logurl`) of ADR 452 decision 8, with a purpose key of its own in the session key ring. Test: `TestLogURLHostile`: another job, phase, principal, expiry or MAC, a phase that ended more than 15 minutes ago, a URL past its limit, and a principal that lost `job:read-logs` or that is disabled. Removal test: remove each check, and its row fails. Denial entry test: each refusal writes a denied entry with no part of the URL.
-- [ ] 5.5 SECURITY. A job token starts no remote run. Test: `TestJobTokenStartsNoRun`. Removal test: remove the check of the adapter, and then the one of the service, and a row fails each time. Denial entry test: the same test reads the entry.
-- [ ] 5.6 The gates of `change.propose`: a refusal ends the run `errored` with no job, and the log of the run names the gate or the decision record.
+- [ ] 5.5 SECURITY. A job token writes nothing on these routes. Test: `TestJobTokenRefused`, one row for each route that writes. Removal test: remove the check of the adapter, and then the one of the service, and a row fails each time. Denial entry test: the same test reads the entry.
+- [ ] 5.6 The gates of `change.propose`: a refusal ends the run `errored` with no job, and the log that the server makes names the gate or the decision record. Check: `TestServerMadeLog`, with a principal that has no `job:read-logs`, and an e2e step that finds the text on the terminal.
 
 ## 6. The end-to-end step and the docs
 
 - [ ] 6.1 The e2e step with the real OpenTofu CLI in NEW file `e2e/remote_plan_test.go`, for each version of the matrix, on SQLite and PostgreSQL: `tofu plan` shows the log of the runner with a secret `-var` masked, `tofu apply` shows the refusal of ADR 254 decision 7, a cancel ends the job, and a `local` workspace starts no job.
 - [ ] 6.2 The docs page `docs/guides/remote-execution.md`. Check: an e2e test runs each command of the page as written.
+- [ ] 6.2a The new terms are in `GLOSSARY.md`: configuration version, remote run, file set, log URL.
 - [ ] 6.3 `make check` and `make e2e` pass. The API description and the clients come from their generators.
 - [ ] 6.4 The usability check: a person follows the page from the setup to a plan. The transcript is in the pull request body.
