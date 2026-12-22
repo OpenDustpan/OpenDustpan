@@ -261,8 +261,9 @@ in normal mode. Run the command again.
 
 The audit log keeps its entries in maintenance mode: an entry that records a
 refusal, a sign-in or a restore is never dropped. A console session that
-exists stays valid, but its last-use time does not change. A new sign-in is
-not possible until the server leaves maintenance mode.
+exists stays valid until a restore swaps in the backup, but its last-use time
+does not change. A new sign-in is not possible until the server leaves
+maintenance mode.
 
 The restore increments the failover version of every namespace. Leases,
 update tokens, locks and upload capabilities from before the restore stop
@@ -339,6 +340,35 @@ A restore replaces the access tables only when the caller holds server:restore-a
 While a restore checks or applies, `opendustpan host create-temp-admin` refuses and writes nothing. A restore that replaces the access tables also replaces a temporary administrator that the command made before the restore. See [Host recovery](host-recovery.md).
 
 A restore needs the key-encryption key that encrypted every key in the backup, also when it keeps the access tables. The check opens a key of the backup with it: a key of a namespace, or else a key of the sign-in providers. A restore with another key stops before it changes anything.
+
+### Console sessions after a restore
+
+A restore ends every console session, also the session of the person who
+started it. It also deletes every sign-in that started and did not finish.
+Both occur in the transaction that swaps in the backup, also when the restore
+keeps the access tables. The restore writes one entry in `@server` with the
+action `restore:end-sessions`. The entry names the restore, the count of the
+ended sessions and the count of the deleted sign-ins.
+
+After the restore, each person signs in again. That is possible when the
+server leaves maintenance mode:
+
+- When the restore entered maintenance mode, the server leaves the mode when
+  the restore ends.
+- When an operator entered the mode before the restore, the mode stays, and no
+  person can sign in to leave it. Leave the mode with an access token that has
+  the action `server:maintenance`, for example a bootstrap admin token:
+
+  ```sh
+  curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+    https://dustpan.example/api/dustpan/v1/maintenance/leave
+  ```
+
+  The server does not start without a bootstrap admin token, so each
+  installation has one. If you cannot get it, make a temporary administrator
+  on the host (see [Host recovery](host-recovery.md)).
+
+Before you enter the mode, make sure that you have one of these tokens.
 
 ### Cancel a restore
 
@@ -490,12 +520,12 @@ access in some cases: the removal of a member of a group (a rule that forbids
 the group could stop to match), the delete of a principal, a role or a group,
 and the inactivity sweep.
 
-A restore replaces the sessions, tokens, grants and principals with the data
-of the backup, so it would bring back a session or a token that you revoked in
-maintenance mode. The server prevents this. It records each revocation that
+A restore replaces the tokens, grants and principals with the data of the
+backup, so it would bring back a token that you revoked in maintenance mode.
+The server prevents this. It records each revocation that
 it accepts in maintenance mode, and the restore applies the record again
-after it swaps in the backup. The restore ends the restored session, revokes
-the restored token, grant or join token, retires the restored runner, disables the restored principal or
+after it swaps in the backup. The restore revokes the restored token, grant or
+join token, retires the restored runner, disables the restored principal or
 provider, and repeats the expiry of the restored temporary administrator, with
 the time of the original revocation. A target that the backup does not hold
 needs no change.
@@ -527,10 +557,11 @@ runner. It never names a token value or a session secret.
 The server records only the revocations of the current stay in maintenance mode. A
 new enter starts a new stay. A revocation that you made in normal
 operation, or in an earlier stay, belongs to the data that the restore
-replaces. After a restore, check the sessions and tokens that you revoked
-before the stay, and revoke them again if the backup brings them back. A
-restore by a caller without `server:restore-access` keeps the live sessions,
-tokens, grants and principals, so it keeps every revocation.
+replaces. After a restore, check the tokens that you revoked before the stay,
+and revoke them again if the backup brings them back. No console session
+comes back, because a restore ends every session. A restore by a caller
+without `server:restore-access` keeps the live tokens, grants and principals,
+so it keeps every revocation.
 
 ## Restore a backup of a dev installation
 

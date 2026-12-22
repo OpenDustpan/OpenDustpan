@@ -408,10 +408,11 @@ func testRestoreJournalBlob(t *testing.T, newStore RestoreFactory) {
 
 // testRestoreRoundTrip restores a portable export and exports the restored
 // store again: every table holds the rows it held, and every table file except
-// the namespaces file, the audit sink cursors and the tables that a restore
-// normalizes is byte-identical. The namespaces file changes, because the apply
-// moves every namespace to a new failover version. The apply resets the audit
-// sink cursors, so the restored store holds none (ADR 60 decision 13).
+// the namespaces file, the audit sink cursors, the sign-in requests and the
+// tables that a restore normalizes is byte-identical. The namespaces file
+// changes, because the apply moves every namespace to a new failover version.
+// The apply resets the audit sink cursors and deletes the sign-in requests, so
+// the restored store holds none.
 func testRestoreRoundTrip(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
@@ -454,6 +455,11 @@ func testRestoreRoundTrip(t *testing.T, newStore RestoreFactory) {
 		wantRows[sinkCursorTable] = 0
 	}
 
+	// The restore deletes the pending sign-in of the seed and writes one audit
+	// entry for it.
+	wantRows[signInRequestTable] = 0
+	wantRows[auditEntryTable]++
+
 	if !maps.Equal(sum2.RowCounts, wantRows) || !slices.EqualFunc(sum2.Blobs, sum.Blobs, sameBlobRef) {
 		t.Fatalf("restored summary rows = %v, want %v", sum2.RowCounts, wantRows)
 	}
@@ -463,8 +469,9 @@ func testRestoreRoundTrip(t *testing.T, newStore RestoreFactory) {
 }
 
 // requireTablesRestored proves that every table of the second export holds the
-// rows of the first export. The namespaces table and the sink cursors differ by
-// design. A table whose rows a restore normalizes is compared with the
+// rows of the first export. The namespaces table, the sink cursors and the
+// sign-in requests differ by design. The audit log also holds the entry of the
+// ended sessions. A table whose rows a restore normalizes is compared with the
 // normalization applied to both sides.
 func requireTablesRestored(t *testing.T, sink, again *portableSink) {
 	t.Helper()
@@ -472,12 +479,16 @@ func requireTablesRestored(t *testing.T, sink, again *portableSink) {
 	for _, table := range backup.Tables {
 		path := backup.PortablePath(table)
 
-		if table == "namespaces" || table == sinkCursorTable {
+		if table == "namespaces" || table == sinkCursorTable || table == signInRequestTable {
 			continue
 		}
 
 		want := sink.files[path].Bytes()
 		got := again.files[path].Bytes()
+
+		if table == auditEntryTable {
+			got = withoutEndedSessionsEntry(got)
+		}
 
 		// A restore normalizes some tables: it releases the workspace locks,
 		// and it clears the client-encryption bit of a state version, a cache
@@ -500,6 +511,20 @@ func requireTablesRestored(t *testing.T, sink, again *portableSink) {
 				table, len(got), len(want))
 		}
 	}
+}
+
+// withoutEndedSessionsEntry returns the lines of an export of the audit log
+// without the entry that a restore writes for the sessions that it ended.
+func withoutEndedSessionsEntry(lines []byte) []byte {
+	var out []byte
+
+	for line := range bytes.Lines(lines) {
+		if !bytes.Contains(line, []byte(`"`+backup.ActionEndedSessions+`"`)) {
+			out = append(out, line...)
+		}
+	}
+
+	return out
 }
 
 // restoredTableNormalized reports whether a restore normalizes the rows of the
@@ -566,6 +591,14 @@ func checkRestoredSuspendedMember(t *testing.T, dst RestoreStore) {
 // sinkCursorTable is the table of the audit sink cursors, which the apply
 // of a restore empties.
 const sinkCursorTable = "audit_sink_cursors"
+
+// signInRequestTable is the table of the pending sign-ins, which the apply of a
+// restore empties.
+const signInRequestTable = "sign_in_requests"
+
+// auditEntryTable is the table of the audit log, to which the apply of a
+// restore appends the entry of the ended sessions.
+const auditEntryTable = "audit_entries"
 
 // writeBackupStacksTask adds total stacks for one writer, calling signal after
 // the first stack, so the caller can start the export while the remaining
