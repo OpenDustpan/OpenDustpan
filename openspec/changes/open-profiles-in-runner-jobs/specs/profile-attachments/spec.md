@@ -26,7 +26,7 @@ The server SHALL refuse an attach or a re-authorize when the caller lacks `profi
 
 #### Scenario: Caller with no principal
 - **WHEN** a caller whose credential has no principal record attaches a profile
-- **THEN** the server answers 409 `profile.attachment-authority`
+- **THEN** the server answers 403 `profile.attachment-authority`
 
 ### Requirement: The merge order of attachments is explicit
 The server SHALL order the attachments of a unit as the namespace, then its collection, then the unit, each by position. Two attachments of one object MUST NOT share a position or a profile.

@@ -177,7 +177,7 @@ Routes, under `/api/dustpan/v1/namespaces/{namespace}`:
 
 | Method and path | Actions | Answer |
 | --- | --- | --- |
-| `GET /profile-attachments` | `profile:read` on the namespace | 200, `{"items": [...], "nextPageToken": ""}`. Filters `profile` and `unit`. `pageSize` 1 to 100, `pageToken`. |
+| `GET /profile-attachments` | `profile:read` on the namespace | 200, `{"attachments": [...], "nextPageToken": ""}`. Filters `profile` and `unit`. `pageSize` 1 to 100, `pageToken`. |
 | `POST /profile-attachments` | `profile:attach` and `profile:open` on the profile, `unit:manage` on the object | 201 and `ETag`. Takes `Idempotency-Key`. |
 | `GET /profile-attachments/{attachment}` | `profile:read` on the profile | 200 and `ETag` |
 | `DELETE /profile-attachments/{attachment}` | `profile:attach` on the profile, `unit:manage` on the object | 204. Needs `If-Match`. Takes `Idempotency-Key`. |
@@ -188,24 +188,25 @@ Request of `POST`:
 ```json
 {"profile": "payments/aws-prod",
  "object": {"kind": "unit", "id": "<unit ID>"},
- "tag": "latest", "position": 1}
+ "tag": "latest", "position": 1, "reason": "Deploys need the account"}
 ```
 
 `kind` is `namespace`, `collection` or `unit`. `id` is absent for `namespace`.
-The answer has `id`, `profileID`, `object` (`kind`, `id` and `name`, the name at the
-time of the read), `tag`, `position`, `authorityID` (the stable ID of the principal),
+`reason` is optional. `DELETE` and `reauthorize` take it as the query parameter `reason`.
+The answer has `id`, `profileId`, `object` (`kind`, `id` and `name`, the name at the
+time of the read), `tag`, `position`, `authorityId` (the stable ID of the principal),
 `createdBy` and `createdAt` (RFC 3339). A missing `If-Match` answers 428, a stale one 412.
 
 A caller with no principal record, for example the bootstrap admin token, has no
-stable ID. An attach or a re-authorize by this caller answers 409
+stable ID. An attach or a re-authorize by this caller answers 403
 `profile.attachment-authority`: "This credential has no principal. Attach the
 profile as a user or a service account."
 
 Error codes of the attachment routes: `profile.not-found` (404),
 `profile.object-not-found` (404, `ErrUnknownObject`), `profile.conflict` (409),
-`profile.limit` (422), `profile.invalid` (400), `profile.attachment-authority` (409).
-`ErrAttachmentAuthority` wraps `identity.ErrDenied`, so its row comes before the row
-that answers 403. A test sends this error through each error table.
+`profile.limit` (422), `profile.invalid` (400), `profile.attachment-authority` (403).
+`ErrAttachmentAuthority` wraps `identity.ErrDenied`. The shared error writer answers a
+denial with 403 or 404 only, so the status is 403 with this code. A test sends this error through each error table.
 
 ### Refusals at job start
 
@@ -216,7 +217,7 @@ the outcome denied. The error names the attachment and the profile, never a valu
 | --- | --- | --- |
 | The ref is not protected, or the start names a commit | `job.ErrSecretsWithheld` | 409 `job.secrets-withheld` |
 | The location is not the connection and repository of the settings | `job.ErrSecretsWithheld` | 409 `job.secrets-withheld` |
-| The authority is not live, or lacks an action | `profile.ErrAttachmentAuthority` | 409 `profile.attachment-authority` |
+| The authority is not live, or lacks an action | `profile.ErrAttachmentAuthority` | 403 `profile.attachment-authority` |
 | A pinned revision is retracted | `profile.ErrRetracted`, a new sentinel | 409 `profile.retracted` |
 | A narrower attachment replaces a final value | `profile.ErrFinal` | 422 `profile.final` |
 | A never-store value in `exports.opentofu` of an OpenTofu unit | `profile.ErrNeverStore` | 422 `profile.never-store` |

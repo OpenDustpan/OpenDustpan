@@ -27,7 +27,7 @@ The user path after this change:
    - the job names a repository that the settings of the unit do not name: 409
      `job.secrets-withheld`. The fix: start the job with no
      `location`, or set the code location of the unit first when it has none.
-   - the attachment authority lost an action: 409
+   - the attachment authority lost an action: 403
      `profile.attachment-authority`. The error names the attachment and the
      action. The one command that helps: `POST
      .../profile-attachments/{attachment}/reauthorize`.
