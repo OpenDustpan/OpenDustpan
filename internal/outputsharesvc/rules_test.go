@@ -48,13 +48,17 @@ func (s *ruleStore) Get(_ context.Context, obj identity.Object, id outputshare.I
 
 func (s *ruleStore) Delete(
 	ctx context.Context,
-	obj identity.Object,
-	id outputshare.ID,
+	r outputshare.Removal,
 	fence namespace.Fence,
 	e audit.Entry,
 ) error {
-	if _, err := s.Get(ctx, obj, id); err != nil {
+	rule, err := s.Get(ctx, r.Producer, r.ID)
+	if err != nil {
 		return err
+	}
+
+	if rule.Version != r.Version {
+		return outputshare.ErrConflict
 	}
 
 	var empty outputshare.Rule

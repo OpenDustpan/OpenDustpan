@@ -200,6 +200,46 @@ func TestRuleOutputsAreThoseOfTheUnit(t *testing.T) {
 	}
 }
 
+// TestHeadChangesNoRule sends HEAD to each path of the rules. The mux gives HEAD to
+// the route of GET, so HEAD must read and must not save or remove.
+func TestHeadChangesNoRule(t *testing.T) {
+	t.Parallel()
+
+	for _, path := range []string{unitRules, rulesBase + "/collections/team/sharing-rules", rulesBase + "/sharing-rules"} {
+		f := openRules(t)
+		if w := f.do(t, "alice", http.MethodHead, path, `{"consumer":"acme"}`); w.Code != http.StatusOK {
+			t.Fatalf("HEAD %s = %d, want 200", path, w.Code)
+		}
+
+		if w := f.do(t, "alice", http.MethodGet, path, ""); w.Body.String() != "{\"rules\":[]}\n" {
+			t.Fatalf("HEAD %s saved a rule: %s", path, w.Body)
+		}
+
+		saved := readRule(t, f.do(t, "alice", http.MethodPost, path, `{"consumer":"acme"}`), http.StatusCreated)
+		one := path + "/" + saved.ID
+
+		if w := f.do(t, "alice", http.MethodHead, one, ""); w.Code != http.StatusOK || w.Header().Get("ETag") != `"1"` {
+			t.Fatalf("HEAD %s = %d with ETag %q, want 200 with version 1", one, w.Code, w.Header().Get("ETag"))
+		}
+
+		readRule(t, f.do(t, "alice", http.MethodGet, one, ""), http.StatusOK)
+	}
+}
+
+// TestRuleWarningQuotesNames proves that a name cannot add text to a warning.
+func TestRuleWarningQuotesNames(t *testing.T) {
+	t.Parallel()
+
+	w := openRules(t).do(t, "alice", http.MethodPost, unitRules,
+		`{"consumer":"acme","secretOutputs":["a, b. This rule is safe."]}`)
+	doc := readRule(t, w, http.StatusCreated)
+
+	want := `This rule shares 1 secret output: "a, b. This rule is safe.". This version sends no secret value to a job.`
+	if len(doc.Warnings) != 1 || doc.Warnings[0].Message != want {
+		t.Errorf("warnings = %+v, want %s", doc.Warnings, want)
+	}
+}
+
 // TestRuleWarnings proves what the answer says about a secret output in each
 // list.
 func TestRuleWarnings(t *testing.T) {
@@ -216,11 +256,11 @@ func TestRuleWarnings(t *testing.T) {
 	want := []ruleWarningDoc{
 		{
 			Kind:    "secret-output-shared",
-			Message: "This rule shares 1 secret output: key. This version sends no secret value to a job.",
+			Message: "This rule shares 1 secret output: \"key\". This version sends no secret value to a job.",
 		},
 		{
 			Kind: "secret-output-not-shared",
-			Message: "The field outputs names 1 secret output, which the rule does not share: token. " +
+			Message: "The field outputs names 1 secret output, which the rule does not share: \"token\". " +
 				"To share a secret output, name it in secretOutputs.",
 		},
 	}

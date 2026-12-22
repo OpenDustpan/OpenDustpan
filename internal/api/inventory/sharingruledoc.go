@@ -117,7 +117,7 @@ func ruleDocument(r *outputshare.Rule, states outputsharesvc.OutputStates) shari
 	if len(secret) > 0 {
 		doc.Warnings = append(doc.Warnings, ruleWarning{Kind: warnSecretShared, Message: fmt.Sprintf(
 			"This rule shares %s: %s. This version sends no secret value to a job.",
-			secretCount(len(secret)), strings.Join(secret, ", "),
+			secretCount(len(secret)), quotedNames(secret),
 		)})
 	}
 
@@ -125,11 +125,21 @@ func ruleDocument(r *outputshare.Rule, states outputsharesvc.OutputStates) shari
 		doc.Warnings = append(doc.Warnings, ruleWarning{Kind: warnSecretNotShared, Message: fmt.Sprintf(
 			"The field outputs names %s, which the rule does not share: %s. To share a secret output, name it in secretOutputs.",
 			secretCount(len(notShared)),
-			strings.Join(notShared, ", "),
+			quotedNames(notShared),
 		)})
 	}
 
 	return doc
+}
+
+// quotedNames quotes each name, so that a name cannot add text to a message.
+func quotedNames(names []string) string {
+	quoted := make([]string, 0, len(names))
+	for _, name := range names {
+		quoted = append(quoted, strconv.Quote(name))
+	}
+
+	return strings.Join(quoted, ", ")
 }
 
 func secretCount(n int) string {

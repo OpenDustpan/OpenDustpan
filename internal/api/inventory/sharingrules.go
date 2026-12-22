@@ -22,20 +22,27 @@ const (
 	oneRuleSuffix       = "/{rule_id}"
 )
 
+// serveRuleFunc serves one route for the rules of obj. Each route names its own
+// function, and no function looks at the method of the request. The mux sends a
+// HEAD request to the route of GET, so a function that looked at the method could
+// change a rule for a HEAD request.
+type serveRuleFunc func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) error
+
 func (h *Handler) sharingRuleRoutes() []Route {
 	var rows []Route
 	add := func(path string, resolve ObjectResolver, read identity.Action) {
 		for _, row := range []struct {
 			method, suffix string
 			action         identity.Action
+			serve          serveRuleFunc
 		}{
-			{http.MethodGet, "", read},
-			{http.MethodPost, "", identity.ActionUnitManageSharing},
-			{http.MethodGet, oneRuleSuffix, read},
-			{http.MethodPut, oneRuleSuffix, identity.ActionUnitManageSharing},
-			{http.MethodDelete, oneRuleSuffix, identity.ActionUnitManageSharing},
+			{http.MethodGet, "", read, h.listRules},
+			{http.MethodPost, "", identity.ActionUnitManageSharing, h.saveRule},
+			{http.MethodGet, oneRuleSuffix, read, h.getRule},
+			{http.MethodPut, oneRuleSuffix, identity.ActionUnitManageSharing, h.replaceRule},
+			{http.MethodDelete, oneRuleSuffix, identity.ActionUnitManageSharing, h.removeRule},
 		} {
-			method, target, action := row.method, path+row.suffix, row.action
+			method, target, action, serve := row.method, path+row.suffix, row.action, row.serve
 			rows = append(
 				rows,
 				Route{
@@ -47,12 +54,10 @@ func (h *Handler) sharingRuleRoutes() []Route {
 					NamespaceActions: nil,
 					DeniedAsNotFound: false,
 					Serve: func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
-						h.serveRule(
-							w,
-							r,
-							p,
-							refusal.Denial{Action: action, Object: obj, Reason: "", ReasonWithin: nil, Window: 0},
-						)
+						d := refusal.Denial{Action: action, Object: obj, Reason: "", ReasonWithin: nil, Window: 0}
+						if err := h.serveRule(w, r, p, obj, serve); err != nil {
+							h.writeRuleFailure(w, r, p, d, err)
+						}
 					},
 				},
 			)
@@ -64,18 +69,27 @@ func (h *Handler) sharingRuleRoutes() []Route {
 	return rows
 }
 
-func (h *Handler) serveRule(w http.ResponseWriter, r *http.Request, p identity.Principal, d refusal.Denial) {
-	producer, err := h.ruleProducer(r, d.Object)
-	if err == nil {
-		err = h.applyRule(w, r, p, producer)
+func (h *Handler) serveRule(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, serve serveRuleFunc,
+) error {
+	if h.outputSharing.Rules() == nil {
+		return outputsharesvc.ErrMissingDependency
 	}
+	producer, err := h.ruleProducer(r, obj)
 	if err != nil {
-		if _, ok := classifySharingRule(err); ok {
-			problem.Writer{Logger: h.logger, KeepDenied: nil, Classify: classifySharingRule}.Write(r.Context(), w, err)
-			return
-		}
-		h.writeOutputSharingFailure(w, r, p, d, err)
+		return err
 	}
+	return serve(w, r, p, producer)
+}
+
+func (h *Handler) writeRuleFailure(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, d refusal.Denial, err error,
+) {
+	if _, ok := classifySharingRule(err); ok {
+		problem.Writer{Logger: h.logger, KeepDenied: nil, Classify: classifySharingRule}.Write(r.Context(), w, err)
+		return
+	}
+	h.writeOutputSharingFailure(w, r, p, d, err)
 }
 
 func (h *Handler) ruleProducer(r *http.Request, obj identity.Object) (identity.Object, error) {
@@ -108,43 +122,39 @@ func (h *Handler) ruleProducer(r *http.Request, obj identity.Object) (identity.O
 	}
 }
 
-func (h *Handler) applyRule(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) error {
-	svc, ctx := h.outputSharing.Rules(), r.Context()
-	if svc == nil {
-		return outputsharesvc.ErrMissingDependency
-	}
+// ruleID reads the rule ID of the path.
+func ruleID(r *http.Request) (outputshare.ID, error) {
 	id := outputshare.ID(r.PathValue("rule_id"))
-	if id == "" {
-		if r.Method == http.MethodGet {
-			return h.listRules(w, r, p, obj)
-		}
-
-		return h.saveRule(w, r, p, obj)
-	}
 	// Check the rule ID against its allowlist at the boundary.
 	// Defense in depth: RuleService and the store adapter check the
 	// ID too; this check stays so that a service or an adapter that skips
 	// its check cannot receive a hostile ID from this route.
-	if err := id.Validate(); err != nil {
+	return id, id.Validate()
+}
+
+func (h *Handler) getRule(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) error {
+	id, err := ruleID(r)
+	if err != nil {
 		return err
 	}
-	switch r.Method {
-	case http.MethodGet:
-		rule, err := svc.Get(ctx, p, obj, id)
-		if err != nil {
-			return err
-		}
-		h.writeRule(w, r, p, http.StatusOK, &rule)
-		return nil
-	case http.MethodPut:
-		return h.replaceRule(w, r, p, obj, id)
-	default:
-		if err := svc.Remove(ctx, p, obj, id, ruleEntry(r, p, obj)); err != nil {
-			return err
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return nil
+	rule, err := h.outputSharing.Rules().Get(r.Context(), p, obj, id)
+	if err != nil {
+		return err
 	}
+	h.writeRule(w, r, p, http.StatusOK, &rule)
+	return nil
+}
+
+func (h *Handler) removeRule(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) error {
+	id, err := ruleID(r)
+	if err != nil {
+		return err
+	}
+	if err := h.outputSharing.Rules().Remove(r.Context(), p, obj, id, ruleEntry(r, p, obj)); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 func ruleEntry(r *http.Request, p identity.Principal, obj identity.Object) audit.Entry {
@@ -188,9 +198,11 @@ func (h *Handler) saveRule(w http.ResponseWriter, r *http.Request, p identity.Pr
 // replaceRule changes the outputs of a rule at the version of the If-Match
 // header. The header is required, so a caller cannot undo a change of somebody
 // else that it did not read.
-func (h *Handler) replaceRule(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, id outputshare.ID,
-) error {
+func (h *Handler) replaceRule(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) error {
+	id, err := ruleID(r)
+	if err != nil {
+		return err
+	}
 	version, err := ruleVersion(r)
 	if err != nil {
 		return err

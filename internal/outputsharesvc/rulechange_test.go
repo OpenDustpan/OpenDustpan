@@ -102,6 +102,65 @@ func TestReplaceRuleEntries(t *testing.T) {
 	checkRuleEntries(t, store.entries, rule.Producer, rule.ID)
 }
 
+// busyRules is a store where somebody else changes the rule before the first
+// changes deletes.
+type busyRules struct {
+	*ruleStore
+
+	shares  outputshare.Selection
+	changes int
+}
+
+func (s *busyRules) Delete(ctx context.Context, r outputshare.Removal, fence namespace.Fence, e audit.Entry) error {
+	if s.changes > 0 {
+		s.changes--
+		s.rule.Version++
+		s.rule.Shares = s.shares
+	}
+
+	return s.ruleStore.Delete(ctx, r, fence, e)
+}
+
+// TestRemoveNamesWhatTheRuleShared changes the rule between the read and the
+// delete. The entry names the outputs of the rule that the store removed.
+func TestRemoveNamesWhatTheRuleShared(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		changes int
+		want    error
+	}{{1, nil}, {4, nil}, {5, outputshare.ErrConflict}} {
+		store := &busyRules{
+			ruleStore: new(ruleStore), shares: onlyNamed(t, []string{"vpc"}, []string{"db_password"}), changes: 0,
+		}
+		svc := ruleService(t, store, new(denyAuthorizer))
+
+		rule, err := svc.Save(t.Context(), alice(), newRule(producerAcme().Unit, namespaceConsumer()), hostileEntry())
+		if err != nil {
+			t.Fatalf("Save: %v", err)
+		}
+
+		store.changes = tc.changes
+
+		err = svc.Remove(t.Context(), alice(), rule.Producer, rule.ID, hostileEntry())
+		if !errors.Is(err, tc.want) {
+			t.Fatalf("Remove after %d changes = %v, want %v", tc.changes, err, tc.want)
+		}
+
+		if tc.want != nil {
+			if len(store.entries) != 1 || store.rule.ID != rule.ID {
+				t.Fatalf("a refused Remove wrote %d entries and left %+v", len(store.entries), store.rule)
+			}
+
+			continue
+		}
+
+		plain, secret := `"vpc"`, `"db_password"`
+		wantChange(t, &store.entries[1], "outputs", &plain, "")
+		wantChange(t, &store.entries[1], "secret-outputs", &secret, "")
+	}
+}
+
 // TestReplaceRuleAuthority sends each change that the service must refuse. The
 // rule and the entries stay as they were.
 func TestReplaceRuleAuthority(t *testing.T) {

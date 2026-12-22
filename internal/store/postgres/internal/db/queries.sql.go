@@ -5394,6 +5394,7 @@ const deleteOutputSharingRule = `-- name: DeleteOutputSharingRule :execrows
 DELETE FROM output_sharing_rules
 WHERE namespace = $1 AND id = $2
     AND producer_kind = $3 AND producer_id = $4
+    AND version = $5
 `
 
 type DeleteOutputSharingRuleParams struct {
@@ -5401,15 +5402,19 @@ type DeleteOutputSharingRuleParams struct {
 	ID           string
 	ProducerKind string
 	ProducerID   string
+	Version      int64
 }
 
-// Removes the rule only when its producer is the producer of the call.
+// Removes the rule only when its producer is the producer of the call, and only
+// at the version that the caller read. So the audit entry names what the removed
+// rule shared.
 func (q *Queries) DeleteOutputSharingRule(ctx context.Context, arg DeleteOutputSharingRuleParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteOutputSharingRule,
 		arg.Namespace,
 		arg.ID,
 		arg.ProducerKind,
 		arg.ProducerID,
+		arg.Version,
 	)
 	if err != nil {
 		return 0, err

@@ -153,12 +153,11 @@ func (m *ruleMemory) Replace(
 
 func (m *ruleMemory) Delete(
 	ctx context.Context,
-	obj identity.Object,
-	id outputshare.ID,
+	r outputshare.Removal,
 	_ namespace.Fence,
 	_ audit.Entry,
 ) error {
-	if _, err := m.Get(ctx, obj, id); err != nil {
+	if _, err := m.Get(ctx, r.Producer, r.ID); err != nil {
 		return err
 	}
 	m.rules = nil

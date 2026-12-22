@@ -168,6 +168,49 @@ func TestFollowsAuthority(t *testing.T) {
 	}
 }
 
+// TestFollowsAuthorityWithSeveralRules proves that one good rule is enough, in each
+// position, and that bad rules together are not.
+func TestFollowsAuthorityWithSeveralRules(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		rules string
+		want  error
+	}{
+		{"good first", "gtp", nil},
+		{"good last", "tpg", nil},
+		{"only bad", "tp", identity.ErrDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFollowsRead(t)
+			var consumer outputshare.Placement
+			consumer.Unit = f.jobs.current.Spec.Unit
+			found, err := f.rules.Find(t.Context(), f.request.Producer, consumer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, kind := range tc.rules {
+				rule := found[0]
+				rule.ID = outputshare.ID("rule-" + string(kind))
+				switch kind {
+				case 't':
+					rule.Producer = otherToolUnit(t).WithUnitID("ws-1")
+				case 'p':
+					rule.Producer = rule.Producer.WithUnitID("ws-2")
+				default:
+					// The rule stays good.
+				}
+				f.rules.all = append(f.rules.all, rule)
+			}
+			err = f.reads.CheckFollowsAuthority(t.Context(), &f.jobs.current, &f.request)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("CheckFollowsAuthority = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestFollowsRestoredRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

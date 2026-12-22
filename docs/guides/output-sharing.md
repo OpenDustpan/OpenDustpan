@@ -384,7 +384,7 @@ outputs. Two lists limit the rule:
 | `outputs` | Only the plain outputs with these names. An empty list shares no plain output. |
 | `secretOutputs` | The secret outputs with these names. |
 
-One rule holds at most 100 names, each at most 256 bytes. A name can be in one list
+Each list holds at most 100 names, each at most 256 bytes. A name can be in one list
 only. A rule must share something: an empty `outputs` needs a name in
 `secretOutputs`. To end the sharing, remove the rule.
 
@@ -421,7 +421,7 @@ The `state` of a name says what the present state of the producer has:
 | --- | --- |
 | `plain` | The state has this output, and it is not secret. |
 | `secret` | The state has this output, and it is secret. |
-| `not-found` | The state has no output with this name. The rule shares the output when a later update adds it. |
+| `not-found` | The state has no output with this name. When a later update adds it, the rule shares it if it fits the list: a plain output in `outputs`, a secret one in `secretOutputs`. |
 | `unknown` | The server does not tell. The producer is a collection or a namespace, you do not hold `unit:read-outputs` on the unit, or the server could not read the state. |
 
 When an output in `outputs` turns secret, the rule stops sharing it. The answer then
@@ -451,7 +451,7 @@ The same requests work for the rules of a collection and of a namespace.
 | --- | --- |
 | 400 | A rule cannot name a person or a consumer in another namespace. Use `curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/units"` to find a unit instead. For a name that is not valid, the message says which list and which name. |
 | 400 with `request.if-match-invalid` | Send one version in quotes, as the `ETag` header has it. |
-| 412 | The rule changed since you read it. Read the rule and send the change again. |
+| 412 | The rule changed since you read it. Read the rule and send the change again. A removal reads the rule again itself, and gives this answer only after five changes in a row by somebody else. |
 | 413 | The body is larger than 512 KiB. |
 | 428 | Send the version of the rule in the `If-Match` header. |
 | 403 | Ask an administrator to check your action on the producer. |

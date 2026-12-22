@@ -2,6 +2,7 @@ package outputsharesvc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -158,7 +159,7 @@ func (s *RuleService) Replace(
 	return rule, nil
 }
 
-// Remove looks up the consumer for the audit entry. Both the lookup and
+// Remove looks up the consumer and the outputs for the audit entry. Both the lookup and
 // the removal match the rule ID and the producer of the request.
 func (s *RuleService) Remove(
 	ctx context.Context,
@@ -172,18 +173,43 @@ func (s *RuleService) Remove(
 		return err
 	}
 
-	rule, err := s.stored(ctx, producer, id)
+	// The store removes the rule only at the version that was read, so the entry
+	// names what the removed rule shared. A change that comes between the read and
+	// the delete makes the entry wrong, and the next attempt reads the rule again.
+	for attempt := 1; ; attempt++ {
+		err = s.removeOnce(ctx, p, &removal{producer: producer, id: id, fence: fence, by: by})
+		if attempt == removeAttempts || !errors.Is(err, outputshare.ErrConflict) {
+			return err
+		}
+	}
+}
+
+// removeAttempts is the number of times that Remove reads the rule again after
+// a change by somebody else.
+const removeAttempts = 5
+
+type removal struct {
+	producer identity.Object
+	id       outputshare.ID
+	fence    namespace.Fence
+	by       audit.Entry
+}
+
+func (s *RuleService) removeOnce(ctx context.Context, p identity.Principal, r *removal) error {
+	rule, err := s.stored(ctx, r.producer, r.id)
 	if err != nil {
 		return err
 	}
 
+	by := r.by
 	stampRule(&by, p, &rule, s.service.now().UTC())
-	old := string(id)
+	old := string(r.id)
 	by.Changes = append([]audit.Change{
 		{Key: ruleChangeKey, Old: &old, New: "", Layer: "", TakesEffect: ""},
 	}, selectionChanges(&rule.Shares, nil)...)
-	if err := s.store.Delete(ctx, producer, id, fence, by); err != nil {
-		return fmt.Errorf("remove sharing rule of %s: %w", producer, err)
+	gone := outputshare.Removal{Producer: r.producer, ID: r.id, Version: rule.Version}
+	if err := s.store.Delete(ctx, gone, r.fence, by); err != nil {
+		return fmt.Errorf("remove sharing rule of %s: %w", r.producer, err)
 	}
 
 	return nil
