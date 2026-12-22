@@ -200,54 +200,71 @@ func TestJobTokenListsNoFenceWriter(t *testing.T) {
 	t.Errorf("list = %+v, want sv-2 with fence-by another-principal", doc.Data)
 }
 
-// racedRestoreWorkspaces refuses a restore as the domain does when the lock that
-// refused it is gone at the second read.
+// racedRestoreWorkspaces refuses a restore with err, as the domain does when the lock
+// that refused it is gone at the second read.
 type racedRestoreWorkspaces struct {
 	stubWorkspaces
+
+	err error
 }
 
-func (racedRestoreWorkspaces) Restore(
+func (w racedRestoreWorkspaces) Restore(
 	context.Context, workspace.ID, workspace.StateVersionID, string, audit.Entry,
 ) (workspace.StateVersion, error) {
 	var none workspace.StateVersion
 
-	return none, heldByBob(workspace.ErrLocked)
-}
-
-func heldByBob(sentinel error) error {
-	return &workspace.LockRefusedError{
-		Lock: workspace.Lock{
-			LockedAt: time.Unix(1, 0), ID: "lock-1", Holder: "bob", Reason: "", TokenID: "", JobID: "",
-		},
-		Err: fmt.Errorf("%w by bob", sentinel),
-	}
+	return none, w.err
 }
 
 // TestJobTokenRestoreNamesNoHolder restores a version while a person takes and
-// releases the lock. The refusal has no login.
+// releases the lock. The refusal has no login, also when only the text of the error
+// names the holder.
 func TestJobTokenRestoreNamesNoHolder(t *testing.T) {
 	t.Parallel()
 
-	authz := allowAll()
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			"the lock of the refusal", &workspace.LockRefusedError{
+				Lock: workspace.Lock{
+					LockedAt: time.Unix(1, 0), ID: "lock-1", Holder: "bob", Reason: "", TokenID: "", JobID: "",
+				},
+				Err: fmt.Errorf("%w by bob", workspace.ErrLocked),
+			}, "held by another-principal",
+		},
+		{
+			"the text only", fmt.Errorf("%w: held by bob", workspace.ErrLockedByOther),
+			workspace.ErrLockedByOther.Error(),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	handler, err := tfe.NewHandler(tfe.Config{
-		Registry: nil, Authenticator: jobAuthenticator{}, Authorizer: authz, AddressGate: nil,
-		Logger: slog.New(slog.DiscardHandler), Namespaces: newTestNamespaces(t),
-		Workspaces:    racedRestoreWorkspaces{stubWorkspaces: stubWorkspaces{}},
-		OutputChecker: newTestOutputChecker(t, authz, stubWorkspaces{}), BaseURL: baseurl.Resolver{},
-		Audit: newTestAudit(), Gate: nil, MaxStateBytes: 0, OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil,
-		SessionPolicy: nil, StateGuard: stategate.Off("the test keeps no gates"), Placer: testPlacer(), Pools: nil,
-	})
-	if err != nil {
-		t.Fatalf("handler: %v", err)
-	}
+			authz := allowAll()
 
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, restoreRequest(t, "sv-test123"))
+			handler, err := tfe.NewHandler(tfe.Config{
+				Registry: nil, Authenticator: jobAuthenticator{}, Authorizer: authz, AddressGate: nil,
+				Logger: slog.New(slog.DiscardHandler), Namespaces: newTestNamespaces(t),
+				Workspaces:    racedRestoreWorkspaces{stubWorkspaces: stubWorkspaces{}, err: tc.err},
+				OutputChecker: newTestOutputChecker(t, authz, stubWorkspaces{}), BaseURL: baseurl.Resolver{},
+				Audit: newTestAudit(), Gate: nil, MaxStateBytes: 0, OnAuditFailure: nil, DenialLimiter: nil,
+				Sessions: nil, SessionPolicy: nil, StateGuard: stategate.Off("the test keeps no gates"),
+				Placer: testPlacer(), Pools: nil,
+			})
+			if err != nil {
+				t.Fatalf("handler: %v", err)
+			}
 
-	body := rec.Body.String()
-	if rec.Code != http.StatusConflict || !strings.Contains(body, "held by another-principal") ||
-		strings.Contains(body, "bob") {
-		t.Errorf("restore = %d %s, want 409 with another-principal and no login", rec.Code, body)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, restoreRequest(t, "sv-test123"))
+
+			body := rec.Body.String()
+			if rec.Code != http.StatusConflict || !strings.Contains(body, tc.want) || strings.Contains(body, "bob") {
+				t.Errorf("restore = %d %s, want 409 with %q and no login", rec.Code, body, tc.want)
+			}
+		})
 	}
 }

@@ -35,8 +35,8 @@ func TestWriteErrorHidesTheHolder(t *testing.T) {
 			checkHiddenHolder(t.Context(), t, sentinel)
 
 			body := answerOf(holdername.WithCaller(t.Context(), testPerson()), heldByAlice(sentinel, ""))
-			if !strings.Contains(body, "alice") {
-				t.Errorf("the answer to the person has no holder: %s", body)
+			if !strings.Contains(body, "restore ws-1: "+sentinel.Error()+" by alice") {
+				t.Errorf("the answer to the person has not the text of the domain: %s", body)
 			}
 		})
 	}

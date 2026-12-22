@@ -142,7 +142,12 @@ func jobTokenOfAStack(t *testing.T, env *e2e.Env) stackJob {
 
 	started := startExportJob(ctx, t, env)
 	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, started.pool, "builder-1")
+
 	work := fake.Poll(ctx, t, pollWait)
+	if work == nil || work.Job != started.job {
+		t.Fatalf("poll = %+v, want the phase of the job %s", work, started.job)
+	}
+
 	launcher := env.OpenSession(ctx, t, fake.Handoff(ctx, t, work.Operation))
 
 	return stackJob{id: started.job, token: launcher.JobToken(ctx, t, launcher.Assignment.Steps[0].Name).Token}

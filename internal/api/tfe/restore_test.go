@@ -365,9 +365,8 @@ func TestRestoreLockedByOtherWithoutHolder(t *testing.T) {
 	errcodetest.CheckAnswer(t, errcodetest.ShapeJSONAPI, http.StatusConflict, rec.Body.Bytes(),
 		errcodetest.Want{Code: errcode.WorkspaceLocked, Args: nil, RequestBody: nil})
 
-	// The text of the error can name a holder that the handler does not know.
-	if strings.Contains(rec.Body.String(), "no holder known") {
-		t.Errorf("the answer has the text of the error: %s", rec.Body)
+	if !strings.Contains(rec.Body.String(), "no holder known") {
+		t.Errorf("the answer to a person has not the text of the error: %s", rec.Body)
 	}
 }
 

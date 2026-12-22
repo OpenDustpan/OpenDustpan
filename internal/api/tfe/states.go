@@ -510,17 +510,7 @@ func (h *Handler) restoreStateVersion(
 		h.recordLockBindingRefusal(r, p, obj, err)
 
 		if errors.Is(err, workspace.ErrLockedByOther) {
-			name := h.refusingHolder(ctx, src.Workspace, err)
-			if name == "" {
-				h.writeClassError(ctx, w, errorClass{
-					status: http.StatusConflict, title: titleConflict, detail: workspace.ErrLockedByOther.Error(),
-					code: errcode.WorkspaceLocked, args: nil,
-				})
-
-				return
-			}
-
-			h.writeClassError(ctx, w, lockConflict(src.Workspace, name))
+			h.writeHeldRestore(ctx, w, src.Workspace, err)
 
 			return
 		}
@@ -927,6 +917,27 @@ func (h *Handler) rollbackState(
 	return &gate.StateChange{
 		Current: string(rc.Current), Resources: rc.Resources, Removed: rc.Removed, Unavailable: "",
 	}, nil
+}
+
+// writeHeldRestore answers 409 for a restore that the lock of another principal
+// refuses with err. It names the holder as the caller of ctx may see it.
+func (h *Handler) writeHeldRestore(ctx context.Context, w http.ResponseWriter, id workspace.ID, err error) {
+	if name := h.refusingHolder(ctx, id, err); name != "" {
+		h.writeClassError(ctx, w, lockConflict(id, name))
+
+		return
+	}
+
+	// The text of the error can name a holder that no lock names, so only a caller
+	// that may see a holder gets it.
+	detail := workspace.ErrLockedByOther.Error()
+	if holdername.Shown(ctx) {
+		detail = err.Error()
+	}
+
+	h.writeClassError(ctx, w, errorClass{
+		status: http.StatusConflict, title: titleConflict, detail: detail, code: errcode.WorkspaceLocked, args: nil,
+	})
 }
 
 // restoreVersion restores the version from, with the template want.Entry of
