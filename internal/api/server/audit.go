@@ -56,6 +56,8 @@ func reachReason(err error) string {
 // principal.reserved-subject for the refusal of a reserved subject or a
 // built-in principal, the code access.last-site-administrator for a change that would leave the
 // installation with no site administrator, the code
+// access.trust-decision-required for a grant that needs a decision on the trust
+// of its group, the code
 // principal.no-working-break-glass for a change that would leave too few
 // working break-glass accounts, and the reason of reachReason for any other
 // error.
@@ -69,6 +71,10 @@ func refusalReason(err error) string {
 
 	if errors.Is(err, access.ErrLastSiteAdministrator) {
 		return errcode.AccessLastSiteAdministrator
+	}
+
+	if errors.Is(err, access.ErrNoTrustDecision) {
+		return errcode.AccessTrustDecisionRequired
 	}
 
 	if errors.Is(err, principal.ErrNoWorkingBreakGlass) {

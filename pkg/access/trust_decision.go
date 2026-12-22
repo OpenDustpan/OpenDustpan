@@ -23,6 +23,11 @@ var errNotReachReads = fmt.Errorf(
 	"%w: the store passed reads that do not implement access.ReachReads", identity.ErrDenied,
 )
 
+// ErrTrustDecisionDenied reports a grant with a decision on the trust of the
+// group that the caller may not make. The error also wraps the refusal of the
+// action or of the reach.
+var ErrTrustDecisionDenied = errors.New("the caller may not decide the trust of the group")
+
 // WithTrustDecisions returns a copy of s that takes a decision on the trust of
 // a group with a grant. fresh asks for a fresh authentication. A Service
 // without it refuses each decision with principal.ErrNoGroupTrust.
@@ -123,7 +128,7 @@ func (s *Service) trustDecisionCheck(
 
 		trust, managed, err := reads.GroupTrustState(ctx, g.Subject.ID)
 		if err != nil {
-			return groupReachRefusal(g.Subject.ID, nil, fmt.Errorf("read the trust of the group: %w", err))
+			return groupReadRefusal(g.Subject.ID, fmt.Errorf("read the trust of the group: %w", err))
 		}
 
 		if decision == nil {
@@ -134,18 +139,40 @@ func (s *Service) trustDecisionCheck(
 			return s.needsNoDecision(ctx, reads, g, trust)
 		}
 
-		return s.mayDecide(ctx, granter, grantedReads{ReachReads: reads, grant: g}, trust.Trusted() || *decision)
+		if !trust.Trusted() && !*decision {
+			return nil
+		}
+
+		return s.mayDecide(ctx, granter, grantedReads{ReachReads: reads, grant: g})
 	}
 }
 
 // mayDecide refuses a decision of granter that changes the trust of the group of
-// the grant in reads, unless granter holds what a trust change needs.
-func (s *Service) mayDecide(ctx context.Context, granter identity.Principal, reads grantedReads, changes bool) error {
-	if !changes || granter.Admin {
+// the grant in after, unless granter holds what a trust change needs. The reach
+// of the group counts the new grant. The reach of granter does not, or a member
+// of the group would hold the role that the grant is about to give.
+func (s *Service) mayDecide(ctx context.Context, granter identity.Principal, after grantedReads) error {
+	if granter.Admin {
 		return nil
 	}
 
-	return s.coverInWrite(ctx, granter, reads.grant.Subject.ID, reads, manageSignIn(granter))
+	server := identity.ServerObject()
+	chain := []identity.Object{server}
+	group, _ := s.within(ctx, after, server, chain)
+	w, ctx := s.within(ctx, after.ReachReads, server, chain)
+
+	// Defense in depth: this check asks for the action in the write. It does not
+	// rely on the check of the escalation, or on a check of the route.
+	err := manageSignIn(granter)(ctx, w)
+	if err == nil {
+		err = w.coverGroup(ctx, granter, after.grant.Subject.ID, group.reach)
+	}
+
+	if err != nil {
+		return fmt.Errorf("%w %q: %w", ErrTrustDecisionDenied, after.grant.Subject.ID, err)
+	}
+
+	return nil
 }
 
 // needsNoDecision returns ErrNoTrustDecision when g needs a decision. trust is
@@ -177,15 +204,25 @@ func (s *Service) protectedInWrite(ctx context.Context, reads ReachReads, groupI
 	w, ctx := s.within(ctx, reads, server, []identity.Object{server})
 
 	if err := w.reachReady(); err != nil {
-		return false, groupReachRefusal(groupID, nil, err)
+		return false, groupReadRefusal(groupID, err)
 	}
 
 	protected, err := Protected(ctx, w.reach, groupID)
 	if err != nil {
-		return false, groupReachRefusal(groupID, nil, fmt.Errorf("read the protection of the group: %w", err))
+		return false, groupReadRefusal(groupID, fmt.Errorf("read the protection of the group: %w", err))
 	}
 
 	return protected, nil
+}
+
+// groupReadRefusal refuses a grant when the server cannot read the trust or the
+// protection of the group. Its text never holds cause, which may hold driver
+// detail.
+func groupReadRefusal(groupID string, cause error) error {
+	return &principalReachError{
+		text:    fmt.Sprintf("the server could not read the protection of group %q", groupID),
+		missing: nil, cause: cause,
+	}
 }
 
 // grantedReads are the reads of a write transaction with the grant that the

@@ -33,6 +33,10 @@ The server SHALL refuse a grant to a group when the group is protected after the
 - **WHEN** a grant to a trusted group lacks a trust decision and the group is protected after the grant
 - **THEN** the server answers 400 with `access.trust-decision-required` and stores no grant
 
+#### Scenario: Grant in a namespace
+- **WHEN** a grant in a namespace to a trusted group that is protected lacks a trust decision
+- **THEN** the server stores the grant
+
 #### Scenario: Member added during the request
 - **WHEN** the identity provider adds the first member after the request started and before the grant is stored
 - **THEN** the server refuses the grant
@@ -47,7 +51,7 @@ The server SHALL ask for a fresh step for each trust decision in a grant. For a 
 
 #### Scenario: Caller without the rights
 - **WHEN** a caller who may grant the role but does not hold `server:manage-sign-in` sends the decision `true`
-- **THEN** the server refuses the request, stores no grant and keeps the trust
+- **THEN** the server refuses the request, stores no grant and keeps the trust, and writes a denied audit entry with the action `server:manage-sign-in`
 
 #### Scenario: Decision that no write can apply
 - **WHEN** a grant to a principal or in a namespace holds a trust decision

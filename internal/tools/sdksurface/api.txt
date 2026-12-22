@@ -5805,7 +5805,7 @@ type pkg/access.PageRequest struct{Cursor string; Holder string; Role string; Li
 type pkg/access.PrincipalNamespaces interface{GetPrincipal(ctx context.Context, id string) (pkg/principal.Principal, error); ListNamespacePrincipals(ctx context.Context, ns pkg/namespace.Name, q pkg/principal.Query) ([]pkg/principal.Principal, int64, error)}
 type pkg/access.Reach struct{}
 type pkg/access.ReachConfig struct{Grants pkg/access.GrantLookups; Roles pkg/access.RoleStore; Callers pkg/access.Callers; Principals pkg/access.PrincipalNamespaces; Collections pkg/access.UnitCollections; Units pkg/access.Units; Settings pkg/access.Settings; Now func() time.Time}
-type pkg/access.ReachReads interface{GetPrincipal(ctx context.Context, id string) (pkg/principal.Principal, error); GetPrincipalBySubject(ctx context.Context, subject string) (pkg/principal.Principal, error); GroupTrustState(ctx context.Context, groupID string) (pkg/principal.GroupTrust, bool, error); ListNamespacePrincipals(ctx context.Context, ns pkg/namespace.Name, q pkg/principal.Query) ([]pkg/principal.Principal, int64, error); pkg/access.GrantReads; pkg/access.Units; pkg/access.UnitCollections}
+type pkg/access.ReachReads interface{GetPrincipal(ctx context.Context, id string) (pkg/principal.Principal, error); GetPrincipalBySubject(ctx context.Context, subject string) (pkg/principal.Principal, error); GroupTrustState(ctx context.Context, groupID string) (pkg/principal.GroupTrust, bool, error); ListNamespacePrincipals(ctx context.Context, ns pkg/namespace.Name, q pkg/principal.Query) ([]pkg/principal.Principal, int64, error); ProfileFolder(ctx context.Context, profile pkg/identity.Object) (string, bool, error); pkg/access.GrantReads; pkg/access.Units; pkg/access.UnitCollections}
 type pkg/access.ReachRefusal interface{MissingActions() []pkg/access.HeldAction; error}
 type pkg/access.RecordingCreator interface{CreateNamespaceWithGrantsRecording(ctx context.Context, ns pkg/namespace.Namespace, initial pkg/access.NamespaceGrants, e pkg/audit.Entry, rec pkg/audit.Conditional) error}
 type pkg/access.RecordingOptions struct{Options pkg/access.CreateOptions; Record pkg/audit.Conditional}
@@ -8137,6 +8137,7 @@ var pkg/access.ErrNotFound error
 var pkg/access.ErrRecordingUnsupported error
 var pkg/access.ErrReviewSource error
 var pkg/access.ErrStoredSource error
+var pkg/access.ErrTrustDecisionDenied error
 var pkg/access.ErrUnitMissing error
 var pkg/access.ErrUnitMoved error
 var pkg/access.ErrUnknownAction error

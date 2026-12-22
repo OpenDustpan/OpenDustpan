@@ -102,13 +102,15 @@ func (s *Service) coverInWrite(
 		return err
 	}
 
-	return w.coverGroup(ctx, caller, groupID)
+	return w.coverGroup(ctx, caller, groupID, w.reach)
 }
 
 // coverGroup refuses when the reach of caller does not cover the reach of the
-// group groupID. It fails closed: a missing port, a caller with no principal
+// group groupID, which the ports of groupReach give. It fails closed: a missing port, a caller with no principal
 // record and a failed read refuse.
-func (s *Service) coverGroup(ctx context.Context, caller identity.Principal, groupID string) error {
+func (s *Service) coverGroup(
+	ctx context.Context, caller identity.Principal, groupID string, groupReach ReachConfig,
+) error {
 	if err := s.reachReady(); err != nil {
 		return groupReachRefusal(groupID, nil, err)
 	}
@@ -123,7 +125,7 @@ func (s *Service) coverGroup(ctx context.Context, caller identity.Principal, gro
 		return groupReachRefusal(groupID, nil, fmt.Errorf("read the reach of the caller: %w", err))
 	}
 
-	target, err := GroupReachOf(ctx, s.reach, groupID)
+	target, err := GroupReachOf(ctx, groupReach, groupID)
 	if err != nil {
 		return groupReachRefusal(groupID, nil, fmt.Errorf("read the reach of the group: %w", err))
 	}

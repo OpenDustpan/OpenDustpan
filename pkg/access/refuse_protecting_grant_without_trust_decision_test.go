@@ -47,20 +47,35 @@ func (f *fixture) providerMember(t *testing.T, group access.Subject, state princ
 	t.Helper()
 
 	f.person(t, "bob")
-
-	m := principal.Membership{
+	f.addMember(t, principal.Membership{
 		AddedAt: time.Unix(0, 0), SuspendedAt: time.Time{}, GroupID: group.ID, PrincipalID: "prn-bob",
 		Source: principal.MembershipSourceClaim, SourceID: "corp", State: state, Pinned: false,
-	}
-	if state == principal.MembershipStateSuspended {
+	})
+}
+
+// localMember adds the principal to the group as a person does.
+func (f *fixture) localMember(t *testing.T, group access.Subject, principalID string) {
+	t.Helper()
+
+	f.addMember(t, principal.Membership{
+		AddedAt: time.Unix(0, 0), SuspendedAt: time.Time{}, GroupID: group.ID, PrincipalID: principalID,
+		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
+	})
+}
+
+// addMember writes the membership m with no check.
+func (f *fixture) addMember(t *testing.T, m principal.Membership) {
+	t.Helper()
+
+	if m.State == principal.MembershipStateSuspended {
 		m.SuspendedAt = time.Unix(1, 0)
 	}
 
 	allow := func(context.Context, principal.GroupReads) error { return nil }
-	change := storetest.ServerChange(time.Unix(0, 0), "group:"+group.ID)
+	change := storetest.ServerChange(time.Unix(0, 0), "group:"+m.GroupID)
 
 	if err := f.store.AddMember(t.Context(), m, change, allow, nil); err != nil {
-		t.Fatalf("add a member of the identity provider: %v", err)
+		t.Fatalf("add a member: %v", err)
 	}
 }
 
@@ -97,6 +112,14 @@ func (f *fixture) holds(t *testing.T, group access.Subject, role string) bool {
 	}
 
 	return false
+}
+
+// memberAndProfileGrant gives the group a member of the identity provider and a
+// grant on a profile.
+func memberAndProfileGrant(t *testing.T, f *fixture, g access.Subject) {
+	t.Helper()
+	f.providerMember(t, g, principal.MembershipStateActive)
+	f.grant(t, g, access.RoleViewer, profileObject(t, "acme", "prf-aws"))
 }
 
 func grantTo(group access.Subject, role string, obj identity.Object) access.GrantInput {
@@ -152,9 +175,10 @@ func TestProtectingGrantNeedsATrustDecision(t *testing.T) {
 		},
 		{
 			name: "a local member only", role: operator, obj: identity.ServerObject(), want: nil,
-			setup: func(t *testing.T, f *fixture, _ access.Subject) {
+			setup: func(t *testing.T, f *fixture, g access.Subject) {
 				t.Helper()
 				f.person(t, "carl")
+				f.localMember(t, g, "prn-carl")
 			},
 		},
 		{
@@ -170,6 +194,23 @@ func TestProtectingGrantNeedsATrustDecision(t *testing.T) {
 				t.Helper()
 				f.grant(t, g, operator, identity.ServerObject())
 				f.providerMember(t, g, principal.MembershipStateActive)
+			},
+		},
+		{
+			name: "a protecting grant to a group with a grant on a profile", role: operator,
+			obj: identity.ServerObject(), want: access.ErrNoTrustDecision, setup: memberAndProfileGrant,
+		},
+		{
+			name: "a grant that does not protect to a group with a grant on a profile", role: viewer,
+			obj: identity.ServerObject(), want: nil, setup: memberAndProfileGrant,
+		},
+		{
+			name: "a grant in a namespace to a trusted group that is protected", role: access.RoleNamespaceAdmin,
+			obj: identity.NamespaceObject("acme"), want: nil,
+			setup: func(t *testing.T, f *fixture, g access.Subject) {
+				t.Helper()
+				f.grant(t, g, operator, identity.ServerObject())
+				f.trust(t, g)
 			},
 		},
 		{
@@ -290,6 +331,8 @@ type decisionCase struct {
 	signIn bool
 	// wider gives the group a role that the caller does not cover.
 	wider bool
+	// profile gives the group a grant on a profile, which the caller covers.
+	profile bool
 	// stale refuses the fresh step.
 	stale bool
 	// noGuard gives the service no fresh step guard.
@@ -305,7 +348,15 @@ func TestTrustDecisionNeedsTheRightsOfATrustChange(t *testing.T) {
 	t.Parallel()
 
 	none := decisionCase{
-		name: "", signIn: true, wider: false, stale: false, noGuard: false, trusted: false, decide: true, allow: false,
+		name:    "",
+		signIn:  true,
+		wider:   false,
+		profile: false,
+		stale:   false,
+		noGuard: false,
+		trusted: false,
+		decide:  true,
+		allow:   false,
 	}
 	with := func(name string, change func(tc *decisionCase)) decisionCase {
 		tc := none
@@ -317,6 +368,9 @@ func TestTrustDecisionNeedsTheRightsOfATrustChange(t *testing.T) {
 
 	for _, tc := range []decisionCase{
 		with("the rights of a trust change", func(tc *decisionCase) { tc.allow = true }),
+		with("the rights of a trust change for a group with a grant on a profile", func(tc *decisionCase) {
+			tc.profile, tc.allow = true, true
+		}),
 		with("trust without the action", func(tc *decisionCase) { tc.signIn = false }),
 		with("end the trust without the action", func(tc *decisionCase) {
 			tc.signIn, tc.trusted, tc.decide = false, true, false
@@ -365,6 +419,11 @@ func checkDecision(t *testing.T, tc *decisionCase) {
 	caller := f.person(t, "mia")
 	f.grant(t, prn("mia"), f.customRole(t, actions...).ID, identity.ServerObject())
 	f.grant(t, prn("mia"), operator, identity.ServerObject())
+
+	if tc.profile {
+		f.grant(t, g, access.RoleViewer, profileObject(t, "acme", "prf-aws"))
+		f.grant(t, prn("mia"), access.RoleViewer, identity.NamespaceObject("acme"))
+	}
 
 	svc := decisions(t, f, tc.stale)
 	if tc.noGuard {
@@ -465,13 +524,41 @@ func TestTrustDecisionIsCheckedInTheWrite(t *testing.T) {
 }
 
 // TestTrustDecisionCoversTheNewGrant proves that the check of a decision counts
-// the role that the grant gives, with no help from the escalation check.
+// the role that the grant gives, with no help from the escalation check. A caller
+// that is a member of the group does not hold that role yet.
 func TestTrustDecisionCoversTheNewGrant(t *testing.T) {
 	t.Parallel()
+
+	for name, setup := range map[string]func(t *testing.T, f *fixture, g access.Subject, callerID string){
+		"a caller outside the group": func(*testing.T, *fixture, access.Subject, string) {},
+		"a member of the group": func(t *testing.T, f *fixture, g access.Subject, callerID string) {
+			t.Helper()
+			f.localMember(t, g, callerID)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkCoversTheNewGrant(t, setup)
+		})
+	}
+}
+
+func checkCoversTheNewGrant(
+	t *testing.T, setup func(t *testing.T, f *fixture, g access.Subject, callerID string),
+) {
+	t.Helper()
 
 	f := newFixture(t)
 	group := f.group(t, "ops")
 	caller, _ := f.signInManager(t)
+
+	m, err := f.store.GetPrincipalBySubject(t.Context(), caller.Subject)
+	if err != nil {
+		t.Fatalf("read the caller: %v", err)
+	}
+
+	setup(t, f, group, m.ID)
+
 	at, yes := time.Unix(1, 0), true
 
 	trust, err := principal.NewGroupTrust("mia", at)

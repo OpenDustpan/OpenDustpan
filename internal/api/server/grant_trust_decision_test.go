@@ -46,6 +46,27 @@ func (f accessFixture) providerGroup(t *testing.T) string {
 	return id
 }
 
+// refuseTrustValues sends the grant of body with each value that is no decision.
+func (f accessFixture) refuseTrustValues(t *testing.T, body string) {
+	t.Helper()
+
+	for _, bad := range []string{`"yes"`, `1`, `[]`, `{}`, `null`} {
+		f.as(t, "admin", apiCall{
+			http.MethodPost,
+			"/api/server/grants",
+			body + `,"trustIdentityProvider":` + bad + `}`,
+			http.StatusBadRequest,
+		}, nil)
+	}
+
+	// A null is refused for a principal too, where no decision is needed.
+	f.as(t, "admin", apiCall{
+		http.MethodPost, "/api/server/grants",
+		`{"subject":"principal:prn-ivo","role":"` + access.RoleViewer + `","trustIdentityProvider":null}`,
+		http.StatusBadRequest,
+	}, nil)
+}
+
 // TestProtectingGrantAsksForATrustDecision proves the refusal and the decision
 // through the API: the grant with no decision answers 400 with the code, stores
 // nothing and writes a failure entry. The same grant with a decision is stored.
@@ -77,7 +98,10 @@ func TestProtectingGrantAsksForATrustDecision(t *testing.T) {
 				t.Fatalf("refusal = %+v, want the code and the name of the field", refused)
 			}
 
-			auditEntryOf(t, f, "admin", identity.ActionServerManageAccess, audit.OutcomeFailure)
+			e := auditEntryOf(t, f, "admin", identity.ActionServerManageAccess, audit.OutcomeFailure)
+			if e.Reason != errcode.AccessTrustDecisionRequired {
+				t.Fatalf("reason of the entry = %q, want the code", e.Reason)
+			}
 
 			var group groupDoc
 			f.as(t, "admin", apiCall{http.MethodGet, "/api/server/groups/" + id, "", http.StatusOK}, &group)
@@ -86,14 +110,7 @@ func TestProtectingGrantAsksForATrustDecision(t *testing.T) {
 				t.Fatal("a refused grant protects the group")
 			}
 
-			for _, bad := range []string{`"yes"`, `1`, `[]`, `{}`} {
-				f.as(t, "admin", apiCall{
-					http.MethodPost,
-					"/api/server/grants",
-					body + `,"trustIdentityProvider":` + bad + `}`,
-					http.StatusBadRequest,
-				}, nil)
-			}
+			f.refuseTrustValues(t, body)
 
 			f.as(t, "admin", apiCall{
 				http.MethodPost,
@@ -106,5 +123,46 @@ func TestProtectingGrantAsksForATrustDecision(t *testing.T) {
 				t.Fatalf("trust = %+v after the decision %s", got.Trust, decision)
 			}
 		})
+	}
+}
+
+// TestRefusedTrustDecisionIsInTheAuditLog proves that a decision of a caller that
+// may grant the role, but may not change the trust, writes a denied entry with
+// the action of a trust change.
+func TestRefusedTrustDecisionIsInTheAuditLog(t *testing.T) {
+	t.Parallel()
+
+	f := newAccessFixture(t)
+	id := f.providerGroup(t)
+	f.seed(t, "gm", access.RoleInstallationOperator, identity.ServerObject())
+
+	var role struct {
+		ID string `json:"id"`
+	}
+
+	f.as(t, "admin", apiCall{
+		http.MethodPost,
+		"/api/server/roles",
+		`{"name":"granter","actions":["server:manage-access"]}`,
+		http.StatusCreated,
+	}, &role)
+	f.as(t, "admin", apiCall{
+		http.MethodPost, "/api/server/grants", `{"subject":"principal:prn-gm","role":"` + role.ID + `"}`,
+		http.StatusCreated,
+	}, nil)
+	f.as(t, "gm", apiCall{
+		http.MethodPost, "/api/server/grants",
+		`{"subject":"group:` + id + `#member","role":"` + access.RoleInstallationOperator +
+			`","trustIdentityProvider":true}`,
+		http.StatusForbidden,
+	}, nil)
+
+	e := auditEntryOf(t, f, "gm", identity.ActionServerManageSignIn, audit.OutcomeDenied)
+	if !strings.Contains(e.Reason, "trust of the group") {
+		t.Fatalf("reason = %q, want the decision on the trust", e.Reason)
+	}
+
+	if got := f.trustOf(t, id); got.Trust != nil {
+		t.Fatalf("trust = %+v after a refused decision", got.Trust)
 	}
 }

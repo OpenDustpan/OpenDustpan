@@ -37,6 +37,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -143,14 +144,31 @@ type roleRequest struct {
 	Actions     *[]string `json:"actions"`
 }
 
+// trustDecision is the decision on the trust of a group in a body. An absent
+// field is no decision. A null is not valid: a client that sends the field means
+// to decide.
+type trustDecision struct{ value *bool }
+
+// UnmarshalJSON implements json.Unmarshaler. It takes true and false only.
+func (d *trustDecision) UnmarshalJSON(raw []byte) error {
+	var yes *bool
+
+	if err := json.Unmarshal(raw, &yes); err != nil || yes == nil {
+		return errGrantBody
+	}
+
+	d.value = yes
+
+	return nil
+}
+
 // grantRequest is the body of a grant.
 type grantRequest struct {
 	Subject   *string `json:"subject"`
 	Role      *string `json:"role"`
 	ExpiresAt *string `json:"expiresAt"`
-	// TrustIdentityProvider decides the trust of the group of the grant. Nil
-	// is no decision.
-	TrustIdentityProvider *bool `json:"trustIdentityProvider"`
+	// TrustIdentityProvider decides the trust of the group of the grant.
+	TrustIdentityProvider trustDecision `json:"trustIdentityProvider"`
 }
 
 func roleOf(r access.Role) roleResponse {
@@ -272,19 +290,27 @@ func (h *Handler) runAccessOp(w http.ResponseWriter, r *http.Request, c *call, o
 // the granter holds.
 const reasonEscalation = "grant gives more than the granter holds"
 
+// reasonTrustDecision is the reason of the entry of a grant with a decision on
+// the trust of its group, from a caller without the action.
+const reasonTrustDecision = "the decision on the trust of the group needs this action"
+
 // recordEscalation writes the audit entry of a change that the access service
-// refused with access.ErrEscalation. The 403 alone leaves no trace, and the
+// refused with access.ErrEscalation, or with access.ErrTrustDecisionDenied. The
+// entry of the second one names the action of a trust change. The 403 alone leaves no trace, and the
 // check of the manage action above passed, so no other layer writes an entry.
 // A reach refusal names the missing actions with their objects; any other
 // escalation keeps the fixed reason. It does nothing for any other error.
 func (h *Handler) recordEscalation(
 	ctx context.Context, r *http.Request, p identity.Principal, d denials.Denial, err error,
 ) {
-	if !errors.Is(err, access.ErrEscalation) {
+	switch {
+	case errors.Is(err, access.ErrTrustDecisionDenied):
+		d.Action, d.Object, d.Reason = identity.ActionServerManageSignIn, identity.ServerObject(), reasonTrustDecision
+	case errors.Is(err, access.ErrEscalation):
+		d.Reason = reasonEscalation
+	default:
 		return
 	}
-
-	d.Reason = reasonEscalation
 
 	if reason := reachReason(err); reason != "" {
 		d.Reason = reason
@@ -716,7 +742,7 @@ func createGrant(
 		c.e,
 		c.p,
 		access.GrantInput{ExpiresAt: expiresAt, Object: c.obj, Role: *req.Role, Subject: subject},
-		req.TrustIdentityProvider,
+		req.TrustIdentityProvider.value,
 	)
 	if err != nil {
 		return failed(strings.Join([]string{object, subject.String(), roleText(*req.Role)}, " ")), err
