@@ -57,7 +57,8 @@ func checkCancelChange(t *testing.T, r *rig, version int64) {
 
 	c := r.store.applies[0]
 	wrong := c.Event != job.EventCancel || c.Job != approveID || c.Version != version
-	if wrong || !strings.HasPrefix(c.Reason, "canceled by carol at 20") || !strings.HasSuffix(c.Reason, "Z: wrong unit") {
+	if wrong || !strings.HasPrefix(c.Reason, "canceled by carol at 20") ||
+		!strings.HasSuffix(c.Reason, "Z: wrong unit") {
 		t.Errorf(
 			"change = %s of %s at %d with reason %q, want %s of %s at %d with the person, the time and the reason",
 			c.Event, c.Job, c.Version, c.Reason, job.EventCancel, approveID, version,
