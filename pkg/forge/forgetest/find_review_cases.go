@@ -46,7 +46,7 @@ func findReview(t *testing.T, h Harness, branch, wantID string, wantState forge.
 	t.Helper()
 
 	got, err := h.Forge.FindReview(t.Context(), h.Repo, branch, "main")
-	if err != nil || got.ID != wantID || got.State != wantState || got.Branch != branch || got.FromFork() {
+	if err != nil || !got.Own || got.ID != wantID || got.State != wantState || got.Branch != branch || got.FromFork() {
 		t.Fatalf("FindReview(%s) = %+v, %v; want the review request %s in the state %s",
 			branch, got, err, wantID, wantState)
 	}
@@ -131,6 +131,37 @@ func caseFindReviewNewest(t *testing.T, h Harness) {
 	}
 
 	findReview(t, h, "dustpan/j-38", again.ID, forge.ReviewClosed)
+}
+
+// caseFindReviewOfAPerson closes the review request of the write-back, and opens
+// one from its branch as a person.
+func caseFindReviewOfAPerson(t *testing.T, h Harness) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	closed := openReview(t, h, "dustpan/j-39")
+	if err := h.Fixture.Close(ctx, closed.ID); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	id, err := h.Fixture.PersonReview(ctx, "dustpan/j-39", "main")
+	if err != nil {
+		t.Fatalf("PersonReview = %v", err)
+	}
+
+	got, err := h.Forge.FindReview(ctx, h.Repo, "dustpan/j-39", "main")
+	if err != nil || got.ID != id || got.Own {
+		t.Fatalf("FindReview = %+v, %v; want %s, which is not the own one", got, err, id)
+	}
+
+	if closeErr := h.Forge.CloseReview(ctx, h.Repo, id); !errors.Is(closeErr, forge.ErrRefused) {
+		t.Fatalf("CloseReview = %v, want ErrRefused", closeErr)
+	}
+
+	if still, readErr := h.Forge.ReadReview(ctx, h.Repo, id); readErr != nil || still.State != forge.ReviewOpen {
+		t.Fatalf("ReadReview = %+v, %v; want an open one", still, readErr)
+	}
 }
 
 func caseFindReviewNone(t *testing.T, h Harness) {

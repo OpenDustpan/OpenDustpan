@@ -142,6 +142,13 @@ func (c *canned) sent(method string) bool {
 func cannedForge(t *testing.T, answers map[string]hostAnswer) *canned {
 	t.Helper()
 
+	// The connection is the account that opened the pull request of pullJSON.
+	for _, path := range []string{"GET /user", "GET /users/dustpan[bot]"} {
+		if _, given := answers[path]; !given {
+			answers[path] = okAnswer(map[string]any{"id": 55, "login": "dustpan[bot]"})
+		}
+	}
+
 	c := &canned{Forge: nil, mu: sync.Mutex{}, answers: answers, seen: nil, last: ""}
 	srv := httptest.NewTLSServer(http.HandlerFunc(c.serve))
 	t.Cleanup(srv.Close)
@@ -696,6 +703,13 @@ func TestCloseReviewRefusesOtherReviews(t *testing.T) {
 			false,
 		},
 		{
+			"another account opened it",
+			func(p map[string]any) { p["user"] = map[string]any{"id": 56, "login": "dustpan[bot]"} },
+			none(),
+			forge.ErrRefused,
+			false,
+		},
+		{
 			"a pull request of the write-back",
 			func(map[string]any) {},
 			okAnswer(pullWith(func(p map[string]any) { p["state"] = "closed" })),
@@ -900,6 +914,7 @@ func TestDeleteBranchAnswer(t *testing.T) {
 		{"an unknown type", errorAnswer("NEW_TYPE"), same, forge.ErrUnavailable},
 		{"no type", errorAnswer(""), same, forge.ErrUnavailable},
 		{"an error and no answer for the head", errorAnswer("FORBIDDEN"), statusAnswer(500, ""), forge.ErrUnavailable},
+		{"a lost answer and no right to read", statusAnswer(502, ""), statusAnswer(401, ""), forge.ErrUnavailable},
 		{"a missing permission", statusAnswer(403, `{"message":"Resource not accessible"}`), same, forge.ErrRefused},
 		{"a path that the host does not serve", statusAnswer(404, ""), same, forge.ErrRefused},
 		{"a request that the host does not accept", statusAnswer(422, ""), same, forge.ErrRefused},
@@ -920,6 +935,28 @@ func TestDeleteBranchAnswer(t *testing.T) {
 				t.Fatalf("DeleteBranch = %v, want %v", err, tt.want)
 			}
 		})
+	}
+}
+
+// TestDeleteBranchKeepsTheWait checks that the wait of a rate limit stays when
+// the read of the head after the delete fails too.
+func TestDeleteBranchKeepsTheWait(t *testing.T) {
+	t.Parallel()
+
+	limited, down := statusAnswer(http.StatusTooManyRequests, ""), statusAnswer(http.StatusInternalServerError, "")
+	limited.header = map[string]string{"Retry-After": "60"}
+
+	head := headAnswer(headSHA)
+	head.next = &down
+
+	answers := deletable(map[string]hostAnswer{repoPath: repoAnswer("main"), refPath: limited})
+	answers[headPath] = head
+
+	err := cannedForge(t, answers).DeleteBranch(t.Context(), "acme/infra", "dustpan/j-1", headSHA)
+
+	wait, known := forge.RetryAfter(err)
+	if !errors.Is(err, forge.ErrUnavailable) || !known || wait != time.Minute {
+		t.Fatalf("DeleteBranch = %v with the wait %v, want ErrUnavailable with 1m", err, wait)
 	}
 }
 
@@ -1219,6 +1256,11 @@ func TestCloseReviewChecksOwnershipOfAClosedReview(t *testing.T) {
 		{
 			"a merged branch of a person",
 			func(p map[string]any) { merged(p); pullEnd(p, "head")["ref"] = "feature/x" },
+			forge.ErrRefused,
+		},
+		{
+			"a closed pull request of another account",
+			func(p map[string]any) { closed(p); p["user"] = map[string]any{"id": 56, "login": "al"} },
 			forge.ErrRefused,
 		},
 		{"a closed pull request of the write-back", closed, nil},

@@ -21,7 +21,7 @@ func reviewDelivery() forge.Delivery {
 // listedPull is listItem on the branch of pullJSON, with a state.
 func listedPull(number any, state string) map[string]any {
 	item := listItem(0, "dustpan/j-1", "main", 900)
-	item["number"], item["state"] = number, state
+	item["number"], item["state"], item["merged_at"] = number, state, nil
 
 	return item
 }
@@ -39,6 +39,44 @@ func mergedPull(number int) map[string]any {
 
 func intoRelease(number int) map[string]any {
 	return with(listItem(number, "dustpan/j-1", "release", 900), "state", "open")
+}
+
+// TestFindReviewOfAnotherAccount checks which pull request is the own one of the
+// connection, and that an account that the host does not name fails.
+func TestFindReviewOfAnotherAccount(t *testing.T) {
+	t.Parallel()
+
+	by := func(id int, login string) hostAnswer {
+		return okAnswer(pullWith(func(p map[string]any) { p["user"] = map[string]any{"id": id, "login": login} }))
+	}
+
+	for name, tt := range map[string]struct {
+		pull, account hostAnswer
+		own           bool
+		want          error
+	}{
+		"a person":                  {by(56, "al"), okAnswer(map[string]any{"id": 55, "login": "dustpan[bot]"}), false, nil},
+		"another ID, same login":    {by(56, "dustpan[bot]"), okAnswer(map[string]any{"id": 55, "login": "dustpan[bot]"}), false, nil},
+		"same ID, changed login":    {by(55, "new"), okAnswer(map[string]any{"id": 55, "login": "dustpan[bot]"}), true, nil},
+		"no answer for the account": {by(55, "dustpan[bot]"), statusAnswer(http.StatusBadGateway, ""), false, forge.ErrUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := cannedForge(t, map[string]hostAnswer{
+				listPath: okAnswer(
+					[]any{listedPull(7, "open")},
+				),
+				pullPath:                  tt.pull,
+				"GET /users/dustpan[bot]": tt.account,
+			})
+
+			got, err := f.FindReview(t.Context(), "acme/infra", "dustpan/j-1", "main")
+			if !errors.Is(err, tt.want) && (tt.want != nil || err != nil) || got.Own != tt.own {
+				t.Fatalf("FindReview = %+v, %v; want own %v, %v", got, err, tt.own, tt.want)
+			}
+		})
+	}
 }
 
 // TestFindReviewReadsTheList gives FindReview lists that the host can answer,

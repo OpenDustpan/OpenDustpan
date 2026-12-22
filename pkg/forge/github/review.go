@@ -328,51 +328,78 @@ func (f *gitHub) ReadReview(ctx context.Context, repo, id string) (forge.Review,
 // itself, in the order of comparePulls. It ignores a pull request from a fork.
 // It returns forge.ErrUnavailable when the first page of the list is full,
 // because another page can have a better one.
-func (f *gitHub) FindReview(ctx context.Context, repo, branch, target string) (forge.Review, error) {
+func (f *gitHub) FindReview(ctx context.Context, repo, branch, target string) (forge.FoundReview, error) {
 	if err := f.reviewAllowed("FindReview"); err != nil {
-		return forge.Review{}, err
+		return forge.FoundReview{}, err
 	}
 
 	r, err := splitRepo(repo)
 	if err != nil {
-		return forge.Review{}, err
+		return forge.FoundReview{}, err
 	}
 
 	if !forge.IsWriteBackBranch(branch) {
-		return forge.Review{}, fmt.Errorf("%w: the branch is not one of a write-back", forge.ErrInvalid)
+		return forge.FoundReview{}, fmt.Errorf("%w: the branch is not one of a write-back", forge.ErrInvalid)
 	}
 
 	if refErr := validateRef(target); refErr != nil {
-		return forge.Review{}, refErr
+		return forge.FoundReview{}, refErr
 	}
 
 	bearer, err := f.reviewReadBearer(ctx, r)
 	if err != nil {
-		return forge.Review{}, f.forget(r, err)
+		return forge.FoundReview{}, f.forget(r, err)
 	}
 
 	id, err := f.newestOf(ctx, r, bearer, branch, target)
 	if err != nil {
-		return forge.Review{}, f.forget(r, err)
+		return forge.FoundReview{}, f.forget(r, err)
 	}
 
 	got, err := f.fetchReview(ctx, r, bearer, id)
 	if errors.Is(err, forge.ErrNotFound) {
-		return forge.Review{}, f.forget(r, forge.Unavailable(0, "GitHub does not show a pull request of its own list"))
+		return forge.FoundReview{}, f.forget(
+			r,
+			forge.Unavailable(0, "GitHub does not show a pull request of its own list"),
+		)
 	}
 
 	if err != nil {
-		return forge.Review{}, f.forget(r, err)
+		return forge.FoundReview{}, f.forget(r, err)
 	}
 
 	// Defense in depth: the list names the branch and the repository of the
 	// head, and newestOf checks both. This check stays so that a different
 	// answer for the one pull request never counts.
 	if got.Branch != branch || got.FromFork() {
-		return forge.Review{}, forge.Unavailable(0, "GitHub gave a pull request that is not the one that was asked for")
+		return forge.FoundReview{}, forge.Unavailable(
+			0,
+			"GitHub gave a pull request that is not the one that was asked for",
+		)
 	}
 
-	return got, nil
+	own, err := f.isOwnReview(ctx, bearer, got)
+	if err != nil {
+		return forge.FoundReview{}, f.forget(r, err)
+	}
+
+	return forge.FoundReview{Review: got, Own: own}, nil
+}
+
+// isOwnReview reports whether the account of the connection opened the pull
+// request got. It compares the numeric ID, because a person can change a login.
+func (f *gitHub) isOwnReview(ctx context.Context, bearer string, got forge.Review) (bool, error) {
+	login, err := f.commitIdentity(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	id, err := f.commentIdentityID(ctx, login, bearer)
+	if err != nil {
+		return false, err
+	}
+
+	return id != "" && got.AuthorID == id, nil
 }
 
 // newestOf returns the number of the pull request that FindReview reads.
@@ -533,6 +560,18 @@ func (f *gitHub) closePull(ctx context.Context, r repoName, bearer, id string) e
 	// ours.
 	if !forge.IsWriteBackBranch(got.Branch) || got.FromFork() {
 		return fmt.Errorf("%w: the pull request is not one of the write-back", forge.ErrRefused)
+	}
+
+	// Defense in depth: FindReview tells the caller which account opened the pull
+	// request. This check stays so that a caller that does not look at it never
+	// closes the pull request of a person.
+	own, err := f.isOwnReview(ctx, bearer, got)
+	if err != nil {
+		return err
+	}
+
+	if !own {
+		return fmt.Errorf("%w: a different account opened the pull request", forge.ErrRefused)
 	}
 
 	switch got.State {
@@ -768,11 +807,19 @@ func (f *gitHub) deleteRef(ctx context.Context, r repoName, bearer, repoID strin
 		return nil
 	}
 
-	if headErr := f.requireHead(ctx, r, bearer, b); headErr != nil {
+	headErr := f.requireHead(ctx, r, bearer, b)
+
+	switch {
+	case headErr == nil:
+		return notDeleted(err)
+	case errors.Is(headErr, forge.ErrNotFound), errors.Is(headErr, forge.ErrConflict):
+		return headErr
+	case errors.Is(err, forge.ErrUnavailable):
+		// The error of the delete can name the time to wait.
+		return err
+	default:
 		return headErr
 	}
-
-	return notDeleted(err)
 }
 
 // notDeleted returns the error for a delete that failed while the branch still
