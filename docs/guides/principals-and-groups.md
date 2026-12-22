@@ -330,6 +330,7 @@ These actions are sensitive:
 | `installation:store-check` | Runs the deep check of the blob store, and writes throwaway objects in it. |
 | `namespace:break-freeze` | Starts a job through an active change freeze. |
 | `namespace:manage-ip-allowlist` | Changes the addresses that can reach a namespace. |
+| `principal:issue-enrollment-code` | Issues the code that adds the first factor of another person, and so can help an attacker who has the password of that person. |
 | `principal:manage-tokens` | Makes the tokens of a service principal, and so acts as that principal with its grants. |
 | `server:backup` | Starts a backup, and reads the data of the installation. |
 | `server:create-namespace` | Creates a namespace, and gives its creator the admin role on it. |

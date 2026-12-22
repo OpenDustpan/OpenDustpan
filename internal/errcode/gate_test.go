@@ -103,7 +103,9 @@ func notBodies() map[string]map[string]string {
 			"maintenanceTFEDocument": "the JSON:API document around maintenanceTFEError, which is gated",
 		},
 		"server": {
-			"devCodeRequest":                  "the request body of the dev sign-in; code is the sign-in code",
+			"devCodeRequest": "the request body of the dev sign-in; code is the sign-in code",
+			"issuedEnrollmentCodeResponse": "the 201 answer of the issue of an enrollment code; code is the one-time " +
+				"code, not an error code",
 			"offerFirstAdministratorResponse": "the 201 answer of the offer; code is the one-time code, not an error code",
 			"redeemFirstAdministratorRequest": "the request body of the redeem; code is the one-time code, not an error code",
 			"secondFactorRequest": "the request body of the second factor; code is the TOTP code or the " +
