@@ -19,8 +19,8 @@ import (
 // token takes the lock of its plan and cannot force-unlock it. On a stack, the
 // token cannot import a checkpoint or restore a version. Each refusal answers
 // 403. The force-unlock has the code access.denied, because the list of actions
-// of a job token refuses it first. The import and the restore have the code
-// gate.denied.
+// of a job token refuses it first. The import has the code gate.denied. The restore
+// has the code access.denied, because no job token calls that route.
 func TestJobTokenStateWrite(t *testing.T) {
 	t.Parallel()
 
@@ -116,7 +116,7 @@ func jobTokenStackWrites(t *testing.T, env *e2e.Env) {
 		},
 		{
 			name: "a restore", token: issued.Token, method: http.MethodPost, path: prefix + "/restore/1",
-			body: "", want: http.StatusForbidden, code: "gate.denied", tfe: false,
+			body: "", want: http.StatusForbidden, code: "access.denied", tfe: false,
 		},
 	} {
 		stateWriteAnswers(ctx, t, c, env)

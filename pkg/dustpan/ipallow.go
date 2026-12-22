@@ -503,6 +503,7 @@ type requestCaller struct {
 	acceptsBasic func(*http.Request) bool
 	authn        identity.Authenticator
 	allow        allowlistRequestGate
+	jobRoutes    jobRouteGate
 }
 
 // admission is the result of admit: the caller of the request, or a refusal

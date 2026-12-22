@@ -133,7 +133,7 @@ func TestJobTokenChangesNoControlOfItsUnit(t *testing.T) {
 			t.Run(tc.name+"/"+phaseName, func(t *testing.T) {
 				t.Parallel()
 
-				e := setupJobTokenStateGate(t)
+				e := setupJobTokenGuards(t)
 				e.setPhase(t, "job-1", phase)
 
 				req := gateReq{
@@ -179,7 +179,7 @@ func TestJobTokenRemovesNoManualLock(t *testing.T) {
 			t.Run("opentofu/"+call.name+"/"+phaseName, func(t *testing.T) {
 				t.Parallel()
 
-				e := setupJobTokenStateGate(t)
+				e := setupJobTokenGuards(t)
 				e.setPhase(t, "job-1", phase)
 				e.wantLockStays(t, "?unit=opentofu:acme/web", call.method, call.path, call.action)
 			})
@@ -187,7 +187,7 @@ func TestJobTokenRemovesNoManualLock(t *testing.T) {
 			t.Run("pulumi/"+call.name+"/"+phaseName, func(t *testing.T) {
 				t.Parallel()
 
-				e := setupJobTokenStateGate(t)
+				e := setupJobTokenGuards(t)
 				e.bindJobToStack(t)
 				e.setPhase(t, "job-1", phase)
 				e.wantLockStays(t, "?unit=pulumi:acme/web/prod", call.method, call.path, call.action)
@@ -233,7 +233,7 @@ func TestJobTokenChangesNoTagsOfItsStack(t *testing.T) {
 		t.Run(phaseName, func(t *testing.T) {
 			t.Parallel()
 
-			e := setupJobTokenStateGate(t)
+			e := setupJobTokenGuards(t)
 			e.bindJobToStack(t)
 			e.setPhase(t, "job-1", phase)
 

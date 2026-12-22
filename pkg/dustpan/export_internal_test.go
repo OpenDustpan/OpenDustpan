@@ -398,3 +398,17 @@ func OpenBuiltinPostgresForTest(dsn string) error {
 
 	return openBuiltinPostgres(cfg, &builtin)
 }
+
+// WithEveryJobTokenRoute opens every route to a job token. Only the tests have
+// this option: they show that the guards behind the list of routes stop a request
+// alone.
+func WithEveryJobTokenRoute() Option {
+	return func(cfg *settings) { cfg.jobTokenRoutes = []string{"/"} }
+}
+
+// ListedJobTokenRoutes returns the patterns of the routes that a job token may call.
+func ListedJobTokenRoutes() []string { return jobTokenRoutes() }
+
+// JobTokenRouteListed reports whether the list of the routes of a job token has
+// the route of r.
+func JobTokenRouteListed(r *http.Request) bool { return newJobRouteList(jobTokenRoutes()).holds(r) }
