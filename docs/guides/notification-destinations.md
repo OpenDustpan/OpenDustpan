@@ -192,6 +192,28 @@ put them in order with `sequence`, which grows in each namespace. See
 for each type and attribute. To find a delivery that did not arrive, read the
 deliveries of the subscription as `docs/guides/chat-notifications.md` shows.
 
+## Get told before a service token expires
+
+The server checks the access tokens of the service principals of a namespace
+each hour. A token that expires in 14 days or less gives one
+`service-token.expiry-warning`, and a second one when 3 days or less are left.
+Subscribe a destination to the warnings:
+
+```sh
+curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+  -d '{"sink":"snk-...","filter":{"types":["service-token.*"]}}' \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/subscriptions
+```
+
+The body names the token in `token.id` and `token.name`, and its service
+principal in `principal.subject`. To stop the warnings, rotate the token: see
+[Access tokens](access-tokens.md).
+
+A subscription receives the warnings only while its creator has
+`namespace:manage-principal-tokens` on the namespace. A warning about a personal
+access token never goes to a destination of a namespace. A service principal of
+the installation belongs to no namespace, so its tokens give no warning.
+
 ## Connect a chat webhook
 
 A chat destination holds the incoming webhook URL of a chat platform.
