@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -123,7 +124,8 @@ func TestOwnershipRuleKeyReplaysASet(t *testing.T) {
 	checkCreatedOwners(t, created)
 	wantReplayOf(t, created, e.send(t, "create", gateCall{http.MethodPut, "", ownersDoc, ""}, http.StatusOK))
 
-	update := ownersWith("enforce", neverEntry)
+	// A window makes the member enforced true, so a difference of it shows.
+	update := strings.Replace(ownersWith("enforce", neverEntry), "{", `{"freshAuthSeconds":300,`, 1)
 
 	replaced := e.send(t, "replace", gateCall{http.MethodPut, "", update, `"1"`}, http.StatusOK)
 	wantReplayOf(t, replaced, e.send(t, "replace", gateCall{http.MethodPut, "", update, `"1"`}, http.StatusOK))
@@ -224,12 +226,34 @@ func TestOwnershipRuleKeyOfAnotherRequest(t *testing.T) {
 	other := serveGate(t, keyedGate{h: e.env.handler, key: "k"}, gateCall{http.MethodPut, e.item, ownersDoc, ""})
 	wantStatus(t, other, http.StatusPreconditionRequired)
 
+	checkOwnershipKeyRefusals(t, e)
 	wantCode(t, e.send(t, "k\u00e9", gateCall{http.MethodPut, "", ownersDoc, ""}, http.StatusBadRequest),
 		errcode.RequestIdempotencyKeyInvalid)
 	checkStoredOwners(t, e, 1)
 
 	if n := e.changes(t); n != 1 {
 		t.Errorf("audit entries of the writes = %d, want 1", n)
+	}
+}
+
+// checkOwnershipKeyRefusals checks that each refused key of acme has an entry that
+// names the rule.
+func checkOwnershipKeyRefusals(t *testing.T, e ownershipKeyEnv) {
+	t.Helper()
+
+	const want = string(errcode.RequestIdempotencyKeyReused) + ": ownership rule namespace/acme/net"
+
+	refused := 0
+
+	entries := listNamespaceEntries(t, e.env.store, "acme")
+	for i := range entries {
+		if entries[i].Reason == want {
+			refused++
+		}
+	}
+
+	if refused != 2 {
+		t.Errorf("entries with the reason %q = %d, want 2", want, refused)
 	}
 }
 

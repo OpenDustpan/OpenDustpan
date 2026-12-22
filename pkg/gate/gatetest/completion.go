@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 )
@@ -95,11 +96,42 @@ func (k keyedWrite) wantReplay(t *testing.T, h Harness, want string) {
 	}
 }
 
+// atInstallation runs a case with the installation in place of acme.
+func atInstallation[T gate.Object](run func(*testing.T, objFixture[T])) func(*testing.T, objFixture[T]) {
+	return func(t *testing.T, f objFixture[T]) {
+		t.Helper()
+
+		f.acme, f.acmeScope = zeroFence(), gate.InstallationScope()
+		run(t, f)
+	}
+}
+
+// entry returns an audit entry for a write at the scope of acme.
+func (f objFixture[T]) entry() audit.Entry {
+	if f.acmeScope == gate.InstallationScope() {
+		return serverEntry()
+	}
+
+	return entry("acme")
+}
+
+// mustPutOwn stores the object a at the scope of acme.
+func (f objFixture[T]) mustPutOwn(t *testing.T) int64 {
+	t.Helper()
+
+	v, err := f.objs.Put(t.Context(), sample[T](t, f.acmeScope, "a", "one"), 0, f.acme, f.entry())
+	if err != nil {
+		t.Fatalf("Put(a) = %v", err)
+	}
+
+	return v
+}
+
 func testCompletionPut[T gate.Object](t *testing.T, f objFixture[T]) {
 	t.Helper()
 
 	created := begin(t, f.h, "create", writtenText[T])
-	_, err := f.objs.Put(created.ctx(t), sample[T](t, f.acmeScope, "a", "one"), 0, f.acme, entry("acme"))
+	_, err := f.objs.Put(created.ctx(t), sample[T](t, f.acmeScope, "a", "one"), 0, f.acme, f.entry())
 	if err != nil {
 		t.Fatalf("Put(new) = %v", err)
 	}
@@ -107,7 +139,7 @@ func testCompletionPut[T gate.Object](t *testing.T, f objFixture[T]) {
 	created.wantReplay(t, f.h, "a@1")
 
 	replaced := begin(t, f.h, "replace", writtenText[T])
-	_, err = f.objs.Put(replaced.ctx(t), sample[T](t, f.acmeScope, "a", "two"), 1, f.acme, entry("acme"))
+	_, err = f.objs.Put(replaced.ctx(t), sample[T](t, f.acmeScope, "a", "two"), 1, f.acme, f.entry())
 	if err != nil {
 		t.Fatalf("Put(replace) = %v", err)
 	}
@@ -118,10 +150,10 @@ func testCompletionPut[T gate.Object](t *testing.T, f objFixture[T]) {
 func testCompletionDelete[T gate.Object](t *testing.T, f objFixture[T]) {
 	t.Helper()
 
-	v := f.put(t, sample[T](t, f.acmeScope, "a", "one"), 0)
+	v := f.mustPutOwn(t)
 
 	k := begin(t, f.h, "delete", deletedText)
-	if err := f.objs.Delete(k.ctx(t), ref(f.acmeScope, v), f.acme, entry("acme")); err != nil {
+	if err := f.objs.Delete(k.ctx(t), ref(f.acmeScope, v), f.acme, f.entry()); err != nil {
 		t.Fatalf("Delete() = %v", err)
 	}
 

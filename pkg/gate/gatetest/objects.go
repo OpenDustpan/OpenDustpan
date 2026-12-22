@@ -58,6 +58,8 @@ func RunObjects[T gate.Object](t *testing.T, newHarness Factory) {
 		{"an entry that fails validation is audit.ErrInvalidEntry", testBadEntry[T]},
 		{"a put with a completion stores the answer with the object", testCompletionPut[T]},
 		{"a delete with a completion stores the answer", testCompletionDelete[T]},
+		{"a put at the installation with a completion stores the answer", atInstallation(testCompletionPut[T])},
+		{"a delete at the installation with a completion stores the answer", atInstallation(testCompletionDelete[T])},
 		{"a refused put with a completion keeps the record pending", testCompletionRefused[T]},
 		{"a write with a lost record is ErrLost and changes nothing", testCompletionLost[T]},
 	}

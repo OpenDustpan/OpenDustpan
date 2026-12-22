@@ -352,6 +352,7 @@ ASCII characters. The server keeps the answer of a key for 24 hours.
 - A refused call stores no answer, so the key stays free. The exception is a
   call that gets 428: the server stores that answer. Send a new key with the
   `If-Match` header.
+- A replay adds no entry to the audit log. The first request added it.
 
 ## The gate document
 

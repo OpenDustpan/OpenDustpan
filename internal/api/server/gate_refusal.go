@@ -91,7 +91,9 @@ func (g *gateRefusal) reason(code string) string {
 //
 // Defense in depth: the service and the handler refuse a bad write on their
 // own. This wrapper does not rely on them to write the entry, so a new
-// refusal path in a handler cannot answer without a record.
+// refusal path in a handler cannot answer without a record. A replay of a
+// stored refusal, for a repeated Idempotency-Key, writes no second entry: the
+// first request wrote it.
 func (h *Handler) auditGateRefusal(action identity.Action, serve RouteHandler) RouteHandler {
 	return func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 		ref := &gateRefusal{mu: sync.Mutex{}, err: nil, audited: false, detail: ""}
