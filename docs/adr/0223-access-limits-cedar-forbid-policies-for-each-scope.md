@@ -85,7 +85,9 @@ the limit set. A `permit` in a limit set was refused at save.
       so `installation:manage-gates` for a limit of the installation. The
       save evaluates the limit with the engine, for a sign-in of this second,
       for one that is 5 minutes old, and for the ages between them that are next
-      to a number in the policies. A person must pass at each age. A caller with
+      to a number in the policies. A person must pass at each age.
+      A policy that calculates with the age can still pass there and refuse
+      the other ages. A caller with
       an access token has no recent sign-in, as in a real call. The save
       refuses a limit that refuses every person that it tries: a limit with no
       exception, a limit that names only a kind or a credential, and a policy

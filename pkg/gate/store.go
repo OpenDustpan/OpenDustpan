@@ -143,9 +143,10 @@ type CheckedObjects[T Object] interface {
 
 	// PutChecked is Put for a caller that decided about obj next to other
 	// objects. It returns ErrConflict, and stores nothing, when the store
-	// holds another set than read.Others now. It compares in the transaction of the write, and it
-	// orders the writes of the installation and of one namespace. So of two
-	// writes that did not see each other, one fails.
+	// holds another set than read.Others now. It compares in the transaction
+	// of the write, and it orders the writes of the installation and of one
+	// namespace. So of two writes that did not see each other, one fails. A
+	// caller outside a test saves an access limit only with PutChecked.
 	PutChecked(ctx context.Context, obj T, read CheckedWrite, fence namespace.Fence, e audit.Entry) (int64, error)
 }
 
