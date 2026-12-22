@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -706,12 +705,25 @@ func (h *Handler) runSettingsChange(
 // value other than on counts. A patch that sets a locked key goes on to the
 // service, which answers that the key is locked.
 func (h *Handler) checkFreshAuthOff(ctx context.Context, scope setting.Scope, patch setting.Patch) error {
-	i := slices.IndexFunc(patch, func(edit setting.Edit) bool {
-		on, err := strconv.ParseBool(edit.Value)
+	if !scope.IsInstallation() {
+		return nil
+	}
 
-		return edit.Key == setting.SettingFreshAuthEnabled && (edit.Delete || err != nil || !on)
-	})
-	if i < 0 || !scope.IsInstallation() || !h.freshRequired(ctx) {
+	// A patch holds each key once.
+	for _, edit := range patch {
+		on, err := strconv.ParseBool(edit.Value)
+		if edit.Key == setting.SettingFreshAuthEnabled && (edit.Delete || err != nil || !on) {
+			return h.checkFreshAuthOffEdit(ctx, scope, edit)
+		}
+	}
+
+	return nil
+}
+
+// checkFreshAuthOffEdit is checkFreshAuthOff for the edit that turns the
+// setting off or deletes its value.
+func (h *Handler) checkFreshAuthOffEdit(ctx context.Context, scope setting.Scope, edit setting.Edit) error {
+	if !h.freshRequired(ctx) {
 		return nil
 	}
 
@@ -724,7 +736,7 @@ func (h *Handler) checkFreshAuthOff(ctx context.Context, scope setting.Scope, pa
 		return nil
 	case err != nil:
 		return fmt.Errorf("read the setting %s: %w", setting.SettingFreshAuthEnabled, err)
-	case item.Locked && (!patch[i].Delete || !item.HasDatabaseValue || isOff(item.DatabaseValue)):
+	case item.Locked && (!edit.Delete || !item.HasDatabaseValue || isOff(item.DatabaseValue)):
 		return nil
 	default:
 		return errFreshAuthOffNoSignIn

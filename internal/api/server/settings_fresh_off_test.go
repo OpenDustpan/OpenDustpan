@@ -116,7 +116,7 @@ func TestFreshAuthOffWithNoSignInIsRefused(t *testing.T) {
 		t.Parallel()
 		checkFreshAuthOffRefused(t, newKeyedSettingsEnvPick(t, freshAuthRegistry(t), allowAll{}, keyedPick{
 			signIn: noSignIn, static: nil,
-			store: passEachStep,
+			store: func(s setting.Store) setting.Store { return lenientStore{Store: s} },
 		}))
 	})
 
@@ -136,6 +136,9 @@ func TestFreshAuthOffWithNoSignInIsRefused(t *testing.T) {
 func TestFreshAuthDeleteUnderALockToOn(t *testing.T) {
 	t.Parallel()
 
+	// The service rule never refuses, so the handler alone must.
+	lenient := func(s setting.Store) setting.Store { return lenientStore{Store: s} }
+
 	const body = `{"freshAuthEnabled":null,"test.enabled":false}`
 
 	for name, tc := range map[string]struct {
@@ -144,10 +147,10 @@ func TestFreshAuthDeleteUnderALockToOn(t *testing.T) {
 		want   int
 	}{
 		"stored on, both layers":        {nil, "true", http.StatusForbidden},
-		"stored on, the handler alone":  {passEachStep, "true", http.StatusForbidden},
+		"stored on, the handler alone":  {lenient, "true", http.StatusForbidden},
 		"stored off":                    {nil, "false", http.StatusOK},
 		"nothing stored":                {nil, "", http.StatusOK},
-		"nothing stored, handler alone": {passEachStep, "", http.StatusOK},
+		"nothing stored, handler alone": {lenient, "", http.StatusOK},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -171,16 +174,13 @@ func TestFreshAuthDeleteUnderALockToOn(t *testing.T) {
 	}
 }
 
-// passEachStep wraps s so that the service rule never refuses.
-func passEachStep(s setting.Store) setting.Store { return lenientStore{Store: s} }
-
 // lateLayer is a static layer that a test sets after the first change, as a
 // restart with an option does.
 type lateLayer struct{ layer *cli.StaticLayer }
 
 func (l *lateLayer) Lookup(key string) (setting.StaticValue, bool) {
 	if l.layer == nil {
-		return setting.StaticValue{}, false
+		return setting.StaticValue{Source: "", Value: "", By: ""}, false
 	}
 
 	return l.layer.Lookup(key)
