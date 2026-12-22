@@ -501,4 +501,10 @@ func testOpenReadAfterRevoke(t *testing.T) {
 	// whether the session still reads.
 	got = readSession(t, f, id, "")
 	wantCode(t, "second read", got, http.StatusForbidden)
+
+	// A new grant does not bring the session back: the denial deleted it.
+	delete(f.denied, open)
+
+	got = readSession(t, f, id, "")
+	wantCode(t, "read after a new grant", got, http.StatusNotFound)
 }

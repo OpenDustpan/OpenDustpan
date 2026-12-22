@@ -849,6 +849,8 @@ func kindOf(action identity.Action) audit.Kind {
 	switch {
 	case action == identity.ActionUnitReadSecrets:
 		return audit.KindReveal
+	case action == identity.ActionProfileOpen:
+		return audit.KindAccess
 	case action == identity.ActionUnitWriteForced, action == identity.ActionUnitWriteUnlocked:
 		return audit.KindOverride
 	case strings.HasSuffix(string(action), ":read"):

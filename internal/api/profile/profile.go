@@ -85,6 +85,7 @@ type OpenService interface {
 	ReadSession(
 		ctx context.Context, a *profile.Actor, ns namespace.Name, id string, paths []string,
 	) (profile.SessionData, error)
+	EndDeniedSession(ctx context.Context, a *profile.Actor, ns namespace.Name, id string)
 }
 
 // DiffService compares two revisions. *profilediff.Service implements it.

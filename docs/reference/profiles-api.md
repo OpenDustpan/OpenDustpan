@@ -280,10 +280,14 @@ curl -s -H "Authorization: token $TOKEN" \
 `?path=region` reads one path. An unknown path answers 404. The answer has
 `Cache-Control: no-store`, because it can hold secrets.
 
-A read checks `profile:open` again. After the grant ends, the read answers
-403 and deletes the session. A read by another principal answers 404: it never
-shows that the session exists. A session that ended answers 404. A forged ID
-answers 404.
+A read checks `profile:open` again on the profile and on each profile that the
+open imported. After one of these grants ends, the read answers 403 and
+deletes the session. A new grant does not bring the session back. The audit
+entry of the delete has the reason `the server deletes the open session after
+a denied read`.
+
+A read by another principal answers 404: it never shows that the session
+exists. A session that ended answers 404. A forged ID answers 404.
 
 ## Routing changes
 
