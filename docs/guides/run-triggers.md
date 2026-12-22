@@ -9,7 +9,7 @@ or workspace. A trigger has one kind:
 - [`follows`](follows-triggers.md) declares a dependency on another stack or workspace.
   An apply on the source does not yet start a plan.
   A workspace of OpenTofu can follow a stack of the Pulumi CLI, and the reverse.
-- `schedule`: specifies the times for a plan.
+- [`schedule`](schedule-triggers.md) specifies the times for a plan.
 - `review-request-push`: specifies a push to a review request that changes
   the code of the stack or workspace.
 

@@ -4,18 +4,18 @@
 the rule and the next matching time for an enabled trigger. No scheduler
 tick checks for due triggers.
 
-The daily example in [Run triggers](../guides/run-triggers.md#save-a-trigger)
+The daily example in [Run triggers](run-triggers.md#save-a-trigger)
 names no principal to run the plan. The dispatcher currently refuses
 automatic starts for schedules. If it receives a valid slot for this
 enabled trigger, it records one denial per attempt with the reason
 `trigger.run-as-denied`.
 The passage of time alone produces no such entry.
-[Firing a trigger by hand](../guides/run-triggers.md#fire-a-trigger)
+[Firing a trigger by hand](run-triggers.md#fire-a-trigger)
 tests a separate path.
 
 ## Check the time of a saved schedule
 
-1. Follow [Run triggers](../guides/run-triggers.md#before-you-start) to save
+1. Follow [Run triggers](run-triggers.md#before-you-start) to save
    a daily schedule. Keep the `id` from the HTTP 201 response.
 2. Send `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}`
    with that ID as `{trigger_id}`.
@@ -59,6 +59,8 @@ send this body to disable the trigger.
 {"kind":"schedule","frequency":{"cron":"30 4 * * 1-5"},"enabled":false}
 ```
 
+If the trigger names a `runAsPrincipal`, send that ID again in each `PUT`.
+
 The server keeps the rule and clears the next time. To re-enable it,
 send the same body with `"enabled":true`. If you omit `enabled`, it
 defaults to `true`. After each HTTP 200 response, repeat the `GET`.
@@ -75,5 +77,5 @@ A save requires a runner pool with purpose `jobs` in the same namespace.
 This includes a `PUT` to re-enable a trigger. Without the pool, the server
 returns HTTP 409 with `runner.pool-required` and saves no change.
 Check `errorArgs` for `purpose` set to `jobs` and `feature` set to
-`schedule-triggers`. [Make a pool](../guides/runner-pools.md#make-a-pool)
+`schedule-triggers`. [Make a pool](runner-pools.md#make-a-pool)
 and repeat the save.
