@@ -359,7 +359,7 @@ A request with no valid credential answers 401 and writes no denial entry, becau
 
 - `subject`, `tokenID`, `principalKind` and `jobID`: the principal that was refused.
 - `action` and `object`: the action that the route needs, and the object that it needs it on.
-- `reason`: `denied by policy on` and the route, for example `denied by policy on GET /api/audit/entries`. The route is the matched pattern, or the method and the path. It never holds the query.
+- `reason`: `denied by policy on` and the route, for example `denied by policy on GET /api/audit/entries`. The route is the matched pattern, or the method and the path. It never holds the query. For an access limit, the reason also holds the error code and the decision record: `denied by policy with gate.limited, decision record gdr-... on` and the route.
 - `kind`: `reveal` for a refused read of secret values, `override` for a refused forced write, `tool-operation` for a refused read, else `change`.
 - `channel`: `console` for a request that the console session signed in, whatever its `Dustpan-Channel` header says. For a request with an access token, the channel that the header declares, and `api` for an unknown value or no header.
 

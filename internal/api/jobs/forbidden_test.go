@@ -53,7 +53,7 @@ func TestForbiddenAccessLimit(t *testing.T) {
 			refusal := &gate.RefusalError{Err: tc.sentinel, Record: "", Messages: nil, Job: nil}
 			cause := errcodetest.Cause{
 				Name: tc.name, Err: fmt.Errorf("%w: %w", identity.ErrDenied, refusal), Code: tc.code,
-				Message: "forbidden", Fixed: true,
+				Message: "forbidden: (error " + tc.code + ")", Fixed: true,
 			}
 
 			starter := newFakeStarter(t)

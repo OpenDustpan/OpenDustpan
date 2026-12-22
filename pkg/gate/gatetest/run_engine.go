@@ -756,6 +756,34 @@ func runCheckLimitMembershipNeedsAGroup(t *testing.T, e gate.Engine) {
 	}
 }
 
+func runLimitNamesEachEntity(t *testing.T, e gate.Engine) {
+	t.Helper()
+
+	text := `forbid (principal in OpenDustpan::Group::"grp-b", ` +
+		`action in [OpenDustpan::Action::"unit:write", OpenDustpan::Action::"unit:read"], resource) ` +
+		`when { principal in [OpenDustpan::Group::"grp-a", OpenDustpan::Group::"grp-b"] } ` +
+		`unless { principal == OpenDustpan::Principal::"prn-z" || principal == OpenDustpan::Principal::"prn-a" || ` +
+		`action == OpenDustpan::Action::"unit:delete" };`
+
+	got, err := e.LimitNames(t.Context(), text)
+	if err != nil {
+		t.Fatalf("LimitNames() = %v, want nil", err)
+	}
+
+	want := gate.LimitNames{
+		Principals: []string{"prn-a", "prn-z"}, Groups: []string{"grp-a", "grp-b"},
+		Actions: []string{"unit:delete", "unit:read", "unit:write"},
+	}
+	if !slices.Equal(got.Principals, want.Principals) || !slices.Equal(got.Groups, want.Groups) ||
+		!slices.Equal(got.Actions, want.Actions) {
+		t.Fatalf("LimitNames() = %+v, want %+v", got, want)
+	}
+
+	if _, err := e.LimitNames(t.Context(), `forbid (principal, action`); err == nil {
+		t.Fatal("LimitNames of a text that does not parse gave no error")
+	}
+}
+
 // engineRunners returns the runner of each executable case, by name.
 func engineRunners() map[string]engineRunner {
 	return map[string]engineRunner{
@@ -790,6 +818,7 @@ func engineRunners() map[string]engineRunner {
 		"check-refuses-unknown-path-set":        runCheckRefusesUnknownPathSet,
 		"check-one-diagnostic-each":             runCheckOneDiagnosticEach,
 		"check-limit-membership-needs-a-group":  runCheckLimitMembershipNeedsAGroup,
+		"limit-names-each-entity":               runLimitNamesEachEntity,
 		"check-unusable-schema":                 runCheckUnusableSchema,
 	}
 }

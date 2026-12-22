@@ -1235,6 +1235,25 @@ type Authorizer interface {
 	ListObjects(ctx context.Context, p Principal, action Action) (Scope, error)
 }
 
+// Prober is an Authorizer that can answer a question that refuses nothing. A
+// decorator that keeps a record of each refusal implements it.
+type Prober interface {
+	// Probe gives the answer of Authorize and keeps no record of it.
+	Probe(ctx context.Context, p Principal, action Action, obj Object) error
+}
+
+// Probe asks authz whether p may do action on obj, for a filter of a list or
+// for a flag of an answer. Nobody asked for the action, so a refusal is no
+// event and gets no record. An authz that is no Prober answers with Authorize.
+// Use Authorize for an action that the caller asked for.
+func Probe(ctx context.Context, authz Authorizer, p Principal, action Action, obj Object) error {
+	if prober, ok := authz.(Prober); ok {
+		return prober.Probe(ctx, p, action, obj)
+	}
+
+	return authz.Authorize(ctx, p, action, obj)
+}
+
 // DeniedError is the error of a denied action: the principal Subject may not
 // perform Action on Object. It unwraps to ErrDenied, so errors.Is(err,
 // ErrDenied) holds for it. ObjectKind names the kind of the object, so an

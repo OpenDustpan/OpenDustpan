@@ -249,7 +249,7 @@ func refusalReason(err error) (string, bool) {
 
 	switch {
 	case errors.Is(err, identity.ErrDenied):
-		return refusal.ReasonPolicy, true
+		return refusal.ReasonFor(err), true
 	case errors.Is(err, job.ErrGateEnforced):
 		return reasonGate, true
 	case errors.Is(err, job.ErrPolicyDenied):

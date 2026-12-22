@@ -87,7 +87,8 @@ func Causes(tb testing.TB) []Cause {
 		},
 		{
 			Name: "access limit that cannot name the principal", Err: LimitPrincipalError(),
-			Code: errcode.GateLimitPrincipal, Message: "forbidden: " + limitPrincipalMessage, Fixed: false,
+			Code: errcode.GateLimitPrincipal, Fixed: false,
+			Message: "forbidden: " + limitPrincipalMessage + " (error gate.limit-principal)",
 		},
 	}
 }

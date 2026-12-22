@@ -754,7 +754,7 @@ func (h *Handler) approversAnswer(ctx context.Context, p identity.Principal, a g
 		return err
 	}
 
-	if h.authz.Authorize(ctx, p, identity.ActionServerReadPrincipals, identity.ServerObject()) == nil {
+	if identity.Probe(ctx, h.authz, p, identity.ActionServerReadPrincipals, identity.ServerObject()) == nil {
 		return err
 	}
 

@@ -25,7 +25,7 @@ func coverService() *Service {
 		bootstrap:  nil,
 		settings:   nil,
 		limits:     nil,
-		holder:     nil,
+		holder:     nil, accessLimits: nil,
 		authz: &Authorizer{
 			store:       nil,
 			callers:     nil,

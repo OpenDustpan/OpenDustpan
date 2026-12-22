@@ -143,8 +143,8 @@ func (e rmGateEnv) refusedRM(code string) gate.RecordID {
 }
 
 // checkRecord checks that the decision record id is stored with the result
-// want, and that the audit log holds the denial of the stack rm with code.
-func (e rmGateEnv) checkRecord(id gate.RecordID, want gate.Result, code string) {
+// want, and that the audit log holds the denial of the stack rm with a reason that starts with reason.
+func (e rmGateEnv) checkRecord(id gate.RecordID, want gate.Result, reason string) {
 	e.t.Helper()
 
 	rec, err := e.store.Records().Get(e.t.Context(), "acme", id)
@@ -161,12 +161,12 @@ func (e rmGateEnv) checkRecord(id gate.RecordID, want gate.Result, code string) 
 		entry := &listing.Entries[i]
 		if entry.Outcome == audit.OutcomeDenied && entry.Action == "unit:manage" &&
 			entry.Object == "pulumi:acme/web/dev" &&
-			strings.HasPrefix(entry.Reason, "state.write refused with "+code+" ") {
+			strings.HasPrefix(entry.Reason, reason+" ") {
 			return
 		}
 	}
 
-	e.t.Fatalf("the audit log holds no denial of the stack rm with the code %s", code)
+	e.t.Fatalf("the audit log holds no denial of the stack rm with the reason %s", reason)
 }
 
 // TestPulumiStackRMMeetsTheGateAndTheAccessLimit proves, on a real server,
@@ -179,11 +179,15 @@ func TestPulumiStackRMMeetsTheGateAndTheAccessLimit(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name  string
-		code  string
-		setUp func(e rmGateEnv) func()
+		name string
+		code string
+		// reason returns the start of the reason of the audit entry.
+		reason func(id gate.RecordID) string
+		setUp  func(e rmGateEnv) func()
 	}{
-		{"deny gate", "gate.denied", func(e rmGateEnv) func() {
+		{"deny gate", "gate.denied", func(gate.RecordID) string {
+			return "state.write refused with gate.denied"
+		}, func(e rmGateEnv) func() {
 			ref := e.putDenyGate()
 
 			return func() {
@@ -193,7 +197,9 @@ func TestPulumiStackRMMeetsTheGateAndTheAccessLimit(t *testing.T) {
 				}
 			}
 		}},
-		{"access limit", "gate.limited", func(e rmGateEnv) func() {
+		{"access limit", "gate.limited", func(id gate.RecordID) string {
+			return "denied by policy with gate.limited, decision record " + string(id)
+		}, func(e rmGateEnv) func() {
 			ref := e.putLimit()
 
 			return func() {
@@ -212,7 +218,8 @@ func TestPulumiStackRMMeetsTheGateAndTheAccessLimit(t *testing.T) {
 			e := newRMGateEnv(t)
 			remove := tc.setUp(e)
 
-			e.checkRecord(e.refusedRM(tc.code), gate.ResultDeny, tc.code)
+			id := e.refusedRM(tc.code)
+			e.checkRecord(id, gate.ResultDeny, tc.reason(id))
 
 			remove()
 			send(t, e.c, request{

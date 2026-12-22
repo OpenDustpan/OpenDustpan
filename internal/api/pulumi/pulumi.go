@@ -52,6 +52,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/freshstep"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -503,7 +504,7 @@ func (h *Handler) includeNamespace(
 ) (bool, string, error) {
 	obj := identity.NamespaceObject(ns)
 
-	authorizeErr := h.authz.Authorize(ctx, p, identity.ActionNamespaceRead, obj)
+	authorizeErr := identity.Probe(ctx, h.authz, p, identity.ActionNamespaceRead, obj)
 	if authorizeErr == nil {
 		return true, "", nil
 	}
@@ -520,6 +521,12 @@ func (h *Handler) includeNamespace(
 
 	if !errors.Is(authorizeErr, identity.ErrDenied) {
 		return false, "", authorizeErr
+	}
+
+	// An access limit refused a caller whom a grant on the namespace allows, so
+	// a grant inside the namespace must not lift the limit.
+	if _, limited := errors.AsType[*gate.RefusalError](authorizeErr); limited {
+		return false, "", nil
 	}
 
 	ok, via, holdsErr := h.holdsGrantInNamespace(ctx, p, ns)
@@ -541,7 +548,18 @@ func (h *Handler) includeNamespace(
 		return false, "", holdsErr
 	}
 
-	return ok, via, nil
+	if !ok {
+		return false, "", nil
+	}
+
+	// The grants refused the read above, so no limit was asked yet. The grant
+	// inside the namespace allows it now, and a limit can still refuse it.
+	limitErr := gate.ProbeLimits(ctx, h.authz, p, identity.ActionNamespaceRead, obj)
+	if errors.Is(limitErr, identity.ErrDenied) {
+		return false, "", nil
+	}
+
+	return limitErr == nil, via, limitErr
 }
 
 // holdsGrantInNamespace reports whether p holds a grant on a collection in
@@ -715,7 +733,7 @@ func (h *Handler) mayListStacksIn(ctx context.Context, p identity.Principal, ns 
 	obj := identity.NamespaceObject(ns)
 
 	for _, action := range []identity.Action{identity.ActionNamespaceRead, identity.ActionUnitRead} {
-		err := h.authz.Authorize(ctx, p, action, obj)
+		err := identity.Probe(ctx, h.authz, p, action, obj)
 
 		switch {
 		case err == nil:

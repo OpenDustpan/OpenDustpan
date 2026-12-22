@@ -74,6 +74,12 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: An engine error fails closed; a break-glass session skips access limits while gates hold.
 - Conflict: none.
 
+**ADR 223: Access limits** (owner-tagged: decision 1, 4).
+
+- Quote: "**No limit locks out the gate configuration.** The server refuses with `gate.ErrInvalid`:"
+- Effect: The save refuses a limit that leaves no person who can manage the gates of its scope. The lead decided on 2026-12-22 how the save reads the two rules, and decision 10 says so.
+- Conflict: none.
+
 **ADR 229: Decision records, the simulate route and starter packs** (owner-tagged: decision 4).
 
 - Decisions that apply: 4 (current), 5 (current).

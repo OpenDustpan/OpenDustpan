@@ -808,7 +808,7 @@ func (h *Handler) hidden(ctx context.Context, p identity.Principal, obj identity
 	}
 
 	for _, read := range reads {
-		err := h.authz.Authorize(ctx, p, read, obj)
+		err := identity.Probe(ctx, h.authz, p, read, obj)
 
 		switch {
 		case err == nil:

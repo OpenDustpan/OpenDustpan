@@ -29,6 +29,14 @@ func accessSchema() SchemaVersion {
 	return SchemaVersion{Subject: SchemaAccess, Major: 1, Minor: 1}
 }
 
+// recording says whether a refusal of a limit gets a decision record.
+type recording int
+
+const (
+	recordRefusal recording = iota
+	recordNothing
+)
+
 // limitCheck is one evaluation of the access limits of one call.
 type limitCheck struct {
 	subject Subject
@@ -36,6 +44,8 @@ type limitCheck struct {
 	facts   AccessFacts
 	limits  []AccessLimit
 	answer  Answer
+	// probe marks a question that refuses nothing: it gets no record.
+	probe bool
 }
 
 // limitVerdict is what the answer of the engine says about the limits.
@@ -82,7 +92,7 @@ func (s *Service) hasLimits(ctx context.Context, call AccessCall) (bool, error) 
 
 // checkLimits evaluates the access limits of the scopes of the object of
 // call, after the grants allowed it.
-func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessCall) error {
+func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessCall, how recording) error {
 	coll, limits, err := s.limitsOf(ctx, call)
 	if err != nil {
 		return err
@@ -104,6 +114,7 @@ func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessC
 	lc := limitCheck{
 		subject: subject,
 		call:    call,
+		probe:   how == recordNothing,
 		limits:  limits,
 		answer:  Answer{RequestID: "", Matched: nil, Diagnostics: nil, StateIndependent: nil},
 		facts: AccessFacts{
@@ -133,7 +144,7 @@ func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessC
 // principal that the policies cannot name. Nobody can know what the limit says
 // about it, so the call fails closed. It writes the same record as a refusal by
 // a limit, with each limit of the object in error.
-func (s *Service) refusePrincipal(ctx context.Context, call AccessCall) error {
+func (s *Service) refusePrincipal(ctx context.Context, call AccessCall, how recording) error {
 	coll, limits, err := s.limitsOf(ctx, call)
 	if err != nil {
 		return err
@@ -145,7 +156,7 @@ func (s *Service) refusePrincipal(ctx context.Context, call AccessCall) error {
 	subject.ID = call.Principal.Subject
 
 	lc := limitCheck{
-		subject: subject, call: call, limits: limits,
+		subject: subject, call: call, limits: limits, probe: how == recordNothing,
 		answer: Answer{RequestID: "", Matched: nil, Diagnostics: nil, StateIndependent: nil},
 		facts: AccessFacts{
 			Schema: accessSchema(), Principal: PrincipalFacts{Kind: "", Credential: ""},
@@ -265,10 +276,14 @@ func (s *Service) refuseLimits(ctx context.Context, lc *limitCheck) error {
 }
 
 // refusal writes the decision record of a refused call and returns the refusal
-// with the kind cause.
+// with the kind cause. A probe refuses nothing, so it writes no record.
 func (s *Service) refusal(
 	ctx context.Context, lc *limitCheck, v *limitVerdict, cause error, result Result,
 ) error {
+	if lc.probe {
+		return &RefusalError{Err: cause, Record: "", Messages: v.messages, Job: nil}
+	}
+
 	id, err := s.noteLimitRefusal(ctx, lc, v, result)
 	if err != nil {
 		// Fail closed: a refusal that cannot be recorded still refuses.

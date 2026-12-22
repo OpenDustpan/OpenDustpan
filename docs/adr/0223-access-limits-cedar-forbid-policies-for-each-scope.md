@@ -75,6 +75,28 @@ the limit set. A `permit` in a limit set was refused at save.
     - a limit that matches `namespace:manage-gates` for every principal,
       that is a limit with no condition on the principal.
 
+    The save decides it so (lead, 2026-12-22):
+
+    - The first rule refuses a limit that names `installation:manage-gates`.
+      A limit of a namespace, a collection or a unit that names no action is
+      valid, because the server evaluates it for no action on the
+      installation.
+    - The second rule holds for the manage action of the scope of the limit,
+      so `installation:manage-gates` for a limit of the installation. The
+      save evaluates the limit with the engine. It refuses a limit that
+      refuses every person with a new sign-in: a limit with no exception, a
+      limit that names only a kind or a credential, and a policy that gives an
+      error.
+    - The save also evaluates the limit, next to the stored limits, for each
+      person who holds the manage action through a stored grant. It refuses
+      the limit when none of them could still use the action. A break-glass
+      account and a temporary administrator do not count. When no such person
+      exists, the save evaluates the limit for the caller.
+
+    A later change can still leave nobody, for example an ended grant or a
+    changed group. A session of a break-glass account is then the way out
+    (decision 7).
+
     A limit that reads a unit label holds only while the label is there. A
     holder of the label-edit action of the unit can remove the label, and
     with it the limit. So a limit for a set of units names

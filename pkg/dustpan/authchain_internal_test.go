@@ -174,6 +174,7 @@ func TestNewServerAuthenticatorChain(t *testing.T) {
 		"identity.SelfAllowed",
 		"identity.NamespaceServiceRule",
 		"ipallow.Gate",
+		"gate.limitedAuthorizer",
 	}
 	// The manual lock service is reachable with no route in front of it. Each
 	// of its checks must come through the whole chain: it is not on the list
@@ -223,8 +224,9 @@ func TestNewServerAuthenticatorChain(t *testing.T) {
 // test.
 //
 // Both callers hold the bare port because they run before NewServer writes
-// the chain into the settings (newIdentityServices). This layer has no IP
-// allowlist gate and no namespace service rule. The routes in front of them
+// the chain into the settings (newIdentityServices). limitIdentityServices
+// gives them the access limits later. This layer has no IP allowlist gate and
+// no namespace service rule. The routes in front of them
 // use the chain, but this layer does not rely on that.
 func bareAuthorizerCallers() map[string]string {
 	return map[string]string{

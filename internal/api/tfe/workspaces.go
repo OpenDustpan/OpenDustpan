@@ -439,7 +439,7 @@ func (h *Handler) readsEveryUnit(ctx context.Context, p identity.Principal, ns n
 	// authorizer that refuses the units of ns, cannot take the store path and
 	// show the count of the store. A refusal sends the caller to the check of
 	// each workspace.
-	authErr := h.authz.Authorize(ctx, p, identity.ActionUnitRead, identity.NamespaceObject(ns))
+	authErr := identity.Probe(ctx, h.authz, p, identity.ActionUnitRead, identity.NamespaceObject(ns))
 	if authErr != nil {
 		if errors.Is(authErr, identity.ErrDenied) {
 			return false, nil
@@ -517,7 +517,7 @@ func (h *Handler) filterReadable(
 			return nil, err
 		}
 
-		if err := h.authz.Authorize(ctx, p, identity.ActionUnitRead, obj); err != nil {
+		if err := identity.Probe(ctx, h.authz, p, identity.ActionUnitRead, obj); err != nil {
 			if errors.Is(err, identity.ErrDenied) {
 				continue
 			}
@@ -747,7 +747,7 @@ func (h *Handler) workspacePermissions(
 	}
 
 	allow := func(action identity.Action) bool {
-		return h.authz.Authorize(ctx, p, action, obj) == nil
+		return identity.Probe(ctx, h.authz, p, action, obj) == nil
 	}
 
 	write := allow(identity.ActionUnitWrite)

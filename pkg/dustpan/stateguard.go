@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/cedargo"
@@ -166,6 +167,21 @@ func limitedChain(cfg *settings, authz identity.Authorizer) (limitedAuthority, e
 	}
 
 	return limitedAuthority{authz: gate.LimitedAuthorizer(authz, gates.svc), gates: gates}, nil
+}
+
+// limitIdentityServices gives the services that exist before the authorizer
+// chain the access limits of gates. Their own authorizer knows the grants alone,
+// so a caller whom a limit holds back would pass their checks without it.
+func limitIdentityServices(gates stateWriteGates, grants *access.Service, tokens *accesstoken.Service) {
+	if gates.svc == nil || grants == nil {
+		return
+	}
+
+	grants.SetAccessLimits(gates.svc)
+
+	if tokens != nil {
+		tokens.SetAuthorizer(gate.LimitedAuthorizer(grants.Authorizer(), gates.svc))
+	}
 }
 
 // installationKindReader reads the installation kind of a store. The SQL

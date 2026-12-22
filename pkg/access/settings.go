@@ -162,7 +162,10 @@ func readInstallationGrantsReachNamespaces(ctx context.Context, settings Setting
 // during the wait for the scope lock is not visible to the check. The
 // authorizer and the cover check can have different readers, so each
 // keeps its own answer. Grants and memberships still use the locked reads.
-func (s *Service) prepareGrantWrite(ctx context.Context, obj identity.Object) (*Service, []identity.Object, error) {
+// The access limits of caller are read here too, for the same reason.
+func (s *Service) prepareGrantWrite(
+	ctx context.Context, caller identity.Principal, obj identity.Object,
+) (*Service, []identity.Object, error) {
 	ctx = WithoutRequestCache(ctx)
 	reaches, err := s.authz.GrantsReachNamespaces(ctx)
 	if err != nil {
@@ -171,6 +174,7 @@ func (s *Service) prepareGrantWrite(ctx context.Context, obj identity.Object) (*
 
 	w := *s
 	w.authz = s.authz.WithSettingsPort(FixedSettings(reaches))
+	w.snapshotLimits(ctx, caller)
 	chain, err := w.authz.chain(ctx, obj)
 	if err != nil {
 		return nil, nil, err

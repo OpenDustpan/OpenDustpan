@@ -27,6 +27,7 @@ import (
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -259,7 +260,11 @@ func (r *Recorder) Authorize(
 
 	reason := ReasonFor(err)
 
-	r.Record(ctx, req, p, Denial{Action: action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0})
+	// The code of an access limit is part of the key of the limiter, so an
+	// earlier refusal by the grants does not hide the first refusal by a limit.
+	code, _ := limitOf(err)
+	r.RecordKeyed(ctx, req, p, Denial{Action: action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0},
+		KeyHint{Code: code, ByClient: false})
 
 	return err
 }
@@ -274,15 +279,42 @@ func (r *Recorder) Decide(
 	return r.authz.Authorize(ctx, p, action, obj)
 }
 
-// ReasonFor returns the reason of the entry for a refusal of the Authorizer.
+// limitOf returns the code and the ID of the decision record of a refusal by an
+// access limit, and empty values for each other error.
+func limitOf(err error) (string, gate.RecordID) {
+	refused, ok := errors.AsType[*gate.RefusalError](err)
+	if !ok {
+		return "", ""
+	}
+
+	code, ok := gate.Code(refused)
+	if !ok {
+		return "", ""
+	}
+
+	return code, refused.Record
+}
+
+// ReasonFor returns the reason of the entry for a refusal of the Authorizer. For
+// an access limit it holds the error code and the ID of the decision record,
+// which names the limit.
 // A request that the Authorizer could not decide is refused too. It gets an
 // entry with a fixed reason, never the text of the error.
 func ReasonFor(err error) string {
-	if errors.Is(err, identity.ErrDenied) {
-		return ReasonPolicy
+	if !errors.Is(err, identity.ErrDenied) {
+		return ReasonFailed
 	}
 
-	return ReasonFailed
+	code, record := limitOf(err)
+
+	switch {
+	case code == "":
+		return ReasonPolicy
+	case record == "":
+		return ReasonPolicy + " with " + code
+	default:
+		return ReasonPolicy + " with " + code + ", decision record " + string(record)
+	}
 }
 
 // Record writes the entry of a refusal that the caller decided, for example a

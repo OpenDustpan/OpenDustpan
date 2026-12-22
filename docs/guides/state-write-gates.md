@@ -373,21 +373,33 @@ covers every object of the server. A limit of a namespace covers the namespace
 and its profiles, collections and units. The server checks the limits after the
 grants, on each API that checks a grant.
 
-A limit that covers a unit stops each automatic start and each agent on that
-unit. The text of the limit does not matter. The server cannot evaluate a limit
-for these principals yet, so it refuses them with the code
-`gate.limit-principal`. The message names the limit, and the refusal has a
-decision record. This stays so until a limit can name these principals. To let
-automatic starts and agents continue, put the limit on a scope that does not
-hold their units.
+The server cannot evaluate a limit yet for a start that the server makes as a
+service principal of the namespace (the run-as principal of a trigger), and for
+an agent. A limit that covers the unit refuses both, with the code
+`gate.limit-principal`. The text of the limit does not matter. The message names
+the limit, and the refusal has a decision record. This stays so until a limit can
+name these principals. To let them continue, put the limit on a scope that does
+not hold their units.
+
+The housekeeping principals of the server are service principals with an access
+token as their credential. A limit of the installation that forbids an action to
+every service, or to every principal outside a group, also stops the housekeeping
+that needs the action. Each stopped run writes a `denied` entry in the audit log.
+To keep it going, let the limit name the principals or the actions that you mean.
+
+A job keeps the limits of the person who started it: the server checks them again
+before it gives the job its token. A session of a break-glass account can start a
+job under a limit that matches the account. The job then gets no token, because
+the check has no session of the account.
 
 The server refuses an action when it cannot read the limits, also when no limit
 exists. A unit that the inventory does not know yet, for example a unit that the
 request makes, has no collection. Only the limits of the installation and of the
 namespace cover it.
 
-A list can show an object that a limit forbids to read. The server checks the
-limits for the namespace of the list, and not for each object in it.
+A list can show an object that a limit forbids to read. A list of one namespace
+checks the limits for that namespace, and not for each object in it. A list across
+namespaces does not check the limits for each namespace.
 
 The access-limit context also carries the token claims of the run when the
 request uses a job token: `context.ref`, `context.refProtected` and
@@ -417,6 +429,38 @@ checks each save of a limit, whatever the route. The save refuses a
 limit that names a group ID that no group has, with `422` and the code
 `gate.invalid`. A principal with no record, for example the bootstrap
 administrator, has no ID: its subject is the ID that a limit names.
+
+### A limit must leave a person who can delete it
+
+The save refuses a limit that leaves nobody who can manage the gates of its
+scope, with `422` and the code `gate.invalid`. The action is
+`installation:manage-gates` for a limit of the installation and
+`namespace:manage-gates` for a limit of a namespace. The server checks two
+things:
+
+- The limit alone does not refuse the action to every person with a new
+  sign-in. `forbid (principal, action, resource);` does, and a limit on every
+  session does too.
+- One person who holds the action through a grant can still use it, with this
+  limit and the limits that are stored. A disabled person, a break-glass account
+  and a temporary administrator do not count. When no person holds the action,
+  the server checks the caller.
+
+To pass the check, name the actions that the limit forbids, or except a group
+that has an administrator:
+
+```text
+forbid (principal, action, resource)
+unless { principal in OpenDustpan::Group::"grp-..." };
+```
+
+A limit of a namespace, a collection or a unit cannot name
+`installation:manage-gates`, because it never holds for the installation.
+
+The server checks this at the save only. A later change can still leave nobody,
+for example when the last administrator leaves the group. Then sign in with a
+[break-glass account](break-glass-accounts.md): its session is outside the access
+limits, so it can delete the limit.
 
 ## What a refusal looks like
 
@@ -539,7 +583,7 @@ a gate in error, and 503 when the engine does not answer.
 | Error code | Meaning |
 | --- | --- |
 | `gate.denied` | A gate in `enforce` mode denies the write, or an approval outcome matched. |
-| `gate.limited` | An access limit forbids the call. |
+| `gate.limited` | An access limit forbids the call. The message names the limit and the decision record, on each API. |
 | `gate.limit-principal` | An access limit covers the object, and the server cannot evaluate a limit for this kind of principal yet. |
 | `gate.rule-failed` | A gate gave an error, or its message cannot render. |
 | `gate.unavailable` | The policy engine did not answer. |

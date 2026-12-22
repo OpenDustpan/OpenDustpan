@@ -429,7 +429,7 @@ func (h *Handler) mayListDamaged(
 // unit out.
 func (h *Handler) mayListUnit(ctx context.Context, p identity.Principal, obj identity.Object) bool {
 	for _, action := range listFilters() {
-		if h.authz.Authorize(ctx, p, action, obj) != nil {
+		if identity.Probe(ctx, h.authz, p, action, obj) != nil {
 			return false
 		}
 	}

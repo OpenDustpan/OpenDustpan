@@ -34,6 +34,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -731,7 +732,9 @@ func (h *Handler) serveDiscovery(
 		return
 	}
 
-	if !errors.Is(err, identity.ErrDenied) {
+	// An access limit refused a caller whom a grant on the namespace allows, so
+	// a grant inside the namespace must not lift the limit.
+	if _, limited := errors.AsType[*gate.RefusalError](err); limited || !errors.Is(err, identity.ErrDenied) {
 		h.denyDiscovery(ctx, r, p, obj, err)
 		h.writeError(ctx, w, fmt.Errorf("authorize %s: %w", identity.ActionNamespaceRead, err))
 
@@ -752,6 +755,15 @@ func (h *Handler) serveDiscovery(
 		// answers do not differ.
 		h.denyDiscovery(ctx, r, p, obj, err)
 		h.writeError(ctx, w, fmt.Errorf("get namespace %q: %w", ns.String(), namespace.ErrNotFound))
+
+		return
+	}
+
+	// The grants refused the read above, so no limit was asked yet. The grant
+	// inside the namespace allows it now, and a limit can still refuse it.
+	if limitErr := gate.CheckLimits(ctx, h.authz, p, identity.ActionNamespaceRead, obj); limitErr != nil {
+		h.denyDiscovery(ctx, r, p, obj, limitErr)
+		h.writeError(ctx, w, fmt.Errorf("authorize %s: %w", identity.ActionNamespaceRead, limitErr))
 
 		return
 	}

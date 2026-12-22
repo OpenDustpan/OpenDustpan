@@ -103,16 +103,51 @@ func Forbidden(err error) string {
 	}
 }
 
-// ForbiddenText returns the text of a 403 that err causes. A refusal of a
-// principal that no access limit can be evaluated for names the limits, because
-// no grant and no change of the request helps: only a change of the limit does.
-// Each other cause gets the text fallback.
+// ForbiddenText returns the text of a 403 that err causes. A refusal of an
+// access limit names the limit and the decision record: no grant and no change
+// of the request helps, so the caller must know which limit to ask about. The
+// server asks for the limits only when the grants allow the action, so the text
+// reaches no caller without the grant. Each other cause gets the text fallback.
 func ForbiddenText(err error, fallback string) string {
-	if refused, ok := errors.AsType[*gate.RefusalError](err); ok && errors.Is(refused, gate.ErrLimitPrincipal) {
-		return "forbidden: " + strings.Join(refused.Messages, "; ")
+	refused, ok := errors.AsType[*gate.RefusalError](err)
+	if !ok || refused == nil {
+		return fallback
 	}
 
-	return fallback
+	return "forbidden: " + RefusalText(refused, Forbidden(err), "")
+}
+
+// RefusalText returns the text of a refusal of a gate or an access limit on one
+// line: the messages, the error code, the ID of the decision record and the
+// read route of the record, when ns names a namespace. Each CR and LF becomes a
+// space, so that a message cannot add a line to a plain-text body or a log.
+func RefusalText(refused *gate.RefusalError, code, ns string) string {
+	var b strings.Builder
+
+	for _, m := range refused.Messages {
+		b.WriteString(OneLine(m))
+		b.WriteString(" ")
+	}
+
+	b.WriteString("(error " + OneLine(code))
+
+	if refused.Record != "" {
+		b.WriteString(", decision record " + OneLine(string(refused.Record)))
+
+		if trimmed := OneLine(ns); trimmed != "" {
+			b.WriteString("; to read the record, send GET /api/dustpan/v1/namespaces/" + trimmed +
+				"/decision-records/" + OneLine(string(refused.Record)))
+		}
+	}
+
+	b.WriteString(")")
+
+	return b.String()
+}
+
+// OneLine replaces each CR and LF of s with a space.
+func OneLine(s string) string {
+	return strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
 }
 
 // InvalidList returns the code of a 400 that err causes when a list holds a

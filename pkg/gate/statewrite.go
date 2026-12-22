@@ -126,7 +126,7 @@ func (s *Service) guardSubjectWrite(ctx context.Context, w StateWrite, subject S
 	if !subject.BreakGlassAccount {
 		call := AccessCall{Principal: w.Principal, Action: w.Action, Object: w.Unit}
 
-		if limitErr := s.checkLimits(ctx, subject, call); limitErr != nil {
+		if limitErr := s.checkLimits(ctx, subject, call, recordRefusal); limitErr != nil {
 			return Decision{}, limitErr
 		}
 	}

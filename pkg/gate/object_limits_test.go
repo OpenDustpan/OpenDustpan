@@ -183,6 +183,36 @@ func TestAccessLimitsOfObjects(t *testing.T) {
 	}
 }
 
+// TestNarrowLimitsNeverHoldForTheInstallation proves that the server evaluates
+// no limit of a namespace, a collection or a unit for an action on the
+// installation, so such a limit cannot take installation:manage-gates away.
+func TestNarrowLimitsNeverHoldForTheInstallation(t *testing.T) {
+	t.Parallel()
+
+	for name, scope := range map[string]gate.Scope{
+		"namespace": gate.NamespaceScope("acme"), "collection": gate.CollectionScope("acme", "prod"),
+		"unit": swUnitScope(t, "web"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+			e.putScopeLimit(t, scope, `forbid (principal, action, resource);`)
+
+			for _, action := range []identity.Action{
+				identity.ActionInstallationManageGates, identity.ActionInstallationReadGates,
+			} {
+				err := e.svc.CheckAccess(t.Context(), gate.AccessCall{
+					Principal: principal("alice", false), Action: action, Object: identity.ServerObject(),
+				})
+				if err != nil {
+					t.Fatalf("CheckAccess(%s) = %v, want nil", action, err)
+				}
+			}
+		})
+	}
+}
+
 // TestObjectLimitRefusalsShareOneRecord proves that repeated refusals on an
 // object that is not a unit count in one record, and that a refusal of another
 // action has its own.

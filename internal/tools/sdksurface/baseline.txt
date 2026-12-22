@@ -17,6 +17,7 @@ pkg/access: GrantInput is not reachable
 pkg/access: HeldAction is not reachable
 pkg/access: LimitGroups is not reachable
 pkg/access: LimitKind is not reachable
+pkg/access: LimitProber is not reachable
 pkg/access: LimitRef is not reachable
 pkg/access: Maker is not reachable
 pkg/access: Membership is not reachable
@@ -358,6 +359,8 @@ pkg/gate: FenceSource is not reachable
 pkg/gate: Group is not reachable
 pkg/gate: JobClaim is not reachable
 pkg/gate: KindReader is not reachable
+pkg/gate: LimitNames is not reachable
+pkg/gate: ManagerSource is not reachable
 pkg/gate: NamespaceSource is not reachable
 pkg/gate: Policy is not reachable
 pkg/gate: PolicyKind is not reachable
@@ -427,6 +430,7 @@ pkg/identity: JobTokenRule is not reachable
 pkg/identity: JobUnit is not reachable
 pkg/identity: JobUnits is not reachable
 pkg/identity: NamespaceServiceRule is not reachable
+pkg/identity: Prober is not reachable
 pkg/identity: SelfAllowed is not reachable
 pkg/identity: StaticToken is not reachable
 pkg/identity: StaticTokens is not reachable

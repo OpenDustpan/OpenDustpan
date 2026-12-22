@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -51,8 +52,7 @@ func (s *limitSpy) HasAccessLimits(ctx context.Context) (bool, error) {
 }
 
 // limitedRoutes is a server with every module, one stack, one workspace with a
-// state version, one collection, and a limit of the installation that forbids
-// every action of a person.
+// state version, one collection, and one limit of the installation.
 type limitedRoutes struct {
 	handler http.Handler
 	srv     *dustpan.Server
@@ -63,7 +63,14 @@ type limitedRoutes struct {
 	values *strings.Replacer
 }
 
-func newLimitedRoutes(t *testing.T) limitedRoutes {
+// forbidPeople forbids every action of a person, and forbidServices no action of
+// the administrator that the tests send.
+const (
+	forbidPeople   = `forbid (principal, action, resource) when { context.principal.kind == "person" };`
+	forbidServices = `forbid (principal, action, resource) when { context.principal.kind == "service" };`
+)
+
+func newLimitedRoutes(t *testing.T, policy string) limitedRoutes {
 	t.Helper()
 
 	p := newPorts(t)
@@ -97,7 +104,7 @@ func newLimitedRoutes(t *testing.T) limitedRoutes {
 
 	limit := gate.AccessLimit{
 		Scope: gate.InstallationScope(), ID: "no-people", Version: 0,
-		Policy: `forbid (principal, action, resource) when { context.principal.kind == "person" };`,
+		Policy: policy,
 	}
 
 	var none namespace.Fence
@@ -221,15 +228,22 @@ func (l limitedRoutes) send(t *testing.T, adapter, pattern string) routeProbe {
 	}
 }
 
-// check fails the test when the grants allowed an action that met no limit, and
-// when the route answered with a success.
-func (p routeProbe) check(t *testing.T, pattern string) {
+// checkEach fails the test when the grants allowed an action that met no limit.
+func (p routeProbe) checkEach(t *testing.T, pattern string) {
 	t.Helper()
 
 	if p.asked < p.allowed {
 		t.Errorf("%s: the grants allowed %d actions, and the server asked for the limits %d times",
 			pattern, p.allowed, p.asked)
 	}
+}
+
+// check is checkEach, and it also fails the test when the route answered with a
+// success.
+func (p routeProbe) check(t *testing.T, pattern string) {
+	t.Helper()
+
+	p.checkEach(t, pattern)
 
 	if p.status < http.StatusBadRequest {
 		t.Errorf("%s = %d under a limit that forbids everything: %s", pattern, p.status, p.body)
@@ -301,12 +315,15 @@ func routesWithNoLimitCheck() map[string]string {
 func TestAccessLimitsHoldOnEveryRoute(t *testing.T) {
 	t.Parallel()
 
-	l := newLimitedRoutes(t)
+	l := newLimitedRoutes(t, forbidPeople)
 	unchecked := routesWithNoLimitCheck()
 	checked := 0
 
 	for _, source := range l.srv.RouteSources() {
-		// The runner protocol takes the credential of a runner and checks no grant.
+		// A request of the runner protocol needs the credential of a runner before
+		// any grant check, and the test has none. The protocol asks for the grants
+		// of the starter through the authorizer of the server, and
+		// TestNewServerAuthenticatorChain proves that it holds the limits.
 		if source.Name == "runners" {
 			continue
 		}
@@ -338,13 +355,69 @@ func TestAccessLimitsHoldOnEveryRoute(t *testing.T) {
 	}
 }
 
+// adapterRoute is one route pattern and the name of its adapter.
+type adapterRoute struct{ adapter, pattern string }
+
+// routesOf returns the routes that need a caller, with one of the methods, which
+// are separated by spaces.
+func (l limitedRoutes) routesOf(methods string) []adapterRoute {
+	var out []adapterRoute
+
+	for _, source := range l.srv.RouteSources() {
+		for _, pattern := range source.Patterns {
+			method, _, found := strings.Cut(pattern, " ")
+			if _, public := publicRoutes[pattern]; public || !found ||
+				!slices.Contains(strings.Fields(methods), method) {
+				continue
+			}
+
+			out = append(out, adapterRoute{adapter: source.Name, pattern: pattern})
+		}
+	}
+
+	return out
+}
+
+// TestAccessLimitsHoldForEachActionOfARoute sends the same requests under a limit
+// that forbids the administrator nothing. So a route goes on after its first
+// action, and each later action that the grants allow must meet the limits too.
+func TestAccessLimitsHoldForEachActionOfARoute(t *testing.T) {
+	t.Parallel()
+
+	l := newLimitedRoutes(t, forbidServices)
+	later, succeeded := 0, 0
+
+	// The reads come first and the deletes last, so that the objects are there.
+	for _, methods := range []string{"GET HEAD", "POST PUT PATCH LOCK UNLOCK", "DELETE"} {
+		for _, route := range l.routesOf(methods) {
+			got := l.send(t, route.adapter, route.pattern)
+			got.checkEach(t, route.pattern)
+
+			if got.allowed > 1 {
+				later++
+			}
+
+			if got.status < http.StatusBadRequest {
+				succeeded++
+			}
+		}
+	}
+
+	// The test says nothing when the requests end at their first action.
+	if later == 0 || succeeded == 0 {
+		t.Errorf("%d routes asked for a later action and %d succeeded, want some", later, succeeded)
+	}
+
+	t.Logf("%d routes asked for a later action, and %d succeeded", later, succeeded)
+}
+
 // TestBreakGlassSessionIsOutsideTheAccessLimits proves that a session of a
-// break-glass account passes a limit that forbids everything to a person, and
-// that the session of another person does not.
+// break-glass account passes a limit that forbids everything to a person and can
+// delete it, and that the session of another person does neither.
 func TestBreakGlassSessionIsOutsideTheAccessLimits(t *testing.T) {
 	t.Parallel()
 
-	l := newLimitedRoutes(t)
+	l := newLimitedRoutes(t, forbidPeople)
 	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)
 
 	for id, breakGlass := range map[string]bool{"prn-glass": true, "prn-alice": false} {
@@ -360,15 +433,12 @@ func TestBreakGlassSessionIsOutsideTheAccessLimits(t *testing.T) {
 		}
 	}
 
-	read := func(person string) int {
+	call := func(person, method, path string) int {
 		t.Helper()
 
-		req := httptest.NewRequestWithContext(
-			t.Context(),
-			http.MethodGet,
-			"/api/server/namespaces/acme/grants",
-			http.NoBody,
-		)
+		req := httptest.NewRequestWithContext(t.Context(), method, path, http.NoBody)
+		req.Header.Set("If-Match", `"1"`)
+
 		login := loginFor(t, l.store, person, nil)
 		req.AddCookie(login.cookie)
 		req.Header.Set(dustpanCSRFHeader, login.csrf)
@@ -380,11 +450,29 @@ func TestBreakGlassSessionIsOutsideTheAccessLimits(t *testing.T) {
 		return rec.Code
 	}
 
-	if got := read("prn-glass"); got != http.StatusOK {
+	const (
+		grants = "/api/server/namespaces/acme/grants"
+		limit  = "/api/dustpan/v1/access-limits/no-people"
+	)
+
+	if got := call("prn-alice", http.MethodGet, grants); got != http.StatusForbidden && got != http.StatusNotFound {
+		t.Errorf("read by the session of another person = %d, want a refusal", got)
+	}
+
+	if got := call("prn-alice", http.MethodDelete, limit); got != http.StatusForbidden {
+		t.Errorf("delete of the limit by the session of another person = %d, want 403", got)
+	}
+
+	if got := call("prn-glass", http.MethodGet, grants); got != http.StatusOK {
 		t.Errorf("read by the session of the break-glass account = %d, want 200", got)
 	}
 
-	if got := read("prn-alice"); got != http.StatusForbidden && got != http.StatusNotFound {
-		t.Errorf("read by the session of another person = %d, want a refusal", got)
+	// This is the way out when a limit leaves nobody who can delete it.
+	if got := call("prn-glass", http.MethodDelete, limit); got != http.StatusNoContent {
+		t.Errorf("delete of the limit by the session of the break-glass account = %d, want 204", got)
+	}
+
+	if got := call("prn-alice", http.MethodGet, grants); got != http.StatusOK {
+		t.Errorf("read by the session of another person with no limit = %d, want 200", got)
 	}
 }

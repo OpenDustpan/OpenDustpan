@@ -91,14 +91,18 @@ func TestPutAccessLimitChecksTheGroupReach(t *testing.T) {
 				text   string
 			)
 
-			st := &objectStore{Store: nil, writes: nil, stored: nil, gates: recordedGates{Objects: nil, store: nil}}
+			st := &objectStore{
+				Store: nil, writes: nil, stored: nil, gates: recordedGates{Objects: nil, store: nil},
+				limits: nil, limitsErr: nil,
+			}
 
 			svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
 				Store: st, Namespaces: fakeNamespaces{}, Approvers: fakeGroups{}, Users: nil,
 				Engine: &fakeEngine{
 					Engine: nil, diags: nil, err: nil, membershipErr: nil, checks: nil, schema: nil,
 				},
-				LimitGroups: tc.reach(&caller, &text), Now: configNow,
+				LimitGroups: tc.reach(&caller, &text),
+				Managers:    callerManages{}, Now: configNow,
 			})
 			if err != nil {
 				t.Fatalf("NewConfigService() = %v", err)

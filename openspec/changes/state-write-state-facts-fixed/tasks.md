@@ -22,6 +22,7 @@
 - [x] 2.2 Make LimitedAuthorizer the last authorizer of the server for every route (`limitedChain` in pkg/dustpan/stateguard.go). Check: `go test ./pkg/dustpan -run "TestAccessLimitsHoldOnEveryRoute|TestBreakGlassSessionIsOutsideTheAccessLimits"` passes
 - [x] 2.2b Refuse a principal that a limit cannot name, with the code gate.limit-principal and a decision record. Check: `go test ./pkg/gate -run "TestLimitRefusesAPrincipalThatItCannotName"` passes
 - [ ] 2.2c Filter the lists by the access limits. ListObjects of LimitedAuthorizer gives the scope of the grants today.
+- [x] 2.2d SECURITY. Refuse at save an access limit that leaves no person who can manage the gates of its scope (pkg/gate/lockout.go, pkg/access/holders.go, pkg/dustpan/gatemanagers.go). Check: `go test ./pkg/gate -run "TestPutAccessLimit"` and `go test ./pkg/dustpan -run "GateManagers|AccessLimitSave"` pass
 - [ ] 2.3 E2e step with the real tofu CLI: store a gate that denies, run tofu apply with a personal access token against the TFE-compatible route POST /api/v2/workspaces/{id}/state-versions. The step expects the refusal with the record ID. The Pulumi step is BLOCKED by the exact route name of the update start in internal/api/pulumi, which the author checks in the route table. Check: `make e2e` state.write slice passes.
 - [ ] 2.4 Document facts, records and limits, and that an approval default does not cover a direct write, in docs/guides/state-write-gates.md and docs/guides/approval-rules.md. Check: `make docs-lint` passes
 

@@ -640,7 +640,7 @@ func (h *Handler) readableUnit(
 		return false, nil
 	}
 
-	if err := h.authz.Authorize(ctx, p, identity.ActionUnitRead, uobj); err != nil {
+	if err := identity.Probe(ctx, h.authz, p, identity.ActionUnitRead, uobj); err != nil {
 		if errors.Is(err, identity.ErrDenied) {
 			return false, nil
 		}

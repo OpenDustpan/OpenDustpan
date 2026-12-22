@@ -407,13 +407,11 @@ func (u jobUnits) UnitByID(ctx context.Context, ns namespace.Name, unitID string
 // maxJobUnitIDLength bounds the unit ID that UnitByID looks up.
 const maxJobUnitIDLength = 128
 
-// unitLimits is the identity.Authorizer of the job service: the access limits
-// hold for an action on a unit, and the grants alone decide an action on any
-// other object. The access limits are conditions on the facts of a unit, and
-// the gate service refuses a limit check for another object with an error
-// that would deny the action on the namespace for every caller. A request
-// that names a pool needs namespace:manage-runners, and no limit can apply to
-// it yet.
+// unitLimits is the identity.Authorizer of the job service. Both ports hold the
+// access limits: the authorizer of the server asks for them on each object.
+//
+// Defense in depth: limited asks for the limits of a unit again. This layer
+// does not rely on the wiring of the authorizer of the server.
 type unitLimits struct {
 	grants  identity.Authorizer
 	limited identity.Authorizer
