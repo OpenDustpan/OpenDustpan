@@ -227,23 +227,40 @@ func TestPathSetFactsReadTheContextForEachGlob(t *testing.T) {
 	}
 }
 
-// TestPathSetMatchIsBounded proves that a glob with many stars against long
-// paths needs polynomial time. A recursive matcher does not end here.
-func TestPathSetMatchIsBounded(t *testing.T) {
+// TestPathSetLongGlob matches globs with many stars against long paths.
+func TestPathSetLongGlob(t *testing.T) {
 	t.Parallel()
-
-	acme := gate.NamespaceScope("acme")
-	start := time.Now()
 
 	got := pathFactsOf(t,
 		[]string{strings.Repeat("a", 4000), strings.Repeat("a/", 2000) + "a"},
-		pathSet(acme, "stars", strings.Repeat("*a", 1000)+"b", strings.Repeat("**/a/", 500)+"b"))
+		pathSet(gate.NamespaceScope("acme"), "stars", strings.Repeat("*a", 1000)+"b", strings.Repeat("**/a/", 500)+"b"))
 	if !got.Available || got.Touches["stars"] {
 		t.Errorf("facts = %+v, want available facts and no match", got)
 	}
+}
 
-	if d := time.Since(start); d > time.Minute {
-		t.Errorf("the match took %s, want less than one minute", d)
+// TestPathSetMatchIsBounded proves that a pattern with many stars compares at
+// most the length of the pattern times the length of the text. It stops at the
+// first comparison above that number, so a matcher that needs exponential time
+// fails too.
+func TestPathSetMatchIsBounded(t *testing.T) {
+	t.Parallel()
+
+	pattern, text := strings.Repeat("*a", 100)+"b", strings.Repeat("a", 400)
+	limit, compared := len(pattern)*len(text), 0
+
+	matched := gate.MatchRunsForTest(len(pattern), len(text),
+		func(i int) bool { return pattern[i] == '*' },
+		func(i, j int) bool {
+			compared++
+			if compared > limit {
+				t.Fatalf("the match needs more than %d comparisons", limit)
+			}
+
+			return pattern[i] == text[j]
+		})
+	if matched || compared == 0 {
+		t.Errorf("match = %v after %d comparisons, want no match and at least one comparison", matched, compared)
 	}
 }
 
