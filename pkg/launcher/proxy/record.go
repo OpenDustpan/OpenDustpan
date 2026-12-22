@@ -71,9 +71,19 @@ const (
 	ReasonTimeout Reason = "timeout"
 )
 
-// Record is the record of one request. It holds no header, no body, no query
-// value, no credential and no text of a library error.
+// slotsPerRequest is the number of records that one request can make: a start
+// and an end.
+const slotsPerRequest = 2
+
+// Record is one part of the record of one request. An allowed request has a
+// start, which is in the buffer before the job proxy connects to the host, and
+// an end. A refused request has one part. A record holds no header, no body, no
+// query value, no credential and no text of a library error.
 type Record struct {
+	// ID counts the requests of the job proxy from 1. The start and the end of a
+	// request have the same ID.
+	ID        int64
+	Part      jobproxy.RecordPart
 	Job       string
 	Phase     string
 	Unit      string
@@ -99,8 +109,8 @@ type Records interface {
 }
 
 // recordQueue is the bounded buffer between the requests and the sink. A
-// request reserves a slot before it does any work, so no request passes
-// without room for its record.
+// request reserves the slots of its records before it does any work, so no
+// request passes without room for them.
 type recordQueue struct {
 	slots chan struct{}
 	queue chan Record
@@ -128,13 +138,26 @@ func newRecordQueue(sink Records, size int, retry time.Duration) *recordQueue {
 	return q
 }
 
-// reserve takes one slot. It returns false when the buffer is full.
-func (q *recordQueue) reserve() bool {
-	select {
-	case q.slots <- struct{}{}:
-		return true
-	default:
-		return false
+// reserve takes n slots, or none. It returns false when the buffer has not
+// enough free slots.
+func (q *recordQueue) reserve(n int) bool {
+	for taken := range n {
+		select {
+		case q.slots <- struct{}{}:
+		default:
+			q.free(taken)
+
+			return false
+		}
+	}
+
+	return true
+}
+
+// free gives n slots back that reserve took and put did not use.
+func (q *recordQueue) free(n int) {
+	for range n {
+		<-q.slots
 	}
 }
 

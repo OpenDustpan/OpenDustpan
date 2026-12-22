@@ -137,7 +137,7 @@ type outbound struct {
 }
 
 // forward serves one request that reached the proxy as t.kind. It reserves
-// the slot of the record first.
+// the slots of the records first.
 func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, t target) {
 	if !p.begin(w) {
 		return
@@ -146,7 +146,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, t target) {
 	p.forwardReserved(w, r, t, r.RequestURI)
 }
 
-// forwardReserved serves a request. The slot of its record is reserved.
+// forwardReserved serves a request. The slots of its records are reserved.
 func (p *Proxy) forwardReserved(rw http.ResponseWriter, r *http.Request, t target, pathQuery string) {
 	w := &statusWriter{ResponseWriter: rw, status: 0, n: 0}
 	rec := p.newRecord(r.Method, t.host, p.byHost[hostKey{host: t.host, port: t.port}])
@@ -170,8 +170,6 @@ func (p *Proxy) exchange(w *statusWriter, r *http.Request, t target, pathQuery s
 		return ref
 	}
 
-	rec.Allowed = true
-
 	if r.ContentLength > p.cfg.Limits.MaxRequestBody {
 		return newRefusal(http.StatusRequestEntityTooLarge, ReasonBodyTooLarge)
 	}
@@ -187,6 +185,8 @@ func (p *Proxy) exchange(w *statusWriter, r *http.Request, t target, pathQuery s
 	}
 
 	out.req.Body = http.MaxBytesReader(w, r.Body, p.cfg.Limits.MaxRequestBody)
+
+	p.start(rec)
 
 	resp, err := tr.RoundTrip(out.req.WithContext(r.Context()))
 	if err != nil {

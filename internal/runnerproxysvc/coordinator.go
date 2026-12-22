@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/runnerroute"
+	"opendustpan.org/opendustpan/pkg/jobproxy"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -362,8 +363,22 @@ func writeReason(log io.Writer, reason proxy.Reason) error {
 	}
 
 	return bl.Write(proxy.Record{
-		Job: "", Phase: "", Unit: "", Operation: "", Mode: "", Method: "", Host: "", Path: "",
-		RuleID: "", Allowed: false, Reason: reason, Status: 0, Bytes: 0, Time: time.Time{},
+		ID:        0,
+		Part:      jobproxy.PartRefused,
+		Job:       "",
+		Phase:     "",
+		Unit:      "",
+		Operation: "",
+		Mode:      "",
+		Method:    "",
+		Host:      "",
+		Path:      "",
+		RuleID:    "",
+		Allowed:   false,
+		Reason:    reason,
+		Status:    0,
+		Bytes:     0,
+		Time:      time.Time{},
 	})
 }
 

@@ -228,6 +228,8 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, rec *Record, key 
 	}
 	defer p.release()
 
+	p.start(rec)
+
 	// Layer: the outbound guard, before the 200.
 	up, err := p.guard.DialContext(r.Context(), key.host, key.port)
 	if err != nil {
@@ -257,7 +259,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, rec *Record, key 
 	defer p.untrack(client)
 	defer p.untrack(upc)
 
-	rec.Allowed, rec.Status = true, http.StatusOK
+	rec.Status = http.StatusOK
 	rec.Bytes = p.pipe(client, upc)
 }
 
@@ -317,6 +319,8 @@ func (p *Proxy) inspect(w http.ResponseWriter, r *http.Request, rec *Record, key
 	}
 	defer p.release()
 
+	p.start(rec)
+
 	conn, ok := p.hijack(w)
 	if !ok {
 		rec.Status = http.StatusInternalServerError
@@ -324,7 +328,7 @@ func (p *Proxy) inspect(w http.ResponseWriter, r *http.Request, rec *Record, key
 		return
 	}
 
-	rec.Allowed, rec.Status = true, http.StatusOK
+	rec.Status = http.StatusOK
 
 	p.wg.Add(1)
 	defer p.wg.Done()
@@ -422,7 +426,7 @@ func (p *Proxy) plain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The reserved slot is passed on: forwardReserved must not reserve a second one.
+	// The reserved slots are passed on: forwardReserved must not reserve others.
 	p.forwardReserved(w, r, target{host: form.host, port: form.port, kind: kindPlain}, form.pathQuery)
 }
 

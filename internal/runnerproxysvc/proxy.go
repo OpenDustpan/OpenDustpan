@@ -234,9 +234,22 @@ func (c *sessionConn) refuse(method, host string) error {
 	}
 
 	err := c.blocked.Write(proxy.Record{
-		Job: "", Phase: "", Unit: "", Operation: "", Mode: "", Method: method, Host: host, Path: "",
-		RuleID: "", Allowed: false, Reason: ReasonSessionRefused, Status: statusProxyAuthRequired,
-		Bytes: 0, Time: time.Time{},
+		ID:        0,
+		Part:      jobproxy.PartRefused,
+		Job:       "",
+		Phase:     "",
+		Unit:      "",
+		Operation: "",
+		Mode:      "",
+		Method:    method,
+		Host:      host,
+		Path:      "",
+		RuleID:    "",
+		Allowed:   false,
+		Reason:    ReasonSessionRefused,
+		Status:    statusProxyAuthRequired,
+		Bytes:     0,
+		Time:      time.Time{},
 	})
 	if err != nil {
 		errs = append(errs, err)

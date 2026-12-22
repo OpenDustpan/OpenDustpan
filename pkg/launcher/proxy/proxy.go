@@ -108,7 +108,7 @@ type Config struct {
 	// Records takes the records. It is required.
 	Records Records
 	// RecordBuffer is the number of records to keep. The default is
-	// DefaultRecordBuffer.
+	// DefaultRecordBuffer. A request starts only when two places are free.
 	RecordBuffer int
 	// RecordRetry is the time between two tries of a failing sink.
 	RecordRetry time.Duration
@@ -144,6 +144,8 @@ type Proxy struct {
 
 	// closeErrors counts the failed closes of connections that ended.
 	closeErrors atomic.Int64
+	// requests counts the requests, for the IDs of their records.
+	requests atomic.Int64
 
 	mu         sync.Mutex
 	closed     bool
@@ -203,13 +205,13 @@ func New(cfg Config) (*Proxy, error) {
 		},
 		queue:       newRecordQueue(cfg.Records, cfg.RecordBuffer, cfg.RecordRetry),
 		sem:         make(chan struct{}, cfg.Limits.MaxConnections),
-		closeErrors: atomic.Int64{},
-		mu:          sync.Mutex{},
-		closed:      false,
-		servers:     nil,
-		conns:       map[net.Conn]struct{}{},
-		transports:  map[string]*http.Transport{},
-		wg:          sync.WaitGroup{},
+		closeErrors: atomic.Int64{}, requests: atomic.Int64{},
+		mu:         sync.Mutex{},
+		closed:     false,
+		servers:    nil,
+		conns:      map[net.Conn]struct{}{},
+		transports: map[string]*http.Transport{},
+		wg:         sync.WaitGroup{},
 	}, nil
 }
 
@@ -431,11 +433,11 @@ func (p *Proxy) acquire() bool {
 // release gives back a connection slot.
 func (p *Proxy) release() { <-p.sem }
 
-// begin reserves a slot for the record of a request. It returns false, and
+// begin reserves the slots for the records of a request. It returns false, and
 // answers 503, when the buffer of records is full: no request passes without
 // a record.
 func (p *Proxy) begin(w http.ResponseWriter) bool {
-	if p.queue.reserve() {
+	if p.queue.reserve(slotsPerRequest) {
 		return true
 	}
 
@@ -444,24 +446,41 @@ func (p *Proxy) begin(w http.ResponseWriter) bool {
 	return false
 }
 
-// finish queues the record of a request.
+// start queues the start of an allowed request. The caller calls it before it
+// connects to the host, so that a host never gets a request with no record. The
+// record of finish is then the end.
+func (p *Proxy) start(rec *Record) {
+	rec.Allowed = true
+	rec.Part, rec.Time = jobproxy.PartStart, p.cfg.Now()
+	p.queue.put(*rec)
+
+	rec.Part = jobproxy.PartEnd
+}
+
+// finish queues the last record of a request: the end of an allowed one, or the
+// only record of a refused one, which needs one slot less.
 func (p *Proxy) finish(rec *Record) {
 	rec.Time = p.cfg.Now()
 	p.queue.put(*rec)
+
+	if rec.Part == jobproxy.PartRefused {
+		p.queue.free(1)
+	}
 }
 
 // note queues an extra record when a slot is free. It is for an event that
 // ends a connection, so a missing record cannot let a request pass.
 func (p *Proxy) note(rec *Record) {
-	if p.queue.reserve() {
+	if p.queue.reserve(1) {
 		rec.Time = p.cfg.Now()
 		p.queue.put(*rec)
 	}
 }
 
-// newRecord starts a record for a request.
+// newRecord returns the record of a request that no rule allowed yet.
 func (p *Proxy) newRecord(method, host string, mode jobproxy.Mode) Record {
 	return Record{
+		ID: p.requests.Add(1), Part: jobproxy.PartRefused,
 		Job: p.cfg.Job, Phase: p.cfg.Phase, Unit: p.cfg.Unit, Operation: p.cfg.Operation,
 		Mode: mode, Method: method, Host: host, Path: "", RuleID: "", Allowed: false,
 		Reason: ReasonNone, Status: 0, Bytes: 0, Time: time.Time{},

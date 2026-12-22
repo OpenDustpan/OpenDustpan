@@ -102,11 +102,14 @@ func pause(t *testing.T, d time.Duration) {
 type sink struct {
 	mu   sync.Mutex
 	recs []proxy.Record
-	fail atomic.Bool
+	// starts are the starts of the allowed requests. The other helpers see only
+	// the last record of each request.
+	starts []proxy.Record
+	fail   atomic.Bool
 }
 
 func newSink() *sink {
-	return &sink{mu: sync.Mutex{}, recs: nil, fail: atomic.Bool{}}
+	return &sink{mu: sync.Mutex{}, recs: nil, starts: nil, fail: atomic.Bool{}}
 }
 
 func (s *sink) Write(rec proxy.Record) error {
@@ -115,10 +118,23 @@ func (s *sink) Write(rec proxy.Record) error {
 	}
 
 	s.mu.Lock()
-	s.recs = append(s.recs, rec)
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+
+	if rec.Part == jobproxy.PartStart {
+		s.starts = append(s.starts, rec)
+	} else {
+		s.recs = append(s.recs, rec)
+	}
 
 	return nil
+}
+
+// allStarts returns the starts.
+func (s *sink) allStarts() []proxy.Record {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return append([]proxy.Record(nil), s.starts...)
 }
 
 func (s *sink) all() []proxy.Record {

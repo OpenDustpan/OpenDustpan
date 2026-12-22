@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
+	"opendustpan.org/opendustpan/pkg/jobproxy"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -94,8 +95,22 @@ func (l *logBuf) waitLine(t *testing.T, want string) string {
 // recordOf builds the record of a request that the job proxy did not allow.
 func recordOf(method, host, path string, reason proxy.Reason) proxy.Record {
 	return proxy.Record{
-		Job: "", Phase: "", Unit: "", Operation: "", Mode: "", Method: method, Host: host, Path: path,
-		RuleID: "", Allowed: false, Reason: reason, Status: 0, Bytes: 0, Time: time.Time{},
+		ID:        0,
+		Part:      jobproxy.PartRefused,
+		Job:       "",
+		Phase:     "",
+		Unit:      "",
+		Operation: "",
+		Mode:      "",
+		Method:    method,
+		Host:      host,
+		Path:      path,
+		RuleID:    "",
+		Allowed:   false,
+		Reason:    reason,
+		Status:    0,
+		Bytes:     0,
+		Time:      time.Time{},
 	}
 }
 
