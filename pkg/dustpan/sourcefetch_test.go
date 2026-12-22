@@ -342,13 +342,19 @@ func (w *fetchWorld) begin(t *testing.T, commit string) (source.Snapshot, bool) 
 		t.Fatalf("begin: %v", err)
 	}
 
-	if s == nil {
-		t.Fatal("begin gave no snapshot")
+	return s, created
+}
 
-		return new(source.Snapshot), false
+// beginNew is begin for a commit that has no snapshot yet.
+func (w *fetchWorld) beginNew(t *testing.T, commit string) source.Snapshot {
+	t.Helper()
+
+	s, created := w.begin(t, commit)
+	if !created {
+		t.Fatalf("the commit %s has a snapshot already", commit)
 	}
 
-	return s, created
+	return s
 }
 
 // start starts the operation of the snapshot s and returns its ID.
@@ -590,7 +596,7 @@ func TestFetchLost(t *testing.T) {
 
 			w := newFetchWorld(t)
 			commit := w.push(t, map[string]string{"main.tf": "\n"})
-			first, _ := w.begin(t, commit)
+			first := w.beginNew(t, commit)
 			id := w.start(t, &first)
 
 			w.lose(t, id, tc.times, tc.lease, tc.end)
@@ -613,7 +619,7 @@ func TestFetchInMaintenance(t *testing.T) {
 	t.Parallel()
 
 	w := newFetchWorld(t)
-	s, _ := w.begin(t, w.push(t, map[string]string{"main.tf": "\n"}))
+	s := w.beginNew(t, w.push(t, map[string]string{"main.tf": "\n"}))
 	id := w.start(t, &s)
 
 	if err := w.st.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
@@ -644,7 +650,7 @@ func TestFetchStop(t *testing.T) {
 	t.Parallel()
 
 	w := newFetchWorld(t)
-	s, _ := w.begin(t, w.push(t, map[string]string{"main.tf": "\n"}))
+	s := w.beginNew(t, w.push(t, map[string]string{"main.tf": "\n"}))
 	id := w.start(t, &s)
 	reached := make(chan struct{})
 	begin := sync.OnceFunc(func() { close(reached) })
