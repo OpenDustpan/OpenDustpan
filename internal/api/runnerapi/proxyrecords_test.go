@@ -1,0 +1,276 @@
+package runnerapi_test
+
+import (
+	"bytes"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
+)
+
+// recordsRefusedAction is the action of the entry of a refused batch.
+const recordsRefusedAction = "runner.proxy-records.refused"
+
+// marker is a text that a hostile batch holds and that no answer and no audit
+// entry may show.
+const marker = "hostile-marker"
+
+// recordsPath returns the path of the batch seq.
+func recordsPath(seq string) string {
+	return strings.NewReplacer("{seq}", seq).Replace(protocol.PathProxyRecords)
+}
+
+// goodRecord is one valid record as JSON.
+const goodRecord = `{"id":1,"part":"refused","time":"2026-12-21T10:00:00Z","operation":"plan","mode":"inspect",` +
+	`"method":"GET","host":"api.example.com","path":"/v1","rule":"","reason":"no-rule-matched","status":403,"bytes":9}`
+
+// batchOf returns the body of a batch of the records.
+func batchOf(records ...string) []byte {
+	return []byte(`{"records":[` + strings.Join(records, ",") + `]}`)
+}
+
+// recordsCall returns a call with the raw body to the path of the batch seq.
+func recordsCall(l *launcher, seq string, body []byte) lcall {
+	c := l.post(recordsPath(seq), nil)
+	c.body = body
+
+	return c
+}
+
+// TestProxyRecords sends batches with a live proxy session: the first one, the
+// same one again, the next one, and a stored number with other records.
+func TestProxyRecords(t *testing.T) {
+	t.Parallel()
+
+	p := newProxyEnv(t)
+	proxy, resp := p.openProxy()
+
+	if got := p.jobs.proxyOpen; got.Session != proxy.id || "sha256:"+got.RulesDigest != resp.Assignment.RulesDigest {
+		t.Fatalf("the open of the proxy log = %+v, want the session and the digest of the answer", got)
+	}
+
+	other := strings.Replace(goodRecord, `"id":1`, `"id":2`, 1)
+
+	for i, tt := range []struct {
+		seq    string
+		record string
+		status int
+		stored int
+	}{
+		{"0", goodRecord, http.StatusNoContent, 1},
+		{"0", goodRecord, http.StatusNoContent, 1},
+		{"1", other, http.StatusNoContent, 2},
+		{"0", other, http.StatusConflict, 2},
+		{"3", other, http.StatusBadRequest, 2},
+	} {
+		status, body := proxy.do(recordsCall(proxy, tt.seq, batchOf(tt.record)))
+		if status != tt.status {
+			t.Errorf("batch %d = %d %s, want %d", i, status, body, tt.status)
+		}
+
+		if got := len(p.jobs.proxyBatches()); got != tt.stored {
+			t.Errorf("batch %d: %d batches stored, want %d", i, got, tt.stored)
+		}
+	}
+
+	// The server stores its own encoding of the record.
+	if got := p.jobs.proxyBatches()[0]; got != goodRecord+"\n" {
+		t.Errorf("stored = %s, want %s", got, goodRecord)
+	}
+}
+
+// TestProxyRecordsHostileBatches is the hostile table of the handler. Each
+// batch is refused with 400, no batch is stored, the refusal has one audit
+// entry, and the hostile text is in neither the answer nor the entry.
+//
+// Guards under test: the number, the size, the strict decode, the number of
+// records and the check of each field.
+func TestProxyRecordsHostileBatches(t *testing.T) {
+	t.Parallel()
+
+	field := func(old, replacement string) []byte {
+		return batchOf(strings.Replace(goodRecord, old, replacement, 1))
+	}
+
+	many := slices.Repeat([]string{goodRecord}, protocol.MaxProxyRecords+1)
+
+	for name, tt := range map[string]struct {
+		seq    string
+		body   []byte
+		reason string
+	}{
+		"negative number":   {"-1", batchOf(goodRecord), "batch-number"},
+		"number with plus":  {"+0", batchOf(goodRecord), "batch-number"},
+		"number with zeros": {"00", batchOf(goodRecord), "batch-number"},
+		"number is text":    {marker, batchOf(goodRecord), "batch-number"},
+		"number above the limit": {
+			fmt.Sprint(protocol.MaxProxyRecordBatches), batchOf(goodRecord), "batch-number",
+		},
+		"body over the limit": {
+			"0", append(batchOf(goodRecord), bytes.Repeat([]byte(" "), protocol.MaxProxyRecordsBody)...), "body-too-large",
+		},
+		"empty body":            {"0", nil, "body-decode"},
+		"not JSON":              {"0", []byte(marker), "body-decode"},
+		"a second value":        {"0", append(batchOf(goodRecord), batchOf(goodRecord)...), "body-decode"},
+		"unknown field":         {"0", field(`"id":1`, `"id":1,"header":"`+marker+`"`), "body-decode"},
+		"claim in the body":     {"0", []byte(`{"claim":"` + marker + `","records":[` + goodRecord + `]}`), "body-decode"},
+		"the same key twice":    {"0", field(`"id":1`, `"id":1,"id":2`), "body-decode"},
+		"bytes that no text is": {"0", field(`api.example.com`, "\xff\xfe"), "body-decode"},
+		"no records":            {"0", batchOf(), "record-invalid"},
+		"null records":          {"0", []byte(`{"records":null}`), "record-invalid"},
+		"too many records":      {"0", batchOf(many...), "record-invalid"},
+		"unknown part":          {"0", field(`"refused"`, `"`+marker+`"`), "record-invalid"},
+		"unknown reason":        {"0", field(`"no-rule-matched"`, `"`+marker+`"`), "record-invalid"},
+		"line break in host":    {"0", field(`api.example.com`, `a\n`+marker), "record-invalid"},
+		"query in the path":     {"0", field(`"/v1"`, `"/v1?token=`+marker+`"`), "record-invalid"},
+		"a second bad record": {
+			"0", batchOf(goodRecord, strings.Replace(goodRecord, `"bytes":9`, `"bytes":-9`, 1)), "record-invalid",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			p := newProxyEnv(t)
+			proxy, _ := p.openProxy()
+
+			status, body := proxy.do(recordsCall(proxy, tt.seq, tt.body))
+			if status != http.StatusBadRequest || codeOf(t, body) != protocol.ErrorInvalid {
+				t.Errorf("answer = %d %s, want 400 invalid", status, body)
+			}
+
+			if got := p.jobs.proxyBatches(); len(got) != 0 {
+				t.Errorf("stored = %v, want nothing", got)
+			}
+
+			entries := p.audit.entriesOf(recordsRefusedAction)
+			if len(entries) != 1 || !strings.Contains(entries[0].Reason, "reason "+tt.reason+";") {
+				t.Fatalf("entries = %+v, want one with the reason %s", entries, tt.reason)
+			}
+
+			if strings.Contains(string(body), marker) || strings.Contains(fmt.Sprintf("%+v", entries), marker) {
+				t.Errorf("the answer %s or the entry %+v holds the hostile text", body, entries)
+			}
+		})
+	}
+}
+
+// TestProxyRecordsRefusesOtherCallers is the hostile table of the protocol:
+// only the live proxy session of the claim sends records.
+func TestProxyRecordsRefusesOtherCallers(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		run    func(p *proxyEnv) (int, []byte)
+		status int
+		code   string
+	}{
+		"launcher session": {
+			run: func(p *proxyEnv) (int, []byte) {
+				p.openProxy()
+				l := p.launch()
+
+				return l.do(recordsCall(l, "0", batchOf(goodRecord)))
+			},
+			status: http.StatusForbidden, code: protocol.ErrorWrongSessionKind,
+		},
+		"runner key": {
+			run: func(p *proxyEnv) (int, []byte) {
+				p.openProxy()
+
+				return p.runner.call(recordsPath("0"), nil)
+			},
+			status: http.StatusUnauthorized, code: protocol.ErrorBadProof,
+		},
+		"no proof": {
+			run: func(p *proxyEnv) (int, []byte) {
+				p.openProxy()
+
+				return p.runner.raw(recordsPath("0"), nil, "0.4.0")
+			},
+			status: http.StatusUnauthorized, code: protocol.ErrorBadProof,
+		},
+		"after the takeover": {
+			run: func(p *proxyEnv) (int, []byte) {
+				proxy, _ := p.openProxy()
+				p.takeOver()
+
+				return proxy.do(recordsCall(proxy, "0", batchOf(goodRecord)))
+			},
+			status: http.StatusConflict, code: protocol.ErrorClaimLost,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			p := newProxyEnv(t)
+
+			if status, body := tt.run(p); status != tt.status || codeOf(t, body) != tt.code {
+				t.Errorf("answer = %d %s, want %d %s", status, body, tt.status, tt.code)
+			}
+
+			if got := p.jobs.proxyBatches(); len(got) != 0 {
+				t.Errorf("stored = %v, want nothing", got)
+			}
+		})
+	}
+}
+
+// TestProxyRecordsRecorderErrors checks the answer to each error of the
+// recorder. A lost claim keeps its own answer, because the job proxy must stop.
+func TestProxyRecordsRecorderErrors(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		err    error
+		status int
+		code   string
+		reason string
+	}{
+		"cap": {
+			&job.LogCapError{Cap: job.LogCapStepBytes}, http.StatusBadRequest, protocol.ErrorInvalid, "log-cap",
+		},
+		"lost claim":  {job.ErrClaimLost, http.StatusConflict, protocol.ErrorClaimLost, ""},
+		"no database": {namespace.ErrUnavailable, http.StatusServiceUnavailable, protocol.ErrorUnavailable, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			p := newProxyEnv(t)
+			proxy, _ := p.openProxy()
+			p.jobs.failure["proxy-append"] = tt.err
+
+			status, body := proxy.do(recordsCall(proxy, "0", batchOf(goodRecord)))
+			if status != tt.status || codeOf(t, body) != tt.code {
+				t.Errorf("answer = %d %s, want %d %s", status, body, tt.status, tt.code)
+			}
+
+			entries := p.audit.entriesOf(recordsRefusedAction)
+			if tt.reason == "" && len(entries) != 0 {
+				t.Errorf("entries = %+v, want none", entries)
+			}
+
+			if tt.reason != "" && (len(entries) != 1 || !strings.Contains(entries[0].Reason, tt.reason)) {
+				t.Errorf("entries = %+v, want one with the reason %s", entries, tt.reason)
+			}
+		})
+	}
+}
+
+// TestProxySessionNeedsAProxyLog checks that a job proxy gets no assignment
+// when the server cannot open its proxy log: no request passes with no record.
+func TestProxySessionNeedsAProxyLog(t *testing.T) {
+	t.Parallel()
+
+	p := newProxyEnv(t)
+	p.jobs.failure["proxy-open"] = namespace.ErrUnavailable
+
+	status, body := p.proxyExchange(p.newExchange(p.proxyHandoff()))
+	if status != http.StatusServiceUnavailable || strings.Contains(string(body), "assignment") {
+		t.Errorf("answer = %d %s, want 503 with no assignment", status, body)
+	}
+}

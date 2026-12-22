@@ -42,7 +42,9 @@ func (h *Handler) openProxySession(w http.ResponseWriter, r *http.Request, c *ca
 	ctx := r.Context()
 
 	// Nothing is used until the server can answer the assignment.
-	if h.proxies == nil || h.operations == nil {
+	// Fail closed: a server that cannot store the records of the job proxy
+	// opens no proxy session, so no request passes without a record.
+	if h.proxies == nil || h.operations == nil || h.recorder == nil {
 		h.writeError(ctx, w, fmt.Errorf("%w: this server serves no job proxy", runner.ErrNotFound))
 
 		return
@@ -99,6 +101,12 @@ func (h *Handler) openProxySession(w http.ResponseWriter, r *http.Request, c *ca
 		ServerHost: h.serverHost(),
 	})
 	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	if err = h.openProxyLog(ctx, &sp, sess.ID, assignment.RulesDigest); err != nil {
 		h.writeError(ctx, w, err)
 
 		return

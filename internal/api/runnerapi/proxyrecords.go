@@ -1,0 +1,232 @@
+package runnerapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
+)
+
+// actionProxyRecordsRefused is the action of the audit entry of a refused batch
+// of proxy records.
+const actionProxyRecordsRefused identity.Action = "runner.proxy-records.refused"
+
+// The reasons of the audit entry of a refused batch of proxy records.
+const (
+	recordsRefusedNumber  = "batch-number"
+	recordsRefusedSize    = "body-too-large"
+	recordsRefusedDecode  = "body-decode"
+	recordsRefusedContent = "record-invalid"
+	recordsRefusedCap     = "log-cap"
+	recordsRefusedOrder   = "out-of-order"
+	recordsRefusedHash    = "hash-mismatch"
+	recordsRefusedLog     = "log-refused"
+)
+
+// digestPrefix is the prefix of the digest of the proxy rules in an answer.
+const digestPrefix = "sha256:"
+
+// recordsRefusalError is the refusal of a batch of proxy records: the reason
+// of the audit entry and the answer. The message never holds a value of the
+// batch.
+type recordsRefusalError struct {
+	reason  string
+	status  int
+	code    string
+	message string
+}
+
+// Error implements error with the message of the answer.
+func (e *recordsRefusalError) Error() string { return e.message }
+
+// invalidRecords returns the refusal with the answer 400 invalid.
+func invalidRecords(reason, message string) *recordsRefusalError {
+	return &recordsRefusalError{
+		reason: reason, status: http.StatusBadRequest, code: protocol.ErrorInvalid, message: message,
+	}
+}
+
+// openProxyLog opens the proxy log of the proxy session in the phase of sp.
+func (h *Handler) openProxyLog(ctx context.Context, sp *sessionPhase, session, digest string) error {
+	raw, ok := strings.CutPrefix(digest, digestPrefix)
+	if !ok {
+		return fmt.Errorf("%w: the digest of the proxy rules has no %s prefix", job.ErrInvalid, digestPrefix)
+	}
+
+	err := h.recorder.OpenProxyLog(ctx, sp.claim, job.ProxyLogOpen{Session: session, RulesDigest: raw})
+	if err != nil {
+		return fmt.Errorf("open the proxy log: %w", err)
+	}
+
+	return nil
+}
+
+// proxyRecords stores one batch of the records of the job proxy. The claim and
+// the session come from the proof of the request, never from the body.
+func (h *Handler) proxyRecords(w http.ResponseWriter, r *http.Request, c *call) {
+	ctx := r.Context()
+
+	// Fail closed: a server with no recorder stores no records.
+	if h.recorder == nil {
+		h.writeError(ctx, w, fmt.Errorf("%w: this server serves no job proxy", runner.ErrNotFound))
+
+		return
+	}
+
+	// Defense in depth: the session check of the route refuses a session of the
+	// other kind, and the recorder knows the session of the proxy log. This
+	// check stays so that a new route cannot let a launcher session write
+	// records. It relies on neither.
+	if c.session.Kind != runner.SessionKindProxy {
+		h.writeError(ctx, w, errWrongSessionKind)
+
+		return
+	}
+
+	sp, err := h.phaseOf(r, &c.session)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	seq, batch, refused := readProxyRecords(r.PathValue("seq"), c.body)
+	if refused != nil {
+		h.refuseProxyRecords(w, r, c, &sp, refused)
+
+		return
+	}
+
+	err = h.recorder.AppendProxyRecords(ctx, sp.claim, job.ProxyAppend{
+		Session: c.session.ID, Seq: seq, Batch: batch,
+		MaxChunks: protocol.MaxProxyRecordBatches, MaxBytes: protocol.MaxProxyRecordBytes,
+	})
+	if err != nil {
+		if refused = recordsRefusalOf(err, seq); refused != nil {
+			h.refuseProxyRecords(w, r, c, &sp, refused)
+
+			return
+		}
+
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// readProxyRecords checks the number and the body of a batch.
+func readProxyRecords(number string, body []byte) (int, jobproxy.RecordBatch, *recordsRefusalError) {
+	var none jobproxy.RecordBatch
+
+	// The canonical form only: "+1" and "01" are not other names of batch 1.
+	seq, err := strconv.Atoi(number)
+	if err != nil || seq < 0 || seq >= protocol.MaxProxyRecordBatches || strconv.Itoa(seq) != number {
+		return 0, none, invalidRecords(recordsRefusedNumber,
+			fmt.Sprintf("the number of a batch of proxy records is 0 to %d", protocol.MaxProxyRecordBatches-1))
+	}
+
+	if len(body) > protocol.MaxProxyRecordsBody {
+		return 0, none, invalidRecords(recordsRefusedSize,
+			fmt.Sprintf("a batch of proxy records has at most %d bytes", protocol.MaxProxyRecordsBody))
+	}
+
+	req := protocol.ProxyRecordsRequest{Records: nil}
+	if err = decodeBody(body, &req); err != nil {
+		// The text of a decode error can hold a part of the body.
+		return 0, none, invalidRecords(recordsRefusedDecode, "the batch of proxy records is not valid JSON of its form")
+	}
+
+	// Defense in depth: NewRecordBatch has the same limit. This check stays so
+	// that the handler converts no long list.
+	if len(req.Records) > protocol.MaxProxyRecords {
+		return 0, none, invalidRecords(recordsRefusedContent,
+			fmt.Sprintf("a batch has 1 to %d proxy records", protocol.MaxProxyRecords))
+	}
+
+	batch, err := jobproxy.NewRecordBatch(recordsOf(req.Records))
+	if err != nil {
+		// The text names the record and the field, and never the value.
+		return 0, none, invalidRecords(recordsRefusedContent, err.Error())
+	}
+
+	return seq, batch, nil
+}
+
+// recordsOf returns the domain form of the records of a request. It checks
+// nothing: NewRecordBatch does.
+func recordsOf(in []protocol.ProxyRecord) []jobproxy.Record {
+	out := make([]jobproxy.Record, len(in))
+
+	for i := range in {
+		r := &in[i]
+		out[i] = jobproxy.Record{
+			ID: r.ID, Part: jobproxy.RecordPart(r.Part), Time: r.Time, Operation: jobproxy.Operation(r.Operation),
+			Mode: jobproxy.Mode(r.Mode), Method: r.Method, Host: r.Host, Path: r.Path, Rule: r.Rule,
+			Reason: jobproxy.RecordReason(r.Reason), Status: r.Status, Bytes: r.Bytes,
+		}
+	}
+
+	return out
+}
+
+// recordsRefusalOf returns the refusal of the batch seq by the recorder, or nil
+// for an error that is not a refusal of the batch, for example a lost claim.
+func recordsRefusalOf(err error, seq int) *recordsRefusalError {
+	if _, ok := errors.AsType[*job.LogCapError](err); ok {
+		return invalidRecords(recordsRefusedCap, "the proxy log is at its cap")
+	}
+
+	if chunkErr, ok := errors.AsType[*job.ChunkError](err); ok && chunkErr.Rule == job.ChunkOutOfOrder {
+		return invalidRecords(recordsRefusedOrder,
+			fmt.Sprintf("batch %d is not the next one, which is %d", seq, chunkErr.Next))
+	}
+
+	if errors.Is(err, job.ErrConflict) {
+		return &recordsRefusalError{
+			reason: recordsRefusedHash, status: http.StatusConflict, code: protocol.ErrorConflict,
+			message: fmt.Sprintf("batch %d has other records", seq),
+		}
+	}
+
+	if errors.Is(err, job.ErrInvalid) {
+		return invalidRecords(recordsRefusedLog, "the proxy log of the session does not take this batch")
+	}
+
+	return nil
+}
+
+// refuseProxyRecords writes the audit entry of a refused batch, through the
+// shared denial limiter, and answers it. The entry holds the reason, the claim
+// and the job, and no value of the batch.
+func (h *Handler) refuseProxyRecords(
+	w http.ResponseWriter, r *http.Request, c *call, sp *sessionPhase, refused *recordsRefusalError,
+) {
+	p := identity.Principal{
+		Subject: c.session.Runner, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "",
+		JobID: string(sp.claim.Job),
+	}
+
+	h.refusals.Record(r.Context(), r, p, refusal.Denial{
+		Action: actionProxyRecordsRefused, Object: identity.NamespaceObject(sp.pool.Namespace),
+		Reason: fmt.Sprintf("proxy records refused: reason %s; claim %s token %d; job %s",
+			refused.reason, c.session.Operation, c.session.Token, sp.claim.Job),
+		ReasonWithin: nil, Window: 0,
+	})
+
+	h.writeJSON(r.Context(), w, refused.status, protocol.Error{
+		Code: refused.code, Message: refused.message, Supported: "",
+	})
+}

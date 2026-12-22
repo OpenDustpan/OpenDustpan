@@ -42,6 +42,9 @@ type sessionJobs struct {
 	// seed holds log counters above the bytes that the case sent, so a case of
 	// a cap does not write 256 MiB. The reserve adds them to the stored chunks.
 	seed map[string]logSeed
+	// proxyOpen is the open of the proxy log, and batches its records.
+	proxyOpen job.ProxyLogOpen
+	batches   [][]byte
 }
 
 // logSeed is the log counter of a step that a cap case sets without writing
@@ -57,7 +60,65 @@ func newSessionJobs() *sessionJobs {
 	return &sessionJobs{
 		mu: sync.Mutex{}, calls: nil, logs: map[string]map[int][]byte{}, ended: map[string]int{},
 		failure: map[string]error{}, seed: map[string]logSeed{},
+		proxyOpen: job.ProxyLogOpen{Session: "", RulesDigest: ""}, batches: nil,
 	}
+}
+
+// OpenProxyLog keeps the open. The fake holds the log of one claim.
+func (f *sessionJobs) OpenProxyLog(_ context.Context, _ job.PhaseClaim, o job.ProxyLogOpen) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if err := f.failure["proxy-open"]; err != nil {
+		return err
+	}
+
+	f.proxyOpen = o
+
+	return nil
+}
+
+// AppendProxyRecords keeps a batch by the rules of the port: the next number
+// adds it, a stored number with the same bytes changes nothing.
+func (f *sessionJobs) AppendProxyRecords(_ context.Context, _ job.PhaseClaim, a job.ProxyAppend) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if err := f.failure["proxy-append"]; err != nil {
+		return err
+	}
+
+	lines, err := a.Batch.Lines()
+	if err != nil {
+		return fmt.Errorf("lines: %w", err)
+	}
+
+	switch {
+	case a.Session != f.proxyOpen.Session:
+		return fmt.Errorf("%w: another session", job.ErrInvalid)
+	case a.Seq < len(f.batches) && !bytes.Equal(f.batches[a.Seq], lines):
+		return fmt.Errorf("%w: other records", job.ErrConflict)
+	case a.Seq > len(f.batches):
+		return fmt.Errorf("%w: not the next batch", job.ErrInvalid)
+	case a.Seq == len(f.batches):
+		f.batches = append(f.batches, lines)
+	default:
+	}
+
+	return nil
+}
+
+// proxyBatches returns the stored batches as text.
+func (f *sessionJobs) proxyBatches() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	out := make([]string, 0, len(f.batches))
+	for _, b := range f.batches {
+		out = append(out, string(b))
+	}
+
+	return out
 }
 
 func (f *sessionJobs) BeginStep(_ context.Context, _ job.PhaseClaim, name string) error {

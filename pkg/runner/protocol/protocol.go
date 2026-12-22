@@ -64,6 +64,11 @@ const (
 	// of the pool (UpstreamCredentialResponse). It has no body. Each call is
 	// one reveal in the audit log.
 	PathProxyUpstreamCredential = Prefix + "/proxy/session/upstream-credential"
+	// PathProxyRecords stores one batch of the records of the job proxy
+	// (ProxyRecordsRequest), at most MaxProxyRecordsBody bytes. Path parameter:
+	// {seq}, the number of the batch from 0. A retry with the same number and
+	// the same records changes nothing.
+	PathProxyRecords = Prefix + "/proxy/session/records/{seq}"
 )
 
 // Paths of the launcher: requests with the proof of the session key.
@@ -164,6 +169,15 @@ const (
 	// the steps of one phase or sweep.
 	MaxLogChunksPerPhase = 100_000
 	MaxLogBytesPerPhase  = 1 << 30
+	// MaxProxyRecords is the largest number of records in one batch of the job
+	// proxy, and MaxProxyRecordsBody the largest body of a batch, in bytes.
+	MaxProxyRecords     = 1000
+	MaxProxyRecordsBody = 1 << 20
+	// MaxProxyRecordBatches and MaxProxyRecordBytes bound the proxy log of one
+	// claim. At one batch each second, the first one is more than 13 hours,
+	// which is longer than the lifetime of the CA of a job proxy.
+	MaxProxyRecordBatches = 50_000
+	MaxProxyRecordBytes   = 256 << 20
 	// MaxPlanParts bounds the parts of a plan that a session stages. The
 	// server deletes the staged parts of a session that ends with no
 	// commit.
@@ -586,6 +600,39 @@ type ProxyRule struct {
 	Credential        string   `json:"credential,omitempty"`
 	ClientCertificate string   `json:"clientCertificate,omitempty"`
 	ServerTrust       string   `json:"serverTrust"`
+}
+
+// ProxyRecordsRequest is one batch of the records of the job proxy: 1 to
+// MaxProxyRecords records, in the order in which the job proxy made them. The
+// server refuses the whole batch when one record is not valid.
+type ProxyRecordsRequest struct {
+	Records []ProxyRecord `json:"records"`
+}
+
+// ProxyRecord is one part of the record of one request. It has no field for a
+// header, a body, a query, a credential or the text of an error.
+type ProxyRecord struct {
+	// ID counts the requests of one job proxy from 1. The start and the end of
+	// a request have the same ID.
+	ID int64 `json:"id"`
+	// Part is "start" or "end" for an allowed request, and "refused" for a
+	// refused one.
+	Part      string    `json:"part"`
+	Time      time.Time `json:"time"`
+	Operation string    `json:"operation"`
+	// Mode is the mode of the proxy rule, or empty when no proxy rule names
+	// the host.
+	Mode   string `json:"mode"`
+	Method string `json:"method"`
+	Host   string `json:"host"`
+	// Path is the canonical path, or empty.
+	Path string `json:"path"`
+	// Rule is the ID of the proxy rule, or empty.
+	Rule string `json:"rule"`
+	// Reason is one of the fixed reasons of the job proxy, or empty.
+	Reason string `json:"reason"`
+	Status int    `json:"status"`
+	Bytes  int64  `json:"bytes"`
 }
 
 // UpstreamCredentialResponse holds the credential of the upstream proxy of
