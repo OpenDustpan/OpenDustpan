@@ -4276,6 +4276,7 @@ func pkg/audit.StartChanges(d *pkg/audit.Digest) []pkg/audit.Change
 func pkg/audit.ToRecord(e pkg/audit.Entry) pkg/logsink.Record
 func pkg/audit.UnmarshalCheckpoint(raw []byte) (pkg/audit.Checkpoint, error)
 func pkg/audit.UnmarshalEpoch(raw []byte) (pkg/audit.EpochRecord, error)
+func pkg/audit.UpdateChainRecord(ctx context.Context, store pkg/audit.ChainStore, change func(rec pkg/audit.ChainRecord) (pkg/audit.ChainRecord, error)) (pkg/audit.ChainRecord, error)
 func pkg/audit.ValidateReason(reason string) error
 func pkg/audit.WithChannel(ctx context.Context, c pkg/audit.Channel) context.Context
 func pkg/audit/audittest.All(tb testing.TB, s pkg/audit.Store, scope pkg/namespace.Name) []pkg/audit.Entry
@@ -4286,6 +4287,7 @@ func pkg/audit/audittest.RunChain(t *testing.T, newStore pkg/audit/audittest.Cha
 func pkg/audit/audittest.RunEntryReader(t *testing.T, newStore pkg/audit/audittest.EntryFactory)
 func pkg/audit/audittest.RunFeed(t *testing.T, newStore pkg/audit/audittest.FeedFactory)
 func pkg/audit/audittest.RunFeedInMaintenance(t *testing.T, newStore func(t *testing.T) pkg/audit/audittest.FeedMaintenanceStore)
+func pkg/audit/audittest.StoreRecord(ctx context.Context, s pkg/audit.ChainStore, rec pkg/audit.ChainRecord) error
 func pkg/backup.AddRestoreEvent(stored string, object string) (string, bool, error)
 func pkg/backup.AttemptOf(token int64) string
 func pkg/backup.Check(ctx context.Context, target pkg/blob.Store, id pkg/backup.ID) error
@@ -5871,7 +5873,7 @@ type pkg/audit.ChainRecord struct{ChangedAt time.Time; ChangedBy string; State p
 type pkg/audit.ChainScope struct{Record pkg/audit.ChainRecord; Start int64}
 type pkg/audit.ChainSetting uint8
 type pkg/audit.ChainState string
-type pkg/audit.ChainStore interface{ChainRecord(ctx context.Context) (pkg/audit.ChainRecord, error); EndChain(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (bool, error); LastEntry(ctx context.Context, scope pkg/namespace.Name) (pkg/audit.Entry, bool, error); SaveChainRecord(ctx context.Context, rec pkg/audit.ChainRecord) error; StartChain(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (bool, error)}
+type pkg/audit.ChainStore interface{ChainRecord(ctx context.Context) (pkg/audit.ChainRecord, error); EndChain(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (bool, error); LastEntry(ctx context.Context, scope pkg/namespace.Name) (pkg/audit.Entry, bool, error); StartChain(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (bool, error); SwapChainRecord(ctx context.Context, old pkg/audit.ChainRecord, next pkg/audit.ChainRecord) error}
 type pkg/audit.ChainWalk struct{}
 type pkg/audit.Change struct{Key string "json:\"key\""; Old *string "json:\"old,omitempty\""; New string "json:\"new\""; Layer string "json:\"layer,omitempty\""; TakesEffect string "json:\"takesEffect,omitempty\""}
 type pkg/audit.Channel string
@@ -8138,6 +8140,7 @@ var pkg/audit.ErrChainChangeWaits error
 var pkg/audit.ErrChainMigrating error
 var pkg/audit.ErrChainMigrationsStopped error
 var pkg/audit.ErrChainNeedsPerson error
+var pkg/audit.ErrChainRecordChanged error
 var pkg/audit.ErrChainStateMissing error
 var pkg/audit.ErrChainStepRequired error
 var pkg/audit.ErrCheckIncomplete error

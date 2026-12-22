@@ -20,17 +20,18 @@ The bug class "a write of the record from an old read" goes away with the uncond
 `pkg/audit`:
 
 ```go
-type ChainRecordStore interface {
+type ChainStore interface {
 	ChainRecord(ctx context.Context) (ChainRecord, error)
 	SwapChainRecord(ctx context.Context, old, next ChainRecord) error
+	// StartChain, EndChain and LastEntry do not change.
 }
 
 func UpdateChainRecord(
-	ctx context.Context, store ChainRecordStore, change func(rec ChainRecord) (ChainRecord, error),
+	ctx context.Context, store ChainStore, change func(rec ChainRecord) (ChainRecord, error),
 ) (ChainRecord, error)
 ```
 
-`SwapChainRecord` returns `ErrChainRecordChanged` (the stored record is not `old`) and `ErrChainStateMissing` (no row). `ChainStore` embeds `ChainRecordStore`.
+`SwapChainRecord` returns `ErrChainRecordChanged` (the stored record is not `old`) and `ErrChainStateMissing` (no row).
 
 No table, route or CLI output changes.
 
