@@ -108,9 +108,9 @@ When an edit names a Pulumi config key whose value is `secure` in the file, or g
 - **WHEN** the server starts a write-back job
 - **THEN** the answer says that the value goes into git in plain text
 
-### Requirement: No branch of a failed job stays
+### Requirement: Cleanup of a job that ends without success
 
-When a job with a review request ends in a state other than `succeeded` after a claim of its deliver phase, the server SHALL close the review request of the branch with a comment that says why. It SHALL delete the branch only when the head of the branch is the commit of the job, and SHALL write one audit entry for it. The job SHALL tell the result. When the job failed because of an untrusted commit, the server SHALL keep the branch and the review request.
+When a job with a review request ends in a state other than `succeeded` after a claim of its deliver phase, the server SHALL close the review request of the branch with a comment that says why. It SHALL delete the branch only when the head of the branch is the commit of the job or the base commit, and SHALL write one audit entry for it. The job SHALL tell the result. When the job failed because of an untrusted commit, the server SHALL keep the branch and the review request.
 
 #### Scenario: Review request refused
 - **WHEN** the forge refuses the review request after the commit
@@ -128,9 +128,21 @@ When a job with a review request ends in a state other than `succeeded` after a 
 - **WHEN** a person pushes a commit to the branch of a job, and then the job is canceled
 - **THEN** the review request is closed, the branch stays, and the job says that it stays because it has a different commit
 
-#### Scenario: The commit never happened
-- **WHEN** the deliver phase fails before the commit
-- **THEN** the cleanup ends with no error and deletes no branch
+#### Scenario: A person pushes during the cleanup
+- **WHEN** a person pushes a commit after the server read the head of the branch and before the delete
+- **THEN** the Git host refuses the delete, and the branch stays with the commit of the person
+
+#### Scenario: The commit never started
+- **WHEN** the deliver phase fails before the server calls the Git host for the commit
+- **THEN** the cleanup ends with no error and makes no call to the Git host
+
+#### Scenario: The Git host refused the commit
+- **WHEN** the Git host makes the branch at the base commit and refuses the commit
+- **THEN** the branch `dustpan/<job ID>` does not exist after the cleanup
+
+#### Scenario: The Git host stays down
+- **WHEN** the Git host does not answer to the last try of the cleanup
+- **THEN** the job says that the branch stays and names it
 
 ### Requirement: A canceled direct push is not hidden
 

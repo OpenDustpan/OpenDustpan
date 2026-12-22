@@ -53,7 +53,7 @@ Out of scope:
 - Nested key paths, HCL `.tfvars` files, and an edit of a secret value: an edit replaces the whole value of one top-level key, and the server refuses an edit of a Pulumi `secure` value
 - Profile opens and secret handling in jobs
 
-Depends on: the NEW port methods `Reviews.FindReview` and `Reviews.FindReviewCommit` in `pkg/forge`, which this change adds. The job routes are on main.
+Depends on: the NEW port methods `Reviews.FindReview` and `Reviews.FindReviewCommit` in `pkg/forge`, which this change adds, and the new argument of `Reviews.DeleteBranch`. The job routes are on main.
 
 ## Usability
 
@@ -99,7 +99,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Decisions that apply: 7, 11, 12 and 15.
 - Quote: "A review request that a person closes without a merge ends the job `rejected`, as a rejection in OpenDustpan does."
 - Effect: This change records the merge and the close. It adds the handlers of `job.abandon` and `job.verify`.
-- Extension of decision 12: `job.abandon` runs "after a cancel, a rejection or an expiry of a job that delivered". A commit can exist with no record of the delivery, so this change starts it also for a failed job and for a job with no record. The effect of the operation stays the same.
+- Extension of decision 12: `job.abandon` runs "after a cancel, a rejection or an expiry of a job that delivered". A commit can exist with no record of the delivery, so this change starts it also for a failed job and for a job with no record. The operation also writes a comment, keeps a branch that has another head, and stores its result in the job. The result does not change the state of the ended job: the store writes it with a fence and no event, as it writes the verification.
 - Decisions 7 and 14 stay: a canceled job ends `canceled`, and its reason says that the commit of a direct push can be on the branch.
 - Conflict: none. The change adds cases and removes none.
 
