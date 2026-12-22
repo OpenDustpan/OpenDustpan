@@ -309,10 +309,15 @@ func (t *profileTree) at(reads [][]string) (treeRead, []string) {
 			return got, ref
 		}
 
-		if len(ref) == 0 {
-			got.values, _ = value.(map[string]any)
-		} else {
+		root, isMap := value.(map[string]any)
+
+		switch {
+		case len(ref) > 0:
 			setNested(got.values, ref, value)
+		case isMap:
+			got.values = root
+		default:
+			return got, ref
 		}
 
 		held, first = ref, false

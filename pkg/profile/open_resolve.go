@@ -423,31 +423,9 @@ func (r *openResolver) resolveDoc(
 		r.names = r.names[:len(r.names)-1]
 	}()
 
-	merged := newProfileTree(&r.paths)
-
-	imports, err := importsOf(doc)
+	merged, err := r.mergeImports(ctx, p, doc, depth)
 	if err != nil {
 		return nil, err
-	}
-
-	for _, item := range imports {
-		imp, getErr := r.svc.store.Get(ctx, r.ns, RefByName(item.name))
-		if getErr != nil {
-			return nil, fmt.Errorf("get import %s of %s: %w", item.name, p.Name, getErr)
-		}
-
-		tree, resolveErr := r.resolve(ctx, imp.ID, item.at, depth+1)
-		if resolveErr != nil {
-			return nil, resolveErr
-		}
-
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, fmt.Errorf("merge the imports of %s: %w", p.Name, ctxErr)
-		}
-
-		if mergeErr := merged.merge(tree, p); mergeErr != nil {
-			return nil, mergeErr
-		}
 	}
 
 	own, templates, err := r.ownLeaves(ctx, p, rev, doc)
@@ -465,6 +443,38 @@ func (r *openResolver) resolveDoc(
 
 	r.cache[profileRevision{id: p.ID, rev: rev}] = merged
 	r.reads = append(r.reads, profileRead{id: p.ID, name: p.Name, rev: rev})
+
+	return merged, nil
+}
+
+// mergeImports resolves the imports of doc and merges them in list order.
+func (r *openResolver) mergeImports(ctx context.Context, p Profile, doc *Document, depth int) (*profileTree, error) {
+	merged := newProfileTree(&r.paths)
+
+	imports, err := importsOf(doc)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, item := range imports {
+		imp, err := r.svc.store.Get(ctx, r.ns, RefByName(item.name))
+		if err != nil {
+			return nil, fmt.Errorf("get import %s of %s: %w", item.name, p.Name, err)
+		}
+
+		tree, err := r.resolve(ctx, imp.ID, item.at, depth+1)
+		if err != nil {
+			return nil, err
+		}
+
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("merge the imports of %s: %w", p.Name, err)
+		}
+
+		if err := merged.merge(tree, p); err != nil {
+			return nil, err
+		}
+	}
 
 	return merged, nil
 }

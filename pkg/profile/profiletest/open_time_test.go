@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -106,11 +107,13 @@ func TestOpenStopsAtItsTimeLimit(t *testing.T) {
 		doc  string
 		each time.Duration
 		want error
+		// failures is the number of failure entries that the open writes.
+		failures int
 	}{
-		"expressions above the limit": {expressionsDoc(200), time.Second, profile.ErrLimit},
-		"expressions below the limit": {expressionsDoc(20), time.Second, nil},
-		"imports above the limit":     {manyImports(32), 3 * time.Second, profile.ErrLimit},
-		"imports below the limit":     {manyImports(5), 3 * time.Second, nil},
+		"expressions above the limit": {expressionsDoc(200), time.Second, profile.ErrLimit, 1},
+		"expressions below the limit": {expressionsDoc(20), time.Second, nil, 0},
+		"imports above the limit":     {manyImports(32), 3 * time.Second, profile.ErrLimit, 1},
+		"imports below the limit":     {manyImports(5), 3 * time.Second, nil, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -139,13 +142,8 @@ func TestOpenStopsAtItsTimeLimit(t *testing.T) {
 					t.Errorf("the open took %s, want at most %s", took, profile.MaxOpenTime)
 				}
 
-				want := 0
-				if tc.want != nil {
-					want = 1
-				}
-
-				if got := entriesWithOutcome(fx, audit.OutcomeFailure) - failures; got != want {
-					t.Errorf("failure entries = %d, want %d", got, want)
+				if got := entriesWithOutcome(fx, audit.OutcomeFailure) - failures; got != tc.failures {
+					t.Errorf("failure entries = %d, want %d", got, tc.failures)
 				}
 			})
 		})
@@ -193,7 +191,7 @@ func TestOpenOfLargeImportsIsFast(t *testing.T) {
 	for i := range imports {
 		var doc strings.Builder
 
-		doc.WriteString("schemaVersion: 1\nvalues:\n  g" + fmt.Sprint(i) + ":\n")
+		doc.WriteString("schemaVersion: 1\nvalues:\n  g" + strconv.Itoa(i) + ":\n")
 
 		for n := range leaves {
 			fmt.Fprintf(&doc, "    k%d: %d\n", n, n)
@@ -286,7 +284,8 @@ func TestOpenDeniedAfterTheTimeLimitIsADenial(t *testing.T) {
 
 		svc := rebuildOpenService(t, fx, func(cfg *profile.Config) {
 			cfg.Authorizer = slowDenial{
-				grantsFunc: grantsFunc(fx.grants), calls: &atomic.Int64{}, after: 1, wait: profile.MaxOpenTime + time.Second,
+				grantsFunc: grantsFunc(fx.grants), calls: &atomic.Int64{}, after: 1,
+				wait: profile.MaxOpenTime + time.Second,
 			}
 		})
 
@@ -295,12 +294,15 @@ func TestOpenDeniedAfterTheTimeLimitIsADenial(t *testing.T) {
 			t.Fatalf("open error = %v, want ErrDenied and not ErrLimit", err)
 		}
 
-		if denied, failed := entriesWithOutcome(fx, audit.OutcomeDenied),
-			entriesWithOutcome(fx, audit.OutcomeFailure); denied != 1 || failed != 0 {
+		denied, failed := entriesWithOutcome(fx, audit.OutcomeDenied), entriesWithOutcome(fx, audit.OutcomeFailure)
+		if denied != 1 || failed != 0 {
 			t.Errorf("entries: %d denied and %d failure, want 1 and 0", denied, failed)
 		}
 	})
 }
+
+// errEngineStopped is the error that waitingEvaluator returns.
+var errEngineStopped = errors.New("the engine stopped")
 
 // waitingEvaluator waits for the end of the context, and then fails with an
 // error of its own, as the real engine does.
@@ -312,7 +314,7 @@ type waitingEvaluator struct {
 func (waitingEvaluator) Eval(ctx context.Context, _ string, _ map[string]any) (profile.Evaluation, error) {
 	<-ctx.Done()
 
-	return profile.Evaluation{}, errors.New("the engine stopped")
+	return profile.Evaluation{}, errEngineStopped
 }
 
 // strictNamespaces refuses a read whose request ended, as a database does.
