@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"regexp"
 	"time"
-	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -61,6 +60,14 @@ type Pack struct {
 	Size   int64
 }
 
+// Expired names a snapshot that the retention can delete. It has no request, so
+// a stored request that is not valid never stops the retention.
+type Expired struct {
+	ID          string
+	NamespaceID namespace.ID
+	Namespace   namespace.Name
+}
+
 // NewPackBlob returns the blob name for one attempt of a fetch.
 func NewPackBlob() string {
 	return ident.NewID(packBlobPrefix)
@@ -90,7 +97,7 @@ func (p Pack) Validate() error {
 // checks the name when it writes the row. This check stays so that a stored
 // row of another version cannot name the blob of another snapshot.
 func PackKey(id, name string) (blob.Key, error) {
-	if !idPattern.MatchString(id) || !packBlobPattern.MatchString(name) {
+	if !ValidID(id) || !packBlobPattern.MatchString(name) {
 		return "", fmt.Errorf("%w: the key of a pack blob", portsource.ErrInvalid)
 	}
 
@@ -101,12 +108,17 @@ func PackKey(id, name string) (blob.Key, error) {
 // that is empty, above MaxReason bytes, not UTF-8, or that holds a character
 // that a person cannot see.
 func CheckReason(reason string) error {
-	if reason == "" || len(reason) > MaxReason || !utf8.ValidString(reason) || ident.HasHidden(reason) {
+	if reason == "" || len(reason) > MaxReason || !visible(reason) {
 		return fmt.Errorf("%w: the reason of a failed fetch needs 1 to %d bytes of visible text",
 			portsource.ErrInvalid, MaxReason)
 	}
 
 	return nil
+}
+
+// ValidID reports whether id has the form of the ID of a snapshot.
+func ValidID(id string) bool {
+	return idPattern.MatchString(id)
 }
 
 // CheckJob returns portsource.ErrInvalid for a text that is not a job ID.
@@ -122,13 +134,17 @@ func CheckJob(job string) error {
 // namespace, so every write checks the fence. The blobs of a snapshot are
 // in the blob store under PackKey.
 type Store interface {
-	// Begin returns the live snapshot of r and links the job to it. A live
+	// Begin returns the live snapshot of r and links the job to it. A job
+	// start calls the rules of Begin in its own transaction, so that a start
+	// that rolls back leaves no snapshot. A live
 	// snapshot is one that did not fail. When none exists, Begin makes one,
 	// not ready, and created is true. Two calls with one SnapshotKey in one
 	// namespace give one snapshot, also at the same time. It returns
 	// portsource.ErrInvalid for a request or a job ID that is not valid,
 	// namespace.ErrNotFound for an unknown namespace, and
 	// namespace.ErrFenced for a stale fence or a fence of another namespace.
+	// It returns ErrConflict when other calls ended the live snapshot again and
+	// again; the caller can call it again.
 	Begin(ctx context.Context, r Request, job string, fence namespace.Fence) (s Snapshot, created bool, err error)
 	// Complete records the end of a fetch with success. A second Complete
 	// with the same pack changes nothing. It returns portsource.ErrInvalid
@@ -147,13 +163,15 @@ type Store interface {
 	// gives ErrNotFound for a snapshot of another namespace too.
 	Get(ctx context.Context, ns namespace.Name, id string) (Snapshot, error)
 	// Expired returns at most limit snapshots of every namespace, in the
-	// order of their IDs, that no open job names, and whose creation and the
-	// end of every job that names it are before t. It returns
+	// order of their IDs, that nothing used since the time before: no open job
+	// names the snapshot, and its creation, each link of a job to it and the
+	// end of each of these jobs are before that time. It returns
 	// portsource.ErrInvalid for a limit outside 1 to MaxExpired.
-	Expired(ctx context.Context, t time.Time, limit int) ([]Snapshot, error)
+	Expired(ctx context.Context, before time.Time, limit int) ([]Expired, error)
 	// Delete removes the record of a snapshot and its links to jobs. The
-	// caller deletes the blobs after it. It returns ErrNotFound as Complete,
-	// ErrConflict while an open job names the snapshot, and
-	// namespace.ErrFenced.
-	Delete(ctx context.Context, id string, fence namespace.Fence) error
+	// caller deletes the blobs after it. It checks the condition of Expired
+	// again and returns ErrConflict when it does not hold, because a job can
+	// start after the read of Expired. It returns ErrNotFound as Complete,
+	// and namespace.ErrFenced.
+	Delete(ctx context.Context, id string, before time.Time, fence namespace.Fence) error
 }

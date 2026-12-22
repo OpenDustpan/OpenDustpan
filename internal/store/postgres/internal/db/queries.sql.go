@@ -18038,15 +18038,24 @@ func (q *Queries) InsertWorkspaceResourceChange(ctx context.Context, arg InsertW
 const isSourceSnapshotInUse = `-- name: IsSourceSnapshotInUse :one
 SELECT EXISTS (
     SELECT 1 FROM source_snapshot_jobs AS l
-    JOIN jobs AS j ON j.id = l.job_id
-    WHERE l.snapshot_id = $1 AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+    LEFT JOIN jobs AS j ON j.id = l.job_id
+    WHERE l.snapshot_id = $1
+      AND (l.linked_at_ms >= $2
+        OR j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+        OR j.state_changed_at_ms >= $2)
 )
 `
 
-// Reports whether an open job names the snapshot. A link to a job that is gone
-// does not count.
-func (q *Queries) IsSourceSnapshotInUse(ctx context.Context, snapshotID string) (bool, error) {
-	row := q.db.QueryRow(ctx, isSourceSnapshotInUse, snapshotID)
+type IsSourceSnapshotInUseParams struct {
+	SnapshotID string
+	BeforeMs   int64
+}
+
+// Reports whether an open job names the snapshot, or whether the link of a job
+// or the end of a job is at or after the given time. A job start links its job
+// before the row of the job exists, so the time of the link counts too.
+func (q *Queries) IsSourceSnapshotInUse(ctx context.Context, arg IsSourceSnapshotInUseParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isSourceSnapshotInUse, arg.SnapshotID, arg.BeforeMs)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
@@ -18376,17 +18385,19 @@ func (q *Queries) LatestWorkspaceStateFinalize(ctx context.Context, workspaceID 
 }
 
 const linkSourceSnapshotJob = `-- name: LinkSourceSnapshotJob :exec
-INSERT INTO source_snapshot_jobs (snapshot_id, job_id) VALUES ($1, $2)
-ON CONFLICT (snapshot_id, job_id) DO NOTHING
+INSERT INTO source_snapshot_jobs (snapshot_id, job_id, linked_at_ms)
+VALUES ($1, $2, $3)
+ON CONFLICT (snapshot_id, job_id) DO UPDATE SET linked_at_ms = excluded.linked_at_ms
 `
 
 type LinkSourceSnapshotJobParams struct {
 	SnapshotID string
 	JobID      string
+	LinkedAtMs int64
 }
 
 func (q *Queries) LinkSourceSnapshotJob(ctx context.Context, arg LinkSourceSnapshotJobParams) error {
-	_, err := q.db.Exec(ctx, linkSourceSnapshotJob, arg.SnapshotID, arg.JobID)
+	_, err := q.db.Exec(ctx, linkSourceSnapshotJob, arg.SnapshotID, arg.JobID, arg.LinkedAtMs)
 	return err
 }
 
@@ -20176,15 +20187,16 @@ func (q *Queries) ListExpiredProfiles(ctx context.Context, arg ListExpiredProfil
 }
 
 const listExpiredSourceSnapshots = `-- name: ListExpiredSourceSnapshots :many
-SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
-       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms
+SELECT s.id, s.namespace_id, n.name AS namespace
 FROM source_snapshots AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE s.created_at_ms < $1 AND NOT EXISTS (
     SELECT 1 FROM source_snapshot_jobs AS l
-    JOIN jobs AS j ON j.id = l.job_id
+    LEFT JOIN jobs AS j ON j.id = l.job_id
     WHERE l.snapshot_id = s.id
-      AND (j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired') OR j.state_changed_at_ms >= $1)
+      AND (l.linked_at_ms >= $1
+        OR j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+        OR j.state_changed_at_ms >= $1)
 )
 ORDER BY s.id COLLATE "C"
 LIMIT $2
@@ -20199,19 +20211,11 @@ type ListExpiredSourceSnapshotsRow struct {
 	ID          string
 	NamespaceID string
 	Namespace   string
-	SnapshotKey string
-	Request     string
-	State       string
-	PackBlob    string
-	PackSha256  string
-	PackSize    int64
-	Reason      string
-	CreatedAtMs int64
-	EndedAtMs   int64
 }
 
-// The snapshots of every namespace that no open job names, whose creation and
-// the end of each job that names them are before the given time.
+// The snapshots of every namespace that are older than the given time and that
+// IsSourceSnapshotInUse does not report. It reads no request, so a row that is
+// not valid never stops the retention.
 func (q *Queries) ListExpiredSourceSnapshots(ctx context.Context, arg ListExpiredSourceSnapshotsParams) ([]ListExpiredSourceSnapshotsRow, error) {
 	rows, err := q.db.Query(ctx, listExpiredSourceSnapshots, arg.BeforeMs, arg.PageLimit)
 	if err != nil {
@@ -20221,20 +20225,7 @@ func (q *Queries) ListExpiredSourceSnapshots(ctx context.Context, arg ListExpire
 	var items []ListExpiredSourceSnapshotsRow
 	for rows.Next() {
 		var i ListExpiredSourceSnapshotsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.NamespaceID,
-			&i.Namespace,
-			&i.SnapshotKey,
-			&i.Request,
-			&i.State,
-			&i.PackBlob,
-			&i.PackSha256,
-			&i.PackSize,
-			&i.Reason,
-			&i.CreatedAtMs,
-			&i.EndedAtMs,
-		); err != nil {
+		if err := rows.Scan(&i.ID, &i.NamespaceID, &i.Namespace); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

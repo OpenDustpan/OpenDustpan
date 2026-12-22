@@ -1,6 +1,6 @@
-# 438. The start key of a source fetch names its snapshot
+# 441. The start key of a source fetch names its snapshot
 
-Status: accepted · 2026-12-22. A decision of the PM. It keeps the owner's points of ADR 135 decision 2: the pack comes from the server, and two jobs on one commit share one snapshot.
+Status: accepted · 2026-12-22. A decision of the project lead. It keeps the owner's points of ADR 135 decision 2: the pack comes from the server, and two jobs on one commit share one snapshot.
 
 Changes:
 

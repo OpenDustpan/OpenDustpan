@@ -1557,7 +1557,7 @@ CREATE TABLE trust_rules (
 CREATE TABLE source_snapshots (
     id            TEXT    NOT NULL PRIMARY KEY CHECK (id GLOB 'src-?*'),
     namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
-    snapshot_key  TEXT    NOT NULL CHECK (length(CAST(snapshot_key AS BLOB)) BETWEEN 1 AND 2048),
+    snapshot_key  TEXT    NOT NULL CHECK (length(snapshot_key) = 64 AND snapshot_key NOT GLOB '*[^0-9a-f]*'),
     request       TEXT    NOT NULL CHECK (json_valid(request) AND length(CAST(request AS BLOB)) <= 2097152),
     state         TEXT    NOT NULL CHECK (state IN ('fetching', 'ready', 'failed')),
     pack_blob     TEXT    NOT NULL,
@@ -1572,8 +1572,9 @@ CREATE TABLE source_snapshots (
 ) STRICT;
 
 CREATE TABLE source_snapshot_jobs (
-    snapshot_id TEXT NOT NULL REFERENCES source_snapshots (id),
-    job_id      TEXT NOT NULL CHECK (job_id <> ''),
+    snapshot_id  TEXT    NOT NULL REFERENCES source_snapshots (id),
+    job_id       TEXT    NOT NULL CHECK (job_id <> ''),
+    linked_at_ms INTEGER NOT NULL,
     PRIMARY KEY (snapshot_id, job_id)
 ) STRICT;
 

@@ -51,3 +51,7 @@ The server SHALL delete a snapshot and its blobs 7 days after the end of the las
 #### Scenario: A job that waits for a long time
 - **WHEN** a job waits 10 days for an approval
 - **THEN** its snapshot still exists for the apply
+
+#### Scenario: A job starts while the server deletes old snapshots
+- **WHEN** a job starts on the commit of a snapshot whose last job ended more than 7 days ago
+- **THEN** the job gets that snapshot or a new one, and the server does not delete it

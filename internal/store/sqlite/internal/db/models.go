@@ -1594,6 +1594,7 @@ type SourceSnapshot struct {
 type SourceSnapshotJob struct {
 	SnapshotID string
 	JobID      string
+	LinkedAtMs int64
 }
 
 type Stack struct {

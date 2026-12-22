@@ -8,7 +8,7 @@ func pgSourceSnapshotTables() []pgCopyTable {
 	return []pgCopyTable{
 		{
 			table:   backup.TableSourceSnapshotJobs,
-			columns: []string{"snapshot_id", pgColJobID},
+			columns: []string{"snapshot_id", pgColJobID, "linked_at_ms"},
 			orderBy: []string{"snapshot_id", pgColJobID},
 		},
 		{

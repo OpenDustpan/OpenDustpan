@@ -1772,6 +1772,7 @@ CREATE TABLE sign_in_requests (
 CREATE TABLE source_snapshot_jobs (
     snapshot_id text NOT NULL,
     job_id text NOT NULL,
+    linked_at_ms bigint NOT NULL,
     CONSTRAINT source_snapshot_jobs_job_id_check CHECK ((job_id <> ''::text))
 );
 
@@ -1792,7 +1793,7 @@ CREATE TABLE source_snapshots (
     CONSTRAINT source_snapshots_pack_check CHECK (((state = 'ready'::text) = ((pack_blob <> ''::text) AND (length(pack_sha256) = 64) AND (pack_size > 0)))),
     CONSTRAINT source_snapshots_reason_check CHECK ((((state = 'failed'::text) = (reason <> ''::text)) AND (octet_length(reason) <= 1024))),
     CONSTRAINT source_snapshots_request_check CHECK (((request IS JSON) AND (octet_length(request) <= 2097152))),
-    CONSTRAINT source_snapshots_snapshot_key_check CHECK (((octet_length(snapshot_key) >= 1) AND (octet_length(snapshot_key) <= 2048))),
+    CONSTRAINT source_snapshots_snapshot_key_check CHECK ((snapshot_key ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT source_snapshots_state_check CHECK ((state = ANY (ARRAY['fetching'::text, 'ready'::text, 'failed'::text])))
 );
 

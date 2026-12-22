@@ -8,7 +8,7 @@ func sqliteSourceSnapshotTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
 			table:   backup.TableSourceSnapshotJobs,
-			columns: []string{"snapshot_id", backupColJobID},
+			columns: []string{"snapshot_id", backupColJobID, "linked_at_ms"},
 		},
 		{
 			table: backup.TableSourceSnapshots,

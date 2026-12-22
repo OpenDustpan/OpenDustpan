@@ -60,7 +60,8 @@ func TestRequestValidate(t *testing.T) {
 		{"valid", func(*source.Request) {}, true},
 		{"no namespace", func(r *source.Request) { r.Namespace = "" }, false},
 		{"no connection", func(r *source.Request) { r.Connection = "" }, false},
-		{"a slash in the connection", func(r *source.Request) { r.Connection = "github/acme" }, false},
+		{"a connection that is not UTF-8", func(r *source.Request) { r.Connection = "\xff" }, false},
+		{"a NUL byte in the repository", func(r *source.Request) { r.Repository = "a\x00b" }, false},
 		{"a long repository", func(r *source.Request) { r.Repository = strings.Repeat("a", 1025) }, false},
 		{"a branch, not a commit", func(r *source.Request) { r.Commit = "main" }, false},
 		{
@@ -100,6 +101,59 @@ func TestSnapshotKeyChangesWithTheFilter(t *testing.T) {
 
 	if source.SnapshotKey(&a) != source.SnapshotKey(new(request())) {
 		t.Fatal("one request gives two snapshot keys")
+	}
+}
+
+// TestSnapshotKeyParts proves that no two requests with different parts have one
+// key, and that the largest filter gives a key of the same size.
+func TestSnapshotKeyParts(t *testing.T) {
+	t.Parallel()
+
+	large := request()
+	for i := range 64 {
+		large.Filter.Submodules = append(large.Filter.Submodules,
+			portsource.URLPattern("https://git.example.com/"+strings.Repeat("a", 100+i)+"/*"))
+	}
+
+	if err := large.Validate(); err != nil {
+		t.Fatalf("Validate of a large filter: %v", err)
+	}
+
+	left, right := request(), request()
+	left.Connection, left.Repository = "a", "b/c"
+	right.Connection, right.Repository = "a/b", "c"
+
+	seen := map[string]bool{}
+
+	for _, r := range []source.Request{request(), large, left, right} {
+		key := source.SnapshotKey(&r)
+		if len(key) != 64 || seen[key] {
+			t.Errorf("key %q, want 64 characters and another key for each request", key)
+		}
+
+		seen[key] = true
+	}
+}
+
+// TestPackKeyHostile proves the check of the two names alone.
+func TestPackKeyHostile(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range [][2]string{
+		{"", "pack-1"},
+		{"src-1", ""},
+		{"src-1/../src-2", "pack-1"},
+		{"src-1", "pack-1/x"},
+		{"src-1", "../pack-1"},
+		{"src-1", "lfs"},
+		{"job-1", "pack-1"},
+		{"src-A", "pack-1"},
+		{"src-1\n", "pack-1"},
+		{"src-1", "pack-1\x00"},
+	} {
+		if key, err := source.PackKey(tc[0], tc[1]); !errors.Is(err, portsource.ErrInvalid) {
+			t.Errorf("PackKey(%q, %q) = %q, %v, want ErrInvalid", tc[0], tc[1], key, err)
+		}
 	}
 }
 

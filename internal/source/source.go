@@ -28,7 +28,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -62,7 +64,7 @@ var (
 
 // KindFetch is the durable kind of a fetch. The job store starts one
 // operation of the kind in the transaction of the start of a runner job,
-// with the start key SnapshotKey, so two jobs on one commit with one
+// for each live snapshot, so two jobs on one commit with one
 // filter share one fetch.
 const KindFetch durable.Kind = "source.fetch"
 
@@ -129,11 +131,13 @@ func (r *Request) Validate() error {
 	switch {
 	case r.Namespace == "" || r.Connection == "" || r.Repository == "":
 		return fmt.Errorf("%w: a snapshot needs a namespace, a connection and a repository", portsource.ErrInvalid)
-	case strings.Contains(r.Connection, "/") || len(r.Connection)+len(r.Repository) > maxRepository:
-		// SnapshotKey joins the parts with "/", and only the repository may
-		// hold one, so two requests never have one key.
-		return fmt.Errorf("%w: a connection has no slash, and a connection and its repository have at most %d bytes",
-			portsource.ErrInvalid, maxRepository)
+	case len(r.Connection)+len(r.Repository) > maxRepository:
+		return fmt.Errorf("%w: a connection and its repository have at most %d bytes", portsource.ErrInvalid,
+			maxRepository)
+	case !visible(r.Connection) || !visible(r.Repository):
+		// PostgreSQL refuses a text that is not UTF-8, and SQLite can change it.
+		return fmt.Errorf("%w: a connection or a repository has a character that a person cannot see",
+			portsource.ErrInvalid)
 	case !ValidCommit(r.Format, r.Commit):
 		return fmt.Errorf("%w: commit %q is not a %s commit ID", portsource.ErrInvalid, r.Commit, r.Format)
 	default:
@@ -141,17 +145,28 @@ func (r *Request) Validate() error {
 	}
 }
 
-// maxRepository bounds a connection and its repository together, so that the
-// key of a snapshot fits the index of each database.
+// maxRepository bounds a connection and its repository together, in bytes.
 const maxRepository = 1024
 
-// SnapshotKey returns the key of the snapshot of r: the namespace, the connection, the repository, the
-// commit and the hash of the filter. A change of the filter makes a new
-// snapshot.
+// visible reports whether s is UTF-8 with no character that a person cannot
+// see.
+func visible(s string) bool {
+	return utf8.ValidString(s) && !ident.HasHidden(s)
+}
+
+// SnapshotKey returns the key of the snapshot of r in its namespace: the
+// SHA-256, in hex, of the connection, the repository, the commit and the source
+// filter. A change of the filter makes a new snapshot. The store keeps the
+// namespace beside the key, by its stable ID.
 func SnapshotKey(r *Request) string {
-	return strings.Join([]string{
-		string(r.Namespace), r.Connection, r.Repository, r.Commit, r.Filter.Hash(),
-	}, "/")
+	h := sha256.New()
+
+	// The length before each part keeps two requests from giving one text.
+	for _, part := range []string{r.Connection, r.Repository, r.Commit, r.Filter.Hash()} {
+		h.Write([]byte(strconv.Itoa(len(part)) + ":" + part + ","))
+	}
+
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // SnapshotIDPrefix starts the ID of a snapshot.
