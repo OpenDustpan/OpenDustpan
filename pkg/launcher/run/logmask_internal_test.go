@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
 )
@@ -29,7 +30,12 @@ func TestMaskHandlerMasksEachPlace(t *testing.T) {
 	token := strings.Join([]string{"fake", "token", "0123"}, "-")
 
 	for name, write := range map[string]func(log *slog.Logger){
-		"message":       func(log *slog.Logger) { log.Info("refused " + token) },
+		"message": func(log *slog.Logger) {
+			record := slog.NewRecord(time.Time{}, slog.LevelInfo, "refused "+token, 0)
+			if err := log.Handler().Handle(context.Background(), record); err != nil {
+				panic(err)
+			}
+		},
 		"error":         func(log *slog.Logger) { log.Info("refused", slog.Any("error", errQuoted)) },
 		"text":          func(log *slog.Logger) { log.Info("refused", slog.String("text", token)) },
 		"group":         func(log *slog.Logger) { log.Info("refused", slog.Group("g", slog.Any("error", errQuoted))) },
