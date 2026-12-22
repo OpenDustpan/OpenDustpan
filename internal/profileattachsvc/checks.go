@@ -178,16 +178,12 @@ func (s *Service) checkReads(ctx context.Context, check Check, p profile.Profile
 		at.Tag = ""
 	}
 
-	reads, err := s.cfg.Reads.ReadClosure(ctx, p.Namespace, p.ID, at)
-	if err != nil {
-		return fmt.Errorf("find the profiles that %s reads: %w", p.Name, err)
+	mayOpen := func(ctx context.Context, read profile.Profile) error {
+		return onProfile(ctx, check, read, identity.ActionProfileOpen)
 	}
 
-	for i := range reads {
-		read := &reads[i]
-		if err := onProfile(ctx, check, *read, identity.ActionProfileOpen); err != nil {
-			return fmt.Errorf("profile %s reads profile %s: %w", p.Name, read.Name, err)
-		}
+	if _, err := s.cfg.Reads.ReadClosure(ctx, p.Namespace, p.ID, at, mayOpen); err != nil {
+		return fmt.Errorf("find the profiles that %s reads: %w", p.Name, err)
 	}
 
 	return nil
@@ -206,8 +202,8 @@ func attachmentError(id profile.AttachmentID, err error) error {
 // missing answers err, the failure to find a thing of ns. For a thing that
 // does not exist, that is damaged or that the request names wrong, it checks
 // the actions on the namespace first. So a caller with no access gets a refusal
-// and no text about the thing. The refusal names the namespace, and the refusal
-// for a thing that exists names the kind of the thing.
+// and no text about the thing. The answer to a denial on a profile names the
+// namespace too, so it is the same for a profile that exists.
 func (s *Service) missing(
 	ctx context.Context, check Check, ns namespace.Name, err error, actions ...identity.Action,
 ) error {

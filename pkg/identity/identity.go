@@ -1257,8 +1257,8 @@ func (e *DeniedError) Error() string {
 func (e *DeniedError) Unwrap() error { return ErrDenied }
 
 // ObjectKind returns the kind of the object of the denial in the words of
-// the API: "namespace", "unit", "collection", "profile", "principal", "caller"
-// or "server". It names no object. It returns the empty string for an object
+// the API: "namespace", "unit", "collection", "principal", "caller" or
+// "server". It names no object. It returns the empty string for an object
 // that names no kind.
 func (e *DeniedError) ObjectKind() string {
 	switch {
@@ -1272,9 +1272,10 @@ func (e *DeniedError) ObjectKind() string {
 		return "unit"
 	case e.Object.IsCollection():
 		return "collection"
-	case e.Object.IsProfile():
-		return "profile"
-	case e.Object.IsNamespace():
+	case e.Object.IsProfile(), e.Object.IsNamespace():
+		// A person guesses the name of a profile, and a profile that does not exist
+		// is a denial on its namespace. One kind for both does not tell the caller
+		// whether the profile exists. A grant on the namespace covers the profile.
 		return "namespace"
 	default:
 		return ""
