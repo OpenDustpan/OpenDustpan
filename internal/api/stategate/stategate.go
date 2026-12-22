@@ -216,8 +216,8 @@ type Recorder func(ctx context.Context, reason string)
 // Otherwise exactly one of Unavailable and Refusal is set:
 //   - Unavailable is the error of a store that is lost or that cannot take the
 //     decision record. It is not a decision of a gate: the adapter answers the
-//     503 of every other write path for it, and the client may retry. A lost
-//     store writes no audit entry, because nobody was denied.
+//     503 of every other write path for it, and the client may retry. The
+//     audit entry of a lost store has the reason StoreLostReason.
 //   - Refusal is the refusal that the client must keep. Code is its code of
 //     the catalog, and Detail is its text on one line.
 //
@@ -245,6 +245,9 @@ const (
 	UnknownResultText = "The gates gave a result that this server does not know, so the write is refused."
 	// NoGuardText is the message when the adapter has no guard.
 	NoGuardText = "The server has no state.write guard, so the write is refused."
+	// StoreLostReason is the reason in the audit entry of a write that the
+	// server could not decide, because the store was lost.
+	StoreLostReason = "the store did not answer"
 	// NoRecorderText is the message when the adapter cannot write the audit
 	// entry of a refusal.
 	NoRecorderText = "The server cannot record a refusal of this write, so the write is refused."
@@ -368,7 +371,7 @@ func (a *Admitter) precheck(ctx context.Context, log *slog.Logger, w Write, reco
 		// A lost store is an outage and not a refusal: the client sends the
 		// write again. The write still does not go on.
 		if errors.Is(w.StateErr, namespace.ErrUnavailable) {
-			return storeLost(ctx, log, w, w.StateErr), true
+			return storeLost(ctx, log, w, record, w.StateErr), true
 		}
 
 		faultlog.LogFault(
@@ -386,11 +389,13 @@ func (a *Admitter) precheck(ctx context.Context, log *slog.Logger, w Write, reco
 }
 
 // storeLost returns the Outcome of a write while the store is lost. The write
-// does not go on. The log has the outage, and the audit log has no entry: no
-// gate and no rule denied the principal.
-func storeLost(ctx context.Context, log *slog.Logger, w Write, err error) Outcome {
+// does not go on, so it writes an audit entry when the audit log can still take
+// one. The reason names the outage, because no gate and no rule denied the
+// principal.
+func storeLost(ctx context.Context, log *slog.Logger, w Write, record Recorder, err error) Outcome {
 	log.WarnContext(ctx, "state write not decided: the store is not available",
 		slog.String("object", w.Unit.String()), slog.Any("error", err))
+	record(ctx, StoreLostReason)
 
 	return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: "", Record: ""}
 }
@@ -438,7 +443,7 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 	// so it also finds the cause inside a refusal that says the decision
 	// record could not be written.
 	if errors.Is(err, namespace.ErrUnavailable) {
-		return storeLost(ctx, log, w, err)
+		return storeLost(ctx, log, w, record, err)
 	}
 
 	if errors.Is(err, schema.ErrBinaryBelowMinimum) {

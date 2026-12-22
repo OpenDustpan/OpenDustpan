@@ -331,24 +331,23 @@ func TestAdmitRefusesEachGuardError(t *testing.T) {
 
 // TestAdmitAnswersAStoreFaultAsUnavailable checks that a store that cannot
 // take the decision record is not a refusal that the client must keep. A lost
-// store gives no audit entry, because nobody was denied. A binary below the
-// minimum version gives one.
+// store gives an audit entry with a reason that names the outage.
 func TestAdmitAnswersAStoreFaultAsUnavailable(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name    string
-		err     error
-		entries int
+		name   string
+		err    error
+		reason string
 	}{
-		{"namespace unavailable", fmt.Errorf("fence: %w", namespace.ErrUnavailable), 0},
-		{"binary below minimum", schema.ErrBinaryBelowMinimum, 1},
+		{"namespace unavailable", fmt.Errorf("fence: %w", namespace.ErrUnavailable), stategate.StoreLostReason},
+		{"binary below minimum", schema.ErrBinaryBelowMinimum, "the store cannot take the decision record"},
 		{
 			"inside a refusal",
 			&gate.RefusalError{
 				Err: fmt.Errorf("%w: %w", gate.ErrUnavailable, namespace.ErrUnavailable), Record: "", Messages: nil,
 				Job: nil,
-			}, 0,
+			}, stategate.StoreLostReason,
 		},
 	}
 
@@ -365,8 +364,8 @@ func TestAdmitAnswersAStoreFaultAsUnavailable(t *testing.T) {
 				t.Fatalf("outcome = %+v, want Unavailable with %v", out, tc.err)
 			}
 
-			if got := rec.entries(); len(got) != tc.entries {
-				t.Fatalf("audit entries = %q, want %d", got, tc.entries)
+			if got := rec.entries(); !slices.Equal(got, []string{tc.reason}) {
+				t.Fatalf("audit entries = %q, want %q", got, tc.reason)
 			}
 		})
 	}
@@ -374,7 +373,7 @@ func TestAdmitAnswersAStoreFaultAsUnavailable(t *testing.T) {
 
 // TestAdmitAnswersALostStateReadAsUnavailable sends a write whose state the
 // adapter could not read because the store was lost. The write does not go on,
-// the guard is not asked, and the audit log has no denial.
+// the guard is not asked, and the audit entry names the outage.
 func TestAdmitAnswersALostStateReadAsUnavailable(t *testing.T) {
 	t.Parallel()
 
@@ -391,8 +390,12 @@ func TestAdmitAnswersALostStateReadAsUnavailable(t *testing.T) {
 		t.Fatalf("outcome = %+v, want Unavailable", out)
 	}
 
-	if asked, entries := guard.asked(), rec.entries(); len(asked) != 0 || len(entries) != 0 {
-		t.Fatalf("questions = %d, audit entries = %q, want none", len(asked), entries)
+	if asked := guard.asked(); len(asked) != 0 {
+		t.Fatalf("the guard got %d questions, want none", len(asked))
+	}
+
+	if got := rec.entries(); !slices.Equal(got, []string{stategate.StoreLostReason}) {
+		t.Fatalf("audit entries = %q, want the outage", got)
 	}
 }
 
