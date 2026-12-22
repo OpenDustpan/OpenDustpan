@@ -185,9 +185,7 @@ func wantPlanReveal(ctx context.Context, t *testing.T, env *e2e.Env, id string) 
 	t.Helper()
 
 	var summary struct {
-		PlanBinding struct {
-			Plan string `json:"plan"`
-		} `json:"planBinding"`
+		PlanBinding map[string]string `json:"planBinding"`
 	}
 
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
@@ -198,7 +196,7 @@ func wantPlanReveal(ctx context.Context, t *testing.T, env *e2e.Env, id string) 
 
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "reveal the plan", Method: http.MethodPost,
-		Path: jobPath(e2e.Namespace, id) + "/plan/reveal", Body: `{"plan":"` + summary.PlanBinding.Plan + `"}`,
+		Path: jobPath(e2e.Namespace, id) + "/plan/reveal", Body: `{"plan":"` + summary.PlanBinding["plan"] + `"}`,
 		Want: http.StatusOK, Scheme: "token",
 		Check: func(body string) error {
 			if !strings.Contains(body, planDisplaySecret) || !strings.Contains(body, `"revealed":true`) {
