@@ -469,36 +469,68 @@ func TestResolvePluginPackage_HostileFieldsReadNothing(t *testing.T) {
 }
 
 // TestOpenSignedPluginArchive_NamespaceMadeAgain signs a URL in a namespace,
-// then gives the name to a namespace with another ID. The URL opens nothing.
+// then gives the name to a namespace with another ID. The URL opens nothing,
+// for each release in the new namespace. The only entry is in the installation
+// log: the URL of the old namespace writes nothing in the log of the new one.
 func TestOpenSignedPluginArchive_NamespaceMadeAgain(t *testing.T) {
 	t.Parallel()
 
-	e := newPackageEnv(t, map[string]registry.State{"1.0.0": registry.Published})
-	e.addArchive()
+	key := relKey(registry.Address{Namespace: "acme", Kind: registry.KindPlugin, Name: "payments", System: ""}, "1.0.0")
 
-	pkg, err := e.resolve(t, "1.0.0")
-	if err != nil {
-		t.Fatal(err)
+	for name, change := range map[string]func(*memStore){
+		"the same release": func(*memStore) {},
+		"no release":       func(s *memStore) { delete(s.releases, key) },
+		"a revoked release": func(s *memStore) {
+			rel := s.releases[key]
+			rel.State = registry.Revoked
+			s.releases[key] = rel
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newPackageEnv(t, map[string]registry.State{"1.0.0": registry.Published})
+			e.addArchive()
+
+			pkg, err := e.resolve(t, "1.0.0")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			v, err := e.svc.VerifyPluginURL(t.Context(), pkg.URL.Token, packageArchive)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			e.ns["acme"] = namespaceOf("acme", "ns-zzzzzzzzzzzzzzzzzzzz", fixtureNow())
+			change(e.store)
+
+			before := len(e.aud.namespaceEntries())
+
+			_, _, err = e.svc.OpenSignedPluginArchive(t.Context(), v, callerOf("anyone").By)
+			if !errors.Is(err, registry.ErrNotFound) {
+				t.Errorf("open in a namespace that was made again = %v, want ErrNotFound", err)
+			}
+
+			if got := e.aud.namespaceEntries()[before:]; len(got) != 0 {
+				t.Errorf("the log of the new namespace got %+v, want no entry", got)
+			}
+
+			requireMovedEntry(t, e.aud.serverEntries(), pkg.URL)
+		})
 	}
+}
 
-	v, err := e.svc.VerifyPluginURL(t.Context(), pkg.URL.Token, packageArchive)
-	if err != nil {
-		t.Fatal(err)
-	}
+// requireMovedEntry checks that entries, the installation log, hold one entry
+// for the URL u of a namespace that was made again.
+func requireMovedEntry(t *testing.T, entries []audit.Entry, u pluginurl.URL) {
+	t.Helper()
 
-	e.ns["acme"] = namespaceOf("acme", "ns-zzzzzzzzzzzzzzzzzzzz", fixtureNow())
-
-	_, _, err = e.svc.OpenSignedPluginArchive(t.Context(), v, callerOf("anyone").By)
-	if !errors.Is(err, registry.ErrNotFound) {
-		t.Fatalf("open in a namespace that was made again = %v, want ErrNotFound", err)
-	}
-
-	denied := e.aud.serverEntries()
-	if len(denied) != 1 || denied[0].Outcome != audit.OutcomeDenied || denied[0].Subject != "alice" ||
-		changeOf(&denied[0], "registry.urlIssuance") != pkg.URL.IssuanceID ||
-		changeOf(&denied[0], "registry.urlKeyId") != pkg.URL.KeyID ||
-		changeOf(&denied[0], "registry.readGrants") != "none" {
-		t.Fatalf("denied entries = %+v, want one that names the URL and its grants", denied)
+	if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied || entries[0].Subject != "alice" ||
+		entries[0].Reason != "the namespace of the URL was deleted and made again" ||
+		changeOf(&entries[0], "registry.urlIssuance") != u.IssuanceID ||
+		changeOf(&entries[0], "registry.urlKeyId") != u.KeyID {
+		t.Fatalf("installation entries = %+v, want one that names the URL and the reason", entries)
 	}
 }
 

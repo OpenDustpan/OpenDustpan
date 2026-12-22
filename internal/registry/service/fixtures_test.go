@@ -355,6 +355,14 @@ func (m *memAudit) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (
 	return e, nil
 }
 
+// namespaceEntries returns a copy of the entries of the namespaces.
+func (m *memAudit) namespaceEntries() []audit.Entry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return append([]audit.Entry(nil), m.entries...)
+}
+
 // serverEntries returns a copy of the entries of the installation scope.
 func (m *memAudit) serverEntries() []audit.Entry {
 	m.mu.Lock()

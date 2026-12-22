@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sync"
 
+	"opendustpan.org/opendustpan/internal/registry/pluginurl"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -136,6 +137,14 @@ func (r PluginRef) Request() PluginRequest { return r.req }
 // the namespace, or in the installation scope when the request names no
 // namespace record.
 func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req PluginRequest) (PluginRef, error) {
+	return s.resolvePluginArchive(ctx, c, req, nil)
+}
+
+// resolvePluginArchive is ResolvePluginArchive for the request of the signed
+// URL url, or for a request with a credential when url is nil.
+func (s *Service) resolvePluginArchive(
+	ctx context.Context, c *Caller, req PluginRequest, url *pluginurl.Verified,
+) (PluginRef, error) {
 	var none PluginRef
 
 	// A caller with no subject writes no entry here: the route refuses such a
@@ -193,6 +202,17 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 		s.logger.ErrorContext(ctx, "read of a namespace failed for a plugin read", slog.Any("cause", err))
 
 		return none, errReleaseRead
+	}
+
+	// The URL names the namespace by its stable ID. A namespace that was deleted
+	// and made again under the same name has another ID, and the URL opens
+	// nothing in it. The check comes before the authorization and the read of the
+	// release, so a URL of the old namespace writes no entry in the log of the
+	// new one: the entry is in the installation scope.
+	if url != nil && rec.ID != url.NamespaceID() {
+		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonNamespaceMoved)
+
+		return none, registry.ErrNotFound
 	}
 
 	addr := registry.Address{Namespace: rec.Name, Kind: registry.KindPlugin, Name: req.Name, System: ""}

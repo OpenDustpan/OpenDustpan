@@ -516,18 +516,9 @@ func (s *Service) OpenSignedPluginArchive(
 
 	c.Principal = current
 
-	ref, err := s.ResolvePluginArchive(ctx, c, req)
+	ref, err := s.resolvePluginArchive(ctx, c, req, &v)
 	if err != nil {
 		return nil, req, err
-	}
-
-	// The URL names the namespace by its stable ID. A namespace that was
-	// deleted and made again under the same name has another ID, and the URL
-	// opens nothing in it.
-	if ref.dl == nil || ref.dl.rec.ID != v.NamespaceID() {
-		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonNamespaceMoved)
-
-		return nil, req, registry.ErrNotFound
 	}
 
 	archive, err := s.StreamPluginArchive(ctx, c, ref)
