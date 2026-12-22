@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/dependency"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/stack"
@@ -49,6 +50,10 @@ func (h *Handler) followerNames(
 	ref stack.Ref,
 	blocked *dependency.DependentsError,
 ) []string {
+	// Defense in depth: the manage check can cache membership and roles
+	// before rollback. Read them again for each disclosure check, including
+	// the final source check after the follower reads.
+	ctx = access.WithoutRequestCache(ctx)
 	source, followers := blocked.Source, blocked.Followers()
 	if len(followers) == 0 || int64(len(followers)) != blocked.Count || source.Namespace != ref.Namespace ||
 		source.Tool != unitTool {

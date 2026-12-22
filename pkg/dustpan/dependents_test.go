@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/setting/settingtest"
+	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -63,6 +64,8 @@ type followerInventory interface {
 }
 
 type followerStore interface {
+	stack.Store
+	stack.PlacedStore
 	graph.EdgeReader
 	unitfacts.Store
 	access.ReviewStore
@@ -90,6 +93,9 @@ type followerProbe struct {
 	followerStore
 	followerInventory
 
+	authority  *access.Authorizer
+	revoked    atomic.Bool
+	replaced   atomic.Bool
 	logs       requestLogSink
 	hiddenRead atomic.Bool
 	reviews    atomic.Int32
@@ -190,11 +196,15 @@ func changeProjection(mode any, e *inventory.Entry) {
 }
 
 func (s *followerProbe) Authorize(
-	_ context.Context,
-	_ identity.Principal,
+	ctx context.Context,
+	p identity.Principal,
 	a identity.Action,
 	obj identity.Object,
 ) error {
+	switch p.Subject {
+	case "membership", "role", "current":
+		return s.authorizeConflict(ctx, p, a, obj)
+	}
 	if a == identity.ActionUnitRead && s.mode.Load() == "lost-source" && obj.UnitID() == s.ids["source"] &&
 		s.reads.Load() > 0 {
 		return identity.ErrDenied
@@ -255,6 +265,7 @@ func runFollowers(t *testing.T, dialect, path string) {
 	}
 	probe := new(followerProbe)
 	probe.followerStore = store
+	setupFollowerAuthority(t, probe, st)
 	reader, ok := st.(followerInventory)
 	if !ok {
 		t.Fatal("missing inventory ports")
@@ -275,6 +286,7 @@ func runFollowers(t *testing.T, dialect, path string) {
 	opts = append(
 		opts,
 		dustpan.WithInventoryReader(probe),
+		dustpan.WithStackStore(probe),
 		dustpan.WithLogger(slog.New(slog.NewTextHandler(&probe.logs, nil))),
 		dustpan.WithClock(flowNow),
 		dustpan.WithAuthenticator(followerAuth{StaticToken: authn, probe: probe}),
@@ -506,7 +518,7 @@ func checkStackDelete(t *testing.T, f fixture, probe *followerProbe, ns namespac
 	t.Helper()
 	const path = "/api/stacks/acme/web/source"
 	for _, mode := range []string{
-		"mixed", "lost-source", "renamed", "denied", "revoked", "lost", "replacement", "failure",
+		"current", "membership", "role", "late-replacement", "mixed", "lost-source", "renamed", "denied", "revoked", "lost", "replacement", "failure",
 		"facts-failure", "bad-id", "bad-ns", "bad-tool", "unsafe", "gone", "deleted",
 		"foreign", "kind", "evidence", "ambiguous", "undated",
 	} {
@@ -565,6 +577,8 @@ func checkNameLimit(t *testing.T, f fixture, probe *followerProbe, path string) 
 func checkConflict(t *testing.T, f fixture, probe *followerProbe, path, mode string) {
 	t.Helper()
 	probe.mode.Store(mode)
+	probe.revoked.Store(false)
+	probe.replaced.Store(false)
 	probe.reads.Store(0)
 	probe.reviews.Store(0)
 	probe.hiddenRead.Store(false)
@@ -572,7 +586,7 @@ func checkConflict(t *testing.T, f fixture, probe *followerProbe, path, mode str
 	start := len(probe.logs.String())
 	code, data := f.do(t, http.MethodDelete, path, adminToken, "")
 	suffix := ""
-	if mode == "mixed" {
+	if mode == "mixed" || mode == "current" {
 		suffix = " Readable dependents: web/visible."
 	}
 	want := `{"message":"Dependent stacks and workspaces: 2. To delete this stack, use pulumi stack rm --force.` + suffix + `","code":409,"errorCode":"trigger.dependents"}`
@@ -585,11 +599,23 @@ func checkConflict(t *testing.T, f fixture, probe *followerProbe, path, mode str
 			probe.reads.Load(),
 		)
 	}
-	if (mode == "denied" || mode == "revoked") && (probe.reads.Load() != 0 || probe.reviews.Load() != 0) {
-		t.Errorf("%s: protected read", mode)
-	}
+	checkConflictReads(t, probe, mode)
 	checkDeleteAudit(t, probe, before, mode)
 	checkFollowerLogs(t, probe, mode, probe.logs.String()[start:])
+}
+
+func checkConflictReads(t *testing.T, probe *followerProbe, mode string) {
+	t.Helper()
+	if (mode == "role" || mode == "membership") && !probe.revoked.Load() {
+		t.Errorf("%s: did not revoke access", mode)
+	}
+	if mode == "late-replacement" && !probe.replaced.Load() {
+		t.Error("missing final stack lookup")
+	}
+	if (mode == "membership" || mode == "denied" || mode == "revoked") &&
+		(probe.reads.Load() != 0 || probe.reviews.Load() != 0) {
+		t.Errorf("%s: protected read", mode)
+	}
 }
 
 func checkFollowerLogs(t *testing.T, probe *followerProbe, mode, logs string) {
@@ -599,4 +625,116 @@ func checkFollowerLogs(t *testing.T, probe *followerProbe, mode, logs string) {
 		strings.Contains(logs, probe.ids["hidden-canary"]) {
 		t.Errorf("%s: follower in logs", mode)
 	}
+}
+
+func (s *followerProbe) SubjectsOf(_ context.Context, subject string) ([]access.Subject, error) {
+	members := make([]access.Subject, 1, 2)
+	members[0] = access.Subject{Kind: access.SubjectPrincipal, ID: "prn-reader"}
+	if subject == "membership" && s.revoked.Load() {
+		return members, nil
+	}
+	return append(members, access.Subject{Kind: access.SubjectGroup, ID: "grp-reader"}), nil
+}
+
+type followerRoles struct {
+	access.Store
+
+	probe *followerProbe
+}
+
+func (s *followerRoles) GrantsOn(
+	_ context.Context,
+	subjects []access.Subject,
+	_ []identity.Object,
+) ([]access.Grant, error) {
+	if len(subjects) != 2 {
+		return nil, nil
+	}
+	return []access.Grant{
+		{
+			Subject:   subjects[1],
+			Object:    identity.NamespaceObject("acme"),
+			Role:      "rol-test",
+			ID:        "grt-test",
+			CreatedAt: flowNow(),
+			CreatedBy: "admin",
+			Condition: nil,
+			ExpiresAt: nil,
+		},
+	}, nil
+}
+
+func (s *followerRoles) GetRoles(_ context.Context, _ []string) ([]access.Role, error) {
+	actions := []identity.Action{identity.ActionUnitManage, identity.ActionUnitRead}
+	if s.probe.mode.Load() == "role" && s.probe.revoked.Load() {
+		actions = actions[:1]
+	}
+	return []access.Role{
+		{
+			ID:          "rol-test",
+			Name:        "reader",
+			Actions:     actions,
+			CreatedAt:   flowNow(),
+			UpdatedAt:   flowNow(),
+			BuiltIn:     false,
+			Description: "",
+		},
+	}, nil
+}
+
+func (s *followerProbe) GetStack(ctx context.Context, ref stack.Ref) (stack.Stack, error) {
+	live, err := s.followerStore.GetStack(ctx, ref)
+	if err == nil && s.mode.Load() == "late-replacement" && s.reviews.Load() >= 2 {
+		live.ID = stack.ID(s.ids["visible"])
+		s.replaced.Store(true)
+	}
+	return live, err
+}
+
+// Use the real request cache and authorizer. Keep the scope narrow and
+// unchanged so a stale point check alone would disclose the visible name.
+func (s *followerProbe) authorizeConflict(
+	ctx context.Context,
+	p identity.Principal,
+	a identity.Action,
+	obj identity.Object,
+) error {
+	if err := s.authority.Authorize(ctx, p, a, obj); err != nil {
+		return err
+	}
+	if a == identity.ActionUnitManage && p.Subject == "membership" {
+		s.revoked.Store(true)
+		// The manage check primed this request. A cached read still succeeds.
+		return s.authority.Authorize(ctx, p, identity.ActionUnitRead, obj)
+	}
+	if p.Subject == "role" && a == identity.ActionUnitRead && obj.UnitID() == s.ids["visible"] {
+		s.revoked.Store(true)
+	}
+	return nil
+}
+
+func setupFollowerAuthority(t *testing.T, probe *followerProbe, st any) {
+	t.Helper()
+	store, ok := st.(interface {
+		access.Store
+		access.PrincipalNamespaces
+	})
+	if !ok {
+		t.Fatal("missing access ports")
+	}
+	authority, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Store: &followerRoles{
+			Store: store,
+			probe: probe,
+		},
+		Callers:     probe,
+		Principals:  store,
+		Units:       nil,
+		Collections: nil,
+		Now:         flowNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe.authority = authority
 }
