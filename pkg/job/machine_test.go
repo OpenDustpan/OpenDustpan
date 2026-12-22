@@ -35,6 +35,7 @@ func TestApproverClassOf(t *testing.T) {
 			case (kind == identity.KindPerson || kind == identity.KindService) &&
 				(credential == "" || credential == identity.CredentialAccessToken):
 				want = job.ApproverMachine
+			default:
 			}
 
 			if got := job.ApproverClassOf(p); got != want {
@@ -140,7 +141,7 @@ func machineCases() []machineCase {
 		with(row("no stored ID", bot, job.ErrMachineNotNamed, namedGate("a")),
 			&fakePrincipalIDs{id: "", err: nil, asked: nil}, nil),
 		with(row("a failed read of the ID", bot, identity.ErrDenied, namedGate("a")),
-			&fakePrincipalIDs{id: machineID, err: errors.New("read failed"), asked: nil}, nil),
+			&fakePrincipalIDs{id: machineID, err: errDriver, asked: nil}, nil),
 		with(row("no reader of IDs", bot, identity.ErrDenied, namedGate("a")), nil, nil),
 		with(row("a second approval", bot, job.ErrAlreadyApproved, namedGate("a"), namedGate("b")), reader,
 			func(j *job.Job) {
@@ -228,7 +229,9 @@ func TestRejectByAnUnnamedMachine(t *testing.T) {
 	r.authz.allow[string(job.ActionJobCancel)+" "+r.unit.String()] = true
 	r.seed(func(j *job.Job) { j.Phases[1].Gates = []job.Gate{matchGate("a", 1, false)} })
 
-	_, err := r.svc.Approve(t.Context(), machineOf("deploy-bot"), approveID, job.VerdictReject, job.PlanBinding{}, "")
+	_, err := r.svc.Approve(t.Context(), machineOf("deploy-bot"), approveID, job.VerdictReject, job.PlanBinding{
+		Plan: "", DisplaySHA256: "", ApplySHA256: "", StateVersion: "",
+	}, "")
 	if err != nil || len(r.store.applies) != 1 || r.store.applies[0].Event != job.EventRejected {
 		t.Fatalf("reject = %v with %d changes, want one rejection", err, len(r.store.applies))
 	}

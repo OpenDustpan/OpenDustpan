@@ -140,13 +140,6 @@ func (c *countingUsers) ResolveUser(_ context.Context, name string) (gate.UserRe
 	return gate.UserRef{ID: fmt.Sprintf("id-%s-%d", name, c.calls), Name: name, Person: true}, nil
 }
 
-func (c *countingUsers) count() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	return c.calls
-}
-
 func newCountingService(t *testing.T, users gate.UserResolver) (*gate.ConfigService, *recordingStore) {
 	t.Helper()
 
@@ -220,4 +213,11 @@ func (fakeUsers) ResolveMachine(_ context.Context, id string) (gate.UserRef, err
 
 func (*countingUsers) ResolveMachine(_ context.Context, id string) (gate.UserRef, error) {
 	return gate.UserRef{ID: "", Name: "", Person: false}, fmt.Errorf("%w: machine %q", gate.ErrNotFound, id)
+}
+
+func (c *countingUsers) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.calls
 }

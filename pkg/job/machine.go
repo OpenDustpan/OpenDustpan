@@ -44,16 +44,15 @@ const (
 // counts as an access token, as in the identity package. An unknown kind has
 // no stored record that a requirement can name, so it is refused.
 func ApproverClassOf(p identity.Principal) ApproverClass {
-	switch credentialOf(p) {
-	case identity.CredentialSession:
-		if p.Kind == identity.KindPerson && p.TokenID == "" {
-			return ApproverPerson
-		}
-	case identity.CredentialAccessToken:
-		if p.Kind == identity.KindPerson || p.Kind == identity.KindService {
-			return ApproverMachine
-		}
-	case identity.CredentialJobToken, identity.CredentialTrustToken:
+	credential := credentialOf(p)
+
+	if credential == identity.CredentialSession && p.Kind == identity.KindPerson && p.TokenID == "" {
+		return ApproverPerson
+	}
+
+	if credential == identity.CredentialAccessToken &&
+		(p.Kind == identity.KindPerson || p.Kind == identity.KindService) {
+		return ApproverMachine
 	}
 
 	return ApproverRefused
@@ -183,16 +182,12 @@ func (s *service) machineID(ctx context.Context, subject string) (string, error)
 // approval of a restored or damaged job fills no slot that the rule does not
 // give. It relies on none of them.
 func (g Gate) admits(a *Approval, startedBy string) bool {
-	switch a.Credential {
-	case identity.CredentialSession:
-		return a.MachineID == "" && (a.Subject != startedBy || g.AllowSelf)
-	case identity.CredentialAccessToken:
+	if a.Machine() {
 		return a.Subject != startedBy && g.AcceptsMachine(a.MachineID)
-	case identity.CredentialJobToken, identity.CredentialTrustToken:
-		return false
-	default:
-		return false
 	}
+
+	return a.Credential == identity.CredentialSession && a.MachineID == "" &&
+		(a.Subject != startedBy || g.AllowSelf)
 }
 
 // credentialName returns the name of a credential for an error text.

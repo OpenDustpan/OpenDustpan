@@ -2,8 +2,8 @@ package jobs_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -38,7 +38,7 @@ func (a credentialAuthenticator) AuthenticateToken(ctx context.Context, token st
 // brokenIDs is a reader of principal IDs that fails.
 type brokenIDs struct{}
 
-func (brokenIDs) IDOf(context.Context, string) (string, error) { return "", errors.New("read failed") }
+func (brokenIDs) IDOf(context.Context, string) (string, error) { return "", errDriver }
 
 // machineRow is one approval by a request with a token.
 type machineRow struct {
@@ -55,7 +55,7 @@ func machineRows() []machineRow {
 	const (
 		service, token = identity.KindService, identity.CredentialAccessToken
 		notNamed       = "names the machine by its stable ID"
-		credential     = "this credential cannot approve a job"
+		noApprover     = "this credential cannot approve a job"
 	)
 
 	none, window := gate.NoFreshAuth(), gate.FreshAuth{Set: true, Seconds: 300}
@@ -109,7 +109,7 @@ func machineRows() []machineRow {
 			named,
 			keep,
 			errcode.AccessDenied,
-			credential,
+			noApprover,
 		},
 		{
 			"a trust token",
@@ -118,10 +118,10 @@ func machineRows() []machineRow {
 			named,
 			keep,
 			errcode.AccessDenied,
-			credential,
+			noApprover,
 		},
-		{"an unknown credential", service, "other", named, keep, errcode.AccessDenied, credential},
-		{"an unknown kind", "", token, named, keep, errcode.AccessDenied, credential},
+		{"an unknown credential", service, "other", named, keep, errcode.AccessDenied, noApprover},
+		{"an unknown kind", "", token, named, keep, errcode.AccessDenied, noApprover},
 		{"no reader of IDs", service, token, named, func(cfg *jobsapi.Config, _ *job.Job) {
 			cfg.Principals = nil
 		}, errcode.JobNoRequirement, notNamed},
@@ -163,23 +163,26 @@ func TestApproveChecksTheMachineAtTheHandler(t *testing.T) {
 				return
 			}
 
-			if rec.Code != http.StatusForbidden || len(r.svc.called()) != 0 {
-				t.Fatalf(
-					"answer %d %s with %d service calls, want 403 and none",
-					rec.Code,
-					rec.Body,
-					len(r.svc.called()),
-				)
-			}
-
-			errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, rec.Code, rec.Body.Bytes(),
-				errcodetest.Want{Code: tc.code, Args: nil, RequestBody: nil})
-
-			if n := len(r.entries.entries); n != 1 || r.entries.entries[0].Outcome != audit.OutcomeDenied ||
-				!strings.Contains(r.entries.entries[0].Reason, tc.reason) {
-				t.Fatalf("entries = %+v, want one denial with %q", r.entries.entries, tc.reason)
-			}
+			checkMachineRefusal(t, r, rec, tc.code, tc.reason)
 		})
+	}
+}
+
+// checkMachineRefusal checks the answer and the one denial of a refusal that
+// never reached the service.
+func checkMachineRefusal(t *testing.T, r *approveRig, rec *httptest.ResponseRecorder, code, reason string) {
+	t.Helper()
+
+	if rec.Code != http.StatusForbidden || len(r.svc.called()) != 0 {
+		t.Fatalf("answer %d %s with %d service calls, want 403 and none", rec.Code, rec.Body, len(r.svc.called()))
+	}
+
+	errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, rec.Code, rec.Body.Bytes(),
+		errcodetest.Want{Code: code, Args: nil, RequestBody: nil})
+
+	if n := len(r.entries.entries); n != 1 || r.entries.entries[0].Outcome != audit.OutcomeDenied ||
+		!strings.Contains(r.entries.entries[0].Reason, reason) {
+		t.Fatalf("entries = %+v, want one denial with %q", r.entries.entries, reason)
 	}
 }
 

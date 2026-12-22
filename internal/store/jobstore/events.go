@@ -33,15 +33,7 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 	// proof before this write, with the same policy. Check its age again on
 	// the database clock in this transaction, so that a new caller cannot
 	// skip it.
-	if err := checkDestroyProof(next, c.Approval, rules); err != nil {
-		return err
-	}
-
-	if err := checkApprover(next, c.Approval, rules); err != nil {
-		return err
-	}
-
-	if err := checkWindowProof(next, c.Approval, rules); err != nil {
+	if err := checkApproval(next, c.Approval, rules); err != nil {
 		return err
 	}
 
@@ -54,6 +46,19 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 	}
 
 	return changeEvent(ctx, tx, next, c, now)
+}
+
+// checkApproval checks the verdict ap, or nothing for a change with none.
+func checkApproval(j *job.Job, ap *job.Approval, rules writeRules) error {
+	if err := checkDestroyProof(j, ap, rules); err != nil {
+		return err
+	}
+
+	if err := checkApprover(j, ap, rules); err != nil {
+		return err
+	}
+
+	return checkWindowProof(j, ap, rules)
 }
 
 // changeEvent counts a refusal and makes the fields that the event of c writes
@@ -185,20 +190,31 @@ func checkApprover(j *job.Job, ap *job.Approval, rules writeRules) error {
 	return fmt.Errorf("%w: the store refuses the approver", job.ErrApproverCredential)
 }
 
+// tokenHolder reports whether the approver is an enabled person or service
+// principal, the kinds that hold an access token.
+func tokenHolder(rules writeRules) bool {
+	return rules.approverFound &&
+		(rules.approverKind == identity.KindPerson || rules.approverKind == identity.KindService)
+}
+
 // machineApproval reports whether ap is the approval of a machine that did not
 // start j, and that each gate in ap.For accepts by its stable ID.
 func machineApproval(j *job.Job, ap *job.Approval, rules writeRules) bool {
-	if !ap.Machine() || ap.Agent != "" || ap.Subject == j.StartedBy || ap.MachineID == "" || !rules.approverFound ||
-		(rules.approverKind != identity.KindPerson && rules.approverKind != identity.KindService) ||
-		len(ap.For) == 0 || j.Current < 0 || j.Current >= len(j.Phases) {
+	if !ap.Machine() || ap.MachineID == "" || ap.Agent != "" || ap.Subject == j.StartedBy || !tokenHolder(rules) {
 		return false
 	}
 
-	gates := j.Phases[j.Current].Gates
+	return len(ap.For) > 0 && j.Current >= 0 && j.Current < len(j.Phases) && namedByAll(&j.Phases[j.Current], ap)
+}
 
+// namedByAll reports whether each gate of p that ap names accepts its machine.
+func namedByAll(p *job.Phase, ap *job.Approval) bool {
 	for _, name := range ap.For {
-		i := slices.IndexFunc(gates, func(g job.Gate) bool { return g.Type != job.GateConfirmation && g.Name == name })
-		if i < 0 || !gates[i].AcceptsMachine(ap.MachineID) {
+		i := slices.IndexFunc(
+			p.Gates,
+			func(g job.Gate) bool { return g.Type != job.GateConfirmation && g.Name == name },
+		)
+		if i < 0 || !p.Gates[i].AcceptsMachine(ap.MachineID) {
 			return false
 		}
 	}

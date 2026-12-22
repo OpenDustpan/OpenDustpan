@@ -8,6 +8,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
+// serviceSubject is the service principal of the cases.
+const serviceSubject = "deploy-bot"
+
 // RunUsers checks the subject lookup used when saving named approvers.
 func RunUsers(t *testing.T, newFixture Factory) {
 	t.Helper()
@@ -18,7 +21,7 @@ func RunUsers(t *testing.T, newFixture Factory) {
 		for _, tt := range []struct {
 			subject string
 			kind    principal.Kind
-		}{{"alice", principal.KindPerson}, {"deploy-bot", principal.KindService}, {"ci-workload", principal.KindWorkload}} {
+		}{{"alice", principal.KindPerson}, {serviceSubject, principal.KindService}, {"ci-workload", principal.KindWorkload}} {
 			id := f.Member(t, "platform", tt.subject, tt.kind, false)
 			want := gate.UserRef{ID: id, Name: tt.subject, Person: tt.kind == principal.KindPerson}
 			got, err := f.Users.ResolveUser(t.Context(), tt.subject)
@@ -47,11 +50,11 @@ func runMachines(t *testing.T, f Fixture) {
 	f.Group(t, "platform")
 
 	person := f.Member(t, "platform", "alice", principal.KindPerson, false)
-	service := f.Member(t, "platform", "deploy-bot", principal.KindService, false)
+	service := f.Member(t, "platform", serviceSubject, principal.KindService, false)
 
 	for _, want := range []gate.UserRef{
 		{ID: person, Name: "alice", Person: true},
-		{ID: service, Name: "deploy-bot", Person: false},
+		{ID: service, Name: serviceSubject, Person: false},
 	} {
 		got, err := f.Users.ResolveMachine(t.Context(), want.ID)
 		if err != nil || got != want {
@@ -61,7 +64,7 @@ func runMachines(t *testing.T, f Fixture) {
 
 	for name, id := range map[string]string{
 		"empty":       "",
-		"name":        "deploy-bot",
+		"name":        serviceSubject,
 		"unknown":     "prn-doesnotexist00000000",
 		"part":        service[:len(service)-1],
 		"workload":    f.Member(t, "platform", "ci-workload", principal.KindWorkload, false),

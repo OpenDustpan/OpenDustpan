@@ -1320,11 +1320,8 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 		kind = m.principals[c.Approval.Subject]
 	}
 
-	if err := checkDestroyProof(next, c.Approval, kind, now); err != nil {
-		return err
-	}
-
-	if err := checkApprover(next, c.Approval, kind); err != nil {
+	err := errors.Join(checkDestroyProof(next, c.Approval, kind, now), checkApprover(next, c.Approval, kind))
+	if err != nil {
 		return err
 	}
 
@@ -1389,18 +1386,24 @@ func checkApprover(j *job.Job, ap *job.Approval, kind identity.Kind) error {
 		return nil
 	}
 
-	accepted := ap.Machine() && ap.MachineID == "prn-"+ap.Subject && kind == identity.KindService && len(ap.For) > 0
-	for _, name := range ap.For {
-		accepted = accepted && slices.ContainsFunc(j.Phases[j.Current].Gates, func(g job.Gate) bool {
+	if kind == identity.KindService && machineNamed(&j.Phases[j.Current], ap) {
+		return nil
+	}
+
+	return job.ErrApproverCredential
+}
+
+// machineNamed reports whether each gate that ap names accepts its machine.
+func machineNamed(p *job.Phase, ap *job.Approval) bool {
+	if !ap.Machine() || ap.MachineID != "prn-"+ap.Subject || len(ap.For) == 0 {
+		return false
+	}
+
+	return !slices.ContainsFunc(ap.For, func(name string) bool {
+		return !slices.ContainsFunc(p.Gates, func(g job.Gate) bool {
 			return g.Name == name && g.AcceptsMachine(ap.MachineID)
 		})
-	}
-
-	if !accepted {
-		return job.ErrApproverCredential
-	}
-
-	return nil
+	})
 }
 
 func checkRejection(j *job.Job, ap *job.Approval, kind identity.Kind) error {

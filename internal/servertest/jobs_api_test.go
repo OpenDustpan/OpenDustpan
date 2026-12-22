@@ -105,15 +105,21 @@ func TestMachineApprovalJobsAPI(t *testing.T) {
 }
 
 type machineJob struct {
-	State  string `json:"state"`
-	Phases []struct {
-		Gates []struct {
-			MachineIDs []string `json:"machineIds"`
-		} `json:"gates"`
-		Approvals []struct {
-			Machine bool `json:"machine"`
-		} `json:"approvals"`
-	} `json:"phases"`
+	State  string         `json:"state"`
+	Phases []machinePhase `json:"phases"`
+}
+
+type machinePhase struct {
+	Gates     []machineGate    `json:"gates"`
+	Approvals []machineVerdict `json:"approvals"`
+}
+
+type machineGate struct {
+	MachineIDs []string `json:"machineIds"`
+}
+
+type machineVerdict struct {
+	Machine bool `json:"machine"`
 }
 
 // checkMachineAudit checks that one audit entry marks the approval of the
@@ -488,7 +494,7 @@ func (p jobPerson) personalToken(h *rtHarness) string {
 	var token struct {
 		Secret string `json:"secret"`
 	}
-	_, answer := p.send(h, http.MethodPost, "/api/dustpan/v1/me/tokens", `{"name":"laptop"}`, http.StatusCreated)
+	answer := p.send(h, http.MethodPost, "/api/dustpan/v1/me/tokens", `{"name":"laptop"}`, http.StatusCreated)
 	h.decode(answer, &token)
 
 	if token.Secret == "" {
@@ -505,13 +511,13 @@ func (p jobPerson) request(h *rtHarness, path string, want int) string {
 	if strings.HasSuffix(path, "/approvals") {
 		method, body = http.MethodPost, approveBody
 	}
-	resp, answer := p.send(h, method, path, body, want)
-	p.checkResponse(h.t, resp, answer)
+	answer := p.send(h, method, path, body, want)
+	p.checkBody(h.t, answer)
 	return answer
 }
 
-// send sends one request in the session of p. The body of the answer is closed.
-func (p jobPerson) send(h *rtHarness, method, path, body string, want int) (*http.Response, string) {
+// send sends one request in the session of p, and checks the headers of the answer.
+func (p jobPerson) send(h *rtHarness, method, path, body string, want int) string {
 	h.t.Helper()
 	req, err := http.NewRequestWithContext(h.t.Context(), method, h.cluster.URL(0)+path, strings.NewReader(body))
 	if err != nil {
@@ -532,10 +538,11 @@ func (p jobPerson) send(h *rtHarness, method, path, body string, want int) (*htt
 	if resp.StatusCode != want {
 		h.t.Fatalf("%s %s: status %d, want %d", method, path, resp.StatusCode, want)
 	}
-	return resp, string(data)
+	p.checkHeaders(h.t, resp)
+	return string(data)
 }
 
-func (p jobPerson) checkResponse(t *testing.T, resp *http.Response, answer string) {
+func (p jobPerson) checkHeaders(t *testing.T, resp *http.Response) {
 	t.Helper()
 	if resp.StatusCode >= 400 && (resp.Header.Get("ETag") != "" || resp.Header.Get("Location") != "") {
 		t.Fatal("job refusal returned success headers")
@@ -544,7 +551,12 @@ func (p jobPerson) checkResponse(t *testing.T, resp *http.Response, answer strin
 	if err := resp.Header.Write(&headers); err != nil {
 		t.Fatal(err)
 	}
-	answer = headers.String() + answer
+	p.checkBody(t, headers.String())
+}
+
+// checkBody checks that a part of an answer holds no session or principal data.
+func (p jobPerson) checkBody(t *testing.T, answer string) {
+	t.Helper()
 	for _, private := range []string{p.secret.Reveal(), session.CSRFValue(p.secret), p.id} {
 		if strings.Contains(answer, private) {
 			t.Fatal("job exposed session or principal data")

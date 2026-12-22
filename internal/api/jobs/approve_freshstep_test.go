@@ -34,15 +34,6 @@ func (a kindAuthenticator) AuthenticateToken(ctx context.Context, token string) 
 	return p, nil
 }
 
-// freshApproveRig returns a rig whose handler holds policy. The job of the rig is a
-// destroy that waits for approval, and the caller holds job:read and
-// job:approve.
-func freshApproveRig(t *testing.T, policy freshstep.Policy, kind identity.Kind) *approveRig {
-	t.Helper()
-
-	return proofRig(t, policy, kind, nil)
-}
-
 func proofRig(t *testing.T, policy freshstep.Policy, kind identity.Kind, configure func(*jobsapi.Config)) *approveRig {
 	t.Helper()
 	r := newApproveRig(t, holdsApprove()...)

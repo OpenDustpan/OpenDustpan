@@ -509,29 +509,24 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 
 		out.Gates = append(out.Gates, gateResponse{
 			Type: string(g.Type), Name: g.Name, Filled: slots, Approvals: g.Approvals, Groups: g.Groups, Users: g.Users,
-			MachineIDs: g.MachineIDs,
-			UnitOwners: g.UnitOwners, AllowSelf: g.AllowSelf, BindPlan: g.BindPlan,
+			MachineIDs: g.MachineIDs, UnitOwners: g.UnitOwners, AllowSelf: g.AllowSelf, BindPlan: g.BindPlan,
 			FreshAuthSeconds: windowOf(g.FreshAuth), FreshAuthEnforced: g.FreshAuth.Set && freshRequired,
 		})
 	}
 
 	for i := range p.Approvals {
-		a := &p.Approvals[i]
-		out.Approvals = append(out.Approvals, approvalResponse{
-			Gate: string(
-				a.Gate,
-			),
-			For:     a.For,
-			Subject: a.Subject,
-			Machine: a.Machine(),
-			Agent:   a.Agent,
-			Verdict: string(a.Verdict),
-			Comment: a.Comment,
-			At:      a.At,
-		})
+		out.Approvals = append(out.Approvals, toApprovalResponse(&p.Approvals[i]))
 	}
 
 	return out
+}
+
+// toApprovalResponse returns the wire form of a verdict.
+func toApprovalResponse(a *job.Approval) approvalResponse {
+	return approvalResponse{
+		Gate: string(a.Gate), For: a.For, Subject: a.Subject, Machine: a.Machine(), Agent: a.Agent,
+		Verdict: string(a.Verdict), Comment: a.Comment, At: a.At,
+	}
 }
 
 // windowOf returns the seconds of the window f, or nil for none.

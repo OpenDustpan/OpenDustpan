@@ -68,7 +68,7 @@ const (
 	reasonStepWindow      = "the fresh step of the approver does not meet the window of a requirement"
 	reasonMachineNotNamed = "no requirement of the phase names the machine by its stable ID"
 	reasonMachineWindow   = "a requirement with a fresh window accepts no machine"
-	reasonCredential      = "this credential cannot approve a job"
+	reasonNoApprover      = "this credential cannot approve a job"
 	reasonAlreadyApproved = "the approver approved this phase already"
 	reasonPlanChanged     = "the plan of the approval is not the stored plan"
 	reasonPlanStale       = "the stored plan is too old or was redacted"
@@ -91,12 +91,8 @@ func classifyApproval(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.JobInvalid), true
 	case errors.Is(err, job.ErrSelfApproval):
 		return problem.Refused(err, http.StatusForbidden, errcode.JobSelfApproval), true
-	case errors.Is(err, job.ErrMachineWindow):
-		// Before job.ErrAuthStale: the error wraps both.
-		return problem.RefusedText(problem.Detail(err, job.ErrMachineWindow), http.StatusForbidden,
-			errcode.MFAFreshStepRequired), true
 	case errors.Is(err, job.ErrAuthStale):
-		return problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, freshMessage(err)), true
+		return staleProblem(err), true
 	case errors.Is(err, job.ErrAlreadyApproved):
 		return problem.Refused(err, http.StatusConflict, errcode.JobAlreadyApproved), true
 	case errors.Is(err, job.ErrFinished):
@@ -113,6 +109,17 @@ func classifyApproval(err error) (problem.Problem, bool) {
 
 	// Not a refusal of an approval: package problem answers the error.
 	return problem.Pass()
+}
+
+// staleProblem returns the answer for err, which wraps job.ErrAuthStale. A
+// refusal of a machine names the requirement: a machine cannot give a step.
+func staleProblem(err error) problem.Problem {
+	if errors.Is(err, job.ErrMachineWindow) {
+		return problem.RefusedText(problem.Detail(err, job.ErrMachineWindow), http.StatusForbidden,
+			errcode.MFAFreshStepRequired)
+	}
+
+	return problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, freshMessage(err))
 }
 
 // freshMessage returns the message for err, which wraps job.ErrAuthStale. A
@@ -267,8 +274,7 @@ func (h *Handler) checkMachine(ctx context.Context, a job.Actor, t *target, v jo
 	j := &t.job
 	class := job.ApproverClassOf(a.Principal)
 
-	if v != job.VerdictApprove || class == job.ApproverPerson || j.State != job.StateAwaitingApproval ||
-		j.Current < 0 || j.Current >= len(j.Phases) {
+	if class == job.ApproverPerson || !waitsForApproval(j, v) {
 		return nil
 	}
 
@@ -286,6 +292,12 @@ func (h *Handler) checkMachine(ctx context.Context, a job.Actor, t *target, v jo
 		return job.ErrSelfApproval
 	}
 
+	// A phase with no approval gate waits for no approval: the service answers.
+	gates := approvalGates(&j.Phases[j.Current])
+	if len(gates) == 0 {
+		return nil
+	}
+
 	if h.principals == nil {
 		return denied(job.ErrMachineNotNamed)
 	}
@@ -295,26 +307,24 @@ func (h *Handler) checkMachine(ctx context.Context, a job.Actor, t *target, v jo
 		return denied(fmt.Errorf("%w: %w", job.ErrAuthorizerFailed, err))
 	}
 
-	gates := make([]job.Gate, 0, len(j.Phases[j.Current].Gates))
-
-	for _, g := range j.Phases[j.Current].Gates {
-		if g.Type == job.GateConfirmation {
-			continue
-		}
-
-		if g.AcceptsMachine(id) {
+	for i := range gates {
+		if gates[i].AcceptsMachine(id) {
 			return nil
 		}
-
-		gates = append(gates, g)
-	}
-
-	// A phase with no approval gate waits for no approval: the service answers.
-	if len(gates) == 0 {
-		return nil
 	}
 
 	return job.MachineRefusal(id, gates, t.obj)
+}
+
+// approvalGates returns the gates of p that approvals fill.
+func approvalGates(p *job.Phase) []job.Gate {
+	return slices.DeleteFunc(slices.Clone(p.Gates), func(g job.Gate) bool { return g.Type == job.GateConfirmation })
+}
+
+// waitsForApproval reports whether v approves the job j, and j waits for it.
+func waitsForApproval(j *job.Job, v job.Verdict) bool {
+	return v == job.VerdictApprove && j.State == job.StateAwaitingApproval && j.Current >= 0 &&
+		j.Current < len(j.Phases)
 }
 
 // checkWindowFresh refuses an approval whose step meets the window of no
@@ -328,8 +338,7 @@ func (h *Handler) checkMachine(ctx context.Context, a job.Actor, t *target, v jo
 // request with no step never reaches a service that skips it.
 func checkWindowFresh(a job.Actor, t *target, v job.Verdict, step stepRequirement, now time.Time) error {
 	j := &t.job
-	if !step || v != job.VerdictApprove || j.State != job.StateAwaitingApproval || j.Current < 0 ||
-		j.Current >= len(j.Phases) {
+	if !bool(step) || !waitsForApproval(j, v) {
 		return nil
 	}
 
@@ -501,44 +510,42 @@ func (h *Handler) recordApprovalRefusal(r *http.Request, p identity.Principal, t
 	})
 }
 
+// approvalRefusals returns the reason of the audit entry for each refusal of an
+// approval. The first error that matches decides: an error that wraps another
+// error of the list stands before it.
+func approvalRefusals() []approvalRefusal {
+	return []approvalRefusal{
+		{job.ErrMachineNotNamed, reasonMachineNotNamed},
+		{job.ErrApproverCredential, reasonNoApprover},
+		{job.ErrMachineWindow, reasonMachineWindow},
+		{job.ErrNoRequirement, reasonNoRequirement},
+		// A failed authorizer is not a refusal of policy.
+		{job.ErrAuthorizerFailed, refusal.ReasonFailed},
+		{identity.ErrDenied, refusal.ReasonPolicy},
+		{job.ErrAgentDenied, reasonAgentDenied},
+		{job.ErrSelfApproval, reasonSelfApproval},
+		{job.ErrStepWindow, reasonStepWindow},
+		{job.ErrAuthStale, reasonAuthStale},
+		{job.ErrAlreadyApproved, reasonAlreadyApproved},
+		{job.ErrPlanChanged, reasonPlanChanged},
+		{job.ErrPlanStale, reasonPlanStale},
+	}
+}
+
+// approvalRefusal is the reason of the audit entry for an error.
+type approvalRefusal struct {
+	err    error
+	reason string
+}
+
 // approvalRefusalReason returns the reason for the audit entry of err, and
 // false for an error that is not a refusal of security.
 func approvalRefusalReason(err error) (string, bool) {
-	switch {
-	case errors.Is(err, job.ErrMachineNotNamed):
-		// Before job.ErrNoRequirement: the error wraps both.
-		return reasonMachineNotNamed, true
-	case errors.Is(err, job.ErrApproverCredential):
-		// Before identity.ErrDenied: the error wraps both.
-		return reasonCredential, true
-	case errors.Is(err, job.ErrMachineWindow):
-		// Before job.ErrAuthStale: the error wraps both.
-		return reasonMachineWindow, true
-	case errors.Is(err, job.ErrNoRequirement):
-		// Before identity.ErrDenied: the error wraps both.
-		return reasonNoRequirement, true
-	case errors.Is(err, job.ErrAuthorizerFailed):
-		// Before identity.ErrDenied: the error wraps both. A failed authorizer
-		// is not a refusal of policy.
-		return refusal.ReasonFailed, true
-	case errors.Is(err, identity.ErrDenied):
-		return refusal.ReasonPolicy, true
-	case errors.Is(err, job.ErrAgentDenied):
-		return reasonAgentDenied, true
-	case errors.Is(err, job.ErrSelfApproval):
-		return reasonSelfApproval, true
-	case errors.Is(err, job.ErrStepWindow):
-		// Before job.ErrAuthStale: the error wraps both.
-		return reasonStepWindow, true
-	case errors.Is(err, job.ErrAuthStale):
-		return reasonAuthStale, true
-	case errors.Is(err, job.ErrAlreadyApproved):
-		return reasonAlreadyApproved, true
-	case errors.Is(err, job.ErrPlanChanged):
-		return reasonPlanChanged, true
-	case errors.Is(err, job.ErrPlanStale):
-		return reasonPlanStale, true
-	default:
-		return "", false
+	for _, r := range approvalRefusals() {
+		if errors.Is(err, r.err) {
+			return r.reason, true
+		}
 	}
+
+	return "", false
 }

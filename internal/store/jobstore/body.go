@@ -213,7 +213,7 @@ type approvalBody struct {
 	// Credential and MachineID say who approved: a person in a session, or
 	// the machine with this stable ID.
 	Credential string `json:"credential"`
-	MachineID  string `json:"machineId"`
+	MachineID  string `json:"machineID"`
 }
 
 type phaseBody struct {

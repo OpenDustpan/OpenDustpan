@@ -328,14 +328,20 @@ func (s *service) checkApprover(ctx context.Context, j *Job, a Actor, gates []Ga
 
 	switch ApproverClassOf(a.Principal) {
 	case ApproverPerson:
+		return s.checkPerson(ctx, j, a, gates, ap)
 	case ApproverMachine:
 		return s.checkMachine(ctx, j, a, gates, ap)
 	case ApproverRefused:
-		return refusedCredential(j, a)
-	default:
-		return refusedCredential(j, a)
 	}
 
+	return refusedCredential(j, a)
+}
+
+// checkPerson refuses the approval of a person in a session for a job that the
+// person started when no gate allows it, for a phase that the person approved
+// already, and for a phase with no gate that holds the person. It sets ap.For
+// to the gates that the approval can fill.
+func (s *service) checkPerson(ctx context.Context, j *Job, a Actor, gates []Gate, ap *Approval) error {
 	// The subject is the one test for the starter: a user who started the job
 	// through an agent is the starter by subject. Without a gate that allows
 	// it, the starter cannot approve.

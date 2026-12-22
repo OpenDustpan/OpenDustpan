@@ -81,34 +81,48 @@ func TestApplyChecksTheMachine(t *testing.T) {
 			}
 			tc.edit(&j, c.Approval)
 
-			fake := newFakeTx(now)
-			fake.put(t, &j)
-
-			principals := map[string]identity.Kind{}
-			if tc.kind != "" {
-				principals["bo"] = tc.kind
+			var want error
+			if !tc.ok {
+				want = job.ErrApproverCredential
 			}
 
-			base := settingTx{fakeTx: fake, settings: map[string]string{"freshAuthEnabled": "false"}, err: nil}
-			s := jobstore.New(changingRunner{
-				tx: kindTx{settingTx: base, principals: principals}, beforeWrite: func() {},
-			}, idempotency.JobStartRetention())
-			s.SetFreshResolver(testResolver())
-
-			_, err := s.Apply(t.Context(), c, testFence(), nil)
-			if tc.ok != (err == nil) || !tc.ok && !errors.Is(err, job.ErrApproverCredential) {
-				t.Fatalf("Apply = %v, want allowed: %t", err, tc.ok)
-			}
-
-			got := readJob(t, s, j.ID)
-			if stored := len(got.Phases[0].Approvals); tc.ok != (stored == 1) {
-				t.Fatalf("stored approvals = %d after %v", stored, err)
-			}
-
-			if tc.ok && (got.Phases[0].Approvals[0].MachineID != id || !got.Phases[0].Approvals[0].Machine()) {
-				t.Fatalf("stored approval = %+v, want the marks of the machine", got.Phases[0].Approvals[0])
-			}
+			applyMachine(t, &j, &c, tc.kind, want)
 		})
+	}
+}
+
+// applyMachine applies c to the stored job j, with an approver of this kind, and
+// checks that the store answers want and records the approval only for nil.
+func applyMachine(t *testing.T, j *job.Job, c *job.Change, kind identity.Kind, want error) {
+	t.Helper()
+
+	fake := newFakeTx(c.Approval.At)
+	fake.put(t, j)
+
+	principals := map[string]identity.Kind{}
+	if kind != "" {
+		principals["bo"] = kind
+	}
+
+	base := settingTx{fakeTx: fake, settings: map[string]string{"freshAuthEnabled": "false"}, err: nil}
+	s := jobstore.New(changingRunner{
+		tx: kindTx{settingTx: base, principals: principals}, beforeWrite: func() {},
+	}, idempotency.JobStartRetention())
+	s.SetFreshResolver(testResolver())
+
+	_, err := s.Apply(t.Context(), *c, testFence(), nil)
+	if !errors.Is(err, want) {
+		t.Fatalf("Apply = %v, want %v", err, want)
+	}
+
+	got := readJob(t, s, j.ID)
+	if stored := len(got.Phases[0].Approvals); (want == nil) != (stored == 1) {
+		t.Fatalf("stored approvals = %d after %v", stored, err)
+	}
+
+	if want == nil &&
+		(got.Phases[0].Approvals[0].MachineID != c.Approval.MachineID || !got.Phases[0].Approvals[0].Machine()) {
+		t.Fatalf("stored approval = %+v, want the marks of the machine", got.Phases[0].Approvals[0])
 	}
 }
 

@@ -413,6 +413,22 @@ func verdictFor(j *job.Job, subject string, ev job.Event, names ...string) job.C
 	return c
 }
 
+// serviceID makes a service principal and returns its stable ID.
+func serviceID(t *testing.T, h Harness, subject string) string {
+	t.Helper()
+
+	if err := h.Domain.CreatePrincipal(t.Context(), subject, identity.KindService); err != nil {
+		t.Fatalf("create %s: %v", subject, err)
+	}
+
+	id, err := h.Domain.IDOf(t.Context(), subject)
+	if err != nil {
+		t.Fatalf("ID of %s: %v", subject, err)
+	}
+
+	return id
+}
+
 // testMachineApproval checks that the approval of a named machine keeps its
 // marks in the store, and that the store refuses a machine that no gate accepts,
 // a replaced principal and a disabled one, with no help from the service.
@@ -422,20 +438,7 @@ func testMachineApproval(t *testing.T, h Harness) {
 	const bot, other = "deploy-bot", "other-bot"
 
 	f := setUp(t, h)
-	ids := map[string]string{}
-
-	for _, subject := range []string{bot, other} {
-		if err := h.Domain.CreatePrincipal(t.Context(), subject, identity.KindService); err != nil {
-			t.Fatalf("create %s: %v", subject, err)
-		}
-
-		id, err := h.Domain.IDOf(t.Context(), subject)
-		if err != nil {
-			t.Fatalf("ID of %s: %v", subject, err)
-		}
-
-		ids[subject] = id
-	}
+	ids := map[string]string{bot: serviceID(t, h, bot), other: serviceID(t, h, other)}
 
 	gates := severalGates()
 	gates[0].Approvals = 1
