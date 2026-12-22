@@ -2910,6 +2910,9 @@
       },
       "DecisionRecordUnit": {
         "properties": {
+          "cause": {
+            "type": "string"
+          },
           "digest": {
             "type": "string"
           },
@@ -2930,8 +2933,8 @@
           }
         },
         "required": [
+          "cause",
           "digest",
-          "facts",
           "gates",
           "result",
           "unit"
@@ -3478,6 +3481,7 @@
           "audit.entry-not-found",
           "audit.entry-read-unavailable",
           "audit.export-not-recorded",
+          "audit.object-list-unavailable",
           "audit.reason-invalid",
           "auth.rate-limited",
           "auth.unauthenticated",
@@ -3503,6 +3507,7 @@
           "claim.ended",
           "collection.already-exists",
           "collection.changed",
+          "collection.gate-conflict",
           "collection.invalid-name",
           "collection.move-out-locked",
           "collection.not-empty",
@@ -3580,7 +3585,11 @@
           "job.not-awaiting-approval",
           "job.not-found",
           "job.plan-changed",
+          "job.plan-not-available",
+          "job.plan-redacted",
           "job.plan-stale",
+          "job.plan-too-large",
+          "job.plan-unreadable",
           "job.policy-denied",
           "job.self-approval",
           "job.source-filter-unavailable",
@@ -4664,6 +4673,21 @@
         ],
         "type": "object"
       },
+      "InstallGatePackResponse": {
+        "properties": {
+          "gate": {
+            "$ref": "#/components/schemas/Gate"
+          },
+          "pack": {
+            "$ref": "#/components/schemas/GatePack"
+          }
+        },
+        "required": [
+          "gate",
+          "pack"
+        ],
+        "type": "object"
+      },
       "IssuerCopyCheck": {
         "properties": {
           "at": {
@@ -4811,6 +4835,9 @@
           },
           "breakGlass": {
             "$ref": "#/components/schemas/JobBreakGlass"
+          },
+          "cleanup": {
+            "$ref": "#/components/schemas/JobCleanup"
           },
           "closed": {
             "$ref": "#/components/schemas/JobClosed"
@@ -4992,6 +5019,29 @@
         "required": [
           "freeze",
           "reason"
+        ],
+        "type": "object"
+      },
+      "JobCleanup": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "branch",
+          "state"
         ],
         "type": "object"
       },
@@ -5314,6 +5364,127 @@
         ],
         "type": "object"
       },
+      "JobPlanChange": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "deposed": {
+            "type": "string"
+          },
+          "importing": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "movedFrom": {
+            "type": "string"
+          },
+          "needsAttention": {
+            "type": "boolean"
+          },
+          "replaceOrder": {
+            "type": "string"
+          },
+          "toolAction": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "unknownValues": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "values": {
+            "items": {
+              "$ref": "#/components/schemas/JobPlanValueChange"
+            },
+            "type": "array"
+          },
+          "valuesOmitted": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "address",
+          "importing",
+          "kind",
+          "needsAttention",
+          "type",
+          "unknownValues",
+          "values",
+          "valuesOmitted"
+        ],
+        "type": "object"
+      },
+      "JobPlanCounts": {
+        "properties": {
+          "create": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "delete": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "forget": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "import": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "move": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "read": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "replace": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "unknown": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "update": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "create",
+          "delete",
+          "forget",
+          "import",
+          "move",
+          "read",
+          "replace",
+          "unknown",
+          "update"
+        ],
+        "type": "object"
+      },
+      "JobPlanNotListed": {
+        "properties": {
+          "drift": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "outputs": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "JobPlanPart": {
         "properties": {
           "kind": {
@@ -5335,6 +5506,102 @@
           "secret",
           "sha256",
           "size"
+        ],
+        "type": "object"
+      },
+      "JobPlanSummary": {
+        "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/JobPlanChange"
+            },
+            "type": "array"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/JobPlanCounts"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "needsAttention": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "nextPageToken": {
+            "type": "string"
+          },
+          "notListed": {
+            "$ref": "#/components/schemas/JobPlanNotListed"
+          },
+          "planBinding": {
+            "$ref": "#/components/schemas/JobPlanBinding"
+          },
+          "revealed": {
+            "type": "boolean"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "unknownValues": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "changes",
+          "counts",
+          "createdAt",
+          "needsAttention",
+          "notListed",
+          "planBinding",
+          "revealed",
+          "tool",
+          "unknownValues"
+        ],
+        "type": "object"
+      },
+      "JobPlanValue": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "size": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          },
+          "value": {
+            "description": "Any JSON value."
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "JobPlanValueChange": {
+        "properties": {
+          "after": {
+            "$ref": "#/components/schemas/JobPlanValue"
+          },
+          "before": {
+            "$ref": "#/components/schemas/JobPlanValue"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "after",
+          "before",
+          "path"
         ],
         "type": "object"
       },
@@ -19876,6 +20143,65 @@
         ]
       }
     },
+    "/api/dustpan/v1/namespaces/{namespace}/gate-packs/{id}/install": {
+      "post": {
+        "operationId": "installGatePack",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallGatePackResponse"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "gates"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-gates",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/namespaces/{namespace}/gates": {
       "get": {
         "operationId": "listGates",
@@ -21391,6 +21717,87 @@
           },
           {
             "action": "job:read-logs",
+            "object": "unit"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/plan/summary": {
+      "get": {
+        "operationId": "getJobPlanSummary",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The largest number of changes on the page.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The nextPageToken of the page before, for the same plan.",
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobPlanSummary"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "jobs"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "job:read",
+            "object": "unit"
+          },
+          {
+            "action": "job:read-plans",
             "object": "unit"
           }
         ]

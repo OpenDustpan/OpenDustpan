@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 )
 
 // The write paths of the tests share one clock time, one namespace and one
@@ -62,7 +63,8 @@ func testPhase(kind job.PhaseKind, op string) job.Phase {
 // changes the fields of its path only.
 func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 	return job.Job{
-		ID: "job-1", NamespaceID: "",
+		ID:          "job-1",
+		NamespaceID: "",
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationApply, Purpose: job.PurposeNone, Executor: job.ExecutorRunner,
 			Location:       job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
@@ -74,11 +76,27 @@ func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 			Pool: "", Profile: "", Edits: nil, Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
-		State: job.StateQueued, Wait: job.WaitNone, Reason: "",
-		Phases:  []job.Phase{testPhase(job.PhaseApply, "")},
-		Current: 0, StartedBy: "ada", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,
-		Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "",
-		RequestHash: "", Version: 1, CreatedAt: updatedAt.Add(-time.Hour), UpdatedAt: updatedAt,
+		State:          job.StateQueued,
+		Wait:           job.WaitNone,
+		Reason:         "",
+		Phases:         []job.Phase{testPhase(job.PhaseApply, "")},
+		Current:        0,
+		StartedBy:      "ada",
+		Source:         job.SourceAPI,
+		Agent:          "",
+		AgentMode:      "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Delivery:       nil,
+		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
+		Verification:   job.VerificationNone,
+		IdempotencyKey: "",
+		RequestHash:    "",
+		Version:        1,
+		CreatedAt:      updatedAt.Add(-time.Hour),
+		UpdatedAt:      updatedAt,
 		StateChangedAt: time.Time{},
 		StartedByID:    "",
 	}
@@ -336,12 +354,20 @@ type fakeTx struct {
 	// auditErr, when set, fails the next call of AppendAudit, so that a test
 	// shows a start whose record fails.
 	auditErr error
+	// noticeErr, when set, fails each call of AppendNotice.
+	noticeErr error
+}
+
+// AppendNotice implements jobstore.Tx. It keeps nothing.
+func (f *fakeTx) AppendNotice(context.Context, namespace.Name, notify.Notification) error {
+	return f.noticeErr
 }
 
 // newFakeTx returns a transaction over no rows, on the clock time now.
 func newFakeTx(now time.Time) *fakeTx {
 	return &fakeTx{
 		Tx: nil, now: now, rows: map[job.ID]jobstore.Row{}, order: nil, keyRead: nil, audits: nil, auditErr: nil,
+		noticeErr: nil,
 	}
 }
 

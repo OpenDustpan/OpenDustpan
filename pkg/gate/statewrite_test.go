@@ -79,6 +79,12 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 				Ref: "", RefProtected: false, EventSource: "",
 			}
 		}
+	case "mixed":
+		// A subject source with a fault: a job claim with another credential.
+		s.Job = &gate.JobClaim{
+			Job: "42", Phase: "apply", PassedApply: true, Units: []identity.Object{p42Unit()},
+			Ref: "", RefProtected: false, EventSource: "",
+		}
 	case "glass":
 		s.BreakGlassAccount = true
 	case "stale":
@@ -87,6 +93,16 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 	}
 
 	return s, nil
+}
+
+// p42Unit is the unit that the job 42 of the test subjects holds.
+func p42Unit() identity.Object {
+	obj, err := identity.UnitObject("opentofu", "acme", "web")
+	if err != nil {
+		panic(err)
+	}
+
+	return obj
 }
 
 // swFences gives the fence of the namespaces of the test service.
@@ -101,7 +117,8 @@ func (f swFences) Fence(ctx context.Context, ns namespace.Name) (namespace.Fence
 	return n.Fence(), nil
 }
 
-// errEngineDown is the error of an engine that does not answer.
+// errEngineDown is an engine error that is not ErrUnavailable, so it does not
+// say that the engine gives no answer.
 var errEngineDown = errors.New("engine down")
 
 // swEngine wraps an engine and fails the evaluation when fail is set.
@@ -114,6 +131,11 @@ type swEngine struct {
 }
 
 func (e swEngine) Check(ctx context.Context, schema gate.Schema, policies []gate.Policy) ([]gate.Diagnostic, error) {
+	late, ok := errors.AsType[lateCheckError](e.failCheck)
+	if ok && policies[0].ID.ID != late.gate {
+		return e.Engine.Check(ctx, schema, policies)
+	}
+
 	if e.failCheck != nil {
 		return nil, e.failCheck
 	}
@@ -122,8 +144,21 @@ func (e swEngine) Check(ctx context.Context, schema gate.Schema, policies []gate
 }
 
 func (e swEngine) Evaluate(ctx context.Context, set gate.PolicySet, reqs []gate.Request) ([]gate.Answer, error) {
-	if e.fail != nil {
-		return nil, e.fail
+	if fixed, ok := errors.AsType[answersError](e.fail); ok {
+		return fixed.answers, nil
+	}
+
+	fail := e.fail
+	if units, ok := errors.AsType[unitErrorsError](fail); ok {
+		fail = units.of(reqs)
+	}
+
+	if late, ok := errors.AsType[lateCheckError](e.failCheck); ok && fail == nil {
+		fail = late.refuse(set)
+	}
+
+	if fail != nil {
+		return nil, fail
 	}
 
 	return e.Engine.Evaluate(ctx, set, reqs)
@@ -161,6 +196,7 @@ func newKindSWEnv(
 	t.Helper()
 
 	return newBreakGlassSWEnv(t, swSetup{
+		log:        slog.New(slog.DiscardHandler),
 		units:      units,
 		engineErr:  engineErr,
 		checkErr:   nil,
@@ -176,6 +212,7 @@ func newKindSWEnv(
 // wires no pass store, and a nil now is time.Now. breakGlass gets the store of
 // the test, so a pass store can use its passes and its records.
 type swSetup struct {
+	log        *slog.Logger
 	units      gate.UnitSource
 	engineErr  error
 	checkErr   error
@@ -265,7 +302,7 @@ func newBreakGlassSWEnv(t *testing.T, setup swSetup) swEnv {
 		IsDev:      principalpkg.IsDevSubject,
 		BreakGlass: passes,
 		Now:        setup.now,
-		Log:        slog.New(slog.DiscardHandler),
+		Log:        setup.log,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -697,12 +734,140 @@ func TestEngineErrorFailsClosed(t *testing.T) {
 
 	_, err := e.svc.GuardStateWrite(t.Context(), swWrite(t, "alice", "web", gate.OperationLock))
 	if !errors.Is(err, gate.ErrUnavailable) {
-		t.Fatalf("GuardStateWrite() = %v, want ErrUnavailable: an engine that does not answer refuses", err)
+		t.Fatalf("GuardStateWrite() = %v, want ErrUnavailable: an unknown engine error never skips", err)
 	}
 
 	recs := e.records(t)
-	if len(recs) != 1 || recs[0].Result != gate.ResultError {
-		t.Fatalf("records = %+v, want one record with the result error", recs)
+	if len(recs) != 1 || recs[0].Result != gate.ResultError || recs[0].Units[0].Gates[0].Skipped {
+		t.Fatalf("records = %+v, want one record with the result error and no skipped gate", recs)
+	}
+}
+
+// noAnswer returns the error of an engine that does not answer, as the Engine
+// port documents it.
+func noAnswer() error { return fmt.Errorf("%w: no answer", gate.ErrNoAnswer) }
+
+// badAnswer returns the error of an engine whose answer does not authenticate.
+func badAnswer() error {
+	return fmt.Errorf("%w: the answer does not authenticate", gate.ErrUnavailable)
+}
+
+// TestEngineAnswerIsRefused has a gate with onError skip and an engine that
+// answers, but not to the request. A sender of a bad answer passes no gate.
+func TestEngineAnswerIsRefused(t *testing.T) {
+	t.Parallel()
+
+	ghost := gate.PolicyID{Scope: gate.InstallationScope(), ID: "ghost"}
+	web := swWrite(t, "alice", "web", gate.OperationLock).Unit.String()
+
+	for name, answers := range map[string][]gate.Answer{
+		"no answer for the request": {},
+		"a match of an unknown gate": {
+			{RequestID: web, Matched: []gate.PolicyID{ghost}, Diagnostics: nil, StateIndependent: nil},
+		},
+		"a diagnostic of an unknown gate": {
+			{
+				RequestID: web, Matched: nil, StateIndependent: nil,
+				Diagnostics: []gate.Diagnostic{{Policy: ghost, Message: "x"}},
+			},
+		},
+		"an unknown gate that needs no state": {
+			{RequestID: web, Matched: nil, Diagnostics: nil, StateIndependent: []gate.PolicyID{ghost}},
+		},
+		"another request ID": {
+			{RequestID: "opentofu:acme/other", Matched: nil, Diagnostics: nil, StateIndependent: nil},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newSWEnv(t, swUnits{collections: nil, labels: nil}, answersError{answers})
+			e.putGate(t, newSWGate(atUnit, "a", "", gate.OutcomeDeny, "x").skippingErrors())
+
+			_, err := e.svc.GuardStateWrite(t.Context(), swWrite(t, "alice", "web", gate.OperationLock))
+			if !errors.Is(err, gate.ErrUnavailable) || errors.Is(err, gate.ErrNoAnswer) {
+				t.Fatalf("GuardStateWrite() = %v, want ErrUnavailable and not ErrNoAnswer", err)
+			}
+		})
+	}
+}
+
+// lateCheckError is an engine that fails the check of one gate only, with err.
+type lateCheckError struct {
+	gate gate.ID
+	err  error
+}
+
+func (e lateCheckError) Error() string { return "the check of a gate failed: " + e.err.Error() }
+
+func (e lateCheckError) Unwrap() error { return e.err }
+
+// refuse returns an error for a set that holds the gate, which has no check.
+func (e lateCheckError) refuse(set gate.PolicySet) error {
+	if slices.ContainsFunc(set.Policies, func(p gate.Policy) bool { return p.ID.ID == e.gate }) {
+		return errEngineDown
+	}
+
+	return nil
+}
+
+// answersError makes swEngine give answers and no error.
+type answersError struct{ answers []gate.Answer }
+
+func (answersError) Error() string { return "the engine gives fixed answers" }
+
+// TestEngineDoesNotAnswer has an engine that gives no answer. Only a gate with
+// onError fail then stops the write. The record shows each gate in error.
+func TestEngineDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+
+	skip := newSWGate(atUnit, "a", "", gate.OutcomeDeny, "x").skippingErrors()
+	fail := newSWGate(atUnit, "b", "", gate.OutcomeDeny, "x")
+
+	for name, tc := range map[string]struct {
+		gates   []swGate
+		wantErr error
+		result  gate.Result
+	}{
+		"skip":              {gates: []swGate{skip}, wantErr: nil, result: gate.ResultAllow},
+		"skip and evaluate": {gates: []swGate{skip, fail.inEvaluate()}, wantErr: nil, result: gate.ResultAllow},
+		"skip and fail":     {gates: []swGate{skip, fail}, wantErr: gate.ErrUnavailable, result: gate.ResultError},
+		"fail":              {gates: []swGate{fail}, wantErr: gate.ErrUnavailable, result: gate.ResultError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newSWEnv(t, swUnits{collections: nil, labels: nil}, noAnswer())
+			for _, g := range tc.gates {
+				e.putGate(t, g)
+			}
+
+			_, err := e.svc.GuardStateWrite(t.Context(), swWrite(t, "alice", "web", gate.OperationLock))
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("GuardStateWrite() = %v, want %v", err, tc.wantErr)
+			}
+
+			rec := e.newestRecord(t)
+			if rec.Result != tc.result || rec.Units[0].Result != tc.result || len(rec.Units[0].Gates) != len(tc.gates) {
+				t.Fatalf("record = %+v, want the result %s", rec, tc.result)
+			}
+
+			checkNoAnswer(t, rec.Units[0].Gates)
+		})
+	}
+}
+
+// checkNoAnswer checks that each gate shows the engine error, and that only
+// the gate a is skipped.
+func checkNoAnswer(t *testing.T, gates []gate.PolicyResult) {
+	t.Helper()
+
+	for i := range gates {
+		pr := &gates[i]
+		if !pr.Error || pr.Matched || !strings.Contains(pr.Diagnostic, "no answer") ||
+			pr.Skipped != (pr.Policy.ID == "a") {
+			t.Errorf("gate = %+v, want an error, and skipped only for the gate a", pr)
+		}
 	}
 }
 
@@ -1575,11 +1740,11 @@ func TestStateWriteEncryptionIsBoundToOpenTofu(t *testing.T) {
 func TestStateWriteEngineErrorFailsOnMissingState(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnitsOfTests(), errEngineDown)
+	e := newSWEnv(t, swUnitsOfTests(), noAnswer())
 	e.putGate(t, newSWGate(atUnit, "keep", "true", gate.OutcomeDeny, "keep").skippingErrors())
 	sc := &gate.StateChange{Current: "sv-current", Resources: 0, Removed: nil, Unavailable: "state read failed"}
-	if _, err := e.svc.GuardStateWrite(t.Context(), rollbackWrite(t, sc)); !errors.Is(err, gate.ErrUnavailable) {
-		t.Fatalf("engine error gave %v, want ErrUnavailable", err)
+	if _, err := e.svc.GuardStateWrite(t.Context(), rollbackWrite(t, sc)); !errors.Is(err, gate.ErrRuleFailed) {
+		t.Fatalf("engine error gave %v, want ErrRuleFailed", err)
 	}
 
 	pr := e.newestRecord(t).Units[0].Gates[0]

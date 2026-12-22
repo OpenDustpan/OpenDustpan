@@ -13,26 +13,27 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-// OutputSharingSettingsStore is a namespace store that also keeps the output
-// sharing setting of each namespace. The SQLite and the PostgreSQL stores
-// implement it. With such a store, the server serves the setting under
-// /api/dustpan/v1/namespaces/{namespace}/output-sharing.
-type OutputSharingSettingsStore interface {
-	// OutputSharingSettings returns the port of the setting.
-	OutputSharingSettings() outputshare.Settings
+// OutputSharingStore is a namespace store that also keeps the output sharing
+// rules and the output sharing setting of each namespace. The SQLite and the
+// PostgreSQL stores implement it. With such a store, the server serves the
+// setting under /api/dustpan/v1/namespaces/{namespace}/output-sharing, and a job
+// can read the outputs that a rule shares.
+type OutputSharingStore interface {
+	// OutputSharing returns the store of the rules and of the setting.
+	OutputSharing() outputshare.Store
 }
 
 // newOutputSharingService builds the service of the output sharing setting on
 // the namespace store when that store also keeps the setting. A custom store
 // without it gets no service, and the server serves no setting route.
 func newOutputSharingService(cfg *settings) (*outputsharesvc.Service, error) {
-	source, ok := cfg.namespaceStore.(OutputSharingSettingsStore)
+	source, ok := cfg.namespaceStore.(OutputSharingStore)
 	if !ok {
 		return nil, nil //nolint:nilnil // No setting service: the store keeps no setting.
 	}
 
 	svc, err := outputsharesvc.New(outputsharesvc.Config{
-		Settings:   source.OutputSharingSettings(),
+		Settings:   source.OutputSharing(),
 		Namespaces: cfg.namespaceStore,
 		Authorizer: cfg.authorizer,
 		Now:        cfg.now,
@@ -116,10 +117,10 @@ func newOutputSharingParts(cfg *settings, svc services) (*outputsharesvc.Service
 }
 
 // errTriggerReadPorts reports a trigger store without the ports that check the
-// current saver of a trigger job.
+// current grants for a trigger job.
 var errTriggerReadPorts = errors.New("a trigger store needs principal records and an authorizer to check output reads")
 
-// newTriggerReadCheck returns the saver check of output reads by trigger jobs
+// newTriggerReadCheck returns the grant check of output reads by trigger jobs
 // over the trigger store of cfg. A trigger store without principal records or
 // an authorizer is an error: it would start jobs whose output reads always
 // fail.
@@ -139,19 +140,15 @@ func newTriggerReadCheck(cfg *settings) (*trigger.OutputReadCheck, error) {
 // addJobReads gives all output adapters one denial budget per job. A custom
 // store without the rule or job ports can serve personal reads only.
 func (s *services) addJobReads(cfg *settings) error {
-	provider, ok := cfg.namespaceStore.(OutputSharingSettingsStore)
+	provider, ok := cfg.namespaceStore.(OutputSharingStore)
 	if !ok || cfg.jobStore == nil || cfg.inventoryReader == nil || s.collections == nil {
-		return nil
-	}
-	rules, ok := provider.OutputSharingSettings().(outputshare.Store)
-	if !ok {
 		return nil
 	}
 	reads, err := outputsharesvc.NewJobReads(
 		cfg.jobStore,
 		cfg.inventoryReader,
 		s.collections,
-		rules,
+		provider.OutputSharing(),
 		nil,
 	)
 	if err != nil {
@@ -164,7 +161,11 @@ func (s *services) addJobReads(cfg *settings) error {
 		if triggerErr != nil {
 			return triggerErr
 		}
-		reads = reads.WithTriggers(triggers)
+		records, hasRecords := cfg.namespaceStore.(principal.RecordStore)
+		if !hasRecords {
+			return errTriggerReadPorts
+		}
+		reads = reads.WithTriggers(triggers, records)
 	}
 	s.jobReads = reads
 	return nil

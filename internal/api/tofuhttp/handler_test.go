@@ -17,8 +17,10 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tofuhttp"
+	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -411,6 +413,7 @@ func newTestHandler(t *testing.T, units *fakeUnits) http.Handler {
 	t.Helper()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:    nil,
 		Authenticator:  tokenAuth{},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
@@ -892,6 +895,7 @@ func TestLockRefusalsAreAudited(t *testing.T) {
 	store := &recordingAudit{Store: nil, err: nil, entries: nil, mu: sync.Mutex{}}
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:   nil,
 		Authenticator: tokenAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
 		Workspaces: newFakeUnits(true), Namespaces: fakeNamespaces{}, Audit: store,
 		Gate: nil, OnAuditFailure: nil,
@@ -937,6 +941,7 @@ func TestOverrideRefusalsAreAudited(t *testing.T) {
 	units.writeErr = fmt.Errorf("%w: the forced-write switch is off", workspace.ErrOverrideRefused)
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:   nil,
 		Authenticator: tokenAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
 		Workspaces: units, Namespaces: fakeNamespaces{}, Audit: store,
 		Gate: nil, OnAuditFailure: nil,
@@ -999,6 +1004,12 @@ func TestRefusedUnlockedWriteIsAudited(t *testing.T) {
 			wantAction: string(identity.ActionUnitWriteUnlocked),
 		},
 		{
+			name:       "manual lock",
+			err:        fmt.Errorf("%w: %w", workspace.ErrLocked, manuallock.ErrLocked),
+			wantStatus: http.StatusLocked,
+			wantAction: string(identity.ActionUnitWriteUnlocked),
+		},
+		{
 			name: "forced",
 			err: workspace.NewOverrideRefusedError(
 				workspace.OverrideForced, "write refused: the forced-write switch is off",
@@ -1017,6 +1028,7 @@ func TestRefusedUnlockedWriteIsAudited(t *testing.T) {
 			units.writeErr = tc.err
 
 			h, err := tofuhttp.NewHandler(tofuhttp.Config{
+				AddressGate:   nil,
 				Authenticator: tokenAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
 				Workspaces: units, Namespaces: fakeNamespaces{}, Audit: store,
 				Gate: nil, OnAuditFailure: nil,
@@ -1045,6 +1057,44 @@ func TestRefusedUnlockedWriteIsAudited(t *testing.T) {
 				t.Fatalf("entry = %+v, want denied override entry with action %s", e, tc.wantAction)
 			}
 		})
+	}
+}
+
+// TestManualLockRefusalIsNotHidden proves that a write that a manual lock
+// stopped has a denied entry of its own, also just after a refusal of the
+// unlocked-write switch for the same person.
+func TestManualLockRefusalIsNotHidden(t *testing.T) {
+	t.Parallel()
+
+	store := &recordingAudit{Store: nil, err: nil, entries: nil, mu: sync.Mutex{}}
+	units := newFakeUnits(true)
+
+	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		Authenticator: tokenAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
+		Workspaces: units, Namespaces: fakeNamespaces{}, Audit: store, Gate: nil, OnAuditFailure: nil,
+		DenialLimiter: denylimit.New(denylimit.Config{
+			Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: nil,
+		}),
+		StateGuard: stategate.Off("the test keeps no gates"), Placer: testPlacer(),
+		AddressGate: nil,
+	})
+	if err != nil {
+		t.Fatalf("new handler: %v", err)
+	}
+
+	for _, refusal := range []error{
+		workspace.NewOverrideRefusedError(workspace.OverrideUnlocked, "the unlocked-write switch is off"),
+		fmt.Errorf("%w: %w", workspace.ErrLocked, manuallock.ErrLocked),
+	} {
+		units.writeErr = refusal
+		do(h, http.MethodPost, unitPath, `{"version":4}`, bearer(userToken))
+	}
+
+	store.mu.Lock()
+	defer store.mu.Unlock()
+
+	if len(store.entries) != 2 || !strings.Contains(store.entries[1].Reason, "manual lock") {
+		t.Fatalf("entries = %+v, want one for the switch and one for the manual lock", store.entries)
 	}
 }
 

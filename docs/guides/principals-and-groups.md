@@ -131,7 +131,7 @@ the sweep of expired tokens. Each one has the kind `service` and the source
 `GET /api/server/principals?kind=service&source=builtin`. To see what one of
 them may do, send `GET /api/dustpan/v1/access-review?subject=principal:<id>` with
 the `id` of the principal. Each row has a role, an object, the creator and a
-time. A created namespace gives a grant to each of the six housekeeping
+time. A created namespace gives a grant to each of the seven housekeeping
 principals that act inside a namespace. A role on the installation holds no
 action inside a namespace. So `housekeeping:agent-reaper` holds two roles:
 `housekeeping-agent-reveal-sweep` on the installation and
@@ -148,7 +148,7 @@ grant to a housekeeping principal of a role that its purpose does not hold gets
 Only the roles in this guide are roles of a purpose. To see them, send
 `GET /api/dustpan/v1/access-review?subject=principal:<id>`.
 
-The server creates 13 housekeeping principals at install time. It gives each
+The server creates 14 housekeeping principals at install time. It gives each
 of the following eight principals one grant on `@server`:
 
 - `housekeeping:agent-reaper`
@@ -165,6 +165,12 @@ each namespace. It purges each deleted profile whose recovery window ended,
 with the action `profile:purge`. A revoke of its grant on a namespace stops
 the purge of the profiles of that namespace, and each run then writes an
 audit entry with the outcome `denied`.
+
+`housekeeping:write-back-cleanup` holds the role
+`housekeeping-write-back-cleanup` in each namespace, with the action
+`job:clean-up`. When a write-back job ends without success, it closes the review
+request of the job and deletes its branch. When you revoke its grant, the review
+request and the branch stay. The job then says so in the field `cleanup`.
 
 `housekeeping:history-retention` holds a grant in each namespace, but the
 server does not run the retention of history yet. The end of a retention
@@ -280,11 +286,13 @@ the same name, without regard to case, gets `409` with the code
 | `GET /api/server/groups/{id}` | `server:read-principals` | `200` |
 | `PATCH /api/server/groups/{id}` | `server:manage-groups` | `200`. The body holds `name`, `description`, `closedToIdentityProvider`, or a combination of them. |
 | `DELETE /api/server/groups/{id}` | `server:manage-groups`, with a fresh sign-in | `204` |
+| `PUT /api/server/groups/{id}/trust` | `server:manage-sign-in`, with a fresh sign-in | `204`. See [Trust the identity provider for a group](group-trust-identity-provider.md). |
+| `DELETE /api/server/groups/{id}/trust` | `server:manage-sign-in`, with a fresh sign-in | `204` |
 | `GET /api/server/principals/{id}/groups` | `server:read-principals` | `200`, the groups of a principal |
 
 A group has `id` (with the prefix `grp-`), `name`, `description`, `source`,
 `createdAt`, `updatedAt`, `memberCount`, `closedToIdentityProvider`,
-`protected` and `protectedBy`.
+`protected`, `protectedBy` and `identityProviderTrust`.
 
 `protected` is `true` when the group holds a sensitive action on the
 installation or on a principal of the installation through its own grants. A
@@ -370,7 +378,9 @@ The membership function of the server refuses an add by the identity provider
 to a protected group. If it cannot check the group, it treats the group as
 protected. A sign-in applies the group claims of the identity provider with
 this function. A claim for a protected group adds no membership. The server
-writes an audit entry with the action `group-claim:refuse-member` for it.
+writes an audit entry with the action `group-claim:refuse-member` for it. To
+let the identity provider add members to one protected group, see
+[Trust the identity provider for a group](group-trust-identity-provider.md).
 
 When the group claims of a person no longer name a protected group, the
 server suspends the membership in that group. It does not end it. The person
@@ -439,7 +449,8 @@ A call that names the current value again is not an error.
 The membership function of the server refuses an add by the identity provider
 to a closed group. A sign-in applies the group claims with this function. A
 claim for a closed group adds no membership. The server writes an audit entry
-with the action `group-claim:refuse-member` for it.
+with the action `group-claim:refuse-member` for it. A closed group stays closed
+when it is also trusted from the identity provider.
 
 ## Manage group members
 

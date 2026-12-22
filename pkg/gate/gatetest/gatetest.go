@@ -789,6 +789,16 @@ func recordCases(fx *fixtures) []StoreCase {
 			Checks:   "Put and Get keep each field: the fact document of each unit, the path set versions, each policy result, the requirements with carried signatures, the fixed controls and the result.",
 		},
 		{
+			Name:     "record-without-facts",
+			Port:     PortRecords,
+			Method:   gate.Records.Put,
+			Kinds:    nil,
+			Scopes:   []gate.Scope{fx.acme, fx.webProd},
+			Policies: nil,
+			Want:     nil,
+			Checks:   "A record of a unit with a cause, no fact document and no gate comes back from Get as it was stored, and its JSON form has no facts.",
+		},
+		{
 			Name: "record-other-namespace-not-found", Port: PortRecords, Method: gate.Records.Get, Kinds: nil,
 			Scopes: []gate.Scope{fx.acme, fx.globex}, Policies: nil, Want: gate.ErrNotFound,
 			Checks: "Get of a record of acme with the namespace globex returns ErrNotFound.",
@@ -1058,7 +1068,15 @@ func engineEvaluateCases(fx *fixtures) []EngineCase {
 			Scopes:   []gate.Scope{fx.acme},
 			Policies: []gate.PolicyID{pid(fx.acme, "cost-cap"), pid(fx.acme, "unknown")},
 			Want:     gate.ErrUnavailable,
-			Checks:   "For the external adapter: an answer that does not authenticate, that does not echo the request ID or the set version, or that names acme/unknown, which is not in the set, returns ErrUnavailable.",
+			Checks:   "For the external adapter: an answer that does not authenticate, that does not echo the request ID or the set version, or that names acme/unknown, which is not in the set, returns ErrUnavailable and not ErrNoAnswer, also when a retry then gets no answer.",
+		},
+		{
+			Name:     "external-no-answer",
+			Method:   gate.Engine.Evaluate,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "cost-cap")},
+			Want:     gate.ErrNoAnswer,
+			Checks:   "For the external adapter: a refused connection, a timeout and a connection that closes before the answer return ErrNoAnswer.",
 		},
 	}
 }

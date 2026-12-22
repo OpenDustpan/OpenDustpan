@@ -691,6 +691,11 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 		return job.Job{}, false, err
 	}
 
+	t := transition{from: "", next: &stored, at: now, by: actorOf(e)}
+	if err := appendNotice(ctx, tx, t); err != nil {
+		return job.Job{}, false, err
+	}
+
 	return stored, true, tx.AppendAudit(ctx, e)
 }
 
@@ -1019,7 +1024,8 @@ func insert(ctx context.Context, tx Tx, j *job.Job) error {
 }
 
 // update replaces the row of version prev with j. It never sets or changes
-// the idempotency key of the row.
+// the idempotency key of the row. A write that changes the state of the job
+// calls updateAndNotify, so that the change has its notification.
 func update(ctx context.Context, tx CloseTx, j *job.Job, prev int64) error {
 	r, err := rowOf(j)
 	if err != nil {
@@ -1088,12 +1094,32 @@ func rowOf(j *job.Job) (Row, error) {
 // names another namespace or another unit than the row.
 func jobOf(r *Row) (job.Job, error) {
 	j := job.Job{
-		ID: r.ID, NamespaceID: r.NamespaceID, Spec: emptySpec(), State: r.State, Wait: r.Wait, Reason: "",
-		Phases: nil, Current: r.Phase, StartedBy: "", Source: "", Agent: "", AgentMode: "", BreakGlass: nil,
-		Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: r.Key,
-		RequestHash: "", Version: r.Version, CreatedAt: time.UnixMilli(r.CreatedMs).UTC(),
-		UpdatedAt: time.UnixMilli(r.UpdatedMs).UTC(), StateChangedAt: time.UnixMilli(r.StateChangedMs).UTC(),
-		StartedByID: "",
+		ID:             r.ID,
+		NamespaceID:    r.NamespaceID,
+		Spec:           emptySpec(),
+		State:          r.State,
+		Wait:           r.Wait,
+		Reason:         "",
+		Phases:         nil,
+		Current:        r.Phase,
+		StartedBy:      "",
+		Source:         "",
+		Agent:          "",
+		AgentMode:      "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Delivery:       nil,
+		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
+		Verification:   job.VerificationNone,
+		IdempotencyKey: r.Key,
+		RequestHash:    "",
+		Version:        r.Version,
+		CreatedAt:      time.UnixMilli(r.CreatedMs).UTC(),
+		UpdatedAt:      time.UnixMilli(r.UpdatedMs).UTC(),
+		StateChangedAt: time.UnixMilli(r.StateChangedMs).UTC(),
+		StartedByID:    "",
 	}
 
 	if err := decodeBody(r.Body, &j); err != nil {
@@ -1201,6 +1227,8 @@ func noJob() job.Job {
 		Trigger:        nil,
 		Delivery:       nil,
 		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
 		Verification:   job.VerificationNone,
 		IdempotencyKey: "",
 		RequestHash:    "",

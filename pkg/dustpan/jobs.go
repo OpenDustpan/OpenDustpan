@@ -3,10 +3,14 @@ package dustpan
 import (
 	"fmt"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/plansummary"
+	"opendustpan.org/opendustpan/internal/pulumiplan"
+	"opendustpan.org/opendustpan/internal/tofuplan"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -87,6 +91,7 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 		Jobs:        cfg.jobStore,
 		Units:       cfg.inventoryReader,
 		Artifacts:   artifacts,
+		PlanReaders: []plansummary.PlanReader{tofuplan.SummaryReader{}, pulumiplan.SummaryReader{}},
 		Logs: &jobsapi.LogOptions{
 			Poll: 0, MaxLife: 0, WriteTimeout: 0, PerPrincipal: 0, Total: 0,
 			Stopping: cfg.streamStop.isStopping,
@@ -222,6 +227,21 @@ func (w *statusWriter) SetWriteDeadline(t time.Time) error {
 
 	return nil
 }
+
+// pollStop tells the waiting polls of the runner protocol that the HTTP server
+// shuts down. It comes after the drain, not at its start: a runner polls again
+// at once after an answer, and this instance still serves in the drain.
+type pollStop struct {
+	once sync.Once
+	ch   chan struct{}
+}
+
+func newPollStop() *pollStop {
+	return &pollStop{once: sync.Once{}, ch: make(chan struct{})}
+}
+
+// stop sets the signal. A second call does nothing.
+func (p *pollStop) stop() { p.once.Do(func() { close(p.ch) }) }
 
 // streamStop tells the log streams of the jobs API that the process stops.
 type streamStop struct{ stopped atomic.Bool }

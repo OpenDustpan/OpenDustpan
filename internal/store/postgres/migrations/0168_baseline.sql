@@ -655,6 +655,22 @@ CREATE TABLE agent_egress_allowlist_rules (
     http  integer NOT NULL DEFAULT 0
 );
 
+-- Usage survives a restore that discards probe state.
+CREATE TABLE agent_probe_usage (
+    probe_id            TEXT NOT NULL,
+    check_name          TEXT NOT NULL CHECK (check_name IN ('auth', 'tools', 'tool-result', 'reasoning', 'cache')),
+    attempt             BIGINT NOT NULL CHECK (attempt = 1 OR (attempt = 2 AND check_name IN ('tools', 'cache'))),
+    origin              TEXT NOT NULL CHECK (origin = 'probe'),
+    model               TEXT NOT NULL CHECK (length(model) BETWEEN 1 AND 1024),
+    provider_request_id TEXT NOT NULL CHECK (length(provider_request_id) <= 128),
+    input_tokens        BIGINT NOT NULL CHECK (input_tokens BETWEEN 0 AND 329406144173384850),
+    output_tokens       BIGINT NOT NULL CHECK (output_tokens BETWEEN 0 AND 329406144173384850),
+    cache_read_tokens   BIGINT NOT NULL CHECK (cache_read_tokens BETWEEN 0 AND 329406144173384850),
+    cache_write_tokens  BIGINT NOT NULL CHECK (cache_write_tokens BETWEEN 0 AND 329406144173384850),
+    recorded_at_ms      BIGINT NOT NULL CHECK (recorded_at_ms > 0),
+    PRIMARY KEY (probe_id, check_name, attempt)
+);
+
 CREATE TABLE agent_probes (
     probe_id      TEXT NOT NULL PRIMARY KEY,
     started_at_ms BIGINT NOT NULL CHECK (started_at_ms > 0),
@@ -1175,6 +1191,14 @@ CREATE TABLE oidc_providers (
     created_at_ms bigint NOT NULL
 );
 
+CREATE TABLE output_sharing_rule_outputs (
+    namespace text NOT NULL,
+    rule_id text NOT NULL,
+    name text NOT NULL,
+    secret boolean NOT NULL,
+    CONSTRAINT output_sharing_rule_outputs_name_check CHECK (((octet_length(name) >= 1) AND (octet_length(name) <= 256)))
+);
+
 CREATE TABLE output_sharing_rules (
     namespace text NOT NULL,
     id text NOT NULL,
@@ -1185,13 +1209,16 @@ CREATE TABLE output_sharing_rules (
     consumer_id text DEFAULT ''::text NOT NULL,
     created_by text NOT NULL,
     created_at_ms bigint NOT NULL,
+    shares_each_plain boolean NOT NULL,
+    version bigint NOT NULL,
     CONSTRAINT output_sharing_rules_namespace_check CHECK ((consumer_namespace = namespace)),
     CONSTRAINT output_sharing_rules_consumer_check CHECK ((((consumer_kind = 'namespace'::text) AND (consumer_id = ''::text)) OR ((consumer_kind = ANY (ARRAY['unit'::text, 'collection'::text])) AND (consumer_id <> ''::text)))),
     CONSTRAINT output_sharing_rules_created_at_ms_check CHECK ((created_at_ms >= 0)),
     CONSTRAINT output_sharing_rules_created_by_check CHECK ((created_by <> ''::text)),
     CONSTRAINT output_sharing_rules_id_check CHECK (((length(id) >= 1) AND (length(id) <= 64) AND (id ~ '^[a-z0-9_-]+$'::text))),
     CONSTRAINT output_sharing_rules_producer_check CHECK (((producer_kind = 'namespace'::text) = (producer_id = ''::text))),
-    CONSTRAINT output_sharing_rules_producer_kind_check CHECK ((producer_kind = ANY (ARRAY['unit'::text, 'collection'::text, 'namespace'::text])))
+    CONSTRAINT output_sharing_rules_producer_kind_check CHECK ((producer_kind = ANY (ARRAY['unit'::text, 'collection'::text, 'namespace'::text]))),
+    CONSTRAINT output_sharing_rules_version_check CHECK ((version >= 1))
 );
 
 CREATE TABLE passkey_challenges (
@@ -1270,7 +1297,10 @@ CREATE TABLE principal_groups (
     created_at_ms bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
     deleted_at_ms bigint,
-    closed_to_identity_provider boolean DEFAULT false NOT NULL
+    closed_to_identity_provider boolean DEFAULT false NOT NULL,
+    trusted_by text DEFAULT ''::text NOT NULL,
+    trusted_at_ms bigint,
+    CONSTRAINT principal_groups_trust_check CHECK (((trusted_at_ms IS NULL) = (trusted_by = ''::text)))
 );
 
 CREATE TABLE principal_session_generations (
@@ -2149,7 +2179,8 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-profile-purge', 'housekeeping:profile-purge', 'housekeeping:profile-purge', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'service', 'builtin', 0, 0),
-    ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0);
+    ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-write-back-cleanup', 'housekeeping:write-back-cleanup', 'housekeeping:write-back-cleanup', 'service', 'builtin', 0, 0);
 
 ALTER TABLE ONLY access_token_policy
     ADD CONSTRAINT access_token_policy_pkey PRIMARY KEY (id);
@@ -2454,6 +2485,9 @@ ALTER TABLE ONLY object_context
 ALTER TABLE ONLY oidc_providers
     ADD CONSTRAINT oidc_providers_pkey PRIMARY KEY (provider_id);
 
+ALTER TABLE ONLY output_sharing_rule_outputs
+    ADD CONSTRAINT output_sharing_rule_outputs_pkey PRIMARY KEY (namespace, rule_id, name);
+
 ALTER TABLE ONLY output_sharing_rules
     ADD CONSTRAINT output_sharing_rules_pkey PRIMARY KEY (namespace, id);
 
@@ -2702,6 +2736,8 @@ CREATE INDEX access_tokens_principal ON access_tokens USING btree (principal_id,
 
 CREATE INDEX agent_sponsor_sponsor ON agent_sponsor USING btree (sponsor_id);
 
+CREATE INDEX audit_entries_ns_object ON audit_entries USING btree (namespace, object_id, sequence DESC);
+
 CREATE INDEX audit_entries_ns_time ON audit_entries USING btree (namespace, at_ms DESC, sequence DESC);
 
 CREATE INDEX blob_purges_age ON blob_purges USING btree (purged_at_ms, tool COLLATE "C", unit_id COLLATE "C");
@@ -2818,7 +2854,7 @@ CREATE UNIQUE INDEX jobs_list ON jobs USING btree (namespace_id, seq);
 
 CREATE UNIQUE INDEX jobs_one_change ON jobs USING btree (unit_id) WHERE (current_changes AND (state = ANY (ARRAY['dispatched'::text, 'running'::text, 'canceling'::text])));
 
-CREATE INDEX jobs_open ON jobs USING btree (namespace_id, state) WHERE (state <> ALL (ARRAY['succeeded'::text, 'failed'::text, 'canceled'::text, 'rejected'::text, 'expired'::text]));
+CREATE INDEX jobs_open ON jobs USING btree (namespace_id, state) WHERE (state <> ALL (ARRAY['succeeded'::text, 'failed'::text, 'canceled'::text, 'rejected'::text, 'expired'::text, 'blocked'::text]));
 
 CREATE INDEX jobs_unit ON jobs USING btree (unit_id, seq);
 
@@ -3089,6 +3125,9 @@ ALTER TABLE ONLY object_context_owners
 
 ALTER TABLE ONLY passkeys
     ADD CONSTRAINT passkeys_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY output_sharing_rule_outputs
+    ADD CONSTRAINT output_sharing_rule_outputs_rule_fkey FOREIGN KEY (namespace, rule_id) REFERENCES output_sharing_rules(namespace, id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY output_sharing_rules
     ADD CONSTRAINT output_sharing_rules_namespace_fkey FOREIGN KEY (namespace) REFERENCES namespaces(name);

@@ -1777,7 +1777,7 @@ const countOpenJobsOfNamespace = `-- name: CountOpenJobsOfNamespace :one
 SELECT COUNT(*) FROM jobs AS j
 JOIN namespaces AS n ON n.id = j.namespace_id
 WHERE n.name = ?1
-  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
 `
 
 func (q *Queries) CountOpenJobsOfNamespace(ctx context.Context, namespace string) (int64, error) {
@@ -1791,7 +1791,7 @@ const countOpenJobsOfUnit = `-- name: CountOpenJobsOfUnit :one
 SELECT COUNT(*) FROM jobs AS j
 JOIN namespaces AS n ON n.id = j.namespace_id
 WHERE n.name = ?1 AND j.unit_id = ?2
-  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
 `
 
 type CountOpenJobsOfUnitParams struct {
@@ -4954,6 +4954,22 @@ func (q *Queries) DeleteOutputSharingRule(ctx context.Context, arg DeleteOutputS
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const deleteOutputSharingRuleOutputs = `-- name: DeleteOutputSharingRuleOutputs :exec
+DELETE FROM output_sharing_rule_outputs
+WHERE namespace = ?1 AND rule_id = ?2
+`
+
+type DeleteOutputSharingRuleOutputsParams struct {
+	Namespace string
+	RuleID    string
+}
+
+// Removes each output that the rule names, before a new selection.
+func (q *Queries) DeleteOutputSharingRuleOutputs(ctx context.Context, arg DeleteOutputSharingRuleOutputsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteOutputSharingRuleOutputs, arg.Namespace, arg.RuleID)
+	return err
 }
 
 const deleteOutputSharingRulesOfCollection = `-- name: DeleteOutputSharingRulesOfCollection :many
@@ -8700,6 +8716,30 @@ func (q *Queries) GetGroup(ctx context.Context, id string) (GetGroupRow, error) 
 	return i, err
 }
 
+const getGroupClaimState = `-- name: GetGroupClaimState :one
+SELECT source, closed_to_identity_provider, trusted_by, trusted_at_ms
+FROM principal_groups WHERE id = ? AND deleted_at_ms IS NULL
+`
+
+type GetGroupClaimStateRow struct {
+	Source                   string
+	ClosedToIdentityProvider bool
+	TrustedBy                string
+	TrustedAtMs              sql.NullInt64
+}
+
+func (q *Queries) GetGroupClaimState(ctx context.Context, id string) (GetGroupClaimStateRow, error) {
+	row := q.db.QueryRowContext(ctx, getGroupClaimState, id)
+	var i GetGroupClaimStateRow
+	err := row.Scan(
+		&i.Source,
+		&i.ClosedToIdentityProvider,
+		&i.TrustedBy,
+		&i.TrustedAtMs,
+	)
+	return i, err
+}
+
 const getIdempotencyRecord = `-- name: GetIdempotencyRecord :one
 SELECT fingerprint, token, status, headers, body, created_at_ms
 FROM idempotency_records
@@ -8926,7 +8966,7 @@ LEFT JOIN (
       AND op.claim_expires_at_ms > CAST(strftime('%s', 'now') AS INTEGER) * 1000
           + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER)
     WHERE j.unit_id = ?1
-      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
       AND j.state IN ('queued', 'awaiting-approval', 'running')
     GROUP BY j.namespace_id, j.unit_id
     -- Defense in depth: the join binds the job group to the namespace of its
@@ -10424,7 +10464,12 @@ func (q *Queries) GetOIDCProviderIssuer(ctx context.Context, providerID string) 
 
 const getOutputSharingRule = `-- name: GetOutputSharingRule :one
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
-    r.created_by, r.created_at_ms,
+    r.created_by, r.created_at_ms, r.shares_each_plain, r.version,
+    CAST(COALESCE((
+        SELECT group_concat(CASE o.secret WHEN 1 THEN 's' WHEN 0 THEN 'p' ELSE 'x' END || hex(o.name), ',')
+        FROM output_sharing_rule_outputs AS o
+        WHERE o.namespace = r.namespace AND o.rule_id = r.id
+    ), '') AS TEXT) AS outputs,
     CAST(COALESCE(pu.tool, '') AS TEXT) AS producer_unit_tool,
     CAST(COALESCE(pu.name, '') AS TEXT) AS producer_unit_name,
     CAST(COALESCE(pc.name, '') AS TEXT) AS producer_collection_name
@@ -10453,6 +10498,9 @@ type GetOutputSharingRuleRow struct {
 	ConsumerID             string
 	CreatedBy              string
 	CreatedAtMs            int64
+	SharesEachPlain        int64
+	Version                int64
+	Outputs                string
 	ProducerUnitTool       string
 	ProducerUnitName       string
 	ProducerCollectionName string
@@ -10460,6 +10508,9 @@ type GetOutputSharingRuleRow struct {
 
 // One rule by ID, when its producer is the producer of the call. The producer
 // names are the names that its stable ID has now.
+// Each output of the rule is p (plain) or s (secret) and the bytes of its name
+// in hexadecimal, with a comma between two outputs. A secret mark that is not
+// 0 or 1 gives x, and the store then leaves out the rule.
 func (q *Queries) GetOutputSharingRule(ctx context.Context, arg GetOutputSharingRuleParams) (GetOutputSharingRuleRow, error) {
 	row := q.db.QueryRowContext(ctx, getOutputSharingRule,
 		arg.Namespace,
@@ -10477,6 +10528,9 @@ func (q *Queries) GetOutputSharingRule(ctx context.Context, arg GetOutputSharing
 		&i.ConsumerID,
 		&i.CreatedBy,
 		&i.CreatedAtMs,
+		&i.SharesEachPlain,
+		&i.Version,
+		&i.Outputs,
 		&i.ProducerUnitTool,
 		&i.ProducerUnitName,
 		&i.ProducerCollectionName,
@@ -13779,6 +13833,17 @@ func (q *Queries) GroupSource(ctx context.Context, id string) (string, error) {
 	return source, err
 }
 
+const hasAgentProbeUsage = `-- name: HasAgentProbeUsage :one
+SELECT EXISTS (SELECT 1 FROM agent_probe_usage WHERE probe_id = ?)
+`
+
+func (q *Queries) HasAgentProbeUsage(ctx context.Context, probeID string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasAgentProbeUsage, probeID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const highestUpdateVersion = `-- name: HighestUpdateVersion :one
 SELECT CAST(COALESCE(MAX(version), 0) AS INTEGER)
 FROM updates
@@ -13848,6 +13913,43 @@ func (q *Queries) InsertAgentProbe(ctx context.Context, arg InsertAgentProbePara
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const insertAgentProbeUsage = `-- name: InsertAgentProbeUsage :exec
+INSERT INTO agent_probe_usage (
+    probe_id, check_name, attempt, origin, model, provider_request_id,
+    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, recorded_at_ms
+) VALUES (?, ?, ?, 'probe', ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (probe_id, check_name, attempt) DO NOTHING
+`
+
+type InsertAgentProbeUsageParams struct {
+	ProbeID           string
+	CheckName         string
+	Attempt           int64
+	Model             string
+	ProviderRequestID string
+	InputTokens       int64
+	OutputTokens      int64
+	CacheReadTokens   int64
+	CacheWriteTokens  int64
+	RecordedAtMs      int64
+}
+
+func (q *Queries) InsertAgentProbeUsage(ctx context.Context, arg InsertAgentProbeUsageParams) error {
+	_, err := q.db.ExecContext(ctx, insertAgentProbeUsage,
+		arg.ProbeID,
+		arg.CheckName,
+		arg.Attempt,
+		arg.Model,
+		arg.ProviderRequestID,
+		arg.InputTokens,
+		arg.OutputTokens,
+		arg.CacheReadTokens,
+		arg.CacheWriteTokens,
+		arg.RecordedAtMs,
+	)
+	return err
 }
 
 const insertAgentSecretRef = `-- name: InsertAgentSecretRef :exec
@@ -15643,10 +15745,11 @@ func (q *Queries) InsertObjectOwner(ctx context.Context, arg InsertObjectOwnerPa
 const insertOutputSharingRule = `-- name: InsertOutputSharingRule :execrows
 INSERT INTO output_sharing_rules (
     namespace, id, producer_kind, producer_id, consumer_kind, consumer_namespace, consumer_id,
-    created_by, created_at_ms
+    created_by, created_at_ms, shares_each_plain, version
 ) VALUES (
     ?1, ?2, ?3, ?4, ?5,
-    ?6, ?7, ?8, ?9
+    ?6, ?7, ?8, ?9,
+    ?10, 1
 )
 ON CONFLICT DO NOTHING
 `
@@ -15661,6 +15764,7 @@ type InsertOutputSharingRuleParams struct {
 	ConsumerID        string
 	CreatedBy         string
 	CreatedAtMs       int64
+	SharesEachPlain   int64
 }
 
 // The caller checks the fence, the limit and the objects in the same
@@ -15676,11 +15780,34 @@ func (q *Queries) InsertOutputSharingRule(ctx context.Context, arg InsertOutputS
 		arg.ConsumerID,
 		arg.CreatedBy,
 		arg.CreatedAtMs,
+		arg.SharesEachPlain,
 	)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const insertOutputSharingRuleOutput = `-- name: InsertOutputSharingRuleOutput :exec
+INSERT INTO output_sharing_rule_outputs (namespace, rule_id, name, secret)
+VALUES (?1, ?2, ?3, ?4)
+`
+
+type InsertOutputSharingRuleOutputParams struct {
+	Namespace string
+	RuleID    string
+	Name      string
+	Secret    int64
+}
+
+func (q *Queries) InsertOutputSharingRuleOutput(ctx context.Context, arg InsertOutputSharingRuleOutputParams) error {
+	_, err := q.db.ExecContext(ctx, insertOutputSharingRuleOutput,
+		arg.Namespace,
+		arg.RuleID,
+		arg.Name,
+		arg.Secret,
+	)
+	return err
 }
 
 const insertProfile = `-- name: InsertProfile :exec
@@ -17895,6 +18022,87 @@ func (q *Queries) ListAuditEntriesBefore(ctx context.Context, arg ListAuditEntri
 	return items, nil
 }
 
+const listAuditEntriesOfObjectBefore = `-- name: ListAuditEntriesOfObjectBefore :many
+SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
+       at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
+       fence_version, reason, principal_kind, job_id
+FROM audit_entries
+WHERE namespace = ? AND object_id = ? AND sequence < ?
+ORDER BY sequence DESC
+LIMIT ?
+`
+
+type ListAuditEntriesOfObjectBeforeParams struct {
+	Namespace string
+	ObjectID  string
+	Sequence  int64
+	Limit     int64
+}
+
+// One page of the entries of one object of a namespace below a sequence,
+// newest first. It reads the index audit_entries_ns_object, so a page reads no
+// entry of another object.
+func (q *Queries) ListAuditEntriesOfObjectBefore(ctx context.Context, arg ListAuditEntriesOfObjectBeforeParams) ([]AuditEntry, error) {
+	rows, err := q.db.QueryContext(ctx, listAuditEntriesOfObjectBefore,
+		arg.Namespace,
+		arg.ObjectID,
+		arg.Sequence,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditEntry
+	for rows.Next() {
+		var i AuditEntry
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.Sequence,
+			&i.Subject,
+			&i.IdpSubject,
+			&i.TokenID,
+			&i.Action,
+			&i.Object,
+			&i.Version,
+			&i.ValuePath,
+			&i.AtMs,
+			&i.SourceIp,
+			&i.UserAgent,
+			&i.Channel,
+			&i.AgentRun,
+			&i.AgentSession,
+			&i.ArgsDigest,
+			&i.BreakGlass,
+			&i.DelegationID,
+			&i.SecretStage,
+			&i.Tool,
+			&i.Kind,
+			&i.Outcome,
+			&i.RequestID,
+			&i.PrevHash,
+			&i.Hash,
+			&i.ValueCount,
+			&i.Changes,
+			&i.ObjectID,
+			&i.FenceVersion,
+			&i.Reason,
+			&i.PrincipalKind,
+			&i.JobID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAwaitingJobsOfUnit = `-- name: ListAwaitingJobsOfUnit :many
 SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
        j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms,
@@ -19827,6 +20035,50 @@ func (q *Queries) ListGroupMembers(ctx context.Context, arg ListGroupMembersPara
 	return items, nil
 }
 
+const listGroupTrusts = `-- name: ListGroupTrusts :many
+SELECT id, trusted_by, trusted_at_ms FROM principal_groups
+WHERE id IN (/*SLICE:ids*/?) AND deleted_at_ms IS NULL AND trusted_at_ms IS NOT NULL
+`
+
+type ListGroupTrustsRow struct {
+	ID          string
+	TrustedBy   string
+	TrustedAtMs sql.NullInt64
+}
+
+func (q *Queries) ListGroupTrusts(ctx context.Context, ids []string) ([]ListGroupTrustsRow, error) {
+	query := listGroupTrusts
+	var queryParams []interface{}
+	if len(ids) > 0 {
+		for _, v := range ids {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(ids))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListGroupTrustsRow
+	for rows.Next() {
+		var i ListGroupTrustsRow
+		if err := rows.Scan(&i.ID, &i.TrustedBy, &i.TrustedAtMs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGroups = `-- name: ListGroups :many
 SELECT g.id, g.name, g.description, g.source, g.created_at_ms, g.updated_at_ms, g.closed_to_identity_provider,
   (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS member_count
@@ -20272,7 +20524,7 @@ LEFT JOIN (
     -- of its unit, and the adapter refuses a job group of another namespace.
     -- This filter stays so that a change of the join cannot skip it.
     WHERE j.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
-      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
       AND j.state IN ('queued', 'awaiting-approval', 'running')
     GROUP BY j.namespace_id, j.unit_id
     -- Defense in depth: the join binds the job group to the namespace of its
@@ -22214,7 +22466,7 @@ FROM jobs AS j
 JOIN namespaces AS n ON n.id = j.namespace_id
 LEFT JOIN durable_operations AS d ON d.id = j.current_operation
 WHERE j.state IN ('dispatched', 'running', 'canceling')
-  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
   AND (d.id IS NULL OR d.state IN ('succeeded', 'failed', 'canceled'))
 ORDER BY j.seq
 LIMIT ?1
@@ -22285,7 +22537,12 @@ func (q *Queries) ListOrphanJobs(ctx context.Context, maxRows int64) ([]ListOrph
 
 const listOutputSharingRulesOfProducer = `-- name: ListOutputSharingRulesOfProducer :many
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
-    r.created_by, r.created_at_ms,
+    r.created_by, r.created_at_ms, r.shares_each_plain, r.version,
+    CAST(COALESCE((
+        SELECT group_concat(CASE o.secret WHEN 1 THEN 's' WHEN 0 THEN 'p' ELSE 'x' END || hex(o.name), ',')
+        FROM output_sharing_rule_outputs AS o
+        WHERE o.namespace = r.namespace AND o.rule_id = r.id
+    ), '') AS TEXT) AS outputs,
     CAST(COALESCE(pu.tool, '') AS TEXT) AS producer_unit_tool,
     CAST(COALESCE(pu.name, '') AS TEXT) AS producer_unit_name,
     CAST(COALESCE(pc.name, '') AS TEXT) AS producer_collection_name
@@ -22314,6 +22571,9 @@ type ListOutputSharingRulesOfProducerRow struct {
 	ConsumerID             string
 	CreatedBy              string
 	CreatedAtMs            int64
+	SharesEachPlain        int64
+	Version                int64
+	Outputs                string
 	ProducerUnitTool       string
 	ProducerUnitName       string
 	ProducerCollectionName string
@@ -22338,6 +22598,9 @@ func (q *Queries) ListOutputSharingRulesOfProducer(ctx context.Context, arg List
 			&i.ConsumerID,
 			&i.CreatedBy,
 			&i.CreatedAtMs,
+			&i.SharesEachPlain,
+			&i.Version,
+			&i.Outputs,
 			&i.ProducerUnitTool,
 			&i.ProducerUnitName,
 			&i.ProducerCollectionName,
@@ -22357,7 +22620,12 @@ func (q *Queries) ListOutputSharingRulesOfProducer(ctx context.Context, arg List
 
 const listOutputSharingRulesThatCover = `-- name: ListOutputSharingRulesThatCover :many
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
-    r.created_by, r.created_at_ms,
+    r.created_by, r.created_at_ms, r.shares_each_plain, r.version,
+    CAST(COALESCE((
+        SELECT group_concat(CASE o.secret WHEN 1 THEN 's' WHEN 0 THEN 'p' ELSE 'x' END || hex(o.name), ',')
+        FROM output_sharing_rule_outputs AS o
+        WHERE o.namespace = r.namespace AND o.rule_id = r.id
+    ), '') AS TEXT) AS outputs,
     CAST(COALESCE(pu.tool, '') AS TEXT) AS producer_unit_tool,
     CAST(COALESCE(pu.name, '') AS TEXT) AS producer_unit_name,
     CAST(COALESCE(pc.name, '') AS TEXT) AS producer_collection_name
@@ -22398,6 +22666,9 @@ type ListOutputSharingRulesThatCoverRow struct {
 	ConsumerID             string
 	CreatedBy              string
 	CreatedAtMs            int64
+	SharesEachPlain        int64
+	Version                int64
+	Outputs                string
 	ProducerUnitTool       string
 	ProducerUnitName       string
 	ProducerCollectionName string
@@ -22431,6 +22702,9 @@ func (q *Queries) ListOutputSharingRulesThatCover(ctx context.Context, arg ListO
 			&i.ConsumerID,
 			&i.CreatedBy,
 			&i.CreatedAtMs,
+			&i.SharesEachPlain,
+			&i.Version,
+			&i.Outputs,
 			&i.ProducerUnitTool,
 			&i.ProducerUnitName,
 			&i.ProducerCollectionName,
@@ -29723,6 +29997,31 @@ func (q *Queries) SetGitHostDefault(ctx context.Context, arg SetGitHostDefaultPa
 	return result.RowsAffected()
 }
 
+const setGroupTrust = `-- name: SetGroupTrust :execrows
+UPDATE principal_groups SET trusted_by = ?, trusted_at_ms = ?, updated_at_ms = ?
+WHERE id = ? AND deleted_at_ms IS NULL
+`
+
+type SetGroupTrustParams struct {
+	TrustedBy   string
+	TrustedAtMs sql.NullInt64
+	UpdatedAtMs int64
+	ID          string
+}
+
+func (q *Queries) SetGroupTrust(ctx context.Context, arg SetGroupTrustParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setGroupTrust,
+		arg.TrustedBy,
+		arg.TrustedAtMs,
+		arg.UpdatedAtMs,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const setImportPlan = `-- name: SetImportPlan :exec
 UPDATE imports
 SET plan = ?1
@@ -31745,6 +32044,43 @@ func (q *Queries) UpdateNotificationSubscription(ctx context.Context, arg Update
 		arg.CreatedBy,
 		arg.ID,
 		arg.Scope,
+		arg.Version,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const updateOutputSharingRuleSelection = `-- name: UpdateOutputSharingRuleSelection :execrows
+UPDATE output_sharing_rules
+SET shares_each_plain = ?1, version = version + 1
+WHERE namespace = ?2 AND id = ?3
+    AND producer_kind = ?4 AND producer_id = ?5
+    AND version = ?6
+`
+
+type UpdateOutputSharingRuleSelectionParams struct {
+	SharesEachPlain int64
+	Namespace       string
+	ID              string
+	ProducerKind    string
+	ProducerID      string
+	Version         int64
+}
+
+// Changes the rule only at the version that the caller read, and only when its
+// producer is the producer of the call.
+// Defense in depth: the store reads the rule of this producer first. The producer
+// stays in the condition so that a new caller cannot change a rule of another
+// producer.
+func (q *Queries) UpdateOutputSharingRuleSelection(ctx context.Context, arg UpdateOutputSharingRuleSelectionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateOutputSharingRuleSelection,
+		arg.SharesEachPlain,
+		arg.Namespace,
+		arg.ID,
+		arg.ProducerKind,
+		arg.ProducerID,
 		arg.Version,
 	)
 	if err != nil {
