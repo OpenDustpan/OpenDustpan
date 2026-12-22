@@ -90,6 +90,35 @@ func runSleeper() {
 	}
 }
 
+// childStartLimit is the longest wait for the child of the fake adapter. It is
+// long, because it only ends a test whose child never starts.
+const childStartLimit = 2 * time.Minute
+
+// waitUntilStarted waits until the fake adapter wrote the PID of its child. The
+// child holds its lock from then on.
+func waitUntilStarted(t *testing.T, pidFile string) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), childStartLimit)
+	defer cancel()
+
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+
+	for {
+		_, err := os.Stat(pidFile)
+		if err == nil {
+			return
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the fake adapter wrote no PID in %s: %v", childStartLimit, err)
+		case <-tick.C:
+		}
+	}
+}
+
 // waitUntilGone waits until the process that holds the lock on the file has
 // exited. The kernel releases the lock when the process ends, so the test
 // needs no clock. A regression that misses the kill makes this wait block
@@ -131,16 +160,15 @@ func TestProcessAdapterKillsTheGroup(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 
+	// The time limit of the call must not include the start of the two
+	// processes: a loaded machine can need more time for it than the limit.
+	waitUntilStarted(t, pidFile)
+
 	if err = callOnce(t.Context(), a); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("want DeadlineExceeded, got %v", err)
 	}
 
 	_ = a.Close() //nolint:errcheck // The test checks the child.
-
-	// The fake adapter wrote the PID before the stop: the child started.
-	if _, err = os.Stat(pidFile); err != nil {
-		t.Fatalf("the fake adapter wrote no PID: %v", err)
-	}
 
 	waitUntilGone(t, lockFile)
 }
