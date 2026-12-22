@@ -34,7 +34,7 @@ func guardClock() time.Time {
 // assignmentOf returns the assignment of the function tests.
 func assignmentOf(jobID, phase string) protocol.Assignment {
 	return protocol.Assignment{
-		Namespace: "acme", Unit: "", Tool: "", Job: jobID, Phase: phase, Sweep: "",
+		Namespace: "acme", Unit: "", Tool: "opentofu", Job: jobID, Phase: phase, Sweep: "",
 		ServerURL: "https://dustpan.example.com", Source: nil, Steps: nil, Plan: nil,
 		GitCredentials: "", GitHelper: "", Profile: "",
 	}
