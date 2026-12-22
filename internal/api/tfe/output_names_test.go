@@ -1,11 +1,14 @@
 package tfe_test
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/outputshare"
@@ -112,5 +115,40 @@ func TestJobCannotProbeForAnOutputName(t *testing.T) {
 	if body != unknownBody || len(header) != len(unknownHeader) ||
 		entry.Reason != unknownEntry.Reason || audit.EncodeChanges(entry.Changes) != audit.EncodeChanges(unknownEntry.Changes) {
 		t.Errorf("secret: %s %v %+v\nunknown: %s %v %+v", body, header, entry, unknownBody, unknownHeader, unknownEntry)
+	}
+}
+
+// secretDecisionChecker allows each read and shares the secret output, as a
+// checker with a defect would.
+type secretDecisionChecker struct{ *outputsharesvc.Checker }
+
+func (secretDecisionChecker) CheckRead(
+	_ context.Context, req outputshare.ReadRequest,
+) (outputshare.Decision, error) {
+	s, err := outputshare.OnlyNamed(nil, []string{"secret"})
+	if err != nil {
+		return outputshare.Decision{}, fmt.Errorf("name the secret: %w", err)
+	}
+
+	var rule outputshare.Rule
+	rule.ID, rule.Shares = "rule-1", s
+
+	return outputshare.SharedBy(outputshare.ReadByJob, []outputshare.Rule{rule}, req.Loaded), nil
+}
+
+// TestSharedSecretNeedsNoChecker proves the check of the handler alone: a job
+// gets no secret value when the checker allows the read.
+func TestSharedSecretNeedsNoChecker(t *testing.T) {
+	t.Parallel()
+
+	auth := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitRead: true}}
+	checker, _ := sharedJobCheckerOver(t, auth, "acme", outputRules{Store: nil, shares: nil, missing: false}, nil)
+
+	rec := httptest.NewRecorder()
+	outputHandlerWithAuth(t, auth, secretDecisionChecker{checker}, jobTokenAuthenticator{}).
+		ServeHTTP(rec, stateRequest(t, outputsCurrent+"secret"))
+
+	if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "s3cr3t") {
+		t.Fatalf("status = %d, want 403 with no value", rec.Code)
 	}
 }

@@ -124,9 +124,10 @@ script or a log.
 GET /api/dustpan/v1/namespaces/acme/units/{unit_id}/outputs
 ```
 
-The starter needs `unit:read-outputs` on the producer. A rule shares no
-secret value. The response marks each secret and omits its value, even if
-the starter holds `unit:read-secrets`.
+The starter needs `unit:read-outputs` on the producer. The response holds
+the plain outputs. It leaves out each secret output, with its name, even if
+the starter holds `unit:read-secrets`. An OpenTofu route that reads one
+output by its ID answers 404 for such an output, as for an unknown one.
 
 If no rule allows the read, the job gets 403. The response includes these
 fields:

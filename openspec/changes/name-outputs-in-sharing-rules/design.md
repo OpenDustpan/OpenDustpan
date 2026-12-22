@@ -69,6 +69,14 @@ type OutputName struct {
 // principal and a read by a job of its own unit have no filter: it answers true for each name.
 func (d Decision) Shares(name string) bool
 
+// Unfiltered makes the decision of a read that no rule limits. SharedBy makes the decision of a
+// job read. The zero Decision shares nothing.
+func Unfiltered(kind ReadKind, secrets bool) Decision
+func SharedBy(kind ReadKind, rules []Rule, loaded []OutputName) Decision
+
+// Shared gives each shared name in order, with the rules that share it, for the audit entry.
+func (d Decision) Shared() iter.Seq2[string, []ID]
+
 // Change is a change of the outputs that a rule shares.
 type Change struct {
 	Producer identity.Object
@@ -183,7 +191,7 @@ shares no output still says which rule allowed it.
 
 A name can come from the state, and `audit.Entry` refuses a hidden character. So the entry holds each
 name in the form of `strconv.QuoteToASCII`. A name of more than 256 bytes appears as its first 200
-bytes and its SHA-256. A list of more than 1 MiB continues in the next change. So no name of an
+bytes and its SHA-256. A list of more than 1 MiB continues in the next change, with the key `outputs-2`, because an entry refuses a key that it has two times. So no name of an
 output can make the append fail, and a read that works on main still works.
 
 `Selection` refuses each character that `ident.IsHiddenRune` reports and text that is not valid

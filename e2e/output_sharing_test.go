@@ -736,6 +736,8 @@ func checkSharedJob(t *testing.T, env *e2e.Env, producer string) {
 	got := shareAPI(ctx, t, env, shareCall{
 		"job with a rule", token, http.MethodGet, unit + "/outputs", "", http.StatusOK,
 	})
+	// The rule names no secret output, so the job does not get even the name.
+	want.secrets = nil
 	checkNeutralOutputs(t, got, want)
 
 	prefix := sharingAPI + e2e.Namespace2 + "/units/"
