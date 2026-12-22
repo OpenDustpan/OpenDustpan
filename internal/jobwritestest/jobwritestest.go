@@ -1,4 +1,7 @@
-package stacktest
+// Package jobwritestest holds the conformance suite of the port that answers
+// whether a job may write the state of a unit, and adapters of the port for
+// tests. The state service of each tool has such a port with its own ID type.
+package jobwritestest
 
 import (
 	"context"
@@ -7,19 +10,22 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/stack"
 )
 
 // suiteJob is the job of the suite.
 const suiteJob = "job-a"
 
-// JobWrite is the job that a JobWrites adapter must know in one case of the
-// suite.
-type JobWrite struct {
+// Port answers whether the job jobID may write the state of the unit id.
+type Port[ID ~string] interface {
+	CheckStateWrite(ctx context.Context, jobID string, id ID) error
+}
+
+// Job is the job that an adapter must know in one case of the suite.
+type Job[ID ~string] struct {
 	// ID is the ID of the job.
 	ID string
-	// Holds is the stack that the job holds.
-	Holds stack.ID
+	// Holds is the unit that the job holds.
+	Holds ID
 	// PassedApply reports whether the current phase passed change.apply.
 	PassedApply bool
 	// Ended reports whether the job ended.
@@ -28,23 +34,18 @@ type JobWrite struct {
 	Canceling bool
 }
 
-// AnyJob is a stack.JobWrites that lets each job write. It is for a test
+// AnyJob is a Port that lets each job write. It is for a test
 // of a rule that is not the job model.
-type AnyJob struct{}
+type AnyJob[ID ~string] struct{}
 
-var _ stack.JobWrites = AnyJob{}
+// CheckStateWrite implements Port.
+func (AnyJob[ID]) CheckStateWrite(context.Context, string, ID) error { return nil }
 
-// CheckStateWrite implements stack.JobWrites.
-func (AnyJob) CheckStateWrite(context.Context, string, stack.ID) error { return nil }
+// Jobs is a Port in memory. It knows the jobs that it holds.
+type Jobs[ID ~string] []Job[ID]
 
-// JobWrites is a stack.JobWrites in memory. It knows the jobs that it
-// holds.
-type JobWrites []JobWrite
-
-var _ stack.JobWrites = JobWrites{}
-
-// CheckStateWrite implements stack.JobWrites.
-func (w JobWrites) CheckStateWrite(_ context.Context, jobID string, id stack.ID) error {
+// CheckStateWrite implements Port.
+func (w Jobs[ID]) CheckStateWrite(_ context.Context, jobID string, id ID) error {
 	for _, j := range w {
 		if jobID != "" && id != "" && j.ID == jobID && j.Holds == id && j.PassedApply && !j.Ended {
 			return nil
@@ -54,14 +55,14 @@ func (w JobWrites) CheckStateWrite(_ context.Context, jobID string, id stack.ID)
 	return fmt.Errorf("%w: the job writes no state", identity.ErrDenied)
 }
 
-// RunJobWritesSuite checks the contract of stack.JobWrites. newPort
-// returns an adapter that knows only the job j.
-func RunJobWritesSuite(t *testing.T, newPort func(t *testing.T, j JobWrite) stack.JobWrites) {
+// RunSuite checks the contract of the port. newPort returns an adapter that
+// knows only the job j.
+func RunSuite[ID ~string](t *testing.T, newPort func(t *testing.T, j Job[ID]) Port[ID]) {
 	t.Helper()
 
-	const held, other = stack.ID("stk-held"), stack.ID("stk-other")
+	held, other := ID("unit-held"), ID("unit-other")
 
-	apply := JobWrite{ID: suiteJob, Holds: held, PassedApply: true, Ended: false, Canceling: false}
+	apply := Job[ID]{ID: suiteJob, Holds: held, PassedApply: true, Ended: false, Canceling: false}
 	plan, ended, canceling, noUnit := apply, apply, apply, apply
 	plan.PassedApply = false
 	ended.Ended = true
@@ -70,20 +71,20 @@ func RunJobWritesSuite(t *testing.T, newPort func(t *testing.T, j JobWrite) stac
 
 	tests := []struct {
 		name    string
-		job     JobWrite
+		job     Job[ID]
 		ask     string
-		id      stack.ID
+		id      ID
 		allowed bool
 	}{
-		{name: "an apply phase writes its stack", job: apply, ask: suiteJob, id: held, allowed: true},
-		{name: "a canceling apply phase writes its stack", job: canceling, ask: suiteJob, id: held, allowed: true},
+		{name: "an apply phase writes its unit", job: apply, ask: suiteJob, id: held, allowed: true},
+		{name: "a canceling apply phase writes its unit", job: canceling, ask: suiteJob, id: held, allowed: true},
 		{name: "a plan phase writes nothing", job: plan, ask: suiteJob, id: held, allowed: false},
-		{name: "a job writes no other stack", job: apply, ask: suiteJob, id: other, allowed: false},
+		{name: "a job writes no other unit", job: apply, ask: suiteJob, id: other, allowed: false},
 		{name: "a job that ended writes nothing", job: ended, ask: suiteJob, id: held, allowed: false},
 		{name: "an unknown job writes nothing", job: apply, ask: "job-b", id: held, allowed: false},
 		{name: "an empty job ID writes nothing", job: apply, ask: "", id: held, allowed: false},
 		{name: "a blank job ID writes nothing", job: apply, ask: " \t", id: held, allowed: false},
-		{name: "an empty stack ID matches no unit", job: noUnit, ask: suiteJob, id: "", allowed: false},
+		{name: "an empty unit ID matches no unit", job: noUnit, ask: suiteJob, id: "", allowed: false},
 	}
 
 	for _, tc := range tests {

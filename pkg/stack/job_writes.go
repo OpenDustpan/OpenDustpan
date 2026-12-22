@@ -12,9 +12,9 @@ import (
 // cancel or any change of tags. It wraps identity.ErrDenied.
 var ErrJobWrite = fmt.Errorf("%w: the job may not write the stack", identity.ErrDenied)
 
-// JobWrites is the job model of a write to a stack. The services ask it before
+// jobWrites is the job model of a write to a stack. The services ask it before
 // the start of each mutating update and before each cancel that names a job.
-type JobWrites interface {
+type jobWrites interface {
 	// CheckStateWrite returns nil when the job jobID holds the stack id and its
 	// current phase passed the apply decision. It returns an error that wraps
 	// identity.ErrDenied for each other job, for a job that ended, for a job
@@ -27,8 +27,8 @@ type jobKey struct{}
 
 // WithJob returns a context that names the job whose job token made the
 // request. UpdateTags and Cancel read it, and so does each start of a mutating update,
-// also the start inside Import and Restore. The authenticator sets the job only
-// for a verified job token.
+// also the start inside Import and Restore. An ID that no job has, as the adapter
+// gives for a principal that is no valid job token, refuses each of them.
 func WithJob(ctx context.Context, jobID string) context.Context {
 	return context.WithValue(ctx, jobKey{}, jobID)
 }
@@ -50,7 +50,7 @@ func JobFrom(ctx context.Context) string {
 // This check does not rely on the guard, on the rule of job tokens or on a
 // server that keeps gates, so an adapter that skips the guard cannot let a
 // plan phase write the stack.
-func refuseJobWrite(ctx context.Context, jobs JobWrites, stacks CheckpointStacks, ref Ref, jobID string) error {
+func refuseJobWrite(ctx context.Context, jobs jobWrites, stacks CheckpointStacks, ref Ref, jobID string) error {
 	if jobID == "" {
 		return nil
 	}

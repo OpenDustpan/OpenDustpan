@@ -6,25 +6,28 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/stack"
-	"opendustpan.org/opendustpan/pkg/stack/stacktest"
 )
+
+// jobPort is the port that answers whether a job may write a stack.
+type jobPort = jobwritestest.Port[stack.ID]
 
 // TestJobWritesConformance runs the suite of the port on the adapter in
 // memory.
 func TestJobWritesConformance(t *testing.T) {
 	t.Parallel()
 
-	stacktest.RunJobWritesSuite(t, func(_ *testing.T, j stacktest.JobWrite) stack.JobWrites {
-		return stacktest.JobWrites{j}
+	jobwritestest.RunSuite(t, func(_ *testing.T, j jobwritestest.Job[stack.ID]) jobPort {
+		return jobwritestest.Jobs[stack.ID]{j}
 	})
 }
 
 // errJobStoreDown is the error of a job store that does not answer.
 var errJobStoreDown = errors.New("job store down")
 
-// brokenJobs is a stack.JobWrites that cannot read a job.
+// brokenJobs is a job port that cannot read a job.
 type brokenJobs struct{}
 
 func (brokenJobs) CheckStateWrite(context.Context, string, stack.ID) error { return errJobStoreDown }
@@ -100,15 +103,17 @@ func jobUpdates() []jobUpdate {
 func TestJobStartsUpdatesOnlyWithThePortsAnswer(t *testing.T) {
 	t.Parallel()
 
-	jobOf := func(id stack.ID, passed, ended bool) stack.JobWrites {
-		return stacktest.JobWrites{{ID: jobWriter, Holds: id, PassedApply: passed, Ended: ended, Canceling: false}}
+	jobOf := func(id stack.ID, passed, ended bool) jobPort {
+		return jobwritestest.Jobs[stack.ID]{
+			{ID: jobWriter, Holds: id, PassedApply: passed, Ended: ended, Canceling: false},
+		}
 	}
 
 	const own = stack.ID("stk-test")
 
 	tests := []struct {
 		name string
-		jobs stack.JobWrites
+		jobs jobPort
 		want error
 	}{
 		{"an apply phase", jobOf(own, true, false), nil},
@@ -138,7 +143,7 @@ func TestJobStartsUpdatesOnlyWithThePortsAnswer(t *testing.T) {
 // checkJobUpdate starts the update of method from the job job-a. It fails t
 // unless the start gives want, and unless a refused start leaves the state
 // version of the stack.
-func checkJobUpdate(t *testing.T, method jobUpdate, jobs stack.JobWrites, want error) {
+func checkJobUpdate(t *testing.T, method jobUpdate, jobs jobPort, want error) {
 	t.Helper()
 
 	f := newUpdates(t)
@@ -235,11 +240,11 @@ func TestJobCancelsOnlyWithThePortsAnswer(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		job  string
-		jobs stack.JobWrites
+		jobs jobPort
 		want error
 	}{
-		{"a job that may write", jobWriter, stacktest.AnyJob{}, nil},
-		{"a job that the port does not know", jobWriter, stacktest.JobWrites{}, stack.ErrJobWrite},
+		{"a job that may write", jobWriter, jobwritestest.AnyJob[stack.ID]{}, nil},
+		{"a job that the port does not know", jobWriter, jobwritestest.Jobs[stack.ID]{}, stack.ErrJobWrite},
 		{"no port", jobWriter, nil, stack.ErrJobWrite},
 		{"a port that cannot answer", jobWriter, brokenJobs{}, errJobStoreDown},
 		{"a person", "", nil, nil},
@@ -255,7 +260,7 @@ func TestJobCancelsOnlyWithThePortsAnswer(t *testing.T) {
 // checkJobCancel starts the update of a person and cancels it from the job job. It
 // fails t unless the cancel gives refusal, and unless a refused cancel leaves the
 // update running.
-func checkJobCancel(t *testing.T, job string, jobs stack.JobWrites, refusal error) {
+func checkJobCancel(t *testing.T, job string, jobs jobPort, refusal error) {
 	t.Helper()
 
 	f := newUpdates(t)

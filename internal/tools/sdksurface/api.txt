@@ -4139,8 +4139,6 @@ func (pkg/stack.Update).Origin() pkg/identity.StateOrigin
 func (pkg/stack.UpdateID).String() string
 func (pkg/stack.UpdateKey).RefFor(ns pkg/namespace.Name, stackID pkg/stack.ID, id pkg/stack.UpdateID) (pkg/secret.ItemRef, error)
 func (pkg/stack.UpdateStatus).Terminal() bool
-func (pkg/stack/stacktest.AnyJob).CheckStateWrite(context.Context, string, pkg/stack.ID) error
-func (pkg/stack/stacktest.JobWrites).CheckStateWrite(_ context.Context, jobID string, id pkg/stack.ID) error
 func (pkg/stack/stacktest.Membership).CollectionOf(context.Context, pkg/stack.Ref) (string, bool, error)
 func (pkg/store/storetest.DriftBackend).FixtureCheck(t *testing.T, u pkg/graph.Unit, address string) pkg/drift.Result
 func (pkg/store/storetest.StateMaintenance).EnterWith(ctx context.Context, opts pkg/maintenance.EnterOptions) (pkg/maintenance.EnterResult, error)
@@ -4185,8 +4183,6 @@ func (pkg/workspace.ReleaseKind).Valid() bool
 func (pkg/workspace.StateVersionID).String() string
 func (pkg/workspace.Workspace).RepeatsLock(holder string, lockID string) bool
 func (pkg/workspace.Workspace).RepeatsRelease(now time.Time, q pkg/workspace.ReleaseRepeat) bool
-func (pkg/workspace/workspacetest.AnyJob).CheckStateWrite(context.Context, string, pkg/workspace.ID) error
-func (pkg/workspace/workspacetest.JobWrites).CheckStateWrite(_ context.Context, jobID string, id pkg/workspace.ID) error
 func pkg/access.Actions(f pkg/access.Family) []pkg/identity.Action
 func pkg/access.ActsAs(ctx context.Context, r pkg/access.GrantReads, subject pkg/access.Subject, now time.Time) ([]string, error)
 func pkg/access.BuiltInRole(id string) (pkg/access.Role, bool)
@@ -5548,7 +5544,6 @@ func pkg/stack/stacktest.CheckpointSweepPrincipal(tb testing.TB) pkg/identity.Pr
 func pkg/stack/stacktest.NewRefusals() *pkg/stack/stacktest.Refusals
 func pkg/stack/stacktest.OutputCiphertextsCaseNames() []string
 func pkg/stack/stacktest.PlacedAll() pkg/stack/stacktest.Membership
-func pkg/stack/stacktest.RunJobWritesSuite(t *testing.T, newPort func(t *testing.T, j pkg/stack/stacktest.JobWrite) pkg/stack.JobWrites)
 func pkg/stack/stacktest.RunOutputCiphertexts(t *testing.T, newHarness pkg/stack/stacktest.OutputCiphertextsFactory)
 func pkg/store/storetest.AddPortableRows(t *testing.T, files map[string][]byte, descs []pkg/backup.PortableFile, sum pkg/backup.Summary, table string, rows ...map[string]any) (map[string][]byte, []pkg/backup.PortableFile, pkg/backup.Summary)
 func pkg/store/storetest.BenchLimitGroups(b *testing.B, s pkg/store/storetest.LimitGroupsBenchStore)
@@ -5763,7 +5758,6 @@ func pkg/workspace/workspacetest.BlobSweepPrincipal(tb testing.TB) pkg/identity.
 func pkg/workspace/workspacetest.NewMemoryClaimBackend() *pkg/workspace/workspacetest.MemoryClaimBackend
 func pkg/workspace/workspacetest.NewRefusals() *pkg/workspace/workspacetest.Refusals
 func pkg/workspace/workspacetest.RunClaimStore(t *testing.T, newBackend pkg/workspace/workspacetest.ClaimBackendFactory)
-func pkg/workspace/workspacetest.RunJobWritesSuite(t *testing.T, newPort func(t *testing.T, j pkg/workspace/workspacetest.JobWrite) pkg/workspace.JobWrites)
 func pkg/workspace/workspacetest.SeedClaimWorkspace(t *testing.T, b pkg/workspace/workspacetest.ClaimBackend) (pkg/namespace.Fence, pkg/workspace.ID)
 type pkg/access.Access struct{Object pkg/identity.Object; Actions []pkg/identity.Action; Grants []pkg/access.Grant}
 type pkg/access.Authorizer struct{}
@@ -7716,7 +7710,6 @@ type pkg/stack.EventBatch struct{Events []pkg/stack.Event; Ref pkg/stack.Ref; Up
 type pkg/stack.EventStore interface{AppendEvents(ctx context.Context, batch pkg/stack.EventBatch, fence pkg/namespace.Fence) error; ListEvents(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, after int64, limit int) ([]pkg/stack.Event, error)}
 type pkg/stack.Filter struct{Namespace pkg/namespace.Name; Project pkg/stack.ProjectName}
 type pkg/stack.ID string
-type pkg/stack.JobWrites interface{CheckStateWrite(ctx context.Context, jobID string, id pkg/stack.ID) error}
 type pkg/stack.JournalBatch struct{Ref pkg/stack.Ref; Namespace pkg/namespace.ID; StackID pkg/stack.ID; Update pkg/stack.UpdateID; Lease internal/token.Digest; Content []byte; Version int; StartedAt time.Time}
 type pkg/stack.JournalBatchRef struct{Key pkg/blob.Key; SHA256 [32]byte; Size int64}
 type pkg/stack.JournalEntries struct{}
@@ -7784,14 +7777,11 @@ type pkg/stack.UpdateKind string
 type pkg/stack.UpdateStatus string
 type pkg/stack.UpdateStore interface{ActiveUpdate(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Update, error); ActiveUpdatesInNamespace(ctx context.Context, ns pkg/namespace.Name) ([]pkg/stack.Update, error); CreateUpdate(ctx context.Context, u pkg/stack.Update, key pkg/stack.UpdateKey, fence pkg/namespace.Fence) error; GetUpdate(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID) (pkg/stack.Update, error); ListUpdates(ctx context.Context, ref pkg/stack.Ref, page pkg/stack.Page) ([]pkg/stack.Update, error); SaveUpdate(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence) error; SaveUpdateWithEntry(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence, e pkg/audit.Entry) error; StartUpdate(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence) (pkg/stack.Update, error)}
 type pkg/stack.Updates struct{}
-type pkg/stack.UpdatesConfig struct{Updates pkg/stack.UpdateStore; Membership pkg/stack.Membership; Checkpoints pkg/stack.CheckpointStore; Events pkg/stack.EventStore; Namespaces *pkg/namespace.Service; Tokens pkg/stack.TokenChecker; Stacks pkg/stack.CheckpointStacks; Blobs pkg/blob.Store; Refusals internal/scopeaudit.Recorder; Now func() time.Time; Logger *log/slog.Logger; MaxCheckpointBytes int; Journal *pkg/stack.JournalEntries; Replayer pkg/stack.JournalReplayer; ManualLocks pkg/stack.ManualLocks; JobWrites pkg/stack.JobWrites; Sealer pkg/secret.ItemSealer; BlobGuard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; CheckpointSweep pkg/stack.SweepAccess; SupersededGrace func(ctx context.Context) (time.Duration, error)}
+type pkg/stack.UpdatesConfig struct{Updates pkg/stack.UpdateStore; Membership pkg/stack.Membership; Checkpoints pkg/stack.CheckpointStore; Events pkg/stack.EventStore; Namespaces *pkg/namespace.Service; Tokens pkg/stack.TokenChecker; Stacks pkg/stack.CheckpointStacks; Blobs pkg/blob.Store; Refusals internal/scopeaudit.Recorder; Now func() time.Time; Logger *log/slog.Logger; MaxCheckpointBytes int; Journal *pkg/stack.JournalEntries; Replayer pkg/stack.JournalReplayer; ManualLocks pkg/stack.ManualLocks; JobWrites pkg/stack.jobWrites; Sealer pkg/secret.ItemSealer; BlobGuard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; CheckpointSweep pkg/stack.SweepAccess; SupersededGrace func(ctx context.Context) (time.Duration, error)}
 type pkg/stack.VersionBlame struct{Stack pkg/stack.ID; Changes []pkg/stack.ResourceChange; Version int}
 type pkg/stack/replayertest.Case struct{Name string; Base []byte; Batches [][]byte; Export []byte}
 type pkg/stack/stackhistorytest.Factory func(t *testing.T) pkg/stack/stackhistorytest.Store
 type pkg/stack/stackhistorytest.Store interface{pkg/namespace.Store; pkg/stack.BlameStore}
-type pkg/stack/stacktest.AnyJob struct{}
-type pkg/stack/stacktest.JobWrite struct{ID string; Holds pkg/stack.ID; PassedApply bool; Ended bool; Canceling bool}
-type pkg/stack/stacktest.JobWrites []pkg/stack/stacktest.JobWrite
 type pkg/stack/stacktest.Membership struct{Err error; Collection string; Found bool}
 type pkg/stack/stacktest.OutputCiphertextsFactory func(t *testing.T) pkg/stack/stacktest.OutputCiphertextsHarness
 type pkg/stack/stacktest.OutputCiphertextsHarness struct{Port pkg/stack.OutputCiphertexts; Save func(t *testing.T, ref pkg/stack.Ref, deployment []byte)}
@@ -8044,13 +8034,12 @@ type pkg/workspace.ClaimTx interface{Claims(ctx context.Context) ([]pkg/workspac
 type pkg/workspace.ClaimVersions interface{GetWorkspaceStateVersion(ctx context.Context, ns pkg/namespace.Name, ws pkg/workspace.ID, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error)}
 type pkg/workspace.ClaimWorkspaces interface{GetWorkspaceByID(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, error)}
 type pkg/workspace.ClientEncrypted uint8
-type pkg/workspace.Config struct{Workspaces pkg/workspace.Store; States pkg/workspace.StateStore; Blobs pkg/blob.Store; Namespaces *pkg/namespace.Service; OutOfScope internal/scopeaudit.Recorder; Sealer pkg/workspace.Sealer; Logger *log/slog.Logger; BlobGuard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; Now func() time.Time; MaxStateBytes int64; MaxPendingVersions int; Retention time.Duration; ManualLocks pkg/workspace.ManualLocks; JobWrites pkg/workspace.JobWrites; BlobSweep pkg/workspace.SweepAccess}
+type pkg/workspace.Config struct{Workspaces pkg/workspace.Store; States pkg/workspace.StateStore; Blobs pkg/blob.Store; Namespaces *pkg/namespace.Service; OutOfScope internal/scopeaudit.Recorder; Sealer pkg/workspace.Sealer; Logger *log/slog.Logger; BlobGuard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; Now func() time.Time; MaxStateBytes int64; MaxPendingVersions int; Retention time.Duration; ManualLocks pkg/workspace.ManualLocks; JobWrites pkg/workspace.jobWrites; BlobSweep pkg/workspace.SweepAccess}
 type pkg/workspace.DeletedStore interface{PurgeWorkspace(ctx context.Context, id pkg/workspace.ID, fence pkg/namespace.Fence, dueBy time.Time, e pkg/audit.Entry) error; RestoreWorkspace(ctx context.Context, id pkg/workspace.ID, newName pkg/workspace.Name, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/workspace.Ref, error)}
 type pkg/workspace.ExpectedRestore struct{Current pkg/workspace.StateVersionID; Entry pkg/audit.Entry}
 type pkg/workspace.ID string
 type pkg/workspace.ItemBlame struct{Workspace pkg/workspace.ID; StateVersion pkg/workspace.StateVersionID; Changes []pkg/workspace.ResourceChange; Ordinal int64; ResourceCount int64; Opaque bool; LineageChanged bool}
 type pkg/workspace.ItemSummary struct{Ordinal int64; ResourceCount int64; Created int64; Updated int64; Replaced int64; Deleted int64; Opaque bool; LineageChanged bool}
-type pkg/workspace.JobWrites interface{CheckStateWrite(ctx context.Context, jobID string, id pkg/workspace.ID) error}
 type pkg/workspace.ListPage struct{Workspaces []pkg/workspace.Workspace; Total int}
 type pkg/workspace.ListQuery struct{Namespace pkg/namespace.Name; NameContains string; Offset int; Limit int}
 type pkg/workspace.Lock struct{LockedAt time.Time; ID string; Holder string; Reason string; TokenID string; JobID string}
@@ -8115,11 +8104,8 @@ type pkg/workspace.VersionSelector struct{Latest bool; ID pkg/workspace.StateVer
 type pkg/workspace.Workspace struct{CreatedAt time.Time; UpdatedAt time.Time; Lock pkg/workspace.Lock; LastRelease pkg/workspace.Release; ID pkg/workspace.ID; Ref pkg/workspace.Ref; NamespaceID pkg/namespace.ID; InCollection bool; Overrides pkg/namespace.Overrides; Revision int64; Origin pkg/identity.StateOrigin}
 type pkg/workspace/workspacehistorytest.Factory func(t *testing.T) pkg/workspace/workspacehistorytest.Store
 type pkg/workspace/workspacehistorytest.Store interface{CreateWorkspace(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence) error; pkg/namespace.Store; pkg/workspace.BlameStore}
-type pkg/workspace/workspacetest.AnyJob struct{}
 type pkg/workspace/workspacetest.ClaimBackend interface{pkg/workspace.ClaimStore; pkg/workspace.ClaimWorkspaces; pkg/workspace.ClaimVersions; pkg/workspace.ClaimDeleted; pkg/workspace/workspacetest.claimAuditReader; pkg/workspace/workspacetest.claimSeeder}
 type pkg/workspace/workspacetest.ClaimBackendFactory func(t *testing.T) pkg/workspace/workspacetest.ClaimBackend
-type pkg/workspace/workspacetest.JobWrite struct{ID string; Holds pkg/workspace.ID; PassedApply bool; Ended bool; Canceling bool}
-type pkg/workspace/workspacetest.JobWrites []pkg/workspace/workspacetest.JobWrite
 type pkg/workspace/workspacetest.MemoryClaimBackend struct{*pkg/workspace.MemoryClaimStore}
 type pkg/workspace/workspacetest.Refusal struct{Namespace pkg/namespace.ID; Op string; Where internal/scopeaudit.Where}
 type pkg/workspace/workspacetest.Refusals struct{Err error}

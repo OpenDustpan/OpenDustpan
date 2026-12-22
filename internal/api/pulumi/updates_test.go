@@ -707,7 +707,7 @@ func newUpdateFixtureWithCutoff(
 type fixtureOptions struct {
 	manual stack.ManualLocks
 	// jobs is the job port of the update service. Nil refuses each job.
-	jobs     stack.JobWrites
+	jobs     jobPort
 	checker  stack.TokenChecker
 	limit    int
 	cutoff   int

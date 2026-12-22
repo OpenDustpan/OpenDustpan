@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -155,13 +156,13 @@ func planOf(kind stack.UpdateKind, dryRun bool) stack.Plan {
 func withManualLocks(t *testing.T, f updatesFixture, locks stack.ManualLocks) *stack.Updates {
 	t.Helper()
 
-	return withManualLocksAndStacks(t, f, locks, stacktest.AnyJob{}, f.store)
+	return withManualLocksAndStacks(t, f, locks, jobwritestest.AnyJob[stack.ID]{}, f.store)
 }
 
 // withManualLocksAndStacks returns the update service of f with the manual lock
 // port locks, the job port jobs and the stack reads through stacks.
 func withManualLocksAndStacks(
-	t *testing.T, f updatesFixture, locks stack.ManualLocks, jobs stack.JobWrites, stacks stack.CheckpointStacks,
+	t *testing.T, f updatesFixture, locks stack.ManualLocks, jobs jobPort, stacks stack.CheckpointStacks,
 ) *stack.Updates {
 	t.Helper()
 

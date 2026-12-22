@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/stack"
@@ -26,7 +27,7 @@ func (jobAuthenticator) AuthenticateToken(ctx context.Context, _ string) (identi
 
 // jobFixture returns an update fixture whose caller is the job job-a, with
 // guard as its state guard and jobs as the job port of the update service.
-func jobFixture(t *testing.T, guard *stateGuard, jobs stack.JobWrites) updateFixture {
+func jobFixture(t *testing.T, guard *stateGuard, jobs jobPort) updateFixture {
 	t.Helper()
 
 	return newUpdateFixtureWithAuthenticator(t, allowAll(), jobAuthenticator{}, fixtureOptions{
@@ -35,7 +36,10 @@ func jobFixture(t *testing.T, guard *stateGuard, jobs stack.JobWrites) updateFix
 	})
 }
 
-// anyJob is a stack.JobWrites that lets each job write.
+// jobPort is the port that answers whether a job may write a stack.
+type jobPort = jobwritestest.Port[stack.ID]
+
+// anyJob is a job port that lets each job write.
 type anyJob struct{}
 
 func (anyJob) CheckStateWrite(context.Context, string, stack.ID) error { return nil }
@@ -194,7 +198,7 @@ func jobMarks() map[string]markedAuthenticator {
 	}
 }
 
-func markedFixture(t *testing.T, authn markedAuthenticator, jobs stack.JobWrites) updateFixture {
+func markedFixture(t *testing.T, authn markedAuthenticator, jobs jobPort) updateFixture {
 	t.Helper()
 
 	return newUpdateFixtureWithAuthenticator(t, allowAll(), authn, fixtureOptions{

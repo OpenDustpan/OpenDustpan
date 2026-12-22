@@ -282,7 +282,7 @@ type UpdatesConfig struct {
 	// JobWrites answers whether the job of a job token may write the state of
 	// a stack. Nil refuses the start of each mutating update that names a job:
 	// the service fails closed. A start that names no job never asks it.
-	JobWrites JobWrites
+	JobWrites jobWrites
 	// Sealer creates the item key of each update and seals the payload of
 	// each event of the update with it. Required: no event is stored as the
 	// CLI sent it.
@@ -347,7 +347,7 @@ type Updates struct {
 	journal        *JournalEntries
 	replayer       JournalReplayer
 	manual         ManualLocks
-	jobWrites      JobWrites
+	jobWrites      jobWrites
 	guard          blobguard.Leases
 	onDeleteWait   blobguard.WaitCounter
 	sealer         secret.ItemSealer

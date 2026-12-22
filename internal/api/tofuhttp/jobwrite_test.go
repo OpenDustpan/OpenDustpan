@@ -244,15 +244,7 @@ func TestJobUnlockNamesTheJob(t *testing.T) {
 			}
 			entries := newTestAudit()
 
-			h, err := tofuhttp.NewHandler(tofuhttp.Config{
-				Authenticator: bindingAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
-				Workspaces: &jobUnlocks{units, tc.refuse}, Namespaces: fakeNamespaces{}, Audit: entries, Gate: nil,
-				OnAuditFailure: nil, DenialLimiter: nil, StateGuard: newFakeGuard(gate.ResultAllow, nil),
-				Placer: testPlacer(),
-			})
-			if err != nil {
-				t.Fatalf("new handler: %v", err)
-			}
+			h := newBindingHandler(t, &jobUnlocks{units, tc.refuse}, newFakeGuard(gate.ResultAllow, nil), entries)
 
 			rec := do(h, "UNLOCK", unitPath, lockBody(lockOne, "alice"), bearer("bind-job-a"))
 			if rec.Code != tc.status {
@@ -335,4 +327,38 @@ func TestARefusedForceUnlockIsAudited(t *testing.T) {
 	}
 
 	checkForcedDenials(t, entries, 1)
+}
+
+// TestServiceSeesEachJobMark writes state, unlocks and force-unlocks as a
+// principal with only one mark of a job token, while the authorizer and the guard
+// allow it. The service gets a job that no job has, so it does not take the caller
+// for a person.
+func TestServiceSeesEachJobMark(t *testing.T) {
+	t.Parallel()
+
+	for _, caller := range []string{"bind-only-job-id", "bind-only-job-credential"} {
+		for _, tc := range []struct{ name, method, target, holder, body string }{
+			{"write", http.MethodPost, unitPath + "?ID=" + lockOne, "alice", jobWriteState},
+			{"unlock", "UNLOCK", unitPath, "alice", lockBody(lockOne, "alice")},
+			{"force-unlock", "UNLOCK", unitPath, "bob", lockBody(lockOne, "bob")},
+		} {
+			t.Run(caller+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				units := &jobUnlocks{passingUnits: &passingUnits{
+					fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil, jobs: nil,
+				}, refuse: false}
+				units.ws.Lock = workspace.Lock{
+					LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: tc.holder, Reason: "", TokenID: "", JobID: "",
+				}
+
+				h := newBindingHandler(t, units, newFakeGuard(gate.ResultAllow, nil), newTestAudit())
+
+				rec := do(h, tc.method, tc.target, tc.body, bearer(caller))
+				if len(units.jobs) != 1 || units.jobs[0] != "invalid-job-token" {
+					t.Fatalf("jobs of the calls = %q after status %d, want the invalid mark", units.jobs, rec.Code)
+				}
+			})
+		}
+	}
 }
