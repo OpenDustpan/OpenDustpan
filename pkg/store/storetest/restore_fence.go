@@ -387,7 +387,10 @@ func testRestoreIntoEmptyStore(t *testing.T, newStore RestoreFactory) {
 	}
 
 	if err := r.write(t, after.Fence()); err != nil {
-		t.Errorf("write with a version from after the backup: %v. The limit of the decision has changed: correct its text", err)
+		t.Errorf(
+			"write with a version from after the backup: %v. The limit of the decision has changed: correct its text",
+			err,
+		)
 	}
 }
 

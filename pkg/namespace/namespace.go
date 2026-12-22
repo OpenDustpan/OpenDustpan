@@ -390,9 +390,10 @@ func (s *Service) CreateWith(
 
 // New returns the namespace that Create stores for name: a new ID, with the
 // service's installation as primary installation, at failover version 1,
-// created now. After a restore the store refuses version 1: use CreateWith. The create time is in UTC at millisecond precision, the precision that the store keeps, so the
-// answer of a create equals a later read. It stores nothing, so a caller can
-// store it with other rows in one transaction.
+// created now. After a restore the store refuses version 1: use CreateWith.
+// The create time is in UTC at millisecond precision, the precision that the
+// store keeps, so the answer of a create equals a later read. It stores
+// nothing, so a caller can store it with other rows in one transaction.
 func (s *Service) New(name Name) Namespace {
 	return Namespace{
 		CreatedAt:           s.now().UTC().Truncate(time.Millisecond),
