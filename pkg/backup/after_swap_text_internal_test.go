@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -25,7 +26,7 @@ func TestEveryFailureAfterTheSwapNamesTheState(t *testing.T) {
 	in.PreBackupID = "bkp-before"
 
 	step := func(name string) durable.StepRecord {
-		return durable.StepRecord{Name: name, Result: json.RawMessage(`{}`)}
+		return durable.StepRecord{Name: name, Result: json.RawMessage(`{}`), DoneAt: time.Time{}}
 	}
 
 	var before, swapped, checked durable.Operation
@@ -39,7 +40,7 @@ func TestEveryFailureAfterTheSwapNamesTheState(t *testing.T) {
 		text := failedRestoreText(swapped, in, wrapped)
 		if !strings.HasPrefix(text, stableRestoreText(cause)+": "+AfterSwapText+": ") ||
 			strings.Count(text, AfterSwapCommand) != 1 || strings.Contains(text, "driver") {
-			t.Errorf("text of %v after the swap = %q, want the cause, the state, one command and no driver text", cause, text)
+			t.Errorf("text of %v after the swap = %q, want the cause, the state and one command", cause, text)
 		}
 
 		for name, op := range map[string]durable.Operation{"before the swap": before, "after the check": checked} {

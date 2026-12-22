@@ -418,8 +418,8 @@ Two other texts can follow a swap. Each one says that the database is restored:
   not overwrite them. Copy the object `blobs/<key>` of the backup target to
   `<key>` in the blob store of the server. Then run the command in the text.
 - `restore failed`: a check did not end after 5 tries, for example because the
-  backup target did not answer. The server log has the cause. Remove the cause,
-  then run the command in the text.
+  backup target did not answer. The server log has the cause. When it is gone,
+  run the command in the text.
 
 ### Staging areas and temporary blobs
 

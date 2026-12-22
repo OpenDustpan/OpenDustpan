@@ -35,9 +35,10 @@ func TestRestoreFailedAfterTheSwapShowsOneCommand(t *testing.T) {
 		"target down": {cause: errTargetDown, args: "bkp-aaa again"},
 	} {
 		text := backup.AfterSwapErrorText("bkp-aaa", "bkp-before", tc.cause)
-		got, server := failedRestoreLine(t, text)
+		server, err := failedRestoreLine(t, text)
+		got, want := err.Error(), ", then run opendustpan restore --server "+server+" --backup "+tc.args
 
-		if want := ", then run opendustpan restore --server " + server + " --backup " + tc.args; !strings.Contains(got, want) {
+		if !strings.Contains(got, want) {
 			t.Errorf("%s: restore = %q, want it to hold %q", name, got, want)
 		}
 
@@ -53,16 +54,17 @@ func TestRestoreStoppedAtALiveBlobNamesTheBackupCheck(t *testing.T) {
 	t.Setenv(client.AdminTokenEnvVar, "test-token")
 
 	differs := &backup.LiveBlobDiffersError{Key: "namespaces/ns-a/x", Backup: "bkp-aaa"}
-	got, server := failedRestoreLine(t, differs.Error())
+	server, err := failedRestoreLine(t, differs.Error())
 
-	if want := "run opendustpan backup check --server " + server + " --backup bkp-aaa "; !strings.Contains(got, want) {
-		t.Errorf("restore = %q, want it to hold %q", got, want)
+	want := "run opendustpan backup check --server " + server + " --backup bkp-aaa "
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("restore = %q, want it to hold %q", err, want)
 	}
 }
 
 // failedRestoreLine runs a restore of the backup bkp-aaa whose row fails with
-// text, and returns the error of the command and the server address.
-func failedRestoreLine(t *testing.T, text string) (line, server string) {
+// text, and returns the server address and the error of the command.
+func failedRestoreLine(t *testing.T, text string) (string, error) {
 	t.Helper()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -87,5 +89,5 @@ func failedRestoreLine(t *testing.T, text string) (line, server string) {
 		t.Fatal("restore = nil, want the failure")
 	}
 
-	return err.Error(), srv.URL
+	return srv.URL, err
 }
