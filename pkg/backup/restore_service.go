@@ -924,6 +924,12 @@ func sanitizeRestoreError(err error) string {
 		return after.text()
 	}
 
+	return stableRestoreText(err)
+}
+
+// stableRestoreText returns the stable text of the refusal err. See
+// sanitizeRestoreError.
+func stableRestoreText(err error) string {
 	if text, ok := secretRestoreMessage(err); ok {
 		return text
 	}

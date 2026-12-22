@@ -650,6 +650,12 @@ func restoreFailureHelp(doc RestoreStatusResponse, f restoreFlags, server, id st
 		return restoreBreakGlassPasswordHelp
 	}
 
+	return restoreTextHelp(doc, server, id)
+}
+
+// restoreTextHelp answers the command that helps after a failed restore whose
+// error code names no help. The error text chooses it.
+func restoreTextHelp(doc RestoreStatusResponse, server, id string) string {
 	if strings.Contains(doc.Error, backup.AfterSwapText) && strings.TrimSpace(doc.PreBackupID) != "" {
 		return fmt.Sprintf(restoreAfterSwapHelp, server, doc.PreBackupID)
 	}

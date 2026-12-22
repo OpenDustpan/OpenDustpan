@@ -30,7 +30,7 @@ func (e *afterSwapError) Unwrap() error {
 // the state of the live data, and the command that brings back the data from
 // before the restore.
 func (e *afterSwapError) text() string {
-	return sanitizeRestoreError(e.cause) + ": " + AfterSwapText + ": run opendustpan restore --backup " +
+	return stableRestoreText(e.cause) + ": " + AfterSwapText + ": run opendustpan restore --backup " +
 		e.pre.String() + " to restore the data from before this restore"
 }
 

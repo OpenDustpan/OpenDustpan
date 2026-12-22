@@ -20,25 +20,31 @@ func restorePinCases() []restoreCase {
 			name: "a manifest and a blob that change after the swap write no live blob",
 			test: func(t *testing.T, newStore RestoreFactory) {
 				t.Helper()
-				testChangeAfterSwap(t, newStore, true)
+				testChangeAfterSwap(t, newStore, targetChange{manifest: true})
 			},
 		},
 		{
 			name: "a blob that changes after the swap writes no live blob",
 			test: func(t *testing.T, newStore RestoreFactory) {
 				t.Helper()
-				testChangeAfterSwap(t, newStore, false)
+				testChangeAfterSwap(t, newStore, targetChange{manifest: false})
 			},
 		},
 	}
 }
 
+// targetChange says what changes in the backup target next to the blob.
+type targetChange struct {
+	// manifest says that the manifest names the bytes of the changed blob.
+	manifest bool
+}
+
 // testChangeAfterSwap stops a restore after its swap, deletes a live blob that
-// the restored data names, and puts other bytes at its key in the backup. With
-// matching, the manifest names the size and the MD5 of the other bytes. The
+// the restored data names, and puts other bytes at its key in the backup. When
+// the manifest changes too, it names the size and the MD5 of the other bytes. The
 // restore must fail and write nothing. A second restore must succeed and write
 // the blob.
-func testChangeAfterSwap(t *testing.T, newStore RestoreFactory, matching bool) {
+func testChangeAfterSwap(t *testing.T, newStore RestoreFactory, change targetChange) {
 	t.Helper()
 
 	r := newWorkerRig(t, newStore)
@@ -63,7 +69,7 @@ func testChangeAfterSwap(t *testing.T, newStore RestoreFactory, matching bool) {
 
 	putBlob(t, r.target, source, other)
 
-	if matching {
+	if change.manifest {
 		putBlob(t, r.target, manifestKey, manifestNaming(t, goodManifest, r.seed.liveBlob, other))
 	}
 
@@ -72,16 +78,10 @@ func testChangeAfterSwap(t *testing.T, newStore RestoreFactory, matching bool) {
 
 	row := r.driveToEnd(t, a, id)
 
-	reader, err := r.live.Store.Get(t.Context(), r.seed.liveBlob)
-	if err == nil {
-		_ = reader.Close()
+	r.mustNoLiveBlob(t)
 
-		t.Errorf("the live key holds %q, want no blob from the changed backup", r.liveBlobBytes(t))
-	} else if !errors.Is(err, blob.ErrNotFound) {
-		t.Fatalf("read the live blob: %v", err)
-	}
-
-	if row.State != backup.RestoreFailed || !strings.HasPrefix(row.Error, backup.ErrCorrupt.Error()+": "+backup.AfterSwapText) ||
+	state := backup.ErrCorrupt.Error() + ": " + backup.AfterSwapText
+	if row.State != backup.RestoreFailed || !strings.HasPrefix(row.Error, state) ||
 		!strings.Contains(row.Error, "opendustpan restore --backup "+row.PreBackupID.String()+" ") {
 		t.Fatalf("restore = %q %q, want failed, with the state of the data and the backup from before it",
 			row.State, row.Error)
@@ -97,7 +97,7 @@ func testChangeAfterSwap(t *testing.T, newStore RestoreFactory, matching bool) {
 	// before the restore, while the manifest of the first backup stays changed.
 	putBlob(t, r.target, source, good)
 
-	if matching {
+	if change.manifest {
 		r.backupID = row.PreBackupID
 	}
 
@@ -114,6 +114,26 @@ func testChangeAfterSwap(t *testing.T, newStore RestoreFactory, matching bool) {
 	if !bytes.Equal(r.liveBlobBytes(t), good) {
 		t.Fatal("the second restore did not write the bytes of the backup")
 	}
+}
+
+// mustNoLiveBlob reports an error when the live store holds the item key blob.
+func (r *workerRig) mustNoLiveBlob(t *testing.T) {
+	t.Helper()
+
+	reader, err := r.live.Get(t.Context(), r.seed.liveBlob)
+	if errors.Is(err, blob.ErrNotFound) {
+		return
+	}
+
+	if err != nil {
+		t.Fatalf("read the live blob: %v", err)
+	}
+
+	if closeErr := reader.Close(); closeErr != nil {
+		t.Errorf("close the live blob: %v", closeErr)
+	}
+
+	t.Errorf("the live key holds %q, want no blob from the changed backup", r.liveBlobBytes(t))
 }
 
 // manifestKey returns the key of the manifest that the live pointer of the

@@ -72,7 +72,8 @@ func TestRegistryRollbackAcrossNamespaces(t *testing.T) {
 		t.Fatalf("after rollback = %v, want only existing file", u.blobs.objects)
 	}
 	u.svc.blobs = u.blobs
-	if retryErr := u.svc.restoreRegistryFiles(t.Context(), noFence(), keyInput(), checkedManifest{Manifest: manifest}); retryErr != nil {
+	retryErr := u.svc.restoreRegistryFiles(t.Context(), noFence(), keyInput(), checkedManifest{Manifest: manifest})
+	if retryErr != nil {
 		t.Fatal(retryErr)
 	}
 	if u.blobs.puts[keys.first] != 2 || u.blobs.puts[keys.last] != 1 || u.blobs.puts[keys.kept] != 0 {
