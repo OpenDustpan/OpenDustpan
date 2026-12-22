@@ -80,6 +80,10 @@ While a workspace of a namespace has `execution-mode` `agent`, the server SHALL 
 - **WHEN** a person deletes the last runner pool for jobs of a namespace with two `agent` workspaces
 - **THEN** the server answers 409 `runner.pool-needed` with the number 2, and the pool stays.
 
+#### Scenario: Named pool kept
+- **WHEN** a person deletes a runner pool that an `agent` workspace names in its settings, and the namespace has another pool for jobs
+- **THEN** the server answers 409 `runner.pool-in-use`, and the pool stays.
+
 #### Scenario: Pool removed after the workspaces are local
 - **WHEN** each workspace of the namespace is `local` and a person deletes the last pool
 - **THEN** the server deletes the pool.
@@ -91,6 +95,22 @@ While a workspace of a namespace has `execution-mode` `agent`, the server SHALL 
 #### Scenario: Agent mode with no pool
 - **WHEN** a person sets `execution-mode` `agent` in a namespace with no runner pool for jobs
 - **THEN** the server answers 409 `runner.pool-required` and the workspace stays `local`.
+
+### Requirement: Set the pool of a workspace
+
+When a person with `unit:manage` writes `agent-pool-id` of a workspace, the server SHALL set the runner pool in the settings of the workspace. A read SHALL answer the ID of the effective pool: the pool that the workspace names, or the default of the namespace. The server SHALL refuse a pool that the workspace cannot use with 422 and the error code `unit-settings.pool-unknown`, with one answer for each cause.
+
+#### Scenario: Pool set
+- **WHEN** a person with `unit:manage` writes the ID of a pool for jobs of the namespace
+- **THEN** the settings of the workspace name that pool, a read answers its ID, and the audit log has one entry.
+
+#### Scenario: Pool of another namespace
+- **WHEN** a person writes the ID of a pool of another namespace, and then an ID that no pool has
+- **THEN** both answers are 422 `unit-settings.pool-unknown` with the same text, and the settings do not change.
+
+#### Scenario: No permission to manage
+- **WHEN** a principal with no `unit:manage` writes `agent-pool-id`
+- **THEN** the server refuses the write, the settings do not change, and the audit log has an entry of the denial.
 
 ### Requirement: Gate refusal ends errored
 
