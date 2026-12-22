@@ -16,17 +16,26 @@ import (
 	"opendustpan.org/opendustpan/pkg/profile"
 )
 
+// bubbleSleep waits on the fake clock of a synctest bubble. Each caller is in
+// one, so the wait takes no real time, and the load of the machine changes
+// nothing.
+func bubbleSleep(d time.Duration) {
+	time.Sleep(d) // nosemgrep: semgrep.tests-no-wall-clock // the clock of a synctest bubble is not the wall clock
+}
+
 // slowEvaluator takes a time for each expression and ignores the context, as an
 // engine that cannot stop would.
 type slowEvaluator struct {
 	profile.Evaluator
 
-	each time.Duration
+	each  time.Duration
+	spent *atomic.Int64
 }
 
 // Eval implements profile.Evaluator.
 func (e slowEvaluator) Eval(ctx context.Context, source string, values map[string]any) (profile.Evaluation, error) {
-	time.Sleep(e.each)
+	bubbleSleep(e.each)
+	e.spent.Add(int64(e.each))
 
 	out, err := e.Evaluator.Eval(context.WithoutCancel(ctx), source, values)
 	if err != nil {
@@ -40,12 +49,14 @@ func (e slowEvaluator) Eval(ctx context.Context, source string, values map[strin
 type slowStore struct {
 	profile.Store
 
-	each time.Duration
+	each  time.Duration
+	spent *atomic.Int64
 }
 
 // Get implements profile.Store.
 func (s slowStore) Get(ctx context.Context, ns namespace.Name, ref profile.Ref) (profile.Profile, error) {
-	time.Sleep(s.each)
+	bubbleSleep(s.each)
+	s.spent.Add(int64(s.each))
 
 	p, err := s.Store.Get(context.WithoutCancel(ctx), ns, ref)
 	if err != nil {
@@ -109,13 +120,14 @@ func TestOpenStopsAtItsTimeLimit(t *testing.T) {
 				createOpenProfile(t, fx, "base", "schemaVersion: 1\nvalues:\n  region: x\n")
 				createOpenProfile(t, fx, "root", tc.doc)
 
+				var spent atomic.Int64
+
 				svc := rebuildOpenService(t, fx, func(cfg *profile.Config) {
-					cfg.Evaluator = slowEvaluator{Evaluator: cfg.Evaluator, each: tc.each}
-					cfg.Store = slowStore{Store: cfg.Store, each: tc.each}
+					cfg.Evaluator = slowEvaluator{Evaluator: cfg.Evaluator, each: tc.each, spent: &spent}
+					cfg.Store = slowStore{Store: cfg.Store, each: tc.each, spent: &spent}
 				})
 
 				failures := entriesWithOutcome(fx, audit.OutcomeFailure)
-				start := time.Now()
 
 				err := openRootAsAdmin(t.Context(), svc, fx.ns)
 				if !errors.Is(err, tc.want) {
@@ -123,7 +135,7 @@ func TestOpenStopsAtItsTimeLimit(t *testing.T) {
 				}
 
 				// The reads of one import can run when the time ends.
-				if took := time.Since(start); took > profile.MaxOpenTime+3*tc.each {
+				if took := time.Duration(spent.Load()); took > profile.MaxOpenTime+3*tc.each {
 					t.Errorf("the open took %s, want at most %s", took, profile.MaxOpenTime)
 				}
 
@@ -151,7 +163,7 @@ func TestOpenThatTheCallerEndsIsNoLimit(t *testing.T) {
 		createOpenProfile(t, fx, "root", expressionsDoc(200))
 
 		svc := rebuildOpenService(t, fx, func(cfg *profile.Config) {
-			cfg.Evaluator = slowEvaluator{Evaluator: cfg.Evaluator, each: time.Second}
+			cfg.Evaluator = slowEvaluator{Evaluator: cfg.Evaluator, each: time.Second, spent: &atomic.Int64{}}
 		})
 
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -194,13 +206,9 @@ func TestOpenOfLargeImportsIsFast(t *testing.T) {
 
 	createOpenProfile(t, fx, "root", "schemaVersion: 1\nimports: ["+strings.Join(names, ", ")+"]\n")
 
-	start := time.Now()
-
 	if err := openRootAsAdmin(t.Context(), fx.svc, fx.ns); err != nil {
 		t.Fatalf("open: %v", err)
 	}
-
-	t.Logf("the open of %d leaves took %s", imports*leaves, time.Since(start))
 }
 
 // TestOpenMergesInTheOrderOfTheDocument sets one part of a map and removes
@@ -262,7 +270,7 @@ func (a slowDenial) Authorize(
 		return a.grantsFunc.Authorize(ctx, p, action, o)
 	}
 
-	time.Sleep(a.wait)
+	bubbleSleep(a.wait)
 
 	return fmt.Errorf("%w: %s on %s", identity.ErrDenied, action, o)
 }
@@ -372,7 +380,9 @@ func TestOpenChecksTheTimeAfterTheLastStep(t *testing.T) {
 		createOpenProfile(t, fx, "root", expressionsDoc(1))
 
 		svc := rebuildOpenService(t, fx, func(cfg *profile.Config) {
-			cfg.Evaluator = slowEvaluator{Evaluator: cfg.Evaluator, each: profile.MaxOpenTime + time.Second}
+			cfg.Evaluator = slowEvaluator{
+				Evaluator: cfg.Evaluator, each: profile.MaxOpenTime + time.Second, spent: &atomic.Int64{},
+			}
 		})
 
 		if err := openRootAsAdmin(t.Context(), svc, fx.ns); !errors.Is(err, profile.ErrLimit) {
