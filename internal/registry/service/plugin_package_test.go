@@ -916,8 +916,9 @@ func TestOpenSignedPluginArchive_GrantsUnreadable(t *testing.T) {
 	}
 
 	last := e.aud.entries[len(e.aud.entries)-1]
-	if last.Outcome != audit.OutcomeFailure || changeOf(&last, "registry.urlIssuance") != pkg.URL.IssuanceID {
-		t.Fatalf("last entry = %+v, want the failure that names the URL", last)
+	if last.Outcome != audit.OutcomeFailure || last.Reason != "the grants of the principal cannot be read" ||
+		changeOf(&last, "registry.urlIssuance") != pkg.URL.IssuanceID {
+		t.Fatalf("last entry = %+v, want the failure that names the grants and the URL", last)
 	}
 }
 
