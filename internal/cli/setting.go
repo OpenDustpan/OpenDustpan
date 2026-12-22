@@ -71,6 +71,11 @@ type Setting struct {
 	// ReducesSecurity marks a bool setting whose value true weakens a
 	// default guard. The settings resource shows it with mayReduceSecurity.
 	ReducesSecurity bool
+	// NamesSecretFile marks a variable that names the file of a secret. The
+	// start log and the start entry show it only as set or not set, because
+	// a person can put the secret itself in it by mistake. It is not
+	// Sensitive: the server does not clear it from the environment.
+	NamesSecretFile bool
 }
 
 // The errors of a URL setting. Each error names the setting, never the
@@ -180,6 +185,14 @@ func (s *Setting) WithStepInput() *Setting {
 // WithSensitive marks a setting as sensitive and answers it.
 func (s *Setting) WithSensitive() *Setting {
 	s.Sensitive = true
+
+	return s
+}
+
+// WithNamesSecretFile marks a variable as one that names the file of a secret,
+// and answers it.
+func (s *Setting) WithNamesSecretFile() *Setting {
+	s.NamesSecretFile = true
 
 	return s
 }

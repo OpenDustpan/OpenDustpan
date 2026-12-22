@@ -122,12 +122,24 @@ func ServeCommand(run RunFunc) Command {
 
 // ServeSettings answers every setting that serve reads, in log order: the
 // serve flags, then the settings that only an environment variable or the
-// configuration file sets. Serve logs each of them at start (ADR 63
-// decision 7).
+// configuration file sets. Serve logs each of them at start and writes each of
+// them to the start entry of the audit log.
 func ServeSettings() []*Setting {
 	return append(ServeFlags(),
 		mustEnv("DUSTPAN_ADMIN_TOKEN"),
 		mustEnv("DUSTPAN_ADMIN_TOKEN_FILE"),
 		mustEnv("DUSTPAN_KEY_ENCRYPTION_KEY"),
+		mustEnv("DUSTPAN_OIDC_CLIENT_SECRET"),
+		mustEnv("DUSTPAN_OIDC_CLIENT_SECRET_FILE"),
+		mustEnv("DUSTPAN_LDAP_BIND_PASSWORD"),
+		mustEnv("DUSTPAN_LDAP_BIND_PASSWORD_FILE"),
+		mustEnv("DUSTPAN_AUDIT_WEBHOOK_SECRET"),
+		mustEnv("DUSTPAN_AUDIT_WEBHOOK_SECRET_FILE"),
+		mustEnv("DUSTPAN_LOG_WEBHOOK_SECRET"),
+		mustEnv("DUSTPAN_LOG_WEBHOOK_SECRET_FILE"),
+		mustEnv("DUSTPAN_AUDIT_OTLP_HEADERS"),
+		mustEnv("DUSTPAN_AUDIT_OTLP_HEADERS_FILE"),
+		mustEnv("DUSTPAN_LOG_OTLP_HEADERS"),
+		mustEnv("DUSTPAN_LOG_OTLP_HEADERS_FILE"),
 	)
 }

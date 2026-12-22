@@ -497,7 +497,10 @@ The action is `server:manage-settings`, and the kind is `change`.
   Its `changes` hold each setting with its `key`, its value in `new` and
   its `layer` (`flag`, `env`, `file` or `default`). A change of the file or of a
   variable while the server is off shows as the difference between two
-  start entries.
+  start entries. The entry shows what the server was started with. It does not
+  show a value that the database holds: such a setting has the layer `default`
+  in the entry. The [settings API](../reference/settings-api.md) shows the
+  effective value.
 - When a reload of the configuration file changes a value, the server
   writes one entry with the channel `config-file`. Its `changes` hold each
   changed setting with its `old` and its `new` value, and `takesEffect`.
@@ -519,7 +522,9 @@ The API reads the installation log (`@server`) with
 gives the action that the read needs.
 
 A sensitive setting (the database URL and each secret) shows only `set` or
-`not set`, never the value. When the server cannot write the start entry,
+`not set`, never the value. The same applies to a variable that names the file
+of a sign-in secret or a sink secret, for example
+`DUSTPAN_OIDC_CLIENT_SECRET_FILE`. When the server cannot write the start entry,
 the start stops. When it cannot write the entry of a reload, it keeps the
 old configuration and the reload fails.
 

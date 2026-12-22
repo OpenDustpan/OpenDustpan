@@ -48,6 +48,7 @@ func stringSetting(flag, env, def, help, reference string) *Setting {
 
 		NoPasswordInFile: false,
 		ReducesSecurity:  false,
+		NamesSecretFile:  false,
 	}
 }
 
@@ -71,6 +72,7 @@ func boolSetting(flag, env, help, reference string) *Setting {
 
 		NoPasswordInFile: false,
 		ReducesSecurity:  false,
+		NamesSecretFile:  false,
 	}
 }
 
@@ -93,6 +95,7 @@ func intSetting(flag, env, def, help, reference string) *Setting {
 
 		NoPasswordInFile: false,
 		ReducesSecurity:  false,
+		NamesSecretFile:  false,
 	}
 }
 
@@ -116,6 +119,7 @@ func envSetting(env, doc string) *Setting {
 
 		NoPasswordInFile: false,
 		ReducesSecurity:  false,
+		NamesSecretFile:  false,
 	}
 }
 
@@ -873,14 +877,14 @@ var Settings = []*Setting{
 			"read it. A space at the start or at the end is part of the password. The server ignores one final "+
 			"line ending (LF or CR LF) of the file. It refuses a password with a control character or a hidden character such as a byte order mark in it. "+
 			"When you set both, `DUSTPAN_LDAP_BIND_PASSWORD` wins.",
-	),
+	).WithNamesSecretFile(),
 	envSetting(
 		"DUSTPAN_OIDC_CLIENT_SECRET_FILE",
 		"A file that holds the OpenID Connect client secret. Only its owner can read it. "+
 			"A space at the start or at the end is part of the secret. The server ignores one final line "+
 			"ending (LF or CR LF) of the file. It refuses a secret with a control character or a hidden character such as a byte order mark in it. "+
 			"When you set both, `DUSTPAN_OIDC_CLIENT_SECRET` wins.",
-	),
+	).WithNamesSecretFile(),
 	envSetting(
 		"DUSTPAN_AUDIT_WEBHOOK_SECRET",
 		"The key of the HMAC-SHA256 signature of each request of a `webhook:` audit sink. "+
@@ -894,7 +898,7 @@ var Settings = []*Setting{
 			"A space at the start or at the end is part of the secret. The server ignores one final line "+
 			"ending (LF or CR LF) of the file. It refuses a secret with a control character or a hidden character such as a byte order mark in it. "+
 			"When you set both, `DUSTPAN_AUDIT_WEBHOOK_SECRET` wins.",
-	),
+	).WithNamesSecretFile(),
 	envSetting(
 		"DUSTPAN_LOG_WEBHOOK_SECRET",
 		"The key of the HMAC-SHA256 signature of each request of a `webhook:` log sink. "+
@@ -908,7 +912,7 @@ var Settings = []*Setting{
 			"A space at the start or at the end is part of the secret. The server ignores one final line "+
 			"ending (LF or CR LF) of the file. It refuses a secret with a control character or a hidden character such as a byte order mark in it. "+
 			"When you set both, `DUSTPAN_LOG_WEBHOOK_SECRET` wins.",
-	),
+	).WithNamesSecretFile(),
 	envSetting(
 		"DUSTPAN_AUDIT_OTLP_HEADERS",
 		"Extra headers of each request of an `otlp:` audit sink, as `Name=Value` items separated by "+
@@ -918,7 +922,7 @@ var Settings = []*Setting{
 		"DUSTPAN_AUDIT_OTLP_HEADERS_FILE",
 		"A file that holds those headers. Only its owner can read it. "+
 			"When you set both, `DUSTPAN_AUDIT_OTLP_HEADERS` wins.",
-	),
+	).WithNamesSecretFile(),
 	envSetting(
 		"DUSTPAN_LOG_OTLP_HEADERS",
 		"Extra headers of each request of an `otlp:` log sink, in the same form. Optional.",
@@ -927,7 +931,7 @@ var Settings = []*Setting{
 		"DUSTPAN_LOG_OTLP_HEADERS_FILE",
 		"A file that holds those headers. Only its owner can read it. "+
 			"When you set both, `DUSTPAN_LOG_OTLP_HEADERS` wins.",
-	),
+	).WithNamesSecretFile(),
 	envSetting(
 		"DUSTPAN_KEY_ENCRYPTION_KEY",
 		"Required when you set no key file. The base64 text of 32 random bytes. `serve` stops before it opens the database when it has no key.",
