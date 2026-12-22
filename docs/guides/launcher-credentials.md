@@ -95,6 +95,12 @@ that breaks a limit before the step starts.
 
 ## What to know before you use it
 
+- A hook step runs as the same user as a tool step, with the same `HOME` and the
+  same checkout. The launcher gives it no credential, but its commands can change
+  what the next tool step runs: the code in the checkout, a provider in
+  `.terraform.d/plugins`, or a git hook that `.gitconfig` names. That code runs in
+  the tool step and can read its credentials. So run only commands that you trust
+  in a hook step.
 - The mask is the whole content of a file. A part of the file, for example
   a field that `jq` prints alone, is not masked in the step log.
 - `profile:write` gives the right to run code in the tool steps of the
@@ -112,5 +118,7 @@ that breaks a limit before the step starts.
 | `credential file is not valid` | The launcher refused a file name, a limit or a path. | Read the launcher log of the step. Fix the profile. |
 | `credential variable is not valid` | The variable is not on the list. | Use a name from the table. |
 | `another OpenTofu credentials helper with the name dustpan is in the home of the steps` | An earlier step left the named file, and OpenTofu could start it in place of the launcher. | Remove the command that makes the file from the earlier step. |
-| `the step user cannot run the launcher binary as the credentials helper` | The step user has no permission on the launcher binary or on its path. | Give the binary the mode 0711, and give each directory of its path the search permission. |
+| `the step user cannot run the launcher binary as the credentials helper` | The step user cannot reach the launcher binary at its path. | Give each directory of the path the search permission. |
+| `the step user can replace the launcher binary` | The step user owns or can write the binary or a directory of its path. | Give the binary and its directories to another user, with no write permission for the step user. |
+| `a tool step of OpenTofu cannot set XDG_DATA_HOME` | OpenTofu would look for its helper in that directory too. | Remove the variable from the step. |
 | `helper peer is not the step user` | A user other than the step user connected to the socket. | Read the entry `runner.helper.denied` in the audit log. |

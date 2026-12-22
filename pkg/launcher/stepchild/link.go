@@ -17,7 +17,9 @@ const HelperLink = "terraform-credentials-dustpan"
 
 // The directories in the home of the steps where OpenTofu looks for a
 // credentials helper. OpenTofu looks in pluginDir and in the directory of the
-// platform in pluginDir, for example linux_amd64.
+// platform in pluginDir, for example linux_amd64. It also looks in the
+// directory that XDG_DATA_HOME names: the launcher refuses a tool step that sets
+// this variable.
 const (
 	configDir = ".terraform.d"
 	pluginDir = ".terraform.d/plugins"
@@ -26,6 +28,9 @@ const (
 // execAccess is X_OK of access(2).
 const execAccess = 1
 
+// writeAccess is W_OK of access(2).
+const writeAccess = 2
+
 // Errors of the helper link.
 var (
 	// ErrPlanted reports a file in the home of the steps that OpenTofu could
@@ -33,6 +38,8 @@ var (
 	ErrPlanted = errors.New("another OpenTofu credentials helper with the name dustpan is in the home of the steps")
 	// ErrPluginDir reports a plugin directory that is a link or not a directory.
 	ErrPluginDir = errors.New("the OpenTofu plugin directory in the home of the steps is not a directory")
+	// ErrOpenProgram reports a launcher binary that the step user can replace.
+	ErrOpenProgram = errors.New("the step user can replace the launcher binary")
 	// ErrHelperProgram reports a launcher binary that the step user cannot run.
 	ErrHelperProgram = errors.New("the step user cannot run the launcher binary as the credentials helper")
 )
@@ -53,14 +60,43 @@ func parseLink(args []string) (op, error) {
 // doLink links the program of the child, which is the launcher binary, as the
 // credentials helper of OpenTofu.
 func doLink(o *op, in *IO) error {
-	in.Sys.Umask(stepUmask)
-
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("find the launcher binary: %w", err)
 	}
 
+	err = checkNotOpen(exe, in.Sys.Euid())
+	if err != nil {
+		return err
+	}
+
 	return LinkHelper(o.dir, exe)
+}
+
+// checkNotOpen refuses the program exe when the user uid can replace it: the
+// user owns or can write the file or a directory of its path. The link names
+// the path, so a replaced file would get the socket of the tool step.
+//
+// A directory with the sticky bit is accepted: another user cannot rename or
+// remove an entry in it.
+func checkNotOpen(exe string, uid int) error {
+	for path := exe; ; path = filepath.Dir(path) {
+		info, err := os.Stat(path)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrHelperProgram, err)
+		}
+
+		st, ok := info.Sys().(*syscall.Stat_t)
+		sticky := info.IsDir() && info.Mode()&fs.ModeSticky != 0
+
+		if !ok || int(st.Uid) == uid || (!sticky && syscall.Access(path, writeAccess) == nil) {
+			return ErrOpenProgram
+		}
+
+		if path == filepath.Dir(path) {
+			return nil
+		}
+	}
 }
 
 // LinkHelper makes the link HelperLink to the program exe in the OpenTofu

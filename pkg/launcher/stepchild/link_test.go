@@ -153,7 +153,7 @@ func TestLinkHelperRefusesTheProgram(t *testing.T) {
 
 	for name, exe := range map[string]string{
 		"no execute permission": plain, "missing": filepath.Join(dir, "gone"), "a directory": dir,
-		"relative": "launcher", "empty": "", "unclean": dir + "/../x",
+		"relative": "launcher", "empty": "", "unclean": filepath.Dir(program(t)) + "/./" + filepath.Base(program(t)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -167,5 +167,51 @@ func TestLinkHelperRefusesTheProgram(t *testing.T) {
 				t.Fatalf("home = %v, %v, want it empty", left, err)
 			}
 		})
+	}
+}
+
+// TestLinkHelperRefusesALaterPlant checks the home of a second tool step: the
+// link is there, and a step in between left a program with a version, which
+// sorts after the link.
+//
+// Removal test: return from scanPlugins when it finds the link.
+func TestLinkHelperRefusesALaterPlant(t *testing.T) {
+	t.Parallel()
+
+	for _, path := range []string{
+		plugins + "/" + stepchild.HelperLink + "_v9.9.9", plugins + "/zz_amd64/" + stepchild.HelperLink,
+	} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+
+			home := t.TempDir()
+			if err := stepchild.LinkHelper(home, program(t)); err != nil {
+				t.Fatalf("first LinkHelper: %v", err)
+			}
+
+			put(t, home, path, "file", "")
+
+			if err := stepchild.LinkHelper(home, program(t)); !errors.Is(err, stepchild.ErrPlanted) {
+				t.Fatalf("second LinkHelper = %v, want ErrPlanted", err)
+			}
+		})
+	}
+}
+
+// TestLinkHelperMakesPrivateDirectories checks the mode of the directories that
+// the link needs, with no help from the umask of the child.
+func TestLinkHelperMakesPrivateDirectories(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	if err := stepchild.LinkHelper(home, program(t)); err != nil {
+		t.Fatalf("LinkHelper: %v", err)
+	}
+
+	for _, dir := range []string{".terraform.d", plugins} {
+		info, err := os.Lstat(filepath.Join(home, dir))
+		if err != nil || info.Mode() != os.ModeDir|0o700 {
+			t.Errorf("%s = %v, %v, want a directory with mode 0700", dir, info, err)
+		}
 	}
 }
