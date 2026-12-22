@@ -2,7 +2,6 @@ package dustpan_test
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -24,20 +23,20 @@ type noRoleAction struct {
 // holds, each with the reason. A route with any other action that no role of a
 // person holds fails TestEveryRouteActionHasAHolder. Without that test, such a
 // route works for the bootstrap token only, and each person gets a refusal.
-//
-//nolint:gochecknoglobals // A fixed table; Go has no constant maps.
-var actionsOfNoRole = map[identity.Action]noRoleAction{
-	identity.ActionRunnerJoin: {
-		path: "/runner/v1/", reason: "the credential is a join token, never a person",
-	},
-	identity.ActionRunnerClaim: {
-		path: "/runner/v1/", reason: "the credential is a runner key or the key of a job session, never a person",
-	},
-	identity.ActionServerOfferFirstAdministrator: {
-		path: "/api/server/first-administrator",
-		reason: "only the bootstrap token offers the first administrator, " +
-			"before a person has a role",
-	},
+func actionsOfNoRole() map[identity.Action]noRoleAction {
+	return map[identity.Action]noRoleAction{
+		identity.ActionRunnerJoin: {
+			path: "/runner/v1/", reason: "the credential is a join token, never a person",
+		},
+		identity.ActionRunnerClaim: {
+			path: "/runner/v1/", reason: "the credential is a runner key or the key of a job session, never a person",
+		},
+		identity.ActionServerOfferFirstAdministrator: {
+			path: "/api/server/first-administrator",
+			reason: "only the bootstrap token offers the first administrator, " +
+				"before a person has a role",
+		},
+	}
 }
 
 // checkRouteHolders returns one text for each action of a route that no person
@@ -172,7 +171,7 @@ func TestRolesGive(t *testing.T) {
 func TestEveryRouteActionHasAHolder(t *testing.T) {
 	t.Parallel()
 
-	if problems := checkRouteHolders(actionsOfNoRole, allShapes(t)...); len(problems) > 0 {
+	if problems := checkRouteHolders(actionsOfNoRole(), allShapes(t)...); len(problems) > 0 {
 		t.Fatalf("routes that break the rule:\n%s", strings.Join(problems, "\n"))
 	}
 }
@@ -202,12 +201,12 @@ func TestRouteHolderCheckFailsOnAMutation(t *testing.T) {
 		want    string
 	}{
 		{
-			name: "a tool route with an action of no family", reasons: actionsOfNoRole,
+			name: "a tool route with an action of no family", reasons: actionsOfNoRole(),
 			facts: addRow(unknown),
 			want:  "GET /api/v2/zz: no role of a person holds the action unit:zz-new",
 		},
 		{
-			name: "a REST route with an action of no family", reasons: actionsOfNoRole,
+			name: "a REST route with an action of no family", reasons: actionsOfNoRole(),
 			facts: mutate(base, func(f *routeFacts) {
 				f.operations = append(
 					f.operations,
@@ -217,12 +216,12 @@ func TestRouteHolderCheckFailsOnAMutation(t *testing.T) {
 			want: "GET /api/dustpan/v1/zz: no role of a person holds the action unit:zz-new",
 		},
 		{
-			name: "an action that only a housekeeping role holds", reasons: actionsOfNoRole,
+			name: "an action that only a housekeeping role holds", reasons: actionsOfNoRole(),
 			facts: addRow(identity.ActionServerSweepBlobs),
 			want:  "no role of a person holds the action " + string(identity.ActionServerSweepBlobs),
 		},
 		{
-			name: "a runner action on a route of a person", reasons: actionsOfNoRole,
+			name: "a runner action on a route of a person", reasons: actionsOfNoRole(),
 			facts: addRow(identity.ActionRunnerClaim),
 			want:  "GET /api/v2/zz: no role of a person holds the action runner:claim",
 		},
@@ -262,7 +261,7 @@ func TestRouteHolderCheckFailsOnAMutation(t *testing.T) {
 
 // withReason returns a copy of actionsOfNoRole with the reason of action.
 func withReason(action identity.Action, reason string) map[identity.Action]noRoleAction {
-	out := maps.Clone(actionsOfNoRole)
+	out := actionsOfNoRole()
 	out[action] = noRoleAction{path: "/", reason: reason}
 
 	return out
@@ -270,7 +269,7 @@ func withReason(action identity.Action, reason string) map[identity.Action]noRol
 
 // withoutReason returns a copy of actionsOfNoRole without action.
 func withoutReason(action identity.Action) map[identity.Action]noRoleAction {
-	out := maps.Clone(actionsOfNoRole)
+	out := actionsOfNoRole()
 	delete(out, action)
 
 	return out
