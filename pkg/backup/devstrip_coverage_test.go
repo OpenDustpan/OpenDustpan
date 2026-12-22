@@ -119,6 +119,7 @@ var devColumnDecisions = map[string]devDecision{
 		reason: "ID of a principal, not a subject: an open for a missing principal fails",
 	},
 	"profile_attachments.created_by":   {strip: false, reason: "history text of who attached the profile"},
+	"principal_groups.trusted_by":      {strip: false, reason: "history text of who set the trust of the group"},
 	"profile_revisions.author":         {strip: false, reason: "history text of who wrote the revision"},
 	"profile_retractions.retracted_by": {strip: false, reason: "history text of who retracted the revision"},
 	"profile_tags.updated_by":          {strip: false, reason: "history text of who moved the tag"},
