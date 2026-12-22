@@ -163,6 +163,41 @@ func (s *Service) stepFinish(ctx context.Context, sc durable.StepContext) ([]byt
 		return nil, durable.Permanent(fmt.Errorf("decode result of store check %s: %w", in.ID, decodeErr))
 	}
 
+	if err := s.finish(ctx, sc.Fence, in, out); err != nil {
+		return nil, err
+	}
+
+	return nil, nil
+}
+
+// endStuck ends the store check of sc failed because one of its steps did not
+// end. The row holds a report with no case.
+func (s *Service) endStuck(ctx context.Context, sc durable.StepContext, cause error) error {
+	in, err := readInput(sc.Operation)
+	if err != nil {
+		return err
+	}
+
+	now := s.now().UTC()
+	report := emptyReport(in.Target, in.ID.Prefix(), now)
+	report.FinishedAt = now
+
+	err = s.finish(
+		ctx,
+		sc.Operation.Claim.Step(durable.StepFailed),
+		in,
+		outcome{Report: report, Failure: cause.Error()},
+	)
+	if err != nil {
+		return err
+	}
+
+	return cause
+}
+
+// finish ends the row of in with out under the fence f, and writes the end
+// entry after the commit.
+func (s *Service) finish(ctx context.Context, f durable.StepFence, in input, out outcome) error {
 	end := Finish{EndedAt: s.now().UTC(), State: StateSucceeded, Error: out.Failure, Report: nil}
 	if out.Failure != "" {
 		end.State = StateFailed
@@ -171,27 +206,27 @@ func (s *Service) stepFinish(ctx context.Context, sc durable.StepContext) ([]byt
 	// The row keeps the report alone, without the failure text.
 	report, err := json.Marshal(out.Report)
 	if err != nil {
-		return nil, durable.Permanent(fmt.Errorf("encode report of store check %s: %w", in.ID, err))
+		return durable.Permanent(fmt.Errorf("encode report of store check %s: %w", in.ID, err))
 	}
 
 	end.Report = report
 
-	if finishErr := s.records.FinishCheck(ctx, sc.Fence, in.ID, end); finishErr != nil {
+	if finishErr := s.records.FinishCheck(ctx, f, in.ID, end); finishErr != nil {
 		if errors.Is(finishErr, durable.ErrClaimLost) || errors.Is(finishErr, durable.ErrCanceled) {
-			return nil, finishErr
+			return finishErr
 		}
 
 		// The database cannot be reached: the next claim runs the step again.
 		if errors.Is(finishErr, namespace.ErrUnreachable) {
-			return nil, fmt.Errorf("finish store check %s: %w", in.ID, finishErr)
+			return fmt.Errorf("finish store check %s: %w", in.ID, finishErr)
 		}
 
-		return nil, durable.Permanent(fmt.Errorf("finish store check %s: %w", in.ID, finishErr))
+		return durable.Permanent(fmt.Errorf("finish store check %s: %w", in.ID, finishErr))
 	}
 
 	s.auditEnd(ctx, in, out)
 
-	return nil, nil
+	return nil
 }
 
 // auditEnd writes the end entry: the target, the principal that asked and

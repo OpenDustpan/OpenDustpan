@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/storecheck"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/durable/durabletest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -60,5 +61,25 @@ func TestCheckWaitsOutADatabaseGap(t *testing.T) {
 
 	if row, report := r.report(t, id); row.State != storecheck.StateSucceeded || report == nil {
 		t.Fatalf("check after the gap = %+v, want succeeded with a report", row)
+	}
+}
+
+// TestStuckCheckEndsFailed proves that a check whose step did not end while its
+// process lived ends failed, and that its row names the step.
+func TestStuckCheckEndsFailed(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, func(cfg *storecheck.Config) {
+		cfg.Operations = durabletest.StuckStore{
+			Store: cfg.Operations, Canceler: nil, Stuck: func(durable.Operation) bool { return true },
+		}
+	})
+	id := r.start(t, "blobs")
+
+	r.runOne(t)
+
+	want := durable.StuckStepError{Step: storecheck.StepRun, Expiries: durable.StuckStepLimit}.Error()
+	if row, report := r.report(t, id); row.State != storecheck.StateFailed || row.Error != want || report == nil {
+		t.Fatalf("stuck check = %+v, want failed with %q and a report", row, want)
 	}
 }

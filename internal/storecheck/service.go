@@ -363,6 +363,7 @@ func newRunner(s *Service, cfg Config) (*durable.Runner, error) {
 				{Name: StepRun, Run: s.stepRun},
 				{Name: StepFinish, Run: s.stepFinish},
 			},
+			EndStuck: s.endStuck,
 		}},
 		Lease:                cfg.Lease,
 		RenewEvery:           0,
