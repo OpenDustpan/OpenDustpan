@@ -1148,10 +1148,6 @@ _Avoid_: Plan file (that is the `plan-apply` part for OpenTofu), preview, saved 
 The readable form of one stored plan, in the same words for each tool (`plansummary.UnitSummary`). It lists each resource change with its kind and the values that change, and never the plan document of the tool. A `plansummary.PlanReader` makes it and masks each value that the tool marks as sensitive, and each value that it cannot classify. A `plansummary.PlanRevealer` makes the same summary with the values unmasked.
 _Avoid_: Plan (alone), diff, raw plan
 
-**Plan summary**:
-The readable form of one stored plan, in the same words for each tool (`plansummary.UnitSummary`). It lists each resource change with its kind and the values that change, and never the plan document of the tool. A `plansummary.PlanReader` makes it and masks each value that the tool marks as sensitive, and each value that it cannot classify. A `plansummary.PlanRevealer` makes the same summary with the values unmasked.
-_Avoid_: Plan (alone), diff, raw plan
-
 **Plan reserve**:
 The first of the two writes that store a plan (`job.RecordStore.ReservePlan`). In one transaction it records the plan row and the record of its item key. The plan has no part and nobody can read it. The parts seal after the reserve, because the sealer reads the committed record of the key. The second write, `PutPlan`, adds the parts. A plan reserve that nobody fills stays as a row with no part, and the retention sweep deletes it.
 _Avoid_: Draft plan, pending plan
