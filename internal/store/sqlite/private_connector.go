@@ -94,12 +94,23 @@ func (c privateConnector) refuse(ctx context.Context, err error) error {
 	return err
 }
 
+// errNoPrivatePath reports an open of a private file with no path.
+var errNoPrivatePath = errors.New("a private database file needs a path")
+
 // openPrivate opens dsn for the database at dbPath with the file mode layers
 // of privateConnector. The callers open files that the store staged, and a
 // staged file can be in WAL mode, so the layers make the sidecar files too.
 // SQLite opens each file through the private VFS, which checks the open file.
 // The driver translates its errors, as for the connection of the store.
+// It returns errNoPrivatePath for an empty dbPath.
 func openPrivate(dsn, dbPath string) (*sql.DB, error) {
+	// Defense in depth: each caller passes an absolute path. This check stays
+	// because openGuardedFile applies no file mode layer without a path, so a
+	// new caller with no path would open a file that no layer checks.
+	if dbPath == "" {
+		return nil, errNoPrivatePath
+	}
+
 	return openGuardedFile(dsn, dbPath, refuseWide, nil)
 }
 
