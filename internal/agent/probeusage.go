@@ -10,6 +10,9 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 )
 
+// ProbeUsageOrigin is the origin of each row of the probe ledger.
+const ProbeUsageOrigin = "probe"
+
 // ProbeUsage records one model call. At is the call time in milliseconds.
 // Only tools and cache can make two calls. Attempts start at one.
 type ProbeUsage struct {

@@ -71,18 +71,7 @@ func TestCheckStagedProbeUsageWithoutColumnChecks(t *testing.T) {
 			t.Parallel()
 
 			s := openInternalTemplated(t)
-			pinned, err := s.conn.Conn(t.Context())
-			if err != nil {
-				t.Fatalf("take a connection: %v", err)
-			}
-			for _, stmt := range []string{probeUsageSeed, `PRAGMA ignore_check_constraints = ON`, tc.update} {
-				if _, execErr := pinned.ExecContext(t.Context(), stmt); execErr != nil {
-					t.Fatalf("write the row: %v", execErr)
-				}
-			}
-			if closeErr := pinned.Close(); closeErr != nil {
-				t.Fatalf("release the connection: %v", closeErr)
-			}
+			writeWithoutColumnChecks(t, s, tc.update)
 
 			if err := checkStagedProbeUsage(t.Context(), s.conn); !errors.Is(err, backup.ErrCorrupt) {
 				t.Fatalf("check = %v, want ErrCorrupt", err)
@@ -101,27 +90,50 @@ func TestProbeUsageColumnChecks(t *testing.T) {
 		t.Fatalf("write the row: %v", err)
 	}
 
-	for _, set := range []string{
-		`check_name = 'reach'`,
-		`attempt = 0`,
-		`attempt = 3`,
-		`check_name = 'auth'`,
-		`origin = 'run'`,
-		`model = ''`,
-		`model = '` + strings.Repeat("x", 1025) + `'`,
-		`provider_request_id = '` + strings.Repeat("a", 129) + `'`,
-		`input_tokens = -1`,
-		`output_tokens = -1`,
-		`cache_read_tokens = -1`,
-		`cache_write_tokens = -1`,
-		`input_tokens = 329406144173384851`,
-		`output_tokens = 329406144173384851`,
-		`cache_read_tokens = 329406144173384851`,
-		`cache_write_tokens = 329406144173384851`,
-		`recorded_at_ms = 0`,
+	const update = `UPDATE agent_probe_usage SET `
+
+	for _, stmt := range []string{
+		update + `check_name = 'reach'`,
+		update + `attempt = 0`,
+		update + `attempt = 3`,
+		update + `check_name = 'auth'`,
+		update + `origin = 'run'`,
+		update + `model = ''`,
+		update + `model = printf('%.*c', 1025, 'x')`,
+		update + `provider_request_id = printf('%.*c', 129, 'a')`,
+		update + `input_tokens = -1`,
+		update + `output_tokens = -1`,
+		update + `cache_read_tokens = -1`,
+		update + `cache_write_tokens = -1`,
+		update + `input_tokens = 329406144173384851`,
+		update + `output_tokens = 329406144173384851`,
+		update + `cache_read_tokens = 329406144173384851`,
+		update + `cache_write_tokens = 329406144173384851`,
+		update + `recorded_at_ms = 0`,
 	} {
-		if _, err := s.conn.ExecContext(t.Context(), "UPDATE agent_probe_usage SET "+set); err == nil {
-			t.Errorf("the table accepted %.60s", set)
+		if _, err := s.conn.ExecContext(t.Context(), stmt); err == nil {
+			t.Errorf("the table accepted %q", stmt)
 		}
+	}
+}
+
+// writeWithoutColumnChecks writes one valid row of the probe ledger and runs
+// update on a connection that ignores the column checks.
+func writeWithoutColumnChecks(t *testing.T, s *Store, update string) {
+	t.Helper()
+
+	pinned, err := s.conn.Conn(t.Context())
+	if err != nil {
+		t.Fatalf("take a connection: %v", err)
+	}
+
+	for _, stmt := range []string{probeUsageSeed, `PRAGMA ignore_check_constraints = ON`, update} {
+		if _, execErr := pinned.ExecContext(t.Context(), stmt); execErr != nil {
+			t.Fatalf("write the row: %v", execErr)
+		}
+	}
+
+	if closeErr := pinned.Close(); closeErr != nil {
+		t.Fatalf("release the connection: %v", closeErr)
 	}
 }

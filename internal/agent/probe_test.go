@@ -154,10 +154,18 @@ func TestProbeUsageLimits(t *testing.T) {
 	t.Parallel()
 	const most = math.MaxInt64 / 28
 	r := agent.ProbeUsage{
-		Probe: "probe-A", Check: "cache", Attempt: 2, Model: strings.Repeat("x", 1024),
+		Probe:             "probe-A",
+		Check:             "cache",
+		Attempt:           2,
+		Model:             strings.Repeat("x", 1024),
 		ProviderRequestID: strings.Repeat("a", 128),
-		Usage:             agent.Usage{InputTokens: most, OutputTokens: most, CacheReadTokens: most, CacheWriteTokens: most},
-		At:                time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
+		Usage: agent.Usage{
+			InputTokens:      most,
+			OutputTokens:     most,
+			CacheReadTokens:  most,
+			CacheWriteTokens: most,
+		},
+		At: time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
 	}
 	if err := r.Validate(); err != nil {
 		t.Fatalf("Validate at each upper limit = %v, want nil", err)

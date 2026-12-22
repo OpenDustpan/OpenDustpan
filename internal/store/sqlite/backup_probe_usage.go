@@ -50,7 +50,7 @@ func checkStagedProbeUsage(ctx context.Context, conn *sql.DB) error {
 		}
 
 		rec.Probe, rec.Check, rec.At = agent.ProbeRef(id), agent.CheckName(check), time.UnixMilli(ms)
-		if origin != "probe" || rec.Validate() != nil {
+		if origin != agent.ProbeUsageOrigin || rec.Validate() != nil {
 			return fmt.Errorf("a staged probe usage row is not valid: %w", backup.ErrCorrupt)
 		}
 	}

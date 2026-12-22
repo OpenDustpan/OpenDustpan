@@ -43,7 +43,12 @@ func TestCheckStagedProbeUsage(t *testing.T) {
 				}
 			}
 
-			err := checkStagedTrustAndAgentRecords(t.Context(), s.pool, currentSchema(t, s), time.UnixMilli(1_800_000_000_000))
+			err := checkStagedTrustAndAgentRecords(
+				t.Context(),
+				s.pool,
+				currentSchema(t, s),
+				time.UnixMilli(1_800_000_000_000),
+			)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("check = %v, want %v", err, tc.want)
 			}
@@ -83,7 +88,8 @@ func TestCheckStagedProbeUsageWithoutColumnChecks(t *testing.T) {
 				}
 			}
 
-			if err := checkStagedProbeUsage(t.Context(), s.pool, currentSchema(t, s)); !errors.Is(err, backup.ErrCorrupt) {
+			err := checkStagedProbeUsage(t.Context(), s.pool, currentSchema(t, s))
+			if !errors.Is(err, backup.ErrCorrupt) {
 				t.Fatalf("check = %v, want ErrCorrupt", err)
 			}
 		})
@@ -100,27 +106,29 @@ func TestProbeUsageColumnChecks(t *testing.T) {
 		t.Fatalf("write the row: %v", err)
 	}
 
-	for _, set := range []string{
-		`check_name = 'reach'`,
-		`attempt = 0`,
-		`attempt = 3`,
-		`check_name = 'auth'`,
-		`origin = 'run'`,
-		`model = ''`,
-		`model = '` + strings.Repeat("x", 1025) + `'`,
-		`provider_request_id = '` + strings.Repeat("a", 129) + `'`,
-		`input_tokens = -1`,
-		`output_tokens = -1`,
-		`cache_read_tokens = -1`,
-		`cache_write_tokens = -1`,
-		`input_tokens = 329406144173384851`,
-		`output_tokens = 329406144173384851`,
-		`cache_read_tokens = 329406144173384851`,
-		`cache_write_tokens = 329406144173384851`,
-		`recorded_at_ms = 0`,
+	const update = `UPDATE agent_probe_usage SET `
+
+	for _, stmt := range []string{
+		update + `check_name = 'reach'`,
+		update + `attempt = 0`,
+		update + `attempt = 3`,
+		update + `check_name = 'auth'`,
+		update + `origin = 'run'`,
+		update + `model = ''`,
+		update + `model = repeat('x', 1025)`,
+		update + `provider_request_id = repeat('a', 129)`,
+		update + `input_tokens = -1`,
+		update + `output_tokens = -1`,
+		update + `cache_read_tokens = -1`,
+		update + `cache_write_tokens = -1`,
+		update + `input_tokens = 329406144173384851`,
+		update + `output_tokens = 329406144173384851`,
+		update + `cache_read_tokens = 329406144173384851`,
+		update + `cache_write_tokens = 329406144173384851`,
+		update + `recorded_at_ms = 0`,
 	} {
-		if _, err := s.pool.Exec(t.Context(), "UPDATE agent_probe_usage SET "+set); err == nil {
-			t.Errorf("the table accepted %.60s", set)
+		if _, err := s.pool.Exec(t.Context(), stmt); err == nil {
+			t.Errorf("the table accepted %q", stmt)
 		}
 	}
 }
