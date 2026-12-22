@@ -1108,8 +1108,8 @@ func testFinishCancel(t *testing.T, h Harness) {
 			t.Fatalf("job after Finish during a cancel, %s = %s, want %s", tc.name, got.State, tc.want)
 		}
 
-		if op := opState(t, h, a.Claim); !op.State.Terminal() {
-			t.Fatalf("operation after Finish during a cancel, %s = %s, want an end state", tc.name, op.State)
+		if op := opState(t, h, a.Claim); op.State != durable.StateCanceled {
+			t.Fatalf("operation after Finish during a cancel, %s = %s, want canceled", tc.name, op.State)
 		}
 	}
 }

@@ -5,6 +5,7 @@ Status: accepted · 2026-10-18 · adds to ADR 101 decisions 2, 13 and 15. Decisi
 Changed by:
 
 - ADR 139 extends decision 6: work carries the image only as a digest.
+- ADR 439 changes decision 9: the grace of the runner pool replaces the values of 10 minutes and 10 seconds.
 
 ## Context
 
