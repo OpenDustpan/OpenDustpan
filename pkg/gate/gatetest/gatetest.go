@@ -553,6 +553,16 @@ func objectRuleCases(fx *fixtures) []StoreCase {
 			Checks:   "Put of an approval rule that a final gate names, with no reason in the audit entry, returns ErrFinal. With a reason it commits.",
 		},
 		{
+			Name:     "ownership-rule-fields-must-be-valid",
+			Port:     PortObjects,
+			Method:   gate.Objects[gate.OwnershipRule].Put,
+			Kinds:    []Kind{KindOwnershipRule},
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: nil,
+			Want:     gate.ErrInvalid,
+			Checks:   "Put of an ownership rule that gate.OwnershipRule.Validate refuses returns the same sentinel, ErrInvalid or ErrLimit, stores nothing and appends no entry. A rule with entries reads back with the same entries in the same order.",
+		},
+		{
 			Name:     "path-set-fields-must-be-valid",
 			Port:     PortObjects,
 			Method:   gate.Objects[gate.PathSet].Put,

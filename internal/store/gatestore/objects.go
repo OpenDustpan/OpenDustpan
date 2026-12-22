@@ -395,13 +395,10 @@ func validateObject(obj any) error {
 		// nobody can meet or that needs no approval.
 		return v.Validate()
 	case gate.OwnershipRule:
-		if _, err := gate.ParseID(string(v.ID)); err != nil {
-			return err
-		}
-
-		_, err := gate.ParseMode(string(v.Mode))
-
-		return err
+		// Defense in depth: the service validates the rule too; this check
+		// stays so that a new caller of the port cannot store an entry with no
+		// result, or a rule that nobody can meet.
+		return v.Validate()
 	case gate.PathSet:
 		// Defense in depth: the service validates the path set too; this
 		// check stays so that a new caller of the port cannot store a glob

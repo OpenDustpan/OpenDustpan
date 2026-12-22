@@ -331,10 +331,16 @@ func (db *memDB) checkApprovers(obj any) error {
 
 // checkWrite checks the approvers, the fence and the entry of a write of obj.
 func checkWrite[T gate.Object](db *memDB, obj T, fence namespace.Fence, e audit.Entry) error {
-	if p, ok := any(obj).(gate.PathSet); ok {
-		if err := p.Validate(); err != nil {
+	switch v := any(obj).(type) {
+	case gate.PathSet:
+		if err := v.Validate(); err != nil {
 			return err
 		}
+	case gate.OwnershipRule:
+		if err := v.Validate(); err != nil {
+			return err
+		}
+	default:
 	}
 
 	if err := db.checkApprovers(obj); err != nil {

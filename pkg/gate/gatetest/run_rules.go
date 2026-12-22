@@ -2,6 +2,7 @@ package gatetest
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,6 +25,7 @@ func ruleRunners() map[string]runner {
 		"rule-over-narrower-rule":             once(caseRuleOverNarrower),
 		"rule-named-by-gate-delete":           once(caseRuleNamedDelete),
 		"rule-of-final-gate-needs-reason":     once(caseRuleOfFinalGate),
+		"ownership-rule-fields-must-be-valid": once(caseOwnershipFieldsValid),
 		"path-set-fields-must-be-valid":       once(casePathSetFieldsValid),
 		"path-set-of-wider-scope-shadow":      once(casePathSetWiderShadow),
 		"path-set-over-narrower-path-set":     once(casePathSetOverNarrower),
@@ -401,6 +403,70 @@ func caseRuleOfFinalGate(t *testing.T, e *env) {
 
 // casePathSetFieldsValid sends one path set for each guard of the validation to
 // the port, as a caller that skips the service would.
+func caseOwnershipFieldsValid(t *testing.T, e *env) {
+	t.Helper()
+
+	entry1 := gate.OwnershipEntry{If: `context.source.kind == "schedule"`, Result: gate.ResultAuto}
+	tests := []struct {
+		name string
+		edit func(r *gate.OwnershipRule)
+		want error
+	}{
+		{
+			"no result",
+			func(r *gate.OwnershipRule) { r.When = []gate.OwnershipEntry{{If: "true", Result: ""}} },
+			gate.ErrInvalid,
+		},
+		{
+			"an unknown result", func(r *gate.OwnershipRule) {
+				r.When = []gate.OwnershipEntry{entry1, {If: "true", Result: "always"}}
+			}, gate.ErrInvalid,
+		},
+		{"no condition", func(r *gate.OwnershipRule) {
+			r.When = []gate.OwnershipEntry{{If: " ", Result: gate.ResultAuto}}
+		}, gate.ErrInvalid},
+		{"too many entries", func(r *gate.OwnershipRule) {
+			r.When = slices.Repeat([]gate.OwnershipEntry{entry1}, gate.MaxOwnershipEntries+1)
+		}, gate.ErrInvalid},
+		{"an unknown mode", func(r *gate.OwnershipRule) { r.Mode = "warn" }, gate.ErrInvalid},
+		{"no approver", func(r *gate.OwnershipRule) { r.Approvers = gate.Approvers{} }, gate.ErrInvalid},
+		{"unit owners", func(r *gate.OwnershipRule) { r.Approvers.UnitOwners = true }, gate.ErrInvalid},
+		{"no count", func(r *gate.OwnershipRule) { r.Count = 0 }, gate.ErrInvalid},
+		{
+			"a parent segment",
+			func(r *gate.OwnershipRule) { r.Paths = []string{"modules/../secrets/**"} },
+			gate.ErrInvalid,
+		},
+		{"too many path bytes", func(r *gate.OwnershipRule) {
+			r.Paths = []string{strings.Repeat("a", gate.MaxPathSetBytes+1)}
+		}, gate.ErrLimit},
+	}
+
+	rules := e.h.Store.OwnershipRules()
+
+	for _, tt := range tests {
+		r := sample[gate.OwnershipRule](t, e.fx.acme, "owners-net", "one")
+		tt.edit(&r)
+
+		_, err := rules.Put(t.Context(), r, 0, e.acme, entry("acme"))
+		wantErr(t, "Put(ownership rule with "+tt.name+")", err, tt.want)
+	}
+
+	e.wantEntries("acme", 0)
+
+	r := sample[gate.OwnershipRule](t, e.fx.acme, "owners-net", "one")
+	r.When = []gate.OwnershipEntry{{If: "context.plan.available", Result: gate.ResultNever}, entry1}
+	_, err := rules.Put(t.Context(), r, 0, e.acme, entry("acme"))
+	mustNil(t, "Put(ownership rule with entries)", err)
+
+	got, err := rules.Get(t.Context(), e.fx.acme, "owners-net")
+	mustNil(t, "Get(ownership rule with entries)", err)
+
+	if !slices.Equal(got.When, r.When) {
+		t.Fatalf("Get().When = %+v, want %+v", got.When, r.When)
+	}
+}
+
 func casePathSetFieldsValid(t *testing.T, e *env) {
 	t.Helper()
 

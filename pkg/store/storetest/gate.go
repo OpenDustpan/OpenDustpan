@@ -673,7 +673,10 @@ func testGateFields(t *testing.T, s GateStore) {
 		Version: 1,
 		Mode:    gate.ModeEnforce,
 		Paths:   []string{"modules/net/**"},
-		When:    "context.plan.destroy > 0",
+		When: []gate.OwnershipEntry{
+			{If: "context.plan.available && context.plan.destroy > 0", Result: gate.ResultNever},
+			{If: `context.source.kind == "schedule"`, Result: gate.ResultAuto},
+		},
 		Approvers: gate.Approvers{
 			Groups:     []string{"net"},
 			GroupIDs:   []string{"id-net"},
