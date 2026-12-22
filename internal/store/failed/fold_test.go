@@ -49,8 +49,40 @@ func update() (stack.Stack, stack.Update) {
 func check(t *testing.T, want failed.Result, ends ...failed.End) {
 	t.Helper()
 	got, err := failed.Winner("ns-a", "stk-a", ends...)
-	if err != nil || got != want {
-		t.Fatalf("Winner = %+v, %v, want %+v", got, err, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Change != want.Change {
+		t.Errorf("Change = %+v, want %+v", got.Change, want.Change)
+	}
+	if got.EndMS != want.EndMS {
+		t.Errorf("EndMS = %d, want %d", got.EndMS, want.EndMS)
+	}
+	if got.Failed != want.Failed {
+		t.Errorf("Failed = %t, want %t", got.Failed, want.Failed)
+	}
+}
+
+func checkOrders(t *testing.T, want failed.Result, ends ...failed.End) {
+	t.Helper()
+	var permute func(int)
+	permute = func(start int) {
+		t.Helper()
+		if start == len(ends) {
+			check(t, want, ends...)
+			return
+		}
+		for i := start; i < len(ends); i++ {
+			ends[start], ends[i] = ends[i], ends[start]
+			permute(start + 1)
+			ends[start], ends[i] = ends[i], ends[start]
+		}
+	}
+	permute(0)
+	for _, replay := range ends {
+		ends = append(ends, replay)
+		permute(0)
+		ends = ends[:len(ends)-1]
 	}
 }
 
@@ -65,13 +97,27 @@ func TestRetainedEnds(t *testing.T) {
 	b20 := failed.FromJob(&j)
 	want := failed.Result{Change: failed.Change{ID: "job-a", Job: true}, EndMS: 30, Failed: true}
 	check(t, failed.Result{Change: failed.Change{ID: "job-b", Job: true}, EndMS: 20, Failed: false}, a10, b20)
-	for _, order := range [][]failed.End{
-		{a10, b20, a30}, {a10, a30, b20}, {b20, a10, a30}, {b20, a30, a10}, {a30, a10, b20}, {a30, b20, a10},
+	check(t, want, a10, b20, a30, a10, a30)
+	j.ID, j.StateChangedAt = "job-c", time.UnixMilli(40)
+	c40 := failed.FromJob(&j)
+	clearWinner := failed.Result{Change: failed.Change{ID: "job-c", Job: true}, EndMS: 40, Failed: false}
+
+	j.ID, j.StateChangedAt = "job-a", time.UnixMilli(30)
+	j.State = transition(t, job.StateRunning, job.EventPhaseFailed)
+	u.Status = stack.StatusSucceeded
+	success10, failure30 := failed.FromUpdate(&s, &u), failed.FromJob(&j)
+	j.StateChangedAt, u.EndedAt = time.UnixMilli(10), time.UnixMilli(30)
+	failure10, success30 := failed.FromJob(&j), failed.FromUpdate(&s, &u)
+	for _, pair := range [][2]failed.End{
+		{a10, a30},
+		{success10, failure30},
+		{failure10, success30},
 	} {
-		check(t, want, order...)
-		check(t, want, append(order, a10, a30)...)
+		checkOrders(t, want, pair[0], b20, pair[1])
+		checkOrders(t, clearWinner, pair[0], b20, pair[1], c40)
 	}
-	u.ID, u.Status, u.EndedAt, u.Kind = "update-b", stack.StatusSucceeded, time.UnixMilli(30), stack.KindImport
+
+	u.ID, u.Kind = "update-b", stack.KindImport
 	check(t, want, a10, b20, failed.FromUpdate(&s, &u))
 }
 
