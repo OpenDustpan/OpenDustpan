@@ -160,16 +160,22 @@ func profileAttachment(
 		return profile.Attachment{}, fmt.Errorf("%w: attachment", profile.ErrNotFound)
 	}
 
-	row, err := q.GetProfileAttachment(ctx, db.GetProfileAttachmentParams{NamespaceID: nsID, ID: string(id)})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return profile.Attachment{}, fmt.Errorf("%w: attachment %s", profile.ErrNotFound, id)
-	}
-
+	rows, err := q.GetProfileAttachment(ctx, db.GetProfileAttachmentParams{NamespaceID: nsID, ID: string(id)})
 	if err != nil {
 		return profile.Attachment{}, fmt.Errorf("select profile attachment: %w", err)
 	}
 
-	return codec.ProfileAttachmentFromRow(ns, codec.ProfileAttachmentRow(row))
+	found, err := codec.ProfileAttachmentsFromRows(ns, rows,
+		func(r db.GetProfileAttachmentRow) codec.ProfileAttachmentRow { return codec.ProfileAttachmentRow(r) })
+	if err != nil {
+		return profile.Attachment{}, err
+	}
+
+	if len(found) == 0 {
+		return profile.Attachment{}, fmt.Errorf("%w: attachment %s", profile.ErrNotFound, id)
+	}
+
+	return found[0], nil
 }
 
 // ListAttachments implements profile.Attachments.
@@ -208,15 +214,16 @@ func (p *ProfileAttachments) ListAttachments(
 			ProfileID:   string(f.Profile),
 			ObjectKind:  string(kind),
 			ObjectID:    objectID,
-			PageLimit:   int64(f.Limit),
+			PageLimit:   int64(f.Limit) + 1,
 		})
 		if err != nil {
 			return fmt.Errorf("select profile attachments: %w", err)
 		}
 
-		out, err = codec.ProfileAttachmentsFromRows(
+		out, err = codec.ProfileAttachmentPage(
 			f.Namespace,
 			rows,
+			f.Limit,
 			func(r db.ListProfileAttachmentsRow) codec.ProfileAttachmentRow {
 				return codec.ProfileAttachmentRow(r)
 			},

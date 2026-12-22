@@ -5486,9 +5486,10 @@ DELETE FROM profile_attachments
 WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id)
 RETURNING id;
 
--- name: GetProfileAttachment :one
+-- name: GetProfileAttachment :many
 -- One attachment. The names are the names that the stable ID of its object has
 -- now. A deleted unit keeps its name until its purge.
+-- Two units with one ID give two rows, and the caller refuses them.
 SELECT a.id, a.profile_id, a.object_kind, a.object_id, a.tag, a."position", a.authority_id, a.created_by,
     a.created_at_ms, a.version,
     COALESCE(u.tool, d.tool, '')::text AS unit_tool,
@@ -5541,6 +5542,9 @@ LIMIT sqlc.arg(page_limit)::bigint;
 -- name: ListProfileAttachmentsForUnit :many
 -- The attachments that cover a unit, in merge order: the namespace, the
 -- collection that holds the unit now, the unit, each by position.
+-- Defense in depth: the ID of a collection is unique in the database, so the
+-- join on c.id finds one row. The namespace in that join stays so that a schema
+-- without the constraint gives no name of another namespace.
 SELECT a.id, a.profile_id, a.object_kind, a.object_id, a.tag, a."position", a.authority_id, a.created_by,
     a.created_at_ms, a.version,
     COALESCE(u.tool, d.tool, '')::text AS unit_tool,

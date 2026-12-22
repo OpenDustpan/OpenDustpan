@@ -149,6 +149,56 @@ func testAttachTenants(t *testing.T, s Store) {
 	wantErr(t, "the row of globex after a purge in acme", err, profile.ErrInvalid)
 }
 
+// testAttachSharedProfileID makes one profile ID in two namespaces, as a restored
+// backup can. A delete and a purge in acme count and remove only the
+// attachments of acme.
+func testAttachSharedProfileID(t *testing.T, s Store) {
+	t.Helper()
+
+	acme, globex := newNamespace(t, s, "acme"), newNamespace(t, s, "globex")
+	p := create(t, s, acme, "aws")
+
+	q, r := newProfile(globex.Name, "aws")
+	q.ID, r.Profile = p.ID, p.ID
+
+	if _, err := s.Profiles.Create(
+		t.Context(),
+		q,
+		r,
+		globex.Fence(),
+		entries(globex.Name, "profile:write"),
+	); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	foreign := attach(t, s, globex, attachSpec{
+		object: identity.NamespaceObject(globex.Name), profile: p.ID, tag: "", position: 1,
+	})
+	a := attach(t, s, acme, attachSpec{
+		object: identity.NamespaceObject(acme.Name), profile: p.ID, tag: "", position: 1,
+	})
+
+	inUse, ok := errors.AsType[*profile.InUseError](tryDelete(t, s, acme, p))
+	if !ok || inUse.AttachedCount != 1 || !slices.Equal(inUse.Attached, []identity.Object{a.Object()}) {
+		t.Errorf("delete = %+v, want 1 attachment, on %s", inUse, a.Object())
+	}
+
+	err := s.Attachments.Detach(t.Context(), at(acme.Name, a.ID(), 1), acme.Fence(), entries(acme.Name, attachAction))
+	if err != nil {
+		t.Fatalf("Detach: %v", err)
+	}
+
+	remove(t, s, acme, p)
+
+	err = s.Profiles.Purge(t.Context(), anchor(acme.Name, p.ID, 0), purgeAfter(), acme.Fence(),
+		entries(acme.Name, "profile:purge"))
+	if err != nil {
+		t.Fatalf("Purge: %v", err)
+	}
+
+	wantStoredAttachment(t, s, foreign)
+}
+
 // testAttachForeignObject proves that a row on an object of another namespace
 // gives an error, and never the name of the object.
 func testAttachForeignObject(t *testing.T, s Store) {
@@ -234,11 +284,20 @@ func testAttachRepeatedRow(t *testing.T, s Store) {
 	p := create(t, s, ns, "aws")
 	unit, _ := s.NewUnit(t, ns.Name, "network", "")
 	other, _ := s.NewUnit(t, ns.Name, "other", "")
-	attach(t, s, ns, attachSpec{object: unit, profile: p.ID, tag: "", position: 1})
+	a := attach(t, s, ns, attachSpec{object: unit, profile: p.ID, tag: "", position: 1})
 	runStatement(t, s, "UPDATE inventory SET unit_id = '"+unit.UnitID()+"' WHERE unit_id = '"+other.UnitID()+"'")
 
 	_, err := s.Attachments.AttachmentsFor(t.Context(), unit)
 	wantErr(t, "the attachments of two units with one ID", err, profile.ErrInvalid)
+
+	_, err = s.Attachments.Attachment(t.Context(), ns.Name, a.ID())
+	wantErr(t, "the attachment of two units with one ID", err, profile.ErrInvalid)
+
+	page := attachmentsOf(ns.Name)
+	page.Limit = 1
+
+	_, err = s.Attachments.ListAttachments(t.Context(), page)
+	wantErr(t, "a page that ends between the two rows", err, profile.ErrInvalid)
 }
 
 func testAttachHostileID(t *testing.T, s Store) {
