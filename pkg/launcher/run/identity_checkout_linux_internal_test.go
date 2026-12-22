@@ -3,6 +3,7 @@
 package run
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"os"
@@ -18,15 +19,15 @@ import (
 )
 
 // checkoutBy runs writeCheckout with a step child that is the shell script body, as the
-// step user. The child writes its process ID to the file pid of the returned directory.
-func checkoutBy(ctx context.Context, t *testing.T, body string) (string, error) {
+// step user of e. The child first writes its process ID to the pipe pid in the base
+// directory of e, when a test made one.
+func checkoutBy(ctx context.Context, t *testing.T, e childEnv, body string) error {
 	t.Helper()
 
-	e := newChildEnv(t)
 	e.id.exe = filepath.Join(e.base, "script")
 
-	script := "#!/bin/sh\nif [ \"$1\" = group ]; then " + signalBody(body) + "; fi\necho $$ > '" +
-		filepath.Join(e.stepRoot, "pid") + "'\n" + body + "\n"
+	script := "#!/bin/sh\nif [ \"$1\" = group ]; then " + signalBody(body) + "; fi\nif [ -p '" + pidPipe(e) +
+		"' ]; then echo $$ > '" + pidPipe(e) + "'; fi\n" + body + "\n"
 	if err := os.WriteFile(e.id.exe, []byte(script), 0o600); err != nil {
 		t.Fatalf("write the script: %v", err)
 	}
@@ -49,12 +50,65 @@ func checkoutBy(ctx context.Context, t *testing.T, body string) (string, error) 
 
 	defer spool.close()
 
-	err = e.id.writeCheckout(ctx, &stepchild.CheckoutInput{
+	return e.id.writeCheckout(ctx, &stepchild.CheckoutInput{
 		Commit: "", Format: "", PackSHA256: "", PackSize: 0, Limits: checkout.DefaultLimits(), Millis: 0,
 		Directory: "/checkout", Code: "",
 	}, pack.read, spool.write)
+}
 
-	return e.stepRoot, err
+// pidPipe is the path of the pipe that gets the process ID of the child.
+func pidPipe(e childEnv) string { return filepath.Join(e.base, "pid") }
+
+// stoppedCheckout runs checkoutBy and ends its context when the child runs body. It
+// returns the process ID of the child. A fixed time could end before the child starts.
+func stoppedCheckout(t *testing.T, body string) (int, error) {
+	t.Helper()
+
+	e := newChildEnv(t)
+
+	if err := errors.Join(syscall.Mkfifo(pidPipe(e), 0o600), syscall.Chmod(pidPipe(e), 0o666)); err != nil {
+		t.Fatalf("make the pipe: %v", err)
+	}
+
+	// With both directions open, no open and no write waits for the other side.
+	pipe, err := os.OpenFile(pidPipe(e), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatalf("open the pipe: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	type started struct {
+		line string
+		err  error
+	}
+
+	child := make(chan started, 1)
+
+	go func() {
+		line, readErr := bufio.NewReader(pipe).ReadString('\n')
+		child <- started{line: line, err: readErr}
+
+		cancel()
+	}()
+
+	err = checkoutBy(ctx, t, e, body)
+
+	// The close ends the read when the child wrote nothing.
+	closeQuietly(pipe)
+
+	got := <-child
+	if got.err != nil {
+		t.Fatalf("read the process ID: %v; checkout = %v", got.err, err)
+	}
+
+	pid, convErr := strconv.Atoi(strings.TrimSpace(got.line))
+	if convErr != nil {
+		t.Fatalf("process ID: %v", convErr)
+	}
+
+	return pid, err
 }
 
 // stuckBody is a child that no signal reaches.
@@ -94,7 +148,7 @@ func TestCheckoutChildAnswer(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 
-			_, err := checkoutBy(ctx, t, tc.body)
+			err := checkoutBy(ctx, t, newChildEnv(t), tc.body)
 			if tc.reason == "" {
 				if err != nil {
 					t.Errorf("checkout = %v, want success", err)
@@ -126,44 +180,17 @@ func TestCheckoutAnswerSize(t *testing.T) {
 	}
 }
 
-// childPID returns the process ID that the script wrote in dir.
-func childPID(t *testing.T, dir string) int {
-	t.Helper()
-
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatalf("open the directory: %v", err)
-	}
-
-	defer closeRoot(root)
-
-	raw, err := root.ReadFile("pid")
-	if err != nil {
-		t.Fatalf("read the process ID: %v", err)
-	}
-
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil {
-		t.Fatalf("process ID: %v", err)
-	}
-
-	return pid
-}
-
 // TestCheckoutChildStop proves that the end of the context stops a child that does not
 // end, and that the launcher waited for its end.
 func TestCheckoutChildStop(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-	defer cancel()
-
-	dir, err := checkoutBy(ctx, t, "exec sleep 600")
-	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errCheckoutStuck) {
-		t.Fatalf("checkout = %v, want the end of the time", err)
+	pid, err := stoppedCheckout(t, "exec sleep 600")
+	if !errors.Is(err, context.Canceled) || errors.Is(err, errCheckoutStuck) {
+		t.Fatalf("checkout = %v, want the end of the context", err)
 	}
 
-	if err = syscall.Kill(childPID(t, dir), 0); !errors.Is(err, syscall.ESRCH) {
+	if err = syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Errorf("the child still runs: %v", err)
 	}
 }
@@ -173,12 +200,9 @@ func TestCheckoutChildStop(t *testing.T) {
 func TestCheckoutChildStuck(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-	defer cancel()
+	pid, err := stoppedCheckout(t, stuckBody)
 
-	dir, err := checkoutBy(ctx, t, stuckBody)
-
-	if killErr := syscall.Kill(childPID(t, dir), syscall.SIGKILL); killErr != nil {
+	if killErr := syscall.Kill(pid, syscall.SIGKILL); killErr != nil {
 		t.Fatalf("end the child: %v", killErr)
 	}
 
@@ -191,7 +215,8 @@ func TestCheckoutChildStuck(t *testing.T) {
 func TestCheckoutNeedsATimeLimit(t *testing.T) {
 	t.Parallel()
 
-	if _, err := checkoutBy(context.WithoutCancel(t.Context()), t, "exit 0"); !errors.Is(err, errNoDeadline) {
+	err := checkoutBy(context.WithoutCancel(t.Context()), t, newChildEnv(t), "exit 0")
+	if !errors.Is(err, errNoDeadline) {
 		t.Errorf("checkout = %v, want errNoDeadline", err)
 	}
 }
