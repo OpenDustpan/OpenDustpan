@@ -46,20 +46,48 @@ The server SHALL merge the values and the exports of the attached profiles in me
 - **THEN** the start fails with `profile.reference` and names the import
 
 ### Requirement: Another repository opens no profile
-The server SHALL refuse the start of a job whose unit has an attachment and whose connection or repository is not that of the settings of the unit, with `job.secrets-withheld`.
+The server SHALL refuse the start of a job whose unit has an attachment and whose connection or repository is not that of the settings of the unit, with `job.secrets-withheld`. The server SHALL compare the stable ID of the connection and the exact path of the repository. It SHALL do the same check again at each open of a profile for the job. Each refusal MUST name the setting that differs and write an audit entry with the outcome denied.
 
 #### Scenario: Location in another repository
 - **WHEN** a caller starts a plan with a `location` in another repository, on a branch with the name of a protected branch
-- **THEN** the server answers 409 `job.secrets-withheld` and names the repository
+- **THEN** the server answers 409 `job.secrets-withheld` and names the setting `repository`
 - **AND** no job exists
 
+#### Scenario: Settings that change after the start
+- **WHEN** the settings of the unit name another repository after the start of a job, and a tool step of the job asks for its profile
+- **THEN** the step gets no value and no job token, and the job log names the setting `repository`
+- **AND** an audit entry holds the refusal
+
 ### Requirement: An unprotected ref opens no profile
-The server SHALL refuse the start of a job whose unit has an attachment and whose ref is not a protected branch, with `job.secrets-withheld`. A start by commit hash is not a protected branch.
+The server SHALL refuse the start of a job whose unit has an attachment and whose ref is not a protected branch, with `job.secrets-withheld`. A start by commit hash or by file set is not a protected branch. The rule holds for each source kind, and also for another branch of the repository of the unit. The server SHALL check the ref of the stored job against the protected branches of that time again at each open of a profile for the job.
 
 #### Scenario: Plan of a feature branch
 - **WHEN** a person starts a plan of a unit with an attachment from a branch that is not protected
 - **THEN** the server answers 409 `job.secrets-withheld` and names the ref
 - **AND** no job exists
+
+#### Scenario: Branch that loses its protection
+- **WHEN** a person removes the branch of a waiting job from the protected branches, and a tool step of the job then asks for its profile
+- **THEN** the step gets no value and no job token, and an audit entry holds the refusal
+
+### Requirement: An enforced gate stops a job open
+The server cannot evaluate a gate at `profile.open` yet. Until it can, the server SHALL refuse the start of a job and each open for the job with `job.gate-enforced`, when a gate at `profile.open` that is not in evaluate mode covers the unit: on the installation, its namespace, its collection or the unit. A profile holds no gate of its own yet. The refusal MUST name the gate and write an audit entry with the outcome denied. A gate that the server cannot read MUST count as enforced.
+
+#### Scenario: Gate on the namespace
+- **WHEN** the namespace of a unit with an attachment has an enforced gate at `profile.open`, and a person starts a plan
+- **THEN** the server answers 403 `job.gate-enforced` and names the gate
+- **AND** no job exists
+
+#### Scenario: Gate in evaluate mode
+- **WHEN** the gate is in evaluate mode
+- **THEN** the job starts
+
+### Requirement: A claim that ends during an open gets no value
+The server SHALL take the job from the live claim of the job session, and from no other source. It SHALL check the claim and the job again after the open and before it answers. When one of them is not live, the answer MUST hold no value and no job token.
+
+#### Scenario: Claim that ends during the open
+- **WHEN** the claim of a runner ends after the server opened the profile and before the answer
+- **THEN** the credentials request fails with no value and no job token
 
 ### Requirement: The attachment authority decides a job open
 The server SHALL check at the job start and at each tool step that the authority is active and still holds each action of an attach. A failure MUST fail closed and write an audit entry with the outcome denied.

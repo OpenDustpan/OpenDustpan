@@ -85,6 +85,24 @@ func ProfileAttachmentsFromRows[R any](
 	return out, nil
 }
 
+// ProfileAttachmentPage decodes the first limit rows of a page with convert. The
+// caller reads one row more than limit, because two rows of one attachment can
+// be on both sides of the end of the page.
+func ProfileAttachmentPage[R any](
+	ns namespace.Name, rows []R, limit int, convert func(R) ProfileAttachmentRow,
+) ([]profile.Attachment, error) {
+	if limit > 0 && len(rows) > limit {
+		last, next := convert(rows[limit-1]).ID, convert(rows[limit]).ID
+		if last == next {
+			return nil, fmt.Errorf("%w: stored attachment %q names more than one object", profile.ErrInvalid, last)
+		}
+
+		rows = rows[:limit]
+	}
+
+	return ProfileAttachmentsFromRows(ns, rows, convert)
+}
+
 // AttachedObjects returns the objects of the rows that decode. A delete of the
 // profile is refused for a damaged row too, so the caller counts each row.
 func AttachedObjects[R any](
