@@ -158,6 +158,9 @@ func TestJobTokenChangesNoControlOfItsUnit(t *testing.T) {
 	}
 }
 
+// lockPath is the route of the manual lock of a unit.
+const lockPath = "/api/inventory/unit-lock"
+
 // TestJobTokenRemovesNoManualLock puts a manual lock of an administrator on the
 // unit of the job. The job token of a person who may remove it gets 403 for the
 // removal and for the force-unlock, for each tool and in each phase, and the lock
@@ -165,58 +168,59 @@ func TestJobTokenChangesNoControlOfItsUnit(t *testing.T) {
 func TestJobTokenRemovesNoManualLock(t *testing.T) {
 	t.Parallel()
 
-	const lockPath = "/api/inventory/unit-lock"
-
-	for _, tool := range []struct {
-		name, query string
-		bind        func(*testing.T, gateEnv)
+	for _, call := range []struct {
+		name, method, path string
+		action             identity.Action
 	}{
-		{"opentofu", "?unit=opentofu:acme/web", func(*testing.T, gateEnv) {}},
-		{"pulumi", "?unit=pulumi:acme/web/prod", func(t *testing.T, e gateEnv) {
-			t.Helper()
-			e.bindJobToStack(t)
-		}},
+		{"remove", http.MethodDelete, lockPath, identity.ActionUnitLock},
+		{"force-unlock", http.MethodPost, lockPath + "/force-unlock", identity.ActionUnitManage},
 	} {
-		for _, call := range []struct {
-			name, method, path string
-			action             identity.Action
-		}{
-			{"remove", http.MethodDelete, lockPath, identity.ActionUnitLock},
-			{"force-unlock", http.MethodPost, lockPath + "/force-unlock", identity.ActionUnitManage},
-		} {
-			for phase, phaseName := range []string{"plan", "apply"} {
-				t.Run(tool.name+"/"+call.name+"/"+phaseName, func(t *testing.T) {
-					t.Parallel()
+		for phase, phaseName := range []string{"plan", "apply"} {
+			t.Run("opentofu/"+call.name+"/"+phaseName, func(t *testing.T) {
+				t.Parallel()
 
-					e := setupJobTokenStateGate(t)
-					tool.bind(t, e)
-					e.setPhase(t, "job-1", phase)
+				e := setupJobTokenStateGate(t)
+				e.setPhase(t, "job-1", phase)
+				e.wantLockStays(t, "?unit=opentofu:acme/web", call.method, call.path, call.action)
+			})
 
-					lock := gateReq{
-						method: http.MethodPut, path: lockPath + tool.query, body: `{"reason":"x"}`,
-						scheme: schemeBearer, user: "",
-					}
-					if status, body := e.send(t, adminToken, lock); status != http.StatusOK {
-						t.Fatalf("lock of the administrator = %d %s, want 200", status, body)
-					}
+			t.Run("pulumi/"+call.name+"/"+phaseName, func(t *testing.T) {
+				t.Parallel()
 
-					req := gateReq{method: call.method, path: call.path + tool.query, body: "", scheme: schemeBearer, user: ""}
-
-					if status, body := e.send(t, e.token, req); status != http.StatusForbidden {
-						t.Errorf("answer to the job token = %d %s, want 403", status, body)
-					}
-
-					if got := e.deniedEntries(t, call.action); got != 1 {
-						t.Errorf("denied %s entries = %d, want 1", call.action, got)
-					}
-
-					// The control: the lock is still there, so the administrator removes it.
-					if status, body := e.send(t, adminToken, req); status != http.StatusNoContent {
-						t.Errorf("answer to the administrator = %d %s, want 204", status, body)
-					}
-				})
-			}
+				e := setupJobTokenStateGate(t)
+				e.bindJobToStack(t)
+				e.setPhase(t, "job-1", phase)
+				e.wantLockStays(t, "?unit=pulumi:acme/web/prod", call.method, call.path, call.action)
+			})
 		}
+	}
+}
+
+// wantLockStays locks the unit of query as the administrator, and wants 403 and
+// one denied entry when the job token sends the removal of the lock.
+func (e gateEnv) wantLockStays(t *testing.T, query, method, path string, action identity.Action) {
+	t.Helper()
+
+	lock := gateReq{
+		method: http.MethodPut, path: lockPath + query, body: `{"reason":"x"}`, scheme: schemeBearer, user: "",
+	}
+	if status, body := e.send(t, adminToken, lock); status != http.StatusOK {
+		t.Fatalf("lock of the administrator = %d %s, want 200", status, body)
+	}
+
+	req := gateReq{method: method, path: path + query, body: "", scheme: schemeBearer, user: ""}
+
+	if status, body := e.send(t, e.token, req); status != http.StatusForbidden {
+		t.Errorf("answer to the job token = %d %s, want 403", status, body)
+	}
+
+	if got := e.deniedEntries(t, action); got != 1 {
+		t.Errorf("denied %s entries = %d, want 1", action, got)
+	}
+
+	// The control: the lock is still there, so the administrator removes it.
+	if status, body := e.send(t, adminToken, req); status != http.StatusNoContent {
+		t.Errorf("answer to the administrator = %d %s, want 204", status, body)
 	}
 }
 

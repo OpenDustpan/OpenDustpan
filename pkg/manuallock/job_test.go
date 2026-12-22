@@ -37,26 +37,34 @@ func TestJobChangesNoManualLock(t *testing.T) {
 			t.Run(pn+"/"+tn, func(t *testing.T) {
 				t.Parallel()
 
-				store := newStore()
-				svc := newServiceWith(t, store, allowAll())
-
-				_, lockErr := svc.Lock(t.Context(), p, target, "freeze", entry())
-
-				for call, err := range map[string]error{
-					"Lock":        lockErr,
-					"Unlock":      svc.Unlock(t.Context(), p, target, entry()),
-					"ForceUnlock": svc.ForceUnlock(t.Context(), p, target, entry()),
-				} {
-					if !errors.Is(err, identity.ErrDenied) {
-						t.Errorf("%s = %v, want ErrDenied", call, err)
-					}
-				}
-
-				if len(store.put) != 0 || len(store.removed) != 0 || store.forced != 0 {
-					t.Errorf("store called: put=%d removed=%d forced=%d, want none",
-						len(store.put), len(store.removed), store.forced)
-				}
+				wantNoLockChange(t, p, target)
 			})
 		}
+	}
+}
+
+// wantNoLockChange makes each change of a lock on target as p, with an
+// Authorizer that allows every action, and wants a refusal without a store call.
+func wantNoLockChange(t *testing.T, p identity.Principal, target manuallock.Target) {
+	t.Helper()
+
+	store := newStore()
+	svc := newServiceWith(t, store, allowAll())
+
+	_, lockErr := svc.Lock(t.Context(), p, target, "freeze", entry())
+
+	for call, err := range map[string]error{
+		"Lock":        lockErr,
+		"Unlock":      svc.Unlock(t.Context(), p, target, entry()),
+		"ForceUnlock": svc.ForceUnlock(t.Context(), p, target, entry()),
+	} {
+		if !errors.Is(err, identity.ErrDenied) {
+			t.Errorf("%s = %v, want ErrDenied", call, err)
+		}
+	}
+
+	if len(store.put) != 0 || len(store.removed) != 0 || store.forced != 0 {
+		t.Errorf("store called: put=%d removed=%d forced=%d, want none",
+			len(store.put), len(store.removed), store.forced)
 	}
 }

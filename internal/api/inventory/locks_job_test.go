@@ -38,16 +38,7 @@ func TestJobTokenChangesNoManualLock(t *testing.T) {
 			rec := httptest.NewRecorder()
 			f.handler.ServeHTTP(rec, req)
 
-			if tc.bulk {
-				got := bulkAnswerOf(t, rec)
-				if got.Results[0].Error == nil {
-					t.Fatalf("result = %+v, want a refusal", got.Results[0])
-				}
-
-				wantError(t, &got.Results[0], http.StatusForbidden, got.Results[0].Error.ErrorCode)
-			} else if rec.Code != http.StatusForbidden {
-				t.Fatalf("answer = %d %s, want 403", rec.Code, rec.Body.String())
-			}
+			wantLockForbidden(t, rec, tc.bulk)
 
 			if n := len(f.audit.denied()); n != 1 {
 				t.Errorf("denied audit entries = %d, want 1", n)
@@ -58,4 +49,25 @@ func TestJobTokenChangesNoManualLock(t *testing.T) {
 			}
 		})
 	}
+}
+
+// wantLockForbidden checks that a call gets the answer 403, or the result 403 of
+// its only item for a bulk call.
+func wantLockForbidden(t *testing.T, rec *httptest.ResponseRecorder, bulk bool) {
+	t.Helper()
+
+	if !bulk {
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("answer = %d %s, want 403", rec.Code, rec.Body.String())
+		}
+
+		return
+	}
+
+	got := bulkAnswerOf(t, rec)
+	if got.Results[0].Error == nil {
+		t.Fatalf("result = %+v, want a refusal", got.Results[0])
+	}
+
+	wantError(t, &got.Results[0], http.StatusForbidden, got.Results[0].Error.ErrorCode)
 }
