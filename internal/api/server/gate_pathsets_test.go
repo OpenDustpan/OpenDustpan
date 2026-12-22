@@ -182,6 +182,7 @@ func TestPathSetRoutesRefusals(t *testing.T) {
 		"repeated glob":                  {"x", globsDoc(t, "a", "a"), invalid, errcode.GateInvalid},
 		"reason with line break":         {"x", `{"globs":["a"],"reason":"a\nb"}`, invalid, errcode.GateInvalid},
 		"reason with a zero-width space": {"x", `{"globs":["a"],"reason":"a\u200bb"}`, invalid, errcode.GateInvalid},
+		"reason with U+FFFD":             {"x", `{"globs":["a"],"reason":"a\ufffdb"}`, invalid, errcode.GateInvalid},
 		"reason with an escape":          {"x", `{"globs":["a"],"reason":"a\u001bb"}`, invalid, errcode.GateInvalid},
 		"upper-case ID":                  {"X", docsSetDoc, invalid, errcode.GateInvalid},
 		"ID with SQL text":               {"a%27%3B--", docsSetDoc, invalid, errcode.GateInvalid},

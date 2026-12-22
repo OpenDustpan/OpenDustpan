@@ -79,6 +79,8 @@ type ownershipRuleRequest struct {
 // ownershipRuleListBody is the answer of the list route of the ownership rules.
 type ownershipRuleListBody struct {
 	OwnershipRules []ownershipRuleBody `json:"ownershipRules"`
+	// NextPageToken is empty on the last page.
+	NextPageToken string `json:"nextPageToken"`
 }
 
 // ownershipRuleOf returns the wire form of r. enforced says if the installation
@@ -155,18 +157,29 @@ func (in *ownershipRuleRequest) domain(scope gate.Scope, id gate.ID) (gate.Owner
 }
 
 // listOwnershipRules serves GET {scope}/ownership-rules. It lists the rules
-// stored at the scope, not those of a wider scope.
+// stored at the scope, not those of a wider scope, ordered by ID, one page at a
+// time.
 func (h *Handler) listOwnershipRules(
 	w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object,
 ) {
 	h.serveObjectList(w, r, obj, func(ctx context.Context, scope gate.Scope) (any, error) {
+		page, err := ownershipPageOf(r, scope)
+		if err != nil {
+			return nil, err
+		}
+
 		rules, err := h.gates.OwnershipRules(ctx, scope)
 		if err != nil {
 			return nil, err
 		}
 
+		rules, next, err := page.of(rules, scope)
+		if err != nil {
+			return nil, err
+		}
+
 		enforced := h.freshRequired(ctx)
-		out := ownershipRuleListBody{OwnershipRules: make([]ownershipRuleBody, 0, len(rules))}
+		out := ownershipRuleListBody{OwnershipRules: make([]ownershipRuleBody, 0, len(rules)), NextPageToken: next}
 
 		for i := range rules {
 			out.OwnershipRules = append(out.OwnershipRules, ownershipRuleOf(rules[i], enforced))

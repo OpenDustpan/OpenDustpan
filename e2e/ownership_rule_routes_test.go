@@ -168,6 +168,8 @@ func ownershipLifecycle(ctx context.Context, t *testing.T, env *e2e.Env, level, 
 		{http.MethodGet, item, "", "", http.StatusOK, `"version":2`},
 		{http.MethodPut, enforced, ownersEnforceDoc, "", http.StatusOK, `"mode":"enforce"`},
 		{http.MethodGet, list, "", "", http.StatusOK, `"id":"enforced"`},
+		{http.MethodGet, list + "?pageSize=1", "", "", http.StatusOK, `"nextPageToken":"ey`},
+		{http.MethodGet, list + "?pageSize=257", "", "", http.StatusBadRequest, "request.invalid-query"},
 	} {
 		ownershipTokenCall(ctx, t, env, level, s)
 	}

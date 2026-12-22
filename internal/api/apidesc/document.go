@@ -251,14 +251,14 @@ func componentsObject(bodies object, codes []string, variants []ErrorVariant) ob
 			),
 			ifMatchName: headerParameter(
 				"If-Match",
-				"The ETag of the version that the request replaces. A route can answer 428 to a replace without it. A version that does not match answers 409 or 412: the route says which.",
+				"The ETag of the version that the request replaces. A route can answer 428 to a replace without it. A version that does not match answers 409 or 412, as the reference page of the route says.",
 				object{keyType: typeString},
 				false,
 			),
 			ifMatchReqName: headerParameter(
 				"If-Match",
 				"The ETag of the version that the request replaces. The request needs it: without it the answer is 428. "+
-					"A version that does not match answers 409 or 412: the route says which.",
+					"A version that does not match answers 409 or 412, as the reference page of the route says.",
 				object{keyType: typeString},
 				true,
 			),

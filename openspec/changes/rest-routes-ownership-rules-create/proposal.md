@@ -36,7 +36,7 @@ Evidence for the claims above:
 
 ## What Changes
 
-- New route GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules for list (at most 256 rules, so no pages), action namespace:read-gates on the namespace (the existing action)
+- New route GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules for list, with pages through `pageSize` and `pageToken` (default and maximum 256, the most rules that a scope holds) and `nextPageToken` in the answer, action namespace:read-gates on the namespace (the existing action)
 - New route GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules/{id} for read with ETag, action namespace:read-gates on the namespace (the existing action)
 - New routes PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/ownership-rules/{id} with If-Match, 409 gate.version-conflict on a stale match (ADR 355), 428 on a missing one and action namespace:manage-gates on the namespace (the existing action)
 - New routes for list, read, put and delete at collection scope, GET and PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/collections/{collection}/ownership-rules[/{id}], with namespace:read-gates and namespace:manage-gates on the collection

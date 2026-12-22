@@ -21,7 +21,7 @@
         }
       },
       "IfMatch": {
-        "description": "The ETag of the version that the request replaces. A route can answer 428 to a replace without it. A version that does not match answers 409 or 412: the route says which.",
+        "description": "The ETag of the version that the request replaces. A route can answer 428 to a replace without it. A version that does not match answers 409 or 412, as the reference page of the route says.",
         "in": "header",
         "name": "If-Match",
         "required": false,
@@ -30,7 +30,7 @@
         }
       },
       "IfMatchRequired": {
-        "description": "The ETag of the version that the request replaces. The request needs it: without it the answer is 428. A version that does not match answers 409 or 412: the route says which.",
+        "description": "The ETag of the version that the request replaces. The request needs it: without it the answer is 428. A version that does not match answers 409 or 412, as the reference page of the route says.",
         "in": "header",
         "name": "If-Match",
         "required": true,
@@ -6167,6 +6167,9 @@
       },
       "ListOwnershipRulesResponse": {
         "properties": {
+          "nextPageToken": {
+            "type": "string"
+          },
           "ownershipRules": {
             "items": {
               "$ref": "#/components/schemas/OwnershipRule"
@@ -6175,6 +6178,7 @@
           }
         },
         "required": [
+          "nextPageToken",
           "ownershipRules"
         ],
         "type": "object"
@@ -19443,6 +19447,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "The largest number of rules on the page. The default and the maximum are 256.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The nextPageToken of the page before, for the same scope.",
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -22797,6 +22820,25 @@
             "in": "path",
             "name": "namespace",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The largest number of rules on the page. The default and the maximum are 256.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The nextPageToken of the page before, for the same scope.",
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -30559,6 +30601,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "The largest number of rules on the page. The default and the maximum are 256.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The nextPageToken of the page before, for the same scope.",
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -32916,6 +32977,27 @@
     "/api/dustpan/v1/ownership-rules": {
       "get": {
         "operationId": "listInstallationOwnershipRules",
+        "parameters": [
+          {
+            "description": "The largest number of rules on the page. The default and the maximum are 256.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The nextPageToken of the page before, for the same scope.",
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

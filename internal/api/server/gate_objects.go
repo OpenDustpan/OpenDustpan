@@ -74,6 +74,8 @@ type gateObjectResource struct {
 	tag              string
 	// listBody and itemBody are the bodies of the description.
 	listBody, itemBody apidesc.Body
+	// listQuery holds the query parameters of the list route.
+	listQuery []apidesc.QueryParam
 	// reasonQuery is true when the delete takes the query parameter reason.
 	reasonQuery bool
 	// matchRequired is true when a replace and a delete need If-Match.
@@ -115,8 +117,16 @@ func gateObjectScopes() []gateObjectScope {
 func gateObjectResources() []gateObjectResource {
 	return []gateObjectResource{
 		{
-			segment: "gates", plural: "Gates", singular: "Gate", tag: tagGates,
-			listBody: gateListSchema, itemBody: gateSchema, reasonQuery: true, matchRequired: false, single: false,
+			segment:       "gates",
+			plural:        "Gates",
+			singular:      "Gate",
+			tag:           tagGates,
+			listBody:      gateListSchema,
+			listQuery:     nil,
+			itemBody:      gateSchema,
+			reasonQuery:   true,
+			matchRequired: false,
+			single:        false,
 		},
 		{
 			segment:       "access-limits",
@@ -124,6 +134,7 @@ func gateObjectResources() []gateObjectResource {
 			singular:      "AccessLimit",
 			tag:           tagAccessLimits,
 			listBody:      accessLimitListSchema,
+			listQuery:     nil,
 			itemBody:      accessLimitSchema,
 			reasonQuery:   false,
 			matchRequired: false,
@@ -135,6 +146,7 @@ func gateObjectResources() []gateObjectResource {
 			singular:      "ApprovalRule",
 			tag:           tagApprovals,
 			listBody:      approvalRuleListSchema,
+			listQuery:     nil,
 			itemBody:      approvalRuleSchema,
 			reasonQuery:   false,
 			matchRequired: false,
@@ -146,25 +158,28 @@ func gateObjectResources() []gateObjectResource {
 			singular:      "ApprovalDefault",
 			tag:           tagApprovals,
 			listBody:      apidesc.NoBody,
+			listQuery:     nil,
 			itemBody:      approvalDefaultSchema,
 			reasonQuery:   false,
 			matchRequired: false,
 			single:        true,
 		},
 		{
-			segment: "path-sets", plural: "PathSets", singular: "PathSet", tag: tagPathSets,
-			listBody: pathSetListSchema, itemBody: pathSetSchema, reasonQuery: true, matchRequired: true, single: false,
-		},
-		{
-			segment:       "ownership-rules",
-			plural:        "OwnershipRules",
-			singular:      "OwnershipRule",
-			tag:           tagOwnershipRules,
-			listBody:      ownershipRuleListSchema,
-			itemBody:      ownershipRuleSchema,
-			reasonQuery:   false,
+			segment:       "path-sets",
+			plural:        "PathSets",
+			singular:      "PathSet",
+			tag:           tagPathSets,
+			listBody:      pathSetListSchema,
+			listQuery:     nil,
+			itemBody:      pathSetSchema,
+			reasonQuery:   true,
 			matchRequired: true,
 			single:        false,
+		},
+		{
+			segment: "ownership-rules", plural: "OwnershipRules", singular: "OwnershipRule", tag: tagOwnershipRules,
+			listBody: ownershipRuleListSchema, listQuery: ownershipPageParams(), itemBody: ownershipRuleSchema,
+			reasonQuery: false, matchRequired: true, single: false,
 		},
 	}
 }
@@ -318,7 +333,7 @@ func gateObjectLabels() map[string]apidesc.Label {
 			item := path + "/{id}"
 
 			labels[apidesc.Pattern(http.MethodGet, path)] = apidesc.Name("list"+sc.infix+res.plural, res.tag).
-				On(sc.kind).WithBodies(apidesc.NoBody, res.listBody)
+				On(sc.kind).WithQuery(res.listQuery...).WithBodies(apidesc.NoBody, res.listBody)
 			labels[apidesc.Pattern(http.MethodGet, item)] = get
 			labels[apidesc.Pattern(http.MethodPut, item)] = set
 			labels[apidesc.Pattern(http.MethodDelete, item)] = remove

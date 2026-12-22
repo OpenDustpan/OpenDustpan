@@ -6,7 +6,15 @@ The server SHALL answer list and read requests for the ownership rules of a scop
 
 #### Scenario: List pages rules of one scope
 - **WHEN** The caller lists the ownership rules of a scope it can read.
-- **THEN** The server answers each rule of the scope, ordered by ID, with its version. A scope holds at most 256 rules, so the list has no pages.
+- **THEN** The server answers the rules of the scope, ordered by ID, each with its version, and `nextPageToken`. The default and the largest `pageSize` are 256, which is the most rules that a scope holds.
+
+#### Scenario: A page goes on after the page before
+- **WHEN** The caller sends `pageSize` and the `nextPageToken` of the page before as `pageToken`.
+- **THEN** The server answers the next rules by ID. `nextPageToken` is empty on the last page.
+
+#### Scenario: A page query that is not valid fails
+- **WHEN** The caller sends a `pageSize` outside 1 to 256, a `pageToken` of another scope or one that the server did not make, a parameter two times or another parameter.
+- **THEN** The server answers 400 request.invalid-query and lists nothing.
 
 #### Scenario: List without object read fails
 - **WHEN** The caller holds namespace read but not namespace:read-gates on the scope.

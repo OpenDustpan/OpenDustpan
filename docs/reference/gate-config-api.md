@@ -77,7 +77,7 @@ The rows of this table hold for a namespace, a collection and a unit:
 | `GET {scope}/path-sets/{id}` | `namespace:read-gates` | One path set |
 | `PUT {scope}/path-sets/{id}` | `namespace:manage-gates` | The stored path set |
 | `DELETE {scope}/path-sets/{id}` | `namespace:manage-gates` | Status 204 |
-| `GET {scope}/ownership-rules` | `namespace:read-gates` | The ownership rules stored at the scope, ordered by ID |
+| `GET {scope}/ownership-rules` | `namespace:read-gates` | One page of the ownership rules stored at the scope, ordered by ID |
 | `GET {scope}/ownership-rules/{id}` | `namespace:read-gates` | One ownership rule |
 | `PUT {scope}/ownership-rules/{id}` | `namespace:manage-gates` | The stored ownership rule |
 | `DELETE {scope}/ownership-rules/{id}` | `namespace:manage-gates` | Status 204 |
@@ -88,6 +88,14 @@ show the objects of a wider scope: the list of a collection does not show the
 approval rules of its namespace. A `GET` of an ID that a wider scope holds
 answers 404 with `gate.not-found`. The server serves these routes only when the
 store keeps gates.
+
+The list of ownership rules has pages. It takes `pageSize` and `pageToken`, each
+one time. `pageSize` is a number from 1 to 256, and the default is 256. A scope
+holds at most 256 ownership rules, so a request with no `pageSize` gets all of
+them. The answer holds `nextPageToken`. Send it as `pageToken` to get the next
+page of the same scope. It is empty on the last page. Any other query answers 400
+with `request.invalid-query`. The other lists on this page have no pages and
+answer each object.
 
 A change (`PUT` or `DELETE`) works with a console session or an access token
 while the installation setting
@@ -170,7 +178,7 @@ holds no approval default, so no route of the installation has one.
 
 | Method and path | Action | Answer |
 | --- | --- | --- |
-| `GET /gates`, `GET /access-limits`, `GET /approval-rules`, `GET /path-sets`, `GET /ownership-rules` | `installation:read-gates` | The objects stored at the installation, ordered by ID |
+| `GET /gates`, `GET /access-limits`, `GET /approval-rules`, `GET /path-sets`, `GET /ownership-rules` | `installation:read-gates` | The objects stored at the installation, ordered by ID. The ownership rules come in pages |
 | `GET /gates/{id}`, `GET /access-limits/{id}`, `GET /approval-rules/{id}`, `GET /path-sets/{id}`, `GET /ownership-rules/{id}` | `installation:read-gates` | One object |
 | `PUT /gates/{id}`, `PUT /access-limits/{id}`, `PUT /approval-rules/{id}`, `PUT /path-sets/{id}`, `PUT /ownership-rules/{id}` | `installation:manage-gates` | The stored object |
 | `DELETE /gates/{id}`, `DELETE /access-limits/{id}`, `DELETE /approval-rules/{id}`, `DELETE /path-sets/{id}`, `DELETE /ownership-rules/{id}` | `installation:manage-gates` | Status 204 |
@@ -282,7 +290,7 @@ An ownership rule. The group `platform` must exist, with at least one member. Th
 first `PUT` makes the rule, and an access token can send it:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/ownership-rules"
+curl -H "Authorization: Bearer $TOKEN" "$SCOPE/ownership-rules?pageSize=50"
 curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"count":1,"approvers":{"groups":["platform"]},"paths":["modules/net/**"]}' \
   "$SCOPE/ownership-rules/network"
