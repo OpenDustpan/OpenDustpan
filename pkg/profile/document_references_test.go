@@ -61,7 +61,7 @@ func TestRoutingChangesWithManyReferencesToOneValue(t *testing.T) {
 
 // TestRoutingChangesKeepsPathsApart changes a value that one block reads, while
 // another block, or the same one, reads a path that looks like it: an empty key
-// and the whole tree, and a key that holds a NUL byte, a dot or a backslash.
+// and the whole tree, and a key that holds a NUL byte or a dot.
 func TestRoutingChangesKeepsPathsApart(t *testing.T) {
 	t.Parallel()
 
