@@ -35,9 +35,9 @@ const (
 	// one lease of 30 seconds from its start at least. The rest is a margin for
 	// the start of the first launcher.
 	realRunLeaseGap = 25 * time.Second
-	// realRunHangup is the longest time that a tool may run after its runner died or
-	// after a cancel, which the runner gets within a third of the lease. A
-	// launcher that stays alive renews its claim, so its tool does not end by itself.
+	// realRunHangup is the longest time that a tool may run after its runner died, or
+	// after a cancel, which the runner gets within a third of the lease. It is shorter
+	// than the lease, so the end of a claim cannot be the reason that the tool ended.
 	realRunHangup = 20 * time.Second
 	// realRunTick is the time between two reads of a job.
 	realRunTick = 250 * time.Millisecond
