@@ -31,7 +31,7 @@ Two pull requests: 2.1 to 2.3, and then 2.4 to 2.8.
 - [ ] 2.6a SECURITY. The copies of a redacted upload. Test: `TestRedactListsCopies`: three uploads of one content and one of another, a redaction of one lists the other two, and `sameContent` redacts all three. A copy in another unit is never in the answer. Removal test: remove the compare of the unit, and it fails. Denial entry: covered by the redaction routes.
 - [ ] 2.7 The five limits of a pool, with the effective values in the API. Check: a pool with a lower limit refuses an upload that the defaults accept, and the error names the limit and the setting.
 
-- [ ] 2.8 SECURITY. The limit of the stored bytes of a workspace. Test: `TestStorageLimit`, at the limit and one byte above it, and with two uploads at the same time, on SQLite and PostgreSQL. A redaction makes room. Removal test: remove the count, and it fails. Denial entry: none, the limit is a 422.
+- [ ] 2.8 SECURITY. The limit of the stored bytes of a workspace. Test: `TestStorageLimit`, at the limit and one byte above it, and with two uploads at the same time, on SQLite and PostgreSQL. `TestStorageLimitMakesRoom`: the oldest ended plan goes first, only as many go as needed, and each has one audit entry with the cause `storage-limit`. An upload stays when its run is open, waits or applied, and when no run used it yet. With too little room in total, nothing is redacted and the answer is 422. A failed insert redacts nothing. Removal tests: remove the count, and then the check of the runs, and each time a test fails. Denial entry: none, the limit is a 422.
 
 ## 3. The inputs of a job
 
