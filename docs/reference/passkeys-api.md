@@ -98,7 +98,8 @@ The answer is the new passkey:
 
 The answer never holds a credential ID or a key.
 
-The add ends every session of the person. The browser that sent the request
+The add ends every session of the person, and an open enrollment code of the
+person. The browser that sent the request
 gets a new session cookie, and each other browser signs in again. The new
 session has no fresh step, so the next change of a factor needs one. When
 another change ended the sign-in during the request, the server adds nothing and
@@ -126,7 +127,7 @@ person in the order of the add. The members are the ones of the answer above.
 
 `DELETE /me/passkeys/{id}` removes the passkey `id` of the person. A passkey of
 another person answers like a passkey that does not exist. The remove ends every
-session of the person in the same way as the add.
+session and an open enrollment code of the person in the same way as the add.
 
 ## Sign in with a passkey
 

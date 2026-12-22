@@ -27,10 +27,6 @@ func (s *Store) AddPasskey(ctx context.Context, p mfa.Passkey, generation uint64
 	}
 
 	return s.changePasskeys(ctx, p.PersonID, generation, e, func(q *db.Queries) error {
-		if err := endCodeOfFactor(ctx, q, p.PersonID, e); err != nil {
-			return err
-		}
-
 		return passkeystore.AddPasskey(ctx, passkeyTx{q: q}, p)
 	})
 }
@@ -38,13 +34,23 @@ func (s *Store) AddPasskey(ctx context.Context, p mfa.Passkey, generation uint64
 // changePasskeys runs fn, which changes the passkeys of the person personID,
 // and appends e. It adds 1 to the session generation of the person in the same
 // transaction and returns the new generation, so no change of a passkey leaves
-// an earlier session of the person valid.
+// an earlier session of the person valid. It also ends the open enrollment code
+// of the person: a code from before the change is no proof after it.
 func (s *Store) changePasskeys(
 	ctx context.Context, personID string, expected uint64, e audit.Entry, fn func(q *db.Queries) error,
 ) (uint64, error) {
+	// The callers do not take this lock: a second read lock of one goroutine
+	// deadlocks with a restore that waits for the write lock.
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	var generation uint64
 
 	err := s.inAuditedTxOf(ctx, &e, func(q *db.Queries) error {
+		if err := endCodeOfFactor(ctx, q, personID, e); err != nil {
+			return err
+		}
+
 		if err := fn(q); err != nil {
 			return err
 		}
@@ -134,9 +140,6 @@ func (s *Store) RotatePasskey(ctx context.Context, personID, oldID string, next 
 	if err := next.Validate(); err != nil {
 		return err
 	}
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 
 	_, err := s.changePasskeys(ctx, personID, 0, e, func(q *db.Queries) error {
 		return passkeystore.RotatePasskey(ctx, passkeyTx{q: q}, personID, oldID, next)

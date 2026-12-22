@@ -198,7 +198,7 @@ func totpRefusal(err error) error {
 }
 
 // endCodeOfFactor deletes the open enrollment code of the person personID, who
-// adds a factor with the entry e, and appends the entry of its end. So an
+// adds or removes a factor with the entry e, and appends the entry of its end. So an
 // unused code cannot add a factor after a later removal or reset.
 func endCodeOfFactor(ctx context.Context, q *db.Queries, personID string, e audit.Entry) error {
 	var ended personEntries
@@ -757,6 +757,10 @@ func (s *Store) RemoveTOTP(
 
 		if n != 1 {
 			return refusal{stepup.ErrNotFound}
+		}
+
+		if err = endCodeOfFactor(ctx, q, r.PersonID, e); err != nil {
+			return err
 		}
 
 		if err = appendEntryIn(ctx, q, e); err != nil {

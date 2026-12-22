@@ -2,10 +2,29 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 )
+
+// Renewal names the session that a change of a credential renews, and the
+// generation that the change wrote.
+type Renewal struct {
+	ID          string
+	PrincipalID string
+	Generation  uint64
+}
+
+// Validate returns ErrInvalid unless r names a session, a principal and a
+// generation.
+func (r Renewal) Validate() error {
+	if r.ID == "" || r.PrincipalID == "" || r.Generation == 0 {
+		return fmt.Errorf("%w: a renewal needs a session, a principal and a generation", ErrInvalid)
+	}
+
+	return nil
+}
 
 // Store is the persistence port for sessions and sign-in requests. Sessions
 // belong to the installation, so no write carries a namespace fence.
@@ -47,6 +66,17 @@ type Store interface {
 	// ErrInvalid for a reason that ValidEndReason refuses, ErrNotFound when
 	// no such session exists, and ErrEnded when it ended.
 	EndSession(ctx context.Context, id string, reason EndReason, e audit.Entry) error
+	// RenewSession gives the session r.ID of the principal r.PrincipalID the
+	// secret with the digest d and the generation r.Generation, and appends e,
+	// in one transaction. The old secret stops at once. The ID, the start, the
+	// sign-in time, the last use and the provider stay, so the session keeps
+	// its deadlines. It returns ErrInvalid for a zero generation or an empty
+	// ID, ErrNotFound when the principal has no such session, ErrEnded when it
+	// ended, ErrPrincipalNotFound and ErrPrincipalDisabled as CreateSession
+	// does, ErrGenerationChanged when r.Generation is not the stored one of
+	// the principal or not higher than the one of the session, and
+	// ErrAlreadyExists when a session has the digest.
+	RenewSession(ctx context.Context, r Renewal, d Digest, e audit.Entry) error
 	// CreateRequest persists the sign-in request r, keyed by the digest d of
 	// its state. It returns ErrInvalid when r fails validation, and
 	// ErrAlreadyExists when the digest is taken.

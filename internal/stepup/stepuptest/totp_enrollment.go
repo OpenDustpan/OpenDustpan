@@ -22,6 +22,7 @@ type EnrollmentStore interface {
 	mfa.EnrollmentCodeStore
 	session.PrincipalStateStore
 	AddPasskey(ctx context.Context, p mfa.Passkey, generation uint64, e audit.Entry) (uint64, error)
+	RemovePasskey(ctx context.Context, personID, id string, generation uint64, e audit.Entry) (uint64, error)
 	DisablePrincipal(ctx context.Context, id string, e audit.Entry) error
 }
 
@@ -33,6 +34,7 @@ func RunTOTPEnrollment(t *testing.T, newStore func(t *testing.T) EnrollmentStore
 		"an enroll of a break-glass account or a disabled person fails with ErrInvalid": testEnrollNotEnrollable,
 		"a confirm deletes the open enrollment code with an entry":                      testConfirmEndsCode,
 		"an add of a passkey deletes the open enrollment code and the pending factor":   testPasskeyEndsCode,
+		"a remove of a factor deletes the open enrollment code":                         testRemoveEndsCode,
 		"a refused confirm keeps the open enrollment code":                              testRefusedConfirmKeepsCode,
 		"a new session generation deletes the pending factor only":                      testBumpEndsPending,
 	} {
@@ -134,6 +136,40 @@ func testPasskeyEndsCode(t *testing.T, s EnrollmentStore) {
 	wantErr(t, "code after the add", errOf(s.EnrollmentCodeOf(t.Context(), personOne)), mfa.ErrNotFound)
 	wantErr(t, "pending factor after the add", errOf(s.PendingTOTP(t.Context(), personOne)), stepup.ErrNotFound)
 	wantCodeEnded(t, s, object)
+}
+
+// testRemoveEndsCode proves that a code from before the removal of a factor is
+// no proof after it. A removal of nothing keeps the code.
+func testRemoveEndsCode(t *testing.T, s EnrollmentStore) {
+	t.Helper()
+	newPerson(t, s, "prn-admin")
+	newFixture(t, s, personOne, factorOne)
+	var key mfa.Passkey
+	key.ID, key.PersonID, key.Name, key.CreatedAt = "pky-1", personOne, "laptop", totpAt(0)
+	key.CredentialID, key.PublicKey = []byte("credential-1"), mfatest.ValidPublicKey()
+	if _, err := s.AddPasskey(t.Context(), key, 0, serverSuccessEntry("passkey:add", totpAt(0))); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	openCode(t, s)
+	_, err := s.RemovePasskey(t.Context(), personOne, "pky-9", 0, serverSuccessEntry("passkey:none", totpAt(0)))
+	wantErr(t, "remove of an unknown passkey", err, mfa.ErrNotFound)
+	if _, err = s.EnrollmentCodeOf(t.Context(), personOne); err != nil {
+		t.Fatalf("code after a refused remove: %v", err)
+	}
+	const passkey, factor = "passkey:gone", "totp:gone"
+	at := totpAt(entrySecond)
+	if _, err = s.RemovePasskey(t.Context(), personOne, "pky-1", 0, serverSuccessEntry(passkey, at)); err != nil {
+		t.Fatalf("remove the passkey: %v", err)
+	}
+	wantErr(t, "code after the passkey", errOf(s.EnrollmentCodeOf(t.Context(), personOne)), mfa.ErrNotFound)
+	wantCodeEnded(t, s, passkey)
+	openCode(t, s)
+	if _, err = s.RemoveTOTP(t.Context(), stepup.TOTPRemoval{PersonID: personOne, ID: factorOne, Generation: 0},
+		serverSuccessEntry(factor, at), serverEntry(factor, at)); err != nil {
+		t.Fatalf("remove the TOTP factor: %v", err)
+	}
+	wantErr(t, "code after the TOTP factor", errOf(s.EnrollmentCodeOf(t.Context(), personOne)), mfa.ErrNotFound)
+	wantCodeEnded(t, s, factor)
 }
 
 func testRefusedConfirmKeepsCode(t *testing.T, s EnrollmentStore) {

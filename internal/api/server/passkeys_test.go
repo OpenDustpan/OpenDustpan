@@ -794,6 +794,8 @@ func TestPasskeyErrorAnswers(t *testing.T) {
 	}{
 		{"wrong person", mfa.ErrWrongPerson, "finish", http.StatusForbidden, errcode.MFACeremonyWrongPerson},
 		{"break-glass account", mfasvc.ErrBreakGlassFactor, "begin", http.StatusBadRequest, errcode.MFAFactorInvalid},
+		{"ended sign-in at the add", session.ErrGenerationChanged, "finish", http.StatusForbidden, errcode.MFAFreshStepRequired},
+		{"ended sign-in at the remove", session.ErrGenerationChanged, "remove", http.StatusForbidden, errcode.MFAFreshStepRequired},
 		{"verification", mfa.ErrVerification, "finish", http.StatusBadRequest, errcode.MFACeremonyFailed},
 		{"limit", mfa.ErrLimit, "begin", http.StatusConflict, errcode.MFAKeyLimit},
 		{"exists", mfa.ErrAlreadyExists, "finish", http.StatusConflict, errcode.MFAKeyExists},

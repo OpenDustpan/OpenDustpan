@@ -102,7 +102,8 @@ To remove a passkey, use `DELETE /me/passkeys/{id}`.
 ## Remove
 
 The remove needs a fresh step of the session, also when `freshAuthEnabled` is
-off. An enrollment code is not enough. The remove ends every session of the
+off. An enrollment code is not enough. The remove ends an open enrollment code
+of the person. It also ends every session of the
 person, and the browser that sent the request gets a new session cookie. This
 session has no fresh step.
 

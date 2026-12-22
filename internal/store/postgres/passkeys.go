@@ -28,10 +28,6 @@ func (s *Store) AddPasskey(ctx context.Context, p mfa.Passkey, generation uint64
 	}
 
 	return s.changePasskeys(ctx, p.PersonID, generation, e, func(tx serverAuditTx) error {
-		if err := endCodeOfFactor(ctx, tx, p.PersonID, e); err != nil {
-			return err
-		}
-
 		return passkeystore.AddPasskey(ctx, passkeyTx{q: tx.q}, p)
 	})
 }
@@ -39,13 +35,18 @@ func (s *Store) AddPasskey(ctx context.Context, p mfa.Passkey, generation uint64
 // changePasskeys runs fn, which changes the passkeys of the person personID,
 // and appends e. It adds 1 to the session generation of the person in the same
 // transaction and returns the new generation, so no change of a passkey leaves
-// an earlier session of the person valid.
+// an earlier session of the person valid. It also ends the open enrollment code
+// of the person: a code from before the change is no proof after it.
 func (s *Store) changePasskeys(
 	ctx context.Context, personID string, expected uint64, e audit.Entry, fn func(tx serverAuditTx) error,
 ) (uint64, error) {
 	var generation uint64
 
 	err := s.inAuditedTxOf(ctx, &e, func(tx serverAuditTx) error {
+		if err := endCodeOfFactor(ctx, tx, personID, e); err != nil {
+			return err
+		}
+
 		if err := fn(tx); err != nil {
 			return err
 		}
