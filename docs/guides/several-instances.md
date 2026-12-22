@@ -205,7 +205,7 @@ These checks use the minimum:
 - **Background work.** An instance with a binary below the minimum does not claim or run background work. These calls fail with the same error:
   - the start, the claim, the renewal, the steps and the end of a durable operation.
   - the schedules and their ticks, and the heartbeat.
-  - the start and the end of a backup.
+  - the start and the end of a backup or a store check, and the end of one whose operation failed.
   - the change of the installation state.
   - the audit chain and the shipping of an audit sink.
   - the registration of the instance.

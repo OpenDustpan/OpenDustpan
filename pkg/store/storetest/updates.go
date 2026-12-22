@@ -677,22 +677,42 @@ func testUpdateRoundTrip(t *testing.T, f fixture) {
 func testUpdateJobIDRoundTrip(t *testing.T, f fixture) {
 	t.Helper()
 
-	for _, tc := range []struct{ id, jobID string }{
-		{id: "u1", jobID: "job-1"},
-		{id: "u2", jobID: ""},
+	for _, tc := range []struct {
+		id, jobID string
+		status    stack.UpdateStatus
+	}{
+		{id: "u1", jobID: "job-1", status: stack.StatusSucceeded},
+		{id: "u2", jobID: "", status: stack.StatusSucceeded},
+		{id: "u3", jobID: "job-2", status: stack.StatusFailed},
+		{id: "u4", jobID: "", status: stack.StatusFailed},
 	} {
 		u := f.create(t, f.ref, tc.id, mutating())
 		u.JobID = tc.jobID
-		f.end(t, f.start(t, u), stack.StatusSucceeded)
+		running := f.start(t, u)
+		done := f.end(t, running, tc.status)
+
+		if tc.status == stack.StatusFailed {
+			stale := ended(running, stack.StatusSucceeded)
+			stale.EndedAt = done.EndedAt.Add(time.Second)
+
+			if err := f.s.SaveUpdate(t.Context(), stale, f.fence); !errors.Is(err, stack.ErrConcurrentModification) {
+				t.Fatalf("stale completion of %s: %v, want ErrConcurrentModification", u.ID, err)
+			}
+		}
 
 		got, err := f.s.GetUpdate(t.Context(), f.ref, u.ID)
 		if err != nil {
 			t.Fatalf("get update %s: %v", u.ID, err)
 		}
 
-		if got.ID != u.ID || got.Status != stack.StatusSucceeded || got.JobID != tc.jobID {
-			t.Fatalf("got update %q with status %q and job ID %q, want %q succeeded with job ID %q",
-				got.ID, got.Status, got.JobID, u.ID, tc.jobID)
+		if got.ID != u.ID || got.Status != tc.status || got.JobID != tc.jobID {
+			t.Fatalf("got update %q with status %q and job ID %q, want %q %q with job ID %q",
+				got.ID, got.Status, got.JobID, u.ID, tc.status, tc.jobID)
+		}
+
+		if !got.EndedAt.Equal(done.EndedAt) || got.Revision != done.Revision {
+			t.Fatalf("update %s ended at %v (revision %d), want %v (revision %d)",
+				u.ID, got.EndedAt, got.Revision, done.EndedAt, done.Revision)
 		}
 	}
 }
