@@ -2910,6 +2910,9 @@
       },
       "DecisionRecordUnit": {
         "properties": {
+          "cause": {
+            "type": "string"
+          },
           "digest": {
             "type": "string"
           },
@@ -2930,8 +2933,8 @@
           }
         },
         "required": [
+          "cause",
           "digest",
-          "facts",
           "gates",
           "result",
           "unit"

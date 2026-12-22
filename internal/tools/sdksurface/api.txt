@@ -632,6 +632,15 @@ const pkg/gate.BudgetWarning pkg/gate.BudgetLevel = "warning"
 const pkg/gate.CarryOverForbidden pkg/gate.CarryOver = "forbidden"
 const pkg/gate.CarryOverOff pkg/gate.CarryOver = "off"
 const pkg/gate.CarryOverOn pkg/gate.CarryOver = "on"
+const pkg/gate.CauseAnotherUnit pkg/gate.Cause = "The check of another unit of the change failed."
+const pkg/gate.CauseDocumentLimit pkg/gate.Cause = "The facts of the unit are above the size limit."
+const pkg/gate.CauseGatesUnread pkg/gate.Cause = "The server could not read the gates of the change."
+const pkg/gate.CauseNoProducer pkg/gate.Cause = "This server cannot make the facts of the change."
+const pkg/gate.CauseOther pkg/gate.Cause = "The server could not prepare the check of the gates."
+const pkg/gate.CausePathSets pkg/gate.Cause = "The path sets of the unit are not valid together."
+const pkg/gate.CauseProducerFailed pkg/gate.Cause = "The server could not make the facts of the change."
+const pkg/gate.CauseUnitUnknown pkg/gate.Cause = "The server does not know the unit."
+const pkg/gate.CauseUnitUnread pkg/gate.Cause = "The server could not read the unit."
 const pkg/gate.ChangeAccess pkg/gate.ChangeKind = "access"
 const pkg/gate.ChangeChangeOrder pkg/gate.ChangeKind = "change-order"
 const pkg/gate.ChangeJob pkg/gate.ChangeKind = "job"
@@ -6317,6 +6326,7 @@ type pkg/gate.BudgetLevel string
 type pkg/gate.CarriedFrom struct{Revision int "json:\"revision\""; Digest string "json:\"digest\""; At time.Time "json:\"at\""; Scope pkg/gate.Scope "json:\"scope\""}
 type pkg/gate.CarryOver string
 type pkg/gate.CarryOverSetting struct{Scope pkg/gate.Scope; Version int64; Value pkg/gate.CarryOver}
+type pkg/gate.Cause string
 type pkg/gate.Change struct{Point pkg/gate.DecisionPoint; Namespace pkg/namespace.Name; Ref pkg/gate.ChangeRef; Subject pkg/gate.Subject; Source pkg/gate.SourceFacts; Author string; Operation pkg/gate.OperationKind; Units []pkg/identity.Object; Holders []pkg/gate.Scope; PlanLock bool; BreakGlass string; Fence pkg/namespace.Fence; State *pkg/gate.StateChange; PathSets []pkg/gate.PathSet}
 type pkg/gate.ChangeFacts struct{InputKeys []string "json:\"inputKeys\""; SecretKeys []string "json:\"secretKeys\""; TruncatedKeys []string "json:\"truncatedKeys\""; Paths []string "json:\"paths\""}
 type pkg/gate.ChangeKind string
@@ -6407,7 +6417,7 @@ type pkg/gate.SubjectSource interface{Subject(ctx context.Context, p pkg/identit
 type pkg/gate.UnitFacts struct{Tool string "json:\"tool\""; Collection string "json:\"collection\""; Labels []string "json:\"labels\""}
 type pkg/gate.UnitInfo struct{Collection pkg/collection.Name; Labels []string}
 type pkg/gate.UnitRef struct{pkg/identity.Object}
-type pkg/gate.UnitResult struct{Unit pkg/gate.UnitRef "json:\"unit\""; Facts pkg/gate.Facts "json:\"facts\""; Digest string "json:\"digest\""; Gates []pkg/gate.PolicyResult "json:\"gates\""; Result pkg/gate.Result "json:\"result\""}
+type pkg/gate.UnitResult struct{Unit pkg/gate.UnitRef "json:\"unit\""; Facts pkg/gate.Facts "json:\"facts,omitzero\""; Digest string "json:\"digest\""; Gates []pkg/gate.PolicyResult "json:\"gates\""; Cause pkg/gate.Cause "json:\"cause\""; Result pkg/gate.Result "json:\"result\""}
 type pkg/gate.UnitSource interface{Unit(ctx context.Context, unit pkg/identity.Object) (pkg/gate.UnitInfo, error)}
 type pkg/gate.UserRef struct{ID string; Name string; Person bool}
 type pkg/gate.UserResolver interface{ResolveUser(ctx context.Context, name string) (pkg/gate.UserRef, error)}

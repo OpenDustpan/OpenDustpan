@@ -158,12 +158,19 @@ func checkNoFactsRecord(t *testing.T, rec gate.Record, causes ...gate.Cause) {
 		t.Errorf("causes = %q, want %q", got, causes)
 	}
 
+	checkRecordHides(t, rec, "secret detail", errProducer.Error(), `"facts"`)
+}
+
+// checkRecordHides checks that the JSON form of rec holds none of texts.
+func checkRecordHides(t *testing.T, rec gate.Record, texts ...string) {
+	t.Helper()
+
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		t.Fatalf("marshal the record: %v", err)
 	}
 
-	for _, hidden := range []string{"secret detail", `"facts"`} {
+	for _, hidden := range texts {
 		if strings.Contains(string(raw), hidden) {
 			t.Errorf("record %s holds %q", raw, hidden)
 		}
@@ -182,6 +189,26 @@ func TestChangePlannedWithoutFactsAndRecord(t *testing.T) {
 
 	if err := e.evaluateNoRecord(t.Context(), t, c); !errors.Is(err, gate.ErrUnavailable) {
 		t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
+	}
+
+	if rs := e.plannedRecords(t); len(rs) != 0 {
+		t.Fatalf("got %d records, want none", len(rs))
+	}
+}
+
+// TestChangePlannedWithoutFactsEndedCall has a call whose context ended. The
+// change is refused with the error of the context and no record.
+func TestChangePlannedWithoutFactsEndedCall(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	e := newPlannedEnv(t, nil)
+
+	err := e.evaluateNoRecord(ctx, t, e.change(t, "web"))
+	if err == nil || strings.Contains(err.Error(), "decision record") {
+		t.Fatalf("Evaluate() = %v, want an error, and no try to write a record", err)
 	}
 
 	if rs := e.plannedRecords(t); len(rs) != 0 {
