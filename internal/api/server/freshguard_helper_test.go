@@ -29,14 +29,15 @@ func noFreshStepGuard(tb testing.TB) freshstep.Guard {
 
 // sessionStepGuard returns the fresh step guard of the setting freshAuthEnabled
 // on. Like the guard of the server, it reads the sign-in of the console session
-// from the context, so a route that does not put it there is refused.
-func sessionStepGuard(tb testing.TB) freshstep.Guard {
+// from the context, so a route that does not put it there is refused. The
+// guard compares the time of the sign-in with now.
+func sessionStepGuard(tb testing.TB, now func() time.Time) freshstep.Guard {
 	tb.Helper()
 
 	g, err := freshstep.NewGuard(freshstep.PolicyFunc(func(context.Context) bool { return true }),
 		func(ctx context.Context, _ string) error {
 			in, ok := sessionauth.SignInFrom(ctx)
-			if !ok || !sessionauth.FromSession(ctx) || !sessionauth.Fresh(time.Now(), in.At, time.Hour) {
+			if !ok || !sessionauth.FromSession(ctx) || !sessionauth.Fresh(now(), in.At, time.Hour) {
 				return errNoFreshStep
 			}
 
