@@ -4,7 +4,7 @@ version: 4
 
 ## Why
 
-**Persona: runner operator.** A runner operator runs a runner pool and wants to know why a queued job waits. When a poll reaches the bound of 64 candidate jobs, it skips the jobs after the bound. Today nothing shows this skip. The operator cannot tell a full queue from a pool with no matching runner. A counter on the metrics route shows the skip.
+**Persona: runner operator.** A runner operator runs a runner pool and wants to know why a job waits for a runner. When a poll reaches the bound of 64 candidate jobs, it skips the jobs after the bound. Today nothing shows this skip. The operator cannot tell a full queue from a pool with no matching runner. A counter on the metrics route shows the skip.
 
 The user path this change must make work:
 

@@ -161,7 +161,7 @@ trusted-user exceptions or emergency access. The temporary code is gone.
 
 Start with [settings](../../openspec/changes/operation-settings/proposal.md)
 and [preview decisions](../../openspec/changes/operation-preview/proposal.md).
-Develop the [Job](../../openspec/changes/operation-job/proposal.md) and
+Develop the [Job](../../openspec/changes/archive/2026-12-21-operation-job/proposal.md) and
 [lifecycle](../../openspec/changes/operation-lifecycle/proposal.md) together
 before enabling dispatch. Verify [native Terragrunt](../../openspec/changes/operation-terragrunt/proposal.md)
 against the real backend. Keep [sandbox previews](../../openspec/changes/operation-sandbox/proposal.md)
