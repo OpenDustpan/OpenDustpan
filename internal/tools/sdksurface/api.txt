@@ -2832,6 +2832,7 @@ func (*pkg/gate.SchemaVersion).UnmarshalText(text []byte) error
 func (*pkg/gate.Scope).UnmarshalText(text []byte) error
 func (*pkg/gate.Service).CheckAccess(ctx context.Context, call pkg/gate.AccessCall) error
 func (*pkg/gate.Service).Evaluate(ctx context.Context, c pkg/gate.Change) (pkg/gate.Decision, error)
+func (*pkg/gate.Service).GuardJobWrite(ctx context.Context, w pkg/gate.StateWrite) error
 func (*pkg/gate.Service).GuardStateWrite(ctx context.Context, w pkg/gate.StateWrite) (pkg/gate.Decision, error)
 func (*pkg/gate.UnitRef).UnmarshalText(text []byte) error
 func (*pkg/gate/cedargo.Engine).Check(ctx context.Context, schema pkg/gate.Schema, policies []pkg/gate.Policy) ([]pkg/gate.Diagnostic, error)
@@ -4469,7 +4470,6 @@ func pkg/dustpan.NewServer(opts ...pkg/dustpan.Option) (*pkg/dustpan.Server, err
 func pkg/dustpan.OpenStore(ctx context.Context, database string, opts ...pkg/dustpan.StoreOption) (*pkg/dustpan.BuiltinStore, error)
 func pkg/dustpan.ParseComponents(raw string) (#rv1 pkg/dustpan.Components, #rv2 error)
 func pkg/dustpan.RequestID(ctx context.Context) string
-func pkg/dustpan.StoredInstallationKind(ctx context.Context, path string) (pkg/installation.Kind, error)
 func pkg/dustpan.ValidAllowedOrigin(o string) bool
 func pkg/dustpan.WithAllowDevBackups(allow bool) pkg/dustpan.Option
 func pkg/dustpan.WithAllowDevHint(hint string) pkg/dustpan.Option
@@ -4565,6 +4565,7 @@ func pkg/dustpan.WithStoreInsecureTransport() pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreInstallationKind(kind pkg/installation.Kind) pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreLogger(logger *log/slog.Logger) pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreTLSPolicy(policy pkg/tlspolicy.Policy) pkg/dustpan.StoreOption
+func pkg/dustpan.WithStoredInstallationKind(ctx context.Context, path string, use func(pkg/installation.Kind) error) error
 func pkg/dustpan.WithTLS(certFile string, keyFile string) pkg/dustpan.Option
 func pkg/dustpan.WithTLSPolicy(p pkg/tlspolicy.Policy) pkg/dustpan.Option
 func pkg/dustpan.WithTriggerStore(st pkg/trigger.Store, limits pkg/trigger.LimitReader) pkg/dustpan.Option
@@ -8056,7 +8057,7 @@ type pkg/workspace.ClaimTx interface{Claims(ctx context.Context) ([]pkg/workspac
 type pkg/workspace.ClaimVersions interface{GetWorkspaceStateVersion(ctx context.Context, ns pkg/namespace.Name, ws pkg/workspace.ID, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error)}
 type pkg/workspace.ClaimWorkspaces interface{GetWorkspaceByID(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, error)}
 type pkg/workspace.ClientEncrypted uint8
-type pkg/workspace.Config struct{Workspaces pkg/workspace.Store; States pkg/workspace.StateStore; Blobs pkg/blob.Store; Namespaces *pkg/namespace.Service; OutOfScope internal/scopeaudit.Recorder; Sealer pkg/workspace.Sealer; Logger *log/slog.Logger; BlobGuard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; Now func() time.Time; MaxStateBytes int64; MaxPendingVersions int; Retention time.Duration; ManualLocks pkg/workspace.ManualLocks; BlobSweep pkg/workspace.SweepAccess}
+type pkg/workspace.Config struct{Workspaces pkg/workspace.Store; States pkg/workspace.StateStore; Blobs pkg/blob.Store; Namespaces *pkg/namespace.Service; OutOfScope internal/scopeaudit.Recorder; Sealer pkg/workspace.Sealer; Logger *log/slog.Logger; BlobGuard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; Now func() time.Time; MaxStateBytes int64; MaxPendingVersions int; Retention time.Duration; ManualLocks pkg/workspace.ManualLocks; JobWrites pkg/workspace.jobWrites; BlobSweep pkg/workspace.SweepAccess}
 type pkg/workspace.DeletedStore interface{PurgeWorkspace(ctx context.Context, id pkg/workspace.ID, fence pkg/namespace.Fence, dueBy time.Time, e pkg/audit.Entry) error; RestoreWorkspace(ctx context.Context, id pkg/workspace.ID, newName pkg/workspace.Name, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/workspace.Ref, error)}
 type pkg/workspace.ExpectedRestore struct{Current pkg/workspace.StateVersionID; Entry pkg/audit.Entry}
 type pkg/workspace.ID string
@@ -9058,6 +9059,7 @@ var pkg/workspace.ErrInvalidBlame error
 var pkg/workspace.ErrInvalidLockID error
 var pkg/workspace.ErrInvalidName error
 var pkg/workspace.ErrInvalidState error
+var pkg/workspace.ErrJobWrite error
 var pkg/workspace.ErrLineageMismatch error
 var pkg/workspace.ErrLockMismatch error
 var pkg/workspace.ErrLockTokenMismatch error

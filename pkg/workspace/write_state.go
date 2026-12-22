@@ -150,6 +150,10 @@ func (s *Service) checkStreamAdmission(
 		return noAdmission(), fmt.Errorf("write state of %s: %w", w.Ref, bindErr)
 	}
 
+	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
+		return noAdmission(), fmt.Errorf("write state of %s: %w", w.Ref, jobErr)
+	}
+
 	unlocked, used, err := declareOverrides(
 		w,
 		in.Holder,
