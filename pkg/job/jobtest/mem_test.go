@@ -652,16 +652,6 @@ func (m *memDB) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 	return copyJob(&next), nil
 }
 
-// checkEntries refuses entries of another namespace. It also gives the forced
-// append failure before any write, so the job stays as after a rollback.
-func (m *memDB) checkEntries(fence namespace.Fence, e []audit.Entry) error {
-	if m.failAudit && len(e) > 0 {
-		return errAuditAppend
-	}
-
-	return checkNamespace(fence.Namespace, fence, e)
-}
-
 // GetDamaged implements job.Store.
 func (m *memDB) GetDamaged(_ context.Context, id job.ID) (job.DamagedRow, namespace.Name, error) {
 	m.mu.Lock()
@@ -1718,6 +1708,16 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 	}
 
 	return m.afterChange(ctx, cur, next, c.Event)
+}
+
+// checkEntries refuses entries of another namespace. It also gives the forced
+// append failure before any write, so the job stays as after a rollback.
+func (m *memDB) checkEntries(fence namespace.Fence, e []audit.Entry) error {
+	if m.failAudit && len(e) > 0 {
+		return errAuditAppend
+	}
+
+	return checkNamespace(fence.Namespace, fence, e)
 }
 
 // appendAudit appends e to the audit log of the namespace of the job stored,
