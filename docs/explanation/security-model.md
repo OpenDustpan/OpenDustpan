@@ -514,6 +514,13 @@ Then start without the option, or with `--ip-allowlists=true`.
 To stop the whole feature, restart with `--ip-allowlists=false`.
 The rules and the lists stay stored and do not apply.
 
+The setting `freshAuthEnabled` can also need a restart. A change from on to off needs a fresh authentication.
+A server with no console sign-in cannot ask for one, so it refuses the change with 403 `mfa.fresh-step-required`.
+To turn the setting off, restart the server with `--fresh-auth-enabled=false`.
+The option locks the setting off. A database value of `true` stays stored and does not apply.
+To delete it, send `{"freshAuthEnabled": null}` in `PATCH /api/dustpan/v1/settings` while the lock to off applies.
+Then start without the option.
+
 ## Logs
 
 The server writes one log line for each request: the method, the route
