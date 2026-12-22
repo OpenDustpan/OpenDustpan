@@ -31,8 +31,8 @@ const (
 
 var (
 	// signedTokenRE is the allowlist of the token segment: the prefix and the
-	// characters of a token, at most 512 bytes.
-	signedTokenRE = regexp.MustCompile(`^pu1\.[a-z0-9-]{1,40}\.[A-Za-z0-9_-]{1,400}\.[A-Za-z0-9_-]{43}$`)
+	// characters of a token. The handler checks the length too.
+	signedTokenRE = regexp.MustCompile(`^pu1\.[a-z0-9-]{1,40}\.[A-Za-z0-9_-]{1,1000}\.[A-Za-z0-9_-]{43}$`)
 	// signedFileRE is the allowlist of the archive name.
 	signedFileRE = regexp.MustCompile(
 		`^pulumi-resource-[a-z0-9-]{1,64}-v[0-9A-Za-z.-]{1,64}-[a-z0-9]{1,32}-[a-z0-9]{1,32}\.tar\.gz$`,
