@@ -30,9 +30,7 @@ const (
 func TestBinaryHandoffExchange(t *testing.T) {
 	t.Parallel()
 
-	if !onMemory("/dev/shm") {
-		t.Skip("need a memory volume")
-	}
+	needMemory(t)
 
 	bin := buildLauncher(t)
 
@@ -42,7 +40,7 @@ func TestBinaryHandoffExchange(t *testing.T) {
 		work := t.TempDir()
 		calls, stderr := exchangeRun(t, bin, work, http.StatusUnauthorized, 65)
 		if !slices.Equal(calls, []string{"POST " + protocol.PathSession}) {
-			t.Error("want only one session exchange and no step or finish requests")
+			t.Errorf("got requests %q, want only one session exchange", calls)
 		}
 
 		checkExchangeFailure(t, work, stderr)
@@ -64,12 +62,12 @@ func TestBinaryHandoffExchange(t *testing.T) {
 			"POST " + protocol.PathSessionFinish,
 		}
 		if !slices.Equal(calls, want) {
-			t.Error("want a session, two steps in assignment order and one finish")
+			t.Errorf("got requests %q, want %q", calls, want)
 		}
 
 		got, err := fs.ReadFile(os.DirFS(work), "checkout/order")
 		if err != nil || string(got) != "prepare\napply\n" {
-			t.Error("steps did not run once each in assignment order")
+			t.Errorf("step order file = %q, %v; want each step once in assignment order", got, err)
 		}
 	})
 }
