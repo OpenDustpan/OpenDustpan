@@ -1137,6 +1137,14 @@ type requestFlow struct {
 // of the gate rows finds it in its transaction. So "lock" and "lock, upload
 // and unlock" each hold 2 round trips for those reads.
 //
+// The warm-up leaves a current state version. Each upload spends 1 round
+// trip on ValidPublication to check that the version belongs to the locked
+// workspace and is final. At Read Committed, WorkspaceForPublication can
+// wait for another writer and return its new pointer. A separate statement
+// sees the version that writer committed while we waited. This takes
+// "lock, upload and unlock" from 163 to 164 trips. "opentofu upload" takes
+// 61 trips and still fits its budget of 63.
+//
 // Each save of a workspace lock also writes the last released lock of the
 // workspace to its inventory row, with one update in the same transaction.
 // So "lock" and "unlock" each hold 1 round trip for that write, and "lock,
@@ -1249,7 +1257,7 @@ func requestFlows() []requestFlow {
 		}},
 		{
 			"lock, upload and unlock",
-			145 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			146 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
 			func(h *rtHarness) {
 				h.token = h.storedTokens()[0]
 				h.measure(func() {
