@@ -387,28 +387,45 @@ func (m *Method) validate(ctx context.Context, pending session.PendingRedirect, 
 	return answerOf(body)
 }
 
-// errRequest is the text of a request error whose own text can hold the ticket
-// or the state.
-var errRequest = errors.New("the request to the CAS server did not complete")
+// The fixed texts of the request errors. errRequest is the text of an error whose
+// own text can hold the ticket or the state. errTLSVersion wraps
+// tlspolicy.ErrVersionRefused.
+var (
+	errRequest    = errors.New("the request to the CAS server did not complete")
+	errTLSVersion = fmt.Errorf("%w: set --tls12-destinations to the host and the port of the CAS server",
+		tlspolicy.ErrVersionRefused)
+	errCertificate   = errors.New("the certificate of the CAS server is not valid")
+	errCertAuthority = errors.New("the certificate of the CAS server comes from an authority that the server " +
+		"does not trust")
+	errCertHost    = errors.New("the certificate of the CAS server is not for the host of the server URL")
+	errCertExpired = errors.New("the certificate of the CAS server expired or is not valid yet")
+)
 
 // requestError returns err in a form that never holds the ticket or the state.
 // The text of a *url.Error holds the validation URL, and with it both. An error
 // of the HTTP client can quote the answer, and a hostile CAS server can put the
 // ticket in it. So requestError keeps only the error classes whose text comes
 // from the connection or from this server: a timeout, a cancellation, a refusal
-// of the egress rules, and an error of the network or of the certificate. Any
-// other error becomes errRequest.
+// of the egress rules, and an error of the network. A refused TLS version and a
+// refused certificate get a fixed text: the CAS server chooses the names in its
+// certificate, so they never go to the log. Any other error becomes errRequest.
 func requestError(err error) error {
 	if urlErr, ok := errors.AsType[*url.Error](err); ok {
 		err = urlErr.Err
+	}
+
+	// The cause of a refused TLS version can be a *net.OpError, so this class
+	// comes first. If not, the error loses the setting that helps.
+	if errors.Is(err, tlspolicy.ErrVersionRefused) {
+		return errTLSVersion
 	}
 
 	if refused, ok := errors.AsType[*net.OpError](err); ok {
 		return refused
 	}
 
-	if cert, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
-		return cert
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return certificateError(err)
 	}
 
 	timeout, ok := errors.AsType[net.Error](err)
@@ -423,6 +440,24 @@ func requestError(err error) error {
 	default:
 		return errRequest
 	}
+}
+
+// certificateError returns the fixed text for the refusal err of the certificate
+// of the CAS server.
+func certificateError(err error) error {
+	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+		return errCertAuthority
+	}
+
+	if _, ok := errors.AsType[x509.HostnameError](err); ok {
+		return errCertHost
+	}
+
+	if invalid, ok := errors.AsType[x509.CertificateInvalidError](err); ok && invalid.Reason == x509.Expired {
+		return errCertExpired
+	}
+
+	return errCertificate
 }
 
 // answerOf returns the parsed answer of body, and translates a failure
