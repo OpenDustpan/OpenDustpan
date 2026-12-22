@@ -40,6 +40,8 @@ The rules:
 
 - `cas.serverURL` and `cas.subjectAttribute` are required. A request with no
   subject attribute answers 400, and the server stores nothing.
+- `cas.serverURL` with the host `localhost`, a private, loopback, link-local or
+  cloud metadata address, or a number for a host name answers 400.
 - A CAS provider has no `clientID`, no `clientSecret`, no `scopes` and no
   `issuer`. A request that has one of them answers 400.
 - `autoCreate` is true when absent: the first sign-in of a person makes the
@@ -167,7 +169,8 @@ that holds an element. The answer must be UTF-8.
 ## Outbound connections
 
 The request to the CAS server goes through the egress rules of the server.
-The server checks the resolved address when the connection opens. A CAS
+The server refuses such an address in `cas.serverURL` when you save the
+provider, and checks the resolved address when the connection opens. A CAS
 URL whose name resolves to a private, loopback, link-local or cloud
 metadata address fails. No setting allows a private range for a CAS server,
 so the CAS server must have a public address.

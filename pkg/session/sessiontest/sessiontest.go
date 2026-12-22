@@ -70,6 +70,8 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "an update of a provider checks its version", test: testProviderUpdate},
 		{name: "a provider with principals is not deleted", test: testProviderDelete},
 		{name: "each provider change appends its entry", test: testProviderChangeAppendsEntry},
+		{name: "a refused provider create binds no issuer", test: testRefusedProviderCreateBindsNothing},
+		{name: "a provider write keeps the bound issuer", test: testProviderWriteKeepsIssuer},
 		{name: "a disable of a provider ends its sessions", test: testProviderDisableEndsSessions},
 		{name: "a session of a stored provider needs the provider enabled", test: testProviderSessionNeedsEnabled},
 		{name: "end sets the end time and the reason once", test: testEnd},

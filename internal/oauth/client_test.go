@@ -1168,3 +1168,20 @@ func TestNewNeverEchoesTheIssuerInAnError(t *testing.T) {
 		})
 	}
 }
+
+// TestFinishRefusesNoVerifier proves that a callback whose sign-in request has no
+// PKCE verifier exchanges no code.
+func TestFinishRefusesNoVerifier(t *testing.T) {
+	t.Parallel()
+
+	s := newSetup(t, oauthtest.RS256, noFaults())
+
+	authURL, pending := s.client.Begin(oauth.Options{State: "", MaxAge: 0, HasMaxAge: false})
+	code := authorize(t, s.provider, authURL).code
+	pending.Verifier = ""
+
+	id, err := s.client.Finish(t.Context(), code, pending)
+	if !errors.Is(err, oauth.ErrState) || id.Subject != "" {
+		t.Fatalf("finish with no verifier = %+v, %v, want ErrState", id, err)
+	}
+}

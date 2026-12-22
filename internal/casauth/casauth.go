@@ -9,6 +9,7 @@ package casauth
 import (
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -367,14 +368,14 @@ func (m *Method) validate(ctx context.Context, pending session.PendingRedirect, 
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), http.NoBody)
 	if err != nil {
-		return none, fmt.Errorf("%w: build the validation request: %w", session.ErrMethodUnavailable, err)
+		return none, fmt.Errorf("%w: build the validation request: %w", session.ErrMethodUnavailable, requestError(err))
 	}
 
 	req.Header.Set("Accept", "application/xml")
 
 	res, err := m.client.Do(req)
 	if err != nil {
-		return none, fmt.Errorf("%w: the validation request failed: %w", session.ErrMethodUnavailable, err)
+		return none, fmt.Errorf("%w: the validation request failed: %w", session.ErrMethodUnavailable, requestError(err))
 	}
 
 	body, err := readAnswer(res)
@@ -383,6 +384,44 @@ func (m *Method) validate(ctx context.Context, pending session.PendingRedirect, 
 	}
 
 	return answerOf(body)
+}
+
+// errRequest is the text of a request error whose own text can hold the ticket
+// or the state.
+var errRequest = errors.New("the request to the CAS server did not complete")
+
+// requestError returns err in a form that never holds the ticket or the state.
+// The text of a *url.Error holds the validation URL, and with it both. An error
+// of the HTTP client can quote the answer, and a hostile CAS server can put the
+// ticket in it. So requestError keeps only the error classes whose text comes
+// from the connection or from this server: a timeout, a cancellation, a refusal
+// of the egress rules, and an error of the network or of the certificate. Any
+// other error becomes errRequest.
+func requestError(err error) error {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		err = urlErr.Err
+	}
+
+	if refused, ok := errors.AsType[*net.OpError](err); ok {
+		return refused
+	}
+
+	if cert, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return cert
+	}
+
+	timeout, ok := errors.AsType[net.Error](err)
+
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded) || (ok && timeout.Timeout()):
+		return context.DeadlineExceeded
+	case errors.Is(err, egress.ErrRefused):
+		return egress.ErrRefused
+	default:
+		return errRequest
+	}
 }
 
 // answerOf returns the parsed answer of body, and translates a failure
@@ -422,7 +461,7 @@ func readAnswer(res *http.Response) ([]byte, error) {
 	case res.StatusCode != http.StatusOK:
 		return nil, fmt.Errorf("%w: the CAS server answered %d", session.ErrMethodAnswer, res.StatusCode)
 	case err != nil:
-		return nil, fmt.Errorf("%w: read the answer: %w", session.ErrMethodUnavailable, err)
+		return nil, fmt.Errorf("%w: read the answer: %w", session.ErrMethodUnavailable, requestError(err))
 	case len(b) > MaxAnswerBytes:
 		return nil, fmt.Errorf("%w: the answer is larger than %d bytes", session.ErrMethodAnswer, MaxAnswerBytes)
 	}
