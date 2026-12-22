@@ -273,7 +273,16 @@ type closingBody struct {
 func (b closingBody) Read(p []byte) (int, error) {
 	b.closed()
 
-	return b.Reader.Read(p)
+	n, err := b.Reader.Read(p)
+	if errors.Is(err, io.EOF) {
+		return n, io.EOF
+	}
+
+	if err != nil {
+		return n, fmt.Errorf("read the body: %w", err)
+	}
+
+	return n, nil
 }
 
 // TestClosedConnectionKeepsTheBodyDenial checks that a client cannot hide a bad
