@@ -12,9 +12,13 @@ When the nightly job finishes a measurement, the nightly job SHALL compare each 
 - **WHEN** a measured p50, p95 or max is greater than the budget field of the same name
 - **THEN** the job fails and opens one issue with the measurement name, the suite, the measured value, the budget and the run id
 
-#### Scenario: stale budget entry warns
+#### Scenario: budget with no measurement fails closed
 - **WHEN** a budget entry names a measurement or field that the run did not produce
-- **THEN** the job logs a warning, names the entry in the job summary and does not fail for that entry
+- **THEN** the job fails with status 2, names the entry in the log and in the job summary, and still changes the issues of the other measurements
+
+#### Scenario: failed fault test
+- **WHEN** a Toxiproxy fault test fails
+- **THEN** the job fails and opens one issue for that test, because the budget for its failures is 0 from the start
 
 #### Scenario: unit mismatch fails closed
 - **WHEN** a budget entry names a unit that differs from the unit of the measurement
@@ -45,11 +49,11 @@ If a suite ends without a readable report, then the nightly job SHALL fail the r
 - **THEN** the job fails with no regression issue and the log names the failed container or step
 
 #### Scenario: issue call fails
-- **WHEN** a `gh issue` call fails
+- **WHEN** a call to the issue API of GitHub fails
 - **THEN** the job fails, keeps the measurements artifact, still tries to report each other breach, closes no issue after the failed call, and the log names the number of breaches
 
 #### Scenario: suite lost a part
-- **WHEN** the report of a suite has no second instance, no journal timings, no goroutine or heap data, or no CLI run at the end of the soak run
+- **WHEN** the report of a suite has no second instance, no journal timings, too few goroutine or heap samples, a figure of 0 in the load report, or no CLI run that passed at the end of the soak run
 - **THEN** the job fails with no regression issue and the log names the missing part
 
 #### Scenario: empty measurements file
@@ -57,7 +61,7 @@ If a suite ends without a readable report, then the nightly job SHALL fail the r
 - **THEN** the job fails with no regression issue and the log names the file
 
 #### Scenario: soak run fails for another reason than its own rule
-- **WHEN** `make soak` fails and its report does not say that a rule of the soak run failed, or its output shows a data race
+- **WHEN** `make soak` fails and its report does not say that a rule of the soak run failed, or its output or the log of its server shows a data race, a panic or a fatal error
 - **THEN** the soak job fails and gives no measurements
 
 ### Requirement: nightly-issue-dedup
@@ -70,7 +74,7 @@ While a regression issue for a measurement stays open, the nightly job SHALL add
 
 #### Scenario: recovery closes issue
 - **WHEN** a measurement returns within its budget while its issue is open
-- **THEN** the job closes the issue with a recovery comment
+- **THEN** the job closes the issue and then adds a recovery comment
 
 #### Scenario: near-match title
 - **WHEN** an open issue has a title that differs from the exact title in case, spaces or extra text
@@ -80,8 +84,16 @@ While a regression issue for a measurement stays open, the nightly job SHALL add
 - **WHEN** a person or another app has an open issue with the exact title
 - **THEN** the job does not comment on it and does not close it, and a breach opens a new issue
 
+#### Scenario: author filter fails
+- **WHEN** the filtered list of GitHub holds an issue with the exact title and another author
+- **THEN** the job fails, opens no issue for that measurement and closes none
+
+#### Scenario: repeated run
+- **WHEN** a person repeats an old workflow run
+- **THEN** the job changes no issue, and the log names the command that starts a new run
+
 #### Scenario: full issue list
-- **WHEN** the search for the issue returns as many issues as the job asked for
+- **WHEN** the repository has more pages of open issues of the job than the job reads
 - **THEN** the job fails and opens no issue for that measurement
 
 ### Requirement: nightly-schedule

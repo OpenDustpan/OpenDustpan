@@ -352,8 +352,12 @@ export DUSTPAN_TEST_POSTGRES_URL=postgres://user:pass@localhost:5432/dustpan?ssl
 PERF_LOAD_UNITS=50 perf/run-load.sh
 SOAK_DURATION=60s perf/run-soak.sh
 go build -o /var/tmp/perfcompare ./cmd/perfcompare
-/var/tmp/perfcompare check -run-id local perf-out/load/measurements.json perf-out/soak/measurements.json
+echo '{}' > /var/tmp/budgets.json
+/var/tmp/perfcompare check -budgets /var/tmp/budgets.json -run-id local perf-out/load/measurements.json perf-out/soak/measurements.json
 ```
+
+The example uses an empty budget file, because each budget needs its measurement.
+With the measurements of all three suites, leave out `-budgets` to use `perf/budgets.json`.
 
 `perf/run-toxiproxy.sh` runs the fault tests and also needs `TOXIPROXY_URL`, the URL of the API of a Toxiproxy server.
 The nightly run does not set `PERF_LOAD_UNITS` and `SOAK_DURATION`, so it uses 10,000 units and 30 minutes.
@@ -404,14 +408,16 @@ An entry holds the unit, the scope and only the figures that it limits:
 A figure above its budget is a breach.
 There is no tolerance.
 A figure with no budget is record-only: the summary and the artifact show it, and it cannot fail the job.
-A budget that the run did not produce gives a warning in the log and a line under "Budgets with no measurement" in the summary.
-It does not fail the job, so look for the cause.
+A budget with no measurement fails the job with status 2.
+The error and the section "Budgets with no measurement" of the summary name it.
+When you remove or rename a fault test or a load row, change its budget in the same pull request.
 A key that appears twice in the file is an error, also when only the case of its letters differs.
 
-To set the first budgets, copy the measured values from the job summary or from `measurements.json` into `perf/budgets.json`.
+The file has a budget of 0 for the failures of each fault test from the start, so a failed fault test fails the job.
+
+To set the other budgets, copy the measured values from the job summary or from `measurements.json` into `perf/budgets.json`.
 A person reviews that pull request.
 No job changes a budget.
-Until an entry exists, a failed fault test does not fail the job either.
 
 ### Issues and the exit status
 
@@ -419,24 +425,35 @@ The job keeps one issue for each measurement that is over its budget, with the e
 It uses only an issue that the GitHub Actions app opened.
 It does not touch an issue of a person with the same title.
 A repeat breach adds a comment.
-The job closes the issue when each figure of the budget is within its limit again.
+The job closes the issue, and then adds a comment, when each figure of the budget is within its limit again.
 An issue stays open when the run did not produce its measurement.
 
 `perfcompare check` changes issues only with the flag `-issues`.
+It then calls the REST API of GitHub at `https://api.github.com` and reads these variables, which the workflow sets:
+
+- `GITHUB_TOKEN`, a token that can write issues.
+- `GITHUB_REPOSITORY`, the owner and the name of the repository, for example `owner/name`.
+- `GITHUB_RUN_ATTEMPT`, which must be 1.
+
+If you repeat an old workflow run, the compare step fails and changes no issue, because its figures are old.
+Start a new run instead.
+
 Its exit status tells a regression from another failure:
 
 | Status | Meaning |
 | --- | --- |
 | 0 | No measurement is over its budget |
 | 1 | At least one measurement is over its budget |
-| 2 | An input is not valid, a file has no measurement, or a call to the issue tracker failed |
+| 2 | An input is not valid, a file or a budget has no measurement, or a call to GitHub failed |
 
 Status 2 does not mean that there is no regression.
-When a call to the issue tracker failed, the error names the number of measurements that are over budget.
+When a budget has no measurement or a call to GitHub failed, the error names the number of measurements that are over budget.
 
 `go run` changes the status, so build the command as in the example above.
 
 A report that lost a part, for example the timings of the journal or of the second instance, is not valid.
+A load figure of 0 is not valid either, because the harness gives 0 for a median without samples.
+A data race, a panic or a fatal error in the output of the soak run or of the fault tests also stops the job.
 A suite can also end without measurements, for example when a service container is not healthy or the time limit stops the job.
 The job then fails, names the step in its log, and changes no issue.
 

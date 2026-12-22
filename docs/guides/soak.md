@@ -124,9 +124,17 @@ Without data, it gives no measurement.
 The job fails and has no measurements in each of these cases:
 
 - The run has fewer than 4 samples.
-- No CLI run ended, or none ended in the last 4 samples.
-- The goroutine or the heap series has no data.
-- `make soak` failed for another reason than the growth rule or the error rule, for example a data race or a goroutine leak.
+- No CLI run passed in the last 4 samples.
+- One of the last 4 samples has no goroutines or no heap.
+- More than 5 percent of the samples after the first third have no goroutines or no heap.
+- The server does not answer at the end of the run.
+- The output shows a data race, a panic or a fatal error. This includes the log of the server and a panic that the server recovered from.
+- `make soak` failed for another reason than the growth rule or the error rule, for example a goroutine leak.
+
+The checks have two limits:
+
+- `make soak` builds the server without the race detector, so a data race shows only in the test process.
+- The test looks for a goroutine leak in its own process only when the run passes. A run that fails the growth rule can hide a leak.
 
 The budgets in `perf/budgets.json` decide the nightly run, not the growth rule.
 A budget entry limits one slope or the error rate:

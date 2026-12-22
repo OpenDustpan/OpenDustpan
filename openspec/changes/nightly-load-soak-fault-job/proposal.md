@@ -20,6 +20,7 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | A measurement exceeds its budget | The nightly job failed on a budget breach and opened or updated one issue with the numbers. The run lists the measurement name, the suite, the measured value, the budget and the run id. | `gh run view <run-id>` |
 | A service container is unhealthy, the harness crashed, the run timed out, or a report cannot be read | The job log names the container or the step. No regression issue is filed. Run the workflow again. | `gh workflow run nightly-perf.yml` |
+| The run gave no measurement for a budget | The compare step names the budget and the number of breaches. A measurement that disappears must not leave the job green. | `gh run view <run-id>` |
 
 Evidence for the claims above:
 
@@ -28,7 +29,7 @@ Evidence for the claims above:
 
 ## What Changes
 
-Everything below is a new file. No server code, no harness code and no soak code changes.
+Everything below is a new file, except the guides and one check in `e2e/soak_test.go`: the soak run fails without a report when the server does not answer at its end. No server code and no load harness code changes.
 
 - NEW `perf/compare/`: a Go package with three adapters (load report, soak CSV, fault test events) that write the common measurements file, the budget comparison and the issue sync. NEW `cmd/perfcompare/main.go` is its command line. A prior branch holds a first version of both (see the design, "Reuse of prior work").
 - NEW `perf/run-load.sh`, `perf/run-soak.sh`, `perf/run-toxiproxy.sh`: thin wrappers around `go run ./load`, `make soak` and `make faults`, on PostgreSQL.
@@ -37,7 +38,7 @@ Everything below is a new file. No server code, no harness code and no soak code
 
 Out of scope:
 
-- Load harness, soak run and fault test changes
+- Load harness and fault test changes, and other soak run changes
 - Soak duration and CLI matrix changes
 - The S3 latency benchmark (`make bench-s3`). Its report, the blob flow report (`-flows blobs`) and the scale report (`-flows scale`) are not part of the nightly job.
 - Release sizing guide tables
