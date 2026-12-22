@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -12,6 +13,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
+
+// refusalWriteTimeout is the longest time that the append of a refusal takes.
+const refusalWriteTimeout = 5 * time.Second
 
 // refusal describes a refused sign-in: the reason for the audit entry, the
 // answer for the adapter, the subject at the identity provider when it
@@ -69,6 +73,10 @@ func (s *Service) record(ctx context.Context, req *Request, r *refusal) {
 	e.Changes = []audit.Change{
 		change("reason", r.reason), change("provider", req.Provider.ID), change("method", string(req.Provider.Kind)),
 	}
+
+	// A client that goes away cannot stop the entry of its own refusal.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalWriteTimeout)
+	defer cancel()
 
 	if _, err := s.cfg.Audit.AppendServer(ctx, e); err != nil {
 		s.cfg.Logger.ErrorContext(ctx, "the audit entry of a refused sign-in was not written",
