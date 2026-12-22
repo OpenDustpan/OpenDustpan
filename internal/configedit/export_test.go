@@ -1,4 +1,4 @@
-package configedit
+package configedit //nolint:testpackage // The last check is unexported, so the exporter must stay in that package.
 
 // Verify runs the check that Apply makes on its own result, for a result that
 // a test gives.

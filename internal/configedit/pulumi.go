@@ -417,20 +417,10 @@ func sameMapping(n *yaml.Node, v *value) bool {
 
 // scalarTags returns the YAML types that a JSON scalar can have.
 func scalarTags(k kind) []string {
-	switch k {
-	case kindString:
-		return []string{"!!str"}
-	case kindNumber:
-		return []string{"!!int", "!!float"}
-	case kindBool:
-		return []string{"!!bool"}
-	case kindNull:
-		return []string{"!!null"}
-	case kindArray, kindObject:
-	default:
-	}
-
-	return nil
+	return map[kind][]string{
+		kindString: {"!!str"}, kindNumber: {"!!int", "!!float"}, kindBool: {"!!bool"}, kindNull: {"!!null"},
+		kindArray: nil, kindObject: nil,
+	}[k]
 }
 
 // sameNode reports whether a and b hold the same data, whatever their format.
