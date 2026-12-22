@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/source/fileset"
+	"opendustpan.org/opendustpan/internal/source/fileset"
 )
 
 // TestGolden pins each byte of the format. A change of a golden file changes
