@@ -2,6 +2,7 @@ package run_test
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -180,8 +181,8 @@ func TestACancelEndsTheRetriesOfAStepStart(t *testing.T) {
 				t.Errorf("the launcher made the call %d times, want 1", n)
 			}
 
-			if f.finish == nil || f.finish.Succeeded {
-				t.Errorf("finish = %+v, want a failed phase", f.finish)
+			if f.finish == nil || f.finish.Succeeded || !strings.Contains(f.finish.Message, "the job was canceled") {
+				t.Errorf("finish = %+v, want a failed phase that names the cancel", f.finish)
 			}
 		})
 	}

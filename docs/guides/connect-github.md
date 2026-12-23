@@ -278,7 +278,7 @@ the connection. It never gives such a token to a job.
 Each step of a job that gets a token for its `git` commands gets a new one,
 and the server signs one call for it. These steps and the reads of the source
 use the same 80 calls. So about 80 such steps that start in one minute can use
-the whole budget. A later step asks up to 5 times in about 2 minutes. It fails
+the whole budget. A later step asks up to 5 times in at most 2 minutes. It fails
 when it gets no token in that time. Then start fewer steps at one time, or start
 the job again.
 

@@ -179,7 +179,7 @@ func (r *phaseRun) freshStepWith(
 	}
 
 	if err := r.retry(ctx, func() error { return r.sess.BeginStep(ctx, step.Name) }); err != nil {
-		return r.callFailed("record the begin of the step", err)
+		return r.beginFailed(err)
 	}
 
 	st := newStartingState(step.Name, r.now())
@@ -758,6 +758,17 @@ func (r *phaseRun) logRefusal(ctx context.Context, err error) {
 	}
 
 	r.log.ErrorContext(ctx, "record the refusal of a step", slog.Any("error", err))
+}
+
+// beginFailed returns the reason of a step whose begin the server did not
+// record. When a cancel, a stop signal or a lost claim ended the retries of
+// the call, that is the reason.
+func (r *phaseRun) beginFailed(err error) stepResult {
+	if why := r.stopReason(); why != "" && errors.Is(err, session.ErrUnavailable) {
+		return stepResult{exitCode: -1, reason: why}
+	}
+
+	return r.callFailed("record the begin of the step", err)
 }
 
 // callFailed records a lost claim, or returns the reason of a failed call.
