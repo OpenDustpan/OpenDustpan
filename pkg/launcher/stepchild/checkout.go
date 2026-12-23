@@ -1,12 +1,14 @@
 package stepchild
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
@@ -18,8 +20,9 @@ import (
 
 // Limits of the operation checkout.
 const (
-	// MaxCheckout is the longest time of the operation checkout.
-	MaxCheckout = 30 * time.Minute
+	// MaxCheckout is the longest time of the operation checkout. It is the time that
+	// a launcher has for the download and the checkout together.
+	MaxCheckout = 10 * time.Minute
 	// MaxCheckoutAnswer is the largest answer of the operation checkout.
 	MaxCheckoutAnswer = 64 << 10
 	// MaxCheckoutReason is the longest reason of an answer.
@@ -43,6 +46,12 @@ const (
 	CheckoutFailed   = "failed"
 )
 
+// ErrNoCode reports a commit with no files in the directory of the code location.
+var ErrNoCode = errors.New("the directory of the code location is not in the source")
+
+// errEmptyCode is the cause for a directory with no entry.
+var errEmptyCode = errors.New("the directory has no files, and the files of a submodule are not in the source")
+
 // ErrCheckout reports an input of the operation checkout that is not valid.
 var ErrCheckout = errors.New("the input of the checkout is not valid")
 
@@ -59,6 +68,8 @@ type CheckoutInput struct {
 	Millis int64 `json:"millis"`
 	// Directory is the path of the empty directory.
 	Directory string `json:"directory"`
+	// Code is the directory of the code location in the commit. Empty is the top.
+	Code string `json:"code"`
 }
 
 // EncodeCheckout returns the document that the operation checkout reads.
@@ -197,6 +208,10 @@ func readCheckoutInput(r io.Reader) (CheckoutInput, error) {
 		return none, fmt.Errorf("%w: the directory is not a clean absolute path", ErrCheckout)
 	}
 
+	if input.Code != "" && !filepath.IsLocal(input.Code) {
+		return none, fmt.Errorf("%w: the directory of the code location is not a local path", ErrCheckout)
+	}
+
 	if !withinDefault(input.Limits) {
 		return none, fmt.Errorf("%w: a limit is not from 1 to its default", ErrCheckout)
 	}
@@ -291,6 +306,30 @@ func WriteCheckout(ctx context.Context, input *CheckoutInput, pack, spool *os.Fi
 		},
 		Pack: pack, Spool: spool,
 	}, root, input.Limits)
+	if err == nil {
+		err = findCode(root, cmp.Or(input.Code, "."))
+	}
 
 	return closeRoot(root, err)
+}
+
+// findCode returns ErrNoCode when the checkout in root has no directory dir with an
+// entry. Git keeps no empty directory, so an empty one is a submodule, whose files are
+// in another repository, or the top of a commit with no files.
+func findCode(root *os.Root, dir string) error {
+	f, err := root.Open(dir)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNoCode, err)
+	}
+
+	_, err = f.Readdirnames(1)
+	if errors.Is(err, io.EOF) {
+		err = errEmptyCode
+	}
+
+	if err = errors.Join(err, f.Close()); err != nil {
+		return fmt.Errorf("%w: %w", ErrNoCode, err)
+	}
+
+	return nil
 }

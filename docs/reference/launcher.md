@@ -19,6 +19,8 @@ Build it with `make build-launcher`. The binary is `bin/dustpan-launcher`.
 | `dustpan-launcher run --server <URL> --handoff <handoff>` | Runs one claimed phase. |
 | `dustpan-launcher --help` or `dustpan-launcher -h` | Prints each mode and each flag with its default, and stops with exit code 0. `run --help` and `copy --help` print the same text. It needs no server and no handoff. |
 | `dustpan-launcher copy --dest <directory>` | Copies the binary to the directory as `dustpan-launcher` with mode 0711, and stops. The owner reads, writes and runs the copy. Every other user only runs it. The init container of a Kubernetes Job uses it. |
+| `dustpan-launcher proxy --listen <address>` or `dustpan-launcher proxy --listen-socket <path>` | Runs the job proxy of one claim outside the sandbox. It takes exactly one of the two flags. It refuses to run as root. Put the socket in a directory that only the user of the job proxy can enter. If the mode stops without a cleanup, delete the socket file before the next start on that path. |
+| `dustpan-launcher forward --listen <address> --socket <path>` | Runs the forwarder of a sandbox that has no network. It carries each connection from a loopback address to the Unix socket of the job proxy. |
 | `terraform-credentials-dustpan get <host>` | The credentials helper of OpenTofu. |
 | `git-credential-dustpan get` | The git credential helper of the git credential mode `forge`. |
 | `dustpan-sweep-helper pid1` or `dustpan-sweep-helper subreaper` | The sweep helper of a separate step user. The launcher starts it from `/proc/self/exe` as the step user. The binary refuses each other argument list. Do not start it by hand. |
@@ -45,7 +47,7 @@ git.
 
 For the rules of the keys, see [TLS versions](tls.md). The launcher uses
 its own flags. It does not read the settings of the server.
-The separate `proxy` process takes the same two TLS flags with `--listen`.
+The separate `proxy` process takes the same two TLS flags with its listener.
 Give the proxy its own flags for connections to package registries.
 A flag on the `run` process does not change a separate process.
 
@@ -114,22 +116,28 @@ once, closes the pipe, and never writes the token to its output or to a log.
 ### The code of a job
 
 When the assignment names a commit, the launcher gets the code before the first
-step. When it names none, the steps run in an empty checkout directory. A phase
+step. When it names none, the steps run in an empty checkout directory, and
+the log of the launcher says so. A phase
 that changes resources never runs with no code: the launcher ends it with the
 exit code 68.
 
 1. The launcher asks for the code at `GET /runner/v1/session/source`. While the
    server still gets it from the Git host, the launcher asks again after the
-   time of `Retry-After`. It waits at most 10 minutes for the code and its
-   bytes together.
+   time of `Retry-After`. The launcher has at most 10 minutes for this download
+   and the checkout together. When the time ends, the reason of the phase says
+   how much of it each part used.
 2. It writes the git pack to a file on the disk of the work directory. The file
    has no name, so no step can open it.
 3. It compares the commit, the size and the SHA-256 of the pack with the
    assignment and with the headers of the answer.
 4. It computes the ID of each object from its content, and checks each path,
    mode and symbolic link that the commit reaches. Then it writes the files to
-   the checkout, with no `.git` directory. This has at most 30 minutes. With a
+   the checkout, with no `.git` directory. With a
    step user, a child of the launcher does it as that user.
+5. It opens the directory of the code location in the checkout. The steps start
+   there. The directory of a step is relative to it. A directory that the commit
+   does not have, a file, a submodule, or a link that leads out of the checkout ends the phase
+   before the first step, with the exit code 68.
 
 The launcher renews its claim during this work. A cancel, a lost claim or a stop
 of the launcher ends it. After any error, no step starts, and the reason of the
@@ -166,9 +174,8 @@ refused, and the launcher does not start it again.
 
 The first argument of a step is a clean absolute path, or a bare name that
 the launcher finds in the absolute directories of its own `PATH`. The
-launcher refuses a relative path and an argument with a NUL byte. A
-step runs in the directory of the code location, or in a directory below it. That
-directory must be inside the checkout, also through a link.
+launcher refuses a relative path and an argument with a NUL byte. The
+directory of a step must be inside the checkout, also through a link.
 
 A step never gets the environment of the launcher. It gets `PATH`, `HOME`,
 `TMPDIR`, `LANG=C.UTF-8`, the variables of the launcher, and its own
@@ -235,7 +242,7 @@ The runner reads the exit code to decide what to do with the claim.
 | 64 | The command line is not valid. | Releases the claim. |
 | 65 | No valid handoff token, or the session exchange failed. No step started. | Releases the claim. |
 | 66 | The server refused the release of the launcher. No step started. | Releases the claim. |
-| 67 | The place is not safe. The secrets directory is not in memory, or the work directory is not an absolute path. Or the launcher has a capability that it must not have, or it cannot read its capability sets. No step started. | Releases the claim. |
+| 67 | The place is not safe. The secrets directory is not in memory, or the work directory is not an absolute path. Or the launcher has a capability that it must not have, or it cannot read its capability sets. Or, in the mode `forward`, the proxy socket does not answer or the address is in use. No step started. | Releases the claim. |
 | 68 | The launcher has no code for the steps, or a cancel or a stop ended the work on it. It reported the failed phase with the reason (see [The code of a job](#the-code-of-a-job)). No step started. | Lets the claim expire. |
 | 69 | The claim ended under the launcher. | Deletes the Job or the sandbox. |
 | 70 | The launcher could not report the end of the phase. | Lets the claim expire. |

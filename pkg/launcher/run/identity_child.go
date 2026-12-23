@@ -205,7 +205,9 @@ func (s stepIdentity) remove(parent *os.Root, name string) error {
 // step user, and returns its path. The checkout is a directory of the step
 // user, so the launcher cannot read it: the child answers.
 func (s stepIdentity) stepDir(checkout, dir string) (string, error) {
-	var out capped
+	// The answer is the path of the code location and of the step together, so it can be
+	// longer than a message.
+	var out answer
 
 	if err := s.runChild([]string{"read", checkout, dir}, nil, &out); err != nil {
 		return "", err

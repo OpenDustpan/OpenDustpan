@@ -194,7 +194,7 @@ func (readFailExecutor) Phases(_ context.Context, s job.Spec) ([]job.PhaseKind, 
 	return job.PhasesFor(job.ExecutorRunner, s.Operation, s.Purpose)
 }
 
-func (readFailExecutor) Abandon(context.Context, job.Job) error { return nil }
+func (readFailExecutor) Abandon(context.Context, *job.Job) error { return nil }
 
 // readFailDecider allows each start.
 type readFailDecider struct{}

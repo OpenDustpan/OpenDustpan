@@ -291,7 +291,10 @@ func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
 }
 
 // queuedMembership uses only live inventory. A deleted unit and a unit
-// with no collection must give different answers at dispatch.
+// with no collection must give different answers at dispatch. Only a unit that
+// the inventory does not hold gives job.ErrUnitGone, which ends the job. A
+// failed read and an entry of another unit give job.ErrNotFound, and the job
+// waits.
 type queuedMembership struct{ reader inventory.Reader }
 
 func (m queuedMembership) Collection(ctx context.Context, u identity.Object) (collection.Name, error) {
@@ -299,6 +302,9 @@ func (m queuedMembership) Collection(ctx context.Context, u identity.Object) (co
 		return "", job.ErrNotFound
 	}
 	e, err := m.reader.GetUnit(ctx, u.UnitID())
+	if errors.Is(err, inventory.ErrUnitNotFound) {
+		return "", fmt.Errorf("%w: %w", job.ErrUnitGone, err)
+	}
 	// Defense in depth: do not rely on the inventory lookup to check the
 	// namespace, stable ID or the name used to select the unit default.
 	if err != nil || e.Namespace != u.Namespace() || e.Tool != u.Tool() || e.UnitID != u.UnitID() ||

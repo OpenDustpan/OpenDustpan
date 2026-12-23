@@ -270,6 +270,10 @@ func (*svcStore) SetVerification(context.Context, job.ID, job.Verification, name
 	return nil
 }
 
+func (*svcStore) SetCleanup(context.Context, job.ID, job.Cleanup, namespace.Fence, []audit.Entry) error {
+	return nil
+}
+
 func (*svcStore) Orphans(context.Context, int) ([]job.Orphan, []job.DamagedRow, error) {
 	return nil, nil, nil
 }
@@ -383,7 +387,7 @@ func (e svcExecutor) Phases(_ context.Context, spec job.Spec) ([]job.PhaseKind, 
 	return job.PhasesFor(e.kind, spec.Operation, spec.Purpose)
 }
 
-func (svcExecutor) Abandon(context.Context, job.Job) error { return nil }
+func (svcExecutor) Abandon(context.Context, *job.Job) error { return nil }
 
 type svcDecider struct {
 	mu       sync.Mutex

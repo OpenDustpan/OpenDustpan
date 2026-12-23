@@ -127,7 +127,7 @@ func realRunnerTofuPlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string)
 	cfg.Join.Name = "host-2"
 	second := env.StartMachineRunner(ctx, t, cfg)
 
-	realRunWait(t, env, jobID, "succeeded")
+	realRunWait(t, env, jobID)
 
 	if err := second.Stop(); err != nil {
 		t.Fatalf("the second runner ended with %v", err)
@@ -301,9 +301,17 @@ func realRunRead(t *testing.T, env *e2e.Env, id string) realRunDoc {
 	return doc
 }
 
-// realRunWait waits until the job id has the state want. It fails at once on
-// another final state.
-func realRunWait(t *testing.T, env *e2e.Env, id, want string) {
+// realRunWait waits until the job id succeeds. It fails at once on another final
+// state.
+func realRunWait(t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
+
+	realRunWaitFor(t, env, id, "succeeded")
+}
+
+// realRunWaitFor waits until the job id has the final state want. It fails at once
+// on another final state.
+func realRunWaitFor(t *testing.T, env *e2e.Env, id, want string) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), realRunLimit)

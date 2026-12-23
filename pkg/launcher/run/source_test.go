@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -29,12 +30,20 @@ import (
 	"opendustpan.org/opendustpan/pkg/source/gitpack"
 )
 
-// codePack returns a pack with one commit, whose directory infra has the file
-// main.tf with content, and the ID of the commit.
+// codeAtTop is the content of main.tf at the top of the commit of codePack.
+const codeAtTop = "the code at the top"
+
+// codePack returns a pack with one commit and the ID of the commit. The commit has a
+// file main.tf at its top, in infra and in infra/net, each with other content: infra
+// has content. The link live leads to infra, and mod is a submodule. With no content, the
+// commit has no files.
 func codePack(tb testing.TB, content string) (string, []byte) {
 	tb.Helper()
 
-	var body bytes.Buffer
+	var (
+		body  bytes.Buffer
+		count uint32
+	)
 
 	add := func(typ gitpack.Type, text string) string {
 		head := []byte{byte(typ)<<4 | byte(len(text)&0x0f)}
@@ -42,6 +51,8 @@ func codePack(tb testing.TB, content string) (string, []byte) {
 			head[len(head)-1] |= 0x80
 			head = append(head, byte(size&0x7f))
 		}
+
+		count++
 
 		body.Write(head)
 
@@ -69,12 +80,22 @@ func codePack(tb testing.TB, content string) (string, []byte) {
 	}
 
 	file := add(gitpack.Blob, content)
-	infra := add(gitpack.Tree, entry("100644", "main.tf", file))
-	top := add(gitpack.Tree, entry("40000", "infra", infra))
+	net := add(gitpack.Tree, entry("100644", "main.tf", add(gitpack.Blob, "the code of the network")))
+	infra := add(gitpack.Tree, entry("100644", "main.tf", file)+entry("40000", "net", net))
+	root := entry("40000", "infra", infra) +
+		entry("120000", "live", add(gitpack.Blob, "infra")) +
+		entry("100644", "main.tf", add(gitpack.Blob, codeAtTop)) +
+		entry("160000", "mod", sum("a commit of another repository"))
+
+	if content == "" {
+		root = ""
+	}
+
+	top := add(gitpack.Tree, root)
 	commit := add(gitpack.Commit, "tree "+top+"\nauthor a <a@example.com> 1 +0000\n\nmessage\n")
 
 	pack := binary.BigEndian.AppendUint32([]byte("PACK"), 2)
-	pack = binary.BigEndian.AppendUint32(pack, 4)
+	pack = binary.BigEndian.AppendUint32(pack, count)
 	pack = append(pack, body.Bytes()...)
 	end := sha256.Sum256(pack)
 
@@ -299,6 +320,94 @@ func TestSourcePhase(t *testing.T) {
 	}
 }
 
+// TestCodeDirectory proves that a step starts in the directory of the code location, and
+// that the directory of a step is relative to it. The top has other code.
+func TestCodeDirectory(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ location, step, want string }{
+		{"", "", codeAtTop},
+		{"", "infra", "the code of the job"},
+		{"infra", "", "the code of the job"},
+		{"infra", ".", "the code of the job"},
+		{"infra", "net", "the code of the network"},
+		{"infra/net", "", "the code of the network"},
+		{"live", "", "the code of the job"},
+		{"live", "net", "the code of the network"},
+	} {
+		for name, user := range eachUser() {
+			t.Run(tc.location+":"+tc.step+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				c := newCodeServer(t)
+				c.assignment.Source.Directory, c.assignment.Steps[0].Dir = tc.location, tc.step
+
+				wantExit(t, sourceRun(t, c, user), launcher.ExitOK)
+
+				if got := c.log("show"); !strings.Contains(got, tc.want) {
+					t.Errorf("the step printed %q, want %q", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// TestLongStepDirectory proves that the launcher takes a path that is longer than the
+// directory of a code location can be.
+func TestLongStepDirectory(t *testing.T) {
+	t.Parallel()
+
+	for name, user := range eachUser() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c := newCodeServer(t)
+			c.assignment.Source.Directory = ""
+			c.assignment.Steps[0].Dir = strings.Repeat("./", 300) + "infra/net"
+
+			wantExit(t, sourceRun(t, c, user), launcher.ExitOK)
+
+			if got := c.log("show"); !strings.Contains(got, "the code of the network") {
+				t.Errorf("the step printed %q, want the code of the network", got)
+			}
+		})
+	}
+}
+
+// TestStepLeavesCodeDirectory proves that a step cannot start above the directory of the
+// code location or in a directory that it does not have.
+func TestStepLeavesCodeDirectory(t *testing.T) {
+	t.Parallel()
+
+	for _, dir := range []string{"..", "../infra", "net/../..", "/", "infra"} {
+		for name, user := range eachUser() {
+			t.Run(dir+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				c := newCodeServer(t)
+				c.assignment.Steps[0].Dir = dir
+
+				wantExit(t, sourceRun(t, c, user), launcher.ExitOK)
+
+				if c.finish == nil || c.finish.Succeeded || strings.Contains(c.log("show"), "the code") {
+					t.Errorf("finish = %+v with the log %q, want a refused step", c.finish, c.log("show"))
+				}
+			})
+		}
+	}
+}
+
+// codeDirectory names the directory of the code location in the assignment.
+func codeDirectory(dir string) func(c *codeServer) {
+	return func(c *codeServer) { c.assignment.Source.Directory = dir }
+}
+
+// notClean is the reason for a directory that the launcher does not look for.
+const notClean = "the directory is not a clean relative path"
+
+// noCodeDirectory is the reason for a directory that the commit does not have.
+const noCodeDirectory = "the directory of the code location is not in the source"
+
 // sourceRefusal is a source that the launcher refuses, with a part of the reason.
 type sourceRefusal struct {
 	name   string
@@ -306,8 +415,29 @@ type sourceRefusal struct {
 	reason string
 }
 
-func sourceRefusals() []sourceRefusal {
+func sourceRefusals(tb testing.TB) []sourceRefusal {
+	tb.Helper()
+
+	noFiles := func(c *codeServer) {
+		c.commit, c.pack = codePack(tb, "")
+		c.hash = sum(string(c.pack))
+
+		src := c.assignment.Source
+		src.Commit, src.PackSHA256, src.PackSize, src.Directory = c.commit, c.hash, int64(len(c.pack)), ""
+	}
+
 	return []sourceRefusal{
+		{"a directory that the commit does not have", codeDirectory("prod"), noCodeDirectory},
+		{"a submodule as the directory", codeDirectory("mod"), noCodeDirectory},
+		{"a commit with no files", noFiles, "the directory has no files"},
+		{"a file as the directory", codeDirectory("infra/main.tf"), noCodeDirectory},
+		{"a directory above", codeDirectory("../checkout"), notClean},
+		{"an absolute directory", codeDirectory("/etc"), notClean},
+		{"a directory that is not clean", codeDirectory("infra/../infra"), notClean},
+		{"a dot as the directory", codeDirectory("."), notClean},
+		{"a backslash in the directory", codeDirectory("infra\\net"), notClean},
+		{"a zero byte in the directory", codeDirectory("infra\x00"), notClean},
+		{"a long directory", codeDirectory(strings.Repeat("a", 513)), notClean},
 		{"more bytes", func(c *codeServer) { c.assignment.Source.PackSize-- }, "the source has more than"},
 		{"fewer bytes", func(c *codeServer) { c.assignment.Source.PackSize++ }, "and the assignment says"},
 		{
@@ -379,7 +509,7 @@ func sourceRefusals() []sourceRefusal {
 func TestHostileDownload(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range sourceRefusals() {
+	for _, tc := range sourceRefusals(t) {
 		for name, user := range eachUser() {
 			t.Run(tc.name+"/"+name, func(t *testing.T) {
 				t.Parallel()
@@ -508,7 +638,7 @@ func TestSourceStops(t *testing.T) {
 		},
 		{
 			"time limit", func(_ *codeServer, rc runConfig) { run.SetSourceLimit(rc.Config, 50*time.Millisecond) },
-			launcher.ExitSource, "the source did not come in time",
+			launcher.ExitSource, "the source did not come in time: the download used ",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -547,6 +677,47 @@ func TestSourceStops(t *testing.T) {
 				t.Errorf("finish = %+v, want %q", c.finish, tc.reason)
 			}
 		})
+	}
+}
+
+// TestSourceSharesItsTime proves that the checkout has only the time that the download
+// left, and that the reason names both parts.
+func TestSourceSharesItsTime(t *testing.T) {
+	t.Parallel()
+
+	c := newCodeServer(t)
+	// The last byte comes at the end of the time limit.
+	c.during = func(ctx context.Context) error {
+		<-ctx.Done()
+
+		return nil
+	}
+
+	rc := sourceRun(t, c, asLauncher)
+	run.SetSourceLimit(rc.Config, 50*time.Millisecond)
+	wantExit(t, rc, launcher.ExitSource)
+	checkNoSource(t, c, rc)
+
+	if c.finish == nil || !strings.Contains(c.finish.Message, "and the checkout used ") ||
+		strings.Contains(c.finish.Message, "and the checkout used 0s") {
+		t.Errorf("finish = %+v, want the time of the checkout", c.finish)
+	}
+}
+
+// TestNoSource proves that a plan with no source runs and that the log says that its
+// checkout is empty.
+func TestNoSource(t *testing.T) {
+	t.Parallel()
+
+	var log bytes.Buffer
+
+	c := newFake(step("show", "true"))
+	rc := config(t, c)
+	rc.Logger = slog.New(slog.NewTextHandler(&log, nil))
+	wantExit(t, rc, launcher.ExitOK)
+
+	if !strings.Contains(log.String(), "the assignment has no source: the steps run in an empty checkout") {
+		t.Errorf("the log is %q, want a line on the empty checkout", log.String())
 	}
 }
 

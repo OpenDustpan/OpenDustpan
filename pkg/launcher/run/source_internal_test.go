@@ -6,12 +6,14 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher/checkout"
-	"opendustpan.org/opendustpan/pkg/launcher/session"
-	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // errWork is an error of the work on a source.
@@ -32,59 +34,6 @@ func sourcePhase(t *testing.T) *phaseRun {
 	}
 
 	return r
-}
-
-// TestWorkDir proves that a step runs in the directory of the code location, and that
-// neither that directory nor the one of the step leads out of its parent.
-func TestWorkDir(t *testing.T) {
-	t.Parallel()
-
-	r := sourcePhase(t)
-	r.sess = new(session.Session)
-
-	for _, dir := range []string{"infra/net/sub", "other"} {
-		if err := os.MkdirAll(filepath.Join(r.checkout, dir), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	for _, tt := range []struct {
-		source *protocol.Source
-		dir    string
-		want   string
-	}{
-		{nil, "", "."},
-		{nil, "other", "other"},
-		{codeIn(""), "other", "other"},
-		{codeIn("infra/net"), "", "infra/net"},
-		{codeIn("infra/net"), "sub", "infra/net/sub"},
-		{codeIn("infra/net"), "../../other", ""},
-		{codeIn("infra/net"), "/", ""},
-		{codeIn("../checkout/infra"), "", ""},
-		{codeIn("infra/net"), "gone", ""},
-	} {
-		r.sess.Assignment.Source = tt.source
-
-		got, err := r.workDir(tt.dir)
-		if tt.want == "" {
-			if !errors.Is(err, ErrStepRefused) {
-				t.Errorf("workDir(%q) of %+v = %q, %v; want ErrStepRefused", tt.dir, tt.source, got, err)
-			}
-
-			continue
-		}
-
-		if want := filepath.Join(r.checkout, tt.want); err != nil || got != want {
-			t.Errorf("workDir(%q) of %+v = %q, %v; want %q", tt.dir, tt.source, got, err, want)
-		}
-	}
-}
-
-// codeIn returns a source whose code location has the directory dir.
-func codeIn(dir string) *protocol.Source {
-	return &protocol.Source{
-		Commit: "", ObjectFormat: "", PackSHA256: "", PackSize: 0, Directory: dir, Submodules: nil, LargeFiles: nil,
-	}
 }
 
 // TestStopEndsTheSource proves that a stop ends the context of the work with no other
@@ -145,6 +94,60 @@ func TestEndSource(t *testing.T) {
 	err := r.endSource(t.Context(), errCheckoutStuck)
 	if !errors.Is(err, errSourceStopped) || !errors.Is(err, errCheckoutStuck) {
 		t.Errorf("a cancel of a stuck checkout = %v, want both errors", err)
+	}
+}
+
+// TestLate proves that the error of a late source names the time of each part.
+func TestLate(t *testing.T) {
+	t.Parallel()
+
+	start := time.Unix(0, 0)
+	for _, tc := range []struct {
+		checkout, now time.Time
+		want          string
+	}{
+		{time.Time{}, start.Add(10 * time.Minute), "the download used 10m0s and the checkout used 0s of 10m0s"},
+		{
+			start.Add(9 * time.Minute), start.Add(10 * time.Minute),
+			"the download used 9m0s and the checkout used 1m0s of 10m0s",
+		},
+	} {
+		times := sourceTimes{download: start, checkout: tc.checkout}
+
+		err := times.late(tc.now, 10*time.Minute, errWork)
+		if !errors.Is(err, errSourceTime) || !errors.Is(err, errWork) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("late = %v, want %q", err, tc.want)
+		}
+	}
+}
+
+// TestCheckoutLimit proves that the step child has the time that the launcher has.
+func TestCheckoutLimit(t *testing.T) {
+	t.Parallel()
+
+	if stepchild.MaxCheckout != runner.SourceWait {
+		t.Errorf("the child has %s for a checkout, and the launcher has %s", stepchild.MaxCheckout, runner.SourceWait)
+	}
+}
+
+// TestEnterCodeRefusesALink proves that the directory of a code location cannot lead out
+// of the checkout, as if the checkout had let such a link pass.
+func TestEnterCodeRefusesALink(t *testing.T) {
+	t.Parallel()
+
+	r := sourcePhase(t)
+	outside := t.TempDir()
+
+	for name, target := range map[string]string{
+		"absolute": outside, "above": "..", "loop": "loop", "none": "missing",
+	} {
+		if err := os.Symlink(target, filepath.Join(r.checkout, name)); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := r.enterCode(name); !errors.Is(err, stepchild.ErrNoCode) {
+			t.Errorf("the link %q to %q = %v, want ErrNoCode", name, target, err)
+		}
 	}
 }
 

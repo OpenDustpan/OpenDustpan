@@ -70,7 +70,7 @@ func (r *phaseRun) command(step *protocol.Step) (*exec.Cmd, error) {
 		return nil, err
 	}
 
-	dir, err := r.workDir(step.Dir)
+	dir, err := r.stepDir(step.Dir)
 	if err != nil {
 		return nil, err
 	}
@@ -198,37 +198,25 @@ func lookPath(name, path string) (string, error) {
 	return "", fmt.Errorf("%w: the program %s is not on the PATH of the image", ErrStepRefused, name)
 }
 
-// workDir returns the working directory of a step with the directory dir. With a
-// source, dir is in the directory of the code location.
-func (r *phaseRun) workDir(dir string) (string, error) {
-	src := r.sess.Assignment.Source
-	if src == nil || src.Directory == "" {
-		return r.stepDir(dir)
-	}
-
-	// Each part is checked alone: together, a step directory such as ../other
-	// would leave the directory of the code location and stay in the checkout.
-	// Defense in depth: stepDir refuses a joined path outside the checkout too. The
-	// check of the first part stays so that it does not rely on that one.
-	if !filepath.IsLocal(src.Directory) || (dir != "" && !filepath.IsLocal(dir)) {
-		return "", fmt.Errorf("%w: the directory of the step is not inside the code location", ErrStepRefused)
-	}
-
-	return r.stepDir(filepath.Join(src.Directory, dir))
-}
-
-// stepDir returns the working directory of the step: dir in the checkout.
-// It refuses a directory outside the checkout, also through a link.
+// stepDir returns the working directory of the step: dir in the directory of
+// the code location. It refuses a directory outside the checkout, also through
+// a link.
 func (r *phaseRun) stepDir(dir string) (string, error) {
-	if dir == "" {
+	if dir == "" && r.codeDir == "" {
 		return r.checkout, nil
 	}
 
 	// Defense in depth: with a step user the step child refuses a directory
 	// outside the checkout, and with none os.OpenRoot does; this check stays so
 	// that a path out of the checkout never reaches the child or the root.
-	if !filepath.IsLocal(dir) {
+	// It reads dir before the join, so that dir cannot leave the directory of the
+	// code location with "..".
+	if dir != "" && !filepath.IsLocal(dir) {
 		return "", fmt.Errorf("%w: the directory of the step is not inside the checkout", ErrStepRefused)
+	}
+
+	if r.codeDir != "" {
+		dir = filepath.Join(r.codeDir, dir)
 	}
 
 	// With a step user, the checkout has mode 0700 and the step user owns it,

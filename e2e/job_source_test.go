@@ -250,7 +250,7 @@ func (w *jobSourceWorld) plansPinnedCommit(t *testing.T) {
 	w.wantCommit(t, id, first)
 
 	w.runner = w.env.StartMachineRunner(t.Context(), t, w.config)
-	realRunWait(t, w.env, id, "succeeded")
+	realRunWait(t, w.env, id)
 	w.wantCommit(t, id, first)
 
 	log := realRunLog(t, w.env, id)
@@ -290,7 +290,7 @@ func (w *jobSourceWorld) checksDrift(t *testing.T) {
 	})
 
 	w.wantCommit(t, started.JobID, commit)
-	realRunWait(t, w.env, started.JobID, "succeeded")
+	realRunWait(t, w.env, started.JobID)
 }
 
 // runsNoStepWithoutCode proves that a job whose commit is not in the repository any
@@ -307,7 +307,7 @@ func (w *jobSourceWorld) runsNoStepWithoutCode(t *testing.T) {
 
 	id := w.start(t)
 	w.wantCommit(t, id, gone)
-	realRunWait(t, w.env, id, "failed")
+	realRunWaitFor(t, w.env, id, "failed")
 
 	for _, phase := range w.read(t, id).Phases {
 		for _, step := range phase.Steps {

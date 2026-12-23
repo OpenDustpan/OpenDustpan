@@ -76,7 +76,7 @@ The code follows the format documents of git: `gitformat-pack` (header, object e
 | Path | 4,096 bytes, and 255 bytes for each name | the limits of Linux. Most file systems refuse more |
 | Depth | 128 directories above a file | each file costs one step for each directory above it, and a small pack can have 500,000 files at the largest depth |
 | Link target | 4,095 bytes | the limit of Linux |
-| Time of the check and the checkout | 30 minutes | a stream of empty blocks makes no output, so only a time limit ends it. `run` sets it on the context, with and without a step user. The pack and the spool file fail each read after the end of the context, so also a read of one object ends |
+| Time of the download, the check and the checkout, together | 10 minutes (`runner.SourceWait`) | a stream of empty blocks makes no output, so only a time limit ends it. `run` sets it on the context, with and without a step user. The pack and the spool file fail each read after the end of the context, so also a read of one object ends |
 
 ADR 135 names the first two, and its limit counts files only. This change counts the links and the directories too, because each of them uses the disk. The other limits are stricter than ADR 135 for some rare repositories: the error names the limit and its value.
 

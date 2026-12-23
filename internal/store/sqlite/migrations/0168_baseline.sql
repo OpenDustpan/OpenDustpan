@@ -589,6 +589,16 @@ CREATE TABLE oidc_providers (
     created_at_ms INTEGER NOT NULL
 ) STRICT;
 
+-- The outputs that a sharing rule names. A name is in one list of the rule only.
+CREATE TABLE output_sharing_rule_outputs (
+    namespace TEXT    NOT NULL,
+    rule_id   TEXT    NOT NULL,
+    name      TEXT    NOT NULL CHECK (length(CAST(name AS BLOB)) >= 1 AND length(CAST(name AS BLOB)) <= 256),
+    secret    INTEGER NOT NULL CHECK (secret IN (0, 1)),
+    PRIMARY KEY (namespace, rule_id, name),
+    FOREIGN KEY (namespace, rule_id) REFERENCES output_sharing_rules (namespace, id) ON DELETE CASCADE
+) STRICT;
+
 CREATE TABLE output_sharing_rules (
     namespace          TEXT    NOT NULL REFERENCES namespaces (name),
     id                 TEXT    NOT NULL CHECK (length(id) >= 1 AND length(id) <= 64 AND id NOT GLOB '*[^a-z0-9_-]*'),
@@ -599,6 +609,8 @@ CREATE TABLE output_sharing_rules (
     consumer_id        TEXT    NOT NULL DEFAULT '',
     created_by         TEXT    NOT NULL CHECK (created_by <> ''),
     created_at_ms      INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    shares_each_plain  INTEGER NOT NULL CHECK (shares_each_plain IN (0, 1)),
+    version            INTEGER NOT NULL CHECK (version >= 1),
     PRIMARY KEY (namespace, id),
     CHECK ((producer_kind = 'namespace') = (producer_id = '')),
     CHECK (consumer_namespace = namespace),
@@ -2325,7 +2337,7 @@ CREATE UNIQUE INDEX jobs_list ON jobs (namespace_id, seq);
 CREATE INDEX jobs_unit ON jobs (unit_id, seq);
 
 CREATE INDEX jobs_open ON jobs (namespace_id, state)
-    WHERE state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired');
+    WHERE state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked');
 
 CREATE INDEX job_freezes_namespace ON job_freezes (namespace_id, starts_at_ms);
 
@@ -2487,4 +2499,5 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-profile-purge', 'housekeeping:profile-purge', 'housekeeping:profile-purge', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'service', 'builtin', 0, 0),
-    ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0);
+    ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-write-back-cleanup', 'housekeeping:write-back-cleanup', 'housekeeping:write-back-cleanup', 'service', 'builtin', 0, 0);

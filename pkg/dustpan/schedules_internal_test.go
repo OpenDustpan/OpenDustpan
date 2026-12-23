@@ -172,6 +172,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		manualLocks:          nil,
 		reconciler:           nil,
 		artifactSweeper:      nil,
+		writeBackCleaner:     nil,
 		supersededSweeper:    nil,
 		nameLocks:            noNameLocks(),
 		recordPrune:          nil,

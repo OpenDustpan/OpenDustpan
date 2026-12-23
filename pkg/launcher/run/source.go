@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -24,6 +25,9 @@ import (
 // sourceWait is the wait before the launcher asks again for a source that is
 // not ready, when the server names no time.
 const sourceWait = 5 * time.Second
+
+// maxCodeDirectory is the longest directory of a code location, in bytes.
+const maxCodeDirectory = 512
 
 // Errors of the source.
 var (
@@ -40,7 +44,10 @@ var (
 // runWork gets the source of the job and runs its steps. It returns the outcome of
 // the phase and the exit code after the report.
 func (r *phaseRun) runWork(ctx context.Context) (protocol.Finish, launcher.ExitCode) {
-	if src := r.sess.Assignment.Source; src != nil {
+	src := r.sess.Assignment.Source
+	if src == nil {
+		r.log.WarnContext(ctx, "the assignment has no source: the steps run in an empty checkout")
+	} else {
 		if err := r.getSource(ctx, src); err != nil {
 			r.log.WarnContext(ctx, "get the source", slog.Any("error", err))
 
@@ -159,9 +166,52 @@ func (r *phaseRun) removeCheckout(ctx context.Context, cause error) {
 	}
 }
 
-// sourceFiles downloads the pack of src to a file with no name, and writes the
-// files of the commit.
+// sourceTimes is the start of each part of the work on a source.
+type sourceTimes struct {
+	// download and checkout are zero for a part that did not start.
+	download, checkout time.Time
+}
+
+// late returns the error of a source that needed more than limit at the time now. It
+// names the time of each part, so that a reader can see which part needs more.
+func (t *sourceTimes) late(now time.Time, limit time.Duration, err error) error {
+	end, checkoutTime := now, time.Duration(0)
+	if !t.checkout.IsZero() {
+		end, checkoutTime = t.checkout, now.Sub(t.checkout)
+	}
+
+	return fmt.Errorf("%w: the download used %s and the checkout used %s of %s: %w", errSourceTime,
+		end.Sub(t.download).Round(time.Microsecond), checkoutTime.Round(time.Microsecond), limit, err)
+}
+
+// sourceFiles gets the source src and writes its files. The download and the checkout
+// share one time limit: the platform gives the launcher no more time for a source.
 func (r *phaseRun) sourceFiles(ctx context.Context, src *protocol.Source) error {
+	limit := r.cfg.sourceLimit
+	if limit <= 0 {
+		limit = runner.SourceWait
+	}
+
+	limited, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+
+	times := sourceTimes{download: r.now(), checkout: time.Time{}}
+
+	err := r.writeSource(limited, src, &times)
+	if err != nil && errors.Is(limited.Err(), context.DeadlineExceeded) {
+		return times.late(r.now(), limit, err)
+	}
+
+	return err
+}
+
+// writeSource downloads the pack of src to a file with no name, writes the files of
+// the commit and finds the directory of the code location.
+func (r *phaseRun) writeSource(ctx context.Context, src *protocol.Source, times *sourceTimes) error {
+	if err := checkCodeDirectory(src.Directory); err != nil {
+		return err
+	}
+
 	pack, err := newWorkFile(r.cfg.WorkDir)
 	if err != nil {
 		return err
@@ -181,18 +231,57 @@ func (r *phaseRun) sourceFiles(ctx context.Context, src *protocol.Source) error 
 		return err
 	}
 
-	limited, cancel := context.WithTimeout(ctx, stepchild.MaxCheckout)
-	defer cancel()
+	times.checkout = r.now()
 
-	err = r.identity.writeCheckout(limited, &stepchild.CheckoutInput{
+	err = r.identity.writeCheckout(ctx, &stepchild.CheckoutInput{
 		Commit: src.Commit, Format: src.ObjectFormat, PackSHA256: got.PackSHA256, PackSize: got.Size,
 		Limits: checkout.DefaultLimits(), Millis: 0, Directory: r.checkout,
+		Code: src.Directory,
 	}, pack.read, spool.write)
+	if err == nil {
+		err = r.enterCode(src.Directory)
+	}
+
 	if err != nil {
 		r.removeCheckout(ctx, err)
 	}
 
 	return err
+}
+
+// checkCodeDirectory refuses a directory of a code location that is not a clean
+// relative path in the repository.
+//
+// Defense in depth: the server checks the directory when it stores the job, and
+// stepDir contains the path when it opens it; this check stays so that a server with a
+// fault cannot name another place.
+func checkCodeDirectory(dir string) error {
+	if dir == "" {
+		return nil
+	}
+
+	if len(dir) > maxCodeDirectory || dir == "." || strings.ContainsAny(dir, "\\\x00") ||
+		filepath.Clean(dir) != dir || !filepath.IsLocal(dir) {
+		return fmt.Errorf("%w: the directory is not a clean relative path in the repository", errSource)
+	}
+
+	return nil
+}
+
+// enterCode makes dir the directory in which the steps start. The checkout must have
+// it: a tool that runs in another directory finds no code, and its plan can propose to
+// delete everything.
+//
+// Defense in depth: the checkout refuses such a directory too; this check stays so that a
+// step child that lies cannot let a step start in a directory that does not exist.
+func (r *phaseRun) enterCode(dir string) error {
+	r.codeDir = dir
+
+	if _, err := r.stepDir(""); err != nil {
+		return fmt.Errorf("%w: %q: %w", stepchild.ErrNoCode, dir, err)
+	}
+
+	return nil
 }
 
 // workFile is a file of the launcher that has no name: no step and no other process
@@ -230,17 +319,8 @@ func (f *workFile) close() {
 }
 
 // download writes the pack of src to w and checks its hash, its size and its
-// commit. It waits at most runner.SourceWait for a source that is not ready and for
-// the bytes together.
+// commit. The end of ctx ends the wait for a source that is not ready.
 func (r *phaseRun) download(ctx context.Context, src *protocol.Source, w *os.File) (session.Source, error) {
-	limit := r.cfg.sourceLimit
-	if limit <= 0 {
-		limit = runner.SourceWait
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-
 	var got session.Source
 
 	sum := sha256.New()
@@ -265,10 +345,6 @@ func (r *phaseRun) download(ctx context.Context, src *protocol.Source, w *os.Fil
 		return getErr
 	})
 	if err != nil {
-		if ctx.Err() != nil {
-			err = fmt.Errorf("%w: %w", errSourceTime, err)
-		}
-
 		return got, err
 	}
 
