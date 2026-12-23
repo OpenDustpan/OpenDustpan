@@ -666,9 +666,9 @@ type Store interface {
 	// CreateUser stores the new person p and its local user u, with no
 	// password, and appends both entries, created for the person and e for the
 	// user, in one transaction. On every error nothing changes, so a refused
-	// user leaves no person that cannot sign in. A first password comes only from a set-up code
-	// (ResetStore.RedeemReset), and the demo password only from
-	// PasswordStore.SeedDemoPassword. It returns ErrInvalid for a value that
+	// user leaves no person that cannot sign in. A first password comes only
+	// from a set-up code (ResetStore.RedeemReset), and the demo password only
+	// from PasswordStore.SeedDemoPassword. It returns ErrInvalid for a value that
 	// fails a check of this package or a u that names another principal than
 	// p, the errors of principal.Principal.ValidateLocalPerson for p,
 	// ErrAlreadyExists when the user name has a record, and

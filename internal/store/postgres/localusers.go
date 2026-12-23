@@ -33,13 +33,6 @@ func (s *Store) CreateUser(
 		return err
 	}
 
-	// Defense in depth: the service builds a server entry, and the append
-	// refuses another scope. This check relies on neither, and stays so that
-	// such an entry opens no transaction.
-	if err := validServerEntry(created); err != nil {
-		return err
-	}
-
 	return s.inAuditedTxOf(ctx, &e, func(tx serverAuditTx) error {
 		if err := insertPrincipal(ctx, tx.q, p); err != nil {
 			return err

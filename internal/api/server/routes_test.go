@@ -464,11 +464,13 @@ const (
 	// testDisablePrincipalID is a service principal that the disable route
 	// disables. The sweep of the seed keeps it: only persons are inactive.
 	testDisablePrincipalID = "prn-routes0000000000005"
-	testGroupID            = "grp-routes0000000000001"
-	testTokenID            = "tok-routes0000000000001"
-	testServiceTokenID     = "tok-routes0000000000002"
-	testOwnTokenID         = "tok-routes0000000000003"
-	testRoleID             = "rol-routes0000000000001"
+	// testLocalPrincipalID is the person of a local user.
+	testLocalPrincipalID = "prn-routes0000000000006"
+	testGroupID          = "grp-routes0000000000001"
+	testTokenID          = "tok-routes0000000000001"
+	testServiceTokenID   = "tok-routes0000000000002"
+	testOwnTokenID       = "tok-routes0000000000003"
+	testRoleID           = "rol-routes0000000000001"
 )
 
 // allowAll allows every action, so the token service passes its own check
@@ -788,6 +790,18 @@ func seedRoutePrincipals(t *testing.T, st *sqlite.Store) *principal.Service {
 			CreatedAt:   at,
 			UpdatedAt:   at,
 			DisabledAt:  time.Time{},
+			ID:          testPrincipalID,
+			Subject:     "alice",
+			DisplayName: "Alice",
+			Kind:        principal.KindPerson,
+			Source:      principal.SourceLocal,
+			Namespace:   "",
+			GroupCount:  0, BreakGlass: false,
+		},
+		{
+			CreatedAt:   at,
+			UpdatedAt:   at,
+			DisabledAt:  time.Time{},
 			ID:          testOtherPrincipalID,
 			Subject:     "ci-deploy",
 			DisplayName: "CI deploy",
@@ -858,7 +872,7 @@ var routeBodies = map[string]string{
 	"POST /api/server/namespaces":                                  `{"name":"acme"}`,
 	"POST /api/dustpan/v1/store-checks":                            `{"target":"blobs"}`,
 	"POST /api/dustpan/v1/local-users":                             `{"userName":"routeuser","displayName":"","reason":"route test"}`,
-	"POST /api/dustpan/v1/local-users/unlock":                      `{"principal":"` + testPrincipalID + `","reason":"route test"}`,
+	"POST /api/dustpan/v1/local-users/unlock":                      `{"principal":"` + testLocalPrincipalID + `","reason":"route test"}`,
 	"POST /api/dustpan/v1/restores": `{"backupID":"` + string(
 		testBackupID,
 	) + `"}`,
@@ -1380,7 +1394,7 @@ func routeQuery(path string) string {
 	case path == "/api/dustpan/v1/me/access/objects":
 		return "?type=unit"
 	case path == "/api/dustpan/v1/local-users/locks":
-		return "?principal=" + testPrincipalID
+		return "?principal=" + testLocalPrincipalID
 	default:
 		return ""
 	}
@@ -2256,7 +2270,7 @@ func newRouteLocalUsers(t *testing.T, st *sqlite.Store) *localusersvc.Service {
 	return svc
 }
 
-// seedRouteLocalUser makes the person testPrincipalID with a local user record
+// seedRouteLocalUser makes the person testLocalPrincipalID with a local user record
 // and no password, so the routes that read or unlock the counts of a local
 // user find one.
 func seedRouteLocalUser(t *testing.T, st *sqlite.Store, at time.Time) {
@@ -2265,8 +2279,8 @@ func seedRouteLocalUser(t *testing.T, st *sqlite.Store, at time.Time) {
 	const id = "lus-route"
 
 	p := principal.Principal{
-		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: testPrincipalID,
-		Subject: principal.LocalSubjectPrefix + id, DisplayName: "Alice", Kind: principal.KindPerson,
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: testLocalPrincipalID,
+		Subject: principal.LocalSubjectPrefix + id, DisplayName: "Route Alice", Kind: principal.KindPerson,
 		Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: false,
 	}
 	u := localuser.User{

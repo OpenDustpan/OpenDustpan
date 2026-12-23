@@ -284,6 +284,10 @@ func CreateUser(ctx context.Context, tx Tx, u localuser.User) error {
 		return fmt.Errorf("%w: only the demo seed makes the demo user", localuser.ErrInvalid)
 	}
 
+	// Defense in depth: CheckCreate refuses a principal that is not a person,
+	// and the adapter stores the person first. This read relies on neither,
+	// and stays so that no user gets a principal that is missing or of
+	// another kind.
 	if _, err := person(ctx, tx, u.PrincipalID); err != nil {
 		return err
 	}

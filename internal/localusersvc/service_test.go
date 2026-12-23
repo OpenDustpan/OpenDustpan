@@ -868,3 +868,62 @@ func wantPersons(t *testing.T, f *fixture, n int) {
 		t.Fatalf("persons = %d, want %d: a refused create leaves no person", len(page.Items), n)
 	}
 }
+
+// TestCreateUserAuditEntries checks the entries of a create: one for the person
+// and one for the local user, and one denied entry for each refusal, which does
+// not hold the text that the caller sent.
+func TestCreateUserAuditEntries(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	c := f.mustCreate(t, "alice", "")
+
+	// The list gives the newest entry first.
+	made := f.entriesWith(t, localusersvc.ActionUserCreated)
+	objects := []string{localusersvc.UserObject(c.User.ID), principal.Ref(c.Principal.ID)}
+
+	if len(made) != len(objects) {
+		t.Fatalf("entries of the create = %+v, want %d", made, len(objects))
+	}
+
+	for i := range made {
+		checkCreateEntry(t, made[i], objects[i])
+	}
+
+	for _, tc := range []struct {
+		in    localusersvc.CreateInput
+		want  error
+		cause string
+	}{
+		{
+			in:   localusersvc.CreateInput{UserName: "alice", DisplayName: "", Reason: "again"},
+			want: localuser.ErrAlreadyExists, cause: "user name is taken",
+		},
+		{
+			in:   localusersvc.CreateInput{UserName: "bob", DisplayName: "bad\nname", Reason: "new"},
+			want: principal.ErrInvalid, cause: "display name not valid",
+		},
+	} {
+		if _, err := f.svc.CreateUser(t.Context(), admin(), tc.in); !errors.Is(err, tc.want) {
+			t.Fatalf("create %+v = %v, want %v", tc.in, err, tc.want)
+		}
+
+		e := f.entriesWith(t, localusersvc.ActionUserCreated)[0]
+		if e.Outcome != audit.OutcomeDenied || e.Object != "local-user:unknown" || len(e.Changes) != 1 ||
+			e.Changes[0].New != tc.cause {
+			t.Errorf("entry of the refusal = %+v, want denied with the cause %q", e, tc.cause)
+		}
+	}
+
+	wantPersons(t, f, 1)
+}
+
+// checkCreateEntry checks the entry of a create of object by admin.
+func checkCreateEntry(t *testing.T, e audit.Entry, object string) {
+	t.Helper()
+
+	if e.Object != object || e.Subject != "corp:admin" || e.Reason != "new team member" ||
+		e.Outcome != audit.OutcomeSuccess {
+		t.Errorf("entry = %+v, want a success of corp:admin on %s with the reason", e, object)
+	}
+}

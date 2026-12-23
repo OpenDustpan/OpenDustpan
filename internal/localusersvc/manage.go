@@ -48,7 +48,7 @@ type Created struct {
 // store makes the person and the record in one transaction, so a refusal of
 // the record leaves no person. When the code fails after them, both stay with
 // no credential: the person cannot sign in, and an administrator can make a
-// new code with StartReset or delete the person.
+// new code with StartReset. The user name stays taken.
 func (s *Service) CreateUser(ctx context.Context, a Actor, in CreateInput) (Created, error) {
 	// The user name is checked as it came: the server never changes a name
 	// to make it valid.
@@ -74,7 +74,8 @@ func (s *Service) CreateUser(ctx context.Context, a Actor, in CreateInput) (Crea
 
 	person, err := s.principals.NewLocalPerson(userID, in.DisplayName)
 	if err != nil {
-		return Created{}, fmt.Errorf("make the person of the local user: %w", err)
+		return Created{}, s.refuse(ctx, a.Entry, on(ActionUserCreated, unknownObject), "display name not valid",
+			fmt.Errorf("make the person of the local user: %w", err))
 	}
 
 	pe := s.entry(a.Entry, ActionUserCreated, principal.Ref(person.ID), audit.OutcomeSuccess, in.Reason)
@@ -90,7 +91,13 @@ func (s *Service) CreateUser(ctx context.Context, a Actor, in CreateInput) (Crea
 		{Key: "principal", Old: nil, New: person.ID, Layer: "", TakesEffect: ""},
 	}
 
-	if createErr := s.store.CreateUser(ctx, person, u, pe, ue); createErr != nil {
+	createErr := s.store.CreateUser(ctx, person, u, pe, ue)
+	if errors.Is(createErr, localuser.ErrAlreadyExists) {
+		return Created{}, s.refuse(ctx, a.Entry, on(ActionUserCreated, unknownObject), "user name is taken",
+			fmt.Errorf("create the local user: %w", createErr))
+	}
+
+	if createErr != nil {
 		return Created{}, fmt.Errorf("create the local user: %w", createErr)
 	}
 
