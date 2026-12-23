@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/callerror/callerrortest"
-	"opendustpan.org/opendustpan/internal/defaultlog"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
@@ -219,7 +218,7 @@ func TestTheBinaryWritesNoBytesOfThePeer(t *testing.T) {
 
 				return "HTTP/1.1 204 No Content\r\n\r\n"
 			},
-			defaultlog.Message,
+			"library_line=transport.go:",
 		},
 		"credentials with a short Content-Length": {
 			func(path string, _ []byte) string {
@@ -236,7 +235,7 @@ func TestTheBinaryWritesNoBytesOfThePeer(t *testing.T) {
 					return "HTTP/1.1 204 No Content\r\n\r\n"
 				}
 			},
-			defaultlog.Message,
+			"library_line=transport.go:",
 		},
 		"claim that is the token": {
 			func(string, []byte) string { return sessionAnswer(t, handoff) },

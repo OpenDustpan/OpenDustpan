@@ -2,15 +2,18 @@
 // standard library. net/http writes to that logger, for example the bytes of an
 // answer that it did not expect, and these bytes can hold a token of the
 // request or a secret that the process does not know yet. No mask can remove
-// such a secret, so a record of this package names the source line of the
-// library only.
+// such a secret, so this package does not read the text of a line. A record names
+// the source line of the library, which comes from the call stack.
 package defaultlog
 
 import (
 	"io"
 	"log"
 	"log/slog"
-	"regexp"
+	"path"
+	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -25,19 +28,19 @@ const (
 	window    = time.Minute
 )
 
-// noSource is the source of a line that does not start with one.
+// noSource is the source of a line that no other package wrote.
 const noSource = "unknown"
 
-// sourceLine is the start of a line of the default logger with the flag
-// log.Lshortfile: a file name of Go code and a line number.
-var sourceLine = regexp.MustCompile(`^([A-Za-z0-9_.-]{1,64}\.go:\d{1,7}): `)
+// maxFrames is the number of frames of the stack that a search for the source
+// reads. The packages that it skips need less than ten.
+const maxFrames = 32
 
 // Redirect sends each line of the default logger to logger, as one record with
 // Message and the source line of the library. The binary calls it one time at
 // its start, before it opens a connection.
 func Redirect(logger *slog.Logger) {
 	log.SetPrefix("")
-	log.SetFlags(log.Lshortfile)
+	log.SetFlags(0)
 	log.SetOutput(NewWriter(logger, time.Now))
 }
 
@@ -60,19 +63,49 @@ type writer struct {
 	dropped int
 }
 
-// Write implements io.Writer for one line of the default logger. It never
-// writes a part of the text of the line.
+// Write implements io.Writer for one line of the default logger. It reads the
+// length of the line only, so no text of a peer can reach the record.
 func (w *writer) Write(line []byte) (int, error) {
-	source := noSource
-	if m := sourceLine.FindSubmatch(line); m != nil {
-		source = string(m[1])
-	}
-
 	if dropped, ok := w.admit(); ok {
-		w.logger.Warn(Message, slog.String("library_line", source), slog.Int("dropped", dropped))
+		w.logger.Warn(Message, slog.String("library_line", source()), slog.Int("dropped", dropped))
 	}
 
 	return len(line), nil
+}
+
+// source returns the file name and the line number of the code that wrote to the
+// logger, for example "transport.go:2668". A log.Logger calls Write in the
+// goroutine of its caller, so the stack holds that code. It is the first frame
+// outside the packages of the logger.
+func source() string {
+	pcs := make([]uintptr, maxFrames)
+
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(1, pcs)])
+	for {
+		frame, more := frames.Next()
+
+		switch packageOf(frame.Function) {
+		case "", "log", "log/slog", ownPackage:
+		default:
+			return path.Base(frame.File) + ":" + strconv.Itoa(frame.Line)
+		}
+
+		if !more {
+			return noSource
+		}
+	}
+}
+
+// ownPackage is the import path of this package.
+const ownPackage = "opendustpan.org/opendustpan/internal/defaultlog"
+
+// packageOf returns the import path in the name of a function of a stack, for
+// example "log/slog" for "log/slog.(*Logger).Info".
+func packageOf(function string) string {
+	dir, name := path.Split(function)
+	pkg, _, _ := strings.Cut(name, ".")
+
+	return dir + pkg
 }
 
 // admit reports whether the limit lets a record through, and returns the number
