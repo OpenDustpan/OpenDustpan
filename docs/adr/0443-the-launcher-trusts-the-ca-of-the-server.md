@@ -37,8 +37,9 @@ An item with the tag "(lead)" is a decision of the lead of 23 December 2026.
    the link. The launcher refuses a file that is not a
    regular file or is above 64 KiB. It refuses more than 64 certificates, a certificate that is
    not a CA, and a subject that the server does not accept (decision 6). It refuses a block other
-   than `CERTIFICATE`, and all other text before, between and after the blocks. So a damaged
-   block is an error and is never left out. A file with a
+   than `CERTIFICATE`, and all other text before, between and after the blocks. Only a line that is
+   empty or starts with `#` can be there, because the usual CA bundles name each certificate in such a
+   line. So a damaged block is an error and is never left out. A file with a
    private key gets its own error text, which does not show the content. A refused
    file ends the launcher with the exit code 64. It never continues with only
    the roots of the image.
@@ -75,8 +76,8 @@ An item with the tag "(lead)" is a decision of the lead of 23 December 2026.
 - A launcher with no step user needs a file of another user or a read-only mount. This is so for a
   launcher that runs as root, and for the isolation `process`, where the runner has the same user.
   Kubernetes mounts a ConfigMap and a Secret read only.
-- The file has only certificates and white space. A CA bundle with comments between the
-  certificates is refused, and the guide gives the command that removes them.
+- A CA bundle with other text between the certificates is refused, for example the output of `openssl
+  x509 -text`. The guide gives the command that removes the text.
 - The certificate of `opendustpan dev` is not a CA, so the flag refuses it.
 
 ## Alternatives

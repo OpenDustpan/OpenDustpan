@@ -42,6 +42,10 @@ roots of the image.
 - **WHEN** the user of the steps owns the file, and the mount of the file is read only
 - **THEN** the launcher accepts the file
 
+#### Scenario: Bundle with comments
+- **WHEN** only lines that are empty or start with `#` are between valid CAs
+- **THEN** the launcher accepts the file and uses each CA
+
 #### Scenario: Damaged block
 - **WHEN** the file has a damaged block, or other text outside the blocks, and also a valid CA
 - **THEN** the launcher ends with the exit code 64

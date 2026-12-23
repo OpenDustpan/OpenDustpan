@@ -11,12 +11,12 @@ target comes from the opened file, so the check of the directory and the read se
 | The place of the given path and of the target, against the given and the resolved work directory and secrets directory | in one of them |
 | The mode | the group or other users can write |
 | The owner, when the mount of the opened file is not read only (`fstatfs`, `ST_RDONLY`) | the user of the steps: the step user, or the user of the launcher when there is no step user |
-| The blocks | none, more than 64, another type than `CERTIFICATE`, headers, or other text before, between or after the blocks |
+| The blocks | none, more than 64, another type than `CERTIFICATE`, headers, or other text before, between or after the blocks. A line that is empty or starts with `#` is not other text |
 | Each certificate | does not parse, or is not a CA (basic constraints) |
 | Each subject | above 1024 bytes, not UTF-8, or with a control character |
 
 `encoding/pem` jumps over a damaged block with no error. So the parser wants `-----BEGIN` at the start of
-the rest before each block, after white space only, and it refuses a rest that did not get shorter by
+the rest before each block, after lines that are empty or start with `#`, and it refuses a rest that did not get shorter by
 exactly one block. The limits of the number and of the subject are the ones of the server. So a file that
 passes the start does not fail the session exchange for its form.
 
