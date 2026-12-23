@@ -12,4 +12,4 @@
 | Layer | Rule | Hostile test |
 | --- | --- | --- |
 | service | `job:read` and `job:cancel` on the unit of the row, as before. | The hostile table of `TestServiceCancelsADamagedJobRefuses`. |
-| store | The namespace, the fence and the damage are checked in the transaction, as before. | A row that decodes, a row of another namespace, a second cancel. |
+| store | The namespace, the fence and the damage are checked in the transaction, as before. | A row that decodes, the fence of another namespace, a stale fence, an entry of another namespace, a second cancel. |

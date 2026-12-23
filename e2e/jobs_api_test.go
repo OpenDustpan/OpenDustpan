@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -275,8 +276,27 @@ func aDamagedJobIsRefusedAndCanceled(ctx context.Context, t *testing.T, env *e2e
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "cancel a damaged job", Method: http.MethodPost,
 		Path: jobPath(e2e.Namespace, started.ID) + "/cancel", Body: `{"reason":"damaged"}`,
-		Want: http.StatusOK, Scheme: "token", Check: nil,
+		Want: http.StatusOK, Scheme: "token", Check: checkDamagedCanceled,
 	})
+}
+
+// checkDamagedCanceled checks the answer of the cancel of a damaged job: it does not
+// say canceled, because the server cannot tell if a change began.
+func checkDamagedCanceled(body string) error {
+	var got struct {
+		State  string `json:"state"`
+		Reason string `json:"reason"`
+	}
+
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		return fmt.Errorf("decode the canceled job: %w", err)
+	}
+
+	if got.State != string(job.StateFailed) || got.Reason != job.ReasonDamagedCancel {
+		return fmt.Errorf("%w: the canceled job = %+v, want failed with the reason", errJobDoc, got)
+	}
+
+	return nil
 }
 
 // damagedPage is the part of a job list that checkDamagedListed reads.

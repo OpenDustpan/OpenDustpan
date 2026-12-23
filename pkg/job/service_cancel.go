@@ -109,9 +109,9 @@ func cutRunes(s string, limit int) string {
 	return s
 }
 
-// ReasonDamagedCancel is the reason of a damaged job that a person canceled. The
+// ReasonDamagedCancel is the reason of a damaged job that a principal canceled. The
 // answer of the cancel has it. The row cannot store it, because its body does not decode.
-const ReasonDamagedCancel = "a person canceled the job, but the server cannot read its record, so it cannot " +
+const ReasonDamagedCancel = "the job was canceled, but the server cannot read its record, so it cannot " +
 	"tell if a change began: read the state of the unit before you start a new job"
 
 // cancelDamaged cancels the job id, whose stored body does not decode, so that

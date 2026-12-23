@@ -89,8 +89,9 @@ changes the state of the row to `failed` and writes the audit entry
 `job:cancel` with the name and the reason of the caller, the change `damaged`
 and the change `state`. The state is not `canceled`: that state says that nothing
 changed, and the server cannot read which steps of this job began. Read the state
-of the unit before you start a new job. The server ends no durable operation for
-the row. The answer holds the ID, the unit, the state `failed` and the `reason`,
+of the stack or workspace before you start a new job. If a runner still runs a
+step of this job, wait until the step stops: the server ends no durable operation
+for the row. The answer holds the ID, the unit, the state `failed` and the `reason`,
 which says the same. It holds no other stored value, because the server cannot
 read the body of the row.
 
