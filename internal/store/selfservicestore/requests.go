@@ -51,6 +51,10 @@ type ReferenceReader interface {
 	// UnitExists reports whether the inventory has the unit u: its namespace,
 	// its tool and its unit ID.
 	UnitExists(ctx context.Context, u identity.Object) (bool, error)
+	// FinalJob returns the job that wrote the last final state of the unit with
+	// the ID unitID in ns. It is empty for a unit with no final state and for a
+	// write with no job token.
+	FinalJob(ctx context.Context, ns namespace.Name, unitID string) (job.ID, error)
 }
 
 // RequestReader has the reads of a RequestTx. A read returns false when there
@@ -224,6 +228,11 @@ func checkSubmission(s *selfservice.Submission, fence namespace.Fence) error {
 	}
 
 	if err := checkProvision(s); err != nil {
+		return err
+	}
+
+	// A submit applies nothing, so its entries must not say that it did.
+	if err := selfservice.CheckAppliedEntry(s.Audit, nil); err != nil {
 		return err
 	}
 
@@ -1024,25 +1033,7 @@ func (c RequestStore) Change(
 			return err
 		}
 
-		if stateErr := selfservice.CheckTransition(w.rev.State, d.To); stateErr != nil {
-			return fmt.Errorf("change %s: %w", d.Ref, stateErr)
-		}
-
-		if w.rev.State.Terminal() {
-			out = w.rev
-
-			return tx.Append(ctx, e)
-		}
-
-		if d.To == selfservice.StateSuperseded {
-			return fmt.Errorf("%w: only a submit from git supersedes a revision", selfservice.ErrTransition)
-		}
-
-		if entryErr := selfservice.CheckAppliedEntry(e, d.Applied); entryErr != nil {
-			return entryErr
-		}
-
-		if out, err = w.apply(ctx, tx, &d); err != nil {
+		if out, err = w.move(ctx, tx, &d, e); err != nil {
 			return err
 		}
 
@@ -1053,6 +1044,32 @@ func (c RequestStore) Change(
 	}
 
 	return out, nil
+}
+
+// move applies d with its entries e. For a revision that ended, it checks that
+// the report repeats the record and changes nothing.
+func (c *change) move(
+	ctx context.Context, tx RequestTx, d *selfservice.RevisionChange, e []audit.Entry,
+) (selfservice.Revision, error) {
+	if err := selfservice.CheckTransition(c.rev.State, d.To); err != nil {
+		return selfservice.Revision{}, fmt.Errorf("change %s: %w", d.Ref, err)
+	}
+
+	if c.rev.State.Terminal() {
+		return c.rev, selfservice.CheckRepeatedApply(c.rev.Applied, d.Applied, e)
+	}
+
+	if d.To == selfservice.StateSuperseded {
+		return selfservice.Revision{}, fmt.Errorf("%w: only a submit from git supersedes a revision",
+			selfservice.ErrTransition)
+	}
+
+	rev, err := c.apply(ctx, tx, d)
+	if err != nil {
+		return selfservice.Revision{}, err
+	}
+
+	return rev, selfservice.CheckAppliedEntry(e, d.Applied)
 }
 
 // checkChange checks the reference and the entries of a write to a stored
@@ -1107,6 +1124,26 @@ func (c *change) record(d *selfservice.RevisionChange) error {
 	return nil
 }
 
+// checkNoWrite refuses an apply with no state write when the last final state
+// of the unit is a write of that job. A later writer replaces the job in that
+// row, so the caller must also know from the job that its plan had no change.
+func (c *change) checkNoWrite(ctx context.Context, tx RequestTx, a *selfservice.Applied) error {
+	if a == nil || !a.Facts().NoWrite || c.req.UnitID == "" {
+		return nil
+	}
+
+	last, err := tx.FinalJob(ctx, namespace.Name(c.req.Namespace), c.req.UnitID)
+	if err != nil {
+		return err
+	}
+
+	if last == a.Facts().Job {
+		return fmt.Errorf("%w: the job %q wrote the final state of the unit", selfservice.ErrInvalid, last)
+	}
+
+	return nil
+}
+
 // apply applies d to a revision in flight, and starts the operation of the
 // quota when a create ends.
 func (c *change) apply(
@@ -1126,6 +1163,10 @@ func (c *change) apply(
 		if err := setUnit(ctx, tx, &c.req, d.Unit); err != nil {
 			return selfservice.Revision{}, err
 		}
+	}
+
+	if err := c.checkNoWrite(ctx, tx, d.Applied); err != nil {
+		return selfservice.Revision{}, err
 	}
 
 	if d.To == selfservice.StateApplied {
@@ -1164,6 +1205,10 @@ func (c RequestStore) Extend(
 		w, err := readChange(ctx, tx, d.Ref, d.Number, d.Version)
 		if err != nil {
 			return err
+		}
+
+		if entryErr := selfservice.CheckAppliedEntry(e, nil); entryErr != nil {
+			return entryErr
 		}
 
 		if out, err = w.extend(ctx, tx, d.Deadline); err != nil {

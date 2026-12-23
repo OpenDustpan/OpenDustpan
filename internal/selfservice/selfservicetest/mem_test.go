@@ -244,7 +244,7 @@ func unitKey(ns namespace.Name, tool, name string) string {
 func (m *memDB) Submit(ctx context.Context, s *selfservice.Submission, fence namespace.Fence) (selfservice.Request,
 	selfservice.Revision, error,
 ) {
-	if err := checkRequired(fence, s.Audit); err != nil {
+	if err := checkNotApplied(fence, s.Audit); err != nil {
 		return selfservice.Request{}, selfservice.Revision{}, err
 	}
 
@@ -570,12 +570,12 @@ func (m *memDB) Change(_ context.Context, c selfservice.RevisionChange, fence na
 		return selfservice.Revision{}, err
 	}
 
+	if err := checkApplied(&req, &rev, &c, e); err != nil {
+		return selfservice.Revision{}, err
+	}
+
 	// A terminal revision stays a record: only the entry is new.
 	if !rev.State.Terminal() {
-		if err := checkApplied(&req, &rev, &c, e); err != nil {
-			return selfservice.Revision{}, err
-		}
-
 		if err := m.apply(&req, &rev, c); err != nil {
 			return selfservice.Revision{}, err
 		}
@@ -589,7 +589,7 @@ func (m *memDB) Change(_ context.Context, c selfservice.RevisionChange, fence na
 // Extend implements selfservice.Store.
 func (m *memDB) Extend(ctx context.Context, d selfservice.DeadlineChange, fence namespace.Fence, e []audit.Entry,
 ) (selfservice.Revision, error) {
-	if err := checkRequired(fence, e); err != nil {
+	if err := checkNotApplied(fence, e); err != nil {
 		return noRevision(), err
 	}
 
@@ -680,6 +680,16 @@ func (m *memDB) PutDraft(_ context.Context, b selfservice.Blueprint, version int
 	m.audit[fence.Namespace] = append(m.audit[fence.Namespace], e...)
 
 	return version + 1, nil
+}
+
+// checkNotApplied is checkRequired for a write that applies nothing, so its
+// entries must not say that it did.
+func checkNotApplied(fence namespace.Fence, e []audit.Entry) error {
+	if err := checkRequired(fence, e); err != nil {
+		return err
+	}
+
+	return selfservice.CheckAppliedEntry(e, nil)
 }
 
 // checkRequired is checkEntries for a write that needs at least one entry.
@@ -1181,6 +1191,10 @@ func (m *memDB) changeVersion(ref selfservice.BlueprintRef, n int, fence namespa
 func checkApplied(
 	req *selfservice.Request, rev *selfservice.Revision, c *selfservice.RevisionChange, e []audit.Entry,
 ) error {
+	if rev.State.Terminal() {
+		return selfservice.CheckRepeatedApply(rev.Applied, c.Applied, e)
+	}
+
 	id := rev.Job
 	if c.Job != "" {
 		id = c.Job

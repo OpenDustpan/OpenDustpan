@@ -32,8 +32,8 @@ func NewStateMarker(tx RequestTx, fence namespace.Fence) StateMarker {
 // of another job, or of an apply that did not succeed applies none, and makes
 // no round trip or only the reads. When the facts of the write cannot be
 // recorded, it applies the revision with the cause (selfservice.RecordApplied).
-// The caller must fail the state write on an
-// error, so that no state commits without its mark and its entry.
+// The caller must fail the state write on an error, so that no state commits
+// without its mark and its entry.
 func (m StateMarker) MarkApplied(ctx context.Context, w *selfservice.StateWrite) (bool, error) {
 	if !canMark(w) {
 		return false, nil

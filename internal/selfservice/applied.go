@@ -1,9 +1,11 @@
 package selfservice
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/ident"
@@ -51,7 +53,8 @@ const (
 type AppliedFacts struct {
 	// Version is the ID of the state version.
 	Version string
-	// Subject, PrincipalKind, Credential and TokenID name who wrote the state
+	// Subject, in the safe form that NewApplied gives it, PrincipalKind,
+	// Credential and TokenID name who wrote the state
 	// version, and with what. PrincipalKind is empty only for Bootstrap. TokenID
 	// is empty for a credential with no stored access token.
 	Subject       string
@@ -110,17 +113,60 @@ type Applied struct {
 }
 
 // NewApplied returns the record of f, or ErrInvalid for facts that are not
-// complete or that do not agree. It keeps the subject as ClipReason keeps a
-// reason, at most MaxAppliedSubjectBytes, because an identity provider can give
-// any subject.
+// complete or that do not agree. It keeps the subject in its safe form
+// (safeSubject), because an identity provider can give any subject.
 func NewApplied(f AppliedFacts) (*Applied, error) {
-	f.Subject = clip(f.Subject, MaxAppliedSubjectBytes)
+	f.Subject = safeSubject(f.Subject)
 
 	if cause := f.check(); cause != "" {
 		return nil, fmt.Errorf("%w: the facts of an apply: %s", ErrInvalid, cause)
 	}
 
 	return &Applied{cause: "", facts: f}, nil
+}
+
+// StoredApplied returns the record of f, the facts of an Applied that a store
+// kept. The subject is in its safe form already. It returns ErrInvalid for each
+// other subject and for facts that NewApplied refuses.
+func StoredApplied(f AppliedFacts) (*Applied, error) {
+	if len(f.Subject) > MaxAppliedSubjectBytes || !plain(f.Subject) {
+		return nil, fmt.Errorf("%w: the subject of an apply is not in its safe form", ErrInvalid)
+	}
+
+	if cause := f.check(); cause != "" {
+		return nil, fmt.Errorf("%w: the facts of an apply: %s", ErrInvalid, cause)
+	}
+
+	return &Applied{cause: "", facts: f}, nil
+}
+
+// plain reports whether s is UTF-8 with no hidden character.
+func plain(s string) bool { return utf8.ValidString(s) && !ident.HasHidden(s) }
+
+// quotedSubjectBytes is how much of a long subject its safe form shows.
+const quotedSubjectBytes = 128
+
+// safeSubject returns the form of the subject s that the record and the audit
+// entry both have. An ordinary subject stays as it is, so a search finds it. A
+// subject with a hidden character, with bytes that are not UTF-8 or with a quote
+// at its start becomes a quoted ASCII text with escapes. A long one becomes the
+// quoted start and the SHA-256 of all of it. Only a changed subject starts with
+// a quote, and two subjects never have the same form.
+func safeSubject(s string) string {
+	short := len(s) <= MaxAppliedSubjectBytes
+	if short && plain(s) && !strings.HasPrefix(s, `"`) {
+		return s
+	}
+
+	if quoted := strconv.QuoteToASCII(s); short && len(quoted) <= MaxAppliedSubjectBytes {
+		return quoted
+	}
+
+	return fmt.Sprintf(
+		"%s sha256:%x",
+		strconv.QuoteToASCII(s[:min(len(s), quotedSubjectBytes)]),
+		sha256.Sum256([]byte(s)),
+	)
 }
 
 // NewUnrecorded returns the record of an apply whose facts could not be
@@ -140,7 +186,7 @@ func NewUnrecorded(cause ApplyCause) (*Applied, error) {
 // record with the cause and with none of f. So no fact keeps a revision in
 // flight or fails a state write. The caller must match the job first.
 func RecordApplied(home HomeKind, f AppliedFacts) *Applied {
-	f.Subject = clip(f.Subject, MaxAppliedSubjectBytes)
+	f.Subject = safeSubject(f.Subject)
 
 	cause := f.check()
 	if cause == "" && f.NoWrite && home == HomeGit {
@@ -235,7 +281,7 @@ func (f *AppliedFacts) validIDs() bool {
 		{f.TokenID, MaxAppliedIDBytes},
 		{string(f.Job), audit.MaxJobIDLen},
 	} {
-		if len(c.text) > c.limit || !utf8.ValidString(c.text) || ident.HasHidden(c.text) {
+		if len(c.text) > c.limit || !plain(c.text) {
 			return false
 		}
 	}
@@ -275,9 +321,7 @@ func (a *Applied) Origin() ApplyOrigin {
 }
 
 // Changes returns the facts of a for the audit entry of the apply. An empty
-// fact has no change. The state version of an apply with no write is "none". A
-// subject with a hidden character is a quoted ASCII text with escapes, because
-// the audit log refuses the character.
+// fact has no change. The state version of an apply with no write is "none".
 func (a *Applied) Changes() []audit.Change {
 	f := &a.facts
 
@@ -286,18 +330,13 @@ func (a *Applied) Changes() []audit.Change {
 		version = "none"
 	}
 
-	subject := f.Subject
-	if ident.HasHidden(subject) {
-		subject = strconv.QuoteToASCII(subject)
-	}
-
 	var out []audit.Change
 
 	for _, c := range [][2]string{
 		{"apply-origin", string(a.Origin())},
 		{"apply-cause", string(a.cause)},
 		{"apply-state-version", version},
-		{"apply-subject", subject},
+		{"apply-subject", f.Subject},
 		{"apply-principal-kind", a.PrincipalKind()},
 		{"apply-credential", string(f.Credential)},
 		{"apply-token", f.TokenID},
@@ -338,26 +377,63 @@ func CheckAppliedHome(kind HomeKind, a *Applied) error {
 	return nil
 }
 
-// CheckAppliedEntry checks that one entry of e holds each of a.Changes, so the
-// audit log says how the revision was applied. A nil a needs no entry.
+// CheckRepeatedApply checks a second report of the end of a revision that ended.
+// stored is how the revision was applied, or nil for another end. The report must
+// give the same record: ErrConflict for another one, and ErrInvalid when only one
+// of the two has a record. The entries e of the report must say the same as the
+// record (CheckAppliedEntry), so the audit log cannot contradict the revision.
+func CheckRepeatedApply(stored, given *Applied, e []audit.Entry) error {
+	switch {
+	case (stored == nil) != (given == nil):
+		return fmt.Errorf("%w: a second report of an end says how the revision was applied, exactly as the first one",
+			ErrInvalid)
+	case stored != nil && *stored != *given:
+		return fmt.Errorf("%w: the revision was applied in another way; read it again", ErrConflict)
+	default:
+		return CheckAppliedEntry(e, stored)
+	}
+}
+
+// appliedKeyPrefix starts each key of Applied.Changes. No other change of an
+// entry has it.
+const appliedKeyPrefix = "apply-"
+
+// CheckAppliedEntry checks that the entries of a write say how the revision was
+// applied, and nothing else: one entry holds each of a.Changes, and no entry
+// has another change whose key starts as theirs. For a nil a, no entry has such a
+// key.
 func CheckAppliedEntry(e []audit.Entry, a *Applied) error {
-	if a == nil {
-		return nil
+	var want []audit.Change
+	if a != nil {
+		want = a.Changes()
 	}
 
-	want := a.Changes()
+	complete := a == nil
 
 	for i := range e {
-		missing := slices.ContainsFunc(want, func(w audit.Change) bool {
-			return !slices.ContainsFunc(
-				e[i].Changes,
-				func(c audit.Change) bool { return c.Key == w.Key && c.New == w.New },
-			)
-		})
-		if !missing {
-			return nil
+		found := 0
+
+		for _, c := range e[i].Changes {
+			if !strings.HasPrefix(strings.ToLower(c.Key), appliedKeyPrefix) {
+				continue
+			}
+
+			if !slices.Contains(want, c) {
+				return fmt.Errorf(
+					"%w: an entry has a fact of the apply that is not in the record",
+					audit.ErrInvalidEntry,
+				)
+			}
+
+			found++
 		}
+
+		complete = complete || found == len(want)
 	}
 
-	return fmt.Errorf("%w: no entry says how the revision was applied", audit.ErrInvalidEntry)
+	if !complete {
+		return fmt.Errorf("%w: no entry says how the revision was applied", audit.ErrInvalidEntry)
+	}
+
+	return nil
 }

@@ -194,11 +194,6 @@ func testStateWriteUnrecorded(t *testing.T, h *Harness) {
 		{func(w *selfservice.StateWrite) { w.TokenID = "tok\x00" }, unrecorded(selfservice.ApplyCauseID)},
 		{func(w *selfservice.StateWrite) { w.Bootstrap = true }, unrecorded(selfservice.ApplyCauseConflict)},
 		{
-			func(w *selfservice.StateWrite) { w.Subject = "runner\x00" },
-			"runner\uFFFD workload tok-1 job-1 sv-1 apply-credential=job-token apply-job=job-1 apply-origin=job " +
-				"apply-principal-kind=workload apply-state-version=sv-1 apply-subject=runner\uFFFD apply-token=tok-1",
-		},
-		{
 			func(w *selfservice.StateWrite) {
 				w.Subject, w.PrincipalKind, w.TokenID, w.Bootstrap = "admin", "", "", true
 			},
@@ -215,13 +210,7 @@ func testStateWriteUnrecorded(t *testing.T, h *Harness) {
 
 		checkRecorded(t, h, req.ID, i+1, tc.want)
 
-		s := create(name)
-		s.Request, s.Revision.Operation = get(t, h, name), selfservice.OperationUpdate
-		req, _ = submit(t, h, s)
-
-		c := move(&req, selfservice.StateRunning)
-		c.Job, c.JobVersion = "job-1", 3
-		req = change(t, h, c)
+		req = runNext(t, h)
 	}
 
 	if err := h.CheckStaged(t.Context()); err != nil {
@@ -262,6 +251,162 @@ func checkRecorded(t *testing.T, h *Harness, id selfservice.RequestID, n int, wa
 	if cause := string(rev.Applied.Cause()); cause != "" && !strings.HasSuffix(e.Reason, cause) {
 		t.Errorf("the reason %q does not say the cause %s", e.Reason, cause)
 	}
+}
+
+// testStateWriteSubjects proves that no subject fails the state write, and that
+// the record and both places of the entry have the same safe form of it.
+func testStateWriteSubjects(t *testing.T, h *Harness) {
+	t.Helper()
+
+	req := running(t, h, selfservice.StateRunning)
+
+	for i, tc := range []struct{ subject, want string }{
+		{"\u00e9lodie@example.com", "\u00e9lodie@example.com"},
+		{"alice\nroot", `"alice\nroot"`},
+		{"alice\u202e", `"alice\u202e"`},
+		{"alice\x00", `"alice\x00"`},
+		{"alice\xff", `"alice\xff"`},
+	} {
+		w := write(h)
+		w.Subject = tc.subject
+
+		if applied, err := h.StateWrite(t.Context(), h.Fence, &w); err != nil || !applied {
+			t.Fatalf("state write of %q = %v, %v, want a mark", tc.subject, applied, err)
+		}
+
+		rev, err := h.Requests(nil).Revision(t.Context(), req.ID, i+1)
+		if err != nil || rev.Applied == nil || rev.Applied.Facts().Subject != tc.want {
+			t.Errorf("Revision(%d) = %+v, %v, want the subject %q", i+1, rev, err, tc.want)
+		}
+
+		e := lastEntry(t, h)
+		if e.Subject != tc.want || !strings.Contains(changesOf(&e), "apply-subject="+tc.want+" ") {
+			t.Errorf(
+				"entry of %q = the subject %q and %q, want %q in both",
+				tc.subject,
+				e.Subject,
+				changesOf(&e),
+				tc.want,
+			)
+		}
+
+		req = runNext(t, h)
+	}
+}
+
+// runNext submits the next revision and gives it the job job-1.
+func runNext(t *testing.T, h *Harness) selfservice.Request {
+	t.Helper()
+
+	s := create(name)
+	s.Request, s.Revision.Operation = get(t, h, name), selfservice.OperationUpdate
+	req, _ := submit(t, h, s)
+
+	c := move(&req, selfservice.StateRunning)
+	c.Job, c.JobVersion = "job-1", 3
+
+	return change(t, h, c)
+}
+
+func lastEntry(t *testing.T, h *Harness) audit.Entry {
+	t.Helper()
+
+	entries, err := h.Entries(t.Context(), Ours)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("Entries() = %d entries, %v, want one", len(entries), err)
+	}
+
+	return entries[len(entries)-1]
+}
+
+// testReportAfterMark proves the usual order: the state write applies the
+// revision, and then the handler reports the end of the job. The handler must
+// read the revision again and give the facts of its record.
+func testReportAfterMark(t *testing.T, h *Harness) {
+	t.Helper()
+
+	early := running(t, h, selfservice.StateRunning)
+	w := write(h)
+
+	if applied, err := h.StateWrite(t.Context(), h.Fence, &w); err != nil || !applied {
+		t.Fatalf("state write of the job = %v, %v, want a mark", applied, err)
+	}
+
+	before := count(t, h)
+
+	// The handler read the request before the state write.
+	c := move(&early, selfservice.StateApplied)
+	_, err := h.Requests(nil).Change(t.Context(), c, h.Fence, saying(&c))
+	wantErr(t, "Change(before the state write)", err, selfservice.ErrConflict)
+
+	// Its own facts are not the ones of the state write.
+	req := get(t, h, name)
+	c = move(&req, selfservice.StateApplied)
+	_, err = h.Requests(nil).Change(t.Context(), c, h.Fence, saying(&c))
+	wantErr(t, "Change(other facts)", err, selfservice.ErrConflict)
+
+	rev, err := h.Requests(nil).Revision(t.Context(), req.ID, 1)
+	if err != nil {
+		t.Fatalf("Revision() = %v, want nil", err)
+	}
+
+	c.Applied = rev.Applied
+
+	if got := change(t, h, c); got.Version != req.Version {
+		t.Errorf("Get() version = %d, want %d", got.Version, req.Version)
+	}
+
+	before.entries++
+
+	if after := count(t, h); after != before {
+		t.Errorf("rows = %+v, want one entry of the report, %+v", after, before)
+	}
+
+	e := lastEntry(t, h)
+	if err := selfservice.CheckAppliedEntry([]audit.Entry{e}, rev.Applied); err != nil {
+		t.Errorf("the entry of the report = %+v, %v, want the facts of the state write", e, err)
+	}
+}
+
+// testNoWriteAfterWrite proves that a job that wrote a final state cannot apply
+// its revision as a job that wrote none.
+func testNoWriteAfterWrite(t *testing.T, h *Harness) {
+	t.Helper()
+
+	s := create(name)
+	s.Request.Unit, s.Request.Home = h.Unit, selfservice.Home{
+		Kind: selfservice.HomeOpenDustpan, Connection: "", Repository: "", Ref: "", Delivery: "",
+	}
+	req, _ := submit(t, h, s)
+
+	c := move(&req, selfservice.StateRunning)
+	c.Job, c.JobVersion = "job-1", 3
+	req = change(t, h, c)
+
+	w := write(h)
+	w.Succeeded = false
+
+	if applied, err := h.StateWrite(t.Context(), h.Fence, &w); err != nil || applied {
+		t.Fatalf("state write of a failed apply = %v, %v, want no mark", applied, err)
+	}
+
+	before := count(t, h)
+	c = move(&req, selfservice.StateApplied)
+	c.Applied = applied(selfservice.AppliedFacts{
+		Version: "", Subject: "", PrincipalKind: "", Credential: "", TokenID: "", Bootstrap: false, Job: "job-1",
+		NoWrite: true,
+	})
+
+	_, err := h.Requests(nil).Change(t.Context(), c, h.Fence, saying(&c))
+	wantErr(t, "Change(no state write of a job that wrote one)", err, selfservice.ErrInvalid)
+
+	if after := count(t, h); after != before || get(t, h, name).Version != req.Version {
+		t.Errorf("rows after the refused change = %+v, want %+v", after, before)
+	}
+
+	// The final state of an earlier job does not count.
+	exec(t, h, `UPDATE unit_state SET final_job = 'job-0'`)
+	change(t, h, c)
 }
 
 // testStateWriteFailsWhole proves that a failure of the mark or of its entry

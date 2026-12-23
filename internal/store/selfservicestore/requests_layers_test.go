@@ -69,6 +69,10 @@ func (*permissiveTx) VersionExists(context.Context, selfservice.BlueprintRef, in
 
 func (*permissiveTx) UnitExists(context.Context, identity.Object) (bool, error) { return true, nil }
 
+func (*permissiveTx) FinalJob(context.Context, namespace.Name, string) (job.ID, error) {
+	return "", nil
+}
+
 func (*permissiveTx) Append(context.Context, []audit.Entry) error { return nil }
 
 // permissiveRunner runs each function with tx and checks no fence. A nil tx
@@ -421,32 +425,35 @@ func recordTx(size int) *permissiveTx {
 }
 
 // TestEachRecordCanBeApplied proves that a revision whose record also holds the
-// largest failures takes the largest facts of its apply, with each byte of a
-// text escaped as six.
+// largest failures takes the largest facts of its apply. The JSON writes the byte
+// < as six bytes, which is the most for a text of the facts: the safe form of a
+// subject with a control character is a shorter one, and an ID takes none.
 func TestEachRecordCanBeApplied(t *testing.T) {
 	t.Parallel()
 
-	applied, err := selfservice.NewApplied(selfservice.AppliedFacts{
-		Version:       strings.Repeat("<", selfservice.MaxAppliedIDBytes),
-		Subject:       strings.Repeat("<", selfservice.MaxAppliedSubjectBytes),
-		PrincipalKind: identity.KindWorkload, Credential: identity.CredentialJobToken,
-		TokenID: strings.Repeat("<", selfservice.MaxAppliedIDBytes), Bootstrap: false,
-		Job: job.ID(strings.Repeat("<", audit.MaxJobIDLen)), NoWrite: false,
-	})
-	if err != nil {
-		t.Fatalf("NewApplied(the largest facts) = %v, want nil", err)
-	}
+	for _, char := range []string{"<", "\x01"} {
+		applied, err := selfservice.NewApplied(selfservice.AppliedFacts{
+			Version:       strings.Repeat("<", selfservice.MaxAppliedIDBytes),
+			Subject:       strings.Repeat(char, selfservice.MaxAppliedSubjectBytes),
+			PrincipalKind: identity.KindWorkload, Credential: identity.CredentialJobToken,
+			TokenID: strings.Repeat("<", selfservice.MaxAppliedIDBytes), Bootstrap: false,
+			Job: job.ID(strings.Repeat("<", audit.MaxJobIDLen)), NoWrite: false,
+		})
+		if err != nil {
+			t.Fatalf("NewApplied(the largest facts) = %v, want nil", err)
+		}
 
-	e := layerEntries()
-	e[0].Changes = applied.Changes()
+		e := layerEntries()
+		e[0].Changes = applied.Changes()
 
-	_, err = selfservicestore.NewRequestStore(permissiveRunner{tx: recordTx(maxSubmitRecord + 64<<10)}).
-		Change(t.Context(), selfservice.RevisionChange{
-			Ref: layerRef(), To: selfservice.StateApplied, Job: "", JobVersion: 0, Reason: "", Failures: nil,
-			Applied: applied, Unit: identity.Object{}, Number: 1, Version: 1,
-		}, layerFence(), e)
-	if err != nil {
-		t.Errorf("Change(the largest record, the largest facts) = %v, want nil", err)
+		_, err = selfservicestore.NewRequestStore(permissiveRunner{tx: recordTx(maxSubmitRecord + 64<<10)}).
+			Change(t.Context(), selfservice.RevisionChange{
+				Ref: layerRef(), To: selfservice.StateApplied, Job: "", JobVersion: 0, Reason: "", Failures: nil,
+				Applied: applied, Unit: identity.Object{}, Number: 1, Version: 1,
+			}, layerFence(), e)
+		if err != nil {
+			t.Errorf("Change(the largest record, the largest facts) = %v, want nil", err)
+		}
 	}
 }
 

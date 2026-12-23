@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -115,6 +116,13 @@ func (t *selfServiceTx) Request(
 	}
 
 	return selfServiceRequestRow(&row), true, nil
+}
+
+// FinalJob implements selfservicestore.RequestTx.
+func (t *selfServiceTx) FinalJob(ctx context.Context, ns namespace.Name, unitID string) (job.ID, error) {
+	row, _, err := unitState(ctx, t.q, ns.String(), unitID)
+
+	return job.ID(row.FinalJob), err
 }
 
 // RequestOfUnit implements selfservicestore.RequestTx.

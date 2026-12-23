@@ -3,7 +3,9 @@ package selfservicetest
 import (
 	"errors"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/quota"
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -59,14 +61,107 @@ func testApplied(t *testing.T, h Harness, f fixture) {
 	mustChange(t, h, f, good)
 	wantFacts(t, h, req.ID, workstation())
 
-	// A second report of the end does not change who applied the revision.
-	req = get(t, h)
-	again := change(&req, selfservice.StateApplied)
-	other := workstation()
-	other.Subject = "mallory"
-	again.Applied = applied(other)
-	mustChange(t, h, f, again)
+	checkSecondReports(t, h, f)
 	wantFacts(t, h, req.ID, workstation())
+}
+
+// checkSecondReports proves that a second report of an apply leaves the audit log
+// as it is, unless it gives the same facts as the record in both places.
+func checkSecondReports(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	req, before := get(t, h), entries(t, h)
+	other := workstation()
+	other.Subject, other.Version = "mallory", "sv-2"
+
+	same, another, silent := change(&req, selfservice.StateApplied), change(&req, selfservice.StateApplied),
+		change(&req, selfservice.StateApplied)
+	another.Applied, silent.Applied = applied(other), nil
+
+	forged := saying(changed()[0], same.Applied)
+	forged[0].Changes = append(forged[0].Changes, audit.Change{
+		Key: "apply-job", Old: nil, New: "job-9", Layer: "", TakesEffect: "",
+	})
+
+	for _, tc := range []struct {
+		c       *selfservice.RevisionChange
+		want    error
+		name    string
+		entries []audit.Entry
+	}{
+		{&another, selfservice.ErrConflict, "other facts", saying(changed()[0], another.Applied)},
+		{&another, selfservice.ErrConflict, "other facts with the entry of the record", saying(changed()[0], same.Applied)},
+		{&silent, selfservice.ErrInvalid, "no facts", saying(changed()[0], same.Applied)},
+		{&same, audit.ErrInvalidEntry, "the entry of other facts", saying(changed()[0], another.Applied)},
+		{&same, audit.ErrInvalidEntry, "an entry with no facts", changed()},
+		{&same, audit.ErrInvalidEntry, "an entry with a forged job", forged},
+	} {
+		if _, err := h.Requests.Change(t.Context(), *tc.c, f.fence, tc.entries); !errors.Is(err, tc.want) {
+			t.Errorf("Change(a second report with %s) = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+
+	if after := entries(t, h); len(after) != len(before) {
+		t.Errorf("the refused reports appended %d entries, want 0", len(after)-len(before))
+	}
+
+	mustChange(t, h, f, same)
+
+	if again := get(t, h); again.Version != req.Version {
+		t.Errorf("the second report gave the request version %d, want %d", again.Version, req.Version)
+	}
+
+	after := entries(t, h)
+	if len(after) != len(before)+1 {
+		t.Fatalf("the second report appended %d entries, want 1", len(after)-len(before))
+	}
+
+	if err := selfservice.CheckAppliedEntry(after[len(after)-1:], same.Applied); err != nil {
+		t.Errorf("the stored entry of the second report = %+v, %v, want the facts", after[len(after)-1], err)
+	}
+}
+
+// testAppliedEntryOfOthers proves that no other write says how a revision was
+// applied.
+func testAppliedEntryOfOthers(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	claim := saying(changed()[0], applied(workstation()))
+
+	s := submission(f, none(), selfservice.OperationCreate, "small")
+	s.Audit = claim
+
+	if _, _, err := h.Requests.Submit(t.Context(), s, f.fence); !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Errorf("Submit(an entry of an apply) = %v, want ErrInvalidEntry", err)
+	}
+
+	s = submission(f, none(), selfservice.OperationCreate, "small")
+	s.Revision.Deadline = time.Now().UTC().Add(time.Hour)
+	req, rev := submit(t, h, s, f)
+	before := len(entries(t, h))
+
+	_, err := h.Requests.Extend(t.Context(), selfservice.DeadlineChange{
+		Ref: req.Ref, Deadline: rev.Deadline.Add(quota.ReservationGrace), Number: 1, Version: req.Version,
+	}, f.fence, claim)
+	if !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Errorf("Extend(an entry of an apply) = %v, want ErrInvalidEntry", err)
+	}
+
+	for range 2 {
+		c := change(&req, selfservice.StateFailed)
+
+		if _, err := h.Requests.Change(t.Context(), c, f.fence, claim); !errors.Is(err, audit.ErrInvalidEntry) {
+			t.Errorf("Change(failed, an entry of an apply) = %v, want ErrInvalidEntry", err)
+		}
+
+		if after := len(entries(t, h)); after != before {
+			t.Errorf("the refused entries of an apply: %d stored, want 0", after-before)
+		}
+
+		mustChange(t, h, f, c)
+
+		req, before = get(t, h), before+1
+	}
 }
 
 func wantFacts(t *testing.T, h Harness, id selfservice.RequestID, want selfservice.AppliedFacts) {

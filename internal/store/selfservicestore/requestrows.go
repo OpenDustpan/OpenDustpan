@@ -557,7 +557,7 @@ func decodeApplied(rec *revisionRecord, rev *selfservice.Revision) error {
 	case rec.Applied != nil && rec.ApplyCause != "":
 		return fmt.Errorf("%w: a record with the facts of an apply and a cause for none", selfservice.ErrInvalid)
 	case rec.Applied != nil:
-		rev.Applied, err = selfservice.NewApplied(selfservice.AppliedFacts(*rec.Applied))
+		rev.Applied, err = selfservice.StoredApplied(selfservice.AppliedFacts(*rec.Applied))
 	case rec.ApplyCause != "":
 		rev.Applied, err = selfservice.NewUnrecorded(rec.ApplyCause)
 	default:

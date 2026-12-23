@@ -2,6 +2,10 @@ package selfservice_test
 
 import (
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -270,6 +274,37 @@ func TestAppliedChanges(t *testing.T) {
 		t.Errorf("CheckAppliedEntry() = %v, want nil", err)
 	}
 
+	forged := func(key string) audit.Entry {
+		out := e
+		out.Changes = append(slices.Clone(e.Changes), audit.Change{
+			Key: key, Old: nil, New: "forged", Layer: "", TakesEffect: "",
+		})
+
+		return out
+	}
+
+	var plain audit.Entry
+
+	for name, bad := range map[string][]audit.Entry{
+		"a forged job":                  {forged("apply-job")},
+		"a forged key with capitals":    {forged("Apply-Job")},
+		"a forged token in another one": {e, forged("apply-token")},
+		"a key that no record has":      {forged("apply-ci")},
+		"no entry with a fact":          {plain},
+	} {
+		if err := selfservice.CheckAppliedEntry(bad, a); !errors.Is(err, audit.ErrInvalidEntry) {
+			t.Errorf("CheckAppliedEntry(%s) = %v, want ErrInvalidEntry", name, err)
+		}
+	}
+
+	if err := selfservice.CheckAppliedEntry([]audit.Entry{e}, nil); !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Errorf("CheckAppliedEntry(facts of no apply) = %v, want ErrInvalidEntry", err)
+	}
+
+	if err := selfservice.CheckAppliedEntry([]audit.Entry{plain, e}, a); err != nil {
+		t.Errorf("CheckAppliedEntry(two entries) = %v, want nil", err)
+	}
+
 	for i := range e.Changes {
 		short := e
 		short.Changes = slices.Delete(slices.Clone(e.Changes), i, i+1)
@@ -286,46 +321,191 @@ func TestAppliedChanges(t *testing.T) {
 	}
 }
 
-// TestAppliedTakesEachSubject proves that no subject of an identity provider
-// keeps a revision in flight: the record and the audit log take each one.
+// TestAppliedTakesEachSubject proves that each subject of an identity provider
+// has one safe form, which the audit log takes in each field, that an ordinary
+// subject stays as it is, and that two subjects never have the same form.
 func TestAppliedTakesEachSubject(t *testing.T) {
 	t.Parallel()
 
-	for name, tc := range map[string]struct{ subject, shown string }{
-		"a line break":        {"alice\nroot", `"alice\nroot"`},
-		"a right-to-left":     {"alice\u202e", `"alice\u202e"`},
-		"a NUL":               {"alice\x00", "alice\uFFFD"},
-		"a text of no UTF-8":  {"alice\xff", "alice\uFFFD"},
-		"many bytes":          {strings.Repeat("a", 5000), strings.Repeat("a", 1024-len(" [cut]")) + " [cut]"},
-		"another script":      {"\u00e9lodie", "\u00e9lodie"},
-		"many hidden letters": {strings.Repeat("\n", 1024), strconv.Quote(strings.Repeat("\n", 1024))},
+	long := strings.Repeat("a", 5000)
+	seen := map[string]string{}
+
+	for _, tc := range []struct{ subject, want string }{
+		{"alice", "alice"},
+		{"\u00e9lodie@example.com", "\u00e9lodie@example.com"},
+		{`a\nb "c"`, `a\nb "c"`},
+		{"\ufffd", "\ufffd"},
+		{strings.Repeat("a", 1024), strings.Repeat("a", 1024)},
+		{"alice\nroot", `"alice\nroot"`},
+		{`"alice\nroot"`, `"\"alice\\nroot\""`},
+		{"alice\u202e", `"alice\u202e"`},
+		{"alice\x00", `"alice\x00"`},
+		{"\xff", `"\xff"`},
+		{"\xfe", `"\xfe"`},
+		{long, `"` + long[:128] + `" sha256:`},
+		{long + "b", `"` + long[:128] + `" sha256:`},
+		{strings.Repeat("\x01", 1024), `"` + strings.Repeat(`\x01`, 128) + `" sha256:`},
 	} {
 		f := writeFacts()
 		f.Subject = tc.subject
 
 		a, err := selfservice.NewApplied(f)
 		if err != nil {
-			t.Errorf("NewApplied(%s) = %v, want nil", name, err)
+			t.Errorf("NewApplied(%q) = %v, want nil", tc.subject, err)
 
 			continue
 		}
 
-		var e audit.Entry
-
-		e.Namespace, e.Subject, e.At = "payments", "server", time.UnixMilli(1)
-		e.Action, e.Object, e.Changes = selfservice.ActionStateApply, "payments/postgres", a.Changes()
-		e.Channel, e.Kind, e.Outcome = audit.ChannelAPI, audit.KindChange, audit.OutcomeSuccess
-
-		if err := e.Validate(); err != nil {
-			t.Errorf("the entry of %s = %v, want nil", name, err)
+		got := a.Facts().Subject
+		if got != tc.want && (!strings.HasSuffix(tc.want, "sha256:") || !strings.HasPrefix(got, tc.want)) {
+			t.Errorf("the safe form of %q = %q, want %q", tc.subject, got, tc.want)
 		}
 
-		if got := a.Changes()[2].New; got != tc.shown {
-			t.Errorf("Changes(%s) subject = %q, want %q", name, got, tc.shown)
+		if other, ok := seen[got]; ok {
+			t.Errorf("%q and %q have the same safe form %q", tc.subject, other, got)
 		}
 
-		if again, err := selfservice.NewApplied(a.Facts()); err != nil || again.Facts() != a.Facts() {
-			t.Errorf("NewApplied(the stored facts of %s) = %v, %v, want the same facts", name, again, err)
+		seen[got] = tc.subject
+
+		checkSubjectUse(t, f, a)
+	}
+}
+
+// checkSubjectUse proves that the audit log, RecordApplied and the store take
+// the safe form of the subject of f.
+func checkSubjectUse(t *testing.T, f selfservice.AppliedFacts, a *selfservice.Applied) {
+	t.Helper()
+
+	if r := selfservice.RecordApplied(selfservice.HomeGit, f); r.Facts() != a.Facts() {
+		t.Errorf("RecordApplied(%q) = %+v, want %+v", f.Subject, r, a)
+	}
+
+	var e audit.Entry
+
+	e.Namespace, e.Subject, e.At = "payments", a.Facts().Subject, time.UnixMilli(1)
+	e.Action, e.Object, e.Changes = selfservice.ActionStateApply, "payments/postgres", a.Changes()
+	e.Channel, e.Kind, e.Outcome = audit.ChannelAPI, audit.KindChange, audit.OutcomeSuccess
+
+	if err := e.Validate(); err != nil {
+		t.Errorf("the entry of %q = %v, want nil", f.Subject, err)
+	}
+
+	if again, err := selfservice.StoredApplied(a.Facts()); err != nil || *again != *a {
+		t.Errorf("StoredApplied(the facts of %q) = %v, %v, want the same facts", f.Subject, again, err)
+	}
+}
+
+// TestStoredAppliedTakesOnlyTheSafeForm proves that a changed row cannot show a
+// subject that looks different from its bytes.
+func TestStoredAppliedTakesOnlyTheSafeForm(t *testing.T) {
+	t.Parallel()
+
+	for _, subject := range []string{"alice\n", "alice\u202e", "\xff", strings.Repeat("a", 1025), ""} {
+		f := writeFacts()
+		f.Subject = subject
+
+		if a, err := selfservice.StoredApplied(f); !errors.Is(err, selfservice.ErrInvalid) || a != nil {
+			t.Errorf("StoredApplied(%q) = %v, %v, want ErrInvalid", subject, a, err)
 		}
 	}
+}
+
+// TestEachCredentialHasAnOrigin reads each kind of credential from the source of
+// the identity package. A new kind fails it until someone decides its origin
+// here. Until then the server records it as an apply that is not recorded.
+func TestEachCredentialHasAnOrigin(t *testing.T) {
+	t.Parallel()
+
+	decided := map[identity.Credential]selfservice.ApplyOrigin{
+		identity.CredentialSession:     selfservice.ApplyOriginUnknown,
+		identity.CredentialAccessToken: selfservice.ApplyOriginUnknown,
+		identity.CredentialJobToken:    selfservice.ApplyOriginJob,
+		identity.CredentialTrustToken:  selfservice.ApplyOriginWorkload,
+		// No request has the credential of the server.
+		identity.CredentialServer: selfservice.ApplyOriginNotRecorded,
+	}
+
+	found := credentialsOfTheCode(t)
+	if len(found) != len(decided) {
+		t.Errorf("the code has the credentials %v, and %d have a decided origin", found, len(decided))
+	}
+
+	for _, c := range found {
+		want, ok := decided[c]
+		if !ok {
+			t.Errorf("the credential %q has no decided origin", c)
+
+			continue
+		}
+
+		f := writeFacts()
+		if f.Credential = c; c == identity.CredentialJobToken {
+			f.Job = "job-1"
+		}
+
+		if got := selfservice.RecordApplied(selfservice.HomeGit, f).Origin(); got != want {
+			t.Errorf("the origin of the credential %q = %s, want %s", c, got, want)
+		}
+	}
+}
+
+// credentialsOfTheCode returns each constant of the type identity.Credential.
+func credentialsOfTheCode(t *testing.T) []identity.Credential {
+	t.Helper()
+
+	files, err := filepath.Glob("../../pkg/identity/*.go")
+	if err != nil {
+		t.Fatalf("list the identity package: %v", err)
+	}
+
+	var out []identity.Credential
+
+	for _, name := range files {
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+
+		for _, decl := range file.Decls {
+			if gen, ok := decl.(*ast.GenDecl); ok {
+				for _, spec := range gen.Specs {
+					out = append(out, credentialsOf(t, spec)...)
+				}
+			}
+		}
+	}
+
+	return out
+}
+
+// credentialsOf returns the values that spec declares with the type Credential.
+func credentialsOf(t *testing.T, spec ast.Spec) []identity.Credential {
+	t.Helper()
+
+	values, ok := spec.(*ast.ValueSpec)
+	if !ok {
+		return nil
+	}
+
+	if kind, ok := values.Type.(*ast.Ident); !ok || kind.Name != "Credential" {
+		return nil
+	}
+
+	var out []identity.Credential
+
+	for _, v := range values.Values {
+		lit, ok := v.(*ast.BasicLit)
+		if !ok {
+			t.Fatalf("the credential %v is not a literal", values.Names)
+		}
+
+		text, err := strconv.Unquote(lit.Value)
+		if err != nil {
+			t.Fatalf("read %s: %v", lit.Value, err)
+		}
+
+		out = append(out, identity.Credential(text))
+	}
+
+	return out
 }
