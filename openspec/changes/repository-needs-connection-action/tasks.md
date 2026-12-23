@@ -8,4 +8,4 @@
 
 ## 2. Decision
 
-- [ ] 2.1 The owner answers the two open questions of the proposal. Change the rule if the answer is not option A, and archive the change.
+- [ ] 2.1 The owner answers the two open questions of the proposal. Change the rule where an answer is not the option that this change builds, and archive the change.
