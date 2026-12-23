@@ -298,7 +298,11 @@ A group has `id` (with the prefix `grp-`), `name`, `description`, `source`,
 installation or on a principal of the installation through its own grants. A
 sensitive action manages the installation or its access: each operator
 action, each administration action and each delegation action, except the
-read-only server actions: each `server:read-*` action. A grant inside one
+read-only server actions: each `server:read-*` action. An action that gives
+access inside namespaces also makes the group protected when the group holds
+it on the installation, because it then covers every namespace. The
+[table below](#actions-that-give-access-in-every-namespace) lists these
+actions. A grant inside one
 namespace, and a grant that a member holds as a person, do not make the
 group protected. A disabled principal of the installation counts: the group
 holds a grant on a principal of the installation, and the server can enable
@@ -312,7 +316,7 @@ can see why the group is protected:
 | Field | Value |
 | --- | --- |
 | `grantID` | The ID of the grant. Revoke it with `DELETE /api/server/grants/{id}`. |
-| `action` | The sensitive action that the grant gives. |
+| `action` | The action that the grant gives and that makes the group protected. |
 | `object` | The object of the action: `@server` for the installation, or a principal of the installation. |
 | `actAs` | The IDs of the service principals that the group acts as to reach the holder of the grant, in order. It is empty when the group holds the grant itself. |
 
@@ -373,6 +377,21 @@ Each `server:read-*` action is not in the table:
 `server:read-audit`, `server:read-settings`, `server:read-instances`,
 `server:read-git-host` and `server:read-first-administrator`. A read-only action cannot raise a privilege, so a
 group that holds one is not protected.
+
+<a id="actions-that-give-access-in-every-namespace"></a>
+These actions make a group protected only when the group holds them on the
+installation. An example is the role `namespace-admin` with a grant on the
+installation. A grant of the same role on one namespace does not make the
+group protected.
+
+| Action | What it gives in every namespace |
+| --- | --- |
+| `namespace:manage-access` | Grants roles on a namespace. |
+| `collection:manage-access` | Grants roles on a collection. |
+| `unit:manage-access` | Grants roles on a stack or a workspace. |
+| `namespace:manage-principals` | Creates service principals of a namespace. |
+| `namespace:manage-principal-tokens` | Makes the tokens of the service principals of a namespace. |
+| `namespace:manage-trust-rules` | Writes the trust rules that let a workload act as a service principal. |
 
 The server shows the `protected` flag on the group list and the group read.
 The membership function of the server refuses an add by the identity provider
