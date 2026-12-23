@@ -531,6 +531,11 @@ func WithLogger(l *slog.Logger) Option {
 
 // WithListenAddr sets the address Run listens on. Defaults to ":8080".
 // It is ignored when WithListener is set: the passed listener wins.
+//
+// Run binds this address after the start steps. When the address is in use, Run
+// fails, but the record of the installation already has the audit signing key
+// and the admin tokens of this start. To bind before the start steps, pass a
+// listener with WithListener.
 func WithListenAddr(addr string) Option {
 	return func(o *settings) { o.listenAddr = addr }
 }
