@@ -68,11 +68,13 @@ The owner approved the dependency and the logging rules personally.
    decision 16). A log line or an audit entry shows a sensitive setting only
    as `set` or `not set`, with its source. It never shows the value or a part
    of it, and never a hash of it. For every other setting, each process shows
-   the value only when it checked the value. A setting that it did not check
-   shows as `set`, with its source: a secret in the wrong place then shows
-   nowhere. A setting that accepts every text has a declaration that says so,
-   with the reason, and that declaration counts as its check. A setting that
-   no component of the process reads does not count as checked.
+   the value only when it checked the value. A value that fails its check, or
+   that has no check, shows as `set`, with its source. A check of the form
+   cannot see a secret that fits the form. A setting that accepts every text
+   has a declaration that says so, with the reason, and that declaration counts
+   as its check. A setting that accepts a value of a form that it does not know
+   shows such a value as `set`. A setting that no component of the process
+   reads does not count as checked.
 7. **A log of the configuration at start.** After it reads every layer, the
    server writes one INFO line for each declared setting, with the key, the
    effective value and the layer it came from (`flag`, `env`, `file`,
@@ -131,8 +133,8 @@ behavior across instances, and the settings that a restore keeps.
 
 ## Changelog
 
-- 2026-12-23, amendment, with the word of the project lead of 2026-12-23. The
-  owner did not approve it yet:
+- 2026-12-23, amendment. The project lead decided it on 2026-12-23. The owner
+  did not approve it yet:
   - Decision 6 gets the rule for a value that the process did not check.
     Before, the decision hid only a sensitive setting. Decisions 7, 9 and 10
     use decision 6, so the rule applies to the start log, to the log and the
