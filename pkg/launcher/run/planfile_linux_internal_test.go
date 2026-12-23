@@ -152,19 +152,19 @@ func TestPlanFileRefusesALinkedCheckout(t *testing.T) {
 	t.Parallel()
 
 	target, link := t.TempDir(), filepath.Join(t.TempDir(), "checkout")
-	if err := errors.Join(
-		os.WriteFile(filepath.Join(target, "secret"), nil, 0o600), os.Symlink(target, link),
-	); err != nil {
+
+	err := errors.Join(os.WriteFile(filepath.Join(target, "secret"), nil, 0o600), os.Symlink(target, link))
+	if err != nil {
 		t.Fatalf("make the entries: %v", err)
 	}
 
 	for operation, path := range map[string]string{"open": "secret", "create": "new"} {
-		if _, err := planFileInProcess(link, path, operation); !errors.Is(err, ErrPlanFile) {
+		if _, err = planFileInProcess(link, path, operation); !errors.Is(err, ErrPlanFile) {
 			t.Errorf("%s = %v, want ErrPlanFile", operation, err)
 		}
 	}
 
-	if _, err := os.Lstat(filepath.Join(target, "new")); err == nil {
+	if _, err = os.Lstat(filepath.Join(target, "new")); err == nil {
 		t.Error("the launcher made a file through the link")
 	}
 }
