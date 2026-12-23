@@ -1801,7 +1801,7 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 		return err
 	}
 
-	if next.State != cur.State {
+	if next.State != cur.State || c.Event == job.EventMerged {
 		next.StateChangedAt = now
 	}
 

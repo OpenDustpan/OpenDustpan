@@ -61,6 +61,7 @@ func reconcileCases() []suiteCase {
 		{"the reconcile fails a queued job whose plan phase stored no plan, and never replans it", testReconcileNoPlan},
 		{"the reconcile fails a queued job whose unit is gone", testReconcileUnitGone},
 		{"the reconcile expires the jobs past their queue, dispatch and state timeouts", testReconcileExpires},
+		{"the reconcile reads the review request of a job before it expires", testReconcileReviewed},
 		{"the reconcile expires nothing before a timeout", testReconcileNotYet},
 		{"the reconcile ends the orphans and no other job", testReconcileOrphans},
 		{"a second run of the reconcile changes nothing", testReconcileTwice},
@@ -91,7 +92,22 @@ func reconcilerWithGuard(
 ) *job.Reconciler {
 	t.Helper()
 
-	r, err := job.NewReconciler(job.ReconcilerConfig{
+	r, err := job.NewReconciler(reconcilerConfigOf(t, h, jobs, ahead, g))
+	if err != nil {
+		t.Fatalf("NewReconciler = %v", err)
+	}
+
+	return r
+}
+
+// reconcilerConfigOf is the configuration of reconcilerWithGuard.
+func reconcilerConfigOf(
+	t *testing.T, h Harness, jobs job.Store, ahead time.Duration, g freshstep.Guard,
+) job.ReconcilerConfig {
+	t.Helper()
+
+	return job.ReconcilerConfig{
+		Reviews: nil,
 		Recheck: func(context.Context, *job.Job) (job.Decision, error) {
 			return job.Decision{Allow: true, Reason: "", PolicyVersion: "", Gates: nil}, nil
 		},
@@ -108,12 +124,7 @@ func reconcilerWithGuard(
 		Batch:           0,
 		Now:             func() time.Time { return time.Now().Add(ahead) },
 		Log:             nil,
-	})
-	if err != nil {
-		t.Fatalf("NewReconciler = %v", err)
 	}
-
-	return r
 }
 
 // runReconcile runs one reconcile of h and fails t on an error.
@@ -711,6 +722,95 @@ func newExpiryFixture(t *testing.T, h Harness, f fixture) expiryFixture {
 	}
 }
 
+// reviewOf is a job.ReviewReader with one answer.
+type reviewOf struct {
+	got job.ReviewResult
+	err error
+}
+
+func (r reviewOf) ReadReview(context.Context, *job.Job) (job.ReviewResult, error) {
+	return r.got, r.err
+}
+
+// reviewedCase is a job past its timeout with a review request in one state. unit is
+// the number of its unit.
+type reviewedCase struct {
+	reader reviewOf
+	want   job.State
+	reason string
+	unit   int
+}
+
+func (tc *reviewedCase) run(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	unit, err := h.Domain.CreateUnit(t.Context(), f.fence, "opentofu", unitName(tc.unit))
+	if err != nil {
+		t.Fatalf("CreateUnit = %v", err)
+	}
+
+	j := deliver(t, h, f, unit, job.DeliveryReviewRequest)
+
+	cfg := reconcilerConfigOf(t, h, h.Jobs, job.DefaultStateTimeout+time.Hour, freshstep.Guard{})
+	cfg.Reviews = tc.reader
+
+	r, err := job.NewReconciler(cfg)
+	if err != nil {
+		t.Fatalf("NewReconciler = %v", err)
+	}
+
+	if _, err = r.Reconcile(t.Context()); err != nil {
+		t.Fatalf("case %d: Reconcile = %v", tc.unit, err)
+	}
+
+	got := jobOf(t, h, j.ID)
+	if got.State != tc.want || !strings.Contains(got.Reason, tc.reason) {
+		t.Errorf("case %d: job = %s, %q; want %s with %q", tc.unit, got.State, got.Reason, tc.want, tc.reason)
+	}
+
+	if tc.want == job.StateAwaitingState {
+		if !got.Delivery.MergedAt.Equal(tc.reader.got.MergedAt) || !got.StateChangedAt.After(j.StateChangedAt) {
+			t.Errorf("case %d: merged at %s, timeout from %s; want %s and a later time than %s", tc.unit,
+				got.Delivery.MergedAt, got.StateChangedAt, tc.reader.got.MergedAt, j.StateChangedAt)
+		}
+	}
+}
+
+// testReconcileReviewed expires jobs whose review request a person merged or closed
+// with no event. A merge keeps the job and starts its timeout again.
+func testReconcileReviewed(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	merged := time.Now().UTC().Truncate(time.Millisecond)
+
+	tests := []reviewedCase{
+		{reviewOf{job.ReviewResult{State: job.ReviewMerged, MergedAt: merged}, nil}, job.StateAwaitingState, "", 0},
+		{
+			reviewOf{job.ReviewResult{State: job.ReviewClosed, MergedAt: time.Time{}}, nil},
+			job.StateRejected,
+			job.ReasonReviewClosed, 0,
+		},
+		{
+			reviewOf{job.ReviewResult{State: job.ReviewMismatched, MergedAt: time.Time{}}, nil},
+			job.StateRejected,
+			job.ReasonReviewMismatched, 0,
+		},
+		{
+			reviewOf{job.ReviewResult{State: job.ReviewOpen, MergedAt: time.Time{}}, nil},
+			job.StateExpired,
+			"more than",
+			0,
+		},
+		{reviewOf{job.ReviewResult{State: "", MergedAt: time.Time{}}, errReviewRead}, job.StateExpired, "more than", 0},
+	}
+
+	for i := range tests {
+		tests[i].unit = i
+		tests[i].run(t, h, f)
+	}
+}
+
 func testReconcileExpires(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -905,6 +1005,7 @@ type failingOrphans struct {
 }
 
 var (
+	errReviewRead = errors.New("the Git host does not answer")
 	errOrphanRead = errors.New("the read of the orphans failed")
 	errNoDenier   = errors.New("the job store records no denied change")
 )
@@ -1104,6 +1205,7 @@ func testQueuedDefaults(t *testing.T, h Harness) {
 	var d job.Decision
 	readErr := context.Canceled
 	cfg := job.ReconcilerConfig{
+		Reviews:         nil,
 		Store:           h.Jobs,
 		QueueTimeout:    0,
 		DispatchTimeout: 0,

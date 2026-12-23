@@ -1,6 +1,7 @@
 package job_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -235,5 +236,184 @@ func TestServiceActionsCancelNeedsTheFence(t *testing.T) {
 	_, err := r.svc.Cancel(t.Context(), actorOf("carol"), approveID, "")
 	if !errors.Is(err, errDriver) || len(r.store.applies) != 0 {
 		t.Fatalf("Cancel = %v with %d changes, want the fence error and no change", err, len(r.store.applies))
+	}
+}
+
+// reviewReader is the Git host of a cancel.
+type reviewReader struct {
+	got   job.ReviewResult
+	err   error
+	calls int
+}
+
+func (r *reviewReader) ReadReview(ctx context.Context, _ *job.Job) (job.ReviewResult, error) {
+	r.calls++
+
+	if _, ok := ctx.Deadline(); !ok {
+		return job.ReviewResult{}, errDriver
+	}
+
+	return r.got, r.err
+}
+
+// reviewCancel is a cancel of a job, and what it stores.
+type reviewCancel struct {
+	name    string
+	reader  reviewReader
+	waits   bool
+	want    job.Event
+	reason  string
+	err     error
+	outcome audit.Outcome
+}
+
+func (tc *reviewCancel) run(t *testing.T) {
+	t.Helper()
+
+	r := newRig(t, func(cfg *job.ServiceConfig, r *rig) {
+		cfg.Reviews = &tc.reader
+
+		for _, action := range []identity.Action{job.ActionJobRead, job.ActionJobCancel} {
+			r.authz.allow[string(action)+" "+r.unit.String()] = true
+		}
+	})
+	r.seed(func(j *job.Job) {
+		j.State = job.StateDispatched
+		if tc.waits {
+			j.State, j.Delivery = job.StateAwaitingState, delivery(job.DeliveryReviewRequest, time.Time{})
+		}
+	})
+
+	_, err := r.svc.Cancel(t.Context(), actorOf("carol"), approveID, "wrong unit")
+	if !errors.Is(err, tc.err) || len(r.store.applies) != 1 || (tc.reader.calls == 1) != tc.waits {
+		t.Fatalf("Cancel = %v with %d changes and %d reads; want %v and one change", err, len(r.store.applies),
+			tc.reader.calls, tc.err)
+	}
+
+	tc.check(t, r)
+}
+
+func (tc *reviewCancel) check(t *testing.T, r *rig) {
+	t.Helper()
+
+	got := r.store.applies[0]
+	if got.Event != tc.want || got.Reason != tc.reason ||
+		got.MergedAt.IsZero() != (tc.want != job.EventMerged) {
+		t.Errorf("change = %s, reason %q, merged at %s; want %s, %q", got.Event, got.Reason,
+			got.MergedAt, tc.want, tc.reason)
+	}
+
+	e := r.store.applyEntries[0][0]
+	if e.Outcome != tc.outcome || e.Reason != "wrong unit" || e.Changes[1].New != string(tc.want) {
+		t.Errorf(
+			"audit entry = %s, %q, %+v; want %s with the reason of the caller",
+			e.Outcome,
+			e.Reason,
+			e.Changes,
+			tc.outcome,
+		)
+	}
+}
+
+// TestServiceActionsCancelReadsTheReview cancels a job that waits for its review
+// request. What a person did with the review request comes first, and a Git host that
+// does not answer does not stop the cancel.
+func TestServiceActionsCancelReadsTheReview(t *testing.T) {
+	t.Parallel()
+
+	at := time.Unix(100, 0).UTC()
+	result := func(s job.ReviewState, at time.Time) job.ReviewResult {
+		return job.ReviewResult{State: s, MergedAt: at}
+	}
+
+	tests := []reviewCancel{
+		{
+			"open",
+			reviewReader{got: result(job.ReviewOpen, time.Time{}), err: nil, calls: 0},
+			true,
+			job.EventCancel,
+			"wrong unit",
+			nil,
+			audit.OutcomeSuccess,
+		},
+		{
+			"merged",
+			reviewReader{got: result(job.ReviewMerged, at), err: nil, calls: 0},
+			true,
+			job.EventMerged,
+			"",
+			job.ErrDelivered,
+			audit.OutcomeDenied,
+		},
+		{
+			"closed",
+			reviewReader{got: result(job.ReviewClosed, time.Time{}), err: nil, calls: 0},
+			true,
+			job.EventRejected,
+			job.ReasonReviewClosed,
+			nil,
+			audit.OutcomeSuccess,
+		},
+		{
+			"mismatched",
+			reviewReader{got: result(job.ReviewMismatched, time.Time{}), err: nil, calls: 0},
+			true,
+			job.EventRejected,
+			job.ReasonReviewMismatched,
+			nil,
+			audit.OutcomeSuccess,
+		},
+		{
+			"no answer",
+			reviewReader{got: result("", time.Time{}), err: errDriver, calls: 0},
+			true,
+			job.EventCancel,
+			"wrong unit",
+			nil,
+			audit.OutcomeSuccess,
+		},
+		{
+			"a merge with no time",
+			reviewReader{got: result(job.ReviewMerged, time.Time{}), err: nil, calls: 0},
+			true,
+			job.EventCancel,
+			"wrong unit",
+			nil,
+			audit.OutcomeSuccess,
+		},
+		{
+			"a close with a merge time",
+			reviewReader{got: result(job.ReviewClosed, at), err: nil, calls: 0},
+			true,
+			job.EventCancel,
+			"wrong unit",
+			nil,
+			audit.OutcomeSuccess,
+		},
+		{
+			"an unknown state",
+			reviewReader{got: result("lost", time.Time{}), err: nil, calls: 0},
+			true,
+			job.EventCancel,
+			"wrong unit",
+			nil,
+			audit.OutcomeSuccess,
+		},
+		{
+			"no review request yet",
+			reviewReader{got: result(job.ReviewMerged, at), err: nil, calls: 0},
+			false,
+			job.EventCancel,
+			"wrong unit",
+			nil,
+			audit.OutcomeSuccess,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.run(t)
+		})
 	}
 }

@@ -1062,6 +1062,7 @@ func newRedactService(t *testing.T, f *fixture, unit identity.Object) *redactSer
 	executors := []job.Executor{redactExecutor{Executor: nil}}
 
 	svc, err := job.NewService(job.ServiceConfig{
+		Reviews:      nil,
 		Store:        &redactJobStore{Store: nil, j: j},
 		Units:        ports,
 		Planner:      ports,

@@ -84,6 +84,8 @@ type ReconcilerConfig struct {
 	// records auth none. Make it with NewFreshGuard. The zero value requires
 	// the step: fail closed.
 	FreshGuard freshstep.Guard
+	// Reviews reads the review request of a job before it expires. Nil reads none.
+	Reviews ReviewReader
 	// Batch is the number of jobs that one query reads. Zero takes
 	// DefaultReconcileBatch.
 	Batch int
@@ -371,6 +373,13 @@ func (run *reconcileRun) expire(ctx context.Context) error {
 // expireJob expires j, which has been in the state of lim for longer than its
 // timeout.
 func (run *reconcileRun) expireJob(ctx context.Context, j *Job, lim expiry) error {
+	if j.WaitsForReview() {
+		ended, err := run.expireReviewed(ctx, j)
+		if err != nil || ended {
+			return err
+		}
+	}
+
 	reason := j.withPush(fmt.Sprintf("the job stayed %s for more than %s", lim.state, lim.timeout))
 
 	changed, err := run.apply(ctx, j, &Change{
@@ -387,6 +396,30 @@ func (run *reconcileRun) expireJob(ctx context.Context, j *Job, lim expiry) erro
 	}
 
 	return nil
+}
+
+// expireReviewed applies what a person did with the review request of j, and reports
+// whether j needs no expiry now. The authorizer decides before the read, so a
+// revoked grant stops the call to the Git host too.
+func (run *reconcileRun) expireReviewed(ctx context.Context, j *Job) (bool, error) {
+	ok, err := run.allowed(ctx, j)
+	if err != nil || !ok {
+		return true, err
+	}
+
+	c, found := reviewFirst(ctx, run.r.cfg.Reviews, run.r.cfg.Log, j)
+	if !found {
+		return false, nil
+	}
+
+	why := c.Reason
+	if c.Event == EventMerged {
+		why = "a person merged the review request"
+	}
+
+	_, err = run.apply(ctx, j, &c, identity.ActionJobReconcile, why)
+
+	return true, err
 }
 
 // dispatchQueued tries each queued job once. A job whose gate is not open goes

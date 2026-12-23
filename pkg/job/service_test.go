@@ -589,7 +589,8 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 	}
 
 	cfg := job.ServiceConfig{
-		Store: r.store, Units: svcUnits{unit: unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
+		Reviews: nil,
+		Store:   r.store, Units: svcUnits{unit: unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
 		RefProtected: r.refProtected,
 		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
 		Decider:      r.decider,
@@ -1225,7 +1226,8 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 	t.Helper()
 
 	cfg := job.ServiceConfig{
-		Store: r.store, Units: svcUnits{unit: r.unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
+		Reviews: nil,
+		Store:   r.store, Units: svcUnits{unit: r.unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
 		RefProtected: r.refProtected,
 		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
 		Decider:      r.decider,
@@ -1941,6 +1943,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 
 	full := func(r *rig) job.ServiceConfig {
 		return job.ServiceConfig{
+			Reviews: nil,
 			Store:   r.store,
 			Units:   svcUnits{unit: r.unit, err: nil, other: nil, byID: nil},
 			Planner: r.planner,

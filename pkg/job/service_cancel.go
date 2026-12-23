@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // The keys of the changes of a cancel entry.
@@ -26,6 +27,9 @@ const (
 //     job:cancel on the unit of the job (a denial, or a failure of the
 //     authorizer, is a *DeniedError).
 //  3. The state: CheckCancel gives ErrFinished and ErrDelivered.
+//  4. The review request, for a job that waits for one. A merge is recorded and
+//     gives ErrDelivered. A close, or a merge that is not the one of the job, ends
+//     the job as rejected.
 //
 // A job that is canceling already changes nothing: the call returns the job and
 // writes no entry. Any other job gets EventCancel, which the store applies in
@@ -66,6 +70,11 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 		return Job{}, fmt.Errorf("fence of %s: %w", j.Spec.Unit.Namespace(), err)
 	}
 
+	// A merge puts the change in git for good, so the cancel must not hide it.
+	if seen, found := reviewFirst(ctx, s.reviews, s.log, &j); found {
+		return s.reviewed(ctx, &j, &seen, fence, s.cancelEntry(&j, a, seen.Event, reason))
+	}
+
 	// The cancel of a phase that waits for its next claim ends the job here, with
 	// no executor that can tell of the push. The audit entry keeps the reason of
 	// the caller.
@@ -80,9 +89,31 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 		End: nil,
 	}
 
-	stored, err := s.store.Apply(ctx, c, fence, []audit.Entry{s.cancelEntry(&j, a, reason)})
+	stored, err := s.store.Apply(ctx, c, fence, []audit.Entry{s.cancelEntry(&j, a, EventCancel, reason)})
 	if err != nil {
 		return Job{}, fmt.Errorf("cancel job: %w", err)
+	}
+
+	return stored, nil
+}
+
+// reviewed applies the change c that a cancel found on the review request of j. The
+// caller gets ErrDelivered after a merge. Else the job ended as rejected, and the
+// caller gets it. entry is the audit entry of the cancel, with the event of c.
+func (s *service) reviewed(
+	ctx context.Context, j *Job, c *Change, fence namespace.Fence, entry audit.Entry,
+) (Job, error) {
+	if c.Event == EventMerged {
+		entry.Outcome = audit.OutcomeDenied
+	}
+
+	stored, err := s.store.Apply(ctx, *c, fence, []audit.Entry{entry})
+	if err != nil {
+		return Job{}, fmt.Errorf("cancel job: %w", err)
+	}
+
+	if c.Event == EventMerged {
+		return Job{}, fmt.Errorf("%w: job %s", ErrDelivered, j.ID)
 	}
 
 	return stored, nil
@@ -132,7 +163,7 @@ func (s *service) cancelDamaged(ctx context.Context, a Actor, id ID, reason stri
 	// old value of the audit entry.
 	j.ID, j.Spec.Unit, j.State = id, unit, row.State
 
-	entry := s.cancelEntry(&j, a, reason)
+	entry := s.cancelEntry(&j, a, EventCancel, reason)
 	entry.Changes = append(entry.Changes, audit.Change{
 		Key: "damaged", Old: nil, New: row.Reason, Layer: "", TakesEffect: "",
 	})
@@ -208,15 +239,15 @@ func (s *service) authorizedBy(
 	}
 }
 
-// cancelEntry returns the audit entry of a cancel: who, on which unit, the job,
+// cancelEntry returns the audit entry of a cancel that applies the event ev: who, on which unit, the job,
 // the state that the cancel found (the old value of the event), and the agent when there is one. The reason
 // is the reason of the entry.
-func (s *service) cancelEntry(j *Job, a Actor, reason string) audit.Entry {
+func (s *service) cancelEntry(j *Job, a Actor, ev Event, reason string) audit.Entry {
 	was := string(j.State)
 
 	changes := []audit.Change{
 		{Key: changeKeyJob, Old: nil, New: string(j.ID), Layer: "", TakesEffect: ""},
-		{Key: "event", Old: &was, New: string(EventCancel), Layer: "", TakesEffect: ""},
+		{Key: "event", Old: &was, New: string(ev), Layer: "", TakesEffect: ""},
 		{Key: changeKeyOperation, Old: nil, New: string(j.Spec.Operation), Layer: "", TakesEffect: ""},
 	}
 

@@ -91,7 +91,8 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		Fences:     jobFences{namespaces: svc.namespaces}, Denials: denials,
 		RefProtected: nil,
 		Freezes:      freezes, Switches: nil, Now: cfg.now, NewID: nil,
-		Log: log, Approvers: &approvers, MaxPlanAge: 0, Groups: readers.Groups, Principals: readers.Principals,
+		Reviews: nil,
+		Log:     log, Approvers: &approvers, MaxPlanAge: 0, Groups: readers.Groups, Principals: readers.Principals,
 		Owners: owners.Owners, GroupNames: owners.GroupNames,
 		// The store of job logs: setJobArtifacts sets it.
 		Artifacts: nil,
@@ -99,9 +100,7 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		FreshGuard: freshGuard,
 	}
 
-	setJobRefProtected(&svcCfg, cfg)
-
-	if err := setJobArtifacts(&svcCfg, svc, cfg); err != nil {
+	if err := setJobPorts(&svcCfg, svc, cfg); err != nil {
 		return nil, err
 	}
 
@@ -131,6 +130,20 @@ func newJobExecutors(svc services, cfg *settings) (editPlanner, []job.Executor, 
 	}
 
 	return planner, executors, nil
+}
+
+// setJobPorts sets the ports of the job service that a server can lack.
+func setJobPorts(c *job.ServiceConfig, svc services, cfg *settings) error {
+	setJobRefProtected(c, cfg)
+
+	reviews, err := reviewReaderOf(svc, cfg)
+	if err != nil {
+		return err
+	}
+
+	c.Reviews = reviews
+
+	return setJobArtifacts(c, svc, cfg)
 }
 
 // setJobRefProtected gives the service the source filters of the namespace,
@@ -285,7 +298,13 @@ func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
 	if err != nil {
 		return nil, err
 	}
+	reviews, err := reviewReaderOf(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
+
 	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Reviews:         reviews,
 		Recheck:         recheck,
 		Store:           cfg.jobStore,
 		Principal:       principal.Housekeeping(purpose),
