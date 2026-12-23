@@ -9,6 +9,12 @@ import (
 // No subject of a principal can hold it.
 const providerSeparator = "\n"
 
+// staticEmpty is the text of an empty static value. The empty value is the
+// default of the setting: the password sign-in is on while the installation has
+// no identity provider. It wins over a stored value, so it is not the same as no
+// static value.
+const staticEmpty = "default"
+
 // Facts are the values of the configuration of the server that decide who can
 // sign in, and that the database does not hold: the IDs of the identity
 // providers of the configuration, and the value of localuser.SettingEnabled in
@@ -34,7 +40,11 @@ func NewFacts(providers []string, static *string) Facts {
 			strings.Join(slices.Sorted(slices.Values(providers)), providerSeparator) + providerSeparator
 	}
 
-	if static != nil {
+	switch {
+	case static == nil:
+	case *static == "":
+		f.static = staticEmpty
+	default:
 		f.static = *static
 	}
 
@@ -47,5 +57,6 @@ func NewFacts(providers []string, static *string) Facts {
 func (f Facts) ConfiguredProviders() string { return f.providers }
 
 // StaticPasswordSignIn returns the static value of localuser.SettingEnabled, or
-// "" when the static layer does not set it.
+// "" when the static layer does not set it. An empty static value gives a text
+// that is not "false".
 func (f Facts) StaticPasswordSignIn() string { return f.static }

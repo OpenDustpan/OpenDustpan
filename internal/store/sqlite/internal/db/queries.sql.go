@@ -2429,7 +2429,7 @@ SELECT
     )
     AND (
       (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
-        AND (p.break_glass = 1 OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)))
+        AND (p.break_glass = 1 OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.demo = 0)))
       OR (NOT (p.break_glass = 1) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND lu.demo = 0)
         AND CAST(?2 AS TEXT) = ''
         AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled = 1)

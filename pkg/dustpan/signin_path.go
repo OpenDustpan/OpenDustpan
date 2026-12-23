@@ -54,6 +54,9 @@ type signInFactsSetter interface {
 func setSignInFacts(cfg *settings) {
 	s, ok := cfg.namespaceStore.(signInFactsSetter)
 	if !ok {
+		cfg.logger.Warn("the store does not take the identity providers of the configuration, so its count of the " +
+			"site administrators that can sign in can be wrong: add the method SetSignInFacts to the store")
+
 		return
 	}
 

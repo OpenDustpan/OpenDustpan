@@ -226,6 +226,15 @@ func lastingLocalCases() []lastingCase {
 			seed: seeds(password, seedExec(`UPDATE local_users SET demo = (1 = 1) WHERE id = 'lus-other'`)),
 		},
 		{
+			name: "the demo user with a passkey", refused: true,
+			seed: seeds(password, seedPasskey, seedPasswordSignIn("false"),
+				seedExec(`UPDATE local_users SET demo = (1 = 1) WHERE id = 'lus-other'`)),
+		},
+		{
+			name: "a local user with a password and an empty static value over a stored false", refused: false,
+			seed: seeds(password, seedEmptyStaticValue, seedPasswordSignIn("false")),
+		},
+		{
 			name: "a local user with no password and no passkey", refused: true,
 			seed: seeds(seedOther("local:other", false), seedLocalUser("")),
 		},
@@ -289,7 +298,9 @@ type lastingWrite struct {
 }
 
 // lastingWrites returns each write that takes a site administrator in the
-// store, but for the writes of a break-glass account, which need a notice.
+// store, but for the writes of a break-glass account. The floor of the working
+// break-glass accounts refuses those first: two accounts that work must stay,
+// and each of them counts as a site administrator who can sign in.
 func lastingWrites() []lastingWrite {
 	const group = "grp-keepers"
 
@@ -442,6 +453,15 @@ func seedFacts(static string, providers ...string) func(*testing.T, LastingAdmin
 
 		h.SetFacts(signinpath.NewFacts(providers, &static))
 	}
+}
+
+// seedEmptyStaticValue gives the store an empty static value of the password
+// sign-in.
+func seedEmptyStaticValue(t *testing.T, h LastingAdministratorHarness) {
+	t.Helper()
+
+	empty := ""
+	h.SetFacts(signinpath.NewFacts(nil, &empty))
 }
 
 // seedGrant stores the grant grt-second with no end.

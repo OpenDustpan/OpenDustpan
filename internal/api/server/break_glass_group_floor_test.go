@@ -14,6 +14,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -96,6 +97,32 @@ func (f accessFixture) seedFloorGroup(t *testing.T, subjects ...string) {
 	}
 }
 
+// seedAdministratorWithProvider stores a site administrator who can sign in
+// through an identity provider of the configuration. So the floor of the
+// break-glass accounts refuses a write, and not the guard of the last site
+// administrator.
+func (f accessFixture) seedAdministratorWithProvider(t *testing.T) {
+	t.Helper()
+
+	at := f.sessions.Now()
+	prn := principal.Principal{
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{},
+		ID: "prn-keeper", Subject: "corp:keeper", DisplayName: "", Kind: principal.KindPerson,
+		Source: principal.SourceOIDC, Namespace: "", GroupCount: 0, BreakGlass: false,
+	}
+
+	if err := f.store.CreatePrincipal(
+		t.Context(),
+		prn,
+		storetest.ServerChange(at, "principal:prn-keeper"),
+	); err != nil {
+		t.Fatalf("seed the administrator with a provider: %v", err)
+	}
+
+	f.grant(t, "keeper", access.RoleSiteAdministrator, identity.ServerObject())
+	f.store.SetSignInFacts(signinpath.NewFacts([]string{"corp"}, nil))
+}
+
 // wantOneGroupRefusal fails the test unless the scope holds exactly one
 // denied entry of the group management on object, with the reason
 // principal.no-working-break-glass.
@@ -175,6 +202,7 @@ func TestBreakGlassFloorGroupWrites(t *testing.T) {
 
 		f := newAccessFixture(t)
 		f.seed(t, "boss", access.RoleSiteAdministrator, identity.ServerObject())
+		f.seedAdministratorWithProvider(t)
 		f.seedFloorGroup(t, "bg-a", "bg-b")
 
 		var answer errorAnswer
@@ -525,6 +553,7 @@ func TestBreakGlassFloorGroupAuditFailure(t *testing.T) {
 				beforeTokenWrite: nil,
 			})
 			f.seed(t, "boss", access.RoleSiteAdministrator, identity.ServerObject())
+			f.seedAdministratorWithProvider(t)
 			f.seedFloorGroup(t, "bg-a", "bg-b")
 
 			// The console session writes its own audit entry, so it starts

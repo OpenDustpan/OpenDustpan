@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -238,6 +239,24 @@ func TestSetSignInFacts(t *testing.T) {
 
 	if want := signinpath.NewFacts([]string{"corp", "ldap"}, &off); store.facts != want {
 		t.Fatalf("facts with a static value = %+v, want %+v", store.facts, want)
+	}
+}
+
+// TestSetSignInFactsWarnsAboutAnotherStore writes a warning for a store that
+// takes no facts.
+func TestSetSignInFactsWarnsAboutAnotherStore(t *testing.T) {
+	t.Parallel()
+
+	var logs bytes.Buffer
+
+	cfg := defaultSettings()
+	cfg.namespaceStore = struct{ namespace.Store }{Store: nil}
+	cfg.logger = slog.New(slog.NewTextHandler(&logs, nil))
+
+	setSignInFacts(cfg)
+
+	if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "SetSignInFacts") {
+		t.Fatalf("log = %q, want one warning that names the method", got)
 	}
 }
 

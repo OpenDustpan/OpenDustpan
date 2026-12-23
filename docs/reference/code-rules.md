@@ -164,6 +164,7 @@ suffix" for each reason that gets this text.
     sign-in is on and the installation has no identity provider. Beside an
     identity provider, the server refuses each password sign-in. The demo user
     never counts.
+  - The person of the dev sign-in of `opendustpan dev` never counts.
   - Each other person needs the identity provider that the subject names: a
     provider of the configuration, or an enabled stored provider.
 - In both cases, the server answers 409 with the code

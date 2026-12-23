@@ -136,8 +136,9 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		// with the api component.
 		"signInPathOf": "api",
 		// The count of the site administrators applies to the writes of the
-		// API and of a sign-in. A process with another component and none of
-		// these values counts fewer administrators, so it refuses more.
+		// API and of a sign-in. No other component has such a write. It must
+		// not get one with no facts: a password then counts beside a
+		// provider of the configuration.
 		"setSignInFacts": "api",
 	},
 	"ldapProviders": {
@@ -152,8 +153,9 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		// with the api component.
 		"signInPathOf": "api",
 		// The count of the site administrators applies to the writes of the
-		// API and of a sign-in. A process with another component and none of
-		// these values counts fewer administrators, so it refuses more.
+		// API and of a sign-in. No other component has such a write. It must
+		// not get one with no facts: a password then counts beside a
+		// provider of the configuration.
 		"setSignInFacts": "api",
 	},
 	// The cache wraps the blob store that the purge of deleted objects also uses.
