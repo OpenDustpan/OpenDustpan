@@ -107,11 +107,11 @@ Not in this change:
   (lead): "The wait starts when the lease of the claim expires." Decision 16.1 (lead): "The server accepts the signed
   result until the deadline of decision 6". Decision 16.2 (owner): "The server records this result, but the state
   lock stays held until a person examines the infrastructure". The deadline of a forced restore can come before this evidence.
-  The restore then goes on, and the restored data decides. A result for a job that the restored data does not hold
-  is refused. The marked lock stays until a person releases it.
+  The restore then goes on: it ends the lease and does not wait for the evidence. After the restore, each late result
+  is refused, and its audit entry keeps its content. The marked lock stays until a person releases it. ADR 459 decision 10 changes decisions 6 and 16.
 - **ADR 439 decisions 15, 16.2 and 16.3** (owner): "The server sends a separate event with a high severity", "The page of the unit and
   the page of the job show a banner until the audited force-unlock", and the record of a late result. The mark of the lock carries the banner of a
-  workspace, and the restore sends the alert. A job that the backup does not hold has no page and no record. ADR 459 question 2 asks the owner.
+  workspace, and the restore sends the alert. A job that the backup does not hold has no page and no record, which changes decision 15. ADR 459 question 2 asks the owner.
 - **ADR 44 decision 4**: the force-unlock of a client-encrypted state needs the forced-write switches. This stays.
 - **ADR 100 decision 13**: "A phase that changes resources never dispatches again because of a
   restore." This change does not touch it. The hold ends when the restore ends.
@@ -129,8 +129,8 @@ Not in this change:
 - **ADR 439 decision 9** (owner): "The runner pool sets the
   grace". The design follows the longest grace in use, so the two fit.
 
-One change of an owner-tagged decision and one gap: the marked manual lock on a Pulumi stack, which changes ADR 213 decision 10 in four points (for ADR 439 decision 1), and the banner and the late result of a job that
-the backup does not hold (ADR 439 decisions 15, 16.2 and 16.3). ADR 459 asks the owner about both, and no code of this change merges before the answers.
+Two changes of owner-tagged decisions and one gap: the marked manual lock on a Pulumi stack, which changes ADR 213 decision 10 in four points (for ADR 439 decision 1), the late result that a restore refuses (ADR 439 decision 16), and the banner and the late result of a job that
+the backup does not hold (ADR 439 decisions 15, 16.2 and 16.3). ADR 459 asks the owner about all three, and no code of this change merges before the answers.
 
 ## Open questions
 

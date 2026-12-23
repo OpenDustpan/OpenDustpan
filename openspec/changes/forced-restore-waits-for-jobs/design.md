@@ -145,7 +145,7 @@ starts a new wait. So the bound belongs to the restore.
 17. **What the person sees.** A 423 of the HTTP backend holds the reason in `Info`. The 409 of the TFE API names only the holder on main. For a marked lock, `lockConflictDetail` adds the reason
     after the phrase `is locked by User <holder>`, which go-tfe reads. The CLI may not print this detail, so the e2e step records the text, and the guide tells where the reason is.
     The API of a workspace shows the restore ID of the mark, so a page can show a banner until the force-unlock. The restore sends one alert of high severity for each marked lock and each unit of
-    `job-locks-lost` (ADR 439 decision 15). A late result for a job that the restored data does not hold is refused, with an audit entry that names the job and the outcome that it reported.
+    `job-locks-lost` (ADR 439 decision 15). A late result for a job that the restore ended, or that the restored data does not hold, is refused. The audit entry keeps the job, the exit code, the time, and whether the state was stored.
 18. **Denied unlocks.** On main, `unlockWorkspace` of the TFE API writes a denial entry only for `ErrLockTokenMismatch`. It writes one for each `ErrLockedByOther` now, so a try to unlock a marked lock is in the audit log.
 
 ## Structure

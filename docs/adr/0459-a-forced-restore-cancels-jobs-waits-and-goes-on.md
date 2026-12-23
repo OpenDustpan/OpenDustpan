@@ -6,6 +6,9 @@ Changes:
 
 - Extends ADR 38 decision 5: the jobs, the wait, the hold of new changes, the skip, and the lock after the swap.
 - Changes ADR 213 decision 10: option B of question 1 gives the four points of the manual lock that the server sets.
+- Changes ADR 439 decision 6: a restore ends the lease of the claim and does not wait for the evidence of the end.
+- Changes ADR 439 decision 15: a job that the backup does not hold has no page, so only its unit shows the banner.
+- Changes ADR 439 decision 16: after a restore, the server refuses a late signed result (16.1), so the job does not record it (16.2).
 
 ## Context
 
@@ -17,7 +20,7 @@ restore that repairs the installation.
 
 ## Questions to the owner
 
-Decisions 1 to 9 need one yes. The two gaps below need an answer.
+Decisions 1 to 10 need one yes. The two gaps below need an answer.
 
 **Question 1. What holds a Pulumi stack after the restore?** ADR 439 decision 1 asks for a
 lock until a person examined the infrastructure. A workspace gets it (decision 9). A stack has no
@@ -50,7 +53,7 @@ The mark also outlives the end of an import (ADR 241), whose lock is not in the 
 **Question 2. Can a restore lose the record of the job?** ADR 439 decisions 15, 16.2 and 16.3 ask for an alert, for
 banners on the unit and on the job, and for the record of a late result. When the backup does not hold
 the job, no page of the job exists and nothing can record its result. The lead recommends yes: the workspace shows the
-banner from its lock, the restore sends the alert for each unit, and the audit log names a late result.
+banner from its lock, the restore sends the alert for each unit, and decision 10 applies to a late result.
 
 ## Decision
 
@@ -77,6 +80,12 @@ Each decision is from the lead (2026-12-22, owner to confirm).
    workspace, from the old data and from the backup. No tool, no holder and no later restore ends a marked
    lock. Only a force-unlock with `unit:write-forced` does. A Pulumi stack gets what the answer to question 1 says.
    The restore names each unit that cannot have the lock.
+   The lock for a job that already ran at the time of the backup does not wait for this ADR. It follows from ADR 439 decision 1 alone,
+   and #6099 builds it.
+10. **A late result, after each restore.** The wait of decision 2 comes before maintenance mode. A signed result that arrives in it counts.
+    ADR 439 decision 6 has another wait: at most 15 minutes from the end of the lease, for the evidence of the end. A restore ends the
+    lease and does not wait for this evidence, with or without `force`. The job has ended then, so the server refuses a signed result that
+    comes later. The audit entry keeps its content: the job, the exit code, the time, and whether the state was stored. The lock of decision 9 stays.
 
 ## Consequences
 
@@ -84,8 +93,7 @@ Each decision is from the lead (2026-12-22, owner to confirm).
   run `tofu plan` in that time.
 - No break-glass passes the stop of new changes. An emergency change needs a cancel of the restore first.
 - An OpenTofu plan that dispatched before the wait and asks for its lock in it can fail with 503.
-- The evidence of the end of a job can come up to 15 minutes late (ADR 439 decision 5). A forced restore can go on earlier.
-  Then the restored data decides.
+- After a restore, the page of a job does not show a result that came late. A person finds it in the audit log.
 - When no worker of the server runs, a stopped restore keeps new changes out until one runs again.
 - A job that still runs at the deadline can write late. The fence of its claim must refuse this. It is a separate change.
 - A person who starts a forced restore can stop the work of teams on whose units the person has no right.

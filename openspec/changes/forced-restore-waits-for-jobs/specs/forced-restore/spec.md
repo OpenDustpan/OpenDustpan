@@ -185,8 +185,8 @@ After the swap, the server SHALL send one alert of high severity for each marked
 - **THEN** the notification sinks get one event for each unit
 
 #### Scenario: Late result
-- **WHEN** a runner sends the result of a job that the restored data does not hold
-- **THEN** the server refuses it and writes an audit entry that names the job and the reported outcome
+- **WHEN** after a restore, a runner sends the result of a job that the restore ended or that the restored data does not hold
+- **THEN** the server refuses it and writes an audit entry with the job, the exit code, the time, and whether the state was stored
 
 ### Requirement: Restore does not wait longer than its deadline
 
