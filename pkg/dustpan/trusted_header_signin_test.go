@@ -14,12 +14,17 @@ import (
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
+// headerProviderMade is the time at which the provider "iap" was made.
+func headerProviderMade() time.Time {
+	return time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+}
+
 // headerProviderConfig is the enabled provider "iap" that reads the header of
 // proxy from the address 10.0.0.5.
 func headerProviderConfig(proxy *proxytest.Proxy) session.ProviderConfig {
 	var p session.ProviderConfig
 
-	p.CreatedAt, p.UpdatedAt = time.Now().UTC(), time.Now().UTC()
+	p.CreatedAt, p.UpdatedAt = headerProviderMade(), headerProviderMade()
 	p.ID, p.DisplayName, p.Mode, p.Version = "iap", "IAP", session.ModeHeader, 1
 	p.AutoCreate, p.Enabled = true, true
 	p.HeaderPreset, p.HeaderName = session.HeaderPresetCustom, proxytest.Header
@@ -41,7 +46,7 @@ func TestTrustedHeaderThroughTheServer(t *testing.T) {
 
 	var entry audit.Entry
 
-	entry.At, entry.Namespace, entry.Subject = time.Now().UTC(), audit.ServerScope, "admin"
+	entry.At, entry.Namespace, entry.Subject = headerProviderMade(), audit.ServerScope, "admin"
 	entry.Action, entry.Object = "server:manage-sign-in", session.ProviderRef("iap")
 	entry.Channel, entry.Kind, entry.Outcome = audit.ChannelAPI, audit.KindChange, audit.OutcomeSuccess
 
