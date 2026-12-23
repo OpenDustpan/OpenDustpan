@@ -215,11 +215,11 @@ func sendCreate(t *testing.T, f updateFixture, kind stack.UpdateKind) (int, stri
 	return f.doUpdate(t, accessRequest(http.MethodPost, "/api/stacks/"+f.ref.String()+"/"+string(kind), `{}`))
 }
 
-// sendStart sends the start of an update that already exists.
+// sendStart sends the start of an update that the job made before.
 func sendStart(t *testing.T, f updateFixture, kind stack.UpdateKind) (int, string) {
 	t.Helper()
 
-	u, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
+	u, err := f.updates.Create(stack.WithJob(t.Context(), "job-1"), f.ref, stack.Plan{
 		Kind: kind, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
 	})
 	if err != nil {

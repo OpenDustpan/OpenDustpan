@@ -212,6 +212,10 @@ func (s *Service) CreateRole(
 	caller identity.Principal,
 	in RoleInput,
 ) (Role, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Role{}, err
+	}
+
 	at := s.Now()
 	r := Role{
 		CreatedAt: at, UpdatedAt: at, ID: s.newID(roleIDPrefix), Name: in.Name,
@@ -244,6 +248,10 @@ func (s *Service) CreateRole(
 func (s *Service) UpdateRole(
 	ctx context.Context, e audit.Entry, caller identity.Principal, id string, in RoleInput,
 ) (Role, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Role{}, err
+	}
+
 	if _, ok := BuiltInRole(id); ok {
 		return Role{}, fmt.Errorf("%w: %q", ErrBuiltIn, id)
 	}
@@ -279,6 +287,10 @@ func (s *Service) UpdateRole(
 // built-in role answers ErrBuiltIn, and a role that a current grant holds
 // ErrInUse.
 func (s *Service) DeleteRole(ctx context.Context, e audit.Entry, id string) error {
+	if err := identity.RefuseJobChange(e.JobID); err != nil {
+		return err
+	}
+
 	if _, ok := BuiltInRole(id); ok {
 		return fmt.Errorf("%w: %q", ErrBuiltIn, id)
 	}
@@ -377,6 +389,10 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 func grantWithReference(
 	ctx context.Context, s *Service, e audit.Entry, granter identity.Principal, in GrantInput,
 ) (Grant, *grantReference, error) {
+	if err := identity.RefuseJobChange(e.JobID, &granter); err != nil {
+		return Grant{}, nil, err
+	}
+
 	role, err := s.GetRole(ctx, in.Role)
 	if err != nil {
 		return Grant{}, nil, err
@@ -546,6 +562,10 @@ func (s *Service) GetGrant(ctx context.Context, id string) (Grant, error) {
 func (s *Service) Revoke(
 	ctx context.Context, e audit.Entry, caller identity.Principal, obj identity.Object, id string,
 ) (Grant, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Grant{}, err
+	}
+
 	// Defense in depth: the HTTP handler and both store adapters check the
 	// shape of the ID too. This check stays so that a new caller of the
 	// service cannot read or end a grant by a text that is not a grant ID. It
@@ -577,6 +597,10 @@ func (s *Service) Revoke(
 // ErrEscalation. The caller authorizes the manage-access action of the
 // grant's object before this call.
 func (s *Service) RevokeByID(ctx context.Context, e audit.Entry, caller identity.Principal, id string) (Grant, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Grant{}, err
+	}
+
 	// Defense in depth: the HTTP handler and both store adapters check the
 	// shape of the ID too. This check stays so that a new caller of the
 	// service cannot read or end a grant by a text that is not a grant ID. It
@@ -764,6 +788,10 @@ func (s *Service) CreateNamespace(
 	ns namespace.Namespace,
 	opts CreateOptions,
 ) (*Grant, error) {
+	if err := identity.RefuseJobChange(e.JobID, &creator); err != nil {
+		return nil, err
+	}
+
 	plan := namespacePlan{options: opts, write: s.store.CreateNamespaceWithGrants}
 	return plan.persist(ctx, s, e, creator, ns)
 }
@@ -783,6 +811,10 @@ func (s *Service) CreateNamespaceRecording(
 	ns namespace.Namespace,
 	opts RecordingOptions,
 ) (*Grant, error) {
+	if err := identity.RefuseJobChange(e.JobID, &creator); err != nil {
+		return nil, err
+	}
+
 	store, ok := s.store.(RecordingCreator)
 	if !ok {
 		return nil, fmt.Errorf("create namespace %q: %w", ns.Name, ErrRecordingUnsupported)

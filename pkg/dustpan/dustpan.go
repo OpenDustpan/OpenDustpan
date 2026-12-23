@@ -69,6 +69,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
 	"opendustpan.org/opendustpan/internal/issuersvc"
+	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/internal/jobunits"
 	"opendustpan.org/opendustpan/internal/lockwatchsvc"
@@ -1137,8 +1138,9 @@ type authPorts struct {
 //
 // The authorizer chain, from the inside out, is the configured authorizer,
 // the self actions, the namespace service rule, the IP allowlist gate, the rule
-// of job tokens when the server issues them, and the access limits when the
-// store keeps gates. Each step is one statement here, in this order.
+// of job tokens and then the rule of canceling jobs when the server issues job
+// tokens, and the access limits when the store keeps gates. The statements here
+// have this order.
 func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error) {
 	var none authPorts
 
@@ -1178,7 +1180,12 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 			return none, fmt.Errorf("%w: %T", errJobTokensNeedUnitIDs, cfg.namespaceStore)
 		}
 
-		authz = identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}
+		// A cancel ends each right of a job token but the last state write and
+		// the unlock. No rule that can give a right wraps this one: the access
+		// limits below only take rights away.
+		authz = jobcancel.Rule{
+			Next: identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}, Jobs: units,
+		}
 	}
 
 	// The access limits come last, after every rule that can refuse: a limit
@@ -2316,7 +2323,7 @@ func newWorkspaceService(
 		MaxPendingVersions: 0,
 		Retention:          cfg.softDeleteRetention,
 		ManualLocks:        locks,
-		JobWrites:          jobStateWrites{claims: newJobClaimSubjects(cfg.jobStore, nil)},
+		JobWrites:          jobStateWrites{claims: newJobClaimSubjects(cfg.jobStore, nil).withClock(cfg.now)},
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
 	}
@@ -2419,6 +2426,7 @@ func newUpdateService(
 		Journal:            journal,
 		Replayer:           cliVersionReplayer{inner: pulumijournal.NewReplayer(clockOf(cfg), "")},
 		ManualLocks:        locks,
+		JobWrites:          jobStackWrites{claims: newJobClaimSubjects(cfg.jobStore, nil).withClock(cfg.now)},
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
 		Sealer:             sealer,

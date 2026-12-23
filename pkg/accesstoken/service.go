@@ -188,7 +188,7 @@ type Input struct {
 func (s *Service) Create(
 	ctx context.Context, caller identity.Principal, e audit.Entry, scope Scope, in Input,
 ) (Token, Secret, error) {
-	if err := s.requireFresh(ctx, e, createObject(in, e.Subject)); err != nil {
+	if err := s.requireFreshPerson(ctx, caller, e, createObject(in, e.Subject)); err != nil {
 		return Token{}, Secret{}, err
 	}
 
@@ -348,6 +348,10 @@ func (s *Service) List(ctx context.Context, req PageRequest) (Page, error) {
 // needs principal:manage-tokens on its principal. A revoke never raises
 // access, so it needs no escalation check.
 func (s *Service) Revoke(ctx context.Context, caller identity.Principal, e audit.Entry, scope Scope, id string) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
 	t, err := s.store.GetToken(ctx, id)
 	if err != nil {
 		return fmt.Errorf("revoke access token %q: %w", id, s.ownerFirst(ctx, caller, scope, err))
@@ -468,6 +472,10 @@ type Rotation struct {
 func (s *Service) Rotate(
 	ctx context.Context, caller identity.Principal, e audit.Entry, in RotateInput,
 ) (Rotation, Secret, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Rotation{}, Secret{}, err
+	}
+
 	// The principal of the token is read after the check, so the denial names
 	// the token ID of the request.
 	if err := s.requireFresh(ctx, e, in.ID); err != nil {
@@ -599,6 +607,10 @@ type PolicyChange struct {
 // maximum lifetime applies to the tokens made after the change: it does not
 // end a token that exists.
 func (s *Service) SetPolicy(ctx context.Context, e audit.Entry, c PolicyChange) (Policy, error) {
+	if err := identity.RefuseJobChange(e.JobID); err != nil {
+		return Policy{}, err
+	}
+
 	p, err := s.store.UpdatePolicy(ctx, func(old Policy) (Policy, audit.Entry, error) {
 		p := c.applyTo(old)
 		p.UpdatedAt = s.Now()
@@ -926,6 +938,17 @@ func (s *Service) requireFresh(ctx context.Context, e audit.Entry, object string
 	}
 
 	return refusal
+}
+
+// requireFreshPerson refuses a job, and then does requireFresh.
+func (s *Service) requireFreshPerson(
+	ctx context.Context, caller identity.Principal, e audit.Entry, object string,
+) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
+	return s.requireFresh(ctx, e, object)
 }
 
 // change completes the entry of the caller for one change of the record

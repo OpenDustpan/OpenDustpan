@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"strings"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
@@ -684,6 +685,9 @@ func (h *Handler) enforceDiscovery(route Route) http.HandlerFunc {
 			return
 		}
 
+		ctx = holdername.WithCaller(ctx, p)
+		r = r.WithContext(ctx)
+
 		ns, err := namespace.ParseName(r.PathValue("organization"))
 		if err != nil {
 			h.writeError(ctx, w, err)
@@ -714,6 +718,12 @@ func (h *Handler) serveDiscovery(
 ) {
 	ctx := r.Context()
 	obj := identity.NamespaceObject(ns)
+
+	if p.ClaimsJob() {
+		h.serveJobDiscovery(w, r, p, ns, route)
+
+		return
+	}
 
 	err := h.guard.Decide(ctx, p, identity.ActionNamespaceRead, obj)
 	if err == nil {
@@ -774,6 +784,70 @@ func (h *Handler) serveDiscovery(
 	if grantID != "" {
 		w.Header().Set(access.HeaderDiscoveryGrant, grantID)
 	}
+
+	route.Serve(w, r, p, obj)
+}
+
+// startupReader is an authorizer that decides the start-up read of a job token.
+type startupReader interface {
+	// AuthorizeStartupRead decides the read of the entitlements of the
+	// organization ns for the job token p. It returns the stable ID of the grant
+	// that allowed the read, or the empty string when the authorizer names no
+	// grants, and an error that wraps identity.ErrDenied for a refusal.
+	AuthorizeStartupRead(ctx context.Context, p identity.Principal, ns namespace.Name) (string, error)
+}
+
+// serveJobDiscovery serves a discovery route for a job token. Only a route of
+// ScopeStartupRead answers one, and only when the authorizer decides that read.
+// Each refusal is the 404 of an unknown organization, with a denied entry. The
+// refusal of an access limit is a 403 that names the limit.
+//
+// Defense in depth: the rule of job tokens names no grant for a job token on a
+// discovery route. This check of the route scope does not rely on it.
+func (h *Handler) serveJobDiscovery(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, ns namespace.Name, route Route,
+) {
+	ctx := r.Context()
+	obj := identity.NamespaceObject(ns)
+
+	var (
+		grantID string
+		err     error = &identity.DeniedError{
+			Subject: p.Subject, Action: identity.ActionNamespaceRead, Object: obj,
+		}
+	)
+
+	if reader, ok := h.authz.(startupReader); ok && route.Scope == ScopeStartupRead {
+		grantID, err = reader.AuthorizeStartupRead(ctx, p, ns)
+	}
+
+	// Defense in depth: the ID goes into a response header, and the authorizer
+	// that names it is not trusted to give a valid ID.
+	if err == nil && grantID != "" && !access.ValidGrantID(grantID) {
+		err = access.ErrInvalidDiscoveryGrantID
+	}
+
+	if err != nil {
+		h.denyDiscovery(ctx, r, p, obj, err)
+
+		// An access limit refuses only a job that its own rule allows, so the job
+		// knows the organization already. The answer names the limit.
+		_, limited := errors.AsType[*gate.RefusalError](err)
+
+		if errors.Is(err, identity.ErrDenied) && !errors.Is(err, ipallow.ErrAddressNotAllowed) && !limited {
+			err = fmt.Errorf("get namespace %q: %w", ns.String(), namespace.ErrNotFound)
+		}
+
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	if grantID != "" {
+		w.Header().Set(access.HeaderDiscoveryGrant, grantID)
+	}
+
+	w.Header().Set(identity.HeaderJobLimitItem, identity.StartupReadEntitlements)
 
 	route.Serve(w, r, p, obj)
 }

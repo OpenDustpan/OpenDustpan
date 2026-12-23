@@ -162,7 +162,14 @@ func newCrashFixture(
 	namespaces := crashNamespaces(t, wrappedSQL)
 
 	service, err := stack.NewService(
-		stack.Config{Store: wrappedSQL, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil},
+		stack.Config{
+			Store:       wrappedSQL,
+			Namespaces:  namespaces,
+			Now:         nil,
+			State:       nil,
+			Retention:   0,
+			ManualLocks: nil,
+		},
 	)
 	if err != nil {
 		t.Fatalf("stacks: %v", err)
@@ -181,7 +188,14 @@ func newCrashFixture(
 	// The fault wrapper does not serve the placed-store port, so a second
 	// service over the store under the wrapper makes the stack in a collection.
 	placer, err := stack.NewService(
-		stack.Config{Store: innerSQL, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil},
+		stack.Config{
+			Store:       innerSQL,
+			Namespaces:  namespaces,
+			Now:         nil,
+			State:       nil,
+			Retention:   0,
+			ManualLocks: nil,
+		},
 	)
 	if err != nil {
 		t.Fatalf("placing stacks: %v", err)
@@ -199,6 +213,7 @@ func newCrashFixture(
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Updates:            wrappedSQL,
 		Tokens:             nil,
 		Checkpoints:        wrappedSQL,

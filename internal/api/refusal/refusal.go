@@ -253,7 +253,7 @@ func New(
 func (r *Recorder) Authorize(
 	ctx context.Context, req *http.Request, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
-	err := r.authz.Authorize(ctx, p, action, obj)
+	err := r.Decide(ctx, p, action, obj)
 	if err == nil {
 		return nil
 	}
@@ -276,6 +276,13 @@ func (r *Recorder) Authorize(
 func (r *Recorder) Decide(
 	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
+	// Defense in depth: the rule of job tokens in the Authorizer refuses an
+	// access change of a job too, and so do the services of these changes. This
+	// check stays so that each route of each adapter refuses it alone.
+	if err := identity.RefuseJobAction(&p, action, obj); err != nil {
+		return fmt.Errorf("refuse the job token: %w", err)
+	}
+
 	return r.authz.Authorize(ctx, p, action, obj)
 }
 
@@ -532,6 +539,9 @@ func (r *Recorder) holdsGrant(
 	return held
 }
 
+// jobOf returns the job of a job token as an audit entry names it.
+func jobOf(p identity.Principal) string { return Clean(p.JobID, audit.MaxJobIDLen) }
+
 // limiterKey returns the key of the limiter for one refusal.
 func (r *Recorder) limiterKey(
 	req *http.Request, p identity.Principal, d Denial, hint KeyHint, t target,
@@ -553,7 +563,14 @@ func (r *Recorder) limiterKey(
 		kind += " in " + t.about.String()
 	}
 
-	return denylimit.Key{Principal: principal, Action: string(d.Action), Kind: kind, Scope: t.key}
+	key := denylimit.Key{Principal: principal, Action: string(d.Action), Kind: kind, Scope: t.key}
+
+	// A key by client has no verified principal, so it names no job either.
+	if hint.ByClient {
+		return key
+	}
+
+	return key.ForJob(jobOf(p))
 }
 
 // flushAfter writes the entries that carry the counts of pending, with a
@@ -853,6 +870,7 @@ func flushEntry(pending denylimit.Pending) audit.Entry {
 
 	e := baseEntry(scope, pending.Key.Principal, pending.Key.Action)
 	e.Object = pending.Key.Kind
+	e.JobID = pending.Key.Job()
 	e.Reason = fmt.Sprintf("%d further refusals in the last window were not recorded one by one", pending.Suppressed)
 
 	if pending.Network != "" {
@@ -951,7 +969,7 @@ func deniedEntry(
 		FenceVersion:  0,
 		Reason:        "",
 		PrincipalKind: principalKind(p.Kind),
-		JobID:         Clean(p.JobID, audit.MaxJobIDLen),
+		JobID:         jobOf(p),
 		Origin:        nil,
 	}
 }

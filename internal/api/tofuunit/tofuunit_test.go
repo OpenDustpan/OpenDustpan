@@ -318,6 +318,32 @@ func TestRecordOverrideRefusal(t *testing.T) {
 	}
 }
 
+// TestRecordJobUnlockRefusal checks that a refusal of the workspace service because
+// of the job writes one denied entry of the forced write, and another error none.
+// The rules of the adapters refuse such a call first, so no route test gets here.
+func TestRecordJobUnlockRefusal(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{{errAppend, 0}, {fmt.Errorf("force-unlock: %w", workspace.ErrJobWrite), 1}} {
+		_, obj, p := fixture(t)
+		st := newStore(nil)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/x", http.NoBody)
+
+		rules(
+			newNamespaces(namespace.Overrides{Forced: false, Unlocked: false}, nil), newAuthorizer(nil, nil), st,
+		).RecordJobUnlockRefusal(t.Context(), r, p, obj, tc.err)
+
+		entries := st.all()
+		if len(entries) != tc.want || tc.want == 1 && (entries[0].Outcome != audit.OutcomeDenied ||
+			entries[0].Action != string(identity.ActionUnitWriteForced)) {
+			t.Errorf("%v: entries = %+v, want %d denied entries of the forced write", tc.err, entries, tc.want)
+		}
+	}
+}
+
 // TestEntryFillsRequestFacts checks the facts that Entry takes from the
 // request: an unknown channel reads as api, and a long user agent is cut on a
 // character boundary.

@@ -600,7 +600,8 @@ func signedKey(ns namespace.Name, s *signedBy) denylimit.Key {
 func (x *Exchanger) flush(ctx context.Context, request audit.Entry, pending []denylimit.Pending) error {
 	var errs []error
 
-	for _, p := range pending {
+	for i := range pending {
+		p := &pending[i]
 		scope := p.Key.Scope
 		if scope == denylimit.AggregateMark {
 			// The aggregate of a limiter principal has no scope of its own,

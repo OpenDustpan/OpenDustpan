@@ -318,6 +318,12 @@ func (s *Service) streamVersion(ctx context.Context, sw *streamWrite, body io.Re
 // 25. A rejected finalize wrote nothing, so the write is refused. An unknown
 // outcome keeps the placeholder, because the version may point at its blob.
 func (s *Service) finalizeStream(ctx context.Context, sw *streamWrite, sv StateVersion) error {
+	// The body can take longer than the job may write. The job is read again, so that a
+	// slow body gives a job no more time.
+	if jobErr := s.checkJobWrite(ctx, sw.workspace); jobErr != nil {
+		return s.refuseStream(ctx, sw, fmt.Errorf("finalize state %s: %w", sv.ID, jobErr))
+	}
+
 	var finErr error
 	if sw.expect != nil {
 		finErr = s.states.FinalizeStateVersionExpecting(ctx, sv, sw.fence, *sw.expect)

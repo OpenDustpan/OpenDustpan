@@ -188,7 +188,8 @@ func (m *memLocks) known(t manuallock.Target) bool {
 		t.String() == "namespace acme"
 }
 
-// subjectAuthenticator maps the token "<subject>-token" to the subject.
+// subjectAuthenticator maps the token "<subject>-token" to the subject. The token
+// "job-of-<subject>-token" is the job token of a job that the subject started.
 type subjectAuthenticator struct{}
 
 func (subjectAuthenticator) AuthenticateToken(_ context.Context, token string) (identity.Principal, error) {
@@ -197,11 +198,18 @@ func (subjectAuthenticator) AuthenticateToken(_ context.Context, token string) (
 		return identity.Principal{}, identity.ErrUnauthenticated
 	}
 
-	return identity.Principal{
+	p := identity.Principal{
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
 		Subject: subject, DisplayName: subject, Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 		Kind: "", Credential: "", JobID: "",
-	}, nil
+	}
+
+	if starter, isJob := strings.CutPrefix(subject, "job-of-"); isJob {
+		p.Subject, p.DisplayName = starter, starter
+		p.JobID, p.Credential = "job-a", identity.CredentialJobToken
+	}
+
+	return p, nil
 }
 
 // memAudit is an audit.Store that keeps the appended entries of the namespace
