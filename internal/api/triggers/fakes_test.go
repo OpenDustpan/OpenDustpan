@@ -145,8 +145,8 @@ func (f fakeInventory) allEntries() []coreinventory.Entry {
 	return all
 }
 
-// unitsPort is the trigger.Units over fakeInventory.
-type unitsPort struct{ inv fakeInventory }
+// unitsPort resolves trigger units through the inventory.
+type unitsPort struct{ inv coreinventory.Reader }
 
 func (u unitsPort) Object(ctx context.Context, unit graph.Unit) (identity.Object, error) {
 	e, err := u.inv.GetUnit(ctx, unit.ID)
