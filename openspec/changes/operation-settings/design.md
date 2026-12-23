@@ -107,10 +107,119 @@ rules needs `namespace:manage-gates`. The move command needs `profile:write` on
 the target profile, and `unit:manage` and `unit:define-steps` on the unit. The
 write of an execution block in a profile needs `profile:write`, as on main.
 
-Before implementation, pin the port signatures, the status codes, the audit
-fields and the storage changes in this section. Keep new state under the
-namespace fence. Never wait for a
-peer installation. Refuse missing evidence before any side effect.
+Keep new state under the namespace fence. Never wait for a peer installation.
+Refuse missing evidence before any side effect.
+
+### The execution block
+
+The new domain package `pkg/execution` holds the block, its decode and its checks. It is
+in `pkg/` because `pkg/profile` and `pkg/unitsettings` use it.
+
+```yaml
+execution:
+  image: registry.example/tofu@sha256:<digest>
+  commands:
+    plan:
+      - name: plan
+        role: tool
+        phase: plan
+        args: [tofu, plan, -out=plan.bin]
+        timeout: 30m
+  timeouts:
+    plan: 1h
+    apply: 2h
+```
+
+- `commands` has the keys `plan`, `apply`, `refresh` and `destroy`, the operation kinds
+  of `pkg/job`. An operation kind that the block does not name uses the default steps of
+  the tool. The origin of that value is the tool default.
+- A command has the fields of `job.Step` but `ChangesResources`, which the server sets.
+  `job.ValidateSteps` checks each list. A block adds no second set of step rules.
+- `timeouts` has one limit for each phase. The limit of a phase never lengthens the
+  deadline of the pool.
+- The block holds no expression and no secret marker. `${` in a value is refused, so a
+  profile gives no secret to a command line.
+
+```go
+// Parse decodes the text of one repository file, or ErrInvalid or ErrLimit.
+func Parse(text []byte) (Block, error)
+// ParseNode decodes the block of a profile document.
+func ParseNode(n *yaml.Node) (Block, error)
+// CheckPath refuses a path that is absolute, not clean or outside the repository.
+func CheckPath(p string) error
+```
+
+`Block` has unexported fields and accessors. Only the two functions make one, so each
+`Block` passed the checks. The candidate of a preview has the same type: the block has no
+field for a pool, an identity, a network or a credential. So `proposedSettings` holds one
+`Block`, the commit and the digest, and nothing else.
+
+### The selectors
+
+`unitsettings.Settings` gets the field `Execution`:
+
+| Field | Values | Empty means |
+| --- | --- | --- |
+| `source` | `unit`, `profile`, `repository` | `unit`: the stored steps, or the tool default |
+| `profile` | The profile ID and the revision number | Not set. Required for `profile` |
+| `branch` | A branch name, for `repository` | The protected branch of the code location |
+| `requireProtectedBranch` | `true`, `false` | `false` |
+
+The preview mode belongs to `operation-preview`, and adds its own field. The source of the
+rules is a separate field, `Rules`, with the values `gates` (the stored rules, the
+default), `profile` and `repository`.
+
+Both fields are in the stored JSON record of the unit, so no table changes. The strict
+decode of the record refuses an unknown value, and the start then fails closed.
+
+### The resolver
+
+```go
+// Resolver gives the execution settings of one unit. It opens no credential.
+type Resolver interface {
+	// Resolve returns the block of the selected source with its evidence.
+	Resolve(ctx context.Context, unit identity.Object, at Pin) (Resolved, error)
+}
+```
+
+`Pin` is empty for a plan. For an apply, it holds the evidence of the plan: the source and
+the commit SHA, or the profile ID and its revision. The job stores the evidence in its
+spec at the start. The apply reads the job and never the branch.
+
+| Error | Status | Code | Audit reason |
+| --- | --- | --- | --- |
+| `ErrSourceMissing` | 409 | `execution.source-missing` | `source-missing` |
+| `ErrStoredSteps` | 409 | `execution.stored-steps` | `stored-steps` |
+| `ErrUnprotected` | 409 | `execution.branch-unprotected` | `branch-unprotected` |
+| `ErrInvalid` | 409 at a start, 400 at a write | `execution.invalid` | `invalid` |
+| `ErrLimit` | 409 at a start, 422 at a write | `execution.limit` | `limit` |
+| `ErrImageRefused` | 409 | `execution.image-refused` | `image-refused` |
+| A selector with no action | 403 | `access.denied` | `denied`, with the action |
+
+A Git host that does not answer gives 503 and an entry with the outcome `failure`. It is
+not a refusal, and the next start can succeed.
+
+Each denied entry has the action `unit:run-plan` or the action of the operation, the unit,
+the source, the revision or the commit, and the reason. A change of a selector is a field
+of the entry `unit-settings-changed`, as the other settings are.
+
+### The pieces
+
+Each piece is one pull request with its tests, and works alone:
+
+1. `pkg/execution`: the block, the decode and the path check (tasks 1.4 to 1.6). No route
+   reads it yet, so the pull request says that no user can reach it.
+2. The block in a profile, with the size check at the write (task 1.9).
+3. The selector of the execution settings and its actions, in the API and in the effective
+   values (tasks 1.1 and 1.14).
+4. The resolver for a profile, with the refusal of stored steps, and the start of a plan
+   (tasks 1.3 and 1.8).
+5. The resolver for a repository, the pinned branch and its protection (tasks 1.7, 1.12
+   and 1.13).
+6. The evidence in the job and the commit of an apply (task 1.10).
+7. The command that moves the steps (task 1.11).
+8. The selector of the rules (tasks 1.2 and 1.14).
+9. The guide, the glossary term and the e2e step (tasks 2.1 to 2.3).
 
 Publish the resolution contract before operation-preview and operation-job.
 
