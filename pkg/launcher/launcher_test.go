@@ -332,9 +332,14 @@ func TestPulumiCredentials(t *testing.T) {
 	var got struct {
 		Current      string            `json:"current"`
 		AccessTokens map[string]string `json:"accessTokens"`
+		Accounts     map[string]struct {
+			AccessToken string `json:"accessToken"`
+		} `json:"accounts"`
 	}
 
-	if err := json.Unmarshal(b, &got); err != nil || got.Current != server || got.AccessTokens[server] != "tok" {
+	// Some releases of the CLI read accounts, and older ones read accessTokens.
+	if err := json.Unmarshal(b, &got); err != nil || got.Current != server || got.AccessTokens[server] != "tok" ||
+		got.Accounts[server].AccessToken != "tok" {
 		t.Fatalf("PulumiCredentials = %s, %v", b, err)
 	}
 }

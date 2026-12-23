@@ -176,6 +176,7 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 			},
 			Digest: "3f1c9d4b7a2e5068c1d8f0a4b6e2d7c9e3f1c9d4b7a2e5068c1d8f0a4b6e2d7c9",
 			Gates:  nil,
+			Cause:  "",
 			Result: gate.ResultDeny,
 		}},
 		Requirements: nil,

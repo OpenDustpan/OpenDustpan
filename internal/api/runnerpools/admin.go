@@ -578,6 +578,7 @@ type runnerJSON struct {
 	Name          string            `json:"name"`
 	Kind          string            `json:"kind"`
 	Isolation     string            `json:"isolation"`
+	Network       string            `json:"network"`
 	Labels        map[string]string `json:"labels"`
 	Release       string            `json:"release"`
 	Status        string            `json:"status"`
@@ -596,10 +597,21 @@ func (h *Handler) runnerOut(rn *runner.Runner, now time.Time) runnerJSON {
 	}
 
 	out := runnerJSON{
-		ID: rn.ID, Pool: rn.Pool, Name: rn.Name, Kind: string(rn.Kind), Isolation: string(rn.Isolation),
-		Labels: labels, Release: rn.Release.String(), Status: string(rn.StatusAt(now)), Draining: rn.Draining,
-		KeyIdentifier: rn.Key.ID(), KeyExpires: rn.Key.CreatedAt.Add(runner.MaxKeyAge), LastSeenAt: rn.LastSeenAt,
-		JoinedAt: rn.JoinedAt, RejoinArgs: nil,
+		ID:            rn.ID,
+		Pool:          rn.Pool,
+		Name:          rn.Name,
+		Kind:          string(rn.Kind),
+		Isolation:     string(rn.Isolation),
+		Network:       string(rn.Isolation.Network()),
+		Labels:        labels,
+		Release:       rn.Release.String(),
+		Status:        string(rn.StatusAt(now)),
+		Draining:      rn.Draining,
+		KeyIdentifier: rn.Key.ID(),
+		KeyExpires:    rn.Key.CreatedAt.Add(runner.MaxKeyAge),
+		LastSeenAt:    rn.LastSeenAt,
+		JoinedAt:      rn.JoinedAt,
+		RejoinArgs:    nil,
 	}
 
 	if rn.StatusAt(now) == runner.StatusMustRejoin {

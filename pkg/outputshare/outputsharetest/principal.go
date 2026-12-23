@@ -79,7 +79,7 @@ func wantAllowed(t *testing.T, dec outputshare.Decision, err error) outputshare.
 		t.Fatalf("CheckRead = %v, want an allowed read", err)
 	}
 
-	if dec.Kind != outputshare.ReadByPrincipal || dec.Rule != "" {
+	if dec.Kind != outputshare.ReadByPrincipal || len(dec.Rules) != 0 {
 		t.Fatalf("Decision = %+v, want a read by a principal with no rule", dec)
 	}
 

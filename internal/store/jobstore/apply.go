@@ -117,12 +117,13 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 		return job.Job{}, err
 	}
 
-	if err := afterChange(ctx, tx, &cur, &next, c.Event); err != nil {
-		return job.Job{}, err
-	}
-
+	// The key of the cleanup holds this time, so it comes before afterChange.
 	if next.State != cur.State {
 		next.StateChangedAt = rules.now
+	}
+
+	if err := afterChange(ctx, tx, &cur, &next, c.Event); err != nil {
+		return job.Job{}, err
 	}
 
 	t := transition{from: cur.State, next: &next, at: rules.now, by: req.by}
@@ -449,6 +450,43 @@ func (s *Store) SetVerification(ctx context.Context, id job.ID, v job.Verificati
 	return s.run.Write(ctx, fence, func(tx Tx) error {
 		changed, err := setVerificationIn(ctx, tx, id, v, fence.Namespace)
 		if err != nil || !changed {
+			return err
+		}
+
+		return tx.AppendAudit(ctx, e)
+	})
+}
+
+// SetCleanup implements job.Store.
+func (s *Store) SetCleanup(ctx context.Context, id job.ID, c job.Cleanup, fence namespace.Fence,
+	e []audit.Entry,
+) error {
+	if err := checkEntries(e, fence); err != nil {
+		return err
+	}
+
+	return s.run.Write(ctx, fence, func(tx Tx) error {
+		j, err := loadJob(ctx, tx, id, fence.Namespace)
+		if err != nil {
+			return err
+		}
+
+		now, err := tx.Now(ctx)
+		if err != nil {
+			return err
+		}
+
+		now = nextUpdateAt(now, j.UpdatedAt)
+
+		changed, err := job.SetCleanupRecord(&j, c, now)
+		if err != nil || !changed {
+			return err
+		}
+
+		prev := j.Version
+		j.Version, j.UpdatedAt = prev+1, now
+
+		if err := update(ctx, tx, &j, prev); err != nil {
 			return err
 		}
 

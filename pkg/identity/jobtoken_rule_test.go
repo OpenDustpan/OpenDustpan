@@ -323,7 +323,7 @@ func refusedActionsWanted() []identity.Action {
 		"changeorder:read", "collection:create", "collection:create-unit", "collection:delete",
 		"collection:manage-access", "collection:read", "collection:read-access", "collection:set-context",
 		"collection:update", "installation:manage-gates", "installation:read-gates", "installation:store-check",
-		"job:approve", "job:cancel", "job:reconcile", "namespace:admin", "namespace:break-freeze",
+		"job:approve", "job:cancel", "job:clean-up", "job:reconcile", "namespace:admin", "namespace:break-freeze",
 		"namespace:manage-access", "namespace:manage-agent", "namespace:manage-agent-runs",
 		"namespace:manage-freezes", "namespace:manage-gates", "namespace:manage-git-host-connections",
 		"namespace:manage-ip-allowlist", "namespace:manage-issuer", "namespace:manage-notifications",
