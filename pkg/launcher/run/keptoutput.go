@@ -177,14 +177,22 @@ func outputProgram(step, last *protocol.Step, o protocol.Output) protocol.Step {
 
 // dropCredentials removes the directory of the step that just ended, with its
 // credential files, before a program of an output starts. The program gets no
-// credentials. endStepDir removes the directory again, and a missing one is no
-// error.
+// credentials. A step that moved its files to another place in the step root is
+// refused. The program gets a new directory with no file, which endStepDir
+// removes.
 func (r *phaseRun) dropCredentials() error {
 	if r.stepDirPath == "" {
 		return nil
 	}
 
-	if err := r.identity.remove(r.stepRootDir, filepath.Base(r.stepDirPath)); err != nil {
+	name := filepath.Base(r.stepDirPath)
+
+	err := r.removeStepDir(name)
+	if err == nil {
+		err = r.makeStepDir(name)
+	}
+
+	if err != nil {
 		r.setSandboxErr(err)
 
 		return refusePlanf("%s", sandboxReason(err))

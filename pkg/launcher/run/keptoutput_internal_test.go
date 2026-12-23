@@ -246,8 +246,9 @@ func credentialRun(t *testing.T) (*phaseRun, *protocol.Step, string) {
 	return r, &step, filepath.Join(r.stepRootDir.Name(), name)
 }
 
-// TestKeepOutputsRemovesTheCredentials checks that the directory with the
-// credential files of the step is gone when the program starts.
+// TestKeepOutputsRemovesTheCredentials checks that the program starts with a new
+// step directory that has no credential file, and that the end of the step
+// removes this directory.
 func TestKeepOutputsRemovesTheCredentials(t *testing.T) {
 	t.Parallel()
 
@@ -259,8 +260,37 @@ func TestKeepOutputsRemovesTheCredentials(t *testing.T) {
 		t.Fatalf("error = %v, log = %q, want the program that does not start", err, text)
 	}
 
-	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("stat of the directory = %v, want no directory", err)
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("entries of the directory = %v, %v, want an empty directory", entries, err)
+	}
+
+	if err := r.endStepDir(0); err != nil {
+		t.Fatalf("endStepDir = %v, want nil", err)
+	}
+}
+
+// TestNoProgramStartsAfterMovedCredentials checks that no program starts when the
+// step moved its directory, or a file of it, to another place in the step root.
+//
+// Removal test: remove the directory in dropCredentials without the checks of
+// removeStepDir.
+func TestNoProgramStartsAfterMovedCredentials(t *testing.T) {
+	t.Parallel()
+
+	for name, from := range map[string]string{"a file": "credentials", "the directory": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r, step, dir := credentialRun(t)
+			if err := os.Rename(filepath.Join(dir, from), filepath.Join(filepath.Dir(dir), "moved")); err != nil {
+				t.Fatalf("move: %v", err)
+			}
+
+			if _, text, err := keepIn(t, r, step); err == nil || text != "" || !r.sandboxFailed() {
+				t.Fatalf("error = %v, log = %q, sandbox failed = %v; want a failed sandbox and no start", err, text,
+					r.sandboxFailed())
+			}
+		})
 	}
 }
 
