@@ -66,7 +66,7 @@ When a restore brings back a revision in flight, the server SHALL end it as fail
 
 ### Requirement: Apply by the state write of the job
 
-When the job of a revision writes the final state of the unit after a successful apply, the server SHALL mark the revision as applied in the transaction of the state write, with an audit entry that names the principal, the state version, the request and the revision. A state write of a person or of another job SHALL NOT mark a revision. If the mark or its entry fails, then the state write SHALL fail.
+When the job of a revision writes the final state of the unit after a successful apply, the server SHALL mark the revision as applied in the transaction of the state write, with an audit entry that names the principal, the state version, the request and the revision. A state write of a person, of another job or with no job token SHALL NOT mark a revision. If the server cannot record who made the write, then the server SHALL still mark the revision and accept the state write. If the database or the append of the audit entry fails, then the state write SHALL fail.
 
 #### Scenario: State write of a person
 - **WHEN** a person writes the state of the unit while a revision is in flight
@@ -76,9 +76,25 @@ When the job of a revision writes the final state of the unit after a successful
 - **WHEN** the job of the revision writes the final state after a successful apply
 - **THEN** the revision is applied, and one audit entry names the write
 
+#### Scenario: State write of another job
+- **WHEN** another job writes the state of the unit, or a credential that is no job token names the job of the revision
+- **THEN** the state write succeeds, and the revision stays in flight, also when the server cannot record the facts of the write
+
+#### Scenario: Audit entry that fails
+- **WHEN** the job of the revision writes the final state, and the append of the audit entry fails
+- **THEN** the state write fails, and the revision stays in flight
+
+#### Scenario: End of the job after its state write
+- **WHEN** the state write applied the revision, and then the server handles the end of the job
+- **THEN** the revision does not change, and the new audit entry has the same facts as the revision
+
+#### Scenario: Second report with other facts
+- **WHEN** a second report of the apply names another principal or another state version
+- **THEN** the store refuses it, and the audit log gets no entry
+
 ### Requirement: Show how a request was applied
 
-The server SHALL show how each applied revision was applied, in the API and in the audit entry of the apply: the state version, the principal and the access token that wrote it, the credential, the job, and the origin. The origin SHALL be `job`, `workload` or `unknown`. The server SHALL take the origin only from the credential that it checked, and never from a text of the client. The server SHALL NOT apply a revision with no such facts.
+The server SHALL show how each applied revision was applied, in the API and in the audit entry of the apply: the state version, the principal and the access token that wrote it, the credential, the job, and the origin. The origin SHALL be `job`, `workload`, `unknown` or `not-recorded`. For `not-recorded`, the server SHALL show a cause from a fixed list, with no raw error and no text of the client. The server SHALL take the origin only from the credential that it checked, and never from a text of the client. The server SHALL NOT apply a revision with neither these facts nor a cause. The server SHALL show an ordinary subject with no change, and each other subject in an escaped form that shows the change.
 
 #### Scenario: Applied by the runner job
 - **WHEN** the job of the revision writes the final state with its job token
@@ -92,6 +108,18 @@ The server SHALL show how each applied revision was applied, in the API and in t
 - **WHEN** an access token writes the state version that closes the write-back job, from a CI or from a workstation
 - **THEN** the revision and its audit entry show the principal, the token and the origin `unknown`
 
+#### Scenario: Applied by the bootstrap administrator
+- **WHEN** the bootstrap administrator writes the state version that closes the write-back job
+- **THEN** the revision and its audit entry show the kind `bootstrap-administrator` and the origin `unknown`
+
+#### Scenario: Facts that the server cannot record
+- **WHEN** the job of the revision writes the final state, and a fact of the write is missing, is in conflict with another fact or has a kind that the server does not know
+- **THEN** the state write succeeds and the revision is applied. The revision and its audit entry show the origin `not-recorded` and the cause
+
+#### Scenario: Subject with a line break
+- **WHEN** the subject of the write has a line break, a direction override, a NUL or bytes that are not UTF-8
+- **THEN** the state write succeeds, and the revision and its audit entry show the same escaped subject
+
 #### Scenario: Commit in the state write
 - **WHEN** a client reports a commit or the name of a CI with its state write
 - **THEN** the origin does not change
@@ -99,6 +127,10 @@ The server SHALL show how each applied revision was applied, in the API and in t
 #### Scenario: Job with no change
 - **WHEN** the runner job of a revision succeeds and writes no state version, because its plan had no change
 - **THEN** the revision shows the job ID, the origin `job` and that the job wrote no state version
+
+#### Scenario: Job that wrote a state and says that it did not
+- **WHEN** a change applies a revision with no state version, and the last final state of the unit is from the job of the revision
+- **THEN** the store refuses it, and the revision stays in flight
 
 #### Scenario: Apply with no facts
 - **WHEN** a change applies a revision and does not say how

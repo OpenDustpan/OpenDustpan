@@ -181,9 +181,10 @@ The store of a tool gives its open transaction to `selfservicestore.StateMarker`
 func (m StateMarker) MarkApplied(ctx context.Context, w *selfservice.StateWrite) (bool, error)
 ```
 
-- **What it applies.** The last revision of the request that owns the unit, when it is in flight and its job is the job claim of the credential of the write. A write of a person or of another job applies nothing. A failed apply writes a final state too, so the caller also says that the tool reported success. If not, the end of the job decides the state.
+- **What it applies.** The last revision of the request that owns the unit, when it is in flight and its job is the job claim of the credential of the write. Only a job token has a job claim: a write that names a job with another credential counts as a write of no job. A write of a person, of another job or of no job applies nothing. A failed apply writes a final state too, so the caller also says that the tool reported success. If not, the end of the job decides the state.
 - **The entry.** One audit entry with the action `self-service:apply-revision`. It names the principal of the write (subject, kind and token ID), the job, the state version, the request and the revision. It also has each fact of "How a request was applied".
-- **One transaction.** An error of the mark or of its entry fails the state write, so no state commits without them.
+- **Facts that the server cannot record.** Lead decision, 2026-12-23: they never fail the state write. The mark applies the revision, and the record says `not-recorded` with a cause (see "How a request was applied"). The entry then has the server as its subject, and names the cause but no text of the write. This rule changes only what the record says. It does not change which write marks a revision.
+- **One transaction, and its limit.** The state write, the mark and the entry are one transaction. So a failure of the database, or of the append of the audit entry, still fails the state write, and no state commits without the mark and its entry. The rule for facts does not cover such a failure. Lead decision, 2026-12-23.
 - **Why a narrow view.** A state write can do nothing else to a request. `ObserveStateVersion` opened its own transaction and took no entry. No code called it, so this change removes it from the port.
 - **No commit rule.** `identity.StateOrigin.Commit` is a value that a tool reports, and not an authenticated claim. So a commit never applies a revision here. Lead decision, 2026-12-23: no state write marks a revision that has no job. An RFC settles revisions from Git before a change builds Render, and the documentation promises none before that. See the ADR check of ADR 116 in the proposal.
 
@@ -192,7 +193,7 @@ Round trips of `MarkApplied`. `TestStateMarkerMakesNoRoundTrip` proves each zero
 | State write | Added round trips |
 | --- | --- |
 | A unit with no request | 0 |
-| A credential with no job claim, for example a person | 0 |
+| A credential with no job claim, for example a person, or a credential that is no job token | 0 |
 | An apply that did not succeed | 0 |
 
 The zero for a unit with no request needs the answer `Owned`. The statement that writes the state can return it with `RETURNING EXISTS (...)` on `self_service_requests`, with no second statement. PostgreSQL 18 and SQLite 3.55 accept this form on an upsert.
@@ -210,20 +211,41 @@ The first text names the usual writer, and the second one the rule. So a request
 
 This part records a requirement: **lead decision, 2026-12-23**. A request shows how it was applied, so that nobody reads "applied" as "our runner did it".
 
-`selfservice.Applied` holds the facts: the state version, the subject, the kind of the principal, the credential, the token ID and the job. Only `NewApplied` makes one, and it refuses facts that are not complete or that do not agree, for example a job with no job token. The facts are in `record_json`, because no query needs them. The origin is not stored: `Applied.Origin` gets it from the credential, so the two cannot disagree.
+`selfservice.Applied` holds the facts: the state version, the subject, the kind of the principal, the credential, the token ID, the job, and whether the principal is the bootstrap administrator. `NewApplied` refuses facts that are not complete or that do not agree, for example a job with no job token. `RecordApplied` never fails: for such facts it makes a record with a cause and no facts. The facts or the cause are in `record_json`, because no query needs them. The origin is not stored: `Applied.Origin` gets it from the credential or from the cause, so the two cannot disagree. Lead decision, 2026-12-23: these are the origins.
 
 | Origin | Credential | What the server knows |
 | --- | --- | --- |
 | `job` | `job-token` | A job of the server wrote the state, and the server knows its ID (`pkg/jobtoken/service.go:185`). |
 | `workload` | `trust-token` | A workload proved its identity to a trust rule (`pkg/accesstoken/service.go:759`). The rule has an issuer and conditions (`pkg/trustrule/trustrule.go:210`). No field says that the workload is a CI. |
 | `unknown` | `access-token`, `session` | A person or a service with this token or session (`pkg/accesstoken/service.go:761`, `internal/sessionauth/sessionauth.go:168`). |
+| `not-recorded` | none | The server could not record the facts. The record has a cause. |
 
 **The server cannot tell the CI of a team from a workstation.** A CI can use a personal or a service token, and a person can use a service token. So the origin is `unknown` for them, and no value claims `ci` or `workstation`. The API shows the kind of the principal, the credential and the token next to it, so a person can decide. The commit that a tool reports is no claim (`pkg/identity/identity.go:152`), so the facts do not have it.
 
-- **Both paths.** `StateMarker.MarkApplied` makes the facts from its state write. `Store.Change` takes them in `RevisionChange.Applied` when the request follows its job.
-- **No facts, no apply.** The store refuses an applied revision with no facts, and facts on each other state. It checks the change, each row that it reads and each row of a staged backup. `Change` also refuses an audit entry that does not have the facts.
-- **A job that wrote no state.** A plan with no change ends its job as `succeeded` with no apply (ADR 213 decision 3). Then no state version exists. The facts name the job and say `noWrite`. The store takes this only for the job of the revision, and never for a request in Git, because only a state write closes a write-back job.
-- **No text keeps a revision in flight.** An identity provider can give a subject of any length and with any character. The record keeps it as `ClipReason` keeps a reason, at most 1 KiB. The audit log refuses a hidden character, so its entry has the subject as a quoted ASCII text. The other texts are IDs that the server made: at most 256 bytes, or 128 bytes for a job ID.
+**A new kind of credential.** `TestEachCredentialHasAnOrigin` reads each kind of credential from the source of `pkg/identity`. A new kind fails the test until someone decides its origin. In a build without that decision, the kind gives `not-recorded` with the cause `credential-unknown`.
+
+**The bootstrap administrator.** It has no kind of principal and no stored token. `principal.IsBootstrapIdentity` (`pkg/principal/breakglass_notice.go:214`) is the one definition, and it does not use the name of the subject. The caller gives its answer in `Bootstrap`, and the record shows the kind `bootstrap-administrator`. A principal with no kind that is not the bootstrap administrator gives the cause `principal-kind-unknown`.
+
+**Causes.** Lead decision, 2026-12-23. The list is fixed, and no cause has a raw error or a text of the caller:
+
+| Cause | Meaning |
+| --- | --- |
+| `facts-missing` | The write gave no fact. |
+| `state-version-missing` | The write gave no state version. |
+| `principal-missing` | The write gave no subject. |
+| `principal-kind-unknown` | The code does not know the kind of the principal. |
+| `credential-unknown` | The code does not know the credential. |
+| `id-not-valid` | An ID is too long, is not UTF-8 or has a hidden character. |
+| `facts-conflict` | Two facts do not agree, for example a bootstrap administrator with a stored token. |
+
+A failure of the database or of the audit append has no cause, because it fails the state write ("State write", "One transaction, and its limit").
+
+- **Both paths.** `StateMarker.MarkApplied` makes the record from its state write. `Store.Change` takes it in `RevisionChange.Applied` when the request follows its job. The handler makes it with `RecordApplied`.
+- **No record, no apply.** The store refuses an applied revision with neither facts nor a cause, a record with both, and a record on each other state. It checks the change, each row that it reads and each row of a staged backup.
+- **The entry says the same.** `CheckAppliedEntry` refuses an entry that does not have each fact of the record. It also refuses each other `apply-` key, for example a forged `apply-job`. A submit, a new deadline and an end that is not `applied` take no such key.
+- **The end of the job after its state write.** This is the usual order: the state write applies the revision, and then the handler reports the end of the job. The first `Change` of the handler gives `ErrConflict`, because the version of the request is newer. The handler reads the revision again. When it is applied, the handler sends the state `applied` with `Revision.Applied` as it read it, and an entry with its `Changes`. It does not make a new record. `Change` compares the two records. For the same one, it appends the entry and changes nothing else. For another one, it gives `ErrConflict`, so the audit log cannot contradict the revision.
+- **A job that wrote no state.** A plan with no change ends its job as `succeeded` with no apply (ADR 213 decision 3). Then no state version exists. The facts name the job and say `noWrite`. The store takes this only for the job of the revision, and never for a request in Git, because only a state write closes a write-back job. In the same transaction, it also refuses `noWrite` when `unit_state.final_job` is that job, because the job did write a final state, for example one of a failed apply. That column has only the last final writer. After a later writer, or for a request with no unit, this check sees nothing. So the caller must also take "no change" from the result of the job, and `pkg/job` has no field for it today (task 2.3).
+- **No text keeps a revision in flight.** An identity provider can give a subject of any length and with any character. The record, the subject of the entry and its `apply-subject` all have one safe form of at most 1 KiB. An ordinary subject stays byte for byte the same, so a search finds it. A subject with a hidden character, with bytes that are not UTF-8 or with a quote at its start becomes a quoted ASCII text with escapes. A long one becomes its quoted start and the SHA-256 of all of it. Only a changed subject starts with a quote, so a reader sees the change, and two subjects do not get the same form. A row with a subject that is not in its safe form is corrupt. The other texts are IDs that the server made: at most 256 bytes, or 128 bytes for a job ID.
 - **Restore.** An applied revision comes back with its facts. A revision that the restore ends gets none.
 
 Open for task 2.6: the final state version of a unit does not keep its principal today. `unit_state` and `job.StateVersion` (`pkg/job/job.go:745`) have only the version, the commit, the job and the time. So the wiring must store the principal before a request can follow a write-back job.
@@ -246,8 +268,8 @@ The service is an unexported type `requests` that only `NewRequests` builds. The
 | service | `CheckAnswers` against the pinned version, and an authorization check of the action before any store write | An unknown input sent directly to the service gives a `CheckError` and no store write. |
 | port adapter | The store refuses a revision with no deadline, a unit that another request owns and a start key whose operation ended, and checks the fence in its transaction | A submit with a stale fence or a foreign unit name writes nothing. |
 | port adapter, restore | The swap ends each revision in flight, with new random start keys. The store also refuses an operation that ended. | A restore with a revision in each state in flight, whose operations all ended after the backup, starts no operation of `self-service.start`, and each request takes a new submit. |
-| port adapter, state write | The marker checks the job claim, the namespace, the unit ID, the state of the revision and the audit entry | A write of a person, of another job or with no principal applies nothing. An error leaves no state. |
-| port adapter, apply | `NewApplied` refuses facts that are missing or that do not agree. The change, the read and the check of a staged backup each refuse an applied revision with no facts. | An applied change with no facts, with a job of another revision or with a silent audit entry writes nothing. A row with changed facts is corrupt. |
+| port adapter, state write | The marker checks the job claim, the namespace, the unit ID, the state of the revision and the audit entry | A write of a person, of another job, of no job, or with a job and no job token applies nothing, also when its facts cannot be recorded. A subject with a NUL, a line break or a direction override does not fail the write. A failed append leaves no state. |
+| port adapter, apply | `NewApplied` refuses facts that are missing or that do not agree. The change, the read and the check of a staged backup each refuse an applied revision with no record. A second report must repeat the record. `noWrite` needs a unit whose last final state is not from that job. | An applied change with no record, with a job of another revision, or with a silent or forged audit entry writes nothing. A second report with other facts appends no entry. A row with changed facts, with a raw subject or with facts and a cause is corrupt. |
 | port adapter, read | The store decodes each row strictly and applies the rules of the document, the decision and the names again. The check of a staged backup calls the same functions. | A changed row gives `selfservicestore.ErrCorruptRequest`, and a restore of it gives `backup.ErrCorrupt`. |
 
 ## Diagrams
