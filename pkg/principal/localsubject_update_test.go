@@ -44,6 +44,14 @@ func TestUpdatePrincipalOfALocalUser(t *testing.T) {
 			stored:  person(func(p *principal.Principal) { p.Subject = "Local:lus-1" }),
 			newName: "New name", want: principal.ErrReservedSubject,
 		},
+		"space in the ID": {
+			stored:  person(func(p *principal.Principal) { p.Subject = principal.LocalSubjectPrefix + "lus 1" }),
+			newName: "New name", want: principal.ErrInvalid,
+		},
+		"person of a namespace": {
+			stored:  person(func(p *principal.Principal) { p.Namespace = "acme" }),
+			newName: "New name", want: principal.ErrInvalid,
+		},
 		"no local user ID": {
 			stored:  person(func(p *principal.Principal) { p.Subject = principal.LocalSubjectPrefix }),
 			newName: "New name", want: principal.ErrReservedSubject,
