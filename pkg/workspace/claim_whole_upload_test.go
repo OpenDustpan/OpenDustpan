@@ -355,3 +355,51 @@ func TestWholeForcedUploadKeepsTheLineage(t *testing.T) {
 func atSerial(content string, serial int64) string {
 	return strings.Replace(content, `"serial":7`, `"serial":`+strconv.FormatInt(serial, 10), 1)
 }
+
+// movedTx is a ClaimTx that reports base as the current version, as if another
+// version came after the claim.
+type movedTx struct {
+	workspace.ClaimTx
+
+	base workspace.StateVersionID
+}
+
+func (m movedTx) CurrentVersion(context.Context) (workspace.StateVersionID, error) {
+	return m.base, nil
+}
+
+// TestWholeReadOfAnotherState proves that the job gets no state when the current
+// state is not the base of its claim: a version of another writer, or no state.
+func TestWholeReadOfAnotherState(t *testing.T) {
+	t.Parallel()
+
+	for name, base := range map[string]string{"another version": strictBase(), "no state": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := wholeFixture(t, base)
+			endClaimOfJobA(t.Context(), t, f)
+
+			fence := namespace.Fence{Namespace: f.ws.Ref.Namespace, FailoverVersion: 1}
+			if _, err := f.svc.Unlock(t.Context(), f.ws.ID, "alice"); err != nil {
+				t.Fatalf("unlock: %v", err)
+			}
+
+			err := f.claims.WithClaims(t.Context(), f.ws.ID, fence, func(tx workspace.ClaimTx) error {
+				_, takeErr := wholeclaim.Take(t.Context(), movedTx{ClaimTx: tx, base: "sv-gone"}, wholeclaim.Request{
+					JobID: "job-a", PlanID: "pln-2", Base: "sv-gone", NoState: false, At: *f.now,
+				})
+
+				return takeErr
+			})
+			if err != nil {
+				t.Fatalf("take: %v", err)
+			}
+
+			got, err := f.svc.ReadStateForClaim(asAttempt(t.Context(), wholeAttempt1), f.ws.ID, "job-a")
+			if !errors.Is(err, workspace.ErrBaseSuperseded) || got.ID != "" {
+				t.Fatalf("read = %s, %v; want no version and ErrBaseSuperseded", got.ID, err)
+			}
+		})
+	}
+}

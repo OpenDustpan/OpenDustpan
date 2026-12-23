@@ -85,3 +85,47 @@ func TestCheckWholeCurrentHostile(t *testing.T) {
 		})
 	}
 }
+
+// TestCheckWholeReadHostile gives the check of the version that the job reads each
+// version that a store with a defect could return.
+func TestCheckWholeReadHostile(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		mod func(c *Claim, sv *StateVersion)
+		ok  bool
+	}{
+		"the base":                  {func(*Claim, *StateVersion) {}, true},
+		"a version of the job":      {func(_ *Claim, sv *StateVersion) { sv.ID, sv.Origin.Job = "sv-2", "job-1" }, true},
+		"another workspace":         {func(_ *Claim, sv *StateVersion) { sv.Workspace = "ws-2" }, false},
+		"a version not complete":    {func(_ *Claim, sv *StateVersion) { sv.Status = StatusPending }, false},
+		"another writer":            {func(_ *Claim, sv *StateVersion) { sv.ID = "sv-2" }, false},
+		"another job":               {func(_ *Claim, sv *StateVersion) { sv.ID, sv.Origin.Job = "sv-2", "job-2" }, false},
+		"the base next to the mark": {func(c *Claim, _ *StateVersion) { c.NoState = true }, false},
+	} {
+		var (
+			c  Claim
+			sv StateVersion
+		)
+
+		c.ID, c.WorkspaceID, c.JobID, c.Base = "clm-1", "ws-1", "job-1", "sv-base"
+		sv.ID, sv.Workspace, sv.Status = "sv-base", "ws-1", StatusFinalized
+		tc.mod(&c, &sv)
+
+		if err := checkWholeRead(&c, &sv); tc.ok != (err == nil) || (!tc.ok && !errors.Is(err, ErrBaseSuperseded)) {
+			t.Errorf("%s: checkWholeRead = %v, want ok %v or ErrBaseSuperseded", name, err, tc.ok)
+		}
+	}
+
+	var based, empty Claim
+
+	based.Base, empty.NoState = "sv-base", true
+
+	if err := checkWholeRead(&based, nil); !errors.Is(err, ErrBaseSuperseded) || errors.Is(err, ErrNoState) {
+		t.Errorf("no state with a base: checkWholeRead = %v, want ErrBaseSuperseded", err)
+	}
+
+	if err := checkWholeRead(&empty, nil); !errors.Is(err, ErrNoState) {
+		t.Errorf("no state with the mark: checkWholeRead = %v, want ErrNoState", err)
+	}
+}

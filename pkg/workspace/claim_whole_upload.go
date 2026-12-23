@@ -127,22 +127,44 @@ func (s *Service) readWhole(ctx context.Context, claim *Claim) (StateVersion, er
 	cur, err := s.Current(ctx, claim.WorkspaceID)
 
 	switch {
-	case errors.Is(err, ErrNoState) && claim.NoState:
-		return StateVersion{}, err
 	case errors.Is(err, ErrNoState):
-		return StateVersion{}, fmt.Errorf("%w: %s", ErrBaseSuperseded, claim.Base)
+		return StateVersion{}, checkWholeRead(claim, nil)
 	case err != nil:
 		return StateVersion{}, err
 	}
 
-	// Defense in depth: a live claim lets no other writer commit. This check does
-	// not rely on the store that keeps this rule; it stays so that the job never
-	// reads the state of another writer or of another workspace.
-	if cur.Workspace != claim.WorkspaceID || cur.Status != StatusFinalized ||
-		((claim.NoState || cur.ID != claim.Base) && !jobHolds(claim, cur.Origin.Job)) {
-		return StateVersion{}, fmt.Errorf("%w: version %s is current and is not the base of claim %s",
-			ErrBaseSuperseded, cur.ID, claim.ID)
+	if readErr := checkWholeRead(claim, &cur); readErr != nil {
+		return StateVersion{}, readErr
 	}
 
 	return cur, nil
+}
+
+// checkWholeRead refuses to give the job of a claim of the whole workspace a current
+// version that is not the base of the claim and that this job did not make. A cur
+// of nil is no state: that is ErrNoState for a claim that has the mark for it.
+//
+// Defense in depth: a live claim lets no other writer commit. This check does not
+// rely on the store that keeps this rule; it stays so that the job never reads the
+// state of another writer or of another workspace.
+func checkWholeRead(claim *Claim, cur *StateVersion) error {
+	switch {
+	case cur == nil && claim.NoState:
+		return ErrNoState
+	case cur == nil:
+		return fmt.Errorf("%w: the workspace has no state, and claim %s has a base", ErrBaseSuperseded, claim.ID)
+	}
+
+	based := !claim.NoState && cur.ID == claim.Base
+	if cur.Workspace != claim.WorkspaceID || cur.Status != StatusFinalized ||
+		(!based && !jobHolds(claim, cur.Origin.Job)) {
+		return fmt.Errorf(
+			"%w: version %s is current and is not the base of claim %s",
+			ErrBaseSuperseded,
+			cur.ID,
+			claim.ID,
+		)
+	}
+
+	return nil
 }
