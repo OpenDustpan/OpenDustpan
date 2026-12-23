@@ -18,6 +18,8 @@ The check against login CSRF refuses the request before the server reads the bod
 
 The answer tells nothing about a user, a password, a provider or a code. It depends only on the headers of the request and on the allowed origins.
 
+The project lead decided three points: the change is for each sign-in route, the answer does not name the public URL, and the second check goes away.
+
 ## Check
 
 `go test ./internal/sessionauth/ ./internal/api/server/ -run 'SignInFrom|RefusesAnotherSite|AnotherSite|OtherSite|PublicOrigin'`, the e2e step `TestLocalPasswordSignIn`, and a mutation of each guard that fails its test.
@@ -31,4 +33,4 @@ No conflict with an owner-tagged ADR.
 
 ## Open questions
 
-none. The project lead answered the three questions that were considered: the change is for each sign-in route, the answer does not name the public URL, and the second check goes away.
+none
