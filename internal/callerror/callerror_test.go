@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -162,6 +163,91 @@ func TestAClosedHandshakeNamesTheServer(t *testing.T) {
 	if want := "the server closed the connection with no answer"; err.Error() != want {
 		t.Errorf("Do = %v, want %q", err, want)
 	}
+}
+
+// TestAReusedConnectionNamesTheServer checks the second call on a connection that
+// is open through a proxy. It has no TLS handshake, and the server closes the
+// connection after it read the request.
+//
+// Guard under test: GotConn in connectPhase. Without it, the text names the proxy.
+func TestAReusedConnectionNamesTheServer(t *testing.T) {
+	t.Parallel()
+
+	secure := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(secure.Close)
+
+	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	served := make(chan error, 1)
+
+	go func() { served <- answerOnce(ln, secure.TLS) }()
+
+	roots := x509.NewCertPool()
+	roots.AddCert(secure.Certificate())
+
+	client := callerror.NewClient(&http.Transport{
+		Proxy:           http.ProxyURL(&url.URL{Scheme: "http", Host: ln.Addr().String()}),
+		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13},
+	}, time.Minute)
+
+	// net/http sends a POST one time only.
+	resp, err := client.Do(t.Context(), http.MethodPost, "https://example.com", nil, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = io.Copy(io.Discard, resp.Body)
+	if err = errors.Join(err, resp.Body.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err = client.Do(t.Context(), http.MethodPost, "https://example.com", nil, http.NoBody)
+	if err == nil {
+		t.Fatal(resp.Body.Close())
+	}
+
+	if want := "the server closed the connection with no answer"; err.Error() != want {
+		t.Errorf("Do = %v, want %q", err, want)
+	}
+
+	if err = <-served; err != nil {
+		t.Error(err)
+	}
+}
+
+// answerOnce is a proxy and the server behind it. It takes one connection of ln,
+// answers the CONNECT and the first request, reads the second request and closes
+// the connection.
+func answerOnce(ln net.Listener, config *tls.Config) error {
+	conn, err := ln.Accept()
+	if err = errors.Join(err, ln.Close()); err != nil {
+		return fmt.Errorf("accept: %w", err)
+	}
+
+	if _, err = http.ReadRequest(bufio.NewReader(conn)); err != nil {
+		return errors.Join(err, conn.Close())
+	}
+
+	if _, err = io.WriteString(conn, "HTTP/1.1 200 OK\r\n\r\n"); err != nil {
+		return errors.Join(err, conn.Close())
+	}
+
+	server := tls.Server(conn, config)
+	requests := bufio.NewReader(server)
+
+	_, err = http.ReadRequest(requests)
+	if err == nil {
+		_, err = io.WriteString(server, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+	}
+
+	if err == nil {
+		_, err = http.ReadRequest(requests)
+	}
+
+	return errors.Join(err, conn.Close())
 }
 
 // closingPeer starts a server that reads a request, writes greets and closes the
