@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
+	"opendustpan.org/opendustpan/internal/signinchallenge"
 	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
@@ -30,6 +31,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/setting"
@@ -337,6 +339,13 @@ func TestJobSchedulesRunSignInPruneOncePerTick(t *testing.T) {
 		}
 	})
 
+	past := time.Now().Add(-time.Hour)
+	if err := st.UseTicket(
+		t.Context(), signinchallenge.Records, session.TicketDigest{1}, past, past.Add(time.Minute),
+	); err != nil {
+		t.Fatalf("use of a response: %v", err)
+	}
+
 	tickets := &usedTicketStore{TicketStore: st}
 	a := testServer(st.DurableOperations(), "a")
 	a.usedTickets, a.signInPruneEvery = tickets, scheduleTestEvery
@@ -361,6 +370,11 @@ func TestJobSchedulesRunSignInPruneOncePerTick(t *testing.T) {
 	wg.Wait()
 
 	checkTickKeysOnce(t, a, kindSignInPrune)
+
+	n, err := st.PruneTickets(t.Context(), time.Now())
+	if err != nil || n != 0 {
+		t.Fatalf("ended records after the runs = %d, %v, want 0", n, err)
+	}
 }
 
 // TestJobSchedulesRunInactivityDisableOncePerTick proves that two instances on
