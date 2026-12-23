@@ -223,8 +223,12 @@ func TestAReusedConnectionNamesTheServer(t *testing.T) {
 // the connection.
 func answerOnce(ln net.Listener, config *tls.Config) error {
 	conn, err := ln.Accept()
-	if err = errors.Join(err, ln.Close()); err != nil {
-		return fmt.Errorf("accept: %w", err)
+	if err != nil {
+		return fmt.Errorf("accept: %w", errors.Join(err, ln.Close()))
+	}
+
+	if err = ln.Close(); err != nil {
+		return errors.Join(err, conn.Close())
 	}
 
 	if _, err = http.ReadRequest(bufio.NewReader(conn)); err != nil {
