@@ -58,6 +58,9 @@ the roles and the grants of the backup, not the leaked token.
    - A person of an LDAP directory who loses the last factor comes back disabled.
      A directory password counts as a fresh authentication when the person has no
      factor and no SSO provider exists. The server cannot take this password away.
+     With an SSO provider the password gives no fresh authentication, but the
+     rule stays the same there: one rule is simpler, and an operator can delete
+     the provider later.
    - An OIDC, SAML or CAS provider checks the factors itself, so nothing changes
      for its persons. A person of a plain OAuth 2.0 provider who loses the last
      factor still signs in, but cannot give a fresh authentication. The
@@ -80,6 +83,9 @@ the roles and the grants of the backup, not the leaked token.
    - The trust rules and the providers that come back or whose settings changed
      since the backup. A trust rule that somebody deleted after a leak is in this
      list.
+   - The links from accounts of a Git host to persons that come back. A link that a
+     person deleted after the backup gives the account the actions of the person
+     again.
    - The principals that come back disabled, by reason: disabled in the live
      data, deleted, or the last factor of a directory person lost.
    - The persons who cannot sign in until an administrator helps, by reason:
@@ -93,21 +99,46 @@ the roles and the grants of the backup, not the leaked token.
 
    The audit entry has the counts.
 8. **The way back in.** When no administrator can sign in, the operator runs
-   `opendustpan host create-temp-admin`. The guide "Nobody can sign in" has the
-   steps for each case. They exist today.
-   - No SSO provider: the temporary administrator makes a new local user and
-     grants the role. It cannot make a reset code. The new person signs in and
-     makes the reset code for the first administrator. With `freshAuthEnabled` on,
-     the operator also restarts the server two times.
-   - The SSO provider works: the password sign-in is off, so a new local user does
-     not help, and a reset code does not help either. The temporary administrator
-     grants the role to a person who signs in through the provider.
-   - The SSO provider is broken: the operator disables it first. Then the steps
-     with no provider apply.
+   `opendustpan host create-temp-admin`. The first step depends on the case:
+
+   | Case | First step of the temporary administrator | Restarts |
+   | --- | --- | --- |
+   | No provider, no LDAP | Make a new local user and grant the role. The new person makes the reset code for the first administrator | 0, or 2 with `freshAuthEnabled` on |
+   | LDAP | Enable one LDAP administrator. This person signs in with the directory password | 0 |
+   | SSO works, an administrator is disabled | Enable this administrator | 0 |
+   | SSO works, no administrator is left | Grant the role to a person who signs in through the provider | 0, or 2 with `freshAuthEnabled` on |
+   | SSO is broken | Make the provider inactive first. Then do the steps of the first case | 2, or 0 for a stored provider with `freshAuthEnabled` off |
+   | Every administrator is disabled | Enable one administrator. When this person lost the password too, do the steps of the first case | 0, or 2 with `freshAuthEnabled` on |
+
+   - The enable is `POST /api/server/principals/{id}/enable`. It needs no fresh
+     authentication, so an access token can do it with `freshAuthEnabled` on. A
+     grant does need one, so it answers 403 there.
+   - LDAP and SSO turn the sign-in with a local password off. So a new local user
+     and a reset code do not help while one of them is on.
+   - A wrong disabled rule in the LDAP settings disables the person again at the
+     next sign-in. The operator changes the rule first, with a restart.
+   - A provider of the configuration becomes inactive when the operator deletes
+     it from the configuration and restarts the server. The API disables a stored
+     one. The API answers 409 while `signIn.localPassword.enabled` is `"false"`.
+     The operator sets this setting to `null` first. With `freshAuthEnabled` on,
+     this change also needs the two restarts.
+   - SQLite needs a stop and a start of the server for the command itself. The
+     table does not count them.
 
    A reset of the factors of a person does not help here. By decision 5, the
    person who lost the last factor has no password either, and needs the reset
    code. So the build does not wait for the route of #5905 that resets factors.
+
+   The guide "Nobody can sign in" has the steps for a person with a local
+   password and for SSO. It does not have the LDAP case, the case with disabled
+   administrators and the 409 answer yet. The build adds them.
+9. **Runners and join tokens follow the line, in each restore.** They are data of a
+   namespace, so also a restore that keeps the access tables takes them from the
+   backup. A retired runner stays retired, and a join token that was used or
+   revoked stays so. A runner keeps the later of its two keys. One that the live
+   data does not hold comes back retired or revoked. A restore into an
+   installation that never held a namespace is the exception, and its result says
+   how many are active again. #6063 builds this, before this ADR.
 
 ## Questions to the owner
 
@@ -117,17 +148,18 @@ Each question has the answer yes or no. The recommendation is yes to all four.
    - Gain: a leaked token that somebody revoked, or a person whom somebody
      disabled, does not come back.
    - Cost, the largest one: a wrong or hostile shut-off stays too. An attacker who
-     disables all persons and revokes all tokens is an example. The inactivity
-     sweep with a wrong setting is another. Today a restore repairs this. With
+     disables all persons and revokes all tokens is an example. A wrong disabled
+     rule of LDAP is a more likely one: it disables each person who tries to sign
+     in. The inactivity sweep with a wrong setting is another. Today a restore
+     repairs this. With
      this ADR it does not, and no option turns the line off.
    - The way back from it: an administrator enables each person again and makes new
      tokens. The API enables one principal for each request, and no bulk way
      exists. When every administrator is disabled, decision 8 comes first.
    - Cost: each pipeline whose token was rotated after the backup stops. Today the
      old token works again.
-   - Not part of the question: the line does not cover join tokens and runners.
-     After each restore, a join token that was used or revoked works again until it
-     expires, and a retired runner is active again. #6063 has this gap.
+   - Not part of the question: the runners and the join tokens of decision 9.
+     #6063 does not wait for this answer.
    - With no: the backup decides, as today.
 2. **Does a temporary administrator that ended stay ended?** ADR 389 decision 3,
    in an ADR that the owner decided, says that a restore with
@@ -144,8 +176,8 @@ Each question has the answer yes or no. The recommendation is yes to all four.
    - Gain: an attacker who set a password or a passkey is out after the restore,
      and an old password that leaked does not work again.
    - Cost: some persons need an administrator after each such restore. They are the
-     persons who changed the password, replaced the only factor or added a first
-     factor after the backup.
+     persons who changed the password, replaced or removed the last factor, or added
+     a first factor after the backup.
    - Cost: possibly no break-glass account works after the restore, until somebody
      adds one.
    - An installation that signs in only through SSO has no local password, so the
@@ -202,12 +234,8 @@ restore guide, and the check before the restore links to it.
   a lost password takes effect at once.
 - Trust rules come from the backup. The live data holds no row of a deleted rule, so
   the line cannot keep it off. The list of decision 7 shows it.
-- **Not covered: join tokens and runners (#6063).** They are data of a namespace, and each
-  restore takes them from the backup. A join token that was used or revoked after
-  the backup works again until it expires.
-- A runner that was retired after the backup is active again with its old key. The
-  operator retires it again. Only a revocation or a retirement in the current
-  maintenance mode stays, as today.
+- When an operator undoes a restore, a runner that joined after the older backup
+  comes back retired and must join again.
 - **Not covered: the key and the event secret of the GitHub App.** Both come from
   the backup, also after a rotation. A connection of a namespace holds no secret.
   When the operator deleted the old key at GitHub, the operator registers the app
