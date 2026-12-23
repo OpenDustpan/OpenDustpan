@@ -533,16 +533,8 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 		return nil, dropErr
 	}
 
-	if stage.Strip {
-		dev.report = report
-	}
-
-	if !dev.report.Empty() && !s.allowDev {
-		return nil, &devRefusalError{text: refusalSentence(reasonDevData, s.devHint)}
-	}
-
-	if stage.StripMode == DevStripRemove {
-		s.logRemoval(ctx, dev.report)
+	if devErr := s.takeDevReport(ctx, dev, &stage, report); devErr != nil {
+		return nil, devErr
 	}
 
 	dev.checkOnly = in.CheckOnly
@@ -550,6 +542,27 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 	dev.report.NotHeld = dev.notHeld
 
 	return encodeStageResult(in, area, pinned, dev)
+}
+
+// takeDevReport keeps the report of a stage that looked for dev data in dev. It
+// refuses dev data that this installation does not allow, and logs what the
+// stage removed.
+func (s *RestoreService) takeDevReport(
+	ctx context.Context, dev *devRun, stage *RestoreStageInput, report DevStripReport,
+) error {
+	if stage.Strip {
+		dev.report = report
+	}
+
+	if !dev.report.Empty() && !s.allowDev {
+		return &devRefusalError{text: refusalSentence(reasonDevData, s.devHint)}
+	}
+
+	if stage.StripMode == DevStripRemove {
+		s.logRemoval(ctx, dev.report)
+	}
+
+	return nil
 }
 
 // checkStageClaim checks the claim of f just before the stage of restore id
