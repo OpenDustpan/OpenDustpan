@@ -85,6 +85,50 @@ func TestLastSiteAdministratorGrantRefusalNamesItsReason(t *testing.T) {
 	wantOneLastAdministratorEntry(t, f.store, string(identity.ActionServerManageAccess), "grant:grt-seed-boss")
 }
 
+// TestASecondAdministratorWithAnEndDoesNotCount proves that the routes keep the
+// last site administrator whose role has no end, also while a second person
+// holds the role until a later time.
+func TestASecondAdministratorWithAnEndDoesNotCount(t *testing.T) {
+	t.Parallel()
+
+	principals, st := newTestPrincipalStore(t)
+	h := newAuditedPrincipalHandler(t, principals, st)
+	end := time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+	give := func(subject string, expires *time.Time) string {
+		var p principalDoc
+		mustCall(t, h, apiCall{
+			http.MethodPost, "/api/server/principals", `{"subject":"` + subject + `","kind":"person"}`,
+			http.StatusCreated,
+		}, &p)
+
+		grant := access.Grant{
+			ExpiresAt: expires, CreatedAt: time.Unix(0, 0), Condition: nil, Object: identity.ServerObject(),
+			ID: "grt-" + subject, Role: access.RoleSiteAdministrator, CreatedBy: "test",
+			Subject: access.Subject{Kind: access.SubjectPrincipal, ID: p.ID},
+		}
+		fence := namespace.Fence{Namespace: "", FailoverVersion: 0}
+
+		err := st.CreateGrant(t.Context(), grant, fence, storetest.ServerChange(time.Unix(0, 0), "@server"), nil)
+		if err != nil {
+			t.Fatalf("give %q the role: %v", subject, err)
+		}
+
+		return p.ID
+	}
+
+	lasting, ending := give("lasting", nil), give("ending", &end)
+
+	mustCall(t, h, apiCall{
+		http.MethodPost, "/api/server/principals/" + lasting + "/disable", "", http.StatusConflict,
+	}, nil)
+	wantOneLastAdministratorEntry(t, st, string(identity.ActionServerManagePrincipals), "principal:"+lasting)
+
+	mustCall(t, h, apiCall{
+		http.MethodPost, "/api/server/principals/" + ending + "/disable", "", http.StatusOK,
+	}, nil)
+}
+
 // wantOneLastAdministratorEntry fails the test unless the scope @server holds
 // exactly one failure entry of action on object, and the entry has the reason
 // access.last-site-administrator.

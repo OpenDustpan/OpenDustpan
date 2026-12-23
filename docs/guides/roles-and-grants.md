@@ -236,7 +236,9 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
 
 The revoke of the last site administrator is refused with `409` and the code
 `access.last-site-administrator`. The refusal writes an audit entry with the
-outcome `failure` and the reason `access.last-site-administrator`.
+outcome `failure` and the reason `access.last-site-administrator`. The rule
+counts only an administrator that can sign in and whose role has no end. See
+[Site administrators](../reference/code-rules.md#site-administrators).
 
 A revoked housekeeping grant (`housekeeping:<purpose>`) stays revoked. The
 server writes these grants only at the install and when it creates a

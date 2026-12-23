@@ -154,7 +154,18 @@ suffix" for each reason that gets this text.
   in no namespace, and must hold the role through a current grant on the
   installation, directly or through an active membership of a group that
   exists. A grant on a namespace or a collection does not count, and a
-  service principal does not count. The server answers 409 with the code
+  service principal does not count.
+- The server also refuses a change that ends the last lasting site
+  administrator while a lasting one existed before the change. A lasting site
+  administrator holds the role with no end and no condition, is no temporary
+  administrator, and can sign in:
+  - A break-glass account needs a passkey that is not suspended.
+  - Another local user needs such a passkey, or a password while the password
+    sign-in is on.
+  - A person of a stored sign-in provider needs an enabled provider. The
+    database does not hold a provider of the configuration, so the server
+    counts a person of a provider that it does not find.
+- In both cases, the server answers 409 with the code
   `access.last-site-administrator` and changes nothing. The store counts the
   administrators in the same transaction as the change. The store does not
   refuse a change when the count is already 0 before the change. The refusal

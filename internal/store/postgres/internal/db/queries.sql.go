@@ -2855,11 +2855,43 @@ func (q *Queries) CountSignInProvider(ctx context.Context, providerID string) (i
 }
 
 const countSiteAdministrators = `-- name: CountSiteAdministrators :one
-SELECT COUNT(*) FROM principals p
+SELECT
+  COUNT(*) AS holders,
+  COUNT(*) FILTER (WHERE
+    NOT EXISTS (SELECT 1 FROM temp_admins ta WHERE ta.principal_id = p.id)
+    AND EXISTS (
+      SELECT 1 FROM grants g
+      WHERE g.role = $1::text AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL AND g.expires_at_ms IS NULL AND g.condition IS NULL
+        AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
+          OR (g.subject_kind = 'group' AND EXISTS (
+            SELECT 1 FROM group_members m
+            JOIN principal_groups pg ON pg.id = m.group_id
+            WHERE m.group_id = g.subject_id AND m.principal_id = p.id
+              AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL)))
+    )
+    AND (
+      (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
+        AND (p.break_glass OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)))
+      OR (NOT (p.break_glass) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '')
+        AND (
+          EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = $2::text AND st.key = $3::text AND st.value = 'true')
+          OR (
+            NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = $2::text AND st.key = $3::text AND st.value = 'false')
+            AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled)
+          )
+        ))
+      OR (NOT (p.break_glass) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
+        AND NOT EXISTS (
+          SELECT 1 FROM sign_in_providers sp
+          WHERE NOT sp.enabled AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
+        ))
+    )
+  ) AS lasting
+FROM principals p
 WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS NULL AND p.kind = 'person'
   AND EXISTS (
     SELECT 1 FROM grants g
-    WHERE g.role = $1 AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
+    WHERE g.role = $1::text AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
       AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
         OR (g.subject_kind = 'group' AND EXISTS (
           SELECT 1 FROM group_members m
@@ -2868,17 +2900,38 @@ WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS
             AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL))))
 `
 
-// The principals that can act now with the role $1: a current grant of the
-// role on the installation to the principal, or to a group with an active
-// membership of the principal. A principal that was ended, was disabled or
-// belongs to a namespace does not count. Only a person counts: a service
-// principal can hold the role, but every route that makes a site administrator
-// needs a fresh console session, which only a person has.
-func (q *Queries) CountSiteAdministrators(ctx context.Context, role string) (int64, error) {
-	row := q.db.QueryRow(ctx, countSiteAdministrators, role)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+type CountSiteAdministratorsParams struct {
+	Role            string
+	ServerScope     string
+	PasswordSetting string
+}
+
+type CountSiteAdministratorsRow struct {
+	Holders int64
+	Lasting int64
+}
+
+// holders counts the principals that can act now with the role @role: a
+// current grant of the role on the installation to the principal, or to a
+// group with an active membership of the principal. A principal that was
+// ended, was disabled or belongs to a namespace does not count. Only a person
+// counts: a service principal can hold the role, but every route that makes a
+// site administrator needs a fresh console session, which only a person has.
+//
+// lasting counts the holders that can sign in and whose role has no end:
+//   - no temporary administrator, and a grant with no end and no condition;
+//   - a break-glass account needs a passkey that is not suspended;
+//   - another local user needs such a passkey, or a password while the
+//     password sign-in is on. With no stored value, it is on only while no
+//     stored identity provider is enabled;
+//   - a person of a stored identity provider needs an enabled provider. The
+//     database does not hold a provider of the configuration, so a person
+//     with an unknown provider counts.
+func (q *Queries) CountSiteAdministrators(ctx context.Context, arg CountSiteAdministratorsParams) (CountSiteAdministratorsRow, error) {
+	row := q.db.QueryRow(ctx, countSiteAdministrators, arg.Role, arg.ServerScope, arg.PasswordSetting)
+	var i CountSiteAdministratorsRow
+	err := row.Scan(&i.Holders, &i.Lasting)
+	return i, err
 }
 
 const countStateVersions = `-- name: CountStateVersions :one

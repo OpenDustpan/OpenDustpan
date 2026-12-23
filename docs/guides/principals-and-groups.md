@@ -257,6 +257,12 @@ The delete is refused in these cases:
 | The last site administrator | `409` | `access.last-site-administrator` |
 | A subject with the prefix `system:namespace-service:` | `400` | `principal.reserved-subject` |
 
+The server counts a site administrator for this rule only when the person can
+sign in and the role has no end. A temporary administrator, a break-glass
+account with no passkey and a person of a disabled sign-in provider do not
+count while another administrator does. Give the role to a second person that
+can sign in first. See [Site administrators](../reference/code-rules.md#site-administrators).
+
 The refusal of the last site administrator writes an audit entry with the
 outcome `failure` and the reason `access.last-site-administrator`.
 
@@ -393,7 +399,7 @@ protected, it suspends the membership, and the reason is
 suspended membership, also when the claims name the group again. The
 suspension counts for the [mass removal alert](#the-mass-removal-alert), as an
 ended membership does. The server keeps the last site administrator: when a
-suspension would leave no site administrator, the membership stays active and
+suspension would leave no site administrator that can sign in, the membership stays active and
 the server writes `group-claim:refuse-member` with the reason
 `the removal would leave no site administrator`.
 

@@ -8,7 +8,8 @@ const AccessCollectionUnitCap = "access.collection-unit-cap"
 // AccessGrantOutOfPurpose means that a grant to a housekeeping principal names a role that its purpose does not hold.
 const AccessGrantOutOfPurpose = "access.grant-out-of-purpose"
 
-// AccessLastSiteAdministrator means that the change would leave the installation with no site administrator.
+// AccessLastSiteAdministrator means that the change would leave the installation with no site administrator,
+// or with none that can sign in and whose role has no end.
 const AccessLastSiteAdministrator = "access.last-site-administrator"
 
 // accessSpecs are the codes of a request that the access rules refuse.
@@ -45,7 +46,7 @@ func accessSpecs() []Spec {
 		},
 		{
 			Code:    AccessLastSiteAdministrator,
-			Meaning: "the change would leave the installation with no site administrator",
+			Meaning: "the change would leave the installation with no site administrator that can sign in and whose role has no end",
 			Args:    nil,
 		},
 		{

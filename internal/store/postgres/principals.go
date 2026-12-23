@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -1019,9 +1020,11 @@ func isCheckViolation(err error) bool {
 // guardSiteAdministrator returns the body of a transaction that runs change,
 // which ends a principal, a membership or a grant, and returns
 // access.ErrLastSiteAdministrator when the change takes the last site
-// administrator. The count runs in the transaction of the change, so a change
-// that commits first is in the count. An installation with no site
-// administrator before the change refuses nothing.
+// administrator, or the last one that can sign in and whose role has no end.
+// The count runs in the transaction of the change, so a change that commits
+// first is in the count. An installation with no site administrator before the
+// change refuses nothing. With holders of the role and no lasting one before
+// the change, only the end of the last holder is refused.
 //
 // The guard is correct only because its callers take the lock of the server
 // audit scope (LockServerAuditScope, a transaction-level advisory lock) before
@@ -1032,28 +1035,43 @@ func isCheckViolation(err error) bool {
 // race: take the lock first.
 func guardSiteAdministrator(ctx context.Context, change func(q *db.Queries) error) func(q *db.Queries) error {
 	return func(q *db.Queries) error {
-		before, err := q.CountSiteAdministrators(ctx, access.RoleSiteAdministrator)
+		before, err := countSiteAdministrators(ctx, q)
 		if err != nil {
-			return fmt.Errorf("count site administrators: %w", err)
+			return err
 		}
 
 		if changeErr := change(q); changeErr != nil {
 			return changeErr
 		}
 
-		if before == 0 {
+		if before.Holders == 0 {
 			return nil
 		}
 
-		after, err := q.CountSiteAdministrators(ctx, access.RoleSiteAdministrator)
+		after, err := countSiteAdministrators(ctx, q)
 		if err != nil {
-			return fmt.Errorf("count site administrators: %w", err)
+			return err
 		}
 
-		if after == 0 {
+		if after.Holders == 0 || (before.Lasting > 0 && after.Lasting == 0) {
 			return access.ErrLastSiteAdministrator
 		}
 
 		return nil
 	}
+}
+
+// countSiteAdministrators counts the holders of the role site-administrator,
+// and those of them that can sign in and whose role has no end.
+func countSiteAdministrators(ctx context.Context, q *db.Queries) (db.CountSiteAdministratorsRow, error) {
+	n, err := q.CountSiteAdministrators(ctx, db.CountSiteAdministratorsParams{
+		Role:            access.RoleSiteAdministrator,
+		ServerScope:     serverScopeID,
+		PasswordSetting: localuser.SettingEnabled,
+	})
+	if err != nil {
+		return db.CountSiteAdministratorsRow{}, fmt.Errorf("count site administrators: %w", err)
+	}
+
+	return n, nil
 }
