@@ -83,14 +83,8 @@ func (u unitResources) stackResources(ctx context.Context, unit identity.Object)
 		return 0, fmt.Errorf("read the state of stack %s: %w", ref, err)
 	}
 
-	// The read is by name. After a rename, a new stack can have the name.
-	if cp.StackID == "" {
-		// The state of an update that still runs names no stack.
-		if err = u.sameName(ctx, unit); err != nil {
-			return 0, err
-		}
-	} else if string(cp.StackID) != unit.UnitID() {
-		return 0, fmt.Errorf("%w: stack %s", errUnitRenamed, ref)
+	if err = u.sameStack(ctx, unit, cp.StackID); err != nil {
+		return 0, err
 	}
 
 	n, err := stack.RemainingResources(cp.Deployment)
@@ -103,6 +97,21 @@ func (u unitResources) stackResources(ctx context.Context, unit identity.Object)
 	}
 
 	return n, nil
+}
+
+// sameStack checks that a read by name found the stack of unit. After a rename, a new
+// stack can have the name.
+func (u unitResources) sameStack(ctx context.Context, unit identity.Object, found stack.ID) error {
+	// The state of an update that still runs names no stack.
+	if found == "" {
+		return u.sameName(ctx, unit)
+	}
+
+	if string(found) != unit.UnitID() {
+		return fmt.Errorf("%w: %s", errUnitRenamed, unit)
+	}
+
+	return nil
 }
 
 // sameName checks that unit still has the name of the read before. It returns an error
