@@ -57,6 +57,7 @@ type jobResponse struct {
 	BreakGlass   *breakGlassBody    `json:"breakGlass,omitempty"`
 	Trigger      *triggerResponse   `json:"trigger,omitempty"`
 	Delivery     *deliveryResponse  `json:"delivery,omitempty"`
+	Cleanup      *cleanupResponse   `json:"cleanup,omitempty"`
 	Closed       *closedResponse    `json:"closed,omitempty"`
 	Verification string             `json:"verification,omitempty"`
 	Version      int64              `json:"version"`
@@ -209,6 +210,15 @@ type deliveryResponse struct {
 	ReviewRequest string     `json:"reviewRequest,omitempty"`
 	MergedAt      *time.Time `json:"mergedAt,omitempty"`
 	DeliveredAt   *time.Time `json:"deliveredAt,omitempty"`
+}
+
+// cleanupResponse is what the server did with the branch of a write-back job
+// that ended without success. Reason tells why a branch stays.
+type cleanupResponse struct {
+	State  string    `json:"state"`
+	Branch string    `json:"branch"`
+	Reason string    `json:"reason,omitempty"`
+	At     time.Time `json:"at"`
 }
 
 type closedResponse struct {
@@ -414,7 +424,8 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		AgentMode:      string(j.AgentMode),
 		BreakGlass:     nil,
 		Trigger:        nil,
-		Delivery:       nil,
+		Delivery:       deliveryOf(j.Delivery),
+		Cleanup:        cleanupOf(j),
 		Closed:         nil,
 		Verification:   string(j.Verification),
 		Version:        j.Version,
@@ -442,18 +453,31 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		out.Trigger = &triggerResponse{ID: j.Trigger.ID, Saver: j.Trigger.Saver}
 	}
 
-	if d := j.Delivery; d != nil {
-		out.Delivery = &deliveryResponse{
-			Delivery: string(d.Delivery), Commit: d.Commit, Branch: d.Branch, ReviewRequest: d.ReviewRequest,
-			MergedAt: timeOrNil(d.MergedAt), DeliveredAt: timeOrNil(d.DeliveredAt),
-		}
-	}
-
 	if c := j.Closed; c != nil {
 		out.Closed = &closedResponse{VersionID: c.VersionID, Commit: c.Commit, At: c.At}
 	}
 
 	return out
+}
+
+func deliveryOf(d *job.DeliveryResult) *deliveryResponse {
+	if d == nil {
+		return nil
+	}
+
+	return &deliveryResponse{
+		Delivery: string(d.Delivery), Commit: d.Commit, Branch: d.Branch, ReviewRequest: d.ReviewRequest,
+		MergedAt: timeOrNil(d.MergedAt), DeliveredAt: timeOrNil(d.DeliveredAt),
+	}
+}
+
+func cleanupOf(j *job.Job) *cleanupResponse {
+	c := j.Cleanup
+	if c == nil || j.Intent == nil {
+		return nil
+	}
+
+	return &cleanupResponse{State: string(c.State), Branch: j.Intent.Branch, Reason: c.Reason, At: c.At}
 }
 
 func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy, freshRequired bool) phaseResponse {

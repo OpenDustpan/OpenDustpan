@@ -489,6 +489,21 @@ func (m *memDB) SetJobUnitID(_ context.Context, id job.ID, unitID string) error 
 	return nil
 }
 
+// SetJobStates implements jobtest.Domain. It replaces the state of each stored
+// job of ns with no check.
+func (m *memDB) SetJobStates(_ context.Context, ns namespace.Name, state job.State) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, j := range m.jobs {
+		if j.Spec.Unit.Namespace() == ns {
+			j.State = state
+		}
+	}
+
+	return nil
+}
+
 // SetJobOperation implements jobtest.Domain. The store in memory keeps no
 // operation column and no inventory, so no case that calls it runs on it.
 func (m *memDB) SetJobOperation(_ context.Context, id job.ID, _ durable.ID) error {
@@ -635,10 +650,6 @@ func (m *memDB) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 		return job.Job{}, err
 	}
 
-	if next.State != cur.State {
-		next.StateChangedAt = now
-	}
-
 	m.jobs[next.ID] = &next
 	m.audit[next.Spec.Unit.Namespace()] = append(m.audit[next.Spec.Unit.Namespace()], e...)
 
@@ -753,6 +764,44 @@ func (m *memDB) SetVerification(_ context.Context, id job.ID, v job.Verification
 
 	next := copyJob(j)
 	next.Verification = v
+	next.Version++
+	m.jobs[id] = &next
+	m.audit[next.Spec.Unit.Namespace()] = append(m.audit[next.Spec.Unit.Namespace()], e...)
+
+	return nil
+}
+
+// SetCleanup implements job.Store.
+func (m *memDB) SetCleanup(_ context.Context, id job.ID, c job.Cleanup, fence namespace.Fence,
+	e []audit.Entry,
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.checkFence(fence); err != nil {
+		return err
+	}
+
+	j, ok := m.lookup(id)
+	if !ok || j.Spec.Unit.Namespace() != fence.Namespace {
+		return job.ErrNotFound
+	}
+
+	if err := checkNamespace(fence.Namespace, fence, e); err != nil {
+		return err
+	}
+
+	next := copyJob(j)
+
+	changed, err := job.SetCleanupRecord(&next, c, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("set cleanup: %w", err)
+	}
+
+	if !changed {
+		return nil
+	}
+
 	next.Version++
 	m.jobs[id] = &next
 	m.audit[next.Spec.Unit.Namespace()] = append(m.audit[next.Spec.Unit.Namespace()], e...)
@@ -1263,9 +1312,14 @@ func (m *memDB) startPhaseOp(ctx context.Context, j *job.Job, req *durable.Start
 	return m.startOp(ctx, &start)
 }
 
-// followUp starts the follow-up operation of kind k of the job id.
-func (m *memDB) followUp(ctx context.Context, id job.ID, k durable.Kind) error {
-	_, err := m.startOp(ctx, &durable.StartRequest{Key: job.FollowUpKey(id, k), Kind: k, Version: 1, Input: nil})
+// followUp starts the follow-up operation of kind k of the job j.
+func (m *memDB) followUp(ctx context.Context, j *job.Job, k durable.Kind) error {
+	key := job.FollowUpKey(j.ID, k)
+	if k == job.KindAbandon {
+		key = job.AbandonKey(j.ID, j.StateChangedAt)
+	}
+
+	_, err := m.startOp(ctx, &durable.StartRequest{Key: key, Kind: k, Version: 1, Input: nil})
 
 	return err
 }
@@ -1524,7 +1578,7 @@ func (m *memDB) afterChange(ctx context.Context, cur, next *job.Job, ev job.Even
 	}
 
 	if k, ok := followUpOf(next, ev); ok {
-		return m.followUp(ctx, next.ID, k)
+		return m.followUp(ctx, next, k)
 	}
 
 	return nil
@@ -1534,12 +1588,10 @@ func (m *memDB) afterChange(ctx context.Context, cur, next *job.Job, ev job.Even
 // to next starts, and false when it starts none.
 func followUpOf(next *job.Job, ev job.Event) (durable.Kind, bool) {
 	switch {
-	case next.Delivery == nil:
-		return "", false
-	case ev == job.EventDelivered && next.Delivery.Delivery == job.DeliveryReviewRequest &&
-		next.State == job.StateAwaitingState:
+	case ev == job.EventDelivered && next.Delivery != nil &&
+		next.Delivery.Delivery == job.DeliveryReviewRequest && next.State == job.StateAwaitingState:
 		return job.KindReviewWatch, true
-	case ev == job.EventCancel || ev == job.EventRejected || ev == job.EventExpire:
+	case next.NeedsAbandon():
 		return job.KindAbandon, true
 	default:
 		return "", false
@@ -1776,6 +1828,10 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 
 	if err := m.bindClaim(ctx, cur, c); err != nil {
 		return err
+	}
+
+	if next.State != cur.State {
+		next.StateChangedAt = now
 	}
 
 	return m.afterChange(ctx, cur, next, c.Event)
