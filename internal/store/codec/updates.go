@@ -45,6 +45,12 @@ type UpdateRow struct {
 	// is the commit the client reported with the update, or empty.
 	JobID   string
 	GitHead string
+	// JobOperation and JobClaim are the durable operation and the claim token
+	// of the claim that the job had when the update started. They are empty
+	// and 0 for an update that no job started.
+	JobOperation string
+	JobClaim     int64
+	JobFence     int64
 	// ReadAtMs is the clock of the store at the read of one update, or 0 when
 	// the query does not read it. A write leaves it 0.
 	ReadAtMs int64
@@ -129,6 +135,9 @@ func ToUpdateRow(u stack.Update, stackID stack.ID) (UpdateRow, error) {
 		JobID:            u.JobID,
 		GitHead:          u.GitHead,
 		ReadAtMs:         0,
+		JobOperation:     u.JobClaim.Operation,
+		JobClaim:         u.JobClaim.Token,
+		JobFence:         u.JobClaim.Fence,
 	}, nil
 }
 
@@ -179,6 +188,7 @@ func FromUpdateRow(row UpdateRow, ref stack.Ref) (stack.Update, error) {
 		TokenID:         row.TokenID,
 		JobID:           row.JobID,
 		GitHead:         row.GitHead,
+		JobClaim:        stack.JobClaim{Operation: row.JobOperation, Token: row.JobClaim, Fence: row.JobFence},
 	}, nil
 }
 

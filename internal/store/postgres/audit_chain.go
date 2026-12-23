@@ -49,11 +49,13 @@ func (s *Store) SwapChainRecord(ctx context.Context, old, next audit.ChainRecord
 // an approval after a failed migration writes one entry for its new
 // operation. A failed start changes nothing. The migration step runs only
 // after the transaction commits, so it never runs before the entry exists.
-// The transaction holds the advisory lock of the server audit scope first,
-// as AppendServer does, so concurrent approvals wait for each other. The swap of
-// a restore takes the same lock before the swap lock. So the approval and the
-// swap never overlap, and the approval must not take the swap lock: with it, each
-// of the two could hold the lock that the other one waits for.
+// The transaction takes the advisory lock of the server audit scope first,
+// before the row of the record. AppendServer and the swap of a restore (swapTx)
+// take that lock first too, and the swap takes the swap lock after it. So
+// concurrent approvals wait for each other, and an approval and a swap never
+// overlap. The approval does not need the swap lock. Never take the swap lock
+// before the advisory lock here: the swap takes them in the other order, so
+// each of the two could hold the lock that the other one waits for.
 func (s *Store) ApproveChainChange(
 	ctx context.Context, e audit.Entry, started audit.ChainChange, fixed durable.StartRequest, retryKey string,
 ) (durable.Operation, error) {

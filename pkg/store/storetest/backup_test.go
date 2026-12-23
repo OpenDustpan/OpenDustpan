@@ -654,6 +654,15 @@ func (s *fakeBackupStore) SaveUpdateWithEntry(
 	return s.SaveUpdate(ctx, u, fence)
 }
 
+// SaveLeasedUpdate implements stack.UpdateStore. The fake holds no jobs, so it
+// checks no claim.
+func (s *fakeBackupStore) SaveLeasedUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
+	return s.SaveUpdate(ctx, u, fence)
+}
+
+// CheckJobClaim implements stack.UpdateStore. The fake holds no jobs.
+func (*fakeBackupStore) CheckJobClaim(context.Context, stack.Update) error { return nil }
+
 // SaveUpdate implements stack.UpdateStore. An ended mutating update moves the
 // stack version and the inventory entry in the same locked step.
 func (s *fakeBackupStore) SaveUpdate(_ context.Context, u stack.Update, fence namespace.Fence) error {

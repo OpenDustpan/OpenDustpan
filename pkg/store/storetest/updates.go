@@ -60,8 +60,8 @@ func RunUpdates(t *testing.T, newStore UpdatesFactory) {
 		{name: "update round trip", test: testUpdateRoundTrip},
 		{name: "a read of an update gives the clock of the database", test: testUpdateReadAt},
 		{name: "the state writes of a stack in no collection are refused", test: testNoCollectionRefusesStateWrites},
+		{name: "an ended update keeps its identity and its end", test: testUpdateCompletion},
 		{name: "update keeps the access token that started it", test: testUpdateTokenIDRoundTrip},
-		{name: "update keeps the job ID through completion", test: testUpdateJobIDRoundTrip},
 		{
 			name: "a tags update appends its change entry in the same transaction",
 			test: testUpdateTagsAppendsChangeEntry,
@@ -384,6 +384,7 @@ func newUpdate(ref stack.Ref, id string, plan stack.Plan, createdBy string, rest
 		RestoredFrom:    restoredFrom,
 		CheckpointBytes: 0,
 		JobID:           "",
+		JobClaim:        stack.JobClaim{Operation: "", Token: 0, Fence: 0},
 		GitHead:         "",
 		CLIVersion:      "",
 	}
@@ -674,47 +675,46 @@ func testUpdateRoundTrip(t *testing.T, f fixture) {
 	assertUpdate(t, f, want)
 }
 
-func testUpdateJobIDRoundTrip(t *testing.T, f fixture) {
+// checkCompletion ends the running update u with status and checks that each
+// identity and time of the end stays, also after a completion with a stale
+// revision, which the store refuses.
+func (f fixture) checkCompletion(t *testing.T, u stack.Update, status stack.UpdateStatus) {
 	t.Helper()
 
-	for _, tc := range []struct {
-		id, jobID string
-		status    stack.UpdateStatus
-	}{
-		{id: "u1", jobID: "job-1", status: stack.StatusSucceeded},
-		{id: "u2", jobID: "", status: stack.StatusSucceeded},
-		{id: "u3", jobID: "job-2", status: stack.StatusFailed},
-		{id: "u4", jobID: "", status: stack.StatusFailed},
-	} {
-		u := f.create(t, f.ref, tc.id, mutating())
-		u.JobID = tc.jobID
-		running := f.start(t, u)
-		done := f.end(t, running, tc.status)
+	done := f.end(t, u, status)
 
-		if tc.status == stack.StatusFailed {
-			stale := ended(running, stack.StatusSucceeded)
-			stale.EndedAt = done.EndedAt.Add(time.Second)
+	if status == stack.StatusFailed {
+		stale := ended(u, stack.StatusSucceeded)
+		stale.EndedAt = done.EndedAt.Add(time.Second)
 
-			if err := f.s.SaveUpdate(t.Context(), stale, f.fence); !errors.Is(err, stack.ErrConcurrentModification) {
-				t.Fatalf("stale completion of %s: %v, want ErrConcurrentModification", u.ID, err)
-			}
-		}
-
-		got, err := f.s.GetUpdate(t.Context(), f.ref, u.ID)
-		if err != nil {
-			t.Fatalf("get update %s: %v", u.ID, err)
-		}
-
-		if got.ID != u.ID || got.Status != tc.status || got.JobID != tc.jobID {
-			t.Fatalf("got update %q with status %q and job ID %q, want %q %q with job ID %q",
-				got.ID, got.Status, got.JobID, u.ID, tc.status, tc.jobID)
-		}
-
-		if !got.EndedAt.Equal(done.EndedAt) || got.Revision != done.Revision {
-			t.Fatalf("update %s ended at %v (revision %d), want %v (revision %d)",
-				u.ID, got.EndedAt, got.Revision, done.EndedAt, done.Revision)
+		if err := f.s.SaveUpdate(t.Context(), stale, f.fence); !errors.Is(err, stack.ErrConcurrentModification) {
+			t.Fatalf("stale completion of %s: %v, want ErrConcurrentModification", u.ID, err)
 		}
 	}
+
+	got, err := f.s.GetUpdate(t.Context(), f.ref, u.ID)
+	if err != nil {
+		t.Fatalf("get update %s: %v", u.ID, err)
+	}
+
+	if got.ID != u.ID || got.Status != status || got.JobID != u.JobID {
+		t.Fatalf("got update %q with status %q and job ID %q, want %q %q with job ID %q",
+			got.ID, got.Status, got.JobID, u.ID, status, u.JobID)
+	}
+
+	if !got.EndedAt.Equal(done.EndedAt) || got.Revision != done.Revision {
+		t.Fatalf("update %s ended at %v (revision %d), want %v (revision %d)",
+			u.ID, got.EndedAt, got.Revision, done.EndedAt, done.Revision)
+	}
+}
+
+// testUpdateCompletion ends updates that no job started. RunUpdateJobClaim
+// makes the same check for the updates of a job, which need a live claim.
+func testUpdateCompletion(t *testing.T, f fixture) {
+	t.Helper()
+
+	f.checkCompletion(t, f.run(t, f.ref, "u1", mutating()), stack.StatusSucceeded)
+	f.checkCompletion(t, f.run(t, f.ref, "u2", mutating()), stack.StatusFailed)
 }
 
 // testUpdateTokenIDRoundTrip checks that the access token ID that a start

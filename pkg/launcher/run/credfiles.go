@@ -49,7 +49,7 @@ func writeProfileFiles(files []protocol.CredentialFile, id stepIdentity, stepDir
 			return nil, fmt.Errorf("write the credential file %q: %w", f.Name, err)
 		}
 
-		if err := checkProfileFile(stepDir, f.Name, id.owner()); err != nil {
+		if err := id.checkStepFile(stepDir, profileDir, f.Name); err != nil {
 			return nil, err
 		}
 
@@ -139,14 +139,13 @@ func checkCredentialName(name string) error {
 	return nil
 }
 
-// checkProfileFile checks the file name in the profile directory of stepDir: a
-// regular file with mode 0600, and the owner and the group want. It opens the
-// file without following a link, and reads the owner with fstat on the open
-// descriptor.
-func checkProfileFile(stepDir, name string, want launcher.Owner) error {
-	root, err := os.OpenRoot(filepath.Join(stepDir, profileDir))
+// checkOwnedFile checks the file name in the directory dir: a regular file with
+// mode 0600, and the owner and the group want. It opens the file without
+// following a link, and reads the owner with fstat on the open descriptor.
+func checkOwnedFile(dir, name string, want launcher.Owner) error {
+	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return fmt.Errorf("%w: open the profile directory: %w", ErrStepOwner, err)
+		return fmt.Errorf("%w: open the directory of the file: %w", ErrStepOwner, err)
 	}
 
 	defer closeRoot(root)
@@ -177,7 +176,7 @@ func checkProfileFile(stepDir, name string, want launcher.Owner) error {
 // openProfileFile opens the file name in root for reading. The flag O_NONBLOCK
 // keeps the open from blocking on a FIFO. The flag O_NOFOLLOW has no effect on
 // a link that points inside the root, because os.Root follows such a link
-// itself: the lstat in checkProfileFile refuses it. The flag stays as one more
+// itself: the lstat in checkOwnedFile refuses it. The flag stays as one more
 // layer.
 func openProfileFile(root *os.Root, name string) (*os.File, error) {
 	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -192,7 +191,7 @@ func openProfileFile(root *os.Root, name string) (*os.File, error) {
 // and the owner and the group want. It reads the type, the mode and the owner
 // with fstat on the open descriptor.
 //
-// Defense in depth: checkProfileFile looks at the entry with lstat first. This
+// Defense in depth: checkOwnedFile looks at the entry with lstat first. This
 // check stays so that a file that changed type between that look and the open
 // is still refused.
 func checkOpenProfileFile(f *os.File, want launcher.Owner) error {

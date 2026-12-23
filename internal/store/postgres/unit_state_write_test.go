@@ -231,6 +231,7 @@ func stateWriteJob(t *testing.T, s *postgres.Store, fence namespace.Fence, unit 
 	}
 
 	j := job.Job{
+		Intent: nil, Cleanup: nil,
 		ID: job.ID(ident.NewID(job.IDPrefix)), State: job.StateQueued, Wait: job.WaitNone, Reason: "", Current: 0,
 		StartedBy: "al", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil,
 		Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "",
@@ -723,6 +724,7 @@ func unitStatePulumiStart(
 	}
 
 	u := stack.Update{
+		JobClaim:  stack.JobClaim{Operation: "", Token: 0, Fence: 0},
 		CreatedAt: now, StartedAt: time.Time{}, EndedAt: time.Time{}, ReadAt: time.Time{},
 		Lease: stack.Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}},
 		ID:    stack.UpdateID(ident.NewID("upd-")), Kind: stack.KindUpdate, Status: stack.StatusNotStarted,
