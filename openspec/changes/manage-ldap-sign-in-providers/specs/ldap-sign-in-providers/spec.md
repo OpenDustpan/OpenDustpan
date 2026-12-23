@@ -257,8 +257,12 @@ If the static LDAP provider ID points at another directory URL than the recorded
 - **THEN** one row exists and the other server reads it
 
 #### Scenario: Lost record
-- **WHEN** the row is missing and a principal has a subject that starts with the prefix of the provider ID
+- **WHEN** the row is missing and a principal with a subject that starts with the prefix of the provider ID came from a sign-in or signed in before
 - **THEN** the server refuses to start and names the procedure: start without the LDAP flags, call the rebind route, start with the LDAP flags
+
+#### Scenario: Person made before the first start
+- **WHEN** the row is missing and each principal of the provider ID was made by an administrator and never signed in
+- **THEN** the server records the URL and starts
 
 ### Requirement: Authorize rebind
 
@@ -275,6 +279,30 @@ If a caller lacks the action `server:manage-sign-in`, or has no fresh authentica
 #### Scenario: Setting off
 - **WHEN** `freshAuthEnabled` is off and a caller with the action calls the rebind route with a reason
 - **THEN** the server asks for no fresh authentication
+
+### Requirement: Rebind needs the reach of the people
+
+If the reach of the caller does not cover the reach of each principal of the provider ID, of each group of such a principal and of each group that the provider maps, then the server SHALL refuse the rebind in the transaction of the change.
+
+#### Scenario: Person outside the reach
+- **WHEN** a caller with the action calls the rebind route and a principal of the provider holds an action that the caller does not hold
+- **THEN** the server answers 403, changes no record, ends no session and writes an audit entry with the outcome `denied`
+
+#### Scenario: Grant during the request
+- **WHEN** a principal of the provider gets a grant outside the reach of the caller after the request starts and before the write
+- **THEN** the server refuses the rebind
+
+### Requirement: Alert on rebind
+
+When a rebind succeeds, the server SHALL send the notification `sign-in-provider.rebound` to the administrators in the transaction of the change.
+
+#### Scenario: Alert
+- **WHEN** a rebind succeeds
+- **THEN** the administrators get one notification with the caller, the provider ID, the old URL and the new URL
+
+#### Scenario: Refused rebind
+- **WHEN** a rebind is refused
+- **THEN** no notification is sent
 
 ### Requirement: Rebind on purpose
 
@@ -297,7 +325,7 @@ When a site administrator with the action `server:manage-sign-in` calls `POST /a
 - **THEN** the server answers 409 and changes no record
 
 #### Scenario: Lost record with no proof of the mode
-- **WHEN** the rebind route is called for an ID that has principals, no record and no stored provider, and a principal of the ID did not come from an LDAP sign-in
+- **WHEN** the rebind route is called for an ID that has principals, no record and no stored provider, and a principal came from another kind of provider or none came from an LDAP sign-in
 - **THEN** the server answers 409, because the principals can belong to another identity provider
 
 #### Scenario: Audit content

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
+	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -32,6 +33,7 @@ func WithSignInHTTPClient(c *http.Client) Option {
 type providerStores interface {
 	session.ProviderConfigStore
 	session.ProviderStore
+	dirrebind.Store
 	secret.InstallationKeyStore
 }
 

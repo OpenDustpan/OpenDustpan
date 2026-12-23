@@ -120,6 +120,7 @@ curl -X POST https://dustpan.example/api/server/sign-in-providers \
 | `POST /api/server/sign-in-providers` | `server:manage-sign-in` |
 | `PATCH /api/server/sign-in-providers/{id}` | `server:manage-sign-in` |
 | `DELETE /api/server/sign-in-providers/{id}` | `server:manage-sign-in` |
+| `POST /api/server/sign-in-providers/{id}/rebind` | `server:manage-sign-in`, and the reach of each person of the provider |
 
 The rules:
 
@@ -157,7 +158,8 @@ The rules:
   session of a person with a subject of the provider, and its audit entry
   holds the count as `sessionsEnded`. A sign-in through the provider that
   is in progress gets no session. The server deletes a provider only
-  when no principal has a subject of its ID. Else the delete answers 409.
+  when no principal has a subject of its ID. Else the delete answers 409 with
+  the number of these principals.
   So a provider that the server deletes has no session.
 - The server refuses to disable or delete the last enabled identity
   provider while `signIn.localPassword.enabled` is `"false"`. The answer is
@@ -167,6 +169,8 @@ The rules:
   to `null` first, or add another identity provider. When the server
   cannot read the providers or the setting, the change answers 503 with
   `local-user.unavailable` and changes nothing.
+- A rebind is for LDAP providers only. See
+  [Move to another directory](ldap-sign-in.md#move-to-another-directory).
 - A change from a console session needs a sign-in inside the token
   freshness window, as a new token does.
 

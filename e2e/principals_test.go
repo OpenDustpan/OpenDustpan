@@ -610,7 +610,7 @@ var freshAuthRules = []freshAuthRule{
 	},
 	{regexp.MustCompile(`^/api/server/(?:session|token)-policy$`), []string{http.MethodPatch}},
 	{
-		regexp.MustCompile(`^/api/server/sign-in-providers(?:/[^/]+)?$`),
+		regexp.MustCompile(`^/api/server/sign-in-providers(?:/[^/]+(?:/rebind)?)?$`),
 		[]string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete},
 	},
 	{regexp.MustCompile(`^/api/server/roles(?:/[^/]+)?$`), []string{http.MethodPost, http.MethodPatch}},

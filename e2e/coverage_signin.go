@@ -350,6 +350,7 @@ func coverageSignIn(
 		Limiter:           nil,
 		Stored:            nil,
 		Admin:             admin,
+		Rebind:            nil,
 		Providers:         nil,
 		PasswordProviders: []serverapi.PasswordProvider{coveragePasswordProvider()}, Origins: nil,
 		PasswordLimiter: coveragePasswordLimiter{},
@@ -530,7 +531,10 @@ func signInProviderAllowEntries() []AllowEntry {
 		{http.MethodDelete, one},
 	}
 
-	out := make([]AllowEntry, 0, len(routes))
+	// The step of TestLDAPSignIn binds a real directory again.
+	out := []AllowEntry{{
+		Method: http.MethodPost, Path: one + "/rebind", CoveringTest: "TestLDAPSignIn", Reason: reason,
+	}}
 	for _, r := range routes {
 		out = append(out, AllowEntry{
 			Method: r.method, Path: r.path, CoveringTest: "TestSignIn", Reason: reason,

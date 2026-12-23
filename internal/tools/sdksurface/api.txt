@@ -1628,6 +1628,7 @@ const pkg/notify.SeverityCritical pkg/notify.Severity = 3
 const pkg/notify.SeverityInfo pkg/notify.Severity = 1
 const pkg/notify.SeverityWarning pkg/notify.Severity = 2
 const pkg/notify.SignInLocked pkg/notify.Type = "sign-in.locked"
+const pkg/notify.SignInProviderRebound pkg/notify.Type = "sign-in-provider.rebound"
 const pkg/notify.SignatureTolerance time.Duration = 300000000000
 const pkg/notify.SinkChat pkg/notify.SinkKind = "chat"
 const pkg/notify.SinkEmail pkg/notify.SinkKind = "email"
@@ -2584,6 +2585,7 @@ func (*pkg/access.Service).ListGrants(ctx context.Context, obj pkg/identity.Obje
 func (*pkg/access.Service).ListRoles(ctx context.Context) ([]pkg/access.Role, error)
 func (*pkg/access.Service).Now() time.Time
 func (*pkg/access.Service).Objects(ctx context.Context, lister pkg/identity.Authorizer, p pkg/identity.Principal, req pkg/access.ObjectsRequest) (pkg/access.ObjectsPage, error)
+func (*pkg/access.Service).ProviderRebindCheck(ctx context.Context, caller pkg/identity.Principal) func(ctx context.Context, r pkg/principal.GroupReads, principals []string, groups []string) error
 func (*pkg/access.Service).Review(ctx context.Context, obj pkg/identity.Object, req pkg/access.ReviewRequest) (pkg/access.ReviewPage, error)
 func (*pkg/access.Service).Revoke(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, obj pkg/identity.Object, id string) (pkg/access.Grant, error)
 func (*pkg/access.Service).RevokeByID(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) (pkg/access.Grant, error)
@@ -5474,13 +5476,16 @@ func pkg/session.BindProviders(ctx context.Context, store pkg/session.ProviderSt
 func pkg/session.CSRFValue(s pkg/session.Secret) string
 func pkg/session.CheckAssertion(a pkg/session.Assertion, now time.Time) error
 func pkg/session.CheckCSRF(s pkg/session.Secret, value string) bool
+func pkg/session.CheckFirstBinding(binding string, signedIn int64) error
 func pkg/session.CheckFreshSubject(want pkg/session.FreshTarget, a pkg/session.Assertion) error
 func pkg/session.CheckIssuer(issuer string) error
 func pkg/session.DefaultLimits() pkg/session.Limits
 func pkg/session.DefaultPolicy() pkg/session.Policy
 func pkg/session.DigestOf(s pkg/session.Secret) pkg/session.Digest
 func pkg/session.DigestOfTicket(ticket string) pkg/session.TicketDigest
+func pkg/session.DirectoryBinding(url string) (string, error)
 func pkg/session.FullRef(principalID string, id string) string
+func pkg/session.InUse(id string, principals int64) error
 func pkg/session.IsDisplayText(s string) bool
 func pkg/session.IsSafeText(s string) bool
 func pkg/session.KeyRotationSettingDeclarations() []pkg/setting.Declaration
@@ -5501,6 +5506,7 @@ func pkg/session.ParseDigest(s string) (pkg/session.Digest, error)
 func pkg/session.ParseKeyRotationDays(value string) (int, error)
 func pkg/session.ParseSecret(raw string) (pkg/session.Secret, error)
 func pkg/session.ProviderRef(id string) string
+func pkg/session.RecordedDirectory(binding string) (string, bool)
 func pkg/session.Ref(id string) string
 func pkg/session.ReservedProviderID(id string) bool
 func pkg/session.SecretScope(id string) string
@@ -8945,6 +8951,7 @@ var pkg/secret.ErrStreamLimit error
 var pkg/secret.ErrTooLarge error
 var pkg/secret.ErrWrapperMismatch error
 var pkg/session.ErrAlreadyExists error
+var pkg/session.ErrBindingLost error
 var pkg/session.ErrBreakGlassLimitUnread error
 var pkg/session.ErrCookieExpired error
 var pkg/session.ErrCookieKeyUnknown error

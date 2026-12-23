@@ -1,0 +1,211 @@
+package access_test
+
+import (
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/dirrebind"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
+)
+
+// rebindAs binds the provider corp-ldap to another directory, with the check
+// of caller in the write transaction of the store.
+func rebindAs(t *testing.T, f *fixture, caller identity.Principal) error {
+	t.Helper()
+
+	check := f.svc.ProviderRebindCheck(t.Context(), caller)
+
+	return rebindWith(t, f.store, check)
+}
+
+func rebindWith(t *testing.T, st *sqlite.Store, check dirrebind.Check) error {
+	t.Helper()
+
+	r, err := dirrebind.New("corp-ldap", "ldaps://new.example.org", "moved", time.Unix(1, 0))
+	if err != nil {
+		t.Fatalf("new rebind: %v", err)
+	}
+
+	_, err = st.RebindDirectory(t.Context(), r, testEntry(), check)
+
+	return err
+}
+
+// directoryPerson stores the person zoe with a subject of corp-ldap.
+func directoryPerson(t *testing.T, f *fixture) access.Subject {
+	t.Helper()
+
+	const name = "zoe"
+
+	at := time.Unix(0, 0)
+	id := "prn-" + name
+
+	err := f.store.CreatePrincipal(t.Context(), principal.Principal{
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: id, Subject: "corp-ldap:" + name, DisplayName: "",
+		Kind: principal.KindPerson, Source: principal.SourceLDAP, Namespace: "", GroupCount: 0, BreakGlass: false,
+	}, storetest.ServerChange(at, principal.Ref(id)))
+	if err != nil {
+		t.Fatalf("create the person %q: %v", name, err)
+	}
+
+	return prn(name)
+}
+
+// TestProviderRebindNeedsTheReachOfThePeople proves that a caller binds a
+// provider to another directory only with server:manage-sign-in and the whole
+// reach of each person of the provider and of each of their groups.
+func TestProviderRebindNeedsTheReachOfThePeople(t *testing.T) {
+	t.Parallel()
+
+	manager := func(t *testing.T, f *fixture) identity.Principal {
+		t.Helper()
+		p, _ := f.signInManager(t)
+
+		return p
+	}
+
+	tests := []struct {
+		name  string
+		seed  func(t *testing.T, f *fixture) identity.Principal
+		allow bool
+	}{
+		{name: "the static administrator", allow: true, seed: func(t *testing.T, f *fixture) identity.Principal {
+			t.Helper()
+			f.grant(t, directoryPerson(t, f), access.RoleInstallationOperator, identity.ServerObject())
+
+			return admin()
+		}},
+		{name: "a site administrator", allow: true, seed: func(t *testing.T, f *fixture) identity.Principal {
+			t.Helper()
+			f.grant(t, directoryPerson(t, f), access.RoleSiteAdministrator, identity.ServerObject())
+			p := f.person(t, "root")
+			f.grant(t, prn("root"), access.RoleSiteAdministrator, identity.ServerObject())
+
+			return p
+		}},
+		{name: "people with no grant", allow: true, seed: func(t *testing.T, f *fixture) identity.Principal {
+			t.Helper()
+			directoryPerson(t, f)
+
+			return manager(t, f)
+		}},
+		{name: "a person outside the reach", allow: false, seed: func(t *testing.T, f *fixture) identity.Principal {
+			t.Helper()
+			f.grant(t, directoryPerson(t, f), access.RoleInstallationOperator, identity.ServerObject())
+
+			return manager(t, f)
+		}},
+		{
+			name:  "a person with a role in one namespace",
+			allow: false,
+			seed: func(t *testing.T, f *fixture) identity.Principal {
+				t.Helper()
+				f.grant(t, directoryPerson(t, f), access.RoleViewer, identity.NamespaceObject("acme"))
+
+				return manager(t, f)
+			},
+		},
+		{
+			name:  "a group of a person outside the reach",
+			allow: false,
+			seed: func(t *testing.T, f *fixture) identity.Principal {
+				t.Helper()
+				directoryPerson(t, f)
+				g := f.group(t, "ops", "zoe")
+				f.grant(t, g, access.RoleInstallationOperator, identity.ServerObject())
+
+				return manager(t, f)
+			},
+		},
+		{
+			name:  "a caller that covers the people and lacks the action",
+			allow: false,
+			seed: func(t *testing.T, f *fixture) identity.Principal {
+				t.Helper()
+				directoryPerson(t, f)
+
+				return f.accountAdministrator(t, "acct")
+			},
+		},
+		{
+			name:  "a caller with no principal record",
+			allow: false,
+			seed: func(t *testing.T, f *fixture) identity.Principal {
+				t.Helper()
+				f.grant(t, directoryPerson(t, f), access.RoleViewer, identity.NamespaceObject("acme"))
+				p := manager(t, f)
+				p.Subject = "ghost"
+
+				return p
+			},
+		},
+	}
+
+	for i := range tests {
+		tc := &tests[i]
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			caller := tc.seed(t, f)
+			err := rebindAs(t, f, caller)
+
+			if (err == nil) != tc.allow {
+				t.Fatalf("err = %v, want allowed %t", err, tc.allow)
+			}
+
+			if err != nil && !errors.Is(err, identity.ErrDenied) {
+				t.Fatalf("err = %v, want ErrDenied", err)
+			}
+		})
+	}
+}
+
+// TestProviderRebindChecksInTheWriteTransaction proves that a revoke and a new
+// grant that commit after the start of the request count.
+func TestProviderRebindChecksInTheWriteTransaction(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	zoe := directoryPerson(t, f)
+	caller, _ := f.signInManager(t)
+	check := f.svc.ProviderRebindCheck(t.Context(), caller)
+
+	f.grant(t, zoe, access.RoleInstallationOperator, identity.ServerObject())
+
+	if err := rebindWith(t, f.store, check); !errors.Is(err, access.ErrEscalation) {
+		t.Fatalf("err = %v, want ErrEscalation", err)
+	}
+}
+
+// TestProviderRebindCheckFailsClosed proves that the check refuses when the
+// store gives reads that cannot answer the reach, and that it reads no setting
+// in the transaction.
+func TestProviderRebindCheckFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	var inTx atomic.Bool
+
+	f := newFixtureWithSettings(t, nil, beforeTxSettings{inTx: &inTx})
+	caller, _ := f.signInManager(t)
+	f.grant(t, prn("mia"), access.RoleViewer, identity.ServerObject())
+	f.grant(t, directoryPerson(t, f), access.RoleViewer, identity.NamespaceObject("acme"))
+
+	check := f.svc.ProviderRebindCheck(t.Context(), caller)
+
+	if err := check(t.Context(), nil, nil, nil); !errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("err = %v, want ErrDenied", err)
+	}
+
+	inTx.Store(true)
+
+	if err := rebindWith(t, f.store, check); err != nil {
+		t.Fatalf("rebind with the setting from before the write: %v", err)
+	}
+}

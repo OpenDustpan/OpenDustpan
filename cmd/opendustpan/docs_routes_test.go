@@ -785,6 +785,7 @@ func TestDocsRoutesAreServed(t *testing.T) {
 		"POST /api/server/sign-in-providers",
 		"PATCH /api/server/sign-in-providers/zz",
 		"DELETE /api/server/sign-in-providers/zz",
+		"POST /api/server/sign-in-providers/zz/rebind",
 		"POST /api/dustpan/v1/sign-in/passkey/begin",
 		"POST /api/dustpan/v1/sign-in/passkey/finish",
 		"GET /api/server/session",

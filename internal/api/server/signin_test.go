@@ -19,6 +19,7 @@ import (
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/consolesignin"
+	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/jobproxysvc"
 	"opendustpan.org/opendustpan/internal/oauth"
@@ -380,6 +381,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		Passkeys:        nil, PasskeySignIn: nil, PasskeyBeginLimiter: nil, PasskeyLimiter: nil,
 		Stored:            stored,
 		Admin:             admin,
+		Rebind:            newRebindService(t, st, clock),
 		PasswordProviders: nil, Origins: []string{signInBase, consoleOrigin},
 		Providers: []apiserver.SignInProvider{
 			{
@@ -1394,6 +1396,7 @@ func TestSignInProviderDown(t *testing.T) {
 		InstallationKind:   "",
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		SignIn: &apiserver.SignIn{
+			Rebind:       nil,
 			Service:      newTestSignInService(t, st, sessions, principals),
 			OnDevRefused: nil,
 			Sealer:       testSealer(),
@@ -1793,6 +1796,18 @@ func TestSignInSubjectAtLimitPassesTheLengthCheck(t *testing.T) {
 	e.checkOIDCPrincipal(t, subject, "Capped Sub")
 }
 
+// newRebindService returns the rebind service of a sign-in env, over st.
+func newRebindService(t *testing.T, st *sqlite.Store, clock *envClock) *dirrebind.Service {
+	t.Helper()
+
+	svc, err := dirrebind.NewService(st, clock.Now)
+	if err != nil {
+		t.Fatalf("rebind service: %v", err)
+	}
+
+	return svc
+}
+
 // makeSiteAdministrator signs the test person in once, so that the person
 // exists, and gives it the site administrator role on the installation. A
 // grant or a role change by a console session then passes the check that the
@@ -1807,17 +1822,24 @@ func (e signInEnv) makeSiteAdministrator(t *testing.T) {
 		t.Fatalf("read the signed-in person: %v", err)
 	}
 
+	e.grantOnServer(t, person.ID, access.RoleSiteAdministrator)
+}
+
+// grantOnServer gives the principal the role on the installation.
+func (e signInEnv) grantOnServer(t *testing.T, principalID, role string) {
+	t.Helper()
+
 	at := e.clock.Now()
 	obj := identity.ServerObject()
 	grt := access.Grant{
 		ExpiresAt: nil,
-		CreatedAt: at, Condition: nil, Object: obj, ID: "grt-site-" + person.ID, Role: access.RoleSiteAdministrator,
-		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: person.ID},
+		CreatedAt: at, Condition: nil, Object: obj, ID: "grt-site-" + principalID, Role: role,
+		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: principalID},
 	}
 
 	fence, entry := storetest.GrantWrite(t, e.store, obj, at, "grant:"+grt.ID)
 	if err := e.store.CreateGrant(t.Context(), grt, fence, entry, nil); err != nil {
-		t.Fatalf("make the person a site administrator: %v", err)
+		t.Fatalf("grant %s on the installation: %v", role, err)
 	}
 }
 

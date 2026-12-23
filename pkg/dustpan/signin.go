@@ -15,6 +15,7 @@ import (
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/consolesignin"
+	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
@@ -149,6 +150,7 @@ func newSignIn(
 		Limiter:           nil,
 		Stored:            nil,
 		Admin:             nil,
+		Rebind:            nil,
 		Providers:         providers,
 		PasswordProviders: nil, Origins: append(
 			[]string{origin},
@@ -174,16 +176,31 @@ func newSignIn(
 	}
 
 	if stored {
-		admin, adminErr := newProviderAdmin(cfg, stores)
-		if adminErr != nil {
-			return nil, adminErr
+		if err := setStoredProviders(cfg, stores, base, in); err != nil {
+			return nil, err
 		}
-
-		in.Admin = admin
-		in.Stored = newStoredProviders(admin, base, cfg.signInHTTPClient, cfg.tlsPolicy, cfg.now)
 	}
 
 	return in, nil
+}
+
+// setStoredProviders gives in the management of the providers of the API,
+// with the rebind of a directory.
+func setStoredProviders(cfg *settings, stores providerStores, base string, in *serverapi.SignIn) error {
+	admin, err := newProviderAdmin(cfg, stores)
+	if err != nil {
+		return err
+	}
+
+	rebind, err := dirrebind.NewService(stores, cfg.now)
+	if err != nil {
+		return fmt.Errorf("sign-in provider rebind service: %w", err)
+	}
+
+	in.Admin, in.Rebind = admin, rebind
+	in.Stored = newStoredProviders(admin, base, cfg.signInHTTPClient, cfg.tlsPolicy, cfg.now)
+
+	return nil
 }
 
 // newSignInSessions returns the session service of the console sign-in

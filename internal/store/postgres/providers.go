@@ -310,7 +310,7 @@ func (s *Store) DeleteProviderConfig(
 		case n == 0:
 			return fmt.Errorf("%w: %s", session.ErrProviderNotFound, id)
 		case principals > 0:
-			return fmt.Errorf("%w: %s has %d", session.ErrProviderInUse, id, principals)
+			return session.InUse(id, principals)
 		}
 
 		if _, err := q.DeleteSignInProvider(ctx, id); err != nil {

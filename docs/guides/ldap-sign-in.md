@@ -347,8 +347,73 @@ query, a fragment, or a scheme other than `ldap` or `ldaps`. The error does
 not show the URL.
 
 If the URL changed by mistake, set `--ldap-url` back to the recorded URL.
-Use a new `--ldap-provider` only when you move to another directory. Each
-person then gets a new principal with no grant.
+If the new directory has other people, use a new `--ldap-provider`. Each
+person then gets a new principal with no grant. If the new URL serves the
+same people, use the procedure of the next section.
+
+The server also stops at the start when people signed in with the provider ID
+before and the database has no recorded URL for it. The record was lost, for
+example by a manual change of the database. The same procedure writes it again.
+
+## Move to another directory
+
+A rebind gives the provider ID another directory URL. The people keep their
+principals, their groups and their grants. Do a rebind only when the subject
+attribute of each person has the same value in the new directory. Else a person
+gets a new principal, or the principal of another person.
+
+1. Stop each server process and start it without the `--ldap-*` flags. The
+   server does not start with the new URL before the rebind. The people of the
+   directory cannot sign in during this time. A process that still runs with the
+   old URL continues to use the old directory until it stops.
+2. Send the rebind with an access token of a site administrator, or with the
+   token of the static administrator:
+
+   ```sh
+   curl -X POST https://dustpan.example/api/server/sign-in-providers/corp-ldap/rebind \
+     -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"url":"ldaps://ldap.new.example","reason":"the directory moved"}'
+   ```
+
+3. Start the server with the new `--ldap-url` and the same `--ldap-provider`.
+
+The answer shows what changed:
+
+```json
+{
+  "id": "corp-ldap",
+  "url": "ldaps://ldap.new.example",
+  "previousURL": "ldaps://ldap.example.org",
+  "endedSessions": 3,
+  "principals": 120
+}
+```
+
+`previousURL` is empty when the record was lost. `principals` is the number of
+principals that sign in through the new directory from now on.
+
+The rules:
+
+- The caller needs `server:manage-sign-in` and must hold each action that a
+  person of the provider holds. This includes the actions of their groups and of
+  each group that the provider maps. Whoever controls the new directory can
+  sign in as each of these people. Else the answer is 403, and the audit entry
+  names the missing actions.
+- When fresh authentication is on, the server refuses an access token. Send the
+  rebind from a console session with a new sign-in.
+- The reason is required. The audit entry has the reason, the old URL, the new
+  URL and the number of ended sessions.
+- The rebind ends each console session of the people of the provider. It does
+  not revoke their access tokens, because each token belongs to a principal and
+  not to the directory.
+- The administrators get the notification `sign-in-provider.rebound`.
+- The server refuses an ID of another kind of provider with 409. It also
+  refuses an ID with no record when a principal of the ID came from another kind
+  of provider, or when no principal came from an LDAP sign-in.
+- The server refuses a rebind in maintenance mode.
+- The route needs the public URL with HTTPS and a key-encryption key, as each
+  route of the sign-in providers does.
 
 ## Disabled persons
 
