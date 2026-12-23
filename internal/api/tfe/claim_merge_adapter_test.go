@@ -329,9 +329,8 @@ func (e claimMergeEnv) lockAs(t *testing.T, jobID string) {
 		t.Fatalf("release the lock: %v", err)
 	}
 
-	if _, err := e.svc.LockWithIDForJob(t.Context(), e.ws, workspace.LockRequest{
-		Holder: "tester", Reason: "apply", LockID: "claim-lock", JobID: jobID,
-	}); err != nil {
+	req := workspace.LockRequest{Holder: "tester", Reason: "apply", LockID: "claim-lock", JobID: jobID}
+	if _, err := e.svc.LockWithIDForJob(t.Context(), e.ws, req); err != nil {
 		t.Fatalf("lock as job %q: %v", jobID, err)
 	}
 }

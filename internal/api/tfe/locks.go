@@ -361,13 +361,16 @@ func (h *Handler) recordLockBindingDenied(r *http.Request, p identity.Principal,
 	})
 }
 
-// recordForceUnlockDenied writes the denied entry of a force-unlock by a job
-// that did not take the lock.
-func (h *Handler) recordForceUnlockDenied(r *http.Request, p identity.Principal, obj identity.Object) {
+// refuseForceUnlock answers a force-unlock by a job that did not take the lock
+// with conflict, and writes the denied entry.
+func (h *Handler) refuseForceUnlock(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, conflict errorClass,
+) {
 	h.guard.Record(r.Context(), r, p, refusal.Denial{
 		Action: identity.ActionUnitWriteForced, Object: obj,
 		Reason: "a job token ends only the lock of its own job", ReasonWithin: nil, Window: 0,
 	})
+	h.writeClassError(r.Context(), w, conflict)
 }
 
 // forceUnlockAttributes holds the attributes of a force-unlock body. Every
@@ -387,6 +390,18 @@ type forceUnlockData struct {
 // sends none. Every field other than data.attributes is ignored.
 type forceUnlockBody struct {
 	Data forceUnlockData `json:"data"`
+}
+
+// readForceUnlock reads the body of a force-unlock request.
+func readForceUnlock(w http.ResponseWriter, r *http.Request) (forceUnlockAttributes, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		var none forceUnlockAttributes
+
+		return none, errInvalidBody
+	}
+
+	return parseForceUnlock(body)
 }
 
 // parseForceUnlock reads the attributes of a force-unlock body. An empty body
@@ -448,14 +463,7 @@ func (h *Handler) forceUnlockWorkspace(
 	ctx := r.Context()
 	id := workspace.ID(r.PathValue("id"))
 
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-	if err != nil {
-		h.writeError(ctx, w, errInvalidBody)
-
-		return
-	}
-
-	attrs, err := parseForceUnlock(body)
+	attrs, err := readForceUnlock(w, r)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -480,8 +488,7 @@ func (h *Handler) forceUnlockWorkspace(
 	// This check does not rely on that refusal, on the permission of the job or
 	// on the gates.
 	if lockTakenByOtherJob(ws.Lock, p) {
-		h.recordForceUnlockDenied(r, p, obj)
-		h.writeClassError(ctx, w, lockConflict(id, holder))
+		h.refuseForceUnlock(w, r, p, obj, lockConflict(id, holder))
 
 		return
 	}
@@ -517,8 +524,7 @@ func (h *Handler) forceUnlockWorkspace(
 		forceUnlockEntry(r, p, obj, attrs.Reason),
 	)
 	if errors.Is(err, workspace.ErrLockTokenMismatch) {
-		h.recordForceUnlockDenied(r, p, obj)
-		h.writeClassError(ctx, w, lockConflict(id, h.refusingHolder(ctx, id, err)))
+		h.refuseForceUnlock(w, r, p, obj, lockConflict(id, h.refusingHolder(ctx, id, err)))
 
 		return
 	}

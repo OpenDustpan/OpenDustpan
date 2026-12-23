@@ -280,7 +280,7 @@ func TestAnotherJobNeverEndsAJobLock(t *testing.T) {
 	e := setupJobTokenStateGate(t)
 	e.setApplyPhase(t, "job-1")
 
-	other := e.addJobToken(t, "job-2")
+	other := e.addJobToken(t, "job-other")
 
 	const held = `{"ID":"job-lock"}`
 
