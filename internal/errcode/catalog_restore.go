@@ -26,6 +26,10 @@ const RestorePreBackupForeign = "restore.pre-backup-foreign"
 // the end of the check of the restored data. The restored data is live.
 const RestoreDataNotChecked = "restore.data-not-checked"
 
+// RestoreDataLive means that a restore stopped after the check of the restored
+// data, before its last steps ended. The restored data is live and checked.
+const RestoreDataLive = "restore.data-live"
+
 // RestoreStuckStep means that a step of a restore did not end while the process
 // that ran it lived.
 const RestoreStuckStep = "restore.stuck-step"
@@ -75,6 +79,11 @@ func restoreSpecs() []Spec {
 		{
 			Code:    RestoreDataNotChecked,
 			Meaning: "a step of the restore did not end after the swap, so the restored data is live and not checked",
+			Args:    nil,
+		},
+		{
+			Code:    RestoreDataLive,
+			Meaning: "the restored data is live and checked, but the last steps of the restore did not end",
 			Args:    nil,
 		},
 		{

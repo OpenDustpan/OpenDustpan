@@ -116,6 +116,12 @@ const restoreBreakGlassPasswordHelp = "restore a backup that holds no break-glas
 const restoreDataNotCheckedHelp = "the restored data is live; run opendustpan backup and opendustpan backup check " +
 	"to check it, or restore the backup before restore"
 
+// restoreDataLiveHelp names the action that helps after a restore that stopped
+// after the check of the restored data. A new restore would replace the live
+// data again and give nothing more.
+const restoreDataLiveHelp = "do not run the restore again; the next restore of another backup drops the staging " +
+	"data that stays"
+
 // restoreFlags holds the settings of the restore subcommand.
 type restoreFlags struct {
 	server     string
@@ -642,12 +648,9 @@ func restoreFailureHelp(doc RestoreStatusResponse, f restoreFlags, server, id st
 		return fmt.Sprintf(restoreCorruptHelp, server, id)
 	case backup.CodePreBackupForeign, backup.CodeStuckStep:
 		return fmt.Sprintf(restoreRerunHelp, server, id)
-	case backup.CodeNoWorkingBreakGlass:
-		return restoreBreakGlassHelp
-	case backup.CodeBreakGlassPassword:
-		return restoreBreakGlassPasswordHelp
-	case backup.CodeDataNotChecked:
-		return restoreDataNotCheckedHelp
+	case backup.CodeNoWorkingBreakGlass, backup.CodeBreakGlassPassword, backup.CodeDataNotChecked,
+		backup.CodeDataLive:
+		return restoreFixedHelp(backup.RestoreErrorCode(doc.ErrorCode))
 	}
 
 	if strings.HasPrefix(strings.TrimSpace(doc.Error), backup.DamagedJobPrefix) {
@@ -659,6 +662,17 @@ func restoreFailureHelp(doc RestoreStatusResponse, f restoreFlags, server, id st
 	}
 
 	return fmt.Sprintf(restoreRerunHelp, server, id)
+}
+
+// restoreFixedHelp answers the help of a code whose help does not depend on the
+// restore.
+func restoreFixedHelp(code backup.RestoreErrorCode) string {
+	return map[backup.RestoreErrorCode]string{
+		backup.CodeNoWorkingBreakGlass: restoreBreakGlassHelp,
+		backup.CodeBreakGlassPassword:  restoreBreakGlassPasswordHelp,
+		backup.CodeDataNotChecked:      restoreDataNotCheckedHelp,
+		backup.CodeDataLive:            restoreDataLiveHelp,
+	}[code]
 }
 
 // writeRestoreReport prints the ID, the state, the backup taken before it

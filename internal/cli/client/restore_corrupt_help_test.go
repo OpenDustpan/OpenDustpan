@@ -140,6 +140,12 @@ func TestRestoreStoppedAtLiveBlobsNamesTheRepair(t *testing.T) {
 			errText: `restore holds 1 break-glass accounts with a local password: break-glass account must have ` +
 				`no local password: remove the password first`,
 		},
+		{
+			name: "live data that is checked", code: "restore.data-live",
+			help: "do not run the restore again; the next restore of another backup drops the staging data that stays",
+			errText: `the restored data is live and checked, but the last steps of the restore did not end: ` +
+				`a step did not end`,
+		},
 	} {
 		srv := serveCodedRestore(t, tc.errText, tc.code)
 

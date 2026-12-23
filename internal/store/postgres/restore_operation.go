@@ -924,18 +924,16 @@ func (s *Store) FailEndedRestores(ctx context.Context, endedAt time.Time, leave 
 	return failed, nil
 }
 
-// endedRestoreText returns the error text of a restore whose operation is in
-// state, and false while the operation has not ended canceled or failed.
-func endedRestoreText(state string) (string, bool, error) {
+// restoreOperationEnded reports whether an operation in state ended canceled or
+// failed.
+func restoreOperationEnded(state string) (bool, error) {
 	switch durable.State(state) {
-	case durable.StateCanceled:
-		return backup.RestoreCanceledText, true, nil
-	case durable.StateFailed:
-		return backup.RestoreStoppedText, true, nil
+	case durable.StateCanceled, durable.StateFailed:
+		return true, nil
 	case durable.StatePending, durable.StateRunning, durable.StateSucceeded:
-		return "", false, nil
+		return false, nil
 	default:
-		return "", false, fmt.Errorf("%w: state %q", errUnknownDurableState, state)
+		return false, fmt.Errorf("%w: state %q", errUnknownDurableState, state)
 	}
 }
 
@@ -966,7 +964,8 @@ func (s *Store) failEndedRestore(
 }
 
 // failEndedRestoreIn is failEndedRestore in the transaction of q, for the
-// end of the restore end.ID with the error text of its operation.
+// end of the restore end.ID with the text and the report that its operation
+// gives.
 func failEndedRestoreIn(ctx context.Context, q *db.Queries, end backup.RestoreEnd) (backup.RestoreRecord, bool, error) {
 	var none backup.RestoreRecord
 
@@ -981,7 +980,7 @@ func failEndedRestoreIn(ctx context.Context, q *db.Queries, end backup.RestoreEn
 		return none, false, fmt.Errorf("select the operation of restore %s: %w", id, err)
 	}
 
-	text, ended, err := endedRestoreText(op.State)
+	ended, err := restoreOperationEnded(op.State)
 	if err != nil || !ended {
 		return none, false, err
 	}
@@ -995,7 +994,12 @@ func failEndedRestoreIn(ctx context.Context, q *db.Queries, end backup.RestoreEn
 		return none, false, err
 	}
 
-	end.Error = text
+	stopped, err := withSteps(ctx, q, op)
+	if err != nil {
+		return none, false, err
+	}
+
+	end.Error, end.DevReport = backup.StoppedRestoreEnd(stopped)
 
 	if endErr := closeRestore(ctx, q, end, row); endErr != nil {
 		return none, false, endErr

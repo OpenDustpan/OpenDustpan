@@ -58,6 +58,9 @@ const (
 	// CodeDataNotChecked is the code of a restore that stopped after its swap,
 	// before the end of the check of the restored data.
 	CodeDataNotChecked RestoreErrorCode = "restore.data-not-checked"
+	// CodeDataLive is the code of a restore that stopped after the check of the
+	// restored data, before its last steps ended.
+	CodeDataLive RestoreErrorCode = "restore.data-live"
 	// CodeStuckStep is the code of a restore whose step did not end while the
 	// process that ran it lived.
 	CodeStuckStep RestoreErrorCode = "restore.stuck-step"
@@ -67,7 +70,8 @@ const (
 func RestoreErrorCodes() []RestoreErrorCode {
 	return []RestoreErrorCode{
 		CodeBlobsNotBacked, CodeLiveBlobsDamaged, CodeLiveBlobsMissing, CodePreBackupForeign,
-		CodeNoWorkingBreakGlass, CodeBreakGlassPassword, CodeDataNotChecked, CodeStuckStep,
+		CodeNoWorkingBreakGlass, CodeBreakGlassPassword, CodeDataNotChecked, CodeDataLive,
+		CodeStuckStep,
 	}
 }
 
@@ -89,6 +93,8 @@ func restoreErrorCode(err error) RestoreErrorCode {
 		return CodeBreakGlassPassword
 	case errors.Is(err, ErrRestoreDataNotChecked):
 		return CodeDataNotChecked
+	case errors.Is(err, ErrRestoredDataLive):
+		return CodeDataLive
 	case errors.Is(err, durable.ErrStuckStep):
 		return CodeStuckStep
 	default:

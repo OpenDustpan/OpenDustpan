@@ -196,6 +196,7 @@ const pkg/backup.BaselineSchemaVersion untyped int = 168
 const pkg/backup.BlobsNotBackedText untyped string = "backup is incomplete: the data names "
 const pkg/backup.CodeBlobsNotBacked pkg/backup.RestoreErrorCode = "restore.blobs-missing"
 const pkg/backup.CodeBreakGlassPassword pkg/backup.RestoreErrorCode = "principal.break-glass-password"
+const pkg/backup.CodeDataLive pkg/backup.RestoreErrorCode = "restore.data-live"
 const pkg/backup.CodeDataNotChecked pkg/backup.RestoreErrorCode = "restore.data-not-checked"
 const pkg/backup.CodeLiveBlobsDamaged pkg/backup.RestoreErrorCode = "restore.live-blobs-damaged"
 const pkg/backup.CodeLiveBlobsMissing pkg/backup.RestoreErrorCode = "restore.live-blobs-missing"
@@ -4407,6 +4408,7 @@ func pkg/backup.RestoreOperationKey(id pkg/backup.RestoreID) string
 func pkg/backup.RestoreRegistryFiles(ctx context.Context, section *pkg/backup.RegistryFileSection, files map[string][]byte, targetNamespaceID string, store pkg/backup.RegistryFileStore) (pkg/backup.RestoreWarning, error)
 func pkg/backup.RestoreSteps() []string
 func pkg/backup.SortRegistryFileEntries(entries []pkg/backup.RegistryFileEntry) []pkg/backup.RegistryFileEntry
+func pkg/backup.StoppedRestoreEnd(op pkg/durable.Operation) (string, *pkg/backup.DevStripReport)
 func pkg/backup.TablesCopy() []string
 func pkg/backup.ValidAttempt(attempt string) error
 func pkg/backup.ValidRegistryFileHash(hash string) bool
@@ -8317,6 +8319,7 @@ var pkg/backup.ErrRestoreNotRunning error
 var pkg/backup.ErrRestoreRunning error
 var pkg/backup.ErrRestoreSwapTryInvalid error
 var pkg/backup.ErrRestoreSwapped error
+var pkg/backup.ErrRestoredDataLive error
 var pkg/backup.ErrSchemaBeforeBaseline error
 var pkg/backup.ErrSchemaMismatch error
 var pkg/backup.ErrSchemaRead error

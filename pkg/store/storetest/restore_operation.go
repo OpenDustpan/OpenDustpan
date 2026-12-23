@@ -598,23 +598,33 @@ func testRestoreOpFailEnded(t *testing.T, newStore RestoreFactory) {
 	cases := []failEndedCase{
 		{
 			name: "canceled before maintenance mode", end: cancelAndRelease, enter: enterNone, leave: true,
-			text: backup.RestoreCanceledText, state: maintenance.StateNormal,
+			steps: nil, code: "", text: backup.RestoreCanceledText, state: maintenance.StateNormal,
 		},
 		{
 			name: "canceled in its maintenance mode", end: cancelAndRelease, enter: enterRestore, leave: true,
-			text: backup.RestoreCanceledText, state: maintenance.StateNormal,
+			steps: nil, code: "", text: backup.RestoreCanceledText, state: maintenance.StateNormal,
 		},
 		{
 			name: "canceled in its maintenance mode with the hold", end: cancelAndRelease, enter: enterRestore,
-			leave: false, text: backup.RestoreCanceledText, state: maintenance.StateMaintenance,
+			leave: false, steps: nil, code: "", text: backup.RestoreCanceledText, state: maintenance.StateMaintenance,
 		},
 		{
 			name: "canceled in the maintenance mode of an operator", end: cancelAndRelease, enter: enterOperator,
-			leave: true, text: backup.RestoreCanceledText, state: maintenance.StateMaintenance,
+			leave: true, steps: nil, code: "", text: backup.RestoreCanceledText, state: maintenance.StateMaintenance,
 		},
 		{
 			name: "failed with no end write", end: failFinal, enter: enterRestore, leave: true,
-			text: backup.RestoreStoppedText, state: maintenance.StateNormal,
+			steps: nil, code: "", text: backup.RestoreStoppedText, state: maintenance.StateNormal,
+		},
+		{
+			name: "failed after the swap", end: failFinal, enter: enterRestore, leave: true,
+			steps: []string{backup.RestoreStepSwap}, code: backup.CodeDataNotChecked,
+			text: backup.ErrRestoreDataNotChecked.Error(), state: maintenance.StateNormal,
+		},
+		{
+			name: "failed after the check of the restored data", end: failFinal, enter: enterRestore, leave: true,
+			steps: []string{backup.RestoreStepSwap, backup.RestoreStepAfterApply}, code: backup.CodeDataLive,
+			text: backup.ErrRestoredDataLive.Error(), state: maintenance.StateNormal,
 		},
 	}
 
@@ -628,13 +638,16 @@ func testRestoreOpFailEnded(t *testing.T, newStore RestoreFactory) {
 
 // failEndedCase is one case of testRestoreOpFailEnded: how the operation
 // ends, who entered maintenance mode, whether the hold lets the fail leave
-// it, and the error text and the state after the fail.
+// it, and the error text, the error code and the state after the fail.
 type failEndedCase struct {
 	name  string
 	end   func(t *testing.T, s durable.Store, held durable.Operation)
 	enter enterBy
 	leave bool
+	// steps are the steps that the operation recorded before its end.
+	steps []string
 	text  string
+	code  backup.RestoreErrorCode
 	state maintenance.State
 }
 
@@ -660,6 +673,7 @@ func runFailEnded(t *testing.T, s RestoreStore, tc failEndedCase) {
 
 	enterAs(t, s, held, id, tc.enter)
 
+	recordSteps(t, durableOps, held, tc.steps)
 	tc.end(t, durableOps, held)
 
 	ended := now()
@@ -674,6 +688,10 @@ func runFailEnded(t *testing.T, s RestoreStore, tc failEndedCase) {
 		t.Fatalf("restore after the fail = %+v, want failed with %q", row, tc.text)
 	}
 
+	if code := codeOf(row); code != tc.code {
+		t.Fatalf("error code after the fail = %q, want %q", code, tc.code)
+	}
+
 	if got, stateErr := s.GetState(t.Context()); stateErr != nil || got != tc.state {
 		t.Fatalf("installation state after the fail = %s, %v, want %s", got, stateErr, tc.state)
 	}
@@ -682,6 +700,26 @@ func runFailEnded(t *testing.T, s RestoreStore, tc failEndedCase) {
 	if err != nil || len(again) != 0 {
 		t.Fatalf("second fail of ended restores = %+v, %v, want none", again, err)
 	}
+}
+
+// recordSteps records each of steps under the claim of held.
+func recordSteps(t *testing.T, s durable.Store, held durable.Operation, steps []string) {
+	t.Helper()
+
+	for _, step := range steps {
+		if err := s.RecordStep(t.Context(), held.Claim.Step(step), nil); err != nil {
+			t.Fatalf("record %s: %v", step, err)
+		}
+	}
+}
+
+// codeOf returns the error code of row, or an empty code when it has none.
+func codeOf(row backup.RestoreRecord) backup.RestoreErrorCode {
+	if row.DevReport == nil {
+		return ""
+	}
+
+	return row.DevReport.ErrorCode
 }
 
 // enterAs moves the installation of s to maintenance mode as the party by

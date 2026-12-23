@@ -396,3 +396,66 @@ func failRestoreTicks(t *testing.T, setup *restoreServiceSetup, n int) {
 		}
 	}
 }
+
+// errSlow is the error of a write that reached the statement timeout.
+var errSlow = fmt.Errorf("statement timeout: %w", namespace.ErrUnavailable)
+
+// TestFailedRestoreRetriesASlowEndWrite proves that a slow database does not
+// cost a failed restore its audit entries: the end write runs again as a
+// counted failure. Only the last attempt writes the end without the entries.
+func TestFailedRestoreRetriesASlowEndWrite(t *testing.T) {
+	t.Parallel()
+
+	for name, slow := range map[string]int{
+		"for some attempts": durable.DefaultMaxAttempts - 1,
+		"for each attempt":  durable.DefaultMaxAttempts,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			restoreWithSlowEnd(t, slow)
+		})
+	}
+}
+
+// restoreWithSlowEnd runs a restore that fails after its swap, and whose end
+// write with audit entries is too slow in the first slow attempts. The end
+// must lose its entries only when the last attempt is slow too.
+func restoreWithSlowEnd(t *testing.T, slow int) {
+	t.Helper()
+
+	lost := slow >= durable.DefaultMaxAttempts
+
+	setup := newRestoreServiceSetupOn(t, newLeaseClock(), func(cfg *backup.RestoreConfig) {
+		cfg.AfterApply = func(context.Context) error { return backup.ErrCorrupt }
+	})
+	id := backup.MintRestoreID()
+
+	if err := setup.service.Start(t.Context(), id, startRequestOf(setup.id)); err != nil {
+		t.Fatalf("start restore: %v", err)
+	}
+
+	setup.live.dev.appendErr = errSlow
+	failRestoreTicks(t, setup, durable.DefaultMaxAttempts-1)
+
+	op, err := setup.live.ops.Get(t.Context(), operationIDOf(t.Context(), t, setup, id))
+	if err != nil || op.State.Terminal() || op.Failures != durable.DefaultMaxAttempts-1 {
+		t.Fatalf("operation = %+v, %v, want an open operation with each failure counted", op, err)
+	}
+
+	if !lost {
+		setup.live.dev.appendErr = nil
+	}
+
+	failRestoreTicks(t, setup, 1)
+
+	row, err := setup.live.GetRestore(t.Context(), id)
+	if err != nil || row.State != backup.RestoreFailed {
+		t.Fatalf("restore = %q (%s), %v, want failed", row.State, row.Error, err)
+	}
+
+	warned := row.DevReport != nil && slices.Contains(row.DevReport.Warnings, backup.WarnAuditAppendFailed)
+	if written := len(setup.live.dev.appends); warned != lost || (written == 0) != lost {
+		t.Fatalf("warning of lost entries = %t and written entries = %d, want lost: %t", warned, written, lost)
+	}
+}

@@ -405,24 +405,26 @@ func (l *restoreServiceLive) FailEndedRestores(
 		return nil, fmt.Errorf("list operations: %w", err)
 	}
 
-	texts := make(map[string]string, len(ops))
+	stopped := make(map[string]durable.Operation, len(ops))
 
 	for i := range ops {
-		if text, ended := endedText(ops[i].State); ended {
-			texts[ops[i].Key] = text
+		if ops[i].State == durable.StateCanceled || ops[i].State == durable.StateFailed {
+			stopped[ops[i].Key] = ops[i]
 		}
 	}
 
 	var failed []backup.RestoreRecord
 
 	for i := range rows {
-		text, ended := texts[backup.RestoreOperationKey(rows[i].ID)]
+		op, ended := stopped[backup.RestoreOperationKey(rows[i].ID)]
 		if !ended || (rows[i].State != backup.RestoreChecking && rows[i].State != backup.RestoreApplying) {
 			continue
 		}
 
+		text, report := backup.StoppedRestoreEnd(op)
+
 		row, err := l.end(ctx, backup.RestoreEnd{
-			ID: rows[i].ID, State: backup.RestoreFailed, Error: text, EndedAt: endedAt, DevReport: nil,
+			ID: rows[i].ID, State: backup.RestoreFailed, Error: text, EndedAt: endedAt, DevReport: report,
 			LeaveMaintenance: leave, Audit: nil,
 		})
 		if err != nil {
@@ -433,17 +435,6 @@ func (l *restoreServiceLive) FailEndedRestores(
 	}
 
 	return failed, nil
-}
-
-// endedText returns the error text of a restore whose operation is in
-// state, and whether the operation ended with no finish write.
-func endedText(state durable.State) (string, bool) {
-	text, ended := map[durable.State]string{
-		durable.StateCanceled: backup.RestoreCanceledText,
-		durable.StateFailed:   backup.RestoreStoppedText,
-	}[state]
-
-	return text, ended
 }
 
 // StageRestore implements backup.RestoreStaging over the check store of the

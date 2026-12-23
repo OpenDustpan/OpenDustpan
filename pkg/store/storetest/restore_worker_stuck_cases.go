@@ -31,6 +31,17 @@ func restoreStuckCases() []restoreCase {
 			},
 		},
 		{
+			name: "a step that does not end after the check ends the restore with the data live",
+			test: func(t *testing.T, newStore RestoreFactory) {
+				t.Helper()
+
+				testStuckRestore(t, newStore, stuckRestore{
+					after: backup.RestoreStepAfterApply, step: backup.RestoreStepLeaveMaintenance,
+					code: backup.CodeDataLive, text: backup.ErrRestoredDataLive.Error(),
+				})
+			},
+		},
+		{
 			name: "a step that does not end before the swap ends the restore failed",
 			test: func(t *testing.T, newStore RestoreFactory) {
 				t.Helper()
@@ -54,6 +65,22 @@ type stuckRestore struct {
 	text        string
 }
 
+// lateLeave gives the first leave of maintenance mode back as a database gap.
+type lateLeave struct {
+	StateMaintenance
+
+	met *atomic.Bool
+}
+
+// LeaveWith implements backup.RestoreMaintenance.
+func (m lateLeave) LeaveWith(ctx context.Context, w maintenance.StateWriter) error {
+	if m.met.CompareAndSwap(false, true) {
+		return fmt.Errorf("leave maintenance mode: %w", namespace.ErrUnreachable)
+	}
+
+	return m.StateMaintenance.LeaveWith(ctx, w)
+}
+
 func testStuckRestore(t *testing.T, newStore RestoreFactory, want stuckRestore) {
 	t.Helper()
 
@@ -64,12 +91,13 @@ func testStuckRestore(t *testing.T, newStore RestoreFactory, want stuckRestore) 
 		t.Fatalf("store %T does not implement durable.StepCanceler", r.ops)
 	}
 
-	// The first run of the hook gives the attempt back after the swap. A
-	// second run would let the restore succeed.
-	var ran atomic.Bool
+	// The first run of the hook gives the attempt back, and so does the first
+	// leave of maintenance mode. A second run would let the restore succeed.
+	var ran, left atomic.Bool
 
 	a := r.service(t, workerService{
-		owner: "instance-a", live: nil, maint: nil, blobs: nil, lockWait: 0,
+		owner: "instance-a", live: nil, blobs: nil, lockWait: 0,
+		maint: lateLeave{StateMaintenance: StateMaintenance{State: r.st, Hold: false}, met: &left},
 		ops: storefault.StuckStore{Store: r.ops, Canceler: canceler, Stuck: func(op durable.Operation) bool {
 			_, done := op.Step(want.after)
 
@@ -99,8 +127,39 @@ func testStuckRestore(t *testing.T, newStore RestoreFactory, want stuckRestore) 
 	}
 
 	r.checkStuckEntry(t, op.ID, want.step)
-	r.restoreEntryOf(t, id)
+	r.checkStuckEnd(t, row)
 	mustState(t, r.st, maintenance.StateNormal)
+}
+
+// checkStuckEnd fails unless the audit log holds one entry of the failed end of
+// the restore of row, and its reason is the error text of row. A restore whose
+// after-apply step ran has one more entry, from that step.
+func (r *workerRig) checkStuckEnd(t *testing.T, row backup.RestoreRecord) {
+	t.Helper()
+
+	listing, err := r.st.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list the audit log: %v", err)
+	}
+
+	found := 0
+
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if !strings.HasPrefix(e.Object, "restore "+row.ID.String()+" of backup ") || e.Outcome == audit.OutcomeSuccess {
+			continue
+		}
+
+		found++
+
+		if e.Outcome != audit.OutcomeFailure || e.Reason != row.Error {
+			t.Errorf("entry of the end = %+v, want a failure with the reason %q", *e, row.Error)
+		}
+	}
+
+	if found != 1 {
+		t.Errorf("entries of the failed end of restore %s = %d, want 1", row.ID, found)
+	}
 }
 
 // checkStuckEntry fails unless the audit log holds one entry of the end of
