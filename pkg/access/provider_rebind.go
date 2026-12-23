@@ -55,6 +55,11 @@ func (s *Service) ProviderRebindCheck(
 var ErrProviderReach = errors.New("the people of the sign-in provider hold actions that you do not hold, " +
 	"so ask a site administrator to change the directory")
 
+// ErrProviderReachUnknown reports a rebind of a sign-in provider whose people
+// have a reach that the server cannot read or compare.
+var ErrProviderReachUnknown = errors.New("the server cannot check the actions of the people of the sign-in " +
+	"provider, so nothing changed: read the server log and send the request again")
+
 // providerReachError is the refusal of coverHolders. Its text names no
 // principal and no group. The cause names the missing actions for the audit
 // entry, and it may hold driver detail.
@@ -63,11 +68,21 @@ type providerReachError struct {
 }
 
 // Error implements error.
-func (providerReachError) Error() string { return ErrProviderReach.Error() }
+func (e providerReachError) Error() string { return e.sentinel().Error() }
+
+// sentinel returns ErrProviderReach when the caller lacks an action, and
+// ErrProviderReachUnknown when a read or the compare failed.
+func (e providerReachError) sentinel() error {
+	if r, ok := errors.AsType[*principalReachError](e.cause); ok && len(r.missing) > 0 {
+		return ErrProviderReach
+	}
+
+	return ErrProviderReachUnknown
+}
 
 // Unwrap returns the sentinels of the refusal and the cause.
 func (e providerReachError) Unwrap() []error {
-	return []error{identity.ErrDenied, ErrProviderReach, e.cause}
+	return []error{identity.ErrDenied, e.sentinel(), e.cause}
 }
 
 // coverHolders refuses when the reach of caller does not cover the reach of

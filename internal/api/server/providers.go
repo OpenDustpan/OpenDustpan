@@ -654,7 +654,7 @@ func classifyProviders(err error) (failure, bool) {
 		return fail(http.StatusNotFound, "sign-in provider not found"), true
 	case errors.Is(err, session.ErrProviderStatic), errors.Is(err, session.ErrProviderInUse),
 		errors.Is(err, session.ErrIssuerChanged), errors.Is(err, session.ErrProviderChanged),
-		errors.Is(err, session.ErrProviderExists), errors.Is(err, session.ErrProviderHasDirectory),
+		errors.Is(err, session.ErrProviderExists), errors.Is(err, session.ErrProviderHasPeople),
 		errors.Is(err, dirrebind.ErrNotDirectory):
 		return fail(http.StatusConflict, err.Error()), true
 	case errors.Is(err, secret.ErrKeyNotConfigured):

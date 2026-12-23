@@ -38,7 +38,7 @@ func insertBinding(ctx context.Context, q *db.Queries, id, binding string, at ti
 		return err
 	}
 
-	err = session.CheckFirstBinding(binding, principals.SignedIn, principals.Directory)
+	err = session.CheckFirstBinding(binding, principals.SignedIn, principals.Directory, principals.Other)
 	if err != nil {
 		return err
 	}

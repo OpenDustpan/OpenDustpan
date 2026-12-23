@@ -581,9 +581,8 @@ func testBindNotLost(t *testing.T, h Harness) {
 	mustSubject(t, h.Store, "prn-2", "corp:one", principal.SourceLDAP)
 	mustBind(t, h.Store, rebindID, oldDirectory)
 
-	// The rule is for directories only: an OpenID Connect provider binds at
-	// the first start after an upgrade with its people.
-	mustSubject(t, h.Store, "prn-3", "idp:one", principal.SourceOIDC)
+	// The rule is the same for the first start of an OpenID Connect provider.
+	mustSubject(t, h.Store, "prn-3", "idp:one", principal.SourceLocal)
 	mustBind(t, h.Store, "idp", "https://idp.example")
 }
 
@@ -604,14 +603,24 @@ func testBindLostRecords(t *testing.T, h Harness) {
 }
 
 // testBindOtherTakesDirectory proves that an issuer cannot take the people of
-// a directory whose record was lost.
+// a provider whose record was lost: people of a directory, people that an
+// administrator made and who signed in, and people of another issuer.
 func testBindOtherTakesDirectory(t *testing.T, h Harness) {
 	t.Helper()
 	mustSubject(t, h.Store, "prn-1", rebindID+":one", principal.SourceLDAP)
 
 	for _, binding := range []string{"https://idp.example", "oauth:https://idp.example/user"} {
 		_, err := h.Store.BindProvider(t.Context(), rebindID, binding, at(1))
-		wantErr(t, binding, err, session.ErrProviderHasDirectory)
+		wantErr(t, binding, err, session.ErrProviderHasPeople)
+	}
+
+	mustSubject(t, h.Store, "prn-2", "made:one", principal.SourceLocal)
+	h.Exec(t, `UPDATE principals SET last_sign_in_at_ms = 1 WHERE id = 'prn-2'`)
+	mustSubject(t, h.Store, "prn-3", "idp:one", principal.SourceOIDC)
+
+	for _, id := range []string{"made", "idp"} {
+		_, err := h.Store.BindProvider(t.Context(), id, "https://idp.example", at(1))
+		wantErr(t, id, err, session.ErrProviderHasPeople)
 	}
 
 	// The refused calls wrote no record, so a rebind restores the directory.

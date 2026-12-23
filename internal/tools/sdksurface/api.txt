@@ -5476,7 +5476,7 @@ func pkg/session.BindProviders(ctx context.Context, store pkg/session.ProviderSt
 func pkg/session.CSRFValue(s pkg/session.Secret) string
 func pkg/session.CheckAssertion(a pkg/session.Assertion, now time.Time) error
 func pkg/session.CheckCSRF(s pkg/session.Secret, value string) bool
-func pkg/session.CheckFirstBinding(binding string, signedIn int64, directory int64) error
+func pkg/session.CheckFirstBinding(binding string, signedIn int64, directory int64, other int64) error
 func pkg/session.CheckFreshSubject(want pkg/session.FreshTarget, a pkg/session.Assertion) error
 func pkg/session.CheckIssuer(issuer string) error
 func pkg/session.DefaultLimits() pkg/session.Limits
@@ -8216,6 +8216,7 @@ var pkg/access.ErrMissingDependency error
 var pkg/access.ErrNoReview error
 var pkg/access.ErrNotFound error
 var pkg/access.ErrProviderReach error
+var pkg/access.ErrProviderReachUnknown error
 var pkg/access.ErrRecordingUnsupported error
 var pkg/access.ErrReviewSource error
 var pkg/access.ErrStoredSource error
@@ -8992,7 +8993,7 @@ var pkg/session.ErrProofTarget error
 var pkg/session.ErrProviderChanged error
 var pkg/session.ErrProviderDisabled error
 var pkg/session.ErrProviderExists error
-var pkg/session.ErrProviderHasDirectory error
+var pkg/session.ErrProviderHasPeople error
 var pkg/session.ErrProviderInUse error
 var pkg/session.ErrProviderNotFound error
 var pkg/session.ErrProviderStatic error

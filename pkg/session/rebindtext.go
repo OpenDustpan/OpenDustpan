@@ -11,15 +11,17 @@ import (
 // so the server cannot know which directory the ID had.
 var ErrBindingLost = errors.New("the record of the directory of a sign-in provider is lost")
 
-// errBindingUnproved reports a lost record that a rebind refuses too: no
-// principal of the ID came from an LDAP sign-in. It wraps ErrBindingLost.
-var errBindingUnproved = fmt.Errorf("%w, and no principal of the ID came from an LDAP sign-in", ErrBindingLost)
+// errBindingUnproved reports a lost record that a rebind refuses too: the
+// principals of the ID do not show that it had a directory. It wraps
+// ErrBindingLost.
+var errBindingUnproved = fmt.Errorf("%w, and the principals of the ID do not all come from an LDAP sign-in",
+	ErrBindingLost)
 
-// ErrProviderHasDirectory reports a provider ID with no record whose
-// principals came from an LDAP sign-in, and a binding of another kind of
-// provider. The other provider would take these people.
-var ErrProviderHasDirectory = errors.New("the ID of the sign-in provider belongs to the people of an LDAP directory, " +
-	"so use another ID")
+// ErrProviderHasPeople reports a provider ID with no record whose principals
+// signed in before, and a binding that is not a directory. The record was lost,
+// so the new provider could be another one, and it would take these people.
+var ErrProviderHasPeople = errors.New("people signed in with this ID of a sign-in provider before, and the record " +
+	"of their provider is lost, so restore a backup that has the record, or use another ID")
 
 // rebindProcedure is the end of each start error that a rebind solves. The
 // server that refuses to start serves no route, so the text names each step.
@@ -36,8 +38,8 @@ type bindingLostError struct {
 
 func (e bindingLostError) Error() string {
 	if e.unproved {
-		return fmt.Sprintf("the record of the directory URL of sign-in provider %q is lost, and no person of this "+
-			"provider came from an LDAP sign-in, so a rebind cannot write the record: restore a backup that has the "+
+		return fmt.Sprintf("the record of the directory URL of sign-in provider %q is lost, and the people of this "+
+			"provider do not all come from an LDAP sign-in, so a rebind cannot write the record: restore a backup that has the "+
 			"record, or start with a new provider ID", e.id)
 	}
 
@@ -49,25 +51,20 @@ func (e bindingLostError) Error() string {
 func (bindingLostError) Unwrap() error { return ErrBindingLost }
 
 // CheckFirstBinding decides whether a store may record binding for a provider
-// ID that has no record. signedIn is the number of principals of the ID that a
-// sign-in made or that signed in, and directory is the number of those that an
-// LDAP sign-in made. It returns ErrBindingLost for the binding of a directory
-// when signedIn is not zero: the ID had a directory, and its record is gone. It
-// returns ErrProviderHasDirectory for any other binding when directory is not
-// zero. A store calls it in the transaction that writes the record.
-func CheckFirstBinding(binding string, signedIn, directory int64) error {
-	if !strings.HasPrefix(binding, directoryBindingPrefix) {
-		if directory != 0 {
-			return fmt.Errorf("%w: %d principals", ErrProviderHasDirectory, directory)
-		}
-
-		return nil
-	}
-
+// ID that has no record and that has people. Each provider gets its record
+// before its first sign-in, so a principal that signed in shows that the record
+// was lost. signedIn is the number of principals that a sign-in made or that
+// signed in, directory is the number that an LDAP sign-in made, and other is the
+// number that came from another kind of provider. It returns ErrBindingLost for the binding of a directory, and
+// ErrProviderHasPeople for any other binding. A store calls it in the
+// transaction that writes the record.
+func CheckFirstBinding(binding string, signedIn, directory, other int64) error {
 	switch {
-	case signedIn == 0:
+	case signedIn == 0 && directory == 0 && other == 0:
 		return nil
-	case directory == 0:
+	case !strings.HasPrefix(binding, directoryBindingPrefix):
+		return fmt.Errorf("%w: %d principals", ErrProviderHasPeople, signedIn)
+	case directory == 0 || other != 0:
 		return errBindingUnproved
 	default:
 		return fmt.Errorf("%w: %d principals signed in before", ErrBindingLost, signedIn)

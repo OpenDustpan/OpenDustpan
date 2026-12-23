@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/devcode"
+	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
@@ -95,7 +96,17 @@ func coverageSignInRoutes(tb testing.TB) []RouteRef {
 		SessionKeys:        nil,
 		Agent:              nil,
 		SignIn: coverageSignIn(
-			coverageSignInService(tb, st, principals, sessions), sessions, admin, code, coveragePasskeys(tb, st),
+			coverageSignInService(
+				tb,
+				st,
+				principals,
+				sessions,
+			),
+			sessions,
+			admin,
+			code,
+			coveragePasskeys(tb, st),
+			coverageRebind(tb, st),
 		), ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:  nil,
 		Cursors:           nil,
@@ -253,6 +264,18 @@ func signInRows(handler *serverapi.Handler) []RouteRef {
 	return out
 }
 
+// coverageRebind returns a service of the rebind of the sign-in providers of st.
+func coverageRebind(tb testing.TB, st *sqlite.Store) *dirrebind.Service {
+	tb.Helper()
+
+	rebind, err := dirrebind.NewService(st, time.Now)
+	if err != nil {
+		tb.Fatalf("rebind of the sign-in providers: %v", err)
+	}
+
+	return rebind
+}
+
 // coverageProviderAdmin returns a service of the sign-in providers of the
 // API over st, so the handler mounts the provider routes.
 func coverageProviderAdmin(tb testing.TB, st *sqlite.Store) *session.ProviderAdmin {
@@ -340,7 +363,7 @@ func coverageSignInService(
 // password routes.
 func coverageSignIn(
 	service *signinsvc.Service, sessions *session.Sessions, admin *session.ProviderAdmin, code *devcode.Code,
-	passkeys *mfasvc.Service,
+	passkeys *mfasvc.Service, rebind *dirrebind.Service,
 ) *serverapi.SignIn {
 	return &serverapi.SignIn{
 		Service:           service,
@@ -350,7 +373,7 @@ func coverageSignIn(
 		Limiter:           nil,
 		Stored:            nil,
 		Admin:             admin,
-		Rebind:            nil,
+		Rebind:            rebind,
 		Providers:         nil,
 		PasswordProviders: []serverapi.PasswordProvider{coveragePasswordProvider()}, Origins: nil,
 		PasswordLimiter: coveragePasswordLimiter{},

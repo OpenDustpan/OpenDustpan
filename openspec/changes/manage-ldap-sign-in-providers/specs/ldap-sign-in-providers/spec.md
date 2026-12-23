@@ -261,11 +261,11 @@ If the static LDAP provider ID points at another directory URL than the recorded
 - **THEN** the server refuses to start and names the procedure: start without the LDAP flags, call the rebind route, start with the LDAP flags
 
 #### Scenario: Lost record that a rebind cannot restore
-- **WHEN** the row is missing, a principal of the provider ID signed in before and none came from an LDAP sign-in
+- **WHEN** the row is missing, a principal of the provider ID signed in before, and none came from an LDAP sign-in or one came from another kind of provider
 - **THEN** the server refuses to start and names a restore of a backup or a new provider ID, and no rebind
 
 #### Scenario: Other kind of provider takes the ID
-- **WHEN** the row is missing, a principal of the provider ID came from an LDAP sign-in, and an OpenID Connect or OAuth 2.0 provider is created or started with the ID
+- **WHEN** the row is missing, a principal of the provider ID came from a sign-in or signed in before, and an OpenID Connect or OAuth 2.0 provider is created or started with the ID
 - **THEN** the server refuses it with 409 or refuses to start, and writes no row
 
 #### Scenario: Person made before the first start

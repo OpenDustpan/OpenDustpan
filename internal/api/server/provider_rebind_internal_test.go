@@ -3,12 +3,14 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/signinsvc"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -53,5 +55,21 @@ func TestRebindProviderFailsClosedWithNoService(t *testing.T) {
 	_, err := h.rebindProvider(httptest.NewRecorder(), r, identity.Principal{}, "corp-ldap")
 	if !errors.Is(err, errNoRebind) {
 		t.Fatalf("rebind = %v, want errNoRebind", err)
+	}
+}
+
+// TestDenialOfAnUnknownReach proves that a rebind whose reach the server cannot
+// read answers 403 with a text of its own and no cause.
+func TestDenialOfAnUnknownReach(t *testing.T) {
+	t.Parallel()
+
+	for _, reason := range []error{access.ErrProviderReach, access.ErrProviderReachUnknown} {
+		// The refusal of the service wraps ErrEscalation too.
+		err := fmt.Errorf("cause: %w", errors.Join(identity.ErrDenied, reason, access.ErrEscalation))
+
+		f, ok := deniedFailure(err)
+		if !ok || f.status != http.StatusForbidden || f.message != reason.Error() {
+			t.Errorf("failure = %+v, %t; want 403 with %q", f, ok, reason)
+		}
 	}
 }

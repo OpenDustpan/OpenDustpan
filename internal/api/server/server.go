@@ -760,6 +760,8 @@ func keepDenied(err error) (problem.Problem, bool) {
 	case errors.Is(err, access.ErrProviderReach):
 		// The refusal wraps ErrEscalation too, whose text is about a grant.
 		return keptForbidden(err, access.ErrProviderReach.Error()), true
+	case errors.Is(err, access.ErrProviderReachUnknown):
+		return keptForbidden(err, access.ErrProviderReachUnknown.Error()), true
 	case errors.Is(err, access.ErrEscalation):
 		// checkMoveGrant in pkg/access wraps this refusal in identity.ErrDenied
 		// when a grant of a move target gives more than the caller holds.

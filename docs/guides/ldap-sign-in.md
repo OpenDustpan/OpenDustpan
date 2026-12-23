@@ -356,10 +356,11 @@ before and the database has no recorded URL for it. The record was lost, for
 example by a manual change of the database. The same procedure writes it again.
 When an administrator made each of these people before their first sign-in, no
 principal shows that the ID belongs to a directory. A rebind then answers 409.
+It also answers 409 when one of these people came from another kind of provider.
 Restore a backup that has the record, or use a new `--ldap-provider`.
 
 While the record is missing, the server refuses the ID for an OpenID Connect or
-OAuth 2.0 provider. Else that provider would take the people of the directory.
+OAuth 2.0 provider too. Else that provider would take these people.
 
 ## Move to another directory
 
