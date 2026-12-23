@@ -291,8 +291,12 @@ func TestServeAdminTokenFileFromConfig(t *testing.T) {
 		t.Fatalf("serve with the token file from the config file: %v", err)
 	}
 
-	if !strings.Contains(logs, `"key":"admin-token-file","value":"`+tokens+`","layer":"file"`) {
-		t.Errorf("logs do not name the token file from the file:\n%s", logs)
+	if !strings.Contains(logs, `"key":"admin-token-file","value":"set","layer":"file"`) {
+		t.Errorf("logs do not show the token file from the file as set:\n%s", logs)
+	}
+
+	if leak(logs, tokens) != "" {
+		t.Error("logs hold the path of the token file")
 	}
 
 	if leak(logs, adminTestToken) != "" {

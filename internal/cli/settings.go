@@ -448,7 +448,7 @@ var Settings = []*Setting{
 			"An operator who loses the key file "+
 			"loses every secret that the key encrypts, and nobody can recover them",
 		"(none: `serve` stops without a key). Make a file with `opendustpan key generate --out <path>`",
-	).WithFile("key-encryption-key-file").
+	).WithFile("key-encryption-key-file").WithNamesSecretFile().
 		WithDoc("A file that holds that value. Only its owner can read it."),
 	intSetting(
 		"password-hash-memory-budget-kib", "DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB", "81920",
@@ -559,7 +559,8 @@ var Settings = []*Setting{
 		"file holding the base64 32-byte Ed25519 seed that signs audit checkpoints "+
 			"(DUSTPAN_AUDIT_SIGNING_KEY_FILE)",
 		referenceNone,
-	).WithFile("audit-signing-key-file").WithDoc("A file that holds the base64 32-byte Ed25519 seed. Only its owner can read it."),
+	).WithFile("audit-signing-key-file").WithNamesSecretFile().
+		WithDoc("A file that holds the base64 32-byte Ed25519 seed. Only its owner can read it."),
 	stringSetting(
 		"log-sink", "DUSTPAN_LOG_SINK", "",
 		"a target of the application log instead of stderr; repeat the flag for more targets. Each is "+
@@ -855,7 +856,7 @@ var Settings = []*Setting{
 		"DUSTPAN_ADMIN_TOKEN_FILE",
 		"A file that holds the tokens, one per line or comma-separated. Only its owner can read it. "+
 			"When you set both, `DUSTPAN_ADMIN_TOKEN` wins.",
-	).WithFile("admin-token-file"),
+	).WithFile("admin-token-file").WithNamesSecretFile(),
 	envSetting(
 		"DUSTPAN_OIDC_CLIENT_SECRET",
 		"The client secret of the server at the OpenID Connect provider. Required when you set "+

@@ -164,6 +164,38 @@ func TestStartEntryShowsSecretsAsSet(t *testing.T) {
 	}
 }
 
+// TestStartEntryHidesThePathOfEachKeyFile proves the start entry shows the
+// settings that name the file of a key or of the admin tokens as set or not
+// set, and never the path: a person can put the key itself there by mistake.
+func TestStartEntryHidesThePathOfEachKeyFile(t *testing.T) {
+	t.Parallel()
+
+	unset := startEntryWith(t, nil)
+
+	for name, key := range map[string]string{
+		"DUSTPAN_KEY_ENCRYPTION_KEY_FILE": "key-encryption-key-file",
+		"DUSTPAN_AUDIT_SIGNING_KEY_FILE":  "audit-signing-key-file",
+		"DUSTPAN_ADMIN_TOKEN_FILE":        "admin-token-file",
+	} {
+		canary := marker(name)
+		got := startEntryWith(t, map[string]string{name: canary})
+
+		if got[key].New != "set" || got[key].Layer != "env" {
+			t.Errorf("%s with a value = %+v, want set from env", key, got[key])
+		}
+
+		if unset[key].New != "not set" {
+			t.Errorf("%s without a value = %+v, want not set", key, unset[key])
+		}
+
+		for other, change := range got {
+			if form := leak(audit.EncodeChanges([]audit.Change{change}), canary); form != "" {
+				t.Errorf("the start entry holds %s of %s in %s", form, key, other)
+			}
+		}
+	}
+}
+
 // readAPI answers the body of a GET of path with the admin token.
 func readAPI(t *testing.T, addr, path string) string {
 	t.Helper()

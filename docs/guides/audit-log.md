@@ -522,9 +522,9 @@ The API reads the installation log (`@server`) with
 gives the action that the read needs.
 
 A sensitive setting (the database URL and each secret) shows only `set` or
-`not set`, never the value. The same applies to a variable that names the file
-of a sign-in secret or a sink secret, for example
-`DUSTPAN_OIDC_CLIENT_SECRET_FILE`. When the server cannot write the start entry,
+`not set`, never the value. The same applies to a setting that names the file
+of the admin tokens, the key-encryption key, the signing key of the checkpoints,
+a sign-in secret or a sink secret. When the server cannot write the start entry,
 the start stops. When it cannot write the entry of a reload, it keeps the
 old configuration and the reload fails.
 

@@ -152,9 +152,9 @@ for that key, also when the values are equal. For a sensitive setting, a
 line shows only `set` or `not set`, never the value. The sensitive settings
 are the database URL and the secrets. Each other URL setting refuses a URL
 with a user name or a password, so the log can show its value.
-A variable that no flag and no file key sets, and that names the file of a
-secret, for example `DUSTPAN_OIDC_CLIENT_SECRET_FILE`, also shows only `set`
-or `not set`.
+A setting that names the file of a token, a password, a key or another
+secret also shows only `set` or `not set`, for example
+`--key-encryption-key-file`.
 
 At the log level `warn` or `error`, the server does not write these INFO
 lines: the level that the operator sets wins. The start audit entry (see
