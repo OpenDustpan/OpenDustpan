@@ -88,6 +88,14 @@ The server SHALL make a token, and SHALL resume a connection, only for a caller 
 - **WHEN** a person with a custom role of `server:manage-sign-in` and `principal:manage-tokens` makes a token for a connection with a mapped administrator group
 - **THEN** the answer is 403 `scim.reach-too-small`, there is no token, and the audit log has a denied entry
 
+#### Scenario: Token that is older than the mapping
+- **WHEN** a person with less reach made a live token, and an administrator then maps an administrator group
+- **THEN** the answer is 409 `scim.token-maker-reach`, it names the token, and there is no mapping
+
+#### Scenario: Group that gets more reach later
+- **WHEN** a mapped group gets a grant that the maker of a live token does not cover
+- **THEN** the connection lists the token in `tokensWithLessReach`, and an alert goes out
+
 #### Scenario: Fast stop
 - **WHEN** the same person revokes the token of that connection
 - **THEN** the token ends
@@ -107,6 +115,10 @@ The server SHALL revoke a SCIM token when its maker loses the last act-as path t
 ### Requirement: A token warns before it expires
 
 The server SHALL warn 14 days and 3 days before the expiry of a SCIM token, with the settings of the warnings of access tokens. It SHALL send each warning once.
+
+#### Scenario: Token that is near the end of its inactivity
+- **WHEN** no request used a token, and its time of inactivity ends in 3 days
+- **THEN** the server warns once
 
 #### Scenario: Restart
 - **WHEN** the server restarts after a warning
@@ -206,7 +218,7 @@ The server SHALL refuse a SCIM write to a principal that is not a person, a brea
 
 ### Requirement: A termination applies at once
 
-On `active: false` or `DELETE`, the server SHALL disable the person, end the console sessions, end the memberships of the connection and write the audit entry in one transaction. The server SHALL refuse a SCIM change that the guard of the last site administrator refuses. The guard SHALL refuse a change that leaves no site administrator, and a change after which no lasting one who can sign in exists when one existed before. It SHALL keep the access tokens, and they SHALL not work. No count of terminations SHALL refuse one.
+On `active: false` or `DELETE`, the server SHALL disable the person, end the console sessions, end the memberships of the connection and write the audit entry in one transaction. The server SHALL refuse a SCIM change that the guard of the last site administrator refuses. The guard SHALL refuse a change that leaves no site administrator when one existed before, and a change after which no lasting one who can sign in exists when one existed before. It SHALL keep the access tokens, and they SHALL not work. No count of terminations SHALL refuse one.
 
 #### Scenario: Next command
 - **WHEN** SCIM terminates a person
@@ -242,7 +254,15 @@ On `active: false` or `DELETE`, the server SHALL disable the person, end the con
 
 #### Scenario: Dismissed termination
 - **WHEN** an administrator dismisses the stored termination with a reason
-- **THEN** the person keeps the access, the audit log has the reason, and the connection can be deleted
+- **THEN** the person keeps the access, a critical notification names the administrator, the person and the reason, and the connection can be deleted
+
+#### Scenario: Dismiss of the own termination
+- **WHEN** an administrator dismisses the own termination while another lasting site administrator exists
+- **THEN** the answer is 403, and the audit log has a denied entry
+
+#### Scenario: Termination after a dismiss
+- **WHEN** SCIM sends the termination again one hour after the dismiss
+- **THEN** a new critical notification exists
 
 #### Scenario: Only a break-glass account with no passkey remains
 - **WHEN** SCIM terminates a site administrator, and the only other one is a break-glass account that cannot sign in
@@ -296,6 +316,10 @@ On `active: false` or `DELETE`, the server SHALL disable the person, end the con
 - **WHEN** the backup has one site administrator, and SCIM disabled this person after the backup
 - **THEN** the restore succeeds, the person stays enabled, `unappliedTerminations` lists the person, and a critical notification exists
 
+#### Scenario: Person that the backup has and the connection does not
+- **WHEN** a check refuses the disable of a person after a restore, and the backup has no SCIM user of the person
+- **THEN** the result of the restore lists the person, and a critical notification names the person
+
 #### Scenario: Read after a restore
 - **WHEN** the provider only reads a user of a connection in the state `reconciling`
 - **THEN** the user stays in the list
@@ -327,6 +351,10 @@ The server SHALL store who disabled a person, with one record for each source. O
 #### Scenario: Return of a person with protected rights
 - **WHEN** a person got a grant of `site-administrator` after the link, SCIM terminated the person, and SCIM sends `active: true`
 - **THEN** the answer is 403 `scim.protected-person`, the person stays disabled, and a denied audit entry and one notification exist
+
+#### Scenario: Update of a person that an administrator enabled
+- **WHEN** an administrator enabled a person with protected rights after a termination, and SCIM sends `active: true`
+- **THEN** the SCIM user is active, and the request works
 
 #### Scenario: Repeated termination after an enable by an administrator
 - **WHEN** an administrator enabled the person, and the provider sends `active: false` again
