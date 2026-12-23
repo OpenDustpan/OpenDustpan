@@ -554,6 +554,7 @@ func newRigFull(t *testing.T, sg unitsettingssvc.Suggester, opts rigOptions, hol
 
 	svc, err := unitsettingssvc.New(unitsettingssvc.Config{
 		Store: r.store, Fences: fences{}, Connections: connections{}, Pools: pools{},
+		Profiles: revisions{}, Authorizer: r.authz,
 		Now: func() time.Time { return time.Unix(1_800_000_000, 0) },
 	})
 	if err != nil {
@@ -570,7 +571,7 @@ func newRigFull(t *testing.T, sg unitsettingssvc.Suggester, opts rigOptions, hol
 	cfg := settings.Config{
 		AddressGate: nil,
 		Idempotency: idem, Records: records,
-		Namespaces: namespaces, Units: fakeInventory{}, Service: svc, Suggestions: sg,
+		Namespaces: namespaces, Units: fakeInventory{}, Service: svc, Execution: executionOf(t, r.store), Suggestions: sg,
 		Authenticator: tokenAuthenticator{}, Authorizer: r.authz, Audit: r.audit, OnAuditFailure: nil,
 		DenialLimiter: nil, Sessions: nil, Logger: slog.New(slog.DiscardHandler),
 	}

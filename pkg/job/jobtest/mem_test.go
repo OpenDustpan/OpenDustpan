@@ -414,7 +414,7 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	key := string(ns) + "/" + j.IdempotencyKey
 
 	if first, ok := m.byKey(key, &j); ok {
-		if !reflect.DeepEqual(first.Spec, j.Spec) || first.RequestHash != j.RequestHash {
+		if !sameMemRequest(first, &j) {
 			return job.Job{}, false, job.ErrKeyConflict
 		}
 
@@ -457,6 +457,36 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	}
 
 	return m.appendAudit(&stored, e, key)
+}
+
+// sameMemRequest reports whether a and b come from one request. Two jobs with one hash can
+// have other steps and other evidence.
+func sameMemRequest(a, b *job.Job) bool {
+	x, y := a.Spec, b.Spec
+
+	if a.RequestHash != "" {
+		x, y = x.WithExecution(job.Execution{}), y.WithExecution(job.Execution{})
+		x.Steps, y.Steps = nil, nil
+	}
+
+	return a.RequestHash == b.RequestHash && reflect.DeepEqual(x, y)
+}
+
+// Replay implements job.Replayer.
+func (m *memDB) Replay(_ context.Context, j *job.Job) (job.Job, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	first, ok := m.byKey(string(j.Spec.Unit.Namespace())+"/"+j.IdempotencyKey, j)
+	if !ok {
+		return job.Job{}, false, nil
+	}
+
+	if !sameMemRequest(first, j) {
+		return job.Job{}, false, job.ErrKeyConflict
+	}
+
+	return copyJob(first), true, nil
 }
 
 // damagedBodyReason is the kind of the damage that DamageJobBody marks: the

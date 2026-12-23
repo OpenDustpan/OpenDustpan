@@ -60,6 +60,10 @@ func parsers() map[string]func(block string) (execution.Block, error) {
 	return map[string]func(string) (execution.Block, error){
 		"file": func(b string) (execution.Block, error) { return execution.Parse([]byte(file(b))) },
 		"node": parseNode,
+		"block": func(b string) (execution.Block, error) {
+			// The key gives the place of an error, and ParseBlock has none.
+			return execution.ParseBlock([]byte(b))
+		},
 	}
 }
 
@@ -373,7 +377,7 @@ func TestLimitCountsTheBlockAlone(t *testing.T) {
 		return doc.Content[0].Content[3]
 	}
 
-	empty, err := yaml.Marshal(size(1))
+	empty, err := execution.Encode(size(1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,6 +386,20 @@ func TestLimitCountsTheBlockAlone(t *testing.T) {
 
 	if _, err := execution.ParseNode(size(most)); err != nil {
 		t.Errorf("a block at the limit: %v", err)
+	}
+
+	// The text of a block that ParseNode accepts is what the start of a job reads.
+	text, err := execution.Encode(size(most))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := execution.ParseBlock(text); err != nil {
+		t.Errorf("the text of a block at the limit: %v", err)
+	}
+
+	if _, err := execution.ParseBlock(append(text, '\n')); !errors.Is(err, execution.ErrLimit) {
+		t.Errorf("a text above the limit: %v, want ErrLimit", err)
 	}
 
 	if _, err := execution.ParseNode(size(most + 1)); !errors.Is(err, execution.ErrLimit) {

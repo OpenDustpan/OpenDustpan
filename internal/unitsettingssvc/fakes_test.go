@@ -5,10 +5,12 @@ import (
 	"sync"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/unitsettingssvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
@@ -133,6 +135,116 @@ func (fixedFences) Fence(_ context.Context, ns namespace.Name) (namespace.Fence,
 	return namespace.Fence{Namespace: ns, FailoverVersion: 7}, nil
 }
 
+// profileOne and profileTwo are profile IDs. The rig has profileOne only.
+const (
+	profileOne = "prf-0000000000000000000000000000000a"
+	profileTwo = "prf-0000000000000000000000000000000b"
+)
+
+// blockPlan is a profile with commands and a time limit for the plan only.
+const blockPlan = "schemaVersion: 1\nvalues: { region: a }\nexecution:\n  commands:\n    plan:\n" +
+	"      - { name: a, role: tool, phase: plan, args: [tofu, plan] }\n  timeouts: { plan: 1h }\n"
+
+// memRevisions is the revisions of the profiles in memory. reads has the profile of each
+// read, and err, when set, is the answer of each read.
+type memRevisions struct {
+	mu        sync.Mutex
+	documents map[string][]profile.Revision
+	reads     []string
+	err       error
+}
+
+func newMemRevisions() *memRevisions {
+	m := &memRevisions{mu: sync.Mutex{}, documents: map[string][]profile.Revision{}, reads: nil, err: nil}
+	m.save(profileOne, blockPlan)
+
+	return m
+}
+
+// save adds a revision with the document doc.
+func (m *memRevisions) save(id, doc string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.documents[id] = append(m.documents[id], profile.Revision{
+		Profile: profile.ID(id), Number: len(m.documents[id]) + 1, Document: []byte(doc), SHA256: "", Author: "ada",
+		CreatedAt: time.Unix(0, 0), Reason: "", Reads: nil, Retracted: nil,
+	})
+}
+
+// retract retracts the newest revision of id.
+func (m *memRevisions) retract(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	all := m.documents[id]
+	all[len(all)-1].Retracted = &profile.Retraction{Replacement: 0, By: "ada", At: time.Unix(1, 0), Reason: "leak"}
+}
+
+func (m *memRevisions) Revision(
+	_ context.Context, ns namespace.Name, id profile.ID, at profile.At,
+) (profile.Revision, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.reads = append(m.reads, string(id))
+
+	if m.err != nil {
+		return profile.Revision{}, m.err
+	}
+
+	all := m.documents[string(id)]
+
+	number := at.Number
+	if number == 0 {
+		number = len(all)
+	}
+
+	if ns != "acme" || number < 1 || number > len(all) {
+		return profile.Revision{}, profile.ErrNotFound
+	}
+
+	return all[number-1], nil
+}
+
+// grants allows each action but the ones in denied, and records each check.
+type grants struct {
+	mu     sync.Mutex
+	denied map[identity.Action]bool
+	err    error
+	checks []string
+}
+
+func (g *grants) Authorize(_ context.Context, p identity.Principal, a identity.Action, o identity.Object) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.checks = append(g.checks, p.Subject+" "+string(a)+" "+o.String())
+
+	if g.err != nil {
+		return g.err
+	}
+
+	if g.denied[a] {
+		return identity.ErrDenied
+	}
+
+	return nil
+}
+
+func (*grants) ListObjects(context.Context, identity.Principal, identity.Action) (identity.Scope, error) {
+	return identity.Scope{Namespaces: nil, Collections: nil, Units: nil, Principals: nil}, nil
+}
+
+// by is a write of subject.
+func by(subject string) *unitsettingssvc.Actor {
+	var p identity.Principal
+
+	p.Subject = subject
+
+	return &unitsettingssvc.Actor{Principal: p, Entry: entry()}
+}
+
 // memConnections holds the connections of acme.
 type memConnections struct{ records []forge.ConnectionRecord }
 
@@ -209,7 +321,8 @@ func pool(id string, ns namespace.Name, purpose runner.Purpose) runner.Pool {
 // settingsFor is the empty record of unit: no field is set.
 func settingsFor(unit identity.Object) unitsettings.Settings {
 	return unitsettings.Settings{
-		Unit: unit, Executor: "", Pool: "",
+		Execution: unitsettings.Execution{Source: "", Profile: ""},
+		Unit:      unit, Executor: "", Pool: "",
 		CodeLocation:   unitsettings.CodeLocation{Connection: "", Repository: "", Ref: "", Directory: ""},
 		WriteBack:      unitsettings.WriteBack{Delivery: "", Files: nil},
 		ReviewRequests: unitsettings.ReviewRequests{Enabled: false}, Steps: nil, Version: 0, UpdatedAt: time.Time{},

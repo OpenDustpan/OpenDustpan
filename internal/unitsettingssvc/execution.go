@@ -146,7 +146,7 @@ func (x *Execution) readProfile(ctx context.Context, ns namespace.Name, out Sour
 	// Defense in depth: ParseDocument checked the block as a part of the document. This
 	// decode reads the text whose digest the job stores, so the evidence and the steps are
 	// of the same text.
-	block, err := execution.Parse(text)
+	block, err := execution.ParseBlock(text)
 
 	switch {
 	case errors.Is(err, execution.ErrLimit):

@@ -13,6 +13,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"opendustpan.org/opendustpan/internal/execution"
 	"opendustpan.org/opendustpan/internal/ident"
 )
 
@@ -437,15 +438,16 @@ func (d *Document) check() error {
 	return nil
 }
 
-// ExecutionText returns the execution block of the document as YAML text, and false for a
-// document with none. The text has the values of the block that the save checked.
+// ExecutionText returns the execution block of the document as YAML text without the key
+// execution, and false for a document with none. It is the text that the size limit of the block
+// counts.
 func (d *Document) ExecutionText() ([]byte, bool, error) {
 	n := mapGet(d.root, topExecution)
 	if n == nil {
 		return nil, false, nil
 	}
 
-	text, err := yaml.Marshal(n)
+	text, err := execution.Encode(n)
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: the execution block cannot be encoded", ErrInvalid)
 	}

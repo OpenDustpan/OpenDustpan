@@ -66,6 +66,7 @@ func newSettingsRig(t *testing.T) settingsRig {
 
 func (r settingsRig) settings() unitsettings.Settings {
 	return unitsettings.Settings{
+		Execution: unitsettings.Execution{Source: "", Profile: ""},
 		Unit: r.unit, Executor: "", Pool: "", Steps: nil, Version: 0, UpdatedAt: time.Time{},
 		CodeLocation:   unitsettings.CodeLocation{Connection: "", Repository: "acme/infra", Ref: "main", Directory: ""},
 		WriteBack:      unitsettings.WriteBack{Delivery: "", Files: nil},

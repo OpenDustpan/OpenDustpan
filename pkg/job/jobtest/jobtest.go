@@ -294,7 +294,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"list filters by unit and state, newest first", testList},
 	}, namespaceCases(), concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), approveCases(), damagedCases(), claimerCases(),
 		missingNamespaceCases(), inventoryCases(), cancelCases(),
-		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases())
+		endClaimCases(), claimBoundCases(), claimGateCases(), executionSourceCases(), claimCases(), blockedCases(), labelsCases())
 
 	runCases(t, newHarness, cases)
 
