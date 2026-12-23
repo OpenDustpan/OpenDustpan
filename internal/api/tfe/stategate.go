@@ -51,8 +51,6 @@ func (h *Handler) guardStateWrite(
 func (h *Handler) admitStateWrite(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, check stateCheck,
 ) (gate.RecordID, bool) {
-	
-
 	out := h.admit.Admit(r.Context(), stategate.Write{
 		Principal: p, Unit: obj, Operation: check.op, Action: check.action, Source: gate.SourceCLI,
 		State: check.state, StateErr: check.stateErr,
