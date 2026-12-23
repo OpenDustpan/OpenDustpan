@@ -84,7 +84,7 @@ func NewReviews(cfg ReviewsConfig) (*Reviews, error) {
 func (s *Reviews) Read(ctx context.Context, j *job.Job) (job.Change, bool, error) {
 	var none job.Change
 
-	if j.Intent == nil || !j.WaitsForReview() {
+	if j.Intent == nil || j.Delivery == nil || !j.WaitsForReview() {
 		return none, false, fmt.Errorf("%w: the job waits for no review request", job.ErrInvalid)
 	}
 

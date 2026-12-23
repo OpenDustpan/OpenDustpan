@@ -71,9 +71,9 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 	}
 
 	// A merge puts the change in git for good, so the cancel must not hide it.
-	seen, found, unread := reviewFirst(ctx, s.reviews, s.log, &j, s.now)
-	if found {
-		return s.reviewed(ctx, &j, &seen, fence, s.cancelEntry(&j, a, seen.Event, reason))
+	seen := reviewFirst(ctx, s.reviews, s.log, &j, s.now)
+	if seen.change != nil {
+		return s.reviewed(ctx, &j, seen.change, fence, s.cancelEntry(&j, a, seen.change.Event, reason))
 	}
 
 	// The cancel of a phase that waits for its next claim ends the job here, with
@@ -90,7 +90,7 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 		End: nil,
 	}
 
-	entry := withUnread(s.cancelEntry(&j, a, EventCancel, reason), unread)
+	entry := withUnread(s.cancelEntry(&j, a, EventCancel, reason), seen.err)
 
 	stored, err := s.store.Apply(ctx, c, fence, []audit.Entry{entry})
 	if err != nil {

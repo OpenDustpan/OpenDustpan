@@ -79,19 +79,23 @@ func checkReviewChange(j *Job, c *Change, now time.Time) error {
 	return nil
 }
 
+// reviewSeen is what a read of a review request found: the change that it makes, or
+// nil for none. err is errReviewUnread when the state is not known.
+type reviewSeen struct {
+	change *Change
+	err    error
+}
+
 // reviewFirst reads the review request of j with read before a cancel or an expiry,
-// and returns the change that it makes, or false when there is none. It returns
-// errReviewUnread when the state is not known: the caller goes on, because a person
-// can cancel while the Git host is down, and its audit entry says so. The cleanup of
-// the job then finds a merge that this read did not see.
+// and returns what it found. When the state is not known, the caller goes on, because
+// a person can cancel while the Git host is down, and its audit entry says so. The
+// cleanup of the job then finds a merge that this read did not see.
 func reviewFirst(
 	ctx context.Context, read func(context.Context, *Job) (Change, bool, error), log *slog.Logger, j *Job,
 	now func() time.Time,
-) (Change, bool, error) {
-	var none Change
-
+) reviewSeen {
 	if read == nil || !j.WaitsForReview() {
-		return none, false, nil
+		return reviewSeen{change: nil, err: nil}
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, reviewReadTime)
@@ -107,10 +111,14 @@ func reviewFirst(
 			slog.String("error_class", durable.ErrorClass(err)),
 			slog.Bool("timeout", errors.Is(err, context.DeadlineExceeded)))
 
-		return none, false, errReviewUnread
+		return reviewSeen{change: nil, err: errReviewUnread}
 	}
 
-	return c, found, nil
+	if !found {
+		return reviewSeen{change: nil, err: nil}
+	}
+
+	return reviewSeen{change: &c, err: nil}
 }
 
 // WatchedJob returns the job of the operation of KindReviewWatch with the start key

@@ -428,11 +428,12 @@ func (run *reconcileRun) expireReviewed(ctx context.Context, j *Job) (bool, erro
 	}
 
 	start := run.r.cfg.Now()
-	c, found, err := reviewFirst(ctx, run.r.cfg.Reviews, run.r.cfg.Log, j, run.r.cfg.Now)
+	seen := reviewFirst(ctx, run.r.cfg.Reviews, run.r.cfg.Log, j, run.r.cfg.Now)
 	run.reading += run.r.cfg.Now().Sub(start)
 
-	if !found {
-		return false, err
+	c := seen.change
+	if c == nil {
+		return false, seen.err
 	}
 
 	why := c.Reason
@@ -440,7 +441,7 @@ func (run *reconcileRun) expireReviewed(ctx context.Context, j *Job) (bool, erro
 		why = "a person merged the review request"
 	}
 
-	_, err = run.apply(ctx, j, &c, identity.ActionJobReconcile, why)
+	_, err = run.apply(ctx, j, c, identity.ActionJobReconcile, why)
 
 	return true, err
 }

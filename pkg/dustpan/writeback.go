@@ -125,7 +125,7 @@ func reviewReaderOf(
 	svc services, cfg *settings,
 ) (func(ctx context.Context, j *job.Job) (job.Change, bool, error), error) {
 	reviews, ok, err := newWriteBackReviews(svc, cfg)
-	if err != nil || !ok {
+	if err != nil || !ok || reviews == nil {
 		return nil, err
 	}
 
