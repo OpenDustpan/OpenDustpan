@@ -415,6 +415,22 @@ func refusals() []refusal {
 			},
 		},
 		{
+			"the API address of the forge is refused for the token", gitfetch.ReasonAPIAddressRefused,
+			classFailed,
+			nil,
+			func(t *testing.T, tune func(h *harness, r *source.Request)) (*harness, source.Request, result) {
+				t.Helper()
+
+				h := newHarness(t, strict(loopback))
+				h.forge.set(func(f *fakeForge) {
+					f.base = "https://git.example.com"
+					f.tokenErr = fmt.Errorf("%w: %w", forge.ErrInvalid, forge.ErrAddressRefused)
+				})
+
+				return tuned(t, h, request(testRepository, scriptedCommit()), tune)
+			},
+		},
+		{
 			"the Git host answers a redirect", gitfetch.ReasonRedirect, classFailed,
 			[]string{"/moved"},
 			func(t *testing.T, tune func(h *harness, r *source.Request)) (*harness, source.Request, result) {
@@ -575,6 +591,30 @@ func TestRefusalAfterTheContextEndedWritesADenialEntry(t *testing.T) {
 	res := h.fetch(ctx, r)
 	h.wantClass(t, res, classFailed)
 	wantDenialEntry(t, h, r.Connection, gitfetch.ReasonAddressRefused)
+}
+
+// TestRefusedAPIAddressNamesTheRepositoryHost checks the host of the audit entry and
+// the log line of a fetch whose API address the rules refuse.
+func TestRefusedAPIAddressNamesTheRepositoryHost(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, strict(loopback))
+	h.forge.set(func(f *fakeForge) {
+		f.base = "https://git.example.com"
+		f.tokenErr = fmt.Errorf("%w: %w", forge.ErrInvalid, forge.ErrAddressRefused)
+	})
+
+	h.wantClass(t, h.fetch(t.Context(), request(testRepository, scriptedCommit())), classFailed)
+	h.wantDenials(t, gitfetch.ReasonAPIAddressRefused)
+
+	if got := h.audit.entries()[0].entry.Changes[0].New; got != "git.example.com" {
+		t.Errorf("the host of the entry is %v, want git.example.com", got)
+	}
+
+	log := h.logs.String()
+	if !strings.Contains(log, forge.ErrAddressRefused.Error()) || !strings.Contains(log, "host=git.example.com") {
+		t.Errorf("the log = %q, want the host and the refusal", log)
+	}
 }
 
 // redirectCase is one redirect of the Git host.

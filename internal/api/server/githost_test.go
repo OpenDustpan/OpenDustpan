@@ -626,6 +626,12 @@ func TestGitHostCheckAnswersWhatTheGitHostSaid(t *testing.T) {
 			retryAfter: "", status: http.StatusServiceUnavailable, code: "",
 		},
 		{
+			err: fmt.Errorf("%w: %w", forge.ErrInvalid, forge.ErrAddressRefused), name: "a refused address",
+			text: "the address rules of the server refuse the API address of the GitHub App: " +
+				"ask the operator to change the address or the allowed ranges",
+			retryAfter: "", status: http.StatusConflict, code: "",
+		},
+		{
 			err: budget, name: "a spent budget of the app",
 			text:       "the GitHub App used its budget of signed calls: try again in 30 seconds",
 			retryAfter: "30", status: http.StatusServiceUnavailable, code: errcode.GitHostAppBudgetSpent,

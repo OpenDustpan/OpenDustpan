@@ -394,12 +394,12 @@ func (f *gitHub) answer(c call, resp *http.Response) (response, error) {
 }
 
 // networkError maps an error of the HTTP client. An address that the rules
-// refuse is a bad connection, and any other error is a GitHub that does
+// refuse is a bad connection with forge.ErrAddressRefused, and any other error is a GitHub that does
 // not answer.
 func networkError(err error) error {
 	switch {
 	case errors.Is(err, egress.ErrRefused):
-		return fmt.Errorf("%w: the outbound rules refuse the GitHub address", forge.ErrInvalid)
+		return fmt.Errorf("%w: %w", forge.ErrInvalid, forge.ErrAddressRefused)
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return forge.Unavailable(0, "the call to GitHub did not end in time")
 	default:

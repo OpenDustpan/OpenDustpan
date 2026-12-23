@@ -471,6 +471,13 @@ server refused to open. Its label `reason` is `installation-not-assigned`,
 or `other`. Alert when it grows: the
 operator moved an installation, or the registration changed.
 
+The server checks the API address again at each call, because its name can
+resolve to another address later. This metric does not count such a refusal. When
+the server gets the code of a job, the refusal is an entry in the audit log of
+the namespace: the action is `source:fetch`, and the reason ends with
+`api-address-refused`. Ask the operator to change the address or the allowed
+ranges.
+
 `dustpan_git_host_event_rejected_total` counts the deliveries of the webhook that
 the server refused. Its label `reason` is one of the reasons in the table of
 "Webhooks and a federation": `unknown-hook`, `no-registration`, `signature`,
