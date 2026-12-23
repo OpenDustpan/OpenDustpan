@@ -159,8 +159,8 @@ A step of the role `tool` of a Pulumi job gets these variables instead:
 The launcher deletes `pulumi-home` when the step ends. When a step moved or
 replaced its directory, or put a file next to it, the launcher cannot be sure
 that the token is gone: the phase fails and no later step starts. The launcher
-does not find a copy of the token that a step writes to `HOME` or to the
-checkout, and a later step can read that copy. The plugins stay for the
+does not find a copy of the token that a step writes to `HOME`, to the
+checkout or to the top of the secrets directory, and a later step can read that copy. The plugins stay for the
 next step: `pulumi-home/plugins` is a link to `.pulumi/plugins` in `HOME`. The
 CLI does not use the plugins in the home directory of the image user. Put a
 plugin on the `PATH` of the image if the step must not download it.
@@ -302,6 +302,7 @@ reason too. In an apply phase, the launcher also records a refusal.
 | `the step has no time left for the program of output "<kind>"` | The step used all the time of its timeout. | Increase the timeout of the step. |
 | `the program of output "<kind>" is not valid` | The output has a program that the launcher does not run, or the phase declares the output two times. | Update the server and the launcher to the same release. |
 | `the launcher could not write output "<kind>" to its work directory` | The disk of the launcher is full. | Increase the storage of the launcher. |
+| `the directory of the step could not be removed` | The step or its program moved or replaced its directory, or left an entry beside it. | Correct the step. It must not change the directory that holds its credential files. |
 | `the program of output "<kind>" wrote nothing` | The program ended with success and no output. | Run the program of the log on a plan in a local checkout. |
 | `output "<kind>" has more than 268435456 bytes` | The readable plan is too large. | Divide the workspace. |
 | `the launcher did not read the complete output "<kind>"` | The output did not end in time after the program. | Start the job again. |

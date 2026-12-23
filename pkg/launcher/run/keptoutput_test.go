@@ -96,13 +96,20 @@ func TestAProgramAboveItsTimeoutStoresNoPlan(t *testing.T) {
 }
 
 // TestAProgramGetsNoCredentials checks that the program of an output gets no
-// helper socket.
+// helper socket, although its tool step has one.
 func TestAProgramGetsNoCredentials(t *testing.T) {
 	t.Parallel()
 
 	script := `printf '<%s>' "$` + launcher.EnvHelperSocket + `"`
-	f := newFake(planStep("plan", script, programOutput(script)))
+	tool := toolStep(script)
+	tool.Outputs = []protocol.Output{programOutput(script)}
+
+	f := newFake(tool)
 	wantExit(t, config(t, f), launcher.ExitOK)
+
+	if got := f.log("tool"); strings.Contains(got, "<>") || !strings.Contains(got, "</") {
+		t.Fatalf("log = %q, want the helper socket for the step", got)
+	}
 
 	if got := f.planParts[displayKind]; got != "<>" {
 		t.Fatalf("part = %q, want no helper socket for the program", got)

@@ -310,6 +310,23 @@ func TestNoProgramStartsBesideCredentials(t *testing.T) {
 	}
 }
 
+// TestNoProgramStartsWithoutItsDirectory checks that no program starts when the
+// new step directory fails its check after the removal of the old one.
+//
+// Removal test: ignore the error of makeStepDir in dropCredentials.
+func TestNoProgramStartsWithoutItsDirectory(t *testing.T) {
+	t.Parallel()
+
+	r, step, _ := credentialRun(t)
+	// The new directory belongs to the user of the test, and not to this one.
+	r.identity.self.UID++
+
+	if _, text, err := keepIn(t, r, step); err == nil || text != "" || !r.sandboxFailed() {
+		t.Fatalf("error = %v, log = %q, sandbox failed = %v; want a failed sandbox and no start", err, text,
+			r.sandboxFailed())
+	}
+}
+
 // TestOutputProgramIsAPartOfTheLastStep checks the step that runs a program.
 func TestOutputProgramIsAPartOfTheLastStep(t *testing.T) {
 	t.Parallel()
