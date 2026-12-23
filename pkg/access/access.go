@@ -251,6 +251,7 @@ var families = map[identity.Action]Family{
 	identity.ActionJobCancel:                         FamilyData,
 	identity.ActionJobApprove:                        FamilyData,
 	identity.ActionJobReconcile:                      FamilyData,
+	identity.ActionJobCleanUp:                        FamilyData,
 	identity.ActionNamespaceReadRunners:              FamilyData,
 	identity.ActionNamespaceManageRunners:            FamilyData,
 	identity.ActionNamespaceManageAgentRuns:          FamilyData,
@@ -349,6 +350,27 @@ func IsSensitive(action identity.Action) bool {
 func sensitiveFamily(family Family) bool {
 	return family == FamilyOperator || family == FamilyAdministration ||
 		family == FamilyDelegation
+}
+
+// accessGivingActions returns the data actions that create a principal, issue
+// a credential, grant a role or let a workload act as a principal. Inside one
+// namespace such an action is confined to it. On the installation it covers
+// every namespace, so it protects a group there as a sensitive action does.
+func accessGivingActions() []identity.Action {
+	return []identity.Action{
+		identity.ActionNamespaceManageAccess,
+		identity.ActionCollectionManageAccess,
+		identity.ActionUnitManageAccess,
+		identity.ActionNamespaceManagePrincipals,
+		identity.ActionNamespaceManagePrincipalTokens,
+		identity.ActionNamespaceManageTrustRules,
+	}
+}
+
+// protectsInstallWide reports whether action makes a group protected when the
+// group holds it on an object that is not confined to one namespace.
+func protectsInstallWide(action identity.Action) bool {
+	return IsSensitive(action) || slices.Contains(accessGivingActions(), action)
 }
 
 // readOnlyServer reports whether action is a read-only server action: it

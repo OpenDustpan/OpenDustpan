@@ -98,7 +98,9 @@ A revision holds one YAML document. The top-level keys are
 | `$type` | A map with the `kind` of the value |
 | `$description` | Text for people |
 
-An entry holds exactly one of `$value`, `$secret` and `$sealed`. A key that
+A key under `values` is never empty. A document has no `!!binary` value: write
+the base64 text with no tag. An entry holds exactly one of `$value`,
+`$secret` and `$sealed`. A key that
 starts with `$` is allowed only under `values`. In `providers`, `rotators`,
 `exports`, `checks` and `imports`, such a key answers 400: put the secret in
 `values` and read it with `${ values.<path> }`. The
@@ -312,8 +314,11 @@ well as `profile:write`. Without it, the answer is 403 with the error code
 
 The server decides this from the text of the two documents. It reports too
 much rather than too little: an index that the server cannot compute counts
-as a read of the whole tree. A create with a provider block is a routing
-change.
+as a read of the whole tree. An open computes the expressions from the first
+to the last, so another order of the expressions that a block or an export
+reads is a routing change too. Comments do not count. Quotes count only when
+they change the type of a value, for example `1` and `'1'`. A create with a
+provider block is a routing change.
 
 ## Tags
 

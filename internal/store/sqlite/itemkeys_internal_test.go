@@ -2,10 +2,12 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -388,39 +390,83 @@ func TestItemKeyAttemptColumnRefusesABadLength(t *testing.T) {
 	}
 }
 
-// TestInItemKeyTxEndsALateWrite proves that InItemKeyTx gives the
-// transaction its deadline: database/sql rolls the transaction back when the
-// deadline passes, so a write through the transaction after the deadline fails, so
-// fn never returns nil and the check before the commit is not what stops it.
-// The write uses a context with no deadline.
+// TestInItemKeyTxEndsALateWrite proves that the deadline of the caller ends the
+// transaction of InItemKeyTx: database/sql rolls the transaction back when the
+// deadline passes, so a write through the transaction after the deadline fails.
+// fn then never returns nil, and the check before the commit is not what stops it.
 func TestInItemKeyTxEndsALateWrite(t *testing.T) {
 	t.Parallel()
 
-	s := openInternalTemplated(t)
-	ref := seedItemKey(t, s)
-	late := lateItemKey(t, ref)
-	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
+	lateWriteCase(t, func(t *testing.T, s *Store, write lateWrite) {
+		t.Helper()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
 
-	var writeErr error
-
-	err := s.InItemKeyTx(ctx, fence, func(tx secret.ItemKeyTx) error {
-		waitPast(600 * time.Millisecond)
-
-		_, writeErr = tx.CreateItemKey(context.WithoutCancel(ctx), late)
-
-		return writeErr
+		write(ctx, s)
 	})
-	if writeErr == nil || !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
-		t.Fatalf("a write after the deadline = %v, transaction = %v, want both to fail, the transaction "+
-			"with ErrItemKeyAttemptExpired", writeErr, err)
+}
+
+// lateWrite starts an item key transaction of s under ctx and writes a record
+// 600 ms later. The test fails unless the database refuses the write.
+type lateWrite func(ctx context.Context, s *Store)
+
+// lateWriteCase runs test with a store that has one item key, and with the late
+// write on it. The case runs in a synctest bubble: its clock moves only while
+// the write waits, so a slow machine cannot use up the time before the
+// transaction starts.
+//
+// The clock of the store stands still until the write ended. So the check of
+// the store before a write lets the write pass, and only the end of the
+// transaction can stop it. The write uses a context with no deadline.
+func lateWriteCase(t *testing.T, test func(t *testing.T, s *Store, write lateWrite)) {
+	t.Helper()
+
+	// The template must exist before a bubble starts: every test shares it.
+	if _, err := internalTemplate(); err != nil {
+		t.Fatalf("build store template: %v", err)
 	}
 
-	if _, getErr := s.GetItemKey(t.Context(), late.Ref); !errors.Is(getErr, secret.ErrKeyNotFound) {
-		t.Errorf("a late write left a record: err = %v", getErr)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := openInternalTemplated(t)
+		ref := seedItemKey(t, s)
+		late := lateItemKey(t, ref)
+
+		test(t, s, func(ctx context.Context, s *Store) {
+			clock, ended := s.now, false
+			start := clock()
+
+			SetNowForTest(s, func() time.Time {
+				if ended {
+					return clock()
+				}
+
+				return start
+			})
+
+			var writeErr error
+
+			fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
+
+			err := s.InItemKeyTx(ctx, fence, func(tx secret.ItemKeyTx) error {
+				waitPast(600 * time.Millisecond)
+
+				_, writeErr = tx.CreateItemKey(context.WithoutCancel(ctx), late)
+				ended = true
+
+				return writeErr
+			})
+			if !errors.Is(writeErr, sql.ErrTxDone) || !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
+				t.Fatalf("a write after the deadline = %v, transaction = %v, want sql.ErrTxDone and "+
+					"ErrItemKeyAttemptExpired", writeErr, err)
+			}
+
+			_, getErr := s.GetItemKey(context.WithoutCancel(ctx), late.Ref)
+			if !errors.Is(getErr, secret.ErrKeyNotFound) {
+				t.Errorf("a late write left a record: err = %v", getErr)
+			}
+		})
+	})
 }
 
 // lateItemKey returns a new record in the namespace of ref, for another item.
@@ -449,36 +495,15 @@ func waitPast(d time.Duration) {
 
 // TestInItemKeyTxGivesItsOwnDeadline proves that InItemKeyTx ends the
 // transaction at its attempt deadline when the caller gives no deadline. The
-// store has a short attempt deadline, the context of the call has none, and a
-// write after the deadline fails, so fn never returns nil and the check before
-// the commit is not what stops it.
+// store has a short attempt deadline, and the context of the call has none.
 func TestInItemKeyTxGivesItsOwnDeadline(t *testing.T) {
 	t.Parallel()
 
-	s := openInternalTemplated(t)
-	s.attemptDeadline = func(_ context.Context, start time.Time) time.Time {
-		return start.Add(200 * time.Millisecond)
-	}
+	lateWriteCase(t, func(t *testing.T, s *Store, write lateWrite) {
+		t.Helper()
 
-	ref := seedItemKey(t, s)
-	late := lateItemKey(t, ref)
-	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
+		SetItemKeyAttemptDeadline(s, 200*time.Millisecond)
 
-	var writeErr error
-
-	err := s.InItemKeyTx(t.Context(), fence, func(tx secret.ItemKeyTx) error {
-		waitPast(600 * time.Millisecond)
-
-		_, writeErr = tx.CreateItemKey(t.Context(), late)
-
-		return writeErr
+		write(t.Context(), s)
 	})
-	if writeErr == nil || !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
-		t.Fatalf("a write after the deadline = %v, transaction = %v, want both to fail, the transaction "+
-			"with ErrItemKeyAttemptExpired", writeErr, err)
-	}
-
-	if _, getErr := s.GetItemKey(t.Context(), late.Ref); !errors.Is(getErr, secret.ErrKeyNotFound) {
-		t.Errorf("a late write left a record: err = %v", getErr)
-	}
 }
