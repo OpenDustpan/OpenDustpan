@@ -441,7 +441,8 @@ func (s *Store) keepLive(ctx context.Context, path string, plan swapPlan) error 
 // survives the fence to leak beside the renamed database. It returns what the
 // fence changed.
 func (s *Store) fenceStagedFile(
-	ctx context.Context, path, live string, keep bookkeeping, after func(context.Context, *sql.Tx, backup.KeepAccessResult) error,
+	ctx context.Context, path, live string, keep bookkeeping,
+	after func(context.Context, *sql.Tx, backup.KeepAccessResult) error,
 ) (backup.KeepAccessResult, error) {
 	if err := ctx.Err(); err != nil {
 		return backup.KeepAccessResult{}, fmt.Errorf("fence staged namespaces: %w", err)
@@ -555,16 +556,16 @@ func applyStagedFence(
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
 
-	if err := writeStagedBookkeeping(ctx, tx, keep); err != nil {
-		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
+	if bookErr := writeStagedBookkeeping(ctx, tx, keep); bookErr != nil {
+		return backup.KeepAccessResult{}, errors.Join(bookErr, tx.Rollback())
 	}
 
-	if err := resetStagedRuntimeRows(ctx, tx); err != nil {
-		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
+	if resetErr := resetStagedRuntimeRows(ctx, tx); resetErr != nil {
+		return backup.KeepAccessResult{}, errors.Join(resetErr, tx.Rollback())
 	}
 
-	if err := copyControlTablesWithFactors(ctx, tx, keep); err != nil {
-		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
+	if copyErr := copyControlTablesWithFactors(ctx, tx, keep); copyErr != nil {
+		return backup.KeepAccessResult{}, errors.Join(copyErr, tx.Rollback())
 	}
 
 	changes, err := settleStagedAccess(ctx, tx, keep.restore)

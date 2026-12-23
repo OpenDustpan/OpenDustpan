@@ -210,7 +210,7 @@ func checkRunnersEnded(t *testing.T, s RestoreStore, kind RestoreKind) {
 	t.Helper()
 
 	c := newRunnerCase(t, s)
-	ctx, fence := t.Context(), c.ns.Fence()
+	fence := c.ns.Fence()
 
 	pool, gone := c.addPool(t, "builds"), c.addPool(t, "gone")
 	retired, rotated, same := c.addRunner(t, pool, "a"), c.addRunner(t, pool, "b"), c.addRunner(t, pool, "c")
@@ -219,7 +219,7 @@ func checkRunnersEnded(t *testing.T, s RestoreStore, kind RestoreKind) {
 
 	// A runner that was retired before the backup needs no change.
 	before := c.addRunner(t, pool, "e")
-	mustDo(t, "retire before the backup", c.ports.Members.Retire(ctx, before.ID, now(), fence, c.entries))
+	mustDo(t, "retire before the backup", c.ports.Members.Retire(t.Context(), before.ID, now(), fence, c.entries))
 
 	drained := c.addRunner(t, pool, "g")
 
@@ -229,19 +229,20 @@ func checkRunnersEnded(t *testing.T, s RestoreStore, kind RestoreKind) {
 	var newcomer runner.Runner
 
 	restoreKind(t, swapStores{src: s, dst: s}, kind, func() {
-		mustDo(t, "retire", c.ports.Members.Retire(ctx, retired.ID, now(), fence, c.entries))
+		mustDo(t, "retire", c.ports.Members.Retire(t.Context(), retired.ID, now(), fence, c.entries))
 
 		_, err := c.ports.Members.RotateKey(
-			ctx, runner.Rotation{Runner: rotated.ID, Signer: rotated.Key.ID(), Next: next}, fence, c.entries,
+			t.Context(), runner.Rotation{Runner: rotated.ID, Signer: rotated.Key.ID(), Next: next}, fence,
+			c.entries,
 		)
 		mustDo(t, "rotate the key", err)
-		mustDo(t, "revoke", c.ports.Pools.RevokeJoinToken(ctx, revoked, fence, c.entries))
+		mustDo(t, "revoke", c.ports.Pools.RevokeJoinToken(t.Context(), revoked, fence, c.entries))
 
-		mustDo(t, "drain", c.ports.Members.SetDraining(ctx, drained.ID, true, fence, c.entries))
+		mustDo(t, "drain", c.ports.Members.SetDraining(t.Context(), drained.ID, true, fence, c.entries))
 
 		newcomer = c.join(t, "used", "f")
 
-		mustDo(t, "delete the pool", c.ports.Pools.DeletePool(ctx, gone, fence, c.entries))
+		mustDo(t, "delete the pool", c.ports.Pools.DeletePool(t.Context(), gone, fence, c.entries))
 	})
 
 	c.checkWork(t, retired.ID, runner.ErrRetired)
@@ -251,7 +252,7 @@ func checkRunnersEnded(t *testing.T, s RestoreStore, kind RestoreKind) {
 	c.checkWork(t, same.ID, nil)
 
 	for _, id := range []string{drained.ID, same.ID} {
-		got, err := c.ports.Members.Runner(ctx, id)
+		got, err := c.ports.Members.Runner(t.Context(), id)
 		mustDo(t, "read the runner "+id, err)
 
 		if got.Draining != (id == drained.ID) {
@@ -259,7 +260,7 @@ func checkRunnersEnded(t *testing.T, s RestoreStore, kind RestoreKind) {
 		}
 	}
 
-	got, err := c.ports.Members.Runner(ctx, rotated.ID)
+	got, err := c.ports.Members.Runner(t.Context(), rotated.ID)
 	mustDo(t, "read the runner with the new key", err)
 
 	if got.Key.ID() != next.ID() || got.PreviousKey.ID() != rotated.Key.ID() {
@@ -286,7 +287,8 @@ func checkRunnersEnded(t *testing.T, s RestoreStore, kind RestoreKind) {
 	checkRunnerChanges(t, s,
 		backup.ActionKeptRunnerRetired+" "+retired.ID, backup.ActionKeptRunnerRetired+" "+orphan.ID,
 		backup.ActionKeptRunnerKey+" "+rotated.ID, backup.ActionKeptJoinTokenEnded+" "+revoked,
-		backup.ActionKeptRunnerDraining+" "+drained.ID, backup.ActionKeptJoinTokenEnded+" "+used, backup.ActionKeptJoinTokenEnded+" "+orphanToken,
+		backup.ActionKeptRunnerDraining+" "+drained.ID, backup.ActionKeptJoinTokenEnded+" "+used,
+		backup.ActionKeptJoinTokenEnded+" "+orphanToken,
 	)
 }
 
@@ -385,9 +387,14 @@ func (e earlierRestore) write(t *testing.T, s RestoreStore) {
 
 // swapRecord is the result that a swap records.
 func swapRecord() []byte {
-	kept := backup.KeepAccessResult{ExpiredUpdateLeases: 0, Runners: backup.RunnerChanges{}}
+	return backup.EncodeRestoreSwap(noChanges(), backup.PlainSwap(false))
+}
 
-	return backup.EncodeRestoreSwap(kept, backup.PlainSwap(false))
+// noChanges returns the result of a swap that changed nothing.
+func noChanges() backup.KeepAccessResult {
+	var none backup.KeepAccessResult
+
+	return none
 }
 
 // emptyCases returns the border of an empty installation: one namespace, or

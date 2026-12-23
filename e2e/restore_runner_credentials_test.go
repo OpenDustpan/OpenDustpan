@@ -146,7 +146,8 @@ func makeStrangerToken(ctx context.Context, t *testing.T, env *e2e.Env) string {
 
 	var stranger e2ePrincipal
 	principalCall(ctx, t, env, principalStep{
-		http.MethodPost, "/api/server/principals", `{"subject":"` + e2e.SignInSubject("stranger") + `","kind":"person"}`,
+		http.MethodPost, "/api/server/principals",
+		`{"subject":"` + e2e.SignInSubject("stranger") + `","kind":"person"}`,
 		http.StatusCreated,
 	}, &stranger)
 

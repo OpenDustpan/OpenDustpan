@@ -29,11 +29,13 @@ func TestRestorePrintsTheRunners(t *testing.T) {
 		{name: "no runners", more: "", want: nil, not: []string{"join tokens"}},
 		{
 			name: "ended", want: []string{ended}, not: []string{"active again"},
-			more: `,"runners":{"retiredRunners":1,"keptRunnerKeys":2,"drainingRunners":6,"endedJoinTokens":3,"activeRunners":0,"openJoinTokens":0}`,
+			more: `,"runners":{"retiredRunners":1,"keptRunnerKeys":2,"drainingRunners":6,` +
+				`"endedJoinTokens":3,"activeRunners":0,"openJoinTokens":0}`,
 		},
 		{
 			name: "active", want: []string{active}, not: []string{"not brought back"},
-			more: `,"runners":{"retiredRunners":0,"keptRunnerKeys":0,"drainingRunners":0,"endedJoinTokens":0,"activeRunners":4,"openJoinTokens":5}`,
+			more: `,"runners":{"retiredRunners":0,"keptRunnerKeys":0,"drainingRunners":0,` +
+				`"endedJoinTokens":0,"activeRunners":4,"openJoinTokens":5}`,
 		},
 	}
 

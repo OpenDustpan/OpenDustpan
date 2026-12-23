@@ -395,15 +395,15 @@ type swapNames struct {
 	drop       bool
 }
 
-// finishSwap ends the swap of each kind of restore in tx, with srv the locked server audit
-// transaction of tx: it keeps the audit chain state of this
+// finishSwap ends the swap of each kind of restore in tx, with srv the locked
+// server audit transaction of tx: it keeps the audit chain state of this
 // installation, keeps the durable control tables of the live installation,
-// takes away the access that ended before the swap (see
-// settleRestoredAccess), drops the schema previous when names.drop says so and the control schema of the staging area, and fences
-// the restored schema live (see fenceRestored). It sets
-// kept.ExpiredUpdateLeases and kept.Runners. The installation, backups,
-// restores and revocation journal tables live in the control schema, which the swap never
-// renames, so they stay across the swap with no copy.
+// takes away the access that ended before the swap (see settleRestoredAccess),
+// drops the schema previous when names.drop says so and the control schema of
+// the staging area, and fences the restored schema live (see fenceRestored).
+// It sets kept.ExpiredUpdateLeases and kept.Runners. The installation,
+// backups, restores and revocation journal tables live in the control schema,
+// which the swap never renames, so they stay across the swap with no copy.
 //
 // The check of the step fence under the lock of the row of the operation
 // comes after all of this, at the end of the swap transaction. So a renewal

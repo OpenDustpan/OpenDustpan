@@ -18,7 +18,9 @@ const (
 
 // rn returns the runner rn-1 of the backup with its state before the swap.
 func rn(held bool, retiredAtMs int64, newKey bool) runnercarry.Runner {
-	return runnercarry.Runner{ID: "rn-1", Pool: pool, Held: held, RetiredAtMs: retiredAtMs, NewKey: newKey, Drained: false}
+	return runnercarry.Runner{
+		ID: "rn-1", Pool: pool, Held: held, RetiredAtMs: retiredAtMs, NewKey: newKey, Drained: false,
+	}
 }
 
 // decide returns the plan of one runner or one join token.
@@ -26,66 +28,84 @@ func decide(r []runnercarry.Runner, tok []runnercarry.Token, fresh bool) runnerc
 	return runnercarry.Decide(runnercarry.Input{Runners: r, Tokens: tok, Fresh: fresh, NowMs: nowMs})
 }
 
+// runnerRule is one row of the rule for a runner.
+type runnerRule struct {
+	name  string
+	in    runnercarry.Runner
+	fresh bool
+	// retireAt is the time of the retire that the plan writes, or 0.
+	retireAt int64
+	rekey    bool
+	active   int64
+	reason   string
+}
+
+// plan returns the plan that the row expects.
+func (r runnerRule) plan() runnercarry.Plan {
+	var want runnercarry.Plan
+
+	want.Counts.ActiveRunners = r.active
+	action := backup.ActionKeptRunnerRetired
+
+	if r.retireAt != 0 {
+		want.Retire = []runnercarry.Retire{{ID: "rn-1", AtMs: r.retireAt}}
+		want.Counts.RetiredRunners = 1
+	}
+
+	if r.rekey {
+		want.Rekey = []string{"rn-1"}
+		want.Counts.KeptRunnerKeys = 1
+		action = backup.ActionKeptRunnerKey
+	}
+
+	if r.reason != "" {
+		want.Changes = []runnercarry.Change{{Action: action, ID: "rn-1", Pool: pool, Reason: r.reason}}
+	}
+
+	if r.active != 0 {
+		want.Changes = activeChange()
+	}
+
+	return want
+}
+
 // TestDecideRunner checks the rule for one runner that the backup holds
 // active.
 func TestDecideRunner(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name  string
-		in    runnercarry.Runner
-		fresh bool
-		// retireAt is the time of the retire that the plan writes, or 0.
-		retireAt int64
-		rekey    bool
-		active   int64
-		reason   string
-	}{
-		{name: "active on both sides", in: rn(true, 0, false)},
+	tests := []runnerRule{
 		{
-			name: "retired after the backup", in: rn(true, 7, false), retireAt: 7,
-			reason: "the runner was retired after the backup",
+			name: "active on both sides", in: rn(true, 0, false), fresh: false, retireAt: 0, rekey: false,
+			active: 0, reason: "",
 		},
 		{
-			name: "retired with a new key", in: rn(true, 7, true), retireAt: 7,
-			reason: "the runner was retired after the backup",
+			name: "retired after the backup", in: rn(true, 7, false), fresh: false, retireAt: 7, rekey: false,
+			active: 0, reason: "the runner was retired after the backup",
 		},
 		{
-			name: "another key after the backup", in: rn(true, 0, true), rekey: true,
-			reason: "the data before the restore has another key",
+			name: "retired with a new key", in: rn(true, 7, true), fresh: false, retireAt: 7, rekey: false,
+			active: 0, reason: "the runner was retired after the backup",
 		},
-		{name: "no row before the restore", in: rn(false, 0, false), retireAt: nowMs, reason: noRow},
-		{name: "no row in an empty installation", in: rn(false, 0, false), fresh: true, active: 1},
+		{
+			name: "another key after the backup", in: rn(true, 0, true), fresh: false, retireAt: 0, rekey: true,
+			active: 0, reason: "the data before the restore has another key",
+		},
+		{
+			name: "no row before the restore", in: rn(false, 0, false), fresh: false, retireAt: nowMs, rekey: false,
+			active: 0, reason: noRow,
+		},
+		{
+			name: "no row in an empty installation", in: rn(false, 0, false), fresh: true, retireAt: 0, rekey: false,
+			active: 1, reason: "",
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			var want runnercarry.Plan
-
-			want.Counts.ActiveRunners = tc.active
-			action := backup.ActionKeptRunnerRetired
-
-			if tc.retireAt != 0 {
-				want.Retire = []runnercarry.Retire{{ID: "rn-1", AtMs: tc.retireAt}}
-				want.Counts.RetiredRunners = 1
-			}
-
-			if tc.rekey {
-				want.Rekey = []string{"rn-1"}
-				want.Counts.KeptRunnerKeys = 1
-				action = backup.ActionKeptRunnerKey
-			}
-
-			if tc.reason != "" {
-				want.Changes = []runnercarry.Change{{Action: action, ID: "rn-1", Pool: pool, Reason: tc.reason}}
-			}
-
-			if tc.active != 0 {
-				want.Changes = activeChange()
-			}
-
+			want := tc.plan()
 			if got := decide([]runnercarry.Runner{tc.in}, nil, tc.fresh); !reflect.DeepEqual(got, want) {
 				t.Fatalf("Decide = %+v, want %+v", got, want)
 			}
@@ -157,23 +177,32 @@ func TestDecideToken(t *testing.T) {
 		reason string
 		open   int64
 	}{
-		{name: "open on both sides", in: tok(later, true, 0, 0)},
+		{name: "open on both sides", in: tok(later, true, 0, 0), fresh: false, end: nil, reason: "", open: 0},
 		{
-			name: "revoked after the backup", in: tok(later, true, 0, 8), end: revokedAt(8),
-			reason: "the join token was revoked after the backup",
+			name: "revoked after the backup", in: tok(later, true, 0, 8), fresh: false, end: revokedAt(8),
+			reason: "the join token was revoked after the backup", open: 0,
 		},
 		{
-			name: "used after the backup", in: tok(later, true, 9, 0),
+			name: "used after the backup", in: tok(later, true, 9, 0), fresh: false,
 			end:    &runnercarry.End{ID: "rjt-1", UsedAtMs: 9, UsedBy: "rn-9", RevokedAtMs: 0},
-			reason: "the join token was used after the backup",
+			reason: "the join token was used after the backup", open: 0,
 		},
 		{
-			name: "revoked and expired", in: tok(nowMs, true, 0, 8), end: revokedAt(8),
-			reason: "the join token was revoked after the backup",
+			name: "revoked and expired", in: tok(nowMs, true, 0, 8), fresh: false, end: revokedAt(8),
+			reason: "the join token was revoked after the backup", open: 0,
 		},
-		{name: "no row before the restore", in: tok(later, false, 0, 0), end: revokedAt(nowMs), reason: noRow},
-		{name: "no row in an empty installation", in: tok(later, false, 0, 0), fresh: true, open: 1},
-		{name: "expired in an empty installation", in: tok(nowMs, false, 0, 0), fresh: true},
+		{
+			name: "no row before the restore", in: tok(later, false, 0, 0), fresh: false, end: revokedAt(nowMs),
+			reason: noRow, open: 0,
+		},
+		{
+			name: "no row in an empty installation", in: tok(later, false, 0, 0), fresh: true, end: nil,
+			reason: "", open: 1,
+		},
+		{
+			name: "expired in an empty installation", in: tok(nowMs, false, 0, 0), fresh: true, end: nil,
+			reason: "", open: 0,
+		},
 	}
 
 	for _, tc := range tests {

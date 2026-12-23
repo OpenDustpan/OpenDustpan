@@ -131,7 +131,8 @@ func TestRestoreFailedAfterItsSwapReportsTheRunners(t *testing.T) {
 	setup := newRestoreServiceSetupAt(t, newLeaseClock())
 	id := backup.MintRestoreID()
 	want := backup.RunnerChanges{
-		RetiredRunners: 0, KeptRunnerKeys: 0, DrainingRunners: 0, EndedJoinTokens: 0, ActiveRunners: 2, OpenJoinTokens: 1,
+		RetiredRunners: 0, KeptRunnerKeys: 0, DrainingRunners: 0, EndedJoinTokens: 0,
+		ActiveRunners: 2, OpenJoinTokens: 1,
 	}
 	setup.live.dev.runners = want
 	setup.live.cleanupErr = backup.ErrRestoreBusy

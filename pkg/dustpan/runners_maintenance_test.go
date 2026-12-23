@@ -262,7 +262,8 @@ func TestRunnerListsInMaintenanceModeCheckTheCaller(t *testing.T) {
 			t.Errorf("GET %s = %d %s, want 200", path, rec.Code, rec.Body.String())
 		}
 
-		if body := rec.Body.String(); strings.Contains(body, secret) || strings.Contains(body, hex.EncodeToString(sum[:])) {
+		body := rec.Body.String()
+		if strings.Contains(body, secret) || strings.Contains(body, hex.EncodeToString(sum[:])) {
 			t.Errorf("GET %s shows the secret of a join token or its hash", path)
 		}
 	}

@@ -2124,11 +2124,18 @@ func (k fixedKind) ReadKind(_ context.Context) (installation.Kind, error) {
 	return installation.Kind(k), nil
 }
 
+// noRunnerChanges returns the result of a swap that changed no runner.
+func noRunnerChanges() backup.RunnerChanges {
+	var none backup.RunnerChanges
+
+	return none
+}
+
 // emptyReport returns a strip report that names no removal.
 func emptyReport() backup.DevStripReport {
 	return backup.DevStripReport{
 		Principals: nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
-		PreBackupFound: nil, NotHeld: nil, ErrorCode: "",
+		PreBackupFound: nil, NotHeld: nil, Runners: nil, ErrorCode: "",
 	}
 }
 
@@ -2158,7 +2165,7 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 		decisions:     nil,
 		dev: devLiveState{
 			kind: installation.KindProduction, kindErr: nil, detect: emptyReport(), remove: emptyReport(),
-			stripErr: map[backup.DevStripMode]error{}, expiredLeases: 0, runners: backup.RunnerChanges{},
+			stripErr: map[backup.DevStripMode]error{}, expiredLeases: 0, runners: noRunnerChanges(),
 			order: nil, appendErr: nil,
 			stageOpts: nil, strips: nil, records: nil, appends: nil, discards: 0,
 		},

@@ -91,8 +91,9 @@ func read(ctx context.Context, db Database, s Schemas, nowMs int64) (Input, erro
 			held int64
 		)
 
-		if err := scan(&t.ID, &t.Pool, &t.ExpiresAtMs, &held, &t.UsedAtMs, &t.UsedBy, &t.RevokedAtMs); err != nil {
-			return err
+		scanErr := scan(&t.ID, &t.Pool, &t.ExpiresAtMs, &held, &t.UsedAtMs, &t.UsedBy, &t.RevokedAtMs)
+		if scanErr != nil {
+			return scanErr
 		}
 
 		t.Held = held != 0
