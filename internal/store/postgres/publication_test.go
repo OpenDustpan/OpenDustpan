@@ -1,7 +1,9 @@
 package postgres_test
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"math"
 	"strings"
 	"testing"
@@ -337,6 +339,29 @@ func TestPublicationRefusesADeletedWorkspace(t *testing.T) {
 
 	s.DamagePublicationForTest(t, "UPDATE workspaces SET deleted_at_ms = NULL WHERE id = $1", unit.UnitID())
 	s.AssertPublicationForTest(t, unit.UnitID(), "", 0)
+}
+
+// The error that a caller answers names no workspace, so the log line must.
+func TestPublicationLogsADamagedWorkspace(t *testing.T) {
+	t.Parallel()
+
+	var logs bytes.Buffer
+
+	s, _ := openUnitStateStoreWithLogger(t, slog.New(slog.NewTextHandler(&logs, nil)))
+	fence, unit := unitStateTofuUnit(t, s)
+	w := unitStateTofuLock(t, s, fence, unit)
+	sv := publicationAttempt(t, s, unitStateTofuPending(t, s, fence, w), fence)
+	s.DamagePublicationForTest(t, "UPDATE workspaces SET state_generation = 9223372036854775807, "+
+		"current_state_version_id = 'sv-absent' WHERE id = $1", unit.UnitID())
+
+	if err := s.FinalizeStateVersion(t.Context(), sv, fence); !errors.Is(err, codec.ErrCorruptRow) {
+		t.Fatalf("finalize = %v, want a damaged row", err)
+	}
+
+	got := logs.String()
+	if !strings.Contains(got, "level=ERROR") || !strings.Contains(got, "workspace="+unit.UnitID()) {
+		t.Errorf("log = %q, want an error that names %s", got, unit.UnitID())
+	}
 }
 
 // TestStateGenerationMatchesThePointer sends rows that break the rule of the
