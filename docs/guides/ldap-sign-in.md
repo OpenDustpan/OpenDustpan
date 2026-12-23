@@ -364,6 +364,8 @@ values:
   `true`. The server compares the values with no case. An entry with no
   value is not disabled.
 
+The project did not test this server with 389 Directory Server.
+
 When the directory reports the person as disabled, the server sends no
 password bind. The sign-in service then disables the principal of that
 subject. A person that the search does not find gets the same answer as a
@@ -426,7 +428,8 @@ The server never adds a person to a closed group. It adds a person to a
 protected group only when the group is
 [trusted from the identity provider](group-trust-identity-provider.md). A closed
 group is a group with `closedToIdentityProvider` on. A protected group
-is a group that holds a sensitive action on the installation. If the server
+is a group whose grants manage the installation or give access in every
+namespace. See [Groups](principals-and-groups.md#groups) for the exact rule. If the server
 cannot check whether a group is protected, it treats the group as protected.
 For each refused group, the server writes one audit entry with the action
 `group-claim:refuse-member`, and the sign-in goes on. The memberships that a
