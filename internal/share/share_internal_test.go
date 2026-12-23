@@ -8,12 +8,12 @@ func TestNoOwnerStays(t *testing.T) {
 
 	g := New(10, 5)
 
-	h, err := g.Take("a", 1)
+	h, err := g.Take(Person("a"), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := g.Take("b", 11); err == nil {
+	if _, err := g.Take(Person("b"), 11); err == nil {
 		t.Fatal("Take above the total succeeds")
 	}
 

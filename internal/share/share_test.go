@@ -13,7 +13,7 @@ import (
 func take(t *testing.T, g *share.Gate, owner string, n int64) *share.Hold {
 	t.Helper()
 
-	h, err := g.Take(owner, n)
+	h, err := g.Take(share.Person(owner), n)
 	if err != nil {
 		t.Fatalf("Take(%q, %d): %v", owner, n, err)
 	}
@@ -25,7 +25,7 @@ func refused(t *testing.T, g *share.Gate, owner string, n int64, want error) {
 	t.Helper()
 
 	used := g.Used()
-	if h, err := g.Take(owner, n); !errors.Is(err, want) || h != nil {
+	if h, err := g.Take(share.Person(owner), n); !errors.Is(err, want) || h != nil {
 		t.Errorf("Take(%q, %d) = %v, %v, want %v", owner, n, h, err, want)
 	}
 
@@ -64,6 +64,24 @@ func TestOnlyHoldMayBeLarger(t *testing.T) {
 
 	if err := h.Grow(1); !errors.Is(err, share.ErrFull) {
 		t.Errorf("grow above the total = %v, want ErrFull", err)
+	}
+}
+
+// TestServerIsNoPerson proves that no subject can use the part of the server.
+func TestServerIsNoPerson(t *testing.T) {
+	t.Parallel()
+
+	g := share.New(10, 5)
+	take(t, g, "policy", 5)
+
+	if _, err := g.Take(share.Server("policy"), 5); err != nil {
+		t.Errorf("work of the server with the name of a person: %v", err)
+	}
+
+	for _, none := range []share.Owner{share.Server(""), {}} {
+		if _, err := g.Take(none, 0); !errors.Is(err, share.ErrNoOwner) {
+			t.Errorf("Take(%v) = %v, want ErrNoOwner", none, err)
+		}
 	}
 }
 
@@ -145,7 +163,7 @@ func TestConcurrentHolds(t *testing.T) {
 			owner := strconv.Itoa(i % 4)
 
 			for range 200 {
-				h, err := g.Take(owner, 7)
+				h, err := g.Take(share.Person(owner), 7)
 				if err != nil {
 					continue
 				}

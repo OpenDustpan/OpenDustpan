@@ -1,6 +1,9 @@
 // Package share divides a fixed number of units, for example bytes of memory or
 // slots, between owners. One owner gets at most a part of the units, so the others
 // can go on. It never waits: a caller that does not fit gets an error at once.
+//
+// A hold must live until the work ends, and not only until its time limit passes:
+// work that still runs after its limit still uses the units.
 package share
 
 import (
@@ -22,13 +25,35 @@ var (
 	ErrReleased = errors.New("the hold ended")
 )
 
+// Owner is whom a hold counts for. Two owners are equal only when the same function
+// made them from the same text, so work of the server never counts for a person.
+type Owner struct {
+	kind ownerKind
+	name string
+}
+
+type ownerKind int
+
+const (
+	kindPerson ownerKind = iota + 1
+	kindServer
+)
+
+// Person returns the owner of the requests of a subject: a person or a service
+// account.
+func Person(subject string) Owner { return Owner{kind: kindPerson, name: subject} }
+
+// Server returns the owner of work that the server does for no person. work names
+// it.
+func Server(work string) Owner { return Owner{kind: kindServer, name: work} }
+
 // Gate holds the units. It is safe for concurrent use.
 type Gate struct {
 	mu     sync.Mutex
 	total  int64
 	each   int64
 	used   int64
-	owners map[string]*part
+	owners map[Owner]*part
 }
 
 // part is what one owner holds.
@@ -43,7 +68,7 @@ type part struct {
 // more than the part of an owner can still run, and the same owner gets no second
 // hold before it ends.
 func New(total, each int64) *Gate {
-	return &Gate{mu: sync.Mutex{}, total: total, each: each, used: 0, owners: map[string]*part{}}
+	return &Gate{mu: sync.Mutex{}, total: total, each: each, used: 0, owners: map[Owner]*part{}}
 }
 
 // Total returns the number of units of the gate.
@@ -62,8 +87,8 @@ func (g *Gate) Used() int64 {
 
 // Take gives owner a hold of n units, or ErrFull, ErrOwnerFull, ErrNoOwner or
 // ErrAmount.
-func (g *Gate) Take(owner string, n int64) (*Hold, error) {
-	if owner == "" {
+func (g *Gate) Take(owner Owner, n int64) (*Hold, error) {
+	if owner.name == "" {
 		return nil, ErrNoOwner
 	}
 
@@ -106,7 +131,7 @@ func (g *Gate) fits(p *part, n int64, alone bool) error {
 // Hold is a number of units that one owner has. It is safe for concurrent use.
 type Hold struct {
 	gate  *Gate
-	owner string
+	owner Owner
 	units int64
 	ended bool
 }
