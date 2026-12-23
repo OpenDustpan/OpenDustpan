@@ -78,7 +78,7 @@ func newGraceUpdates(t *testing.T, grace func(context.Context) (time.Duration, e
 	t.Helper()
 
 	return newUpdatesFull(t, newClock(), nil, nil,
-		updatesFixtureOptions{guard: blobguardtest.None{}, wait: nil, wrap: nil, grace: grace})
+		updatesFixtureOptions{guard: blobguardtest.None{}, wait: nil, wrap: nil, grace: grace, jobs: nil})
 }
 
 // TestSupersededSweepRefusesHostileGrace sends a failed read and grace
