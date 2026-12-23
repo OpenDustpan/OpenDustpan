@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/trigger"
@@ -16,6 +17,9 @@ func TestDeliveryClaims(t *testing.T) {
 
 	triggertest.RunDeliveryClaims(t, trigger.ID.ClaimDelivery)
 }
+
+// maxUnitID is the longest unit ID of a delivery, in bytes.
+const maxUnitID = 100
 
 func claimInput() trigger.DeliveryClaimRow {
 	return trigger.DeliveryClaimRow{
@@ -36,6 +40,15 @@ func TestDeliveryClaimInput(t *testing.T) {
 		"empty version": func(r *trigger.DeliveryClaimRow) { r.VersionID = "" },
 		"long version": func(r *trigger.DeliveryClaimRow) {
 			r.VersionID = strings.Repeat("x", trigger.MaxVersionBytes+1)
+		},
+		"long source": func(r *trigger.DeliveryClaimRow) {
+			r.SourceUnitID = strings.Repeat("x", maxUnitID+1)
+		},
+		"long target": func(r *trigger.DeliveryClaimRow) {
+			r.TargetUnitID = strings.Repeat("x", maxUnitID+1)
+		},
+		"end of the last lease": func(r *trigger.DeliveryClaimRow) {
+			r.NextAttemptMS = r.PublishedAtMS + (24*time.Hour + time.Minute).Milliseconds()
 		},
 		"source":             func(r *trigger.DeliveryClaimRow) { r.SourceUnitID = bad },
 		"target":             func(r *trigger.DeliveryClaimRow) { r.TargetUnitID = bad },
@@ -87,6 +100,7 @@ func TestDeliveryClaimID(t *testing.T) {
 
 	row.RunAsID = ""
 	row.VersionID = strings.Repeat(".", trigger.MaxVersionBytes)
+	row.SourceUnitID, row.TargetUnitID = strings.Repeat("s", maxUnitID), strings.Repeat("t", maxUnitID)
 	got, err := row.TriggerID.ClaimDelivery(row.NamespaceID, row, "fresh", row.NextAttemptMS)
 	if err != nil || got.Row().RunAsID != "" || got.Row().VersionID != row.VersionID {
 		t.Fatal("claim must preserve an empty binding and a valid opaque version")

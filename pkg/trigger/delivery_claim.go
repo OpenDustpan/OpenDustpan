@@ -46,6 +46,9 @@ func (d ClaimedDelivery) Row() DeliveryClaimRow { return d.row }
 // The store must check the fence, select the oldest due row in that namespace
 // and apply the update atomically. It must supply a fresh ID for every try.
 // ErrDeliveryExpired asks the store to end a due row without another try.
+// ErrInvalid reports a damaged row or a bad claim ID. The store must end a
+// damaged row in the same transaction. If it does not, the row stays the oldest
+// one and stops the other deliveries of its namespace.
 func (id ID) ClaimDelivery(ns namespace.ID, row DeliveryClaimRow, claimID string, nowMS int64,
 ) (ClaimedDelivery, error) {
 	if row.NamespaceID != ns || row.TriggerID != id || row.Outcome != "pending" {
@@ -72,7 +75,9 @@ func (id ID) ClaimDelivery(ns namespace.ID, row DeliveryClaimRow, claimID string
 	return ClaimedDelivery{row: row, claimedAtMS: nowMS}, nil
 }
 
-// Defense in depth: a restored row can contain unchecked IDs. Keep parser
+// Defense in depth: the state write that makes a delivery uses checked IDs, and
+// the store must check them when it reads a row. This check does not rely on
+// either, because a restored row can contain unchecked IDs. Keep parser
 // errors private because they can include bytes from that row.
 func (r DeliveryClaimRow) validIDs() bool {
 	if _, err := namespace.ParseID(r.NamespaceID.String()); err != nil {
@@ -90,7 +95,9 @@ func (r DeliveryClaimRow) validIDs() bool {
 }
 
 func (r DeliveryClaimRow) validSchedule() bool {
-	// Leave room for a lease that crosses the deadline.
+	// Leave room for a lease that crosses the deadline. Defense in depth: the
+	// two bounds of NextAttemptMS refuse a publication time that overflows too.
+	// The limit of PublishedAtMS does not rely on them.
 	return r.PublishedAtMS > 0 && r.PublishedAtMS <= math.MaxInt64-deliveryLifeMS-deliveryLeaseMS &&
 		r.NextAttemptMS >= r.PublishedAtMS && r.NextAttemptMS < r.deadline()+deliveryLeaseMS &&
 		r.AttemptCount >= 0 && r.AttemptCount < math.MaxInt64 &&

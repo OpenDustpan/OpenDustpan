@@ -17,6 +17,8 @@ type deliveryClaim func(
 // RunDeliveryClaims checks single-row transitions. Each call to claim starts
 // with the supplied row. The cases can run in parallel.
 // Supply the selected trigger and namespace, the row, a fresh ID and store time.
+// A refusal must be the plain sentinel, with no added text, because the text of
+// a damaged row can hold a private value.
 func RunDeliveryClaims(t *testing.T,
 	claim func(trigger.ID, namespace.ID, trigger.DeliveryClaimRow, string, int64) (trigger.ClaimedDelivery, error),
 ) {
@@ -43,6 +45,52 @@ func RunDeliveryClaims(t *testing.T,
 			refuseClaim(t, claim, row, row.PublishedAtMS, trigger.ErrNotFound)
 		}
 	})
+	t.Run("foreign row", func(t *testing.T) {
+		t.Parallel()
+		checkForeignRow(t, claim)
+	})
+	t.Run("damaged row", func(t *testing.T) {
+		t.Parallel()
+		checkDamagedRow(t, claim)
+	})
+}
+
+// checkForeignRow requires that a claim uses the selected namespace and
+// trigger, and not the values of the row.
+func checkForeignRow(t *testing.T, claim deliveryClaim) {
+	t.Helper()
+
+	row := dueDelivery()
+	got, err := claim(row.TriggerID, "ns-other", row, newClaimID, row.PublishedAtMS)
+	if got != (trigger.ClaimedDelivery{}) || !exactRefusal(err, trigger.ErrNotFound) {
+		t.Error("a row of another namespace must look absent")
+	}
+
+	got, err = claim("trigger-other", deliveryNS, row, newClaimID, row.PublishedAtMS)
+	if got != (trigger.ClaimedDelivery{}) || !exactRefusal(err, trigger.ErrNotFound) {
+		t.Error("a row of another trigger must look absent")
+	}
+}
+
+// checkDamagedRow requires that a claim refuses a damaged row and does not
+// repair it.
+func checkDamagedRow(t *testing.T, claim deliveryClaim) {
+	t.Helper()
+
+	const bad = "private/canary"
+
+	for _, change := range []func(*trigger.DeliveryClaimRow){
+		func(r *trigger.DeliveryClaimRow) { r.RunAsID = bad },
+		func(r *trigger.DeliveryClaimRow) { r.VersionID = bad },
+		func(r *trigger.DeliveryClaimRow) { r.SourceUnitID = bad },
+		func(r *trigger.DeliveryClaimRow) { r.TargetUnitID = bad },
+		func(r *trigger.DeliveryClaimRow) { r.AttemptCount = -1 },
+		func(r *trigger.DeliveryClaimRow) { r.NextAttemptMS = r.PublishedAtMS - 1 },
+	} {
+		row := dueDelivery()
+		change(&row)
+		refuseClaim(t, claim, row, row.PublishedAtMS, trigger.ErrInvalid)
+	}
 }
 
 const (
