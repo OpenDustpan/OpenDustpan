@@ -155,7 +155,7 @@ func testDamagedJobCheckOnly(t *testing.T, newStore DamagedJobBackupFactory) {
 	target := openWorkerBlobs(t)
 	b := newStore(t, target)
 
-	if err := b.Insert(t.Context(), damagedJobRow(damagedJobNamespace(t, b), job.StateFailed)); err != nil {
+	if err := b.Insert(t.Context(), damagedJobRow(damagedJobNamespace(t, b))); err != nil {
 		t.Fatalf("insert the damaged job: %v", err)
 	}
 
@@ -178,7 +178,7 @@ func testDamagedJobTime(t *testing.T, newStore DamagedJobBackupFactory) {
 
 	target := openWorkerBlobs(t)
 	b := newStore(t, target)
-	row := damagedJobRow(damagedJobNamespace(t, b), job.StateFailed)
+	row := damagedJobRow(damagedJobNamespace(t, b))
 	row.CreatedMs, row.ChangedMs = -1<<62, 1<<60
 
 	if err := b.Insert(t.Context(), row); err != nil {
@@ -206,7 +206,7 @@ func testDamagedJobManifest(t *testing.T, newStore DamagedJobBackupFactory) {
 	target := openWorkerBlobs(t)
 	b := newStore(t, target)
 
-	if err := b.Insert(t.Context(), damagedJobRow(damagedJobNamespace(t, b), job.StateFailed)); err != nil {
+	if err := b.Insert(t.Context(), damagedJobRow(damagedJobNamespace(t, b))); err != nil {
 		t.Fatalf("insert the damaged job: %v", err)
 	}
 
@@ -330,7 +330,7 @@ func testRunningDamagedJob(t *testing.T, newStore DamagedJobBackupFactory, body 
 
 	target := openWorkerBlobs(t)
 	b := newStore(t, target)
-	ended := damagedJobRow(damagedJobNamespace(t, b), job.StateFailed)
+	ended := damagedJobRow(damagedJobNamespace(t, b))
 
 	running := ended
 	running.ID, running.Unit, running.State, running.Seq = "job-dmg2", "ws-2", job.StateRunning, 2
@@ -356,10 +356,10 @@ func testRunningDamagedJob(t *testing.T, newStore DamagedJobBackupFactory, body 
 	}
 }
 
-// damagedJobRow returns the row of a job in state.
-func damagedJobRow(ns namespace.ID, state job.State) DamagedJobRow {
+// damagedJobRow returns the row of a failed job.
+func damagedJobRow(ns namespace.ID) DamagedJobRow {
 	return DamagedJobRow{
-		ID: damagedJobID, Namespace: ns, Unit: damagedJobUnit, State: state, Body: damagedJobBody, Seq: 1,
+		ID: damagedJobID, Namespace: ns, Unit: damagedJobUnit, State: job.StateFailed, Body: damagedJobBody, Seq: 1,
 		CreatedMs: damagedJobCreated, ChangedMs: damagedJobEnded,
 	}
 }
@@ -434,7 +434,7 @@ func testEndedDamagedJob(t *testing.T, newStore DamagedJobBackupFactory) {
 	target := openWorkerBlobs(t)
 	src := newStore(t, target)
 
-	if err := src.Insert(t.Context(), damagedJobRow(damagedJobNamespace(t, src), job.StateFailed)); err != nil {
+	if err := src.Insert(t.Context(), damagedJobRow(damagedJobNamespace(t, src))); err != nil {
 		t.Fatalf("insert the damaged job: %v", err)
 	}
 
@@ -463,7 +463,18 @@ func testEndedDamagedJob(t *testing.T, newStore DamagedJobBackupFactory) {
 		t.Fatalf("audit entries of the restore for the job = %+v, want one of tester", entries)
 	}
 
-	page, err := dst.Jobs.List(t.Context(), job.Filter{
+	checkRestoredDamagedJob(t, dst)
+
+	// The restored server can back up and restore again, and still names the job.
+	checkBackupNamesJob(t, dst, backUpDamagedJob(t, dst))
+}
+
+// checkRestoredDamagedJob checks that the job list of b keeps the line of the
+// job, and that the job stays damaged.
+func checkRestoredDamagedJob(t *testing.T, b DamagedJobBackup) {
+	t.Helper()
+
+	page, err := b.Jobs.List(t.Context(), job.Filter{
 		Namespace: "acme", UnitID: "", States: nil, Limit: 10, After: "",
 		StateChangedBefore: time.Time{}, StateChangedAfter: time.Time{},
 	})
@@ -477,12 +488,9 @@ func testEndedDamagedJob(t *testing.T, newStore DamagedJobBackupFactory) {
 	}
 
 	// The restored job stays damaged, so no action can use it.
-	if _, err := dst.Jobs.Get(t.Context(), damagedJobID); !errors.Is(err, job.ErrDamaged) {
+	if _, err := b.Jobs.Get(t.Context(), damagedJobID); !errors.Is(err, job.ErrDamaged) {
 		t.Fatalf("get the job after the restore = %v, want ErrDamaged", err)
 	}
-
-	// The restored server can back up and restore again, and still names the job.
-	checkBackupNamesJob(t, dst, backUpDamagedJob(t, dst))
 }
 
 // checkNoDamagedBody checks that no table file in target holds the body of the

@@ -132,7 +132,8 @@ func cleanLeftOutName(s string) string {
 			break
 		}
 
-		if !ident.Valid("x"+string(r), 2) {
+		// The "x" is here because an ID does not start with "." or "-".
+		if c := "x" + string(r); !ident.Valid(c, len(c)) {
 			r = '?'
 		}
 
@@ -252,11 +253,11 @@ func (f *jobBodyFilter) jobValues(table PortableTable, values []any) ([]any, err
 	}
 
 	row.Body = LeftOutJobBody
-	if left, leftErr := checkJobRow(f.checker, &row); leftErr != nil || !left {
+	if !f.accepts(&row) {
 		// The restore refuses the row also with the short body, for example a
 		// job that did not end. The row stays as it is, and the check of the
 		// backup names it.
-		return values, nil //nolint:nilerr // A refused row is not an error of the export.
+		return values, nil
 	}
 
 	addLeftOut(&f.left, &row, reason)
@@ -265,6 +266,13 @@ func (f *jobBodyFilter) jobValues(table PortableTable, values []any) ([]any, err
 	out[pos[portColBody]] = LeftOutJobBody
 
 	return out, nil
+}
+
+// accepts reports whether a restore accepts row, which has the short body.
+func (f *jobBodyFilter) accepts(row *JobRow) bool {
+	left, err := checkJobRow(f.checker, row)
+
+	return err == nil && left
 }
 
 // damagedReason returns the reason of err when it is a *DamagedJobError. Any

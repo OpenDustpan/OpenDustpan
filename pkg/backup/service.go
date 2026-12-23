@@ -2525,11 +2525,7 @@ func parseManifest(id ID, data []byte) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w: %w", id, err, ErrCorrupt)
 	}
 
-	if err := validLeftOut(manifest.LeftOutJobs); err != nil {
-		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w: %w", id, err, ErrCorrupt)
-	}
-
-	if err := damagedOnce(manifest); err != nil {
+	if err := cmp.Or(damagedOnce(manifest), validLeftOut(manifest.LeftOutJobs)); err != nil {
 		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w: %w", id, err, ErrCorrupt)
 	}
 
