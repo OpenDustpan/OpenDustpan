@@ -196,11 +196,11 @@ Each fact names its file, line and function on main (39dae46c). The change speci
 
 1. (Owner) ADR 70 decision 19 says that a termination applies at once, with no exception. May the server not apply it at once in these cases? The person then keeps the access, with no time limit, until a person acts.
    - (a) The person is the last site administrator, or the last lasting one. Main has this guard in code for each disable and removal, and no ADR states it.
-   - (b) The person has protected rights and the server refused the link. The provider then has no user to deactivate. The options A, B and C of `scim-links-to-protected-members` ask what comes later. Please answer both together.
+   - (b) The person has protected rights and the server refused the link. The provider then has no user to deactivate. The notification goes out when the server refuses the link. Nothing tells a person when the provider removes the user later. The options A, B and C of `scim-links-to-protected-members` ask what comes later. Please answer both together.
    - (c) A linked person became a break-glass account or a temporary administrator.
    - (d) The connection is suspended after a restore. The server refuses each request and does not know which terminations it missed.
 
-   In (a) and (c), a person can also dismiss the termination, and the access stays.
+   In (a) and (c), a person can also dismiss the termination. In (d), a person can choose to keep a user that the provider did not name. The access then stays.
 
    Recommendation: yes for each. For (a), (b) and (c), one critical notification names the person. For (d), one names the connection. The protection is not complete: a stolen token can disable a person who got protected rights after the link. The answer goes into an ADR. Nobody builds parts 2 to 5 before it. Part 1 touches none of these cases.
 

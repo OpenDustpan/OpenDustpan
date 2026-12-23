@@ -96,6 +96,10 @@ The server SHALL make a token, and SHALL resume a connection, only for a caller 
 - **WHEN** a mapped group gets a grant that the maker of a live token does not cover
 - **THEN** the connection lists the token in `tokensWithLessReach`, and an alert goes out
 
+#### Scenario: Maker who loses the administrator role
+- **WHEN** the maker of a live token loses the site administrator role, keeps an act-as path to the service principal, and the connection has a mapped administrator group
+- **THEN** the next request with the token answers 401, and an alert says that the sync stopped
+
 #### Scenario: Fast stop
 - **WHEN** the same person revokes the token of that connection
 - **THEN** the token ends
@@ -319,6 +323,10 @@ On `active: false` or `DELETE`, the server SHALL disable the person, end the con
 #### Scenario: Person that the backup has and the connection does not
 - **WHEN** a check refuses the disable of a person after a restore, and the backup has no SCIM user of the person
 - **THEN** the result of the restore lists the person, and a critical notification names the person
+
+#### Scenario: Person who keeps the own user
+- **WHEN** a person chooses `keep` for the own user after a restore, or removes the own entry of `refusedUsers`
+- **THEN** the answer is 403, nothing changes, and the audit log has a denied entry
 
 #### Scenario: Read after a restore
 - **WHEN** the provider only reads a user of a connection in the state `reconciling`
