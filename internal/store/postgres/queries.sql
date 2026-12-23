@@ -4689,6 +4689,10 @@ FROM gate_objects
 WHERE kind = sqlc.arg(kind)
 ORDER BY scope_key COLLATE "C", id COLLATE "C";
 
+-- name: HasGateObjectOfKind :one
+-- Whether any scope holds an object of one kind.
+SELECT EXISTS (SELECT 1 FROM gate_objects WHERE kind = sqlc.arg(kind)) AS found;
+
 -- name: ListGateObjectsOfScope :many
 -- Every object and setting of one scope, ordered by kind and ID.
 SELECT kind, id, version, body
@@ -7493,6 +7497,16 @@ SELECT key, value
 FROM settings
 WHERE scope_id = sqlc.arg(scope_id)
 ORDER BY key;
+
+-- name: ListSettingsWithState :many
+-- The database values of one scope in key order, each with the revision and the
+-- digest of the static layer of the scope. One statement, so the values and the
+-- revision are of one moment. A scope with no value gives one row with no key.
+SELECT s.key, s.value, st.revision, st.static_digest
+FROM (SELECT 1 AS one) AS o
+LEFT JOIN settings_state AS st ON st.scope_id = sqlc.arg(scope_id)
+LEFT JOIN settings AS s ON s.scope_id = sqlc.arg(scope_id)
+ORDER BY s.key;
 
 -- name: GetSettingValue :one
 -- The database value of one key of one scope. No row means no database value.

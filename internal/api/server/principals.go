@@ -1169,7 +1169,7 @@ func (h *Handler) readableCeilingGrants(
 			continue
 		}
 
-		err := h.authz.Authorize(ctx, caller, action, grants[i].Object)
+		err := identity.Probe(ctx, h.authz, caller, action, grants[i].Object)
 		if errors.Is(err, identity.ErrDenied) {
 			continue
 		}

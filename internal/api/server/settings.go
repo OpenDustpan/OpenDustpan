@@ -553,7 +553,7 @@ func (h *Handler) readableSettings(
 
 	for i := range res.Items {
 		action, ok := extra[res.Items[i].Key]
-		if ok && (h.authz == nil || h.authz.Authorize(ctx, p, action, target) != nil) {
+		if ok && (h.authz == nil || identity.Probe(ctx, h.authz, p, action, target) != nil) {
 			continue
 		}
 

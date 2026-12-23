@@ -781,8 +781,9 @@ func (h *Handler) writeDenied(ctx context.Context, w http.ResponseWriter, req re
 
 	h.writeClassError(ctx, w, errorClass{
 		status: http.StatusForbidden, title: titleForbidden,
-		detail: "forbidden: the action " + string(req.action) + " on " + req.object.String() + " was refused",
-		code:   errcode.Forbidden(err), args: nil,
+		detail: errcode.ForbiddenText(err,
+			"forbidden: the action "+string(req.action)+" on "+req.object.String()+" was refused"),
+		code: errcode.Forbidden(err), args: nil,
 	})
 }
 
@@ -812,7 +813,7 @@ func (h *Handler) hidden(ctx context.Context, p identity.Principal, obj identity
 	}
 
 	for _, read := range reads {
-		err := h.authz.Authorize(ctx, p, read, obj)
+		err := identity.Probe(ctx, h.authz, p, read, obj)
 
 		switch {
 		case err == nil:

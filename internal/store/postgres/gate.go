@@ -65,6 +65,11 @@ func (s *Store) Snapshot(ctx context.Context, scopes []gate.Scope) (gate.Config,
 	return s.gate.Snapshot(ctx, scopes)
 }
 
+// HasAccessLimits implements gate.Store.
+func (s *Store) HasAccessLimits(ctx context.Context) (bool, error) {
+	return s.gate.HasAccessLimits(ctx)
+}
+
 // gateRunner opens the transactions of the gate store. Every write of the
 // configuration takes the advisory lock of the scope @server first, as the
 // other audited changes do, so a check across scopes cannot race another
@@ -87,6 +92,16 @@ func (r gateRunner) Write(
 	}
 
 	return r.s.inLockedFencedAuditedTx(ctx, fence, e, run)
+}
+
+// HasKind implements gatestore.Runner.
+func (r gateRunner) HasKind(ctx context.Context, kind string) (bool, error) {
+	found, err := r.s.queries.HasGateObjectOfKind(ctx, kind)
+	if err != nil {
+		return false, fmt.Errorf("select whether a gate object of the kind exists: %w", err)
+	}
+
+	return found, nil
 }
 
 // WriteCounted implements gatestore.Runner.

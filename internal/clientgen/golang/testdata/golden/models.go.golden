@@ -185,6 +185,7 @@ const (
 	ErrorCodeGateLimit                             ErrorCode = "gate.limit"
 	ErrorCodeGateLimitGroupReach                   ErrorCode = "gate.limit-group-reach"
 	ErrorCodeGateLimitMembership                   ErrorCode = "gate.limit-membership"
+	ErrorCodeGateLimitPrincipal                    ErrorCode = "gate.limit-principal"
 	ErrorCodeGateLimited                           ErrorCode = "gate.limited"
 	ErrorCodeGateNotFound                          ErrorCode = "gate.not-found"
 	ErrorCodeGateNotInError                        ErrorCode = "gate.not-in-error"

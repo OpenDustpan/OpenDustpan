@@ -238,6 +238,9 @@ type Runner interface {
 	// appends nothing. It refuses a negative count.
 	WriteCounted(ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry,
 		fn func(Tx) (int64, error)) error
+	// HasKind reports whether any scope holds a row of kind. It is one
+	// statement with no transaction, because each authorized call asks it.
+	HasKind(ctx context.Context, kind string) (bool, error)
 	// Read runs fn in one read transaction.
 	Read(ctx context.Context, fn func(Tx) error) error
 }
@@ -388,6 +391,11 @@ func (r unitRunner) WriteCounted(
 	}
 
 	return r.inner.Write(ctx, scope, fence, e, run)
+}
+
+// HasKind implements Runner.
+func (r unitRunner) HasKind(ctx context.Context, kind string) (bool, error) {
+	return r.inner.HasKind(ctx, kind)
 }
 
 // Read implements Runner.

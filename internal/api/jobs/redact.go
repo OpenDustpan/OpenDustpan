@@ -153,7 +153,7 @@ const (
 func redactRefusalReason(err error) (string, bool) {
 	switch {
 	case errors.Is(err, identity.ErrDenied):
-		return refusal.ReasonPolicy, true
+		return refusal.ReasonFor(err), true
 	case errors.Is(err, job.ErrNotFound), errors.Is(err, history.ErrItemNotFound):
 		return reasonRedactNotFound, true
 	case errors.Is(err, job.ErrInvalid), errors.Is(err, history.ErrInvalidRedaction):

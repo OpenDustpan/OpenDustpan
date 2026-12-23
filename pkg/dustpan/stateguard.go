@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/cedargo"
@@ -54,25 +55,6 @@ func (g stateWriteGates) effective() stategate.Effective {
 	return stategate.EffectiveOf(g.guard)
 }
 
-// newCollectionAndGateServices returns the collection service and the
-// state.write gates. The collection service is nil when the store holds no
-// collections.
-func newCollectionAndGateServices(
-	cfg *settings, namespaces *namespace.Service,
-) (*collection.Service, stateWriteGates, error) {
-	collections, err := newCollectionService(cfg)
-	if err != nil {
-		return nil, stateWriteGates{svc: nil, guard: nil}, err
-	}
-
-	gates, err := newStateWriteGates(cfg, namespaces)
-	if err != nil {
-		return nil, stateWriteGates{svc: nil, guard: nil}, err
-	}
-
-	return collections, gates, nil
-}
-
 // accessLimitGroups returns the reader through which the guard of a group
 // reads the access limits of every scope, or nil when the store keeps none.
 // An access limit of a scope that names a group holds for the members of
@@ -92,7 +74,13 @@ func accessLimitGroups(cfg *settings, groups access.Directory) *limitgroups.Read
 // keeps none. Both SQL adapters keep gates. A store that keeps gates on a
 // server with no inventory reader, no namespace service or no principal store
 // is an error, so the server does not start: it fails closed.
-func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWriteGates, error) {
+//
+// The gate service checks the grants of authz when a write uses a break-glass
+// pass. Give the authorizer chain without the access limits: the gate service
+// adds them.
+func newStateWriteGates(
+	cfg *settings, namespaces *namespace.Service, authz identity.Authorizer,
+) (stateWriteGates, error) {
 	none := stateWriteGates{svc: nil, guard: nil}
 
 	store, ok := cfg.namespaceStore.(gate.Store)
@@ -137,13 +125,63 @@ func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWrit
 		Fences:     namespaceFences{namespaces: namespaces},
 		KindReader: kindReader, IsDev: principal.IsDevSubject, Now: cfg.now, Log: log,
 		BreakGlass: passes,
-		Authorizer: cfg.authorizer,
+		Authorizer: authz,
 	})
 	if err != nil {
 		return none, fmt.Errorf("gate service: %w", err)
 	}
 
 	return stateWriteGates{svc: svc, guard: svc}, nil
+}
+
+// limitedAuthority is the last authorizer chain of the server and the gate
+// service that it asks for the access limits.
+type limitedAuthority struct {
+	authz identity.Authorizer
+	gates stateWriteGates
+}
+
+// limitedChain builds the gate service over the authorizer chain authz, and
+// returns the chain with the access limits as its outermost check: each
+// authorized call of the server meets the grants first and the limits next. A
+// store that keeps no gates keeps no limit, so it gets authz as it is.
+func limitedChain(cfg *settings, authz identity.Authorizer) (limitedAuthority, error) {
+	none := limitedAuthority{authz: nil, gates: stateWriteGates{svc: nil, guard: nil}}
+
+	if _, ok := cfg.namespaceStore.(gate.Store); !ok {
+		return limitedAuthority{
+			authz: authz, gates: stateWriteGates{svc: nil, guard: stategate.Off(reasonNoGateStore)},
+		}, nil
+	}
+
+	namespaces, err := namespace.NewService(
+		namespace.Config{Store: cfg.namespaceStore, Now: cfg.now, Installation: cfg.installation},
+	)
+	if err != nil {
+		return none, fmt.Errorf("namespace service of the gates: %w", err)
+	}
+
+	gates, err := newStateWriteGates(cfg, namespaces, authz)
+	if err != nil {
+		return none, err
+	}
+
+	return limitedAuthority{authz: gate.LimitedAuthorizer(authz, gates.svc), gates: gates}, nil
+}
+
+// limitIdentityServices gives the services that exist before the authorizer
+// chain the access limits of gates. Their own authorizer knows the grants alone,
+// so a caller whom a limit holds back would pass their checks without it.
+func limitIdentityServices(gates stateWriteGates, grants *access.Service, tokens *accesstoken.Service) {
+	if gates.svc == nil || grants == nil {
+		return
+	}
+
+	grants.SetAccessLimits(gates.svc)
+
+	if tokens != nil {
+		tokens.SetAuthorizer(gate.LimitedAuthorizer(grants.Authorizer(), gates.svc))
+	}
 }
 
 // installationKindReader reads the installation kind of a store. The SQL
@@ -492,7 +530,7 @@ func eligibleRecord(subject string, record principal.Principal) error {
 	}
 
 	if stored == principal.KindAgent {
-		return fmt.Errorf("%w: the principal %q is an agent", identity.ErrDenied, subject)
+		return unsupported(fmt.Sprintf("the principal %q is an agent", subject))
 	}
 
 	// Defense in depth: the access token service and the session
@@ -504,6 +542,11 @@ func eligibleRecord(subject string, record principal.Principal) error {
 	}
 
 	return nil
+}
+
+// unsupported returns the denial of a principal that the gates cannot name.
+func unsupported(reason string) error {
+	return fmt.Errorf("%w: %w: %s", identity.ErrDenied, gate.ErrPrincipalUnsupported, reason)
 }
 
 // subjectKind returns the kind of the gate subject of a request principal. It
@@ -518,9 +561,9 @@ func subjectKind(k identity.Kind) (gate.PrincipalKind, error) {
 		return gate.PrincipalService, nil
 	case identity.KindAgent:
 		// An agent label alone does not establish a delegated action.
-		return "", fmt.Errorf("%w: the gates do not know an agent principal", identity.ErrDenied)
+		return "", unsupported("the gates do not know an agent principal")
 	default:
-		return "", fmt.Errorf("%w: the gates do not know the principal kind %q", identity.ErrDenied, k)
+		return "", unsupported(fmt.Sprintf("the gates do not know the principal kind %q", k))
 	}
 }
 
@@ -541,9 +584,9 @@ func credentialKind(c identity.Credential) (gate.CredentialKind, error) {
 	case identity.CredentialServer:
 		// The namespace service principal has no kind of credential in the
 		// gates yet. Until a gate names it, the gates deny it: fail closed.
-		return "", fmt.Errorf("%w: the gates do not know the server credential", identity.ErrDenied)
+		return "", unsupported("the gates do not know the server credential")
 	default:
-		return "", fmt.Errorf("%w: the principal has an unknown kind of credential", identity.ErrDenied)
+		return "", unsupported("the principal has an unknown kind of credential")
 	}
 }
 

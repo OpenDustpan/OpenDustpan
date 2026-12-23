@@ -53,6 +53,8 @@ func TestWireDevGuard(t *testing.T) {
 			cfg.installationKind = tt.kind
 			cfg.authenticator = devPersonAuthenticator{}
 
+			cfg.installation = "local"
+
 			ports, err := newAuthPorts(cfg, nil)
 			if err != nil {
 				t.Fatalf("auth ports: %v", err)

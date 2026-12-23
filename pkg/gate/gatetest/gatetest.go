@@ -757,6 +757,12 @@ func settingsCases(fx *fixtures) []StoreCase {
 			Checks: "A setting write with a stale fence returns namespace.ErrFenced and changes nothing.",
 		},
 		{
+			Name: "has-access-limits", Port: PortStore, Method: gate.Store.HasAccessLimits, Kinds: nil,
+			Scopes: []gate.Scope{fx.installation, fx.acme, fx.webProd}, Policies: nil, Want: nil,
+			Checks: "HasAccessLimits is false for a store with no limit and for a store with a gate only, true while " +
+				"any scope holds a limit, and false again after the last limit is gone.",
+		},
+		{
 			Name:     "snapshot-chain-in-order",
 			Port:     PortStore,
 			Method:   gate.Store.Snapshot,

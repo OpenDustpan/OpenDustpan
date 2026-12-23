@@ -37,6 +37,15 @@ var (
 	// ErrLimited reports a call that an access limit forbids. The error
 	// names the limit.
 	ErrLimited = errors.New("an access limit forbids the call")
+	// ErrLimitPrincipal reports a call of a principal that the server cannot
+	// evaluate an access limit for, for example an agent, on an object that an
+	// access limit covers. The error names each limit.
+	ErrLimitPrincipal = errors.New("an access limit covers the object, and it cannot be evaluated for the principal")
+	// ErrPrincipalUnsupported reports a principal of a kind, or a credential of a
+	// kind, that has no name in the policies. A SubjectSource wraps it with
+	// identity.ErrDenied. It is not used for a principal that is refused for
+	// another reason, for example a disabled one.
+	ErrPrincipalUnsupported = errors.New("the policies have no name for the kind of the principal")
 	// ErrNotApprover reports an approval from a principal that is not an
 	// eligible approver of an open requirement.
 	ErrNotApprover = errors.New("the principal is not an eligible approver")
@@ -103,6 +112,7 @@ func codes() []errorCode {
 	return []errorCode{
 		{ErrDenied, "gate.denied"},
 		{ErrLimited, "gate.limited"},
+		{ErrLimitPrincipal, "gate.limit-principal"},
 		{ErrNotApprover, "gate.not-approver"},
 		{ErrAuthorApproval, "gate.author-approval"},
 		{ErrRuleFailed, "gate.rule-failed"},
@@ -134,8 +144,8 @@ func Code(err error) (string, bool) {
 // (Err) and names the decision record that explains it. Each tool adapter
 // writes Messages, the code of Err and Record in its own error shape.
 type RefusalError struct {
-	// Err is the sentinel: ErrDenied, ErrLimited, ErrRuleFailed, ErrFinal,
-	// ErrUnavailable or ErrNoAnswer.
+	// Err is the sentinel: ErrDenied, ErrLimited, ErrLimitPrincipal,
+	// ErrRuleFailed, ErrFinal, ErrUnavailable or ErrNoAnswer.
 	Err error
 	// Record is the ID of the decision record.
 	Record RecordID

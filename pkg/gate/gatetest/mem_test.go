@@ -71,6 +71,8 @@ func (s *memStore) Settings() gate.Settings { return nil }
 //nolint:ireturn // The method implements gate.Store, which returns the port.
 func (s *memStore) Records() gate.Records { return nil }
 
+func (*memStore) HasAccessLimits(context.Context) (bool, error) { return false, nil }
+
 func (s *memStore) Snapshot(context.Context, []gate.Scope) (gate.Config, error) {
 	return gate.Config{}, errNotInFake
 }

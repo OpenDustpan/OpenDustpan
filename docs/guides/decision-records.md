@@ -70,8 +70,8 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 The caller needs the action `installation:read-gates` on the installation. The
 installation operator and site administrator roles hold it.
 
-No decision point of an installation object writes a record in this version.
-So each read of this route answers 404 until such a decision point ships.
+The server writes such a record when an access limit refuses an action on the
+installation, on a principal, or on a namespace that does not exist.
 
 ## Errors
 

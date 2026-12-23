@@ -1,6 +1,6 @@
 # Error codes of a 403 answer
 
-A request that the server refuses with the status 403 has one of eight causes
+A request that the server refuses with the status 403 has one of nine causes
 that a program can tell apart. The answer has the stable field `errorCode` for
 each cause. The `message` and the status stay as they were. A program selects
 its action from `errorCode` and never from the text of `message`.
@@ -13,6 +13,7 @@ its action from `errorCode` and never from the text of `message`.
 | `access.no-action` | The route declares no permission for the object of the request, so the server refuses the request. A grant does not help. | `forbidden` |
 | `access.ip-not-allowed` | The client address is outside the IP allowlist of the namespace. | `forbidden` |
 | `gate.limited` | An access limit forbids the action on the object. | `forbidden` |
+| `gate.limit-principal` | An access limit covers the object, and the server cannot evaluate a limit for this kind of principal yet. Examples are an agent and an automatic start. A grant does not help. | `forbidden: ` and a text that names each limit |
 | `gate.rule-failed` | An access limit failed to evaluate, so the server refuses the action. | `forbidden` |
 | `session.csrf` | A request with the session cookie has no `X-Dustpan-CSRF` header, or the header is wrong. | `permission denied: the X-Dustpan-CSRF header is missing or wrong` |
 | `session.other-site` | A request with the session cookie comes from another site. | `permission denied: a request with the session cookie comes from another site` |
@@ -33,7 +34,7 @@ address. A person who gets `access.denied` needs a grant.
 When a request has more than one cause, the code follows this order:
 `sign-in.refused` and `access.no-action`, then `session.other-site`,
 `session.csrf`, `access.ip-not-allowed`, `gate.limited`,
-`gate.rule-failed`, `access.denied`. The `message` follows the same order.
+`gate.limit-principal`, `gate.rule-failed`, `access.denied`. The `message` follows the same order.
 
 ## The body
 

@@ -472,7 +472,13 @@ func (h *Handler) registryAuthorize(
 // fails closed.
 func (h *Handler) writeRegistryDenial(ctx context.Context, w http.ResponseWriter, err error) {
 	if errors.Is(err, identity.ErrDenied) {
-		h.writeRegistryError(ctx, w, http.StatusForbidden, titleForbidden, errcode.Forbidden(err))
+		h.writeRegistryError(
+			ctx,
+			w,
+			http.StatusForbidden,
+			errcode.ForbiddenText(err, titleForbidden),
+			errcode.Forbidden(err),
+		)
 
 		return
 	}

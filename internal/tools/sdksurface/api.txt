@@ -2598,6 +2598,7 @@ func (*pkg/access.Service).Objects(ctx context.Context, lister pkg/identity.Auth
 func (*pkg/access.Service).Review(ctx context.Context, obj pkg/identity.Object, req pkg/access.ReviewRequest) (pkg/access.ReviewPage, error)
 func (*pkg/access.Service).Revoke(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, obj pkg/identity.Object, id string) (pkg/access.Grant, error)
 func (*pkg/access.Service).RevokeByID(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) (pkg/access.Grant, error)
+func (*pkg/access.Service).SetAccessLimits(limits pkg/access.limitProber)
 func (*pkg/access.Service).TokenManagers(ctx context.Context, id string) ([]string, error)
 func (*pkg/access.Service).UpdateRole(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string, in pkg/access.RoleInput) (pkg/access.Role, error)
 func (*pkg/accesstoken.AddressDeniedError).Error() string
@@ -2627,6 +2628,7 @@ func (*pkg/accesstoken.Service).Revoke(ctx context.Context, caller pkg/identity.
 func (*pkg/accesstoken.Service).RevokeLostMakers(ctx context.Context, cause pkg/accesstoken.Cause) (pkg/accesstoken.RevokeResult, error)
 func (*pkg/accesstoken.Service).Rotate(ctx context.Context, caller pkg/identity.Principal, e pkg/audit.Entry, in pkg/accesstoken.RotateInput) (pkg/accesstoken.Rotation, pkg/accesstoken.Secret, error)
 func (*pkg/accesstoken.Service).RuleIssueCheck(ctx context.Context, caller pkg/identity.Principal, principalID string) pkg/accesstoken.IssueCheck
+func (*pkg/accesstoken.Service).SetAuthorizer(authz pkg/identity.Authorizer)
 func (*pkg/accesstoken.Service).SetOwnIPAllowlist(ctx context.Context, caller pkg/identity.Principal, e pkg/audit.Entry, id string, items []string) (pkg/accesstoken.Token, error)
 func (*pkg/accesstoken.Service).SetPolicy(ctx context.Context, e pkg/audit.Entry, c pkg/accesstoken.PolicyChange) (pkg/accesstoken.Policy, error)
 func (*pkg/accesstoken.Service).SetServiceIPAllowlist(ctx context.Context, caller pkg/identity.Principal, e pkg/audit.Entry, id string, items []string) (pkg/accesstoken.Token, error)
@@ -2874,6 +2876,9 @@ func (*pkg/gate.Service).CheckAccess(ctx context.Context, call pkg/gate.AccessCa
 func (*pkg/gate.Service).Evaluate(ctx context.Context, c pkg/gate.Change) (pkg/gate.Decision, error)
 func (*pkg/gate.Service).GuardJobWrite(ctx context.Context, w pkg/gate.StateWrite) error
 func (*pkg/gate.Service).GuardStateWrite(ctx context.Context, w pkg/gate.StateWrite) (pkg/gate.Decision, error)
+func (*pkg/gate.Service).LimitsAllow(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
+func (*pkg/gate.Service).ProbeAccess(ctx context.Context, call pkg/gate.AccessCall) error
+func (*pkg/gate.Service).ProbeLimits(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
 func (*pkg/gate.UnitRef).UnmarshalText(text []byte) error
 func (*pkg/gate/cedargo.Engine).Check(ctx context.Context, schema pkg/gate.Schema, policies []pkg/gate.Policy) ([]pkg/gate.Diagnostic, error)
 func (*pkg/gate/cedargo.Engine).CheckLimitMembership(ctx context.Context, text string) error
@@ -4714,6 +4719,7 @@ func pkg/gate.BreakGlassIssueEntry(e pkg/audit.Entry, p pkg/gate.BreakGlassPass,
 func pkg/gate.BreakGlassUseEntry(rec pkg/gate.Record, key pkg/gate.BreakGlassKey) pkg/audit.Entry
 func pkg/gate.BuiltinID(name pkg/gate.ID) pkg/gate.ID
 func pkg/gate.CheckBreakGlassReason(reason string) error
+func pkg/gate.CheckLimits(ctx context.Context, authz pkg/identity.Authorizer, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
 func pkg/gate.CheckPassID(s string) error
 func pkg/gate.ClientEncryptedChange(current string) *pkg/gate.StateChange
 func pkg/gate.Code(err error) (string, bool)
@@ -4751,6 +4757,7 @@ func pkg/gate.ParseRequirementName(s string) (pkg/gate.RequirementName, error)
 func pkg/gate.ParseRuleID(s string) (pkg/gate.ID, error)
 func pkg/gate.ParseSchemaVersion(s string) (pkg/gate.SchemaVersion, error)
 func pkg/gate.ParseScopeKey(s string) (pkg/gate.Scope, error)
+func pkg/gate.ProbeLimits(ctx context.Context, authz pkg/identity.Authorizer, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
 func pkg/gate.ProfileScope(ns pkg/namespace.Name, id string) (pkg/gate.Scope, error)
 func pkg/gate.PrunedChange(n int64) pkg/audit.Change
 func pkg/gate.Reason(e pkg/audit.Entry) string
@@ -4764,6 +4771,8 @@ func pkg/gate.RunTestFile(ctx context.Context, engine pkg/gate.Engine, rule pkg/
 func pkg/gate.ScopedDefaultRequirement(scope pkg/gate.Scope) pkg/gate.RequirementName
 func pkg/gate.UnitChain(unit pkg/identity.Object, c pkg/collection.Name) ([]pkg/gate.Scope, error)
 func pkg/gate.UnitScope(ns pkg/namespace.Name, tool string, name string) (pkg/gate.Scope, error)
+func pkg/gate.WithLimitMemo(ctx context.Context) context.Context
+func pkg/gate.WithoutLimitMemo(ctx context.Context) context.Context
 func pkg/gate/approverdirectorytest.NewMemory(_ *testing.T) pkg/gate/approverdirectorytest.Fixture
 func pkg/gate/approverdirectorytest.Run(t *testing.T, newFixture pkg/gate/approverdirectorytest.Factory)
 func pkg/gate/approverdirectorytest.RunUsers(t *testing.T, newFixture pkg/gate/approverdirectorytest.Factory)
@@ -4832,6 +4841,7 @@ func pkg/identity.NewStaticTokens(tokens ...string) (*pkg/identity.StaticTokens,
 func pkg/identity.ParseObject(s string) (pkg/identity.Object, error)
 func pkg/identity.ParsePrincipalObject(id string) (pkg/identity.Object, error)
 func pkg/identity.PrincipalObject(id string) pkg/identity.Object
+func pkg/identity.Probe(ctx context.Context, authz pkg/identity.Authorizer, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
 func pkg/identity.ProfileFolderObject(ns pkg/namespace.Name, folder string) (pkg/identity.Object, error)
 func pkg/identity.ProfileObject(ns pkg/namespace.Name, id string) (pkg/identity.Object, error)
 func pkg/identity.ServerObject() pkg/identity.Object
@@ -6450,6 +6460,7 @@ type pkg/gate.CheckedObjects[T pkg/gate.Object] interface{PutChecked(ctx context
 type pkg/gate.CheckedWith struct{Engine string; Schema pkg/gate.SchemaVersion}
 type pkg/gate.CheckedWrite struct{Prev int64; Others []pkg/gate.ObjectRef}
 type pkg/gate.Config struct{Gates []pkg/gate.Gate; AccessLimits []pkg/gate.AccessLimit; ApprovalRules []pkg/gate.ApprovalRule; OwnershipRules []pkg/gate.OwnershipRule; PathSets []pkg/gate.PathSet; ApprovalDefaults []pkg/gate.ApprovalDefault; CarryOver []pkg/gate.CarryOverSetting}
+type pkg/gate.ConfigReader interface{HasAccessLimits(ctx context.Context) (bool, error); Snapshot(ctx context.Context, scopes []pkg/gate.Scope) (pkg/gate.Config, error)}
 type pkg/gate.ConfigService struct{}
 type pkg/gate.ConfigServiceConfig struct{Store pkg/gate.Store; Namespaces pkg/gate.NamespaceSource; Approvers pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver; Engine pkg/gate.Engine; LimitGroups func(ctx context.Context, caller pkg/identity.Principal, text string) error; Managers pkg/gate.managerSource; Now func() time.Time}
 type pkg/gate.CostFacts struct{Available bool "json:\"available\""; DeltaMonthly int64 "json:\"deltaMonthly\""; TotalMonthly int64 "json:\"totalMonthly\""; Currency string "json:\"currency\""}
@@ -6527,7 +6538,7 @@ type pkg/gate.State string
 type pkg/gate.StateChange struct{Current string; Resources int64; Removed []string; Unavailable string}
 type pkg/gate.StateFacts struct{Available bool "json:\"available\""; Resources int64 "json:\"resources\""; Removed []string "json:\"removed\""}
 type pkg/gate.StateWrite struct{Principal pkg/identity.Principal; Unit pkg/identity.Object; Operation pkg/gate.OperationKind; Action pkg/identity.Action; Source pkg/gate.SourceKind; PlanLock bool; State *pkg/gate.StateChange; BreakGlass string}
-type pkg/gate.Store interface{AccessLimits() pkg/gate.CheckedObjects[pkg/gate.AccessLimit]; ApprovalRules() pkg/gate.Objects[pkg/gate.ApprovalRule]; Gates() pkg/gate.Objects[pkg/gate.Gate]; OwnershipRules() pkg/gate.Objects[pkg/gate.OwnershipRule]; PathSets() pkg/gate.Objects[pkg/gate.PathSet]; Records() pkg/gate.Records; Settings() pkg/gate.Settings; Snapshot(ctx context.Context, scopes []pkg/gate.Scope) (pkg/gate.Config, error)}
+type pkg/gate.Store interface{AccessLimits() pkg/gate.CheckedObjects[pkg/gate.AccessLimit]; ApprovalRules() pkg/gate.Objects[pkg/gate.ApprovalRule]; Gates() pkg/gate.Objects[pkg/gate.Gate]; OwnershipRules() pkg/gate.Objects[pkg/gate.OwnershipRule]; PathSets() pkg/gate.Objects[pkg/gate.PathSet]; Records() pkg/gate.Records; Settings() pkg/gate.Settings; pkg/gate.ConfigReader}
 type pkg/gate.Subject struct{ID string; PrincipalID string; GroupIDs []string; Kind pkg/gate.PrincipalKind; Credential pkg/gate.CredentialKind; AuthAt time.Time; BreakGlassAccount bool; Job *pkg/gate.JobClaim}
 type pkg/gate.SubjectSource interface{Subject(ctx context.Context, p pkg/identity.Principal) (pkg/gate.Subject, error)}
 type pkg/gate.UnitFacts struct{Tool string "json:\"tool\""; Collection string "json:\"collection\""; Labels []string "json:\"labels\""}
@@ -8538,12 +8549,14 @@ var pkg/gate.ErrInvalidRetention error
 var pkg/gate.ErrLimit error
 var pkg/gate.ErrLimitGroupReach error
 var pkg/gate.ErrLimitMembership error
+var pkg/gate.ErrLimitPrincipal error
 var pkg/gate.ErrLimited error
 var pkg/gate.ErrNoAnswer error
 var pkg/gate.ErrNoLastingManager error
 var pkg/gate.ErrNotApprover error
 var pkg/gate.ErrNotFound error
 var pkg/gate.ErrPassRefused error
+var pkg/gate.ErrPrincipalUnsupported error
 var pkg/gate.ErrRuleFailed error
 var pkg/gate.ErrUnavailable error
 var pkg/gate.ErrUnitNotFound error

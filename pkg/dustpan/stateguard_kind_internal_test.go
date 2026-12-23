@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -44,6 +45,11 @@ func TestSubjectRefusesIneligibleStoredPrincipal(t *testing.T) {
 			s, err := principalSubjects{principals: reads}.Subject(t.Context(), p)
 			if !errors.Is(err, identity.ErrDenied) || s.Kind != "" || reads.calls != 0 {
 				t.Fatalf("Subject() = %+v, %v, group reads %d, want denial before group lookup", s, err, reads.calls)
+			}
+			// Only an agent has a kind with no name in the policies. Each other
+			// record is refused for what it is.
+			if got := errors.Is(err, gate.ErrPrincipalUnsupported); got != (tc.stored == principal.KindAgent) {
+				t.Fatalf("Subject() error = %v, says that the kind has no name: %v", err, got)
 			}
 			if !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("Subject() error = %q, want it to name %q", err, tc.reason)

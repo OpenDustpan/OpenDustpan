@@ -23,6 +23,7 @@ var errManagersDown = errors.New("store down")
 // managerFixture is an installation with a store, its services and the gate
 // configuration service of the server.
 type managerFixture struct {
+	cfg        *settings
 	store      *sqlite.Store
 	grants     *access.Service
 	principals *principal.Service
@@ -71,7 +72,12 @@ func newManagerFixture(t *testing.T) managerFixture {
 	}
 
 	return managerFixture{
-		store: st, grants: grants, principals: principals, managers: newGateManagers(cfg, grants), gates: gates,
+		cfg:        cfg,
+		store:      st,
+		grants:     grants,
+		principals: principals,
+		managers:   newGateManagers(cfg, grants),
+		gates:      gates,
 	}
 }
 

@@ -822,7 +822,7 @@ func classifyRequest(err error) (failure, bool) {
 	case errors.Is(err, identity.ErrUnauthenticated):
 		return failCoded(http.StatusUnauthorized, "unauthenticated", errcode.AuthUnauthenticated), true
 	case errors.Is(err, identity.ErrDenied):
-		return failCoded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
+		return failCoded(http.StatusForbidden, errcode.ForbiddenText(err, "forbidden"), errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrInvalidObject):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestInvalidObject), true
 	case errors.Is(err, errInvalidBody):

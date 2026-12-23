@@ -46,7 +46,7 @@ const swapRetryTrips = 47 + forgeStripClassTrips + serverAuditLockTrips +
 // restore access setting in the swap decision of one attempt: readAccessSetting
 // and the static reader (pkg/backup/restore_access_setting.go:139 and :158)
 // each make one read of a setting through pkg/setting/service.go, which is
-// ListSettings (Effective) then GetSettingsState (Get), two statements. The
+// one statement (settingReadTrips). The
 // step runs the decision before the first statement of ApplyRestoreArea, the
 // read of swapStartSQL, so the decision of the next attempt falls in the
 // round trips that withoutSwapRetries drops with the failed attempt. These

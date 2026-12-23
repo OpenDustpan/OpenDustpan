@@ -611,8 +611,8 @@ func refuse(ctx context.Context, log *slog.Logger, w Write, record Recorder, ref
 	}
 
 	log.InfoContext(ctx, "state write refused", slog.String("object", w.Unit.String()),
-		slog.String("code", code), slog.String("record", oneLine(string(refused.Record))),
-		slog.String("job", oneLine(jobID)), slog.String("phase", oneLine(phase)),
+		slog.String("code", code), slog.String("record", errcode.OneLine(string(refused.Record))),
+		slog.String("job", errcode.OneLine(jobID)), slog.String("phase", errcode.OneLine(phase)),
 		slog.Any("messages", logMessages(refused.Messages)))
 
 	if record != nil {
@@ -638,31 +638,7 @@ func refuse(ctx context.Context, log *slog.Logger, w Write, record Recorder, ref
 // record, when the write names a namespace. Each CR and LF becomes a space,
 // so that a message cannot add a line to a plain-text body or a log.
 func Detail(refused *gate.RefusalError, code, ns string) string {
-	var b strings.Builder
-
-	for _, m := range refused.Messages {
-		b.WriteString(oneLine(m))
-		b.WriteString(" ")
-	}
-
-	b.WriteString("(error " + oneLine(code))
-
-	if refused.Record != "" {
-		b.WriteString(", decision record " + oneLine(string(refused.Record)))
-		if trimmed := oneLine(ns); trimmed != "" {
-			b.WriteString("; to read the record, send GET /api/dustpan/v1/namespaces/" + trimmed +
-				"/decision-records/" + oneLine(string(refused.Record)))
-		}
-	}
-
-	b.WriteString(")")
-
-	return b.String()
-}
-
-// oneLine replaces each CR and LF of s with a space.
-func oneLine(s string) string {
-	return strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
+	return errcode.RefusalText(refused, code, ns)
 }
 
 // maxLogMessage is the maximum number of runes of one gate message in the

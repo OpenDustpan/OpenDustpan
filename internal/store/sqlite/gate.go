@@ -64,6 +64,11 @@ func (s *Store) Snapshot(ctx context.Context, scopes []gate.Scope) (gate.Config,
 	return s.gate.Snapshot(ctx, scopes)
 }
 
+// HasAccessLimits implements gate.Store.
+func (s *Store) HasAccessLimits(ctx context.Context) (bool, error) {
+	return s.gate.HasAccessLimits(ctx)
+}
+
 // gateRunner opens the transactions of the gate store.
 type gateRunner struct {
 	s *Store
@@ -85,6 +90,19 @@ func (r gateRunner) Write(
 	}
 
 	return r.s.inFencedAuditedTx(ctx, fence, &e, run)
+}
+
+// HasKind implements gatestore.Runner.
+func (r gateRunner) HasKind(ctx context.Context, kind string) (bool, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+
+	found, err := r.s.queries.HasGateObjectOfKind(ctx, kind)
+	if err != nil {
+		return false, fmt.Errorf("select whether a gate object of the kind exists: %w", err)
+	}
+
+	return found, nil
 }
 
 // WriteCounted implements gatestore.Runner.

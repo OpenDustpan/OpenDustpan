@@ -475,7 +475,7 @@ func classifyAccess(err error) (errorClass, bool) {
 		}, true
 	case errors.Is(err, identity.ErrDenied):
 		return errorClass{
-			status: http.StatusForbidden, title: titleForbidden, detail: titleForbidden,
+			status: http.StatusForbidden, title: titleForbidden, detail: errcode.ForbiddenText(err, titleForbidden),
 			code: errcode.Forbidden(err), args: nil,
 		}, true
 	case errors.Is(err, workspace.ErrUploadDenied):

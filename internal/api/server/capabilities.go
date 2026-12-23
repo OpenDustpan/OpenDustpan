@@ -115,7 +115,7 @@ func (h *Handler) mayReadCaller(r *http.Request) bool {
 		ctx = context.WithValue(ctx, sessionKey{}, *caller)
 	}
 
-	return h.authz.Authorize(ctx, p, identity.ActionCallerRead, identity.CallerObject()) == nil
+	return identity.Probe(ctx, h.authz, p, identity.ActionCallerRead, identity.CallerObject()) == nil
 }
 
 // nonNilPaths returns paths, or an empty list for nil, so that the document holds

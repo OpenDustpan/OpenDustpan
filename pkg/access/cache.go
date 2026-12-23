@@ -4,6 +4,8 @@ import (
 	"context"
 	"slices"
 	"sync"
+
+	"opendustpan.org/opendustpan/pkg/gate"
 )
 
 // requestCache keeps what the decisions of one request read: the subjects
@@ -24,9 +26,12 @@ type requestCacheKey struct{}
 
 // WithRequestCache returns a context that keeps the reads of the decisions
 // made with it: the subjects of a caller are read once, and each custom
-// role is read once. The HTTP adapter calls it once for each request. A
-// context without it reads on each decision.
+// role is read once. The access checks ask one time whether a limit exists. The
+// HTTP adapter calls it once for each request. A context without it reads on
+// each decision.
 func WithRequestCache(ctx context.Context) context.Context {
+	ctx = gate.WithLimitMemo(ctx)
+
 	return context.WithValue(ctx, requestCacheKey{}, &requestCache{
 		subjects: map[string][]Subject{},
 		roles:    map[string]Role{},
@@ -40,7 +45,7 @@ func WithRequestCache(ctx context.Context) context.Context {
 // context that may keep them: a check after a write reads the current state,
 // not the state that the request read before the write.
 func WithoutRequestCache(ctx context.Context) context.Context {
-	return context.WithValue(ctx, requestCacheKey{}, (*requestCache)(nil))
+	return context.WithValue(gate.WithoutLimitMemo(ctx), requestCacheKey{}, (*requestCache)(nil))
 }
 
 // cacheOf returns the request cache of ctx, or nil when ctx has none. Each

@@ -93,7 +93,7 @@ func TestWithinRefusesEveryReachPortWhenReadsLackReach(t *testing.T) {
 	trip := &poolTrip{reads: 0}
 	s := &Service{
 		store: nil, directory: nil, namespaces: nil, now: nil, newID: nil, bootstrap: nil, settings: nil,
-		limits: nil, holder: nil,
+		limits: nil, accessLimits: nil, holder: nil,
 		authz: &Authorizer{
 			store:       nil,
 			callers:     nil,

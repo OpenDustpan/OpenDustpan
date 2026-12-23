@@ -218,7 +218,7 @@ func refusalReason(err error) (string, bool) {
 	// an object the caller has no right on.
 	switch {
 	case errors.Is(err, identity.ErrDenied):
-		return refusal.ReasonPolicy, true
+		return refusal.ReasonFor(err), true
 	case errors.As(err, &gates):
 		ids := make([]string, 0, len(gates.Gates))
 		for _, g := range gates.Gates {
