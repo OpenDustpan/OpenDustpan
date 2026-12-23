@@ -46,8 +46,8 @@ func (s wiredJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 }
 
 // TestClaimRegistryReadsTheJob calls the registry that the server builds, with no
-// handler before it. A registry with no reader of the job store, or with one that
-// lets each job pass, reaches the state store and panics.
+// handler before it. A registry with no reader gives another error for the plan
+// job. A reader that lets each job pass reaches the state store and panics.
 func TestClaimRegistryReadsTheJob(t *testing.T) {
 	t.Parallel()
 
