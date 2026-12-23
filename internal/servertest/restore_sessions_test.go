@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/servertest"
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/dustpan"
@@ -28,7 +30,7 @@ func TestRestoreEndsSessionsOnEveryInstance(t *testing.T) {
 	secret := startStoredSession(t, c)
 
 	id := startBackup(t, c, 0)
-	if got := waitBackup(t, c, 0, id, restoreLimit); got.State != string(backup.StateSucceeded) {
+	if got := waitSessionBackup(t, c, id); got.State != string(backup.StateSucceeded) {
 		t.Fatalf("backup ended %q (%s), want succeeded", got.State, got.Error)
 	}
 
@@ -46,6 +48,31 @@ func TestRestoreEndsSessionsOnEveryInstance(t *testing.T) {
 		if got := preferencesStatus(t, c, i, secret); got != http.StatusUnauthorized {
 			t.Errorf("instance %d answers the session after the restore with status %d, want %d", i, got,
 				http.StatusUnauthorized)
+		}
+	}
+}
+
+// waitSessionBackup polls the backup id on the instance 0 until it ends, and
+// returns its last status.
+func waitSessionBackup(t *testing.T, c *servertest.Cluster, id string) backupStatus {
+	t.Helper()
+
+	ctx, cancel := stucktest.Start(t).Context()
+	defer cancel()
+
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+
+	for {
+		got := readBackup(t, c, 0, id)
+		if got.State != string(backup.StateRunning) {
+			return got
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf("wait for the backup %s, now %q: %v", id, got.State, ctx.Err())
+		case <-tick.C:
 		}
 	}
 }
