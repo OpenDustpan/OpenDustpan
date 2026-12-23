@@ -55,7 +55,8 @@ type Store interface {
 	// blueprint version that does not exist, a home or a unit name that
 	// differs from the stored request, a unit that does not exist, a
 	// reservation of a revision that is not a create or with other keys than
-	// Request.QuotaKeys, a revision with no deadline, a reservation whose end time is not the deadline, or a new
+	// Request.QuotaKeys, other keys than the stored request has in a submit
+	// with no new reservation, a revision with no deadline, a reservation whose end time is not the deadline, or a new
 	// reservation
 	// next to a supersede that moves one; ErrUnitName for a unit of
 	// s.Provision that another request or no request owns; and the errors
@@ -65,13 +66,18 @@ type Store interface {
 	Get(ctx context.Context, ref RequestRef) (Request, error)
 	// Revision returns revision n of the request id, or ErrNotFound.
 	Revision(ctx context.Context, id RequestID, n int) (Revision, error)
-	// ListRequests returns the requests that f selects, by ID.
+	// ListRequests returns the requests that f selects, by ID, at most one
+	// page: f.Limit, or DefaultListLimit for the limit 0. It returns
+	// ErrInvalid for a limit outside 0 to MaxListLimit and for a filter that
+	// is not valid (ListFilter.Checked).
 	ListRequests(ctx context.Context, f ListFilter) ([]Request, error)
 	// Change applies c to the revision c.Number of the request c.Ref, with
 	// CheckTransition, at c.Version of the request, and appends e, in one
 	// transaction. A change to StateApplied also sets Request.Applied and
 	// Request.Ensure. A change to a terminal state of a create starts the
-	// durable operation of KindQuota, with the start key of QuotaKey. It
+	// durable operation of KindQuota, with the start key of QuotaKey. The
+	// store keeps ClipReason of the reason and ClipFailures of the failures,
+	// so no text of them refuses the change. It
 	// returns ErrNotFound, ErrConflict, the errors of CheckTransition,
 	// ErrInvalid for a unit that does not exist or that replaces a unit that
 	// exists, and ErrUnitName for a unit of another request.

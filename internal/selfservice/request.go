@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
-	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/policy"
 	"opendustpan.org/opendustpan/internal/quota"
@@ -170,28 +169,6 @@ type QuotaWrite struct {
 	Requests    []quota.Check
 }
 
-// MaxReasonBytes is the longest reason of a revision.
-const MaxReasonBytes = 64 << 10
-
-// reasonCut is the end of a reason that ClipReason cut.
-const reasonCut = " [cut]"
-
-// ClipReason returns reason, or its start with the mark " [cut]" when it is
-// above MaxReasonBytes. A reason is a diagnostic of a job or an executor. A
-// refusal of a long one would keep the revision in flight.
-func ClipReason(reason string) string {
-	if len(reason) <= MaxReasonBytes {
-		return reason
-	}
-
-	n := MaxReasonBytes - len(reasonCut)
-	for n > 0 && !utf8.RuneStart(reason[n]) {
-		n--
-	}
-
-	return reason[:n] + reasonCut
-}
-
 // RevisionChange is one change of the state of a revision, made with the
 // version of the request that the caller read.
 type RevisionChange struct {
@@ -202,7 +179,10 @@ type RevisionChange struct {
 	Job        job.ID
 	JobVersion int64
 	// Reason is why the revision ended. The store keeps ClipReason of it.
-	Reason   string
+	Reason string
+	// Failures are the failures of the revision. The store keeps
+	// ClipFailures of them. So no text of a job or of an executor keeps a
+	// revision in flight.
 	Failures []Failure
 	// Unit is set when the change records the unit that the Self-service made.
 	// It must exist. A request keeps its unit while that unit exists.
@@ -221,8 +201,16 @@ type DeadlineChange struct {
 	Version  int64
 }
 
+// The page sizes of ListRequests.
+const (
+	// DefaultListLimit is the page size of a filter with the limit 0.
+	DefaultListLimit = 100
+	// MaxListLimit is the largest page that a filter can ask for.
+	MaxListLimit = 1000
+)
+
 // ListFilter selects requests for ListRequests. A zero field matches every request.
-// Limit 0 takes the default page size of the adapter.
+// Limit is 1 to MaxListLimit. Limit 0 takes DefaultListLimit.
 type ListFilter struct {
 	Namespace namespace.Name
 	Blueprint string
@@ -232,6 +220,27 @@ type ListFilter struct {
 	// After is the ID of the last request of the previous page.
 	After RequestID
 	Limit int
+}
+
+// Checked returns f with the page size that it takes. It returns ErrInvalid
+// for a limit outside 0 to MaxListLimit and for an unknown state. Each store
+// adapter calls it, so each one has the same pages.
+func (f ListFilter) Checked() (ListFilter, error) {
+	if f.Limit < 0 || f.Limit > MaxListLimit {
+		return f, fmt.Errorf("%w: limit %d, give 0 to %d", ErrInvalid, f.Limit, MaxListLimit)
+	}
+
+	if f.Limit == 0 {
+		f.Limit = DefaultListLimit
+	}
+
+	for _, s := range f.States {
+		if !s.Valid() {
+			return f, fmt.Errorf("%w: revision state %q", ErrInvalid, s)
+		}
+	}
+
+	return f, nil
 }
 
 // KindStart is the durable operation that makes the unit of a revision and

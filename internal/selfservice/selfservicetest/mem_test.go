@@ -499,7 +499,12 @@ func (m *memDB) Revision(_ context.Context, id selfservice.RequestID, n int) (se
 }
 
 // ListRequests implements selfservice.Store.
-func (m *memDB) ListRequests(_ context.Context, f selfservice.ListFilter) ([]selfservice.Request, error) {
+func (m *memDB) ListRequests(_ context.Context, given selfservice.ListFilter) ([]selfservice.Request, error) {
+	f, err := given.Checked()
+	if err != nil {
+		return nil, err
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -525,7 +530,7 @@ func (m *memDB) ListRequests(_ context.Context, f selfservice.ListFilter) ([]sel
 		return compare(a.ID, b.ID)
 	})
 
-	return out, nil
+	return out[:min(len(out), f.Limit)], nil
 }
 
 // Change implements selfservice.Store.
@@ -916,9 +921,20 @@ func (m *memDB) blueprintsIn(ns namespace.Name) int {
 	return n
 }
 
-// sameFixed reports whether b has the home and the unit name of a.
-func sameFixed(a, b *selfservice.Request) bool {
-	return a.Home == b.Home && a.UnitName == b.UnitName
+// checkFixed refuses a submit of another home or another unit name than the
+// request have, and other quota keys with no new reservation.
+func checkFixed(have *selfservice.Request, s *selfservice.Submission) error {
+	given := &s.Request
+	if have.Home != given.Home || have.UnitName != given.UnitName {
+		return fmt.Errorf("%w: a submit cannot change the home or the unit name", selfservice.ErrInvalid)
+	}
+
+	reserves := s.Quota != nil && s.Quota.Reservation != nil
+	if !reserves && len(have.QuotaKeys) > 0 && !sameKeys(have.QuotaKeys, given.QuotaKeys) {
+		return fmt.Errorf("%w: a submit cannot change the quota keys", selfservice.ErrInvalid)
+	}
+
+	return nil
 }
 
 // checkVersion checks that the pinned blueprint version exists.
@@ -951,14 +967,14 @@ func (m *memDB) rowsOf(s *selfservice.Submission) (submitRows, error) {
 		return rows, err
 	}
 
-	switch {
-	case !found:
+	if !found {
 		rows.req.ID = ""
 
 		return rows, nil
-	case !sameFixed(&have, &rows.req):
-		return rows, fmt.Errorf("%w: a submit cannot change the home or the unit name", selfservice.ErrInvalid)
-	default:
+	}
+
+	if err := checkFixed(&have, s); err != nil {
+		return rows, err
 	}
 
 	last := m.revisions[selfservice.RevisionKey(have.ID, have.Last)]
@@ -1177,7 +1193,7 @@ func (m *memDB) apply(req *selfservice.Request, rev *selfservice.Revision, c sel
 	}
 
 	if c.Reason != "" || c.Failures != nil {
-		rev.Reason, rev.Failures = selfservice.ClipReason(c.Reason), c.Failures
+		rev.Reason, rev.Failures = selfservice.ClipReason(c.Reason), selfservice.ClipFailures(c.Failures)
 	}
 
 	if c.To == selfservice.StateApplied {

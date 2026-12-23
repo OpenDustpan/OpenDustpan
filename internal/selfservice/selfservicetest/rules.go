@@ -2,6 +2,8 @@ package selfservicetest
 
 import (
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -343,6 +345,107 @@ func testLongReason(t *testing.T, h Harness, f fixture) {
 	if rev.State != selfservice.StateFailed || rev.Reason != selfservice.ClipReason(c.Reason) {
 		t.Fatalf("Change(a long reason) = %s with %d bytes, want failed with the start of the reason",
 			rev.State, len(rev.Reason))
+	}
+}
+
+// testHostileEnd proves that a revision ends also when the reason and the
+// failures are no text or are too long.
+func testHostileEnd(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	req, _ := submit(t, h, submission(f, none(), selfservice.OperationCreate, "small"), f)
+	hostile := selfservice.Failure{Input: "\xff", Code: "x\x00", Message: strings.Repeat("\x01", 1<<20)}
+	c := change(&req, selfservice.StateFailed)
+	c.Reason, c.Failures = "a\x00b\xffc", []selfservice.Failure{hostile, hostile, hostile, hostile}
+
+	mustChange(t, h, f, c)
+
+	rev, err := h.Requests.Revision(t.Context(), req.ID, 1)
+	if err != nil || rev.State != selfservice.StateFailed || rev.Reason != "a\uFFFDb\uFFFDc" ||
+		!slices.Equal(rev.Failures, selfservice.ClipFailures(c.Failures)) {
+		t.Fatalf("Revision() after a hostile end = %s, reason %q, %d failures, %v, want failed with clean text",
+			rev.State, rev.Reason, len(rev.Failures), err)
+	}
+}
+
+// testFixedKeys proves that a submit never drops other quota keys in silence:
+// not an update, and not a create that takes over a reservation.
+func testFixedKeys(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	other := unitsKey()
+	other.Scope = "submitter:alice"
+
+	req, _ := submit(t, h, withQuota(submission(f, none(), selfservice.OperationCreate, "small"), "keys", 5, 5), f)
+
+	takeOver := submission(f, req, selfservice.OperationCreate, "medium")
+	takeOver.Revision.Origin, takeOver.Revision.Commit, takeOver.Supersedes = selfservice.OriginGit, "c0ffee", 1
+	refuseKeys(t, h, f, takeOver, other)
+
+	mustChange(t, h, f, change(&req, selfservice.StateApplied))
+
+	req = get(t, h)
+	update := submission(f, req, selfservice.OperationUpdate, "medium")
+	refuseKeys(t, h, f, update, other)
+	submit(t, h, update, f)
+}
+
+// refuseKeys submits s with other keys than the stored one, then puts the
+// stored keys back.
+func refuseKeys(t *testing.T, h Harness, f fixture, s *selfservice.Submission, other quota.Key) {
+	t.Helper()
+
+	stored := s.Request.QuotaKeys
+
+	for name, keys := range map[string][]quota.Key{
+		"no key": nil, "another key": {other}, "one key more": {stored[0], other},
+	} {
+		s.Request.QuotaKeys = keys
+		if _, _, err := h.Requests.Submit(t.Context(), s, f.fence); !errors.Is(err, selfservice.ErrInvalid) {
+			t.Errorf("Submit(%s of %s) = %v, want ErrInvalid", s.Revision.Operation, name, err)
+		}
+	}
+
+	s.Request.QuotaKeys = stored
+
+	if got := get(t, h); got.Last != s.Request.Last || !slices.Equal(got.QuotaKeys, stored) {
+		t.Errorf("Get() after the refused keys = %+v, want no new revision and the keys %v", got, stored)
+	}
+}
+
+// testPages proves the page sizes of ListRequests.
+func testPages(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	for i := range selfservice.DefaultListLimit + 1 {
+		s := submission(f, none(), selfservice.OperationCreate, "small")
+		name := "page-" + strconv.Itoa(i)
+		s.Request.Ref.Name, s.Revision.Document.Name = name, name
+		s.Request.Unit = identity.Object{}
+		submit(t, h, s, f)
+	}
+
+	filter := selfservice.ListFilter{Namespace: ns, Blueprint: "", UnitID: "", States: nil, After: "", Limit: 0}
+
+	for limit, want := range map[int]int{0: 100, 1: 1, 101: 101, 1000: 101} {
+		filter.Limit = limit
+
+		got, err := h.Requests.ListRequests(t.Context(), filter)
+		if err != nil || len(got) != want {
+			t.Errorf("ListRequests(limit %d) = %d requests, %v, want %d", limit, len(got), err, want)
+		}
+	}
+
+	for _, limit := range []int{-1, 1001} {
+		filter.Limit = limit
+		if _, err := h.Requests.ListRequests(t.Context(), filter); !errors.Is(err, selfservice.ErrInvalid) {
+			t.Errorf("ListRequests(limit %d) = %v, want ErrInvalid", limit, err)
+		}
+	}
+
+	filter.Limit, filter.States = 0, []selfservice.RevisionState{"x"}
+	if _, err := h.Requests.ListRequests(t.Context(), filter); !errors.Is(err, selfservice.ErrInvalid) {
+		t.Errorf("ListRequests(an unknown state) = %v, want ErrInvalid", err)
 	}
 }
 

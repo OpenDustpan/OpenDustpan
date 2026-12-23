@@ -40,13 +40,13 @@ func (m StateMarker) MarkApplied(ctx context.Context, w *selfservice.StateWrite)
 	// the query names the namespace of the unit. This check does not rely on
 	// them.
 	if w.Unit.Namespace() != m.fence.Namespace {
-		return false, fmt.Errorf("%w: the state version of %s, fence names %q",
+		return false, fmt.Errorf("%w: the state version of %q, fence names %q",
 			namespace.ErrFenced, w.Unit, m.fence.Namespace)
 	}
 
 	// The empty unit ID of a request before its unit exists must not match.
 	if w.Unit.UnitID() == "" {
-		return false, fmt.Errorf("%w: the unit %s has no unit ID", selfservice.ErrInvalid, w.Unit)
+		return false, fmt.Errorf("%w: the unit %q has no unit ID", selfservice.ErrInvalid, w.Unit)
 	}
 
 	req, found, err := m.tx.RequestOfUnit(ctx, w.Unit)

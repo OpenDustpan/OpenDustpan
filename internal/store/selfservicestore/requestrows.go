@@ -32,10 +32,11 @@ const (
 	maxScopesBytes = 64 << 10
 	// maxRecordBytes is the longest JSON of the record of a revision.
 	maxRecordBytes = 1 << 20
-	// restoredRecordBytes is the room that each write of a record leaves for
-	// the failure of a restored revision. Without it, one revision with a
-	// record at the limit would fail the restore of the installation.
-	restoredRecordBytes = 1 << 10
+	// submitRecordBytes is the longest record of a submit. The rest is room for
+	// the failures of the end of the revision, also of an end by a restore.
+	// Without it, a revision with a record at the limit could never end, and
+	// it would fail the restore of the installation.
+	submitRecordBytes = maxRecordBytes - selfservice.MaxFailuresBytes - 1<<10
 )
 
 // RequestRow is one row of the table of requests. Namespace is the name of the
@@ -419,7 +420,7 @@ func encodeScopes(ref selfservice.RequestRef, keys []quota.Key) (string, error) 
 
 	for _, k := range keys {
 		if k.Namespace != ref.Namespace || k.Blueprint != ref.Blueprint || k.Kind != quota.KindUnits {
-			return "", fmt.Errorf("%w: quota key %s of request %s", selfservice.ErrInvalid, k, ref)
+			return "", fmt.Errorf("%w: quota key %q of request %q", selfservice.ErrInvalid, k, ref)
 		}
 
 		if err := checkScope(k.Scope); err != nil {
@@ -481,7 +482,7 @@ func encodeRecord(ref selfservice.RequestRef, rev *selfservice.Revision, limit i
 
 	for _, u := range rev.Usage {
 		if u.Key.Namespace != ref.Namespace || u.Key.Blueprint != ref.Blueprint {
-			return "", fmt.Errorf("%w: quota usage of the key %s of request %s", selfservice.ErrInvalid, u.Key, ref)
+			return "", fmt.Errorf("%w: quota usage of the key %q of request %q", selfservice.ErrInvalid, u.Key, ref)
 		}
 
 		rec.Usage = append(rec.Usage, recordUsage{

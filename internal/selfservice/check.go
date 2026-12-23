@@ -45,6 +45,9 @@ const (
 	// FailureRestored is the failure of a revision that a restore ended. Its
 	// message is RestoredMessage.
 	FailureRestored FailureCode = "restored"
+	// FailureCut is the last failure of a list that ClipFailures cut. Its
+	// message counts the failures that are not in the list.
+	FailureCut FailureCode = "cut"
 )
 
 // Failure is one failure of a check. Input names the input that failed, or

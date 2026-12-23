@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -370,31 +371,131 @@ func TestFailedEntryFailsTheWrite(t *testing.T) {
 	}
 }
 
-// TestEndRestoredFitsEachRecord proves that a revision with the largest record
-// of a write still ends in a restore: one such revision must not fail the
-// restore of the installation.
-func TestEndRestoredFitsEachRecord(t *testing.T) {
+// The JSON of the record of layerRecord around its one reason.
+const recordHead, recordTail = `{"decision":{"effect":"allow","reasons":["`, `"]}}`
+
+// maxSubmitRecord is the longest record of a submit: 1 MiB without the room of
+// 64 KiB for the failures of the end and of 1 KiB for the JSON around them.
+const maxSubmitRecord = 1<<20 - 64<<10 - 1<<10
+
+// TestEachRecordCanEnd proves that a revision with the largest record of a
+// submit still ends, with the largest failures and in a restore: one such
+// revision must not stay in flight or fail the restore of the installation.
+func TestEachRecordCanEnd(t *testing.T) {
 	t.Parallel()
 
-	const head, tail = `{"decision":{"effect":"allow","reasons":["`, `"]}}`
+	largest := func() *permissiveTx {
+		tx := layerTx(selfservice.StateRunning)
+		tx.rev.RecordJSON = recordHead + strings.Repeat(
+			"a",
+			maxSubmitRecord-len(recordHead)-len(recordTail),
+		) + recordTail
 
-	tx := layerTx(selfservice.StateRunning)
-	tx.rev.RecordJSON = head + strings.Repeat("a", 1<<20-1<<10-len(head)-len(tail)) + tail
+		return tx
+	}
 
-	if err := selfservicestore.EndRestored(t.Context(), endedTx{tx}, "rst-1"); err != nil {
+	if err := selfservicestore.EndRestored(t.Context(), endedTx{largest()}, "rst-1"); err != nil {
 		t.Errorf("EndRestored(the largest record) = %v, want nil", err)
 	}
 
+	hostile := selfservice.Failure{Input: "", Code: selfservice.FailurePolicy, Message: strings.Repeat("\x01", 1<<20)}
 	change := selfservice.RevisionChange{
 		Ref: layerRef(), To: selfservice.StateFailed, Job: "", JobVersion: 0, Reason: "failed",
-		Failures: []selfservice.Failure{{Input: "", Code: selfservice.FailurePolicy, Message: "no"}},
+		Failures: slices.Repeat([]selfservice.Failure{hostile}, 100),
 		Unit:     identity.Object{}, Number: 1, Version: 1,
 	}
 
-	_, err := selfservicestore.NewRequestStore(permissiveRunner{tx: tx}).
+	_, err := selfservicestore.NewRequestStore(permissiveRunner{tx: largest()}).
 		Change(t.Context(), change, layerFence(), layerEntries())
-	if !errors.Is(err, selfservice.ErrLimit) {
-		t.Errorf("Change(a record in the room of a restore) = %v, want ErrLimit", err)
+	if err != nil {
+		t.Errorf("Change(the largest record, the largest failures) = %v, want nil", err)
+	}
+}
+
+// TestSubmitLeavesRoomForItsEnd proves that a submit cannot use the room of
+// the record that the end of the revision needs.
+func TestSubmitLeavesRoomForItsEnd(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		want error
+		size int
+	}{
+		"the largest record":      {nil, maxSubmitRecord},
+		"one byte more":           {selfservice.ErrLimit, maxSubmitRecord + 1},
+		"in the last KiB":         {selfservice.ErrLimit, 1<<20 - 512},
+		"the limit of the column": {selfservice.ErrLimit, 1 << 20},
+	} {
+		s := layerSubmission()
+		s.Request.Version, s.Request.Home.Kind = 1, selfservice.HomeOpenDustpan
+		s.Revision.Operation = selfservice.OperationUpdate
+		s.Revision.Failures = []selfservice.Failure{{Input: "", Code: "x", Message: ""}}
+
+		const around = `{"decision":{"effect":"allow"},"failures":[{"code":"x","message":""}]}`
+
+		s.Revision.Failures[0].Message = strings.Repeat("a", tc.size-len(around))
+
+		tx := noAuditTx{endedTx{layerTx(selfservice.StateFailed)}}
+
+		_, _, err := selfservicestore.NewRequestStore(txRunner{tx}).Submit(t.Context(), s, layerFence())
+		if tc.want == nil {
+			// The entry comes last, so its failure proves that each check passed.
+			tc.want = errAppend
+		}
+
+		if !errors.Is(err, tc.want) {
+			t.Errorf("Submit(%s) = %v, want %v", name, err, tc.want)
+		}
+	}
+}
+
+// txRunner runs each function with its transaction and checks no fence.
+type txRunner struct{ tx selfservicestore.RequestTx }
+
+func (r txRunner) Write(_ context.Context, _ namespace.Fence, fn func(selfservicestore.RequestTx) error) error {
+	return fn(r.tx)
+}
+
+func (r txRunner) Read(_ context.Context, fn func(selfservicestore.RequestTx) error) error {
+	return fn(r.tx)
+}
+
+// TestHostileNamesStayQuoted proves that no name of a caller puts a line break
+// into an error, which a log can hold.
+func TestHostileNamesStayQuoted(t *testing.T) {
+	t.Parallel()
+
+	const hostile = "a\r\nlevel=INFO forged"
+
+	store := selfservicestore.NewRequestStore(permissiveRunner{tx: nil})
+	bad := layerRef()
+	bad.Namespace, bad.Name = "billing", hostile
+
+	submission := layerSubmission()
+	submission.Request.Ref = bad
+	_, _, submitErr := store.Submit(t.Context(), submission, layerFence())
+
+	document := layerSubmission()
+	document.Revision.Document.Name = hostile
+	_, _, documentErr := store.Submit(t.Context(), document, layerFence())
+
+	_, changeErr := store.Change(t.Context(), selfservice.RevisionChange{
+		Ref: bad, To: selfservice.StateFailed, Job: "", JobVersion: 0, Reason: "", Failures: nil,
+		Unit: identity.Object{}, Number: 1, Version: 1,
+	}, layerFence(), layerEntries())
+	_, extendErr := store.Extend(t.Context(), selfservice.DeadlineChange{
+		Ref: bad, Deadline: time.UnixMilli(1_900_000_000_000).UTC(), Number: 1, Version: 1,
+	}, layerFence(), layerEntries())
+
+	for name, tc := range map[string]struct{ err, want error }{
+		"Submit":                     {submitErr, selfservice.ErrInvalid},
+		"Submit(a hostile document)": {documentErr, selfservice.ErrInvalid},
+		"Change":                     {changeErr, selfservice.ErrNotFound},
+		"Extend":                     {extendErr, selfservice.ErrNotFound},
+	} {
+		if !errors.Is(tc.err, tc.want) || strings.ContainsAny(tc.err.Error(), "\r\n") {
+			t.Errorf("%s(a hostile name) = %q, want %v with no line break", name, tc.err, tc.want)
+		}
 	}
 }
 

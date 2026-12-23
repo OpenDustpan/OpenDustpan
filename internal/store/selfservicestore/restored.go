@@ -64,7 +64,7 @@ func endRevision(ctx context.Context, tx RequestTx, r *InFlightRow, restore stri
 		return err
 	}
 
-	c.quotaKey, c.recordBytes = selfservice.RestoredQuotaKey(c.rev.Key(), ident.NewID("")), maxRecordBytes
+	c.quotaKey = selfservice.RestoredQuotaKey(c.rev.Key(), ident.NewID(""))
 
 	was := c.rev.State
 

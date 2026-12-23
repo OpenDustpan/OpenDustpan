@@ -109,6 +109,9 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a denied revision is ErrInvalid", testDenied},
 		{"a submit that pins no blueprint version is ErrInvalid", testUnknownVersion},
 		{"a long reason does not keep a revision in flight", testLongReason},
+		{"no text of an end keeps a revision in flight", testHostileEnd},
+		{"a submit with no new reservation that changes the quota keys is ErrInvalid", testFixedKeys},
+		{"a list has pages of the default and of at most the maximum", testPages},
 		{"a request takes a unit that exists and keeps it", testUnits},
 	}
 

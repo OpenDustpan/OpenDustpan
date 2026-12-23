@@ -21,14 +21,6 @@ import (
 // gave no constructor of a selfservice.UnitTx. It wraps selfservice.ErrInvalid.
 var ErrNoUnitWriter = fmt.Errorf("%w: the store has no writer of units", selfservice.ErrInvalid)
 
-// The page sizes of ListRequests.
-const (
-	// DefaultListLimit is the page size of a filter with the limit 0.
-	DefaultListLimit = 100
-	// MaxListLimit is the largest page that a filter can ask for.
-	MaxListLimit = 1000
-)
-
 // ListQuery is a checked filter of ListRequests, as the queries take it. An
 // empty field selects every request.
 type ListQuery struct {
@@ -203,18 +195,18 @@ func (w *submit) run(ctx context.Context) error {
 func checkSubmission(s *selfservice.Submission, fence namespace.Fence) error {
 	ref, rev := s.Request.Ref, &s.Revision
 
-	if err := checkScopeOf(ref, fence); err != nil {
+	if err := checkRequestRef(ref); err != nil {
 		return err
 	}
 
-	if err := checkRequestRef(ref); err != nil {
+	if err := checkScopeOf(ref, fence); err != nil {
 		return err
 	}
 
 	switch {
 	case rev.Document.Ref() != ref:
 		return fmt.Errorf(
-			"%w: the document names %s, the request is %s",
+			"%w: the document names %q, the request is %q",
 			selfservice.ErrInvalid,
 			rev.Document.Ref(),
 			ref,
@@ -268,9 +260,12 @@ func checkRequired(fence namespace.Fence, e []audit.Entry) error {
 
 // checkScopeOf checks that ref is in the namespace of fence, so that a
 // caller with the fence of one namespace never writes in another one.
+//
+// Defense in depth: each caller checks the names of ref first. The quotes keep
+// a line break of a name out of the message, and do not rely on that check.
 func checkScopeOf(ref selfservice.RequestRef, fence namespace.Fence) error {
 	if ref.Namespace != fence.Namespace {
-		return fmt.Errorf("%w: request %s, fence names %q", namespace.ErrFenced, ref, fence.Namespace)
+		return fmt.Errorf("%w: request %q, fence names %q", namespace.ErrFenced, ref, fence.Namespace)
 	}
 
 	return nil
@@ -321,7 +316,7 @@ func (w *submit) read(ctx context.Context) error {
 		return checkErr
 	}
 
-	if fixedErr := checkFixed(&stored, &w.s.Request); fixedErr != nil {
+	if fixedErr := checkFixed(&stored, w.s); fixedErr != nil {
 		return fixedErr
 	}
 
@@ -336,10 +331,20 @@ func (w *submit) read(ctx context.Context) error {
 }
 
 // checkFixed checks the fields of a request that its first submit sets for
-// good. The store refuses another value and never drops it in silence.
-func checkFixed(stored, given *selfservice.Request) error {
+// good, and its quota keys. The store refuses another value and never drops it
+// in silence. Only a new reservation changes the keys, and a request with no
+// keys takes the keys of the submit.
+func checkFixed(stored *selfservice.Request, s *selfservice.Submission) error {
+	given := &s.Request
+
 	if stored.Home != given.Home || stored.UnitName != given.UnitName {
 		return fmt.Errorf("%w: a submit cannot change the home or the unit name of %s",
+			selfservice.ErrInvalid, stored.Ref)
+	}
+
+	reserves := s.Quota != nil && s.Quota.Reservation != nil
+	if !reserves && len(stored.QuotaKeys) > 0 && !sameKeys(stored.QuotaKeys, given.QuotaKeys) {
+		return fmt.Errorf("%w: a submit with no new reservation cannot change the quota keys of %s",
 			selfservice.ErrInvalid, stored.Ref)
 	}
 
@@ -438,7 +443,7 @@ func (w *submit) buildRevision(ref selfservice.RequestRef, now int64) error {
 		return err
 	}
 
-	record, err := encodeRecord(ref, rev, maxRecordBytes-restoredRecordBytes)
+	record, err := encodeRecord(ref, rev, submitRecordBytes)
 	if err != nil {
 		return err
 	}
@@ -568,7 +573,7 @@ func (w *submit) reserve(ctx context.Context, q *selfservice.QuotaWrite) error {
 	}
 
 	if used {
-		return fmt.Errorf("%w: another revision holds the reservation %s", quota.ErrConflict, q.Reservation.ID)
+		return fmt.Errorf("%w: another revision holds the reservation %q", quota.ErrConflict, q.Reservation.ID)
 	}
 
 	var got quota.Reservation
@@ -585,7 +590,7 @@ func (w *submit) reserve(ctx context.Context, q *selfservice.QuotaWrite) error {
 	}
 
 	if got.State != quota.ReservationOpen || codec.Millis(got.EndsAt) != w.rev.DeadlineAtMs {
-		return fmt.Errorf("%w: the reservation %s is %s and ends at %v",
+		return fmt.Errorf("%w: the reservation %q is %s and ends at %v",
 			quota.ErrConflict, got.ID, got.State, got.EndsAt)
 	}
 
@@ -593,7 +598,7 @@ func (w *submit) reserve(ctx context.Context, q *selfservice.QuotaWrite) error {
 	// key. A key that only the reservation has would stop to count at the
 	// settle, and a unit would pass the limit.
 	if !sameKeys(q.Reservation.Keys, w.s.Request.QuotaKeys) {
-		return fmt.Errorf("%w: the quota keys of %s are not the keys of the reservation %s",
+		return fmt.Errorf("%w: the quota keys of %s are not the keys of the reservation %q",
 			selfservice.ErrInvalid, ref, got.ID)
 	}
 
@@ -603,8 +608,8 @@ func (w *submit) reserve(ctx context.Context, q *selfservice.QuotaWrite) error {
 	return err
 }
 
-// sameKeys reports whether the request has each key of its reservation and no
-// other key. A reservation has each key one time.
+// sameKeys reports whether held has each key of reserved and no other key. A
+// reservation has each key one time.
 func sameKeys(reserved, held []quota.Key) bool {
 	for _, k := range reserved {
 		if !slices.Contains(held, k) {
@@ -631,11 +636,11 @@ func (w *submit) provision(ctx context.Context) error {
 
 	u, err := w.tx.Provision(ctx, p)
 	if err != nil {
-		return fmt.Errorf("make the unit %s: %w", p.Unit, err)
+		return fmt.Errorf("make the unit %q: %w", p.Unit, err)
 	}
 
 	if u.Tool() != p.Tool || u.UnitName() != p.Unit {
-		return fmt.Errorf("%w: the tool made the unit %s, not %s", selfservice.ErrInvalid, u, p.Unit)
+		return fmt.Errorf("%w: the tool made the unit %q, not %q", selfservice.ErrInvalid, u, p.Unit)
 	}
 
 	return setUnit(ctx, w.tx, &w.req, u)
@@ -650,11 +655,11 @@ func (w *submit) provision(ctx context.Context) error {
 // has a unique index on the unit ID. This check does not rely on them.
 func setUnit(ctx context.Context, tx RequestTx, r *RequestRow, u identity.Object) error {
 	if !u.IsUnit() || u.UnitID() == "" {
-		return fmt.Errorf("%w: the unit %s has no unit ID", selfservice.ErrInvalid, u)
+		return fmt.Errorf("%w: the unit %q has no unit ID", selfservice.ErrInvalid, u)
 	}
 
 	if u.Namespace().String() != r.Namespace {
-		return fmt.Errorf("%w: the unit %s of a request in %q", namespace.ErrFenced, u, r.Namespace)
+		return fmt.Errorf("%w: the unit %q of a request in %q", namespace.ErrFenced, u, r.Namespace)
 	}
 
 	exists, err := tx.UnitExists(ctx, u)
@@ -663,7 +668,7 @@ func setUnit(ctx context.Context, tx RequestTx, r *RequestRow, u identity.Object
 	}
 
 	if !exists {
-		return fmt.Errorf("%w: the unit %s does not exist", selfservice.ErrInvalid, u)
+		return fmt.Errorf("%w: the unit %q does not exist", selfservice.ErrInvalid, u)
 	}
 
 	owner, found, err := tx.RequestOfUnit(ctx, u)
@@ -672,7 +677,7 @@ func setUnit(ctx context.Context, tx RequestTx, r *RequestRow, u identity.Object
 	}
 
 	if found && owner.ID != r.ID {
-		return fmt.Errorf("%w: another request owns the unit %s", selfservice.ErrUnitName, u)
+		return fmt.Errorf("%w: another request owns the unit %q", selfservice.ErrUnitName, u)
 	}
 
 	// UnitCurrentName is empty when the inventory has the unit no more.
@@ -861,8 +866,7 @@ func (c RequestStore) Revision(
 }
 
 // ListRequests implements selfservice.Store. The limit 0 gives
-// DefaultListLimit requests. It returns ErrInvalid for a limit outside 0 to
-// MaxListLimit and for a filter that is not valid.
+// selfservice.DefaultListLimit requests.
 func (c RequestStore) ListRequests(
 	ctx context.Context, f selfservice.ListFilter,
 ) ([]selfservice.Request, error) {
@@ -899,25 +903,18 @@ func (c RequestStore) ListRequests(
 	return out, nil
 }
 
-func listQuery(f *selfservice.ListFilter) (ListQuery, error) {
+func listQuery(given *selfservice.ListFilter) (ListQuery, error) {
+	f, err := given.Checked()
+	if err != nil {
+		return ListQuery{}, err
+	}
+
 	q := ListQuery{
 		Namespace: f.Namespace.String(), Blueprint: f.Blueprint, UnitID: f.UnitID, After: string(f.After),
 		States: make([]string, 0, len(f.States)), Limit: int64(f.Limit),
 	}
 
-	switch {
-	case f.Limit < 0 || f.Limit > MaxListLimit:
-		return q, fmt.Errorf("%w: limit %d, give 0 to %d", selfservice.ErrInvalid, f.Limit, MaxListLimit)
-	case f.Limit == 0:
-		q.Limit = DefaultListLimit
-	default:
-	}
-
 	for _, s := range f.States {
-		if !s.Valid() {
-			return q, fmt.Errorf("%w: revision state %q", selfservice.ErrInvalid, s)
-		}
-
 		q.States = append(q.States, string(s))
 	}
 
@@ -942,11 +939,9 @@ type change struct {
 	// quotaKey is the start key of the operation that a terminal state of a
 	// create starts.
 	quotaKey string
-	// recordBytes is the longest record that the write can store.
-	recordBytes int
-	req         RequestRow
-	row         RevisionRow
-	rev         selfservice.Revision
+	req      RequestRow
+	row      RevisionRow
+	rev      selfservice.Revision
 }
 
 // readChange reads the rows of a write to revision n of ref at version.
@@ -978,7 +973,7 @@ func readChange(
 		return c, fmt.Errorf("%w: %s is at version %d", selfservice.ErrConflict, ref, c.req.Version)
 	}
 
-	c.quotaKey, c.recordBytes = selfservice.QuotaKey(c.rev.Key()), maxRecordBytes-restoredRecordBytes
+	c.quotaKey = selfservice.QuotaKey(c.rev.Key())
 
 	return c, nil
 }
@@ -1056,12 +1051,12 @@ func (c RequestStore) Change(
 // check, and the update names the namespace too. This check does not rely on
 // them.
 func checkChange(ref selfservice.RequestRef, fence namespace.Fence, e []audit.Entry) error {
-	if err := checkScopeOf(ref, fence); err != nil {
-		return err
-	}
-
 	if err := checkRequestRef(ref); err != nil {
 		return fmt.Errorf("%w: %w", selfservice.ErrNotFound, err)
+	}
+
+	if err := checkScopeOf(ref, fence); err != nil {
+		return err
 	}
 
 	return checkRequired(fence, e)
@@ -1079,9 +1074,9 @@ func (c *change) apply(
 	}
 
 	if d.Reason != "" || d.Failures != nil {
-		c.row.Reason, c.rev.Failures = selfservice.ClipReason(d.Reason), d.Failures
+		c.row.Reason, c.rev.Failures = selfservice.ClipReason(d.Reason), selfservice.ClipFailures(d.Failures)
 
-		record, err := encodeRecord(c.ref(), &c.rev, c.recordBytes)
+		record, err := encodeRecord(c.ref(), &c.rev, maxRecordBytes)
 		if err != nil {
 			return selfservice.Revision{}, err
 		}

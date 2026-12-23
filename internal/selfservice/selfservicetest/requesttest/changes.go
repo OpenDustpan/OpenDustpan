@@ -58,10 +58,6 @@ func testChange(t *testing.T, h *Harness) {
 			selfservice.ErrInvalid, "the unit ID of another request with another tool", h.Fence, Ours,
 		},
 		{
-			func(c *selfservice.RevisionChange) { c.Reason = "\x00" },
-			selfservice.ErrInvalid, "a reason that is not text", h.Fence, Ours,
-		},
-		{
 			func(c *selfservice.RevisionChange) { c.Ref.Name = "a\x00" },
 			selfservice.ErrNotFound, "a name that is not valid", h.Fence, Ours,
 		},
