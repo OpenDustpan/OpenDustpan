@@ -632,8 +632,6 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 			v, runner.AssignmentVersion), launcher.ExitOK
 	case a.Source != nil:
 		return "this launcher release cannot download a source snapshot", launcher.ExitSource
-	case a.Plan != nil:
-		return "this launcher release cannot read the plan of an apply phase", launcher.ExitOK
 	case len(a.Steps) == 0:
 		return "the assignment has no step", launcher.ExitOK
 	default:
