@@ -523,6 +523,18 @@ A sensitive setting (the database URL and each secret) shows only `set` or
 the start stops. When it cannot write the entry of a reload, it keeps the
 old configuration and the reload fails.
 
+## Schedule interval entries
+
+Each background job has a schedule, and the database holds one interval for it.
+When the start of a server changes this interval, the server writes one entry to the installation log (`@server`). The entry and the change are one transaction.
+
+- The action is `server:change-schedule-interval`, the kind is `change` and the channel is `startup`.
+- The subject is the ID of the server process that started. The object is the name of the schedule.
+- `changes` holds the key `interval` with the `old` and the `new` interval, for example `7h0m0s` and `1h0m0s`.
+- `reason` says why the server made the change.
+
+A start with the interval that the database holds writes no entry.
+
 ## Read the entries
 
 `GET /api/audit/entries?organization=<namespace>` lists one page of the

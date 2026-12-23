@@ -247,7 +247,7 @@ func TestRollingUpgradeGivesNoRefusal(t *testing.T) {
 	spec := durable.ScheduleSpec{
 		Name: "new-job", Kind: "new-job", Version: 1, Interval: time.Hour, Input: nil,
 	}
-	if _, err := store.EnsureSchedule(t.Context(), spec); err != nil {
+	if _, err := store.EnsureSchedule(t.Context(), spec, "test"); err != nil {
 		t.Fatalf("ensure schedule: %v", err)
 	}
 

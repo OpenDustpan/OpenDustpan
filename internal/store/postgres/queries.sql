@@ -4233,6 +4233,14 @@ WHERE window_end_ms <= sqlc.arg('threshold_ms')::bigint;
 -- name: GetDurableSchedule :one
 SELECT name, interval_ms, next_run_at_ms, last_claimed_at_ms FROM durable_schedules WHERE name = $1;
 
+-- name: LockDurableSchedule :one
+-- Reads the schedule and locks its row until the end of the transaction, so
+-- the interval that an ensure compares is the interval that it replaces. The
+-- lock also orders the ensure of a binary that does not take the lock of the
+-- audit scope @server.
+SELECT name, interval_ms, next_run_at_ms, last_claimed_at_ms FROM durable_schedules WHERE name = $1
+FOR UPDATE;
+
 -- name: InsertDurableSchedule :execrows
 INSERT INTO durable_schedules (name, interval_ms, next_run_at_ms, last_claimed_at_ms)
 VALUES (sqlc.arg('name')::text, sqlc.arg('interval_ms')::bigint, sqlc.arg('now_ms')::bigint, NULL)

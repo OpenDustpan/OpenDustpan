@@ -3,6 +3,7 @@ package durable
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 )
 
@@ -28,6 +29,20 @@ func (spec ScheduleSpec) Validate() error {
 	return nil
 }
 
+// ValidateEnsure returns ErrInvalid when spec fails Validate or by, the
+// instance that ensures the schedule, is empty.
+func (spec ScheduleSpec) ValidateEnsure(by string) error {
+	if err := spec.Validate(); err != nil {
+		return err
+	}
+
+	if by == "" {
+		return fmt.Errorf("%w: ensure schedule %q needs the ID of the instance", ErrInvalid, spec.Name)
+	}
+
+	return nil
+}
+
 // Schedule is the stored state of a schedule. NextRunAt and Now are on the
 // clock of the store, so their difference is the wait until the next tick.
 type Schedule struct {
@@ -45,6 +60,15 @@ type Schedule struct {
 // Wait returns the time until the next tick is due, or 0 when it is due.
 func (s Schedule) Wait() time.Duration {
 	return max(s.NextRunAt.Sub(s.Now), 0)
+}
+
+// EnsuredSchedule is the result of EnsureSchedule: the schedule after the
+// call, and the stored interval that the call replaced.
+type EnsuredSchedule struct {
+	Schedule Schedule
+	// Replaced is the interval that the store held before the call, or 0 when
+	// the call created the schedule or found the interval of the spec.
+	Replaced time.Duration
 }
 
 // Tick is the result of a claim of a schedule: the operation that the claim
@@ -67,8 +91,15 @@ type ScheduleStore interface {
 	// EnsureSchedule creates the schedule of spec, due at once, when it does
 	// not exist. When it exists, it keeps NextRunAt, and sets the interval of
 	// spec. A shorter interval moves NextRunAt to now plus the interval when
-	// that is earlier. It returns ErrInvalid for a spec that fails Validate.
-	EnsureSchedule(ctx context.Context, spec ScheduleSpec) (Schedule, error)
+	// that is earlier. by is the instance that calls.
+	//
+	// When the call replaces an interval with another one, it writes one audit
+	// entry in the installation scope, in the same transaction, and answers
+	// the old interval. Of several concurrent calls
+	// with one new interval, exactly one replaces the old one. The store
+	// compares whole milliseconds. It returns ErrInvalid for a spec that fails
+	// Validate and for an empty by.
+	EnsureSchedule(ctx context.Context, spec ScheduleSpec, by string) (EnsuredSchedule, error)
 
 	// GetSchedule returns the schedule called name, or ErrNotFound.
 	GetSchedule(ctx context.Context, name string) (Schedule, error)
@@ -88,4 +119,27 @@ type ScheduleStore interface {
 	// a schedule that does not exist, and ErrInvalid for a spec that fails
 	// Validate.
 	ClaimTick(ctx context.Context, spec ScheduleSpec) (Tick, error)
+}
+
+// Ensure ensures the schedule of spec in store for the instance by, and logs a
+// warning when the call replaced another interval. Each start of a server
+// ensures its schedules through this function, so that no start changes an
+// interval without a line in its log.
+func Ensure(ctx context.Context, store ScheduleStore, spec ScheduleSpec, by string, log *slog.Logger) error {
+	ensured, err := store.EnsureSchedule(ctx, spec, by)
+	if err != nil {
+		return fmt.Errorf("ensure schedule %q: %w", spec.Name, err)
+	}
+
+	if ensured.Replaced == 0 {
+		return nil
+	}
+
+	log.WarnContext(ctx, "this start changed the interval of a schedule for all instances",
+		slog.String("schedule", spec.Name),
+		slog.String("old_interval", ensured.Replaced.String()),
+		slog.String("new_interval", ensured.Schedule.Interval.String()),
+		slog.String("instance_id", by))
+
+	return nil
 }

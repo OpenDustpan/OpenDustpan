@@ -26,6 +26,9 @@ const (
 type SchedulerConfig struct {
 	Store     ScheduleStore
 	Schedules []ScheduleSpec
+	// Owner is the ID of the instance. The audit entry of a changed interval
+	// names it.
+	Owner string
 	// MaxFirstDelay caps the random delay before the first claim of each
 	// schedule. The delay is uniform from 0 to the smaller of MaxFirstDelay
 	// and a tenth of the interval.
@@ -47,12 +50,16 @@ type Scheduler struct {
 }
 
 // NewScheduler checks cfg, fills its defaults and returns a Scheduler. It
-// returns ErrInvalid, wrapped with the reason, for a config without a store
-// or a schedule, for a schedule that fails Validate, and for two schedules
+// returns ErrInvalid, wrapped with the reason, for a config without a store,
+// a schedule or an owner, for a schedule that fails Validate, and for two schedules
 // with one name.
 func NewScheduler(cfg SchedulerConfig) (*Scheduler, error) {
 	if cfg.Store == nil || len(cfg.Schedules) == 0 {
 		return nil, fmt.Errorf("%w: a scheduler needs a store and at least one schedule", ErrInvalid)
+	}
+
+	if cfg.Owner == "" {
+		return nil, fmt.Errorf("%w: a scheduler needs an owner", ErrInvalid)
 	}
 
 	seen := make(map[string]bool, len(cfg.Schedules))
@@ -148,8 +155,8 @@ func (s *Scheduler) step(
 	log *slog.Logger,
 ) (time.Duration, error) {
 	if !*ensured {
-		if _, err := s.cfg.Store.EnsureSchedule(ctx, spec); err != nil {
-			return 0, fmt.Errorf("ensure schedule %q: %w", spec.Name, err)
+		if err := Ensure(ctx, s.cfg.Store, spec, s.cfg.Owner, s.cfg.Logger); err != nil {
+			return 0, err
 		}
 
 		*ensured = true

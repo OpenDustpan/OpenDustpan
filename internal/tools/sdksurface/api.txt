@@ -121,6 +121,7 @@ const pkg/accesstoken.SweepSubject untyped string = "@server"
 const pkg/accesstoken.WarningImminent pkg/accesstoken.ExpiryWarning = "imminent"
 const pkg/accesstoken.WarningNone pkg/accesstoken.ExpiryWarning = "none"
 const pkg/accesstoken.WarningSoon pkg/accesstoken.ExpiryWarning = "soon"
+const pkg/audit.ActionChangeScheduleInterval untyped string = "server:change-schedule-interval"
 const pkg/audit.ActionEndChain untyped string = "server:end-audit-chain"
 const pkg/audit.ActionSetChain untyped string = "server:set-audit-chain"
 const pkg/audit.ActionStartChain untyped string = "server:start-audit-chain"
@@ -3668,6 +3669,7 @@ func (pkg/durable.ClaimRequest).WithLabels(labels map[string]string) pkg/durable
 func (pkg/durable.Operation).Step(name string) (pkg/durable.StepRecord, bool)
 func (pkg/durable.Schedule).Wait() time.Duration
 func (pkg/durable.ScheduleSpec).Validate() error
+func (pkg/durable.ScheduleSpec).ValidateEnsure(by string) error
 func (pkg/durable.StartClaim).Validate() error
 func (pkg/durable.StartRequest).Labels() map[string]string
 func (pkg/durable.StartRequest).Validate() error
@@ -4295,6 +4297,7 @@ func pkg/audit.NormalizeChannel(raw string) pkg/audit.Channel
 func pkg/audit.ParseChainSetting(raw string) (pkg/audit.ChainSetting, error)
 func pkg/audit.ParseVerifyKey(raw string) (crypto/ed25519.PublicKey, error)
 func pkg/audit.RestoredChainRecord(lastSet *pkg/audit.Entry) pkg/audit.ChainRecord
+func pkg/audit.ScheduleIntervalEntry(ensured pkg/durable.EnsuredSchedule, by string) pkg/audit.Entry
 func pkg/audit.ServerFence() pkg/namespace.Fence
 func pkg/audit.SinkLeaseKey(sink string) string
 func pkg/audit.StartChanges(d *pkg/audit.Digest) []pkg/audit.Change
@@ -4448,6 +4451,7 @@ func pkg/drift.Resolve(unit *pkg/drift.Policy, collection *pkg/drift.Policy, ns 
 func pkg/drift.Statuses() []pkg/drift.Status
 func pkg/drift/drifttest.JobWindow() pkg/drift/drifttest.Window
 func pkg/drift/drifttest.Run(t *testing.T, newHarness pkg/drift/drifttest.Factory)
+func pkg/durable.Ensure(ctx context.Context, store pkg/durable.ScheduleStore, spec pkg/durable.ScheduleSpec, by string, log *log/slog.Logger) error
 func pkg/durable.ErrorClass(err error) string
 func pkg/durable.NewRunner(cfg pkg/durable.RunnerConfig) (*pkg/durable.Runner, error)
 func pkg/durable.NewScheduler(cfg pkg/durable.SchedulerConfig) (*pkg/durable.Scheduler, error)
@@ -6147,6 +6151,7 @@ type pkg/durable.Backoff struct{Base time.Duration; Max time.Duration}
 type pkg/durable.Beat struct{Owner string; At time.Time; Lease time.Duration; Now time.Time}
 type pkg/durable.Claim struct{Operation pkg/durable.ID; Owner string; Token int64; ExpiresAt time.Time}
 type pkg/durable.ClaimRequest struct{Owner string; Kinds []pkg/durable.Kind; MaxVersions map[pkg/durable.Kind]int; Lease time.Duration; TakeCanceled bool}
+type pkg/durable.EnsuredSchedule struct{Schedule pkg/durable.Schedule; Replaced time.Duration}
 type pkg/durable.Failure struct{Message string; Final bool; RetryAfter time.Duration}
 type pkg/durable.Filter struct{Kind pkg/durable.Kind; States []pkg/durable.State; Limit int}
 type pkg/durable.HeartbeatStore interface{Beat(ctx context.Context, owner string, lease time.Duration) error; LastBeat(ctx context.Context) (pkg/durable.Beat, error)}
@@ -6158,9 +6163,9 @@ type pkg/durable.Runner struct{}
 type pkg/durable.RunnerConfig struct{Store pkg/durable.Store; Owner string; Kinds []pkg/durable.KindSpec; Lease time.Duration; RenewEvery time.Duration; PollEvery time.Duration; MaxAttempts int; ExpiryLimit int; DeadlineReleaseLimit int; Backoff pkg/durable.Backoff; ClaimBackoff pkg/durable.Backoff; WriteTimeout time.Duration; Deferred func(err error) bool; StopOnRenewalError bool; Logger *log/slog.Logger; Rand func() float64}
 type pkg/durable.Schedule struct{Name string; Interval time.Duration; NextRunAt time.Time; LastClaimedAt time.Time; Now time.Time}
 type pkg/durable.ScheduleSpec struct{Name string; Kind pkg/durable.Kind; Version int; Interval time.Duration; Input []byte}
-type pkg/durable.ScheduleStore interface{ClaimTick(ctx context.Context, spec pkg/durable.ScheduleSpec) (pkg/durable.Tick, error); EnsureSchedule(ctx context.Context, spec pkg/durable.ScheduleSpec) (pkg/durable.Schedule, error); GetSchedule(ctx context.Context, name string) (pkg/durable.Schedule, error)}
+type pkg/durable.ScheduleStore interface{ClaimTick(ctx context.Context, spec pkg/durable.ScheduleSpec) (pkg/durable.Tick, error); EnsureSchedule(ctx context.Context, spec pkg/durable.ScheduleSpec, by string) (pkg/durable.EnsuredSchedule, error); GetSchedule(ctx context.Context, name string) (pkg/durable.Schedule, error)}
 type pkg/durable.Scheduler struct{}
-type pkg/durable.SchedulerConfig struct{Store pkg/durable.ScheduleStore; Schedules []pkg/durable.ScheduleSpec; MaxFirstDelay time.Duration; ErrorBackoff pkg/durable.Backoff; Logger *log/slog.Logger; Rand func() float64}
+type pkg/durable.SchedulerConfig struct{Store pkg/durable.ScheduleStore; Schedules []pkg/durable.ScheduleSpec; Owner string; MaxFirstDelay time.Duration; ErrorBackoff pkg/durable.Backoff; Logger *log/slog.Logger; Rand func() float64}
 type pkg/durable.StartClaim struct{Owner string; Lease time.Duration}
 type pkg/durable.StartRequest struct{Key string; Kind pkg/durable.Kind; Version int; Input []byte}
 type pkg/durable.StartSource interface{SubscribeStarts(kinds []pkg/durable.Kind) (<-chan struct{}, func())}
@@ -6181,7 +6186,7 @@ type pkg/durable/durabletest.HeartbeatHarness struct{Open func(t *testing.T, ske
 type pkg/durable/durabletest.Hooks struct{Before func() error; After func() error}
 type pkg/durable/durabletest.Mem struct{}
 type pkg/durable/durabletest.ScheduleFactory func(t *testing.T) pkg/durable/durabletest.ScheduleHarness
-type pkg/durable/durabletest.ScheduleHarness struct{Open func(t *testing.T, skew time.Duration) pkg/durable/durabletest.ScheduledStore}
+type pkg/durable/durabletest.ScheduleHarness struct{Open func(t *testing.T, skew time.Duration) pkg/durable/durabletest.ScheduledStore; ServerEntries func(t *testing.T) []pkg/audit.Entry}
 type pkg/durable/durabletest.ScheduledStore interface{pkg/durable.Store; pkg/durable.ScheduleStore}
 type pkg/dustpan.AccessStorePorts interface{pkg/inventory.Reader; pkg/ipallow.Store; pkg/dustpan.auditStorePorts; pkg/dustpan.principalStorePorts; pkg/accesstoken.Store; pkg/dustpan.hostRecoveryStorePorts; pkg/tempadmin.Store}
 type pkg/dustpan.ApprovalDirectories struct{Groups pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver}
