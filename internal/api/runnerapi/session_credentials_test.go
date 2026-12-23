@@ -383,6 +383,7 @@ func planFixture(in credentialsJob) job.Job {
 	pool, unit, timeout, starterID := in.pool, in.unit, in.timeout, in.starterID
 
 	return job.Job{
+		Intent: nil, Cleanup: nil,
 		ID:          job.ID(ident.NewID(job.IDPrefix)),
 		NamespaceID: "",
 		Spec: job.Spec{

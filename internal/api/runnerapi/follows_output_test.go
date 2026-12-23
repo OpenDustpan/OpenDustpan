@@ -32,7 +32,7 @@ import (
 type outputStore interface {
 	dustpan.StorePorts
 	inventory.Reader
-	dustpan.OutputSharingSettingsStore
+	dustpan.OutputSharingStore
 }
 
 func (s *followsSession) outputServer(t *testing.T, st outputStore) http.Handler {
@@ -148,6 +148,7 @@ func (s *followsSession) shareOutputs(t *testing.T, p *followsPlan, rules output
 	rule := outputshare.Rule{
 		CreatedAt: followsNow(), ID: "osr-aaaaaaaaaaaaaaaaaaaa", CreatedBy: p.row.LastSaverID, Producer: source,
 		Consumer: outputshare.Consumer{Kind: outputshare.ConsumerUnit, Namespace: "acme", ID: p.row.Unit.ID},
+		Shares:   outputshare.AllPlain(), Version: 1,
 	}
 	entry = storetest.ServerChange(followsNow(), "unit:acme/"+source.UnitID())
 	entry.Namespace, entry.Action, entry.FenceVersion = "acme", string(
@@ -239,10 +240,7 @@ func TestFollowsOutputProof(t *testing.T) {
 			if !ok {
 				t.Fatal("missing output stores")
 			}
-			rules, ok := st.OutputSharingSettings().(outputshare.Store)
-			if !ok {
-				t.Fatal("missing sharing rules")
-			}
+			rules := st.OutputSharing()
 			s.shareOutputs(t, p, rules)
 			fixture := outputFixture{
 				followsSession: s,

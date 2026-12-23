@@ -78,10 +78,21 @@ revoked.
 ### Runners
 
 An entry of the runner list has the fields `id`, `pool`, `name`, `kind`,
-`isolation`, `labels`, `release`, `status`, `draining`, `keyIdentifier`, `keyExpires`,
+`isolation`, `network`, `labels`, `release`, `status`, `draining`, `keyIdentifier`, `keyExpires`,
 `lastSeenAt` and `joinedAt`. The status is `online`, `offline`, `draining` or
 `must-rejoin`. A runner with the status `must-rejoin` also has
 `rejoinCommand`, with the URL, the pool and the name filled in.
+
+The field `network` names the network that a step uses. The server gets it
+from the isolation. The runner names its isolation at the join, and the server
+cannot prove it. The values are:
+
+- `host`: the network of the machine, for the isolation `process`. A step can
+  reach the services on localhost, the local network, and the metadata service
+  of a cloud machine.
+- `separate`: a network of the sandbox or the pod, for `kubernetes`,
+  `firecracker` and `gvisor`. This is not an egress limit. A step can also reach
+  the local network and the metadata service, unless a firewall stops it.
 
 A draining runner claims no new work. A retired runner authenticates nothing.
 The retire ends its claims in the same transaction, and the next claim of each
@@ -116,6 +127,68 @@ be read, produces a denial with the action `runner.body.refused`, the subject
 `unverified-caller` and the reason `body-too-large` or `body-unreadable`. For
 plan commit, finish and credentials, the session check records the same
 refusal with the reason `body`.
+
+A request on one of these paths, or on `/claims/{operation}/...`, that the
+server refuses for its release or for the proof of the runner key also writes
+one denial entry in the installation scope. The action is
+`runner.request.refused`, and the reason is one of these codes:
+
+| Reason | What the server refused | Subject of the entry |
+| --- | --- | --- |
+| `release` | no header `Dustpan-Release`, a release that does not parse, or a release outside the skew | `unverified-caller` |
+| `proof-header` | the header `Dustpan-Proof` is missing or does not parse | `unverified-caller` |
+| `runner-unknown` | no runner has the ID of the proof | `unverified-caller` |
+| `proof-key` | the signature or the time of the proof | `unverified-caller` |
+| `runner-retired` | the runner is retired | the runner ID |
+| `key-expired` | the runner key is older than 30 days | the runner ID |
+| `nonce-replay` | the server saw the nonce before | the runner ID |
+| `runner-store` | the server could not read the runner or keep the nonce | `unverified-caller`, or the runner ID after the proof verified |
+
+A join that the server refuses after the release check and the decode of the
+body writes one entry with the action `runner.join.refused`. The subject is the
+ID of the join token when the server knows the token, so you can revoke it, and
+`unverified-runner` if not. The reason is one of these codes:
+
+| Reason | What the server refused |
+| --- | --- |
+| `join-request` | a field of the join is not valid |
+| `token-unknown` | the server does not know the token, or its pool is gone |
+| `token-used`, `token-expired` | the token |
+| `pool-mismatch` | the token is for another pool |
+| `challenge` | the signature does not match the key |
+| `runner-online` | a runner with this name is online |
+| `limit` | the pool has no room for another runner |
+| `namespace-not-home` | another installation holds the namespace |
+| `join-store` | the server could not read or write the join |
+
+A join with a refused release writes `runner.request.refused`, and a join with a
+body that does not decode writes `runner.join.refused` with the reason
+`invalid-body`.
+
+For one client, the refused joins with the same reason share one entry in a
+window. The entry names the token of the first of them, and the count of the next
+entry can include joins with other tokens.
+
+A runner whose proof verified can also get these entries, with the runner ID as
+the subject:
+
+| Action | Reason | What the server refused |
+| --- | --- | --- |
+| `runner.rotate.refused` | `new-key` | the new key is not valid |
+| `runner.rotate.refused` | `new-key-proof` | the signature of the new key |
+| `runner.claim.renew.refused` | `wrong-runner` | another runner holds the claim |
+| `runner.claim.release.refused` | `wrong-runner` | another runner holds the claim |
+
+The reason `wrong-runner` is not always an attack. A runner that lost its network
+can send its renewal after its lease passed. If another runner took the operation
+before that, the server writes this entry.
+
+These entries never hold a runner ID that no proof verified, a join token, a
+proof or the text of an error. The server limits the entries as for the session
+exchange below. For one client, `runner-unknown` and `proof-key` share one entry
+in a window, so that the time of the answer does not tell whether a runner ID
+exists. The answer to the runner does not depend on the entry. A client that
+closes its request during a read of the store writes no entry.
 
 | Method and path | Body | Answer |
 | --- | --- | --- |
@@ -195,6 +268,20 @@ the new key over the join challenge authenticate it. A join with the name of a
 runner that is online fails with 409. A key older than 30 days gets
 `key-expired`, and the runner must join again with a new join token.
 
+A runner replaces its key before that. After 25 days the heartbeat answer has
+`rotateKey`, and the runner sends a new key to `/rotate`. The runner loop in
+`pkg/runner/client` does this when the program gives it a key store:
+
+1. It stores the new key beside the old one, and only then sends it. If the
+   store fails, it sends nothing and tries again after a later heartbeat.
+2. It repeats the rotation with the same new key when it gets no answer. The
+   server takes the repeat from the old key for 5 minutes.
+3. It gives up the old key only after a heartbeat with the new key succeeds.
+
+After a restart in the middle of a rotation, the program gives both keys to the
+loop. The loop continues with the key that the server holds. Without a key
+store, the loop writes a warning, and the runner must join again after 30 days.
+
 A poll takes the work from the pool of the runner. A runner never names the
 kinds. The poll has the highest assignment version that the launcher of the
 runner reads, and the server never claims a phase or sweep above that version.
@@ -203,7 +290,8 @@ A poll checks for work at once. When a job phase or a cloud sweep for the
 pool starts on the same server instance, the poll checks again after the
 transaction commits. It also checks every 5 seconds for work from other
 instances or a missed signal. With no work, the poll returns 204 at the end
-of the requested wait (at most 50 seconds). A draining runner waits without
+of the requested wait (at most 50 seconds), or at once when the server shuts
+down. A draining runner waits without
 a claim. If an administrator retires the runner, the wait ends at the
 next check.
 

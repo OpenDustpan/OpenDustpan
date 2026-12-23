@@ -1144,6 +1144,10 @@ _Avoid_: Source (that is the backend of a unit before an import), repository (al
 The plan that one plan phase of a job keeps, with an ID that has the prefix `pln-` (ADR 102). It has two parts. `plan-display` is the readable JSON plan that the console shows. `plan-apply` is the plan that the apply phase reads, for example an OpenTofu plan file. Only the runner of the apply phase of the same job reads `plan-apply`, and no person can download it. Each part is one blob with a kind, a size, the SHA-256 of the plaintext and a flag `secret`. The plan records the one state version that it read. It does not change after `PutPlan`. Its own item key seals it, and the server keeps it 400 days from its creation by default (ADR 152). A gate can bind approvals to it. A stale plan never applies: the job goes back to its plan phase. A `pulumi preview` from a workstation is not a stored plan (ADR 152 decision 12).
 _Avoid_: Plan file (that is the `plan-apply` part for OpenTofu), preview, saved plan
 
+**Plan summary**:
+The readable form of one stored plan, in the same words for each tool (`plansummary.UnitSummary`). It lists each resource change with its kind and the values that change, and never the plan document of the tool. A `plansummary.PlanReader` makes it and masks each value that the tool marks as sensitive, and each value that it cannot classify. A `plansummary.PlanRevealer` makes the same summary with the values unmasked.
+_Avoid_: Plan (alone), diff, raw plan
+
 **Plan reserve**:
 The first of the two writes that store a plan (`job.RecordStore.ReservePlan`). In one transaction it records the plan row and the record of its item key. The plan has no part and nobody can read it. The parts seal after the reserve, because the sealer reads the committed record of the key. The second write, `PutPlan`, adds the parts. A plan reserve that nobody fills stays as a row with no part, and the retention sweep deletes it.
 _Avoid_: Draft plan, pending plan

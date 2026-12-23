@@ -1,0 +1,176 @@
+{
+  "planBinding": {
+    "plan": "pln-1",
+    "displaySha256": "ab",
+    "applySha256": "",
+    "stateVersion": "sv-1"
+  },
+  "tool": "Pulumi",
+  "revealed": false,
+  "createdAt": "2026-10-20T09:00:00Z",
+  "expiresAt": "2026-10-20T10:00:00Z",
+  "counts": {
+    "create": 1,
+    "update": 1,
+    "replace": 1,
+    "delete": 1,
+    "read": 0,
+    "forget": 0,
+    "move": 1,
+    "import": 1,
+    "unknown": 0
+  },
+  "needsAttention": 4,
+  "unknownValues": 1,
+  "notListed": {},
+  "changes": [
+    {
+      "address": "urn:pulumi:dev::summary::random:index/randomPet:RandomPet::replaced",
+      "type": "random:index/randomPet:RandomPet",
+      "kind": "replace",
+      "importing": false,
+      "needsAttention": true,
+      "values": [
+        {
+          "path": "/inputs/keepers/size",
+          "before": {
+            "state": "value",
+            "value": "small"
+          },
+          "after": {
+            "state": "value",
+            "value": "large"
+          }
+        }
+      ],
+      "unknownValues": 0,
+      "valuesOmitted": 0
+    },
+    {
+      "address": "urn:pulumi:dev::summary::random:index/randomPet:RandomPet::new",
+      "type": "random:index/randomPet:RandomPet",
+      "kind": "move",
+      "movedFrom": "urn:pulumi:dev::summary::random:index/randomPet:RandomPet::old",
+      "importing": false,
+      "needsAttention": true,
+      "values": [],
+      "unknownValues": 0,
+      "valuesOmitted": 0
+    },
+    {
+      "address": "urn:pulumi:dev::summary::random:index/randomString:RandomString::imported",
+      "type": "random:index/randomString:RandomString",
+      "kind": "import",
+      "importing": true,
+      "needsAttention": true,
+      "values": [
+        {
+          "path": "/importID",
+          "before": {
+            "state": "absent"
+          },
+          "after": {
+            "state": "value",
+            "value": "abcd"
+          }
+        },
+        {
+          "path": "/inputs/length",
+          "before": {
+            "state": "absent"
+          },
+          "after": {
+            "state": "value",
+            "value": 4
+          }
+        }
+      ],
+      "unknownValues": 0,
+      "valuesOmitted": 0
+    },
+    {
+      "address": "urn:pulumi:dev::summary::random:index/randomPet:RandomPet::gone",
+      "type": "random:index/randomPet:RandomPet",
+      "kind": "delete",
+      "importing": false,
+      "needsAttention": true,
+      "values": [
+        {
+          "path": "/inputs/length",
+          "before": {
+            "state": "value",
+            "value": 3
+          },
+          "after": {
+            "state": "absent"
+          }
+        }
+      ],
+      "unknownValues": 0,
+      "valuesOmitted": 0
+    },
+    {
+      "address": "urn:pulumi:dev::summary::command:local:Command::updated",
+      "type": "command:local:Command",
+      "kind": "update",
+      "importing": false,
+      "needsAttention": false,
+      "values": [
+        {
+          "path": "/inputs/environment/PASSWORD",
+          "before": {
+            "state": "masked",
+            "reason": "not-stored"
+          },
+          "after": {
+            "state": "masked",
+            "reason": "not-stored"
+          }
+        },
+        {
+          "path": "/inputs/environment/SIZE",
+          "before": {
+            "state": "value",
+            "value": "small"
+          },
+          "after": {
+            "state": "value",
+            "value": "large"
+          }
+        }
+      ],
+      "unknownValues": 0,
+      "valuesOmitted": 0
+    },
+    {
+      "address": "urn:pulumi:dev::summary::random:index/randomPet:RandomPet::created",
+      "type": "random:index/randomPet:RandomPet",
+      "kind": "create",
+      "importing": false,
+      "needsAttention": false,
+      "values": [
+        {
+          "path": "/inputs/prefix",
+          "before": {
+            "state": "absent"
+          },
+          "after": {
+            "state": "unknown"
+          }
+        },
+        {
+          "path": "/inputs/length",
+          "before": {
+            "state": "absent"
+          },
+          "after": {
+            "state": "value",
+            "value": 2
+          }
+        }
+      ],
+      "unknownValues": 1,
+      "valuesOmitted": 0
+    }
+  ]
+}

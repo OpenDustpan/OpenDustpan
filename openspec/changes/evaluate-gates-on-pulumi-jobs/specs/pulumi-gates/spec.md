@@ -33,7 +33,19 @@ For a job or a change order whose plan is stored, the gate service SHALL evaluat
 - **THEN** the service refuses the change, because one requirement name cannot stand for two rules
 
 #### Scenario: Engine down in enforce mode refuses
-- **WHEN** the policy engine does not answer and a gate in enforce mode exists
+- **WHEN** the policy engine does not answer and a gate in enforce mode with `onError: fail` exists
+- **THEN** the service refuses the change with the code for an unavailable engine
+
+#### Scenario: Engine down with onError skip goes on
+- **WHEN** the policy engine does not answer and each gate in enforce mode has `onError: skip`
+- **THEN** the service allows the change, and the record shows each of these gates with `error` and `skipped`
+
+#### Scenario: No answer about one gate or one unit hides no other answer
+- **WHEN** the engine gives no answer about one unit or about the check of one gate, and an enforced deny gate with `onError: skip` matches for another unit or beside that gate
+- **THEN** the service refuses the change with the deny, and the record shows the error only where the engine gave no answer
+
+#### Scenario: Other engine error never skips
+- **WHEN** the engine gives an error other than no answer, for example for a schema that it cannot use, and a gate in enforce mode has `onError: skip`
 - **THEN** the service refuses the change with the code for an unavailable engine
 
 #### Scenario: Lost record refuses
@@ -50,7 +62,11 @@ For a job or a change order whose plan is stored, the gate service SHALL evaluat
 
 #### Scenario: Facts that cannot be built
 - **WHEN** the facts of a unit cannot be built, so no gate decides
-- **THEN** the service returns an error that names no record and hides the cause of a producer, and the caller refuses the change and writes the refusal to the audit log
+- **THEN** the service returns a refusal that names a decision record, and the record has the result error, each unit with a cause of a fixed list, no gate and no fact document
+
+#### Scenario: Facts that cannot be built and no record
+- **WHEN** the facts of a unit cannot be built, and the store does not take the decision record
+- **THEN** the service returns an error that names no record, and the caller refuses the change and writes the refusal to the audit log
 
 #### Scenario: Change that no caller may build
 - **WHEN** a caller gives a unit of another namespace, an unknown operation, no subject, a break-glass or path sets of its own

@@ -23,6 +23,9 @@ func schemaOf(point DecisionPoint) SchemaVersion {
 // awaiting-approval and the requirements, and the caller puts the change into
 // the approval wait. The requirements are those of the approval rules that
 // the gates name. The caller adds those of the approval defaults.
+//
+// When the facts of a unit cannot be made, no gate decides, and the refusal
+// names a record with the result error and the cause.
 func (s *Service) evaluatePlanned(ctx context.Context, c Change, policy ApproverPolicy) (Decision, error) {
 	if err := checkPlannedChange(c); err != nil {
 		return Decision{}, err
@@ -30,7 +33,7 @@ func (s *Service) evaluatePlanned(ctx context.Context, c Change, policy Approver
 
 	run, err := s.newPlannedRun(ctx, c, policy)
 	if err != nil {
-		return Decision{}, err
+		return Decision{}, s.refuseWithoutFacts(ctx, c, err)
 	}
 
 	rec := run.record()
@@ -140,11 +143,15 @@ func (s *Service) newPlannedRun(ctx context.Context, c Change, policy ApproverPo
 
 	cfg, err := s.snapshot(ctx, scopes)
 	if err != nil {
-		return nil, fmt.Errorf("%w: gate configuration: %w", ErrUnavailable, err)
+		return nil, &factsError{
+			unit: eachUnit, cause: CauseGatesUnread,
+			err: fmt.Errorf("%w: gate configuration: %w", ErrUnavailable, err),
+		}
 	}
 
 	run := &gateRun{
-		svc: s, change: c, units: units, cfg: cfg, invalid: nil, answers: nil, engineErr: nil,
+		svc: s, change: c, units: units, cfg: cfg, invalid: nil,
+		engine:   engineRun{gateErrs: nil, unitErrs: nil, answers: nil, fault: nil},
 		gates:    slices.DeleteFunc(slices.Clone(cfg.Gates), func(g Gate) bool { return g.DecisionPoint != c.Point }),
 		requires: nil, ruleScopes: nil, warnings: nil, result: ResultAllow, refusal: nil, policy: policy,
 		onlyErrors: false,
@@ -159,10 +166,7 @@ func (s *Service) newPlannedRun(ctx context.Context, c Change, policy ApproverPo
 		run.warnings = append(run.warnings, warnings...)
 	}
 
-	run.invalid, run.engineErr = s.recheck(ctx, run.gates, run.schemaOfGate)
-	if run.engineErr == nil {
-		run.answers, run.engineErr = run.askEachUnit(ctx)
-	}
+	run.ask(ctx, run.schemaOfGate)
 
 	return run, nil
 }
@@ -179,19 +183,19 @@ func (s *Service) plannedUnits(ctx context.Context, c Change) ([]unitEval, []Sco
 
 		coll, err := s.collectionOf(ctx, u)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, &factsError{unit: i, cause: unitCause(err), err: err}
 		}
 
 		chain, err := UnitChain(u, coll)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, &factsError{unit: i, cause: CauseOther, err: err}
 		}
 
 		// A unit that the source does not know fails closed: the gates never
 		// see it as a unit with no collection and no labels.
 		known, err := s.labelsOfKnown(ctx, u)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, &factsError{unit: i, cause: unitCause(err), err: err}
 		}
 
 		for _, sc := range chain {
@@ -220,7 +224,7 @@ func (s *Service) plannedFacts(
 ) ([]string, error) {
 	held, err := pathSetsOf(sets, u.scopes)
 	if err != nil {
-		return nil, fmt.Errorf("path sets of %s: %w", u.unit, err)
+		return nil, &factsError{unit: i, cause: CausePathSets, err: fmt.Errorf("path sets of %s: %w", u.unit, err)}
 	}
 
 	u.pathSets = held
@@ -252,7 +256,9 @@ func (s *Service) plannedFacts(
 
 	doc, err := fitDocument(f)
 	if err != nil {
-		return nil, fmt.Errorf("fact document of %s: %w", u.unit, err)
+		return nil, &factsError{
+			unit: i, cause: documentCause(err), err: fmt.Errorf("fact document of %s: %w", u.unit, err),
+		}
 	}
 
 	u.doc = doc
@@ -308,7 +314,10 @@ func (s *Service) produceGroup(ctx context.Context, c Change, i int, g Group, f 
 	at := slices.IndexFunc(s.producers, func(p Producer) bool { return p != nil && p.Group() == g })
 	if at < 0 {
 		if !g.HasAvailable() && g != GroupExternalChecks {
-			return "", fmt.Errorf("%w: this server has no producer of the facts %s", ErrUnavailable, g)
+			return "", &factsError{
+				unit: i, cause: CauseNoProducer,
+				err: fmt.Errorf("%w: this server has no producer of the facts %s", ErrUnavailable, g),
+			}
 		}
 
 		return "", nil
@@ -336,7 +345,10 @@ func (s *Service) produceGroup(ctx context.Context, c Change, i int, g Group, f 
 		slog.String("error", cleanText(err.Error())))
 
 	if !g.HasAvailable() {
-		return "", fmt.Errorf("%w: the producer of the facts %s failed", ErrUnavailable, g)
+		return "", &factsError{
+			unit: i, cause: CauseProducerFailed,
+			err: fmt.Errorf("%w: the producer of the facts %s failed", ErrUnavailable, g),
+		}
 	}
 
 	return fmt.Sprintf("%s.* facts of %s are not available: the producer failed", g, c.Units[i]), nil
@@ -491,31 +503,6 @@ func (r *gateRun) schemaOfGate(g *Gate) Schema {
 	}
 
 	return schemaOfPathSets(r.change.Point, nil)
-}
-
-// askEachUnit asks the engine once for each unit, with the gates and the path
-// sets of that unit. Two units can hold different path sets, and one policy
-// set has one schema.
-func (r *gateRun) askEachUnit(ctx context.Context) ([]Answer, error) {
-	answers := make([]Answer, 0, len(r.units))
-
-	for i := range r.units {
-		u := &r.units[i]
-		gates := slices.DeleteFunc(slices.Clone(r.gates), func(g Gate) bool {
-			return !slices.Contains(u.scopes, g.Scope)
-		})
-
-		got, err := r.svc.askEngine(
-			ctx, r.change, schemaOfPathSets(r.change.Point, u.pathSets), r.units[i:i+1], gates,
-		)
-		if err != nil {
-			return nil, err
-		}
-
-		answers = append(answers, got...)
-	}
-
-	return answers, nil
 }
 
 // factSet is a set of strings that fitDocument can empty.

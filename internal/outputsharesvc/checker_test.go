@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -339,7 +341,7 @@ func TestCheckerDecisions(t *testing.T) {
 
 			if tt.wantCheck == "" {
 				wantAllowedRead(t, rig, dec, err, outputshare.Decision{
-					Kind: outputshare.ReadByPrincipal, Rule: "", Secrets: tt.wantSecrets,
+					Kind: outputshare.ReadByPrincipal, Rules: nil, Secrets: tt.wantSecrets,
 				})
 
 				return
@@ -347,7 +349,7 @@ func TestCheckerDecisions(t *testing.T) {
 
 			wantDenial(t, err, tt.wantCheck, tt.wantErr)
 
-			if dec != (outputshare.Decision{Kind: "", Rule: "", Secrets: false}) {
+			if !reflect.DeepEqual(dec, outputshare.Decision{Kind: "", Rules: nil, Secrets: false}) {
 				t.Errorf("a denial returned the decision %+v, want the zero decision", dec)
 			}
 		})
@@ -362,7 +364,7 @@ func wantAllowedRead(t *testing.T, rig *checkerRig, dec outputshare.Decision, er
 		t.Fatalf("CheckRead = %v, want an allowed read", err)
 	}
 
-	if dec != want {
+	if !reflect.DeepEqual(dec, want) {
 		t.Errorf("Decision = %+v, want %+v", dec, want)
 	}
 
@@ -626,7 +628,8 @@ func TestCheckerReadsStoredRules(t *testing.T) {
 	t.Parallel()
 	f := newJobReadFixture(t)
 	dec, err := f.checker.CheckRead(t.Context(), f.request)
-	if err != nil || dec.Kind != outputshare.ReadByJob || dec.Rule != "rule-1" || len(f.audit.entries) != 1 ||
+	if err != nil || dec.Kind != outputshare.ReadByJob || !slices.Equal(dec.Rules, []outputshare.ID{"rule-1"}) ||
+		len(f.audit.entries) != 1 ||
 		f.audit.entries[0].Outcome != audit.OutcomeSuccess {
 		t.Fatalf("job read = %+v, %v, entries = %v", dec, err, f.audit.entries)
 	}
