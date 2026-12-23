@@ -246,6 +246,11 @@ func TestAManualLockGivesOneNotificationForItsObject(t *testing.T) {
 			object: "dev/payments", objectID: "",
 		},
 		{
+			name:   "collection with a space",
+			lock:   manual(manuallock.KindCollection, "dev/Core Team", since),
+			object: "dev/Core Team", objectID: "",
+		},
+		{
 			name:   "namespace",
 			lock:   manual(manuallock.KindNamespace, "dev", since),
 			object: "dev", objectID: "ns-1",

@@ -26,7 +26,13 @@ func TestGrantRoutesRefuseAnInvalidCollectionName(t *testing.T) {
 			f.handler.ServeHTTP(rec, req)
 
 			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "request.invalid-object") {
-				t.Errorf("%s %q = %d %s, want 400 with request.invalid-object", method, name, rec.Code, rec.Body.String())
+				t.Errorf(
+					"%s %q = %d %s, want 400 with request.invalid-object",
+					method,
+					name,
+					rec.Code,
+					rec.Body.String(),
+				)
 			}
 		}
 	}
