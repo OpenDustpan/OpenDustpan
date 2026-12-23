@@ -35,8 +35,8 @@ const codeAtTop = "the code at the top"
 
 // codePack returns a pack with one commit and the ID of the commit. The commit has a
 // file main.tf at its top, in infra and in infra/net, each with other content: infra
-// has content. The link live leads to infra, and mod is a submodule. With no content, the
-// commit has no files.
+// has content. The link live leads to infra, the link nowhere to a file that does
+// not exist, and mod is a submodule. With no content, the commit has no files.
 func codePack(tb testing.TB, content string) (string, []byte) {
 	tb.Helper()
 
@@ -85,7 +85,8 @@ func codePack(tb testing.TB, content string) (string, []byte) {
 	root := entry("40000", "infra", infra) +
 		entry("120000", "live", add(gitpack.Blob, "infra")) +
 		entry("100644", "main.tf", add(gitpack.Blob, codeAtTop)) +
-		entry("160000", "mod", sum("a commit of another repository"))
+		entry("160000", "mod", sum("a commit of another repository")) +
+		entry("120000", "nowhere", add(gitpack.Blob, "missing"))
 
 	if content == "" {
 		root = ""
@@ -126,17 +127,44 @@ func newCodeServer(tb testing.TB) *codeServer {
 	tb.Helper()
 
 	show := step("show", "cat", "main.tf")
-	commit, pack := codePack(tb, "the code of the job")
 	f := newFake(show)
+	giveCode(tb, f)
+
+	return &codeServer{
+		fakeServer: f, commit: f.assignment.Source.Commit, pack: f.code, hash: sum(string(f.code)), answers: nil,
+		during: nil, mu: sync.Mutex{}, calls: 0,
+	}
+}
+
+// giveCode gives the job of f the commit of codePack, with a code location in infra.
+func giveCode(tb testing.TB, f *fakeServer) {
+	tb.Helper()
+
+	commit, pack := codePack(tb, "the code of the job")
+	f.code = pack
 	f.assignment.Source = &protocol.Source{
 		Commit: commit, ObjectFormat: "sha256", PackSHA256: sum(string(pack)), PackSize: int64(len(pack)),
 		Directory: "infra", Submodules: nil, LargeFiles: nil,
 	}
+}
 
-	return &codeServer{
-		fakeServer: f, commit: commit, pack: pack, hash: sum(string(pack)), answers: nil, during: nil,
-		mu: sync.Mutex{}, calls: 0,
+// Download implements session.Downloader: it streams the code of the job.
+func (f *fakeServer) Download(
+	_ context.Context, _ *session.Request, w io.Writer, limit int64,
+) (*session.Download, error) {
+	written, err := io.Copy(w, io.LimitReader(bytes.NewReader(f.code), limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("write: %w", err)
 	}
+
+	head := map[string]string{
+		protocol.HeaderCommit: f.assignment.Source.Commit, protocol.HeaderPackSHA256: sum(string(f.code)),
+	}
+
+	return &session.Download{
+		Response: session.Response{Status: 200, Body: nil, RetryAfter: 0},
+		Header:   func(name string) string { return head[name] }, Written: written,
+	}, nil
 }
 
 // Download implements session.Downloader.
@@ -598,6 +626,7 @@ func TestSourceNeedsADownloader(t *testing.T) {
 
 	c := newCodeServer(t)
 	rc := config(t, c.fakeServer)
+	rc.Client.Transport = struct{ session.Transport }{c.fakeServer}
 
 	wantExit(t, rc, launcher.ExitSource)
 	checkNoSource(t, c, rc)
@@ -685,6 +714,45 @@ func TestSourceStops(t *testing.T) {
 
 			if c.finish == nil || !strings.Contains(c.finish.Message, tc.reason) {
 				t.Errorf("finish = %+v, want %q", c.finish, tc.reason)
+			}
+		})
+	}
+}
+
+// TestALostClaimDuringTheDownloadReadsNoPlan proves that an apply phase whose claim ends
+// while its code is on the way reads no plan, starts no step and reports nothing.
+func TestALostClaimDuringTheDownloadReadsNoPlan(t *testing.T) {
+	t.Parallel()
+
+	for name, user := range eachUser() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c := newCodeServer(t)
+			givePlan(c.fakeServer)
+
+			started := make(chan struct{})
+			c.during = func(ctx context.Context) error {
+				close(started)
+
+				return untilEnd(ctx)
+			}
+			c.renew = func(int) *session.Response {
+				select {
+				case <-started:
+					return refusal(409, protocol.ErrorClaimLost)
+				default:
+					return nil
+				}
+			}
+
+			rc := sourceRun(t, c, user)
+			run.SetSourceLimit(rc.Config, 20*time.Second)
+			wantExit(t, rc, launcher.ExitClaimLost)
+			checkNoSource(t, c, rc)
+
+			if c.streams != 0 || c.finish != nil {
+				t.Errorf("the launcher read %d plans and sent finish = %+v, want none", c.streams, c.finish)
 			}
 		})
 	}

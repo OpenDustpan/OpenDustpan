@@ -1,121 +1,105 @@
 ## ADDED Requirements
 
-### Requirement: Proxy-only credential injection
+### Requirement: A record before the request leaves
 
-When a proxied request matches a rule with a bound credential, the server SHALL add the credential at the job proxy without placing the credential value in the assignment.
+Before the job proxy connects to the host of an allowed request, the job proxy SHALL put the record of the request in its buffer. It SHALL complete the record when the request ends. It SHALL refuse a request with 503 when the buffer has no room for that record and its end.
 
-#### Scenario: Job without credential value
-- **WHEN** a job request matches a rule with a bound credential
-- **THEN** the request reaches the upstream host with the credential header and the job holds no credential value.
+#### Scenario: Buffer is full
+- **WHEN** the server takes no records and the buffer of the job proxy is full
+- **THEN** the next request gets 503 and the job proxy opens no connection to the host
 
-### Requirement: Sealed credential fail closed
+#### Scenario: Request is open at the end of the phase
+- **WHEN** a phase ends while an allowed request is open
+- **THEN** the records of the phase show the request one time, with `end: "not-recorded"`
 
-If a credential reference has no valid bound sealed credential, then the server SHALL fail the request closed with no network contact.
+### Requirement: A connection to the server starts a send
 
-#### Scenario: Missing bound credential
-- **WHEN** a credential reference has no valid bound sealed credential
-- **THEN** the proxy sends no network contact and the job log names the reference.
+A CONNECT to the host of the OpenDustpan server SHALL start a send of the waiting records at once, and SHALL NOT wait for the answer of that send. The launcher SHALL open a new connection to end a phase.
 
-#### Scenario: Revoked during phase
-- **WHEN** a bound credential is revoked while a phase runs
-- **THEN** the proxy refuses the request with no network contact and writes one refused record.
+#### Scenario: Waiting records at the end of the phase
+- **WHEN** records wait and the launcher opens the connection that ends the phase
+- **THEN** the job proxy sends the records at once and does not wait for the next interval
 
-### Requirement: Redirect and header strip
+#### Scenario: Server is slow to take records
+- **WHEN** the server does not answer a batch and the buffer has room
+- **THEN** a CONNECT to the server passes with no wait
 
-When a job request carries its own credential header or meets a redirect, the server SHALL strip the job header and re-check each redirect host against the effective rule set.
+#### Scenario: Records are lost at the end
+- **WHEN** the claim ends before the server took the last records
+- **THEN** the log of the coordinator names the number of lost records
 
-#### Scenario: Forged header and redirect
-- **WHEN** a job request carries its own credential header and meets a redirect
-- **THEN** the proxy strips the header and re-checks the redirect host before it adds the credential.
+### Requirement: Only the proxy session of the claim sends records
 
-### Requirement: Response scan
+The server SHALL accept a batch of records only from a live proxy session, and SHALL store it in the proxy log of the claim of that session.
 
-When an upstream response body contains a plain credential value within the scan limit, the server SHALL redact the value before delivery to the job.
+#### Scenario: Launcher session sends records
+- **WHEN** a launcher session sends a batch to the records path
+- **THEN** the server refuses with 403 and `wrong-session-kind` and stores nothing
 
-#### Scenario: Redacted credential echo
-- **WHEN** an upstream response contains a plain credential value within the scan limit
-- **THEN** the job receives a redacted body and the record notes a scan finding.
+#### Scenario: Claim ended
+- **WHEN** a proxy session sends a batch after the end of its claim or after a takeover
+- **THEN** the server refuses with `claim-lost` and stores nothing
 
-### Requirement: Unscannable response fail closed
+#### Scenario: Batch sent again
+- **WHEN** the job proxy sends the same batch again with the same number
+- **THEN** the server answers as for the first time and counts each request one time
 
-If an upstream response exceeds 1 MiB or the proxy cannot scan the body, then the server SHALL refuse the body with no delivery to the job.
+### Requirement: Content of a record
 
-#### Scenario: Body over scan limit
-- **WHEN** an upstream response exceeds 1 MiB or the proxy cannot scan the body
-- **THEN** the proxy refuses the body with no delivery to the job and writes one refused record.
+A stored record SHALL hold only the time, the operation, the mode, the method, the host, the canonical path, the proxy rule, the decision, a fixed reason, the status and the bytes. The server SHALL refuse a batch with any other field or with a value that is not in the allowlist of its field.
 
-### Requirement: Per-request records
+#### Scenario: Query in the path
+- **WHEN** a request carries a query
+- **THEN** its record holds the path with no query
 
-When a caller with unit read grant lists the proxy records of a phase (list-records), the server SHALL return one record for each proxied request with host, path, matched rule, decision and byte counts.
+#### Scenario: Hostile field
+- **WHEN** a batch holds a record with an unknown reason, a control character or an unknown field
+- **THEN** the server refuses the whole batch with 400, and the answer names the field and not the value
 
-#### Scenario: List phase requests
-- **WHEN** a caller with unit read grant lists the proxy records of a phase
-- **THEN** the list shows host, path, rule ID, rule set revision, decision and byte counts for each request.
+### Requirement: The records are a kind of job log
 
-#### Scenario: Denied list call
-- **WHEN** a caller without unit read grant lists the proxy records of a phase
-- **THEN** the server denies the call with 403.
+The server SHALL seal the records of a phase with an item key and SHALL keep them for the retention period of job logs.
 
-### Requirement: Record content without query
+#### Scenario: Sealed at rest
+- **WHEN** a person reads the blob of a batch from the blob store
+- **THEN** it shows no host and no path
 
-When a proxied request carries a query string, the server SHALL store host plus path without the query string and without any credential value.
+#### Scenario: Retention period ended
+- **WHEN** a caller reads the records after the retention period
+- **THEN** the server answers 410, and the audit entry of the phase stays
 
-#### Scenario: Query excluded
-- **WHEN** a proxied request carries a query string
-- **THEN** the record holds host plus path with no query string and no credential value.
+### Requirement: Read the records of a phase
 
-### Requirement: Refused request record
+When a caller with `job:read` and `job:read-logs` on the unit of a job reads the proxy records of a phase, the server SHALL answer one record for each request, in the order of the requests, in pages. It SHALL NOT show the start and the end of a request as two records.
 
-When the job proxy refuses a request with no allow match, the server SHALL write one refused record and show blocked by the job proxy with host and path in the job log.
+#### Scenario: List the requests
+- **WHEN** a caller with both actions reads the records of a plan with one allowed and one refused request
+- **THEN** the answer has two records with host, path, rule, decision, reason, status and bytes, and the counts 1 and 1
 
-#### Scenario: Refused host recorded
-- **WHEN** the proxy refuses a request with no allow match
-- **THEN** the phase holds one refused record and the job log shows host and path.
+#### Scenario: Caller cannot read logs
+- **WHEN** a caller with `job:read` and without `job:read-logs` reads the records
+- **THEN** the server answers 403
 
-### Requirement: Record before send
+#### Scenario: Caller cannot read the job
+- **WHEN** a caller without `job:read` reads the records
+- **THEN** the server answers 404
 
-If the record write for a proxied request fails, then the server SHALL refuse the request with no upstream contact.
+#### Scenario: Job with no job proxy
+- **WHEN** a caller reads the records of a phase that had no job proxy
+- **THEN** the answer has `proxied: false` and no entry
 
-#### Scenario: No unrecorded send
-- **WHEN** the record write for a proxied request fails
-- **THEN** the proxy sends no request and the phase aggregates the failure.
+### Requirement: One audit entry for each phase
 
-### Requirement: Phase audit entry
+When a phase with a job proxy ends, the server SHALL write one audit entry in the same transaction, with the counts of allowed and refused requests, the digest of the proxy rules and the proxy sessions.
 
-When a phase with a job proxy finishes (finish-phase), the server SHALL write one audit entry with proxy facts and the runner session.
+#### Scenario: Phase with no request
+- **WHEN** a phase with a job proxy ends and no step sent a request
+- **THEN** the audit log holds one entry for the phase
 
-#### Scenario: Audited phase
-- **WHEN** a phase with a job proxy finishes
-- **THEN** the audit log holds one entry with proxy facts and the runner session, also for a phase with no request.
+#### Scenario: Phase that is canceled or lost
+- **WHEN** a phase with a job proxy ends with a failure, a cancel or a lost claim
+- **THEN** the audit log holds one entry for the phase
 
-### Requirement: Idempotent phase audit
-
-When the phase finish runs again with the same phase ID, the server SHALL keep one audit entry for that phase ID.
-
-#### Scenario: Retried finish
-- **WHEN** the phase finish runs again with the same phase ID
-- **THEN** the audit log still holds one entry for the phase ID.
-
-### Requirement: Plan-phase write block
-
-When a plan phase attempts a write that only an apply rule allows, the server SHALL refuse the write before network contact.
-
-#### Scenario: Blocked plan write
-- **WHEN** a plan phase attempts a write that only an apply rule allows
-- **THEN** the proxy refuses the write and the job log shows blocked by the job proxy with host and path.
-
-### Requirement: Plan write definition
-
-When a plan phase sends a request, the server SHALL decide write from the HTTP method and the effective rule set revision.
-
-#### Scenario: POST read still checked
-- **WHEN** a plan phase sends a POST against the plan-effective rule set revision
-- **THEN** the proxy applies the plan-effective rule set of that revision.
-
-### Requirement: Credential binding stable ID
-
-When a proxy rule binds a credential, the server SHALL bind the stable credential ID and not the credential name.
-
-#### Scenario: Renamed credential still binds
-- **WHEN** a bound credential is renamed
-- **THEN** the rule still resolves the same credential.
+#### Scenario: Takeover
+- **WHEN** a second claim takes the phase over and ends it
+- **THEN** the audit log holds one entry with the counts of both claims

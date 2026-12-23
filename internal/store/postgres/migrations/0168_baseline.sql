@@ -1785,7 +1785,8 @@ CREATE TABLE sign_in_providers (
     name_claim text DEFAULT ''::text NOT NULL,
     username_claim text DEFAULT ''::text NOT NULL,
     email_claim text DEFAULT ''::text NOT NULL,
-    CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text])))
+    CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text]))),
+    CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'scim-token', 'sign-in', 'system', 'token'))
 );
 
 CREATE TABLE sign_in_requests (
@@ -2070,6 +2071,9 @@ CREATE TABLE updates (
     token_id text DEFAULT ''::text NOT NULL,
     journal_records_changed boolean DEFAULT false NOT NULL,
     job_id text DEFAULT ''::text NOT NULL,
+    job_operation text DEFAULT ''::text NOT NULL,
+    job_claim bigint DEFAULT 0 NOT NULL,
+    job_fence bigint DEFAULT 0 NOT NULL,
     git_head text DEFAULT ''::text NOT NULL,
     cli_version text DEFAULT ''::text NOT NULL
 );

@@ -509,6 +509,8 @@ type fakeRunner struct {
 	pub     ed25519.PublicKey
 	priv    ed25519.PrivateKey
 	release string
+	// isolation is the isolation of the join.
+	isolation runner.Isolation
 }
 
 func (e *env) newRunner(name string) *fakeRunner {
@@ -519,7 +521,15 @@ func (e *env) newRunner(name string) *fakeRunner {
 		e.t.Fatalf("generate key: %v", err)
 	}
 
-	return &fakeRunner{e: e, id: "", name: name, pub: pub, priv: priv, release: "0.4.0"}
+	return &fakeRunner{
+		e:         e,
+		id:        "",
+		name:      name,
+		pub:       pub,
+		priv:      priv,
+		release:   "0.4.0",
+		isolation: runner.IsolationGVisor,
+	}
 }
 
 // join joins the runner to the pool with the join token and returns the
@@ -529,7 +539,7 @@ func (f *fakeRunner) join(pool, token string) (int, []byte) {
 
 	req := protocol.JoinRequest{
 		Token: token, Pool: pool, Name: f.name, Kind: string(runner.KindMachine),
-		Isolation: string(runner.IsolationGVisor), Labels: map[string]string{"zone": "a"}, PublicKey: f.pub,
+		Isolation: string(f.isolation), Labels: map[string]string{"zone": "a"}, PublicKey: f.pub,
 		Proof: ed25519.Sign(f.priv, runner.JoinChallenge(serverURL, pool, f.name, token)),
 	}
 

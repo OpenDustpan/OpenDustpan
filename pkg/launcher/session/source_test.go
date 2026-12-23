@@ -10,15 +10,15 @@ import (
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 )
 
-// streamServer is a fakeServer that sends one part of a source and then ends with err.
-type streamServer struct {
+// sourceServer is a fakeServer that sends one part of a source and then ends with err.
+type sourceServer struct {
 	*fakeServer
 
 	err error
 }
 
 // Download implements session.Downloader.
-func (s *streamServer) Download(
+func (s *sourceServer) Download(
 	_ context.Context, _ *session.Request, w io.Writer, _ int64,
 ) (*session.Download, error) {
 	if _, err := io.WriteString(w, "PACK"); err != nil {
@@ -59,7 +59,7 @@ func TestSourceWriteError(t *testing.T) {
 	} {
 		f := newFake(t, opened(t, nil))
 		c := client(f)
-		c.Transport = &streamServer{fakeServer: f, err: errReset}
+		c.Transport = &sourceServer{fakeServer: f, err: errReset}
 
 		sess, err := session.Open(t.Context(), c, handoff)
 		if err != nil {

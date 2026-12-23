@@ -165,6 +165,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		identity:        stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: childExe},
 		stepRoot:        "",
 		stepRootDir:     nil,
+		stepDirInfo:     nil,
 		stepDirPath:     "",
 		helperDenials:   nil,
 		procFS:          os.DirFS("/proc"),
@@ -387,6 +388,9 @@ type phaseRun struct {
 	// stepRoot is the path of the step root, and stepRootDir its open handle.
 	stepRoot    string
 	stepRootDir *os.Root
+	// stepDirInfo is the directory of the step that runs, as the launcher saw it
+	// when it was new.
+	stepDirInfo os.FileInfo
 	// stepDirPath is the path of the directory of the step that runs, in the
 	// step root, or empty between two steps.
 	stepDirPath string
@@ -640,8 +644,6 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 		return "the phase changes resources, and the assignment has no source", launcher.ExitSource
 	case a.Source != nil && (len(a.Source.Submodules) != 0 || len(a.Source.LargeFiles) != 0):
 		return "this launcher release cannot download a submodule or a large file", launcher.ExitSource
-	case a.Plan != nil:
-		return "this launcher release cannot read the plan of an apply phase", launcher.ExitOK
 	case len(a.Steps) == 0:
 		return "the assignment has no step", launcher.ExitOK
 	default:

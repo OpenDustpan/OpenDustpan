@@ -104,15 +104,18 @@ The launcher cannot create, remove or signal anything that the step user owns,
 because it has no capability for it. It starts a short-lived child of itself,
 `dustpan-step-child`, for each such action. The child runs as the step user with
 an empty environment, does one action and ends. It ends after five seconds at
-most, and the launcher waits five seconds. Only the checkout has more time: at
-most 10 minutes, with the download of the code.
+most, and the launcher waits as long. Only the checkout has more time: at most
+10 minutes, with the download of the code.
 
 | Action | What the child does |
 | --- | --- |
 | Make a directory | Makes the checkout, the home, the temporary directory and the directory of each step with mode 0700. It refuses a directory that exists. |
 | Remove | Removes the directory of a step with what it holds. |
 | Read | Checks the working directory `dir` of a step in the checkout. |
-| Write | Writes one credential file, at most 64 KiB, with mode 0600. It never replaces a file and never follows a link. |
+| Write | Writes one credential file or CLI configuration file, at most 64 KiB, with mode 0600. It never replaces a file and never follows a link. |
+| Check | Checks the type, the owner and the mode of a directory or a file that an earlier child made. |
+| Open and create | Opens or makes the plan file in the checkout and gives it to the launcher. It refuses a link out of the checkout and a checkout that is a link. |
+| Link | Links the OpenTofu credentials helper and the Pulumi plugin directory. |
 | Bind | Binds the helper socket with mode 0600 and gives it to the launcher. |
 | Checkout | Checks the git pack of the code of the job and writes its files to the empty checkout. It gets the pack as an open file that it can only read. |
 | Signal | Sends `SIGINT` or `SIGKILL` to the process group of a step. |

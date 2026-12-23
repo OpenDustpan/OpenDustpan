@@ -47,7 +47,7 @@ func TestStopEndsTheSource(t *testing.T) {
 		stop := make(chan struct{})
 		r.cfg.Stop = stop
 
-		work, end := r.untilStopped(t.Context())
+		work, end := r.interruptible(t.Context())
 		defer end()
 
 		// The watcher waits now, so only the stop can wake it.

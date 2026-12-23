@@ -174,43 +174,48 @@ func checkToolStepRan(t *testing.T, f *fakeServer, marker string) {
 	}
 }
 
-// TestUnsupportedStepFeaturesFailClosed checks the fail-closed rule for a
-// declared output: a step with an output that a later phase of the job
-// needs fails the phase before its program starts, because this release
-// uploads no output. A step whose declared outputs no later phase reads
-// runs, and its log holds the note that this release uploads no output.
-func TestUnsupportedStepFeaturesFailClosed(t *testing.T) {
+// TestHostileOutputsFailClosed is the table of the outputs that the launcher
+// refuses: the step fails before its program starts.
+func TestHostileOutputsFailClosed(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
 		name    string
+		phase   string
 		outputs []protocol.Output
-		refused bool
 		reason  string
 	}{
 		{
-			"an output that a later phase needs",
-			[]protocol.Output{{Kind: "plan-apply", Path: "tfplan", Needed: true}},
-			true,
-			`this launcher release cannot upload output "plan-apply" that a later phase needs`,
-		},
-		{
-			"an output whose kind holds a line feed",
+			"an output whose kind holds a line feed", "plan",
 			[]protocol.Output{{Kind: "plan\napply", Path: "tfplan", Needed: true}},
-			true,
-			`this launcher release cannot upload output "planapply" that a later phase needs`,
+			`this launcher release cannot upload output "planapply"`,
 		},
 		{
-			"an output whose kind holds a carriage return",
-			[]protocol.Output{{Kind: "plan\rapply", Path: "tfplan", Needed: true}},
-			true,
-			`this launcher release cannot upload output "planapply" that a later phase needs`,
+			"an output whose kind holds a carriage return", "plan",
+			[]protocol.Output{{Kind: "plan\rapply", Path: "tfplan", Needed: false}},
+			`this launcher release cannot upload output "planapply"`,
 		},
 		{
-			"an output that no later phase needs",
-			[]protocol.Output{{Kind: "plan-display", Path: "tfplan.json", Needed: false}},
-			false,
-			"",
+			"a path out of the checkout", "plan",
+			[]protocol.Output{{Kind: "plan-apply", Path: "../steps/x", Needed: true}},
+			`the path of output "plan-apply" is not inside the checkout`,
+		},
+		{
+			"an absolute path", "plan",
+			[]protocol.Output{{Kind: "plan-apply", Path: "/etc/passwd", Needed: true}},
+			`the path of output "plan-apply" is not inside the checkout`,
+		},
+		{
+			"one kind twice", "plan",
+			[]protocol.Output{
+				{Kind: "plan-apply", Path: "a", Needed: true}, {Kind: "plan-apply", Path: "b", Needed: true},
+			},
+			`the phase declares output "plan-apply" more than once`,
+		},
+		{
+			"an output of an apply phase", "apply",
+			[]protocol.Output{{Kind: "plan-apply", Path: "tfplan", Needed: false}},
+			`the step declares output "plan-apply", and only a plan phase stores an output`,
 		},
 	}
 
@@ -224,22 +229,17 @@ func TestUnsupportedStepFeaturesFailClosed(t *testing.T) {
 			s.Outputs = tc.outputs
 
 			f := newFake(s)
+			giveCode(t, f)
+			f.assignment.Phase = tc.phase
 			wantExit(t, config(t, f), launcher.ExitOK)
 
-			if tc.refused {
-				checkRefusedOutputStep(t, f, marker, tc.reason)
-
-				return
-			}
-
-			checkOutputStepRan(t, f, marker)
+			checkRefusedOutputStep(t, f, marker, tc.reason)
 		})
 	}
 }
 
 // checkRefusedOutputStep checks the failed phase of a step that the
-// launcher refused because a later phase of the job needs one of its
-// outputs.
+// launcher refused because of one of its outputs.
 func checkRefusedOutputStep(t *testing.T, f *fakeServer, marker, reason string) {
 	t.Helper()
 
@@ -253,29 +253,6 @@ func checkRefusedOutputStep(t *testing.T, f *fakeServer, marker, reason string) 
 
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("the program of the refused step started")
-	}
-}
-
-// checkOutputStepRan checks that a step whose declared outputs no later
-// phase reads started, that the phase reports the exit code 0, and that the
-// log holds the note that the launcher uploads no output.
-func checkOutputStepRan(t *testing.T, f *fakeServer, marker string) {
-	t.Helper()
-
-	if f.finish == nil || !f.finish.Succeeded {
-		t.Fatalf("finish = %+v, want the phase of the step to succeed", f.finish)
-	}
-
-	if end := f.ends["bad"]; end.ExitCode != 0 {
-		t.Fatalf("end = %+v, want the exit code 0", end)
-	}
-
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("the program of the step did not start: %v", err)
-	}
-
-	if !strings.Contains(f.log("bad"), "this launcher release does not upload declared outputs") {
-		t.Fatalf("log = %q, want the note that the launcher uploads no output", f.log("bad"))
 	}
 }
 
@@ -458,12 +435,6 @@ func TestUnsupportedAssignments(t *testing.T) {
 		{
 			"a change with no source", func(f *fakeServer) { f.assignment.Phase = "apply" }, launcher.ExitSource,
 			"the phase changes resources, and the assignment has no source",
-		},
-		{
-			"plan",
-			func(f *fakeServer) { f.assignment.Plan = &protocol.Plan{ID: "plan-1", Parts: nil} },
-			launcher.ExitOK,
-			"cannot read the plan",
 		},
 		{"newer assignment", func(f *fakeServer) { f.version = 2 }, launcher.ExitOK, "the version 2"},
 		{"no step", func(f *fakeServer) { f.assignment.Steps = nil }, launcher.ExitOK, "no step"},

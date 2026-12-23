@@ -63,7 +63,7 @@ func (r *phaseRun) runWork(ctx context.Context) (protocol.Finish, launcher.ExitC
 // getSource downloads the pack of src and writes the files of its commit to the
 // checkout. After an error, no step may start.
 func (r *phaseRun) getSource(ctx context.Context, src *protocol.Source) error {
-	work, stop := r.untilStopped(ctx)
+	work, stop := r.interruptible(ctx)
 
 	err := r.sourceFiles(work, src)
 
@@ -78,7 +78,7 @@ func (r *phaseRun) endSource(ctx context.Context, err error) error {
 	// The cause says more than the call that it ended: a cancel, a lost claim or a
 	// stop. This check also refuses a stop that came after the last read of the
 	// context.
-	if why := r.stopReason(); why != "" {
+	if why := r.endReason(); why != "" {
 		if err == nil {
 			// The stop came after the last file of the checkout.
 			r.removeCheckout(ctx, errSourceStopped)
@@ -98,51 +98,6 @@ func stuckOnly(err error) error {
 	}
 
 	return nil
-}
-
-// stopReason returns why the launcher starts no more work, or "".
-func (r *phaseRun) stopReason() string {
-	switch {
-	case r.isLost():
-		return claimLostReason
-	case r.isCanceled():
-		return canceledReason
-	}
-
-	select {
-	case <-r.cfg.Stop:
-		return stopSignalReason
-	default:
-		return ""
-	}
-}
-
-// untilStopped returns a context that ends when the claim is lost, when the job is
-// canceled or when the platform stops the launcher. The caller calls the function
-// that it returns when the work ended. After it, the changes of the state go to the
-// steps again.
-func (r *phaseRun) untilStopped(ctx context.Context) (context.Context, func()) {
-	work, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-
-	go func() {
-		defer close(done)
-		defer cancel()
-
-		for r.stopReason() == "" {
-			select {
-			case <-work.Done():
-				return
-			case <-r.cfg.Stop:
-			case <-r.events:
-			}
-		}
-	}()
-
-	return work, func() {
-		cancel()
-		<-done
-	}
 }
 
 // removeCheckout removes the files that a failed checkout left. No step starts after
