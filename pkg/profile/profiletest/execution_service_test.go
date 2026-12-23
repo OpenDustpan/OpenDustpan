@@ -1,11 +1,15 @@
 package profiletest_test
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	"opendustpan.org/opendustpan/internal/execution"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -314,6 +318,9 @@ func TestLongTextOfADocumentIsCut(t *testing.T) {
 		"path of a list":   "schemaVersion: 1\nvalues: { \"a\\nlevel=ERROR\": [{ $secret: x }] }\n",
 		"two forms":        "schemaVersion: 1\nvalues: { \"a\\nlevel=ERROR\": { $value: x, $secret: y } }\n",
 		"bad value":        "schemaVersion: 1\nvalues: { \"a\\nlevel=ERROR\": !!int abc }\n",
+		"long path":        "schemaVersion: 1\nvalues: { " + long + ": { $value: x, $secret: y } }\n",
+		"never store":      "schemaVersion: 1\nvalues: { \"a\\nlevel=ERROR\": { $value: x, $neverStore: true } }\n",
+		"long bad value":   "schemaVersion: 1\nvalues: { a: !!int " + long + " }\n",
 		"entry key":        "schemaVersion: 1\nvalues: { a: { $" + long + ": x } }\n",
 		"import":           withoutBlock + "imports: [" + long + "]\n",
 	} {
@@ -343,7 +350,9 @@ func TestRefusalStaysWithAnAuditFault(t *testing.T) {
 		"block": {withoutBlock + "execution: { pool: big }\n", profile.ErrInvalid},
 		"open":  {withPlan("curl"), identity.ErrDenied},
 	} {
-		f := newFixture(t)
+		var logs bytes.Buffer
+
+		f := newFixtureWithLog(t, slog.New(slog.NewTextHandler(&logs, nil)))
 		target := executionProfile(t, f, strings.Replace(withPlan("tofu"), "region: a", "region: b", 1))
 		f.m.failAppend = true
 
@@ -361,6 +370,8 @@ func TestRefusalStaysWithAnAuditFault(t *testing.T) {
 		if err != nil || p.Latest != 3 {
 			t.Errorf("%s: newest revision = %d, %v, want 3", name, p.Latest, err)
 		}
+
+		checkDenialLog(t, logs.String(), errAppend.Error())
 	}
 }
 
@@ -369,10 +380,77 @@ func TestRefusalStaysWithAnAuditFault(t *testing.T) {
 func TestRefusalStaysWithNoFence(t *testing.T) {
 	t.Parallel()
 
-	f := newFixture(t)
+	var logs bytes.Buffer
+
+	f := newFixtureWithLog(t, slog.New(slog.NewTextHandler(&logs, nil)))
 	in := newProfileInput("exec", withoutBlock+"execution: { pool: big }\n", "")
 
 	if _, _, err := f.svc.Create(t.Context(), actor("admin"), "missing", in); !errors.Is(err, profile.ErrInvalid) {
 		t.Errorf("error = %v, want ErrInvalid", err)
 	}
+
+	checkDenialLog(t, logs.String(), "missing")
+}
+
+// checkDenialLog checks that the log tells the operator that an entry of a refused change
+// was not written, with the cause.
+func checkDenialLog(t *testing.T, logs, cause string) {
+	t.Helper()
+
+	if !strings.Contains(logs, "record a refused change of a profile") || !strings.Contains(logs, cause) {
+		t.Errorf("log = %q, want the refused change and the cause %q", logs, cause)
+	}
+}
+
+// TestSealKeepsEachScript seals a profile with a secret and with scripts whose text depends
+// on the indentation. The stored document has the commands of the author.
+func TestSealKeepsEachScript(t *testing.T) {
+	t.Parallel()
+
+	for name, script := range map[string]string{
+		"indented first line": "|2\n              a\n            b\n",
+		"empty first line":    "|\n\n            a\n            b\n",
+	} {
+		text := []byte("schemaVersion: 1\nvalues: { key: { $secret: hidden } }\n" +
+			"execution:\n  commands:\n    plan:\n      - name: a\n        role: tool\n        phase: plan\n" +
+			"        args:\n          - " + script)
+
+		doc, err := profile.ParseDocument(text)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		stored, err := doc.Seal(func(plain [][]byte) ([][]byte, error) { return plain, nil })
+		if err != nil {
+			t.Fatalf("%s: Seal: %v", name, err)
+		}
+
+		if got, want := scriptOf(t, stored), scriptOf(t, text); got != want || got == "" {
+			t.Errorf("%s: stored script = %q, want %q", name, got, want)
+		}
+	}
+}
+
+// scriptOf reads the argument of the one step of a profile with a plain YAML decoder.
+func scriptOf(t *testing.T, text []byte) string {
+	t.Helper()
+
+	type step struct {
+		Args []string `yaml:"args"`
+	}
+
+	type block struct {
+		Commands map[string][]step `yaml:"commands"`
+	}
+
+	var doc struct {
+		Execution block `yaml:"execution"`
+	}
+
+	if err := yaml.Unmarshal(text, &doc); err != nil || len(doc.Execution.Commands["plan"]) != 1 ||
+		len(doc.Execution.Commands["plan"][0].Args) != 1 {
+		t.Fatalf("stored document: %v\n%s", err, text)
+	}
+
+	return doc.Execution.Commands["plan"][0].Args[0]
 }

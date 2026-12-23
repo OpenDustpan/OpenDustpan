@@ -528,20 +528,12 @@ func pathText(path string) string {
 }
 
 func (d *Document) encode() ([]byte, error) {
-	var buf bytes.Buffer
-
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(pairSize)
-
-	if err := enc.Encode(d.root); err != nil {
+	text, err := execution.Encode(d.root)
+	if err != nil {
 		return nil, fmt.Errorf("%w: write document: %w", ErrInvalid, err)
 	}
 
-	if err := enc.Close(); err != nil {
-		return nil, fmt.Errorf("%w: write document: %w", ErrInvalid, err)
-	}
-
-	return buf.Bytes(), nil
+	return text, nil
 }
 
 func (d *Document) orEmpty() *Document {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -76,6 +77,13 @@ type fixture struct {
 func newFixture(t *testing.T) fixture {
 	t.Helper()
 
+	return newFixtureWithLog(t, nil)
+}
+
+// newFixtureWithLog is newFixture with the logger of the service.
+func newFixtureWithLog(t *testing.T, logger *slog.Logger) fixture {
+	t.Helper()
+
 	m := newMem()
 	m.namespaces["acme"] = namespace.Namespace{
 		ID: "", CreatedAt: epochTime(), Name: "acme", PrimaryInstallation: "", FailoverVersion: 1,
@@ -93,7 +101,7 @@ func newFixture(t *testing.T) fixture {
 			"writeonly":  {write},
 			"manageonly": {manage},
 		},
-		Sessions: memSessions{m: m}, Evaluator: stubEvaluator{}, Notifier: nil, Now: nil, Retention: 0, Logger: nil,
+		Sessions: memSessions{m: m}, Evaluator: stubEvaluator{}, Notifier: nil, Now: nil, Retention: 0, Logger: logger,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
