@@ -105,7 +105,7 @@ func recordsAProxiedPhase(t *testing.T, env *e2e.Env) string {
 	launcher := env.OpenSession(ctx, t, c.handoff)
 
 	opened, status, body := env.OpenProxySession(ctx, t, handoff)
-	if status != http.StatusOK {
+	if status != http.StatusOK || opened == nil {
 		t.Fatalf("open the proxy session = %d %s, want 200", status, body)
 	}
 
