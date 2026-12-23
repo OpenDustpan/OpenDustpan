@@ -1418,7 +1418,7 @@ func assembleWorkers(
 		purger:        purger,
 		warnings:      nil,
 		adminWarnings: nil,
-		executor:   executor,
+		executor:      executor,
 		flush:         flushDenials,
 		reconciler:    reconciler,
 		sweeper:       artifactSweeper,
