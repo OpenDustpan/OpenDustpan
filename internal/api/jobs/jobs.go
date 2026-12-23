@@ -63,6 +63,9 @@ type Config struct {
 	// each tool. Without one, or without Artifacts, the handler serves no plan
 	// route.
 	PlanReaders []plansummary.PlanReader
+	// PlanRevealers make the summary with the plain values, one revealer for
+	// each tool. Without one, the handler serves no reveal of a plan.
+	PlanRevealers []plansummary.PlanRevealer
 	// Starter starts jobs. Nil serves the read route only: a server that lacks
 	// a port of the job service starts no job.
 	Starter job.Starter
@@ -114,8 +117,8 @@ type Config struct {
 	// service, so that a freeze starts at the time that the start check reads.
 	// Nil takes the system clock.
 	Now func() time.Time
-	// FreshPolicy says if the approval of a destroy needs a fresh
-	// authentication. Nil requires the step (fail closed).
+	// FreshPolicy says if the approval of a destroy and the reveal of a plan
+	// need a fresh authentication. Nil requires the step (fail closed).
 	FreshPolicy freshstep.Policy
 }
 
@@ -128,6 +131,13 @@ type Handler struct {
 	artifacts  job.ArtifactReader
 	// planReaders holds the reader of each tool.
 	planReaders map[string]plansummary.PlanReader
+	// planRevealers holds the revealer of each tool. Only the reveal route
+	// uses it.
+	planRevealers map[string]plansummary.PlanRevealer
+	// audit keeps the entry of each reveal of a plan, and onAuditFailure counts
+	// an entry that the store did not keep.
+	audit          audit.Store
+	onAuditFailure func()
 	// planReads limits the plan reads that run at one time.
 	planReads *streamLimiter
 	// planAnswers limits the plan requests that are open at one time.
@@ -180,19 +190,20 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 
 	h := &Handler{
-		namespaces:  cfg.Namespaces,
-		jobs:        cfg.Jobs,
-		units:       cfg.Units,
-		artifacts:   cfg.Artifacts,
-		planReaders: map[string]plansummary.PlanReader{},
+		namespaces:    cfg.Namespaces,
+		jobs:          cfg.Jobs,
+		units:         cfg.Units,
+		artifacts:     cfg.Artifacts,
+		planReaders:   map[string]plansummary.PlanReader{},
+		planRevealers: map[string]plansummary.PlanRevealer{},
+		audit:         cfg.Audit, onAuditFailure: cfg.OnAuditFailure,
 		planReads:   newStreamLimiter(planReadsPerPrincipal, planReadsTotal),
 		planAnswers: newStreamLimiter(planAnswersPerPrincipal, planAnswersTotal),
 		authz:       cfg.Authorizer,
 		logs:        logLimits(cfg.Logs),
-		streams:     nil,
-		cursors:     cfg.Cursors,
-		approvers:   cfg.Approvers,
-		starter:     cfg.Starter, principals: cfg.Principals,
+		streams:     nil, cursors: cfg.Cursors,
+		approvers: cfg.Approvers,
+		starter:   cfg.Starter, principals: cfg.Principals,
 		freezes:    cfg.Freezes,
 		workers:    cfg.Workers,
 		pools:      cfg.Pools,
@@ -214,6 +225,10 @@ func NewHandler(cfg Config) (*Handler, error) {
 
 	for _, reader := range cfg.PlanReaders {
 		h.planReaders[reader.Tool()] = reader
+	}
+
+	for _, revealer := range cfg.PlanRevealers {
+		h.planRevealers[revealer.Tool()] = revealer
 	}
 
 	h.streams = newStreamLimiter(h.logs.PerPrincipal, h.logs.Total)
@@ -238,7 +253,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // header never uses the cookie.
 func (h *Handler) authenticate(r *http.Request, path string) (identity.Principal, *sessionauth.Caller, error) {
 	header := apidesc.Header(r, "Authorization")
-	if verdictPath(path) {
+	if provenPath(path) {
 		headers := apidesc.HeaderValues(r, "Authorization")
 		if len(headers) > 1 || (len(headers) == 1 && header == "") {
 			return identity.Principal{}, nil, identity.ErrUnauthenticated
