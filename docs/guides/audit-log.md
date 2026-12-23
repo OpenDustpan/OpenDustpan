@@ -519,7 +519,8 @@ The API reads the installation log (`@server`) with
 gives the action that the read needs.
 
 A sensitive setting (the database URL and each secret) shows only `set` or
-`not set`, never the value. When the server cannot write the start entry,
+`not set`, never the value. A setting that the process did not check shows
+`set` too. When the server cannot write the start entry,
 the start stops. When it cannot write the entry of a reload, it keeps the
 old configuration and the reload fails.
 

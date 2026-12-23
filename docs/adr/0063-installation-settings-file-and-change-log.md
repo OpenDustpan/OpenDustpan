@@ -67,7 +67,12 @@ The owner approved the dependency and the logging rules personally.
    credential and the database URL are sensitive (ADR 32 decision 7, ADR 60
    decision 16). A log line or an audit entry shows a sensitive setting only
    as `set` or `not set`, with its source. It never shows the value or a part
-   of it, and never a hash of it.
+   of it, and never a hash of it. For every other setting, each process shows
+   the value only when it checked the value. A setting that it did not check
+   shows as `set`, with its source: a secret in the wrong place then shows
+   nowhere. A setting that accepts every text has a declaration that says so,
+   with the reason, and that declaration counts as its check. A setting that
+   no component of the process reads does not count as checked.
 7. **A log of the configuration at start.** After it reads every layer, the
    server writes one INFO line for each declared setting, with the key, the
    effective value and the layer it came from (`flag`, `env`, `file`,
@@ -75,7 +80,9 @@ The owner approved the dependency and the logging rules personally.
 8. **A warning for each override.** When a key has a value in more than one
    layer, the server writes one WARN line. The line names the key, the layer
    that wins and each layer that lost. It writes the line also when the
-   values are equal. The values follow rule 6. The server writes these lines
+   values are equal, and it says whether the values are equal or different.
+   The value of the layer that wins follows rule 6. A value that lost always
+   shows as `set`, because the start does not check it. The server writes these lines
    at start and after each reload that it applies. The default is not a
    layer for this rule.
 9. **A record of each change while the server runs.** A change of an
@@ -121,3 +128,15 @@ behavior across instances, and the settings that a restore keeps.
   values. It is optional in the hash encoding (ADR 60 decision 5).
 - A canary test sets each sensitive setting to a known value in every layer
   and checks that no log line and no audit entry holds it.
+
+## Changelog
+
+- 2026-12-23, amendment, with the word of the project lead of 2026-12-23. The
+  owner did not approve it yet:
+  - Decision 6 gets the rule for a value that the process did not check.
+    Before, the decision hid only a sensitive setting. Decisions 7, 9 and 10
+    use decision 6, so the rule applies to the start log, to the log and the
+    audit entry of a change, and to the audit entry of a start.
+  - Decision 8 said "The values follow rule 6." It now says that the value of
+    the layer that wins follows rule 6, that a value that lost shows as `set`,
+    and that the line says whether the values are equal or different.
