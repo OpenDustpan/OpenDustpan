@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -103,10 +104,12 @@ type Starter struct {
 	Address string
 }
 
-// People gives the principal with a stable ID as a commit shows it. It returns
+// People gives the principal with a stable ID as a commit through the
+// connection of the namespace ns shows it. The connection decides whether the
+// address of a linked account names the same person on its Git host. It returns
 // the zero Starter for an empty ID and for a principal that does not exist.
 type People interface {
-	Starter(ctx context.Context, principalID string) (Starter, error)
+	Starter(ctx context.Context, ns namespace.Name, connection, principalID string) (Starter, error)
 }
 
 // Auditor appends an audit entry.
@@ -151,7 +154,8 @@ func (cfg *Config) incomplete() bool {
 
 // Service is the write-back executor.
 type Service struct {
-	cfg Config
+	cfg    Config
+	starts *budget
 }
 
 var _ job.Executor = (*Service)(nil)
@@ -174,11 +178,44 @@ func New(cfg Config) (*Service, error) {
 		cfg.Now = time.Now
 	}
 
-	return &Service{cfg: cfg}, nil
+	return &Service{cfg: cfg, starts: &budget{mu: sync.Mutex{}, used: map[string]usage{}}}, nil
 }
 
 // Kind implements job.Executor.
 func (s *Service) Kind() job.ExecutorKind { return job.ExecutorWriteBack }
+
+// Base returns the head of the branch of the code location of spec: the base
+// commit of a new job. It checks the edits first, so an edit that cannot work
+// makes no call to the Git host. spec has no base commit yet.
+func (s *Service) Base(ctx context.Context, spec *job.Spec) (string, error) {
+	if _, err := checkedEdits(spec); err != nil {
+		return "", err
+	}
+
+	ns := spec.Unit.Namespace()
+
+	err := s.starts.take(ns.String()+"/"+spec.Location.Connection, s.cfg.Now())
+	if err != nil {
+		return "", err
+	}
+
+	host, err := s.cfg.OpenHost(ctx, s.entry(ns, spec, "", ""), ns, spec.Location.Connection)
+	if err != nil {
+		return "", fmt.Errorf("open the Git host connection: %w", err)
+	}
+
+	err = checkPush(host, spec.Delivery)
+	if err != nil {
+		return "", err
+	}
+
+	head, err := host.Head(ctx, spec.Location.Repository, spec.Location.Ref)
+	if err != nil {
+		return "", fmt.Errorf("read the branch of the code location: %w", err)
+	}
+
+	return head.ID, nil
+}
 
 // Phases implements job.Executor. It makes the edit one time on the files at
 // the base commit and throws the result away. So an edit that cannot work, or

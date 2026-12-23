@@ -42,6 +42,8 @@ type svcStore struct {
 	jobs     map[job.ID]job.Job
 	// keys holds the job of each idempotency key, as the store contract says.
 	keys map[string]job.Job
+	// keyErr fails JobOfKey.
+	keyErr error
 	// damaged holds the rows that Get reports as damaged: the row and the
 	// namespace of the row.
 	damaged map[job.ID]damagedRow
@@ -142,6 +144,7 @@ func newSvcStore() *svcStore {
 		applyErr:         nil,
 		jobs:             map[job.ID]job.Job{},
 		keys:             map[string]job.Job{},
+		keyErr:           nil,
 	}
 }
 
@@ -217,6 +220,15 @@ func (s *svcStore) Create(
 	}
 
 	return j, true, nil
+}
+
+func (s *svcStore) JobOfKey(_ context.Context, _ namespace.Name, key string) (job.Job, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	j, ok := s.keys[key]
+
+	return j, ok, s.keyErr
 }
 
 func (s *svcStore) Get(_ context.Context, id job.ID) (job.Job, error) {
@@ -1527,6 +1539,7 @@ func TestStartKeyConflictForAnotherRequest(t *testing.T) {
 			t.Parallel()
 
 			r := newRig(t)
+			r.authz.allow[string(job.ActionUnitWriteBack)+" "+r.unit.String()] = true
 
 			first := r.plan("same-key")
 			tt.first(&first)
@@ -2053,6 +2066,70 @@ func TestStartGateGuard(t *testing.T) {
 
 			checkGateRefusal(t, r, err, &tt)
 		})
+	}
+}
+
+// TestStartWithEditsAsksTheGateFirst proves that a gate refuses an edit before
+// the planner runs, because the planner calls the Git host.
+func TestStartWithEditsAsksTheGateFirst(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.gates.enforced = []job.EnforcedGate{{Scope: "installation", ID: "no-edits", Point: "state.write"}}
+	r.authz.allow[string(job.ActionUnitWriteBack)+" "+r.unit.String()] = true
+
+	req := r.plan("")
+	req.Operation, req.Executor, req.Pool = job.OperationApply, job.ExecutorWriteBack, ""
+	req.Location = emptyLocation()
+	req.Edits = []job.FileEdit{{Path: "a.tfvars.json", Keys: map[string][]byte{"b": []byte("1")}}}
+
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), req)
+	if !errors.Is(err, job.ErrGateEnforced) || r.planner.calls != 0 {
+		t.Fatalf("Start = %v after %d plans, want ErrGateEnforced and no plan", err, r.planner.calls)
+	}
+
+	refused, ok := errors.AsType[*job.StartRefusalError](err)
+	if !ok || refused.Action != job.ActionUnitWriteBack {
+		t.Fatalf("refusal = %+v, want the action %s", refused, job.ActionUnitWriteBack)
+	}
+}
+
+// TestStartWithEditsNeedsTheWriteBackActionFirst sends edits with no executor. A
+// caller with a different start action learns no gate and starts no plan.
+func TestStartWithEditsNeedsTheWriteBackActionFirst(t *testing.T) {
+	t.Parallel()
+
+	r := newEditRig(t)
+	r.gates.enforced = []job.EnforcedGate{{Scope: "installation", ID: "no-edits", Point: "state.write"}}
+	delete(r.authz.allow, string(job.ActionUnitWriteBack)+" "+r.unit.String())
+	r.authz.allow[string(job.ActionUnitRunApply)+" "+r.unit.String()] = true
+
+	req := r.edit("", "3")
+	req.Executor = ""
+
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), req)
+
+	denied, ok := errors.AsType[*job.DeniedError](err)
+	if !ok || denied.Action != job.ActionUnitWriteBack || r.planner.calls != 0 {
+		t.Fatalf("Start = %v after %d plans, want a denial of %s", err, r.planner.calls, job.ActionUnitWriteBack)
+	}
+}
+
+// TestStartWithEditsAsksTheGateAgain saves a gate while the planner runs.
+func TestStartWithEditsAsksTheGateAgain(t *testing.T) {
+	t.Parallel()
+
+	r := newEditRig(t)
+	plan := r.planner.spec
+	r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
+		r.gates.enforced = []job.EnforcedGate{{Scope: "installation", ID: "no-edits", Point: "state.write"}}
+
+		return plan(u, req)
+	}
+
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), r.edit("", "3"))
+	if !errors.Is(err, job.ErrGateEnforced) || len(r.store.creates) != 0 {
+		t.Fatalf("Start = %v with %d jobs, want ErrGateEnforced and no job", err, len(r.store.creates))
 	}
 }
 

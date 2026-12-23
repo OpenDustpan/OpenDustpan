@@ -953,7 +953,7 @@ func startChanges(j *Job, policyVersion string) []audit.Change {
 		)
 	}
 
-	return changes
+	return append(changes, editChanges(j)...)
 }
 
 // persist stores the new job. A job whose first phase has no open gate

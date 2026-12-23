@@ -136,7 +136,7 @@ func (r *run) prepare(ctx context.Context) error {
 	err = limited(ctx, func(ctx context.Context) error {
 		var readErr error
 
-		starter, readErr = r.s.cfg.People.Starter(ctx, r.job.StartedByID)
+		starter, readErr = r.s.cfg.People.Starter(ctx, ns, spec.Location.Connection, r.job.StartedByID)
 
 		return readErr
 	})

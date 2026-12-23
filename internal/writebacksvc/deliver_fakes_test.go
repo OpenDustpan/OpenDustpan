@@ -35,26 +35,29 @@ type delivery struct {
 	now time.Time
 
 	// The Git host.
-	files    map[string]map[string]string // commit to path to content
-	heads    map[string]string            // branch to commit
-	commits  map[string]forge.CommitRequest
-	reviews  []forge.Review
-	caps     forge.Capabilities
-	calls    []string
-	fail     map[string][]error        // method to the errors of its next calls
-	after    map[string]func()         // method to what happens before its answer
-	kinds    map[string]forge.TreeKind // name to the kind that Tree gives
-	untrust  bool
-	hang     bool   // Head answers only after its context ended
-	title    string // of the review request
-	body     string
-	person   bool // a person opened the review request
-	writes   int
-	badFind  *forge.Review
-	badOpen  func(r *forge.Review) // changes the answer of OpenReview
-	noPool   bool
-	starter  writebacksvc.Starter
-	auditErr error
+	files   map[string]map[string]string // commit to path to content
+	heads   map[string]string            // branch to commit
+	commits map[string]forge.CommitRequest
+	reviews []forge.Review
+	caps    forge.Capabilities
+	calls   []string
+	fail    map[string][]error        // method to the errors of its next calls
+	after   map[string]func()         // method to what happens before its answer
+	kinds   map[string]forge.TreeKind // name to the kind that Tree gives
+	untrust bool
+	hang    bool   // Head answers only after its context ended
+	title   string // of the review request
+	body    string
+	person  bool // a person opened the review request
+	writes  int
+	badFind *forge.Review
+	badOpen func(r *forge.Review) // changes the answer of OpenReview
+	noPool  bool
+	// namespace and connection are the ones that OpenHost expects.
+	namespace  namespace.Name
+	connection string
+	starter    writebacksvc.Starter
+	auditErr   error
 
 	// The job store.
 	token     int64
@@ -101,7 +104,7 @@ func newDelivery(t *testing.T) *delivery {
 
 	var w delivery
 
-	w.t, w.job, w.now = t, j, now
+	w.t, w.job, w.now, w.namespace, w.connection = t, j, now, "acme", "con-1"
 	w.files = map[string]map[string]string{base: {file: "{\n  \"size\": \"s\",\n  \"zone\": \"a\"\n}\n"}}
 	w.heads = map[string]string{mainRef: base}
 	w.commits = map[string]forge.CommitRequest{}
@@ -141,7 +144,7 @@ func (w *delivery) config() writebacksvc.Config {
 	w.t.Helper()
 
 	open := func(_ context.Context, e audit.Entry, ns namespace.Name, id string) (writebacksvc.Host, error) {
-		if ns.String() != "acme" || id != "con-1" || e.Validate() != nil {
+		if ns != w.namespace || id != w.connection || e.Validate() != nil {
 			w.t.Errorf("OpenHost(%s, %s) has wrong arguments: %v", ns, id, e.Validate())
 		}
 
@@ -456,11 +459,13 @@ func (p pools) RequireJobPool(ctx context.Context, _ namespace.Name) error {
 
 type people struct{ w *delivery }
 
-func (p people) Starter(ctx context.Context, id string) (writebacksvc.Starter, error) {
+func (p people) Starter(
+	ctx context.Context, ns namespace.Name, connection, id string,
+) (writebacksvc.Starter, error) {
 	p.w.limit(ctx, "Starter")
 
-	if id != p.w.job.StartedByID {
-		p.w.t.Errorf("Starter(%q) is for a different principal", id)
+	if id != p.w.job.StartedByID || ns != p.w.namespace || connection != p.w.job.Spec.Location.Connection {
+		p.w.t.Errorf("Starter(%s, %q, %q) is for a different principal or connection", ns, connection, id)
 	}
 
 	return p.w.starter, p.w.call("Starter")
