@@ -2,6 +2,7 @@ package gate_test
 
 import (
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ func newUnansweredEnv(t *testing.T, evaluate, check error) bgEnv {
 	now := bgNow()
 	passes := newBGPasses()
 	e := newBreakGlassSWEnv(t, swSetup{
+		log:   slog.New(slog.DiscardHandler),
 		units: swUnits{collections: nil, labels: nil}, engineErr: evaluate, checkErr: check, wrap: nil,
 		kinds: fixedKind("production"), producers: nil,
 		breakGlass: func(st *sqlite.Store) gate.BreakGlassStore {
