@@ -138,7 +138,7 @@ func planPartsScenario(t *testing.T, env *e2e.Env) {
 	// The summary shows the changes of the plan and the hash that an approval
 	// takes back, and it masks the sensitive value.
 	wantPlanSummary(t, env, run.job, http.StatusOK, display.SHA256, apply.SHA256, `"kind":"replace"`,
-		`"state":"masked"`)
+		`"state":"masked"`, `"state":"unknown","reason":"sensitive"`)
 
 	wantPlanReveal(ctx, t, env, run.job)
 

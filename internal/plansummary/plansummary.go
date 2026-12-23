@@ -106,12 +106,15 @@ type PlanValue struct {
 	reason MaskReason
 	text   json.RawMessage
 	size   int
+	// hiddenPart is true for an unknown value of which the plan holds a part
+	// that the reader does not show.
+	hiddenPart bool
 }
 
 // MaskedValue returns a masked value. It takes no content, so a masked value
 // cannot give its content to a log, an error or an answer.
 func MaskedValue(reason MaskReason) PlanValue {
-	return PlanValue{state: ValueMasked, reason: reason, text: nil, size: 0}
+	return PlanValue{state: ValueMasked, reason: reason, text: nil, size: 0, hiddenPart: false}
 }
 
 // ShownValue returns a value that a person can read. It masks a text that is
@@ -121,22 +124,29 @@ func ShownValue(text json.RawMessage) PlanValue {
 		return MaskedValue(MaskUnclassified)
 	}
 
-	return PlanValue{state: ValueShown, reason: "", text: bytes.Clone(text), size: 0}
+	return PlanValue{state: ValueShown, reason: "", text: bytes.Clone(text), size: 0, hiddenPart: false}
 }
 
 // UnknownValue returns a value that the plan leaves open until the apply.
 func UnknownValue() PlanValue {
-	return PlanValue{state: ValueUnknown, reason: "", text: nil, size: 0}
+	return PlanValue{state: ValueUnknown, reason: "", text: nil, size: 0, hiddenPart: false}
+}
+
+// MaskedUnknownValue returns a value that the plan leaves open until the apply
+// and that the reader masks for reason. hiddenPart says that the plan holds a
+// part of the value. Like MaskedValue, it takes no content.
+func MaskedUnknownValue(reason MaskReason, hiddenPart bool) PlanValue {
+	return PlanValue{state: ValueUnknown, reason: reason, text: nil, size: 0, hiddenPart: hiddenPart}
 }
 
 // AbsentValue returns the side of a change that has no value.
 func AbsentValue() PlanValue {
-	return PlanValue{state: ValueAbsent, reason: "", text: nil, size: 0}
+	return PlanValue{state: ValueAbsent, reason: "", text: nil, size: 0, hiddenPart: false}
 }
 
 // OmittedValue returns a value of size bytes that is too long to show.
 func OmittedValue(size int) PlanValue {
-	return PlanValue{state: ValueOmitted, reason: "", text: nil, size: size}
+	return PlanValue{state: ValueOmitted, reason: "", text: nil, size: size, hiddenPart: false}
 }
 
 // State returns what v holds.
@@ -148,13 +158,20 @@ func (v PlanValue) State() ValueState {
 	return v.state
 }
 
-// Reason returns why v is masked, or empty when v is not masked.
+// Reason returns why v is masked, or empty when v is not masked. An unknown
+// value can be masked too.
 func (v PlanValue) Reason() MaskReason {
 	if v.State() == ValueMasked && v.reason == "" {
 		return MaskUnclassified
 	}
 
 	return v.reason
+}
+
+// HiddenPart reports whether v is an unknown value of which the plan holds a
+// part that the reader does not show.
+func (v PlanValue) HiddenPart() bool {
+	return v.hiddenPart
 }
 
 // JSON returns the JSON text of a shown value, or nil for each other state.

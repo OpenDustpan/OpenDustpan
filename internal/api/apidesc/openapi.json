@@ -5615,6 +5615,9 @@
       },
       "JobPlanValue": {
         "properties": {
+          "hiddenPart": {
+            "type": "boolean"
+          },
           "reason": {
             "type": "string"
           },

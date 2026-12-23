@@ -1,0 +1,18 @@
+{
+  "format_version": "1.2",
+  "planned_values": {},
+  "resource_changes": [
+    {
+      "address": "example_login.main",
+      "type": "example_login",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "before_sensitive": false,
+        "after": {"login": {"user": "hidden-user"}},
+        "after_sensitive": {"login": true, "token": true},
+        "after_unknown": {"login": {"id": true}, "token": true}
+      }
+    }
+  ]
+}

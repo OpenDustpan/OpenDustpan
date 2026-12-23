@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/plansummary/plansummarytest"
 	"opendustpan.org/opendustpan/internal/pulumiplan"
 )
@@ -292,7 +293,7 @@ func TestSummarySteps(t *testing.T) {
 					`{"a":"http://` + computed + `/x","b":{"` + sigKey + `":"` + secretSig + `","plaintext":["` + computed + `"]}}`,
 				),
 			},
-			[]string{`create "" false "": /inputs/a absent>unknown /inputs/b absent>unknown`},
+			[]string{`create "" false "": /inputs/a absent>unknown /inputs/b absent>unknownsensitive`},
 		},
 		{
 			"an asset",
@@ -310,5 +311,44 @@ func TestSummarySteps(t *testing.T) {
 				t.Errorf("changes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
 			}
 		})
+	}
+}
+
+// TestSummaryUnknownSecret checks that a secret with an unknown value says
+// whether the preview holds a part of it.
+func TestSummaryUnknownSecret(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		input  string
+		reason plansummary.MaskReason
+		hidden bool
+	}{
+		"a secret that is unknown in full": {
+			`{"` + sigKey + `":"` + secretSig + `","value":"` + computed + `"}`, plansummary.MaskSensitive, false,
+		},
+		"a secret with one unknown part": {
+			`{"` + sigKey + `":"` + secretSig + `","value":{"user":"zq-user","id":"` + computed + `"}}`,
+			plansummary.MaskSensitive, true,
+		},
+		"a signature that the reader does not know": {
+			`{"` + sigKey + `":"0000","value":"` + computed + `"}`, plansummary.MaskUnclassified, true,
+		},
+	} {
+		body := previewWith(createOf(`{"a":` + tc.input + `}`))
+
+		summary, err := pulumiplan.SummaryReader{}.Summarize(t.Context(), bytes.NewReader(body))
+		if err != nil || len(summary.Changes) != 1 || len(summary.Changes[0].Values) != 1 {
+			t.Errorf("%s: %+v, %v; want one value", name, summary, err)
+
+			continue
+		}
+
+		got := summary.Changes[0].Values[0].After
+		if got.State() != plansummary.ValueUnknown || got.Reason() != tc.reason || got.HiddenPart() != tc.hidden ||
+			got.JSON() != nil {
+			t.Errorf("%s: after = %s %q, hidden part %t, content %s; want unknown %q, %t and no content",
+				name, got.State(), got.Reason(), got.HiddenPart(), got.JSON(), tc.reason, tc.hidden)
+		}
 	}
 }

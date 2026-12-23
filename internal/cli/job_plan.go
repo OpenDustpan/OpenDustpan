@@ -122,7 +122,9 @@ type jobPlanSide struct {
 	State  string         `json:"state"`
 	Value  jsontext.Value `json:"value"`
 	Reason string         `json:"reason"`
-	Size   int            `json:"size"`
+	// HiddenPart says that the plan holds a part of an unknown value.
+	HiddenPart bool `json:"hiddenPart"`
+	Size       int  `json:"size"`
 }
 
 // JobPlanCommand answers the job plan row of the command table with run.

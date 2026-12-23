@@ -48,6 +48,8 @@ type Node struct {
 	unreadable bool
 	// open counts the unknown values in the node.
 	open int
+	// hiddenPart is true for an unknown node of which the plan holds a part.
+	hiddenPart bool
 	// digest is the hash of the value, also of a masked one. Two nodes with
 	// one digest hold the same value.
 	digest Digest
@@ -81,6 +83,17 @@ func Unknown(count int) *Node {
 func SensitiveUnknown(count int) *Node {
 	n := Unknown(count)
 	n.reason = plansummary.MaskSensitive
+
+	return n
+}
+
+// PartlyUnknown returns the node of a value that the reader masks for reason
+// and that the plan leaves open at count places. The plan holds another part of
+// the value, so the summary says that something is hidden.
+func PartlyUnknown(reason plansummary.MaskReason, count int) *Node {
+	n := Unknown(count)
+	n.reason = reason
+	n.hiddenPart = true
 
 	return n
 }
@@ -184,7 +197,10 @@ func (n *Node) Digest() Digest {
 // value with an unknown part stays unknown, so that a mask never hides that the
 // plan leaves something open.
 func (n *Node) Hidden() *Node {
-	if n.open > 0 {
+	switch {
+	case n.open > 0 && n.holdsPart():
+		return PartlyUnknown(plansummary.MaskSensitive, n.open)
+	case n.open > 0:
 		return SensitiveUnknown(n.open)
 	}
 
@@ -193,6 +209,12 @@ func (n *Node) Hidden() *Node {
 	out.digest, out.opaque, out.unreadable = n.digest, n.opaque, n.unreadable
 
 	return out
+}
+
+// holdsPart reports whether the plan holds a part of a node with an unknown
+// value. An object and a list always hold one: their keys or their length.
+func (n *Node) holdsPart() bool {
+	return n.state != nodeUnknown || n.hiddenPart
 }
 
 // take adds to n what its child holds.
@@ -223,6 +245,7 @@ func newNode(state nodeState) *Node {
 		opaque:     false,
 		unreadable: false,
 		open:       0,
+		hiddenPart: false,
 		digest:     Digest{},
 		size:       0,
 		text:       "",
@@ -371,10 +394,28 @@ func (n *Node) equal(other *Node) bool {
 	return n.digest == other.digest
 }
 
+// unknownReason returns why the unknown side n is masked. other is the reason of
+// the path. The own reason of n comes first. A value that the tool left out of
+// the plan on the other side is sensitive on this side.
+func (n *Node) unknownReason(other plansummary.MaskReason) plansummary.MaskReason {
+	reason := n.mask()
+	if reason == "" {
+		reason = other
+	}
+
+	if reason == plansummary.MaskNotStored {
+		return plansummary.MaskSensitive
+	}
+
+	return reason
+}
+
 // show returns the side n of a path. reason is not empty when one of the two
 // sides is masked, and then no side shows its value.
 func (n *Node) show(reason plansummary.MaskReason) plansummary.PlanValue {
 	switch {
+	case n.open > 0 && reason != "":
+		return plansummary.MaskedUnknownValue(n.unknownReason(reason), n.holdsPart())
 	case n.open > 0:
 		return plansummary.UnknownValue()
 	case n.state == nodeAbsent:
