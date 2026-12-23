@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -162,7 +163,7 @@ func refusePublication(
 	current := sv.RestoredFrom
 	pointer := current.String()
 	generation := int64(1)
-	want := workspace.ErrUploadDenied
+	want := codec.ErrCorruptRow
 
 	switch reason {
 	case "namespace":
@@ -320,4 +321,41 @@ func publicationAuditCount(t *testing.T, s *sqlite.Store, ns namespace.Name) int
 	}
 
 	return len(list.Entries)
+}
+
+func TestPublicationRefusesADeletedWorkspace(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	fence, unit := unitStateTofuUnit(t, s)
+	w := unitStateTofuLock(t, s, fence, unit)
+	sv := publicationAttempt(t, s, unitStateTofuPending(t, s, fence, w), fence)
+	s.DamagePublicationForTest(t, "UPDATE workspaces SET deleted_at_ms = 1 WHERE id = $1", unit.UnitID())
+
+	if err := s.FinalizeStateVersion(t.Context(), sv, fence); !errors.Is(err, workspace.ErrNotFound) {
+		t.Fatalf("finalize = %v, want workspace not found", err)
+	}
+
+	s.DamagePublicationForTest(t, "UPDATE workspaces SET deleted_at_ms = NULL WHERE id = $1", unit.UnitID())
+	s.AssertPublicationForTest(t, unit.UnitID(), "", 0)
+}
+
+// TestStateGenerationMatchesThePointer sends rows that break the rule of the
+// table directly to the database.
+func TestStateGenerationMatchesThePointer(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	fence, unit := unitStateTofuUnit(t, s)
+	for _, set := range []string{
+		"state_generation = 1", "current_state_version_id = 'sv-1'",
+		"current_state_version_id = 'sv-1', state_generation = -1",
+	} {
+		if err := s.TryPublicationForTest(t, "UPDATE workspaces SET "+set+" WHERE id = $1", unit.UnitID()); err == nil {
+			t.Errorf("the table accepted %s", set)
+		}
+	}
+	unitStateTofuFinalize(t, s, fence, unit)
+	err := s.TryPublicationForTest(t, "UPDATE workspaces SET state_generation = 0 WHERE id = $1", unit.UnitID())
+	if err == nil {
+		t.Error("the table accepted a current version with generation 0")
+	}
 }

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
@@ -51,6 +52,18 @@ func (s *Store) AssertPublicationForTest(t *testing.T, id, version string, gener
 func (s *Store) DamagePublicationForTest(t *testing.T, query string, args ...any) {
 	t.Helper()
 	coExec(t, s, query, args...)
+}
+
+// TryPublicationForTest returns the error of a statement that the table can refuse.
+func (s *Store) TryPublicationForTest(t *testing.T, query string, args ...any) error {
+	t.Helper()
+
+	_, err := s.pool.Exec(t.Context(), query, args...)
+	if err != nil {
+		return fmt.Errorf("run the statement: %w", err)
+	}
+
+	return nil
 }
 
 // FinalizeRowForTest runs the update without the pending status lookup.

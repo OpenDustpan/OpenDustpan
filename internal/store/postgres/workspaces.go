@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -940,7 +941,7 @@ func fenceAndUnlockInTx(
 func publishFencedState(
 	ctx context.Context, tx unitStateTx, w workspace.Workspace, id string, row codec.StateVersionRow,
 ) error {
-	if setErr := publishWorkspaceVersion(ctx, tx.q, row); setErr != nil {
+	if setErr := tx.publishWorkspaceVersion(ctx, row); setErr != nil {
 		return setErr
 	}
 
@@ -1033,7 +1034,7 @@ func (tx publicationTx) workspace(ctx context.Context, id string) (db.Workspace,
 		}
 
 		if !valid {
-			return db.Workspace{}, workspace.ErrUploadDenied
+			return db.Workspace{}, tx.damagedPublication(ctx, w.ID, "the current state version is not a final one")
 		}
 	}
 
@@ -1042,8 +1043,8 @@ func (tx publicationTx) workspace(ctx context.Context, id string) (db.Workspace,
 
 // publishWorkspaceVersion advances the generation with the pointer, even for
 // identical content. An exhausted counter must abort the whole finalize.
-func publishWorkspaceVersion(ctx context.Context, q *db.Queries, row codec.StateVersionRow) error {
-	n, err := q.SetWorkspaceCurrent(ctx, db.SetWorkspaceCurrentParams{
+func (tx unitStateTx) publishWorkspaceVersion(ctx context.Context, row codec.StateVersionRow) error {
+	n, err := tx.q.SetWorkspaceCurrent(ctx, db.SetWorkspaceCurrentParams{
 		CurrentStateVersionID: row.ID, UpdatedAtMs: row.FinalizedAtMs, ID: row.WorkspaceID,
 	})
 	if err != nil {
@@ -1051,10 +1052,19 @@ func publishWorkspaceVersion(ctx context.Context, q *db.Queries, row codec.State
 	}
 
 	if n != 1 {
-		return workspace.ErrUploadDenied
+		return tx.damagedPublication(ctx, row.WorkspaceID, "the state generation cannot advance")
 	}
 
 	return nil
+}
+
+// damagedPublication reports a damaged workspace row. It is a server fault, not
+// a refusal of the caller, so the log names the workspace for the operator.
+func (tx unitStateTx) damagedPublication(ctx context.Context, id, problem string) error {
+	tx.logger.ErrorContext(ctx, "the workspace row is damaged, so the state write stops",
+		slog.String("workspace", id), slog.String("problem", problem))
+
+	return fmt.Errorf("%w: workspace %s: %s", codec.ErrCorruptRow, id, problem)
 }
 
 // finalizeInTx runs the finalize checks and writes in one transaction, holding
@@ -1216,7 +1226,7 @@ func writeFinalize(
 		return finErr
 	}
 
-	if setErr := publishWorkspaceVersion(ctx, tx.q, row); setErr != nil {
+	if setErr := tx.publishWorkspaceVersion(ctx, row); setErr != nil {
 		return setErr
 	}
 

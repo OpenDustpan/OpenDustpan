@@ -249,8 +249,8 @@ soft delete and recovery of that workspace preserve the counter. Purge
 removes the workspace. Check the immutable workspace ID on each comparison.
 
 Portable restore copies the saved counter and can rewind it. Before upload
-activation, require a separate failover epoch that exceeds the live and
-saved epochs after restore. Check that epoch through commit. See #5756.
+activation, require that the failover version exceeds the live and saved
+failover versions after a restore. Check it through commit. See #5756.
 A generation can detect a write during an upload. It cannot prove which
 state the client used to produce the plan.
 
