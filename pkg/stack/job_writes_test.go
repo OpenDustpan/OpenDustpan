@@ -25,9 +25,10 @@ func TestJobWritesConformance(t *testing.T) {
 	jobwritestest.RunSuite(t, func(_ *testing.T, j jobwritestest.Job[stack.ID]) jobwritestest.Port[stack.ID] {
 		return jobwritestest.Jobs[stack.ID]{j}
 	})
-	jobwritestest.RunEncryptSuite(t, func(_ *testing.T, j jobwritestest.Job[stack.ID]) jobwritestest.EncryptPort[stack.ID] {
-		return jobwritestest.Jobs[stack.ID]{j}
-	})
+	jobwritestest.RunEncryptSuite(t,
+		func(_ *testing.T, j jobwritestest.Job[stack.ID]) jobwritestest.EncryptPort[stack.ID] {
+			return jobwritestest.Jobs[stack.ID]{j}
+		})
 }
 
 // errJobStoreDown is the error of a job store that does not answer.

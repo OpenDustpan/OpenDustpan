@@ -179,7 +179,8 @@ func (w jobStackWrites) CheckEncrypt(ctx context.Context, jobID string, id stack
 		return err
 	}
 
-	if err = writesState(claim, stack.InventoryTool, id.String()); err != nil {
+	err = writesState(claim, stack.InventoryTool, id.String())
+	if err != nil {
 		return err
 	}
 

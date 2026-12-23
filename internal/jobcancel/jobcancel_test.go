@@ -59,7 +59,7 @@ func cancelRulePrincipal(jobID string) identity.Principal {
 func TestRuleAuthorize(t *testing.T) {
 	t.Parallel()
 
-	unit := jobUnitObject(t, "acme", "web/prod", "unt-1")
+	unit := jobUnitObject(t)
 
 	person := cancelRulePrincipal("")
 	person.Credential = ""
@@ -181,7 +181,7 @@ func TestRuleAnUnknownJobGoesToTheNextRule(t *testing.T) {
 		t.Context(),
 		cancelRulePrincipal("job-1"),
 		identity.ActionUnitRead,
-		jobUnitObject(t, "acme", "web/prod", "unt-1"),
+		jobUnitObject(t),
 	)
 	if !errors.Is(err, identity.ErrDenied) || len(next.seen) != 1 {
 		t.Fatalf("Authorize = %v with %d checks of the next authorizer, want its denial", err, len(next.seen))
@@ -195,7 +195,7 @@ func TestRuleListObjects(t *testing.T) {
 
 	wide := identity.Scope{
 		Namespaces: nil, Collections: nil,
-		Units: []identity.Object{jobUnitObject(t, "acme", "web/prod", "unt-1")}, Principals: nil,
+		Units: []identity.Object{jobUnitObject(t)}, Principals: nil,
 	}
 
 	tests := []struct {
@@ -272,7 +272,7 @@ func TestRuleEncryptsForARunningApplyStep(t *testing.T) {
 			rule := jobcancel.Rule{Next: next, Jobs: tc.jobs}
 
 			err := rule.Authorize(
-				t.Context(), cancelRulePrincipal("job-1"), tc.action, jobUnitObject(t, "acme", "web/prod", "unt-1"),
+				t.Context(), cancelRulePrincipal("job-1"), tc.action, jobUnitObject(t),
 			)
 
 			if reached := len(next.seen) == 1; reached != (tc.want == nil) {
@@ -456,14 +456,14 @@ func TestRuleDiscoveryGrant(t *testing.T) {
 	}
 }
 
-// jobUnitObject returns the reference of a unit with the stable ID id.
-func jobUnitObject(t *testing.T, ns namespace.Name, name, id string) identity.Object {
+// jobUnitObject returns the reference of the unit of the job.
+func jobUnitObject(t *testing.T) identity.Object {
 	t.Helper()
 
-	obj, err := identity.UnitObject("pulumi", ns, name)
+	obj, err := identity.UnitObject("pulumi", "acme", "web/prod")
 	if err != nil {
-		t.Fatalf("unit %s/%s of pulumi: %v", ns, name, err)
+		t.Fatalf("unit of the job: %v", err)
 	}
 
-	return obj.WithUnitID(id)
+	return obj.WithUnitID("unt-1")
 }

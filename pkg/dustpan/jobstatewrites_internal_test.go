@@ -132,19 +132,14 @@ func TestJobStackWritesConformance(t *testing.T) {
 	jobwritestest.RunSuite(t, func(t *testing.T, j jobwritestest.Job[stack.ID]) jobwritestest.Port[stack.ID] {
 		t.Helper()
 
-		stored := jobOnUnit(t, jobwritestest.Job[workspace.ID]{
-			ID: j.ID, Holds: workspace.ID(j.Holds), PassedApply: j.PassedApply, Ended: j.Ended, Canceling: j.Canceling,
-		}, stack.InventoryTool)
-
-		return jobStackWrites{claims: newJobClaimSubjects(
-			fakeJobReader{jobs: map[job.ID]job.Job{stored.ID: stored}}, nil,
-		).withClock(jobWritesNow)}
-	})
-	jobwritestest.RunEncryptSuite(t, func(t *testing.T, j jobwritestest.Job[stack.ID]) jobwritestest.EncryptPort[stack.ID] {
-		t.Helper()
-
 		return stackWritesOf(t, j)
 	})
+	jobwritestest.RunEncryptSuite(t,
+		func(t *testing.T, j jobwritestest.Job[stack.ID]) jobwritestest.EncryptPort[stack.ID] {
+			t.Helper()
+
+			return stackWritesOf(t, j)
+		})
 }
 
 // stackWritesOf returns the adapter over a job store that holds only the job j.

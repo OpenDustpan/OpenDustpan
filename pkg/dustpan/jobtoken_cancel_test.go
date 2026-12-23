@@ -352,17 +352,15 @@ func TestCanceledJobStartsNoPulumiUpdate(t *testing.T) {
 	}
 }
 
-// setApplyStep gives the apply phase of job-1 one step. The step ended when ended is set.
-func (e gateEnv) setApplyStep(t *testing.T, ended bool) {
+// setApplyStep gives the apply phase of job-1 one step that ended at the time
+// ended, or that runs when ended is the zero time.
+func (e gateEnv) setApplyStep(t *testing.T, ended time.Time) {
 	t.Helper()
 
 	e.jobs.update(t, "job-1", func(j *job.Job) {
 		var step job.StepRecord
 
-		step.Name, step.Token, step.StartedAt = "apply", 1, e.now.Add(-time.Hour)
-		if ended {
-			step.FinishedAt = e.now
-		}
+		step.Name, step.Token, step.StartedAt, step.FinishedAt = "apply", 1, e.now.Add(-time.Hour), ended
 
 		j.Phases[1].Steps = []job.StepRecord{step}
 	})
@@ -380,7 +378,7 @@ type encryptCase struct {
 func encryptCases() []encryptCase {
 	running := func(t *testing.T, e gateEnv) {
 		t.Helper()
-		e.setApplyStep(t, false)
+		e.setApplyStep(t, time.Time{})
 	}
 
 	return []encryptCase{
@@ -396,12 +394,12 @@ func encryptCases() []encryptCase {
 		{"a batch decrypt", running, 0, "prod/batch-decrypt", http.StatusForbidden},
 		{"a step that ended", func(t *testing.T, e gateEnv) {
 			t.Helper()
-			e.setApplyStep(t, true)
+			e.setApplyStep(t, e.now)
 		}, 0, "prod/encrypt", http.StatusForbidden},
 		{"no step", func(t *testing.T, _ gateEnv) { t.Helper() }, 0, "prod/encrypt", http.StatusForbidden},
 		{"a plan phase", func(t *testing.T, e gateEnv) {
 			t.Helper()
-			e.setApplyStep(t, false)
+			e.setApplyStep(t, time.Time{})
 			e.jobs.update(t, "job-1", func(j *job.Job) {
 				j.Phases[0].Steps, j.Phases[1].Steps, j.Current = j.Phases[1].Steps, nil, 0
 			})
@@ -450,7 +448,7 @@ func TestEndedJobEncryptsNothing(t *testing.T) {
 	e := setupJobTokenStateGate(t)
 	e.bindJobToStack(t)
 	e.setApplyPhase(t, "job-1")
-	e.setApplyStep(t, false)
+	e.setApplyStep(t, time.Time{})
 	e.cancelJob(t, 0)
 	e.jobs.update(t, "job-1", func(j *job.Job) { j.State = job.StateCanceled })
 

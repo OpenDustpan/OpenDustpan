@@ -96,28 +96,6 @@ func (r Rule) Authorize(ctx context.Context, p identity.Principal, action identi
 	return r.Next.Authorize(ctx, p, action, obj)
 }
 
-// lastAction reports whether the canceling job of p may still do action. Next checks that
-// the object is the unit of the job.
-func (r Rule) lastAction(ctx context.Context, p identity.Principal, action identity.Action) (bool, error) {
-	switch action {
-	case identity.ActionUnitWrite:
-		return isLastWrite(ctx), nil
-	case identity.ActionUnitEncrypt:
-		runs, err := r.Jobs.ApplyStepRuns(ctx, p.JobID)
-		if errors.Is(err, identity.ErrJobNotFound) {
-			return false, nil
-		}
-
-		if err != nil {
-			return false, fmt.Errorf("read the step of the job of the job token: %w", err)
-		}
-
-		return runs, nil
-	default:
-		return false, nil
-	}
-}
-
 // ListObjects gives a canceling job nothing, and asks Next for every other
 // principal.
 func (r Rule) ListObjects(ctx context.Context, p identity.Principal, action identity.Action) (identity.Scope, error) {
@@ -168,6 +146,29 @@ func (r Rule) DiscoveryGrantID(ctx context.Context, p identity.Principal, ns nam
 // scope empty.
 func (r Rule) ScopeExact() bool {
 	return identity.HasExactScope(r.Next)
+}
+
+// lastAction reports whether the canceling job of p may still do action. Next checks that
+// the object is the unit of the job.
+func (r Rule) lastAction(ctx context.Context, p identity.Principal, action identity.Action) (bool, error) {
+	if action == identity.ActionUnitWrite {
+		return isLastWrite(ctx), nil
+	}
+
+	if action != identity.ActionUnitEncrypt {
+		return false, nil
+	}
+
+	runs, err := r.Jobs.ApplyStepRuns(ctx, p.JobID)
+	if errors.Is(err, identity.ErrJobNotFound) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("read the step of the job of the job token: %w", err)
+	}
+
+	return runs, nil
 }
 
 // refuseCanceling returns the denial of action on obj for the job token of a canceling
