@@ -26,7 +26,7 @@ func TestLimits_Hostile(t *testing.T) {
 			t.Errorf("%s %s: %d %s, want %d", tc.token, tc.path, got.code, got.body, tc.status)
 		}
 		if tc.status == http.StatusForbidden &&
-			(!strings.Contains(got.body, "registry:read") || !strings.Contains(got.body, "| curl -H @- ")) {
+			(!strings.Contains(got.body, "registry:read") || !strings.Contains(got.body, `printf 'Authorization: token %s\\n' \"$TOKEN\" | curl -H @- \"$URL/`)) {
 			t.Errorf("missing grant or retry command in %s", got.body)
 		}
 	}
