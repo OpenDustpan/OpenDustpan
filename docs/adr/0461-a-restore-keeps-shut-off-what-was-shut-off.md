@@ -196,7 +196,11 @@ the roles and the grants of the backup, not the leaked token.
     - A connection that the live data does not hold does not come back. A unit that
       names it has no connection until a person makes a new one and sets it.
       When the default connection of the backup does not come back, the namespace has
-      no default until a person sets one.
+      no default until a person sets one, or until a person makes the first new
+      connection.
+    - A connection that a person deleted and made again after the backup has a new ID,
+      and the backup does not hold it. So after the restore the namespace has neither
+      of the two, as with a rotated token in decision 3.
     - The operator assigns each installation to one namespace. The assignment is
       access data, so only a restore that replaces the access tables takes it from the
       backup. An assignment stays only when the live data holds the same one. When the
