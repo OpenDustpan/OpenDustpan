@@ -28,7 +28,7 @@ The user path:
 - A data action on the installation protects a group, except the data actions of the roles `viewer` and `auditor`.
 - A new data action protects by default. A conformance test fails until somebody decides about it.
 - `protectedBy` names a sensitive action before a data action when one grant gives both.
-- The guides, the catalog of code rules, the glossary and ADR 469 state the rule.
+- The guides, the catalog of code rules, the glossary and ADR 470 state the rule.
 
 What happens to a group that the identity provider already fills: nobody is removed. The next add is refused, and a removal by the identity provider suspends the membership. The group page names the grant that is the cause. The trust of the group lets the identity provider fill it again.
 
@@ -47,7 +47,7 @@ Decided by the lead on 23 December 2026, as a reading of that decision: a role t
 
 ## ADR check
 
-- ADR 70 decision 13: "A group is protected when its reach holds a sensitive action that is not confined to one namespace." The owner reads it broadly. ADR 469 records this. ADR 142 and ADR 354 change other parts of decision 13: one more sensitive action, and the word "delegation".
+- ADR 70 decision 13: "A group is protected when its reach holds a sensitive action that is not confined to one namespace." The owner reads it broadly. ADR 470 records this. ADR 142 and ADR 354 change other parts of decision 13: one more sensitive action, and the word "delegation".
 - ADR 70 decisions 14, 16, 20 and 22: unchanged. They apply to more groups.
 - ADR 404 decision 1: "A group holds only principals". A grant through a parent group cannot exist, so no scenario covers it.
 

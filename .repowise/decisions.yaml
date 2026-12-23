@@ -4991,15 +4991,15 @@ decisions:
   accepted_artifact: "docs/adr/0451-the-job-of-a-profile-open-through-a-job-session.md"
   evidence:
   - "docs/adr/0451-the-job-of-a-profile-open-through-a-job-session.md"
-- id: "adr-0469"
-  title: "ADR 469: A data role on the installation protects its group"
+- id: "adr-0470"
+  title: "ADR 470: A data role on the installation protects its group"
   decision: "1. **A data role on the installation protects its group (owner, 2026-11-13).** A group is protected when its reach holds a data action on the installation. The same role on one namespace does not protect the group.\n2. **A role that only reads does not protect (lead, 2026-12-23).** This is a reading of decision 1. The reason of the owner is about write access. The data actions of `viewer` and `auditor` do not protect a group. This list is fixed in the code. Each other data action protects. `unit:read-secrets` protects, because it reads each secret value. The actions that read plans, logs and settings protect too.\n3. **A new data action protects by default (lead, 2026-12-23).** A test fails until somebody decides whether the new action is on the list of decision 2."
   reason: "ADR 70 decision 13 says that a group is protected when its reach holds a sensitive action that is not confined to one namespace. Its list names access management, delegation, the sign-in settings, the operator family and the configuration of identity providers. It names no data action."
   scope:
-  - "docs/adr/0469-a-data-role-on-the-installation-protects-its-group.md"
+  - "docs/adr/0470-a-data-role-on-the-installation-protects-its-group.md"
   currency: "active"
   source: "adr"
   accepted_at: "2026-12-23"
-  accepted_artifact: "docs/adr/0469-a-data-role-on-the-installation-protects-its-group.md"
+  accepted_artifact: "docs/adr/0470-a-data-role-on-the-installation-protects-its-group.md"
   evidence:
-  - "docs/adr/0469-a-data-role-on-the-installation-protects-its-group.md"
+  - "docs/adr/0470-a-data-role-on-the-installation-protects-its-group.md"

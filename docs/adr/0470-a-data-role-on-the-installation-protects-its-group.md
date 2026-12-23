@@ -1,4 +1,4 @@
-# 469. A data role on the installation protects its group
+# 470. A data role on the installation protects its group
 
 Status: accepted · 2026-12-23. Records the decision of the project owner of 13 November 2026 on issue #2924 (queue P21, item 19). Decisions 2 and 3 are of the lead
 

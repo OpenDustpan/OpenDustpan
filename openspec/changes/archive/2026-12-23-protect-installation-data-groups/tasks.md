@@ -11,5 +11,5 @@
 
 ## 3. Docs and e2e
 
-- [x] 3.1 `docs/guides/principals-and-groups.md`, `docs/guides/group-trust-identity-provider.md`, `docs/reference/code-rules.md`, `GLOSSARY.md` (the term "Protected group") and ADR 469. Check: `TestDocsNameEachReadOnlyDataAction` and `make docs-lint`.
+- [x] 3.1 `docs/guides/principals-and-groups.md`, `docs/guides/group-trust-identity-provider.md`, `docs/reference/code-rules.md`, `GLOSSARY.md` (the term "Protected group") and ADR 470. Check: `TestDocsNameEachReadOnlyDataAction` and `make docs-lint`.
 - [x] 3.2 `TestLDAPGroupClaims`: the directory cannot fill a group with `writer` on the installation, it can fill a group with `viewer`, and a group that it already fills keeps its member. A suspended member gets the rights back after a delete and an add, as the guide says.
