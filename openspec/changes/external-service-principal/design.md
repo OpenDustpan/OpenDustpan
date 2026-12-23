@@ -10,19 +10,22 @@ ADR 369 decision 4 lets a glob on the external username make an account a servic
    - A new account that a glob matches becomes a service principal in the transaction that makes it. It is never a person before.
    - A person whose stored username matches no glob of a rule, and whose new username matches it, becomes a service principal.
    - A rename between two names of one glob changes nothing, and a rename out of a glob changes nothing.
-   - A person with no stored username is not renamed. The sign-in stores the username, and the person stays a person.
-   - An evaluation that fails refuses the sign-in. A new account with no username is refused while a rule exists.
-4. **A rule that the server cannot read.** The list answers the other rules and marks this one with its ID, and an administrator can delete it. Until then, a new account is refused, and an existing principal signs in. So a corrupt row stops no administrator.
-5. **`existingPrincipals`.** The store reads the persons with a username in the transaction of the write and calls `Rule.CheckExisting`. `refuse` with a match gives 409 and changes nothing. `skip` writes the rule and answers the matches. No value changes an existing person. An update with the same glob counts as a write, so it needs `skip` when persons match.
-6. **The preview.** It runs the same computation in a read-only transaction. The digest is the SHA-256 of the glob and the sorted principal IDs, each with its length. The answer gives the number of persons with no known username, so that nobody reads "none". The answer has at most 1,000 IDs and says when it has fewer than the count. The read of the store has pages of a fixed size.
-7. **One order for a rule write and a first sign-in.** Both take the same lock in their transaction: the row lock of the rule set on PostgreSQL, and the write transaction on SQLite. A sign-in that starts after the commit of a rule sees the rule. A sign-in that commits first is in the set that the rule write reads.
-8. **What a classification does.** In one transaction, the store sets the kind, writes the classification, ends the console sessions, revokes the personal tokens, ends the memberships with the source of the provider, and writes the audit entry. The entry names the rule and gives the number of sessions, tokens, memberships, remaining groups and grants, and the IDs of the agents that it leaves with no active sponsor.
+   - A person record with no stored username that never signed in counts as a new account. An administrator made it before, for example for a provider that makes no accounts.
+   - A person with no stored username who signed in before is not renamed. The sign-in stores the username, and the person stays a person. When a rule matches the username, an audit entry names the rule.
+   - An evaluation that fails refuses the sign-in. Decision 4 has the one exception. A new account with no username is refused while a rule exists.
+4. **A rule that the server cannot read.** The list answers the other rules and marks this one with its ID, and an administrator can delete it. Until then, a new account is refused, and an existing person signs in. So a corrupt row stops no administrator. The server does not store a changed username in this time, so the first sign-in after the repair still sees the rename. It writes an audit entry for each such sign-in. The table checks the form of the ID and of the revision, so the list always gives an ID and an `ETag` for the delete.
+5. **A principal row that the server cannot read.** Only the sign-in of this account is refused, with an audit entry. The preview and the rule write count it in `unreadable` and go on. `DELETE /api/server/principals/{id}/classification` replaces the row.
+6. **`existingPrincipals`.** The store reads the persons with a username in the transaction of the write and calls `Rule.CheckExisting`. `refuse` with a match gives 409 and changes nothing. `skip` writes the rule and answers the matches. No value changes an existing person. An update with the same glob counts as a write, so it needs `skip` when persons match.
+7. **The preview.** It runs the same computation in a read-only transaction. The digest is the SHA-256 of the glob and the sorted principal IDs, each with its length. The answer gives the number of persons with no known username, so that nobody reads "none". The answer has at most 1,000 IDs and says when it has fewer than the count. The read of the store has pages of a fixed size.
+8. **One order for a rule write and a sign-in.** A rule write takes a lock in its transaction. So does each sign-in that stores another username than before: the row lock of the rule set on PostgreSQL, and the write transaction on SQLite. A sign-in that starts after the commit of a rule sees the rule. A sign-in that commits first is in the set that the rule write reads.
+9. **What a classification does.** In one transaction, the store sets the kind, writes the classification, ends the console sessions, revokes the personal tokens and writes the audit entry. The insert of a token checks the kind of the principal in the same statement, so a request that started before gives no personal token. The entry names the rule and gives the number of sessions, tokens, groups and grants, and the IDs of the agents that it leaves with no active sponsor.
    - The sign-in factors stay. The sign-in refuses each principal that is not a person, so they do not work.
-   - The guard of the last site administrator runs in the same transaction. On its refusal nothing changes, the sign-in is refused, and the server writes the denial.
+   - The guard of the last site administrator runs in the same transaction. On its refusal nothing changes, the sign-in is refused, and the server writes the denial. A delete of the rule needs no recent sign-in, so the token of `opendustpan host create-temp-admin` can do it.
    - A break-glass account and a temporary administrator never reach a rule, because `SignInPrincipal` refuses them. The store refuses them too.
-9. **A person again.** Only `DELETE /api/server/principals/{id}/classification` changes a classified principal to a person. It needs `server:manage-principals`, a reason of 1 to 500 characters, and a caller whose reach covers the reach of the principal. The store checks the reach in the transaction. Ended sessions, revoked tokens and ended memberships stay ended. The factors work again, and the answer gives their number. A service token of the principal is revoked, because a person has no service token.
-10. **The owner.** `ownerId` names an enabled person of the installation. It gives no right. The access review shows a classified principal with no owner, and an owner who is disabled.
-11. **A delete of a rule** keeps the classifications that it made. The record keeps the ID of the rule.
+10. **A person again.** Only `DELETE /api/server/principals/{id}/classification` changes a classified principal to a person. It needs `server:manage-principals`, a reason of 1 to 500 characters, and a caller whose reach covers the reach of the principal. The store checks the reach in the transaction. Ended sessions and revoked tokens stay ended, and the owner is removed. The factors work again, and the answer gives their number.
+11. **The owner.** `ownerId` names an enabled person of the installation, for an external service principal only. It gives no right. The access review shows a classified principal with no owner, and an owner who is disabled.
+12. **No service token.** The store refuses a service token for an external service principal, and so does the route. The server cannot check the account in its source.
+13. **A delete of a rule** keeps the classifications that it made. The record keeps the ID of the rule.
 
 ## Structure
 
@@ -36,7 +39,7 @@ ADR 369 decision 4 lets a glob on the external username make an account a servic
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
 | Constructor (`internal/serviceclass`) | Grammar of the glob, exact bytes, checked rows. | `TestRuleHostile`: `*`, `**`, a newline, 65 bytes, a Cyrillic letter, another case. |
-| Store (both dialects) | Kind, break-glass, temporary administrator, guard of the last site administrator, reach, lock. | `serviceclasstest.RunClassification`, `serviceclasstest.RunRules`, `TestClassificationConstraints`. |
+| Store (both dialects) | Kind, break-glass, temporary administrator, guard of the last site administrator, reach, lock, no token. | `serviceclasstest.RunClassification`, `serviceclasstest.RunRules`, `TestClassificationConstraints`. |
 | Backup and restore | The kind and the classification of each staged row agree. | `TestCheckStagedClassifications`. |
 | Sign-in (`internal/signinsvc`) | No session for a service principal, also when the store answers one. | `TestServicePrincipalNoSession`. |
 | LDAP (`internal/ldapauth`) | No typed name as a username. | `TestAssertionLeavesOutTheTypedName`. |
@@ -45,7 +48,8 @@ ADR 369 decision 4 lets a glob on the external username make an account a servic
 ## Risks
 
 - A person can choose the username at some identity providers. A person can so become a service principal and lose the own session. A person can also choose a name outside the glob and stay a person. So a glob is a help for the administrator and no protection against a hostile account. The docs page says so.
-- A provider that gives no username stops each new account while a rule exists. The rule write answers the providers that give none, when the configuration shows it.
+- A provider that gives no username stops each new account while a rule exists. The docs page says which providers give none.
+- The server learns a rename only at the next sign-in. Until then, the current session and the personal tokens of the person work.
 
 ## Contract
 
@@ -64,4 +68,4 @@ Every name below is NEW, except the types that `internal/serviceclass` has alrea
 - Port `serviceclass.Store`, suite `internal/serviceclass/serviceclasstest`, adapters in both SQL stores.
 - Table `service_classification_rules`: ID, glob, `existing_principals`, owner, creator, times, revision.
 - Table `external_principals`: `principal_id` (primary key, foreign key), `username`, `classification_rule_id`, `classified_at_ms`, `classified_by`, `owner_id`. They are not columns of `principals`: more columns made the planner of PostgreSQL leave the primary key (`TestAccessByIDReadsUseThePrimaryKey`).
-- Error codes: `principal.reclassify-refused` (409), `principal.classification-invalid` (400).
+- Error codes: `principal.reclassify-refused` (409), `principal.external-token` (409), `principal.classification-invalid` (400).

@@ -41,13 +41,14 @@ var (
 // is the last external username that the server read, or empty when it read
 // none: a rule matches it, and nothing finds a principal by it. Classification
 // names the rule that made the principal a service principal, and is zero when
-// no rule did. OwnerID is the ID of the person who answers for the principal,
-// or empty.
+// no rule did. OwnerID is the ID of the person who answers for the service
+// principal, or empty. SignedIn reports whether the account signed in before.
 type Fields struct {
 	Record         principal.Principal
 	Classification Classification
 	Username       string
 	OwnerID        string
+	SignedIn       bool
 }
 
 // Principal is an external principal. Only NewPrincipal makes one, so a row
@@ -61,7 +62,7 @@ type Principal struct {
 
 // NewPrincipal returns the external principal with the values f. It returns
 // ErrPrincipalInvalid for a principal that no account of a sign-in provider can
-// have, and for a classification of a person.
+// have, and for a person with a classification or an owner.
 func NewPrincipal(f Fields) (Principal, error) {
 	var none Principal
 
@@ -82,6 +83,8 @@ func NewPrincipal(f Fields) (Principal, error) {
 		return none, invalid("the owner " + ident.Echo(f.OwnerID) + " is not a principal ID")
 	case !f.Classification.IsZero() && f.Record.Kind != principal.KindService:
 		return none, invalid("a principal that a rule classified is not a service principal")
+	case f.OwnerID != "" && f.Record.Kind != principal.KindService:
+		return none, invalid("a principal with an owner is not a service principal")
 	}
 
 	return Principal{f: f}, nil
@@ -122,8 +125,15 @@ func checkRecord(p principal.Principal) error {
 	return nil
 }
 
+// checkUsername accepts each username that the check of a sign-in accepts. A
+// stricter rule here would refuse the sign-in of a person who has such a name.
 func checkUsername(s string) error {
-	return claimcond.CheckText(ErrPrincipalInvalid, "external username", s, MaxUsernameLength)
+	if len(s) > MaxUsernameLength || !session.IsDisplayText(s) {
+		return invalid(fmt.Sprintf("the external username is longer than %d bytes or holds a hidden character",
+			MaxUsernameLength))
+	}
+
+	return nil
 }
 
 func invalid(text string) error {

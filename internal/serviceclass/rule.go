@@ -241,9 +241,11 @@ const (
 )
 
 // Decision is the answer of the rules for one account. The classification is
-// zero for each outcome other than OutcomeClassified.
+// zero for each outcome other than OutcomeClassified. passed is the rule that
+// matches a person and does not apply.
 type Decision struct {
 	outcome        Outcome
+	passed         RuleID
 	classification Classification
 }
 
@@ -252,6 +254,11 @@ func (d Decision) Outcome() Outcome { return d.outcome }
 
 // Classification returns the classification that the caller stores.
 func (d Decision) Classification() Classification { return d.classification }
+
+// PassedRule returns the ID of the first rule that matches the first username
+// of a person who signed in before, or empty. The person stays a person, so the
+// caller writes this rule to the audit log.
+func (d Decision) PassedRule() RuleID { return d.passed }
 
 // Attempt is one sign-in of an account: the time, the subject of the caller,
 // and the username that the identity provider gave, or empty when it gave none.
@@ -294,24 +301,42 @@ func ClassifyNew(rules []Rule, p principal.Principal, try Attempt) (Decision, er
 // between two names of one glob is not such a change, so a principal that an
 // administrator made a person again stays a person.
 //
-// A principal whose username the server did not know is not renamed, so it stays
-// as it is. The caller gives p as it was stored before this sign-in. After the
-// decision it stores the new username, unless that is empty. An error means the
-// same as for ClassifyNew.
+// A person whose username the server did not know is a new account when it never
+// signed in: an administrator made the record before. The rules then apply as in
+// ClassifyNew. When it signed in before, it is not renamed and stays a person.
+//
+// The caller gives p as it was stored before this sign-in, and all the rules.
+// After the decision it stores the new username, unless that is empty. When it
+// cannot read a rule, it calls no decision and keeps the stored username, so that
+// a later sign-in still sees the rename. An error means the same as for
+// ClassifyNew.
 func ClassifySignIn(rules []Rule, p Principal, try Attempt) (Decision, error) {
 	var none Classification
 
 	if p.f.Record.Kind == principal.KindService {
-		return Decision{outcome: OutcomeService, classification: none}, nil
+		return Decision{outcome: OutcomeService, passed: "", classification: none}, nil
 	}
 
 	if p.f.Record.Kind != principal.KindPerson {
 		return Decision{}, invalid("the principal is not a person or a service principal")
 	}
 
-	return decide(rules, try, func(r Rule) bool {
+	if p.f.Username == "" && !p.f.SignedIn {
+		return ClassifyNew(rules, p.f.Record, try)
+	}
+
+	d, err := decide(rules, try, func(r Rule) bool {
 		return p.f.Username != "" && !r.f.Glob.Matches(p.f.Username)
 	})
+	if err != nil || p.f.Username != "" {
+		return d, err
+	}
+
+	if i := slices.IndexFunc(rules, func(r Rule) bool { return r.f.Glob.Matches(try.Username) }); i >= 0 {
+		d.passed = rules[i].f.ID
+	}
+
+	return d, nil
 }
 
 // decide returns the decision for a person, by the first of rules that applies
@@ -341,8 +366,8 @@ func decide(rules []Rule, try Attempt, applies func(Rule) bool) (Decision, error
 			return Decision{}, err
 		}
 
-		return Decision{outcome: OutcomeClassified, classification: c}, nil
+		return Decision{outcome: OutcomeClassified, passed: "", classification: c}, nil
 	}
 
-	return Decision{outcome: OutcomePerson, classification: none}, nil
+	return Decision{outcome: OutcomePerson, passed: "", classification: none}, nil
 }

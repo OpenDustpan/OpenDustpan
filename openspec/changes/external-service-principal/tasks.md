@@ -8,25 +8,26 @@ SECURITY: this change is security code (ADR 250). Each guard has a mutation test
 ## 2. Store
 
 - [ ] 2.1 SECURITY. Add the port `serviceclass.Store` and the suite `serviceclasstest`, with the lock, the pages and the corrupt rule. Check: `RunRules` and `RunClassification` fail with no adapter.
-- [ ] 2.2 SECURITY. Add the two tables to the baseline of each dialect, and both adapters. Check: `go test ./internal/store/... -run Classif -timeout 60m`. Removal: the kind, the break-glass account, the temporary administrator, the last site administrator, the reach and the lock. Denial: each of them in the suite.
-- [ ] 2.3 SECURITY. Add the tables to the backup, the restore and the removal of dev data. Check: `TestCheckStagedClassifications`. Removal: the check of the kind.
+- [ ] 2.2 SECURITY. Add the two tables to the baseline of each dialect, and both adapters. Check: `go test ./internal/store/... -run Classif -timeout 60m`. Removal: the kind, the break-glass account, the temporary administrator, the last site administrator, the reach, the lock, the end of the sessions, the end of the personal tokens and the agent IDs, each alone. Denial: each refusal in the suite.
+- [ ] 2.2a SECURITY. Check the kind in the insert of an access token, and refuse a service token for an external service principal. Check: `serviceclasstest.RunTokens`. Removal and denial: the same suite.
+- [ ] 2.3 SECURITY. Add the tables to the backup, the restore and the removal of dev data. Check: `TestCheckStagedClassifications`. Removal: the check of the kind, and the rule for a caller with no `server:restore-access`.
 
 ## 3. Sign-in
 
 - [ ] 3.1 SECURITY. Leave the typed name out of the username of an LDAP assertion. Check: `TestAssertionLeavesOutTheTypedName`. Removal: the same test.
-- [ ] 3.2 SECURITY. Classify in the transaction of the sign-in, and store the username. Check: `TestSignInClassifies` with a new account, each rename, an unknown username and a corrupt rule. Removal: the same test. Denial: the same test.
+- [ ] 3.2 SECURITY. Classify in the transaction of the sign-in, and store the username. Check: `TestSignInClassifies` with a new account, a record that never signed in, each rename, an unknown username, a corrupt rule and a corrupt row. Removal: the same test. Denial: the same test.
 - [ ] 3.3 SECURITY. Refuse a session, a factor and the break-glass mark for a service principal. Check: `TestServicePrincipalNoSession`. Removal and denial: the same test.
 
 ## 4. Routes
 
-- [ ] 4.1 SECURITY. Add the service and the rule routes with `If-Match`, and the two error codes. Check: `TestServiceClassificationRoutesHostile`. Removal: the action, the body and the revision. Denial: the same test.
-- [ ] 4.2 SECURITY. Add the delete of the classification and the field `ownerId`. Check: `TestDeleteClassificationNeedsTheReach`. Removal and denial: the same test.
+- [ ] 4.1 SECURITY. Add the service and the rule routes with `If-Match`, and the three error codes. Check: `TestServiceClassificationRoutesHostile`. Removal: the action, the body and the revision. Denial: the same test.
+- [ ] 4.2 SECURITY. Add the delete of the classification and the field `ownerId`. Check: `TestDeleteClassificationNeedsTheReach`, `TestDeleteClassificationNeedsAReason` and `TestOwnerIsAnEnabledPerson`. Removal and denial: the same tests.
 - [ ] 4.3 Add the username, the rule and the owner to the access review. Check: `TestAccessReviewListsClassification`.
 - [ ] 4.4 Regenerate the API description and the clients. Check: the golden tests.
 
 ## 5. Definition of done
 
-- [ ] 5.1 Add the e2e test `e2e/external_service_principal_test.go`: preview, `refuse`, `skip`, the first sign-in of a matching account, a rename and a person again. Check: `make e2e`.
+- [ ] 5.1 Add the e2e test `e2e/external_service_principal_test.go`: preview, `refuse`, `skip`, the first sign-in of a matching account, a rename, a person again, and the way back with `opendustpan host create-temp-admin`. Check: `make e2e`.
 - [ ] 5.2 Add `docs/guides/external-service-principals.md`. Check: `make docs-lint`, and a test runs its commands.
 - [ ] 5.3 Usability check: complete the path from the docs page alone. Check: the transcript is in the pull request.
 - [ ] 5.4 Full check. Check: `make check` has zero findings.

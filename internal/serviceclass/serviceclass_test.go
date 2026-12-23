@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/serviceclass"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 func classifyTime() time.Time { return time.Date(2026, time.December, 1, 8, 0, 0, 0, time.UTC) }
@@ -67,6 +68,7 @@ func record(kind principal.Kind) principal.Principal {
 func storedFields(kind principal.Kind, username string) serviceclass.Fields {
 	return serviceclass.Fields{
 		Record: record(kind), Classification: serviceclass.Classification{}, Username: username, OwnerID: "",
+		SignedIn: true,
 	}
 }
 
@@ -277,7 +279,7 @@ func TestPrincipalHostile(t *testing.T) {
 		name   string
 	}{
 		{func(f *serviceclass.Fields) { f.Username = "a\nb" }, "a username with a line feed"},
-		{func(f *serviceclass.Fields) { f.Username = " a" }, "a username with a space at the start"},
+		{func(f *serviceclass.Fields) { f.Username = "a\u202eb" }, "a username with a hidden character"},
 		{func(f *serviceclass.Fields) { f.Username = strings.Repeat("a", 257) }, "a long username"},
 		{func(f *serviceclass.Fields) { f.Record.BreakGlass = true }, "a break-glass account"},
 		{func(f *serviceclass.Fields) {
@@ -294,7 +296,10 @@ func TestPrincipalHostile(t *testing.T) {
 		{func(f *serviceclass.Fields) { f.Record.Subject = "dev:admin" }, "the person of the dev sign-in"},
 		{func(f *serviceclass.Fields) { f.Record.DisplayName = "a\nb" }, "a record that is not valid"},
 		{func(f *serviceclass.Fields) { f.Record.ID = "alice" }, "no principal ID"},
-		{func(f *serviceclass.Fields) { f.OwnerID = "alice" }, "an owner that is a name"},
+		{func(f *serviceclass.Fields) {
+			f.Record.Kind, f.OwnerID = principal.KindService, "alice"
+		}, "an owner that is a name"},
+		{func(f *serviceclass.Fields) { f.OwnerID = "prn-b" }, "a person with an owner"},
 		{func(f *serviceclass.Fields) { f.Classification = label }, "a classified person"},
 	}
 
@@ -330,7 +335,12 @@ func TestStoredClassification(t *testing.T) {
 		id serviceclass.RuleID
 		by string
 	}{
-		{at, "", "admin"}, {time.Time{}, "scr-a", "admin"}, {at, "scr-a", ""}, {at, "scr-a", "a\nb"}, {at, "x", "admin"},
+		{at, "", "admin"},
+		{time.Time{}, "scr-a", "admin"},
+		{at, "scr-a", ""},
+		{at, "scr-a", "a\nb"},
+		{at, "x", "admin"},
+		{at, "scr-a", strings.Repeat("a", 256)},
 	} {
 		_, err := serviceclass.StoredClassification(tc.id, tc.at, tc.by)
 		if !errors.Is(err, serviceclass.ErrRuleInvalid) {
@@ -448,7 +458,8 @@ func TestClassifySignIn(t *testing.T) {
 
 		d, err := serviceclass.ClassifySignIn(rules, p, attempt(tc.now))
 		if err != nil || d.Outcome() != tc.want ||
-			d.Classification().IsZero() == (tc.want == serviceclass.OutcomeClassified) {
+			d.Classification().IsZero() == (tc.want == serviceclass.OutcomeClassified) ||
+			(d.PassedRule() != "") != (tc.before == "" && tc.now != "") {
 			t.Errorf("%s: %+v, %v; want %s", tc.name, d, err, tc.want)
 		}
 	}
@@ -636,5 +647,72 @@ func TestRuleRef(t *testing.T) {
 
 	if got := serviceclass.RuleRef("scr-a"); got != "service-classification-rule:scr-a" {
 		t.Fatalf("ref = %q", got)
+	}
+}
+
+// TestClassifyFirstUsername decides for a person whose username the server did
+// not know before.
+func TestClassifyFirstUsername(t *testing.T) {
+	t.Parallel()
+
+	rule := mustRule(t, "svc-*")
+	rules := []serviceclass.Rule{mustRule(t, "bot"), rule}
+
+	cases := []struct {
+		err          error
+		name, now    string
+		want         serviceclass.Outcome
+		passed       serviceclass.RuleID
+		signedInOnce bool
+	}{
+		{nil, "an account that never signed in", "svc-a", "classified", "", false},
+		{nil, "an account that never signed in, with no match", "alice", "person", "", false},
+		{serviceclass.ErrUsernameUnknown, "an account that never signed in, with no username", "", "", "", false},
+		{nil, "a person who signed in before", "svc-a", "person", rule.ID(), true},
+		{nil, "a person who signed in before, with no match", "alice", "person", "", true},
+		{nil, "a person who signed in before, with no username", "", "person", "", true},
+	}
+
+	for _, tc := range cases {
+		f := storedFields(principal.KindPerson, "")
+		f.SignedIn = tc.signedInOnce
+
+		d, err := serviceclass.ClassifySignIn(rules, mustStored(t, f), attempt(tc.now))
+		if !errors.Is(err, tc.err) || d.Outcome() != tc.want || d.PassedRule() != tc.passed {
+			t.Errorf("%s: %+v, %v; want %s, passed %q", tc.name, d, err, tc.want, tc.passed)
+		}
+	}
+}
+
+// TestPersonAgainBeforeTheFirstSession keeps an account a person when a rule
+// classified it at its first sign-in and an administrator made it a person again.
+func TestPersonAgainBeforeTheFirstSession(t *testing.T) {
+	t.Parallel()
+
+	f := storedFields(principal.KindPerson, "svc-a")
+	f.SignedIn = false
+
+	d, err := serviceclass.ClassifySignIn([]serviceclass.Rule{mustRule(t, "svc-*")}, mustStored(t, f), attempt("svc-a"))
+	if err != nil || d.Outcome() != serviceclass.OutcomePerson {
+		t.Fatalf("decision = %+v, %v; want a person", d, err)
+	}
+}
+
+// TestUsernameOfASignInIsValid accepts each username that a sign-in accepts, so
+// that no person loses the access because of the name.
+func TestUsernameOfASignInIsValid(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{" alice ", "al\u00adice", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "a b"} {
+		if !session.IsDisplayText(name) {
+			t.Fatalf("a sign-in refuses %q", name)
+		}
+
+		p := mustStored(t, storedFields(principal.KindPerson, "alice"))
+
+		d, err := serviceclass.ClassifySignIn([]serviceclass.Rule{mustRule(t, "svc-*")}, p, attempt(name))
+		if err != nil || d.Outcome() != serviceclass.OutcomePerson {
+			t.Errorf("%q: %+v, %v; want a person", name, d, err)
+		}
 	}
 }

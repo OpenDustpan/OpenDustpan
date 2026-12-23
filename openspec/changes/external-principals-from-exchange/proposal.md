@@ -15,6 +15,7 @@ The change `external-service-principal` classifies accounts that sign in. This c
 - Each exchange of such a rule reads the account in its source. A blocked account, or a read that fails, gives no token.
 - Classification rules of a namespace, with routes under `/api/dustpan/v1/namespaces/{namespace}/`.
 - A hard check: a token of an automated source never acts as a person.
+- Tokens for the external service principals of the installation, when the owner answers question 2.
 
 Out of scope: a trust rule in person mode.
 
@@ -112,3 +113,6 @@ Each quote is copied from the file in `docs/adr/`. A decision is owner-tagged wh
 1. (Owner) Which claim values of each issuer are an automated source? Decision 3 names the sources: a schedule, an API trigger, a pipeline that another pipeline started, and a token with no user. No ADR maps them to `event_name` of GitHub Actions or to `pipeline_source` of GitLab.
    - **A (recommended).** An allowlist of the values that a person starts, for each issuer. Each other value counts as automated. The list is in the catalog of code rules.
    - **B.** The check comes with the trust rule in person mode, because main has no path to a person today.
+2. (Owner) How does an external service principal of the installation get a token? Decision 3 says that its life follows the source, and that each exchange checks the account. A service token has no exchange.
+   - **A (recommended).** Only through an exchange that checks the account. The refusal of a service token stays.
+   - **B.** An administrator can make a service token. A blocked account then keeps its access until the token expires or a person revokes it.

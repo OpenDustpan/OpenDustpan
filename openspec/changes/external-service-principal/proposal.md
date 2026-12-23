@@ -11,7 +11,7 @@ The user path that this change makes work:
 1. **API.** The administrator previews the glob `system-*` with `POST /api/server/service-classification-rules/preview`. The answer lists the 3 existing persons that match, their count, a digest, and the number of persons whose username the server does not know. Nothing changes.
 2. **API.** The administrator creates the rule with `existingPrincipals: skip`. The 3 persons stay persons, and the answer lists them.
 3. **Sign-in.** The new account `system-release` signs in. The server makes a principal of the kind `service`, refuses the console session and writes an audit entry with the rule.
-4. **API.** The administrator gives the service principal a grant and an owner, and makes a service token for it.
+4. **API.** The administrator gives the service principal an owner. It gets no token before the change `external-principals-from-exchange` checks the account in its source.
 5. **API.** The access review lists the principal, its owner and the rule that classified it.
 6. **API.** A rule matched a person by mistake. The administrator deletes the classification with a reason, and the person signs in again.
 7. **Docs page.** The NEW file `docs/guides/external-service-principals.md` gives these steps.
@@ -24,6 +24,7 @@ Errors that the person may see, and the step that helps:
 | The glob is `*` alone or has a character that is not allowed. | 400 `principal.classification-invalid` (NEW) with the field. | Correct the glob. |
 | `existingPrincipals` has another value. | 400 `principal.classification-invalid` with the two values. | Send `refuse` or `skip`. |
 | A service principal signs in to the console. | 403 `sign-in.refused` (the code of main). The audit entry gives the reason. | `GET /api/server/principals/{id}` |
+| A request makes a service token for an external service principal. | 409 `principal.external-token` (NEW). The text says that the server cannot check the account in its source. | Make a service principal with the API. |
 | A new account has no username while a rule exists. | 403 `sign-in.refused`. The audit entry names the missing username and the provider. | Set the attribute or the scope that gives the username. |
 
 ## What changes
@@ -32,9 +33,10 @@ Errors that the person may see, and the step that helps:
 - NEW field `existingPrincipals` on create and update: `refuse` (the default) or `skip`.
 - NEW stored values of a principal: the last external username, the classification (rule, time, actor) and the owner. The API and the access review show them.
 - A sign-in classifies a new account that matches a glob, and an existing person whose username changed into a glob.
-- A classification ends the console sessions, revokes the personal tokens and ends the memberships that the identity provider gave. The sign-in factors stop working, and their records stay.
+- A classification ends the console sessions and revokes the personal tokens. The sign-in factors stop working, and their records stay. The memberships and the grants stay, and the audit entry gives their number.
 - NEW route `DELETE /api/server/principals/{id}/classification`, with a reason. It makes the principal a person again.
-- NEW field `ownerId` on `PATCH /api/server/principals/{id}` for a service principal of the installation.
+- NEW field `ownerId` on `PATCH /api/server/principals/{id}` for an external service principal.
+- The server refuses a service token for an external service principal.
 - An LDAP sign-in gives a username only when the configuration names an attribute for it. The name that the person typed is not such a username.
 - A docs page.
 
@@ -61,10 +63,10 @@ Where the path still costs the person time or surprises them:
 
 - A subject of an identity provider is `<provider ID>:<stable ID>`, and `SignInPrincipal` finds the principal by it. (`pkg/principal/service.go (Service.SignInPrincipal)`)
 - A sign-in refuses each principal that is not a person, a break-glass account and a temporary administrator with `ErrNotSignInTarget`. (`pkg/principal/service.go (Service.SignInPrincipal)`)
-- The assertion of a sign-in has the username of the identity provider. (`pkg/session/method.go (Assertion.UserName)`)
+- The assertion of a sign-in has the username of the identity provider, or an empty text. The trusted header with a JWT never gives one. (`pkg/session/method.go (Assertion.UserName)`)
 - LDAP gives the typed name when the configuration names no attribute. (`internal/ldapauth/method.go (Method.assertion)`)
 - The refusal of a sign-in has the code `sign-in.refused`. (`internal/errcode (SignInRefused)`)
-- The store refuses a change that leaves no site administrator who can sign in. (`internal/store/sqlite`, `internal/store/postgres (guardSiteAdministrator)`)
+- The store refuses a change that leaves no lasting site administrator. (`internal/store/sqlite`, `internal/store/postgres (guardSiteAdministrator)`)
 - No classification rule, no stored username and no owner exists. Proof: `rg -n -i 'classification_rule|external_username' pkg internal --glob '*.sql'` gives no line.
 
 ## ADR check
@@ -83,8 +85,9 @@ Each quote is copied from the file in `docs/adr/`. A decision is owner-tagged wh
 - Quote: "A schedule that a person owns never takes the identity or the rights of that person. This is a hard check in code."
 - Quote: "`skip`: the rule applies only to new accounts. The existing matches stay as they are, and the answer lists them."
 - Quote: "A preview route (a dry run) answers the principals that a rule would classify again, their count and the digest of the set, and changes nothing."
-- Effect: This change builds the glob of decision 4 for the rules of the installation, and the values `refuse` and `skip` of decision 5. The change `classify-by-claims-and-apply` builds the claim and LDAP rules and the values `confirm` and `apply`. The change `external-principals-from-exchange` builds decision 3 item 2, the principals of an exchange and the rules of a namespace.
-- The guard of main that keeps one site administrator who can sign in refuses a classification, as it refuses each other change. This is no new exception to decision 5: this change has no write that classifies an existing principal.
+- Effect: This change builds the glob of decision 4 for the rules of the installation, and the values `refuse` and `skip` of decision 5. The change `classify-by-claims-and-apply` builds the claim and LDAP rules and the values `confirm` and `apply`. The change `external-principals-from-exchange` builds decision 3 items 2 and 3, the principals of an exchange and the rules of a namespace.
+- Decision 3 item 3: "Its life follows the source. Each exchange checks that the account is still active in the source." The server cannot check an account that does not sign in. So this change refuses each service token for an external service principal, and the exchange comes with its check.
+- The guard of main that keeps a site administrator refuses a classification, as it refuses each other change. This is no new exception to decision 5: this change has no write that classifies an existing principal.
 - Conflict: none.
 
 **ADR 215: The namespace is the tenant, and OpenDustpan Cloud is multitenant** (owner-tagged (all decisions)).
@@ -112,7 +115,17 @@ Each quote is copied from the file in `docs/adr/`. A decision is owner-tagged wh
 - Changed by: ADR 402 changes decisions 3 and 6; ADR 402 and ADR 406 extend decision 2. Chain to the end: ADR 402, ADR 406.
 - Quote (RFC 121 decision 4): "When the last active sponsor is disabled or deleted, the server writes an audit entry, notifies the members of the fallback group, and flags the agent in the access review."
 - Quote (RFC 121 decision 16): "A delegation and its work stop at the next resolve when any of these happens: the person revokes it, it expires, the agent is disabled or deleted, or the person is disabled, deleted, removed by SCIM or terminated by the identity provider"
-- Effect: a service principal is no person, so it sponsors no agent and delegates nothing. The audit entry of a classification names the agents that it leaves with no active sponsor. Main has no days of grace, and this change adds none.
+- Effect: a service principal is no person, so it sponsors no agent and delegates nothing. The audit entry of a classification names the agents that it leaves with no active sponsor. Main has no notice to the fallback group, no flag in the access review and no days of grace for a disabled sponsor. A classification does what main does for a disabled sponsor, plus the audit entry.
+- Conflict: none.
+
+**ADR 70: Act-as reach, identity provider groups and break-glass accounts** (its decisions D1 to D8 come from the owner).
+
+- Decisions that apply: 6 (changed), 20 (current), 22 (extended), 24 (extended).
+- Changed by: ADR 142, 210, 216, 222, 227, 245, 306, 320, 321, 332, 354, 369, 372, 388 and 403. ADR 332 extends decision 22, ADR 388 changes decision 6 and ADR 403 extends decision 24.
+- Quote (decision 20): "A removal from a protected group suspends the membership."
+- Quote (decision 22): "A change to an identifying attribute of a member of a protected group is a protected action. Examples are the user name, the email, the `externalId` and the federated subject."
+- Quote (decision 22): "The server never links a federated sign-in to an account by an attribute that can change."
+- Effect: a classification removes no membership, so decision 20 does not apply. No route changes the username: the server stores the label that the identity provider sent. The username finds no principal, and it can only take the console session away. A delete of a classification needs a reach that covers the principal.
 - Conflict: none.
 
 **ADR 67: Who creates and administers a service principal** (not owner-tagged).
@@ -162,9 +175,9 @@ Questions considered and answered:
 - Which action writes a rule? `server:manage-principals` (ADR 67 decision 1). ADR 369 records this choice under "Not decided here".
 - Is a glob of `*` alone refused? Yes, as decision 4 says.
 - What does a sign-in do for a new account with no username while a rule exists? It refuses, because the server cannot know the kind. An existing person with no username continues to sign in.
-- Is the first username that the server reads a rename? No. A person who signed in before the upgrade stays a person, and the preview counts this person.
-- What happens when the classification would end the last site administrator who can sign in? The guard of main refuses the change. The server refuses the sign-in too, writes the denial, and the principal stays as it is.
-- Which rights does a classified person keep? The grants of the principal. The memberships that the identity provider gave end, because no later sign-in would correct them. The audit entry gives both numbers.
-- How does a service principal of an account get access? With a service token, as each service principal of the installation.
+- Is the first username that the server reads a rename? No. A person who signed in before stays a person, the preview counts this person, and an audit entry names the rule that matches. A person record that an administrator made and that never signed in counts as a new account.
+- What happens when the classification would end the last site administrator? The guard of main refuses the change. The server refuses the sign-in too, because the kind is in doubt, and nothing changes. The operator runs `opendustpan host create-temp-admin` and deletes the rule. The next sign-in then passes.
+- Which rights does a classified person keep? The grants and the memberships. The principal cannot use them, because it has no session and no token. The audit entry gives both numbers, so that an administrator can remove them.
+- How does an external service principal get access? Not with this change. See ADR 369 decision 3 in the ADR check.
 
 Drafted by the PM from ADR 369. Divided on 2026-12-23.

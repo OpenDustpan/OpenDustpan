@@ -30,11 +30,19 @@ A classification rule SHALL make a matching principal one of the kind `service`,
 
 ### Requirement: A classification ends the access of a person
 
-When a rule classifies a person, the server SHALL in one transaction end the console sessions, revoke the personal tokens, end the memberships that the identity provider gave, and write an audit entry. The entry SHALL name the rule, the numbers of what ended, the numbers of the groups and grants that stay, and the agents with no active sponsor. The server SHALL keep the records of the sign-in factors, and the factors SHALL not work.
+When a rule classifies a person, the server SHALL in one transaction end the console sessions, revoke the personal tokens and write an audit entry. The entry SHALL name the rule, the numbers of what ended, the numbers of the groups and grants, and the agents with no active sponsor. The server SHALL keep the records of the sign-in factors, and the factors SHALL not work.
 
 #### Scenario: Person with a session and a passkey
-- **WHEN** a rename classifies a person who has a console session, a personal token and a passkey
-- **THEN** the session and the token stop working, the passkey signs in no more, and its record stays
+- **WHEN** a rename classifies a person who has a console session, a personal token and a passkey for the second step
+- **THEN** the session and the token stop working, the passkey gives no recent sign-in, and its record stays
+
+#### Scenario: Token request at the same time
+- **WHEN** a request for a personal token started before the classification
+- **THEN** no personal token exists after both
+
+#### Scenario: Groups and grants
+- **WHEN** the person is a member of a protected group
+- **THEN** the membership stays, and the audit entry gives the number of groups
 
 #### Scenario: Sponsor of an agent
 - **WHEN** a rename classifies the last active sponsor of an agent
@@ -42,7 +50,7 @@ When a rule classifies a person, the server SHALL in one transaction end the con
 
 #### Scenario: Write that fails in the middle
 - **WHEN** the audit entry cannot be written
-- **THEN** the person stays a person with each session, token and membership
+- **THEN** the person stays a person with each session and token
 
 ### Requirement: The last site administrator is never classified
 
@@ -50,7 +58,11 @@ The server SHALL refuse a classification that leaves no site administrator who c
 
 #### Scenario: Last site administrator
 - **WHEN** a rename would classify the last site administrator who can sign in
-- **THEN** the sign-in is refused, nothing changes, and the audit log has a denied entry
+- **THEN** the sign-in is refused, nothing changes, and the audit log has a denied entry that names the rule
+
+#### Scenario: Way back for the last site administrator
+- **WHEN** the operator makes a temporary administrator with the host command and deletes the rule with its token
+- **THEN** the site administrator signs in as a person
 
 #### Scenario: Break-glass account
 - **WHEN** the store gets a classification of a break-glass account or a temporary administrator
@@ -58,7 +70,7 @@ The server SHALL refuse a classification that leaves no site administrator who c
 
 ### Requirement: Fail toward restriction on a rename
 
-A rename into a glob SHALL classify the person. A rename out of a glob, or between two names of one glob, SHALL change no kind. The first username that the server reads for an existing person SHALL not count as a rename.
+A rename into a glob SHALL classify the person. A rename out of a glob, or between two names of one glob, SHALL change no kind. The first username that the server reads for a person who signed in before SHALL not count as a rename. A person record that never signed in SHALL count as a new account.
 
 #### Scenario: Rename in
 - **WHEN** the person `ops-bot` is renamed to `system-ops` and signs in
@@ -69,8 +81,16 @@ A rename into a glob SHALL classify the person. A rename out of a glob, or betwe
 - **THEN** it stays a service principal
 
 #### Scenario: First known username
-- **WHEN** a person with no stored username signs in with a name that matches
-- **THEN** the person stays a person, and the server stores the username
+- **WHEN** a person who signed in before and has no stored username signs in with a name that matches
+- **THEN** the person stays a person, the server stores the username, and an audit entry names the rule
+
+#### Scenario: Record made before the first sign-in
+- **WHEN** an administrator made the person record, and its first sign-in has a name that matches
+- **THEN** the principal becomes a service principal with no session
+
+#### Scenario: Rename and rule write at the same time
+- **WHEN** a sign-in with a new username that matches runs together with the write of the rule
+- **THEN** the principal is a service principal, or it is in the set that the rule write reads
 
 ### Requirement: An unknown fact refuses a new account
 
@@ -91,6 +111,14 @@ While a rule exists, the server SHALL refuse a new account when it does not know
 #### Scenario: Rule that the server cannot read
 - **WHEN** a stored rule is corrupt
 - **THEN** the list marks it, a new account is refused, an existing person signs in, and an administrator can delete the rule
+
+#### Scenario: Rename while a rule is corrupt
+- **WHEN** a person is renamed into a glob and signs in while a rule is corrupt, and an administrator then repairs the rules
+- **THEN** the next sign-in makes the person a service principal, and the audit log has an entry for the first one
+
+#### Scenario: Principal row that the server cannot read
+- **WHEN** the stored values of one account are corrupt
+- **THEN** only this account is refused, the preview gives `unreadable: 1`, and the delete of the classification repairs the row
 
 ### Requirement: Glob grammar and exact bytes
 
@@ -148,13 +176,17 @@ The preview SHALL answer the persons that a glob matches, their count, a digest,
 - **WHEN** 5 persons have no stored username
 - **THEN** the answer has `unknownUsernames: 5`
 
+#### Scenario: Large set
+- **WHEN** a glob matches 1,001 persons
+- **THEN** the answer has the count 1,001 and 1,000 IDs, and says that the list is not complete
+
 ### Requirement: Only an administrator makes a person again
 
 Only `DELETE /api/server/principals/{id}/classification` SHALL change a classified principal to a person. The caller SHALL need `server:manage-principals`, a reason, and a reach that covers the principal. What the classification ended SHALL stay ended.
 
 #### Scenario: Person again
 - **WHEN** an administrator deletes the classification with a reason
-- **THEN** the principal is a person, its passkey signs in, its service tokens are revoked, and an audit entry has the reason
+- **THEN** the principal is a person with no owner, its passkey works for the second step, the ended session and token stay ended, and an audit entry has the reason
 
 #### Scenario: Next sign-in after that
 - **WHEN** this person signs in with the same username
@@ -164,13 +196,25 @@ Only `DELETE /api/server/principals/{id}/classification` SHALL change a classifi
 - **WHEN** the principal has a right that the caller does not have
 - **THEN** the answer is 403, nothing changes, and the audit log has a denied entry
 
+#### Scenario: No reason
+- **WHEN** the request has no reason or a reason with a line break
+- **THEN** the answer is 400, and nothing changes
+
 #### Scenario: Service principal with no classification
 - **WHEN** the request names a service principal that the API made
 - **THEN** the answer is 404, and the kind does not change
 
+### Requirement: No service token for an external service principal
+
+The server SHALL refuse a service token for an external service principal, because it cannot check that the account is active in its source.
+
+#### Scenario: Service token
+- **WHEN** an administrator makes a service token for an external service principal
+- **THEN** the answer is 409 `principal.external-token`, no token exists, and the audit log has a denied entry
+
 ### Requirement: Owner and access review
 
-An administrator SHALL set an enabled person as the owner of a service principal of the installation. The owner SHALL get no right from it. The access review SHALL show the username, the rule, the time and the owner.
+An administrator SHALL set an enabled person as the owner of an external service principal. The owner SHALL get no right from it. The access review SHALL show the username, the rule, the time and the owner.
 
 #### Scenario: Principal with no owner
 - **WHEN** a classified principal has no owner
@@ -180,6 +224,10 @@ An administrator SHALL set an enabled person as the owner of a service principal
 - **WHEN** the request names a service principal or a disabled person as the owner
 - **THEN** the server refuses it
 
+#### Scenario: Owner of another principal
+- **WHEN** the request names an owner for a person or for a service principal that the API made
+- **THEN** the server refuses it
+
 ### Requirement: Backup and restore
 
 A backup SHALL hold the rules and the classifications. A restore SHALL refuse a classification of a principal that is not of the kind `service`, and SHALL keep the current rows when the caller has no `server:restore-access`.
@@ -187,3 +235,7 @@ A backup SHALL hold the rules and the classifications. A restore SHALL refuse a 
 #### Scenario: Changed backup
 - **WHEN** a backup classifies a principal of the kind `person`
 - **THEN** the restore fails and changes nothing
+
+#### Scenario: Restore with no access right
+- **WHEN** the caller has no `server:restore-access`
+- **THEN** the current rules and classifications stay
