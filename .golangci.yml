@@ -155,7 +155,6 @@ linters:
           # rule below repeats the other denials of the domain rule.
           files:
             - "**/pkg/launcher/**"
-            - "**/pkg/source/gitpack/**"
             - "!**/*_test.go"
           deny:
             - pkg: opendustpan.org/opendustpan/internal
