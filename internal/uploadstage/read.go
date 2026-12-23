@@ -34,8 +34,8 @@ type Measurement struct {
 	SHA256 [sha256.Size]byte
 }
 
-// Defense in depth: the reader of the request limits each part too. This check
-// does not rely on that, and it bounds the read in measure.
+// Defense in depth: the reader of the request must limit each part too. This
+// check does not rely on that, and it bounds the read in measure.
 func (m Measurement) valid() bool {
 	return m.Size > 0 && m.Size <= job.MaxPlanPart
 }
@@ -53,8 +53,9 @@ type Attempt struct {
 // NewAttempt assigns names for an already authorized unit. The caller must
 // record them durably before writing and create one item key for Ref.
 func NewAttempt(store blob.Store, ns namespace.Namespace, unit history.Unit) (Attempt, error) {
-	// Defense in depth: the access check resolves the unit in its namespace and
-	// refuses another tool. This check does not rely on that.
+	// Defense in depth: the caller must resolve the unit in its namespace and
+	// refuse another tool, and KeyRef checks the unit ID too. This check does
+	// not rely on either.
 	if unit.Namespace != ns.Name || unit.Tool != uploadTool || unit.Validate() != nil {
 		return Attempt{}, ErrInvalid
 	}
@@ -98,6 +99,9 @@ func (a Attempt) ApplyKey() blob.Key { return a.apply }
 
 // Verify checks both parts or fails the whole attempt. The caller checks
 // actor and reservation ownership before this read and again at publication.
+// It returns ErrInvalid for a bad size, ErrMismatch for other plaintext,
+// namespace.ErrFenced for a namespace that changed or is gone, and ErrRead for
+// each other failure and for a canceled context.
 func (a Attempt) Verify(
 	ctx context.Context,
 	namespaces secret.NamespaceReader,
@@ -112,9 +116,9 @@ func (a Attempt) Verify(
 		return ErrRead
 	}
 
-	// Defense in depth: the publication checks the namespace and the fence in
-	// its transaction. This check does not replace that one, and it stops the
-	// read for a namespace that changed or is gone.
+	// Defense in depth: the publication must check the namespace and the fence
+	// in its transaction too. This check does not replace that one. It stops
+	// the read for a namespace that changed or is gone.
 	ns, err := namespaces.GetNamespace(ctx, a.fence.Namespace)
 	if errors.Is(err, namespace.ErrNotFound) {
 		return namespace.ErrFenced
@@ -197,8 +201,8 @@ func (a Attempt) measure(
 		return ErrRead
 	}
 
-	// Defense in depth: the writer measures the plaintext before it seals it.
-	// This check reads what the store holds, and does not rely on the writer.
+	// Defense in depth: the writer must measure the plaintext before it seals
+	// it. This check reads what the store holds, and does not rely on the writer.
 	if size != want.Size || [sha256.Size]byte(sum.Sum(nil)) != want.SHA256 {
 		return ErrMismatch
 	}
