@@ -24,6 +24,9 @@ const (
 	reuseID   = "stk-again"
 )
 
+// renameTime is the time of the clock of the server in these tests.
+func renameTime() time.Time { return time.UnixMilli(1_790_000_000_000).UTC() }
+
 // renameEnv is a server wiring over one built-in store, with one stack.
 type renameEnv struct {
 	store *BuiltinStore
@@ -65,8 +68,9 @@ func newRenameEnv(t *testing.T, st *BuiltinStore) *renameEnv {
 	}
 
 	cfg.authorizer = allowAllAuthorizer{}
+	cfg.now = renameTime
 
-	ns := createCollectionNamespace(t, st, time.Now().UTC().Truncate(time.Millisecond))
+	ns := createCollectionNamespace(t, st, renameTime())
 
 	namespaces, err := namespace.NewService(namespace.Config{Store: st, Now: cfg.now, Installation: "eu-west"})
 	if err != nil {
@@ -96,7 +100,7 @@ func (e *renameEnv) create(t *testing.T) job.Job {
 
 	phase.Kind = job.PhaseApply
 
-	made := time.Now().UTC().Truncate(time.Millisecond)
+	made := renameTime()
 
 	j := artifactRouteJobValue(t, e.ns.Name, logRef)
 	j.Spec.Operation, j.Spec.Unit, j.Spec.Pool, j.Current = job.OperationApply, e.unit, "ci", 1
@@ -209,7 +213,7 @@ func (e *renameEnv) approve(t *testing.T, j *job.Job) {
 	c.Job, c.Version, c.Event = j.ID, j.Version, job.EventApproved
 	c.Approval = &job.Approval{
 		Gate: job.GateApproval, For: []string{j.Phases[1].Gates[0].Name}, Subject: "bo", Agent: "",
-		Verdict: job.VerdictApprove, Comment: "ok", Plan: &binding, At: time.Now().UTC(), Auth: "", AuthAt: time.Time{},
+		Verdict: job.VerdictApprove, Comment: "ok", Plan: &binding, At: renameTime(), Auth: "", AuthAt: time.Time{},
 	}
 
 	entries := []audit.Entry{nsChange(e.ns.CreatedAt, e.ns.Name, "approve")}
