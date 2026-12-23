@@ -78,19 +78,6 @@ func claimsJobToken(p identity.Principal) bool {
 	return p.JobID != "" || p.Credential == identity.CredentialJobToken
 }
 
-// guardJobCreate asks the state guard about the update of plan before its
-// create with a job token. It returns true when the create may go on. When it
-// returns false, the answer is written.
-//
-// A job that did not pass its apply decision may only plan, so it creates a
-// preview or a dry run and no update that writes state. The create of any other
-// credential goes on with no check here.
-func (h *Handler) guardJobCreate(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, plan stack.Plan,
-) bool {
-	return !claimsJobToken(p) || h.guardUpdate(w, r, p, obj, plan)
-}
-
 // guardJobStart asks the state guard before the update of the path starts with
 // a job token. It returns true when the start may go on. When it returns false,
 // the answer is written.
@@ -98,7 +85,7 @@ func (h *Handler) guardJobCreate(
 // Another principal can have created the update, and the start gives the lease
 // that saves state. So this check does not rely on the check of the create:
 // without it, a job that may only plan could save state through the update of a
-// person.
+// person. Any other credential starts an update that met the gates at its create.
 func (h *Handler) guardJobStart(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) bool {
@@ -140,7 +127,7 @@ func (h *Handler) guardUpdate(
 	// together, and the authorization rule of the job token refuses a principal
 	// with only one of them. This check does not rely on either. It stays so that
 	// the guard never reads a job token as the credential of a person.
-	if p.JobTokenID() == "" {
+	if claimsJobToken(p) && p.JobTokenID() == "" {
 		h.refuseUpdate(w, r, p, obj, updateRefusal{
 			action: check.action, code: errcode.GateDenied, why: "inconsistent job token", text: mixedJobTokenText,
 		})

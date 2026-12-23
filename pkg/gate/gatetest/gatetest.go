@@ -1158,6 +1158,15 @@ func engineCheckCases(fx *fixtures) []EngineCase {
 			Checks:   "A gate of state.write that reads the group cost, which state.write does not hold, gives a diagnostic.",
 		},
 		{
+			Name:     "check-refuses-import-at-state-write",
+			Method:   gate.Engine.Check,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "import-kind")},
+			Want:     nil,
+			Checks: "A gate of state.write that compares context.operation.kind with import gives a diagnostic that " +
+				"names the kind apply. The same gate at change.planned gives none.",
+		},
+		{
 			Name:     "check-refuses-unknown-path-set",
 			Method:   gate.Engine.Check,
 			Scopes:   []gate.Scope{fx.prod},

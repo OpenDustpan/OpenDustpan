@@ -34,9 +34,9 @@ func CheckGitHead(raw string) string {
 	return acceptedGitHead(raw)
 }
 
-// ServeCreateUpdate runs the create handler of kind with the principal of a job
-// token, for the stack that the path values of r name. It goes past the route
-// table, so that a black-box test sends a kind that no route has.
+// ServeCreateUpdate runs the create handler of kind for the stack that the
+// path values of r name, past the route table, so that a black-box test sends
+// a kind that no route has.
 func ServeCreateUpdate(h *Handler, w http.ResponseWriter, r *http.Request, kind stack.UpdateKind) {
 	obj, err := resolveGetStack(w, r)
 	if err != nil {
@@ -48,6 +48,6 @@ func ServeCreateUpdate(h *Handler, w http.ResponseWriter, r *http.Request, kind 
 	h.createUpdateHandler(kind)(w, r, identity.Principal{
 		Subject: "tester", DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: identity.KindPerson,
-		Credential: identity.CredentialJobToken, JobID: "job-1",
+		Credential: "", JobID: "",
 	}, obj)
 }

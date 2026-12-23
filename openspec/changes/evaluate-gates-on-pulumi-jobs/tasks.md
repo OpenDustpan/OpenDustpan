@@ -5,8 +5,8 @@
 ## 1. Failing tests first
 
 - [ ] 1.1 Add failing tests for the three job points in NEW file pkg/job/pulumi_gates_test.go. Check: `go test ./pkg/job/... -run TestChangeProposePulumiJob -count=1` fails on main
-- [ ] 1.2 Add failing handler tests for state.write at the update create in NEW file internal/api/pulumi/state_write_test.go. Check: `go test ./internal/api/pulumi/... -run TestStateWriteAtUpdateCreate -count=1` fails on main
-- [ ] 1.3 Add failing tests for the credential and operation kind scenarios in NEW file internal/api/pulumi/state_write_kind_test.go. Check: `go test ./internal/api/pulumi/... -run TestStateWriteCredentialAndKind -count=1` fails on main
+- [x] 1.2 Add failing handler tests for state.write at the update create in internal/api/pulumi/stategate_test.go (the table of the guarded routes) and in NEW file internal/api/pulumi/stategate_update_test.go. Check: `go test ./internal/api/pulumi/... -run 'StateWriteGuard|TestUpdateCreate' -count=1` fails on main
+- [x] 1.3 Add failing tests for the credential and operation kind scenarios in NEW file internal/servertest/pulumi_update_gate_test.go (kinds, modes and outcomes) and NEW file pkg/dustpan/pulumi_update_gate_test.go (job tokens, and the dry run on both stores). Check: `go test ./internal/servertest -run TestPulumiUpdateCreateMeetsTheGate -count=1` and `go test ./pkg/dustpan -run TestJobTokenUpdateCreateMeetsTheGate -count=1` fail on main
 
 - [x] 1.4 Add the tests of the change.planned evaluation in NEW file pkg/gate/changeplanned_test.go. Check: `go test ./pkg/gate/ -run ChangePlanned -count=1` passes
 
@@ -16,9 +16,10 @@
 - [x] 2.10 Write a decision record with the result error when the facts of change.planned cannot be built. Check: `go test ./pkg/gate/ -run WithoutFacts -count=1` passes
 - [ ] 2.9 Refuse a unit that joins a collection when both have an approval rule or a path set with one ID. Check: conformance cases of the store port on both stores. Do this before task 2.1.
 - [ ] 2.1 Wire the three job evaluations in pkg/job/service.go (the file with the change.propose point at line 61). When `Evaluate` returns an error that is not a `RefusalError`, no record exists: refuse the change and write the refusal to the audit log. Check: `go test ./pkg/job/... -count=1` passes, and a test of such an error finds the audit entry
-- [ ] 2.2 Wire state.write in the update create handler in NEW file internal/api/pulumi/state_write.go, called from the update create route in the adapter of internal/api/pulumi. Check: `go test ./internal/api/pulumi/... -count=1` passes
-- [ ] 2.3 Add e2e steps in NEW file e2e/pulumi_gates_test.go with the real Pulumi CLI that run `pulumi up` against the route `POST /api/stacks/{owner}/{project}/{stack}/update/{kind}` with an access-token credential of a person, for a gate in enforce mode (403 shown by the CLI) and in evaluate mode (update runs, record written) Check: `make e2e` passes the new Pulumi enforce and evaluate steps.
-- [ ] 2.4 Ship the docs page in NEW file docs/user/gates-pulumi.md. Check: `make docs-lint` passes
+- [x] 2.2 Wire state.write in the update create handler in internal/api/pulumi/stategate.go, called from `createUpdate` in internal/api/pulumi/updates.go. Move the path to the checked list in internal/api/stategate/stategate.go. The removal test and the test of the denial entry are both TestPulumiUpdateCreateMeetsTheGate. Check: `go test ./internal/api/pulumi/... ./internal/servertest -run 'StateWriteGuard|UpdateCreate' -count=1` passes
+- [x] 2.3 Add e2e steps in e2e/pulumi_state_write_gate_test.go with the real Pulumi CLI that run `pulumi up`, `pulumi refresh` and `pulumi destroy` against the routes `POST /api/stacks/{namespace}/{project}/{stack}/update`, `/refresh` and `/destroy` with an access-token credential of a person, for a gate in enforce mode (403 shown by the CLI) and in evaluate mode (update runs, record written) Check: `make e2e` passes the new Pulumi enforce and evaluate steps.
+- [x] 2.4 Update the docs page docs/guides/state-write-gates.md for the create of a Pulumi update. Check: `make docs-lint` passes
+- [x] 2.11 Refuse a gate at state.write that compares the operation kind with `import`, in NEW file pkg/gate/cedargo/importkind.go, and say in the docs why a `pulumi import` shows as `apply` (ADR 448). Check: `go test ./pkg/gate/cedargo ./pkg/gate/gatetest -count=1` passes
 
 ## 3. Side effects (computed from main)
 

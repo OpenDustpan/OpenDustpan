@@ -90,6 +90,18 @@ const stackPattern = "/api/stacks/{namespace}/{project}/{stack}"
 func guardedRoutes() []guardedRoute {
 	return []guardedRoute{
 		{
+			name: "update", pattern: "POST " + stackPattern + "/update",
+			op: gate.OperationApply, action: identity.ActionUnitWrite, run: createRun("update"),
+		},
+		{
+			name: "refresh", pattern: "POST " + stackPattern + "/refresh",
+			op: gate.OperationRefresh, action: identity.ActionUnitWrite, run: createRun("refresh"),
+		},
+		{
+			name: "destroy", pattern: "POST " + stackPattern + "/destroy",
+			op: gate.OperationDestroy, action: identity.ActionUnitWrite, run: createRun("destroy"),
+		},
+		{
 			name: "import", pattern: "POST " + stackPattern + "/import",
 			op: gate.OperationStateImport, action: identity.ActionUnitWrite, run: runImport,
 		},
@@ -471,10 +483,10 @@ func newHandlerWithGuard(t *testing.T, guard stategate.Guard) (*pulumi.Handler, 
 	})
 }
 
-// updateCycle is the reason of the routes of the update cycle. The update meets
-// state.write at its create in a later change: the effective value lists the
-// write path pulumi.update as unchecked until then.
-const updateCycle = "the update cycle: the write path pulumi.update, unchecked"
+// updateCycle is the reason of the routes of the update cycle after the create.
+// The update met state.write at its create, and a preview or a dry run saves no
+// state.
+const updateCycle = "the update cycle: the update met state.write at its create"
 
 // routesWithNoStateWrite returns the routes of the Pulumi API that are not GET
 // and that meet no state.write, with the reason.
@@ -490,12 +502,9 @@ func routesWithNoStateWrite() map[string]string {
 		"POST " + stackPattern + "/batch-decrypt":                       "decrypts values, " + noState,
 		"POST " + stackPattern + "/decrypt/log-decryption":              "writes an audit entry, " + noState,
 		"POST " + stackPattern + "/decrypt/log-batch-decryption":        "writes an audit entry, " + noState,
-		"POST " + stackPattern + "/update":                              updateCycle,
-		"POST " + stackPattern + "/refresh":                             updateCycle,
-		"POST " + stackPattern + "/destroy":                             updateCycle,
 		"POST " + stackPattern + "/preview":                             "creates a preview, which writes no state",
 		"POST " + stackPattern + "/state/{version}/reveal":              "reveals the secrets of a state, " + noState,
-		"POST " + stackPattern + "/update/{update}":                     updateCycle,
+		"POST " + stackPattern + "/update/{update}":                     updateCycle + ", and a job token meets it again",
 		"POST " + stackPattern + "/update/{update}/renew_lease":         updateCycle,
 		"POST " + stackPattern + "/update/{update}/events/batch":        updateCycle,
 		"POST " + stackPattern + "/update/{update}/complete":            updateCycle,

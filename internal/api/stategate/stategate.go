@@ -88,12 +88,7 @@ const (
 	PathPulumiRename     WritePath = "pulumi.rename"
 	PathPulumiDelete     WritePath = "pulumi.delete"
 	PathPulumiCancel     WritePath = "pulumi.cancel"
-)
-
-// The write paths that write state and that no adapter checks at state.write
-// yet.
-const (
-	PathPulumiUpdate WritePath = "pulumi.update"
+	PathPulumiUpdate     WritePath = "pulumi.update"
 )
 
 // CheckedPaths returns the write paths that the adapters check at
@@ -105,16 +100,15 @@ func CheckedPaths() []WritePath {
 		PathHTTPLock, PathHTTPForceUnlock, PathHTTPUnlocked,
 		PathInventoryRestore, PathInventoryPurge,
 		PathPulumiImport, PathPulumiRestore, PathPulumiRename, PathPulumiDelete, PathPulumiCancel,
+		PathPulumiUpdate,
 	}
 }
 
 // UncheckedPaths returns the write paths that no adapter checks at
-// state.write yet. A change that adds the check of a path moves it to
-// CheckedPaths, and the effective value shows the move.
+// state.write yet. The list is empty now. A change that adds a write path with
+// no check adds it here, and the effective value shows it.
 func UncheckedPaths() []WritePath {
-	return []WritePath{
-		PathPulumiUpdate,
-	}
+	return []WritePath{}
 }
 
 // Effective is the effective value of the state.write gates: the mode, the

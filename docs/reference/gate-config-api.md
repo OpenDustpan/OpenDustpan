@@ -360,7 +360,16 @@ now was taken under the gates of that time. A new gate does not change it: the
 holder can write state under the lock until it ends. The new gate applies at
 the next lock.
 
-So the save of a gate at `state.write` checks the tool locks that are held on
+For a Pulumi update, the gate runs when the CLI creates the update. The update
+holds the lock from its start to its end. An update that a client created before
+the save, and did not start, holds no lock, so the save does not list it. Such an
+update can still start and write state.
+
+The save of a gate at `state.write` that compares `context.operation.kind` with
+`import` is refused, because no write has that kind there. `pulumi import` has the
+kind `apply`.
+
+The save of a gate at `state.write` checks the tool locks that are held on
 the stacks and workspaces in its scope. When a lock is held, the save answers
 409 with the code `gate.held-locks` and stores nothing. The field `heldLocks` of
 the answer lists each lock: the unit (`unitID`, `tool`, `namespace`, `name`),

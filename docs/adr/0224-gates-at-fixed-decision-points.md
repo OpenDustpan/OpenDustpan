@@ -21,6 +21,7 @@ Changed by:
   `cedar` CLI from a pinned image.
 - ADR 377 extends decision 9: the external adapter speaks a small versioned
   format of OpenDustpan.
+- ADR 448 changes decision 16: a Pulumi update never has the kind `import`.
 .
 ## Context
 
