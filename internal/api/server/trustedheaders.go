@@ -197,12 +197,17 @@ func (h *Handler) headerRules(ctx context.Context) ([]headerauth.Rule, bool) {
 		return again.rules, true
 	}
 
-	now := h.signIn.sessions.Now()
+	return h.readHeaderRules(ctx, last)
+}
+
+// readHeaderRules reads the providers and keeps the answer. The caller holds
+// the mutex of the cache, and last is the last answer, or nil.
+func (h *Handler) readHeaderRules(ctx context.Context, last *headerRules) ([]headerauth.Rule, bool) {
+	c, now := h.headers, h.signIn.sessions.Now()
+
 	if last == nil && !c.failedAt.IsZero() && now.Sub(c.failedAt).Abs() < headerRulesRetry {
 		return nil, false
 	}
-
-	next := &headerRules{readAt: now, rules: nil}
 
 	// The answer serves other requests too, so the end of this request does not
 	// stop the read.
@@ -210,34 +215,40 @@ func (h *Handler) headerRules(ctx context.Context) ([]headerauth.Rule, bool) {
 	defer cancel()
 
 	providers, err := h.signIn.admin.List(ctx)
-	if err != nil {
-		if last == nil {
-			c.failedAt = now
 
-			h.logger.ErrorContext(ctx, "the first read of the header providers failed; the server refuses requests",
-				slog.String("error", err.Error()))
-
-			return nil, false
-		}
-
-		h.logger.WarnContext(ctx, "the read of the header providers failed; the server keeps the last list",
-			slog.String("error", err.Error()))
-
-		next.rules = last.rules
+	switch {
+	case err == nil:
+		next := &headerRules{readAt: now, rules: rulesOf(providers)}
 		c.last.Store(next)
 
 		return next.rules, true
+	case last == nil:
+		c.failedAt = now
+
+		h.logger.ErrorContext(ctx, "the first read of the header providers failed; the server refuses requests",
+			slog.String("error", err.Error()))
+
+		return nil, false
+	default:
+		h.logger.WarnContext(ctx, "the read of the header providers failed; the server keeps the last list",
+			slog.String("error", err.Error()))
+		c.last.Store(&headerRules{readAt: now, rules: last.rules})
+
+		return last.rules, true
 	}
+}
+
+// rulesOf returns the rule of each enabled header provider.
+func rulesOf(providers []session.ProviderConfig) []headerauth.Rule {
+	var rules []headerauth.Rule
 
 	for i := range providers {
 		if p := &providers[i]; p.Mode == session.ModeHeader && p.Enabled {
-			next.rules = append(next.rules, headerauth.Rule{
+			rules = append(rules, headerauth.Rule{
 				ProviderID: p.ID, Header: p.HeaderName, TrustedProxies: p.HeaderTrustedProxies,
 			})
 		}
 	}
 
-	c.last.Store(next)
-
-	return next.rules, true
+	return rules
 }

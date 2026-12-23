@@ -3809,6 +3809,7 @@
           "settings.value-invalid",
           "sign-in.failed",
           "sign-in.fresh-unsupported",
+          "sign-in.providers-unavailable",
           "sign-in.refused",
           "sign-in.subject-missing",
           "sign-in.unavailable",

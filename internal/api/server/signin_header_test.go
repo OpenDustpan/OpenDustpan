@@ -624,7 +624,9 @@ func TestNoRequestPassesBeforeTheFirstReadOfTheProviders(t *testing.T) {
 			)
 		}
 
-		e.clock.Add(2 * time.Second)
+		// The second request comes in the time in which the server does not read
+		// again, the third one after it.
+		e.clock.Add(600 * time.Millisecond)
 	}
 
 	if _, reached := send("/health/ready"); !reached {
