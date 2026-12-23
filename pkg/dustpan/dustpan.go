@@ -1404,7 +1404,7 @@ func assembleWorkers(
 	}
 
 	out := assembleWorkersOut{
-		cleaner:    cleaner,
+		cleaner:       cleaner,
 		purger:        purger,
 		warnings:      nil,
 		adminWarnings: nil,
