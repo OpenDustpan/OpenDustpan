@@ -37,6 +37,10 @@ type Guard interface {
 	// before. basis is the Basis of that decision, or empty.
 	// The gates run again only when the basis of this moment is another one.
 	GuardStateStart(ctx context.Context, w gate.StateWrite, basis string) (gate.Decision, error)
+	// GuardJobWrite checks a write under a lock that the caller holds against
+	// the job model only. A nil error lets the write go on. It returns nil for
+	// a principal with no job token.
+	GuardJobWrite(ctx context.Context, w gate.StateWrite) error
 }
 
 // ErrNoGuard means that an adapter got no guard. A server whose store keeps
@@ -176,6 +180,16 @@ func (o *OffGuard) GuardStateWrite(context.Context, gate.StateWrite) (gate.Decis
 // a new write is.
 func (o *OffGuard) GuardStateStart(ctx context.Context, w gate.StateWrite, _ string) (gate.Decision, error) {
 	return o.GuardStateWrite(ctx, w)
+}
+
+// GuardJobWrite implements Guard. With the gates off, this layer checks no
+// write. The workspace service still checks the job of a write by itself.
+func (o *OffGuard) GuardJobWrite(context.Context, gate.StateWrite) error {
+	if !o.valid() {
+		return errOffNoReason
+	}
+
+	return nil
 }
 
 // Reason returns the reason why the gates are off.
@@ -393,6 +407,34 @@ func (a *Admitter) decide(
 	}
 
 	return guardError(ctx, log, w, record, err)
+}
+
+// AdmitUnderLock asks the guard about w, a write of state under a lock that
+// the caller holds. The gates ran at that lock, so only the job model runs
+// here: a phase of a job that may take the lock of its plan may not write
+// state under it. A principal with no job token passes. The Outcome and the
+// audit entry of a refusal are the ones of Admit, and it fails closed in the
+// same way.
+func (a *Admitter) AdmitUnderLock(ctx context.Context, w Write, record Recorder) Outcome {
+	allowed := Outcome{Allowed: true, Unavailable: nil, Refusal: nil, Code: "", Detail: "", Record: ""}
+	if w.Principal.JobID == "" && w.Principal.Credential != identity.CredentialJobToken {
+		return allowed
+	}
+
+	log := slog.Default()
+	if a != nil && a.log != nil {
+		log = a.log
+	}
+
+	if out, refused := a.precheck(ctx, log, w, record); refused {
+		return out
+	}
+
+	if err := a.guard.GuardJobWrite(ctx, StateWrite(w)); err != nil {
+		return guardError(ctx, log, w, record, err)
+	}
+
+	return allowed
 }
 
 // precheck refuses the write before the guard is asked when a has no guard

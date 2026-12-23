@@ -27,15 +27,18 @@ import (
 // errGuardDown is the error of a guard that cannot decide.
 var errGuardDown = errors.New("store down")
 
-// fakeGuard answers each check with err, and keeps the checks it saw.
+// fakeGuard answers each check of the gates with err and each check of the job
+// model with jobErr, and keeps the checks it saw.
 type fakeGuard struct {
-	mu   sync.Mutex
-	err  error
-	seen []gate.StateWrite
+	mu      sync.Mutex
+	err     error
+	seen    []gate.StateWrite
+	jobErr  error
+	jobSeen []gate.StateWrite
 }
 
 func newFakeGuard(err error) *fakeGuard {
-	return &fakeGuard{mu: sync.Mutex{}, err: err, seen: nil}
+	return &fakeGuard{mu: sync.Mutex{}, err: err, seen: nil, jobErr: nil, jobSeen: nil}
 }
 
 func (g *fakeGuard) GuardStateWrite(_ context.Context, w gate.StateWrite) (gate.Decision, error) {
@@ -55,6 +58,16 @@ func (g *fakeGuard) GuardStateStart(
 	ctx context.Context, w gate.StateWrite, _ string,
 ) (gate.Decision, error) {
 	return g.GuardStateWrite(ctx, w)
+}
+
+// GuardJobWrite implements stategate.Guard.
+func (g *fakeGuard) GuardJobWrite(_ context.Context, w gate.StateWrite) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.jobSeen = append(g.jobSeen, w)
+
+	return g.jobErr
 }
 
 // writeCounter counts the writes that reach the workspace port.
@@ -286,6 +299,13 @@ func (g resultGuard) GuardStateStart(
 	ctx context.Context, w gate.StateWrite, _ string,
 ) (gate.Decision, error) {
 	return g.GuardStateWrite(ctx, w)
+}
+
+// GuardJobWrite implements stategate.Guard with the answer of GuardStateWrite.
+func (g resultGuard) GuardJobWrite(ctx context.Context, w gate.StateWrite) error {
+	_, err := g.GuardStateWrite(ctx, w)
+
+	return err
 }
 
 // TestUnknownResultRefusesAndRecords sends a result that is not allow or
@@ -810,6 +830,13 @@ func (g *passThenRefuse) GuardStateStart(
 	ctx context.Context, w gate.StateWrite, _ string,
 ) (gate.Decision, error) {
 	return g.GuardStateWrite(ctx, w)
+}
+
+// GuardJobWrite implements stategate.Guard with the answer of GuardStateWrite.
+func (g *passThenRefuse) GuardJobWrite(ctx context.Context, w gate.StateWrite) error {
+	_, err := g.GuardStateWrite(ctx, w)
+
+	return err
 }
 
 // A gate that refuses at the retry stops the second take of the lock.

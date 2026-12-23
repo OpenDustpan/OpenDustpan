@@ -32,6 +32,13 @@ func (g recordGuard) GuardStateStart(
 	return g.GuardStateWrite(ctx, w)
 }
 
+// GuardJobWrite implements stategate.Guard with the answer of GuardStateWrite.
+func (g recordGuard) GuardJobWrite(ctx context.Context, w gate.StateWrite) error {
+	_, err := g.GuardStateWrite(ctx, w)
+
+	return err
+}
+
 // entryWorkspaces keeps the template of the audit entry that each restore
 // gets.
 type entryWorkspaces struct {

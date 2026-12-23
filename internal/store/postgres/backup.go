@@ -38,6 +38,7 @@ const pgMD5Len = 16
 const (
 	pgColArrival     = "arrival"
 	pgColUnitID      = "unit_id"
+	pgColSecret      = "secret"
 	pgColNameKey     = "name_key"
 	pgColCreatedAtMs = "created_at_ms"
 	pgColCreatedBy   = "created_by"
@@ -312,9 +313,14 @@ func pgCopyOutputSharingTables() []pgCopyTable {
 			table: backup.TableOutputSharingRules,
 			columns: []string{
 				pgColNamespace, "id", "producer_kind", "producer_id", "consumer_kind", "consumer_namespace",
-				"consumer_id", "created_by", pgColCreatedAtMs,
+				"consumer_id", "created_by", pgColCreatedAtMs, "shares_each_plain", pgColVersion,
 			},
 			orderBy: []string{pgColNamespace, "id"},
+		},
+		{
+			table:   backup.TableOutputSharingRuleOutputs,
+			columns: []string{pgColNamespace, "rule_id", pgColName, pgColSecret},
+			orderBy: []string{pgColNamespace, "rule_id", pgColName},
 		},
 	}
 }
@@ -974,8 +980,8 @@ func pgCopyGrantTables() []pgCopyTable {
 		},
 		{
 			table:   "agent_secret_refs",
-			columns: []string{sinkColRef, "secret"},
-			orderBy: []string{sinkColRef, "secret"},
+			columns: []string{sinkColRef, pgColSecret},
+			orderBy: []string{sinkColRef, pgColSecret},
 		},
 		{
 			table:   "agent_egress_allowlist",

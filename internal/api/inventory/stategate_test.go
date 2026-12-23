@@ -64,6 +64,13 @@ func (g *recordingGuard) GuardStateStart(
 	return g.GuardStateWrite(ctx, w)
 }
 
+// GuardJobWrite implements stategate.Guard with the answer of GuardStateWrite.
+func (g *recordingGuard) GuardJobWrite(ctx context.Context, w gate.StateWrite) error {
+	_, err := g.GuardStateWrite(ctx, w)
+
+	return err
+}
+
 // guardRoute is one write route and what the guard must see for it.
 type guardRoute struct {
 	name   string
@@ -418,6 +425,13 @@ func (g resultGuard) GuardStateStart(
 	ctx context.Context, w gate.StateWrite, _ string,
 ) (gate.Decision, error) {
 	return g.GuardStateWrite(ctx, w)
+}
+
+// GuardJobWrite implements stategate.Guard with the answer of GuardStateWrite.
+func (g resultGuard) GuardJobWrite(ctx context.Context, w gate.StateWrite) error {
+	_, err := g.GuardStateWrite(ctx, w)
+
+	return err
 }
 
 // auditedFixture is guardedFixture with the audit store entries.

@@ -1119,6 +1119,59 @@ func (h *rtHarness) stageRelease() publishRequest {
 	}
 }
 
+type rtTrigger struct {
+	ID string `json:"id"`
+}
+
+// saveFollows gives each warm-up and measured read one trigger on web.
+// The caller deletes it before the next cycle.
+func (h *rtHarness) saveFollows() (string, rtTrigger) {
+	h.t.Helper()
+
+	h.ensureJobsPool()
+	h.token = h.storedTokensWithRole("admin")[0]
+	path := "/api/dustpan/v1/namespaces/acme/units/" + h.unitID("web") + "/triggers"
+	body := `{"kind":"follows","source":{"id":"` + h.unitID("web/base") + `"}}`
+
+	var saved rtTrigger
+	h.decode(h.call(http.MethodPost, path, body, http.StatusCreated), &saved)
+	if saved.ID == "" {
+		h.t.Fatal("the saved follows trigger has no ID")
+	}
+
+	return path, saved
+}
+
+func (h *rtHarness) readTriggerList() {
+	h.t.Helper()
+
+	path, saved := h.saveFollows()
+	var list struct {
+		Triggers []rtTrigger `json:"triggers"`
+	}
+	h.measure(func() {
+		h.decode(h.call(http.MethodGet, path, "", http.StatusOK), &list)
+	})
+	if len(list.Triggers) != 1 || list.Triggers[0].ID != saved.ID {
+		h.t.Fatal("the list must contain just the saved trigger")
+	}
+	h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
+}
+
+func (h *rtHarness) readTriggerDetail() {
+	h.t.Helper()
+
+	path, saved := h.saveFollows()
+	var got rtTrigger
+	h.measure(func() {
+		h.decode(h.call(http.MethodGet, path+"/"+saved.ID, "", http.StatusOK), &got)
+	})
+	if got.ID != saved.ID {
+		h.t.Fatal("the trigger ID differs from the saved ID")
+	}
+	h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
+}
+
 // requestFlow is one request flow and its budget. The run measures its body
 // only: the setup and the cleanup of a flow do not count.
 type requestFlow struct {
@@ -1211,6 +1264,15 @@ func requestFlows() []requestFlow {
 			})
 			h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
 		}},
+		// On warm PostgreSQL each GET read two settings (4 trips) and
+		// spent its last 33 trips loading the saver, checking access and
+		// resolving the follows source. The list took 30 more trips up to
+		// and including ListTriggersOfUnit. It reads the unit once more
+		// than the detail (4 trips).
+		{"trigger list", 63 + settingReadTrips + reachSettingReadTrips, (*rtHarness).readTriggerList},
+		// The detail took 27 other trips. It calls GetTrigger twice,
+		// once to resolve the route and once in the manager.
+		{"trigger detail", 60 + settingReadTrips + reachSettingReadTrips, (*rtHarness).readTriggerDetail},
 		{"lock", 34 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
@@ -2047,13 +2109,16 @@ const attemptClaimTrips = 23
 // claimReadTrips of the claim read for the table file of each table: the
 // backup that the restore holds reads the claim before each put under
 // backups/.
+//
+// The fixed part takes swapLockSavepointTrips off: an attempt of the swap for
+// its lock is the whole transaction, with no savepoint around the lock.
 func restoreModel() costModel {
 	return costModel{
 		fixed: 331 + 1 + stateBatchReadTrips - maintenanceScanSavedTrips + attemptClaimTrips + reachSettingReadTrips + forgeStripClassTrips + blobDeleteLeaseTrips - breakGlassReviewTrips + stagedJobCheckTrips +
 			removalAlertTrips + stagedPrincipalCheckTrips + stagedHousekeepingMemberCheckTrips +
 			stagedHousekeepingTrips + swapHousekeepingTrips +
 			stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
-			unitStateTrips + swapFirstPassTrips + swapTryCountTrips +
+			unitStateTrips + swapFirstPassTrips + swapTryCountTrips - swapLockSavepointTrips +
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
@@ -2430,6 +2495,11 @@ const breakGlassPasswordTrips = 1
 // before, so it adds none. The count does not grow with the units.
 const swapFirstPassTrips = 4
 
+// swapLockSavepointTrips is the number of round trips of a savepoint around the
+// lock of the swap: its begin and its release. The first form of the model
+// counts them, and the swap does not make them any more.
+const swapLockSavepointTrips = 2
+
 // swapTryCountTrips is the number of round trips of the count of one try of
 // the swap step on the restore row, in its own transaction: begin, the
 // advisory lock of the server audit scope, the clock, the read of the
@@ -2454,11 +2524,11 @@ const droppedRunnerCredentialTrips = 2
 // group_mappings.
 const proxyRuleSetTrips = -2
 
-// sharingRuleTrips is the change in the fixed part for the table
-// output_sharing_rules, a table of Tables that the dev strip never counts. The
-// run makes 5 round trips for it, 2 fewer than perTable gives, as for
-// proxy_rule_sets.
-const sharingRuleTrips = -2
+// sharingRuleTrips is the change in the fixed part for the tables
+// output_sharing_rules and output_sharing_rule_outputs, which are in Tables and
+// which the dev strip never counts. The run makes 5 round trips for each, 2 fewer
+// than perTable gives, as for proxy_rule_sets.
+const sharingRuleTrips = -2 * 2
 
 // poolProxySettingsTrips is the change in the fixed part for the table
 // runner_pool_proxy_settings, a table of Tables that the dev strip never

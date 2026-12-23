@@ -13,6 +13,7 @@
 ## 2. Implementation
 
 - [x] 2.0 Evaluate the gates of change.planned in the gate service, in NEW file pkg/gate/changeplanned.go. Check: `go test ./pkg/gate/ -count=1` passes
+- [x] 2.10 Write a decision record with the result error when the facts of change.planned cannot be built. Check: `go test ./pkg/gate/ -run WithoutFacts -count=1` passes
 - [ ] 2.9 Refuse a unit that joins a collection when both have an approval rule or a path set with one ID. Check: conformance cases of the store port on both stores. Do this before task 2.1.
 - [ ] 2.1 Wire the three job evaluations in pkg/job/service.go (the file with the change.propose point at line 61). When `Evaluate` returns an error that is not a `RefusalError`, no record exists: refuse the change and write the refusal to the audit log. Check: `go test ./pkg/job/... -count=1` passes, and a test of such an error finds the audit entry
 - [x] 2.2 Wire state.write in the update create handler in internal/api/pulumi/stategate.go, called from `createUpdate` in internal/api/pulumi/updates.go. Move the path to the checked list in internal/api/stategate/stategate.go. The removal test and the test of the denial entry are both TestPulumiUpdateCreateMeetsTheGate. Check: `go test ./internal/api/pulumi/... ./internal/servertest -run 'StateWriteGuard|UpdateCreate' -count=1` passes
