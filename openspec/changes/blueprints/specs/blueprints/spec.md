@@ -76,6 +76,38 @@ When the job of a revision writes the final state of the unit after a successful
 - **WHEN** the job of the revision writes the final state after a successful apply
 - **THEN** the revision is applied, and one audit entry names the write
 
+### Requirement: Show how a request was applied
+
+The server SHALL show how each applied revision was applied, in the API and in the audit entry of the apply: the state version, the principal and the access token that wrote it, the credential, the job, and the origin. The origin SHALL be `job`, `workload` or `unknown`. The server SHALL take the origin only from the credential that it checked, and never from a text of the client. The server SHALL NOT apply a revision with no such facts.
+
+#### Scenario: Applied by the runner job
+- **WHEN** the job of the revision writes the final state with its job token
+- **THEN** the revision and its audit entry show the state version, the principal, the job ID and the origin `job`
+
+#### Scenario: Applied by a workload with a proven identity
+- **WHEN** a token from a trust rule, for example the one of a CI pipeline, writes the state version that closes the write-back job
+- **THEN** the revision and its audit entry show the state version, the principal, the token and the origin `workload`
+
+#### Scenario: Applied with an access token
+- **WHEN** an access token writes the state version that closes the write-back job, from a CI or from a workstation
+- **THEN** the revision and its audit entry show the principal, the token and the origin `unknown`
+
+#### Scenario: Commit in the state write
+- **WHEN** a client reports a commit or the name of a CI with its state write
+- **THEN** the origin does not change
+
+#### Scenario: Job with no change
+- **WHEN** the runner job of a revision succeeds and writes no state version, because its plan had no change
+- **THEN** the revision shows the job ID, the origin `job` and that the job wrote no state version
+
+#### Scenario: Apply with no facts
+- **WHEN** a change applies a revision and does not say how
+- **THEN** the store refuses it, and the revision stays in flight
+
+#### Scenario: Restore of an applied revision
+- **WHEN** an operator restores a backup with an applied revision
+- **THEN** the revision shows the same facts as before. The server refuses a backup whose applied revision has no facts
+
 ### Requirement: Read and list requests
 
 The server SHALL list the requests of a namespace and read one request by its ID, for a caller with `self-service:read`.
