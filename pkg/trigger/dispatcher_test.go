@@ -262,8 +262,7 @@ func TestFollowsActorRefusal(t *testing.T) {
 	t.Parallel()
 	modes := []string{
 		"wrong ID", "foreign", "person", "builtin", "disabled", "broken", "failed read", "gone", "missing", "off",
-		"unwired",
-		"valid",
+		"unwired", "valid",
 	}
 	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
@@ -319,10 +318,15 @@ func checkActorRefusal(t *testing.T, mode string, row trigger.Trigger, records *
 		starter.started != 0 {
 		t.Fatal("want one closed refusal even when audit fails")
 	}
-	if errors.Is(out[0].Err, job.ErrCheckUnavailable) != (mode == "failed read") {
+	checkActorReadError(t, mode, out[0].Err)
+	checkRefusalEntry(t, mode, records, log.entries[0])
+}
+
+func checkActorReadError(t *testing.T, mode string, err error) {
+	t.Helper()
+	if errors.Is(err, job.ErrCheckUnavailable) != (mode == "failed read") {
 		t.Error("only a failed principal read should report an unavailable check")
 	}
-	checkRefusalEntry(t, mode, records, log.entries[0])
 }
 
 // checkRefusalEntry checks that the entry names the service only when the
@@ -374,10 +378,8 @@ func (r *followsRecord) damage(mode string, row *trigger.Trigger) int {
 		r.p.DisabledAt = r.p.CreatedAt
 	case "broken":
 		r.p.Subject = "bad\ncanary"
-	case "gone":
-		r.err = principal.ErrNotFound
-	case "failed read":
-		r.err = errGrantDown
+	case "gone", "failed read":
+		r.err = map[string]error{"gone": principal.ErrNotFound, "failed read": errGrantDown}[mode]
 	case "missing":
 		row.RunAsID = ""
 		wantReads = 0
