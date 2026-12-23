@@ -365,7 +365,7 @@ func serverProxy(t *testing.T, sender runnerproxysvc.RecordSender) (*running, st
 func connectTo(t *testing.T, r *running, address string) int {
 	t.Helper()
 
-	status, err := connectVia(t.Context(), proxyAt{addr: r.addr, auth: basicOf(testCredential)}, address)
+	status, err := connectVia(t.Context(), proxyAt{addr: r.addr, socket: "", auth: basicOf(testCredential)}, address)
 	if err != nil {
 		t.Fatal(err)
 	}
