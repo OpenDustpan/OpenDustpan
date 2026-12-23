@@ -49,6 +49,22 @@ func TestRestoreFailedAfterTheSwapShowsOneCommand(t *testing.T) {
 	}
 }
 
+// TestRestoreWithAnUnknownSwapShowsOneCommand proves that the error of a restore
+// whose swap could not be read has only the command of the server text.
+//
+// Removal test: remove UnknownSwapText from the texts that keep their command.
+func TestRestoreWithAnUnknownSwapShowsOneCommand(t *testing.T) {
+	t.Setenv(client.AdminTokenEnvVar, "test-token")
+
+	server, err := failedRestoreLine(t, "restore failed: "+backup.UnknownSwapText+": find the cause in the server log, then "+
+		backup.AfterSwapCommand+"bkp-before to restore the data from before this restore")
+	got, want := fmt.Sprint(err), "then run opendustpan restore --server "+server+" --backup bkp-before to restore the data"
+
+	if !strings.Contains(got, want) || strings.Count(got, "run opendustpan ") != 1 {
+		t.Errorf("restore = %q, want only the command %q", got, want)
+	}
+}
+
 // TestRestoreStoppedAtALiveBlobNamesTheBackupCheck proves the help of a
 // restore that stopped before its swap at a live blob that differs.
 func TestRestoreStoppedAtALiveBlobNamesTheBackupCheck(t *testing.T) {

@@ -415,7 +415,8 @@ When more live blobs are missing than the bound allows, the restore of step 3
 stops before its swap and says so, also with `--force`. The live data stays as it
 was. The text names at most 10 keys. Then do these steps:
 
-1. Find the full list. The audit log has an entry
+1. Find the full list. The answer of `GET /api/audit/entries?organization=@server`
+   has an entry with the object
    `backup bkp-<id> before restore rst-<id> found <n> missing and <n> damaged live blobs`.
    It names the backup that the stopped restore made, and the worker log names it
    too. In the backup target, `backups/<id>/live.json` of this backup names the
