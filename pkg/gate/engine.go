@@ -133,6 +133,16 @@ type Engine interface {
 	// guard refuses a change that the text could make it lift. It returns
 	// nil for any other text, which Check then refuses with a diagnostic.
 	CheckLimitMembership(ctx context.Context, text string) error
+	// LimitPrincipals returns the stable IDs of the principals that the text of
+	// an access limit names, in its scope and in its clauses. The list is
+	// sorted and holds each ID once. The save uses it to ask whether the limit
+	// leaves a person who can manage the gates. It returns an error for a text
+	// that does not parse.
+	LimitPrincipals(ctx context.Context, text string) ([]string, error)
+	// LimitGroups is LimitPrincipals for the groups that the text names.
+	LimitGroups(ctx context.Context, text string) ([]string, error)
+	// LimitActions is LimitPrincipals for the actions that the text names.
+	LimitActions(ctx context.Context, text string) ([]string, error)
 	// Evaluate evaluates set for each request, and returns one answer for
 	// each request in request order. An error of one policy, also a policy
 	// that does not compile, is a diagnostic of each answer, never an error

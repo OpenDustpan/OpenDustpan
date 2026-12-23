@@ -2584,6 +2584,7 @@ func (*pkg/access.Service).CreateNamespace(ctx context.Context, e pkg/audit.Entr
 func (*pkg/access.Service).CreateNamespaceRecording(ctx context.Context, e pkg/audit.Entry, creator pkg/identity.Principal, ns pkg/namespace.Namespace, opts pkg/access.RecordingOptions) (*pkg/access.Grant, error)
 func (*pkg/access.Service).CreateRole(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, in pkg/access.RoleInput) (pkg/access.Role, error)
 func (*pkg/access.Service).DeleteRole(ctx context.Context, e pkg/audit.Entry, id string) error
+func (*pkg/access.Service).EachPersonWith(ctx context.Context, action pkg/identity.Action, obj pkg/identity.Object, visit func(pkg/principal.Principal) (bool, error)) error
 func (*pkg/access.Service).GetGrant(ctx context.Context, id string) (pkg/access.Grant, error)
 func (*pkg/access.Service).GetRole(ctx context.Context, id string) (pkg/access.Role, error)
 func (*pkg/access.Service).Grant(ctx context.Context, e pkg/audit.Entry, granter pkg/identity.Principal, in pkg/access.GrantInput) (pkg/access.Grant, error)
@@ -2877,6 +2878,9 @@ func (*pkg/gate.UnitRef).UnmarshalText(text []byte) error
 func (*pkg/gate/cedargo.Engine).Check(ctx context.Context, schema pkg/gate.Schema, policies []pkg/gate.Policy) ([]pkg/gate.Diagnostic, error)
 func (*pkg/gate/cedargo.Engine).CheckLimitMembership(ctx context.Context, text string) error
 func (*pkg/gate/cedargo.Engine).Evaluate(ctx context.Context, set pkg/gate.PolicySet, requests []pkg/gate.Request) ([]pkg/gate.Answer, error)
+func (*pkg/gate/cedargo.Engine).LimitActions(ctx context.Context, text string) ([]string, error)
+func (*pkg/gate/cedargo.Engine).LimitGroups(ctx context.Context, text string) ([]string, error)
+func (*pkg/gate/cedargo.Engine).LimitPrincipals(ctx context.Context, text string) ([]string, error)
 func (*pkg/gate/cedargo.Engine).Version() string
 func (*pkg/gate/jobgate.Decider).Decide(ctx context.Context, in pkg/job.DecisionInput) (pkg/job.Decision, error)
 func (*pkg/gate/jobgate.Decider).Recheck(ctx context.Context, j *pkg/job.Job) (pkg/job.Decision, error)
@@ -6442,10 +6446,12 @@ type pkg/gate.ChangeFacts struct{InputKeys []string "json:\"inputKeys\""; Secret
 type pkg/gate.ChangeKind string
 type pkg/gate.ChangeRef struct{Kind pkg/gate.ChangeKind "json:\"kind\""; ID string "json:\"id\""}
 type pkg/gate.CheckError struct{Diagnostics []pkg/gate.Diagnostic}
+type pkg/gate.CheckedObjects[T pkg/gate.Object] interface{PutChecked(ctx context.Context, obj T, read pkg/gate.CheckedWrite, fence pkg/namespace.Fence, e pkg/audit.Entry) (int64, error); pkg/gate.Objects[T]}
 type pkg/gate.CheckedWith struct{Engine string; Schema pkg/gate.SchemaVersion}
+type pkg/gate.CheckedWrite struct{Prev int64; Others []pkg/gate.ObjectRef}
 type pkg/gate.Config struct{Gates []pkg/gate.Gate; AccessLimits []pkg/gate.AccessLimit; ApprovalRules []pkg/gate.ApprovalRule; OwnershipRules []pkg/gate.OwnershipRule; PathSets []pkg/gate.PathSet; ApprovalDefaults []pkg/gate.ApprovalDefault; CarryOver []pkg/gate.CarryOverSetting}
 type pkg/gate.ConfigService struct{}
-type pkg/gate.ConfigServiceConfig struct{Store pkg/gate.Store; Namespaces pkg/gate.NamespaceSource; Approvers pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver; Engine pkg/gate.Engine; LimitGroups func(ctx context.Context, caller pkg/identity.Principal, text string) error; Now func() time.Time}
+type pkg/gate.ConfigServiceConfig struct{Store pkg/gate.Store; Namespaces pkg/gate.NamespaceSource; Approvers pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver; Engine pkg/gate.Engine; LimitGroups func(ctx context.Context, caller pkg/identity.Principal, text string) error; Managers pkg/gate.managerSource; Now func() time.Time}
 type pkg/gate.CostFacts struct{Available bool "json:\"available\""; DeltaMonthly int64 "json:\"deltaMonthly\""; TotalMonthly int64 "json:\"totalMonthly\""; Currency string "json:\"currency\""}
 type pkg/gate.CredentialKind string
 type pkg/gate.Decision struct{Record pkg/gate.RecordID; Result pkg/gate.Result; Requirements []pkg/gate.Requirement; Warnings []string; AutoApply bool}
@@ -6455,7 +6461,7 @@ type pkg/gate.DevSubjectMatcher func(subject string) bool
 type pkg/gate.Diagnostic struct{Policy pkg/gate.PolicyID; Message string}
 type pkg/gate.DocumentFacts struct{Truncated []string "json:\"truncated\""}
 type pkg/gate.DriftFacts struct{Available bool "json:\"available\""; Resources int64 "json:\"resources\""; AgeSeconds int64 "json:\"ageSeconds\""}
-type pkg/gate.Engine interface{Check(ctx context.Context, schema pkg/gate.Schema, policies []pkg/gate.Policy) ([]pkg/gate.Diagnostic, error); CheckLimitMembership(ctx context.Context, text string) error; Evaluate(ctx context.Context, set pkg/gate.PolicySet, requests []pkg/gate.Request) ([]pkg/gate.Answer, error); Version() string}
+type pkg/gate.Engine interface{Check(ctx context.Context, schema pkg/gate.Schema, policies []pkg/gate.Policy) ([]pkg/gate.Diagnostic, error); CheckLimitMembership(ctx context.Context, text string) error; Evaluate(ctx context.Context, set pkg/gate.PolicySet, requests []pkg/gate.Request) ([]pkg/gate.Answer, error); LimitActions(ctx context.Context, text string) ([]string, error); LimitGroups(ctx context.Context, text string) ([]string, error); LimitPrincipals(ctx context.Context, text string) ([]string, error); Version() string}
 type pkg/gate.ExternalCheckFacts struct{Passed []string "json:\"passed\""; Failed []string "json:\"failed\""; Pending []string "json:\"pending\""; TimedOut []string "json:\"timedOut\""}
 type pkg/gate.Facts struct{Schema pkg/gate.SchemaVersion "json:\"schema\""; Principal pkg/gate.PrincipalFacts "json:\"principal\""; Source pkg/gate.SourceFacts "json:\"source\""; Unit pkg/gate.UnitFacts "json:\"unit\""; Operation pkg/gate.OperationFacts "json:\"operation\""; Change pkg/gate.ChangeFacts "json:\"change\""; Plan pkg/gate.PlanFacts "json:\"plan\""; Cost pkg/gate.CostFacts "json:\"cost\""; Budget pkg/gate.BudgetFacts "json:\"budget\""; Drift pkg/gate.DriftFacts "json:\"drift\""; ResourcePolicy pkg/gate.ResourcePolicyFacts "json:\"resourcePolicy\""; ExternalChecks pkg/gate.ExternalCheckFacts "json:\"externalChecks\""; Quota pkg/gate.QuotaFacts "json:\"quota\""; Dependents pkg/gate.DependentFacts "json:\"dependents\""; Paths pkg/gate.PathFacts "json:\"paths\""; Document pkg/gate.DocumentFacts "json:\"document\""; State pkg/gate.StateFacts "json:\"state\""; Profile pkg/gate.ProfileFacts "json:\"profile\""}
 type pkg/gate.FenceSource interface{Fence(ctx context.Context, ns pkg/namespace.Name) (pkg/namespace.Fence, error)}
@@ -6521,7 +6527,7 @@ type pkg/gate.State string
 type pkg/gate.StateChange struct{Current string; Resources int64; Removed []string; Unavailable string}
 type pkg/gate.StateFacts struct{Available bool "json:\"available\""; Resources int64 "json:\"resources\""; Removed []string "json:\"removed\""}
 type pkg/gate.StateWrite struct{Principal pkg/identity.Principal; Unit pkg/identity.Object; Operation pkg/gate.OperationKind; Action pkg/identity.Action; Source pkg/gate.SourceKind; PlanLock bool; State *pkg/gate.StateChange; BreakGlass string}
-type pkg/gate.Store interface{AccessLimits() pkg/gate.Objects[pkg/gate.AccessLimit]; ApprovalRules() pkg/gate.Objects[pkg/gate.ApprovalRule]; Gates() pkg/gate.Objects[pkg/gate.Gate]; OwnershipRules() pkg/gate.Objects[pkg/gate.OwnershipRule]; PathSets() pkg/gate.Objects[pkg/gate.PathSet]; Records() pkg/gate.Records; Settings() pkg/gate.Settings; Snapshot(ctx context.Context, scopes []pkg/gate.Scope) (pkg/gate.Config, error)}
+type pkg/gate.Store interface{AccessLimits() pkg/gate.CheckedObjects[pkg/gate.AccessLimit]; ApprovalRules() pkg/gate.Objects[pkg/gate.ApprovalRule]; Gates() pkg/gate.Objects[pkg/gate.Gate]; OwnershipRules() pkg/gate.Objects[pkg/gate.OwnershipRule]; PathSets() pkg/gate.Objects[pkg/gate.PathSet]; Records() pkg/gate.Records; Settings() pkg/gate.Settings; Snapshot(ctx context.Context, scopes []pkg/gate.Scope) (pkg/gate.Config, error)}
 type pkg/gate.Subject struct{ID string; PrincipalID string; GroupIDs []string; Kind pkg/gate.PrincipalKind; Credential pkg/gate.CredentialKind; AuthAt time.Time; BreakGlassAccount bool; Job *pkg/gate.JobClaim}
 type pkg/gate.SubjectSource interface{Subject(ctx context.Context, p pkg/identity.Principal) (pkg/gate.Subject, error)}
 type pkg/gate.UnitFacts struct{Tool string "json:\"tool\""; Collection string "json:\"collection\""; Labels []string "json:\"labels\""}
@@ -8534,6 +8540,7 @@ var pkg/gate.ErrLimitGroupReach error
 var pkg/gate.ErrLimitMembership error
 var pkg/gate.ErrLimited error
 var pkg/gate.ErrNoAnswer error
+var pkg/gate.ErrNoLastingManager error
 var pkg/gate.ErrNotApprover error
 var pkg/gate.ErrNotFound error
 var pkg/gate.ErrPassRefused error

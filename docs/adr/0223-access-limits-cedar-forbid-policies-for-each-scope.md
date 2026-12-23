@@ -75,6 +75,42 @@ the limit set. A `permit` in a limit set was refused at save.
     - a limit that matches `namespace:manage-gates` for every principal,
       that is a limit with no condition on the principal.
 
+    The save decides it so (lead, 2026-12-22):
+
+    - The first rule refuses a limit that names `installation:manage-gates`.
+      A limit of a namespace, a collection or a unit that names no action is
+      valid, because the server evaluates it for no action on the
+      installation.
+    - The second rule holds for the manage action of the scope of the limit,
+      so `installation:manage-gates` for a limit of the installation. The
+      save evaluates the limit with the engine, for a sign-in of this second,
+      for one that is 5 minutes old, and for the ages between them that are next
+      to a number in the policies. A person must pass at each age.
+      A policy that calculates with the age can still pass there and refuse
+      the other ages. A caller with
+      an access token has no recent sign-in, as in a real call. The save
+      refuses a limit that refuses every person that it tries: a limit with no
+      exception, a limit that names only a kind or a credential, and a policy
+      that gives an error. It tries a person in no group, in each group that
+      the limit names, in all of them and in all but one.
+    - The save also evaluates the limit, next to the stored limits, for each
+      person who holds the manage action through a stored grant. It refuses
+      the limit when none of them could still use the action. A break-glass
+      account and a temporary administrator do not count. When no such person
+      exists, the save evaluates the limit for the caller, and it refuses the
+      limit when the caller is a temporary administrator. The save asks about
+      at most 500 persons, and refuses the limit when none of them passes.
+    - The store compares the other limits of the installation and of the
+      namespace again in the transaction of the write. When they changed after
+      the check, the save fails with a conflict. So two saves at the same time
+      cannot leave nobody together.
+
+    A later change can still leave nobody, for example an ended grant or a
+    changed group. The save also does not know if a person can sign in: a
+    person with a grant counts, also with no password and no identity
+    provider. A session of a break-glass account is then the way out
+    (decision 7).
+
     A limit that reads a unit label holds only while the label is there. A
     holder of the label-edit action of the unit can remove the label, and
     with it the limit. So a limit for a set of units names

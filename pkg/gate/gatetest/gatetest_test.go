@@ -52,6 +52,7 @@ func portOf() map[gatetest.Port][]reflect.Type {
 			reflect.TypeFor[gate.Objects[gate.ApprovalRule]](),
 			reflect.TypeFor[gate.Objects[gate.OwnershipRule]](),
 			reflect.TypeFor[gate.Objects[gate.PathSet]](),
+			reflect.TypeFor[gate.CheckedObjects[gate.AccessLimit]](),
 		},
 		gatetest.PortSettings: {reflect.TypeFor[gate.Settings]()},
 		gatetest.PortStore:    {reflect.TypeFor[gate.Store]()},

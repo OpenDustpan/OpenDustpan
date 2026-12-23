@@ -133,7 +133,14 @@ func pid(scope gate.Scope, id gate.ID) gate.PolicyID {
 func StoreCases() []StoreCase {
 	fx := newFixtures()
 
-	return slices.Concat(objectCases(&fx), objectRuleCases(&fx), unitCases(&fx), settingsCases(&fx), recordCases(&fx))
+	return slices.Concat(
+		objectCases(&fx),
+		checkedCases(&fx),
+		objectRuleCases(&fx),
+		unitCases(&fx),
+		settingsCases(&fx),
+		recordCases(&fx),
+	)
 }
 
 // unitCases returns the cases of the configuration of a unit: it keys on the
@@ -1180,6 +1187,30 @@ func engineCheckCases(fx *fixtures) []EngineCase {
 			Policies: []gate.PolicyID{pid(fx.acme, "no-agent-destroy"), pid(fx.acme, "membership-no-group")},
 			Want:     gate.ErrLimitMembership,
 			Checks:   "CheckLimitMembership returns nil for a limit whose membership test of principal names a group, and an error that wraps ErrLimitMembership for one that names another value.",
+		},
+		{
+			Name:     "limit-principals-each-principal",
+			Method:   gate.Engine.LimitPrincipals,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "names-of-a-limit")},
+			Want:     nil,
+			Checks:   "LimitPrincipals returns each principal that the scope and the clauses of a limit name, sorted and once, and an error for a text that does not parse.",
+		},
+		{
+			Name:     "limit-groups-each-group",
+			Method:   gate.Engine.LimitGroups,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "names-of-a-limit")},
+			Want:     nil,
+			Checks:   "LimitGroups returns each group that the scope and the clauses of a limit name, sorted and once, and an error for a text that does not parse.",
+		},
+		{
+			Name:     "limit-actions-each-action",
+			Method:   gate.Engine.LimitActions,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "names-of-a-limit")},
+			Want:     nil,
+			Checks:   "LimitActions returns each action that the scope and the clauses of a limit name, sorted and once, and an error for a text that does not parse.",
 		},
 		{
 			Name:     "check-unusable-schema",

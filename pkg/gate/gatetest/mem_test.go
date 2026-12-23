@@ -57,7 +57,6 @@ func newMemStoreOfKind(dev bool) *memStore {
 }
 
 func (s *memStore) Gates() gate.Objects[gate.Gate]                   { return s.gates }
-func (s *memStore) AccessLimits() gate.Objects[gate.AccessLimit]     { return s.accessLimits }
 func (s *memStore) ApprovalRules() gate.Objects[gate.ApprovalRule]   { return s.approvalRules }
 func (s *memStore) OwnershipRules() gate.Objects[gate.OwnershipRule] { return s.ownershipRules }
 func (s *memStore) PathSets() gate.Objects[gate.PathSet]             { return s.pathSets }
@@ -336,4 +335,21 @@ func checkWrite[T gate.Object](db *memDB, obj T, fence namespace.Fence, e audit.
 	}
 
 	return db.check(obj.Ref().Scope, fence, e)
+}
+
+// memLimits is gate.CheckedObjects in memory. The suite of one scope does not
+// call PutChecked.
+type memLimits struct {
+	gate.Objects[gate.AccessLimit]
+}
+
+// AccessLimits returns the port of the access limits.
+func (s *memStore) AccessLimits() gate.CheckedObjects[gate.AccessLimit] {
+	return memLimits{Objects: s.accessLimits}
+}
+
+func (memLimits) PutChecked(
+	context.Context, gate.AccessLimit, gate.CheckedWrite, namespace.Fence, audit.Entry,
+) (int64, error) {
+	return 0, errNotInFake
 }

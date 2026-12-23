@@ -127,6 +127,29 @@ type Objects[T Object] interface {
 	Delete(ctx context.Context, ref ObjectRef, fence namespace.Fence, e audit.Entry) error
 }
 
+// CheckedWrite says what a caller read before a PutChecked.
+type CheckedWrite struct {
+	// Prev is the version that the write replaces, as for Put.
+	Prev int64
+	// Others holds the scope, the ID and the version of each other object of
+	// the installation and of the scope of the write.
+	Others []ObjectRef
+}
+
+// CheckedObjects is the persistence port of a kind whose write depends on the
+// other objects of the kind. The access limits have it.
+type CheckedObjects[T Object] interface {
+	Objects[T]
+
+	// PutChecked is Put for a caller that decided about obj next to other
+	// objects. It returns ErrConflict, and stores nothing, when the store
+	// holds another set than read.Others now. It compares in the transaction
+	// of the write, and it orders the writes of the installation and of one
+	// namespace. So of two writes that did not see each other, one fails. A
+	// caller outside a test saves an access limit only with PutChecked.
+	PutChecked(ctx context.Context, obj T, read CheckedWrite, fence namespace.Fence, e audit.Entry) (int64, error)
+}
+
 // Settings is the persistence port of the settings that a scope holds
 // once: the approval default and the signature carry-over. The fence and
 // the audit entry follow the rules of Objects.
@@ -246,7 +269,7 @@ type Records interface {
 // in one transaction.
 type Store interface {
 	Gates() Objects[Gate]
-	AccessLimits() Objects[AccessLimit]
+	AccessLimits() CheckedObjects[AccessLimit]
 	ApprovalRules() Objects[ApprovalRule]
 	OwnershipRules() Objects[OwnershipRule]
 	PathSets() Objects[PathSet]

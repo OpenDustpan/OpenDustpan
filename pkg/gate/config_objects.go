@@ -222,6 +222,11 @@ func (s *ConfigService) PutAccessLimit(
 		return AccessLimit{}, err
 	}
 
+	others, err := s.checkNoLockout(ctx, l, caller)
+	if err != nil {
+		return AccessLimit{}, err
+	}
+
 	object := l.Scope.Key() + "/access-limits/" + string(l.ID)
 
 	fence, entry, err := s.prepare(ctx, l.Scope, e, object, writeSetAccessLimit)
@@ -231,7 +236,7 @@ func (s *ConfigService) PutAccessLimit(
 
 	entry.Changes = putChanges("access-limit/"+string(l.ID), prev)
 
-	version, err := s.store.AccessLimits().Put(ctx, l, prev, fence, entry)
+	version, err := s.store.AccessLimits().PutChecked(ctx, l, CheckedWrite{Prev: prev, Others: others}, fence, entry)
 	if err != nil {
 		return AccessLimit{}, fmt.Errorf("store the access limit: %w", err)
 	}

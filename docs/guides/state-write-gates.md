@@ -424,6 +424,49 @@ limit that names a group ID that no group has, with `422` and the code
 `gate.invalid`. A principal with no record, for example the bootstrap
 administrator, has no ID: its subject is the ID that a limit names.
 
+### A limit must leave a person who can delete it
+
+The save refuses a limit that leaves nobody who can manage the gates of its
+scope, with `422` and the code `gate.invalid`. The action is
+`installation:manage-gates` for a limit of the installation and
+`namespace:manage-gates` for a limit of a namespace. The server checks two
+things:
+
+- The limit alone does not refuse the action to every person with a sign-in of
+  the last 5 minutes. `forbid (principal, action, resource);` does, and a limit
+  on every session does too. The server tries a person in no group, in each
+  group that the limit names, in all of them, and in all but one.
+  `context.authAgeSeconds < 900` lets a person in for the 5 minutes, and
+  `context.authAgeSeconds < 60` does not, so the server refuses it.
+- One person who holds the action through a grant can still use it, with this
+  limit and the limits that are stored. A disabled person, a break-glass account
+  and a temporary administrator do not count. When no person holds the action,
+  the server checks the caller with its own credential, and refuses the limit of
+  a temporary administrator. An access token has no recent sign-in. So on a new
+  installation, give a person the role `site-administrator` before you save a
+  limit on `context.authAgeSeconds`. The server asks about at most 500 persons.
+
+To pass the check, name the actions that the limit forbids, or except a group
+that has an administrator:
+
+```text
+forbid (principal, action, resource)
+unless { principal in OpenDustpan::Group::"grp-..." };
+```
+
+A limit of a namespace, a collection or a unit cannot name
+`installation:manage-gates`, because it never holds for the installation.
+
+When another limit changes during the save, the save answers `409` with the code
+`gate.version-conflict` and stores nothing. Send it again.
+
+The server checks this at the save only. A later change can still leave nobody,
+for example when the last administrator leaves the group. The server also does
+not check that a person can sign in: a person with a role counts, also with no
+password and no identity provider. If no one can delete a limit, sign in with a
+[break-glass account](break-glass-accounts.md): its session is outside the access
+limits, so it can delete the limit.
+
 ## What a refusal looks like
 
 A refusal always answers 403 on the OpenTofu routes. So OpenTofu does not read
