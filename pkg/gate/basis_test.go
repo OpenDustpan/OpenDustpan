@@ -213,27 +213,40 @@ func TestGuardStateStartRefuses(t *testing.T) {
 }
 
 // TestGuardRefusesAJobWithAnotherCredential gives a job ID to a principal with
-// an access token. The check of a write and the check of a start refuse it,
-// also when nothing changed since the decision.
+// an access token, and a job token to a principal whose subject has an access
+// token. The check of a write and the check of a start refuse both, also when
+// nothing changed since the decision.
 func TestGuardRefusesAJobWithAnotherCredential(t *testing.T) {
 	t.Parallel()
 
-	e := newBasisEnv(t)
-	stored := e.allowed(t, "alice")
-	before := len(e.records(t))
+	for name, principal := range map[string]struct {
+		credential identity.Credential
+		jobID      string
+	}{
+		"a job ID with an access token":         {credential: identity.CredentialAccessToken, jobID: "42"},
+		"a job token with another subject kind": {credential: identity.CredentialJobToken, jobID: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	w := swWrite(t, "alice", "web", gate.OperationApply)
-	w.Principal.JobID = "42"
+			e := newBasisEnv(t)
+			stored := e.allowed(t, "alice")
+			before := len(e.records(t))
 
-	if _, err := e.svc.GuardStateStart(t.Context(), w, stored); !errors.Is(err, identity.ErrDenied) {
-		t.Errorf("GuardStateStart() = %v, want identity.ErrDenied", err)
-	}
+			w := swWrite(t, "alice", "web", gate.OperationApply)
+			w.Principal.Credential, w.Principal.JobID = principal.credential, principal.jobID
 
-	if _, err := e.svc.GuardStateWrite(t.Context(), w); !errors.Is(err, identity.ErrDenied) {
-		t.Errorf("GuardStateWrite() = %v, want identity.ErrDenied", err)
-	}
+			if _, err := e.svc.GuardStateStart(t.Context(), w, stored); !errors.Is(err, identity.ErrDenied) {
+				t.Errorf("GuardStateStart() = %v, want identity.ErrDenied", err)
+			}
 
-	if got := len(e.records(t)); got != before {
-		t.Errorf("records = %d, want no new one after %d", got, before)
+			if _, err := e.svc.GuardStateWrite(t.Context(), w); !errors.Is(err, identity.ErrDenied) {
+				t.Errorf("GuardStateWrite() = %v, want identity.ErrDenied", err)
+			}
+
+			if got := len(e.records(t)); got != before {
+				t.Errorf("records = %d, want no new one after %d", got, before)
+			}
+		})
 	}
 }

@@ -127,8 +127,8 @@ func (s *Service) GuardJobWrite(ctx context.Context, w StateWrite) error {
 }
 
 // writeSubject returns the subject of the principal of w. It returns an error
-// that wraps identity.ErrDenied for a principal with a job ID and another
-// credential than a job token.
+// that wraps identity.ErrDenied for a principal with a job ID or a job token
+// whose subject has another credential than a job token.
 func (s *Service) writeSubject(ctx context.Context, w StateWrite) (Subject, error) {
 	subject, err := s.subjects.Subject(ctx, w.Principal)
 	if err != nil {
@@ -137,9 +137,11 @@ func (s *Service) writeSubject(ctx context.Context, w StateWrite) (Subject, erro
 
 	// Defense in depth: the authenticator sets a job ID only with the
 	// credential of a job token, and the HTTP adapters refuse another
-	// credential with a job ID. This check does not rely on them: without it,
-	// such a principal is a person here and skips the job model.
-	if w.Principal.JobID != "" && subject.Credential != CredentialJobToken {
+	// credential with a job ID. The subject source keeps the credential of a
+	// job token. This check does not rely on them: without it, such a
+	// principal is a person here and skips the job model.
+	job := w.Principal.JobID != "" || w.Principal.Credential == identity.CredentialJobToken
+	if job && subject.Credential != CredentialJobToken {
 		return Subject{}, fmt.Errorf("%w: the principal has a job and no job token", identity.ErrDenied)
 	}
 
