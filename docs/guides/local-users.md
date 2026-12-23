@@ -91,6 +91,10 @@ changes, so a later change of the user name changes no subject, grant or audit
 reference. No identity provider can use the provider ID `local`, and no other
 principal can have a subject that starts with `local:`.
 
+To change the display name of a local user, send `PATCH` to
+`/api/server/principals/{id}` with the ID of the person. The user name and the
+subject stay the same.
+
 Each change by an administrator needs a reason: the make of a user, an
 unlock, a reset and the removal of a password. The audit entry records the
 reason. A reason has 1 to 500 characters (Unicode code points, not bytes),

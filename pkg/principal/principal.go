@@ -674,6 +674,31 @@ func (p Principal) ValidateLocalPerson(userID string) error {
 	return p.validateFields()
 }
 
+// validateStored is Validate for a record that the store holds already. It
+// accepts the person of a local user too, which Validate refuses because no
+// caller can make one. A subject of the dev sign-in stays refused.
+func (p Principal) validateStored() error {
+	if !IsLocalSubject(p.Subject) {
+		return p.Validate()
+	}
+
+	// Only the create of a local user makes such a person, with the source
+	// local. A row that another version or a restore wrote can hold another
+	// source.
+	if p.Source != SourceLocal {
+		return fmt.Errorf(
+			"%w: the person of a local user takes the source %q, not %q",
+			ErrInvalid,
+			SourceLocal,
+			p.Source,
+		)
+	}
+
+	// A prefix in another case stays in userID, so ValidateLocalPerson
+	// refuses it.
+	return p.ValidateLocalPerson(strings.TrimPrefix(p.Subject, LocalSubjectPrefix))
+}
+
 // validateDevAdministrator is Validate for the one principal that the dev
 // sign-in makes: it accepts the subject DevAdminSubject and no other subject
 // with the prefix of the dev sign-in.
