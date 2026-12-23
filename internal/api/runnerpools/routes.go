@@ -1,6 +1,7 @@
 package runnerpools
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,8 +10,12 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/api/idempotent"
+	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/route"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -142,6 +147,11 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 			return
 		}
 
+		if rt.takesKey() && idempotent.Present(r) {
+			h.keyedControl(w, r, rt, c)
+			return
+		}
+
 		rt.Serve(w, r, c)
 	}
 }
@@ -245,4 +255,49 @@ func readBody(r *http.Request, limit int64) ([]byte, error) {
 	}
 
 	return body, nil
+}
+
+func (rt Route) takesKey() bool {
+	return rt.Method == http.MethodPost && (rt.Path == drainPath || rt.Path == retirePath)
+}
+
+// keyedControl runs after authorization.
+//
+// Defense in depth: it checks the membership of the runner and that the
+// namespace is writable here, before a replay, which reaches no store write.
+// The first request does not rely on these checks: the handler of the route
+// finds the runner again, and the store checks the fence and the namespace of
+// the runner in the transaction of the write.
+func (h *Handler) keyedControl(w http.ResponseWriter, r *http.Request, rt Route, c *call) {
+	ctx := r.Context()
+	if h.idem == nil {
+		h.writeError(ctx, w, rt.Scope, problem.BadRequest(errcode.RequestIdempotencyKeyUnsupported,
+			"this route does not take the Idempotency-Key header: send the request without it"))
+		return
+	}
+	if _, err := h.resolveRunner(r, c); err != nil {
+		h.writeError(ctx, w, rt.Scope, err)
+		return
+	}
+	if _, err := h.writable(r, c); err != nil {
+		h.writeError(ctx, w, rt.Scope, err)
+		return
+	}
+
+	handle := h.idem.Handle
+	if rt.Path == retirePath {
+		handle = h.idem.HandleReducing
+	}
+	// checkAuthorized already read the bounded body. Hash those same bytes.
+	r.Body = io.NopCloser(bytes.NewReader(c.body))
+	err := handle(w, r, idempotent.Call{
+		Principal: c.principal.Subject, Required: false, SecretAnswer: nil,
+		Build: func(any) (idempotency.Answer, error) {
+			return idempotency.Answer{Status: http.StatusNoContent, Headers: nil, Body: nil}, nil
+		},
+		Serve: func(w http.ResponseWriter, r *http.Request) { rt.Serve(w, r, c) },
+	})
+	if err != nil {
+		h.writeError(ctx, w, rt.Scope, err)
+	}
 }

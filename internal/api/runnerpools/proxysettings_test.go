@@ -86,6 +86,7 @@ func newSettingsEnv(t *testing.T, authz identity.Authorizer) *settingsEnv {
 	logAudit := newTestAudit()
 
 	h, err := runnerpools.NewHandler(runnerpools.Config{
+		Idempotency: nil,
 		AddressGate: nil,
 		Namespaces:  namespaces, Pools: s.Runners(), Members: s.Runners(), Authenticator: adminAuthenticator{},
 		Authorizer: authz, Audit: logAudit, OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil,
