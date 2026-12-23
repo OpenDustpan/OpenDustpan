@@ -3348,6 +3348,42 @@ FROM temp_admins t
 JOIN principals p ON p.id = t.principal_id
 WHERE p.subject = ? AND p.deleted_at_ms IS NULL;
 
+-- name: ListLastSiteAdministratorExpiries :many
+-- The records of temporary administrators that end after now and at or before
+-- until, whose person is a site administrator now, and after whose expiry no
+-- other person is one. CountSiteAdministrators has the same rule for who is a
+-- site administrator. A person does not count after the expiry of the record
+-- when the own temporary record of the person ended or ends by then, or when
+-- the grant of the person ends by then.
+WITH admins AS (
+  SELECT p.id AS principal_id, g.expires_at_ms AS grant_ends_at_ms
+  FROM principals p
+  JOIN grants g ON g.role = sqlc.arg('role') AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
+    AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
+      OR (g.subject_kind = 'group' AND EXISTS (
+        SELECT 1 FROM group_members m
+        JOIN principal_groups pg ON pg.id = m.group_id
+        WHERE m.group_id = g.subject_id AND m.principal_id = p.id
+          AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL)))
+  WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS NULL AND p.kind = 'person'
+)
+SELECT t.principal_id, t.subject, t.expires_at_ms, t.created_at_ms, t.created_by, t.reason, t.ended_at_ms,
+  t.review_opened_at_ms
+FROM temp_admins t
+WHERE t.ended_at_ms IS NULL AND t.expires_at_ms > sqlc.arg('now_ms') AND t.expires_at_ms <= sqlc.arg('until_ms')
+  AND EXISTS (
+    SELECT 1 FROM admins a
+    WHERE a.principal_id = t.principal_id
+      AND (a.grant_ends_at_ms IS NULL OR a.grant_ends_at_ms > sqlc.arg('now_ms')))
+  AND NOT EXISTS (
+    SELECT 1 FROM admins a
+    WHERE (a.grant_ends_at_ms IS NULL OR a.grant_ends_at_ms > t.expires_at_ms)
+      AND NOT EXISTS (
+        SELECT 1 FROM temp_admins o
+        WHERE o.principal_id = a.principal_id
+          AND (o.ended_at_ms IS NOT NULL OR o.expires_at_ms <= t.expires_at_ms)))
+ORDER BY t.expires_at_ms, t.principal_id;
+
 -- name: ListTempAdmins :many
 SELECT principal_id, subject, expires_at_ms, created_at_ms, created_by, reason, ended_at_ms, review_opened_at_ms
 FROM temp_admins ORDER BY expires_at_ms, principal_id;

@@ -185,7 +185,9 @@ of the principal. When you revoke the grant, the next run changes nothing and
 writes one audit entry with the outcome `denied`. The entry names the
 principal and the action that it does not hold. The other tasks continue to
 run. A temporary administrator whose period ended cannot sign in, also when
-the grant of `housekeeping:temp-admin-expiry` is revoked. To start a task
+the grant of `housekeeping:temp-admin-expiry` is revoked. Without that grant,
+the server also gives no warning before the last site administrator expires: the
+check runs each 5 minutes and writes one `denied` entry each time. To start a task
 again, grant its role to its principal again, for example the role
 `housekeeping-token-sweep` on `@server`.
 

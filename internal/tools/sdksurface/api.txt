@@ -1602,6 +1602,7 @@ const pkg/notify.JobFailed pkg/notify.Type = "job.failed"
 const pkg/notify.JobRejected pkg/notify.Type = "job.rejected"
 const pkg/notify.JobStarted pkg/notify.Type = "job.started"
 const pkg/notify.JobSucceeded pkg/notify.Type = "job.succeeded"
+const pkg/notify.LastSiteAdministratorExpiring pkg/notify.Type = "site-administrator.last-expiring"
 const pkg/notify.LinkConsole pkg/notify.LinkKind = "console"
 const pkg/notify.LinkDashboard pkg/notify.LinkKind = "dashboard"
 const pkg/notify.LinkDocs pkg/notify.LinkKind = "docs"
@@ -2481,6 +2482,7 @@ const pkg/tempadmin.DefaultSessionLimit time.Duration = 3600000000000
 const pkg/tempadmin.ExpiryAction pkg/identity.Action = "server:expire-temporary-administrators"
 const pkg/tempadmin.HostSubject untyped string = "@host"
 const pkg/tempadmin.HostTokenName untyped string = "host-recovery"
+const pkg/tempadmin.LastAdministratorWarning time.Duration = 1800000000000
 const pkg/tempadmin.Lifetime time.Duration = 86400000000000
 const pkg/tempadmin.MaxSessionLimit time.Duration = 86400000000000
 const pkg/tempadmin.MinSessionLimit time.Duration = 1000000
@@ -6293,7 +6295,7 @@ type pkg/durable/durabletest.Mem struct{}
 type pkg/durable/durabletest.ScheduleFactory func(t *testing.T) pkg/durable/durabletest.ScheduleHarness
 type pkg/durable/durabletest.ScheduleHarness struct{Open func(t *testing.T, skew time.Duration) pkg/durable/durabletest.ScheduledStore}
 type pkg/durable/durabletest.ScheduledStore interface{pkg/durable.Store; pkg/durable.ScheduleStore}
-type pkg/dustpan.AccessStorePorts interface{pkg/inventory.Reader; pkg/ipallow.Store; pkg/dustpan.auditStorePorts; pkg/dustpan.principalStorePorts; pkg/accesstoken.Store; pkg/dustpan.hostRecoveryStorePorts; pkg/tempadmin.Store}
+type pkg/dustpan.AccessStorePorts interface{pkg/inventory.Reader; pkg/ipallow.Store; pkg/dustpan.auditStorePorts; pkg/dustpan.principalStorePorts; pkg/accesstoken.Store; pkg/dustpan.hostRecoveryStorePorts; pkg/dustpan.tempAdminStorePorts}
 type pkg/dustpan.ApprovalDirectories struct{Groups pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver}
 type pkg/dustpan.BuiltinSettingStore struct{pkg/setting.Store}
 type pkg/dustpan.BuiltinStore struct{pkg/dustpan.storePorts}
@@ -8087,6 +8089,7 @@ type pkg/tempadmin.Decorator struct{}
 type pkg/tempadmin.DecoratorConfig struct{Next pkg/identity.Authenticator; Records pkg/tempadmin.Reader; Principals pkg/tempadmin.Principals; Request pkg/tempadmin.RequestOf; Expirer pkg/tempadmin.Expirer; Audit pkg/audit.ServerStore; ExpiryPrincipal pkg/identity.Principal; ExpiryAuthorizer pkg/identity.Authorizer; Now func() time.Time; Logger *log/slog.Logger}
 type pkg/tempadmin.Expirer interface{ExpireTempAdmin(ctx context.Context, principalID string, e pkg/audit.Entry) error}
 type pkg/tempadmin.Input struct{Subject string; PrincipalID string; CreatedBy string; Reason string}
+type pkg/tempadmin.LastAdministratorReader interface{ListLastSiteAdministratorExpiries(ctx context.Context, now time.Time, until time.Time) ([]pkg/tempadmin.TempAdmin, error)}
 type pkg/tempadmin.Principals interface{GetPrincipalBySubject(ctx context.Context, subject string) (pkg/principal.Principal, error)}
 type pkg/tempadmin.Reader interface{GetTempAdminBySubject(ctx context.Context, subject string) (pkg/tempadmin.TempAdmin, error); ListTempAdmins(ctx context.Context) ([]pkg/tempadmin.TempAdmin, error)}
 type pkg/tempadmin.Request struct{SourceIP string; RequestID string}
@@ -8099,7 +8102,7 @@ type pkg/tempadmin.SettingLoader interface{Load(ctx context.Context, scope pkg/s
 type pkg/tempadmin.Store interface{CreateTempAdmin(ctx context.Context, r pkg/tempadmin.TempAdmin, e pkg/audit.Entry) error; ExpireTempAdmin(ctx context.Context, principalID string, e pkg/audit.Entry) error; GetTempAdmin(ctx context.Context, principalID string) (pkg/tempadmin.TempAdmin, error); GetTempAdminBySubject(ctx context.Context, subject string) (pkg/tempadmin.TempAdmin, error); ListTempAdmins(ctx context.Context) ([]pkg/tempadmin.TempAdmin, error); ListTempAdminsAwaitingReview(ctx context.Context) ([]pkg/tempadmin.TempAdmin, error); MarkTempAdminReviewOpened(ctx context.Context, principalID string, at time.Time) error}
 type pkg/tempadmin.TempAdmin struct{CreatedAt time.Time; ExpiresAt time.Time; EndedAt time.Time; ReviewOpenedAt time.Time; PrincipalID string; Subject string; CreatedBy string; Reason string}
 type pkg/tempadmin/tempadmintest.Factory func(t *testing.T) pkg/tempadmin/tempadmintest.Store
-type pkg/tempadmin/tempadmintest.Store interface{pkg/tempadmin.Store; pkg/principal.RecordStore; pkg/principal.GroupStore; pkg/principal.MemberStore; pkg/access.GrantStore; pkg/accesstoken.Store}
+type pkg/tempadmin/tempadmintest.Store interface{pkg/tempadmin.Store; pkg/tempadmin.LastAdministratorReader; pkg/principal.RecordStore; pkg/principal.GroupStore; pkg/principal.MemberStore; pkg/access.GrantStore; pkg/accesstoken.Store}
 type pkg/tlspolicy.Policy struct{}
 type pkg/trigger.Applied struct{Unit pkg/graph.Unit; Version string}
 type pkg/trigger.AuditAppender interface{Append(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/audit.Entry, error)}
