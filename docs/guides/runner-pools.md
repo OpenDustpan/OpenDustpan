@@ -12,6 +12,10 @@ a join token. The server serves these routes only when the installation has a
 public URL. The [runner API reference](../reference/runner-api.md) has the
 fields and the limits.
 
+Each job on the pool uses its own job token.
+[Jobs and agents](../reference/code-rules.md#jobs-and-agents) lists what a job
+token can do.
+
 The examples use a token in `$TOKEN`, the host `dustpan.example.com` and the
 namespace `acme`. The token needs the actions `namespace:read-runners` and
 `namespace:manage-runners` on the namespace.
@@ -41,6 +45,14 @@ The message never repeats the value that you sent. These are the valid values:
 | `isolation` | A list of `kubernetes`, `firecracker`, `gvisor` or `process`. |
 | `gitCredentials.mode` | `none`, `forge` or `custom`. |
 | `podCheck` | `designed` or `strict`. An empty value takes `designed`. The answer always shows the effective value. The setting has no effect on a job yet, because no user can start a job in the pod of an operation. See [the pod of an operation](runners.md#parts-that-the-cluster-adds). |
+
+A step on a runner with the isolation `process` uses the network of the
+machine. It can reach the services on localhost, the local network, and the
+metadata service of a cloud machine, which can give it the cloud credentials of
+the machine. List `process` only for tests and for a developer machine. On a
+cloud machine, give the machine no cloud role. The isolation `gvisor` does not
+by itself block the metadata service. The runner list shows `"network": "host"`
+for a runner with the isolation `process`.
 
 ## List the pools
 
@@ -84,7 +96,7 @@ curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools
 ```
 
 The list holds the runners that are not retired. Each entry has the fields
-`status`, `draining`, `keyIdentifier` and `labels`. The field `labels` holds the
+`status`, `draining`, `network`, `keyIdentifier` and `labels`. The field `labels` holds the
 labels that the runner sent when it joined, for example `{"gpu":"a100"}`.
 
 ## Drain a runner

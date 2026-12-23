@@ -364,6 +364,10 @@ func TestRestoreLockedByOtherWithoutHolder(t *testing.T) {
 
 	errcodetest.CheckAnswer(t, errcodetest.ShapeJSONAPI, http.StatusConflict, rec.Body.Bytes(),
 		errcodetest.Want{Code: errcode.WorkspaceLocked, Args: nil, RequestBody: nil})
+
+	if !strings.Contains(rec.Body.String(), "no holder known") {
+		t.Errorf("the answer to a person has not the text of the error: %s", rec.Body)
+	}
 }
 
 // TestRestoreLockedByOther proves a restore while another principal holds the

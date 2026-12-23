@@ -79,3 +79,34 @@ func TestClaimCallerBinding(t *testing.T) {
 		}
 	}
 }
+
+// TestClaimNameOf proves that the kind of the credential and the mark of the
+// principal each hide the name of a person alone, as if the other had failed.
+func TestClaimNameOf(t *testing.T) {
+	t.Parallel()
+
+	var person identity.Principal
+
+	person.Subject = "ada"
+
+	marked := person
+	marked.JobID, marked.Credential = "job-1", identity.CredentialJobToken
+
+	var claim workspace.Claim
+
+	claim.Principal, claim.JobID = "bob", "job-2"
+
+	for _, tc := range []struct {
+		name   string
+		caller claimCaller
+		want   string
+	}{
+		{"the credential only", claimCaller{principal: person, viaJobToken: true, tokenUnit: identity.Object{}}, "job-2"},
+		{"the mark only", claimCaller{principal: marked, viaJobToken: false, tokenUnit: identity.Object{}}, "job-2"},
+		{"a person", claimCaller{principal: person, viaJobToken: false, tokenUnit: identity.Object{}}, "bob"},
+	} {
+		if got := tc.caller.nameOf(t.Context(), &claim); got != tc.want {
+			t.Errorf("%s: name = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
