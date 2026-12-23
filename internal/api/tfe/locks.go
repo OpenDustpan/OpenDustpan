@@ -381,6 +381,14 @@ type forceUnlockAttributes struct {
 	LockHolder string `json:"lock-holder"` //nolint:tagliatelle // The TFE wire name; it must not change.
 }
 
+// namedLock returns the lock that the caller saw. Its ID and holder are empty
+// when the body names none.
+func (a forceUnlockAttributes) namedLock() workspace.Lock {
+	return workspace.Lock{
+		LockedAt: time.Time{}, ID: a.LockID, Holder: a.LockHolder, Reason: "", TokenID: "", JobID: "",
+	}
+}
+
 // forceUnlockData holds the data object of a force-unlock body.
 type forceUnlockData struct {
 	Attributes forceUnlockAttributes `json:"attributes"`
@@ -510,17 +518,8 @@ func (h *Handler) forceUnlockWorkspace(
 		return h.appendOverrideAudit(r, p, obj, identity.ActionUnitWriteForced, "")
 	}
 
-	expect := workspace.Lock{
-		LockedAt: time.Time{},
-		ID:       attrs.LockID,
-		Holder:   attrs.LockHolder,
-		Reason:   "",
-		TokenID:  "",
-		JobID:    "",
-	}
-
 	unlocked, _, err := h.workspaces.ForceUnlockLock(
-		workspace.WithJob(ctx, p.JobTokenID()), id, expect, p.Subject, allow, record,
+		workspace.WithJob(ctx, p.JobTokenID()), id, attrs.namedLock(), p.Subject, allow, record,
 		forceUnlockEntry(r, p, obj, attrs.Reason),
 	)
 	if errors.Is(err, workspace.ErrLockTokenMismatch) {
