@@ -27,10 +27,13 @@ func TestJobDestroyResult(t *testing.T) {
 			t.Parallel()
 			destroyResultOfWorkspace(t, e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store))
 		})
-		t.Run(string(store)+"/pulumi", func(t *testing.T) {
-			t.Parallel()
-			destroyResultOfStack(t, e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store))
-		})
+
+		for _, tc := range stackDestroys() {
+			t.Run(string(store)+"/pulumi_"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				destroyResultOfStack(t, e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store), &tc)
+			})
+		}
 	}
 }
 
@@ -67,27 +70,49 @@ func destroyResultOfWorkspace(t *testing.T, env *e2e.Env) {
 	full.endsAsDestroy(t, "succeeded", "")
 }
 
-// destroyResultOfStack ends a destroy job of a stack whose state holds one resource
-// beside the stack resource.
-func destroyResultOfStack(t *testing.T, env *e2e.Env) {
+// stackDestroy is a state of a stack at the end of a destroy job and what the job shows.
+type stackDestroy struct {
+	name, deployment, state, reason string
+}
+
+// stackDestroys returns the ends of a destroy job of a stack.
+func stackDestroys() []stackDestroy {
+	urn := "urn:pulumi:" + exportOwn + "::" + exportProject + "::"
+	stackURN := urn + "pulumi:pulumi:Stack::" + exportProject + "-" + exportOwn
+	left := `{"urn":"` + urn + `a:b:C::left","custom":false,"type":"a:b:C","parent":"` + stackURN + `"}`
+
+	return []stackDestroy{
+		{
+			"left", `"resources":[{"urn":"` + stackURN + `","custom":false,"type":"pulumi:pulumi:Stack"},` + left + `]`,
+			"failed", "the destroy left 1 resource in the state",
+		},
+		{"empty", `"resources":[]`, "succeeded", ""},
+		{
+			"unfinished_create", `"resources":[],"pending_operations":[{"type":"creating","resource":` + left + `}]`,
+			"failed", "the server cannot confirm the destroy: the state records a create that did not finish",
+		},
+	}
+}
+
+// destroyResultOfStack ends a destroy job of a stack that has the state of tc.
+func destroyResultOfStack(t *testing.T, env *e2e.Env, tc *stackDestroy) {
 	t.Helper()
 
 	ctx := t.Context()
 	run := openStackSession(t, env)
-	urn := "urn:pulumi:" + exportOwn + "::" + exportProject + "::"
-	stackURN := urn + "pulumi:pulumi:Stack::" + exportProject + "-" + exportOwn
 
-	status, body, err := env.APIStatus(ctx, http.MethodPost,
+	status, body, err := env.APIStatus(
+		ctx,
+		http.MethodPost,
 		"/api/stacks/"+e2e.Namespace+"/"+exportProject+"/"+exportOwn+"/import",
-		`{"version":3,"deployment":{"manifest":{"time":"2026-01-01T00:00:00Z","magic":"","version":""},"resources":[`+
-			`{"urn":"`+stackURN+`","custom":false,"type":"pulumi:pulumi:Stack"},`+
-			`{"urn":"`+urn+`a:b:C::left","custom":false,"type":"a:b:C","parent":"`+stackURN+`"}]}}`)
+		`{"version":3,"deployment":{"manifest":{"time":"2026-01-01T00:00:00Z","magic":"","version":""},`+tc.deployment+`}}`,
+	)
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("import = %d %s, %v", status, body, err)
 	}
 
 	env.PassDestroyOfJob(ctx, t, run.job)
-	run.endsAsDestroy(t, "failed", "the destroy left 1 resource in the state")
+	run.endsAsDestroy(t, tc.state, tc.reason)
 }
 
 // endsAsDestroy ends each step with the exit code 0 and reports the success of the

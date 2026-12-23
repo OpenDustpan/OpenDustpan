@@ -34,10 +34,9 @@ The change lands in two pull requests: first the count of the server, then the c
 - **ADR 100 decisions 3 and 7** (no owner tag). "`plan`, `apply`, `destroy` and `refresh`. Each tool maps them to its own commands". The transitions do not change: the phase ends with the event of a failed phase, as each other failure does.
 - **ADR 41 decision 8.** "state that the client encrypted cannot be read." The server cannot count its resources.
 - **ADR 153 decision 10, client-encrypted state** (approved by the owner with the whole ADR). "Safe-delete of a workspace whose current state version is opaque answers 409 as if the state held resources". This is about a delete and not about a job. It is the nearest rule. Its user can go on with `-force`. A job has no such way.
-- **ADR 439 decisions 1 and 3** (owner). "It ends when the signed result arrives." and "the job keeps its recorded result." The count is a part of the end that the server records, so no later step changes a recorded result. The end arrives in both cases, so the outcome is never unknown.
+- **ADR 439 decisions 1 and 3** (owner). "It ends when the signed result arrives." and "the job keeps its recorded result." The count is a part of the end that the server records, so no later step changes a recorded result. The server reads the state before it records the end. When that read fails, no result is recorded, and the launcher sends the same signed end again. So this is not the case of decision 3, a failure after the result. When each try fails until the lease ends, the rule for a lost claim applies, as for each other end that the server cannot store. The end arrives in both cases, so the outcome is never unknown.
 - **ADR 416 decision 2** (owner). "Keep privileged checks outside user code." The count of the runner runs near user code, so it is weaker than the count of the server. The server uses it only when it has no other proof, and the job names its source.
 - **ADR 307.** It is about uploaded plans, the TFE run fields and run triggers. It says nothing about the end of a job.
-- **ADR 28 decision 3.** The server never deletes a resource and never edits state. This change only reads.
 
 No decision says what a destroy job must leave behind. The command `grep -rn -i "after a destroy" docs/adr/*.md` finds no line.
 
@@ -49,6 +48,7 @@ none
 
 - **A state that the client encrypted (decided by the lead, 2026-12-23).** When nobody can count the resources, the job ends `failed`, because a partial destroy must never be green. The runner has the key, so the launcher counts with the tool itself after the destroy and reports the number with the end of the phase. The server uses its own count when it can read the state, and the reported number only when it cannot. The job then says that the runner counted.
 - **A destroy of only some resources.** It ends `failed`. No field of a start request limits a destroy to some resources today. A later change that adds one decides its own rule.
+- **A create that did not finish.** A state of Pulumi can hold no resource and still record a create with no result. Its resource can exist, so the job ends `failed` with a reason of its own. A second destroy does not help, so the reference page gives the way out.
 - **A resource that the tool keeps on purpose.** A tool that forgets a resource also removes it from the state, so it does not count.
 - **Data sources of OpenTofu.** They do not count: only entries with the mode `managed` do.
 - **The stack resource of Pulumi.** It does not count, as for a delete of a stack today.

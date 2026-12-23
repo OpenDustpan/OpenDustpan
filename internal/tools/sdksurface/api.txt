@@ -1146,6 +1146,7 @@ const pkg/job.PlanIDPrefix untyped string = "pln-"
 const pkg/job.PurposeDriftCheck pkg/job.Purpose = "drift-check"
 const pkg/job.PurposeNone pkg/job.Purpose = ""
 const pkg/job.ReasonApprovalDefault untyped string = "the approval default added a requirement"
+const pkg/job.ReasonCreateNotFinished untyped string = "the server cannot confirm the destroy: the state records a create that did not finish"
 const pkg/job.ReasonDestroyNotConfirmed untyped string = "the server cannot confirm the destroy: it cannot count the resources in the state"
 const pkg/job.ReasonNamespaceMissing untyped string = "the namespace of the job does not exist, so its phase cannot run"
 const pkg/job.ReasonNoPlan untyped string = "the plan phase stored no plan, so the next phase cannot run: read the log of the plan phase and start a new job"
@@ -8492,6 +8493,7 @@ var pkg/job.ErrAuthorizerFailed error
 var pkg/job.ErrCanceled error
 var pkg/job.ErrClaimLost error
 var pkg/job.ErrConflict error
+var pkg/job.ErrCreateNotFinished error
 var pkg/job.ErrDamaged error
 var pkg/job.ErrDelivered error
 var pkg/job.ErrFinished error
@@ -8988,6 +8990,7 @@ var pkg/stack.ErrNotAnOutput error
 var pkg/stack.ErrNotFound error
 var pkg/stack.ErrNotJournaled error
 var pkg/stack.ErrOtherSecretsProvider error
+var pkg/stack.ErrPendingCreate error
 var pkg/stack.ErrPlacementUnsupported error
 var pkg/stack.ErrReadDeadline error
 var pkg/stack.ErrResourceNotFound error

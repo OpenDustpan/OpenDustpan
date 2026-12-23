@@ -14,6 +14,15 @@ import (
 // encrypted the state, the state is damaged, or the unit does not exist now.
 var ErrStateNotCountable = errors.New("the server cannot count the resources of the state")
 
+// ErrCreateNotFinished reports a state that holds no resource and that records a create
+// that did not finish. The resource of that create can exist, and a second destroy does
+// not change the answer.
+var ErrCreateNotFinished = errors.New("the state records a create that did not finish")
+
+// ReasonCreateNotFinished is the reason of a destroy job whose steps succeeded, when the
+// state records a create that did not finish.
+const ReasonCreateNotFinished = "the server cannot confirm the destroy: the state records a create that did not finish"
+
 // ReasonDestroyNotConfirmed is the reason of a destroy job whose steps succeeded, when
 // the server cannot count the resources that are left.
 const ReasonDestroyNotConfirmed = "the server cannot confirm the destroy: it cannot count the resources in the state"
@@ -23,8 +32,8 @@ const ReasonDestroyNotConfirmed = "the server cannot confirm the destroy: it can
 type remainingResources interface {
 	// Remaining returns the number of managed resources in the current state of unit,
 	// which carries its stable unit ID. A unit with no state has 0. It returns
-	// ErrStateNotCountable when no later call can count them, and its store errors
-	// wrapped.
+	// ErrStateNotCountable when no later call can count them, ErrCreateNotFinished when
+	// no resource is left and a create did not finish, and its store errors wrapped.
 	Remaining(ctx context.Context, unit identity.Object) (int64, error)
 }
 
@@ -75,6 +84,8 @@ func (c *DurableClaimer) destroyOutcome(ctx context.Context, j *Job, phase int, 
 			slog.String("job", string(j.ID)), slog.Any("error", err))
 
 		return Outcome{Succeeded: false, Message: ReasonDestroyNotConfirmed}, nil
+	case errors.Is(err, ErrCreateNotFinished):
+		return Outcome{Succeeded: false, Message: ReasonCreateNotFinished}, nil
 	case err != nil:
 		return Outcome{
 			Succeeded: false,

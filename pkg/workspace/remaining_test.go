@@ -39,6 +39,24 @@ func TestRemainingResources(t *testing.T) {
 		{"a text as the list of resources", stateWith(`"none"`), 0, workspace.ErrInvalidState},
 		{"a resource with no mode", stateWith(`[{"type":"a","instances":[{}]}]`), 0, workspace.ErrInvalidState},
 		{"an unknown mode", stateWith(`[{"mode":"ephemeral","instances":[{}]}]`), 0, workspace.ErrInvalidState},
+		{
+			"a repeated list", `{"version":4,"resources":[` + managed + `],"resources":[]}`, 0,
+			workspace.ErrInvalidState,
+		},
+		{
+			"a list in two letter cases", `{"version":4,"resources":[` + managed + `],"Resources":[]}`, 0,
+			workspace.ErrInvalidState,
+		},
+		{
+			"a mode in two letter cases", stateWith(`[{"mode":"managed","Mode":"data","instances":[{}]}]`), 0,
+			workspace.ErrInvalidState,
+		},
+		{
+			"an old version",
+			`{"version":3,"modules":[{"resources":{"a":{}}}],"resources":[]}`,
+			0,
+			workspace.ErrInvalidState,
+		},
 		{"no list of instances", stateWith(`[{"mode":"managed"}]`), 0, workspace.ErrInvalidState},
 	}
 
@@ -63,6 +81,10 @@ func TestRemainingResourcesThroughService(t *testing.T) {
 
 	if n, err := f.svc.RemainingResources(t.Context(), f.ws.ID); n != 0 || err != nil {
 		t.Fatalf("RemainingResources with no state = %d, %v; want 0", n, err)
+	}
+
+	if n, err := f.svc.RemainingResources(t.Context(), "ws-unknown"); n != 0 || !errors.Is(err, workspace.ErrNotFound) {
+		t.Fatalf("RemainingResources of no workspace = %d, %v; want ErrNotFound", n, err)
 	}
 
 	if _, err := f.svc.Lock(t.Context(), f.ws.ID, "alice", "destroy"); err != nil {

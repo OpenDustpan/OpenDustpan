@@ -464,7 +464,13 @@ Pulumi and the data sources of OpenTofu.
 | --- | --- | --- |
 | The state holds no resource, or there is no state | `succeeded` | Not there |
 | The state holds 3 resources | `failed` | `the destroy left 3 resources in the state` |
+| The state holds no resource, but it records a create that did not finish | `failed` | `the server cannot confirm the destroy: the state records a create that did not finish` |
 | The server cannot count the resources | `failed` | `the server cannot confirm the destroy: it cannot count the resources in the state` |
+
+A create that did not finish is an operation that Pulumi started and that has no
+result, for example after a crash of `pulumi up`. Its resource can exist. Look for
+the resource in the cloud and delete it there. Then run
+`pulumi refresh --clear-pending-creates` and start the destroy again.
 
 When the state holds resources, read it to see which ones. Then start the destroy
 again.

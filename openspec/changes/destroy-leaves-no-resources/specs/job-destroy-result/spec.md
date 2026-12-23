@@ -23,6 +23,10 @@ The server SHALL end a destroy job `succeeded` only when the step records suppor
 - **WHEN** each step of the apply phase of a destroy job ended with the exit code 0, the client encrypted the state of the unit, and the runner reported no count
 - **THEN** the job ends `failed` with the reason "the server cannot confirm the destroy: it cannot count the resources in the state"
 
+#### Scenario: A create did not finish
+- **WHEN** the steps of a destroy job of a stack succeeded, and the state holds no resource and records a create that did not finish
+- **THEN** the job ends `failed` with the reason "the server cannot confirm the destroy: the state records a create that did not finish"
+
 #### Scenario: The state is damaged
 - **WHEN** the state of the unit does not parse, or its list of resources is not readable
 - **THEN** the job ends `failed` with the same reason, also when the runner reported a count

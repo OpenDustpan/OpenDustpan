@@ -24,6 +24,11 @@ type remainingFake struct {
 	countErr   error
 	stack      stack.Ref
 	workspace  workspace.ID
+	// stackID is the ID of the stack that the read by name finds.
+	stackID stack.ID
+	// later is the unit that each lookup after the first one finds, when it is set.
+	later   identity.Object
+	lookups int
 }
 
 // noRemaining returns a fake with no unit and no answer.
@@ -31,6 +36,7 @@ func noRemaining() remainingFake {
 	return remainingFake{
 		live: identity.Object{}, unitErr: nil, deployment: "", stackErr: nil, count: 0, countErr: nil,
 		stack: stack.Ref{Namespace: "", Project: "", Stack: ""}, workspace: "",
+		stackID: "unt-1", later: identity.Object{}, lookups: 0,
 	}
 }
 
@@ -63,6 +69,11 @@ func (f *remainingFake) Unit(context.Context, identity.Object) (identity.Object,
 }
 
 func (f *remainingFake) UnitByID(context.Context, namespace.Name, string) (identity.Object, error) {
+	f.lookups++
+	if f.lookups > 1 && f.later.UnitName() != "" {
+		return f.later, f.unitErr
+	}
+
 	return f.live, f.unitErr
 }
 
@@ -71,7 +82,7 @@ func (f *remainingFake) Export(_ context.Context, ref stack.Ref) (stack.Checkpoi
 
 	var cp stack.Checkpoint
 
-	cp.Deployment = []byte(f.deployment)
+	cp.Deployment, cp.StackID = []byte(f.deployment), f.stackID
 
 	return cp, f.stackErr
 }
@@ -123,6 +134,22 @@ func TestUnitResources(t *testing.T) {
 		{"a workspace store that fails", tofu, workspaceAnswer(tofu, 0, errRemainingStore), 0, errRemainingStore},
 		{"a stack", pulumi, stackAnswer(pulumi, `{"resources":[{"type":"a:b:C"}]}`, nil), 1, nil},
 		{"a stack with no state", pulumi, stackAnswer(pulumi, "", stack.ErrNoState), 0, nil},
+		{
+			"a create that did not finish",
+			pulumi,
+			stackAnswer(pulumi, `{"pending_operations":[{"type":"creating"}]}`, nil),
+			0,
+			job.ErrCreateNotFinished,
+		},
+		{
+			"a workspace blob that differs", tofu, workspaceAnswer(tofu, 0, workspace.ErrStoredContentMismatch), 0,
+			job.ErrStateNotCountable,
+		},
+		{
+			"a sealed state that does not open", tofu, workspaceAnswer(tofu, 0, workspace.ErrSealedContent), 0,
+			job.ErrStateNotCountable,
+		},
+		{"a workspace that is gone", tofu, workspaceAnswer(tofu, 0, workspace.ErrNotFound), 0, workspace.ErrNotFound},
 		{"a damaged deployment", pulumi, stackAnswer(pulumi, "{", nil), 0, job.ErrStateNotCountable},
 		{
 			"a checkpoint that differs",
@@ -185,6 +212,38 @@ func TestUnitResourcesRenamed(t *testing.T) {
 		Remaining(t.Context(), remainingUnit(t, pulumiTool, "web/old"))
 	if err != nil || fake.stack.String() != "acme/web/new" {
 		t.Fatalf("Remaining read the stack %s, %v; want acme/web/new", fake.stack, err)
+	}
+}
+
+// TestUnitResourcesRenamedDuringTheCount proves that a rename between the lookup and the
+// read by name never gives the count of another stack.
+func TestUnitResourcesRenamedDuringTheCount(t *testing.T) {
+	t.Parallel()
+
+	unit := remainingUnit(t, pulumiTool, "web/old")
+
+	other := stackAnswer(unit, `{"resources":[]}`, nil)
+	other.stackID = "unt-2"
+
+	running := stackAnswer(unit, `{"resources":[{"type":"a:b:C"}]}`, nil)
+	running.stackID = ""
+
+	n, err := unitResources{units: &running, stacks: &running, workspaces: &running}.Remaining(t.Context(), unit)
+	if n != 1 || err != nil {
+		t.Fatalf("Remaining of an update that runs = %d, %v; want 1", n, err)
+	}
+
+	renamed := running
+	renamed.lookups, renamed.later = 0, remainingUnit(t, pulumiTool, "web/new")
+
+	none := stackAnswer(unit, "", stack.ErrNoState)
+	none.later = remainingUnit(t, pulumiTool, "web/new")
+
+	for name, fake := range map[string]*remainingFake{"a new stack has the name": &other, "no stack state": &none, "an update that runs": &renamed} {
+		_, err := unitResources{units: fake, stacks: fake, workspaces: fake}.Remaining(t.Context(), unit)
+		if !errors.Is(err, errUnitRenamed) {
+			t.Fatalf("%s: Remaining = %v; want %v", name, err, errUnitRenamed)
+		}
 	}
 }
 

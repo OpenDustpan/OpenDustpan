@@ -14,9 +14,6 @@ import (
 // error never escapes the package.
 var errNotDeployment = errors.New("not a deployment object with a resources array")
 
-// ErrDeploymentNotReadable reports a deployment whose resources the server cannot count.
-var ErrDeploymentNotReadable = errors.New("the deployment is not readable")
-
 // CountManagedResources counts the resources in deployment beyond the
 // automatic stack resource. A deployment that does not parse counts as one
 // managed resource, so a delete without force cannot drop state the server
@@ -32,25 +29,6 @@ func CountManagedResources(deployment []byte) int64 {
 	}
 
 	return n
-}
-
-// RemainingResources counts the resources in deployment beyond the automatic stack
-// resource, as CountManagedResources does. It returns ErrDeploymentNotReadable for a
-// deployment that does not parse, so a caller that needs
-// a proof of an empty stack never takes a damaged one for it.
-func RemainingResources(deployment []byte) (int64, error) {
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(deployment, &doc); err != nil {
-		return 0, fmt.Errorf("%w: %w", ErrDeploymentNotReadable, errNotDeployment)
-	}
-
-	// The Pulumi CLI leaves the array out of a deployment with no resource.
-	n, err := countTopResources(json.NewDecoder(bytes.NewReader(deployment)))
-	if err != nil || doc == nil {
-		return 0, fmt.Errorf("%w: %w", ErrDeploymentNotReadable, errNotDeployment)
-	}
-
-	return n, nil
 }
 
 // countTopResources counts the managed resources of the deployment dec reads:

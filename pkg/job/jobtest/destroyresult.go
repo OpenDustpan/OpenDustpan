@@ -114,6 +114,10 @@ func testDestroyResult(t *testing.T, h Harness) {
 			job.ReasonDestroyNotConfirmed,
 		},
 		{
+			"a create did not finish", &fixedCount{n: 0, err: job.ErrCreateNotFinished, asked: nil}, job.StateFailed,
+			job.ReasonCreateNotFinished,
+		},
+		{
 			"a count below 0", &fixedCount{n: -1, err: nil, asked: nil}, job.StateFailed,
 			job.ReasonDestroyNotConfirmed,
 		},
