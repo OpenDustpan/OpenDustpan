@@ -42,11 +42,39 @@ When a client retries a submit with the same Idempotency-Key and body, the serve
 
 ### Requirement: Settle or release the reservation
 
-When a revision of a create ends, the server SHALL settle its reservation if a runner applied the unit. Otherwise the server SHALL release it.
+When a revision of a create ends, the server SHALL settle its reservation if a runner applied the unit or if the unit has state. Otherwise the server SHALL release it.
 
 #### Scenario: Failed create
-- **WHEN** the job of a create fails
+- **WHEN** the job of a create fails, and its unit has no state
 - **THEN** the server releases the reservation, and the quota usage goes down by one
+
+#### Scenario: Failed create with state
+- **WHEN** a create fails or a restore ends it, and its unit has state
+- **THEN** the server settles the reservation, and the unit still counts
+
+### Requirement: End a restored revision
+
+When a restore brings back a revision in flight, the server SHALL end it as failed with the reason `restored` and an audit entry. The failure and the audit entry SHALL say that the result is unknown and that a person must compare the infrastructure with the state before a new submit. The server SHALL NOT start its job again.
+
+#### Scenario: Restore during an apply
+- **WHEN** an operator restores a backup that holds a revision in flight
+- **THEN** the revision is failed with the reason `restored`, one audit entry names it, and no job starts
+
+#### Scenario: Submit after a restore
+- **WHEN** a developer submits the next revision of that request
+- **THEN** the server accepts it, and its start key is not the key of an earlier operation
+
+### Requirement: Apply by the state write of the job
+
+When the job of a revision writes the final state of the unit after a successful apply, the server SHALL mark the revision as applied in the transaction of the state write, with an audit entry that names the principal, the state version, the request and the revision. A state write of a person or of another job SHALL NOT mark a revision. If the mark or its entry fails, then the state write SHALL fail.
+
+#### Scenario: State write of a person
+- **WHEN** a person writes the state of the unit while a revision is in flight
+- **THEN** the state write succeeds, and the revision stays in flight
+
+#### Scenario: State write of the job
+- **WHEN** the job of the revision writes the final state after a successful apply
+- **THEN** the revision is applied, and one audit entry names the write
 
 ### Requirement: Read and list requests
 

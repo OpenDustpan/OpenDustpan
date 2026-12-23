@@ -35,6 +35,7 @@ Evidence for the claims above:
 ## What Changes
 
 - NEW SQL tables for requests and revisions in each dialect, and a SQL adapter of `selfservice.Store` for SQLite and for PostgreSQL that runs the suite `selfservicetest.Run`
+- NEW end of each revision in flight in a restore, and a narrow view that lets the state write of a job apply its revision
 - NEW adapters of `selfservice.UnitTx` and `selfservice.UnitProvisioner` for each tool, in the internal wiring
 - NEW request service in `internal/selfservicesvc/requests.go`: the methods Submit and Get of `selfservice.Service`, and a list
 - NEW durable handlers for the operations `self-service.start` and `self-service.quota`
@@ -75,7 +76,7 @@ Each fact names its file, line and symbol on main. The change specifies only the
 - The request, the revision and the submission: `internal/selfservice/request.go:22` (`Request`), `:64` (`Revision`), `:111` (`Revision.Key`), `:123` (`Submission`), `:149` (`QuotaWrite`).
 - The job start of a revision: `internal/selfservice/request.go:235` (`StartRequestFor`). The idempotency key of the job is the revision key.
 - The start key of the quota operation: `internal/selfservice/request.go:223` (`QuotaKey`). The durable kinds: `:199` (`KindStart`), `:208` (`KindQuota`), `:219` (`KindExpire`).
-- The store port: `internal/selfservice/ports.go:19` (`Store`). `Submit` at `:47` makes the unit and reserves and records quota in the store transaction. The port also has Get, Revision, ListRequests, Change, Extend and ObserveStateVersion.
+- The store port: `internal/selfservice/ports.go:19` (`Store`). `Submit` at `:47` makes the unit and reserves and records quota in the store transaction. The port also has Get, Revision, ListRequests, Change and Extend. Task 2.1 removed ObserveStateVersion, which no code called.
 - The service port: `internal/selfservice/ports.go:299` (`Service`). No type on main implements it.
 - The unit ports: `internal/selfservice/ports.go:170` (`UnitTx`) and `:181` (`UnitProvisioner`). No adapter on main implements them.
 - The input check: `internal/selfservice/check.go:90` (`CheckAnswers`) gives one `Failure` for each bad input. `:58` (`CheckError`) matches `ErrCheckFailed`.
@@ -116,7 +117,7 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Quote: "A reservation ends in one of two ways."
 - Quote: "An update or a destroy reserves nothing."
 - Quote: "The settled count follows the inventory."
-- Effect: The submit reserves in the store transaction through `quota.Tx`. The store refuses a create whose request does not have the keys of its reservation, and a reservation of another operation. The operation `self-service.quota` settles or releases at the end of the revision.
+- Effect: The submit reserves in the store transaction through `quota.Tx`. The store refuses a create whose request does not have the keys of its reservation, and a reservation of another operation. The operation `self-service.quota` settles or releases at the end of the revision. A create that failed and whose unit has state settles, also after a restore. The start key gets a random part.
 - Conflict: none.
 
 **ADR 116: Request states, jobs, approvals and freezes** (not owner-tagged by the rule of `openspec/project.md`. Its context records a decision of the owner).
@@ -128,8 +129,8 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Quote: "The Catalog applies this rule in the transaction of the state write"
 - Quote: "the store checks the fence and appends the audit entries in the transaction of each write"
 - Quote: "from `catalog.ExtendLead` before the deadline, moves the deadline of the revision and the end time of its reservation by the grace of 1 day"
-- Effect: The store applies the supersede, the audit entries and the deadline rules. `ObserveStateVersion` opens its own transaction and takes no audit entry, so it does not meet decisions 9 and 12 yet (see "Open questions").
-- Conflict: none for the other writes.
+- Effect: The store applies the supersede, the audit entries and the deadline rules. The narrow view `StateMarker` applies a revision in the transaction of the state write, with an audit entry. The start keys get a random part.
+- Conflict: one, outside the scope of this change. Decision 9 applies a revision from git, which has no job, at a state version with its commit. The lead decision of 2026-12-23 applies only the revision of the job of the write, and a commit is no authenticated claim. So no state write applies a revision from git that has no job. Render makes such revisions, and Render is out of scope. An RFC must settle this before a change builds Render.
 
 **ADR 100: A shared job model on durable operations** (the owner approved its decisions on 17 October 2026).
 
@@ -138,16 +139,16 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Current rule: this ADR, for decision 13.
 - Quote: "The durable operations are control tables, which a restore keeps (ADR 72 decision 5)."
 - Quote: "A phase that changes resources never dispatches again because of a restore."
-- Effect: The store never takes an operation that ended for the start of a write.
-- Conflict: none.
+- Effect: A restore ends each revision in flight and starts no job. The store never takes an operation that ended for the start of a write.
+- Conflict: none. Decision 15 closes a write-back job at a final state version of any origin. The request then follows its job, so a state write of a person can still end a write-back job, and through it the revision. The lead decision of 2026-12-23 does not change that path.
 
 **ADR 198: Change order history, blame, retention and backups** (not owner-tagged).
 
-- Decisions that apply: 5 (current). It is the rule for change orders, and an example for requests.
+- Decisions that apply: 5 (current). It is the rule for change orders. The lead applied it to requests on 2026-12-23.
 - Changed by: -.
 - Current rule: this ADR.
 - Quote: "An apply never starts again because of a restore"
-- Effect: The same effect as ADR 100 decision 13. The end of a restored request is an open question.
+- Effect: A restored revision in flight ends as failed with the reason `restored`, and says that its result is unknown.
 - Conflict: none.
 
 **ADR 117: Catalog actions, audit entries, routes and limits** (not owner-tagged).
@@ -199,13 +200,12 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 
 ## Open questions
 
-Two questions came from the review of task 2.1. The project owner decides them. They block tasks 2.3 and 2.6.
-
-1. What ends a request that a restore brings back in flight, and how does its next revision start? The start keys `<request ID>/<number>` and `<request ID>/<number>/quota` can belong to operations that ended. The store then fails closed, so the request cannot take a new revision, and its create cannot end. ADR 100 decision 13 and ADR 198 decision 5 give the rule for jobs and for change orders, not for requests.
-2. How does the state write call `ObserveStateVersion` in its own transaction, and which audit entry does the applied revision get? ADR 116 decision 9 asks for the transaction of the state write, and decision 12 for an audit entry with each write. The port method opens its own transaction and takes no entry. No code on main calls it.
+none
 
 Questions considered and answered:
 
+- What ends a request that a restore brings back in flight, and how does its next revision start? Lead decision, 2026-12-23: the restore ends the revision as failed, with the reason `restored` and an audit entry, and says that the result is unknown. The next submit gets a start key with a new random part. It follows ADR 198 decision 5 and ADR 100 decision 13 (design.md, "Restore").
+- How does a state write apply a revision, and which audit entry does the revision get? Lead decision, 2026-12-23: a narrow view of the transaction of the state write applies the revision of its own job, and appends one entry. It follows ADR 116 decisions 9 and 12 (design.md, "State write").
 - Does one request make one or many units? ADR 110 decision 2: one unit. Decisions 6 and 7: the unit first, then one job.
 - Where does the code live? On main, in `internal/selfservice`, `internal/selfservicesvc` and `internal/quota`. ADR 272 decision 4 moves a package that the port closure does not reach to `internal/`.
 - How do quotas count units in flight? ADR 115 decisions 4 to 6 and 9: settled plus reserved, settle or release, the inventory wins.
