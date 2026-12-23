@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -203,7 +204,9 @@ func checkSwitchChain(t *testing.T, s WorkspaceStore, ns namespace.Name) {
 
 	// The list gives the newest entry first.
 	list := listReleaseEntries(t, s, ns)
-	for i := len(list) - 1; i >= 0; i-- {
+	slices.Reverse(list)
+
+	for i := range list {
 		for _, c := range list[i].Changes {
 			if c.Old == nil || *c.Old != values[c.Key] {
 				t.Fatalf("entry %d has the change %+v, want the old value %s", list[i].Sequence, c, values[c.Key])
