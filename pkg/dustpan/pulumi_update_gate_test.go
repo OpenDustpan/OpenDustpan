@@ -372,6 +372,9 @@ func TestJobTokenStartOfAnotherUpdate(t *testing.T) {
 				env.setApplyPhase(t, "job-1")
 
 				second := env.addJobToken(t, "job-other")
+				env.storeJob(t, "job-other", env.jobMatch(t).Token.Unit)
+				env.claimNext(t)
+
 				updates := map[string]string{
 					adminToken: env.createByPerson(t, kind, `{}`),
 					second:     env.createWith(t, second, kind, `{}`),
