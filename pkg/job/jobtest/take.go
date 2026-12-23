@@ -32,6 +32,7 @@ func takeCases() []suiteCase {
 		{"take: a claim of the wrapper whose lease ended does not block the job", testTakeExpired},
 		{"take: a held takeover ends the claim, and the next take makes a new one", testTakeHeldAgain},
 		{"take: a job ends when its workspace was deleted under the claim", testTakeDeleted},
+		{"take: the sweep ends the expired claim of a deleted workspace", testSweepDeleted},
 		{"take: a stack has no claim", testTakeStack},
 		{"take: a failed audit append leaves no claim and no running phase", testTakeAuditFails},
 		{"take: of a take and a claim of the wrapper at the same time, one wins", testTakeRace},
@@ -368,6 +369,14 @@ func testTakeHeldAgain(t *testing.T, h Harness) {
 		}
 
 		wantClaimEnded(t, h, at, first.ID, j.ID)
+
+		// The job did not end, so the entry must not say that it did.
+		if !slices.ContainsFunc(allEntries(t, h, at), func(e audit.Entry) bool {
+			return e.ObjectID == first.ID && e.Reason == "claim ended: "+workspace.ClaimEndedByLostRun
+		}) {
+			t.Fatalf("%s: no entry of claim %s has the cause %q", stop.name, first.ID, workspace.ClaimEndedByLostRun)
+		}
+
 		end()
 
 		if res := runReconcile(t, h, 0); res.Dispatched != 1 {
@@ -419,6 +428,28 @@ func testTakeDeleted(t *testing.T, h Harness) {
 		// The entry names the workspace as it was before the delete.
 		wantClaimEnded(t, h, at, held.ID, j.ID)
 	}
+}
+
+func testSweepDeleted(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	c, e := wrapperClaim(f)
+	c.StartedAt = c.StartedAt.Add(-time.Hour)
+	c.LeaseEndsAt = c.StartedAt.Add(time.Minute)
+	insertClaim(t, h, f, c, e)
+
+	if err := h.Domain.RemoveUnit(t.Context(), f.fence, f.unit); err != nil {
+		t.Fatalf("RemoveUnit = %v", err)
+	}
+
+	n, err := h.Claims.ExpireClaims(t.Context(), f.fence, c.LeaseEndsAt.Add(time.Minute), 1)
+	if err != nil || n != 1 {
+		t.Fatalf("ExpireClaims after the delete = %d, %v; want 1", n, err)
+	}
+
+	wantClaimEnded(t, h, f, c.ID, "")
 }
 
 func testTakeStack(t *testing.T, h Harness) {

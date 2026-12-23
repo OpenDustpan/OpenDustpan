@@ -61,10 +61,7 @@ type claimMerge struct {
 // or it is accepted and its lease ended at or before now, as acceptedClaim
 // reads it.
 func claimEnded(c *Claim, now time.Time) bool {
-	if c.State == ClaimEnded {
-		return true
-	}
-	return c.State == ClaimAccepted && !c.LeaseEndsAt.IsZero() && !c.LeaseEndsAt.After(now)
+	return c.State == ClaimEnded || c.LeaseEnded(now)
 }
 
 // newClaimMerge checks the claim that a merge runs under and the base of the
