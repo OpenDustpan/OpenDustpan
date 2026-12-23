@@ -460,7 +460,8 @@ func lateWriteCase(t *testing.T, test func(t *testing.T, s *Store, write lateWri
 					"ErrItemKeyAttemptExpired", writeErr, err)
 			}
 
-			if _, getErr := s.GetItemKey(context.WithoutCancel(ctx), late.Ref); !errors.Is(getErr, secret.ErrKeyNotFound) {
+			_, getErr := s.GetItemKey(context.WithoutCancel(ctx), late.Ref)
+			if !errors.Is(getErr, secret.ErrKeyNotFound) {
 				t.Errorf("a late write left a record: err = %v", getErr)
 			}
 		})
