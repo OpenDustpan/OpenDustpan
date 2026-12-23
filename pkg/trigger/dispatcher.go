@@ -415,9 +415,11 @@ func (d *dispatcher) checkService(ctx context.Context, t *Trigger, service ident
 	}
 
 	ctx = access.WithoutRequestCache(ctx)
-	if !d.allows(ctx, auth, service, StartAction, t.Unit) ||
-		!d.allows(ctx, auth, service, identity.ActionUnitRead, t.Source) {
-		return ErrRunAs
+	if err := d.checkGrant(ctx, auth, service, StartAction, t.Unit); err != nil {
+		return err
+	}
+	if err := d.checkGrant(ctx, auth, service, identity.ActionUnitRead, t.Source); err != nil {
+		return err
 	}
 
 	// Defense in depth: do not rely on the record that actorOf read before
@@ -451,14 +453,31 @@ func (serviceReadError) Unwrap() error { return ErrRunAs }
 
 func (serviceReadError) Is(target error) bool { return target == job.ErrCheckUnavailable }
 
-func (d *dispatcher) allows(ctx context.Context, auth identity.Authorizer, service identity.Principal,
+func (d *dispatcher) checkGrant(ctx context.Context, auth identity.Authorizer, service identity.Principal,
 	action identity.Action, unit graph.Unit,
-) bool {
+) error {
 	obj, err := d.units.Object(ctx, unit)
+	if err != nil {
+		return grantReadError(err)
+	}
+
 	// Defense in depth: do not rely on the inventory adapter to reject
 	// another unit with the same name or a reference without a stable ID.
-	return err == nil && obj.IsUnit() && obj.Namespace() == unit.Namespace && obj.Tool() == unit.Tool &&
-		obj.UnitID() == unit.ID && auth.Authorize(ctx, service, action, obj) == nil
+	if !obj.IsUnit() || obj.Namespace() != unit.Namespace || obj.Tool() != unit.Tool || obj.UnitID() != unit.ID {
+		return ErrRunAs
+	}
+	if err := auth.Authorize(ctx, service, action, obj); err != nil {
+		return grantReadError(err)
+	}
+	return nil
+}
+
+// grantReadError hides both the unit and the cause of the refusal.
+func grantReadError(err error) error {
+	if errors.Is(err, ErrUnitGone) || errors.Is(err, identity.ErrDenied) {
+		return ErrRunAs
+	}
+	return serviceReadError{}
 }
 
 // refuse writes the audit entry of a refused start and returns the error of
