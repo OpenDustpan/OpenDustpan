@@ -129,16 +129,14 @@ func checkVerdictAfterSignIn(t *testing.T, st signInStore, path string) {
 	req := signedInRequest(t, sessions, ring.Ring.Sealer(), path)
 	policy := freshstep.PolicyFunc(func(context.Context) bool { return true })
 	configure := func(cfg *jobsapi.Config) { cfg.Sessions, cfg.Now = checker, sessions.Now }
+
 	rec := httptest.NewRecorder()
+
+	var step job.ConfirmAuth
 
 	switch path {
 	case revealURL:
-		r := newRevealRig(t, true, configure)
-		r.h.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), planSecret) {
-			t.Errorf("reveal = %d %s, want the plain values", rec.Code, rec.Body.String())
-		}
+		checkRevealed(t, req, configure)
 	case confirmURL(testJob):
 		svc := newActionsRig(t).svc
 		r := proofRig(t, policy, identity.KindPerson, func(cfg *jobsapi.Config) {
@@ -148,10 +146,11 @@ func checkVerdictAfterSignIn(t *testing.T, st signInStore, path string) {
 		})
 		r.h.ServeHTTP(rec, req)
 
-		if calls := svc.confirmed(); rec.Code != http.StatusCreated || len(calls) != 1 ||
-			calls[0].actor.ConfirmAuth != job.ConfirmAuthSSO {
-			t.Errorf("confirmation = %d with %+v, want one with the SSO step", rec.Code, calls)
+		if calls := svc.confirmed(); len(calls) == 1 {
+			step = calls[0].actor.ConfirmAuth
 		}
+
+		checkSSOStep(t, path, rec, step)
 	default:
 		// The approval of a destroy needs a second factor, so the job is an apply.
 		r := proofRig(t, policy, identity.KindPerson, func(cfg *jobsapi.Config) {
@@ -163,10 +162,34 @@ func checkVerdictAfterSignIn(t *testing.T, st signInStore, path string) {
 		})
 		r.h.ServeHTTP(rec, req)
 
-		if calls := r.svc.called(); rec.Code != http.StatusCreated || len(calls) != 1 ||
-			calls[0].actor.ConfirmAuth != job.ConfirmAuthSSO {
-			t.Errorf("approval = %d with %+v, want one with the SSO step", rec.Code, calls)
+		if calls := r.svc.called(); len(calls) == 1 {
+			step = calls[0].actor.ConfirmAuth
 		}
+
+		checkSSOStep(t, path, rec, step)
+	}
+}
+
+// checkRevealed sends req to the plan reveal and fails unless the answer holds the
+// plain values.
+func checkRevealed(t *testing.T, req *http.Request, configure func(*jobsapi.Config)) {
+	t.Helper()
+
+	rec := httptest.NewRecorder()
+	newRevealRig(t, true, configure).h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), planSecret) {
+		t.Errorf("reveal = %d %s, want the plain values", rec.Code, rec.Body.String())
+	}
+}
+
+// checkSSOStep fails unless the answer rec of path stored one verdict, with the
+// proof step of an SSO sign-in.
+func checkSSOStep(t *testing.T, path string, rec *httptest.ResponseRecorder, step job.ConfirmAuth) {
+	t.Helper()
+
+	if rec.Code != http.StatusCreated || step != job.ConfirmAuthSSO {
+		t.Errorf("%s = %d with the step %q, want 201 with the SSO step", path, rec.Code, step)
 	}
 }
 
@@ -196,7 +219,11 @@ func signedInRequest(t *testing.T, sessions *session.Sessions, sealer session.Se
 		t.Fatalf("seal the access cookie: %v", err)
 	}
 
-	body := map[string]string{approvalsURL(testJob): goodApprove, confirmURL(testJob): goodConfirm, revealURL: revealBody}
+	body := map[string]string{
+		approvalsURL(testJob): goodApprove,
+		confirmURL(testJob):   goodConfirm,
+		revealURL:             revealBody,
+	}
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body[path]))
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	req.Header.Set(sessionauth.CSRFHeader, session.CSRFValue(secret))

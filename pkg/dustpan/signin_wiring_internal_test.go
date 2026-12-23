@@ -163,7 +163,7 @@ func (w wiredSignIn) session(t *testing.T, id string) session.Secret {
 		Generation: 1,
 	}
 
-	err = w.store.CreateSession(t.Context(), ss, session.DigestOf(key), wiringEntry(now, "ses-"+id))
+	_, err = w.store.CreateSession(t.Context(), ss, session.DigestOf(key), wiringEntry(now, "ses-"+id))
 	if err != nil {
 		t.Fatalf("create session of %s: %v", id, err)
 	}

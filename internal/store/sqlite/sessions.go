@@ -25,15 +25,17 @@ var (
 )
 
 // CreateSession implements session.Store.
-func (s *Store) CreateSession(ctx context.Context, ss session.Session, d session.Digest, e audit.Entry) error {
+func (s *Store) CreateSession(
+	ctx context.Context, ss session.Session, d session.Digest, e audit.Entry,
+) (session.Session, error) {
 	if err := ss.Validate(); err != nil {
-		return err
+		return session.Session{}, err
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+	return s.storeSession(ctx, e, func(q *db.Queries) (session.Session, error) {
 		return insertSession(ctx, q, ss, d)
 	})
 }
@@ -42,45 +44,67 @@ func (s *Store) CreateSession(ctx context.Context, ss session.Session, d session
 // entry and the notification commit together, or none does.
 func (s *Store) CreateSessionWithAlert(
 	ctx context.Context, ss session.Session, d session.Digest, e audit.Entry, n notify.Notification,
-) error {
+) (session.Session, error) {
 	if err := ss.Validate(); err != nil {
-		return err
+		return session.Session{}, err
 	}
 
 	if err := n.Validate(); err != nil {
-		return fmt.Errorf("alert of a session: %w", err)
+		return session.Session{}, fmt.Errorf("alert of a session: %w", err)
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
-		if err := insertSession(ctx, q, ss, d); err != nil {
-			return err
+	return s.storeSession(ctx, e, func(q *db.Queries) (session.Session, error) {
+		stored, err := insertSession(ctx, q, ss, d)
+		if err != nil {
+			return session.Session{}, err
 		}
 
-		return appendNotifications(ctx, q, notify.ServerScope(), []notify.Notification{n})
+		return stored, appendNotifications(ctx, q, notify.ServerScope(), []notify.Notification{n})
 	})
 }
 
 // CreateProviderSession implements session.ProviderSessionStore.
 func (s *Store) CreateProviderSession(
 	ctx context.Context, ss session.Session, d session.Digest, e audit.Entry,
-) error {
+) (session.Session, error) {
 	if err := ss.Validate(); err != nil {
-		return err
+		return session.Session{}, err
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+	return s.storeSession(ctx, e, func(q *db.Queries) (session.Session, error) {
 		if err := checkProviderEnabled(ctx, q, ss.Provider); err != nil {
-			return err
+			return session.Session{}, err
 		}
 
 		return insertSession(ctx, q, ss, d)
 	})
+}
+
+// storeSession runs create and the append of the entry e in one transaction, and
+// returns the session that create stored.
+func (s *Store) storeSession(
+	ctx context.Context, e audit.Entry, create func(q *db.Queries) (session.Session, error),
+) (session.Session, error) {
+	var stored session.Session
+
+	err := s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		var err error
+
+		stored, err = create(q)
+
+		return err
+	})
+	if err != nil {
+		return session.Session{}, err
+	}
+
+	return stored, nil
 }
 
 // checkProviderEnabled returns ErrProviderNotFound when the stored provider
@@ -103,14 +127,15 @@ func checkProviderEnabled(ctx context.Context, q *db.Queries, id string) error {
 }
 
 // insertSession inserts ss with the digest d and sets the last sign-in of
-// its principal, in the transaction of q.
-func insertSession(ctx context.Context, q *db.Queries, ss session.Session, d session.Digest) error {
+// its principal, in the transaction of q. It returns the session that it stored: ss
+// with the session generation of its principal.
+func insertSession(ctx context.Context, q *db.Queries, ss session.Session, d session.Digest) (session.Session, error) {
 	gen, err := generationstore.ToRow(ss.Generation)
 	if err != nil {
-		return err
+		return session.Session{}, err
 	}
 
-	n, err := q.CreateSession(ctx, db.CreateSessionParams{
+	stored, err := q.CreateSession(ctx, db.CreateSessionParams{
 		ID:          ss.ID,
 		Digest:      d.String(),
 		Provider:    ss.Provider,
@@ -121,20 +146,25 @@ func insertSession(ctx context.Context, q *db.Queries, ss session.Session, d ses
 		PrincipalID: ss.PrincipalID,
 		Generation:  gen,
 	})
-	if err != nil {
-		return fmt.Errorf("insert session: %w", err)
+	if errors.Is(err, sql.ErrNoRows) {
+		return session.Session{}, refusedSession(ctx, q, ss.PrincipalID, gen)
 	}
 
-	if n != 1 {
-		return refusedSession(ctx, q, ss.PrincipalID, gen)
+	if err != nil {
+		return session.Session{}, fmt.Errorf("insert session: %w", err)
+	}
+
+	ss.Generation, err = generationstore.FromRow(stored)
+	if err != nil {
+		return session.Session{}, err
 	}
 
 	last := db.SetLastSignInParams{AtMs: codec.Millis(ss.CreatedAt), ID: ss.PrincipalID}
 	if err := q.SetLastSignIn(ctx, last); err != nil {
-		return fmt.Errorf("set last sign-in: %w", err)
+		return session.Session{}, fmt.Errorf("set last sign-in: %w", err)
 	}
 
-	return nil
+	return ss, nil
 }
 
 // refusedSession names why the insert of a session of the principal id, with

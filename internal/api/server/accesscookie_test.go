@@ -45,7 +45,12 @@ func wantAccessCookie(t *testing.T, h testHandler, what string, rec *httptest.Re
 
 	// The zero time opens a cookie of each clock.
 	if claims, err := h.jar.sealer.OpenAccess(t.Context(), c.Value, time.Time{}); err != nil || claims.Generation == 0 {
-		t.Errorf("%s: access cookie with the generation %d, %v; want the stored generation", what, claims.Generation, err)
+		t.Errorf(
+			"%s: access cookie with the generation %d, %v; want the stored generation",
+			what,
+			claims.Generation,
+			err,
+		)
 	}
 
 	return c
@@ -269,7 +274,12 @@ func TestSSOWithNoAuthTime(t *testing.T) {
 
 	rec := ssoSignIn(t, e)
 
-	_, fact := readFresh(t, e.handler, cookieOf(rec, "__Host-dustpan_session"), wantAccessCookie(t, e.handler, "SSO", rec))
+	_, fact := readFresh(
+		t,
+		e.handler,
+		cookieOf(rec, "__Host-dustpan_session"),
+		wantAccessCookie(t, e.handler, "SSO", rec),
+	)
 	if fact.FreshKind != "" || fact.FreshAt != nil {
 		t.Fatalf("fact of an SSO sign-in with no time = %+v, want none", fact)
 	}

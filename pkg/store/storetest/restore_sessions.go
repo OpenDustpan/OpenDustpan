@@ -132,7 +132,7 @@ func startPersonSession(t *testing.T, sessions session.Store, id string) {
 	}
 
 	entry := ServerChange(now(), "session:"+id)
-	if err := sessions.CreateSession(t.Context(), ses, sessionSecretDigest(id), entry); err != nil {
+	if _, err := sessions.CreateSession(t.Context(), ses, sessionSecretDigest(id), entry); err != nil {
 		t.Fatalf("create session %s: %v", id, err)
 	}
 }

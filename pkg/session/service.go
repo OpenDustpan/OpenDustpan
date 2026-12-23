@@ -135,10 +135,13 @@ type AlertStore interface {
 	// notify.ErrInvalid and changes nothing, no session included. A
 	// notification with the dedupe key of a stored one is skipped, as
 	// everywhere else in the outbox.
-	CreateSessionWithAlert(ctx context.Context, s Session, d Digest, e audit.Entry, n notify.Notification) error
+	CreateSessionWithAlert(
+		ctx context.Context, s Session, d Digest, e audit.Entry, n notify.Notification,
+	) (Session, error)
 }
 
-// Start begins a session for in and returns it with its secret. e is the
+// Start begins a session for in and returns it, as the store holds it, with its
+// secret. The generation is the stored one, also when in names none. e is the
 // entry of the caller; Start sets its time, scope, kind, outcome and
 // object. It returns the errors of Store.CreateSession, or of
 // ProviderSessionStore.CreateProviderSession when in.Stored.
@@ -169,16 +172,26 @@ func (s *Sessions) Start(ctx context.Context, e audit.Entry, in Start) (Session,
 		Generation:  in.Generation,
 	}
 
-	if err := sess.Validate(); err != nil {
-		return Session{}, Secret{}, err
+	if invalidErr := sess.Validate(); invalidErr != nil {
+		return Session{}, Secret{}, invalidErr
 	}
 
 	change := entry(e, at, FullRef(in.PrincipalID, sess.ID))
-	if err := s.create(ctx, in, sess, DigestOf(secret), change); err != nil {
+
+	stored, err := s.create(ctx, in, sess, DigestOf(secret), change)
+	if err != nil {
 		return Session{}, Secret{}, fmt.Errorf("start session: %w", err)
 	}
 
-	return sess, secret, nil
+	// Defense in depth: a store never answers a session with no generation, and
+	// the sealer refuses to make an access cookie for one. This check stays so
+	// that a store that forgets the generation stops the sign-in here. It does
+	// not rely on them.
+	if stored.Generation == 0 {
+		return Session{}, Secret{}, fmt.Errorf("start session: %w", errNoGeneration)
+	}
+
+	return stored, secret, nil
 }
 
 // Authenticate returns the session with the secret and its owner when the
@@ -319,7 +332,7 @@ func entry(e audit.Entry, at time.Time, object string) audit.Entry {
 }
 
 // create stores sess, through the provider session store when in.Stored.
-func (s *Sessions) create(ctx context.Context, in Start, sess Session, d Digest, e audit.Entry) error {
+func (s *Sessions) create(ctx context.Context, in Start, sess Session, d Digest, e audit.Entry) (Session, error) {
 	if in.Alert != nil {
 		return s.createWithAlert(ctx, in, sess, d, e)
 	}
@@ -329,7 +342,7 @@ func (s *Sessions) create(ctx context.Context, in Start, sess Session, d Digest,
 	}
 
 	if s.providers == nil {
-		return fmt.Errorf("%w: provider session store", ErrMissingDependency)
+		return Session{}, fmt.Errorf("%w: provider session store", ErrMissingDependency)
 	}
 
 	return s.providers.CreateProviderSession(ctx, sess, d, e)
@@ -338,10 +351,14 @@ func (s *Sessions) create(ctx context.Context, in Start, sess Session, d Digest,
 // createWithAlert stores sess and the alert of the Start together. It
 // fails closed: a store that cannot write an alert, or a Start with a stored
 // provider, stores no session.
-func (s *Sessions) createWithAlert(ctx context.Context, in Start, sess Session, d Digest, e audit.Entry) error {
+func (s *Sessions) createWithAlert(
+	ctx context.Context, in Start, sess Session, d Digest, e audit.Entry,
+) (Session, error) {
 	alerts, ok := s.store.(AlertStore)
 	if !ok || in.Stored {
-		return fmt.Errorf("%w: a store that writes a session and an alert in one transaction", ErrMissingDependency)
+		return Session{}, fmt.Errorf(
+			"%w: a store that writes a session and an alert in one transaction", ErrMissingDependency,
+		)
 	}
 
 	n := *in.Alert

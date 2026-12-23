@@ -323,6 +323,12 @@ func (s RingSealer) SealAccess(ctx context.Context, c session.AccessClaims) (str
 		)
 	}
 
+	// A cookie with no generation proves no fresh step to a verdict, so a sign-in
+	// that lost the generation of its session fails here, where the log names it.
+	if c.Generation == 0 {
+		return "", fmt.Errorf("%w: an access cookie needs the session generation of its session", session.ErrInvalid)
+	}
+
 	return s.r.seal(ctx, session.AccessCookie, wireAccess{
 		Claims: wireOfClaims(c.Claims), IssuedAt: wireTime(c.IssuedAt), ExpiresAt: wireTime(c.ExpiresAt),
 	})

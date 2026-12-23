@@ -3165,13 +3165,14 @@ SELECT id FROM grants
 WHERE target = ? AND revoked_at_ms IS NULL
 ORDER BY id;
 
--- name: CreateSession :execrows
+-- name: CreateSession :one
 -- A session needs a person principal that exists and is not disabled. A
 -- taken ID or digest inserts nothing.
 -- The session stores the session generation of its principal. A
 -- generation of 0 takes the stored generation in this statement. Another
 -- generation must be the stored one, so a sign-in that read its generation
--- before a password write or a reset inserts nothing.
+-- before a password write or a reset inserts nothing. The answer is the
+-- generation that the session has now.
 INSERT INTO sessions (id, principal_id, digest, provider, created_at_ms, last_seen_at_ms, auth_time_ms, source_ip, user_agent, generation)
 SELECT sqlc.arg('id'), p.id, sqlc.arg('digest'), sqlc.arg('provider'), sqlc.arg('created_at_ms'),
   sqlc.arg('created_at_ms'), sqlc.arg('auth_time_ms'), sqlc.arg('source_ip'), sqlc.arg('user_agent'),
@@ -3180,7 +3181,8 @@ FROM principals p
 LEFT JOIN principal_session_generations g ON g.principal_id = p.id
 WHERE p.id = sqlc.arg('principal_id') AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.kind = 'person'
   AND (CAST(sqlc.arg('generation') AS INTEGER) = 0 OR COALESCE(g.generation, 1) = CAST(sqlc.arg('generation') AS INTEGER))
-ON CONFLICT DO NOTHING;
+ON CONFLICT DO NOTHING
+RETURNING generation;
 
 -- name: GetSessionPrincipal :one
 -- The kind and the disable time of a principal that exists, so a refused

@@ -3400,7 +3400,7 @@ func (q *Queries) CreateSecretKey(ctx context.Context, arg CreateSecretKeyParams
 	return result.RowsAffected()
 }
 
-const createSession = `-- name: CreateSession :execrows
+const createSession = `-- name: CreateSession :one
 INSERT INTO sessions (id, principal_id, digest, provider, created_at_ms, last_seen_at_ms, auth_time_ms, source_ip, user_agent, generation)
 SELECT ?1, p.id, ?2, ?3, ?4,
   ?4, ?5, ?6, ?7,
@@ -3410,6 +3410,7 @@ LEFT JOIN principal_session_generations g ON g.principal_id = p.id
 WHERE p.id = ?8 AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.kind = 'person'
   AND (CAST(?9 AS INTEGER) = 0 OR COALESCE(g.generation, 1) = CAST(?9 AS INTEGER))
 ON CONFLICT DO NOTHING
+RETURNING generation
 `
 
 type CreateSessionParams struct {
@@ -3429,9 +3430,10 @@ type CreateSessionParams struct {
 // The session stores the session generation of its principal. A
 // generation of 0 takes the stored generation in this statement. Another
 // generation must be the stored one, so a sign-in that read its generation
-// before a password write or a reset inserts nothing.
+// before a password write or a reset inserts nothing. The answer is the
+// generation that the session has now.
 func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, createSession,
+	row := q.db.QueryRowContext(ctx, createSession,
 		arg.ID,
 		arg.Digest,
 		arg.Provider,
@@ -3442,10 +3444,9 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (i
 		arg.PrincipalID,
 		arg.Generation,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+	var generation int64
+	err := row.Scan(&generation)
+	return generation, err
 }
 
 const createSignInProvider = `-- name: CreateSignInProvider :execrows

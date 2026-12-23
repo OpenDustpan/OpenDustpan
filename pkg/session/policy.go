@@ -55,6 +55,10 @@ const PolicyRef = "session-policy"
 // required dependency.
 var ErrMissingDependency = errors.New("missing dependency")
 
+// errNoGeneration reports a store that started a session and did not answer its
+// session generation.
+var errNoGeneration = errors.New("the store answered a session with no session generation")
+
 // Validate reports whether l holds usable limits: an idle limit of MinIdle
 // to the maximum length, a maximum length of MinIdle to MaxLengthBound,
 // both whole seconds. It returns ErrInvalid otherwise.
