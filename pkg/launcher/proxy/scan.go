@@ -139,7 +139,9 @@ func (s *scanner) holds(b []byte) bool {
 // reader returns a reader that passes the bytes of r and stops with
 // ErrAuthInResponse when the stream holds a form. It holds back the
 // last window-1 bytes until more bytes or the end of r arrive, so that no
-// part of a form reaches the caller before the whole form is known.
+// part of a form reaches the caller before the whole form is known. The number of
+// held bytes never depends on the stream. A caller that can make the host send its
+// own text could else see from a delay that the text starts as the credential does.
 func (s *scanner) reader(r io.Reader) io.Reader {
 	return &scanReader{s: s, r: r, held: nil, out: nil, err: nil}
 }
@@ -173,9 +175,14 @@ func (sr *scanReader) Read(p []byte) (int, error) {
 
 		keep := min(max(sr.s.window-1, 0), len(window))
 		if err != nil {
-			// The end: nothing more can complete a form, so release all.
-			keep = 0
 			sr.err = err
+		}
+
+		if errors.Is(err, io.EOF) {
+			// The end: nothing more can complete a form, so release all. After
+			// another error, the held bytes can be the start of a form that the
+			// host did not end, so they stay here.
+			keep = 0
 		}
 
 		release := len(window) - keep
