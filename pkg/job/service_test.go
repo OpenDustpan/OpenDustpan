@@ -2097,7 +2097,9 @@ func TestStartOnceGateReadFailure(t *testing.T) {
 	j, created, err := r.svc.StartOnce(t.Context(), actorOf("ada"), r.plan("client-key"))
 	checkGateReadError(t, r, err)
 
-	if created || !reflect.DeepEqual(j, job.Job{}) || len(r.store.creates) != 0 || len(r.store.applies) != 0 {
+	var empty job.Job
+
+	if created || !reflect.DeepEqual(j, empty) || len(r.store.creates) != 0 || len(r.store.applies) != 0 {
 		t.Fatal("a failed gate read returned or wrote a job")
 	}
 
