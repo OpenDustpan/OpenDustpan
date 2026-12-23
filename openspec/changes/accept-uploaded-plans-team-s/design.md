@@ -99,10 +99,23 @@ tool-neutral bearer principal with a current actor record. Require
 `namespace:read` on the namespace and `changeorder:read`,
 `changeorder:author` and `unit:run-plan` on that unit. Deny agents. Apply the same actor
 restrictions as for change-order creation. Reject job, runner and launcher
-credentials. Reject a workload and a token from a trust rule also. No
-credential of a workload can reach this route today. A service that signs in
-through a trust rule cannot upload. A separate decision can open each one later. The authenticated uploader is the author. No actor override,
-query, wildcard namespace, paging or conditional write.
+credentials. Reject a workload also: no credential of a workload can reach this
+route today, and a separate decision can open it later. The authenticated
+uploader is the author. No actor override, query, wildcard namespace, paging or
+conditional write.
+
+A service that signs in through a trust rule must be able to upload, because a
+trust rule is the recommended credential for CI (ADR 307 decision 2). The access
+check refuses its token until task 3.1.7 accepts it. The route stays disabled
+until then. The conditions are:
+
+- The same action checks on the unit as for a stored token.
+- The record of the plan names the service principal, the trust rule and the
+  subject of the outside token.
+- The service never approves its own upload (ADR 378 decision 4).
+- The token is valid at the time of the write.
+- If the claims name the person who started the CI job, the record shows the
+  person as information only, never as proof.
 
 Send one `Idempotency-Key` (1 to 255 printable ASCII characters) and
 `Content-Type: application/octet-stream`. No content encoding or JSON

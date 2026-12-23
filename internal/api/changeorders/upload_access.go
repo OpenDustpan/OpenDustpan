@@ -158,10 +158,10 @@ func (a UploadAccess) checkUploader(
 	return allowed
 }
 
-// ineligible refuses a caller by its claims. A token from a
-// trust rule is refused for every kind. A workload is refused by its kind. Defense in depth: the check of the stored
-// record
-// refuses the kind too, for a caller with no kind in its claims.
+// ineligible refuses a caller by its claims. It refuses a token from a trust
+// rule until the record of an upload can name the rule and the outside subject.
+// It refuses a workload by its kind. Defense in depth: the check of the stored
+// record refuses the kind too, for a caller with no kind in its claims.
 func ineligible(p identity.Principal) bool {
 	return !uploadSubject(p) || p.JobID != "" ||
 		(p.Credential != "" && p.Credential != identity.CredentialAccessToken) ||
