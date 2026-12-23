@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -58,8 +59,8 @@ func TestRegistryProtocol_NeedsSessionKeys(t *testing.T) {
 
 	st, blobs, _ := requireServerPorts(t)
 
-	err := dustpan.NewRegistryProtocolWithoutRingForTest(
-		"https://registry.example.com",
+	err := dustpan.NewRegistryProtocolForTest(
+		"https://registry.example.com", nil,
 		dustpan.WithNamespaceStore(st),
 		dustpan.WithRegistry(st.Registry(), st.RegistryKeys()),
 		dustpan.WithBlobStore(blobs),
@@ -67,5 +68,26 @@ func TestRegistryProtocol_NeedsSessionKeys(t *testing.T) {
 	)
 	if !errors.Is(err, dustpan.ErrMissingOption) || !strings.Contains(err.Error(), "session key ring") {
 		t.Fatalf("registry protocol with no session key ring = %v, want ErrMissingOption", err)
+	}
+}
+
+// TestRegistryProtocol_NeedsIssuerStore builds the registry protocol with a
+// session key ring and no issuer store. The wiring refuses it with
+// ErrMissingOption: the issuer store finds the namespace of an address that
+// holds an ID. It fails when the check of the issuer store is removed.
+func TestRegistryProtocol_NeedsIssuerStore(t *testing.T) {
+	t.Parallel()
+
+	st, blobs, _ := requireServerPorts(t)
+
+	err := dustpan.NewRegistryProtocolForTest(
+		"https://registry.example.com", sessionkeytest.NewRingHarness(t).Ring,
+		dustpan.WithNamespaceStore(st),
+		dustpan.WithRegistry(st.Registry(), st.RegistryKeys()),
+		dustpan.WithBlobStore(blobs),
+		dustpan.WithAuthorizer(identity.AdminOnly{}),
+	)
+	if err == nil || !errors.Is(err, dustpan.ErrMissingOption) || !strings.Contains(err.Error(), "issuer store") {
+		t.Fatalf("registry protocol with no issuer store = %v, want ErrMissingOption", err)
 	}
 }
