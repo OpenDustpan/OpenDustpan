@@ -115,7 +115,14 @@ func testRefusalOtherRunnerFirst(t *testing.T, h Harness) {
 	refuse(t, h, &j, "runner-three", job.ReleaseGiveBack)
 	noWork(t, h, runnerOne, runnerKind(&j), "of a phase that it refused, after a give-back of another runner")
 
-	claim(t, h, "runner-three", time.Minute, runnerKind(&j))
+	// The third refusal fails the phase, so no runner leaves it to another one.
+	refuse(t, h, &j, "runner-three", job.ReleaseImagePullFailed)
+
+	last := jobOf(t, h, j.ID)
+	if got = last.Phases[0].Refusals; last.State != job.StateFailed || len(got) != job.MaxRefusals ||
+		!got[1].OthersFirstUntil.Equal(got[2].At) || !got[2].OthersFirstUntil.IsZero() {
+		t.Fatalf("job after the third refusal = %s, refusals %+v; want failed, and each time ended", last.State, got)
+	}
 }
 
 // testRefusalNoOtherRunner proves that a refused phase goes back to the same runner

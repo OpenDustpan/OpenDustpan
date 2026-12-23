@@ -93,8 +93,9 @@ type OperationEnd struct {
 	// it.
 	Refusal ReleaseReason
 	// Avoid keeps the released operation from some runners for a time. It
-	// replaces an earlier one, and an empty one ends it. With nil, an earlier one
-	// stays. Only EndRelease with a Refusal accepts it.
+	// replaces an earlier one, and an empty one ends it. Nil is for an end
+	// after which no runner claims the operation again. Only EndRelease with a
+	// Refusal accepts it.
 	Avoid *durable.Avoidance
 }
 
@@ -118,22 +119,21 @@ func (e *OperationEnd) Validate() error {
 }
 
 // Refuse returns refusals with the refusal of e at the end, at the time now of the
-// store. An Avoid of e replaces the one of an earlier refusal, so the time of each
-// earlier refusal ends at now at the latest.
+// store. The Avoid of e replaces the one of an earlier refusal, and an end that fails
+// the phase leaves nothing to claim. So the time of each earlier refusal ends at now at
+// the latest.
 func (e *OperationEnd) Refuse(refusals []Refusal, now time.Time) []Refusal {
 	out := slices.Clone(refusals)
 	last := Refusal{Runner: e.Claim.Owner, Reason: e.Refusal, At: now, OthersFirstUntil: time.Time{}}
 
-	if e.Avoid != nil {
-		for i := range out {
-			if out[i].OthersFirstUntil.After(now) {
-				out[i].OthersFirstUntil = now
-			}
+	for i := range out {
+		if out[i].OthersFirstUntil.After(now) {
+			out[i].OthersFirstUntil = now
 		}
+	}
 
-		if e.Avoid.For > 0 {
-			last.OthersFirstUntil = now.Add(e.Avoid.For)
-		}
+	if e.Avoid != nil && e.Avoid.For > 0 {
+		last.OthersFirstUntil = now.Add(e.Avoid.For)
 	}
 
 	return append(out, last)
