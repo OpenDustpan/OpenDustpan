@@ -365,12 +365,16 @@ The wait for each `dustpan-step-child` of a group kill, and the wait for the ste
 One sweep SHALL stop after 64 rounds or 5 seconds. The bound SHALL apply to the new scan of `/proc` that proves the sweep. At the bound, or when a process stays, the launcher SHALL write a failure record, send the reason in the step end as `sweepFailure`, finish the phase as failed, and start no next step. The failure record SHALL name the bound that stopped the sweep.
 
 #### Scenario: processes that the sweep cannot end
-- **WHEN** the scan lists the same processes in 3 rounds in a row and for 2 seconds, or a kill fails and the next scan lists the same processes as the scan before it, for example a process of another user, or the zombie of another parent
-- **THEN** the sweep stops at once with the reason `survivor`, because more rounds cannot end them, the launcher writes `the process sweep left <n> processes.`, the phase finishes as failed, and no next step starts
+- **WHEN** the scan lists the same processes in each round for 4 seconds, for example a process of another user, or the zombie of another parent
+- **THEN** the sweep stops with the reason `survivor`, because more rounds cannot end them, the launcher writes `the process sweep left <n> processes.`, the phase finishes as failed, and no next step starts
 
 #### Scenario: killed process that ends late
-- **WHEN** a process got `SIGKILL`, and it ends only after some rounds, but in less than 2 seconds, because the host is busy
+- **WHEN** a process got `SIGKILL`, and it ends only after some rounds, but in less than 4 seconds, because the host is busy
 - **THEN** the sweep goes on until a scan lists no process, writes one record for the process, and the step does not fail
+
+#### Scenario: killed process of a separate step user that ends late
+- **WHEN** the launcher has no permission to signal the process, the sweep helper sent `SIGKILL`, and the process ends in less than 4 seconds
+- **THEN** the failed kill of the launcher does not stop the sweep, and the step does not fail
 
 #### Scenario: fork flood
 - **WHEN** a step keeps forking during the sweep, so that the set of processes changes in each round and a new process is present after each round

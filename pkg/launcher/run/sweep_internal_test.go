@@ -37,6 +37,8 @@ type fakeWorld struct {
 	procs     map[int]*fakeProc
 	subreaper error
 	killErr   error
+	// signalErr is the answer of each signal through a pidfd.
+	signalErr error
 	// killIgnored makes kill(-1) return nil and end nothing.
 	killIgnored bool
 	mountinfo   string
@@ -86,6 +88,7 @@ func newWorld(self int) *fakeWorld {
 		onReap:       nil,
 		subreaper:    nil,
 		killErr:      nil,
+		signalErr:    nil,
 		killIgnored:  false,
 		mountinfo:    goodMountinfo,
 		procSelf:     strconv.Itoa(self),
@@ -212,6 +215,11 @@ func (w *fakeWorld) pidfdOpen(pid int) (procwalk.Pidfd, error) {
 			defer w.mu.Unlock()
 
 			w.recordf("pidfd_send_signal(%d)", pid)
+
+			if w.signalErr != nil {
+				return w.signalErr
+			}
+
 			w.killed = append(w.killed, pid)
 
 			if !p.immune && !w.killIgnored {
@@ -667,88 +675,126 @@ func TestSweepFailsClosedOnASurvivor(t *testing.T) {
 	}
 }
 
-// TestSweepWaitsForASlowEnd gives a process that got SIGKILL and ends later,
-// because the host is busy. The sweep waits for its end in each mode and
-// records it. A process that stays longer than stallTime is a survivor.
+// slowEnd is a process that got SIGKILL and ends later, because the host is
+// busy. The real sweep waits between two rounds, and the process ends in that
+// wait.
+type slowEnd struct {
+	w     *fakeWorld
+	clock *fakeClock
+	// ends holds the time at which each process ends.
+	ends map[int]time.Time
+}
+
+func newSlowEnd(self int, after map[int]time.Duration) *slowEnd {
+	s := &slowEnd{w: newWorld(self), clock: newClock(time.Microsecond), ends: map[int]time.Time{}}
+
+	for pid, d := range after {
+		s.w.add(pid, self, "slow").immune = true
+		s.ends[pid] = s.clock.t.Add(d)
+	}
+
+	return s
+}
+
+func (s *slowEnd) pause(ctx context.Context, d time.Duration) {
+	s.clock.pause(ctx, d)
+
+	for pid, end := range s.ends {
+		if p := s.w.procs[pid]; p != nil && !s.clock.t.Before(end) {
+			p.zombie = true
+		}
+	}
+}
+
+// slowSweeps are the modes of the launcher that sweep. In the mode with a step
+// user, each signal of the launcher gets EPERM.
+func slowSweeps() map[string]func(t *testing.T, after map[int]time.Duration) (sweepResult, error) {
+	subreaper := func(t *testing.T, after map[int]time.Duration, stepUser bool) (sweepResult, error) {
+		t.Helper()
+
+		s := newSlowEnd(4242, after)
+		sw := s.w.subreaperSweeper(s.clock)
+		sw.core.pause = s.pause
+
+		if stepUser {
+			s.w.signalErr = syscall.EPERM
+			fh := newFakeHelper(s.w)
+			sw.core.helper, sw.core.helperMode = fh.runner(), "subreaper"
+
+			defer fh.wg.Wait()
+		}
+
+		return sw.sweep(t.Context())
+	}
+
+	return map[string]func(t *testing.T, after map[int]time.Duration) (sweepResult, error){
+		"pid1": func(t *testing.T, after map[int]time.Duration) (sweepResult, error) {
+			t.Helper()
+
+			s := newSlowEnd(1, after)
+			sw := s.w.pid1(t, s.clock)
+			sw.core.pause = s.pause
+
+			return sw.sweep(t.Context())
+		},
+		"subreaper": func(t *testing.T, after map[int]time.Duration) (sweepResult, error) {
+			t.Helper()
+
+			return subreaper(t, after, false)
+		},
+		"subreaper with a step user": func(
+			t *testing.T, after map[int]time.Duration,
+		) (sweepResult, error) {
+			t.Helper()
+
+			return subreaper(t, after, true)
+		},
+	}
+}
+
+// TestSweepWaitsForASlowEnd gives processes that got SIGKILL and end later. The
+// sweep waits for their end in each mode and records them. A process that stays
+// for stallTime is a survivor.
 //
-// Removal test: without stallTime, the sweep gives up after stallRounds rounds
-// and fails a step that left nothing behind.
+// Removal test: without stallTime, or with a shorter way to survivor after a
+// failed kill, the sweep fails a step that left nothing behind. When a
+// change of the processes does not start the time again, the row with two
+// processes fails.
 func TestSweepWaitsForASlowEnd(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name  string
-		after time.Duration
+		after map[int]time.Duration
 		want  protocol.SweepFailure
 	}{
-		{"at once", 0, protocol.SweepFailureNone},
-		{"after some rounds", 50 * time.Millisecond, protocol.SweepFailureNone},
-		{"just before the limit", stallTime - 2*maxRoundPause, protocol.SweepFailureNone},
-		{"after the limit", stallTime + 2*maxRoundPause, protocol.SweepFailureSurvivor},
+		{"at once", map[int]time.Duration{77: 0}, protocol.SweepFailureNone},
+		{"after some rounds", map[int]time.Duration{77: 50 * time.Millisecond}, protocol.SweepFailureNone},
+		{"before the limit", map[int]time.Duration{77: stallTime - 2*maxRoundPause}, protocol.SweepFailureNone},
+		{"after the limit", map[int]time.Duration{77: stallTime + 2*maxRoundPause}, protocol.SweepFailureSurvivor},
+		{
+			"one after the other",
+			map[int]time.Duration{77: stallTime / 2, 78: stallTime + stallTime/8},
+			protocol.SweepFailureNone,
+		},
 	}
 
 	for _, tt := range tests {
-		for _, mode := range []protocol.CleanupMode{protocol.CleanupPID1, protocol.CleanupSubreaper} {
-			t.Run(tt.name+"/"+string(mode), func(t *testing.T) {
+		for mode, sweep := range slowSweeps() {
+			t.Run(tt.name+"/"+mode, func(t *testing.T) {
 				t.Parallel()
 
-				res := sweepOfASlowEnd(t, mode, tt.after)
-				if res.Failure != tt.want {
-					t.Fatalf("sweep = %+v, want the failure %q", res, tt.want)
+				res, err := sweep(t, tt.after)
+				if res.Failure != tt.want || (err != nil) != (tt.want != protocol.SweepFailureNone) {
+					t.Fatalf("sweep = %+v, %v, want the failure %q", res, err, tt.want)
 				}
 
-				if tt.want == protocol.SweepFailureNone && (len(res.Kills) != 1 || res.Kills[0].PID != 77) {
-					t.Fatalf("kills = %+v, want one record of process 77", res.Kills)
+				if tt.want == protocol.SweepFailureNone && len(res.Kills) != len(tt.after) {
+					t.Fatalf("kills = %+v, want %d records", res.Kills, len(tt.after))
 				}
 			})
 		}
 	}
-}
-
-// sweepOfASlowEnd sweeps a process that ends when after has passed.
-func sweepOfASlowEnd(t *testing.T, mode protocol.CleanupMode, after time.Duration) sweepResult {
-	t.Helper()
-
-	self := 1
-	if mode == protocol.CleanupSubreaper {
-		self = 4242
-	}
-
-	w := newWorld(self)
-	p := w.add(77, self, "slow")
-	p.immune = true
-
-	clock := newClock(time.Microsecond)
-	end := clock.t.Add(after)
-
-	pause := func(ctx context.Context, d time.Duration) {
-		clock.pause(ctx, d)
-
-		if !clock.t.Before(end) {
-			p.zombie = true
-		}
-	}
-
-	var (
-		res sweepResult
-		err error
-	)
-
-	if mode == protocol.CleanupPID1 {
-		s := w.pid1(t, clock)
-		s.core.pause = pause
-		res, err = s.sweep(t.Context())
-	} else {
-		s := w.subreaperSweeper(clock)
-		s.core.pause = pause
-		res, err = s.sweep(t.Context())
-	}
-
-	if (err != nil) != (res.Failure != protocol.SweepFailureNone) {
-		t.Fatalf("sweep = %+v, %v, want an error and a failure, or none", res, err)
-	}
-
-	return res
 }
 
 // TestSweepDoesNotTrustTheReturnOfKillAll gives a kill(-1) that returns 0 and

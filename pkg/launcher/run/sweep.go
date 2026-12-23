@@ -21,12 +21,11 @@ const (
 	maxSweepTime   = 5 * time.Second
 	// maxComm is the longest comm name in a record. The kernel keeps 15 bytes.
 	maxComm = 15
-	// stallRounds and stallTime are the least number of rounds in a row and the
-	// least time that leave the same processes, before the sweep gives up. The
-	// kernel ends a killed process only when that process gets CPU time, and on a
-	// busy host this can take longer than some rounds.
-	stallRounds = 3
-	stallTime   = 2 * time.Second
+	// stallTime is the time for which the rounds leave the same processes, before
+	// the sweep gives up. The kernel ends a killed process only when that process
+	// gets CPU time, and on a busy host this can take longer than many rounds. It
+	// is less than maxSweepTime, so that the reason names a survivor.
+	stallTime = 4 * time.Second
 	// statStartField is the index of the start time (field 22 of the stat
 	// file) in the fields after the comm name, which begin at field 3.
 	statStartField = 19
@@ -319,10 +318,9 @@ func (st *sweepState) note(left []procEntry, now time.Time) {
 	st.previous, st.stalled, st.since = left, 0, now
 }
 
-// survived reports whether the same processes stayed for stallRounds and
-// stallTime.
+// survived reports whether the same processes stayed for stallTime.
 func (st *sweepState) survived(now time.Time) bool {
-	return st.stalled >= stallRounds-1 && now.Sub(st.since) >= stallTime
+	return st.stalled > 0 && now.Sub(st.since) >= stallTime
 }
 
 // pause returns the wait before the next round.
@@ -395,9 +393,11 @@ func (c *sweepCore) round(
 		return false, failProc(res, err)
 	}
 
-	killErr := kill()
-	if errors.Is(killErr, errNotPID1) {
-		return false, killErr
+	// Another failed kill does not end the sweep: the new scan decides. With a
+	// separate step user, the kill of the launcher gets EPERM in each round, and
+	// the helper ends the processes.
+	if err := kill(); errors.Is(err, errNotPID1) {
+		return false, err
 	}
 
 	if err := c.helperPart(ctx, st, res); err != nil {
@@ -422,12 +422,11 @@ func (c *sweepCore) round(
 
 	// Scans that list the same processes for stallTime prove that the launcher
 	// cannot end them, for example those of another user or the zombie of
-	// another parent. After a failed kill, one more scan is proof. More rounds
-	// would not help.
+	// another parent. More rounds would not help.
 	now := c.now()
 	st.note(left, now)
 
-	if (killErr != nil && st.stalled > 0) || st.survived(now) {
+	if st.survived(now) {
 		res.Failure = protocol.SweepFailureSurvivor
 		res.Detail = fmt.Sprintf("the process sweep left %d processes", len(left))
 
