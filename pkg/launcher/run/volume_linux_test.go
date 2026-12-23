@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -31,7 +32,7 @@ func (s *slowExchange) Do(ctx context.Context, req *session.Request) (*session.R
 		return nil, fmt.Errorf("read the volume: %w", err)
 	}
 
-	s.sawRoot = req.Method == "POST" && req.Path == protocol.PathSession &&
+	s.sawRoot = req.Method == http.MethodPost && req.Path == protocol.PathSession &&
 		len(entries) == 1 && entries[0].IsDir() && strings.HasPrefix(entries[0].Name(), "steps-")
 
 	call, cancel := context.WithTimeout(ctx, time.Second)
