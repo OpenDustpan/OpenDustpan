@@ -2565,7 +2565,7 @@ func (*pkg/access.Service).Objects(ctx context.Context, lister pkg/identity.Auth
 func (*pkg/access.Service).Review(ctx context.Context, obj pkg/identity.Object, req pkg/access.ReviewRequest) (pkg/access.ReviewPage, error)
 func (*pkg/access.Service).Revoke(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, obj pkg/identity.Object, id string) (pkg/access.Grant, error)
 func (*pkg/access.Service).RevokeByID(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) (pkg/access.Grant, error)
-func (*pkg/access.Service).SetAccessLimits(limits pkg/access.LimitProber)
+func (*pkg/access.Service).SetAccessLimits(limits pkg/access.limitProber)
 func (*pkg/access.Service).TokenManagers(ctx context.Context, id string) ([]string, error)
 func (*pkg/access.Service).UpdateRole(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string, in pkg/access.RoleInput) (pkg/access.Role, error)
 func (*pkg/accesstoken.AddressDeniedError).Error() string
@@ -5823,7 +5823,6 @@ type pkg/access.HeldAction struct{Action pkg/identity.Action; Object pkg/identit
 type pkg/access.Holder struct{Name string; Kind string}
 type pkg/access.LimitGroups interface{LimitLiftedBy(ctx context.Context, groupID string, newName string, change pkg/principal.GroupChange) (pkg/access.LimitRef, bool, error)}
 type pkg/access.LimitKind string
-type pkg/access.LimitProber interface{ProbeLimits(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error}
 type pkg/access.LimitRef struct{ID string; Scope string; Kind pkg/access.LimitKind}
 type pkg/access.ListedGrant struct{Holder pkg/access.Holder; Grant pkg/access.Grant}
 type pkg/access.Maker struct{ID string; Subject string}
@@ -6564,7 +6563,6 @@ type pkg/identity.Kind string
 type pkg/identity.NamespaceServiceRule struct{Next pkg/identity.Authorizer}
 type pkg/identity.Object struct{}
 type pkg/identity.Principal struct{Subject string; DisplayName string; Admin bool; TokenID string; TokenExpiresAt time.Time; TemporaryAdministrator bool; TemporaryExpiresAt time.Time; Kind pkg/identity.Kind; Credential pkg/identity.Credential; JobID string}
-type pkg/identity.Prober interface{Probe(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error}
 type pkg/identity.Scope struct{Namespaces []pkg/identity.Object; Collections []pkg/identity.Object; Units []pkg/identity.Object; Principals []pkg/identity.Object}
 type pkg/identity.SelfAllowed struct{Next pkg/identity.Authorizer; Actions []pkg/identity.Action}
 type pkg/identity.StateOrigin struct{Job string; Commit string}
