@@ -41,6 +41,13 @@ const (
 	noPublicURL           = "not set"
 )
 
+// Causes in the key of the limiter of the audit. Each one is a fixed text, so
+// a refusal of one cause does not hide a refusal of the other.
+const (
+	causeOtherSite       = "other-site"
+	causeSignInMediaType = "media-type"
+)
+
 // otherSiteLogWindow is the time for which the server writes no second log
 // line of a sign-in from another site: a caller with no credential causes the
 // line.
@@ -66,12 +73,12 @@ func (h *Handler) refuseSignInOrigin(r *http.Request, actor string, cause error)
 	ctx := r.Context()
 
 	if errors.Is(cause, sessionauth.ErrSignInMediaType) {
-		h.recordSignInOrigin(ctx, r, actor, reasonSignInMediaType)
+		h.recordSignInOrigin(ctx, r, actor, causeSignInMediaType, reasonSignInMediaType)
 
 		return errSignInMediaType
 	}
 
-	h.recordSignInOrigin(ctx, r, actor, reasonOtherSite+h.signIn.publicOrigin())
+	h.recordSignInOrigin(ctx, r, actor, causeOtherSite, reasonOtherSite+h.signIn.publicOrigin())
 	h.logOtherSite(ctx, actor)
 
 	return errSignInOtherSite
@@ -86,28 +93,35 @@ func (h *Handler) logOtherSite(ctx context.Context, actor string) {
 	}
 
 	h.logger.WarnContext(ctx, "the server refused a sign-in request of another site: open the server at its public URL",
-		slog.String("route", actor), slog.String("publicURL", h.signIn.publicOrigin()))
+		slog.String("route", actor), slog.String("public_url", h.signIn.publicOrigin()))
 }
 
 // recordSignInOrigin writes the audit entry of a sign-in that the check
 // against login CSRF refused. The request has no principal yet, so the entry
 // names actor, the sign-in route. The limiter of the denial recorder bounds
-// the entries: under a burst it writes the first refusal of each window and
-// counts the others.
-func (h *Handler) recordSignInOrigin(ctx context.Context, r *http.Request, actor, reason string) {
+// the entries: under a burst it writes the first refusal of each cause in a
+// window and counts the others.
+func (h *Handler) recordSignInOrigin(ctx context.Context, r *http.Request, actor, cause, reason string) {
 	var p identity.Principal
 
 	p.Subject = actor
 
-	// The limiter keys the entry by the client address and by the actor, which
-	// is the sign-in route of a configured provider or the password route. The
-	// actor comes from the server configuration, never from the request, so the
-	// caller cannot open a new key with it. One client cannot hide the refusal
-	// of another, and a refusal of one route does not hide that of another.
+	// The limiter keys the entry by the client address, the cause and the actor.
+	// The actor is a fixed sign-in route or a configured provider, and the cause
+	// is one of two fixed texts. Neither one comes from the request, so a client
+	// writes at most two entries for each route in a window. A refusal does not
+	// hide one of another client, another route or the other cause.
 	h.guard.RecordKeyed(ctx, r, p, denials.Denial{
 		Action: identity.Action(session.ActionSignIn), Object: identity.ServerObject(), Reason: reason,
 		ReasonWithin: nil, Window: 0,
-	}, denials.KeyHint{Code: actor, ByClient: true})
+	}, denials.KeyHint{Code: signInOriginCode(actor, cause), ByClient: true})
+}
+
+// signInOriginCode returns the code of the limiter key of a refusal. The cause
+// comes first: the recorder cuts a long code, and the ID of a provider can be
+// long.
+func signInOriginCode(actor, cause string) string {
+	return cause + ":" + actor
 }
 
 // publicOrigin returns the origin of the public URL, the first of the allowed

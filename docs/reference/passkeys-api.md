@@ -212,14 +212,19 @@ value of that setting, the answer is 503 with the error code
 
 ### Which answer a refusal gets
 
-Every refusal of the finish writes an audit entry and answers 401 with the
-error code `mfa.sign-in-failed`, with one text for every cause. These causes
-are: an unknown or expired challenge, a challenge used twice, a response with a
-wrong origin, relying party ID, signature or type, a response without user
-verification, a user handle of another person, a counter that did not grow, a
-suspended passkey, a disabled person, and a person that is not a local user and
-not a break-glass account. A counter that did not grow also suspends the
-passkey.
+A request from another site gets 403 with the error code `sign-in.other-site`.
+A finish with another media type gets 415 with the error code
+`request.content-type-unsupported`. The server gives both answers before it
+reads the response of the passkey, and each one writes an audit entry.
+
+When the finish refuses the response or the person, it writes an audit entry
+and answers 401 with the error code `mfa.sign-in-failed`, with one text for
+every cause. These causes are: an unknown or expired challenge, a challenge
+used twice, a response with a wrong origin, relying party ID, signature or
+type, a response without user verification, a user handle of another person, a
+counter that did not grow, a suspended passkey, a disabled person, and a person
+that is not a local user and not a break-glass account. A counter that did not
+grow also suspends the passkey.
 
 ## Errors
 

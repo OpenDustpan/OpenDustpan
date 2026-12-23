@@ -82,8 +82,12 @@ func hostileBodyRows() []hostileSiteRow {
 		{"a URL-encoded form", map[string]string{"Content-Type": "application/x-www-form-urlencoded"}, notJSON()},
 		{"a multipart form", map[string]string{"Content-Type": "multipart/form-data; boundary=x"}, notJSON()},
 		{"no media type", map[string]string{}, notJSON()},
-		{"JSON from a foreign origin", map[string]string{"Content-Type": "application/json", "Origin": evil}, fromOtherSite()},
-		{"JSON from the null origin", map[string]string{"Content-Type": "application/json", "Origin": "null"}, fromOtherSite()},
+		{"JSON from a foreign origin", map[string]string{
+			"Content-Type": "application/json", "Origin": evil,
+		}, fromOtherSite()},
+		{"JSON from the null origin", map[string]string{
+			"Content-Type": "application/json", "Origin": "null",
+		}, fromOtherSite()},
 		{"JSON marked cross-site", map[string]string{
 			"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site",
 		}, fromOtherSite()},

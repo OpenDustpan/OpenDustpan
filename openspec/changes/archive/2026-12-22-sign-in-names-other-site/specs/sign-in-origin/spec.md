@@ -24,7 +24,7 @@ Each public POST route that starts a console session or a sign-in ceremony SHALL
 
 ### Requirement: A refusal of the origin check names its cause
 
-A request of another site SHALL get 403 with the code `sign-in.other-site`, and a request that only lacks the JSON media type SHALL get 415 with the code `request.content-type-unsupported`, on every public sign-in route. The answer SHALL tell the caller to open the server at its public URL, and SHALL not name that URL or a header of the request. The audit entry and the log of the server SHALL name the public URL.
+A request of another site SHALL get 403 with the code `sign-in.other-site`, and a request that only lacks the JSON media type SHALL get 415 with the code `request.content-type-unsupported`, on every public sign-in route. The answer SHALL tell the caller to open the server at its public URL, and SHALL not name that URL or a header of the request. The audit entry and the log of the server SHALL name the public URL. A refusal of one cause SHALL not hide the audit entry of the other cause.
 
 #### Scenario: The right password from an address that is not the public URL
 - **WHEN** a client sends the right user name and password to `POST /api/dustpan/v1/sign-in/password` with an `Origin` that is not the public URL or an allowed origin
@@ -33,6 +33,10 @@ A request of another site SHALL get 403 with the code `sign-in.other-site`, and 
 #### Scenario: The right password with another media type
 - **WHEN** a client that is not a browser sends the right user name and password as `application/x-www-form-urlencoded`
 - **THEN** the server answers 415 with the code `request.content-type-unsupported`, spends no budget unit and writes a denied audit entry whose reason says that the request is not JSON
+
+#### Scenario: A request that is not JSON comes before a request of another site
+- **WHEN** a client sends a request that is not JSON and then a request of another site to the same route in one minute
+- **THEN** the server writes one denied audit entry for each of the two causes, and the entry of the other site names the public URL
 
 #### Scenario: A flood of requests of another site
 - **WHEN** a client sends 50 requests of another site in one minute

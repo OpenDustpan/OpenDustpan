@@ -1,12 +1,15 @@
 package server_test
 
 import (
+	"bytes"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -172,7 +175,7 @@ func otherSiteEntries(t *testing.T, f accessFixture, reason string) int {
 // TestPasswordSignInOfAnotherSiteHasABoundedAudit proves the bound of the
 // audit of the check against login CSRF: 50 refusals of one client with 50
 // Origins write exactly one denied entry. The key of the limiter holds the
-// fixed sign-in route and the address of the client, so nothing else that the
+// fixed sign-in route, the cause and the address of the client, so nothing else that the
 // caller sends can open a new key and a new entry. A second client in the same
 // window gets its own entry, with its own source address, so a flood of the
 // first client cannot hide it.
@@ -214,6 +217,80 @@ func TestPasswordSignInOfAnotherSiteHasABoundedAudit(t *testing.T) {
 
 	if !hasSourceIP(serverEntries(t, f.store), "203.0.113.9") {
 		t.Fatal("no entry names the source address of the second client")
+	}
+}
+
+// TestPasswordSignInAuditsEachCauseOnce proves that a refusal of one cause does
+// not hide a refusal of the other from the same client in the same window: a
+// request that is not JSON and a request of another site each write one denied
+// entry, in either order, and the entry of the other site names the public
+// URL. 50 more pairs write no more entries.
+func TestPasswordSignInAuditsEachCauseOnce(t *testing.T) {
+	t.Parallel()
+
+	media := hostileSiteRow{
+		name: "not JSON", headers: map[string]string{"Content-Type": "text/plain"}, answer: notJSON(),
+	}
+	site := hostileSiteRow{name: "another site", headers: map[string]string{
+		"Content-Type": "application/json", "Origin": "https://evil.example",
+	}, answer: fromOtherSite()}
+
+	for _, order := range [][]hostileSiteRow{{media, site}, {site, media}} {
+		t.Run(order[0].name+" first", func(t *testing.T) {
+			t.Parallel()
+
+			f := newAccessFixture(t)
+
+			for range 51 {
+				for _, row := range order {
+					rec := sendWith(t, f.handler, "/api/dustpan/v1/sign-in/password",
+						signInBody("carol", routePassword), row.headers)
+					row.answer.check(t, row.name, rec)
+				}
+			}
+
+			for _, row := range order {
+				if got := otherSiteEntries(t, f, row.answer.reason); got != 1 {
+					t.Errorf("%s: denied sign-in entries = %d, want 1", row.name, got)
+				}
+			}
+		})
+	}
+}
+
+// TestPasswordSignInOfAnotherSiteIsLogged proves that a refusal through the
+// route writes one log line with the route and the public URL, and with no
+// value of the request. A request that is not JSON writes no such line.
+func TestPasswordSignInOfAnotherSiteIsLogged(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+
+	f := newAccessFixtureClock(t, func(st *sqlite.Store) auditStore { return st }, nil,
+		slog.New(slog.NewTextHandler(&buf, nil)))
+
+	send := func(headers map[string]string) {
+		sendWith(t, f.handler, "/api/dustpan/v1/sign-in/password", signInBody("carol", routePassword), headers)
+	}
+
+	const line = "the server refused a sign-in request of another site"
+
+	send(map[string]string{"Content-Type": "text/plain"})
+
+	if strings.Contains(buf.String(), line) {
+		t.Fatalf("log = %s, want no line for a request that is not JSON", buf.String())
+	}
+
+	send(map[string]string{"Content-Type": "application/json", "Origin": "https://evil.example"})
+
+	log := buf.String()
+	if strings.Count(log, line) != 1 || !strings.Contains(log, "route=sign-in:local") ||
+		!strings.Contains(log, "public_url="+signInBase) {
+		t.Fatalf("log = %s, want one line with the route and the public URL", log)
+	}
+
+	if strings.Contains(log, "evil.example") {
+		t.Fatalf("log = %s, want no value of the request", log)
 	}
 }
 
