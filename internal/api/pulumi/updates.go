@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -810,7 +811,7 @@ func (h *Handler) listHistory(w http.ResponseWriter, r *http.Request, _ identity
 			StartTime:       list[i].StartedAt.Unix(),
 			EndTime:         endTime(list[i]),
 			UpdateID:        list[i].ID.String(),
-			RequestedBy:     list[i].CreatedBy,
+			RequestedBy:     holdername.Name(ctx, list[i].CreatedBy, list[i].JobID),
 			CheckpointBytes: list[i].CheckpointBytes,
 			LeaseExpiresAt:  leaseExpiresAt(list[i]),
 			RestoredFrom:    list[i].RestoredFrom,

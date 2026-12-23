@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -216,7 +217,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusCreated, newClaimResponse(claim))
+	h.writeJSON(ctx, w, http.StatusCreated, newClaimResponse(claim, caller.nameOf(ctx, &claim)))
 }
 
 // Reasons of the denied entry of a register body that the handler refuses.
@@ -290,7 +291,7 @@ func (h *Handler) renewClaim(w http.ResponseWriter, r *http.Request, _ *call) {
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, newClaimResponse(claim))
+	h.writeJSON(ctx, w, http.StatusOK, newClaimResponse(claim, caller.nameOf(ctx, &claim)))
 }
 
 // decodeRegisterBody decodes a register body and bounds it: an unknown
@@ -421,7 +422,7 @@ func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request, _ *call) {
 	out := claimListResponse{Claims: make([]claimResponse, 0, len(claims))}
 
 	for i := range claims {
-		out.Claims = append(out.Claims, newClaimResponse(claims[i]))
+		out.Claims = append(out.Claims, newClaimResponse(claims[i], caller.nameOf(ctx, &claims[i])))
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, out)
@@ -688,14 +689,28 @@ func (h *Handler) recordClaimDenial(
 	})
 }
 
-// newClaimResponse renders a stored claim for the wire.
-func newClaimResponse(claim workspace.Claim) claimResponse {
+// nameOf returns the principal of claim as the caller may see it. A caller with
+// a job token gets the job of the claim and never the name of a person.
+//
+// Defense in depth: the mark of the principal and the kind of the credential
+// each hide the name alone.
+func (c claimCaller) nameOf(ctx context.Context, claim *workspace.Claim) string {
+	if !c.viaJobToken {
+		ctx = holdername.WithCaller(ctx, c.principal)
+	}
+
+	return holdername.Name(ctx, claim.Principal, claim.JobID)
+}
+
+// newClaimResponse renders a stored claim for the wire, with principal as the
+// name of who registered it.
+func newClaimResponse(claim workspace.Claim, principal string) claimResponse {
 	out := claimResponse{
 		ID:          claim.ID,
 		WorkspaceID: string(claim.WorkspaceID),
 		Base:        string(claim.Base),
 		Addresses:   append([]string(nil), claim.Addresses...),
-		Principal:   claim.Principal,
+		Principal:   principal,
 		JobID:       claim.JobID,
 		Trigger:     claim.Trigger,
 		State:       string(claim.State),

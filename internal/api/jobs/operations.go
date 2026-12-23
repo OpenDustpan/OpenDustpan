@@ -126,7 +126,9 @@ var jobDeclarations = []apidesc.Declaration{
 	apidesc.Named[breakGlassBody]("JobBreakGlass"),
 	apidesc.Named[triggerResponse]("JobTrigger"),
 	apidesc.Named[deliveryResponse]("JobDelivery"),
+	apidesc.Named[cleanupResponse]("JobCleanup"),
 	apidesc.Named[closedResponse]("JobClosed"),
+	apidesc.Named[tokenLimitResponse]("JobTokenLimit"),
 }
 
 // jobSchema is the body that the routes answer with for a job.

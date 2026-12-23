@@ -2910,6 +2910,9 @@
       },
       "DecisionRecordUnit": {
         "properties": {
+          "cause": {
+            "type": "string"
+          },
           "digest": {
             "type": "string"
           },
@@ -2930,8 +2933,8 @@
           }
         },
         "required": [
+          "cause",
           "digest",
-          "facts",
           "gates",
           "result",
           "unit"
@@ -4833,6 +4836,9 @@
           "breakGlass": {
             "$ref": "#/components/schemas/JobBreakGlass"
           },
+          "cleanup": {
+            "$ref": "#/components/schemas/JobCleanup"
+          },
           "closed": {
             "$ref": "#/components/schemas/JobClosed"
           },
@@ -4925,6 +4931,9 @@
             },
             "type": "array"
           },
+          "tokenLimit": {
+            "$ref": "#/components/schemas/JobTokenLimit"
+          },
           "trigger": {
             "$ref": "#/components/schemas/JobTrigger"
           },
@@ -5013,6 +5022,29 @@
         "required": [
           "freeze",
           "reason"
+        ],
+        "type": "object"
+      },
+      "JobCleanup": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "branch",
+          "state"
         ],
         "type": "object"
       },
@@ -5654,6 +5686,27 @@
           "exitCode",
           "name",
           "runAs"
+        ],
+        "type": "object"
+      },
+      "JobTokenLimit": {
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "startupReads": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "actions",
+          "startupReads"
         ],
         "type": "object"
       },
@@ -9495,6 +9548,9 @@
           "name": {
             "type": "string"
           },
+          "network": {
+            "type": "string"
+          },
           "pool": {
             "type": "string"
           },
@@ -9522,6 +9578,7 @@
           "labels",
           "lastSeenAt",
           "name",
+          "network",
           "pool",
           "release",
           "status"
