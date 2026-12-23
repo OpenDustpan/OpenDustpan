@@ -531,6 +531,14 @@ func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record, mov
 			return
 		}
 
+		// A client can close its connection when it has the last byte. The end of
+		// its request can then come before the end of the body. The answer is whole
+		// all the same. A fault of the host, a time limit and a finding of the scan
+		// keep their reason.
+		if w.n == resp.ContentLength && moves.clientLeft() && !errors.Is(err, ErrAuthInResponse) {
+			return
+		}
+
 		switch {
 		case errors.Is(err, ErrAuthInResponse):
 			rec.Reason = ReasonAuthInResponse
