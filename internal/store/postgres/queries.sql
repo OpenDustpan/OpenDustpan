@@ -7127,6 +7127,19 @@ WHERE position_in_pair = 1
 ORDER BY unit_tool COLLATE "C", unit_id COLLATE "C"
 LIMIT sqlc.arg(max_rows);
 
+-- name: ListDueFollowsNamespaces :many
+WITH cursor_id AS (SELECT CAST(sqlc.arg(after_id) AS TEXT) AS after_id)
+SELECT n.id, n.name
+FROM namespaces AS n CROSS JOIN cursor_id
+WHERE EXISTS (
+    SELECT 1 FROM follows_deliveries AS d
+    WHERE d.namespace_id = n.id AND d.outcome = 'pending'
+      AND d.next_attempt_ms <= sqlc.arg(now_ms)
+)
+ORDER BY CASE WHEN n.id COLLATE "C" > cursor_id.after_id THEN 0 ELSE 1 END,
+         n.id COLLATE "C"
+LIMIT CAST(sqlc.arg(max_rows) AS BIGINT);
+
 -- name: ListEnabledFollowTriggers :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
     t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
