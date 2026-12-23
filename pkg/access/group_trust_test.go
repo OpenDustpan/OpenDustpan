@@ -3,6 +3,7 @@ package access_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -202,10 +203,7 @@ func TestGroupTrustNamesADisabledPrincipal(t *testing.T) {
 				f.grant(t, prn("mia"), access.RoleAccountAdministrator, identity.ServerObject())
 			}
 
-			change := storetest.ServerChange(time.Now().UTC(), principal.Ref("prn-svc-ops"))
-			if err := f.store.DisablePrincipal(t.Context(), "prn-svc-ops", change); err != nil {
-				t.Fatalf("disable: %v", err)
-			}
+			f.disableService(t, "prn-svc-ops")
 
 			err := trustService(t, f, f.svc, nil).TrustGroup(t.Context(), testEntry(), caller, group.ID)
 			if !errors.Is(err, access.ErrEscalation) {
@@ -216,6 +214,89 @@ func TestGroupTrustNamesADisabledPrincipal(t *testing.T) {
 				t.Fatalf("the refusal %q names the principal = %t, want %t", err, got, reads)
 			}
 		})
+	}
+}
+
+// disableService disables the service principal with the ID id.
+func (f *fixture) disableService(t *testing.T, id string) {
+	t.Helper()
+
+	change := storetest.ServerChange(time.Now().UTC(), principal.Ref(id))
+	if err := f.store.DisablePrincipal(t.Context(), id, change); err != nil {
+		t.Fatalf("disable %s: %v", id, err)
+	}
+}
+
+// TestGroupTrustEndsAfterADisable proves that a caller who trusted a group can
+// end the trust after a service principal that the group acts as is disabled.
+// A new trust is refused, because an enable makes the reach larger again.
+func TestGroupTrustEndsAfterADisable(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	group := f.group(t, "ops")
+	caller, _ := f.signInManager(t)
+	f.installationService(t, "prn-svc-ops", "svc-ops")
+	f.grant(t, prn("svc-ops"), access.RoleInstallationOperator, identity.ServerObject())
+	f.grant(t, group, access.RoleTokenManager, identity.PrincipalObject("prn-svc-ops"))
+	f.grant(t, prn("mia"), access.RoleTokenManager, identity.PrincipalObject("prn-svc-ops"))
+
+	svc := trustService(t, f, f.svc, nil)
+	if err := svc.TrustGroup(t.Context(), testEntry(), caller, group.ID); err != nil {
+		t.Fatalf("trust: %v", err)
+	}
+
+	f.disableService(t, "prn-svc-ops")
+
+	if err := svc.TrustGroup(t.Context(), testEntry(), caller, group.ID); !errors.Is(err, access.ErrEscalation) {
+		t.Fatalf("trust after the disable = %v, want ErrEscalation", err)
+	}
+
+	if err := svc.ClearGroupTrust(t.Context(), testEntry(), caller, group.ID); err != nil {
+		t.Fatalf("clear after the disable: %v", err)
+	}
+
+	if isTrusted(t, f, group.ID) {
+		t.Fatal("the group is trusted after the clear")
+	}
+}
+
+// TestGroupTrustRefusalNamesABoundedList proves that the refusal names at most
+// access.MaxReachReasonItems disabled principals and then counts the rest.
+func TestGroupTrustRefusalNamesABoundedList(t *testing.T) {
+	t.Parallel()
+
+	const more = 3
+
+	f := newFixture(t)
+	group := f.group(t, "ops")
+	caller := f.person(t, "mia")
+	role := f.customRole(t, identity.ActionServerManageSignIn, identity.ActionServerReadPrincipals)
+	f.grant(t, prn("mia"), role.ID, identity.ServerObject())
+
+	for i := range access.MaxReachReasonItems + more {
+		name := fmt.Sprintf("svc-%02d", i)
+		f.installationService(t, "prn-"+name, name)
+		f.grant(t, group, access.RoleTokenManager, identity.PrincipalObject("prn-"+name))
+		f.installationService(t, "prn-far-"+name, "far-"+name)
+		f.grant(t, prn(name), access.RoleTokenManager, identity.PrincipalObject("prn-far-"+name))
+		f.disableService(t, "prn-"+name)
+	}
+
+	err := trustService(t, f, f.svc, nil).TrustGroup(t.Context(), testEntry(), caller, group.ID)
+	if !errors.Is(err, access.ErrEscalation) {
+		t.Fatalf("trust = %v, want ErrEscalation", err)
+	}
+
+	_, list, found := strings.Cut(err.Error(), "disabled principals: ")
+	if n := strings.Count(list, `"prn-svc-`); !found || n != access.MaxReachReasonItems ||
+		!strings.HasSuffix(list, fmt.Sprintf(" and %d more", more)) {
+		t.Fatalf(
+			"the refusal %q names %d principals, want %d and the count of the rest",
+			err,
+			n,
+			access.MaxReachReasonItems,
+		)
 	}
 }
 

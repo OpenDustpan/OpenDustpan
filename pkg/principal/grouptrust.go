@@ -142,7 +142,8 @@ func (s *Service) TrustGroup(ctx context.Context, e audit.Entry, caller identity
 		return fmt.Errorf("trust group %q: %w", id, err)
 	}
 
-	if err := s.setGroupTrust(ctx, e, caller, id, t); err != nil {
+	w := trustWrite{trust: t, checkOf: GroupReach.GroupTrustCheck}
+	if err := s.setGroupTrust(ctx, e, caller, id, w); err != nil {
 		return fmt.Errorf("trust group %q: %w", id, err)
 	}
 
@@ -152,15 +153,23 @@ func (s *Service) TrustGroup(ctx context.Context, e audit.Entry, caller identity
 // ClearGroupTrust ends the trust of the group with the ID id, with the entry
 // e. The memberships of the group stay.
 func (s *Service) ClearGroupTrust(ctx context.Context, e audit.Entry, caller identity.Principal, id string) error {
-	if err := s.setGroupTrust(ctx, e, caller, id, GroupTrust{by: "", at: time.Time{}}); err != nil {
+	end := trustWrite{trust: GroupTrust{by: "", at: time.Time{}}, checkOf: GroupReach.GroupTrustEndCheck}
+	if err := s.setGroupTrust(ctx, e, caller, id, end); err != nil {
 		return fmt.Errorf("clear the trust of group %q: %w", id, err)
 	}
 
 	return nil
 }
 
+// trustWrite is one change of the trust of a group: the new trust, and the
+// function that returns the check of the change.
+type trustWrite struct {
+	checkOf func(r GroupReach, ctx context.Context, caller identity.Principal, groupID string) MemberCheck
+	trust   GroupTrust
+}
+
 func (s *Service) setGroupTrust(
-	ctx context.Context, e audit.Entry, caller identity.Principal, id string, t GroupTrust,
+	ctx context.Context, e audit.Entry, caller identity.Principal, id string, w trustWrite,
 ) error {
 	if s.trust.reach == nil || s.trust.fresh.IsZero() {
 		return ErrNoGroupTrust
@@ -172,7 +181,7 @@ func (s *Service) setGroupTrust(
 		return err
 	}
 
-	check := s.trust.reach.GroupTrustCheck(ctx, caller, id)
+	check := w.checkOf(s.trust.reach, ctx, caller, id)
 
-	return s.store.SetGroupTrust(ctx, id, t, change(e, s.Now(), GroupRef(id)), check)
+	return s.store.SetGroupTrust(ctx, id, w.trust, change(e, s.Now(), GroupRef(id)), check)
 }

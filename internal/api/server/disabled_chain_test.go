@@ -16,8 +16,8 @@ import (
 // TestDisabledChainRefused proves that an account administrator cannot give a
 // path through a disabled service principal: "svc-a" acts as "svc-b", which is
 // disabled and is an operator. A grant on svc-a, a member add to a group that
-// acts as svc-a, and a token of svc-a answer 403. The text of a grant and of a
-// token names svc-b, and the read of the group names it.
+// acts as svc-a, and a token of svc-a answer 403. The text of each refusal
+// names svc-b, and the read of the group names it.
 func TestDisabledChainRefused(t *testing.T) {
 	t.Parallel()
 
@@ -45,7 +45,7 @@ func TestDisabledChainRefused(t *testing.T) {
 
 	for _, tc := range []struct{ path, body, names string }{
 		{"/api/server/principals/prn-svc-a/grants", `{"subject":"principal:prn-bob","role":"token-manager"}`, "prn-svc-b"},
-		{"/api/server/groups/" + ops.ID + "/members", `{"principalID":"prn-bob"}`, ""},
+		{"/api/server/groups/" + ops.ID + "/members", `{"principalID":"prn-bob"}`, "prn-svc-b"},
 		{"/api/server/principals/prn-svc-a/tokens", `{"name":"ci"}`, "prn-svc-b"},
 		{"/api/server/principals/prn-svc-b/tokens", `{"name":"ci"}`, "prn-svc-b"},
 	} {

@@ -2107,6 +2107,18 @@ func (r *principalReachError) Unwrap() []error {
 	return []error{ErrEscalation, r.cause}
 }
 
+// RefusalText returns the text of the refusal in err that explains which
+// reach the caller does not cover, or the text of ErrEscalation when err holds
+// no such refusal. The text never holds the cause of err or a text that wraps
+// the refusal, so an API can send it.
+func RefusalText(err error) string {
+	if refusal, ok := errors.AsType[*principalReachError](err); ok {
+		return refusal.Error()
+	}
+
+	return ErrEscalation.Error()
+}
+
 // checkSubject returns principal.ErrNotFound when the subject does not
 // exist, and ErrInvalid for an unknown subject kind. It returns ErrInvalid,
 // wrapped with principal.ErrReservedSubject, for a principal record with the

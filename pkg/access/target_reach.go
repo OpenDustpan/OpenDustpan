@@ -42,6 +42,21 @@ func TargetReachOf(ctx context.Context, cfg ReachConfig, id string) (TargetReach
 // reads no grant of a member as a person. An unknown or deleted group has an
 // empty reach. A group ID that is empty or malformed is ErrInvalid.
 func GroupTargetReachOf(ctx context.Context, cfg ReachConfig, groupID string) (TargetReach, error) {
+	w := newReachWalker(cfg, "")
+	w.target = true
+
+	return w.groupTarget(ctx, cfg, groupID)
+}
+
+// groupReachNow returns what the group with the ID groupID reaches now: a
+// disabled principal gives nothing. Use it only for a change that takes a
+// reach away. A change that gives a reach needs GroupTargetReachOf.
+func groupReachNow(ctx context.Context, cfg ReachConfig, groupID string) (TargetReach, error) {
+	return newReachWalker(cfg, "").groupTarget(ctx, cfg, groupID)
+}
+
+// groupTarget runs the walk from the group with the ID groupID.
+func (w *reachWalker) groupTarget(ctx context.Context, cfg ReachConfig, groupID string) (TargetReach, error) {
 	if err := checkReachConfig(cfg); err != nil {
 		return emptyTarget(), err
 	}
@@ -49,9 +64,6 @@ func GroupTargetReachOf(ctx context.Context, cfg ReachConfig, groupID string) (T
 	if !validSubjectID(groupID) {
 		return emptyTarget(), fmt.Errorf("%w: group ID %q", ErrInvalid, groupID)
 	}
-
-	w := newReachWalker(cfg, "")
-	w.target = true
 
 	if err := w.seedGroup(ctx, groupID); err != nil {
 		return emptyTarget(), err

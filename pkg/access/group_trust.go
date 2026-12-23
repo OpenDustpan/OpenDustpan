@@ -9,6 +9,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
+// readGroupTarget reads the reach of a group that a trust change compares with
+// the reach of the caller.
+type readGroupTarget func(ctx context.Context, cfg ReachConfig, groupID string) (TargetReach, error)
+
 // GroupTrustCheck implements principal.GroupReach. A trusted group takes
 // members from the identity provider, so the caller gives the identity
 // provider the right to hand out the whole reach of the group: the grants of
@@ -19,6 +23,22 @@ import (
 // transaction, so a grant that commits first counts.
 func (s *Service) GroupTrustCheck(
 	ctx context.Context, caller identity.Principal, groupID string,
+) principal.MemberCheck {
+	return s.trustCheckOf(ctx, caller, groupID, GroupTargetReachOf)
+}
+
+// GroupTrustEndCheck implements principal.GroupReach. The end of a trust gives
+// nothing that an enable of a principal can make larger. So the caller must
+// cover what the group reaches now, and a disabled principal does not stop a
+// cleanup.
+func (s *Service) GroupTrustEndCheck(
+	ctx context.Context, caller identity.Principal, groupID string,
+) principal.MemberCheck {
+	return s.trustCheckOf(ctx, caller, groupID, groupReachNow)
+}
+
+func (s *Service) trustCheckOf(
+	ctx context.Context, caller identity.Principal, groupID string, read readGroupTarget,
 ) principal.MemberCheck {
 	if !caller.Admin {
 		w := *s
@@ -45,14 +65,16 @@ func (s *Service) GroupTrustCheck(
 			return err
 		}
 
-		return w.coverGroup(ctx, caller, groupID)
+		return w.coverGroup(ctx, caller, groupID, read)
 	}
 }
 
 // coverGroup refuses when the reach of caller does not cover the reach of the
-// group groupID. It fails closed: a missing port, a caller with no principal
+// group groupID that read returns. It fails closed: a missing port, a caller with no principal
 // record and a failed read refuse.
-func (s *Service) coverGroup(ctx context.Context, caller identity.Principal, groupID string) error {
+func (s *Service) coverGroup(
+	ctx context.Context, caller identity.Principal, groupID string, read readGroupTarget,
+) error {
 	if err := s.reachReady(); err != nil {
 		return groupReachRefusal(groupID, nil, err)
 	}
@@ -67,7 +89,7 @@ func (s *Service) coverGroup(ctx context.Context, caller identity.Principal, gro
 		return groupReachRefusal(groupID, nil, fmt.Errorf("read the reach of the caller: %w", err))
 	}
 
-	target, err := GroupTargetReachOf(ctx, s.reach, groupID)
+	target, err := read(ctx, s.reach, groupID)
 	if err != nil {
 		return groupReachRefusal(groupID, nil, fmt.Errorf("read the reach of the group: %w", err))
 	}

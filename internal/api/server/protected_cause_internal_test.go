@@ -40,6 +40,20 @@ func (causeAuthorizer) ListObjects(context.Context, identity.Principal, identity
 	return identity.Scope{}, errCauseNotUsed
 }
 
+// failingSecretRead allows what its causeAuthorizer allows, and fails the read
+// of the disabled principal prn-secret.
+type failingSecretRead struct{ causeAuthorizer }
+
+func (a failingSecretRead) Authorize(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if obj == identity.PrincipalObject("prn-secret") {
+		return errCauseStore
+	}
+
+	return a.causeAuthorizer.Authorize(ctx, p, action, obj)
+}
+
 // causeCase is one case of TestReadableProtectionHidesACauseTheCallerMayNotRead.
 type causeCase struct {
 	name      string
@@ -97,6 +111,11 @@ func TestReadableProtectionHidesACauseTheCallerMayNotRead(t *testing.T) {
 		},
 		{"no authorizer", nil, serverCause(), false, false},
 		{"the check fails", causeAuthorizer{nil, errCauseStore}, serverCause(), false, true},
+		{
+			"the check of a disabled principal fails",
+			failingSecretRead{causeAuthorizer{map[string]bool{readAccess: true}, nil}},
+			serverCause(), false, true,
+		},
 		{
 			"an object of an unknown kind",
 			causeAuthorizer{map[string]bool{readAccess: true}, nil},
