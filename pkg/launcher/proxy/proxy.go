@@ -74,7 +74,14 @@ type Limits struct {
 	// ResponseHeaderTimeout is the time a host has to answer a request.
 	ResponseHeaderTimeout time.Duration
 	// IdleTimeout ends a connection, on any side, that moves no byte for this
-	// time.
+	// time. A request that moves no byte of its bodies ends a little earlier, after
+	// 15/16 of this time, so that its record has the reason timeout. The headers of
+	// an answer also count as progress. A client must take each part of an answer, of
+	// 32 KiB at most, in this time: with the default, about 270 bytes each second.
+	// With a credential, the scan of an answer holds back its last bytes, up to the
+	// size of the longest form of the credential (at most a few times its length). A
+	// live stream whose parts are smaller than that can reach the client too late, and
+	// the limit then ends it.
 	IdleTimeout time.Duration
 	// MaxHeaderBytes is the largest request line plus headers.
 	MaxHeaderBytes int
@@ -396,7 +403,8 @@ func (p *Proxy) newServer(h http.Handler) *http.Server {
 	}
 }
 
-// run runs an http.Server for h on l.
+// run runs an http.Server for h on l. Each connection of a client has the idle
+// limit, so a client that does not read cannot hold a request.
 func (p *Proxy) run(l net.Listener, h http.Handler) error {
 	srv := p.newServer(h)
 
@@ -411,7 +419,8 @@ func (p *Proxy) run(l net.Listener, h http.Handler) error {
 	p.servers = append(p.servers, srv)
 	p.mu.Unlock()
 
-	if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	err := srv.Serve(idleListener{Listener: l, idle: p.cfg.Limits.IdleTimeout})
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("%w: %w", ErrServe, err)
 	}
 

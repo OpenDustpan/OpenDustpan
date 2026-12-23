@@ -212,6 +212,38 @@ func renewCall(t *testing.T, tr *httpTransport) error {
 	return err
 }
 
+// downloadCall downloads into sink through tr, and returns the error of the call.
+func downloadCall(t *testing.T, tr *httpTransport, sink io.Writer) error {
+	t.Helper()
+
+	_, err := tr.Stream(t.Context(), &session.StreamRequest{
+		Request: session.Request{Method: http.MethodGet, Path: "/plan", Header: nil, Body: nil},
+		Body:    nil, Size: 0, Sink: sink, SinkMax: 1 << 20,
+	})
+	if err == nil {
+		t.Fatal("Stream = nil error, want a failure")
+	}
+
+	return err
+}
+
+// fullDisk is a sink that fails.
+type fullDisk struct{}
+
+// Write implements io.Writer.
+func (fullDisk) Write([]byte) (int, error) { return 0, syscall.ENOSPC }
+
+// TestDownloadNamesAnErrorOfTheSink checks that a failure on this machine keeps
+// its text: it is not the failure of the server.
+func TestDownloadNamesAnErrorOfTheSink(t *testing.T) {
+	t.Parallel()
+
+	err := downloadCall(t, rawServer(t, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nplan"), fullDisk{})
+	if !errors.Is(err, syscall.ENOSPC) || err.Error() != "read the answer: "+syscall.ENOSPC.Error() {
+		t.Errorf("err = %v, want the error of the sink", err)
+	}
+}
+
 // TestProxyStatusText checks a real proxy that sends the credential back in
 // its status text: the error keeps the number only. The text of the proxy
 // cannot make the launcher advise TLS 1.2.
@@ -796,15 +828,18 @@ func TestMalformedAnswer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			err := renewCall(t, rawServer(t, tc.answer))
-			checkQuiet(t, err)
+			tr := rawServer(t, tc.answer)
 
-			if err.Error() != tc.want {
-				t.Errorf("err = %v, want %q", err, tc.want)
-			}
+			for _, err := range []error{renewCall(t, tr), downloadCall(t, tr, io.Discard)} {
+				checkQuiet(t, err)
 
-			if errors.Is(err, tlspolicy.ErrVersionRefused) {
-				t.Error("the text of the answer gave the advice for TLS 1.2")
+				if err.Error() != tc.want {
+					t.Errorf("err = %v, want %q", err, tc.want)
+				}
+
+				if errors.Is(err, tlspolicy.ErrVersionRefused) {
+					t.Error("the text of the answer gave the advice for TLS 1.2")
+				}
 			}
 		})
 	}

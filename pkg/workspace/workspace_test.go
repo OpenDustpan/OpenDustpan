@@ -3895,6 +3895,7 @@ func TestRejectedFinalizeDeletesBlob(t *testing.T) {
 		workspace.ErrUploadDenied,
 		workspace.ErrNotLocked,
 		workspace.ErrLockedByOther,
+		workspace.ErrLocked,
 		workspace.ErrLineageMismatch,
 		workspace.ErrStaleSerial,
 		workspace.ErrNotFound,
