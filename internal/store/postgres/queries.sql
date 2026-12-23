@@ -6968,6 +6968,29 @@ WHERE n.name = sqlc.arg(namespace) AND t.id = sqlc.arg(id);
 SELECT key, value FROM settings
 WHERE scope_id = sqlc.arg(scope_id) AND (key = sqlc.arg(unit_key) OR key = sqlc.arg(source_key));
 
+-- name: ClaimFollowsDelivery :execrows
+-- Run after LockDueFollowsDelivery and claim validation in the fenced transaction.
+-- Defense in depth: repeat the snapshot and due checks at the write, even
+-- under the lock. The caller must see exactly one changed row.
+UPDATE follows_deliveries
+SET claim_id = sqlc.arg(claim_id), attempt_count = attempt_count + 1,
+    next_attempt_ms = sqlc.arg(next_attempt_ms)
+WHERE namespace_id = sqlc.arg(namespace_id)
+  AND trigger_id = sqlc.arg(trigger_id)
+  AND version_id = sqlc.arg(version_id)
+  AND outcome = 'pending'
+  AND source_unit_id = sqlc.arg(source_unit_id)
+  AND target_unit_id = sqlc.arg(target_unit_id)
+  AND run_as_id = sqlc.arg(run_as_id)
+  AND published_at_ms = sqlc.arg(published_at_ms)
+  AND attempt_count = sqlc.arg(attempt_count)
+  AND claim_id = sqlc.arg(old_claim_id)
+  AND next_attempt_ms = sqlc.arg(old_next_attempt_ms)
+  AND next_attempt_ms <= sqlc.arg(now_ms)
+  AND sqlc.arg(claim_id) <> ''
+  AND sqlc.arg(claim_id) <> claim_id
+  AND sqlc.arg(next_attempt_ms) > sqlc.arg(now_ms);
+
 -- name: CountTriggersOfUnit :one
 -- Disabled rows still occupy a slot. Count before adding a new ID.
 SELECT count(*) FROM triggers AS t
