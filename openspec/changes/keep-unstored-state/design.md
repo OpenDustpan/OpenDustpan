@@ -57,7 +57,8 @@ properties of it, and task 2.3 adds each one that is missing then:
 - The audited force-unlock ends it, together with a lock that is left. It also works when
   no lock is left. Today, a force-unlock of a free workspace fails.
 - A restore keeps it. The restore releases each workspace lock because a client picks
-  the lock ID. That reason does not apply to a record that the server makes.
+  the lock ID. That reason does not apply to a record that the server makes. A backup that
+  ran during an apply then restores a held workspace, and the restore guide says so.
 
 A result in time ends the hold only when the finish names no file and no loss, and when the
 server did not refuse the last state write of the job. Else the hold stays, with the reason
@@ -74,28 +75,38 @@ A person does two things, in this order. Each is one action with its own rights.
    next version. The hold stays, so no automatic apply starts from the older state.
 2. **Release the workspace.** This is the force-unlock of today, on the same routes, with the
    same rights, fence and audit entry. After an apply claim, it is the release of ADR 368
-   decision 4. This change adds nothing to it.
+   decision 4, with `unit:manage` and a reason. The change that builds the apply claims of
+   runner jobs gives its route. The job page then shows that command.
 
 A person who does not want the file does only step 2. The file stays readable after both.
 
-`store` needs `unit:write` and `unit:write-forced`. The second one is necessary because it
-writes to a workspace that a job holds. The write has the checks of a state upload:
+`store` works only in one state: the job ended, its hold stands, and the job had no apply claim.
+In this state, only the job wrote to the workspace after the recorded start of the step. So the
+current version is the base of the file, and no check of the base is necessary to find it. The
+server still checks it (see "Layers").
+
+`store` needs `unit:write` and `unit:write-forced`. The second one is necessary because the
+person writes to a workspace that a job holds, with no lock of their own. The hold takes the
+place of that lock: while it stands, no other caller gets the lock. The write passes the
+`state.write` gate with the source `unstored-state`, and a manual lock refuses it, as for each
+other state write. The other checks:
 
 | Case | Rule |
 | --- | --- |
 | The file has the lineage of the current version | The server sets the serial to 1 more than the current serial. |
 | There is no current version | The file becomes the first version, as it is. |
-| The release came first, and its fence is the current version | The server sets the lineage of the fence and the next serial. The fence has the content of the base. |
-| The current version is another one than the base, for example after a disjoint apply | `409`. The person downloads the file and compares it by hand. |
+| The file has another lineage | `409`. A person compares it by hand. |
+| The content is the content of the current version, because only the answer to the last upload was lost | The server writes no version, and marks the file as stored in the current version. |
 | The file is client-encrypted | The server cannot change it. It stores the bytes as they are, only with the same lineage and a higher serial, or as the first version. |
-| The person stored it before | `409`. |
+| The job had an apply claim | `409`. The file is a whole state, and the state can have changes of other jobs since the plan. A store would remove them. |
+| The job did not end, the hold ended, or the person stored it before | `409`. |
 
-`store` never writes a new lineage, so the next upload of a live apply claim still passes the
-lineage check. The merge of a kept file with the changes of another job is not part of this
+After the release, `store` answers `409`: another run can hold the lock then, and a new serial
+would make its upload fail. The person can still read the file and push it with OpenTofu.
+
+For a job with an apply claim, the person reads the file, imports the new resources by hand and
+then ends the hold (ADR 368 decision 4). A merge of the kept file by instance is not part of this
 change.
-
-The base is the current version at the recorded start of the step. It moves at each state
-write of the job. The server records it with the start and with the write.
 
 The job page, the workspace page, the alert and `opendustpan job unstored-state show` name the
 two steps with the exact commands. OpenTofu shows none of this: it drops the text of a refusal
@@ -106,6 +117,9 @@ Read it:   opendustpan job unstored-state read <namespace> <job>
 Store it:  opendustpan job unstored-state store <namespace> <job>
 Release:   opendustpan workspace force-unlock <namespace>/<workspace>
 ```
+
+When a file waits that nobody stored, the last command of OpenDustpan says so and asks for
+`--without-unstored-state`. `tofu force-unlock` cannot ask, so it releases the workspace.
 
 These commands are new and use only the REST API. A test runs each command of the text.
 
@@ -151,7 +165,8 @@ Each layer refuses alone.
 | A read with a job token | the route table; the service |
 | A read or a store without the right | the route table; the service |
 | A store on the job of another workspace or namespace | the job lookup in the namespace; the condition of the SQL statement |
-| A `store` over a newer version | the service; the condition of the SQL statement |
+| A `store` with a job token | the route table; the service |
+| A `store` over a newer version, after the hold ended, or for a job with an apply claim | the service; the condition of the SQL statement |
 | A name or a text of the step in a log | the file name is a constant; the reasons are constants |
 
 ## Contract
@@ -183,9 +198,10 @@ The base is `/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}`.
 | `POST …/unstored-state/store` | `unit:write` and `unit:write-forced` | none | 200 with the job |
 
 Neither route has paging or an ETag. Error codes: 404 `job.not-found` of today, and the new
-codes 404 `unstored-state.none`, 409 `unstored-state.stored`, 409
-`unstored-state.base-changed` and 409 `unstored-state.not-next`. The last one is for the lineage
-or the serial of a client-encrypted file.
+codes 404 `unstored-state.none`, 409 `unstored-state.stored`, 409 `unstored-state.not-held` (the
+job runs, or the hold ended), 409 `unstored-state.claimed` (the job had an apply claim) and 409
+`unstored-state.not-next` (the lineage, the serial or the base does not fit). A gate and a manual
+lock answer as for a state write.
 
 The job document gets the field `unstoredState`, absent when there is none: `step`,
 `result`, `reason`, `size`, `sha256`, `limit` (bytes, only for `too-large`), `receivedAt` (RFC
@@ -212,8 +228,8 @@ In the store of `pkg/workspace`:
 ```go
 // StoreUnstoredState writes the kept file as the next version and marks the
 // record as stored, in one transaction with the fence. It returns ErrNotFound,
-// ErrUnstoredStored, ErrUnstoredBaseChanged, ErrUnstoredNotNext or
-// namespace.ErrFenced.
+// ErrUnstoredStored, ErrUnstoredNotHeld, ErrUnstoredClaimed, ErrUnstoredNotNext
+// or namespace.ErrFenced.
 StoreUnstoredState(ctx context.Context, f namespace.Fence, s StoreUnstored) (Workspace, error)
 ```
 
@@ -232,8 +248,8 @@ foreign key to the job.
 | `received_at_ms` | `bigint NOT NULL` | `INTEGER NOT NULL` | never |
 | `stored_version_id`, `stored_by` | `text NOT NULL` | `TEXT NOT NULL` | nobody stored it |
 
-The row of the apply phase gets `base_state_version_id`, `text NOT NULL`, empty for a workspace
-with no state. The recorded start sets it, and each state write of the job moves it.
+The record of the hold keeps `base_state_version_id`, `text NOT NULL`, empty for a workspace with
+no state. The recorded start sets it, and each state write of the job moves it.
 
 ### CLI
 

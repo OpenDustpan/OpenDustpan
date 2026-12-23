@@ -36,7 +36,7 @@ The user path:
 | --- | --- | --- |
 | The file is above the limit of a state upload. | `the state of the apply is lost: the file has <size> bytes, SHA-256 <hash>, and the limit is <limit>` | Examine the infrastructure, then import the resources. |
 | The upload of the file failed. | `the state of the apply is lost: the server did not accept the file` | The same. |
-| The state changed after the job. | `409`: the current version is not the last one that the job read or wrote | Download the file and compare it by hand. |
+| The job had an apply claim, or the workspace was released first. | `409` with the reason | Download the file and compare it by hand. |
 
 ## What Changes
 
@@ -92,6 +92,13 @@ on main.
 - ADR 26 decision 3 (accepted): a new version "needs a higher serial than the
   current state". It agrees: the server sets the serial. For a client-encrypted
   file, the server cannot, and the check applies to the serial of the file.
+  The same decision "needs the lock of the caller". **This change adds a case (lead):** the
+  person has no lock, and the hold takes its place. The store needs `unit:write-forced` for it.
+- ADR 335 decision 3 (owner) and ADR 224 decision 16: a write without the lock goes through the
+  gate `state.write`. It agrees: the store goes through that gate, with its own source.
+- ADR 302 decision 2 (owner): "The server merges each upload one resource instance at a time".
+  It agrees: a kept file is a whole state, so the server refuses the store for a job
+  with an apply claim.
 - ADR 239 decision 4 (accepted): the release of a client-encrypted state "needs
   `unit:write-forced` and the effective forced-write switch". It agrees: the release does
   not change. The guide says that an administrator turns the switch on first.
@@ -123,8 +130,7 @@ Conflicts with an owner-tagged ADR: ADR 439 decision 1, ADR 368 decision 4 and A
    decision 16.2."
 2. ADR 368 decision 4 says that a refresh job ends the hold of an ended apply claim. A
    refresh does not find the new resources that only the kept file names. Proposed
-   sentence: "While the server has a kept state of the job that nobody stored, a refresh
-   job does not end the hold."
+   sentence: "When the last state of the job was not stored, only a person ends the hold."
 3. ADR 133 decision 11, as ADR 439 changes it, accepts one signed finish after the
    lease. Proposed sentence: "In the same window, the server also accepts the state
    file that the step could not store. It is not a state write."

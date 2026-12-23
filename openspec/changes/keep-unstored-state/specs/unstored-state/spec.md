@@ -80,7 +80,8 @@ overlaps that claim. The job SHALL keep its recorded result. The server SHALL se
 
 ### Requirement: Release the workspace
 The audited force-unlock SHALL end the hold, together with a lock of OpenTofu that is left. It
-SHALL work when no lock is left. Its rights, its fence and its audit entry do not change. The
+SHALL work when no lock is left. After an apply claim, the release of that claim SHALL end the hold.
+Its rights, its fence and its audit entry do not change. The
 kept file SHALL stay readable after it.
 
 #### Scenario: Release with the HTTP backend
@@ -97,17 +98,26 @@ kept file SHALL stay readable after it.
 
 ### Requirement: Store the kept file
 A person with `unit:write` and `unit:write-forced` SHALL be able to store the kept file as the
-next version, one time. The hold SHALL stay. The server SHALL refuse a file whose base is not the
-current version, or the fence of the release of this hold. The audit entry SHALL name the job, the
-version, the size and the SHA-256.
+next version, one time, after the job ended and while its hold stands. The hold SHALL stay. The
+server SHALL refuse the store for a job that had an apply claim. The store SHALL pass the gate and
+the manual lock of a state write. The audit entry SHALL name the job, the version, the size and the
+SHA-256.
 
 #### Scenario: Store, then release
 - **WHEN** a person stores the file and then runs the force-unlock
 - **THEN** the current version has the resources of the file, and the next plan reads it
 
-#### Scenario: Release, then store
-- **WHEN** a person stores the file after the force-unlock, and the fence is the current version
-- **THEN** the next version has the resources of the file and the lineage of the fence
+#### Scenario: Store after the release
+- **WHEN** a person stores the file after the force-unlock
+- **THEN** the server answers 409 and changes nothing, and the file stays readable
+
+#### Scenario: Store before the end of the job
+- **WHEN** a person stores the file while the job runs
+- **THEN** the server answers 409 and changes nothing
+
+#### Scenario: Lost answer
+- **WHEN** the server has the last upload, only its answer was lost, and a person stores the file
+- **THEN** the server writes no second version, and the file counts as stored
 
 #### Scenario: Hold after a store
 - **WHEN** a person stored the file and nobody released the workspace
@@ -121,13 +131,13 @@ version, the size and the SHA-256.
 - **WHEN** the workspace has no state version and a person stores the file
 - **THEN** the file is the first version
 
-#### Scenario: Newer version
-- **WHEN** another job wrote a version after the base
-- **THEN** the server answers 409 and changes nothing
+#### Scenario: Gate or manual lock
+- **WHEN** a gate of the state write refuses the store, or the workspace has a manual lock
+- **THEN** the server changes nothing and writes a denied audit entry
 
-#### Scenario: Live apply claim
-- **WHEN** a person stores the file while a disjoint apply claim is live
-- **THEN** the lineage does not change, and the next upload of that claim passes the lineage check
+#### Scenario: Job with an apply claim
+- **WHEN** a person stores the file of a job that had an apply claim
+- **THEN** the server answers 409, and the changes of the other jobs stay
 
 ### Requirement: Store a client-encrypted file
 The server SHALL store a client-encrypted file as it is, only as the first version, or with the
