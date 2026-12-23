@@ -41,6 +41,11 @@ func unclearURLs() map[string]string {
 		"a name in brackets":                   "postgres://[" + urlCanary + "]/app",
 		"an @ in the query with no path":       "postgres://db.example?user=me@" + urlCanary,
 		"no scheme":                            urlCanary,
+		"a quote in the host":                  "postgres://db\"" + urlCanary + "/app",
+		"a ! in the host":                      "postgres://" + urlCanary + "!/app",
+		"a * in the host":                      "postgres://" + urlCanary + "*:5432/app",
+		"an encoded = in the host":             "postgres://app@db.example%26password%3D" + urlCanary + "/app",
+		"an encoded ? in the host":             "postgres://app@db.example%3Fpassword" + urlCanary + "/app",
 	}
 }
 
@@ -68,6 +73,80 @@ func TestCheckURLRefusesAnUnclearURL(t *testing.T) {
 	}
 }
 
+// TestCheckURLNamesTheMissingMark sends URLs with a setting before the ?. The
+// driver and net/url agree on each one, and a connection error would show the
+// password as a part of the host or of the name of the database.
+func TestCheckURLNamesTheMissingMark(t *testing.T) {
+	t.Parallel()
+
+	for name, raw := range map[string]string{
+		"& after the host":           "postgres://app@db.example&password=" + urlCanary + "/app?sslmode=disable",
+		"; after the host":           "postgres://app@db.example;password=" + urlCanary + "/app?sslmode=disable",
+		"& after the port":           "postgres://app@db.example:5432&password=" + urlCanary + "/app",
+		"no path":                    "postgres://app@db.example&password=" + urlCanary,
+		"a setting as the host":      "postgres://host=db.example&password=" + urlCanary + "/app",
+		"settings as a list":         "postgres://user=app,password=" + urlCanary + ",host=db.example/app",
+		"& in the place of ?":        "postgres://app@db.example/app&password=" + urlCanary,
+		"& before the ?":             "postgres://app@db.example/app&password=" + urlCanary + "?sslmode=disable",
+		"; before the ?":             "postgres://app@db.example/app;password=" + urlCanary,
+		"no mark":                    "postgres://app@db.example/app/password=" + urlCanary,
+		"an encoded ? in the path":   "postgres://app@db.example/app%3Fpassword=" + urlCanary,
+		"an encoded ? after a &":     "postgres://app@db.example/app%3Fsslmode&password=" + urlCanary,
+		"an IPv6 host and a setting": "postgres://app@[::1]&password=" + urlCanary + "/app",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, parseErr := pgtransport.ParseConfig(raw)
+
+			for _, err := range []error{pgtransport.CheckURL(raw), parseErr} {
+				if !errors.Is(err, pgtransport.ErrSettingPlace) || strings.Contains(err.Error(), urlCanary) ||
+					!strings.Contains(err.Error(), "write ? before the first setting") {
+					t.Errorf("err = %v, want ErrSettingPlace with the fix and no part of the URL", err)
+				}
+			}
+		})
+	}
+}
+
+// TestParseConfigHidesARowOfTheDriver sends the URLs that an earlier, stricter
+// check refused and that CheckURL leaves to the driver. The driver refuses each
+// one, and the error shows no part of it.
+func TestParseConfigHidesARowOfTheDriver(t *testing.T) {
+	t.Parallel()
+
+	for name, raw := range map[string]string{
+		"a port of zero":            "postgres://db.example:0/app?application_name=" + urlCanary,
+		"a port that is too large":  "postgres://db.example:65536/app?application_name=" + urlCanary,
+		"a second ? in the value":   "postgres://app@db.example/app?sslmode=disable?password=" + urlCanary,
+		"a query item with no text": "postgres://db.example/app?password&application_name=" + urlCanary,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := pgtransport.ParseConfig(raw)
+			if !errors.Is(err, pgtransport.ErrDriver) || strings.Contains(err.Error(), urlCanary) {
+				t.Errorf("err = %v, want ErrDriver and no part of the URL", err)
+			}
+		})
+	}
+}
+
+// TestCheckURLKeepsAnEncodedName proves that an encoded name of a database
+// passes: a person who writes the encoding means the character.
+func TestCheckURLKeepsAnEncodedName(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := pgtransport.ParseConfig("postgres://app@db.example/a%26b%3Bc%3Dd%3Fe%40f")
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+
+	if got := cfg.ConnConfig.Database; got != "a&b;c=d?e@f" {
+		t.Errorf("database = %q, want a&b;c=d?e@f", got)
+	}
+}
+
 // TestCheckURLNamesTheQuery proves that a query that does not parse gets the
 // reason of the query, with the correction, and no part of the URL.
 func TestCheckURLNamesTheQuery(t *testing.T) {
@@ -76,6 +155,11 @@ func TestCheckURLNamesTheQuery(t *testing.T) {
 	for _, raw := range []string{
 		"postgres://db.example/app?application_name=a;b=" + urlCanary,
 		"postgres://db.example/app?application_name=%zz" + urlCanary,
+		"postgres://app@db.example/app??password=" + urlCanary,
+		"postgres://app@db.example/app?x?password=" + urlCanary,
+		"postgres://app@db.example?/app?password=" + urlCanary,
+		"postgres://db.example/app?" + urlCanary,
+		"postgres://db.example/app?=" + urlCanary,
 		"postgres://db.example/app?application_name=a#" + urlCanary,
 		"postgres://db.example/app?application_name=" + urlCanary + " ",
 		"postgres://db.example/app?application_name=" + urlCanary + "\n",

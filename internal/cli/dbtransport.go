@@ -47,8 +47,14 @@ const (
 
 	// ErrDatabaseQuery is a URL whose query is not clear.
 	ErrDatabaseQuery = ReasonError(
-		"a setting after the ? of the URL is not clear: remove a space at the end, " +
-			"and write # as %23, ; as %3B, % as %25 and a space as %20",
+		"a setting after the ? of the URL is not clear: write ?<name>=<value>&<name>=<value>, " +
+			"remove a space at the end, and write # as %23, ; as %3B, % as %25 and a space as %20",
+	)
+
+	// ErrDatabaseSettingPlace is a URL with a setting before the ?.
+	ErrDatabaseSettingPlace = ReasonError(
+		"the URL has a &, a ; or a = in the host or in the name of the database: write ? before the first " +
+			"setting. In the name of the database, write & as %26, ; as %3B and = as %3D",
 	)
 
 	errDatabaseDriver = ReasonError(
@@ -83,15 +89,17 @@ func CheckDatabaseURL(value string) error {
 	}
 
 	err := pgtransport.CheckURL(value)
-	if errors.Is(err, pgtransport.ErrQuery) {
-		return ByFlag(databaseFlag).Refuse(SourceDefault, ErrDatabaseQuery, err)
-	}
 
-	if err != nil {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, pgtransport.ErrQuery):
+		return ByFlag(databaseFlag).Refuse(SourceDefault, ErrDatabaseQuery, err)
+	case errors.Is(err, pgtransport.ErrSettingPlace):
+		return ByFlag(databaseFlag).Refuse(SourceDefault, ErrDatabaseSettingPlace, err)
+	default:
 		return ByFlag(databaseFlag).Refuse(SourceDefault, ErrDatabaseUnclear, err)
 	}
-
-	return nil
 }
 
 // DatabaseTransport parses a PostgreSQL --database URL and applies the rule

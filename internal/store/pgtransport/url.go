@@ -23,8 +23,16 @@ var ErrUnclear = errors.New(
 // and a # as a part of a value, and net/url does not, so the checks of the
 // server would not see each setting that the driver uses.
 var ErrQuery = errors.New(
-	"a setting after the ? of the database URL is not clear: remove a space at the end, " +
-		"and write # as %23, ; as %3B, % as %25 and a space as %20",
+	"a setting after the ? of the database URL is not clear: write ?<name>=<value>&<name>=<value>, " +
+		"remove a space at the end, and write # as %23, ; as %3B, % as %25 and a space as %20",
+)
+
+// ErrSettingPlace reports a database URL with a setting before the ?. The driver
+// and net/url then read the setting as a part of the host or of the name of the
+// database, which a connection error, a warning and a check show.
+var ErrSettingPlace = errors.New(
+	"the database URL has a &, a ; or a = in the host or in the name of the database: write ? before the first " +
+		"setting. In the name of the database, write & as %26, ; as %3B and = as %3D",
 )
 
 // ErrDriver reports a database URL that the driver does not accept.
@@ -84,7 +92,13 @@ func ParseConfig(raw string) (*pgxpool.Config, error) {
 //   - The path has no @. Both read such a URL in the same way, but the common
 //     cause is a / in the password: the rest of the password then becomes the
 //     name of the database, which errors show.
+//   - The hosts and the path have no &, ; or =. Both read such a URL in the same
+//     way, but the common cause is a missing ?: a setting such as the password
+//     then becomes a part of the host or of the name of the database.
+//   - A host has no other character that no host name can have, for example !.
 //   - net/url parses the login, each host with its port, the path and the query.
+//   - The name of each setting in the query is a name of PostgreSQL. A second ? or
+//     a ? in the wrong place makes another name.
 func CheckURL(raw string) error {
 	_, rest, ok := strings.Cut(raw, "://")
 	front, query, _ := strings.Cut(rest, "?")
@@ -96,15 +110,48 @@ func CheckURL(raw string) error {
 	authority, path, hasPath := strings.Cut(front, "/")
 
 	if strings.Count(authority, "@") > 1 || strings.Contains(path, "@") ||
-		!hasPath && loginInQuery(authority, query) || !hostsParse(authority, path) {
+		!hasPath && loginInQuery(authority, query) {
 		return ErrUnclear
 	}
 
-	if _, err := url.ParseQuery(query); err != nil || strings.ContainsFunc(query, unclearRune) {
+	hosts := authority[strings.Index(authority, "@")+1:]
+
+	// This check comes before the parse of the hosts, because its reason names
+	// the mistake: net/url can refuse the same text as a wrong port.
+	if strings.ContainsAny(hosts+path, "&;=") {
+		return ErrSettingPlace
+	}
+
+	if strings.ContainsFunc(hosts, func(r rune) bool { return !hostRune(r) }) || !hostsParse(authority, path) {
+		return ErrUnclear
+	}
+
+	settings, err := url.ParseQuery(query)
+	if err != nil || strings.ContainsFunc(query, unclearRune) {
 		return ErrQuery
 	}
 
+	for name := range settings {
+		if name == "" || strings.ContainsFunc(name, func(r rune) bool { return !settingRune(r) }) {
+			return ErrQuery
+		}
+	}
+
 	return nil
+}
+
+// hostRune reports whether r can stand in the list of the hosts and their ports:
+// in a name, also one with letters outside ASCII, in an IP address, in brackets,
+// or in an encoded zone. net/url accepts more, for example ! and *, which are
+// more likely a part of a password.
+func hostRune(r rune) bool {
+	return settingRune(r) && r != '$' || r > '~' || strings.ContainsRune("-~:[]%,", r)
+}
+
+// settingRune reports whether r can stand in the name of a setting of
+// PostgreSQL.
+func settingRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '.' || r == '$'
 }
 
 // unclearRune reports a character that net/url and the driver read in different
