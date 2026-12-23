@@ -524,8 +524,9 @@ func TestOpenExpressionTimeLimit(t *testing.T) {
 		t.Fatalf("open error = %v, want only ErrUnfinished", err)
 	}
 
-	if text := err.Error(); !strings.Contains(text, `"root"`) || strings.Contains(text, "s3cr3t") {
-		t.Errorf("open error = %q, want the name of the profile and no value", text)
+	if text := err.Error(); !strings.Contains(text, `path "copy" of profile "root"`) ||
+		strings.Contains(text, "s3cr3t") {
+		t.Errorf("open error = %q, want the path, the profile and no value", text)
 	}
 }
 
