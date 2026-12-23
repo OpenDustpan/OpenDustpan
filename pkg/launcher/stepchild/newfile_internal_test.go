@@ -39,6 +39,13 @@ func TestCheckNewFile(t *testing.T) {
 			t.Errorf("%s: checkNewFile = %v, want %v", filepath.Base(path), got, want)
 		}
 
+		other := in
+		other.Sys.Euid = func() int { return os.Geteuid() + 1 }
+
+		if got := checkNewFile(f, &other); !errors.Is(got, ErrFile) {
+			t.Errorf("%s of another user: checkNewFile = %v, want ErrFile", filepath.Base(path), got)
+		}
+
 		if err = f.Close(); err != nil {
 			t.Errorf("close: %v", err)
 		}
