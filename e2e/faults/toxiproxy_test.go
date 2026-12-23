@@ -162,7 +162,7 @@ func startToxiproxy(t *testing.T, bin string) string {
 	client := toxiproxyClient(time.Second)
 
 	cmd, out := listentest.Start(t.Context(), t, toxiproxyStartLimit,
-		func(string) bool { return toxiproxyAnswers(t, client, api) },
+		func(string) bool { return toxiproxyAnswers(t.Context(), client, api) },
 		func() (*exec.Cmd, *listentest.Output, error) {
 			addr := listentest.FreeAddr(t.Context(), t)
 			api = "http://" + addr
@@ -172,7 +172,7 @@ func startToxiproxy(t *testing.T, bin string) string {
 
 	t.Cleanup(func() { listentest.Reap(t, cmd) })
 
-	if !toxiproxyAnswers(t, client, api) {
+	if !toxiproxyAnswers(t.Context(), client, api) {
 		t.Fatalf("toxiproxy at %s did not answer GET /version\n%s", api, out.String())
 	}
 
@@ -203,6 +203,22 @@ func spawnToxiproxy(t *testing.T, bin, addr string) (*exec.Cmd, *listentest.Outp
 	return cmd, out, nil
 }
 
+// toxiproxyAnswers reports whether the child process answers GET /version with
+// 200 now.
+func toxiproxyAnswers(ctx context.Context, client *http.Client, api string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, api+"/version", http.NoBody)
+	if err != nil {
+		return false
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+
+	return resp.Body.Close() == nil && resp.StatusCode == http.StatusOK
+}
+
 // toxiproxyClient returns a client for the Toxiproxy HTTP API that keeps
 // no idle connection. A Toxiproxy server in a container runs after the
 // tests end, so an idle connection to it would stay open after the tests.
@@ -219,8 +235,21 @@ func waitForToxiproxy(t *testing.T, api string) {
 	client := toxiproxyClient(time.Second)
 
 	for time.Now().Before(deadline) {
-		if toxiproxyAnswers(t, client, api) {
-			return
+		//nolint:gosec // base URL validated to http or https with a host, from the test operator's environment.
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, api+"/version", http.NoBody)
+		if err != nil {
+			t.Fatalf("build toxiproxy version request: %v", err)
+		}
+
+		//nolint:gosec // base URL validated to http or https with a host, from the test operator's environment.
+		resp, err := client.Do(req)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body) //nolint:errcheck // The version body is not read.
+			_ = resp.Body.Close()                 //nolint:errcheck // The body is drained above.
+
+			if resp.StatusCode == http.StatusOK {
+				return
+			}
 		}
 
 		select {
@@ -231,28 +260,6 @@ func waitForToxiproxy(t *testing.T, api string) {
 	}
 
 	t.Fatalf("toxiproxy at %s did not answer GET /version", api)
-}
-
-// toxiproxyAnswers reports whether GET /version answers 200.
-func toxiproxyAnswers(t *testing.T, client *http.Client, api string) bool {
-	t.Helper()
-
-	//nolint:gosec // base URL validated to http or https with a host, from the test operator's environment.
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, api+"/version", http.NoBody)
-	if err != nil {
-		t.Fatalf("build toxiproxy version request: %v", err)
-	}
-
-	//nolint:gosec // base URL validated to http or https with a host, from the test operator's environment.
-	resp, err := client.Do(req)
-	if err != nil {
-		return false
-	}
-
-	_, _ = io.Copy(io.Discard, resp.Body) //nolint:errcheck // The version body is not read.
-	_ = resp.Body.Close()                 //nolint:errcheck // The body is drained above.
-
-	return resp.StatusCode == http.StatusOK
 }
 
 // toxiproxyDo sends one JSON request to the Toxiproxy HTTP API and returns its status and body.

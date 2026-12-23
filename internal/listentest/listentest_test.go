@@ -98,7 +98,13 @@ func TestRetry(t *testing.T) {
 	}{
 		{"free port", []string{""}, startLimit, 1, nil},
 		{"busy port, then free", []string{"bind: address already in use", ""}, startLimit, 2, nil},
-		{"port of another container, then free", []string{"Bind failed: port is already allocated", ""}, startLimit, 2, nil},
+		{
+			"port of another container, then free",
+			[]string{"Bind failed: port is already allocated", ""},
+			startLimit,
+			2,
+			nil,
+		},
 		{"another failure", []string{"no such file", ""}, startLimit, 1, errAttempt},
 		{"busy port at the limit", []string{"bind: address already in use", ""}, 0, 1, errAttempt},
 	}

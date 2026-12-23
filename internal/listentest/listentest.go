@@ -240,14 +240,16 @@ func Reap(tb testing.TB, cmd *exec.Cmd) {
 func FreeAddr(ctx context.Context, tb testing.TB) string {
 	tb.Helper()
 
-	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		tb.Fatalf("find a free port: %v", err)
 	}
 
 	addr := ln.Addr().String()
 
-	if err := ln.Close(); err != nil {
+	if err = ln.Close(); err != nil {
 		tb.Fatalf("close the port probe: %v", err)
 	}
 
