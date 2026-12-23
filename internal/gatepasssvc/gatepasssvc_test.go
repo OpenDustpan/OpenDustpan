@@ -135,6 +135,7 @@ func newEnv(t *testing.T) *env {
 	e.rec.Units = []gate.UnitResult{{
 		Unit: gate.UnitRef{Object: obj}, UnitID: unitID, Facts: facts, Digest: "",
 		Gates:  []gate.PolicyResult{errorGate(gate.NamespaceScope("acme"), "cost-cap", false)},
+		Cause:  "",
 		Result: gate.ResultError,
 	}}
 
