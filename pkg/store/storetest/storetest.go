@@ -136,6 +136,8 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "installation state reads normal and stores maintenance", test: testMaintenanceState},
 		{name: "installation state conditional write stores only on match", test: testMaintenanceStateIf},
 		{name: "installation state conditional write moves back to normal", test: testMaintenanceStateIfRelease},
+		{name: "a leave while a chain change waits changes nothing", test: testLeaveWhileAChangeWaits},
+		{name: "a leave clears the maintenance note of the chain", test: testLeaveClearsTheChainNote},
 		{name: "installation state conditional write rejects other values", test: testMaintenanceStateIfInvalid},
 		{name: "installation state on a closed store is ErrUnavailable", test: testMaintenanceStateUnavailable},
 		{name: "writes fail in maintenance mode and pass after it", test: testMaintenanceRefusesWrites},

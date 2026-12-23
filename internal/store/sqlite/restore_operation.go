@@ -254,26 +254,44 @@ func (s *Store) SetRestoreMaintenance(
 	defer s.mu.RUnlock()
 
 	return s.setStateIfWithin(ctx, expected, next, func(q *db.Queries) error {
-		if _, _, err := fencedRestore(ctx, q, f, id); err != nil {
-			return err
-		}
-
-		if _, err := runningRestore(ctx, q, id); err != nil {
-			return err
-		}
-
-		flag := int64(0)
-		if next == maintenance.StateMaintenance {
-			flag = 1
-		}
-
-		params := db.SetRestoreMaintenanceEnteredParams{MaintenanceEntered: flag, ID: id.String()}
-		if _, err := q.SetRestoreMaintenanceEntered(ctx, params); err != nil {
-			return fmt.Errorf("store the maintenance flag of restore %s: %w", id, err)
-		}
-
-		return nil
+		return setMaintenanceEntered(ctx, q, f, id, next)
 	})
+}
+
+// LeaveRestoreMaintenance implements backup.RestoreOperations.
+func (s *Store) LeaveRestoreMaintenance(ctx context.Context, f durable.StepFence, id backup.RestoreID) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.leaveWithin(ctx, func(q *db.Queries) error {
+		return setMaintenanceEntered(ctx, q, f, id, maintenance.StateNormal)
+	})
+}
+
+// setMaintenanceEntered checks the fence f of the running restore id, and sets
+// its maintenance flag for the installation state next, in the transaction of q.
+func setMaintenanceEntered(
+	ctx context.Context, q *db.Queries, f durable.StepFence, id backup.RestoreID, next maintenance.State,
+) error {
+	if _, _, err := fencedRestore(ctx, q, f, id); err != nil {
+		return err
+	}
+
+	if _, err := runningRestore(ctx, q, id); err != nil {
+		return err
+	}
+
+	flag := int64(0)
+	if next == maintenance.StateMaintenance {
+		flag = 1
+	}
+
+	params := db.SetRestoreMaintenanceEnteredParams{MaintenanceEntered: flag, ID: id.String()}
+	if _, err := q.SetRestoreMaintenanceEntered(ctx, params); err != nil {
+		return fmt.Errorf("store the maintenance flag of restore %s: %w", id, err)
+	}
+
+	return nil
 }
 
 // ConfirmRestoreMaintenance implements backup.RestoreOperations.
@@ -788,8 +806,16 @@ func closeRestore(ctx context.Context, q *db.Queries, end backup.RestoreEnd, row
 
 // leaveAtRestoreEnd moves the installation from maintenance to normal
 // operation at the end of restore id, in the transaction of q, with a
-// compare-and-set: a state that is already normal stays.
+// compare-and-set: a state that is already normal stays. While a change of the
+// audit chain waits, the restore ends and maintenance mode stays.
 func leaveAtRestoreEnd(ctx context.Context, q *db.Queries, id backup.RestoreID) error {
+	switch err := checkNoChainWait(ctx, q); {
+	case errors.Is(err, maintenance.ErrHeld):
+		return nil
+	case err != nil:
+		return fmt.Errorf("leave maintenance mode at the end of restore %s: %w", id, err)
+	}
+
 	params := db.SetInstallationStateIfParams{
 		State: string(maintenance.StateNormal), State_2: string(maintenance.StateMaintenance),
 	}
