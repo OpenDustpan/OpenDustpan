@@ -85,7 +85,7 @@ func newWriteBackExecutor(svc services, cfg *settings) (*writebacksvc.Service, b
 		Ready:  func(ctx context.Context) error { return readyForWork(ctx, state) },
 		Pools:  writeBackPools{pools: cfg.runners},
 		People: writeBackPeople{people: people, links: links, hosts: cfg.gitHost.store},
-		Audit:  log, Owner: durableOwner(cfg), PollEvery: 0, Wait: nil, Now: cfg.now, Logger: logger,
+		Audit:  log, Owner: cfg.instanceID, PollEvery: 0, Wait: nil, Now: cfg.now, Logger: logger,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("write-back executor: %w", err)
