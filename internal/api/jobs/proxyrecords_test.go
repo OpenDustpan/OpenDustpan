@@ -422,7 +422,7 @@ func TestProxyRecordsReadStops(t *testing.T) {
 			h := newWorkerHandler(t, newAuthorizer(logHolds()...), handlerDeps{
 				jobs: newFakeJobs(proxiedJob(t, "jlv-p1")), units: nil, starter: nil, entries: nil,
 				artifacts: slowLogs{fakeLogs: twoLogs(t), wait: time.Millisecond},
-				logs:      logOptions(mutate), cursors: nil,
+				logs:      logOptions(mutate), cursors: nil, planReaders: nil,
 			}, nil)
 
 			status, got := readRecords(t, h, "?phase=plan")
@@ -502,7 +502,7 @@ func TestProxyRecordsDenialIsAudited(t *testing.T) {
 	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
 	h := newWorkerHandler(t, newAuthorizer(holdsBoth()...), handlerDeps{
 		jobs: newFakeJobs(proxiedJob(t, "jlv-p1")), units: nil, starter: nil, entries: entries,
-		artifacts: twoLogs(t), logs: fastLogs(), cursors: nil,
+		artifacts: twoLogs(t), logs: fastLogs(), cursors: nil, planReaders: nil,
 	}, nil)
 
 	if status, _ := readRecords(t, h, "?phase=plan"); status != http.StatusForbidden {
