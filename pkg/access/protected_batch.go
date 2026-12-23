@@ -50,7 +50,7 @@ func ProtectedGroups(ctx context.Context, cfg ReachConfig, ids []string) (map[st
 // the cause of the flag. The checks of ids and the errors are those of
 // ProtectedGroups. Each reach keeps the reads of the call: use it in the
 // same request only.
-func GroupReaches(ctx context.Context, cfg ReachConfig, ids []string) (map[string]TargetReach, error) {
+func GroupReaches(ctx context.Context, cfg ReachConfig, ids []string) (map[string]Reach, error) {
 	if err := checkReachConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -76,7 +76,7 @@ func GroupReaches(ctx context.Context, cfg ReachConfig, ids []string) (map[strin
 	}
 
 	if len(subjects) == 0 {
-		return map[string]TargetReach{}, nil
+		return map[string]Reach{}, nil
 	}
 
 	grants, err := cfg.Grants.GrantsOfSubjects(ctx, subjects)
@@ -96,7 +96,7 @@ func GroupReaches(ctx context.Context, cfg ReachConfig, ids []string) (map[strin
 	if err := prefetch(ctx, cached, grants); err != nil {
 		return nil, err
 	}
-	out := make(map[string]TargetReach, len(subjects))
+	out := make(map[string]Reach, len(subjects))
 
 	for _, subject := range subjects {
 		reach, err := GroupTargetReachOf(ctx, cached, subject.ID)

@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,22 +10,44 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
-// TargetReach is the reach that a change can give: the reach of the principal
+// errReachKind is a compare of the wrong kinds of reach. It is a fault of the
+// code and not of the caller, and each check that gets it refuses.
+var errReachKind = errors.New("the check got the wrong kind of reach")
+
+// targetWalk marks the reach that a change can give: the reach of the principal
 // or the group that is the target of a grant, a member add, a token issue or a
 // trust rule. A disabled principal counts as if it were enabled, at each depth
-// of the walk, because an enable needs no new approval of the change. Reach is
-// the reach of a caller, where a disabled principal gives nothing. The two
-// types differ, so that a compare cannot take one for the other.
-type TargetReach struct {
-	reach    Reach
+// of the walk, because an enable needs no new approval of the change. In the
+// reach of a caller, which has no targetWalk, a disabled principal gives
+// nothing. Has, Covers and Missing check the kind, so that a compare cannot
+// take one for the other.
+type targetWalk struct {
 	root     string
 	disabled map[string]bool
+}
+
+// asCaller returns errReachKind when r is not the reach of a caller.
+func (r Reach) asCaller() error {
+	if r.target != nil {
+		return fmt.Errorf("%w: want the reach of a caller", errReachKind)
+	}
+
+	return nil
+}
+
+// asTarget returns errReachKind when r is not the reach that a change gives.
+func (r Reach) asTarget() error {
+	if r.target == nil {
+		return fmt.Errorf("%w: want the reach of a target", errReachKind)
+	}
+
+	return nil
 }
 
 // TargetReachOf returns the target reach of the principal with the ID id, with
 // the rules of ReachOf for all else. An unknown or deleted principal has an
 // empty reach.
-func TargetReachOf(ctx context.Context, cfg ReachConfig, id string) (TargetReach, error) {
+func TargetReachOf(ctx context.Context, cfg ReachConfig, id string) (Reach, error) {
 	if err := checkReachConfig(cfg); err != nil {
 		return emptyTarget(), err
 	}
@@ -41,7 +64,7 @@ func TargetReachOf(ctx context.Context, cfg ReachConfig, id string) (TargetReach
 // each service principal that the group can act as, followed transitively. It
 // reads no grant of a member as a person. An unknown or deleted group has an
 // empty reach. A group ID that is empty or malformed is ErrInvalid.
-func GroupTargetReachOf(ctx context.Context, cfg ReachConfig, groupID string) (TargetReach, error) {
+func GroupTargetReachOf(ctx context.Context, cfg ReachConfig, groupID string) (Reach, error) {
 	w := newReachWalker(cfg, "")
 	w.target = true
 
@@ -51,12 +74,12 @@ func GroupTargetReachOf(ctx context.Context, cfg ReachConfig, groupID string) (T
 // groupReachNow returns what the group with the ID groupID reaches now: a
 // disabled principal gives nothing. Use it only for a change that takes a
 // reach away. A change that gives a reach needs GroupTargetReachOf.
-func groupReachNow(ctx context.Context, cfg ReachConfig, groupID string) (TargetReach, error) {
+func groupReachNow(ctx context.Context, cfg ReachConfig, groupID string) (Reach, error) {
 	return newReachWalker(cfg, "").groupTarget(ctx, cfg, groupID)
 }
 
 // groupTarget runs the walk from the group with the ID groupID.
-func (w *reachWalker) groupTarget(ctx context.Context, cfg ReachConfig, groupID string) (TargetReach, error) {
+func (w *reachWalker) groupTarget(ctx context.Context, cfg ReachConfig, groupID string) (Reach, error) {
 	if err := checkReachConfig(cfg); err != nil {
 		return emptyTarget(), err
 	}
@@ -79,23 +102,31 @@ func (w *reachWalker) groupTarget(ctx context.Context, cfg ReachConfig, groupID 
 // Gives reports whether the change can give action on obj, along the chain that
 // Reach.Has reads. It is not a proof that a caller holds the action. It returns
 // an error only when a resolver fails.
-func (t TargetReach) Gives(ctx context.Context, action identity.Action, obj identity.Object) (bool, error) {
-	return t.reach.Has(ctx, action, obj)
+func (r Reach) Gives(ctx context.Context, action identity.Action, obj identity.Object) (bool, error) {
+	if err := r.asTarget(); err != nil {
+		return false, err
+	}
+
+	return r.actionOn(ctx, action, obj)
 }
 
-// ProtectedBy reports whether t holds a sensitive action on an object that is
-// not confined to one namespace, as Protected computes it for a group. When t
-// is protected, it calls cause one time with one grant that makes t protected:
+// ProtectedBy reports whether r holds a sensitive action on an object that is
+// not confined to one namespace, as Protected computes it for a group. When r
+// is protected, it calls cause one time with one grant that makes r protected:
 // the grant ID, the sensitive action that the grant gives on its object, and
-// the act-as path. The path holds the IDs of the service principals that t acts
-// as to reach the holder of the grant, in order. It is empty when t holds the
+// the act-as path. The path holds the IDs of the service principals that r acts
+// as to reach the holder of the grant, in order. It is empty when r holds the
 // grant itself. Of several grants, it names the one with the shortest path,
 // then the lowest grant ID, so the same reach names the same grant on each
 // call. A nil cause is not called.
-func (t TargetReach) ProtectedBy(
+func (r Reach) ProtectedBy(
 	ctx context.Context, cause func(grantID string, held HeldAction, actAs []string),
 ) (bool, error) {
-	p, err := t.reach.protected(ctx)
+	if err := r.asTarget(); err != nil {
+		return false, err
+	}
+
+	p, err := r.protected(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -108,11 +139,15 @@ func (t TargetReach) ProtectedBy(
 }
 
 // DisabledPrincipals returns the sorted IDs of the disabled principals that t
-// counts: the principal of t itself and each one that t acts as. Each of them
+// counts: the principal of r itself and each one that r acts as. Each of them
 // gives nothing now, so a caller of the API can see why the check refuses.
-func (t TargetReach) DisabledPrincipals() []string {
-	out := make([]string, 0, len(t.disabled))
-	for id := range t.disabled {
+func (r Reach) DisabledPrincipals() []string {
+	if r.target == nil {
+		return []string{}
+	}
+
+	out := make([]string, 0, len(r.target.disabled))
+	for id := range r.target.disabled {
 		out = append(out, id)
 	}
 
@@ -122,20 +157,23 @@ func (t TargetReach) DisabledPrincipals() []string {
 }
 
 // DisabledBehind returns the sorted IDs of the disabled principals that give
-// the actions held: the principal of t itself and the principals on the act-as
+// the actions held: the principal of r itself and the principals on the act-as
 // paths. It explains a refusal: a disabled principal does nothing now, and the
 // check counts it.
-func (t TargetReach) DisabledBehind(held []HeldAction) []string {
+func (r Reach) DisabledBehind(held []HeldAction) []string {
 	out := []string{}
+	if r.target == nil {
+		return out
+	}
 
 	for i := range held {
-		e := t.reach.entries[reachTarget(held[i].Object)]
+		e := r.entries[reachTarget(held[i].Object)]
 		if e == nil {
 			continue
 		}
 
-		out = append(out, t.disabledOf(e.causes[held[i].Action].actAs)...)
-		out = append(out, t.disabledOf([]string{t.root})...)
+		out = append(out, r.disabledOf(e.causes[held[i].Action].actAs)...)
+		out = append(out, r.disabledOf([]string{r.target.root})...)
 	}
 
 	slices.Sort(out)
@@ -146,10 +184,10 @@ func (t TargetReach) DisabledBehind(held []HeldAction) []string {
 // DisabledText returns the end of a refusal text that names the disabled
 // principals behind the actions missing, or "" when there is none. It names a
 // principal only when holder, the reach of the caller, reads it.
-func (t TargetReach) DisabledText(ctx context.Context, holder Reach, missing []HeldAction) string {
+func (r Reach) DisabledText(ctx context.Context, holder Reach, missing []HeldAction) string {
 	var named []string
 
-	for _, id := range t.DisabledBehind(missing) {
+	for _, id := range r.DisabledBehind(missing) {
 		readable, err := holder.Has(ctx, identity.ActionServerReadPrincipals, identity.PrincipalObject(id))
 		if err == nil && readable {
 			named = append(named, fmt.Sprintf("%q", id))
@@ -172,11 +210,11 @@ func (t TargetReach) DisabledText(ctx context.Context, holder Reach, missing []H
 
 // disabledOf returns the IDs of ids that are disabled principals of t, in the
 // order of ids.
-func (t TargetReach) disabledOf(ids []string) []string {
+func (r Reach) disabledOf(ids []string) []string {
 	out := []string{}
 
 	for _, id := range ids {
-		if t.disabled[id] {
+		if r.target != nil && r.target.disabled[id] {
 			out = append(out, id)
 		}
 	}
@@ -184,14 +222,14 @@ func (t TargetReach) disabledOf(ids []string) []string {
 	return out
 }
 
-func emptyTarget() TargetReach {
-	var none TargetReach
+func emptyTarget() Reach {
+	var none Reach
 
 	return none
 }
 
 // finishTarget runs the walk to its end and returns the target reach.
-func (w *reachWalker) finishTarget(ctx context.Context) (TargetReach, error) {
+func (w *reachWalker) finishTarget(ctx context.Context) (Reach, error) {
 	if err := w.close(ctx); err != nil {
 		return emptyTarget(), err
 	}
@@ -201,7 +239,9 @@ func (w *reachWalker) finishTarget(ctx context.Context) (TargetReach, error) {
 		return emptyTarget(), err
 	}
 
-	return TargetReach{reach: reach, root: w.root, disabled: w.disabled}, nil
+	reach.target = &targetWalk{root: w.root, disabled: w.disabled}
+
+	return reach, nil
 }
 
 // targetCallers is the read of the subjects of a principal that can be

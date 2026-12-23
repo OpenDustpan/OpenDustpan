@@ -74,6 +74,8 @@ type Reach struct {
 	principals  PrincipalNamespaces
 	profiles    profileFolders
 	settings    Settings
+	// target is set for the reach that a change gives, and nil for a caller.
+	target *targetWalk
 }
 
 // reachEntry is the actions that a reach holds on one object, with the
@@ -121,26 +123,23 @@ func reachTarget(obj identity.Object) string {
 // a collection with another stable ID gives nothing. It returns an error
 // only when a resolver fails.
 func (r Reach) Has(ctx context.Context, action identity.Action, obj identity.Object) (bool, error) {
-	chain, err := r.chain(ctx, obj)
-	if err != nil {
+	if err := r.asCaller(); err != nil {
 		return false, err
 	}
 
-	for i := range chain {
-		if r.entryHas(reachTarget(chain[i]), action) {
-			return true, nil
-		}
-	}
-
-	return false, nil
+	return r.actionOn(ctx, action, obj)
 }
 
 // Covers reports whether r, the reach of a caller, holds every action of
 // target on every object of target. An empty reach covers only an empty
 // target. It returns an error only when a resolver fails.
-func (r Reach) Covers(ctx context.Context, target TargetReach) (bool, error) {
-	for key := range target.reach.entries {
-		e := target.reach.entries[key]
+func (r Reach) Covers(ctx context.Context, target Reach) (bool, error) {
+	if err := errors.Join(r.asCaller(), target.asTarget()); err != nil {
+		return false, err
+	}
+
+	for key := range target.entries {
+		e := target.entries[key]
 		if e == nil {
 			continue
 		}
@@ -270,11 +269,15 @@ func reasonObjectText(obj identity.Object) string {
 // object of each, sorted by action and then by object. An empty result
 // means that r covers target. It returns an error only when a resolver
 // fails.
-func (r Reach) Missing(ctx context.Context, target TargetReach) ([]HeldAction, error) {
+func (r Reach) Missing(ctx context.Context, target Reach) ([]HeldAction, error) {
+	if err := errors.Join(r.asCaller(), target.asTarget()); err != nil {
+		return nil, err
+	}
+
 	var out []HeldAction
 
-	for key := range target.reach.entries {
-		e := target.reach.entries[key]
+	for key := range target.entries {
+		e := target.entries[key]
 		if e == nil {
 			continue
 		}
@@ -305,6 +308,10 @@ func (r Reach) Missing(ctx context.Context, target TargetReach) ([]HeldAction, e
 // ActionsOn returns the sorted actions that r holds on obj. It returns an
 // error only when a resolver fails.
 func (r Reach) ActionsOn(ctx context.Context, obj identity.Object) ([]identity.Action, error) {
+	if err := r.asCaller(); err != nil {
+		return nil, err
+	}
+
 	seen := map[identity.Action]bool{}
 
 	var out []identity.Action
@@ -331,6 +338,22 @@ func (r Reach) ActionsOn(ctx context.Context, obj identity.Object) ([]identity.A
 	sortActions(out)
 
 	return out, nil
+}
+
+// actionOn reports whether r gives action on obj, for each kind of reach.
+func (r Reach) actionOn(ctx context.Context, action identity.Action, obj identity.Object) (bool, error) {
+	chain, err := r.chain(ctx, obj)
+	if err != nil {
+		return false, err
+	}
+
+	for i := range chain {
+		if r.entryHas(reachTarget(chain[i]), action) {
+			return true, nil
+		}
+	}
+
+	return false, nil
 }
 
 // protection is the protected flag of a reach with one cause of the flag.
@@ -607,6 +630,7 @@ func emptyReach(cfg ReachConfig) Reach {
 		principals:  cfg.Principals,
 		profiles:    cfg.profiles,
 		settings:    cfg.Settings,
+		target:      nil,
 	}
 }
 
@@ -1172,7 +1196,7 @@ func ProtectedTokenGroups(
 	ctx context.Context,
 	cfg ReachConfig,
 	recipient principal.Principal,
-) (map[string]TargetReach, error) {
+) (map[string]Reach, error) {
 	if err := checkReachConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -1189,7 +1213,7 @@ func ProtectedTokenGroups(
 	if id == "" || id != recipient.ID {
 		return nil, fmt.Errorf("%w: token recipient changed", ErrInvalid)
 	}
-	groups := make(map[string]TargetReach)
+	groups := make(map[string]Reach)
 	for _, subject := range subjects {
 		if subject.Kind != SubjectGroup {
 			continue
@@ -1198,7 +1222,7 @@ func ProtectedTokenGroups(
 		if err != nil {
 			return nil, err
 		}
-		protection, err := reach.reach.protected(ctx)
+		protection, err := reach.protected(ctx)
 		if err != nil {
 			return nil, err
 		}

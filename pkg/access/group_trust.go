@@ -11,7 +11,7 @@ import (
 
 // readGroupTarget reads the reach of a group that a trust change compares with
 // the reach of the caller.
-type readGroupTarget func(ctx context.Context, cfg ReachConfig, groupID string) (TargetReach, error)
+type readGroupTarget func(ctx context.Context, cfg ReachConfig, groupID string) (Reach, error)
 
 // GroupTrustCheck implements principal.GroupReach. A trusted group takes
 // members from the identity provider, so the caller gives the identity

@@ -221,7 +221,9 @@ func TestGroupTrustNamesADisabledPrincipal(t *testing.T) {
 func (f *fixture) disableService(t *testing.T, id string) {
 	t.Helper()
 
-	change := storetest.ServerChange(time.Now().UTC(), principal.Ref(id))
+	change := storetest.ServerChange(
+		time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC), principal.Ref(id),
+	)
 	if err := f.store.DisablePrincipal(t.Context(), id, change); err != nil {
 		t.Fatalf("disable %s: %v", id, err)
 	}

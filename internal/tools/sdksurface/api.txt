@@ -3527,18 +3527,18 @@ func (*pkg/workspace/workspacetest.Refusals).All() []pkg/workspace/workspacetest
 func (*pkg/workspace/workspacetest.Refusals).RecordOutOfScope(_ context.Context, ns pkg/namespace.ID, op string, where internal/scopeaudit.Where) error
 func (pkg/access.FixedSettingsPort).Effective(_ context.Context, _ pkg/setting.Scope, key string) (pkg/setting.Item, error)
 func (pkg/access.Reach).ActionsOn(ctx context.Context, obj pkg/identity.Object) ([]pkg/identity.Action, error)
-func (pkg/access.Reach).Covers(ctx context.Context, target pkg/access.TargetReach) (bool, error)
+func (pkg/access.Reach).Covers(ctx context.Context, target pkg/access.Reach) (bool, error)
+func (pkg/access.Reach).DisabledBehind(held []pkg/access.HeldAction) []string
+func (pkg/access.Reach).DisabledPrincipals() []string
+func (pkg/access.Reach).DisabledText(ctx context.Context, holder pkg/access.Reach, missing []pkg/access.HeldAction) string
+func (pkg/access.Reach).Gives(ctx context.Context, action pkg/identity.Action, obj pkg/identity.Object) (bool, error)
 func (pkg/access.Reach).Has(ctx context.Context, action pkg/identity.Action, obj pkg/identity.Object) (bool, error)
-func (pkg/access.Reach).Missing(ctx context.Context, target pkg/access.TargetReach) ([]pkg/access.HeldAction, error)
+func (pkg/access.Reach).Missing(ctx context.Context, target pkg/access.Reach) ([]pkg/access.HeldAction, error)
+func (pkg/access.Reach).ProtectedBy(ctx context.Context, cause func(grantID string, held pkg/access.HeldAction, actAs []string)) (bool, error)
 func (pkg/access.ReachConfig).WithProfiles(profiles pkg/access.profileFolders) pkg/access.ReachConfig
 func (pkg/access.ReviewRow).Key() pkg/access.ReviewKey
 func (pkg/access.Role).Has(action pkg/identity.Action) bool
 func (pkg/access.Subject).String() string
-func (pkg/access.TargetReach).DisabledBehind(held []pkg/access.HeldAction) []string
-func (pkg/access.TargetReach).DisabledPrincipals() []string
-func (pkg/access.TargetReach).DisabledText(ctx context.Context, holder pkg/access.Reach, missing []pkg/access.HeldAction) string
-func (pkg/access.TargetReach).Gives(ctx context.Context, action pkg/identity.Action, obj pkg/identity.Object) (bool, error)
-func (pkg/access.TargetReach).ProtectedBy(ctx context.Context, cause func(grantID string, held pkg/access.HeldAction, actAs []string)) (bool, error)
 func (pkg/accesstoken.Digest).Equal(other pkg/accesstoken.Digest) bool
 func (pkg/accesstoken.Digest).String() string
 func (pkg/accesstoken.Kind).FromExchange() bool
@@ -4212,8 +4212,8 @@ func pkg/access.FamilyOf(action pkg/identity.Action) (pkg/access.Family, bool)
 func pkg/access.FixedSettings(reaches bool) pkg/access.FixedSettingsPort
 func pkg/access.GrantIDRef(id string) string
 func pkg/access.GrantRef(g pkg/access.Grant) string
-func pkg/access.GroupReaches(ctx context.Context, cfg pkg/access.ReachConfig, ids []string) (map[string]pkg/access.TargetReach, error)
-func pkg/access.GroupTargetReachOf(ctx context.Context, cfg pkg/access.ReachConfig, groupID string) (pkg/access.TargetReach, error)
+func pkg/access.GroupReaches(ctx context.Context, cfg pkg/access.ReachConfig, ids []string) (map[string]pkg/access.Reach, error)
+func pkg/access.GroupTargetReachOf(ctx context.Context, cfg pkg/access.ReachConfig, groupID string) (pkg/access.Reach, error)
 func pkg/access.HousekeepingSubject(s pkg/access.Subject) bool
 func pkg/access.InstallationGrantsReachNamespaces(ctx context.Context, settings pkg/access.Settings) (bool, error)
 func pkg/access.IsHousekeepingRefusal(err error) bool
@@ -4228,14 +4228,14 @@ func pkg/access.ParseCollectionUnitCap(value string) (int, error)
 func pkg/access.ParseSubject(s string) (pkg/access.Subject, error)
 func pkg/access.Protected(ctx context.Context, cfg pkg/access.ReachConfig, groupID string) (bool, error)
 func pkg/access.ProtectedGroups(ctx context.Context, cfg pkg/access.ReachConfig, ids []string) (map[string]bool, error)
-func pkg/access.ProtectedTokenGroups(ctx context.Context, cfg pkg/access.ReachConfig, recipient pkg/principal.Principal) (map[string]pkg/access.TargetReach, error)
+func pkg/access.ProtectedTokenGroups(ctx context.Context, cfg pkg/access.ReachConfig, recipient pkg/principal.Principal) (map[string]pkg/access.Reach, error)
 func pkg/access.ReachOf(ctx context.Context, cfg pkg/access.ReachConfig, id string) (pkg/access.Reach, error)
 func pkg/access.RefusalText(err error) string
 func pkg/access.RoleApprovedReach(role pkg/access.Role, obj pkg/identity.Object) []pkg/access.HeldAction
 func pkg/access.RoleRef(id string) string
 func pkg/access.SensitiveActions() []pkg/identity.Action
 func pkg/access.SettingDeclarations() []pkg/setting.Declaration
-func pkg/access.TargetReachOf(ctx context.Context, cfg pkg/access.ReachConfig, id string) (pkg/access.TargetReach, error)
+func pkg/access.TargetReachOf(ctx context.Context, cfg pkg/access.ReachConfig, id string) (pkg/access.Reach, error)
 func pkg/access.TokenIssuerReach(ctx context.Context, cfg pkg/access.ReachConfig, issuer string, recipient string) (pkg/access.Reach, error)
 func pkg/access.TokenWriteAccess(r pkg/access.ReachReads, settings pkg/access.Settings, now func() time.Time) (*pkg/access.Authorizer, pkg/access.ReachConfig)
 func pkg/access.ValidGrantID(id string) bool
@@ -5844,7 +5844,6 @@ type pkg/access.Settings interface{Effective(ctx context.Context, scope pkg/sett
 type pkg/access.Store interface{pkg/audit.ServerStore; pkg/access.GrantStore; pkg/access.GrantLookups; pkg/access.RoleStore}
 type pkg/access.Subject struct{Kind pkg/access.SubjectKind; ID string}
 type pkg/access.SubjectKind string
-type pkg/access.TargetReach struct{}
 type pkg/access.UnitCollections interface{CollectionID(ctx context.Context, collection pkg/identity.Object) (string, bool, error); CollectionOf(ctx context.Context, unit pkg/identity.Object) (string, bool, error)}
 type pkg/access.UnitRef struct{ID string; Namespace pkg/namespace.Name}
 type pkg/access.UnitState struct{Object pkg/identity.Object; Deleted bool}

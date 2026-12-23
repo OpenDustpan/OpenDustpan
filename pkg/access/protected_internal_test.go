@@ -168,6 +168,7 @@ func TestProtectedReadsTheObjectOfEachAction(t *testing.T) {
 				principals:  tc.port,
 				profiles:    nil,
 				settings:    nil,
+				target:      nil,
 			}
 
 			got, err := r.protected(t.Context())
@@ -189,7 +190,7 @@ func TestProtectedReadsTheObjectOfEachAction(t *testing.T) {
 func TestProtectedKindRefusesAnUnknownKind(t *testing.T) {
 	t.Parallel()
 
-	r := Reach{entries: nil, collections: nil, units: nil, principals: nil, profiles: nil, settings: nil}
+	r := Reach{entries: nil, collections: nil, units: nil, principals: nil, profiles: nil, settings: nil, target: nil}
 
 	got, err := r.protectedKind(t.Context(), identity.ServerObject(), ObjectKind("future-kind"))
 	if !errors.Is(err, ErrInvalid) {
@@ -210,6 +211,7 @@ func TestProtectedSkipsANilEntry(t *testing.T) {
 	r := Reach{
 		entries: map[string]*reachEntry{"nil": nil}, collections: nil, units: nil, principals: nil, profiles: nil,
 		settings: nil,
+		target:   nil,
 	}
 
 	got, err := r.protected(t.Context())

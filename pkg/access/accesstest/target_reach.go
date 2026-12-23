@@ -66,7 +66,7 @@ func testTargetReachDisabledChain(t *testing.T, s access.Store) {
 		t.Fatalf("group reaches with the callers of a write: %v", err)
 	}
 
-	targets := map[string]access.TargetReach{
+	targets := map[string]access.Reach{
 		"principal": targetReachOf(t, rs, "prn-a"), "disabled root": targetReachOf(t, rs, "prn-b"),
 		"group": groupTarget, "group batch": batch[group.ID], "group batch in a write": writeBatch[group.ID],
 	}

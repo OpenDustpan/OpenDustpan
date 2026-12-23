@@ -306,7 +306,7 @@ type grantReference struct {
 
 // grantTargetReach returns the target reach of the principal id in the
 // transaction of a write.
-func grantTargetReach(ctx context.Context, cfg ReachConfig, id string) (TargetReach, error) {
+func grantTargetReach(ctx context.Context, cfg ReachConfig, id string) (Reach, error) {
 	// Defense in depth: check the target again after authorization. The
 	// preflight read can be stale and TargetReachOf skips a missing principal.
 	root, err := cfg.Principals.GetPrincipal(ctx, id)
@@ -378,7 +378,7 @@ func (s *Service) referenceForGrant(
 			return nil, fmt.Errorf("read the reach of the grant target: %w", err)
 		}
 
-		return &grantReference{proof: nil, roleReach: nil, principalReach: target.reach.heldActions()}, nil
+		return &grantReference{proof: nil, roleReach: nil, principalReach: target.heldActions()}, nil
 	}
 
 	reach, err := s.checkedPrincipalReach(ctx, granter, obj, r, grantTargetReach)

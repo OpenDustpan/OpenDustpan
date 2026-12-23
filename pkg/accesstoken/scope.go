@@ -614,7 +614,7 @@ func refuseMissing(
 	ctx context.Context,
 	holder access.Reach,
 	principalID string,
-	target access.TargetReach,
+	target access.Reach,
 	missing []access.HeldAction,
 ) error {
 	readable := make([]bool, len(missing))

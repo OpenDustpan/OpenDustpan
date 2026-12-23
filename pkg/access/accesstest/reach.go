@@ -227,7 +227,7 @@ func reachHas(t *testing.T, r access.Reach, action identity.Action, obj identity
 }
 
 // targetReachOf returns the target reach of the principal id.
-func targetReachOf(t *testing.T, s reachStore, id string) access.TargetReach {
+func targetReachOf(t *testing.T, s reachStore, id string) access.Reach {
 	t.Helper()
 
 	r, err := access.TargetReachOf(t.Context(), reachConfig(s), id)
@@ -240,7 +240,7 @@ func targetReachOf(t *testing.T, s reachStore, id string) access.TargetReach {
 
 // targetGives reports whether the target reach r gives action on obj, and
 // fails t on a resolver error.
-func targetGives(t *testing.T, r access.TargetReach, action identity.Action, obj identity.Object) bool {
+func targetGives(t *testing.T, r access.Reach, action identity.Action, obj identity.Object) bool {
 	t.Helper()
 
 	got, err := r.Gives(t.Context(), action, obj)
@@ -253,7 +253,7 @@ func targetGives(t *testing.T, r access.TargetReach, action identity.Action, obj
 
 // reachCovers reports whether the reach a covers the reach b, and fails t
 // on a resolver error.
-func reachCovers(t *testing.T, a access.Reach, b access.TargetReach) bool {
+func reachCovers(t *testing.T, a, b access.Reach) bool {
 	t.Helper()
 
 	got, err := a.Covers(t.Context(), b)
@@ -1079,7 +1079,7 @@ type protectedCase struct {
 }
 
 // groupReachOf returns the reach of the group id.
-func groupReachOf(t *testing.T, s reachStore, id string) access.TargetReach {
+func groupReachOf(t *testing.T, s reachStore, id string) access.Reach {
 	t.Helper()
 
 	r, err := access.GroupTargetReachOf(t.Context(), reachConfig(s), id)
@@ -1366,7 +1366,7 @@ type causeAnswer struct {
 }
 
 // causeOfReach calls ProtectedBy on reach and returns its answer.
-func causeOfReach(t *testing.T, reach access.TargetReach) causeAnswer {
+func causeOfReach(t *testing.T, reach access.Reach) causeAnswer {
 	t.Helper()
 
 	var out causeAnswer
@@ -1423,7 +1423,7 @@ func checkProtectionCauses(t *testing.T, cfg access.ReachConfig, cases []causeCa
 			t.Fatalf("group reach of %q: %v", tc.group, err)
 		}
 
-		for _, reach := range []access.TargetReach{one, batch[tc.group]} {
+		for _, reach := range []access.Reach{one, batch[tc.group]} {
 			got := causeOfReach(t, reach)
 			checkCause(t, tc, got)
 

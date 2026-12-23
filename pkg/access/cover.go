@@ -27,7 +27,7 @@ func (p *coverProof) ApprovedReach() []HeldAction {
 // actions, or a nil proof and the actions of target that holder does not
 // hold. An error gives no proof: the check never skips. It is the only
 // caller of Reach.Missing outside of tests.
-func newCoverProof(ctx context.Context, holder Reach, target TargetReach) (*coverProof, []HeldAction, error) {
+func newCoverProof(ctx context.Context, holder, target Reach) (*coverProof, []HeldAction, error) {
 	missing, err := holder.Missing(ctx, target)
 	if err != nil {
 		return nil, nil, fmt.Errorf("compare the reaches: %w", err)
@@ -37,7 +37,7 @@ func newCoverProof(ctx context.Context, holder Reach, target TargetReach) (*cove
 		return nil, missing, nil
 	}
 
-	return &coverProof{reach: target.reach.heldActions()}, nil, nil
+	return &coverProof{reach: target.heldActions()}, nil, nil
 }
 
 // requireCoverProof returns an error that wraps ErrEscalation when proof is

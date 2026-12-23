@@ -49,8 +49,10 @@ func NewCoverProofForTest(ctx context.Context, holder, target Reach) (CoverProof
 }
 
 // targetOf returns r as a target with no disabled principal.
-func targetOf(r Reach) TargetReach {
-	return TargetReach{reach: r, root: "", disabled: nil}
+func targetOf(r Reach) Reach {
+	r.target = &targetWalk{root: "", disabled: nil}
+
+	return r
 }
 
 // RequireNoCoverProofForTest exposes the refusal of a missing proof to the

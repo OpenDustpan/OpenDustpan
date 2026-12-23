@@ -1948,7 +1948,7 @@ func (s *Service) checkPrincipalReach(
 	return err
 }
 
-type targetReachReader func(context.Context, ReachConfig, string) (TargetReach, error)
+type targetReachReader func(context.Context, ReachConfig, string) (Reach, error)
 
 func (s *Service) checkedPrincipalReach(
 	ctx context.Context, granter identity.Principal, obj identity.Object, role Role,
@@ -2005,7 +2005,7 @@ func refuseReach(ctx context.Context, principalID string, check reachCheck, err 
 // granter, the cover proof, and the actions that the granter lacks.
 type reachCheck struct {
 	holder  Reach
-	target  TargetReach
+	target  Reach
 	proof   *coverProof
 	missing []HeldAction
 }

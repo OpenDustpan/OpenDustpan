@@ -174,7 +174,7 @@ type protection struct {
 
 // protectionOf returns the protected flag of the group of reach with its
 // cause. An error of the check returns the error and no flag.
-func protectionOf(ctx context.Context, reach access.TargetReach) (protection, error) {
+func protectionOf(ctx context.Context, reach access.Reach) (protection, error) {
 	var (
 		cause  *protectionCauseResponse
 		object identity.Object
