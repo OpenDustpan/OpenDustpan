@@ -47,8 +47,8 @@ The user path:
 - The workspace stays held after such a job, as after a result that arrived late.
 - A new route of the jobs API stores the kept file as the next version. The hold stays until
   the force-unlock, whose rights and effect do not change.
-- While nobody stored the file, the lock information, the answer of the force-unlock and its
-  audit entry name the file.
+- While nobody stored the file, the workspace document, the alert, the lock information of the HTTP
+  backend, the answer of the force-unlock and its audit entry name the file.
 - After a step left a file, the launcher starts no later step that changes
   resources, and the job fails.
 - A person can download the file. A job token cannot.

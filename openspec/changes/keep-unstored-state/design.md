@@ -74,7 +74,7 @@ A person does two things, in this order. Each is one action with its own rights.
 1. **Store the file** (optional). `POST …/unstored-state/store` writes the kept file as the
    next version. The hold stays, so no automatic apply starts from the older state.
 2. **Release the workspace.** This is the force-unlock of today, on the same routes, with the
-   same rights, fence and audit entry. It also clears the address set of an ended claim that
+   same rights and fence. Its audit entry also says if a kept file was stored. It also clears the address set of an ended claim that
    covers the whole workspace. Each runner job gets such a claim with a change that is not on
    main yet. Only the hold of a
    claim for a part of the state ends with the release of ADR 368 decision 4, with `unit:manage`
@@ -131,14 +131,20 @@ While nobody stored the file, these places name it, with the job and the command
 
 | Place | Content |
 | --- | --- |
-| The hold in the workspace document, which the console shows before a force-unlock | `unstoredState` with the job, the size, the SHA-256 and `storeCommand` |
-| The lock information that OpenTofu prints when a run does not get the lock | the reason of the hold, with the job and the command |
+| The hold in the workspace document, which the console shows before a force-unlock | `unstoredState` with the job, the size, the SHA-256 and `command` |
+| The lock information of the HTTP backend, which OpenTofu prints when a run does not get the lock | the field `Info`: the reason of the hold, with the job and the command |
+| The alert | the job and the command |
 | The answer of the force-unlock, on each route that has a body | the field `warning`: `a kept state of job <job> was not stored. Read it: <command>` |
-| The audit entry of the force-unlock | the change `unstoredState` with `not-stored`, the job and the SHA-256 |
+| The audit entry of the force-unlock | the change `unstoredState` with the job and the SHA-256, and `not-stored` or the ID of the stored version |
 
 After the release, the warning names the command that reads the file, because a store is not possible
-then. The TFE-compatible answer gets the text in `meta`, which OpenTofu ignores. An e2e test with
-the real CLI checks this.
+then. The `command` of a hold for a part of the state also names the read, for the same reason.
+
+With the `cloud` block, OpenTofu 1.12.12 drops the text of a refused lock and prints its own lock
+information. There, the workspace page, the alert and the CLI of OpenDustpan name the file. The
+TFE-compatible answer of the force-unlock gets `"meta": {"warning": "..."}`. It must be an object:
+the client of OpenTofu reads an object and ignores it, but a text there makes the command fail after the
+release. An e2e test with the real CLI checks this.
 
 These commands are new and use only the REST API. A test runs each command of the text.
 
@@ -226,7 +232,7 @@ The job document gets the field `unstoredState`, absent when there is none: `ste
 `result`, `reason`, `size`, `sha256`, `limit` (bytes, only for `too-large`), `receivedAt` (RFC
 3339), and `stored` with `version`, `by` and `at` after a store. The hold in the workspace
 document has the reason `state-not-stored`, the job ID, and `unstoredState` with `job`, `size`, `sha256`
-and `storeCommand`.
+and `command`.
 
 ### Ports
 

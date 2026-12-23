@@ -86,7 +86,7 @@ overlaps that claim. The job SHALL keep its recorded result. The server SHALL se
 The audited force-unlock SHALL end the hold, together with a lock of OpenTofu that is left. It
 SHALL work when no lock is left. After a claim for a part of the state, only the release
 of that claim SHALL end the hold.
-Its rights, its fence and its audit entry do not change. The
+Its rights and its fence do not change. The
 kept file SHALL stay readable after it.
 
 #### Scenario: Release with the HTTP backend
@@ -102,13 +102,14 @@ kept file SHALL stay readable after it.
 - **THEN** the server answers 403 and writes a denied audit entry
 
 ### Requirement: Name a file that nobody stored
-While a kept file is not stored, the workspace document, the lock information and the console SHALL
-name the job, the file and the command that stores it. The answer of a force-unlock SHALL say that
+While a kept file is not stored, the workspace document, the alert and the lock information of the HTTP
+backend SHALL name the job, the file and the command that stores it, or reads it when a store is not
+possible. The answer of a force-unlock SHALL say that
 the file was not stored, and its audit entry SHALL record this with the job and the SHA-256.
 
 #### Scenario: Before the force-unlock
-- **WHEN** a person reads the hold of the workspace, or OpenTofu does not get the lock
-- **THEN** the text names the job and the command that stores the file
+- **WHEN** a person reads the hold of the workspace, or OpenTofu with the HTTP backend does not get the lock
+- **THEN** the text names the job and the command
 
 #### Scenario: Force-unlock with a file that nobody stored
 - **WHEN** a person runs the force-unlock and the file was not stored
