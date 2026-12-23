@@ -15,8 +15,10 @@
 - [ ] 2.2 Store the deliveries in the transaction of the final version, in `internal/store/{sqlite,postgres}/unit_state.go`. This task adds the table and the conformance tests. No production code writes a row before task 2.4.9. Check: `TestFollowsDeliveryPublication` on both stores has one case for each row of the table "Publication" of design.md, one for a rollback and one for a corrupt follower row.
 - [x] 2.3 Publish declared follower dependencies through pkg/trigger/edges.go and the built-in graph readers. Refuse normal stack deletes and count dependents on forced deletes. Check: go test ./internal/graph/... ./pkg/graph ./pkg/trigger and TestConformance/declared_followers on SQLite and PostgreSQL.
 - [ ] 2.3.1 Connect the inventory dependents route to the graph with caller access and unit facts. Check that the route counts hidden followers without returning their names and that the stack conflict names only readable followers.
-  - [ ] Add a batch lookup for the owners of graph units that the caller can read.
-  - [ ] Connect caller access and unit facts to the inventory dependents route and test visibility.
+  - [x] Add a batch lookup for the owners of graph units that the caller can read.
+    - On SQLite and PostgreSQL, `TestGraphOwners` checks the batch lookup. `TestSharedConformance/declared_follower_facts` checks that the store reads no owner records for the follower or its collection after grant removal.
+  - [x] Connect caller access and unit facts to the inventory dependents route and test visibility.
+    - `TestDeclaredDependentsAccess` checks the inventory response and denial audits on SQLite and PostgreSQL. The response names the readable follower and counts the hidden follower without its name or ID.
   - [ ] Return firstSeen when the graph supplies the first observation time.
   - [ ] Include other dependency evidence and verify completeness beyond declared followers.
 - [ ] 2.3.2 Implement workspace safe-delete on the TFE-compatible API. Check that both safe-delete routes refuse a declared follower with 409 and no names, and that DELETE stays forced. Cover the CLI paths in the end-to-end suite.
