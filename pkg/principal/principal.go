@@ -500,7 +500,7 @@ func IsDevSubject(s string) bool {
 
 // LocalSubjectPrefix starts the subject of each local user: "local:" and
 // the ID of the local user record, which never changes. Only
-// localuser.Store.CreateUser stores a principal with such a subject:
+// Service.NewLocalPerson builds a principal with such a subject:
 // ValidateSubject refuses each other subject that starts with it, so no
 // identity provider and no API call can take the principal of a local user.
 const LocalSubjectPrefix = "local:"

@@ -476,7 +476,7 @@ is outside the allowed values".
 
 | Action | When |
 | --- | --- |
-| `local-user.created` | An administrator makes a local user. The person and the local user have an entry each. A refused request has one entry with the outcome `denied`, and the changes record the cause. |
+| `local-user.created` | An administrator makes a local user. The person and the local user have an entry each. A refused user name, display name or reason has one entry with the outcome `denied`, and the changes record the cause. |
 | `password.reset-created` | An administrator makes a set-up code or a reset code. The changes record the purpose and whether the reset revoked the access tokens. |
 | `password.reset-used` | A person sets a password with a code. |
 | `password.reset-refused` | The server refuses a use of a code. The changes record the cause. |
