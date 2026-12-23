@@ -860,12 +860,18 @@ func (run *reconcileRun) fail(j *Job, what string, err error) {
 
 // entry returns the audit entry of an automatic change of j: the subject of
 // the principal of the reconcile, the action that the change is an effect of, the unit, the job and
-// the reason, with the cause of the run when it is not the schedule.
+// the reason. When an approval caused the run and not the schedule, the entry has the
+// cause and names the approval.
 func (run *reconcileRun) entry(j *Job, action identity.Action, why string) audit.Entry {
 	unit := j.Spec.Unit
 
+	why = ReconcileName + ": " + why
+
+	var changes []audit.Change
+
 	if run.cause != "" {
-		why += "; " + run.cause
+		why = joinCause(why, run.cause)
+		changes = lastApproval(j)
 	}
 
 	return audit.Entry{
@@ -879,7 +885,7 @@ func (run *reconcileRun) entry(j *Job, action identity.Action, why string) audit
 		Version:       "",
 		ValuePath:     "",
 		ValueCount:    nil,
-		Changes:       nil,
+		Changes:       changes,
 		SourceIP:      "",
 		UserAgent:     "",
 		Channel:       audit.ChannelAPI,
@@ -893,7 +899,7 @@ func (run *reconcileRun) entry(j *Job, action identity.Action, why string) audit
 		FenceVersion:  0,
 		PrincipalKind: audit.PrincipalKindService,
 		JobID:         string(j.ID),
-		Reason:        ReconcileName + ": " + why,
+		Reason:        why,
 		Origin:        nil,
 	}
 }

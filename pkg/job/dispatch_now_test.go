@@ -170,6 +170,7 @@ func TestDispatchQueuedKeepsTheChecks(t *testing.T) {
 			s := new(queuedStore)
 			s.queued = *newFreezeJob(unit.WithUnitID("unt-abc"))
 			s.queued.State = tt.state
+			s.queued.Phases[s.queued.Current].Approvals = []job.Approval{approvedBy("bob"), approvedBy("carol")}
 
 			id := s.queued.ID
 			if tt.missing {
@@ -200,5 +201,79 @@ func wantApprovalCause(t *testing.T, entries []audit.Entry) {
 		if !strings.HasSuffix(entries[i].Reason, "; an approval or confirmation opened the last gate") {
 			t.Fatalf("reason = %q, want the approval as the cause", entries[i].Reason)
 		}
+
+		if got := changeOf(&entries[i], "approvedBy"); got != "carol" {
+			t.Fatalf("approvedBy = %q, want the last approver", got)
+		}
+
+		gate, at := changeOf(&entries[i], "gate"), changeOf(&entries[i], "approvedAt")
+		if gate != "approval" || at == "" {
+			t.Fatalf("gate = %q and approvedAt = %q, want both of the last approval", gate, at)
+		}
+	}
+}
+
+// changeOf returns the new value of the change key of e, or empty.
+func changeOf(e *audit.Entry, key string) string {
+	for i := range e.Changes {
+		if e.Changes[i].Key == key {
+			return e.Changes[i].New
+		}
+	}
+
+	return ""
+}
+
+// TestDispatchAlwaysHasAValidEntry proves that no stored text makes the entry of a
+// dispatch at an approval invalid: the store refuses such an entry, and then a refusal
+// has no record.
+func TestDispatchAlwaysHasAValidEntry(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "network")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		name     string
+		approver []job.Approval
+		freeze   string
+		want     string
+	}{
+		{"no approval", nil, "frz-1", ""},
+		{"a line break in the subject", []job.Approval{approvedBy("carol\nroot")}, "frz-1", ""},
+		{"a subject that is no text", []job.Approval{approvedBy("\xff")}, "frz-1", ""},
+		{"a long subject", []job.Approval{approvedBy(strings.Repeat("c", audit.MaxReasonLen+1))}, "frz-1", ""},
+		{"a long freeze", []job.Approval{approvedBy("carol")}, strings.Repeat("f", audit.MaxReasonLen), "carol"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := new(queuedStore)
+			s.queued = *newFreezeJob(unit.WithUnitID("unt-abc"))
+			s.queued.State = job.StateQueued
+			s.queued.Phases[s.queued.Current].Approvals = tt.approver
+
+			freezes := releaseFreezes()
+			freezes[0].ID = tt.freeze
+
+			err := dispatchReconciler(t, s, noDefaults, freezes).DispatchQueued(t.Context(), s.queued.ID)
+			if err != nil {
+				t.Fatalf("DispatchQueued = %v", err)
+			}
+
+			if len(s.denied) != 1 {
+				t.Fatalf("denials = %d, want 1", len(s.denied))
+			}
+
+			if err := s.denied[0].Validate(); err != nil {
+				t.Fatalf("the entry is not valid: %v", err)
+			}
+
+			if got := changeOf(&s.denied[0], "approvedBy"); got != tt.want {
+				t.Fatalf("approvedBy = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

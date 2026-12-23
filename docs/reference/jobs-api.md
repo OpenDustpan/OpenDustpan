@@ -445,18 +445,21 @@ runs each tick. The schedule does these steps in this order:
    its plan phase. A job whose stack or workspace was deleted ends `failed`, and
    the `reason` says so. A restore of the stack or workspace does not bring the
    job back: start a new job. A job that still waits for a busy workspace, a change freeze
-   or a manual lock stays `queued`, and the server writes nothing for it.
+   or a manual lock stays `queued`. A freeze can give a denied entry in each run. The server
+   writes nothing for the other two.
 
 Each change that the schedule makes writes an audit entry. The subject of the
-entry is `@server`, the principal kind is `service`, and the entry holds the
+entry is `housekeeping:job-reconcile`, the principal kind is `service`, and the entry holds the
 job ID. The reason starts with `job.reconcile:` and says why the schedule made
 the change.
 
 The server does not wait for the schedule when an approval or a confirmation opens the
 last gate of a job. It then does the dispatch of step 3 for that job at once, with the same checks.
-The reason of each entry that it writes, also of a refusal, ends with
-`an approval or confirmation opened the last gate`. If the job cannot dispatch, the
-schedule tries again. The answer to the approval shows the job before this dispatch,
+An entry that it writes has a reason that ends with
+`an approval or confirmation opened the last gate`. Its changes name the last approval:
+`approvedBy`, `approvedAt` and `gate`. A change freeze and approval defaults that the
+server cannot read give a denied entry. A busy workspace or stack and a manual lock give none. If the
+job cannot dispatch, the schedule tries again. The answer to the approval shows the job before this dispatch,
 so read the job again for its state.
 
 A server with no durable store does not run the
