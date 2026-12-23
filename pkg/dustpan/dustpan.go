@@ -3275,7 +3275,7 @@ func newPulumiHandler(
 		lookup = regSvc
 	}
 
-	handler, err := pulumi.NewHandler(pulumi.Config{
+	handler, err := pulumi.NewHandlerWithDependents(pulumi.Config{
 		Stacks:        svc.stacks,
 		Updates:       svc.updates,
 		Secrets:       svc.secrets,
@@ -3303,7 +3303,7 @@ func newPulumiHandler(
 		StateGuard:              svc.stateWrite.guard,
 		Placer:                  newStackPlacer(svc),
 		Registry:                lookup,
-	})
+	}, dependentSources(cfg, svc.collections))
 	if err != nil {
 		return nil, fmt.Errorf("api: %w", err)
 	}
