@@ -1408,7 +1408,7 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
-	reviews, err := newWriteBackReviews(svc, cfg)
+	reviews, _, err := newWriteBackReviews(svc, cfg)
 	if err != nil {
 		return assembleWorkersOut{}, err
 	}

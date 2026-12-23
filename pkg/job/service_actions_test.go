@@ -267,6 +267,7 @@ type reviewCancel struct {
 	reason  string
 	err     error
 	outcome audit.Outcome
+	unread  bool // the audit entry says that the server could not read the review request
 }
 
 func (tc *reviewCancel) run(t *testing.T) {
@@ -306,6 +307,10 @@ func (tc *reviewCancel) check(t *testing.T, r *rig) {
 	}
 
 	e := r.store.applyEntries[0][0]
+	if unread := e.Changes[len(e.Changes)-1].Key == "reviewRequest"; unread != tc.unread {
+		t.Errorf("the audit entry says that the review request was not read: %t, want %t", unread, tc.unread)
+	}
+
 	if e.Outcome != tc.outcome || e.Reason != "wrong unit" || e.Changes[1].New != string(tc.want) {
 		t.Errorf(
 			"audit entry = %s, %q, %+v; want %s with the reason of the caller",
@@ -339,13 +344,18 @@ func TestServiceActionsCancelReadsTheReview(t *testing.T) {
 		}
 	}
 	canceled := func(name string, r reviewReader) reviewCancel {
-		return reviewCancel{name, r, true, job.EventCancel, "wrong unit", nil, audit.OutcomeSuccess}
+		return reviewCancel{name, r, true, job.EventCancel, "wrong unit", nil, audit.OutcomeSuccess, r.make != nil}
 	}
 
 	tests := []reviewCancel{
 		canceled("open", reviewReader{make: nil, err: nil, calls: 0}),
 		canceled("no answer", reviewReader{make: merge, err: errDriver, calls: 0}),
 		canceled("a merge with no time", with(func(c *job.Change) { c.MergedAt = time.Time{} })),
+		canceled("a merge before the delivery", with(func(c *job.Change) { c.MergedAt = at.Add(-time.Hour) })),
+		canceled("a merge after now", with(func(c *job.Change) { c.MergedAt = time.Now().Add(time.Hour) })),
+		canceled("a merge in the year 10000", with(func(c *job.Change) {
+			c.MergedAt = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+		})),
 		canceled("a change of another job", with(func(c *job.Change) { c.Job = "job-other" })),
 		canceled("a change of another version", with(func(c *job.Change) { c.Version++ })),
 		canceled("a different event", with(func(c *job.Change) { c.Event = job.EventStateObserved })),
@@ -357,21 +367,21 @@ func TestServiceActionsCancelReadsTheReview(t *testing.T) {
 			"merged",
 			reviewReader{make: merge, err: nil, calls: 0},
 			true, job.EventMerged, "", job.ErrDelivered,
-			audit.OutcomeDenied,
+			audit.OutcomeDenied, false,
 		},
 		{
 			"closed", reject(job.ReasonReviewClosed), true, job.EventRejected, job.ReasonReviewClosed, nil,
-			audit.OutcomeSuccess,
+			audit.OutcomeSuccess, false,
 		},
 		{
 			"mismatched", reject(job.ReasonReviewMismatched), true, job.EventRejected, job.ReasonReviewMismatched, nil,
-			audit.OutcomeSuccess,
+			audit.OutcomeSuccess, false,
 		},
 		{
 			"no review request yet",
 			reviewReader{make: merge, err: nil, calls: 0},
 			false, job.EventCancel, "wrong unit",
-			nil, audit.OutcomeSuccess,
+			nil, audit.OutcomeSuccess, false,
 		},
 	}
 

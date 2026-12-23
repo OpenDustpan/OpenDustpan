@@ -76,23 +76,25 @@ func newWriteBackCleaner(svc services, cfg *settings) (*writebacksvc.Cleaner, bo
 }
 
 // newWriteBackReviews builds the reader of the review requests of write-back jobs,
-// which also runs the operation job.review-watch. It returns nil when the server
+// which also runs the operation job.review-watch. It returns false when the server
 // lacks a port that newWriteBackCleaner needs too.
-func newWriteBackReviews(svc services, cfg *settings) (*writebacksvc.Reviews, error) {
+func newWriteBackReviews(svc services, cfg *settings) (*writebacksvc.Reviews, bool, error) {
 	if cfg.jobStore == nil || cfg.durableStore == nil || svc.namespaces == nil || svc.forgeSvc == nil ||
 		cfg.authorizer == nil {
-		return nil, nil //nolint:nilnil // No reader: the server lacks a port that it needs.
+		return nil, false, nil
 	}
 
 	state, hasState := cfg.namespaceStore.(maintenance.Store)
-	if !hasState {
-		return nil, errCleanerPorts
+	log, hasAudit := cfg.namespaceStore.(job.DenialAuditor)
+
+	if !hasState || !hasAudit {
+		return nil, false, errCleanerPorts
 	}
 
 	// The watch changes a job as the reconcile does, so it is the same principal.
 	reconciler, err := housekeepingPrincipalOf("job-reconcile")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	logger := cfg.logger
@@ -108,13 +110,13 @@ func newWriteBackReviews(svc services, cfg *settings) (*writebacksvc.Reviews, er
 			return svc.forgeSvc.Open(ctx, e, ns, id)
 		},
 		Principal: reconciler, Authorizer: cfg.authorizer, Now: cfg.now, Logger: logger,
-		Ready: func(ctx context.Context) error { return takesWrites(ctx, state) },
+		Ready: func(ctx context.Context) error { return takesWrites(ctx, state) }, Audit: log,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("write-back reviews: %w", err)
+		return nil, false, fmt.Errorf("write-back reviews: %w", err)
 	}
 
-	return reviews, nil
+	return reviews, true, nil
 }
 
 // reviewReaderOf returns the function that reads a review request for the job service
@@ -122,8 +124,8 @@ func newWriteBackReviews(svc services, cfg *settings) (*writebacksvc.Reviews, er
 func reviewReaderOf(
 	svc services, cfg *settings,
 ) (func(ctx context.Context, j *job.Job) (job.Change, bool, error), error) {
-	reviews, err := newWriteBackReviews(svc, cfg)
-	if err != nil || reviews == nil {
+	reviews, ok, err := newWriteBackReviews(svc, cfg)
+	if err != nil || !ok || reviews == nil {
 		return nil, err
 	}
 

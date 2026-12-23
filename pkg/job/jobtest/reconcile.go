@@ -62,6 +62,8 @@ func reconcileCases() []suiteCase {
 		{"the reconcile fails a queued job whose unit is gone", testReconcileUnitGone},
 		{"the reconcile expires the jobs past their queue, dispatch and state timeouts", testReconcileExpires},
 		{"the reconcile reads the review request of a job before it expires", testReconcileReviewed},
+		{"a slow Git host holds back the reconcile for one read", testReconcileSlowReviews},
+		{"the store refuses a merge at a time that cannot be", testMergeTime},
 		{"the reconcile reads no review request without its permission", testReconcileReviewDenied},
 		{"the reconcile expires nothing before a timeout", testReconcileNotYet},
 		{"the reconcile ends the orphans and no other job", testReconcileOrphans},
@@ -792,12 +794,56 @@ func testReconcileReviewed(t *testing.T, h Harness) {
 		},
 		{func(*job.Job) (job.Change, bool, error) {
 			return none, false, errReviewRead
-		}, job.StateExpired, "more than", 0},
+		}, job.StateExpired, "could not read the review request", 0},
 	}
 
 	for i := range tests {
 		tests[i].unit = i
 		tests[i].run(t, h, f)
+	}
+}
+
+// testReconcileSlowReviews proves that a slow Git host holds back a run for one read,
+// and that the next run goes on with the next job.
+func testReconcileSlowReviews(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	for i := range 2 {
+		unit, err := h.Domain.CreateUnit(t.Context(), f.fence, "opentofu", unitName(i))
+		if err != nil {
+			t.Fatalf("CreateUnit = %v", err)
+		}
+
+		deliver(t, h, f, unit, job.DeliveryReviewRequest)
+	}
+
+	cfg := reconcilerConfigOf(t, h, h.Jobs, 0, freshstep.Guard{})
+	now := time.Now().Add(job.DefaultStateTimeout + time.Hour)
+	cfg.Now = func() time.Time { return now }
+
+	reads := 0
+	cfg.Reviews = func(context.Context, *job.Job) (job.Change, bool, error) {
+		reads++
+		now = now.Add(time.Minute)
+
+		var none job.Change
+
+		return none, false, errReviewRead
+	}
+
+	r, err := job.NewReconciler(cfg)
+	if err != nil {
+		t.Fatalf("NewReconciler = %v", err)
+	}
+
+	for run := 1; run <= 2; run++ {
+		res, err := r.Reconcile(t.Context())
+		if err != nil || reads != run || res.Expired != 1 {
+			t.Fatalf("run %d = %d reads and %d expired jobs, %v; want %d reads and one job", run, reads, res.Expired,
+				err, run)
+		}
 	}
 }
 

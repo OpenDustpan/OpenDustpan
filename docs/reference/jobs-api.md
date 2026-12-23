@@ -252,7 +252,9 @@ The values decide, and not the commit: a squash or a rebase makes a new commit. 
 `reason` of the job says why it ended. A cancel that finds a closed review request answers 200, and
 the job is `rejected`.
 
-When the Git host does not answer in 10 seconds, the cancel or the expiry goes on.
+When the Git host does not answer in 10 seconds or gives an answer that is not valid,
+the cancel or the expiry goes on. Then its audit entry says that the server could not
+read the review request. A merge time before the delivery or after now is not valid.
 The cleanup of the job then looks for a merge, and the audit log names it.
 
 ### Retry a start

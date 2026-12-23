@@ -66,6 +66,30 @@ func testMergeBeforeOldVersion(t *testing.T, h Harness) {
 	}
 }
 
+// testMergeTime proves that the store refuses a merge at a time that cannot be the
+// time of a merge.
+func testMergeTime(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := deliver(t, h, f, f.unit, job.DeliveryReviewRequest)
+
+	for _, at := range []time.Time{
+		{},
+		j.Delivery.DeliveredAt.Add(-time.Hour), time.Now().Add(time.Hour),
+		time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC),
+	} {
+		_, err := h.Jobs.Apply(t.Context(), job.ReviewMerged(&j, at), f.fence, nil)
+		if !errors.Is(err, job.ErrInvalid) {
+			t.Errorf("merge at %s = %v, want ErrInvalid", at, err)
+		}
+	}
+
+	if got := jobOf(t, h, j.ID); got.Version != j.Version {
+		t.Errorf("job has the version %d, want %d", got.Version, j.Version)
+	}
+}
+
 func testLateTrailer(t *testing.T, h Harness) {
 	t.Helper()
 

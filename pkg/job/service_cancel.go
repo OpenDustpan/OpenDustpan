@@ -71,8 +71,9 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 	}
 
 	// A merge puts the change in git for good, so the cancel must not hide it.
-	if seen, found := reviewFirst(ctx, s.reviews, s.log, &j); found {
-		return s.reviewed(ctx, &j, &seen, fence, s.cancelEntry(&j, a, seen.Event, reason))
+	seen := reviewFirst(ctx, s.reviews, s.log, &j, s.now)
+	if seen.change != nil {
+		return s.reviewed(ctx, &j, seen.change, fence, s.cancelEntry(&j, a, seen.change.Event, reason))
 	}
 
 	// The cancel of a phase that waits for its next claim ends the job here, with
@@ -89,12 +90,26 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 		End: nil,
 	}
 
-	stored, err := s.store.Apply(ctx, c, fence, []audit.Entry{s.cancelEntry(&j, a, EventCancel, reason)})
+	entry := withUnread(s.cancelEntry(&j, a, EventCancel, reason), seen.err)
+
+	stored, err := s.store.Apply(ctx, c, fence, []audit.Entry{entry})
 	if err != nil {
 		return Job{}, fmt.Errorf("cancel job: %w", err)
 	}
 
 	return stored, nil
+}
+
+// withUnread returns e, and says in it that the cancel did not know the state of the
+// review request when unread is not nil.
+func withUnread(e audit.Entry, unread error) audit.Entry {
+	if unread != nil {
+		e.Changes = append(e.Changes, audit.Change{
+			Key: "reviewRequest", Old: nil, New: unread.Error(), Layer: "", TakesEffect: "",
+		})
+	}
+
+	return e
 }
 
 // reviewed applies the change c that a cancel found on the review request of j. The

@@ -211,6 +211,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) (ReconcileResult, error) {
 		now:     r.cfg.Now().UTC(),
 		fences:  make(map[namespace.Name]namespace.Fence),
 		damaged: make(map[ID]struct{}),
+		reading: 0,
 		res: ReconcileResult{
 			Ended:      0,
 			Expired:    0,
@@ -243,6 +244,8 @@ type reconcileRun struct {
 	// that one row is logged once in one run.
 	damaged map[ID]struct{}
 	res     ReconcileResult
+	// reading is the time that the run waited for review requests.
+	reading time.Duration
 }
 
 // fence returns the current fence of ns, read once for each run.
@@ -376,14 +379,19 @@ func (run *reconcileRun) expire(ctx context.Context) error {
 // expireJob expires j, which has been in the state of lim for longer than its
 // timeout.
 func (run *reconcileRun) expireJob(ctx context.Context, j *Job, lim expiry) error {
+	reason := j.withPush(fmt.Sprintf("the job stayed %s for more than %s", lim.state, lim.timeout))
+
 	if j.WaitsForReview() {
 		ended, err := run.expireReviewed(ctx, j)
-		if err != nil || ended {
+
+		switch {
+		case errors.Is(err, errReviewUnread):
+			reason += ", and " + errReviewUnread.Error()
+		case err != nil || ended:
 			return err
+		default:
 		}
 	}
-
-	reason := j.withPush(fmt.Sprintf("the job stayed %s for more than %s", lim.state, lim.timeout))
 
 	changed, err := run.apply(ctx, j, &Change{
 		Job: j.ID, Version: j.Version, Event: EventExpire, Wait: WaitNone, Reason: reason, Dispatch: nil,
@@ -402,17 +410,30 @@ func (run *reconcileRun) expireJob(ctx context.Context, j *Job, lim expiry) erro
 }
 
 // expireReviewed applies what a person did with the review request of j, and reports
-// whether j needs no expiry now. The authorizer decides before the read, so a
-// revoked grant stops the call to the Git host too.
+// whether j needs no expiry now. It returns errReviewUnread when the server could not
+// read the review request. The authorizer decides before the read, so a revoked grant
+// stops the call to the Git host too.
+//
+// A slow Git host must not hold back the other work of the schedule. So a run starts
+// no read after its reads took reviewReadTime, and the job stays for the next run.
+// Each run reads at least one, so the jobs all get their turn.
 func (run *reconcileRun) expireReviewed(ctx context.Context, j *Job) (bool, error) {
+	if run.reading >= reviewReadTime {
+		return true, nil
+	}
+
 	ok, err := run.allowed(ctx, j)
 	if err != nil || !ok {
 		return true, err
 	}
 
-	c, found := reviewFirst(ctx, run.r.cfg.Reviews, run.r.cfg.Log, j)
-	if !found {
-		return false, nil
+	start := run.r.cfg.Now()
+	seen := reviewFirst(ctx, run.r.cfg.Reviews, run.r.cfg.Log, j, run.r.cfg.Now)
+	run.reading += run.r.cfg.Now().Sub(start)
+
+	c := seen.change
+	if c == nil {
+		return false, seen.err
 	}
 
 	why := c.Reason
@@ -420,7 +441,7 @@ func (run *reconcileRun) expireReviewed(ctx context.Context, j *Job) (bool, erro
 		why = "a person merged the review request"
 	}
 
-	_, err = run.apply(ctx, j, &c, identity.ActionJobReconcile, why)
+	_, err = run.apply(ctx, j, c, identity.ActionJobReconcile, why)
 
 	return true, err
 }
