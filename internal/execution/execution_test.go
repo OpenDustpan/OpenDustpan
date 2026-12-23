@@ -490,7 +490,7 @@ func TestErrorTextIsSafe(t *testing.T) {
 		"key of output":  withField(`outputs: [{"x\nlevel=ERROR msg=forged": []}]`),
 		"long key":       long + ": 1",
 		"unknown anchor": "image: *" + long,
-		"key twice":      `"x\nlevel=ERROR": 1, "x\nlevel=ERROR": 2`,
+		"key twice":      `{"x\nlevel=ERROR": 1, "x\nlevel=ERROR": 2}`,
 		"directory":      withField("dir: ../" + long),
 		"directory line": withField(`dir: "../x\nlevel=ERROR"`),
 		"role":           strings.Replace(withField("dir: a"), "role: tool", "role: "+long, 1),
@@ -519,11 +519,14 @@ func TestTextThatTheEncoderChanges(t *testing.T) {
 	const block = "commands:\n  plan:\n  - name: a\n    role: tool\n    phase: plan\n    args:\n    - sh\n    - "
 
 	_, err := parseNode(block + ">\n      a\n      b\n        c\n      d\n")
-	if !errors.Is(err, execution.ErrInvalid) || !strings.Contains(err.Error(), "in quotes") {
-		t.Errorf("folded text: err = %v, want ErrInvalid that names quotes", err)
+	if !errors.Is(err, execution.ErrInvalid) || !strings.Contains(err.Error(), "line 10") ||
+		!strings.Contains(err.Error(), "in quotes") {
+		t.Errorf("folded text: err = %v, want ErrInvalid that names the line and quotes", err)
 	}
 
-	for _, text := range []string{`"a b\n  c\nd\n"`, "|\n      a b\n        c\n      d\n"} {
+	for _, text := range []string{
+		`"a b\n  c\nd\n"`, "|\n      a b\n        c\n      d\n", "|\n\n      a\n      b\n", "|2\n          a\n        b\n",
+	} {
 		if _, err := parseNode(block + text); err != nil {
 			t.Errorf("%q: %v", text, err)
 		}

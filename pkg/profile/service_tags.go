@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"opendustpan.org/opendustpan/internal/execution"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -263,22 +264,32 @@ type profileRef struct {
 	name Name
 }
 
-// deny writes the audit entry of r with the outcome denied, and answers err.
-// If the entry cannot be written, the answer holds both errors.
+// deny writes the audit entry of r with the outcome denied, and answers err. If
+// the entry cannot be written, the change stays refused and the log has the
+// cause: the answer goes to the caller, and the text of a store must not.
 func (s *Service) deny(ctx context.Context, a *Actor, r record, err error) error {
 	fence, fenceErr := s.fence(ctx, r.ns)
 	if fenceErr != nil {
-		return errors.Join(err, fenceErr)
+		s.logDenial(ctx, r, fenceErr)
+
+		return err
 	}
 
 	e := s.entry(a, r)
 	e.Outcome = audit.OutcomeDenied
 
 	if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
-		return errors.Join(err, fmt.Errorf("record refused change of %s: %w", r.name, appendErr))
+		s.logDenial(ctx, r, appendErr)
 	}
 
 	return err
+}
+
+// logDenial logs that the audit entry of a refused change was not written.
+func (s *Service) logDenial(ctx context.Context, r record, cause error) {
+	s.logger.ErrorContext(ctx, "record a refused change of a profile", slog.String("namespace", r.ns.String()),
+		slog.String("profile", string(r.name)), slog.String("action", string(r.action)),
+		slog.String("error", cause.Error()))
 }
 
 // writeTag stores the move of the tag in.Name of p from the revision from,

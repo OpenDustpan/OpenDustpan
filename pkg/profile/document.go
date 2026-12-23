@@ -178,7 +178,7 @@ func (d *Document) Secrets() ([]Secret, error) {
 
 		raw, err := decodeSealed(mapGet(node, keySealed))
 		if err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("%w: %s: %s is not base64", ErrInvalid, path, keySealed)
+			firstErr = fmt.Errorf("%w: %s: %s is not base64", ErrInvalid, pathText(path), keySealed)
 		}
 
 		out = append(out, Secret{Path: path, Plain: "", Sealed: raw})
@@ -494,6 +494,19 @@ func pathKey(k string) string {
 	}
 
 	return ident.Echo(k)
+}
+
+// maxPathText is the largest length of a path that an error text shows as it is.
+const maxPathText = 500
+
+// pathText returns the path of a value for an error text: path when no key of it
+// has a hidden character and it is short, and quoted and cut otherwise.
+func pathText(path string) string {
+	if len(path) > maxPathText || strings.ContainsFunc(path, ident.IsHiddenRune) {
+		return ident.Echo(path)
+	}
+
+	return path
 }
 
 func (d *Document) encode() ([]byte, error) {

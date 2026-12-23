@@ -392,7 +392,8 @@ link or a submodule, then it reads the file at that commit with the limit.
 A Git host that does not answer gives 503 and an entry with the outcome `failure`. The
 next start can succeed.
 
-The job service writes the entry of a refused start, so a trigger writes it too. It wraps the error so that the handler writes no second entry. The entry has the
+The job service writes the entry of a refused start, so a trigger writes it too. It wraps the
+error so that the handler writes no second entry. The entry has the
 action of the operation, the unit as `Object` and `ObjectID`, the revision or the commit
 as `Version`, and the source and the reason in `Reason`. A change of the selector is in
 `Changes` of the entry `unit-settings-changed`.

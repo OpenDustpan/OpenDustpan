@@ -243,13 +243,13 @@ func walkValues(n *yaml.Node, path string, depth int, count *int, visit func(Ent
 		return walkChildren(n, path, depth, count, visit)
 	}
 
-	if err := noEntryKeys(n, joinPath(topValues, path)); err != nil {
+	if err := noEntryKeys(n, joinPath(topValues, pathText(path))); err != nil {
 		return err
 	}
 
 	e := newEntry(path)
 	if err := n.Decode(&e.Value); err != nil {
-		return fmt.Errorf("%w: value at %s: %w", ErrInvalid, path, err)
+		return fmt.Errorf("%w: value at %s: %s", ErrInvalid, pathText(path), ident.Brief(err))
 	}
 
 	return leaf(e, n, count, visit)
@@ -296,7 +296,7 @@ func readEntry(n *yaml.Node, path string) (Entry, error) {
 	for i := 0; i < len(n.Content); i += pairSize {
 		form, err := e.setField(n.Content[i].Value, n.Content[i+1])
 		if err != nil {
-			return Entry{}, fmt.Errorf("%s: %w", path, err)
+			return Entry{}, fmt.Errorf("%s: %w", pathText(path), err)
 		}
 
 		if form {
@@ -306,12 +306,12 @@ func readEntry(n *yaml.Node, path string) (Entry, error) {
 
 	if forms != 1 {
 		return Entry{}, fmt.Errorf("%w: %s: an entry holds exactly one of %s, %s and %s",
-			ErrInvalid, path, keyValue, keySecret, keySealed)
+			ErrInvalid, pathText(path), keyValue, keySecret, keySealed)
 	}
 
 	if e.NeverStore && !e.Secret {
 		return Entry{}, fmt.Errorf("%w: %s: %s needs %s, because a %s is stored in the document",
-			ErrInvalid, path, keyNeverStore, keySecret, keyValue)
+			ErrInvalid, pathText(path), keyNeverStore, keySecret, keyValue)
 	}
 
 	return e, nil
@@ -365,8 +365,8 @@ func (e *Entry) setMeta(key string, val *yaml.Node) error {
 
 		return err
 	default:
-		return fmt.Errorf("%w: %q is not an entry key, and an entry map holds only keys that start with \"$\"",
-			ErrInvalid, key)
+		return fmt.Errorf("%w: %s is not an entry key, and an entry map holds only keys that start with \"$\"",
+			ErrInvalid, ident.Echo(key))
 	}
 }
 

@@ -74,7 +74,7 @@ func ParseNode(n *yaml.Node) (Block, error) {
 		return Block{}, err
 	}
 
-	text, err := yaml.Marshal(n)
+	text, err := encode(n)
 	if err != nil {
 		return Block{}, fmt.Errorf("%w: write it: %s", ErrInvalid, ident.Brief(err))
 	}
@@ -87,12 +87,36 @@ func ParseNode(n *yaml.Node) (Block, error) {
 	// can change a folded text, and then a job would run another command than
 	// the one that a person wrote and read.
 	var stored yaml.Node
-	if err := yaml.Unmarshal(text, &stored); err != nil || len(stored.Content) != 1 ||
-		!sameValue(n, stored.Content[0]) {
-		return Block{}, invalidAt(n, "a text changes when the server stores it: write it with | or in quotes")
+
+	const changed = "the text changes when the server stores it: write it with | or in quotes"
+
+	if err := yaml.Unmarshal(text, &stored); err != nil || len(stored.Content) != 1 {
+		return Block{}, invalidAt(n, changed)
+	}
+
+	if other := changedNode(n, stored.Content[0]); other != nil {
+		return Block{}, invalidAt(other, changed)
 	}
 
 	return blockOf(n)
+}
+
+// encodeIndent is the indentation of a stored profile document. The encoder changes other
+// texts with another indentation, so ParseNode uses the same one.
+const encodeIndent = 2
+
+// encode writes n as the server writes a profile document.
+func encode(n *yaml.Node) ([]byte, error) {
+	var buf bytes.Buffer
+
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(encodeIndent)
+
+	if err := errors.Join(enc.Encode(n), enc.Close()); err != nil {
+		return nil, err
+	}
+
+	return buf.Bytes(), nil
 }
 
 func tooLarge(size int) error {
@@ -562,9 +586,20 @@ func invalidAt(n *yaml.Node, text string) error {
 	return fmt.Errorf("%w: line %d: %s", ErrInvalid, n.Line, text)
 }
 
-// sameValue reports whether a and b have the same values in the same order. It ignores
-// the style, the comments and the lines.
-func sameValue(a, b *yaml.Node) bool {
-	return a.Kind == b.Kind && a.ShortTag() == b.ShortTag() && a.Value == b.Value &&
-		slices.EqualFunc(a.Content, b.Content, sameValue)
+// changedNode returns the first node of a that has another value than the node at the same
+// place of b, or nil. It ignores the style, the comments and the lines. The tag is an added
+// layer: the encoder quotes a text that would read as a number, and this comparison does not
+// rely on it.
+func changedNode(a, b *yaml.Node) *yaml.Node {
+	if a.Kind != b.Kind || a.ShortTag() != b.ShortTag() || a.Value != b.Value || len(a.Content) != len(b.Content) {
+		return a
+	}
+
+	for i := range a.Content {
+		if n := changedNode(a.Content[i], b.Content[i]); n != nil {
+			return n
+		}
+	}
+
+	return nil
 }

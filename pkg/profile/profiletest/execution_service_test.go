@@ -310,6 +310,11 @@ func TestLongTextOfADocumentIsCut(t *testing.T) {
 		"line in a path":   withoutBlock + "providers: { a: { use: b, \"c\\nlevel=ERROR\": { $x: 1 } } }\n",
 		"line in an entry": withoutBlock + "providers: { a: { use: b, \"$c\\nlevel=ERROR\": 1 } }\n",
 		"line in a block":  withoutBlock + "providers: { \"a\\nlevel=ERROR\": 1 }\n",
+		"path of a value":  "schemaVersion: 1\nvalues: { \"a\\nlevel=ERROR\": { $bad: x } }\n",
+		"path of a list":   "schemaVersion: 1\nvalues: { \"a\\nlevel=ERROR\": [{ $secret: x }] }\n",
+		"two forms":        "schemaVersion: 1\nvalues: { \"a\\nlevel=ERROR\": { $value: x, $secret: y } }\n",
+		"bad value":        "schemaVersion: 1\nvalues: { \"a\\nlevel=ERROR\": !!int abc }\n",
+		"entry key":        "schemaVersion: 1\nvalues: { a: { $" + long + ": x } }\n",
 		"import":           withoutBlock + "imports: [" + long + "]\n",
 	} {
 		_, err := profile.ParseDocument([]byte(doc))
@@ -322,5 +327,52 @@ func TestLongTextOfADocumentIsCut(t *testing.T) {
 		if msg := err.Error(); len(msg) > 500 || strings.Contains(msg, "\n") {
 			t.Errorf("%s: the text has %d bytes: %q", name, len(msg), msg)
 		}
+	}
+}
+
+// TestRefusalStaysWithAnAuditFault refuses a block, and a change that needs profile:open,
+// while the audit store does not answer. The answer is the refusal, with no text of the
+// store, and nothing is stored.
+func TestRefusalStaysWithAnAuditFault(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		doc  string
+		want error
+	}{
+		"block": {withoutBlock + "execution: { pool: big }\n", profile.ErrInvalid},
+		"open":  {withPlan("curl"), identity.ErrDenied},
+	} {
+		f := newFixture(t)
+		target := executionProfile(t, f, strings.Replace(withPlan("tofu"), "region: a", "region: b", 1))
+		f.m.failAppend = true
+
+		_, _, err := f.svc.Create(t.Context(), actor("writer"), f.ns, newProfileInput("clone", tc.doc, ""))
+		if !errors.Is(err, tc.want) || errors.Is(err, errAppend) {
+			t.Errorf("%s: create = %v, want %v alone", name, err, tc.want)
+		}
+
+		err = saveDocument(t, f, actor("writer"), target, tc.doc)
+		if !errors.Is(err, tc.want) || errors.Is(err, errAppend) {
+			t.Errorf("%s: save = %v, want %v alone", name, err, tc.want)
+		}
+
+		p, err := f.svc.Get(t.Context(), actor("admin"), target)
+		if err != nil || p.Latest != 3 {
+			t.Errorf("%s: newest revision = %d, %v, want 3", name, p.Latest, err)
+		}
+	}
+}
+
+// TestRefusalStaysWithNoFence refuses a block in a namespace that the server cannot read. The
+// answer is the refusal, because no entry can be written.
+func TestRefusalStaysWithNoFence(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	in := newProfileInput("exec", withoutBlock+"execution: { pool: big }\n", "")
+
+	if _, _, err := f.svc.Create(t.Context(), actor("admin"), "missing", in); !errors.Is(err, profile.ErrInvalid) {
+		t.Errorf("error = %v, want ErrInvalid", err)
 	}
 }
