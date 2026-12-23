@@ -131,7 +131,7 @@ func holdCancelClaim(
 ) (protocol.Work, <-chan error) {
 	t.Helper()
 	loop, err := client.New(client.Config{
-		Server: env.URL, Transport: rec, RunnerID: rn.id, Key: rn.key,
+		Server: env.URL, Transport: rec, RunnerID: rn.id, Key: rn.key, NextKey: nil, Keys: nil,
 		Release: loopRelease, Lease: rn.lease, Wait: loopPollWait,
 		Ticker: loopTicker, Now: nil, Random: nil, Logger: slog.New(slog.DiscardHandler),
 	})

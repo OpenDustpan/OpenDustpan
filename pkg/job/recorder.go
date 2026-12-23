@@ -187,6 +187,28 @@ func (r *DurableRecorder) BeginStep(ctx context.Context, c PhaseClaim, name stri
 	return r.store.BeginStep(ctx, c, name)
 }
 
+// BeginCommit implements Recorder.
+//
+// Defense in depth: the store checks the phase and the intent too, in the
+// transaction. These checks stay so that a store that skips them cannot start a
+// commit in a phase of a runner. They do not rely on the store.
+func (r *DurableRecorder) BeginCommit(ctx context.Context, c PhaseClaim, in DeliveryIntent) error {
+	if err := in.Validate(); err != nil {
+		return err
+	}
+
+	kind, err := r.kindOf(ctx, c)
+	if err != nil {
+		return err
+	}
+
+	if kind != PhaseDeliver {
+		return fmt.Errorf("%w: a commit begins only in a deliver phase", ErrInvalid)
+	}
+
+	return r.store.BeginCommit(ctx, c, in)
+}
+
 // checkStepName returns ErrInvalid for a name that is not the name of a step.
 func checkStepName(name string) error {
 	if len(name) > MaxStepName || !stepNamePattern.MatchString(name) {

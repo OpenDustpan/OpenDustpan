@@ -527,7 +527,7 @@ func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, erro
 		return nil, err
 	}
 
-	if changes := RoutingChanges(job.before, after); len(changes) > 0 {
+	if changes := RoutingChanges(job.before, after, s.evaluator.Reads); len(changes) > 0 {
 		if authErr := s.requireProfile(ctx, a, job.ns, job.id, identity.ActionProfileOpen); authErr != nil {
 			if errors.Is(authErr, identity.ErrDenied) {
 				return nil, &RoutingError{Changes: changes}

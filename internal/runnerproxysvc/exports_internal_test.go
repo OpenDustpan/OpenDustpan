@@ -2,6 +2,7 @@ package runnerproxysvc
 
 import (
 	"io"
+	"io/fs"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
@@ -73,4 +74,10 @@ func RecordsRefusedForTest(w io.Writer, code string) error {
 	}
 
 	return b.recordsRefused(code)
+}
+
+// ParentProblemForTest is the check of the mode and the owner of a parent of
+// the socket directory.
+func ParentProblemForTest(mode fs.FileMode, uid, self int) string {
+	return parentProblem(mode, uid, self)
 }
