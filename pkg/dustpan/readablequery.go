@@ -79,10 +79,13 @@ func writeUnreadableQuery(w http.ResponseWriter, shape errorShape) {
 		})
 	case shapePulumi, shapeInventory:
 		writeRouteError(w, http.StatusBadRequest, unreadableQueryMessage, routeAnswer(errcode.RequestInvalidQuery))
-	default:
-		// shapeWebhook: the client shows the status and reads no body. An
-		// unknown shape also gets the refusal, and never a 200.
+	case shapeWebhook:
+		// The client shows the status and reads no body.
 		w.WriteHeader(http.StatusBadRequest)
+	default:
+		// Defense in depth: queryShape gives only the shapes above. This case
+		// does not rely on it: an unknown shape gets the refusal, never a 200.
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 	}
 }
 

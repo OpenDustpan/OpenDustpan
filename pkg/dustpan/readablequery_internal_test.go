@@ -140,8 +140,8 @@ func TestUnreadableQueryOfAnUnknownShapeIsRefused(t *testing.T) {
 	rec := httptest.NewRecorder()
 	writeUnreadableQuery(rec, errorShape(99))
 
-	if rec.Code != http.StatusBadRequest || rec.Body.Len() != 0 {
-		t.Fatalf("answer = %d %q, want 400 and no body", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
 	}
 }
 
