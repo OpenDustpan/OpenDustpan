@@ -114,7 +114,9 @@ func fullJob(t *testing.T) job.Job {
 				},
 			},
 			StartedAt: at, FinishedAt: at,
-			Refusals: 0,
+			Refusals: []job.Refusal{
+				{Runner: "run-1", Reason: job.ReleaseImagePullFailed, At: at, OthersFirstUntil: at},
+			},
 			Earlier: []job.PhaseAttempt{{
 				Claims: 2, Steps: 1, Executor: "rnr-1", StateVersion: "sv-0", Plan: "pln-0", Reason: "stale",
 				StartedAt: at, FinishedAt: at, ReplacedAt: at,
@@ -336,6 +338,9 @@ func TestBodyRefusesDamagedEnumValues(t *testing.T) {
 		{"agent mode", `"agentMode":"direct"`, `"agentMode":"bogus"`, "bogus"},
 		{"verification", `"verification":"pending"`, `"verification":"bogus"`, "bogus"},
 		{"source", `"source":"schedule"`, `"source":""`, ""},
+		{"refusal reason", `"reason":"image-pull-failed"`, `"reason":"bogus"`, "bogus"},
+		{"refusal reason", `"reason":"image-pull-failed"`, `"reason":""`, ""},
+		{"refusal reason", `"reason":"image-pull-failed"`, `"reason":"give-back"`, "give-back"},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"alice"`, "alice"},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"prn-a b"`, "prn-a b"},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"prn-"`, "prn-"},

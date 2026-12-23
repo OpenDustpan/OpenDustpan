@@ -94,10 +94,24 @@ type stepResponse struct {
 	ChangesResources bool   `json:"changesResources"`
 }
 
+// refusalResponse is one claim of the phase that a runner refused. It holds the ID of the
+// runner, as the executor of a phase does. The name, the host, the labels and the pool of
+// a runner need namespace:read-runners, so they are not here.
+type refusalResponse struct {
+	Runner string    `json:"runner"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
+	// OthersFirstUntil is the time until which each runner that refused the
+	// phase leaves it to another runner. It is not there when no other runner
+	// could take the phase.
+	OthersFirstUntil *time.Time `json:"othersFirstUntil,omitempty"`
+}
+
 type phaseResponse struct {
 	Kind         string               `json:"kind"`
 	Claims       int                  `json:"claims"`
 	Executor     string               `json:"executor,omitempty"`
+	Refusals     []refusalResponse    `json:"refusals"`
 	StateVersion string               `json:"stateVersion,omitempty"`
 	Steps        []stepRecordResponse `json:"steps"`
 	Plan         *planResponse        `json:"plan,omitempty"`
@@ -503,10 +517,27 @@ func attemptsOf(earlier []job.PhaseAttempt) []phaseAttemptResponse {
 	return out
 }
 
+// toRefusals returns the refusals of a phase, and an empty list for none.
+func toRefusals(refusals []job.Refusal) []refusalResponse {
+	out := make([]refusalResponse, 0, len(refusals))
+
+	for _, r := range refusals {
+		out = append(out, refusalResponse{
+			Runner:           r.Runner,
+			Reason:           refusalReasonOf(r.Reason),
+			At:               r.At,
+			OthersFirstUntil: timeOrNil(r.OthersFirstUntil),
+		})
+	}
+
+	return out
+}
+
 func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy, freshRequired bool) phaseResponse {
 	out := phaseResponse{
 		Kind: string(p.Kind), Claims: p.Claims, Executor: p.Executor, StateVersion: p.StateVersion,
-		Steps: make([]stepRecordResponse, 0, len(p.Steps)), Plan: nil, Gates: make([]gateResponse, 0, len(p.Gates)),
+		Refusals: toRefusals(p.Refusals),
+		Steps:    make([]stepRecordResponse, 0, len(p.Steps)), Plan: nil, Gates: make([]gateResponse, 0, len(p.Gates)),
 		Approvals: make([]approvalResponse, 0, len(p.Approvals)), StartedAt: timeOrNil(p.StartedAt),
 		FinishedAt: timeOrNil(p.FinishedAt), EarlierAttempts: attemptsOf(p.Earlier),
 	}
@@ -605,6 +636,21 @@ func cleanupModeOf(m job.CleanupMode) string {
 	}
 
 	return string(mode)
+}
+
+// refusalReasonOf returns the reason of a refused claim for the answer. A value that is
+// not a refusal reason shows as no reason: a text of a runner could hold a path, a host
+// name or a secret.
+//
+// Defense in depth: this check stays so that no other text reaches a reader of a job. It
+// does not rely on the check of the release request, on the check of the change in the
+// store, or on the check of the stored row.
+func refusalReasonOf(r job.ReleaseReason) string {
+	if !r.Counts() {
+		return ""
+	}
+
+	return string(r)
 }
 
 // runAsOf returns the response form of r, or nil for none.

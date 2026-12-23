@@ -8146,7 +8146,7 @@ func (q *Queries) GetDriftResult(ctx context.Context, arg GetDriftResultParams) 
 const getDurableOperation = `-- name: GetDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
     claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
-    required_labels
+    required_labels, avoid_owners, avoid_until_ms
 FROM durable_operations WHERE id = ?
 `
 
@@ -8174,6 +8174,8 @@ func (q *Queries) GetDurableOperation(ctx context.Context, id string) (DurableOp
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+		&i.AvoidOwners,
+		&i.AvoidUntilMs,
 	)
 	return i, err
 }
@@ -8181,7 +8183,7 @@ func (q *Queries) GetDurableOperation(ctx context.Context, id string) (DurableOp
 const getDurableOperationByKey = `-- name: GetDurableOperationByKey :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
     claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
-    required_labels
+    required_labels, avoid_owners, avoid_until_ms
 FROM durable_operations WHERE start_key = ?
 `
 
@@ -8209,6 +8211,8 @@ func (q *Queries) GetDurableOperationByKey(ctx context.Context, startKey string)
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+		&i.AvoidOwners,
+		&i.AvoidUntilMs,
 	)
 	return i, err
 }
@@ -14262,8 +14266,8 @@ const insertDurableOperation = `-- name: InsertDurableOperation :exec
 INSERT INTO durable_operations (
     id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
     claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
-    required_labels
-) VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, 0, 0, ?, ?, ?, ?)
+    required_labels, avoid_owners, avoid_until_ms
+) VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, 0, 0, ?, ?, ?, ?, '[]', 0)
 `
 
 type InsertDurableOperationParams struct {
@@ -31582,7 +31586,8 @@ func (q *Queries) UpdateChangeOrderEnd(ctx context.Context, arg UpdateChangeOrde
 const updateDurableOperation = `-- name: UpdateDurableOperation :exec
 UPDATE durable_operations
 SET state = ?, attempt = ?, expiries = ?, deadline_releases = ?, failures = ?, last_error = ?, claim_owner = ?, claim_token = ?,
-    claim_expires_at_ms = ?, cancel_requested = ?, cancel_requested_at_ms = ?, not_before_ms = ?, updated_at_ms = ?
+    claim_expires_at_ms = ?, cancel_requested = ?, cancel_requested_at_ms = ?, not_before_ms = ?, updated_at_ms = ?,
+    avoid_owners = ?, avoid_until_ms = ?
 WHERE id = ?
 `
 
@@ -31600,6 +31605,8 @@ type UpdateDurableOperationParams struct {
 	CancelRequestedAtMs int64
 	NotBeforeMs         int64
 	UpdatedAtMs         int64
+	AvoidOwners         string
+	AvoidUntilMs        int64
 	ID                  string
 }
 
@@ -31619,6 +31626,8 @@ func (q *Queries) UpdateDurableOperation(ctx context.Context, arg UpdateDurableO
 		arg.CancelRequestedAtMs,
 		arg.NotBeforeMs,
 		arg.UpdatedAtMs,
+		arg.AvoidOwners,
+		arg.AvoidUntilMs,
 		arg.ID,
 	)
 	return err

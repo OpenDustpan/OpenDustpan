@@ -672,7 +672,11 @@ CREATE TABLE durable_operations (
     updated_at_ms       INTEGER NOT NULL,
     -- The labels that a claim must hold, as a JSON object of strings.
     required_labels     TEXT    NOT NULL DEFAULT '{}'
-        CHECK (json_valid(required_labels) AND json_type(required_labels) = 'object')
+        CHECK (json_valid(required_labels) AND json_type(required_labels) = 'object'),
+    -- The owners that a claim refuses before avoid_until_ms, as a JSON array.
+    avoid_owners        TEXT    NOT NULL DEFAULT '[]'
+        CHECK (json_valid(avoid_owners) AND json_type(avoid_owners) = 'array'),
+    avoid_until_ms      INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
 CREATE TABLE durable_steps (

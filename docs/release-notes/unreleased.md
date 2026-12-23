@@ -55,6 +55,13 @@ that the first release notes must hold.
   entries, use the chain check, `GET /api/audit/check`, which reports the
   number of entries that it checked.
 
+### A refused phase goes to another runner first
+
+- When a runner refuses a phase, the runners that refused it do not get the
+  phase for 2 minutes, if another online runner of the pool can take it.
+- Each phase of `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job}` has the
+  new field `refusals`, with the runner, the reason and the time of each refusal.
+
 ### The reason of a claim release is checked
 
 - `POST /runner/v1/claims/{operation}/release` checks a reason that is not
@@ -65,5 +72,8 @@ that the first release notes must hold.
   character, or a longer reason, now answers 400 `invalid`, and the claim
   stays.
 - A release with another reason writes the audit entry `claim-released`.
+- The reasons `image-pull-failed`, `sandbox-start-failed` and `work-refused`
+  are now refusals, as `step-user-refused` is. The third refusal of a phase
+  fails the phase. With an `exitCode`, they answer 400 `invalid`.
 - What to do: send a short reason with no control characters. The runner and
-  the launcher of this build send only the two refusal reasons.
+  the launcher of this build send only `step-user-refused` and `launcher-exit`.

@@ -345,6 +345,9 @@ The server checks the `reason` of a release with an allowlist:
 | `step-user-refused` | none | Releases the claim, then writes the audit entry `claim-refused`. |
 | `launcher-exit` | 64, 65, 66 or 67 | Releases the claim, then writes the audit entry `claim-refused` with the change `exitCode`. |
 | `operation-pod-refused` | none | Releases the claim, then writes the audit entry `claim-refused` with the change `refusal`. |
+| `image-pull-failed` | none | The coordinator could not get the image. The server does the same as for `step-user-refused`. |
+| `sandbox-start-failed` | none | The sandbox did not start, so no launcher ran. The server does the same as for `step-user-refused`. |
+| `work-refused` | none | The coordinator does not accept the work. The server does the same as for `step-user-refused`. |
 | Any other text, or none | ignored | Releases the claim, then writes the audit entry `claim-released` with the reason. |
 
 The reason `operation-pod-refused` is for the pod of an operation. No user can
@@ -354,9 +357,10 @@ start a job in that pod yet, so no coordinator sends this reason. The field
 with this reason and no `refusal`, an unknown code or an `exitCode` gets 400
 `invalid`. A `refusal` with another reason gets 400 `invalid`. The claim stays.
 
-A release with `step-user-refused` and an `exitCode`, or with `launcher-exit`
-and no `exitCode` or another value, gets 400 `invalid`. The claim stays. A claim
-of a sweep pool takes no refusal reason and gets 400 `invalid`.
+A release with `launcher-exit` and no `exitCode` or another value gets 400
+`invalid`. An `exitCode` with another refusal reason gets 400 `invalid`. The
+claim stays. A claim of a sweep pool takes no refusal reason and gets 400
+`invalid`.
 
 Another reason is at most 256 bytes of UTF-8 text with only printable
 characters: no CR, LF, tab, other control character or format character. A
@@ -377,10 +381,23 @@ The audit entry `claim-refused` has the action `runner:claim`, the outcome
 `released`, `failed` or `phase-failed`. If the append fails, the answer is an
 error and the release stays.
 
-Each release with one of the three refusal reasons adds 1 to the count of refusals of the
-phase. The third one fails the phase with the reason
-`the runner refused this phase 3 times.`, and the change `release` is
-`phase-failed`.
+Each release with a refusal reason, all rows of the table except the last, adds 1
+to the count of refusals of the phase. The third one fails the phase, and the
+change `release` is `phase-failed`. The reason of the job names the last refusal,
+for example `the runner refused this phase 3 times. The last reason is
+image-pull-failed.` The job names the runner, the reason and the time of each
+refusal in the field `refusals` of the phase.
+
+After the first and the second refusal, the phase goes to another runner first.
+For 2 minutes, the runners that refused the phase do not get it. This applies
+only when another runner of the pool is online, is not draining and has the
+labels that the job requires. When there is no such runner, each runner can get
+the phase at once. The server does not look at the work of the other runners, so
+the phase can wait for a busy runner until the end of the 2 minutes. A give-back
+of another runner does not end that time.
+
+Another reason does not count. Use it when the runner itself
+stops, for example `runner-stopping`.
 
 ## The job session
 

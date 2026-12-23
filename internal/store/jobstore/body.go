@@ -179,11 +179,18 @@ type approvalBody struct {
 	AuthAt  time.Time    `json:"authAt"`
 }
 
+type refusalBody struct {
+	Runner           string    `json:"runner"`
+	Reason           string    `json:"reason"`
+	At               time.Time `json:"at"`
+	OthersFirstUntil time.Time `json:"othersFirstUntil"`
+}
+
 type phaseBody struct {
 	Kind         string           `json:"kind"`
 	Operation    string           `json:"operation"`
 	Claims       int              `json:"claims"`
-	Refusals     int              `json:"refusals"`
+	Refusals     []refusalBody    `json:"refusals"`
 	Executor     string           `json:"executor"`
 	Steps        []stepRecordBody `json:"steps"`
 	StateVersion string           `json:"stateVersion"`
@@ -474,7 +481,7 @@ func encodePhase(p *job.Phase) phaseBody {
 		),
 		Operation:    p.Operation,
 		Claims:       p.Claims,
-		Refusals:     p.Refusals,
+		Refusals:     nil,
 		Executor:     p.Executor,
 		Steps:        nil,
 		StateVersion: p.StateVersion,
@@ -489,6 +496,12 @@ func encodePhase(p *job.Phase) phaseBody {
 
 	for i := range p.Earlier {
 		out.EarlierAttempts = append(out.EarlierAttempts, phaseAttemptBody(p.Earlier[i]))
+	}
+
+	for _, r := range p.Refusals {
+		out.Refusals = append(out.Refusals, refusalBody{
+			Runner: r.Runner, Reason: string(r.Reason), At: r.At, OthersFirstUntil: r.OthersFirstUntil,
+		})
 	}
 
 	for i := range p.Steps {
@@ -574,12 +587,31 @@ func wholeAttempts(b *phaseBody) bool {
 	return claims <= b.Claims && steps <= len(b.Steps)
 }
 
+// decodeRefusals returns the refusals of a stored phase. The API shows the reason, so a
+// row holds only a known one.
+func decodeRefusals(bodies []refusalBody) ([]job.Refusal, error) {
+	var out []job.Refusal
+
+	for _, r := range bodies {
+		reason := job.ReleaseReason(r.Reason)
+		if !reason.Counts() {
+			return nil, fmt.Errorf("%w: %w: refusal reason", errBodyValue, ErrDamaged)
+		}
+
+		out = append(out, job.Refusal{
+			Runner: r.Runner, Reason: reason, At: r.At, OthersFirstUntil: r.OthersFirstUntil,
+		})
+	}
+
+	return out, nil
+}
+
 func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 	out := job.Phase{
 		Kind: job.PhaseKind(b.Kind), Operation: b.Operation, Claims: b.Claims, Executor: b.Executor, Steps: nil,
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
 		FinishedAt: b.FinishedAt,
-		Refusals:   b.Refusals,
+		Refusals:   nil,
 		Earlier:    nil,
 	}
 
@@ -590,6 +622,13 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 	for i := range b.EarlierAttempts {
 		out.Earlier = append(out.Earlier, job.PhaseAttempt(b.EarlierAttempts[i]))
 	}
+
+	refusals, err := decodeRefusals(b.Refusals)
+	if err != nil {
+		return job.Phase{}, err
+	}
+
+	out.Refusals = refusals
 
 	for i := range b.Steps {
 		s := &b.Steps[i]

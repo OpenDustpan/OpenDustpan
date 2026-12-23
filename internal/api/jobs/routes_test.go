@@ -3,12 +3,14 @@ package jobs_test
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -544,7 +546,17 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					},
 				},
 				Approvals: nil, StartedAt: at, FinishedAt: at.Add(time.Second),
-				Refusals: 0,
+				Refusals: []job.Refusal{
+					{
+						Runner: "run-1", Reason: job.ReleaseImagePullFailed,
+						At:               time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC),
+						OthersFirstUntil: time.Date(2026, 12, 22, 12, 2, 0, 0, time.UTC),
+					},
+					{
+						Runner: "run-2", Reason: job.ReleaseLauncherExit,
+						At: time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC), OthersFirstUntil: time.Time{},
+					},
+				},
 				Earlier: []job.PhaseAttempt{{
 					Claims: 2, Steps: 3, Executor: "rnr-old", StateVersion: "sv-0", Plan: "pln-old", Reason: "stale",
 					StartedAt: at, FinishedAt: at.Add(time.Second), ReplacedAt: at.Add(time.Minute),
@@ -568,7 +580,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					},
 				},
 				StartedAt: time.Time{}, FinishedAt: time.Time{},
-				Refusals: 0, Earlier: nil,
+				Refusals: nil,
+				Earlier:  nil,
 			},
 		},
 		StateChangedAt: time.Time{},
@@ -837,6 +850,9 @@ func TestJobDocument(t *testing.T) {
 
 		`"profile":"prf-secret-profile"`, `"repository":"acme/infra"`, `"exitCode":0`, `"cleanupMode":"pid1"`, `"subject":"bo"`, `"verdict":"approve"`,
 		`"name":"plan","role":"tool","phase":"plan","changesResources":false`,
+		`"refusals":[{"runner":"run-1","reason":"image-pull-failed","at":"2026-12-22T12:00:00Z",` +
+			`"othersFirstUntil":"2026-12-22T12:02:00Z"},` +
+			`{"runner":"run-2","reason":"launcher-exit","at":"2026-12-22T12:00:00Z"}]`, `"refusals":[]`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lacks %s: %s", want, body)
@@ -1201,6 +1217,58 @@ func TestJobShowsOnlyAKnownCleanupMode(t *testing.T) {
 
 			if tt.want == "" && strings.Contains(doc, "cleanupMode") {
 				t.Fatalf("job document = %s, want no cleanupMode key", doc)
+			}
+		})
+	}
+}
+
+// TestJobShowsOnlyTheIDAndTheReasonOfARefusal reads the refusals of a phase as a person who
+// can read the runners of the namespace, and as one who cannot. Both get the same answer:
+// the ID of the runner, as in the executor of the phase, and a known reason. A reason that
+// is a text of a runner does not reach the answer.
+//
+// Removal test: return the stored reason as it is, and the answer shows the text.
+func TestJobShowsOnlyTheIDAndTheReasonOfARefusal(t *testing.T) {
+	t.Parallel()
+
+	const hostText = "/srv/keys on build-host-7"
+
+	j := runningJob(t, testJob)
+	j.Phases[0].Executor = "run-1"
+	j.Phases[0].Refusals[1].Reason = hostText
+
+	readRunners := string(identity.ActionNamespaceReadRunners) + " acme"
+
+	for name, holds := range map[string][]string{
+		"with namespace:read-runners":    append(holdsBoth(), readRunners),
+		"without namespace:read-runners": holdsBoth(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			handler := newHandler(t, newAuthorizer(holds...), newFakeJobs(j))
+			rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), hostText) {
+				t.Fatalf("answer = %d %s, want 200 without the text of the runner", rec.Code, rec.Body.String())
+			}
+
+			var doc struct {
+				Phases []map[string]any `json:"phases"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+
+			want := []any{
+				map[string]any{
+					"runner": "run-1", "reason": "image-pull-failed", "at": "2026-12-22T12:00:00Z",
+					"othersFirstUntil": "2026-12-22T12:02:00Z",
+				},
+				map[string]any{"runner": "run-2", "reason": "", "at": "2026-12-22T12:00:00Z"},
+			}
+			if got := doc.Phases[0]; got["executor"] != "run-1" || !reflect.DeepEqual(got["refusals"], want) {
+				t.Fatalf("executor %v, refusals %v; want run-1 and %v", got["executor"], got["refusals"], want)
 			}
 		})
 	}
