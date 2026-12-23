@@ -185,16 +185,31 @@ func run(args []string, in *IO) error {
 		return fmt.Errorf("%w: %w", ErrHarden, err)
 	}
 
-	return operations()[o.kind](&o, in)
+	return operations()[o.kind].do(&o, in)
 }
 
-// operations returns the action of each kind of operation. parse makes only
-// these kinds.
-func operations() map[string]func(o *op, in *IO) error {
-	return map[string]func(o *op, in *IO) error{
-		opMkdir: doMkdir, opWrite: doWrite, opRead: doRead, opGroup: doGroup, opBind: doBind,
-		opOpen: doFile, opCreate: doFile, opLink: doLink, opCheck: doCheck, opCache: doPluginCache,
-		opRemove: func(o *op, _ *IO) error { return doRemove(o) },
+// operation is one kind of operation of the child.
+type operation struct {
+	// parse checks the arguments. The op that it returns has the kind args[0].
+	parse func(args []string) (op, error)
+	do    func(o *op, in *IO) error
+}
+
+// operations returns each kind of operation. parse and run both read this table,
+// so no accepted kind is without an action.
+func operations() map[string]operation {
+	return map[string]operation{
+		opMkdir:  {parse: parseMkdir, do: doMkdir},
+		opWrite:  {parse: parseWrite, do: doWrite},
+		opRemove: {parse: parseRemove, do: func(o *op, _ *IO) error { return doRemove(o) }},
+		opRead:   {parse: parseRead, do: doRead},
+		opGroup:  {parse: parseGroup, do: doGroup},
+		opBind:   {parse: parseBind, do: doBind},
+		opOpen:   {parse: parseFile, do: doFile},
+		opCreate: {parse: parseFile, do: doFile},
+		opLink:   {parse: parseLink, do: doLink},
+		opCheck:  {parse: parseCheck, do: doCheck},
+		opCache:  {parse: parsePluginCache, do: doPluginCache},
 	}
 }
 
@@ -210,30 +225,12 @@ func parse(args []string) (op, error) {
 		return op{}, fmt.Errorf("%w: no operation", ErrArgs)
 	}
 
-	switch args[0] {
-	case opMkdir:
-		return parseMkdir(args)
-	case opWrite:
-		return parseWrite(args)
-	case opRemove:
-		return parseRemove(args)
-	case opRead:
-		return parseRead(args)
-	case opGroup:
-		return parseGroup(args)
-	case opBind:
-		return parseBind(args)
-	case opOpen, opCreate:
-		return parseFile(args)
-	case opLink:
-		return parseLink(args)
-	case opCheck:
-		return parseCheck(args)
-	case opCache:
-		return parsePluginCache(args)
-	default:
+	known, ok := operations()[args[0]]
+	if !ok {
 		return op{}, fmt.Errorf("%w: unknown operation", ErrArgs)
 	}
+
+	return known.parse(args)
 }
 
 // cleanAbs reports whether p is an absolute clean path.
