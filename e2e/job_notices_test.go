@@ -100,6 +100,14 @@ func (r *signedReceiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 func (r *signedReceiver) waitFor(t *testing.T, id, kind string) jobNoticeDoc {
 	t.Helper()
 
+	return r.waitForAttribute(t, kind, "job.id", id)
+}
+
+// waitForAttribute returns the first verified body of the type kind whose
+// attribute key has the value want.
+func (r *signedReceiver) waitForAttribute(t *testing.T, kind, key, want string) jobNoticeDoc {
+	t.Helper()
+
 	ctx, cancel := context.WithTimeout(t.Context(), chatDeliveryWait)
 	defer cancel()
 
@@ -113,7 +121,7 @@ func (r *signedReceiver) waitFor(t *testing.T, id, kind string) jobNoticeDoc {
 		}
 
 		for i := range bodies {
-			if bodies[i].Type == kind && bodies[i].Attributes["job.id"] == id {
+			if bodies[i].Type == kind && bodies[i].Attributes[key] == want {
 				return bodies[i]
 			}
 		}
@@ -121,7 +129,7 @@ func (r *signedReceiver) waitFor(t *testing.T, id, kind string) jobNoticeDoc {
 		select {
 		case <-r.arrived:
 		case <-ctx.Done():
-			t.Fatalf("no signed %s of job %s arrived", kind, id)
+			t.Fatalf("no signed %s with %s %s arrived", kind, key, want)
 		}
 	}
 }
