@@ -587,7 +587,9 @@ calls no provider and does not start again. See
 [Refused claims](../guides/refused-claims.md).
 
 The `unit.name` field keeps the name from the start of the job. A rename does
-not change it. To find the current stack or workspace, use `unit.id`.
+not change it. To find the current stack or workspace, use `unit.id`. The server
+still dispatches a queued job after a rename. The steps of the job also keep the
+name from the start, so a step that uses the old name can fail.
 
 A step never shows its arguments or its variables. The document does not show
 the idempotency key, the durable operation of a phase or

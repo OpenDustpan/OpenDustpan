@@ -324,9 +324,10 @@ func (m queuedMembership) Collection(ctx context.Context, u identity.Object) (co
 		return "", fmt.Errorf("%w: %w", job.ErrUnitGone, err)
 	}
 	// Defense in depth: do not rely on the inventory lookup to check the
-	// namespace, stable ID or the name used to select the unit default.
-	if err != nil || e.Namespace != u.Namespace() || e.Tool != u.Tool() || e.UnitID != u.UnitID() ||
-		e.Name != u.UnitName() {
+	// namespace, the tool or the stable ID. The gate store checks them too when
+	// it reads the unit default, which it finds by the stable ID. The name is
+	// not compared: it is a label, and a rename must not stop a queued job.
+	if err != nil || e.Namespace != u.Namespace() || e.Tool != u.Tool() || e.UnitID != u.UnitID() {
 		return "", job.ErrNotFound
 	}
 	if e.Collection == "" {
