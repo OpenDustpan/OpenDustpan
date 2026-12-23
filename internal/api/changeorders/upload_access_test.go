@@ -1,6 +1,7 @@
 package changeorders_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,11 +9,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/changeorders"
 	"opendustpan.org/opendustpan/internal/api/route"
+	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -23,6 +27,8 @@ import (
 )
 
 const uploadPath = "/api/dustpan/v1/namespaces/acme/units/ws-one/uploaded-plans"
+
+const uploadRequestID = "0123456789abcdef0123456789abcdef"
 
 type sealedBody struct{}
 
@@ -40,6 +46,9 @@ type accessSpy struct {
 	ws                                   workspace.Workspace
 	scope                                identity.Scope
 	trace, fail, deny, path, auth, extra string
+	leaveAt                              string
+	leave                                context.CancelFunc
+	logs                                 bytes.Buffer
 }
 
 var errUploadRead = errors.New("private-canary")
@@ -128,6 +137,9 @@ func (s *accessSpy) Append(ctx context.Context, fence namespace.Fence, e audit.E
 	if fence != s.ns.Fence() || e.Namespace != s.ns.Name {
 		s.t.Fatal("wrong audit fence")
 	}
+	if err := ctx.Err(); err != nil {
+		return audit.Entry{}, fmt.Errorf("append: %w", err)
+	}
 	entry, err := s.recordingAudit.Append(ctx, fence, e)
 	if s.fail == "audit" {
 		return audit.Entry{}, errUploadRead
@@ -144,6 +156,9 @@ func (s *accessSpy) AppendServer(ctx context.Context, e audit.Entry) (audit.Entr
 
 func (s *accessSpy) step(key string) error {
 	s.trace += key
+	if key == s.leaveAt {
+		s.leave()
+	}
 	if key == s.fail {
 		return errUploadRead
 	}
@@ -201,7 +216,7 @@ func (s *accessSpy) run() (changeorders.UploadTarget, bool, *httptest.ResponseRe
 		Namespaces: ns,
 		Units:      s,
 		Now:        uploadNow,
-		Logger:     slog.Default(),
+		Logger:     slog.New(slog.NewTextHandler(&s.logs, nil)),
 		Audit:      s,
 	}
 	mux := route.NewMux()
@@ -213,7 +228,11 @@ func (s *accessSpy) run() (changeorders.UploadTarget, bool, *httptest.ResponseRe
 			target, ok = access.Check(w, r)
 		},
 	)
-	req := httptest.NewRequestWithContext(s.t.Context(), http.MethodPost, s.path, sealedBody{})
+	ctx, cancel := context.WithCancel(requestid.WithContext(s.t.Context(), uploadRequestID))
+	defer cancel()
+	s.leave = cancel
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, s.path, sealedBody{})
+	req.Header.Set("User-Agent", "upload-test")
 	req.Header.Set("Authorization", s.auth)
 	if s.extra != "" {
 		req.Header.Add("Authorization", s.extra)
@@ -298,6 +317,88 @@ func TestUploadAccessAuditFailure(t *testing.T) {
 	}
 	s.checkAnswer(rec, failed)
 	s.checkAudit(forbidden)
+	s.checkLog("upload.audit")
+}
+
+// The client leaves during the check of the author grant.
+func TestUploadAccessCanceledRequest(t *testing.T) {
+	t.Parallel()
+	s := newAccessSpy(t)
+	s.deny, s.leaveAt = "A", "A"
+	_, ok, rec := s.run()
+	if ok {
+		t.Fatal("a refused caller passed")
+	}
+	s.checkAnswer(rec, forbidden)
+	s.checkAudit(forbidden)
+	s.checkLog("")
+}
+
+// checkLog wants one line that names step, or no line for an empty step.
+func (s *accessSpy) checkLog(step string) {
+	s.t.Helper()
+	got := s.logs.String()
+	if step == "" {
+		if got != "" {
+			s.t.Errorf("log = %q, want none", got)
+		}
+		return
+	}
+	words := strings.Fields(got)
+	if strings.Count(got, "\n") != 1 || !slices.Contains(words, "op="+step) ||
+		!slices.Contains(words, "status=503") || strings.Contains(got, errUploadRead.Error()) {
+		s.t.Errorf("log = %q, want one line for %s with no error text", got, step)
+	}
+}
+
+func scopeNamespace(n namespace.Name) func(*identity.Scope) {
+	return func(s *identity.Scope) { s.Namespaces = []identity.Object{identity.NamespaceObject(n)} }
+}
+
+func scopeCollection(n namespace.Name) func(*identity.Scope) {
+	return func(s *identity.Scope) { s.Collections = []identity.Object{identity.CollectionObject(n, "infra")} }
+}
+
+// A grant on the namespace or on a collection needs the exact checks of the
+// unit too. A grant on another namespace gives nothing.
+func TestUploadAccessScopes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		set  func(*identity.Scope)
+		ok   bool
+	}{
+		{"namespace", scopeNamespace("acme"), true},
+		{"collection", scopeCollection("acme"), true},
+		{"every", func(s *identity.Scope) { *s = identity.Every() }, true},
+		{"other namespace", scopeNamespace("other"), false},
+		{"other collection", scopeCollection("other"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newAccessSpy(t)
+			s.scope.Units = nil
+			tc.set(&s.scope)
+			_, ok, rec := s.run()
+			want := "TPDGNSURWAL"
+			if !tc.ok {
+				want = "TPDGNS"
+				s.checkAnswer(rec, hidden)
+			}
+			if ok != tc.ok || s.trace != want {
+				t.Fatalf("passed %v with calls %q, want %v with %q", ok, s.trace, tc.ok, want)
+			}
+		})
+	}
+}
+
+// uploadStep names the step in the log for a lookup of the trace.
+func uploadStep(key string) string {
+	return map[string]string{
+		"T": "upload.authenticate", "P": "upload.principal", "D": "upload.address", "G": "upload.namespace-grant",
+		"N": "upload.namespace", "S": "upload.read-scope", "U": "upload.unit", "R": "upload.read-grant",
+		"W": "upload.workspace", "A": "upload.author-grant", "L": "upload.plan-grant",
+	}[key]
 }
 
 func TestUploadAccessDenied(t *testing.T) {
@@ -314,6 +415,7 @@ func TestUploadAccessDenied(t *testing.T) {
 			}
 			s.checkAnswer(rec, tc.code)
 			s.checkAudit(tc.code)
+			s.checkLog(uploadStep(s.fail))
 		})
 	}
 }
@@ -343,6 +445,7 @@ func (s *accessSpy) checkAudit(code string) {
 		e.PrincipalKind = string(s.caller.Kind)
 	}
 	e.Channel, e.Kind, e.Action, e.Reason = audit.ChannelAPI, audit.KindChange, "plan.upload", code
+	e.SourceIP, e.UserAgent, e.RequestID = "192.0.2.1", "upload-test", uploadRequestID
 	e.Outcome = audit.OutcomeDenied
 	if code == failed {
 		e.Outcome = audit.OutcomeFailure
@@ -360,6 +463,10 @@ func (s *accessSpy) checkAudit(code string) {
 	if !reflect.DeepEqual(s.entries, []audit.Entry{e}) {
 		s.t.Errorf("audit %+v want %+v", s.entries, e)
 	}
+}
+
+func uploadPathID(id string) func(*accessSpy) {
+	return func(s *accessSpy) { s.path = "/api/dustpan/v1/namespaces/acme/units/" + id + "/uploaded-plans" }
 }
 
 // The trace records token, principal, address, namespace grant, namespace,
@@ -482,6 +589,17 @@ func uploadCases() []uploadCase {
 			hidden,
 			func(s *accessSpy) { s.path = "/api/dustpan/v1/namespaces/acme/units/ws-!/uploaded-plans" },
 		},
+		{"other ID kind", "T", hidden, uploadPathID("st-one")},
+		{"empty ID", "T", hidden, uploadPathID("ws-")},
+		{"long ID", "T", hidden, uploadPathID("ws-" + strings.Repeat("a", 98))},
+		{"no kind", "TP", forbidden, func(s *accessSpy) { s.caller.Kind, s.person.Kind = "", "" }},
+		{"invalid name", "TPDGNSURW", hidden, func(s *accessSpy) {
+			obj, err := identity.UnitObject("opentofu", "acme", "bad/name")
+			if err != nil {
+				s.t.Fatal(err)
+			}
+			s.unit, s.ws.Ref.Name = obj.WithUnitID("ws-one"), "bad/name"
+		}},
 		{"no read scope", "TPDGNS", hidden, func(s *accessSpy) { s.scope.Units = nil }},
 		{"other grant", "TPDGNS", hidden, func(s *accessSpy) { s.scope.Units[0] = s.unit.WithUnitID("ws-other") }},
 		{"missing unit", "TPDGNSU", hidden, func(s *accessSpy) { s.unit = identity.Object{} }},

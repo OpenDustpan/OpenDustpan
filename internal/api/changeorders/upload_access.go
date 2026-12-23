@@ -10,11 +10,14 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/changeordersvc"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/requestfacts"
+	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -27,6 +30,8 @@ import (
 const (
 	uploadTool      = "opentofu"
 	maxUploadUnitID = 100
+	// uploadAuditTimeout limits the write of the entry of a refusal.
+	uploadAuditTimeout = 5 * time.Second
 )
 
 // UploadAccess checks the caller and the target before the first body or state read.
@@ -73,7 +78,7 @@ func (a UploadAccess) Check(w http.ResponseWriter, r *http.Request) (UploadTarge
 		if errors.Is(err, identity.ErrUnauthenticated) {
 			wr.Write(ctx, w, err)
 		} else {
-			wr.WriteProblem(ctx, w, uploadFailure())
+			wr.WriteProblem(ctx, w, a.failure(ctx, "upload.authenticate", err))
 		}
 		return empty, false
 	}
@@ -86,8 +91,8 @@ func (a UploadAccess) Check(w http.ResponseWriter, r *http.Request) (UploadTarge
 	if refusal.Status == 0 {
 		return target, true
 	}
-	if err := a.recordRefusal(ctx, p, target, refusal); err != nil {
-		refusal = uploadFailure()
+	if err := a.recordRefusal(r, p, target, refusal); err != nil {
+		refusal = a.failure(ctx, "upload.audit", err)
 	}
 	wr.WriteProblem(ctx, w, refusal)
 	return empty, false
@@ -117,11 +122,12 @@ func (a UploadAccess) checkTarget(
 		return refusal
 	}
 	if err = a.Grants.Authorize(ctx, p, identity.ActionChangeOrderAuthor, t.Unit); err != nil {
-		return uploadError(err, identity.ErrDenied, uploadForbidden())
+		return a.refuse(ctx, "upload.author-grant", err, identity.ErrDenied, uploadForbidden())
 	}
 	if err = a.Grants.Authorize(ctx, p, identity.ActionUnitRunPlan, t.Unit); err != nil {
-		return uploadError(err, identity.ErrDenied, problem.New(http.StatusForbidden, errcode.UploadPlanRequired,
-			"unit:run-plan needed on the unit. Ask a namespace administrator for the grant."))
+		needed := problem.New(http.StatusForbidden, errcode.UploadPlanRequired,
+			"unit:run-plan needed on the unit. Ask a namespace administrator for the grant.")
+		return a.refuse(ctx, "upload.plan-grant", err, identity.ErrDenied, needed)
 	}
 	var allowed problem.Problem
 	return allowed
@@ -138,7 +144,7 @@ func (a UploadAccess) checkUploader(
 	}
 	rec, err := a.People.GetPrincipalBySubject(ctx, p.Subject)
 	if err != nil {
-		return uploadError(err, principal.ErrNotFound, uploadForbidden())
+		return a.refuse(ctx, "upload.principal", err, principal.ErrNotFound, uploadForbidden())
 	}
 	actor := changeorder.Actor{PrincipalID: rec.ID, Subject: rec.Subject, Kind: identity.Kind(rec.Kind), Agent: ""}
 	if !eligibleRecord(rec, name) || !actor.Kind.Known() || rec.Subject != p.Subject ||
@@ -192,14 +198,14 @@ func (a UploadAccess) checkUploadNamespace(
 	t *UploadTarget,
 ) problem.Problem {
 	if err := a.Addresses.CheckAddress(ctx, name); err != nil {
-		return uploadError(err, ipallow.ErrAddressNotAllowed, uploadForbidden())
+		return a.refuse(ctx, "upload.address", err, ipallow.ErrAddressNotAllowed, uploadForbidden())
 	}
 	if err := a.Grants.Authorize(ctx, p, identity.ActionNamespaceRead, identity.NamespaceObject(name)); err != nil {
-		return uploadError(err, identity.ErrDenied, hiddenUnit())
+		return a.refuse(ctx, "upload.namespace-grant", err, identity.ErrDenied, hiddenUnit())
 	}
 	ns, err := a.Namespaces.Get(ctx, name)
 	if err != nil {
-		return uploadError(err, namespace.ErrNotFound, hiddenUnit())
+		return a.refuse(ctx, "upload.namespace", err, namespace.ErrNotFound, hiddenUnit())
 	}
 	if _, err = namespace.ParseID(ns.ID.String()); err != nil || ns.Name != name || ns.FailoverVersion <= 0 {
 		return hiddenUnit()
@@ -212,7 +218,7 @@ func (a UploadAccess) checkUploadNamespace(
 func (a UploadAccess) checkUnit(ctx context.Context, p identity.Principal, id string, t *UploadTarget) problem.Problem {
 	scope, err := a.Grants.ListObjects(ctx, p, identity.ActionChangeOrderRead)
 	if err != nil {
-		return uploadError(err, identity.ErrDenied, hiddenUnit())
+		return a.refuse(ctx, "upload.read-scope", err, identity.ErrDenied, hiddenUnit())
 	}
 	if !mayReadUnit(scope, t.Namespace.Name, id) {
 		return hiddenUnit()
@@ -228,18 +234,20 @@ func (a UploadAccess) checkLiveUnit(
 ) problem.Problem {
 	units, err := a.Units.UnitObjects(ctx, []string{id})
 	if err != nil {
-		return uploadFailure()
+		return a.failure(ctx, "upload.unit", err)
 	}
 	obj := units[id]
+	// Defense in depth: an object with this unit ID is a unit. The kind check
+	// does not rely on that.
 	if !obj.IsUnit() || obj.UnitID() != id || obj.Tool() != uploadTool || obj.Namespace() != t.Namespace.Name {
 		return hiddenUnit()
 	}
 	if err = a.Grants.Authorize(ctx, p, identity.ActionChangeOrderRead, obj); err != nil {
-		return uploadError(err, identity.ErrDenied, hiddenUnit())
+		return a.refuse(ctx, "upload.read-grant", err, identity.ErrDenied, hiddenUnit())
 	}
 	ws, err := a.Units.GetWorkspaceByID(ctx, workspace.ID(id))
 	if err != nil {
-		return uploadError(err, workspace.ErrNotFound, hiddenUnit())
+		return a.refuse(ctx, "upload.workspace", err, workspace.ErrNotFound, hiddenUnit())
 	}
 	// Defense in depth: A restored workspace can have the same name and a different owner.
 	if !matchesOwner(ws, id, t.Namespace, obj) {
@@ -251,6 +259,8 @@ func (a UploadAccess) checkLiveUnit(
 }
 
 func matchesOwner(ws workspace.Workspace, id string, ns namespace.Namespace, obj identity.Object) bool {
+	// Defense in depth: the store checks a name when it makes the workspace. A
+	// restored row did not pass that check.
 	_, err := workspace.ParseName(ws.Ref.Name.String())
 	return err == nil && ws.ID.String() == id &&
 		ws.NamespaceID == ns.ID && ws.Ref.Namespace == ns.Name && ws.Ref.Name.String() == obj.UnitName()
@@ -276,13 +286,19 @@ func mayReadUnit(scope identity.Scope, name namespace.Name, id string) bool {
 	return false
 }
 
+// recordRefusal outlives the request: a client that disconnects must not lose
+// the entry of its refusal.
 func (a UploadAccess) recordRefusal(
-	ctx context.Context,
+	r *http.Request,
 	p identity.Principal,
 	t UploadTarget,
 	refusal problem.Problem,
 ) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), uploadAuditTimeout)
+	defer cancel()
 	var e audit.Entry
+	facts := requestfacts.Read(r, audit.ChannelAPI)
+	e.SourceIP, e.UserAgent, e.RequestID = facts.SourceIP(), facts.UserAgent(), requestid.FromContext(ctx)
 	e.At, e.Subject, e.TokenID, e.JobID = a.Now(), p.Subject, p.TokenID, p.JobID
 	if p.Kind.Known() {
 		e.PrincipalKind = string(p.Kind)
@@ -305,11 +321,24 @@ func (a UploadAccess) recordRefusal(
 	return err
 }
 
-func uploadError(err, expected error, refusal problem.Problem) problem.Problem {
+// refuse returns refusal for the expected error, and a failure for any other.
+func (a UploadAccess) refuse(
+	ctx context.Context, step string, err, expected error, refusal problem.Problem,
+) problem.Problem {
 	if errors.Is(err, expected) {
 		return refusal
 	}
-	return uploadFailure()
+	return a.failure(ctx, step, err)
+}
+
+// failure logs the step and the class of the cause, never the error text. The
+// answer names neither.
+func (a UploadAccess) failure(ctx context.Context, step string, err error) problem.Problem {
+	faultlog.LogServer(ctx, a.Logger, "the access check of an upload could not complete", faultlog.Fields{
+		Status: http.StatusServiceUnavailable, Cause: faultlog.Cause(err),
+		Code: string(errcode.UploadUnavailableService), Op: step,
+	})
+	return problem.New(http.StatusServiceUnavailable, errcode.UploadUnavailableService, "Retry with the same key.")
 }
 
 func hiddenUnit() problem.Problem {
@@ -318,8 +347,4 @@ func hiddenUnit() problem.Problem {
 
 func uploadForbidden() problem.Problem {
 	return problem.New(http.StatusForbidden, errcode.UploadForbidden, "Upload forbidden.")
-}
-
-func uploadFailure() problem.Problem {
-	return problem.New(http.StatusServiceUnavailable, errcode.UploadUnavailableService, "Retry with the same key.")
 }
