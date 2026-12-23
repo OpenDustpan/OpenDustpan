@@ -56,7 +56,7 @@ func newPoolHandler(
 		Namespaces:  namespaces,
 		Jobs:        jobs,
 		Units:       nil,
-		Artifacts:   nil, PlanReaders: nil,
+		Artifacts:   nil, PlanReaders: nil, PlanRevealers: nil,
 		Logs:           nil,
 		Cursors:        nil,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},

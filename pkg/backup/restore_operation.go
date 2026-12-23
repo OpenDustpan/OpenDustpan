@@ -507,10 +507,12 @@ type RestoreOperations interface {
 
 	// CheckRestoreFence checks, with no write, that f is the live claim of
 	// the operation of the checking or applying restore id. It records no
-	// step and changes no row. A restore calls it before it writes a live
-	// blob, because the write changes a store that the fence does not guard.
-	// It checks f with the rules of durable.Store.RecordStep. It returns the
-	// errors of the fence, ErrRestoreNotFound and ErrRestoreNotRunning.
+	// step and changes no row. A restore calls it before it stages, before it
+	// writes a live blob and before it deletes a temporary blob, because the
+	// fence does not guard these changes. It checks f with the rules of
+	// durable.Store.RecordStep. It returns the errors of the fence first, then
+	// ErrRestoreNotFound and ErrRestoreNotRunning. So these two come only for
+	// a live claim.
 	CheckRestoreFence(ctx context.Context, f durable.StepFence, id RestoreID) error
 
 	// RestoreEvents returns the audit events of the restore id in the order
