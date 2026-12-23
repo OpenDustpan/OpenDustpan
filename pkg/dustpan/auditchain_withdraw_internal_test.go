@@ -284,3 +284,23 @@ func TestMigrationOfAnEarlierVersionNeedsANewApproval(t *testing.T) {
 		t.Errorf("record = %+v, %v; want off with no wait", rec, err)
 	}
 }
+
+// TestNewWaitClearsAnOldApprovalMark starts an instance with another setting on
+// a record that no change waits on and that still has the mark of an old
+// approval, as if the end of that change had not cleared it. The new wait must
+// not have the mark: a stopped worker could take it as its own approval.
+func TestNewWaitClearsAnOldApprovalMark(t *testing.T) {
+	t.Parallel()
+
+	stored := raceRecord(audit.ChainStateOn, "")
+	stored.MigratingAt = stored.ChangedAt.Add(time.Hour)
+
+	chain, _ := newRacingChain(t, audit.ChainOff, stored)
+	if err := chain.startUp(t.Context()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	want := raceRecord(audit.ChainStateOn, "")
+	want.Pending = true
+	checkRecord(t, chain, want)
+}
