@@ -441,9 +441,10 @@ func endOf(t *testing.T, e *env, id int64) proxy.Record {
 	var end proxy.Record
 
 	if !poll(t, func() bool {
-		for _, r := range e.sink.all() {
-			if r.ID == id {
-				end = r
+		recs := e.sink.all()
+		for i := range recs {
+			if recs[i].ID == id {
+				end = recs[i]
 
 				return true
 			}
