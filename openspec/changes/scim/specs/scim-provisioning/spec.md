@@ -34,10 +34,10 @@ The server SHALL make a SCIM connection, its service principal, a grant of the r
 
 #### Scenario: Missing provider
 - **WHEN** a provider of the configuration file is gone after a restart
-- **THEN** each SCIM route of its connection answers 503, and the API and an alert name the provider
+- **THEN** each SCIM request of its connection that is not a termination answers 503, and the API and an alert name the provider
 
 #### Scenario: Other credentials of the service principal
-- **WHEN** a person makes an access token or a grant for the service principal of a connection
+- **WHEN** a person makes an access token or another grant for the service principal of a connection, or disables or deletes it
 - **THEN** the answer is 409
 
 #### Scenario: Deleted connection
@@ -98,7 +98,7 @@ The server SHALL warn 14 days and 3 days before the expiry of a SCIM token, with
 
 ### Requirement: A user is paired by the subject of the sign-in provider
 
-The server SHALL pair a SCIM user with the principal whose subject is the ID of the paired provider, a colon and the `externalId`. It SHALL never pair by `userName` or an email. When no such principal exists, it SHALL make a person with the source `scim`, no grant and no group.
+The server SHALL pair a SCIM user with the principal whose subject is the ID of the paired provider, a colon and the `externalId`. It SHALL never pair by `userName` or an email. It SHALL refuse a link to a person whose reach holds a sensitive action that is not confined to one namespace. When no such principal exists, it SHALL make a person with the source `scim`, no grant and no group.
 
 #### Scenario: Person who signs in later
 - **WHEN** SCIM makes a user, and the person signs in through the paired provider with the same subject
@@ -108,37 +108,29 @@ The server SHALL pair a SCIM user with the principal whose subject is the ID of 
 - **WHEN** SCIM makes a user for a principal that exists
 - **THEN** the user is linked to the principal, and its source, grants and groups do not change
 
-#### Scenario: Link to a member of a protected group
+#### Scenario: Member of a protected group
 - **WHEN** SCIM makes a user for a member of a protected group, also one who signed in through the paired provider before
-- **THEN** the link waits, and no SCIM write reaches the principal
+- **THEN** the answer is 403 `scim.protected-person`, there is no SCIM user, the principal does not change, and the audit log has a denied entry
 
-#### Scenario: Termination over a link that waits
-- **WHEN** SCIM terminates that user
-- **THEN** the answer is 403, the member stays enabled, the server stores the termination, a critical notification goes to the site administrators, and the API shows the termination as not applied
+#### Scenario: Direct grant
+- **WHEN** SCIM makes a user for a person who is in no group and has a direct grant of `site-administrator`
+- **THEN** the answer is 403 `scim.protected-person`
 
-#### Scenario: Repeated termination over a link that waits
-- **WHEN** SCIM sends the same termination again
-- **THEN** the answer is 403 and there is no second notification
+#### Scenario: Reach that cannot be read
+- **WHEN** the server cannot read the reach of the person
+- **THEN** the create fails, and no link exists
 
-#### Scenario: Confirmed links
-- **WHEN** a person whose reach covers each protected group confirms two links from the list
-- **THEN** the SCIM writes reach both principals, and a stored termination applies in the same transaction
+#### Scenario: Refused person stays visible
+- **WHEN** SCIM sends the refused create three times
+- **THEN** the connection lists the person once in `refusedUsers`, and the site administrators got one critical notification
 
-#### Scenario: Link that the person did not see
-- **WHEN** a link appears after the person read the list, and the person confirms the list
-- **THEN** the new link waits
+#### Scenario: Protected rights after the link
+- **WHEN** a linked person gets protected rights and SCIM then terminates the person
+- **THEN** the connection listed the person in `protectedUsers`, and the person is disabled at once
 
-#### Scenario: Link that changed
-- **WHEN** the member of one link joined another protected group after the person read the list
-- **THEN** the answer is 409 and no link of the request changes
-
-#### Scenario: Caller with less reach
-- **WHEN** the reach of the person does not cover one protected group of the request
-- **THEN** the answer is 403 and no link of the request changes
-
-#### Scenario: Refused link
-- **WHEN** a person refuses a link that has a stored termination
-- **THEN** the termination is gone, and the principal does not change
+#### Scenario: Principal that a person made again
+- **WHEN** an administrator deleted the principal of a SCIM user and made one with the same subject and protected rights
+- **THEN** the next SCIM write of the user answers 403 `scim.protected-person`
 
 #### Scenario: Right of a new connection
 - **WHEN** a site administrator makes a connection
@@ -174,7 +166,7 @@ The server SHALL pair a SCIM user with the principal whose subject is the ID of 
 
 ### Requirement: SCIM writes only to ordinary persons
 
-The server SHALL refuse a SCIM write to a principal that is not a person, a break-glass account, a temporary administrator, a dev person, a local user or a reserved subject. It SHALL refuse a change of `userName` or `emails` of a member of a protected group. Each refusal SHALL have an audit entry.
+The server SHALL refuse a SCIM write to a principal that is not a person, a break-glass account, a temporary administrator, a dev person, a local user or a reserved subject. It SHALL refuse a change of `userName` or `emails` of a person with protected rights. Each refusal SHALL have an audit entry.
 
 #### Scenario: Break-glass account
 - **WHEN** SCIM deactivates a break-glass account, also when another one works
@@ -184,9 +176,13 @@ The server SHALL refuse a SCIM write to a principal that is not a person, a brea
 - **WHEN** SCIM changes the `userName` of a member of a protected group
 - **THEN** the answer is 403 and the user does not change
 
+#### Scenario: Refused attribute with a termination
+- **WHEN** a `PUT` for a protected person has a new `userName` and `active: false`
+- **THEN** the person is disabled, the `userName` does not change, and the audit entry names it
+
 ### Requirement: A termination applies at once
 
-On `active: false` or `DELETE`, the server SHALL disable the person, end the console sessions, end the memberships of the connection and write the audit entry in one transaction, unless the link waits. It SHALL keep the access tokens, and they SHALL not work. No count of terminations SHALL refuse one.
+On `active: false` or `DELETE`, the server SHALL disable the person, end the console sessions, end the memberships of the connection and write the audit entry in one transaction. After each SCIM change, at least one lasting site administrator who can sign in SHALL remain. It SHALL keep the access tokens, and they SHALL not work. No count of terminations SHALL refuse one.
 
 #### Scenario: Next command
 - **WHEN** SCIM terminates a person
@@ -200,17 +196,41 @@ On `active: false` or `DELETE`, the server SHALL disable the person, end the con
 - **WHEN** SCIM terminates 10 persons in 15 minutes and the connection has no mapping
 - **THEN** the server raises the removal alert
 
+#### Scenario: One termination with no mapping
+- **WHEN** SCIM terminates 1 person and the connection has no mapping
+- **THEN** there is no removal alert
+
 #### Scenario: One termination counts once
 - **WHEN** SCIM terminates 5 persons who are in one mapped group of 100 members
 - **THEN** the count of the connection is 5
 
 #### Scenario: Last site administrator
-- **WHEN** SCIM terminates the last enabled site administrator
-- **THEN** the answer is 409, nothing changes, and the server writes an audit entry and raises an alert
+- **WHEN** SCIM terminates the last lasting site administrator
+- **THEN** the answer is 409, the person stays enabled, `unappliedTerminations` lists the person, and a denied audit entry and one critical notification exist
+
+#### Scenario: Only a break-glass account with no passkey remains
+- **WHEN** SCIM terminates a site administrator, and the only other one is a break-glass account that cannot sign in
+- **THEN** the answer is 409
+
+#### Scenario: Only a temporary administrator remains
+- **WHEN** SCIM terminates a site administrator, and the only other one is a temporary administrator
+- **THEN** the answer is 409
+
+#### Scenario: Last administrator through a mapped group
+- **WHEN** a request removes the last lasting site administrator from a SCIM group, or a person deletes that mapping
+- **THEN** the answer is 409, and nothing changes
+
+#### Scenario: Stored termination applied later
+- **WHEN** another lasting site administrator exists, and an administrator applies the stored termination
+- **THEN** the person is disabled, and `unappliedTerminations` is empty
+
+#### Scenario: Missing provider and a termination
+- **WHEN** the provider of the connection is gone after a restart, and SCIM terminates a person
+- **THEN** the person is disabled at once
 
 #### Scenario: Mass termination and break-glass
 - **WHEN** SCIM sends a termination for each person of the installation, break-glass accounts included
-- **THEN** each break-glass account stays enabled, and the removal alert fires. When no break-glass account is a site administrator, the last site administrator stays enabled too
+- **THEN** each break-glass account stays enabled, and the removal alert fires. When no break-glass account that works is a site administrator, one lasting site administrator stays enabled too
 
 #### Scenario: Break-glass member with the source of a connection
 - **WHEN** a stored membership of a break-glass account has the source of a connection, and the connection is deleted
@@ -230,7 +250,11 @@ On `active: false` or `DELETE`, the server SHALL disable the person, end the con
 
 #### Scenario: Restore that replaces the access tables
 - **WHEN** a restore replaces the access tables
-- **THEN** each connection is suspended, each SCIM route answers 503, and an alert asks a person to act
+- **THEN** each SCIM token is revoked, each connection is suspended, no SCIM request changes anything, and an alert asks a person to act
+
+#### Scenario: Person that SCIM disabled after the backup
+- **WHEN** a restore replaces the access tables, and SCIM disabled a person after the backup
+- **THEN** the person is disabled by the connection after the restore
 
 #### Scenario: Resume after a restore
 - **WHEN** an administrator resumes the connection and starts a full provisioning
@@ -250,11 +274,23 @@ The setting `identity.revokeTokensOnRemoval` SHALL be off by default, and the AP
 
 ### Requirement: Only the connection that disabled a person enables the person
 
-The server SHALL store who disabled a person, with one record for each source. On `active: true`, it SHALL remove the record of the connection only, and SHALL enable the person only when no other record exists. An enable SHALL apply the SCIM groups of the person again.
+The server SHALL store who disabled a person, with one record for each source. On `active: true`, it SHALL enable the person and remove the record of the connection only when no other record exists. Else it SHALL change nothing. An enable SHALL apply the SCIM groups of the person again.
 
 #### Scenario: Return of a person
 - **WHEN** a connection disabled a person and sends `active: true`
 - **THEN** the person is enabled, and joins the mapped groups that the provider still names
+
+#### Scenario: No value for active
+- **WHEN** a `PUT` for a terminated person has no `active`, or a `PATCH` removes `active`
+- **THEN** the person stays disabled
+
+#### Scenario: Create for a person that the connection disabled
+- **WHEN** SCIM deletes a user and makes it again with `active: true`
+- **THEN** the person is enabled
+
+#### Scenario: Create that ends an existing person
+- **WHEN** SCIM makes a user with `active: false` for a principal that exists
+- **THEN** each step and each guard of a termination applies
 
 #### Scenario: Return with a blocked mapping
 - **WHEN** one of those groups has a blocked mapping
@@ -292,6 +328,22 @@ The server SHALL store a SCIM group with an ID of its own. No grant SHALL name i
 - **WHEN** SCIM adds a member to a SCIM group that maps to a protected group without trust
 - **THEN** the answer is 403 in the SCIM error form, nothing changes, and the audit entry and an alert name the group and the mapping
 
+#### Scenario: Mapping by a caller with less reach
+- **WHEN** a person who holds only `server:manage-sign-in` maps a SCIM group to a group whose reach is larger
+- **THEN** the answer is 403 `scim.reach-too-small`, there is no mapping, and the audit log has a denied entry
+
+#### Scenario: Group that gets rights during the request
+- **WHEN** the group gets a grant between the check of the service and the write of the mapping
+- **THEN** the check in the transaction refuses the mapping
+
+#### Scenario: Disabled member
+- **WHEN** SCIM adds a disabled person and an enabled person to a SCIM group in one request
+- **THEN** the request works, the enabled person joins the mapped group, and the disabled person joins it after an enable
+
+#### Scenario: New name from Okta
+- **WHEN** a `PATCH` of a group holds the `id` of the group and a new `displayName`
+- **THEN** the name changes. With another `id`, the answer is 400 `mutability`
+
 #### Scenario: Mapping to a protected group
 - **WHEN** a person maps a SCIM group to a protected group without trust
 - **THEN** the answer is 409, and there is no mapping
@@ -326,7 +378,7 @@ The server SHALL store a SCIM group with an ID of its own. No grant SHALL name i
 
 #### Scenario: Removal from a protected group
 - **WHEN** SCIM removes a member from a SCIM group that maps to a protected group
-- **THEN** the membership loses its rights at once and is suspended for 30 days
+- **THEN** the membership loses its rights at once and is suspended
 
 #### Scenario: Many removals
 - **WHEN** the removals of one connection reach the limit of the removal alert
