@@ -93,10 +93,10 @@ You can also cancel a damaged job after the stack or workspace was deleted or
 purged. The caller then needs `job:read` and `job:cancel` on the whole
 namespace. A grant on the deleted stack does not count, and a new stack with
 the same name does not change this. The access limits of the deleted stack or
-workspace still hold. A purge removes the facts that a limit can read. So for a
+workspace still hold. After a purge, a limit has no facts to read. So for a
 purged one, each access limit of the installation, of the namespace or of a
 collection in it refuses the cancel, and the server answers 403. This is so for
-a break-glass session too. Remove the limit, cancel the job, and add the limit
+a break-glass session too. Delete the limit, cancel the job, and add the limit
 again. If somebody restores the stack or workspace at the same time, the server
 answers 409: send the request again. The answer has `"deleted": true` in `unit`.
 The audit entry names the namespace, and its change `deletedUnit` has the ID of
