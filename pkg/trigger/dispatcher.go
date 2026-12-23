@@ -392,11 +392,12 @@ func (d *dispatcher) actorOf(ctx context.Context, t *Trigger, given *job.Actor) 
 		}
 
 		p, err := serviceActor(ctx, d.follows, t.Unit.Namespace, t.RunAsID)
-		if err == nil {
-			var actor job.Actor
-			actor.Principal = p
-			return actor, nil
+		if err != nil {
+			return job.Actor{}, dispatchServiceError(err)
 		}
+		var actor job.Actor
+		actor.Principal = p
+		return actor, nil
 	}
 
 	return job.Actor{}, ErrRunAs
@@ -422,11 +423,33 @@ func (d *dispatcher) checkService(ctx context.Context, t *Trigger, service ident
 	// Defense in depth: do not rely on the record that actorOf read before
 	// the grants. The same ID must still name the subject we checked.
 	current, err := serviceActor(ctx, d.follows, t.Unit.Namespace, t.RunAsID)
-	if err != nil || current.Subject != service.Subject {
+	if err != nil {
+		return dispatchServiceError(err)
+	}
+	if current.Subject != service.Subject {
 		return ErrRunAs
 	}
 	return nil
 }
+
+// dispatchServiceError keeps the store error out of the result. serviceActor
+// already maps a missing or invalid principal to ErrRunAs.
+func dispatchServiceError(err error) error {
+	if errors.Is(err, ErrRunAs) {
+		return ErrRunAs
+	}
+	return serviceReadError{}
+}
+
+// serviceReadError keeps the same refusal and audit reason for Upstream.
+// A delivery can also tell that the service check could not run.
+type serviceReadError struct{}
+
+func (serviceReadError) Error() string { return ErrRunAs.Error() }
+
+func (serviceReadError) Unwrap() error { return ErrRunAs }
+
+func (serviceReadError) Is(target error) bool { return target == job.ErrCheckUnavailable }
 
 func (d *dispatcher) allows(ctx context.Context, auth identity.Authorizer, service identity.Principal,
 	action identity.Action, unit graph.Unit,

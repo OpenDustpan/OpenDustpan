@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/trigger"
@@ -206,6 +207,13 @@ func checkDispatch(t *testing.T, mode, want string, prime func(*dispatchProbe) c
 	}
 	out, err := d.Upstream(ctx, trigger.Applied{Unit: row.Source, Version: "v-2"})
 	checkDispatchOutcome(t, row, out, err)
+	if strings.HasSuffix(mode, " late") {
+		got := out[0].Err
+		if errors.Is(got, job.ErrCheckUnavailable) != (mode == "service read failed late") ||
+			errors.Is(got, errGrantDown) {
+			t.Error("only a failed service recheck should report an outage, without the store error")
+		}
+	}
 	if starter.started != 0 || savers.started != 0 {
 		t.Fatal("unexpected start or saver check")
 	}
