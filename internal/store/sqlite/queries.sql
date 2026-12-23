@@ -3783,6 +3783,10 @@ RETURNING expired_at_ms;
 -- name: ListDurableSteps :many
 SELECT name, result, done_at_ms FROM durable_steps WHERE operation_id = ? ORDER BY seq;
 
+-- name: DeleteDurableSteps :exec
+-- Removes the steps of an operation that runs again.
+DELETE FROM durable_steps WHERE operation_id = ?;
+
 -- name: CountDurableStep :one
 SELECT COUNT(*) FROM durable_steps WHERE operation_id = ? AND name = ?;
 

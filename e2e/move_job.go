@@ -35,18 +35,37 @@ type StackRef struct {
 func (e *Env) MoveJobToStack(ctx context.Context, tb testing.TB, id string, stack StackRef) {
 	tb.Helper()
 
+	e.editStoredJob(ctx, tb, id, jobEdit{
+		unitID: stack.ID,
+		body:   func(stored string) string { return movedJobBody(tb, stored, stack) },
+	})
+}
+
+// jobEdit is a change of a stored job: the new unit ID, or "" to keep it, and
+// the function that returns the new body from the stored one.
+type jobEdit struct {
+	unitID string
+	body   func(stored string) string
+}
+
+// editStoredJob changes the stored job id with direct SQL in the database of
+// the server.
+func (e *Env) editStoredJob(ctx context.Context, tb testing.TB, id string, edit jobEdit) {
+	tb.Helper()
+
 	switch e.store {
 	case StoreSQLite:
-		e.moveSQLiteJob(ctx, tb, id, stack)
+		e.editSQLiteJob(ctx, tb, id, edit)
 	case StorePostgres:
-		e.movePostgresJob(ctx, tb, id, stack)
+		e.editPostgresJob(ctx, tb, id, edit)
 	default:
 		tb.Fatalf("unknown store: %s", e.store)
 	}
 }
 
-// moveSQLiteJob is MoveJobToStack on SQLite.
-func (e *Env) moveSQLiteJob(ctx context.Context, tb testing.TB, id string, stack StackRef) {
+// openSQLite opens the SQLite database of the server. The end of the test
+// closes it.
+func (e *Env) openSQLite(tb testing.TB) *sql.DB {
 	tb.Helper()
 
 	query := url.Values{}
@@ -59,29 +78,40 @@ func (e *Env) moveSQLiteJob(ctx context.Context, tb testing.TB, id string, stack
 		tb.Fatalf("open the database: %v", err)
 	}
 
-	defer func() {
+	tb.Cleanup(func() {
 		if closeErr := conn.Close(); closeErr != nil {
 			tb.Errorf("close the database: %v", closeErr)
 		}
-	}()
+	})
+
+	return conn
+}
+
+// editSQLiteJob is editStoredJob on SQLite.
+func (e *Env) editSQLiteJob(ctx context.Context, tb testing.TB, id string, edit jobEdit) {
+	tb.Helper()
+
+	conn := e.openSQLite(tb)
 
 	var stored string
 
-	err = conn.QueryRowContext(ctx, `SELECT body FROM jobs WHERE id = ?`, id).Scan(&stored)
+	err := conn.QueryRowContext(ctx, `SELECT body FROM jobs WHERE id = ?`, id).Scan(&stored)
 	if err != nil {
 		tb.Fatalf("read job %s: %v", id, err)
 	}
 
-	moved := movedJobBody(tb, stored, stack)
+	body := edit.body(stored)
 
-	_, err = conn.ExecContext(ctx, `UPDATE jobs SET body = ?, unit_id = ? WHERE id = ?`, moved, stack.ID, id)
+	_, err = conn.ExecContext(ctx,
+		`UPDATE jobs SET body = ?, unit_id = COALESCE(NULLIF(?, ''), unit_id) WHERE id = ?`, body, edit.unitID, id)
 	if err != nil {
-		tb.Fatalf("move job %s: %v", id, err)
+		tb.Fatalf("change job %s: %v", id, err)
 	}
 }
 
-// movePostgresJob is MoveJobToStack on PostgreSQL.
-func (e *Env) movePostgresJob(ctx context.Context, tb testing.TB, id string, stack StackRef) {
+// openPostgres connects to the PostgreSQL database of the server. The end of
+// the test closes the connection.
+func (e *Env) openPostgres(ctx context.Context, tb testing.TB) *pgx.Conn {
 	tb.Helper()
 
 	conn, err := pgx.Connect(ctx, e.dbURL)
@@ -89,24 +119,34 @@ func (e *Env) movePostgresJob(ctx context.Context, tb testing.TB, id string, sta
 		tb.Fatalf("connect to the database: %v", err)
 	}
 
-	defer func() {
-		if closeErr := conn.Close(ctx); closeErr != nil {
+	tb.Cleanup(func() {
+		if closeErr := conn.Close(context.WithoutCancel(ctx)); closeErr != nil {
 			tb.Errorf("close the database: %v", closeErr)
 		}
-	}()
+	})
+
+	return conn
+}
+
+// editPostgresJob is editStoredJob on PostgreSQL.
+func (e *Env) editPostgresJob(ctx context.Context, tb testing.TB, id string, edit jobEdit) {
+	tb.Helper()
+
+	conn := e.openPostgres(ctx, tb)
 
 	var stored string
 
-	err = conn.QueryRow(ctx, `SELECT body FROM jobs WHERE id = $1`, id).Scan(&stored)
+	err := conn.QueryRow(ctx, `SELECT body FROM jobs WHERE id = $1`, id).Scan(&stored)
 	if err != nil {
 		tb.Fatalf("read job %s: %v", id, err)
 	}
 
-	moved := movedJobBody(tb, stored, stack)
+	body := edit.body(stored)
 
-	_, err = conn.Exec(ctx, `UPDATE jobs SET body = $1, unit_id = $2 WHERE id = $3`, moved, stack.ID, id)
+	_, err = conn.Exec(ctx,
+		`UPDATE jobs SET body = $1, unit_id = COALESCE(NULLIF($2, ''), unit_id) WHERE id = $3`, body, edit.unitID, id)
 	if err != nil {
-		tb.Fatalf("move job %s: %v", id, err)
+		tb.Fatalf("change job %s: %v", id, err)
 	}
 }
 

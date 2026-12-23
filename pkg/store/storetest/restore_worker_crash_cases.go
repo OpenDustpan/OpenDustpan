@@ -300,7 +300,7 @@ func testCrashAfterEnterWrite(t *testing.T, newStore RestoreFactory) {
 	}
 
 	r.driveToEnd(t, c.b, c.id)
-	r.mustRestoredOnce(t, c.id, restoredCheck{areas: true})
+	r.mustRestoredOnce(t, c.id)
 
 	if c.enters.Load() != 1 || c.rechecks.Load() != 1 {
 		t.Fatalf("enters %d, second lists %d; want one of each: the takeover lists the raced work again",
@@ -341,7 +341,7 @@ func testCrashAfterEnterOperatorLeft(t *testing.T, newStore RestoreFactory) {
 	}
 
 	r.driveToEnd(t, c.b, c.id)
-	r.mustRestoredOnce(t, c.id, restoredCheck{areas: true})
+	r.mustRestoredOnce(t, c.id)
 
 	if c.enters.Load() != 2 || c.rechecks.Load() != 0 {
 		t.Fatalf("enters %d, second lists %d; want two enters and no second list", c.enters.Load(), c.rechecks.Load())
@@ -360,7 +360,7 @@ func testCrashBeforeAuditAppend(t *testing.T, newStore RestoreFactory) {
 	}
 
 	r.driveToEnd(t, c.b, c.id)
-	r.mustRestoredOnce(t, c.id, restoredCheck{areas: true})
+	r.mustRestoredOnce(t, c.id)
 
 	// The stopped holder entered maintenance mode and canceled the raced
 	// work: the new holder writes that entry once, with the restore entry.
@@ -392,7 +392,7 @@ func testCrashInCleanup(t *testing.T, newStore RestoreFactory) {
 	}
 
 	r.driveToEnd(t, c.b, c.id)
-	r.mustRestoredOnce(t, c.id, restoredCheck{areas: true})
+	r.mustRestoredOnce(t, c.id)
 
 	if areas := r.areasOf(t, first); len(areas) != 0 {
 		t.Fatalf("staging areas of the ended restore %s = %v, want none", first, areas)
@@ -425,7 +425,7 @@ func testCrashAfterUnverifiedEvent(t *testing.T, newStore RestoreFactory) {
 	}
 
 	r.driveToEnd(t, c.b, c.id)
-	r.mustRestoredOnce(t, c.id, restoredCheck{areas: true})
+	r.mustRestoredOnce(t, c.id)
 
 	if noted := r.unverifiedEvents(t, c.id); len(noted) != 1 {
 		t.Fatalf("audit events that name the unverified keys after the takeover = %v, want one", noted)

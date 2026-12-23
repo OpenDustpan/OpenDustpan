@@ -10,6 +10,8 @@ Changed by:
   prefix.
 - ADR 222 changes decision 6: the name source filter.
 - ADR 226 changes decision 6: the name source policy becomes source filter.
+- ADR 441 changes decision 2: the start key of the operation is the ID of its
+  snapshot.
 
 ## Context
 

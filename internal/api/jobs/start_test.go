@@ -196,7 +196,7 @@ func checkPostRoute(t *testing.T, h testHandler) {
 			identity.ActionUnitRunPlan,
 			identity.ActionUnitRunApply,
 			identity.ActionUnitRunDestroy,
-			identity.ActionNamespaceBreakFreeze,
+			identity.ActionUnitWriteBack, identity.ActionNamespaceBreakFreeze,
 		}) && len(found.Reads) == 0
 	serves := found.Resolve != nil && found.Serve != nil
 
@@ -222,13 +222,14 @@ func checkStartOperation(t *testing.T, ops []apidesc.Operation) {
 			"unit:run-plan",
 			"unit:run-apply",
 			"unit:run-destroy",
+			"unit:write-back",
 			"namespace:break-freeze",
 		}
 		wantObjects := map[string]string{
-			"namespace:read":         apidesc.KindNamespace,
-			"unit:run-plan":          apidesc.KindUnit,
-			"unit:run-apply":         apidesc.KindUnit,
-			"unit:run-destroy":       apidesc.KindUnit,
+			"namespace:read":  apidesc.KindNamespace,
+			"unit:run-plan":   apidesc.KindUnit,
+			"unit:run-apply":  apidesc.KindUnit,
+			"unit:write-back": apidesc.KindUnit, "unit:run-destroy": apidesc.KindUnit,
 			"namespace:break-freeze": apidesc.KindNamespace,
 		}
 
