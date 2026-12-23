@@ -452,6 +452,26 @@ The routes of the triggers and the sharing rules answer 503 in maintenance mode,
 
 The [triggers API](../reference/triggers-api.md) gives the routes of the triggers.
 
+### What else comes back after a restore
+
+A restore also takes these records from the backup. When somebody deleted or changed one after the backup, the older record works again. The answer of the restore does not list them.
+
+The server uses these records without an action of a person:
+
+- **Notification sinks and subscriptions.** The server sends new notifications to the address and with the secret of the backup.
+- **Notification deliveries that waited at the time of the backup.** The server can send them a second time.
+- **Keys of the OIDC issuer.** A key that you deleted can sign tokens again.
+
+These records work again when a person or a job uses them:
+
+- **The registry.** A release that you revoked is published again, and a key that you deleted is trusted again.
+- **Redacted and deleted content.** Content that somebody redacted or destroyed after the backup can be readable again.
+- **Connections to a Git host.** A job can read the repositories of a deleted connection again.
+- **Profile revisions.** A person can use a retracted revision again.
+- **The proxy credential of a runner pool and the AI connection.** The old secret is back, and the new one is gone.
+
+Make a list of the changes after the backup before you start the restore, and make each change again after it. When a secret leaked, revoke it also at the service that accepts it. A restore cannot bring it back there.
+
 ### Cancel a restore
 
 A restore can stop before it swaps the staged data into the live data. No CLI
