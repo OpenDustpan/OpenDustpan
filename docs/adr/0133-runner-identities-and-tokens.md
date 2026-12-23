@@ -7,6 +7,7 @@ Changed by:
 - ADR 386 extends decisions 12 and 13: the server makes the job token at the launcher request. The claim answer holds none.
 - ADR 204 extends: the open question on a token issuer, in part.
 - ADR 350 extends decision 2: the join token is the only way to add a runner, also for users who come from TFE agents.
+- ADR 439 changes decision 11: after the lease of the claim, the job session can still send one signed finish until the stored deadline.
 
 ## Context
 

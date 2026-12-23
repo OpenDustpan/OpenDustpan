@@ -144,6 +144,29 @@ credentials helper `dustpan` and holds no token. The launcher links itself as
 looks for the helper. A step that sets `TF_CLI_CONFIG_FILE` itself fails
 before its program starts.
 
+A step of the role `tool` of a Pulumi job gets these variables instead:
+
+| Variable | Value |
+| --- | --- |
+| `PULUMI_HOME` | The directory `pulumi-home` in the directory of the step. Its file `credentials.json` holds the job token, with mode 0600. |
+| `PULUMI_BACKEND_URL` | The URL of the server. |
+| `PULUMI_CREDENTIAL_STORE` | `plaintext`: the CLI reads the credentials file. |
+| `PULUMI_CREDENTIAL_HELPER` | `none`: the CLI starts no program `pulumi-credential-helper` that it finds on the `PATH`. |
+
+The launcher deletes `pulumi-home` when the step ends. When a step moved or
+replaced its directory, or put a file next to it, the launcher cannot be sure
+that the token is gone: the phase fails and no later step starts. The launcher
+does not find a copy of the token that a step writes to `HOME` or to the
+checkout, and a later step can read that copy. The plugins stay for the
+next step: `pulumi-home/plugins` is a link to `.pulumi/plugins` in `HOME`. The
+CLI does not use the plugins in the home directory of the image user. Put a
+plugin on the `PATH` of the image if the step must not download it.
+
+A tool step of a Pulumi job that sets `PULUMI_CREDENTIALS_PATH` fails before
+its program starts, because the CLI would read another credentials file.
+
+A tool step fails before its program starts when the server gives no job token.
+
 The steps of a phase share one `HOME`. OpenTofu prefers a helper with a
 version in its name. So the launcher refuses a tool step when it finds another
 entry whose name starts with `terraform-credentials-dustpan` in
@@ -156,9 +179,9 @@ starts.
 A hook step runs as the same user as a tool step, with the same `HOME` and the
 same checkout. The launcher gives it no credential, but its commands can change
 what the next tool step runs: the code in the checkout, a provider in
-`.terraform.d/plugins`, or a git hook that `.gitconfig` names. That code runs in
-the tool step and can read its credentials. So run only commands that you trust
-in a hook step.
+`.terraform.d/plugins`, a plugin in `.pulumi/plugins`, or a git hook that
+`.gitconfig` names. That code runs in the tool step and can read its
+credentials. So run only commands that you trust in a hook step.
 
 The step user must be able to run the launcher binary, and must not be able to
 replace it. With a separate step user, the launcher refuses a tool step of an
@@ -171,7 +194,8 @@ with the mode 0711, as `copy` does.
 The launcher replaces each secret value that it holds with `[masked]` in the
 log of each step, also when the value arrives in two reads or two chunks. A
 value shorter than 4 bytes is not masked. In this release, the launcher masks
-the handoff token.
+the handoff token, the job token of a tool step, the git token and the content
+of each credential file.
 
 ### Timeouts, cancels and signals
 

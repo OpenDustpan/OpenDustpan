@@ -160,6 +160,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		identity:        stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: childExe},
 		stepRoot:        "",
 		stepRootDir:     nil,
+		stepDirInfo:     nil,
 		stepDirPath:     "",
 		helperDenials:   nil,
 		procFS:          os.DirFS("/proc"),
@@ -379,6 +380,9 @@ type phaseRun struct {
 	// stepRoot is the path of the step root, and stepRootDir its open handle.
 	stepRoot    string
 	stepRootDir *os.Root
+	// stepDirInfo is the directory of the step that runs, as the launcher saw it
+	// when it was new.
+	stepDirInfo os.FileInfo
 	// stepDirPath is the path of the directory of the step that runs, in the
 	// step root, or empty between two steps.
 	stepDirPath string

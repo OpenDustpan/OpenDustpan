@@ -496,7 +496,7 @@ const (
 )
 
 // Variables of the tool that the launcher sets for a step of the role tool
-// only. Each holds a path or a URL, never a credential.
+// only. Each holds a path, a URL or a fixed word, never a credential.
 const (
 	// EnvOpenTofuConfig names the CLI configuration file that names the
 	// credentials helper.
@@ -506,9 +506,26 @@ const (
 	EnvPulumiHome = "PULUMI_HOME"
 	// EnvPulumiBackend names the URL of the server for the Pulumi CLI.
 	EnvPulumiBackend = "PULUMI_BACKEND_URL"
+	// EnvPulumiStore selects the place where the Pulumi CLI keeps its
+	// credentials. Its value is PulumiStorePlaintext.
+	EnvPulumiStore = "PULUMI_CREDENTIAL_STORE"
+	// EnvPulumiHelper names the credential helper of the Pulumi CLI. Its value
+	// is PulumiHelperNone.
+	EnvPulumiHelper = "PULUMI_CREDENTIAL_HELPER"
 	// EnvGitConfig names the git configuration file that names the git
 	// credential helper.
 	EnvGitConfig = "GIT_CONFIG_GLOBAL"
+)
+
+// Values of the variables of the Pulumi CLI.
+const (
+	// PulumiStorePlaintext makes the CLI read the credentials file. The file
+	// is on the memory volume and is gone after the step.
+	PulumiStorePlaintext = "plaintext"
+	// PulumiHelperNone stops the search for a program
+	// pulumi-credential-helper on the PATH and beside the CLI. Such a program
+	// could answer in place of the credentials file.
+	PulumiHelperNone = "none"
 )
 
 // EnvInput is what BuildEnv needs to make the environment of one step.
