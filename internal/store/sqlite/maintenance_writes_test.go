@@ -139,7 +139,12 @@ func TestEnterBusyConformance(t *testing.T) {
 			Hold: func(t *testing.T) func() {
 				t.Helper()
 
-				return sqlite.HoldCheckedWriteForTest(t, s)
+				release := sqlite.HoldCheckedWriteForTest(t, s)
+
+				return func() {
+					release()
+					sqlite.SetEnterWaitForTest(s, time.Minute)
+				}
 			},
 		}
 	})
