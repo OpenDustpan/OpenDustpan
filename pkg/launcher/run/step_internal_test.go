@@ -556,7 +556,10 @@ func TestWaitStartedKillsALateProcess(t *testing.T) {
 	go func() { done <- r.waitStarted("step", cmd) }()
 
 	<-started
-	close(deadline)
+	// The send ends only when waitStarted took the deadline, so the identity
+	// can never win.
+	deadline <- time.Time{}
+
 	close(releaseIdent)
 
 	err := <-done
