@@ -69,8 +69,9 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
 ```
 
 The answer is `204`. The call needs the same action, reach and fresh sign-in.
-For this call, a disabled service principal that the group acts as does not
-count. For a new trust it counts, because the server can enable it again.
+For this call, the grants of a disabled service principal that the group acts as
+do not count. For a new trust they count, because the server can enable the
+principal again. The right of the group to act as the principal counts for both.
 The members of the group stay. The server refuses the next add by the identity
 provider when the group is protected.
 

@@ -55,6 +55,13 @@ func TestDisabledChainRefused(t *testing.T) {
 		}
 	}
 
+	// The refusal of a member add is wrapped. The answer starts with the text of
+	// the refusal itself, so no text of a wrapper reaches the caller.
+	rec := f.postWithSessionOf(t, "ann", "/api/server/groups/"+ops.ID+"/members", `{"principalID":"prn-bob"}`)
+	if want := `:"` + access.ErrEscalation.Error() + ": "; !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("member add = %s, want a text that starts with %q", rec.Body.String(), want)
+	}
+
 	group := f.groupByID(t, ops.ID)
 	if by := group.ProtectedBy; !group.Protected || by == nil ||
 		!slices.Equal(by.DisabledPrincipals, []string{"prn-svc-b"}) {
