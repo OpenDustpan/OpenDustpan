@@ -92,8 +92,11 @@ const restoreResumeHelp = "the server resumes restore %s on its own and it needs
 // restoreDamagedHelp names the one command that helps after a restore that
 // stopped at live blobs whose bytes do not match their records or do not
 // open: the server text names the keys, and the operator puts their good
-// bytes back first.
-const restoreDamagedHelp = "put the good bytes back at the keys above from a copy of the blob store, then " +
+// bytes back first. To copy them has no bound. To move the wrong files away
+// has the bound on missing live blobs.
+const restoreDamagedHelp = "keep each wrong file under another name, then put the good bytes back at the keys " +
+	"above: copy them from blobs/<key> in the backup target when the backup holds the file, " +
+	"or from another copy of the blob store, then " +
 	restoreRerunHelp
 
 // restoreMissingHelp names the one command that helps after a restore that
@@ -184,6 +187,10 @@ type RestoreStatusResponse struct {
 	DevData     *RestoreDevData  `json:"devData"`
 	// LeftOutJobs names the ended jobs whose body the restored backup left out.
 	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs"`
+	// PreBackupFound is what the backup before the restore found at the live
+	// files, and NotHeld is what the restored backup holds no copy of.
+	PreBackupFound *LiveFindings `json:"preBackupFound"`
+	NotHeld        *LiveFindings `json:"notHeld"`
 }
 
 // devBackupKind is the value of installationKind in the manifest of a backup
@@ -752,6 +759,15 @@ func writeRestoreWarnings(stdout io.Writer, started []RestoreWarning, doc Restor
 	}
 
 	if err := writeLeftOutJobs(stdout, doc.LeftOutJobs); err != nil {
+		return err
+	}
+
+	preBackup := heldBy(doc.PreBackupID, "the backup before this restore")
+	if err := writeLiveFindings(stdout, preBackup, doc.PreBackupFound); err != nil {
+		return err
+	}
+
+	if err := writeLiveFindings(stdout, heldBy(doc.BackupID, "the restored backup"), doc.NotHeld); err != nil {
 		return err
 	}
 

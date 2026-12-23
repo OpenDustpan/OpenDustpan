@@ -1042,6 +1042,12 @@
             "format": "int64",
             "type": "integer"
           },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/LiveFile"
+            },
+            "type": "array"
+          },
           "keys": {
             "items": {
               "type": "string"
@@ -1059,6 +1065,7 @@
         },
         "required": [
           "damaged",
+          "files",
           "keys",
           "missing",
           "named"
@@ -1599,6 +1606,9 @@
           },
           "leftOutJobs": {
             "$ref": "#/components/schemas/LeftOutJobs"
+          },
+          "notHeld": {
+            "$ref": "#/components/schemas/BlobFindings"
           }
         },
         "required": [
@@ -4009,6 +4019,21 @@
         ],
         "type": "object"
       },
+      "FileRelease": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ],
+        "type": "object"
+      },
       "FilterObjectBody": {
         "properties": {
           "id": {
@@ -4279,6 +4304,9 @@
           },
           "manifest": {
             "$ref": "#/components/schemas/BackupManifest"
+          },
+          "notHeld": {
+            "$ref": "#/components/schemas/BlobFindings"
           },
           "startedAt": {
             "type": "string"
@@ -6467,6 +6495,71 @@
         },
         "required": [
           "views"
+        ],
+        "type": "object"
+      },
+      "LiveFile": {
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "manifestDiffers": {
+            "type": "boolean"
+          },
+          "namesUnread": {
+            "type": "boolean"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "otherReleases": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "release": {
+            "type": "string"
+          },
+          "releases": {
+            "items": {
+              "$ref": "#/components/schemas/FileRelease"
+            },
+            "type": "array"
+          },
+          "restoredBackup": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "unitID": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "reason",
+          "state",
+          "text"
         ],
         "type": "object"
       },

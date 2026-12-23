@@ -37,19 +37,33 @@ const (
 	// ReasonLeftOutBefore is the reason of a job whose body an earlier backup
 	// left out, before a restore brought the row to this server.
 	ReasonLeftOutBefore = "a backup left out the body, because the server could not read it"
+	// ReasonLeftOutValue and ReasonLeftOutUnit stand for ReasonBodyValue and
+	// ReasonBodyUnit in the list of a backup. A newer version can have written
+	// such a body, and a backup by that version then keeps it.
+	ReasonLeftOutValue = ReasonBodyValue + leftOutRerun
+	ReasonLeftOutUnit  = ReasonBodyUnit + leftOutRerun
 	// ReasonNotKnown stands for each other reason.
 	ReasonNotKnown = "a reason that this version does not know"
 )
 
-// knownLeftOutReason returns reason when it is one of the fixed reasons, and
+// leftOutRerun tells the operator what helps when a newer version wrote the
+// body.
+const leftOutRerun = "; if a newer version wrote it, run the backup again when each server has that version"
+
+// knownLeftOutReason returns reason when it is one of the fixed reasons, with
+// the help for a body that a newer version can have written, and
 // ReasonNotKnown for each other text. No check can prove the reason of a
 // manifest, so a free text could name a job that the backup does not hold. A
 // reason of a newer version is not an error: this version still restores the
 // backup.
 func knownLeftOutReason(reason string) string {
 	switch reason {
-	case ReasonBodyJSON, ReasonBodyValue, ReasonBodyUnit, ReasonBodyTrigger, ReasonBodyCleanup, ReasonRowUnit,
-		ReasonBodyDecode, ReasonLeftOutBefore:
+	case ReasonBodyValue:
+		return ReasonLeftOutValue
+	case ReasonBodyUnit:
+		return ReasonLeftOutUnit
+	case ReasonBodyJSON, ReasonBodyTrigger, ReasonBodyCleanup, ReasonRowUnit, ReasonBodyDecode,
+		ReasonLeftOutBefore, ReasonLeftOutValue, ReasonLeftOutUnit:
 		return reason
 	default:
 		return ReasonNotKnown

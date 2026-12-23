@@ -66,14 +66,15 @@ var warningTexts = map[RestoreWarningCode]string{
 	WarnDevBackupWouldRemove: "This restore would remove the dev users and their grants. " +
 		"This check changed no data. Things that depend on them may break. We do not recommend this restore.",
 	WarnProductionBackupIntoDev: "This backup is from a production installation. " +
-		"Its tokens and sessions are now in a dev data directory.",
+		"A restore puts its tokens into a dev data directory and ends its sessions.",
 	WarnAuditAppendFailed: "The restore finished. The server could not write an audit entry for the removed dev data. " +
 		"The restore record holds the report.",
-	WarnMissingLiveBlobs: "The backup before this restore found live blobs missing. The restore wrote the " +
-		"checked bytes of the backup at each of those keys that the backup holds. The answer names the first keys.",
-	WarnBlobsNotHeld: "This backup holds no copy of some blobs that its data names, because the backup before an " +
+	WarnMissingLiveBlobs: "The backup before this restore found live files missing and holds no copy of them. " +
+		"This restore wrote the checked bytes of its own backup at each of those keys that it holds. " +
+		"The answer names the first files, lost state first.",
+	WarnBlobsNotHeld: "This backup holds no copy of some files that its data names, because the backup before an " +
 		"earlier restore found them missing or damaged. The restore leaves those live keys as they are. The " +
-		"answer names the first keys.",
+		"answer names the first files, lost state first.",
 	WarnJobsLeftOut: "This backup holds only the ID, the unit, the state and the times of some ended jobs, because the " +
 		"server of the backup could not read their records. The answer names the jobs.",
 }
@@ -120,6 +121,26 @@ type devRun struct {
 	notHeld *BlobFindings
 	// leftOut names the ended jobs whose body the restored backup left out.
 	leftOut LeftOutJobs
+	// nameNotHeld returns notHeld with the names of its files, nil when notHeld
+	// is nil. The stage step calls it after the stage.
+	nameNotHeld func(ctx context.Context) (BlobFindings, error)
+}
+
+// nameFiles names the files of notHeld from the rows of the backup. It does
+// nothing for a backup that holds every blob.
+func (d *devRun) nameFiles(ctx context.Context) error {
+	if d.nameNotHeld == nil {
+		return nil
+	}
+
+	named, err := d.nameNotHeld(ctx)
+	if err != nil {
+		return err
+	}
+
+	d.notHeld = &named
+
+	return nil
 }
 
 // production reports whether the live installation is a production
@@ -169,7 +190,7 @@ func (s *RestoreService) devKinds(ctx context.Context, pinned pinnedManifest) (*
 
 	run := &devRun{
 		live: live, backup: pinned.kind, report: emptyDevReport(), checkOnly: false, notHeld: nil,
-		leftOut: noLeftOutJobs(),
+		leftOut: noLeftOutJobs(), nameNotHeld: nil,
 	}
 
 	if live == installation.KindProduction && pinned.kind == installation.KindDev && !s.allowDev {
