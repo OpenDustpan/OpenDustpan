@@ -65,7 +65,7 @@ func sweepPhase(t *testing.T, w *fakeWorld, steps ...string) (*phaseRun, *guardT
 	audit := new(sweepAudit)
 	r.audit = audit
 
-	sw, err := selectSweeper(w, newClock(time.Millisecond).now)
+	sw, err := selectSweeper(w, newClock(stallTime/5).now)
 	r.sweep, r.sweepInitErr = sw, err
 
 	return r, tr, audit

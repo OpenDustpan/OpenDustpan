@@ -64,8 +64,9 @@ grep proc /proc/self/mountinfo
 ## The bound
 
 One sweep repeats at most 64 rounds and at most 5 seconds. At the bound, the
-sweep fails closed. A sweep also fails when three rounds in a row leave the same
-processes, for example a process of another user that the launcher cannot end.
+sweep fails closed. A sweep also fails when the same processes stay for 2
+seconds, for example a process of another user that the launcher cannot end. On
+a busy host, a killed process can need some time to end, and the sweep waits for it.
 
 ## The sweep helper
 
