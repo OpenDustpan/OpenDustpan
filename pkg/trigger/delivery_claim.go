@@ -46,9 +46,9 @@ func (d ClaimedDelivery) Row() DeliveryClaimRow { return d.row }
 // The store must check the fence, select the oldest due row in that namespace
 // and apply the update atomically. It must supply a fresh ID for every try.
 // ErrDeliveryExpired asks the store to end a due row without another try.
-// ErrInvalid reports a damaged row or a bad claim ID. The store must end a
-// damaged row in the same transaction, and must check its claim ID first, so
-// that a bad ID does not end a good delivery. If it does not, the row stays the oldest
+// ErrInvalid reports a damaged row or a bad claim ID. The store must check its
+// claim ID first, so that a bad ID does not end a good delivery. It must end a
+// damaged row in the same transaction. A damaged row that stays is the oldest
 // one and stops the other deliveries of its namespace.
 func (id ID) ClaimDelivery(ns namespace.ID, row DeliveryClaimRow, claimID string, nowMS int64,
 ) (ClaimedDelivery, error) {
