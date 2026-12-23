@@ -1,8 +1,12 @@
 package jobtest
 
 import (
+	"io"
+	"strings"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -36,4 +40,102 @@ func SeedArtifacts(t *testing.T, h RecorderHarness) ArtifactSeed {
 	}
 
 	return ArtifactSeed{Namespace: f.fence.Namespace, Plan: plan, Chunks: len(chunks)}
+}
+
+// ReplacedLog is a log of an ended step whose versions a test replaces and
+// redacts through the artifact store, as the redaction of a log does.
+type ReplacedLog struct {
+	artifacts *job.ArtifactStores
+	fence     namespace.Fence
+	unit      history.Unit
+	current   job.LogRef
+}
+
+// SeedReplacedLog stores a closed log of two chunks through the recorder of h,
+// replaces it with a version that holds text and redacts the first version.
+// redactions is the redaction store of the same database.
+func SeedReplacedLog(t *testing.T, h RecorderHarness, redactions job.RedactionStore, text string) *ReplacedLog {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	a := openApply(t, h, f, "unit-0")
+
+	mustBegin(t, h, a, stepPrepare)
+	mustAppend(t, h, a, 0, "first chunk of the log\n")
+	mustAppend(t, h, a, 1, "second chunk of the log\n")
+	mustEnd(t, h, a, stepPrepare, 0)
+
+	blobs, err := job.NewArtifactBlobs(h.Blobs, noRefusals{})
+	if err != nil {
+		t.Fatalf("artifact blobs: %v", err)
+	}
+
+	artifacts, err := job.NewArtifactStore(job.ArtifactStoreConfig{
+		Records: h.Records, Redactions: redactions, Jobs: h.Jobs, Blobs: blobs, Sealer: h.Sealer,
+		Namespaces: h.Namespaces, Now: time.Now,
+	})
+	if err != nil {
+		t.Fatalf("artifact store: %v", err)
+	}
+
+	unit := jobOf(t, h.Harness, a.Claim.Job).Spec.Unit
+	l := &ReplacedLog{
+		artifacts: artifacts, fence: f.fence,
+		unit:    history.Unit{Namespace: unit.Namespace(), Tool: unit.Tool(), ID: unit.UnitID()},
+		current: *stepsOf(t, h, a)[0].Log,
+	}
+	l.Replace(t, text)
+
+	return l
+}
+
+// Replace writes a new version of the log that holds text, and redacts the
+// version that it replaces.
+func (l *ReplacedLog) Replace(t *testing.T, text string) {
+	t.Helper()
+
+	old := l.current
+
+	next, err := l.artifacts.ReplaceLog(t.Context(), job.LogReplacement{
+		Namespace: l.fence.Namespace, Fence: l.fence, From: old.ID, Body: strings.NewReader(text),
+		By: redactionStoreSubject,
+	})
+	if err != nil {
+		t.Fatalf("ReplaceLog(%s) = %v", old.ID, err)
+	}
+
+	item := job.LogItem(l.unit, old.ID)
+
+	_, err = l.artifacts.Redact(t.Context(), history.Redaction{
+		At: time.Now().UTC(), Item: item, ID: history.NewRedactionID(),
+		By:     history.Actor{Subject: redactionStoreSubject, TokenID: redactionStoreToken, JobID: ""},
+		Reason: "a token in the log", Cause: history.CauseRequest, ItemKey: old.ItemKey, AuditHash: "", Blobs: nil,
+		Targets: nil,
+	}, nil, redactionStoreEntry(item), l.fence)
+	if err != nil {
+		t.Fatalf("Redact(%s) = %v", old.ID, err)
+	}
+
+	l.current = next
+}
+
+// Version returns the ID of the current version of the log.
+func (l *ReplacedLog) Version() string { return l.current.ID }
+
+// ReadLog returns the content of the log version of the namespace ns through
+// the reader of h.
+func ReadLog(t *testing.T, h RecorderHarness, ns namespace.Name, version string) string {
+	t.Helper()
+
+	rc, err := h.Reader.OpenLog(t.Context(), ns, version)
+	if err != nil {
+		t.Fatalf("OpenLog(%s) = %v", version, err)
+	}
+
+	data, err := io.ReadAll(rc)
+	if closeErr := rc.Close(); err != nil || closeErr != nil {
+		t.Fatalf("read log %s: %v, close: %v", version, err, closeErr)
+	}
+
+	return string(data)
 }

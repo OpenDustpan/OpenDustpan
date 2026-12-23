@@ -244,6 +244,11 @@ curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/audit/entries?organization={
 - The text can stay in a place that the server does not control, for example
   in a copy that a runner or a person made. Rotate a secret that was in the log.
 
+A log that an earlier build redacted can stop each backup with the error
+`backup data is corrupt: blob "…/log/jlv-…" holds N bytes, the SQL data names M`.
+Redact that log one more time, with a text that is in its current version.
+The job ID and the log version are in the key of the blob.
+
 ### Errors
 
 The server answers in this order:

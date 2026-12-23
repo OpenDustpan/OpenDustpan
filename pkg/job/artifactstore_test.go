@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/blob/blobfault"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/blob/blobtest"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -42,7 +43,7 @@ var errArtInjected = errors.New("injected redaction failure")
 type artStore struct {
 	jobs     job.Job
 	plan     *job.PlanRef
-	rows     map[string][]job.ChunkRow
+	rows     map[string][]job.LogVersionChunk
 	reserved map[string]secret.ItemKey
 	sealer   *secrettest.MemorySealer
 	unit     identity.Object
@@ -416,7 +417,7 @@ func newArtRig(t *testing.T, faults ...blobfault.Fault) *artRig {
 	var empty job.Job
 
 	store := &artStore{
-		jobs: empty, plan: nil, rows: map[string][]job.ChunkRow{}, reserved: map[string]secret.ItemKey{},
+		jobs: empty, plan: nil, rows: map[string][]job.LogVersionChunk{}, reserved: map[string]secret.ItemKey{},
 		sealer: sealer.MemorySealer, unit: object, foreign: false, jobID: artJob, planAnswer: nil, logAnswer: nil,
 		otherUnit: false, failRedact: 0, calls: nil, reads: 0, jobReads: 0, nsReads: 0,
 	}
@@ -471,7 +472,9 @@ func (r *artRig) seedLog(t *testing.T, text string, object identity.Object) {
 
 	chunk := job.LogChunkRef{Namespace: r.ns.ID, Job: artJob, Version: artOld, Seq: 0, BlobKey: blobKey.String()}
 
-	if putErr := r.ab.PutLogChunk(t.Context(), chunk, sealed); putErr != nil {
+	measured := blob.NewDigestReader(sealed)
+
+	if putErr := r.ab.PutLogChunk(t.Context(), chunk, measured); putErr != nil {
 		t.Fatalf("put chunk: %v", putErr)
 	}
 
@@ -486,8 +489,8 @@ func (r *artRig) seedLog(t *testing.T, text string, object identity.Object) {
 		Matches: 0, Replaces: "",
 	}
 
-	r.store.rows[artOld] = []job.ChunkRow{{
-		SHA256: old.SHA256, Size: old.Size, Confirmed: true, BlobKey: blobKey.String(),
+	r.store.rows[artOld] = []job.LogVersionChunk{{
+		SHA256: old.SHA256, Size: old.Size, Stored: measured.Digest(), BlobKey: blobKey.String(),
 	}}
 
 	var step job.StepRecord
@@ -592,8 +595,12 @@ func assertSealedChunks(t *testing.T, r *artRig, id string) {
 	}
 
 	for i, row := range r.store.rows[id] {
-		if row.Size > job.MaxLogChunk || !row.Confirmed {
-			t.Errorf("chunk %d = %+v, want a confirmed chunk of at most %d bytes", i, row, job.MaxLogChunk)
+		if row.Size > job.MaxLogChunk {
+			t.Errorf("chunk %d = %+v, want a chunk of at most %d bytes", i, row, job.MaxLogChunk)
+		}
+
+		if want := storedDigest(t, r, row.BlobKey); row.Stored != want {
+			t.Errorf("chunk %d records the stored bytes %+v, want %+v of the blob", i, row.Stored, want)
 		}
 	}
 
@@ -603,6 +610,29 @@ func assertSealedChunks(t *testing.T, r *artRig, id string) {
 		t.Errorf("objects = %d, puts = %d, %v, want 4 objects (one seed, three chunks) and 3 puts",
 			len(objects), r.puts(), err)
 	}
+}
+
+// storedDigest returns the size and the MD5 of the bytes that the blob store
+// holds for the chunk key of the namespace of r.
+func storedDigest(t *testing.T, r *artRig, chunk string) blob.Digest {
+	t.Helper()
+
+	key, err := blob.ParseKey("namespaces/" + r.ns.ID.String() + "/" + chunk)
+	if err != nil {
+		t.Fatalf("blob key: %v", err)
+	}
+
+	rc, err := r.blobs.Get(t.Context(), key)
+	if err != nil {
+		t.Fatalf("get %s: %v", key, err)
+	}
+
+	digest, err := blob.DigestOf(rc)
+	if closeErr := rc.Close(); err != nil || closeErr != nil {
+		t.Fatalf("measure %s: %v, close: %v", key, err, closeErr)
+	}
+
+	return digest
 }
 
 func TestArtifactStoreCrashAfterReserveLeavesNoCurrentVersion(t *testing.T) {

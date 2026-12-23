@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -107,6 +108,7 @@ func RunRedactionStore(t *testing.T, newFixture RedactionStoreFactory) {
 		{name: "committing a version reserved for another job is ErrTransition", test: testCommitOtherJob},
 		{name: "committing another item key than the reserved key is ErrTransition", test: testCommitOtherKey},
 		{name: "committing a blob that is not a log blob of the job is ErrInvalid", test: testCommitForeignBlob},
+		{name: "committing a chunk with no size or MD5 of its stored bytes is ErrInvalid", test: testCommitNoDigest},
 		{name: "committing after another version became current is ErrTransition", test: testCommitLateLog},
 		{name: "a second commit returns the current version and writes nothing", test: testCommitVersionTwice},
 		{name: "an old version is redacted", test: testRedactOld},
@@ -231,7 +233,9 @@ func reserveRequest(
 func commitRequest(f namespace.Fence, id job.ID, from string, next job.LogRef) job.LogVersionCommit {
 	return job.LogVersionCommit{
 		Namespace: f.Namespace, Fence: f, Job: id, From: from, Next: next,
-		Chunks: []job.ChunkRow{{SHA256: "a1", Size: 1, Confirmed: true, BlobKey: "job/" + string(id) + "/log/x"}},
+		Chunks: []job.LogVersionChunk{{
+			SHA256: "a1", Size: 1, Stored: blob.Digest{Size: 2, MD5: [16]byte{1}}, BlobKey: "job/" + string(id) + "/log/x",
+		}},
 	}
 }
 
@@ -679,6 +683,34 @@ func testCommitChunkCount(t *testing.T, f RedactionStoreFixture) {
 
 	if _, err := f.CommitLogVersion(t.Context(), more); !errors.Is(err, job.ErrInvalid) {
 		t.Errorf("CommitLogVersion with two rows for one chunk = %v, want ErrInvalid", err)
+	}
+
+	assertCurrent(t, f, versionOne)
+	assertNotNamed(t, f, versionTwo)
+}
+
+// testCommitNoDigest checks that a chunk that does not name the size and the MD5
+// of its stored bytes is ErrInvalid, and nothing is committed. A backup finds
+// such a chunk damaged.
+func testCommitNoDigest(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+	f.SeedJob(t, redactionStoreNamespace, redactionStoreJob, []job.LogRef{closedVersion(versionOne, "")})
+
+	next, _ := nextVersion(t, versionTwo, versionOne)
+	reserve(t, f, fence, versionOne, next)
+
+	for name, stored := range map[string]blob.Digest{
+		"no size": {Size: 0, MD5: [16]byte{1}},
+		"no MD5":  {Size: 1, MD5: [16]byte{}},
+	} {
+		req := commitRequest(fence, redactionStoreJob, versionOne, next)
+		req.Chunks[0].Stored = stored
+
+		if _, err := f.CommitLogVersion(t.Context(), req); !errors.Is(err, job.ErrInvalid) {
+			t.Errorf("CommitLogVersion with %s of the stored bytes = %v, want ErrInvalid", name, err)
+		}
 	}
 
 	assertCurrent(t, f, versionOne)

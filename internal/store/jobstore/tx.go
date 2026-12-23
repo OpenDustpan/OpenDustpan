@@ -518,14 +518,24 @@ func checkLogVersionCommit(c *job.LogVersionCommit) error {
 	return checkCommitChunks(c.Chunks)
 }
 
-// checkCommitChunks refuses a chunk row that is not confirmed, has a negative
-// size or does not hold a blob key.
-func checkCommitChunks(chunks []job.ChunkRow) error {
+// checkCommitChunks refuses a chunk with a negative size, with no size or no MD5
+// of its stored bytes, or with a text that is not a blob key.
+//
+// Defense in depth: the artifact store measures the bytes that it writes. The
+// check of the stored bytes stays so that a new caller of the port cannot
+// record a chunk that each later backup finds damaged.
+func checkCommitChunks(chunks []job.LogVersionChunk) error {
+	var none blob.Digest
+
 	for i := range chunks {
 		row := &chunks[i]
 
-		if !row.Confirmed || row.Size < 0 {
-			return fmt.Errorf("%w: chunk %d is not a confirmed chunk", job.ErrInvalid, i)
+		if row.Size < 0 {
+			return fmt.Errorf("%w: chunk %d has a negative size", job.ErrInvalid, i)
+		}
+
+		if row.Stored.Size <= 0 || row.Stored.MD5 == none.MD5 {
+			return fmt.Errorf("%w: chunk %d has no size or no MD5 of its stored bytes", job.ErrInvalid, i)
 		}
 
 		if _, err := blob.ParseKey(row.BlobKey); err != nil {
@@ -539,7 +549,7 @@ func checkCommitChunks(chunks []job.ChunkRow) error {
 // checkChunkBlobKeys refuses a chunk row whose blob is not a log blob of job id.
 // The transaction runs it after it found the job, so an unknown job stays
 // job.ErrNotFound.
-func checkChunkBlobKeys(id job.ID, chunks []job.ChunkRow) error {
+func checkChunkBlobKeys(id job.ID, chunks []job.LogVersionChunk) error {
 	prefix := "job/" + string(id) + "/log/"
 
 	for i := range chunks {
@@ -735,14 +745,15 @@ func checkReplaceable(v *job.LogRef) error {
 // insertConfirmedChunks stores one confirmed chunk row of the log version next
 // for each row of chunks.
 func insertConfirmedChunks(
-	ctx context.Context, tx Tx, ns namespace.Name, next *job.LogRef, chunks []job.ChunkRow,
+	ctx context.Context, tx Tx, ns namespace.Name, next *job.LogRef, chunks []job.LogVersionChunk,
 ) error {
 	for i, c := range chunks {
-		if err := tx.InsertChunk(ctx, ns, next.ID, i, c); err != nil {
+		row := job.ChunkRow{SHA256: c.SHA256, Size: c.Size, Confirmed: false, BlobKey: ""}
+		if err := tx.InsertChunk(ctx, ns, next.ID, i, row); err != nil {
 			return err
 		}
 
-		stored := StoredChunk{Digest: blob.Digest{Size: c.Size, MD5: [16]byte{}}, BlobKey: c.BlobKey}
+		stored := StoredChunk{Digest: c.Stored, BlobKey: c.BlobKey}
 		if err := tx.ConfirmChunk(ctx, ns, next.ID, i, stored); err != nil {
 			return err
 		}

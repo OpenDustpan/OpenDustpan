@@ -13,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -214,7 +215,7 @@ type logWrite struct {
 // chunkSet is what writeChunks wrote: the chunk rows, the references of the
 // blobs, the SHA-256 of the plaintext and its size. whole is the running hash.
 type chunkSet struct {
-	rows  []ChunkRow
+	rows  []LogVersionChunk
 	refs  []LogChunkRef
 	whole hash.Hash
 	sum   string
@@ -363,35 +364,39 @@ func (a *ArtifactStores) appendChunk(
 // blob. The key of the blob belongs to this attempt alone.
 func (a *ArtifactStores) putChunk(
 	ctx context.Context, w *logWrite, seq int, data []byte,
-) (ChunkRow, LogChunkRef, error) {
+) (LogVersionChunk, LogChunkRef, error) {
 	key, err := LogChunkAttemptKey(w.rec.Job, w.version, seq, ident.NewID(LogAttemptIDPrefix))
 	if err != nil {
-		return ChunkRow{}, LogChunkRef{}, err
+		return LogVersionChunk{}, LogChunkRef{}, err
 	}
 
 	ref := LogChunkRef{Namespace: w.ns, Job: w.rec.Job, Version: w.version, Seq: seq, BlobKey: key.String()}
 
 	binding, err := chunkBinding(w.rec.Job, w.version, seq, ref.BlobKey)
 	if err != nil {
-		return ChunkRow{}, LogChunkRef{}, err
+		return LogVersionChunk{}, LogChunkRef{}, err
 	}
 
 	sealed, err := a.sealer.SealContent(ctx, w.item, binding, bytes.NewReader(data))
 	if err != nil {
-		return ChunkRow{}, LogChunkRef{}, fmt.Errorf("seal log chunk %d: %w", seq, err)
+		return LogVersionChunk{}, LogChunkRef{}, fmt.Errorf("seal log chunk %d: %w", seq, err)
 	}
 
-	err = a.blobs.PutLogChunk(ctx, ref, sealed)
+	measured := blob.NewDigestReader(sealed)
+
+	err = a.blobs.PutLogChunk(ctx, ref, measured)
 	if err != nil {
 		// The write may have stored a part of the blob. No row names it.
-		return ChunkRow{}, LogChunkRef{}, errors.Join(
+		return LogVersionChunk{}, LogChunkRef{}, errors.Join(
 			fmt.Errorf("store log chunk %d: %w", seq, err), a.deleteChunks(ctx, []LogChunkRef{ref}),
 		)
 	}
 
 	sum := sha256.Sum256(data)
 
-	row := ChunkRow{SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data)), Confirmed: true, BlobKey: ref.BlobKey}
+	row := LogVersionChunk{
+		SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data)), Stored: measured.Digest(), BlobKey: ref.BlobKey,
+	}
 
 	return row, ref, nil
 }
