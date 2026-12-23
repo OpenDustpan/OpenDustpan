@@ -127,6 +127,10 @@ the program together SHALL have the timeout of the step.
 - **WHEN** the launcher cannot remove the credential files of the step
 - **THEN** no program starts and the phase fails
 
+#### Scenario: Credential files that the step moved
+- **WHEN** the step moved its directory, or a file of it, to another place in the step root
+- **THEN** no program starts and the phase fails
+
 #### Scenario: Cancel during the program
 - **WHEN** the job is canceled while the program runs
 - **THEN** the launcher ends the program and stores no plan
