@@ -661,6 +661,7 @@ func (l *Loop) postWith(
 		Method: methodPost, Path: path, Body: raw, Header: map[string]string{
 			"Content-Type": "application/json", protocol.HeaderProof: proof, protocol.HeaderRelease: l.cfg.Release,
 		},
+		NewConn: false,
 	})
 	if err != nil {
 		return none, l.noAnswer(ctx, path, err)
