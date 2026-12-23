@@ -32,24 +32,24 @@ var errReset = errors.New("connection reset")
 const leftOutText = "the call failed, and the text of the error is left out, " +
 	"because it can hold bytes of the answer"
 
-// safeReset is an error of a transport with a safe text.
-type safeReset struct{ error }
+// safeResetError is an error of a transport with a safe text.
+type safeResetError struct{ error }
 
-func (safeReset) SafeText() string { return "the call timed out" }
+func (safeResetError) SafeText() string { return "the call timed out" }
 
-func (e safeReset) Unwrap() error { return e.error }
+func (e safeResetError) Unwrap() error { return e.error }
 
-// unsafeText is an error of a transport that breaks the rule of
+// unsafeTextError is an error of a transport that breaks the rule of
 // session.SafeError.
-type unsafeText struct {
+type unsafeTextError struct {
 	error
 
 	text string
 }
 
-func (e unsafeText) SafeText() string { return e.text }
+func (e unsafeTextError) SafeText() string { return e.text }
 
-func (e unsafeText) Unwrap() error { return e.error }
+func (e unsafeTextError) Unwrap() error { return e.error }
 
 // answerFunc answers one request.
 type answerFunc func(req *session.Request) (*session.Response, error)
@@ -452,13 +452,13 @@ func TestOpenErrorHoldsNoTextOfTheRequest(t *testing.T) {
 		},
 		"transport error with a safe text": {
 			func(*session.Request) (*session.Response, error) {
-				return nil, fmt.Errorf("%s: %w", handoff, safeReset{errReset})
+				return nil, fmt.Errorf("%s: %w", handoff, safeResetError{errReset})
 			}, errReset,
 			"the server is not available: POST /runner/v1/session: the call timed out",
 		},
 		"transport error whose safe text quotes the request": {
 			func(req *session.Request) (*session.Response, error) {
-				return nil, unsafeText{errReset, "cannot send " + handoff + " in " + req.Path}
+				return nil, unsafeTextError{errReset, "cannot send " + handoff + " in " + req.Path}
 			}, errReset,
 			"the server is not available: POST /runner/v1/session: cannot send [masked] in /runner/v1/session",
 		},
@@ -476,37 +476,36 @@ func TestOpenErrorHoldsNoTextOfTheRequest(t *testing.T) {
 	}
 }
 
-// TestNoVerbWritesTheCause formats the failure of a call with each verb.
+// quotedError is a struct and no pointer: a verb that writes the fields of the
+// error around it writes its fields too.
+type quotedError struct{ Text string }
+
+func (e quotedError) Error() string { return "malformed answer " + e.Text }
+
+// TestNoVerbWritesTheCause formats the failure of a call with each verb, alone and
+// below the error that names the call.
 func TestNoVerbWritesTheCause(t *testing.T) {
 	t.Parallel()
 
-	quoted := func(*session.Request) (*session.Response, error) {
-		return nil, fmt.Errorf("%w: malformed answer %q", errReset, handoff)
-	}
+	cause := quotedError{handoff}
+	quoted := func(*session.Request) (*session.Response, error) { return nil, cause }
 
 	_, err := session.Open(t.Context(), client(newFake(t, quoted)), handoff)
-	for ; err != nil; err = unwrapLast(err) {
-		if errors.Is(err, errReset) && !strings.Contains(err.Error(), leftOutText) {
-			return
-		}
-
-		if got := fmt.Sprintf("%v %+v %#v %q %d %x", err, err, err, err, err, err); strings.Contains(got, handoff) {
-			t.Fatalf("a verb writes the cause: %s", got)
-		}
+	if !errors.Is(err, cause) {
+		t.Fatalf("Open = %v, want an error with its cause", err)
 	}
 
-	t.Fatal("the cause is not available")
-}
-
-// unwrapLast returns the last error that err wraps.
-func unwrapLast(err error) error {
-	if many, ok := err.(interface{ Unwrap() []error }); ok {
-		all := many.Unwrap()
-
-		return all[len(all)-1]
+	many, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		t.Fatalf("Open = %T, want the sentinel and the failure of the call", err)
 	}
 
-	return errors.Unwrap(err)
+	for _, e := range append(many.Unwrap(), err) {
+		got := fmt.Sprintf("%v %+v %#v %q %d %x %v", e, e, e, e, e, e, struct{ Err error }{e})
+		if strings.Contains(got, handoff) {
+			t.Errorf("a verb writes the cause: %s", got)
+		}
+	}
 }
 
 // TestHostileStepNamesNeverReachAPath checks that a step name that would

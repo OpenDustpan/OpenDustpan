@@ -371,8 +371,8 @@ func knownCode(code string) string {
 // unsafeFailure is the text of a failed call whose transport gives no safe text.
 const unsafeFailure = "the call failed, and the text of the error is left out, because it can hold bytes of the answer"
 
-// callFailure is the failure of a call that got no answer.
-type callFailure struct {
+// failedCallError is the failure of a call that got no answer.
+type failedCallError struct {
 	cause error
 	text  string
 }
@@ -386,13 +386,13 @@ func failedCall(err error) error {
 		text = safe.SafeText()
 	}
 
-	return &callFailure{cause: err, text: text}
+	return &failedCallError{cause: err, text: text}
 }
 
-func (e *callFailure) Error() string { return e.text }
+func (e *failedCallError) Error() string { return e.text }
 
 // Format implements fmt.Formatter, so that no verb writes the cause.
-func (e *callFailure) Format(f fmt.State, verb rune) {
+func (e *failedCallError) Format(f fmt.State, verb rune) {
 	text := e.text
 	if verb == 'q' {
 		text = strconv.Quote(text)
@@ -405,7 +405,7 @@ func (e *callFailure) Format(f fmt.State, verb rune) {
 }
 
 // Unwrap returns the cause, for errors.Is and errors.As. Its text is not safe.
-func (e *callFailure) Unwrap() error { return e.cause }
+func (e *failedCallError) Unwrap() error { return e.cause }
 
 // withoutToken returns err with no token in its text.
 //
@@ -419,7 +419,7 @@ func withoutToken(err error, token string) error {
 		return err
 	}
 
-	return &callFailure{cause: err, text: strings.ReplaceAll(text, token, "[masked]")}
+	return &failedCallError{cause: err, text: strings.ReplaceAll(text, token, "[masked]")}
 }
 
 // Post sends a signed POST of the session with a JSON body (nil sends

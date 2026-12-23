@@ -50,8 +50,8 @@ func NewLogMask() *LogMask { return &LogMask{mu: sync.Mutex{}, forms: nil, repla
 // the bytes of the log, so it covers the message, the keys, the names of groups
 // and each value that the handler writes as text, with the escapes of JSON and of
 // Go quoting. It does not find a token in another form: a JSON handler writes a
-// []byte in base64, and a text handler writes a []byte in a struct as numbers.
-// Do not log such a value. A token must be in one write: a handler of log/slog
+// []byte in base64, and a text handler writes a []byte in a struct as numbers. It
+// does not find a part of a token. Do not log such a value. A token must be in one write: a handler of log/slog
 // writes a record in one write.
 func (m *LogMask) Writer(next io.Writer) io.Writer { return &maskWriter{next: next, mask: m} }
 
@@ -82,7 +82,7 @@ func (m *LogMask) add(token string) error {
 
 	slices.SortFunc(m.forms, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 
-	pairs := make([]string, 0, 2*len(m.forms))
+	var pairs []string
 	for _, form := range m.forms {
 		pairs = append(pairs, form, launcher.MaskText)
 	}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -104,7 +105,7 @@ func TestAHostileHostReachesNoRecord(t *testing.T) {
 					return cfg
 				}))
 
-			target := fmt.Sprintf("https://%s:%d/v1/item", testHost, host.port)
+			target := "https://" + net.JoinHostPort(testHost, strconv.Itoa(host.port)) + "/v1/item"
 
 			// A body that breaks ends the transfer with an error of the step.
 			got, err := tryGet(t, e.client(t, http1), target, "")
@@ -112,28 +113,34 @@ func TestAHostileHostReachesNoRecord(t *testing.T) {
 				t.Logf("the step gets the error %v", err)
 			}
 
-			rec := e.sink.lastReq(t, 1)
-
-			if got.status == http.StatusBadGateway && rec.Reason == proxy.ReasonNone {
-				t.Errorf("record %+v, want a reason for the refusal", rec)
-			}
+			checkRefusal(t, c, got, e.sink.lastReq(t, 1), secret)
 
 			if text := fmt.Sprintf("%+v", e.sink.all()); callerrortest.Holds(text, secret) {
 				t.Errorf("a record holds a part of the secret: %s", text)
 			}
-
-			if got.status != http.StatusBadGateway {
-				if c.Quoted && !c.Redirects {
-					t.Errorf("status %d, want 502 for an answer that is not valid", got.status)
-				}
-
-				return
-			}
-
-			if text := fmt.Sprintf("%v %s", got.header, got.body); callerrortest.Holds(text, secret) {
-				t.Errorf("the refusal holds a part of the secret: %s", text)
-			}
 		})
+	}
+}
+
+// checkRefusal checks the answer that the step gets. A body that breaks and a
+// redirect pass to the step.
+func checkRefusal(t *testing.T, c callerrortest.Case, got reply, rec proxy.Record, secret string) {
+	t.Helper()
+
+	if got.status != http.StatusBadGateway {
+		if c.Quoted && !c.Redirects {
+			t.Errorf("status %d, want 502 for an answer that is not valid", got.status)
+		}
+
+		return
+	}
+
+	if rec.Reason == proxy.ReasonNone {
+		t.Errorf("record %+v, want a reason for the refusal", rec)
+	}
+
+	if text := fmt.Sprintf("%v %s", got.header, got.body); callerrortest.Holds(text, secret) {
+		t.Errorf("the refusal holds a part of the secret: %s", text)
 	}
 }
 

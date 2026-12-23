@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -51,15 +52,15 @@ func TestOnlyOneHTTPClient(t *testing.T) {
 
 			file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
 			if err != nil {
-				return err
+				return fmt.Errorf("read the source: %w", err)
 			}
 
-			name, err := filepath.Rel(root, path)
+			name := strings.TrimPrefix(filepath.ToSlash(path), "../../")
 			for _, use := range usesOf(file) {
-				found = append(found, filepath.ToSlash(name)+" "+use)
+				found = append(found, name+" "+use)
 			}
 
-			return err
+			return nil
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -110,6 +111,7 @@ func usesOf(file *ast.File) []string {
 			uses = append(uses, "RoundTrip")
 		case ok && names[pkg.Name] && slices.Contains(httpClientNames(), sel.Sel.Name):
 			uses = append(uses, sel.Sel.Name)
+		default:
 		}
 
 		return true

@@ -66,21 +66,9 @@ func (r *phaseRun) openToolHelper(
 		return nil, fmt.Errorf("%w: the server URL of the job is not valid", ErrStepRefused)
 	}
 
-	var creds protocol.CredentialsResponse
-
-	ask := func() error {
-		got, callErr := r.sess.Credentials(ctx, step.Name)
-		creds = got
-
-		if callErr != nil {
-			return callErr
-		}
-
-		return r.mask.addCredentials(&got)
-	}
-
-	if err = r.retry(ctx, ask); err != nil {
-		return nil, fmt.Errorf("ask for the credentials: %w", err)
+	creds, err := r.askCredentials(ctx, step.Name)
+	if err != nil {
+		return nil, err
 	}
 
 	// The git token goes to the masks first: no later line of this function
@@ -120,6 +108,30 @@ func (r *phaseRun) openToolHelper(
 	cmd.Env = env
 
 	return &toolHelper{server: helper}, nil
+}
+
+// askCredentials asks the server for the credentials of the step and adds their
+// tokens to the mask of the log. It refuses a token that the log cannot mask.
+func (r *phaseRun) askCredentials(ctx context.Context, step string) (protocol.CredentialsResponse, error) {
+	var creds protocol.CredentialsResponse
+
+	ask := func() error {
+		var err error
+
+		creds, err = r.sess.Credentials(ctx, step)
+
+		return err
+	}
+
+	if err := r.retry(ctx, ask); err != nil {
+		return creds, fmt.Errorf("ask for the credentials: %w", err)
+	}
+
+	if err := r.mask.addCredentials(&creds); err != nil {
+		return creds, fmt.Errorf("read the credentials: %w", err)
+	}
+
+	return creds, nil
 }
 
 // closeHelperAfter closes the helper after a failure and returns the failure.

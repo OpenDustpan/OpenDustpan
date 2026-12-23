@@ -1,6 +1,7 @@
 package callerror_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -23,6 +24,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/callerror"
 	"opendustpan.org/opendustpan/internal/callerror/callerrortest"
+	"opendustpan.org/opendustpan/internal/fakecred"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
@@ -37,12 +39,9 @@ func TestClientErrorsHoldNoByteOfThePeer(t *testing.T) {
 		tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: peer.Roots}}
 		t.Cleanup(tr.CloseIdleConnections)
 
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, peer.URL+"/?token="+peer.Secret, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		target := peer.URL + "/?token=" + peer.Secret
 
-		resp, err := callerror.NewClient(tr, time.Minute).Do(req)
+		resp, err := callerror.NewClient(tr, time.Minute).Do(t.Context(), http.MethodGet, target, nil, http.NoBody)
 		if err != nil {
 			return err.Error()
 		}
@@ -89,12 +88,8 @@ func TestTheBodyGivesSafeErrors(t *testing.T) {
 	for name, cause := range map[string]error{
 		"unknown": &quoting{secret, nil}, "wraps EOF": &quoting{secret, io.EOF},
 	} {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://dustpan.example.com", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		resp, err := callerror.NewClient(oneAnswer{failingBody{cause}}, time.Minute).Do(req)
+		resp, err := callerror.NewClient(oneAnswer{failingBody{cause}}, time.Minute).
+			Do(t.Context(), http.MethodGet, "https://dustpan.example.com", nil, http.NoBody)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -105,6 +100,126 @@ func TestTheBodyGivesSafeErrors(t *testing.T) {
 				t.Errorf("%s: %s = %v, want a safe error with the cause", name, part, got)
 			}
 		}
+	}
+}
+
+// TestAClosedConnectionNamesThePeer checks the proxy and the server apart: each
+// closes the connection with no answer.
+func TestAClosedConnectionNamesThePeer(t *testing.T) {
+	t.Parallel()
+
+	const byServer = "the server closed the connection with no answer"
+
+	for name, tc := range map[string]struct {
+		proxied bool
+		greets  string
+		want    string
+	}{
+		"server":                            {false, "", byServer},
+		"proxy":                             {true, "", callerror.ErrProxyClosed.Error()},
+		"proxy in the middle of its answer": {true, "HTTP/1.1 200 OK\r\n", callerror.ErrProxyClosed.Error()},
+		"server behind the proxy":           {true, "HTTP/1.1 200 OK\r\n\r\n", byServer},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			addr := closingPeer(t, tc.greets)
+			tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13}}
+			target := "http://" + addr
+
+			if tc.proxied {
+				tr.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: addr})
+				target = "https://dustpan.example.com"
+			}
+
+			resp, err := callerror.NewClient(tr, time.Minute).Do(t.Context(), http.MethodGet, target, nil, http.NoBody)
+			if err == nil {
+				t.Fatal(resp.Body.Close())
+			}
+
+			if err.Error() != tc.want {
+				t.Errorf("Do = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// closingPeer starts a server that reads a request, writes greets and closes the
+// connection. It returns its address.
+func closingPeer(t *testing.T, greets string) string {
+	t.Helper()
+
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	served := make(chan struct{})
+
+	t.Cleanup(func() {
+		if closeErr := ln.Close(); closeErr != nil {
+			t.Errorf("close the listener: %v", closeErr)
+		}
+
+		<-served
+	})
+
+	go func() {
+		defer close(served)
+
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+
+			greetOnce(conn, greets)
+		}
+	}()
+
+	return ln.Addr().String()
+}
+
+// greetOnce reads a request of conn and what follows an answer to it, so that the
+// close sends no reset.
+func greetOnce(conn net.Conn, greets string) {
+	defer func() {
+		if err := conn.Close(); err != nil {
+			return
+		}
+	}()
+
+	in := bufio.NewReader(conn)
+	if _, err := http.ReadRequest(in); err != nil {
+		return
+	}
+
+	if _, err := io.WriteString(conn, greets); err != nil || !strings.HasSuffix(greets, "\r\n\r\n") {
+		return
+	}
+
+	// The TLS hello of the client.
+	if _, err := in.Read(make([]byte, 1<<14)); err != nil {
+		return
+	}
+}
+
+// TestATargetThatIsNoURL checks a target that net/http quotes before it sends.
+func TestATargetThatIsNoURL(t *testing.T) {
+	t.Parallel()
+
+	secret := rand.Text()
+
+	resp, err := callerror.NewClient(oneAnswer{http.NoBody}, time.Minute).
+		Do(t.Context(), http.MethodGet, "https://[/?token="+secret, nil, http.NoBody)
+	if err == nil {
+		t.Fatal(resp.Body.Close())
+	}
+
+	if !errors.Is(err, callerror.ErrNotSent) || callerrortest.Holds(err.Error(), secret) {
+		t.Errorf("Do = %v, want ErrNotSent and no part of the URL", err)
 	}
 }
 
@@ -144,10 +259,23 @@ func TestSafeTexts(t *testing.T) {
 		cause error
 		want  string
 	}{
-		"unknown":    {quoted(nil), callerror.Unknown},
-		"redirect":   {quoted(callerror.ErrRedirect), "the server answered a redirect"},
-		"too large":  {quoted(callerror.ErrTooLarge), "the answer is larger than the limit"},
-		"not sent":   {quoted(callerror.ErrNotSent), "the request is not valid, so the client did not send it"},
+		"unknown":   {quoted(nil), callerror.Unknown},
+		"redirect":  {quoted(callerror.ErrRedirect), "the server answered a redirect"},
+		"too large": {quoted(callerror.ErrTooLarge), "the answer is larger than the limit"},
+		"not sent":  {quoted(callerror.ErrNotSent), "the request is not valid, so the client did not send it"},
+		"too large with a limit": {
+			quoted(callerror.TooLarge(1024)), "the answer is larger than the limit of 1024 bytes",
+		},
+		"not sent with a path": {
+			quoted(callerror.NotSent("/a\n?token=" + secret)),
+			`the request is not valid, so the client did not send it: the path "/a\n"`,
+		},
+		"system roots": {
+			&tls.CertificateVerificationError{
+				UnverifiedCertificates: nil, Err: x509.SystemRootsError{Err: quoted(nil)},
+			},
+			"this machine cannot load its root certificates, so it cannot check the certificate of the server",
+		},
 		"canceled":   {quoted(context.Canceled), "the call was canceled"},
 		"deadline":   {quoted(context.DeadlineExceeded), "the call timed out"},
 		"timeout":    {&timeoutError{quoting{secret, nil}}, "the call timed out"},
@@ -156,7 +284,8 @@ func TestSafeTexts(t *testing.T) {
 		"TLS record": {tls.RecordHeaderError{Msg: secret, RecordHeader: [5]byte{}, Conn: nil}, "the server did not answer with TLS"},
 		"TLS version": {
 			tlspolicy.WrapHandshake(
-				fmt.Errorf("tls: protocol version not supported: %w", quoted(nil)), "server.example:443", "--setting"),
+				fmt.Errorf("tls: protocol version not supported: %w", quoted(nil)), "server.example:443", "--setting",
+			),
 			"TLS handshake with server.example:443: TLS 1.2 is not allowed for this destination: " +
 				"set --setting server.example:443",
 		},
@@ -200,7 +329,8 @@ func TestSafeTexts(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			whole := &url.Error{Op: "Get", URL: "https://user:" + secret + "@example.com/?token=" + secret, Err: tc.cause}
+			target := fakecred.URL("https", "user", secret, "example.com", "") + "/?token=" + secret
+			whole := &url.Error{Op: "Get", URL: target, Err: tc.cause}
 
 			got := callerror.Safe(whole)
 			if got == nil || got.Error() != tc.want {
@@ -222,11 +352,11 @@ func TestSafeTexts(t *testing.T) {
 	}
 }
 
-// valueCause is a cause that is a struct and no pointer: a verb that writes the
+// valueError is a cause that is a struct and no pointer: a verb that writes the
 // fields of the error around it would write its fields too.
-type valueCause struct{ Secret string }
+type valueError struct{ Secret string }
 
-func (e valueCause) Error() string { return e.Secret }
+func (e valueError) Error() string { return e.Secret }
 
 // TestNoWriterReachesTheCause writes a safe error in each way in which a caller
 // can write it, alone and below other errors.
@@ -234,7 +364,7 @@ func TestNoWriterReachesTheCause(t *testing.T) {
 	t.Parallel()
 
 	secret := rand.Text()
-	safe := callerror.Safe(valueCause{secret})
+	safe := callerror.Safe(valueError{secret})
 
 	var out bytes.Buffer
 
@@ -249,7 +379,7 @@ func TestNoWriterReachesTheCause(t *testing.T) {
 		for _, h := range []slog.Handler{slog.NewTextHandler(&out, nil), slog.NewJSONHandler(&out, nil)} {
 			l := slog.New(h)
 			l.Info("x", slog.Any("error", err), slog.Group("g", slog.Any("error", err)))
-			l.Info("x", slog.Any("errors", []error{err}), slog.Any("in a struct", struct{ Err error }{err}))
+			l.Info("x", slog.Any("errors", []error{err}), slog.Any("in_a_struct", struct{ Err error }{err}))
 		}
 
 		log.New(&out, "", 0).Println(err, []error{err})
@@ -267,7 +397,7 @@ func TestNoWriterReachesTheCause(t *testing.T) {
 		t.Errorf("a writer reaches the cause: %s", got)
 	}
 
-	if !errors.Is(safe, valueCause{secret}) {
+	if !errors.Is(safe, valueError{secret}) {
 		t.Error("the cause is not available")
 	}
 }

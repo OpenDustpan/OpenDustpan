@@ -17,20 +17,50 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
-// Errors of a call that the client itself ended. Safe keeps their text.
+// Errors of a call that the client itself ended.
 var (
 	// ErrRedirect reports an answer that redirects. A Client follows no redirect.
 	ErrRedirect = errors.New("the server answered a redirect")
-	// ErrTooLarge reports an answer that is larger than the limit of the caller.
+	// ErrTooLarge reports an answer that is larger than the limit of the caller,
+	// see TooLarge.
 	ErrTooLarge = errors.New("the answer is larger than the limit")
-	// ErrNotSent reports a request that the caller refused to send.
+	// ErrNotSent reports a request that the caller refused to send, see NotSent.
 	ErrNotSent = errors.New("the request is not valid, so the client did not send it")
+	// ErrProxyClosed reports a proxy that closed the connection before it answered
+	// the CONNECT.
+	ErrProxyClosed = errors.New("the proxy closed the connection before it answered the CONNECT")
 )
+
+// ownError is an error that a caller of this package made from its own values.
+// Safe keeps its text.
+type ownError struct {
+	kind error
+	text string
+}
+
+func (e *ownError) Error() string { return e.text }
+
+func (e *ownError) Unwrap() error { return e.kind }
+
+// TooLarge returns an ErrTooLarge that names limit, in bytes.
+func TooLarge(limit int64) error {
+	return &ownError{kind: ErrTooLarge, text: ErrTooLarge.Error() + " of " + strconv.FormatInt(limit, 10) + " bytes"}
+}
+
+// NotSent returns an ErrNotSent that names path, the path of the request. It leaves
+// out the query, which can hold a secret. path must be a value of the caller and
+// never a value of an answer.
+func NotSent(path string) error {
+	path, _, _ = strings.Cut(path, "?")
+
+	return &ownError{kind: ErrNotSent, text: ErrNotSent.Error() + ": the path " + strconv.Quote(path)}
+}
 
 // Unknown is the text of a failure of no known class.
 const Unknown = "the answer is not valid HTTP, or a proxy refused the connection; " +
@@ -84,7 +114,11 @@ func classText(err error) string {
 		return text
 	}
 
-	for _, own := range []error{ErrRedirect, ErrTooLarge, ErrNotSent} {
+	if own, ok := errors.AsType[*ownError](err); ok {
+		return own.text
+	}
+
+	for _, own := range []error{ErrRedirect, ErrTooLarge, ErrNotSent, ErrProxyClosed} {
 		if errors.Is(err, own) {
 			return own.Error()
 		}
@@ -117,6 +151,10 @@ func classText(err error) string {
 // tlsText returns the text of a failure of TLS. The text of the cause can hold a
 // name of the certificate or the first bytes of the answer.
 func tlsText(err error) (string, bool) {
+	if _, ok := errors.AsType[x509.SystemRootsError](err); ok {
+		return "this machine cannot load its root certificates, so it cannot check the certificate of the server", true
+	}
+
 	if _, ok := errors.AsType[tls.RecordHeaderError](err); ok {
 		return "the server did not answer with TLS", true
 	}

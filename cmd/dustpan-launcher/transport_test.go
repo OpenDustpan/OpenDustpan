@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -33,10 +34,27 @@ func TestTransport(t *testing.T) {
 		t.Fatalf("Do = %+v, %v; want 503 with a wait of 7s", resp, err)
 	}
 
-	for _, path := range []string{"/big", "/redirect", "//elsewhere.example.com/x", "relative", "@evil/x"} {
+	// Each error is a safe one, with no text of the steps between.
+	const notSent = "the request is not valid, so the client did not send it: the path "
+
+	for path, want := range map[string]string{
+		"/big":                       fmt.Sprintf("the answer is larger than the limit of %d bytes", maxAnswer),
+		"/redirect":                  "the server answered a redirect",
+		"//elsewhere.example.com/x":  notSent + `"//elsewhere.example.com/x"`,
+		"relative?token=fake-secret": notSent + `"relative"`,
+		"@evil/x":                    notSent + `"@evil/x"`,
+	} {
 		req := &session.Request{Method: http.MethodGet, Path: path, Body: nil, Header: nil}
-		if resp, err := tr.Do(t.Context(), req); err == nil {
+
+		resp, err := tr.Do(t.Context(), req)
+		if err == nil {
 			t.Errorf("Do(%q) = %+v, want an error", path, resp)
+
+			continue
+		}
+
+		if _, ok := err.(session.SafeError); !ok || err.Error() != want {
+			t.Errorf("Do(%q) = %T %v, want a safe error with the text %q", path, err, err, want)
 		}
 	}
 

@@ -18,7 +18,6 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"io"
 	"math/big"
 	"net"
@@ -83,8 +82,20 @@ func Cases() []Case {
 		}, true, false, answers},
 		{"Content-Length", raw("HTTP/1.1 200 OK\r\nContent-Length: ", "\r\n\r\n"), true, false, answers},
 		{"Transfer-Encoding", raw("HTTP/1.1 200 OK\r\nTransfer-Encoding: ", "\r\n\r\n"), true, false, answers},
-		{"redirect", raw("HTTP/1.1 307 Temporary\r\nLocation: https://127.0.0.1:1/?token=", "\r\n\r\n"), true, true, answers},
-		{"redirect that is no URL", raw("HTTP/1.1 307 Temporary\r\nLocation: http://[", "\r\n\r\n"), true, true, answers},
+		{
+			"redirect",
+			raw("HTTP/1.1 307 Temporary\r\nLocation: https://127.0.0.1:1/?token=", "\r\n\r\n"),
+			true,
+			true,
+			answers,
+		},
+		{
+			"redirect that is no URL",
+			raw("HTTP/1.1 307 Temporary\r\nLocation: http://[", "\r\n\r\n"),
+			true,
+			true,
+			answers,
+		},
 		{
 			"broken chunk", raw("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", "\r\n"),
 			false, false, answers,
@@ -112,6 +123,7 @@ func Run(t *testing.T, call func(t *testing.T, peer *Peer) string) {
 				t.Error("the client gives no text for a call that fails")
 			case Holds(text, peer.Secret):
 				t.Errorf("the text holds a part of the secret: %s", text)
+			default:
 			}
 		})
 	}
@@ -172,7 +184,7 @@ func (c Case) Start(t *testing.T) *Peer {
 	go func() {
 		defer close(served)
 
-		serve(ln, c.Answer(secret), c.kind == noTLS)
+		serve(ln, c.Answer(secret), c.kind)
 	}()
 
 	roots := x509.NewCertPool()
@@ -187,29 +199,29 @@ func (c Case) Start(t *testing.T) *Peer {
 	return &Peer{URL: "https://" + host, Roots: roots, Secret: secret}
 }
 
-// serve answers one request of each connection until ln closes. atOnce does not
-// wait for the request.
-func serve(ln net.Listener, answer string, atOnce bool) {
+// serve answers one request of each connection until ln closes. A peer of the kind
+// noTLS does not wait for the request.
+func serve(ln net.Listener, answer string, speaks kind) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			return
 		}
 
-		serveConn(conn, answer, atOnce)
+		serveConn(conn, answer, speaks)
 	}
 }
 
 // serveConn sends answer and closes conn. A failure means that the client closed
 // the connection first.
-func serveConn(conn net.Conn, answer string, atOnce bool) {
+func serveConn(conn net.Conn, answer string, speaks kind) {
 	defer func() {
 		if err := conn.Close(); err != nil {
 			return
 		}
 	}()
 
-	if !atOnce {
+	if speaks != noTLS {
 		req, err := http.ReadRequest(bufio.NewReader(conn))
 		if err != nil {
 			return
@@ -237,7 +249,7 @@ func certificateFor(t *testing.T, name string) ([]tls.Certificate, *x509.Certifi
 	var template x509.Certificate
 
 	template.SerialNumber = big.NewInt(1)
-	template.Subject = pkix.Name{CommonName: name}
+	template.Subject.CommonName = name
 	template.DNSNames = []string{name}
 	template.NotBefore = time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)
 	template.NotAfter = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -254,5 +266,9 @@ func certificateFor(t *testing.T, name string) ([]tls.Certificate, *x509.Certifi
 		t.Fatalf("read the certificate: %v", err)
 	}
 
-	return []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}}, leaf
+	var cert tls.Certificate
+
+	cert.Certificate, cert.PrivateKey, cert.Leaf = [][]byte{der}, key, leaf
+
+	return []tls.Certificate{cert}, leaf
 }

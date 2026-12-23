@@ -3,6 +3,7 @@ package callerrortest_test
 import (
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"testing"
@@ -39,14 +40,14 @@ func TestEachPeerIsHostile(t *testing.T) {
 func plainCall(t *testing.T, client *http.Client, url string) error {
 	t.Helper()
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, http.NoBody)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("send: %w", err)
 	}
 
 	_, err = io.Copy(io.Discard, resp.Body)

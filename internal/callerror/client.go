@@ -1,8 +1,13 @@
 package callerror
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,16 +26,72 @@ func NewClient(transport http.RoundTripper, timeout time.Duration) *Client {
 	}}
 }
 
-// Do sends req. The caller closes the body of the answer.
-func (c *Client) Do(req *http.Request) (*http.Response, error) {
-	resp, err := c.http.Do(req)
+// Do sends a request with header to target, a URL. The caller closes the body of
+// the answer. Do makes the request itself, because the error of net/http for a
+// target that is no URL quotes it too: that error is ErrNotSent.
+func (c *Client) Do(
+	ctx context.Context, method, target string, header http.Header, content io.Reader,
+) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, target, content)
 	if err != nil {
+		return nil, Safe(fmt.Errorf("%w: %w", ErrNotSent, err))
+	}
+
+	if header != nil {
+		req.Header = header.Clone()
+	}
+
+	var phase connectPhase
+
+	resp, err := c.http.Do(req.WithContext(phase.watch(ctx)))
+	if err != nil {
+		if c.throughProxy(req) && phase.endedEarly(err) {
+			err = fmt.Errorf("%w: %w", ErrProxyClosed, err)
+		}
+
 		return nil, Safe(err)
 	}
 
 	resp.Body = &body{next: resp.Body}
 
 	return resp, nil
+}
+
+// throughProxy reports whether the transport sends req through a proxy.
+func (c *Client) throughProxy(req *http.Request) bool {
+	tr, ok := c.http.Transport.(*http.Transport)
+	if !ok || tr.Proxy == nil {
+		return false
+	}
+
+	proxy, err := tr.Proxy(req)
+
+	return err == nil && proxy != nil
+}
+
+// connectPhase records how far the connection of a call came. net/http gives the
+// same io.EOF for a proxy that closes before its answer to the CONNECT and for a
+// server that closes after the request.
+type connectPhase struct {
+	// server is true when the TLS handshake with the server started, or when the
+	// connection was ready for the request.
+	server atomic.Bool
+}
+
+// watch returns ctx with a trace that sets p.
+func (p *connectPhase) watch(ctx context.Context) context.Context {
+	var trace httptrace.ClientTrace
+
+	trace.TLSHandshakeStart = func() { p.server.Store(true) }
+	trace.GotConn = func(httptrace.GotConnInfo) { p.server.Store(true) }
+
+	return httptrace.WithClientTrace(ctx, &trace)
+}
+
+// endedEarly reports whether err is the end of the connection before the client
+// spoke to the server.
+func (p *connectPhase) endedEarly(err error) bool {
+	return !p.server.Load() && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF))
 }
 
 // body is the body of an answer with the errors of Safe.

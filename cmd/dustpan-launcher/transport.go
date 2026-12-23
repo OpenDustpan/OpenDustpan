@@ -118,26 +118,22 @@ func (t *httpTransport) send(ctx context.Context, req *session.Request) (*sessio
 	// protocol constants; this check stays so that a path never names
 	// another host.
 	if !strings.HasPrefix(req.Path, "/") || strings.HasPrefix(req.Path, "//") {
-		return nil, fmt.Errorf("%w: the path %q is not a path of the server", callerror.ErrNotSent, req.Path)
+		return nil, callerror.NotSent(req.Path)
 	}
 
 	origin := url.URL{Scheme: t.base.Scheme, Host: t.base.Host}
 
 	full, err := url.Parse(origin.String() + req.Path)
 	if err != nil || full.Host != t.base.Host {
-		return nil, fmt.Errorf("%w: the path %q is not a path of the server", callerror.ErrNotSent, req.Path)
+		return nil, callerror.NotSent(req.Path)
 	}
 
-	hr, err := http.NewRequestWithContext(ctx, req.Method, full.String(), bytes.NewReader(req.Body))
-	if err != nil {
-		return nil, fmt.Errorf("build the request: %w", err)
-	}
-
+	header := http.Header{}
 	for k, v := range req.Header {
-		hr.Header.Set(k, v)
+		header.Set(k, v)
 	}
 
-	resp, err := t.client.Do(hr)
+	resp, err := t.client.Do(ctx, req.Method, full.String(), header, bytes.NewReader(req.Body))
 	if err != nil {
 		return nil, fmt.Errorf(
 			"send the request: %w",
@@ -151,7 +147,7 @@ func (t *httpTransport) send(ctx context.Context, req *session.Request) (*sessio
 	}
 
 	if len(body) > maxAnswer {
-		return nil, fmt.Errorf("%w of %d bytes", callerror.ErrTooLarge, maxAnswer)
+		return nil, callerror.TooLarge(maxAnswer)
 	}
 
 	return &session.Response{Status: resp.StatusCode, Body: body, RetryAfter: retryAfter(resp.Header)}, nil

@@ -149,10 +149,8 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		mask = NewLogMask()
 	}
 
-	if err := mask.add(cfg.Handoff); err != nil {
-		logger(cfg).ErrorContext(ctx, "the handoff token is not valid", slog.Any("error", err))
-
-		return launcher.ExitHandoff
+	if code := maskHandoff(ctx, cfg, mask); code != launcher.ExitOK {
+		return code
 	}
 
 	r := &phaseRun{
@@ -205,6 +203,18 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 	}
 
 	return code
+}
+
+// maskHandoff adds the handoff token to mask. It refuses a token that the log
+// cannot mask, before a call with it.
+func maskHandoff(ctx context.Context, cfg *Config, mask *LogMask) launcher.ExitCode {
+	if err := mask.add(cfg.Handoff); err != nil {
+		logger(cfg).ErrorContext(ctx, "the handoff token is not valid", slog.Any("error", err))
+
+		return launcher.ExitHandoff
+	}
+
+	return launcher.ExitOK
 }
 
 // checkStart refuses a memory volume directory with ":" (launcher.ExitUsage),

@@ -956,19 +956,19 @@ func TestOpenErrorHoldsNoProxyToken(t *testing.T) {
 	}
 }
 
-// unsafeText is an error of a transport that breaks the rule of
+// unsafeTextError is an error of a transport that breaks the rule of
 // session.SafeError: its safe text quotes the request.
-type unsafeText struct{ error }
+type unsafeTextError struct{ error }
 
-func (e unsafeText) SafeText() string { return e.Error() }
+func (e unsafeTextError) SafeText() string { return e.Error() }
 
-// unsafeTransport is quoteTransport with errors of the type unsafeText.
+// unsafeTransport is quoteTransport with errors of the type unsafeTextError.
 type unsafeTransport struct{ next quoteTransport }
 
 func (u unsafeTransport) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
 	resp, err := u.next.Do(ctx, req)
 	if err != nil {
-		return nil, unsafeText{err}
+		return nil, unsafeTextError{err}
 	}
 
 	return resp, nil
