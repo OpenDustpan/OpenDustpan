@@ -15,7 +15,8 @@ import (
 // refusal of the authorizer names the action and the object that the
 // authorizer refused, that a refusal after the plan of the job names the start
 // action of the job, and that any other refusal, or a refusal that names an
-// object of another namespace, names the start of a plan on the unit.
+// object of another namespace, names the requested operation, here a plan, on the
+// unit.
 func TestStartDenialNamesTheRefusedAction(t *testing.T) {
 	t.Parallel()
 
@@ -100,35 +101,51 @@ func TestStartDenialNamesTheRefusedAction(t *testing.T) {
 }
 
 // TestDenialNamesTheRequestedAction proves that a refusal that names no action,
-// and a refusal of the code location, write the action of the requested
-// operation.
+// a refusal that names an object of another namespace, and a refusal of the code
+// location or of the reason of a freeze break, write the action of the requested
+// operation on the unit.
 func TestDenialNamesTheRequestedAction(t *testing.T) {
 	t.Parallel()
+
+	other, err := identity.UnitObject("opentofu", "other", "net")
+	if err != nil {
+		t.Fatalf("UnitObject = %v", err)
+	}
 
 	for op, want := range map[string]identity.Action{
 		"plan": job.ActionUnitRunPlan, "apply": job.ActionUnitRunApply, "destroy": job.ActionUnitRunDestroy,
 	} {
 		body := strings.Replace(goodBody, `"operation":"plan"`, `"operation":"`+op+`"`, 1)
 
-		for name, sent := range map[string]string{
-			"service":  body,
-			"location": strings.Replace(body, `"repository":"acme/infra"`, `"repository":"https://10.0.0.5/a"`, 1),
+		for name, sent := range map[string]struct {
+			body string
+			err  error
+		}{
+			"service": {body, job.ErrFrozen},
+			"another namespace": {
+				body, &job.DeniedError{Action: job.ActionUnitRunPlan, Object: other, Err: identity.ErrDenied},
+			},
+			"location": {
+				strings.Replace(body, `"repository":"acme/infra"`, `"repository":"https://10.0.0.5/a"`, 1), job.ErrFrozen,
+			},
+			"freeze break": {strings.Replace(body, "{", `{"breakFreezeReason":"",`, 1), job.ErrFrozen},
 		} {
 			t.Run(op+" "+name, func(t *testing.T) {
 				t.Parallel()
 
 				starter := newFakeStarter(t)
-				starter.err = job.ErrFrozen
+				starter.err = sent.err
 				entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
 				held := append(startsPlan(), string(want)+" opentofu:acme/net")
 				h := newStartHandler(t, newAuthorizer(held...), newFakeJobs(), starter, entries)
 
-				if rec := post(t, h, testToken, sent); rec.Code == http.StatusCreated {
+				if rec := post(t, h, testToken, sent.body); rec.Code == http.StatusCreated {
 					t.Fatalf("status = %d, want a refusal", rec.Code)
 				}
 
-				if len(entries.entries) != 1 || entries.entries[0].Action != string(want) {
-					t.Fatalf("audit entries = %+v, want one denial of %s", entries.entries, want)
+				if len(entries.entries) != 1 || entries.entries[0].Action != string(want) ||
+					entries.entries[0].Object != "opentofu:acme/net" {
+					t.Fatalf("audit entries = %+v, want one denial of %s on the unit", entries.entries, want)
 				}
 			})
 		}
