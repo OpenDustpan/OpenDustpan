@@ -87,7 +87,7 @@ func TestLocalUserSuccessPaths(t *testing.T) {
 	}
 
 	cookie := sessionCookieOf(t, signedIn)
-	firstAccess := wantAccessCookie(t, "local password sign-in", signedIn)
+	firstAccess := wantAccessCookie(t, f.handler, "local password sign-in", signedIn)
 
 	if _, fact := readFresh(t, f.handler, cookie, firstAccess); fact.FreshKind != string(session.FreshPassword) {
 		t.Fatalf("fact of the local password = %+v, want the kind password", fact)
@@ -126,7 +126,7 @@ func TestLocalUserSuccessPaths(t *testing.T) {
 		t.Fatal("the change kept the old session cookie, want a new one")
 	}
 
-	checkRenewalHasNoFact(t, f.handler, renewed, wantAccessCookie(t, "renewal", changeRec), firstAccess)
+	checkRenewalHasNoFact(t, f.handler, renewed, wantAccessCookie(t, f.handler, "renewal", changeRec), firstAccess)
 
 	var reset struct {
 		ResetCode string `json:"resetCode"`

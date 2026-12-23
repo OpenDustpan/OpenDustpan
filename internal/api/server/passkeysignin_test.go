@@ -296,7 +296,7 @@ func TestPasskeySignInLocalUser(t *testing.T) {
 	res := e.signIn(t, e.lena, "", nil, nil)
 	cookie := signedIn(t, "sign-in", res)
 
-	if _, fact := readFresh(t, e.f.handler, cookie, wantAccessCookie(t, "passkey sign-in", res)); fact.FreshKind !=
+	if _, fact := readFresh(t, e.f.handler, cookie, wantAccessCookie(t, e.f.handler, "passkey sign-in", res)); fact.FreshKind !=
 		string(session.FreshPasskey) {
 		t.Fatalf("fact of the passkey = %+v, want the kind passkey", fact)
 	}

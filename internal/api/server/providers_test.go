@@ -448,6 +448,8 @@ func (e providerEnv) signInSession(t *testing.T, idp *oauthtest.Provider, id str
 		t.Fatalf("callback of %s = %d %s, want 303 with a session", id, cb.Code, cb.Body.String())
 	}
 
+	wantAccessCookie(t, e.handler, "sign-in with "+id, cb)
+
 	_, body := e.readSession(t, sess)
 
 	return body.Subject, sess

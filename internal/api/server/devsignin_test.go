@@ -768,7 +768,7 @@ func TestCapabilitiesWithDevSession(t *testing.T) {
 	}
 
 	// The dev sign-in is no fresh step.
-	devAccess := wantAccessCookie(t, "dev sign-in", signedIn)
+	devAccess := wantAccessCookie(t, env.handler, "dev sign-in", signedIn)
 
 	if _, fact := readFresh(t, env.handler, cookie, devAccess); fact.FreshKind != "" {
 		t.Fatalf("fact of the dev sign-in = %+v, want none", fact)
