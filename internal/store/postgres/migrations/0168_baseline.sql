@@ -1288,6 +1288,15 @@ CREATE TABLE placement_rules (
     CONSTRAINT placement_rules_position_check CHECK (("position" >= 1))
 );
 
+CREATE TABLE plan_upload_attempts (
+    attempt_id   TEXT NOT NULL PRIMARY KEY,
+    namespace_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    display_key  TEXT NOT NULL UNIQUE,
+    apply_key    TEXT NOT NULL UNIQUE,
+    created_at_ms BIGINT NOT NULL CHECK (created_at_ms > 0)
+);
+
 CREATE TABLE principal_groups (
     id text NOT NULL,
     name text NOT NULL,

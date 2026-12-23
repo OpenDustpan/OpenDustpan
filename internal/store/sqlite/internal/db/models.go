@@ -1142,6 +1142,15 @@ type PlacementRule struct {
 	CreatedAtMs  int64
 }
 
+type PlanUploadAttempt struct {
+	AttemptID   string
+	NamespaceID string
+	WorkspaceID string
+	DisplayKey  string
+	ApplyKey    string
+	CreatedAtMs int64
+}
+
 type Principal struct {
 	ID             string
 	Subject        string
