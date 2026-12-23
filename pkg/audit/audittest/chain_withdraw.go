@@ -71,7 +71,8 @@ func wantApprovals(t *testing.T, s ChainStore, want int) {
 
 	_, _, ops := approvalPorts(t, s)
 
-	if entries, started := approvalEntryCount(t, s), approvalOperationCount(t, ops); entries != want || started != want {
+	entries, started := approvalEntryCount(t, s), approvalOperationCount(t, ops)
+	if entries != want || started != want {
 		t.Errorf("%d approval entries and %d migration operations, want %d of each", entries, started, want)
 	}
 }
@@ -231,12 +232,6 @@ type stoppingStore struct {
 	other         func()
 }
 
-func (s *stoppingStore) step() {
-	if s.calls++; s.calls == s.stopAt {
-		s.other()
-	}
-}
-
 func (s *stoppingStore) ChainRecord(ctx context.Context) (audit.ChainRecord, error) {
 	s.step()
 
@@ -259,6 +254,14 @@ func (s *stoppingStore) EndChain(ctx context.Context, fence namespace.Fence, e a
 	s.step()
 
 	return s.ChainStore.EndChain(ctx, fence, e)
+}
+
+func (s *stoppingStore) step() {
+	s.calls++
+
+	if s.calls == s.stopAt {
+		s.other()
+	}
 }
 
 // minStopPoints is the count of the calls of a migration of two scopes to off: a

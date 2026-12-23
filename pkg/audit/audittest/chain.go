@@ -169,7 +169,7 @@ func RunChain(t *testing.T, newStore ChainFactory) {
 		{name: "an approval before a withdrawal wins", test: testChainApproveThenWithdraw},
 		{name: "a concurrent approval and withdrawal have one winner", test: testChainApproveWithdrawRace},
 		{name: "an approval from an old decision starts nothing", test: testChainApproveOldDecision},
-		{name: "a migration without the time of its approval changes nothing", test: testChainMigrateWithoutApprovalTime},
+		{name: "a migration with no time of its approval changes nothing", test: testChainMigrateWithoutApprovalTime},
 		{name: "a stopped worker never replaces a withdrawn change", test: testChainWithdrawnWhileStopped},
 		{name: "a stopped worker to off changes nothing after its change ended", test: testChainStoppedWorkerOff},
 		{name: "a stopped worker to on changes nothing after its change ended", test: testChainStoppedWorkerOn},
