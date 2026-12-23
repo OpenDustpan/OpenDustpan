@@ -418,7 +418,7 @@ func (h *Handler) recordFireDenial(r *http.Request, p identity.Principal, obj id
 		return
 	}
 
-	action, object := refusal.StartTarget(err, obj)
+	action, object := refusal.StartTarget(err, identity.ActionUnitRunPlan, obj)
 	h.guard.Record(r.Context(), r, p, refusal.Denial{
 		Action: action, Object: object, Reason: refusal.ReasonPolicy, ReasonWithin: nil, Window: 0,
 	})
