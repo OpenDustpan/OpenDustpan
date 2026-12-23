@@ -180,6 +180,10 @@ func writeNotHeldVerdict(stdout io.Writer, id string, answer CheckBackupAnswer) 
 		return err
 	}
 
+	if err := writeLeftOutJobs(stdout, answer.LeftOutJobs); err != nil {
+		return err
+	}
+
 	return fmt.Errorf("%s: %w", heldBy(id, "the backup"), ErrBackupNotFull)
 }
 
