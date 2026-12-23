@@ -98,7 +98,7 @@ func checkUnitBlock(ns namespace.Name, path string, block *yaml.Node) error {
 		key := units.Content[i].Value
 		if !unitKeyRe.MatchString(key) {
 			return fmt.Errorf("%w: %s: the key %s must have 1 to 64 letters, digits or _, and no digit at the start",
-				ErrInvalid, path, key)
+				ErrInvalid, path, ident.Echo(key))
 		}
 
 		if err := checkUnitRead(ns, path+"."+key, units.Content[i+1]); err != nil {
@@ -162,7 +162,7 @@ func checkUnitRef(ns namespace.Name, path string, n *yaml.Node) error {
 			"%w: %s: %s is not a stack or a workspace: write <tool>:<namespace>/<name>",
 			ErrInvalid,
 			path,
-			text,
+			ident.Echo(text),
 		)
 	}
 
@@ -171,7 +171,7 @@ func checkUnitRef(ns namespace.Name, path string, n *yaml.Node) error {
 			"%w: %s: %s is not in the namespace %s of the profile",
 			ErrInvalid,
 			path,
-			text,
+			ident.Echo(text),
 			ns,
 		)
 	}
@@ -227,7 +227,7 @@ func onlyKeys(path string, n *yaml.Node, allowed ...string) (map[string]*yaml.No
 		key := n.Content[i].Value
 		if !slices.Contains(allowed, key) {
 			return nil, fmt.Errorf("%w: %s: the key %s is not allowed in a block of %s: use only %s",
-				ErrInvalid, path, key, useUnitOutputs, strings.Join(allowed, ", "))
+				ErrInvalid, path, ident.Echo(key), useUnitOutputs, strings.Join(allowed, ", "))
 		}
 
 		values[key] = n.Content[i+1]
