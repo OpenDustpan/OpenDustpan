@@ -2,6 +2,7 @@ package stack
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/md5" //nolint:gosec // The backup manifest records MD5 of stored bytes, for integrity, not security.
@@ -318,6 +319,10 @@ type UpdatesConfig struct {
 	// ManualLocks refuses the start of a mutating update on a stack that a
 	// manual lock covers. Nil turns the check off.
 	ManualLocks ManualLocks
+	// JobWrites answers whether the job of a job token may write the state of
+	// a stack. Nil refuses the start of each mutating update that names a job:
+	// the service fails closed. A start that names no job never asks it.
+	JobWrites jobWrites
 	// Sealer creates the item key of each update and seals the payload of
 	// each event of the update with it. Required: no event is stored as the
 	// CLI sent it.
@@ -385,6 +390,7 @@ type Updates struct {
 	journal        *JournalEntries
 	replayer       JournalReplayer
 	manual         ManualLocks
+	jobWrites      jobWrites
 	guard          blobguard.Leases
 	onDeleteWait   blobguard.WaitCounter
 	sealer         secret.ItemSealer
@@ -462,6 +468,7 @@ func buildUpdates(cfg *UpdatesConfig, access blobAccess) *Updates {
 		journal:        cfg.Journal,
 		replayer:       cfg.Replayer,
 		manual:         cfg.ManualLocks,
+		jobWrites:      cfg.JobWrites,
 		guard:          cfg.BlobGuard,
 		onDeleteWait:   cfg.OnDeleteWait,
 		sealer:         cfg.Sealer,
@@ -535,9 +542,10 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 		Revision:       1,
 		// Sizes come from the checkpoint rows on read.
 		CreatedBy: plan.CreatedBy,
-		// The job whose token starts the update and its claim come later, with
-		// the start.
-		JobID:    "",
+		// The job that makes the update is the only job that may start or cancel
+		// it. The start replaces the value with the job that starts it, and sets
+		// the claim of that job.
+		JobID:    JobFrom(ctx),
 		JobClaim: JobClaim{Operation: "", Token: 0, Fence: 0},
 		// GitHead comes from the body of the create: no later request of the
 		// update carries it.
@@ -664,6 +672,10 @@ func (s *Updates) StartBy(
 	// This check stays so that the refusal does not rely on the store.
 	pass := time.Time{}
 
+	if jobErr := s.refuseJobStart(ctx, ref, &u, cmp.Or(by.JobID, JobFrom(ctx))); jobErr != nil {
+		return Started{}, fmt.Errorf("start update %s of %s: %w", id, ref, jobErr)
+	}
+
 	if u.Mutates() {
 		if pass, err = s.checkManualLock(ctx, ref, by.JobID); err != nil {
 			return Started{}, err
@@ -689,7 +701,7 @@ func (s *Updates) StartBy(
 
 	u.JournalVersion = journalVersion
 	u.TokenID = by.TokenID
-	u.JobID = by.JobID
+	u.JobID = cmp.Or(by.JobID, JobFrom(ctx))
 	u.CLIVersion = by.CLIVersion
 
 	// The pass always comes from this service: it replaces a pass that the
@@ -724,7 +736,8 @@ func (s *Updates) Complete(
 // Cancel ends the update without its lease, as `pulumi cancel` does. It is the
 // only way to release a stack whose client vanished. A journaled update
 // builds and stores its checkpoint first, with unfinished operations as
-// pending operations. A failed build keeps the journal and ends nothing.
+// pending operations. A failed build keeps the journal and ends nothing. It
+// returns ErrJobWrite when ctx names a job that may not write the stack.
 func (s *Updates) Cancel(ctx context.Context, ref Ref, id UpdateID) (Update, error) {
 	return s.cancelJournaled(ctx, ref, id)
 }
@@ -1062,6 +1075,12 @@ func (s *Updates) Import(ctx context.Context, ref Ref, subject string, in Checkp
 // audit.ErrInvalidEntry before any update exists. A restore that ends failed
 // writes no entry.
 func (s *Updates) Restore(ctx context.Context, ref Ref, version int64, subject string, e audit.Entry) (Update, error) {
+	// Defense in depth: the adapter refuses a job too. This check stays so that a
+	// new caller cannot let a job make an older state current.
+	if JobFrom(ctx) != "" {
+		return Update{}, fmt.Errorf("restore %s: %w", ref, ErrJobNotOwn)
+	}
+
 	in, stackID, err := s.restoreInput(ctx, ref, version)
 	if err != nil {
 		return Update{}, err
@@ -2288,13 +2307,42 @@ func (s *Updates) completeAudited(
 	})
 }
 
+// refuseJobStart returns an error that matches ErrJobWrite when the job jobID may
+// not start the update u of the stack ref: another caller made the update, or the
+// update writes state and the job may not write the stack. It returns nil when
+// jobID is empty.
+//
+// Defense in depth: the adapter compares the job too. This check stays so that a
+// new caller cannot start the update of another job.
+func (s *Updates) refuseJobStart(ctx context.Context, ref Ref, u *Update, jobID string) error {
+	if err := refuseUpdateOfOther(u, jobID); err != nil {
+		return err
+	}
+
+	if !u.Mutates() {
+		return nil
+	}
+
+	return refuseJobWrite(ctx, s.jobWrites, s.stacks, ref, jobID)
+}
+
 // cancelJournaled ends the update without its lease, building the checkpoint
 // of a journaled update first. A missing update fails here, like the
 // transition would.
 func (s *Updates) cancelJournaled(ctx context.Context, ref Ref, id UpdateID) (Update, error) {
+	if err := refuseJobWrite(ctx, s.jobWrites, s.stacks, ref, JobFrom(ctx)); err != nil {
+		return Update{}, err
+	}
+
 	u, err := s.Get(ctx, ref, id)
 	if err != nil {
 		return Update{}, err
+	}
+
+	// Defense in depth: the adapter compares the job too. This check stays so that
+	// a new caller cannot cancel the update of another job.
+	if err := refuseUpdateOfOther(&u, JobFrom(ctx)); err != nil {
+		return Update{}, fmt.Errorf("cancel update %s of %s: %w", id, ref, err)
 	}
 
 	if err := s.buildBeforeEnd(ctx, ref, id, u); err != nil {
@@ -2302,6 +2350,12 @@ func (s *Updates) cancelJournaled(ctx context.Context, ref Ref, id UpdateID) (Up
 	}
 
 	return s.transition(ctx, ref, id, func(u Update, now time.Time) (Update, error) {
+		// A start between the read above and this one can give the update to
+		// another caller, so the check runs again on the row that ends.
+		if err := refuseUpdateOfOther(&u, JobFrom(ctx)); err != nil {
+			return Update{}, fmt.Errorf("cancel update %s of %s: %w", id, ref, err)
+		}
+
 		return u.cancel(now)
 	})
 }

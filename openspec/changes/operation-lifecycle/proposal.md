@@ -112,6 +112,5 @@ The table gives the questions that have an answer.
 ## Out of scope
 
 The refusal of new steps and new credentials at a cancel, and the limit of the job
-token after it (ADR 439 decision 12). No change exists yet; issue #4843 tracks
-it. This change keeps
-the scenario "Cancellation refused" and the deletion of the Job.
+token after it (ADR 439 decision 12). The change `job-token-after-cancel` has
+them. This change keeps the scenario "Cancellation refused" and the deletion of the Job.

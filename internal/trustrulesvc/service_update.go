@@ -41,7 +41,7 @@ type UpdateInput struct {
 func (s *Service) Update(
 	ctx context.Context, caller identity.Principal, e audit.Entry, ns namespace.Name, in UpdateInput,
 ) (trustrule.Rule, error) {
-	if err := s.requireWriter(ctx, caller, ns); err != nil {
+	if err := s.requireWriter(ctx, caller, e.JobID, ns); err != nil {
 		return trustrule.Rule{}, err
 	}
 

@@ -275,13 +275,14 @@ func (a breakGlassLimitAudit) flush(ctx context.Context) {
 func (a breakGlassLimitAudit) writePendings(ctx context.Context, pendings []denylimit.Pending) {
 	var failed []denylimit.Pending
 
-	for _, p := range pendings {
+	for i := range pendings {
+		p := &pendings[i]
 		if p.Overflow || p.Key != breakGlassLimitKey() || p.Suppressed <= 0 {
 			continue
 		}
 
 		if !a.append(ctx, breakGlassLimitEntry(a.now().UTC(), audit.ChannelFrom(ctx), p.Suppressed)) {
-			failed = append(failed, p)
+			failed = append(failed, *p)
 		}
 	}
 

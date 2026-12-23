@@ -1,10 +1,12 @@
 package tfe
 
 import (
+	"context"
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // testPublic serves the public test route.
@@ -93,4 +95,26 @@ func (h *Handler) HandleRegistryAnswerForTest(pattern string, answer errcode.Ans
 // send a value that the resolver of the route never gives.
 func RefuseAgentToken(h *Handler, w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	h.refuseAgentToken(w, r, p, obj)
+}
+
+// ForceUnlockAsAllowed runs the force-unlock as if each check of the route before it
+// allowed the caller.
+func ForceUnlockAsAllowed(
+	h *Handler, w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) {
+	h.forceUnlockWorkspace(w, r, p, obj)
+}
+
+// CreateAsAllowed makes the workspace ref with an empty placement, as if each check of
+// the route and of the placer before it allowed the caller.
+func CreateAsAllowed(h *Handler, w http.ResponseWriter, r *http.Request, p identity.Principal, ref workspace.Ref) {
+	var c placedCreate
+
+	c.ref = ref
+	h.createPlaced(w, r, p, &c)
+}
+
+// WriteRestoreError answers the error of a restore as the restore route does.
+func WriteRestoreError(ctx context.Context, h *Handler, w http.ResponseWriter, id workspace.ID, err error) {
+	h.writeRestoreError(ctx, w, id, err)
 }

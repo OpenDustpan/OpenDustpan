@@ -145,8 +145,8 @@ func breakGlassNotice(t notify.Type, id, kind, actor string, at time.Time) (noti
 // DisableBreakGlass checks the target before the store checks it again under
 // the audit lock. There is no separate outbox write to retry after commit.
 func (s *Service) DisableBreakGlass(ctx context.Context, e audit.Entry, caller identity.Principal, id string) error {
-	if !ValidID(id) || !validNoticeCaller(caller) {
-		return ErrInvalid
+	if err := checkDisableRequest(e, caller, id); err != nil {
+		return err
 	}
 	st, ok := s.store.(BreakGlassNoticeStore)
 	if !ok {
@@ -175,6 +175,18 @@ func (s *Service) DisableBreakGlass(ctx context.Context, e audit.Entry, caller i
 		return err
 	}
 	return st.DisableBreakGlassWithNotice(ctx, id, e, n)
+}
+
+// checkDisableRequest refuses a job, an ID that is not valid and a caller that a
+// notice cannot name.
+func checkDisableRequest(e audit.Entry, caller identity.Principal, id string) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return fmt.Errorf("%w: %w", ErrBreakGlassActorRefused, err)
+	}
+	if !ValidID(id) || !validNoticeCaller(caller) {
+		return ErrInvalid
+	}
+	return nil
 }
 
 func validNoticeCaller(p identity.Principal) bool {
