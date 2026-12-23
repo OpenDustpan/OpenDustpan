@@ -113,11 +113,9 @@ func TestDialSocketCarries(t *testing.T) {
 	}
 }
 
-// TestDialSocketFails checks that a connect with no listener fails with its cause, and
-// that a connect that does not end stops with its context.
+// TestDialSocketFails checks that a connect with no listener fails with its cause.
 //
-// Guards under test: the error of the socket in connected, and the end of ctx in
-// waitConnected.
+// Guard under test: the error of the socket in connected.
 func TestDialSocketFails(t *testing.T) {
 	t.Parallel()
 
@@ -133,8 +131,10 @@ func TestDialSocketFails(t *testing.T) {
 	}
 }
 
-// TestWaitConnectedEndsWithItsContext uses a socket that never connects.
-func TestWaitConnectedEndsWithItsContext(t *testing.T) {
+// TestDialSocketEndsWithItsContext uses a socket that never connects.
+//
+// Guards under test: the end of ctx in waitConnected, and the close in finishConnect.
+func TestDialSocketEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 
 	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
@@ -144,16 +144,93 @@ func TestWaitConnectedEndsWithItsContext(t *testing.T) {
 
 	c := &socketConn{File: os.NewFile(uintptr(fd), "socket")}
 
-	defer func() {
-		if cerr := c.Close(); cerr != nil {
-			t.Errorf("close: %v", cerr)
-		}
-	}()
-
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 
-	if err = c.waitConnected(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("waitConnected = %v, want %v", err, context.DeadlineExceeded)
+	if err = c.finishConnect(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("finishConnect = %v, want %v", err, context.DeadlineExceeded)
+	}
+
+	if err = c.Close(); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("close after a failed connect = %v, want %v: the descriptor is open", err, net.ErrClosed)
+	}
+}
+
+// TestVsockAddressIsTheHost checks that the forwarder connects to the host only, and to
+// the port of its command line.
+//
+// Guard under test: the constant context ID in hostAddr.
+func TestVsockAddressIsTheHost(t *testing.T) {
+	t.Parallel()
+
+	const host = 2
+
+	got := hostAddr(3128)
+	if got.CID != host || got.Port != 3128 || got.Flags != 0 {
+		t.Errorf("hostAddr = %d:%d with flags %d, want %d:3128 with no flags", got.CID, got.Port, got.Flags, host)
+	}
+}
+
+// TestForwardModeCarriesOverASocketConn checks that the forwarder carries a request and
+// its answer over a socketConn, with the end of each write side.
+func TestForwardModeCarriesOverASocketConn(t *testing.T) {
+	t.Parallel()
+
+	path := serveSocket(t, func(c net.Conn) {
+		// The answer comes only after the step ended its write side.
+		got, err := io.ReadAll(c)
+		if err != nil {
+			t.Errorf("read the request: %v", err)
+		}
+
+		if _, err = io.WriteString(c, "answer to "+string(got)); err != nil {
+			t.Errorf("answer: %v", err)
+		}
+	})
+
+	f, err := newVsockForwarder("127.0.0.1:0", "3128", newLogger(io.Discard))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.connect = func(ctx context.Context) (net.Conn, error) {
+		return dialSocket(ctx, unix.AF_UNIX, &unix.SockaddrUnix{Name: path})
+	}
+
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	served := make(chan error, 1)
+
+	go func() { served <- f.serve(ctx, ln) }()
+
+	var d net.Dialer
+
+	step, err := d.DialContext(ctx, "tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = io.WriteString(step, "request"); err != nil {
+		t.Fatal(err)
+	}
+
+	if hc, ok := step.(halfCloser); !ok || hc.CloseWrite() != nil {
+		t.Fatalf("cannot end the write side of a %T", step)
+	}
+
+	if got, rerr := io.ReadAll(step); rerr != nil || string(got) != "answer to request" {
+		t.Errorf("answer = %q, %v, want answer to request", got, rerr)
+	}
+
+	cancel()
+
+	if err = errors.Join(step.Close(), <-served); err != nil {
+		t.Errorf("stop: %v", err)
 	}
 }

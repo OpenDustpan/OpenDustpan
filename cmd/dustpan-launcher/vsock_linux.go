@@ -12,10 +12,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// dialVsock connects to a vsock port of the host of the microVM. The address of the
-// host is a constant, so no caller can select another machine.
+// dialVsock connects to a vsock port of the host of the microVM.
 func dialVsock(ctx context.Context, port uint32) (net.Conn, error) {
-	return dialSocket(ctx, unix.AF_VSOCK, &unix.SockaddrVM{CID: unix.VMADDR_CID_HOST, Port: port, Flags: 0})
+	return dialSocket(ctx, unix.AF_VSOCK, hostAddr(port))
+}
+
+// hostAddr returns the address of a vsock port of the host. The host is a constant, so
+// no caller can select another machine.
+func hostAddr(port uint32) *unix.SockaddrVM {
+	return &unix.SockaddrVM{CID: unix.VMADDR_CID_HOST, Port: port, Flags: 0}
 }
 
 // dialSocket connects a stream socket of the domain to addr before the end of ctx. The
@@ -35,8 +40,8 @@ func dialSocket(ctx context.Context, domain int, addr unix.Sockaddr) (net.Conn, 
 	// takes deadlines.
 	c := &socketConn{File: os.NewFile(uintptr(fd), "socket")}
 
-	if err = c.waitConnected(ctx); err != nil {
-		return nil, errors.Join(err, c.Close())
+	if err = c.finishConnect(ctx); err != nil {
+		return nil, err
 	}
 
 	return c, nil
@@ -44,6 +49,15 @@ func dialSocket(ctx context.Context, domain int, addr unix.Sockaddr) (net.Conn, 
 
 // socketConn is a connected stream socket that the net package does not know.
 type socketConn struct{ *os.File }
+
+// finishConnect waits until the connect of c ends, and closes c when it fails.
+func (c *socketConn) finishConnect(ctx context.Context) error {
+	if err := c.waitConnected(ctx); err != nil {
+		return errors.Join(err, c.Close())
+	}
+
+	return nil
+}
 
 // waitConnected waits until the connect of c ends, or until ctx ends.
 func (c *socketConn) waitConnected(ctx context.Context) error {
