@@ -3,10 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
-	"net/http"
 
-	"opendustpan.org/opendustpan/internal/api/problem"
-	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -35,17 +32,14 @@ func (e staleStepError) Error() string { return e.message }
 // Unwrap returns job.ErrAuthStale.
 func (staleStepError) Unwrap() error { return job.ErrAuthStale }
 
-// staleStepProblem returns the answer to a verdict with no fresh step.
-func staleStepProblem(err error) problem.Problem {
-	stale, ok := errors.AsType[staleStepError](err)
-	if !ok {
-		return problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, destroyFreshMessage)
+// staleStepOf returns the refusal that err holds. An error with no such refusal
+// gets the text of the approval of a destroy and no path.
+func staleStepOf(err error) staleStepError {
+	if stale, ok := errors.AsType[staleStepError](err); ok {
+		return stale
 	}
 
-	p := problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, stale.message)
-	p.Reauthenticate = stale.path
-
-	return p
+	return staleStepError{message: destroyFreshMessage, path: ""}
 }
 
 // approvalStepError adds the path of the step to the refusal of the approval

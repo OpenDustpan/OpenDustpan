@@ -86,7 +86,11 @@ func classifyApproval(err error) (problem.Problem, bool) {
 	case errors.Is(err, job.ErrSelfApproval):
 		return problem.Refused(err, http.StatusForbidden, errcode.JobSelfApproval), true
 	case errors.Is(err, job.ErrAuthStale):
-		return staleStepProblem(err), true
+		stale := staleStepOf(err)
+		p := problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, stale.message)
+		p.Reauthenticate = stale.path
+
+		return p, true
 	case errors.Is(err, job.ErrAlreadyApproved):
 		return problem.Refused(err, http.StatusConflict, errcode.JobAlreadyApproved), true
 	case errors.Is(err, job.ErrFinished):

@@ -13,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
@@ -77,6 +78,7 @@ func waitingDestroy() *job.Job {
 type staleServer struct {
 	handler  http.Handler
 	sessions *session.Sessions
+	store    *sqlite.Store
 	// values are the values of the wildcards of the paths.
 	values   map[string]string
 	patterns []string
@@ -117,7 +119,7 @@ func newStaleServer(t *testing.T) staleServer {
 	}
 
 	s := staleServer{
-		handler: srv.UngatedHandler(), sessions: sessions, patterns: privatePatterns(factsOf(t, srv)),
+		handler: srv.UngatedHandler(), sessions: sessions, store: p.st, patterns: privatePatterns(factsOf(t, srv)),
 		values: map[string]string{
 			"{$}": "", "{namespace}": "acme", "{job_id}": waitingDestroyJob, "{collection}": "default",
 			"{tool}": "opentofu", "{name}": "web", "{revision}": "1",
@@ -407,7 +409,7 @@ func (c staleSession) sweep(t *testing.T) {
 
 	for _, pattern := range s.patterns {
 		for _, q := range staleRequests(pattern) {
-			rec := s.send(t, c.provider, pattern, q)
+			rec := s.send(t, sessionStart{person: consolePerson, provider: c.provider, age: staleSignInAge}, pattern, q)
 
 			path, refused := signInPathOf(rec.Body.Bytes())
 			if !refused {
@@ -429,15 +431,22 @@ func (c staleSession) sweep(t *testing.T) {
 	}
 }
 
-// send sends q to pattern from a new console session with an old sign-in at
-// provider.
-func (s staleServer) send(t *testing.T, provider, pattern string, q staleRequest) *httptest.ResponseRecorder {
+// sessionStart is a console session of a test: the person, the provider, and the
+// age of the sign-in.
+type sessionStart struct {
+	person   string
+	provider string
+	age      time.Duration
+}
+
+// send sends q to pattern from the new console session c.
+func (s staleServer) send(t *testing.T, c sessionStart, pattern string, q staleRequest) *httptest.ResponseRecorder {
 	t.Helper()
 
 	entry := auditSessionStart(s.sessions.Now())
 
 	_, secret, err := s.sessions.Start(t.Context(), entry, session.Start{
-		AuthTime: entry.At.Add(-staleSignInAge), PrincipalID: consolePerson, Provider: provider,
+		AuthTime: entry.At.Add(-c.age), PrincipalID: c.person, Provider: c.provider,
 		SourceIP: "192.0.2.1", UserAgent: "test", Generation: 0, Stored: false, Alert: nil,
 	})
 	if err != nil {

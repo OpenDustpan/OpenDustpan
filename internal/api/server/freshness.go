@@ -305,11 +305,12 @@ func (h *Handler) checkSignInFreshness(r *http.Request) error {
 		return fmt.Errorf("check the fresh step: %w", err)
 	}
 
-	// Outside OIDC, SAML and CAS, a person with a passkey does the step with
-	// the passkey: a new password or a new plain OAuth 2.0 sign-in gives none.
 	verdict = window.limit(verdict)
 	if verdict == sessionauth.StepStale {
 		stale.url = caller.SignIn().FreshPath(r.Context())
+
+		// Outside OIDC, SAML and CAS, a person with a passkey does the step with
+		// the passkey: a new password or a new plain OAuth 2.0 sign-in gives none.
 		if facts.HasFactor && facts.Method != sessionauth.StepMethodSSO {
 			stale.url = signInWebauthnBeginPath
 		}
