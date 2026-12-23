@@ -288,7 +288,7 @@ func TestGroupTrustRefusalNamesABoundedList(t *testing.T) {
 		t.Fatalf("trust = %v, want ErrEscalation", err)
 	}
 
-	_, list, found := strings.Cut(err.Error(), "disabled principals: ")
+	_, list, found := strings.Cut(access.RefusalText(err), "disabled principals: ")
 	if n := strings.Count(list, `"prn-svc-`); !found || n != access.MaxReachReasonItems ||
 		!strings.HasSuffix(list, fmt.Sprintf(" and %d more", more)) {
 		t.Fatalf(
