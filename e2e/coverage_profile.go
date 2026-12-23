@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	profileapi "opendustpan.org/opendustpan/internal/api/profile"
+	"opendustpan.org/opendustpan/internal/profileattachsvc"
 	"opendustpan.org/opendustpan/internal/profilediff"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/profile"
@@ -39,10 +40,26 @@ func coverageProfileRoutes(tb testing.TB) []RouteRef {
 		tb.Fatalf("diff service: %v", err)
 	}
 
+	attachments, err := profileattachsvc.New(profileattachsvc.Config{
+		Attachments: struct{ profile.Attachments }{nil},
+		Profiles:    struct{ profileattachsvc.Profiles }{nil},
+		Reads:       svc,
+		Objects:     struct{ profileattachsvc.Objects }{nil},
+		Principals:  struct{ profileattachsvc.Principals }{nil},
+		Namespaces:  coverageNamespaceStore{},
+		Audit:       struct{ audit.Store }{nil},
+		Authorizer:  coverageAuthorizer{},
+		Now:         nil,
+	})
+	if err != nil {
+		tb.Fatalf("attachment service: %v", err)
+	}
+
 	handler, err := profileapi.NewHandler(profileapi.Config{
 		AddressGate:   nil,
 		Profiles:      svc,
 		Diffs:         diffs,
+		Attachments:   attachments,
 		Opens:         nil,
 		Authenticator: coverageAuthenticator{},
 		Authorizer:    coverageAuthorizer{},
@@ -60,8 +77,8 @@ func coverageProfileRoutes(tb testing.TB) []RouteRef {
 	routes := handler.Routes()
 	out := make([]RouteRef, 0, len(routes))
 
-	for _, route := range routes {
-		out = append(out, RouteRef{Method: route.Method, Path: route.Path})
+	for i := range routes {
+		out = append(out, RouteRef{Method: routes[i].Method, Path: routes[i].Path})
 	}
 
 	return out

@@ -687,6 +687,32 @@
         ],
         "type": "object"
       },
+      "AttachProfileRequest": {
+        "properties": {
+          "object": {
+            "$ref": "#/components/schemas/ProfileAttachmentTarget"
+          },
+          "position": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "object",
+          "position",
+          "profile"
+        ],
+        "type": "object"
+      },
       "AuditChain": {
         "properties": {
           "changedAt": {
@@ -3720,6 +3746,7 @@
           "principal.removal-alert-unrecorded",
           "principal.reserved-subject",
           "principal.unsupported",
+          "profile.attachment-authority",
           "profile.conflict",
           "profile.deletion-protected",
           "profile.final",
@@ -3729,6 +3756,7 @@
           "profile.limit",
           "profile.never-store",
           "profile.not-found",
+          "profile.object-not-found",
           "profile.provider",
           "profile.reference",
           "profile.routing-change-needs-open",
@@ -6292,6 +6320,23 @@
         ],
         "type": "object"
       },
+      "ListProfileAttachmentsResponse": {
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileAttachment"
+            },
+            "type": "array"
+          },
+          "nextPageToken": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attachments"
+        ],
+        "type": "object"
+      },
       "ListProfileLabelKeysResponse": {
         "properties": {
           "labels": {
@@ -8140,6 +8185,82 @@
           "namespace",
           "revision",
           "updatedAt"
+        ],
+        "type": "object"
+      },
+      "ProfileAttachment": {
+        "properties": {
+          "authority": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "$ref": "#/components/schemas/ProfileAttachmentObject"
+          },
+          "position": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "authority",
+          "createdAt",
+          "createdBy",
+          "etag",
+          "id",
+          "object",
+          "position",
+          "profile",
+          "tag"
+        ],
+        "type": "object"
+      },
+      "ProfileAttachmentObject": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name"
+        ],
+        "type": "object"
+      },
+      "ProfileAttachmentTarget": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
         ],
         "type": "object"
       },
@@ -22625,6 +22746,364 @@
         "x-dustpan-actions": [
           {
             "action": "namespace:manage-placement-rules",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/profile-attachments": {
+      "get": {
+        "operationId": "listProfileAttachments",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The largest number of attachments on the page, from 1 to 100.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The nextPageToken of the page before, for the same filters.",
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Keeps the attachments of this profile, by name or ID.",
+            "in": "query",
+            "name": "profile",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Keeps the attachments that the unit with this ID holds itself.",
+            "in": "query",
+            "name": "unit",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListProfileAttachmentsResponse"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "profiles"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "profile:read",
+            "object": "namespace"
+          }
+        ]
+      },
+      "post": {
+        "operationId": "attachProfile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileAttachment"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "profiles"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "profile:attach",
+            "object": "namespace"
+          },
+          {
+            "action": "profile:open",
+            "object": "namespace"
+          },
+          {
+            "action": "unit:manage",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/profile-attachments/{attachment}": {
+      "delete": {
+        "operationId": "detachProfile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "attachment",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Why the profile is detached. The audit record holds it.",
+            "in": "query",
+            "name": "reason",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "profiles"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "profile:attach",
+            "object": "namespace"
+          },
+          {
+            "action": "unit:manage",
+            "object": "namespace"
+          }
+        ]
+      },
+      "get": {
+        "operationId": "getProfileAttachment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "attachment",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileAttachment"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "profiles"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "profile:read",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/profile-attachments/{attachment}/reauthorize": {
+      "post": {
+        "operationId": "reauthorizeProfileAttachment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "attachment",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Why the authority changes. The audit record holds it.",
+            "in": "query",
+            "name": "reason",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileAttachment"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "profiles"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "profile:attach",
+            "object": "namespace"
+          },
+          {
+            "action": "profile:open",
+            "object": "namespace"
+          },
+          {
+            "action": "unit:manage",
             "object": "namespace"
           }
         ]

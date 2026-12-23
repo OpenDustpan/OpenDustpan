@@ -2,8 +2,9 @@
 
 A profile is a named set of config values and secrets in one namespace. This
 page describes the routes that create, read, list, change and delete
-profiles, and the routes that open a profile and read the open session. No
-tool reads a profile through these routes
+profiles, the routes that open a profile and read the open session, and the
+routes that attach a profile to a unit, a collection or a namespace. No tool
+reads a profile through these routes
 yet. A client that manages profiles, for example a script or the console,
 uses this API.
 
@@ -37,6 +38,11 @@ relative to `/api/dustpan/v1/namespaces/{namespace}`.
 | `GET /profile-labels` | `profile:read` | Each label key of the live profiles of the namespace, with its values |
 | `POST /profiles/{profile}/open` | `profile:open`, the profile and each profile that it imports | The session ID and its end. Never a value |
 | `GET /profile-sessions/{session}` | `profile:open`, the profile that the session opened | The values of the session, with the secrets |
+| `GET /profile-attachments` | `profile:read`, the namespace | One page of the attachments of the namespace |
+| `POST /profile-attachments` | `profile:attach` and `profile:open`, the profile, and `unit:manage`, the object | The new attachment |
+| `GET /profile-attachments/{attachment}` | `profile:read`, the profile | The attachment |
+| `DELETE /profile-attachments/{attachment}` | `profile:attach`, the profile, and `unit:manage`, the object | No body |
+| `POST /profile-attachments/{attachment}/reauthorize` | The actions of the attach | The attachment, with the caller as its authority |
 
 A write or a delete does not need `profile:read`. A caller with only
 `profile:write` can save a revision, and a caller with only `profile:manage`
@@ -523,6 +529,118 @@ Each refusal writes an audit entry with the outcome `failure`, or `denied`
 for a missing `profile:open`. The entry names the profile and never a value.
 An open checks cycles and the depth again, because a later revision of an
 imported profile can make a cycle.
+
+## Attachments
+
+An attachment names a profile and an object: a namespace, a collection or a
+unit. It is the setting for the jobs that will read the profile. No job reads
+an attached profile yet.
+
+`POST /profile-attachments` attaches a profile:
+
+```json
+{
+  "profile": "payments/aws-prod",
+  "object": {"kind": "unit", "id": "ws-4f2k9"},
+  "tag": "stable",
+  "position": 1,
+  "reason": "Deploys need the AWS account"
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `profile` | The name or the ID of the profile |
+| `object.kind` | `namespace`, `collection` or `unit` |
+| `object.id` | The stable ID of the unit or the collection. Leave it out for `namespace` |
+| `tag` | The tag that names the revision. The default is `latest` |
+| `position` | The place of the profile on the object, from 1 to 100. A higher position merges later and wins |
+| `reason` | Optional. The audit record holds it |
+
+Find the ID of a unit with `GET /units` and the ID of a collection with
+`GET /collections`. An object holds at most 20 attachments, each profile one
+time and each position one time.
+
+The answer has these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The ID of the attachment. It starts with `pat-` |
+| `profile` | The ID of the profile |
+| `object` | The `kind`, the `id` and the `name` of the object. The name is the reference of the object now. A caller with `profile:read` sees it, also without `unit:read` |
+| `tag`, `position` | As in the request |
+| `authority` | The ID of the principal whose grants the attachment uses |
+| `createdBy`, `createdAt` | Who attached the profile, and when |
+| `etag` | The value for `If-Match`. The `ETag` header has the same value |
+
+### The attachment authority
+
+The caller of the attach becomes the attachment authority. The caller needs:
+
+- `profile:attach` on the profile
+- `profile:open` on the profile, and on each profile that the tagged revision
+  imports or reads
+- `unit:manage` on the object
+
+A refusal answers 403, stores nothing and writes an audit record. A credential
+with no principal, for example a bootstrap administrator token, cannot be an
+authority: 403 `profile.attachment-authority`. Attach the profile as a user or a
+service account. A job token never has `profile:attach`: 403 `access.denied`.
+
+`POST /profile-attachments/{attachment}/reauthorize` makes the caller the
+authority. Use it when the authority leaves the team or loses an action. The
+caller needs each action of an attach. The query parameter `reason` goes into
+the audit record.
+
+### Change and delete an attachment
+
+An attachment does not change, except its authority. To change the tag or the
+position, delete the attachment and attach the profile again. A delete and a
+`reauthorize` need `If-Match` with the `ETag` of the attachment: 428 without it,
+and 412 when another request changed the attachment.
+
+A repeat of a delete with the same `Idempotency-Key` needs `profile:attach` and
+`unit:manage` on the namespace, because the attachment does not exist.
+
+A rename of the unit, the collection or the profile keeps the attachment. A
+unit that moves to another collection gets the attachments of that collection
+and loses those of the collection before. The purge of a unit and the delete of
+a collection delete their attachments.
+
+A delete of an attached profile answers 409 `profile.in-use`. The message has the
+number of attachments and names at most 10 objects that you may read.
+
+A restore of a damaged backup can leave an attachment that the server cannot
+read. A list that holds it answers 400 and names its ID and its version, and no
+part of the list is left out in silence. Delete that attachment with `If-Match:
+"<ID>.<version>"`. This delete needs `profile:attach` and `unit:manage` on the
+namespace.
+
+### The list
+
+`GET /profile-attachments` answers `attachments`, in the order of the IDs, and
+`nextPageToken` when there can be more. A last page can be empty. The query
+parameters:
+
+| Parameter | Meaning |
+| --- | --- |
+| `profile` | Only the attachments of this profile, by name or ID |
+| `unit` | Only the attachments that the unit with this ID holds itself. The list leaves out those of its collection and its namespace |
+| `pageSize` | 1 to 100. The default is 50 |
+| `pageToken` | The `nextPageToken` of the page before, with the same filters |
+
+### Errors of the attachments
+
+| Answer | Cause and next step |
+| --- | --- |
+| 400 `profile.invalid` | A field is not valid, or the tagged revision reads a retracted revision |
+| 403 `access.denied` | An action is missing. The message names the action. This answer can show that the profile or the object exists |
+| 403 `profile.attachment-authority` | The credential cannot be an authority. Use a user or a service account |
+| 404 `profile.not-found` | No such profile, tag or attachment. List them with `GET /profiles` |
+| 404 `profile.object-not-found` | No such unit or collection in the namespace |
+| 409 `profile.conflict` | The object holds the profile or the position already |
+| 422 `profile.limit` | The object holds 20 attachments. Or the profile reads more than 64 revisions, more than 16 levels of imports, or more than 256 named revisions and tags |
+| 422 `profile.reference` | An import names a profile that is gone, or that was made again after the save. Save a new revision |
 
 ## Concurrency
 

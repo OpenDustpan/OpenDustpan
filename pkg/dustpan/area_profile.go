@@ -11,13 +11,17 @@ import (
 	profileapi "opendustpan.org/opendustpan/internal/api/profile"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/expr"
+	"opendustpan.org/opendustpan/internal/profileattachsvc"
 	"opendustpan.org/opendustpan/internal/profilediff"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -138,7 +142,13 @@ func newProfileHandler(in profileInputs) (http.Handler, error) {
 		return nil, fmt.Errorf("profile diff service: %w", err)
 	}
 
+	attachments, err := newProfileAttachments(in, profiles, entries)
+	if err != nil {
+		return nil, err
+	}
+
 	handler, err := profileapi.NewHandler(profileapi.Config{
+		Attachments:   attachments,
 		Diffs:         diffs,
 		AddressGate:   in.addressGate,
 		Idempotency:   in.idempotency,
@@ -163,6 +173,43 @@ func newProfileHandler(in profileInputs) (http.Handler, error) {
 	handler.SetFreshPolicy(in.fresh)
 
 	return handler, nil
+}
+
+// attachmentStores is what the attachments read from the namespace store: the
+// stable IDs of the units, the collections and the principals.
+type attachmentStores interface {
+	access.Units
+	collection.Store
+	principal.Store
+}
+
+// newProfileAttachments builds the service that attaches profiles to objects.
+func newProfileAttachments(
+	in profileInputs, profiles *profile.Service, entries audit.Store,
+) (*profileattachsvc.Service, error) {
+	stores, ok := in.entries.(attachmentStores)
+	if !ok {
+		return nil, fmt.Errorf(
+			"profile attachments need a namespace store with unit IDs, collections and principals: %w",
+			ErrMissingOption,
+		)
+	}
+
+	objects, err := profileattachsvc.NewStoreObjects(stores, stores)
+	if err != nil {
+		return nil, fmt.Errorf("profile attachment objects: %w", err)
+	}
+
+	svc, err := profileattachsvc.New(profileattachsvc.Config{
+		Attachments: in.attachments, Profiles: in.store, Reads: profiles, Objects: objects,
+		Principals: jobGroups{principals: stores}, Namespaces: in.entries, Audit: entries,
+		Authorizer: in.authorizer, Now: in.now,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("profile attachment service: %w", err)
+	}
+
+	return svc, nil
 }
 
 // newProfileService builds the profile service of the inputs in. The store and

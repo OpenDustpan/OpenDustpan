@@ -1,7 +1,9 @@
+profile.attachment-authority
 profile.deletion-protected
 profile.final
 profile.import-cycle
 profile.in-use
 profile.never-store
+profile.object-not-found
 profile.provider
 profile.reference

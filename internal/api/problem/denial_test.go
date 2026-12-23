@@ -303,6 +303,11 @@ func TestDeniedErrorAnswersTheActionAndTheObjectKind(t *testing.T) {
 		t.Fatalf("unit object: %v", err)
 	}
 
+	secrets, err := identity.ProfileObject(deniedNamespace, "prf-1")
+	if err != nil {
+		t.Fatalf("profile object: %v", err)
+	}
+
 	tests := []struct {
 		name    string
 		err     error
@@ -328,6 +333,12 @@ func TestDeniedErrorAnswersTheActionAndTheObjectKind(t *testing.T) {
 			}),
 			message: "forbidden: you need the action unit:read on this unit",
 			args:    map[string]any{"action": "unit:read", "objectKind": "unit"},
+		},
+		{
+			name:    "a profile",
+			err:     &identity.DeniedError{Subject: deniedSubject, Action: identity.ActionProfileOpen, Object: secrets},
+			message: "forbidden: you need the action profile:open on this namespace",
+			args:    map[string]any{"action": "profile:open", "objectKind": "namespace"},
 		},
 		{
 			name: "a namespace",

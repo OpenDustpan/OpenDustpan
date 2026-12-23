@@ -637,6 +637,14 @@ const (
 	// ActionBlueprintSetContext allows setting and deleting the API context
 	// of a blueprint. Its object is the blueprint.
 	ActionBlueprintSetContext Action = "blueprint:set-context"
+	// ActionBlueprintPublish allows writing the draft of a blueprint and
+	// publishing it as a version. A publish that names a source principal
+	// also needs principal:manage-tokens on that principal. Its object is a
+	// blueprint, or the namespace for a new one.
+	ActionBlueprintPublish Action = "blueprint:publish"
+	// ActionBlueprintRetire allows retiring a version of a blueprint. Its
+	// object is a blueprint.
+	ActionBlueprintRetire Action = "blueprint:retire"
 	// ActionUnitRedact allows a redaction of an old history item of a unit:
 	// the server destroys its content and keeps its metadata. It cannot be
 	// undone. Its object is a unit.
@@ -656,6 +664,12 @@ const (
 	// ActionProfileManage allows deleting a profile. Its object is the
 	// namespace that holds the profile.
 	ActionProfileManage Action = "profile:manage"
+	// ActionProfileAttach allows attaching a profile to a namespace, a
+	// collection or a unit, and detaching it. Its object is the profile. Each
+	// job of the object then reads the config and the secrets of the profile,
+	// so an attach also needs profile:open on the profile and unit:manage on
+	// the object.
+	ActionProfileAttach Action = "profile:attach"
 	// ActionProfilePurge allows the final delete of a deleted profile whose
 	// recovery window ended. Only the housekeeping role of the purge of
 	// profiles holds it. Its object is the namespace that holds the profile.
@@ -784,8 +798,9 @@ func Actions() []Action {
 		ActionRunnerJoin, ActionNamespaceReadUnmanaged, ActionNamespaceTriageUnmanaged,
 		ActionNamespaceManageSweeps, ActionNamespaceStartSweep, ActionServerLinkNamespaces,
 		ActionUnitSetContext, ActionCollectionSetContext, ActionNamespaceSetContext,
-		ActionBlueprintRead, ActionBlueprintSetContext, ActionUnitRedact,
-		ActionProfileRead, ActionProfileWrite, ActionProfileOpen, ActionProfileManage, ActionProfilePurge,
+		ActionBlueprintRead, ActionBlueprintPublish, ActionBlueprintRetire, ActionBlueprintSetContext, ActionUnitRedact,
+		ActionProfileRead, ActionProfileWrite, ActionProfileOpen, ActionProfileManage, ActionProfileAttach,
+		ActionProfilePurge,
 		ActionNamespaceManageNotifications, ActionViewCreate, ActionViewRead, ActionViewDelete,
 		ActionNamespaceReadGitHostConnections, ActionNamespaceManageGitHostConnections,
 		ActionNamespaceUseGitHostConnection, ActionServerReadGitHost, ActionServerManageGitHost,
@@ -1271,7 +1286,10 @@ func (e *DeniedError) ObjectKind() string {
 		return "unit"
 	case e.Object.IsCollection():
 		return "collection"
-	case e.Object.IsNamespace():
+	case e.Object.IsProfile(), e.Object.IsNamespace():
+		// A person guesses the name of a profile, and a profile that does not exist
+		// is a denial on its namespace. One kind for both does not tell the caller
+		// whether the profile exists. A grant on the namespace covers the profile.
 		return "namespace"
 	default:
 		return ""
