@@ -670,12 +670,7 @@ func runFailEnded(t *testing.T, s RestoreStore, tc failEndedCase) {
 	held := mustClaimRestoreOp(t, durableOps, "instance-a")
 
 	enterAs(t, s, held, id, tc.enter)
-
-	for _, step := range tc.steps {
-		if err := durableOps.RecordStep(t.Context(), held.Claim.Step(step), nil); err != nil {
-			t.Fatalf("record the step %s: %v", step, err)
-		}
-	}
+	recordSteps(t, durableOps, held, tc.steps)
 
 	tc.end(t, durableOps, held)
 
@@ -687,16 +682,8 @@ func runFailEnded(t *testing.T, s RestoreStore, tc failEndedCase) {
 	}
 
 	row := mustGetRestore(t, s, id)
-	if tc.text == "" {
-		if !strings.Contains(row.Error, ": "+backup.AfterSwapText+": ") {
-			t.Fatalf("error text = %q, want it to say %q", row.Error, backup.AfterSwapText)
-		}
-
-		tc.text = row.Error
-	}
-
-	if row.State != backup.RestoreFailed || row.Error != tc.text || !row.EndedAt.Equal(ended) {
-		t.Fatalf("restore after the fail = %+v, want failed with %q", row, tc.text)
+	if row.State != backup.RestoreFailed || !tc.hasText(row.Error) || !row.EndedAt.Equal(ended) {
+		t.Fatalf("restore after the fail = %+v, want failed with %q, or a restored database for no text", row, tc.text)
 	}
 
 	if got, stateErr := s.GetState(t.Context()); stateErr != nil || got != tc.state {
@@ -706,6 +693,27 @@ func runFailEnded(t *testing.T, s RestoreStore, tc failEndedCase) {
 	again, err := ops.FailEndedRestores(t.Context(), ended, tc.leave)
 	if err != nil || len(again) != 0 {
 		t.Fatalf("second fail of ended restores = %+v, %v, want none", again, err)
+	}
+}
+
+// hasText reports whether got is the text of tc. For an empty text, got must say
+// that the database is restored.
+func (tc failEndedCase) hasText(got string) bool {
+	if tc.text == "" {
+		return strings.Contains(got, ": "+backup.AfterSwapText+": ")
+	}
+
+	return got == tc.text
+}
+
+// recordSteps records steps with no result under the claim of held.
+func recordSteps(t *testing.T, s durable.Store, held durable.Operation, steps []string) {
+	t.Helper()
+
+	for _, step := range steps {
+		if err := s.RecordStep(t.Context(), held.Claim.Step(step), nil); err != nil {
+			t.Fatalf("record the step %s: %v", step, err)
+		}
 	}
 }
 

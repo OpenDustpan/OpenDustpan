@@ -95,7 +95,9 @@ func EndedRestoreText(op durable.Operation) (string, bool, error) {
 	case durable.StatePending, durable.StateRunning, durable.StateSucceeded:
 		return "", false, nil
 	default:
-		return "", false, fmt.Errorf("operation %s of a restore has the unknown state %q: %w", op.ID, op.State, ErrCorrupt)
+		return "", false, fmt.Errorf(
+			"operation %s of a restore has the unknown state %q: %w", op.ID, op.State, ErrCorrupt,
+		)
 	}
 
 	if _, swapped := op.Step(RestoreStepSwap); !swapped {

@@ -25,20 +25,23 @@ import (
 // it was.
 func restoreLostEndCases() []restoreCase {
 	return []restoreCase{
-		{name: "a holder that stops in each try after the swap says that the database is restored", test: testStopsAfterSwap},
+		{
+			name: "a holder that stops in each try after the swap says that the database is restored",
+			test: testStopsAfterSwap,
+		},
 		{name: "a lost end write after the swap says that the database is restored", test: testLostEndAfterSwap},
 		{
 			name: "a lost answer of the swap in the last try says that the database is restored",
 			test: func(t *testing.T, newStore RestoreFactory) {
 				t.Helper()
-				testLostSwapAnswer(t, newStore, false)
+				testLostSwapAnswer(t, newStore, lostSwap{noRead: false})
 			},
 		},
 		{
 			name: "a lost answer of the swap and a failed read say that the state is not known",
 			test: func(t *testing.T, newStore RestoreFactory) {
 				t.Helper()
-				testLostSwapAnswer(t, newStore, true)
+				testLostSwapAnswer(t, newStore, lostSwap{noRead: true})
 			},
 		},
 		{name: "the steps of the guide bring back the data when many live blobs are missing", test: testGuideAfterSwap},
@@ -244,12 +247,18 @@ func testLostEndAfterSwap(t *testing.T, newStore RestoreFactory) {
 	r.mustSayRestored(t, row, "restore stopped with no end: "+backup.AfterSwapText+": ", row.PreBackupID)
 }
 
+// lostSwap says what is lost next to the answer of the swap.
+type lostSwap struct {
+	// noRead says that the read of the operation after the swap fails too.
+	noRead bool
+}
+
 // testLostSwapAnswer commits the swap of the last try and gives an error. With
-// noRead, the read of the operation after it fails too.
+// lost.noRead, the read of the operation after it fails too.
 //
 // Removal test: remove the read of the operation from readSwap, or give
 // swapNotDone for a read that fails.
-func testLostSwapAnswer(t *testing.T, newStore RestoreFactory, noRead bool) {
+func testLostSwapAnswer(t *testing.T, newStore RestoreFactory, lost lostSwap) {
 	t.Helper()
 
 	r := newWorkerRig(t, newStore)
@@ -260,7 +269,7 @@ func testLostSwapAnswer(t *testing.T, newStore RestoreFactory, noRead bool) {
 	want := backup.AfterSwapText
 
 	var ops durable.Store
-	if noRead {
+	if lost.noRead {
 		ops, want = noReadOps{stepGate: newStepGate(t, r, "", gateNone), live: live}, backup.UnknownSwapText
 	}
 
@@ -274,7 +283,7 @@ func testLostSwapAnswer(t *testing.T, newStore RestoreFactory, noRead bool) {
 	row := r.driveToEnd(t, a, r.start(t, a, false, false))
 
 	next := r.backupID
-	if noRead {
+	if lost.noRead {
 		next = row.PreBackupID
 	}
 
@@ -311,16 +320,7 @@ func testGuideAfterSwap(t *testing.T, newStore RestoreFactory) {
 		putBlob(t, r.target, mustBlobKey(t, "blobs/"+changed.String()), []byte("changed"))
 	}, strconv.Quote("blobs/"+changed.String()))
 
-	// Check both backups: the restored one names the changed object, and the one
-	// from before the restore is good.
-	if err := r.backups.Check(t.Context(), big); !errors.Is(err, backup.ErrCorrupt) ||
-		!strings.Contains(err.Error(), changed.String()) {
-		t.Fatalf("check of the restored backup = %v, want the changed object", err)
-	}
-
-	if err := r.backups.Check(t.Context(), row.PreBackupID); err != nil {
-		t.Fatalf("check of the backup from before the restore: %v", err)
-	}
+	r.mustCheckBoth(t, row, changed)
 
 	// The restore stops at the bound, and the audit log leads to the full list.
 	r.backupID = row.PreBackupID
@@ -330,6 +330,41 @@ func testGuideAfterSwap(t *testing.T, newStore RestoreFactory) {
 	if limit := backup.EffectiveMissingBlobLimit().Count; len(list) <= limit {
 		t.Fatalf("the list names %d blobs, want more than the %d of the bound", len(list), limit)
 	}
+
+	if left := r.copyGood(t, list); !slices.Equal(left, []string{changed.String()}) {
+		t.Fatalf("keys with no good bytes = %q, want only %q", left, changed)
+	}
+
+	// A wrong copy at a live key stops the restore, and its delete helps.
+	putBlob(t, r.live.Store, changed, []byte("changed"))
+	r.mustStopAt(t, backup.ErrLiveBlobsDamaged)
+	r.deleteLive(t, changed)
+
+	if last := r.restoreAgain(t); last.State != backup.RestoreSucceeded {
+		t.Fatalf("restore after the steps = %q %q, want succeeded", last.State, last.Error)
+	}
+}
+
+// mustCheckBoth checks the two backups of the failed restore row: the restored
+// one names the object changed, and the one from before the restore is good.
+func (r *workerRig) mustCheckBoth(t *testing.T, row backup.RestoreRecord, changed blob.Key) {
+	t.Helper()
+
+	err := r.backups.Check(t.Context(), row.BackupID)
+	if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(fmt.Sprint(err), changed.String()) {
+		t.Fatalf("check of the restored backup = %v, want the changed object", err)
+	}
+
+	if err = r.backups.Check(t.Context(), row.PreBackupID); err != nil {
+		t.Fatalf("check of the backup from before the restore: %v", err)
+	}
+}
+
+// copyGood copies each object of list from the backup target to its live key
+// when its bytes match the size and the MD5 of the live record. It returns the
+// keys that it left out.
+func (r *workerRig) copyGood(t *testing.T, list []backup.DamagedBlob) []string {
+	t.Helper()
 
 	var left []string
 
@@ -347,18 +382,7 @@ func testGuideAfterSwap(t *testing.T, newStore RestoreFactory) {
 		putBlob(t, r.live.Store, mustBlobKey(t, entry.Key), data)
 	}
 
-	if len(left) != 1 || left[0] != changed.String() {
-		t.Fatalf("keys with no good bytes = %q, want only %q", left, changed)
-	}
-
-	// A wrong copy at a live key stops the restore, and its delete helps.
-	putBlob(t, r.live.Store, changed, []byte("changed"))
-	r.mustStopAt(t, backup.ErrLiveBlobsDamaged)
-	r.deleteLive(t, changed)
-
-	if last := r.restoreAgain(t); last.State != backup.RestoreSucceeded {
-		t.Fatalf("restore after the steps = %q %q, want succeeded", last.State, last.Error)
-	}
+	return left
 }
 
 // addBlobs makes n more item keys in the live store of the rig, takes the
@@ -374,7 +398,8 @@ func (r *workerRig) addBlobs(t *testing.T, n int) []blob.Key {
 	}
 
 	sealer, blobs := itemKeySealerOf(t, source, r.key)
-	keys := []blob.Key{r.seed.liveBlob}
+	keys := make([]blob.Key, 0, n+1)
+	keys = append(keys, r.seed.liveBlob)
 
 	for i := range n {
 		ref := mustItemRef(t, r.seed.liveRef.Scope, fmt.Sprintf("pln-more%d", i))
