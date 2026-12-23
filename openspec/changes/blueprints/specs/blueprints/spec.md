@@ -114,7 +114,7 @@ The server SHALL show how each applied revision was applied, in the API and in t
 
 #### Scenario: Facts that the server cannot record
 - **WHEN** the job of the revision writes the final state, and a fact of the write is missing, is in conflict with another fact or has a kind that the server does not know
-- **THEN** the state write succeeds and the revision is applied. The revision and its audit entry show the origin `not-recorded` and the cause
+- **THEN** the state write succeeds and the revision is applied. The revision and its audit entry show the origin `not-recorded`, the cause, and the state version and the job when each one is valid. They show nothing of the writer
 
 #### Scenario: Subject with a line break
 - **WHEN** the subject of the write has a line break, a direction override, a NUL or bytes that are not UTF-8
@@ -130,7 +130,7 @@ The server SHALL show how each applied revision was applied, in the API and in t
 
 #### Scenario: Job that wrote a state and says that it did not
 - **WHEN** a change applies a revision with no state version, and the last final state of the unit is from the job of the revision
-- **THEN** the store refuses it, and the revision stays in flight
+- **THEN** the store refuses it. The server then applies the revision with the origin `not-recorded`, the cause `facts-conflict` and the job
 
 #### Scenario: Apply with no facts
 - **WHEN** a change applies a revision and does not say how
