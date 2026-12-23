@@ -35,15 +35,11 @@ func (p *lockProbe) sample() {
 	p.free = append(p.free, free)
 }
 
-type bodyProbe struct {
-	io.Reader
+// Write runs for each part of the body that a tee reader hands over.
+func (p *lockProbe) Write(part []byte) (int, error) {
+	p.sample()
 
-	probe *lockProbe
-}
-
-func (r bodyProbe) Read(p []byte) (int, error) {
-	r.probe.sample()
-	return r.Reader.Read(p) //nolint:wrapcheck // The io.Reader contract needs a bare io.EOF.
+	return len(part), nil
 }
 
 // TestBeginStreamLocksOutTheRestoreSwap proves that a restore cannot swap the
@@ -63,7 +59,7 @@ func TestBeginStreamLocksOutTheRestoreSwap(t *testing.T) {
 	})
 
 	probe := &lockProbe{Wrapper: idempotencytest.TestWrapper(t, 1), store: s, free: nil}
-	in := codec.Stream{Body: bodyProbe{Reader: strings.NewReader("body"), probe: probe}, Limit: 8, Now: nil}
+	in := codec.Stream{Body: io.TeeReader(strings.NewReader("body"), probe), Limit: 8, Now: nil}
 	r := idempotency.Ref{Principal: "alice", Method: "POST", Path: "/api/dustpan/v1/p", Key: "k"}
 	got, err := s.Idempotency(probe).BeginStream(t.Context(), r, in)
 	if err != nil || got.Outcome != idempotency.Started {
