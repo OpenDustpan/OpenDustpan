@@ -50,7 +50,7 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 		changes: []audit.Change{{Key: "rollback to", Old: nil, New: itoa(to), Layer: "", TakesEffect: ""}},
 	})
 	if routing, ok := errors.AsType[*RoutingError](err); ok {
-		return Profile{}, Revision{}, s.refuse(ctx, a, p, identity.ActionProfileOpen, routing)
+		return Profile{}, Revision{}, s.refuse(ctx, a, p, routing)
 	}
 
 	return updated, r, err

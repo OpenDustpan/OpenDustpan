@@ -490,6 +490,7 @@ func TestErrorTextIsSafe(t *testing.T) {
 		"key of output":  withField(`outputs: [{"x\nlevel=ERROR msg=forged": []}]`),
 		"long key":       long + ": 1",
 		"unknown anchor": "image: *" + long,
+		"key twice":      `"x\nlevel=ERROR": 1, "x\nlevel=ERROR": 2`,
 		"directory":      withField("dir: ../" + long),
 		"directory line": withField(`dir: "../x\nlevel=ERROR"`),
 		"role":           strings.Replace(withField("dir: a"), "role: tool", "role: "+long, 1),
@@ -505,6 +506,26 @@ func TestErrorTextIsSafe(t *testing.T) {
 
 		if msg := err.Error(); len(msg) > 500 || strings.ContainsFunc(msg, ident.IsHiddenRune) {
 			t.Errorf("%s: the text has %d bytes: %q", name, len(msg), msg)
+		}
+	}
+}
+
+// TestTextThatTheEncoderChanges sends a folded text that the YAML encoder writes as another
+// text. The server stores a profile with a secret through the encoder, so the job would run
+// another command. The same text in quotes is valid.
+func TestTextThatTheEncoderChanges(t *testing.T) {
+	t.Parallel()
+
+	const block = "commands:\n  plan:\n  - name: a\n    role: tool\n    phase: plan\n    args:\n    - sh\n    - "
+
+	_, err := parseNode(block + ">\n      a\n      b\n        c\n      d\n")
+	if !errors.Is(err, execution.ErrInvalid) || !strings.Contains(err.Error(), "in quotes") {
+		t.Errorf("folded text: err = %v, want ErrInvalid that names quotes", err)
+	}
+
+	for _, text := range []string{`"a b\n  c\nd\n"`, "|\n      a b\n        c\n      d\n"} {
+		if _, err := parseNode(block + text); err != nil {
+			t.Errorf("%q: %v", text, err)
 		}
 	}
 }

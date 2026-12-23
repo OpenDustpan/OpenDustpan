@@ -37,8 +37,6 @@ const (
 	minStepTimeout = time.Second
 	// maxImageName is the largest length of the registry host and the path of an image.
 	maxImageName = 255
-	// maxDetail is the largest number of characters of another error in an error text.
-	maxDetail = 300
 )
 
 // Block is a checked execution block. The zero value names nothing, so each value is the

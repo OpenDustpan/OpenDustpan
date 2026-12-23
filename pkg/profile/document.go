@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
+
+	"opendustpan.org/opendustpan/internal/ident"
 )
 
 // Keys of an entry (a map whose keys start with "$").
@@ -129,7 +131,7 @@ func decodeRoot(text []byte) (*yaml.Node, error) {
 			return nil, fmt.Errorf("%w: document is empty", ErrInvalid)
 		}
 
-		return nil, fmt.Errorf("%w: document is not valid YAML: %w", ErrInvalid, err)
+		return nil, fmt.Errorf("%w: document is not valid YAML: %s", ErrInvalid, ident.Brief(err))
 	}
 
 	var extra yaml.Node
@@ -408,7 +410,7 @@ func (d *Document) check() error {
 			topChecks, topExecution:
 			seen[key] = d.root.Content[i+1]
 		default:
-			return fmt.Errorf("%w: unknown top-level key %q", ErrInvalid, key)
+			return fmt.Errorf("%w: unknown top-level key %s", ErrInvalid, ident.Echo(key))
 		}
 	}
 
@@ -436,9 +438,8 @@ func (d *Document) check() error {
 }
 
 // checkNoEntryKeys fails for a key that starts with "$" in any map outside
-// values and execution. The strict decode of an execution block has no such key. Only values holds entries, so a
-// $secret elsewhere would stay in
-// plain text.
+// values and execution. Only values holds entries, so a $secret elsewhere would
+// stay in plain text. The strict decode of an execution block has no such key.
 func checkNoEntryKeys(top map[string]*yaml.Node) error {
 	for _, key := range []string{topImports, topProviders, topRotators, topExports, topChecks} {
 		if n := top[key]; n != nil {
@@ -474,15 +475,25 @@ func noEntryKeysInMap(n *yaml.Node, path string) error {
 		k := n.Content[i].Value
 		if strings.HasPrefix(k, "$") {
 			return fmt.Errorf("%w: %s.%s: entry keys such as $secret are allowed only under values: "+
-				"put the secret in values and read it with ${ values.<path> }", ErrInvalid, path, k)
+				"put the secret in values and read it with ${ values.<path> }", ErrInvalid, path, ident.Echo(k))
 		}
 
-		if err := noEntryKeys(n.Content[i+1], path+"."+k); err != nil {
+		if err := noEntryKeys(n.Content[i+1], path+"."+pathKey(k)); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// pathKey returns the key k for a path in an error text: k when it is a plain
+// name, and quoted and cut otherwise, so that it cannot add a line to a log.
+func pathKey(k string) string {
+	if ident.Valid(k, ident.MaxEcho) {
+		return k
+	}
+
+	return ident.Echo(k)
 }
 
 func (d *Document) encode() ([]byte, error) {

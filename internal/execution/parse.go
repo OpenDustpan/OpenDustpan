@@ -76,11 +76,20 @@ func ParseNode(n *yaml.Node) (Block, error) {
 
 	text, err := yaml.Marshal(n)
 	if err != nil {
-		return Block{}, fmt.Errorf("%w: write it: %s", ErrInvalid, brief(err))
+		return Block{}, fmt.Errorf("%w: write it: %s", ErrInvalid, ident.Brief(err))
 	}
 
 	if len(text) > MaxBytes {
 		return Block{}, tooLarge(len(text))
+	}
+
+	// A profile with a secret is stored as the encoder writes it. The encoder
+	// can change a folded text, and then a job would run another command than
+	// the one that a person wrote and read.
+	var stored yaml.Node
+	if err := yaml.Unmarshal(text, &stored); err != nil || len(stored.Content) != 1 ||
+		!sameValue(n, stored.Content[0]) {
+		return Block{}, invalidAt(n, "a text changes when the server stores it: write it with | or in quotes")
 	}
 
 	return blockOf(n)
@@ -108,7 +117,7 @@ func decode(text []byte) (*yaml.Node, error) {
 			return nil, fmt.Errorf("%w: it is empty", ErrInvalid)
 		}
 
-		return nil, fmt.Errorf("%w: it is not valid YAML: %s", ErrInvalid, brief(err))
+		return nil, fmt.Errorf("%w: it is not valid YAML: %s", ErrInvalid, ident.Brief(err))
 	}
 
 	var extra yaml.Node
@@ -297,7 +306,7 @@ func commandsOf(n *yaml.Node) (map[job.Operation][]job.Step, error) {
 		}
 
 		if err := checkSteps(op, steps); err != nil {
-			return invalidAt(value, "the commands of "+string(op)+": "+brief(err))
+			return invalidAt(value, "the commands of "+string(op)+": "+ident.Brief(err))
 		}
 
 		out[op] = job.MarkCustomSteps(steps)
@@ -553,26 +562,9 @@ func invalidAt(n *yaml.Node, text string) error {
 	return fmt.Errorf("%w: line %d: %s", ErrInvalid, n.Line, text)
 }
 
-// brief returns the text of err for an error of this package: at most maxDetail
-// characters, and none that adds a line to a log. An error of the YAML library or of a
-// step repeats the hostile text.
-//
-// Defense in depth: checkNode refuses hidden characters and pkg/job quotes each value. The
-// replacement stays, because the text of the YAML library comes before checkNode.
-func brief(err error) string {
-	out := make([]rune, 0, maxDetail)
-
-	for _, r := range err.Error() {
-		if len(out) == maxDetail {
-			return string(out) + "... (cut)"
-		}
-
-		if ident.IsHiddenRune(r) {
-			r = '?'
-		}
-
-		out = append(out, r)
-	}
-
-	return string(out)
+// sameValue reports whether a and b have the same values in the same order. It ignores
+// the style, the comments and the lines.
+func sameValue(a, b *yaml.Node) bool {
+	return a.Kind == b.Kind && a.ShortTag() == b.ShortTag() && a.Value == b.Value &&
+		slices.EqualFunc(a.Content, b.Content, sameValue)
 }
