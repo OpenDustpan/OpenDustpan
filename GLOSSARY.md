@@ -507,11 +507,11 @@ What a principal is: `person`, `service`, `workload` or `agent` (ADR 52, ADR 354
 _Avoid_: Principal type, account type, token kind (a token kind is `personal` or `service`)
 
 **External principal**:
-A principal that belongs to an account of an identity system outside the installation, for example a GitLab user or an LDAP entry. Its external key finds it: the source and the stable ID of the account in that source. A name never finds it (ADR 369 decision 3).
+A principal that belongs to an account of an identity system outside the installation, for example a GitLab user or an LDAP entry. Its subject finds it, which holds the ID of the provider and the stable ID of the account. A name never finds it (ADR 369 decision 3).
 _Avoid_: Synced user, shadow account
 
 **Service classification rule**:
-A stored rule of the installation or of one namespace that makes each matching external principal a principal of the kind `service`. It matches a claim of a token, an LDAP group or OU, or the external username with a glob. It never gives a grant (ADR 369 decision 4).
+A stored rule that makes each matching external principal a principal of the kind `service` when its account signs in. It matches the external username with a glob. It never gives a grant (ADR 369 decision 4).
 _Avoid_: Bot rule, mapping rule, auto-assignment
 
 **Principal of a namespace**:
