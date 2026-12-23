@@ -2,7 +2,7 @@
 
 ### Requirement: Start follows plan on final version
 
-When the server records a final state version of a source unit of OpenTofu, the server SHALL start one plan job with source kind trigger for each enabled follows trigger whose source is that unit and whose when is applied. The plan SHALL run as the run-as principal of the trigger.
+When the server records a final state version of a source unit of OpenTofu, the server SHALL start one plan job with source kind trigger for each valid enabled follows trigger whose source is that unit and whose when is applied. The plan SHALL run as the run-as principal of the trigger.
 
 #### Scenario: OpenTofu apply starts follower plan
 - **WHEN** unit A writes a final state version and unit B has a follows trigger on A
@@ -42,11 +42,11 @@ If an event or a delivery names a version older than the last final version of t
 
 ### Requirement: Delivery stored with the state version
 
-The server SHALL store a final state version and one pending delivery for each enabled follower in one transaction.
+The server SHALL store a final state version and one pending delivery for each enabled follower within the publication byte budget in one transaction. Both stores SHALL apply the same combined key bound in design.md, “Publication byte budget”, before insertion. For keys over that bound the server SHALL store only one private skip count and reason per publication, atomically with the version and other deliveries.
 
 #### Scenario: Write without a lock
 - **WHEN** a client writes a final version with no lock on the unit
-- **THEN** each enabled follower has one pending delivery for that version.
+- **THEN** each enabled follower within the bound has one pending delivery for that version.
 
 #### Scenario: Upload under a lock
 - **WHEN** a client uploads two versions under one lock and releases the lock
@@ -65,8 +65,18 @@ The server SHALL store a final state version and one pending delivery for each e
 - **THEN** the store holds neither the version as final nor a delivery.
 
 #### Scenario: Corrupt follower
-- **WHEN** one of three follower rows holds values that do not validate
-- **THEN** the state write passes and the other two followers start.
+- **WHEN** one of three follower rows is corrupt but its key fits the bound
+- **THEN** all three deliveries commit with the version, the first try of the corrupt delivery ends in refusal with one audit entry, and the other two followers can start.
+
+#### Scenario: Delivery key exceeds the publication bound
+- **WHEN** one of three enabled followers has a key over the bound
+- **THEN** the version and the other two deliveries commit with one private record of count 1 and reason `trigger.delivery-key-too-wide`, with no follower data
+- **AND** the skipped follower has no delivery, job, dispatch or refusal entry
+- **AND** repeating the publication changes neither the count nor the deliveries.
+
+#### Scenario: Skip record fails
+- **WHEN** the store cannot record a skip
+- **THEN** the transaction rolls back the final version, delivery changes and skip record together.
 
 ### Requirement: Newer version wins
 
@@ -318,7 +328,7 @@ After the restore of a backup the server SHALL start no follower for a version t
 
 #### Scenario: First new version after a restore
 - **WHEN** the source gets a new final version after the restore
-- **THEN** each enabled follower starts one plan.
+- **THEN** each valid enabled follower starts one plan.
 
 ### Requirement: Read check of a trigger plan
 
