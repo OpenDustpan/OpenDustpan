@@ -78,10 +78,21 @@ revoked.
 ### Runners
 
 An entry of the runner list has the fields `id`, `pool`, `name`, `kind`,
-`isolation`, `labels`, `release`, `status`, `draining`, `keyIdentifier`, `keyExpires`,
+`isolation`, `network`, `labels`, `release`, `status`, `draining`, `keyIdentifier`, `keyExpires`,
 `lastSeenAt` and `joinedAt`. The status is `online`, `offline`, `draining` or
 `must-rejoin`. A runner with the status `must-rejoin` also has
 `rejoinCommand`, with the URL, the pool and the name filled in.
+
+The field `network` names the network that a step uses. The server gets it
+from the isolation. The runner names its isolation at the join, and the server
+cannot prove it. The values are:
+
+- `host`: the network of the machine, for the isolation `process`. A step can
+  reach the services on localhost, the local network, and the metadata service
+  of a cloud machine.
+- `separate`: a network of the sandbox or the pod, for `kubernetes`,
+  `firecracker` and `gvisor`. This is not an egress limit. A step can also reach
+  the local network and the metadata service, unless a firewall stops it.
 
 A draining runner claims no new work. A retired runner authenticates nothing.
 The retire ends its claims in the same transaction, and the next claim of each
@@ -259,6 +270,20 @@ The join has no proof of an existing key. The join token and the signature of
 the new key over the join challenge authenticate it. A join with the name of a
 runner that is online fails with 409. A key older than 30 days gets
 `key-expired`, and the runner must join again with a new join token.
+
+A runner replaces its key before that. After 25 days the heartbeat answer has
+`rotateKey`, and the runner sends a new key to `/rotate`. The runner loop in
+`pkg/runner/client` does this when the program gives it a key store:
+
+1. It stores the new key beside the old one, and only then sends it. If the
+   store fails, it sends nothing and tries again after a later heartbeat.
+2. It repeats the rotation with the same new key when it gets no answer. The
+   server takes the repeat from the old key for 5 minutes.
+3. It gives up the old key only after a heartbeat with the new key succeeds.
+
+After a restart in the middle of a rotation, the program gives both keys to the
+loop. The loop continues with the key that the server holds. Without a key
+store, the loop writes a warning, and the runner must join again after 30 days.
 
 A poll takes the work from the pool of the runner. A runner never names the
 kinds. The poll has the highest assignment version that the launcher of the

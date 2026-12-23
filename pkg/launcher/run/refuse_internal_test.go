@@ -48,7 +48,8 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 				start: nil, startWait: nil, startLimitValue: 0, mu: sync.Mutex{}, lost: false, canceled: false,
 				logStateStopped: false, signalErr: nil, events: make(chan struct{}, 1), checkout: "", home: "", tmp: "",
 				identity: stepIdentity{user: nil, self: testOwner(t), exe: childExe}, stepRoot: "",
-				stepDirPath: "", helperDenials: nil, gitRefusals: nil, stepRootDir: nil, procFS: nil, sandboxErr: nil,
+				stepDirPath: "", helperDenials: nil, gitRefusals: nil, stepRootDir: nil, stepDirInfo: nil,
+				procFS: nil, sandboxErr: nil,
 			}
 
 			if tt.lost {
@@ -215,6 +216,7 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 		helperDenials:   nil,
 		gitRefusals:     nil,
 		stepRootDir:     nil,
+		stepDirInfo:     nil,
 		procFS:          nil,
 		sandboxErr:      nil,
 	}

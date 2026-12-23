@@ -198,8 +198,7 @@ func New(cfg Config) (*Method, error) {
 		m.now = time.Now
 	}
 
-	if !session.ValidProviderID(cfg.ProviderID) || cfg.ProviderID == session.LocalProviderID ||
-		cfg.ProviderID == session.DevProviderID {
+	if !session.ValidProviderID(cfg.ProviderID) || session.ReservedProviderID(cfg.ProviderID) {
 		return nil, fmt.Errorf("%w: the provider ID is not valid", ErrConfig)
 	}
 
