@@ -179,13 +179,9 @@ func TestStripIgnoresANameOutsideASCII(t *testing.T) {
 		r.Header.Set("Secret-Key", "s")
 
 		folded := headerauth.Rule{Header: name, ProviderID: "folded", TrustedProxies: nil}
-		if got := headerauth.Strip(
-			r,
-			peer,
-			[]headerauth.Rule{folded},
-		); got != nil ||
-			r.Header.Get("Secret-Key") != "s" {
-			t.Errorf("%q: removed for %v, headers = %v, want no change", name, got, r.Header)
+		none := headerauth.Strip(r, peer, []headerauth.Rule{folded})
+		if none != nil || r.Header.Get("Secret-Key") != "s" {
+			t.Errorf("%q: removed for %v, headers = %v, want no change", name, none, r.Header)
 		}
 
 		folded.TrustedProxies = everyone
