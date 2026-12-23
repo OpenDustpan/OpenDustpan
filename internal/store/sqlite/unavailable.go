@@ -18,9 +18,9 @@ import (
 // translate returns a storeerr.Error for a busy or locked database, and err
 // for any other error. The busy timeout of the connection is the busy bound,
 // so an error of this class comes after the whole bound, or earlier when the
-// context of the caller ends the wait. It is the one place where this adapter makes that call: the database/sql driver
-// below calls it
-// for every error that the driver returns.
+// context of the caller ends the wait. It is the one place where this adapter
+// makes that call: the database/sql driver below calls it for every error that
+// the driver returns.
 func translate(err error) error {
 	if err == nil || storeerr.Is(err) {
 		return err

@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -132,14 +134,44 @@ func TestABusyStagedConnection(t *testing.T) {
 	}
 }
 
-// TestAConnectEndsWithTheContextOfItsCaller connects with a context that ended.
-// The connect runs the pragmas of the DSN under that context, so it fails. A
-// connect that ignores the context waits for a lock of the file until the busy
-// timeout, while a restore holds the write lock of the store.
-func TestAConnectEndsWithTheContextOfItsCaller(t *testing.T) {
-	t.Parallel()
+// endAfter is a context that ends after a number of checks, so that a test can
+// end it during a connect and needs no clock. Its channel never closes, because
+// the driver checks Err.
+type endAfter struct {
+	done chan struct{}
+	left atomic.Int64
+}
 
-	db, path := openRestoreConnection(t, stagedConnections()["fence"])
+// newEndAfter returns a context that ends after n checks.
+func newEndAfter(n int64) *endAfter {
+	c := &endAfter{done: make(chan struct{}), left: atomic.Int64{}}
+	c.left.Store(n)
+
+	return c
+}
+
+// Deadline implements context.Context.
+func (*endAfter) Deadline() (time.Time, bool) { return time.Time{}, false }
+
+// Done implements context.Context.
+func (c *endAfter) Done() <-chan struct{} { return c.done }
+
+// Value implements context.Context.
+func (*endAfter) Value(any) any { return nil }
+
+// Err returns nil for each check that is left, and context.Canceled after them.
+func (c *endAfter) Err() error {
+	if c.left.Add(-1) < 0 {
+		return context.Canceled
+	}
+
+	return nil
+}
+
+// guardedConnectorOf returns the connector of the driver of db for the file at
+// path.
+func guardedConnectorOf(t *testing.T, db *sql.DB, path string) guardedConnector {
+	t.Helper()
 
 	opener, ok := db.Driver().(driver.DriverContext)
 	if !ok {
@@ -151,27 +183,77 @@ func TestAConnectEndsWithTheContextOfItsCaller(t *testing.T) {
 		t.Fatalf("open the connector: %v", err)
 	}
 
-	guarded := guardedConnector{inner: inner}
+	return guardedConnector{inner: inner}
+}
 
-	for name, connector := range map[string]driver.Connector{
-		"guarded": guarded,
-		"private": privateConnector{inner: guarded, dbPath: path, policy: refuseWide, makeSidecars: true, logger: nil},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+// connectError connects with ctx and returns the error. A connect with no
+// error fails the test.
+func connectError(ctx context.Context, t *testing.T, connector driver.Connector) error {
+	t.Helper()
 
-			ctx, cancel := context.WithCancel(t.Context())
-			cancel()
+	conn, err := connector.Connect(ctx)
+	if err == nil {
+		t.Fatalf("connect with a context that ends: err = nil (close: %v)", conn.Close())
+	}
 
-			conn, err := connector.Connect(ctx)
-			if err == nil {
-				err = conn.Close()
-				t.Fatalf("connect with a canceled context: err = nil (close: %v), want context.Canceled", err)
-			}
+	return fmt.Errorf("connect: %w", err)
+}
 
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("connect with a canceled context: err = %v, want context.Canceled", err)
-			}
-		})
+// TestAConnectEndsWithTheContextOfItsCaller connects with a context that ended
+// before the connect, and with a context that ends during it, while the driver
+// opens the file and runs the pragmas of the DSN.
+func TestAConnectEndsWithTheContextOfItsCaller(t *testing.T) {
+	t.Parallel()
+
+	for _, private := range []bool{false, true} {
+		for checks := range int64(4) {
+			t.Run(fmt.Sprintf("private %t after %d checks", private, checks), func(t *testing.T) {
+				t.Parallel()
+
+				// Each case has its own file, so no other case holds a lock of it.
+				db, path := openRestoreConnection(t, stagedConnections()["fence"])
+
+				var connector driver.Connector = guardedConnectorOf(t, db, path)
+				if private {
+					connector = privateConnector{
+						inner: connector, dbPath: path, policy: refuseWide, makeSidecars: true, logger: nil,
+					}
+				}
+
+				checkInterrupted(t, connectError(newEndAfter(checks), t, connector), context.Canceled)
+			})
+		}
+	}
+}
+
+// TestAConnectWaitsForALockUntilTheContextEnds connects to a file that another
+// connection has locked. The busy handler checks the context at each try, so
+// the end of the context ends the wait, and the error names the lock.
+func TestAConnectWaitsForALockUntilTheContextEnds(t *testing.T) {
+	t.Parallel()
+
+	db, path := openRestoreConnection(t, stagedConnections()["fence"])
+	guarded := guardedConnectorOf(t, db, path)
+
+	hold, err := openShortBusy(t, path).Conn(t.Context())
+	if err != nil {
+		t.Fatalf("open the connection of the lock: %v", err)
+	}
+
+	defer func() {
+		if closeErr := hold.Close(); closeErr != nil {
+			t.Logf("close: %v", closeErr)
+		}
+	}()
+
+	if _, err = hold.ExecContext(t.Context(), `BEGIN EXCLUSIVE`); err != nil {
+		t.Fatalf("lock the file: %v", err)
+	}
+
+	err = connectError(newEndAfter(20), t, guarded)
+
+	got, ok := errors.AsType[*storeerr.Error](err)
+	if !ok || !errors.Is(err, namespace.ErrUnavailable) || got.Class() != storeerr.Busy {
+		t.Errorf("err = %v, want ErrUnavailable of class busy", err)
 	}
 }
