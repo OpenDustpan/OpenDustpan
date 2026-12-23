@@ -46,7 +46,8 @@ func (s *service) replay(
 		return none, false, nil
 	}
 
-	next.Spec.Unit, next.Spec.Edits, next.RequestHash = unit, req.Edits, requestHash(origin.source, req, origin.starterID)
+	next.Spec.Unit, next.Spec.Edits = unit, req.Edits
+	next.RequestHash = requestHash(origin.source, req, origin.starterID)
 	if !SameEditStart(&first, &next) {
 		return none, false, ErrKeyConflict
 	}
