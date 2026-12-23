@@ -225,11 +225,6 @@ func TestJobUnitsByID(t *testing.T) {
 					t.Fatalf("UnitByID = %v, %v; want job.ErrNotFound", got, err)
 				}
 
-				// Only a valid ID that no live unit has is the ID of a deleted unit.
-				gone := tc.name == "an unknown ID" || tc.name == "a deleted unit"
-				if errors.Is(err, job.ErrUnitGone) != gone {
-					t.Fatalf("UnitByID = %v; job.ErrUnitGone must be %v", err, gone)
-				}
 			case tc.wantErr != nil:
 				// A failure of the reader is not "no such unit".
 				if !errors.Is(err, tc.wantErr) || errors.Is(err, job.ErrNotFound) {
@@ -240,6 +235,35 @@ func TestJobUnitsByID(t *testing.T) {
 			default:
 			}
 		})
+	}
+}
+
+// TestJobUnitsByIDSaysGone checks that only a valid ID that no live unit has is the
+// ID of a deleted unit.
+func TestJobUnitsByIDSaysGone(t *testing.T) {
+	t.Parallel()
+
+	other := inventoryEntry("web", "ws-1")
+	other.Namespace = "other"
+
+	for _, tc := range []struct {
+		reader inventory.Reader
+		unitID string
+		gone   bool
+	}{
+		{inventoryOf(inventoryEntry("web", "ws-1")), "ws-9", true},
+		{fakeInventory{entries: nil, err: inventory.ErrUnitNotFound}, "ws-1", true},
+		{inventoryOf(other), "ws-1", false},
+		{inventoryOf(other), "", false},
+		{inventoryOf(other), "ws-1/../x", false},
+		{fakeInventory{entries: nil, err: errReaderDown}, "ws-1", false},
+		{nil, "ws-1", false},
+	} {
+		u := jobUnits{facts: inventoryFacts{reader: tc.reader, ids: nil, deleted: nil}}
+
+		if _, err := u.UnitByID(t.Context(), "acme", tc.unitID); errors.Is(err, job.ErrUnitGone) != tc.gone {
+			t.Errorf("UnitByID(%q) = %v; job.ErrUnitGone must be %v", tc.unitID, err, tc.gone)
+		}
 	}
 }
 

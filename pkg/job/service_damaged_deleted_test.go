@@ -13,7 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// deletedLimits is the job.DeletedUnitLimits of the tests. It forbids one action,
+// deletedLimits is the DeletedLimits of the tests. It forbids one action,
 // or answers err, on the unit unitID.
 type deletedLimits struct {
 	unitID    string
@@ -21,7 +21,7 @@ type deletedLimits struct {
 	err       error
 }
 
-func (l deletedLimits) CheckDeletedUnit(
+func (l deletedLimits) check(
 	_ context.Context, p identity.Principal, action identity.Action, ns namespace.Name, unitID string,
 ) error {
 	if p.Subject == "" || ns != "acme" || unitID != l.unitID {
@@ -70,7 +70,7 @@ func deletedRig(t *testing.T, onNamespace ...identity.Action) *rig {
 		allowOnNamespace(r, onNamespace...)
 		goneUnit(cfg, r)
 
-		cfg.DeletedLimits = deletedLimits{unitID: r.unit.UnitID(), forbidden: "", err: nil}
+		cfg.DeletedLimits = deletedLimits{unitID: r.unit.UnitID(), forbidden: "", err: nil}.check
 
 		r.store.damaged = map[job.ID]damagedRow{damagedID: {
 			row: job.DamagedRow{
@@ -99,6 +99,13 @@ func TestServiceCancelsADamagedJobOfADeletedUnit(t *testing.T) {
 		t.Errorf("Cancel = %s in state %s on %s, want the job canceled on the namespace", got.ID, got.State,
 			got.Spec.Unit)
 	}
+
+	checkDeletedUnitEntry(t, r)
+}
+
+// checkDeletedUnitEntry checks the one audit entry of the cancel.
+func checkDeletedUnitEntry(t *testing.T, r *rig) {
+	t.Helper()
 
 	if len(r.store.damagedCancels) != 1 || len(r.store.damagedCancels[0].entries) != 1 {
 		t.Fatalf("CancelDamaged calls = %+v, want one with one entry", r.store.damagedCancels)
@@ -172,30 +179,34 @@ func TestServiceCancelOfADeletedUnitNeedsTheNamespace(t *testing.T) {
 // TestServiceCancelOfADeletedUnitChecksItsLimits proves that a grant on the
 // whole namespace does not pass an access limit of the deleted unit.
 //
-// Guard under test: the call of CheckDeletedUnit in authorizeDamaged.
+// Guard under test: the call of DeletedLimits in authorizeDamaged.
 func TestServiceCancelOfADeletedUnitChecksItsLimits(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name  string
-		limit job.DeletedUnitLimits
+		limit *deletedLimits
 		check func(*testing.T, error)
 	}{
 		{
-			"a limit forbids job:cancel", deletedLimits{unitID: "unt-web", forbidden: job.ActionJobCancel, err: nil},
+			"a limit forbids job:cancel", &deletedLimits{unitID: "unt-web", forbidden: job.ActionJobCancel, err: nil},
 			isDenied,
 		},
 		{
-			"a limit forbids job:read", deletedLimits{unitID: "unt-web", forbidden: job.ActionJobRead, err: nil},
+			"a limit forbids job:read", &deletedLimits{unitID: "unt-web", forbidden: job.ActionJobRead, err: nil},
 			isErr(job.ErrNotFound),
 		},
 		{
-			"the limits cannot be read", deletedLimits{unitID: "unt-web", forbidden: "", err: errLimitRead},
+			"the limits cannot be read", &deletedLimits{unitID: "unt-web", forbidden: "", err: errLimitRead},
 			isErr(errLimitRead),
 		},
 		{
 			"the unit is purged and a limit exists",
-			deletedLimits{unitID: "unt-web", forbidden: "", err: job.ErrLimitsUnknown}, isDenied,
+			&deletedLimits{unitID: "unt-web", forbidden: "", err: job.ErrLimitsUnknown}, isDenied,
+		},
+		{
+			"the unit is live again", &deletedLimits{unitID: "unt-web", forbidden: "", err: job.ErrConflict},
+			isErr(job.ErrConflict),
 		},
 		{"the server has no check of the limits", nil, isErr(job.ErrNotFound)},
 	}
@@ -208,7 +219,10 @@ func TestServiceCancelOfADeletedUnitChecksItsLimits(t *testing.T) {
 				allowOnNamespace(r, job.ActionJobRead, job.ActionJobCancel)
 				goneUnit(cfg, r)
 
-				cfg.DeletedLimits = tc.limit
+				if tc.limit != nil {
+					cfg.DeletedLimits = tc.limit.check
+				}
+
 				r.store.damaged = map[job.ID]damagedRow{damagedID: {
 					row: job.DamagedRow{
 						ID: damagedID, UnitID: r.unit.UnitID(), Reason: "the body is not JSON", State: job.StateRunning, Version: 7,

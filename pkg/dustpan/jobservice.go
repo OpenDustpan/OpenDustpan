@@ -85,12 +85,10 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		// The access limits of the starter hold for the start action, as for a
 		// call of any route. The limits of the lock of the plan are evaluated
 		// for the job token, so this is the only check of the person.
-		Authorizer: unitLimits{grants: cfg.authorizer, limited: gate.LimitedAuthorizer(cfg.authorizer, svc.gates)},
-		DeletedLimits: deletedUnitLimits{
-			deleted: deletedUnitsOf(cfg), check: svc.gates.CheckAccess, snapshots: gates,
-		},
-		Gates:  jobGates{snapshots: gates, members: facts},
-		Fences: jobFences{namespaces: svc.namespaces}, Denials: denials,
+		Authorizer:    unitLimits{grants: cfg.authorizer, limited: gate.LimitedAuthorizer(cfg.authorizer, svc.gates)},
+		DeletedLimits: newDeletedUnitLimits(cfg, svc.gates.CheckAccess, gates).checkDeletedUnit,
+		Gates:         jobGates{snapshots: gates, members: facts},
+		Fences:        jobFences{namespaces: svc.namespaces}, Denials: denials,
 		RefProtected: nil,
 		Freezes:      freezes, Switches: nil, Now: cfg.now, NewID: nil,
 		Log: log, Approvers: &approvers, MaxPlanAge: 0, Groups: readers.Groups, Principals: readers.Principals,
@@ -465,17 +463,41 @@ func deletedUnitsOf(cfg *settings) deletedUnits {
 	return reader
 }
 
-// deletedUnitLimits is the job.DeletedUnitLimits over the gate service.
+// deletedUnitLimits is the check of the access limits of a unit that is not live,
+// over the gate service.
 type deletedUnitLimits struct {
-	deleted   deletedUnits
-	check     func(ctx context.Context, call gate.AccessCall) error
-	snapshots gateSnapshots
+	deleted     deletedUnits
+	units       jobUnits
+	collections collectionLister
+	check       func(ctx context.Context, call gate.AccessCall) error
+	snapshots   gateSnapshots
 }
 
-// CheckDeletedUnit implements job.DeletedUnitLimits. A deleted unit keeps its
+// collectionLister lists the collections of a namespace. collection.Store
+// implements it.
+type collectionLister interface {
+	ListCollections(ctx context.Context, ns namespace.Name) ([]collection.Collection, error)
+}
+
+// newDeletedUnitLimits returns the check over the store of cfg.
+func newDeletedUnitLimits(
+	cfg *settings, check func(ctx context.Context, call gate.AccessCall) error, snapshots gateSnapshots,
+) deletedUnitLimits {
+	var collections collectionLister
+	if lister, ok := cfg.namespaceStore.(collectionLister); ok {
+		collections = lister
+	}
+
+	return deletedUnitLimits{
+		deleted: deletedUnitsOf(cfg), units: jobUnits{facts: newInventoryFacts(cfg)}, collections: collections,
+		check: check, snapshots: snapshots,
+	}
+}
+
+// checkDeletedUnit is the DeletedLimits of a job.ServiceConfig. A deleted unit keeps its
 // collection, its labels and its own limits until the purge, so the gate
 // service checks them as for a live unit.
-func (l deletedUnitLimits) CheckDeletedUnit(
+func (l deletedUnitLimits) checkDeletedUnit(
 	ctx context.Context, p identity.Principal, action identity.Action, ns namespace.Name, unitID string,
 ) error {
 	if l.deleted == nil {
@@ -509,14 +531,42 @@ func (l deletedUnitLimits) CheckDeletedUnit(
 		return err
 	}
 
+	// A restore can make the unit live after the caller looked for it. Its own
+	// limits then hold again, so the caller must send the request again. This read
+	// comes after the list, so a restored unit is always live here.
+	_, err = l.units.UnitByID(ctx, ns, unitID)
+
+	switch {
+	case err == nil:
+		return fmt.Errorf("%w: the unit is live again; send the request again", job.ErrConflict)
+	case !errors.Is(err, job.ErrUnitGone):
+		return fmt.Errorf("find the unit again: %w", err)
+	default:
+	}
+
 	return l.checkPurged(ctx, action, ns)
 }
 
-// checkPurged refuses the action when the installation or the namespace has an
-// access limit. A limit can read the collection and the labels of the unit, and
-// the purge removed them, so the server cannot tell whether the limit holds.
+// checkPurged refuses the action when the installation, the namespace or a
+// collection of the namespace has an access limit. The purge removed the
+// collection and the labels of the unit, so the server cannot tell whether the
+// limit holds. The purge deletes the limits of the unit itself.
 func (l deletedUnitLimits) checkPurged(ctx context.Context, action identity.Action, ns namespace.Name) error {
-	cfg, err := l.snapshots.Snapshot(ctx, []gate.Scope{gate.InstallationScope(), gate.NamespaceScope(ns)})
+	if l.collections == nil {
+		return fmt.Errorf("%w: the store lists no collections", job.ErrLimitsUnknown)
+	}
+
+	collections, err := l.collections.ListCollections(ctx, ns)
+	if err != nil {
+		return fmt.Errorf("list the collections of %s: %w", ns, err)
+	}
+
+	scopes := []gate.Scope{gate.InstallationScope(), gate.NamespaceScope(ns)}
+	for i := range collections {
+		scopes = append(scopes, gate.CollectionScope(ns, collections[i].Ref.Name))
+	}
+
+	cfg, err := l.snapshots.Snapshot(ctx, scopes)
 	if err != nil {
 		return fmt.Errorf("access limits of %s: %w", ns, err)
 	}

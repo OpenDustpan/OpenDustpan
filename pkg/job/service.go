@@ -42,18 +42,6 @@ type UnitResolver interface {
 // exists, and the facts that it can read are gone. It is an identity.ErrDenied.
 var ErrLimitsUnknown = fmt.Errorf("%w: the access limits cannot be checked", identity.ErrDenied)
 
-// DeletedUnitLimits checks the access limits of a unit that is not live. The
-// service asks it after the grants on the namespace allowed the action.
-type DeletedUnitLimits interface {
-	// CheckDeletedUnit returns nil when no access limit forbids p to do action
-	// on the deleted unit unitID of ns. A refusal wraps identity.ErrDenied. A
-	// purged unit has no facts left, so any limit that could hold for it
-	// refuses with ErrLimitsUnknown. Any other error is a failure to read, and refuses too.
-	CheckDeletedUnit(
-		ctx context.Context, p identity.Principal, action identity.Action, ns namespace.Name, unitID string,
-	) error
-}
-
 // Planner completes a start request into the spec of a job. It reads the
 // settings of the unit and the defaults of its tool, and it is the only
 // place that knows a command of a tool. The service calls it after it checked
@@ -217,9 +205,16 @@ type ServiceConfig struct {
 	// Authorizer decides the start actions. The server gives it the access
 	// limits of the starter (gate.LimitedAuthorizer).
 	Authorizer identity.Authorizer
-	// DeletedLimits checks the access limits of a deleted unit, which
-	// Authorizer cannot see. Nil refuses each action on a deleted unit.
-	DeletedLimits DeletedUnitLimits
+	// DeletedLimits checks the access limits of the unit unitID of ns that is not
+	// live, which Authorizer cannot see. The service calls it after the grants on
+	// the namespace allowed the action. It returns nil when no access limit forbids
+	// p to do action. A refusal wraps identity.ErrDenied. A purged unit has no facts
+	// left, so any limit that could hold for it refuses with ErrLimitsUnknown. A unit
+	// that is live again is ErrConflict. Any other error is a failure to read, and
+	// refuses too. Nil refuses each action on a deleted unit.
+	DeletedLimits func(
+		ctx context.Context, p identity.Principal, action identity.Action, ns namespace.Name, unitID string,
+	) error
 	// Gates tells which enforced gates cover a unit. It is required: a
 	// service with no guard would start jobs that skip the gates.
 	Gates  GateGuard
@@ -301,7 +296,7 @@ type service struct {
 	executors    map[ExecutorKind]Executor
 	decider      Decider
 	authorizer   identity.Authorizer
-	deleted      DeletedUnitLimits
+	deleted      func(context.Context, identity.Principal, identity.Action, namespace.Name, string) error
 	gates        GateGuard
 	fences       FenceSource
 	denials      DenialAuditor

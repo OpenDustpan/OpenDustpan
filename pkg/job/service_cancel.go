@@ -88,9 +88,10 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 // the row, which it finds from the unit ID column of the row and not from the
 // body, as Cancel does for a job that decodes. For a deleted unit it checks
 // both actions on the namespace of the row, so a grant on the unit alone never
-// counts, and then the access limits of the deleted unit. A row with an invalid unit ID, or with a unit of another namespace,
-// is ErrNotFound, and no caller learns more. The store ends no durable
-// operation for such a row: the job stays stopped and holds no body to read.
+// counts, and then the access limits of the deleted unit. A row with an
+// invalid unit ID, or with a unit of another namespace, is ErrNotFound, and no
+// caller learns more. The store ends no durable operation for such a row: the
+// job stays stopped and holds no body to read.
 // It returns a Job that holds only what the row proves: the ID, the unit (or
 // the namespace when the unit is deleted), the state canceled, and the version
 // and the times that the store wrote.
@@ -115,6 +116,10 @@ func (s *service) cancelDamaged(ctx context.Context, a Actor, id ID, reason stri
 	}
 
 	err = s.authorizeDamaged(ctx, a.Principal, ActionJobCancel, unit, row.UnitID)
+	if errors.Is(err, ErrConflict) {
+		return Job{}, fmt.Errorf("authorize %s: %w", ActionJobCancel, err)
+	}
+
 	if err != nil {
 		// Fail closed: a failure of the authorizer allows no one.
 		return Job{}, &DeniedError{
@@ -170,7 +175,7 @@ func (s *service) authorizeDamaged(
 	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object, unitID string,
 ) error {
 	if err := s.authorizer.Authorize(ctx, p, action, obj); err != nil {
-		return err //nolint:wrapcheck // The caller wraps the error and reads its kind.
+		return fmt.Errorf("grants: %w", err)
 	}
 
 	if obj.IsUnit() {
@@ -182,7 +187,7 @@ func (s *service) authorizeDamaged(
 		return fmt.Errorf("%w: the server cannot check the access limits of a deleted unit", identity.ErrDenied)
 	}
 
-	if err := s.deleted.CheckDeletedUnit(ctx, p, action, obj.Namespace(), unitID); err != nil {
+	if err := s.deleted(ctx, p, action, obj.Namespace(), unitID); err != nil {
 		return fmt.Errorf("access limits of deleted unit: %w", err)
 	}
 
