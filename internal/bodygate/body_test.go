@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/bodygate"
@@ -15,10 +14,20 @@ import (
 
 var errBroken = errors.New("broken")
 
+// clock is the time of a test. It moves only when the test or a client says so.
+type clock struct{ at time.Time }
+
+func newClock() *clock { return &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)} }
+
+func (c *clock) now() time.Time { return c.at }
+
+func (c *clock) pass(d time.Duration) { c.at = c.at.Add(d) }
+
 // client is a connection that sends size bytes every pause, count times, and then
 // ends the body. It stops at the read deadline, as a real connection does.
 type client struct {
 	http.ResponseWriter
+	*clock
 
 	size     int
 	pause    time.Duration
@@ -27,6 +36,8 @@ type client struct {
 	// deadlines is false for a connection that cannot set one.
 	deadlines bool
 	err       error
+	// wait runs at the start of each read, when it is not nil.
+	wait func()
 }
 
 func (c *client) SetReadDeadline(t time.Time) error {
@@ -44,13 +55,17 @@ func (c *client) SetReadDeadline(t time.Time) error {
 }
 
 func (c *client) Read(p []byte) (int, error) {
-	if !c.deadline.IsZero() && time.Until(c.deadline) < c.pause {
-		<-time.After(time.Until(c.deadline))
+	if c.wait != nil {
+		c.wait()
+	}
+
+	if !c.deadline.IsZero() && c.deadline.Sub(c.now()) < c.pause {
+		c.pass(c.deadline.Sub(c.now()))
 
 		return 0, os.ErrDeadlineExceeded
 	}
 
-	<-time.After(c.pause)
+	c.pass(c.pause)
 
 	if c.count == 0 {
 		return 0, io.EOF
@@ -70,16 +85,16 @@ func read(t *testing.T, c *client, finish, work time.Duration) (*bodygate.Lease,
 
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", c)
 
-	lease, err := bodygate.New(0).Open(c, r, "a", 1)
+	lease, err := bodygate.NewWithClock(0, c.now).Open(c, r, "a", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	start := time.Now()
+	start := c.now()
 
 	if finish != 0 {
-		lease.FinishBy(start.Add(finish))
-		lease.FinishBy(start.Add(2 * finish)) // A later time changes nothing.
+		lease.FinishIn(finish)
+		lease.FinishIn(2 * finish) // A later time changes nothing.
 	}
 
 	buf := make([]byte, 64<<10)
@@ -89,14 +104,14 @@ func read(t *testing.T, c *client, finish, work time.Duration) (*bodygate.Lease,
 			break
 		}
 
-		<-time.After(work)
+		c.pass(work)
 	}
 
 	if _, again := r.Body.Read(buf); !errors.Is(again, err) {
 		t.Errorf("a read after the end = %v, want %v", again, err)
 	}
 
-	return lease, time.Since(start), err
+	return lease, c.now().Sub(start), err
 }
 
 // TestBodyMustArriveInTime proves the limits of a body that holds a reservation.
@@ -126,30 +141,28 @@ func TestBodyMustArriveInTime(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			synctest.Test(t, func(t *testing.T) {
-				c := &client{
-					ResponseWriter: httptest.NewRecorder(),
-					deadline:       time.Time{},
-					err:            nil,
-					size:           tc.size,
-					count:          tc.count,
-					pause:          tc.pause,
-					deadlines:      !tc.noDeadlines,
-				}
-				lease, end, err := read(t, c, tc.finish, tc.work)
+			c := &client{
+				ResponseWriter: httptest.NewRecorder(), clock: newClock(), wait: nil,
+				deadline:  time.Time{},
+				err:       nil,
+				size:      tc.size,
+				count:     tc.count,
+				pause:     tc.pause,
+				deadlines: !tc.noDeadlines,
+			}
+			lease, end, err := read(t, c, tc.finish, tc.work)
 
-				if !errors.Is(err, tc.want) || end != tc.end {
-					t.Errorf("the read ended with %v after %v, want %v after %v", err, end, tc.want, tc.end)
-				}
+			if !errors.Is(err, tc.want) || end != tc.end {
+				t.Errorf("the read ended with %v after %v, want %v after %v", err, end, tc.want, tc.end)
+			}
 
-				if slow := errors.Is(tc.want, bodygate.ErrSlow); errors.Is(lease.Refusal(), bodygate.ErrSlow) != slow {
-					t.Errorf("Refusal() = %v, slow is %v", lease.Refusal(), slow)
-				}
+			if slow := errors.Is(tc.want, bodygate.ErrSlow); errors.Is(lease.Refusal(), bodygate.ErrSlow) != slow {
+				t.Errorf("Refusal() = %v, slow is %v", lease.Refusal(), slow)
+			}
 
-				if errors.Is(tc.want, io.EOF) && !c.deadline.IsZero() {
-					t.Error("a deadline stays after the end of the body")
-				}
-			})
+			if errors.Is(tc.want, io.EOF) && !c.deadline.IsZero() {
+				t.Error("a deadline stays after the end of the body")
+			}
 		})
 	}
 }
@@ -160,13 +173,13 @@ func TestDeadlineFailureStopsTheRead(t *testing.T) {
 	t.Parallel()
 
 	c := &client{
-		ResponseWriter: httptest.NewRecorder(),
-		pause:          0,
-		deadline:       time.Time{},
-		size:           1,
-		count:          1,
-		deadlines:      true,
-		err:            errBroken,
+		ResponseWriter: httptest.NewRecorder(), clock: newClock(), wait: nil,
+		pause:     0,
+		deadline:  time.Time{},
+		size:      1,
+		count:     1,
+		deadlines: true,
+		err:       errBroken,
 	}
 
 	if _, _, err := read(t, c, 0, 0); !errors.Is(err, errBroken) || c.count != 1 {
@@ -177,8 +190,15 @@ func TestDeadlineFailureStopsTheRead(t *testing.T) {
 // slow is a client that sends size bytes each half second.
 func slow(size, count int) *client {
 	return &client{
-		ResponseWriter: httptest.NewRecorder(), size: size, count: count, pause: 500 * time.Millisecond,
-		deadline: time.Time{}, deadlines: true, err: nil,
+		ResponseWriter: httptest.NewRecorder(),
+		clock:          newClock(),
+		wait:           nil,
+		size:           size,
+		count:          count,
+		pause:          500 * time.Millisecond,
+		deadline:       time.Time{},
+		deadlines:      true,
+		err:            nil,
 	}
 }
 
@@ -217,18 +237,18 @@ func TestSlowBodyHoldsWhatArrived(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			synctest.Test(t, func(t *testing.T) {
-				lease, body := openBody(t, bodygate.New(4<<30), slow(1000, 9), tc.encoding, tc.declared)
-				if err := lease.Charge(tc.extra); err != nil {
-					t.Fatal(err)
-				}
+			c := slow(1000, 9)
 
-				for i, want := range tc.want {
-					if _, err := body.Read(make([]byte, 1000)); err != nil || lease.Held() != want {
-						t.Errorf("after read %d: %d bytes, %v, want %d", i, lease.Held(), err, want)
-					}
+			lease, body := openBody(t, bodygate.NewWithClock(4<<30, c.now), c, tc.encoding, tc.declared)
+			if err := lease.Charge(tc.extra); err != nil {
+				t.Fatal(err)
+			}
+
+			for i, want := range tc.want {
+				if _, err := body.Read(make([]byte, 1000)); err != nil || lease.Held() != want {
+					t.Errorf("after read %d: %d bytes, %v, want %d", i, lease.Held(), err, want)
 				}
-			})
+			}
 		})
 	}
 }
@@ -250,7 +270,7 @@ func TestSlowBodyWithNoRoom(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			synctest.Test(t, func(t *testing.T) { slowBodyWithNoRoom(t, tc.other, tc.n, tc.want) })
+			slowBodyWithNoRoom(t, tc.other, tc.n, tc.want)
 		})
 	}
 }
@@ -258,7 +278,8 @@ func TestSlowBodyWithNoRoom(t *testing.T) {
 func slowBodyWithNoRoom(t *testing.T, other string, n int64, want error) {
 	t.Helper()
 
-	g, c := bodygate.New(10_000), slow(1000, 5)
+	c := slow(1000, 5)
+	g := bodygate.NewWithClock(10_000, c.now)
 	lease, body := openBody(t, g, c, "", 5000)
 	buf := make([]byte, 1000)
 
@@ -285,17 +306,17 @@ func slowBodyWithNoRoom(t *testing.T, other string, n int64, want error) {
 func TestDiscardOfASlowBody(t *testing.T) {
 	t.Parallel()
 
-	synctest.Test(t, func(t *testing.T) {
-		lease, _, err := read(t, slow(1, 99), 0, 0)
-		if !errors.Is(err, bodygate.ErrSlow) {
-			t.Fatal(err)
-		}
+	c := slow(1, 99)
 
-		start := time.Now()
-		if err := lease.Discard(1 << 20); !errors.Is(err, bodygate.ErrSlow) || time.Since(start) != 0 {
-			t.Errorf("discard = %v after %v, want ErrSlow at once", err, time.Since(start))
-		}
-	})
+	lease, end, err := read(t, c, 0, 0)
+	if !errors.Is(err, bodygate.ErrSlow) {
+		t.Fatal(err)
+	}
+
+	left := c.count
+	if err := lease.Discard(1 << 20); !errors.Is(err, bodygate.ErrSlow) || c.count != left {
+		t.Errorf("discard after %v = %v with %d reads, want ErrSlow and none", end, err, left-c.count)
+	}
 }
 
 // TestDeadlineOfASlowBodyStays proves that the server does not wait after the handler
@@ -303,17 +324,15 @@ func TestDiscardOfASlowBody(t *testing.T) {
 func TestDeadlineOfASlowBodyStays(t *testing.T) {
 	t.Parallel()
 
-	synctest.Test(t, func(t *testing.T) {
-		c := slow(1, 99)
-		c.pause = time.Hour
+	c := slow(1, 99)
+	c.pause = time.Hour
 
-		lease, _, err := read(t, c, 0, 0)
-		lease.Release()
+	lease, _, err := read(t, c, 0, 0)
+	lease.Release()
 
-		if !errors.Is(err, bodygate.ErrSlow) || c.deadline.IsZero() {
-			t.Errorf("read = %v, deadline %v, want ErrSlow and a deadline", err, c.deadline)
-		}
-	})
+	if !errors.Is(err, bodygate.ErrSlow) || c.deadline.IsZero() {
+		t.Errorf("read = %v, deadline %v, want ErrSlow and a deadline", err, c.deadline)
+	}
 }
 
 // TestReadAfterRelease proves that a store that still reads the body after the end of
@@ -321,38 +340,44 @@ func TestDeadlineOfASlowBodyStays(t *testing.T) {
 func TestReadAfterRelease(t *testing.T) {
 	t.Parallel()
 
-	synctest.Test(t, func(t *testing.T) {
-		c := slow(1000, 9)
-		lease, body := openBody(t, bodygate.New(0), c, "", 1000)
-		done := make(chan struct{})
+	reading, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	c := slow(1000, 9)
+	c.pause = 0
+	c.wait = func() {
+		close(reading)
+		<-resume
+	}
 
-		go func() {
-			defer close(done)
+	lease, body := openBody(t, bodygate.NewWithClock(0, newClock().now), c, "", 1000)
 
-			_, err := body.Read(make([]byte, 1000))
-			if err != nil {
-				t.Errorf("a read that runs at the release = %v", err)
-			}
+	go func() {
+		defer close(done)
 
-			if _, err = body.Read(make([]byte, 1000)); !errors.Is(err, http.ErrBodyReadAfterClose) {
-				t.Errorf("a read after the release = %v, want ErrBodyReadAfterClose", err)
-			}
-		}()
-
-		synctest.Wait()
-		lease.Release()
-
-		if !c.deadline.IsZero() {
-			t.Error("the deadline of the running read stays on the connection")
+		_, err := body.Read(make([]byte, 1000))
+		if err != nil {
+			t.Errorf("a read that runs at the release = %v", err)
 		}
 
-		// The next request of the connection sets its own deadline.
-		next := time.Now().Add(time.Hour)
-		c.deadline = next
-		<-done
-
-		if !c.deadline.Equal(next) || c.count != 8 {
-			t.Errorf("deadline %v, %d chunks left, want no change after the release", c.deadline, c.count)
+		if _, err = body.Read(make([]byte, 1000)); !errors.Is(err, http.ErrBodyReadAfterClose) {
+			t.Errorf("a read after the release = %v, want ErrBodyReadAfterClose", err)
 		}
-	})
+	}()
+
+	<-reading
+	lease.Release()
+
+	if !c.deadline.IsZero() {
+		t.Error("the deadline of the running read stays on the connection")
+	}
+
+	// The next request of the connection sets its own deadline.
+	next := newClock().now().Add(time.Hour)
+	c.deadline = next
+
+	close(resume)
+	<-done
+
+	if !c.deadline.Equal(next) || c.count != 8 {
+		t.Errorf("deadline %v, %d chunks left, want no change after the release", c.deadline, c.count)
+	}
 }

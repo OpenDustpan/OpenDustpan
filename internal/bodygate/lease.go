@@ -60,6 +60,7 @@ func (g *Gate) Open(w http.ResponseWriter, r *http.Request, subject string, n in
 	}
 
 	b := newBody(w, r, hold, n)
+	b.now = g.now
 	r.Body = b
 
 	return &Lease{gate: g.share, hold: hold, body: b}, nil
@@ -103,7 +104,7 @@ func (l *Lease) Release() {
 // rest of the body can be slow too.
 func (l *Lease) Discard(limit int64) error {
 	l.hold.Release()
-	l.FinishBy(time.Now().Add(discardTime))
+	l.FinishIn(discardTime)
 	l.body.resume()
 
 	if _, err := io.Copy(io.Discard, io.LimitReader(l.body, limit)); err != nil {
@@ -120,10 +121,11 @@ func (l *Lease) Held() int64 { return l.hold.Size() }
 // its gate.
 func (l *Lease) Capacity() int64 { return l.gate.Total() }
 
-// FinishBy sets the latest time at which the body must be complete. After it a
+// FinishIn sets the time from now in which the body must be complete. After it a
 // read returns an error that wraps os.ErrDeadlineExceeded. A second call can make
-// the time earlier, and never later.
-func (l *Lease) FinishBy(t time.Time) {
+// the end earlier, and never later.
+func (l *Lease) FinishIn(d time.Duration) {
+	t := l.body.now().Add(d)
 	if l.body.finish.IsZero() || t.Before(l.body.finish) {
 		l.body.finish = t
 	}

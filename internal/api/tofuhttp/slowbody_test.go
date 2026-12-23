@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/tofuhttp"
@@ -14,14 +13,18 @@ import (
 )
 
 // pacedBody sends 64 KiB in each pause and never ends. A pause of 0 stops at once.
-type pacedBody struct{ pause time.Duration }
+type pacedBody struct {
+	pause time.Duration
+	// at is the time of the test. Only the body moves it.
+	at *time.Time
+}
 
 func (b pacedBody) Read(p []byte) (int, error) {
 	if b.pause == 0 {
 		return 0, os.ErrDeadlineExceeded
 	}
 
-	<-time.After(b.pause)
+	*b.at = b.at.Add(b.pause)
 
 	return min(len(p), 64<<10), nil
 }
@@ -47,23 +50,24 @@ func TestSlowStateForTheGates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			synctest.Test(t, func(t *testing.T) {
-				bodies := bodygate.New(0)
-				g := newGuardedHandlerGate(t, newFakeGuard(gate.ResultAllow, nil), bodies)
-				r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, unitPath, pacedBody{pause: tc.pause})
-				r.Header.Set("Authorization", bearer(adminToken)["Authorization"])
+			start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			now := start
+			bodies := bodygate.NewWithClock(0, func() time.Time { return now })
+			g := newGuardedHandlerGate(t, newFakeGuard(gate.ResultAllow, nil), bodies)
+			body := pacedBody{pause: tc.pause, at: &now}
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, unitPath, body)
+			r.Header.Set("Authorization", bearer(adminToken)["Authorization"])
 
-				start, rec := time.Now(), httptest.NewRecorder()
-				g.h.ServeHTTP(rec, r)
+			rec := httptest.NewRecorder()
+			g.h.ServeHTTP(rec, r)
 
-				if end := time.Since(start); rec.Code != tc.status || end != tc.end {
-					t.Errorf("status %d after %v, want %d after %v: %s", rec.Code, end, tc.status, tc.end, rec.Body)
-				}
+			if end := now.Sub(start); rec.Code != tc.status || end != tc.end {
+				t.Errorf("status %d after %v, want %d after %v: %s", rec.Code, end, tc.status, tc.end, rec.Body)
+			}
 
-				if g.units.reached() != 0 || bodies.InFlight() != 0 {
-					t.Errorf("writes %d, %d bytes reserved, want 0 and 0", g.units.reached(), bodies.InFlight())
-				}
-			})
+			if g.units.reached() != 0 || bodies.InFlight() != 0 {
+				t.Errorf("writes %d, %d bytes reserved, want 0 and 0", g.units.reached(), bodies.InFlight())
+			}
 		})
 	}
 }

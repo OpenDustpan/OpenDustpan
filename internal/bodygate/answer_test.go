@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/bodygate"
@@ -17,6 +16,7 @@ import (
 // reader is the connection of a client that needs pause for each write of an answer.
 type reader struct {
 	http.ResponseWriter
+	*clock
 
 	pause    time.Duration
 	deadline time.Time
@@ -33,13 +33,13 @@ func (r *reader) SetWriteDeadline(t time.Time) error {
 }
 
 func (r *reader) Write(p []byte) (int, error) {
-	if left := time.Until(r.deadline); !r.deadline.IsZero() && left < r.pause {
-		<-time.After(left)
+	if left := r.deadline.Sub(r.now()); !r.deadline.IsZero() && left < r.pause {
+		r.pass(left)
 
 		return 0, os.ErrDeadlineExceeded
 	}
 
-	<-time.After(r.pause)
+	r.pass(r.pause)
 
 	r.taken += len(p)
 
@@ -64,7 +64,7 @@ func TestAnswerMustBeTakenInTime(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			synctest.Test(t, tc.run)
+			tc.run(t)
 		})
 	}
 }
@@ -82,22 +82,33 @@ func (tc answerCase) run(t *testing.T) {
 	t.Helper()
 
 	c := &reader{
-		ResponseWriter: httptest.NewRecorder(), pause: tc.pause, deadline: time.Time{}, taken: 0, err: tc.err,
+		ResponseWriter: httptest.NewRecorder(),
+		clock:          newClock(),
+		pause:          tc.pause,
+		deadline:       time.Time{},
+		taken:          0,
+		err:            tc.err,
 	}
-	w, size, start := bodygate.Paced(c), tc.chunks*bodygate.ProgressBytes, time.Now()
+
+	lease, err := open(t, bodygate.NewWithClock(0, c.now), "a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w, size, start := lease.Paced(c), tc.chunks*bodygate.ProgressBytes, c.now()
 
 	n, err := w.Write(make([]byte, size))
-	if (err == nil) != tc.ok || time.Since(start) != tc.end || n != c.taken || (tc.ok && n != size) {
-		t.Errorf("write = %d of %d, %v after %v, want ok %v after %v", n, size, err, time.Since(start), tc.ok, tc.end)
+	if (err == nil) != tc.ok || c.now().Sub(start) != tc.end || n != c.taken || (tc.ok && n != size) {
+		t.Errorf("write = %d of %d, %v after %v, want ok %v after %v", n, size, err, c.now().Sub(start), tc.ok, tc.end)
 	}
 
 	if tc.ok && !c.deadline.IsZero() {
 		t.Error("a deadline stays after the write")
 	}
 
-	c.pause, start = 0, time.Now()
+	c.pause, start = 0, c.now()
 
-	if _, again := w.Write([]byte("x")); (again == nil) != tc.ok || time.Since(start) != 0 {
+	if _, again := w.Write([]byte("x")); (again == nil) != tc.ok || c.now().Sub(start) != 0 {
 		t.Errorf("the next write = %v, want ok %v", again, tc.ok)
 	}
 }
@@ -154,7 +165,7 @@ func largeAnswer(t *testing.T, g *bodygate.Gate, ended chan<- error) http.Handle
 			t.Error(err)
 		}
 
-		_, err = bodygate.Paced(w).Write(make([]byte, 64<<20))
+		_, err = lease.Paced(w).Write(make([]byte, 64<<20))
 		lease.Release()
 		ended <- err
 	}

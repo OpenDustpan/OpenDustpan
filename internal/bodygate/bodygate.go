@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/share"
 )
@@ -65,15 +66,19 @@ var (
 // only body may be larger.
 type Gate struct {
 	share *share.Gate
+	now   func() time.Time
 }
 
 // New returns a gate with capacity n. Zero or less means DefaultMaxInFlight.
-func New(n int64) *Gate {
+func New(n int64) *Gate { return NewWithClock(n, time.Now) }
+
+// NewWithClock is New with the clock that measures the time of each client.
+func NewWithClock(n int64, now func() time.Time) *Gate {
 	if n <= 0 {
 		n = DefaultMaxInFlight
 	}
 
-	return &Gate{share: share.New(n, n/ownerParts)}
+	return &Gate{share: share.New(n, n/ownerParts), now: now}
 }
 
 // InFlight reports the bytes currently reserved, for tests and metrics.

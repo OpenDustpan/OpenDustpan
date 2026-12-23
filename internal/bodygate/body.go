@@ -13,13 +13,14 @@ import (
 	"opendustpan.org/opendustpan/internal/share"
 )
 
-// errFinish reports a body that is not complete at the time of FinishBy.
+// errFinish reports a body that is not complete at the time of FinishIn.
 var errFinish = fmt.Errorf("the request body is not complete in time: %w", os.ErrDeadlineExceeded)
 
 // body is a request body that must arrive in time. It counts only the time in
 // Read, so a slow server never makes a client late. One goroutine reads it.
 type body struct {
 	src io.ReadCloser
+	now func() time.Time
 
 	// hold has part bytes for the body, at first most bytes, and after DeclaredTime
 	// cost bytes for each byte that arrived.
@@ -56,7 +57,7 @@ func newBody(w http.ResponseWriter, r *http.Request, hold *share.Hold, n int64) 
 	}
 
 	return &body{
-		src: r.Body, hold: hold, part: n, most: n, cost: cost, arrived: 0,
+		src: r.Body, now: time.Now, hold: hold, part: n, most: n, cost: cost, arrived: 0,
 		waited: 0, fresh: 0, total: 0, finish: time.Time{}, err: nil,
 		mu: sync.Mutex{}, conn: http.NewResponseController(w), armed: false, closed: false, refusal: nil,
 	}
@@ -67,7 +68,7 @@ func (b *body) Read(p []byte) (int, error) {
 		return 0, b.err
 	}
 
-	start := time.Now()
+	start := b.now()
 
 	left, late := b.left(start)
 	if left <= 0 {
@@ -79,7 +80,7 @@ func (b *body) Read(p []byte) (int, error) {
 	}
 
 	n, err := b.src.Read(p)
-	b.count(n, time.Since(start))
+	b.count(n, b.now().Sub(start))
 
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		b.expire()

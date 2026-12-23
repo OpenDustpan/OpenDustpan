@@ -129,7 +129,7 @@ func serveBody[T any](h *Handler, w http.ResponseWriter, r *http.Request, route 
 		return
 	}
 
-	route.use(bodygate.Paced(w), value)
+	route.use(lease.Paced(w), value)
 }
 
 // decodeCharged decodes the body under lease. With an error it returns no value.

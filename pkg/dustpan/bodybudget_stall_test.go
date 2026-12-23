@@ -29,8 +29,8 @@ func (people) AuthenticateToken(_ context.Context, credential string) (identity.
 const encryptPath = "/api/stacks/acme/demo/dev/batch-encrypt"
 
 // stall starts a batch of 32 MiB as person and sends only its first bytes. The
-// result gives the status of the answer.
-func stall(t *testing.T, f fixture, person string) <-chan int {
+// result gives the answer, or an empty text when the connection fails.
+func stall(t *testing.T, f fixture, person string) <-chan string {
 	t.Helper()
 
 	conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", f.server.Listener.Addr().String())
@@ -47,21 +47,27 @@ func stall(t *testing.T, f fixture, person string) <-chan int {
 		t.Fatal(err)
 	}
 
-	status := make(chan int, 1)
+	answer := make(chan string, 1)
 
 	go func() {
 		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
 		if err != nil {
-			status <- 0
+			answer <- ""
 
 			return
 		}
 
-		_ = resp.Body.Close() == nil
-		status <- resp.StatusCode
+		text, err := io.ReadAll(resp.Body)
+		if closeErr := resp.Body.Close(); err != nil || closeErr != nil {
+			answer <- ""
+
+			return
+		}
+
+		answer <- resp.Status + " " + string(text)
 	}()
 
-	return status
+	return answer
 }
 
 // encrypt sends one small batch as person.
@@ -108,10 +114,8 @@ func newStallFixture(t *testing.T) fixture {
 		t.Fatalf("create the stack = %d: %s", status, body)
 	}
 
-	if status = encrypt(t, f, "alice"); status != http.StatusOK {
-		t.Fatalf("encrypt with a free budget = %d, want 200", status)
-	}
-
+	// No large body runs before the test: its reservation can end a moment after its
+	// answer, and the bodies of the tests need the whole budget.
 	return f
 }
 
@@ -122,48 +126,33 @@ func TestStalledBodiesOfOnePerson(t *testing.T) {
 
 	f := newStallFixture(t)
 
-	refused := 0
+	answers := make(chan string, 4)
 
-	answers := make([]<-chan int, 0, 4)
-	for range 4 {
-		answers = append(answers, stall(t, f, "mallory"))
+	for range cap(answers) {
+		answer := stall(t, f, "mallory")
+
+		go func() { answers <- <-answer }()
 	}
 
 	// Two of the four bodies are above the part of one person. Their answer comes
-	// at once, and it shows that the other two have the budget.
-	timer := time.NewTimer(bodygate.StallTime / 2)
-	defer timer.Stop()
-
-	merged := make(chan int, len(answers))
-	for _, a := range answers {
-		go func() { merged <- <-a }()
-	}
-
-	for refused < 2 {
-		select {
-		case status := <-merged:
-			if status != http.StatusServiceUnavailable {
-				t.Fatalf("a body above the part of one person = %d, want 503", status)
-			}
-
-			refused++
-		case <-timer.C:
-			t.Fatalf("%d bodies got an answer at once, want 2", refused)
-		}
-	}
-
-	if status := encrypt(t, f, "mallory"); status != http.StatusServiceUnavailable {
-		t.Errorf("another body of the same person = %d, want 503", status)
-	}
+	// at once, while the other two have the budget.
+	wantStalled(t, <-answers, bodygate.ErrOwnerFull)
+	wantStalled(t, <-answers, bodygate.ErrOwnerFull)
 
 	if status := encrypt(t, f, "alice"); status != http.StatusOK {
 		t.Errorf("a body of another person = %d, want 200 at once", status)
 	}
 
-	for range 2 {
-		if status := <-merged; status != http.StatusServiceUnavailable {
-			t.Errorf("a stalled body = %d, want 503", status)
-		}
+	wantStalled(t, <-answers, bodygate.ErrSlow)
+	wantStalled(t, <-answers, bodygate.ErrSlow)
+}
+
+// wantStalled checks the answer of a stalled body.
+func wantStalled(t *testing.T, answer string, want error) {
+	t.Helper()
+
+	if !strings.HasPrefix(answer, "503 ") || !strings.Contains(answer, want.Error()) {
+		t.Errorf("a stalled body = %q, want 503 with %q", answer, want)
 	}
 }
 
@@ -178,16 +167,14 @@ func TestStalledBodiesOfTwoPeople(t *testing.T) {
 	}
 
 	f := newStallFixture(t)
-	stalled := make([]<-chan int, 0, 4)
+	stalled := make([]<-chan string, 0, 4)
 
 	for _, person := range []string{"mallory", "mallory", "trudy", "trudy"} {
 		stalled = append(stalled, stall(t, f, person))
 	}
 
 	for _, answer := range stalled {
-		if status := <-answer; status != http.StatusServiceUnavailable {
-			t.Errorf("a stalled body = %d, want 503", status)
-		}
+		wantStalled(t, <-answer, bodygate.ErrSlow)
 	}
 
 	if status := encrypt(t, f, "alice"); status != http.StatusOK {

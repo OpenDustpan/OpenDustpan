@@ -239,7 +239,7 @@ func (h *Handler) readWriteState(
 ) ([]byte, *gate.StateChange, error) {
 	limit := h.ws.MaxStateBytes()
 
-	lease.FinishBy(time.Now().Add(StateReadTimeout))
+	lease.FinishIn(StateReadTimeout)
 
 	plain, err := readCharged(io.LimitReader(r.Body, limit+1), lease)
 	if err != nil {

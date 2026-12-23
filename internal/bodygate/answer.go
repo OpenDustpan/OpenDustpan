@@ -15,6 +15,7 @@ type answer struct {
 	http.ResponseWriter
 
 	conn *http.ResponseController
+	now  func() time.Time
 	// total is the time in Write since the start.
 	total time.Duration
 	err   error
@@ -24,8 +25,8 @@ type answer struct {
 // reservation. The client must take ProgressBytes in each StallTime, and the whole
 // answer in BodyTime. A write to a client that is too slow returns an error, and the
 // connection ends. So no client keeps a reservation while it reads nothing.
-func Paced(w http.ResponseWriter) http.ResponseWriter {
-	return &answer{ResponseWriter: w, conn: http.NewResponseController(w), total: 0, err: nil}
+func (l *Lease) Paced(w http.ResponseWriter) http.ResponseWriter {
+	return &answer{ResponseWriter: w, conn: http.NewResponseController(w), now: l.body.now, total: 0, err: nil}
 }
 
 // Unwrap lets http.ResponseController find the connection.
@@ -51,7 +52,7 @@ func (a *answer) Write(p []byte) (int, error) {
 }
 
 func (a *answer) send(p []byte) (int, error) {
-	start := time.Now()
+	start := a.now()
 
 	left := min(StallTime, BodyTime-a.total)
 	if left <= 0 {
@@ -63,7 +64,7 @@ func (a *answer) send(p []byte) (int, error) {
 	}
 
 	n, err := a.ResponseWriter.Write(p)
-	a.total += time.Since(start)
+	a.total += a.now().Sub(start)
 
 	if err != nil {
 		return n, fmt.Errorf("write the answer: %w", err)
