@@ -1283,13 +1283,17 @@ func (s *RestoreService) afterApplyEntries(
 		entries = append(entries, s.restoreAuditEntry(in, object))
 	}
 
-	expired, err := expiredUpdateLeasesOf(op)
+	kept, err := swapCountsOf(op)
 	if err != nil {
 		return nil, err
 	}
 
-	if expired > 0 {
-		entries = append(entries, s.restoreAuditEntry(in, expiredUpdateLeasesAuditObject(in, expired)))
+	if kept.ExpiredUpdateLeases > 0 {
+		entries = append(entries, s.restoreAuditEntry(in, expiredUpdateLeasesAuditObject(in, kept.ExpiredUpdateLeases)))
+	}
+
+	if kept.EndedJobs > 0 {
+		entries = append(entries, s.restoreAuditEntry(in, endedJobsAuditObject(in, kept.EndedJobs)))
 	}
 
 	for _, object := range devAuditObjects(in.ID, in.BackupID, st.Report) {
@@ -1299,20 +1303,33 @@ func (s *RestoreService) afterApplyEntries(
 	return entries, nil
 }
 
-// expiredUpdateLeasesOf returns the count of the update leases that the swap
-// step of op expired. It returns zero when the step has no result.
-func expiredUpdateLeasesOf(op durable.Operation) (int64, error) {
+// swapCountsOf returns the counts of the swap step of op: the update leases
+// that it expired and the jobs that it ended. It returns zeros when the step
+// has no result.
+func swapCountsOf(op durable.Operation) (KeepAccessResult, error) {
 	rec, ok := op.Step(RestoreStepSwap)
 	if !ok || len(rec.Result) == 0 {
-		return 0, nil
+		return KeepAccessResult{ExpiredUpdateLeases: 0, EndedJobs: 0}, nil
 	}
 
 	kept, err := DecodeRestoreSwap(rec.Result)
 	if err != nil {
-		return 0, durable.Permanent(err)
+		return KeepAccessResult{ExpiredUpdateLeases: 0, EndedJobs: 0}, durable.Permanent(err)
 	}
 
-	return kept.ExpiredUpdateLeases, nil
+	return kept, nil
+}
+
+// endedJobsAuditObject returns the audit object of the count of the jobs that
+// the swap of the restore in ended.
+func endedJobsAuditObject(in restoreInput, ended int64) string {
+	noun := " jobs"
+	if ended == 1 {
+		noun = " job"
+	}
+
+	return "restore " + in.ID.String() + " ended " + strconv.FormatInt(ended, 10) + noun +
+		" of backup " + in.BackupID.String() + ": a person starts a new job to make a new plan"
 }
 
 // expiredUpdateLeasesAuditObject names the update leases that restore in
