@@ -90,7 +90,7 @@ func TestGlassHintsLoadsTakeTurns(t *testing.T) {
 				}
 				defer running.Add(-1)
 
-				<-time.After(20 * time.Millisecond)
+				<-time.NewTimer(20 * time.Millisecond).C
 				g.add([]byte("new"))
 
 				return idsOf("glass")()
@@ -197,7 +197,7 @@ func TestRunGlassHints(t *testing.T) {
 
 		people.down.Store(true)
 
-		<-time.After(GlassReload)
+		<-time.NewTimer(GlassReload).C
 		synctest.Wait()
 
 		if people.lists != 3 || s.glass.queueOf(glass) == nil {
@@ -262,7 +262,7 @@ func TestWaitingEndsAreBounded(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		s := queueService(t, "glass")
-		begin := time.Now()
+		begin := s.now()
 
 		refused := func(when, source string) {
 			if _, err := s.enterQueue(t.Context(), []byte("unknown"), source); !errors.Is(err, ErrBusy) {
@@ -289,7 +289,7 @@ func TestWaitingEndsAreBounded(t *testing.T) {
 			t.Errorf("known break-glass passkey: %v", err)
 		}
 
-		if waited := time.Since(begin); waited != 0 {
+		if waited := s.now().Sub(begin); waited != 0 {
 			t.Errorf("waited %s, want no wait", waited)
 		}
 	})

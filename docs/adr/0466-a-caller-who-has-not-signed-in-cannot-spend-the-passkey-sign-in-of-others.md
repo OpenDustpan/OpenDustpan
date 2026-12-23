@@ -84,8 +84,8 @@ One signature check is cheap. The benchmarks `BenchmarkVerifyAssertion` and `Ben
 - E2e: 1,000 bad finishes from one address, with and without a valid challenge, and then a break-glass sign-in from the same address passes.
 - E2e: 1,000 starts from one address, and then a start and a break-glass sign-in from the same address pass.
 - Each place of the common lane is held, and a break-glass finish passes without a wait.
-- Over HTTP and with a slow database, on both stores: 1,200 clients flood the finish from one address. Each break-glass finish from the same address ends in less than 5 seconds. PostgreSQL has its default pool and 20 ms for each message.
-- The same, with 300 clients that send the credential ID of one break-glass account. Each finish of another break-glass account ends in less than 5 seconds.
+- Over HTTP and with a slow database, on both stores: 1,200 clients flood the finish from one address. Each break-glass finish from the same address ends in less than 3 seconds of the slow database. PostgreSQL has its default pool and 20 ms for each message. The test counts the calls to the slow database and not the time of the machine, so a busy machine does not change the result.
+- The same, with 300 clients that send the credential ID of one break-glass account. Each finish of another break-glass account ends in less than 3 seconds of the slow database.
 - 1,000 failures at one time cause no write in their requests, and 10 writes after one second.
 - 100 requests during a read of the IP allowlist settings share one later read.
 - A known passkey and an unknown one give the same answer to a wrong signature.

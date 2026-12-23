@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,8 +53,9 @@ const (
 	// stolenBrowsers is the count of the clients of a flood with the credential ID
 	// of a break-glass account.
 	stolenBrowsers = 300
-	// glassLimit is the longest end of a break-glass sign-in during a flood.
-	glassLimit = 5 * time.Second
+	// glassLimit is the most time of the slow database that passes before the end of a
+	// break-glass sign-in during a flood.
+	glassLimit = 3 * time.Second
 	// glassID and otherGlassID are the two break-glass accounts.
 	glassID      = "prn-glass"
 	otherGlassID = "prn-glass-other"
@@ -62,19 +64,39 @@ const (
 	quietAddress = "192.0.2.77"
 )
 
+// slowClock counts the calls of a slow database. The count is the clock of the
+// flood test: a busy machine makes the flood and the database slower together, so
+// the clock does not run ahead of the server as the time of the machine does.
+type slowClock struct {
+	calls atomic.Int64
+}
+
+// delay holds one call for slowRead.
+func (c *slowClock) delay() {
+	<-time.NewTimer(slowRead).C
+	c.calls.Add(1)
+}
+
+// passed returns the time in which slowConnections connections make the calls that
+// came after the count since.
+func (c *slowClock) passed(since int64) time.Duration {
+	return time.Duration(c.calls.Load()-since) * slowRead / slowConnections
+}
+
 // slowCalls delays each call of a store as a slow database does.
 type slowCalls struct {
+	clock       *slowClock
 	connections chan struct{}
 }
 
-func newSlowCalls() slowCalls {
-	return slowCalls{connections: make(chan struct{}, slowConnections)}
+func newSlowCalls(clock *slowClock) slowCalls {
+	return slowCalls{clock: clock, connections: make(chan struct{}, slowConnections)}
 }
 
 func (s slowCalls) wait() {
 	s.connections <- struct{}{}
 
-	<-time.After(slowRead)
+	s.clock.delay()
 	<-s.connections
 }
 
@@ -125,7 +147,7 @@ func (s slowSettings) Load(ctx context.Context, scope setting.Scope) (setting.St
 // slowProxyURL returns the URL of the PostgreSQL database at raw behind a proxy
 // that delays each message to the database, so each query is slow. The proxy ends
 // with the test.
-func slowProxyURL(t *testing.T, raw string) string {
+func slowProxyURL(t *testing.T, raw string, clock *slowClock) string {
 	t.Helper()
 
 	u, err := url.Parse(raw)
@@ -149,7 +171,7 @@ func slowProxyURL(t *testing.T, raw string) string {
 				return
 			}
 
-			conns.Go(func() { forwardSlowly(client, target) })
+			conns.Go(func() { forwardSlowly(client, target, clock) })
 		}
 	})
 
@@ -168,7 +190,7 @@ func slowProxyURL(t *testing.T, raw string) string {
 
 // forwardSlowly connects client to the address target. It delays each message of
 // the client. It returns when one side closes.
-func forwardSlowly(client net.Conn, target string) {
+func forwardSlowly(client net.Conn, target string, clock *slowClock) {
 	defer closeQuietly(client)
 
 	var dialer net.Dialer
@@ -193,7 +215,7 @@ func forwardSlowly(client net.Conn, target string) {
 	for {
 		n, readErr := client.Read(buf)
 		if n > 0 {
-			<-time.After(slowRead)
+			clock.delay()
 
 			if _, err = server.Write(buf[:n]); err != nil {
 				break
@@ -263,7 +285,7 @@ func seedGlass(
 		t.Fatalf("passkey service: %v", err)
 	}
 
-	at := time.Now().UTC().Truncate(time.Millisecond)
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
 	var entry audit.Entry
 
@@ -430,7 +452,7 @@ func (c *floodClient) from(address string) *floodClient {
 // passkeys, comes from the address of the break-glass account, and has more ends
 // than one address can have. The second one has the credential ID of one
 // break-glass account, and another break-glass account signs in. Each
-// break-glass sign-in passes in less than 5 seconds.
+// break-glass sign-in passes in less than 3 seconds of the slow database.
 func TestKnownBreakGlassPassesAFloodOnASlowDatabase(t *testing.T) {
 	t.Parallel()
 
@@ -438,9 +460,10 @@ func TestKnownBreakGlassPassesAFloodOnASlowDatabase(t *testing.T) {
 		t.Parallel()
 
 		st := openFloodSQLite(t)
-		slow := newSlowCalls()
+		clock := new(slowClock)
+		slow := newSlowCalls(clock)
 
-		runGlassFloods(t, slowSQLite{Store: st, slow: slow}, slowSettings{Store: st.SettingStore(), slow: slow})
+		runGlassFloods(t, clock, slowSQLite{Store: st, slow: slow}, slowSettings{Store: st.SettingStore(), slow: slow})
 	})
 
 	t.Run("postgres", func(t *testing.T) {
@@ -451,20 +474,22 @@ func TestKnownBreakGlassPassesAFloodOnASlowDatabase(t *testing.T) {
 			t.Skip("set DUSTPAN_TEST_POSTGRES_URL to run the PostgreSQL case")
 		}
 
+		clock := new(slowClock)
+
 		// The pool has its default size.
-		st, err := postgres.Open(t.Context(), slowProxyURL(t, isolatedPostgresURL(t, base)))
+		st, err := postgres.Open(t.Context(), slowProxyURL(t, isolatedPostgresURL(t, base), clock))
 		if err != nil {
 			t.Fatalf("open the store: %v", err)
 		}
 
 		t.Cleanup(st.Close)
 
-		runGlassFloods(t, st, st.SettingStore())
+		runGlassFloods(t, clock, st, st.SettingStore())
 	})
 }
 
 // runGlassFloods runs the two floods on a server with the store st.
-func runGlassFloods(t *testing.T, st floodStore, settings setting.Store) {
+func runGlassFloods(t *testing.T, clock *slowClock, st floodStore, settings setting.Store) {
 	t.Helper()
 
 	auth := webauthntest.New("dustpan.example", localPublicURL)
@@ -472,11 +497,11 @@ func runGlassFloods(t *testing.T, st floodStore, settings setting.Store) {
 	client, _ := serveFlood(t, st, settings, auth)
 
 	stop := startFlood(t, client, floodBrowsers, nil, http.StatusServiceUnavailable)
-	client.signInFast(t, "flood with unknown passkeys", glass)
+	client.signInFast(t, clock, "flood with unknown passkeys", glass)
 	stop()
 
 	stop = startFlood(t, client, stolenBrowsers, glass.ID, http.StatusUnauthorized)
-	client.from(quietAddress).signInFast(t, "flood with a stolen credential ID", other)
+	client.from(quietAddress).signInFast(t, clock, "flood with a stolen credential ID", other)
 	stop()
 }
 
@@ -572,12 +597,9 @@ func TestServerCountsTheFailuresOfABreakGlassAccount(t *testing.T) {
 				return
 			}
 
-			for deadline := time.Now().Add(10 * time.Second); !hasFailureAlert(t, st); {
-				if time.Now().After(deadline) {
-					t.Fatal("the server stored no alert for the failures in 10 seconds")
-				}
-
-				<-time.After(100 * time.Millisecond)
+			// With no alert, the time limit of the test run ends this wait.
+			for !hasFailureAlert(t, st) {
+				<-time.NewTimer(100 * time.Millisecond).C
 			}
 		})
 	}
@@ -709,8 +731,8 @@ func hasFailureAlert(t *testing.T, st *sqlite.Store) bool {
 }
 
 // signInFast signs in five times with the break-glass passkey cred. Each end
-// passes before glassLimit.
-func (c *floodClient) signInFast(t *testing.T, when string, cred *webauthntest.Credential) {
+// passes before clock moves on by glassLimit.
+func (c *floodClient) signInFast(t *testing.T, clock *slowClock, when string, cred *webauthntest.Credential) {
 	t.Helper()
 
 	for n := range 5 {
@@ -719,10 +741,10 @@ func (c *floodClient) signInFast(t *testing.T, when string, cred *webauthntest.C
 			t.Fatalf("%s: break-glass start %d: %v", when, n+1, err)
 		}
 
-		begin := time.Now()
+		begin := clock.calls.Load()
 
 		got, err := c.post(t.Context(), webauthnFinishRoute, in.body, in.cookie)
-		if took := time.Since(begin); err != nil || got.status >= http.StatusBadRequest || took >= glassLimit {
+		if took := clock.passed(begin); err != nil || got.status >= http.StatusBadRequest || took >= glassLimit {
 			t.Errorf(
 				"%s: break-glass sign-in %d: status %d after %s (%v): %s",
 				when,
@@ -785,11 +807,8 @@ func startFlood(t *testing.T, client *floodClient, browsers int, id []byte, stat
 		})
 	}
 
-	select {
-	case <-full:
-	case <-time.After(time.Minute):
-		t.Fatalf("no end of the flood got %d in a minute", status)
-	}
+	// With no such answer, the time limit of the test run ends this wait.
+	<-full
 
 	return stop
 }

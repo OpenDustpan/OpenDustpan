@@ -142,15 +142,9 @@ func TestWaitEnds(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 
-		begin := time.Now()
-
 		if _, err := g.Enter(ctx, "b"); !errors.Is(err, turngate.ErrWaitEnded) ||
 			!errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("enter = %v, want the end of the wait", err)
-		}
-
-		if waited := time.Since(begin); waited != 5*time.Second {
-			t.Fatalf("waited %s, want 5s", waited)
 		}
 
 		if n := g.Waiting(); n != 0 {

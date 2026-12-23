@@ -71,7 +71,7 @@ func endFrom(ctx context.Context, s *Service, id string) error {
 		start signinchallenge.Claims
 	)
 
-	at := time.Now()
+	at := s.now()
 	actor.Entry.SourceIP = guardAddress
 	start.CreatedAt, start.ExpiresAt, start.Kind = at, mfa.ChallengeExpiry(at), string(mfa.CeremonySignIn)
 
@@ -165,12 +165,12 @@ func TestWaitEndsWithTheClient(t *testing.T) {
 
 				synctest.Wait()
 
-				begin := time.Now()
+				begin := s.now()
 
 				cancel()
 
-				if err = <-done; !errors.Is(err, ErrBusy) || time.Since(begin) != 0 {
-					t.Errorf("err = %v after %s, want ErrBusy at once", err, time.Since(begin))
+				if err = <-done; !errors.Is(err, ErrBusy) || s.now().Sub(begin) != 0 {
+					t.Errorf("err = %v after %s, want ErrBusy at once", err, s.now().Sub(begin))
 				}
 
 				hold(t, s, WaitingPerAddress, func(int) string { return guardAddress })
@@ -199,11 +199,11 @@ func TestLoadOfGlassHintsEnds(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		s := guardService(t, stuckPeople{onePerson: onePerson{}})
-		begin := time.Now()
+		begin := s.now()
 
 		if err := s.loadGlassHints(t.Context()); !errors.Is(err, context.DeadlineExceeded) ||
-			time.Since(begin) != glassLoadTimeout {
-			t.Errorf("load = %v after %s, want a deadline after %s", err, time.Since(begin), glassLoadTimeout)
+			s.now().Sub(begin) != glassLoadTimeout {
+			t.Errorf("load = %v after %s, want a deadline after %s", err, s.now().Sub(begin), glassLoadTimeout)
 		}
 	})
 }

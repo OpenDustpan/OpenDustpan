@@ -103,7 +103,7 @@ func TestTakeSlowsAndNeverRefuses(t *testing.T) {
 			done   sync.WaitGroup
 		)
 
-		begin := time.Now()
+		early, late := time.AfterFunc(time.Second-1, func() {}), time.AfterFunc(time.Second+1, func() {})
 
 		for range 1000 {
 			done.Go(func() {
@@ -117,8 +117,9 @@ func TestTakeSlowsAndNeverRefuses(t *testing.T) {
 			t.Fatalf("%d requests were slowed, want 997", n)
 		}
 
-		if waited := time.Since(begin); waited != time.Second {
-			t.Fatalf("the requests took %s, want 1s", waited)
+		// Stop reports false for a timer that fired.
+		if early.Stop() || !late.Stop() {
+			t.Fatal("the slowed requests did not wait 1s")
 		}
 	})
 }

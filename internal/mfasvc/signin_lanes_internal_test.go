@@ -91,7 +91,25 @@ func TestFinishSignInWaitEnds(t *testing.T) {
 	}
 
 	synctest.Test(t, func(t *testing.T) {
-		at := time.Now()
+		// The service has no store: a read panics and fails the test.
+		s := &Service{
+			store:       nil,
+			used:        nil,
+			rp:          rp,
+			audit:       nil,
+			now:         time.Now,
+			log:         nil,
+			authz:       nil,
+			reach:       nil,
+			freshWindow: nil,
+			watch:       nil,
+			principals:  nil,
+			lanes:       NewLanes(1),
+			glass:       newGlassHints(),
+			failures:    newGlassFailures(),
+			decoy:       nil,
+		}
+		at := s.now()
 		start := signinchallenge.Claims{
 			CreatedAt: at, ExpiresAt: mfa.ChallengeExpiry(at), Kind: string(mfa.CeremonySignIn),
 			Challenge: [signinchallenge.Size]byte{1},
@@ -111,34 +129,16 @@ func TestFinishSignInWaitEnds(t *testing.T) {
 		entry.SourceIP = "192.0.2.1"
 		actor.Entry = entry
 
-		// The service has no store: a read panics and fails the test.
-		s := &Service{
-			store:       nil,
-			used:        nil,
-			rp:          rp,
-			audit:       nil,
-			now:         time.Now,
-			log:         nil,
-			authz:       nil,
-			reach:       nil,
-			freshWindow: nil,
-			watch:       nil,
-			principals:  nil,
-			lanes:       NewLanes(1),
-			glass:       newGlassHints(),
-			failures:    newGlassFailures(),
-			decoy:       nil,
-		}
 		fill(t, s.lanes.lookups, entry.SourceIP, LookupsPerAddress)
 
-		begin := time.Now()
+		begin := s.now()
 
 		_, err = s.FinishSignIn(t.Context(), actor, &SignInEnd{Start: start, Response: response, Spend: nil})
 		if !errors.Is(err, ErrBusy) {
 			t.Fatalf("err = %v, want ErrBusy", err)
 		}
 
-		if waited := time.Since(begin); waited != LaneWait {
+		if waited := s.now().Sub(begin); waited != LaneWait {
 			t.Fatalf("waited %s, want %s", waited, LaneWait)
 		}
 	})
@@ -196,7 +196,7 @@ func (r *slowRP) VerifyAssertion(_ mfa.Ceremony, _ mfa.Person, key mfa.Passkey, 
 	r.order = append(r.order, string(key.CredentialID))
 	r.mu.Unlock()
 
-	<-time.After(time.Second)
+	<-time.NewTimer(time.Second).C
 
 	return none, mfa.ErrVerification
 }
@@ -224,7 +224,7 @@ func TestAddressesTakeTurnsForTheChecks(t *testing.T) {
 			glass:       newGlassHints(), failures: newGlassFailures(),
 			decoy: nil,
 		}
-		at := time.Now()
+		at := s.now()
 
 		var (
 			none [signinchallenge.Size]byte

@@ -26,7 +26,7 @@ type numberedRead struct {
 func (n *numberedRead) read(context.Context) (allowRead, error) {
 	number := n.reads.Add(1)
 
-	<-time.After(time.Second)
+	<-time.NewTimer(time.Second).C
 
 	return allowRead{list: strconv.Itoa(int(number)), enabled: true}, nil
 }
@@ -61,7 +61,7 @@ func TestSharedAllowRead(t *testing.T) {
 			t.Fatalf("reads at the same time = %d, want 1", n)
 		}
 
-		<-time.After(1500 * time.Millisecond)
+		<-time.NewTimer(1500 * time.Millisecond).C
 
 		// The second read runs now, so this request gets the third one.
 		ask("3")
@@ -175,15 +175,16 @@ func TestSharedAllowReadTimeout(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		begin := time.Now()
+		early, late := time.AfterFunc(allowReadTimeout-1, func() {}), time.AfterFunc(allowReadTimeout+1, func() {})
 
 		_, err := newSharedAllowRead().do(t.Context(), func(ctx context.Context) (allowRead, error) {
 			<-ctx.Done()
 
 			return allowRead{list: "", enabled: false}, ctx.Err()
 		})
-		if took := time.Since(begin); !errors.Is(err, namespace.ErrUnavailable) || took != allowReadTimeout {
-			t.Errorf("err = %v after %s, want an outage after %s", err, took, allowReadTimeout)
+		// Stop reports false for a timer that fired.
+		if !errors.Is(err, namespace.ErrUnavailable) || early.Stop() || !late.Stop() {
+			t.Errorf("err = %v, want an outage after %s", err, allowReadTimeout)
 		}
 	})
 }

@@ -69,12 +69,14 @@ func (f *fixture) glassKey(t *testing.T) *webauthntest.Credential {
 
 	const ana = "prn-ana"
 
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
 	p := principal.Principal{
-		CreatedAt: time.Now(), UpdatedAt: time.Now(), DisabledAt: time.Time{}, ID: ana, Subject: "break-glass:ana",
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: ana, Subject: "break-glass:ana",
 		DisplayName: ana, Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "", GroupCount: 0,
 		BreakGlass: true,
 	}
-	if err := f.store.CreatePrincipal(t.Context(), p, base(time.Now(), principal.Ref(ana))); err != nil {
+	if err := f.store.CreatePrincipal(t.Context(), p, base(at, principal.Ref(ana))); err != nil {
 		t.Fatalf("create %s: %v", ana, err)
 	}
 

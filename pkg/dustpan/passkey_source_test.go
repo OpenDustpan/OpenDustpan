@@ -31,7 +31,7 @@ func newWebauthnSourceServer(t *testing.T) (http.Handler, *sqlite.Store) {
 	t.Helper()
 
 	st, blobs, authn := requireServerPorts(t)
-	at := time.Now().UTC()
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	opts := append(fullServerOptions(t, st, blobs, authn),
 		dustpan.WithPublicURL(localPublicURL),
 		dustpan.WithTrustedProxies(netip.MustParsePrefix("10.0.0.0/8")),
@@ -155,14 +155,15 @@ func TestWebauthnStartsUseTheResolvedSourceAddress(t *testing.T) {
 
 	h, st := newWebauthnSourceServer(t)
 
-	start := func(what, remote, forwarded string) time.Duration {
-		began := time.Now()
+	// start reports whether the answer took 1 second at least.
+	start := func(what, remote, forwarded string) bool {
+		second := time.AfterFunc(time.Second, func() {})
 
 		if rec := webauthnPost(t, h, webauthnBeginRoute, remote, forwarded); rec.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d, want 200: %s", what, rec.Code, rec.Body)
 		}
 
-		return time.Since(began)
+		return !second.Stop()
 	}
 
 	for i := range 30 {
@@ -174,8 +175,8 @@ func TestWebauthnStartsUseTheResolvedSourceAddress(t *testing.T) {
 	}
 
 	for range 2 {
-		if took := start("start over the budget", addressUnderAttack, "203.0.113.200"); took < time.Second {
-			t.Errorf("a start over the budget took %v, want 1 second at least", took)
+		if !start("start over the budget", addressUnderAttack, "203.0.113.200") {
+			t.Error("a start over the budget took less than 1 second")
 		}
 	}
 
