@@ -16,8 +16,9 @@ import (
 )
 
 // PhaseVersion is the version of the durable kinds of the phases that the
-// service dispatches.
-const PhaseVersion = 1
+// service dispatches, and the version of the assignment of a runner. A field of
+// the assignment that an old launcher must not ignore raises it.
+const PhaseVersion = 2
 
 // MaxIdempotencyKey is the longest idempotency key of a start, in bytes.
 const MaxIdempotencyKey = 255

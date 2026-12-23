@@ -221,6 +221,7 @@ func exchangeAssignment(server string) protocol.SessionResponse {
 			ServerURL:      server,
 			Source:         nil,
 			Steps:          []protocol.Step{step("prepare"), step("apply")},
+			TimeLimit:      0,
 			Plan:           nil,
 			GitCredentials: "none",
 			GitHelper:      "",

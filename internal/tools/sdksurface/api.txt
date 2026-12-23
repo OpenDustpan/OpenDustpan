@@ -1139,6 +1139,7 @@ const pkg/job.MaxLogChunk untyped int = 1048576
 const pkg/job.MaxLogChunks untyped int = 65536
 const pkg/job.MaxOpenPerNamespace untyped int = 1000
 const pkg/job.MaxOpenPerUnit untyped int = 16
+const pkg/job.MaxPhaseTimeout time.Duration = 86400000000000
 const pkg/job.MaxPlanPart untyped int = 268435456
 const pkg/job.MaxRedactLogBytes untyped int = 67108864
 const pkg/job.MaxRefusals untyped int = 3
@@ -1150,6 +1151,7 @@ const pkg/job.MaxSubstitutions untyped int = 100
 const pkg/job.MaxSweptKeys untyped int = 1000
 const pkg/job.MaxTriggerIDBytes untyped int = 64
 const pkg/job.MaxTriggerSaverBytes untyped int = 255
+const pkg/job.MinPhaseTimeout time.Duration = 60000000000
 const pkg/job.OperationApply pkg/job.Operation = "apply"
 const pkg/job.OperationDestroy pkg/job.Operation = "destroy"
 const pkg/job.OperationPlan pkg/job.Operation = "plan"
@@ -1159,7 +1161,7 @@ const pkg/job.OutputPlanDisplay pkg/job.OutputKind = "plan-display"
 const pkg/job.PhaseApply pkg/job.PhaseKind = "apply"
 const pkg/job.PhaseDeliver pkg/job.PhaseKind = "deliver"
 const pkg/job.PhasePlan pkg/job.PhaseKind = "plan"
-const pkg/job.PhaseVersion untyped int = 1
+const pkg/job.PhaseVersion untyped int = 2
 const pkg/job.PlanIDPrefix untyped string = "pln-"
 const pkg/job.PurposeDriftCheck pkg/job.Purpose = "drift-check"
 const pkg/job.PurposeNone pkg/job.Purpose = ""
@@ -1182,7 +1184,9 @@ const pkg/job.RoleHook pkg/job.StepRole = "hook"
 const pkg/job.RoleTool pkg/job.StepRole = "tool"
 const pkg/job.SourceAPI pkg/job.SourceKind = "api"
 const pkg/job.SourceAgent pkg/job.SourceKind = "agent"
+const pkg/job.SourceDefault pkg/job.ExecutionSource = "default"
 const pkg/job.SourceForge pkg/job.SourceKind = "forge"
+const pkg/job.SourceProfile pkg/job.ExecutionSource = "profile"
 const pkg/job.SourceSchedule pkg/job.SourceKind = "schedule"
 const pkg/job.SourceSelfService pkg/job.SourceKind = "self-service"
 const pkg/job.SourceTrigger pkg/job.SourceKind = "trigger"
@@ -2018,7 +2022,7 @@ const pkg/reviewrequest.ReasonClosureReachesOtherPlan untyped string = "closure-
 const pkg/reviewrequest.ReasonClosureUnproven untyped string = "closure-unproven"
 const pkg/runner.ActionNamespaceReadRunners pkg/identity.Action = "namespace:read-runners"
 const pkg/runner.ActionRunnerJoin pkg/identity.Action = "runner:join"
-const pkg/runner.AssignmentVersion untyped int = 1
+const pkg/runner.AssignmentVersion untyped int = 2
 const pkg/runner.CapSetgid pkg/runner.Capability = 6
 const pkg/runner.CapSetuid pkg/runner.Capability = 7
 const pkg/runner.DefaultConcurrency untyped int = 1
@@ -2946,6 +2950,10 @@ func (*pkg/job.DurableRecorder).EndStepChecked(ctx context.Context, c pkg/job.Ph
 func (*pkg/job.DurableRecorder).PutPlan(ctx context.Context, c pkg/job.PhaseClaim, parts []pkg/job.PlanUpload) (pkg/job.PlanRef, error)
 func (*pkg/job.DurableRecorder).PutPlanPart(ctx context.Context, c pkg/job.PhaseClaim, kind pkg/job.OutputKind, body io.Reader, sum string) error
 func (*pkg/job.DurableRecorder).Retention() pkg/history.RetentionSettings
+func (*pkg/job.Execution).StepsOrigin() pkg/job.Origin
+func (*pkg/job.Execution).Timeout(phase pkg/job.PhaseKind) time.Duration
+func (*pkg/job.Execution).Timeouts() map[pkg/job.PhaseKind]time.Duration
+func (*pkg/job.Execution).TimeoutsOrigin() pkg/job.Origin
 func (*pkg/job.FrozenError).Error() string
 func (*pkg/job.FrozenError).Unwrap() error
 func (*pkg/job.GateError).Error() string
@@ -2964,8 +2972,10 @@ func (*pkg/job.SourceFilterError).Error() string
 func (*pkg/job.SourceFilterError).Text() string
 func (*pkg/job.SourceFilterError).Unwrap() []error
 func (*pkg/job.Spec).Changes() bool
+func (*pkg/job.Spec).Execution() pkg/job.Execution
 func (*pkg/job.Spec).MissingLabels(runners []map[string]string) map[string]string
 func (*pkg/job.Spec).RequiredLabels() map[string]string
+func (*pkg/job.Spec).WithExecution(e pkg/job.Execution) pkg/job.Spec
 func (*pkg/job.Spec).WithRequiredLabels(labels map[string]string) (pkg/job.Spec, error)
 func (*pkg/job.StartRefusalError).Error() string
 func (*pkg/job.StartRefusalError).Unwrap() error
@@ -4874,6 +4884,7 @@ func pkg/job.ConfirmChunkRecord(j *pkg/job.Job, k pkg/job.StepKey, version strin
 func pkg/job.ConfirmationGate(bindPlan bool) pkg/job.Gate
 func pkg/job.CreateLogRecord(j *pkg/job.Job, k pkg/job.StepKey, newLog *pkg/job.LogRef)
 func pkg/job.CursorAfter(f *pkg/job.Freeze) pkg/job.FreezeCursor
+func pkg/job.DefaultOrigin() pkg/job.Origin
 func pkg/job.DefaultPhases(k pkg/job.ExecutorKind, op pkg/job.Operation) ([]pkg/job.PhaseKind, error)
 func pkg/job.DefaultedValues(req *pkg/job.StartRequest, spec *pkg/job.Spec) []string
 func pkg/job.EndStepRecord(j *pkg/job.Job, k pkg/job.StepKey, end pkg/job.StepEndRecord, now time.Time) (bool, error)
@@ -4895,6 +4906,7 @@ func pkg/job.NewArtifactReader(store pkg/job.RecordStore, blobs *pkg/job.Artifac
 func pkg/job.NewArtifactStore(c pkg/job.ArtifactStoreConfig) (*pkg/job.ArtifactStores, error)
 func pkg/job.NewArtifactSweeper(cfg pkg/job.ArtifactSweeperConfig) (*pkg/job.ArtifactSweeper, error)
 func pkg/job.NewClaimer(jobs pkg/job.Store, operations pkg/durable.Store, namespaces pkg/job.NamespaceReader, gates pkg/job.GateGuard, opts ...pkg/job.ClaimerOption) *pkg/job.DurableClaimer
+func pkg/job.NewExecution(stepsOrigin pkg/job.Origin, timeouts map[pkg/job.PhaseKind]time.Duration, timeoutsOrigin pkg/job.Origin) (pkg/job.Execution, error)
 func pkg/job.NewFreezeGate(ctx context.Context, freezes pkg/job.FreezeStore, ns pkg/namespace.Name, at time.Time) (*pkg/job.freezeGate, error)
 func pkg/job.NewFreshGuard(p pkg/freshstep.Policy) (pkg/freshstep.Guard, error)
 func pkg/job.NewReconciler(cfg pkg/job.ReconcilerConfig) (*pkg/job.Reconciler, error)
@@ -4912,6 +4924,7 @@ func pkg/job.PlanIDOf(c pkg/job.PhaseClaim) string
 func pkg/job.PlanItem(unit pkg/history.Unit, plan string) pkg/history.ItemRef
 func pkg/job.PlanPartKey(id pkg/job.ID, plan string, k pkg/job.OutputKind) (pkg/blob.Key, error)
 func pkg/job.PolicyGates(kinds []pkg/job.PhaseKind, d pkg/job.Decision) [][]pkg/job.Gate
+func pkg/job.ProfileOrigin(profileID string, revision int, digest string) pkg/job.Origin
 func pkg/job.QueuedDefaults(j *pkg/job.Job, defaults []pkg/job.Gate) ([]pkg/job.Gate, bool, error)
 func pkg/job.RequestRequirements(req *pkg/job.StartRequest, unit pkg/identity.Object) []pkg/job.Requirement
 func pkg/job.RunnerKind(pool string) pkg/durable.Kind
@@ -5408,7 +5421,7 @@ func pkg/runner.JoinChallenge(serverURL string, pool string, name string, joinTo
 func pkg/runner.JoinEvent(j *pkg/runner.Joined) pkg/runner.Event
 func pkg/runner.JoinTTL(d time.Duration) (time.Duration, error)
 func pkg/runner.KubernetesJobName(op string, n int64) string
-func pkg/runner.LimitsFor(steps []pkg/job.Step) pkg/runner.Limits
+func pkg/runner.LimitsFor(steps []pkg/job.Step, limit time.Duration) pkg/runner.Limits
 func pkg/runner.NewExecutor(pools pkg/runner.PoolReader) (*pkg/runner.Executor, error)
 func pkg/runner.NewFieldError(field pkg/runner.fieldText, rule pkg/runner.fieldText) *pkg/runner.FieldError
 func pkg/runner.NewFieldRangeError(field pkg/runner.fieldText, unit pkg/runner.fieldText, lo int64, hi int64) *pkg/runner.FieldError
@@ -6716,6 +6729,8 @@ type pkg/job.DurableRecorder struct{}
 type pkg/job.EndKind string
 type pkg/job.EnforcedGate struct{Scope string; ID string; Point string}
 type pkg/job.Event string
+type pkg/job.Execution struct{}
+type pkg/job.ExecutionSource string
 type pkg/job.Executor interface{Abandon(ctx context.Context, j *pkg/job.Job) error; Kind() pkg/job.ExecutorKind; Phases(ctx context.Context, spec pkg/job.Spec) ([]pkg/job.PhaseKind, error)}
 type pkg/job.ExecutorKind string
 type pkg/job.FenceSource interface{Fence(ctx context.Context, ns pkg/namespace.Name) (pkg/namespace.Fence, error)}
@@ -6756,6 +6771,7 @@ type pkg/job.NewPlan struct{Plan pkg/job.PlanRef; Ref pkg/secret.ItemRef; NewKey
 type pkg/job.NoopClaimObserver struct{}
 type pkg/job.Operation string
 type pkg/job.OperationEnd struct{Claim pkg/durable.Claim; Kind pkg/job.EndKind; Failure pkg/durable.Failure; Refusal bool}
+type pkg/job.Origin struct{Source pkg/job.ExecutionSource; ProfileID string; Revision int; Digest string}
 type pkg/job.Orphan struct{Job pkg/job.Job; Missing bool}
 type pkg/job.Outcome struct{Succeeded bool; Message string}
 type pkg/job.Output struct{Kind pkg/job.OutputKind; Path string}
@@ -7543,7 +7559,7 @@ type pkg/runner/client.Handler func(ctx context.Context, work pkg/runner/protoco
 type pkg/runner/client.KeyStore interface{Promote(ctx context.Context, key crypto/ed25519.PrivateKey) error; SaveNext(ctx context.Context, next crypto/ed25519.PrivateKey) error}
 type pkg/runner/client.Loop struct{}
 type pkg/runner/client.Transport interface{Do(ctx context.Context, req *pkg/launcher/session.Request) (*pkg/runner/client.Answer, error)}
-type pkg/runner/protocol.Assignment struct{Namespace string "json:\"namespace\""; Unit string "json:\"unit,omitempty\""; Tool string "json:\"tool,omitempty\""; Job string "json:\"job,omitempty\""; Phase string "json:\"phase,omitempty\""; Sweep string "json:\"sweep,omitempty\""; ServerURL string "json:\"serverURL\""; Source *pkg/runner/protocol.Source "json:\"source,omitempty\""; Steps []pkg/runner/protocol.Step "json:\"steps\""; Plan *pkg/runner/protocol.Plan "json:\"plan,omitempty\""; GitCredentials string "json:\"gitCredentials\""; GitHelper string "json:\"gitHelper,omitempty\""; Profile string "json:\"profile,omitempty\""}
+type pkg/runner/protocol.Assignment struct{Namespace string "json:\"namespace\""; Unit string "json:\"unit,omitempty\""; Tool string "json:\"tool,omitempty\""; Job string "json:\"job,omitempty\""; Phase string "json:\"phase,omitempty\""; Sweep string "json:\"sweep,omitempty\""; ServerURL string "json:\"serverURL\""; Source *pkg/runner/protocol.Source "json:\"source,omitempty\""; Steps []pkg/runner/protocol.Step "json:\"steps\""; TimeLimit pkg/runner/protocol.Duration "json:\"timeLimit,omitempty\""; Plan *pkg/runner/protocol.Plan "json:\"plan,omitempty\""; GitCredentials string "json:\"gitCredentials\""; GitHelper string "json:\"gitHelper,omitempty\""; Profile string "json:\"profile,omitempty\""}
 type pkg/runner/protocol.CleanupMode string
 type pkg/runner/protocol.CredentialFile struct{Name string "json:\"name\""; Content []byte "json:\"content\""; PathVariable string "json:\"pathVariable,omitempty\""}
 type pkg/runner/protocol.CredentialsRequest struct{Step string "json:\"step\""}

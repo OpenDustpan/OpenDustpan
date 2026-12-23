@@ -34,7 +34,7 @@ func guardClock() time.Time {
 func assignmentOf(jobID, phase string) protocol.Assignment {
 	return protocol.Assignment{
 		Namespace: "acme", Unit: "", Tool: "opentofu", Job: jobID, Phase: phase, Sweep: "",
-		ServerURL: "https://dustpan.example.com", Source: nil, Steps: nil, Plan: nil,
+		ServerURL: "https://dustpan.example.com", Source: nil, Steps: nil, TimeLimit: 0, Plan: nil,
 		GitCredentials: "", GitHelper: "", Profile: "",
 	}
 }
@@ -347,6 +347,7 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		canceled:        false,
 		logStateStopped: false,
 		signalErr:       nil,
+		phaseEnd:        time.Time{},
 		events:          make(chan struct{}, 1),
 		checkout:        filepath.Join(workDir, "checkout"),
 		home:            filepath.Join(workDir, "home"),

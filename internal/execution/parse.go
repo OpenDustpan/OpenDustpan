@@ -471,7 +471,7 @@ func timeoutsOf(n *yaml.Node) (map[job.PhaseKind]time.Duration, error) {
 			return errUnknownField
 		}
 
-		d, err := durationOf(value, MinPhaseTimeout, MaxPhaseTimeout)
+		d, err := durationOf(value, job.MinPhaseTimeout, job.MaxPhaseTimeout)
 		if err != nil {
 			return err
 		}

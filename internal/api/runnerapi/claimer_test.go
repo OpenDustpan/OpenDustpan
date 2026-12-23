@@ -3,6 +3,7 @@ package runnerapi_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -131,6 +132,7 @@ func dispatchJob(t *testing.T, e *env, id job.ID, pool string, unit identity.Obj
 		StartedByID:    "",
 	}
 
+	j.Spec = j.Spec.WithExecution(planLimit(t))
 	start := &durable.StartRequest{Key: job.PhaseKey(j.ID, 0), Kind: job.RunnerKind(pool), Version: 1, Input: nil}
 
 	stored, created, err := e.store.jobs.Create(t.Context(), j, start, e.fence, nil)
@@ -139,6 +141,32 @@ func dispatchJob(t *testing.T, e *env, id job.ID, pool string, unit identity.Obj
 	}
 
 	return stored
+}
+
+// planTimeLimit is the time limit of the plan phase of each job of dispatchJob and of
+// each job of the session tests.
+const planTimeLimit = 10 * time.Minute
+
+// planExecution returns evidence with planTimeLimit, as a profile gives it.
+func planExecution() (job.Execution, error) {
+	e, err := job.NewExecution(job.DefaultOrigin(), map[job.PhaseKind]time.Duration{job.PhasePlan: planTimeLimit},
+		job.ProfileOrigin("prf-default", 1, "sha256:"+strings.Repeat("0a", 32)))
+	if err != nil {
+		return e, fmt.Errorf("evidence of the test: %w", err)
+	}
+
+	return e, nil
+}
+
+func planLimit(t *testing.T) job.Execution {
+	t.Helper()
+
+	e, err := planExecution()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return e
 }
 
 // TestPollGetsThePhaseOfAJob proves that a runner poll finds the phase of a
@@ -178,6 +206,10 @@ func pollGetsPhase(t *testing.T, open func(t *testing.T) stores) {
 	if work == nil || work.Job != string(j.ID) || work.Phase != 0 || work.Token != 1 ||
 		work.Operation != j.Phases[0].Operation {
 		t.Fatalf("poll = %+v, want phase 0 of job %s with token 1 on operation %s", work, j.ID, j.Phases[0].Operation)
+	}
+
+	if want := runner.LimitsFor(j.Spec.Steps, planTimeLimit).Deadline; work.Deadline.Std() != want {
+		t.Errorf("deadline = %v, want %v from the time limit of the plan phase", work.Deadline.Std(), want)
 	}
 
 	checkRunning(t, e, j.ID, r.id)

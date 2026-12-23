@@ -992,6 +992,55 @@ func TestTheLauncherStopsAStep(t *testing.T) {
 	}
 }
 
+// TestThePhaseLimitStopsTheStep checks that the time limit of the phase stops the running
+// step with SIGINT, also when the step has a longer timeout, and that no other step starts.
+func TestThePhaseLimitStopsTheStep(t *testing.T) {
+	t.Parallel()
+
+	slow := step("slow", "sleep", "30")
+	slow.Timeout = protocol.FromStd(time.Minute)
+	slow.AllowFailure = true
+
+	f := newFake(step("first", "true"), slow, step("last", "true"))
+	f.assignment.TimeLimit = protocol.FromStd(time.Second)
+
+	started := time.Now()
+	wantExit(t, config(t, f), launcher.ExitOK)
+	wantStopped(t, f, "step slow: the phase did not end in its time limit of 1s", time.Since(started))
+
+	if slices.Contains(f.begun, "last") {
+		t.Fatalf("begun = %v, want no step after the limit", f.begun)
+	}
+}
+
+// TestNoStepStartsAfterThePhaseLimit checks that a step whose turn comes after the limit
+// does not start its command. The first step ends in time, and the server is slow to take
+// its log.
+func TestNoStepStartsAfterThePhaseLimit(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(step("first", "printf", "x"), step("late", "true"))
+	f.assignment.TimeLimit = protocol.FromStd(time.Second)
+	f.logAnswer = func(name string, _ int) *session.Response {
+		if name == "first" {
+			<-time.After(1100 * time.Millisecond)
+		}
+
+		return nil
+	}
+
+	wantExit(t, config(t, f), launcher.ExitOK)
+
+	if f.finish == nil || f.finish.Succeeded ||
+		f.finish.Message != "step late: the phase did not end in its time limit of 1s" {
+		t.Fatalf("finish = %+v, want the time limit of the phase", f.finish)
+	}
+
+	if end := f.ends["late"]; end.ExitCode != -1 {
+		t.Fatalf("end = %+v, want the exit code of a step that did not start", end)
+	}
+}
+
 // wantStopped checks that the launcher stopped the step with SIGINT, with the
 // message, and in less than 10 seconds.
 func wantStopped(t *testing.T, f *fakeServer, message string, ran time.Duration) {

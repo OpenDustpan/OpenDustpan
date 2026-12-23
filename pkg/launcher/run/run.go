@@ -153,6 +153,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		canceled:        false,
 		logStateStopped: false,
 		signalErr:       nil,
+		phaseEnd:        time.Time{},
 		events:          make(chan struct{}, 1),
 		checkout:        "",
 		home:            "",
@@ -369,6 +370,9 @@ type phaseRun struct {
 	// signalErr is the first signal of the running step that failed for a
 	// reason other than an empty group.
 	signalErr error
+	// phaseEnd is the time at which the time limit of the phase ends, or the
+	// zero time for no limit. runSteps sets it before the first step.
+	phaseEnd time.Time
 	// events gets a value when one of those changes.
 	events   chan struct{}
 	checkout string
@@ -791,8 +795,23 @@ func (r *phaseRun) isLogStateStopped() bool {
 
 // runSteps runs each step in order and returns the outcome of the phase.
 func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
+	limit := r.sess.Assignment.TimeLimit.Std()
+	if limit > 0 {
+		r.phaseEnd = time.Now().Add(limit)
+	}
+
 	for i := range r.sess.Assignment.Steps {
 		step := &r.sess.Assignment.Steps[i]
+
+		// A step that starts after the limit would get SIGINT at once, and a
+		// tool that changes resources must not start only to be stopped.
+		if limit > 0 && !time.Now().Before(r.phaseEnd) {
+			r.refuseUnstarted(ctx, step, phaseLimitReason(limit))
+
+			return protocol.Finish{
+				Succeeded: false, Message: fmt.Sprintf("step %s: %s", step.Name, phaseLimitReason(limit)),
+			}
+		}
 
 		if err := r.beginStepDir(i); err != nil {
 			return r.sandboxFinish(ctx, step.Name, err)
@@ -821,6 +840,12 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 	}
 
 	return protocol.Finish{Succeeded: true, Message: ""}
+}
+
+// phaseLimitReason is the reason of a step that the time limit of its phase stopped, or
+// that did not start because of it.
+func phaseLimitReason(limit time.Duration) string {
+	return fmt.Sprintf("the phase did not end in its time limit of %v", limit)
 }
 
 // sandboxFinish fails the phase for a failure of the sandbox of a step: the

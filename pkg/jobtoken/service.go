@@ -75,7 +75,7 @@ func (s *Service) Issue(ctx context.Context, req *IssueRequest) (Secret, error) 
 		return Secret{}, fmt.Errorf("%w: the expiry is not after the issue time", ErrInvalid)
 	}
 
-	if req.ExpiresAt.After(now.Add(runner.LimitsFor(req.Job.Spec.Steps).Deadline)) {
+	if req.ExpiresAt.After(now.Add(runner.LimitsFor(req.Job.Spec.Steps, 0).Deadline)) {
 		return Secret{}, fmt.Errorf("%w: the expiry is above the deadline of the phase", ErrInvalid)
 	}
 

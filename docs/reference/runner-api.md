@@ -407,8 +407,9 @@ SHA-256 of the handoff token in hex, and the new key signs the proof. A second
 exchange with one token gets `token-used`. The exchange of a claim that is not
 live, or that the launcher asks for more than 30 minutes after the claim, gets
 `claim-lost`. The assignment holds the steps of the phase, the unit, the tool
-and the git credential mode of the pool. It holds no secret. It has no source
-yet. The assignment of an apply phase right after a plan phase has `plan`: the
+and the git credential mode of the pool. It has `timeLimit`, in milliseconds,
+when the phase has a time limit: the launcher stops the running step at the
+limit and starts no other step. It holds no secret. It has no source yet. The assignment of an apply phase right after a plan phase has `plan`: the
 ID of the plan that this plan phase stored, and the `kind`, `size` and `sha256`
 of each part. The plan comes from the job of the claim, never from the request.
 The assignment of a plan phase, and of an apply phase with no plan phase right

@@ -347,6 +347,10 @@ type Spec struct {
 	// of a runner job. WithRequiredLabels checks and sets them, and
 	// RequiredLabels reads them.
 	requiredLabels map[string]string
+	// execution is the evidence of the steps and the time limits.
+	// WithExecution sets it, and Execution reads it. It is fixed with the rest
+	// of the spec.
+	execution Execution
 }
 
 // The names that Spec.Defaulted holds.

@@ -4003,6 +4003,31 @@
         ],
         "type": "object"
       },
+      "ExecutionResponse": {
+        "properties": {
+          "stepsOrigin": {
+            "$ref": "#/components/schemas/OriginResponse"
+          },
+          "timeouts": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "timeoutsOrigin": {
+            "$ref": "#/components/schemas/OriginResponse"
+          }
+        },
+        "required": [
+          "stepsOrigin",
+          "timeouts",
+          "timeoutsOrigin"
+        ],
+        "type": "object"
+      },
       "FilterObjectBody": {
         "properties": {
           "id": {
@@ -4858,6 +4883,9 @@
           },
           "delivery": {
             "$ref": "#/components/schemas/JobDelivery"
+          },
+          "execution": {
+            "$ref": "#/components/schemas/ExecutionResponse"
           },
           "executor": {
             "type": "string"
@@ -7361,6 +7389,27 @@
         "required": [
           "expiresAt",
           "sessionId"
+        ],
+        "type": "object"
+      },
+      "OriginResponse": {
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "profileId": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
         ],
         "type": "object"
       },

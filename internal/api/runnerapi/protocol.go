@@ -576,7 +576,15 @@ func (h *Handler) claimPhase(
 		return none, false, nil
 	}
 
-	limits := runner.LimitsFor(a.Job.Spec.Steps)
+	// A claim of a phase that the job does not have gets no time limit here. The
+	// session of the launcher refuses it.
+	var timeLimit time.Duration
+	if claim.Phase >= 0 && claim.Phase < len(a.Job.Phases) {
+		execution := a.Job.Spec.Execution()
+		timeLimit = execution.Timeout(a.Job.Phases[claim.Phase].Kind)
+	}
+
+	limits := runner.LimitsFor(a.Job.Spec.Steps, timeLimit)
 
 	if err = h.handoffs.RecordClaim(ctx, claim.Claim, string(claim.Job), claim.Phase); err != nil {
 		// Nothing else knows the claim, so release it now. Its lease would

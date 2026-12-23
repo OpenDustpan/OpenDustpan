@@ -866,6 +866,7 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 				ServerURL:      h.serverURL,
 				Source:         nil,
 				Steps:          nil,
+				TimeLimit:      0,
 				Plan:           nil,
 				GitCredentials: gitModeOf(sp.pool.GitCredentials),
 				GitHelper:      sp.pool.GitCredentials.Helper,
@@ -885,6 +886,7 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 
 	kind := j.Phases[sp.claim.Phase].Kind
 	unit := j.Spec.Unit
+	execution := j.Spec.Execution()
 
 	if kind == job.PhaseApply {
 		if claimErr := h.applyClaimAudited(r, &j, sp.claim.Phase, sess.Runner); claimErr != nil {
@@ -898,8 +900,9 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 		Assignment: protocol.Assignment{
 			Namespace: unit.Namespace().String(), Unit: unit.String(), Tool: unit.Tool(), Job: string(j.ID),
 			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: nil,
-			Steps: stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase),
-			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
+			Steps:     stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase),
+			TimeLimit: protocol.FromStd(execution.Timeout(kind)),
+			Plan:      nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
 			GitHelper: sp.pool.GitCredentials.Helper, Profile: j.Spec.Profile,
 		},
 	}

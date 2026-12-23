@@ -124,7 +124,7 @@ func roundTripProfile(t *testing.T, profile string) (bool, string) {
 
 	in := protocol.Assignment{
 		Namespace: "acme", Unit: "", Tool: "", Job: "", Phase: "", Sweep: "", ServerURL: "",
-		Source: nil, Steps: nil, Plan: nil, GitCredentials: "", GitHelper: "", Profile: profile,
+		Source: nil, Steps: nil, TimeLimit: 0, Plan: nil, GitCredentials: "", GitHelper: "", Profile: profile,
 	}
 
 	b, err := json.Marshal(in)

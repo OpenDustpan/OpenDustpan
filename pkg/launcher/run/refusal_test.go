@@ -1,6 +1,7 @@
 package run_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -447,7 +449,10 @@ func TestUnsupportedAssignments(t *testing.T) {
 			launcher.ExitOK,
 			"cannot read the plan",
 		},
-		{"newer assignment", func(f *fakeServer) { f.version = 2 }, launcher.ExitOK, "the version 2"},
+		{
+			"newer assignment", func(f *fakeServer) { f.version = runner.AssignmentVersion + 1 }, launcher.ExitOK,
+			fmt.Sprintf("the version %d", runner.AssignmentVersion+1),
+		},
 		{"no step", func(f *fakeServer) { f.assignment.Steps = nil }, launcher.ExitOK, "no step"},
 	}
 

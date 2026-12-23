@@ -1345,6 +1345,8 @@ type stopKind int
 const (
 	stopNone stopKind = iota
 	stopTimeout
+	// stopPhaseLimit is the stop of a step at the time limit of its phase.
+	stopPhaseLimit
 	stopCanceled
 	stopSignal
 	// stopLogState is the stop of a step whose next log sequence the launcher
@@ -1408,7 +1410,8 @@ func (w *waiter) onEvent() {
 // unreaped: the caller kills the group first, then reaps. At the timeout, a
 // cancel or a stop, it sends SIGINT to the process group, and SIGKILL after
 // the grace period. On a lost claim it sends SIGKILL at once. It returns the
-// reason of the stop and the timeout of the step.
+// reason of the stop and the time limit that the reason names: the timeout of
+// the step, or the limit of the phase when that limit ends first.
 func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step) (stopKind, time.Duration) {
 	ended := make(chan error, 1)
 
@@ -1419,7 +1422,15 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 		timeout = job.DefaultStepTimeout
 	}
 
-	deadline := time.NewTimer(timeout)
+	wait, onTimeout := timeout, stopTimeout
+
+	if !r.phaseEnd.IsZero() {
+		if rest := time.Until(r.phaseEnd); rest < timeout {
+			wait, onTimeout, timeout = rest, stopPhaseLimit, r.sess.Assignment.TimeLimit.Std()
+		}
+	}
+
+	deadline := time.NewTimer(wait)
 	defer deadline.Stop()
 
 	w := &waiter{r: r, cmd: cmd, step: step, why: stopNone, kill: nil}
@@ -1439,7 +1450,7 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 
 			return w.why, timeout
 		case <-deadline.C:
-			w.interrupt(stopTimeout)
+			w.interrupt(onTimeout)
 		case <-w.kill:
 			r.signalGroup(cmd.Process.Pid, syscall.SIGKILL)
 		case <-stop:
@@ -1475,6 +1486,8 @@ func result(err error, why stopKind, timeout time.Duration) stepResult {
 	switch why {
 	case stopTimeout:
 		return stepResult{exitCode: code, reason: fmt.Sprintf("the step did not end in %v", timeout)}
+	case stopPhaseLimit:
+		return stepResult{exitCode: code, reason: phaseLimitReason(timeout)}
 	case stopCanceled:
 		return stepResult{exitCode: code, reason: "the job was canceled"}
 	case stopSignal:

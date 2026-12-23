@@ -421,6 +421,10 @@ func checkAssignment(t *testing.T, a *protocol.Assignment) {
 		t.Fatalf("assignment = %+v, want the plan phase of the unit with git credentials none and the profile", a)
 	}
 
+	if a.TimeLimit.Std() != planTimeLimit {
+		t.Errorf("time limit = %v, want %v", a.TimeLimit.Std(), planTimeLimit)
+	}
+
 	names := make([]string, 0, len(a.Steps))
 	for _, st := range a.Steps {
 		names = append(names, st.Name)
