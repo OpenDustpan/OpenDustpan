@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -40,6 +41,7 @@ func claimerCases() []suiteCase {
 		{"claimer: a refusal during a cancel keeps the cancel", testReleaseRefusalCancel},
 		{"store: a refusal on an event that is not a release or a failure is refused", testRefusalOnOtherEvent},
 		{"claimer: finish moves the job by the state machine", testFinish},
+		{"claimer: a success needs the end of each step under the claim", testFinishUnproven},
 		{"claimer: finish by a claim that is not live is ErrClaimLost", testFinishLost},
 		{"claimer: finish during a cancel never hides a failure", testFinishCancel},
 		{"claimer: finish of a deliver phase needs a delivery", testFinishDeliver},
@@ -303,6 +305,27 @@ func record(t *testing.T, h Harness, a *job.Assignment, r job.StepRecord) {
 
 	if err := h.Domain.RecordStepBegin(t.Context(), a.Claim, r); err != nil {
 		t.Fatalf("RecordStepBegin(%s) = %v", r.Name, err)
+	}
+}
+
+// endSteps records the end of each step of the phase of a that has no record
+// under the claim of a, with the exit code 0. A phase needs these records to
+// succeed.
+func endSteps(t *testing.T, h Harness, a *job.Assignment) {
+	t.Helper()
+
+	j := jobOf(t, h, a.Claim.Job)
+	p := &j.Phases[a.Claim.Phase]
+
+	for i := range j.Spec.Steps {
+		s := &j.Spec.Steps[i]
+		done := slices.ContainsFunc(p.Steps, func(r job.StepRecord) bool {
+			return r.Name == s.Name && r.Token == a.Claim.Claim.Token
+		})
+
+		if s.Phase == p.Kind && !done {
+			record(t, h, a, ended(a, s.Name))
+		}
 	}
 }
 
@@ -987,6 +1010,7 @@ func testFinish(t *testing.T, h Harness) {
 		tc := &tests[i]
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: tc.op, steps: nil})
 		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+		endSteps(t, h, &a)
 
 		if err := h.Claimer.Finish(t.Context(), a.Claim, tc.out); err != nil {
 			t.Fatalf("Finish, %s = %v", tc.name, err)
@@ -1032,6 +1056,149 @@ func checkReason(t *testing.T, tc *finishCase, got *job.Job) {
 	}
 }
 
+// unprovenCase is a phase whose step records do not support its success.
+type unprovenCase struct {
+	name  string
+	steps []job.Step
+	write func(a *job.Assignment) []job.StepRecord
+}
+
+// unprovenCases are phases of a refresh. The refresh has only an apply phase.
+func unprovenCases() []unprovenCase {
+	none := func(*job.Assignment) []job.StepRecord { return nil }
+	failed := changeSteps()
+	failed[0].AllowFailure = true
+
+	return []unprovenCase{
+		{"no step record", changeSteps(), none},
+		{"a phase with no step", []job.Step{}, none},
+		{"a step with no record", changeSteps(), func(a *job.Assignment) []job.StepRecord {
+			return []job.StepRecord{ended(a, stepPrepare)}
+		}},
+		{"a step that began and did not end", changeSteps(), func(a *job.Assignment) []job.StepRecord {
+			return []job.StepRecord{ended(a, stepPrepare), beginApply(a)}
+		}},
+		{"a step that failed", failed, func(a *job.Assignment) []job.StepRecord {
+			r := endApply(a)
+			r.ExitCode = 1
+
+			return []job.StepRecord{ended(a, stepPrepare), r}
+		}},
+		{"an apply with no step that changes", changeSteps()[:1], func(a *job.Assignment) []job.StepRecord {
+			return []job.StepRecord{ended(a, stepPrepare)}
+		}},
+	}
+}
+
+func testFinishUnproven(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	done := job.Outcome{Succeeded: true, Message: ""}
+
+	for i, tc := range unprovenCases() {
+		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationRefresh, steps: tc.steps})
+		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+
+		records := tc.write(&a)
+		for k := range records {
+			record(t, h, &a, records[k])
+		}
+
+		err := h.Claimer.Finish(t.Context(), a.Claim, done)
+		if !errors.Is(err, job.ErrUnprovenSuccess) || !errors.Is(err, job.ErrInvalid) {
+			t.Fatalf("Finish, %s = %v, want ErrUnprovenSuccess", tc.name, err)
+		}
+
+		// The refusal is not a failure of the tool: the claim stays live.
+		if _, err = h.Claimer.Renew(t.Context(), a.Claim, time.Minute); err != nil {
+			t.Fatalf("Renew after a refused success, %s = %v, want a live claim", tc.name, err)
+		}
+
+		if got := jobOf(t, h, j.ID); got.State != job.StateRunning {
+			t.Fatalf("job after a refused success, %s = %s, want running", tc.name, got.State)
+		}
+	}
+
+	testFinishAllowedFailure(t, h, f)
+	testFinishNotStarted(t, h, f)
+	testFinishOldRecords(t, h, f)
+}
+
+// testFinishNotStarted checks that an apply does not succeed when its step that
+// changes resources did not start, also when that step may fail.
+func testFinishNotStarted(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	steps := changeSteps()
+	for i := range steps {
+		steps[i].AllowFailure = true
+	}
+
+	j := dispatched(t, h, f, plannedJob{unit: "unit-not-started", op: job.OperationRefresh, steps: steps})
+	a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+
+	for i := range steps {
+		r := ended(&a, steps[i].Name)
+		r.ExitCode = -1
+		record(t, h, &a, r)
+	}
+
+	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""})
+	if !errors.Is(err, job.ErrUnprovenSuccess) {
+		t.Fatalf("Finish of an apply whose steps did not start = %v, want ErrUnprovenSuccess", err)
+	}
+}
+
+// testFinishOldRecords checks that the records of a claim that ended do not support
+// the success of the next claim: that runner ran nothing.
+func testFinishOldRecords(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	j := dispatched(t, h, f, plannedJob{unit: "unit-old-records", op: job.OperationPlan, steps: nil})
+	old := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+	endSteps(t, h, &old)
+	lapse(t, h, &old)
+
+	next, err := claimAgain(t, h, runnerTwo, runnerKind(&j))
+	if err != nil {
+		t.Fatalf("claim after the lease = %v", err)
+	}
+
+	done := job.Outcome{Succeeded: true, Message: ""}
+	if err = h.Claimer.Finish(t.Context(), next.Claim, done); !errors.Is(err, job.ErrUnprovenSuccess) {
+		t.Fatalf("Finish with the records of the old claim = %v, want ErrUnprovenSuccess", err)
+	}
+
+	endSteps(t, h, &next)
+
+	if err = h.Claimer.Finish(t.Context(), next.Claim, done); err != nil {
+		t.Fatalf("Finish after the steps of the new claim = %v", err)
+	}
+}
+
+// testFinishAllowedFailure checks that a step with AllowFailure that failed does
+// not stop the success of its phase.
+func testFinishAllowedFailure(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	steps := changeSteps()
+	steps[0].AllowFailure = true
+
+	j := dispatched(t, h, f, plannedJob{unit: "unit-allowed", op: job.OperationRefresh, steps: steps})
+	a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+
+	r := ended(&a, stepPrepare)
+	r.ExitCode = 1
+
+	record(t, h, &a, r)
+	record(t, h, &a, endApply(&a))
+
+	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+		t.Fatalf("Finish after an allowed failure = %v", err)
+	}
+}
+
 func testFinishLost(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -1054,6 +1221,8 @@ func testFinishLost(t *testing.T, h Harness) {
 	if got := jobOf(t, h, j.ID); got.State != job.StateRunning {
 		t.Fatalf("job after a lost Finish = %s, want running under the new claim", got.State)
 	}
+
+	endSteps(t, h, &second)
 
 	if err = h.Claimer.Finish(t.Context(), second.Claim, done); err != nil {
 		t.Fatalf("Finish by the new claim = %v", err)
@@ -1101,6 +1270,7 @@ func testFinishCancel(t *testing.T, h Harness) {
 	for i, tc := range tests {
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: tc.op, steps: nil})
 		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+		endSteps(t, h, &a)
 		cancelJob(t, h, f, j.ID)
 
 		if err := h.Claimer.Finish(t.Context(), a.Claim, tc.out); err != nil {
@@ -1469,6 +1639,8 @@ func testFinishAfterSteps(t *testing.T, h Harness) {
 	if err := h.Durable.RecordStep(t.Context(), fence, nil); !errors.Is(err, durable.ErrStepDone) {
 		t.Fatalf("second durable RecordStep = %v, want durable.ErrStepDone", err)
 	}
+
+	endSteps(t, h, &a)
 
 	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
 		t.Fatalf("Finish after the steps = %v", err)

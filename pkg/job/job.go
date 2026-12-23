@@ -84,6 +84,9 @@ var (
 	// the lock (manuallock.LockedError), which names the holder and the
 	// reason. A phase that runs already is not affected.
 	ErrLocked = errors.New("a manual lock covers the unit")
+	// ErrUnprovenSuccess reports a success of a phase that the step records of
+	// the phase do not support. An error that wraps it wraps ErrInvalid too.
+	ErrUnprovenSuccess = errors.New("the step records do not support the success of the phase")
 	// ErrUnitGone reports a dispatch of a job whose unit is not in the
 	// inventory: no manual lock of the unit can be read, so the dispatch
 	// fails closed. The reconcile ends such a job with ReasonUnitGone.

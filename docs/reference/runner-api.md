@@ -410,6 +410,18 @@ runner key cannot call them.
 | `POST /session/credentials` | the name of the step | the job token of the step and its expiry, and the git credential of the step for a pool with the git credential mode `forge` |
 | `POST /session/finish` | `succeeded` and a reason | 204 |
 
+The server does not take the word of a runner for a success. `succeeded: true`
+needs an end record under the current claim for each step of the phase, with the
+exit code 0 or for a step that may fail. A phase with no step does not succeed,
+and an apply phase needs a step that can change resources and that did not end
+with the exit code -1. A step that did not start has the exit code -1, and a step
+that a signal ended has 128 plus the signal number. Otherwise the answer is 400
+`invalid`, and the audit log gets a `runner.finish.refused` entry with outcome
+`denied`. It keeps the first refusal of a runner in each window and counts the
+others in the next entry. The refusal does not end the phase and does not release
+the claim. If the claim then ends and a step that changes resources began, the job
+fails, and its reason tells the user to read the state of the unit first.
+
 The exchange has no proof of an existing key. The handoff token and the
 signature of the new key authenticate it. Its `Dustpan-Proof` subject is the
 SHA-256 of the handoff token in hex, and the new key signs the proof. A second
