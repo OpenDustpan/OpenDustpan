@@ -27142,15 +27142,28 @@ func (q *Queries) LockRunnerHandoffToken(ctx context.Context, sha256 string) (Ru
 	return i, err
 }
 
-const lockServerAuditScope = `-- name: LockServerAuditScope :exec
-SELECT pg_advisory_xact_lock(418581342580)
+const lockServerAuditScope = `-- name: LockServerAuditScope :execrows
+SELECT pg_advisory_xact_lock(k.key)
+FROM (
+    SELECT hashtextextended(NULLIF(current_setting('search_path'), '') || ':server audit scope', 0) AS key
+) AS k
+WHERE k.key IS NOT NULL
 `
 
 // Orders the appends of the audit scope @server, which has no namespace row
-// to lock. The key is fixed: 0x6175646974 is "audit" in ASCII.
-func (q *Queries) LockServerAuditScope(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, lockServerAuditScope)
-	return err
+// to lock. The key holds the search path, which each connection of the store
+// gets from its configuration and which names the live schema. So installations
+// that share a database in several schemas do not wait for each other. The key
+// does not use current_schema(): during the rename of a restore swap that
+// function can return the old name, or NULL. A NULL key takes no lock, so an
+// empty path gives no row, and the caller refuses the write (see
+// takeServerAuditLock).
+func (q *Queries) LockServerAuditScope(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, lockServerAuditScope)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const lockStackForUpdates = `-- name: LockStackForUpdates :one
