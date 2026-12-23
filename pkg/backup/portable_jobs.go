@@ -18,7 +18,7 @@ func portableJobTables() []PortableTable {
 				{Name: "current_changes", Kind: KindBool},
 				{Name: "current_operation", Kind: KindText},
 				{Name: "idempotency_key", Kind: KindText},
-				{Name: "version", Kind: KindInteger},
+				{Name: portColVersion, Kind: KindInteger},
 				{Name: portColBody, Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: portColUpdatedAtMs, Kind: KindTime},

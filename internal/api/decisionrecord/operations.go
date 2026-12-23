@@ -45,6 +45,7 @@ func recordBody() apidesc.Body {
 		apidesc.DeclareString[gate.PolicyID](),
 		apidesc.DeclareString[gate.RequirementName](),
 		apidesc.DeclareString[gate.UnitRef](),
+		apidesc.DeclareString[gate.Cause](),
 		apidesc.Declare[gate.Facts](map[string]any{
 			"description": "The fact document of the unit, with the keys of the secrets and no value.",
 		}),

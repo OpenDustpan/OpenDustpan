@@ -159,11 +159,11 @@ func newStoredProviders(cfg *storedProvidersConfig) *storedProviders {
 func (s *storedProviders) Provider(ctx context.Context, id string) (serverapi.SignInProvider, bool, error) {
 	var none serverapi.SignInProvider
 
-	// Defense in depth: the API refuses to store the IDs "dev" and "local",
+	// Defense in depth: the API refuses to store a reserved ID,
 	// and the configuration refuses them too. This check stays for a
 	// database that holds such a row from before, so that the row never
 	// signs a person in.
-	if !session.ValidProviderID(id) || id == session.DevProviderID || id == session.LocalProviderID ||
+	if !session.ValidProviderID(id) || session.ReservedProviderID(id) ||
 		s.admin.Static(id) {
 		return none, false, nil
 	}

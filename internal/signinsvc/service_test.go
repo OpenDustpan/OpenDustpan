@@ -197,6 +197,10 @@ func hostileRouteCases() []hostileCase {
 			"local provider on a method route", signinsvc.ReasonProviderKind, failed,
 		},
 		{
+			func(p *signinsvc.Provider, _ *session.Assertion) { p.ID = "housekeeping" },
+			"provider with a reserved subject prefix", signinsvc.ReasonProviderKind, failed,
+		},
+		{
 			func(p *signinsvc.Provider, _ *session.Assertion) { p.ID = "" },
 			"empty provider ID", signinsvc.ReasonProviderKind, failed,
 		},
@@ -457,6 +461,10 @@ func disabledCases() []disabledCase {
 			"break-glass account", signinsvc.ReasonDisableNotTarget, false, true,
 		},
 		{
+			func(w *world, _ *session.Assertion) { w.principalErr = principal.ErrReservedSubject },
+			"reserved subject", signinsvc.ReasonDisableNotTarget, false, true,
+		},
+		{
 			func(w *world, _ *session.Assertion) { w.principalErr = principal.ErrDisabled },
 			"already disabled", signinsvc.ReasonSubjectDisabled, false, true,
 		},
@@ -558,6 +566,26 @@ func TestCompleteDisableFailure(t *testing.T) {
 	}
 
 	checkRefusedEntry(t, w, signinsvc.ReasonDisableFailed, "corp", session.MethodOIDC)
+}
+
+// TestDisabledRefusalNamesNoReservedSubject reports a person as disabled whose
+// subject the principal service refuses as reserved. The entry names the
+// sign-in, and never the reserved subject.
+func TestDisabledRefusalNamesNoReservedSubject(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	w.principalErr = principal.ErrReservedSubject
+
+	_, err := w.service(t).Complete(t.Context(),
+		requestOf(oidcProvider(), disabledAssertion(), session.ErrSubjectDisabled))
+	if !signinsvc.IsRefusal(err) || len(w.entries) != 1 {
+		t.Fatalf("Complete() = %v with %d entries, want a refusal with one entry", err, len(w.entries))
+	}
+
+	if got := w.entries[0].Subject; got != "sign-in:corp" {
+		t.Errorf("subject of the entry = %q, want sign-in:corp", got)
+	}
 }
 
 // TestCompleteStartRefusals checks the refusal for each error of the start of
