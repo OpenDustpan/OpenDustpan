@@ -130,10 +130,7 @@ func TestSignInFromOriginRefusesAnotherSite(t *testing.T) {
 		cross = "cross-site"
 	)
 
-	var (
-		site  = sessionauth.ErrSignInOtherSite
-		media = sessionauth.ErrSignInMediaType
-	)
+	site := sessionauth.ErrSignInOtherSite
 
 	cases := []struct {
 		name    string
