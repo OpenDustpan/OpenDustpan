@@ -1488,10 +1488,9 @@ func (s *RestoreService) stepFinish(ctx context.Context, sc durable.StepContext,
 
 	report := st.Report
 
-	if rec, ok := sc.Operation.Step(RestoreStepSwap); ok && len(rec.Result) > 0 {
-		if _, err := DecodeRestoreSwap(rec.Result); err != nil {
-			return nil, durable.Permanent(err)
-		}
+	report, err = withRunnerChanges(report, sc.Operation)
+	if err != nil {
+		return nil, err
 	}
 
 	if auditFailedOf(sc.Operation) {
@@ -1533,6 +1532,33 @@ func withPreBackupFindings(report DevStripReport, op durable.Operation) DevStrip
 	}
 
 	return report
+}
+
+// withRunnerChanges returns report with what the swap of op changed in the
+// runners and the join tokens of the backup, and the warning of the ones that
+// an empty installation got back active.
+func withRunnerChanges(report DevStripReport, op durable.Operation) (DevStripReport, error) {
+	rec, ok := op.Step(RestoreStepSwap)
+	if !ok || len(rec.Result) == 0 {
+		return report, nil
+	}
+
+	kept, err := DecodeRestoreSwap(rec.Result)
+	if err != nil {
+		return DevStripReport{}, durable.Permanent(err)
+	}
+
+	if kept.Runners.Empty() {
+		return report, nil
+	}
+
+	report.Runners = &kept.Runners
+
+	if kept.Runners.ActiveRunners > 0 || kept.Runners.OpenJoinTokens > 0 {
+		report.Warnings = append(slices.Clone(report.Warnings), WarnRunnersActive)
+	}
+
+	return report, nil
 }
 
 // restoreWriter is the maintenance.StateWriter of one restore step: each

@@ -435,6 +435,13 @@ func (s *Store) finishSwap(
 		return err
 	}
 
+	changes, err := carryRunnerChanges(ctx, tx, srv, names)
+	if err != nil {
+		return err
+	}
+
+	kept.Runners = changes
+
 	// The drop stays in the swap transaction. It waits for each statement in
 	// flight that still reads an old table, so no statement reads the old
 	// tables after the swap commits. A restore that runs as a durable

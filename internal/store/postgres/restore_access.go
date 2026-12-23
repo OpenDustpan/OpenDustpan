@@ -101,6 +101,13 @@ func (s *Store) swapSchemas(
 		return err
 	}
 
+	changes, err := carryRunnerChanges(ctx, tx, srv, names)
+	if err != nil {
+		return err
+	}
+
+	kept.Runners = changes
+
 	if names.drop {
 		if _, err := statementOf("DROP SCHEMA "+pgIdent(previous)+" CASCADE").exec(ctx, tx); err != nil {
 			return fmt.Errorf("drop previous schema: %w", err)

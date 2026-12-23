@@ -1045,7 +1045,7 @@ func (k swapKiller) ApplyRestoreArea(
 
 	k.gate.crash(ctx)
 
-	return backup.KeepAccessResult{ExpiredUpdateLeases: 0}, errors.Join(durable.ErrClaimLost, err)
+	return backup.KeepAccessResult{ExpiredUpdateLeases: 0, Runners: backup.RunnerChanges{}}, errors.Join(durable.ErrClaimLost, err)
 }
 
 func testWorkerSwapKill(t *testing.T, newStore RestoreFactory) {
