@@ -77,14 +77,11 @@ denied, the unit, the source, the revision and the reason.
    the block too, so a stored block never exceeds the limit.
    Check repository files at the boundary:
    - The decode is strict: one document, no unknown field, no duplicate key.
-   - The path is clean and relative. A path with `..`, an absolute path, or
-     a tree entry that is a symbolic link or a submodule is refused before
-     the read.
-3. **A proposed profile reference.** A profile reference in a proposed file
-   is refused before any read, because decision 4 of ADR 417 keeps credential
-   references in the trusted source. Defense in depth: the profile read also
-   checks the access of the caller on the profile, so a later caller that
-   skips the decode check still cannot read a profile that it cannot read.
+   - The path is a constant. No request, setting or file gives it. A tree
+     entry that is a symbolic link or a submodule is refused before the read.
+3. **A profile reference in a file.** The block has no field for a profile, so the decode
+   refuses the file before any read. The resolver is the second layer: it takes the
+   profile ID from the selector only, and never from a file.
 4. **The trusted source.** The pool, the identity, the network access and
    the credential references come from the trusted source only. The resolver
    reads them from the trusted value, never from the candidate.
@@ -103,9 +100,16 @@ Refuse missing evidence before any side effect.
 
 ### The execution block
 
-The new domain package `pkg/execution` holds the block, its decode and its checks. It is
-in `pkg/` because `pkg/profile` and `pkg/unitsettings` use it. Add it to the `domain` list
-of `.golangci.yml`.
+The new domain package `pkg/execution` holds the block, its decode and its checks, and
+nothing else. It is in `pkg/` because `pkg/profile` and `pkg/unitsettings` use it. It
+imports `pkg/job` for `job.Step`. Add it to the `domain` list of `.golangci.yml`.
+
+| Package | Holds | Imports |
+| --- | --- | --- |
+| `pkg/job` | `Origin`, `Source`, `Protection` and `Execution`, the evidence in the spec | None of the packages below |
+| `pkg/execution` | `Block`, `Parse`, `ParseBlock` and the errors of a block | `pkg/job` |
+| `pkg/unitsettings` | The selector, the port `ExecutionResolver`, `Request` and `Resolved` | `pkg/execution`, `pkg/job` |
+| `internal/unitsettingssvc` | The implementation of the port | The packages above, `pkg/profile`, `pkg/forge` |
 
 ```yaml
 execution:
@@ -129,8 +133,12 @@ execution:
   with `job.MarkCustomSteps`. `job.ValidateSteps` checks each list. In addition, `plan`
   and `refresh` have steps of the plan phase only. `apply` and `destroy` have at least one
   step of each phase.
-- A drift check keeps its fixed steps. It never uses the key `refresh`.
-- `timeouts` has one limit for each phase.
+- A drift check keeps its fixed steps and never uses the key `refresh`. The planner does
+  not call the resolver for the purpose `job.PurposeDriftCheck`. So a missing source, a
+  block with an image and stored steps do not stop a drift check. Its origin is `default`.
+- `timeouts` has one limit for each phase, from 1 minute to 24 hours. A phase with no
+  value has no limit of its own. Zero is refused. The limit covers the steps. The start
+  allowance and the report time of `runner.LimitsFor` come on top of it.
 - The block holds no expression and no secret marker. `${` in a value is refused, so a
   profile gives no secret to a command line.
 
@@ -152,6 +160,10 @@ document again. The write checks the size after that step.
 In a profile, `execution` is a key of the document. A profile gives it only to a unit that
 selects the profile as its source. An attached or imported profile with this block gives
 its other values as before, and the answer has a note that the block is not used.
+
+A change of the block can change where the secrets of a job go: a new command can send
+them out. It is thus a routing change of ADR 202 decision 2, and the save needs
+`profile:write` and `profile:open`. A new block and a deleted block count too.
 
 ### The selector
 
@@ -178,8 +190,9 @@ reads the newest revision and stores its number in the job. This is the conseque
 ADR 438: a person with `profile:write` changes the commands of each unit that selects the
 profile. The job never reads another revision. The settings of
 the unit show the revision that a start would use now, and its origin "newest revision of
-the profile". There is no option for a fixed revision. A deleted profile, and a profile whose
-newest revision is retracted, give `ErrSourceMissing`.
+the profile". There is no option for a fixed revision. A deleted profile gives
+`ErrSourceMissing`. The newest revision is never a retracted one (ADR 202 decision 3). The
+resolver refuses a retracted one all the same, as defense in depth for damaged data.
 
 **The actions.** The table is for PUT, DELETE, the bulk write and a write with an
 idempotency key. A write with a key needs each action that its body can need.
@@ -189,9 +202,13 @@ idempotency key. A write with a key needs each action that its body can need.
 | Any difference in `Execution`, also through DELETE | `unit:manage` and `unit:define-steps` |
 | The connection, the repository or the branch of the code location, while the source before or after the write is `repository` | `unit:manage` and `unit:define-steps` |
 | A profile that the write names for the first time | Also `profile:read` on this profile |
-| The block of a profile | `profile:write`, as on main |
+| The block of a profile | `profile:write` and `profile:open` |
 
 A reset of a unit that stores custom steps also needs `unit:define-steps`.
+
+PUT replaces the record. A PUT with no `execution` on a unit that has one is refused with
+400, and the text names the field. So a client that does not know the field cannot set the
+source back to `default` without a message.
 
 The route checks these actions. The service checks them again with an authorizer of its
 own and the actor of the call. Each check has a comment that says that it is a layer.
@@ -199,23 +216,35 @@ own and the actor of the call. Each check has a comment that says that it is a l
 ### The resolver
 
 ```go
-// Resolver gives the execution settings of one start. It opens no profile and
+// Package unitsettings.
+
+// ExecutionResolver gives the execution settings of one start. It opens no profile and
 // delivers no credential.
-type Resolver interface {
+type ExecutionResolver interface {
 	Resolve(ctx context.Context, r Request) (Resolved, error)
 }
 
 type Request struct {
 	Unit      identity.Object
 	Operation job.Operation
-	Settings  unitsettings.Effective
+	Settings  Effective
 }
 
 type Resolved struct {
-	Steps    []job.Step
-	Image    string
-	Timeouts map[job.PhaseKind]time.Duration
-	Origin   Origin
+	Steps     []job.Step
+	Execution job.Execution
+}
+
+// Package job.
+
+// Execution is the part of the spec that tells how the steps run. Each value has its own
+// origin: a block that names only plan gives an apply the default steps of the tool.
+type Execution struct {
+	StepsOrigin    Origin
+	Image          string
+	ImageOrigin    Origin
+	Timeouts       map[PhaseKind]time.Duration
+	TimeoutsOrigin Origin
 }
 
 // Origin is the evidence. Each field is empty when the source does not have it.
@@ -230,8 +259,8 @@ type Origin struct {
 }
 ```
 
-- The planner calls the resolver for each start, also when the request names the code
-  location and the pool. The file comes from the repository of the unit settings. The code
+- The planner calls the resolver for each start but a drift check, also when the request
+  names the code location and the pool. The file comes from the repository of the unit settings. The code
   location of the request never changes where the file comes from.
 - The resolver has no port that opens a profile or runs a login. The forge connection uses
   its own credential to read the file. That credential never goes to the job. A test
@@ -246,9 +275,16 @@ protected branches in the source filter of the namespace has another purpose and
 count. `pkg/forge` gets one method, with its conformance tests in each adapter:
 
 ```go
-// BranchState returns the head of branch and its protection in one answer.
-// A host that does not tell the protection gives ProtectionUnknown.
+// BranchState returns the head of branch and its protection. An empty branch is the
+// default branch of the repository. A host that does not tell the protection gives
+// ProtectionUnknown. It returns ErrNotFound for a missing repository or branch.
 BranchState(ctx context.Context, repo, branch string) (BranchState, error)
+
+type BranchState struct {
+	Name       string // the branch that the answer is about
+	Commit     Commit
+	Protection Protection // none, protected or unknown
+}
 ```
 
 The default pin is the protected branch (ADR 438 decision 3). An empty `branch` is thus the
@@ -264,22 +300,34 @@ link or a submodule, then it reads the file at that commit with the limit.
 
 ### The job
 
-`job.Spec` gets `Execution`, with the origin, the image and the timeouts of the phases.
+`job.Spec` gets `Execution`, with the image, the timeouts and the origin of each value.
 `specBody` stores it. `Steps` holds the resolved steps, as now.
 
 - Plan and apply are phases of one job. The job holds the steps of both, so the apply
   phase never reads the source again. An apply in a job of its own copies `Execution` and
   the steps from the job of its plan. If that job has no evidence, the apply is refused.
-- The apply phase checks again that the revision of its plan can be used, before it gets
-  the lease. A retracted revision or a deleted profile gives `ErrPlanRevision`. The text
-  asks for a new plan. The server never takes a newer revision in its place.
-- A start with an idempotency key that has a job answers with this job before the server
-  resolves the source. The comparison of a retry leaves `Execution` and the resolved steps
+- Each phase, also the plan phase, checks that the revision of the job can be used. The
+  server does this at the dispatch and again at the claim, because a retraction can come
+  between the two. A retracted revision or a deleted profile gives `ErrPlanRevision`. The
+  server never takes a newer revision in its place.
+  - At the dispatch and at the claim there is no request of a person. The job ends as
+    failed with the fixed reason `ReasonPlanRevision`, which asks for a new job with a new
+    plan. The job must not stay in the queue, and a second plan phase would not help. The
+    entry names the server as the subject and the job.
+  - An apply in a job of its own gets 409 at its start.
+  - A store that does not answer is not a refusal. The job stays in the queue.
+- A start with an idempotency key first passes `preAuthorize` and `authorizeFields`, as
+  now. If the key has a job, the server checks the start actions of the caller for the
+  executor of that job, the unit ID, the hash of the request and the retention of the key.
+  Only then it answers with that job, before it resolves the source. A difference gives
+  the conflict of the key, as now. The comparison of a retry leaves `Execution` and the resolved steps
   out, because a push to the branch can change them between the two calls.
 - The version of the phase operation (`job.PhaseVersion`) goes up by one. A runner of an
-  older version then does not get a job that has the new fields. A job with no `Execution`
+  older version then does not get a job that has the new fields. No tag shipped a runner.
+  After the first tag, only a job that uses the new fields gets a new version. A job with no `Execution`
   has the origin `default`.
-- The deadline of a phase is the lower one of the block and the limits of the runner.
+- The deadline of the steps of a phase is the lower one of the block and the sum of the
+  steps in `runner.LimitsFor`.
 - No runner on main starts a container for a phase. A block with an image is therefore
   refused at the start with `ErrImageUnsupported`. The change for the Kubernetes dispatch
   gives the image to the runner, adds the image limits of a pool, and removes the refusal.
@@ -295,7 +343,7 @@ link or a submodule, then it reads the file at that commit with the limit.
 | `ErrLimit` | 409 at a start, 422 at a write | `execution.limit` | `limit` |
 | `ErrImageUnsupported` | 409 | `execution.image-unsupported` | `image-unsupported` |
 | `ErrPlanEvidence` | 409 | `execution.plan-evidence` | `plan-evidence` |
-| `ErrPlanRevision` | 409 | `execution.plan-revision` | `plan-revision` |
+| `ErrPlanRevision` | 409 at a start, no status at a dispatch or a claim | `execution.plan-revision` | `plan-revision` |
 | A write without an action | 403 | `access.denied` | `denied`, with the action |
 
 A Git host that does not answer gives 503 and an entry with the outcome `failure`. The
@@ -320,13 +368,15 @@ and `profile:read` for the content of a profile block. The answer of a job shows
 
 The stored steps are one list with no operation kind. The command names the kind:
 `opendustpan unit move-steps <unit> --profile <profile> --operation <kind>`. The server
-does no guess. It refuses a profile that has commands for that kind already.
+does no guess. It refuses a profile that has other commands for that kind. The same
+commands count as moved, so a second run of the command does the part that is missing.
 
 The command first writes the profile, then it clears the steps with the version of the
 settings that it read. If the second write fails, the steps are in both places. The unit
-still refuses the start, and the command says how to run the second part again. It gives a
+still refuses the start, and the command says to run it again. It gives a
 warning when the ID of the profile is not the one that the unit selects. It needs
-`profile:write` on the profile, and `unit:manage` and `unit:define-steps` on the unit.
+`profile:write` and `profile:open` on the profile, and `unit:manage` and
+`unit:define-steps` on the unit.
 
 ### Out of this change
 
@@ -335,8 +385,9 @@ warning when the ID of the profile is not the one that the unit selects. It need
   server use the stored gates in silence. A change of its own adds the format, the
   resolver and the selector together, with `namespace:manage-gates` for the selector.
   The API of this change has no field for it, also not a field that is refused.
-- **The candidate of a preview.** `operation-preview` reads a proposed file with `Parse`,
-  so the same decode refuses each other field. It writes the entry of that refusal.
+- **The candidate of a preview.** `operation-preview` reads a proposed file with `Parse`
+  and the read of the file in this change. So the same checks refuse each other field, a
+  profile reference included. It writes the entry of that refusal.
 - **The image limits of a pool and the standard image.** See "The job".
 
 ### The pieces
@@ -345,14 +396,14 @@ Each piece is one pull request with its tests, and works alone:
 
 1. `pkg/execution`: the block, the decode and the limit. No route reads it yet, so the
    pull request says that no user can reach it (tasks 1.4 and 1.5).
-2. The block in a profile, with the limit at the write (task 1.9).
+2. The block in a profile, with the limit and the action at the write (task 1.9).
 3. The source `profile`: the selector, its actions, the resolver, the evidence in the job,
-   the refusals of a start and the API (tasks 1.1, 1.2, 1.3, 1.8 and 1.14).
+   the retry, the refusals of a start and the API (tasks 1.1, 1.2, 1.3, 1.7, 1.8, 1.10
+   and 1.14).
 4. The command that moves the steps (task 1.11).
-5. `BranchState` in `pkg/forge` and its adapters.
-6. The source `repository` (tasks 1.6, 1.12 and 1.13).
-7. The apply in a job of its own (task 1.10). It waits for the change that starts applies
-   on runners.
+5. `BranchState` in `pkg/forge` and its adapters (task 1.15).
+6. The source `repository` (tasks 1.6, 1.12, 1.13 and 1.16).
+7. The apply (task 1.17). It waits for the change that starts applies on runners.
 8. The guide, the glossary term and the e2e step grow with pieces 2 to 7 (tasks 2.1 to 2.3).
 
 ## ADR check

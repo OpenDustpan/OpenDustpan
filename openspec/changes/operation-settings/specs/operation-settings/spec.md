@@ -32,33 +32,24 @@ The system SHALL refuse execution and name the missing source without fallback.
 - **WHEN** the selected profile or pinned file cannot be read
 - **THEN** the system must refuse execution, name the missing source without fallback and write an audit entry with the outcome denied
 
-### Requirement: Fields of a proposed revision
+### Requirement: Fields of the execution block
 
-The system SHALL accept from a proposed revision only the image, the commands of the operation kind and the timeouts.
+The system SHALL accept in an execution block only the image, the commands of the operation kinds and the timeouts.
 
-#### Scenario: Proposed field outside the allowlist
+#### Scenario: Field outside the allowlist
 
-- **WHEN** a proposed file sets the pool, the identity, the network access or a credential reference
-- **THEN** the system must refuse the file, write an audit entry with the outcome denied and not use the trusted value as a silent replacement
+- **WHEN** a file or a profile sets the pool, the identity, the network access, a credential reference or a profile in its execution block
+- **THEN** the system must refuse the whole block and not use another value as a silent replacement
 
-### Requirement: Untrusted proposed file
+#### Scenario: Malformed block
 
-The system SHALL check a proposed file at the boundary before use.
+- **WHEN** a block has a second document, a duplicate key, an alias or an image with no digest
+- **THEN** the system must refuse the block before use
 
-#### Scenario: Malformed, oversized or unknown-field file
+#### Scenario: File that is a link
 
-- **WHEN** a proposed file is above the size limit, is not valid, has a duplicate key or has an unknown field
-- **THEN** the system must refuse the file before use and write an audit entry with the outcome denied
-
-#### Scenario: Path outside the repository
-
-- **WHEN** the path of a proposed file has `..`, is absolute, or names a symbolic link or a submodule
-- **THEN** the system must refuse the file before the read and write an audit entry with the outcome denied
-
-#### Scenario: Unreadable profile reference
-
-- **WHEN** a proposed file names a profile that the caller cannot read
-- **THEN** the system must refuse the file without a read of that profile and write an audit entry with the outcome denied
+- **WHEN** the tree entry of the settings file or of its directory is a symbolic link or a submodule
+- **THEN** the system must refuse the start before the read and write an audit entry with the outcome denied
 
 ### Requirement: Stored custom steps
 
@@ -83,6 +74,20 @@ The system SHALL limit the execution block to 64 KiB at the write of a profile a
 - **WHEN** a profile write has an execution block that is larger than 64 KiB
 - **THEN** the system must refuse the write and write an audit entry with the outcome denied
 
+#### Scenario: Block saved without the action
+
+- **WHEN** a person with `profile:write` and without `profile:open` adds, changes or deletes an execution block
+- **THEN** the system must refuse the write, name the missing action and write an audit entry with the outcome denied
+
+### Requirement: Retry of a start
+
+The system SHALL answer a repeated start with the same idempotency key with the first job, also when the source changed between the two calls.
+
+#### Scenario: Source changes between two calls
+
+- **WHEN** a caller repeats a start with the same key after a new revision of the profile
+- **THEN** the system must check the actions of the caller for that job and answer with the first job
+
 ### Requirement: Commit of an apply
 
 The system SHALL use the execution settings of the plan for its apply.
@@ -94,8 +99,8 @@ The system SHALL use the execution settings of the plan for its apply.
 
 #### Scenario: Revision of the plan cannot be used
 
-- **WHEN** the profile revision of the plan is retracted or its profile is deleted before the apply
-- **THEN** the system must refuse the apply, ask for a new plan, never use a newer revision and write an audit entry with the outcome denied
+- **WHEN** the profile revision of a job is retracted or its profile is deleted before a phase starts
+- **THEN** the system must end the job as failed with a reason that asks for a new plan, never use a newer revision and write an audit entry with the outcome denied
 
 #### Scenario: Plan without evidence
 

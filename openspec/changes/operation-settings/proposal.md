@@ -111,7 +111,7 @@ on 21 December 2026. ADR 438 records the answers. The lead answered question 8.
 | 1. Pinned branch | Protection is optional and off by default (ADR 438 decision 3). |
 | 2. Ambient credentials | The cloud identity of the pod reaches each step, also a hook. The guide says so (ADR 438 decision 8). |
 | 3 and 5. Move command and its target | The command names its target profile. It gives a warning when the unit does not select that profile (ADR 438 decision 7). |
-| 4. Authority | `unit:manage` and `unit:define-steps` for the execution source and the pinned branch, `unit:manage` for the preview mode, and `namespace:manage-gates` for the source of the rules (ADR 438 decision 6). |
+| 4. Authority | `unit:manage` and `unit:define-steps` for the execution source and the pinned branch, `unit:manage` for the preview mode, and `namespace:manage-gates` for the source of the rules (ADR 438 decision 6). The part for the rules moves to another change. |
 | 6. Size | 64 KiB for the execution block only, also checked at the write of the profile (ADR 438 decision 2). |
 | 7. Branch movement | An apply uses the commit SHA of its plan (ADR 438 decision 5). |
 | Revision of a profile | The unit names the profile. Each start pins the newest revision in its job, and an apply uses the revision of its plan (lead, 23 December 2026, from ADR 417 decision 3 and ADR 438). |
