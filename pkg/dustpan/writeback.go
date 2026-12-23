@@ -1,0 +1,143 @@
+package dustpan
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+
+	"opendustpan.org/opendustpan/internal/writebacksvc"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/maintenance"
+	"opendustpan.org/opendustpan/pkg/namespace"
+)
+
+const (
+	// writeBackCleanupPurpose is the name of the housekeeping purpose of the
+	// cleanup of write-back jobs.
+	writeBackCleanupPurpose = "write-back-cleanup"
+	// writeBackCleanupLoops is how many cleanups one instance runs at a time.
+	// The second look of a cleanup waits up to two minutes, so one loop would
+	// hold back the cleanup of the next job.
+	writeBackCleanupLoops = 4
+)
+
+var errCleanerPorts = errors.New(
+	"write-back cleanup: the namespace store has no audit log or no state of the installation",
+)
+
+// newWriteBackCleaner builds the cleanup of write-back jobs, the operation
+// job.abandon. It returns false when the server lacks a port that the cleanup
+// needs: the job store, the durable store, the namespace service, the Git host
+// service or the authorizer. A namespace store without the state of the
+// installation or without the audit log is an error: the job store starts the
+// operations in any case, and nothing would run them.
+func newWriteBackCleaner(svc services, cfg *settings) (*writebacksvc.Cleaner, bool, error) {
+	if cfg.jobStore == nil || cfg.durableStore == nil || svc.namespaces == nil || svc.forgeSvc == nil ||
+		cfg.authorizer == nil {
+		return nil, false, nil
+	}
+
+	state, hasState := cfg.namespaceStore.(maintenance.Store)
+	log, hasAudit := cfg.namespaceStore.(job.DenialAuditor)
+
+	if !hasState || !hasAudit {
+		return nil, false, errCleanerPorts
+	}
+
+	housekeeper, err := housekeepingPrincipalOf(writeBackCleanupPurpose)
+	if err != nil {
+		return nil, false, err
+	}
+
+	logger := cfg.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	cleaner, err := writebacksvc.NewCleaner(writebacksvc.CleanerConfig{
+		Jobs: cfg.jobStore, Namespaces: jobNamespaces{namespaces: svc.namespaces},
+		OpenHost: func(
+			ctx context.Context, e audit.Entry, ns namespace.Name, id string,
+		) (writebacksvc.CleanupHost, error) {
+			return svc.forgeSvc.Open(ctx, e, ns, id)
+		},
+		Principal: housekeeper, Authorizer: cfg.authorizer, Now: cfg.now, Wait: nil, Logger: logger,
+		Ready: func(ctx context.Context) error { return takesWrites(ctx, state) }, Audit: log,
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("write-back cleanup: %w", err)
+	}
+
+	return cleaner, true, nil
+}
+
+// takesWrites returns an error that wraps maintenance.ErrInMaintenance when the
+// installation is not in the normal state. The store refuses each write in that
+// state too. This check comes before the calls to the Git host, which the store
+// cannot refuse.
+func takesWrites(ctx context.Context, store maintenance.Store) error {
+	state, err := store.GetState(ctx)
+	if err != nil {
+		return fmt.Errorf("read the installation state: %w", err)
+	}
+
+	if state != maintenance.StateNormal {
+		return maintenance.ErrInMaintenance
+	}
+
+	return nil
+}
+
+// newWriteBackRunner builds the runner that claims the cleanups. It is not the
+// runner of the job schedules, because a slow Git host must not hold back a
+// schedule.
+func (s *Server) newWriteBackRunner() (*durable.Runner, error) {
+	runner, err := durable.NewRunner(durable.RunnerConfig{
+		Store:                s.tracked(),
+		Owner:                s.durableOwner,
+		Kinds:                []durable.KindSpec{s.writeBackCleaner.Kind()},
+		Lease:                s.leaseSetting(),
+		RenewEvery:           0,
+		PollEvery:            0,
+		MaxAttempts:          writebacksvc.CleanupAttempts,
+		ExpiryLimit:          0,
+		DeadlineReleaseLimit: 0,
+		Backoff:              durable.Backoff{Base: writebacksvc.CleanupBackoff, Max: writebacksvc.CleanupMaxBackoff},
+		ClaimBackoff:         durable.Backoff{Base: 0, Max: 0},
+		WriteTimeout:         0,
+		// Maintenance mode refuses the record of a result. The operation waits,
+		// and the wait counts no attempt.
+		Deferred:           func(err error) bool { return errors.Is(err, maintenance.ErrInMaintenance) },
+		StopOnRenewalError: true,
+		Logger:             s.logger,
+		Rand:               nil,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("write-back runner: %w", err)
+	}
+
+	return runner, nil
+}
+
+// startWriteBack starts the loops of the cleanup on ctx, or nothing when the
+// server has none.
+func (s *Server) startWriteBack(ctx context.Context, sweeps *sync.WaitGroup) error {
+	if s.writeBackCleaner == nil {
+		return nil
+	}
+
+	runner, err := s.newWriteBackRunner()
+	if err != nil {
+		return err
+	}
+
+	for range writeBackCleanupLoops {
+		sweeps.Go(func() { runner.Run(ctx) })
+	}
+
+	return nil
+}
