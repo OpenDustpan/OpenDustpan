@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
@@ -123,10 +124,26 @@ func setJobParts(c *job.ServiceConfig, svc services, cfg *settings) error {
 	}
 
 	if reconciler != nil {
-		c.DispatchQueued = reconciler.DispatchQueued
+		c.DispatchQueued = dispatchAtApproval(reconciler.DispatchQueued)
 	}
 
 	return setJobArtifacts(c, svc, cfg)
+}
+
+// approvalDispatchTimeout bounds the dispatch that follows an approval, because the
+// answer of the approval waits for it.
+const approvalDispatchTimeout = 10 * time.Second
+
+// dispatchAtApproval returns dispatch with a new context of the server for each call,
+// with a time limit. The dispatch acts as a principal of the server, so it gets no
+// value of a request.
+func dispatchAtApproval(dispatch func(context.Context, job.ID) error) func(job.ID) error {
+	return func(id job.ID) error {
+		ctx, cancel := context.WithTimeout(context.Background(), approvalDispatchTimeout)
+		defer cancel()
+
+		return dispatch(ctx, id)
+	}
 }
 
 // setJobRefProtected gives the service the source filters of the namespace,

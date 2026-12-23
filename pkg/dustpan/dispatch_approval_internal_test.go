@@ -1,6 +1,8 @@
 package dustpan
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +22,12 @@ func TestApprovalDispatchesWithoutTheSchedule(t *testing.T) {
 
 	env := artifactWiring(t)
 
+	// The store checks the age of the plan on its own clock.
+	planned, err := env.store.DatabaseNow(t.Context())
+	if err != nil {
+		t.Fatalf("clock of the store: %v", err)
+	}
+
 	j := queuedApplyWith(t, &env, func(j *job.Job) {
 		var approval job.Gate
 
@@ -36,7 +44,7 @@ func TestApprovalDispatchesWithoutTheSchedule(t *testing.T) {
 					StoredSize: 0,
 					StoredMD5:  "",
 				},
-			}, StateVersion: "", CreatedAt: time.Now().UTC(), ExpiresAt: time.Time{}, RedactedAt: time.Time{},
+			}, StateVersion: "", CreatedAt: planned, ExpiresAt: time.Time{}, RedactedAt: time.Time{},
 		}
 		j.State, j.Phases[1].Gates = job.StateAwaitingApproval, []job.Gate{approval}
 	})
@@ -57,5 +65,24 @@ func TestApprovalDispatchesWithoutTheSchedule(t *testing.T) {
 	got, err := env.cfg.jobStore.Get(t.Context(), j.ID)
 	if err != nil || got.State != job.StateDispatched || got.Phases[1].Operation == "" {
 		t.Fatalf("job after the approval = %s, %q, %v, want a dispatched apply", got.State, got.Reason, err)
+	}
+}
+
+var errDispatchTest = errors.New("the dispatch is broken")
+
+// TestDispatchAtApprovalHasItsOwnContext proves that the dispatch at an approval has a
+// live context with a time limit, and that its error reaches the caller.
+func TestDispatchAtApprovalHasItsOwnContext(t *testing.T) {
+	t.Parallel()
+
+	err := dispatchAtApproval(func(ctx context.Context, id job.ID) error {
+		if _, bounded := ctx.Deadline(); !bounded || ctx.Err() != nil || id != "job-1" {
+			t.Errorf("dispatch of %s with limit %v and context error %v", id, bounded, ctx.Err())
+		}
+
+		return errDispatchTest
+	})("job-1")
+	if !errors.Is(err, errDispatchTest) {
+		t.Fatalf("dispatch = %v, want the error of the dispatch", err)
 	}
 }

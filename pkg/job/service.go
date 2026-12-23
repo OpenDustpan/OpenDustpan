@@ -251,9 +251,10 @@ type ServiceConfig struct {
 	// same policy that it gives to the HTTP handler and to the job store.
 	FreshGuard freshstep.Guard
 	// DispatchQueued dispatches a job at the approval that opens its last gate.
-	// The server gives it Reconciler.DispatchQueued. Nil leaves the job to the
+	// The server gives it Reconciler.DispatchQueued with a context of its own, never
+	// the one of the request. Nil leaves the job to the
 	// next run of the reconcile.
-	DispatchQueued func(ctx context.Context, id ID) error
+	DispatchQueued func(id ID) error
 }
 
 // NewFreshGuard returns the Guard of a destroy approval over the policy p.
@@ -300,7 +301,7 @@ type service struct {
 	maxPlanAge     time.Duration
 	artifacts      ArtifactStore
 	fresh          freshstep.Guard
-	dispatchQueued func(ctx context.Context, id ID) error
+	dispatchQueued func(id ID) error
 }
 
 // Starter is a Service that tells a retry from a first start. The REST API

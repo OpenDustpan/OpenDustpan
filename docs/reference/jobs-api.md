@@ -450,7 +450,14 @@ runs each tick. The schedule does these steps in this order:
 Each change that the schedule makes writes an audit entry. The subject of the
 entry is `@server`, the principal kind is `service`, and the entry holds the
 job ID. The reason starts with `job.reconcile:` and says why the schedule made
-the change. A server with no durable store does not run the
+the change.
+
+The server does not wait for the schedule when an approval opens the last gate of a
+job. It then does the dispatch of step 3 for that job at once, with the same checks.
+The reason of its entry ends with `an approval opened the last gate`. If the job
+cannot dispatch, the schedule tries again.
+
+A server with no durable store does not run the
 schedule.
 
 ## The job document

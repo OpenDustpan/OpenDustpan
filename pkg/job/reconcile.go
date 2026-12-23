@@ -217,6 +217,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) (ReconcileResult, error) {
 func (r *Reconciler) newRun() *reconcileRun {
 	return &reconcileRun{
 		r:       r,
+		cause:   "",
 		now:     r.cfg.Now().UTC(),
 		fences:  make(map[namespace.Name]namespace.Fence),
 		damaged: make(map[ID]struct{}),
@@ -236,6 +237,8 @@ func (r *Reconciler) newRun() *reconcileRun {
 // reconcileRun is the state of one run: its time, the fences that it read and
 // the count of its changes.
 type reconcileRun struct {
+	// cause says what started the dispatch, or is empty for the schedule.
+	cause  string
 	r      *Reconciler
 	now    time.Time
 	fences map[namespace.Name]namespace.Fence
@@ -529,6 +532,10 @@ func (run *reconcileRun) dispatch(ctx context.Context, j *Job) error {
 	why := "the wait of the job ended: phase " + string(j.Phases[j.Current].Kind) + " dispatched"
 	if j.Wait != WaitNone {
 		why += " after the wait " + string(j.Wait)
+	}
+
+	if run.cause != "" {
+		why += "; " + run.cause
 	}
 
 	changed, err := run.apply(ctx, j, &c, action, why)

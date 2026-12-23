@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 var errDispatchBroken = errors.New("the dispatch is broken")
@@ -18,24 +18,17 @@ var errDispatchBroken = errors.New("the dispatch is broken")
 // recordingDispatcher holds the jobs of the calls of DispatchQueued.
 type recordingDispatcher struct {
 	asked []job.ID
-	// ended is the error of the context at the call.
-	ended error
-	// bounded reports whether the call had a deadline.
-	bounded bool
-	err     error
 }
 
 // DispatchQueued stands for Reconciler.DispatchQueued.
-func (d *recordingDispatcher) DispatchQueued(ctx context.Context, id job.ID) error {
+func (d *recordingDispatcher) DispatchQueued(id job.ID) error {
 	d.asked = append(d.asked, id)
-	d.ended = ctx.Err()
-	_, d.bounded = ctx.Deadline()
 
-	return d.err
+	return nil
 }
 
 // dispatchRig is approveRig with the dispatch d.
-func dispatchRig(t *testing.T, d func(context.Context, job.ID) error, opts ...rigOption) *rig {
+func dispatchRig(t *testing.T, d func(job.ID) error, opts ...rigOption) *rig {
 	t.Helper()
 
 	return newRig(t, append(opts, func(cfg *job.ServiceConfig, r *rig) {
@@ -45,22 +38,6 @@ func dispatchRig(t *testing.T, d func(context.Context, job.ID) error, opts ...ri
 			r.authz.allow[string(action)+" "+r.unit.String()] = true
 		}
 	})...)
-}
-
-// endingStore is a svcStore that calls end after each change that it stored.
-type endingStore struct {
-	*svcStore
-
-	end func()
-}
-
-// Apply implements job.Store.
-func (s endingStore) Apply(
-	ctx context.Context, c job.Change, f namespace.Fence, e []audit.Entry,
-) (job.Job, error) {
-	defer s.end()
-
-	return s.svcStore.Apply(ctx, c, f, e)
 }
 
 // TestApprovalDispatchesTheJob proves that the approval that opens the last gate
@@ -93,10 +70,6 @@ func TestApprovalDispatchesTheJob(t *testing.T) {
 			if !slices.Equal(d.asked, tt.want) {
 				t.Fatalf("dispatches = %v, want %v", d.asked, tt.want)
 			}
-
-			if len(tt.want) > 0 && !d.bounded {
-				t.Fatal("the dispatch has no time limit")
-			}
 		})
 	}
 }
@@ -108,9 +81,9 @@ func TestApprovalStandsWhenTheDispatchFails(t *testing.T) {
 
 	for _, tt := range []struct {
 		name string
-		d    func(context.Context, job.ID) error
+		d    func(job.ID) error
 	}{
-		{"a failed dispatch", func(context.Context, job.ID) error { return errDispatchBroken }},
+		{"a failed dispatch", func(job.ID) error { return errDispatchBroken }},
 		{"no dispatch", nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -124,27 +97,6 @@ func TestApprovalStandsWhenTheDispatchFails(t *testing.T) {
 				t.Fatalf("Approve = %v with %d changes, want one stored approval", err, len(r.store.applies))
 			}
 		})
-	}
-}
-
-// TestDispatchOutlivesTheRequest proves that the end of the request after the
-// approval is stored does not stop the dispatch.
-func TestDispatchOutlivesTheRequest(t *testing.T) {
-	t.Parallel()
-
-	d := new(recordingDispatcher)
-	ctx, cancel := context.WithCancel(t.Context())
-	r := dispatchRig(t, d.DispatchQueued, func(cfg *job.ServiceConfig, r *rig) {
-		cfg.Store = endingStore{svcStore: r.store, end: cancel}
-	})
-	r.seed(func(j *job.Job) { j.Phases[1].Approvals = []job.Approval{approvedBy("bob")} })
-
-	if _, err := r.svc.Approve(ctx, actorOf("carol"), approveID, job.VerdictApprove, r.binding(), ""); err != nil {
-		t.Fatalf("Approve = %v", err)
-	}
-
-	if ctx.Err() == nil || len(d.asked) != 1 || d.ended != nil {
-		t.Fatalf("dispatches = %v with the context error %v, want one that goes on", d.asked, d.ended)
 	}
 }
 
@@ -233,6 +185,20 @@ func TestDispatchQueuedKeepsTheChecks(t *testing.T) {
 				t.Fatalf("changes %d, denials %d, holds %d; want %d, %d, %d",
 					s.applied.Load(), len(s.denied), len(s.held), tt.applied, tt.denied, tt.held)
 			}
+
+			wantApprovalCause(t, s.entries)
 		})
+	}
+}
+
+// wantApprovalCause fails the test when an entry does not say that an approval caused
+// the change.
+func wantApprovalCause(t *testing.T, entries []audit.Entry) {
+	t.Helper()
+
+	for i := range entries {
+		if !strings.HasSuffix(entries[i].Reason, "; an approval opened the last gate") {
+			t.Fatalf("reason = %q, want the approval as the cause", entries[i].Reason)
+		}
 	}
 }
