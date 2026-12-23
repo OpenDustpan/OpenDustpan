@@ -23,6 +23,7 @@ type fireProbe struct {
 	allowEverything
 	*savers
 	unitsPort
+
 	at         int
 	change     func(*trigger.Trigger)
 	reads      int
@@ -79,7 +80,8 @@ func (p *fireProbe) setup(t *testing.T, auth identity.Authorizer) *triggers.Hand
 	now := func() time.Time { return time.Unix(1_800_000_000, 0) }
 	var err error
 	p.dispatcher, err = trigger.NewDispatcher(trigger.DispatcherConfig{
-		Follows: nil, Store: p, Starter: p, Savers: p, Units: p, Audit: &p.audit, Fences: fences{}, Versions: nil, Now: now,
+		Follows: nil, Store: p, Starter: p, Savers: p, Units: p, Audit: &p.audit,
+		Fences: fences{}, Versions: nil, Now: now,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -108,13 +110,15 @@ func fireChanges() map[string]func(*trigger.Trigger) {
 		"tool":      func(row *trigger.Trigger) { row.Unit.Tool = "pulumi" },
 		"kind": func(row *trigger.Trigger) {
 			row.Kind = trigger.KindReviewRequestPush
-			row.Frequency = trigger.Frequency{}
+			row.Frequency = trigger.Frequency{Preset: "", Cron: ""}
 		},
 	}
 }
 
 const (
-	fireChecks    = " get object grant grant get"
+	fireGet       = " get"
+	fireGrant     = " grant"
+	fireChecks    = fireGet + " object" + fireGrant + fireGrant + fireGet
 	missingBody   = `{"message":"not found","code":404,"errorCode":"trigger.not-found"}` + "\n"
 	failureBody   = `{"message":"internal error","code":500,"errorCode":"server.internal"}` + "\n"
 	forbiddenBody = `{"message":"forbidden","code":403,"errorCode":"access.denied"}` + "\n"
@@ -125,7 +129,7 @@ const (
 
 func TestFireReturnedRow(t *testing.T) {
 	t.Parallel()
-	for i, trace := range []string{" get", " get get", " get" + fireChecks} {
+	for i, trace := range []string{fireGet, fireGet + fireGet, fireGet + fireChecks} {
 		for name, change := range fireChanges() {
 			if i == 0 && name == "kind" {
 				continue
@@ -146,7 +150,13 @@ func TestFireReturnedRow(t *testing.T) {
 }
 
 func fireRequest(id string) request {
-	return request{method: http.MethodPost, path: basePath + "/" + id + "/fire", token: testToken, body: "", header: nil}
+	return request{
+		method: http.MethodPost,
+		path:   basePath + "/" + id + "/fire",
+		token:  testToken,
+		body:   "",
+		header: nil,
+	}
 }
 
 func (p *fireProbe) checkTrace(t *testing.T, want string, count int) {
@@ -193,12 +203,13 @@ func TestFireCurrentRow(t *testing.T) {
 
 func TestFireReadFailure(t *testing.T) {
 	t.Parallel()
-	for i, trace := range []string{" get", " get get", " get" + fireChecks} {
+	for i, trace := range []string{fireGet, fireGet + fireGet, fireGet + fireChecks} {
 		var p fireProbe
 		p.at = i + 1
 		h := p.setup(t, allowEverything{})
 		w := serve(t, h, fireRequest("trg-seed"))
-		if w.Code != http.StatusInternalServerError || w.Body.String() != failureBody || w.Header().Get("Location") != "" {
+		if w.Code != http.StatusInternalServerError || w.Body.String() != failureBody ||
+			w.Header().Get("Location") != "" {
 			t.Errorf("%d %q", w.Code, w.Body.String())
 		}
 		p.checkTrace(t, trace, 0)
@@ -261,7 +272,8 @@ func (p *fireProbe) checkDirect(t *testing.T, layer string) {
 		req.Namespace, req.Trigger, req.Now = "acme", "trg-seed", time.Unix(1_800_000_000, 0)
 		id, err = p.dispatcher.Manual(ctx, actor, req)
 	} else {
-		id, err = p.manager.Fire(ctx, caller, "acme", "trg-seed", trigger.FireInput{})
+		var input trigger.FireInput
+		id, err = p.manager.Fire(ctx, caller, "acme", "trg-seed", input)
 	}
 	if id != "" || !errors.Is(err, trigger.ErrNotFound) || err.Error() != trigger.ErrNotFound.Error() {
 		t.Fatalf("id %q, error %v", id, err)

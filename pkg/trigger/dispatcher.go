@@ -202,8 +202,8 @@ func (d *dispatcher) Manual(ctx context.Context, actor job.Actor, req ManualRequ
 		return "", err
 	}
 
-	if err = checkEnabled(&t, req.Trigger); err != nil {
-		return "", err
+	if enabledErr := checkEnabled(&t, req.Trigger); enabledErr != nil {
+		return "", enabledErr
 	}
 
 	// The key of the caller wins, so a retry across a minute boundary gives the
@@ -250,8 +250,8 @@ func (d *dispatcher) load(ctx context.Context, ns namespace.Name, id ID) (Trigge
 		return Trigger{}, fmt.Errorf("trigger %s: %w", quote(string(id)), err)
 	}
 
-	if err = checkEnabled(&t, id); err != nil {
-		return Trigger{}, err
+	if enabledErr := checkEnabled(&t, id); enabledErr != nil {
+		return Trigger{}, enabledErr
 	}
 
 	return t, nil

@@ -122,8 +122,8 @@ func (h *Handler) resolveWith(
 		return target{}, err
 	}
 
-	if err = h.readTrigger(r, &t, read); err != nil {
-		return target{}, err
+	if readErr := h.readTrigger(r, &t, read); readErr != nil {
+		return target{}, readErr
 	}
 
 	return t, nil
