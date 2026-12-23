@@ -36,9 +36,9 @@ The message of the refused save gives the clause to add. What still costs time: 
 
 ## ADR check
 
-**ADR 467: The credential kind `server`.** Decided by the lead under the owner's delegation, 2026-12-22. This change builds decisions 1 and 2. No conflict.
+**ADR 467: The credential kind `server`.** Decided by the lead, delegated by the project owner on 2026-12-22. This change builds decisions 1 and 2. No conflict.
 
-**ADR 223: Access limits.** Current rule: this ADR, with ADR 240, 313, 362 and 467. Decision 4 has the note "owner decision of 2026-10-18" for the list of kinds. ADR 467 changes the list under the owner's delegation. Decision 5 (fail closed): a limit whose text the engine cannot read stays in the evaluation. No conflict.
+**ADR 223: Access limits.** Current rule: this ADR, with ADR 240, 313, 362 and 467. Decision 4 has the note "owner decision of 2026-10-18" for the list of kinds. ADR 467 adds one kind to the list, as the project owner delegated to the lead. Decision 5 (fail closed): a limit whose text the engine cannot read stays in the evaluation. No conflict.
 
 **ADR 226: Facts.** Decision 4 has the same list. ADR 467 changes it. No conflict.
 
