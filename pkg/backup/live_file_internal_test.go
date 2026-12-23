@@ -528,7 +528,8 @@ func TestMarkRestoredCopiesRefusesAChangedManifest(t *testing.T) {
 	manifest := testManifest(t, nil, []DamagedBlob{entryOf(key, DamageMismatch)})
 	found := findingsOf(manifest)
 
-	if err := u.svc.markRestoredCopies(t.Context(), sc, in, manifest, &found); err != nil || found.DamagedHeld != 0 {
+	err = u.svc.markRestoredCopies(t.Context(), sc, in, manifest, &found)
+	if err != nil || found.DamagedHeld != 0 {
 		t.Fatalf("markRestoredCopies = %v with %d copies, want nil and 0", err, found.DamagedHeld)
 	}
 
