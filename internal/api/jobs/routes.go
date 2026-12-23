@@ -14,7 +14,6 @@ import (
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -47,6 +46,9 @@ type target struct {
 	// damaged is true when the stored row of the job cannot be read. The job
 	// then holds the ID and the unit of the row only, and no other value.
 	damaged bool
+	// deletedUnit is the stable ID of the unit of a damaged job when the unit
+	// is deleted, else empty. The object of the request is then the namespace.
+	deletedUnit string
 }
 
 // TargetResolver finds the object of a request. It answers errNotFound for
@@ -339,6 +341,7 @@ func (h *Handler) resolveNamespace(r *http.Request) (target, error) {
 		job:          noJob,
 		obj:          identity.NamespaceObject(ns.Name),
 		damaged:      false,
+		deletedUnit:  "",
 	}, nil
 }
 
@@ -349,7 +352,8 @@ func (h *Handler) resolveNamespace(r *http.Request) (target, error) {
 // A job whose stored body does not decode resolves to its unit, found from
 // the unit ID column of the row and not from the body, and the target is
 // marked damaged. The wrapper authorizes the caller on that unit first, and
-// then answers 409 for each route except cancel. A row whose namespace is
+// then answers 409 for each route except cancel. When the unit is deleted, the
+// wrapper authorizes the caller on the namespace. A row whose namespace is
 // another one, or whose unit the handler cannot find or trust, answers
 // errNotFound, so that the answer never tells that the row exists.
 func (h *Handler) resolveJob(r *http.Request) (target, error) {
@@ -417,7 +421,7 @@ func (h *Handler) loadTarget(ctx context.Context, ns namespace.Namespace, id job
 		return target{}, errNotFound
 	}
 
-	return target{sessionOwner: nil, proof: nil, ns: ns, job: j, obj: j.Spec.Unit, damaged: false}, nil
+	return target{sessionOwner: nil, proof: nil, ns: ns, job: j, obj: j.Spec.Unit, damaged: false, deletedUnit: ""}, nil
 }
 
 // errRepaired is the answer when the row of a job was repaired between the
@@ -429,7 +433,8 @@ var errRepaired = fmt.Errorf(
 )
 
 // damagedTarget finds the unit of the damaged job id from the unit ID of its
-// row. The target holds the ID and the unit, and nothing else of the job.
+// row. The target holds the ID and the unit, and nothing else of the job. For a
+// deleted unit, the object of the target is the namespace.
 func (h *Handler) damagedTarget(ctx context.Context, ns namespace.Namespace, id job.ID) (target, error) {
 	row, rowNs, err := h.jobs.GetDamaged(ctx, id)
 	if errors.Is(err, job.ErrNotFound) {
@@ -453,11 +458,11 @@ func (h *Handler) damagedTarget(ctx context.Context, ns namespace.Namespace, id 
 		return target{}, errNotFound
 	}
 
-	unit, err := h.unitRef(ctx, ns.Name, row.UnitID)
+	unit, deleted, err := h.damagedObject(ctx, ns.Name, row.UnitID)
 
 	switch {
-	case errors.Is(err, errUnitUnresolved), errors.Is(err, inventory.ErrUnitNotFound):
-		// An unknown unit answers as an unknown job: the caller learns
+	case errors.Is(err, errUnitUnresolved):
+		// A unit that the server cannot trust answers as an unknown job: the caller learns
 		// nothing about the row.
 		return target{}, errNotFound
 	case err != nil:
@@ -475,7 +480,7 @@ func (h *Handler) damagedTarget(ctx context.Context, ns namespace.Namespace, id 
 
 	stub.ID, stub.Spec.Unit = id, unit
 
-	return target{sessionOwner: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true}, nil
+	return target{sessionOwner: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true, deletedUnit: deleted}, nil
 }
 
 // enforce wraps one route table row: it authenticates, finds the object,

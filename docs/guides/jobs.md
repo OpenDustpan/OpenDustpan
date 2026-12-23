@@ -54,7 +54,7 @@ expires or closes a damaged job. It stays as it is until a person cancels it.
 
 The 409 has the same text each time. The text names the cancel route. It holds
 no content of the row. A caller without `job:read` on the unit of the job, a damaged job of
-another namespace, and a damaged job whose unit the server cannot find get the
+another namespace, and a damaged job whose unit ID is not valid get the
 same 404 as for an unknown job, so these answers never tell that the row
 exists.
 
@@ -62,6 +62,8 @@ Each entry of `damagedJobs.rows` has the job ID (`id`), the kind of the damage
 (`reason`, for example `the body is not JSON`), the state of the row (`state`)
 and its stack or workspace (`unit`, with `id`, `tool` and `name`). The values
 come from the columns of the row and from the inventory, never from the body.
+When the stack or workspace is deleted, `unit` has its `id` and
+`"deleted": true`, and `tool` and `name` are empty.
 To find the damaged jobs of a namespace:
 
 ```
@@ -83,8 +85,17 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 The server finds the unit of the job from the unit ID column of the row, not
 from the body. The caller needs `job:read` and `job:cancel` on that unit. A
-row whose unit the server cannot find, a row of another namespace, and a
-caller without `job:read` get the same 404 as for an unknown job. The server
+row whose unit ID is not valid, a row of another namespace, and a
+caller without `job:read` get the same 404 as for an unknown job.
+
+You can also cancel a damaged job after the stack or workspace was deleted or
+purged. The caller then needs `job:read` and `job:cancel` on the whole
+namespace. A grant on the deleted stack does not count, and a new stack with
+the same name does not change this. The answer has `"deleted": true` in `unit`.
+The audit entry names the namespace, and its change `deletedUnit` has the ID of
+the stack or workspace.
+
+The server
 changes the state of the row to `canceled` and writes the audit entry
 `job:cancel` with the reason of the caller and the change `damaged`. It ends no
 durable operation for the row. The answer holds the ID, the unit and the state

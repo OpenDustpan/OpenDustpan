@@ -31,8 +31,10 @@ type UnitResolver interface {
 	Unit(ctx context.Context, ref identity.Object) (identity.Object, error)
 	// UnitByID returns the live unit with the stable ID unitID of the
 	// namespace ns, as Unit does. It returns ErrNotFound for an unknown
-	// unit and for a unit of another namespace. The service uses it for a
-	// damaged job row, which holds no unit reference that can be read.
+	// unit and for a unit of another namespace. When no live unit of the
+	// installation has the ID, the error wraps ErrUnitGone too: the unit is
+	// deleted, and possibly purged. The service uses the method for a damaged
+	// job row, which holds no unit reference that can be read.
 	UnitByID(ctx context.Context, ns namespace.Name, unitID string) (identity.Object, error)
 }
 

@@ -16,6 +16,9 @@ const (
 	changeKeyJob       = "job"
 	changeKeyOperation = "operation"
 	changeKeyAgent     = "agent"
+	// changeKeyDeletedUnit holds the stable ID of the unit of a damaged job
+	// when the unit is deleted.
+	changeKeyDeletedUnit = "deletedUnit"
 )
 
 // Cancel implements Service. Each check fails closed, and the order is the
@@ -83,11 +86,14 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 // cancelDamaged cancels the job id, whose stored body does not decode, so that
 // an operator can clear it. It checks job:read and job:cancel on the unit of
 // the row, which it finds from the unit ID column of the row and not from the
-// body, as Cancel does for a job that decodes. A row whose unit it cannot find
+// body, as Cancel does for a job that decodes. For a deleted unit it checks
+// both actions on the namespace of the row, so a grant on the unit alone never
+// counts. A row with an invalid unit ID, or with a unit of another namespace,
 // is ErrNotFound, and no caller learns more. The store ends no durable
 // operation for such a row: the job stays stopped and holds no body to read.
-// It returns a Job that holds only what the row proves: the ID, the unit, the
-// state canceled, and the version and the times that the store wrote.
+// It returns a Job that holds only what the row proves: the ID, the unit (or
+// the namespace when the unit is deleted), the state canceled, and the version
+// and the times that the store wrote.
 func (s *service) cancelDamaged(ctx context.Context, a Actor, id ID, reason string) (Job, error) {
 	row, unit, err := s.damagedUnit(ctx, id)
 	if err != nil {
@@ -128,6 +134,14 @@ func (s *service) cancelDamaged(ctx context.Context, a Actor, id ID, reason stri
 	entry.Changes = append(entry.Changes, audit.Change{
 		Key: "damaged", Old: nil, New: row.Reason, Layer: "", TakesEffect: "",
 	})
+
+	// The entry names the namespace as its object when the unit is deleted, so
+	// it holds the ID of the unit as a change.
+	if !unit.IsUnit() {
+		entry.Changes = append(entry.Changes, audit.Change{
+			Key: changeKeyDeletedUnit, Old: nil, New: row.UnitID, Layer: "", TakesEffect: "",
+		})
+	}
 
 	stored, err := s.store.CancelDamaged(ctx, id, fence, []audit.Entry{entry})
 	if errors.Is(err, ErrInvalid) {
@@ -242,7 +256,8 @@ func (s *service) changeEntry(
 // damagedUnit reads the damaged row id and finds the unit that the row names.
 // It returns the damaged row and the unit.
 // It checks that the unit is the one that the row names, in the namespace of
-// the row.
+// the row. For a deleted unit it returns the namespace of the row in place of
+// the unit: a grant on the whole namespace is then the only one that counts.
 func (s *service) damagedUnit(ctx context.Context, id ID) (DamagedRow, identity.Object, error) {
 	row, ns, err := s.store.GetDamaged(ctx, id)
 
@@ -256,6 +271,12 @@ func (s *service) damagedUnit(ctx context.Context, id ID) (DamagedRow, identity.
 	}
 
 	unit, err := s.units.UnitByID(ctx, ns, row.UnitID)
+	// Defense in depth: the resolver refuses an empty ID too. This check stays
+	// so that a row with no unit ID never counts as a row of a deleted unit.
+	if errors.Is(err, ErrUnitGone) && row.UnitID != "" {
+		return row, identity.NamespaceObject(ns), nil
+	}
+
 	if err != nil {
 		return DamagedRow{}, identity.Object{}, fmt.Errorf("get unit of damaged job: %w", err)
 	}

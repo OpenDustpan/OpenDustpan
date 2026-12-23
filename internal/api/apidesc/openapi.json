@@ -5703,6 +5703,9 @@
       },
       "JobUnit": {
         "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },

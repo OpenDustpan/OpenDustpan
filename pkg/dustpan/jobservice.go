@@ -381,7 +381,9 @@ func (u jobUnits) Unit(ctx context.Context, ref identity.Object) (identity.Objec
 	return bare.WithUnitID(e.UnitID), nil
 }
 
-// UnitByID implements job.UnitResolver. It finds a live unit only.
+// UnitByID implements job.UnitResolver. It finds a live unit only. An ID that
+// is not valid and a unit of another namespace are not job.ErrUnitGone: only a
+// valid ID that no live unit has is the ID of a deleted unit.
 func (u jobUnits) UnitByID(ctx context.Context, ns namespace.Name, unitID string) (identity.Object, error) {
 	if u.facts.reader == nil || !ident.Valid(unitID, maxJobUnitIDLength) {
 		return identity.Object{}, job.ErrNotFound
@@ -391,7 +393,7 @@ func (u jobUnits) UnitByID(ctx context.Context, ns namespace.Name, unitID string
 
 	switch {
 	case errors.Is(err, inventory.ErrUnitNotFound):
-		return identity.Object{}, job.ErrNotFound
+		return identity.Object{}, fmt.Errorf("%w: %w", job.ErrNotFound, job.ErrUnitGone)
 	case err != nil:
 		return identity.Object{}, fmt.Errorf("find unit %s: %w", unitID, err)
 	}

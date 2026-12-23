@@ -43,9 +43,10 @@ type damagedListed struct {
 
 // damagedUnit is the unit of a damaged row of a job list answer.
 type damagedUnit struct {
-	ID   string `json:"id"`
-	Tool string `json:"tool"`
-	Name string `json:"name"`
+	ID      string `json:"id"`
+	Tool    string `json:"tool"`
+	Name    string `json:"name"`
+	Deleted bool   `json:"deleted"`
 }
 
 // damagedIDs returns the job IDs of the damaged rows of a list answer.

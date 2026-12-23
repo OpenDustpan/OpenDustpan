@@ -224,6 +224,12 @@ func TestJobUnitsByID(t *testing.T) {
 				if !errors.Is(err, job.ErrNotFound) {
 					t.Fatalf("UnitByID = %v, %v; want job.ErrNotFound", got, err)
 				}
+
+				// Only a valid ID that no live unit has is the ID of a deleted unit.
+				gone := tc.name == "an unknown ID" || tc.name == "a deleted unit"
+				if errors.Is(err, job.ErrUnitGone) != gone {
+					t.Fatalf("UnitByID = %v; job.ErrUnitGone must be %v", err, gone)
+				}
 			case tc.wantErr != nil:
 				// A failure of the reader is not "no such unit".
 				if !errors.Is(err, tc.wantErr) || errors.Is(err, job.ErrNotFound) {

@@ -103,6 +103,16 @@ func (h *Handler) cancelJob(w http.ResponseWriter, r *http.Request, p identity.P
 	}
 
 	setETag(w, &j)
+
+	// The service names the namespace in place of a deleted unit.
+	if !j.Spec.Unit.IsUnit() && t.deletedUnit != "" {
+		out := toJobResponse(&j, h.approvers, h.freshGuard.Required(ctx))
+		out.Unit = toUnitResponse(j.Spec.Unit, t.deletedUnit)
+		h.writeJSON(ctx, w, http.StatusOK, out)
+
+		return
+	}
+
 	h.answerStartedJob(ctx, w, http.StatusOK, &j)
 }
 
