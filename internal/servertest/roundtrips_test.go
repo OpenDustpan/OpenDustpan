@@ -1119,6 +1119,59 @@ func (h *rtHarness) stageRelease() publishRequest {
 	}
 }
 
+type rtTrigger struct {
+	ID string `json:"id"`
+}
+
+// saveFollows gives each warm-up and measured read one trigger on web.
+// The caller deletes it before the next cycle.
+func (h *rtHarness) saveFollows() (string, rtTrigger) {
+	h.t.Helper()
+
+	h.ensureJobsPool()
+	h.token = h.storedTokensWithRole("admin")[0]
+	path := "/api/dustpan/v1/namespaces/acme/units/" + h.unitID("web") + "/triggers"
+	body := `{"kind":"follows","source":{"id":"` + h.unitID("web/base") + `"}}`
+
+	var saved rtTrigger
+	h.decode(h.call(http.MethodPost, path, body, http.StatusCreated), &saved)
+	if saved.ID == "" {
+		h.t.Fatal("the saved follows trigger has no ID")
+	}
+
+	return path, saved
+}
+
+func (h *rtHarness) readTriggerList() {
+	h.t.Helper()
+
+	path, saved := h.saveFollows()
+	var list struct {
+		Triggers []rtTrigger `json:"triggers"`
+	}
+	h.measure(func() {
+		h.decode(h.call(http.MethodGet, path, "", http.StatusOK), &list)
+	})
+	if len(list.Triggers) != 1 || list.Triggers[0].ID != saved.ID {
+		h.t.Fatal("the list must contain just the saved trigger")
+	}
+	h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
+}
+
+func (h *rtHarness) readTriggerDetail() {
+	h.t.Helper()
+
+	path, saved := h.saveFollows()
+	var got rtTrigger
+	h.measure(func() {
+		h.decode(h.call(http.MethodGet, path+"/"+saved.ID, "", http.StatusOK), &got)
+	})
+	if got.ID != saved.ID {
+		h.t.Fatal("the trigger ID differs from the saved ID")
+	}
+	h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
+}
+
 // requestFlow is one request flow and its budget. The run measures its body
 // only: the setup and the cleanup of a flow do not count.
 type requestFlow struct {
@@ -1174,6 +1227,11 @@ type requestFlow struct {
 // makes it in the transaction of the write, in the statement that already
 // reads the stack.
 //
+// The end of an update reads the job that started it, in the transaction of the
+// write, so that a job that ended cannot write. This is 1 round trip
+// (GetUpdateJob) in "pulumi update cycle" and in "pulumi stack restore". An update
+// that a job started pays 2 more, for its claim and for the clock.
+//
 // Each start of a mutating update also reads the manual locks that cover the
 // stack in the transaction of the start, so that a lock that commits after the
 // check of the service is still seen. So "pulumi update cycle", "pulumi stack
@@ -1211,6 +1269,15 @@ func requestFlows() []requestFlow {
 			})
 			h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
 		}},
+		// On warm PostgreSQL each GET read two settings (4 trips) and
+		// spent its last 33 trips loading the saver, checking access and
+		// resolving the follows source. The list took 30 more trips up to
+		// and including ListTriggersOfUnit. It reads the unit once more
+		// than the detail (4 trips).
+		{"trigger list", 63 + settingReadTrips + reachSettingReadTrips, (*rtHarness).readTriggerList},
+		// The detail took 27 other trips. It calls GetTrigger twice,
+		// once to resolve the route and once in the manager.
+		{"trigger detail", 60 + settingReadTrips + reachSettingReadTrips, (*rtHarness).readTriggerDetail},
 		{"lock", 34 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
@@ -1281,7 +1348,7 @@ func requestFlows() []requestFlow {
 		// lock by the stable ID of the stack, not by its name.
 		{
 			"pulumi update cycle",
-			71 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
+			72 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				h.measure(func() {
@@ -1333,7 +1400,7 @@ func requestFlows() []requestFlow {
 		// The restore appends its audit entry in the transaction that ends the
 		// restore update: one read of the namespace, one read of the last entry
 		// of the chain and one insert.
-		{"pulumi stack restore", 79 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"pulumi stack restore", 80 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
 			h.save(run, 1)
@@ -2454,11 +2521,11 @@ const droppedRunnerCredentialTrips = 2
 // group_mappings.
 const proxyRuleSetTrips = -2
 
-// sharingRuleTrips is the change in the fixed part for the table
-// output_sharing_rules, a table of Tables that the dev strip never counts. The
-// run makes 5 round trips for it, 2 fewer than perTable gives, as for
-// proxy_rule_sets.
-const sharingRuleTrips = -2
+// sharingRuleTrips is the change in the fixed part for the tables
+// output_sharing_rules and output_sharing_rule_outputs, which are in Tables and
+// which the dev strip never counts. The run makes 5 round trips for each, 2 fewer
+// than perTable gives, as for proxy_rule_sets.
+const sharingRuleTrips = -2 * 2
 
 // poolProxySettingsTrips is the change in the fixed part for the table
 // runner_pool_proxy_settings, a table of Tables that the dev strip never
