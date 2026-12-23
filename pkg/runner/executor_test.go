@@ -171,7 +171,7 @@ func TestExecutorBasics(t *testing.T) {
 
 	var zeroJob job.Job
 
-	if err := e.Abandon(t.Context(), zeroJob); err != nil {
+	if err := e.Abandon(t.Context(), &zeroJob); err != nil {
 		t.Fatalf("Abandon = %v, want nil", err)
 	}
 }

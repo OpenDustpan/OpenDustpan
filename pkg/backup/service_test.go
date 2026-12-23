@@ -329,6 +329,9 @@ func (f *blockingExporter) ExportPortable(
 // store transaction (durabletest.Domain), so a refused write changes neither
 // the row nor the steps of the operation.
 type fakeRegistry struct {
+	// claimOwner replaces the owner in the answer of StartBackupClaimed.
+	claimOwner string
+
 	mem    *durabletest.Mem
 	ops    durable.Store
 	domain durabletest.Domain
@@ -359,13 +362,14 @@ func newFakeRegistry() *fakeRegistry {
 	}
 
 	return &fakeRegistry{
-		mem:     mem,
-		ops:     mem.Store(),
-		domain:  domain,
-		fence:   fence,
-		mu:      sync.Mutex{},
-		rows:    map[backup.ID]backup.Record{},
-		failGet: nil,
+		claimOwner: "",
+		mem:        mem,
+		ops:        mem.Store(),
+		domain:     domain,
+		fence:      fence,
+		mu:         sync.Mutex{},
+		rows:       map[backup.ID]backup.Record{},
+		failGet:    nil,
 
 		failGetAfter: 0,
 		gets:         0,
@@ -422,6 +426,10 @@ func (f *fakeRegistry) StartBackupClaimed(
 	})
 	if err != nil {
 		return durable.Operation{}, fmt.Errorf("start backup %s: %w", r.ID, err)
+	}
+
+	if f.claimOwner != "" {
+		op.Claim.Owner = f.claimOwner
 	}
 
 	return op, nil

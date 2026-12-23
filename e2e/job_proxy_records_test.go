@@ -82,7 +82,7 @@ func jobProxyRecord(id int64, part proxyrecord.RecordPart, host string, status i
 	return proxyrecord.Record{
 		ID:        id,
 		Part:      part,
-		Time:      time.Now().UTC(),
+		Time:      time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC),
 		Operation: proxyrecord.Operation(jobproxy.OperationPlan),
 		Mode:      proxyrecord.Mode(jobproxy.ModeInspect),
 		Method:    http.MethodGet,

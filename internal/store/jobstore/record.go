@@ -84,6 +84,28 @@ func (s *Store) BeginStep(ctx context.Context, pc job.PhaseClaim, name string) e
 	})
 }
 
+// BeginCommit implements job.RecordStore.
+func (s *Store) BeginCommit(ctx context.Context, pc job.PhaseClaim, in job.DeliveryIntent) error {
+	return s.run.Write(ctx, pc.Fence, func(tx Tx) error {
+		j, err := claimed(ctx, tx, pc)
+		if err != nil {
+			return err
+		}
+
+		now, err := tx.Now(ctx)
+		if err != nil {
+			return err
+		}
+
+		changed, err := job.BeginCommitRecord(&j, stepKey(&pc, job.WriteBackStepCommit), in, now)
+		if err != nil || !changed {
+			return err
+		}
+
+		return save(ctx, tx, &j)
+	})
+}
+
 // EndStep implements job.RecordStore.
 func (s *Store) EndStep(
 	ctx context.Context, pc job.PhaseClaim, name string, end job.StepEndRecord,

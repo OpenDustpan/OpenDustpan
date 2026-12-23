@@ -109,10 +109,6 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 		return job.Job{}, err
 	}
 
-	if next.State != cur.State {
-		next.StateChangedAt = rules.now
-	}
-
 	t := transition{from: cur.State, next: &next, at: rules.now, by: req.by}
 	if err := updateAndNotify(ctx, tx, t, cur.Version); err != nil {
 		return job.Job{}, err
@@ -148,6 +144,12 @@ func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 		return err
 	}
 
+	// closeLate can end the job, so the time comes after it. The key of the
+	// cleanup holds this time, so it comes before afterChange.
+	if next.State != cur.State {
+		next.StateChangedAt = now
+	}
+
 	return afterChange(ctx, tx, cur, next, c.Event)
 }
 
@@ -163,6 +165,15 @@ func endProxyLogs(ctx context.Context, tx Tx, cur, next *job.Job, now time.Time)
 	entry := job.EndProxyLogs(next, cur.Current, now)
 	if entry == nil {
 		return nil
+	}
+
+	// Defense in depth: the decode of the job refuses a stored value that an
+	// audit entry cannot hold. This check stays so that no such value reaches
+	// the audit log. It does not rely on the decode.
+	// The error does not wrap job.ErrInvalid, because the request is not at
+	// fault.
+	if err := job.CheckStoredProxyLogs(&next.Phases[cur.Current]); err != nil {
+		return fmt.Errorf("%w: end the proxy logs of job %s", ErrDamaged, next.ID)
 	}
 
 	return tx.AppendAudit(ctx, []audit.Entry{*entry})
@@ -485,6 +496,43 @@ func (s *Store) SetVerification(ctx context.Context, id job.ID, v job.Verificati
 	return s.run.Write(ctx, fence, func(tx Tx) error {
 		changed, err := setVerificationIn(ctx, tx, id, v, fence.Namespace)
 		if err != nil || !changed {
+			return err
+		}
+
+		return tx.AppendAudit(ctx, e)
+	})
+}
+
+// SetCleanup implements job.Store.
+func (s *Store) SetCleanup(ctx context.Context, id job.ID, c job.Cleanup, fence namespace.Fence,
+	e []audit.Entry,
+) error {
+	if err := checkEntries(e, fence); err != nil {
+		return err
+	}
+
+	return s.run.Write(ctx, fence, func(tx Tx) error {
+		j, err := loadJob(ctx, tx, id, fence.Namespace)
+		if err != nil {
+			return err
+		}
+
+		now, err := tx.Now(ctx)
+		if err != nil {
+			return err
+		}
+
+		now = nextUpdateAt(now, j.UpdatedAt)
+
+		changed, err := job.SetCleanupRecord(&j, c, now)
+		if err != nil || !changed {
+			return err
+		}
+
+		prev := j.Version
+		j.Version, j.UpdatedAt = prev+1, now
+
+		if err := update(ctx, tx, &j, prev); err != nil {
 			return err
 		}
 

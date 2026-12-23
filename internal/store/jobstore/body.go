@@ -219,6 +219,17 @@ type deliveryBody struct {
 	DeliveredAt   time.Time `json:"deliveredAt"`
 }
 
+type intentBody struct {
+	Branch  string `json:"branch"`
+	Changes string `json:"changes"`
+}
+
+type cleanupBody struct {
+	State  string    `json:"state"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
+}
+
 type stateVersionBody struct {
 	Unit      unitBody  `json:"unit"`
 	VersionID string    `json:"versionID"`
@@ -250,7 +261,9 @@ type jobBody struct {
 	AgentMode    string            `json:"agentMode"`
 	BreakGlass   *breakGlassBody   `json:"breakGlass"`
 	Trigger      *triggerBody      `json:"trigger,omitempty"`
+	Intent       *intentBody       `json:"intent,omitempty"`
 	Delivery     *deliveryBody     `json:"delivery"`
+	Cleanup      *cleanupBody      `json:"cleanup,omitempty"`
 	Closed       *stateVersionBody `json:"closed"`
 	Verification string            `json:"verification"`
 	RequestHash  string            `json:"requestHash"`
@@ -587,6 +600,12 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		Refusals:   b.Refusals,
 	}
 
+	// The error does not wrap job.ErrInvalid, because the request is not at
+	// fault.
+	if err := job.CheckStoredProxyLogs(&out); err != nil {
+		return job.Phase{}, fmt.Errorf("%w: %w: proxy log", errBodyValue, ErrDamaged)
+	}
+
 	for i := range b.Steps {
 		s := &b.Steps[i]
 		// Keep a nil slice when there is no earlier version, so that the decoded job equals the original.
@@ -662,6 +681,34 @@ func decodeStateVersion(b *stateVersionBody) (*job.StateVersion, error) {
 	}, nil
 }
 
+// encodePhases returns the stored form of the phases of j, and job.ErrInvalid
+// for a phase that decodePhase would refuse.
+func encodePhases(j *job.Job) ([]phaseBody, error) {
+	var out []phaseBody
+
+	for i := range j.Phases {
+		// Defense in depth: the open and the append check the values, and
+		// decodePhase checks them again. Never write a proxy log that does not
+		// decode.
+		if err := job.CheckStoredProxyLogs(&j.Phases[i]); err != nil {
+			return nil, fmt.Errorf("encode job %s: %w", j.ID, err)
+		}
+
+		phase := encodePhase(&j.Phases[i])
+		// Defense in depth: a restore can bypass the writer, so decodePhase
+		// checks again. Never write a gate whose scope would change on reload.
+		for k := range phase.Gates {
+			scope, ok := storedGateScope(&phase.Gates[k], j.Spec.Unit)
+			if !ok || scope != j.Phases[i].Gates[k].Scope {
+				return nil, fmt.Errorf("encode job %s: %w: gate scope", j.ID, job.ErrInvalid)
+			}
+		}
+		out = append(out, phase)
+	}
+
+	return out, nil
+}
+
 // encodeBody returns the JSON body of j.
 func encodeBody(j *job.Job) (string, error) {
 	b := jobBody{
@@ -675,23 +722,17 @@ func encodeBody(j *job.Job) (string, error) {
 		AgentMode:    string(j.AgentMode),
 		BreakGlass:   nil,
 		Trigger:      nil,
+		Intent:       nil,
 		Delivery:     nil,
+		Cleanup:      nil,
 		Closed:       encodeStateVersion(j.Closed),
 		Verification: string(j.Verification),
 		RequestHash:  j.RequestHash,
 	}
 
-	for i := range j.Phases {
-		phase := encodePhase(&j.Phases[i])
-		// Defense in depth: a restore can bypass the writer, so decodePhase
-		// checks again. Never write a gate whose scope would change on reload.
-		for k := range phase.Gates {
-			scope, ok := storedGateScope(&phase.Gates[k], j.Spec.Unit)
-			if !ok || scope != j.Phases[i].Gates[k].Scope {
-				return "", fmt.Errorf("encode job %s: %w: gate scope", j.ID, job.ErrInvalid)
-			}
-		}
-		b.Phases = append(b.Phases, phase)
+	var err error
+	if b.Phases, err = encodePhases(j); err != nil {
+		return "", err
 	}
 
 	if j.BreakGlass != nil {
@@ -710,10 +751,19 @@ func encodeBody(j *job.Job) (string, error) {
 		}
 	}
 
+	if j.Intent != nil {
+		in := intentBody(*j.Intent)
+		b.Intent = &in
+	}
+
+	if c := j.Cleanup; c != nil {
+		b.Cleanup = &cleanupBody{State: string(c.State), Reason: c.Reason, At: c.At}
+	}
+
 	// Defense in depth: the decode checks each stored body again. This check
 	// stays so that a write of an unknown value fails at the write and never
 	// stores a row that cannot decode.
-	if err := checkEnums(&b, job.ErrInvalid); err != nil {
+	if err = checkEnums(&b, job.ErrInvalid); err != nil {
 		return "", fmt.Errorf("encode job %s: %w", j.ID, err)
 	}
 
@@ -774,6 +824,9 @@ var (
 	// errBodyTrigger reports a body that holds a trigger reference that is
 	// not valid.
 	errBodyTrigger = errors.New("the body holds a trigger reference that is not valid")
+	// errBodyCleanup reports a body that holds an intent or a cleanup that is
+	// not valid.
+	errBodyCleanup = errors.New("the body holds a delivery intent or a cleanup that is not valid")
 	// errRowUnit reports a body that names another namespace or another unit
 	// than its row.
 	errRowUnit = errors.New("the body names another namespace or unit than its row")
@@ -791,6 +844,8 @@ func DamageReason(err error) string {
 		return errBodyUnit.Error()
 	case errors.Is(err, errBodyTrigger):
 		return errBodyTrigger.Error()
+	case errors.Is(err, errBodyCleanup):
+		return errBodyCleanup.Error()
 	case errors.Is(err, errRowUnit):
 		return errRowUnit.Error()
 	default:
@@ -859,6 +914,31 @@ func decodeBody(body string, j *job.Job) error {
 			Delivery: job.Delivery(d.Delivery), Commit: d.Commit, Branch: d.Branch, ReviewRequest: d.ReviewRequest,
 			MergedAt: d.MergedAt, DeliveredAt: d.DeliveredAt,
 		}
+	}
+
+	return decodeCleanup(&b, j)
+}
+
+// decodeCleanup sets the intent and the cleanup of j. A stored row is
+// untrusted: a restore or another version may have written it, and the cleanup
+// deletes the branch that the intent names.
+func decodeCleanup(b *jobBody, j *job.Job) error {
+	if b.Intent != nil {
+		in := job.DeliveryIntent(*b.Intent)
+		if err := in.Validate(); err != nil {
+			return fmt.Errorf("decode job %s: %w: intent", j.ID, errBodyCleanup)
+		}
+
+		j.Intent = &in
+	}
+
+	if b.Cleanup != nil {
+		c := job.Cleanup{State: job.CleanupState(b.Cleanup.State), Reason: b.Cleanup.Reason, At: b.Cleanup.At}
+		if err := c.Validate(); err != nil {
+			return fmt.Errorf("decode job %s: %w: cleanup", j.ID, errBodyCleanup)
+		}
+
+		j.Cleanup = &c
 	}
 
 	return nil

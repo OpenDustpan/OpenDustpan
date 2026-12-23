@@ -794,6 +794,7 @@ func checkSiteAdministratorActions(t *testing.T) {
 		identity.ActionServerExpireGrants,
 		identity.ActionServerSweepAgentReveals,
 		identity.ActionJobReconcile,
+		identity.ActionJobCleanUp,
 		identity.ActionNamespaceManageAgentRuns,
 		identity.ActionProfilePurge,
 	}
@@ -1012,23 +1013,41 @@ func redactJobOn(unit identity.Object) job.Job {
 	}
 
 	return job.Job{
-		ID: job.ID(job.IDPrefix + "redact1"), NamespaceID: "",
+		ID:          job.ID(job.IDPrefix + "redact1"),
+		NamespaceID: "",
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationApply, Purpose: "", Executor: job.ExecutorRunner,
 			Location: job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
 			Steps:    nil, Pool: "", Profile: "", Edits: nil, Delivery: "", Defaulted: nil, LocationSource: "",
 			RefProtected: false,
 		},
-		State: job.StateRunning, Wait: job.WaitNone, Reason: "",
+		State:  job.StateRunning,
+		Wait:   job.WaitNone,
+		Reason: "",
 		Phases: []job.Phase{{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: []job.StepRecord{step},
 			StateVersion: "", Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 			ProxyLogs: nil, Refusals: 0,
 		}},
-		Current: 0, StartedBy: "someone", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,
-		Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "",
-		RequestHash: "", Version: 1, CreatedAt: time.Time{}, UpdatedAt: time.Time{}, StateChangedAt: time.Time{},
-		StartedByID: "",
+		Current:        0,
+		StartedBy:      "someone",
+		Source:         job.SourceAPI,
+		Agent:          "",
+		AgentMode:      "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Delivery:       nil,
+		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
+		Verification:   job.VerificationNone,
+		IdempotencyKey: "",
+		RequestHash:    "",
+		Version:        1,
+		CreatedAt:      time.Time{},
+		UpdatedAt:      time.Time{},
+		StateChangedAt: time.Time{},
+		StartedByID:    "",
 	}
 }
 
