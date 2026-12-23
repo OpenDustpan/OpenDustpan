@@ -102,6 +102,9 @@ var (
 	// change.propose or state.write covers. The server cannot evaluate such
 	// a gate for a job yet, so it refuses the start and never skips the gate.
 	ErrGateEnforced = errors.New("an enforced gate covers the unit")
+	// ErrCheckUnavailable reports that a start check could not run. Check
+	// it before ErrGateEnforced. A failed gate read matches both errors.
+	ErrCheckUnavailable = errors.New("a start check is unavailable")
 	// ErrFinished reports a cancel or an approval of a job that already
 	// ended.
 	ErrFinished = errors.New("job already ended")

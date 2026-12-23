@@ -456,6 +456,18 @@ func (s *service) authorizeAll(ctx context.Context, a Actor, reqs []Requirement)
 	return nil
 }
 
+// gateReadError keeps the public refusal and its cause for existing callers.
+// Callers that need to retry a failed read can also match ErrCheckUnavailable.
+type gateReadError struct{}
+
+func (gateReadError) Error() string {
+	return ErrGateEnforced.Error() + ": the gates of the unit cannot be read, so the start is refused"
+}
+
+func (gateReadError) Unwrap() error { return ErrGateEnforced }
+
+func (gateReadError) Is(target error) bool { return target == ErrCheckUnavailable }
+
 // checkGates returns an error that wraps ErrGateEnforced when an enforced
 // gate at change.propose or state.write covers unit. Defense in depth: the
 // gate service refuses the writes of state with these gates too. This check
@@ -469,7 +481,7 @@ func (s *service) checkGates(ctx context.Context, unit identity.Object) error {
 		s.log.ErrorContext(ctx, "read the gates of a unit", slog.String("unit", unit.String()),
 			slog.String("error", err.Error()))
 
-		return fmt.Errorf("%w: the gates of the unit cannot be read, so the start is refused", ErrGateEnforced)
+		return gateReadError{}
 	}
 
 	if len(enforced) > 0 {
