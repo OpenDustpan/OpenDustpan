@@ -54,11 +54,11 @@ When a rule classifies a person, the server SHALL in one transaction end the con
 
 #### Scenario: Running job
 - **WHEN** a job that the person started runs during the classification
-- **THEN** the running phase goes on to its end, and the audit entry counts the job
+- **THEN** the running phase goes on to its end, each later step of it gets its token, and the audit entry counts the job
 
 #### Scenario: Waiting job
 - **WHEN** a job that the person started waits for an approval during the classification, and another person approves it later
-- **THEN** no runner gets a token for the job, and the job fails with a record that names the classification
+- **THEN** no runner can claim the next phase of the job, and the job fails with a record that names the classification
 
 #### Scenario: Save of a trigger during the classification
 - **WHEN** the person saves a trigger and the classification commits before the save

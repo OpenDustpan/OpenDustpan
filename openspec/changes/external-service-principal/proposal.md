@@ -177,7 +177,7 @@ Questions considered and answered:
 - What does a sign-in do for a new account with no username while a rule exists? It refuses, because the server cannot know the kind. An existing person with no username continues to sign in.
 - Is the first username that the server reads a rename? No. A person who signed in before stays a person, the preview counts this person, and an audit entry names the rule that matches. A person record that an administrator made and that never signed in counts as a new account.
 - What happens when the classification would end the last site administrator? The guard of main refuses the change. The server refuses the sign-in too, because the kind is in doubt, and nothing changes. The operator runs `opendustpan host create-temp-admin` and deletes the rule. The next sign-in then passes.
-- Which rights does a classified person keep? The grants and the memberships. The principal cannot use them: it has no session and no token, and its saved triggers start no run. Only a phase of a job that runs already uses them, to its end. A job that waits gets no token. The audit entry gives the numbers, so that an administrator can remove them.
+- Which rights does a classified person keep? The grants and the memberships. The principal cannot use them: it has no session and no token, and its saved triggers start no run. Only a phase of a job that runs already uses them, to its end. No runner can claim the next phase of a job that waits. The audit entry gives the numbers, so that an administrator can remove them.
 - How does an external service principal get access? Not with this change. See ADR 369 decision 3 in the ADR check.
 
 Drafted by the PM from ADR 369. Divided on 2026-12-23.
