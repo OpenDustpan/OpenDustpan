@@ -21,6 +21,7 @@ type triggerReads struct {
 	trigger.Store
 	identity.Authorizer
 
+	gets    int
 	current trigger.Trigger
 	record  trigger.SaverRecord
 	gone    bool
@@ -32,6 +33,7 @@ type triggerReads struct {
 }
 
 func (s *triggerReads) Get(_ context.Context, ns namespace.Name, id trigger.ID) (trigger.Trigger, error) {
+	s.gets++
 	if s.getErr != nil {
 		return trigger.Trigger{}, s.getErr
 	}
@@ -201,7 +203,7 @@ func TestTriggerReadRefusesInvalidJob(t *testing.T) {
 			f, s := newTriggerRead(t)
 			tc.change(&f.jobs.current, s)
 			f.request.Caller.Subject = f.jobs.current.StartedBy
-			_, err := f.checker.CheckRead(t.Context(), f.request)
+			_, err := f.checker.CheckRead(f.claimContext(t.Context(), t), f.request)
 			if !errors.Is(err, outputshare.ErrUnknownProducer) {
 				t.Fatalf("invalid job: %v, want hidden refusal", err)
 			}
