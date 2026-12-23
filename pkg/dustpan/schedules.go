@@ -610,6 +610,10 @@ func (s *Server) startDurableSweeps(ctx context.Context, sweeps *sync.WaitGroup)
 		s.deleted.logDue(ctx)
 	}
 
+	if err := s.startWriteBack(ctx, sweeps); err != nil {
+		return err
+	}
+
 	scheduler, runner, err := s.newJobRunner()
 	if err != nil {
 		return err

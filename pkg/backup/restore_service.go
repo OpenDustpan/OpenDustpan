@@ -910,6 +910,7 @@ var storedRestoreSentinels = []error{
 	ErrCleanupDeferralLimit,
 	ErrSwapRollbackLimit,
 	ErrPreBackupForeign,
+	ErrPreBackupNotRun,
 	ErrManifestKindInvalid,
 	ErrDevStripIncomplete,
 	ErrRestoreRunning,

@@ -129,3 +129,16 @@ func WithPipeDial(cfg Config, dial func(ctx context.Context) (net.Conn, error)) 
 
 	return cfg
 }
+
+// MaxBodyReadForTest is the most bytes of a request body in one read.
+const MaxBodyReadForTest = maxBodyRead
+
+// ProgressReaderForTest returns r with a watch of the idle time.
+func ProgressReaderForTest(r io.ReadCloser, idle time.Duration) (io.ReadCloser, func()) {
+	_, p := watch(context.Background(), idle)
+
+	return p.reader(r), p.stop
+}
+
+// NewIdleConnForTest returns c with the idle limit idle.
+func NewIdleConnForTest(c net.Conn, idle time.Duration) net.Conn { return newIdleConn(c, idle) }

@@ -672,19 +672,13 @@ pkg/outputshare: Attachment is not reachable
 pkg/outputshare: AttachmentRef is not reachable
 pkg/outputshare: Attachments is not reachable
 pkg/outputshare: Checker is not reachable
-pkg/outputshare: Consumer is not reachable
-pkg/outputshare: ConsumerKind is not reachable
 pkg/outputshare: Decision is not reachable
-pkg/outputshare: ID is not reachable
 pkg/outputshare: Output is not reachable
 pkg/outputshare: Outputs is not reachable
-pkg/outputshare: Placement is not reachable
 pkg/outputshare: ReadKind is not reachable
 pkg/outputshare: ReadRequest is not reachable
-pkg/outputshare: Rule is not reachable
 pkg/outputshare: State is not reachable
 pkg/outputshare: States is not reachable
-pkg/outputshare: Store is not reachable
 pkg/preferences/preferencestest: suite parent is outside the SDK
 pkg/preferences: no type is reachable from pkg/dustpan or a store port
 pkg/principal/principaltest: DevSubjectCase is not reachable

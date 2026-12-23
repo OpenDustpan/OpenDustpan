@@ -3,6 +3,7 @@ package gate_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -134,6 +135,7 @@ func newBGEnvWith(t *testing.T, wrap func(*sqlite.Store) gate.Store, setup func(
 	passes := newBGPasses(nil)
 
 	e := newBreakGlassSWEnv(t, swSetup{
+		log: slog.New(slog.DiscardHandler),
 		units: swUnits{
 			collections: nil,
 			labels:      nil,
@@ -521,6 +523,7 @@ func TestBreakGlassEngineFailureStillRefuses(t *testing.T) {
 	passes := newBGPasses(nil)
 	now := bgNow()
 	e := newBreakGlassSWEnv(t, swSetup{
+		log:   slog.New(slog.DiscardHandler),
 		units: swUnits{collections: nil, labels: nil}, engineErr: errEngineDown, checkErr: nil, wrap: nil,
 		kinds: fixedKind("production"), producers: nil,
 		breakGlass: func(st *sqlite.Store) gate.BreakGlassStore {

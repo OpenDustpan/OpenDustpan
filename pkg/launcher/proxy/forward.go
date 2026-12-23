@@ -23,8 +23,12 @@ const (
 	maxResponseHeaderBytes = 64 << 10
 	maxIdleHostConns       = 4
 	hostIdleTimeout        = 30 * time.Second
-	copyChunk              = 32 << 10
-	defaultTLSPort         = 443
+	// pingsPerIdle is the number of pings in one idle time of an HTTP/2
+	// connection to a host, and pingTimeout is the wait for the answer to one.
+	pingsPerIdle   = 4
+	pingTimeout    = 15 * time.Second
+	copyChunk      = 32 << 10
+	defaultTLSPort = 443
 )
 
 // kind is the way a request reached the proxy.
@@ -165,6 +169,12 @@ func (p *Proxy) forwardReserved(rw http.ResponseWriter, r *http.Request, t targe
 // exchange checks the request, sends it to the host and relays the response.
 // It returns a refusal when nothing was sent to the client yet.
 func (p *Proxy) exchange(w *statusWriter, r *http.Request, t target, pathQuery string, rec *Record) *refusal {
+	// A client below HTTP/1.1 sees the end of the connection as the end of the
+	// answer. It cannot tell an answer that the job proxy cut from a complete one.
+	if !r.ProtoAtLeast(1, 1) {
+		return newRefusal(http.StatusHTTPVersionNotSupported, ReasonBadRequest)
+	}
+
 	adm, ref := p.admit(r, t, pathQuery, rec)
 	if ref != nil {
 		return ref
@@ -186,9 +196,16 @@ func (p *Proxy) exchange(w *statusWriter, r *http.Request, t target, pathQuery s
 		return newRefusal(http.StatusBadGateway, ReasonAuthUnavailable)
 	}
 
-	out.req.Body = http.MaxBytesReader(w, r.Body, p.cfg.Limits.MaxRequestBody)
+	ctx, moves := watch(r.Context(), p.cfg.Limits.IdleTimeout)
+	defer moves.stop()
 
-	resp, err := tr.RoundTrip(out.req.WithContext(r.Context()))
+	out.req.Body = moves.reader(http.MaxBytesReader(w, r.Body, p.cfg.Limits.MaxRequestBody))
+
+	resp, err := tr.RoundTrip(out.req.WithContext(ctx))
+	if err != nil && moves.stalled() {
+		return newRefusal(http.StatusGatewayTimeout, ReasonTimeout)
+	}
+
 	if err != nil {
 		if errors.Is(err, tlspolicy.ErrVersionRefused) {
 			rec.Host = ruleAddress(adm.rule)
@@ -204,7 +221,8 @@ func (p *Proxy) exchange(w *statusWriter, r *http.Request, t target, pathQuery s
 		return newRefusal(http.StatusBadGateway, reason)
 	}
 
-	relay(w, resp, out.scan, rec)
+	resp.Body = moves.reader(resp.Body)
+	relay(w, resp, out.scan, rec, moves)
 
 	return nil
 }
@@ -467,10 +485,21 @@ func encodedResponse(h http.Header) bool {
 // the scan finds a form of the credential, the stream breaks: the handler
 // aborts, so the client sees a failed transfer and not a short success. The
 // deferred call of forwardReserved writes the one record.
-func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record) {
+func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record, moves *progress) {
 	h := resp.Header.Clone()
 	stripHopByHop(h)
 	maps.Copy(w.Header(), h)
+
+	out := &emitter{w: w, rc: http.NewResponseController(w), rec: rec, moves: moves}
+
+	// The host can answer before it read the whole body of the request. Without full
+	// duplex, the server of an HTTP/1.1 client reads and drops the rest of that body
+	// at the first write of the answer.
+	if !supported(out.rc.EnableFullDuplex()) {
+		rec.Reason = ReasonUpstreamFailed
+
+		panic(http.ErrAbortHandler)
+	}
 
 	w.WriteHeader(resp.StatusCode)
 
@@ -479,45 +508,82 @@ func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record) {
 		src = scan.reader(resp.Body)
 	}
 
-	rc := http.NewResponseController(w)
 	buf := make([]byte, copyChunk)
+
+	// The headers go to the client at once, and they count as progress. The host can
+	// wait before the first byte of its body.
+	out.emit(nil)
 
 	for {
 		n, err := src.Read(buf)
-		if n > 0 && !emit(w, rc, buf[:n]) {
-			rec.Reason = ReasonUpstreamFailed
-
-			panic(http.ErrAbortHandler)
+		if n > 0 {
+			out.emit(buf[:n])
 		}
 
 		if err == nil {
 			continue
 		}
 
+		// The reader of moves gives no io.EOF for an answer that the watch cut.
 		if errors.Is(err, io.EOF) {
 			return
 		}
 
-		rec.Reason = ReasonUpstreamFailed
-		if errors.Is(err, ErrAuthInResponse) {
+		switch {
+		case errors.Is(err, ErrAuthInResponse):
 			rec.Reason = ReasonAuthInResponse
+		default:
+			rec.Reason = moves.reason()
 		}
 
 		panic(http.ErrAbortHandler)
 	}
 }
 
-// emit writes a chunk to the client and flushes it. It returns false when the
-// client is gone.
-func emit(w io.Writer, rc *http.ResponseController, b []byte) bool {
-	if _, err := w.Write(b); err != nil {
+// emitter writes an answer to its client.
+type emitter struct {
+	w     io.Writer
+	rc    *http.ResponseController
+	rec   *Record
+	moves *progress
+}
+
+// emit writes a chunk to the client and flushes it. The bytes count as progress. It
+// aborts the handler when the client is gone, or does not take the chunk in the time
+// limit.
+func (e *emitter) emit(b []byte) {
+	began := time.Now()
+
+	if !e.write(b) {
+		e.rec.Reason = e.moves.emitReason(began)
+
+		panic(http.ErrAbortHandler)
+	}
+
+	e.moves.moved()
+}
+
+// write writes and flushes b, and reports whether the client took it. The connection
+// of an HTTP/2 client has other requests, so its idle limit does not end this one.
+func (e *emitter) write(b []byte) bool {
+	if !supported(e.rc.SetWriteDeadline(time.Now().Add(e.moves.writeLimit))) {
 		return false
 	}
 
-	err := rc.Flush()
+	if len(b) > 0 {
+		if _, err := e.w.Write(b); err != nil {
+			return false
+		}
+	}
 
-	return err == nil || errors.Is(err, http.ErrNotSupported)
+	// The limit is for this chunk only. On an HTTP/2 stream, a limit that passes while
+	// no write waits would end the answer.
+	return supported(e.rc.Flush()) && supported(e.rc.SetWriteDeadline(time.Time{}))
 }
+
+// supported reports whether a call of a ResponseController worked, or is one that
+// the writer does not have.
+func supported(err error) bool { return err == nil || errors.Is(err, http.ErrNotSupported) }
 
 // transport returns the transport of a proxy rule. It dials only the host and
 // port of the rule, with the outbound guard, whatever the request says.
@@ -545,19 +611,18 @@ func (p *Proxy) transport(rule jobproxy.RenderedRule, k kind) (*http.Transport, 
 		IdleConnTimeout:        hostIdleTimeout,
 		ResponseHeaderTimeout:  lim.ResponseHeaderTimeout,
 		MaxResponseHeaderBytes: maxResponseHeaderBytes,
-	}
-
-	dialGuarded := func(ctx context.Context) (net.Conn, error) {
-		c, err := p.guard.DialContext(ctx, rule.Host, rule.Port)
-		if err != nil {
-			return nil, err
-		}
-
-		return &idleConn{Conn: c, idle: lim.IdleTimeout}, nil
+		HTTP2:                  hostPings(lim.IdleTimeout),
 	}
 
 	if plain {
-		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) { return dialGuarded(ctx) }
+		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			c, err := p.dialHost(ctx, rule)
+			if err != nil {
+				return nil, err
+			}
+
+			return c, nil
+		}
 		p.transports[key] = tr
 
 		return tr, nil
@@ -569,19 +634,9 @@ func (p *Proxy) transport(rule jobproxy.RenderedRule, k kind) (*http.Transport, 
 	}
 
 	tr.DialTLSContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-		raw, derr := dialGuarded(ctx)
+		tc, derr := p.dialHostTLS(ctx, rule, cfg)
 		if derr != nil {
 			return nil, derr
-		}
-
-		tc := tls.Client(raw, cfg)
-
-		hctx, cancel := context.WithTimeout(ctx, lim.DialTimeout)
-		defer cancel()
-
-		if herr := tc.HandshakeContext(hctx); herr != nil {
-			p.shut(raw)
-			return nil, upstreamHandshakeError(herr, rule)
 		}
 
 		return tc, nil
@@ -589,6 +644,49 @@ func (p *Proxy) transport(rule jobproxy.RenderedRule, k kind) (*http.Transport, 
 	p.transports[key] = tr
 
 	return tr, nil
+}
+
+// hostPings returns the HTTP/2 configuration for a host. Many requests share a
+// connection, and their bytes keep it open when the host is gone. A ping with no
+// answer ends it. A host that answers the pings and stops one request is the
+// work of progress.
+func hostPings(idle time.Duration) *http.HTTP2Config {
+	c := new(http.HTTP2Config)
+	c.SendPingTimeout, c.PingTimeout = idle/pingsPerIdle, pingTimeout
+
+	return c
+}
+
+// dialHost connects to the host of a proxy rule, with the outbound guard and
+// the idle limit.
+func (p *Proxy) dialHost(ctx context.Context, rule jobproxy.RenderedRule) (*idleConn, error) {
+	c, err := p.guard.DialContext(ctx, rule.Host, rule.Port)
+	if err != nil {
+		return nil, err
+	}
+
+	return newIdleConn(c, p.cfg.Limits.IdleTimeout), nil
+}
+
+// dialHostTLS is dialHost with the TLS handshake of cfg.
+func (p *Proxy) dialHostTLS(ctx context.Context, rule jobproxy.RenderedRule, cfg *tls.Config) (*tls.Conn, error) {
+	raw, err := p.dialHost(ctx, rule)
+	if err != nil {
+		return nil, err
+	}
+
+	tc := tls.Client(raw, cfg)
+
+	hctx, cancel := context.WithTimeout(ctx, p.cfg.Limits.DialTimeout)
+	defer cancel()
+
+	if err = tc.HandshakeContext(hctx); err != nil {
+		p.shut(raw)
+
+		return nil, upstreamHandshakeError(err, rule)
+	}
+
+	return tc, nil
 }
 
 func upstreamHandshakeError(err error, rule jobproxy.RenderedRule) error {

@@ -200,22 +200,18 @@ func (e gateEnv) shareSource(t *testing.T) string {
 		t.Fatalf("producer: %v", err)
 	}
 
-	rules, ok := e.f.store.OutputSharingSettings().(outputshare.Store)
-	if !ok {
-		t.Fatal("the store has no sharing rules")
-	}
-
 	fence := e.fence(t)
 	rule := outputshare.Rule{
 		CreatedAt: e.now, ID: "osr-aaaaaaaaaaaaaaaaaaaa", CreatedBy: "prn-alice", Producer: producer.WithUnitID(id),
 		Consumer: outputshare.Consumer{
 			Kind: outputshare.ConsumerUnit, Namespace: "acme", ID: e.jobMatch(t).Token.Unit.UnitID(),
 		},
+		Shares: outputshare.AllPlain(), Version: 1,
 	}
 	entry := storetest.ServerChange(e.now, "unit:acme/"+id)
 	entry.Namespace, entry.Action = "acme", string(identity.ActionUnitManage)
 	entry.FenceVersion = fence.FailoverVersion
-	if err := rules.Put(t.Context(), rule, fence, entry); err != nil {
+	if err := e.f.store.OutputSharing().Put(t.Context(), rule, fence, entry); err != nil {
 		t.Fatalf("save the sharing rule: %v", err)
 	}
 
