@@ -28,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/servertext"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -276,6 +277,9 @@ type inventoryCall struct {
 	want int
 	// out receives the decoded answer. Nil skips the decoding.
 	out any
+	// maxAnswer is the largest answer that the command reads, in bytes. Zero
+	// takes inventoryMaxAnswerBytes.
+	maxAnswer int64
 }
 
 // inventoryHTTPClient answers a client for one command run: with the trust
@@ -452,11 +456,19 @@ func readInventory(resp *http.Response, call inventoryCall) error {
 // the body into call.out.
 func checkInventoryAnswer(resp *http.Response, call inventoryCall) error {
 	if resp.StatusCode != call.want {
+		refused := decodeInventoryError(resp)
+
+		// The names in the command are right for this answer, and the message of
+		// the server holds the step that helps.
+		if refused.code == errcode.JobPlanNotAvailable {
+			return fmt.Errorf("%w: %s: %s", ErrInventoryRequest, call.command, refused.text)
+		}
+
 		return fmt.Errorf(
 			"%w: %s: %s",
 			ErrInventoryRequest,
 			call.command,
-			inventoryAnswerText(resp.StatusCode, decodeInventoryError(resp), call.command),
+			inventoryAnswerText(resp.StatusCode, refused.text, call.command),
 		)
 	}
 
@@ -464,7 +476,12 @@ func checkInventoryAnswer(resp *http.Response, call inventoryCall) error {
 		return nil
 	}
 
-	if err := decodeCappedInventoryJSON(resp.Body, inventoryMaxAnswerBytes, call.out); err != nil {
+	limit := call.maxAnswer
+	if limit == 0 {
+		limit = inventoryMaxAnswerBytes
+	}
+
+	if err := decodeCappedInventoryJSON(resp.Body, limit, call.out); err != nil {
 		return fmt.Errorf(
 			"%w: %s: %w: the server answered, so check the server log",
 			ErrInventoryRequest,
@@ -476,14 +493,18 @@ func checkInventoryAnswer(resp *http.Response, call inventoryCall) error {
 	return nil
 }
 
+// inventoryRefusal is an error answer of the server. The text holds the status,
+// the stable error code and the message.
+type inventoryRefusal struct{ text, code string }
+
 // decodeInventoryError keeps the stable error code with the server message.
-func decodeInventoryError(resp *http.Response) string {
+func decodeInventoryError(resp *http.Response) inventoryRefusal {
 	// Defense in depth: a server can send controls in the status text,
 	// independently of its JSON error fields.
 	status := cleanInventoryText(resp.Status)
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, inventoryMaxAnswerBytes+1))
 	if err != nil || len(raw) > inventoryMaxAnswerBytes {
-		return status
+		return inventoryRefusal{text: status, code: ""}
 	}
 
 	var doc struct {
@@ -492,14 +513,17 @@ func decodeInventoryError(resp *http.Response) string {
 	}
 	if jsonErr := json.Unmarshal(raw, &doc); jsonErr != nil || doc.Message == "" {
 		if text := strings.TrimSpace(string(raw)); text != "" {
-			return status + ": " + cleanInventoryText(text)
+			return inventoryRefusal{text: status + ": " + cleanInventoryText(text), code: ""}
 		}
-		return status
+		return inventoryRefusal{text: status, code: ""}
 	}
 	if doc.Code == "" {
-		return status + ": " + cleanInventoryText(doc.Message)
+		return inventoryRefusal{text: status + ": " + cleanInventoryText(doc.Message), code: ""}
 	}
-	return status + ": " + cleanInventoryText(doc.Code) + ": " + cleanInventoryText(doc.Message)
+	return inventoryRefusal{
+		text: status + ": " + cleanInventoryText(doc.Code) + ": " + cleanInventoryText(doc.Message),
+		code: doc.Code,
+	}
 }
 
 // inventoryAnswerText returns the text of a server answer with an unexpected
@@ -710,7 +734,7 @@ func CollectionCreate(ctx context.Context, args []string, stdout, stderr io.Writ
 			path:    inventoryPath("namespaces", operand.namespace, "collections"),
 			body:    collectionCreateBody{Name: operand.name},
 			want:    http.StatusCreated,
-			out:     &created,
+			out:     &created, maxAnswer: 0,
 		},
 	)
 	if err != nil {
@@ -771,7 +795,7 @@ func CollectionList(ctx context.Context, args []string, stdout, stderr io.Writer
 			path:    inventoryPath("namespaces", ns, "collections"),
 			body:    nil,
 			want:    http.StatusOK,
-			out:     &doc,
+			out:     &doc, maxAnswer: 0,
 		},
 	)
 	if err != nil {

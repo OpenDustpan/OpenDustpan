@@ -8,6 +8,9 @@ import (
 	"time"
 
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/plansummary"
+	"opendustpan.org/opendustpan/internal/pulumiplan"
+	"opendustpan.org/opendustpan/internal/tofuplan"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -83,11 +86,13 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
-		AddressGate: routeAddressGate(cfg),
-		Namespaces:  svc.namespaces,
-		Jobs:        cfg.jobStore,
-		Units:       cfg.inventoryReader,
-		Artifacts:   artifacts,
+		AddressGate:   routeAddressGate(cfg),
+		Namespaces:    svc.namespaces,
+		Jobs:          cfg.jobStore,
+		Units:         cfg.inventoryReader,
+		Artifacts:     artifacts,
+		PlanReaders:   []plansummary.PlanReader{tofuplan.SummaryReader{}, pulumiplan.SummaryReader{}},
+		PlanRevealers: []plansummary.PlanRevealer{tofuplan.SummaryRevealer{}, pulumiplan.SummaryRevealer{}},
 		Logs: &jobsapi.LogOptions{
 			Poll: 0, MaxLife: 0, WriteTimeout: 0, PerPrincipal: 0, Total: 0,
 			Stopping: cfg.streamStop.isStopping,
