@@ -109,7 +109,7 @@ The claim of an apply phase of an OpenTofu workspace SHALL store an accepted cla
 
 ### Requirement: The job of the whole-workspace claim stores its state
 
-The server SHALL store each state that the job uploads under its live claim of the whole workspace with the exact bytes of the job. It SHALL accept outputs, data sources, replacements, deletes, changes of a provider, a state that the client encrypted and the first state of the workspace. It SHALL refuse a state when the claim ended, when the lineage is another one, when the serial is not higher than the current one, or when the current version is neither the base of the claim nor a version of the same attempt of the job.
+The server SHALL store each state that the job uploads under its live claim of the whole workspace with the exact bytes of the job, whatever the apply changed. It SHALL refuse a state with another lineage or with a serial that is not higher than the current one. It SHALL refuse a state when the current version is neither the base of the claim nor a version of the same attempt of the job.
 
 #### Scenario: The apply changes more than managed resources
 
@@ -129,6 +129,11 @@ The server SHALL store each state that the job uploads under its live claim of t
 #### Scenario: Another attempt made the current version
 
 - **WHEN** the current version comes from an earlier attempt of the job
+- **THEN** the server refuses the upload and changes nothing
+
+#### Scenario: The claim ended before the upload
+
+- **WHEN** the claim ended, and the job uploads its state after that
 - **THEN** the server refuses the upload and changes nothing
 
 ### Requirement: A phase that changes dispatches again only after a claim that the job knows

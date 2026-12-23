@@ -1395,12 +1395,8 @@ func (s *Service) MergeStateUpload(
 		// strict claim names a job: a claim store refuses to store or to read one
 		// that does not, and the finalize refuses the upload if it meets one.
 		if sv.Origin.Job != "" {
-			if heldErr := s.refuseDuringStrictClaim(
-				ctx,
-				sv.Workspace,
-				sv.Origin.Job,
-				sv.Origin.Attempt(),
-			); heldErr != nil {
+			heldErr := s.refuseDuringStrictClaim(ctx, sv.Workspace, sv.Origin.Job, sv.Origin.Attempt())
+			if heldErr != nil {
 				return StateVersion{}, heldErr
 			}
 		}
