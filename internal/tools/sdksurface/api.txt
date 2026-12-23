@@ -1027,6 +1027,7 @@ const pkg/job.ActionJobReadPlans pkg/identity.Action = "job:read-plans"
 const pkg/job.ActionNamespaceBreakFreeze pkg/identity.Action = "namespace:break-freeze"
 const pkg/job.ActionNamespaceManageFreezes pkg/identity.Action = "namespace:manage-freezes"
 const pkg/job.ActionNamespaceManageRunners pkg/identity.Action = "namespace:manage-runners"
+const pkg/job.ActionNamespaceUseGitHostConnection pkg/identity.Action = "namespace:use-git-host-connection"
 const pkg/job.ActionRunnerClaim pkg/identity.Action = "runner:claim"
 const pkg/job.ActionUnitDefineSteps pkg/identity.Action = "unit:define-steps"
 const pkg/job.ActionUnitRedact pkg/identity.Action = "unit:redact"
@@ -1537,6 +1538,7 @@ const pkg/mfa.VerificationRequired pkg/mfa.UserVerification = "required"
 const pkg/mfa/gowebauthn.DisplayName untyped string = "OpenDustpan"
 const pkg/namespace.MaxNameLength untyped int = 100
 const pkg/notify.ActionManage untyped string = "namespace:manage-notifications"
+const pkg/notify.ActionManagePrincipalTokens untyped string = "namespace:manage-principal-tokens"
 const pkg/notify.ActionManageServer untyped string = "server:manage-notifications"
 const pkg/notify.ActionObserve untyped string = "server:observe"
 const pkg/notify.ActionRead untyped string = "namespace:read"
@@ -1621,6 +1623,7 @@ const pkg/notify.ReasonCreatorAccess untyped string = "the creator lost access"
 const pkg/notify.ReasonFenceMismatch untyped string = "the fence names another ID than the scope of the row"
 const pkg/notify.ReasonScopeMismatch untyped string = "the subscription is in another scope"
 const pkg/notify.ReasonSinkChanged untyped string = "the destination of the sink changed"
+const pkg/notify.ServiceTokenExpiryWarning pkg/notify.Type = "service-token.expiry-warning"
 const pkg/notify.SeverityCritical pkg/notify.Severity = 3
 const pkg/notify.SeverityInfo pkg/notify.Severity = 1
 const pkg/notify.SeverityWarning pkg/notify.Severity = 2
@@ -2083,6 +2086,8 @@ const pkg/runner.MaxSkew untyped int = 2
 const pkg/runner.MaxStepID untyped int = 4294967294
 const pkg/runner.MinLease time.Duration = 30000000000
 const pkg/runner.MinNonce untyped int = 32
+const pkg/runner.NetworkHost pkg/runner.Network = "host"
+const pkg/runner.NetworkSeparate pkg/runner.Network = "separate"
 const pkg/runner.NonceTTL time.Duration = 120000000000
 const pkg/runner.OfflineAfter time.Duration = 120000000000
 const pkg/runner.PodCheckDesigned pkg/runner.PodCheck = "designed"
@@ -4117,6 +4122,7 @@ func (pkg/runner.Capability).String() string
 func (pkg/runner.GitCredentials).Validate() error
 func (pkg/runner.HandoffRefusal).Event() pkg/runner.Event
 func (pkg/runner.Isolation).Fits(r pkg/runner.Kind) bool
+func (pkg/runner.Isolation).Network() pkg/runner.Network
 func (pkg/runner.Isolation).Valid() bool
 func (pkg/runner.Key).ExpiredAt(now time.Time) bool
 func (pkg/runner.Key).ID() string
@@ -5497,6 +5503,7 @@ func pkg/session.ParseKeyRotationDays(value string) (int, error)
 func pkg/session.ParseSecret(raw string) (pkg/session.Secret, error)
 func pkg/session.ProviderRef(id string) string
 func pkg/session.Ref(id string) string
+func pkg/session.ReservedProviderID(id string) bool
 func pkg/session.SecretScope(id string) string
 func pkg/session.SettingDeclarations() []pkg/setting.Declaration
 func pkg/session.SortKeys(ks []pkg/session.WrappedKey)
@@ -7489,6 +7496,7 @@ type pkg/runner.KubernetesJob struct{Name string; Namespace string; Labels map[s
 type pkg/runner.Limits struct{Deadline time.Duration; Grace time.Duration}
 type pkg/runner.MemberLister interface{Runners(ctx context.Context, pool string) ([]pkg/runner.Runner, error)}
 type pkg/runner.MemberStore interface{Heartbeat(ctx context.Context, id string, rel pkg/runner.Release, now time.Time) (pkg/runner.Runner, error); Join(ctx context.Context, j pkg/runner.Joining, fence pkg/namespace.Fence, e pkg/runner.JoinAudit) (pkg/runner.Joined, error); LookupJoin(ctx context.Context, sha256 string) (pkg/runner.JoinToken, pkg/runner.Pool, error); Retire(ctx context.Context, id string, now time.Time, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; RotateKey(ctx context.Context, r pkg/runner.Rotation, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/runner.Runner, error); Runner(ctx context.Context, id string) (pkg/runner.Runner, error); Runners(ctx context.Context, pool string) ([]pkg/runner.Runner, error); SetDraining(ctx context.Context, id string, draining bool, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
+type pkg/runner.Network string
 type pkg/runner.PodCheck string
 type pkg/runner.PodIdentity struct{Namespace string; Name string; UID string; ServiceAccount string; Job string; Labels map[string]string}
 type pkg/runner.Pool struct{ID string; Namespace pkg/namespace.Name; Name string; Purpose pkg/runner.Purpose; Lease time.Duration; Concurrency int; Isolation []pkg/runner.Isolation; GitCredentials pkg/runner.GitCredentials; PodCheck pkg/runner.PodCheck; CreatedAt time.Time; UpdatedAt time.Time}
