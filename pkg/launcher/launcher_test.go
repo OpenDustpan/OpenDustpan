@@ -670,7 +670,7 @@ func TestCheckSandboxSpecRefuses(t *testing.T) {
 			t.Parallel()
 
 			spec := runner.SandboxSpec{
-				Name: "claim-a", Image: "img", Args: tt.args, Env: nil, Deadline: 0, Grace: 0,
+				Name: "claim-a", Image: "img", Args: tt.args, Env: nil, ProxySocket: "", Deadline: 0, Grace: 0,
 				MemoryVolumeSize: 0, CPU: 0, Memory: 0, StepUID: tt.uid, StepGID: tt.gid,
 			}
 

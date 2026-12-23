@@ -28,6 +28,7 @@ docs/guides/import.md
 docs/guides/install.md
 docs/guides/ip-allowlists.md
 docs/guides/job-cancel.md
+docs/guides/jobs.md
 docs/guides/kubernetes.md
 docs/guides/launcher-credentials.md
 docs/guides/launcher-steps.md
