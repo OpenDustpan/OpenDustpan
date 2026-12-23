@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/storetest"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 func dueFixture(t *testing.T, s *Store) storetest.DeliveryDue {
@@ -77,12 +78,17 @@ func checkDueLock(t *testing.T, s *Store) {
 func TestFollowsDeliveryUpdate(t *testing.T) {
 	t.Parallel()
 	s := openPlanStore(t)
+	dueFixture(t, s).CheckClaimWrite(t, claimDeliveryTx(t, s, "one"))
+}
+
+func claimDeliveryTx(t *testing.T, s *Store, ns string) storetest.ClaimTx {
+	t.Helper()
 	ctx := t.Context()
-	dueFixture(t, s).CheckClaimWrite(t, func(run func(storetest.DueRow, storetest.ClaimWrite) error) error {
+	return func(run func(storetest.DueRow, storetest.ClaimWrite) error) error {
 		return s.inTx(ctx, func(q *db.Queries) error {
 			row, err := q.LockDueFollowsDelivery(
 				ctx,
-				db.LockDueFollowsDeliveryParams{NamespaceID: "one", NowMs: storetest.DueNow},
+				db.LockDueFollowsDeliveryParams{NamespaceID: ns, NowMs: storetest.DueNow},
 			)
 			if err != nil {
 				return err
@@ -99,6 +105,48 @@ func TestFollowsDeliveryUpdate(t *testing.T) {
 					})
 				},
 			)
+		})
+	}
+}
+
+func TestFollowsDeliveryWait(t *testing.T) {
+	t.Parallel()
+	s := openPlanStore(t)
+	ctx := t.Context()
+	fixture := storetest.DeliveryWait{
+		DeliveryDue: dueFixture(t, s),
+		Count: func(query string, args ...any) int {
+			t.Helper()
+			var n int
+			if err := s.pool.QueryRow(ctx, query, args...).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		},
+	}
+	fence := namespace.Fence{Namespace: "team", FailoverVersion: 1}
+	fixture.CheckWaitWrite(t, claimDeliveryTx(t, s, "ns-wait"), func(run func(storetest.WaitWrite) error) error {
+		return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+			return run(func(old storetest.DueRow, p storetest.WaitInput) (int64, error) {
+				return q.WaitFollowsDelivery(ctx, db.WaitFollowsDeliveryParams{
+					Namespace:        fence.Namespace.String(),
+					Reason:           p.Reason,
+					LimitName:        p.LimitName,
+					LimitValue:       p.LimitValue,
+					NowMs:            p.Now,
+					NextAttemptMs:    p.Next,
+					NamespaceID:      old.NamespaceID,
+					TriggerID:        old.TriggerID,
+					VersionID:        old.VersionID,
+					SourceUnitID:     old.SourceUnitID,
+					TargetUnitID:     old.TargetUnitID,
+					RunAsID:          old.RunAsID,
+					PublishedAtMs:    old.PublishedAtMs,
+					AttemptCount:     old.AttemptCount,
+					ClaimID:          old.ClaimID,
+					OldNextAttemptMs: old.NextAttemptMs,
+				})
+			})
 		})
 	})
 }
