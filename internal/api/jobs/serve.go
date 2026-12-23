@@ -57,6 +57,10 @@ type jobResponse struct {
 	AgentMode  string             `json:"agentMode,omitempty"`
 	BreakGlass *breakGlassBody    `json:"breakGlass,omitempty"`
 	Trigger    *triggerResponse   `json:"trigger,omitempty"`
+	// WriteBack is present for a write-back job. Notice is in the answer to its
+	// start only.
+	WriteBack    *writeBackResponse `json:"writeBack,omitempty"`
+	Notice       string             `json:"notice,omitempty"`
 	Delivery   *deliveryResponse  `json:"delivery,omitempty"`
 	Cleanup    *cleanupResponse   `json:"cleanup,omitempty"`
 	Closed     *closedResponse    `json:"closed,omitempty"`
@@ -299,11 +303,28 @@ func (h *Handler) answerStartedJob(ctx context.Context, w http.ResponseWriter, s
 	h.writeStartedJob(ctx, w, status, j, h.freshGuard.Required(ctx))
 }
 
+// answerStart is answerStartedJob for the start itself, with the notice of a
+// write-back.
+func (h *Handler) answerStart(ctx context.Context, w http.ResponseWriter, j *job.Job) {
+	out := h.startedJob(ctx, j, h.freshGuard.Required(ctx))
+	if out.WriteBack != nil {
+		out.Notice = plainTextNotice
+	}
+
+	h.writeJSON(ctx, w, http.StatusCreated, out)
+}
+
 // writeStartedJob is answerStartedJob with the answer of the setting that the
 // caller already read.
 func (h *Handler) writeStartedJob(
 	ctx context.Context, w http.ResponseWriter, status int, j *job.Job, freshRequired bool,
 ) {
+	h.writeJSON(ctx, w, status, h.startedJob(ctx, j, freshRequired))
+}
+
+// startedJob returns the answer of a job that a request changed. A part that the
+// server cannot read stays out, because the change is done.
+func (h *Handler) startedJob(ctx context.Context, j *job.Job, freshRequired bool) jobResponse {
 	out := toJobResponse(j, h.approvers, freshRequired)
 
 	name, err := h.poolName(ctx, j)
@@ -319,7 +340,7 @@ func (h *Handler) writeStartedJob(
 			slog.String("job", string(j.ID)), slog.String("error", err.Error()))
 	}
 
-	h.writeJSON(ctx, w, status, out)
+	return out
 }
 
 // poolName returns the name of the runner pool of j, or an empty name when the
@@ -464,6 +485,8 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		AgentMode:      string(j.AgentMode),
 		BreakGlass:     nil,
 		Trigger:        nil,
+		WriteBack:      writeBackOf(j),
+		Notice:         "",
 		Delivery:       deliveryOf(j.Delivery),
 		Cleanup:        cleanupOf(j),
 		Closed:         nil,

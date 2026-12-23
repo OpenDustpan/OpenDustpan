@@ -20,6 +20,7 @@ func cleanupCases() []recorderCase {
 		{"commit: the begin stores the intent and the step together", testBeginCommit},
 		{"commit: an intent that is not valid, or a phase of a runner, is ErrInvalid", testBeginCommitInvalid},
 		{"commit: a lost claim, a stale fence and a cancel store no intent", testBeginCommitRefused},
+		{"commit: a cancel of a direct push that began says that the commit can exist", testCanceledPush},
 		{"cleanup: the result is stored with its audit entries, one time", testSetCleanup},
 		{"cleanup: a job with nothing to clean up is ErrInvalid", testSetCleanupInvalid},
 		{"cleanup: a stale fence and an entry of another namespace change nothing", testSetCleanupFenced},
@@ -184,6 +185,77 @@ func testBeginCommitRefused(t *testing.T, h RecorderHarness) {
 	}
 
 	wantIntent(t, h, fenced, nil)
+}
+
+// testCanceledPush cancels write-back jobs whose deliver phase ends with no
+// record of a delivery. Only a direct push that began has the reason with the
+// trailer.
+func testCanceledPush(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+
+	for _, tc := range []canceledPush{
+		{"push-given-back", job.DeliveryDirectPush, true, false, true},
+		{"push-lost", job.DeliveryDirectPush, true, true, true},
+		{"push-not-begun", job.DeliveryDirectPush, false, false, false},
+		{"review-request", job.DeliveryReviewRequest, true, false, false},
+	} {
+		j := tc.cancel(t, h, f)
+
+		got := strings.Contains(j.Reason, job.TrailerJob+": "+string(j.ID))
+		if j.State != job.StateCanceled || got != tc.want {
+			t.Fatalf("%s: job = %s with the reason %q, want canceled and the trailer: %t", tc.name, j.State, j.Reason,
+				tc.want)
+		}
+	}
+}
+
+// canceledPush is one job of testCanceledPush. begin tells whether its commit
+// began, and lost whether the claim expired and was not given back.
+type canceledPush struct {
+	name     string
+	delivery job.Delivery
+	begin    bool
+	lost     bool
+	want     bool
+}
+
+// cancel runs the job until its cancel ended the phase, and returns it.
+func (tc *canceledPush) cancel(t *testing.T, h RecorderHarness, f fixture) job.Job {
+	t.Helper()
+
+	unit, err := h.Domain.CreateUnit(t.Context(), f.fence, "opentofu", tc.name)
+	if err != nil {
+		t.Fatalf("CreateUnit(%s) = %v", tc.name, err)
+	}
+
+	writeBack(t, h.Harness, f, unit, tc.delivery)
+	a := claimOf(t, h.Harness, runnerOne, longRenew, job.KindWriteBack)
+
+	if tc.begin {
+		if err = h.Recorder.BeginCommit(t.Context(), a.Claim, intentOf(a)); err != nil {
+			t.Fatalf("%s: BeginCommit = %v", tc.name, err)
+		}
+	}
+
+	if tc.lost {
+		shorten(t, h.Harness, a)
+	}
+
+	cancelJob(t, h.Harness, f, a.Claim.Job)
+
+	if tc.lost {
+		expired(t, a.Claim)
+
+		// One claim ends the canceled phase. A poll until a deadline can return
+		// the error of the deadline.
+		noWork(t, h.Harness, runnerTwo, job.KindWriteBack, "of "+tc.name+" after the cancel")
+	} else if err = h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err != nil {
+		t.Fatalf("%s: Release = %v", tc.name, err)
+	}
+
+	return jobOf(t, h.Harness, a.Claim.Job)
 }
 
 // failedCommit returns a write-back job that failed after the begin of its
