@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -59,6 +60,10 @@ func RunClaimFinalize(t *testing.T, newStore ClaimFinalizeFactory) {
 	cases := []claimFinalizeCase{
 		{name: "a finalize under the live claim of the origin job commits", test: testClaimFinalizeLive},
 		{
+			name: "a finalize under the claim of a whole workspace with no state commits the first version",
+			test: testClaimFinalizeFirstVersion,
+		},
+		{
 			name: "a finalize under an ended claim is ErrClaimEnded and writes nothing",
 			test: testClaimFinalizeEnded,
 		},
@@ -101,6 +106,10 @@ func RunClaimFinalize(t *testing.T, newStore ClaimFinalizeFactory) {
 		{
 			name: "a finalize whose version row already holds a claim is ErrConcurrentModification",
 			test: testClaimFinalizeClaimRowTaken,
+		},
+		{
+			name: "the last version of a claim is the one that the claim committed last, with its attempt",
+			test: testLatestVersionOfClaim,
 		},
 	}
 
@@ -190,6 +199,10 @@ func insertJobClaim(t *testing.T, s ClaimFinalizeStore, fence namespace.Fence, w
 		RenewedAt:      time.Time{},
 	}
 
+	if jc.strict == workspace.StrictWholeWorkspace {
+		claim.Base, claim.NoState, claim.Addresses = "", true, []string{}
+	}
+
 	err := s.WithClaims(ctx, ws, fence, func(tx workspace.ClaimTx) error {
 		return tx.Insert(ctx, claim, workspacetest.AcceptEntry(fence))
 	})
@@ -236,6 +249,93 @@ func testClaimFinalizeLive(t *testing.T, s ClaimFinalizeStore) {
 	if current.ID != w.version.ID {
 		t.Fatalf("current = %s, want %s", current.ID, w.version.ID)
 	}
+}
+
+// testClaimFinalizeFirstVersion proves that the first version of a workspace commits
+// under a claim that records that there was no state. The merge record then has no base.
+func testClaimFinalizeFirstVersion(t *testing.T, s ClaimFinalizeStore) {
+	t.Helper()
+
+	ctx := t.Context()
+	w := newClaimFinalizeWorld(t, s)
+	fence := w.ns.Fence()
+
+	if _, err := s.EndClaimsByJob(ctx, fence, "job-a", workspace.ClaimEndedByJob, now()); err != nil {
+		t.Fatalf("end the claim: %v", err)
+	}
+
+	whole := jobClaim{id: "clm-w", job: "job-a", lease: time.Time{}, strict: workspace.StrictWholeWorkspace}
+	insertJobClaim(t, s, fence, w.ws.ID, whole)
+
+	if err := finalizeForClaim(t, s, fence, w.version, claimAt("clm-w")); err != nil {
+		t.Fatalf("finalize of the first version: %v", err)
+	}
+
+	current, err := s.LatestStateVersionOfClaim(ctx, w.ws.ID, "clm-w")
+	if err != nil || current.ID != w.version.ID {
+		t.Fatalf("version of the claim = %s, %v; want %s", current.ID, err, w.version.ID)
+	}
+}
+
+// testLatestVersionOfClaim proves that the last version of a claim is the last one
+// that the claim committed on the workspace, with the job and the attempt of its
+// declare. A pending version, a version with no claim, another claim, another
+// workspace and an empty claim ID give no version.
+func testLatestVersionOfClaim(t *testing.T, s ClaimFinalizeStore) {
+	t.Helper()
+
+	w := newClaimFinalizeWorld(t, s)
+	fence := w.ns.Fence()
+
+	wantNone := func(step string, ws workspace.ID, claim string) {
+		t.Helper()
+
+		if sv, err := s.LatestStateVersionOfClaim(t.Context(), ws, claim); !errors.Is(
+			err, workspace.ErrStateVersionNotFound,
+		) {
+			t.Fatalf("%s: last version of claim %q = %s, %v, want ErrStateVersionNotFound", step, claim, sv.ID, err)
+		}
+	}
+
+	wantNone("before the first commit", w.ws.ID, w.claimID)
+
+	if err := finalizeForClaim(t, s, fence, w.version, claimAt(w.claimID)); err != nil {
+		t.Fatalf("first finalize: %v", err)
+	}
+
+	want := w.version
+
+	for serial := int64(2); serial <= 3; serial++ {
+		content := "v" + strconv.FormatInt(serial, 10)
+		in := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", content, serial))
+		in.Origin = identity.StateOrigin{Job: "job-a", Commit: ""}.WithAttempt(identity.NewJobAttempt("op-a", serial))
+		// The last two commits have one finalize time, so the serial decides.
+		next := finalizedVersion(createPendingVersion(t, s, w.ns, in), now().Add(2*time.Hour), content)
+
+		expect := claimAt(w.claimID)
+		expect.Expect = want.ID
+
+		if err := finalizeForClaim(t, s, fence, next, expect); err != nil {
+			t.Fatalf("finalize of serial %d: %v", serial, err)
+		}
+
+		want = next
+	}
+
+	plain := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", "v4", 4))
+	plain.Origin = want.Origin
+	createPendingVersion(t, s, w.ns, plain)
+
+	got, err := s.LatestStateVersionOfClaim(t.Context(), w.ws.ID, w.claimID)
+	if err != nil || got.ID != want.ID || got.Status != workspace.StatusFinalized ||
+		got.Origin.Job != "job-a" || got.Origin.Attempt() != "op-a/3" {
+		t.Fatalf("last version = %s %s of %+v, %v, want %s of job-a and op-a/3",
+			got.ID, got.Status, got.Origin, err, want.ID)
+	}
+
+	wantNone("another claim", w.ws.ID, "clm-b")
+	wantNone("another workspace", w.other.ID, w.claimID)
+	wantNone("no claim", w.ws.ID, "")
 }
 
 // testClaimFinalizeEnded proves a claim that ended before the finalize

@@ -15,12 +15,15 @@ type MergeRecord struct {
 	Namespace                                                    namespace.Name
 	WorkspaceID, Name, Version, Parent, Base, Claim, Job, Holder string
 	At                                                           time.Time
+	// NoState is set when the claim records that the workspace had no state, and
+	// Base is then empty.
+	NoState bool
 }
 
 // Entry refuses an incomplete trace before the transaction can commit.
 // The locked workspace has no parent on the first commit.
 func (m MergeRecord) Entry() (audit.Entry, error) {
-	if m.Base == "" || m.Claim == "" || m.Job == "" || m.Version == "" || m.WorkspaceID == "" ||
+	if (m.Base == "") != m.NoState || m.Claim == "" || m.Job == "" || m.Version == "" || m.WorkspaceID == "" ||
 		m.Holder == "" {
 		return audit.Entry{}, fmt.Errorf("%w: incomplete state merge", audit.ErrInvalidEntry)
 	}
@@ -41,7 +44,11 @@ func (m MergeRecord) Entry() (audit.Entry, error) {
 	e.Outcome = audit.OutcomeSuccess
 	e.Action = string(identity.ActionUnitWrite)
 	e.Reason = "merged"
-	for _, pair := range [][2]string{{"baseVersionID", m.Base}, {"claimID", m.Claim}, {"parentVersionID", m.Parent}} {
+	base := [2]string{"baseVersionID", m.Base}
+	if m.NoState {
+		base = [2]string{"noState", "true"}
+	}
+	for _, pair := range [][2]string{base, {"claimID", m.Claim}, {"parentVersionID", m.Parent}} {
 		e.Changes = append(e.Changes, audit.Change{Key: pair[0], New: pair[1], Old: nil, Layer: "", TakesEffect: ""})
 	}
 	if err = e.Validate(); err != nil {

@@ -4029,9 +4029,9 @@ const createStateVersion = `-- name: CreateStateVersion :exec
 INSERT INTO state_versions (
     id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
     force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-    restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job
+    restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, origin_attempt
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23
 )
 `
 
@@ -4058,6 +4058,7 @@ type CreateStateVersionParams struct {
 	FencedBy          string
 	UnlockedWrite     bool
 	OriginJob         string
+	OriginAttempt     string
 }
 
 func (q *Queries) CreateStateVersion(ctx context.Context, arg CreateStateVersionParams) error {
@@ -4084,6 +4085,7 @@ func (q *Queries) CreateStateVersion(ctx context.Context, arg CreateStateVersion
 		arg.FencedBy,
 		arg.UnlockedWrite,
 		arg.OriginJob,
+		arg.OriginAttempt,
 	)
 	return err
 }
@@ -8558,7 +8560,7 @@ SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size
        sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms,
        sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed,
        sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted, sv.received_md5, sv.received_size,
-       sv.parent_version_id, sv.base_version_id, sv.claim_id
+       sv.parent_version_id, sv.base_version_id, sv.claim_id, sv.origin_attempt
 FROM state_versions AS sv
 JOIN workspaces AS w ON w.current_state_version_id = sv.id
 WHERE w.id = $1
@@ -8598,6 +8600,7 @@ func (q *Queries) GetCurrentStateVersion(ctx context.Context, id string) (StateV
 		&i.ParentVersionID,
 		&i.BaseVersionID,
 		&i.ClaimID,
+		&i.OriginAttempt,
 	)
 	return i, err
 }
@@ -10412,8 +10415,63 @@ func (q *Queries) GetLatestOutputCheckpoint(ctx context.Context, arg GetLatestOu
 	return i, err
 }
 
+const getLatestStateVersionOfClaim = `-- name: GetLatestStateVersionOfClaim :one
+SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
+       force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id, origin_attempt
+FROM state_versions
+WHERE workspace_id = $1 AND claim_id = $2 AND claim_id <> '' AND status = 'finalized'
+ORDER BY finalized_at_ms DESC, serial DESC
+LIMIT 1
+`
+
+type GetLatestStateVersionOfClaimParams struct {
+	WorkspaceID string
+	ClaimID     string
+}
+
+// The last version that a merge committed under the claim. The finalize time
+// orders the commits of a workspace, and each merge has the next serial.
+func (q *Queries) GetLatestStateVersionOfClaim(ctx context.Context, arg GetLatestStateVersionOfClaimParams) (StateVersion, error) {
+	row := q.db.QueryRow(ctx, getLatestStateVersionOfClaim, arg.WorkspaceID, arg.ClaimID)
+	var i StateVersion
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Status,
+		&i.Serial,
+		&i.Lineage,
+		&i.Md5,
+		&i.Size,
+		&i.ContentKey,
+		&i.Outputs,
+		&i.Force,
+		&i.UploadDigest,
+		&i.UploadExpiresAtMs,
+		&i.Holder,
+		&i.LockID,
+		&i.CreatedAtMs,
+		&i.FinalizedAtMs,
+		&i.RestoredFrom,
+		&i.Sealed,
+		&i.SensitiveMarks,
+		&i.FencedBy,
+		&i.UnlockedWrite,
+		&i.OriginJob,
+		&i.ClientEncrypted,
+		&i.ReceivedMd5,
+		&i.ReceivedSize,
+		&i.ParentVersionID,
+		&i.BaseVersionID,
+		&i.ClaimID,
+		&i.OriginAttempt,
+	)
+	return i, err
+}
+
 const getLiveClaimOfStateVersion = `-- name: GetLiveClaimOfStateVersion :one
-SELECT c.id, c.base, c.job_id, v.holder
+SELECT c.id, c.base, c.no_state, c.job_id, v.holder
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
 WHERE c.id = $1 AND v.id = $2 AND c.job_id <> '' AND c.state = 'accepted'
   AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > $3)
@@ -10427,10 +10485,11 @@ type GetLiveClaimOfStateVersionParams struct {
 }
 
 type GetLiveClaimOfStateVersionRow struct {
-	ID     string
-	Base   string
-	JobID  string
-	Holder string
+	ID      string
+	Base    string
+	NoState bool
+	JobID   string
+	Holder  string
 }
 
 // The ID of the claim when it is live for the state version: it is on the
@@ -10444,6 +10503,7 @@ func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveCla
 	err := row.Scan(
 		&i.ID,
 		&i.Base,
+		&i.NoState,
 		&i.JobID,
 		&i.Holder,
 	)
@@ -13351,7 +13411,7 @@ const getStateVersion = `-- name: GetStateVersion :one
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
        restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
-       parent_version_id, base_version_id, claim_id
+       parent_version_id, base_version_id, claim_id, origin_attempt
 FROM state_versions
 WHERE id = $1
 `
@@ -13388,6 +13448,7 @@ func (q *Queries) GetStateVersion(ctx context.Context, id string) (StateVersion,
 		&i.ParentVersionID,
 		&i.BaseVersionID,
 		&i.ClaimID,
+		&i.OriginAttempt,
 	)
 	return i, err
 }
@@ -13396,7 +13457,7 @@ const getStateVersions = `-- name: GetStateVersions :many
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
        restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
-       parent_version_id, base_version_id, claim_id
+       parent_version_id, base_version_id, claim_id, origin_attempt
 FROM state_versions
 WHERE id = ANY($1::text[])
 `
@@ -13439,6 +13500,7 @@ func (q *Queries) GetStateVersions(ctx context.Context, ids []string) ([]StateVe
 			&i.ParentVersionID,
 			&i.BaseVersionID,
 			&i.ClaimID,
+			&i.OriginAttempt,
 		); err != nil {
 			return nil, err
 		}
@@ -14099,7 +14161,7 @@ func (q *Queries) GetUpdateLeaseForShare(ctx context.Context, arg GetUpdateLease
 }
 
 const getUploadVersion = `-- name: GetUploadVersion :one
-SELECT v.id, v.workspace_id, v.status, v.serial, v.lineage, v.md5, v.size, v.content_key, v.outputs, v.force, v.upload_digest, v.upload_expires_at_ms, v.holder, v.lock_id, v.created_at_ms, v.finalized_at_ms, v.restored_from, v.sealed, v.sensitive_marks, v.fenced_by, v.unlocked_write, v.origin_job, v.client_encrypted, v.received_md5, v.received_size, v.parent_version_id, v.base_version_id, v.claim_id, w.namespace
+SELECT v.id, v.workspace_id, v.status, v.serial, v.lineage, v.md5, v.size, v.content_key, v.outputs, v.force, v.upload_digest, v.upload_expires_at_ms, v.holder, v.lock_id, v.created_at_ms, v.finalized_at_ms, v.restored_from, v.sealed, v.sensitive_marks, v.fenced_by, v.unlocked_write, v.origin_job, v.client_encrypted, v.received_md5, v.received_size, v.parent_version_id, v.base_version_id, v.claim_id, v.origin_attempt, w.namespace
 FROM state_versions v JOIN workspaces w ON w.id = v.workspace_id
 WHERE v.id = $1
 `
@@ -14142,6 +14204,7 @@ func (q *Queries) GetUploadVersion(ctx context.Context, id string) (GetUploadVer
 		&i.StateVersion.ParentVersionID,
 		&i.StateVersion.BaseVersionID,
 		&i.StateVersion.ClaimID,
+		&i.StateVersion.OriginAttempt,
 		&i.Namespace,
 	)
 	return i, err
@@ -14288,7 +14351,7 @@ func (q *Queries) GetWorkspaceCurrentVersionID(ctx context.Context, id string) (
 }
 
 const getWorkspaceStateVersion = `-- name: GetWorkspaceStateVersion :one
-SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size, sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms, sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed, sv.sensitive_marks, sv.fenced_by, sv.unlocked_write, sv.origin_job, sv.client_encrypted, sv.received_md5, sv.received_size, sv.parent_version_id, sv.base_version_id, sv.claim_id
+SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size, sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms, sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed, sv.sensitive_marks, sv.fenced_by, sv.unlocked_write, sv.origin_job, sv.client_encrypted, sv.received_md5, sv.received_size, sv.parent_version_id, sv.base_version_id, sv.claim_id, sv.origin_attempt
 FROM state_versions sv
 JOIN workspaces w ON w.id = sv.workspace_id
 WHERE sv.id = $1 AND sv.workspace_id = $2 AND w.namespace = $3
@@ -14333,6 +14396,7 @@ func (q *Queries) GetWorkspaceStateVersion(ctx context.Context, arg GetWorkspace
 		&i.ParentVersionID,
 		&i.BaseVersionID,
 		&i.ClaimID,
+		&i.OriginAttempt,
 	)
 	return i, err
 }
@@ -20072,7 +20136,7 @@ const listExpiredPendingStateVersions = `-- name: ListExpiredPendingStateVersion
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
        restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
-       parent_version_id, base_version_id, claim_id
+       parent_version_id, base_version_id, claim_id, origin_attempt
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'pending' AND upload_expires_at_ms < $2
 ORDER BY upload_expires_at_ms ASC, id ASC
@@ -20123,6 +20187,7 @@ func (q *Queries) ListExpiredPendingStateVersions(ctx context.Context, arg ListE
 			&i.ParentVersionID,
 			&i.BaseVersionID,
 			&i.ClaimID,
+			&i.OriginAttempt,
 		); err != nil {
 			return nil, err
 		}
@@ -25396,7 +25461,7 @@ const listStateVersions = `-- name: ListStateVersions :many
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
        restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
-       parent_version_id, base_version_id, claim_id
+       parent_version_id, base_version_id, claim_id, origin_attempt
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'finalized'
 ORDER BY finalized_at_ms DESC, id ASC
@@ -25449,6 +25514,7 @@ func (q *Queries) ListStateVersions(ctx context.Context, arg ListStateVersionsPa
 			&i.ParentVersionID,
 			&i.BaseVersionID,
 			&i.ClaimID,
+			&i.OriginAttempt,
 		); err != nil {
 			return nil, err
 		}

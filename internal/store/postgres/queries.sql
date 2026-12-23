@@ -1251,16 +1251,28 @@ WHERE workspace_id = $1;
 INSERT INTO state_versions (
     id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
     force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-    restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job
+    restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, origin_attempt
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23
 );
+
+-- name: GetLatestStateVersionOfClaim :one
+-- The last version that a merge committed under the claim. The finalize time
+-- orders the commits of a workspace, and each merge has the next serial.
+SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
+       force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id, origin_attempt
+FROM state_versions
+WHERE workspace_id = $1 AND claim_id = $2 AND claim_id <> '' AND status = 'finalized'
+ORDER BY finalized_at_ms DESC, serial DESC
+LIMIT 1;
 
 -- name: GetStateVersion :one
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
        restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
-       parent_version_id, base_version_id, claim_id
+       parent_version_id, base_version_id, claim_id, origin_attempt
 FROM state_versions
 WHERE id = $1;
 
@@ -1268,7 +1280,7 @@ WHERE id = $1;
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
        restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
-       parent_version_id, base_version_id, claim_id
+       parent_version_id, base_version_id, claim_id, origin_attempt
 FROM state_versions
 WHERE id = ANY(@ids::text[]);
 
@@ -1301,7 +1313,7 @@ ORDER BY v.finalized_at_ms DESC, v.id DESC LIMIT 100;
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
        restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
-       parent_version_id, base_version_id, claim_id
+       parent_version_id, base_version_id, claim_id, origin_attempt
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'finalized'
 ORDER BY finalized_at_ms DESC, id ASC
@@ -1381,7 +1393,7 @@ WHERE w.id = $1;
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
        restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
-       parent_version_id, base_version_id, claim_id
+       parent_version_id, base_version_id, claim_id, origin_attempt
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'pending' AND upload_expires_at_ms < $2
 ORDER BY upload_expires_at_ms ASC, id ASC;
@@ -1414,7 +1426,7 @@ SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size
        sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms,
        sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed,
        sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted, sv.received_md5, sv.received_size,
-       sv.parent_version_id, sv.base_version_id, sv.claim_id
+       sv.parent_version_id, sv.base_version_id, sv.claim_id, sv.origin_attempt
 FROM state_versions AS sv
 JOIN workspaces AS w ON w.current_state_version_id = sv.id
 WHERE w.id = $1;
@@ -4912,7 +4924,7 @@ ORDER BY seq LIMIT 1;
 -- not empty, it is accepted, and it has no lease or a lease that ends after
 -- now_ms. Any other claim gives no row. The claim row stays locked FOR SHARE
 -- until the end of the transaction, so an end of the claim waits for it.
-SELECT c.id, c.base, c.job_id, v.holder
+SELECT c.id, c.base, c.no_state, c.job_id, v.holder
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
 WHERE c.id = sqlc.arg(claim_id) AND v.id = sqlc.arg(version_id) AND c.job_id <> '' AND c.state = 'accepted'
   AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > sqlc.arg(now_ms))

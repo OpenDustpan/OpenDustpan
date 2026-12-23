@@ -136,6 +136,20 @@ claim for the same plan, it gets the claim of the whole workspace back. If a fre
 or a manual lock sends the job back to `queued`, the claim ends, so the job blocks no
 other job while it waits.
 
+The server stores each state that the job uploads under this claim as the job sent
+it, with its outputs, data sources, replacements, deletes and changes of a provider.
+It also stores a state that the client encrypted. The claim refuses an upload in
+these cases:
+
+- The claim ended.
+- The lineage of the state is not the lineage of the workspace, or its serial is not
+  higher than the current one.
+- The current state version is not the base of the claim, and the same attempt of the
+  job did not make it. This can occur after a person used the force-unlock during the
+  apply.
+
+The other checks of a state upload stay, for example the size limit.
+
 Applies on one workspace run one after the other for now, also when their plans
 change different resources. This also holds between a job and the local wrapper: a
 live claim of the wrapper on any address blocks the job, and the claim of the job

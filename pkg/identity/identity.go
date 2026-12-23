@@ -76,6 +76,8 @@ type Principal struct {
 	// JobID is the job whose token authenticated the request. It is empty
 	// for every other credential.
 	JobID string
+	// attempt is the attempt of the job that the job token belongs to.
+	attempt JobAttempt
 }
 
 // Kind is the kind of a principal record. Its values equal the kinds of a
@@ -152,6 +154,8 @@ type StateOrigin struct {
 	// never an authenticated claim, and no decision may trust it. It is
 	// empty when the tool reported none.
 	Commit string
+	// attempt is the attempt of Job that made the write.
+	attempt JobAttempt
 }
 
 // Action is something a principal wants to do.
@@ -1505,6 +1509,7 @@ func NewStaticToken(subject, token string) (*StaticToken, error) {
 			Kind:           "",
 			Credential:     "",
 			JobID:          "",
+			attempt:        "",
 		},
 		token: []byte(token),
 	}, nil
@@ -1582,6 +1587,7 @@ func NewStaticTokens(tokens ...string) (*StaticTokens, error) {
 				Kind:                   "",
 				Credential:             "",
 				JobID:                  "",
+				attempt:                "",
 			},
 		)
 		hashes = append(hashes, sum)

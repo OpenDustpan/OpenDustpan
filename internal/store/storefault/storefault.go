@@ -814,6 +814,18 @@ func (s *Store) GetStateVersion(
 	return s.inner.GetStateVersion(ctx, id)
 }
 
+// LatestStateVersionOfClaim returns the last version of a claim, unless a fault
+// fires first.
+func (s *Store) LatestStateVersionOfClaim(
+	ctx context.Context, ws workspace.ID, claimID string,
+) (workspace.StateVersion, error) {
+	if err := s.before(ctx, "LatestStateVersionOfClaim"); err != nil {
+		return workspace.StateVersion{}, err
+	}
+
+	return s.inner.LatestStateVersionOfClaim(ctx, ws, claimID)
+}
+
 // GetStateVersions returns the state versions with the given IDs, unless a
 // fault fires first.
 func (s *Store) GetStateVersions(

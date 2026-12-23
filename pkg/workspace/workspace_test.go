@@ -87,6 +87,18 @@ type memStore struct {
 	// claimSource holds the claims that FinalizeStateVersionForClaim checks,
 	// as the claims table of a SQL store. Nil means that no claim is live.
 	claimSource *workspace.MemoryClaimStore
+	// claimOf holds the claim of each version that FinalizeStateVersionForClaim
+	// committed, in the order of the commits.
+	claimOf []claimedVersion
+	// latestOfClaim, when set, changes each answer of LatestStateVersionOfClaim, as
+	// a store that fails or returns a wrong version would.
+	latestOfClaim func(workspace.StateVersion) (workspace.StateVersion, error)
+}
+
+// claimedVersion is a version that a merge committed under a claim.
+type claimedVersion struct {
+	version workspace.StateVersionID
+	claim   string
 }
 
 type memInventoryKey struct {
@@ -137,6 +149,8 @@ func newMemStore() *memStore {
 		afterGetByID:   nil,
 		getByIDCalls:   0,
 		claimSource:    nil,
+		claimOf:        nil,
+		latestOfClaim:  nil,
 	}
 }
 
@@ -870,7 +884,35 @@ func (m *memStore) FinalizeStateVersionForClaim(
 		return err
 	}
 
-	return memFinalize(m, sv, fence, &c.Expect)
+	if err := memFinalize(m, sv, fence, &c.Expect); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.claimOf = append(m.claimOf, claimedVersion{version: sv.ID, claim: c.ClaimID})
+
+	return nil
+}
+
+func (m *memStore) LatestStateVersionOfClaim(
+	_ context.Context, ws workspace.ID, claimID string,
+) (workspace.StateVersion, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, c := range slices.Backward(m.claimOf) {
+		if sv := m.versions[c.version]; claimID != "" && c.claim == claimID && sv.Workspace == ws {
+			if m.latestOfClaim != nil {
+				return m.latestOfClaim(sv)
+			}
+
+			return sv, nil
+		}
+	}
+
+	return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
 }
 
 // memClaimLive returns ErrClaimEnded unless the claim of c is on the

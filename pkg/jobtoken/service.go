@@ -192,7 +192,9 @@ func (s *Service) resolveToken(ctx context.Context, secret string) (identity.Pri
 	p.TemporaryAdministrator = false
 	p.TemporaryExpiresAt = time.Time{}
 
-	return p, m.Token, nil
+	attempt := identity.NewJobAttempt(string(m.Token.ClaimOperation), m.Token.ClaimToken)
+
+	return p.WithJobAttempt(attempt), m.Token, nil
 }
 
 func (s *Service) lookup(ctx context.Context, d Digest) (Match, error) {
