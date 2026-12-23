@@ -1126,10 +1126,10 @@ func TestSettledStatReadsATaskInRemovalAgain(t *testing.T) {
 
 // TestScanFailsOnATaskThatStaysInRemoval checks that the scan never skips a
 // process whose stat file stays at -1: nobody knows if it is a member, so the
-// scan fails and gives no list. An orphan then never runs next to a new step.
+// scan fails and gives no list. The scan then never hides a possible member.
 //
-// Removal test: let the scan skip a stat file of a task in removal, and this
-// test fails.
+// Removal test: let the scan skip a stat file of a task in removal, or read the
+// file in readStat only one time, and this test fails.
 func TestScanFailsOnATaskThatStaysInRemoval(t *testing.T) {
 	t.Parallel()
 
@@ -1152,13 +1152,21 @@ func TestScanFailsOnATaskThatStaysInRemoval(t *testing.T) {
 		t.Fatalf("write the stat file: %v", err)
 	}
 
+	start := time.Now()
 	members, err := scanGroupMembers(root, 42)
+
+	// The reads after the first one wait for a tick each, so a scan that ends
+	// sooner did not read the file again.
+	if least := statReads * statReadPause / 2; time.Since(start) < least {
+		t.Fatalf("the scan took %s, want at least %s of new reads", time.Since(start), least)
+	}
+
 	if !errors.Is(err, ErrStepState) || processGone(err) || members != nil {
 		t.Fatalf("scanGroupMembers = %v, %v, want ErrStepState and no list", members, err)
 	}
 
-	// The same holds for the leader of the step: endOrphan ends with an error,
-	// and the step is not recorded as ended.
+	// The same holds for the identity of one process, which endOrphan reads for
+	// the leader of the step.
 	if _, err = identityIn(root, "0123abcd-0000", 7); !errors.Is(err, ErrStepState) || processGone(err) {
 		t.Fatalf("identityIn = %v, want ErrStepState and not a process that is gone", err)
 	}
