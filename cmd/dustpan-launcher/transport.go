@@ -35,12 +35,17 @@ const (
 	callTimeout = 2 * time.Minute
 	// maxAnswer is the largest body of an answer that the launcher reads.
 	maxAnswer = protocol.MaxBody
+	// streamTimeout is the longest time of one upload or download of a plan
+	// part: 256 MiB at 300 KiB each second.
+	streamTimeout = 15 * time.Minute
 )
 
 // httpTransport sends the requests of the session over HTTPS.
 type httpTransport struct {
 	base   *url.URL
 	client *http.Client
+	// stream is client with streamTimeout.
+	stream *http.Client
 }
 
 // newTransport returns the transport to the server at base, an https URL.
@@ -66,10 +71,14 @@ func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) 
 	tr.GetProxyConnectHeader = noteConnect
 	tr.OnProxyConnectResponse = refuseProxyStatus
 
-	return &httpTransport{base: u, client: &http.Client{
-		Transport: tr, Timeout: callTimeout, Jar: nil,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return errRedirect },
-	}}, nil
+	newClient := func(timeout time.Duration) *http.Client {
+		return &http.Client{
+			Transport: tr, Timeout: timeout, Jar: nil,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return errRedirect },
+		}
+	}
+
+	return &httpTransport{base: u, client: newClient(callTimeout), stream: newClient(streamTimeout)}, nil
 }
 
 // dialTimeout limits the TCP connect and the TLS handshake of one dial.
@@ -112,6 +121,76 @@ func serverAddress(u *url.URL) string {
 // failed and the kind of the failure. It never holds text of the server or of a
 // proxy, or a credential: see callError.
 func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	resp, err := t.send(ctx, t.client, req, bytes.NewReader(req.Body), int64(len(req.Body)))
+	if err != nil {
+		return nil, err
+	}
+
+	return t.readAnswer(resp)
+}
+
+// Stream implements session.StreamTransport.
+func (t *httpTransport) Stream(ctx context.Context, req *session.StreamRequest) (*session.Response, error) {
+	resp, err := t.send(ctx, t.stream, &req.Request, req.Body, req.Size)
+	if err != nil {
+		return nil, err
+	}
+
+	if req.Sink == nil || resp.StatusCode != http.StatusOK {
+		return t.readAnswer(resp)
+	}
+
+	// The answer ends the copy at SinkMax bytes. One byte more shows a longer
+	// answer, and it never reaches the sink. An error of the sink keeps its text:
+	// it comes from this machine.
+	answer := describedReader{body: resp.Body, addr: serverAddress(t.base)}
+
+	_, err = io.Copy(req.Sink, io.LimitReader(answer, req.SinkMax))
+	if err == nil {
+		var extra int64
+
+		if extra, err = io.CopyN(io.Discard, answer, 1); errors.Is(err, io.EOF) {
+			err = nil
+		}
+
+		if extra != 0 {
+			err = fmt.Errorf("%w: the answer has more than %d bytes", errTransport, req.SinkMax)
+		}
+	}
+
+	if closeErr := resp.Body.Close(); closeErr != nil {
+		err = errors.Join(err, describeCall(closeErr, nil, answer.addr))
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("read the answer: %w", err)
+	}
+
+	return &session.Response{Status: resp.StatusCode, Body: nil, RetryAfter: retryAfter(resp.Header)}, nil
+}
+
+// describedReader reads the body of an answer. Its errors hold no text of the
+// server or of a proxy.
+type describedReader struct {
+	body io.Reader
+	addr string
+}
+
+// Read implements io.Reader.
+func (r describedReader) Read(p []byte) (int, error) {
+	n, err := r.body.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		err = describeCall(err, nil, r.addr)
+	}
+
+	return n, err
+}
+
+// send sends req with the body of size bytes through client. The body of req
+// itself is not sent.
+func (t *httpTransport) send(
+	ctx context.Context, client *http.Client, req *session.Request, body io.Reader, size int64,
+) (*http.Response, error) {
 	// Defense in depth: the session client builds each path from the
 	// protocol constants; this check stays so that a path never names
 	// another host.
@@ -128,20 +207,33 @@ func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.
 
 	ctx, trace := watch(ctx)
 
-	hr, err := http.NewRequestWithContext(ctx, req.Method, full.String(), bytes.NewReader(req.Body))
+	// A body with no byte must be http.NoBody: another reader with the length 0
+	// has an unknown length.
+	if size == 0 {
+		body = http.NoBody
+	}
+
+	hr, err := http.NewRequestWithContext(ctx, req.Method, full.String(), body)
 	if err != nil {
 		return nil, fmt.Errorf("build the request: %w", newCallError("the method or the URL is not valid", err))
 	}
+
+	hr.ContentLength = size
 
 	for k, v := range req.Header {
 		hr.Header.Set(k, v)
 	}
 
-	resp, err := t.client.Do(hr)
+	resp, err := client.Do(hr)
 	if err != nil {
 		return nil, fmt.Errorf("send the request: %w", trace.describe(err, serverAddress(t.base)))
 	}
 
+	return resp, nil
+}
+
+// readAnswer reads the body of resp into memory and closes it.
+func (t *httpTransport) readAnswer(resp *http.Response) (*session.Response, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	if err = errors.Join(err, resp.Body.Close()); err != nil {
 		return nil, fmt.Errorf("read the answer: %w", describeCall(err, nil, serverAddress(t.base)))

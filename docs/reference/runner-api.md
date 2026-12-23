@@ -78,10 +78,21 @@ revoked.
 ### Runners
 
 An entry of the runner list has the fields `id`, `pool`, `name`, `kind`,
-`isolation`, `labels`, `release`, `status`, `draining`, `keyIdentifier`, `keyExpires`,
+`isolation`, `network`, `labels`, `release`, `status`, `draining`, `keyIdentifier`, `keyExpires`,
 `lastSeenAt` and `joinedAt`. The status is `online`, `offline`, `draining` or
 `must-rejoin`. A runner with the status `must-rejoin` also has
 `rejoinCommand`, with the URL, the pool and the name filled in.
+
+The field `network` names the network that a step uses. The server gets it
+from the isolation. The runner names its isolation at the join, and the server
+cannot prove it. The values are:
+
+- `host`: the network of the machine, for the isolation `process`. A step can
+  reach the services on localhost, the local network, and the metadata service
+  of a cloud machine.
+- `separate`: a network of the sandbox or the pod, for `kubernetes`,
+  `firecracker` and `gvisor`. This is not an egress limit. A step can also reach
+  the local network and the metadata service, unless a firewall stops it.
 
 A draining runner claims no new work. A retired runner authenticates nothing.
 The retire ends its claims in the same transaction, and the next claim of each
@@ -404,7 +415,12 @@ live, or that the launcher asks for more than 30 minutes after the claim, gets
 and the git credential mode of the pool. It holds no secret. It has no source
 yet. The assignment of an apply phase right after a plan phase has `plan`: the
 ID of the plan that this plan phase stored, and the `kind`, `size` and `sha256`
-of each part. The plan comes from the job of the claim, never from the request.
+of each part. It also has `applyPath`, the path in the checkout where the steps of
+the apply phase read `plan-apply`. This is the path that the plan phase declared
+for its output `plan-apply`. The plan has no `applyPath` when the plan phase
+declared no such output, more than one, or a path outside the checkout. The
+launcher then starts no step.
+The plan comes from the job of the claim, never from the request.
 The assignment of a plan phase, and of an apply phase with no plan phase right
 before it, has no `plan`.
 

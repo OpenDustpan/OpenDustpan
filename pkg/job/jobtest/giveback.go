@@ -106,3 +106,48 @@ func testGiveBackCancelBetween(t *testing.T, h Harness) {
 		t.Fatalf("operation after the claim that ends the job = %s, want canceled", op.State)
 	}
 }
+
+// unreadJob is a job.Store that cannot read the job id.
+type unreadJob struct {
+	job.Store
+
+	id job.ID
+}
+
+// Get implements job.Store.
+func (s unreadJob) Get(ctx context.Context, id job.ID) (job.Job, error) {
+	if id == s.id {
+		return job.Job{}, errJobRead
+	}
+
+	return s.Store.Get(ctx, id)
+}
+
+// testUnreadJobHoldsNoOther checks that a job that the claimer cannot read does
+// not stop the jobs behind it, and that the poll gives its operation back, so
+// that a claimer that can read the job takes it. A poll with nothing else to
+// claim returns the read error and not ErrNoWork.
+func testUnreadJobHoldsNoOther(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	first := dispatched(t, h, f, plannedJob{unit: unitName(0), op: job.OperationPlan, steps: nil})
+	second := dispatched(t, h, f, plannedJob{unit: unitName(1), op: job.OperationPlan, steps: nil})
+	broken := job.NewClaimer(unreadJob{Store: h.Jobs, id: first.ID}, h.Durable, h.Namespaces, NoGates{})
+	req := request(runnerOne, time.Minute, runnerKind(&first))
+
+	a, err := broken.Claim(t.Context(), req)
+	if err != nil || a.Job.ID != second.ID {
+		t.Fatalf("Claim past a job that it cannot read = job %q, %v; want job %q", a.Job.ID, err, second.ID)
+	}
+
+	if _, err = broken.Claim(t.Context(), req); !errors.Is(err, errJobRead) || errors.Is(err, durable.ErrNoWork) {
+		t.Fatalf("Claim with only a job that it cannot read = %v, want the read error", err)
+	}
+
+	assertState(t, h, first.ID, job.StateDispatched)
+
+	if a = claim(t, h, runnerTwo, time.Minute, runnerKind(&first)); a.Job.ID != first.ID {
+		t.Fatalf("Claim after the give-back = job %q, want job %q", a.Job.ID, first.ID)
+	}
+}

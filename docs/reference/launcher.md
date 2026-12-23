@@ -166,6 +166,29 @@ credentials helper `dustpan` and holds no token. The launcher links itself as
 looks for the helper. A step that sets `TF_CLI_CONFIG_FILE` itself fails
 before its program starts.
 
+A step of the role `tool` of a Pulumi job gets these variables instead:
+
+| Variable | Value |
+| --- | --- |
+| `PULUMI_HOME` | The directory `pulumi-home` in the directory of the step. Its file `credentials.json` holds the job token, with mode 0600. |
+| `PULUMI_BACKEND_URL` | The URL of the server. |
+| `PULUMI_CREDENTIAL_STORE` | `plaintext`: the CLI reads the credentials file. |
+| `PULUMI_CREDENTIAL_HELPER` | `none`: the CLI starts no program `pulumi-credential-helper` that it finds on the `PATH`. |
+
+The launcher deletes `pulumi-home` when the step ends. When a step moved or
+replaced its directory, or put a file next to it, the launcher cannot be sure
+that the token is gone: the phase fails and no later step starts. The launcher
+does not find a copy of the token that a step writes to `HOME` or to the
+checkout, and a later step can read that copy. The plugins stay for the
+next step: `pulumi-home/plugins` is a link to `.pulumi/plugins` in `HOME`. The
+CLI does not use the plugins in the home directory of the image user. Put a
+plugin on the `PATH` of the image if the step must not download it.
+
+A tool step of a Pulumi job that sets `PULUMI_CREDENTIALS_PATH` fails before
+its program starts, because the CLI would read another credentials file.
+
+A tool step fails before its program starts when the server gives no job token.
+
 The steps of a phase share one `HOME`. OpenTofu prefers a helper with a
 version in its name. So the launcher refuses a tool step when it finds another
 entry whose name starts with `terraform-credentials-dustpan` in
@@ -178,9 +201,9 @@ starts.
 A hook step runs as the same user as a tool step, with the same `HOME` and the
 same checkout. The launcher gives it no credential, but its commands can change
 what the next tool step runs: the code in the checkout, a provider in
-`.terraform.d/plugins`, or a git hook that `.gitconfig` names. That code runs in
-the tool step and can read its credentials. So run only commands that you trust
-in a hook step.
+`.terraform.d/plugins`, a plugin in `.pulumi/plugins`, or a git hook that
+`.gitconfig` names. That code runs in the tool step and can read its
+credentials. So run only commands that you trust in a hook step.
 
 The step user must be able to run the launcher binary, and must not be able to
 replace it. With a separate step user, the launcher refuses a tool step of an
@@ -193,7 +216,8 @@ with the mode 0711, as `copy` does.
 The launcher replaces each secret value that it holds with `[masked]` in the
 log of each step, also when the value arrives in two reads or two chunks. A
 value shorter than 4 bytes is not masked. In this release, the launcher masks
-the handoff token.
+the handoff token, the job token of a tool step, the git token and the content
+of each credential file.
 
 ### Timeouts, cancels and signals
 
@@ -224,6 +248,55 @@ The runner reads the exit code to decide what to do with the claim.
 
 A helper mode stops with 0 when it answered, and with 1 when it failed.
 
+## The plan of a job
+
+A step of a plan phase can declare outputs: `plan-apply`, the plan file that
+the apply phase applies, and `plan-display`, the readable plan. Each output has
+a path in the checkout. For OpenTofu, the server declares the file `tfplan` as
+`plan-apply`.
+
+**In a plan phase**, the launcher uploads each declared output after the last
+step that declares one. Then the server stores them as one plan. The log of
+that step names each part:
+
+```text
+dustpan-launcher: uploaded plan-apply: 1519 bytes, sha256 e32dbeb4...
+dustpan-launcher: the server stored the plan of the phase
+```
+
+**In an apply phase**, the launcher writes `plan-apply` to the same path before
+the first step. The directory of the path must exist in the checkout. The file
+has mode 0600, and the user of the steps owns it. When the launcher writes the
+file, the log of that step names the ID and the SHA-256 of the plan. Before each
+step, the launcher compares the size and the SHA-256 of the file with the values
+that the server stored.
+
+An OpenTofu plan file can hold secret values in plain text. The server encrypts
+it, and gives it only to the apply phase of the same job. No API route gives it
+to a person.
+
+To read the log of a phase, call
+`GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/{phase}`.
+
+These are the most frequent reasons of a phase that fails. The log of the step holds the
+reason too. In an apply phase, the launcher also records a refusal.
+
+| Reason | Cause | What to do |
+| --- | --- | --- |
+| `the phase left no output "<kind>" at "<path>"` | The step ended with success and wrote no file. | Read the log of the step. |
+| `output "<kind>" at "<path>" has more than 268435456 bytes` | The plan is too large. | Divide the workspace. |
+| `this launcher release cannot upload output "<kind>"` | The step declares an unknown output. | Update the launcher. |
+| `the launcher could not store the plan of the phase: the plan file is not usable` | The path holds a link out of the checkout, a pipe, a directory or a file of another user. Or the checkout itself is a link. | Delete it from the source, or correct the step that made it. |
+| `the launcher could not store the plan of the phase: the server did not accept the call` | The upload failed. | Read the log of the launcher. |
+| `the launcher could not read the plan to apply: the plan file is not usable` | The path holds a link out of the checkout, a pipe, a directory or a file of another user. Or the checkout itself is a link. Or its directory does not exist, or the disk is full. | Delete it from the source, or correct the step that made it, the path or the disk. |
+| `the launcher could not read the plan to apply: the server did not accept the call` | The download failed. | Read the log of the launcher. |
+| `the file "<path>" is not the plan of the plan phase` | The checkout holds another file at the path, or a step changed the plan. | Delete the file from the source, or correct the step. Then start the job again. |
+| `the server sent a plan with another SHA-256 than the plan of the plan phase` | The blob store or the connection changed the plan. | Start the job again. If it occurs again, do a check of the blob store. |
+
+When the state changed after the start of the plan phase, the server stores no
+plan and fails the phase. This also applies to a job that only plans. The
+launcher ends with the exit code 69. Start the job again.
+
 ## Not in this release
 
 - **Source.** The launcher does not download a source snapshot. A phase with
@@ -248,14 +321,9 @@ A helper mode stops with 0 when it answered, and with 1 when it failed.
   The guide [Credential files for tool
   steps](../guides/launcher-credentials.md) says what a profile can hold and
   what the launcher does today.
-- **Plans.** The launcher does not upload the outputs of a step. A step
-  with an output that a later phase of the job needs fails before its
-  program starts, with the reason `this launcher release cannot upload
-  output "<kind>" that a later phase needs`, where `<kind>` is the kind of
-  the first such output. A step whose declared outputs no later phase reads
-  runs, and its log holds the line `dustpan-launcher: this launcher release
-  does not upload declared outputs`. A phase with a plan to apply fails with
-  the reason "this launcher release cannot read the plan of an apply phase".
+- **Apply jobs.** The launcher applies a stored plan (see
+  [The plan of a job](#the-plan-of-a-job)), but the server does not start an
+  apply job on a runner yet.
 - **Sweeps.** The launcher does not run a sweep. It stops with the exit
   code 71.
 - **Handoffs.** The handoffs `kubernetes` and `vsock` stop the launcher with
