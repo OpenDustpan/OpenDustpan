@@ -60,6 +60,10 @@ func RunClaimFinalize(t *testing.T, newStore ClaimFinalizeFactory) {
 	cases := []claimFinalizeCase{
 		{name: "a finalize under the live claim of the origin job commits", test: testClaimFinalizeLive},
 		{
+			name: "a finalize under the claim of a whole workspace with no state commits the first version",
+			test: testClaimFinalizeFirstVersion,
+		},
+		{
 			name: "a finalize under an ended claim is ErrClaimEnded and writes nothing",
 			test: testClaimFinalizeEnded,
 		},
@@ -195,6 +199,10 @@ func insertJobClaim(t *testing.T, s ClaimFinalizeStore, fence namespace.Fence, w
 		RenewedAt:      time.Time{},
 	}
 
+	if jc.strict == workspace.StrictWholeWorkspace {
+		claim.Base, claim.NoState, claim.Addresses = "", true, []string{}
+	}
+
 	err := s.WithClaims(ctx, ws, fence, func(tx workspace.ClaimTx) error {
 		return tx.Insert(ctx, claim, workspacetest.AcceptEntry(fence))
 	})
@@ -240,6 +248,32 @@ func testClaimFinalizeLive(t *testing.T, s ClaimFinalizeStore) {
 
 	if current.ID != w.version.ID {
 		t.Fatalf("current = %s, want %s", current.ID, w.version.ID)
+	}
+}
+
+// testClaimFinalizeFirstVersion proves that the first version of a workspace commits
+// under a claim that records that there was no state. The merge record then has no base.
+func testClaimFinalizeFirstVersion(t *testing.T, s ClaimFinalizeStore) {
+	t.Helper()
+
+	ctx := t.Context()
+	w := newClaimFinalizeWorld(t, s)
+	fence := w.ns.Fence()
+
+	if _, err := s.EndClaimsByJob(ctx, fence, "job-a", workspace.ClaimEndedByJob, now()); err != nil {
+		t.Fatalf("end the claim: %v", err)
+	}
+
+	whole := jobClaim{id: "clm-w", job: "job-a", lease: time.Time{}, strict: workspace.StrictWholeWorkspace}
+	insertJobClaim(t, s, fence, w.ws.ID, whole)
+
+	if err := finalizeForClaim(t, s, fence, w.version, claimAt("clm-w")); err != nil {
+		t.Fatalf("finalize of the first version: %v", err)
+	}
+
+	current, err := s.LatestStateVersionOfClaim(ctx, w.ws.ID, "clm-w")
+	if err != nil || current.ID != w.version.ID {
+		t.Fatalf("version of the claim = %s, %v; want %s", current.ID, err, w.version.ID)
 	}
 }
 

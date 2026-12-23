@@ -79,6 +79,7 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 				Version:     row.ID,
 				Parent:      wrow.CurrentStateVersionID,
 				Base:        live.Base,
+				NoState:     live.NoState,
 				Claim:       live.ID,
 				Job:         live.JobID,
 				Holder:      live.Holder,

@@ -4417,7 +4417,7 @@ ORDER BY seq LIMIT 1;
 -- workspace of the version, its job is the origin job of the version and is
 -- not empty, it is accepted, and it has no lease or a lease that ends after
 -- now_ms. Any other claim gives no row.
-SELECT c.id, c.base, c.job_id, v.holder
+SELECT c.id, c.base, c.no_state, c.job_id, v.holder
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
 WHERE c.id = sqlc.arg(claim_id) AND v.id = sqlc.arg(version_id) AND c.job_id <> '' AND c.state = 'accepted'
   AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > sqlc.arg(now_ms));

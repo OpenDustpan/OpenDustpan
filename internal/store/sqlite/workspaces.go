@@ -978,6 +978,7 @@ func (s *Store) FinalizeStateVersionForClaim(
 				Version:     row.ID,
 				Parent:      wrow.CurrentStateVersionID,
 				Base:        live.Base,
+				NoState:     live.NoState != 0,
 				Claim:       live.ID,
 				Job:         live.JobID,
 				Holder:      live.Holder,

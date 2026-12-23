@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/identity"
 )
 
 // WholeUnitHeldError reports a write to a workspace whose whole unit a live
@@ -39,7 +41,7 @@ func (e *WholeUnitHeldError) Unwrap() error { return ErrWholeUnitLocked }
 
 // refuseDuringStrictClaim refuses a write of the workspace that does not commit
 // under its claim, while a strict claim is live. jobID is the job of the write,
-// or empty. The upload of a strict claim commits its whole document, so the write
+// or empty, and attempt is its attempt. The upload of a strict claim commits its whole document, so the write
 // of another caller would be lost or would replace the state under a running
 // apply.
 //
@@ -53,7 +55,9 @@ func (e *WholeUnitHeldError) Unwrap() error { return ErrWholeUnitLocked }
 // refused before its body is read, also with a store that skips the check. The
 // check of the current version has no second layer in the store: the lock, the
 // serial and the lineage of the write still apply.
-func (s *Service) refuseDuringStrictClaim(ctx context.Context, ws ID, jobID string) error {
+func (s *Service) refuseDuringStrictClaim(
+	ctx context.Context, ws ID, jobID string, attempt identity.JobAttempt,
+) error {
 	if s.claims == nil {
 		return nil
 	}
@@ -72,12 +76,20 @@ func (s *Service) refuseDuringStrictClaim(ctx context.Context, ws ID, jobID stri
 		return &WholeUnitHeldError{Claim: held.ID, Job: held.JobID, Case: held.StrictCase}
 	}
 
-	cur, err := s.states.CurrentStateVersion(ctx, ws)
+	cur, err := s.currentOrNone(ctx, ws)
 	if err != nil {
-		return fmt.Errorf("current state of %s: %w", ws, err)
+		return err
 	}
 
-	return checkStrictCurrent(held, &cur)
+	if held.StrictCase == StrictWholeWorkspace {
+		return checkWholeCurrent(held, cur, attempt)
+	}
+
+	if cur == nil {
+		return fmt.Errorf("%w: the workspace has no state", ErrBaseSuperseded)
+	}
+
+	return checkStrictCurrent(held, cur)
 }
 
 // jobHolds reports whether jobID is the job of the claim.

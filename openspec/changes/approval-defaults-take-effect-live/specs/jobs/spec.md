@@ -92,6 +92,30 @@ The claim of an apply phase of an OpenTofu workspace SHALL store an accepted cla
 - **WHEN** the plan found no state and a state version commits before the claim
 - **THEN** the job goes back to `queued` and plans again
 
+### Requirement: The job of the whole-workspace claim stores its state
+
+The server SHALL store each state that the job uploads under its live claim of the whole workspace with the exact bytes of the job. It SHALL accept outputs, data sources, replacements, deletes, changes of a provider, a state that the client encrypted and the first state of the workspace. It SHALL refuse a state when the claim ended, when the lineage is another one, when the serial is not higher than the current one, or when the current version is neither the base of the claim nor a version of the same attempt of the job.
+
+#### Scenario: The apply changes more than managed resources
+
+- **WHEN** the job uploads a state with other outputs, another data source, a deleted resource or another provider
+- **THEN** the server stores the document unchanged as the current version
+
+#### Scenario: The client encrypted the state
+
+- **WHEN** the job uploads a state that the client encrypted
+- **THEN** the server stores the document unchanged as the current version
+
+#### Scenario: The first apply of a workspace
+
+- **WHEN** the claim records that there was no state, and the job uploads two states one after the other
+- **THEN** the server stores both, and the audit entry of each names no base
+
+#### Scenario: Another attempt made the current version
+
+- **WHEN** the current version comes from an earlier attempt of the job
+- **THEN** the server refuses the upload and changes nothing
+
 ### Requirement: A phase that changes dispatches again only after a claim that the job knows
 
 The server SHALL NOT dispatch again a phase whose earlier claim began a change. It SHALL NOT dispatch a phase that changes resources when the operation of the phase had a claim that the job does not know.

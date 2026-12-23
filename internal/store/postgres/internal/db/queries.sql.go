@@ -10471,7 +10471,7 @@ func (q *Queries) GetLatestStateVersionOfClaim(ctx context.Context, arg GetLates
 }
 
 const getLiveClaimOfStateVersion = `-- name: GetLiveClaimOfStateVersion :one
-SELECT c.id, c.base, c.job_id, v.holder
+SELECT c.id, c.base, c.no_state, c.job_id, v.holder
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
 WHERE c.id = $1 AND v.id = $2 AND c.job_id <> '' AND c.state = 'accepted'
   AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > $3)
@@ -10485,10 +10485,11 @@ type GetLiveClaimOfStateVersionParams struct {
 }
 
 type GetLiveClaimOfStateVersionRow struct {
-	ID     string
-	Base   string
-	JobID  string
-	Holder string
+	ID      string
+	Base    string
+	NoState bool
+	JobID   string
+	Holder  string
 }
 
 // The ID of the claim when it is live for the state version: it is on the
@@ -10502,6 +10503,7 @@ func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveCla
 	err := row.Scan(
 		&i.ID,
 		&i.Base,
+		&i.NoState,
 		&i.JobID,
 		&i.Holder,
 	)
