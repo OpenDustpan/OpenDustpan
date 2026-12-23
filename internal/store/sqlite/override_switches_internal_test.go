@@ -17,18 +17,19 @@ func TestOverridesOfASkippedRowWriteNoEntry(t *testing.T) {
 	s := openInternalTemplated(t)
 	ns := createAcme(t, s)
 
-	if _, err := s.conn.ExecContext(
+	_, err := s.conn.ExecContext(
 		t.Context(),
 		`CREATE TRIGGER skip_switches BEFORE UPDATE OF allow_forced_writes ON namespaces
 BEGIN SELECT RAISE(IGNORE); END`,
-	); err != nil {
+	)
+	if err != nil {
 		t.Fatalf("add the trigger: %v", err)
 	}
 
 	on := namespace.Overrides{Forced: true, Unlocked: false}
 	e := fenceTestEntry(ns.Name, ns.Name.String())
 
-	err := s.SetOverridesRecording(t.Context(), ns.Name, on, ns.Fence(), e)
+	err = s.SetOverridesRecording(t.Context(), ns.Name, on, ns.Fence(), e)
 	if !errors.Is(err, namespace.ErrNotFound) {
 		t.Errorf("write of a skipped row = %v, want ErrNotFound", err)
 	}
