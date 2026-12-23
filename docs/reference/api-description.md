@@ -99,7 +99,8 @@ The server also reads these headers, and the description does not show them,
 because the browser or the proxy sets them, or because they change no answer:
 
 - `Origin` and `Sec-Fetch-Site`: set by the browser. The server uses them to
-  refuse a request with a session that comes from another site.
+  refuse a request with a session that comes from another site. It refuses a
+  sign-in or a request with a session that has one of them more than one time.
 - `Forwarded` and `X-Forwarded-For`: set by the proxy that the server trusts.
   The server reads one of them for the address of the client.
 - `User-Agent` and `Dustpan-Channel`: the server writes them to the audit

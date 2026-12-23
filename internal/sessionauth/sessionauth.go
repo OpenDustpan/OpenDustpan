@@ -211,14 +211,20 @@ func (c *Checker) Now() time.Time {
 //     site can send only text/plain, application/x-www-form-urlencoded or
 //     multipart/form-data without a CORS preflight, and the server answers
 //     no preflight.
+//   - None of these headers may be there more than one time. The check would
+//     read the first value only. A browser sends each one time.
 //
-// It returns ErrSignInOtherSite for the first two, and ErrSignInMediaType for
-// the last one. A request with neither header comes from a client that is not a browser,
+// It returns ErrSignInMediaType for the media type, and ErrSignInOtherSite for
+// the two other headers. A request with neither header comes from a client that is not a browser,
 // for example curl, and passes when its media type is JSON. A nil Checker
 // refuses every request: SignInFromOrigin refuses it.
 func (c *Checker) SignInFromBody(r *http.Request) error {
 	if err := c.SignInFromOrigin(r); err != nil {
 		return err
+	}
+
+	if repeated(r, "Content-Type") {
+		return ErrSignInMediaType
 	}
 
 	mediaType, _, err := mime.ParseMediaType(apidesc.Header(r, "Content-Type"))
@@ -237,11 +243,16 @@ func (c *Checker) SignInFromBody(r *http.Request) error {
 //   - The Origin header, when present, must be an allowed origin. "null" is
 //     not one.
 //   - The Sec-Fetch-Site header, when present, must not be cross-site.
+//   - Neither header may be there more than one time.
 //
 // Each refusal is ErrSignInOtherSite. A nil Checker refuses every request.
 func (c *Checker) SignInFromOrigin(r *http.Request) error {
 	// Fail closed: a route that has no checker refuses the sign-in.
 	if c == nil {
+		return ErrSignInOtherSite
+	}
+
+	if repeated(r, "Origin") || repeated(r, "Sec-Fetch-Site") {
 		return ErrSignInOtherSite
 	}
 
@@ -254,6 +265,12 @@ func (c *Checker) SignInFromOrigin(r *http.Request) error {
 	}
 
 	return nil
+}
+
+// repeated reports whether r has the header name more than one time, also with
+// no text or with the same text.
+func repeated(r *http.Request, name string) bool {
+	return len(apidesc.HeaderValues(r, name)) > 1
 }
 
 // jsonMediaType is the only media type of the body of a sign-in.
@@ -294,8 +311,13 @@ func (c *Checker) refuseOwner(ctx context.Context, subject string) error {
 // origin. Without one, a method that can change state must have
 // Sec-Fetch-Site: same-origin, so a request with no Fetch Metadata is
 // refused. Without one, a method that cannot change state passes unless the
-// browser marks it as cross-site.
+// browser marks it as cross-site. A request with one of the two headers more
+// than one time is refused.
 func (c *Checker) sameSite(r *http.Request) bool {
+	if repeated(r, "Origin") || repeated(r, "Sec-Fetch-Site") {
+		return false
+	}
+
 	if origin := apidesc.Header(r, "Origin"); origin != "" {
 		return slices.Contains(c.origins, origin)
 	}
