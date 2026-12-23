@@ -17,8 +17,9 @@ tool step. So today:
   credentials of profile "<name>"`. The server does not send the files of a
   profile yet.
 - A tool step of an OpenTofu job gets the configuration file that names the
-  helper, so OpenTofu asks the launcher for the token. A tool step of a Pulumi
-  job gets the socket only: the Pulumi CLI does not use it.
+  helper, so OpenTofu asks the launcher for the token.
+- A tool step of a Pulumi job gets a Pulumi home directory with the job token in
+  its credentials file, and the URL of the server.
 
 ## What a tool step gets
 
@@ -30,6 +31,7 @@ belongs to the step user:
 | --- | --- |
 | `<step directory>/helper.sock` | The helper socket, mode 0600. The environment variable `DUSTPAN_HELPER_SOCKET` names it. |
 | `<step directory>/tofu.tfrc` | The OpenTofu CLI configuration, mode 0600, for an OpenTofu job only. `TF_CLI_CONFIG_FILE` names it. It holds no token. |
+| `<step directory>/pulumi-home` | The Pulumi home directory, mode 0700, for a Pulumi job only. `PULUMI_HOME` names it. Its file `credentials.json`, mode 0600, holds the job token. |
 | `<step directory>/profile/<file name>` | One credential file for each entry of `exports.files`, mode 0600. |
 
 For each file, the launcher sets one variable to the path of the file. For
@@ -98,9 +100,9 @@ that breaks a limit before the step starts.
 - A hook step runs as the same user as a tool step, with the same `HOME` and the
   same checkout. The launcher gives it no credential, but its commands can change
   what the next tool step runs: the code in the checkout, a provider in
-  `.terraform.d/plugins`, or a git hook that `.gitconfig` names. That code runs in
-  the tool step and can read its credentials. So run only commands that you trust
-  in a hook step.
+  `.terraform.d/plugins`, a plugin in `.pulumi/plugins`, or a git hook that
+  `.gitconfig` names. That code runs in the tool step and can read its
+  credentials. So run only commands that you trust in a hook step.
 - The mask is the whole content of a file. A part of the file, for example
   a field that `jq` prints alone, is not masked in the step log.
 - `profile:write` gives the right to run code in the tool steps of the
@@ -120,5 +122,6 @@ that breaks a limit before the step starts.
 | `another OpenTofu credentials helper with the name dustpan is in the home of the steps` | An earlier step left the named file, and OpenTofu could start it in place of the launcher. | Remove the command that makes the file from the earlier step. |
 | `the step user cannot run the launcher binary as the credentials helper` | The step user cannot reach the launcher binary at its path. | Give each directory of the path the search permission. |
 | `the step user can replace the launcher binary` | The step user owns or can write the binary or a directory of its path. | Give the binary and its directories to another user, with no write permission for the step user. |
+| `a tool step of Pulumi cannot set PULUMI_CREDENTIALS_PATH` | The CLI would read another credentials file. | Remove the variable from the step. |
 | `a tool step of OpenTofu cannot set XDG_DATA_HOME` | OpenTofu would look for its helper in that directory too. | Remove the variable from the step. |
 | `helper peer is not the step user` | A user other than the step user connected to the socket. | Read the entry `runner.helper.denied` in the audit log. |

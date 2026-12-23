@@ -193,6 +193,10 @@ func jobProxySandboxDocsPageText(t *testing.T) {
 	for _, want := range []string{
 		"network-not-isolated",
 		"exit code 72",
+		"`dustpan-launcher forward`",
+		"127.0.0.1:3128",
+		"the proxy socket does not answer, so no step runs",
+		"the forwarder cannot listen, so no step runs",
 		"firecracker",
 		"gvisor",
 		"runner-pools/builders/proxy-settings",

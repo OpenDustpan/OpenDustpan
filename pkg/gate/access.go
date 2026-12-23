@@ -233,7 +233,7 @@ func (s *Service) noteLimitRefusal(
 				UnitID: lc.call.Object.UnitID(),
 				Facts:  empty,
 				Digest: digest,
-				Gates:  v.results,
+				Gates:  v.results, Cause: "",
 				Result: result,
 			},
 		},
