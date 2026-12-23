@@ -150,6 +150,9 @@ const (
 	BreakGlassDeleted Type = "break-glass.deleted"
 	// TokenExpiryWarning is a personal notice for the owner of an access token.
 	TokenExpiryWarning = Type("token.expiry-warning")
+	// ServiceTokenExpiryWarning reports, in the scope of a namespace, that an
+	// access token of a service principal of the namespace expires soon.
+	ServiceTokenExpiryWarning Type = "service-token.expiry-warning"
 	// SinkTest is the fixed message of the test route of a sink. A person
 	// sends it to check a sink. It reports no event.
 	SinkTest Type = "sink.test"
@@ -169,6 +172,7 @@ func Types() []Type {
 		MembershipMassRemoval,
 		ProfileDeleted, ProfileRestored,
 		ProfileTagChanged, ProfileLabelChanged, ProfileRevisionRetracted, TokenExpiryWarning,
+		ServiceTokenExpiryWarning,
 		SinkTest,
 	}
 }

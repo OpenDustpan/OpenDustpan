@@ -58,7 +58,7 @@ func TestRenewalsRefuseALeaseOutOfRange(t *testing.T) {
 
 			l, err := New(Config{
 				Server: "https://server.example", Transport: noRequestTransport{t: t},
-				RunnerID: "runner-1", Key: key, Release: "1.0.0", Lease: runner.MinLease,
+				RunnerID: "runner-1", Key: key, NextKey: nil, Keys: nil, Release: "1.0.0", Lease: runner.MinLease,
 				Wait: 0, Ticker: func(time.Duration) (<-chan time.Time, func()) {
 					t.Error("the loop made a ticker")
 

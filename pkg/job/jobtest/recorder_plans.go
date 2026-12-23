@@ -576,6 +576,34 @@ func testPlanReadShredded(t *testing.T, h RecorderHarness) {
 	}
 }
 
+// planKeys holds the blob keys of the two parts of a plan.
+type planKeys struct{ display, apply blob.Key }
+
+// planBlobKeys returns the blob keys of the display part and of the apply part
+// of the one plan in the namespace ns.
+func planBlobKeys(t *testing.T, h RecorderHarness, ns namespace.Name) planKeys {
+	t.Helper()
+
+	var keys planKeys
+
+	objects := blobsUnder(t, h, ns)
+	for _, o := range objects {
+		switch {
+		case strings.HasSuffix(o.Key.String(), "/"+string(job.OutputPlanDisplay)):
+			keys.display = o.Key
+		case strings.HasSuffix(o.Key.String(), "/"+string(job.OutputPlanApply)):
+			keys.apply = o.Key
+		default:
+		}
+	}
+
+	if keys.display == "" || keys.apply == "" {
+		t.Fatalf("plan blobs = %v, want a display and an apply part", objects)
+	}
+
+	return keys
+}
+
 func testPlanReadDamaged(t *testing.T, h RecorderHarness) {
 	t.Helper()
 
@@ -583,23 +611,8 @@ func testPlanReadDamaged(t *testing.T, h RecorderHarness) {
 	a := openPlan(t, h, f, "")
 	p := putPlan(t, h, a)
 
-	var dKey, aKey blob.Key
-
-	objects := blobsUnder(t, h, f.fence.Namespace)
-	for _, o := range objects {
-		switch {
-		case strings.HasSuffix(o.Key.String(), "/"+string(job.OutputPlanDisplay)):
-			dKey = o.Key
-		case strings.HasSuffix(o.Key.String(), "/"+string(job.OutputPlanApply)):
-			aKey = o.Key
-		default:
-		}
-	}
-
-	if dKey == "" || aKey == "" {
-		t.Fatalf("plan blobs = %v, want a display and an apply part", objects)
-	}
-
+	keys := planBlobKeys(t, h, f.fence.Namespace)
+	dKey, aKey := keys.display, keys.apply
 	goodDisplay, goodApply := rawBlob(t, h, dKey), rawBlob(t, h, aKey)
 
 	flipped := bytes.Clone(goodDisplay)

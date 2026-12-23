@@ -141,7 +141,7 @@ func runWarnings(t *testing.T, entries *flakyAudit, denial error) durable.Operat
 	s := testServer(st.DurableOperations(), "one")
 
 	s.tokenWarnings, err = tokenwarnsvc.New(tokenwarnsvc.Config{
-		Tokens: brokenTokens{}, Owners: st, Outbox: outbox, Principal: runAs,
+		Tokens: brokenTokens{}, Owners: st, Namespaces: warningNamespaces(t, st), Outbox: outbox, Principal: runAs,
 		Authorizer: denyAll{err: denial}, Audit: entries, Now: time.Now, Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
