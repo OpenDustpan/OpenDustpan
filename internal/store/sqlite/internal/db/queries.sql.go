@@ -27322,6 +27322,49 @@ func (q *Queries) PruneEndedNameLocks(ctx context.Context, arg PruneEndedNameLoc
 	return items, nil
 }
 
+const pruneFollowsDeliveries = `-- name: PruneFollowsDeliveries :execrows
+DELETE FROM follows_deliveries
+WHERE rowid IN (
+    SELECT d.rowid
+    FROM follows_deliveries AS d
+    WHERE d.namespace_id = ?1
+      AND d.outcome IN ('refused', 'canceled', 'superseded', 'expired')
+      AND d.ended_at_ms > 0
+      AND d.ended_at_ms < CAST(?2 AS BIGINT) - 2592000000
+      AND (
+          NOT EXISTS (
+              SELECT 1 FROM triggers AS t
+              WHERE t.namespace_id = d.namespace_id AND t.id = d.trigger_id
+          )
+          OR d.version_id <> (
+              SELECT n.version_id FROM follows_deliveries AS n
+              WHERE n.namespace_id = d.namespace_id AND n.trigger_id = d.trigger_id
+              ORDER BY n.published_at_ms DESC, n.version_id DESC
+              LIMIT 1
+          )
+      )
+    ORDER BY d.ended_at_ms, d.trigger_id, d.version_id
+    LIMIT max(100, CAST(?3 AS INTEGER))
+)
+`
+
+type PruneFollowsDeliveriesParams struct {
+	NamespaceID string
+	NowMs       int64
+	Written     int64
+}
+
+// Run in the publication transaction. Keep 30 days of ended rows and
+// the last publication of each live trigger. For equal millisecond times,
+// the larger version ID in byte order wins on both stores.
+func (q *Queries) PruneFollowsDeliveries(ctx context.Context, arg PruneFollowsDeliveriesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneFollowsDeliveries, arg.NamespaceID, arg.NowMs, arg.Written)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const pruneGateRecords = `-- name: PruneGateRecords :many
 DELETE FROM gate_records
 WHERE id IN (
