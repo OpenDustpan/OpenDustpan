@@ -209,7 +209,7 @@ func answerRenewal(t *testing.T, w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 
 	err := json.NewEncoder(w).Encode(protocol.RenewResponse{
-		ExpiresAt:   time.Now().Add(time.Minute),
+		ExpiresAt:   time.Date(2099, time.January, 1, 0, 0, 0, 0, time.UTC),
 		Lease:       protocol.FromStd(time.Minute),
 		Canceled:    false,
 		SessionOpen: false,
