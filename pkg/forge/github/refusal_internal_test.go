@@ -2,6 +2,7 @@ package github
 
 import (
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -46,5 +47,39 @@ func TestSignedCallNamesARefusedAddress(t *testing.T) {
 				t.Errorf("%d calls reached the server, want 0", n)
 			}
 		})
+	}
+}
+
+// TestSignedCallNamesARedirect checks that a redirect of the Git host is not reported as
+// an address that the rules refuse: the Git host answered, and a change of the allowed
+// ranges does not help.
+func TestSignedCallNamesARedirect(t *testing.T) {
+	t.Parallel()
+
+	for name, call := range signedCalls() {
+		for _, target := range []string{"https://169.254.169.254/latest", "/elsewhere"} {
+			t.Run(name+" to "+target, func(t *testing.T) {
+				t.Parallel()
+
+				r := newBudgetRigWith(t, 1, func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Location", target)
+					w.WriteHeader(http.StatusFound)
+				})
+
+				err := call(t.Context(), r.open(t, "12345", "101"))
+				if !errors.Is(err, forge.ErrInvalid) || errors.Is(err, forge.ErrAddressRefused) ||
+					!strings.Contains(err.Error(), "GitHub answered with a redirect") {
+					t.Fatalf("the call = %v, want ErrInvalid for a redirect", err)
+				}
+
+				if strings.Contains(err.Error(), target) {
+					t.Errorf("the error %q names the target of the redirect", err)
+				}
+
+				if n := r.calls.Load(); n != 1 {
+					t.Errorf("%d calls reached the server, want 1", n)
+				}
+			})
+		}
 	}
 }
