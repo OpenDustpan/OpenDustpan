@@ -165,11 +165,11 @@ func newStoredProviders(cfg *storedProvidersConfig) *storedProviders {
 func (s *storedProviders) Provider(ctx context.Context, id string) (serverapi.SignInProvider, bool, error) {
 	var none serverapi.SignInProvider
 
-	// Defense in depth: the API refuses to store the IDs "dev" and "local",
+	// Defense in depth: the API refuses to store a reserved ID,
 	// and the configuration refuses them too. This check stays for a
 	// database that holds such a row from before, so that the row never
 	// signs a person in.
-	if !session.ValidProviderID(id) || id == session.DevProviderID || id == session.LocalProviderID ||
+	if !session.ValidProviderID(id) || session.ReservedProviderID(id) ||
 		s.admin.Static(id) {
 		return none, false, nil
 	}
@@ -320,7 +320,15 @@ func (s *storedProviders) casMethod(p *session.ProviderConfig) (*casauth.Method,
 // headerMethod makes the sign-in method of the stored provider p, which is in
 // the header mode. The read of the keys of the issuer goes through the egress
 // rules, over HTTPS only, and follows no redirect.
+//
+// Defense in depth: the store refuses a header provider that is not valid. This
+// check stays so that a row from a restore or an edit of the database, for
+// example with another key URL of a load balancer, signs nobody in.
 func (s *storedProviders) headerMethod(p *session.ProviderConfig) (*headerauth.Method, error) {
+	if err := p.Validate(); err != nil {
+		return nil, fmt.Errorf("stored settings: %w", err)
+	}
+
 	method, err := headerauth.New(headerauth.Config{
 		HTTPClient: egresshttp.ClientWith(s.headerRules, egress.NoRedirect, egress.HTTPSOnly, egresshttp.Options{
 			TLS: s.tls, RootCAs: s.roots, Resolver: nil,

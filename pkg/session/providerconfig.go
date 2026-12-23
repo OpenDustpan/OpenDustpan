@@ -63,6 +63,23 @@ const DevProviderID = "dev"
 // user records. No identity provider can take it.
 const LocalProviderID = "local"
 
+// ReservedProviderID reports whether no identity provider can have id. The
+// subject of a person starts with the provider ID and a colon, and the server
+// uses these prefixes for its own subjects: the dev person, the housekeeping
+// principals, an identity provider and a SCIM token that remove members, the
+// local users, a sign-in with no person ("sign-in:<provider ID>"), the system
+// and a refused access token. A provider with such an ID could name one of them in
+// the audit log.
+func ReservedProviderID(id string) bool {
+	switch id {
+	case DevProviderID, LocalProviderID, "housekeeping", "identity-provider", "scim-token", "sign-in",
+		"system", "token":
+		return true
+	default:
+		return false
+	}
+}
+
 // SubjectPrefix returns the prefix of the subject of each person who signs
 // in with the provider id: the subject is "<provider ID>:<sub>".
 func SubjectPrefix(id string) string {
@@ -225,12 +242,8 @@ func (p ProviderConfig) validateNames() error {
 		return fmt.Errorf("%w: the provider ID %q does not match %s", ErrInvalidProvider, p.ID, providerIDPattern)
 	}
 
-	if p.ID == DevProviderID {
-		return fmt.Errorf("%w: the provider ID %q is reserved for the dev sign-in", ErrInvalidProvider, p.ID)
-	}
-
-	if p.ID == LocalProviderID {
-		return fmt.Errorf("%w: the provider ID %q is reserved for the local users", ErrInvalidProvider, p.ID)
+	if ReservedProviderID(p.ID) {
+		return fmt.Errorf("%w: the provider ID %q is reserved: use another ID", ErrInvalidProvider, p.ID)
 	}
 
 	if err := p.validateMode(); err != nil {

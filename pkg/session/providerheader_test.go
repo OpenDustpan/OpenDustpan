@@ -263,6 +263,14 @@ func TestProviderAdminRefusesAKeyURLAddress(t *testing.T) {
 	}
 }
 
+// govALBProvider is a load balancer in a partition whose key URL is free.
+func govALBProvider() session.ProviderConfig {
+	p := albProvider()
+	p.HeaderSignerARN, p.HeaderKeyURL = govSignerARN, "https://keys.example/"
+
+	return p
+}
+
 // TestBindProvidersHeader proves that a header provider ID stays with its
 // issuer and the source of its keys. A change of the other settings is no other
 // binding.
@@ -287,6 +295,12 @@ func TestBindProvidersHeader(t *testing.T) {
 		"another key URL of a load balancer": {albProvider, func(p *session.ProviderConfig) {
 			p.HeaderKeyURL = "https://evil.example/"
 		}, session.ErrIssuerChanged},
+		"another preset with the same text": {govALBProvider, func(p *session.ProviderConfig) {
+			issuer := p.HeaderIssuer + "#" + p.HeaderSignerARN
+			keyURL := p.HeaderKeyURL
+			*p = validHeaderProvider()
+			p.HeaderIssuer, p.HeaderKeyURL = issuer, keyURL
+		}, session.ErrInvalidProvider},
 		"another load balancer": {albProvider, func(p *session.ProviderConfig) {
 			p.HeaderSignerARN = strings.Replace(testSignerARN, "111122223333", "999922223333", 1)
 		}, session.ErrIssuerChanged},
