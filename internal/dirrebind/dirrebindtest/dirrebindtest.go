@@ -618,7 +618,12 @@ func testBindOtherTakesDirectory(t *testing.T, h Harness) {
 	h.Exec(t, `UPDATE principals SET last_sign_in_at_ms = 1 WHERE id = 'prn-2'`)
 	mustSubject(t, h.Store, "prn-3", "idp:one", principal.SourceOIDC)
 
-	for _, id := range []string{"made", "idp"} {
+	// A break-glass account signs in with a passkey and no provider. A provider
+	// with the prefix of its subject would sign in as this account.
+	mustSubject(t, h.Store, "prn-4", "spare:one", principal.SourceLocal)
+	h.Exec(t, `UPDATE principals SET break_glass = (1 = 1), last_sign_in_at_ms = 1 WHERE id = 'prn-4'`)
+
+	for _, id := range []string{"made", "idp", "spare"} {
 		_, err := h.Store.BindProvider(t.Context(), id, "https://idp.example", at(1))
 		wantErr(t, id, err, session.ErrProviderHasPeople)
 	}
