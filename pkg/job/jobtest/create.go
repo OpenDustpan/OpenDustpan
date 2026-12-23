@@ -3,6 +3,7 @@ package jobtest
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -424,6 +425,70 @@ func assertLimit(t *testing.T, err error, want string, most int) {
 
 	if full.Limit() != want || full.Max() != most {
 		t.Fatalf("Create above %d open jobs names the limit %s of %d, want %s", most, full.Limit(), full.Max(), want)
+	}
+}
+
+// testUnitLimitStates proves that the limit of a unit counts a job if and only
+// if job.State.Terminal is false for its state. It loops over job.States, so
+// that a store cannot miss a new state.
+func testUnitLimitStates(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	for range job.MaxOpenPerUnit {
+		create(t, h, f, newJob(f.unit, job.OperationPlan, ""), nil)
+	}
+
+	checkLimitStates(t, h, f)
+}
+
+// testNamespaceLimitStates is testUnitLimitStates for the limit of a namespace.
+// The new job goes to a unit with no other job, so that only the limit of the
+// namespace can refuse it.
+func testNamespaceLimitStates(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	var full fixture
+
+	for i := range job.MaxOpenPerNamespace {
+		if i%job.MaxOpenPerUnit == 0 {
+			unit, err := h.Domain.CreateUnit(t.Context(), f.fence, "opentofu", fmt.Sprintf("network-%d", i))
+			if err != nil {
+				t.Fatalf("CreateUnit = %v", err)
+			}
+
+			full = fixture{fence: f.fence, unit: unit}
+		}
+
+		create(t, h, full, newJob(full.unit, job.OperationPlan, ""), nil)
+	}
+
+	checkLimitStates(t, h, f)
+}
+
+// checkLimitStates puts all jobs of the namespace of f in each state in turn
+// and creates one job more on the unit of f. The namespace or the unit must be
+// at its limit when all of its jobs are open. A job that a create stores takes
+// the next state with the other jobs, so the limit stays reached.
+func checkLimitStates(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	for _, state := range job.States() {
+		if err := h.Domain.SetJobStates(t.Context(), f.fence.Namespace, state); err != nil {
+			t.Fatalf("SetJobStates(%s) = %v", state, err)
+		}
+
+		var want error
+		if !state.Terminal() {
+			want = job.ErrLimit
+		}
+
+		_, _, err := h.Jobs.Create(t.Context(), *newJob(f.unit, job.OperationPlan, ""), nil, f.fence, nil)
+		if !errors.Is(err, want) {
+			t.Errorf("Create at the limit of jobs in the state %s = %v, want %v", state, err, want)
+		}
 	}
 }
 
