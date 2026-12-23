@@ -302,6 +302,16 @@ The server escapes each control character in a log value as visible text, for ex
 Thus a value cannot start a new log line.
 The server also escapes invisible format characters, for example U+200D, as `\u` escapes, such as `\u200d`.
 
+### Find a refusal of the runner API
+
+Each answer has a request ID in the header `X-Request-Id`.
+When the runner API refuses a request, the server writes the line `runner request refused` with this ID as `request_id`.
+The line also holds the `status` and the `code` of the answer.
+It can hold `error`, when the answer does not give the full reason.
+A value that the client sent in quotes shows as `[removed]`.
+A refusal that a caller with no credentials can cause logs at `debug`, for example a proof that is not valid.
+An answer with a status of 500 or more has the line `runner request failed`.
+
 ## Send the application log to other targets
 
 The server writes its log to stderr by default.

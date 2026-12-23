@@ -359,6 +359,7 @@ func TestDecodeBodyNamesNoMember(t *testing.T) {
 		"duplicate member": `{"message":"a","message":"` + lineSecret + `"}`,
 		"wrong type":       `{"succeeded":"` + lineSecret + `"}`,
 		"broken JSON":      `{"message":"` + lineSecret + `" x`,
+		"broken value":     `{"` + lineSecret + `":{"a" x}}`,
 		"text":             lineSecret,
 	} {
 		t.Run(name, func(t *testing.T) {
