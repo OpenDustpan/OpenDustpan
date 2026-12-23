@@ -29,9 +29,10 @@ Each error answer has the header `Cache-Control: no-store`.
 
 ## Shared codes
 
-The server refuses each API request with a query that it cannot read, before it
-checks the token. Examples are a raw semicolon and a bad percent escape. Send
-each value percent-encoded, with `&` between the pairs.
+The server refuses each API request with a query that it cannot read, also when
+the token is not valid. Examples are a raw semicolon and a bad percent escape.
+Send a semicolon as `%3B` and a percent sign as `%25`, with `&` between the
+pairs.
 
 | Status | `errorCode` | Cause |
 | --- | --- | --- |

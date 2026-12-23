@@ -7,19 +7,19 @@ import (
 	"testing"
 )
 
-// queryShape is one path of an API with the media type and a part of the body
+// queryPath is one path of an API with the media type and a part of the body
 // of its refusal.
-type queryShape struct {
+type queryPath struct {
 	path, mediaType, body string
 }
 
-func queryShapes() []queryShape {
+func queryPaths() []queryPath {
 	const (
 		neutral = `"errorCode":"request.invalid-query"`
 		plain   = "application/json"
 	)
 
-	return []queryShape{
+	return []queryPath{
 		{"/api/stacks/acme/app/dev", plain, neutral},
 		{"/api/user/stacks", plain, neutral},
 		{"/api/dustpan/v1/namespaces/acme/deleted-units", plain, neutral},
@@ -30,6 +30,11 @@ func queryShapes() []queryShape {
 		{"/api/server/metrics", plain, neutral},
 		{"/api/audit/entries", plain, neutral},
 		{"/api/v2/workspaces/ws-1", "application/vnd.api+json", `"code":"request.invalid-query"`},
+		{"/.well-known/terraform.json", "application/vnd.api+json", `"code":"request.invalid-query"`},
+		{"/v1/providers/acme/cloud/versions", "", ""},
+		{"/v1/modules/acme/net/aws/versions", "", ""},
+		{"/v1/mirror/acme/cloud/index.json", "", ""},
+		{"/oidc/.well-known/jwks", "", ""},
 		{"/tofu/state/acme/dev", "text/plain; charset=utf-8", "the query cannot be read"},
 		{"/runner/v1/claim", plain, `"code":"invalid"`},
 		{"/webhooks/0123456789abcdef0123456789abcdef", "", ""},
@@ -63,7 +68,7 @@ func serveQuery(t *testing.T, method, path, query string) (*httptest.ResponseRec
 func TestReadableQueryRefusesAPartThatDoesNotParse(t *testing.T) {
 	t.Parallel()
 
-	for _, shape := range queryShapes() {
+	for _, shape := range queryPaths() {
 		for _, query := range []string{
 			"tool=canary;b", ";", "canary=%", "canary=%zz", "%zz=canary", "tool=ok&name=canary;b", "a=canary&&b=%2",
 		} {
@@ -74,7 +79,7 @@ func TestReadableQueryRefusesAPartThatDoesNotParse(t *testing.T) {
 	}
 }
 
-func checkQueryRefusal(t *testing.T, shape queryShape, method, query string) {
+func checkQueryRefusal(t *testing.T, shape queryPath, method, query string) {
 	t.Helper()
 
 	rec, ran := serveQuery(t, method, shape.path, query)
@@ -104,7 +109,7 @@ func checkQueryRefusal(t *testing.T, shape queryShape, method, query string) {
 func TestReadableQueryPassesAQueryThatParses(t *testing.T) {
 	t.Parallel()
 
-	for _, shape := range queryShapes() {
+	for _, shape := range queryPaths() {
 		for _, query := range []string{
 			"", "tool=a%3Bb", "page%5Bnumber%5D=1&page[size]=20", "url=https:%2F%2Fexample.com%2Fa&b", "a=1&&b=+",
 		} {
@@ -123,6 +128,32 @@ func TestReadableQueryPassesAQueryThatParses(t *testing.T) {
 	for _, path := range []string{"/", "/health/live", "/stacks/acme"} {
 		if _, ran := serveQuery(t, http.MethodGet, path, "a;b"); !ran {
 			t.Errorf("GET %s?a;b did not reach its handler", path)
+		}
+	}
+}
+
+// TestUnreadableQueryOfAnUnknownShapeIsRefused proves that a shape that
+// writeUnreadableQuery does not know answers 400 and not 200.
+func TestUnreadableQueryOfAnUnknownShapeIsRefused(t *testing.T) {
+	t.Parallel()
+
+	rec := httptest.NewRecorder()
+	writeUnreadableQuery(rec, errorShape(99))
+
+	if rec.Code != http.StatusBadRequest || rec.Body.Len() != 0 {
+		t.Fatalf("answer = %d %q, want 400 and no body", rec.Code, rec.Body.String())
+	}
+}
+
+// TestUnreadableQueryMessageNamesTheEncodedForm proves that the message names
+// the characters that break a query and their encoded form.
+func TestUnreadableQueryMessageNamesTheEncodedForm(t *testing.T) {
+	t.Parallel()
+
+	rec, _ := serveQuery(t, http.MethodGet, "/api/inventory/units", "tool=a;b")
+	for _, part := range []string{"(;) as %3B", "(%) as %25"} {
+		if !strings.Contains(rec.Body.String(), part) {
+			t.Errorf("body = %q, want it to hold %q", rec.Body.String(), part)
 		}
 	}
 }

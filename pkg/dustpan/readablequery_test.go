@@ -10,8 +10,8 @@ import (
 )
 
 // TestServerRefusesAnUnreadableQuery proves that the server refuses a query
-// with a raw semicolon on routes whose handlers do not check the query, before
-// it reads the credential. The same routes answer the escaped semicolon.
+// with a raw semicolon on routes whose handlers do not check the query, also
+// for a token that is not valid. The same routes answer the escaped semicolon.
 func TestServerRefusesAnUnreadableQuery(t *testing.T) {
 	t.Parallel()
 
