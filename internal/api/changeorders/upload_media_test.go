@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -88,8 +89,13 @@ func (f forbiddenIO) Read([]byte) (int, error) {
 	return 0, io.EOF
 }
 
-func (f forbiddenIO) Write([]byte) (int, error) {
-	f.t.Fatal("wrote to staging")
+func (f forbiddenIO) StageDisplay([]byte) (int, error) {
+	f.t.Fatal("staged display")
+	return 0, io.ErrShortWrite
+}
+
+func (f forbiddenIO) StageSaved([]byte) (int, error) {
+	f.t.Fatal("staged saved plan")
 	return 0, io.ErrShortWrite
 }
 
@@ -97,7 +103,7 @@ func assertUntouched(t *testing.T, r *http.Request, want error) {
 	t.Helper()
 	probe := forbiddenIO{t: t}
 	r.Body = io.NopCloser(probe)
-	checkUploadError(t, changeorders.ReadUpload(r, probe, probe), want)
+	checkUploadError(t, changeorders.ReadUpload(r, probe), want)
 }
 
 func checkUploadError(t *testing.T, got, want error) {
@@ -117,6 +123,48 @@ func chunkedUpload(body string) string {
 	return fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(body), body)
 }
 
+type responseStage struct {
+	*httptest.ResponseRecorder
+	forbiddenIO
+}
+
+func TestUploadPartsUnsafeStage(t *testing.T) {
+	t.Parallel()
+	body := uploadBody()
+	wire := typeLine + fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(body), body)
+	rec := httptest.NewRecorder()
+	rec.Code = 0
+	probe := forbiddenIO{t: t}
+	both := responseStage{ResponseRecorder: rec, forbiddenIO: probe}
+	for _, stage := range []changeorders.UploadStage{nil, both} {
+		r := uploadRequest(t, wire)
+		r.Body = io.NopCloser(probe)
+		checkUploadError(t, changeorders.ReadUpload(r, stage), uploadframe.ErrStage)
+	}
+	if rec.Body.Len() != 0 || len(rec.Header()) != 0 || rec.Code != 0 {
+		t.Fatal("changed the response")
+	}
+}
+
+type testStage struct {
+	display, saved       bytes.Buffer
+	displayErr, savedErr error
+}
+
+func (s *testStage) StageDisplay(p []byte) (int, error) {
+	if s.displayErr != nil {
+		return 0, s.displayErr
+	}
+	return s.display.Write(p)
+}
+
+func (s *testStage) StageSaved(p []byte) (int, error) {
+	if s.savedErr != nil {
+		return 0, s.savedErr
+	}
+	return s.saved.Write(p)
+}
+
 func TestUploadPartsTransfer(t *testing.T) {
 	t.Parallel()
 	body := uploadBody()
@@ -128,11 +176,11 @@ func TestUploadPartsTransfer(t *testing.T) {
 			t.Parallel()
 
 			r := uploadRequest(t, "content-type: \tApplication/OCTET-Stream \t\r\n"+wire)
-			var display, saved bytes.Buffer
-			if err := changeorders.ReadUpload(r, &display, &saved); err != nil {
+			var stage testStage
+			if err := changeorders.ReadUpload(r, &stage); err != nil {
 				t.Fatal(err)
 			}
-			if display.String() != displayPart || saved.String() != savedPart {
+			if stage.display.String() != displayPart || stage.saved.String() != savedPart {
 				t.Fatal("staged parts differ")
 			}
 		})
@@ -146,21 +194,36 @@ func TestUploadPartsErrors(t *testing.T) {
 	large := uploadRequest(t, typeLine+"Content-Length: 536870993\r\n\r\n")
 	assertUntouched(t, large, uploadframe.ErrTooLarge)
 
+	var corruptStage, shortStage, brokenStage testStage
 	bad := uploadRequest(t, fixed+"\r\n"+body[:80]+"!"+body[81:])
-	checkUploadError(t, changeorders.ReadUpload(bad, io.Discard, io.Discard), uploadframe.ErrDigest)
+	checkUploadError(t, changeorders.ReadUpload(bad, &corruptStage), uploadframe.ErrDigest)
 	short := uploadRequest(t, fixed+"\r\n"+body[:80])
-	checkUploadError(t, changeorders.ReadUpload(short, io.Discard, io.Discard), uploadframe.ErrInvalid)
+	checkUploadError(t, changeorders.ReadUpload(short, &shortStage), uploadframe.ErrInvalid)
 	broken := uploadRequest(t, fixed+"\r\n"+body)
 	broken.Body = io.NopCloser(iotest.ErrReader(errPrivateUpload))
-	checkUploadError(t, changeorders.ReadUpload(broken, io.Discard, io.Discard), uploadframe.ErrRead)
-	stage := uploadRequest(t, fixed+"\r\n"+body)
-	checkUploadError(t, changeorders.ReadUpload(stage, io.Discard, failedStage{}), uploadframe.ErrStage)
+	checkUploadError(t, changeorders.ReadUpload(broken, &brokenStage), uploadframe.ErrRead)
 }
 
 var errPrivateUpload = errors.New("private-upload-canary")
 
-type failedStage struct{}
-
-func (failedStage) Write([]byte) (int, error) {
-	return 0, errPrivateUpload
+func TestUploadPartsStageFailures(t *testing.T) {
+	t.Parallel()
+	body := uploadBody()
+	wire := typeLine + fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(body), body)
+	var first, second testStage
+	first.displayErr = errPrivateUpload
+	second.savedErr = errPrivateUpload
+	r := uploadRequest(t, wire)
+	checkUploadError(t, changeorders.ReadUpload(r, &first), uploadframe.ErrStage)
+	var remaining [len(savedPart)]byte
+	if _, err := io.ReadFull(r.Body, remaining[:]); err != nil || string(remaining[:]) != savedPart {
+		t.Fatal("read ahead after display failure")
+	}
+	if first.display.Len() != 0 || first.saved.Len() != 0 {
+		t.Fatal("continued after display failure")
+	}
+	checkUploadError(t, changeorders.ReadUpload(uploadRequest(t, wire), &second), uploadframe.ErrStage)
+	if second.display.String() != displayPart || second.saved.Len() != 0 {
+		t.Fatal("unexpected staging after saved plan failure")
+	}
 }
