@@ -239,3 +239,105 @@ func TestJobRunThroughTheHTTPBackend(t *testing.T) {
 		}
 	}
 }
+
+// deniedEntries counts the denied entries of acme for each action.
+func (e gateEnv) deniedEntries(t *testing.T) int {
+	t.Helper()
+
+	list, err := e.f.store.List(t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+
+	denied := 0
+
+	for i := range list.Entries {
+		if list.Entries[i].Outcome == audit.OutcomeDenied {
+			denied++
+		}
+	}
+
+	return denied
+}
+
+// lockAction is a POST of the lock action name of the TFE-compatible API.
+func (e gateEnv) lockAction(name string) gateReq {
+	return gateReq{
+		method: http.MethodPost, path: "/api/v2/workspaces/" + e.wsID + "/actions/" + name, body: "",
+		scheme: schemeBearer, user: "",
+	}
+}
+
+// TestAnotherJobNeverEndsAJobLock sends the attack of a second job of the same
+// person. The refused LOCK tells job-2 the lock ID of job-1. Job-2 then repeats
+// the LOCK with this ID and ends the lock by each route. Each request gets the
+// lock conflict, and each release one denied entry. Job-1 then writes its state
+// and ends its own lock. It fails when a release or a repeated LOCK does not
+// compare the job.
+func TestAnotherJobNeverEndsAJobLock(t *testing.T) {
+	t.Parallel()
+
+	e := setupJobTokenStateGate(t)
+	e.setApplyPhase(t, "job-1")
+
+	other := e.addJobToken(t, "job-2")
+
+	const held = `{"ID":"job-lock"}`
+
+	if status, body := e.send(t, e.token, tofuReq("LOCK", "web", held)); status != http.StatusOK {
+		t.Fatalf("lock of job-1 = %d %s, want 200", status, body)
+	}
+
+	status, body := e.send(t, other, tofuReq("LOCK", "web", `{"ID":"other-lock"}`))
+	if status != http.StatusLocked || !strings.Contains(body, "job-lock") {
+		t.Fatalf("lock of job-2 = %d %s, want 423 with the lock ID", status, body)
+	}
+
+	for _, tc := range []struct {
+		name         string
+		req          gateReq
+		want, denied int
+	}{
+		{name: "repeated LOCK", req: tofuReq("LOCK", "web", held), want: http.StatusLocked, denied: 0},
+		{name: "UNLOCK", req: tofuReq("UNLOCK", "web", held), want: http.StatusConflict, denied: 1},
+		{name: "tfe unlock", req: e.lockAction("unlock"), want: http.StatusConflict, denied: 1},
+		{name: "tfe force-unlock", req: e.lockAction("force-unlock"), want: http.StatusConflict, denied: 1},
+	} {
+		before := e.deniedEntries(t)
+
+		if status, body = e.send(t, other, tc.req); status != tc.want {
+			t.Errorf("%s of job-2 = %d %s, want %d", tc.name, status, body, tc.want)
+		}
+
+		if got := e.deniedEntries(t) - before; got != tc.denied {
+			t.Errorf("%s of job-2 writes %d denied entries, want %d", tc.name, got, tc.denied)
+		}
+	}
+
+	for _, r := range []gateReq{
+		tofuReq(http.MethodPost, "web?ID=job-lock", gateState), tofuReq("UNLOCK", "web", held),
+	} {
+		if status, body = e.send(t, e.token, r); status != http.StatusOK {
+			t.Fatalf("%s of job-1 = %d %s, want 200", r.method, status, body)
+		}
+	}
+}
+
+// TestAPersonEndsAJobLockByItsID proves that the way out of a person stays: the
+// administrator, who does not hold the lock of the job, ends it by its ID.
+func TestAPersonEndsAJobLockByItsID(t *testing.T) {
+	t.Parallel()
+
+	e := setupJobTokenStateGate(t)
+	e.setApplyPhase(t, "job-1")
+
+	const held = `{"ID":"job-lock"}`
+
+	if status, body := e.send(t, e.token, tofuReq("LOCK", "web", held)); status != http.StatusOK {
+		t.Fatalf("lock = %d %s, want 200", status, body)
+	}
+
+	if status, body := tofuDoPath(t, e.f, "UNLOCK", "/tofu/state/acme/web", held); status != http.StatusOK {
+		t.Fatalf("unlock by a person = %d %s, want 200", status, body)
+	}
+}

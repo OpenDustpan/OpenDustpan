@@ -868,8 +868,8 @@ func (s *Service) Lock(ctx context.Context, id ID, holder, reason string) (Works
 }
 
 // LockForJob is Lock for a request that carries the job token of the job
-// jobID, or no job token when jobID is empty. A job whose phase started before
-// a manual lock passes that lock.
+// jobID, or no job token when jobID is empty. The lock stores the job. A job
+// whose phase started before a manual lock passes that lock.
 func (s *Service) LockForJob(ctx context.Context, id ID, holder, reason, jobID string) (Workspace, error) {
 	if holder == "" {
 		return Workspace{}, fmt.Errorf("%w: lock without a holder", ErrNotLocked)
@@ -884,7 +884,7 @@ func (s *Service) LockForJob(ctx context.Context, id ID, holder, reason, jobID s
 	}
 
 	return s.change(ctx, id, func(w Workspace, now time.Time) (Workspace, error) {
-		return w.lock(now, holder, reason)
+		return w.lockBound(now, holder, reason, "", jobID)
 	})
 }
 
@@ -972,7 +972,7 @@ func (s *Service) LockWithIDForJob(ctx context.Context, id ID, req LockRequest) 
 	// is lost. The check comes before the manual lock check, because a manual
 	// lock never stops the holder of the tool lock. The check in the change
 	// below stays for a lock that another request takes after this read.
-	repeated, isRepeat, err := s.repeatedLock(ctx, id, holder, lockID)
+	repeated, isRepeat, err := s.repeatedLock(ctx, id, req)
 	if err != nil || isRepeat {
 		return repeated, err
 	}
@@ -985,7 +985,7 @@ func (s *Service) LockWithIDForJob(ctx context.Context, id ID, req LockRequest) 
 	}
 
 	return s.change(ctx, id, func(w Workspace, now time.Time) (Workspace, error) {
-		if w.RepeatsLock(holder, lockID) {
+		if w.RepeatsLock(holder, lockID, jobID) {
 			return w, errRepeated
 		}
 
@@ -1082,6 +1082,10 @@ func (s *Service) Unlock(ctx context.Context, id ID, holder string) (Workspace, 
 // unit is refused with ErrLockMismatch, and it is not released (ADR 49,
 // decision 6).
 //
+// A request that names its job with WithJob releases only the lock of this job
+// (ErrLockTokenMismatch otherwise), also when it names no token. A person with
+// another credential releases a lock of the same holder by its ID.
+//
 // On a workspace that is not locked, a request that repeats the last normal
 // release of holder succeeds without a change (see Workspace.RepeatsRelease):
 // OpenTofu sends an unlock again when the answer of a committed unlock is
@@ -1098,6 +1102,18 @@ func (s *Service) UnlockLock(ctx context.Context, id ID, lockID, holder string) 
 
 		if lockErr := checkLockID(w, given); lockErr != nil {
 			return Workspace{}, lockErr
+		}
+
+		// A job token has the subject of the person who started the job, and the
+		// refusal of a lock request names the lock ID. So neither the holder nor
+		// the ID tells this job from another job of the same person.
+		//
+		// Defense in depth: the HTTP backend handler refuses this unlock too, from
+		// its own read of the workspace. This check does not rely on that refusal.
+		if w.Lock.Holder == holder {
+			if jobErr := w.refuseOtherJob(JobFrom(ctx)); jobErr != nil {
+				return Workspace{}, jobErr
+			}
 		}
 
 		// Defense in depth: the TFE handler passes the token of the caller; this
@@ -1125,6 +1141,21 @@ func checkLockID(w Workspace, expect Lock) error {
 	}
 
 	return nil
+}
+
+// checkForcedRelease refuses a force-unlock of a lock other than expect, and a
+// force-unlock by a job of the lock of another job or of the person by, who
+// started the job.
+//
+// Defense in depth: both API adapters refuse that job too, from their own read
+// of the workspace. This check does not rely on those refusals or on the
+// permission of the caller.
+func checkForcedRelease(ctx context.Context, w Workspace, expect Lock, by string) error {
+	if err := checkLockID(w, expect); err != nil {
+		return err
+	}
+
+	return w.refuseForcedByOtherJob(by, JobFrom(ctx))
 }
 
 // ForceUnlock releases the lock whoever holds it, as `tofu force-unlock` does.
@@ -1164,7 +1195,9 @@ func (s *Service) ForceUnlock(
 // another holder, is refused with ErrLockMismatch. On a unit that is not
 // locked, a request that repeats the last forced release by the same principal
 // succeeds without a change and without an audit entry; any other request
-// fails with ErrNotLocked. The check runs before the
+// fails with ErrNotLocked. A request that names its job with WithJob does not
+// release the lock of another job, or a lock that by holds without that job
+// (ErrLockTokenMismatch). The check runs before the
 // fence and in the revision the release saves, so a lock taken after the caller
 // read the unit is not released.
 //
@@ -1196,7 +1229,7 @@ func (s *Service) ForceUnlockLock(
 		return s.repeatedForceUnlock(ctx, w, expect, by)
 	}
 
-	if lockErr := checkLockID(w, expect); lockErr != nil {
+	if lockErr := checkForcedRelease(ctx, w, expect, by); lockErr != nil {
 		return Workspace{}, false, lockErr
 	}
 
@@ -2013,7 +2046,7 @@ func (s *Service) releaseWithoutState(
 		return Workspace{}, err
 	}
 
-	if lockErr := checkLockID(current, expect); lockErr != nil {
+	if lockErr := checkForcedRelease(ctx, current, expect, by); lockErr != nil {
 		return Workspace{}, lockErr
 	}
 
@@ -3399,16 +3432,16 @@ func (s *Service) refuseUnderNamespaceLock(ctx context.Context, ns namespace.Nam
 	})
 }
 
-// repeatedLock returns the workspace id and true when a lock of holder under
-// lockID repeats the lock that it holds, after the fence check of its
-// namespace. It returns false when the request is not a repeat.
-func (s *Service) repeatedLock(ctx context.Context, id ID, holder, lockID string) (Workspace, bool, error) {
+// repeatedLock returns the workspace id and true when req repeats the lock
+// that it holds, after the fence check of its namespace. It returns false when
+// req is not a repeat.
+func (s *Service) repeatedLock(ctx context.Context, id ID, req LockRequest) (Workspace, bool, error) {
 	w, err := s.GetByID(ctx, id)
 	if err != nil {
 		return Workspace{}, false, err
 	}
 
-	if !w.RepeatsLock(holder, lockID) {
+	if !w.RepeatsLock(req.Holder, req.LockID, req.JobID) {
 		return w, false, nil
 	}
 

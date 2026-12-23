@@ -361,6 +361,15 @@ func (h *Handler) recordLockBindingDenied(r *http.Request, p identity.Principal,
 	})
 }
 
+// recordForceUnlockDenied writes the denied entry of a force-unlock by a job
+// that did not take the lock.
+func (h *Handler) recordForceUnlockDenied(r *http.Request, p identity.Principal, obj identity.Object) {
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action: identity.ActionUnitWriteForced, Object: obj,
+		Reason: "a job token ends only the lock of its own job", ReasonWithin: nil, Window: 0,
+	})
+}
+
 // forceUnlockAttributes holds the attributes of a force-unlock body. Every
 // attribute is optional.
 type forceUnlockAttributes struct {
@@ -420,9 +429,10 @@ func forceUnlockEntry(r *http.Request, p identity.Principal, obj identity.Object
 
 // forceUnlockWorkspace serves POST
 // /api/v2/workspaces/{id}/actions/force-unlock. It releases the lock whoever
-// holds it. The body is optional: `tofu force-unlock` sends none. A body can
-// hold data.attributes.reason, which the audit entry of the release keeps,
-// and data.attributes.lock-id and lock-holder, which name the lock that the
+// holds it, but a job token does not release the lock of another job or of the
+// person who started its job. The body is optional: `tofu force-unlock` sends
+// none. A body can hold data.attributes.reason, which the audit entry of the
+// release keeps, and data.attributes.lock-id and lock-holder, which name the lock that the
 // caller saw. A lock that differs answers 409 and changes nothing. A
 // force-unlock of an unlocked workspace answers 409, except a repeat of the
 // last forced release by the same principal: the workspace service answers it
@@ -466,6 +476,16 @@ func (h *Handler) forceUnlockWorkspace(
 		holder = ws.Lock.Holder
 	}
 
+	// Defense in depth: the workspace service refuses this force-unlock too.
+	// This check does not rely on that refusal, on the permission of the job or
+	// on the gates.
+	if lockTakenByOtherJob(ws.Lock, p) {
+		h.recordForceUnlockDenied(r, p, obj)
+		h.writeClassError(ctx, w, lockConflict(id, holder))
+
+		return
+	}
+
 	allow, err := h.rules().Allowance(ctx, p, ws, obj)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -496,6 +516,13 @@ func (h *Handler) forceUnlockWorkspace(
 		workspace.WithJob(ctx, p.JobTokenID()), id, expect, p.Subject, allow, record,
 		forceUnlockEntry(r, p, obj, attrs.Reason),
 	)
+	if errors.Is(err, workspace.ErrLockTokenMismatch) {
+		h.recordForceUnlockDenied(r, p, obj)
+		h.writeClassError(ctx, w, lockConflict(id, h.refusingHolder(ctx, id, err)))
+
+		return
+	}
+
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
 		h.writeError(ctx, w, err)

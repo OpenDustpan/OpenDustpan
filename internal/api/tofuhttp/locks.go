@@ -368,7 +368,8 @@ func (h *Handler) createWorkspace(
 // unlockWorkspace serves UNLOCK. The lock ID of the body must be the current
 // lock. An UNLOCK that names another lock, or a lock held by another principal,
 // answers 409 with the current lock info. A principal that does not hold the lock
-// makes a force-unlock, which forceUnlockWorkspace serves.
+// makes a force-unlock, which forceUnlockWorkspace serves. A job token never
+// ends the lock of another job or of the person who started the job.
 func (h *Handler) unlockWorkspace(w http.ResponseWriter, r *http.Request, c call) {
 	ctx := r.Context()
 
@@ -399,6 +400,19 @@ func (h *Handler) unlockWorkspace(w http.ResponseWriter, r *http.Request, c call
 		return
 	}
 
+	// A job token has the subject of the person who started the job, so another
+	// job of this person matches the holder below, and the 423 of its own LOCK
+	// told it the lock ID.
+	//
+	// Defense in depth: the workspace service refuses this unlock too. This
+	// check does not rely on that refusal or on the permission of the caller.
+	if lockTakenByOtherJob(ws.Lock, c.principal) {
+		h.recordLockRefusal(ctx, r, c, reasonOtherJob)
+		h.writeConflict(w, ws.Lock)
+
+		return
+	}
+
 	if ws.Lock.Holder != c.principal.Subject {
 		h.forceUnlockWorkspace(w, r, c, ws, ws.Lock)
 
@@ -407,6 +421,10 @@ func (h *Handler) unlockWorkspace(w http.ResponseWriter, r *http.Request, c call
 
 	h.unlockHeld(w, r, c, ws.ID, info.ID)
 }
+
+// reasonOtherJob is the reason of the denied entry of an UNLOCK by a job that
+// did not take the lock.
+const reasonOtherJob = "a job token ends only the lock of its own job"
 
 // unlockFree serves an UNLOCK of a workspace that holds no lock. OpenTofu
 // sends an UNLOCK again when the answer of a committed unlock or force-unlock

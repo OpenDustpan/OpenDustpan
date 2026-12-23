@@ -319,9 +319,27 @@ func (e claimMergeEnv) createAs(t *testing.T, bearer, content string) *httptest.
 	return rec
 }
 
+// lockAs gives the lock of the workspace to the job jobID, or to the person
+// tester when jobID is empty. A job writes only under its own lock. The lock
+// keeps one ID, so the pending versions of two jobs stay open together.
+func (e claimMergeEnv) lockAs(t *testing.T, jobID string) {
+	t.Helper()
+
+	if _, err := e.svc.Unlock(t.Context(), e.ws, "tester"); err != nil {
+		t.Fatalf("release the lock: %v", err)
+	}
+
+	if _, err := e.svc.LockWithIDForJob(t.Context(), e.ws, workspace.LockRequest{
+		Holder: "tester", Reason: "apply", LockID: "claim-lock", JobID: jobID,
+	}); err != nil {
+		t.Fatalf("lock as job %q: %v", jobID, err)
+	}
+}
+
 // create creates a state version with content and the bearer token.
 func (e claimMergeEnv) create(t *testing.T, bearer, content string) createTestResource {
 	t.Helper()
+	e.lockAs(t, map[string]string{"token-job-a": "job-a", "token-job": "job-b"}[bearer])
 
 	return decodeCreateDoc(t, e.createAs(t, bearer, content)).Data
 }
