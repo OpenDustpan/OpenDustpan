@@ -43,7 +43,7 @@ of 24 hours stops a typo. It is not a legal minimum.
 Read the effective value and its source:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" https://dustpan.example.com/api/dustpan/v1/settings
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- https://dustpan.example.com/api/dustpan/v1/settings
 ```
 
 The item `decisionRecords.retentionHours` has the value `0` and the source
@@ -52,7 +52,7 @@ JSON number. Send the revision of your read in `If-Match`, and a new
 `Idempotency-Key`:
 
 ```sh
-curl -X PATCH -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PATCH -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -H "If-Match: $ETAG" -H "Idempotency-Key: $(uuidgen)" \
   -d '{"decisionRecords.retentionHours":8760}' \
@@ -139,7 +139,7 @@ namespace of the records, and it names that namespace in the change
 List the entries of the namespace of the records:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "https://dustpan.example.com/api/audit/entries?organization=acme"
 ```
 

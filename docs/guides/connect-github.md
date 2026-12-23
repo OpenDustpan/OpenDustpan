@@ -199,8 +199,8 @@ The caller needs the action `namespace:manage-git-host-connections` on the
 namespace. The role admin has it.
 
 ```sh
-curl -X POST "$SERVER/api/dustpan/v1/namespaces/acme/git-host-connections" \
-  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST "$SERVER/api/dustpan/v1/namespaces/acme/git-host-connections" \
+  -H @- -H "Content-Type: application/json" \
   -d '{"kind":"github","auth":"app","installationID":"67890","push":false}'
 ```
 
@@ -233,8 +233,8 @@ of a namespace.
 ## Step 4: check the connection
 
 ```sh
-curl -X POST "$SERVER/api/dustpan/v1/namespaces/acme/git-host-connections/$ID/check" \
-  -H "Authorization: Bearer $TOKEN"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST "$SERVER/api/dustpan/v1/namespaces/acme/git-host-connections/$ID/check" \
+  -H @-
 ```
 
 The server signs a short token with the key of the app, reads the installation

@@ -541,7 +541,7 @@ When the server cannot write the entry, it answers 503 with the code
 on the retry. The step end holds no process name. Read the entries with:
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "$SERVER/api/audit/entries?organization=acme&pageSize=50"
 ```
 

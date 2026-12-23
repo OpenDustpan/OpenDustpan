@@ -28,7 +28,7 @@ The examples use a token in `$TOKEN` and the host `dustpan.example.com`.
 ## Read the value
 
 ```sh
-curl -si -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -H @- \
   https://dustpan.example.com/api/dustpan/v1/settings
 ```
 

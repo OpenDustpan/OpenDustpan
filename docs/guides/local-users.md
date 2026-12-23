@@ -29,7 +29,7 @@ cause: `no-public-url`, `public-url-not-usable`, `store-keeps-no-sessions` or
 [Console sign-in](console-sign-in.md#why-the-server-has-no-console-sign-in)):
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   https://dustpan.example/api/dustpan/v1/local-users/policy
 ```
 
@@ -59,7 +59,7 @@ An administrator makes the user. The answer holds a one-use set-up code, and
 no password field:
 
 ```sh
-curl -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"userName":"alice","displayName":"Alice Example","reason":"new team member"}' \
   https://dustpan.example/api/dustpan/v1/local-users
@@ -292,7 +292,7 @@ required. Without it, the answer is `404` with the error code
 `local-user.not-found`:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/local-users/locks?principal=prn-..."
 ```
 
@@ -309,7 +309,7 @@ The `scope` of a count is `password` for the count of one source, and
 End every count and lock of the name, with a reason:
 
 ```sh
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"principal":"prn-...","reason":"the person called the help desk"}' \
   https://dustpan.example/api/dustpan/v1/local-users/unlock
 ```

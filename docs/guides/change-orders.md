@@ -29,7 +29,7 @@ A change order names each unit by its unit ID. The inventory list gives the unit
 ID of each stack and workspace in the field `unitID`.
 
 ```sh
-curl -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/units"
 ```
 
@@ -41,7 +41,7 @@ optional description and the unit IDs of 1 to 100 units. Send a new random
 the first answer, and the server keeps one change order.
 
 ```sh
-curl -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- \
   -H "Idempotency-Key: rotate-keys-1" \
   -d '{"title":"Rotate keys","description":"Rotate the keys of the network and the database.","units":["stk-network","ws-database"]}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/change-orders"
@@ -58,7 +58,7 @@ Filter with `state`, `unit` and `author`, and page with `pageSize` and
 `pageToken`.
 
 ```sh
-curl -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/change-orders?state=planning"
 ```
 
@@ -73,7 +73,7 @@ page can hold fewer items than `pageSize`. Read the next page with
 change order and its current revision.
 
 ```sh
-curl -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/change-orders/cho-abcdefghijklmnopqrstuvwxyz"
 ```
 
@@ -88,7 +88,7 @@ reason and the `version` that you read. Only an author closes a change order:
 the person who created it.
 
 ```sh
-curl -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- \
   -H "Idempotency-Key: rotate-keys-close-1" \
   -d '{"reason":"Not needed any more.","version":1}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/change-orders/cho-abcdefghijklmnopqrstuvwxyz/close"
@@ -101,7 +101,7 @@ the reason.
 ## Read the audit entries
 
 ```sh
-curl -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/entries?organization=acme"
 ```
 
@@ -123,6 +123,6 @@ The entry of a close has the reason.
 To list the grants that give you an action on the namespace:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/me/access?object=acme"
 ```

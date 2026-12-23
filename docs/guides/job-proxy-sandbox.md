@@ -36,7 +36,7 @@ A pool saves the isolation kinds that it accepts. The kinds are a label of the
 pool: no kind makes a sandbox with no network in this version.
 
 ```
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"name":"builders","purpose":"jobs","isolation":["firecracker","gvisor"]}' \
   "$SERVER/api/dustpan/v1/namespaces/acme/runner-pools"
 ```
@@ -113,14 +113,14 @@ To see the rules that the jobs of a unit get, read the rendered rules. Use the
 operation of the job: `plan`, `apply`, `destroy` or `refresh`.
 
 ```
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/units/<unit_id>/proxy-rules/rendered?operation=plan"
 ```
 
 To see the settings of a pool, read them:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/runner-pools/builders/proxy-settings"
 ```
 

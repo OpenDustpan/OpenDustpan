@@ -21,7 +21,7 @@ Send a body with an optional `reason`. The server writes the reason to the
 audit log with the name of the caller.
 
 ```
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"reason":"wrong branch"}' \
   "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel"
 ```
@@ -33,7 +33,7 @@ code for a job or a log that is in the wrong state. To see the
 state of the job, run:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
 ```
 
 A caller with `job:read` but without `job:cancel` gets 403 with the code
@@ -65,7 +65,7 @@ come from the columns of the row and from the inventory, never from the body.
 To find the damaged jobs of a namespace:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs" | jq '.damagedJobs.rows'
 ```
 
@@ -76,7 +76,7 @@ To cancel a damaged job, send the same request as for any job, with the `id`
 from `damagedJobs.rows`:
 
 ```
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"reason":"damaged"}' \
   "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel"
 ```
@@ -101,7 +101,7 @@ Read the plan before you approve it. You need `job:read-plans` on the stack or
 workspace:
 
 ```sh
-curl -H "Authorization: token $OPENDUSTPAN_ACCESS_TOKEN" \
+printf 'Authorization: token %s\n' "$OPENDUSTPAN_ACCESS_TOKEN" | curl -H @- \
   "$OPENDUSTPAN_URL/api/dustpan/v1/namespaces/acme/jobs/<job_id>/plan/summary"
 ```
 
@@ -191,7 +191,7 @@ version. The ID starts with `jlv-`. Read the job and copy the `id` of the log
 that holds the text:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
 ```
 
 An old log version shows under `earlier` of the step, with `redacted` as
@@ -202,7 +202,7 @@ An old log version shows under `earlier` of the step, with `redacted` as
 Send the ID as `version`. Each `match` is the exact text to replace:
 
 ```
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"version":"jlv-abc123","substitutions":[{"match":"s3cr3t-value"}],"reason":"a key in the log"}' \
   "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/log-redactions"
 ```
@@ -221,7 +221,7 @@ Read the log of the phase, `plan`, `apply` or `deliver`. The new version
 shows `[redacted]` where each match was:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/plan"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/plan"
 ```
 
 ### Read the audit entry
@@ -232,7 +232,7 @@ holds the caller, the reason, the job, the old and the new log version, and
 `namespace:read-audit` on the namespace:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/audit/entries?organization={namespace}&pageSize=10"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/audit/entries?organization={namespace}&pageSize=10"
 ```
 
 ### What stays

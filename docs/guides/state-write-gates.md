@@ -69,7 +69,7 @@ These steps use the namespace `dev` of `opendustpan dev` and a Pulumi stack
    takes the scheme `token`:
 
    ```sh
-   curl -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+   printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
      -d '{"stackName":"prod"}' http://127.0.0.1:8080/api/stacks/dev/web
    ```
 
@@ -94,14 +94,14 @@ These steps use the namespace `dev` of `opendustpan dev` and a Pulumi stack
    `gate.denied`, the rule and the ID of the decision record:
 
    ```sh
-   curl -X DELETE -H "Authorization: token $TOKEN" \
+   printf 'Authorization: token %s\n' "$TOKEN" | curl -X DELETE -H @- \
      http://127.0.0.1:8080/api/stacks/dev/web/prod
    ```
 
 5. List the gates with the token, to find the gate that refused the write:
 
    ```sh
-   curl -H "Authorization: Bearer $TOKEN" \
+   printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
      http://127.0.0.1:8080/api/dustpan/v1/namespaces/dev/gates
    ```
 
@@ -581,10 +581,10 @@ namespace. If one is missing, the start is refused with its own error. Set one
 protected branch, start two jobs and read the answer of each:
 
 ```sh
-curl -X PUT -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X PUT -H @- -H "Content-Type: application/json" \
   -d '{"submodules":[],"largeFiles":[],"failOnDenied":false,"protectedBranches":["main"]}' \
   http://127.0.0.1:8080/api/dustpan/v1/namespaces/$NAMESPACE/source-filter
-curl -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"unit":{"tool":"opentofu","name":"net"},"operation":"plan","pool":"ci","location":{"repository":"acme/infra","ref":"main","directory":"net"},"reason":"check"}' \
   http://127.0.0.1:8080/api/dustpan/v1/namespaces/$NAMESPACE/jobs
 ```
@@ -630,7 +630,7 @@ The capabilities document shows the effective value of the gates to a
 signed-in caller with the action `caller:read`:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" https://dustpan.example.com/api/dustpan/v1/capabilities
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- https://dustpan.example.com/api/dustpan/v1/capabilities
 ```
 
 ```json

@@ -36,7 +36,7 @@ The TFE-compatible API serves the current version of a workspace. The read
 needs `unit:read` on the workspace.
 
 ```sh
-curl -sS -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- \
   https://dustpan.example.com/api/v2/workspaces/$WORKSPACE_ID/current-state-version
 ```
 
@@ -78,7 +78,7 @@ The Pulumi Cloud-compatible API serves the state of a stack. The read needs
 `unit:read` on the stack.
 
 ```sh
-curl -sS -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -sS -H @- \
   https://dustpan.example.com/api/stacks/acme/example-project/dev/export
 ```
 
@@ -165,7 +165,7 @@ restored state describes them again.
 The restore needs `unit:write` on the unit.
 
 ```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST -H @- \
   https://dustpan.example.com/api/v2/state-versions/$STATE_VERSION_ID/actions/restore
 ```
 
@@ -200,7 +200,7 @@ of a Pulumi stack with
 same entry. To find it, run:
 
 ```sh
-curl -sS -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- \
   "https://dustpan.example.com/api/audit/entries?organization=acme"
 ```
 

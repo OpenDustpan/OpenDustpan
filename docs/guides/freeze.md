@@ -27,7 +27,7 @@ namespace to create or end a freeze. The `admin` role holds it. The token needs
 has 1 to 500 characters.
 
 ```sh
-curl -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- \
   -d '{"reason": "release freeze"}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/freezes"
 ```
@@ -43,7 +43,7 @@ namespace, in the order that they started. The active freeze has
 `"active":true`.
 
 ```sh
-curl -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/freezes"
 ```
 
@@ -56,7 +56,7 @@ plan start during a freeze. A start of another operation answers `422` with
 `job.unsupported`.
 
 ```sh
-curl -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- \
   -d '{"unit":{"tool":"opentofu","name":"web"},"operation":"plan","pool":"jobs","location":{"repository":"acme/infra","ref":"main","directory":"net"},"reason":"nightly plan"}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/jobs"
 ```
@@ -74,7 +74,7 @@ action. Use this command to grant the role. A caller that may manage access on
 the installation can run it:
 
 ```sh
-curl -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- \
   -d '{"subject":"principal:prn-release-lead","role":"freeze-breaker"}' \
   "https://dustpan.example/api/server/grants"
 ```
@@ -85,7 +85,7 @@ that names a runner pool needs the `admin` role on the namespace.
 Then the person starts the job with a `breakFreezeReason`:
 
 ```sh
-curl -X POST -H "Authorization: token $BREAK_TOKEN" \
+printf 'Authorization: token %s\n' "$BREAK_TOKEN" | curl -X POST -H @- \
   -d '{"unit":{"tool":"opentofu","name":"web"},"operation":"plan","pool":"jobs","location":{"repository":"acme/infra","ref":"main","directory":"net"},"reason":"incident fix","breakFreezeReason":"sev1 rollback"}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/jobs"
 ```
@@ -105,7 +105,7 @@ active freeze. The server records the end time and the subject that ended it.
 The next job start is accepted.
 
 ```sh
-curl -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/freezes/current/end"
 ```
 

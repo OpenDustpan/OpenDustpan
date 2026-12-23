@@ -241,8 +241,8 @@ random key for each change. Without it, the answer is `400`
 `request.idempotency-key-required`.
 
 ```sh
-curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
-  -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
+  -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -H 'If-Match: "<revision>"' \
   -H "Idempotency-Key: $(uuidgen)" \

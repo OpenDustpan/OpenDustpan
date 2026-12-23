@@ -39,7 +39,7 @@ The change needs these three things:
 Send the request with no body:
 
 ```sh
-curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X PUT -H @- \
   https://dustpan.example.com/api/server/groups/grp-.../trust
 ```
 
@@ -64,7 +64,7 @@ trust.
 ## End the trust
 
 ```sh
-curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X DELETE -H @- \
   https://dustpan.example.com/api/server/groups/grp-.../trust
 ```
 

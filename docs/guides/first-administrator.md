@@ -30,7 +30,7 @@ To try the commands on your machine, see [Start a local server for these guides]
 2. Read the state. The installation has no first administrator yet:
 
    ```sh
-   curl -H "Authorization: Bearer $TOKEN" \
+   printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
      https://dustpan.example/api/server/first-administrator
    ```
 
@@ -41,7 +41,7 @@ To try the commands on your machine, see [Start a local server for these guides]
 3. Ask for the one-time code, with the principal ID and a reason:
 
    ```sh
-   curl -X POST -H "Authorization: Bearer $TOKEN" \
+   printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- \
      -H "Content-Type: application/json" \
      -d '{"principal":"prn-...","reason":"first administrator of the new installation"}' \
      https://dustpan.example/api/server/first-administrator
@@ -100,7 +100,7 @@ To try the commands on your machine, see [Start a local server for these guides]
 5. Read the state again:
 
    ```sh
-   curl -H "Authorization: Bearer $TOKEN" \
+   printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
      https://dustpan.example/api/server/first-administrator
    ```
 

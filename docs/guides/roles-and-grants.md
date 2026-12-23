@@ -23,7 +23,7 @@ the custom roles ordered by name. Every signed-in principal can read the list.
 The answer is not paged.
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   https://dustpan.example.com/api/server/roles
 ```
 
@@ -230,7 +230,7 @@ still holds, read an [access review](access-review.md) of an object with the
 `GET /api/dustpan/v1/namespaces/{namespace}/access-review?subject=principal:<id>`.
 
 ```sh
-curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X DELETE -H @- \
   https://dustpan.example.com/api/server/grants/grt-...
 ```
 
@@ -245,9 +245,9 @@ review with the `subject` filter of the principal, then revoke each grant by
 its ID:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/access-review?subject=principal:<id>"
-curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X DELETE -H @- \
   https://dustpan.example.com/api/server/grants/grt-...
 ```
 
@@ -259,7 +259,7 @@ and nothing changes. When a command is refused, read the access review of the
 collection to find the missing grant:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/collections/payments/access-review?limit=100"
 ```
 
@@ -297,7 +297,7 @@ on `@server`, gets `403`. The body names the action and the kind of the object, 
 the grant on `@server`, read the access review of the installation:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   https://dustpan.example.com/api/dustpan/v1/access-review
 ```
 
@@ -316,7 +316,7 @@ answer by type. Give `type` as `namespace`, `collection`, `unit` or `principal`,
 with an optional `action`.
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/me/access/objects?type=namespace&action=unit:write"
 ```
 

@@ -30,7 +30,7 @@ The URL holds the token of the webhook. Treat the whole URL as a secret.
 `POST /api/dustpan/v1/namespaces/<namespace>/sinks` makes the destination.
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -d '{"kind":"chat","platform":"slack","name":"Ops channel","url":"https://hooks.slack.com/services/T000/B000/XXXX"}' \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks
 ```
@@ -58,7 +58,7 @@ is not `https` fail too.
 message to the channel.
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-.../test
 ```
 

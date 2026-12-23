@@ -327,7 +327,7 @@ So `dev --data-dir` on the directory of a production database never opens, chang
 An authorized caller reads the kind in the capabilities document:
 
 ```sh
-curl -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" http://127.0.0.1:8080/api/dustpan/v1/capabilities
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- http://127.0.0.1:8080/api/dustpan/v1/capabilities
 ```
 
 ```json

@@ -161,7 +161,7 @@ func checkJournalGuide(t *testing.T, env *e2e.Env, id string) {
 	block, _, _ = strings.Cut(block, "```")
 	commands := strings.Split(strings.TrimSpace(strings.ReplaceAll(block, "\\\n  ", "")), "\n")
 	const base = "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/units"
-	const prefix = `curl -sS -H "Authorization: Bearer $TOKEN" `
+	const prefix = `printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- `
 	if len(commands) != 2 || commands[0] != prefix+base || commands[1] != prefix+`"`+base+`/$UNIT_ID/outputs"` {
 		t.Fatal("expected the list units and read outputs commands in the guide")
 	}
@@ -178,7 +178,7 @@ func checkJournalGuide(t *testing.T, env *e2e.Env, id string) {
 func journalGuideGET(t *testing.T, env *e2e.Env, url string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "bash", "-c",
-		`curl -sS -H "Authorization: Bearer $TOKEN" "$URL" -w '\n%{http_code}'`)
+		`printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- "$URL" -w '\n%{http_code}'`)
 	cmd.Env = append(os.Environ(), "CURL_CA_BUNDLE="+env.CABundle(), "TOKEN="+env.TokenA(), "URL="+url)
 	raw, err := cmd.Output()
 	if err != nil {

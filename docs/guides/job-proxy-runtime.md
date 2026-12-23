@@ -65,7 +65,7 @@ The proxy checks only the connections that go through it.
 To see if a unit has proxy rules, read its joined set:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/units/<unit_id>/proxy-rules"
 ```
 
@@ -95,7 +95,7 @@ its URL in `upstreamProxy`. Add `upstreamCredential` if that proxy needs a
 sign-in.
 
 ```
-curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PUT -H @- -H "Content-Type: application/json" \
   -d '{"allowedRanges":["10.20.0.0/16"],"upstreamProxy":"http://proxy.example.com:3128","upstreamCredential":{"username":"runner","password":"<password>"}}' \
   "$SERVER/api/dustpan/v1/namespaces/acme/runner-pools/builders/proxy-settings"
 ```
@@ -103,7 +103,7 @@ curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json
 Read the effective settings:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/runner-pools/builders/proxy-settings"
 ```
 
@@ -173,7 +173,7 @@ The one command that helps is the read of the rules that this job got. Use the
 operation of the job:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/units/<unit_id>/proxy-rules/rendered?operation=plan"
 ```
 
@@ -217,7 +217,7 @@ reason and no step output.
    operation of the job: `plan`, `apply`, `destroy` or `refresh`.
 
 ```
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/units/<unit_id>/proxy-rules/rendered?operation=plan"
 ```
 

@@ -44,7 +44,7 @@ field over its limit, a control character in a text, or a link with an unknown
 control character other than a line break or a tab`.
 
 ```sh
-curl -X PATCH -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X PATCH -H @- \
   -d '{"owners":["group:platform"],"onCall":"pager:platform"}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/context"
 ```
@@ -86,7 +86,7 @@ name, as the other collection routes do:
 - `DELETE /api/dustpan/v1/namespaces/<namespace>/collections/<collection>/context`
 
 ```sh
-curl -X PATCH -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X PATCH -H @- \
   -d '{"owners":["group:payments"],"onCall":"pager:payments"}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/collections/payments/context"
 ```
@@ -111,7 +111,7 @@ reads the context of the new collection.
 context document of the unit. It needs the action `unit:read` on the unit.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/units/ws-8k2n/context"
 ```
 

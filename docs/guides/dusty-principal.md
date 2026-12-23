@@ -29,7 +29,7 @@ for the record, `server:manage-access` for the grants of the installation and
 `cursor`.
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "$OPENDUSTPAN_URL/api/server/principals?kind=agent"
 ```
 
@@ -58,7 +58,7 @@ person that is not disabled. The platform does not yet refuse to disable a
 sponsor. To read the subject of a sponsor, read the principal:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "$OPENDUSTPAN_URL/api/server/principals?kind=person"
 ```
 
@@ -75,13 +75,13 @@ action, the record has no row for that grant. To read the grants of the
 installation, use the grant list:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "$OPENDUSTPAN_URL/api/server/grants"
 ```
 
 To read the grants of one namespace, name the namespace:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "$OPENDUSTPAN_URL/api/server/namespaces/acme/grants"
 ```

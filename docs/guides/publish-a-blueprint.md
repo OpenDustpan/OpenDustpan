@@ -18,7 +18,7 @@ The version of a blueprint that has no draft is `0`, so send `If-Match: "0"`.
 Send the whole document as the body:
 
 ```sh
-curl -sS -X PUT -H "Authorization: Bearer $TOKEN" -H 'If-Match: "0"' \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X PUT -H @- -H 'If-Match: "0"' \
   -H 'Content-Type: application/json' --data-binary @database.json \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/draft"
 ```
@@ -41,7 +41,7 @@ not the current version answers `409`.
 To change a draft that exists, read it first. Then write it with its version.
 
 ```sh
-curl -sS -i -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -i -H @- \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/draft"
 ```
 
@@ -49,7 +49,7 @@ The `ETag` header holds the draft version, in quotes. Send that version in the
 `If-Match` header of the write:
 
 ```sh
-curl -sS -X PUT -H "Authorization: Bearer $TOKEN" -H 'If-Match: "1"' \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X PUT -H @- -H 'If-Match: "1"' \
   -H 'Content-Type: application/json' --data-binary @database.json \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/draft"
 ```
@@ -62,7 +62,7 @@ you read it answers `409`. Read the draft again, then write it again.
 Send the draft version that you want to publish. In this example, it is `2`.
 
 ```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST -H @- \
   -H 'Content-Type: application/json' -d '{"draftVersion": 2}' \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/versions"
 ```
@@ -75,7 +75,7 @@ is already published answers `409`: change the draft first.
 ## 4. Check the version
 
 ```sh
-curl -sS -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/versions/1"
 ```
 
@@ -87,7 +87,7 @@ and the Expr version that compiled it.
 A retired version stays in the history. A publish after a retire is allowed.
 
 ```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST -H @- \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/versions/1/retire"
 ```
 

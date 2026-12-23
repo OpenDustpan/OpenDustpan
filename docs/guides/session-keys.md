@@ -19,7 +19,7 @@ route needs the action `server:manage-sign-in` on the installation.
 ## Read the ring
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   https://dustpan.example.com/api/dustpan/v1/session-keys
 ```
 
@@ -92,14 +92,14 @@ from 1 to 30. The default is 30. Read the settings resource and note the
 `revision` for `If-Match`:
 
 ```sh
-curl -si -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -H @- \
   https://dustpan.example.com/api/dustpan/v1/settings
 ```
 
 Set a shorter period:
 
 ```sh
-curl -si -X PATCH -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -X PATCH -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -H 'If-Match: "3"' \
   -d '{"session.keyRotationDays":7}' \
@@ -116,7 +116,7 @@ of the ring shows the value in `rotation.periodDays` and its layer in
 Add a version that seals after 300 seconds. Each session continues:
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"reason":"routine rotation"}' \
   https://dustpan.example.com/api/dustpan/v1/session-keys/rotate
@@ -131,7 +131,7 @@ audit log records `session:keys-rotated` with the reason.
 Use `retireAll` when you think that a key or a cookie left the installation:
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"reason":"a database copy was lost","retireAll":true}' \
   https://dustpan.example.com/api/dustpan/v1/session-keys/rotate

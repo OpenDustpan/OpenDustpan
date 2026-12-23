@@ -70,7 +70,7 @@ A request without a token answers 401. A valid token without `server:observe` ge
 The media type is `text/plain; version=0.0.4`.
 
 ```sh
-curl -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" https://dustpan.example/api/server/metrics
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- https://dustpan.example/api/server/metrics
 ```
 
 Scrape it with a Prometheus job that uses the `authorization` setting.

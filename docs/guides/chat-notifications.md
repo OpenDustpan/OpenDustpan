@@ -29,7 +29,7 @@ You need:
 `POST /api/dustpan/v1/namespaces/<namespace>/sinks` makes the destination.
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -d '{"kind":"chat","platform":"slack","name":"Ops channel","url":"https://hooks.slack.com/services/T000/B000/XXXX"}' \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks
 ```
@@ -43,7 +43,7 @@ It never shows the URL.
 subscription.
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -d '{"sink":"snk-...","filter":{}}' \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/subscriptions
 ```
@@ -65,7 +65,7 @@ token of a stored principal (see `docs/guides/access-tokens.md`).
 answers one page of the history, newest `createdAt` first.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/subscriptions/sub-.../deliveries
 ```
 
@@ -91,7 +91,7 @@ with no success, the server suspends the subscription and appends the notice
 Find the `abandoned` delivery in the history above. Then send it again:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/deliveries/dlv-.../redeliver
 ```
 

@@ -34,7 +34,7 @@ with no valid credential answers 401 whether the workspace exists or not.
 | `POST /runner/v1/workspaces/{id}/claims/{claimID}/renew` | `unit:claim-register` | The unit |
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Dustpan-Release: $RELEASE" \
   https://dustpan.example.com/runner/v1/workspaces/$WS/claims \
   -d '{"base":"'"$BASE"'","addresses":["aws_instance.a"],"jobID":"'"$JOB"'"}'
@@ -72,7 +72,7 @@ The wrapper renews the claim every 30 seconds, with its access token and the
 claim ID from the register answer:
 
 ```sh
-curl -s -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Dustpan-Release: $RELEASE" \
   https://dustpan.example.com/runner/v1/workspaces/$WS/claims/$CLAIM/renew
 ```
@@ -91,7 +91,7 @@ exist. After a 409, register a new claim.
 ## List claims
 
 ```sh
-curl -s -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -s -H @- \
   -H "Dustpan-Release: $RELEASE" \
   https://dustpan.example.com/runner/v1/workspaces/$WS/claims
 ```

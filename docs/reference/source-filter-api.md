@@ -58,11 +58,11 @@ snapshot.
 ## Example
 
 ```text
-$ curl -s -H "Authorization: Bearer $TOKEN" \
+$ printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
     https://dustpan.example.com/api/dustpan/v1/namespaces/acme/source-filter
 {"submodules":[],"largeFiles":[],"failOnDenied":false,"protectedBranches":[]}
 
-$ curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
+$ printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X PUT -H @- \
     -d '{"submodules":["https://git.example.com/platform/*"],"largeFiles":[],"failOnDenied":true,"protectedBranches":["main"]}' \
     https://dustpan.example.com/api/dustpan/v1/namespaces/acme/source-filter
 {"submodules":["https://git.example.com/platform/*"],"largeFiles":[],"failOnDenied":true,"protectedBranches":["main"]}

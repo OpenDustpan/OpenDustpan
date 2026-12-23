@@ -88,10 +88,11 @@ maximum lifetime of the token policy when that is shorter.
 
 The command reads no token from a configuration file.
 It prints the secret once: store it in the secret store of the person.
-The person signs in with the console token scheme:
+The person signs in with the console token scheme. Set `SECRET` to the secret
+first:
 
 ```sh
-curl -H "Authorization: token <secret>" https://dustpan.acme.internal/api/user
+printf 'Authorization: token %s\n' "$SECRET" | curl -H @- https://dustpan.acme.internal/api/user
 ```
 
 The answer names the person with `temporaryAdministrator: true` and the

@@ -112,7 +112,7 @@ no change. The server does not evaluate gates at `change.planned` for a job yet,
 so the gate of the pack `change-plan` writes no decision record in this version.
 
 ```sh
-curl -X POST -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   "$DUSTPAN_URL/api/dustpan/v1/namespaces/acme/gate-packs/change-plan/install"
 ```
 
@@ -218,7 +218,7 @@ approval default has no installation row.
 A gate:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/gates"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/gates"
 curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   -H "Content-Type: application/json" \
   -d '{"decisionPoint":"state.write","condition":"context.operation.kind == \"unlock\"","outcome":"deny","message":"Unlocks are denied"}' \
@@ -228,7 +228,7 @@ curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
 An access limit:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/access-limits"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/access-limits"
 curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   -H "Content-Type: application/json" \
   -d '{"policy":"forbid (principal, action == OpenDustpan::Action::\"unit:write\", resource);"}' \
@@ -239,7 +239,7 @@ An approval rule. The group `platform` must exist, with at least one member (see
 [Principals and groups](../guides/principals-and-groups.md)):
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/approval-rules"
 curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   -H "Content-Type: application/json" \
   -d '{"count":1,"approvers":{"groups":["platform"]}}' \
@@ -249,7 +249,7 @@ curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
 An approval default, for a namespace, a collection or a unit:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/approval-default"
 curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   -H "Content-Type: application/json" \
   -d '{"count":1,"approvers":{"groups":["platform"]}}' \
@@ -426,16 +426,16 @@ Each answer holds the field `errorCode`.
 | Status | `errorCode` | Cause | The command that helps |
 | --- | --- | --- | --- |
 | 400 | `request.body-invalid` | The body is not one JSON object, has a field that is not in the list, or names an `id` or a scope | Send the body of [the gate document](#the-gate-document) or of [the access limit document](#the-access-limit-document), with no `id` and no `scope` |
-| 400 | `request.invalid-object` | The collection name, the tool or the unit name in the path is not valid | Check the name with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/collections"` |
+| 400 | `request.invalid-object` | The collection name, the tool or the unit name in the path is not valid | Check the name with `GET $SERVER/api/dustpan/v1/namespaces/acme/collections` |
 | 400 | `request.if-match-invalid` | The `If-Match` header is not one version in quotes | Send `-H 'If-Match: "1"'` |
-| 403 | `access.denied` | The caller lacks the action. A holder of a namespace action only gets this answer on a route of the installation. | List the grants of the caller with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/me/grants"` |
+| 403 | `access.denied` | The caller lacks the action. A holder of a namespace action only gets this answer on a route of the installation. | List the grants of the caller with `GET $SERVER/api/dustpan/v1/me/grants` |
 | 403 | `mfa.fresh-step-required` | The setting `freshAuthEnabled` is on, and the change has no recent sign-in or uses an access token | Sign in again, then repeat the call with the session (see [Sign in for a change](#sign-in-for-a-change)) |
-| 404 | `gate.not-found` | The object does not exist at the scope, or another scope holds it | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"` |
+| 404 | `gate.not-found` | The object does not exist at the scope, or another scope holds it | List the scope with `GET $SCOPE/approval-rules` |
 | 404 | `unit.not-found` | A `PUT` names a stack or a workspace that does not exist now, or a deleted one | Make the stack or the workspace first, then repeat the call |
-| 409 | `gate.version-conflict` | The stored version is not the version of `If-Match` | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"`, then repeat the change with `If-Match` |
+| 409 | `gate.version-conflict` | The stored version is not the version of `If-Match` | Read the version with `GET $SCOPE/approval-default`, then repeat the change with `If-Match` |
 | 409 | `gate.held-locks` | A gate at `state.write`, and tools hold locks on stacks or workspaces in its scope. The answer lists each lock. The server stores nothing. | Repeat the call with `"acceptHeldLocks": true` in the body (see [Held locks](#held-locks)) |
-| 409 | `gate.final` | A final gate forbids the change, or the change needs a reason. For an approval rule: a wider scope holds a rule with the same ID. | List the rules of the wider scope with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/approval-rules"`, then choose another ID |
+| 409 | `gate.final` | A final gate forbids the change, or the change needs a reason. For an approval rule: a wider scope holds a rule with the same ID. | List the rules of the wider scope with `GET $SERVER/api/dustpan/v1/namespaces/acme/approval-rules`, then choose another ID |
 | 422 | `gate.invalid` | A field is not valid, an ID is not valid, or the engine refuses the policy. The message names the first problem. | Fix the field that the message names, then repeat the call |
-| 422 | `gate.limit` | A condition, an `unless` clause or a policy is over 4 KiB, or the scope holds the most objects of the kind. For approval rules the most is 64. | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then delete an object that you do not need |
+| 422 | `gate.limit` | A condition, an `unless` clause or a policy is over 4 KiB, or the scope holds the most objects of the kind. For approval rules the most is 64. | List the scope with `GET $SCOPE/approval-rules`, then delete an object that you do not need |
 | 403 | `gate.limit-group-reach` | An access limit names a group, and the caller may not manage groups with `server:manage-groups`. The server stores nothing. | Ask a holder of `server:manage-groups` to save the limit |
 | 503 | `gate.unavailable` | The server has no policy engine, or the engine does not answer. For a gate at `state.write`: the server cannot read the held locks. For an access limit that names a group: the server cannot decide if the caller may manage groups. The server stores nothing. | Check the server with `curl "$SERVER/health/ready"`, then repeat the call |

@@ -73,7 +73,7 @@ With no `from` and `to`, the answer is a snapshot of the grants at one time.
 The time is set on the first page, and the later pages keep it.
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/access-review?limit=100"
 ```
 
@@ -81,7 +81,7 @@ A personal access token works here too. To review one collection, name it in
 the path:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/collections/payments/access-review?limit=100"
 ```
 
@@ -138,7 +138,7 @@ Give `from` and `to` to read the grants that were in effect in a window. The
 history includes the grants that ended in the window.
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/access-review?from=1767225600000&to=1767830400000"
 ```
 
@@ -151,7 +151,7 @@ grants of the groups that the principal was in, during the time that it was a
 member.
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/access-review?subject=principal:prn-..."
 ```
 
@@ -162,7 +162,7 @@ no member in the window keeps one row with no membership. Each member row
 has the `via` field.
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/access-review?expand=members"
 ```
 
@@ -191,7 +191,7 @@ page and keep the `grants` array. Follow `nextCursor` until it is empty.
 ```sh
 cursor=""
 while :; do
-  page=$(curl -s -H "Authorization: Bearer $TOKEN" \
+  page=$(printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
     "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/access-review?limit=1000${cursor:+&cursor=$cursor}")
   printf '%s\n' "$page" >> review-acme.jsonl
   cursor=$(printf '%s' "$page" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("nextCursor",""))')
@@ -246,7 +246,7 @@ holder, the role and the object of that grant, read the review of the
 collection and find the grant with this ID:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
 "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/collections/payments/access-review?limit=100"
 ```
 
@@ -260,7 +260,7 @@ administrator's, carries no such header.
 Any signed-in principal can read its own access. Use the caller routes:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   https://dustpan.example.com/api/dustpan/v1/me/grants
 ```
 
