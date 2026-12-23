@@ -48,10 +48,10 @@ func portableAgentConnectionTables() []PortableTable {
 		},
 		{
 			Table:   "agent_secret_refs",
-			OrderBy: []string{portColRef, "secret"},
+			OrderBy: []string{portColRef, portColSecret},
 			Columns: []Column{
 				{Name: portColRef, Kind: KindText},
-				{Name: "secret", Kind: KindText},
+				{Name: portColSecret, Kind: KindText},
 			},
 		},
 		{

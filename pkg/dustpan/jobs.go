@@ -86,12 +86,13 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
-		AddressGate: routeAddressGate(cfg),
-		Namespaces:  svc.namespaces,
-		Jobs:        cfg.jobStore,
-		Units:       cfg.inventoryReader,
-		Artifacts:   artifacts,
-		PlanReaders: []plansummary.PlanReader{tofuplan.SummaryReader{}, pulumiplan.SummaryReader{}},
+		AddressGate:   routeAddressGate(cfg),
+		Namespaces:    svc.namespaces,
+		Jobs:          cfg.jobStore,
+		Units:         cfg.inventoryReader,
+		Artifacts:     artifacts,
+		PlanReaders:   []plansummary.PlanReader{tofuplan.SummaryReader{}, pulumiplan.SummaryReader{}},
+		PlanRevealers: []plansummary.PlanRevealer{tofuplan.SummaryRevealer{}, pulumiplan.SummaryRevealer{}},
 		Logs: &jobsapi.LogOptions{
 			Poll: 0, MaxLife: 0, WriteTimeout: 0, PerPrincipal: 0, Total: 0,
 			Stopping: cfg.streamStop.isStopping,

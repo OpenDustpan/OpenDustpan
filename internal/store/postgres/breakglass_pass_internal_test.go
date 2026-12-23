@@ -90,7 +90,14 @@ func TestUseOfAChangedPassRowFails(t *testing.T) {
 		},
 		PathSets: nil,
 		Units: []gate.UnitResult{
-			{Unit: gate.UnitRef{Object: unit}, Facts: facts, Digest: "", Gates: nil, Result: gate.ResultWarn},
+			{
+				Unit:   gate.UnitRef{Object: unit},
+				Facts:  facts,
+				Digest: "",
+				Gates:  nil,
+				Cause:  "",
+				Result: gate.ResultWarn,
+			},
 		},
 		Requirements: nil,
 		Warnings:     nil,

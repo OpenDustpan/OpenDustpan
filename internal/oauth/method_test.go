@@ -472,6 +472,12 @@ func TestNewMethodRefusesConfig(t *testing.T) {
 			"provider ID",
 		},
 		{
+			oauth.MethodConfig{
+				Client: c, Enabled: alwaysOn, Now: nil, ProviderID: "housekeeping", Kind: session.MethodOIDC,
+			},
+			"reserved provider ID",
+		},
+		{
 			oauth.MethodConfig{Client: c, Enabled: alwaysOn, Now: nil, ProviderID: "corp", Kind: session.MethodSAML},
 			"kind",
 		},

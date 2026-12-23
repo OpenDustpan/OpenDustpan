@@ -41,6 +41,7 @@ func endClaimCases() []suiteCase {
 			"end: a cancel just before a give-back leaves the operation to the claim after the expiry",
 			testGiveBackCancelBetween,
 		},
+		{"end: a job that the claimer cannot read does not stop the jobs behind it", testUnreadJobHoldsNoOther},
 	}
 }
 

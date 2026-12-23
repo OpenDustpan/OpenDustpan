@@ -7,6 +7,7 @@ package outputsharestore
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -29,6 +30,8 @@ const (
 // now. The consumer stays an ID. The fields
 // and their order are those of the rows that sqlc makes for the queries of
 // each dialect, so each adapter converts its row type to Row directly.
+// SharesEachPlain is 0 or 1. Outputs holds the outputs that the rule names, as
+// storedSelection reads them.
 type Row struct {
 	ID                     string
 	ProducerKind           string
@@ -38,6 +41,9 @@ type Row struct {
 	ConsumerID             string
 	CreatedBy              string
 	CreatedAtMs            int64
+	SharesEachPlain        int64
+	Version                int64
+	Outputs                string
 	ProducerUnitTool       string
 	ProducerUnitName       string
 	ProducerCollectionName string
@@ -54,6 +60,15 @@ type Insert struct {
 	ConsumerID        string
 	CreatedBy         string
 	CreatedAtMs       int64
+	SharesEachPlain   int64
+}
+
+// Output is one output that a rule names.
+type Output struct {
+	Namespace string
+	RuleID    string
+	Name      string
+	Secret    bool
 }
 
 // Key is a producer as the queries take it.
@@ -118,6 +133,8 @@ type Lookup interface {
 	Count(ctx context.Context, k Key) (int64, error)
 	// Insert writes the row and returns the number of rows written.
 	Insert(ctx context.Context, row Insert) (int64, error)
+	// InsertOutput writes one output that a rule names.
+	InsertOutput(ctx context.Context, out Output) error
 }
 
 // CheckPut runs the checks of Put that need no transaction: the validity of
@@ -159,6 +176,7 @@ func CheckPut(r outputshare.Rule, fence namespace.Fence, e audit.Entry) (Insert,
 		ConsumerID:        r.Consumer.ID,
 		CreatedBy:         r.CreatedBy,
 		CreatedAtMs:       e.At.UnixMilli(),
+		SharesEachPlain:   eachPlain(r.Shares),
 	}
 
 	return row, nil
@@ -203,7 +221,137 @@ func Put(ctx context.Context, tx Lookup, r outputshare.Rule, row Insert) error {
 		return outputshare.ErrAlreadyExists
 	}
 
-	return nil
+	return insertOutputs(ctx, tx, key, r.ID, r.Shares)
+}
+
+// eachPlain returns the column value of s.SharesEachPlain.
+func eachPlain(s outputshare.Selection) int64 {
+	if s.SharesEachPlain() {
+		return 1
+	}
+
+	return 0
+}
+
+// outputWriter writes the outputs that a rule names.
+type outputWriter interface {
+	InsertOutput(ctx context.Context, out Output) error
+}
+
+// insertOutputs writes each output that the rule id of the producer k names.
+func insertOutputs(ctx context.Context, tx outputWriter, k Key, id outputshare.ID, s outputshare.Selection) error {
+	write := func(names []string, secret bool) error {
+		for _, name := range names {
+			out := Output{Namespace: k.Namespace.String(), RuleID: string(id), Name: name, Secret: secret}
+			if err := tx.InsertOutput(ctx, out); err != nil {
+				return fmt.Errorf("insert an output of the sharing rule: %w", err)
+			}
+		}
+
+		return nil
+	}
+
+	if err := write(s.Plain(), false); err != nil {
+		return err
+	}
+
+	return write(s.Secret(), true)
+}
+
+// CheckReplace runs the checks of Replace that need no transaction. It returns
+// the key of the producer.
+func CheckReplace(c outputshare.Change, fence namespace.Fence, e audit.Entry) (Key, error) {
+	key, err := ProducerKey(c.Producer)
+	if err != nil {
+		return Key{}, err
+	}
+
+	if idErr := CheckKeyID(c.ID); idErr != nil {
+		return Key{}, idErr
+	}
+
+	if c.Version < 1 {
+		return Key{}, fmt.Errorf("%w: the version is not 1 or more", outputshare.ErrInvalid)
+	}
+
+	// Defense in depth: the service checks the selection too. This check stays
+	// so that a new caller of the store cannot write a rule that shares nothing.
+	if sErr := c.Shares.Validate(); sErr != nil {
+		return Key{}, fmt.Errorf("replace sharing rule: %w", sErr)
+	}
+
+	// Defense in depth: the fence check of the transaction compares the
+	// failover version only. This check stays so that a rule of one namespace
+	// cannot change under the fence of another namespace.
+	if fence.Namespace != key.Namespace {
+		return Key{}, fmt.Errorf("%w: the rule names %q, the fence names %q",
+			namespace.ErrFenced, key.Namespace, fence.Namespace)
+	}
+
+	if e.At.IsZero() {
+		return Key{}, fmt.Errorf("%w: the audit entry has no time", outputshare.ErrInvalid)
+	}
+
+	return key, nil
+}
+
+// Update is the write of the selection column of one rule.
+type Update struct {
+	SharesEachPlain int64
+	Namespace       string
+	ID              string
+	ProducerKind    string
+	ProducerID      string
+	Version         int64
+}
+
+// Replacer changes the outputs of a rule inside the transaction of a write.
+type Replacer interface {
+	outputWriter
+	// Rule returns the rule id of the producer. ErrNotFound when the producer
+	// has no such rule, and for a row that is not valid.
+	Rule(ctx context.Context, k Key, id outputshare.ID) (outputshare.Rule, error)
+	// Update writes the selection column and adds 1 to the version of the row
+	// at the version of u. It returns the number of rows written.
+	Update(ctx context.Context, u Update) (int64, error)
+	// DeleteOutputs removes each output that the rule names.
+	DeleteOutputs(ctx context.Context, k Key, id outputshare.ID) error
+}
+
+// Replace runs the part of Replace that needs the transaction and returns the
+// new rule.
+func Replace(ctx context.Context, tx Replacer, key Key, c outputshare.Change) (outputshare.Rule, error) {
+	if _, err := tx.Rule(ctx, key, c.ID); err != nil {
+		return outputshare.Rule{}, err
+	}
+
+	// The version is a condition of the write, so of two writers that read the
+	// same version only one changes the rule.
+	n, err := tx.Update(ctx, Update{
+		SharesEachPlain: eachPlain(c.Shares),
+		Namespace:       key.Namespace.String(),
+		ID:              string(c.ID),
+		ProducerKind:    key.Kind,
+		ProducerID:      key.ID,
+		Version:         c.Version,
+	})
+	if err != nil {
+		return outputshare.Rule{}, fmt.Errorf("update sharing rule: %w", err)
+	}
+
+	if n == 0 {
+		return outputshare.Rule{}, outputshare.ErrConflict
+	}
+
+	if err = tx.DeleteOutputs(ctx, key, c.ID); err != nil {
+		return outputshare.Rule{}, fmt.Errorf("delete the outputs of the sharing rule: %w", err)
+	}
+
+	if insertErr := insertOutputs(ctx, tx, key, c.ID, c.Shares); insertErr != nil {
+		return outputshare.Rule{}, insertErr
+	}
+
+	return tx.Rule(ctx, key, c.ID)
 }
 
 // checkConsumer returns ErrUnknownObject unless the unit or the collection that
@@ -289,6 +437,18 @@ func (row Row) Rule(ns namespace.Name) (outputshare.Rule, error) {
 		return outputshare.Rule{}, fmt.Errorf("%w: consumer namespace", outputshare.ErrInvalid)
 	}
 
+	shares, err := storedSelection(row.SharesEachPlain, row.Outputs)
+	if err != nil {
+		return outputshare.Rule{}, err
+	}
+
+	// Defense in depth: the CHECK of the column refuses such a version too.
+	// This check stays so that a restored row never gives a version that no
+	// writer can name.
+	if row.Version < 1 {
+		return outputshare.Rule{}, fmt.Errorf("%w: the stored version", outputshare.ErrInvalid)
+	}
+
 	r := outputshare.Rule{
 		CreatedAt: time.UnixMilli(row.CreatedAtMs).UTC(),
 		ID:        outputshare.ID(row.ID),
@@ -299,6 +459,8 @@ func (row Row) Rule(ns namespace.Name) (outputshare.Rule, error) {
 			Namespace: cns,
 			ID:        row.ConsumerID,
 		},
+		Shares:  shares,
+		Version: row.Version,
 	}
 
 	// Defense in depth: the CHECK constraints of the table refuse a row of the
@@ -309,6 +471,45 @@ func (row Row) Rule(ns namespace.Name) (outputshare.Rule, error) {
 	}
 
 	return r, nil
+}
+
+// storedSelection reads the selection of a stored rule. Each output of text is
+// "p" for a plain output or "s" for a secret one, and then the bytes of the name
+// in hexadecimal. A comma is between two outputs. So a name of a damaged row
+// arrives with its own bytes, and the checks of outputshare.Selection refuse it.
+func storedSelection(sharesEachPlain int64, text string) (outputshare.Selection, error) {
+	var plain, secret []string
+
+	if text != "" {
+		for part := range strings.SplitSeq(text, ",") {
+			if part == "" {
+				return outputshare.Selection{}, fmt.Errorf("%w: a stored output", outputshare.ErrInvalid)
+			}
+
+			name, err := hex.DecodeString(part[1:])
+			if err != nil {
+				return outputshare.Selection{}, fmt.Errorf("%w: a stored output name", outputshare.ErrInvalid)
+			}
+
+			switch part[0] {
+			case 'p':
+				plain = append(plain, string(name))
+			case 's':
+				secret = append(secret, string(name))
+			default:
+				return outputshare.Selection{}, fmt.Errorf("%w: a stored output mark", outputshare.ErrInvalid)
+			}
+		}
+	}
+
+	switch {
+	case sharesEachPlain == 0:
+		return outputshare.OnlyNamed(plain, secret)
+	case sharesEachPlain == 1 && len(plain) == 0:
+		return outputshare.EachPlain(secret)
+	default:
+		return outputshare.Selection{}, fmt.Errorf("%w: the stored selection", outputshare.ErrInvalid)
+	}
 }
 
 func (row Row) producer(ns namespace.Name) (identity.Object, error) {

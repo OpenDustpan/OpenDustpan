@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -83,5 +84,34 @@ func TestLostClaimNamesTheRestore(t *testing.T) {
 				t.Fatalf("LostClaim() names the restore = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestAfterRestoreOfAWriteBack proves that a write-back whose commit began ends
+// failed with the branch in its reason, in each state, and that the reason
+// passes as the reason of an audit entry.
+func TestAfterRestoreOfAWriteBack(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range []job.State{job.StateRunning, job.StateCanceling} {
+		var j job.Job
+
+		j.State, j.Spec.Executor, j.Spec.Operation = state, job.ExecutorWriteBack, job.OperationApply
+
+		if _, reason := j.AfterRestore(); reason != job.ReasonRestored {
+			t.Errorf("%s with no commit: reason %q, want %q", state, reason, job.ReasonRestored)
+		}
+
+		j.Intent = &job.DeliveryIntent{Branch: "opendustpan/net", Changes: "abc"}
+
+		got, reason := j.AfterRestore()
+		if got != job.StateFailed || !strings.Contains(reason, `"opendustpan/net"`) ||
+			!strings.Contains(reason, "the result is not known") {
+			t.Errorf("%s after the commit began: %s %q, want failed with the branch", state, got, reason)
+		}
+
+		if err := audit.ValidateReason(reason); err != nil {
+			t.Errorf("reason: %v", err)
+		}
 	}
 }

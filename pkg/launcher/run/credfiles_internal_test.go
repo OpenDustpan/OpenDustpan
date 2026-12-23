@@ -413,7 +413,7 @@ func cfCheckStayInRoot(t *testing.T, setup func(t *testing.T, sDir, outside stri
 // TestCredentialFilesModeAndOwner checks the mode and the owner of each
 // credential file. The first row runs a fake child with the credential of the
 // step user, and the child records that credential. The other rows give
-// checkProfileFile a file that the launcher user made.
+// checkOwnedFile a file that the launcher user made.
 func TestCredentialFilesModeAndOwner(t *testing.T) {
 	t.Parallel()
 
@@ -458,8 +458,8 @@ func cfWrongUserRefused(t *testing.T) {
 	want := cfIdentity(t).owner()
 	want.UID++
 
-	if err := checkProfileFile(sDir, "key.json", want); !errors.Is(err, ErrStepOwner) {
-		t.Fatalf("checkProfileFile = %v, want ErrStepOwner", err)
+	if err := checkOwnedFile(filepath.Join(sDir, profileDir), "key.json", want); !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("checkOwnedFile = %v, want ErrStepOwner", err)
 	}
 }
 
@@ -477,8 +477,8 @@ func cfWrongGroupRefused(t *testing.T) {
 	want := cfIdentity(t).owner()
 	want.GID++
 
-	if err := checkProfileFile(sDir, "key.json", want); !errors.Is(err, ErrStepOwner) {
-		t.Fatalf("checkProfileFile = %v, want ErrStepOwner", err)
+	if err := checkOwnedFile(filepath.Join(sDir, profileDir), "key.json", want); !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("checkOwnedFile = %v, want ErrStepOwner", err)
 	}
 }
 
@@ -500,12 +500,12 @@ func cfLinkRefused(t *testing.T) {
 
 	own := cfIdentity(t).owner()
 
-	if err := checkProfileFile(sDir, "real.json", own); err != nil {
-		t.Fatalf("checkProfileFile of the real file = %v, want nil", err)
+	if err := checkOwnedFile(filepath.Join(sDir, profileDir), "real.json", own); err != nil {
+		t.Fatalf("checkOwnedFile of the real file = %v, want nil", err)
 	}
 
-	if err := checkProfileFile(sDir, "link.json", own); !errors.Is(err, ErrStepOwner) {
-		t.Fatalf("checkProfileFile of the link = %v, want ErrStepOwner", err)
+	if err := checkOwnedFile(filepath.Join(sDir, profileDir), "link.json", own); !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("checkOwnedFile of the link = %v, want ErrStepOwner", err)
 	}
 }
 
@@ -526,8 +526,9 @@ func cfDirectoryRefused(t *testing.T) {
 		t.Fatalf("chmod: %v", err)
 	}
 
-	if err := checkProfileFile(sDir, "dir.json", cfIdentity(t).owner()); !errors.Is(err, ErrStepOwner) {
-		t.Fatalf("checkProfileFile = %v, want ErrStepOwner", err)
+	err := checkOwnedFile(filepath.Join(sDir, profileDir), "dir.json", cfIdentity(t).owner())
+	if !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("checkOwnedFile = %v, want ErrStepOwner", err)
 	}
 }
 
@@ -544,12 +545,13 @@ func cfFIFORefused(t *testing.T) {
 	}
 
 	// A check that blocks on the FIFO ends with the test binary timeout.
-	if err := checkProfileFile(sDir, "fifo.json", cfIdentity(t).owner()); !errors.Is(err, ErrStepOwner) {
-		t.Fatalf("checkProfileFile = %v, want ErrStepOwner", err)
+	err := checkOwnedFile(filepath.Join(sDir, profileDir), "fifo.json", cfIdentity(t).owner())
+	if !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("checkOwnedFile = %v, want ErrStepOwner", err)
 	}
 }
 
-// cfLauncherFileRefused checks that checkProfileFile refuses a file that the
+// cfLauncherFileRefused checks that checkOwnedFile refuses a file that the
 // launcher user owns when it wants the step user.
 func cfLauncherFileRefused(t *testing.T) {
 	t.Parallel()
@@ -567,12 +569,12 @@ func cfLauncherFileRefused(t *testing.T) {
 
 	// The file has the launcher user as owner, not the step user.
 	stepOwner := launcher.Owner{UID: stepUID, GID: stepGID}
-	if err := checkProfileFile(sDir, "key.json", stepOwner); !errors.Is(err, ErrStepOwner) {
-		t.Fatalf("checkProfileFile = %v, want ErrStepOwner", err)
+	if err := checkOwnedFile(filepath.Join(sDir, profileDir), "key.json", stepOwner); !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("checkOwnedFile = %v, want ErrStepOwner", err)
 	}
 }
 
-// cfWideFileRefused checks that checkProfileFile refuses a file of mode 0644.
+// cfWideFileRefused checks that checkOwnedFile refuses a file of mode 0644.
 func cfWideFileRefused(t *testing.T) {
 	t.Parallel()
 
@@ -592,8 +594,9 @@ func cfWideFileRefused(t *testing.T) {
 		t.Fatalf("chmod: %v", err)
 	}
 
-	if err := checkProfileFile(sDir, "wide.json", cfIdentity(t).owner()); !errors.Is(err, ErrStepOwner) {
-		t.Fatalf("checkProfileFile = %v, want ErrStepOwner", err)
+	err := checkOwnedFile(filepath.Join(sDir, profileDir), "wide.json", cfIdentity(t).owner())
+	if !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("checkOwnedFile = %v, want ErrStepOwner", err)
 	}
 }
 
@@ -604,9 +607,9 @@ func cfMissingRefused(t *testing.T) {
 
 	sDir := cfProfileWith(t)
 
-	err := checkProfileFile(sDir, "missing.json", cfIdentity(t).owner())
+	err := checkOwnedFile(filepath.Join(sDir, profileDir), "missing.json", cfIdentity(t).owner())
 	if !errors.Is(err, ErrStepOwner) || !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("checkProfileFile = %v, want ErrStepOwner that wraps a missing file", err)
+		t.Fatalf("checkOwnedFile = %v, want ErrStepOwner that wraps a missing file", err)
 	}
 }
 

@@ -86,12 +86,19 @@ func (j *Job) EndsAtRestore() bool {
 
 // AfterRestore returns the state and the reason of a job that EndsAtRestore
 // reports. A job with a step that changes resources and began ends failed,
-// because nobody knows how far the change came. Any other running job ends
+// because nobody knows how far the change came. The same is true for a
+// write-back whose commit began. Any other running job ends
 // failed, because its phase did not finish. The rest ends canceled.
 func (j *Job) AfterRestore() (State, string) {
 	if step, began := j.ChangeBegan(); began {
 		return StateFailed, fmt.Sprintf("a restore ended this job during or after step %q, which can change "+
 			"resources: the result is not known, so examine the resources of the unit before you start a new job", step)
+	}
+
+	// The intent is stored before the commit, so the commit can exist.
+	if j.Intent != nil {
+		return StateFailed, fmt.Sprintf("a restore ended this job during or after its commit on the branch %q: "+
+			"the result is not known, so examine the branch before you start a new job", j.Intent.Branch)
 	}
 
 	if j.State == StateRunning {

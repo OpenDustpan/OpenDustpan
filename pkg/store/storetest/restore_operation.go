@@ -371,6 +371,12 @@ func testRestoreOpCheckFence(t *testing.T, newStore RestoreFactory) {
 	if err := ops.CheckRestoreFence(ctx, live, id); !errors.Is(err, backup.ErrRestoreNotRunning) {
 		t.Fatalf("check of a finished restore: error = %v, want ErrRestoreNotRunning", err)
 	}
+
+	// The fence comes before the row: a replaced holder of a finished restore
+	// has a lost claim, not an ended restore.
+	if err := ops.CheckRestoreFence(ctx, fence, id); !errors.Is(err, durable.ErrClaimLost) {
+		t.Fatalf("check of a finished restore by the replaced holder: error = %v, want ErrClaimLost", err)
+	}
 }
 
 func testRestoreOpEventsPastLimit(t *testing.T, newStore RestoreFactory) {
@@ -523,6 +529,10 @@ func testRestoreOpFenceRefused(t *testing.T, newStore RestoreFactory) {
 			held := mustClaimRestoreOp(t, durableOps, "instance-a")
 			fence := tc.fence(t, durableOps, held)
 
+			if err := ops.RecordRestoreReport(t.Context(), fence, id, devReport(1)); !errors.Is(err, tc.want) {
+				t.Fatalf("record the report with %s: error = %v, want %v", tc.name, err, tc.want)
+			}
+
 			if err := ops.MarkRestoreApplying(t.Context(), fence, id, "bkp-pre", nil); !errors.Is(err, tc.want) {
 				t.Fatalf("mark applying with %s: error = %v, want %v", tc.name, err, tc.want)
 			}
@@ -535,7 +545,8 @@ func testRestoreOpFenceRefused(t *testing.T, newStore RestoreFactory) {
 				t.Fatalf("finish with %s: error = %v, want %v", tc.name, err, tc.want)
 			}
 
-			if row := mustGetRestore(t, s, id); row.State != backup.RestoreChecking || row.PreBackupID != "" {
+			if row := mustGetRestore(t, s, id); row.State != backup.RestoreChecking || row.PreBackupID != "" ||
+				row.DevReport != nil {
 				t.Fatalf("restore after refused writes = %+v, want it checking and unchanged", row)
 			}
 

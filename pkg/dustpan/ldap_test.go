@@ -98,6 +98,9 @@ func ldapSetupCases() []ldapSetupCase {
 		{name: "reserved dev ID", publicURL: public, change: func(p *dustpan.LDAPProvider) {
 			p.ID = session.DevProviderID
 		}, want: "provider ID", withOIDC: false},
+		{name: "reserved ID of the housekeeping", publicURL: public, change: func(p *dustpan.LDAPProvider) {
+			p.ID = "housekeeping"
+		}, want: "provider ID", withOIDC: false},
 		{name: "upper-case ID", publicURL: public, change: func(p *dustpan.LDAPProvider) {
 			p.ID = "Corp"
 		}, want: "provider ID", withOIDC: false},
