@@ -410,7 +410,7 @@ func (s *RestoreService) writeFailedEnd(
 	end.Audit = nil
 
 	if swapped {
-		end.DevReport = auditLostReport(sc.Operation)
+		end.DevReport = auditLostReport(sc.Operation, end.DevReport)
 	}
 
 	if _, err := s.live.FinishRestore(ctx, fence, end); err != nil {
@@ -476,11 +476,14 @@ func (s *RestoreService) failureEntries(
 	return []audit.Entry{last}, nil
 }
 
-// auditLostReport returns the report of the stage step of op with the warning
-// audit-append-failed.
-func auditLostReport(op durable.Operation) *DevStripReport {
+// auditLostReport returns the report of the end with the warning
+// audit-append-failed, so that the end keeps its error code. Without a report of
+// the end, it uses the report of the stage step of op.
+func auditLostReport(op durable.Operation, ended *DevStripReport) *DevStripReport {
 	report := emptyDevReport()
-	if st, _, err := stageResultOf(op); err == nil {
+	if ended != nil {
+		report = *ended
+	} else if st, _, err := stageResultOf(op); err == nil {
 		report = st.Report
 	}
 

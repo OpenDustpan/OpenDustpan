@@ -3774,6 +3774,7 @@
           "request.precondition-required",
           "restore.already-running",
           "restore.blobs-missing",
+          "restore.data-live",
           "restore.data-not-checked",
           "restore.ended",
           "restore.live-blobs-damaged",

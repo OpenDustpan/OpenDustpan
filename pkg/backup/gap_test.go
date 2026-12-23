@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // errGap is the error of a database that cannot be reached, as a store
@@ -427,7 +428,7 @@ func restoreWithSlowEnd(t *testing.T, slow int) {
 	lost := slow >= durable.DefaultMaxAttempts
 
 	setup := newRestoreServiceSetupOn(t, newLeaseClock(), func(cfg *backup.RestoreConfig) {
-		cfg.AfterApply = func(context.Context) error { return backup.ErrCorrupt }
+		cfg.AfterApply = func(context.Context) error { return principal.ErrNoWorkingBreakGlass }
 	})
 	id := backup.MintRestoreID()
 
@@ -454,7 +455,11 @@ func restoreWithSlowEnd(t *testing.T, slow int) {
 		t.Fatalf("restore = %q (%s), %v, want failed", row.State, row.Error, err)
 	}
 
-	warned := row.DevReport != nil && slices.Contains(row.DevReport.Warnings, backup.WarnAuditAppendFailed)
+	if row.DevReport == nil || row.DevReport.ErrorCode != backup.CodeNoWorkingBreakGlass {
+		t.Fatalf("report = %+v, want the error code of the cause", row.DevReport)
+	}
+
+	warned := slices.Contains(row.DevReport.Warnings, backup.WarnAuditAppendFailed)
 	if written := len(setup.live.dev.appends); warned != lost || (written == 0) != lost {
 		t.Fatalf("warning of lost entries = %t and written entries = %d, want lost: %t", warned, written, lost)
 	}
