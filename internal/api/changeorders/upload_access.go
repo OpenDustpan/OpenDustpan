@@ -147,7 +147,8 @@ func (a UploadAccess) checkUploader(
 		return a.refuse(ctx, "upload.principal", err, principal.ErrNotFound, uploadForbidden())
 	}
 	actor := changeorder.Actor{PrincipalID: rec.ID, Subject: rec.Subject, Kind: identity.Kind(rec.Kind), Agent: ""}
-	if !eligibleRecord(rec, name) || !actor.Kind.Known() || rec.Subject != p.Subject ||
+	if !eligibleRecord(rec, name) || !actor.Kind.Known() || actor.Kind == identity.KindWorkload ||
+		rec.Subject != p.Subject ||
 		(p.Kind != "" && p.Kind != actor.Kind) ||
 		actor.CheckAgent(changeorder.MethodCreate) != nil {
 		return uploadForbidden()
@@ -157,10 +158,13 @@ func (a UploadAccess) checkUploader(
 	return allowed
 }
 
+// ineligible refuses a caller by its claims. A workload is refused by its
+// credential and by its kind. Defense in depth: the check of the stored record
+// refuses the kind too, for a caller with no kind in its claims.
 func ineligible(p identity.Principal) bool {
 	return !uploadSubject(p) || p.JobID != "" ||
 		(p.Credential != "" && p.Credential != identity.CredentialAccessToken) ||
-		p.Kind == identity.KindAgent || (p.Kind != "" && !p.Kind.Known())
+		p.Kind == identity.KindAgent || p.Kind == identity.KindWorkload || (p.Kind != "" && !p.Kind.Known())
 }
 
 // Match the subject form for a local person. ValidateSubject reserves

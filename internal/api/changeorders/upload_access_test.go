@@ -260,7 +260,6 @@ func TestUploadAccess(t *testing.T) {
 		{principal.DevAdminSubject, principal.KindPerson, ""},
 		{"service", principal.KindService, ""},
 		{"owned", principal.KindService, "acme"},
-		{"workload", principal.KindWorkload, ""},
 	} {
 		t.Run(tc.subject, func(t *testing.T) {
 			t.Parallel()
@@ -528,11 +527,15 @@ func uploadCases() []uploadCase {
 		{"stale kind", "TP", forbidden, func(s *accessSpy) { s.person.Kind = principal.KindService }},
 		{"owned person", "TP", forbidden, func(s *accessSpy) { s.person.Namespace = "acme" }},
 		{
-			"owned workload",
-			"TP",
+			"workload",
+			"T",
 			forbidden,
-			func(s *accessSpy) { s.setActor("workload", principal.KindWorkload, "acme") },
+			func(s *accessSpy) { s.setActor("workload", principal.KindWorkload, "") },
 		},
+		{"stored workload", "TP", forbidden, func(s *accessSpy) {
+			s.setActor("workload", principal.KindWorkload, "")
+			s.caller.Kind = ""
+		}},
 		{"actor owner", "TP", forbidden, func(s *accessSpy) { s.setActor("owned", principal.KindService, "other") }},
 		{
 			"reserved agent",

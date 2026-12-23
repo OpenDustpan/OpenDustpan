@@ -99,7 +99,8 @@ tool-neutral bearer principal with a current actor record. Require
 `namespace:read` on the namespace and `changeorder:read`,
 `changeorder:author` and `unit:run-plan` on that unit. Deny agents. Apply the same actor
 restrictions as for change-order creation. Reject job, runner and launcher
-credentials. The authenticated uploader is the author. No actor override,
+credentials. Reject a workload also: no credential of a workload can reach this
+route today. A separate decision can open it later. The authenticated uploader is the author. No actor override,
 query, wildcard namespace, paging or conditional write.
 
 Send one `Idempotency-Key` (1 to 255 printable ASCII characters) and
