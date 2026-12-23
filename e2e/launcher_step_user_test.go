@@ -31,7 +31,7 @@ const executableMode os.FileMode = 0o755
 
 // stepUserShim prints the user, the groups and the effective capabilities of
 // the step process on one line each.
-const stepUserShim = "#!/bin/sh\nid -u\nid -G\ngrep '^CapEff:' /proc/self/status\n"
+const stepUserShim = "#!/bin/sh\nid -u\nid -G\ngrep '^CapEff:' /proc/self/status\n" + writePlan
 
 // TestLauncherStepUser drives the real launcher binary as user 0 with exactly
 // the capabilities CAP_SETUID and CAP_SETGID and the step user 3000:3000. It
@@ -420,7 +420,7 @@ func backgroundProcessEnds(t *testing.T, env *e2e.Env, how background) {
 		return "#!/bin/sh\n" +
 			"if [ \"$1\" = init ]; then\n" + start + "fi\n" +
 			"if [ \"$1\" = plan ]; then kill -0 \"$(cat " + out + "/pid)\" 2>/dev/null && echo alive > " + out + "/alive; fi\n" +
-			"exit 0\n"
+			writePlan + "exit 0\n"
 	})
 	if code != int(launcher.ExitOK) {
 		t.Fatalf("the launcher ended with %d, want 0:\n%s", code, stderr)

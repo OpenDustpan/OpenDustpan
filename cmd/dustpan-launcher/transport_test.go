@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,5 +149,127 @@ func transportHandler(w http.ResponseWriter, r *http.Request) {
 
 		w.Header().Set("Retry-After", "7")
 		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+}
+
+// streamHandler answers the paths of TestTransportStreams.
+func streamHandler(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/upload":
+		body, err := io.ReadAll(r.Body)
+		if err != nil || r.ContentLength != int64(len(body)) {
+			w.WriteHeader(http.StatusBadRequest)
+
+			return
+		}
+
+		w.Header().Set("Retry-After", strconv.Itoa(len(body)))
+		w.WriteHeader(http.StatusNoContent)
+	case "/refused":
+		w.WriteHeader(http.StatusConflict)
+
+		if _, err := w.Write([]byte("refused")); err != nil {
+			return
+		}
+	case "/short":
+		// The answer ends before its length: the connection closes.
+		w.Header().Set("Content-Length", "10")
+
+		if _, err := w.Write([]byte("plan")); err != nil {
+			return
+		}
+	case "/redirect":
+		http.Redirect(w, r, "https://elsewhere.example.com/", http.StatusFound)
+	default:
+		if _, err := w.Write([]byte("plan")); err != nil {
+			return
+		}
+	}
+}
+
+// streamTransport returns a transport to a server with streamHandler.
+func streamTransport(t *testing.T) *httpTransport {
+	t.Helper()
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(streamHandler))
+	t.Cleanup(srv.Close)
+
+	tr, err := newTransport(srv.URL, tlspolicy.Policy{})
+	if err != nil {
+		t.Fatalf("newTransport: %v", err)
+	}
+
+	tr.stream.Transport = srv.Client().Transport
+
+	return tr
+}
+
+// TestTransportUploads checks that an upload has its exact length.
+func TestTransportUploads(t *testing.T) {
+	t.Parallel()
+
+	tr := streamTransport(t)
+
+	for _, content := range []string{"", "a plan"} {
+		resp, serr := tr.Stream(t.Context(), &session.StreamRequest{
+			Request: session.Request{Method: http.MethodPut, Path: "/upload", Body: nil, Header: nil},
+			Body:    strings.NewReader(content), Size: int64(len(content)), Sink: nil, SinkMax: 0,
+		})
+		if serr != nil || resp.Status != http.StatusNoContent ||
+			resp.RetryAfter != time.Duration(len(content))*time.Second {
+			t.Errorf("upload of %q = %+v, %v, want 204 and the length", content, resp, serr)
+		}
+	}
+}
+
+// TestTransportDownloads checks that a download writes at most its limit and
+// fails for a longer or a shorter answer, and that a refusal writes nothing.
+func TestTransportDownloads(t *testing.T) {
+	t.Parallel()
+
+	tr := streamTransport(t)
+
+	cases := []struct {
+		path  string
+		limit int64
+		ok    bool
+		sink  string
+	}{
+		{"/plan", 4, true, "plan"},
+		{"/plan", 9, true, "plan"},
+		{"/plan", 3, false, "pla"},
+		{"/short", 10, false, "plan"},
+		{"/redirect", 4, false, ""},
+		{"//elsewhere.example.com/x", 4, false, ""},
+	}
+
+	for _, tc := range cases {
+		var sink bytes.Buffer
+
+		resp, serr := tr.Stream(t.Context(), &session.StreamRequest{
+			Request: session.Request{Method: http.MethodGet, Path: tc.path, Body: nil, Header: nil},
+			Body:    nil, Size: 0, Sink: &sink, SinkMax: tc.limit,
+		})
+		if (serr == nil) != tc.ok || sink.String() != tc.sink {
+			t.Errorf(
+				"download of %s = %+v, %v, sink %q; want ok %t, %q",
+				tc.path,
+				resp,
+				serr,
+				sink.String(),
+				tc.ok,
+				tc.sink,
+			)
+		}
+	}
+
+	var sink bytes.Buffer
+
+	resp, err := tr.Stream(t.Context(), &session.StreamRequest{
+		Request: session.Request{Method: http.MethodGet, Path: "/refused", Body: nil, Header: nil},
+		Body:    nil, Size: 0, Sink: &sink, SinkMax: 100,
+	})
+	if err != nil || resp.Status != http.StatusConflict || string(resp.Body) != "refused" || sink.Len() != 0 {
+		t.Fatalf("refused download = %+v, %v, sink %q; want the body in the answer", resp, err, sink.String())
 	}
 }
