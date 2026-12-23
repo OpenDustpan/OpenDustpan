@@ -135,11 +135,15 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 	}
 
 	res, err := s.started(ctx, ref, "", &out)
-	res.BreakGlass = err == nil && state.Owner.BreakGlass
+	if err != nil {
+		return none, err
+	}
+
+	res.BreakGlass = state.Owner.BreakGlass
 
 	s.logBreakGlass(ctx, &res, start.Reason)
 
-	return res, err
+	return res, nil
 }
 
 // passkeyState returns the state of the person id of a passkey, and the error
