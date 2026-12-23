@@ -345,8 +345,12 @@ A restore needs the key-encryption key that encrypted every key in the backup, a
 
 Each kind of restore makes the state version of each stack and workspace again
 from the restored data. An apply of a saved plan stops when the plan read
-another state version than the restored one. An apply claim that read the state
-before the restore is not accepted. Make a new plan after a restore.
+another state version than the restored one. An apply claim on another state
+version than the restored one is not accepted.
+
+A plan that read exactly the restored version still passes. Such a plan can
+describe resources that exist already, because an apply after the backup made
+them. So make a new plan after a restore.
 
 Some development builds before the first release did not do this on PostgreSQL
 in a restore that kept the access tables. They also did not apply the
@@ -355,14 +359,38 @@ and they did not keep the state of the audit chain. A start of a newer server
 does not add the missing data. If you ran such a restore:
 
 1. Retire each runner and revoke each join token again that you ended in
-   maintenance mode during that restore.
+   maintenance mode during that restore. See
+   [Find the entries that a restore replaced](#find-the-entries-that-a-restore-replaced).
 2. Upgrade the server.
-3. Discard each plan from before the next step.
+3. Enter maintenance mode. A write between the backup and the restore of the
+   next step is lost, and maintenance mode refuses such a write.
 4. Make a new backup and restore it. The restore makes the missing data again,
-   and you keep the writes since the first restore.
-5. Run `opendustpan audit-chain status --server https://dustpan.example`. If
+   and you keep the writes from before this backup.
+5. Leave maintenance mode.
+6. Make a new plan for each plan from before this restore.
+7. Run `opendustpan audit-chain status --server https://dustpan.example`. If
    the state is not the one that you set, set it again. See
    [Turn the chain on or off](audit-log.md#turn-the-chain-on-or-off).
+
+### Find the entries that a restore replaced
+
+Each kind of restore replaces the audit log with the log of the backup. The
+entries between the backup and the restore are in two other places:
+
+- An audit sink holds each entry that the server sent to it. See
+  [Send a copy to a sink](audit-log.md#send-a-copy-to-a-sink).
+- The backup that the server made before the swap holds the entries up to that
+  backup. The field `preBackupID` of `GET /api/dustpan/v1/restores/{id}` names
+  it. An entry that came after this backup and before the swap is only in the
+  sink.
+
+The table files of the backup are plain JSON Lines. In the backup target, this
+command shows the entries of retired runners and of revoked join tokens. The
+field `changes` of each entry holds the ID of the runner or of the join token:
+
+```sh
+zcat backups/<preBackupID>/*/sql/audit_entries.jsonl.gz | grep -E 'runner-retired|join-token-revoked'
+```
 
 ### Console sessions after a restore
 
