@@ -8,9 +8,13 @@ Changes:
 - Changes ADR 209 decision 4: for the objects that it manages, the OpenDustpan provider uses the token file of `login/opendustpan` before the credentials helper. For a profile it uses the credentials helper, as before.
 - Changes ADR 70 decision 1: the right to save or attach a profile with this block is an act-as edge to both principals.
 - Changes ADR 201 decision 7: no expression, export or other block can read the output of this block.
+- Changes ADR 203 decision 2: an open that must leave out this block still gives the other values.
 - Changes ADR 203 decision 4: a job open of this block needs a check of its own for the attachment authority.
 - Changes ADR 203 decision 5: a person needs the act-as right to bring in this block. This holds for a save, a rollback, a tag move, a draft and an import.
 - Changes ADR 206 decision 3: the provider port gets a way to issue a stored token that is bound to the job.
+- Changes ADR 405 decision 1: the value `read` does not open this block for a plan of a branch that is not protected.
+- Extends ADR 134 decision 6: the variable `DUSTPAN_MANAGEMENT_TOKEN_FILE` of a step of the role `tool`.
+- Extends ADR 240 decision 3: the credential value `job-login-token`.
 
 ## Context
 
@@ -53,14 +57,31 @@ This is the proposed text. Nothing is built from it before the project owner dec
    lists in the server are an upper limit, whatever the grants are:
    - **The `read` token** gets read actions only. A read of a secret value is not on
      the list. So the code of a plan changes nothing.
-   - **The `write` token** gets the read actions and the actions that manage
-     namespaces, collections, unit settings, pools, notification destinations and roles.
-     Whether grants are on this list is open question 2.
-   An action that is not on the list is refused, also a new one. These are never on a
-   list: each action that makes a credential or an act-as right (access tokens, trust
-   rules, SCIM tokens, join tokens of runners, issuer keys), the start, the cancel and
-   the approval of a job, each write of state, and the open, the save and the attach of
-   a profile.
+   - **The `write` token** gets the read actions and the writes of the table below.
+     Open questions 2 and 3 can add to it.
+
+   | Object | On the list of `write` | Not on the list |
+   | --- | --- | --- |
+   | Namespace | create, update | delete, issuer, identity provider, IP allowlist |
+   | Collection | create, update | delete, access |
+   | Unit | settings that give no access | access, sharing, transfer, delete, attachments |
+   | Runner pool | create, update of the name and the size | join tokens, source filter, protected branches |
+   | Notification destination | create, update, delete | the value of its secret |
+   | Role, grant, group, principal | none | all writes. Open question 2 has the grants |
+   | Gate, approval rule, ownership rule | none | all writes. Open question 3 |
+
+   The lists name routes and fields too, not only actions, because one action can guard
+   a safe field and a dangerous field. An action, a route or a field that is not on the
+   list is refused, also a new one.
+   These are never on a list: each write that makes a credential or an act-as right
+   (access tokens, trust rules, SCIM tokens, join tokens of runners, issuer keys), the
+   start, the cancel and the approval of a job, each write of state, and the open, the
+   save and the attach of a profile.
+
+   Today the create of a namespace gives its creator the role `namespace-admin` on it.
+   A create with this token makes no such grant, also not for the `write` principal. At
+   first only the people with a grant on the installation can administer the new
+   namespace. One of them gives the first grant on it. The answer of the create says so.
 4. **The token.** The server issues a stored access token of the principal, of a kind of
    its own. Its credential value is `job-login-token` (ADR 240), so a gate and an approval
    rule can tell it from a person. It is not a JWT of the issuer of a namespace, so ADR
@@ -80,10 +101,12 @@ This is the proposed text. Nothing is built from it before the project owner dec
    reach of this person (ADR 70 decision 2). The server checks both rules again for the
    attachment authority at each open and at each renewal. The access review and the
    reach count this person as a principal that can act as both.
-7. **Code that is not trusted gets no token.** ADR 405 and ADR 409 apply: a plan of a
-   branch that is not protected does not open the block. The block cannot have the two
-   flags of ADR 413, so no review unit gets a token, and no apply that starts without an
-   approval of its plan. A change that needs a fresh authentication fails with
+7. **Code that is not trusted gets no token.** A plan of a branch that is not protected
+   does not open the block, as in ADR 409. This also holds when the namespace sets the
+   value `read` of ADR 405. The block cannot have the two flags of ADR 413, so no review
+   unit gets a token. The server issues the `write` token only when a person approved
+   the plan of this job. A job that needs no approval, for example a `refresh`, gets no
+   `write` token, and the open names the missing approval. A change that needs a fresh authentication fails with
    `mfa.fresh-step-required`, as ADR 270 decision 7 says.
 8. **The records.** The issue of the token writes an audit entry with the job, the
    phase, the profile, its revision, the attachment authority and the principal. Each
@@ -92,8 +115,8 @@ This is the proposed text. Nothing is built from it before the project owner dec
    that field (ADR 462 decision 7). A refused open, a renewal, and a request that the
    lists of decision 3 refuse also write an entry.
 9. **The provider block is empty.** The person writes `provider "opendustpan" {}`. The
-   launcher writes the token to a file on its memory-backed volume and gives the path in
-   a variable, not the token. The same file holds the origin of the installation: scheme,
+   launcher writes the token to a file on its memory-backed volume. It gives the path in
+   the variable `DUSTPAN_MANAGEMENT_TOKEN_FILE`, not the token. The same file holds the origin of the installation: scheme,
    host and port. The provider sends the token only to this origin, compares it exactly,
    and follows no redirect to another one. This check protects against a wrong module and
    not against hostile code, which can read the file. The provider uses the job token to
@@ -114,8 +137,8 @@ This example needs the parts that the context lists as missing.
 1. An administrator makes two service principals of the installation: `iac-plan` with a
    role that reads, and `iac-apply` with a role that writes. A service principal of a
    namespace cannot get grants outside it (ADR 67 decision 7), so it does not fit here.
-2. A person saves the profile `platform/opendustpan`. They need `profile:write` in the
-   namespace, and the right of decision 6 on both principals. The profile has only this
+2. A person saves the profile `platform/opendustpan`. They need `profile:write` and
+   `profile:open` in the namespace, and the right of decision 6 on both principals. The profile has only this
    block:
 
    ```yaml
@@ -129,7 +152,8 @@ This example needs the parts that the context lists as missing.
    ```
 
 3. The person attaches the profile to the unit `platform/access`. They need
-   `profile:attach` on the profile and `unit:manage` on the unit.
+   `profile:attach` and `profile:open` on the profile, `unit:manage` on the unit, and
+   the right of decision 6 on both principals.
 4. The module of the unit has the provider block of the example in ADR 462, and the
    resources that it manages:
 
@@ -156,20 +180,50 @@ The plan reads with `iac-plan`. After the approval, the apply writes with `iac-a
 - The code of a plan can read all that the `read` principal can read. Give this
   principal the smallest role that works.
 - The code of an approved apply has the rights of the `write` principal, within the list
-  of decision 3, until the phase ends. A change that it made stays after the job. The
-  approval of the apply is the control for this, as for a cloud role.
+  of decision 3, until the phase ends. A change that it made stays after the job. A person
+  approved the plan, but the code can do other changes than the plan shows.
 - A person who can push code to the unit can use both principals within these limits.
   When the profile is attached to a namespace or a collection, this is each person who
   can push code to a unit in it, or make one.
 - A resource that makes access tokens or trust rules does not work in a job.
 - The change that builds this adds the guide page with the example above.
 
+- Only service principals of the installation fit. So a namespace administrator cannot
+  set this up alone: an administrator of the installation makes the two principals.
+
 ## Open questions for the project owner
 
 1. May a job manage OpenDustpan through this block?
-2. May a job write grants? A grant that an apply makes stays after the job, so hostile
+   - **Yes (recommended).** The team uses the provider in a job and copies no token. The
+     risk: hostile code in an approved apply can change each object on the list of `write`
+     within the grants of its principal.
+   - **No.** A person runs the provider outside a job with their own access token, or a
+     pipeline outside OpenDustpan runs it with a trust rule. There is no new risk in a job.
+     The team loses the runs, the approvals and the history of OpenDustpan for this code.
+     The likely result is a long-lived token that somebody copies into a job.
+2. May a job write grants? A grant that an apply makes stays after the job. So hostile
    code in an approved apply can give a lasting right to another person.
-   - **No (recommended for the first release).** The list of the `write` token has no
-     access change. A person makes grants outside a job.
-   - **Yes, inside the reach of the `write` principal.** Teams can keep their grants as
-     code (ADR 270). The access review shows each grant that a job made.
+   - **A. No grants (recommended for the first release).** A user of the provider can
+     manage namespaces, collections, pools and destinations in a job. They lose teams and access as
+     code in a job, which is a main use of such a provider. They run that part with
+     their own access token outside a job.
+   - **B. Grants with four limits.** The person who attached the block must hold each
+     right that the grant gives. The grant never goes to one of the two principals of the
+     block, or to a group that holds one. It never gives a right that makes credentials
+     or grants. The plan and the approval show each grant, and the server refuses a
+     grant that the approved plan does not show. A user can manage most access as
+     code. They lose grants of administrators, and grants that are wider than the rights of the
+     person who attached the block. The last limit needs a new part that reads the grants from the plan.
+   - **C. All grants inside the reach of the `write` principal.** A user loses nothing.
+     Hostile code can give each right of this principal to anybody, for good.
+   The recommendation is A now, and B as its own decision when the provider manages grants.
+3. May a job change approval rules and ownership rules? They are the first objects of the
+   provider, together with the collection (ADR 270 decision 5). They also decide who
+   approves the next apply, also the apply of this unit.
+   - **No (recommended for the first release).** The provider manages these rules only
+     outside a job. A user loses a part of the first objects in a job.
+   - **Yes, but not for the unit of the job.** The server refuses a rule that covers the
+     unit of the job or its collection or namespace. Hostile code can still weaken the
+     approvals of other units.
+   - **Yes, all.** Hostile code in one approved apply can remove the approval of each
+     later apply.
