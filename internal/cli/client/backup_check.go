@@ -119,7 +119,7 @@ func BackupCheck(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		return err
 	}
 
-	token, err := backupTokenFor("run opendustpan backup check again")
+	token, err := backupTokenFor(ctx, "run opendustpan backup check again")
 	if err != nil {
 		return err
 	}
