@@ -12,6 +12,19 @@ import (
 // name, for example ---database=<url>. The error does not show the argument.
 const ErrFlagSyntax = ReasonError("an argument starts with - and has no valid flag name: write --<flag>=<value>")
 
+// The refusals of a flag name. A name can hold a secret, for example when a
+// person writes : in the place of =, so no text shows what the person wrote. It
+// names a declared flag only.
+const (
+	// ErrFlagUnknown reports a flag that the command does not have.
+	ErrFlagUnknown = ReasonError(
+		"the command line has a flag that the command does not have: write --<flag>=<value>, " +
+			"and run the command with -h for its flags",
+	)
+	// ErrFlagValue reports a flag with no value.
+	ErrFlagValue = ReasonError("the flag needs a value")
+)
+
 // Parse parses args with fs, and no text that it writes or returns holds the
 // value of a flag.
 //
@@ -68,17 +81,41 @@ func Parse(fs *flag.FlagSet, args []string) error {
 		return refused
 	}
 
-	// The flag package leaves an argument with a bad form in Args, and shows it
-	// whole. Every other error shows the name of the flag only.
+	// The flag package leaves an argument with a bad form in Args.
 	if err != nil && !errors.Is(err, flag.ErrHelp) && fs.NArg() > 0 && badFlagForm(fs.Arg(0)) {
 		return ErrFlagSyntax
 	}
 
-	if err != nil {
+	if errors.Is(err, flag.ErrHelp) {
 		return fmt.Errorf("read the command line: %w", err)
 	}
 
+	if err != nil {
+		return flagNameError(fs, args)
+	}
+
 	return nil
+}
+
+// flagNameError answers the refusal of the argument where the flag package
+// stopped. It does not use the error of the flag package, which shows the name:
+// all the text before the first =.
+func flagNameError(fs *flag.FlagSet, args []string) error {
+	stopped := len(args) - fs.NArg() - 1
+	if stopped < 0 {
+		return ErrFlagUnknown
+	}
+
+	name, _, _ := strings.Cut(strings.TrimLeft(args[stopped], "-"), "=")
+	if fs.Lookup(name) != nil {
+		return fmt.Errorf("--%s: %w", name, ErrFlagValue)
+	}
+
+	var names []string
+
+	fs.VisitAll(func(f *flag.Flag) { names = append(names, f.Name) })
+
+	return fmt.Errorf("%w%s", ErrFlagUnknown, DidYouMean(name, "--", names))
 }
 
 // guardedValue is a flag.Value that never returns the error of its value.

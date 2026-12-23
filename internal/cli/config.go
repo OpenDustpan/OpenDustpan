@@ -218,7 +218,9 @@ func decodeMapping(root *yaml.Node) (ConfigFile, error) {
 
 		setting := ByFile(key)
 		if setting == nil {
-			return nil, fmt.Errorf("%w: %s at line %d", ErrConfigUnknown, errorKey(key), keyNode.Line)
+			// The key can be a secret in the wrong place, so the error names the
+			// line and a declared key only.
+			return nil, fmt.Errorf("%w: line %d%s", ErrConfigUnknown, keyNode.Line, DidYouMean(key, "", fileKeys()))
 		}
 
 		value, err := decodeValue(setting, valueNode)
@@ -237,6 +239,19 @@ func decodeMapping(root *yaml.Node) (ConfigFile, error) {
 	}
 
 	return out, nil
+}
+
+// fileKeys answers the declared keys of the configuration file.
+func fileKeys() []string {
+	var keys []string
+
+	for _, s := range Settings {
+		if s.File != "" {
+			keys = append(keys, s.File)
+		}
+	}
+
+	return keys
 }
 
 // RefuseFlagPassword answers an error for the first setting whose flag holds

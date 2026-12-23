@@ -123,8 +123,8 @@ func TestParseHidesARefusedValue(t *testing.T) {
 		"first of two":     {[]string{"--int=" + usageCanary, "--bool=" + usageCanary}, "invalid --int"},
 		"three dashes":     {[]string{"---text=" + usageCanary}, "has no valid flag name"},
 		"no name":          {[]string{"--=" + usageCanary}, "has no valid flag name"},
-		"unknown flag":     {[]string{"--txt=" + usageCanary}, "flag provided but not defined: -txt"},
-		"refused, unknown": {[]string{"--int=" + usageCanary, "--txt"}, "not defined: -txt"},
+		"unknown flag":     {[]string{"--txt=" + usageCanary}, "did you mean --text"},
+		"refused, unknown": {[]string{"--int=" + usageCanary, "--txt"}, "did you mean --text"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

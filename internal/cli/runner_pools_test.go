@@ -294,7 +294,7 @@ func TestRunnerPoolsListRefusesBadFlags(t *testing.T) {
 		noServer  bool
 		errorText string
 	}{
-		"unknown flag":    {[]string{"--namespace", "acme", "--bogus"}, false, "bogus"},
+		"unknown flag":    {[]string{"--namespace", "acme", "--bogus"}, false, "has a flag that the command does not have"},
 		"no server":       {[]string{"--namespace", "acme"}, true, "--server"},
 		"output not json": {[]string{"--namespace", "acme", "--output", "yaml"}, false, "--output"},
 	} {

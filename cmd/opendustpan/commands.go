@@ -145,24 +145,18 @@ func unknownCommand(table cli.Table, args []string) error {
 		}
 	}
 
-	// The word can be a flag with a secret in its value, for example
-	// --database=<url> before serve, or a URL with no flag before it. So the
-	// error shows it only when it can be a mistyped command.
+	// The word can be a secret in the wrong place, for example a URL, so no
+	// text shows it. The hint names a command only.
 	if strings.HasPrefix(args[0], "-") {
 		return &commandError{text: "the command comes first, before each flag" + help}
 	}
 
-	if !commandWord(args[0]) {
-		return &commandError{text: "the first word is not a command" + help}
+	words := make([]string, 0, len(table))
+	for _, cand := range table {
+		if len(cand.Path) > 0 {
+			words = append(words, cand.Path[0])
+		}
 	}
 
-	return &commandError{text: fmt.Sprintf("unknown command %q", args[0]) + help}
-}
-
-// commandWord reports whether word has the form of a command: letters and
-// hyphens, at most 32 characters.
-func commandWord(word string) bool {
-	return len(word) <= 32 && !strings.ContainsFunc(word, func(r rune) bool {
-		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && r != '-'
-	})
+	return &commandError{text: "the first word is not a command" + cli.DidYouMean(args[0], "", words) + help}
 }

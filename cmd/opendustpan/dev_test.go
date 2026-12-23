@@ -616,7 +616,7 @@ func TestDevRefusesAForeignDirectory(t *testing.T) {
 
 	_, err := startDev(t, newDevTestProcess(false), t.TempDir(), "--data-dir", dir, "--listen", "127.0.0.1:0")
 
-	want := dir + ": the directory holds files but no key file of opendustpan dev: dev refuses it. Set a new --data-dir."
+	want := "the directory holds files but no key file of opendustpan dev: dev refuses it. Set a new --data-dir."
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
 	}
@@ -894,13 +894,21 @@ func TestDevRefusesBadFlags(t *testing.T) {
 			want: "invalid --listen, set by the flag: set host:port",
 		},
 		{name: "an argument", args: []string{"extra"}, want: "dev takes no argument"},
-		{name: "a flag of serve", args: []string{"--database", "sqlite:x.db"}, want: "flag provided but not defined"},
+		{
+			name: "a flag of serve",
+			args: []string{"--database", "sqlite:x.db"},
+			want: "has a flag that the command does not have",
+		},
 		{
 			name: "the key flag of serve",
 			args: []string{"--key-encryption-key-file", "k"},
-			want: "flag provided but not defined",
+			want: "has a flag that the command does not have",
 		},
-		{name: "the config flag of serve", args: []string{"--config", "c.yaml"}, want: "flag provided but not defined"},
+		{
+			name: "the config flag of serve",
+			args: []string{"--config", "c.yaml"},
+			want: "has a flag that the command does not have",
+		},
 	}
 
 	for _, tt := range tests {
