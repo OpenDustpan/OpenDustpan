@@ -183,6 +183,8 @@ const (
 // CredentialKind is the kind of the credential of a change or a call. A
 // token that a trust rule issued is CredentialTrustToken, so a gate can
 // tell CI with workload identity from an access token of a person.
+// CredentialServer is work that the server starts by itself: no client can
+// present it.
 type CredentialKind string
 
 // The credential kinds.
@@ -191,6 +193,7 @@ const (
 	CredentialAccessToken CredentialKind = "access-token"
 	CredentialJobToken    CredentialKind = "job-token"
 	CredentialTrustToken  CredentialKind = "trust-token"
+	CredentialServer      CredentialKind = "server"
 )
 
 // SourceKind is where a change comes from.

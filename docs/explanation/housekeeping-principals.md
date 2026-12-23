@@ -87,6 +87,13 @@ object: `POST /api/server/grants` with the body
 `{"subject":"principal:prn-housekeeping-token-sweep","role":"housekeeping-token-sweep"}`
 for a role on the installation.
 
+## Access limits
+
+A housekeeping principal acts with the credential `server`. An access limit stops
+a task only when its text names that credential. The guide [Limits and the work of
+the server](../guides/state-write-gates.md#limits-and-the-work-of-the-server) has
+an example.
+
 ## What the server refuses
 
 A housekeeping principal acts only in the process of the server:

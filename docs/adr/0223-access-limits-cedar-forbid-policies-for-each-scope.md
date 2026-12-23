@@ -8,6 +8,7 @@ Changed by:
 - ADR 240 changes decision 4: the principal kind takes person, service and
   workload.
 - ADR 313 extends: grant conditions.
+- ADR 467 changes decision 4: the credential kind also takes `server`.
 
 ## Context
 

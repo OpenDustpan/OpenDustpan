@@ -54,6 +54,10 @@ type Subject struct {
 	// BreakGlassAccount is true for a session of a break-glass account.
 	// Such a session is outside the access limits, and meets each gate.
 	BreakGlassAccount bool
+	// Housekeeping is true for a housekeeping principal of the server that acts
+	// in the process of the server. An access limit holds for it only when the
+	// text of the limit names the credential kind CredentialServer.
+	Housekeeping bool
 	// Job is the job of a job token, and nil for each other credential.
 	Job *JobClaim
 }

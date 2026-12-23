@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -101,6 +102,10 @@ func (s *ConfigService) checkNoLockout(
 		)
 	}
 
+	if serverErr := s.checkHousekeepingNames(ctx, l, names); serverErr != nil {
+		return nil, serverErr
+	}
+
 	if personErr := s.checkPersons(ctx, l, names); personErr != nil {
 		return nil, personErr
 	}
@@ -120,6 +125,37 @@ func (s *ConfigService) checkNoLockout(
 	}
 
 	return others, nil
+}
+
+// housekeepingIDPrefix starts the ID of each housekeeping principal of the
+// server.
+const housekeepingIDPrefix = "prn-housekeeping-"
+
+// checkHousekeepingNames refuses a limit that names a housekeeping principal of
+// the server and not the credential kind of the server: such a limit would never
+// hold for the principal that it names.
+func (s *ConfigService) checkHousekeepingNames(ctx context.Context, l AccessLimit, names limitNames) error {
+	housekeeping := slices.IndexFunc(names.principals, func(id string) bool {
+		return strings.HasPrefix(strings.ToLower(id), housekeepingIDPrefix)
+	})
+	if housekeeping < 0 {
+		return nil
+	}
+
+	named, err := s.engine.LimitNamesServer(ctx, l.Policy)
+	if err != nil {
+		return fmt.Errorf("read the credentials of %s: %w", l.PolicyID(), err)
+	}
+
+	if !named {
+		return fmt.Errorf(
+			"%w: the limit names the housekeeping principal %q, and a limit holds for the housekeeping of the server "+
+				`only when it names the credential "server": add context.principal.credential == "server" to when`,
+			ErrInvalid, names.principals[housekeeping],
+		)
+	}
+
+	return nil
 }
 
 // checkPersons refuses l when l alone refuses a manage action of the gates to
@@ -306,7 +342,7 @@ func probes(names limitNames) []Subject {
 func probe(id string, groups []string) Subject {
 	return Subject{
 		ID: "", PrincipalID: id, GroupIDs: groups, Kind: PrincipalPerson, Credential: CredentialSession,
-		AuthAt: time.Time{}, BreakGlassAccount: false, Job: nil,
+		AuthAt: time.Time{}, BreakGlassAccount: false, Housekeeping: false, Job: nil,
 	}
 }
 

@@ -98,6 +98,10 @@ func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessC
 		return err
 	}
 
+	if subject.Housekeeping {
+		limits = s.namingServer(ctx, limits)
+	}
+
 	if len(limits) == 0 {
 		return nil
 	}
@@ -138,6 +142,23 @@ func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessC
 	}
 
 	return s.refuseLimits(ctx, &lc)
+}
+
+// namingServer returns the limits that name the credential kind of the server.
+// Only they hold for the housekeeping of the server, so that a limit that
+// somebody wrote for people and tokens does not stop it by surprise. A limit
+// whose text the engine cannot read stays: the evaluation then fails closed.
+func (s *Service) namingServer(ctx context.Context, limits []AccessLimit) []AccessLimit {
+	out := make([]AccessLimit, 0, len(limits))
+
+	for i := range limits {
+		named, err := s.engine.LimitNamesServer(ctx, limits[i].Policy)
+		if err != nil || named {
+			out = append(out, limits[i])
+		}
+	}
+
+	return out
 }
 
 // refusePrincipal refuses a call on an object that a limit covers, for a

@@ -143,6 +143,11 @@ type Engine interface {
 	LimitGroups(ctx context.Context, text string) ([]string, error)
 	// LimitActions is LimitPrincipals for the actions that the text names.
 	LimitActions(ctx context.Context, text string) ([]string, error)
+	// LimitNamesServer reports whether the text of an access limit holds the
+	// string "server", the credential kind CredentialServer, as a value. A
+	// pattern of like and an ID do not count. It returns an error for a text
+	// that does not parse.
+	LimitNamesServer(ctx context.Context, text string) (bool, error)
 	// Evaluate evaluates set for each request, and returns one answer for
 	// each request in request order. An error of one policy, also a policy
 	// that does not compile, is a diagnostic of each answer, never an error

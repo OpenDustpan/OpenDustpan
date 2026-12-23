@@ -1209,6 +1209,14 @@ func engineCheckCases(fx *fixtures) []EngineCase {
 			Checks:   "LimitActions returns each action that the scope and the clauses of a limit name, sorted and once, and an error for a text that does not parse.",
 		},
 		{
+			Name:     "limit-names-server",
+			Method:   gate.Engine.LimitNamesServer,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "names-of-a-limit")},
+			Want:     nil,
+			Checks:   "LimitNamesServer reports whether a value of the text is the credential kind server, also inside a set, and never for an ID, a pattern or another value. It returns an error for a text that does not parse.",
+		},
+		{
 			Name:     "check-unusable-schema",
 			Method:   gate.Engine.Check,
 			Scopes:   []gate.Scope{fx.acme},

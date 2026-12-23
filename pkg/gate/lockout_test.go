@@ -38,6 +38,16 @@ func lockoutCases() []lockoutCase {
 	both := []string{"installation", "acme"}
 
 	return []lockoutCase{
+		{
+			"housekeeping principal without the server",
+			`forbid (principal == OpenDustpan::Principal::"prn-housekeeping-token-sweep", action, resource);`,
+			append([]string{"acme/shop"}, both...),
+		},
+		{
+			"housekeeping principal and the server",
+			`forbid (principal == OpenDustpan::Principal::"prn-housekeeping-token-sweep", action, resource) ` +
+				`when { context.principal.credential == "server" };`, nil,
+		},
 		{"everything", `forbid (principal, action, resource);`, both},
 		{"always true clause", `forbid (principal, action, resource) when { true };`, both},
 		{
@@ -274,7 +284,7 @@ func (callerManages) EachManager(
 func manager(id string, groups ...string) gate.Subject {
 	return gate.Subject{
 		ID: id, PrincipalID: id, GroupIDs: groups, Kind: gate.PrincipalPerson, Credential: gate.CredentialSession,
-		AuthAt: time.Time{}, BreakGlassAccount: false, Job: nil,
+		AuthAt: time.Time{}, BreakGlassAccount: false, Housekeeping: false, Job: nil,
 	}
 }
 

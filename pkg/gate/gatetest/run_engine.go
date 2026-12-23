@@ -783,6 +783,33 @@ func runLimitNames(read func(gate.Engine, context.Context, string) ([]string, er
 	}
 }
 
+func runLimitNamesServer(t *testing.T, e gate.Engine) {
+	t.Helper()
+
+	for condition, want := range map[string]bool{
+		`context.principal.credential == "server"`:                     true,
+		`!(context.principal.credential != "server")`:                  true,
+		`["session", "server"].contains(context.principal.credential)`: true,
+		`true`: false,
+		`context.principal.credential != "session"`:     false,
+		`context.principal.credential like "server"`:    false,
+		`context.principal.credential == "Server"`:      false,
+		`principal == OpenDustpan::Principal::"server"`: false,
+	} {
+		for _, clause := range []string{"when", "unless"} {
+			text := `forbid (principal, action, resource) ` + clause + ` { ` + condition + ` };`
+
+			if got, err := e.LimitNamesServer(t.Context(), text); err != nil || got != want {
+				t.Errorf("LimitNamesServer(%s) = %v, %v, want %v", text, got, err, want)
+			}
+		}
+	}
+
+	if _, err := e.LimitNamesServer(t.Context(), damagedLimit); err == nil {
+		t.Error("LimitNamesServer of a text that does not parse gave no error")
+	}
+}
+
 // engineRunners returns the runner of each executable case, by name.
 func engineRunners() map[string]engineRunner {
 	return map[string]engineRunner{
@@ -825,6 +852,7 @@ func engineRunners() map[string]engineRunner {
 			"unit:read",
 			"unit:write",
 		),
+		"limit-names-server":    runLimitNamesServer,
 		"check-unusable-schema": runCheckUnusableSchema,
 	}
 }

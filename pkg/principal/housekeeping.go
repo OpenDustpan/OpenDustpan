@@ -135,7 +135,7 @@ func Housekeeping(purpose HousekeepingPurpose) identity.Principal {
 		TemporaryAdministrator: false,
 		TemporaryExpiresAt:     time.Time{},
 		Kind:                   identity.KindService,
-		Credential:             "",
+		Credential:             identity.CredentialServer,
 		JobID:                  "",
 	}
 }

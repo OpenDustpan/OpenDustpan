@@ -121,7 +121,7 @@ func checkPlannedValues(c Change) error {
 	case !slices.Contains([]PrincipalKind{PrincipalPerson, PrincipalService, PrincipalAgent}, c.Subject.Kind):
 		return fmt.Errorf("%w: unknown principal kind %q", ErrInvalid, c.Subject.Kind)
 	case !slices.Contains([]CredentialKind{
-		CredentialSession, CredentialAccessToken, CredentialJobToken, CredentialTrustToken,
+		CredentialSession, CredentialAccessToken, CredentialJobToken, CredentialTrustToken, CredentialServer,
 	}, c.Subject.Credential):
 		return fmt.Errorf("%w: unknown credential kind %q", ErrInvalid, c.Subject.Credential)
 	default:

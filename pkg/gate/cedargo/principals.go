@@ -8,6 +8,8 @@ import (
 
 	"github.com/cedar-policy/cedar-go/types"
 	xast "github.com/cedar-policy/cedar-go/x/exp/ast"
+
+	"opendustpan.org/opendustpan/pkg/gate"
 )
 
 // LimitPrincipalIDs returns the sorted IDs of the principal entities that the
@@ -112,6 +114,55 @@ func (*Engine) LimitGroups(ctx context.Context, text string) ([]string, error) {
 	}
 
 	return slices.Sorted(maps.Keys(groups)), nil
+}
+
+// LimitNamesServer implements gate.Engine.
+func (*Engine) LimitNamesServer(ctx context.Context, text string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("read the credentials of an access limit: %w", err)
+	}
+
+	policies, err := parseAll(text)
+	if err != nil {
+		return false, err
+	}
+
+	named := false
+
+	for _, p := range policies {
+		forEachNode(p, func(n xast.IsNode) {
+			if v, ok := n.(xast.NodeValue); ok {
+				named = named || holdsString(v.Value, types.String(gate.CredentialServer))
+			}
+		})
+	}
+
+	return named, nil
+}
+
+// holdsString reports whether v is want, or a set or a record that holds it.
+// Defense in depth: the parser of today gives each element of a set as a value
+// of its own. The cases of the set and the record do not rely on that.
+func holdsString(v types.Value, want types.String) bool {
+	switch val := v.(type) {
+	case types.String:
+		return val == want
+	case types.Set:
+		for item := range val.All() {
+			if holdsString(item, want) {
+				return true
+			}
+		}
+	case types.Record:
+		for _, item := range val.All() {
+			if holdsString(item, want) {
+				return true
+			}
+		}
+	default:
+	}
+
+	return false
 }
 
 // LimitActions implements gate.Engine.

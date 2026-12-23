@@ -657,6 +657,7 @@ const pkg/gate.ControlSourceFilter pkg/gate.FixedControlKind = "source-filter"
 const pkg/gate.ControlWorkspaceLock pkg/gate.FixedControlKind = "workspace-lock"
 const pkg/gate.CredentialAccessToken pkg/gate.CredentialKind = "access-token"
 const pkg/gate.CredentialJobToken pkg/gate.CredentialKind = "job-token"
+const pkg/gate.CredentialServer pkg/gate.CredentialKind = "server"
 const pkg/gate.CredentialSession pkg/gate.CredentialKind = "session"
 const pkg/gate.CredentialTrustToken pkg/gate.CredentialKind = "trust-token"
 const pkg/gate.DefaultApprovalWait time.Duration = 604800000000000
@@ -2849,6 +2850,7 @@ func (*pkg/gate/cedargo.Engine).CheckLimitMembership(ctx context.Context, text s
 func (*pkg/gate/cedargo.Engine).Evaluate(ctx context.Context, set pkg/gate.PolicySet, requests []pkg/gate.Request) ([]pkg/gate.Answer, error)
 func (*pkg/gate/cedargo.Engine).LimitActions(ctx context.Context, text string) ([]string, error)
 func (*pkg/gate/cedargo.Engine).LimitGroups(ctx context.Context, text string) ([]string, error)
+func (*pkg/gate/cedargo.Engine).LimitNamesServer(ctx context.Context, text string) (bool, error)
 func (*pkg/gate/cedargo.Engine).LimitPrincipals(ctx context.Context, text string) ([]string, error)
 func (*pkg/gate/cedargo.Engine).Version() string
 func (*pkg/gate/jobgate.Decider).Decide(ctx context.Context, in pkg/job.DecisionInput) (pkg/job.Decision, error)
@@ -6393,7 +6395,7 @@ type pkg/gate.DevSubjectMatcher func(subject string) bool
 type pkg/gate.Diagnostic struct{Policy pkg/gate.PolicyID; Message string}
 type pkg/gate.DocumentFacts struct{Truncated []string "json:\"truncated\""}
 type pkg/gate.DriftFacts struct{Available bool "json:\"available\""; Resources int64 "json:\"resources\""; AgeSeconds int64 "json:\"ageSeconds\""}
-type pkg/gate.Engine interface{Check(ctx context.Context, schema pkg/gate.Schema, policies []pkg/gate.Policy) ([]pkg/gate.Diagnostic, error); CheckLimitMembership(ctx context.Context, text string) error; Evaluate(ctx context.Context, set pkg/gate.PolicySet, requests []pkg/gate.Request) ([]pkg/gate.Answer, error); LimitActions(ctx context.Context, text string) ([]string, error); LimitGroups(ctx context.Context, text string) ([]string, error); LimitPrincipals(ctx context.Context, text string) ([]string, error); Version() string}
+type pkg/gate.Engine interface{Check(ctx context.Context, schema pkg/gate.Schema, policies []pkg/gate.Policy) ([]pkg/gate.Diagnostic, error); CheckLimitMembership(ctx context.Context, text string) error; Evaluate(ctx context.Context, set pkg/gate.PolicySet, requests []pkg/gate.Request) ([]pkg/gate.Answer, error); LimitActions(ctx context.Context, text string) ([]string, error); LimitGroups(ctx context.Context, text string) ([]string, error); LimitNamesServer(ctx context.Context, text string) (bool, error); LimitPrincipals(ctx context.Context, text string) ([]string, error); Version() string}
 type pkg/gate.ExternalCheckFacts struct{Passed []string "json:\"passed\""; Failed []string "json:\"failed\""; Pending []string "json:\"pending\""; TimedOut []string "json:\"timedOut\""}
 type pkg/gate.Facts struct{Schema pkg/gate.SchemaVersion "json:\"schema\""; Principal pkg/gate.PrincipalFacts "json:\"principal\""; Source pkg/gate.SourceFacts "json:\"source\""; Unit pkg/gate.UnitFacts "json:\"unit\""; Operation pkg/gate.OperationFacts "json:\"operation\""; Change pkg/gate.ChangeFacts "json:\"change\""; Plan pkg/gate.PlanFacts "json:\"plan\""; Cost pkg/gate.CostFacts "json:\"cost\""; Budget pkg/gate.BudgetFacts "json:\"budget\""; Drift pkg/gate.DriftFacts "json:\"drift\""; ResourcePolicy pkg/gate.ResourcePolicyFacts "json:\"resourcePolicy\""; ExternalChecks pkg/gate.ExternalCheckFacts "json:\"externalChecks\""; Quota pkg/gate.QuotaFacts "json:\"quota\""; Dependents pkg/gate.DependentFacts "json:\"dependents\""; Paths pkg/gate.PathFacts "json:\"paths\""; Document pkg/gate.DocumentFacts "json:\"document\""; State pkg/gate.StateFacts "json:\"state\""; Profile pkg/gate.ProfileFacts "json:\"profile\""}
 type pkg/gate.FenceSource interface{Fence(ctx context.Context, ns pkg/namespace.Name) (pkg/namespace.Fence, error)}
@@ -6460,7 +6462,7 @@ type pkg/gate.StateChange struct{Current string; Resources int64; Removed []stri
 type pkg/gate.StateFacts struct{Available bool "json:\"available\""; Resources int64 "json:\"resources\""; Removed []string "json:\"removed\""}
 type pkg/gate.StateWrite struct{Principal pkg/identity.Principal; Unit pkg/identity.Object; Operation pkg/gate.OperationKind; Action pkg/identity.Action; Source pkg/gate.SourceKind; PlanLock bool; State *pkg/gate.StateChange; BreakGlass string}
 type pkg/gate.Store interface{AccessLimits() pkg/gate.CheckedObjects[pkg/gate.AccessLimit]; ApprovalRules() pkg/gate.Objects[pkg/gate.ApprovalRule]; Gates() pkg/gate.Objects[pkg/gate.Gate]; OwnershipRules() pkg/gate.Objects[pkg/gate.OwnershipRule]; PathSets() pkg/gate.Objects[pkg/gate.PathSet]; Records() pkg/gate.Records; Settings() pkg/gate.Settings; pkg/gate.ConfigReader}
-type pkg/gate.Subject struct{ID string; PrincipalID string; GroupIDs []string; Kind pkg/gate.PrincipalKind; Credential pkg/gate.CredentialKind; AuthAt time.Time; BreakGlassAccount bool; Job *pkg/gate.JobClaim}
+type pkg/gate.Subject struct{ID string; PrincipalID string; GroupIDs []string; Kind pkg/gate.PrincipalKind; Credential pkg/gate.CredentialKind; AuthAt time.Time; BreakGlassAccount bool; Housekeeping bool; Job *pkg/gate.JobClaim}
 type pkg/gate.SubjectSource interface{Subject(ctx context.Context, p pkg/identity.Principal) (pkg/gate.Subject, error)}
 type pkg/gate.UnitFacts struct{Tool string "json:\"tool\""; Collection string "json:\"collection\""; Labels []string "json:\"labels\""}
 type pkg/gate.UnitInfo struct{ID string; Collection pkg/collection.Name; Labels []string}
