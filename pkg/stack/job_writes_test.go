@@ -380,7 +380,8 @@ func checkRefusedStartEnds(t *testing.T, method jobUpdate) {
 	f.store.mu.Lock()
 	defer f.store.mu.Unlock()
 
-	for id, u := range f.store.updates {
+	for id := range f.store.updates {
+		u := f.store.updates[id]
 		if id != held.ID && u.Status != stack.StatusCanceled && u.Status != stack.StatusSucceeded {
 			t.Errorf("update %s of kind %s = %s, want an ended update", id, u.Kind, u.Status)
 		}
