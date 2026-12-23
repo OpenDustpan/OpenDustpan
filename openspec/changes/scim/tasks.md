@@ -14,7 +14,7 @@ SECURITY: this change is security code (ADR 250). Each layer of the design has i
 ## 2. Connections and tokens
 
 - [ ] 2.1 Write the conformance suite of the connections in the NEW package `pkg/scim/scimtest`: the create in one transaction, one connection for each provider, two live tokens, and the delete. Check: it does not compile on main.
-- [ ] 2.2 Add the types and the port to the NEW package `pkg/scim`, the tables to each dialect, both adapters, the rows of the backup, the place in its access tables, and the state `suspended` after a restore that replaces them. Check: `go test ./internal/store/... -run SCIM -timeout 60m`
+- [ ] 2.2 Add the types and the port to the NEW package `pkg/scim`, the tables to each dialect, both adapters, the rows of the backup, the place in its access tables, and the steps of a restore that replaces them: the live rows of the disable, the revoke of each token and the state `suspended`. Check: `go test ./internal/store/... -run SCIM -timeout 60m`
 - [ ] 2.3 Add the grant object kind of a connection to its parser, the access review and the reach rules. Add the actions `scim:read` and `scim:write` and the role `scim-provisioner`. Check: NEW test `TestSCIMConnectionGrant`.
 - [ ] 2.4 Add the token kind `scim`. Each other route refuses it, and the check of the maker covers it. Check: NEW tests `TestSCIMTokenOnOtherRoutes` and `TestSCIMTokenEndsWithItsMaker`.
 - [ ] 2.5 Refuse other tokens, grants and groups for the service principal of a connection. Check: NEW test `TestSCIMPrincipalIsReserved`.
@@ -32,24 +32,26 @@ No route accepts a user before the server can end the user, so one pull request 
 - [ ] 3.4 Add the request limit of a connection, and one audit entry for a series of refusals (like `internal/denylimit`). Check: NEW test `TestSCIMRequestLimit`.
 - [ ] 3.5 Write the hostile table of the persons that SCIM cannot write. Check: NEW test `TestSCIMRefusesProtectedPersons`.
 - [ ] 3.6 Add read, create, replace and `PATCH` of a user, with the pairing. Check: NEW tests `TestPairing` and `TestPatchUserIsAtomic`.
-- [ ] 3.7 Add the links that wait: the list, the confirmation of a seen list, the refusal, and the stored termination with its notification. Check: NEW tests `TestPendingLink`, `TestConfirmOnlySeenLinks`, `TestConfirmChecksTheReachInTheTransaction` and `TestTerminationOverAPendingLink`.
-- [ ] 3.8 Add the termination and the enable. Check: NEW tests `TestTermination`, `TestTerminationKeepsTheLastAdministrator`, `TestMassTerminationKeepsBreakGlass` and `TestEnableOnlyByTheSameConnection`.
+- [ ] 3.7 Refuse a link to a person with protected rights, with the lists `refusedUsers` and `protectedUsers` and the notification. Check: NEW tests `TestRefuseProtectedPerson` (a group, a direct grant, an act-as path, a reach that fails, a new right during the request), `TestRefusedUserNotifiesOnce` and `TestProtectedUsersAreListed`.
+- [ ] 3.8 Add the termination and the enable. Check: NEW tests `TestTermination`, `TestTerminationKeepsALastingAdministrator` (a break-glass account with no passkey, a temporary administrator, a person of a disabled provider), `TestApplyAStoredTermination`, `TestNoActiveNeverEnables`, `TestMassTerminationKeepsBreakGlass` and `TestEnableOnlyByTheSameConnection`.
 - [ ] 3.9 Count each termination for the removal alert, also with no mapping, and rename the source kind. Check: NEW tests `TestTerminationsRaiseTheAlert` and `TestATerminationCountsOnce`.
 - [ ] 3.10 Refuse the sign-in of a subject with no principal and an inactive SCIM user. Check: NEW test `TestSignInOfAnInactiveSCIMUser`, with a row for a person that an administrator enabled.
-- [ ] 3.11 Add the journal kind `scim-termination` with its column and its replay. Check: the restore suite, with a termination in maintenance mode, a connection that the backup does not have, and the last site administrator.
+- [ ] 3.11 Add the journal kind `scim-termination` with its column and its replay. Check: the restore suite, with a termination in maintenance mode, a connection that the backup does not have, the lasting administrator, and a person that became a break-glass account. Journal the revoke of a token and the delete of a connection too.
 - [ ] 3.12 Add the state `reconciling` and its two routes. Check: NEW test `TestReconcileAfterARestore`.
 - [ ] 3.13 Add the setting `identity.revokeTokensOnRemoval`, for SCIM and for a directory that reports a disabled person. Show its effective value. Check: NEW test `TestRevokeTokensOnRemoval`.
 
 ## 4. Groups
 
+This part waits for `let-group-trust-identity-provider` and `refuse-protecting-grant-without-trust-decision`.
+
 - [ ] 4.1 Add the SCIM groups and their members. Check: NEW test `TestPatchMembers`, with a `remove` with and without an array, 1001 members and a member of another connection.
-- [ ] 4.2 Add the mapping routes, the refusal of a protected group, the state `blocked` with its alert, and the durable apply. Check: NEW tests `TestSCIMGroupMapping`, `TestSCIMBlockedMapping` and `TestMappingApplyContinuesAfterARestart`.
-- [ ] 4.3 Call the applier in the transaction of the change, and the removal alert after it (#2895). Check: NEW test `TestSCIMRemovalsRaiseTheAlert`.
+- [ ] 4.2 Add the mapping routes, the check of the reach of the caller in the transaction, the refusal of a protected group, the state `blocked` with its alert, and the durable apply. Check: NEW tests `TestSCIMGroupMapping`, `TestMappingNeedsTheReachOfTheGroup`, `TestMappingDeleteKeepsALastingAdministrator`, `TestSCIMBlockedMapping` and `TestMappingApplyContinuesAfterARestart`.
+- [ ] 4.3 Call the applier in the transaction of the change, and the removal alert after it (#2895). Store the member of a disabled person, and skip the applier for it. Check: NEW tests `TestSCIMRemovalsRaiseTheAlert` and `TestADisabledMemberDoesNotStopTheRequest`.
 - [ ] 4.4 Apply the groups again at an enable, and skip a blocked mapping. Check: NEW test `TestEnableAppliesTheGroups`.
 
 ## 5. Make it reachable
 
 - [ ] 5.1 Add the e2e step in the NEW file `e2e/scim_test.go`: a connection, a user, a group, a mapping, a sign-in of the same person, `pulumi up`, `tofu apply`, a termination and a 401 (#632). Check: `make e2e`
-- [ ] 5.2 Complete `docs/guides/scim.md`: the check of the pairing, "not verified" for Okta until a real test, Entra ID, the second maker, and the restore. Link it from `docs/guides/principals-and-groups.md`. Check: `make docs-lint` and the test of the docs commands.
+- [ ] 5.2 Complete `docs/guides/scim.md`: the check of the pairing, "not verified" for Okta until a real test, Entra ID, the second maker, the restore, and the persons with protected rights that a person must disable by hand. Link it from `docs/guides/principals-and-groups.md`. Check: `make docs-lint` and the test of the docs commands.
 - [ ] 5.3 Do the usability check from the docs page alone. Check: the pull request body holds the transcript.
 - [ ] 5.4 Run the full check. Check: `make check` with zero findings. Confirmed by: CI

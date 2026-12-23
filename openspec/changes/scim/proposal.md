@@ -22,10 +22,12 @@ Errors the person may hit, and the one command that helps:
 | A SCIM request after a person revoked the grant of the connection | 403 in the SCIM error form | `GET /api/server/scim-connections/{id}` (NEW route) shows the principal and its grant |
 | A create that repeats an `externalId` or a `userName` | 409 `uniqueness` | `GET /scim/v2/{connectionID}/Users?filter=externalId eq "<value>"` (NEW route) |
 | A write to a break-glass account or a temporary administrator | 403 in the SCIM error form | the message says to exclude the person from the provisioning |
+| A mapping by a caller with less reach than the group | 403 with the code `scim.reach-too-small` | ask a site administrator |
 | A mapping to a protected group that does not trust the provider | 409 with the code `scim.mapping-protected` | `PUT /api/server/groups/{id}/trust` |
 | An add to a SCIM group whose mapped group became protected later | 403 in the SCIM error form. An alert names the group and the mapping | `GET /api/server/scim-connections/{id}/groups` (NEW route) shows the blocked mapping |
 | The sync stops because the maker of the token left | 401 in the SCIM error form. An alert says why | `POST /api/server/scim-connections/{id}/tokens` (NEW route) |
-| A member of a protected group whose link waits | 403 `scim.link-pending`. A termination also sends a critical notification | `POST /api/server/scim-connections/{id}/pending-links/confirm` (NEW route) |
+| A create for a person with protected rights | 403 `scim.protected-person`. One critical notification names the person | `GET /api/server/scim-connections/{id}` (NEW route) shows `refusedUsers`. Disable the person by hand when the person leaves |
+| A termination of the last site administrator who can sign in | 409 `scim.last-site-administrator`. A critical notification names the person | `POST /api/server/scim-connections/{id}/users/{userID}/termination` (NEW route), after another administrator exists |
 
 ## What changes
 
@@ -40,13 +42,15 @@ Errors the person may hit, and the one command that helps:
 
 Out of scope:
 
+- A link to a person with protected rights, for example an administrator. The server refuses it. The change `scim-links-to-protected-members` waits for the owner.
+- The restore, the unpin and the end after 30 days of a suspended membership (ADR 70 decision 20). Main has no route for them. Until they exist, a person ends the suspended membership and adds the member again.
 - Microsoft Entra ID. Its `sub` is different for each application, so SCIM cannot send the subject of the sign-in. A subject from the claim `oid` needs a decision of the owner.
 - Bulk, sort, `/Me`, `/Search`, passwords and the Events extension. `/ServiceProviderConfig` says so.
 - A connection of a namespace. Main has no setting `identity.principalHome`. See "Open questions".
 - The pattern rules of a group mapping (ADR 332 decision 6). They come with the change that adds them for each provider. This change uses explicit mappings (ADR 332 decision 7).
 - Console views. The console lives in its own repository.
 
-Depends on: nothing that is not on main.
+Depends on two open changes: `let-group-trust-identity-provider` (full sync, for the applier) and `refuse-protecting-grant-without-trust-decision` (the grant that makes a group protected). Part 4 of the tasks waits for both. The other parts do not.
 
 ## Usability
 
@@ -61,11 +65,13 @@ Each fact names its file, line and function on main (39dae46c). The change speci
 
 - Principals have the source `scim`. (`pkg/principal/principal.go (SourceSCIM)`)
 - A membership can have the source `scim` with the SCIM connection as its source ID. (`pkg/principal/groupmapping.go:139 (GroupMapping)`)
-- One function applies the group values of a source. It handles protected groups, closed groups, trust, full sync, suspension and pins. (`internal/store/groupclaims/groupclaims.go:254 (Applier.ApplyGroupClaims)`)
+- One function applies the group values of a source. It handles protected groups, closed groups, trust, suspension and pins. Full sync is not on main. (`internal/store/groupclaims/groupclaims.go:254 (Applier.ApplyGroupClaims)`)
 - The removal alert has the source kind `scim-token`. (`pkg/principal/removal.go:31 (RemovalSourceSCIMToken)`)
 - The removal alert counts members of each source. (`internal/removalalertsvc/removalalertsvc.go:134 (Service.Record)`)
 - The disable of a principal by the API refuses each break-glass account, because it needs a notice, and needs the reach of the caller. It keeps one time and no source. (`pkg/principal/service.go:482 (Service.DisablePrincipal)`)
 - A sign-in refuses a break-glass account, a temporary administrator and a principal that is not a person. (`pkg/principal/service.go:829 (Service.SignInPrincipal)`)
+- The count of site administrators counts each enabled person with the role, also a break-glass account with no passkey and a temporary administrator. (`internal/store/postgres/queries.sql (CountSiteAdministrators)`)
+- A principal has the time of its last sign-in. (`internal/store/postgres/migrations/0168_baseline.sql`, `principals.last_sign_in_at_ms`)
 - Main has no SCIM route, no port and no token of the kind `scim`. Proof: `rg -n 'KindSCIM|/scim/' pkg internal --glob '*.go'` gives no line.
 - Main has no setting that revokes tokens on a removal. Proof: `rg -n -i 'tokensOnRemoval|removalRevok' pkg internal docs/guides` gives no line.
 
@@ -83,17 +89,17 @@ Each fact names its file, line and function on main (39dae46c). The change speci
 - Decision 14: "The identity provider cannot add a member to a protected group. The server refuses the add. A SCIM request gets a SCIM error (RFC 7644)." The change keeps this. It also refuses the mapping, so that the error is rare.
 - Decision 16: "A person can set a group, protected or not, to "trusted from the identity provider". Then decision 14 does not apply to the group."
 - Decision 18: "One rule for SCIM and for sign-in claims."
-- Decision 19: "A termination applies at once."
+- Decision 19: "A termination applies at once. When the identity provider deactivates a user, or sends a SCIM `DELETE` for it, the server disables the user at once, as ADR 55 decision 9 says." The change does this for each user that the provider has in the connection. One termination waits: the one that would leave no lasting site administrator. The server then stores it and sends a critical notification. Main has the same limit for each disable and each removal (`access.ErrLastSiteAdministrator`). The lead decided on 2026-12-23 that a lasting administrator who can sign in must remain.
 - Decision 20: "A removal from a protected group suspends the membership."
 - Decision 21: "Mass suspensions raise an alert." The alert never stops a removal, so this change has no limit on terminations. The limits of the alert are those of ADR 306 decision 2.
 - Decision 22: "The server never links a federated sign-in to an account by an attribute that can change." The key of the pairing is the `externalId`, never `userName` or an email.
-- Decision 22: "A change to an identifying attribute of a member of a protected group is a protected action." The service principal of a connection has no such reach, so SCIM cannot change `userName` or `emails` of a member of a protected group.
-- Decision 22: "Account linking is a protected action too." Each link to a member of a protected group waits for a person whose reach covers the group. Until then a termination of that member does not apply and raises a critical alert. Decision 19 speaks of a user that the provider can deactivate. Without the link, the connection has no such user. The lead decided this on 2026-12-23.
-- Decision 22: "A grant that makes a group protected while the group has members from the identity provider fails, unless the same request decides the trust of the group (decision 16)." The change adds SCIM members to the members that this rule counts.
+- Decision 22: "A change to an identifying attribute of a member of a protected group is a protected action." The service principal of a connection has no such reach, so SCIM cannot change `userName` or `emails` of a person with protected rights.
+- Decision 22: "Account linking is a protected action too." The server refuses a link to a person with protected rights, so no SCIM request does this action. Such a person is no user of the connection, so decision 19 has no user to disable. An approval of these links would touch decision 19. That is the open question of `scim-links-to-protected-members`, for the owner.
+- Decision 22: "A grant that makes a group protected while the group has members from the identity provider fails, unless the same request decides the trust of the group (decision 16)." The open change `refuse-protecting-grant-without-trust-decision` builds it. This change adds SCIM members to the members that it counts.
 - Decision 22: "A change to a trusted identity provider, a claim mapping, an account matching rule or a SCIM token is a sensitive action on the installation. Each change raises an alert."
 - Decision 22: "The server raises an alert before a SCIM token expires."
 - Decision 24: "A guard keeps two working paths." SCIM writes to no break-glass account, and the store checks the two accounts again in each transaction that ends memberships.
-- Conflict: none.
+- Conflict: decision 19 has no exception for the last site administrator, and this change keeps one. The lead decided it, and the owner sees it in the list of the lead.
 
 **ADR 376: SCIM comes in milestone 4** (owner-tagged decision 1; changed by none).
 
@@ -187,7 +193,8 @@ Questions considered and answered. RFC 21 proposal P8 gives the design. The lead
 - Does a burst of terminations answer 429? No. Each termination applies at once, and the count raises the alert.
 - Can SCIM enable a person again? Only when the same connection disabled the person. It never enables a person that an administrator or another source disabled.
 - What does a mapping of a SCIM group name? The ID that the server gives to the SCIM group. `displayName` can change, and `externalId` is optional for a group.
-- Does the pairing need a decision for each account? Only for a member of a protected group. One confirmation can accept a list.
+- Does the pairing need a decision for each account? No, for a person with no protected rights. The server refuses a person with protected rights.
+- Which site administrator must stay? A lasting one who can sign in (lead, 2026-12-23). A temporary administrator or a break-glass account with no passkey does not count.
 - Can a mass termination disable each ordinary site administrator? Yes, when a break-glass account is a site administrator. The terminations are real, and break-glass is the way back.
 - Does an add to a protected group answer success? No. The SCIM error stays, and the server refuses the mapping earlier.
 - Does a SCIM token outlive its maker? No.
