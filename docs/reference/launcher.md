@@ -137,7 +137,8 @@ exit code 68.
 5. It opens the directory of the code location in the checkout. The steps start
    there. The directory of a step is relative to it. A directory that the commit
    does not have, a file, a submodule, or a link that leads out of the checkout ends the phase
-   before the first step, with the exit code 68.
+   before the first step, with the exit code 68. A link to another directory of the
+   checkout is allowed. The steps then run in the directory to which it points.
 
 The launcher renews its claim during this work. A cancel, a lost claim or a stop
 of the launcher ends it. After any error, no step starts, and the reason of the

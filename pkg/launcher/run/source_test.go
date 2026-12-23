@@ -23,11 +23,11 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/internal/gitpack"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
-	"opendustpan.org/opendustpan/pkg/source/gitpack"
 )
 
 // codeAtTop is the content of main.tf at the top of the commit of codePack.
@@ -427,10 +427,16 @@ func sourceRefusals(tb testing.TB) []sourceRefusal {
 	}
 
 	return []sourceRefusal{
-		{"a directory that the commit does not have", codeDirectory("prod"), noCodeDirectory},
+		{
+			"a directory that the commit does not have", codeDirectory("prod"),
+			noCodeDirectory + `: "prod": no such file or directory`,
+		},
 		{"a submodule as the directory", codeDirectory("mod"), noCodeDirectory},
 		{"a commit with no files", noFiles, "the directory has no files"},
-		{"a file as the directory", codeDirectory("infra/main.tf"), noCodeDirectory},
+		{
+			"a file as the directory", codeDirectory("infra/main.tf"),
+			noCodeDirectory + `: "infra/main.tf": not a directory`,
+		},
 		{"a directory above", codeDirectory("../checkout"), notClean},
 		{"an absolute directory", codeDirectory("/etc"), notClean},
 		{"a directory that is not clean", codeDirectory("infra/../infra"), notClean},
@@ -520,6 +526,10 @@ func TestHostileDownload(t *testing.T) {
 				rc := sourceRun(t, c, user)
 				wantExit(t, rc, launcher.ExitSource)
 				checkNoSource(t, c, rc)
+
+				if c.finish != nil && strings.Contains(c.finish.Message, rc.workDir) {
+					t.Errorf("the reason has a path of the launcher: %q", c.finish.Message)
+				}
 
 				if c.finish == nil || c.finish.Succeeded || !strings.HasPrefix(c.finish.Message, "source: ") ||
 					!strings.Contains(c.finish.Message, tc.reason) {

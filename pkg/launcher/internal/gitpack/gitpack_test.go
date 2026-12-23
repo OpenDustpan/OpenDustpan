@@ -16,7 +16,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/testchild"
-	"opendustpan.org/opendustpan/pkg/source/gitpack"
+	"opendustpan.org/opendustpan/pkg/launcher/internal/gitpack"
 )
 
 // git runs the git command cmd in dir with no configuration of the host, and

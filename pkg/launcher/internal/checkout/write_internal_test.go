@@ -15,7 +15,7 @@ import (
 	"testing"
 	"unicode"
 
-	"opendustpan.org/opendustpan/pkg/source/gitpack"
+	"opendustpan.org/opendustpan/pkg/launcher/internal/gitpack"
 )
 
 // newText is the content of the only blob, and the target of each link.
