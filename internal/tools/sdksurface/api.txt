@@ -2943,6 +2943,8 @@ func (*pkg/job.ArtifactStores).Redact(ctx context.Context, r pkg/history.Redacti
 func (*pkg/job.ArtifactStores).ReplaceLog(ctx context.Context, r pkg/job.LogReplacement) (pkg/job.LogRef, error)
 func (*pkg/job.ArtifactSweeper).Sweep(ctx context.Context) (pkg/job.ArtifactSweepResult, error)
 func (*pkg/job.ArtifactSweeper).SweepJob(ctx context.Context, j *pkg/job.Job) (pkg/job.ArtifactSweepResult, error)
+func (*pkg/job.BusyError).Error() string
+func (*pkg/job.BusyError).Unwrap() error
 func (*pkg/job.Change).ValidateClaim() error
 func (*pkg/job.ChunkError).Error() string
 func (*pkg/job.ChunkError).Unwrap() error
@@ -2981,6 +2983,7 @@ func (*pkg/job.FrozenError).Unwrap() error
 func (*pkg/job.GateError).Error() string
 func (*pkg/job.GateError).Unwrap() error
 func (*pkg/job.Job).ClosedBy(v pkg/job.StateVersion) bool
+func (*pkg/job.Job).Hold() pkg/job.WaitHold
 func (*pkg/job.Job).NeedsAbandon() bool
 func (*pkg/job.Job).NewestPlanID() string
 func (*pkg/job.LogCapError).Error() string
@@ -3944,6 +3947,7 @@ func (pkg/job.SourceKind).Valid() bool
 func (pkg/job.State).HoldsUnit() bool
 func (pkg/job.State).Terminal() bool
 func (pkg/job.Verification).Valid() bool
+func (pkg/job.WaitHold).Validate() error
 func (pkg/job/jobtest.AllowAll).Authorize(context.Context, pkg/identity.Principal, pkg/identity.Action, pkg/identity.Object) error
 func (pkg/job/jobtest.AllowAll).ListObjects(context.Context, pkg/identity.Principal, pkg/identity.Action) (pkg/identity.Scope, error)
 func (pkg/job/jobtest.NoGates).Enforced(context.Context, pkg/identity.Object) ([]pkg/job.EnforcedGate, error)
@@ -4967,6 +4971,7 @@ func pkg/job.ValidID(id pkg/job.ID) bool
 func pkg/job.ValidMD5(h string) bool
 func pkg/job.ValidOutputPath(p string) bool
 func pkg/job.ValidStepName(name string) bool
+func pkg/job.ValidWaitsFor(id string) bool
 func pkg/job.ValidateDriftSteps(steps []pkg/job.Step) error
 func pkg/job.ValidateEdits(dir string, edits []pkg/job.FileEdit, editable func(p string) bool) error
 func pkg/job.ValidateRequiredLabels(labels map[string]string) error
@@ -6738,6 +6743,7 @@ type pkg/job.ArtifactSweeperConfig struct{Jobs pkg/job.Store; Names pkg/job.Arti
 type pkg/job.Assignment struct{Claim pkg/job.PhaseClaim; Job pkg/job.Job; Plan *pkg/job.PlanRef; Profile string}
 type pkg/job.Blocker interface{Block(ctx context.Context, id pkg/job.ID, blockerClaimID string, address string, fence pkg/namespace.Fence) error}
 type pkg/job.BreakGlass struct{Reason string; Freeze string}
+type pkg/job.BusyError struct{Holder pkg/job.ID; Unit pkg/identity.Object}
 type pkg/job.CappedChunk struct{Step string; Seq int; Body io.Reader; Caps pkg/job.LogCaps}
 type pkg/job.Change struct{Job pkg/job.ID; Version int64; Event pkg/job.Event; Wait pkg/job.WaitReason; Reason string; Dispatch *pkg/durable.StartRequest; PlanNotBefore time.Time; Executor string; Claim *pkg/durable.Claim; Delivery *pkg/job.DeliveryResult; MergedAt time.Time; Approval *pkg/job.Approval; End *pkg/job.OperationEnd}
 type pkg/job.CheckedRecorder interface{AppendLogCapped(ctx context.Context, c pkg/job.PhaseClaim, chunk pkg/job.CappedChunk) error; EndStepChecked(ctx context.Context, c pkg/job.PhaseClaim, rec pkg/job.StepRecord, want pkg/job.LogExpectation) error; pkg/job.Recorder}
@@ -6792,7 +6798,7 @@ type pkg/job.GateType string
 type pkg/job.GroupNames interface{GroupIDOf(ctx context.Context, name string) (string, error)}
 type pkg/job.GroupReader interface{MemberOfAny(ctx context.Context, subject string, groupIDs []string) (bool, error)}
 type pkg/job.ID string
-type pkg/job.Job struct{ID pkg/job.ID; NamespaceID pkg/namespace.ID; Spec pkg/job.Spec; State pkg/job.State; Wait pkg/job.WaitReason; Reason string; Phases []pkg/job.Phase; Current int; StartedBy string; StartedByID string; Source pkg/job.SourceKind; Agent string; AgentMode pkg/job.AgentMode; BreakGlass *pkg/job.BreakGlass; Trigger *pkg/job.TriggerRef; Intent *pkg/job.DeliveryIntent; Delivery *pkg/job.DeliveryResult; Cleanup *pkg/job.Cleanup; Closed *pkg/job.StateVersion; Verification pkg/job.Verification; IdempotencyKey string; RequestHash string; Version int64; CreatedAt time.Time; UpdatedAt time.Time; StateChangedAt time.Time}
+type pkg/job.Job struct{ID pkg/job.ID; NamespaceID pkg/namespace.ID; Spec pkg/job.Spec; State pkg/job.State; Wait pkg/job.WaitReason; WaitsFor string; Reason string; Phases []pkg/job.Phase; Current int; StartedBy string; StartedByID string; Source pkg/job.SourceKind; Agent string; AgentMode pkg/job.AgentMode; BreakGlass *pkg/job.BreakGlass; Trigger *pkg/job.TriggerRef; Intent *pkg/job.DeliveryIntent; Delivery *pkg/job.DeliveryResult; Cleanup *pkg/job.Cleanup; Closed *pkg/job.StateVersion; Verification pkg/job.Verification; IdempotencyKey string; RequestHash string; Version int64; CreatedAt time.Time; UpdatedAt time.Time; StateChangedAt time.Time}
 type pkg/job.Location struct{Connection string; Repository string; Ref string; Directory string; Revision string}
 type pkg/job.LocationSource string
 type pkg/job.LogCap string
@@ -6872,6 +6878,7 @@ type pkg/job.UnitOwnerReader interface{UnitOwners(ctx context.Context, unit pkg/
 type pkg/job.UnitResolver interface{Unit(ctx context.Context, ref pkg/identity.Object) (pkg/identity.Object, error); UnitByID(ctx context.Context, ns pkg/namespace.Name, unitID string) (pkg/identity.Object, error)}
 type pkg/job.Verdict string
 type pkg/job.Verification string
+type pkg/job.WaitHold struct{Reason pkg/job.WaitReason; For string}
 type pkg/job.WaitReason string
 type pkg/job/jobtest.AllowAll struct{}
 type pkg/job/jobtest.ArtifactSeed struct{Namespace pkg/namespace.Name; Plan pkg/job.PlanRef; Chunks int}

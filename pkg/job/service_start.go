@@ -697,8 +697,8 @@ func (s *service) newJob(a Actor, c *decided) Job {
 		NamespaceID: "",
 		Spec:        c.spec,
 		State:       StateQueued,
-		Wait:        WaitNone,
-		Reason:      "",
+		WaitsFor:    "", Wait: WaitNone,
+		Reason: "",
 		Phases: make(
 			[]Phase,
 			len(c.kinds),

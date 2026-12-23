@@ -496,8 +496,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 			Defaulted:    nil,
 			RefProtected: false,
 		},
-		State:          job.StateRunning,
-		Wait:           job.WaitNone,
+		State: job.StateRunning,
+		Wait:  job.WaitNone, WaitsFor: "",
 		Reason:         "",
 		Current:        1,
 		StartedBy:      "ada",
@@ -874,6 +874,26 @@ func TestJobDocument(t *testing.T) {
 
 	if strings.Contains(body, "0001-01-01") {
 		t.Errorf("body holds a zero time: %s", body)
+	}
+}
+
+// TestJobDocumentShowsTheHolder proves that the document of a waiting job names
+// what holds it, and that the member is absent for a job that waits for nothing.
+func TestJobDocumentShowsTheHolder(t *testing.T) {
+	t.Parallel()
+
+	waiting := runningJob(t, testJob)
+	waiting.State, waiting.Wait, waiting.WaitsFor = job.StateQueued, job.WaitUnitBusy, "job-9"
+
+	for want, j := range map[string]job.Job{`"waitsFor":"job-9"`: waiting, "": runningJob(t, testJob)} {
+		handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+		rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(body, want) ||
+			want == "" && strings.Contains(body, "waitsFor") {
+			t.Errorf("answer = %d %s, want %q", rec.Code, body, want)
+		}
 	}
 }
 

@@ -4976,6 +4976,9 @@
           "wait": {
             "type": "string"
           },
+          "waitsFor": {
+            "type": "string"
+          },
           "writeBack": {
             "$ref": "#/components/schemas/JobWriteBack"
           }
