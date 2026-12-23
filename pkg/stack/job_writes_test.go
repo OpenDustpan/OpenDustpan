@@ -347,35 +347,42 @@ func TestRefusedImportAndRestoreOfAJobEndTheirUpdate(t *testing.T) {
 	t.Parallel()
 
 	for _, method := range jobUpdates() {
-		if method.name != "import" && method.name != "restore" {
-			continue
+		if method.name == "import" || method.name == "restore" {
+			t.Run(method.name, func(t *testing.T) {
+				t.Parallel()
+
+				checkRefusedStartEnds(t, method)
+			})
 		}
+	}
+}
 
-		t.Run(method.name, func(t *testing.T) {
-			t.Parallel()
+// checkRefusedStartEnds runs method from a job while the update of a person holds
+// the stack. It fails t unless the error is only the conflict, and unless each
+// other update ended.
+func checkRefusedStartEnds(t *testing.T, method jobUpdate) {
+	t.Helper()
 
-			f := newUpdates(t)
-			svc := withManualLocksAndStacks(t, f, nil, jobwritestest.AnyJob[stack.ID]{}, f.store)
-			seedOneVersion(t, f)
+	f := newUpdates(t)
+	svc := withManualLocksAndStacks(t, f, nil, jobwritestest.AnyJob[stack.ID]{}, f.store)
+	seedOneVersion(t, f)
 
-			held, err := startPlan(t, svc, f, planOf(stack.KindUpdate, false))
-			if err != nil {
-				t.Fatalf("start the update of a person: %v", err)
-			}
+	held, err := startPlan(t, svc, f, planOf(stack.KindUpdate, false))
+	if err != nil {
+		t.Fatalf("start the update of a person: %v", err)
+	}
 
-			err = method.start(stack.WithJob(t.Context(), jobWriter), svc, f)
-			if !errors.Is(err, stack.ErrUpdateConflict) || errors.Is(err, identity.ErrDenied) {
-				t.Fatalf("%s = %v, want only ErrUpdateConflict", method.name, err)
-			}
+	err = method.start(stack.WithJob(t.Context(), jobWriter), svc, f)
+	if !errors.Is(err, stack.ErrUpdateConflict) || errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("%s = %v, want only ErrUpdateConflict", method.name, err)
+	}
 
-			f.store.mu.Lock()
-			defer f.store.mu.Unlock()
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
 
-			for id, u := range f.store.updates {
-				if id != held.ID && u.Status != stack.StatusCanceled && u.Status != stack.StatusSucceeded {
-					t.Errorf("update %s of kind %s = %s, want an ended update", id, u.Kind, u.Status)
-				}
-			}
-		})
+	for id, u := range f.store.updates {
+		if id != held.ID && u.Status != stack.StatusCanceled && u.Status != stack.StatusSucceeded {
+			t.Errorf("update %s of kind %s = %s, want an ended update", id, u.Kind, u.Status)
+		}
 	}
 }
