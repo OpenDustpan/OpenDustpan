@@ -3,15 +3,18 @@ package runnerapi
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/logtext"
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -37,7 +40,6 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	h.logFailure(ctx, status, err)
 
 	h.logFenced(ctx, err)
-	h.logRefused(ctx, err, status, body.Code, body.Message)
 
 	switch {
 	case errors.Is(err, errRequestRate):
@@ -47,6 +49,19 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	default:
 	}
 
+	h.writeRefusal(ctx, w, err, status, body, "")
+}
+
+// writeRefusal logs the refusal err and answers it with status and body. It is
+// the one place that answers a status of 400 or more, and a gate test checks
+// that, so no refusal comes without its log line. reason is a fixed audit
+// reason of the code, or "": it is never input data.
+func (h *Handler) writeRefusal(
+	ctx context.Context, w http.ResponseWriter, err error, status int, body protocol.Error, reason string,
+) {
+	h.logRefused(ctx, refusedRequest{
+		err: err, status: status, code: body.Code, sent: body.Message, reason: reason,
+	})
 	h.writeJSON(ctx, w, status, body)
 }
 
@@ -54,34 +69,87 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 // holds.
 func (h *Handler) logFenced(ctx context.Context, err error) {
 	if errors.Is(err, namespace.ErrFenced) {
-		h.logger.WarnContext(ctx, "write fenced", slog.String("error", err.Error()))
+		h.logger.LogAttrs(ctx, slog.LevelWarn, "write fenced",
+			withRequestID(ctx, slog.String("error", refusalText(err)))...)
 	}
 }
 
-// logRefused logs a refusal whose answer does not hold its error text. A fence
-// has its own line, and an unknown error holds no text for the log: its answer
-// is "internal error" and logFailure records the status. A refusal that any
-// anonymous caller can cause logs at Debug without the text of its error, so
-// that a flood of forged requests does not fill the log and no wrapped secret
-// reaches it. Other refusals log the text at Warn.
-func (h *Handler) logRefused(ctx context.Context, err error, status int, code, sent string) {
-	if sent == err.Error() || sent == internalMessage || errors.Is(err, namespace.ErrFenced) {
+// refusedRequest is one refusal for logRefused: the error, and the status, the
+// code and the message of its answer. reason is a fixed audit reason or "".
+type refusedRequest struct {
+	err    error
+	status int
+	code   string
+	sent   string
+	reason string
+}
+
+// logRefused writes one line for each refusal, with the request ID that the
+// answer has in its header, so that an operator finds the line of an answer. A
+// fence has its own line, and logFailure writes the line of an answer of 500
+// or more: such a refusal gets a second line only when its error has a text
+// that the answer does not hold.
+//
+// A refusal that any anonymous caller can cause logs at Debug without the text
+// of its error, so that a flood of forged requests does not fill the log and no
+// wrapped secret reaches it. Other refusals log at Warn, with the text when the
+// answer does not hold it. The message of an answer can name a value of the
+// request, so the line of a text that the answer holds has the code only.
+func (h *Handler) logRefused(ctx context.Context, refused refusedRequest) {
+	if errors.Is(refused.err, namespace.ErrFenced) {
 		return
 	}
 
-	if refusedLevel(err) == slog.LevelDebug {
-		// Defense in depth: a caller without credentials causes this line, and the
-		// wrap of its error can hold a session or proof detail. The line names the
-		// status and the code only, and this check stays so that a new caller
-		// cannot add the text of err.
-		h.logger.DebugContext(ctx, "runner request refused",
-			slog.Int("status", status), slog.String("code", code))
-
+	hasText := refused.sent != refused.err.Error() && refused.sent != internalMessage
+	if refused.status >= http.StatusInternalServerError && !hasText {
 		return
 	}
 
-	h.logger.WarnContext(ctx, "runner request refused",
-		slog.Int("status", status), slog.String("code", code), slog.String("error", err.Error()))
+	attrs := withRequestID(ctx, slog.Int("status", refused.status), slog.String("code", refused.code))
+	if refused.reason != "" {
+		attrs = append(attrs, slog.String("reason", refused.reason))
+	}
+
+	level := refusedLevel(refused.err)
+
+	// Defense in depth: a caller without credentials causes a Debug line, and the
+	// wrap of its error can hold a session or proof detail. The line names no
+	// text of the error, and this check stays so that a new caller cannot add the
+	// text of err.
+	if hasText && level != slog.LevelDebug {
+		attrs = append(attrs, slog.String("error", refusalText(refused.err)))
+	}
+
+	h.logger.LogAttrs(ctx, level, "runner request refused", attrs...)
+}
+
+// withRequestID returns attrs with the request ID of ctx, when the ID is safe
+// for a log line.
+func withRequestID(ctx context.Context, attrs ...slog.Attr) []slog.Attr {
+	if id, ok := faultlog.RequestID(ctx); ok {
+		attrs = append(attrs, slog.String("request_id", id))
+	}
+
+	return attrs
+}
+
+// quotedText matches from the first quote of a text to its last quote, or to
+// its end when it has one quote only.
+var quotedText = regexp.MustCompile(`(?s)".*"|".*`)
+
+// refusalText returns the text of err for a log line, without a value of the
+// request: an error names such a value in quotes, and the address of a claim
+// that overlaps is left out. The text has no hidden rune and a limited length.
+//
+// Defense in depth: decodeBody and clientRelease make errors that hold no value
+// of the request. This function does not rely on them, so that an error of
+// another layer that quotes its input puts no token into the log.
+func refusalText(err error) string {
+	if overlap, _ := errors.AsType[*workspace.OverlapError](err); overlap != nil {
+		return logtext.Clean(fmt.Sprintf("%s: blocked by %s", workspace.ErrClaimOverlap, overlap.Blocker))
+	}
+
+	return logtext.Clean(quotedText.ReplaceAllLiteralString(err.Error(), "[removed]"))
 }
 
 // refusedLevel returns the log level of a refusal. Debug is for the errors
@@ -413,12 +481,22 @@ func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status i
 // letter case, a member that occurs two times (also when one name uses an
 // escape), invalid UTF-8 and data after the object. So a second member can
 // never change a value that the first member set, and a misspelled setting
-// never passes quietly. The error wraps errBadBody; the answer to the client
-// holds only the text of errBadBody, never the text of the body.
+// never passes quietly. The error wraps errBadBody. It names the kind of the
+// fault and its position, never a name or a value of the body: the decoder
+// quotes them, and a body can hold a token.
 func decodeBody(body []byte, v any) error {
-	if err := jsonv2.Unmarshal(body, v, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return fmt.Errorf("%w: %w", errBadBody, err)
+	err := jsonv2.Unmarshal(body, v, jsonv2.RejectUnknownMembers(true))
+	if err == nil {
+		return nil
 	}
 
-	return nil
+	if fault, ok := errors.AsType[*jsontext.SyntacticError](err); ok {
+		return fmt.Errorf("%w: the JSON is not valid at byte %d", errBadBody, fault.ByteOffset)
+	}
+
+	if fault, ok := errors.AsType[*jsonv2.SemanticError](err); ok {
+		return fmt.Errorf("%w: a member is unknown or has a wrong type at byte %d", errBadBody, fault.ByteOffset)
+	}
+
+	return errBadBody
 }

@@ -165,13 +165,8 @@ func (h *Handler) checkSessionRequest(req *protocol.SessionRequest, now time.Tim
 		return none, handoffRefusedKey, err
 	}
 
-	rel, err := runner.ParseRelease(req.Release)
-	if err != nil {
-		return none, handoffRefusedLauncherRelease, fmt.Errorf("parse launcher release: %w", err)
-	}
-
-	if err = runner.CheckSkew(h.release, rel); err != nil {
-		return none, handoffRefusedLauncherRelease, fmt.Errorf("check launcher release: %w", err)
+	if _, err := h.clientRelease("launcher release", req.Release); err != nil {
+		return none, handoffRefusedLauncherRelease, err
 	}
 
 	return key, "", nil
@@ -1534,7 +1529,7 @@ func (h *Handler) putLog(w http.ResponseWriter, r *http.Request, c *call) {
 
 	chunk, err := readLogChunk(r, c)
 	if refused, ok := errors.AsType[*logRefusalError](err); ok {
-		h.refuseLog(w, r, c, &sp, refused)
+		h.refuseLog(w, r, c, &sp, refused, refused)
 
 		return
 	}
@@ -1552,12 +1547,7 @@ func (h *Handler) putLog(w http.ResponseWriter, r *http.Request, c *call) {
 		// A refusal of the recorder gets its own message and an audit entry.
 		// Other errors keep the answer of their sentinel.
 		if refused, ok := logRefusalOf(err, chunk.step, chunk.seq); ok {
-			// A refusal with a cause is logged by writeError in refuseLog.
-			if refused.cause == nil {
-				h.logRefused(ctx, err, refused.status, refused.body.Code, refused.body.Message)
-			}
-
-			h.refuseLog(w, r, c, &sp, refused)
+			h.refuseLog(w, r, c, &sp, refused, err)
 
 			return
 		}
@@ -1751,9 +1741,10 @@ func logRefusalOf(err error, step string, seq int) (*logRefusalError, bool) {
 }
 
 // refuseLog writes the audit entry of the refused log chunk and answers it. A
-// refusal with a cause gets the answer of the cause.
+// refusal with a cause gets the answer of the cause. err is the error for the log
+// line of a refusal with no cause.
 func (h *Handler) refuseLog(
-	w http.ResponseWriter, r *http.Request, c *call, sp *sessionPhase, refused *logRefusalError,
+	w http.ResponseWriter, r *http.Request, c *call, sp *sessionPhase, refused *logRefusalError, err error,
 ) {
 	h.recordLogRefusal(r, c, sp, refused.step, refused.reason)
 
@@ -1763,7 +1754,7 @@ func (h *Handler) refuseLog(
 		return
 	}
 
-	h.writeJSON(r.Context(), w, refused.status, refused.body)
+	h.writeRefusal(r.Context(), w, err, refused.status, refused.body, refused.reason)
 }
 
 // sessionLogCaps returns the caps of the log of a job session, from the limits

@@ -117,16 +117,27 @@ func (h *Handler) checkRelease(r *http.Request) error {
 		return fmt.Errorf("%w: the request has no %s header", runner.ErrInvalid, protocol.HeaderRelease)
 	}
 
+	_, err := h.clientRelease(protocol.HeaderRelease+" header", raw)
+
+	return err
+}
+
+// clientRelease parses the release raw that a client sent as what, and checks
+// it against the skew that this server accepts. The error never holds the text
+// of raw: it names the three numbers of a release that is outside the skew, and
+// leaves out its pre-release tag, which is free text of the client.
+func (h *Handler) clientRelease(what, raw string) (runner.Release, error) {
 	rel, err := runner.ParseRelease(raw)
 	if err != nil {
-		return fmt.Errorf("parse %s: %w", protocol.HeaderRelease, err)
+		return runner.Release{}, fmt.Errorf("%w: the %s is not major.minor.patch", runner.ErrInvalid, what)
 	}
 
-	if err = runner.CheckSkew(h.release, rel); err != nil {
-		return fmt.Errorf("check release: %w", err)
+	base := runner.Release{Major: rel.Major, Minor: rel.Minor, Patch: rel.Patch, Pre: ""}
+	if err = runner.CheckSkew(h.release, base); err != nil {
+		return runner.Release{}, fmt.Errorf("check the %s: %w", what, err)
 	}
 
-	return nil
+	return rel, nil
 }
 
 // claimedRunner returns the runner that a proof names. No signature is checked

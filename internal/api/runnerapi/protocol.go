@@ -111,9 +111,9 @@ func (h *Handler) parseJoin(r *http.Request, body []byte) (parsedJoin, error) {
 	// Defense in depth: checkProtocol parses the same header for each route;
 	// this check stays so that a caller that skips checkProtocol cannot store a
 	// runner with no release.
-	rel, err := runner.ParseRelease(r.Header.Get(protocol.HeaderRelease))
+	rel, err := h.clientRelease(protocol.HeaderRelease+" header", r.Header.Get(protocol.HeaderRelease))
 	if err != nil {
-		return none, h.refuseJoin(r, requestRefusedRelease, "", fmt.Errorf("parse release: %w", err))
+		return none, h.refuseJoin(r, requestRefusedRelease, "", err)
 	}
 
 	joining := runner.JoinRequest{

@@ -157,18 +157,6 @@ func TestWriteErrorUnknownAnswer(t *testing.T) {
 	}
 }
 
-// TestWriteErrorBareSentinelNoRefusedLine proves that a bare sentinel, which
-// the answer holds whole, writes no "runner request refused" line.
-func TestWriteErrorBareSentinelNoRefusedLine(t *testing.T) {
-	t.Parallel()
-
-	_, logged := writeErrorOf(t, errBadBody)
-
-	if strings.Contains(logged, "runner request refused") {
-		t.Fatalf("log = %q, must hold no refused line", logged)
-	}
-}
-
 // TestRefusedLevel proves the level of a refusal: Debug for an error that an
 // anonymous caller can cause, Warn for the others.
 func TestRefusedLevel(t *testing.T) {
@@ -201,7 +189,9 @@ func TestRefusedLevel(t *testing.T) {
 			)
 
 			h.logger = slog.New(slog.NewTextHandler(&buf, nil))
-			h.logRefused(t.Context(), tc.err, http.StatusBadRequest, "test.code", "sent text")
+			h.logRefused(t.Context(), refusedRequest{
+				err: tc.err, status: http.StatusBadRequest, code: "test.code", sent: "sent text", reason: "",
+			})
 
 			if got := strings.Contains(buf.String(), "runner request refused"); got != (tc.want == slog.LevelWarn) {
 				t.Fatalf("log = %q, refused line at default level = %t", buf.String(), got)
