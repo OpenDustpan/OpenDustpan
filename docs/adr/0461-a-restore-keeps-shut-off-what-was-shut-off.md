@@ -158,7 +158,9 @@ the roles and the grants of the backup, not the leaked token.
     - A sink has no switch to disable it. A subscription that is suspended or
       missing in the live data comes back suspended.
     - A restore into an installation that never held a namespace is the exception,
-      as in decision 9.
+      as in decision 9. The subscriptions stay active there, so the alerts work again
+      after the loss of a server. The result says how many are active, because a
+      test copy of an installation also sends to the real receivers.
 
 ## Questions to the owner
 
