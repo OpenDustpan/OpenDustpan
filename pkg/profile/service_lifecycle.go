@@ -62,7 +62,9 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 	}
 
 	if len(refs) > 0 {
-		return s.refuseLifecycle(ctx, fence, e, &InUseError{Profile: p.Name, Referrers: refs})
+		return s.refuseLifecycle(ctx, fence, e, &InUseError{
+			Profile: p.Name, Referrers: refs, Attached: nil, AttachedCount: 0,
+		})
 	}
 
 	d := Deletion{Namespace: t.Namespace, ID: p.ID, Latest: in.IfLatest, PurgeAfter: e.At.Add(s.retention)}
@@ -72,7 +74,7 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 
 	if err = s.store.Delete(ctx, d, fence, []audit.Entry{e}); err != nil {
 		if errors.Is(err, ErrInUse) || errors.Is(err, ErrDeletionProtected) {
-			return s.refuseLifecycle(ctx, fence, e, err)
+			return s.refuseLifecycle(ctx, fence, e, s.readableAttached(ctx, a, err))
 		}
 
 		return fmt.Errorf("delete profile %s: %w", p.Name, err)
@@ -86,6 +88,39 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 	})
 
 	return nil
+}
+
+// readableAttached returns err with only the attached objects that a may read. A
+// check that cannot answer leaves the object out.
+func (s *Service) readableAttached(ctx context.Context, a *Actor, err error) error {
+	inUse, ok := errors.AsType[*InUseError](err)
+	if !ok {
+		return err
+	}
+
+	shown := *inUse
+	shown.Attached = nil
+
+	for i := range inUse.Attached {
+		o := &inUse.Attached[i]
+
+		var action identity.Action
+
+		switch {
+		case o.IsUnit():
+			action = identity.ActionUnitRead
+		case o.IsCollection():
+			action = identity.ActionCollectionRead
+		default:
+			action = identity.ActionNamespaceRead
+		}
+
+		if s.requireOn(ctx, a, *o, action) == nil {
+			shown.Attached = append(shown.Attached, *o)
+		}
+	}
+
+	return &shown
 }
 
 // Restore brings back the deleted profile id of the namespace ns within its

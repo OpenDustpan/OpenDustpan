@@ -26,9 +26,11 @@ func TestProfileConformance(t *testing.T) {
 
 		wrapper := idempotencytest.TestWrapper(t, 1)
 
-		return profiletest.Store{
+		return withAttachments(s, profiletest.Store{
 			Profiles: s.Profiles(), Namespaces: s, Audit: s, Records: s.Idempotency(wrapper),
 			Sessions: s.ProfileSessions(), Keys: s,
+			Attachments: nil, NewUnit: nil, MoveUnit: nil, RemoveUnit: nil, PurgeUnit: nil, RemakeCollection: nil,
+			InsertAttachmentRow: nil, RunStatement: nil, DropAttachmentChecks: nil,
 			Remnants: func(t *testing.T, ns namespace.Name, id profile.ID) int {
 				t.Helper()
 
@@ -78,6 +80,6 @@ func TestProfileConformance(t *testing.T) {
 					t.Fatalf("give the label columns another collation: %v", err)
 				}
 			},
-		}
+		})
 	})
 }

@@ -64,7 +64,7 @@ func portableOutboxTables() []PortableTable {
 				{Name: "id", Kind: KindText},
 				{Name: "type", Kind: KindText},
 				{Name: portColObject, Kind: KindText},
-				{Name: "object_id", Kind: KindText},
+				{Name: portColObjectIDOfLock, Kind: KindText},
 				{Name: "subject", Kind: KindText},
 				{Name: "agent", Kind: KindText},
 				{Name: "severity", Kind: KindInteger},

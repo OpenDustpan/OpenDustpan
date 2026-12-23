@@ -162,6 +162,8 @@ func TestGetQueryGuards(t *testing.T) {
 
 	s := openKeepLockStore(t, testPostgresURL(t))
 	ports := profiletest.Store{
+		Attachments: nil, NewUnit: nil, MoveUnit: nil, RemoveUnit: nil, PurgeUnit: nil, RemakeCollection: nil,
+		InsertAttachmentRow: nil, RunStatement: nil, DropAttachmentChecks: nil,
 		Profiles:       s.Profiles(),
 		Namespaces:     s,
 		Audit:          s,

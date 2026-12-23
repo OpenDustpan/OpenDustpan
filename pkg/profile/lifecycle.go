@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -17,27 +18,61 @@ const DeletedRetention = 30 * 24 * time.Hour
 // Store.Expired answers.
 const MaxPurgePage = 100
 
+// MaxNamedAttached is the largest number of objects in InUseError.Attached.
+const MaxNamedAttached = 10
+
 // InUseError reports a delete of a profile that live profiles import or read
-// with profiles[...]. Referrers names each one, with the revision that holds
-// the read. It wraps ErrInUse.
+// with profiles[...], or that has an attachment. Referrers names each profile,
+// with the revision that holds the read. Attached holds the objects of the first
+// attachments, at most MaxNamedAttached, and AttachedCount is the number of the
+// attachments. The service leaves out each object that the caller may not read.
+// The number still counts it. It wraps ErrInUse.
 type InUseError struct {
 	Profile   Name
 	Referrers []Referrer
+	Attached  []identity.Object
+	// AttachedCount is the number of attachments of the profile.
+	AttachedCount int
 }
 
 // Error implements error.
 func (e *InUseError) Error() string {
-	names := make([]string, 0, len(e.Referrers))
-	for _, r := range e.Referrers {
-		names = append(names, string(r.Name)+" (revision "+itoa(r.Revision)+")")
+	var reasons []string
+
+	if len(e.Referrers) > 0 {
+		names := make([]string, 0, len(e.Referrers))
+		for _, r := range e.Referrers {
+			names = append(names, string(r.Name)+" (revision "+itoa(r.Revision)+")")
+		}
+
+		reasons = append(reasons, strings.Join(names, ", ")+
+			" import or read it: remove each read, then delete the profile")
 	}
 
-	return "profile " + string(e.Profile) + " is in use: " + strings.Join(names, ", ") +
-		" import or read it: remove each read, then delete the profile"
+	if e.AttachedCount > 0 {
+		reasons = append(reasons, "it has "+itoa(e.AttachedCount)+" attachments"+e.attachedNames()+
+			": detach each one, then delete the profile")
+	}
+
+	return "profile " + string(e.Profile) + " is in use: " + strings.Join(reasons, "; ")
 }
 
 // Unwrap returns ErrInUse.
 func (e *InUseError) Unwrap() error { return ErrInUse }
+
+// attachedNames returns the names of the objects in Attached.
+func (e *InUseError) attachedNames() string {
+	if len(e.Attached) == 0 {
+		return ""
+	}
+
+	names := make([]string, 0, len(e.Attached))
+	for i := range e.Attached {
+		names = append(names, e.Attached[i].String())
+	}
+
+	return ", for example on " + strings.Join(names, ", ")
+}
 
 // Deletion is a soft delete of a live profile: the profile and the newest
 // revision that the caller read, and the end of the recovery window.

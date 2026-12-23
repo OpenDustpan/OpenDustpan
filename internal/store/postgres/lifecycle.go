@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -496,17 +497,10 @@ func (s *Store) purgeUnit(
 			return err
 		}
 
-		removed, gateErr := purgeUnitGate(
-			ctx,
-			q,
-			unitGate{ns: fence.Namespace, tool: u.tool, name: deleted.Name, id: u.id},
-			audit.MaxChanges-len(e.Changes),
-		)
+		gateErr := purgeUnitRules(ctx, q, &e, unitGate{ns: fence.Namespace, tool: u.tool, name: deleted.Name, id: u.id})
 		if gateErr != nil {
 			return gateErr
 		}
-
-		e.Changes = append(e.Changes, removed...)
 
 		if err := deleteUnitLinks(ctx, q, fence.Namespace, u.id); err != nil {
 			return err
@@ -533,6 +527,25 @@ func (s *Store) purgeUnit(
 
 		return appendInventoryChange(ctx, q, purged)
 	})
+}
+
+// purgeUnitRules removes the profile attachments and the gate objects of the
+// purged unit u. The audit entry e lists them. The attachments come first: the
+// gate objects fill the room that the changes of the entry have left.
+func purgeUnitRules(ctx context.Context, q *db.Queries, e *audit.Entry, u unitGate) error {
+	err := deleteObjectAttachments(ctx, q, e, u.ns, removedObject{kind: profile.AttachmentUnit, id: u.id})
+	if err != nil {
+		return err
+	}
+
+	removed, err := purgeUnitGate(ctx, q, u, audit.MaxChanges-len(e.Changes))
+	if err != nil {
+		return err
+	}
+
+	e.Changes = append(e.Changes, removed...)
+
+	return nil
 }
 
 // deleteUnitSharingRules removes the sharing rules that name the unit by its

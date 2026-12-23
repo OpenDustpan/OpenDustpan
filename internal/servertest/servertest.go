@@ -854,6 +854,7 @@ func explicitStoreOptions(store *postgres.Store, wrapper secret.Wrapper, logger 
 		dustpan.WithUnitSettingsStore(store.UnitSettings()),
 		dustpan.WithProfileStore(store.Profiles()),
 		dustpan.WithProfileSessions(store.ProfileSessions()),
+		dustpan.WithProfileAttachments(store.ProfileAttachments()),
 		dustpan.WithIssuerStore(store.Issuer()),
 		dustpan.WithIdempotencyStore(store.Idempotency(wrapper)),
 		dustpan.WithSelfServiceBlueprints(store.SelfServiceBlueprints()),
