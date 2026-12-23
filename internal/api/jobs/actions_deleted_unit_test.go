@@ -171,7 +171,8 @@ func cancelAnswer(t *testing.T, h http.Handler) unitAnswer {
 func TestDamagedJobOfADeletedUnitAnswers409(t *testing.T) {
 	t.Parallel()
 
-	reader := append(namespaceHolds(), "job:approve acme", "unit:redact acme", "job:read-logs acme")
+	reader := append(namespaceHolds(),
+		"job:approve acme", "unit:redact acme", "job:read-logs acme", string(identity.ActionJobReadPlans)+" acme")
 
 	for _, rt := range damagedReadRoutes() {
 		t.Run(rt.name, func(t *testing.T) {
