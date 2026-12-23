@@ -1,4 +1,4 @@
-Issue: to be filed with the first pull request.
+Issue: #6106.
 
 ## Why
 
@@ -27,8 +27,8 @@ The user path:
    reason. No other apply starts.
 3. **API or CLI.** The developer downloads the file and compares it with the
    infrastructure.
-4. **API or CLI.** A person with `unit:write-forced` releases the lock. They say
-   if the server stores the kept file as the next state version, or refuses it.
+4. **API or CLI.** A person with `unit:write-forced`, `unit:write` and a fresh
+   authentication releases the lock. They say if the server stores the kept file as the next state version, or refuses it.
 
 | Error | What the person reads | What helps |
 | --- | --- | --- |
@@ -80,10 +80,11 @@ on main.
   current serial." **This change extends it:** with the choice "store", the content
   is the kept file. Without this, the hint of OpenTofu fails: after the release,
   the lineage is new, and the server refuses `tofu state push errored.tfstate`.
-  The ADR has no decision with the tag "(owner)". Its context names the owner as a
-  part of the discussion.
+  The ADR has no decision with the tag "(owner)". The lead decided this extension on
+  23 December 2026 (lead).
 - ADR 26 decision 3 (accepted): a new version "needs a higher serial than the
-  current state". It agrees: the server sets the serial.
+  current state". It agrees: the server sets the serial. For a client-encrypted
+  file, the server cannot, and the check applies to the serial of the file.
 - ADR 240 decision 1 (product manager): "A state download by a person is a
   reveal". It agrees: the download writes an entry of the kind `reveal`.
 - ADR 227 (accepted): a secret reveal needs a fresh authentication. It agrees.
