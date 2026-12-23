@@ -68,6 +68,8 @@ func (s *Starter) StartPlan(ctx context.Context, actor job.Actor, unit graph.Uni
 		return "", trigger.ErrRunAs
 	}
 
+	// Defense in depth: the dispatcher validates the trigger and its unit too.
+	// This check does not rely on that, and it stops a bad unit before the lookup.
 	if err := unit.Validate(); err != nil {
 		return "", fmt.Errorf("start plan: %w", trigger.ErrInvalid)
 	}
