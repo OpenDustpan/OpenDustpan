@@ -329,6 +329,20 @@ func testRestoreAreaCleanup(t *testing.T, newStore RestoreFactory) {
 
 	cleanup := r.held.Claim.Step(backup.RestoreStepCleanup)
 
+	// A holder that lost its claim drops nothing, also where the drops share
+	// no transaction with the check.
+	stale := cleanup
+	stale.Token--
+
+	_, staleErr := r.staging.CleanRestoreAreas(ctx, stale, r.id, time.Second)
+	if !errors.Is(staleErr, durable.ErrClaimLost) {
+		t.Fatalf("cleanup with a stale fence: error = %v, want ErrClaimLost", staleErr)
+	}
+
+	if got := r.areas(t); len(got) != 3 {
+		t.Fatalf("staging areas after the refused cleanup = %+v, want %s, %s and %s", got, own, newer, foreign)
+	}
+
 	dropped, err := r.staging.CleanRestoreAreas(ctx, cleanup, r.id, time.Second)
 	if err != nil {
 		t.Fatalf("cleanup: %v", err)

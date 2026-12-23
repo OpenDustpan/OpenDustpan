@@ -66,7 +66,10 @@ type startBody struct {
 	// refuses a member that is null or is not an object of strings.
 	RequiredLabels map[string]string `json:"requiredLabels,omitempty"`
 	Location       *locationRequest  `json:"location"`
-	Reason         string            `json:"reason"`
+	// Edits makes the job a write-back: the server commits these changes of the
+	// config files of the unit to git.
+	Edits  []editRequest `json:"edits,omitempty"`
+	Reason string        `json:"reason"`
 	// BreakFreezeReason, when it is present, asks for a break-glass start through
 	// an active freeze. The reason must not be empty. An absent field is no
 	// break-glass.
@@ -137,6 +140,8 @@ func (h *Handler) startJob(w http.ResponseWriter, r *http.Request, p identity.Pr
 
 	j, created, err := h.starter.StartOnce(ctx, actor, req)
 	if err != nil {
+		err = markWriteBack(err, &req)
+
 		// Every refusal of the start writes an audit entry, not only the
 		// refusal of the Authorizer: a policy, an agent mode, a freeze, a
 		// limit and a gate refuse the person too.
@@ -169,7 +174,7 @@ func (h *Handler) startJob(w http.ResponseWriter, r *http.Request, p identity.Pr
 		w.Header().Set(replayedHeader, "true")
 	}
 
-	h.answerStartedJob(ctx, w, http.StatusCreated, &j)
+	h.answerStart(ctx, w, &j)
 }
 
 // denialRecorded reports whether the service already wrote the denial entry
@@ -181,9 +186,14 @@ func denialRecorded(err error) bool {
 	return ok
 }
 
-// requestedAction returns the action that starts the requested operation on a
-// runner, and the start of a plan for an operation that has none.
+// requestedAction returns the action that starts req, which a refusal names when the
+// error names none: the write-back, the requested operation on a runner, or the start
+// of a plan for an operation that has none.
 func requestedAction(req *job.StartRequest) identity.Action {
+	if req.Executor == job.ExecutorWriteBack {
+		return identity.ActionUnitWriteBack
+	}
+
 	var spec job.Spec
 
 	spec.Unit, spec.Operation, spec.Executor = req.Unit, req.Operation, job.ExecutorRunner
@@ -270,7 +280,7 @@ func failClosedReason(err error) (string, bool) {
 		// The start fails closed, so the denial is in the audit log.
 		return reasonNoSourceFilter, true
 	default:
-		return "", false
+		return gitHostReason(err)
 	}
 }
 
@@ -358,11 +368,19 @@ func readStartBody(w http.ResponseWriter, r *http.Request) (*startBody, error) {
 			return nil, errRefProtectedField
 		}
 
+		if namesField(raw, "delivery") {
+			return nil, errDeliveryField
+		}
+
 		return nil, fmt.Errorf("%w: send one JSON object with a known field set", errBody)
 	}
 
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%w: send one JSON object only", errBody)
+	}
+
+	if err := checkEditBody(raw, &body); err != nil {
+		return nil, err
 	}
 
 	return &body, nil
@@ -372,16 +390,7 @@ func readStartBody(w http.ResponseWriter, r *http.Request) (*startBody, error) {
 // refProtected, which the server sets and a request cannot. It only picks the
 // text of a refused body: startBody has no such field, so the strict decode
 // refuses the body in any case.
-func namesRefProtected(raw []byte) bool {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
-		return false
-	}
-
-	_, ok := fields["refProtected"]
-
-	return ok
-}
+func namesRefProtected(raw []byte) bool { return namesField(raw, "refProtected") }
 
 // errLabelsShape is the one text of a requiredLabels member that is not an
 // object of strings. It never repeats the member.
@@ -488,14 +497,14 @@ func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key str
 		}
 	}
 
-	return job.StartRequest{
+	return withEdits(job.StartRequest{
 		Unit: unit, Operation: op, Purpose: "", Executor: "", Location: loc, Pool: b.Pool, RequiredLabels: labels,
 		Edits: nil, Delivery: "",
 		Source: job.SourceAPI, IdempotencyKey: key, Reason: b.Reason, BreakGlass: nil, Trigger: nil,
 		Channel:  facts.Channel(),
 		SourceIP: facts.SourceIP(), UserAgent: facts.UserAgent(),
 		RequestID: facts.RequestID(),
-	}, nil
+	}, b), nil
 }
 
 // refusalsOf runs the checks of the body whose refusal writes an audit
@@ -516,12 +525,16 @@ func (h *Handler) refusalsOf(
 	return req, err
 }
 
-// authorizeStart checks the runner operation before admission or a call to
+// authorizeStart checks the start action before admission or a call to
 // the starter. Defense in depth: the service checks the resolved unit and
 // the planned executor again. The recorder writes one entry on failure.
 func (h *Handler) authorizeStart(r *http.Request, p identity.Principal, req *job.StartRequest) error {
 	var spec job.Spec
 	spec.Unit, spec.Operation, spec.Executor = req.Unit, req.Operation, job.ExecutorRunner
+	if req.Executor != "" {
+		spec.Executor = req.Executor
+	}
+
 	needs, err := job.StartRequirements(spec, nil)
 	if err != nil {
 		return err

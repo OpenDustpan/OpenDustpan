@@ -42,9 +42,11 @@ type abandonWorld struct {
 	fake   *githubfake.Fake
 	forges *forge.Service
 	url    string
-	fence  namespace.Fence
-	unit   identity.Object
-	conn   string
+	// key is the Idempotency-Key of each request, or empty for no header.
+	key   string
+	fence namespace.Fence
+	unit  identity.Object
+	conn  string
 }
 
 // abandonEntry returns an audit entry of the test for object.
@@ -57,8 +59,17 @@ func abandonEntry(ns namespace.Name, action, object string) audit.Entry {
 	return e
 }
 
-// newAbandonWorld starts the server over a new SQLite database.
+// newAbandonWorld starts a server with no write-back executor: the test claims
+// the phases itself.
 func newAbandonWorld(t *testing.T) *abandonWorld {
+	t.Helper()
+
+	return newWriteBackWorld(t, func(srv *Server) { srv.writeBackExecutor = nil })
+}
+
+// newWriteBackWorld starts the server over a new SQLite database, after the
+// changes of set.
+func newWriteBackWorld(t *testing.T, set func(srv *Server)) *abandonWorld {
 	t.Helper()
 
 	var w abandonWorld
@@ -108,6 +119,8 @@ func newAbandonWorld(t *testing.T) *abandonWorld {
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
+
+	set(srv)
 
 	w.srv = srv
 	w.serve(t, srv)
@@ -166,6 +179,10 @@ func (w *abandonWorld) request(t *testing.T, method, path, body string, want int
 
 	req.Header.Set("Authorization", "Bearer "+abandonToken)
 	req.Header.Set("Content-Type", "application/json")
+
+	if w.key != "" {
+		req.Header.Set("Idempotency-Key", w.key)
+	}
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

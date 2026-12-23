@@ -465,9 +465,7 @@ func (s *service) authorizeAll(ctx context.Context, a Actor, reqs []Requirement)
 // It also refuses a job that needs a part that this server does not have. The
 // claim of each phase asks the same question and does not rely on this check.
 func (s *service) checkGates(ctx context.Context, unit identity.Object, spec *Spec) error {
-	changes := spec.Changes()
-
-	if changes {
+	if spec.ChangesResources() {
 		if err := s.gates.MissingParts(); err != nil {
 			return fmt.Errorf("start %s: %w", spec.Operation, err)
 		}
@@ -483,7 +481,7 @@ func (s *service) checkGates(ctx context.Context, unit identity.Object, spec *Sp
 		return fmt.Errorf("%w: the gates of the unit cannot be read, so the start is refused", ErrGateEnforced)
 	}
 
-	if !changes {
+	if !spec.Changes() {
 		enforced = gatesOfPlan(enforced)
 	}
 
@@ -968,7 +966,7 @@ func startChanges(j *Job, policyVersion string) []audit.Change {
 		)
 	}
 
-	return changes
+	return append(changes, editChanges(j)...)
 }
 
 // persist stores the new job. A job whose first phase has no open gate

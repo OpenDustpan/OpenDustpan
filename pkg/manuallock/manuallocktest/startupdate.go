@@ -44,10 +44,26 @@ func (f startFixture) create(t *testing.T, kind stack.UpdateKind, dryRun bool) s
 	t.Helper()
 
 	u := stack.Update{
-		TokenID: "", JournalVersion: 0, CreatedAt: now(), StartedAt: time.Time{}, EndedAt: time.Time{},
-		Lease: stack.Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}}, ID: stack.UpdateID(ident.NewID("")),
-		Kind: kind, Status: stack.StatusNotStarted, Ref: f.ref, DryRun: dryRun, Version: 0, Revision: 1,
-		CreatedBy: "", JobID: "", GitHead: "", CLIVersion: "", RestoredFrom: 0, CheckpointBytes: 0,
+		TokenID:         "",
+		JournalVersion:  0,
+		CreatedAt:       now(),
+		StartedAt:       time.Time{},
+		EndedAt:         time.Time{},
+		Lease:           stack.Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}},
+		ID:              stack.UpdateID(ident.NewID("")),
+		Kind:            kind,
+		Status:          stack.StatusNotStarted,
+		Ref:             f.ref,
+		DryRun:          dryRun,
+		Version:         0,
+		Revision:        1,
+		CreatedBy:       "",
+		JobID:           "",
+		JobClaim:        stack.JobClaim{Operation: "", Token: 0, Fence: 0},
+		GitHead:         "",
+		CLIVersion:      "",
+		RestoredFrom:    0,
+		CheckpointBytes: 0,
 	}
 
 	key := stack.UpdateKey{NewKey: noItemKey}

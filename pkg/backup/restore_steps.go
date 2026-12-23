@@ -505,6 +505,10 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 		return nil, err
 	}
 
+	if claimErr := s.checkStageClaim(ctx, sc.Fence, in.ID); claimErr != nil {
+		return nil, claimErr
+	}
+
 	staged, report, err := s.live.StageRestore(ctx, area, stage)
 	if err != nil {
 		return nil, fmt.Errorf("stage backup %s for restore %s: %w", in.BackupID, in.ID, err)
@@ -539,6 +543,30 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 	dev.report.NotHeld = dev.notHeld
 
 	return encodeStageResult(in, area, pinned, dev)
+}
+
+// checkStageClaim checks the claim of f just before the stage of restore id
+// copies the backup into its area. A holder that lost its claim before the
+// stage copies nothing, and leaves no area that only a later restore drops. A
+// restore whose row ended needs no stage, and no retry changes that, so the
+// error is permanent.
+//
+// Defense in depth: the area carries the claim token, and the record of the
+// step is fenced, so the swap never uses the area of a stale holder. This
+// check stays so that a stale holder does not copy at all. It does not rely
+// on the name of the area or on the record.
+func (s *RestoreService) checkStageClaim(ctx context.Context, f durable.StepFence, id RestoreID) error {
+	err := s.live.CheckRestoreFence(ctx, f, id)
+	if err == nil {
+		return nil
+	}
+
+	wrapped := fmt.Errorf("check the claim before the stage of restore %s: %w", id, err)
+	if errors.Is(err, ErrRestoreNotRunning) {
+		return durable.Permanent(wrapped)
+	}
+
+	return wrapped
 }
 
 // encodeStageResult encodes the result of the stage step of restore in.
@@ -1421,6 +1449,18 @@ func (s *RestoreService) leave(
 // stepCleanup deletes the temporary blob keys of this restore and of each
 // restore that ended, then drops the old live data and the staging areas.
 func (s *RestoreService) stepCleanup(ctx context.Context, sc durable.StepContext, in restoreInput) ([]byte, error) {
+	// The deletes change a store that the fence does not guard, so the claim is
+	// checked just before them. A holder that lost its claim deletes nothing.
+	// The check reads the fence before the row, so ErrRestoreNotRunning comes
+	// from a live holder: the cleanup of a row that ended goes on.
+	//
+	// Defense in depth: the drop of the areas below checks the fence in its own
+	// transaction. This check stays because that transaction does not cover the
+	// blob store.
+	if err := s.live.CheckRestoreFence(ctx, sc.Fence, in.ID); err != nil && !errors.Is(err, ErrRestoreNotRunning) {
+		return nil, fmt.Errorf("check the claim before the cleanup of restore %s: %w", in.ID, err)
+	}
+
 	if err := s.deleteTempKeys(ctx, in.ID); err != nil {
 		return nil, err
 	}

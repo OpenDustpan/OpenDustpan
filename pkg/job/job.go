@@ -414,6 +414,13 @@ func (s *Spec) Changes() bool {
 	return s.Executor == ExecutorWriteBack || s.Operation != OperationPlan
 }
 
+// ChangesResources reports whether a job of s can change real resources or state. A
+// write-back changes only the code in git, so it needs no part of the server that an
+// apply needs.
+func (s *Spec) ChangesResources() bool {
+	return s.Changes() && s.Executor != ExecutorWriteBack
+}
+
 // AgentRef names the agent that acts for the principal of a request: the
 // run ID of a call of the built-in agent, or the MCP session ID of a call
 // of an outside agent. The empty value names no agent: the principal acts
@@ -550,6 +557,15 @@ type Job struct {
 // match the spec, and a runner gets a phase and not a spec.
 func (j *Job) Changes() bool {
 	return j.Spec.Changes() || slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Kind != PhasePlan })
+}
+
+// ChangesResources reports whether j can change real resources or state. Only a
+// write-back whose phases all deliver to git, and a job that only plans, cannot. A
+// write-back with another phase counts as a change, for the reason of Changes.
+func (j *Job) ChangesResources() bool {
+	other := slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Kind != PhaseDeliver })
+
+	return j.Changes() && (j.Spec.ChangesResources() || other)
 }
 
 // Phase is one phase of a job and its record.

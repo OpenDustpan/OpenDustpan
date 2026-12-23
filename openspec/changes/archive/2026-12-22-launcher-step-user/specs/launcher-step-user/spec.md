@@ -22,23 +22,23 @@ The launcher SHALL check the step user once, before the session exchange. It SHA
 
 #### Scenario: step user is user 0
 - **WHEN** the step user is `0:2000`
-- **THEN** the launcher logs `the step user must not be user 0 or group 0.` and ends with `ExitUsage` before the session exchange
+- **THEN** the launcher logs an error that ends with `the step user must not be user 0` and ends with `ExitUsage` before the session exchange
 
 #### Scenario: step user is the launcher user
 - **WHEN** the launcher runs as UID 2000 and the step user is `2000:3000`
-- **THEN** the launcher logs `the step user must not be the user of the launcher (2000).` and ends with `ExitUsage`
+- **THEN** the launcher logs an error that ends with `the step user must not be the user of the launcher (2000)` and ends with `ExitUsage`
 
 #### Scenario: step group is the launcher group
 - **WHEN** the launcher runs as `2000:2000` and the step user is `3000:2000`
-- **THEN** the launcher logs `the step group must not be the group of the launcher (2000).` and ends with `ExitUsage` before the session exchange
+- **THEN** the launcher logs an error that ends with `the step group must not be the group of the launcher (2000)` and ends with `ExitUsage` before the session exchange
 
 #### Scenario: work directory not reachable
 - **WHEN** the step user is `3000:3000` and the work directory has mode 0700 with the launcher as owner
-- **THEN** the launcher logs `the step user 3000 cannot reach the work directory /dustpan/work.` and ends with `ExitSandbox`
+- **THEN** the launcher logs an error with the text `the step user cannot use the work directory` and the user and group 3000, and ends with `ExitSandbox`
 
 #### Scenario: no step user
 - **WHEN** no step user is configured and the launcher runs as `65532:65532`
-- **THEN** the launcher logs `steps run as the launcher user 65532:65532.` and starts each step with no `Credential`
+- **THEN** the launcher logs the message `steps run as the launcher user` with `uid=65532` and `gid=65532`, and starts each step with no `Credential`
 
 ### Requirement: Capability sets of the launcher
 
@@ -46,7 +46,7 @@ In `run` mode with a step user, the launcher SHALL read its capability sets once
 
 #### Scenario: capability missing
 - **WHEN** the step user is `3000:3000` and the effective set has no `CAP_SETUID`
-- **THEN** the launcher logs `capability CAP_SETUID is missing from the effective set.` and ends with `ExitSandbox` before the session exchange
+- **THEN** the launcher logs an error that ends with `capability CAP_SETUID is missing from the effective set.` and ends with `ExitSandbox` before the session exchange
 
 #### Scenario: extra capability
 - **WHEN** the step user is `3000:3000` and the permitted set also has `CAP_CHOWN`
@@ -82,7 +82,7 @@ With a separate step user, the launcher SHALL start each step with a `Credential
 
 #### Scenario: started process has another saved user
 - **WHEN** `/proc/<pid>/status` of the started step shows `Uid: 3000 3000 0 3000`
-- **THEN** the launcher kills the process group of the step and the step fails with the reason `the step process runs as user 0, not the step user 3000.`
+- **THEN** the launcher kills the process group of the step and the step fails with the reason `the started process has another user, group or group list`
 
 #### Scenario: status read refused
 - **WHEN** the read of `/proc/<pid>/status` fails with `EACCES` because `/proc` has `hidepid`
@@ -102,7 +102,7 @@ Before the session exchange, a child of a separate step user SHALL create the ch
 
 #### Scenario: directory exists
 - **WHEN** a directory or a link exists at the name `checkout`
-- **THEN** the launcher logs `the directory checkout of the step user cannot be created: <reason>.`, changes no mode, and ends with `ExitSandbox` before the session exchange
+- **THEN** the launcher logs an error with the text `the directory of the step has another owner, mode or type`, changes no mode, and ends with `ExitSandbox` before the session exchange
 
 #### Scenario: owner differs
 - **WHEN** the new directory `home` has the owner `65532:65532`
@@ -138,7 +138,7 @@ The launcher SHALL create the step root `steps-` and 26 base32 characters (128 `
 
 #### Scenario: step index out of bound
 - **WHEN** a phase has a step with index 10000
-- **THEN** that step does not start, and its step end gives exit code -1 and the reason `the step index 10000 is above 9999.`
+- **THEN** that step does not start, the launcher sends no step end for it, and the phase fails with the reason `the directory of the step has another owner, mode or type`
 
 ### Requirement: Removal of the directory of a step
 
