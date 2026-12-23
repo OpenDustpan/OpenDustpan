@@ -138,6 +138,9 @@ type Store struct {
 	// reads runs the short catalog reads of the backup and restore code with
 	// the bounds of the API paths.
 	reads guardedDB
+	// exportBound is the bound of the export of a backup. It is backupBound.
+	// An internal test sets a shorter one.
+	exportBound longBound
 	// attemptDeadline gives the attempt deadline of a transaction that can
 	// write an item key record. It is secret.AttemptDeadline. An internal test
 	// sets a shorter one.
@@ -260,6 +263,7 @@ func poolConfig(url string) (*pgxpool.Config, FailoverSettings, error) {
 	cfg.ConnConfig.RuntimeParams["search_path"] = pgIdent(live) + ", " + pgIdent(ctl)
 	maps.Copy(cfg.ConnConfig.RuntimeParams, serverTimeoutParams())
 	cfg.ShouldPing = shouldPing
+	recordSessionEnd(&cfg.ConnConfig.Config)
 
 	return cfg, plan.report, nil
 }
@@ -293,6 +297,7 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 		beforeLockDelete:    nil,
 		afterSequenceCheck:  nil,
 		stateLockWait:       0,
+		exportBound:         backupBound(),
 		binaryVersion:       "",
 		gate:                nil,
 		kind:                "",

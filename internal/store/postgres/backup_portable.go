@@ -30,12 +30,12 @@ func (s *Store) ExportPortable(
 
 	// The export reads every table in one snapshot, so it takes the swap lock
 	// before the snapshot like every other snapshot read.
-	err := s.inLongTx(ctx, backupBound(), s.snapshotOptions(), func(tx pgx.Tx) error {
+	err := s.inLongTx(ctx, s.exportBound, s.snapshotOptions(), func(tx pgx.Tx) error {
 		var counts map[string]int64
 
 		var err error
 
-		files, counts, err = backup.WritePortable(ctx, sink, pgReader(tx))
+		files, counts, err = backup.WritePortable(ctx, boundSink(sink, s.exportBound.idle), pgReader(tx))
 		if err != nil {
 			return err
 		}

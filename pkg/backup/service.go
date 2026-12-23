@@ -1729,6 +1729,7 @@ func abortOpen(writers []*targetWriter, cause error) int {
 // later Close returns the error of the first Close, or nil after an Abort.
 type targetWriter struct {
 	pipe     *io.PipeWriter
+	cancel   context.CancelFunc
 	done     chan error
 	size     int64
 	limit    int64
@@ -1746,9 +1747,12 @@ var _ abortSink = (*targetWriter)(nil)
 func newTargetWriter(ctx context.Context, target blob.Store, key blob.Key, limit int64) *targetWriter {
 	reader, writer := io.Pipe()
 	done := make(chan error, 1)
+	putCtx, cancel := context.WithCancel(ctx)
 
 	go func() {
-		err := target.Put(ctx, key, reader)
+		defer cancel()
+
+		err := target.Put(putCtx, key, reader)
 		if err != nil {
 			_ = reader.CloseWithError(err) // PipeReader.CloseWithError always returns nil.
 		}
@@ -1756,7 +1760,9 @@ func newTargetWriter(ctx context.Context, target blob.Store, key blob.Key, limit
 		done <- err
 	}()
 
-	return &targetWriter{pipe: writer, done: done, size: 0, limit: limit, once: sync.Once{}, closeErr: nil}
+	return &targetWriter{
+		pipe: writer, cancel: cancel, done: done, size: 0, limit: limit, once: sync.Once{}, closeErr: nil,
+	}
 }
 
 // Write streams p into the object. It fails above the limit, so an oversized
@@ -1791,9 +1797,10 @@ func (w *targetWriter) Close() error {
 }
 
 // Abort ends the object with err, so the target stores nothing for it. It
-// waits until the target Put returns. It does nothing after a Close or an
-// Abort.
+// cancels the target Put, also while a Write or a Close waits for it, and waits
+// until the Put returns. It does nothing after a Close or an Abort.
 func (w *targetWriter) Abort(err error) {
+	w.cancel()
 	w.abortOpen(err)
 }
 

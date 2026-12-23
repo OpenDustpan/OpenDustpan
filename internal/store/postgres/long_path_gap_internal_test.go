@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -25,37 +26,102 @@ func endSession(ctx context.Context, s *Store, pid uint32) error {
 	return nil
 }
 
-// TestLongTransactionInAGap proves that a long transaction whose session dies
-// ends with a gap, also when its function returns only its own sentinel, and
-// that an error of the function in a live session stays as it is.
+// closeSocket closes the connection of tx with no word from the server, as a
+// lost network path does.
+func closeSocket(_ context.Context, _ *Store, tx pgx.Tx) error {
+	if err := tx.Conn().PgConn().Conn().Close(); err != nil {
+		return fmt.Errorf("close the connection: %w", err)
+	}
+
+	return nil
+}
+
+// terminate ends the session of tx, as a failover does.
+func terminate(ctx context.Context, s *Store, tx pgx.Tx) error {
+	return endSession(ctx, s, tx.Conn().PgConn().PID())
+}
+
+// outlive waits until the server ended the session of tx on its own.
+func outlive(ctx context.Context, s *Store, tx pgx.Tx) error {
+	const query = `SELECT count(*) FROM pg_stat_activity WHERE pid = $1`
+
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+
+	for left := 1; left > 0; <-tick.C {
+		if err := s.pool.QueryRow(ctx, query, int64(tx.Conn().PgConn().PID())).Scan(&left); err != nil {
+			return fmt.Errorf("read the session: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// limitTransaction gives tx a transaction timeout and waits for its end.
+func limitTransaction(ctx context.Context, s *Store, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, "SET LOCAL transaction_timeout = '300ms'"); err != nil {
+		return fmt.Errorf("set the transaction timeout: %w", err)
+	}
+
+	return outlive(ctx, s, tx)
+}
+
+// stayAlive leaves the session of tx open.
+func stayAlive(context.Context, *Store, pgx.Tx) error { return nil }
+
+// readRows makes one statement in tx and fails with the sentinel of an export
+// only, also when the statement ran.
+func readRows(ctx context.Context, tx pgx.Tx) error {
+	var n int
+	if err := tx.QueryRow(ctx, "SELECT 1").Scan(&n); err != nil {
+		return fmt.Errorf("read a row: %w", backup.ErrExportRead)
+	}
+
+	return fmt.Errorf("read row %d: %w", n, backup.ErrExportRead)
+}
+
+// TestLongTransactionInAGap proves that a long transaction ends with a gap only
+// when its session died because the database cannot be reached, also when its
+// function returns only its own sentinel. A session that the server ended at
+// one of its bounds is no gap, and neither is an error in a live session.
 func TestLongTransactionInAGap(t *testing.T) {
 	t.Parallel()
 
 	s := openStoreURL(t, pgtest.MigratedURL(t, testURL(t)))
 
-	run := func(before func(ctx context.Context, tx pgx.Tx) error) error {
-		return s.inLongTx(t.Context(), backupBound(), defaultTx(), func(tx pgx.Tx) error {
-			if err := before(t.Context(), tx); err != nil {
-				return err
-			}
+	long := backupBound()
+	short := long
+	short.idle = shortDeadline
 
-			var n int
-			if err := tx.QueryRow(t.Context(), "SELECT 1").Scan(&n); err != nil || n == 1 {
-				return fmt.Errorf("read rows: %w", backup.ErrExportRead)
-			}
+	cases := []struct {
+		name  string
+		bound longBound
+		end   func(ctx context.Context, s *Store, tx pgx.Tx) error
+		gap   bool
+	}{
+		{name: "the server stops", bound: long, end: terminate, gap: true},
+		{name: "the connection closes", bound: long, end: closeSocket, gap: true},
+		{name: "the idle bound", bound: short, end: outlive, gap: false},
+		{name: "the transaction bound", bound: long, end: limitTransaction, gap: false},
+		{name: "a live session", bound: long, end: stayAlive, gap: false},
+	}
 
-			return nil
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := s.inLongTx(t.Context(), tc.bound, defaultTx(), func(tx pgx.Tx) error {
+				if err := tc.end(t.Context(), s, tx); err != nil {
+					return err
+				}
+
+				return readRows(t.Context(), tx)
+			})
+
+			if errors.Is(err, namespace.ErrUnreachable) != tc.gap || !errors.Is(err, backup.ErrExportRead) {
+				t.Errorf("long transaction = %v, want ErrExportRead and a gap: %t", err, tc.gap)
+			}
 		})
-	}
-
-	dead := run(func(ctx context.Context, tx pgx.Tx) error { return endSession(ctx, s, tx.Conn().PgConn().PID()) })
-	if !errors.Is(dead, namespace.ErrUnreachable) || !errors.Is(dead, backup.ErrExportRead) {
-		t.Errorf("long transaction whose session died = %v, want ErrUnreachable and ErrExportRead", dead)
-	}
-
-	alive := run(func(context.Context, pgx.Tx) error { return nil })
-	if errors.Is(alive, namespace.ErrUnavailable) || !errors.Is(alive, backup.ErrExportRead) {
-		t.Errorf("long transaction in a live session = %v, want only ErrExportRead", alive)
 	}
 }
 
