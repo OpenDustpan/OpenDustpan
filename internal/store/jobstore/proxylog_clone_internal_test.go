@@ -60,7 +60,7 @@ func TestEndProxyLogsRefusesAnEntryThatIsNotValid(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for operation, want := range map[string]error{"op-1": nil, "op\rFAKE": job.ErrInvalid} {
+	for operation, want := range map[string]error{"op-1": nil, "op\rFAKE": ErrDamaged} {
 		var (
 			cur job.Job
 			l   job.ProxyLog
@@ -79,7 +79,7 @@ func TestEndProxyLogsRefusesAnEntryThatIsNotValid(t *testing.T) {
 		tx := &auditTx{Tx: nil, entries: 0}
 
 		err := endProxyLogs(t.Context(), tx, &cur, &next, time.Unix(1700000000, 0))
-		if !errors.Is(err, want) || (want == nil) != (tx.entries == 1) {
+		if !errors.Is(err, want) || errors.Is(err, job.ErrInvalid) || (want == nil) != (tx.entries == 1) {
 			t.Errorf("operation %q: endProxyLogs = %v with %d entries, want %v", operation, err, tx.entries, want)
 		}
 	}
