@@ -3,6 +3,7 @@ package profile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -204,6 +205,12 @@ func (r *openResolver) computeTemplate(
 		// read that Reads does not name finds no value, and no value can lose
 		// its mark.
 		out, err := r.svc.evaluator.Eval(ctx, inner, valuesAt(values, reads))
+		if errors.Is(err, ErrUnfinished) {
+			// The expression can be correct, so the text does not blame it.
+			return nil, fmt.Errorf("%w: an expression of profile %q reached the time limit or found no free run. "+
+				"Open the profile again", ErrUnfinished, p.Name)
+		}
+
 		if err != nil {
 			// The error of the engine may quote a value of the environment,
 			// so the open never carries it: it names the profile and the
