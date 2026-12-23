@@ -47,13 +47,6 @@ func coverageSignInRoutes(tb testing.TB) []RouteRef {
 	st := coverageStore(tb)
 	settings := coverageSettings(tb, st)
 	principals, sessions := coverageSignInServices(tb, st)
-	admin := coverageProviderAdmin(tb, st)
-
-	// A one-time code mounts the dev sign-in route, so the route table holds it.
-	code, _, err := devcode.Make(nil)
-	if err != nil {
-		tb.Fatalf("make dev sign-in code: %v", err)
-	}
 
 	handler, err := serverapi.NewHandler(&serverapi.Config{
 		AddressGate:        nil,
@@ -95,32 +88,41 @@ func coverageSignInRoutes(tb testing.TB) []RouteRef {
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		Agent:              nil,
-		SignIn: coverageSignIn(
-			coverageSignInService(
-				tb,
-				st,
-				principals,
-				sessions,
-			),
-			sessions,
-			admin,
-			code,
-			coveragePasskeys(tb, st),
-			coverageRebind(tb, st),
-		), ConsoleSignIn: consolesignin.Stored,
-		CheckpointEpochs:  nil,
-		Cursors:           nil,
-		InstallationKind:  installation.KindDev,
-		StateWriteGates:   stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
-		DenialLimiter:     nil,
-		LockRecorder:      nil,
-		NamespaceRecorder: nil,
+		SignIn:             coverageStoreSignIn(tb, st, principals, sessions),
+		ConsoleSignIn:      consolesignin.Stored,
+		CheckpointEpochs:   nil,
+		Cursors:            nil,
+		InstallationKind:   installation.KindDev,
+		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
+		DenialLimiter:      nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		tb.Fatalf("server handler with the sign-in: %v", err)
 	}
 
 	return signInRows(handler)
+}
+
+// coverageStoreSignIn returns the sign-in of the coverage handler over st.
+func coverageStoreSignIn(
+	tb testing.TB, st *sqlite.Store, principals *principal.Service, sessions *session.Sessions,
+) *serverapi.SignIn {
+	tb.Helper()
+
+	// A one-time code mounts the dev sign-in route, so the route table holds it.
+	code, _, err := devcode.Make(nil)
+	if err != nil {
+		tb.Fatalf("make dev sign-in code: %v", err)
+	}
+
+	signIn := coverageSignIn(
+		coverageSignInService(tb, st, principals, sessions), sessions, coverageProviderAdmin(tb, st), code,
+		coveragePasskeys(tb, st))
+	signIn.Rebind = coverageRebind(tb, st)
+
+	return signIn
 }
 
 // coverageStore opens a temporary SQLite store and closes it in a cleanup.
@@ -363,7 +365,7 @@ func coverageSignInService(
 // password routes.
 func coverageSignIn(
 	service *signinsvc.Service, sessions *session.Sessions, admin *session.ProviderAdmin, code *devcode.Code,
-	passkeys *mfasvc.Service, rebind *dirrebind.Service,
+	passkeys *mfasvc.Service,
 ) *serverapi.SignIn {
 	return &serverapi.SignIn{
 		Service:           service,
@@ -373,7 +375,7 @@ func coverageSignIn(
 		Limiter:           nil,
 		Stored:            nil,
 		Admin:             admin,
-		Rebind:            rebind,
+		Rebind:            nil, // The caller sets it.
 		Providers:         nil,
 		PasswordProviders: []serverapi.PasswordProvider{coveragePasswordProvider()}, Origins: nil,
 		PasswordLimiter: coveragePasswordLimiter{},
@@ -555,9 +557,11 @@ func signInProviderAllowEntries() []AllowEntry {
 	}
 
 	// The step of TestLDAPSignIn binds a real directory again.
-	out := []AllowEntry{{
+	out := make([]AllowEntry, 0, 1+len(routes))
+	out = append(out, AllowEntry{
 		Method: http.MethodPost, Path: one + "/rebind", CoveringTest: "TestLDAPSignIn", Reason: reason,
-	}}
+	})
+
 	for _, r := range routes {
 		out = append(out, AllowEntry{
 			Method: r.method, Path: r.path, CoveringTest: "TestSignIn", Reason: reason,
