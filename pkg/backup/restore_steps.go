@@ -513,7 +513,7 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 	// The names come after the stage: it refuses a backup of another schema
 	// version with the two versions, and the names cannot be read from such a
 	// backup.
-	if nameErr := dev.nameFiles(ctx); nameErr != nil {
+	if nameErr := dev.readNames(ctx); nameErr != nil {
 		return nil, nameErr
 	}
 
@@ -632,11 +632,18 @@ func (s *RestoreService) stageInput(
 		return StagingArea{Restore: "", Token: 0}, none, err
 	}
 
-	// The stage applies the same rules to the staged rows. This read comes
-	// first, because its answer names the jobs whose body the backup left out.
-	dev.leftOut, err = s.backups.leftOutJobs(ctx, attemptPrefix{id: in.BackupID, attempt: manifest.Attempt}, manifest)
-	if err != nil {
-		return StagingArea{Restore: "", Token: 0}, none, fmt.Errorf("check the jobs of backup %s: %w", in.BackupID, err)
+	// The stage applies the rules of a stored job to the staged rows, and refuses
+	// a damaged one. This read applies them again, and names the jobs whose body
+	// the backup left out.
+	dev.readLeftOut = func(ctx context.Context) (LeftOutJobs, error) {
+		p := attemptPrefix{id: in.BackupID, attempt: manifest.Attempt}
+
+		left, readErr := s.backups.leftOutJobs(ctx, p, manifest)
+		if readErr != nil {
+			return noLeftOutJobs(), fmt.Errorf("check the jobs of backup %s: %w", in.BackupID, readErr)
+		}
+
+		return left, nil
 	}
 
 	// A backup before an earlier restore holds no copy of the blobs that it

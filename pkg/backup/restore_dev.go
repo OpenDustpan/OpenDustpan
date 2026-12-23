@@ -124,11 +124,21 @@ type devRun struct {
 	// nameNotHeld returns notHeld with the names of its files, nil when notHeld
 	// is nil. The stage step calls it after the stage.
 	nameNotHeld func(ctx context.Context) (BlobFindings, error)
+	// readLeftOut reads leftOut from the job rows of the backup. The stage step
+	// calls it after the stage.
+	readLeftOut func(ctx context.Context) (LeftOutJobs, error)
 }
 
-// nameFiles names the files of notHeld from the rows of the backup. It does
-// nothing for a backup that holds every blob.
-func (d *devRun) nameFiles(ctx context.Context) error {
+// readNames reads leftOut, and names the files of notHeld, from the rows of the
+// backup. A backup that holds every blob has no file to name.
+func (d *devRun) readNames(ctx context.Context) error {
+	left, err := d.readLeftOut(ctx)
+	if err != nil {
+		return err
+	}
+
+	d.leftOut = left
+
 	if d.nameNotHeld == nil {
 		return nil
 	}
@@ -190,7 +200,7 @@ func (s *RestoreService) devKinds(ctx context.Context, pinned pinnedManifest) (*
 
 	run := &devRun{
 		live: live, backup: pinned.kind, report: emptyDevReport(), checkOnly: false, notHeld: nil,
-		leftOut: noLeftOutJobs(), nameNotHeld: nil,
+		leftOut: noLeftOutJobs(), nameNotHeld: nil, readLeftOut: nil,
 	}
 
 	if live == installation.KindProduction && pinned.kind == installation.KindDev && !s.allowDev {
