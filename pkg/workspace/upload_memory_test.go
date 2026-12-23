@@ -424,6 +424,7 @@ func memService(tb testing.TB, base memBase, sealer workspace.Sealer) (*workspac
 		BlobSweep:          workspacetest.BlobSweep(tb),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Workspaces:         base.store,
 		States:             base.store,
 		Blobs:              base.blobs,

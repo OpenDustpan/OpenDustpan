@@ -147,7 +147,7 @@ func fullRecord(t *testing.T) gate.Record {
 				Outcome: gate.ApprovalOutcome("finance"), Matched: true, Error: false, Diagnostic: "",
 				Skipped: false, BrokenBy: "", Message: "cost rises by 15000 cents",
 			}},
-			Result: gate.ResultAwaitingApproval,
+			Cause: "", Result: gate.ResultAwaitingApproval,
 		}},
 		Requirements: []gate.Requirement{
 			{

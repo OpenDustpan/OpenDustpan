@@ -102,12 +102,13 @@ func CheckPostgreSQLTransport(dsn string) error {
 	return nil
 }
 
-// StoredInstallationKind reads the installation kind that the SQLite file at
-// path records, without a migration. It fails with ErrStoreInUse when another
-// process holds the file, and with an error for a value that is not a known
-// kind.
-func StoredInstallationKind(ctx context.Context, path string) (installation.Kind, error) {
-	return sqlite.StoredKind(ctx, path)
+// WithStoredInstallationKind reads the installation kind that the SQLite file at
+// path records, without a migration, and calls use with it. No other process can
+// open the file as a store before use returns. It fails with ErrStoreInUse when
+// another process holds the file, and with an error for a value that is not a
+// known kind. Then it does not call use.
+func WithStoredInstallationKind(ctx context.Context, path string, use func(installation.Kind) error) error {
+	return sqlite.WithStoredKind(ctx, path, use)
 }
 
 // IsDevBuildVersion reports whether version names a dev build. A dev build
