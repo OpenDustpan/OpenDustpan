@@ -43,41 +43,52 @@ func TestBlockNeverStoreIsRefused(t *testing.T) {
 	}
 }
 
-// TestStoredBlockNeverStore starts with a revision that has the key, as a server
-// without the refusal stored it. A read works, a save can remove the key, and a
-// rollback cannot bring it back.
-func TestStoredBlockNeverStore(t *testing.T) {
+// TestStoredTextThatBreaksARule starts with a revision that a create refuses, as a
+// server without the rule stored it. A read works, a save can correct the text, and a
+// rollback cannot bring it back. The refusal of the rollback names no part of it.
+func TestStoredTextThatBreaksARule(t *testing.T) {
 	t.Parallel()
 
-	const (
-		without = "schemaVersion: 1\nproviders: { v: { use: login/vault } }\n"
-		with    = "schemaVersion: 1\nproviders: { v: { use: login/vault, neverStore: true } }\n"
-	)
+	const good = "schemaVersion: 1\nproviders: { hidden: { use: login/vault } }\n"
 
-	f := newFixture(t)
+	for name, bad := range map[string]string{
+		"neverStore": "schemaVersion: 1\nproviders: { hidden: { use: login/vault, neverStore: true } }\n",
+		"unit": "schemaVersion: 1\nproviders:\n  hidden: { use: outputs/opendustpan, " +
+			"with: { units: { core: { unit: \"pulumi:hidden/app/prod\", outputs: [a] } } } }\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	p, _, err := f.svc.Create(t.Context(), actor("admin"), f.ns, newProfileInput("blocks", without, ""))
-	if err != nil {
-		t.Fatal(err)
-	}
+			f := newFixture(t)
 
-	f.m.profiles[p.ID].revisions[0].Document = []byte(with)
-	target := f.target(profile.RefByID(p.ID))
+			p, _, err := f.svc.Create(t.Context(), actor("admin"), f.ns, newProfileInput("blocks", good, ""))
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	v, err := f.svc.Read(t.Context(), actor("reader"), target,
-		profile.ReadOptions{Fresh: nil, Revision: 1, Tag: "", Reveal: false})
-	if err != nil || !strings.Contains(string(v.Revision.Document), "neverStore") {
-		t.Errorf("read of the stored revision = %q, %v", v.Revision.Document, err)
-	}
+			f.m.profiles[p.ID].revisions[0].Document = []byte(bad)
+			target := f.target(profile.RefByID(p.ID))
 
-	_, _, err = f.svc.Save(t.Context(), actor("admin"), target,
-		profile.Change{Base: 1, Document: []byte(without), Reason: ""})
-	checkUnitOutputsError(t, "save without the key", err, "")
+			v, err := f.svc.Read(t.Context(), actor("reader"), target,
+				profile.ReadOptions{Fresh: nil, Revision: 1, Tag: "", Reveal: false})
+			if err != nil || string(v.Revision.Document) != bad {
+				t.Errorf("read of the stored revision = %q, %v", v.Revision.Document, err)
+			}
 
-	_, _, err = f.svc.Rollback(t.Context(), actor("admin"), target, 2, 1)
-	checkUnitOutputsError(t, "rollback", err, "providers.v.neverStore is not supported on this block yet")
+			_, _, err = f.svc.Save(t.Context(), actor("admin"), target,
+				profile.Change{Base: 1, Document: []byte(good), Reason: ""})
+			checkUnitOutputsError(t, "save of a good text", err, "")
 
-	if got := len(f.m.profiles[p.ID].revisions); got != 2 {
-		t.Errorf("%d revisions, want 2: a refused rollback stores nothing", got)
+			_, _, err = f.svc.Rollback(t.Context(), actor("admin"), target, 2, 1)
+			checkUnitOutputsError(t, "rollback", err, "the document of revision 1 breaks a rule for new documents")
+
+			if err != nil && strings.Contains(err.Error(), "hidden") {
+				t.Errorf("rollback = %v, want no part of the document", err)
+			}
+
+			if got := len(f.m.profiles[p.ID].revisions); got != 2 {
+				t.Errorf("%d revisions, want 2: a refused rollback stores nothing", got)
+			}
+		})
 	}
 }

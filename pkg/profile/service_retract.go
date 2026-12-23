@@ -37,9 +37,14 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 		return Profile{}, Revision{}, err
 	}
 
-	// The stored text can be older than a rule for new texts.
-	if ruleErr := doc.checkNewText(p.Namespace); ruleErr != nil {
-		return Profile{}, Revision{}, ruleErr
+	// The stored text can be older than a rule for new texts. The caller may not have
+	// profile:read, so the answer names no part of the document.
+	if doc.checkNewText(p.Namespace) != nil {
+		return Profile{}, Revision{}, fmt.Errorf(
+			"%w: the document of revision %d breaks a rule for new documents: save a corrected document",
+			ErrInvalid,
+			to,
+		)
 	}
 
 	reads, err := s.resolveReads(
