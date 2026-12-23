@@ -301,8 +301,9 @@ installation or on a principal of the installation through its own grants:
   action, each administration action and each delegation action, except the
   read-only server actions: each `server:read-*` action.
 - A data action that the roles `viewer` and `auditor` do not hold. A data role
-  on the installation acts on each namespace, so a group with `writer` there
-  can write each state.
+  on the installation can act on each namespace, so a group with `writer` there
+  can write each state. The group stays protected when the setting
+  `access.installationGrantsReachNamespaces` is off.
 
 A grant inside one
 namespace, and a grant that a member holds as a person, do not make the
@@ -405,11 +406,12 @@ A new grant, or an upgrade of the server, can make a group protected that the
 identity provider already fills. The members stay in the group. From then on:
 
 - The server refuses each new add by the identity provider, and writes
-  `group-claim:refuse-member`.
+  `group-claim:refuse-member`. It also writes this entry at each sign-in of a
+  person who is already a member. That person stays a member.
 - When the claims of a member no longer name the group, the server suspends the
   membership. It does not end it.
-- A person who makes a service token or a trust rule for a member needs a reach
-  that covers the group. See
+- A person who makes or rotates a service token, or makes or changes a trust
+  rule, for a member needs a reach that covers the group. See
   [Service tokens for group members](#service-tokens-for-group-members).
 
 Read `protectedBy` of the group to see the grant that is the cause. Then do one
@@ -423,6 +425,17 @@ of these:
   namespace that the group needs.
 - To keep the group protected, add its members through
   `POST /api/server/groups/{id}/members`.
+
+None of these restores a suspended membership. The member list shows a
+suspended member like each other member. Find the suspended members in the audit
+log: the action is `group-claim:suspend-member`. To give the rights back to such
+a person:
+
+1. Delete the membership with
+   `DELETE /api/server/groups/{id}/members/{principal}`.
+2. Add the person with `POST /api/server/groups/{id}/members`.
+
+You then manage this membership. A later claim does not end it.
 
 The server shows the `protected` flag on the group list and the group read.
 The membership function of the server refuses an add by the identity provider

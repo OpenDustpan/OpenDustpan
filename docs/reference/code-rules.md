@@ -54,7 +54,7 @@ suffix" for each reason that gets this text.
   is `true` when the group holds a sensitive action on the installation or on
   a principal of the installation. It is also `true` when the group holds a
   data action there that the roles `viewer` and `auditor` do not hold: such a
-  grant acts on each namespace. A new data action protects a group until the
+  grant can act on each namespace. A new data action protects a group until the
   code lists it as read-only. A read that meets an unknown action
   (`access.ErrUnknownAction`) answers 500 with the code `server.internal`,
   never `protected: false`. A read that meets an invalid input answers 400

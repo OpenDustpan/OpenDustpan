@@ -115,7 +115,7 @@ type principalResponse struct {
 // refuses membership changes through the API with 409. MemberCount is the
 // count of its current members. Protected reports whether the group holds, on
 // the installation or on a principal of the installation, a sensitive action
-// or a data action that does more than read. It counts the grants of the
+// or a data action that the roles viewer and auditor do not hold. It counts the grants of the
 // group, without the grants of its members. A
 // read that cannot check the group answers an error, never false.
 //

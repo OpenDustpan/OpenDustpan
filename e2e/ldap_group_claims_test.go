@@ -111,6 +111,71 @@ func runLDAPGroupClaimsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	checkClaimAudit(ctx, t, env, ids)
 	checkGroupTrust(ctx, t, env, dirGroups{ids: ids, client: c})
 	checkFilledGroupKeepsMembers(ctx, t, env, dirGroups{ids: ids, client: c})
+	checkSuspendedMemberComesBack(ctx, t, env, dirGroups{ids: ids, client: c}, dir)
+}
+
+// checkSuspendedMemberComesBack removes the open group, which is protected
+// now, from the directory. The next sign-in suspends the membership. An add
+// alone answers 409. A remove and then an add give the membership back, as the
+// guide says, and a later sign-in without the claim keeps it.
+func checkSuspendedMemberComesBack(
+	ctx context.Context, t *testing.T, env *e2e.Env, g dirGroups, dir *ldaptest.Server,
+) {
+	t.Helper()
+
+	dir.RemoveGroup(claimOpen)
+	g.client.signIn(ctx, t, e2e.LDAPTLSProvider, http.StatusNoContent)
+	checkSuspendEntries(ctx, t, env, g.ids[claimOpen], 1)
+
+	members := "/api/server/groups/" + g.ids[claimOpen] + "/members"
+
+	// The list shows the suspended member like each other member.
+	var list struct {
+		Members []struct {
+			Principal e2ePrincipal `json:"principal"`
+		} `json:"members"`
+	}
+
+	principalCallWithToken(ctx, t, env, principalStep{http.MethodGet, members, "", http.StatusOK}, &list)
+
+	if len(list.Members) != 1 {
+		t.Fatalf("members of %s = %+v, want the suspended member", claimOpen, list.Members)
+	}
+
+	alice := list.Members[0].Principal
+	body := `{"principalID":"` + alice.ID + `"}`
+
+	principalCallWithToken(ctx, t, env, principalStep{http.MethodPost, members, body, http.StatusConflict}, nil)
+	principalCallWithToken(ctx, t, env, principalStep{
+		http.MethodDelete, members + "/" + alice.ID, "", http.StatusNoContent,
+	}, nil)
+	principalCallWithToken(ctx, t, env, principalStep{http.MethodPost, members, body, http.StatusCreated}, nil)
+
+	g.client.signIn(ctx, t, e2e.LDAPTLSProvider, http.StatusNoContent)
+	checkSuspendEntries(ctx, t, env, g.ids[claimOpen], 1)
+}
+
+// checkSuspendEntries fails unless the log of the installation holds want
+// suspend entries for the group.
+func checkSuspendEntries(ctx context.Context, t *testing.T, env *e2e.Env, group string, want int) {
+	t.Helper()
+
+	entries, err := fetchAuditEntries(ctx, env, "@server")
+	if err != nil {
+		t.Fatalf("list the entries of the installation: %v", err)
+	}
+
+	got := 0
+
+	for i := range entries {
+		if entries[i].Action == "group-claim:suspend-member" && entries[i].Object == "group:"+group {
+			got++
+		}
+	}
+
+	if got != want {
+		t.Fatalf("suspend entries of group %s = %d, want %d", group, got, want)
+	}
 }
 
 // checkFilledGroupKeepsMembers gives a data role on the installation to the
