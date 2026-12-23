@@ -97,10 +97,10 @@ func seedRunnerRows(t *testing.T, st *sqlite.Store) runnerRows {
 	return runnerRows{pool: p.ID, token: unused.ID, runner: joined.Runner.ID}
 }
 
-// TestRunnerManagementInMaintenanceMode proves that only the routes which
-// reduce access pass the maintenance gate: the retire of a runner and the
-// revoke of a join token succeed, and every other route of the management
-// API answers 503.
+// TestRunnerManagementInMaintenanceMode proves which routes pass the
+// maintenance gate: the retire of a runner and the revoke of a join token,
+// which reduce access, and the three lists that name what to retire and to
+// revoke. Every other route of the management API answers 503.
 func TestRunnerManagementInMaintenanceMode(t *testing.T) {
 	t.Parallel()
 
@@ -156,13 +156,25 @@ func TestRunnerManagementInMaintenanceMode(t *testing.T) {
 			http.MethodGet,
 			func(runnerRows) string { return "/api/dustpan/v1/namespaces/acme/runner-pools" },
 			"",
-			http.StatusServiceUnavailable,
+			http.StatusOK,
 		},
 		{
 			"list runners", http.MethodGet,
 			func(r runnerRows) string {
 				return "/api/dustpan/v1/namespaces/acme/runner-pools/" + r.pool + "/runners"
 			}, "",
+			http.StatusOK,
+		},
+		{
+			"list join tokens", http.MethodGet,
+			func(r runnerRows) string {
+				return "/api/dustpan/v1/namespaces/acme/runner-pools/" + r.pool + "/join-tokens"
+			}, "",
+			http.StatusOK,
+		},
+		{
+			"read a pool", http.MethodGet,
+			func(r runnerRows) string { return "/api/dustpan/v1/namespaces/acme/runner-pools/" + r.pool }, "",
 			http.StatusServiceUnavailable,
 		},
 		{
@@ -208,7 +220,71 @@ func TestRunnerManagementInMaintenanceMode(t *testing.T) {
 	}
 }
 
-// waitForRunnerAPIStatus polls the pool list until the management API
+// TestRunnerListsInMaintenanceModeCheckTheCaller proves that a list that passes
+// the maintenance gate still checks the caller, and that no list shows the
+// secret of a join token or its hash. The tests of the handler check the
+// actions of the caller.
+func TestRunnerListsInMaintenanceModeCheckTheCaller(t *testing.T) {
+	t.Parallel()
+
+	var st *sqlite.Store
+
+	h := runnerServer(t, "https://dustpan.test/", func(s *sqlite.Store) dustpan.Option {
+		st = s
+
+		return withRunnerStores(s)
+	})
+
+	rows := seedRunnerRows(t, st)
+
+	if err := st.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
+		t.Fatalf("enter maintenance mode: %v", err)
+	}
+
+	waitForRunnerAPIStatus(t, h, http.StatusServiceUnavailable)
+
+	const secret = runner.JoinTokenPrefix + "unused-secret-0123456789"
+
+	sum := sha256.Sum256([]byte(secret))
+	pools := "/api/dustpan/v1/namespaces/acme/runner-pools"
+
+	for _, path := range []string{pools, pools + "/" + rows.pool + "/runners", pools + "/" + rows.pool + "/join-tokens"} {
+		for name, auth := range map[string]string{
+			"no token": "", "an unknown token": "token not-a-token", "a join token": "token " + secret,
+		} {
+			if rec := getRunnerAPI(t, h, path, auth); rec.Code != http.StatusUnauthorized {
+				t.Errorf("GET %s with %s = %d %s, want 401", path, name, rec.Code, rec.Body.String())
+			}
+		}
+
+		rec := getRunnerAPI(t, h, path, "token "+runnerAdminToken)
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s = %d %s, want 200", path, rec.Code, rec.Body.String())
+		}
+
+		if body := rec.Body.String(); strings.Contains(body, secret) || strings.Contains(body, hex.EncodeToString(sum[:])) {
+			t.Errorf("GET %s shows the secret of a join token or its hash", path)
+		}
+	}
+}
+
+// getRunnerAPI sends a GET with auth as the Authorization header, or with no
+// such header when auth is empty.
+func getRunnerAPI(t *testing.T, h http.Handler, path, auth string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	return rec
+}
+
+// waitForRunnerAPIStatus polls the read of a pool, which the gate refuses, until the management API
 // answers want: the maintenance watcher caches the state for a short time.
 func waitForRunnerAPIStatus(t *testing.T, h http.Handler, want int) {
 	t.Helper()
@@ -216,17 +292,7 @@ func waitForRunnerAPIStatus(t *testing.T, h http.Handler, want int) {
 	deadline := time.Now().Add(30 * time.Second)
 
 	for time.Now().Before(deadline) {
-		req := httptest.NewRequestWithContext(
-			t.Context(),
-			http.MethodGet,
-			"/api/dustpan/v1/namespaces/acme/runner-pools",
-			nil,
-		)
-		req.Header.Set("Authorization", "token "+runnerAdminToken)
-
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-
+		rec := getRunnerAPI(t, h, "/api/dustpan/v1/namespaces/acme/runner-pools/none", "token "+runnerAdminToken)
 		if rec.Code == want {
 			return
 		}
