@@ -12,9 +12,12 @@ a join token. The server serves these routes only when the installation has a
 public URL. The [runner API reference](../reference/runner-api.md) has the
 fields and the limits.
 
-The examples use a token in `$TOKEN`, the host `dustpan.example.com` and the
-namespace `acme`. The token needs the actions `namespace:read`,
-`namespace:read-runners` and `namespace:manage-runners` on the namespace.
+The examples use a personal token in `$TOKEN`, the host `dustpan.example.com` and
+the namespace `acme`. The token needs these actions on the namespace:
+
+- `namespace:read`
+- `namespace:read-runners`
+- `namespace:manage-runners`
 
 ## Make a pool
 
@@ -41,6 +44,14 @@ The message never repeats the value that you sent. These are the valid values:
 | `isolation` | A list of `kubernetes`, `firecracker`, `gvisor` or `process`. |
 | `gitCredentials.mode` | `none`, `forge` or `custom`. |
 | `podCheck` | `designed` or `strict`. An empty value takes `designed`. The answer always shows the effective value. The setting has no effect on a job yet, because no user can start a job in the pod of an operation. See [the pod of an operation](runners.md#parts-that-the-cluster-adds). |
+
+A step on a runner with the isolation `process` uses the network of the
+machine. It can reach the services on localhost, the local network, and the
+metadata service of a cloud machine, which can give it the cloud credentials of
+the machine. List `process` only for tests and for a developer machine. On a
+cloud machine, give the machine no cloud role. The isolation `gvisor` does not
+by itself block the metadata service. The runner list shows `"network": "host"`
+for a runner with the isolation `process`.
 
 ## List the pools
 
@@ -70,7 +81,8 @@ curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runn
 
 The answer is `201`. The field `token` holds the secret, and the field `command`
 holds the command for the runner. The server shows the secret one time. A token
-is good for one join and lives 1 hour by default.
+is good for one join and lives 1 hour by default. Replace `<name>` in the
+command with the runner name. Give the token to the runner on standard input.
 
 To list the tokens of a pool, use `GET` on the same path. The list has no
 secret. To revoke a token that no runner used, send `POST` to
@@ -84,15 +96,18 @@ curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools
 ```
 
 The list holds the runners that are not retired. Each entry has the fields
-`status`, `draining`, `keyIdentifier` and `labels`. The field `labels` holds the
+`status`, `draining`, `network`, `keyIdentifier` and `labels`. The field `labels` holds the
 labels that the runner sent when it joined, for example `{"gpu":"a100"}`.
 
 ## Drain a runner
 
+Set `runner` to the `id` from the runner list. Drain and retire each return
+`204` on success.
+
 A draining runner claims no new work. It keeps the work that it has.
 
 ```sh
-curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runners/{runner}/drain \
+curl -sS -X POST "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runners/$runner/drain" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -102,7 +117,7 @@ A retired runner authenticates nothing. The retire ends the claims of the
 runner in the same transaction.
 
 ```sh
-curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runners/{runner}/retire \
+curl -sS -X POST "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runners/$runner/retire" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
