@@ -7,6 +7,8 @@ Changes:
 - Changes ADR 70 decisions 7 and 24: a credential or a principal that the live data shut off stays off after a restore. The loss of an old passkey does not stop a restore.
 - Changes ADR 38 decision 8: a restore of the backup from before a restore does not undo a revocation.
 
+After a yes, the answers change two more ADRs. Question 1 changes ADR 389 decision 3, and questions 3 and 4 change ADR 372 decision 6.
+
 ## Context
 
 ADR 70 decision 7 lets a holder of `server:restore-access` replace the access
@@ -40,7 +42,9 @@ the roles and the grants of the backup, not the leaked token.
 4. **Principals.** A person or a service principal that is disabled in the live
    data stays disabled. A principal that was deleted after the backup comes back
    disabled, with its grants. An administrator can enable it when the delete was
-   the mistake that the restore repairs.
+   the mistake that the restore repairs. A temporary administrator that ended is
+   disabled and has no working token by the same rules. Its row in `temp_admins`
+   also keeps the live end, so a later enable does not give the authority back.
 5. **Passwords and factors.** A password, a passkey or a TOTP factor works after
    the restore only when both sides hold it.
    - A passkey and a TOTP factor are the same when the ID and the stored key are
@@ -105,6 +109,7 @@ the roles and the grants of the backup, not the leaked token.
    | --- | --- | --- |
    | No provider, no LDAP | Make a new local user and grant the role. The new person makes the reset code for the first administrator | 0, or 2 with `freshAuthEnabled` on |
    | LDAP | Enable one LDAP administrator. This person signs in with the directory password | 0 |
+   | LDAP, no LDAP administrator is left | Grant the role to a person of the directory, who signs in with the directory password | 0, or 2 with `freshAuthEnabled` on |
    | SSO works, an administrator is disabled | Enable this administrator | 0 |
    | SSO works, no administrator is left | Grant the role to a person who signs in through the provider | 0, or 2 with `freshAuthEnabled` on |
    | SSO is broken | Make the provider inactive first. Then do the steps of the first case | 2, or 0 for a stored provider with `freshAuthEnabled` off |
@@ -116,8 +121,8 @@ the roles and the grants of the backup, not the leaked token.
      and keeps the restarts of the table.
    - LDAP and SSO turn the sign-in with a local password off. So a new local user
      and a reset code do not help while one of them is on.
-   - A wrong disabled rule in the LDAP settings disables the person again at the
-     next sign-in. The operator changes the rule first, with a restart.
+   - A wrong disabled rule in the LDAP settings can disable the person again at
+     the next sign-in. The operator changes the rule first, with a restart.
    - A provider of the configuration becomes inactive when the operator deletes
      it from the configuration and restarts the server. The API disables a stored
      one. The API answers 409 while `signIn.localPassword.enabled` is `"false"`.
@@ -143,10 +148,10 @@ the roles and the grants of the backup, not the leaked token.
 
 ## Questions to the owner
 
-Each question has the answer yes or no. The recommendation is yes to all five.
-The questions are in the order of their weight. The build needs the answers to
-questions 1 and 2. Questions 3, 4 and 5 can wait. Until an answer comes, the
-behavior of today stays for that part.
+Questions 1, 2 and 4 have the answer yes or no. Question 3 has the answer yes, no
+or strict. The recommendation is yes to all four. The questions are in the order
+of their weight. The build needs the answers to questions 1 and 2. Questions 3 and
+4 can wait. Until an answer comes, the behavior of today stays for that part.
 
 1. **Does the line apply: what was shut off stays off (decisions 1 to 4)?**
    - Gain: a leaked token that somebody revoked, or a person whom somebody
@@ -154,7 +159,7 @@ behavior of today stays for that part.
    - Cost, the largest one: a wrong or hostile shut-off stays too. An attacker who
      disables all persons and revokes all tokens is an example. A wrong disabled
      rule of LDAP is a more likely one: it disables each person who tries to sign
-     in. The inactivity sweep with a wrong setting is another. Today a restore
+     in, except the last administrator. The inactivity sweep with a wrong setting is another. Today a restore
      repairs this. With
      this ADR it does not, and no option turns the line off.
    - The way back from it: an administrator enables each person again and makes new
@@ -162,6 +167,9 @@ behavior of today stays for that part.
      exists. When every administrator is disabled, decision 8 comes first.
    - Cost: each pipeline whose token was rotated after the backup stops. Today the
      old token works again.
+   - This also gives ADR 389 decision 3 a condition. A restore with
+     `server:restore-access` still takes `temp_admins` from the backup, but a
+     temporary administrator that ended stays ended.
    - Not part of the question: the runners and the join tokens of decision 9.
      #6063 does not wait for this answer.
    - With no: the backup decides, as today.
@@ -180,33 +188,28 @@ behavior of today stays for that part.
      password rule touches nobody there. The factor rule touches only a person who
      has a passkey or a TOTP factor in OpenDustpan.
    - With no: passwords and factors come from the backup, as today.
-3. **Does the enable of a disabled person need a fresh authentication, as a grant
-   does?** With yes, the temporary administrator of a recovery can still enable a
-   person without one. ADR 372 decision 6 (owner) allows "exactly two steps", so
-   this is one more step. No ADR covers the enable today, and the server asks for
-   no fresh authentication. The question applies only with `freshAuthEnabled` on.
+3. **Does the enable of a disabled person need a fresh authentication, except for
+   the temporary administrator of a recovery?** The answers are "yes", "no" and
+   "strict". Strict means: no exception, and two restarts. No ADR covers the enable
+   today, and the server asks for no fresh authentication. ADR 372 decision 6
+   (owner) allows "exactly two steps", so with yes the enable is one more step. The
+   question applies only with `freshAuthEnabled` on.
    - Gain: a stolen access token, or an old session of an administrator, cannot
      bring back a person whom somebody disabled. A grant and a new group member
      already need the fresh authentication.
    - Cost: a script that enables persons with an access token gets the answer 403.
    - Cost: a stolen token of a temporary administrator can enable persons within
      its reach. It can do this today too.
+   - The exception does not cover a disabled break-glass account. The enable route
+     has no check for such an account today, and the build adds it.
    - The restarts in decision 8 follow from the answer:
 
    | Answer | LDAP, or one disabled administrator | Every administrator is disabled |
    | --- | --- | --- |
    | Yes | 0 | 0, or 2 when the password is lost too |
-   | A fresh authentication, but no step for the temporary administrator | 2 | 2 |
+   | Strict | 2 | 2 |
    | No, as today | 0 | 0, or 2 when the password is lost too |
-4. **Does a temporary administrator that ended stay ended?** ADR 389 decision 3,
-   in an ADR that the owner decided, says that a restore with
-   `server:restore-access` "still takes `temp_admins` from the backup".
-   - Gain: a backup from the 24 hours of a temporary administrator does not give
-     the authority back.
-   - Cost: the restored rows are not an exact copy of the backup, and ADR 389
-     decision 3 gets a condition.
-   - With no: ADR 389 stays as it is.
-5. **May a temporary administrator make a password reset code after a recovery?**
+4. **May a temporary administrator make a password reset code after a recovery?**
    ADR 372 decision 6 (owner) allows "exactly two steps" with no fresh
    authentication. This would be one more step. The reason, the reach check, the
    audit entry and the review stay.
