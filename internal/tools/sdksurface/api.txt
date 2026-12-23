@@ -4948,9 +4948,9 @@ func pkg/job.WithGiveBackAudit(auditor pkg/audit.ServerStore, count func(code st
 func pkg/job.WithPollSkipCounter(add func(int64)) pkg/job.ClaimerOption
 func pkg/job/jobtest.HousekeepingPrincipal(tb testing.TB, name string) pkg/identity.Principal
 func pkg/job/jobtest.LogExpiry(t *testing.T, h pkg/job/jobtest.RecorderHarness) pkg/job/jobtest.LogTimes
+func pkg/job/jobtest.LogText(t *testing.T, h pkg/job/jobtest.RecorderHarness, ns pkg/namespace.Name, version string) string
 func pkg/job/jobtest.NewRecorderHarness(t *testing.T, parts pkg/job/jobtest.RecorderParts) pkg/job/jobtest.RecorderHarness
 func pkg/job/jobtest.NewRecorderHarnessWithRetention(t *testing.T, parts pkg/job/jobtest.RecorderParts, retention pkg/history.RetentionSettings) pkg/job/jobtest.RecorderHarness
-func pkg/job/jobtest.ReadLog(t *testing.T, h pkg/job/jobtest.RecorderHarness, ns pkg/namespace.Name, version string) string
 func pkg/job/jobtest.Run(t *testing.T, newHarness pkg/job/jobtest.Factory)
 func pkg/job/jobtest.RunArtifactSweep(t *testing.T, newHarness pkg/job/jobtest.ArtifactSweepFactory)
 func pkg/job/jobtest.RunCancelRollback(t *testing.T, setup func(*testing.T) pkg/job/jobtest.CancelFault)

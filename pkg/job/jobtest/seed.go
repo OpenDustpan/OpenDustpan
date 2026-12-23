@@ -122,9 +122,9 @@ func (l *ReplacedLog) Replace(t *testing.T, text string) {
 // Version returns the ID of the current version of the log.
 func (l *ReplacedLog) Version() string { return l.current.ID }
 
-// ReadLog returns the content of the log version of the namespace ns through
+// LogText returns the content of the log version of the namespace ns through
 // the reader of h.
-func ReadLog(t *testing.T, h RecorderHarness, ns namespace.Name, version string) string {
+func LogText(t *testing.T, h RecorderHarness, ns namespace.Name, version string) string {
 	t.Helper()
 
 	rc, err := h.Reader.OpenLog(t.Context(), ns, version)

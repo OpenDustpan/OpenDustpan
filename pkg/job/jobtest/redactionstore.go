@@ -233,9 +233,14 @@ func reserveRequest(
 func commitRequest(f namespace.Fence, id job.ID, from string, next job.LogRef) job.LogVersionCommit {
 	return job.LogVersionCommit{
 		Namespace: f.Namespace, Fence: f, Job: id, From: from, Next: next,
-		Chunks: []job.LogVersionChunk{{
-			SHA256: "a1", Size: 1, Stored: blob.Digest{Size: 2, MD5: [16]byte{1}}, BlobKey: "job/" + string(id) + "/log/x",
-		}},
+		Chunks: []job.LogVersionChunk{
+			{
+				SHA256:  "a1",
+				Size:    1,
+				Stored:  blob.Digest{Size: 1, MD5: [16]byte{1}},
+				BlobKey: "job/" + string(id) + "/log/x",
+			},
+		},
 	}
 }
 

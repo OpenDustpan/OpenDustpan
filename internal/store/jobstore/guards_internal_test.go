@@ -280,13 +280,32 @@ func TestCheckCommitChunksRefusesHostileRows(t *testing.T) {
 	}{
 		{"no rows", nil, true},
 		{"valid rows", []job.LogVersionChunk{row(sealed, 0, "job/j/log/a"), row(sealed, 5, "job/j/log/b")}, true},
-		{"no stored bytes", []job.LogVersionChunk{row(blob.Digest{Size: 0, MD5: [16]byte{1}}, 1, "job/j/log/a")}, false},
-		{"negative stored size", []job.LogVersionChunk{row(blob.Digest{Size: -1, MD5: [16]byte{1}}, 1, "job/j/log/a")}, false},
-		{"no MD5 of the stored bytes", []job.LogVersionChunk{row(blob.Digest{Size: 2, MD5: [16]byte{}}, 1, "job/j/log/a")}, false},
+		{
+			"no stored bytes",
+			[]job.LogVersionChunk{row(blob.Digest{Size: 0, MD5: [16]byte{1}}, 1, "job/j/log/a")},
+			false,
+		},
+		{
+			"negative stored size",
+			[]job.LogVersionChunk{row(blob.Digest{Size: -1, MD5: [16]byte{1}}, 1, "job/j/log/a")},
+			false,
+		},
+		{
+			"no MD5 of the stored bytes",
+			[]job.LogVersionChunk{row(blob.Digest{Size: 2, MD5: [16]byte{}}, 1, "job/j/log/a")},
+			false,
+		},
 		{"negative size", []job.LogVersionChunk{row(sealed, -1, "job/j/log/a")}, false},
 		{"empty key", []job.LogVersionChunk{row(sealed, 1, "")}, false},
 		{"parent segment", []job.LogVersionChunk{row(sealed, 1, "job/../a")}, false},
-		{"second row is bad", []job.LogVersionChunk{row(sealed, 1, "job/j/log/a"), row(blob.Digest{Size: 0, MD5: [16]byte{}}, 1, "job/j/log/b")}, false},
+		{
+			"second row is bad",
+			[]job.LogVersionChunk{
+				row(sealed, 1, "job/j/log/a"),
+				row(blob.Digest{Size: 0, MD5: [16]byte{}}, 1, "job/j/log/b"),
+			},
+			false,
+		},
 	}
 
 	for _, tt := range tests {

@@ -175,7 +175,7 @@ func testReplacedLogBackup(t *testing.T, newRig StoredBlobBackupFactory) {
 	log := jobtest.SeedReplacedLog(t, source.Recorder, source.Redactions, text)
 	ns := seedNamespace(t, source, in.Key)
 
-	backupID := runStoredBlobBackup(t, source)
+	backupID := makeStoredBlobBackup(t, source)
 	checkLogBlobsCopied(t, in, source, backupID, log.Version())
 
 	dest := newRig(t, in)
@@ -187,7 +187,7 @@ func testReplacedLogBackup(t *testing.T, newRig StoredBlobBackupFactory) {
 
 	waitItemKeyRestore(t, dest.Restores, restoreID)
 
-	if got := jobtest.ReadLog(t, dest.Recorder, ns.Name, log.Version()); got != text {
+	if got := jobtest.LogText(t, dest.Recorder, ns.Name, log.Version()); got != text {
 		t.Errorf("log after the restore = %q, want %q", got, text)
 	}
 }
@@ -215,9 +215,9 @@ func testReplacedLogRepair(t *testing.T, newRig StoredBlobBackupFactory) {
 	}
 
 	log.Replace(t, text)
-	checkLogBlobsCopied(t, in, source, runStoredBlobBackup(t, source), log.Version())
+	checkLogBlobsCopied(t, in, source, makeStoredBlobBackup(t, source), log.Version())
 
-	if got := jobtest.ReadLog(t, source.Recorder, ns.Name, log.Version()); got != text {
+	if got := jobtest.LogText(t, source.Recorder, ns.Name, log.Version()); got != text {
 		t.Errorf("log after the repair = %q, want the same text %q", got, text)
 	}
 }
@@ -237,8 +237,8 @@ func seedNamespace(t *testing.T, rig *StoredBlobBackupRig, wrapper secret.Wrappe
 	return ns
 }
 
-// runStoredBlobBackup makes a backup of rig and returns its ID.
-func runStoredBlobBackup(t *testing.T, rig *StoredBlobBackupRig) backup.ID {
+// makeStoredBlobBackup makes a backup of rig and returns its ID.
+func makeStoredBlobBackup(t *testing.T, rig *StoredBlobBackupRig) backup.ID {
 	t.Helper()
 
 	id := backup.ID(ident.NewID("bkp-"))
