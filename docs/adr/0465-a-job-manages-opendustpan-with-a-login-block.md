@@ -62,13 +62,17 @@ This is the proposed text. Nothing is built from it before the project owner dec
 
    | Object | On the list of `write` | Not on the list |
    | --- | --- | --- |
-   | Namespace | create, update | delete, issuer, identity provider, IP allowlist |
+   | Namespace | create | its settings, delete, issuer, identity provider, IP allowlist |
    | Collection | create, update | delete, access |
-   | Unit | settings that give no access | access, sharing, transfer, delete, attachments |
+   | Unit | the unit setting `reviewRequests` | executor, pool, code location, steps, write-back, collection, access, sharing, transfer, delete, attachments |
    | Runner pool | create, update of the name and the size | join tokens, source filter, protected branches |
    | Notification destination | create, update, delete | the value of its secret |
    | Role, grant, group, principal | none | all writes. Open question 2 has the grants |
    | Gate, approval rule, ownership rule | none | all writes. Open question 3 |
+
+   The pool, the code location and the steps of a unit decide which code runs with the
+   credentials of this unit. The collection decides its access and its profiles. So a job
+   that could change them could take the rights of another unit.
 
    The lists name routes and fields too, not only actions, because one action can guard
    a safe field and a dangerous field. An action, a route or a field that is not on the
@@ -106,7 +110,9 @@ This is the proposed text. Nothing is built from it before the project owner dec
    value `read` of ADR 405. The block cannot have the two flags of ADR 413, so no review
    unit gets a token. The server issues the `write` token only when a person approved
    the plan of this job. A job that needs no approval, for example a `refresh`, gets no
-   `write` token, and the open names the missing approval. A change that needs a fresh authentication fails with
+   `write` token, and the open names the missing approval. A unit with no approval rule
+   has no approval, so it gets no `write` token too. With `authorMayApprove` (ADR 225)
+   the approver can be the author of the change. A change that needs a fresh authentication fails with
    `mfa.fresh-step-required`, as ADR 270 decision 7 says.
 8. **The records.** The issue of the token writes an audit entry with the job, the
    phase, the profile, its revision, the attachment authority and the principal. Each
@@ -196,34 +202,48 @@ The plan reads with `iac-plan`. After the approval, the apply writes with `iac-a
 1. May a job manage OpenDustpan through this block?
    - **Yes (recommended).** The team uses the provider in a job and copies no token. The
      risk: hostile code in an approved apply can change each object on the list of `write`
-     within the grants of its principal.
+     within the grants of its principal. It can also send notifications to another
+     destination, or stop them, so an alert about its own change may not arrive. The
+     team needs an approval rule on the unit, because without one there is no `write` token.
    - **No.** A person runs the provider outside a job with their own access token, or a
      pipeline outside OpenDustpan runs it with a trust rule. There is no new risk in a job.
      The team loses the runs, the approvals and the history of OpenDustpan for this code.
      The likely result is a long-lived token that somebody copies into a job.
 2. May a job write grants? A grant that an apply makes stays after the job. So hostile
    code in an approved apply can give a lasting right to another person.
-   - **A. No grants (recommended for the first release).** A user of the provider can
-     manage namespaces, collections, pools and destinations in a job. They lose teams and access as
-     code in a job, which is a main use of such a provider. They run that part with
-     their own access token outside a job.
-   - **B. Grants with four limits.** The person who attached the block must hold each
+   One rule of today applies to each option. A grant on the installation, a namespace, a
+   collection or a principal needs a fresh authentication, when `freshAuthEnabled` is
+   on. An access token never gives one (ADR 270 decision 7). With that setting on, the
+   provider cannot make these grants at all, in a job or outside a job. A person makes them
+   in the console. The provider can make only grants on a unit or a profile.
+   - **A. No grants in a job (recommended for the first release).** A user of the provider
+     can manage namespaces, collections, pools and destinations in a job. They lose teams
+     and access as code in a job, which is a main use of such a provider. Outside a
+     job, the rule above decides which grants the provider can make.
+   - **B. Grants with five limits.** The person who attached the block must hold each
      right that the grant gives. The grant never goes to one of the two principals of the
      block, or to a group that holds one. It never gives a right that makes credentials
-     or grants. The plan and the approval show each grant, and the server refuses a
-     grant that the approved plan does not show. A user can manage most access as
-     code. They lose grants of administrators, and grants that are wider than the rights of the
-     person who attached the block. The last limit needs a new part that reads the grants from the plan.
+     or grants. It never gives a right to approve or to change an approval rule. The
+     plan and the approval show each grant, and the server refuses a grant that the
+     approved plan does not show. A user can manage most access as code. They lose
+     grants of administrators and approvers, and grants that are wider than the rights of
+     the person who attached the block. They also lose a grant on an object that the same
+     apply makes, because the plan does not know its ID. The last limit needs a new part
+     that reads the grants from the plan.
    - **C. All grants inside the reach of the `write` principal.** A user loses nothing.
      Hostile code can give each right of this principal to anybody, for good.
+
+   B and C also need a change of ADR 270 decision 7 for the grants that need a fresh
+   authentication. The approval of the plan would then stand for it.
    The recommendation is A now, and B as its own decision when the provider manages grants.
 3. May a job change approval rules and ownership rules? They are the first objects of the
    provider, together with the collection (ADR 270 decision 5). They also decide who
    approves the next apply, also the apply of this unit.
    - **No (recommended for the first release).** The provider manages these rules only
      outside a job. A user loses a part of the first objects in a job.
-   - **Yes, but not for the unit of the job.** The server refuses a rule that covers the
-     unit of the job or its collection or namespace. Hostile code can still weaken the
-     approvals of other units.
+   - **Yes, but not for a unit that has this block.** The server refuses a change of a rule
+     that covers a unit with this block, also through its collection or namespace. The
+     attachment of the block to a unit under a changed rule needs a person. Hostile
+     code can still weaken the approvals of all other units.
    - **Yes, all.** Hostile code in one approved apply can turn off the approval of each
      later apply.
