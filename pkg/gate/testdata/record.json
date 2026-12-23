@@ -137,6 +137,7 @@
           "message": "cost rises by 15000 cents"
         }
       ],
+      "cause": "",
       "result": "awaiting-approval"
     }
   ],

@@ -9,7 +9,7 @@ or workspace. A trigger has one kind:
 - [`follows`](follows-triggers.md) declares a dependency on another stack or workspace.
   An apply on the source does not yet start a plan.
   A workspace of OpenTofu can follow a stack of the Pulumi CLI, and the reverse.
-- `schedule`: specifies the times for a plan.
+- [`schedule`](schedule-triggers.md) specifies the times for a plan.
 - `review-request-push`: specifies a push to a review request that changes
   the code of the stack or workspace.
 
@@ -47,7 +47,7 @@ target stack or workspace. The table gives the other actions you need.
 | Read or list triggers | None |
 | Save or replace a trigger | `unit:manage` and `unit:run-plan` on the target. For `follows`, you also need `unit:read` on the source. |
 | Delete a trigger | `unit:manage` on the target |
-| Fire a trigger | `unit:run-plan` on the target. If you give a code location, you also need `unit:define-steps` on the target. |
+| Fire a trigger | `unit:run-plan` on the target. If you give a code location, you also need `unit:define-steps` on the target, and `namespace:use-git-host-connection` on the namespace when it has a `connection`. |
 
 The built-in role `admin` of a namespace holds these actions. A caller who
 lacks `unit:read` gets 404, the same answer as for a trigger that does not

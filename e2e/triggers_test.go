@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -451,6 +452,39 @@ func (fx *triggersFixture) createJobsPool(ctx context.Context, t *testing.T) {
 	})
 }
 
+// checkFireJobs reads the whole namespace as the bootstrap administrator.
+// The same list must show the job after the pool comes back.
+func (fx *triggersFixture) checkFireJobs(ctx context.Context, t *testing.T, name string, want ...fireJob) {
+	t.Helper()
+
+	fx.env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: triggersAgent, Name: name, Method: http.MethodGet,
+		Path: "/api/dustpan/v1/namespaces/" + refusalNamespace + "/jobs", Body: "",
+		Want: http.StatusOK, Scheme: "token",
+		Check: func(answer string) error {
+			var page struct {
+				Jobs          []fireJob `json:"jobs"`
+				Damaged       *int      `json:"damaged"`
+				NextPageToken string    `json:"nextPageToken"`
+			}
+
+			if err := json.Unmarshal([]byte(answer), &page); err != nil {
+				return fmt.Errorf("decode the job list: %w", err)
+			}
+
+			if page.Jobs == nil || page.Damaged == nil || *page.Damaged != 0 || page.NextPageToken != "" {
+				return fmt.Errorf("%w: incomplete job list or damaged jobs", errTriggerDoc)
+			}
+
+			if !slices.Equal(page.Jobs, want) {
+				return fmt.Errorf("%w: got jobs %v, want %v", errTriggerDoc, page.Jobs, want)
+			}
+
+			return nil
+		},
+	})
+}
+
 // firesATrigger fires the trigger by hand and reads the job.
 func (fx *triggersFixture) firesATrigger(ctx context.Context, t *testing.T, first triggerDoc) {
 	t.Helper()
@@ -483,6 +517,7 @@ func (fx *triggersFixture) firesATrigger(ctx context.Context, t *testing.T, firs
 		Check: inDoc(`"errorCode":"runner.pool-required"`, `"feature":"run-triggers"`, `"purpose":"jobs"`),
 	})
 	fx.checkPoolDenial(ctx, t, "unit:run-plan", "a trigger fired")
+	fx.checkFireJobs(ctx, t, "the refused fire stored no job")
 	fx.createJobsPool(ctx, t)
 
 	// The extra action of a location is outside the actions of a role today, so
@@ -513,6 +548,7 @@ func (fx *triggersFixture) firesATrigger(ctx context.Context, t *testing.T, firs
 
 	startFire("fire the trigger")
 	startFire("fire it again: a double click gives the same job")
+	fx.checkFireJobs(ctx, t, "the successful fire stored one job", fireJob{ID: jobID})
 
 	fx.env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: triggersAgent, Name: "read the job that the fire started", Method: http.MethodGet,
