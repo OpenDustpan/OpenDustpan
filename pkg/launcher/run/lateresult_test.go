@@ -406,14 +406,22 @@ func (a *awayAtFinish) Do(ctx context.Context, req *session.Request) (*session.R
 func TestTheClaimEndsBetweenTwoFinishes(t *testing.T) {
 	t.Parallel()
 
-	for status, code := range map[int]string{503: protocol.ErrorUnavailable, 500: "internal"} {
-		t.Run(code, func(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+		before int
+	}{
+		{503, protocol.ErrorUnavailable, 1},
+		// The long tries start with no wait after this answer.
+		{500, "internal", 2},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
 			t.Parallel()
 
 			f := newFake(changing(step("apply", "true")))
 			gone := &goneAtFinish{
 				fakeServer: f,
-				refuse:     refusal(status, code),
+				refuse:     refusal(tc.status, tc.code),
 				mu:         sync.Mutex{},
 				sent:       nil,
 				ended:      false,
@@ -432,8 +440,14 @@ func TestTheClaimEndsBetweenTwoFinishes(t *testing.T) {
 
 			wantExit(t, cfg, launcher.ExitClaimLost)
 
-			if len(gone.sent) != 2 || gone.sent[0].LeaseLost || !gone.sent[1].LeaseLost {
-				t.Errorf("finishes = %+v, want one before and one after the end of the claim", gone.sent)
+			if len(gone.sent) != tc.before+1 {
+				t.Fatalf("finishes = %+v, want %d before and one after the end of the claim", gone.sent, tc.before)
+			}
+
+			for i, sent := range gone.sent {
+				if sent.LeaseLost != (i == tc.before) {
+					t.Errorf("finishes = %+v, want the lost lease only in the last one", gone.sent)
+				}
 			}
 		})
 	}
