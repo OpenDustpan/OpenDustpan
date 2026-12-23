@@ -288,6 +288,7 @@ linters:
             - "**/pkg/jobtoken/**"
             - "**/internal/jobclaim/**"
             - "**/pkg/unitsettings/**"
+            - "**/internal/execution/**"
             - "**/pkg/preferences/**"
             - "**/pkg/setting/**"
             - "**/internal/stepup/**"
