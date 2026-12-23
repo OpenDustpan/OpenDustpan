@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // Limits of the starts that asked the Git host and made no job. A call to the Git
@@ -46,8 +48,8 @@ func (*SourceLimitError) Error() string {
 // Unwrap returns ErrSourceLimit.
 func (*SourceLimitError) Unwrap() error { return ErrSourceLimit }
 
-// sourceLimit counts the starts that asked the Git host and made no job. A start
-// counts before the call, and gives its count back when its job is stored. The
+// SourceLimit counts the starts that asked the Git host and made no job. A start
+// counts before the call, and gives its count back when it stores a new job. The
 // counts live in memory: a restart or another instance starts with none, which is
 // a bound on a burst and not a quota.
 type sourceLimit struct {
@@ -59,34 +61,41 @@ type sourceLimit struct {
 // sourceCounts are the times of the counted starts of each key, oldest first.
 type sourceCounts map[string][]time.Time
 
-func newSourceLimit() *sourceLimit {
+// NewSourceLimit returns a limit with no counts, for ServiceConfig.SourceLimit. A
+// server has one limit for all its job services: with one for each service, a caller
+// gets the limits again on each route.
+func NewSourceLimit() func(principal string, ns namespace.Name, now time.Time) (giveBack func(), err error) {
+	return emptySourceLimit().admit
+}
+
+func emptySourceLimit() *sourceLimit {
 	return &sourceLimit{mu: sync.Mutex{}, byPrincipal: sourceCounts{}, byNamespace: sourceCounts{}}
 }
 
 // admit counts a start of principal in ns at now and returns the function that gives
 // the count back. It returns a *SourceLimitError, and counts nothing, when one of
 // the two limits is reached.
-func (l *sourceLimit) admit(principal, ns string, now time.Time) (func(), error) {
+func (l *sourceLimit) admit(principal string, ns namespace.Name, now time.Time) (func(), error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	wait := max(
 		l.byPrincipal.wait(principal, MaxFailedSourceStartsPerPrincipal, now),
-		l.byNamespace.wait(ns, MaxFailedSourceStartsPerNamespace, now),
+		l.byNamespace.wait(string(ns), MaxFailedSourceStartsPerNamespace, now),
 	)
 	if wait > 0 {
 		return nil, &SourceLimitError{After: wait}
 	}
 
 	l.byPrincipal[principal] = append(l.byPrincipal[principal], now)
-	l.byNamespace[ns] = append(l.byNamespace[ns], now)
+	l.byNamespace[string(ns)] = append(l.byNamespace[string(ns)], now)
 
 	return func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 
 		l.byPrincipal.giveBack(principal, now)
-		l.byNamespace.giveBack(ns, now)
+		l.byNamespace.giveBack(string(ns), now)
 	}, nil
 }
 

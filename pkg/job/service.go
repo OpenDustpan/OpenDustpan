@@ -193,8 +193,15 @@ type ServiceConfig struct {
 	Store   Store
 	Units   UnitResolver
 	Planner Planner
-	// RefProtected tells whether the ref of a start is protected. Nil keeps
-	// Spec.RefProtected false for every start.
+	// SourceLimit is the one limit of the server for the starts that asked the Git
+	// host and made no job: the result of one call of NewSourceLimit. It counts a
+	// start, and giveBack takes the start out of the count. It returns a
+	// *SourceLimitError, and counts nothing, at a limit. It is required, also for a
+	// service that asks no Git host, so that no service gets counts of its own by
+	// mistake.
+	SourceLimit func(principal string, ns namespace.Name, now time.Time) (giveBack func(), err error)
+	// RefProtected tells whether the ref of a start of a connection is protected. Nil
+	// keeps Spec.RefProtected false for every start.
 	RefProtected RefProtected
 	// ResolveCommit reads the commit of loc.Ref in loc.Repository from the Git
 	// host, through the connection loc.Connection of ns. When loc.Revision is
@@ -303,7 +310,7 @@ type service struct {
 	refProtected RefProtected
 	commitOf     commitFunc
 	sourceFilter filterFunc
-	sourceLimit  *sourceLimit
+	sourceLimit  limitFunc
 	executors    map[ExecutorKind]Executor
 	decider      Decider
 	authorizer   identity.Authorizer
@@ -356,7 +363,7 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		refProtected: cfg.RefProtected,
 		commitOf:     cfg.ResolveCommit,
 		sourceFilter: cfg.SourceFilter,
-		sourceLimit:  newSourceLimit(),
+		sourceLimit:  cfg.SourceLimit,
 		executors:    executors,
 		decider:      cfg.Decider,
 		authorizer:   cfg.Authorizer,

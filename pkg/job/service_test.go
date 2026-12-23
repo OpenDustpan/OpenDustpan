@@ -580,6 +580,7 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 
 	cfg := job.ServiceConfig{
 		Store: r.store, Units: svcUnits{unit: unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
+		SourceLimit:   job.NewSourceLimit(),
 		RefProtected:  r.refProtected,
 		ResolveCommit: nil, SourceFilter: nil,
 		Executors:  []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
@@ -1217,6 +1218,7 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 
 	cfg := job.ServiceConfig{
 		Store: r.store, Units: svcUnits{unit: r.unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
+		SourceLimit:   job.NewSourceLimit(),
 		RefProtected:  r.refProtected,
 		ResolveCommit: nil, SourceFilter: nil,
 		Executors:  []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
@@ -1945,6 +1947,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			Denials:       r.denials,
 			Freezes:       nil,
 			Switches:      nil,
+			SourceLimit:   job.NewSourceLimit(),
 			RefProtected:  r.refProtected,
 			ResolveCommit: nil, SourceFilter: nil,
 			Now:        nil,
@@ -1972,6 +1975,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 		{name: "no gates", mutate: func(c *job.ServiceConfig) { c.Gates = nil }},
 		{name: "no fences", mutate: func(c *job.ServiceConfig) { c.Fences = nil }},
 		{name: "no denial auditor", mutate: func(c *job.ServiceConfig) { c.Denials = nil }},
+		{name: "no source limit", mutate: func(c *job.ServiceConfig) { c.SourceLimit = nil }},
 		{name: "no logger", mutate: func(c *job.ServiceConfig) { c.Log = nil }},
 		{name: "no executor", mutate: func(c *job.ServiceConfig) { c.Executors = nil }},
 		{name: "a nil executor", mutate: func(c *job.ServiceConfig) { c.Executors = []job.Executor{nil} }},

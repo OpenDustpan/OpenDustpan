@@ -23,6 +23,9 @@ type commitFunc = func(ctx context.Context, e audit.Entry, ns namespace.Name, lo
 // filterFunc is the type of ServiceConfig.SourceFilter.
 type filterFunc = func(ctx context.Context, ns namespace.Name) (source.Filter, error)
 
+// limitFunc is the type of ServiceConfig.SourceLimit.
+type limitFunc = func(principal string, ns namespace.Name, now time.Time) (giveBack func(), err error)
+
 // startCode is what a start does for the code of its job.
 type startCode struct {
 	// replay is the job that the idempotency key names already. It counts only
@@ -32,8 +35,10 @@ type startCode struct {
 	// fetch is the filter of the source snapshot of the job, or nil for a job
 	// with no snapshot.
 	fetch *source.Filter
-	// giveBack takes the start out of the count of the starts that made no job. It
-	// is nil for a start that asked no Git host.
+	// giveBack takes the start out of the count of the starts that made no job. The
+	// start calls it only for a new job: a start that gets the job of its key from
+	// the store asked the Git host and made none. It is nil for a start that asked
+	// no Git host.
 	giveBack func()
 	// changes are the changes of the audit entry of the start.
 	changes []audit.Change
@@ -71,7 +76,7 @@ func (s *service) startCoded(ctx context.Context, a Actor, origin startOrigin, c
 	stored, isNew, err := s.persist(ctx, &j, &startWrite{
 		fence: c.fence, check: func() error { return s.checkStartWrite(ctx, a, c.req, &j, origin) }, fetch: code.fetch,
 	}, e)
-	if err == nil && code.giveBack != nil {
+	if isNew && code.giveBack != nil {
 		code.giveBack()
 	}
 
@@ -148,7 +153,7 @@ func (s *service) askGitHost(ctx context.Context, a Actor, req *StartRequest, sp
 		return func() {}, nil
 	}
 
-	giveBack, err := s.sourceLimit.admit(a.Principal.Subject, string(spec.Unit.Namespace()), s.now())
+	giveBack, err := s.sourceLimit(a.Principal.Subject, spec.Unit.Namespace(), s.now())
 	if err != nil {
 		return nil, err
 	}

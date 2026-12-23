@@ -154,6 +154,79 @@ func TestStartLimitCountsNoJob(t *testing.T) {
 	wantLimited(t, startRef(t, r, "ada", "main"), job.FailedSourceStartWindow)
 }
 
+// TestStartLimitCountsRetriesAtTheSameTime proves that starts at the same time with
+// one idempotency key count all but one: each asks the Git host, and only one makes
+// a job. The others get that job from the store.
+func TestStartLimitCountsRetriesAtTheSameTime(t *testing.T) {
+	t.Parallel()
+
+	r, p := anyUnitRig(t)
+
+	req := codeRequest(r, "main", "")
+	req.IdempotencyKey = "key-1"
+
+	created := 0
+	start := func(ctx context.Context) {
+		_, isNew, err := r.svc.StartOnce(ctx, actorOf("ada"), req)
+		if err != nil {
+			t.Errorf("StartOnce = %v, want the job of the key", err)
+		}
+
+		if isNew {
+			created++
+		}
+	}
+
+	// Each start asks the Git host while the ones before it wait for their answer,
+	// so none of them finds the job of the key before it asks.
+	p.resolve = func(ctx context.Context) (commit, error) {
+		if len(p.asked) < job.MaxFailedSourceStartsPerPrincipal {
+			start(ctx)
+		}
+
+		return branchHead(), nil
+	}
+
+	start(t.Context())
+
+	if created != 1 || len(p.asked) != job.MaxFailedSourceStartsPerPrincipal {
+		t.Fatalf("%d jobs and %d calls to the Git host, want 1 and %d", created, len(p.asked),
+			job.MaxFailedSourceStartsPerPrincipal)
+	}
+
+	p.resolve = func(context.Context) (commit, error) { return commit{ID: "", Branch: false}, job.ErrRefNotFound }
+
+	if err := startRef(t, r, "ada", "gone"); !errors.Is(err, job.ErrRefNotFound) {
+		t.Errorf("the start after the retries = %v, want ErrRefNotFound: the job gave its count back", err)
+	}
+
+	wantLimited(t, startRef(t, r, "ada", "gone"), job.FailedSourceStartWindow)
+}
+
+// TestStartLimitOfTwoServices proves that two services with one SourceLimit share
+// the counts.
+func TestStartLimitOfTwoServices(t *testing.T) {
+	t.Parallel()
+
+	limit := job.NewSourceLimit()
+	shared := func(cfg *job.ServiceConfig, _ *rig) { cfg.SourceLimit = limit }
+
+	first, _ := codeRig(t, commit{ID: "", Branch: false}, job.ErrRefNotFound, shared)
+	second, p := codeRig(t, branchHead(), nil, shared)
+
+	for range job.MaxFailedSourceStartsPerPrincipal {
+		if err := startRef(t, first, "ada", "gone"); !errors.Is(err, job.ErrRefNotFound) {
+			t.Fatalf("StartOnce = %v, want ErrRefNotFound", err)
+		}
+	}
+
+	wantLimited(t, startRef(t, second, "ada", "main"), job.FailedSourceStartWindow)
+
+	if len(p.asked) != 0 {
+		t.Errorf("the second service asked the Git host %d times, want none", len(p.asked))
+	}
+}
+
 // TestStartLimitCountsBeforeTheCall proves that a start counts while it waits for
 // the Git host, so starts at the same time cannot pass the limit together.
 func TestStartLimitCountsBeforeTheCall(t *testing.T) {

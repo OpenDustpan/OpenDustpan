@@ -15,7 +15,7 @@ func TestSourceLimitBoundsItsKeys(t *testing.T) {
 	now := time.Unix(1_000, 0)
 
 	for _, full := range []string{"principal", "namespace"} {
-		l := newSourceLimit()
+		l := emptySourceLimit()
 
 		counts := l.byPrincipal
 		if full == "namespace" {
@@ -46,7 +46,7 @@ func TestSourceLimitGiveBack(t *testing.T) {
 	t.Parallel()
 
 	now := time.Unix(1_000, 0)
-	l := newSourceLimit()
+	l := emptySourceLimit()
 
 	admit := func(at time.Time) func() {
 		t.Helper()

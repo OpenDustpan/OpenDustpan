@@ -91,6 +91,7 @@ func readFailStart(
 		Gates:         readFailGates{},
 		Fences:        readFailFences{fence: fence},
 		Denials:       fx.Denials,
+		SourceLimit:   job.NewSourceLimit(),
 		RefProtected:  nil,
 		ResolveCommit: nil, SourceFilter: nil,
 		Freezes: fx.Harness.Freezes, Switches: nil, Now: nil, NewID: nil,

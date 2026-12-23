@@ -1053,6 +1053,7 @@ func newRedactService(t *testing.T, f *fixture, unit identity.Object) *redactSer
 		Fences:        ports,
 		Denials:       redactDenials{},
 		Freezes:       nil,
+		SourceLimit:   job.NewSourceLimit(),
 		RefProtected:  nil,
 		ResolveCommit: nil, SourceFilter: nil,
 		Switches:   nil,

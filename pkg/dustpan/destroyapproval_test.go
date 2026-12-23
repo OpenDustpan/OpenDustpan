@@ -279,7 +279,7 @@ func destroyApprovalService(t *testing.T, at time.Time) destroyApprovalRig {
 	cfg.Store, cfg.Units, cfg.Planner, cfg.Decider, cfg.Gates = st, ports, ports, ports, ports
 	cfg.Executors = []job.Executor{destroyApprovalExecutor{Executor: nil}}
 	cfg.Authorizer, cfg.Fences = identity.AdminOnly{}, destroyApprovalFence{}
-	cfg.Denials = destroyApprovalDenials{}
+	cfg.Denials, cfg.SourceLimit = destroyApprovalDenials{}, job.NewSourceLimit()
 	cfg.Now, cfg.Log = func() time.Time { return at }, slog.New(slog.DiscardHandler)
 	cfg.Approvers = &gate.ApproverPolicy{Production: false, IsDev: nil}
 

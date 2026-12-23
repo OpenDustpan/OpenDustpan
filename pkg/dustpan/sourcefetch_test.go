@@ -54,7 +54,7 @@ type fetchWorld struct {
 }
 
 // newFetchWorld returns the world, with a worker that does not run yet. It skips the test on a machine with no git.
-func newFetchWorld(t *testing.T) *fetchWorld {
+func newFetchWorld(t *testing.T, extra ...func(s *sqlite.Store) dustpan.Option) *fetchWorld {
 	t.Helper()
 
 	if _, err := exec.LookPath("git"); err != nil {
@@ -108,7 +108,7 @@ func newFetchWorld(t *testing.T) *fetchWorld {
 		}
 	}
 
-	w.jobTokenServer = newJobTokenServer(t,
+	w.jobTokenServer = newJobTokenServer(t, append([]func(s *sqlite.Store) dustpan.Option{
 		with(func(s *sqlite.Store) dustpan.Option { return dustpan.WithNamespaceStore(s) }),
 		with(func(*sqlite.Store) dustpan.Option { return dustpan.WithInstallation(installationName) }),
 		with(func(*sqlite.Store) dustpan.Option { return dustpan.WithSecretWrapper(testWrapper(t)) }),
@@ -121,7 +121,7 @@ func newFetchWorld(t *testing.T) *fetchWorld {
 		func(s *sqlite.Store) dustpan.Option { return dustpan.WithIssuerStore(s.Issuer()) },
 		func(s *sqlite.Store) dustpan.Option { return dustpan.WithSourceFilters(s.SourceFilters()) },
 		func(s *sqlite.Store) dustpan.Option { return dustpan.SourceSnapshotsOption(s.SourceSnapshots()) },
-	)
+	}, extra...)...)
 
 	w.connect(t)
 
