@@ -356,6 +356,30 @@ func (m *memDB) BeginStep(ctx context.Context, pc job.PhaseClaim, name string) e
 	return nil
 }
 
+// BeginCommit implements job.RecordStore.
+func (m *memDB) BeginCommit(ctx context.Context, pc job.PhaseClaim, in job.DeliveryIntent) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	next, err := m.guard(ctx, pc)
+	if err != nil {
+		return err
+	}
+
+	now := time.Now().UTC()
+
+	changed, err := job.BeginCommitRecord(&next, memKey(&pc, job.WriteBackStepCommit), in, now)
+	if err != nil {
+		return fmt.Errorf("begin commit: %w", err)
+	}
+
+	if changed {
+		m.store(&next, now)
+	}
+
+	return nil
+}
+
 // EndStep implements job.RecordStore.
 func (m *memDB) EndStep(ctx context.Context, pc job.PhaseClaim, name string, end job.StepEndRecord) error {
 	m.mu.Lock()

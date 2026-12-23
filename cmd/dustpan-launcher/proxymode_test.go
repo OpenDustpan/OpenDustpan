@@ -105,7 +105,7 @@ func TestProxyMode(t *testing.T) {
 	code := make(chan launcher.ExitCode, 1)
 
 	go func() {
-		code <- proxyModeWith(proxyOptions{listen: "127.0.0.1:0", policy: tlspolicy.Policy{}}, strings.NewReader(proxyHandoffDoc(t)), errBuf, log, stop)
+		code <- proxyModeWith(proxyOptions{listen: "127.0.0.1:0", socket: "", policy: tlspolicy.Policy{}}, strings.NewReader(proxyHandoffDoc(t)), errBuf, log, stop)
 	}()
 
 	addr := waitForProxyLine(t, errBuf, "127.0.0.1:")

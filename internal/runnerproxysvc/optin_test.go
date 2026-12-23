@@ -2,7 +2,6 @@ package runnerproxysvc_test
 
 import (
 	"errors"
-	"net/netip"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
@@ -10,10 +9,10 @@ import (
 )
 
 // TestNoProxyWithoutRules checks that a unit with no proxy rules runs with no
-// job proxy and with its routing unchanged, for each isolation kind.
+// job proxy and with its network unchanged, for each isolation kind.
 //
 // Guard under test: Needed (len of Rules) in PlanStart and in New. When
-// Needed always returns true, PlanStart returns a plan with DropOther and
+// Needed always returns true, PlanStart returns a plan with a proxy and
 // the check "plan" below fails, and New builds a server instead of ErrNoRules.
 func TestNoProxyWithoutRules(t *testing.T) {
 	t.Parallel()
@@ -21,7 +20,6 @@ func TestNoProxyWithoutRules(t *testing.T) {
 	empty := assignment()
 	empty.AllowedRanges = []string{"10.0.0.0/8"}
 	empty.UpstreamURL = "http://pool-proxy.example:3128"
-	host := netip.MustParseAddr("10.200.0.1")
 
 	for _, iso := range []runnerproxysvc.Isolation{
 		runnerproxysvc.IsolationFirecracker, runnerproxysvc.IsolationGVisor,
@@ -30,13 +28,13 @@ func TestNoProxyWithoutRules(t *testing.T) {
 		t.Run(string(iso), func(t *testing.T) {
 			t.Parallel()
 
-			plan, err := runnerproxysvc.PlanStart(&empty, iso, host)
+			plan, err := runnerproxysvc.PlanStart(&empty, iso)
 			if err != nil {
 				t.Fatalf("PlanStart: %v", err)
 			}
 
-			// The zero plan: no proxy, no drop, no route. The routing of the
-			// sandbox stays as it is.
+			// The zero plan: no proxy. The network of the sandbox stays as
+			// it is.
 			var zero runnerproxysvc.Plan
 
 			if plan != zero {

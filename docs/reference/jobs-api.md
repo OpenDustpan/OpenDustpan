@@ -32,6 +32,7 @@ access token or a console session.
 | `GET /namespaces/{namespace}/jobs` | `namespace:read` on the namespace. The server also checks `job:read` on the stack or workspace of each job | A page of jobs, newest first |
 | `GET /namespaces/{namespace}/jobs/{job_id}` | `namespace:read` on the namespace, and `job:read` on the stack or workspace of the job | One job |
 | `GET /namespaces/{namespace}/jobs/{job_id}/logs/{phase}` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and `job:read-logs` on the same object | The log of the phase, as a stream |
+| `GET /namespaces/{namespace}/jobs/{job_id}/plan/summary` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and `job:read-plans` on the same object | What the stored plan of the job changes, with masked values |
 | `GET /namespaces/{namespace}/jobs/{job_id}/proxy-records` | The same actions as for the log | A page of the requests that the steps of a phase sent through the job proxy |
 
 The server serves the `POST` route only when it has the stores of runners, the
@@ -64,7 +65,7 @@ steps or the profile of a job. The server sets them.
 | `unit` | `tool` (`opentofu`) and `name`: the workspace to plan. The name has no control character. A start with the tool `pulumi` fails with 422 and the code `job.unsupported`. |
 | `operation` | Use `plan`. The server checks the action for `apply`, `destroy` or `refresh` before it refuses an unsupported operation with 422. An unknown operation gives 400 `job.invalid`. |
 | `pool` | Optional. The name of a runner pool of the namespace. The pool runs jobs, not sweeps. With no pool, the server uses the only pool of the namespace that runs jobs. With no such pool, the start fails with 409 `runner.pool-required`. With more than one and no selection, it fails with 422 `job.unsupported`. A request that names a pool also needs `namespace:manage-runners` on the namespace. |
-| `location` | Where the program and the config are in git. Give `repository` and `ref`. The fields `connection`, `directory` and `revision` are optional. The directory is relative and stays in the repository. The revision is a commit ID. The `repository` is a path such as `acme/infra`, or an `https://` URL with no user name, password, query or fragment. The host of the URL is a DNS name. An IP address such as `10.0.0.5` or `[fd00::1]`, a number such as `2130706433`, and `localhost` are refused. Any other form fails with 400 and the code `job.invalid`. The error does not repeat the value. Other forms include `ssh://`, `file://`, `git@host:r.git`, and an `https://` URL with a user name or a password. The credential helper of the runner pool gives the credentials for the code. A request with no code location takes the code location of the settings of the unit. A unit with no code location in its settings fails with 422 and the code `job.unsupported`. A request that names a location, also one with only `revision`, needs `unit:define-steps` on the workspace. A caller without the permission gets 403 before the location check. A request with only `revision` then fails the location check with 400 and the code `job.invalid`, because it has no repository. A `connection` must belong to the namespace. The server keeps no connections in this version, so a request that names one gets the same 403 as a refused workspace. |
+| `location` | Where the program and the config are in git. Give `repository` and `ref`. The fields `connection`, `directory` and `revision` are optional. The directory is relative and stays in the repository. The revision is a commit ID. The `repository` is a path such as `acme/infra`, or an `https://` URL with no user name, password, query or fragment. The host of the URL is a DNS name. An IP address such as `10.0.0.5` or `[fd00::1]`, a number such as `2130706433`, and `localhost` are refused. Any other form fails with 400 and the code `job.invalid`. The error does not repeat the value. Other forms include `ssh://`, `file://`, `git@host:r.git`, and an `https://` URL with a user name or a password. The credential helper of the runner pool gives the credentials for the code. A request with no code location takes the code location of the settings of the unit. A unit with no code location in its settings fails with 422 and the code `job.unsupported`. A request that names a location, also one with only `revision`, needs `unit:define-steps` on the workspace. A request that names a `connection` also needs `namespace:use-git-host-connection`. A caller without a permission gets 403 before the location check. A request with only `revision` then fails the location check with 400 and the code `job.invalid`, because it has no repository. A `connection` must belong to the namespace. A request that names another one gets the same 403 as a refused workspace. The server checks `namespace:use-git-host-connection` on the namespace, not on one connection. |
 | `requiredLabels` | Optional. An object of label keys and string values, for example `{"gpu": "a100"}`. A runner of the pool claims the job only when the runner has each label with the same value. The runner can have more labels. The server sets no default label: a request without the field requires no label. A key has 1 to 63 characters: lowercase letters, digits, `.`, `_` and `-`. A key starts and ends with a letter or a digit. A value has 1 to 63 characters: letters, digits, `.`, `_` and `-`. A request has at most 32 labels. A field that is `null` or is not an object fails with 400 and the code `job.invalid`. So does a value that is not a string. So does a key or a value that breaks these rules. The error does not repeat the value. The audit entry of the start has the change `required-labels` with the pairs in key order, for example `gpu=a100,zone=b`. |
 | `reason` | Optional text for the audit entry. It has at most 500 characters and no control character. |
 
@@ -85,8 +86,8 @@ The job service checks the request in this order.
    action before it looks up the stack or workspace. It checks the action
    again with the stable ID. An access limit can refuse the action.
 2. The caller holds the extra actions of the fields that the request names:
-   `namespace:manage-runners` for a pool and `unit:define-steps` for a
-   location. A caller without them learns nothing about the pools of the
+   `namespace:manage-runners` for a pool, `unit:define-steps` for a location,
+   and `namespace:use-git-host-connection` for the connection of a location. A caller without them learns nothing about the pools of the
    namespace.
 3. The pool exists, runs jobs and belongs to the namespace. The connection of
    the location belongs to the namespace.
@@ -156,7 +157,7 @@ The `errorCode` is a stable code for a program.
 | 400 | `request.idempotency-key-invalid` | The key is not valid, or there is more than one key |
 | 400 | `job.invalid` | The operation, the unit name, the pool name, the required labels or the location is not valid |
 | 401 | | The caller did not sign in |
-| 403 | `access.denied` | The caller lacks the action for the operation, or lacks `namespace:manage-runners` for a pool or `unit:define-steps` for a location. The connection of the location is not usable. |
+| 403 | `access.denied` | The caller lacks the action for the operation, or lacks `namespace:manage-runners` for a pool, `unit:define-steps` for a location or `namespace:use-git-host-connection` for a connection. The connection of the location is not usable. |
 | 403 | `access.ip-not-allowed` | The client address is outside the IP allowlist of the namespace |
 | 403 | `gate.limited` | An access limit forbids the start |
 | 403 | `gate.rule-failed` | An access limit failed to evaluate, so the start is refused |
@@ -377,6 +378,76 @@ of a chunk that failed its check.
 | 410 | `job.log-gone` | The retention period of the proxy records ended |
 | 503 | `job.records-read-stopped` | The read of the proxy records reached its time limit, or the server stops. Send the request again |
 
+## Read what a job will change
+
+`GET /namespaces/{namespace}/jobs/{job_id}/plan/summary` shows the stored plan of
+a job. The answer has the same form for a plan of Pulumi and for a plan of
+OpenTofu. It shows the plan of the newest plan phase, and never an older one.
+
+The query takes `pageSize`, from 1 to 200 changes with 50 as the default, and
+`pageToken`. A page with large values can have fewer changes, so read pages until
+`nextPageToken` is missing. A page token works for one plan only. When the job has a new plan,
+the server refuses the token of the old plan.
+
+| Field | Contents |
+|---|---|
+| `planBinding` | The plan ID, the hashes of its parts and the state version. Send it back as the `planBinding` of an approval, so that the approval binds to the plan that you read |
+| `tool` | `Pulumi` or `OpenTofu` |
+| `revealed` | `false`: the values are masked |
+| `createdAt`, `expiresAt` | The time of the plan and the end of its retention period |
+| `counts` | The number of changes of each kind in the whole plan |
+| `needsAttention` | The number of changes that need attention in the whole plan |
+| `unknownValues` | The number of values that the tool knows only after the apply |
+| `notListed` | The number of `outputs` that change and of resources with `drift`. The plan holds them, and `changes` does not list them. A count that the plan does not tell is missing. A Pulumi plan tells neither |
+| `changes` | The changes of this page |
+| `nextPageToken` | The token of the next page. The last page has none |
+
+A change has the `address`, the `type` and the `kind` of the resource. The kind is
+`create`, `update`, `replace`, `delete`, `read`, `forget`, `move`, `import` or
+`unknown`. For the kind `unknown`, `toolAction` holds the action in the words of
+the tool. The kind has two causes, and such a change always needs attention:
+
+- The server does not know the action.
+- The tool says that nothing changes (`no-op` or `same`), but a value of the
+  resource differs or is unknown. A provider of Pulumi can decide again when it
+  knows the value.
+
+`replaceOrder`, `movedFrom` and `importing` give more facts about a change. When a
+change has `deposed`, it is about an old copy of the resource that a failed
+replacement left behind, and not about the live resource. `deposed` holds the key
+that the tool gives the copy.
+
+`values` lists the values that change, each with its `path` and with the sides
+`before` and `after`. The path is a JSON pointer in the resource. For Pulumi, the
+path of an input starts with `/inputs`, and an option has a path such as
+`/protect`. The `state` of a side is one of these:
+
+| State | Meaning |
+|---|---|
+| `value` | `value` holds the value |
+| `masked` | The server does not show the value. `reason` is `sensitive` when the tool marks the value as sensitive. It is `unclassified` when the server cannot tell if the value is sensitive. It is `not-stored` when the tool left the value out of the plan. A value that is `not-stored` can also be unknown: Pulumi writes the same text for both |
+| `unknown` | The tool knows the value only after the apply |
+| `absent` | This side has no value |
+| `omitted` | The value is too large to show. `size` is its size in bytes |
+
+`unknownValues` of a change counts its unknown values, and `valuesOmitted` counts
+the values that the list leaves out because it is full.
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `request.invalid-query` | The `pageSize` value is not valid |
+| 400 | `request.page-token-invalid` | The page token is not valid, or it belongs to another plan. Start again without it |
+| 403 | `access.denied` | The caller has `job:read` but lacks `job:read-plans` |
+| 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read the job |
+| 404 | `job.plan-not-available` | The job has no stored plan, or its plan phase still runs or failed. The plan of a failed phase can be incomplete. The code also covers a plan for which the runner stored no readable part |
+| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 410 | `job.plan-redacted` | The plan was redacted, or the server deleted it after its retention period |
+| 422 | `job.plan-too-large` | The plan is larger than 64 MiB, or it has too many changes or values |
+| 422 | `job.plan-unreadable` | The server cannot read the plan. This does not mean that the plan changes nothing |
+| 429 | `job.limit` | 2 plan reads of the principal, or 4 of the server, run now. The code also covers 4 open requests of the principal, or 32 of the server |
+
+Each answer has `Cache-Control: no-store`.
+
 ## What the server does with a job on its own
 
 The server runs the schedule `job.reconcile` once each minute. One instance
@@ -394,7 +465,9 @@ runs each tick. The schedule does these steps in this order:
    14 days for `awaiting-state`. The time starts when the job enters the state.
 3. It dispatches each `queued` job whose wait ended. A job whose gate needs
    approval goes to `awaiting-approval`. A job whose plan is stale goes back to
-   its plan phase. A job that still waits for a busy workspace, a change freeze
+   its plan phase. A job whose stack or workspace was deleted ends `failed`, and
+   the `reason` says so. A restore of the stack or workspace does not bring the
+   job back: start a new job. A job that still waits for a busy workspace, a change freeze
    or a manual lock stays `queued`, and the server writes nothing for it.
 
 Each change that the schedule makes writes an audit entry. The subject of the
@@ -429,6 +502,7 @@ schedule.
 | `breakGlass` | `reason` and `freeze`, when the job started through an active change freeze |
 | `trigger` | `id` of the trigger that started the job, and `saver`, the subject of its last saver at the start. The field is not there when no trigger started the job. See the [triggers guide](../guides/run-triggers.md). |
 | `delivery` | The result of the deliver phase of a write-back job |
+| `cleanup` | What the server did with the branch of a write-back job that ended without success: `state`, `branch`, `reason` and `at`. The `state` is `closing` (the server starts to close the review request), `deleting`, `deleted`, `absent` (the Git host has no such branch) or `kept`. The `reason` tells why a branch stays, for example because a person pushed to it. The field is not there before the first result, and for a direct push. |
 | `closed` | The state version that ended a write-back job |
 | `verification` | `pending`, `verified` or `unverified`, after the job closed |
 | `version` | A number that grows with each change of the job record |
