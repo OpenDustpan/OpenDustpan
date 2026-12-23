@@ -77,6 +77,25 @@ func TestProviderConfigValidateOAuth(t *testing.T) {
 	}
 }
 
+// TestTheRefusalOfOAuthSettingsHasAFixedText proves that the same bad settings
+// always give the same text. The server reports a damaged provider again when its
+// text changes.
+func TestTheRefusalOfOAuthSettingsHasAFixedText(t *testing.T) {
+	t.Parallel()
+
+	endpoints, claims := validOAuthConfig(), validOAuthConfig()
+	endpoints.OAuth.AuthorizationURL, endpoints.OAuth.TokenURL, endpoints.OAuth.UserinfoURL = "", "", ""
+	claims.OAuth.NameClaim, claims.OAuth.UsernameClaim, claims.OAuth.EmailClaim = "", "", ""
+
+	for want, p := range map[string]session.ProviderConfig{"authorization URL": endpoints, "name claim": claims} {
+		for range 50 {
+			if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "the "+want) {
+				t.Fatalf("Validate = %v, want the refusal of the %s", err, want)
+			}
+		}
+	}
+}
+
 func TestNormalizeEndpoint(t *testing.T) {
 	t.Parallel()
 

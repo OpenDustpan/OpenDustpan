@@ -222,7 +222,10 @@ func TestADamagedProviderIsVisible(t *testing.T) {
 func TestADamagedHeaderNameRemovesNoCredential(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"Authorization", "cookie", "Private-Token", "X-Forwarded-For", "x-FORWARDED-for", "X_Other", ""} {
+	for _, name := range []string{
+		"Authorization", "cookie", "Private-Token", "X-Forwarded-For", "x-FORWARDED-for", "X_Other",
+		"X-Du\u017ftpan-Csrf", "",
+	} {
 		for _, enabled := range []bool{true, false} {
 			t.Run(name+" "+strconv.FormatBool(enabled), func(t *testing.T) {
 				t.Parallel()
@@ -238,6 +241,7 @@ func TestADamagedHeaderNameRemovesNoCredential(t *testing.T) {
 					"Private-Token":   {"p"},
 					"X-Forwarded-For": {"f"},
 					"X_Other":         {"o"},
+					"X-Dustpan-Csrf":  {"1"},
 				}
 				want := req.Header.Clone()
 

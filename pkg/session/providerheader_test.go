@@ -112,13 +112,14 @@ func TestHeaderNamesOfKnownProxies(t *testing.T) {
 
 // headerNameCases are the header names that a provider cannot have.
 func headerNameCases() []headerCase {
-	out := make([]headerCase, 0, 30)
+	out := make([]headerCase, 0, 40)
 
 	for _, name := range []string{
 		"", "X Auth", "X-Auth:", "X-Auth\r\nX-Admin", "X_Auth", "1-Auth", strings.Repeat("a", 65), "Authorization",
 		"authorization", "COOKIE", "Host", "X-Forwarded-For", "Forwarded", "X-Dustpan-Csrf", "Dustpan-Channel",
 		"Content-Type", "Idempotency-Key", "X-Request-Id", "X-GitHub-Event", "X-Hub-Signature-256",
-		"x-forwarded-for", "X-FORWARDED-FOR", "x-Dustpan-CSRF", "Private-Token", "Api-Key", "Cf-Connecting-Ip", "X-", "X--Auth", "X-Auth\n", "X-" + strings.Repeat("a", 63),
+		"x-forwarded-for", "X-FORWARDED-FOR", "x-Dustpan-CSRF", "X-Du\u017ftpan-Csrf", "X-Reque\u017ft-Id", "Cf-Acce\u017f\u017f-Jwt-Assertion", "X-\u212aey", "X-Original-URL",
+		"X-Rewrite-URL", "X-Client-IP", "X-B3-Traceid", "X-CSRF-Token", "Private-Token", "Api-Key", "Cf-Connecting-Ip", "X-", "X--Auth", "X-Auth\n", "X-" + strings.Repeat("a", 63),
 	} {
 		out = append(out, headerCase{
 			name: "header name " + name, base: validHeaderProvider,
