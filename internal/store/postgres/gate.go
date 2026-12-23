@@ -215,23 +215,40 @@ func (t *gateTx) ListEveryScope(ctx context.Context, kind string) ([]gatestore.L
 	return out, nil
 }
 
-func (t *gateTx) ListScope(ctx context.Context, scope gate.Scope) ([]gatestore.Row, error) {
-	rs, ok, err := t.rowScopeOf(ctx, scope)
-	if err != nil || !ok {
-		return nil, err
+// ListScopes reads all scopes with one statement, so the count of round trips
+// does not grow with the count of scopes.
+func (t *gateTx) ListScopes(ctx context.Context, scopes []gate.Scope) ([][]gatestore.Row, error) {
+	var arg db.ListGateObjectsOfScopesParams
+
+	for i, scope := range scopes {
+		rs, ok, err := t.rowScopeOf(ctx, scope)
+		if err != nil {
+			return nil, err
+		}
+
+		if ok {
+			arg.Positions = append(arg.Positions, int64(i))
+			arg.NamespaceIds = append(arg.NamespaceIds, rs.nsID)
+			arg.ScopeKeys = append(arg.ScopeKeys, rs.key)
+		}
 	}
 
-	rows, err := t.q.ListGateObjectsOfScope(
-		ctx,
-		db.ListGateObjectsOfScopeParams{NamespaceID: rs.nsID, ScopeKey: rs.key},
-	)
+	out := make([][]gatestore.Row, len(scopes))
+
+	if len(arg.Positions) == 0 {
+		return out, nil
+	}
+
+	rows, err := t.q.ListGateObjectsOfScopes(ctx, arg)
 	if err != nil {
-		return nil, fmt.Errorf("select gate objects of scope: %w", err)
+		return nil, fmt.Errorf("select gate objects of scopes: %w", err)
 	}
 
-	out := make([]gatestore.Row, len(rows))
-	for i, r := range rows {
-		out[i] = gatestore.Row{Kind: r.Kind, ID: r.ID, Version: r.Version, Body: r.Body}
+	for _, r := range rows {
+		out[r.Position] = append(
+			out[r.Position],
+			gatestore.Row{Kind: r.Kind, ID: r.ID, Version: r.Version, Body: r.Body},
+		)
 	}
 
 	return out, nil

@@ -105,5 +105,5 @@ Each refusal writes an audit entry with the outcome denied.
 
 ## Risks
 
-- The start of each CLI update reads the gate configuration two times: in the check, and in the transaction of the start. An update cycle on PostgreSQL makes 22 more round trips (104 before, 126 now): 15 in the check and 7 in the transaction.
+- The start of each CLI update reads the gate configuration two times: in the check, and in the transaction of the start. The check holds 16 round trips to PostgreSQL: 12 in the check and 4 in the transaction. The two reads are not one read, because the second one must see a gate that a person saves after the first. One statement now reads the gate configuration of all scopes of a unit, which saves 3 round trips at each check of a write. So an update cycle makes 13 more round trips (104 before, 117 now).
 - The digest does not cover a rule that depends on the time of day. The facts of `state.write` hold no time.

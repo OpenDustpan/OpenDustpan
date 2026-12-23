@@ -20395,36 +20395,43 @@ func (q *Queries) ListGateObjectsOfKind(ctx context.Context, kind string) ([]Lis
 	return items, nil
 }
 
-const listGateObjectsOfScope = `-- name: ListGateObjectsOfScope :many
-SELECT kind, id, version, body
-FROM gate_objects
-WHERE namespace_id = $1 AND scope_key = $2
-ORDER BY kind COLLATE "C", id COLLATE "C"
+const listGateObjectsOfScopes = `-- name: ListGateObjectsOfScopes :many
+SELECT p.position::bigint AS position, o.kind, o.id, o.version, o.body
+FROM unnest($1::bigint[]) WITH ORDINALITY AS p (position, n)
+JOIN unnest($2::text[]) WITH ORDINALITY AS s (namespace_id, n) ON s.n = p.n
+JOIN unnest($3::text[]) WITH ORDINALITY AS k (scope_key, n) ON k.n = p.n
+JOIN gate_objects AS o ON o.namespace_id = s.namespace_id AND o.scope_key = k.scope_key
+ORDER BY p.n, o.kind COLLATE "C", o.id COLLATE "C"
 `
 
-type ListGateObjectsOfScopeParams struct {
-	NamespaceID string
-	ScopeKey    string
+type ListGateObjectsOfScopesParams struct {
+	Positions    []int64
+	NamespaceIds []string
+	ScopeKeys    []string
 }
 
-type ListGateObjectsOfScopeRow struct {
-	Kind    string
-	ID      string
-	Version int64
-	Body    string
+type ListGateObjectsOfScopesRow struct {
+	Position int64
+	Kind     string
+	ID       string
+	Version  int64
+	Body     string
 }
 
-// Every object and setting of one scope, ordered by kind and ID.
-func (q *Queries) ListGateObjectsOfScope(ctx context.Context, arg ListGateObjectsOfScopeParams) ([]ListGateObjectsOfScopeRow, error) {
-	rows, err := q.db.Query(ctx, listGateObjectsOfScope, arg.NamespaceID, arg.ScopeKey)
+// Every object and setting of each scope, in the order of the scopes and then
+// by kind and ID. The three lists have one element for each scope. The
+// position is the place of the scope in the list of the caller.
+func (q *Queries) ListGateObjectsOfScopes(ctx context.Context, arg ListGateObjectsOfScopesParams) ([]ListGateObjectsOfScopesRow, error) {
+	rows, err := q.db.Query(ctx, listGateObjectsOfScopes, arg.Positions, arg.NamespaceIds, arg.ScopeKeys)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListGateObjectsOfScopeRow
+	var items []ListGateObjectsOfScopesRow
 	for rows.Next() {
-		var i ListGateObjectsOfScopeRow
+		var i ListGateObjectsOfScopesRow
 		if err := rows.Scan(
+			&i.Position,
 			&i.Kind,
 			&i.ID,
 			&i.Version,

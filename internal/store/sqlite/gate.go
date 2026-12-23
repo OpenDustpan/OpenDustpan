@@ -219,23 +219,18 @@ func (t *gateTx) ListEveryScope(ctx context.Context, kind string) ([]gatestore.L
 	return out, nil
 }
 
-func (t *gateTx) ListScope(ctx context.Context, scope gate.Scope) ([]gatestore.Row, error) {
-	rs, ok, err := t.rowScopeOf(ctx, scope)
-	if err != nil || !ok {
-		return nil, err
-	}
+// ListScopes reads each scope with its own statement: a statement of SQLite
+// makes no round trip.
+func (t *gateTx) ListScopes(ctx context.Context, scopes []gate.Scope) ([][]gatestore.Row, error) {
+	out := make([][]gatestore.Row, len(scopes))
 
-	rows, err := t.q.ListGateObjectsOfScope(
-		ctx,
-		db.ListGateObjectsOfScopeParams{NamespaceID: rs.nsID, ScopeKey: rs.key},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("select gate objects of scope: %w", err)
-	}
+	for i, scope := range scopes {
+		rows, err := t.listScope(ctx, scope)
+		if err != nil {
+			return nil, err
+		}
 
-	out := make([]gatestore.Row, len(rows))
-	for i, r := range rows {
-		out[i] = gatestore.Row{Kind: r.Kind, ID: r.ID, Version: r.Version, Body: r.Body}
+		out[i] = rows
 	}
 
 	return out, nil
@@ -636,6 +631,29 @@ func (t *gateTx) UpdateRefusal(ctx context.Context, r gatestore.RecordRow) error
 	}
 
 	return nil
+}
+
+// listScope returns every row of one scope, ordered by kind and ID.
+func (t *gateTx) listScope(ctx context.Context, scope gate.Scope) ([]gatestore.Row, error) {
+	rs, ok, err := t.rowScopeOf(ctx, scope)
+	if err != nil || !ok {
+		return nil, err
+	}
+
+	rows, err := t.q.ListGateObjectsOfScope(
+		ctx,
+		db.ListGateObjectsOfScopeParams{NamespaceID: rs.nsID, ScopeKey: rs.key},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("select gate objects of scope: %w", err)
+	}
+
+	out := make([]gatestore.Row, len(rows))
+	for i, r := range rows {
+		out[i] = gatestore.Row{Kind: r.Kind, ID: r.ID, Version: r.Version, Body: r.Body}
+	}
+
+	return out, nil
 }
 
 // rowScope is where the rows of a scope are: the ID of its namespace, the key

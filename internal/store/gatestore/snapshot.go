@@ -31,13 +31,7 @@ func (s *Store) Snapshot(ctx context.Context, scopes []gate.Scope) (gate.Config,
 	var cfg gate.Config
 
 	err := s.run.Read(ctx, func(tx Tx) error {
-		for _, scope := range distinct {
-			if err := readScope(ctx, tx, scope, &cfg); err != nil {
-				return err
-			}
-		}
-
-		return nil
+		return readScopes(ctx, tx, distinct, &cfg)
 	})
 	if err != nil {
 		return gate.Config{}, err
@@ -46,16 +40,19 @@ func (s *Store) Snapshot(ctx context.Context, scopes []gate.Scope) (gate.Config,
 	return cfg, nil
 }
 
-// readScope adds every object and setting of scope to cfg.
-func readScope(ctx context.Context, tx Tx, scope gate.Scope, cfg *gate.Config) error {
-	rows, err := tx.ListScope(ctx, scope)
+// readScopes adds every object and setting of each scope to cfg, in the order
+// of scopes.
+func readScopes(ctx context.Context, tx Tx, scopes []gate.Scope, cfg *gate.Config) error {
+	lists, err := tx.ListScopes(ctx, scopes)
 	if err != nil {
 		return err
 	}
 
-	for _, row := range rows {
-		if err := addToConfig(cfg, scope, row); err != nil {
-			return err
+	for i, rows := range lists {
+		for _, row := range rows {
+			if err := addToConfig(cfg, scopes[i], row); err != nil {
+				return err
+			}
 		}
 	}
 

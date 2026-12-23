@@ -18,24 +18,26 @@ func SameRevision(ctx context.Context, tx Tx, unit identity.Object, want string)
 		return false, err
 	}
 
-	wider, err := widerScopes(ctx, tx, scope)
+	chain, err := widerScopes(ctx, tx, scope)
 	if err != nil {
 		return false, err
 	}
+
+	chain = append(chain, scope)
 
 	var (
 		cfg  gate.Config
 		coll collection.Name
 	)
 
-	for _, s := range append(wider, scope) {
+	for _, s := range chain {
 		if s.Level() == gate.LevelCollection {
 			coll = collection.Name(s.Collection())
 		}
+	}
 
-		if readErr := readScope(ctx, tx, s, &cfg); readErr != nil {
-			return false, readErr
-		}
+	if readErr := readScopes(ctx, tx, chain, &cfg); readErr != nil {
+		return false, readErr
 	}
 
 	rev, err := gate.RevisionOf(coll, cfg)

@@ -1188,7 +1188,9 @@ type requestFlow struct {
 // gates together. Both key on the stable ID of the unit and not on its name:
 // the read of the facts first reads that ID from the inventory, and the read
 // of the gate rows finds it in its transaction. So "lock" and "lock, upload
-// and unlock" each hold 2 round trips for those reads.
+// and unlock" each hold 2 round trips for those reads. One statement reads the
+// gate rows of all scopes of the unit: the installation, the namespace, the
+// collection and the unit.
 //
 // Each save of a workspace lock also writes the last released lock of the
 // workspace to its inventory row, with one update in the same transaction.
@@ -1235,7 +1237,7 @@ func requestFlows() []requestFlow {
 	return []requestFlow{
 		{
 			"opentofu upload",
-			51 + 2*reachSettingReadTrips + allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			48 + 2*reachSettingReadTrips + allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
 			func(h *rtHarness) {
 				h.token = h.storedTokens()[0]
 				h.lock()
@@ -1273,7 +1275,7 @@ func requestFlows() []requestFlow {
 		// The detail took 27 other trips. It calls GetTrigger twice,
 		// once to resolve the route and once in the manager.
 		{"trigger detail", 60 + settingReadTrips + reachSettingReadTrips, (*rtHarness).readTriggerDetail},
-		{"lock", 34 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"lock", 31 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
 		}},
@@ -1290,7 +1292,7 @@ func requestFlows() []requestFlow {
 		// step reads the reach setting again without the access request cache.
 		// The end of the job also appends its notification in the same
 		// transaction, noticeTrips round trips.
-		{"job cancel", 49 + noticeTrips + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"job cancel", 43 + noticeTrips + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			jobID := h.startPlanJob()
 			h.measure(func() {
 				h.call(http.MethodPost, "/api/dustpan/v1/namespaces/acme/jobs/"+jobID+"/cancel",
@@ -1311,7 +1313,7 @@ func requestFlows() []requestFlow {
 		}},
 		{
 			"lock, upload and unlock",
-			145 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			142 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
 			func(h *rtHarness) {
 				h.token = h.storedTokens()[0]
 				h.measure(func() {
@@ -1331,8 +1333,8 @@ func requestFlows() []requestFlow {
 				h.complete(run)
 			},
 		},
-		// The base of the budget is 90. The create meets the gates of
-		// state.write, which holds 20 round trips: the principal record, the
+		// The base of the budget is 87. The create meets the gates of
+		// state.write, which holds 17 round trips: the principal record, the
 		// unit facts, the gate configuration, the installation kind and the
 		// decision record. The second save replaces the previous checkpoint
 		// blob without a delete: the save holds no delete lease, which held 9
@@ -1344,14 +1346,14 @@ func requestFlows() []requestFlow {
 		// attempt deadline with one set_config: one more round trip. The start
 		// reads the stack one time, so that the manual lock check matches the
 		// lock by the stable ID of the stack, not by its name.
-		// The start checks the gates again, which holds 22 round trips. The
+		// The start checks the gates again, which holds 16 round trips. The
 		// handler reads the update, the principal, the unit facts and the gate
-		// configuration (15). The transaction of the start reads the collection
-		// and the gate configuration again (7), to refuse a gate that changed
+		// configuration (12). The transaction of the start reads the collection
+		// and the gate configuration again (4), to refuse a gate that changed
 		// after the check.
 		{
 			"pulumi update cycle",
-			113 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
+			104 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				h.measure(func() {
@@ -1391,11 +1393,11 @@ func requestFlows() []requestFlow {
 		// deadline with one set_config: one more round trip in each of their
 		// budgets.
 		// A stack delete counts declared followers inside the delete transaction.
-		{"pulumi stack rm", 42 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"pulumi stack rm", 39 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			h.measureStackCall(http.MethodDelete, "", "", http.StatusNoContent)
 		}},
-		{"pulumi stack import", 75 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"pulumi stack import", 72 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			body := `{"version":3,"deployment":` + deployment(3) + `}`
 			h.measureStackCall(http.MethodPost, "/import", body, http.StatusOK)
@@ -1403,7 +1405,7 @@ func requestFlows() []requestFlow {
 		// The restore appends its audit entry in the transaction that ends the
 		// restore update: one read of the namespace, one read of the last entry
 		// of the chain and one insert.
-		{"pulumi stack restore", 79 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"pulumi stack restore", 76 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
 			h.save(run, 1)
@@ -1413,7 +1415,7 @@ func requestFlows() []requestFlow {
 		// The rename appends its audit entry in the transaction of the rename:
 		// one read of the namespace, one read of the last entry of the chain and
 		// one insert.
-		{"pulumi stack rename", 42 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"pulumi stack rename", 39 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			body := `{"newName":"` + h.stack + `-renamed"}`
 			h.measureStackCall(http.MethodPost, "/rename", body, http.StatusOK)
@@ -1442,7 +1444,7 @@ func requestFlows() []requestFlow {
 				})
 			},
 		},
-		{"pulumi cancel", 36 + reachSettingReadTrips + 1, func(h *rtHarness) {
+		{"pulumi cancel", 33 + reachSettingReadTrips + 1, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
 			h.measure(func() { h.call(http.MethodPost, run.path+"/cancel", "", http.StatusOK) })

@@ -123,8 +123,10 @@ type Tx interface {
 	// ListEveryScope returns every row of one kind, of every scope, with
 	// the rows of one scope ordered by ID.
 	ListEveryScope(ctx context.Context, kind string) ([]Located, error)
-	// ListScope returns every row of the scope, ordered by kind and ID.
-	ListScope(ctx context.Context, scope gate.Scope) ([]Row, error)
+	// ListScopes returns every row of each scope: one list for each scope, in
+	// the order of scopes, with the rows ordered by kind and ID. A scope that
+	// holds no row has an empty list.
+	ListScopes(ctx context.Context, scopes []gate.Scope) ([][]Row, error)
 	// Count returns the count of rows of one kind in the scope.
 	Count(ctx context.Context, scope gate.Scope, kind string) (int, error)
 	// Insert stores a new row at version 1 or above.

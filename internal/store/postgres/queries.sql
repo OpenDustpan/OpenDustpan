@@ -4671,12 +4671,16 @@ FROM gate_objects
 WHERE kind = sqlc.arg(kind)
 ORDER BY scope_key COLLATE "C", id COLLATE "C";
 
--- name: ListGateObjectsOfScope :many
--- Every object and setting of one scope, ordered by kind and ID.
-SELECT kind, id, version, body
-FROM gate_objects
-WHERE namespace_id = sqlc.arg(namespace_id) AND scope_key = sqlc.arg(scope_key)
-ORDER BY kind COLLATE "C", id COLLATE "C";
+-- name: ListGateObjectsOfScopes :many
+-- Every object and setting of each scope, in the order of the scopes and then
+-- by kind and ID. The three lists have one element for each scope. The
+-- position is the place of the scope in the list of the caller.
+SELECT p.position::bigint AS position, o.kind, o.id, o.version, o.body
+FROM unnest(@positions::bigint[]) WITH ORDINALITY AS p (position, n)
+JOIN unnest(@namespace_ids::text[]) WITH ORDINALITY AS s (namespace_id, n) ON s.n = p.n
+JOIN unnest(@scope_keys::text[]) WITH ORDINALITY AS k (scope_key, n) ON k.n = p.n
+JOIN gate_objects AS o ON o.namespace_id = s.namespace_id AND o.scope_key = k.scope_key
+ORDER BY p.n, o.kind COLLATE "C", o.id COLLATE "C";
 
 -- name: CountGateObjects :one
 -- The count of objects of one kind in one scope.
