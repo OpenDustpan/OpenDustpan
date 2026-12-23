@@ -209,6 +209,7 @@ func restoreJob(unit identity.Object) job.Job {
 			RefProtected: false,
 		},
 		State: job.StateQueued, Wait: job.WaitNone, Reason: "", Phases: phases, Current: 0, StartedBy: "al",
+		Intent: nil, Cleanup: nil,
 		Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil, Delivery: nil, Closed: nil,
 		Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "", Version: 0, Trigger: nil,
 		CreatedAt: time.Time{}, UpdatedAt: time.Time{}, StateChangedAt: time.Time{},
