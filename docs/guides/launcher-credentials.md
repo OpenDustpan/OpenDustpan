@@ -116,13 +116,16 @@ To close the other sources:
   its IPv6 endpoint is on. If nothing on the machine needs the service, turn it
   off.
 - Run the steps as a separate step user, and let this user read no credential
-  file.
+  file. Only a Firecracker or a gVisor coordinator can set a step user. See
+  [Run the steps of a phase as a separate user](runner-step-user.md). With
+  Kubernetes or the `process` sandbox, keep each credential file out of the pod
+  or off the machine.
 
 Do this also when a profile gives credentials to the unit. A command in a step
 can ask the metadata service itself.
 
-To check the result on an EC2 machine, run this command by hand as the step user,
-or in the pod. It must print `000`, which means that no answer came. `curl` then
+To check the result on an EC2 machine, run this command by hand as the user of
+the steps, or in the pod. It must print `000`, which means that no answer came. `curl` then
 ends with an error:
 
 ```sh

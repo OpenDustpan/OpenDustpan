@@ -269,7 +269,9 @@ A helper mode stops with 0 when it answered, and with 1 when it failed.
   code 71.
 - **Handoffs.** The handoffs `kubernetes` and `vsock` stop the launcher with
   the exit code 65.
-- **Step users.** The steps run as the user of the launcher.
+- **Step users.** By default, the steps run as the user of the launcher. Only a
+  Firecracker or a gVisor coordinator can set another user. See
+  [Run the steps of a phase as a separate user](../guides/runner-step-user.md).
 
 ## Cleanup mode
 
