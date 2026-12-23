@@ -109,7 +109,7 @@ The system SHALL use the execution settings of the plan for its apply.
 
 ### Requirement: Protection of the pinned branch
 
-The system SHALL show the protection status of the pinned branch and refuse an unprotected branch when the unit requires protection. The setting is off by default.
+The system SHALL show the protection status of the pinned branch and refuse an unprotected branch when the unit requires protection or names no branch. The setting is off by default.
 
 #### Scenario: Pinned branch without protection
 
@@ -118,7 +118,7 @@ The system SHALL show the protection status of the pinned branch and refuse an u
 
 #### Scenario: Default pin without protection
 
-- **WHEN** the unit selects the repository and names no branch, and the Git host reports no protection for the default branch
+- **WHEN** the unit selects the repository and names no branch, and the Git host reports no protection for the default branch or does not tell its status
 - **THEN** the system must refuse the start, ask for the name of a branch and write an audit entry with the outcome denied, also when the unit does not require a protected branch
 
 ### Requirement: Pinned file

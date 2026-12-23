@@ -128,7 +128,7 @@ execution:
 
 | Key | Value |
 | --- | --- |
-| `image` | An image reference with a digest. A tag alone answers 400, because a tag can move |
+| `image` | A registry host, a path and a digest, in small letters. A tag can stand before the digest. A tag alone answers 400, because a tag can move |
 | `commands` | A list of commands for each of `plan`, `apply`, `refresh` and `destroy` |
 | `timeouts` | A duration from `1m` to `24h` for each of the phases `plan` and `apply` |
 
@@ -142,6 +142,10 @@ for each of the two phases.
   identity, the network, a credential or a `$secret`.
 - A value cannot hold `${`, so a command never gets a secret of the profile as
   text.
+- A value cannot hold a hidden character, for example an escape character or
+  a character that changes the direction of the text. Line breaks and tabs are
+  allowed.
+- The `timeout` of a command is from `1s` to `24h`.
 - The block has at most 64 KiB. A larger one answers 422. The other parts of
   the profile do not count.
 - A change of the block needs `profile:open` as well as `profile:write`,

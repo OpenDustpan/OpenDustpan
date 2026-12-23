@@ -62,8 +62,8 @@ Each rule fails closed. Each refusal writes an audit entry with the outcome
 denied, the unit, the source, the revision and the reason.
 
 1. **The fields of a proposed revision.** Decode a proposed file into the
-   type `execution.Block`. It has only the image, the commands of
-   the operation kind and the timeouts. Pool cancel grace in the
+   type `execution.Block`. It has only the image, the commands of the
+   operation kinds and the timeouts. A preview uses the commands of its kind. Pool cancel grace in the
    [lifecycle draft](https://github.com/OpenDustpan/OpenDustpan/pull/5485)
    is outside those timeouts. It has no field for the pool, the
    identity, the network access or a credential reference, so a proposed
@@ -126,7 +126,17 @@ execution:
     plan: 1h
 ```
 
-- `image` is empty or has a digest. A tag alone is refused.
+- `image` is empty, or it has a registry host, a path and a digest. A tag alone is
+  refused. A reference with no registry host is refused too, because a container runtime
+  adds a default registry that the text does not show. The launcher accepts each image
+  that the block accepts.
+- A step timeout is from 1 second to 24 hours. The runner protocol counts in milliseconds
+  and reads zero as the default.
+- A hidden character is refused in each value, but not a line break or a tab. A reviewer
+  approves these commands from a display.
+- The rules of `pkg/job` for steps apply with no addition: a list can have only hooks, a
+  step can have a longer timeout than its phase, and `env` can set `PATH`. A person who
+  writes a block selects the commands, so these give no new power.
 - `commands` has the keys `plan`, `apply`, `refresh` and `destroy`, the operation kinds
   of `pkg/job`. An operation kind that the block does not name uses the default steps of
   the tool, and the origin of that value is the tool default.
@@ -153,7 +163,7 @@ func ParseNode(n *yaml.Node) (Block, error)
 
 `Block` has unexported fields and accessors. Only the two functions make one, so each
 `Block` passed the checks. Both refuse a second document, an unknown key, a duplicate key,
-an alias and a merge key.
+an alias, a merge key and a tag.
 
 The limit is 65,536 bytes. For a file, it counts the bytes of the file, before the decode.
 For a profile, it counts the block as the YAML encoder of the server writes it. So the

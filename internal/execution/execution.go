@@ -32,8 +32,13 @@ const (
 	// MinPhaseTimeout and MaxPhaseTimeout bound the timeout of a phase.
 	MinPhaseTimeout = time.Minute
 	MaxPhaseTimeout = 24 * time.Hour
-	// maxImage is the largest length of an image reference.
-	maxImage = 512
+	// minStepTimeout is the smallest timeout of a step. The runner protocol counts in
+	// milliseconds and reads zero as the default, so a smaller value could become an hour.
+	minStepTimeout = time.Second
+	// maxImageName is the largest length of the registry host and the path of an image.
+	maxImageName = 255
+	// maxDetail is the largest number of characters of another error in an error text.
+	maxDetail = 300
 )
 
 // Block is a checked execution block. The zero value names nothing, so each value is the
