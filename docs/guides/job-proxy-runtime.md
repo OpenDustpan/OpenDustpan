@@ -215,7 +215,10 @@ reason and no step output.
 1. Read the reason in the blocked line. The reason `rules-not-renderable`
    says that the server cannot make the proxy rules of the job. The reasons
    `claim-lost`, `bad-proof` and `wrong-session-kind` say that the server
-   refused the proxy session of the claim. The reason `start-failed` says that
+   refused the proxy session of the claim. The reason `isolation-refused` says
+   that the unit has proxy rules and the runner uses the isolation `process`,
+   which cannot keep them. Run the job on a pool with another isolation. The
+   reason `start-failed` says that
    the proxy or the sandbox did not start. The reason `unavailable` says that
    the open of the proxy session failed for another cause.
 2. Read the rules that the job got. This is the one command that helps. Use the

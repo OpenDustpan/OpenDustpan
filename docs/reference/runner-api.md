@@ -779,6 +779,22 @@ rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
 second path, and each read writes an audit entry.
 
+A runner with the isolation `process` cannot keep proxy rules. The server reads the
+stored isolation of the runner on the handoff path, on the session path and on the
+credential path. For a unit with proxy rules, each of them answers 403 with the code
+`isolation-refused` and writes a denied entry with the same reason. Such a runner gets
+no proxy handoff token, no session and no credential. The proxy rules of the namespace
+count too. The server does not check the isolation when a runner claims the job.
+
+The isolation is what the runner declares when it joins, and the allowlist of the pool
+bounds it. The server cannot measure it. A host that you do not trust can declare
+another kind. To keep such a declaration out, give the join token of a pool only to
+hosts that you trust, and leave `process` out of the `isolation` of the pool.
+
+Only a claim of a unit with proxy rules gets the upstream credential. For another
+claim, the credential path answers 404 with the code `no-upstream`, and the denied
+entry has the reason `no-proxy-rules`.
+
 A proxy runs no step, so the proxy exchange refuses each `stepUser`, also a
 valid one. It gets 400 with the code `invalid`, opens no session and writes one
 `runner.session.refused` entry with outcome `denied` and the reason
@@ -799,11 +815,14 @@ Each answer with a status of 400 or more has the body
 | `key-expired` | 401 | The runner must join again. |
 | `token-used`, `token-expired` | 401 | The join token or the handoff token cannot be used. |
 | `wrong-session-kind` | 403 | The session is of another kind than the path needs. |
+| `isolation-refused` | 403 | The unit has proxy rules, and the isolation of the runner cannot keep them. |
 | `retired` | 403 | An administrator retired the runner. |
 | `grant-lost` | 403 | The starter of the job is disabled, or no longer holds the action that starts the job. |
 | `not-found` | 404 | The token, the pool or the claim is not known. |
+| `no-upstream` | 404 | The pool has no upstream credential, or the unit of the claim has no proxy rules. |
 | `claim-lost` | 409 | The claim is not live. The runner stops the work. |
 | `conflict` | 409 | The request conflicts with the state of the server. |
 | `plan-stale` | 409 | The plan read an old state version, and the phase failed. Or the plan to apply is missing, redacted or not valid, and the runner stops the work. |
+| `rules-not-renderable` | 422 | The server cannot use the stored proxy rules of the unit or its namespace. |
 | `version-unsupported`, `version-ahead` | 426 | The release of the runner is outside the skew. |
 | `rate-limited`, `unavailable` | 429, 503 | Wait for `Retry-After`. |
