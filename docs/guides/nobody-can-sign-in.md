@@ -48,7 +48,7 @@ that the password is wrong:
 umask 077
 mkdir -p dustpan-recovery
 cd dustpan-recovery
-export DUSTPAN_URL=https://dustpan.example
+export SERVER=https://dustpan.example
 ```
 
 Define these commands for this shell. Paste the whole block:
@@ -86,8 +86,8 @@ new_password() (
   fi
   export PASSWORD
   jq '{oneTimeCode: (.setUpCode // .resetCode), password: env.PASSWORD}' "$1" |
-    request -H "Origin: $DUSTPAN_URL" -H "Content-Type: application/json" -d @- \
-      "$DUSTPAN_URL/api/dustpan/v1/local-users/redeem" || exit 1
+    request -H "Origin: $SERVER" -H "Content-Type: application/json" -d @- \
+      "$SERVER/api/dustpan/v1/local-users/redeem" || exit 1
   echo "The password is set."
 )
 
@@ -97,12 +97,12 @@ sign_in() (
   read -rs -p "Password of $1: " PASSWORD; echo
   export PASSWORD
   jq -n --arg name "$1" '{userName: $name, password: env.PASSWORD}' |
-    request -c admin.cookies -H "Origin: $DUSTPAN_URL" \
+    request -c admin.cookies -H "Origin: $SERVER" \
       -H "Content-Type: application/json" -d @- \
-      "$DUSTPAN_URL/api/dustpan/v1/sign-in/password" || exit 1
-  CSRF=$(request -b admin.cookies "$DUSTPAN_URL/api/server/session" | jq -er .csrfToken) || exit 1
-  printf '%s\n' "Origin: $DUSTPAN_URL" "X-Dustpan-Csrf: $CSRF" > admin.header
-  GRANTS=$(api "$DUSTPAN_URL/api/server/grants" | jq -e '.grants | length') || exit 1
+      "$SERVER/api/dustpan/v1/sign-in/password" || exit 1
+  CSRF=$(request -b admin.cookies "$SERVER/api/server/session" | jq -er .csrfToken) || exit 1
+  printf '%s\n' "Origin: $SERVER" "X-Dustpan-Csrf: $CSRF" > admin.header
+  GRANTS=$(api "$SERVER/api/server/grants" | jq -e '.grants | length') || exit 1
   echo "$1 is signed in and sees $GRANTS grants."
 )
 ```
@@ -139,7 +139,7 @@ With SQLite, start the server again with its usual options. Then read whether
 the fresh step is on, and keep the answer for step 8:
 
 ```sh
-temp_api "$DUSTPAN_URL/api/dustpan/v1/settings" |
+temp_api "$SERVER/api/dustpan/v1/settings" |
   jq '.settings[] | select(.key == "freshAuthEnabled") | {value, source}' |
   tee fresh-step-before.json
 ```
@@ -174,7 +174,7 @@ A provider that an administrator made with the API is not in the
 configuration. List the providers:
 
 ```sh
-temp_api "$DUSTPAN_URL/api/server/sign-in-providers" |
+temp_api "$SERVER/api/server/sign-in-providers" |
   jq '.providers[] | {id, source, enabled}'
 ```
 
@@ -182,9 +182,9 @@ Disable each broken provider with the source `api`. Replace `<provider>` with
 its ID, and write the ID down, because step 8 enables the provider again:
 
 ```sh
-temp_api "$DUSTPAN_URL/api/server/sign-in-providers/<provider>" |
+temp_api "$SERVER/api/server/sign-in-providers/<provider>" |
   jq '{version, enabled: false}' |
-  temp_api -X PATCH -d @- "$DUSTPAN_URL/api/server/sign-in-providers/<provider>" |
+  temp_api -X PATCH -d @- "$SERVER/api/server/sign-in-providers/<provider>" |
   jq '{id, enabled}'
 ```
 
@@ -194,7 +194,7 @@ The temporary administrator makes a local user:
 
 ```sh
 temp_api -d '{"userName":"recovery-admin","displayName":"Recovery administrator","reason":"Nobody can sign in"}' \
-  "$DUSTPAN_URL/api/dustpan/v1/local-users" > new-admin.json
+  "$SERVER/api/dustpan/v1/local-users" > new-admin.json
 jq '{principal, subject}' new-admin.json
 ```
 
@@ -202,7 +202,7 @@ It gives the user the role `site-administrator`:
 
 ```sh
 jq '{subject: ("principal:" + .principal), role: "site-administrator"}' new-admin.json |
-  temp_api -d @- "$DUSTPAN_URL/api/server/grants" | jq '{id, role}'
+  temp_api -d @- "$SERVER/api/server/grants" | jq '{id, role}'
 ```
 
 An error with `mfa.fresh-step-required` says that the fresh step is on, and the
@@ -240,7 +240,7 @@ before. Continue with step 8.
 Find the principal ID of the person:
 
 ```sh
-api "$DUSTPAN_URL/api/server/principals?kind=person&limit=1000" | jq '.principals[] | {id, displayName}'
+api "$SERVER/api/server/principals?kind=person&limit=1000" | jq '.principals[] | {id, displayName}'
 ```
 
 Make a reset code. Replace `<principal ID>`. The reset ends every session of
@@ -249,7 +249,7 @@ password, and issue new tokens later:
 
 ```sh
 api -d '{"principal":"<principal ID>","reason":"Nobody can sign in","revokeAccessTokens":false}' \
-  "$DUSTPAN_URL/api/dustpan/v1/local-users/reset" > reset.json
+  "$SERVER/api/dustpan/v1/local-users/reset" > reset.json
 ```
 
 Give the code in `reset.json` to the person on another channel. The person sets
@@ -279,7 +279,7 @@ Then delete the old account. Its access tokens and grants end with it. Replace
 `<principal ID>` with the ID of the old account:
 
 ```sh
-api -X DELETE "$DUSTPAN_URL/api/server/principals/<principal ID>"
+api -X DELETE "$SERVER/api/server/principals/<principal ID>"
 ```
 
 Do not delete the account of step 4 in step 8.
@@ -290,7 +290,7 @@ The person signs in once through the provider. The server then knows the
 person, also when the person has no permission. Find the principal ID:
 
 ```sh
-temp_api "$DUSTPAN_URL/api/server/principals?kind=person&limit=1000" |
+temp_api "$SERVER/api/server/principals?kind=person&limit=1000" |
   jq '.principals[] | {id, subject, displayName}'
 ```
 
@@ -298,7 +298,7 @@ Check the subject with the person before you continue. Replace `<principal ID>`:
 
 ```sh
 temp_api -d '{"subject":"principal:<principal ID>","role":"site-administrator"}' \
-  "$DUSTPAN_URL/api/server/grants" | jq '{id, role}'
+  "$SERVER/api/server/grants" | jq '{id, role}'
 ```
 
 The person loads the console again and is an administrator. An error with
@@ -317,9 +317,9 @@ When you disabled a provider with the API in step 3, repair it and enable it
 again. Do this before the restart, while the fresh step is off:
 
 ```sh
-temp_api "$DUSTPAN_URL/api/server/sign-in-providers/<provider>" |
+temp_api "$SERVER/api/server/sign-in-providers/<provider>" |
   jq '{version, enabled: true}' |
-  temp_api -X PATCH -d @- "$DUSTPAN_URL/api/server/sign-in-providers/<provider>" |
+  temp_api -X PATCH -d @- "$SERVER/api/server/sign-in-providers/<provider>" |
   jq '{id, enabled}'
 ```
 
@@ -328,7 +328,7 @@ without `--fresh-auth-enabled=false`, and with each option of the repaired
 provider. Then compare the fresh step with the answer of step 2:
 
 ```sh
-temp_api "$DUSTPAN_URL/api/dustpan/v1/settings" |
+temp_api "$SERVER/api/dustpan/v1/settings" |
   jq '.settings[] | select(.key == "freshAuthEnabled") | {value, source}' |
   diff fresh-step-before.json - && echo "The fresh step is as before."
 ```
@@ -381,7 +381,7 @@ rm -f new-user.done && touch new-user.delete
 if [ -n "$TEMP_ENDED" ] && [ -e temp-admin.header ]; then
   echo "Delete the temporary administrator first." >&2
 else
-  temp_api -X DELETE "$DUSTPAN_URL/api/server/principals/$(jq -r .principal new-admin.json)" &&
+  temp_api -X DELETE "$SERVER/api/server/principals/$(jq -r .principal new-admin.json)" &&
     touch new-user.done && echo "The new user is deleted."
 fi
 ```
@@ -408,7 +408,7 @@ When you sent the deletion by mistake and it failed, send
 ### Read the audit log
 
 ```sh
-temp_api "$DUSTPAN_URL/api/audit/entries?organization=@server&pageSize=200" |
+temp_api "$SERVER/api/audit/entries?organization=@server&pageSize=200" |
   jq -r '.entries[] | [(.atMs / 1000 | floor | todate), .subject, .action, .object, .outcome] | @tsv'
 ```
 
@@ -441,9 +441,9 @@ entry of `recovery-temp`.
 ### Delete the temporary administrator
 
 ```sh
-TEMP_ADMIN=$(temp_api "$DUSTPAN_URL/api/server/principals?prefix=recovery-temp" |
+TEMP_ADMIN=$(temp_api "$SERVER/api/server/principals?prefix=recovery-temp" |
   jq -r '.principals[] | select(.subject == "recovery-temp") | .id')
-if [ -n "$TEMP_ADMIN" ] && temp_api -X DELETE "$DUSTPAN_URL/api/server/principals/$TEMP_ADMIN"; then
+if [ -n "$TEMP_ADMIN" ] && temp_api -X DELETE "$SERVER/api/server/principals/$TEMP_ADMIN"; then
   rm temp-admin.txt temp-admin.header
   echo "The temporary administrator is deleted."
 else
@@ -461,7 +461,7 @@ more as the administrator who stays. When this person used `sign_in` in this
 shell, send the command here. Else open the audit log in the console:
 
 ```sh
-api "$DUSTPAN_URL/api/audit/entries?organization=@server&pageSize=10" |
+api "$SERVER/api/audit/entries?organization=@server&pageSize=10" |
   jq -r '.entries[] | [(.atMs / 1000 | floor | todate), .subject, .action, .object, .outcome] | @tsv'
 ```
 
@@ -472,7 +472,7 @@ Expect `server:manage-principals` with the ID of the temporary administrator.
 When the administrator who stays used `sign_in` in this shell, end this session:
 
 ```sh
-api -X POST "$DUSTPAN_URL/api/server/sign-out" && echo "The session ended."
+api -X POST "$SERVER/api/server/sign-out" && echo "The session ended."
 ```
 
 Delete the files. The command does this only when the temporary administrator

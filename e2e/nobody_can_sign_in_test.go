@@ -376,7 +376,7 @@ func (r *recoveryRun) script(t *testing.T, s recoveryStep) string {
 		return script.String()
 	}
 
-	return strings.ReplaceAll(script.String(), "Origin: $DUSTPAN_URL", "Origin: "+r.env.PasskeyOrigin(t))
+	return strings.ReplaceAll(script.String(), "Origin: $SERVER", "Origin: "+r.env.PasskeyOrigin(t))
 }
 
 // shell runs s in a new shell with no "set -e", as an operator does, and
