@@ -14,7 +14,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/source/gitpack"
+	"opendustpan.org/opendustpan/pkg/launcher/internal/gitpack"
 )
 
 const (

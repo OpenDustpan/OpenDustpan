@@ -5,7 +5,7 @@ import (
 	"io"
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/source/gitpack"
+	"opendustpan.org/opendustpan/pkg/launcher/internal/gitpack"
 )
 
 // FuzzRead reads any bytes as the body of a pack with a correct trailer. No
