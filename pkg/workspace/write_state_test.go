@@ -851,6 +851,7 @@ func ctxAwareService(t *testing.T, f fixture) *workspace.Service {
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Workspaces:         f.store,
 		States:             ctxStates{StateStore: f.store},
 		Blobs:              f.blobs,
