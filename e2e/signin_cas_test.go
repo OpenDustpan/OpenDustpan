@@ -156,7 +156,7 @@ func checkCASToken(t *testing.T, b browser, tofu e2e.Install) {
 	t.Helper()
 
 	ctx := t.Context()
-	expires := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+	expires := b.env.Clock(t).Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
 	tok := b.ownToken(t, `{"name":"cas","expiresAt":"`+expires+`"}`)
 
 	status, body := b.env.FreshAdminAPIStatus(ctx, t, e2e.SessionRequest{
