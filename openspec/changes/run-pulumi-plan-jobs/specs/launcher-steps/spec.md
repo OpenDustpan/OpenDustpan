@@ -10,7 +10,15 @@ A step of the plan phase with the role `tool` SHALL be able to declare its stand
 
 #### Scenario: The step fails
 - **WHEN** the step ends with another exit code
-- **THEN** the job log has the text with the masks of the job, and the launcher stores no plan
+- **THEN** the job log has the messages of the preview with the masks of the job and not the document, and the launcher stores no plan
+
+#### Scenario: The step does not end by itself
+- **WHEN** a timeout, a cancel or a stop signal ends the step
+- **THEN** the launcher stores no plan, also when the text is a complete document
+
+#### Scenario: The claim is lost
+- **WHEN** the claim ends while the step runs
+- **THEN** the launcher sends neither a message nor a plan
 
 #### Scenario: Too much text
 - **WHEN** the step writes more than 256 MiB

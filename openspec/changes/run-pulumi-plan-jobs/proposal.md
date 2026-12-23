@@ -31,13 +31,15 @@ We ran the real CLI versions 3.200.0, 3.250.0, 3.262.0, 3.268.0 and 3.282.0 on 2
 | A value that the program marks as secret, and that the preview knows | Not in the document |
 | The program stops with an error | The exit code is not 0. The message of the error and the output of the program are in the document only. The standard error is empty |
 
+We then looked for secret values in the document, with five programs for each version: one that succeeds, and four that fail (an error of the program, an error with a secret value in its text, a secret value that the program prints, and a property that a provider refuses). The made-up values were a secret of the configuration, a secret of the configuration that no code reads, a secret input and a secret output. No document had one of them: the CLI writes `[secret]`, also in the messages.
+
 We ran `pulumi install --non-interactive` with 3.200.0, 3.262.0 and 3.282.0 on a directory with no `node_modules`. It installs the packages. It needs no sign-in, and it also succeeds when `PULUMI_BACKEND_URL` names a server that does not answer.
 
 ## What changes
 
 - The server starts a plan job of a live Pulumi stack. The job has two steps: `install` (`pulumi install`) and `preview`.
 - An output of a step can be the standard output of the step. The step `preview` declares the part `plan-display` in this form.
-- When a step with such an output fails, the launcher sends the captured text to the job log, and stores no plan. When it succeeds, the log has one line with the size of the plan.
+- The log says at the start of the step that the launcher keeps its standard output. When the step succeeds, the log has one line with the size of the plan. When it fails, the launcher sends the messages of the preview to the log, and never the document, and stores no plan.
 - `docs/reference/jobs-api.md`, `docs/guides/run-triggers.md`, `docs/guides/jobs.md` and `docs/reference/launcher.md` say what a Pulumi plan job does.
 
 Not in this change:
@@ -65,7 +67,7 @@ It depends on work that is not on main at 9aa98e2aa:
 ## Open questions
 
 1. **May the standard output of a step go to the readable plan and not to the job log? The project owner decides, because ADR 134 decision 5 is an owner decision.**
-   - **a (recommended).** Yes, for the output `plan-display` of a plan step that the server gives. The log gets the text when the step fails, and one line when it succeeds. The program of the team runs one time.
+   - **a (recommended).** Yes, for the output `plan-display` of a plan step that the server gives. The log gets the messages of the preview when the step fails, and one line when it succeeds. It never gets the document. The program of the team runs one time.
    - **b.** The text goes to the plan and to the log. Decision 5 stays as it is for the log. The log of each preview is a JSON document, which a person cannot read well, and it has the same data as the plan. A person with `job:read-logs` and without `job:read-plans` can then read the plan.
    - **c.** Two previews: one for the log and one for the plan. The program of the team runs two times with credentials, the job takes about two times as long, and the two results can differ.
 
@@ -73,4 +75,4 @@ Considered and answered:
 
 - Does the job need a step before the preview? Yes. A new checkout has no packages, and `pulumi install` needs no server.
 - Must the plan job save the update plan? No. Only the apply phase reads it (ADR 102 decision 2), and a plan job has none. The saved plan can hold a secret value in plain text (ADR 437), so a plan job does not store it.
-- Can the document hold a secret value? A value that the program marks as secret, and that the preview knows, is not in it. A secret value that is unknown during the preview shows as unknown (ADR 437). A value that no program marks as secret is in it, as it is in the text of a normal preview. The launcher masks the text before it goes to the log, as for each other line.
+- Can the document hold a secret value? A value that the program marks as secret, and that the preview knows, is not in it. A secret value that is unknown during the preview shows as unknown (ADR 437). A value that no program marks as secret is in it, as it is in the text of a normal preview. The launcher masks the messages before they go to the log, as for each other line.
