@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1128,8 +1130,8 @@ func TestSettledStatReadsATaskInRemovalAgain(t *testing.T) {
 // process whose stat file stays at -1: nobody knows if it is a member, so the
 // scan fails and gives no list. The scan then never hides a possible member.
 //
-// Removal test: let the scan skip a stat file of a task in removal, or read the
-// file in readStat only one time, and this test fails.
+// Removal test: let the scan skip a stat file of a task in removal, and this
+// test fails.
 func TestScanFailsOnATaskThatStaysInRemoval(t *testing.T) {
 	t.Parallel()
 
@@ -1152,15 +1154,7 @@ func TestScanFailsOnATaskThatStaysInRemoval(t *testing.T) {
 		t.Fatalf("write the stat file: %v", err)
 	}
 
-	start := time.Now()
 	members, err := scanGroupMembers(root, 42)
-
-	// The reads after the first one wait for a tick each, so a scan that ends
-	// sooner did not read the file again.
-	if least := statReads * statReadPause / 2; time.Since(start) < least {
-		t.Fatalf("the scan took %s, want at least %s of new reads", time.Since(start), least)
-	}
-
 	if !errors.Is(err, ErrStepState) || processGone(err) || members != nil {
 		t.Fatalf("scanGroupMembers = %v, %v, want ErrStepState and no list", members, err)
 	}
@@ -1170,4 +1164,69 @@ func TestScanFailsOnATaskThatStaysInRemoval(t *testing.T) {
 	if _, err = identityIn(root, "0123abcd-0000", 7); !errors.Is(err, ErrStepState) || processGone(err) {
 		t.Fatalf("identityIn = %v, want ErrStepState and not a process that is gone", err)
 	}
+}
+
+// TestScanFindsAMemberAfterItsRemovalRead checks that the scan reads the file of
+// the process again: the first read shows a task in removal, and the next read
+// shows a live member of the group. The stat file is a FIFO at first. Its writer
+// opens it only when the scan has opened it, and puts the file of the live
+// process in its place before the first read ends, so the order is fixed.
+//
+// Removal test: read the file in readStat only one time, and this test fails.
+func TestScanFindsAMemberAfterItsRemovalRead(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	stat, live := filepath.Join(dir, "7", "stat"), filepath.Join(dir, "7", "live")
+
+	if err := os.Mkdir(filepath.Join(dir, "7"), 0o700); err != nil {
+		t.Fatalf("make the directory: %v", err)
+	}
+
+	if err := syscall.Mkfifo(stat, 0o600); err != nil {
+		t.Fatalf("make the FIFO: %v", err)
+	}
+
+	content := strings.Replace(inRemovalStat, " -1 -1 ", " 42 42 ", 1)
+	if err := os.WriteFile(live, []byte(content), 0o600); err != nil {
+		t.Fatalf("write the live stat file: %v", err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("open the root: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := root.Close(); closeErr != nil {
+			t.Errorf("close the root: %v", closeErr)
+		}
+	})
+
+	written := make(chan error, 1)
+
+	go func() { written <- removalThenLive(root, "7/stat", "7/live") }()
+
+	members, err := scanGroupMembers(root, 42)
+	if writeErr := <-written; writeErr != nil {
+		t.Fatalf("write the FIFO: %v", writeErr)
+	}
+
+	if err != nil || !slices.Equal(members, []int{7}) {
+		t.Fatalf("scanGroupMembers = %v, %v, want the member 7", members, err)
+	}
+}
+
+// removalThenLive waits for a reader of the FIFO stat, moves live to its name,
+// and then gives the reader the content of a task in removal.
+func removalThenLive(root *os.Root, stat, live string) error {
+	fifo, err := root.OpenFile(stat, os.O_WRONLY, 0)
+	if err != nil {
+		return fmt.Errorf("open the FIFO: %w", err)
+	}
+
+	renameErr := root.Rename(live, stat)
+	_, writeErr := fifo.WriteString(inRemovalStat)
+
+	return errors.Join(renameErr, writeErr, fifo.Close())
 }
