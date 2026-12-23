@@ -635,8 +635,6 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 			v, runner.AssignmentVersion), launcher.ExitOK
 	case a.Source != nil:
 		return "this launcher release cannot download a source snapshot", launcher.ExitSource
-	case a.Plan != nil:
-		return "this launcher release cannot read the plan of an apply phase", launcher.ExitOK
 	case len(a.Steps) == 0:
 		return "the assignment has no step", launcher.ExitOK
 	default:
@@ -672,7 +670,7 @@ func (r *phaseRun) finish(ctx context.Context, f protocol.Finish, code launcher.
 // It is for a call that comes before the process of a step. A lost claim, a
 // cancel and a stop signal end the wait at once: that process does not start.
 func (r *phaseRun) retry(ctx context.Context, call func() error) error {
-	return r.retryUntil(ctx, r.cfg.Stop, r.stopReason, call)
+	return r.retryUntil(ctx, r.cfg.Stop, r.endReason, call)
 }
 
 // retryReport is retry for a report: a part of a log, the end of a step or the
@@ -755,25 +753,6 @@ func (r *phaseRun) lostReason() string {
 	}
 
 	return ""
-}
-
-// stopReason returns why no process of a step starts now, or "".
-func (r *phaseRun) stopReason() string {
-	if r.isLost() {
-		return claimLostReason
-	}
-
-	if r.isCanceled() {
-		return canceledReason
-	}
-
-	// A nil Stop is never ready.
-	select {
-	case <-r.cfg.Stop:
-		return stopSignalReason
-	default:
-		return ""
-	}
 }
 
 // sleep waits for d before a retry. The Sleep of the config replaces the

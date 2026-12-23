@@ -262,6 +262,12 @@ func (f *fakeUpdates) SaveUpdateWithEntry(
 	return f.SaveUpdate(ctx, u, fence)
 }
 
+func (f *fakeUpdates) SaveLeasedUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
+	return f.SaveUpdate(ctx, u, fence)
+}
+
+func (*fakeUpdates) CheckJobClaim(context.Context, stack.Update) error { return nil }
+
 func (f *fakeUpdates) SaveUpdate(_ context.Context, u stack.Update, _ namespace.Fence) error {
 	stored, ok := f.updates[u.ID]
 	if !ok {
@@ -765,6 +771,7 @@ func addRunningUpdate(f *fixture, ref stack.Ref, id stack.UpdateID, stackID stac
 	})
 
 	f.updates.updates[id] = stack.Update{
+		JobClaim:        stack.JobClaim{Operation: "", Token: 0, Fence: 0},
 		TokenID:         "",
 		JournalVersion:  0,
 		CLIVersion:      "",

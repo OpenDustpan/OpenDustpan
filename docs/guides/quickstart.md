@@ -54,7 +54,7 @@ The server keeps its data in `data/dustpan.db` and in `data/blobs`. Without `--p
 ./bin/opendustpan namespace create --server https://localhost:8080 --ca-file data/cert.pem acme
 ```
 
-Use at least 3 characters for a namespace name. The Pulumi CLI refuses a shorter owner name with `error: invalid stack owner`. The server accepts 1 to 100 characters.
+Use at least 3 characters for a namespace name. The Pulumi CLI refuses a shorter owner name with `error: invalid stack owner`. The server accepts 1 to 100 characters. It refuses `ns-` and 20 lowercase letters or digits, because this is the form of a namespace ID.
 
 Make a collection and a placement rule for each tool before you make a stack or workspace:
 

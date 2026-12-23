@@ -390,15 +390,15 @@ FOR NO KEY UPDATE;
 INSERT INTO updates (
     stack_id, id, kind, dry_run, status, version, revision,
     lease_digest, lease_expires_at_ms, created_at_ms, started_at_ms, ended_at_ms,
-    created_by, restored_from, token_id, job_id, git_head, cli_version
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18);
+    created_by, restored_from, token_id, job_id, job_operation, job_claim, job_fence, git_head, cli_version
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21);
 
 -- name: GetUpdate :one
 -- One statement finds the stack by its reference and reads the update, so the
 -- read needs no transaction. No stack and no update both return no row.
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -413,6 +413,7 @@ SET status = @status, version = @version, revision = @revision,
     lease_digest = @lease_digest, lease_expires_at_ms = @lease_expires_at_ms,
     started_at_ms = @started_at_ms, ended_at_ms = @ended_at_ms,
     journal_version = @journal_version, token_id = @token_id, job_id = @job_id,
+    job_operation = @job_operation, job_claim = @job_claim, job_fence = @job_fence,
     cli_version = @cli_version
 WHERE stack_id = @stack_id AND id = @id
   AND revision = @expected_revision;
@@ -449,7 +450,7 @@ WHERE namespace = $3 AND project = $4 AND name = $5 AND deleted_at_ms IS NULL;
 -- read needs no transaction. No stack and no running update both return no row.
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -463,7 +464,7 @@ WHERE st.namespace = @namespace AND st.project = @project AND st.name = @name AN
 SELECT st.project, st.name AS stack_name,
        u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -475,7 +476,7 @@ ORDER BY st.project, st.name, u.id;
 -- name: ListUpdates :many
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -489,9 +490,17 @@ SELECT EXISTS (
     SELECT 1 FROM updates WHERE stack_id = $1 AND id = $2
 );
 
+-- name: GetUpdateJob :one
+-- The job of an update and the claim that it had at the start. Only the start
+-- of the update writes these columns, and the caller holds the row of the
+-- stack that each start locks, so the read takes no lock on the update.
+SELECT job_id, job_operation, job_claim, job_fence
+FROM updates
+WHERE stack_id = $1 AND id = $2;
+
 -- name: GetUpdateLeaseForShare :one
 -- Locks the update so a concurrent cancel waits until this write commits.
-SELECT status, lease_digest
+SELECT status, lease_digest, job_id, job_operation, job_claim, job_fence
 FROM updates
 WHERE stack_id = $1 AND id = $2
 FOR SHARE;
@@ -4200,6 +4209,10 @@ UPDATE durable_operations
 SET claim_expires_at_ms = sqlc.arg('expires_at_ms')::bigint, updated_at_ms = sqlc.arg('now_ms')::bigint
 WHERE id = sqlc.arg('id')::text;
 
+-- name: DeleteDurableSteps :exec
+-- Removes the steps of an operation that runs again.
+DELETE FROM durable_steps WHERE operation_id = $1;
+
 -- name: DurableStepExists :one
 SELECT EXISTS (SELECT 1 FROM durable_steps WHERE operation_id = $1 AND name = $2) AS done;
 
@@ -4224,6 +4237,15 @@ SET state = sqlc.arg('state')::text, last_error = sqlc.arg('last_error')::text,
   not_before_ms = sqlc.arg('not_before_ms')::bigint, claim_owner = NULL, claim_expires_at_ms = NULL,
   updated_at_ms = sqlc.arg('now_ms')::bigint
 WHERE id = sqlc.arg('id')::text;
+
+-- name: RestartDurableOperation :exec
+-- Makes a succeeded operation pending again. The attempt and the claim token
+-- stay, so the next claim gets a larger token.
+UPDATE durable_operations
+SET state = 'pending', expiries = 0, deadline_releases = 0, failures = 0, last_error = '',
+  claim_owner = NULL, claim_expires_at_ms = NULL, cancel_requested = FALSE, cancel_requested_at_ms = 0,
+  not_before_ms = sqlc.arg('now_ms')::bigint, updated_at_ms = sqlc.arg('now_ms')::bigint
+WHERE id = sqlc.arg('id')::text AND state = 'succeeded';
 
 -- name: CancelDurableOperation :exec
 UPDATE durable_operations
@@ -4991,6 +5013,27 @@ FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
 WHERE c.state = 'accepted' AND c.job_id <> '' AND c.job_id > sqlc.arg(after_job) AND w.namespace = sqlc.arg(namespace)
 ORDER BY c.job_id
 LIMIT sqlc.arg(max_rows)::bigint;
+
+-- name: GetJobClaim :one
+-- The claim that one job has now on the operation of its current phase, for
+-- the check of an update that a job started, with the failover version of the
+-- namespace. A job of another unit and a job with no operation give no row.
+SELECT j.state AS job_state, o.id AS operation_id, o.state AS operation_state,
+       o.claim_owner, o.claim_token, o.claim_expires_at_ms, n.failover_version
+FROM jobs AS j JOIN durable_operations AS o ON o.id = j.current_operation
+JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id = sqlc.arg(id) AND j.unit_id = sqlc.arg(unit_id);
+
+-- name: GetJobClaimForShare :one
+-- GetJobClaim with the row of the job and then the row of the operation held
+-- until the transaction ends, so that a cancel, a takeover or a move to
+-- another phase cannot commit between the check and the write.
+SELECT j.state AS job_state, o.id AS operation_id, o.state AS operation_state,
+       o.claim_owner, o.claim_token, o.claim_expires_at_ms, n.failover_version
+FROM jobs AS j JOIN durable_operations AS o ON o.id = j.current_operation
+JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id = sqlc.arg(id) AND j.unit_id = sqlc.arg(unit_id)
+FOR SHARE OF j, o;
 
 -- name: LockJobForClaimEnd :one
 -- The run of one job, for the check before its claims end: the namespace,

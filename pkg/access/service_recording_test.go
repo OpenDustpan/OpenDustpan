@@ -99,3 +99,35 @@ func TestCreateNamespaceRecording(t *testing.T) {
 		t.Fatalf("unsupported create: %v", err)
 	}
 }
+
+// TestCreateNamespaceRefusesIDForm proves that both creates refuse a namespace
+// whose name has the form of an ID, before a write. The caller builds the
+// namespace, so no other layer checked its name.
+func TestCreateNamespaceRefusesIDForm(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	creator := f.person(t, "account")
+	ns := housekeepingNamespace("ns-abcdefghij234567klmn")
+	opts := access.CreateOptions{DefaultPlacement: false}
+
+	if _, err := f.svc.CreateNamespace(t.Context(), testEntry(), creator, ns, opts); !errors.Is(
+		err, namespace.ErrInvalidName,
+	) {
+		t.Errorf("CreateNamespace = %v, want ErrInvalidName", err)
+	}
+
+	recording := access.RecordingOptions{
+		Options: opts,
+		Record:  audit.Conditional{Entry: testEntry(), Differs: func(audit.Entry, bool) bool { return true }},
+	}
+	if _, err := f.svc.CreateNamespaceRecording(t.Context(), testEntry(), creator, ns, recording); !errors.Is(
+		err, namespace.ErrInvalidName,
+	) {
+		t.Errorf("CreateNamespaceRecording = %v, want ErrInvalidName", err)
+	}
+
+	if _, err := f.store.GetNamespace(t.Context(), ns.Name); !errors.Is(err, namespace.ErrNotFound) {
+		t.Errorf("read after the refusals = %v, want ErrNotFound", err)
+	}
+}

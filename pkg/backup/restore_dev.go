@@ -66,7 +66,7 @@ var warningTexts = map[RestoreWarningCode]string{
 	WarnDevBackupWouldRemove: "This restore would remove the dev users and their grants. " +
 		"This check changed no data. Things that depend on them may break. We do not recommend this restore.",
 	WarnProductionBackupIntoDev: "This backup is from a production installation. " +
-		"Its tokens and sessions are now in a dev data directory.",
+		"A restore puts its tokens into a dev data directory and ends its sessions.",
 	WarnAuditAppendFailed: "The restore finished. The server could not write an audit entry for the removed dev data. " +
 		"The restore record holds the report.",
 	WarnMissingLiveBlobs: "The backup before this restore found live blobs missing. The restore wrote the " +
