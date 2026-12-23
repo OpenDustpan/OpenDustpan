@@ -265,8 +265,9 @@ in normal mode. Run the command again.
 
 The audit log keeps its entries in maintenance mode: an entry that records a
 refusal, a sign-in or a restore is never dropped. A console session that
-exists stays valid, but its last-use time does not change. A new sign-in is
-not possible until the server leaves maintenance mode.
+exists stays valid until a restore swaps in the backup, but its last-use time
+does not change. A new sign-in is not possible until the server leaves
+maintenance mode.
 
 The restore increments the failover version of every namespace. Leases,
 update tokens, locks and upload capabilities from before the restore stop
@@ -354,6 +355,35 @@ The backup that you restore holds a copy of a file only when the file is not new
 2. When the value is `not-held`, take the good bytes from another copy of the blob store. A snapshot of the volume or of the bucket is such a copy. When you have no such copy, move the wrong file away from the blob store and keep it. The restore does not bring this file back.
 
 You can also move a file with the value `held` away. The restore then writes it back. But the restore stops when more files are missing than the bound allows. In a small installation, 2 files can be more than the bound. Keep each moved file until you see that its data is back.
+
+### Console sessions after a restore
+
+A restore ends every console session, also the session of the person who
+started it. It also deletes every sign-in that started and did not finish.
+Both occur in the transaction that swaps in the backup, also when the restore
+keeps the access tables. The restore writes one entry in `@server` with the
+action `restore:end-sessions`. The entry names the restore, the count of the
+ended sessions and the count of the deleted sign-ins.
+
+After the restore, each person signs in again. That is possible when the
+server leaves maintenance mode:
+
+- When the restore entered maintenance mode, the server leaves the mode when
+  the restore ends.
+- When an operator entered the mode before the restore, the mode stays, and no
+  person can sign in to leave it. Leave the mode with an access token that has
+  the action `server:maintenance`, for example a bootstrap admin token:
+
+  ```sh
+  curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+    https://dustpan.example/api/dustpan/v1/maintenance/leave
+  ```
+
+  The server does not start without a bootstrap admin token, so each
+  installation has one. If you cannot get it, make a temporary administrator
+  on the host (see [Host recovery](host-recovery.md)).
+
+Before you enter the mode, make sure that you have one of these tokens.
 
 ### Cancel a restore
 
@@ -505,12 +535,12 @@ access in some cases: the removal of a member of a group (a rule that forbids
 the group could stop to match), the delete of a principal, a role or a group,
 and the inactivity sweep.
 
-A restore replaces the sessions, tokens, grants and principals with the data
-of the backup, so it would bring back a session or a token that you revoked in
-maintenance mode. The server prevents this. It records each revocation that
+A restore replaces the tokens, grants and principals with the data of the
+backup, so it would bring back a token that you revoked in maintenance mode.
+The server prevents this. It records each revocation that
 it accepts in maintenance mode, and the restore applies the record again
-after it swaps in the backup. The restore ends the restored session, revokes
-the restored token, grant or join token, retires the restored runner, disables the restored principal or
+after it swaps in the backup. The restore revokes the restored token, grant or
+join token, retires the restored runner, disables the restored principal or
 provider, and repeats the expiry of the restored temporary administrator, with
 the time of the original revocation. A target that the backup does not hold
 needs no change.
@@ -542,10 +572,11 @@ runner. It never names a token value or a session secret.
 The server records only the revocations of the current stay in maintenance mode. A
 new enter starts a new stay. A revocation that you made in normal
 operation, or in an earlier stay, belongs to the data that the restore
-replaces. After a restore, check the sessions and tokens that you revoked
-before the stay, and revoke them again if the backup brings them back. A
-restore by a caller without `server:restore-access` keeps the live sessions,
-tokens, grants and principals, so it keeps every revocation.
+replaces. After a restore, check the tokens that you revoked before the stay,
+and revoke them again if the backup brings them back. No console session
+comes back, because a restore ends every session. A restore by a caller
+without `server:restore-access` keeps the live tokens, grants and principals,
+so it keeps every revocation.
 
 ## Restore a backup of a dev installation
 
@@ -559,7 +590,7 @@ Three layers stop that:
   This installation is a production installation. The backup is from a dev installation. We do not recommend this restore. To restore it, start the server with `--unsafe-allow-restoring-dev-installation-backups-into-production`.
   ```
 
-  A check-only restore gets the same refusal. A dev installation restores a dev backup as before. A dev installation also restores a production backup. The answer then carries the warning `production-backup-into-dev`: the tokens and sessions of the backup are now in a dev data directory.
+  A check-only restore gets the same refusal. A dev installation restores a dev backup as before. A dev installation also restores a production backup. The answer then carries the warning `production-backup-into-dev`: a restore puts the tokens of the backup into a dev data directory and ends its sessions.
 - A restore into a production installation deletes the dev data from the staged data before it swaps, whatever the manifest says. The manifest is not signed, so the staged data decides. The restore deletes the people with the subject prefix `dev:` in any letter case, and their grants, group memberships, sessions, tokens and open sign-in requests. It deletes the sign-in provider with the ID `dev`. It deletes the dev subjects from the approvers of approval rules, approval defaults and ownership rules. A backup that holds such data and is not allowed is refused, and the live data stays as it was.
 - A production server refuses a session or a token of a person with the prefix `dev:`.
 
