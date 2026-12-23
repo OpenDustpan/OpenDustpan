@@ -537,8 +537,8 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 		dev.report = report
 	}
 
-	if !dev.report.Empty() && !s.allowDev {
-		return nil, &devRefusalError{text: refusalSentence(reasonDevData, s.devHint)}
+	if devErr := s.refuseDevData(dev); devErr != nil {
+		return nil, devErr
 	}
 
 	if stage.StripMode == DevStripRemove {
@@ -551,6 +551,16 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 	dev.report.LeftOutJobs = dev.leftOut.Pointer()
 
 	return encodeStageResult(in, area, pinned, dev)
+}
+
+// refuseDevData refuses a restore whose report names dev data when the operator
+// did not allow it.
+func (s *RestoreService) refuseDevData(dev *devRun) error {
+	if dev.report.Empty() || s.allowDev {
+		return nil
+	}
+
+	return &devRefusalError{text: refusalSentence(reasonDevData, s.devHint)}
 }
 
 // encodeStageResult encodes the result of the stage step of restore in.
