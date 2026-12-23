@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -287,5 +288,30 @@ func TestCheckPreBackupFreeRefusesAnExistingBackup(t *testing.T) {
 
 	if err := svc.checkPreBackupFree(t.Context(), preBackupID); !errors.Is(err, ErrPreBackupForeign) {
 		t.Fatalf("checkPreBackupFree with no backups service = %v, want ErrPreBackupForeign", err)
+	}
+}
+
+// TestRefusedPreBackupEndsTheRestore proves that a restore whose backup the
+// runner refused ends at the first try, and that its row gives the reason. A
+// second try finds the backup row of the first one, and waits for it until the
+// lease ends.
+//
+// Removal test: remove ErrPreBackupNotRun from permanentRestoreError, or from
+// storedRestoreSentinels.
+func TestRefusedPreBackupEndsTheRestore(t *testing.T) {
+	t.Parallel()
+
+	err := fmt.Errorf("run backup: %w: %w", ErrPreBackupNotRun, durable.ErrInvalid)
+
+	if !permanentRestoreError(err) {
+		t.Error("a refused backup before a restore gets another try")
+	}
+
+	if permanentRestoreError(durable.ErrInvalid) {
+		t.Error("each invalid operation ends a restore, want the refused backup only")
+	}
+
+	if got := sanitizeRestoreError(err); !strings.Contains(got, ErrPreBackupNotRun.Error()) {
+		t.Errorf("text of the restore row = %q, want %q", got, ErrPreBackupNotRun)
 	}
 }

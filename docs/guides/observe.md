@@ -36,6 +36,7 @@ The names are:
 | `store-read-only` | The database refuses writes, for example an old primary after a failover. |
 | `blob` | The blob store does not answer. The `api` component runs this check. |
 | `binary-minimum` | The binary is older than the minimum version of the schema. |
+| `sink-lag` | The oldest audit entry that waits for a sink is more than 300 seconds old, or the API cannot read the cursor of a sink. The API holds this check for 30 seconds after the sinks caught up. Check the sink destination and the worker logs. |
 | `chain-gate` | The API cannot read the stored audit chain state in time, or reads a state other than `on` or `off`. Or the `--audit-chain` setting differs from the stored state, and no change waits for approval. The log entry `audit chain readiness check failed` names the reason, the setting and the stored state. `opendustpan audit-chain status --server https://dustpan.example` shows the stored state. |
 | `claim-loop` | The claim loop of the `worker` component did not run in the last 2 claim intervals. |
 | `draining` | The process stops. The body then holds `status` and `failed` only, and the header `Retry-After` names the drain time. |

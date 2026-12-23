@@ -221,12 +221,12 @@ func namedByKind(kind OutputKind) []PlanPart {
 // repeatedPart answers an upload of a part that the blob store already holds:
 // nil when it holds the same content, ErrConflict when it holds other content.
 func (r *DurableRecorder) repeatedPart(ctx context.Context, at *planAt, kind OutputKind, sum string) error {
-	m, err := r.measurePart(ctx, at, kind)
+	m, err := r.measurePart(ctx, at, kind, nil)
 	if err != nil {
 		return err
 	}
 
-	if m.sha256 != sum {
+	if m.plain.SHA256 != sum {
 		return fmt.Errorf("%w: plan part %q was uploaded with other content", ErrConflict, kind)
 	}
 
@@ -253,15 +253,16 @@ func (r *DurableRecorder) planAtOf(ctx context.Context, j *Job, p *PlanRef) (*pl
 // measuredPart is what the recorder reads from a stored part: the size and the
 // SHA-256 of its plaintext, and the digest of the sealed bytes.
 type measuredPart struct {
-	size   int64
-	sha256 string
+	plain  PlanCommitPart
 	stored blob.Digest
 }
 
 // measurePart opens the stored part kind, opens its seal, and reads it to its
-// end. It reads at most MaxPlanPart bytes of plaintext. A part that was not
+// end. Only a repeat upload lacks a size declaration. A part that was not
 // uploaded returns ErrInvalid.
-func (r *DurableRecorder) measurePart(ctx context.Context, at *planAt, kind OutputKind) (measuredPart, error) {
+func (r *DurableRecorder) measurePart(
+	ctx context.Context, at *planAt, kind OutputKind, want *PlanPart,
+) (measuredPart, error) {
 	key, err := PlanPartKey(at.job, at.plan, kind)
 	if err != nil {
 		return measuredPart{}, fmt.Errorf("%w: %w", ErrInvalid, err)
@@ -283,18 +284,21 @@ func (r *DurableRecorder) measurePart(ctx context.Context, at *planAt, kind Outp
 		return measuredPart{}, closeWith(rc, fmt.Errorf("open plan part %q: %w", kind, err))
 	}
 
-	sum := sha256.New()
+	var part PlanCommitPart
 
-	size, err := io.Copy(sum, io.LimitReader(plain, MaxPlanPart+1))
-	if err != nil {
-		return measuredPart{}, closeWith(rc, fmt.Errorf("read plan part %q: %w", kind, err))
+	if want == nil {
+		part, err = readPlanPlaintext(kind, plain)
+	} else {
+		part, err = checkUploadedPlan(PlanCommitPart{Kind: kind, Size: want.Size, SHA256: want.SHA256}, plain)
 	}
 
-	if size > MaxPlanPart {
-		tooLong := fmt.Errorf("%w: plan part %q is above %d bytes", ErrInvalid, kind, MaxPlanPart)
-
-		return measuredPart{}, closeWith(rc, tooLong)
+	// Finish the sealed read and close before reporting a mismatch. A storage
+	// failure takes precedence over a difference in the plaintext.
+	if err != nil && !errors.Is(err, ErrHashMismatch) {
+		return measuredPart{}, closeWith(rc, err)
 	}
+
+	mismatch := err
 
 	// The seal can end before the blob does. The digest counts every byte of the
 	// blob, so read the rest.
@@ -306,7 +310,11 @@ func (r *DurableRecorder) measurePart(ctx context.Context, at *planAt, kind Outp
 		return measuredPart{}, fmt.Errorf("close plan part %q: %w", kind, err)
 	}
 
-	return measuredPart{size: size, sha256: hex.EncodeToString(sum.Sum(nil)), stored: measured.Digest()}, nil
+	if mismatch != nil {
+		return measuredPart{}, mismatch
+	}
+
+	return measuredPart{plain: part, stored: measured.Digest()}, nil
 }
 
 // CommitPlan implements PlanRecorder.
@@ -367,21 +375,13 @@ func (r *DurableRecorder) commit(ctx context.Context, c PhaseClaim, want []PlanP
 	for i := range want {
 		w := &want[i]
 
-		m, measureErr := r.measurePart(ctx, at, w.Kind)
+		m, measureErr := r.measurePart(ctx, at, w.Kind, w)
 		if measureErr != nil {
 			return PlanRef{}, measureErr
 		}
 
-		if m.size != w.Size || m.sha256 != w.SHA256 {
-			return PlanRef{}, fmt.Errorf(
-				"%w: plan part %q is not the part that the commit names",
-				ErrHashMismatch,
-				w.Kind,
-			)
-		}
-
 		stored = append(stored, PlanPart{
-			Kind: w.Kind, Size: m.size, SHA256: m.sha256, Secret: w.Kind == OutputPlanApply,
+			Kind: w.Kind, Size: m.plain.Size, SHA256: m.plain.SHA256, Secret: w.Kind == OutputPlanApply,
 			StoredSize: m.stored.Size, StoredMD5: hex.EncodeToString(m.stored.MD5[:]),
 		})
 	}

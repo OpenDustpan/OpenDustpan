@@ -713,6 +713,8 @@ func (s *service) newJob(a Actor, c *decided) Job {
 		Trigger:        copyTrigger(c.req.Trigger),
 		Delivery:       nil,
 		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
 		Verification:   VerificationNone,
 		IdempotencyKey: scopedKey(a.Principal.Subject, c.req.IdempotencyKey),
 		RequestHash:    requestHash(c.source, c.req),
@@ -951,7 +953,7 @@ func startChanges(j *Job, policyVersion string) []audit.Change {
 		)
 	}
 
-	return changes
+	return append(changes, editChanges(j)...)
 }
 
 // persist stores the new job. A job whose first phase has no open gate

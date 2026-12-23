@@ -77,6 +77,8 @@ func (s *RuleService) Save(
 		Consumer:  consumer,
 		CreatedBy: p.Subject,
 		CreatedAt: s.service.now().UTC().Truncate(time.Millisecond),
+		Shares:    outputshare.AllPlain(),
+		Version:   1,
 	}
 	// Defense in depth: the handler checks the consumer and the store validates
 	// each write. Check here too for callers that skip the handler.

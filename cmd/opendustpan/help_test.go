@@ -45,6 +45,7 @@ func TestUsageGroupsByIntent(t *testing.T) {
 				"placement list",
 				"placement delete",
 				"runner pools list",
+				"job plan",
 				"registry release list",
 				"registry release show",
 				"registry keys list",

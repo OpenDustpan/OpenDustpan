@@ -1,7 +1,9 @@
 package pulumi_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"sync"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -12,13 +14,22 @@ import (
 // not read them. It checks each entry with audit.Entry.Validate, as the
 // stores do.
 func newTestAudit() *testAudit {
-	return &testAudit{mu: sync.Mutex{}, entries: nil}
+	return &testAudit{mu: sync.Mutex{}, entries: nil, broken: false, lost: 0, logs: bytes.Buffer{}}
 }
 
 type testAudit struct {
 	mu      sync.Mutex
 	entries []audit.Entry
+	// logs is the log of the handler of newUpdateFixtureWithAuthenticator.
+	logs bytes.Buffer
+	// lost counts the lost entries that the handler of that fixture reported.
+	lost int
+	// broken makes each append fail.
+	broken bool
 }
+
+// errAuditBroken is the failure of a broken testAudit.
+var errAuditBroken = errors.New("the test broke the audit store")
 
 var (
 	_ audit.Store       = (*testAudit)(nil)
@@ -32,6 +43,10 @@ func (a *testAudit) Append(_ context.Context, fence namespace.Fence, e audit.Ent
 
 	if e.Namespace != fence.Namespace {
 		return audit.Entry{}, audit.ErrInvalidEntry
+	}
+
+	if a.isBroken() {
+		return audit.Entry{}, errAuditBroken
 	}
 
 	return a.keep(e), nil
@@ -76,4 +91,28 @@ func orTestAudit(s audit.Store) audit.Store {
 	}
 
 	return s
+}
+
+// breakStore makes each later append fail.
+func (a *testAudit) breakStore() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.broken = true
+}
+
+// lose is the OnAuditFailure of the handler.
+func (a *testAudit) lose() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.lost++
+}
+
+// isBroken reports whether breakStore ran.
+func (a *testAudit) isBroken() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.broken
 }

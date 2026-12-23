@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
@@ -107,7 +108,9 @@ var errUnitBusyIndex = errors.New("unique index on the unit of the jobs that hol
 type memDB struct {
 	mu      sync.Mutex
 	durable durable.Store
-	fences  map[namespace.Name]int64
+	// operations is the store that durable is a handle on.
+	operations *durabletest.Mem
+	fences     map[namespace.Name]int64
 	// nsIDs maps a namespace to its ID, which names its blob scope.
 	nsIDs map[namespace.Name]namespace.ID
 	// records holds the rows that the recorder adds to the jobs.
@@ -137,9 +140,12 @@ type memDB struct {
 }
 
 func newMemDB() *memDB {
+	operations := durabletest.NewMem()
+
 	return &memDB{
 		mu:         sync.Mutex{},
-		durable:    durabletest.NewMem().Store(),
+		durable:    operations.Store(),
+		operations: operations,
 		fences:     map[namespace.Name]int64{},
 		itemKeys:   nil,
 		nsIDs:      map[namespace.Name]namespace.ID{},
@@ -414,7 +420,7 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	key := string(ns) + "/" + j.IdempotencyKey
 
 	if first, ok := m.byKey(key, &j); ok {
-		if !reflect.DeepEqual(first.Spec, j.Spec) || first.RequestHash != j.RequestHash {
+		if !sameStart(first, &j) {
 			return job.Job{}, false, job.ErrKeyConflict
 		}
 
@@ -457,6 +463,11 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	}
 
 	return m.appendAudit(&stored, e, key)
+}
+
+// sameStart reports whether b can be a retry of the start of a.
+func sameStart(a, b *job.Job) bool {
+	return job.SameEditStart(a, b) || reflect.DeepEqual(a.Spec, b.Spec) && a.RequestHash == b.RequestHash
 }
 
 // damagedBodyReason is the kind of the damage that DamageJobBody marks: the
@@ -545,6 +556,26 @@ func (m *memDB) Get(_ context.Context, id job.ID) (job.Job, error) {
 	}
 
 	return copyJob(j), nil
+}
+
+// JobOfKey implements job.Store.
+func (m *memDB) JobOfKey(_ context.Context, ns namespace.Name, key string) (job.Job, bool, error) {
+	var none job.Job
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	id, ok := m.keys[string(ns)+"/"+key]
+	if key == "" || !ok {
+		return none, false, nil
+	}
+
+	j, ok := m.lookup(id)
+	if !ok || time.Since(j.CreatedAt) > idempotency.MinRetention {
+		return none, false, nil
+	}
+
+	return copyJob(j), true, nil
 }
 
 // List implements job.Store.
@@ -655,10 +686,6 @@ func (m *memDB) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 
 	if err := m.applyIn(ctx, cur, &next, &c, now); err != nil {
 		return job.Job{}, err
-	}
-
-	if next.State != cur.State {
-		next.StateChangedAt = now
 	}
 
 	m.jobs[next.ID] = &next
@@ -775,6 +802,44 @@ func (m *memDB) SetVerification(_ context.Context, id job.ID, v job.Verification
 
 	next := copyJob(j)
 	next.Verification = v
+	next.Version++
+	m.jobs[id] = &next
+	m.audit[next.Spec.Unit.Namespace()] = append(m.audit[next.Spec.Unit.Namespace()], e...)
+
+	return nil
+}
+
+// SetCleanup implements job.Store.
+func (m *memDB) SetCleanup(_ context.Context, id job.ID, c job.Cleanup, fence namespace.Fence,
+	e []audit.Entry,
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.checkFence(fence); err != nil {
+		return err
+	}
+
+	j, ok := m.lookup(id)
+	if !ok || j.Spec.Unit.Namespace() != fence.Namespace {
+		return job.ErrNotFound
+	}
+
+	if err := checkNamespace(fence.Namespace, fence, e); err != nil {
+		return err
+	}
+
+	next := copyJob(j)
+
+	changed, err := job.SetCleanupRecord(&next, c, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("set cleanup: %w", err)
+	}
+
+	if !changed {
+		return nil
+	}
+
 	next.Version++
 	m.jobs[id] = &next
 	m.audit[next.Spec.Unit.Namespace()] = append(m.audit[next.Spec.Unit.Namespace()], e...)
@@ -1282,12 +1347,26 @@ func (m *memDB) startOp(ctx context.Context, req *durable.StartRequest) (string,
 func (m *memDB) startPhaseOp(ctx context.Context, j *job.Job, req *durable.StartRequest) (string, error) {
 	start := req.WithLabels(j.Spec.RequiredLabels())
 
-	return m.startOp(ctx, &start)
+	op, err := m.startOp(ctx, &start)
+	if err != nil || j.Phases[j.Current].Claims == 0 {
+		return op, err
+	}
+
+	if kind := j.Phases[j.Current].Kind; kind != job.PhasePlan {
+		return "", fmt.Errorf("%w: the phase %s had a claim, and only a plan phase runs again", job.ErrInvalid, kind)
+	}
+
+	return op, m.operations.Restart(durable.ID(op))
 }
 
-// followUp starts the follow-up operation of kind k of the job id.
-func (m *memDB) followUp(ctx context.Context, id job.ID, k durable.Kind) error {
-	_, err := m.startOp(ctx, &durable.StartRequest{Key: job.FollowUpKey(id, k), Kind: k, Version: 1, Input: nil})
+// followUp starts the follow-up operation of kind k of the job j.
+func (m *memDB) followUp(ctx context.Context, j *job.Job, k durable.Kind) error {
+	key := job.FollowUpKey(j.ID, k)
+	if k == job.KindAbandon {
+		key = job.AbandonKey(j.ID, j.StateChangedAt)
+	}
+
+	_, err := m.startOp(ctx, &durable.StartRequest{Key: key, Kind: k, Version: 1, Input: nil})
 
 	return err
 }
@@ -1468,7 +1547,7 @@ func (m *memDB) afterChange(ctx context.Context, cur, next *job.Job, ev job.Even
 	}
 
 	if k, ok := followUpOf(next, ev); ok {
-		return m.followUp(ctx, next.ID, k)
+		return m.followUp(ctx, next, k)
 	}
 
 	return nil
@@ -1478,12 +1557,10 @@ func (m *memDB) afterChange(ctx context.Context, cur, next *job.Job, ev job.Even
 // to next starts, and false when it starts none.
 func followUpOf(next *job.Job, ev job.Event) (durable.Kind, bool) {
 	switch {
-	case next.Delivery == nil:
-		return "", false
-	case ev == job.EventDelivered && next.Delivery.Delivery == job.DeliveryReviewRequest &&
-		next.State == job.StateAwaitingState:
+	case ev == job.EventDelivered && next.Delivery != nil &&
+		next.Delivery.Delivery == job.DeliveryReviewRequest && next.State == job.StateAwaitingState:
 		return job.KindReviewWatch, true
-	case ev == job.EventCancel || ev == job.EventRejected || ev == job.EventExpire:
+	case next.NeedsAbandon():
 		return job.KindAbandon, true
 	default:
 		return "", false
@@ -1528,6 +1605,9 @@ func replanChange(next *job.Job, _ *job.Change, _ time.Time) error {
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""
+	next.Phases[next.Current].Refusals = 0
+	next.Phases[next.Current].StartedAt = time.Time{}
+	next.Phases[next.Current].FinishedAt = time.Time{}
 
 	return nil
 }
@@ -1720,6 +1800,10 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 
 	if err := m.bindClaim(ctx, cur, c); err != nil {
 		return err
+	}
+
+	if next.State != cur.State {
+		next.StateChangedAt = now
 	}
 
 	return m.afterChange(ctx, cur, next, c.Event)

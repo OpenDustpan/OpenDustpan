@@ -844,36 +844,35 @@ func (r *phaseRun) refuseStep(step *protocol.Step, log launcher.Masker) (stepRes
 		return stepResult{exitCode: -1, reason: reason}, true
 	}
 
-	// This release cannot upload declared outputs. A step whose output a
-	// later phase of the job reads fails closed before its program starts;
-	// an output that no later phase reads does not stop the step.
-	for _, o := range step.Outputs {
-		if !o.Needed {
-			continue
-		}
+	if err := r.checkOutputs(step); err != nil {
+		r.note(log, err.Error())
 
-		// The kind comes from the assignment, so it may hold CR or LF:
-		// remove both before the kind goes into the reason and the log.
-		kind := strings.NewReplacer("\r", "", "\n", "").Replace(o.Kind)
-		reason := fmt.Sprintf("this launcher release cannot upload output %q that a later phase needs", kind)
-		r.note(log, reason)
+		return stepResult{exitCode: -1, reason: err.Error()}, true
+	}
 
+	if reason := r.endReason(); reason != "" {
 		return stepResult{exitCode: -1, reason: reason}, true
 	}
 
+	return stepResult{exitCode: 0, reason: ""}, false
+}
+
+// endReason returns why no step may start now: a lost claim, a cancel or a stop
+// signal. It returns an empty text when a step may start.
+func (r *phaseRun) endReason() string {
 	// Defense in depth: the renewal loop records a lost claim, and the wait
 	// loop kills the process group of a step that runs; this check stays so
 	// that a step whose claim is lost before its start never starts a
 	// process.
 	if r.isLost() {
-		return stepResult{exitCode: -1, reason: claimLostReason}, true
+		return claimLostReason
 	}
 
 	// Defense in depth: the renewal loop records a cancel, and the wait loop
 	// interrupts a step that runs; this check stays so that a canceled step
 	// never starts a process.
 	if r.isCanceled() {
-		return stepResult{exitCode: -1, reason: "the job was canceled"}, true
+		return canceledReason
 	}
 
 	// Defense in depth: the wait loop interrupts a step that runs at a stop
@@ -882,12 +881,12 @@ func (r *phaseRun) refuseStep(step *protocol.Step, log launcher.Masker) (stepRes
 	if stop := r.cfg.Stop; stop != nil {
 		select {
 		case <-stop:
-			return stepResult{exitCode: -1, reason: "the launcher got a stop signal"}, true
+			return stopReason
 		default:
 		}
 	}
 
-	return stepResult{exitCode: 0, reason: ""}, false
+	return ""
 }
 
 // execStep starts the process of the step and waits for its end, its
@@ -905,11 +904,8 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 		return res
 	}
 
-	// This release does not upload declared outputs. A step whose output a
-	// later phase reads was refused above, so a step that reaches this point
-	// declares outputs that no later phase reads.
-	if len(step.Outputs) > 0 {
-		r.note(log, "this launcher release does not upload declared outputs")
+	if res, refused := r.refusePlan(ctx, step, log); refused {
+		return res
 	}
 
 	cmd, err := r.command(step)
@@ -931,7 +927,9 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 		return res
 	}
 
-	return r.closeToolHelper(ctx, step, tool, r.execStarted(ctx, step, cmd, log))
+	res = r.closeToolHelper(ctx, step, tool, r.execStarted(ctx, step, cmd, log))
+
+	return r.storePlan(ctx, step, log, res)
 }
 
 // execStarted starts the process of the step with its command and waits for
@@ -939,6 +937,13 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 func (r *phaseRun) execStarted(
 	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker,
 ) stepResult {
+	// Defense in depth: refuseStep and refusePlan check the claim too, and the
+	// wait loop ends a step that runs; this check stays because the launcher
+	// gets the credentials of the step after them, and the claim can end there.
+	if reason := r.endReason(); reason != "" {
+		return stepResult{exitCode: -1, reason: reason}
+	}
+
 	pr, pw, err := os.Pipe()
 	if err != nil {
 		return stepResult{exitCode: -1, reason: "the launcher could not make the pipe of the output"}
@@ -1476,9 +1481,9 @@ func result(err error, why stopKind, timeout time.Duration) stepResult {
 	case stopTimeout:
 		return stepResult{exitCode: code, reason: fmt.Sprintf("the step did not end in %v", timeout)}
 	case stopCanceled:
-		return stepResult{exitCode: code, reason: "the job was canceled"}
+		return stepResult{exitCode: code, reason: canceledReason}
 	case stopSignal:
-		return stepResult{exitCode: code, reason: "the launcher got a stop signal"}
+		return stepResult{exitCode: code, reason: stopReason}
 	case stopLogState:
 		return stepResult{exitCode: code, reason: errStepState.Error()}
 	case stopLostProcess:

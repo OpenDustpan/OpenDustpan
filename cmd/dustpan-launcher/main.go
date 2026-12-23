@@ -73,13 +73,22 @@ func launch(argv []string, stderr io.Writer) launcher.ExitCode {
 		return launcher.ExitSandbox
 	}
 
-	// The proxy mode has its own command line, so it is chosen by its name
-	// before any parse of the modes of the steps: the coordinator starts it
-	// with --listen and, optionally, the TLS flags.
-	if len(argv) > 1 && argv[1] == proxyModeName {
-		return launchProxy(argv, stderr, log)
+	// The proxy mode and the forward mode have their own command lines, so
+	// they are chosen by name before any parse of the modes of the steps.
+	if len(argv) > 1 {
+		switch argv[1] {
+		case proxyModeName:
+			return launchProxy(argv, stderr, log)
+		case forwardModeName:
+			return launchForward(argv, log)
+		}
 	}
 
+	return launchMode(argv, stderr, log)
+}
+
+// launchMode runs one mode of the command line that launcher.Parse reads.
+func launchMode(argv []string, stderr io.Writer, log *slog.Logger) launcher.ExitCode {
 	args, err := launcher.Parse(argv)
 	if err != nil {
 		log.Error("read the command line", slog.Any("error", err))

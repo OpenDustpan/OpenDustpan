@@ -507,10 +507,12 @@ type RestoreOperations interface {
 
 	// CheckRestoreFence checks, with no write, that f is the live claim of
 	// the operation of the checking or applying restore id. It records no
-	// step and changes no row. A restore calls it before it writes a live
-	// blob, because the write changes a store that the fence does not guard.
-	// It checks f with the rules of durable.Store.RecordStep. It returns the
-	// errors of the fence, ErrRestoreNotFound and ErrRestoreNotRunning.
+	// step and changes no row. A restore calls it before it stages, before it
+	// writes a live blob and before it deletes a temporary blob, because the
+	// fence does not guard these changes. It checks f with the rules of
+	// durable.Store.RecordStep. It returns the errors of the fence first, then
+	// ErrRestoreNotFound and ErrRestoreNotRunning. So these two come only for
+	// a live claim.
 	CheckRestoreFence(ctx context.Context, f durable.StepFence, id RestoreID) error
 
 	// RestoreEvents returns the audit events of the restore id in the order
@@ -663,9 +665,12 @@ var ErrRestoreBusy = errors.New("restore cleanup waits for a lock on the old dat
 // ErrCleanupDeferralLimit reports a cleanup that waited MaxCleanupDeferrals
 // times for a lock on the old data. The restore ends failed after its swap:
 // the restored data stays live, and the old data stays until an operator
-// ends the session that holds the lock and a later restore cleans it.
+// ends the session that holds the lock and drops it, or a later restore cleans
+// it. The text names the command, because no other place shows an operator that
+// the old data stayed.
 var ErrCleanupDeferralLimit = errors.New("restore cleanup stopped after 10 waits for a lock on the old data; " +
-	"the restored data is live; end the session that holds the lock, and the next restore drops the old data")
+	"the restored data is live and the old data stays; end the session that holds the lock, then run " +
+	`DROP SCHEMA "restore_prev_<id>" CASCADE with the restore ID without rst-, or let the next restore drop it`)
 
 // MaxSwapRollbacks is the number of swap tries of one restore that can roll
 // back. A swap try that does not commit changes no live data: for example, the
