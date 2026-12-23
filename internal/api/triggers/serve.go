@@ -320,6 +320,9 @@ func (h *Handler) fireTrigger(w http.ResponseWriter, r *http.Request, p identity
 		return
 	}
 
+	// Defense in depth: the store looks a trigger up by its ID, readTrigger
+	// checks the namespace and the unit, and the manager and the dispatcher check
+	// the row that they read. This check does not rely on them.
 	row := &t.trigger
 	if row.ID != trigger.ID(r.PathValue("trigger_id")) || row.Unit.Tool != t.unit.Tool {
 		h.writeError(ctx, w, errNotFound)
