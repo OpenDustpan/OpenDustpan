@@ -1204,7 +1204,7 @@ func checkApplied(
 		return err
 	}
 
-	if err := selfservice.CheckAppliedHome(req.Home.Kind, c.Applied); err != nil {
+	if err := selfservice.CheckAppliedHome(req.Home.Kind, id, c.Applied); err != nil {
 		return err
 	}
 

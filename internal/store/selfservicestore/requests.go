@@ -1100,7 +1100,7 @@ func (c *change) record(d *selfservice.RevisionChange) error {
 		return err
 	}
 
-	if err := selfservice.CheckAppliedHome(c.home, d.Applied); err != nil {
+	if err := selfservice.CheckAppliedHome(c.home, job.ID(c.row.JobID), d.Applied); err != nil {
 		return err
 	}
 

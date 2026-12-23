@@ -272,6 +272,11 @@ func testStateWriteSubjects(t *testing.T, h *Harness) {
 		{"alice\u202e", `"alice\u202e"`},
 		{"alice\x00", `"alice\x00"`},
 		{"alice\xff", `"alice\xff"`},
+		{
+			`x" sha256:` + strings.Repeat("a", 1100),
+			`"x\" sha256:` + strings.Repeat("a", 118) + `" sha256:` +
+				"88862b66ee94ecca4f529dc13064b506ed8b5647e14a8b15ab479fe8c4f47cf7",
+		},
 	} {
 		w := write(h)
 		w.Subject = tc.subject

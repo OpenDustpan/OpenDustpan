@@ -438,6 +438,8 @@ func TestAppliedTakesEachSubject(t *testing.T) {
 		{"\xfe", `"\xfe"`},
 		{long, `"` + long[:128] + `" sha256:`},
 		{long + "b", `"` + long[:128] + `" sha256:`},
+		{`x" sha256:` + long, `"x\" sha256:` + long[:118] + `" sha256:`},
+		{strings.Repeat(` sha256:`, 200), `"` + strings.Repeat(` sha256:`, 16) + `" sha256:`},
 		{strings.Repeat("\x01", 1024), `"` + strings.Repeat(`\x01`, 128) + `" sha256:`},
 	} {
 		f := writeFacts()

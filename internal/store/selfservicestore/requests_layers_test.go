@@ -448,8 +448,16 @@ func TestEachRecordCanBeApplied(t *testing.T) {
 
 		_, err = selfservicestore.NewRequestStore(permissiveRunner{tx: recordTx(maxSubmitRecord + 64<<10)}).
 			Change(t.Context(), selfservice.RevisionChange{
-				Ref: layerRef(), To: selfservice.StateApplied, Job: "", JobVersion: 0, Reason: "", Failures: nil,
-				Applied: applied, Unit: identity.Object{}, Number: 1, Version: 1,
+				Ref:        layerRef(),
+				To:         selfservice.StateApplied,
+				Job:        applied.Facts().Job,
+				JobVersion: 1,
+				Reason:     "",
+				Failures:   nil,
+				Applied:    applied,
+				Unit:       identity.Object{},
+				Number:     1,
+				Version:    1,
 			}, layerFence(), e)
 		if err != nil {
 			t.Errorf("Change(the largest record, the largest facts) = %v, want nil", err)

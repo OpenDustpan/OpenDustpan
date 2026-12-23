@@ -220,10 +220,35 @@ func testAppliedNoWrite(t *testing.T, h Harness, f fixture) {
 		}
 	}
 
+	refuseOtherJob(t, h, f, &req)
+
 	c := change(&req, selfservice.StateApplied)
 	c.Job, c.JobVersion, c.Applied = "job-1", 1, applied(own)
 	mustChange(t, h, f, c)
 	wantFacts(t, h, req.ID, own)
+}
+
+// refuseOtherJob proves that a record with a cause cannot name another job than
+// the one of the revision, for a request that only its own job applies.
+func refuseOtherJob(t *testing.T, h Harness, f fixture, req *selfservice.Request) {
+	t.Helper()
+
+	var kept selfservice.AppliedFacts
+
+	kept.Job = "job-2"
+
+	other, err := selfservice.NewUnrecorded(selfservice.ApplyCauseConflict, kept)
+	if err != nil {
+		t.Fatalf("NewUnrecorded() = %v, want nil", err)
+	}
+
+	c := change(req, selfservice.StateApplied)
+	c.Job, c.JobVersion, c.Applied = "job-1", 1, other
+
+	_, err = h.Requests.Change(t.Context(), c, f.fence, saying(changed()[0], other))
+	if !errors.Is(err, selfservice.ErrInvalid) {
+		t.Errorf("Change(a cause with another job) = %v, want ErrInvalid", err)
+	}
 }
 
 func noWrite(id job.ID) selfservice.AppliedFacts {

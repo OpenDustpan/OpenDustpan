@@ -55,9 +55,9 @@ type AppliedFacts struct {
 	// Version is the ID of the state version.
 	Version string
 	// Subject, in the safe form that NewApplied gives it, PrincipalKind,
-	// Credential and TokenID name who wrote the state version, and with what. PrincipalKind is empty only for
-	// Bootstrap. TokenID
-	// is empty for a credential with no stored access token.
+	// Credential and TokenID name who wrote the state version, and with what.
+	// PrincipalKind is empty only for Bootstrap. TokenID is empty for a
+	// credential with no stored access token.
 	Subject       string
 	PrincipalKind identity.Kind
 	Credential    identity.Credential
@@ -148,6 +148,10 @@ func plain(s string) bool { return utf8.ValidString(s) && !ident.HasHidden(s) }
 // quotedSubjectBytes is how much of a long subject its safe form shows.
 const quotedSubjectBytes = 128
 
+// longSubjectSeparator is between the quoted start of a long subject and the
+// hash of all of it.
+const longSubjectSeparator = " sha256:"
+
 // safeSubject returns the form of the subject s that the record and the audit
 // entry both have. An ordinary subject stays as it is, so a search finds it. A
 // subject with a hidden character, with bytes that are not UTF-8 or with a quote
@@ -165,8 +169,9 @@ func safeSubject(s string) string {
 	}
 
 	return fmt.Sprintf(
-		"%s sha256:%x",
+		"%s%s%x",
 		strconv.QuoteToASCII(s[:min(len(s), quotedSubjectBytes)]),
+		longSubjectSeparator,
 		sha256.Sum256([]byte(s)),
 	)
 }
@@ -186,9 +191,12 @@ func isSafeSubject(s string) bool {
 	}
 
 	// The long form. The hash is of the whole subject, which is not kept, so
-	// only its form can be checked.
-	quoted, sum, _ := strings.Cut(s, `" sha256:`)
-	quoted += `"`
+	// only its form can be checked. The start can hold the separator too, and the
+	// hash cannot, so the last separator is the one of the form.
+	quoted, sum, found := strings.CutLast(s, longSubjectSeparator)
+	if !found {
+		return false
+	}
 
 	start, err := strconv.Unquote(quoted)
 	raw, hexErr := hex.DecodeString(sum)
@@ -429,14 +437,23 @@ func CheckApplied(state RevisionState, id job.ID, a *Applied) error {
 	}
 }
 
-// CheckAppliedHome refuses an apply with no state write for a request in git:
-// only a state write closes a write-back job.
-func CheckAppliedHome(kind HomeKind, a *Applied) error {
-	if a != nil && a.facts.NoWrite && kind == HomeGit {
+// CheckAppliedHome checks the apply a of a revision whose job is id against the
+// home of its request. For a request in git, only a state write closes a
+// write-back job, and each writer can make it, so it refuses an apply with no
+// state write. For another request, only the job of the revision applies it, so
+// it refuses a record that names another job.
+func CheckAppliedHome(kind HomeKind, id job.ID, a *Applied) error {
+	switch {
+	case a == nil:
+		return nil
+	case kind == HomeGit && a.facts.NoWrite:
 		return fmt.Errorf("%w: a request in git is applied by a state write", ErrInvalid)
+	case kind != HomeGit && a.facts.Job != "" && a.facts.Job != id:
+		return fmt.Errorf("%w: the apply names the job %q, and the job of the revision is %q",
+			ErrInvalid, a.facts.Job, id)
+	default:
+		return nil
 	}
-
-	return nil
 }
 
 // CheckRepeatedApply checks a second report of the end of a revision that ended.
