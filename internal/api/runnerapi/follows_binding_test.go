@@ -3,8 +3,13 @@ package runnerapi_test
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/api/triggers"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/testutil/schedulepools"
@@ -12,7 +17,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -44,15 +51,6 @@ func (p *followsPlan) manager(t *testing.T, auth identity.Authorizer, check trig
 	if err != nil {
 		t.Fatal(err)
 	}
-	var limits trigger.LimitReader
-	switch db := st.(type) {
-	case *sqlite.Store:
-		limits = db.TriggerLimits()
-	case *postgres.Store:
-		limits = db.TriggerLimits()
-	default:
-		t.Fatal("missing trigger limits")
-	}
 	pools := schedulepools.New()
 	pools.Rows[0].Namespace = p.row.Unit.Namespace
 	m, err := trigger.NewManager(
@@ -65,7 +63,7 @@ func (p *followsPlan) manager(t *testing.T, auth identity.Authorizer, check trig
 			Savers:     check,
 			Authorizer: auth,
 			Store:      p.Store,
-			Limits:     limits,
+			Limits:     p.bindingLimits(t),
 			Now:        followsNow,
 			NewID:      func() trigger.ID { return p.row.ID },
 		},
@@ -95,10 +93,13 @@ func (p *followsPlan) service(t *testing.T) string {
 	return actor.ID
 }
 
-func (p *followsPlan) delegate(t *testing.T, id string) {
+func (p *followsPlan) delegate(t *testing.T, id, mode string) {
 	t.Helper()
 	var g access.Grant
 	g.ID, g.Object, g.Role = "grt-act-as", identity.PrincipalObject(id), access.RoleTokenManager
+	if mode == "reach" {
+		g.Object = identity.ServerObject()
+	}
 	g.Subject = access.Subject{Kind: access.SubjectPrincipal, ID: p.row.LastSaverID}
 	g.CreatedBy, g.CreatedAt = "admin", followsNow()
 	f, entry := storetest.GrantWrite(t, p.records, g.Object, followsNow(), "grant:test")
@@ -118,6 +119,7 @@ func (p *followsPlan) save(t *testing.T, auth identity.Authorizer, check trigger
 	var in trigger.SaveInput
 	var info trigger.RequestInfo
 	in.Kind, in.UnitID, in.SourceID = p.row.Kind, p.row.Unit.ID, p.row.Source.ID
+	in.Frequency = p.row.Frequency
 	in.Namespace, in.Enabled = p.row.Unit.Namespace, true
 	if mode != "missing" && mode != "restored" {
 		in.RunAsID = p.service(t)
@@ -125,7 +127,12 @@ func (p *followsPlan) save(t *testing.T, auth identity.Authorizer, check trigger
 		if !errors.Is(err, trigger.ErrRunAs) || p.sourceReads+p.actorReads != 0 {
 			t.Fatal("save without act-as reached the source or succeeded")
 		}
-		p.delegate(t, in.RunAsID)
+		p.delegate(t, in.RunAsID, mode)
+	}
+	if in.Kind == trigger.KindSchedule {
+		p.row.RunAsID = in.RunAsID
+		p.saveScheduleHTTP(t, m, auth, caller.Principal, http.MethodPost)
+		return
 	}
 	saved, err := m.Create(ctx, caller.Principal, info, in)
 	if err != nil {
@@ -191,17 +198,86 @@ func TestFollowsBindingAtWrite(t *testing.T) {
 		for _, mode := range []string{"revoked", "different row", "disabled", "clear"} {
 			t.Run(b.name+"/"+mode, func(t *testing.T) {
 				t.Parallel()
-				checkLateBinding(t, b, mode)
+				checkLateBinding(t, b, mode, trigger.KindFollows)
 			})
 		}
 	}
 }
 
-func checkLateBinding(t *testing.T, b backend, mode string) {
+func TestScheduleBindingAtWrite(t *testing.T) {
+	t.Parallel()
+	for _, b := range backends() {
+		for _, mode := range []string{"revoked", "different row", "disabled", "clear", "replace", "reach", "saver"} {
+			t.Run(b.name+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+				checkLateBinding(t, b, mode, trigger.KindSchedule)
+			})
+		}
+	}
+}
+
+// TestCheckBindingAlone calls the check of the manager with one wrong condition
+// at a time. The write transaction, which checks again, does not run.
+func TestCheckBindingAlone(t *testing.T) {
+	t.Parallel()
+	for _, b := range backends() {
+		for _, mode := range []string{"valid", "kind", "disabled", "reach"} {
+			t.Run(b.name+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+				checkBindingAlone(t, b, mode)
+			})
+		}
+	}
+}
+
+func checkBindingAlone(t *testing.T, b backend, mode string) {
 	t.Helper()
 	session := newFollowsSession(t, b)
 	p := newFollowsPlan(t, session.env, session.st, createTokenPool(t, session.env, 0))
-	p.wire(t, session.env, session.auth, "manual")
+	wire := "manual"
+	if mode == "reach" {
+		wire = mode // the caller holds the action on the installation, so the reach counts
+	}
+	p.wire(t, session.env, session.auth, wire)
+	resolver := triggersvc.SaverRecords{Records: p.records}
+	caller, err := resolver.Saver(t.Context(), p.row.LastSaver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check, err := trigger.NewSaverCheck(
+		trigger.SaverCheckConfig{Resolver: resolver, Authorizer: session.auth, Units: p},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in trigger.SaveInput
+	in.Namespace, in.UnitID, in.Kind = p.row.Unit.Namespace, p.row.Unit.ID, trigger.KindSchedule
+	in.RunAsID, in.Frequency.Preset = p.row.RunAsID, "daily"
+	switch mode {
+	case "kind":
+		in.Kind, in.Frequency.Preset = trigger.KindReviewRequestPush, ""
+	case "disabled", "reach":
+		p.changeBinding(t, mode, &p.row)
+	default:
+	}
+	err = p.manager(t, session.auth, check).CheckBinding(t.Context(), caller.Principal, &in)
+	if mode == "valid" && err != nil {
+		t.Fatalf("a valid selection: %v", err)
+	}
+	if mode != "valid" && !errors.Is(err, trigger.ErrRunAs) {
+		t.Fatalf("check = %v, want ErrRunAs", err)
+	}
+}
+
+func checkLateBinding(t *testing.T, b backend, mode string, kind trigger.Kind) {
+	t.Helper()
+	session := newFollowsSession(t, b)
+	p := newFollowsPlan(t, session.env, session.st, createTokenPool(t, session.env, 0))
+	if kind == trigger.KindSchedule {
+		var source graph.Unit
+		p.row.Kind, p.row.Source, p.row.Frequency.Preset = kind, source, "daily"
+	}
+	p.wire(t, session.env, session.auth, mode)
 	ctx := t.Context()
 	resolver := triggersvc.SaverRecords{Records: p.records}
 	caller, err := resolver.Saver(ctx, p.row.LastSaver)
@@ -217,10 +293,33 @@ func checkLateBinding(t *testing.T, b backend, mode string) {
 	called := false
 	p.Store = lateBinding{Store: p.Store, before: func(row *trigger.Trigger) {
 		called = true
-		p.changeBinding(t, mode, row)
+		if mode != "replace" {
+			p.changeBinding(t, mode, row)
+		}
 	}}
 	m := p.manager(t, session.auth, check)
 	checkSelectionView(t, m, caller.Principal, p.row)
+	if mode == "replace" {
+		p.checkScheduleRefused(t)
+		p.row.Enabled = false
+		p.saveScheduleHTTP(t, m, session.auth, caller.Principal, http.MethodPut)
+		if !called {
+			t.Fatal("replacement skipped the binding check")
+		}
+		return
+	}
+	p.checkReplaceDenied(t, m, caller.Principal, mode, &called)
+}
+
+func (p *followsPlan) checkReplaceDenied(
+	t *testing.T,
+	m *trigger.Manager,
+	caller identity.Principal,
+	mode string,
+	called *bool,
+) {
+	t.Helper()
+	ctx := t.Context()
 	in := trigger.SaveInput{
 		Namespace: p.row.Unit.Namespace,
 		UnitID:    p.row.Unit.ID,
@@ -235,15 +334,15 @@ func checkLateBinding(t *testing.T, b backend, mode string) {
 	}
 	var info trigger.RequestInfo
 	var zero trigger.Trigger
-	got, err := m.Replace(ctx, caller.Principal, info, p.row.ID, in)
-	if !errors.Is(err, trigger.ErrRunAs) || got != zero || called != (mode != "clear") {
+	got, err := m.Replace(ctx, caller, info, p.row.ID, in)
+	if !errors.Is(err, trigger.ErrRunAs) || got != zero || *called != (mode != "clear") {
 		t.Fatal("wrong binding refusal or write stage")
 	}
 	p.checkUnchanged(t)
 	if mode == "revoked" {
 		want := p.row
 		want.RunAsID = ""
-		checkSelectionView(t, m, caller.Principal, want)
+		checkSelectionView(t, m, caller, want)
 	}
 }
 
@@ -289,6 +388,20 @@ func (p *followsPlan) changeBinding(t *testing.T, mode string, row *trigger.Trig
 		if err := p.records.RevokeGrant(t.Context(), "grt-act-as", f, e, nil); err != nil {
 			t.Fatal(err)
 		}
+	case "saver":
+		entry := storetest.ServerChange(followsNow(), principal.Ref(row.LastSaverID))
+		if err := p.records.DisablePrincipal(t.Context(), row.LastSaverID, entry); err != nil {
+			t.Fatal(err)
+		}
+	case "reach":
+		var g access.Grant
+		g.ID, g.Object, g.Role = "grt-admin", identity.NamespaceObject(row.Unit.Namespace), access.RoleAdmin
+		g.Subject = access.Subject{Kind: access.SubjectPrincipal, ID: row.RunAsID}
+		g.CreatedBy, g.CreatedAt = "admin", followsNow()
+		f, entry := storetest.GrantWrite(t, p.records, g.Object, followsNow(), "grant:test")
+		if err := p.records.CreateGrant(t.Context(), g, f, entry, nil); err != nil {
+			t.Fatal(err)
+		}
 	case "disabled":
 		p.disableActor(t)
 	case "different row":
@@ -311,4 +424,120 @@ func (p *followsPlan) disableActor(t *testing.T) {
 func (p *followsPlan) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
 	p.actorReads++
 	return p.records.GetPrincipal(ctx, id)
+}
+
+func (p *followsPlan) checkScheduleRefused(t *testing.T) {
+	t.Helper()
+	slot, err := trigger.NextSlot(p.row, followsNow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := p.dispatch.Scheduled(t.Context(), p.row.Unit.Namespace, p.row.ID, slot)
+	if id != "" || !errors.Is(err, trigger.ErrRunAs) {
+		t.Fatalf("scheduled: %v", err)
+	}
+	list, err := p.records.List(t.Context(), p.row.Unit.Namespace, tokenAuditPage())
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for i := range list.Entries {
+		e := list.Entries[i]
+		if e.Outcome != audit.OutcomeDenied {
+			continue
+		}
+		count++
+		p.checkDeniedEntry(t, e)
+	}
+	if count != 1 {
+		t.Fatalf("denials = %d", count)
+	}
+}
+
+func (p *followsPlan) checkDeniedEntry(t *testing.T, e audit.Entry) {
+	t.Helper()
+	if e.Reason != "trigger.run-as-denied" || e.Namespace != p.row.Unit.Namespace || e.ObjectID != p.row.Unit.ID ||
+		e.Object != p.row.Unit.String() ||
+		e.Subject != "system" ||
+		e.PrincipalKind != "" ||
+		e.Action != string(trigger.StartAction) ||
+		e.JobID != "" ||
+		len(e.Changes) != 1 ||
+		!holdsChange(e, "trigger", string(p.row.ID)) {
+		t.Fatal("wrong schedule refusal")
+	}
+}
+
+func (p *followsPlan) bindingLimits(t *testing.T) bindingLimitReader {
+	t.Helper()
+	var limits trigger.LimitReader
+	switch db := p.records.(type) {
+	case *sqlite.Store:
+		limits = db.TriggerLimits()
+	case *postgres.Store:
+		limits = db.TriggerLimits()
+	default:
+		t.Fatal("missing trigger limits")
+	}
+
+	return bindingLimitReader{limits}
+}
+
+type (
+	bindingLimitReader struct{ trigger.LimitReader }
+	bindingCaller      struct{ caller identity.Principal }
+)
+
+func (a bindingCaller) AuthenticateToken(context.Context, string) (identity.Principal, error) {
+	return a.caller, nil
+}
+
+func (p *followsPlan) saveScheduleHTTP(
+	t *testing.T,
+	m *trigger.Manager,
+	auth identity.Authorizer,
+	caller identity.Principal,
+	method string,
+) {
+	t.Helper()
+	ns, err := namespace.NewService(namespace.Config{Store: p.records, Installation: "test-region", Now: followsNow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	units, ok := p.records.(inventory.Reader)
+	if !ok {
+		t.Fatal("missing inventory")
+	}
+	var cfg triggers.Config
+	cfg.Namespaces, cfg.Units, cfg.Store, cfg.Manager, cfg.Limits = ns, units, p.Store, m, p.bindingLimits(t)
+	cfg.Authenticator, cfg.Authorizer, cfg.Audit, cfg.Logger = bindingCaller{
+		caller: caller,
+	}, auth, p.records, slog.New(
+		slog.DiscardHandler,
+	)
+	h, err := triggers.NewHandler(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/dustpan/v1/namespaces/" + p.row.Unit.Namespace.String() + "/units/" + p.row.Unit.ID + "/triggers"
+	status := http.StatusCreated
+	enabled := "true"
+	if method == http.MethodPut {
+		path += "/" + string(p.row.ID)
+		status = http.StatusOK
+		enabled = "false"
+	}
+	field := `"runAsPrincipal":"` + p.row.RunAsID + `"`
+	body := `{"kind":"schedule","frequency":{"preset":"daily"},` + field + `,"enabled":` + enabled + `}`
+	req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "token test")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != status || strings.Count(rec.Body.String(), field) != 1 {
+		t.Fatalf("schedule %s: %d %s", method, rec.Code, rec.Body.String())
+	}
+	stored, err := p.Store.Get(t.Context(), p.row.Unit.Namespace, p.row.ID)
+	if err != nil || stored != p.row {
+		t.Fatal("wrong stored schedule or saver")
+	}
 }

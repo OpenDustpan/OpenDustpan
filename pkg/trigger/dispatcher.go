@@ -369,8 +369,8 @@ func (d *dispatcher) actorOf(ctx context.Context, t *Trigger, given *job.Actor) 
 		return *given, nil
 	}
 
-	// Only a follows trigger can hold a run-as ID: Validate refuses it for
-	// every other kind. So a schedule start always gets ErrRunAs here.
+	// A schedule trigger can hold a run-as ID too, but the selection permits
+	// no start. So a schedule start always gets ErrRunAs here.
 	if t.Kind == KindFollows && t.Enabled && d.follows != nil && t.RunAsID != "" {
 		// Defense in depth: Followers can return a stale selection. Check the
 		// complete row again before we look up the service.

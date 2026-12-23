@@ -65,14 +65,14 @@ request with 400. A body cannot set the unit or the last saver.
 | `kind` | Required. `review-request-push`, `schedule` or `follows` |
 | `frequency` | `schedule` only: `preset` (`hourly`, `every-6-hours`, `daily` or `weekly`) or `cron` |
 | `source` | `follows` only: `{"id": "<unit ID>"}`, a unit of the same namespace |
-| `runAsPrincipal` | For `follows` only. The stable ID of an enabled service principal in the same namespace. You need permission to issue a service token for it. |
+| `runAsPrincipal` | For `follows` and `schedule`. The stable ID of an enabled service principal in the same namespace. You need permission to issue a service token for it. |
 | `enabled` | Optional, default `true` |
 
 If you omit `runAsPrincipal` on creation, the trigger has no automatic identity.
 Supply the ID on each replacement of a trigger that has one. The server
 checks your authority again. A missing or unavailable selection on a bound
-trigger returns 403. The server does not start automatic follows plans yet,
-even with a selection. A manual fire still uses the caller.
+trigger returns 403. The server does not start automatic follows or schedule
+plans yet, even with a selection. A manual fire still uses the caller.
 
 A replace keeps the unit and the kind of the trigger. A body for another unit
 or another kind fails with 400 and the code `trigger.invalid`.
