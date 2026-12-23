@@ -19,6 +19,8 @@ const (
 	portColReason        = "reason"
 	portTableNamespaces  = "namespaces"
 	portTableManualLocks = "manual_locks"
+	portTableStacks      = "stacks"
+	portTableUpdates     = "updates"
 	portColVersion       = "version"
 	portColRuleID        = "rule_id"
 	portColSecret        = "secret"
@@ -98,7 +100,7 @@ func portableSpec() []PortableTable {
 			},
 		},
 		{
-			Table:   "stacks",
+			Table:   portTableStacks,
 			OrderBy: []string{portColNamespace, portColProject, portColName},
 			Columns: []Column{
 				{Name: portColNamespace, Kind: KindText},
@@ -122,7 +124,7 @@ func portableSpec() []PortableTable {
 			},
 		},
 		{
-			Table:   "updates",
+			Table:   portTableUpdates,
 			OrderBy: []string{portColStackID, "id"},
 			Columns: []Column{
 				{Name: portColStackID, Kind: KindText},
@@ -502,7 +504,7 @@ func portableSpec() []PortableTable {
 			},
 		},
 		{
-			Table:   "state_versions",
+			Table:   portTableStateVersions,
 			OrderBy: []string{"id"},
 			Columns: []Column{
 				{Name: "id", Kind: KindText},
