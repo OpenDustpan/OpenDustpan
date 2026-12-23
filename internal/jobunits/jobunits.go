@@ -69,18 +69,41 @@ func (s *Service) UnitOfJob(ctx context.Context, jobID string) (identity.JobUnit
 }
 
 // Canceling implements jobcancel.Reader. It reads the job on each call, so a
-// cancel counts for the next request. It returns an error that wraps
-// identity.ErrJobNotFound for an unknown job. Every other failure comes back
-// wrapped, and the text names no job ID.
+// cancel counts for the next request.
 func (s *Service) Canceling(ctx context.Context, jobID string) (bool, error) {
-	j, err := s.jobs.Get(ctx, job.ID(jobID))
-	if errors.Is(err, job.ErrNotFound) {
-		return false, fmt.Errorf("%w: the job does not exist", identity.ErrJobNotFound)
-	}
-
+	j, err := s.cancelJob(ctx, jobID)
 	if err != nil {
-		return false, fmt.Errorf("read the job of the cancel reader: %w", err)
+		return false, err
 	}
 
 	return j.State == job.StateCanceling, nil
+}
+
+// ApplyStepRuns implements jobcancel.Reader. It reads the job on each call, so the end
+// of the step counts for the next request.
+func (s *Service) ApplyStepRuns(ctx context.Context, jobID string) (bool, error) {
+	j, err := s.cancelJob(ctx, jobID)
+	if err != nil {
+		return false, err
+	}
+
+	// Defense in depth: the job token service refuses the token of a job that is not live.
+	// This check stays so that a job that ended with an open step record encrypts nothing.
+	return !j.State.Terminal() && j.ApplyStepRuns(), nil
+}
+
+// cancelJob reads the job jobID. It returns an error that wraps
+// identity.ErrJobNotFound for an unknown job. Every other failure comes back
+// wrapped, and the text names no job ID.
+func (s *Service) cancelJob(ctx context.Context, jobID string) (job.Job, error) {
+	j, err := s.jobs.Get(ctx, job.ID(jobID))
+	if errors.Is(err, job.ErrNotFound) {
+		return job.Job{}, fmt.Errorf("%w: the job does not exist", identity.ErrJobNotFound)
+	}
+
+	if err != nil {
+		return job.Job{}, fmt.Errorf("read the job of the cancel reader: %w", err)
+	}
+
+	return j, nil
 }

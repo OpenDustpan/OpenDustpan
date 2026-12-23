@@ -224,6 +224,9 @@ type cancelFlag struct{ atomic.Bool }
 // Canceling implements jobcancel.Reader.
 func (c *cancelFlag) Canceling(context.Context, string) (bool, error) { return c.Load(), nil }
 
+// ApplyStepRuns implements jobcancel.Reader.
+func (c *cancelFlag) ApplyStepRuns(context.Context, string) (bool, error) { return c.Load(), nil }
+
 // deniedOf returns the denied entries of action.
 func deniedOf(log *testAudit, action identity.Action) []audit.Entry {
 	log.mu.Lock()

@@ -9,7 +9,7 @@ import (
 )
 
 // ErrJobWrite reports a job that may not write the stack: a mutating update, a
-// cancel or any change of tags. It wraps identity.ErrDenied.
+// cancel, any change of tags or an encryption. It wraps identity.ErrDenied.
 var ErrJobWrite = fmt.Errorf("%w: the job may not write the stack", identity.ErrDenied)
 
 // jobWrites is the job model of a write to a stack. The services ask it before
@@ -21,6 +21,10 @@ type jobWrites interface {
 	// that does not exist and for an empty ID. Any other error means that the
 	// answer is not known, and it refuses the write too.
 	CheckStateWrite(ctx context.Context, jobID string, id ID) error
+	// CheckEncrypt returns nil when the job jobID may encrypt a value for the stack id:
+	// CheckStateWrite accepts it, and after a cancel of the job a step of its apply
+	// phase also still runs. The errors are the ones of CheckStateWrite.
+	CheckEncrypt(ctx context.Context, jobID string, id ID) error
 }
 
 type jobKey struct{}
@@ -64,8 +68,32 @@ func refuseJobWrite(ctx context.Context, jobs jobWrites, stacks CheckpointStacks
 		return fmt.Errorf("read stack %s: %w", ref, err)
 	}
 
-	err = jobs.CheckStateWrite(ctx, jobID, st.ID)
+	return jobAnswer(jobs.CheckStateWrite(ctx, jobID, st.ID))
+}
 
+// CheckEncrypt returns an error that matches ErrJobWrite when the job of WithJob may not
+// encrypt a value for the stack id, and nil when ctx names no job. An adapter asks it after
+// it read the values and before it encrypts them, because a body can take longer than the
+// time that a canceled job has.
+//
+// Defense in depth: the rule of canceling jobs refuses the action before the body. This
+// check does not rely on that rule or on the rule of job tokens, and it compares the
+// stable ID of the stack.
+func (s *Updates) CheckEncrypt(ctx context.Context, id ID) error {
+	jobID := JobFrom(ctx)
+	if jobID == "" {
+		return nil
+	}
+
+	if s.jobWrites == nil {
+		return fmt.Errorf("%w: the service cannot read the job", ErrJobWrite)
+	}
+
+	return jobAnswer(s.jobWrites.CheckEncrypt(ctx, jobID, id))
+}
+
+// jobAnswer returns the error of the service for the answer err of the port.
+func jobAnswer(err error) error {
 	switch {
 	case err == nil:
 		return nil

@@ -34,14 +34,17 @@ type Reader interface {
 	// its process. It returns an error that wraps identity.ErrJobNotFound for a job that
 	// does not exist, and another error for a store that cannot answer.
 	Canceling(ctx context.Context, jobID string) (bool, error)
+	// ApplyStepRuns reports whether the job jobID is in its apply phase and a step
+	// of this phase runs. The errors are the ones of Canceling.
+	ApplyStepRuns(ctx context.Context, jobID string) (bool, error)
 }
 
 // lastWriteKey is the context key of WithLastWrite.
 type lastWriteKey struct{}
 
 // WithLastWrite returns a context for a request that writes state under a lock
-// that the caller holds, or that releases such a lock. A canceling job may do
-// these two things and nothing else. The route table of an adapter says which
+// that the caller holds, or that releases such a lock. With this
+// mark, a canceling job may do these two things. The route table of an adapter says which
 // routes they are. The service of the route still checks the lock.
 func WithLastWrite(ctx context.Context) context.Context {
 	return context.WithValue(ctx, lastWriteKey{}, true)
@@ -56,10 +59,11 @@ func isLastWrite(ctx context.Context) bool {
 
 // Rule ends what the job token of a canceling job can do. After a
 // cancel the token writes the last state of its unit and releases its lock, so
-// that no resource is left out of the state. Every other action is refused at
-// once: a read, a start-up read of the tool, a new lock, a secret, an output of another
-// unit and a claim. The
-// rule asks Next for the rest, and for every other principal.
+// that no resource is left out of the state. While its apply step runs, it also
+// encrypts values, because the state of a stack holds its secrets encrypted. Every
+// other action is refused at once: a read, a start-up read of the tool, a new lock, the
+// text of a secret, an output of another unit and a claim. The rule asks Next for the
+// rest, and for every other principal.
 //
 // The rule fails closed: with no port, or with a port that cannot answer, it
 // refuses each action of a job token.
@@ -78,8 +82,15 @@ func (r Rule) Authorize(ctx context.Context, p identity.Principal, action identi
 		return err
 	}
 
-	if canceling && (action != identity.ActionUnitWrite || !isLastWrite(ctx)) {
-		return denial(p, action, obj)
+	if canceling {
+		last, lastErr := r.lastAction(ctx, p, action)
+		if lastErr != nil {
+			return lastErr
+		}
+
+		if !last {
+			return denial(p, action, obj)
+		}
 	}
 
 	return r.Next.Authorize(ctx, p, action, obj)
@@ -135,6 +146,29 @@ func (r Rule) DiscoveryGrantID(ctx context.Context, p identity.Principal, ns nam
 // scope empty.
 func (r Rule) ScopeExact() bool {
 	return identity.HasExactScope(r.Next)
+}
+
+// lastAction reports whether the canceling job of p may still do action. Next checks that
+// the object is the unit of the job.
+func (r Rule) lastAction(ctx context.Context, p identity.Principal, action identity.Action) (bool, error) {
+	if action == identity.ActionUnitWrite {
+		return isLastWrite(ctx), nil
+	}
+
+	if action != identity.ActionUnitEncrypt {
+		return false, nil
+	}
+
+	runs, err := r.Jobs.ApplyStepRuns(ctx, p.JobID)
+	if errors.Is(err, identity.ErrJobNotFound) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("read the step of the job of the job token: %w", err)
+	}
+
+	return runs, nil
 }
 
 // refuseCanceling returns the denial of action on obj for the job token of a canceling
