@@ -125,6 +125,9 @@ Each question has the answer yes or no. The recommendation is yes to all four.
      exists. When every administrator is disabled, decision 8 comes first.
    - Cost: each pipeline whose token was rotated after the backup stops. Today the
      old token works again.
+   - Not part of the question: the line does not cover join tokens and runners.
+     After each restore, a join token that was used or revoked works again until it
+     expires, and a retired runner is active again. #6063 has this gap.
    - With no: the backup decides, as today.
 2. **Does a temporary administrator that ended stay ended?** ADR 389 decision 3,
    in an ADR that the owner decided, says that a restore with
@@ -199,7 +202,7 @@ restore guide, and the check before the restore links to it.
   a lost password takes effect at once.
 - Trust rules come from the backup. The live data holds no row of a deleted rule, so
   the line cannot keep it off. The list of decision 7 shows it.
-- **Not covered: join tokens and runners.** They are data of a namespace, and each
+- **Not covered: join tokens and runners (#6063).** They are data of a namespace, and each
   restore takes them from the backup. A join token that was used or revoked after
   the backup works again until it expires.
 - A runner that was retired after the backup is active again with its old key. The
