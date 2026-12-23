@@ -60,7 +60,14 @@ func TestUpdateNeedsAConsoleSession(t *testing.T) {
 	f := updateRefusalFixture(t, stored, nil)
 
 	ctx := sessionauth.WithSignIn(
-		context.Background(), sessionauth.SignIn{At: exchangeNow(), Provider: "password"},
+		context.Background(), sessionauth.SignIn{
+			At: exchangeNow(), Provider: "password",
+			Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+			Owner: session.Owner{
+				ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+				Kind: "", BreakGlass: false,
+			},
+		},
 	)
 
 	in := renameInput(stored.ID, "deploy-2", 1)

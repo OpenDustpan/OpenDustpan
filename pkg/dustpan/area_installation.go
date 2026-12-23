@@ -3,7 +3,6 @@ package dustpan
 import (
 	"fmt"
 	"log/slog"
-	"net/http"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/agentsvc"
@@ -109,7 +108,7 @@ type serverHandlerInputs struct {
 // that the metrics route writes, the server version, the schema store that
 // the upgrade check reads, and the principal service when the store keeps
 // principals.
-func newServerHandler(in *serverHandlerInputs) (http.Handler, error) {
+func newServerHandler(in *serverHandlerInputs) (*serverapi.Handler, error) {
 	warnNoBreakGlassNotice(in.logger, in.principals)
 	return buildServerHandler(in)
 }
@@ -124,7 +123,7 @@ func warnNoBreakGlassNotice(logger *slog.Logger, principals *principal.Service) 
 	}
 }
 
-func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
+func buildServerHandler(in *serverHandlerInputs) (*serverapi.Handler, error) {
 	firstAdminSvc, firstAdminMounted, err := newFirstAdministrator(in)
 	if err != nil {
 		return nil, err
@@ -196,7 +195,7 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 
 // completeServerHandler gives handler the parts that it takes after its
 // construction.
-func completeServerHandler(handler *serverapi.Handler, in *serverHandlerInputs) (http.Handler, error) {
+func completeServerHandler(handler *serverapi.Handler, in *serverHandlerInputs) (*serverapi.Handler, error) {
 	// The handler asks the same policy as the services and the store.
 	handler.SetFreshPolicy(in.fresh)
 

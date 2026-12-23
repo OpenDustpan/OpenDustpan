@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
 
@@ -687,7 +688,14 @@ func freshSessionContext(t *testing.T) context.Context {
 
 	ctx := sessionauth.WithSession(t.Context())
 
-	return sessionauth.WithSignIn(ctx, sessionauth.SignIn{At: exchangeNow(), Provider: "password"})
+	return sessionauth.WithSignIn(ctx, sessionauth.SignIn{
+		At: exchangeNow(), Provider: "password",
+		Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+		Owner: session.Owner{
+			ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+			Kind: "", BreakGlass: false,
+		},
+	})
 }
 
 func TestNewServiceNeedsItsPorts(t *testing.T) {

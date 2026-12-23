@@ -70,7 +70,7 @@ import (
 
 // Paths and names of the passkey sign-in.
 const (
-	signInWebauthnBeginPath  = "/api/dustpan/v1/sign-in/passkey/begin"
+	signInWebauthnBeginPath  = sessionauth.PasskeySignInPath
 	signInWebauthnFinishPath = "/api/dustpan/v1/sign-in/passkey/finish"
 	signInWebauthnAuditActor = "sign-in:passkey"
 	// The reasons of the refusals that spend no unit of a budget. Each one has
@@ -232,7 +232,7 @@ func (h *Handler) takePasskeyStart(r *http.Request) error {
 	}
 
 	if slowed {
-		h.recordFreeRefusal(r, string(session.ActionSignIn), reasonSlowed, slowedCode)
+		h.recordFreeRefusal(r, signInWebauthnAuditActor, string(session.ActionSignIn), reasonSlowed, slowedCode)
 	}
 
 	return nil
@@ -241,7 +241,7 @@ func (h *Handler) takePasskeyStart(r *http.Request) error {
 // refuseOverBudget answers err, the error of a budget of the address of r.
 func (h *Handler) refuseOverBudget(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, identity.ErrRateLimited) {
-		h.recordFreeRefusal(r, string(session.ActionSignIn), reasonOverBudget, overBudgetCode)
+		h.recordFreeRefusal(r, signInWebauthnAuditActor, string(session.ActionSignIn), reasonOverBudget, overBudgetCode)
 	}
 
 	h.writeError(r.Context(), w, err)
@@ -251,10 +251,10 @@ func (h *Handler) refuseOverBudget(w http.ResponseWriter, r *http.Request, err e
 // client can send such a request without end, so the limiter of the refusals
 // writes one entry for each client and code in a window and counts the others:
 // the entries are no flood. The entry outlives the request.
-func (h *Handler) recordFreeRefusal(r *http.Request, action, reason, code string) {
+func (h *Handler) recordFreeRefusal(r *http.Request, actor, action, reason, code string) {
 	var p identity.Principal
 
-	p.Subject = signInWebauthnAuditActor
+	p.Subject = actor
 
 	h.guard.RecordKeyed(r.Context(), r, p, denials.Denial{
 		Action: identity.Action(action), Object: identity.ServerObject(),
@@ -385,7 +385,7 @@ func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ i
 
 	start, err := h.signIn.passkeySignIn.BeginSignIn()
 	if err != nil {
-		h.recordFreeRefusal(r, passkeySignInRefused, reasonStartOutage, startOutageCode)
+		h.recordFreeRefusal(r, signInWebauthnAuditActor, passkeySignInRefused, reasonStartOutage, startOutageCode)
 		h.writeError(ctx, w, passkeySignInError(err))
 
 		return
@@ -394,7 +394,7 @@ func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ i
 	value, err := h.signIn.challengeSealer.SealChallenge(ctx, start.Challenge)
 	if err != nil {
 		h.logger.WarnContext(ctx, "seal the challenge cookie", slog.String("error", err.Error()))
-		h.recordFreeRefusal(r, passkeySignInRefused, reasonStartOutage, startOutageCode)
+		h.recordFreeRefusal(r, signInWebauthnAuditActor, passkeySignInRefused, reasonStartOutage, startOutageCode)
 		h.writeError(ctx, w, errPasskeySignInUnavailable)
 
 		return
@@ -479,7 +479,7 @@ func (h *Handler) refuseBusy(w http.ResponseWriter, r *http.Request, start *sign
 		h.signIn.usedChallenges.GiveBack(start)
 	}
 
-	h.recordFreeRefusal(r, passkeySignInRefused, reasonBusy, busyCode)
+	h.recordFreeRefusal(r, signInWebauthnAuditActor, passkeySignInRefused, reasonBusy, busyCode)
 	w.Header().Set("Retry-After", busyRetryAfter)
 	h.writeError(r.Context(), w, errPasskeySignInBusy)
 }
@@ -490,9 +490,9 @@ func (h *Handler) recordPasskeyFailure(r *http.Request, err error) {
 	switch {
 	case !errors.Is(err, mfasvc.ErrNotRecorded):
 	case errors.Is(err, mfa.ErrUnavailable):
-		h.recordFreeRefusal(r, passkeySignInRefused, reasonCheckOutage, checkOutageCode)
+		h.recordFreeRefusal(r, signInWebauthnAuditActor, passkeySignInRefused, reasonCheckOutage, checkOutageCode)
 	default:
-		h.recordFreeRefusal(r, passkeySignInRefused, reasonManyFailures, manyFailuresCode)
+		h.recordFreeRefusal(r, signInWebauthnAuditActor, passkeySignInRefused, reasonManyFailures, manyFailuresCode)
 	}
 }
 
@@ -520,7 +520,7 @@ func (h *Handler) takeChallenge(w http.ResponseWriter, r *http.Request) (signinc
 		h.refuseBadChallenge(w, r, cause)
 	} else {
 		// The client did not cause the outage, so it spends no unit.
-		h.recordFreeRefusal(r, passkeySignInRefused, cause, cookieOutageCode)
+		h.recordFreeRefusal(r, signInWebauthnAuditActor, passkeySignInRefused, cause, cookieOutageCode)
 		h.writeError(r.Context(), w, err)
 	}
 
@@ -545,7 +545,7 @@ func (h *Handler) readPasskeyFinish(w http.ResponseWriter, r *http.Request) (pas
 		if h.spendPasskeyFailure(ctx) {
 			h.refusePasskeySignIn(w, r, "request body not valid", answer)
 		} else {
-			h.recordFreeRefusal(r, passkeySignInRefused, reasonManyFailures, manyFailuresCode)
+			h.recordFreeRefusal(r, signInWebauthnAuditActor, passkeySignInRefused, reasonManyFailures, manyFailuresCode)
 			h.writeError(ctx, w, answer)
 		}
 
@@ -562,7 +562,7 @@ func (h *Handler) readPasskeyFinish(w http.ResponseWriter, r *http.Request) (pas
 	// not checked. The limiter of the refusals bounds its entries.
 	if req.Reason != "" && audit.ValidateReason(req.Reason) != nil {
 		http.SetCookie(w, challengeCookie("", -1))
-		h.recordFreeRefusal(r, passkeySignInRefused, reasonBadReason, badReasonCode)
+		h.recordFreeRefusal(r, signInWebauthnAuditActor, passkeySignInRefused, reasonBadReason, badReasonCode)
 		h.writeError(ctx, w, errBreakGlassReason)
 
 		return req, false
@@ -594,7 +594,7 @@ func (h *Handler) completePasskey(
 	})
 
 	if signinsvc.IsUnrecorded(err) {
-		h.recordFreeRefusal(r, passkeySignInRefused, reasonManyFailures, manyFailuresCode)
+		h.recordFreeRefusal(r, signInWebauthnAuditActor, passkeySignInRefused, reasonManyFailures, manyFailuresCode)
 	}
 
 	switch {

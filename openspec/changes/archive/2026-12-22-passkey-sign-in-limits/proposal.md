@@ -27,6 +27,7 @@ Errors that the person may hit, and the one step that helps:
 - The checks of the responses have a fixed number of places. Break-glass accounts have a place of their own, and the addresses take turns.
 - A break-glass passkey that the process knows has a queue of its own for the lookup.
 - The finishes that wait have a limit, and so does the body of a finish.
+- The start of a passkey as a second factor has a budget of its own. When the session keys cannot be read, the second factor answers 503.
 - An unknown passkey gets a check against a decoy key.
 - A start over its budget waits 1 second. The server never refuses it for the budget.
 - The settings of the installation show the limits and the last untrusted forwarder. The log has a warning.

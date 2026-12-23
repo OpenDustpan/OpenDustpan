@@ -47,12 +47,18 @@ type signInGates struct {
 	// gate; nil mounts no passkey sign-in route.
 	passkeyGate      *authgate.Gate
 	passkeyBeginGate *authgate.Gate
+	// secondFactorBeginGate is the per-address limit of the starts of a passkey as
+	// a second factor. nil mounts no second factor route.
+	secondFactorBeginGate *authgate.Gate
 }
 
 // noSignInGates returns the gates of a store that keeps no access tokens:
 // no gate.
 func noSignInGates() signInGates {
-	return signInGates{gate: nil, signInGate: nil, passwordGate: nil, passkeyGate: nil, passkeyBeginGate: nil}
+	return signInGates{
+		gate: nil, signInGate: nil, passwordGate: nil, passkeyGate: nil, passkeyBeginGate: nil,
+		secondFactorBeginGate: nil,
+	}
 }
 
 // gateEnv holds what every failure gate of the token lookups shares: the count
@@ -187,9 +193,14 @@ func newAccessTokenGates(tokens *accesstoken.Service, env gateEnv) (*authgate.Ga
 		return nil, noSignInGates(), err
 	}
 
+	secondFactorBeginGate, err := newSecondFactorBeginGate(env.logger, env.now)
+	if err != nil {
+		return nil, noSignInGates(), err
+	}
+
 	gates := signInGates{
 		gate: gate, signInGate: signInGate, passwordGate: passwordGate, passkeyGate: passkeyGate,
-		passkeyBeginGate: passkeyBeginGate,
+		passkeyBeginGate: passkeyBeginGate, secondFactorBeginGate: secondFactorBeginGate,
 	}
 
 	return gate, gates, nil
@@ -352,6 +363,28 @@ func newPasskeyBeginGate(logger *slog.Logger, now func() time.Time) (*authgate.G
 	return gate, nil
 }
 
+// secondFactorBeginGateScope names the budget of the starts of a passkey as a
+// second factor.
+const secondFactorBeginGateScope = "secondfactorbegin"
+
+// newSecondFactorBeginGate returns the gate of the starts of a passkey as a second
+// factor. It has the numbers of the begins of a passkey sign-in, but it refuses a
+// source over the budget: such a start writes a database row, and only a person
+// with a correct password gets to this budget. It keeps the count in this process
+// only.
+func newSecondFactorBeginGate(logger *slog.Logger, now func() time.Time) (*authgate.Gate, error) {
+	gate, err := authgate.NewRefusing(authgate.Config{
+		Next: refuseAll{}, Charge: nil, Logger: logger, Now: now,
+		Failures: nil, Window: 0, CounterErrors: nil, Scope: secondFactorBeginGateScope,
+		Burst: passkeyBeginBurst, Refill: passkeyBeginRefill, Penalty: 0, MaxWaiting: 0, MaxSources: 0,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("second factor begin gate: %w", err)
+	}
+
+	return gate, nil
+}
+
 // refuseAll is the Next of the sign-in gate. The sign-in routes never look
 // up a token through that gate; if one does, it gets no principal.
 type refuseAll struct{}
@@ -396,6 +429,11 @@ type signInServiceInputs struct {
 	sessions *session.Sessions
 	audit    audit.ServerStore
 	logger   *slog.Logger
+	// secondFactor stands between a correct password and a session. nil means
+	// that the server has no built-in MFA.
+	secondFactor signinsvc.SecondFactor
+	// nextToSSO reports the password sign-in next to an SSO provider.
+	nextToSSO func(ctx context.Context) (bool, error)
 	// onAuditFailure is called when the audit entry of a refused sign-in is
 	// not written. nil means no call.
 	onAuditFailure func()
@@ -480,6 +518,8 @@ func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 	}
 
 	svc, err := signinsvc.New(signinsvc.Config{
+		SecondFactor:   in.secondFactor,
+		NextToSSO:      in.nextToSSO,
 		Principals:     in.principals,
 		Disabler:       records,
 		Generations:    generations,

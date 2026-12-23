@@ -55,6 +55,9 @@ const (
 // the service found.
 const unknownObject = "passkey:unknown"
 
+// causeKey is the key of the change that names the cause of a refusal.
+const causeKey = "cause"
+
 // Object returns the audit object of the passkey id.
 func Object(id string) string {
 	return "passkey:" + id
@@ -1032,7 +1035,8 @@ func (s *Service) checkManagePrincipals(ctx context.Context, a *Actor, refused, 
 
 // checkFreshSignIn refuses a caller whose console session has no sign-in in
 // the window: a zero time, a sign-in older than the window, and a sign-in
-// after now all refuse. The HTTP adapter checks the same session; this check
+// after now all refuse, and so does an actor whose fresh step did not count
+// (Actor.Fresh), for example a sign-in with a recovery code. The HTTP adapter checks the same session; this check
 // does not rely on it. The window is the fresh-authentication window of the session
 // policy, passed through Config.FreshWindow; no second window exists. With no
 // window wired, or a window of 0, no sign-in is fresh: this fails closed. The
@@ -1043,7 +1047,7 @@ func (s *Service) checkFreshSignIn(ctx context.Context, a *Actor, refused, objec
 		window = s.freshWindow(ctx)
 	}
 
-	if sessionauth.Fresh(s.now(), a.SignedInAt, window) {
+	if a.Fresh && sessionauth.Fresh(s.now(), a.SignedInAt, window) {
 		return nil
 	}
 
@@ -1158,7 +1162,7 @@ func (s *Service) refuse(ctx context.Context, base audit.Entry, tg target, cause
 	}
 
 	e := s.entry(base, tg.action, tg.object, kind, outcome)
-	e.Changes = []audit.Change{{Key: "cause", Old: nil, New: cause, Layer: "", TakesEffect: ""}}
+	e.Changes = []audit.Change{{Key: causeKey, Old: nil, New: cause, Layer: "", TakesEffect: ""}}
 
 	// A client that goes away cannot stop the entry of its own refusal.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)

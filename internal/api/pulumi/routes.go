@@ -815,9 +815,7 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 
 		if caller != nil {
 			ctx = sessionauth.WithSession(ctx)
-			ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
-				At: caller.Match.Session.AuthTime, Provider: caller.Match.Session.Provider,
-			})
+			ctx = sessionauth.WithSignIn(ctx, sessionauth.SignInOf(caller))
 		}
 
 		// The services write the audit entries of work that a request does not

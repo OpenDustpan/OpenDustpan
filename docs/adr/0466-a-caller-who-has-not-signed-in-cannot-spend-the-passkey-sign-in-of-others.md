@@ -69,6 +69,7 @@ One signature check is cheap. The benchmarks `BenchmarkVerifyAssertion` and `Ben
 - The numbers are constants in the code. The settings API shows them. A later decision can make them settings.
 - A stolen credential ID of a break-glass account lets a caller fill the break-glass lane. The finish then waits as in the common lane. The ID alone gives no sign-in.
 - A few addresses can fill the 4,000 places of the common queue. Then a person with no break-glass account gets 503 and tries again. Only a limit in front of the server prevents this.
+- The start of a passkey as a second factor has a budget of its own, with the numbers of decision 7. It refuses a start over the budget, because such a start writes a database row. Only a person whose password passed can spend it.
 - Each process reads all persons of the installation one time in a minute, 1,000 in each query.
 
 ## Tests that prove it

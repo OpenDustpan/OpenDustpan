@@ -157,6 +157,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		profilePurger:        noProfilePurger(),
 		lockWatch:            nil,
 		tokenWarnings:        nil,
+		storedSettings:       storedSettingsStart{settings: nil, lockoutAllowed: false},
 		sessionKeys:          nil,
 		passkeys:             nil,
 		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil, namespaces: nil},

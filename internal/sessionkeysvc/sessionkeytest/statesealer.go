@@ -42,6 +42,7 @@ func samplePending(now time.Time) session.PendingClaims {
 	return session.PendingClaims{
 		CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute), AuthTime: now, PrincipalID: "prn-alice",
 		Provider: "local", Restriction: session.RestrictionEnrollOnly, Generation: 3, RefreshKey: fill(0x55),
+		Counts: []session.FailureCount{{Name: "digest-of-alice", Source: "192.0.2.0/24"}},
 	}
 }
 

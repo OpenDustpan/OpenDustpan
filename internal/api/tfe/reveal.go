@@ -62,8 +62,9 @@ type revealDocument struct {
 // value path of a finalized state version. The path must be in the masked
 // set of that version, else the call answers 404, so a caller cannot probe
 // paths. The call needs unit:read and unit:read-secrets, and a console
-// session with a recent sign-in: an access token gets 403 and an old sign-in
-// gets 401, and each refusal writes a failure entry. It answers
+// session with a recent sign-in: an access token gets 403, an old sign-in gets
+// 401, and a sign-in with no fresh second factor gets 403 while built-in MFA is
+// on. Each refusal writes a failure entry. It answers
 // Cache-Control: no-store, and writes one audit entry of the kind reveal
 // before it answers. If the append fails, the call answers 500 and no value.
 // A request body over the limit answers 413. A log line may hold the path,

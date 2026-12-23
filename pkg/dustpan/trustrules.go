@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/trustrules"
 	"opendustpan.org/opendustpan/internal/metrics"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/trustkeys"
 	"opendustpan.org/opendustpan/internal/trustrulesvc"
 	"opendustpan.org/opendustpan/pkg/egress"
@@ -138,12 +139,28 @@ func newTrustRuleService(
 		InstallationURLs: []string{cfg.publicURL}, OwnIssuer: own,
 		CheckURL: func(raw string) error { return rules.CheckURL(raw, egress.HTTPSOnly) },
 		Now:      cfg.now,
-	}, trustrulesvc.WithFreshPolicy(freshPolicyOf(cfg)))
+	}, trustrulesvc.WithFreshPolicy(freshPolicyOf(cfg)), trustRuleSignInCheck(cfg))
 	if err != nil {
 		return nil, fmt.Errorf("trust rule service: %w", err)
 	}
 
 	return ruleSvc, nil
+}
+
+// trustRuleSignInCheck gives the trust rule service the session check of the
+// server, which holds the rule of built-in MFA. It reads the check at each
+// write, because the server can set it after it builds the service. A server
+// with no console sign-in has no session, so the step is refused.
+func trustRuleSignInCheck(cfg *settings) trustrulesvc.Option {
+	return trustrulesvc.WithSignInCheck(
+		func(ctx context.Context, in sessionauth.SignIn, window time.Duration) error {
+			if cfg.sessionCookies == nil {
+				return trustrulesvc.ErrFreshRequired
+			}
+
+			return cfg.sessionCookies.CheckSignIn(ctx, in, window)
+		},
+	)
 }
 
 // newTrustRuleHandler builds the trust rule API. The caller builds it only

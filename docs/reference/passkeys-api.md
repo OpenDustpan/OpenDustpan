@@ -3,8 +3,8 @@
 The passkeys of a person are the WebAuthn credentials that the person added to
 the own account. This page describes the four routes that start and end the
 add of a passkey, list the passkeys and remove one. It also describes the two
-public routes that sign a person in with a passkey. The console uses these
-routes. A script can use them too. For the steps, see
+public routes that sign a person in with a passkey, and the two that take the
+second factor after a password. The console uses these routes. A script can use them too. For the steps, see
 [Add and remove a passkey](../guides/passkeys.md).
 
 The paths of the API start with `/api/dustpan/v1`.
@@ -278,6 +278,41 @@ verification, a user handle of another person, a counter that did not grow, a
 suspended passkey, a disabled person, and a person that is not a local user and
 not a break-glass account. A counter that did not grow also suspends the
 passkey.
+
+## Give the second factor
+
+A password sign-in that needs a second factor answers 202 with the cookie
+`__Host-dustpan_pending`. Two public routes take that cookie. They are present
+only when the server has a sign-in with a password.
+
+| Method and path | Answer |
+| --- | --- |
+| `POST /sign-in/second-factor/passkey-options` | 200 with the request options |
+| `POST /sign-in/second-factor` | 204 with the session cookie |
+
+`POST /sign-in/second-factor/passkey-options` takes no body. The challenge is
+bound to the pending sign-in: a response to another challenge gives no session.
+Each start with a valid pending sign-in uses one unit of a budget of the source
+address: 30 starts, with one more each 2 seconds. A start over it gets 429. The
+[sign-in with a passkey](#limits-of-the-source-address) has other budgets, so a
+flood of one does not stop the other.
+
+`POST /sign-in/second-factor` takes this body. A field that the method does not
+name gives 401:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `method` | string | `passkey`, `totp` or `recovery-code` |
+| `response` | object | For `passkey`: the credential that the browser made from the request options |
+| `code` | string | For `totp`: the 6 digits. For `recovery-code`: the code |
+
+| Status | Error code | Cause |
+| --- | --- | --- |
+| 401 | `mfa.second-factor-failed` | The one answer for each refusal. The audit log has the cause |
+| 429 | `auth.rate-limited` | The source address used its budget. The header `Retry-After` has whole seconds |
+| 503 | `mfa.unavailable` | A store or the session keys cannot answer. The sign-in gets no session, and no budget changes |
+
+For the steps, see [Ask for a second factor after a password](../guides/mfa.md).
 
 For an unknown passkey, the server checks the signature against a key of its own
 that no person has. So the answer is the same as for a wrong signature, and it does not

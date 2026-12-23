@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/ipallow"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -185,14 +186,21 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 		}
 	}
 
-	// The command gives this declaration too, because an option sets its static
-	// value. The server always uses its own declaration, so that a declaration
-	// of the caller cannot change the default or the security rule of the key.
-	fresh := setting.FreshAuthEnabledDeclaration()
-	out = slices.DeleteFunc(out, func(d setting.Declaration) bool {
-		return d.Key == fresh.Key && d.Level == fresh.Level
-	})
-	out = append(out, fresh)
+	// The command gives these declarations too. The server always uses its own
+	// ones, so that a declaration of the caller cannot change the default or the
+	// security rule of a key.
+	own := append(mfa.SettingDeclarations(), setting.FreshAuthEnabledDeclaration())
+	for i := range own {
+		if cfg.mfaLockoutAllowed && own[i].Key == mfa.SettingRequireForAll {
+			own[i].Check = nil
+		}
+
+		out = slices.DeleteFunc(out, func(d setting.Declaration) bool {
+			return d.Key == own[i].Key && d.Level == own[i].Level
+		})
+	}
+
+	out = append(out, own...)
 
 	out = append(out, ipAllowlistNamespaceDeclarations()...)
 
@@ -253,6 +261,10 @@ func checkSettingDeclarations(cfg *settings) error {
 		}
 	}
 
+	if err := checkStaticRequireForAll(cfg); err != nil {
+		return err
+	}
+
 	if static := cfg.settingsConfig.static; static != nil && len(cfg.auditSinks) > 0 {
 		if _, set := static.Lookup(sinkLagKey); set {
 			return fmt.Errorf("%s is read only: %w", sinkLagKey, ErrInvalidOption)
@@ -261,6 +273,35 @@ func checkSettingDeclarations(cfg *settings) error {
 
 	if _, err := setting.NewRegistry(settingDeclarations(cfg)); err != nil {
 		return fmt.Errorf("settings: %w", err)
+	}
+
+	return nil
+}
+
+// checkStaticRequireForAll refuses a static value of mfa.requireForAll that the
+// declaration refuses. The settings resource does not check a static value, and
+// this one would lock out each person with no factor.
+func checkStaticRequireForAll(cfg *settings) error {
+	static := cfg.settingsConfig.static
+	if static == nil || cfg.mfaLockoutAllowed {
+		return nil
+	}
+
+	v, set := static.Lookup(mfa.SettingRequireForAll)
+	if !set {
+		return nil
+	}
+
+	decls := mfa.SettingDeclarations()
+
+	for i := range decls {
+		if decls[i].Key != mfa.SettingRequireForAll {
+			continue
+		}
+
+		if err := decls[i].CheckValue(v.Value); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidOption, err)
+		}
 	}
 
 	return nil
@@ -286,7 +327,7 @@ func newSettingService(cfg *settings, namespaces setting.Namespaces) *setting.Se
 	// transaction, so a change and a concurrent disable or delete of the last
 	// identity provider cannot both pass.
 	return setting.NewService(cfg.settingsConfig.store, registry, ipAllowlistStatic(cfg), namespaces, cfg.now).
-		WithGuards(signInPathOf(cfg))
+		WithGuards(signInPathOf(cfg), mfaLockoutGuard{allowed: cfg.mfaLockoutAllowed})
 }
 
 // restoreAccessSettingStaticReader returns the reader that says whether the

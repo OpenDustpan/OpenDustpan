@@ -106,7 +106,9 @@ func notBodies() map[string]map[string]string {
 			"devCodeRequest":                  "the request body of the dev sign-in; code is the sign-in code",
 			"offerFirstAdministratorResponse": "the 201 answer of the offer; code is the one-time code, not an error code",
 			"redeemFirstAdministratorRequest": "the request body of the redeem; code is the one-time code, not an error code",
-			"restoreWarningJSON":              "a warning in the report of a restore that succeeded; it is no error answer",
+			"secondFactorRequest": "the request body of the second factor; code is the TOTP code or the " +
+				"recovery code, not an error code",
+			"restoreWarningJSON": "a warning in the report of a restore that succeeded; it is no error answer",
 			"getRestoreResponse": "the 200 row of a restore; errorCode repeats the catalog code that the restore " +
 				"stored when it ended, and a test checks that each such code is in the catalog",
 			"restoreSummaryJSON": "a 200 row of the list of restores; errorCode repeats the stored catalog code " +

@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/firstadminsvc"
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -340,8 +341,9 @@ func newFAFixture(t *testing.T) faFixture {
 			PasswordLimiter:     nil,
 			Passkeys:            nil,
 			PasskeySignIn:       nil,
-			PasskeyBeginLimiter: nil,
-			PasskeyLimiter:      nil,
+			PasskeyBeginLimiter: nil, SecondFactorBeginLimiter: nil,
+			PasskeyLimiter: nil,
+			SecondFactor:   nil, MFA: nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
@@ -1125,6 +1127,56 @@ func TestRedeemIgnoresFreshAuthEnabled(t *testing.T) {
 			t.Fatalf("firstadmin.go names %q: the redeem must not ask the setting", banned)
 		}
 	}
+}
+
+// TestRedeemNeedsAFactorThatCounts: while built-in MFA is on, a recent sign-in
+// that gave no second factor cannot redeem the code, and a policy that cannot be
+// read refuses too. The code stays open, so the same session redeems it after
+// the setting goes off.
+func TestRedeemNeedsAFactorThatCounts(t *testing.T) {
+	t.Parallel()
+
+	f := newFAFixture(t)
+	code := f.offer(t)
+
+	apiserver.SetMFAForTest(f.handler.Handler, stepPolicy{on: true, err: nil})
+
+	// With no access cookie, the session has no record of a factor.
+	bare := f
+	bare.handler.jar = nil
+
+	noFactor := bare.send(t, http.MethodPost, faRedeemPath, faCodeBody(code), asSession("alice"))
+	faWant(t, "a sign-in with no second factor", noFactor, http.StatusForbidden, "mfa.fresh-step-required")
+
+	// A session of a provider that is gone can give no step of any kind.
+	apiserver.SetSecondFactorForTest(f.handler.Handler, new(fakeSecondFactor))
+
+	base := accessFixture{
+		store: f.store, path: f.path, sessions: f.sessions, handler: f.handler, passwords: f.limiter, tokens: nil,
+	}
+	cookie, csrf, _ := base.sessionWith(t, "alice", "gone", faNow(), sessionauth.SignInPassword)
+	gone := f.send(t, http.MethodPost, faRedeemPath, faCodeBody(code), faCaller{
+		headers: map[string]string{
+			"Cookie": cookie.String(), "Sec-Fetch-Site": "same-origin", apiserver.CSRFHeader: csrf,
+		},
+		token: "", session: "", age: 0, noCSRF: false,
+	})
+	faWant(t, "a session of an unknown provider", gone, http.StatusForbidden, "mfa.fresh-step-required")
+
+	apiserver.SetMFAForTest(f.handler.Handler, stepPolicy{on: true, err: errNoAnswer})
+
+	if rec := f.send(t, http.MethodPost, faRedeemPath, faCodeBody(code), asSession("alice")); rec.Code < 500 {
+		t.Fatalf("redeem with no policy answer = %d, want a server error: %s", rec.Code, rec.Body)
+	}
+
+	if got := f.state(t); got.made {
+		t.Fatal("the redeem made a first administrator with no fresh step")
+	}
+
+	apiserver.SetMFAForTest(f.handler.Handler, stepPolicy{on: false, err: nil})
+
+	passed := f.send(t, http.MethodPost, faRedeemPath, faCodeBody(code), asSession("alice"))
+	faWant(t, "built-in MFA off", passed, http.StatusOK, "")
 }
 
 // TestStepsThatStayAreNotGated: the handler of this fixture runs with the

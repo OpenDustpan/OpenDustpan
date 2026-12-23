@@ -160,8 +160,8 @@ The rules:
   provider while `signIn.localPassword.enabled` is `"false"`. The answer is
   409 with the code `local-user.no-sign-in-path`, the server changes
   nothing, and it writes an audit entry with the outcome `denied`. Else no
-  person could sign in. Set `signIn.localPassword.enabled` to `"true"` or
-  to `null` first, or add another identity provider. When the server
+  person could sign in. Set `signIn.localPassword.enabled` to `null` first,
+  or add another identity provider. When the server
   cannot read the providers or the setting, the change answers 503 with
   `local-user.unavailable` and changes nothing.
 - A change from a console session needs a sign-in inside the token
@@ -426,19 +426,20 @@ record in the fields `freshKind` and `freshAt`.
 | A passkey with user verification | Yes, for each sign-in method. |
 | A password and a second factor | Yes, for each sign-in method. |
 | A new authentication at an OpenID, SAML or CAS provider | Yes. |
-| A password alone, local or LDAP | Only for a person with no passkey, when the installation has no identity provider and `mfa.requireForAll` is off. |
+| A password alone, local or LDAP | Only for a person with no factor, when the installation has no identity provider and `mfa.requireForAll` is off. |
 | A plain OAuth 2.0 provider or the trusted header of a proxy | No. Do the step with a passkey. |
 | A dev sign-in, or a session renewed after a password change | No. |
 
 An agent never does a fresh step.
 
-Some steps do not read this record yet. They read only the time of the
-last sign-in of the session: the reveal of a state value through the
-Pulumi Cloud-compatible API or the TFE-compatible API, the reveal of a
-profile value, a change of an issuer, and a change of a trust rule bundle.
-For these steps, each new sign-in in the table gives a fresh step, also a
-password alone, a plain OAuth 2.0 sign-in with `fresh=1` and a sign-in
-through the trusted header.
+Some steps read this record only while built-in MFA is on (`mfa.enabled`):
+the reveal of a state value through the Pulumi Cloud-compatible API or the
+TFE-compatible API, the reveal of a profile value, and a change of an issuer,
+a trust rule or a trust rule bundle.
+While built-in MFA is off, these steps read only the time of the last sign-in
+of the session. Each new sign-in then gives a fresh step, also a password
+alone, a plain OAuth 2.0 sign-in with `fresh=1` and a sign-in through the
+trusted header.
 
 A person who has no step that counts gets 403 with `mfa.fresh-step-required`
 and the message `this change needs a fresh step with a factor, and this

@@ -8,6 +8,7 @@ mfa.passkey-limit limit:quantity
 mfa.passkey-not-found
 mfa.passkey-suspended
 mfa.rate-limited
+mfa.second-factor-failed
 mfa.session-required
 mfa.sign-in-busy
 mfa.sign-in-failed

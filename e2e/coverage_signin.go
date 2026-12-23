@@ -24,11 +24,13 @@ import (
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
 	"opendustpan.org/opendustpan/pkg/localuser/blocklist"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -200,6 +202,7 @@ func coverageLocalUsers(
 		Keys:          st,
 		Settings:      nil,
 		SSO:           nil,
+		MFA:           nil,
 		Reach: access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
 			Settings: settings,
@@ -337,9 +340,20 @@ func coverageSignInService(
 	tb.Helper()
 
 	service, err := signinsvc.New(signinsvc.Config{
-		Principals: principals, Disabler: st, Generations: st, Sessions: sessions, Audit: st,
-		TempAdmins: st, Groups: nil,
-		Removals: nil, States: st, Locks: st, NameKeys: st, Logger: slog.New(slog.DiscardHandler),
+		Principals:     principals,
+		Disabler:       st,
+		Generations:    st,
+		Sessions:       sessions,
+		Audit:          st,
+		TempAdmins:     st,
+		Groups:         nil,
+		Removals:       nil,
+		States:         st,
+		SecondFactor:   nil,
+		NextToSSO:      nil,
+		Locks:          st,
+		NameKeys:       st,
+		Logger:         slog.New(slog.DiscardHandler),
 		OnAuditFailure: nil,
 	})
 	if err != nil {
@@ -372,11 +386,38 @@ func coverageSignIn(
 		PasskeySignIn:   passkeys,
 		// The coverage test calls no route, and the route table holds the routes of the passkey sign-in only with a
 		// budget for the starts and a budget for the failures.
-		PasskeyBeginLimiter: coveragePasswordLimiter{},
-		PasskeyLimiter:      coveragePasswordLimiter{},
-		DevCode:             code,
-		DevAdmin:            identity.Principal{}, //nolint:exhaustruct_v5 // The coverage test calls no route.
+		PasskeyBeginLimiter: coveragePasswordLimiter{}, SecondFactorBeginLimiter: coveragePasswordLimiter{},
+		PasskeyLimiter: coveragePasswordLimiter{},
+		SecondFactor:   coverageSecondFactor{},
+		MFA:            nil,
+		DevCode:        code,
+		DevAdmin:       identity.Principal{}, //nolint:exhaustruct_v5 // The coverage test calls no route.
 	}
+}
+
+// coverageSecondFactor mounts the routes of the second factor. The coverage
+// test calls no route.
+type coverageSecondFactor struct{}
+
+func (coverageSecondFactor) PasskeyOptions(
+	context.Context,
+	audit.Entry,
+	string,
+	func(context.Context) error,
+) ([]byte, error) {
+	return nil, mfa.ErrUnavailable
+}
+
+func (coverageSecondFactor) Finish(
+	context.Context, audit.Entry, string, *mfasvc.FactorAnswer,
+) (mfasvc.SecondFactorSignIn, error) {
+	var none mfasvc.SecondFactorSignIn
+
+	return none, mfa.ErrUnavailable
+}
+
+func (coverageSecondFactor) HasFactor(context.Context, string) (bool, error) {
+	return false, mfa.ErrUnavailable
 }
 
 // coverageSessionPolicyStore holds the default session policy: the route

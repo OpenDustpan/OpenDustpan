@@ -340,6 +340,14 @@ func PasswordRule() LockRule {
 	}
 }
 
+// FactorRule is the rule of the count of the wrong second factors of one
+// person across every pending sign-in.
+func FactorRule() LockRule {
+	return LockRule{
+		Limit: DefaultFactorLimit, LockFor: DefaultFactorLockFor, MaxLockFor: DefaultFactorLockFor, ResetAfter: 0,
+	}
+}
+
 // BreakGlassRule is the rule of the count of the failed assertions for one
 // break-glass account: 10 failures make the alert, and the count then waits an
 // hour before it counts again, so that one account gets at most one alert in
@@ -543,6 +551,12 @@ func LockAlert(ev *LockEvents, scope, name string, lock NameLock, at time.Time) 
 	if scope == ScopeBreakGlass {
 		n.Summary = strconv.Itoa(BreakGlassAlertLimit) + " failed passkey sign-ins for the break-glass account " +
 			ev.Locked.Object + ". The account is not locked."
+	}
+
+	if scope == ScopeFactor {
+		n.Summary = "The second factors of " + ev.Locked.Object + " are locked until " + until + " after " +
+			strconv.Itoa(DefaultFactorLimit) + " wrong attempts. Each attempt had the correct password. " +
+			"Change the password."
 	}
 
 	return n

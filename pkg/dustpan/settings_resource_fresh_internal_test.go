@@ -1,27 +1,29 @@
 package dustpan
 
 import (
+	"slices"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
-// TestSettingDeclarationsHoldFreshAuthEnabledOnce proves that the settings
-// resource declares freshAuthEnabled one time, for a caller that gives the
-// declaration, as the command does, and for a caller that gives none.
-func TestSettingDeclarationsHoldFreshAuthEnabledOnce(t *testing.T) {
+// TestSettingDeclarationsHoldTheRulesOfTheServer proves that the settings
+// resource declares freshAuthEnabled and each setting of built-in MFA one time
+// with its security rule, for a caller that gives the declarations, as the
+// command does, for a caller that gives none, and for a caller that gives them
+// with no security rule.
+func TestSettingDeclarationsHoldTheRulesOfTheServer(t *testing.T) {
 	t.Parallel()
 
-	// A declaration of the caller with no security rule must not replace the one
-	// of the server.
-	weak := setting.FreshAuthEnabledDeclaration()
-	weak.ReducesSecurity = nil
+	own := append(mfa.SettingDeclarations(), setting.FreshAuthEnabledDeclaration())
 
-	for name, given := range map[string][]setting.Declaration{
-		"given":     {setting.FreshAuthEnabledDeclaration()},
-		"not given": nil,
-		"weaker":    {weak},
-	} {
+	weak := slices.Clone(own)
+	for i := range weak {
+		weak[i].ReducesSecurity = nil
+	}
+
+	for name, given := range map[string][]setting.Declaration{"given": own, "not given": nil, "weaker": weak} {
 		cfg := defaultSettings()
 		cfg.settingsConfig.declarations = given
 
@@ -31,20 +33,23 @@ func TestSettingDeclarationsHoldFreshAuthEnabledOnce(t *testing.T) {
 			t.Fatalf("%s: registry: %v", name, err)
 		}
 
-		count := 0
-
-		for i := range decls {
-			if decls[i].Key == setting.SettingFreshAuthEnabled {
-				count++
-
-				if decls[i].ReducesSecurity == nil {
-					t.Errorf("%s: freshAuthEnabled has no security rule", name)
-				}
+		for i := range own {
+			if n := withSecurityRule(decls, own[i].Key); n != 1 {
+				t.Errorf("%s: declarations of %s with a security rule = %d, want 1", name, own[i].Key, n)
 			}
 		}
+	}
+}
 
-		if count != 1 {
-			t.Errorf("%s: declarations of freshAuthEnabled = %d, want 1", name, count)
+// withSecurityRule counts the declarations of key that have a security rule.
+func withSecurityRule(decls []setting.Declaration, key string) int {
+	n := 0
+
+	for i := range decls {
+		if decls[i].Key == key && decls[i].ReducesSecurity != nil {
+			n++
 		}
 	}
+
+	return n
 }

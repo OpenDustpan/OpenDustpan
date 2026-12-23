@@ -44,7 +44,7 @@ const maxOwnContractDirs = 4
 
 // maxOwnBodyRows is the row count of ownBodies, summed over all directories.
 // A new row fails TestExemptionListsOnlyShrink until this pin changes.
-const maxOwnBodyRows = 11
+const maxOwnBodyRows = 12
 
 // ownContractDirs returns the adapters that keep their own wire contract. The
 // gate does not check them. Each value is the reason. The list only shrinks.
@@ -74,6 +74,7 @@ func ownBodies() map[string]map[string]string {
 			"restoreSummaryJSON":              "a 200 row; errorCode repeats the stored catalog code of a restore",
 			"offerFirstAdministratorResponse": "a 201 row; code is the one-time code of the offer, no error code",
 			"redeemFirstAdministratorRequest": "the request body of the redeem; code is the one-time code, no error code",
+			"secondFactorRequest":             "the request body of the second factor; code is a TOTP or recovery code, no error code",
 			"restoreWarningJSON":              "a warning in the report of a restore that succeeded; it is no error answer",
 		},
 		"settings": {

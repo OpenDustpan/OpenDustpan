@@ -9,6 +9,8 @@
 - [x] 1.7 Put the kind of the sign-in in the limiter key. Test: `TestSignInRouteKeysNeverClash`.
 - [x] 1.8 Give each known break-glass passkey its own queue. Removal test: `TestKnownBreakGlassPassesAFloodOnASlowDatabase` in `pkg/dustpan`. Other tests: `TestKnownPasskeyHasOnePlace`, `TestRunGlassHints` and `TestNewBreakGlassPasskeyIsKnownAtOnce` in `internal/mfasvc`.
 - [x] 1.9 Bound the waiting ends and their body. Removal tests: `TestWaitingEndsAreBounded` in `internal/mfasvc` and `TestPasskeySignInBodyLimit` in `internal/api/server`.
+- [x] 1.10 Give the start of a passkey as a second factor a budget of its own, which only a valid pending sign-in can spend. Removal tests: `TestPasskeyStartSpendsAfterTheCheck` in `internal/mfasvc` and `TestSecondFactorStartsOverTheBudget` in `internal/api/server`.
+- [x] 1.11 Answer 503 when the session keys of a pending cookie cannot be read. Removal tests: `TestPendingCookieOutage` in `internal/mfasvc` and `TestSecondFactorOutageIsNoFlood` in `internal/api/server`.
 
 ## 2. Settings and log
 

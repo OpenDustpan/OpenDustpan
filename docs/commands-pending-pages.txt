@@ -37,6 +37,7 @@ docs/guides/local-server.md
 docs/guides/local-users.md
 docs/guides/long-held-locks.md
 docs/guides/manual-locks.md
+docs/guides/mfa.md
 docs/guides/migrate-out.md
 docs/guides/moving-units.md
 docs/guides/notification-destinations.md

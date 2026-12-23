@@ -14,4 +14,13 @@ const (
 	// SignInStartPrefix starts the path of the start of a sign-in, before the
 	// provider.
 	SignInStartPrefix = "/api/server/sign-in/"
+	// signInPrefix starts the paths of the sign-in routes of the API.
+	signInPrefix = "/api/dustpan/v1/sign-in/"
+	// PasskeySignInPath is the route that starts a sign-in with a passkey.
+	PasskeySignInPath = signInPrefix + "passkey/begin"
+	// directorySignInPrefix starts the path of the password route of a
+	// directory, before the ID of its provider.
+	directorySignInPrefix = signInPrefix + "providers/"
+	// LocalSignInPath is the route of the password sign-in of a local user.
+	LocalSignInPath = signInPrefix + "password"
 )

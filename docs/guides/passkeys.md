@@ -8,8 +8,9 @@ the API.
 To try the commands on your machine, see [Start a local server for these guides](local-server.md).
 
 A local user or a break-glass account can also sign in with a passkey. See
-[Sign in with a passkey](#sign-in-with-a-passkey). The server does not ask for
-a passkey as a second factor yet. The page
+[Sign in with a passkey](#sign-in-with-a-passkey). With built-in MFA on, the
+server asks for a passkey after a password. See
+[Ask for a second factor after a password](mfa.md). The page
 [Passkeys API](../reference/passkeys-api.md) lists the routes.
 
 ## What you need

@@ -17,6 +17,13 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
+// AllowMFALockout lets the settings take the values that can lock out a person
+// with no factor, which a server refuses: mfa.requireForAll, and mfa.enabled
+// with a password sign-in that is set to "true". The tests of the gate use it.
+func AllowMFALockout() Option {
+	return func(o *settings) { o.mfaLockoutAllowed = true }
+}
+
 // RouteSource is the list of the route patterns of one mounted adapter.
 type RouteSource struct {
 	Name     string

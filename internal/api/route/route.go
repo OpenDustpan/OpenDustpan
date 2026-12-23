@@ -102,9 +102,7 @@ func WithCaller(ctx context.Context, caller *sessionauth.Caller) context.Context
 
 	ctx = sessionauth.WithSession(ctx)
 
-	return sessionauth.WithSignIn(ctx, sessionauth.SignIn{
-		At: caller.Match.Session.AuthTime, Provider: caller.Match.Session.Provider,
-	})
+	return sessionauth.WithSignIn(ctx, sessionauth.SignInOf(caller))
 }
 
 // errNoAction is the refusal of an authorization with no action to check.

@@ -471,6 +471,7 @@ func localSignedIn(principalID string) localusersvc.SignedIn {
 			AuthTimeKnown: true,
 		},
 		PrincipalID: principalID, UserID: "usr-carol", SessionGeneration: 1, ChangeRequired: false,
+		SecondFactorRequired: false,
 	}
 }
 

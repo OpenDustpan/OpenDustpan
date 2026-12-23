@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -40,9 +41,9 @@ func (e reauthenticateError) Error() string {
 			"in again with a passkey through POST %s before this change", e.window, signInWebauthnBeginPath)
 	}
 
-	if e.url == localSignInPath {
+	if strings.HasSuffix(e.url, "/password") {
 		return fmt.Sprintf("the sign-in of this console session is older than %s, so sign in again with the "+
-			"password through POST %s before this change", e.window, localSignInPath)
+			"password through POST %s before this change", e.window, e.url)
 	}
 
 	return fmt.Sprintf("the sign-in of this console session is older than %s, so sign in again at the identity "+
@@ -103,9 +104,7 @@ type freshGuardKey struct{}
 // fresh step guard of a service sees them.
 func (h *Handler) withFreshness(ctx context.Context) context.Context {
 	if caller, ok := ctx.Value(sessionKey{}).(sessionCaller); ok {
-		ctx = sessionauth.WithSignIn(sessionauth.WithSession(ctx), sessionauth.SignIn{
-			At: caller.Match.Session.AuthTime, Provider: caller.Match.Session.Provider,
-		})
+		ctx = sessionauth.WithSignIn(sessionauth.WithSession(ctx), sessionauth.SignInOf(&caller))
 	}
 
 	ctx = context.WithValue(ctx, freshnessKey{}, h.checkFreshAuth)
@@ -313,17 +312,16 @@ func (h *Handler) checkSignInFreshness(r *http.Request) error {
 		window: window.duration(),
 	}
 
-	verdict, facts, err := h.stepVerdict(r, &caller, h.signIn.sessions.Now(), window.duration())
+	verdict, facts, err := h.stepVerdict(
+		r.Context(), sessionauth.SignInOf(&caller), h.signIn.sessions.Now(), window.duration(),
+		func() (bool, error) { return h.hasFactor(r, &caller) },
+	)
 	if err != nil {
 		// Fail closed: a lookup that cannot answer gives no step.
 		return fmt.Errorf("check the fresh step: %w", err)
 	}
 
-	// Outside OIDC, SAML and CAS, a person with a passkey does the step with
-	// the passkey: a new password or a new plain OAuth 2.0 sign-in gives none.
-	if facts.HasFactor && facts.Method != sessionauth.StepMethodSSO {
-		stale.url = signInWebauthnBeginPath
-	}
+	stale.url = sessionauth.NewSignInPath(facts, caller.Match.Session.Provider)
 
 	verdict = window.limit(verdict)
 

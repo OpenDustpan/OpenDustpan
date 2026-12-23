@@ -127,7 +127,7 @@ var errProviderNoSignInPath = &codedError{
 	status: http.StatusConflict, code: errcode.LocalUserNoSignInPath, args: nil,
 	message: "the change removes the last identity provider while " + localuser.SettingEnabled +
 		" is \"false\", so nobody could sign in to the console: add another identity provider first, or set " +
-		localuser.SettingEnabled + " to \"true\" or to null",
+		localuser.SettingEnabled + " to null",
 }
 
 // checkProviderRemovalLockout refuses a change that disables or deletes the

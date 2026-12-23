@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -144,6 +145,15 @@ type SignIn struct {
 	// PasskeyLimiter is the per-address budget of the failed responses of a
 	// passkey sign-in. Nil mounts no passkey sign-in route.
 	PasskeyLimiter PasskeyBudget
+	// SecondFactorBeginLimiter is the per-address budget of the starts of a
+	// passkey as a second factor. Nil mounts no second factor route.
+	SecondFactorBeginLimiter PasskeyBudget
+	// SecondFactor turns a pending sign-in into a session. Nil mounts no
+	// second-factor route: the server has no built-in MFA.
+	SecondFactor SecondFactorService
+	// MFA reads the policy of built-in MFA for the fresh step. Nil means the
+	// default policy.
+	MFA mfa.PolicySource
 	// DevCode is the one-time code of opendustpan dev. With it, the handler
 	// mounts the route that signs a browser in as the dev administrator.
 	// Nil mounts no such route.
@@ -183,9 +193,14 @@ type signInState struct {
 	passkeySignIn   PasskeySignInService
 	passkeyBegins   PasskeyBudget
 	passkeyFailures PasskeyBudget
+	// secondFactorBegins is the budget of the starts of a passkey as a second
+	// factor.
+	secondFactorBegins PasskeyBudget
 	// usedChallenges holds the challenges that an end of a passkey sign-in
 	// named.
 	usedChallenges *signinchallenge.Used
+	secondFactor   SecondFactorService
+	mfa            mfa.PolicySource
 	stored         StoredProviders
 	admin          *session.ProviderAdmin
 	providers      map[string]SignInProvider
@@ -282,8 +297,10 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		passwords:     cfg.PasswordLimiter,
 		passkeys:      cfg.Passkeys,
 		passkeySignIn: cfg.PasskeySignIn, passkeyBegins: cfg.PasskeyBeginLimiter,
-		passkeyFailures:   cfg.PasskeyLimiter,
-		usedChallenges:    signinchallenge.NewUsed(),
+		passkeyFailures: cfg.PasskeyLimiter,
+		usedChallenges:  signinchallenge.NewUsed(),
+		secondFactor:    cfg.SecondFactor, secondFactorBegins: cfg.SecondFactorBeginLimiter,
+		mfa:               cfg.MFA,
 		stored:            cfg.Stored,
 		admin:             cfg.Admin,
 		providers:         providers,
@@ -806,11 +823,12 @@ type signInKind string
 
 // The kinds of the sign-in routes that refuse a request of another site.
 const (
-	signInKindPasskey  signInKind = "passkey"
-	signInKindPassword signInKind = "password"
-	signInKindDevCode  signInKind = "dev-code"
-	signInKindProvider signInKind = "provider"
-	signInKindOther    signInKind = "other"
+	signInKindPasskey      signInKind = "passkey"
+	signInKindPassword     signInKind = "password"
+	signInKindDevCode      signInKind = "dev-code"
+	signInKindProvider     signInKind = "provider"
+	signInKindOther        signInKind = "other"
+	signInKindSecondFactor signInKind = "second-factor"
 )
 
 // signInRoute names a sign-in route in the audit log and in the limiter of the
@@ -833,9 +851,10 @@ func (s signInRoute) limiterCode() string {
 //
 //nolint:gochecknoglobals // Fixed values; Go has no constant structs.
 var (
-	passkeySignInRoute  = signInRoute{kind: signInKindPasskey, actor: signInWebauthnAuditActor, provider: ""}
-	passwordSignInRoute = signInRoute{kind: signInKindPassword, actor: passwordSignInAuditActor, provider: ""}
-	devCodeSignInRoute  = signInRoute{kind: signInKindDevCode, actor: devCodeAuditActor, provider: ""}
+	passkeySignInRoute      = signInRoute{kind: signInKindPasskey, actor: signInWebauthnAuditActor, provider: ""}
+	passwordSignInRoute     = signInRoute{kind: signInKindPassword, actor: passwordSignInAuditActor, provider: ""}
+	secondFactorSignInRoute = signInRoute{kind: signInKindSecondFactor, actor: secondFactorActor, provider: ""}
+	devCodeSignInRoute      = signInRoute{kind: signInKindDevCode, actor: devCodeAuditActor, provider: ""}
 	// otherSignInRoute stands for each provider that the server does not have,
 	// so that a caller opens no new key with the path.
 	otherSignInRoute = signInRoute{kind: signInKindOther, actor: otherProviderActor, provider: ""}

@@ -59,6 +59,7 @@ type settingBody struct {
 	LockedBy        string       `json:"lockedBy"`
 	Shadowed        bool         `json:"shadowed"`
 	DatabaseValue   settingValue `json:"databaseValue"`
+	Ignored         string       `json:"ignoredReason"`
 	Apply           string       `json:"apply"`
 	Secret          bool         `json:"secret"`
 	Set             bool         `json:"set"`
@@ -213,7 +214,7 @@ func settingOf(item *setting.Item) settingBody {
 	body := settingBody{
 		Key: item.Key, Scope: string(item.Level), Kind: string(item.Kind), Value: nil, Default: nil,
 		Source: string(item.Source), Locked: item.Locked, LockedBy: item.LockedBy, Shadowed: item.Shadowed,
-		DatabaseValue: nil, Apply: string(item.Apply), Secret: item.Secret, Set: item.Set,
+		DatabaseValue: nil, Ignored: item.Ignored, Apply: string(item.Apply), Secret: item.Secret, Set: item.Set,
 		DatabaseLayer: item.Database, ReducesSecurity: item.ReducesSecurity, Description: item.Doc,
 	}
 

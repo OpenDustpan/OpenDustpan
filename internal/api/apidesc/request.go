@@ -259,6 +259,10 @@ const SessionCookie = "__Host-dustpan_session"
 // authenticates nothing.
 const AccessCookie = "__Host-dustpan_access"
 
+// PendingCookie is the name of the sealed cookie of a password that waits for
+// its second factor. It gives no access.
+const PendingCookie = "__Host-dustpan_pending"
+
 // CSRFHeader is the name of the header that carries the CSRF value of a
 // console session on a request that can change state.
 const CSRFHeader = "X-Dustpan-Csrf"
@@ -292,6 +296,7 @@ var requestHeaders = map[string]string{
 var requestCookies = map[string]string{
 	SessionCookie: "the security scheme sessionCookie",
 	AccessCookie:  "the security scheme accessCookie",
+	PendingCookie: "the security scheme pendingCookie",
 	// A client only sends back what the start of the sign-in set, as a browser
 	// does with each cookie.
 	signinchallenge.Cookie: "not described: set by the start of a passkey sign-in and sent back by the browser",

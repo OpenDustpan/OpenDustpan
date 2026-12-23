@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
 	"opendustpan.org/opendustpan/pkg/localuser/blocklist"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -47,19 +48,20 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 
 	settingsSvc := newSettingService(cfg, cfg.namespaceStore)
 
+	// With no settings, nobody can turn built-in MFA on. A nil service never
+	// goes into the interface.
+	var mfaPolicy mfa.PolicySource
+	if settingsSvc != nil {
+		mfaPolicy = mfasvc.NewSettingsPolicy(settingsSvc)
+	}
+
 	if setErr := wireBreakGlassLimit(cfg, deps, settingsSvc, serverAudit); setErr != nil {
 		return none, setErr
 	}
 
-	localUsers, err := newLocalUserService(cfg, principals, settingsSvc, deps.signIn)
+	localUsers, err := newLocalUserService(cfg, principals, settingsSvc, mfaPolicy, deps.signIn)
 	if err != nil {
 		return none, err
-	}
-
-	if deps.signIn != nil {
-		if wireErr := wireSignIn(cfg, deps, principals, settingsSvc, serverAudit); wireErr != nil {
-			return none, wireErr
-		}
 	}
 
 	// A rotation hands the caller the account. Without the access service, or
@@ -87,6 +89,20 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 	)
 	if err != nil {
 		return none, err
+	}
+
+	if deps.signIn != nil {
+		gate, gateErr := newSecondFactorGate(cfg, deps, mfaPolicy, serverAudit, passkeys.service)
+		if gateErr != nil {
+			return none, gateErr
+		}
+
+		wireErr := wireSignIn(cfg, deps, signInWiring{
+			principals: principals, settings: settingsSvc, audit: serverAudit, gate: gate, localUsers: localUsers,
+		})
+		if wireErr != nil {
+			return none, wireErr
+		}
 	}
 
 	return serverExtras{
@@ -119,13 +135,21 @@ func wireBreakGlassLimit(
 	return nil
 }
 
+// signInWiring holds the services that wireSignIn joins.
+type signInWiring struct {
+	principals *principal.Service
+	settings   *setting.Service
+	audit      audit.ServerStore
+	gate       secondFactorWiring
+	localUsers localUserWiring
+}
+
 // wireSignIn builds the removal alert service and the sign-in service over
 // the store of cfg.
-func wireSignIn(
-	cfg *settings, deps installationDeps, principals *principal.Service, settingsSvc *setting.Service,
-	serverAudit audit.ServerStore,
-) error {
-	wiring, err := removalAlertServiceOf(cfg, settingsSvc, serverAudit)
+func wireSignIn(cfg *settings, deps installationDeps, in signInWiring) error {
+	gate := in.gate
+
+	wiring, err := removalAlertServiceOf(cfg, in.settings, in.audit)
 	if err != nil {
 		return err
 	}
@@ -135,16 +159,29 @@ func wireSignIn(
 		return err
 	}
 
+	var nextToSSO func(ctx context.Context) (bool, error)
+	if in.localUsers.service != nil {
+		nextToSSO = in.localUsers.service.NextToSSO
+	}
+
+	// A nil gate never goes into the interface: the handler would mount the
+	// second-factor route on a gate that is not there.
+	if gate.gate != nil {
+		deps.signIn.SecondFactor = gate.gate
+	}
+
+	deps.signIn.MFA = gate.policy
+
 	deps.signIn.Service, err = newSignInService(signInServiceInputs{
-		principals: principals, store: cfg.namespaceStore, sessions: deps.signIn.Sessions, audit: serverAudit,
+		principals: in.principals, store: cfg.namespaceStore, sessions: deps.signIn.Sessions, audit: in.audit,
 		logger: cfg.logger, onAuditFailure: deps.observed.IncAuditAppendFailure, removals: wiring.service,
-		reach: reach, cover: coverCheckOf(deps.services.access),
+		reach: reach, cover: coverCheckOf(deps.services.access), secondFactor: gate.password, nextToSSO: nextToSSO,
 	})
 	if err != nil {
 		return err
 	}
 
-	deps.signIn.PasswordProviders, err = passwordProviders(cfg, settingsSvc)
+	deps.signIn.PasswordProviders, err = passwordProviders(cfg, in.settings)
 
 	return err
 }
@@ -414,7 +451,8 @@ type localUserWiring struct {
 // service is nil when the server keeps no settings: the service then applies
 // the default of each password setting.
 func newLocalUserService(
-	cfg *settings, principals *principal.Service, settingsSvc *setting.Service, signIn *serverapi.SignIn,
+	cfg *settings, principals *principal.Service, settingsSvc *setting.Service, mfaPolicy mfa.PolicySource,
+	signIn *serverapi.SignIn,
 ) (localUserWiring, error) {
 	none := localUserWiring{service: nil}
 
@@ -478,7 +516,7 @@ func newLocalUserService(
 		Locks:         locks,
 		Keys:          keys,
 		Settings:      settingsPort,
-		SSO:           identityProviders(cfg, signIn), Reach: reach, Subjects: subjects,
+		SSO:           identityProviders(cfg, signIn), MFA: mfaPolicy, Reach: reach, Subjects: subjects,
 		Kind: cfg.installationKind,
 		Now:  cfg.now,
 		Log:  cfg.logger,
