@@ -29,21 +29,46 @@ type LogMask struct {
 	// forms holds each token and its escaped forms, the longest first, so that
 	// a token that starts with another token is masked whole.
 	forms []string
+	// replacer replaces forms in one pass, so that it never reads the text that it
+	// wrote. Nil means no token.
+	replacer *strings.Replacer
 }
 
+// minMaskedToken is the length of the shortest token that the launcher accepts,
+// in bytes. The mask of a shorter one would replace parts of common words, and
+// the log would show where they are. The tokens of the server have 40 bytes or
+// more, and the git tokens of GitHub too, the only Git host that gives one.
+const minMaskedToken = 16
+
+// ErrShortToken reports a token that is too short for the mask of the log.
+var ErrShortToken = fmt.Errorf("the token has fewer than %d characters, so the log cannot mask it", minMaskedToken)
+
 // NewLogMask returns a mask with no token.
-func NewLogMask() *LogMask { return &LogMask{mu: sync.Mutex{}, forms: nil} }
+func NewLogMask() *LogMask { return &LogMask{mu: sync.Mutex{}, forms: nil, replacer: nil} }
 
 // Writer returns a writer that masks the tokens in each write to next. It sees
-// the bytes of the log, so it covers each kind of value, the keys and the names
-// of groups. A token must be in one write: a handler of log/slog writes a
-// record in one write.
+// the bytes of the log, so it covers the message, the keys, the names of groups
+// and each value that the handler writes as text, with the escapes of JSON and of
+// Go quoting. It does not find a token in another form: a JSON handler writes a
+// []byte in base64, and a text handler writes a []byte in a struct as numbers.
+// Do not log such a value. A token must be in one write: a handler of log/slog
+// writes a record in one write.
 func (m *LogMask) Writer(next io.Writer) io.Writer { return &maskWriter{next: next, mask: m} }
 
-// add adds token. A nil receiver masks nothing, so add does nothing.
-func (m *LogMask) add(token string) {
-	if m == nil || token == "" {
-		return
+// add adds token. It adds no empty token. It returns ErrShortToken for a token of
+// fewer than minMaskedToken bytes, and the caller must not use that token. A nil
+// receiver masks nothing.
+func (m *LogMask) add(token string) error {
+	if token == "" {
+		return nil
+	}
+
+	if len(token) < minMaskedToken {
+		return ErrShortToken
+	}
+
+	if m == nil {
+		return nil
 	}
 
 	m.mu.Lock()
@@ -56,15 +81,32 @@ func (m *LogMask) add(token string) {
 	}
 
 	slices.SortFunc(m.forms, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+
+	pairs := make([]string, 0, 2*len(m.forms))
+	for _, form := range m.forms {
+		pairs = append(pairs, form, launcher.MaskText)
+	}
+
+	// At one position, a Replacer takes the first pair that matches.
+	m.replacer = strings.NewReplacer(pairs...)
+
+	return nil
 }
 
-// addCredentials adds the job token and the git token of a step.
-func (m *LogMask) addCredentials(creds *protocol.CredentialsResponse) {
-	m.add(creds.Token)
+// addCredentials adds the job token and the git token of a step. An error wraps
+// ErrShortToken and names the token.
+func (m *LogMask) addCredentials(creds *protocol.CredentialsResponse) error {
+	if err := m.add(creds.Token); err != nil {
+		return fmt.Errorf("the job token is not valid: %w", err)
+	}
 
 	if creds.Git != nil {
-		m.add(creds.Git.Token)
+		if err := m.add(creds.Git.Token); err != nil {
+			return fmt.Errorf("the git token is not valid: %w", err)
+		}
 	}
+
+	return nil
 }
 
 // text returns s with launcher.MaskText in place of each token.
@@ -72,11 +114,11 @@ func (m *LogMask) text(s string) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	for _, form := range m.forms {
-		s = strings.ReplaceAll(s, form, launcher.MaskText)
+	if m.replacer == nil {
+		return s
 	}
 
-	return s
+	return m.replacer.Replace(s)
 }
 
 // escapes is the number of times that a value can be escaped on its way to the

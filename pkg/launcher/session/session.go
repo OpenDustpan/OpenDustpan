@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"strconv"
 	"strings"
@@ -67,10 +68,19 @@ type Response struct {
 }
 
 // Transport sends one request to the server and returns its answer. It
-// returns an error only when it got no answer. The launcher binary gives an
+// returns an error only when it got no answer. The error should be a SafeError:
+// the client leaves out the text of any other one. The launcher binary gives an
 // HTTPS transport.
 type Transport interface {
 	Do(ctx context.Context, req *Request) (*Response, error)
+}
+
+// SafeError is an error of a Transport with a text that a log can hold.
+type SafeError interface {
+	error
+	// SafeText returns a text that holds no byte of the answer and no part of the
+	// URL.
+	SafeText() string
 }
 
 // Error is the refusal of a call by the server. It holds no text of the answer:
@@ -179,7 +189,8 @@ func (c *Client) Signed(
 }
 
 // Send sends req with the release header and no proof. It returns an error
-// that wraps ErrUnavailable when the transport got no answer.
+// that wraps ErrUnavailable when the transport got no answer. The text of that
+// error holds the call and the safe text of the failure only.
 func (c *Client) Send(ctx context.Context, req *Request) (*Response, error) {
 	header := maps.Clone(req.Header)
 	if header == nil {
@@ -190,7 +201,7 @@ func (c *Client) Send(ctx context.Context, req *Request) (*Response, error) {
 
 	resp, err := c.Transport.Do(ctx, &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header})
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s %s: %w", ErrUnavailable, req.Method, req.Path, err)
+		return nil, fmt.Errorf("%w: %s %s: %w", ErrUnavailable, req.Method, req.Path, failedCall(err))
 	}
 
 	return resp, nil
@@ -267,7 +278,7 @@ func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 	resp, err := c.Signed(ctx, priv, hex.EncodeToString(tok[:]),
 		&Request{Method: methodPost, Path: protocol.PathSession, Body: body, Header: jsonHeader()}, nil)
 	if err != nil {
-		return nil, withoutToken(err, handoff)
+		return nil, err
 	}
 
 	if err = check(resp, statusOK); err != nil {
@@ -357,27 +368,44 @@ func knownCode(code string) string {
 	}
 }
 
-// tokenlessError is an error whose text had a token. It keeps the cause for
-// errors.Is and errors.As.
-type tokenlessError struct {
+// unsafeFailure is the text of a failed call whose transport gives no safe text.
+const unsafeFailure = "the call failed, and the text of the error is left out, because it can hold bytes of the answer"
+
+// callFailure is the failure of a call that got no answer.
+type callFailure struct {
 	cause error
 	text  string
 }
 
-func (e *tokenlessError) Error() string { return e.text }
-
-func (e *tokenlessError) Unwrap() error { return e.cause }
-
-// withoutToken returns err with no token in its text. A transport quotes the
-// bytes of an answer that it cannot read, and these can quote the request.
-func withoutToken(err error, token string) error {
-	text := err.Error()
-	if token == "" || !strings.Contains(text, token) {
-		return err
+// failedCall returns err with the text of its method SafeText, and with a fixed
+// text for an error that has no such method: an HTTP client quotes the bytes of
+// an answer that it cannot read, and they can hold a token that no mask knows.
+func failedCall(err error) error {
+	text := unsafeFailure
+	if safe, ok := errors.AsType[SafeError](err); ok {
+		text = safe.SafeText()
 	}
 
-	return &tokenlessError{cause: err, text: strings.ReplaceAll(text, token, "[masked]")}
+	return &callFailure{cause: err, text: text}
 }
+
+func (e *callFailure) Error() string { return e.text }
+
+// Format implements fmt.Formatter, so that no verb writes the cause.
+func (e *callFailure) Format(f fmt.State, verb rune) {
+	text := e.text
+	if verb == 'q' {
+		text = strconv.Quote(text)
+	}
+
+	if _, err := io.WriteString(f, text); err != nil {
+		// The package fmt keeps the error of the writer.
+		return
+	}
+}
+
+// Unwrap returns the cause, for errors.Is and errors.As. Its text is not safe.
+func (e *callFailure) Unwrap() error { return e.cause }
 
 // Post sends a signed POST of the session with a JSON body (nil sends
 // none) and returns the answer of any status.

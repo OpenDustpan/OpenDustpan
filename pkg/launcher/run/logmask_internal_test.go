@@ -16,18 +16,59 @@ import (
 )
 
 // errQuoted is an error that quotes a token.
-var errQuoted = errors.New(`the server answered {"handoffToken":"fake-token-0123"}`)
+var errQuoted = errors.New(`the server answered {"handoffToken":"fake-token-01234567"}`)
 
 // lazyToken is a value whose text comes from LogValue.
 type lazyToken struct{}
 
-func (lazyToken) LogValue() slog.Value { return slog.StringValue("fake-token-0123") }
+func (lazyToken) LogValue() slog.Value { return slog.StringValue("fake-token-01234567") }
+
+// addToken adds token to mask.
+func addToken(t *testing.T, mask *LogMask, token string) {
+	t.Helper()
+
+	if err := mask.add(token); err != nil {
+		t.Fatalf("add the token: %v", err)
+	}
+}
+
+// TestLogMaskReplacesInOnePass checks tokens that are a part of the text of the
+// mask or of a mask next to other text: a second pass would mask them again.
+func TestLogMaskReplacesInOnePass(t *testing.T) {
+	t.Parallel()
+
+	mask := NewLogMask()
+	addToken(t, mask, "0123456789abcdef")
+	addToken(t, mask, launcher.MaskText+"-and-more")
+	addToken(t, mask, "x"+launcher.MaskText+"yyyyyyy")
+
+	got := mask.text("0123456789abcdef-and-more x0123456789abcdefyyyyyyy")
+	if want := "[masked]-and-more x[masked]yyyyyyy"; got != want {
+		t.Errorf("text = %q, want %q", got, want)
+	}
+}
+
+// TestLogMaskRefusesAShortToken checks the limit of the length of a token.
+func TestLogMaskRefusesAShortToken(t *testing.T) {
+	t.Parallel()
+
+	mask := NewLogMask()
+	if err := mask.add("0123456789abcde"); !errors.Is(err, ErrShortToken) {
+		t.Errorf("add of 15 characters = %v, want ErrShortToken", err)
+	}
+
+	if got := mask.text("0123456789abcde"); got != "0123456789abcde" {
+		t.Errorf("text = %q, want no mask of a refused token", got)
+	}
+
+	addToken(t, mask, "0123456789abcdef")
+}
 
 // TestMaskHandlerMasksEachPlace gives a token to each place of a record.
 func TestMaskHandlerMasksEachPlace(t *testing.T) {
 	t.Parallel()
 
-	token := strings.Join([]string{"fake", "token", "0123"}, "-")
+	token := strings.Join([]string{"fake", "token", "01234567"}, "-")
 
 	for name, write := range map[string]func(log *slog.Logger){
 		"message": func(log *slog.Logger) {
@@ -58,8 +99,8 @@ func TestMaskHandlerMasksEachPlace(t *testing.T) {
 
 			mask := NewLogMask()
 			// An empty token must not change the text.
-			mask.add("")
-			mask.add(token)
+			addToken(t, mask, "")
+			addToken(t, mask, token)
 
 			log := slog.New(&maskHandler{next: slog.NewJSONHandler(&out, nil), mask: mask})
 			write(log.With(slog.Int("count", 3)))
@@ -89,7 +130,7 @@ func (e *brokenError) Error() string { return e.text }
 func TestMaskHandlerLeavesOutOtherValues(t *testing.T) {
 	t.Parallel()
 
-	token := "fake-token-0123"
+	token := "fake-token-01234567"
 
 	for name, tc := range map[string]struct {
 		value any
@@ -136,9 +177,9 @@ func TestLogMaskFindsEscapedForms(t *testing.T) {
 			t.Parallel()
 
 			mask := NewLogMask()
-			mask.add(token)
+			addToken(t, mask, token)
 			// A token that starts with the other one must be masked whole.
-			mask.add(token + "-tail")
+			addToken(t, mask, token+"-tail")
 
 			var handled, written bytes.Buffer
 
@@ -184,10 +225,10 @@ func (a *auditValues) RecordSweepFailure(_ context.Context, claim, step, reason 
 func TestMaskAuditChecksEachValue(t *testing.T) {
 	t.Parallel()
 
-	const token = "fake-token-0123"
+	const token = "fake-token-01234567"
 
 	mask := NewLogMask()
-	mask.add(token)
+	addToken(t, mask, token)
 
 	cut := strings.Repeat("a", maxAuditText)
 

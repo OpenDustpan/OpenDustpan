@@ -5678,6 +5678,7 @@ func pkg/tempadmin.ValidateReason(reason string) error
 func pkg/tempadmin.WithSignInScope(ctx context.Context) context.Context
 func pkg/tempadmin/tempadmintest.Run(t *testing.T, newStore pkg/tempadmin/tempadmintest.Factory)
 func pkg/tlspolicy.New(allowAll bool, destinations []string) (pkg/tlspolicy.Policy, error)
+func pkg/tlspolicy.RefusalText(err error) (string, bool)
 func pkg/tlspolicy.WrapHandshake(err error, dest string, setting string) error
 func pkg/trigger.CheckClaim(c pkg/trigger.Claim, t pkg/trigger.Trigger, next time.Time, now time.Time) (time.Time, error)
 func pkg/trigger.CheckCycle(existing []pkg/trigger.Trigger, t pkg/trigger.Trigger) error
@@ -6863,6 +6864,7 @@ type pkg/launcher/session.Client struct{Server string; Transport pkg/launcher/se
 type pkg/launcher/session.Error struct{Status int; Code string; RetryAfter time.Duration}
 type pkg/launcher/session.Request struct{Method string; Path string; Body []byte; Header map[string]string}
 type pkg/launcher/session.Response struct{Status int; Body []byte; RetryAfter time.Duration}
+type pkg/launcher/session.SafeError interface{SafeText() string; error}
 type pkg/launcher/session.Session struct{ID string; ExpiresAt time.Time; Lease time.Duration; AssignmentVersion int; Assignment pkg/runner/protocol.Assignment}
 type pkg/launcher/session.Transport interface{Do(ctx context.Context, req *pkg/launcher/session.Request) (*pkg/launcher/session.Response, error)}
 type pkg/launcher/stepchild.IO struct{Stdin io.Reader; Stdout io.Writer; Environ []string; Sys pkg/launcher/stepchild.System}
@@ -8570,6 +8572,7 @@ var pkg/launcher/proxy.ErrResolveFailed error
 var pkg/launcher/proxy.ErrServe error
 var pkg/launcher/run.ErrHandoffSandbox error
 var pkg/launcher/run.ErrHelperSocket error
+var pkg/launcher/run.ErrShortToken error
 var pkg/launcher/run.ErrStepChild error
 var pkg/launcher/run.ErrStepCredential error
 var pkg/launcher/run.ErrStepDirRemove error

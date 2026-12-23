@@ -906,13 +906,16 @@ func TestOpenerReleasesAClaim(t *testing.T) {
 	}
 }
 
-// quoteOnExchange is a transport that quotes the request of the session
-// exchange in its error, as a transport that cannot read an answer does.
-type quoteOnExchange struct{ next session.Transport }
+// quoteTransport is a transport that quotes a secret in the error of the call to
+// path, as a transport that cannot read an answer does.
+type quoteTransport struct {
+	next         session.Transport
+	path, secret string
+}
 
-func (q quoteOnExchange) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
-	if req.Path == protocol.PathProxySession {
-		return nil, fmt.Errorf("%w: malformed answer %s", errTransportDown, req.Body)
+func (q quoteTransport) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	if req.Path == q.path {
+		return nil, fmt.Errorf("%w: malformed answer %s to %s", errTransportDown, q.secret, req.Body)
 	}
 
 	resp, err := q.next.Do(ctx, req)
@@ -923,17 +926,32 @@ func (q quoteOnExchange) Do(ctx context.Context, req *session.Request) (*session
 	return resp, nil
 }
 
-// TestOpenErrorHoldsNoProxyToken checks that an error of the transport that
-// quotes the request does not carry the proxy handoff token.
+// TestOpenErrorHoldsNoProxyToken checks an error of the transport that quotes the
+// request or an answer with a token that the client never read.
 func TestOpenErrorHoldsNoProxyToken(t *testing.T) {
 	t.Parallel()
 
-	token := "dph_" + rand.Text()
-	steps := []openerStep{openerHandoffStep(http.StatusOK, openerTokenBody(token))}
-	c := openerClientWith(t, quoteOnExchange{next: &openerScripted{t: t, steps: steps, i: 0}})
+	for name, path := range map[string]string{
+		"handoff": strings.Replace(protocol.PathClaimProxyHandoff, "{operation}", "op-1", 1),
+		"session": protocol.PathProxySession,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	_, err := c.Open(t.Context(), "op-1")
-	if err == nil || strings.Contains(err.Error(), token) || !errors.Is(err, session.ErrUnavailable) {
-		t.Fatalf("Open = %v, want ErrUnavailable and no token", err)
+			token, unknown := "dph_"+rand.Text(), "dph_"+rand.Text()
+			steps := []openerStep{openerHandoffStep(http.StatusOK, openerTokenBody(token))}
+			c := openerClientWith(t, quoteTransport{
+				next: &openerScripted{t: t, steps: steps, i: 0}, path: path, secret: unknown,
+			})
+
+			_, err := c.Open(t.Context(), "op-1")
+			if err == nil || !errors.Is(err, session.ErrUnavailable) || !errors.Is(err, errTransportDown) {
+				t.Fatalf("Open = %v, want ErrUnavailable with its cause", err)
+			}
+
+			if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), unknown) {
+				t.Fatalf("Open = %v, want no token", err)
+			}
+		})
 	}
 }

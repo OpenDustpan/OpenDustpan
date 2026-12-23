@@ -28,6 +28,17 @@ const (
 
 var errReset = errors.New("connection reset")
 
+// leftOutText is the text of a call whose transport gives no safe text.
+const leftOutText = "the call failed, and the text of the error is left out, " +
+	"because it can hold bytes of the answer"
+
+// safeReset is an error of a transport with a safe text.
+type safeReset struct{ error }
+
+func (safeReset) SafeText() string { return "the call timed out" }
+
+func (e safeReset) Unwrap() error { return e.error }
+
 // answerFunc answers one request.
 type answerFunc func(req *session.Request) (*session.Response, error)
 
@@ -419,7 +430,19 @@ func TestOpenErrorHoldsNoTextOfTheRequest(t *testing.T) {
 			func(*session.Request) (*session.Response, error) {
 				return nil, fmt.Errorf("%w: malformed answer %q", errReset, handoff)
 			}, errReset,
-			`the server is not available: POST /runner/v1/session: connection reset: malformed answer "[masked]"`,
+			"the server is not available: POST /runner/v1/session: " + leftOutText,
+		},
+		"transport error with a part of the token": {
+			func(*session.Request) (*session.Response, error) {
+				return nil, fmt.Errorf("%w: missing colon: %q", errReset, handoff[:len(handoff)-4])
+			}, errReset,
+			"the server is not available: POST /runner/v1/session: " + leftOutText,
+		},
+		"transport error with a safe text": {
+			func(*session.Request) (*session.Response, error) {
+				return nil, fmt.Errorf("%s: %w", handoff, safeReset{errReset})
+			}, errReset,
+			"the server is not available: POST /runner/v1/session: the call timed out",
 		},
 	}
 
@@ -433,6 +456,39 @@ func TestOpenErrorHoldsNoTextOfTheRequest(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestNoVerbWritesTheCause formats the failure of a call with each verb.
+func TestNoVerbWritesTheCause(t *testing.T) {
+	t.Parallel()
+
+	quoted := func(*session.Request) (*session.Response, error) {
+		return nil, fmt.Errorf("%w: malformed answer %q", errReset, handoff)
+	}
+
+	_, err := session.Open(t.Context(), client(newFake(t, quoted)), handoff)
+	for ; err != nil; err = unwrapLast(err) {
+		if errors.Is(err, errReset) && !strings.Contains(err.Error(), leftOutText) {
+			return
+		}
+
+		if got := fmt.Sprintf("%v %+v %#v %q %d %x", err, err, err, err, err, err); strings.Contains(got, handoff) {
+			t.Fatalf("a verb writes the cause: %s", got)
+		}
+	}
+
+	t.Fatal("the cause is not available")
+}
+
+// unwrapLast returns the last error that err wraps.
+func unwrapLast(err error) error {
+	if many, ok := err.(interface{ Unwrap() []error }); ok {
+		all := many.Unwrap()
+
+		return all[len(all)-1]
+	}
+
+	return errors.Unwrap(err)
 }
 
 // TestHostileStepNamesNeverReachAPath checks that a step name that would

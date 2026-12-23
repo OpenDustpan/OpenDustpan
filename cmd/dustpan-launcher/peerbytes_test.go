@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/callerror/callerrortest"
 	"opendustpan.org/opendustpan/internal/defaultlog"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
@@ -123,7 +124,12 @@ func rawServer(t *testing.T, answer func(path string, body []byte) string) rawAd
 	return rawAddress{url: "https://" + ln.Addr().String(), ca: file}
 }
 
-// serveRaw answers each request of conn until the launcher closes it.
+// hangUp ends an answer after which the server closes the connection. The server
+// does not send it.
+const hangUp = "\x00hang up"
+
+// serveRaw answers each request of conn until the launcher closes it or an answer
+// ends with hangUp.
 func serveRaw(conn net.Conn, answer func(path string, body []byte) string) {
 	defer func() {
 		if err := conn.Close(); err != nil {
@@ -145,7 +151,9 @@ func serveRaw(conn net.Conn, answer func(path string, body []byte) string) {
 			return
 		}
 
-		if _, err = io.WriteString(conn, answer(req.URL.Path, body)); err != nil {
+		text, closes := strings.CutSuffix(answer(req.URL.Path, body), hangUp)
+
+		if _, err = io.WriteString(conn, text); err != nil || closes {
 			return
 		}
 	}
@@ -250,6 +258,59 @@ func TestTheBinaryWritesNoBytesOfThePeer(t *testing.T) {
 	}
 }
 
+// TestTheBinaryQuotesNoBrokenAnswer starts the built launcher against servers whose
+// answer to the credentials call is no valid HTTP message and holds a token.
+// The launcher cannot read that token, so no mask knows it.
+func TestTheBinaryQuotesNoBrokenAnswer(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("the mode run needs Linux")
+	}
+
+	if !onMemory("/dev/shm") {
+		t.Skip("needs /dev/shm on tmpfs")
+	}
+
+	bin := buildLauncher(t)
+
+	for _, c := range callerrortest.Cases() {
+		secret := rand.Text()
+		if c.Answer(secret) == "" {
+			// The peer is hostile in its certificate only, and the session call needs
+			// a correct one.
+			continue
+		}
+
+		t.Run(c.Name, func(t *testing.T) {
+			t.Parallel()
+
+			stderr := runBinary(t, bin, "dph_"+rand.Text(), func(path string, _ []byte) string {
+				switch path {
+				case protocol.PathSession:
+					return sessionAnswer(t, "job-1")
+				case protocol.PathSessionCredentials:
+					return c.Answer(secret) + hangUp
+				case protocol.PathSessionRenew:
+					return jsonAnswer(t, &protocol.RenewResponse{
+						ExpiresAt: farExpiry(), Canceled: false, SessionOpen: false,
+					})
+				default:
+					return "HTTP/1.1 204 No Content\r\n\r\n"
+				}
+			})
+
+			if callerrortest.Holds(stderr, secret) {
+				t.Errorf("standard error holds a part of the token: %s", stderr)
+			}
+
+			if want := "POST " + protocol.PathSessionCredentials + ": the "; !strings.Contains(stderr, want) {
+				t.Errorf("standard error does not name the call and the class of the failure: %s", stderr)
+			}
+		})
+	}
+}
+
 // errNoServer is the answer of noServer.
 var errNoServer = errors.New("no server")
 
@@ -267,6 +328,16 @@ func maskedLogger(t *testing.T, out io.Writer, token string) *slog.Logger {
 
 	mask := run.NewLogMask()
 	log := newLogger(out, mask)
+
+	teachMask(t, mask, log, token)
+
+	return log
+}
+
+// teachMask gives token to mask with a run that has no server. The run logs to log.
+func teachMask(t *testing.T, mask *run.LogMask, log *slog.Logger, token string) {
+	t.Helper()
+
 	workDir, memDir := t.TempDir(), t.TempDir()
 
 	store, err := newStepState(workDir)
@@ -291,8 +362,78 @@ func maskedLogger(t *testing.T, out io.Writer, token string) *slog.Logger {
 	cfg.Handoff = token
 
 	run.Run(t.Context(), cfg)
+}
 
-	return log
+// TestEachModeWritesThroughTheMask starts the modes of the command line with the
+// token in a value that the mode writes to the log.
+func TestEachModeWritesThroughTheMask(t *testing.T) {
+	t.Parallel()
+
+	token := "dph_" + rand.Text()
+
+	for name, argv := range map[string][]string{
+		"forward":  {launcher.Binary, forwardModeName, "--listen", token, "--socket", "/p"},
+		"proxy":    {launcher.Binary, proxyModeName, "--" + token},
+		"any mode": {launcher.Binary, "run", "--" + token},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var stderr bytes.Buffer
+
+			mask := run.NewLogMask()
+			teachMask(t, mask, slog.New(slog.DiscardHandler), token)
+
+			code := launchMasked(argv, &stderr, mask)
+			if code != launcher.ExitUsage {
+				t.Errorf("exit code = %d, want %d", code, launcher.ExitUsage)
+			}
+
+			got := stderr.String()
+			if strings.Contains(got, token) || !strings.Contains(got, launcher.MaskText) {
+				t.Errorf("standard error holds the token or no mask: %s", got)
+			}
+		})
+	}
+}
+
+// TestTheRunTeachesTheMaskOfTheLogger runs a phase with the configuration of the
+// binary. The logger then masks the token in a record of another package.
+func TestTheRunTeachesTheMaskOfTheLogger(t *testing.T) {
+	t.Parallel()
+
+	var stderr bytes.Buffer
+
+	token := "dph_" + rand.Text()
+	mask := run.NewLogMask()
+	log := newLogger(&stderr, mask)
+
+	args := argsOf(t.TempDir())
+	args.SecretsDir = t.TempDir()
+
+	store, err := newStepState(args.WorkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := phaseConfig(args, log, mask)
+	cfg.Client = &session.Client{
+		Server: "https://dustpan.example.com", Transport: noServer{}, Release: "0.0.1", Now: nil, StepUser: nil,
+	}
+	cfg.Handoff, cfg.StepState, cfg.Retry = token, store, time.Millisecond
+
+	run.Run(t.Context(), cfg)
+
+	if err = store.Close(); err != nil {
+		t.Errorf("close the store: %v", err)
+	}
+
+	stderr.Reset()
+	log.Info("a record of another package", slog.String("value", token))
+
+	if got := stderr.String(); strings.Contains(got, token) || !strings.Contains(got, launcher.MaskText) {
+		t.Errorf("the log holds the token or no mask: %s", got)
+	}
 }
 
 // TestTheLogOfTheAuditIsMasked checks the mask below the logger alone: it calls
@@ -313,8 +454,18 @@ func TestTheLogOfTheAuditIsMasked(t *testing.T) {
 			return audit.RecordSweepKill(t.Context(), token, token, run.SweepKill{PID: 1, Comm: token})
 		},
 		"failure": func() error { return audit.RecordSweepFailure(t.Context(), token, token, token) },
-		"any value": func() error {
-			log.WithGroup(token).Info("x", slog.Any(token, &struct{ B []byte }{[]byte(token)}), slog.Any("b", []byte(token)))
+		"name of a group": func() error {
+			log.WithGroup(token).Info("x", slog.Int("n", 1))
+
+			return nil
+		},
+		"key": func() error {
+			log.Info("x", slog.Int(token, 1))
+
+			return nil
+		},
+		"bytes": func() error {
+			log.Info("x", slog.Any("b", []byte(token)))
 
 			return nil
 		},

@@ -188,12 +188,6 @@ func (c *OpenerClient) openSession(ctx context.Context, token string) (*proxySes
 		Method: methodPost, Path: protocol.PathProxySession, Body: raw, Header: jsonContentType(),
 	}, nil)
 	if err != nil {
-		// A transport quotes the bytes of an answer that it cannot read, and
-		// these can quote the request, which holds the token.
-		if strings.Contains(err.Error(), token) {
-			err = session.ErrUnavailable
-		}
-
 		return nil, fmt.Errorf("open the proxy session: %w", err)
 	}
 

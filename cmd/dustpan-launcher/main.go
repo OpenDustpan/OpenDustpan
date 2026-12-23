@@ -75,13 +75,20 @@ func newLogger(stderr io.Writer, mask *run.LogMask) *slog.Logger {
 // messages go to stderr; they never hold a secret.
 func launch(argv []string, stderr io.Writer) launcher.ExitCode {
 	mask := run.NewLogMask()
-	log := newLogger(stderr, mask)
 
 	if err := harden(); err != nil {
-		log.Error("protect the launcher process", slog.Any("error", err))
+		newLogger(stderr, mask).Error("protect the launcher process", slog.Any("error", err))
 
 		return launcher.ExitSandbox
 	}
+
+	return launchMasked(argv, stderr, mask)
+}
+
+// launchMasked is launch after the protection of the process. It makes the one
+// logger of the run from mask, so each mode writes through the same mask.
+func launchMasked(argv []string, stderr io.Writer, mask *run.LogMask) launcher.ExitCode {
+	log := newLogger(stderr, mask)
 
 	// The proxy mode and the forward mode have their own command lines, so
 	// they are chosen by name before any parse of the modes of the steps.
@@ -206,13 +213,7 @@ func runMode(args *launcher.Args, log *slog.Logger, mask *run.LogMask) launcher.
 		return code
 	}
 
-	runPhase := func(ctx context.Context, cfg *run.Config) launcher.ExitCode {
-		cfg.LogMask = mask
-
-		return run.Run(ctx, cfg)
-	}
-
-	return runModeWith(args, log, runPhase, probeIsolation)
+	return runModeWith(args, log, mask, run.Run, probeIsolation)
 }
 
 // phaseFunc runs the claimed phase.
@@ -224,7 +225,9 @@ type probeFunc func(*launcher.Args, *slog.Logger) launcher.ExitCode
 // runModeWith runs one claimed phase through runPhase. A test gives its own
 // runPhase to observe the call, and its own probe, so that the test does not
 // depend on the environment of the process.
-func runModeWith(args *launcher.Args, log *slog.Logger, runPhase phaseFunc, probe probeFunc) launcher.ExitCode {
+func runModeWith(
+	args *launcher.Args, log *slog.Logger, mask *run.LogMask, runPhase phaseFunc, probe probeFunc,
+) launcher.ExitCode {
 	// The isolation probe of a proxied claim runs before the launcher
 	// prepares anything else, so a sandbox with a route around the job proxy
 	// ends before any step starts, and the claim keeps nothing of the run.
@@ -292,13 +295,22 @@ func runModeWith(args *launcher.Args, log *slog.Logger, runPhase phaseFunc, prob
 		Server: args.Server, Transport: transport, Release: release(), Now: nil, StepUser: stepUserOf(args),
 	}
 
-	return runPhase(context.Background(), &run.Config{
-		Client: client, Handoff: handoff, WorkDir: args.WorkDir, Path: os.Getenv("PATH"), Logger: log, Stop: stop,
-		LogMask: nil,
-		Grace:   nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil,
-		StepState: state, Audit: logAudit{log: log},
+	cfg := phaseConfig(args, log, mask)
+	cfg.Client, cfg.Handoff, cfg.Stop, cfg.StepState = client, handoff, stop, state
+
+	return runPhase(context.Background(), cfg)
+}
+
+// phaseConfig returns the configuration of a phase with the values of the command
+// line. Its LogMask is the mask below log, so the tokens that the run gets are
+// masked in the records of each other package too.
+func phaseConfig(args *launcher.Args, log *slog.Logger, mask *run.LogMask) *run.Config {
+	return &run.Config{
+		Client: nil, Handoff: "", WorkDir: args.WorkDir, Path: os.Getenv("PATH"), Logger: log, LogMask: mask,
+		Stop: nil, Grace: nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil,
+		StepState: nil, Audit: logAudit{log: log},
 		StepUser: args.StepUser, SecretsDir: args.SecretsDir, Capabilities: run.ReadCapabilities,
-	})
+	}
 }
 
 // prepareStepState opens the step state store below workDir. It returns the

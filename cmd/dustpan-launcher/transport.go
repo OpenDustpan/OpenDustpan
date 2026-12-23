@@ -14,21 +14,15 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/callerror"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
-// Errors of the transport.
-var (
-	// errRedirect reports an answer that redirects: the proof of a request
-	// is for one path of one server.
-	errRedirect = errors.New("the server answered a redirect")
-	// errTransport reports a request or an answer that the transport
-	// refuses.
-	errTransport = errors.New("the launcher refused the call")
-)
+// errTransport reports a server URL that the launcher cannot use.
+var errTransport = errors.New("the launcher cannot call the server")
 
 // Limits of a call.
 const (
@@ -37,10 +31,13 @@ const (
 	maxAnswer = protocol.MaxBody
 )
 
-// httpTransport sends the requests of the session over HTTPS.
+// httpTransport sends the requests of the session over HTTPS. It is the only HTTP
+// client of the launcher.
 type httpTransport struct {
 	base   *url.URL
-	client *http.Client
+	client *callerror.Client
+	// tr is the transport of client.
+	tr *http.Transport
 }
 
 // newTransport returns the transport to the server at base, an https URL.
@@ -61,10 +58,9 @@ func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) 
 	tr.TLSClientConfig = &tls.Config{MinVersion: policy.MinVersionFor(serverAddress(u))}
 	tr.DialTLSContext = policyDialTLS(tr, policy)
 
-	return &httpTransport{base: u, client: &http.Client{
-		Transport: tr, Timeout: callTimeout, Jar: nil,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return errRedirect },
-	}}, nil
+	// The client follows no redirect: the proof of a request is for one path of
+	// one server.
+	return &httpTransport{base: u, client: callerror.NewClient(tr, callTimeout), tr: tr}, nil
 }
 
 // dialTimeout limits the TCP connect and the TLS handshake of one dial.
@@ -103,20 +99,33 @@ func serverAddress(u *url.URL) string {
 	return net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 }
 
-// Do implements session.Transport.
+// Do implements session.Transport. The text of each error is safe for a log.
 func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	resp, err := t.send(ctx, req)
+	if err != nil {
+		// Defense in depth: the client gives safe errors, and the session client
+		// leaves out an unsafe text. This layer does not rely on them, so that no
+		// path through send gives another error.
+		return nil, callerror.Safe(err)
+	}
+
+	return resp, nil
+}
+
+// send is Do with the errors of each step.
+func (t *httpTransport) send(ctx context.Context, req *session.Request) (*session.Response, error) {
 	// Defense in depth: the session client builds each path from the
 	// protocol constants; this check stays so that a path never names
 	// another host.
 	if !strings.HasPrefix(req.Path, "/") || strings.HasPrefix(req.Path, "//") {
-		return nil, fmt.Errorf("%w: the path %q is not a path of the server", errTransport, req.Path)
+		return nil, fmt.Errorf("%w: the path %q is not a path of the server", callerror.ErrNotSent, req.Path)
 	}
 
 	origin := url.URL{Scheme: t.base.Scheme, Host: t.base.Host}
 
 	full, err := url.Parse(origin.String() + req.Path)
 	if err != nil || full.Host != t.base.Host {
-		return nil, fmt.Errorf("%w: the path %q is not a path of the server", errTransport, req.Path)
+		return nil, fmt.Errorf("%w: the path %q is not a path of the server", callerror.ErrNotSent, req.Path)
 	}
 
 	hr, err := http.NewRequestWithContext(ctx, req.Method, full.String(), bytes.NewReader(req.Body))
@@ -142,7 +151,7 @@ func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.
 	}
 
 	if len(body) > maxAnswer {
-		return nil, fmt.Errorf("%w: the answer has more than %d bytes", errTransport, maxAnswer)
+		return nil, fmt.Errorf("%w of %d bytes", callerror.ErrTooLarge, maxAnswer)
 	}
 
 	return &session.Response{Status: resp.StatusCode, Body: body, RetryAfter: retryAfter(resp.Header)}, nil

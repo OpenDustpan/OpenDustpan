@@ -99,6 +99,9 @@ once, closes the pipe, and never writes the token to its output or to a log.
    example `transport.go:2668` when the server sends more bytes than its
    answer names. The launcher does not log these bytes, because they can hold
    a token.
+   For a call that gets no valid answer, the log holds the call and the class of
+   the failure, for example `the answer is cut off`. When the class is
+   not known, the log says that the text of the error is left out.
 4. It renews the claim at a third of the lease, at
    `POST /runner/v1/session/renew`.
 5. For each step, in order, it:
@@ -181,6 +184,12 @@ The launcher replaces each secret value that it holds with `[masked]` in the
 log of each step, also when the value arrives in two reads or two chunks. A
 value shorter than 4 bytes is not masked. In this release, the launcher masks
 the handoff token.
+
+The launcher also replaces each token that it holds in its own log: the handoff
+token, and the job token and the Git token of each step. It refuses a token of
+fewer than 16 characters, because it cannot mask it. For a short handoff token
+the exit code is 65. For a short job token or Git token the step fails before it
+starts. The tokens of the server and of GitHub are longer.
 
 ### Timeouts, cancels and signals
 

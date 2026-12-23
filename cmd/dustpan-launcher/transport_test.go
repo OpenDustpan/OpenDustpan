@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/callerror"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -22,7 +23,7 @@ func TestTransport(t *testing.T) {
 		t.Fatalf("newTransport: %v", err)
 	}
 
-	tr.client.Transport = srv.Client().Transport
+	tr.client = callerror.NewClient(srv.Client().Transport, callTimeout)
 
 	resp, err := tr.Do(t.Context(), &session.Request{
 		Method: http.MethodPost, Path: "/runner/v1/session/renew", Body: nil,
@@ -60,7 +61,7 @@ func TestRetryAfterCap(t *testing.T) {
 		t.Fatalf("newTransport: %v", err)
 	}
 
-	tr.client.Transport = srv.Client().Transport
+	tr.client = callerror.NewClient(srv.Client().Transport, callTimeout)
 
 	cases := []struct {
 		path string

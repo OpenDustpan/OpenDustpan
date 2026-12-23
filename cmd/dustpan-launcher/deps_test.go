@@ -48,6 +48,7 @@ func TestLinkedDependencies(t *testing.T) {
 
 	contract := goList(t, module+"pkg/launcher")
 
+	// The safe errors of an HTTP call link the standard library and the TLS policy.
 	// The redirect of the default logger links only the standard library. The
 	// log guard escapes control characters in each log line of the
 	// launcher. It links only the standard library and internal/ident,
@@ -57,6 +58,7 @@ func TestLinkedDependencies(t *testing.T) {
 	// a user of its own. Each links the standard library and the port
 	// packages only.
 	allowed := []string{
+		module + "internal/callerror",
 		module + "internal/defaultlog",
 		module + "internal/logguard",
 		module + "internal/runnerroute",

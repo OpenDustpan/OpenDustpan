@@ -5,6 +5,9 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,6 +18,12 @@ import (
 
 // errMalformed is the error of a transport that cannot read an answer.
 var errMalformed = errors.New("malformed answer")
+
+// brokenSafeError is an error of a transport that breaks the rule of
+// session.SafeError: its safe text holds tokens.
+type brokenSafeError struct{ error }
+
+func (e brokenSafeError) SafeText() string { return e.Error() }
 
 // quoteTransport passes each call to next, but answers the calls to path with
 // the result of quote.
@@ -93,7 +102,7 @@ func TestTheLogMasksEachToken(t *testing.T) {
 	cfg.Client.Transport = quoteTransport{
 		next: f, path: protocol.PathSessionFinish,
 		quote: func(string) (*session.Response, error) {
-			return nil, fmt.Errorf("%w: %s %s %s", errMalformed, handoff, stubBearer(), gitToken)
+			return nil, brokenSafeError{fmt.Errorf("%w: %s %s %s", errMalformed, handoff, stubBearer(), gitToken)}
 		},
 	}
 
@@ -108,6 +117,60 @@ func TestTheLogMasksEachToken(t *testing.T) {
 
 	if want := "malformed answer: [masked] [masked] [masked]"; !strings.Contains(messages, want) {
 		t.Errorf("the log does not hold %q: %s", want, messages)
+	}
+}
+
+// TestAShortTokenIsRefused checks a token that the log cannot mask. No step
+// starts, and the text names the token and not its value.
+func TestAShortTokenIsRefused(t *testing.T) {
+	t.Parallel()
+
+	const short = "dph_0123456789a"
+
+	started := func(t *testing.T, f *fakeServer, cfg runConfig, exit launcher.ExitCode, want string) {
+		t.Helper()
+
+		marker := filepath.Join(t.TempDir(), "started")
+		f.assignment.Steps[0].Args = []string{"touch", marker}
+
+		wantExit(t, cfg, exit)
+
+		if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the step started: %v", err)
+		}
+
+		if got := cfg.messages.String(); strings.Contains(got, short) || !strings.Contains(got, want) {
+			t.Errorf("the log holds the token or no %q: %s", want, got)
+		}
+	}
+
+	t.Run("handoff token", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFake(toolStep("true"))
+		cfg := config(t, f)
+		cfg.Handoff = short
+
+		started(t, f, cfg, launcher.ExitHandoff, "the token has fewer than 16 characters, so the log cannot mask it")
+	})
+
+	for name, creds := range map[string]protocol.CredentialsResponse{
+		"job token": {Token: short, ExpiresAt: credentialExpiry(), Files: nil, Git: nil},
+		"git token": {
+			Token: stubBearer(), ExpiresAt: credentialExpiry(), Files: nil, Git: &protocol.GitCredential{
+				Host: "git.example.com", Username: "x", Token: short, ExpiresAt: credentialExpiry(),
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(toolStep("true"))
+			f.credentials = func(string) *session.Response { return answer(200, &creds) }
+
+			started(t, f, config(t, f), launcher.ExitOK,
+				"the "+name+" is not valid: the token has fewer than 16 characters, so the log cannot mask it")
+		})
 	}
 }
 

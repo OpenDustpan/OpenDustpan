@@ -149,7 +149,11 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		mask = NewLogMask()
 	}
 
-	mask.add(cfg.Handoff)
+	if err := mask.add(cfg.Handoff); err != nil {
+		logger(cfg).ErrorContext(ctx, "the handoff token is not valid", slog.Any("error", err))
+
+		return launcher.ExitHandoff
+	}
 
 	r := &phaseRun{
 		cfg:             cfg,

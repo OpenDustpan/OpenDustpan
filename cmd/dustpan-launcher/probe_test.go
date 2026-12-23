@@ -148,7 +148,7 @@ func TestRunModeStopsOnAFailedProbe(t *testing.T) {
 
 	var messages strings.Builder
 
-	code := runModeWith(argsOf(t.TempDir()), slog.New(slog.NewTextHandler(&messages, nil)), runPhase, failed)
+	code := runModeWith(argsOf(t.TempDir()), slog.New(slog.NewTextHandler(&messages, nil)), run.NewLogMask(), runPhase, failed)
 
 	if code != launcher.ExitCode(runnerroute.ExitNetworkNotIsolated) {
 		t.Errorf("runModeWith = %d, want %d", code, runnerroute.ExitNetworkNotIsolated)

@@ -72,9 +72,11 @@ func (r *phaseRun) openToolHelper(
 		got, callErr := r.sess.Credentials(ctx, step.Name)
 		creds = got
 
-		r.mask.addCredentials(&got)
+		if callErr != nil {
+			return callErr
+		}
 
-		return callErr
+		return r.mask.addCredentials(&got)
 	}
 
 	if err = r.retry(ctx, ask); err != nil {
