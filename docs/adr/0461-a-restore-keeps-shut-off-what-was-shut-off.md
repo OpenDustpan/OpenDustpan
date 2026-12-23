@@ -176,7 +176,7 @@ Each question has the answer yes or no. The recommendation is yes to all four.
    - Gain: an attacker who set a password or a passkey is out after the restore,
      and an old password that leaked does not work again.
    - Cost: some persons need an administrator after each such restore. They are the
-     persons who changed the password, replaced or removed the last factor, or added
+     persons who changed the password, replaced or deleted the last factor, or added
      a first factor after the backup.
    - Cost: possibly no break-glass account works after the restore, until somebody
      adds one.
