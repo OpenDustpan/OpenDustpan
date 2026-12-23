@@ -80,6 +80,8 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a create of a request that exists is ErrConflict", testCreateExists},
 		{"a submit on a stale version is ErrConflict", testSubmitStale},
 		{"a change to applied sets the applied revision", testChangeApplied},
+		{"an applied revision says how it was applied", testApplied},
+		{"an apply with no state write is the one of its own job", testAppliedNoWrite},
 		{"a terminal create starts the quota operation", testChangeQuota},
 		{"a terminal revision does not change", testChangeFinished},
 		{"a change on a stale version is ErrConflict", testChangeStale},
@@ -296,7 +298,7 @@ func submission(f fixture, req selfservice.Request, op selfservice.Operation, si
 			Commit: "", Reason: "", SubmittedBy: "alice", Agent: "", Reservation: "", KeyID: "",
 			Document:  document(size),
 			Decision:  policy.Combined{Effect: policy.EffectAllow, Reasons: nil, Approvals: nil},
-			Decisions: nil, Failures: nil, Usage: nil, Number: 0, BlueprintVersion: 1,
+			Decisions: nil, Applied: nil, Failures: nil, Usage: nil, Number: 0, BlueprintVersion: 1,
 			Deadline: selfservice.RevisionDeadline(selfservice.OriginAPI, time.Now().UTC()),
 		},
 		Audit:      []audit.Entry{entry(selfservice.ActionSelfServiceRequest, "payments/postgres")},
@@ -319,10 +321,43 @@ func submit(t *testing.T, h Harness, s *selfservice.Submission, f fixture) (self
 
 // change returns a change of the first revision of req to to.
 func change(req *selfservice.Request, to selfservice.RevisionState) selfservice.RevisionChange {
-	return selfservice.RevisionChange{
-		Ref: req.Ref, To: to, Job: "", JobVersion: 0, Reason: "", Failures: nil, Unit: identity.Object{},
+	c := selfservice.RevisionChange{
+		Ref: req.Ref, To: to, Job: "", JobVersion: 0, Reason: "", Failures: nil, Applied: nil, Unit: identity.Object{},
 		Number: 1, Version: req.Version,
 	}
+
+	if to == selfservice.StateApplied {
+		c.Applied = applied(workstation())
+	}
+
+	return c
+}
+
+// workstation returns the facts of a state write of a person with an access
+// token.
+func workstation() selfservice.AppliedFacts {
+	return selfservice.AppliedFacts{
+		Version: "sv-1", Subject: "bob", PrincipalKind: identity.KindPerson,
+		Credential: identity.CredentialAccessToken, TokenID: "tok-1", Job: "", NoWrite: false,
+	}
+}
+
+func applied(f selfservice.AppliedFacts) *selfservice.Applied {
+	a, err := selfservice.NewApplied(f)
+	if err != nil {
+		panic(err)
+	}
+
+	return a
+}
+
+// saying returns e with the changes of a, as the caller of Change writes them.
+func saying(e audit.Entry, a *selfservice.Applied) []audit.Entry {
+	if a != nil {
+		e.Changes = a.Changes()
+	}
+
+	return []audit.Entry{e}
 }
 
 // none is the zero request, for a first submit.

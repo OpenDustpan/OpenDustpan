@@ -127,6 +127,7 @@ func runRevisionRows(t *testing.T, newHarness Factory) {
 		wantErr(t, "CheckStaged()", h.CheckStaged(t.Context()), backup.ErrCorrupt)
 	})
 
+	runAppliedRows(t, newHarness)
 	runStagedReferences(t, newHarness)
 
 	t.Run("a request with no last revision", func(t *testing.T) {
@@ -226,5 +227,44 @@ func testUnitIndex(t *testing.T, h *Harness) {
 	err := h.Apply(t.Context(), requests+`unit_tool = 'opentofu', unit_id = 'ws-1'`)
 	if err == nil {
 		t.Error("the table took one unit for two requests")
+	}
+}
+
+// runAppliedRows proves that no reader shows an applied revision that does not
+// say how it was applied, and that no restore brings one back.
+func runAppliedRows(t *testing.T, newHarness Factory) {
+	t.Helper()
+
+	const record = `{"decision":{"effect":"allow"}`
+
+	for _, tc := range []struct{ name, update string }{
+		{"an applied revision with no facts", revisions + `record_json = '` + record + `}'`},
+		{"an applied revision with empty facts", revisions + `record_json = '` + record + `,"applied":{}}'`},
+		{"facts with an unknown credential", revisions + `record_json = replace(record_json, '"trust-token"', '"ci"')`},
+		{"facts with no subject", revisions + `record_json = replace(record_json, '"subject":"ci",', '')`},
+		{"facts with an origin", revisions + `record_json = replace(record_json, '"subject"', '"origin":"job","subject"')`},
+		{"facts of a failed revision", revisions + `state = 'failed'`},
+		{
+			"no state write of another job",
+			revisions + `record_json = '` + record + `,"applied":{"job":"job-2","noWrite":true}}'`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			req := storedRow(t, &h)
+			change(t, &h, move(&req, selfservice.StateApplied))
+
+			if err := h.CheckStaged(t.Context()); err != nil {
+				t.Fatalf("CheckStaged(an applied revision) = %v, want nil", err)
+			}
+
+			exec(t, &h, tc.update)
+
+			_, err := h.Requests(nil).Revision(t.Context(), req.ID, 1)
+			wantErr(t, "Revision()", err, h.Corrupt)
+			wantErr(t, "CheckStaged()", h.CheckStaged(t.Context()), backup.ErrCorrupt)
+		})
 	}
 }

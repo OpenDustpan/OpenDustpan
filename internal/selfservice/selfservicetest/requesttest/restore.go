@@ -35,6 +35,8 @@ type InFlight struct {
 	flying []flying
 	// ended has a last revision that ended.
 	ended selfservice.Request
+	// applied has a last revision that was applied.
+	applied flying
 }
 
 // flying is a request with its revision in flight, as the backup has them.
@@ -71,6 +73,10 @@ func SeedInFlight(t *testing.T, l *Live) InFlight {
 	ended.Revision.Operation = selfservice.OperationUpdate
 	out.ended = l.fly(t, ended, selfservice.StateFailed).req
 
+	done := create("applied")
+	done.Revision.Operation = selfservice.OperationUpdate
+	out.applied = l.fly(t, done, selfservice.StateApplied)
+
 	return out
 }
 
@@ -91,7 +97,7 @@ func (l *Live) fly(t *testing.T, s *selfservice.Submission, state selfservice.Re
 		c.Job, c.JobVersion = "job-1", 1
 	}
 
-	rev, err = l.Store.Change(t.Context(), c, l.Fence, []audit.Entry{entry(Ours)})
+	rev, err = l.Store.Change(t.Context(), c, l.Fence, saying(&c))
 	if err != nil {
 		t.Fatalf("Change(%s, %s) = %v, want nil", req.Ref, state, err)
 	}
@@ -163,6 +169,7 @@ func (f *InFlight) WorkAfterBackup(t *testing.T, l *Live) {
 	}
 
 	l.next(t, &f.ended)
+	l.next(t, &f.applied.req)
 
 	for key, op := range l.operations(t) {
 		if err := l.Ops.Cancel(t.Context(), op.ID); err != nil {
@@ -208,11 +215,23 @@ func (f *InFlight) CheckRestored(t *testing.T, l *Live, restore string) {
 		t.Errorf("the request with no revision in flight = %+v, want it as in the backup", got)
 	}
 
+	f.checkApplied(t, l)
+
 	for i := range f.flying {
 		l.checkNext(t, f.flying[i].req.Ref, ops)
 	}
 
 	l.checkNext(t, f.ended.Ref, ops)
+}
+
+// checkApplied checks that the applied revision still says how it was applied.
+func (f *InFlight) checkApplied(t *testing.T, l *Live) {
+	t.Helper()
+
+	rev, err := l.Store.Revision(t.Context(), f.applied.req.ID, 1)
+	if err != nil || rev.Applied == nil || rev.Applied.Facts() != pipeline() {
+		t.Errorf("the applied revision after the restore = %+v, %v, want the facts of the backup", rev, err)
+	}
 }
 
 // checkReserved checks that each create still counts: only the operation of the

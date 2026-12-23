@@ -6,6 +6,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -14,7 +15,7 @@ import (
 func write(h *Harness) selfservice.StateWrite {
 	return selfservice.StateWrite{
 		Unit: h.Unit, Version: "sv-1", Job: "job-1", Subject: "runner-1", PrincipalKind: audit.PrincipalKindWorkload,
-		TokenID: "tok-1", Succeeded: true, Owned: true,
+		Credential: identity.CredentialJobToken, TokenID: "tok-1", Succeeded: true, Owned: true,
 	}
 }
 
@@ -120,6 +121,14 @@ func checkMarked(t *testing.T, h *Harness, was *selfservice.Request) {
 	if err != nil || rev.State != selfservice.StateApplied || rev.Job != "job-1" || rev.JobVersion != 3 {
 		t.Errorf("Revision() = %+v, %v, want applied with its job", rev, err)
 	}
+
+	want := selfservice.AppliedFacts{
+		Version: "sv-1", Subject: "runner-1", PrincipalKind: identity.KindWorkload,
+		Credential: identity.CredentialJobToken, TokenID: "tok-1", Job: "job-1", NoWrite: false,
+	}
+	if rev.Applied == nil || rev.Applied.Facts() != want || rev.Applied.Origin() != selfservice.ApplyOriginJob {
+		t.Errorf("Revision() applied = %+v, want %+v from the job", rev.Applied, want)
+	}
 }
 
 func checkMarkEntry(t *testing.T, h *Harness, req *selfservice.Request) {
@@ -137,8 +146,16 @@ func checkMarkEntry(t *testing.T, h *Harness, req *selfservice.Request) {
 		e.Subject, e.PrincipalKind, e.TokenID, e.JobID, e.Version, e.Object, e.ObjectID, e.Action, changesOf(e),
 	}
 	want := names{
-		"runner-1", audit.PrincipalKindWorkload, "tok-1", "job-1", "sv-1", req.Ref.String(), string(req.ID),
-		selfservice.ActionStateApply, "revision=1 state=applied",
+		"runner-1",
+		audit.PrincipalKindWorkload,
+		"tok-1",
+		"job-1",
+		"sv-1",
+		req.Ref.String(),
+		string(req.ID),
+		selfservice.ActionStateApply,
+		"apply-credential=job-token apply-job=job-1 apply-origin=job apply-principal-kind=workload " +
+			"apply-state-version=sv-1 apply-subject=runner-1 apply-token=tok-1 revision=1 state=applied",
 	}
 
 	if got != want {
@@ -178,6 +195,9 @@ func testStateWriteFailsWhole(t *testing.T, h *Harness) {
 	try("no principal", h.Fence, audit.ErrInvalidEntry, func(w *selfservice.StateWrite) { w.Subject = "" })
 	try("no kind of principal", h.Fence, audit.ErrInvalidEntry,
 		func(w *selfservice.StateWrite) { w.PrincipalKind = "" })
+	try("the credential of a person", h.Fence, selfservice.ErrInvalid,
+		func(w *selfservice.StateWrite) { w.Credential = identity.CredentialAccessToken })
+	try("no credential", h.Fence, selfservice.ErrInvalid, func(w *selfservice.StateWrite) { w.Credential = "" })
 	try("no state version", h.Fence, audit.ErrInvalidEntry, func(w *selfservice.StateWrite) { w.Version = "" })
 
 	if after := count(t, h); after != before || get(t, h, name).Version != req.Version {

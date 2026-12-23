@@ -101,6 +101,9 @@ type Revision struct {
 	// gates of the job.
 	Decision  policy.Combined
 	Decisions []EngineDecision
+	// Applied is how the revision was applied. It is set exactly for
+	// StateApplied.
+	Applied *Applied
 	// Failures are the failures of the recheck that rejected the revision.
 	Failures []Failure
 	// Usage is the quota usage that each recheck point saw.
@@ -184,6 +187,9 @@ type RevisionChange struct {
 	// ClipFailures of them. So no text of a job or of an executor keeps a
 	// revision in flight.
 	Failures []Failure
+	// Applied is how the revision was applied. A change to StateApplied needs
+	// it, and each other change refuses it.
+	Applied *Applied
 	// Unit is set when the change records the unit that the Self-service made.
 	// It must exist. A request keeps its unit while that unit exists.
 	Unit    identity.Object
@@ -448,9 +454,11 @@ type StateWrite struct {
 	// other credential, for example the one of a person. The commit that a tool
 	// reports is no claim, so it is not here.
 	Job job.ID
-	// Subject, PrincipalKind and TokenID name the principal of the write.
+	// Subject, PrincipalKind and TokenID name the principal of the write, and
+	// Credential is the kind of the credential that the server checked.
 	Subject       string
 	PrincipalKind string
+	Credential    identity.Credential
 	TokenID       string
 	// Succeeded is true only when the tool reported that its apply or its
 	// destroy ended with success. A failed apply writes a final state too. With

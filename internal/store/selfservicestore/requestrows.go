@@ -32,11 +32,16 @@ const (
 	maxScopesBytes = 64 << 10
 	// maxRecordBytes is the longest JSON of the record of a revision.
 	maxRecordBytes = 1 << 20
+	// appliedRecordBytes is the room for how a revision was applied: each text
+	// of selfservice.AppliedFacts at its limit, with each byte escaped as six,
+	// and the names of the fields.
+	appliedRecordBytes = 12 << 10
 	// submitRecordBytes is the longest record of a submit. The rest is room for
-	// the failures of the end of the revision, also of an end by a restore.
+	// the failures of the end of the revision, also of an end by a restore, and
+	// for how it was applied.
 	// Without it, a revision with a record at the limit could never end, and
 	// it would fail the restore of the installation.
-	submitRecordBytes = maxRecordBytes - selfservice.MaxFailuresBytes - 1<<10
+	submitRecordBytes = maxRecordBytes - selfservice.MaxFailuresBytes - appliedRecordBytes
 )
 
 // RequestRow is one row of the table of requests. Namespace is the name of the
@@ -104,6 +109,7 @@ func (r *RevisionRow) key() string {
 // namespace.
 type revisionRecord struct {
 	BreakGlass *recordBreakGlass     `json:"breakGlass,omitempty"`
+	Applied    *recordApplied        `json:"applied,omitempty"`
 	Decision   policy.Combined       `json:"decision"`
 	Decisions  []recordDecision      `json:"decisions,omitempty"`
 	Failures   []selfservice.Failure `json:"failures,omitempty"`
@@ -113,6 +119,18 @@ type revisionRecord struct {
 type recordBreakGlass struct {
 	Reason string `json:"reason"`
 	Freeze string `json:"freeze"`
+}
+
+// recordApplied is the JSON of selfservice.AppliedFacts. The origin is not in
+// it: a reader gets it from the credential.
+type recordApplied struct {
+	Version       string              `json:"version,omitempty"`
+	Subject       string              `json:"subject,omitempty"`
+	PrincipalKind identity.Kind       `json:"principalKind,omitempty"`
+	Credential    identity.Credential `json:"credential,omitempty"`
+	TokenID       string              `json:"tokenID,omitempty"`
+	Job           job.ID              `json:"job,omitempty"`
+	NoWrite       bool                `json:"noWrite,omitempty"`
 }
 
 type recordDecision struct {
@@ -332,18 +350,40 @@ func revisionOf(r *RevisionRow) (selfservice.Revision, error) {
 	}
 
 	rev := selfservice.Revision{
-		CreatedAt: codec.FromMillis(r.CreatedAtMs), UpdatedAt: codec.FromMillis(r.UpdatedAtMs),
-		BreakGlass: nil, Request: selfservice.RequestID(r.RequestID), Origin: selfservice.Origin(r.Origin),
-		State: selfservice.RevisionState(r.State), Operation: selfservice.Operation(r.Operation),
-		Job: job.ID(r.JobID), JobVersion: r.JobVersion, Commit: r.GitCommit, Reason: r.Reason,
-		SubmittedBy: r.SubmittedBy, Agent: r.Agent, Reservation: quota.ReservationID(r.ReservationID),
-		KeyID:    r.KeyID,
-		Deadline: codec.FromMillis(r.DeadlineAtMs), Document: doc,
-		Decision:  policy.Combined{Effect: "", Reasons: nil, Approvals: nil},
-		Decisions: nil, Failures: nil, Usage: nil, Number: int(r.Number), BlueprintVersion: int(r.BlueprintVersion),
+		CreatedAt:        codec.FromMillis(r.CreatedAtMs),
+		UpdatedAt:        codec.FromMillis(r.UpdatedAtMs),
+		BreakGlass:       nil,
+		Request:          selfservice.RequestID(r.RequestID),
+		Origin:           selfservice.Origin(r.Origin),
+		State:            selfservice.RevisionState(r.State),
+		Operation:        selfservice.Operation(r.Operation),
+		Job:              job.ID(r.JobID),
+		JobVersion:       r.JobVersion,
+		Commit:           r.GitCommit,
+		Reason:           r.Reason,
+		SubmittedBy:      r.SubmittedBy,
+		Agent:            r.Agent,
+		Reservation:      quota.ReservationID(r.ReservationID),
+		KeyID:            r.KeyID,
+		Deadline:         codec.FromMillis(r.DeadlineAtMs),
+		Document:         doc,
+		Decision:         policy.Combined{Effect: "", Reasons: nil, Approvals: nil},
+		Decisions:        nil,
+		Applied:          nil,
+		Failures:         nil,
+		Usage:            nil,
+		Number:           int(r.Number),
+		BlueprintVersion: int(r.BlueprintVersion),
 	}
 
 	if err := decodeRecord(ref, r.RecordJSON, &rev); err != nil {
+		return selfservice.Revision{}, err
+	}
+
+	// Defense in depth: the change checks these facts before it writes them.
+	// This check does not rely on it, so no damaged row and no staged backup
+	// shows an applied revision that does not say how it was applied.
+	if err := selfservice.CheckApplied(rev.State, rev.Job, rev.Applied); err != nil {
 		return selfservice.Revision{}, err
 	}
 
@@ -466,12 +506,16 @@ func checkScope(scope string) error {
 // most limit bytes.
 func encodeRecord(ref selfservice.RequestRef, rev *selfservice.Revision, limit int) (string, error) {
 	rec := revisionRecord{
-		BreakGlass: nil, Decision: rev.Decision, Decisions: make([]recordDecision, 0, len(rev.Decisions)),
+		BreakGlass: nil, Applied: nil, Decision: rev.Decision, Decisions: make([]recordDecision, 0, len(rev.Decisions)),
 		Failures: rev.Failures, Usage: make([]recordUsage, 0, len(rev.Usage)),
 	}
 
 	if rev.BreakGlass != nil {
 		rec.BreakGlass = &recordBreakGlass{Reason: rev.BreakGlass.Reason, Freeze: rev.BreakGlass.Freeze}
+	}
+
+	if rev.Applied != nil {
+		rec.Applied = new(recordApplied(rev.Applied.Facts()))
 	}
 
 	for _, d := range rev.Decisions {
@@ -508,6 +552,15 @@ func decodeRecord(ref selfservice.RequestRef, doc string, rev *selfservice.Revis
 
 	if rec.BreakGlass != nil {
 		rev.BreakGlass = &job.BreakGlass{Reason: rec.BreakGlass.Reason, Freeze: rec.BreakGlass.Freeze}
+	}
+
+	if rec.Applied != nil {
+		applied, err := selfservice.NewApplied(selfservice.AppliedFacts(*rec.Applied))
+		if err != nil {
+			return fmt.Errorf("record: %w", err)
+		}
+
+		rev.Applied = applied
 	}
 
 	for _, d := range rec.Decisions {

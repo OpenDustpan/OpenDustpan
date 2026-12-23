@@ -74,7 +74,10 @@ type Store interface {
 	// Change applies c to the revision c.Number of the request c.Ref, with
 	// CheckTransition, at c.Version of the request, and appends e, in one
 	// transaction. A change to StateApplied also sets Request.Applied and
-	// Request.Ensure. A change to a terminal state of a create starts the
+	// Request.Ensure, and it needs c.Applied and an entry with the changes of
+	// c.Applied, so that the revision and the audit log say how it was
+	// applied. Without them it returns ErrInvalid and audit.ErrInvalidEntry. A
+	// change to a terminal state of a create starts the
 	// durable operation of KindQuota, with the start key of QuotaKey. The
 	// store keeps ClipReason of the reason and ClipFailures of the failures,
 	// so no text of them refuses the change. It

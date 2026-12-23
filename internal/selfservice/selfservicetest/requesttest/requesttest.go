@@ -189,10 +189,44 @@ func submit(
 }
 
 func move(req *selfservice.Request, to selfservice.RevisionState) selfservice.RevisionChange {
-	return selfservice.RevisionChange{
-		Ref: req.Ref, To: to, Job: "", JobVersion: 0, Reason: "", Failures: nil, Unit: identity.Object{},
+	c := selfservice.RevisionChange{
+		Ref: req.Ref, To: to, Job: "", JobVersion: 0, Reason: "", Failures: nil, Applied: nil, Unit: identity.Object{},
 		Number: req.Last, Version: req.Version,
 	}
+
+	if to == selfservice.StateApplied {
+		c.Applied = applied(pipeline())
+	}
+
+	return c
+}
+
+// pipeline returns the facts of a state write of a workload that proved its
+// identity to a trust rule.
+func pipeline() selfservice.AppliedFacts {
+	return selfservice.AppliedFacts{
+		Version: "sv-9", Subject: "ci", PrincipalKind: identity.KindWorkload,
+		Credential: identity.CredentialTrustToken, TokenID: "tok-9", Job: "", NoWrite: false,
+	}
+}
+
+func applied(f selfservice.AppliedFacts) *selfservice.Applied {
+	a, err := selfservice.NewApplied(f)
+	if err != nil {
+		panic(err)
+	}
+
+	return a
+}
+
+// saying returns the entry of the change c.
+func saying(c *selfservice.RevisionChange) []audit.Entry {
+	e := entry(Ours)
+	if c.Applied != nil {
+		e.Changes = c.Applied.Changes()
+	}
+
+	return []audit.Entry{e}
 }
 
 func get(t *testing.T, h *Harness, r string) selfservice.Request {
@@ -212,7 +246,7 @@ func get(t *testing.T, h *Harness, r string) selfservice.Request {
 func change(t *testing.T, h *Harness, c selfservice.RevisionChange) selfservice.Request {
 	t.Helper()
 
-	if _, err := h.Requests(nil).Change(t.Context(), c, h.Fence, []audit.Entry{entry(Ours)}); err != nil {
+	if _, err := h.Requests(nil).Change(t.Context(), c, h.Fence, saying(&c)); err != nil {
 		t.Fatalf("Change(%s) = %v, want nil", c.To, err)
 	}
 

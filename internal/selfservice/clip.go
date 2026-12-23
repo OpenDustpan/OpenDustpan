@@ -34,6 +34,10 @@ const (
 // each NUL and each part that is not UTF-8. A reason above MaxReasonBytes
 // keeps its start, with the mark " [cut]". A reason is a diagnostic of a job
 // or an executor. A refusal of it would keep the revision in flight.
+//
+// ClipReason does not make a reason fit for an audit entry:
+// audit.ValidateReason has a much lower limit, and it refuses each hidden
+// character, also a line break. So the caller makes another text for the entry.
 func ClipReason(reason string) string {
 	return clip(reason, MaxReasonBytes)
 }

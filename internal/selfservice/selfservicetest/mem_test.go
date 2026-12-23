@@ -310,6 +310,8 @@ func checkSubmission(s *selfservice.Submission) error {
 		return fmt.Errorf("%w: a revision needs a deadline", selfservice.ErrInvalid)
 	case s.Revision.Decision.Effect == policy.EffectDeny:
 		return fmt.Errorf("%w: the policy denied the revision", selfservice.ErrInvalid)
+	case s.Revision.Applied != nil:
+		return fmt.Errorf("%w: a new revision was not applied", selfservice.ErrInvalid)
 	case s.Quota == nil || s.Quota.Reservation == nil:
 		return nil
 	case s.Revision.Operation != selfservice.OperationCreate:
@@ -568,8 +570,15 @@ func (m *memDB) Change(_ context.Context, c selfservice.RevisionChange, fence na
 		return selfservice.Revision{}, err
 	}
 
-	if err := m.apply(&req, &rev, c); err != nil {
-		return selfservice.Revision{}, err
+	// A terminal revision stays a record: only the entry is new.
+	if !rev.State.Terminal() {
+		if err := checkApplied(&req, &rev, &c, e); err != nil {
+			return selfservice.Revision{}, err
+		}
+
+		if err := m.apply(&req, &rev, c); err != nil {
+			return selfservice.Revision{}, err
+		}
 	}
 
 	m.audit[fence.Namespace] = append(m.audit[fence.Namespace], e...)
@@ -1168,6 +1177,26 @@ func (m *memDB) changeVersion(ref selfservice.BlueprintRef, n int, fence namespa
 	return nil
 }
 
+// checkApplied checks how c says that rev was applied.
+func checkApplied(
+	req *selfservice.Request, rev *selfservice.Revision, c *selfservice.RevisionChange, e []audit.Entry,
+) error {
+	id := rev.Job
+	if c.Job != "" {
+		id = c.Job
+	}
+
+	if err := selfservice.CheckApplied(c.To, id, c.Applied); err != nil {
+		return err
+	}
+
+	if err := selfservice.CheckAppliedHome(req.Home.Kind, c.Applied); err != nil {
+		return err
+	}
+
+	return selfservice.CheckAppliedEntry(e, c.Applied)
+}
+
 // apply writes c to req and rev. The caller holds the mutex and checked the
 // transition.
 func (m *memDB) apply(req *selfservice.Request, rev *selfservice.Revision, c selfservice.RevisionChange) error {
@@ -1186,6 +1215,7 @@ func (m *memDB) apply(req *selfservice.Request, rev *selfservice.Revision, c sel
 	}
 
 	rev.State = c.To
+	rev.Applied = c.Applied
 	rev.UpdatedAt = now
 
 	if c.Job != "" {

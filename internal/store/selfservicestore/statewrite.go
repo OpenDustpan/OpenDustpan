@@ -73,16 +73,24 @@ func (m StateMarker) MarkApplied(ctx context.Context, w *selfservice.StateWrite)
 }
 
 func (m StateMarker) mark(ctx context.Context, c *change, w *selfservice.StateWrite) error {
-	if w.Version == "" || w.PrincipalKind == "" {
-		return fmt.Errorf("%w: a state write names its version and the kind of its principal",
+	if w.Version == "" || w.Subject == "" || w.PrincipalKind == "" {
+		return fmt.Errorf("%w: a state write names its version, its principal and the kind of its principal",
 			audit.ErrInvalidEntry)
+	}
+
+	applied, err := selfservice.NewApplied(selfservice.AppliedFacts{
+		Version: w.Version, Subject: w.Subject, PrincipalKind: identity.Kind(w.PrincipalKind),
+		Credential: w.Credential, TokenID: w.TokenID, Job: w.Job, NoWrite: false,
+	})
+	if err != nil {
+		return err
 	}
 
 	was := c.rev.State
 
-	_, err := c.apply(ctx, m.tx, &selfservice.RevisionChange{
+	_, err = c.apply(ctx, m.tx, &selfservice.RevisionChange{
 		Ref: c.ref(), To: selfservice.StateApplied, Job: "", JobVersion: 0, Reason: "", Failures: nil,
-		Unit: identity.Object{}, Number: c.rev.Number, Version: c.req.Version,
+		Applied: applied, Unit: identity.Object{}, Number: c.rev.Number, Version: c.req.Version,
 	})
 	if err != nil {
 		return err

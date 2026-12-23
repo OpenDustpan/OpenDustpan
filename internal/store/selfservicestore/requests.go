@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -431,9 +432,10 @@ func (w *submit) build(context.Context) error {
 func (w *submit) buildRevision(ref selfservice.RequestRef, now int64) error {
 	rev := &w.s.Revision
 
-	if rev.Job != "" || rev.JobVersion != 0 || rev.Reason != "" || rev.Reservation != "" || rev.KeyID != "" {
+	if rev.Job != "" || rev.JobVersion != 0 || rev.Reason != "" || rev.Reservation != "" || rev.KeyID != "" ||
+		rev.Applied != nil {
 		return fmt.Errorf(
-			"%w: a new revision has no job, no reason, no reservation and no key ID",
+			"%w: a new revision has no job, no reason, no reservation, no key ID and no apply",
 			selfservice.ErrInvalid,
 		)
 	}
@@ -939,9 +941,11 @@ type change struct {
 	// quotaKey is the start key of the operation that a terminal state of a
 	// create starts.
 	quotaKey string
-	req      RequestRow
-	row      RevisionRow
-	rev      selfservice.Revision
+	// home is the kind of the home of the request.
+	home selfservice.HomeKind
+	req  RequestRow
+	row  RevisionRow
+	rev  selfservice.Revision
 }
 
 // readChange reads the rows of a write to revision n of ref at version.
@@ -961,9 +965,12 @@ func readChange(
 		return c, err
 	}
 
-	if _, err = Request(&c.req); err != nil {
+	req, err := Request(&c.req)
+	if err != nil {
 		return c, err
 	}
+
+	c.home = req.Home.Kind
 
 	if c.row, c.rev, err = revisionIn(ctx, tx, &c.req, int64(n)); err != nil {
 		return c, err
@@ -1031,6 +1038,10 @@ func (c RequestStore) Change(
 			return fmt.Errorf("%w: only a submit from git supersedes a revision", selfservice.ErrTransition)
 		}
 
+		if entryErr := selfservice.CheckAppliedEntry(e, d.Applied); entryErr != nil {
+			return entryErr
+		}
+
 		if out, err = w.apply(ctx, tx, &d); err != nil {
 			return err
 		}
@@ -1062,6 +1073,40 @@ func checkChange(ref selfservice.RequestRef, fence namespace.Fence, e []audit.En
 	return checkRequired(fence, e)
 }
 
+// record writes the end of the revision and how it was applied into the row.
+//
+// Defense in depth: the check of the row before its write refuses an applied
+// revision with no facts too. The check here does not rely on it, so no unit
+// and no operation changes first.
+func (c *change) record(d *selfservice.RevisionChange) error {
+	if err := selfservice.CheckApplied(d.To, job.ID(c.row.JobID), d.Applied); err != nil {
+		return err
+	}
+
+	if err := selfservice.CheckAppliedHome(c.home, d.Applied); err != nil {
+		return err
+	}
+
+	ended := d.Reason != "" || d.Failures != nil
+	if !ended && d.Applied == nil {
+		return nil
+	}
+
+	c.rev.Applied = d.Applied
+	if ended {
+		c.row.Reason, c.rev.Failures = selfservice.ClipReason(d.Reason), selfservice.ClipFailures(d.Failures)
+	}
+
+	record, err := encodeRecord(c.ref(), &c.rev, maxRecordBytes)
+	if err != nil {
+		return err
+	}
+
+	c.row.RecordJSON = record
+
+	return nil
+}
+
 // apply applies d to a revision in flight, and starts the operation of the
 // quota when a create ends.
 func (c *change) apply(
@@ -1073,15 +1118,8 @@ func (c *change) apply(
 		c.row.JobID, c.row.JobVersion = string(d.Job), d.JobVersion
 	}
 
-	if d.Reason != "" || d.Failures != nil {
-		c.row.Reason, c.rev.Failures = selfservice.ClipReason(d.Reason), selfservice.ClipFailures(d.Failures)
-
-		record, err := encodeRecord(c.ref(), &c.rev, maxRecordBytes)
-		if err != nil {
-			return selfservice.Revision{}, err
-		}
-
-		c.row.RecordJSON = record
+	if err := c.record(d); err != nil {
+		return selfservice.Revision{}, err
 	}
 
 	if d.Unit != (identity.Object{}) {

@@ -73,7 +73,7 @@ func endRevision(ctx context.Context, tx RequestTx, r *InFlightRow, restore stri
 		Failures: []selfservice.Failure{{
 			Input: "", Code: selfservice.FailureRestored, Message: selfservice.RestoredMessage,
 		}},
-		Unit: identity.Object{}, Number: int(r.Number), Version: r.Version,
+		Applied: nil, Unit: identity.Object{}, Number: int(r.Number), Version: r.Version,
 	})
 	if err != nil {
 		return err
@@ -105,14 +105,18 @@ type writer struct {
 func revisionEntry(at time.Time, c *change, was selfservice.RevisionState, w writer) audit.Entry {
 	old := string(was)
 
+	changes := []audit.Change{
+		{Key: "revision", Old: nil, New: strconv.FormatInt(c.row.Number, 10), Layer: "", TakesEffect: ""},
+		{Key: "state", Old: &old, New: c.row.State, Layer: "", TakesEffect: ""},
+	}
+	if c.rev.Applied != nil {
+		changes = append(changes, c.rev.Applied.Changes()...)
+	}
+
 	return audit.Entry{
 		At: at, Namespace: c.ref().Namespace, Subject: w.subject, IDPSubject: "", TokenID: w.token,
 		Action: w.action, Object: c.ref().String(), Version: w.version, ValuePath: "", ValueCount: nil,
-		Changes: []audit.Change{
-			{Key: "revision", Old: nil, New: strconv.FormatInt(c.row.Number, 10), Layer: "", TakesEffect: ""},
-			{Key: "state", Old: &old, New: c.row.State, Layer: "", TakesEffect: ""},
-		},
-		SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange,
+		Changes: changes, SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange,
 		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: c.req.ID, PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion: 0, PrincipalKind: w.kind, JobID: w.job, Reason: w.reason, Origin: nil,
 	}

@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -221,8 +222,15 @@ func layerWrite(t *testing.T) selfservice.StateWrite {
 	}
 
 	return selfservice.StateWrite{
-		Unit: u.WithUnitID("ws-1"), Version: "sv-1", Job: "job-1", Subject: "runner-1",
-		PrincipalKind: audit.PrincipalKindWorkload, TokenID: "", Succeeded: true, Owned: true,
+		Unit:          u.WithUnitID("ws-1"),
+		Version:       "sv-1",
+		Job:           "job-1",
+		Subject:       "runner-1",
+		PrincipalKind: audit.PrincipalKindWorkload,
+		Credential:    identity.CredentialJobToken,
+		TokenID:       "",
+		Succeeded:     true,
+		Owned:         true,
 	}
 }
 
@@ -375,8 +383,8 @@ func TestFailedEntryFailsTheWrite(t *testing.T) {
 const recordHead, recordTail = `{"decision":{"effect":"allow","reasons":["`, `"]}}`
 
 // maxSubmitRecord is the longest record of a submit: 1 MiB without the room of
-// 64 KiB for the failures of the end and of 1 KiB for the JSON around them.
-const maxSubmitRecord = 1<<20 - 64<<10 - 1<<10
+// 64 KiB for the failures of the end and of 12 KiB for how it was applied.
+const maxSubmitRecord = 1<<20 - 64<<10 - 12<<10
 
 // TestEachRecordCanEnd proves that a revision with the largest record of a
 // submit still ends, with the largest failures and in a restore: one such
@@ -384,15 +392,7 @@ const maxSubmitRecord = 1<<20 - 64<<10 - 1<<10
 func TestEachRecordCanEnd(t *testing.T) {
 	t.Parallel()
 
-	largest := func() *permissiveTx {
-		tx := layerTx(selfservice.StateRunning)
-		tx.rev.RecordJSON = recordHead + strings.Repeat(
-			"a",
-			maxSubmitRecord-len(recordHead)-len(recordTail),
-		) + recordTail
-
-		return tx
-	}
+	largest := func() *permissiveTx { return recordTx(maxSubmitRecord) }
 
 	if err := selfservicestore.EndRestored(t.Context(), endedTx{largest()}, "rst-1"); err != nil {
 		t.Errorf("EndRestored(the largest record) = %v, want nil", err)
@@ -400,7 +400,7 @@ func TestEachRecordCanEnd(t *testing.T) {
 
 	hostile := selfservice.Failure{Input: "", Code: selfservice.FailurePolicy, Message: strings.Repeat("\x01", 1<<20)}
 	change := selfservice.RevisionChange{
-		Ref: layerRef(), To: selfservice.StateFailed, Job: "", JobVersion: 0, Reason: "failed",
+		Ref: layerRef(), To: selfservice.StateFailed, Job: "", JobVersion: 0, Reason: "failed", Applied: nil,
 		Failures: slices.Repeat([]selfservice.Failure{hostile}, 100),
 		Unit:     identity.Object{}, Number: 1, Version: 1,
 	}
@@ -409,6 +409,79 @@ func TestEachRecordCanEnd(t *testing.T) {
 		Change(t.Context(), change, layerFence(), layerEntries())
 	if err != nil {
 		t.Errorf("Change(the largest record, the largest failures) = %v, want nil", err)
+	}
+}
+
+func recordTx(size int) *permissiveTx {
+	tx := layerTx(selfservice.StateRunning)
+	tx.rev.RecordJSON = recordHead + strings.Repeat("a", size-len(recordHead)-len(recordTail)) + recordTail
+
+	return tx
+}
+
+// TestEachRecordCanBeApplied proves that a revision whose record also holds the
+// largest failures takes the largest facts of its apply, with each byte of a
+// text escaped as six.
+func TestEachRecordCanBeApplied(t *testing.T) {
+	t.Parallel()
+
+	applied, err := selfservice.NewApplied(selfservice.AppliedFacts{
+		Version:       strings.Repeat("<", selfservice.MaxAppliedIDBytes),
+		Subject:       strings.Repeat("<", selfservice.MaxAppliedSubjectBytes),
+		PrincipalKind: identity.KindWorkload, Credential: identity.CredentialJobToken,
+		TokenID: strings.Repeat("<", selfservice.MaxAppliedIDBytes),
+		Job:     job.ID(strings.Repeat("<", audit.MaxJobIDLen)), NoWrite: false,
+	})
+	if err != nil {
+		t.Fatalf("NewApplied(the largest facts) = %v, want nil", err)
+	}
+
+	e := layerEntries()
+	e[0].Changes = applied.Changes()
+
+	_, err = selfservicestore.NewRequestStore(permissiveRunner{tx: recordTx(maxSubmitRecord + 64<<10)}).
+		Change(t.Context(), selfservice.RevisionChange{
+			Ref: layerRef(), To: selfservice.StateApplied, Job: "", JobVersion: 0, Reason: "", Failures: nil,
+			Applied: applied, Unit: identity.Object{}, Number: 1, Version: 1,
+		}, layerFence(), e)
+	if err != nil {
+		t.Errorf("Change(the largest record, the largest facts) = %v, want nil", err)
+	}
+}
+
+// TestAppliedFactsAreCheckedFirst proves that the change and the submit refuse
+// facts that do not fit, and do not rely on the check of the row before its
+// write. An operation that ended would give another error after the check.
+func TestAppliedFactsAreCheckedFirst(t *testing.T) {
+	t.Parallel()
+
+	tx := layerTx(selfservice.StateRunning)
+	tx.rev.Operation = string(selfservice.OperationCreate)
+
+	_, err := selfservicestore.NewRequestStore(txRunner{endedTx{tx}}).
+		Change(t.Context(), selfservice.RevisionChange{
+			Ref: layerRef(), To: selfservice.StateApplied, Job: "", JobVersion: 0, Reason: "", Failures: nil,
+			Applied: nil, Unit: identity.Object{}, Number: 1, Version: 1,
+		}, layerFence(), layerEntries())
+	if !errors.Is(err, selfservice.ErrInvalid) {
+		t.Errorf("Change(applied with no facts) = %v, want ErrInvalid", err)
+	}
+
+	applied, err := selfservice.NewApplied(selfservice.AppliedFacts{
+		Version: "", Subject: "", PrincipalKind: "", Credential: "", TokenID: "", Job: "job-1", NoWrite: true,
+	})
+	if err != nil {
+		t.Fatalf("NewApplied() = %v, want nil", err)
+	}
+
+	s := layerSubmission()
+	s.Request.Version, s.Request.Home.Kind = 1, selfservice.HomeOpenDustpan
+	s.Revision.Operation, s.Revision.Applied = selfservice.OperationUpdate, applied
+
+	_, _, err = selfservicestore.NewRequestStore(txRunner{endedTx{layerTx(selfservice.StateFailed)}}).
+		Submit(t.Context(), s, layerFence())
+	if !errors.Is(err, selfservice.ErrInvalid) || !strings.Contains(err.Error(), "a new revision has") {
+		t.Errorf("Submit(an applied revision) = %v, want the refusal of a new revision", err)
 	}
 }
 
@@ -480,7 +553,7 @@ func TestHostileNamesStayQuoted(t *testing.T) {
 	_, _, documentErr := store.Submit(t.Context(), document, layerFence())
 
 	_, changeErr := store.Change(t.Context(), selfservice.RevisionChange{
-		Ref: bad, To: selfservice.StateFailed, Job: "", JobVersion: 0, Reason: "", Failures: nil,
+		Ref: bad, To: selfservice.StateFailed, Job: "", JobVersion: 0, Reason: "", Failures: nil, Applied: nil,
 		Unit: identity.Object{}, Number: 1, Version: 1,
 	}, layerFence(), layerEntries())
 	_, extendErr := store.Extend(t.Context(), selfservice.DeadlineChange{

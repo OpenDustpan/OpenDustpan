@@ -127,7 +127,8 @@ func testChangeAudit(t *testing.T, h Harness, f fixture) {
 	}
 
 	move := func(to selfservice.RevisionState) error {
-		_, err := h.Requests.Change(t.Context(), change(&req, to), f.fence, changed())
+		c := change(&req, to)
+		_, err := h.Requests.Change(t.Context(), c, f.fence, saying(changed()[0], c.Applied))
 
 		return err
 	}

@@ -296,7 +296,12 @@ func testList(t *testing.T, h Harness, f fixture) {
 func mustChange(t *testing.T, h Harness, f fixture, c selfservice.RevisionChange) selfservice.Revision {
 	t.Helper()
 
-	rev, err := h.Requests.Change(t.Context(), c, f.fence, []audit.Entry{entry(selfservice.ActionSelfServiceRead, "x")})
+	rev, err := h.Requests.Change(
+		t.Context(),
+		c,
+		f.fence,
+		saying(entry(selfservice.ActionSelfServiceRead, "x"), c.Applied),
+	)
 	if err != nil {
 		t.Fatalf("Change(%s) = %v", c.To, err)
 	}
