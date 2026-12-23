@@ -228,7 +228,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		Wait:           "",
 		WaitsFor:       "",
 		Reason:         "",
-	Phases:         []job.Phase{phase},
+		Phases:         []job.Phase{phase},
 		Current:        0,
 		StartedBy:      "",
 		Source:         "",
@@ -246,8 +246,8 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		UpdatedAt:      time.Time{},
 		StateChangedAt: time.Time{},
 		StartedByID:    "",
-		Intent: nil,
-	Cleanup: nil,
+		Intent:         nil,
+		Cleanup:        nil,
 	}, nil
 }
 
@@ -363,7 +363,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 		Wait:           "",
 		WaitsFor:       "",
 		Reason:         "",
-	Phases:         phases,
+		Phases:         phases,
 		Current:        0,
 		StartedBy:      "",
 		Source:         "",
@@ -381,8 +381,8 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 		UpdatedAt:      time.Time{},
 		StateChangedAt: time.Time{},
 		StartedByID:    "",
-		Intent: nil,
-	Cleanup: nil,
+		Intent:         nil,
+		Cleanup:        nil,
 	}
 }
 
