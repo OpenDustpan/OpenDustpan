@@ -466,7 +466,9 @@ func (r *phaseRun) planFailed(ctx context.Context, what, step string, err error)
 		return claimLostReason
 	case r.isCanceled():
 		return canceledReason
-	case errors.Is(err, context.Canceled):
+	// A stop signal during the wait for the next try gives the error of the last
+	// try and not a canceled context.
+	case errors.Is(err, context.Canceled), r.isStopped() && errors.Is(err, session.ErrUnavailable):
 		return stopReason
 	case errors.Is(err, ErrPlanFile):
 		return "the launcher could not " + what + ": " + ErrPlanFile.Error()

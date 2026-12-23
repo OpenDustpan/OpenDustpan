@@ -344,6 +344,18 @@ func testPlanCancel(t *testing.T, h RecorderHarness) {
 		t.Fatalf("job after a plan during a cancel = %s, plan %+v; want canceling with the plan", got.State,
 			got.Phases[0].Plan)
 	}
+
+	// The phase succeeded before the executor saw the cancel. The apply phase
+	// never starts, so nothing approves or applies the plan.
+	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+		t.Fatalf("finish during a cancel = %v", err)
+	}
+
+	got := jobOf(t, h.Harness, a.Claim.Job)
+	if got.State != job.StateCanceled || len(got.Phases) != 2 || got.Phases[1].Operation != "" {
+		t.Fatalf("job after a plan phase that succeeded during a cancel = %s, phases %+v; want canceled "+
+			"with no operation for the apply phase", got.State, got.Phases)
+	}
 }
 
 func testPlanItemKey(t *testing.T, h RecorderHarness) {

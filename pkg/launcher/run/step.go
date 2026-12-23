@@ -968,15 +968,21 @@ func (r *phaseRun) endReason() string {
 	// Defense in depth: the wait loop interrupts a step that runs at a stop
 	// signal; this check stays so that a step after a stop never starts a
 	// process.
-	if stop := r.cfg.Stop; stop != nil {
-		select {
-		case <-stop:
-			return stopReason
-		default:
-		}
+	if r.isStopped() {
+		return stopReason
 	}
 
 	return ""
+}
+
+// isStopped reports whether the platform stops the launcher.
+func (r *phaseRun) isStopped() bool {
+	select {
+	case <-r.cfg.Stop:
+		return true
+	default:
+		return false
+	}
 }
 
 // execStep starts the process of the step and waits for its end, its
