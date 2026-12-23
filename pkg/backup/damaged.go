@@ -362,6 +362,11 @@ func (e *LiveBlobsError) Error() string {
 	return text
 }
 
+// Is reports whether target is the sentinel of e or ErrCorrupt.
+func (e *LiveBlobsError) Is(target error) bool {
+	return target == ErrCorrupt || (e.Sentinel != nil && target == e.Sentinel)
+}
+
 // refusal returns the reason of the stop, which names keys, and what a person
 // can do. It starts with "the backup".
 func (e *LiveBlobsError) refusal(keys string) string {
@@ -382,18 +387,14 @@ func (e *LiveBlobsError) refusal(keys string) string {
 		"records or do not open: %s. %sA restore never writes over a live blob, so it changed no live data. "+
 		"Put the good bytes back at these keys from a copy of the blob store, or move the wrong files away and "+
 		"keep them. The backup in the backup target holds a copy at blobs/<key>, and a restore of it writes a "+
-		"missing file back. Then run opendustpan restore again. Sealed bytes that do not open can also come from a wrong key-encryption key: %s: %s",
+		"missing file back. Then run opendustpan restore again. Sealed bytes that do not open can also come from "+
+		"a wrong key-encryption key: %s: %s",
 		e.Findings.Damaged, keys, missing, ErrLiveBlobsDamaged, ErrCorrupt)
 }
 
 // maxStateTexts bounds the state files that a refusal and a log line name. The
 // answer of the restore names more.
 const maxStateTexts = 3
-
-// Is reports whether target is the sentinel of e or ErrCorrupt.
-func (e *LiveBlobsError) Is(target error) bool {
-	return target == ErrCorrupt || (e.Sentinel != nil && target == e.Sentinel)
-}
 
 // checkLiveFindings refuses the restore when the manifest of the backup
 // before it names damaged live blobs, or more missing live blobs than limit

@@ -74,6 +74,19 @@ type failDelete struct {
 
 func (failDelete) Delete(context.Context, blob.Key) error { return errThrottled }
 
+// badRegistryFile returns the key of a registry file whose content hash is not
+// the one of wantBytes, and the section that names it.
+func badRegistryFile() (string, map[string][]RegistryFileEntry) {
+	const ns = "ns-aaaaaaaaaaaaaaaaaaaa"
+
+	sum := sha256.Sum256([]byte("other bytes"))
+	hash := hex.EncodeToString(sum[:])
+
+	return "namespaces/" + ns + "/registry/sha256/" + hash, map[string][]RegistryFileEntry{
+		ns: {{SHA256: hash, Size: 1, Release: "net", Version: "1.0.0"}},
+	}
+}
+
 // TestBackupCopyBlobsChecksTheContentKeyOfARegistryFile sends a registry file
 // whose bytes match the size and the MD5 of its row and not the SHA-256 of its
 // key, so that only the check of the content key finds it. A backup before a
@@ -82,12 +95,7 @@ func (failDelete) Delete(context.Context, blob.Key) error { return errThrottled 
 func TestBackupCopyBlobsChecksTheContentKeyOfARegistryFile(t *testing.T) {
 	t.Parallel()
 
-	other := sha256.Sum256([]byte("other bytes"))
-	hash := hex.EncodeToString(other[:])
-	key := "namespaces/ns-aaaaaaaaaaaaaaaaaaaa/registry/sha256/" + hash
-	sections := map[string][]RegistryFileEntry{
-		"ns-aaaaaaaaaaaaaaaaaaaa": {{SHA256: hash, Size: 1, Release: "net", Version: "1.0.0"}},
-	}
+	key, sections := badRegistryFile()
 
 	for _, sealed := range []bool{false, true} {
 		source, target := newMapStore(true, nil), newMapStore(true, nil)
@@ -114,11 +122,25 @@ func TestBackupCopyBlobsChecksTheContentKeyOfARegistryFile(t *testing.T) {
 			!strings.Contains(err.Error(), `release "net" version "1.0.0"`) {
 			t.Fatalf("sealed %t: copyBlobs of another backup = %v, want the release and ErrCorrupt", sealed, err)
 		}
+	}
+}
 
-		// The target held the key before: its copy stays.
+// TestBackupKeepsACopyThatItDidNotWrite proves that a bad live registry file
+// deletes no copy that the target held before, and that a bad copy which cannot
+// be deleted stops the backup.
+func TestBackupKeepsACopyThatItDidNotWrite(t *testing.T) {
+	t.Parallel()
+
+	key, sections := badRegistryFile()
+
+	for _, sealed := range []bool{false, true} {
+		source, target := newMapStore(true, nil), newMapStore(true, nil)
+		source.objects[key] = wantBytes()
 		target.objects["blobs/"+key] = []byte("other bytes")
+		s := backupService(source, target, fakeOpener{source: source, err: nil})
+		refs := []BlobRef{blobRef(key, wantBytes(), sealed)}
 
-		if _, _, err = s.copyBlobs(t.Context(), []BlobRef{ref}, recordDamage, sections); err != nil {
+		if _, _, err := s.copyBlobs(t.Context(), refs, recordDamage, sections); err != nil {
 			t.Fatalf("sealed %t: copyBlobs over a kept copy = %v", sealed, err)
 		}
 
@@ -191,13 +213,9 @@ func TestRecordNotHeldNamesTheFiles(t *testing.T) {
 	named.Files = []LiveFile{file}
 
 	u := newLiveBlobSetup(true)
-	if err := u.svc.recordNotHeld(
-		t.Context(),
-		stepContextWith(t, nil).Fence,
-		keyInput(),
-		manifest,
-		&named,
-	); err != nil {
+	fence := stepContextWith(t, nil).Fence
+
+	if err := u.svc.recordNotHeld(t.Context(), fence, keyInput(), manifest, &named); err != nil {
 		t.Fatalf("recordNotHeld = %v", err)
 	}
 
@@ -205,7 +223,7 @@ func TestRecordNotHeldNamesTheFiles(t *testing.T) {
 		t.Fatalf("audit events = %v, want one", u.live.events)
 	}
 
-	event := fmt.Sprint(u.live.events[0])
+	event := u.live.events[0]
 	for _, want := range []string{"leaves out 1 blobs", key, file.Text} {
 		if !strings.Contains(event, want) {
 			t.Errorf("audit event = %q, want it to hold %q", event, want)
@@ -263,7 +281,7 @@ func TestRegistryFilesAreNamedFromTheRows(t *testing.T) {
 	}
 	stored := `[{"sha256":"` + hash + `","size":1,"md5":""}]`
 
-	var many []map[string]any
+	many := make([]map[string]any, 0, MaxReleasesOfFile+2)
 	for range MaxReleasesOfFile + 2 {
 		many = append(many, row("net", stored))
 	}
@@ -316,6 +334,7 @@ func TestRegistryFilesAreNamedFromTheRows(t *testing.T) {
 			t.Errorf("%s: liveFilesOf = %+v, %v, want one file", tc.name, files, err)
 		case files[0].Text != tc.want:
 			t.Errorf("%s: text = %q, want %q", tc.name, files[0].Text, tc.want)
+		default:
 		}
 	}
 }

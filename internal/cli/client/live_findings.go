@@ -47,7 +47,8 @@ func writeLiveFindings(stdout io.Writer, holder string, found *LiveFindings) err
 		holder, found.Missing+found.Damaged, found.Named, found.Missing, found.Damaged)
 
 	files := found.Files[:min(len(found.Files), backup.MaxReportedLiveFiles)]
-	for _, file := range files {
+	for i := range files {
+		file := &files[i]
 		fmt.Fprintf(&b, "  %s %s: %s\n",
 			cleanLiveText(string(file.State)), cleanLiveText(file.Text), cleanLiveText(file.Key))
 	}

@@ -6408,9 +6408,6 @@
       },
       "LiveFile": {
         "properties": {
-          "itemId": {
-            "type": "string"
-          },
           "key": {
             "type": "string"
           },
@@ -6424,9 +6421,6 @@
             "type": "boolean"
           },
           "namespace": {
-            "type": "string"
-          },
-          "namespaceId": {
             "type": "string"
           },
           "number": {
@@ -6455,7 +6449,7 @@
           "unit": {
             "type": "string"
           },
-          "unitId": {
+          "unitID": {
             "type": "string"
           },
           "version": {

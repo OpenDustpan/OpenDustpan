@@ -65,11 +65,11 @@ type LiveFile struct {
 	// Text names the file in one line, for example `state of workspace "net"
 	// in namespace "acme", version sv-1 (serial 3)`.
 	Text        string `json:"text"`
-	NamespaceID string `json:"namespaceId,omitempty"`
+	NamespaceID string `json:"-"`
 	Namespace   string `json:"namespace,omitempty"`
 	// UnitID and Unit are the ID and the name of the workspace or the stack.
 	// The name of a stack is <project>/<stack>.
-	UnitID string `json:"unitId,omitempty"`
+	UnitID string `json:"unitID,omitempty"`
 	Unit   string `json:"unit,omitempty"`
 	// Release is the name of the registry release that names the file in the
 	// release rows of the backup. It is empty when no row names the file.
@@ -81,7 +81,7 @@ type LiveFile struct {
 	// update.
 	Number int64 `json:"number,omitempty"`
 	// ItemID is the ID of the job or of the item key.
-	ItemID string `json:"itemId,omitempty"`
+	ItemID string `json:"-"`
 	// Releases names the releases whose rows name the file, at most
 	// MaxReleasesOfFile, in the order of the rows. Release and Version are the
 	// first of them. One file can belong to many versions.
@@ -122,24 +122,47 @@ func liveFileOf(entry DamagedBlob) LiveFile {
 
 	file.NamespaceID = parts[1]
 
-	switch family, rest := parts[2], parts[3:]; {
-	case family == "tofu" && len(rest) == 3:
-		file.Kind, file.UnitID, file.Version = LiveFileState, rest[0], rest[1]
-	case family == "pulumi" && len(rest) == 3:
-		file.Kind, file.UnitID, file.Version = LiveFileCheckpoint, rest[0], rest[1]
-	case family == "pulumi" && len(rest) == 4 && rest[2] == "journal":
-		file.Kind, file.UnitID, file.Version = LiveFileJournal, rest[0], rest[1]
-	case family == "item-keys" && len(rest) == 2:
-		file.Kind, file.ItemID = LiveFileItemKey, rest[0]
-	case family == "job" && len(rest) == 4 && rest[1] == "plan":
-		file.Kind, file.ItemID = LiveFilePlan, rest[0]
-	case family == "job" && len(rest) == 4 && rest[1] == "log":
-		file.Kind, file.ItemID = LiveFileJobLog, rest[0]
-	case family == "registry" && len(rest) == 2 && rest[0] == "sha256":
-		file.Kind = LiveFileRegistry
+	rest := parts[3:]
+	file.Kind = liveFileKindOf(parts[2], rest)
+
+	switch file.Kind {
+	case LiveFileState, LiveFileCheckpoint, LiveFileJournal:
+		file.UnitID, file.Version = rest[0], rest[1]
+	case LiveFileItemKey, LiveFilePlan, LiveFileJobLog:
+		file.ItemID = rest[0]
+	case LiveFileRegistry, LiveFileOther:
+	default:
 	}
 
 	return file
+}
+
+// liveFileKindOf returns the kind of a file from the family of its key and
+// from rest, the parts of the key after the family.
+func liveFileKindOf(family string, rest []string) LiveFileKind {
+	for _, form := range []struct {
+		family string
+		// word is the text that the part at wordAt holds, or "" for a family
+		// with one form.
+		word   string
+		kind   LiveFileKind
+		wordAt int
+		parts  int
+	}{
+		{family: "tofu", word: "", wordAt: 0, parts: 3, kind: LiveFileState},
+		{family: "pulumi", word: "", wordAt: 0, parts: 3, kind: LiveFileCheckpoint},
+		{family: "pulumi", word: "journal", wordAt: 2, parts: 4, kind: LiveFileJournal},
+		{family: "item-keys", word: "", wordAt: 0, parts: 2, kind: LiveFileItemKey},
+		{family: "job", word: "plan", wordAt: 1, parts: 4, kind: LiveFilePlan},
+		{family: "job", word: "log", wordAt: 1, parts: 4, kind: LiveFileJobLog},
+		{family: "registry", word: "sha256", wordAt: 0, parts: 2, kind: LiveFileRegistry},
+	} {
+		if form.family == family && form.parts == len(rest) && (form.word == "" || form.word == rest[form.wordAt]) {
+			return form.kind
+		}
+	}
+
+	return LiveFileOther
 }
 
 // describe returns the text of f. Each name is quoted, and no field is
@@ -178,6 +201,7 @@ func (f LiveFile) describe() string {
 	case LiveFileRegistry:
 		return f.describeRegistry(quote, in)
 	case LiveFileOther:
+	default:
 	}
 
 	return "file of an unknown kind"
@@ -246,6 +270,25 @@ func unnamedFindings(manifest Manifest) BlobFindings {
 	return found
 }
 
+// The classes of a file, in the order in which an answer names them.
+const (
+	classMissingState = iota
+	classDamagedState
+	classOther
+)
+
+// class returns the class of f.
+func (f LiveFile) class() int {
+	switch {
+	case !f.Kind.isState():
+		return classOther
+	case f.State != DamageMissing:
+		return classDamagedState
+	default:
+		return classMissingState
+	}
+}
+
 // orderedLiveFiles returns the first MaxReportedLiveFiles files of damaged with
 // no names: missing state first, then damaged state, then the other kinds, each
 // in key order.
@@ -256,20 +299,8 @@ func orderedLiveFiles(damaged []DamagedBlob) []LiveFile {
 		files = append(files, liveFileOf(entry))
 	}
 
-	// 0 for missing state, 1 for damaged state, 2 for any other file.
-	class := func(f LiveFile) int {
-		switch {
-		case !f.Kind.isState():
-			return 2
-		case f.State != DamageMissing:
-			return 1
-		default:
-			return 0
-		}
-	}
-
 	slices.SortStableFunc(files, func(a, b LiveFile) int {
-		return cmp.Or(cmp.Compare(class(a), class(b)), cmp.Compare(a.Kind.rank(), b.Kind.rank()))
+		return cmp.Or(cmp.Compare(a.class(), b.class()), cmp.Compare(a.Kind.rank(), b.Kind.rank()))
 	})
 
 	return files[:min(len(files), MaxReportedLiveFiles)]
@@ -321,17 +352,17 @@ func nameLiveFiles(ctx context.Context, open PortableOpener, manifest Manifest, 
 			set: func(f *LiveFile, row namedRow) { f.Unit = row.text(portColName) },
 		},
 		{
-			name: "state_versions", kinds: []LiveFileKind{LiveFileState}, id: version,
+			name: portTableStateVersions, kinds: []LiveFileKind{LiveFileState}, id: version,
 			set: func(f *LiveFile, row namedRow) { f.Number = row.number("serial") },
 		},
 		{
-			name: "stacks", kinds: []LiveFileKind{LiveFileCheckpoint, LiveFileJournal}, id: unitID,
+			name: portTableStacks, kinds: []LiveFileKind{LiveFileCheckpoint, LiveFileJournal}, id: unitID,
 			set: func(f *LiveFile, row namedRow) {
 				f.Unit = row.text(portColProject) + "/" + row.text(portColName)
 			},
 		},
 		{
-			name: "updates", kinds: []LiveFileKind{LiveFileCheckpoint, LiveFileJournal}, id: version,
+			name: portTableUpdates, kinds: []LiveFileKind{LiveFileCheckpoint, LiveFileJournal}, id: version,
 			set: func(f *LiveFile, row namedRow) { f.Number = row.number(portColVersion) },
 		},
 	} {
@@ -365,20 +396,20 @@ func nameLiveFiles(ctx context.Context, open PortableOpener, manifest Manifest, 
 // the file. The manifest is not signed, so its release names are not facts: a
 // name that no row gives the file only sets ManifestDiffers.
 func nameRegistryFiles(ctx context.Context, open PortableOpener, manifest Manifest, files []LiveFile) error {
-	wanted := map[string]*LiveFile{}
+	namer := registryNamer{
+		wanted: map[string]*LiveFile{}, agrees: map[string]bool{},
+		listed: registryFileEntries(registryFileEntriesOf(manifest.RegistryFiles)),
+	}
 
 	for i := range files {
 		if files[i].Kind == LiveFileRegistry {
-			wanted[files[i].Key] = &files[i]
+			namer.wanted[files[i].Key] = &files[i]
 		}
 	}
 
-	if len(wanted) == 0 {
+	if len(namer.wanted) == 0 {
 		return nil
 	}
-
-	listed := registryFileEntries(registryFileEntriesOf(manifest.RegistryFiles))
-	agrees := map[string]bool{}
 
 	table, file, err := portableTableOf(manifest, "registry_releases")
 	if err != nil {
@@ -388,46 +419,68 @@ func nameRegistryFiles(ctx context.Context, open PortableOpener, manifest Manife
 	pos := columnIndex(table)
 
 	err = ReadPortableTable(ctx, open, file, table, func(v []any) error {
-		row := namedRow{values: v, pos: pos}
-		name, version := row.text(portColName), row.text(portColVersion)
-
-		keys, keysErr := registryRowKeys(row)
-		if keysErr != nil {
-			return keysErr
-		}
-
-		for _, key := range keys {
-			found, ok := wanted[key]
-			if !ok {
-				continue
-			}
-
-			if len(found.Releases) == 0 {
-				found.Release, found.Version = name, version
-			}
-
-			if len(found.Releases) < MaxReleasesOfFile {
-				found.Releases = append(found.Releases, FileRelease{Name: name, Version: version})
-			} else {
-				found.OtherReleases++
-			}
-
-			if entry := listed[key]; entry.Release == name && entry.Version == version {
-				agrees[key] = true
-			}
-		}
-
-		return nil
+		return namer.addRow(namedRow{values: v, pos: pos})
 	})
 	if err != nil {
 		return err
 	}
 
-	for key, found := range wanted {
-		found.ManifestDiffers = !agrees[key]
+	for key, found := range namer.wanted {
+		found.ManifestDiffers = !namer.agrees[key]
 	}
 
 	return nil
+}
+
+// registryNamer gives registry files the releases of the release rows.
+type registryNamer struct {
+	// wanted holds the files to name, by blob key.
+	wanted map[string]*LiveFile
+	// listed holds what the manifest says about each file, by blob key.
+	listed map[string]RegistryFileEntry
+	// agrees holds the keys for which a row and the manifest name one release.
+	agrees map[string]bool
+}
+
+// addRow adds the release of row to each wanted file that the row names.
+func (n registryNamer) addRow(row namedRow) error {
+	keys, err := registryRowKeys(row)
+	if err != nil {
+		return err
+	}
+
+	release := FileRelease{Name: row.text(portColName), Version: row.text(portColVersion)}
+
+	for _, key := range keys {
+		found, ok := n.wanted[key]
+		if !ok || found == nil {
+			continue
+		}
+
+		found.addRelease(release)
+
+		if entry := n.listed[key]; entry.Release == release.Name && entry.Version == release.Version {
+			n.agrees[key] = true
+		}
+	}
+
+	return nil
+}
+
+// addRelease adds one release that names f: the first one also sets Release
+// and Version, and one after the limit only counts.
+func (f *LiveFile) addRelease(release FileRelease) {
+	if len(f.Releases) == 0 {
+		f.Release, f.Version = release.Name, release.Version
+	}
+
+	if len(f.Releases) == MaxReleasesOfFile {
+		f.OtherReleases++
+
+		return
+	}
+
+	f.Releases = append(f.Releases, release)
 }
 
 // registryRowKeys returns the blob keys of the files that a release row names,
@@ -515,7 +568,9 @@ func lostStateTexts(found BlobFindings, limit int) string {
 
 	rest := 0
 
-	for _, file := range found.Files {
+	for i := range found.Files {
+		file := &found.Files[i]
+
 		switch {
 		case !file.Kind.isState():
 		case len(texts) < limit:

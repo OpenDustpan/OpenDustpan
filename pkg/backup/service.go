@@ -1533,7 +1533,7 @@ func registryFileCopyError(entries map[string]RegistryFileEntry, key string, cau
 // damage of the live blob: the function deletes the copy, unless the target
 // held the key before, so that no later backup keeps it as its first copy. Any
 // other blob passes.
-func (s *Service) checkCopiedRegistryFile(ctx context.Context, dest blob.Key, ref BlobRef, kept bool) error {
+func (s *Service) checkCopiedRegistryFile(ctx context.Context, dest blob.Key, ref BlobRef, copied copyResult) error {
 	hash, ok := registryFileSHAOfKey(ref.Key)
 	if !ok {
 		return nil
@@ -1544,7 +1544,7 @@ func (s *Service) checkCopiedRegistryFile(ctx context.Context, dest blob.Key, re
 		return err
 	}
 
-	if !kept {
+	if !copied.kept {
 		if delErr := s.target.Delete(ctx, dest); delErr != nil {
 			return errors.Join(err, fmt.Errorf("delete bad copy of blob %q: %w", ref.Key, delErr))
 		}
@@ -1883,7 +1883,7 @@ func (s *Service) copyPlainBlob(
 		return ManifestBlob{}, damage
 	}
 
-	if shaErr := s.checkCopiedRegistryFile(ctx, dest, ref, copied.kept); shaErr != nil {
+	if shaErr := s.checkCopiedRegistryFile(ctx, dest, ref, copied); shaErr != nil {
 		return ManifestBlob{}, shaErr
 	}
 
@@ -1931,7 +1931,7 @@ func (s *Service) copySealedBlob(
 
 	// No server seals a registry file. The check stays so that a row that says
 	// it is sealed cannot skip the check of its content key.
-	if shaErr := s.checkCopiedRegistryFile(ctx, dest, ref, copied.kept); shaErr != nil {
+	if shaErr := s.checkCopiedRegistryFile(ctx, dest, ref, copied); shaErr != nil {
 		return ManifestBlob{}, shaErr
 	}
 
@@ -2501,17 +2501,23 @@ func parseManifest(id ID, data []byte) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w", id, err)
 	}
 
-	if err := validDamaged(manifest.Damaged); err != nil {
-		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w: %w", id, err, ErrCorrupt)
-	}
-
-	if err := damagedOnce(manifest); err != nil {
-		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w: %w", id, err, ErrCorrupt)
-	}
-
-	if err := checkDamagedRegistryFiles(manifest); err != nil {
+	if err := checkDamagedList(manifest); err != nil {
 		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w: %w", id, err, ErrCorrupt)
 	}
 
 	return manifest, nil
+}
+
+// checkDamagedList checks the damaged list of manifest: the form of each entry,
+// that no key is in both lists, and that each registry file has its release.
+func checkDamagedList(manifest Manifest) error {
+	if err := validDamaged(manifest.Damaged); err != nil {
+		return err
+	}
+
+	if err := damagedOnce(manifest); err != nil {
+		return err
+	}
+
+	return checkDamagedRegistryFiles(manifest)
 }

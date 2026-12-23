@@ -88,12 +88,12 @@ func RunRestoreLostFiles(t *testing.T, newStore BlobDeleteFactory, newRig Stored
 		opener bool
 	}{
 		{kind: backup.LiveFileState, newRig: units, text: `state of workspace "network" in namespace "acme"`, opener: true},
-		{kind: backup.LiveFileCheckpoint, newRig: units, text: `state of stack "web/dev" in namespace "acme"`},
-		{kind: backup.LiveFileJournal, newRig: units, text: `of stack "web/dev" in namespace "acme"`},
-		{kind: backup.LiveFileItemKey, newRig: jobs, text: `item key "`},
-		{kind: backup.LiveFilePlan, newRig: jobs, text: `plan of job "`},
-		{kind: backup.LiveFileJobLog, newRig: jobs, text: `log of job "`},
-		{kind: backup.LiveFileRegistry, newRig: jobs, text: `file of registry release "net" version "1.0.0" in namespace "`},
+		{kind: backup.LiveFileCheckpoint, newRig: units, text: `state of stack "web/dev" in namespace "acme"`, opener: false},
+		{kind: backup.LiveFileJournal, newRig: units, text: `of stack "web/dev" in namespace "acme"`, opener: false},
+		{kind: backup.LiveFileItemKey, newRig: jobs, text: `item key "`, opener: false},
+		{kind: backup.LiveFilePlan, newRig: jobs, text: `plan of job "`, opener: false},
+		{kind: backup.LiveFileJobLog, newRig: jobs, text: `log of job "`, opener: false},
+		{kind: backup.LiveFileRegistry, newRig: jobs, text: `file of registry release "net" version "1.0.0" in namespace "`, opener: false},
 	} {
 		t.Run("a restore brings back a lost "+string(tc.kind)+" file", func(t *testing.T) {
 			t.Parallel()
@@ -349,9 +349,11 @@ func testRestoreLostStore(t *testing.T, r *lostFilesRig) {
 			row.State, row.Error, row.DevReport, backup.CodeLiveBlobsMissing)
 	}
 
-	var kinds []backup.LiveFileKind
-	for _, file := range row.DevReport.PreBackupFound.Files {
-		kinds = append(kinds, file.Kind)
+	files := row.DevReport.PreBackupFound.Files
+	kinds := make([]backup.LiveFileKind, 0, len(files))
+
+	for i := range files {
+		kinds = append(kinds, files[i].Kind)
 	}
 
 	want := []backup.LiveFileKind{backup.LiveFileState, backup.LiveFileCheckpoint, backup.LiveFileJournal}
@@ -632,7 +634,8 @@ func newLostUnitRig(t *testing.T, store BlobDeleteStore) *lostFilesRig {
 		t.Fatalf("store %T does not implement every port of a restore", store)
 	}
 
-	key := lostUnitKey(t, st, r.ns)
+	key := newStoredBlobInput(t).Key
+	storeLostUnitKey(t, st, r.ns, key)
 	_, _ = r.seedWorkspace(t)
 	r.seedJournaled(t)
 
@@ -713,17 +716,13 @@ func (r *blobDeleteRig) seedJournaled(t *testing.T) {
 	}
 }
 
-// lostUnitKey stores a data key of ns, so that a restore can prove the
-// key-encryption key, and returns that key.
-func lostUnitKey(t *testing.T, st restoreWorkerStore, ns namespace.Namespace) secret.Wrapper {
+// storeLostUnitKey stores a data key of ns that key wraps, so that a restore can
+// prove the key-encryption key.
+func storeLostUnitKey(t *testing.T, st restoreWorkerStore, ns namespace.Namespace, key secret.Wrapper) {
 	t.Helper()
-
-	in := newStoredBlobInput(t)
 
 	var rig StoredBlobBackupRig
 
 	rig.Keys = st
-	makeDataKey(t, &rig, ns, in.Key)
-
-	return in.Key
+	makeDataKey(t, &rig, ns, key)
 }

@@ -513,13 +513,8 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 	// The names come after the stage: it refuses a backup of another schema
 	// version with the two versions, and the names cannot be read from such a
 	// backup.
-	if dev.nameNotHeld != nil {
-		notHeld, nameErr := dev.nameNotHeld(ctx)
-		if nameErr != nil {
-			return nil, nameErr
-		}
-
-		dev.notHeld = &notHeld
+	if nameErr := dev.nameFiles(ctx); nameErr != nil {
+		return nil, nameErr
 	}
 
 	// The rows of the staged data name blobs too. The stage compares them with
@@ -1688,7 +1683,8 @@ func firstFindings(head string, found BlobFindings) string {
 	total := found.Missing + found.Damaged
 	parts := make([]string, 0, MaxReportedBlobKeys)
 
-	for _, file := range found.Files[:min(len(found.Files), MaxReportedBlobKeys)] {
+	for i := range min(len(found.Files), MaxReportedBlobKeys) {
+		file := &found.Files[i]
 		part := strconv.Quote(truncateKey(file.Key))
 		// A text of many long names gives way to the other keys.
 		if len(file.Text) <= maxRestoreEventBytes/2 {

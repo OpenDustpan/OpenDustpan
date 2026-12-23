@@ -755,11 +755,8 @@ func writeRestoreWarnings(stdout io.Writer, started []RestoreWarning, doc Restor
 		}
 	}
 
-	if err := writeLiveFindings(
-		stdout,
-		heldBy(doc.PreBackupID, "the backup before this restore"),
-		doc.PreBackupFound,
-	); err != nil {
+	preBackup := heldBy(doc.PreBackupID, "the backup before this restore")
+	if err := writeLiveFindings(stdout, preBackup, doc.PreBackupFound); err != nil {
 		return err
 	}
 

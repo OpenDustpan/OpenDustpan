@@ -334,6 +334,12 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 		return
 	}
 
+	h.writeGoodCheck(ctx, w, id, expiryCount)
+}
+
+// writeGoodCheck writes the check answer of backup id, whose objects are all
+// good. The backup is complete when it also holds each blob that its data names.
+func (h *Handler) writeGoodCheck(ctx context.Context, w http.ResponseWriter, id backup.ID, expiryCount int64) {
 	_, notHeld, err := h.readHeld(ctx, id)
 	if err != nil {
 		h.writeError(ctx, w, err)

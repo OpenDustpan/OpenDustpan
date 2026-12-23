@@ -122,6 +122,23 @@ type devRun struct {
 	nameNotHeld func(ctx context.Context) (BlobFindings, error)
 }
 
+// nameFiles names the files of notHeld from the rows of the backup. It does
+// nothing for a backup that holds every blob.
+func (d *devRun) nameFiles(ctx context.Context) error {
+	if d.nameNotHeld == nil {
+		return nil
+	}
+
+	named, err := d.nameNotHeld(ctx)
+	if err != nil {
+		return err
+	}
+
+	d.notHeld = &named
+
+	return nil
+}
+
 // production reports whether the live installation is a production
 // installation, the only side that the dev data rules protect.
 func (d *devRun) production() bool {

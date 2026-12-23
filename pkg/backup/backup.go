@@ -180,9 +180,9 @@ const TableTOTPFactors = "mfa_totp_factors"
 //nolint:gochecknoglobals // The shared frozen table list: Go has no constant slices, and both adapters use this one source.
 var Tables = []string{
 	portTableNamespaces,
-	"stacks",
+	portTableStacks,
 	"stack_tags",
-	"updates",
+	portTableUpdates,
 	"checkpoints",
 	"checkpoint_supersedes",
 	"update_events",
@@ -206,7 +206,7 @@ var Tables = []string{
 	"gate_records",
 	"blob_purges",
 	"workspaces",
-	"state_versions",
+	portTableStateVersions,
 	"audit_entries",
 	TablePrincipals,
 	TablePrincipalGroups,
