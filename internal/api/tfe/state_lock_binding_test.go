@@ -8,11 +8,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/tfe"
+	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -29,6 +32,7 @@ func (twoTokenAuthenticator) AuthenticateToken(_ context.Context, raw string) (i
 		"token-session": "",
 		"token-job":     "",
 		"token-job-a":   "",
+		"token-no-job":  "",
 	}
 
 	id, ok := ids[raw]
@@ -36,7 +40,9 @@ func (twoTokenAuthenticator) AuthenticateToken(_ context.Context, raw string) (i
 		return identity.Principal{}, identity.ErrUnauthenticated
 	}
 
-	if jobID, isJob := map[string]string{"token-job": "job-b", "token-job-a": "job-a"}[raw]; isJob {
+	jobs := map[string]string{"token-job": "job-b", "token-job-a": "job-a", "token-no-job": ""}
+
+	if jobID, isJob := jobs[raw]; isJob {
 		return identity.Principal{
 			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
 			Subject: "tester", DisplayName: "Tester", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
@@ -809,8 +815,8 @@ func (f forceUnlockUnderALock) GetByID(_ context.Context, id workspace.ID) (work
 }
 
 // TestForceUnlockByAJobKeepsTheLockOfAnotherJob sends a force-unlock. A job
-// never ends the lock of another job or of its own person: 409 with one denied
-// entry and no call of the service. The last row lets the service refuse alone,
+// never ends a lock that does not name it, whoever holds the lock: 403 with the
+// holder and the way out, one denied entry and no call of the service. The last row lets the service refuse alone,
 // and the entry is there too. A person passes. It fails when the handler stops
 // comparing the job, or stops writing the entry.
 func TestForceUnlockByAJobKeepsTheLockOfAnotherJob(t *testing.T) {
@@ -850,6 +856,19 @@ func TestForceUnlockByAJobKeepsTheLockOfAnotherJob(t *testing.T) {
 			refused: true,
 		},
 		{
+			name:    "another person",
+			holder:  "bob",
+			lockJob: "",
+			caller:  "token-job-a",
+			err:     nil,
+			calls:   0,
+			refused: true,
+		},
+		{
+			name: "no job and a lock of no job", holder: "tester", lockJob: "", caller: "token-no-job",
+			err: nil, calls: 0, refused: true,
+		},
+		{
 			name:    "the job of the lock",
 			holder:  "tester",
 			lockJob: "job-a",
@@ -886,7 +905,7 @@ func TestForceUnlockByAJobKeepsTheLockOfAnotherJob(t *testing.T) {
 
 			want, wantDenied := http.StatusOK, 0
 			if tc.refused {
-				want, wantDenied = http.StatusConflict, 1
+				want, wantDenied = http.StatusForbidden, 1
 			}
 
 			if calls := len(ws.recorded()); rec.Code != want || calls != tc.calls {
@@ -897,8 +916,154 @@ func TestForceUnlockByAJobKeepsTheLockOfAnotherJob(t *testing.T) {
 			if got := forceUnlockDenials(entries); got != wantDenied {
 				t.Fatalf("denied entries = %d, want %d", got, wantDenied)
 			}
+
+			if tc.refused {
+				checkJobUnlockText(t, rec, tc.holder)
+			}
 		})
 	}
+}
+
+// checkJobUnlockText checks that a refused unlock of a job names the holder in
+// the words that go-tfe parses, and says who ends the lock.
+func checkJobUnlockText(t *testing.T, rec *httptest.ResponseRecorder, holder string) {
+	t.Helper()
+
+	want := "is locked by User " + holder + ". " + tofuunit.JobUnlockText
+	if !strings.Contains(rec.Body.String(), want) || !strings.Contains(rec.Body.String(), errcode.AccessDenied) {
+		t.Fatalf("answer %s, want the text %q", rec.Body, want)
+	}
+}
+
+// allowingUnlock holds a lock and accepts each unlock, as if the check of the
+// service is absent. It counts the calls.
+type allowingUnlock struct {
+	stubWorkspaces
+
+	calls   *atomic.Int64
+	readErr error
+	lock    workspace.Lock
+}
+
+func (w allowingUnlock) GetByID(_ context.Context, id workspace.ID) (workspace.Workspace, error) {
+	if w.readErr != nil {
+		return workspace.Workspace{}, w.readErr
+	}
+
+	ws, err := stubWorkspaceByID(id)
+	ws.Lock = w.lock
+
+	return ws, err
+}
+
+func (w allowingUnlock) Unlock(_ context.Context, id workspace.ID, _ string) (workspace.Workspace, error) {
+	w.calls.Add(1)
+
+	return stubWorkspaceByID(id)
+}
+
+// TestUnlockByAJobNeedsItsOwnLock sends an unlock while the service accepts each
+// one, so the handler is the only check. A job ends only a lock that names its
+// job: each other lock gives 403 with the holder and the way out, one denied
+// entry and no call of the service. A failed read calls no service. It fails
+// when the handler stops comparing the job.
+func TestUnlockByAJobNeedsItsOwnLock(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, holder, lockJob, caller string
+		readErr                       error
+		want                          int
+	}{
+		{"another job", "tester", "job-b", "token-job-a", nil, http.StatusForbidden},
+		{"a job of another person", "bob", "job-b", "token-job-a", nil, http.StatusForbidden},
+		{"the person of the job", "tester", "", "token-job-a", nil, http.StatusForbidden},
+		{"another person", "bob", "", "token-job-a", nil, http.StatusForbidden},
+		{"no job and a lock of no job", "tester", "", "token-no-job", nil, http.StatusForbidden},
+		{"a failed read", "tester", "job-a", "token-job-a", errAuditBoom, http.StatusInternalServerError},
+		{"the job of the lock", "tester", "job-a", "token-job-a", nil, http.StatusOK},
+		{"a person", "tester", "job-b", "token-a", nil, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ws := allowingUnlock{
+				stubWorkspaces: stubWorkspaces{}, calls: new(atomic.Int64), readErr: tc.readErr,
+				lock: workspace.Lock{
+					LockedAt: stubWorkspaceTime(), ID: "lock-1", Holder: tc.holder,
+					Reason: "", TokenID: "", JobID: tc.lockJob,
+				},
+			}
+			entries := newTestAudit()
+
+			req := httptest.NewRequestWithContext(
+				t.Context(), http.MethodPost, "/api/v2/workspaces/ws-test123/actions/unlock", http.NoBody,
+			)
+			req.Header.Set("Authorization", "Bearer "+tc.caller)
+
+			rec := httptest.NewRecorder()
+			newTwoTokenHandlerWithAudit(t, ws, newFakeGuard(nil), entries).ServeHTTP(rec, req)
+
+			wantCalls := int64(0)
+			if tc.want == http.StatusOK {
+				wantCalls = 1
+			}
+
+			if calls := ws.calls.Load(); rec.Code != tc.want || calls != wantCalls {
+				t.Fatalf("unlock answers %d with %d calls, want %d and %d: %s",
+					rec.Code, calls, tc.want, wantCalls, rec.Body)
+			}
+
+			if tc.want == http.StatusForbidden {
+				checkUnlockDenials(t, entries)
+				checkJobUnlockText(t, rec, tc.holder)
+			}
+		})
+	}
+}
+
+// checkUnlockDenials checks that entries holds one denied unit:write entry of
+// the lock binding, and no other entry.
+func checkUnlockDenials(t *testing.T, entries *testAudit) {
+	t.Helper()
+
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	if len(entries.entries) != 1 {
+		t.Fatalf("entries = %+v, want one", entries.entries)
+	}
+
+	e := &entries.entries[0]
+	if e.Outcome != audit.OutcomeDenied || e.Action != string(identity.ActionUnitWrite) ||
+		!strings.HasPrefix(e.Reason, "the lock was taken with another token or job") {
+		t.Fatalf("entry = %+v, want a denied unit:write entry of the binding", e)
+	}
+}
+
+// TestUnlockByAJobNamesTheWayOut lets the service refuse the unlock of a job.
+// The answer is 403 with the holder and the way out, and one denied entry.
+// It fails when the handler answers a job as it answers another token.
+func TestUnlockByAJobNamesTheWayOut(t *testing.T) {
+	t.Parallel()
+
+	entries := newTestAudit()
+	ws := &lockTokenWorkspaces{stubWorkspaces: stubWorkspaces{}, mu: sync.Mutex{}, passed: nil}
+
+	req := httptest.NewRequestWithContext(
+		t.Context(), http.MethodPost, "/api/v2/workspaces/ws-test123/actions/unlock", http.NoBody,
+	)
+	req.Header.Set("Authorization", "Bearer token-job-a")
+
+	rec := httptest.NewRecorder()
+	newTwoTokenHandlerWithAudit(t, ws, newFakeGuard(nil), entries).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", rec.Code)
+	}
+
+	checkBindingConflict(t, rec, entries, 0)
+	checkJobUnlockText(t, rec, "tester")
 }
 
 // forceUnlockDenials counts the denied unit:write-forced entries of a job that

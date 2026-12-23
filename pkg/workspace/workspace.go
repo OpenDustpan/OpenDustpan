@@ -413,26 +413,16 @@ func (w Workspace) refuseOtherBinding(holder, tokenID, jobID string) error {
 }
 
 // refuseOtherJob refuses a caller that is the job jobID when the lock of w
-// does not name this job: ErrLockTokenMismatch. An empty jobID is a caller
-// with no job token, and gives nil.
+// does not name this job, whoever holds the lock: ErrLockTokenMismatch. An
+// empty jobID is a caller with no mark of a job token, and gives nil. So a lock
+// that names no job is never the lock of a job: a caller with a broken job token
+// names an ID that no job has (identity.Principal.JobMark).
 func (w Workspace) refuseOtherJob(jobID string) error {
 	if !w.Lock.Locked() || jobID == "" || jobID == w.Lock.JobID {
 		return nil
 	}
 
 	return lockRefused(w.Lock, fmt.Errorf("%w: held by %s", ErrLockTokenMismatch, w.Lock.Holder))
-}
-
-// refuseForcedByOtherJob refuses a force-unlock by the job jobID, with the
-// subject by, of a lock that another job took and of a lock that by holds
-// without this job: ErrLockTokenMismatch. The force-unlock is the way out of a
-// person, and a job that uses it ends the run of someone else.
-func (w Workspace) refuseForcedByOtherJob(by, jobID string) error {
-	if w.Lock.JobID == "" && w.Lock.Holder != by {
-		return nil
-	}
-
-	return w.refuseOtherJob(jobID)
 }
 
 // forceUnlock releases the lock whoever holds it, and records a forced

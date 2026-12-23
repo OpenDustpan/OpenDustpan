@@ -1098,22 +1098,22 @@ func (s *Service) UnlockLock(ctx context.Context, id ID, lockID, holder string) 
 			return w, errRepeated
 		}
 
-		given := Lock{LockedAt: time.Time{}, ID: lockID, Holder: "", Reason: "", TokenID: "", JobID: ""}
-
-		if lockErr := checkLockID(w, given); lockErr != nil {
-			return Workspace{}, lockErr
-		}
-
 		// A job token has the subject of the person who started the job, and the
 		// refusal of a lock request names the lock ID. So neither the holder nor
 		// the ID tells this job from another job of the same person.
 		//
-		// Defense in depth: the HTTP backend handler refuses this unlock too, from
-		// its own read of the workspace. This check does not rely on that refusal.
-		if w.Lock.Holder == holder {
-			if jobErr := w.refuseOtherJob(JobFrom(ctx)); jobErr != nil {
-				return Workspace{}, jobErr
-			}
+		// Defense in depth: both API handlers refuse this unlock too, from
+		// their own read of the workspace. This check does not rely on them. It comes
+		// before the check of the lock ID, so a job gets one answer for each lock
+		// that does not name it.
+		if jobErr := w.refuseOtherJob(JobFrom(ctx)); jobErr != nil {
+			return Workspace{}, jobErr
+		}
+
+		given := Lock{LockedAt: time.Time{}, ID: lockID, Holder: "", Reason: "", TokenID: "", JobID: ""}
+
+		if lockErr := checkLockID(w, given); lockErr != nil {
+			return Workspace{}, lockErr
 		}
 
 		// Defense in depth: the TFE handler passes the token of the caller; this
@@ -1144,18 +1144,18 @@ func checkLockID(w Workspace, expect Lock) error {
 }
 
 // checkForcedRelease refuses a force-unlock of a lock other than expect, and a
-// force-unlock by a job of the lock of another job or of the person by, who
-// started the job.
+// force-unlock by a job of a lock that does not name this job. The force-unlock
+// is the way out of a person.
 //
 // Defense in depth: both API adapters refuse that job too, from their own read
 // of the workspace. This check does not rely on those refusals or on the
 // permission of the caller.
-func checkForcedRelease(ctx context.Context, w Workspace, expect Lock, by string) error {
-	if err := checkLockID(w, expect); err != nil {
+func checkForcedRelease(ctx context.Context, w Workspace, expect Lock) error {
+	if err := w.refuseOtherJob(JobFrom(ctx)); err != nil {
 		return err
 	}
 
-	return w.refuseForcedByOtherJob(by, JobFrom(ctx))
+	return checkLockID(w, expect)
 }
 
 // ForceUnlock releases the lock whoever holds it, as `tofu force-unlock` does.
@@ -1195,9 +1195,9 @@ func (s *Service) ForceUnlock(
 // another holder, is refused with ErrLockMismatch. On a unit that is not
 // locked, a request that repeats the last forced release by the same principal
 // succeeds without a change and without an audit entry; any other request
-// fails with ErrNotLocked. A request that names its job with WithJob does not
-// release the lock of another job, or a lock that by holds without that job
-// (ErrLockTokenMismatch). The check runs before the
+// fails with ErrNotLocked. A request that names its job with WithJob
+// releases only a lock that names this job (ErrLockTokenMismatch otherwise).
+// The check runs before the
 // fence and in the revision the release saves, so a lock taken after the caller
 // read the unit is not released.
 //
@@ -1229,7 +1229,7 @@ func (s *Service) ForceUnlockLock(
 		return s.repeatedForceUnlock(ctx, w, expect, by)
 	}
 
-	if lockErr := checkForcedRelease(ctx, w, expect, by); lockErr != nil {
+	if lockErr := checkForcedRelease(ctx, w, expect); lockErr != nil {
 		return Workspace{}, false, lockErr
 	}
 
@@ -2046,7 +2046,7 @@ func (s *Service) releaseWithoutState(
 		return Workspace{}, err
 	}
 
-	if lockErr := checkForcedRelease(ctx, current, expect, by); lockErr != nil {
+	if lockErr := checkForcedRelease(ctx, current, expect); lockErr != nil {
 		return Workspace{}, lockErr
 	}
 

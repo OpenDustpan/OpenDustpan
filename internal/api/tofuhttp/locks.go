@@ -368,8 +368,8 @@ func (h *Handler) createWorkspace(
 // unlockWorkspace serves UNLOCK. The lock ID of the body must be the current
 // lock. An UNLOCK that names another lock, or a lock held by another principal,
 // answers 409 with the current lock info. A principal that does not hold the lock
-// makes a force-unlock, which forceUnlockWorkspace serves. A job token never
-// ends the lock of another job or of the person who started the job.
+// makes a force-unlock, which forceUnlockWorkspace serves. A job token ends only
+// a lock that names its job: each other lock answers 403 with its lock info.
 func (h *Handler) unlockWorkspace(w http.ResponseWriter, r *http.Request, c call) {
 	ctx := r.Context()
 
@@ -393,21 +393,22 @@ func (h *Handler) unlockWorkspace(w http.ResponseWriter, r *http.Request, c call
 		return
 	}
 
-	if ws.Lock.ID != info.ID {
-		h.recordLockRefusal(ctx, r, c, "unlock names a lock that is not the current lock")
-		h.writeConflict(w, ws.Lock)
-
-		return
-	}
-
 	// A job token has the subject of the person who started the job, so another
 	// job of this person matches the holder below, and the 423 of its own LOCK
-	// told it the lock ID.
+	// told it the lock ID. The check comes before the check of the ID: a job gets the
+	// same answer for each lock that does not name it.
 	//
 	// Defense in depth: the workspace service refuses this unlock too. This
 	// check does not rely on that refusal or on the permission of the caller.
 	if lockTakenByOtherJob(ws.Lock, c.principal) {
 		h.recordLockRefusal(ctx, r, c, reasonOtherJob)
+		h.writeJobRefusal(w, ws.Lock)
+
+		return
+	}
+
+	if ws.Lock.ID != info.ID {
+		h.recordLockRefusal(ctx, r, c, "unlock names a lock that is not the current lock")
 		h.writeConflict(w, ws.Lock)
 
 		return
@@ -423,7 +424,7 @@ func (h *Handler) unlockWorkspace(w http.ResponseWriter, r *http.Request, c call
 }
 
 // reasonOtherJob is the reason of the denied entry of an UNLOCK by a job that
-// did not take the lock.
+// the lock does not name.
 const reasonOtherJob = "the lock does not name the job of the token"
 
 // unlockFree serves an UNLOCK of a workspace that holds no lock. OpenTofu
@@ -474,7 +475,7 @@ func (h *Handler) unlockHeld(w http.ResponseWriter, r *http.Request, c call, id 
 
 	// The job of a job token is the origin of the release: the state version
 	// that the release publishes records it.
-	_, err := h.ws.UnlockLock(workspace.WithJob(ctx, c.principal.JobTokenID()), id, lockID, c.principal.Subject)
+	_, err := h.ws.UnlockLock(workspace.WithJob(ctx, c.principal.JobMark()), id, lockID, c.principal.Subject)
 	if errors.Is(err, workspace.ErrLockedByOther) || errors.Is(err, workspace.ErrNotLocked) ||
 		errors.Is(err, workspace.ErrLockMismatch) {
 		h.recordLockRefusal(ctx, r, c, "the lock changed or is held by another principal")
@@ -512,8 +513,14 @@ func (h *Handler) recordLockRefusal(ctx context.Context, r *http.Request, c call
 // writeConflict answers 409 with the current lock info, or with no body when
 // the workspace is unlocked.
 func (h *Handler) writeConflict(w http.ResponseWriter, held workspace.Lock) {
+	h.writeLockInfo(w, http.StatusConflict, held)
+}
+
+// writeLockInfo answers status with the lock info of held, or with no body when
+// held is no lock.
+func (h *Handler) writeLockInfo(w http.ResponseWriter, status int, held workspace.Lock) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusConflict)
+	w.WriteHeader(status)
 
 	if !held.Locked() {
 		return
@@ -524,12 +531,25 @@ func (h *Handler) writeConflict(w http.ResponseWriter, held workspace.Lock) {
 	}
 }
 
+// writeJobRefusal answers 403 with the lock info to a job that the lock held
+// does not name. Info says who ends the lock, in place of the reason of the lock.
+func (h *Handler) writeJobRefusal(w http.ResponseWriter, held workspace.Lock) {
+	held.Reason = tofuunit.JobUnlockText
+	h.writeLockInfo(w, http.StatusForbidden, held)
+}
+
 // writeHeldOrConflict answers a refused UNLOCK with the lock that holds the
-// workspace now, as 409.
+// workspace now, as 409. A job that the lock does not name gets 403.
 func (h *Handler) writeHeldOrConflict(ctx context.Context, w http.ResponseWriter, c call, refused error) {
 	lock, err := h.refusingLock(ctx, c, refused)
 	if err != nil {
 		h.writeError(ctx, w, refused)
+
+		return
+	}
+
+	if errors.Is(refused, workspace.ErrLockTokenMismatch) && c.principal.ClaimsJob() {
+		h.writeJobRefusal(w, lock)
 
 		return
 	}

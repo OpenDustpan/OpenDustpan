@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -320,6 +321,16 @@ type releaseCase struct {
 	want error
 }
 
+// brokenJobToken returns a principal with the credential of a job token and no
+// job ID.
+func brokenJobToken() identity.Principal {
+	var p identity.Principal
+
+	p.Credential = identity.CredentialJobToken
+
+	return p
+}
+
 // checkRelease takes the lock of tc, releases it with release as the caller of
 // tc and proves the answer. After a refusal the lock is the same.
 func checkRelease(t *testing.T, tc releaseCase, release func(ctx context.Context, f fixture) error) {
@@ -363,6 +374,11 @@ func TestUnlockLockByAJobNeedsItsOwnLock(t *testing.T) {
 		{name: "the job of the lock", holder: "alice", lockJob: "job-a", job: "job-a", want: nil},
 		{name: "another job", holder: "alice", lockJob: "job-a", job: "job-b", want: mismatch},
 		{name: "a job and the lock of its person", holder: "alice", lockJob: "", job: "job-b", want: mismatch},
+		{name: "a job and the lock of another person", holder: "bob", lockJob: "", job: "job-b", want: mismatch},
+		{
+			name: "a broken job token and a lock of no job", holder: "alice", lockJob: "", job: brokenJobToken().JobMark(),
+			want: mismatch,
+		},
 		{name: "the person of the job", holder: "alice", lockJob: "job-a", job: "", want: nil},
 		{name: "a person and a lock of no job", holder: "alice", lockJob: "", job: "", want: nil},
 	} {
@@ -390,8 +406,13 @@ func TestForceUnlockByAJobKeepsTheLockOfAnotherJob(t *testing.T) {
 		{name: "another job", holder: "alice", lockJob: "job-a", job: "job-b", want: mismatch},
 		{name: "a job of another person", holder: "bob", lockJob: "job-a", job: "job-b", want: mismatch},
 		{name: "a job and the lock of its person", holder: "alice", lockJob: "", job: "job-b", want: mismatch},
-		{name: "a job and the lock of another person", holder: "bob", lockJob: "", job: "job-b", want: nil},
+		{name: "a job and the lock of another person", holder: "bob", lockJob: "", job: "job-b", want: mismatch},
+		{
+			name: "a broken job token and a lock of no job", holder: "alice", lockJob: "", job: brokenJobToken().JobMark(),
+			want: mismatch,
+		},
 		{name: "a person", holder: "bob", lockJob: "job-a", job: "", want: nil},
+		{name: "a person and a lock of no job", holder: "bob", lockJob: "", job: "", want: nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
