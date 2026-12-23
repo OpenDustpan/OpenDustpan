@@ -1421,7 +1421,7 @@ func assembleWorkers(
 		notifier:   nil,
 		fetches:    fetches,
 	}
-	if warnErr := out.configureTokenWarnings(cfg, svc.tokens); warnErr != nil {
+	if warnErr := out.configureTokenWarnings(cfg, svc.tokens, svc.namespaces); warnErr != nil {
 		return assembleWorkersOut{}, warnErr
 	}
 
