@@ -271,7 +271,13 @@ func (s *Store) swapLockedTx(
 	}
 
 	if plan.after != nil {
-		return plan.after(tx, *kept)
+		if err := plan.after(tx, *kept); err != nil {
+			return err
+		}
+	}
+
+	if s.swapBeforeCommitHook != nil {
+		return s.swapBeforeCommitHook(ctx)
 	}
 
 	return nil

@@ -85,6 +85,10 @@ type Store struct {
 	// transaction rolls back. Tests set it to prove that a retry of a swap
 	// starts again from the staged schema. Nil in production.
 	swapAfterKeepHook func(ctx context.Context) error
+	// swapBeforeCommitHook, when set, runs in the swap transaction after its
+	// last statement and before its commit. A non-nil error fails the swap.
+	// Nil in production.
+	swapBeforeCommitHook func(ctx context.Context) error
 	// swapBeforeLockHook, when set, runs in the swap transaction after
 	// the first pass of the copy of the durable operations and steps and
 	// before the lock of the control tables. Tests set it to hold a swap open
@@ -271,34 +275,35 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 	}
 
 	s := &Store{
-		tlsPolicy:           tlspolicy.Policy{},
-		starts:              startsignal.Hub{},
-		pool:                nil,
-		txs:                 guardedPool{pool: nil, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false}},
-		queries:             nil,
-		stagingMu:           sync.Mutex{},
-		stagingSchema:       "",
-		keepAccessHook:      nil,
-		swapHook:            nil,
-		swapAfterKeepHook:   nil,
-		swapBeforeLockHook:  nil,
-		betweenProfileReads: atomic.Pointer[func()]{},
-		snapshotBegin:       snapshotBeginQuery(liveSchemaName(cfg.ConnConfig.RuntimeParams["search_path"])),
-		beforeLockDelete:    nil,
-		afterSequenceCheck:  nil,
-		stateLockWait:       0,
-		binaryVersion:       "",
-		gate:                nil,
-		kind:                "",
-		noMigrate:           false,
-		logger:              slog.New(slog.DiscardHandler),
-		tracer:              nil,
-		failover:            failover,
-		guard:               nil,
-		marks:               newLongMarks(),
-		reads:               guardedDB{inner: nil, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false}},
-		attemptDeadline:     secret.AttemptDeadline,
-		now:                 time.Now,
+		tlsPolicy:            tlspolicy.Policy{},
+		starts:               startsignal.Hub{},
+		pool:                 nil,
+		txs:                  guardedPool{pool: nil, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false}},
+		queries:              nil,
+		stagingMu:            sync.Mutex{},
+		stagingSchema:        "",
+		keepAccessHook:       nil,
+		swapHook:             nil,
+		swapAfterKeepHook:    nil,
+		swapBeforeCommitHook: nil,
+		swapBeforeLockHook:   nil,
+		betweenProfileReads:  atomic.Pointer[func()]{},
+		snapshotBegin:        snapshotBeginQuery(liveSchemaName(cfg.ConnConfig.RuntimeParams["search_path"])),
+		beforeLockDelete:     nil,
+		afterSequenceCheck:   nil,
+		stateLockWait:        0,
+		binaryVersion:        "",
+		gate:                 nil,
+		kind:                 "",
+		noMigrate:            false,
+		logger:               slog.New(slog.DiscardHandler),
+		tracer:               nil,
+		failover:             failover,
+		guard:                nil,
+		marks:                newLongMarks(),
+		reads:                guardedDB{inner: nil, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false}},
+		attemptDeadline:      secret.AttemptDeadline,
+		now:                  time.Now,
 	}
 
 	pool, err := s.openPool(ctx, cfg, opts)

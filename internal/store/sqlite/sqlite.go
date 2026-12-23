@@ -184,14 +184,23 @@ type Store struct {
 	// window. Nil in production.
 	keepAccessHook func(ctx context.Context)
 	// swapAfterKeepHook, when set, runs in the swap of a restore after the
-	// keeps of the staged copy and before the fence. A non-nil error fails the
+	// keeps of the work copy and before the fence. A non-nil error fails the
 	// swap. Tests set it to prove that a retry of a swap starts again from the
 	// staged file. Nil in production.
 	swapAfterKeepHook func(ctx context.Context) error
-	// areaSwapMu makes the first pass of the copy of the durable control
-	// tables and the swap of one staging area of a restore run one after the
-	// other, so that a holder that lost its claim cannot write the staged file
-	// while another holder swaps it.
+	// swapBeforeCommitHook, when set, runs in the fence transaction of a swap
+	// after its last statement and before its commit. A non-nil error fails
+	// the swap. Nil in production.
+	swapBeforeCommitHook func(ctx context.Context) error
+	// swapBeforeRenameHook, when set, runs in a swap after the commit of the
+	// fence, in the place of the rename when it returns an error: the swap
+	// then takes the path of a failed rename. Tests set it to prove that a
+	// retry starts again from the staged file. Nil in production.
+	swapBeforeRenameHook func(ctx context.Context) error
+	// areaSwapMu makes the work copy, the first pass of the copy of the
+	// durable control tables and the swap of one staging area of a restore run
+	// one after the other, so that a holder that lost its claim cannot write
+	// the work copy while another holder swaps it.
 	areaSwapMu sync.Mutex
 	// swapBeforeLockHook, when set, runs in the swap of a staging area of a
 	// restore after the first pass of the copy of the durable operations and
@@ -469,6 +478,8 @@ func newStore(conn *sql.DB, path string, guard *processGuard) *Store {
 		busyWarned:               false,
 		keepAccessHook:           nil,
 		swapAfterKeepHook:        nil,
+		swapBeforeCommitHook:     nil,
+		swapBeforeRenameHook:     nil,
 		areaSwapMu:               sync.Mutex{},
 		swapBeforeLockHook:       nil,
 		swapInFirstPassHook:      nil,

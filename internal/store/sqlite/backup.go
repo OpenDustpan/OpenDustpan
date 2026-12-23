@@ -813,7 +813,7 @@ func (s *Store) swapDatabaseLocked(ctx context.Context, temp string) error {
 		}
 	}
 
-	if err := os.Rename(temp, s.path); err != nil {
+	if err := s.renameSwapped(ctx, temp); err != nil {
 		renameErr := fmt.Errorf("move restored database into place: %w", err)
 		reopenErr := s.reopenDatabase(ctx)
 
@@ -832,6 +832,17 @@ func (s *Store) swapDatabaseLocked(ctx context.Context, temp string) error {
 	s.warnWideFiles(ctx, wide)
 
 	return nil
+}
+
+// renameSwapped renames the staged file temp over the live database file.
+func (s *Store) renameSwapped(ctx context.Context, temp string) error {
+	if s.swapBeforeRenameHook != nil {
+		if err := s.swapBeforeRenameHook(ctx); err != nil {
+			return err
+		}
+	}
+
+	return os.Rename(temp, s.path)
 }
 
 // reopenDatabase reopens the store on its current path after a swap failure
