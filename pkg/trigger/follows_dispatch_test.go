@@ -206,26 +206,26 @@ func checkDispatch(t *testing.T, mode, want string, prime func(*dispatchProbe) c
 		ctx = prime(probe)
 	}
 	out, err := d.Upstream(ctx, trigger.Applied{Unit: row.Source, Version: "v-2"})
-	checkDispatchOutcome(t, row, out, err)
-	if strings.HasSuffix(mode, " late") {
-		got := out[0].Err
-		if errors.Is(got, job.ErrCheckUnavailable) != (mode == "service read failed late") ||
-			errors.Is(got, errGrantDown) {
-			t.Error("only a failed service recheck should report an outage, without the store error")
-		}
-	}
+	checkDispatchOutcome(t, row, out, err, mode)
 	if starter.started != 0 || savers.started != 0 {
 		t.Fatal("unexpected start or saver check")
 	}
 	checkDispatchTrace(t, probe, want, log, row)
 }
 
-func checkDispatchOutcome(t *testing.T, row trigger.Trigger, out []trigger.Outcome, err error) {
+func checkDispatchOutcome(t *testing.T, row trigger.Trigger, out []trigger.Outcome, err error, mode string) {
 	t.Helper()
 	if err != nil || len(out) != 1 || out[0].Trigger != row.ID || out[0].Job != "" ||
 		!errors.Is(out[0].Err, trigger.ErrRunAs) ||
 		out[0].Err.Error() != trigger.ErrRunAs.Error() {
 		t.Fatal("want only a run-as refusal without a start or saver check")
+	}
+	if strings.HasSuffix(mode, " late") {
+		got := out[0].Err
+		if errors.Is(got, job.ErrCheckUnavailable) != (mode == "service read failed late") ||
+			errors.Is(got, errGrantDown) {
+			t.Error("only a failed service recheck should report an outage, without the store error")
+		}
 	}
 }
 
