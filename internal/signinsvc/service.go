@@ -761,7 +761,7 @@ func (s *Service) groupsFailed(ctx context.Context, req *Request, idpSubject str
 // an adapter that passes an empty ID or a kind that is not a method port
 // cannot start a session.
 func checkProviderKind(p *Provider) string {
-	if !session.ValidProviderID(p.ID) || p.ID == session.LocalProviderID || p.ID == session.DevProviderID {
+	if !session.ValidProviderID(p.ID) || session.ReservedProviderID(p.ID) {
 		return ReasonProviderKind
 	}
 
