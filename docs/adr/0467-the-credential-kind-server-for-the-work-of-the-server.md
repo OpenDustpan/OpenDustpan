@@ -60,9 +60,9 @@ words of the owner. The delegation covers only the new kind.
 - A stored limit that names a housekeeping principal by its ID and not
   `"server"` stops holding for that principal. No release had such a limit.
 - The value counts in each place of a condition, also in a comparison with
-  another fact, for example a collection with the name `server`. So the server
-  can read too many limits as limits on the housekeeping, never too few. A
-  pattern such as `like "serv*"` is not the value.
+  another fact, for example a collection with the name `server`. So a limit
+  can hold for the housekeeping by accident. A pattern such as `like "serv*"` or
+  `like "server"` is not the value, so a limit with only a pattern does not hold.
 - A limit can name the value and still match no call of the server, for example
   with `!=`. The save does not find this.
 - A limit with `context.principal.credential != "server"` holds for each caller
