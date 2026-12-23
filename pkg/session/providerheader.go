@@ -27,9 +27,29 @@ const (
 	awsALBHeader    = "X-Amzn-Oidc-Data"
 )
 
-// PresetHeaders returns the name of the header of each preset that fixes one.
-func PresetHeaders() []string {
-	return []string{googleIAPHeader, awsALBHeader}
+// ForgeableHeaders returns the headers to remove from each request while the
+// stored provider p is damaged: the header of each preset, because the name in p
+// can be damaged, and the header of p. It leaves out a name that no provider can
+// have: without its reserved headers, for example Authorization, no request could
+// sign in, and nobody could repair p.
+func (p ProviderConfig) ForgeableHeaders() []string {
+	out := []string{googleIAPHeader, awsALBHeader}
+	if validHeaderName(p.HeaderName) {
+		out = append(out, p.HeaderName)
+	}
+
+	return out
+}
+
+// validHeaderName reports whether a provider can read the header name. The write
+// of a provider and each read of a stored provider use it.
+//
+// Defense in depth: the allowlist lets no standard header through, and the
+// reserved names stop the headers with X- that the server, a proxy or a tool
+// reads. The reserved names hold the standard headers too, and do not rely on the
+// allowlist.
+func validHeaderName(name string) bool {
+	return headerNamePattern.MatchString(name) && !reservedHeader(name)
 }
 
 // Limits of the settings of a header provider.
@@ -42,9 +62,11 @@ const (
 // never the binding of another kind of provider.
 const headerBindingPrefix = "header:"
 
-// headerNamePattern is the allowlist of the name of the header: a letter, then
-// up to 63 letters, digits and hyphens.
-var headerNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{0,63}$`)
+// headerNamePattern is the allowlist of the name of the header, in any case: a
+// name with X- that has up to 64 characters, or the header of Cloudflare Access,
+// which has no X-. No header with a credential of the server, for example
+// Authorization or Cookie, has such a name.
+var headerNamePattern = regexp.MustCompile(`^(?i:x-[a-z0-9][a-z0-9-]{0,61}|cf-access-jwt-assertion)$`)
 
 // albARNPattern is the form of the ARN of an AWS Application Load Balancer. The
 // groups are the partition and the region.
@@ -143,9 +165,10 @@ func (p ProviderConfig) validateHeaderMode() error {
 	}
 
 	switch {
-	case !headerNamePattern.MatchString(p.HeaderName) || reservedHeader(p.HeaderName):
-		return headerError("the header name must match " + headerNamePattern.String() +
-			" and must not be a header that the server or a proxy reads for another purpose")
+	case !validHeaderName(p.HeaderName):
+		return headerError(fmt.Sprintf("the header name %.64q must start with X-, or be Cf-Access-Jwt-Assertion, "+
+			"with at most 64 letters, digits and hyphens, and must not be a header that the server or a proxy reads for another "+
+			"purpose", p.HeaderName))
 	case !validHeaderIssuer(p.HeaderIssuer):
 		return headerError("the header issuer must have 1 to 512 printable ASCII characters, with no space and " +
 			"no user information")

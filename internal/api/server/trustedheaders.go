@@ -192,16 +192,34 @@ func takeStripped(r *http.Request, id string) bool {
 // answer to keep, and headerRules returns false: a request must not pass with a
 // header that nothing checked.
 func (h *Handler) headerRules(r *http.Request) ([]headerauth.Rule, bool) {
-	c := h.headers
-
-	last := c.last.Load()
+	last := h.headers.last.Load()
 	if last != nil && h.signIn.sessions.Now().Sub(last.readAt).Abs() < headerRulesAge {
 		return last.rules, true
 	}
 
+	next, damage := h.nextHeaderRules(r, last)
+	if next == nil {
+		return nil, false
+	}
+
+	// The request gave the right to read back, so a slow audit log holds this
+	// request only.
+	if damage {
+		h.reportDamaged(r, next.broken)
+	}
+
+	return next.rules, true
+}
+
+// nextHeaderRules returns the answer after last, which is too old or nil. It
+// returns nil when there is no answer. The second result is true when the caller
+// must report the damaged providers of the answer.
+func (h *Handler) nextHeaderRules(r *http.Request, last *headerRules) (*headerRules, bool) {
+	c := h.headers
+
 	// With an answer to keep, a request does not wait for the reader.
 	if last != nil && !c.tryEnter() {
-		return last.rules, true
+		return last, false
 	}
 
 	if last == nil && !c.waitEnter(r.Context()) {
@@ -212,10 +230,17 @@ func (h *Handler) headerRules(r *http.Request) ([]headerauth.Rule, bool) {
 
 	// Another request can have read the providers while this one waited.
 	if again := c.last.Load(); again != last {
-		return again.rules, true
+		return again, false
 	}
 
-	return h.readHeaderRules(r, last)
+	next := h.readHeaderRules(r, last)
+	if next == nil {
+		return nil, false
+	}
+
+	damage := next.newDamage(last)
+
+	return next, damage
 }
 
 // tryEnter takes the right to read the providers, unless another request has it.
@@ -241,11 +266,11 @@ func (c *headerRuleCache) waitEnter(ctx context.Context) bool {
 
 // readHeaderRules reads the providers and keeps the answer. The caller entered
 // the cache, and last is the last answer, or nil.
-func (h *Handler) readHeaderRules(r *http.Request, last *headerRules) ([]headerauth.Rule, bool) {
+func (h *Handler) readHeaderRules(r *http.Request, last *headerRules) *headerRules {
 	c, now := h.headers, h.signIn.sessions.Now()
 
 	if last == nil && !c.failedAt.IsZero() && now.Sub(c.failedAt).Abs() < headerRulesRetry {
-		return nil, false
+		return nil
 	}
 
 	// The answer serves other requests too, so the end of this request does not
@@ -258,13 +283,9 @@ func (h *Handler) readHeaderRules(r *http.Request, last *headerRules) ([]headera
 	switch {
 	case err == nil:
 		next := &headerRules{readAt: now, broken: damagedText(providers), rules: rulesOf(providers)}
-		if next.newDamage(last) {
-			h.reportDamaged(ctx, r, next.broken)
-		}
-
 		c.last.Store(next)
 
-		return next.rules, true
+		return next
 	case last == nil:
 		// The time after the read: a read that ran into its time limit is older than
 		// the retry time at its start, and each request that waits would read again.
@@ -273,31 +294,31 @@ func (h *Handler) readHeaderRules(r *http.Request, last *headerRules) ([]headera
 		h.logger.ErrorContext(ctx, "the first read of the header providers failed; the server refuses requests",
 			slog.String("error", err.Error()))
 
-		return nil, false
+		return nil
 	default:
 		h.logger.WarnContext(ctx, "the read of the header providers failed; the server keeps the last list",
 			slog.String("error", err.Error()))
-		c.last.Store(&headerRules{readAt: now, broken: last.broken, rules: last.rules})
 
-		return last.rules, true
+		next := &headerRules{readAt: now, broken: last.broken, rules: last.rules}
+		c.last.Store(next)
+
+		return next
 	}
 }
 
-// rulesOf returns the rule of each enabled header provider. A header provider
-// that is damaged trusts no proxy, so its header is removed for each client. The
-// name of its header can be damaged too, so the headers of the presets are then
-// removed as well, unless the client is a proxy of a sound provider.
+// rulesOf returns the rule of each enabled header provider. A damaged provider
+// trusts no proxy, also while it is disabled, so each header that it could read
+// is removed for each client, unless the client is a proxy of a sound provider.
+// Its mode can be damaged too, so this applies to each mode.
 func rulesOf(providers []session.ProviderConfig) []headerauth.Rule {
 	var rules []headerauth.Rule
 
 	for i := range providers {
 		p := &providers[i]
 
-		if damaged(p) {
-			for _, name := range append(session.PresetHeaders(), p.HeaderName) {
-				if name != "" {
-					rules = append(rules, headerauth.Rule{ProviderID: p.ID, Header: name, TrustedProxies: nil})
-				}
+		if p.Validate() != nil {
+			for _, name := range p.ForgeableHeaders() {
+				rules = append(rules, headerauth.Rule{ProviderID: p.ID, Header: name, TrustedProxies: nil})
 			}
 
 			continue
@@ -313,20 +334,13 @@ func rulesOf(providers []session.ProviderConfig) []headerauth.Rule {
 	return rules
 }
 
-// damaged reports whether the server cannot use the stored provider p: it cannot
-// read a list of p, or p is a header provider that the current rules refuse. A
-// change or a restore outside the API can leave such a row.
-func damaged(p *session.ProviderConfig) bool {
-	return len(p.Unreadable) > 0 || (p.Mode == session.ModeHeader && p.Validate() != nil)
-}
-
 // damagedText names each damaged provider with its reason, or returns "".
 func damagedText(providers []session.ProviderConfig) string {
 	var out []string
 
 	for i := range providers {
-		if damaged(&providers[i]) {
-			out = append(out, fmt.Sprintf("%s: %v", providers[i].ID, providers[i].Validate()))
+		if err := providers[i].Validate(); err != nil {
+			out = append(out, fmt.Sprintf("%s: %v", providers[i].ID, err))
 		}
 	}
 
@@ -336,7 +350,11 @@ func damagedText(providers []session.ProviderConfig) string {
 // reportDamaged writes one ERROR line and one audit entry for the damaged
 // providers in text. The caller calls it when the text changes, not for each
 // request. The request r only started the read.
-func (h *Handler) reportDamaged(ctx context.Context, r *http.Request, text string) {
+func (h *Handler) reportDamaged(r *http.Request, text string) {
+	// The report is not about this request, so the end of the request does not
+	// stop it.
+	ctx := context.WithoutCancel(r.Context())
+
 	h.logger.ErrorContext(ctx, "a stored sign-in provider is damaged; it signs nobody in",
 		slog.String("providers", text))
 

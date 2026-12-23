@@ -143,10 +143,12 @@ const (
 	SettingTrustedProxies = "header.trustedProxies"
 )
 
-// CanSignIn reports whether a person can start a sign-in through p: p is enabled
-// and the store can decode it.
+// CanSignIn reports whether a person can start a sign-in through the stored
+// provider p: p is enabled and not damaged. A damaged provider is one that
+// Validate refuses. A change or a restore outside the API, or an older version,
+// can leave one.
 func (p ProviderConfig) CanSignIn() bool {
-	return p.Enabled && len(p.Unreadable) == 0
+	return p.Enabled && p.Validate() == nil
 }
 
 // Binding returns what identifies the people of p, for BindProviders.

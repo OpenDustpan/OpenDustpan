@@ -92,14 +92,33 @@ func headerProxyCases() []headerCase {
 	return out
 }
 
+// TestHeaderNamesOfKnownProxies proves that a provider can have the name of the
+// header that a common proxy sends, in any case.
+func TestHeaderNamesOfKnownProxies(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{
+		"Cf-Access-Jwt-Assertion", "cf-access-jwt-assertion", "X-Pomerium-Jwt-Assertion", "X-Forwarded-Access-Token",
+		"x-auth-request-access-token", "X-" + strings.Repeat("a", 62),
+	} {
+		p := validHeaderProvider()
+		p.HeaderName = name
+
+		if err := p.Validate(); err != nil {
+			t.Errorf("header name %s: %v, want no error", name, err)
+		}
+	}
+}
+
 // headerNameCases are the header names that a provider cannot have.
 func headerNameCases() []headerCase {
-	out := make([]headerCase, 0, 20)
+	out := make([]headerCase, 0, 30)
 
 	for _, name := range []string{
 		"", "X Auth", "X-Auth:", "X-Auth\r\nX-Admin", "X_Auth", "1-Auth", strings.Repeat("a", 65), "Authorization",
 		"authorization", "COOKIE", "Host", "X-Forwarded-For", "Forwarded", "X-Dustpan-Csrf", "Dustpan-Channel",
 		"Content-Type", "Idempotency-Key", "X-Request-Id", "X-GitHub-Event", "X-Hub-Signature-256",
+		"x-forwarded-for", "X-FORWARDED-FOR", "x-Dustpan-CSRF", "Private-Token", "Api-Key", "Cf-Connecting-Ip", "X-", "X--Auth", "X-Auth\n", "X-" + strings.Repeat("a", 63),
 	} {
 		out = append(out, headerCase{
 			name: "header name " + name, base: validHeaderProvider,

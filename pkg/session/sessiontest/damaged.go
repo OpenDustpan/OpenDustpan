@@ -12,11 +12,13 @@ import (
 // turns off its own provider only: the reads name the list, the other provider
 // stays as it was, and an administrator can disable, repair and delete the
 // damaged one. The function damage writes text to the column of the stored
-// provider id, behind the port.
+// provider id, behind the port. The function count reads, as the lockout rule of
+// a transaction does, how many stored providers can sign a person in.
 func RunDamagedProviders(
 	t *testing.T,
 	s session.ProviderConfigStore,
 	damage func(t *testing.T, id, column, text string),
+	count func(t *testing.T) int64,
 ) {
 	t.Helper()
 
@@ -35,10 +37,19 @@ func RunDamagedProviders(
 		}
 	}
 
-	for _, text := range []string{``, `{`, `["10.0.0.5/32","proxy.example"]`, `[1]`, `{"a":1}`} {
+	for _, text := range []string{``, `{`, `["10.0.0.5/32","proxy.example"]`, `[1]`, `{"a":1}`, `null`} {
 		damage(t, "iap", "header_trusted_proxies", text)
 		checkDamaged(t, s, session.SettingTrustedProxies, sound)
+		checkSignInPaths(t, count, 1)
 	}
+
+	// The store can decode these lists, and the rules refuse them.
+	for _, text := range []string{`[]`, `["0.0.0.0/0"]`} {
+		damage(t, "iap", "header_trusted_proxies", text)
+		checkSignInPaths(t, count, 1)
+	}
+
+	damage(t, "iap", "header_trusted_proxies", `{`)
 
 	damage(t, "iap", "scopes", `[`)
 	checkDamaged(t, s, session.SettingScopes+" "+session.SettingTrustedProxies, sound)
@@ -59,6 +70,8 @@ func RunDamagedProviders(
 	if err != nil || !got.CanSignIn() || got.Validate() != nil {
 		t.Fatalf("after the repair = %+v, %v; want a provider that can sign in", got, err)
 	}
+
+	checkSignInPaths(t, count, 2)
 
 	damage(t, "iap", "header_trusted_proxies", `{`)
 
@@ -93,4 +106,13 @@ func checkDamaged(t *testing.T, s session.ProviderConfigStore, want string, soun
 	}
 
 	equalProviderConfig(t, list[1], sound)
+}
+
+// checkSignInPaths fails unless count gives want.
+func checkSignInPaths(t *testing.T, count func(t *testing.T) int64, want int64) {
+	t.Helper()
+
+	if n := count(t); n != want {
+		t.Fatalf("%d stored providers can sign a person in, want %d", n, want)
+	}
 }

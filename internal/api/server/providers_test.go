@@ -363,6 +363,7 @@ type providerDoc struct {
 	ClientSecretSet bool       `json:"clientSecretSet"`
 	IssuerRefused   bool       `json:"issuerRefused"`
 	Unreadable      []string   `json:"unreadable"`
+	Damage          string     `json:"damage"`
 	Mode            string     `json:"mode"`
 	UserinfoURL     string     `json:"userinfoURL"`
 	Claims          *claimsDoc `json:"claims"`

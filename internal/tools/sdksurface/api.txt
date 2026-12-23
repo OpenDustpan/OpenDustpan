@@ -4162,6 +4162,7 @@ func (pkg/session.Password).Reveal() string
 func (pkg/session.Password).String() string
 func (pkg/session.ProviderConfig).Binding() pkg/session.Provider
 func (pkg/session.ProviderConfig).CanSignIn() bool
+func (pkg/session.ProviderConfig).ForgeableHeaders() []string
 func (pkg/session.ProviderConfig).Validate() error
 func (pkg/session.ProviderMode).MethodKind() (pkg/session.MethodKind, bool)
 func (pkg/session.Request).Validate() error
@@ -5510,7 +5511,6 @@ func pkg/session.ParseBreakGlassMaxLength(value string) (time.Duration, error)
 func pkg/session.ParseDigest(s string) (pkg/session.Digest, error)
 func pkg/session.ParseKeyRotationDays(value string) (int, error)
 func pkg/session.ParseSecret(raw string) (pkg/session.Secret, error)
-func pkg/session.PresetHeaders() []string
 func pkg/session.ProviderRef(id string) string
 func pkg/session.Ref(id string) string
 func pkg/session.ReservedProviderID(id string) bool
@@ -5531,7 +5531,7 @@ func pkg/session/sessiontest.NewMemoryTickets(now func() time.Time) *pkg/session
 func pkg/session/sessiontest.Run(t *testing.T, newStore pkg/session/sessiontest.Factory)
 func pkg/session/sessiontest.RunAlertStore(t *testing.T, newHarness pkg/session/sessiontest.AlertFactory)
 func pkg/session/sessiontest.RunCookieSessions(t *testing.T, _ func(t *testing.T) pkg/session.CookieSessions)
-func pkg/session/sessiontest.RunDamagedProviders(t *testing.T, s pkg/session.ProviderConfigStore, damage func(t *testing.T, id string, column string, text string))
+func pkg/session/sessiontest.RunDamagedProviders(t *testing.T, s pkg/session.ProviderConfigStore, damage func(t *testing.T, id string, column string, text string), count func(t *testing.T) int64)
 func pkg/session/sessiontest.RunFresh(t *testing.T, newPair pkg/session/sessiontest.PairFactory)
 func pkg/session/sessiontest.RunNoSessionAtRest(t *testing.T, _ func(t *testing.T) pkg/session.CookieSessions)
 func pkg/session/sessiontest.RunPasswordMethod(t *testing.T, factory func(t *testing.T) pkg/session/sessiontest.PasswordFixture)

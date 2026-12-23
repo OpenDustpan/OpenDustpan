@@ -55,11 +55,13 @@ type stepSecrets struct{ session.SecretSealer }
 // errStepProvidersDown is the error of a provider store that cannot answer.
 var errStepProvidersDown = errors.New("provider store is down")
 
-// storedProvider returns an enabled stored provider id in mode.
+// storedProvider returns a stored provider id in mode. It is sound in the mode
+// ModeOIDC. The other modes are for a read by ID, which looks at the mode only.
 func storedProvider(id string, mode session.ProviderMode, enabled bool) session.ProviderConfig {
 	return session.ProviderConfig{
-		CreatedAt: time.Time{}, UpdatedAt: time.Time{}, ID: id, Mode: mode, Issuer: "", DisplayName: id,
-		ClientID: "", SealedSecret: nil, Scopes: nil, OAuth: session.OAuthSettings{
+		CreatedAt: time.Unix(1, 0), UpdatedAt: time.Unix(1, 0), ID: id, Mode: mode,
+		Issuer: "https://" + id + ".idp.example", DisplayName: id,
+		ClientID: "dustpan", SealedSecret: []byte("sealed"), Scopes: nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
