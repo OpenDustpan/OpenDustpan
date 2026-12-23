@@ -100,6 +100,6 @@ CLI: `opendustpan job plan --namespace <namespace> [--output json] <job_id>`. Th
 - A Pulumi step with the operation `same` and a `[secret]` on both sides is not listed. The preview does not tell whether that secret changes or is open, and each unchanged resource with a secret looks like this.
 - A Pulumi preview without `--show-replacement-steps` hides the delete of an old copy, and nothing in the document shows it.
 - One read of a large plan can take about 560 MiB, so the server runs 4 at one time. Two principals that read large plans again and again can use all 4. Another person then gets 429 until a read ends.
-- Eight principals that do not read their answers can hold all 32 open requests for 30 seconds. One page takes about 12 MiB at most, so a limit on the open requests must stay.
+- Eight principals that do not read their answers can hold all 32 open requests for 30 seconds. One page takes about 16 MiB at most, so a limit on the open requests must stay.
 - A fresh authentication for a reveal is a passkey, a second factor or single sign-on, as for an approval. The state reveals also accept a recent password. This change does not unify the two rules.
 - The runner is not trusted. A hostile runner can store a plan with no mark on a secret that it holds. It can also print that secret to its log. The binding to the hash and ADR 353 cover a plan that differs from the applied plan.
