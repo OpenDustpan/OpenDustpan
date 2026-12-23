@@ -11,7 +11,7 @@
 # nilaway and govulncheck need no install: the targets build the pinned versions below
 # (govulncheck with go run, nilaway with go install into NILAWAY_BIN_DIR).
 
-.PHONY: lint-raw-sql-fixture cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint sdk-surface subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke launcher-pid1-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
+.PHONY: lint-raw-sql-fixture cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint sdk-surface subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha e2e-step-user upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke launcher-pid1-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
 
 check: lint sdk-surface subtestcheck nilaway vuln semgrep trivy trufflehog licenses docs-lint openspec-validate release-record-check pin-frozen files-check ignored-check test bench ## Everything CI checks.
 
@@ -516,6 +516,9 @@ else
 	test -n "$$tests" || { echo "e2e: no test in shard $(E2E_SHARD)"; exit 1; }; \
 	E2E_REPORT_CHECKS=later exec $(E2E_TEXT) $(E2E_GO_TEST) -run "^($$(echo $$tests | tr ' ' '|'))$$" ./e2e/...
 endif
+
+e2e-step-user: ## Run the e2e tests that need a launcher with user 0, and fail when one of them skips (needs sudo when you are not user 0). Not part of check.
+	./scripts/e2e-step-user.sh $(RACE_TEST_FLAGS)
 
 e2e-report-checks: ## Write the e2e summary and check the route coverage and the CLI contracts on the reports in e2e/report (E2E_REPORT_DIR); the e2e job of CI runs it on the reports of all shards.
 	E2E_REPORT_CHECKS=only go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -timeout 10m -run '^TestReportChecks$$' ./e2e/
