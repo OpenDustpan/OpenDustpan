@@ -127,14 +127,14 @@ func FromProviderConfigRow(row ProviderConfigRow) session.ProviderConfig {
 	var unreadable []string
 
 	scopes := []string{}
-	if err := json.Unmarshal([]byte(row.Scopes), &scopes); err != nil {
+	if err := json.Unmarshal([]byte(row.Scopes), &scopes); err != nil || scopes == nil {
 		scopes, unreadable = []string{}, append(unreadable, session.SettingScopes)
 	}
 
 	// One entry that is not a CIDR range drops the whole list, so a changed row
 	// never gives a shorter or a wider list.
 	var proxies []netip.Prefix
-	if err := json.Unmarshal([]byte(row.HeaderTrustedProxies), &proxies); err != nil {
+	if err := json.Unmarshal([]byte(row.HeaderTrustedProxies), &proxies); err != nil || proxies == nil {
 		proxies, unreadable = nil, append(unreadable, session.SettingTrustedProxies)
 	}
 

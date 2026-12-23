@@ -2,9 +2,12 @@ package server_test
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,15 +15,23 @@ import (
 
 	"opendustpan.org/opendustpan/internal/proxytest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
-// damagedStore shows the stored provider iap as a store shows a row whose list
-// of proxies does not decode. The name of its header is damaged too.
+// damagedStore shows the stored provider iap with the change of edit, as a store
+// shows a row that was changed behind the API.
 type damagedStore struct {
 	session.ProviderConfigStore
 
-	on *bool
+	edit *func(*session.ProviderConfig)
+}
+
+// unreadableProxies damages p as a store shows a row whose list of proxies does
+// not decode. The name of its header is damaged too.
+func unreadableProxies(p *session.ProviderConfig) {
+	p.HeaderName, p.HeaderTrustedProxies = "X-Other", nil
+	p.Unreadable = []string{session.SettingTrustedProxies}
 }
 
 func (s damagedStore) GetProviderConfig(ctx context.Context, id string) (session.ProviderConfig, error) {
@@ -39,23 +50,22 @@ func (s damagedStore) ListProviderConfigs(ctx context.Context) ([]session.Provid
 }
 
 func (s damagedStore) damage(p session.ProviderConfig) session.ProviderConfig {
-	if *s.on && p.ID == "iap" {
-		p.HeaderName, p.HeaderTrustedProxies = "X-Other", nil
-		p.Unreadable = []string{session.SettingTrustedProxies}
+	if *s.edit != nil && p.ID == "iap" {
+		(*s.edit)(&p)
 	}
 
 	return p
 }
 
-// newDamagedEnv is newHeaderEnv with the provider iap damaged after its
+// newDamagedEnv is newHeaderEnv with the provider iap damaged by edit after its
 // creation, and a second header provider, edge, that is sound and reads the
 // header X-Edge from the proxy 10.0.0.7.
-func newDamagedEnv(t *testing.T) headerEnv {
+func newDamagedEnv(t *testing.T, edit func(*session.ProviderConfig)) headerEnv {
 	t.Helper()
 
-	on := new(bool)
+	damage := new(func(*session.ProviderConfig))
 	e := newHeaderEnvOn(t, newProviderEnvStore(t, nil, func(s *sqlite.Store) session.ProviderConfigStore {
-		return damagedStore{ProviderConfigStore: s, on: on}
+		return damagedStore{ProviderConfigStore: s, edit: damage}
 	}))
 
 	body := strings.NewReplacer(`"id":"iap"`, `"id":"edge"`, proxytest.Header, "X-Edge").
@@ -64,7 +74,7 @@ func newDamagedEnv(t *testing.T) headerEnv {
 		t.Fatalf("create edge = %d %s, want 201", rec.Code, rec.Body.String())
 	}
 
-	*on = true
+	*damage = edit
 
 	e.clock.Add(11 * time.Second)
 
@@ -84,7 +94,7 @@ func identityHeaders() []string {
 func TestADamagedProviderKeepsNoForgedHeader(t *testing.T) {
 	t.Parallel()
 
-	e := newDamagedEnv(t)
+	e := newDamagedEnv(t, unreadableProxies)
 
 	for conn, want := range map[string][]string{
 		strangerConn:     nil,
@@ -124,7 +134,7 @@ func TestADamagedProviderKeepsNoForgedHeader(t *testing.T) {
 func TestADamagedProviderSignsNobodyIn(t *testing.T) {
 	t.Parallel()
 
-	e := newDamagedEnv(t)
+	e := newDamagedEnv(t, unreadableProxies)
 	valid := e.proxy.Token(t, "0001")
 
 	for _, conn := range []string{strangerConn, "10.0.0.5:40000", "10.0.0.7:40000"} {
@@ -161,7 +171,7 @@ func TestADamagedProviderSignsNobodyIn(t *testing.T) {
 func TestADamagedProviderIsVisible(t *testing.T) {
 	t.Parallel()
 
-	e := newDamagedEnv(t)
+	e := newDamagedEnv(t, unreadableProxies)
 
 	for range 3 {
 		e.open(t, strangerConn, "", http.Header{})
@@ -190,9 +200,180 @@ func TestADamagedProviderIsVisible(t *testing.T) {
 		t.Errorf("unreadable = %v, want header.trustedProxies", got.Unreadable)
 	}
 
+	if !strings.Contains(got.Damage, "header.trustedProxies") {
+		t.Errorf("damage = %q, want the name of the setting", got.Damage)
+	}
+
+	edge := decodeProvider(t, e.adminDo(t, http.MethodGet, "/api/server/sign-in-providers/edge", ""))
+	if edge.Damage != "" {
+		t.Errorf("damage of a sound provider = %q, want none", edge.Damage)
+	}
+
 	rec := e.adminDo(t, http.MethodDelete, "/api/server/sign-in-providers/iap", "")
 	if rec.Code != http.StatusNoContent {
 		t.Errorf("delete of the damaged provider = %d %s, want 204", rec.Code, rec.Body.String())
+	}
+}
+
+// TestADamagedHeaderNameRemovesNoCredential proves that a damaged header name
+// that no provider can have, also of a disabled provider, does not remove that
+// header from requests. An administrator can then still sign in and delete the
+// provider. The headers of the presets are still removed.
+func TestADamagedHeaderNameRemovesNoCredential(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{
+		"Authorization", "cookie", "Private-Token", "X-Forwarded-For", "x-FORWARDED-for", "X_Other",
+		"X-Du\u017ftpan-Csrf", "",
+	} {
+		for _, enabled := range []bool{true, false} {
+			t.Run(name+" "+strconv.FormatBool(enabled), func(t *testing.T) {
+				t.Parallel()
+
+				e := newDamagedEnv(t, func(p *session.ProviderConfig) { p.HeaderName, p.Enabled = name, enabled })
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/user", http.NoBody)
+				req.RemoteAddr = strangerConn
+				req.Header = http.Header{
+					"Authorization": {
+						"Bearer x",
+					},
+					"Cookie":          {"a=b"},
+					"Private-Token":   {"p"},
+					"X-Forwarded-For": {"f"},
+					"X_Other":         {"o"},
+					"X-Dustpan-Csrf":  {"1"},
+				}
+				want := req.Header.Clone()
+
+				req.Header.Set("X-Goog-Iap-Jwt-Assertion", "a.b.c")
+
+				var got http.Header
+
+				e.handler.RemoveUntrustedHeaders(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+					got = r.Header.Clone()
+				})).ServeHTTP(httptest.NewRecorder(), req)
+
+				if !maps.EqualFunc(got, want, slices.Equal) {
+					t.Errorf("the handler sees %v, want %v", got, want)
+				}
+			})
+		}
+	}
+}
+
+// TestAnOldHeaderNameIsReported proves that a stored provider with a header name
+// that the rules now refuse signs nobody in, and that the API and the audit log
+// say which name to change. A line break in the name stays quoted.
+func TestAnOldHeaderNameIsReported(t *testing.T) {
+	t.Parallel()
+
+	e := newDamagedEnv(t, func(p *session.ProviderConfig) { p.HeaderName = "Remote-Jwt\r\nX" })
+
+	headers := http.Header{}
+	headers.Set("Remote-Jwt", e.proxy.Token(t, "0001"))
+	headers.Set(proxytest.Header, e.proxy.Token(t, "0001"))
+
+	if rec := e.open(t, "10.0.0.5:40000", "", headers); rec.Code < http.StatusBadRequest {
+		t.Errorf("sign-in through the old provider = %d, want a refusal", rec.Code)
+	}
+
+	const want = `"Remote-Jwt\r\nX"`
+
+	got := decodeProvider(t, e.adminDo(t, http.MethodGet, "/api/server/sign-in-providers/iap", ""))
+	if !strings.Contains(got.Damage, want) {
+		t.Errorf("damage = %q, want the name %s", got.Damage, want)
+	}
+
+	entries := e.serverEntries(t)
+	if !slices.ContainsFunc(entries, func(a audit.Entry) bool {
+		return strings.HasPrefix(a.Reason, "a stored sign-in provider is damaged") && strings.Contains(a.Reason, want)
+	}) {
+		t.Errorf("no audit entry of the damage names the header %s", want)
+	}
+}
+
+// TestADamagedProviderIsNoSignInPath proves that a provider that decodes, and
+// that the rules refuse, does not count as a way to sign in: with the password
+// sign-in off, the server refuses to disable the last sound provider.
+func TestADamagedProviderIsNoSignInPath(t *testing.T) {
+	t.Parallel()
+
+	for name, edit := range map[string]func(*session.ProviderConfig){
+		"unreadable proxies":          unreadableProxies,
+		"proxies with each address":   func(p *session.ProviderConfig) { p.HeaderTrustedProxies = wideProxies() },
+		"a header name of an old row": func(p *session.ProviderConfig) { p.HeaderName = "Remote-Jwt" },
+		"no proxies":                  func(p *session.ProviderConfig) { p.HeaderTrustedProxies = nil },
+		"a mode that does not exist":  func(p *session.ProviderConfig) { p.Mode = "plain" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			damage := new(func(*session.ProviderConfig))
+			e := newLockoutEnvWith(t, func(s *sqlite.Store) session.ProviderConfigStore {
+				return damagedFullStore{Store: s, view: damagedStore{ProviderConfigStore: s, edit: damage}}
+			}, "beta")
+			_, sess := e.signInSession(t, e.beta, "beta")
+			e.casTrust.proxy = proxytest.New(t, e.clock.Now)
+
+			rec := e.sendWithSession(t, http.MethodPost, sess, "/api/server/sign-in-providers",
+				headerBody(e.casTrust.proxy.KeyURL(), `["10.0.0.5"]`))
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("create iap = %d %s, want 201", rec.Code, rec.Body.String())
+			}
+
+			e.setPasswordSignIn(t, "false")
+
+			*damage = edit
+
+			got := decodeProvider(t, e.adminDo(t, http.MethodGet, "/api/server/sign-in-providers/iap", ""))
+			if got.Damage == "" {
+				t.Error("the API shows no damage")
+			}
+
+			rec = e.sendWithSession(t, http.MethodPatch, sess, "/api/server/sign-in-providers/beta",
+				`{"version":1,"enabled":false}`)
+			if rec.Code != http.StatusConflict {
+				t.Errorf("disable of the last sound provider = %d %s, want 409", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+// wideProxies returns a list of proxies that the rules refuse.
+func wideProxies() []netip.Prefix {
+	return []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
+}
+
+// damagedFullStore is a store with the provider reads of view.
+type damagedFullStore struct {
+	*sqlite.Store
+
+	view damagedStore
+}
+
+func (s damagedFullStore) GetProviderConfig(ctx context.Context, id string) (session.ProviderConfig, error) {
+	return s.view.GetProviderConfig(ctx, id)
+}
+
+func (s damagedFullStore) ListProviderConfigs(ctx context.Context) ([]session.ProviderConfig, error) {
+	return s.view.ListProviderConfigs(ctx)
+}
+
+// TestADamageReportHoldsNoOtherRequest proves that the server writes its report
+// after another request can read the providers again, so that a slow log or audit
+// log does not hold the requests that wait.
+func TestADamageReportHoldsNoOtherRequest(t *testing.T) {
+	t.Parallel()
+
+	e := newDamagedEnv(t, unreadableProxies)
+
+	var free []bool
+
+	e.handler.WatchDamageReports(func(f bool) { free = append(free, f) })
+	e.open(t, strangerConn, "", http.Header{})
+
+	if !slices.Equal(free, []bool{true}) {
+		t.Errorf("reports while another request can read the providers = %v, want one, true", free)
 	}
 }
 

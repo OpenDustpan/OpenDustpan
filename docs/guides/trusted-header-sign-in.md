@@ -57,9 +57,11 @@ The rules:
 - The answer shows each effective value, also the values that the preset
   gives. It also shows `algorithms`, the signature algorithms that the server
   accepts. No request can set them.
-- The name of the header cannot be a header that the server or a proxy reads
-  for another purpose, for example `Authorization`, `Cookie` or
-  `X-Forwarded-For`.
+- The name of the header must start with `X-`, or be
+  `Cf-Access-Jwt-Assertion`. So it is never `Authorization` or `Cookie`. It also
+  cannot be a header that the server or a proxy reads for another purpose, for
+  example `X-Forwarded-For`. The server checks the name when you save the
+  provider and at each read.
 - A header provider has no `clientID`, no `clientSecret`, no `scopes` and no
   `issuer` outside `header`. A request that has one of them answers 400.
 - `autoCreate` is true when absent: the first sign-in of a person makes the
@@ -118,12 +120,19 @@ A restore or a change of the database outside the API can leave a provider that
 the server cannot read or that its rules refuse. Only that provider is off: it
 signs nobody in, and the other providers and all tokens work. The server then
 removes its header and the header of each preset from every request, except from
-a proxy of a sound provider that reads the same header. It writes an ERROR line
-and one audit entry with the reason.
+a proxy of a sound provider that reads the same header. It also does this for a
+damaged provider with `"enabled": false`. It writes an ERROR line and one audit
+entry with the reason.
 
-The API names the settings that it cannot read in `unreadable`, for example
-`["header.trustedProxies"]`. Set each of them again with a `PATCH`, or delete the
-provider.
+A damaged provider is not a way to sign in. While the password sign-in is off,
+the server refuses each change that takes away the last sound provider. It also
+refuses to restore a backup that has the password sign-in off and only damaged
+providers.
+
+The API gives the reason in `damage`, also when `enabled` is true. It names the
+settings that it cannot read in `unreadable`, for example
+`["header.trustedProxies"]`. Set each wrong setting again with a `PATCH`, or
+send a `DELETE` for the provider.
 
 A removed header writes a denied audit entry. Its reason starts with
 `sign-in.untrusted-proxy` and names the provider and the address of the

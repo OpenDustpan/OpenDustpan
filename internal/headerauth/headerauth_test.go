@@ -166,6 +166,38 @@ func requestFacts(r *http.Request, m *headerauth.Method) session.RequestFacts {
 	}
 }
 
+// TestStripIgnoresANameOutsideASCII proves that a rule whose name folds to the
+// name of another header neither removes that header nor makes a peer trusted.
+func TestStripIgnoresANameOutsideASCII(t *testing.T) {
+	t.Parallel()
+
+	peer := netip.MustParseAddr("203.0.113.9")
+	everyone := []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
+
+	for _, name := range []string{"\u017fecret-Key", "Secret-\u212aey"} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+		r.Header.Set("Secret-Key", "s")
+
+		folded := headerauth.Rule{Header: name, ProviderID: "folded", TrustedProxies: nil}
+		if got := headerauth.Strip(
+			r,
+			peer,
+			[]headerauth.Rule{folded},
+		); got != nil ||
+			r.Header.Get("Secret-Key") != "s" {
+			t.Errorf("%q: removed for %v, headers = %v, want no change", name, got, r.Header)
+		}
+
+		folded.TrustedProxies = everyone
+		sound := headerauth.Rule{Header: "Secret-Key", ProviderID: "sound", TrustedProxies: nil}
+
+		got := headerauth.Strip(r, peer, []headerauth.Rule{sound, folded})
+		if !slices.Equal(got, []string{"sound"}) || r.Header.Get("Secret-Key") != "" {
+			t.Errorf("%q: removed for %v, headers = %v, want the header of sound removed", name, got, r.Header)
+		}
+	}
+}
+
 // Layer 5, fail closed: an empty proxy list turns the provider off and
 // strips the headers of every peer.
 func TestAnEmptyProxyListTurnsTheProviderOff(t *testing.T) {
@@ -221,7 +253,7 @@ func TestNewRefusesAConfigurationThatIsNotValid(t *testing.T) {
 
 	add("no provider ID", func(c *headerauth.Config) { c.ProviderID = "" })
 	add("the local provider ID", func(c *headerauth.Config) { c.ProviderID = session.LocalProviderID })
-	add("a reserved provider ID", base, func(c *headerauth.Config) { c.ProviderID = "housekeeping" })
+	add("a reserved provider ID", func(c *headerauth.Config) { c.ProviderID = "housekeeping" })
 	add("a /0 proxy range", func(c *headerauth.Config) {
 		c.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
 	})

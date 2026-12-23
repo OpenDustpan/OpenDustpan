@@ -219,7 +219,7 @@ func checkNewLogin(resp Response, pending session.PendingRedirect) error {
 	// Defense in depth: the CAS server refuses a ticket of an old login for
 	// a validation with renew=true, and the time check of authTime refuses
 	// an old authentication. This check stays so that a server that skips
-	// renew cannot pass an old login as fresh.
+	// renew and reports the old login cannot pass it as fresh.
 	return fmt.Errorf("%w: the ticket of a fresh sign-in is not from a new login", session.ErrMethodAnswer)
 }
 

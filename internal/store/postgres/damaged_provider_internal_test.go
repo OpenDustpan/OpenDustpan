@@ -27,5 +27,14 @@ func TestDamagedSignInProvider(t *testing.T) {
 		if _, err := s.pool.Exec(t.Context(), stmt, text, id); err != nil {
 			t.Fatalf("damage the column %s: %v", column, err)
 		}
+	}, func(t *testing.T) int64 {
+		t.Helper()
+
+		n, err := signInPathReader{q: s.queries}.CountEnabledSignInProviders(t.Context())
+		if err != nil {
+			t.Fatalf("count the providers: %v", err)
+		}
+
+		return n
 	})
 }

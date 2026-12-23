@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"log/slog"
 	"testing"
 	"time"
 )
@@ -28,4 +30,27 @@ func TestDamageIsReportedOnce(t *testing.T) {
 			t.Errorf("%s: newDamage = %t, want %t", name, got, tc.want)
 		}
 	}
+}
+
+// WatchDamageReports calls seen for each ERROR line of h, with whether another
+// request can read the providers at that time.
+func (h *Handler) WatchDamageReports(seen func(free bool)) {
+	h.logger = slog.New(damageLog{Handler: slog.DiscardHandler, seen: func() { seen(len(h.headers.reading) == 0) }})
+}
+
+// damageLog calls seen for each ERROR line.
+type damageLog struct {
+	slog.Handler
+
+	seen func()
+}
+
+// Enabled reports whether level is ERROR.
+func (damageLog) Enabled(_ context.Context, level slog.Level) bool { return level >= slog.LevelError }
+
+// Handle calls seen.
+func (l damageLog) Handle(context.Context, slog.Record) error {
+	l.seen()
+
+	return nil
 }

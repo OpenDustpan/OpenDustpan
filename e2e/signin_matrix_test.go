@@ -6,14 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/e2e"
-	"opendustpan.org/opendustpan/internal/castest"
 	"opendustpan.org/opendustpan/internal/ldaptest"
 	"opendustpan.org/opendustpan/internal/proxytest"
 	"opendustpan.org/opendustpan/internal/webauthntest"
@@ -179,8 +177,12 @@ func matrixMethods(env *e2e.Env) []matrixMethod {
 			},
 		},
 		{
-			name: "cas", provider: e2e.CASSignInProvider, subject: e2e.CASSignInProvider + ":E1001",
-			signIn: signInWithCAS,
+			name: "cas", provider: e2e.CASSignInProvider, subject: casSubject,
+			signIn: func(t *testing.T, b browser) {
+				t.Helper()
+
+				wantSignedIn(t, b.do(t, b.server, http.MethodGet, casCallback(t, b, casPerson("E1001")), nil))
+			},
 		},
 		{
 			name: "header", provider: e2e.HeaderSignInProvider, subject: e2e.HeaderSignInProvider + ":1001",
@@ -200,48 +202,6 @@ func matrixMethods(env *e2e.Env) []matrixMethod {
 					http.Header{proxytest.Header: {proxy.Token(t, "1001")}}))
 			},
 		},
-	}
-}
-
-// signInWithCAS signs the person E1001 in through the test CAS server. The test
-// server writes the ticket in the body of its answer, so the test adds it to the
-// service URL, as the redirect of a CAS server does.
-func signInWithCAS(t *testing.T, b browser) {
-	t.Helper()
-
-	srv := b.env.CASIdentityProvider(t)
-	srv.SetLogin(castest.Person{
-		AuthTime: time.Time{}, Attributes: map[string][]string{"employeeNumber": {"E1001"}}, User: "alice",
-	}, castest.AnswerSuccess)
-
-	start := b.do(t, b.server, http.MethodGet,
-		b.env.URL+"/api/server/sign-in/"+e2e.CASSignInProvider+"?return=/console", nil)
-
-	login, err := url.Parse(start.location)
-	if start.status != http.StatusFound || err != nil {
-		t.Fatalf("start of the CAS sign-in = %d to %q, %v: %s", start.status, start.location, err, start.body)
-	}
-
-	ticket := b.do(t, srv.Client(), http.MethodGet, start.location, nil)
-
-	back, err := url.Parse(login.Query().Get("service"))
-	if ticket.status != http.StatusOK || err != nil {
-		t.Fatalf("CAS login = %d, %v: %s", ticket.status, err, ticket.body)
-	}
-
-	q := back.Query()
-	q.Set("ticket", ticket.body)
-	back.RawQuery = q.Encode()
-
-	wantSignedIn(t, b.do(t, b.server, http.MethodGet, back.String(), nil))
-}
-
-// wantSignedIn fails unless a is the redirect of a good sign-in.
-func wantSignedIn(t *testing.T, a answer) {
-	t.Helper()
-
-	if a.status != http.StatusSeeOther || a.location != "/console" {
-		t.Fatalf("sign-in = %d to %q, want 303 to /console: %s", a.status, a.location, a.body)
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -216,11 +217,17 @@ type Rule struct {
 // removed, in the order of rules. The caller passes the TCP peer of the
 // connection (PeerOf), never an address from a forwarded header, and writes the
 // audit entry of a removed header.
+//
+// A rule whose header has a character outside ASCII does nothing: no request can
+// have such a header, and the character would fold to a letter of another name.
+// Defense in depth: the check of a provider refuses such a name too. This check
+// stays, so that a wrong rule cannot remove or trust the header of another name.
 func Strip(r *http.Request, peer netip.Addr, rules []Rule) []string {
 	if r == nil {
 		return nil
 	}
 
+	rules = slices.DeleteFunc(slices.Clone(rules), func(o Rule) bool { return !asciiOnly(o.Header) })
 	removed := map[string]bool{}
 
 	for i := range rules {
@@ -243,6 +250,11 @@ func Strip(r *http.Request, peer netip.Addr, rules []Rule) []string {
 	}
 
 	return out
+}
+
+// asciiOnly reports whether name has no character outside ASCII.
+func asciiOnly(name string) bool {
+	return !strings.ContainsFunc(name, func(c rune) bool { return c > unicode.MaxASCII })
 }
 
 // removeHeader removes the header with the name want from r in each spelling of

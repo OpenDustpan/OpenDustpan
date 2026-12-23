@@ -191,12 +191,12 @@ func (s *storedProviders) Provider(ctx context.Context, id string) (serverapi.Si
 		return none, false, nil
 	}
 
-	// The server cannot tell what the administrator set, so the provider signs
-	// nobody in.
-	if len(p.Unreadable) > 0 {
+	// The server cannot tell what the administrator set in a damaged provider, so
+	// the provider signs nobody in.
+	if err = p.Validate(); err != nil {
 		s.forget(id)
 
-		return none, false, fmt.Errorf("%w: %w", session.ErrMethodUnavailable, p.Validate())
+		return none, false, fmt.Errorf("%w: %w", session.ErrMethodUnavailable, err)
 	}
 
 	s.mu.Lock()
