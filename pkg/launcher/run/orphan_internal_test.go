@@ -1060,3 +1060,106 @@ func TestProcessGoneSkipsAnEndedProcess(t *testing.T) {
 		})
 	}
 }
+
+// inRemovalStat is a stat file that Linux gave for a task in removal: -1 for
+// the process group and for the session.
+const inRemovalStat = "7 (true) X 0 -1 -1 0 -1 4227084 57 0 0 0 0 0 0 0 20 0 0 0 6325"
+
+// TestSettledStatReadsATaskInRemovalAgain gives the read of a stat file a task
+// in removal. The read never ends with the first answer: it gives the process
+// that continues with the pid, or the error of a pid that is gone. A file that
+// stays at -1 comes back as it is, and parseStat refuses it.
+//
+// Removal test: remove the loop of settledStat, and the first four rows fail.
+// Look at only one of the two fields in inRemoval, and a row with one field at
+// -1 fails.
+func TestSettledStatReadsATaskInRemovalAgain(t *testing.T) {
+	t.Parallel()
+
+	const (
+		live         = "7 (step) S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 99"
+		onlyGroup    = "7 (step) S 1 -1 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 99"
+		onlySession  = "7 (step) S 1 42 -1 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 99"
+		hostileName  = "7 (a) X 0 -1 -1 0) S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 99"
+		shortRemoval = "7 (true) X 0 -1 -1 0"
+	)
+
+	tests := []struct {
+		name  string
+		stats []string // the last one repeats; "" is ENOENT
+		reads int
+		want  string
+	}{
+		{"the process ends", []string{inRemovalStat, ""}, 2, ""},
+		{"the process ends later", []string{inRemovalStat, inRemovalStat, inRemovalStat, ""}, 4, ""},
+		{"the process continues after an exec", []string{inRemovalStat, live}, 2, live},
+		{"it stays in removal", []string{inRemovalStat}, statReads, inRemovalStat},
+		{"a process that runs", []string{live}, 1, live},
+		{"only the group", []string{onlyGroup}, 1, onlyGroup},
+		{"only the session", []string{onlySession}, 1, onlySession},
+		{"a name that looks like a removal", []string{hostileName}, 1, hostileName},
+		{"a short file", []string{shortRemoval}, 1, shortRemoval},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			reads := 0
+			raw, err := settledStat(func() ([]byte, error) {
+				stat := tt.stats[min(reads, len(tt.stats)-1)]
+				reads++
+
+				if stat == "" {
+					return nil, os.ErrNotExist
+				}
+
+				return []byte(stat), nil
+			})
+
+			if reads != tt.reads || string(raw) != tt.want || processGone(err) != (tt.want == "") {
+				t.Fatalf("settledStat = %q, %v after %d reads, want %q after %d", raw, err, reads, tt.want, tt.reads)
+			}
+		})
+	}
+}
+
+// TestScanFailsOnATaskThatStaysInRemoval checks that the scan never skips a
+// process whose stat file stays at -1: nobody knows if it is a member, so the
+// scan fails and gives no list. An orphan then never runs next to a new step.
+//
+// Removal test: let the scan skip a stat file of a task in removal, and this
+// test fails.
+func TestScanFailsOnATaskThatStaysInRemoval(t *testing.T) {
+	t.Parallel()
+
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatalf("open the root: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := root.Close(); closeErr != nil {
+			t.Errorf("close the root: %v", closeErr)
+		}
+	})
+
+	if err = root.Mkdir("7", 0o700); err != nil {
+		t.Fatalf("make the directory: %v", err)
+	}
+
+	if err = root.WriteFile("7/stat", []byte(inRemovalStat), 0o600); err != nil {
+		t.Fatalf("write the stat file: %v", err)
+	}
+
+	members, err := scanGroupMembers(root, 42)
+	if !errors.Is(err, ErrStepState) || processGone(err) || members != nil {
+		t.Fatalf("scanGroupMembers = %v, %v, want ErrStepState and no list", members, err)
+	}
+
+	// The same holds for the leader of the step: endOrphan ends with an error,
+	// and the step is not recorded as ended.
+	if _, err = identityIn(root, "0123abcd-0000", 7); !errors.Is(err, ErrStepState) || processGone(err) {
+		t.Fatalf("identityIn = %v, want ErrStepState and not a process that is gone", err)
+	}
+}
