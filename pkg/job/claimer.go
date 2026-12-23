@@ -1092,13 +1092,14 @@ func stopsClaim(err error) bool {
 }
 
 // The reasons of the audit entry of a claim that the store refused for a freeze,
-// a manual lock, a plan that is out of date or a unit that left. The last one is
-// also the reason of the job.
+// a manual lock, a plan that is out of date, a unit that left or an approval of another plan. The
+// last two are also the reason of the job.
 const (
 	reasonHeldFrozen = "the claim waits: a change freeze is active"
 	reasonHeldLocked = "the claim waits: a manual lock covers the unit"
-	reasonHeldStale  = "the claim waits for a new plan: the state or the plan changed after the dispatch"
+	reasonHeldStale  = "the claim waits for a new plan: the state changed after the dispatch"
 	reasonUnitGone   = "the claim is refused: the unit is not in the inventory"
+	reasonOtherPlan  = "the claim is refused: an approval names another plan than the plan of the job"
 )
 
 // stoppedClaim returns the end of the phase of j after the store refused its
@@ -1106,7 +1107,8 @@ const (
 // dispatch sends the job back to queued, and so does a plan that is out of date: the
 // next dispatch plans again. A workspace that another holder has blocks the job, and
 // the reason names the holder. A unit that left the inventory fails
-// the job, because nothing says that it comes back. The runner gets no phase in each case. The
+// the job, because nothing says that it comes back, and so does an approval of
+// another plan, because no new plan can make that approval right. The runner gets no phase in each case. The
 // write ends the operation, so that no runner claims it while the job waits, and
 // it holds an audit entry of the refused claim.
 func (c *DurableClaimer) stoppedClaim(op *durable.Operation, j *Job, refusal error) phaseEnd {
@@ -1120,14 +1122,19 @@ func (c *DurableClaimer) stoppedClaim(op *durable.Operation, j *Job, refusal err
 	case errors.Is(refusal, ErrFrozen):
 	case errors.Is(refusal, ErrLocked):
 		pe.wait, reason = WaitLocked, reasonHeldLocked
-	case errors.Is(refusal, ErrPlanStale) || errors.Is(refusal, ErrPlanChanged):
+	case errors.Is(refusal, ErrPlanStale):
 		pe.wait, reason = WaitNone, reasonHeldStale
 	case errors.Is(refusal, ErrUnitHeld):
 		return c.blockedClaim(op, j, refusal)
 	default:
-		pe.event, pe.reason, pe.wait, reason = EventPhaseFailed, reasonUnitGone, WaitNone, reasonUnitGone
+		reason = reasonUnitGone
+		if errors.Is(refusal, ErrPlanChanged) {
+			reason = reasonOtherPlan
+		}
+
+		pe.event, pe.reason, pe.wait = EventPhaseFailed, reason, WaitNone
 		pe.operation.Kind = EndFail
-		pe.operation.Failure = durable.Failure{Message: reasonUnitGone, Final: true, RetryAfter: 0}
+		pe.operation.Failure = durable.Failure{Message: reason, Final: true, RetryAfter: 0}
 	}
 
 	pe.entries = []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)}

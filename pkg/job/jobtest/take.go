@@ -29,6 +29,9 @@ func takeCases() []suiteCase {
 		{"take: the lock of the workspace blocks the job", testTakeToolLock},
 		{"take: another state version sends the job back to plan again", testTakeStale},
 		{"take: the claim of an older plan of the job ends", testTakeEndsOldClaim},
+		{"take: a claim of the wrapper whose lease ended does not block the job", testTakeExpired},
+		{"take: a held takeover ends the claim, and the next take makes a new one", testTakeHeldAgain},
+		{"take: a job ends when its workspace was deleted under the claim", testTakeDeleted},
 		{"take: a stack has no claim", testTakeStack},
 		{"take: a failed audit append leaves no claim and no running phase", testTakeAuditFails},
 		{"take: of a take and a claim of the wrapper at the same time, one wins", testTakeRace},
@@ -236,13 +239,7 @@ func testTakeHeld(t *testing.T, h Harness) {
 	j := readyApply(t, h, f, "")
 	c, e := wrapperClaim(f)
 
-	err := h.Claims.WithClaims(t.Context(), c.WorkspaceID, f.fence, func(tx workspace.ClaimTx) error {
-		return tx.Insert(t.Context(), c, e)
-	})
-	if err != nil {
-		t.Fatalf("insert the claim of the wrapper = %v", err)
-	}
-
+	insertClaim(t, h, f, c, e)
 	takeRefused(t, h, f, &j, c.ID, takeWrapper)
 
 	other := unitAt(t, h, f, 0)
@@ -313,6 +310,114 @@ func testTakeEndsOldClaim(t *testing.T, h Harness) {
 
 	if live := liveClaimOf(t, h, f); live.StrictCase != workspace.StrictWholeWorkspace {
 		t.Fatalf("live claim = %+v, want the whole workspace", live)
+	}
+}
+
+// insertClaim stores the claim c with its audit entry e.
+func insertClaim(t *testing.T, h Harness, f fixture, c workspace.Claim, e audit.Entry) {
+	t.Helper()
+
+	err := h.Claims.WithClaims(t.Context(), c.WorkspaceID, f.fence, func(tx workspace.ClaimTx) error {
+		return tx.Insert(t.Context(), c, e)
+	})
+	if err != nil {
+		t.Fatalf("insert the claim %s = %v", c.ID, err)
+	}
+}
+
+func testTakeExpired(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := readyApply(t, h, f, "")
+
+	c, e := wrapperClaim(f)
+	c.StartedAt = c.StartedAt.Add(-time.Hour)
+	c.LeaseEndsAt = c.StartedAt.Add(time.Minute)
+	insertClaim(t, h, f, c, e)
+
+	if a := claimOf(t, h, runnerOne, longRenew, runnerKind(&j)); a.Job.ID != j.ID {
+		t.Fatalf("take = job %s, want %s", a.Job.ID, j.ID)
+	}
+
+	wantClaimEnded(t, h, f, c.ID, "")
+
+	if live := liveClaimOf(t, h, f); live.JobID != string(j.ID) {
+		t.Fatalf("live claim = %+v, want the claim of job %s", live, j.ID)
+	}
+}
+
+func testTakeHeldAgain(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	for i, stop := range claimStops() {
+		at := unitAt(t, h, f, i)
+		j := readyApply(t, h, at, "")
+		a := claimOf(t, h, runnerOne, longRenew, runnerKind(&j))
+		first := liveClaimOf(t, h, at)
+		end := stop.start(t, h, at)
+
+		lapse(t, h, a)
+		claimsNothing(t, h, runnerTwo, runnerKind(&j))
+
+		// The job waits and holds nothing: another job must not end blocked by it.
+		if got := jobOf(t, h, j.ID); got.State != job.StateQueued || got.Wait != stop.wait {
+			t.Fatalf("%s: job = %s, wait %q; want queued, wait %q", stop.name, got.State, got.Wait, stop.wait)
+		}
+
+		wantClaimEnded(t, h, at, first.ID, j.ID)
+		end()
+
+		if res := runReconcile(t, h, 0); res.Dispatched != 1 {
+			t.Fatalf("%s: reconcile after the stop = %+v; want one dispatch", stop.name, res)
+		}
+
+		claimOf(t, h, runnerTwo, longRenew, runnerKind(&j))
+
+		if again := liveClaimOf(t, h, at); again.ID == first.ID || again.JobID != string(j.ID) {
+			t.Fatalf("%s: claim after the stop = %+v, want a new claim of the job", stop.name, again)
+		}
+	}
+}
+
+func testTakeDeleted(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	for i, tc := range []struct {
+		name string
+		end  func(a *job.Assignment)
+	}{
+		{"the runner ends the phase", func(a *job.Assignment) {
+			if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "no"}); err != nil {
+				t.Fatalf("Finish = %v", err)
+			}
+		}},
+		{"another runner takes the phase", func(a *job.Assignment) {
+			lapse(t, h, a)
+			claimsNothing(t, h, runnerTwo, runnerKind(&a.Job))
+		}},
+	} {
+		at := unitAt(t, h, f, i)
+		j := readyApply(t, h, at, "")
+		a := claimOf(t, h, runnerOne, longRenew, runnerKind(&j))
+		held := liveClaimOf(t, h, at)
+
+		if err := h.Domain.RemoveUnit(t.Context(), at.fence, at.unit); err != nil {
+			t.Fatalf("%s: RemoveUnit = %v", tc.name, err)
+		}
+
+		tc.end(a)
+
+		if got := jobOf(t, h, j.ID); got.State != job.StateFailed {
+			t.Fatalf("%s: job = %s, reason %q; want failed", tc.name, got.State, got.Reason)
+		}
+
+		// The entry names the workspace as it was before the delete.
+		wantClaimEnded(t, h, at, held.ID, j.ID)
 	}
 }
 

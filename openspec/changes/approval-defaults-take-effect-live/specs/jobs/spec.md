@@ -92,6 +92,21 @@ The claim of an apply phase of an OpenTofu workspace SHALL store an accepted cla
 - **WHEN** the plan found no state and a state version commits before the claim
 - **THEN** the job goes back to `queued` and plans again
 
+#### Scenario: The lease of a wrapper claim ended
+
+- **WHEN** the only other claim is a claim of the local wrapper whose lease ended
+- **THEN** the server ends that claim with its audit entry and stores the claim of the job
+
+#### Scenario: A waiting job holds no claim
+
+- **WHEN** a freeze or a manual lock sends the job back to `queued` at a takeover
+- **THEN** the claim of the job ends in the same transaction, and the next claim of the phase stores a new one
+
+#### Scenario: The workspace was deleted under the claim
+
+- **WHEN** a person deletes the workspace while the job holds its claim
+- **THEN** the job ends as usual, and the audit entry of the end of the claim names the workspace as it was before the delete
+
 ### Requirement: The job of the whole-workspace claim stores its state
 
 The server SHALL store each state that the job uploads under its live claim of the whole workspace with the exact bytes of the job. It SHALL accept outputs, data sources, replacements, deletes, changes of a provider, a state that the client encrypted and the first state of the workspace. It SHALL refuse a state when the claim ended, when the lineage is another one, when the serial is not higher than the current one, or when the current version is neither the base of the claim nor a version of the same attempt of the job.

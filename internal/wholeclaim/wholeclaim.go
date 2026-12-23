@@ -75,7 +75,9 @@ func (e *LockedError) Is(target error) bool { return target == workspace.ErrClai
 // transaction back on every error, so a refused claim changes nothing.
 //
 // The second call for the same job and plan returns the first claim: another
-// runner took the phase again. It ends a live claim of an older plan of the job.
+// runner took the phase again. It ends a live claim of an older plan of the job, and a
+// claim whose lease ended: such a claim holds nothing, and a job that it blocks does
+// not start again.
 // It returns:
 //   - a LockedError, when the workspace has a lock,
 //   - a HeldError with the live claim of another holder, whatever addresses
@@ -142,6 +144,10 @@ func heldClaim(ctx context.Context, tx workspace.ClaimTx, req Request) (*workspa
 
 		switch {
 		case c.State != workspace.ClaimAccepted:
+		case c.LeaseEnded(req.At):
+			if err := tx.EndExpired(ctx, c.ID, req.At); err != nil {
+				return nil, fmt.Errorf("end the expired claim %s: %w", c.ID, err)
+			}
 		case c.JobID != req.JobID:
 			return nil, &HeldError{Claim: c.ID, Job: c.JobID, Holder: c.Principal}
 		case c.HoldsWhole(req.JobID, req.PlanID):

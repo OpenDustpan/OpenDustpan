@@ -208,6 +208,8 @@ type laxTx struct{ workspace.ClaimTx }
 
 func (laxTx) EndSuperseded(context.Context, string, string, time.Time) error { return nil }
 
+func (laxTx) EndExpired(context.Context, string, time.Time) error { return nil }
+
 // TestRegisterWithNoPlanDoesNotRelyOnTheStore proves that the registry alone
 // keeps the claim of a job that is planning again.
 func TestRegisterWithNoPlanDoesNotRelyOnTheStore(t *testing.T) {
@@ -271,5 +273,68 @@ func TestRegisterRetryReadsThePlanAgain(t *testing.T) {
 				t.Fatalf("claims = %+v, want the first claim alone", list)
 			}
 		})
+	}
+}
+
+// TestHoldsWhole proves that a claim of the whole workspace passes only for its own
+// job and its own plan while it is accepted.
+func TestHoldsWhole(t *testing.T) {
+	t.Parallel()
+
+	held := func(mod func(c *workspace.Claim)) *workspace.Claim {
+		var c workspace.Claim
+
+		c.JobID, c.PlanID = "job-1", "pln-1"
+		c.State, c.StrictCase = workspace.ClaimAccepted, workspace.StrictWholeWorkspace
+		mod(&c)
+
+		return &c
+	}
+
+	for name, tt := range map[string]struct {
+		mod  func(c *workspace.Claim)
+		want bool
+	}{
+		"the claim":      {func(*workspace.Claim) {}, true},
+		"another job":    {func(c *workspace.Claim) { c.JobID = "job-2" }, false},
+		"another plan":   {func(c *workspace.Claim) { c.PlanID = "pln-0" }, false},
+		"an ended claim": {func(c *workspace.Claim) { c.State = workspace.ClaimEnded }, false},
+		"another case":   {func(c *workspace.Claim) { c.StrictCase = workspace.StrictDataSource }, false},
+	} {
+		if got := held(tt.mod).HoldsWhole("job-1", "pln-1"); got != tt.want {
+			t.Errorf("%s: HoldsWhole = %v, want %v", name, got, tt.want)
+		}
+	}
+
+	if held(func(c *workspace.Claim) { c.JobID = "" }).HoldsWhole("", "pln-1") {
+		t.Error("a claim with no job holds the workspace for no job")
+	}
+}
+
+// TestLeaseEnded proves that only an accepted claim with a lease ends by its lease,
+// from the end of the lease on.
+func TestLeaseEnded(t *testing.T) {
+	t.Parallel()
+
+	end := time.UnixMilli(1_700_000_000_000)
+
+	for name, tt := range map[string]struct {
+		state workspace.ClaimState
+		lease time.Time
+		at    time.Time
+		want  bool
+	}{
+		"before the end": {workspace.ClaimAccepted, end, end.Add(-time.Millisecond), false},
+		"at the end":     {workspace.ClaimAccepted, end, end, true},
+		"after the end":  {workspace.ClaimAccepted, end, end.Add(time.Hour), true},
+		"no lease":       {workspace.ClaimAccepted, time.Time{}, end, false},
+		"ended already":  {workspace.ClaimEnded, end, end.Add(time.Hour), false},
+	} {
+		var c workspace.Claim
+
+		c.State, c.LeaseEndsAt = tt.state, tt.lease
+		if got := c.LeaseEnded(tt.at); got != tt.want {
+			t.Errorf("%s: LeaseEnded = %v, want %v", name, got, tt.want)
+		}
 	}
 }
