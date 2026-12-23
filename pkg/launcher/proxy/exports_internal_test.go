@@ -145,7 +145,7 @@ func ProgressReaderForTest(r io.ReadCloser, idle time.Duration) (io.ReadCloser, 
 func AnswerReaderForTest(r io.ReadCloser, size int64, idle time.Duration) (io.ReadCloser, func()) {
 	_, p := watch(context.Background(), idle)
 
-	return p.answer(r, size), p.stop
+	return p.answer(p.reader(r), size), p.stop
 }
 
 // NewIdleConnForTest returns c with the idle limit idle.

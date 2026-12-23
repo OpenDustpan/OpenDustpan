@@ -105,15 +105,14 @@ func (r *progressReader) Read(b []byte) (int, error) {
 	return same(n, err)
 }
 
-// answer returns the body r of an answer, whose bytes count as progress. size is the
-// Content-Length of the answer, or -1 when the host gave none.
+// answer returns r, the reader of the body of an answer with no scan for a credential.
+// size is the Content-Length of the answer, or -1 when the host gave none.
 //
 // A client that has all bytes can close before the end of the answer comes from the
 // host. Its close cancels the request. That cancellation is the end of the answer, and
-// not a failure of the host. Every other error stays: the scan must not release the
-// bytes that it holds when the host broke the answer.
+// not a failure of the host. Every other error stays.
 func (p *progress) answer(r io.ReadCloser, size int64) io.ReadCloser {
-	return &answerReader{ReadCloser: p.reader(r), p: p, left: size}
+	return &answerReader{ReadCloser: r, p: p, left: size}
 }
 
 type answerReader struct {

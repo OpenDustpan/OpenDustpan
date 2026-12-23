@@ -221,7 +221,13 @@ func (p *Proxy) exchange(w *statusWriter, r *http.Request, t target, pathQuery s
 		return newRefusal(http.StatusBadGateway, reason)
 	}
 
-	resp.Body = moves.answer(resp.Body, resp.ContentLength)
+	resp.Body = moves.reader(resp.Body)
+	// The scan holds back the last bytes until the host ends the answer. So a client
+	// that closes before that end does not have all bytes, and its answer is not complete.
+	if out.scan == nil {
+		resp.Body = moves.answer(resp.Body, resp.ContentLength)
+	}
+
 	relay(w, resp, out.scan, rec, moves)
 
 	return nil
