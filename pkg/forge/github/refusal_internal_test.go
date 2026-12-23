@@ -67,7 +67,7 @@ func TestSignedCallNamesARedirect(t *testing.T) {
 				})
 
 				err := call(t.Context(), r.open(t, "12345", "101"))
-				wantRedirect(t, err, name == "an installation token")
+				wantRedirect(t, name, err)
 
 				if err != nil && strings.Contains(err.Error(), target) {
 					t.Errorf("the error %q names the target of the redirect", err)
@@ -81,14 +81,15 @@ func TestSignedCallNamesARedirect(t *testing.T) {
 	}
 }
 
-// wantRedirect fails the test when err is not the error of a redirect. A call that maps
+// wantRedirect fails the test when err is not the error of a redirect
+// for the signed call name. A call that maps
 // each status by itself reports the status of the redirect as a Git host that is not
 // available.
-func wantRedirect(t *testing.T, err error, mapsStatus bool) {
+func wantRedirect(t *testing.T, name string, err error) {
 	t.Helper()
 
 	class, text := forge.ErrInvalid, "GitHub answered with a redirect"
-	if mapsStatus {
+	if name == "an installation token" {
 		class, text = forge.ErrUnavailable, "GitHub gave the status 302"
 	}
 
