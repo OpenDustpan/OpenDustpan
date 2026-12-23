@@ -31,7 +31,7 @@ echo "own:"
 echo "other:"
 "$helper" get other.example.invalid
 echo "socket:${DUSTPAN_HELPER_SOCKET:+set}"
-`
+` + writePlan
 
 // TestLauncherHelperSocket drives the real launcher binary on a job of the
 // server: a tool step runs the credentials helper of OpenTofu. The helper gets
@@ -107,14 +107,14 @@ func checkHelperLog(t *testing.T, log string) {
 	}
 }
 
-// linkAs links the executable src to a new file named name in dir. The
-// launcher binary starts as a helper under the name of the file.
-func linkAs(t *testing.T, src, dir, name string) string {
+// linkHelper links the launcher binary src to a new file in dir with the name of
+// the OpenTofu helper. The launcher binary starts as a helper under that name.
+func linkHelper(t *testing.T, src, dir string) string {
 	t.Helper()
 
-	dst := filepath.Join(dir, name)
+	dst := filepath.Join(dir, launcher.HelperOpenTofu)
 	if err := os.Link(src, dst); err != nil {
-		t.Fatalf("link the launcher as %s: %v", name, err)
+		t.Fatalf("link the launcher as %s: %v", launcher.HelperOpenTofu, err)
 	}
 
 	return dst
@@ -138,7 +138,7 @@ grep -E '^(CapPrm|CapEff|CapAmb|NoNewPrivs):' /proc/$PPID/status > "$sync/status
 echo "$DUSTPAN_HELPER_SOCKET" > "$sync/sock.tmp"
 mv "$sync/sock.tmp" "$sync/sock"
 while [ ! -e "$sync/done" ]; do sleep 0.1; done
-`
+` + writePlan
 
 // launcherCaps is the value of CapPrm and CapEff of a launcher that holds
 // CAP_SETUID (7) and CAP_SETGID (6) and nothing else.
@@ -204,7 +204,7 @@ func helperPathStepUserOnly(t *testing.T, env *e2e.Env) {
 		t.Fatalf("chmod the sync directory: %v", err)
 	}
 
-	helper := linkAs(t, dirs.launcher, dirs.tools, launcher.HelperOpenTofu)
+	helper := linkHelper(t, dirs.launcher, dirs.tools)
 
 	writeShim(t, dirs.tools, strings.ReplaceAll(stepUserOnlyShim, "%[1]s", sync))
 
