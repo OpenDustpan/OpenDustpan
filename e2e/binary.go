@@ -557,25 +557,31 @@ func launchBinaryBackend(
 ) *binaryHandle {
 	tb.Helper()
 
-	cmd, out := listentest.Start(ctx, tb, binaryStartTimeout, listentest.Listening, func() (*exec.Cmd, *lockedBuffer, error) {
-		cmd, out, err := spawnBinaryBackend(context.WithoutCancel(ctx), cfg, port)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		// Register the cleanup before the wait for the port: that wait can end
-		// the test, and only this cleanup then ends the process.
-		owner.Cleanup(func() {
-			// StopServer and KillServer already waited for a process that they ended.
-			if cmd.ProcessState == nil {
-				listentest.Reap(owner, cmd)
+	cmd, out := listentest.Start(
+		ctx,
+		tb,
+		binaryStartTimeout,
+		listentest.Listening,
+		func() (*exec.Cmd, *lockedBuffer, error) {
+			cmd, out, err := spawnBinaryBackend(context.WithoutCancel(ctx), cfg, port)
+			if err != nil {
+				return nil, nil, err
 			}
 
-			owner.Logf("server binary output:\n%s", out.String())
-		})
+			// Register the cleanup before the wait for the port: that wait can end
+			// the test, and only this cleanup then ends the process.
+			owner.Cleanup(func() {
+				// StopServer and KillServer already waited for a process that they ended.
+				if cmd.ProcessState == nil {
+					listentest.Reap(owner, cmd)
+				}
 
-		return cmd, out, nil
-	})
+				owner.Logf("server binary output:\n%s", out.String())
+			})
+
+			return cmd, out, nil
+		},
+	)
 
 	if port == "0" {
 		port = listentest.BoundPort(ctx, tb, binaryStartTimeout, out)

@@ -162,12 +162,7 @@ func TestComposeQuickstart(t *testing.T) {
 	upArgs := []string{"compose", "-p", project, "up", "--detach", "--wait", "--wait-timeout", "300"}
 
 	composeUp(ctx, t, func() command {
-		_, freePort, err := net.SplitHostPort(listentest.FreeAddr(ctx, t))
-		if err != nil {
-			t.Fatalf("split the free address: %v", err)
-		}
-
-		port = freePort
+		port = freePort(ctx, t)
 		composeEnv = []string{"OPENDUSTPAN_PORT=" + port, "OPENDUSTPAN_IMAGE=" + image}
 
 		return command{dir: dir, env: composeEnv, name: "docker", args: upArgs, clean: false}
@@ -448,6 +443,20 @@ func closeRoot(t *testing.T, root *os.Root) {
 	if err := root.Close(); err != nil {
 		t.Errorf("close %s: %v", root.Name(), err)
 	}
+}
+
+// freePort returns a port of listentest.FreeAddr.
+func freePort(ctx context.Context, t *testing.T) string {
+	t.Helper()
+
+	addr := listentest.FreeAddr(ctx, t)
+
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatalf("split %q: %v", addr, err)
+	}
+
+	return port
 }
 
 // composeUp runs the command of attempt, which starts the stack on a port that
