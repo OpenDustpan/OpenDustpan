@@ -404,6 +404,7 @@ func reconcileLogged(t *testing.T, h Harness, ahead, queueTimeout time.Duration)
 		FreshGuard: freshstep.Guard{},
 		Now:        func() time.Time { return time.Now().Add(ahead) },
 		Log:        slog.New(slog.NewTextHandler(&out, nil)),
+		DecidePlan: nil,
 	})
 	if err != nil {
 		t.Fatalf("NewReconciler = %v", err)

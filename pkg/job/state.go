@@ -93,6 +93,10 @@ const (
 	// defaults of the unit before the dispatch of a phase that changes. The
 	// job stays queued, and each later run reads the defaults again.
 	WaitApprovalDefaults WaitReason = "approval-defaults"
+	// WaitPlanGates: the gates did not decide the stored plan, for example
+	// because the server cannot evaluate them. The job stays queued, and each
+	// later run asks the gates again.
+	WaitPlanGates WaitReason = "plan-gates"
 )
 
 // Event is something that happens to a job.

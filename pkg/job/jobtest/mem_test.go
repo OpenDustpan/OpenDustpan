@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -1044,6 +1045,55 @@ func (m *memDB) RequireDefaults(
 }
 
 func (m *memDB) HoldDefaults(_ context.Context, q *job.Job, f namespace.Fence, e audit.Entry) error {
+	return m.hold(q, f, e, func(cur *job.Job) error {
+		cur.Wait = job.WaitApprovalDefaults
+
+		return nil
+	})
+}
+
+// HoldPlan implements the plan decision store of the suite.
+func (m *memDB) HoldPlan(_ context.Context, q *job.Job, f namespace.Fence, e audit.Entry) error {
+	return m.hold(q, f, e, func(cur *job.Job) error {
+		cur.Wait = job.WaitPlanGates
+
+		return nil
+	})
+}
+
+// DecidePlan implements the plan decision store of the suite.
+func (m *memDB) DecidePlan(
+	_ context.Context, q *job.Job, d job.PlanDecision, f namespace.Fence, e audit.Entry,
+) error {
+	want := audit.OutcomeSuccess
+	if d.Result == gate.ResultDeny {
+		want = audit.OutcomeDenied
+	}
+
+	if e.Outcome != want {
+		return job.ErrInvalid
+	}
+
+	e.Outcome = audit.OutcomeDenied
+
+	return m.hold(q, f, e, func(cur *job.Job) error {
+		if err := job.QueuedPlanDecision(cur, &d); err != nil {
+			return err
+		}
+
+		d.At = time.Now().UTC()
+		cur.Phases[cur.Current].Decision = &d
+		cur.Wait = job.WaitNone
+
+		return nil
+	}, want)
+}
+
+// hold makes the change edit of the queued job q and appends e. A value of
+// outcome replaces the outcome of the entry that it stores.
+func (m *memDB) hold(
+	q *job.Job, f namespace.Fence, e audit.Entry, edit func(*job.Job) error, outcome ...audit.Outcome,
+) error {
 	if !holdEntryOf(q, &e) {
 		return job.ErrInvalid
 	}
@@ -1065,7 +1115,12 @@ func (m *memDB) HoldDefaults(_ context.Context, q *job.Job, f namespace.Fence, e
 	if m.failAudit {
 		return errAuditAppend
 	}
-	cur.Wait = job.WaitApprovalDefaults
+	if err := edit(cur); err != nil {
+		return err
+	}
+	for _, o := range outcome {
+		e.Outcome = o
+	}
 	cur.Version++
 	cur.UpdatedAt = cur.UpdatedAt.Add(time.Millisecond)
 	m.audit[f.Namespace] = append(m.audit[f.Namespace], e)
@@ -1329,6 +1384,10 @@ func (m *memDB) checkPlans(j *job.Job, notBefore time.Time) error {
 		}
 	}
 
+	if err := job.CheckPlanDecision(j); err != nil {
+		return fmt.Errorf("dispatch of phase %d: %w", j.Current, err)
+	}
+
 	return nil
 }
 
@@ -1582,6 +1641,10 @@ var changes = map[job.Event]func(next *job.Job, c *job.Change, now time.Time) er
 
 // claimChange records a claim or a takeover of the current phase.
 func claimChange(next *job.Job, c *job.Change, now time.Time) error {
+	if err := job.CheckPlanDecision(next); err != nil {
+		return fmt.Errorf("claim of phase %d: %w", next.Current, err)
+	}
+
 	p := &next.Phases[next.Current]
 	p.Claims++
 	p.Executor = c.Executor
@@ -1601,6 +1664,7 @@ func replanChange(next *job.Job, _ *job.Change, _ time.Time) error {
 	}
 
 	next.Phases[next.Current].Approvals = nil
+	next.Phases[next.Current].Decision = nil
 	next.Current--
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""

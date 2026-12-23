@@ -227,6 +227,19 @@ type defaultStore interface {
 	HoldDefaults(ctx context.Context, expected *Job, fence namespace.Fence, e audit.Entry) error
 }
 
+// planDecisionStore persists the decision of the gates for a stored plan.
+type planDecisionStore interface {
+	// DecidePlan stores d as the decision of the queued apply phase and appends
+	// e in one transaction. It sets d.At and clears the wait reason, and it does
+	// not change the state. The outcome of e is denied for a deny, else success.
+	// It returns ErrConflict for a stale job or a job that is not queued,
+	// ErrNotFound outside the fence, and ErrInvalid for the errors of
+	// QueuedPlanDecision and for an entry that does not describe d.
+	DecidePlan(ctx context.Context, expected *Job, d PlanDecision, fence namespace.Fence, e audit.Entry) error
+	// HoldPlan works as HoldDefaults, with the wait reason WaitPlanGates.
+	HoldPlan(ctx context.Context, expected *Job, fence namespace.Fence, e audit.Entry) error
+}
+
 // Store is the persistence port for jobs. Each SQL store adapter implements
 // it in its own SQL and runs the conformance suite in package jobtest.
 //

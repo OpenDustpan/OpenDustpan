@@ -1,0 +1,62 @@
+package jobstore
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/job"
+)
+
+// TestClaimRefusesAnUndecidedApply sends a dispatched apply job, as a restore
+// or another version can store it, directly to the claim. The claim refuses it
+// before it reads or writes, as if the check of the dispatch was not there.
+func TestClaimRefusesAnUndecidedApply(t *testing.T) {
+	t.Parallel()
+
+	var plan job.PlanRef
+
+	plan.ID, plan.StateVersion = "pln-1", "7"
+
+	decision := func(result gate.Result, plan job.PlanBinding) *job.PlanDecision {
+		return &job.PlanDecision{Record: gate.NewRecordID(), Result: result, Plan: plan, At: time.Now()}
+	}
+
+	other := plan.Binding()
+	other.StateVersion = "8"
+
+	for _, tc := range []struct {
+		name     string
+		decision *job.PlanDecision
+		want     error
+	}{
+		{"none", nil, job.ErrPlanUndecided},
+		{"deny", decision(gate.ResultDeny, plan.Binding()), job.ErrPlanDenied},
+		{"another plan", decision(gate.ResultAllow, other), job.ErrPlanUndecided},
+		{"allow", decision(gate.ResultAllow, plan.Binding()), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				j job.Job
+				c job.Change
+			)
+
+			j.Current, j.State, j.Phases = 1, job.StateRunning, make([]job.Phase, 2)
+			j.Phases[0].Kind, j.Phases[0].Plan = job.PhasePlan, &plan
+			j.Phases[1].Kind, j.Phases[1].Decision = job.PhaseApply, tc.decision
+			c.Executor = "runner-1"
+
+			err := claim(t.Context(), nil, &j, &c, time.Now())
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("claim = %v, want %v", err, tc.want)
+			}
+
+			if claimed := j.Phases[1].Claims == 1; claimed != (tc.want == nil) {
+				t.Fatalf("claims = %d after %v", j.Phases[1].Claims, err)
+			}
+		})
+	}
+}

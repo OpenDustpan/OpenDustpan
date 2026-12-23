@@ -91,10 +91,29 @@ func reconcilerWithGuard(
 ) *job.Reconciler {
 	t.Helper()
 
-	r, err := job.NewReconciler(job.ReconcilerConfig{
+	cfg := reconcilerConfig(t, h, jobs)
+	cfg.FreshGuard = g
+	cfg.Now = func() time.Time { return time.Now().Add(ahead) }
+
+	r, err := job.NewReconciler(cfg)
+	if err != nil {
+		t.Fatalf("NewReconciler = %v", err)
+	}
+
+	return r
+}
+
+// reconcilerConfig returns the configuration of a reconciler over the job store
+// jobs and the namespaces of h. No approval default exists, and the gates allow
+// each plan.
+func reconcilerConfig(t *testing.T, h Harness, jobs job.Store) job.ReconcilerConfig {
+	t.Helper()
+
+	return job.ReconcilerConfig{
 		Recheck: func(context.Context, *job.Job) (job.Decision, error) {
 			return job.Decision{Allow: true, Reason: "", PolicyVersion: "", Gates: nil}, nil
 		},
+		DecidePlan:      gatesWith(gate.ResultAllow),
 		Store:           jobs,
 		Principal:       HousekeepingPrincipal(t, "job-reconcile"),
 		Authorizer:      AllowAll{},
@@ -104,16 +123,11 @@ func reconcilerWithGuard(
 		StateTimeout:    0,
 		MaxPlanAge:      0,
 		Approvers:       gate.ApproverPolicy{Production: false, IsDev: nil},
-		FreshGuard:      g,
+		FreshGuard:      freshstep.Guard{},
 		Batch:           0,
-		Now:             func() time.Time { return time.Now().Add(ahead) },
+		Now:             time.Now,
 		Log:             nil,
-	})
-	if err != nil {
-		t.Fatalf("NewReconciler = %v", err)
 	}
-
-	return r
 }
 
 // runReconcile runs one reconcile of h and fails t on an error.
@@ -1118,6 +1132,7 @@ func testQueuedDefaults(t *testing.T, h Harness) {
 		Authorizer:      AllowAll{},
 		Now:             func() time.Time { return q.CreatedAt },
 		Recheck:         func(context.Context, *job.Job) (job.Decision, error) { return d, readErr },
+		DecidePlan:      nil,
 	}
 	r, err := job.NewReconciler(cfg)
 	if err != nil {

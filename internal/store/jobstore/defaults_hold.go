@@ -11,6 +11,19 @@ import (
 // HoldDefaults keeps the queued job at job.WaitApprovalDefaults and appends
 // the denied entry e in one transaction. It changes no gate and no approval.
 func (s *Store) HoldDefaults(ctx context.Context, expected *job.Job, fence namespace.Fence, e audit.Entry) error {
+	return s.hold(ctx, expected, job.WaitApprovalDefaults, fence, e)
+}
+
+// HoldPlan keeps the queued job at job.WaitPlanGates and appends the denied
+// entry e in one transaction. It changes no gate, no approval and no decision.
+func (s *Store) HoldPlan(ctx context.Context, expected *job.Job, fence namespace.Fence, e audit.Entry) error {
+	return s.hold(ctx, expected, job.WaitPlanGates, fence, e)
+}
+
+// hold sets the wait reason of the queued job and appends e.
+func (s *Store) hold(
+	ctx context.Context, expected *job.Job, wait job.WaitReason, fence namespace.Fence, e audit.Entry,
+) error {
 	if invalidHoldEntry(expected, e) {
 		return job.ErrInvalid
 	}
@@ -42,7 +55,7 @@ func (s *Store) HoldDefaults(ctx context.Context, expected *job.Job, fence names
 			return err
 		}
 
-		cur.Wait = job.WaitApprovalDefaults
+		cur.Wait = wait
 		cur.UpdatedAt = nextUpdateAt(now, cur.UpdatedAt)
 		cur.Version++
 

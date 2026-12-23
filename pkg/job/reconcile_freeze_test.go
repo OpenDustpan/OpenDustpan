@@ -236,6 +236,7 @@ func reconcileDispatchDenial(t *testing.T, unit identity.Object, tt struct {
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
 		MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
 		FreshGuard: freshstep.Guard{}, Log: nil,
+		DecidePlan: nil,
 	}
 
 	r, err := job.NewReconciler(cfg)
@@ -289,6 +290,7 @@ func TestReconcileDispatchNoDedupeTwoPasses(t *testing.T) {
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
 		FreshGuard: freshstep.Guard{}, Log: nil,
+		DecidePlan: nil,
 	}
 
 	r, err := job.NewReconciler(cfg)
@@ -331,6 +333,7 @@ func TestReconcileFrozenDispatchWritesOneDenial(t *testing.T) {
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
 		FreshGuard: freshstep.Guard{}, Log: nil,
+		DecidePlan: nil,
 	})
 	if err != nil {
 		t.Fatalf("NewReconciler = %v", err)
@@ -381,6 +384,7 @@ func TestReconcileReadFailureWithALineBreakWritesAValidDenial(t *testing.T) {
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
 		FreshGuard: freshstep.Guard{}, Log: nil,
+		DecidePlan: nil,
 	})
 	if err != nil {
 		t.Fatalf("NewReconciler = %v", err)
@@ -437,6 +441,7 @@ func TestReconcileNeedsAStoreThatRecordsDenials(t *testing.T) {
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
 		FreshGuard: freshstep.Guard{}, Log: nil,
+		DecidePlan: nil,
 	}
 
 	if _, refused := job.NewReconciler(cfg); !errors.Is(refused, job.ErrInvalid) {
@@ -502,6 +507,7 @@ func TestFreezeGateRefusalEntryFailureKeepsRefusal(t *testing.T) {
 				QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 				Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
 				FreshGuard: freshstep.Guard{}, Log: nil,
+				DecidePlan: nil,
 			})
 			if err != nil {
 				t.Fatalf("NewReconciler = %v", err)
@@ -569,6 +575,7 @@ func TestReconcileFrozenDispatchWhenTheFenceFails(t *testing.T) {
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
 		FreshGuard: freshstep.Guard{}, Log: nil,
+		DecidePlan: nil,
 	})
 	if err != nil {
 		t.Fatalf("NewReconciler = %v", err)

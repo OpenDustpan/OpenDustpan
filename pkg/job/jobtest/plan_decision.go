@@ -1,0 +1,518 @@
+package jobtest
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
+)
+
+// planStore holds the writes of the decision of a stored plan that the suite
+// requires from each adapter.
+type planStore interface {
+	DecidePlan(ctx context.Context, expected *job.Job, d job.PlanDecision, fence namespace.Fence, e audit.Entry) error
+	HoldPlan(ctx context.Context, expected *job.Job, fence namespace.Fence, e audit.Entry) error
+}
+
+// planDecisionCases returns the cases of the decision of a stored plan.
+func planDecisionCases() []suiteCase {
+	return []suiteCase{
+		{"an apply starts only with an allowing decision for its plan", testDispatchNeedsDecision},
+		{"a plan decision is stored one time with its entry", testDecidePlan},
+		{"a plan decision that is not valid is refused", testDecidePlanInvalid},
+		{"a plan decision refuses a stale or moved job", testDecidePlanConflicts},
+		{"a plan decision refuses a stale fence", testDecidePlanFence},
+		{"a plan decision rolls back if the audit fails", testDecidePlanAuditFailure},
+		{"a new plan phase drops the plan decision", testReplanDropsDecision},
+		{"a hold shows the wait for the plan gates", testHoldPlan},
+		{"the reconcile asks the gates one time before the approval wait", testReconcileDecides},
+		{"the reconcile ends a job whose plan a gate denied", testReconcileDenied},
+		{"the reconcile holds an apply that no gate decided", testReconcileUndecided},
+		{"the reconcile ends a job whose unit is gone at the gates", testReconcileGatesUnitGone},
+	}
+}
+
+// decisionFor returns a decision with the result for the plan of the apply
+// phase that j waits for.
+func decisionFor(j *job.Job, result gate.Result) job.PlanDecision {
+	return job.PlanDecision{
+		Record: gate.NewRecordID(), Result: result, Plan: j.Phases[j.Current-1].Plan.Binding(), At: time.Time{},
+	}
+}
+
+// planGates decides the stored plan of a queued job, as the field DecidePlan of
+// job.ReconcilerConfig does.
+type planGates = func(ctx context.Context, j *job.Job, fence namespace.Fence) (job.PlanDecision, error)
+
+// gatesWith returns gates that give each plan the result.
+func gatesWith(result gate.Result) planGates {
+	return func(_ context.Context, j *job.Job, _ namespace.Fence) (job.PlanDecision, error) {
+		return decisionFor(j, result), nil
+	}
+}
+
+// gatesFail returns gates that decide no plan and return err.
+func gatesFail(err error) planGates {
+	return func(context.Context, *job.Job, namespace.Fence) (job.PlanDecision, error) {
+		var none job.PlanDecision
+
+		return none, err
+	}
+}
+
+// undecided stores an apply job that waits to dispatch its apply phase, whose
+// plan has the decision d. A nil d is a plan that the gates did not decide.
+func undecided(t *testing.T, h Harness, f fixture, d *job.PlanDecision) job.Job {
+	t.Helper()
+
+	j := jobWithPlan(f, "", time.Now())
+	j.Phases[1].Decision = d
+
+	return storedJob(t, h, f, j)
+}
+
+// storedJob creates j and returns it as the store reads it.
+func storedJob(t *testing.T, h Harness, f fixture, j *job.Job) job.Job {
+	t.Helper()
+
+	made := create(t, h, f, j, nil)
+
+	got, err := h.Jobs.Get(t.Context(), made.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return got
+}
+
+// planRig is a queued job with a plan that no gate decided.
+type planRig struct {
+	f     fixture
+	store planStore
+	q     job.Job
+	e     audit.Entry
+}
+
+func planFixture(t *testing.T, h Harness) planRig {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	store, ok := h.Jobs.(planStore)
+	if !ok {
+		t.Fatal("the job store keeps no plan decision")
+	}
+
+	q := undecided(t, h, f, nil)
+	e := entry(f.unit, identity.ActionJobReconcile)
+	e.JobID, e.ObjectID = string(q.ID), f.unit.UnitID()
+	e.Reason = job.ReconcileName + ": the gates decided the plan"
+
+	return planRig{f: f, store: store, q: q, e: e}
+}
+
+// allowPlan stores an allowing decision for the plan that j waits with, as the
+// reconcile does, and returns the job after it.
+func allowPlan(t *testing.T, h Harness, f fixture, j *job.Job) job.Job {
+	t.Helper()
+
+	store, ok := h.Jobs.(planStore)
+	if !ok {
+		t.Fatal("the job store keeps no plan decision")
+	}
+
+	e := entry(f.unit, identity.ActionJobReconcile)
+	e.JobID, e.ObjectID = string(j.ID), f.unit.UnitID()
+	e.Reason = job.ReconcileName + ": the gates decided the plan"
+
+	if err := store.DecidePlan(t.Context(), j, decisionFor(j, gate.ResultAllow), f.fence, e); err != nil {
+		t.Fatalf("DecidePlan = %v", err)
+	}
+
+	return jobOf(t, h, j.ID)
+}
+
+func testDispatchNeedsDecision(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	for _, tc := range []struct {
+		name   string
+		result gate.Result
+		edit   func(*job.PlanDecision)
+		want   error
+	}{
+		{"no decision", "", nil, job.ErrPlanUndecided},
+		{"deny", gate.ResultDeny, func(*job.PlanDecision) {}, job.ErrPlanDenied},
+		{"another plan", gate.ResultAllow, func(d *job.PlanDecision) { d.Plan.Plan = "pln-other" }, job.ErrPlanUndecided},
+		{"another hash", gate.ResultAllow, func(d *job.PlanDecision) { d.Plan.ApplySHA256 = "a2" }, job.ErrPlanUndecided},
+		{"no plan", gate.ResultAllow, func(d *job.PlanDecision) { d.Plan.Plan = "" }, job.ErrPlanUndecided},
+		{"open approvals", gate.ResultAwaitingApproval, func(*job.PlanDecision) {}, job.ErrPlanUndecided},
+		{"error", gate.ResultError, func(*job.PlanDecision) {}, job.ErrPlanUndecided},
+		{"unknown result", "ALLOW", func(*job.PlanDecision) {}, job.ErrPlanUndecided},
+		{"no record", gate.ResultAllow, func(d *job.PlanDecision) { d.Record = "" }, job.ErrPlanUndecided},
+		{"warn", gate.ResultWarn, func(*job.PlanDecision) {}, nil},
+	} {
+		j := jobWithPlan(f, "", time.Now())
+		j.Phases[1].Decision = nil
+
+		if tc.edit != nil {
+			d := decisionFor(j, tc.result)
+			tc.edit(&d)
+			j.Phases[1].Decision = &d
+		}
+
+		q := create(t, h, f, j, nil)
+
+		_, err := h.Jobs.Apply(t.Context(), dispatch(&q), f.fence, nil)
+		if !errors.Is(err, tc.want) {
+			t.Fatalf("%s: dispatch = %v, want %v", tc.name, err, tc.want)
+		}
+
+		want := job.StateQueued
+		if tc.want == nil {
+			want = job.StateDispatched
+		}
+
+		assertState(t, h, q.ID, want)
+	}
+}
+
+func testDecidePlan(t *testing.T, h Harness) {
+	t.Helper()
+
+	x := planFixture(t, h)
+	d := decisionFor(&x.q, gate.ResultAllow)
+
+	if err := x.store.DecidePlan(t.Context(), &x.q, d, x.f.fence, x.e); err != nil {
+		t.Fatalf("DecidePlan = %v", err)
+	}
+
+	got, err := h.Jobs.Get(t.Context(), x.q.ID)
+	if err != nil || got.State != job.StateQueued || got.Version != x.q.Version+1 {
+		t.Fatalf("job = %s, version %d, %v; want queued, version %d", got.State, got.Version, err, x.q.Version+1)
+	}
+
+	have := got.Phases[1].Decision
+	if have == nil || have.Record != d.Record || have.Result != d.Result || have.Plan != d.Plan || have.At.IsZero() {
+		t.Fatalf("decision = %+v, want %+v with a time", have, d)
+	}
+
+	// A second decision never replaces the first one, also with a current copy.
+	deny := decisionFor(&got, gate.ResultDeny)
+	x.e.Outcome = audit.OutcomeDenied
+
+	if err := x.store.DecidePlan(t.Context(), &got, deny, x.f.fence, x.e); !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("second decision = %v, want ErrInvalid", err)
+	}
+
+	checkHoldDenials(t, h, x.f, x.q.ID, 0)
+
+	if after := apply(t, h, x.f, dispatch(&got)); after.State != job.StateDispatched {
+		t.Fatalf("dispatch = %s, want dispatched", after.State)
+	}
+}
+
+func testDecidePlanInvalid(t *testing.T, h Harness) {
+	t.Helper()
+
+	x := planFixture(t, h)
+
+	for _, tc := range []struct {
+		name string
+		edit func(*job.PlanDecision, *audit.Entry)
+	}{
+		{"another plan", func(d *job.PlanDecision, _ *audit.Entry) { d.Plan.DisplaySHA256 = "d2" }},
+		{"no record", func(d *job.PlanDecision, _ *audit.Entry) { d.Record = "" }},
+		{"hostile record", func(d *job.PlanDecision, _ *audit.Entry) { d.Record = "gdr-a\nb" }},
+		{"open approvals", func(d *job.PlanDecision, _ *audit.Entry) { d.Result = gate.ResultAwaitingApproval }},
+		{"deny with a success entry", func(d *job.PlanDecision, _ *audit.Entry) { d.Result = gate.ResultDeny }},
+		{"allow with a denied entry", func(_ *job.PlanDecision, e *audit.Entry) { e.Outcome = audit.OutcomeDenied }},
+		{"entry of another job", func(_ *job.PlanDecision, e *audit.Entry) { e.JobID = recheckOther }},
+		{"entry of another object", func(_ *job.PlanDecision, e *audit.Entry) { e.Object = recheckOther }},
+		{"entry with no reason", func(_ *job.PlanDecision, e *audit.Entry) { e.Reason = "" }},
+	} {
+		d, e := decisionFor(&x.q, gate.ResultAllow), x.e
+		tc.edit(&d, &e)
+
+		if err := x.store.DecidePlan(t.Context(), &x.q, d, x.f.fence, e); !errors.Is(err, job.ErrInvalid) {
+			t.Fatalf("%s: DecidePlan = %v, want ErrInvalid", tc.name, err)
+		}
+	}
+
+	checkHoldUnchanged(t, h, &x.q)
+
+	// A plan phase waits for no decision.
+	first := storedJob(t, h, x.f, newJob(x.f.unit, job.OperationPlan, ""))
+	x.e.JobID = string(first.ID)
+
+	err := x.store.DecidePlan(t.Context(), &first, decisionFor(&x.q, gate.ResultAllow), x.f.fence, x.e)
+	if !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("plan job: DecidePlan = %v, want ErrInvalid", err)
+	}
+}
+
+func testDecidePlanConflicts(t *testing.T, h Harness) {
+	t.Helper()
+
+	x := planFixture(t, h)
+	d := decisionFor(&x.q, gate.ResultAllow)
+
+	stale := x.q
+	stale.Version++
+
+	if err := x.store.DecidePlan(t.Context(), &stale, d, x.f.fence, x.e); !errors.Is(err, job.ErrConflict) {
+		t.Fatalf("stale job = %v, want ErrConflict", err)
+	}
+
+	unknown, e := x.q, x.e
+	unknown.ID, e.JobID = recheckOther, recheckOther
+
+	if err := x.store.DecidePlan(t.Context(), &unknown, d, x.f.fence, e); !errors.Is(err, job.ErrNotFound) {
+		t.Fatalf("unknown job = %v, want ErrNotFound", err)
+	}
+
+	moved := apply(t, h, x.f, change(&x.q, job.EventNeedApproval))
+
+	if err := x.store.DecidePlan(t.Context(), &moved, d, x.f.fence, x.e); !errors.Is(err, job.ErrConflict) {
+		t.Fatalf("job in the approval wait = %v, want ErrConflict", err)
+	}
+}
+
+func testDecidePlanFence(t *testing.T, h Harness) {
+	t.Helper()
+
+	x := planFixture(t, h)
+
+	if _, err := h.Domain.BumpFence(t.Context(), x.f.fence); err != nil {
+		t.Fatal(err)
+	}
+
+	err := x.store.DecidePlan(t.Context(), &x.q, decisionFor(&x.q, gate.ResultAllow), x.f.fence, x.e)
+	if !errors.Is(err, namespace.ErrFenced) {
+		t.Fatalf("stale fence = %v, want ErrFenced", err)
+	}
+
+	checkHoldUnchanged(t, h, &x.q)
+}
+
+func testDecidePlanAuditFailure(t *testing.T, h Harness) {
+	t.Helper()
+
+	if h.FailAudit == nil {
+		return
+	}
+
+	x := planFixture(t, h)
+
+	h.FailAudit(t)
+
+	err := x.store.DecidePlan(t.Context(), &x.q, decisionFor(&x.q, gate.ResultAllow), x.f.fence, x.e)
+	if err == nil {
+		t.Fatal("DecidePlan with a failed audit = nil, want an error")
+	}
+
+	checkHoldUnchanged(t, h, &x.q)
+}
+
+func testReplanDropsDecision(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := planned(t, h, f, "", time.Now())
+
+	if j.Phases[1].Decision == nil {
+		t.Fatal("the planned job has no decision")
+	}
+
+	if back := apply(t, h, f, change(&j, job.EventReplan)); back.Phases[1].Decision != nil {
+		t.Fatalf("decision after the replan = %+v, want none", back.Phases[1].Decision)
+	}
+}
+
+func testHoldPlan(t *testing.T, h Harness) {
+	t.Helper()
+
+	x := planFixture(t, h)
+
+	if err := x.store.HoldPlan(t.Context(), &x.q, x.f.fence, x.e); !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("HoldPlan with a success entry = %v, want ErrInvalid", err)
+	}
+
+	x.e.Outcome = audit.OutcomeDenied
+
+	if err := x.store.HoldPlan(t.Context(), &x.q, x.f.fence, x.e); err != nil {
+		t.Fatalf("HoldPlan = %v", err)
+	}
+
+	checkPlanWait(t, h, x.q.ID, job.WaitPlanGates)
+	checkHoldDenials(t, h, x.f, x.q.ID, 1)
+
+	// The decision ends the wait.
+	held, err := h.Jobs.Get(t.Context(), x.q.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	x.e.Outcome = audit.OutcomeSuccess
+
+	err = x.store.DecidePlan(t.Context(), &held, decisionFor(&held, gate.ResultAllow), x.f.fence, x.e)
+	if err != nil {
+		t.Fatalf("DecidePlan of a held job = %v", err)
+	}
+
+	checkPlanWait(t, h, x.q.ID, job.WaitNone)
+}
+
+func checkPlanWait(t *testing.T, h Harness, id job.ID, want job.WaitReason) {
+	t.Helper()
+
+	got, err := h.Jobs.Get(t.Context(), id)
+	if err != nil || got.State != job.StateQueued || got.Wait != want {
+		t.Fatalf("job = %s, wait %q, %v; want queued, wait %q", got.State, got.Wait, err, want)
+	}
+}
+
+// reconcilePlans runs one reconcile of h with gates.
+func reconcilePlans(t *testing.T, h Harness, gates planGates) job.ReconcileResult {
+	t.Helper()
+
+	cfg := reconcilerConfig(t, h, h.Jobs)
+	cfg.DecidePlan = gates
+
+	r, err := job.NewReconciler(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := r.Reconcile(t.Context())
+	if err != nil {
+		t.Fatalf("Reconcile = %v", err)
+	}
+
+	return res
+}
+
+func testReconcileDecides(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := jobWithPlan(f, "", time.Now())
+	j.Phases[1].Decision = nil
+	j.Phases[1].Gates = standardApprovalGates()
+	q := create(t, h, f, j, nil)
+
+	type question struct {
+		job   job.ID
+		plan  job.PlanBinding
+		fence namespace.Fence
+	}
+
+	var asked []question
+
+	gates := func(_ context.Context, j *job.Job, fence namespace.Fence) (job.PlanDecision, error) {
+		asked = append(asked, question{job: j.ID, plan: j.Phases[j.Current-1].Plan.Binding(), fence: fence})
+
+		return decisionFor(j, gate.ResultAllow), nil
+	}
+
+	if res := reconcilePlans(t, h, gates); res.Gated != 1 {
+		t.Fatalf("reconcile = %+v, want one job in the approval wait", res)
+	}
+
+	got, err := h.Jobs.Get(t.Context(), q.ID)
+	if err != nil || got.State != job.StateAwaitingApproval || got.Phases[1].Decision == nil {
+		t.Fatalf("job = %s, decision %+v, %v; want awaiting-approval with a decision", got.State,
+			got.Phases[1].Decision, err)
+	}
+
+	reconcilePlans(t, h, gates)
+
+	want := []question{{job: q.ID, plan: q.Phases[0].Plan.Binding(), fence: f.fence}}
+	if !slices.Equal(asked, want) {
+		t.Fatalf("the gates got %+v, want one question for the plan of job %s", asked, q.ID)
+	}
+}
+
+func testReconcileDenied(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := jobWithPlan(f, "", time.Now())
+	j.Phases[1].Decision = nil
+	j.Phases[1].Gates = standardApprovalGates()
+	q := create(t, h, f, j, nil)
+
+	if res := reconcilePlans(
+		t,
+		h,
+		gatesWith(gate.ResultDeny),
+	); res.Ended != 1 || res.Gated != 0 ||
+		res.Dispatched != 0 {
+		t.Fatalf("reconcile = %+v, want one ended job and no approval wait", res)
+	}
+
+	got, err := h.Jobs.Get(t.Context(), q.ID)
+	if err != nil || got.State != job.StateFailed || got.Phases[1].Decision == nil ||
+		!strings.Contains(got.Reason, string(got.Phases[1].Decision.Record)) {
+		t.Fatalf("job = %s, reason %q, %v; want failed with the decision record in the reason", got.State, got.Reason,
+			err)
+	}
+
+	checkHoldDenials(t, h, f, q.ID, 1)
+}
+
+func testReconcileUndecided(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	q := undecided(t, h, f, nil)
+
+	otherPlan := func(_ context.Context, j *job.Job, _ namespace.Fence) (job.PlanDecision, error) {
+		d := decisionFor(j, gate.ResultAllow)
+		d.Plan.Plan = "pln-other"
+
+		return d, nil
+	}
+
+	for i, gates := range []planGates{
+		nil, gatesFail(context.DeadlineExceeded), gatesWith(gate.ResultAwaitingApproval), otherPlan,
+	} {
+		if res := reconcilePlans(t, h, gates); res.Waiting != 1 || res.Dispatched != 0 {
+			t.Fatalf("reconcile %d = %+v, want one waiting job", i, res)
+		}
+
+		checkPlanWait(t, h, q.ID, job.WaitPlanGates)
+		checkHoldDenials(t, h, f, q.ID, i+1)
+	}
+
+	if res := reconcilePlans(t, h, gatesWith(gate.ResultWarn)); res.Dispatched != 1 {
+		t.Fatalf("reconcile after a decision = %+v, want one dispatch", res)
+	}
+}
+
+func testReconcileGatesUnitGone(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	q := undecided(t, h, f, nil)
+
+	gone := gatesFail(job.ErrUnitGone)
+	if res := reconcilePlans(t, h, gone); res.Ended != 1 {
+		t.Fatalf("reconcile = %+v, want one ended job", res)
+	}
+
+	got, err := h.Jobs.Get(t.Context(), q.ID)
+	if err != nil || got.State != job.StateFailed || got.Reason != job.ReasonUnitGone {
+		t.Fatalf("job = %s, reason %q, %v; want failed, the unit is gone", got.State, got.Reason, err)
+	}
+}

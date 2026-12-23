@@ -49,6 +49,17 @@ type ReconcilerConfig struct {
 	// Spec of a queued job. A missing reader or an error blocks a phase
 	// that changes the unit.
 	Recheck func(context.Context, *Job) (Decision, error)
+	// DecidePlan evaluates the gates of change.planned for the stored plan of
+	// the phase before the current phase of a queued job, and writes the
+	// decision record. The fence is the one of the namespace of the job. A deny
+	// is a decision and not an error. The reconcile calls it one time for each
+	// stored plan, before the apply phase waits for approvals or dispatches.
+	// When the write of the decision into the job fails, the reconcile calls it
+	// again, and that call writes another record.
+	//
+	// ErrUnitGone ends the job. Each other error, and a missing function, keeps
+	// the job queued, so no apply starts.
+	DecidePlan func(context.Context, *Job, namespace.Fence) (PlanDecision, error)
 
 	Store Store
 	// Principal is the identity that the reconcile acts as. Its audit entries
@@ -407,11 +418,18 @@ func (run *reconcileRun) dispatchJob(ctx context.Context, j *Job) error {
 		return nil
 	}
 
-	p := &j.Phases[j.Current]
-
 	if !matchesPhases(j) {
 		return run.denyDefaults(ctx, j)
 	}
+
+	// The gates decide the plan first, so no person approves a plan that a gate
+	// denies.
+	if proceed, err := run.decidePlan(ctx, j); !proceed || err != nil {
+		return err
+	}
+
+	p := &j.Phases[j.Current]
+
 	if p.Kind.Changes() {
 		proceed, err := run.recheck(ctx, j)
 		if !proceed || err != nil {

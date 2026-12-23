@@ -300,6 +300,9 @@ func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
 		Batch:           0,
 		Now:             cfg.now,
 		Log:             log,
+		// No adapter evaluates the gates of a stored plan yet, so each apply
+		// after a plan waits.
+		DecidePlan: nil,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("job reconcile: %w", err)

@@ -131,6 +131,10 @@ func waitingForStarter(t *testing.T, h Harness, f fixture, s approvalSpec, start
 		},
 		CreatedAt: made, ExpiresAt: history.ExpiresAt(made, history.DefaultRetention), RedactedAt: time.Time{},
 	}
+
+	allowed := decisionFor(j, gate.ResultAllow)
+	j.Phases[1].Decision = &allowed
+
 	j.Phases[1].Gates = s.gates
 
 	stored := create(t, h, f, j, nil)

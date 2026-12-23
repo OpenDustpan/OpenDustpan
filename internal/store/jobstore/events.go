@@ -218,6 +218,14 @@ func claim(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time.Ti
 		return fmt.Errorf("%w: job %s has no phase to claim", job.ErrInvalid, next.ID)
 	}
 
+	// Defense in depth: the dispatch makes this check too. It stays here so that
+	// a job that a restore or another version stored as dispatched never runs
+	// an apply that the gates did not decide or that they denied. It does not
+	// rely on the dispatch.
+	if err := job.CheckPlanDecision(next); err != nil {
+		return fmt.Errorf("claim of phase %d: %w", next.Current, err)
+	}
+
 	p := &next.Phases[next.Current]
 
 	if p.Kind == job.PhasePlan {
@@ -246,6 +254,7 @@ func replan(next *job.Job) error {
 	}
 
 	next.Phases[next.Current].Approvals = nil
+	next.Phases[next.Current].Decision = nil
 	next.Current--
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""

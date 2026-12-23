@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -249,10 +250,16 @@ func verify(t *testing.T, h Harness, f fixture, id job.ID) {
 const planSize = 2
 
 // planned stores an apply job whose plan phase made plans that read the
-// state version sv at made, and that waits to dispatch its apply phase.
+// state version sv at made, and that waits to dispatch its apply phase. The
+// gates allowed the plan.
 func planned(t *testing.T, h Harness, f fixture, sv string, made time.Time) job.Job {
 	t.Helper()
 
+	return create(t, h, f, jobWithPlan(f, sv, made), nil)
+}
+
+// jobWithPlan returns the job that planned stores.
+func jobWithPlan(f fixture, sv string, made time.Time) *job.Job {
 	j := newJob(f.unit, job.OperationApply, "")
 	j.Current = 1
 	j.Phases[0].StateVersion = sv
@@ -265,7 +272,10 @@ func planned(t *testing.T, h Harness, f fixture, sv string, made time.Time) job.
 		CreatedAt: made, ExpiresAt: history.ExpiresAt(made, history.DefaultRetention), RedactedAt: time.Time{},
 	}
 
-	return create(t, h, f, j, nil)
+	d := decisionFor(j, gate.ResultAllow)
+	j.Phases[1].Decision = &d
+
+	return j
 }
 
 func testPlanStale(t *testing.T, h Harness) {
