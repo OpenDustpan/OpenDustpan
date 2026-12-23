@@ -831,6 +831,13 @@ func (plan namespacePlan) persist(
 	creator identity.Principal,
 	ns namespace.Namespace,
 ) (*Grant, error) {
+	// Defense in depth: the HTTP handler and namespace.Service check the name
+	// too. This check stays so that a caller that builds the namespace itself
+	// cannot store a name with the form of an ID. It does not rely on them.
+	if _, err := namespace.ParseNewName(ns.Name.String()); err != nil {
+		return nil, fmt.Errorf("create namespace: %w", err)
+	}
+
 	var def *NamespaceDefault
 
 	if plan.options.DefaultPlacement {
