@@ -230,6 +230,8 @@ type SessionStore interface {
 	// ErrClaimLost when the claim of the session is no longer live, so a
 	// launcher of a claim that another claim replaced writes nothing, and
 	// ErrRetired when an administrator retired the runner of the session.
+	// With ErrClaimLost it also returns the session, so that a caller can check
+	// the proof of a late report. Such a session allows no write.
 	Session(ctx context.Context, id string) (Session, error)
 
 	// UseNonce records the nonce of a proof of subject, a runner ID, a

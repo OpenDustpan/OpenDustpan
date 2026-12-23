@@ -514,8 +514,7 @@ func (s *Store) AppendStepRecord(ctx context.Context, pc job.PhaseClaim, r job.S
 		}
 
 		if !runsPhase(&j, pc) {
-			return fmt.Errorf("%w: %w: job %s is %s at phase %d", job.ErrClaimLost, durable.ErrClaimLost, j.ID, j.State,
-				j.Current)
+			return job.LostClaim(&j)
 		}
 
 		if claimErr := tx.CheckClaim(ctx, pc.Claim); claimErr != nil {

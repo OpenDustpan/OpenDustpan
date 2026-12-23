@@ -297,6 +297,14 @@ func (c *DurableClaimer) Renew(ctx context.Context, pc PhaseClaim, d time.Durati
 		return PhaseClaim{}, err
 	}
 
+	// Defense in depth: the restore also cancels the operation of the job, and
+	// the durable store then ends the renewal. This check stays so that a
+	// claim from before the restore gets no more time from an operation that
+	// the restore did not reach.
+	if j.EndedByRestore() {
+		return PhaseClaim{}, LostClaim(&j)
+	}
+
 	claim, err := c.operations.Extend(ctx, pc.Claim, d)
 	if err != nil {
 		return PhaseClaim{}, claimError(err)
@@ -1157,8 +1165,7 @@ func (c *DurableClaimer) running(ctx context.Context, pc *PhaseClaim) (Job, erro
 		j.Phases[pc.Phase].Operation != string(pc.Claim.Operation) ||
 		j.Spec.Unit.Namespace() != pc.Fence.Namespace ||
 		(j.State != StateRunning && j.State != StateCanceling) {
-		return Job{}, fmt.Errorf("%w: %w: job %s is %s at phase %d", ErrClaimLost, durable.ErrClaimLost, j.ID, j.State,
-			j.Current)
+		return Job{}, LostClaim(&j)
 	}
 
 	return j, nil

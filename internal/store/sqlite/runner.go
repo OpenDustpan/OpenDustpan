@@ -1586,10 +1586,6 @@ func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error
 		return runner.Session{}, err
 	}
 
-	if !live {
-		return runner.Session{}, runner.ErrClaimLost
-	}
-
 	stepUser, hasStep, err := codec.StepUserFromColumns(codec.StepUserColumns{
 		UID: row.StepUid.Int64, GID: row.StepGid.Int64, HasUID: row.StepUid.Valid, HasGID: row.StepGid.Valid,
 	})
@@ -1607,6 +1603,10 @@ func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error
 
 	if hasStep {
 		out.StepUser = &stepUser
+	}
+
+	if !live {
+		return out, runner.ErrClaimLost
 	}
 
 	return out, nil

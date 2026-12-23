@@ -121,9 +121,9 @@ func stepNamed(steps []Step, name string) (*Step, bool) {
 	return &steps[i], true
 }
 
-// ReasonRestored is the reason of a job whose phase operation a restore
-// lost.
-const ReasonRestored = "restored"
+// ReasonRestored is the reason of a job that a restore ended, and of a job
+// whose phase operation a restore lost.
+const ReasonRestored = "a restore ended this job: start a new job to make a new plan"
 
 // AfterOperationEnded returns the event that a reconcile schedule applies to
 // the job of o. The Reconciler of the schedule job.reconcile calls it. o is a job that is dispatched, running or

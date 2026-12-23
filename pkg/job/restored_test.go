@@ -1,0 +1,87 @@
+package job_test
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/job"
+)
+
+// TestRestoreMarkValidate proves that a mark that no restore writes is not
+// valid.
+func TestRestoreMarkValidate(t *testing.T) {
+	t.Parallel()
+
+	at := time.UnixMilli(1)
+
+	cases := []struct {
+		name string
+		mark job.RestoreMark
+		ok   bool
+	}{
+		{"valid", job.RestoreMark{Restore: "rst-1", At: at, State: job.StateRunning}, true},
+		{"no restore ID", job.RestoreMark{Restore: "", At: at, State: job.StateQueued}, true},
+		{"no time", job.RestoreMark{Restore: "rst-1", At: time.Time{}, State: job.StateRunning}, false},
+		{"an ended state", job.RestoreMark{Restore: "rst-1", At: at, State: job.StateFailed}, false},
+		{"an unknown state", job.RestoreMark{Restore: "rst-1", At: at, State: "paused"}, false},
+		{"no state", job.RestoreMark{Restore: "rst-1", At: at, State: ""}, false},
+		{"a line break", job.RestoreMark{Restore: "rst-1\nx", At: at, State: job.StateRunning}, false},
+		{"a space", job.RestoreMark{Restore: "rst 1", At: at, State: job.StateRunning}, false},
+		{"not ASCII", job.RestoreMark{Restore: "rst-\u00e9", At: at, State: job.StateRunning}, false},
+		{"too long", job.RestoreMark{Restore: strings.Repeat("a", 129), At: at, State: job.StateRunning}, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := tc.mark.Validate()
+			if tc.ok != (err == nil) || (err != nil && !errors.Is(err, job.ErrInvalid)) {
+				t.Fatalf("Validate() = %v, want valid %v", err, tc.ok)
+			}
+		})
+	}
+}
+
+// TestLostClaimNamesTheRestore proves that only a job that a restore ended
+// gives ErrRestored. A job with the mark that ended later does not.
+func TestLostClaimNamesTheRestore(t *testing.T) {
+	t.Parallel()
+
+	mark := &job.RestoreMark{Restore: "rst-1", At: time.UnixMilli(1), State: job.StateRunning}
+	cases := []struct {
+		name  string
+		op    job.Operation
+		state job.State
+		mark  *job.RestoreMark
+		want  bool
+	}{
+		{"an apply that the restore ended", job.OperationApply, job.StateFailed, mark, true},
+		{"an apply with no mark", job.OperationApply, job.StateFailed, nil, false},
+		{"a plan that ended after the restore", job.OperationPlan, job.StateFailed, mark, false},
+		{"an open job with the mark", job.OperationPlan, job.StateRunning, mark, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var j job.Job
+
+			j.ID, j.State, j.Restored = "job-1", tc.state, tc.mark
+			j.Spec.Operation, j.Spec.Executor = tc.op, job.ExecutorRunner
+
+			err := job.LostClaim(&j)
+			if !errors.Is(err, job.ErrClaimLost) || !errors.Is(err, durable.ErrClaimLost) {
+				t.Fatalf("LostClaim() = %v, want ErrClaimLost and durable.ErrClaimLost", err)
+			}
+
+			if got := errors.Is(err, job.ErrRestored); got != tc.want {
+				t.Fatalf("LostClaim() names the restore = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

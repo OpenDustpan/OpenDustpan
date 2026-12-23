@@ -401,7 +401,7 @@ type swapNames struct {
 // applies the journaled revocations again, drops the schema previous when
 // names.drop says so and the control schema of the staging area, and fences
 // the restored schema live (see fenceRestored). It sets
-// kept.ExpiredUpdateLeases. The installation, backups, restores and
+// kept.ExpiredUpdateLeases and kept.EndedJobs. The installation, backups, restores and
 // revocation journal tables live in the control schema, which the swap never
 // renames, so they stay across the swap with no copy.
 //
@@ -455,7 +455,18 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	return deriveClaimTouches(ctx, tx, live)
+	if err := deriveClaimTouches(ctx, tx, live); err != nil {
+		return err
+	}
+
+	ended, err := endRestoredJobs(ctx, tx, live, names.restore)
+	if err != nil {
+		return err
+	}
+
+	kept.EndedJobs = ended
+
+	return nil
 }
 
 // keepControlTablesWithFactors runs the step of the second factors, copies the

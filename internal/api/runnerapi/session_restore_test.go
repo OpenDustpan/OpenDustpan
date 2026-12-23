@@ -1,0 +1,249 @@
+package runnerapi_test
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
+)
+
+// restoredJobs is a job reader that a restore can change: it ends the job, or
+// it removes it.
+type restoredJobs struct {
+	runnerapi.JobReader
+
+	mode atomic.Pointer[string]
+}
+
+const (
+	restoreEnds    = "ends"
+	restoreRemoves = "removes"
+)
+
+func (f *restoredJobs) restore(mode string) { f.mode.Store(&mode) }
+
+// Get implements runnerapi.JobReader.
+func (f *restoredJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
+	j, err := f.JobReader.Get(ctx, id)
+
+	mode := f.mode.Load()
+	if err != nil || mode == nil {
+		return j, err //nolint:wrapcheck // The fake returns the error of the reader that it wraps.
+	}
+
+	if *mode == restoreRemoves {
+		return job.Job{}, job.ErrNotFound
+	}
+
+	unit, err := identity.UnitObject("opentofu", "acme", "network")
+	if err != nil {
+		return job.Job{}, err //nolint:wrapcheck // The fake returns the error of the fixed unit.
+	}
+
+	j.Spec.Unit, j.Spec.Operation, j.Spec.Executor = unit, job.OperationApply, job.ExecutorRunner
+	j.State = job.StateFailed
+	j.Restored = &job.RestoreMark{Restore: "rst-1", At: time.UnixMilli(1), State: job.StateRunning}
+
+	return j, nil
+}
+
+// entriesOf returns the audit entries with the action.
+func (a *testAudit) entriesOf(action string) []audit.Entry {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	var out []audit.Entry
+
+	for i := range a.entries {
+		if string(a.entries[i].Action) == action {
+			out = append(out, a.entries[i])
+		}
+	}
+
+	return out
+}
+
+// lateCase is one late report after a restore.
+type lateCase struct {
+	name   string
+	mode   string
+	lapsed bool
+	text   string
+	reason string
+}
+
+func lateCases() []lateCase {
+	ended := "a restore ended this job: stop the work and start a new job"
+	removed := "a restore removed this job: stop the work and examine the resources of the unit"
+
+	return []lateCase{
+		{"job ended, live lease", restoreEnds, false, ended, "restored"},
+		{"job ended, lease passed", restoreEnds, true, ended, "restored"},
+		{"job removed, live lease", restoreRemoves, false, removed, "job-gone"},
+		{"job removed, lease passed", restoreRemoves, true, removed, "job-gone"},
+	}
+}
+
+// restoredSession opens a session and then applies the restore of tc.
+func restoredSession(t *testing.T, b backend, tc lateCase) (*sessionEnv, *launcher, *testAudit) {
+	t.Helper()
+
+	jobs := &restoredJobs{JobReader: nil, mode: atomic.Pointer[string]{}}
+	s, log := newAuditedSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
+		jobs.JobReader = cfg.Jobs
+		cfg.Jobs = jobs
+	})
+	l := s.launch()
+
+	jobs.restore(tc.mode)
+
+	if tc.lapsed {
+		s.lapse(s.work.Operation)
+	}
+
+	return s, l, log
+}
+
+// secretMessage is the message of a finish. No audit entry may hold it.
+const secretMessage = "apply printed a value"
+
+// TestLateReportAfterARestore proves that a runner that still works on a job
+// that a restore ended or removed gets a refusal that names the restore, that
+// nothing reaches the recorder or the claimer, and that the audit entry keeps
+// the reported result and no text of the runner.
+func TestLateReportAfterARestore(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		for _, tc := range lateCases() {
+			t.Run(b.name+"/"+tc.name+"/step end", func(t *testing.T) {
+				t.Parallel()
+
+				s, l, log := restoredSession(t, b, tc)
+
+				status, body := l.do(l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
+					ExitCode: 7, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+					HelperDenials: nil,
+				}))
+				checkLateAnswer(t, s, tc, status, body)
+				checkEndRefusal(t, s, log, tc.reason)
+				checkLateEntry(t, log.endRefusals(), "exit code 7;")
+			})
+
+			t.Run(b.name+"/"+tc.name+"/finish", func(t *testing.T) {
+				t.Parallel()
+
+				s, l, log := restoredSession(t, b, tc)
+
+				status, body := l.do(l.post(protocol.PathSessionFinish,
+					protocol.Finish{Succeeded: true, Message: secretMessage}))
+				checkLateAnswer(t, s, tc, status, body)
+
+				entries := log.entriesOf("runner.finish.refused")
+				checkLateEntry(t, entries, "succeeded true;")
+				checkEndRefusalJob(t, s, &entries[0])
+
+				if !strings.Contains(entries[0].Reason, "reason "+tc.reason+";") {
+					t.Fatalf("entry = %+v, want the reason %s", entries[0], tc.reason)
+				}
+			})
+		}
+	}
+}
+
+// checkLateAnswer checks that the answer is claim-lost with the text of the
+// restore, and that the request reached no store of the job.
+func checkLateAnswer(t *testing.T, s *sessionEnv, tc lateCase, status int, body []byte) {
+	t.Helper()
+
+	var got protocol.Error
+
+	decode(t, body, &got)
+
+	if status != http.StatusConflict || got.Code != protocol.ErrorClaimLost || got.Message != tc.text {
+		t.Fatalf("answer = %d %s, want 409 claim-lost with the text %q", status, body, tc.text)
+	}
+
+	if calls := s.jobs.called(); len(calls) != 0 || s.claimer.finished.Load() != 0 {
+		t.Fatalf("recorder calls = %v, finishes = %d, want none", calls, s.claimer.finished.Load())
+	}
+}
+
+// checkLateEntry checks that entries holds one denial with the result and with
+// no text of the runner.
+func checkLateEntry(t *testing.T, entries []audit.Entry, result string) {
+	t.Helper()
+
+	if len(entries) != 1 {
+		t.Fatalf("entries = %+v, want 1", entries)
+	}
+
+	e := entries[0]
+	if e.Outcome != audit.OutcomeDenied || !strings.Contains(e.Reason, result) ||
+		!strings.Contains(e.Reason, "stored no state") || strings.Contains(e.Reason, secretMessage) {
+		t.Fatalf("entry = %+v, want a denial with %q, the fate of the state and no message", e, result)
+	}
+}
+
+// TestRestoredJobGetsNoMoreTime proves that a session of a job that a restore
+// ended or removed cannot renew its claim.
+func TestRestoredJobGetsNoMoreTime(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		for _, tc := range lateCases() {
+			if tc.lapsed {
+				continue
+			}
+
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				s, l, _ := restoredSession(t, b, tc)
+				before := s.opState().Claim.ExpiresAt
+
+				status, body := l.do(l.post(protocol.PathSessionRenew, nil))
+				checkLateAnswer(t, s, tc, status, body)
+
+				if after := s.opState().Claim.ExpiresAt; !after.Equal(before) {
+					t.Fatalf("lease end = %v, want %v", after, before)
+				}
+			})
+		}
+	}
+}
+
+// TestForgedLateReportKeepsNoResult proves that a late report whose proof does
+// not verify writes no entry with a result.
+func TestForgedLateReportKeepsNoResult(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, l, log := restoredSession(t, b, lateCases()[1])
+			_, other := newKeyPair(t)
+
+			c := l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+			c.key = other
+
+			if status, body := l.do(c); status < http.StatusBadRequest {
+				t.Fatalf("answer = %d %s, want a refusal", status, body)
+			}
+
+			if entries := log.entriesOf("runner.finish.refused"); len(entries) != 0 {
+				t.Fatalf("entries = %+v, want none", entries)
+			}
+		})
+	}
+}

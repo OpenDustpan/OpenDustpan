@@ -499,6 +499,11 @@ type Job struct {
 	Trigger *TriggerRef
 	// Delivery is the result of the deliver phase of a write-back job.
 	Delivery *DeliveryResult
+	// Restored is the mark of the restore that rolled the job back, or nil for
+	// a job that no restore rolled back. The restore writes it on each job that
+	// had not ended in the backup, also when the operation of the job still
+	// exists.
+	Restored *RestoreMark
 	// Closed is the state version that ended a write-back job.
 	Closed *StateVersion
 	// Verification tells whether the closing state version came from the

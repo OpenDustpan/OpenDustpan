@@ -238,6 +238,14 @@ type jobBody struct {
 	Closed       *stateVersionBody `json:"closed"`
 	Verification string            `json:"verification"`
 	RequestHash  string            `json:"requestHash"`
+	// Restored is absent from a body of a job that no restore rolled back.
+	Restored *restoreMarkBody `json:"restored,omitempty"`
+}
+
+type restoreMarkBody struct {
+	Restore string    `json:"restore"`
+	At      time.Time `json:"at"`
+	State   string    `json:"state"`
 }
 
 func encodeUnit(o identity.Object) unitBody {
@@ -622,6 +630,15 @@ func encodeBody(j *job.Job) (string, error) {
 		Closed:       encodeStateVersion(j.Closed),
 		Verification: string(j.Verification),
 		RequestHash:  j.RequestHash,
+		Restored:     nil,
+	}
+
+	if m := j.Restored; m != nil {
+		if err := m.Validate(); err != nil {
+			return "", fmt.Errorf("encode job %s: %w", j.ID, err)
+		}
+
+		b.Restored = &restoreMarkBody{Restore: m.Restore, At: m.At, State: string(m.State)}
 	}
 
 	for i := range j.Phases {
@@ -790,6 +807,18 @@ func decodeBody(body string, j *job.Job) error {
 		}
 
 		j.Trigger = ref
+	}
+
+	if m := b.Restored; m != nil {
+		mark := &job.RestoreMark{Restore: m.Restore, At: m.At, State: job.State(m.State)}
+
+		// A stored row is untrusted: a restore or another version may have
+		// written it. The error names the field only, never the value.
+		if err := mark.Validate(); err != nil {
+			return fmt.Errorf("decode job %s: %w: %w: mark of a restore", j.ID, errBodyValue, ErrDamaged)
+		}
+
+		j.Restored = mark
 	}
 
 	if b.BreakGlass != nil {

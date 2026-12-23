@@ -1535,7 +1535,10 @@ func renewState(ctx context.Context, q *db.Queries, c durable.Claim, now time.Ti
 
 // Session implements runner.SessionStore.
 func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error) {
-	var row db.GetRunnerSessionRow
+	var (
+		row  db.GetRunnerSessionRow
+		live bool
+	)
 
 	// One snapshot, so the session and its claim come from one state.
 	err := r.store.inSnapshotTx(ctx, func(q *db.Queries) error {
@@ -1561,16 +1564,9 @@ func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error
 			ExpiresAt: time.Time{},
 		}
 
-		_, live, err := liveClaim(ctx, q, c)
-		if err != nil {
-			return err
-		}
+		_, live, err = liveClaim(ctx, q, c)
 
-		if !live {
-			return runner.ErrClaimLost
-		}
-
-		return nil
+		return err
 	})
 	if err != nil {
 		return runner.Session{}, err
@@ -1593,6 +1589,10 @@ func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error
 
 	if hasStep {
 		out.StepUser = &stepUser
+	}
+
+	if !live {
+		return out, runner.ErrClaimLost
 	}
 
 	return out, nil

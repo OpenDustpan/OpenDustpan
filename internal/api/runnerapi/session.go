@@ -218,6 +218,10 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 		return h.refuseSession(r, sessionRefusedUnknown, errProofRefused)
 	}
 
+	if late := h.lateReport(r, rt, c, lookedUp{session: sess, proof: proof, sum: sum, err: err}); late != nil {
+		return late
+	}
+
 	if err != nil {
 		h.recordSessionRefusal(r, rt, proof.Subject, err)
 
@@ -252,6 +256,64 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 	c.session, c.proof, c.contentSHA256 = sess, proof, sum
 
 	return nil
+}
+
+// lookedUp is what the session lookup gave for the proof of a request: the
+// session with the error of the lookup, the proof and the signed hash.
+type lookedUp struct {
+	session runner.Session
+	proof   runner.Proof
+	sum     []byte
+	err     error
+}
+
+// lateReport returns the refusal of a step end or a finish whose claim ended
+// and whose job a restore ended or removed, and nil for each other request.
+// A restore can take longer than the lease of a claim, so the claim can be
+// lost when the runner reports. The audit entry keeps the reported result, so
+// lateReport checks the proof first: only the holder of the session key writes
+// that entry. The answer is the refusal of a lost claim, and the request
+// changes nothing.
+func (h *Handler) lateReport(r *http.Request, rt Route, c *call, l lookedUp) error {
+	if !errors.Is(l.err, runner.ErrClaimLost) || l.session.Kind != runner.SessionKindLauncher ||
+		(rt.Path != protocol.PathSessionStepEnd && rt.Path != protocol.PathSessionFinish) {
+		return nil
+	}
+
+	signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: l.sum}
+	if runner.CheckProof(l.session.Key, l.proof, signed, h.now()) != nil {
+		return nil
+	}
+
+	lost := h.lostPhase(r.Context(), &l.session)
+	if !lateResult(lost) {
+		return nil
+	}
+
+	// c gets no session: a caller of checkSession must not use the session of a
+	// lost claim.
+	late := *c
+	late.session = l.session
+
+	if rt.Path == protocol.PathSessionFinish {
+		var req protocol.Finish
+		if decodeBody(c.body, &req) != nil {
+			return nil
+		}
+
+		h.recordLateFinish(r, &late, req.Succeeded, lost)
+
+		return lost
+	}
+
+	var req protocol.StepEnd
+	if decodeBody(c.body, &req) != nil || checkStepEnd(&req) != nil {
+		return nil
+	}
+
+	h.recordUnphasedEndRefusal(r, &late, endRefusalReason(lost), lateExit(lost, req.ExitCode))
+
+	return lost
 }
 
 // recordSessionRefusal records a refusal of the session layer before the proof
@@ -447,6 +509,54 @@ type sessionPhase struct {
 	sweep bool
 }
 
+// lostPhase returns the refusal of a session whose claim is not the running
+// claim of its operation. It wraps runner.ErrClaimLost, and it names the
+// restore when a restore ended or removed the job of the claim.
+func (h *Handler) lostPhase(ctx context.Context, sess *runner.Session) error {
+	rec, err := h.handoffs.LookupClaim(ctx, claimOf(sess))
+	if err != nil {
+		return runner.ErrClaimLost
+	}
+
+	if err = h.afterRestore(ctx, rec.Job); errors.Is(err, runner.ErrClaimLost) {
+		return err
+	}
+
+	return runner.ErrClaimLost
+}
+
+// afterRestore returns an error that wraps runner.ErrClaimLost when a restore
+// ended or removed the job id: with job.ErrRestored for a job that it ended,
+// and with errJobGone for a job that does not exist. It returns nil for each
+// other job and for the claim of a sweep, which has no job.
+func (h *Handler) afterRestore(ctx context.Context, id string) error {
+	if h.jobs == nil || id == "" {
+		return nil
+	}
+
+	j, err := h.jobs.Get(ctx, job.ID(id))
+	if errors.Is(err, job.ErrNotFound) {
+		return fmt.Errorf("%w: %w: job %s", errJobGone, runner.ErrClaimLost, id)
+	}
+
+	if err != nil {
+		return fmt.Errorf("get job: %w", err)
+	}
+
+	if j.EndedByRestore() {
+		return fmt.Errorf("%w: %w: job %s", job.ErrRestored, runner.ErrClaimLost, id)
+	}
+
+	return nil
+}
+
+// claimOf returns the claim that sess was opened for, with no expiry.
+func claimOf(sess *runner.Session) durable.Claim {
+	return durable.Claim{
+		Operation: durable.ID(sess.Operation), Owner: sess.Runner, Token: sess.Token, ExpiresAt: time.Time{},
+	}
+}
+
 // phaseOf returns the phase of the session of c. It returns
 // runner.ErrClaimLost when the operation is not running with the owner and
 // the token of the session. The store of the write checks the claim and the
@@ -462,7 +572,7 @@ func (h *Handler) phaseOf(r *http.Request, sess *runner.Session) (sessionPhase, 
 
 	op, err := h.operations.Get(ctx, durable.ID(sess.Operation))
 	if errors.Is(err, durable.ErrNotFound) {
-		return none, runner.ErrClaimLost
+		return none, h.lostPhase(ctx, sess)
 	}
 
 	if err != nil {
@@ -470,7 +580,7 @@ func (h *Handler) phaseOf(r *http.Request, sess *runner.Session) (sessionPhase, 
 	}
 
 	if op.State != durable.StateRunning || op.Claim.Owner != sess.Runner || op.Claim.Token != sess.Token {
-		return none, runner.ErrClaimLost
+		return none, h.lostPhase(ctx, sess)
 	}
 
 	rn, err := h.members.Runner(ctx, sess.Runner)
@@ -486,6 +596,15 @@ func (h *Handler) phaseOf(r *http.Request, sess *runner.Session) (sessionPhase, 
 	rec, err := h.handoffs.LookupClaim(ctx, op.Claim)
 	if err != nil {
 		return none, fmt.Errorf("look up claim: %w", err)
+	}
+
+	// Defense in depth: the store refuses each write to a job that a restore
+	// ended or removed too. This check stays so that such a claim also gets no
+	// more time, no secret and no source, and so that the refusal names the
+	// restore. It does not rely on the cancel of the operation, which keeps a
+	// running operation until its holder stops.
+	if err = h.afterRestore(ctx, rec.Job); err != nil {
+		return none, err
 	}
 
 	fence, err := h.fenceOf(r, rn.Namespace)
@@ -1061,7 +1180,7 @@ func (h *Handler) readStepEnd(
 	}
 
 	if err != nil {
-		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid)
+		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid, "")
 		h.writeError(r.Context(), w, err)
 
 		return req, nil, false
@@ -1087,12 +1206,13 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 		// Fail closed: each refusal gets an entry. A report under a claim that is
 		// no longer the running claim has the reason claim-lost. Another error
 		// is a failure of the server and has the reason unavailable.
+		// A job that a restore ended or removed has its own reason.
 		why := endRefusedUnavailable
 		if errors.Is(err, runner.ErrClaimLost) {
-			why = endRefusedClaimLost
+			why = endRefusalReason(err)
 		}
 
-		h.recordUnphasedEndRefusal(r, c, why)
+		h.recordUnphasedEndRefusal(r, c, why, lateExit(err, req.ExitCode))
 
 		h.writeError(ctx, w, err)
 
@@ -1103,6 +1223,7 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 	if err != nil {
 		h.recordEndRefusal(r, c, endRefusal{
 			job: string(sp.claim.Job), namespace: sp.pool.Namespace, step: invalidStepLabel, why: endRefusedInvalid,
+			late: "",
 		})
 		h.writeError(ctx, w, err)
 
@@ -1130,6 +1251,7 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 		// the reason unavailable.
 		h.recordEndRefusal(r, c, endRefusal{
 			job: string(sp.claim.Job), namespace: sp.pool.Namespace, step: name, why: endRefusalReason(err),
+			late: lateExit(err, req.ExitCode),
 		})
 
 		h.writeError(ctx, w, err)
@@ -1203,6 +1325,8 @@ const (
 	endRefusedCanceled    = "canceled"
 	endRefusedInvalid     = "invalid"
 	endRefusedUnavailable = "unavailable"
+	endRefusedRestored    = "restored"
+	endRefusedJobGone     = "job-gone"
 )
 
 // The reasons of the unverified audit entry of an exit report that the server
@@ -1225,6 +1349,10 @@ const (
 // an entry.
 func endRefusalReason(err error) string {
 	switch {
+	case errors.Is(err, job.ErrRestored):
+		return endRefusedRestored
+	case errors.Is(err, errJobGone):
+		return endRefusedJobGone
 	case
 		// Defense in depth: runner.ErrClaimLost wraps durable.ErrClaimLost today;
 		// this term keeps the mapping if the wrap changes.
@@ -1250,8 +1378,9 @@ func endRefusalReason(err error) string {
 
 // recordEndRefusal writes the audit entry of a refused exit report, through the
 // shared denial limiter, as recordLogRefusal does for a chunk. The entry names
-// the reason, the claim, the job and the checked step name. It never holds the
-// exit code or the hash of the log.
+// the reason, the claim, the job and the checked step name. It holds the exit
+// code only for a job that a restore ended or removed, and never the hash of
+// the log.
 func (h *Handler) recordEndRefusal(r *http.Request, c *call, e endRefusal) {
 	p := identity.Principal{
 		Subject: c.session.Runner, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
@@ -1259,8 +1388,8 @@ func (h *Handler) recordEndRefusal(r *http.Request, c *call, e endRefusal) {
 		JobID: e.job,
 	}
 
-	reason := fmt.Sprintf("exit report refused: reason %s; claim %s token %d; job %s; step %s",
-		e.why, c.session.Operation, c.session.Token, e.job, e.step)
+	reason := fmt.Sprintf("exit report refused: reason %s; claim %s token %d; job %s; step %s%s",
+		e.why, c.session.Operation, c.session.Token, e.job, e.step, e.late)
 
 	h.refusals.Record(r.Context(), r, p, refusal.Denial{
 		Action: actionStepEndRefused, Object: identity.NamespaceObject(e.namespace), Reason: reason,
@@ -1275,6 +1404,59 @@ type endRefusal struct {
 	namespace namespace.Name
 	step      string
 	why       string
+	// late is what the report says about a job that a restore ended or
+	// removed (see lateExit), or empty.
+	late string
+}
+
+// lateNoState ends the audit reason of a late result. The restore ended each
+// lease and each job token of the job, so the server stored no state of the
+// job after the restore.
+const lateNoState = "after the restore the server stored no state of this job"
+
+// lateExit returns the part of the audit reason that keeps the content of an
+// exit report for a job that a restore ended or removed. A person reads it to
+// find how far an apply came. It holds the exit code only, and no text of the
+// runner. It is empty for each other refusal.
+func lateExit(err error, exitCode int) string {
+	if !lateResult(err) {
+		return ""
+	}
+
+	return fmt.Sprintf("; exit code %d; %s", exitCode, lateNoState)
+}
+
+// lateResult reports whether err refuses a result because a restore ended the
+// job, or because the job does not exist.
+func lateResult(err error) bool {
+	return errors.Is(err, job.ErrRestored) || errors.Is(err, errJobGone)
+}
+
+// actionFinishRefused is the action of the audit entry of a finish that came
+// after a restore ended or removed its job.
+const actionFinishRefused identity.Action = "runner.finish.refused"
+
+// recordLateFinish writes the audit entry of a finish that the server refused
+// with err because a restore ended or removed its job. It writes none for
+// another refusal. The entry keeps the outcome that the runner reported and
+// never its message.
+func (h *Handler) recordLateFinish(r *http.Request, c *call, succeeded bool, err error) {
+	if !lateResult(err) {
+		return
+	}
+
+	ns, jobID := h.unphasedEndRefusalFacts(r.Context(), &c.session)
+	p := identity.Principal{
+		Subject: c.session.Runner, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: jobID,
+	}
+
+	h.refusals.Record(r.Context(), r, p, refusal.Denial{
+		Action: actionFinishRefused, Object: identity.NamespaceObject(ns),
+		Reason: fmt.Sprintf("finish refused: reason %s; claim %s token %d; job %s; succeeded %t; %s",
+			endRefusalReason(err), c.session.Operation, c.session.Token, jobID, succeeded, lateNoState),
+		ReasonWithin: nil, Window: 0,
+	})
 }
 
 // invalidStepLabel stands in the audit entry in place of a step name that is
@@ -1290,7 +1472,7 @@ const invalidStepLabel = "(invalid)"
 // cannot read stands as a fixed placeholder. A runner that the server cannot
 // read leaves the namespace empty, so the entry lands in the installation
 // scope. The entry is written in each case.
-func (h *Handler) recordUnphasedEndRefusal(r *http.Request, c *call, why string) {
+func (h *Handler) recordUnphasedEndRefusal(r *http.Request, c *call, why, late string) {
 	ns, jobID := h.unphasedEndRefusalFacts(r.Context(), &c.session)
 
 	step, err := stepOf(r)
@@ -1298,7 +1480,7 @@ func (h *Handler) recordUnphasedEndRefusal(r *http.Request, c *call, why string)
 		step = invalidStepLabel
 	}
 
-	h.recordEndRefusal(r, c, endRefusal{job: jobID, namespace: ns, step: step, why: why})
+	h.recordEndRefusal(r, c, endRefusal{job: jobID, namespace: ns, step: step, why: why, late: late})
 }
 
 // unphasedEndRefusalFacts returns the namespace of the runner of sess and the
@@ -1330,11 +1512,7 @@ func (h *Handler) unphasedEndRefusalFacts(ctx context.Context, sess *runner.Sess
 
 	jobID := "(unknown)"
 
-	claim := durable.Claim{
-		Operation: durable.ID(sess.Operation), Owner: sess.Runner, Token: sess.Token, ExpiresAt: time.Time{},
-	}
-
-	if rec, lookupErr := h.handoffs.LookupClaim(ctx, claim); lookupErr == nil && rec.Job != "" {
+	if rec, lookupErr := h.handoffs.LookupClaim(ctx, claimOf(sess)); lookupErr == nil && rec.Job != "" {
 		jobID = rec.Job
 	}
 
@@ -1351,7 +1529,7 @@ const endRefusalReadTimeout = handoffAuditTimeout
 func (h *Handler) readRunAs(w http.ResponseWriter, r *http.Request, c *call, req *protocol.StepEnd) (*job.RunAs, bool) {
 	runAs, hasRunAs, err := checkRunAs(c.body, req, c.session.StepUser)
 	if err != nil {
-		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid)
+		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid, "")
 		h.writeError(r.Context(), w, err)
 
 		return nil, false
@@ -1808,7 +1986,7 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 
 	req := protocol.Finish{Succeeded: false, Message: ""}
 	if err := decodeBody(c.body, &req); err != nil {
-		h.refuseBody(r, "runner.finish.refused", c.session.Runner)
+		h.refuseBody(r, actionFinishRefused, c.session.Runner)
 		h.writeError(ctx, w, err)
 
 		return
@@ -1822,6 +2000,7 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 
 	sp, err := h.phaseOf(r, &c.session)
 	if err != nil {
+		h.recordLateFinish(r, c, req.Succeeded, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -1860,6 +2039,7 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 
 	if err = h.claimer.Finish(ctx, sp.claim, job.Outcome{Succeeded: req.Succeeded, Message: req.Message}); err != nil {
+		h.recordLateFinish(r, c, req.Succeeded, err)
 		h.writeError(ctx, w, err)
 
 		return

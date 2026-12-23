@@ -46,22 +46,34 @@ type jobResponse struct {
 	// queued or dispatched job reports. The read of one job fills it.
 	MissingLabels map[string]string `json:"missingLabels,omitempty"`
 	// LabelWait tells why the job waits when MissingLabels is not empty.
-	LabelWait    *labelWaitResponse `json:"labelWait,omitempty"`
-	Steps        []stepResponse     `json:"steps"`
-	Phases       []phaseResponse    `json:"phases"`
-	Current      int                `json:"current"`
-	StartedBy    string             `json:"startedBy,omitempty"`
-	Source       string             `json:"source,omitempty"`
-	Agent        string             `json:"agent,omitempty"`
-	AgentMode    string             `json:"agentMode,omitempty"`
-	BreakGlass   *breakGlassBody    `json:"breakGlass,omitempty"`
-	Trigger      *triggerResponse   `json:"trigger,omitempty"`
-	Delivery     *deliveryResponse  `json:"delivery,omitempty"`
-	Closed       *closedResponse    `json:"closed,omitempty"`
-	Verification string             `json:"verification,omitempty"`
-	Version      int64              `json:"version"`
-	CreatedAt    time.Time          `json:"createdAt"`
-	UpdatedAt    time.Time          `json:"updatedAt"`
+	LabelWait  *labelWaitResponse `json:"labelWait,omitempty"`
+	Steps      []stepResponse     `json:"steps"`
+	Phases     []phaseResponse    `json:"phases"`
+	Current    int                `json:"current"`
+	StartedBy  string             `json:"startedBy,omitempty"`
+	Source     string             `json:"source,omitempty"`
+	Agent      string             `json:"agent,omitempty"`
+	AgentMode  string             `json:"agentMode,omitempty"`
+	BreakGlass *breakGlassBody    `json:"breakGlass,omitempty"`
+	Trigger    *triggerResponse   `json:"trigger,omitempty"`
+	Delivery   *deliveryResponse  `json:"delivery,omitempty"`
+	Closed     *closedResponse    `json:"closed,omitempty"`
+	// Restored is the mark of the restore that rolled the job back.
+	Restored     *restoredResponse `json:"restored,omitempty"`
+	Verification string            `json:"verification,omitempty"`
+	Version      int64             `json:"version"`
+	CreatedAt    time.Time         `json:"createdAt"`
+	UpdatedAt    time.Time         `json:"updatedAt"`
+}
+
+// restoredResponse is the mark of a restore on a job: the job had not ended in
+// the backup.
+type restoredResponse struct {
+	// RestoreID is empty for a restore with no record.
+	RestoreID string    `json:"restoreID,omitempty"`
+	At        time.Time `json:"at"`
+	// StateInBackup is the state of the job in the backup.
+	StateInBackup string `json:"stateInBackup"`
 }
 
 type unitResponse struct {
@@ -405,6 +417,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		Trigger:        nil,
 		Delivery:       nil,
 		Closed:         nil,
+		Restored:       nil,
 		Verification:   string(j.Verification),
 		Version:        j.Version,
 		CreatedAt:      j.CreatedAt,
@@ -420,6 +433,10 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 
 	for i := range j.Phases {
 		out.Phases = append(out.Phases, toPhaseResponse(&j.Phases[i], j.StartedBy, policy, freshRequired))
+	}
+
+	if m := j.Restored; m != nil {
+		out.Restored = &restoredResponse{RestoreID: m.Restore, At: m.At, StateInBackup: string(m.State)}
 	}
 
 	if j.BreakGlass != nil {
