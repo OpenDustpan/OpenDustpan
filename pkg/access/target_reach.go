@@ -138,7 +138,7 @@ func (r Reach) ProtectedBy(
 	return p.protected, nil
 }
 
-// DisabledPrincipals returns the sorted IDs of the disabled principals that t
+// DisabledPrincipals returns the sorted IDs of the disabled principals that r
 // counts: the principal of r itself and each one that r acts as. Each of them
 // gives nothing now, so a caller of the API can see why the check refuses.
 func (r Reach) DisabledPrincipals() []string {
@@ -208,7 +208,7 @@ func (r Reach) DisabledText(ctx context.Context, holder Reach, missing []HeldAct
 	return "; the check counts these disabled principals: " + strings.Join(named, ", ") + rest
 }
 
-// disabledOf returns the IDs of ids that are disabled principals of t, in the
+// disabledOf returns the IDs of ids that are disabled principals of r, in the
 // order of ids.
 func (r Reach) disabledOf(ids []string) []string {
 	out := []string{}

@@ -23,6 +23,9 @@ func TestReachKindIsChecked(t *testing.T) {
 	target := targetOf(caller)
 	ctx := t.Context()
 
+	// A failed read returns the zero value.
+	var zero Reach
+
 	read := identity.ActionServerReadPrincipals
 	server := identity.ServerObject()
 
@@ -49,6 +52,8 @@ func TestReachKindIsChecked(t *testing.T) {
 		"caller covers target": {covers(caller, target), nil},
 		"caller covers caller": {covers(caller, caller), errReachKind},
 		"target covers target": {covers(target, target), errReachKind},
+		"caller covers zero":   {covers(caller, zero), errReachKind},
+		"caller misses zero":   {misses(caller, zero), errReachKind},
 		"caller misses target": {misses(caller, target), nil},
 		"caller misses caller": {misses(caller, caller), errReachKind},
 		"target misses target": {misses(target, target), errReachKind},
