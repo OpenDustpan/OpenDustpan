@@ -1270,14 +1270,15 @@ func requestFlows() []requestFlow {
 			h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
 		}},
 		// On warm PostgreSQL each GET read two settings (4 trips) and
+		// whether an access limit exists (limitExistsReadTrips). It
 		// spent its last 33 trips loading the saver, checking access and
 		// resolving the follows source. The list took 30 more trips up to
 		// and including ListTriggersOfUnit. It reads the unit once more
 		// than the detail (4 trips).
-		{"trigger list", 63 + settingReadTrips + reachSettingReadTrips, (*rtHarness).readTriggerList},
+		{"trigger list", 63 + settingReadTrips + authorizedRequestTrips, (*rtHarness).readTriggerList},
 		// The detail took 27 other trips. It calls GetTrigger twice,
 		// once to resolve the route and once in the manager.
-		{"trigger detail", 60 + settingReadTrips + reachSettingReadTrips, (*rtHarness).readTriggerDetail},
+		{"trigger detail", 60 + settingReadTrips + authorizedRequestTrips, (*rtHarness).readTriggerDetail},
 		{"lock", 34 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
