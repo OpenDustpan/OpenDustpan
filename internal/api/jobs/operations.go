@@ -33,10 +33,13 @@ var operationLabels = map[string]apidesc.Label{
 	apidesc.Pattern(http.MethodGet, planSummaryPath): apidesc.Name(
 		"getJobPlanSummary",
 		"jobs",
-	).On(apidesc.KindUnit).WithQuery(
-		apidesc.IntegerParam("pageSize", "The largest number of changes on the page."),
-		apidesc.StringParam("pageToken", "The nextPageToken of the page before, for the same plan."),
-	).WithBodies(apidesc.NoBody, planSummarySchema()),
+	).On(apidesc.KindUnit).WithQuery(planPageParams()...).WithBodies(apidesc.NoBody, planSummarySchema()),
+	apidesc.Pattern(http.MethodPost, planRevealPath): apidesc.Name(
+		"revealJobPlan",
+		"jobs",
+	).On(apidesc.KindUnit).WithQuery(planPageParams()...).WithBodies(
+		apidesc.Typed[planRevealBody]("RevealJobPlanRequest"), planSummarySchema(),
+	),
 	apidesc.Pattern(http.MethodPost, "/api/dustpan/v1/namespaces/{namespace}/jobs"): apidesc.Name(
 		"startJob",
 		"jobs",
@@ -97,6 +100,14 @@ var operationLabels = map[string]apidesc.Label{
 		"endFreeze",
 		"freezes",
 	).On(apidesc.KindNamespace).WithBodies(apidesc.NoBody, apidesc.Typed[freezeResponse]("Freeze")),
+}
+
+// planPageParams are the query parameters of the plan routes.
+func planPageParams() []apidesc.QueryParam {
+	return []apidesc.QueryParam{
+		apidesc.IntegerParam("pageSize", "The largest number of changes on the page."),
+		apidesc.StringParam("pageToken", "The nextPageToken of the page before, for the same plan."),
+	}
 }
 
 // planSummarySchema is the body that the plan routes answer with.

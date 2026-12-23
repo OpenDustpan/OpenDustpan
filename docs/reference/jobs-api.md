@@ -9,8 +9,8 @@ This version starts plan jobs of OpenTofu workspaces on runners. It does not acc
 apply or a destroy yet: a start with the operation `apply` or `destroy` fails with 422 and
 the code `job.unsupported`. It does not start jobs of a Pulumi stack yet, because no
 runner runs the Pulumi CLI: a start for a stack fails with 422 and the code
-`job.unsupported`, and the server writes a denied audit entry. No route
-cancels jobs yet. The [drift API](drift-api.md) starts a drift
+`job.unsupported`, and the server writes a denied audit entry. To cancel a
+job, see [Cancel a job](../guides/job-cancel.md). The [drift API](drift-api.md) starts a drift
 check, which is a job with the operation `refresh` and the purpose `drift-check`.
 The job document has the field `purpose` for such a job.
 
@@ -34,6 +34,7 @@ access token or a console session.
 | `GET /namespaces/{namespace}/jobs/{job_id}` | `namespace:read` on the namespace, and `job:read` on the stack or workspace of the job | One job |
 | `GET /namespaces/{namespace}/jobs/{job_id}/logs/{phase}` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and `job:read-logs` on the same object | The log of the phase, as a stream |
 | `GET /namespaces/{namespace}/jobs/{job_id}/plan/summary` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and `job:read-plans` on the same object | What the stored plan of the job changes, with masked values |
+| `POST /namespaces/{namespace}/jobs/{job_id}/plan/reveal` | The same as for the summary, and `unit:read-secrets` on the stack or workspace of the job | The same summary with the plain values |
 
 The server serves the `POST` route only when it has the stores of runners, the
 inventory and the gates. Without them, the server serves the `GET` routes only. The
@@ -297,7 +298,7 @@ The body is one JSON object. A field that is not in this table fails the request
 | Field | Meaning |
 | --- | --- |
 | `verdict` | `approve` or `reject`. Any other value fails with 422 and the code `job.invalid`. |
-| `planBinding` | The plan that the caller saw. Send it with `approve` when a plan phase comes before the current phase. It has the fields `plan`, `displaySha256`, `applySha256` and `stateVersion`. Take them from the plan in the job document: its `id`, the `sha256` of its `plan-display` part, the `sha256` of its `plan-apply` part, and its `stateVersion`. A `reject` needs no binding. |
+| `planBinding` | The plan that the caller saw. Send it with `approve` when a plan phase comes before the current phase. It has the fields `plan`, `displaySha256`, `applySha256` and `stateVersion`. Take them from the plan in the job document: its `id`, the `sha256` of its `plan-display` part, the `sha256` of its `plan-apply` part, and its `stateVersion`. When you read the [plan summary](#read-what-a-job-will-change), copy its `planBinding` and not the values of the job document, which can hold a newer plan. A `reject` needs no binding. |
 | `comment` | Optional text, at most 500 characters, with no control character and no line break. The server keeps it in the approval and in the audit log. |
 
 The server applies these rules in this order. The first rule that fails ends
@@ -471,7 +472,7 @@ of a chunk that failed its check.
 
 `GET /namespaces/{namespace}/jobs/{job_id}/plan/summary` shows the stored plan of
 a job. The answer has the same form for a plan of Pulumi and for a plan of
-OpenTofu. It shows the plan of the newest plan phase, and never an older one.
+OpenTofu. This version starts no Pulumi jobs yet. It shows the plan of the newest plan phase, and never an older one.
 
 The query takes `pageSize`, from 1 to 200 changes with 50 as the default, and
 `pageToken`. A page with large values can have fewer changes, so read pages until
@@ -483,9 +484,9 @@ the server refuses the token of the old plan.
 | `planBinding` | The plan ID, the hashes of its parts and the state version. Send it back as the `planBinding` of an approval, so that the approval binds to the plan that you read |
 | `tool` | `Pulumi` or `OpenTofu` |
 | `revealed` | `false`: the values are masked |
-| `createdAt`, `expiresAt` | The time of the plan and the end of its retention period |
+| `createdAt`, `expiresAt` | The time of the plan and the end of its retention period. An approval takes a plan for 24 hours only, see `job.plan-stale` |
 | `counts` | The number of changes of each kind in the whole plan |
-| `needsAttention` | The number of changes that need attention in the whole plan |
+| `needsAttention` | The number of changes that need attention in the whole plan. Each change needs it, except a create, an update or a read that does not also move or import |
 | `unknownValues` | The number of values that the tool knows only after the apply |
 | `notListed` | The number of `outputs` that change and of resources with `drift`. The plan holds them, and `changes` does not list them. A count that the plan does not tell is missing. A Pulumi plan tells neither |
 | `changes` | The changes of this page |
@@ -514,13 +515,13 @@ path of an input starts with `/inputs`, and an option has a path such as
 | State | Meaning |
 |---|---|
 | `value` | `value` holds the value |
-| `masked` | The server does not show the value. `reason` is `sensitive` when the tool marks the value as sensitive. It is `unclassified` when the server cannot tell if the value is sensitive. It is `not-stored` when the tool left the value out of the plan. A value that is `not-stored` can also be unknown: Pulumi writes the same text for both |
+| `masked` | The server does not show the value. `reason` is `sensitive` when the tool marks the value as sensitive, or when the value holds a copy of a sensitive value. It is `unclassified` when the server cannot tell if the value is sensitive. It is `not-stored` when the tool left the value out of the plan. A value that is `not-stored` can also be unknown: Pulumi writes the same text for both |
 | `unknown` | The tool knows the value only after the apply |
 | `absent` | This side has no value |
-| `omitted` | The value is too large to show. `size` is its size in bytes |
+| `omitted` | The value is larger than 16 KiB, so no answer shows it. `size` is its size in bytes |
 
 `unknownValues` of a change counts its unknown values, and `valuesOmitted` counts
-the values that the list leaves out because it is full.
+the values that the list leaves out because it is full. A list holds 200 values.
 
 | Status | Code | When |
 |---|---|---|
@@ -528,14 +529,53 @@ the values that the list leaves out because it is full.
 | 400 | `request.page-token-invalid` | The page token is not valid, or it belongs to another plan. Start again without it |
 | 403 | `access.denied` | The caller has `job:read` but lacks `job:read-plans` |
 | 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read the job |
-| 404 | `job.plan-not-available` | The job has no stored plan, or its plan phase still runs or failed. The plan of a failed phase can be incomplete. The code also covers a plan for which the runner stored no readable part |
+| 404 | `job.plan-not-available` | The job has no stored plan, or its plan phase still runs or failed. The plan of a failed phase can be incomplete. The code also covers a plan for which the runner stored no readable part. Wait until the phase ends. If it failed, read its log |
 | 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
-| 410 | `job.plan-redacted` | The plan was redacted, or the server deleted it after its retention period |
-| 422 | `job.plan-too-large` | The plan is larger than 64 MiB, or it has too many changes or values |
-| 422 | `job.plan-unreadable` | The server cannot read the plan. This does not mean that the plan changes nothing |
-| 429 | `job.limit` | 2 plan reads of the principal, or 4 of the server, run now. The code also covers 4 open requests of the principal, or 32 of the server |
+| 410 | `job.plan-redacted` | The plan was redacted, or the server deleted it after its retention period. Start a new job |
+| 422 | `job.plan-too-large` | The plan is larger than 64 MiB, or it has too many changes or values. Read the log of the plan phase |
+| 422 | `job.plan-unreadable` | The server cannot read the plan. This does not mean that the plan changes nothing. Read the log of the plan phase |
+| 429 | `job.limit` | 2 plan reads of the principal, or 4 of the server, run now. The code also covers 4 open requests of the principal, or 32 of the server. Summary and reveal share these limits. Send the request again later |
 
 Each answer has `Cache-Control: no-store`.
+
+Known limit: the server serves 32 of these requests at one time, and the write of an
+answer can take 30 seconds. Eight principals that do not read their answers can use
+all 32 places. Other callers then get 429 until a place is free.
+
+### Read the plain values
+
+`POST /namespaces/{namespace}/jobs/{job_id}/plan/reveal` answers the same summary
+with `revealed: true` and with the values that the summary masks. Each page
+writes one audit entry of the kind `reveal` with the action `unit:read-secrets`
+and with the plan ID as the version. When the server cannot write the entry, it
+answers 500 and no value.
+
+The body has one field, `plan`. It is the ID of the plan that you look at, from
+`planBinding.plan` of the summary. The query takes the same `pageSize` and
+`pageToken` as the summary.
+
+When the installation has the setting `freshAuthEnabled` on, the reveal needs a
+console session with a fresh sign-in: with a passkey, with a second factor or with
+single sign-on. A password alone is not enough. An access token then gets 403. With a
+fresh-authentication window of 0, no sign-in is fresh enough, and the server
+refuses each reveal.
+
+The route gives the errors of the summary, and these:
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `request.body-invalid` | The body is not one JSON object with the field `plan` only, or it took more than 10 seconds |
+| 403 | `access.denied` | The caller lacks `job:read-plans` or `unit:read-secrets` |
+| 403 | `mfa.fresh-step-required` | The reveal needs a fresh sign-in. The first refusal in a minute writes an audit entry, and the next ones add to its count |
+| 409 | `job.plan-changed` | The job has another plan now. Read the summary again |
+| 413 | `request.body-too-large` | The body is larger than 1 KiB |
+| 422 | `job.invalid` | `plan` is missing |
+
+A plan does not hold each value. The Pulumi CLI writes `[secret]` in place of a
+secret, so the server cannot show it: the value stays `masked` with the reason
+`not-stored`. A value with the reason `unclassified` also stays `masked` when the plan
+does not hold it in a form that the server can read. A value above 16 KiB is
+`omitted` here too.
 
 ## What the server does with a job on its own
 

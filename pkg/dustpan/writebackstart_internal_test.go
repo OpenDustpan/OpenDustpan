@@ -312,6 +312,10 @@ func deliverWith(t *testing.T, d job.Delivery, calls int) waitAnswer {
 	}, WithGitHostCheckLimits(limits))
 	id := w.start(t, editBody("large", "")).ID
 
+	if executor == nil {
+		t.Fatal("the server has no executor")
+	}
+
 	if err := executor.RunOnce(t.Context()); err != nil {
 		t.Fatalf("%s: RunOnce = %v", d, err)
 	}

@@ -426,6 +426,7 @@ func handlerConfig(t *testing.T, authz identity.Authorizer, deps handlerDeps) jo
 		Logger:         slog.New(slog.DiscardHandler),
 		Now:            nil,
 		FreshPolicy:    nil,
+		PlanRevealers:  nil,
 	}
 }
 
@@ -973,14 +974,13 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	t.Parallel()
 
 	_, err := jobsapi.NewHandler(jobsapi.Config{
-		AddressGate:    nil,
-		Edits:          nil,
-		Principals:     requesterIDs{},
-		Namespaces:     nil,
-		Jobs:           nil,
-		Units:          nil,
-		Artifacts:      nil,
-		PlanReaders:    nil,
+		Edits:       nil,
+		AddressGate: nil,
+		Principals:  requesterIDs{},
+		Namespaces:  nil,
+		Jobs:        nil,
+		Units:       nil,
+		Artifacts:   nil, PlanReaders: nil, PlanRevealers: nil,
 		Logs:           nil,
 		Cursors:        nil,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},

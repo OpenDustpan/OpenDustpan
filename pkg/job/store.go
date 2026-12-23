@@ -345,7 +345,10 @@ type Store interface {
 	//   - EventReplan: Current moves back to the plan phase before it, and
 	//     the plan of that phase and the approvals of the next phase are
 	//     cleared. The old plan stays as a history item until its
-	//     retention ends.
+	//     retention ends. The next EventDispatch of the plan phase starts
+	//     its ended operation again, and the claim token goes on, so no
+	//     claim of the run before is live and no step record is replaced.
+	//     The dispatch of another phase that had a claim is ErrInvalid.
 	//   - c.End: it ends the durable operation of c.End.Claim in the same
 	//     transaction, with the rules of durable.Store.Complete, Fail or
 	//     Release, and checks the token of the claim and its expiry on the
