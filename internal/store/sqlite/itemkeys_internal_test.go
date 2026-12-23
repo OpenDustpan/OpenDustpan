@@ -433,11 +433,12 @@ func lateWriteCase(t *testing.T, test func(t *testing.T, s *Store, write lateWri
 		late := lateItemKey(t, ref)
 
 		test(t, s, func(ctx context.Context, s *Store) {
-			start, ended := time.Now(), false
+			clock, ended := s.now, false
+			start := clock()
 
 			SetNowForTest(s, func() time.Time {
 				if ended {
-					return time.Now()
+					return clock()
 				}
 
 				return start

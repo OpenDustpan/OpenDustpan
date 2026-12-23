@@ -472,10 +472,10 @@ func TestInItemKeyTxEndsALateWrite(t *testing.T) {
 	late := lateItemKey(t, ref)
 	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
 
-	deadline := time.Now().Add(time.Minute)
-
-	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
+
+	deadline, _ := ctx.Deadline()
 
 	SetNowForTest(s, func() time.Time { return deadline.Add(-200 * time.Millisecond) })
 
