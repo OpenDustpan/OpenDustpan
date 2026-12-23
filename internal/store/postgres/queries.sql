@@ -7084,6 +7084,16 @@ JOIN namespaces AS n ON n.id = t.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND t.kind = 'follows' AND t.enabled = 1
 ORDER BY t.id COLLATE "C";
 
+-- name: LockDueFollowsDelivery :one
+-- Inside the fenced write transaction, take one candidate for validation.
+-- Include malformed and expired pending rows so the caller can end them.
+SELECT * FROM follows_deliveries
+WHERE namespace_id = sqlc.arg(namespace_id) AND outcome = 'pending'
+  AND next_attempt_ms <= sqlc.arg(now_ms)
+ORDER BY next_attempt_ms, trigger_id COLLATE "C", version_id COLLATE "C"
+LIMIT 1
+FOR UPDATE SKIP LOCKED;
+
 -- name: MoveTriggerNextSlot :execrows
 -- Moves the next slot of a schedule trigger from the value that the caller read
 -- to the value after the claim. The compare on the old value is a layer of its

@@ -26429,6 +26429,50 @@ func (q *Queries) ListWorkspaces(ctx context.Context, namespace string) ([]Works
 	return items, nil
 }
 
+const lockDueFollowsDelivery = `-- name: LockDueFollowsDelivery :one
+SELECT namespace_id, trigger_id, source_unit_id, version_id, target_unit_id, run_as_id, outcome, reason, limit_name, limit_value, job_id, started_by, newer_version_id, published_at_ms, ended_at_ms, attempt_count, next_attempt_ms, claim_id, outage_since_ms, notified_at_ms FROM follows_deliveries
+WHERE namespace_id = ?1 AND outcome = 'pending'
+  AND next_attempt_ms <= ?2
+ORDER BY next_attempt_ms, trigger_id, version_id
+LIMIT 1
+`
+
+type LockDueFollowsDeliveryParams struct {
+	NamespaceID string
+	NowMs       int64
+}
+
+// Inside the fenced write transaction, take one candidate for validation.
+// Include malformed and expired pending rows so the caller can end them.
+// BEGIN IMMEDIATE already holds the write lock.
+func (q *Queries) LockDueFollowsDelivery(ctx context.Context, arg LockDueFollowsDeliveryParams) (FollowsDelivery, error) {
+	row := q.db.QueryRowContext(ctx, lockDueFollowsDelivery, arg.NamespaceID, arg.NowMs)
+	var i FollowsDelivery
+	err := row.Scan(
+		&i.NamespaceID,
+		&i.TriggerID,
+		&i.SourceUnitID,
+		&i.VersionID,
+		&i.TargetUnitID,
+		&i.RunAsID,
+		&i.Outcome,
+		&i.Reason,
+		&i.LimitName,
+		&i.LimitValue,
+		&i.JobID,
+		&i.StartedBy,
+		&i.NewerVersionID,
+		&i.PublishedAtMs,
+		&i.EndedAtMs,
+		&i.AttemptCount,
+		&i.NextAttemptMs,
+		&i.ClaimID,
+		&i.OutageSinceMs,
+		&i.NotifiedAtMs,
+	)
+	return i, err
+}
+
 const lockTOTPFactor = `-- name: LockTOTPFactor :execrows
 UPDATE mfa_totp_factors SET locked_until_ms = ?1 WHERE id = ?2 AND pending = 0
 `

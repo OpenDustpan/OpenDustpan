@@ -26916,6 +26916,50 @@ func (q *Queries) LockChangeOrderCreates(ctx context.Context, namespace string) 
 	return err
 }
 
+const lockDueFollowsDelivery = `-- name: LockDueFollowsDelivery :one
+SELECT namespace_id, trigger_id, source_unit_id, version_id, target_unit_id, run_as_id, outcome, reason, limit_name, limit_value, job_id, started_by, newer_version_id, published_at_ms, ended_at_ms, attempt_count, next_attempt_ms, claim_id, outage_since_ms, notified_at_ms FROM follows_deliveries
+WHERE namespace_id = $1 AND outcome = 'pending'
+  AND next_attempt_ms <= $2
+ORDER BY next_attempt_ms, trigger_id COLLATE "C", version_id COLLATE "C"
+LIMIT 1
+FOR UPDATE SKIP LOCKED
+`
+
+type LockDueFollowsDeliveryParams struct {
+	NamespaceID string
+	NowMs       int64
+}
+
+// Inside the fenced write transaction, take one candidate for validation.
+// Include malformed and expired pending rows so the caller can end them.
+func (q *Queries) LockDueFollowsDelivery(ctx context.Context, arg LockDueFollowsDeliveryParams) (FollowsDelivery, error) {
+	row := q.db.QueryRow(ctx, lockDueFollowsDelivery, arg.NamespaceID, arg.NowMs)
+	var i FollowsDelivery
+	err := row.Scan(
+		&i.NamespaceID,
+		&i.TriggerID,
+		&i.SourceUnitID,
+		&i.VersionID,
+		&i.TargetUnitID,
+		&i.RunAsID,
+		&i.Outcome,
+		&i.Reason,
+		&i.LimitName,
+		&i.LimitValue,
+		&i.JobID,
+		&i.StartedBy,
+		&i.NewerVersionID,
+		&i.PublishedAtMs,
+		&i.EndedAtMs,
+		&i.AttemptCount,
+		&i.NextAttemptMs,
+		&i.ClaimID,
+		&i.OutageSinceMs,
+		&i.NotifiedAtMs,
+	)
+	return i, err
+}
+
 const lockDurableOperation = `-- name: LockDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
