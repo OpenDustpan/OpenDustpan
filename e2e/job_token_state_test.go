@@ -197,7 +197,8 @@ func jobTokenForeignLock(t *testing.T, env *e2e.Env, token string) {
 	id := jobsWorkspaceID(ctx, t, env)
 
 	status, body, err = env.TFEStatus(ctx, token, http.MethodPost, "/api/v2/workspaces/"+id+"/actions/force-unlock", "")
-	if err != nil || status != http.StatusConflict || !strings.Contains(body, "A job ends only a lock that names its job.") {
+	if err != nil || status != http.StatusConflict ||
+		!strings.Contains(body, "A job ends only a lock that names its job.") {
 		t.Fatalf("TFE-compatible force-unlock by the job = %d %s, %v; want 409 with the rule", status, body, err)
 	}
 
@@ -223,20 +224,24 @@ func jobsWorkspaceID(ctx context.Context, t *testing.T, env *e2e.Env) string {
 	t.Helper()
 
 	status, body, err := env.TFEStatusB(
-		ctx, http.MethodGet, "/api/v2/organizations/"+e2e.Namespace+"/workspaces/"+jobsUnit, "")
+		ctx, http.MethodGet, "/api/v2/organizations/"+e2e.Namespace+"/workspaces/"+jobsUnit, "",
+	)
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("read the workspace of the job = %d %s, %v", status, body, err)
 	}
 
 	var doc struct {
-		Data struct {
-			ID string `json:"id"`
-		} `json:"data"`
+		Data map[string]any `json:"data"`
 	}
 
-	if err := json.Unmarshal([]byte(body), &doc); err != nil || doc.Data.ID == "" {
-		t.Fatalf("read the ID of the workspace of the job from %s: %v", body, err)
+	if err = json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("read the workspace of the job from %s: %v", body, err)
 	}
 
-	return doc.Data.ID
+	id, ok := doc.Data["id"].(string)
+	if !ok || id == "" {
+		t.Fatalf("the workspace of the job has no ID: %s", body)
+	}
+
+	return id
 }

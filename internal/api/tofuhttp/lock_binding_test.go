@@ -331,18 +331,14 @@ func TestUnlockByAJobNeedsItsOwnLock(t *testing.T) {
 func checkJobUnlockText(t *testing.T, body []byte, holder string) {
 	t.Helper()
 
-	var info struct {
-		ID   string `json:"ID"`
-		Who  string `json:"Who"`
-		Info string `json:"Info"`
-	}
+	var info map[string]any
 
 	if err := json.Unmarshal(body, &info); err != nil {
 		t.Fatalf("lock info %s: %v", body, err)
 	}
 
-	if info.ID != lockOne || info.Who != holder || info.Info != tofuunit.JobUnlockText {
-		t.Fatalf("lock info = %+v, want %s of %s with the way out", info, lockOne, holder)
+	if info["ID"] != lockOne || info["Who"] != holder || info["Info"] != tofuunit.JobUnlockText {
+		t.Fatalf("lock info = %v, want %s of %s with the way out", info, lockOne, holder)
 	}
 }
 

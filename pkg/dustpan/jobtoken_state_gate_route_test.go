@@ -664,7 +664,8 @@ func gateRoutes() []gateRoute {
 			prep: func(t *testing.T, e gateEnv) {
 				t.Helper()
 
-				if status, body := e.send(t, e.token, tofuReq("LOCK", "web", `{"ID":"job-lock"}`)); status != http.StatusOK {
+				status, body := e.send(t, e.token, tofuReq("LOCK", "web", `{"ID":"job-lock"}`))
+				if status != http.StatusOK {
 					t.Fatalf("lock = %d %s, want 200", status, body)
 				}
 			},

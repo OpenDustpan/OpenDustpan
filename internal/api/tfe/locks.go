@@ -342,28 +342,36 @@ func (h *Handler) unlockWorkspace(
 		workspace.WithLockToken(workspace.WithJob(ctx, p.JobTokenID()), p.TokenID), id, p.Subject,
 	)
 	if err != nil {
-		if errors.Is(err, workspace.ErrLockTokenMismatch) {
-			h.recordLockBindingDenied(r, p, obj)
-
-			if p.JobTokenID() != "" {
-				h.writeClassError(ctx, w, jobLockConflict(id, h.refusingHolder(ctx, id, err)))
-
-				return
-			}
-		}
-
-		if errors.Is(err, workspace.ErrLockedByOther) {
-			h.writeClassError(ctx, w, lockConflict(id, h.refusingHolder(ctx, id, err)))
-
-			return
-		}
-
-		h.writeError(ctx, w, err)
+		h.refuseUnlock(w, r, p, obj, err)
 
 		return
 	}
 
 	h.writeWorkspace(ctx, w, http.StatusOK, p, unlocked)
+}
+
+// refuseUnlock answers an unlock that the service refused with err. A lock that
+// another token or job took also gets the denied entry, and a job then reads
+// who ends the lock.
+func (h *Handler) refuseUnlock(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, err error,
+) {
+	ctx := r.Context()
+	id := workspace.ID(r.PathValue("id"))
+	otherBinding := errors.Is(err, workspace.ErrLockTokenMismatch)
+
+	if otherBinding {
+		h.recordLockBindingDenied(r, p, obj)
+	}
+
+	switch {
+	case otherBinding && p.JobTokenID() != "":
+		h.writeClassError(ctx, w, jobLockConflict(id, h.refusingHolder(ctx, id, err)))
+	case errors.Is(err, workspace.ErrLockedByOther):
+		h.writeClassError(ctx, w, lockConflict(id, h.refusingHolder(ctx, id, err)))
+	default:
+		h.writeError(ctx, w, err)
+	}
 }
 
 // recordLockBindingDenied writes the denied entry of an unlock or a state

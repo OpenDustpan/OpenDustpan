@@ -371,18 +371,7 @@ func TestAJobNeverEndsTheLockOfAnotherPerson(t *testing.T) {
 			for _, r := range []gateReq{
 				tofuReq("UNLOCK", "web", `{"ID":"admin-lock"}`), e.lockAction("unlock"), e.lockAction("force-unlock"),
 			} {
-				before := e.deniedEntries(t)
-
-				status, body := e.send(t, e.token, r)
-				if status != http.StatusConflict || !strings.Contains(body, holder) ||
-					!strings.Contains(body, tofuunit.JobUnlockText) {
-					t.Errorf("%s %s = %d %s, want 409 with the holder %s and the way out",
-						r.method, r.path, status, body, holder)
-				}
-
-				if got := e.deniedEntries(t) - before; got != 1 {
-					t.Errorf("%s %s writes %d denied entries, want 1", r.method, r.path, got)
-				}
+				e.checkJobReleaseRefused(t, r, holder)
 			}
 
 			if after := e.lockHolderShownToAJob(t); after != holder {
@@ -397,6 +386,25 @@ func TestAJobNeverEndsTheLockOfAnotherPerson(t *testing.T) {
 	}
 }
 
+// checkJobReleaseRefused sends the release r with the token of the job. It
+// checks the 409 with the holder and the way out, and the one denied entry.
+func (e gateEnv) checkJobReleaseRefused(t *testing.T, r gateReq, holder string) {
+	t.Helper()
+
+	before := e.deniedEntries(t)
+
+	status, body := e.send(t, e.token, r)
+	if status != http.StatusConflict || !strings.Contains(body, holder) ||
+		!strings.Contains(body, tofuunit.JobUnlockText) {
+		t.Errorf("%s %s = %d %s, want 409 with the holder %s and the way out",
+			r.method, r.path, status, body, holder)
+	}
+
+	if got := e.deniedEntries(t) - before; got != 1 {
+		t.Errorf("%s %s writes %d denied entries, want 1", r.method, r.path, got)
+	}
+}
+
 // lockHolderShownToAJob sends a LOCK of the job for the workspace that the
 // administrator locked, and returns the holder that the 423 names.
 func (e gateEnv) lockHolderShownToAJob(t *testing.T) string {
@@ -404,18 +412,16 @@ func (e gateEnv) lockHolderShownToAJob(t *testing.T) string {
 
 	status, body := e.send(t, e.token, tofuReq("LOCK", "web", `{"ID":"job-lock"}`))
 
-	var info struct {
-		ID  string `json:"ID"`
-		Who string `json:"Who"`
-	}
+	var info map[string]any
 
 	if err := json.Unmarshal([]byte(body), &info); err != nil {
 		t.Fatalf("lock info %s: %v", body, err)
 	}
 
-	if status != http.StatusLocked || info.ID != "admin-lock" || info.Who == "" {
+	who, ok := info["Who"].(string)
+	if status != http.StatusLocked || info["ID"] != "admin-lock" || !ok || who == "" {
 		t.Fatalf("lock of the job = %d %s, want 423 with the lock and its holder", status, body)
 	}
 
-	return info.Who
+	return who
 }

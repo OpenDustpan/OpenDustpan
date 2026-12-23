@@ -52,7 +52,9 @@ Out of scope: the texts of OpenTofu. With the HTTP backend, the CLI shows only t
 
 ## Open questions
 
-none. The questions that were considered:
+none
+
+The questions that were considered:
 
 - Does a job need this case for a lock that a dead run left? No. A job that stopped names itself on its lock, so another job could not end that lock before this change either. A person ends it.
 - 403 or 409? 409, as for the lock of another job. The two refusals have one cause.
