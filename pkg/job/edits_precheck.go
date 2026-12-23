@@ -48,7 +48,6 @@ func (s *service) checkEditsBeforePlan(ctx context.Context, a Actor, unit identi
 
 	var spec Spec
 
-	// A write-back changes the code, so it meets the gates of every decision point.
 	spec.Unit, spec.Operation, spec.Executor = unit, req.Operation, ExecutorWriteBack
 
 	if err := s.checkGates(ctx, unit, &spec); err != nil {

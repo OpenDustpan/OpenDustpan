@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -907,7 +908,7 @@ var errGatesUnread = errors.New(reasonGatesUnread)
 // stays so that a gate saved after the start, or a job that some other path
 // stored, still stops at the claim, and it does not rely on the start check.
 func (c *DurableClaimer) gateRefusal(ctx context.Context, op *durable.Operation, j *Job) (phaseEnd, bool, error) {
-	reason, refused, err := c.gateReason(ctx, j)
+	reason, refused, err := c.gateReason(ctx, op, j)
 	if err != nil {
 		return phaseEnd{}, false, err
 	}
@@ -956,11 +957,21 @@ func logText(s string) string {
 	}, s)
 }
 
-// missingReason returns the reason of the refusal of a job that can change
+// claimChanges reports whether the claim op of a phase of j can change real resources
+// or state. A deliver phase belongs to the server, which claims it with the kind of a
+// write-back. A runner that claims one could run any step in it, so that claim counts
+// as a change.
+func claimChanges(op *durable.Operation, j *Job) bool {
+	deliver := slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Kind == PhaseDeliver })
+
+	return j.ChangesResources() || (deliver && op.Kind != KindWriteBack)
+}
+
+// missingReason returns the reason of the refusal of a claim that can change
 // resources while the server has a part missing, and an empty string when the
 // claim may go on.
-func (c *DurableClaimer) missingReason(j *Job) string {
-	if !j.ChangesResources() {
+func (c *DurableClaimer) missingReason(changes bool) string {
+	if !changes {
 		return ""
 	}
 
@@ -976,7 +987,7 @@ func (c *DurableClaimer) missingReason(j *Job) string {
 // When the guard cannot read the gates, it logs the cause at error level and
 // returns an error: the claim must not run, and the job does not fail for an
 // error that a later poll may not meet.
-func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, error) {
+func (c *DurableClaimer) gateReason(ctx context.Context, op *durable.Operation, j *Job) (string, bool, error) {
 	if c.gates == nil {
 		return reasonNoGateGuard, true, nil
 	}
@@ -985,7 +996,9 @@ func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, 
 	// stays so that a job that some other path stored, for example a restore or
 	// a server of another version, never runs without the missing part. It does
 	// not rely on the start.
-	if missing := c.missingReason(j); missing != "" {
+	changes := claimChanges(op, j)
+
+	if missing := c.missingReason(changes); missing != "" {
 		return missing, true, nil
 	}
 
@@ -1000,7 +1013,7 @@ func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, 
 		return "", false, errGatesUnread
 	}
 
-	if !j.Changes() {
+	if !changes {
 		enforced = gatesOfPlan(enforced)
 	}
 

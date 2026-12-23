@@ -559,13 +559,18 @@ func (j *Job) Changes() bool {
 	return j.Spec.Changes() || slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Kind != PhasePlan })
 }
 
-// ChangesResources reports whether j can change real resources or state. Only a
-// write-back whose phases all deliver to git, and a job that only plans, cannot. A
-// write-back with another phase counts as a change, for the reason of Changes.
+// ChangesResources reports whether j can change real resources or state. Only two
+// jobs cannot: a job that only plans, by its spec and by its phases, and a job of the
+// write-back executor whose phases all deliver to git. Each other mix of a spec and
+// phases counts as a change, for the reason of Changes.
 func (j *Job) ChangesResources() bool {
+	if !j.Changes() {
+		return false
+	}
+
 	other := slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Kind != PhaseDeliver })
 
-	return j.Changes() && (j.Spec.ChangesResources() || other)
+	return j.Spec.Executor != ExecutorWriteBack || other
 }
 
 // Phase is one phase of a job and its record.

@@ -2137,6 +2137,23 @@ func TestStartWithEditsAsksTheGateAgain(t *testing.T) {
 	}
 }
 
+// TestStartWithEditsNeedsNoPartOfAnApply proves that a write-back starts while the
+// server cannot run an apply, and with a gate that only an apply meets.
+func TestStartWithEditsNeedsNoPartOfAnApply(t *testing.T) {
+	t.Parallel()
+
+	r := newEditRig(t)
+	r.gates.missing = job.ErrNoSource
+	r.gates.enforced = []job.EnforcedGate{
+		{Scope: "installation", ID: "no-applies", Point: "change.apply"},
+		{Scope: "installation", ID: "no-plans", Point: "change.planned"},
+	}
+
+	if _, err := r.svc.Start(t.Context(), actorOf("ada"), r.edit("", "3")); err != nil || len(r.store.creates) != 1 {
+		t.Fatalf("Start = %v with %d jobs, want one job", err, len(r.store.creates))
+	}
+}
+
 // checkGateRefusal checks a start that a gate refused: the error, no job, the
 // names of the gates, and no detail of the guard.
 func checkGateRefusal(t *testing.T, r *rig, err error, tt *gateCase) {

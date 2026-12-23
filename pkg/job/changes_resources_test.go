@@ -26,6 +26,10 @@ func TestJobChangesResources(t *testing.T) {
 		"plan with an apply phase":          {job.ExecutorRunner, job.OperationPlan, []job.PhaseKind{job.PhaseApply}, true},
 		"apply with a deliver phase":        {job.ExecutorRunner, job.OperationApply, []job.PhaseKind{job.PhaseDeliver}, true},
 		"an unknown executor and one apply": {"other", job.OperationApply, []job.PhaseKind{job.PhaseDeliver}, true},
+		"plan with a deliver phase":         {job.ExecutorRunner, job.OperationPlan, []job.PhaseKind{job.PhaseDeliver}, true},
+		"an unknown executor and one deliver phase": {
+			"other", job.OperationPlan, []job.PhaseKind{job.PhaseDeliver}, true,
+		},
 	} {
 		var j job.Job
 

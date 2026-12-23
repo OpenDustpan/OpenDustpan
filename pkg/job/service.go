@@ -110,8 +110,8 @@ type EnforcedGate struct {
 	Point string
 }
 
-// gatesOfPlan returns the gates of enforced that a job that only plans meets. It
-// never reaches change.planned or change.apply. Each other gate stays, also one
+// gatesOfPlan returns the gates of enforced that a job meets that changes no resource:
+// a job that only plans, or a write-back. It never reaches change.planned or change.apply. Each other gate stays, also one
 // at a point that this code does not know. A job that can change resources meets
 // each gate.
 func gatesOfPlan(enforced []EnforcedGate) []EnforcedGate {
@@ -161,7 +161,7 @@ type GateGuard interface {
 	// ErrNoResourceClaim or both, and names each part that is missing. The start
 	// and each claim ask it for a job that can change resources, and any error
 	// refuses them. No caller asks it for a job that only plans
-	// or for a write-back.
+	// or for a write-back that only delivers to git.
 	MissingParts() error
 }
 

@@ -40,6 +40,7 @@ func claimGateCases() []suiteCase {
 		{"claim gates: a guard that cannot read the gates gives the phase back", testClaimGatesUnreadable},
 		{"claim gates: a gate saved after a claim stops the takeover", testClaimGateTakeover},
 		{"claim gates: a job that needs a missing part of the server fails", testClaimMissingPart},
+		{"claim gates: a write-back meets the parts and the gates of its own only", testClaimWriteBack},
 		{"claim gates: a spec that hides a phase that changes does not pass the guard", testClaimHiddenChange},
 	}
 }
@@ -238,6 +239,11 @@ func testClaimHiddenChange(t *testing.T, h Harness) {
 			"plan with a phase of an unknown kind", job.OperationPlan, "", "destroy",
 			job.ErrNoSource, nil, job.ErrNoSource.Error(),
 		},
+		{"plan with a deliver phase", job.OperationPlan, "", job.PhaseDeliver, job.ErrNoSource, nil, job.ErrNoSource.Error()},
+		{
+			"drift check with a deliver phase", job.OperationRefresh, job.PurposeDriftCheck, job.PhaseDeliver,
+			job.ErrNoSource, nil, job.ErrNoSource.Error(),
+		},
 		{"plan, late gate", job.OperationPlan, "", job.PhaseApply, nil, late, "no-applies"},
 		{"a true plan", job.OperationPlan, "", job.PhasePlan, job.ErrNoSource, late, ""},
 	} {
@@ -260,6 +266,70 @@ func testClaimHiddenChange(t *testing.T, h Harness) {
 		if tc.reason == "" {
 			if err != nil || a.Job.ID != stored.ID {
 				t.Fatalf("%s: Claim = %s, %v; want the plan phase", tc.name, a.Job.ID, err)
+			}
+
+			continue
+		}
+
+		if !errors.Is(err, durable.ErrNoWork) {
+			t.Fatalf("%s: Claim = %s, %v; want durable.ErrNoWork", tc.name, a.Job.ID, err)
+		}
+
+		checkGateRefusal(t, h, f, &stored, &claimGateCase{
+			name: tc.name, enforced: nil, err: nil, nilGuard: false, refused: true, reason: tc.reason,
+		})
+	}
+}
+
+// testClaimWriteBack proves that a write-back meets no missing part and no gate after
+// the plan, because it changes no resource. A runner that claims its deliver phase
+// meets both: only the server delivers.
+func testClaimWriteBack(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	late := []job.EnforcedGate{gateAt("no-applies", "change.apply")}
+	early := []job.EnforcedGate{gateAt("no-writes", "state.write")}
+
+	for i, tc := range []struct {
+		name     string
+		server   bool
+		missing  error
+		enforced []job.EnforcedGate
+		reason   string
+	}{
+		{"the server, missing part and late gate", true, job.ErrNoSource, late, ""},
+		{"the server, early gate", true, nil, early, "no-writes"},
+		{"a runner, missing part", false, job.ErrNoSource, nil, job.ErrNoSource.Error()},
+		{"a runner, late gate", false, nil, late, "no-applies"},
+	} {
+		guard := &switchGates{mu: sync.Mutex{}, enforced: tc.enforced, err: nil, missing: tc.missing, asked: nil}
+		c := job.NewClaimer(h.Jobs, h.Durable, h.Namespaces, guard)
+
+		unit, err := h.Domain.CreateUnit(t.Context(), f.fence, "opentofu", unitName(i))
+		if err != nil {
+			t.Fatalf("CreateUnit = %v", err)
+		}
+
+		j := newJob(unit, job.OperationApply, "")
+		j.Spec.Executor, j.Spec.Delivery = job.ExecutorWriteBack, job.DeliveryReviewRequest
+		j.Phases = j.Phases[:1]
+		j.Phases[0].Kind = job.PhaseDeliver
+
+		d := dispatchOf(j)
+		d.Kind = runnerKind(j)
+
+		if tc.server {
+			d.Kind = job.KindWriteBack
+		}
+
+		stored := create(t, h, fixture{fence: f.fence, unit: unit}, j, d)
+
+		a, err := c.Claim(t.Context(), request(runnerOne, longRenew, d.Kind))
+
+		if tc.reason == "" {
+			if err != nil || a.Job.ID != stored.ID {
+				t.Fatalf("%s: Claim = %s, %v; want the deliver phase", tc.name, a.Job.ID, err)
 			}
 
 			continue

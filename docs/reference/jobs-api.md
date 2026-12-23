@@ -8,7 +8,7 @@ the log of a phase, and approve or reject a job that waits for approval.
 This version starts plan jobs of OpenTofu workspaces on runners. It does not start an
 apply or a destroy yet, because two parts of the server are missing: the server cannot
 give the code of the job to a runner, and it cannot check the claim on the resources
-when a runner takes the apply phase. A start with the operation `apply` or `destroy`
+when a runner takes the apply phase. A start with the operation `apply` or `destroy` and no `edits`
 fails with 422 and the code `job.no-source`, and the server writes a denied audit entry.
 The message and the entry name each missing part. The server does the same check when a
 runner claims a phase, so an apply job that is in the database already fails at the
@@ -69,7 +69,7 @@ steps or the profile of a job. The server sets them.
 | Field | Content |
 | --- | --- |
 | `unit` | `tool` (`opentofu`) and `name`: the workspace to plan. The name has no control character. A start with the tool `pulumi` fails with 422 and the code `job.unsupported`. |
-| `operation` | `plan`. The server checks the action for `apply`, `destroy` and `refresh` before it refuses them with 422. The code is `job.no-source` for `apply` and `destroy`, and `job.unsupported` for `refresh`. An unknown operation gives 400 `job.invalid`. |
+| `operation` | `plan`. The server checks the action for `apply`, `destroy` and `refresh` before it refuses them with 422. The code is `job.no-source` for `apply` and `destroy` with no `edits`, and `job.unsupported` for `refresh`. An unknown operation gives 400 `job.invalid`. |
 | `pool` | Optional. The name of a runner pool of the namespace. The pool runs jobs, not sweeps. With no pool, the server uses the only pool of the namespace that runs jobs. With no such pool, the start fails with 409 `runner.pool-required`. With more than one and no selection, it fails with 422 `job.unsupported`. A request that names a pool also needs `namespace:manage-runners` on the namespace. |
 | `location` | Where the program and the config are in git. Give `repository` and `ref`. The fields `connection`, `directory` and `revision` are optional. The directory is relative and stays in the repository. The revision is a commit ID. The `repository` is a path such as `acme/infra`, or an `https://` URL with no user name, password, query or fragment. The host of the URL is a DNS name. An IP address such as `10.0.0.5` or `[fd00::1]`, a number such as `2130706433`, and `localhost` are refused. Any other form fails with 400 and the code `job.invalid`. The error does not repeat the value. Other forms include `ssh://`, `file://`, `git@host:r.git`, and an `https://` URL with a user name or a password. The credential helper of the runner pool gives the credentials for the code. A request with no code location takes the code location of the settings of the unit. A unit with no code location in its settings fails with 422 and the code `job.unsupported`. A request that names a location, also one with only `revision`, needs `unit:define-steps` on the workspace. A request that names a `connection` also needs `namespace:use-git-host-connection`. A caller without a permission gets 403 before the location check. A request with only `revision` then fails the location check with 400 and the code `job.invalid`, because it has no repository. A `connection` must belong to the namespace. A request that names another one gets the same 403 as a refused workspace. The server checks `namespace:use-git-host-connection` on the namespace, not on one connection. |
 | `requiredLabels` | Optional. An object of label keys and string values, for example `{"gpu": "a100"}`. A runner of the pool claims the job only when the runner has each label with the same value. The runner can have more labels. The server sets no default label: a request without the field requires no label. A key has 1 to 63 characters: lowercase letters, digits, `.`, `_` and `-`. A key starts and ends with a letter or a digit. A value has 1 to 63 characters: letters, digits, `.`, `_` and `-`. A request has at most 32 labels. A field that is `null` or is not an object fails with 400 and the code `job.invalid`. So does a value that is not a string. So does a key or a value that breaks these rules. The error does not repeat the value. The audit entry of the start has the change `required-labels` with the pairs in key order, for example `gpu=a100,zone=b`. |
@@ -100,9 +100,10 @@ The job service checks the request in this order.
 3. The pool exists, runs jobs and belongs to the namespace. The connection of
    the location belongs to the namespace.
 4. The server has each part that the operation needs. A start of an `apply` or a
-   `destroy` that passes the checks above gets 422 `job.no-source` here, before any
+   `destroy` with no `edits` that passes the checks above gets 422 `job.no-source` here, before any
    gate. Then no enforced gate covers the workspace at `change.propose` or `state.write`. For an
-   apply and a destroy, this includes `change.planned` and `change.apply`.
+   apply and a destroy with no `edits`, this includes `change.planned` and `change.apply`.
+   A start with `edits` changes the code in git and no resource, so it needs no such part.
    The server cannot evaluate these gates for a job yet, so it refuses the
    start with 403 and the code `job.gate-enforced`, and never skips a gate. The
    message names the gate. A gate in evaluate mode does not stop the start.
