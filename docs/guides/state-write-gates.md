@@ -247,6 +247,8 @@ pass.
 The server cannot evaluate a gate for a job yet. So an enforced gate at
 `state.write` or `change.propose` refuses the start of a job on its unit. An enforced
 gate at `change.planned` or `change.apply` refuses only a job that changes resources.
+A start with `edits` makes a commit in Git and changes no resource. So a gate at
+`change.planned` or `change.apply` does not stop that commit. Use a gate at `change.propose` to stop it.
 The server starts no apply and no destroy yet, so a start of one gets 422
 `job.no-source` before the server reads the gates. The gates that refuse the start of
 a job also refuse each claim of a phase of that job, when someone saved the gate after
