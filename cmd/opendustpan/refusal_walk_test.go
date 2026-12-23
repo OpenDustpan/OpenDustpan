@@ -31,11 +31,16 @@ type settingClass struct {
 	later string
 	// reload says why a reload accepts a value that the start refuses.
 	reload string
+	// refuses says why the start refuses badText for a setting whose
+	// declaration accepts a value of any form.
+	refuses string
 }
 
 const (
 	filesAtStart = "a reload does not open the file, because the operator can remove it after the start. " +
 		"The value applies at the next start, which opens the file"
+	dirAtStart   = "a reload does not open the directory. The value applies at the next start, which opens it"
+	headerText   = "a header holds only printable ASCII"
 	sinksAtStart = "the value is sensitive, so each log line shows only set. The next start opens the sink"
 )
 
@@ -43,16 +48,28 @@ const (
 // start and at a reload.
 func settingClasses() map[string]settingClass {
 	return map[string]settingClass{
-		"audit-sink": {later: "the start opens the audit sinks after the store", reload: sinksAtStart},
-		"log-sink":   {later: "", reload: sinksAtStart},
+		"audit-sink": {later: "the start opens the audit sinks after the store", reload: sinksAtStart, refuses: ""},
+		"log-sink":   {later: "", reload: sinksAtStart, refuses: ""},
 
-		"key-encryption-key-file":  {later: "", reload: filesAtStart},
-		"audit-signing-key-file":   {later: "", reload: filesAtStart},
-		"audit-verify-keys-file":   {later: "", reload: filesAtStart},
-		"tls-cert":                 {later: "", reload: filesAtStart},
-		"tls-key":                  {later: "", reload: filesAtStart},
-		"DUSTPAN_ADMIN_TOKEN_FILE": {later: "", reload: filesAtStart},
+		"key-encryption-key-file":  {later: "", reload: filesAtStart, refuses: ""},
+		"audit-signing-key-file":   {later: "", reload: filesAtStart, refuses: ""},
+		"audit-verify-keys-file":   {later: "", reload: filesAtStart, refuses: ""},
+		"tls-cert":                 {later: "", reload: filesAtStart, refuses: ""},
+		"tls-key":                  {later: "", reload: filesAtStart, refuses: ""},
+		"DUSTPAN_ADMIN_TOKEN_FILE": {later: "", reload: filesAtStart, refuses: ""},
+		"console-dir":              {later: "", reload: dirAtStart, refuses: ""},
+
+		"console-content-type-options": {later: "", reload: "", refuses: headerText},
+		"console-frame-options":        {later: "", reload: "", refuses: headerText},
+		"console-csp":                  {later: "", reload: "", refuses: headerText},
+		"console-hsts":                 {later: "", reload: "", refuses: headerText},
 	}
+}
+
+// startAccepts reports whether the start accepts the wrong values of s: its
+// declaration says so, and no rule of the setting refuses them.
+func startAccepts(s *cli.Setting) bool {
+	return (s.FreeText != "" || s.UnknownForm != "") && settingClasses()[settingID(s)].refuses == ""
 }
 
 // settingID is the name of s in settingClasses: the flag, or the variable of a
@@ -97,6 +114,19 @@ func badValues(s *cli.Setting) []string {
 			"sqlite:/none/"+usageCanary+"/dustpan.db",
 			"sqlite:/dev/null/"+usageCanary,
 			"postgres://db.example/app?application_name=a;b="+usageCanary,
+			// The host is a local address: a check that is lost must not send
+			// the value to a real host.
+			"postgres://app@127.0.0.1&password="+usageCanary+"/app?sslmode=disable",
+			"postgres://app@127.0.0.1;password="+usageCanary+"/app?sslmode=disable",
+			"postgres://host=127.0.0.1&password="+usageCanary+"/app?sslmode=disable",
+			"postgres://user=app,password="+usageCanary+",host=127.0.0.1/app?sslmode=disable",
+			"postgres://app@127.0.0.1:1/app&password="+usageCanary+"?sslmode=disable",
+			"postgres://app@127.0.0.1:1/app;password="+usageCanary+"?sslmode=disable",
+			"postgres://app@127.0.0.1:1/app&sslmode=disable&password="+usageCanary,
+			"postgres://app@127.0.0.1:1/app%3Fpassword="+usageCanary+"?sslmode=disable",
+			"postgres://app@127.0.0.1:1/app?sslmode=disable?password="+usageCanary,
+			"postgres://app@127.0.0.1:1/app??password="+usageCanary+"&sslmode=disable",
+			"postgres://"+usageCanary+"!/app?sslmode=disable",
 		)
 	case "listen":
 		out = append(out, usageCanary+":1:2", ":99999"+usageCanary, "["+usageCanary, "pass "+usageCanary+":8080")
@@ -317,7 +347,7 @@ func checkRefused(t *testing.T, s *cli.Setting, source cli.Source, output string
 	t.Helper()
 
 	if err == nil {
-		t.Fatal("the start accepts the value: refuse it, or write the reason with WithFreeText")
+		t.Fatal("the start accepts the value: refuse it, or write the reason with WithFreeText or WithUnknownForm")
 	}
 
 	if strings.Contains(output+err.Error(), usageCanary) {
@@ -352,16 +382,24 @@ func checkAccepted(t *testing.T, s *cli.Setting, output string, err error) {
 	t.Helper()
 
 	if refusal, ok := errors.AsType[*cli.RefusalError](err); ok && settingID(refusal.Setting()) == settingID(s) {
-		t.Fatalf("the start refuses the value: remove WithFreeText: %v", err)
+		t.Fatalf("the start refuses the value: remove WithFreeText or WithUnknownForm: %v", err)
 	}
 
 	if err != nil && strings.Contains(err.Error(), usageCanary) {
 		t.Errorf("the error shows the value: %v", err)
 	}
 
+	checkShownOnlyInItsLine(t, s, output)
+}
+
+// checkShownOnlyInItsLine fails when a line of output shows the value of s. The
+// line of the setting can show a free text.
+func checkShownOnlyInItsLine(t *testing.T, s *cli.Setting, output string) {
+	t.Helper()
+
 	for line := range strings.SplitSeq(output, "\n") {
-		if strings.Contains(line, usageCanary) && !strings.Contains(line, `"msg":"setting"`) {
-			t.Errorf("a line other than the line of the setting shows the value: %s", line)
+		if strings.Contains(line, usageCanary) && (s.FreeText == "" || !strings.Contains(line, `"msg":"setting"`)) {
+			t.Errorf("a line that must not show the value of %s shows it: %s", settingID(s), line)
 		}
 	}
 }
@@ -425,7 +463,7 @@ func TestNoStartShowsARefusedValue(t *testing.T) {
 
 			output, err := startWith(t, c.setting, c.source, c.value)
 
-			if c.setting.FreeText != "" {
+			if startAccepts(c.setting) {
 				checkAccepted(t, c.setting, output, err)
 			} else {
 				checkRefused(t, c.setting, c.source, output, err)
@@ -470,7 +508,7 @@ func checkReload(t *testing.T, s *cli.Setting, value string) {
 
 	// A reload does not open the database. The next start opens it.
 	class := settingClasses()[settingID(s)]
-	accepts := s.FreeText != "" || class.reload != "" || strings.HasPrefix(value, "sqlite:/")
+	accepts := startAccepts(s) || class.reload != "" || strings.HasPrefix(value, "sqlite:/")
 
 	if got := fx.results.list(); len(got) != 1 || got[0] != accepts {
 		t.Fatalf("results = %v, want one result %v:\n%s", got, accepts, fx.logs.String())
@@ -528,8 +566,7 @@ func commandDefaults(t *testing.T) map[string]string {
 // text, with the reason. The output can show such a value.
 func commandAccepts() map[string]string {
 	return map[string]string{
-		"dev data-dir":    "the path of a directory that dev makes, and that its banner shows",
-		"dev console-dir": "the path of a directory, which can have any name",
+		"dev data-dir": "the path of a directory that dev makes, and that its banner shows",
 	}
 }
 

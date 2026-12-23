@@ -72,6 +72,11 @@ type Setting struct {
 	// decision that the log can show it. Empty means that the setting needs a
 	// check: without one, the log shows only that it is set.
 	FreeText string
+	// UnknownForm says why the start accepts a value that it cannot recognize.
+	// The log shows such a value as set. A check can still mark a value of a
+	// known form. Empty means that the start refuses each value that it does not
+	// recognize.
+	UnknownForm string
 	// ReducesSecurity marks a bool setting whose value true weakens a
 	// default guard. The settings resource shows it with mayReduceSecurity.
 	ReducesSecurity bool
@@ -130,6 +135,14 @@ func (s *Setting) WithURL() *Setting {
 // answers it.
 func (s *Setting) WithFreeText(reason string) *Setting {
 	s.FreeText = reason
+
+	return s
+}
+
+// WithUnknownForm declares that the start accepts a value that it cannot
+// recognize and shows it as set, with the reason, and answers the setting.
+func (s *Setting) WithUnknownForm(reason string) *Setting {
+	s.UnknownForm = reason
 
 	return s
 }

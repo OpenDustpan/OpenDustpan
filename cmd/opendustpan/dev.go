@@ -121,6 +121,12 @@ func (f *devFlags) check() error {
 		return cli.DevByFlag("listen").Refuse(cli.SourceFlag, reason, nil)
 	}
 
+	if f.consoleDir != "" {
+		if err := openConsoleDir(f.consoleDir); err != nil {
+			return cli.DevByFlag("console-dir").Refuse(cli.SourceFlag, errConsoleDir, err)
+		}
+	}
+
 	return nil
 }
 

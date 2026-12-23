@@ -154,7 +154,10 @@ func writeConfigLog(out *strings.Builder) {
 	out.WriteString("setting shows as `set` with its layer, for example `--oidc-provider` in a\n")
 	out.WriteString("process with only the worker component, or the path of a key file that\n")
 	out.WriteString("changed at a reload. A setting that accepts every text, for example\n")
-	out.WriteString("`--console-dir`, shows its value with no check.\n")
+	out.WriteString("`--console-csp`, shows its value with no check. `--console-hsts`,\n")
+	out.WriteString("`--console-frame-options`, `--console-content-type-options` and `--s3-region`\n")
+	out.WriteString("show a value of a known form, and `set` for any other. `--oidc-client-id`\n")
+	out.WriteString("always shows as `set`, because a client secret in its place looks the same.\n")
 	out.WriteString("\n")
 	writeConfigRefusals(out)
 

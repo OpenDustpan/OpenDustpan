@@ -159,7 +159,10 @@ A process shows the value only of a setting that it checked. Any other
 setting shows as `set` with its layer, for example `--oidc-provider` in a
 process with only the worker component, or the path of a key file that
 changed at a reload. A setting that accepts every text, for example
-`--console-dir`, shows its value with no check.
+`--console-csp`, shows its value with no check. `--console-hsts`,
+`--console-frame-options`, `--console-content-type-options` and `--s3-region`
+show a value of a known form, and `set` for any other. `--oidc-client-id`
+always shows as `set`, because a client secret in its place looks the same.
 
 When a command refuses a setting, the error names the flag, the variable, the
 layer and what to set. It never holds the value, because each setting can

@@ -48,6 +48,8 @@ const (
 		"use exact host:port keys, for example ldap.example.com:636, each one time, " +
 			"with no wildcard and no CIDR",
 	)
+	errConsoleDir = cli.ReasonError("the program cannot open the directory of the console, or it has no index.html: " +
+		"set the path of the directory that holds a built console")
 	errConsoleHeader = cli.ReasonError("use printable ASCII only, with no line break")
 	errBackupTarget  = cli.ReasonError("use dir:/path or s3://<bucket>[/<prefix>]")
 	errBlobStore     = cli.ReasonError("use fs or s3://<bucket>[/<prefix>]")

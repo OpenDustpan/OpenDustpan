@@ -281,6 +281,10 @@ func serveWith(ctx context.Context, args []string, stderr io.Writer, terminal bo
 		return f.nameSource(err)
 	}
 
+	if err := f.checkConsoleDir(); err != nil {
+		return f.nameSource(err)
+	}
+
 	return schemaRefusal(kindRefusal(f.nameSource(f.run(ctx, stderr)), commandServe), commandServe, "")
 }
 

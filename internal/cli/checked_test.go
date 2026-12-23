@@ -174,11 +174,51 @@ func TestFreeTextSettings(t *testing.T) {
 	slices.Sort(got)
 
 	want := []string{
-		"blob-dir", "console-dir", "ldap-disabled-values", "ldap-display-name", "oidc-client-id",
-		"oidc-display-name", "oidc-scopes", "s3-region",
+		"blob-dir", "console-csp", "ldap-disabled-values", "ldap-display-name", "oidc-display-name", "oidc-scopes",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("free text settings = %v, want %v", got, want)
+	}
+}
+
+// TestUnknownFormSettings holds the list of the settings with a value that the
+// start accepts and does not recognize. No declaration of such a setting marks
+// its value.
+func TestUnknownFormSettings(t *testing.T) {
+	t.Parallel()
+
+	var (
+		got      []string
+		resolved []cli.Resolved
+	)
+
+	for _, s := range cli.ServeSettings() {
+		if s.UnknownForm != "" {
+			got = append(got, s.Flag)
+
+			if s.FreeText != "" {
+				t.Errorf("--%s is a free text too, so its value shows", s.Flag)
+			}
+		}
+	}
+
+	slices.Sort(got)
+
+	want := []string{
+		"console-content-type-options", "console-frame-options", "console-hsts", "oidc-client-id", "s3-region",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("settings of an unknown form = %v, want %v", got, want)
+	}
+
+	file, _ := canaryFile()
+	resolved = resolveServe(t, file)
+	cli.MarkDeclared(resolved, allComponents())
+
+	for i := range resolved {
+		if r := &resolved[i]; r.Setting.UnknownForm != "" && r.Checked() {
+			t.Errorf("the declaration of --%s marks its value", r.Setting.Flag)
+		}
 	}
 }
 

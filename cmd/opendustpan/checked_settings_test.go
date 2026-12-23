@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"math/big"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,7 +47,7 @@ func checkedStart(t *testing.T, args []string) []cli.Resolved {
 		t.Fatalf("resolve: %v", err)
 	}
 
-	for _, check := range []func() error{f.check, f.checkTLSFiles, f.checkPlainHTTP, f.checkSecretFiles} {
+	for _, check := range []func() error{f.check, f.checkTLSFiles, f.checkPlainHTTP, f.checkSecretFiles, f.checkConsoleDir} {
 		if err := check(); err != nil {
 			t.Fatalf("check: %v", err)
 		}
@@ -67,26 +68,205 @@ func fullSettings(t *testing.T, source string) map[string]string {
 	maps.Copy(out, companions(t, cli.ByFlag("oidc-display-name")))
 	maps.Copy(out, ldapCompanions("ldap-group-filter"))
 	maps.Copy(out, map[string]string{
-		"key-encryption-key-file": key, "audit-checkpoints": "true", "audit-signing-key-file": key,
-		"audit-verify-keys-file": key, "ldap-provider": "directory", "ldap-groups": source,
-		"ldap-group-member-of-attribute": "memberOf", "ldap-display-name": "Directory", "ldap-ca-file": pemFile(t),
-		"ldap-allowed-ranges": "10.0.0.0/8", "ldap-subject": "entryUUID", "ldap-email-attribute": "mail",
-		"ldap-name-attribute": "cn", "ldap-disabled-attribute": "status", "ldap-disabled-values": "off",
-		"oidc-display-name": "Corp", "oidc-scopes": "email", "public-url": "https://dustpan.example",
-		"issuer-base-url": "https://issuer.example", "branding-preset": "blue", "installation": "acme",
-		"instance-name": "one", "components": "api,worker", "log-level": "debug", "log-format": "text",
-		"audit-chain": "on", "soft-delete-retention": "24h", "plan-retention": "72h", "job-log-retention": "72h",
-		"audit-sink-allowed-ranges": "10.0.0.0/8", "git-host-allowed-ranges": "10.0.0.0/8",
-		"allowed-origins": "https://console.example", "console-dir": "console", "console-csp": "default-src 'self'",
-		"console-frame-options": "DENY", "console-content-type-options": "nosniff", "console-hsts": "max-age=1",
-		"blob-dir": "blobs", "blob-store": "s3://bucket", "s3-endpoint": "https://s3.example", "s3-region": "eu",
-		"backup-target": "dir:/backups", "destination-ports": "8443", "tls12-destinations": "a.example:636",
-		"trusted-proxies": "10.0.0.0/8", "trusted-proxy-header": "x-forwarded-for",
-		"config": writeConfig(t, `{}`), "profile-provider-networks": "vault.example:8200=*",
-		"profile-ca-certificates": caBundle(t), "ldap-disabled-mask": "2",
+		"key-encryption-key-file":        key,
+		"audit-checkpoints":              "true",
+		"audit-signing-key-file":         key,
+		"audit-verify-keys-file":         key,
+		"ldap-provider":                  "directory",
+		"ldap-groups":                    source,
+		"ldap-group-member-of-attribute": "memberOf",
+		"ldap-display-name":              "Directory",
+		"ldap-ca-file":                   pemFile(t),
+		"ldap-allowed-ranges":            "10.0.0.0/8",
+		"ldap-subject":                   "entryUUID",
+		"ldap-email-attribute":           "mail",
+		"ldap-name-attribute":            "cn",
+		"ldap-disabled-attribute":        "status",
+		"ldap-disabled-values":           "off",
+		"oidc-display-name":              "Corp",
+		"oidc-scopes":                    "email",
+		"public-url":                     "https://dustpan.example",
+		"issuer-base-url":                "https://issuer.example",
+		"branding-preset":                "blue",
+		"installation":                   "acme",
+		"instance-name":                  "one",
+		"components":                     "api,worker",
+		"log-level":                      "debug",
+		"log-format":                     "text",
+		"audit-chain":                    "on",
+		"soft-delete-retention":          "24h",
+		"plan-retention":                 "72h",
+		"job-log-retention":              "72h",
+		"audit-sink-allowed-ranges":      "10.0.0.0/8",
+		"git-host-allowed-ranges":        "10.0.0.0/8",
+		"allowed-origins":                "https://console.example",
+		"console-dir":                    builtConsole(t),
+		"console-csp":                    "default-src 'self'",
+		"console-frame-options":          "DENY",
+		"console-content-type-options":   "nosniff",
+		"console-hsts":                   "max-age=1",
+		"blob-dir":                       "blobs",
+		"blob-store":                     "s3://bucket",
+		"s3-endpoint":                    "https://s3.example",
+		"s3-region":                      "eu",
+		"backup-target":                  "dir:/backups",
+		"destination-ports":              "8443",
+		"tls12-destinations":             "a.example:636",
+		"trusted-proxies":                "10.0.0.0/8",
+		"trusted-proxy-header":           "x-forwarded-for",
+		"config":                         writeConfig(t, `{}`),
+		"profile-provider-networks":      "vault.example:8200=*",
+		"profile-ca-certificates":        caBundle(t),
+		"ldap-disabled-mask":             "2",
 	})
 
 	return out
+}
+
+// builtConsole answers a directory that holds a console.
+func builtConsole(t *testing.T) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html>"), 0o600); err != nil {
+		t.Fatalf("write the console: %v", err)
+	}
+
+	return dir
+}
+
+// TestAStartShowsOnlyAKnownForm gives the settings that accept a value of an
+// unknown form both forms. The start accepts each, and shows only the known form.
+func TestAStartShowsOnlyAKnownForm(t *testing.T) {
+	t.Parallel()
+
+	for flagName, forms := range map[string]struct{ known, unknown []string }{
+		"console-content-type-options": {[]string{"nosniff", " NoSniff ", "off"}, []string{usageCanary, "nosniff " + usageCanary}},
+		"console-frame-options":        {[]string{"DENY", "sameorigin", "OFF"}, []string{usageCanary, "DENY;" + usageCanary}},
+		"console-hsts": {
+			[]string{"max-age=1", "max-age=31536000; includeSubDomains; preload", "off"},
+			[]string{
+				usageCanary, "max-age=", "max-age=x", "max-age=12345678901", "max-age=1; " + usageCanary,
+				"max-age=1; includeSubDomains; x=" + usageCanary, "includeSubDomains",
+			},
+		},
+		"s3-region":      {[]string{"eu-west-1", "garage"}, []string{usageCanary + "/x", usageCanary + "+", "a b", "a.b"}},
+		"oidc-client-id": {nil, []string{usageCanary, "app"}},
+	} {
+		show := func(value string) string {
+			values := companions(t, cli.ByFlag("oidc-client-id"))
+			values["oidc-client-id"] = "app"
+			values[flagName] = value
+
+			for _, r := range checkedStart(t, flagArgs(values)) {
+				if r.Setting.Flag == flagName {
+					return r.Shown()
+				}
+			}
+
+			return ""
+		}
+
+		for _, value := range forms.known {
+			if got := show(value); got != value {
+				t.Errorf("--%s=%q shows %q, want the value", flagName, value, got)
+			}
+		}
+
+		for _, value := range forms.unknown {
+			if got := show(value); got != "set" {
+				t.Errorf("--%s=%q shows %q, want set", flagName, value, got)
+			}
+		}
+	}
+}
+
+// TestAWholeStartShowsAValueOnlyInItsLine starts serve until it listens, with a
+// value for each setting that accepts one it cannot recognize, and for the
+// directory of the console. The other walks stop before the server opens the
+// console and the stores. Every address is a local one.
+func TestAWholeStartShowsAValueOnlyInItsLine(t *testing.T) {
+	fake := httptest.NewServer(newS3Fake(true))
+	t.Cleanup(fake.Close)
+
+	for _, s := range cli.ServeSettings() {
+		if s.FreeText == "" && s.UnknownForm == "" {
+			continue
+		}
+
+		t.Run(s.Flag, func(t *testing.T) {
+			setServeEnv(t, testKeyBase64())
+			setS3Env(t)
+			t.Setenv("DUSTPAN_LDAP_BIND_PASSWORD", "reader-password")
+			t.Setenv("DUSTPAN_OIDC_CLIENT_SECRET", "client-secret")
+
+			dir := t.TempDir()
+			values := map[string]string{
+				"database": "sqlite:" + filepath.Join(
+					dir,
+					"a.db",
+				),
+				"listen":      "127.0.0.1:0",
+				"console-dir": builtConsole(t),
+				"public-url":  "http://127.0.0.1:8080",
+			}
+
+			switch {
+			case strings.HasPrefix(s.Flag, "ldap-"):
+				maps.Copy(values, ldapCompanions(s.Flag))
+				values["ldap-url"] = "ldaps://127.0.0.1:1"
+			case strings.HasPrefix(s.Flag, "oidc-"):
+				values["oidc-issuer"], values["oidc-provider"] = "http://127.0.0.1:1", "corp"
+				values["oidc-client-id"] = "app"
+			case s.Flag == "s3-region":
+				values["blob-store"], values["s3-endpoint"] = "s3://cmd-bucket/live", fake.URL
+			default:
+			}
+
+			values[s.Flag] = usageCanary + "/x"
+			if s.Flag == "blob-dir" {
+				values[s.Flag] = filepath.Join(dir, usageCanary)
+			}
+
+			logs, err := startServerLogs(t, flagArgs(values)...)
+			if err != nil {
+				t.Errorf("serve = %v, want no error", err)
+			}
+
+			checkShownOnlyInItsLine(t, s, logs)
+		})
+	}
+}
+
+// TestAConsoleDirectoryIsCheckedBeforeTheLog proves that serve and dev refuse a
+// directory that holds no console, before a line shows the path, with the error
+// of the operating system and no path.
+func TestAConsoleDirectoryIsCheckedBeforeTheLog(t *testing.T) {
+	setServeEnv(t, testKeyBase64())
+
+	empty := filepath.Join(t.TempDir(), usageCanary)
+	if err := os.Mkdir(empty, 0o700); err != nil {
+		t.Fatalf("make the directory: %v", err)
+	}
+
+	for name, path := range map[string]string{"no index.html": empty, "no directory": empty + "-2"} {
+		for _, command := range []string{commandServe, "dev"} {
+			setServeEnv(t, testKeyBase64())
+
+			args := []string{command, "--console-dir=" + path, "--listen=127.0.0.1:0"}
+			if command == commandServe {
+				args = append(args, "--database=sqlite:"+filepath.Join(t.TempDir(), "a.db"))
+			}
+
+			output := placeOutput(t.Context(), args)
+			checkPlace(t, command+" with "+name, output)
+
+			if !strings.Contains(output, errConsoleDir.Error()+" (no such file or directory)") ||
+				strings.Contains(output, `"msg":"setting"`) {
+				t.Errorf("%s with %s = %s, want the reason and no log of the settings", command, name, output)
+			}
+		}
+	}
 }
 
 // pemFile answers a file that holds a certificate.
@@ -256,8 +436,9 @@ func TestAStartChecksEachSetting(t *testing.T) {
 	}
 
 	for _, s := range texts {
-		if !checked[settingID(s)] {
-			t.Errorf("no check marks %s, or the test gives it no value", settingID(s))
+		// The start never recognizes a client ID, so its value never shows.
+		if want := s.Flag != "oidc-client-id"; checked[settingID(s)] != want {
+			t.Errorf("the mark of %s is wrong, or the test gives it no value", settingID(s))
 		}
 	}
 }

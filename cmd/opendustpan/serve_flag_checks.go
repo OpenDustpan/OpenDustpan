@@ -235,8 +235,49 @@ func (f *serveFlags) checkOriginFlags() error {
 	return nil
 }
 
+// checkConsoleDir refuses a --console-dir that the server cannot serve, before
+// the log of the settings shows the path. A process without the api component
+// does not open it: its log shows the path as set.
+//
+// Defense in depth: the server opens the directory again when it starts and hides
+// the path in its error. This check does not rely on that.
+func (f *serveFlags) checkConsoleDir() error {
+	if f.runsNoAPI() || f.consoleDir == "" {
+		return nil
+	}
+
+	if err := openConsoleDir(f.consoleDir); err != nil {
+		return refuse("console-dir", errConsoleDir, err)
+	}
+
+	f.passed("console-dir")
+
+	return nil
+}
+
+// openConsoleDir opens the directory at path and its index.html as the server
+// does, and closes the directory.
+func openConsoleDir(path string) error {
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return fmt.Errorf("open: %w", err)
+	}
+
+	if _, err := root.Stat("index.html"); err != nil {
+		return errors.Join(fmt.Errorf("find index.html: %w", err), root.Close())
+	}
+
+	if err := root.Close(); err != nil {
+		return fmt.Errorf("close: %w", err)
+	}
+
+	return nil
+}
+
 // checkConsoleFlags refuses a header of the console that is not printable
-// ASCII.
+// ASCII. It marks each other header only when it has a known form: a value of
+// another form starts as before, and the log shows it as set. --console-csp has
+// no known form, and its declaration is its check.
 //
 // Defense in depth: the server refuses the same header when it starts. This
 // check stays so that the value does not go in the log of the settings, and it
@@ -259,10 +300,62 @@ func (f *serveFlags) checkConsoleFlags() error {
 			return refuse(item.flag, errConsoleHeader, nil)
 		}
 
-		f.passed(item.flag)
+		if knownHeader(item.flag, item.value) {
+			f.passed(item.flag)
+		}
 	}
 
 	return nil
+}
+
+// knownHeader reports whether value is a known value of the header of the setting
+// name, or turns the header off. A browser reads the words without case.
+func knownHeader(name, value string) bool {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == dustpan.ConsoleHeaderOff {
+		return true
+	}
+
+	switch name {
+	case "console-content-type-options":
+		return value == "nosniff"
+	case "console-frame-options":
+		return value == "deny" || value == "sameorigin"
+	case "console-hsts":
+		return knownHSTS(value)
+	default:
+		return false
+	}
+}
+
+// maxAgeDigits is the most digits of a known max-age: more than 300 years.
+const maxAgeDigits = 10
+
+// knownHSTS reports whether value, in lower case, is max-age=<digits> with none,
+// one or both of includeSubDomains and preload after it.
+func knownHSTS(value string) bool {
+	age, rest, _ := strings.Cut(value, ";")
+
+	digits, ok := strings.CutPrefix(strings.TrimSpace(age), "max-age=")
+	if !ok || digits == "" || len(digits) > maxAgeDigits || strings.Trim(digits, "0123456789") != "" {
+		return false
+	}
+
+	for directive := range strings.SplitSeq(rest, ";") {
+		if d := strings.TrimSpace(directive); d != "" && d != "includesubdomains" && d != "preload" {
+			return false
+		}
+	}
+
+	return true
+}
+
+// knownRegion reports whether value has the form of an S3 region: letters, digits
+// and hyphens. The S3 service defines the names, so there is no list of them.
+func knownRegion(value string) bool {
+	return !strings.ContainsFunc(strings.TrimSpace(value), func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-'
+	})
 }
 
 // runsNoAPI reports whether the process runs components and the api component is
@@ -300,6 +393,11 @@ func (f *serveFlags) checkStorageFlags() error {
 
 	if _, err := f.sinkPorts(); err != nil {
 		return err
+	}
+
+	// Another region starts as before, and the log shows it as set.
+	if knownRegion(f.s3Region) {
+		f.passed("s3-region")
 	}
 
 	f.passed("s3-endpoint", "blob-store", "backup-target", "destination-ports")

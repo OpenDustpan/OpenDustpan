@@ -43,6 +43,7 @@ func stringSetting(flag, env, def, help, reference string) *Setting {
 		Kind:                 KindString,
 		Sensitive:            false,
 		FreeText:             "",
+		UnknownForm:          "",
 		URL:                  false,
 		StaticCredentialHost: false,
 		StepInput:            false,
@@ -67,6 +68,7 @@ func boolSetting(flag, env, help, reference string) *Setting {
 		Kind:                 KindBool,
 		Sensitive:            false,
 		FreeText:             "",
+		UnknownForm:          "",
 		URL:                  false,
 		StaticCredentialHost: false,
 		StepInput:            false,
@@ -90,6 +92,7 @@ func intSetting(flag, env, def, help, reference string) *Setting {
 		Kind:                 KindInt,
 		Sensitive:            false,
 		FreeText:             "",
+		UnknownForm:          "",
 		URL:                  false,
 		StaticCredentialHost: false,
 		StepInput:            false,
@@ -114,6 +117,7 @@ func envSetting(env, doc string) *Setting {
 		Kind:                 KindString,
 		Sensitive:            false,
 		FreeText:             "",
+		UnknownForm:          "",
 		URL:                  false,
 		StaticCredentialHost: false,
 		StepInput:            false,
@@ -221,8 +225,7 @@ var Settings = []*Setting{
 		"console-dir", "DUSTPAN_CONSOLE_DIR", "",
 		"serve a built web console from this directory (DUSTPAN_CONSOLE_DIR)",
 		referenceNone,
-	).WithFile("console-dir").
-		WithFreeText("a path of this host can hold any text, and the server opens it only when it starts"),
+	).WithFile("console-dir"),
 	stringSetting(
 		"allowed-origins", "DUSTPAN_ALLOWED_ORIGINS", "",
 		"comma-separated console origins allowed to call the API (DUSTPAN_ALLOWED_ORIGINS)",
@@ -238,28 +241,32 @@ var Settings = []*Setting{
 		"",
 		"X-Content-Type-Options header of the console files: a value, or off (see the reference) (DUSTPAN_CONSOLE_CONTENT_TYPE_OPTIONS)",
 		"(none: the server sends `nosniff`). A value is sent as given. `off` (in any case) sends no header. It applies to the console files only.",
-	).WithFile("console-content-type-options"),
+	).WithFile("console-content-type-options").
+		WithUnknownForm("the server sends the text as given, also a value that it does not know"),
 	stringSetting(
 		"console-frame-options",
 		"DUSTPAN_CONSOLE_FRAME_OPTIONS",
 		"",
 		"X-Frame-Options header of the console files: a value, or off (see the reference) (DUSTPAN_CONSOLE_FRAME_OPTIONS)",
 		"(none: the server sends `DENY`). A value is sent as given. `off` (in any case) sends no header. It applies to the console files only.",
-	).WithFile("console-frame-options"),
+	).WithFile("console-frame-options").
+		WithUnknownForm("the server sends the text as given, also a value that it does not know"),
 	stringSetting(
 		"console-csp",
 		"DUSTPAN_CONSOLE_CSP",
 		"",
 		"Content-Security-Policy header of the console files: a value, or off (see the reference) (DUSTPAN_CONSOLE_CSP)",
 		"(none: the server sends `default-src 'self'; connect-src 'self' <each allowed origin>; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`). `connect-src` follows `--allowed-origins`: a console that calls another API origin needs that origin listed there. A value is sent as given. `off` (in any case) sends no header. It applies to the console files only.",
-	).WithFile("console-csp"),
+	).WithFile("console-csp").
+		WithFreeText("a policy is a text with many forms, and each answer of the console sends it to the browser"),
 	stringSetting(
 		"console-hsts",
 		"DUSTPAN_CONSOLE_HSTS",
 		"",
 		"Strict-Transport-Security header of the console files: a value, or off (see the reference) (DUSTPAN_CONSOLE_HSTS)",
 		"(none: the server sends `max-age=31536000` when it serves TLS, and nothing without TLS). A value is sent as given. `off` (in any case) sends no header. The server never sends it without `--tls-cert`. It applies to the console files only.",
-	).WithFile("console-hsts"),
+	).WithFile("console-hsts").
+		WithUnknownForm("the server sends the text as given, also a value that it does not know"),
 	stringSetting(
 		"tls-cert", "DUSTPAN_TLS_CERT", "",
 		"certificate file for HTTPS, with --tls-key; the health probe uses HTTPS when it is set "+
@@ -438,7 +445,7 @@ var Settings = []*Setting{
 		"S3 region, empty means us-east-1 (DUSTPAN_S3_REGION)",
 		"`us-east-1`",
 	).WithFile("s3-region").
-		WithFreeText("the S3 service defines the region names, so the server has no list of them"),
+		WithUnknownForm("the S3 service defines the region names, so the server has no list of them"),
 	stringSetting(
 		"backup-target", "DUSTPAN_BACKUP_TARGET", "",
 		"backup target dir:/path or s3://<bucket>[/<prefix>], empty means no backups (DUSTPAN_BACKUP_TARGET)",
@@ -633,7 +640,7 @@ var Settings = []*Setting{
 		"client ID of the server at the OpenID Connect provider (DUSTPAN_OIDC_CLIENT_ID)",
 		referenceNone,
 	).WithFile("oidc-client-id").
-		WithFreeText("the OpenID Connect provider makes the client ID, which is public"),
+		WithUnknownForm("the OpenID Connect provider makes the client ID, and a client secret in its place looks the same"),
 	stringSetting(
 		"oidc-scopes", "DUSTPAN_OIDC_SCOPES", "profile,email",
 		"comma-separated scopes to ask in addition to openid (DUSTPAN_OIDC_SCOPES)",
