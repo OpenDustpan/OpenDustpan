@@ -318,3 +318,22 @@ func TestRegistrySignedURLRefusesAnotherPurpose(t *testing.T) {
 
 	requireSignatureRefused(t, verifier, fileURLOf(t, signer).RequestURI())
 }
+
+// TestRegistrySignedURLRefusesAnUnreadableQuery proves that a valid signed URL
+// with an added part that does not parse is refused, with an audit entry. The
+// query check of the server leaves the file routes out and relies on this.
+//
+// Mutation: ignore the parse error in parseSigned. The file is then served, and
+// the test fails.
+func TestRegistrySignedURLRefusesAnUnreadableQuery(t *testing.T) {
+	t.Parallel()
+
+	for _, part := range []string{"x=a;b", "x=%zz"} {
+		t.Run(part, func(t *testing.T) {
+			t.Parallel()
+
+			f := newRegistryFixture(t, registryHost, allowAll())
+			requireSignatureRefused(t, f, fileURLOf(t, f).RequestURI()+"&"+part)
+		})
+	}
+}
