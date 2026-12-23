@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -169,9 +168,7 @@ func (c *saverCheck) CheckSave(ctx context.Context, t Trigger) error {
 
 // CheckStart implements SaverCheck. A start checks what a save checks.
 func (c *saverCheck) CheckStart(ctx context.Context, t Trigger) error {
-	// Defense in depth: when the caller is the saver, the caller checks can
-	// cache roles and group membership. Read them again for each action.
-	return c.CheckSave(access.WithoutRequestCache(ctx), t)
+	return c.CheckSave(ctx, t)
 }
 
 // checkUnitActions resolves the last saver of t and checks the settings action
