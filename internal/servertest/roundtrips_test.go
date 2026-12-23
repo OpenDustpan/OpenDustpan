@@ -1227,6 +1227,11 @@ type requestFlow struct {
 // makes it in the transaction of the write, in the statement that already
 // reads the stack.
 //
+// The end of an update reads the job that started it, in the transaction of the
+// write, so that a job that ended cannot write. This is 1 round trip
+// (GetUpdateJob) in "pulumi update cycle" and in "pulumi stack restore". An update
+// that a job started pays 2 more, for its claim and for the clock.
+//
 // Each start of a mutating update also reads the manual locks that cover the
 // stack in the transaction of the start, so that a lock that commits after the
 // check of the service is still seen. So "pulumi update cycle", "pulumi stack
@@ -1343,7 +1348,7 @@ func requestFlows() []requestFlow {
 		// lock by the stable ID of the stack, not by its name.
 		{
 			"pulumi update cycle",
-			71 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
+			72 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				h.measure(func() {
@@ -1395,7 +1400,7 @@ func requestFlows() []requestFlow {
 		// The restore appends its audit entry in the transaction that ends the
 		// restore update: one read of the namespace, one read of the last entry
 		// of the chain and one insert.
-		{"pulumi stack restore", 79 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"pulumi stack restore", 80 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
 			h.save(run, 1)
@@ -2516,11 +2521,11 @@ const droppedRunnerCredentialTrips = 2
 // group_mappings.
 const proxyRuleSetTrips = -2
 
-// sharingRuleTrips is the change in the fixed part for the table
-// output_sharing_rules, a table of Tables that the dev strip never counts. The
-// run makes 5 round trips for it, 2 fewer than perTable gives, as for
-// proxy_rule_sets.
-const sharingRuleTrips = -2
+// sharingRuleTrips is the change in the fixed part for the tables
+// output_sharing_rules and output_sharing_rule_outputs, which are in Tables and
+// which the dev strip never counts. The run makes 5 round trips for each, 2 fewer
+// than perTable gives, as for proxy_rule_sets.
+const sharingRuleTrips = -2 * 2
 
 // poolProxySettingsTrips is the change in the fixed part for the table
 // runner_pool_proxy_settings, a table of Tables that the dev strip never

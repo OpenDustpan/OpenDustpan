@@ -179,7 +179,8 @@ var (
 	// The sign-in fails closed on it.
 	ErrUnavailable = errors.New("local user store unavailable")
 	// ErrHashBusy reports a hash that found no room in the memory budget of
-	// the instance within HashWait. The sign-in answers that the server is
+	// the instance within HashWait, or found too many hashes that wait already.
+	// The sign-in answers that the server is
 	// busy, and counts no failure for the name or the person.
 	ErrHashBusy = errors.New("the password hash budget of this server is full")
 	// ErrOwnAccount reports a reset or a removal of the password of the own
