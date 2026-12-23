@@ -135,6 +135,7 @@ func areas() []func() []Spec {
 		storeSpecs,
 		tokenSpecs,
 		triggerSpecs,
+		executionSpecs,
 		unitSettingsSpecs,
 		trustRuleSpecs,
 		unitSpecs,

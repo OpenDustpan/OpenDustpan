@@ -231,6 +231,27 @@ func (s *Store) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	return out, err
 }
 
+// Replay implements job.Replayer.
+func (s *Store) Replay(ctx context.Context, j *job.Job) (job.Job, bool, error) {
+	k := keyedJob{first: noJob(), found: false, expired: false}
+
+	err := s.run.Read(ctx, func(tx Tx) error {
+		now, err := tx.Now(ctx)
+		if err != nil {
+			return err
+		}
+
+		k, err = s.keyJob(ctx, tx, j, now)
+
+		return err
+	})
+	if err != nil || !k.found || k.expired {
+		return noJob(), false, err
+	}
+
+	return k.first, true, nil
+}
+
 // List implements job.Store.
 func (s *Store) List(ctx context.Context, f job.Filter) (job.Page, error) {
 	limit := f.Limit
@@ -795,42 +816,84 @@ func checkEntries(e []audit.Entry, fence namespace.Fence) error {
 func (s *Store) sameKey(ctx context.Context, tx Tx, j *job.Job, now time.Time,
 	e []audit.Entry,
 ) (job.Job, bool, error) {
+	k, err := s.keyJob(ctx, tx, j, now)
+	if err != nil || !k.found {
+		return noJob(), false, err
+	}
+
+	if k.expired {
+		return noJob(), false, clearExpiredKey(ctx, tx, expiredKey{old: &k.first, newUnit: j.Spec.Unit}, now, e)
+	}
+
+	return k.first, true, nil
+}
+
+// keyedJob is the job that a key names. first is set when found is true.
+type keyedJob struct {
+	first          job.Job
+	found, expired bool
+}
+
+// keyJob reads the job that the idempotency key of j names. It returns
+// job.ErrKeyConflict when that job is live and has another spec or another
+// request. It writes nothing.
+func (s *Store) keyJob(ctx context.Context, tx Tx, j *job.Job, now time.Time) (keyedJob, error) {
+	none := keyedJob{first: noJob(), found: false, expired: false}
+
 	if j.IdempotencyKey == "" {
-		return noJob(), false, nil
+		return none, nil
 	}
 
 	row, ok, err := tx.JobByKey(ctx, j.Spec.Unit.Namespace(), j.IdempotencyKey)
 	if err != nil || !ok {
-		return noJob(), false, err
+		return none, err
 	}
 
 	first, err := jobOf(&row)
 	if err != nil {
-		return noJob(), false, err
+		return none, err
 	}
 
 	expired, err := s.keep.Expired(first.CreatedAt, now)
 	if err != nil {
-		return noJob(), false, fmt.Errorf("check the retention of the key of job %s: %w", first.ID, err)
+		return none, fmt.Errorf("check the retention of the key of job %s: %w", first.ID, err)
 	}
 
 	if expired {
-		return noJob(), false, clearExpiredKey(ctx, tx, expiredKey{old: &first, newUnit: j.Spec.Unit}, now, e)
+		return keyedJob{first: first, found: true, expired: true}, nil
 	}
 
-	same, err := sameSpec(&first.Spec, &j.Spec)
+	same, err := sameRequest(&first, j)
 	if err != nil {
-		return noJob(), false, err
+		return none, err
 	}
 
-	// The request hash covers what the spec does not hold: the reason, and
-	// the pool and location as the caller named them. A job that has a hash
-	// and a retry with another one are two requests under one key.
-	if !same || first.RequestHash != j.RequestHash {
-		return noJob(), false, job.ErrKeyConflict
+	if !same {
+		return none, job.ErrKeyConflict
 	}
 
-	return first, true, nil
+	return keyedJob{first: first, found: true, expired: false}, nil
+}
+
+// sameRequest reports whether a and b come from one request. The request hash
+// covers what the spec does not hold: the reason, and the pool and location as
+// the caller named them. A job that has a hash and a retry with another one are
+// two requests under one key. Two jobs with the same hash can have other steps
+// and another evidence of them, because the source of the execution settings can
+// change between the two calls.
+func sameRequest(a, b *job.Job) (bool, error) {
+	if a.RequestHash != b.RequestHash {
+		return false, nil
+	}
+
+	x, y := a.Spec, b.Spec
+
+	if a.RequestHash != "" {
+		x, y = x.WithExecution(job.Execution{}), y.WithExecution(job.Execution{})
+		x.Steps, y.Steps = nil, nil
+	}
+
+	return sameSpec(&x, &y)
 }
 
 // expiredKey is the expired job that holds a key and the unit of the new

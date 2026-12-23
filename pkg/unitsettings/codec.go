@@ -85,7 +85,7 @@ func Parse(doc []byte) (Settings, error) {
 
 	// Defense in depth: Marshal never stores RootDirectory. A row of another
 	// version or of a restore can hold it, and a reader gets the stored form.
-	s.CodeLocation.Directory = CanonicalDirectory(s.CodeLocation.Directory)
+	s = s.Canonical()
 
 	for i := range b.Steps {
 		st := &b.Steps[i]

@@ -431,6 +431,11 @@ func claimerOptions(cfg *settings, st any) []job.ClaimerOption {
 		opts = append(opts, job.WithPollSkipCounter(cfg.observed.AddRunnerPollSkippedJobs))
 	}
 
+	// Without the reader, the claimer fails a job that fixed a profile revision.
+	if execution, err := newExecutionSettings(cfg); err == nil && execution != nil {
+		opts = append(opts, job.WithRevisionCheck(execution))
+	}
+
 	// A claim that gives a phase back on a read error writes a denied entry
 	// through the denial limiter. The built-in stores keep the installation
 	// scope; a store that does not leaves the give-back without an entry.

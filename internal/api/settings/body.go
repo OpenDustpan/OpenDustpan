@@ -60,6 +60,16 @@ type settingsBody struct {
 	WriteBack      writeBackBody      `json:"writeBack"`
 	ReviewRequests reviewRequestsBody `json:"reviewRequests"`
 	Steps          []stepBody         `json:"steps"`
+	// Execution selects what gives the commands and the time limits of the jobs
+	// of the unit. A request for a unit that has a source must send it.
+	Execution *executionBody `json:"execution"`
+}
+
+// executionBody is the source of the execution settings: default, or profile with
+// the ID of the profile.
+type executionBody struct {
+	Source  string `json:"source"`
+	Profile string `json:"profile"`
 }
 
 // stringField is the effective value of a text field and its origin.
@@ -99,6 +109,10 @@ type effectiveBody struct {
 	Files          listField   `json:"files"`
 	ReviewRequests boolField   `json:"reviewRequests"`
 	Steps          stepsField  `json:"steps"`
+	// ExecutionSource is default or profile. ExecutionProfile is the ID of the
+	// profile. GET .../settings/execution tells the revision.
+	ExecutionSource  stringField `json:"executionSource"`
+	ExecutionProfile stringField `json:"executionProfile"`
 }
 
 // settingsResponse is the answer to a read and to a write. Version is 0 and
@@ -204,10 +218,26 @@ func (b *settingsBody) toSettings(unit identity.Object) (unitsettings.Settings, 
 		},
 		WriteBack:      unitsettings.WriteBack{Delivery: job.Delivery(b.WriteBack.Delivery), Files: b.WriteBack.Files},
 		ReviewRequests: unitsettings.ReviewRequests{Enabled: b.ReviewRequests.Enabled},
+		Execution:      b.Execution.toSettings(),
 		Steps:          steps,
 		Version:        0,
 		UpdatedAt:      time.Time{},
 	}, nil
+}
+
+// toSettings returns the source of b. An execution field with no source names the
+// default, and only a body with no such field gives an empty source.
+func (b *executionBody) toSettings() unitsettings.Execution {
+	if b == nil {
+		return unitsettings.Execution{Source: "", Profile: ""}
+	}
+
+	out := unitsettings.Execution{Source: job.ExecutionSource(b.Source), Profile: b.Profile}
+	if out.Source == "" {
+		out.Source = job.SourceDefault
+	}
+
+	return out
 }
 
 func stepsOf(in []stepBody) ([]job.Step, error) {
@@ -303,6 +333,7 @@ func settingsOf(v *unitsettingssvc.View) settingsResponse {
 			WriteBack:      writeBackBody{Delivery: string(s.WriteBack.Delivery), Files: nonNil(s.WriteBack.Files)},
 			ReviewRequests: reviewRequestsBody{Enabled: s.ReviewRequests.Enabled},
 			Steps:          stepBodies(s.Steps),
+			Execution:      &executionBody{Source: string(e.ExecutionSource.Value), Profile: s.Execution.Profile},
 		},
 		Effective: effectiveBody{
 			Executor:       stringField{Value: string(e.Executor.Value), Origin: string(e.Executor.Origin)},
@@ -315,6 +346,10 @@ func settingsOf(v *unitsettingssvc.View) settingsResponse {
 			Files:          listField{Value: nonNil(e.Files.Value), Origin: string(e.Files.Origin)},
 			ReviewRequests: boolField{Value: e.ReviewRequests.Value, Origin: string(e.ReviewRequests.Origin)},
 			Steps:          stepsField{Value: stepBodies(e.Steps.Value), Origin: string(e.Steps.Origin)},
+			ExecutionSource: stringField{
+				Value: string(e.ExecutionSource.Value), Origin: string(e.ExecutionSource.Origin),
+			},
+			ExecutionProfile: str(e.ExecutionProfile),
 		},
 	}
 }

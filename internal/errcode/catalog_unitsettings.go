@@ -16,6 +16,8 @@ const (
 	UnitSettingsNotFound = "unit-settings.not-found"
 	// UnitSettingsPoolUnknown means that the namespace has no runner pool for jobs with the ID.
 	UnitSettingsPoolUnknown = "unit-settings.pool-unknown"
+	// UnitSettingsProfileUnknown means that the namespace has no profile with the ID.
+	UnitSettingsProfileUnknown = "unit-settings.profile-unknown"
 )
 
 // unitSettingsSpecs are the codes of the settings of a unit.
@@ -48,5 +50,6 @@ func unitSettingsSpecs() []Spec {
 			Meaning: "the namespace has no runner pool for jobs with the ID",
 			Args:    nil,
 		},
+		{Code: UnitSettingsProfileUnknown, Meaning: "the namespace has no profile with the ID", Args: nil},
 	}
 }

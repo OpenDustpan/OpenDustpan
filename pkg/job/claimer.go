@@ -117,6 +117,9 @@ type DurableClaimer struct {
 	namespaces NamespaceReader
 	gates      GateGuard
 	applyGate  ApplyClaimGate
+	// revisions checks the profile revision that the execution settings of a
+	// job fixed. Nil refuses a job that fixed one.
+	revisions RevisionCheck
 	// denialAudit receives the audit entry of a denied apply.
 	denialAudit DenialAuditor
 	giveBacks   *giveBackAudit
@@ -146,6 +149,13 @@ func WithClaimerLogger(logger *slog.Logger) ClaimerOption {
 			c.log = logger
 		}
 	}
+}
+
+// WithRevisionCheck gives the claimer the check of the profile revision that
+// the execution settings of a job fixed. Without it, the claimer fails each
+// phase of such a job.
+func WithRevisionCheck(check RevisionCheck) ClaimerOption {
+	return func(c *DurableClaimer) { c.revisions = check }
 }
 
 // WithPollSkipCounter records the number of matching candidates after
@@ -202,6 +212,7 @@ func NewClaimer(
 		namespaces:  namespaces,
 		gates:       gates,
 		applyGate:   nil,
+		revisions:   nil,
 		denialAudit: nil,
 		giveBacks:   nil,
 		now:         time.Now,
@@ -848,6 +859,10 @@ const (
 // holds no text of the cause, which only the log shows.
 var errGatesUnread = errors.New(reasonGatesUnread)
 
+// errRevisionUnread is the error of a claim whose profile revision the server
+// cannot read. The log has the cause.
+var errRevisionUnread = errors.New("the server cannot read the profile revision of the job")
+
 // gateRefusal checks the gates of the unit of j before the claim op runs its
 // phase. It returns true and the end of the phase, with the audit entry of
 // the refused claim, when an enforced gate at change.propose or state.write covers
@@ -932,6 +947,28 @@ func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, 
 
 	if len(enforced) > 0 {
 		return reasonGateCovers + (&GateError{Gates: enforced}).Error(), true, nil
+	}
+
+	return c.revisionReason(ctx, j)
+}
+
+// revisionReason returns the reason and true when the profile revision that the
+// execution settings of j fixed cannot be used any more. Each phase passes here
+// before its first step, so a revision that was retracted after the start never
+// runs. The job ends, because another claim would find the same revision. A store
+// that does not answer gives an error, and the job stays in the queue.
+func (c *DurableClaimer) revisionReason(ctx context.Context, j *Job) (string, bool, error) {
+	err := checkRevisions(ctx, c.revisions, j)
+
+	switch {
+	case errors.Is(err, ErrExecutionRefused):
+		return ReasonPlanRevision, true, nil
+	case err != nil:
+		c.log.ErrorContext(ctx, errRevisionUnread.Error(),
+			slog.String("job", logText(string(j.ID))), slog.String("unit", logText(j.Spec.Unit.String())),
+			slog.String("error", logText(err.Error())))
+
+		return "", false, errRevisionUnread
 	}
 
 	return "", false, nil

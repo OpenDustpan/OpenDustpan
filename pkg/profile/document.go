@@ -437,6 +437,22 @@ func (d *Document) check() error {
 	return nil
 }
 
+// ExecutionText returns the execution block of the document as YAML text, and false for a
+// document with none. The text has the values of the block that the save checked.
+func (d *Document) ExecutionText() ([]byte, bool, error) {
+	n := mapGet(d.root, topExecution)
+	if n == nil {
+		return nil, false, nil
+	}
+
+	text, err := yaml.Marshal(n)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: the execution block cannot be encoded", ErrInvalid)
+	}
+
+	return text, true, nil
+}
+
 // checkNoEntryKeys fails for a key that starts with "$" in any map outside
 // values and execution. Only values holds entries, so a $secret elsewhere would
 // stay in plain text. The strict decode of an execution block has no such key.

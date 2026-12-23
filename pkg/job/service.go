@@ -251,6 +251,9 @@ type ServiceConfig struct {
 	// closed), so a missing field fails closed. The server builds it from the
 	// same policy that it gives to the HTTP handler and to the job store.
 	FreshGuard freshstep.Guard
+	// Execution gives the execution settings of each start on a runner. Nil
+	// means that each job has the default steps of its tool.
+	Execution ExecutionResolver
 }
 
 // NewFreshGuard returns the Guard of a destroy approval over the policy p.
@@ -297,6 +300,7 @@ type service struct {
 	maxPlanAge   time.Duration
 	artifacts    ArtifactStore
 	fresh        freshstep.Guard
+	execution    ExecutionResolver
 }
 
 // Starter is a Service that tells a retry from a first start. The REST API
@@ -348,6 +352,7 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		maxPlanAge: DefaultMaxPlanAge,
 		artifacts:  cfg.Artifacts,
 		fresh:      cfg.FreshGuard,
+		execution:  cfg.Execution,
 	}
 
 	if cfg.Approvers != nil {
@@ -442,6 +447,13 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 	err = s.checkGates(ctx, unit)
 	if err != nil {
 		return Job{}, false, startRefusal(&spec, err)
+	}
+
+	// The settings come after the actions and the gates, so a caller without the
+	// start action learns nothing about the source of the unit.
+	err = s.resolveExecution(ctx, &spec)
+	if err != nil {
+		return s.refuseExecution(ctx, refusedStart{actor: a, source: source, req: &req, spec: &spec}, err)
 	}
 
 	j, created, err := s.create(ctx, a, origin, &req, spec)

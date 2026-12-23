@@ -96,9 +96,15 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		Artifacts: nil,
 		// The same setting decides in the handler, the service and the store.
 		FreshGuard: freshGuard,
+		// setJobExecution sets the source of the execution settings.
+		Execution: nil,
 	}
 
 	setJobRefProtected(&svcCfg, cfg)
+
+	if err := setJobExecution(&svcCfg, cfg); err != nil {
+		return nil, err
+	}
 
 	if err := setJobArtifacts(&svcCfg, svc, cfg); err != nil {
 		return nil, err
@@ -110,6 +116,21 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	}
 
 	return starter, nil
+}
+
+// setJobExecution gives the service the source of the execution settings of the units. A
+// nil reader must stay a nil interface.
+func setJobExecution(c *job.ServiceConfig, cfg *settings) error {
+	execution, err := newExecutionSettings(cfg)
+	if err != nil {
+		return err
+	}
+
+	if execution != nil {
+		c.Execution = execution
+	}
+
+	return nil
 }
 
 // setJobRefProtected gives the service the source filters of the namespace,

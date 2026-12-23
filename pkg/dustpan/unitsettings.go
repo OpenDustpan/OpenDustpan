@@ -78,10 +78,16 @@ func newUnitSettingsHandler(svc services, cfg *settings, onFailure func()) (http
 
 	service, err := unitsettingssvc.New(unitsettingssvc.Config{
 		Store: cfg.unitSettingsStore, Fences: jobFences{namespaces: svc.namespaces},
-		Connections: cfg.gitHost.store, Pools: cfg.runners, Now: cfg.now,
+		Connections: cfg.gitHost.store, Pools: cfg.runners, Profiles: profileRevisions(cfg),
+		Authorizer: cfg.authorizer, Now: cfg.now,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("unit settings service: %w", err)
+	}
+
+	execution, err := newExecutionSettings(cfg)
+	if err != nil {
+		return nil, false, err
 	}
 
 	idem, err := idempotencyMiddleware(cfg)
@@ -94,6 +100,7 @@ func newUnitSettingsHandler(svc services, cfg *settings, onFailure func()) (http
 		Namespaces:     svc.namespaces,
 		Units:          cfg.inventoryReader,
 		Service:        service,
+		Execution:      execution,
 		Suggestions:    nil,
 		Authenticator:  cfg.authenticator,
 		Authorizer:     cfg.authorizer,
@@ -110,4 +117,31 @@ func newUnitSettingsHandler(svc services, cfg *settings, onFailure func()) (http
 	}
 
 	return handler, true, nil
+}
+
+// profileRevisions returns the reader of the revisions of the profiles, or nil when the
+// server keeps none. A nil store must stay a nil interface.
+//
+//nolint:ireturn // The port is the contract of the result.
+func profileRevisions(cfg *settings) unitsettingssvc.Revisions {
+	if cfg.profiles.store == nil {
+		return nil
+	}
+
+	return cfg.profiles.store
+}
+
+// newExecutionSettings returns the reader of the execution settings of the units, or nil
+// when the server keeps no unit settings: each job then has the default steps of its tool.
+func newExecutionSettings(cfg *settings) (*unitsettingssvc.Execution, error) {
+	if cfg.unitSettingsStore == nil {
+		return nil, nil //nolint:nilnil // No settings: no unit selects a source.
+	}
+
+	out, err := unitsettingssvc.NewExecution(cfg.unitSettingsStore, profileRevisions(cfg))
+	if err != nil {
+		return nil, fmt.Errorf("execution settings: %w", err)
+	}
+
+	return out, nil
 }
