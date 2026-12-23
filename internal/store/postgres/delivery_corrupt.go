@@ -1,0 +1,48 @@
+package postgres
+
+import (
+	"context"
+
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/internal/store/triggerstore"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/trigger"
+)
+
+// refuseCorruptDelivery ends a row that Claim has already locked and
+// classified as corrupt. Run under the namespace audit lock in that same
+// fenced transaction. Any error must roll back the transaction.
+func refuseCorruptDelivery(
+	ctx context.Context,
+	q *db.Queries,
+	fence namespace.Fence,
+	row db.FollowsDelivery,
+	nowMS int64,
+) error {
+	// Defense in depth: also refuse a stale nonpending snapshot
+	// if the stored row has since returned to pending.
+	if row.Outcome != "pending" {
+		return trigger.ErrNotFound
+	}
+	entry := triggerstore.CorruptDeliveryEntry(fence.Namespace, nowMS)
+	if err := checkFencedEntry(fence, entry); err != nil {
+		return namespace.ErrUnavailable
+	}
+	n, err := q.RefuseCorruptDelivery(ctx, db.RefuseCorruptDeliveryParams{
+		Namespace: fence.Namespace.String(), FenceVersion: fence.FailoverVersion, NowMs: nowMS,
+		NamespaceID: row.NamespaceID, TriggerID: row.TriggerID, VersionID: row.VersionID,
+		SourceUnitID: row.SourceUnitID, TargetUnitID: row.TargetUnitID, RunAsID: row.RunAsID,
+		PublishedAtMs: row.PublishedAtMs, AttemptCount: row.AttemptCount, ClaimID: row.ClaimID,
+		NextAttemptMs: row.NextAttemptMs,
+	})
+	if err != nil {
+		return namespace.ErrUnavailable
+	}
+	if n != 1 {
+		return trigger.ErrNotFound
+	}
+	if _, err = appendAuditEntry(ctx, q, entry); err != nil {
+		return namespace.ErrUnavailable
+	}
+	return nil
+}

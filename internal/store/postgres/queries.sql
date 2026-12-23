@@ -7160,6 +7160,28 @@ DELETE FROM follows_deliveries AS f
 USING victims AS v
 WHERE f.namespace_id = v.namespace_id AND f.trigger_id = v.trigger_id AND f.version_id = v.version_id;
 
+-- name: RefuseCorruptDelivery :execrows
+-- Defense in depth: the selection already holds the row lock and the
+-- namespace fence. Match the same claim snapshot at the terminal write.
+UPDATE follows_deliveries
+SET outcome = 'refused', reason = 'trigger.delivery-corrupt', ended_at_ms = sqlc.arg(now_ms),
+    claim_id = '', next_attempt_ms = 0, job_id = '', started_by = '', newer_version_id = '',
+    limit_name = '', limit_value = 0, outage_since_ms = 0, notified_at_ms = 0
+WHERE namespace_id = sqlc.arg(namespace_id)
+  AND namespace_id = (SELECT n.id FROM namespaces AS n
+                      WHERE n.name = sqlc.arg(namespace) AND n.failover_version = sqlc.arg(fence_version))
+  AND trigger_id = sqlc.arg(trigger_id)
+  AND version_id = sqlc.arg(version_id)
+  AND outcome = 'pending'
+  AND source_unit_id = sqlc.arg(source_unit_id)
+  AND target_unit_id = sqlc.arg(target_unit_id)
+  AND run_as_id = sqlc.arg(run_as_id)
+  AND published_at_ms = sqlc.arg(published_at_ms)
+  AND attempt_count = sqlc.arg(attempt_count)
+  AND claim_id = sqlc.arg(claim_id)
+  AND next_attempt_ms = sqlc.arg(next_attempt_ms)
+  AND next_attempt_ms <= sqlc.arg(now_ms);
+
 -- name: DeleteTrigger :execrows
 DELETE FROM triggers
 WHERE triggers.id = sqlc.arg(id)

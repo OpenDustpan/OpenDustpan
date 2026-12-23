@@ -1,0 +1,189 @@
+package storetest
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/trigger"
+)
+
+// CorruptDelivery exercises the terminal write after classification. An
+// optional replacement tests the write alone with a stale snapshot.
+type CorruptDelivery struct {
+	DeliveryDue
+
+	Refuse     func(namespace.Fence, namespace.Fence, *DueRow, int64) error
+	Audit      audit.Store
+	Count      func(string, ...any) int
+	FailUpdate func() func()
+	FailAudit  func() func()
+}
+
+const (
+	expiredCandidate = "expired"
+	oldID            = "stale"
+	corruptScope     = "team"
+	corruptNamespace = "ns-one"
+	otherNamespace   = "ns-two"
+	corruptReason    = "trigger.delivery-corrupt"
+)
+
+func corruptCandidate() DueRow {
+	const (
+		limit    = 42
+		attempts = 3
+		outage   = 4
+		notified = 5
+	)
+	return DueRow{
+		NamespaceID: corruptNamespace, TriggerID: "bad canary", SourceUnitID: "src-canary", VersionID: "version-canary",
+		TargetUnitID: "target-canary", RunAsID: "actor-canary", Outcome: deliveryPending, Reason: "reason-canary",
+		LimitName: "limit-canary", LimitValue: limit, JobID: "", StartedBy: "starter-canary", NewerVersionID: "",
+		PublishedAtMs: 1, EndedAtMs: 0, AttemptCount: attempts, NextAttemptMs: DueNow, ClaimID: "claim-canary",
+		OutageSinceMs: outage, NotifiedAtMs: notified,
+	}
+}
+
+// Check verifies a refusal in the transaction that locked the bad row.
+// No trigger, unit, principal or job exists in this fixture.
+func (f CorruptDelivery) Check(t *testing.T) {
+	t.Helper()
+	before := f.Count("SELECT count(*) FROM audit_entries")
+	f.Seed(`INSERT INTO namespaces(name,id,primary_installation,failover_version,created_at_ms)
+ VALUES ('team','ns-one','eu-west',1,1),('remote-team','ns-two','eu-west',1,1)`)
+	fence := namespace.Fence{Namespace: corruptScope, FailoverVersion: 1}
+	bad := corruptCandidate()
+	f.insert(bad)
+	foreign := bad
+	foreign.NamespaceID = otherNamespace
+	f.insert(foreign)
+	next := bad
+	next.TriggerID = "second"
+	next.SourceUnitID = "next-source"
+	f.insert(next)
+	ended := bad
+	ended.TriggerID = "ended"
+	ended.SourceUnitID = "ended-source"
+	ended.Outcome = expiredCandidate
+	f.insert(ended)
+	ended.Outcome = deliveryPending
+	if err := f.Refuse(fence, fence, &ended, DueNow); !errors.Is(err, trigger.ErrNotFound) {
+		t.Fatal("already ended row changed")
+	}
+	f.rejectStale(t, fence, bad)
+	f.rollback(t, fence, bad, before)
+	if err := f.Refuse(fence, fence, nil, DueNow); err != nil {
+		t.Fatalf("refuse selected delivery: %v", err)
+	}
+	f.want(t, next)
+	f.want(t, foreign)
+	if err := f.Refuse(fence, fence, &bad, DueNow); !errors.Is(err, trigger.ErrNotFound) {
+		t.Fatal("replayed refusal did not lose the row")
+	}
+	f.want(t, next)
+	f.checkTerminal(t, bad)
+	f.checkAudit(t, before)
+}
+
+func (f CorruptDelivery) rejectStale(t *testing.T, fence namespace.Fence, bad DueRow) {
+	t.Helper()
+	stale := fence
+	stale.FailoverVersion++
+	if err := f.Refuse(stale, stale, nil, DueNow); !errors.Is(err, namespace.ErrFenced) {
+		t.Fatal("a stale fence did not stop the refusal")
+	}
+	// Supply a different namespace or version after taking the correct lock.
+	other := fence
+	other.Namespace = "remote-team"
+	if err := f.Refuse(fence, other, &bad, DueNow); !errors.Is(err, trigger.ErrNotFound) {
+		t.Fatal("different fence namespace reached the write")
+	}
+	if err := f.Refuse(fence, stale, &bad, DueNow); !errors.Is(err, trigger.ErrNotFound) {
+		t.Fatal("stale fence version reached the write")
+	}
+	cases := []struct {
+		name   string
+		change func(*DueRow)
+	}{
+		{"namespace ID", func(r *DueRow) { r.NamespaceID = otherNamespace }},
+		{"outcome", func(r *DueRow) { r.Outcome = expiredCandidate }},
+		{"trigger ID", func(r *DueRow) { r.TriggerID = oldID }},
+		{"source", func(r *DueRow) { r.SourceUnitID = oldID }},
+		{"version", func(r *DueRow) { r.VersionID = oldID }},
+		{"target", func(r *DueRow) { r.TargetUnitID = oldID }},
+		{"actor", func(r *DueRow) { r.RunAsID = oldID }},
+		{"publication", func(r *DueRow) { r.PublishedAtMs++ }},
+		{"attempt", func(r *DueRow) { r.AttemptCount++ }},
+		{"claim", func(r *DueRow) { r.ClaimID = oldID }},
+		{"next", func(r *DueRow) { r.NextAttemptMs-- }},
+	}
+	for _, tc := range cases {
+		old := bad
+		tc.change(&old)
+		if err := f.Refuse(fence, fence, &old, DueNow); !errors.Is(err, trigger.ErrNotFound) {
+			t.Fatalf("stale %s did not lose the row", tc.name)
+		}
+	}
+	if err := f.Refuse(fence, fence, &bad, bad.NextAttemptMs-1); !errors.Is(err, trigger.ErrNotFound) {
+		t.Fatal("not yet due")
+	}
+	f.want(t, bad)
+}
+
+func (f CorruptDelivery) rollback(t *testing.T, fence namespace.Fence, bad DueRow, before int) {
+	t.Helper()
+	for _, inject := range []func() func(){f.FailUpdate, f.FailAudit} {
+		restore := inject()
+		err := f.Refuse(fence, fence, nil, DueNow)
+		restore()
+		if !errors.Is(err, namespace.ErrUnavailable) || strings.Contains(err.Error(), "canary") {
+			t.Fatal("expected a sanitized write failure")
+		}
+		f.want(t, bad)
+		if n := f.Count("SELECT count(*) FROM audit_entries"); n != before {
+			t.Fatal("failed refusal left an audit entry")
+		}
+	}
+}
+
+func (f CorruptDelivery) checkTerminal(t *testing.T, r DueRow) {
+	t.Helper()
+	if f.Count(matchDelivery, r.NamespaceID, r.TriggerID, r.SourceUnitID, r.VersionID, r.TargetUnitID, r.RunAsID,
+		"refused", corruptReason, "", 0, "", "", "", r.PublishedAtMs, DueNow, r.AttemptCount, 0, "", 0, 0) != 1 {
+		t.Fatal("expected exactly one terminal row without claim, retry or success metadata")
+	}
+}
+
+func (f CorruptDelivery) checkAudit(t *testing.T, before int) {
+	t.Helper()
+	events, err := f.Audit.List(t.Context(), corruptScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil || events.More || len(events.Entries) != 1 ||
+		f.Count("SELECT count(*) FROM audit_entries") != before+1 {
+		t.Fatal("expected one audit entry in the fenced namespace only")
+	}
+	got := events.Entries[0]
+	if got.Hash == "" {
+		t.Fatal("expected a chained denial")
+	}
+	var want audit.Entry
+	want.At = time.UnixMilli(DueNow).UTC()
+	want.Namespace = corruptScope
+	want.Subject = "system"
+	want.Action = string(trigger.StartAction)
+	want.Object = corruptScope
+	want.Kind = audit.KindChange
+	want.Channel = audit.ChannelAPI
+	want.Outcome = audit.OutcomeDenied
+	want.Reason = corruptReason
+	want.FenceVersion = 1
+	want.Sequence = 1
+	want.Hash = got.Hash
+	if !reflect.DeepEqual(got, want) {
+		t.Fatal("wrong audit fields or delivery data exposed")
+	}
+}
