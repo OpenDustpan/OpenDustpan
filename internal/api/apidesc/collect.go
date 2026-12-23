@@ -86,8 +86,8 @@ func (l Label) On(kind string) Label {
 }
 
 // WithBodies returns the label for a route with the body of its request and
-// the body of its success answer. A body is a Go type or NoBody. A GET, a HEAD
-// and a DELETE send no request, and take NoBody.
+// the body of its success answer. Only a POST request can use BinaryRequest.
+// GET, HEAD and DELETE take NoBody for the request.
 func (l Label) WithBodies(request, response Body) Label {
 	l.Bodies = &Bodies{Request: request, Response: response}
 
