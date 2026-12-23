@@ -31,7 +31,8 @@ the roles and the grants of the backup, not the leaked token.
    rules (roles, grants, groups and members) come from the backup. The sign-in
    providers and their settings come from the backup too, but a provider that is
    disabled in the live data stays disabled. A provider or a trust rule that was
-   deleted after the backup comes back, because the live data holds no row of it.
+   deleted after the backup comes back, because it is a rule, and the operator chose
+   the rules of the backup. The list of decision 7 shows it.
 2. **How the swap applies it.** The swap compares the backup with the live rows
    by the stable ID, in its transaction. The live data only takes access away.
    No option turns this off.
@@ -169,18 +170,40 @@ the roles and the grants of the backup, not the leaked token.
       test copy of an installation also sends to the real receivers.
 11. **Links from accounts of a Git host to persons follow the line.** They are
     access data, so only a restore that replaces the access tables takes them from
-    the backup. With a link, an account of a Git host acts as the person. The server
-    does not mount the routes that make a link yet, so the list is empty today.
+    the backup. A link lets an account of a Git host, for example GitHub, run comment
+    commands as the person. The server does not mount the routes that make a link
+    yet, so the list is empty today.
     - A link stays only when the live data holds the same link: the same account and
       the same person. A link that a person deleted after the backup does not come
       back. An account that is linked to another person now does not get the old
       person back.
-    - A deleted link leaves no row in the live data. A trust rule is the same, but
-      it is a rule and comes back. A link is the credential of one person, and the
-      person can make it again in a few steps.
+    - The server cannot see whether a person deleted a link or an older restore took
+      it away. It leaves the link out in both cases. So the undo of a restore can lose
+      links, and the persons make them again.
+    - A trust rule comes back, because it is a rule. A link is the credential of one
+      person.
+    - No link request comes back. The person starts a new one.
+    - A link of a person who comes back disabled does not work until an administrator
+      enables the person.
     - A link that was made after the backup is not in the backup, so it is gone.
     - A restore into an installation that never held a namespace is the exception,
       as in decision 9. The links stay, and the result gives their count.
+12. **Connections to a Git host follow the line, in each restore.** A connection lets
+    the server and the jobs of a namespace use the repositories of a GitHub App
+    installation. It is data of the namespace, so each restore takes it from the
+    backup. No connection holds a secret, and no request changes its access: a person
+    can only make it, delete it or make it the default.
+    - A connection that the live data does not hold does not come back. A unit that
+      names it has no connection until a person makes a new one and sets it.
+      When the default connection of the backup does not come back, the namespace has
+      no default until a person sets one.
+    - The operator assigns each installation to one namespace. The assignment is
+      access data, so only a restore that replaces the access tables takes it from the
+      backup. An assignment stays only when the live data holds the same one. When the
+      operator moved the installation to another namespace after the backup, neither
+      namespace has it, and the operator assigns it again.
+    - The result gives the count of each. A restore into an installation that never
+      held a namespace is the exception, as in decision 9.
 
 ## Questions to the owner
 
@@ -189,7 +212,7 @@ or strict. The recommendation is yes to all four. The questions are in the order
 of their weight. The build needs the answers to questions 1 and 2. Questions 3 and
 4 can wait. Until an answer comes, the behavior of today stays for that part.
 
-1. **Does the line apply: what was shut off stays off (decisions 1 to 4, 10 and 11)?**
+1. **Does the line apply: what was shut off stays off (decisions 1 to 4 and 10 to 12)?**
    - Gain: a leaked token that somebody revoked, or a person whom somebody
      disabled, does not come back.
    - Cost, the largest one: a wrong or hostile shut-off stays too. An attacker who
@@ -209,10 +232,16 @@ of their weight. The build needs the answers to questions 1 and 2. Questions 3 a
    - The part on notifications (decision 10) applies to each restore, also to one
      that keeps the access tables. Gain: a receiver that somebody took away gets
      nothing more. Cost: a person resumes each such subscription after the restore.
-   - The part on the links from Git host accounts (decision 11) applies to a restore
-     that replaces the access tables. Gain: an account that somebody unlinked does
-     not act as the person again. Cost: a person whose link was deleted by mistake
-     links the account again.
+   - The part on Git host accounts (decision 11) applies to a restore that replaces
+     the access tables. A link lets an account of a Git host, for example GitHub, run
+     comment commands as a person. No link can exist yet, because the server cannot
+     make one. Gain: an account that somebody unlinked does not act as the person
+     again. Cost: a person whose link was deleted by mistake, or lost through the undo
+     of a restore, links the account again.
+   - The part on connections to a Git host (decision 12) applies to each restore.
+     Gain: a job cannot read the repositories of a connection that somebody deleted.
+     Cost: when the delete was the mistake that the restore repairs, a person makes the
+     connection again and sets it for each unit that named it.
    - Not part of the question: the runners and the join tokens of decision 9.
      #6063 does not wait for this answer.
    - With no: the backup decides, as today.
@@ -300,8 +329,8 @@ restore guide, and the check before the restore links to it.
   factors is not on `main` yet, and its pull request has the same option.
 - With #5964, a restore ends every console session. So every person signs in again, and
   a lost password takes effect at once.
-- Trust rules come from the backup. The live data holds no row of a deleted rule, so
-  the line cannot keep it off. The list of decision 7 shows it.
+- Trust rules come from the backup, also one that somebody deleted after it. The
+  list of decision 7 shows it.
 - When an operator undoes a restore, a runner that joined after the older backup
   comes back retired and must join again.
 - **Not covered: the key and the event secret of the GitHub App.** Both come from
