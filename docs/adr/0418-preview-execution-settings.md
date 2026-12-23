@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-12-15. Records decisions of the project owner of 15 December 2026 on [RFC 145](../rfc/0145-one-environment-per-operation.md).
 
+Changed by:
+
+- ADR 438 extends decision 5: the action that sets the preview mode is `unit:manage`.
+
 Changes:
 
 - Extends ADR 353 decision 4: select the execution settings before a preview.

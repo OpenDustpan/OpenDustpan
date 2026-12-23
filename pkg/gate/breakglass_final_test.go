@@ -184,6 +184,7 @@ func TestRecordSaysWhenOnlyGateErrorsRefused(t *testing.T) {
 			t.Parallel()
 
 			e := newBreakGlassSWEnv(t, swSetup{
+				log:   slog.New(slog.DiscardHandler),
 				units: idUnits{id: "ws-test-web"}, engineErr: tc.engine, checkErr: nil, wrap: nil,
 				kinds: fixedKind("production"), producers: nil, breakGlass: nil, now: bgNow,
 			})
@@ -278,6 +279,7 @@ func newIDEnv(t *testing.T, id string) (swEnv, *bgPasses) {
 
 	passes := newBGPasses()
 	e := newBreakGlassSWEnv(t, swSetup{
+		log: slog.New(slog.DiscardHandler),
 		units: idUnits{
 			id: id,
 		},

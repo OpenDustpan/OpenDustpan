@@ -352,9 +352,14 @@ func checkProducers(producers []Producer) error {
 // production installation, no dev subject approves. A rule that keeps no
 // approver is unmeetable and denies.
 //
-// An evaluation that cannot start or cannot build the facts returns an error
-// that is no *RefusalError and writes no record: no gate decided. The caller
-// refuses the change for it too, and writes the refusal to the audit log.
+// Facts that cannot be made at change.planned give a *RefusalError too. Its
+// record has the result error, no gate and no fact document, and names each
+// unit with a Cause.
+//
+// An evaluation that cannot start, that cannot build the facts at state.write,
+// or whose record the store did not take returns an error that is no
+// *RefusalError: no record exists. The caller refuses the change for it too, and
+// writes the refusal to the audit log.
 //
 // This version evaluates the gates of state.write and of change.planned. It
 // returns an error that wraps ErrUnavailable for each other decision point,
