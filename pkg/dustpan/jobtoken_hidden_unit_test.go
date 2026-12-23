@@ -39,9 +39,8 @@ func TestJobTokenDoesNotLearnWhichUnitsExist(t *testing.T) {
 
 	s := newJobTokenServer(t)
 
-	if status, answer := s.do(
-		t, http.MethodPost, "/api/server/namespaces", "Bearer "+runnerAdminToken, `{"name":"hidden"}`,
-	); status != http.StatusCreated {
+	status, answer := s.admin(t, http.MethodPost, "/api/server/namespaces", `{"name":"hidden"}`)
+	if status != http.StatusCreated {
 		t.Fatalf("create namespace = %d %s, want 201", status, answer)
 	}
 

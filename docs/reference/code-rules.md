@@ -370,7 +370,7 @@ records `unit:write` with outcome `denied` in the audit log.
   grant of the person who started the job adds an action. Before the phase
   passed the apply decision, the list is `unit:read`, `unit:read-outputs`,
   `unit:read-secrets`, `unit:decrypt`, `unit:write`,
-  `unit:claim-register`, `job:read`, `job:read-logs` and `job:read-plans`. The action `unit:write` is then for the
+  `unit:claim-register` and `job:read`. The action `unit:write` is then for the
   lock of the plan, or for the lease of a Pulumi preview: the server refuses
   each state write of such a phase. The job registers the apply claim of its plan
   with `unit:claim-register`, because the apply phase of an OpenTofu job opens only with an

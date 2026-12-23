@@ -84,7 +84,8 @@ func jobTokenPhaseText(err error) string {
 	}
 
 	what := "job token may not do the action " + string(denial.Action) + " "
-	if slices.Contains(JobTokenApplyActions(), denial.Action) {
+	if slices.Contains(JobTokenApplyActions(), denial.Action) &&
+		!slices.Contains(JobTokenPlanActions(), denial.Action) {
 		return what + JobTokenApplyOnlyText
 	}
 
@@ -106,7 +107,7 @@ func jobTokenPhaseText(err error) string {
 func JobTokenPlanActions() []Action {
 	return []Action{
 		ActionUnitRead, ActionUnitReadOutputs, ActionUnitReadSecrets, ActionUnitDecrypt,
-		ActionUnitWrite, ActionUnitClaimRegister, ActionJobRead, ActionJobReadLogs, ActionJobReadPlans,
+		ActionUnitWrite, ActionUnitClaimRegister, ActionJobRead,
 	}
 }
 
