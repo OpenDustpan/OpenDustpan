@@ -8,13 +8,17 @@ import (
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
-// damagedList is a store whose list shows each provider with scopes that it
+// damagedList is a store whose list shows the provider beta with scopes that it
 // cannot decode.
 type damagedList struct{ providerStores }
 
 func (s damagedList) ListProviderConfigs(ctx context.Context) ([]session.ProviderConfig, error) {
 	list, err := s.providerStores.ListProviderConfigs(ctx)
 	for i := range list {
+		if list[i].ID != "beta" {
+			continue
+		}
+
 		list[i].Scopes, list[i].Unreadable = []string{}, []string{session.SettingScopes}
 	}
 
@@ -31,25 +35,33 @@ func TestADamagedProviderKeepsThePasswordSignInOn(t *testing.T) {
 	for _, tc := range []struct {
 		wrap    func(providerStores) providerStores
 		name    string
+		ids     []string
 		enabled bool
 		want    bool
 	}{
-		{func(st providerStores) providerStores { return st }, "sound", true, true},
-		{func(st providerStores) providerStores { return st }, "disabled", false, false},
-		{func(st providerStores) providerStores { return damagedList{st} }, "damaged", true, false},
+		{func(st providerStores) providerStores { return st }, "sound", []string{"beta"}, true, true},
+		{func(st providerStores) providerStores { return st }, "disabled", []string{"beta"}, false, false},
+		{func(st providerStores) providerStores { return damagedList{st} }, "damaged", []string{"beta"}, true, false},
+		{
+			func(st providerStores) providerStores { return damagedList{st} }, "damaged next to a sound one",
+			[]string{"beta", "gamma"},
+			true, true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			f := newStoredFixtureWith(t, tc.wrap)
 
-			var in session.ProviderInput
+			for _, id := range tc.ids {
+				var in session.ProviderInput
 
-			in.ID, in.Mode, in.Issuer, in.DisplayName = "beta", session.ModeOIDC, "https://beta.example", "Beta"
-			in.ClientID, in.ClientSecret, in.Enabled = "dustpan", "secret", tc.enabled
+				in.ID, in.Mode, in.Issuer, in.DisplayName = id, session.ModeOIDC, "https://"+id+".example", id
+				in.ClientID, in.ClientSecret, in.Enabled = "dustpan", "secret", tc.enabled
 
-			if _, err := f.admin.Create(t.Context(), adminEntry(), in); err != nil {
-				t.Fatalf("create: %v", err)
+				if _, err := f.admin.Create(t.Context(), adminEntry(), in); err != nil {
+					t.Fatalf("create %s: %v", id, err)
+				}
 			}
 
 			var signIn serverapi.SignIn

@@ -355,16 +355,21 @@ func (h *Handler) reportDamaged(r *http.Request, text string) {
 	// stop it.
 	ctx := context.WithoutCancel(r.Context())
 
-	h.logger.ErrorContext(ctx, "a stored sign-in provider is damaged; it signs nobody in",
-		slog.String("providers", text))
+	h.logger.ErrorContext(
+		ctx,
+		"a stored sign-in provider is damaged; it signs nobody in and does not keep the password sign-in off",
+		slog.String("providers", text),
+	)
 
 	var p identity.Principal
 
 	p.Subject = "sign-in:header"
 
 	h.guard.RecordKeyed(ctx, r, p, denials.Denial{
-		Action: identity.Action(session.ActionSignIn), Object: identity.ServerObject(),
-		Reason:       "a stored sign-in provider is damaged and signs nobody in: " + text,
-		ReasonWithin: nil, Window: 0,
+		Action:       identity.Action(session.ActionSignIn),
+		Object:       identity.ServerObject(),
+		Reason:       "a stored sign-in provider is damaged, signs nobody in and does not keep the password sign-in off: " + text,
+		ReasonWithin: nil,
+		Window:       0,
 	}, denials.KeyHint{Code: "damaged-provider", ByClient: false})
 }

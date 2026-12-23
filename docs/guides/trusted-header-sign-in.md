@@ -127,9 +127,12 @@ entry with the reason.
 A damaged provider is not a way to sign in. While the password sign-in is off,
 the server refuses each change that takes away the last sound provider. It also
 refuses to restore a backup that has the password sign-in off and only damaged
-providers. When `signIn.localPassword.enabled` is empty and no other provider is
-enabled, the password sign-in of local users is on, so that a person can sign in
-and repair the provider.
+providers. When no sound provider is enabled and the configuration has no OpenID
+Connect or LDAP provider, the password sign-in of local users is on, unless
+`signIn.localPassword.enabled` is `"false"`. A password that a local user set
+before works again, with no second factor, so that an administrator can sign in
+and repair the provider. The ERROR line and the audit entry say that the damaged
+provider does not keep the password sign-in off.
 
 The API gives the reason in `damage`, also when `enabled` is true. It names the
 settings that it cannot read in `unreadable`, for example

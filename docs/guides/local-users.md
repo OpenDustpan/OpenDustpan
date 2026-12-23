@@ -21,7 +21,8 @@ To try the commands on your machine, see [Start a local server for these guides]
 The setting `signIn.localPassword.enabled` turns the password sign-in on or
 off. Its value is `"true"`, `"false"`, or empty. When it is empty, the
 password sign-in is on when the installation has no identity provider, and
-off when it has one. The policy route shows the effective value and where it
+off when it has one. A damaged provider does not count as an identity provider
+(see [A damaged provider](trusted-header-sign-in.md#a-damaged-provider)). The policy route shows the effective value and where it
 comes from (`default` or `set`). When the server has no console sign-in, the
 password sign-in is off whatever the setting says, and the source names the
 cause: `no-public-url`, `public-url-not-usable`, `store-keeps-no-sessions` or
