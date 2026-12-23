@@ -2,7 +2,7 @@
 
 ### Requirement: A connection holds the right of an identity provider to write
 
-The server SHALL make a SCIM connection, its service principal, a grant of the role `scim-provisioner` on the connection, its first token, the audit entry and the alert in one transaction. A caller SHALL need `server:manage-sign-in`, and a fresh authentication when `freshAuthEnabled` is on.
+The server SHALL make a SCIM connection, its service principal, a grant of the role `scim-provisioner` on the connection, its first token, the audit entry and the alert in one transaction. A caller SHALL need `server:manage-sign-in` and `principal:manage-tokens`, and a fresh authentication when `freshAuthEnabled` is on.
 
 #### Scenario: New connection
 - **WHEN** a site administrator makes a connection for an existing sign-in provider
@@ -37,12 +37,16 @@ The server SHALL make a SCIM connection, its service principal, a grant of the r
 - **THEN** each SCIM request of its connection that is not a termination answers 503, and the API and an alert name the provider
 
 #### Scenario: Other credentials of the service principal
-- **WHEN** a person makes an access token or another grant for the service principal of a connection, or disables or deletes it
+- **WHEN** a person makes an access token, a trust rule or another grant for the service principal of a connection, or disables or deletes it
 - **THEN** the answer is 409
 
 #### Scenario: Deleted connection
 - **WHEN** a person deletes a connection
 - **THEN** its tokens and its memberships end, and no person is disabled
+
+#### Scenario: Delete by a caller with less reach
+- **WHEN** a person whose reach does not cover a protected mapped group deletes the connection
+- **THEN** the answer is 403 `scim.reach-too-small`, nothing changes, and the audit log has a denied entry
 
 ### Requirement: A SCIM token works on one connection only
 
@@ -75,6 +79,18 @@ A connection SHALL have at most two live tokens. A token SHALL live at most 365 
 #### Scenario: Life that is too long
 - **WHEN** a person asks for a token of 366 days
 - **THEN** the answer is 400
+
+### Requirement: A token needs the reach of the mapped groups
+
+The server SHALL make a token, and SHALL resume a connection, only for a caller whose reach covers the reach of each mapped group. It SHALL check this in the transaction. The revoke of a token SHALL not need this reach.
+
+#### Scenario: Token by a caller with less reach
+- **WHEN** a person with a custom role of `server:manage-sign-in` and `principal:manage-tokens` makes a token for a connection with a mapped administrator group
+- **THEN** the answer is 403 `scim.reach-too-small`, there is no token, and the audit log has a denied entry
+
+#### Scenario: Fast stop
+- **WHEN** the same person revokes the token of that connection
+- **THEN** the token ends
 
 ### Requirement: A SCIM token ends with the right of its maker
 
@@ -164,6 +180,10 @@ The server SHALL pair a SCIM user with the principal whose subject is the ID of 
 - **WHEN** a request changes the `externalId` of a user
 - **THEN** the answer is 400 `mutability`
 
+#### Scenario: PUT with no external ID
+- **WHEN** a `PUT` has no `externalId` and has `active: false`
+- **THEN** the stored `externalId` stays, and the person is disabled
+
 ### Requirement: SCIM writes only to ordinary persons
 
 The server SHALL refuse a SCIM write to a principal that is not a person, a break-glass account, a temporary administrator, a dev person, a local user or a reserved subject. It SHALL refuse a change of `userName` or `emails` of a person with protected rights. Each refusal SHALL have an audit entry.
@@ -171,6 +191,10 @@ The server SHALL refuse a SCIM write to a principal that is not a person, a brea
 #### Scenario: Break-glass account
 - **WHEN** SCIM deactivates a break-glass account, also when another one works
 - **THEN** the answer is 403 and the account does not change
+
+#### Scenario: Linked person who became a break-glass account
+- **WHEN** SCIM terminates a linked person who is a break-glass account or a temporary administrator now
+- **THEN** the answer is 403, `unappliedTerminations` lists the person, and one critical notification exists
 
 #### Scenario: Attribute of a protected member
 - **WHEN** SCIM changes the `userName` of a member of a protected group
@@ -182,7 +206,7 @@ The server SHALL refuse a SCIM write to a principal that is not a person, a brea
 
 ### Requirement: A termination applies at once
 
-On `active: false` or `DELETE`, the server SHALL disable the person, end the console sessions, end the memberships of the connection and write the audit entry in one transaction. After each SCIM change, at least one lasting site administrator who can sign in SHALL remain. It SHALL keep the access tokens, and they SHALL not work. No count of terminations SHALL refuse one.
+On `active: false` or `DELETE`, the server SHALL disable the person, end the console sessions, end the memberships of the connection and write the audit entry in one transaction. The server SHALL refuse a SCIM change that the guard of the last site administrator refuses. The guard SHALL refuse a change that leaves no site administrator, and a change after which no lasting one who can sign in exists when one existed before. It SHALL keep the access tokens, and they SHALL not work. No count of terminations SHALL refuse one.
 
 #### Scenario: Next command
 - **WHEN** SCIM terminates a person
@@ -208,6 +232,18 @@ On `active: false` or `DELETE`, the server SHALL disable the person, end the con
 - **WHEN** SCIM terminates the last lasting site administrator
 - **THEN** the answer is 409, the person stays enabled, `unappliedTerminations` lists the person, and a denied audit entry and one critical notification exist
 
+#### Scenario: No lasting administrator before the change
+- **WHEN** each site administrator is temporary, and SCIM terminates a person who is no administrator
+- **THEN** the person is disabled at once, and an alert says that no lasting site administrator exists
+
+#### Scenario: Repeated refused termination
+- **WHEN** SCIM sends the refused termination 100 times in one hour
+- **THEN** there is one critical notification, and the audit log shows the repeats
+
+#### Scenario: Dismissed termination
+- **WHEN** an administrator dismisses the stored termination with a reason
+- **THEN** the person keeps the access, the audit log has the reason, and the connection can be deleted
+
 #### Scenario: Only a break-glass account with no passkey remains
 - **WHEN** SCIM terminates a site administrator, and the only other one is a break-glass account that cannot sign in
 - **THEN** the answer is 409
@@ -230,7 +266,7 @@ On `active: false` or `DELETE`, the server SHALL disable the person, end the con
 
 #### Scenario: Mass termination and break-glass
 - **WHEN** SCIM sends a termination for each person of the installation, break-glass accounts included
-- **THEN** each break-glass account stays enabled, and the removal alert fires. When no break-glass account that works is a site administrator, one lasting site administrator stays enabled too
+- **THEN** each break-glass account stays enabled, and the removal alert fires.
 
 #### Scenario: Break-glass member with the source of a connection
 - **WHEN** a stored membership of a break-glass account has the source of a connection, and the connection is deleted
@@ -254,7 +290,15 @@ On `active: false` or `DELETE`, the server SHALL disable the person, end the con
 
 #### Scenario: Person that SCIM disabled after the backup
 - **WHEN** a restore replaces the access tables, and SCIM disabled a person after the backup
-- **THEN** the person is disabled by the connection after the restore
+- **THEN** the person is disabled by the connection after the restore, also when the backup has the same subject with another principal ID
+
+#### Scenario: Restore that would disable the only administrator
+- **WHEN** the backup has one site administrator, and SCIM disabled this person after the backup
+- **THEN** the restore succeeds, the person stays enabled, `unappliedTerminations` lists the person, and a critical notification exists
+
+#### Scenario: Read after a restore
+- **WHEN** the provider only reads a user of a connection in the state `reconciling`
+- **THEN** the user stays in the list
 
 #### Scenario: Resume after a restore
 - **WHEN** an administrator resumes the connection and starts a full provisioning
@@ -279,6 +323,14 @@ The server SHALL store who disabled a person, with one record for each source. O
 #### Scenario: Return of a person
 - **WHEN** a connection disabled a person and sends `active: true`
 - **THEN** the person is enabled, and joins the mapped groups that the provider still names
+
+#### Scenario: Return of a person with protected rights
+- **WHEN** a person got a grant of `site-administrator` after the link, SCIM terminated the person, and SCIM sends `active: true`
+- **THEN** the answer is 403 `scim.protected-person`, the person stays disabled, and a denied audit entry and one notification exist
+
+#### Scenario: Repeated termination after an enable by an administrator
+- **WHEN** an administrator enabled the person, and the provider sends `active: false` again
+- **THEN** the person is disabled by the connection
 
 #### Scenario: No value for active
 - **WHEN** a `PUT` for a terminated person has no `active`, or a `PATCH` removes `active`
@@ -372,6 +424,14 @@ The server SHALL store a SCIM group with an ID of its own. No grant SHALL name i
 - **WHEN** a person deletes the last mapping of a connection
 - **THEN** the memberships that it gave end
 
+#### Scenario: Deleted SCIM group
+- **WHEN** SCIM deletes a mapped SCIM group
+- **THEN** the mapping ends with the memberships that only it gave, a membership in a protected group is suspended, and an alert names the group
+
+#### Scenario: PUT with no members
+- **WHEN** a `PUT` of a SCIM group has no `members`
+- **THEN** its members stay
+
 #### Scenario: Member of another connection
 - **WHEN** SCIM adds a user ID of another connection to a SCIM group
 - **THEN** the answer is 400 `invalidValue`, and nothing changes
@@ -403,6 +463,10 @@ The server SHALL accept filters of `eq` on `userName`, `externalId` and `display
 #### Scenario: Unknown attribute
 - **WHEN** a body holds an attribute of no known schema
 - **THEN** the answer is 400 `invalidValue` and names the attribute
+
+#### Scenario: Two keys that differ in case
+- **WHEN** a body holds `active: true` and `Active: false`
+- **THEN** the answer is 400 `invalidValue`, and nothing changes
 
 #### Scenario: Password in a create
 - **WHEN** a create holds `password` and `locale`
