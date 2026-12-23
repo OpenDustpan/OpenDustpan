@@ -447,7 +447,7 @@ record in the fields `freshKind` and `freshAt`.
 | A passkey with user verification | Yes. Only a local user or a break-glass account can sign in with a passkey. |
 | A password and a second factor | Yes, for each sign-in method. |
 | A new authentication at an OpenID, SAML or CAS provider | Yes. |
-| A password alone, local or LDAP | Only for a person with no passkey, when the installation has no identity provider and `mfa.requireForAll` is off. |
+| A password alone, local or LDAP | Only for a person with no passkey, while `mfa.requireForAll` is off and the installation has no OpenID Connect, CAS, plain OAuth 2.0 or trusted-header provider. |
 | A plain OAuth 2.0 provider or the trusted header of a proxy | No. Make the change as a local user with a passkey. |
 | A dev sign-in, or a session renewed after a password change | No. |
 

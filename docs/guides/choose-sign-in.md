@@ -27,25 +27,33 @@ no `sub` claim.
 
 | Method | You set it with | Identifies a person by | Reads groups | Gives a fresh step |
 | --- | --- | --- | --- | --- |
-| OpenID Connect | Flags or the API | The `sub` claim | No | Yes |
-| LDAP | Flags, variables or the configuration file | `entryUUID` or `objectGUID` | Yes | No |
-| CAS | The API | The attribute that you name | No | Yes |
+| OpenID Connect | Flags, variables, the configuration file or the API | The `sub` claim | No | Yes, when the provider proves a new authentication |
+| LDAP | Flags, variables or the configuration file | `entryUUID` or `objectGUID` | Yes, with `--ldap-groups`. Off by default | Only in some cases, see below |
+| CAS | The API | The attribute that you name | No | Yes, when the provider proves a new authentication |
 | Trusted header | The API | The `sub` claim of the signed token | No | No |
 | Plain OAuth 2.0 | The API | The `sub` claim of the user-info answer | No | No |
 | Local password | The API | The ID of the local user | No | Only in some cases, see below |
 | Passkey of a local user | The person adds it | The person who added it | No | Yes |
 
-- **Groups.** Only LDAP reads the groups of a person. No route writes a group
+- **Groups.** Only LDAP reads the groups of a person. With groups on, a person
+  with no group cannot sign in. No route writes a group
   mapping yet, so add the members of a group through the API. See
   [Mappings](ldap-sign-in.md#mappings).
 - **Fresh step.** Some changes, for example a grant of a role, need a recent
-  proof of the person. A person of an LDAP, plain OAuth 2.0 or trusted-header
-  provider cannot make these changes yet: only a local user or a break-glass
-  account can sign in with a passkey. If your team uses one of these methods,
-  keep a local user with a passkey for each administrator. A local password
-  alone counts only for a person with no passkey, on an installation with no
-  identity provider, while `mfa.requireForAll` is off. See
-  [Which sign-in gives a fresh step](console-sign-in.md#which-sign-in-gives-a-fresh-step).
+  proof of the person.
+  - A person of a plain OAuth 2.0 or trusted-header provider cannot make these
+    changes yet. A passkey does not help, because only a local user or a
+    break-glass account can sign in with one. Keep a local user with a passkey
+    for each administrator. Make these users before you add the provider: see
+    [Before you add the first provider](#before-you-add-the-first-provider).
+  - A password alone, local or LDAP, counts only for a person with no passkey,
+    while `mfa.requireForAll` is off, and while the installation has no OpenID
+    Connect, CAS, plain OAuth 2.0 or trusted-header provider.
+  - A person of an LDAP provider must not add a passkey yet. The password of
+    that person then gives no fresh step, the person cannot sign in with the
+    passkey, and the person cannot remove it.
+
+See [Which sign-in gives a fresh step](console-sign-in.md#which-sign-in-gives-a-fresh-step).
 
 ## Before you start
 
@@ -54,6 +62,8 @@ no `sub` claim.
 - A new person has no role. An administrator gives the first role after the
   first sign-in. For the first person of an installation, see
   [Make the first administrator](first-administrator.md).
+- With `autoCreate` off, the server refuses a person who has no principal yet.
+  It is off by default for a plain OAuth 2.0 provider.
 - Choose the provider ID with care. It is part of the subject of each person. A
   new ID makes each person a new principal with no grant.
 - By default, the server connects to an LDAP directory or a CAS server on a
@@ -66,10 +76,20 @@ Several providers can work side by side. A person who signs in through two
 providers is two principals, because the server never links persons by email
 address.
 
-The first enabled identity provider turns the password sign-in off. Local users
-can then sign in with a passkey only. Before you add the provider, let each
-local user who must keep access [add a passkey](passkeys.md#add-a-passkey).
+### Before you add the first provider
 
-Keep [break-glass accounts](break-glass-accounts.md) for the time when the
-identity provider does not answer. Such an account signs in with a passkey and a
-reason, and does not use a provider.
+The first enabled identity provider turns off the password sign-in of local
+users, the set-up of a password and the reset. An LDAP provider does this too.
+The setting `signIn.localPassword.enabled` cannot keep the password sign-in on.
+After that, a local user with no passkey cannot sign in and cannot add one.
+
+So do these steps first:
+
+1. Make a local user for each administrator, and let the person set a password.
+   See [Make a local user](local-users.md#make-a-local-user).
+2. Let each of these persons [add a passkey](passkeys.md#add-a-passkey) and sign
+   in with it one time.
+3. Add a [break-glass account](break-glass-accounts.md#add-an-account) for the
+   time when the identity provider does not answer. Such an account signs in
+   with a passkey and a reason, and does not use a provider.
+4. Add the provider.
