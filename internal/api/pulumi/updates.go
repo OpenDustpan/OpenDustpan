@@ -569,12 +569,14 @@ func (h *Handler) renewLease(w http.ResponseWriter, r *http.Request, call LeaseC
 // recordEvents stores a batch of engine events for the update. Retried
 // events repeat their sequence and are stored once.
 func (h *Handler) recordEvents(w http.ResponseWriter, r *http.Request, call LeaseCall) {
-	ctx := r.Context()
+	serveBody(h, w, r, bodyRoute[[]stack.Event]{
+		limit: maxEventBatchBytes, tooLarge: stack.ErrTooLarge, decode: decodeEvents,
+		use: func(events []stack.Event) { h.storeEvents(w, r, call, events) },
+	})
+}
 
-	events, ok := h.readEvents(w, r)
-	if !ok {
-		return
-	}
+func (h *Handler) storeEvents(w http.ResponseWriter, r *http.Request, call LeaseCall, events []stack.Event) {
+	ctx := r.Context()
 
 	if err := h.updates.AppendEvents(ctx, call.Ref, call.ID, call.Token, events); err != nil {
 		if errors.Is(err, stack.ErrItemKeyUnavailable) {
@@ -1042,46 +1044,35 @@ func (h *Handler) writeTooLarge(w http.ResponseWriter, r *http.Request, limit in
 	h.writeError(r.Context(), w, fmt.Errorf("%w: body over %d bytes", stack.ErrTooLarge, limit))
 }
 
-// readEvents reads the group of engine events that the CLI posts during an
+// decodeEvents reads the group of engine events that the CLI posts during an
 // update. Each event stays opaque: only its sequence and timestamp are read,
 // the rest is stored as sent. A body with no "events" has no event.
-func (h *Handler) readEvents(w http.ResponseWriter, r *http.Request) ([]stack.Event, bool) {
+func decodeEvents(d *bodyDecoder) ([]stack.Event, error) {
 	var raws []json.RawMessage
 
-	release, ok := h.decodeBody(w, r, maxEventBatchBytes, func(d *bodyDecoder) error {
-		_, err := d.field("events", func() error {
-			var err error
+	_, err := d.field("events", func() error {
+		var err error
 
-			raws, err = readList[json.RawMessage](d, maxEventsPerBatch)
-
-			return err
-		})
-		if errors.Is(err, errListTooLong) {
-			return fmt.Errorf("%w: %w", stack.ErrTooLarge, err)
-		}
+		raws, err = readList[json.RawMessage](d, maxEventsPerBatch)
 
 		return err
 	})
-	if !ok {
-		return nil, false
+	if err != nil {
+		return nil, err
 	}
-
-	defer release()
 
 	events := make([]stack.Event, 0, len(raws))
 
 	for _, raw := range raws {
 		event, err := parseEvent(raw)
 		if err != nil {
-			h.writeInvalidBody(r.Context(), w)
-
-			return nil, false
+			return nil, err
 		}
 
 		events = append(events, event)
 	}
 
-	return events, true
+	return events, nil
 }
 
 // parseEvent reads one engine event's sequence and timestamp and keeps its

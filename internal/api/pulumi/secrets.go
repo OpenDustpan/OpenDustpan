@@ -53,40 +53,37 @@ type secretsCall struct {
 	// goes to crypt like any other body. A route with none answers it before
 	// it reads a key, and writes no audit entry: it opens no value.
 	none any
+	// audit writes the entry of a route that answers a secret value.
+	audit func(count int) error
 }
 
 // serveSecrets serves one encrypt or decrypt route: it resolves the scope of
 // the stack in the path, streams the body into values, crypts them, and
 // answers. The gate bounds concurrent large bodies by the memory that they
 // need; the decoder streams gzip into values so only one copy is held. When
-// auditDecrypt is set, the route answers a secret value, so it writes one
+// op.audit is set, the route answers a secret value, so it writes one
 // tool-operation entry with the count of values before it answers: a failed
-// append answers 500 with no secret value. Encrypt routes pass nil: they
+// append answers 500 with no secret value. Encrypt routes set none: they
 // answer no secret value.
 func (h *Handler) serveSecrets(
-	w http.ResponseWriter, r *http.Request, op secretsCall, auditDecrypt func(count int) error,
+	w http.ResponseWriter, r *http.Request, op secretsCall,
 ) {
-	ctx := r.Context()
-
 	scope, ok := h.secretScope(w, r)
 	if !ok {
 		return
 	}
 
-	var values [][]byte
-
-	release, ok := h.decodeBody(w, r, secretBodyLimit(h.secrets), func(d *bodyDecoder) error {
-		var err error
-
-		values, err = op.decode(d)
-
-		return err
+	serveBody(h, w, r, bodyRoute[[][]byte]{
+		limit: secretBodyLimit(h.secrets), tooLarge: secret.ErrTooLarge, decode: op.decode,
+		use: func(values [][]byte) { h.answerSecrets(w, r, scope, values, op) },
 	})
-	if !ok {
-		return
-	}
+}
 
-	defer release()
+// answerSecrets crypts values and answers.
+func (h *Handler) answerSecrets(
+	w http.ResponseWriter, r *http.Request, scope secret.Scope, values [][]byte, op secretsCall,
+) {
+	ctx := r.Context()
 
 	if op.none != nil && len(values) == 0 {
 		h.writeJSON(ctx, w, http.StatusOK, op.none)
@@ -101,8 +98,8 @@ func (h *Handler) serveSecrets(
 		return
 	}
 
-	if auditDecrypt != nil {
-		if err := auditDecrypt(len(values)); err != nil {
+	if op.audit != nil {
+		if err := op.audit(len(values)); err != nil {
 			h.failAudit(ctx)
 			h.writeError(ctx, w, errAuditAppend)
 
@@ -176,7 +173,7 @@ func decodeBatchOrNull(field string) func(*bodyDecoder) ([][]byte, error) {
 
 // readBatch decodes a body with base64 values in field. It returns nil values
 // for null in field, an error that wraps errInvalidBody for a body without the
-// field, and one that wraps errListTooLong for more than secret.MaxBatchValues
+// field, and one that wraps secret.ErrTooLarge for more than secret.MaxBatchValues
 // values.
 func readBatch(d *bodyDecoder, field string) ([][]byte, error) {
 	var values [][]byte
@@ -188,13 +185,11 @@ func readBatch(d *bodyDecoder, field string) ([][]byte, error) {
 
 		return err
 	})
-
-	switch {
-	case errors.Is(err, errListTooLong):
-		return nil, fmt.Errorf("%w: %w", secret.ErrTooLarge, err)
-	case err != nil:
+	if err != nil {
 		return nil, fmt.Errorf("decode secrets body: %w", err)
-	case !found:
+	}
+
+	if !found {
 		return nil, fmt.Errorf("%w: missing %q", errInvalidBody, field)
 	}
 
@@ -241,7 +236,8 @@ func (h *Handler) encryptValue(
 		decode: decodeSingles("plaintext"),
 		answer: answerSingle("ciphertext"),
 		none:   nil,
-	}, nil)
+		audit:  nil,
+	})
 }
 
 // batchEncrypt encrypts values in one call under the stack's data key. The
@@ -254,7 +250,8 @@ func (h *Handler) batchEncrypt(
 		decode: decodeBatch("plaintexts"),
 		answer: answerBatch("ciphertexts"),
 		none:   nil,
-	}, nil)
+		audit:  nil,
+	})
 }
 
 // decryptValue opens one ciphertext made by encryptValue for the same stack.
@@ -272,8 +269,8 @@ func (h *Handler) decryptValue(
 			decode: decodeSingles("ciphertext"),
 			answer: answerSingle("plaintext"),
 			none:   nil,
+			audit:  func(count int) error { return h.appendToolOperationAudit(r, p, obj, count) },
 		},
-		func(count int) error { return h.appendToolOperationAudit(r, p, obj, count) },
 	)
 }
 
@@ -295,8 +292,8 @@ func (h *Handler) batchDecrypt(
 			decode: decodeBatchOrNull("ciphertexts"),
 			answer: answerBatchDecrypt,
 			none:   map[string]map[string][]byte{"plaintexts": {}},
+			audit:  func(count int) error { return h.appendToolOperationAudit(r, p, obj, count) },
 		},
-		func(count int) error { return h.appendToolOperationAudit(r, p, obj, count) },
 	)
 }
 
