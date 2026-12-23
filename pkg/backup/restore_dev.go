@@ -74,6 +74,8 @@ var warningTexts = map[RestoreWarningCode]string{
 	WarnBlobsNotHeld: "This backup holds no copy of some blobs that its data names, because the backup before an " +
 		"earlier restore found them missing or damaged. The restore leaves those live keys as they are. The " +
 		"answer names the first keys.",
+	WarnJobsLeftOut: "This backup holds only the ID, the unit, the state and the times of some ended jobs, because the " +
+		"server of the backup could not read their records. The answer names the jobs.",
 }
 
 // WarningFor returns the warning of code, and false for an unknown code.
@@ -116,6 +118,8 @@ type devRun struct {
 	// notHeld is the damaged list of the restored backup, nil when it has
 	// none.
 	notHeld *BlobFindings
+	// leftOut names the ended jobs whose body the restored backup left out.
+	leftOut LeftOutJobs
 }
 
 // production reports whether the live installation is a production
@@ -142,6 +146,10 @@ func (d *devRun) warnings() []RestoreWarningCode {
 		codes = append(codes, WarnBlobsNotHeld)
 	}
 
+	if !d.leftOut.Empty() {
+		codes = append(codes, WarnJobsLeftOut)
+	}
+
 	return codes
 }
 
@@ -159,7 +167,8 @@ func (s *RestoreService) devKinds(ctx context.Context, pinned pinnedManifest) (*
 		return nil, fmt.Errorf("read the installation kind of the live data: %w", installation.ErrUnavailable)
 	}
 
-	run := &devRun{live: live, backup: pinned.kind, report: emptyDevReport(), checkOnly: false, notHeld: nil}
+	run := &devRun{live: live, backup: pinned.kind, report: emptyDevReport(), checkOnly: false, notHeld: nil,
+		leftOut: noLeftOutJobs()}
 
 	if live == installation.KindProduction && pinned.kind == installation.KindDev && !s.allowDev {
 		return nil, &devRefusalError{text: refusalSentence(reasonDevBackup, s.devHint)}
@@ -179,6 +188,7 @@ func emptyDevReport() DevStripReport {
 		Warnings:        nil,
 		PreBackupFound:  nil,
 		NotHeld:         nil,
+		LeftOutJobs:     nil,
 		ErrorCode:       "",
 	}
 }

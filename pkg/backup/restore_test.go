@@ -115,8 +115,15 @@ func writeRestoreManifest(
 		files[i].Rows = in.dump.Rows[files[i].Table]
 	}
 
-	for _, table := range backup.Tables {
-		target.storeObject(t, sqlPartAllKey(id, table), in.db)
+	// The restore reads the rows of the namespaces and the jobs before the
+	// stage, so these two files hold real rows.
+	for i := range files {
+		data, table := in.db, files[i].Table
+		if table == "namespaces" || table == "jobs" {
+			data, files[i] = portableRows(t, table, files[i].Rows)
+		}
+
+		target.storeObject(t, sqlPartAllKey(id, table), data)
 	}
 
 	entries := make([]backup.ManifestBlob, 0, len(blobs))

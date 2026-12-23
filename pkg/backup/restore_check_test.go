@@ -167,7 +167,10 @@ func newCheckSetup(t *testing.T) *checkSetup {
 		present:      false,
 	}
 
-	return &checkSetup{target: target, live: live, manifest: manifest, id: "bkp-restore", db: db, blobs: blobs}
+	return &checkSetup{
+		target: target, live: live, manifest: manifest, id: "bkp-restore",
+		db: target.readObject(t, sqlPartKey("bkp-restore")), blobs: blobs,
+	}
 }
 
 // stagedSummary answers the staged summary a successful stage returns: the

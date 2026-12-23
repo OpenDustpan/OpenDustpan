@@ -2470,7 +2470,7 @@ func (s *fakeBackupStore) FinishBackup(
 // and stores the attempt of the running row in one write, with the fence
 // rules of the port.
 func (s *fakeBackupStore) RecordBackupAttempt(
-	ctx context.Context, f durable.StepFence, id backup.ID, attempt string,
+	ctx context.Context, f durable.StepFence, id backup.ID, attempt string, entries []audit.Entry,
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2485,6 +2485,16 @@ func (s *fakeBackupStore) RecordBackupAttempt(
 
 	if err := backup.ValidAttempt(attempt); err != nil {
 		return err
+	}
+
+	for i := range entries {
+		if err := entries[i].Validate(); err != nil {
+			return err
+		}
+
+		if entries[i].Namespace != audit.ServerScope {
+			return audit.ErrInvalidEntry
+		}
 	}
 
 	record := func() error {
@@ -2506,6 +2516,12 @@ func (s *fakeBackupStore) RecordBackupAttempt(
 
 		r.Attempt = attempt
 		s.data.backups[id.String()] = r
+
+		scope := audit.ServerScope.String()
+		for _, e := range entries {
+			e.Sequence = int64(len(s.data.audit[scope])) + 1
+			s.data.audit[scope] = append(s.data.audit[scope], e)
+		}
 
 		return nil
 	}

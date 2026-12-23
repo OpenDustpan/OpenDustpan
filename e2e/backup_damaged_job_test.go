@@ -5,7 +5,10 @@ package e2e_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -106,7 +109,8 @@ FROM namespaces WHERE name = $5`, row.id, unitID, 9000+i, row.body, e2e.Namespac
 // TestBackupCheckReportsADamagedJob proves that backup check and restore agree
 // on a backup that holds a damaged job row: backup check exits 1 and names the
 // job, the unit and the reason, and a restore, with and without --check-only,
-// exits 1 with the same text. It runs only with E2E_SERVER=binary, on every
+// exits 1 with the same text. It then cancels the jobs and proves that a new
+// backup restores. It runs only with E2E_SERVER=binary, on every
 // store under test.
 func TestBackupCheckReportsADamagedJob(t *testing.T) {
 	t.Parallel()
@@ -154,7 +158,8 @@ func runDamagedJobBackupOnStore(t *testing.T, cli e2e.Install, store e2e.Store) 
 	ctx := t.Context()
 	env := e2e.NewEnv(ctx, t, cli, store)
 
-	insertDamagedJobRows(t, env, "unit-dmg")
+	unit := makeDamagedJobUnit(ctx, t, env)
+	insertDamagedJobRows(t, env, unit)
 
 	id := startBackupForCheck(ctx, t, env)
 
@@ -166,7 +171,7 @@ func runDamagedJobBackupOnStore(t *testing.T, cli e2e.Install, store e2e.Store) 
 	}
 
 	out := check.Stdout + check.Stderr
-	for _, want := range []string{"damaged job job-dmg", "of unit unit-dmg", "cancel the damaged job"} {
+	for _, want := range []string{"damaged job job-dmg", "of unit " + unit, "cancel the damaged job"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("backup check output lacks %q:\n%s", want, out)
 		}
@@ -185,10 +190,110 @@ func runDamagedJobBackupOnStore(t *testing.T, cli e2e.Install, store e2e.Store) 
 		}
 
 		restoreOut := res.Stdout + res.Stderr
-		for _, want := range []string{"damaged job job-dmg", "of unit unit-dmg", "cancel the damaged job"} {
+		for _, want := range []string{"damaged job job-dmg", "of unit " + unit, "cancel the damaged job"} {
 			if !strings.Contains(restoreOut, want) {
 				t.Fatalf("restore %v output lacks %q:\n%s", extra, want, restoreOut)
 			}
+		}
+	}
+
+	restoreAfterDamagedJobCancel(ctx, t, env, damagedBackup{id: id, unit: unit})
+}
+
+// damagedBackup is a backup that holds the damaged jobs of the unit unit.
+type damagedBackup struct {
+	id   string
+	unit string
+}
+
+// makeDamagedJobUnit creates a stack and returns its unit ID. The cancel of a
+// damaged job needs a unit that the server finds.
+func makeDamagedJobUnit(ctx context.Context, t *testing.T, env *e2e.Env) string {
+	t.Helper()
+
+	status, body, err := env.APIStatus(
+		ctx, http.MethodPost, "/api/stacks/"+e2e.Namespace+"/damaged-jobs", `{"stackName":"dmg"}`,
+	)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("create the stack answers %d with %v: %s", status, err, body)
+	}
+
+	status, body, err = env.ServerAPIStatus(ctx, http.MethodGet, "/api/dustpan/v1/namespaces/"+e2e.Namespace+"/units", "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("list the units answers %d with %v: %s", status, err, body)
+	}
+
+	var list unitListDoc
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatalf("decode the unit list: %v: %s", err, body)
+	}
+
+	for _, u := range list.Units {
+		if strings.HasSuffix(u.Name, "dmg") {
+			return u.UnitID
+		}
+	}
+
+	t.Fatalf("the unit list holds no stack dmg: %s", body)
+
+	return ""
+}
+
+// restoreAfterDamagedJobCancel follows the help of the refusals: it cancels
+// each damaged job through the API and makes a new backup. The backup, the
+// check and the restore then succeed and name each job, and the job list still
+// holds the line of each after the restore.
+func restoreAfterDamagedJobCancel(ctx context.Context, t *testing.T, env *e2e.Env, old damagedBackup) {
+	t.Helper()
+
+	jobs := "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/jobs"
+
+	for _, row := range damagedJobRows() {
+		status, body, err := env.ServerAPIStatus(ctx, http.MethodPost, jobs+"/"+row.id+"/cancel", `{"reason":"damaged"}`)
+		if err != nil || status/100 != 2 {
+			t.Fatalf("cancel %s answers %d with %v: %s", row.id, status, err, body)
+		}
+	}
+
+	made := env.RunBinary(ctx, t, "backup", "--server", env.URL, "--ca-file", env.CABundle())
+	checkNamesLeftOutJobs(t, old.unit, "backup", made)
+
+	fields := strings.Fields(made.Stdout)
+	if len(fields) < 2 || fields[0] != "backup" || fields[1] == old.id {
+		t.Fatalf("backup prints no new ID:\n%s", made.Stdout)
+	}
+
+	target := []string{"--server", env.URL, "--ca-file", env.CABundle(), "--backup", fields[1]}
+
+	for _, command := range [][]string{{"backup", "check"}, {"restore", "--check-only"}, {"restore"}} {
+		res := env.RunBinary(ctx, t, append(slices.Clone(command), target...)...)
+		checkNamesLeftOutJobs(t, old.unit, strings.Join(command, " "), res)
+	}
+
+	status, body, err := env.ServerAPIStatus(ctx, http.MethodGet, jobs, "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("list the jobs answers %d with %v: %s", status, err, body)
+	}
+
+	for _, want := range []string{"job-dmg1", "job-dmg2", "a backup left out the body"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("the job list after the restore lacks %q:\n%s", want, body)
+		}
+	}
+}
+
+// checkNamesLeftOutJobs checks that the command step succeeded and that its
+// output names each damaged job.
+func checkNamesLeftOutJobs(t *testing.T, unit, step string, res e2e.BinaryResult) {
+	t.Helper()
+
+	if res.ExitCode != 0 {
+		t.Fatalf("%s exits with status %d, want 0:\n%s%s", step, res.ExitCode, res.Stdout, res.Stderr)
+	}
+
+	for _, row := range damagedJobRows() {
+		if want := "job " + row.id + " of unit " + unit; !strings.Contains(res.Stdout, want) {
+			t.Fatalf("%s output lacks %q:\n%s", step, want, res.Stdout)
 		}
 	}
 }

@@ -747,6 +747,9 @@ var (
 	// errRowUnit reports a body that names another namespace or another unit
 	// than its row.
 	errRowUnit = errors.New("the body names another namespace or unit than its row")
+	// errBodyLeftOut reports the body of an ended job that a backup left out,
+	// because the server of the backup could not read it.
+	errBodyLeftOut = errors.New("a backup left out the body, because the server could not read it")
 )
 
 // DamageReason returns the kind of a decode error, for the reason of a
@@ -765,6 +768,8 @@ func DamageReason(err error) string {
 		return errBodyCleanup.Error()
 	case errors.Is(err, errRowUnit):
 		return errRowUnit.Error()
+	case errors.Is(err, errBodyLeftOut):
+		return errBodyLeftOut.Error()
 	default:
 		return "the body does not decode"
 	}

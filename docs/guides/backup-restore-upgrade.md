@@ -111,7 +111,23 @@ The check also reads each row of the `jobs` table of the backup, with the same r
 damaged job job-dmg1 of unit ws-1: the body is not JSON: backup data is corrupt
 ```
 
-A restore refuses the same backup with the same text, with or without `--check-only`, and changes nothing. The server that made the backup still holds the damaged row, so a second backup holds it too. To get a backup that restores, cancel each damaged job on that server with `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel`, run `opendustpan backup` again, and restore the new backup. The list of jobs of the namespace shows each damaged row, and its `damaged` count says how many there are. Or restore another backup.
+A restore refuses the same backup with the same text, with or without `--check-only`, and changes nothing. The server that made the backup still holds the damaged row. While the job is not ended, a second backup holds the damaged row too. To get a backup that restores:
+
+1. Find each damaged row in the list of jobs of the namespace. See [Damaged jobs](jobs.md#damaged-jobs).
+2. Cancel each damaged job on that server with `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel`. The job is then ended.
+3. Run `opendustpan backup` again, and restore the new backup. Or restore another backup.
+
+A backup leaves out the body of a job that ended and whose row the server cannot read. It never leaves out the body of a job that did not end, and it never leaves out state. The backup keeps the ID, the unit, the state and the times of the job, so the job history of the restored installation still has the line of the job. The job stays a damaged job there, with the reason `a backup left out the body, because the server could not read it`. The original row stays as it is on the server that made the backup. If you need its text, copy the row from that database before you delete the installation.
+
+The backup, the check and the restore each name every such job:
+
+```text
+warning: the backup left out the unreadable record of ended jobs: job job-dmg1 of unit ws-1 in namespace acme, canceled at 2026-12-01T10:00:00Z
+```
+
+- `opendustpan backup`, `opendustpan backup check` and `opendustpan restore` print these lines.
+- The field `leftOutJobs` of the manifest, of the check answer and of the restore answer holds the count and the jobs. It lists at most 1000 jobs. The restore answer also has the warning `jobs-left-out`.
+- The audit log of the installation has entries for the backup and for the restore that name the jobs. A restore with `--check-only` writes no such entry.
 
 A backup that is still running, or that ended with an error, is not corrupt. For such a backup, the command prints the text that says so, and exits with status 1.
 

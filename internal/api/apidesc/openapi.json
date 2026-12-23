@@ -832,6 +832,9 @@
           "installationKind": {
             "type": "string"
           },
+          "leftOutJobs": {
+            "$ref": "#/components/schemas/LeftOutJobs"
+          },
           "primaryInstallations": {
             "items": {
               "type": "string"
@@ -1593,6 +1596,9 @@
           },
           "id": {
             "type": "string"
+          },
+          "leftOutJobs": {
+            "$ref": "#/components/schemas/LeftOutJobs"
           }
         },
         "required": [
@@ -4326,6 +4332,9 @@
           "id": {
             "type": "string"
           },
+          "leftOutJobs": {
+            "$ref": "#/components/schemas/LeftOutJobs"
+          },
           "manifest": {
             "$ref": "#/components/schemas/BackupManifest"
           },
@@ -5762,6 +5771,58 @@
         "required": [
           "reason",
           "state"
+        ],
+        "type": "object"
+      },
+      "LeftOutJob": {
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "endedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "unitID": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "createdAt",
+          "endedAt",
+          "id",
+          "namespace",
+          "state",
+          "unitID"
+        ],
+        "type": "object"
+      },
+      "LeftOutJobs": {
+        "properties": {
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/LeftOutJob"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "count",
+          "jobs"
         ],
         "type": "object"
       },

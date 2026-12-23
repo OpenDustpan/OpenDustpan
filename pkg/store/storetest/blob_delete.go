@@ -362,7 +362,7 @@ func (r *blobDeleteRig) finish(t *testing.T, b *runningBackup, want []blob.Key) 
 		t.Fatalf("backup %s did not end", b.id)
 	}
 
-	if err := r.backups.Check(t.Context(), b.id); err != nil {
+	if _, err := r.backups.Check(t.Context(), b.id); err != nil {
 		t.Fatalf("check backup %s: %v", b.id, err)
 	}
 

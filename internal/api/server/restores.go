@@ -163,6 +163,9 @@ type getRestoreResponse struct {
 	// NotHeld is set when the restored backup holds no copy of some blobs
 	// that its data names. The restore leaves those live keys as they are.
 	NotHeld *blobFindingsJSON `json:"notHeld,omitempty"`
+	// LeftOutJobs is set when the restored backup left out the body of ended
+	// jobs, because the server of the backup could not read it.
+	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs,omitempty"`
 	// MissingBlobLimit is the effective bound on missing live blobs.
 	MissingBlobLimit missingBlobLimitJSON `json:"missingBlobLimit"`
 	// Cleanup is the count of cleanup tries that waited for a lock on the
@@ -453,6 +456,7 @@ func (h *Handler) getRestore(w http.ResponseWriter, r *http.Request, _ identity.
 
 		PreBackupFound:   preBackupFoundOf(record),
 		NotHeld:          notHeldOf(record),
+		LeftOutJobs:      leftOutJobsOf(record),
 		MissingBlobLimit: missingBlobLimit(),
 		Cleanup:          cleanup,
 	}
@@ -604,6 +608,16 @@ func notHeldOf(record backup.RestoreRecord) *blobFindingsJSON {
 	}
 
 	return findingsJSON(record.DevReport.NotHeld)
+}
+
+// leftOutJobsOf returns the ended jobs whose body the restored backup of record
+// left out, or nil when it left out none.
+func leftOutJobsOf(record backup.RestoreRecord) *backup.LeftOutJobs {
+	if record.DevReport == nil || record.DevReport.LeftOutJobs == nil {
+		return nil
+	}
+
+	return record.DevReport.LeftOutJobs.Pointer()
 }
 
 // findingsJSON renders found, or nil when found is nil or names no blob.

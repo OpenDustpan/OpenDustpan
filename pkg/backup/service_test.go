@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/jobcheck"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -503,7 +504,7 @@ func (f *fakeRegistry) FinishBackup(
 // RecordBackupAttempt records the step of fence and stores the attempt of the
 // row in one write, with the fence rules of the port.
 func (f *fakeRegistry) RecordBackupAttempt(
-	ctx context.Context, fence durable.StepFence, id backup.ID, attempt string,
+	ctx context.Context, fence durable.StepFence, id backup.ID, attempt string, entries []audit.Entry,
 ) error {
 	return f.domain.WriteStep(ctx, fence, f.fence, "", durabletest.Hooks{
 		Before: nil,

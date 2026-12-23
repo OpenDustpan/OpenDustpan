@@ -182,6 +182,8 @@ type RestoreStatusResponse struct {
 	Manifest    *RestoreManifest `json:"manifest"`
 	Warnings    []RestoreWarning `json:"warnings"`
 	DevData     *RestoreDevData  `json:"devData"`
+	// LeftOutJobs names the ended jobs whose body the restored backup left out.
+	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs"`
 }
 
 // devBackupKind is the value of installationKind in the manifest of a backup
@@ -747,6 +749,10 @@ func writeRestoreWarnings(stdout io.Writer, started []RestoreWarning, doc Restor
 		if _, err := fmt.Fprintf(stdout, "warning: %s\n", w.Text); err != nil {
 			return fmt.Errorf("write output: %w", err)
 		}
+	}
+
+	if err := writeLeftOutJobs(stdout, doc.LeftOutJobs); err != nil {
+		return err
 	}
 
 	if doc.DevData == nil {

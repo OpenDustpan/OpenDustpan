@@ -25,7 +25,9 @@ const ControlMinimum = "v0.5.0"
 // records the attempt of the write step and finishes the row.
 type ControlBackups interface {
 	StartBackup(ctx context.Context, r backup.Record, start durable.StartRequest) error
-	RecordBackupAttempt(ctx context.Context, f durable.StepFence, id backup.ID, attempt string) error
+	RecordBackupAttempt(
+		ctx context.Context, f durable.StepFence, id backup.ID, attempt string, entries []audit.Entry,
+	) error
 	FinishBackup(
 		ctx context.Context,
 		f durable.StepFence,
@@ -313,7 +315,7 @@ func backupPaths() []controlPath {
 				claim := claimControl(t, s, backup.OperationKind)
 				attempt := backup.AttemptOf(claim.Token)
 				recordErr := s.Backups.RecordBackupAttempt(
-					t.Context(), claim.Step(backup.StepWrite), rec.ID, attempt,
+					t.Context(), claim.Step(backup.StepWrite), rec.ID, attempt, nil,
 				)
 				if recordErr != nil {
 					t.Fatalf("record the attempt before the minimum goes up: %v", recordErr)

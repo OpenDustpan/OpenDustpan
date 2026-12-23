@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/blobrefs"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -290,11 +291,20 @@ func (s *Store) FinishBackup(
 }
 
 // RecordBackupAttempt implements backup.Registry: it checks the fence f,
-// records its step and stores attempt on the running backup id, in one
-// transaction. A fence that is not the live claim records nothing.
+// records its step, stores attempt on the running backup id and appends
+// entries, in one transaction. A fence that is not the live claim records nothing.
 func (s *Store) RecordBackupAttempt(
-	ctx context.Context, f durable.StepFence, id backup.ID, attempt string,
+	ctx context.Context, f durable.StepFence, id backup.ID, attempt string, entries []audit.Entry,
 ) error {
+	// Defense in depth: the service passes valid entries; this check stays so
+	// that no caller appends another entry with an attempt. It does not rely
+	// on the service.
+	for i := range entries {
+		if err := validServerEntry(entries[i]); err != nil {
+			return err
+		}
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -328,6 +338,12 @@ func (s *Store) RecordBackupAttempt(
 
 		if n == 0 {
 			return backup.ErrNotRunning
+		}
+
+		for i := range entries {
+			if _, err := appendAuditEntry(ctx, q, entries[i]); err != nil {
+				return err
+			}
 		}
 
 		return nil

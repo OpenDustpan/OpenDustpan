@@ -1,0 +1,207 @@
+package backup
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// leftOutAny accepts the left out body in every state, as a wrong checker does.
+type leftOutAny struct{}
+
+func (leftOutAny) CheckJobRow(JobRow) error { return nil }
+
+// stateEntry returns a job row in state.
+func stateEntry(id, state, body string) map[string]any {
+	return map[string]any{
+		"id": id, "unit_id": "ws-1", "state": state, "body": body, "created_at_ms": int64(1000),
+		"state_changed_at_ms": int64(2000),
+	}
+}
+
+// filterJobs sends jobs through a filter with checker and returns the bodies
+// that it emits and the jobs that it left out. A namespace that known does not
+// name is one that the export did not read.
+func filterJobs(t *testing.T, checker JobRowChecker, known string, jobs []map[string]any) ([]string, LeftOutJobs) {
+	t.Helper()
+
+	read := func(_ context.Context, table PortableTable, emit func(values []any) error) error {
+		rows := jobs
+		if table.Table == portTableNamespaces {
+			rows = []map[string]any{{"id": known, "name": "acme"}}
+		}
+
+		for _, row := range rows {
+			if err := emit(rowValues(table, row)); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}
+	filter := newJobBodyFilter(read, checker)
+
+	var bodies []string
+
+	for _, table := range PortableTables() {
+		if table.Table != portTableNamespaces && table.Table != portTableJobs {
+			continue
+		}
+
+		at := columnIndex(table)[portColBody]
+
+		err := filter.readTable(t.Context(), table, func(values []any) error {
+			if table.Table == portTableJobs {
+				bodies = append(bodies, textAt(values, at))
+			}
+
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("read %s: %v", table.Table, err)
+		}
+	}
+
+	return bodies, filter.left
+}
+
+// TestJobBodyFilterLeavesOutEndedJobsOnly is the table of the rows that a
+// backup meets. Only an ended job that the server cannot read loses its body.
+func TestJobBodyFilterLeavesOutEndedJobsOnly(t *testing.T) {
+	t.Parallel()
+
+	const bad = "not json"
+
+	for name, tc := range map[string]struct {
+		checker JobRowChecker
+		row     map[string]any
+		known   string
+		want    string
+	}{
+		"an ended job that does not read":    {fakeJobChecker{other: nil}, stateEntry("job-1", "failed", bad), "", LeftOutJobBody},
+		"an ended job that reads":            {fakeJobChecker{other: nil}, stateEntry("job-1", "failed", "ok"), "", "ok"},
+		"a running job that does not read":   {fakeJobChecker{other: nil}, stateEntry("job-1", "running", bad), "", bad},
+		"a job in no known state":            {fakeJobChecker{other: nil}, stateEntry("job-1", "ended", bad), "", bad},
+		"a job of a namespace not read":      {fakeJobChecker{other: nil}, stateEntry("job-1", "failed", bad), "ns-other", bad},
+		"a checker that fails on every row":  {fakeJobChecker{other: errFixtureChecker}, stateEntry("job-1", "failed", bad), "", bad},
+		"a row that an earlier backup wrote": {fakeJobChecker{other: nil}, stateEntry("job-1", "failed", LeftOutJobBody), "", LeftOutJobBody},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			bodies, left := filterJobs(t, tc.checker, tc.known, []map[string]any{tc.row})
+			if !slices.Equal(bodies, []string{tc.want}) {
+				t.Fatalf("bodies = %q, want %q", bodies, tc.want)
+			}
+
+			if want := tc.want == LeftOutJobBody; left.Empty() == want {
+				t.Fatalf("left out = %+v, want a job: %v", left, want)
+			}
+
+			if !left.Empty() {
+				want := LeftOutJob{
+					ID: "job-1", Namespace: "acme", UnitID: "ws-1", State: "failed",
+					CreatedAt: time.UnixMilli(1000).UTC(), EndedAt: time.UnixMilli(2000).UTC(),
+				}
+				if left.Count != 1 || !slices.Equal(left.Jobs, []LeftOutJob{want}) {
+					t.Fatalf("left out = %+v, want %+v", left, want)
+				}
+			}
+		})
+	}
+}
+
+// TestCheckBackupJobsRefusesALeftOutRunningJob proves the state check of this
+// package alone: the checker accepts every row.
+func TestCheckBackupJobsRefusesALeftOutRunningJob(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range []string{"queued", "awaiting-approval", "dispatched", "running", "canceling", "awaiting-state", "", "x"} {
+		f := newJobsFixture(t, []map[string]any{stateEntry("job-1", state, LeftOutJobBody)})
+
+		_, err := checkBackupJobs(t.Context(), leftOutAny{}, f.open, f.manifest)
+		if damaged, ok := errors.AsType[*DamagedJobError](err); !ok || damaged.Reason() != ReasonLeftOutNotEnded {
+			t.Errorf("state %q: check = %v, want the refusal of a job that did not end", state, err)
+		}
+	}
+}
+
+// TestCheckBackupJobsComparesTheManifest proves that a manifest that hides,
+// adds or changes a left out job makes the backup corrupt.
+func TestCheckBackupJobsComparesTheManifest(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]struct {
+		mutate func(left *LeftOutJobs) *LeftOutJobs
+		want   error
+	}{
+		"the same jobs": {func(left *LeftOutJobs) *LeftOutJobs { return left }, nil},
+		"no jobs":       {func(*LeftOutJobs) *LeftOutJobs { return nil }, ErrCorrupt},
+		"another count": {func(left *LeftOutJobs) *LeftOutJobs { left.Count++; return left }, ErrCorrupt},
+		"another ID":    {func(left *LeftOutJobs) *LeftOutJobs { left.Jobs[0].ID = "job-2"; return left }, ErrCorrupt},
+		"another end": {func(left *LeftOutJobs) *LeftOutJobs {
+			left.Jobs[0].EndedAt = left.Jobs[0].EndedAt.Add(time.Second)
+
+			return left
+		}, ErrCorrupt},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			rows := []map[string]any{stateEntry("job-1", "failed", LeftOutJobBody)}
+			f := newJobsFixture(t, rows)
+			_, left := filterJobs(t, fakeJobChecker{other: nil}, f.nsID, rows)
+			f.manifest.LeftOutJobs = change.mutate(&left)
+
+			got, err := checkBackupJobs(t.Context(), fakeJobChecker{other: nil}, f.open, f.manifest)
+			if !errors.Is(err, change.want) {
+				t.Fatalf("check = %v, want %v", err, change.want)
+			}
+
+			if change.want == nil && got.Count != 1 {
+				t.Fatalf("check named %+v, want one job", got)
+			}
+		})
+	}
+}
+
+// TestLeftOutTextsNameEachJobInBoundedLines proves that the texts name every
+// job, that each one fits a restore event, and that a hostile field cannot add
+// a line or a control character.
+func TestLeftOutTextsNameEachJobInBoundedLines(t *testing.T) {
+	t.Parallel()
+
+	left := noLeftOutJobs()
+
+	for i := range MaxLeftOutJobs + 5 {
+		var row JobRow
+
+		row.ID, row.UnitID, row.State = "job-"+strconv.Itoa(i)+"\r\n\x1b", strings.Repeat("u", 5000), "failed"
+		left.add(&row)
+	}
+
+	// A stored value of another writer, which add did not clean.
+	left.Jobs[0].Namespace = "a\r\nb"
+
+	texts := left.Texts("head: ")
+	for _, text := range texts {
+		if err := ValidateRestoreEvent(text); err != nil || !strings.HasPrefix(text, "head: ") {
+			t.Fatalf("text %q = %v, want a valid event", text, err)
+		}
+	}
+
+	all := strings.Join(texts, "\n")
+	for i := range MaxLeftOutJobs {
+		if !strings.Contains(all, "job job-"+strconv.Itoa(i)+"???") {
+			t.Fatalf("no text names job %d", i)
+		}
+	}
+
+	if !strings.HasSuffix(all, "head: 5 more jobs, which the job list of each namespace names") {
+		t.Fatalf("the last text = %q, want the count of the other jobs", texts[len(texts)-1])
+	}
+}

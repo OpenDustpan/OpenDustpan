@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/store/jobcheck"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -199,12 +200,13 @@ func TestWritePortableWritesEveryTableInOrder(t *testing.T) {
 		return nil
 	}
 
-	files, counts, err := backup.WritePortable(t.Context(), sink, read)
+	files, left, err := backup.WritePortable(t.Context(), sink, read, jobcheck.Checker{})
 	if err != nil {
 		t.Fatalf("write portable: %v", err)
 	}
 
-	if len(files) != len(backup.Tables) || len(counts) != len(backup.Tables) {
+	counts := backup.PortableRowCounts(files)
+	if !left.Empty() || len(files) != len(backup.Tables) || len(counts) != len(backup.Tables) {
 		t.Fatalf("files = %d and counts = %d, want %d", len(files), len(counts), len(backup.Tables))
 	}
 

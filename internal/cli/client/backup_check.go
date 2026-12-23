@@ -72,6 +72,8 @@ type CheckBackupAnswer struct {
 	ID          string `json:"id"`
 	Complete    bool   `json:"complete"`
 	Error       string `json:"error"`
+	// LeftOutJobs names the ended jobs whose body the backup left out.
+	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs"`
 }
 
 // BackupCheck runs `opendustpan backup check --server <url> --backup <id>`:
@@ -151,7 +153,7 @@ func writeCheckVerdict(stdout io.Writer, id string, answer CheckBackupAnswer) er
 		return fmt.Errorf("write output: %w", err)
 	}
 
-	return nil
+	return writeLeftOutJobs(stdout, answer.LeftOutJobs)
 }
 
 // readBackupCheck asks the server to check the backup in its configured

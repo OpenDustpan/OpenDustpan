@@ -233,7 +233,7 @@ func TestServiceCheckRefusesPointerRowMismatch(t *testing.T) {
 		t.Fatalf("create the row of attempt 6: %v", err)
 	}
 
-	if err := fix.service.Check(t.Context(), scopeID); !errors.Is(err, backup.ErrCorrupt) {
+	if _, err := fix.service.Check(t.Context(), scopeID); !errors.Is(err, backup.ErrCorrupt) {
 		t.Fatalf("Service.Check with a pointer of 5 and a row of 6 = %v, want ErrCorrupt", err)
 	}
 }

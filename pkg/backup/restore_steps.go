@@ -522,6 +522,10 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 		return nil, dropErr
 	}
 
+	if recErr := s.recordLeftOut(ctx, sc, in, dev.leftOut); recErr != nil {
+		return nil, recErr
+	}
+
 	if stage.Strip {
 		dev.report = report
 	}
@@ -537,6 +541,7 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 	dev.checkOnly = in.CheckOnly
 	dev.report.Warnings = dev.warnings()
 	dev.report.NotHeld = dev.notHeld
+	dev.report.LeftOutJobs = dev.leftOut.Pointer()
 
 	return encodeStageResult(in, area, pinned, dev)
 }
@@ -610,6 +615,13 @@ func (s *RestoreService) stageInput(
 		return StagingArea{Restore: "", Token: 0}, none, err
 	}
 
+	// The stage applies the same rules to the staged rows. This read comes
+	// first, because its answer names the jobs whose body the backup left out.
+	dev.leftOut, err = s.backups.leftOutJobs(ctx, attemptPrefix{id: in.BackupID, attempt: manifest.Attempt}, manifest)
+	if err != nil {
+		return StagingArea{Restore: "", Token: 0}, none, fmt.Errorf("check the jobs of backup %s: %w", in.BackupID, err)
+	}
+
 	// A backup before an earlier restore holds no copy of the blobs that it
 	// found missing or damaged. The restore leaves those keys as they are,
 	// and its answer names them.
@@ -639,6 +651,27 @@ func (s *RestoreService) stageInput(
 	}
 
 	return area, stage, nil
+}
+
+// recordLeftOut records, as audit events of the restore, each ended job whose
+// body the backup left out. A check only run records nothing.
+func (s *RestoreService) recordLeftOut(
+	ctx context.Context, sc durable.StepContext, in restoreInput, left LeftOutJobs,
+) error {
+	if in.CheckOnly {
+		return nil
+	}
+
+	head := "restore " + in.ID.String() + " of backup " + in.BackupID.String() +
+		" brought back ended jobs without their unreadable record: "
+
+	for _, object := range left.Texts(head) {
+		if err := s.live.RecordRestoreEvent(ctx, sc.Fence, in.ID, object); err != nil {
+			return fmt.Errorf("record the left out jobs for restore %s: %w", in.ID, err)
+		}
+	}
+
+	return nil
 }
 
 // recordKeysDropped records, as an audit event of the restore and in the log,

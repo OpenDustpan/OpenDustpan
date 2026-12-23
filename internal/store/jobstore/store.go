@@ -1122,6 +1122,12 @@ func jobOf(r *Row) (job.Job, error) {
 		StartedByID:    "",
 	}
 
+	// A backup left out the body of this job. The reason says so, and the row
+	// is a damaged row in every other way.
+	if r.Body == backup.LeftOutJobBody {
+		return job.Job{}, fmt.Errorf("%w: %w: job %s", ErrDamaged, errBodyLeftOut, r.ID)
+	}
+
 	if err := decodeBody(r.Body, &j); err != nil {
 		return job.Job{}, fmt.Errorf("%w: %w", ErrDamaged, err)
 	}
@@ -1252,9 +1258,15 @@ func Decode(r *Row) (job.Job, error) {
 // CheckBackupRow is the one check of a job row of a backup. The restore calls
 // it on each staged row, and backup check calls it on each row of the backup
 // tables, so the two never disagree. It returns nil for a row that jobOf
-// reads, and a *backup.DamagedJobError with the job ID, the unit ID and the
+// reads, and for the row of an ended job whose body the backup left out: such
+// a job holds no unit and runs nothing. A job that did not end is refused
+// without its body. It returns a *backup.DamagedJobError with the job ID, the unit ID and the
 // reason for a row that it does not read.
 func CheckBackupRow(r *Row) error {
+	if r.Body == backup.LeftOutJobBody && r.State.Terminal() {
+		return nil
+	}
+
 	if _, err := jobOf(r); err != nil {
 		return backup.NewDamagedJobError(string(r.ID), r.UnitID, DamageReason(err))
 	}

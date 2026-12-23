@@ -5,10 +5,12 @@ package backuptest
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/job"
 )
 
 // hostileBodyBytes is the size of the long hostile body: 1 MiB.
@@ -56,6 +58,35 @@ func JobRowCheckerFindings(c backup.JobRowChecker, accept []backup.JobRow) []str
 		row.ID, row.UnitID, row.Body = "job-dmg1", "ws-1", body
 
 		findings = append(findings, refuseFindings(c, name, row)...)
+	}
+
+	return append(findings, leftOutFindings(c, base)...)
+}
+
+// leftOutFindings checks the body that a backup writes for an ended job that
+// the server cannot read: c accepts it for each end state, and refuses it for
+// each other state, also for a state that no job has.
+func leftOutFindings(c backup.JobRowChecker, base backup.JobRow) []string {
+	var findings []string
+
+	row := base
+	row.ID, row.UnitID, row.Body = "job-dmg1", "ws-1", backup.LeftOutJobBody
+
+	for _, state := range []job.State{
+		job.StateSucceeded, job.StateFailed, job.StateCanceled, job.StateRejected, job.StateExpired, job.StateBlocked,
+	} {
+		row.State = string(state)
+		if err := c.CheckJobRow(row); err != nil {
+			findings = append(findings, fmt.Sprintf("accept a left out body of a %s job: got %v, want nil", state, err))
+		}
+	}
+
+	for _, state := range []job.State{
+		job.StateQueued, job.StateDispatched, job.StateRunning, job.StateAwaitingApproval, job.StateAwaitingState,
+		job.StateCanceling, "", "ended",
+	} {
+		row.State = string(state)
+		findings = append(findings, refuseFindings(c, "a left out body of a job in state "+strconv.Quote(string(state)), row)...)
 	}
 
 	return findings

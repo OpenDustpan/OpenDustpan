@@ -237,6 +237,9 @@ type checkBackupResponse struct {
 	ID          string `json:"id"`
 	Complete    bool   `json:"complete"`
 	Error       string `json:"error,omitempty"`
+	// LeftOutJobs names the ended jobs whose body the backup left out, because
+	// the server could not read it. The backup restores without the body.
+	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs,omitempty"`
 }
 
 // checkBackup checks the backup in the configured target and answers the
@@ -280,6 +283,7 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 				ID:          id.String(),
 				Complete:    false,
 				Error:       err.Error(),
+				LeftOutJobs: nil,
 			})
 
 			return
@@ -290,13 +294,15 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 		return
 	}
 
-	if err := h.backups.Check(ctx, id); err != nil {
+	left, err := h.backups.Check(ctx, id)
+	if err != nil {
 		if errors.Is(err, backup.ErrCorrupt) {
 			h.writeJSON(ctx, w, http.StatusOK, checkBackupResponse{
 				ExpiryCount: expiryCount,
 				ID:          id.String(),
 				Complete:    false,
 				Error:       err.Error(),
+				LeftOutJobs: nil,
 			})
 
 			return
@@ -311,7 +317,9 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 		ctx,
 		w,
 		http.StatusOK,
-		checkBackupResponse{ExpiryCount: expiryCount, ID: id.String(), Complete: true, Error: ""},
+		checkBackupResponse{
+			ExpiryCount: expiryCount, ID: id.String(), Complete: true, Error: "", LeftOutJobs: left.Pointer(),
+		},
 	)
 }
 
