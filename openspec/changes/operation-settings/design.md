@@ -176,7 +176,9 @@ the move command.
 **The revision of a profile.** The unit names the profile, not a revision. Each start
 reads the newest revision and stores its number in the job. This is the consequence of
 ADR 438: a person with `profile:write` changes the commands of each unit that selects the
-profile. The job never reads another revision. A deleted profile, and a profile whose
+profile. The job never reads another revision. The settings of
+the unit show the revision that a start would use now, and its origin "newest revision of
+the profile". There is no option for a fixed revision. A deleted profile, and a profile whose
 newest revision is retracted, give `ErrSourceMissing`.
 
 **The actions.** The table is for PUT, DELETE, the bulk write and a write with an
@@ -268,6 +270,9 @@ link or a submodule, then it reads the file at that commit with the limit.
 - Plan and apply are phases of one job. The job holds the steps of both, so the apply
   phase never reads the source again. An apply in a job of its own copies `Execution` and
   the steps from the job of its plan. If that job has no evidence, the apply is refused.
+- The apply phase checks again that the revision of its plan can be used, before it gets
+  the lease. A retracted revision or a deleted profile gives `ErrPlanRevision`. The text
+  asks for a new plan. The server never takes a newer revision in its place.
 - A start with an idempotency key that has a job answers with this job before the server
   resolves the source. The comparison of a retry leaves `Execution` and the resolved steps
   out, because a push to the branch can change them between the two calls.
@@ -290,6 +295,7 @@ link or a submodule, then it reads the file at that commit with the limit.
 | `ErrLimit` | 409 at a start, 422 at a write | `execution.limit` | `limit` |
 | `ErrImageUnsupported` | 409 | `execution.image-unsupported` | `image-unsupported` |
 | `ErrPlanEvidence` | 409 | `execution.plan-evidence` | `plan-evidence` |
+| `ErrPlanRevision` | 409 | `execution.plan-revision` | `plan-revision` |
 | A write without an action | 403 | `access.denied` | `denied`, with the action |
 
 A Git host that does not answer gives 503 and an entry with the outcome `failure`. The
@@ -328,6 +334,7 @@ warning when the ID of the profile is not the one that the unit selects. It need
   and a profile has no block for rules. A selector with nothing behind it would let the
   server use the stored gates in silence. A change of its own adds the format, the
   resolver and the selector together, with `namespace:manage-gates` for the selector.
+  The API of this change has no field for it, also not a field that is refused.
 - **The candidate of a preview.** `operation-preview` reads a proposed file with `Parse`,
   so the same decode refuses each other field. It writes the entry of that refusal.
 - **The image limits of a pool and the standard image.** See "The job".

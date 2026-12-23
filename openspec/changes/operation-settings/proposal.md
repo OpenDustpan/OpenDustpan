@@ -114,5 +114,7 @@ on 21 December 2026. ADR 438 records the answers. The lead answered question 8.
 | 4. Authority | `unit:manage` and `unit:define-steps` for the execution source and the pinned branch, `unit:manage` for the preview mode, and `namespace:manage-gates` for the source of the rules (ADR 438 decision 6). |
 | 6. Size | 64 KiB for the execution block only, also checked at the write of the profile (ADR 438 decision 2). |
 | 7. Branch movement | An apply uses the commit SHA of its plan (ADR 438 decision 5). |
+| Revision of a profile | The unit names the profile. Each start pins the newest revision in its job, and an apply uses the revision of its plan (lead, 23 December 2026, from ADR 417 decision 3 and ADR 438). |
+| Source of the rules | A change of its own (lead, 23 December 2026). |
 | 8. Related changes | The grace of a cancel is a setting of the runner pool (ADR 439 decision 9). |
 

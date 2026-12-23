@@ -92,6 +92,11 @@ The system SHALL use the execution settings of the plan for its apply.
 - **WHEN** the pinned branch moves between the plan and the apply
 - **THEN** the system must use the execution settings at the commit SHA of the plan
 
+#### Scenario: Revision of the plan cannot be used
+
+- **WHEN** the profile revision of the plan is retracted or its profile is deleted before the apply
+- **THEN** the system must refuse the apply, ask for a new plan, never use a newer revision and write an audit entry with the outcome denied
+
 #### Scenario: Plan without evidence
 
 - **WHEN** the job of the plan does not hold the evidence of its execution settings
