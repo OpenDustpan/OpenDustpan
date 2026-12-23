@@ -7579,7 +7579,7 @@ func (q *Queries) GetAccessToken(ctx context.Context, id string) (GetAccessToken
 const getAccessTokenByDigest = `-- name: GetAccessTokenByDigest :one
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
   t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, t.ip_allowlist, p.subject, p.display_name, p.kind AS principal_kind,
-  p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
+  p.disabled_at_ms AS principal_disabled_at_ms, p.deleted_at_ms AS principal_deleted_at_ms, p.break_glass AS principal_break_glass,
   GREATEST(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(GREATEST(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
   ), 0), COALESCE((
@@ -7592,7 +7592,7 @@ SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expire
 FROM access_tokens t
 JOIN principals p ON p.id = t.principal_id
 CROSS JOIN access_token_policy ap
-WHERE t.digest = $1 AND num_nulls(p.deleted_at_ms) = 1 AND ap.id = 1
+WHERE t.digest = $1 AND ap.id = 1
 `
 
 type GetAccessTokenByDigestRow struct {
@@ -7614,6 +7614,7 @@ type GetAccessTokenByDigestRow struct {
 	DisplayName              string
 	PrincipalKind            string
 	PrincipalDisabledAtMs    pgtype.Int8
+	PrincipalDeletedAtMs     pgtype.Int8
 	PrincipalBreakGlass      bool
 	PrincipalActiveAtMs      int64
 	PolicyMaxLifetimeMs      int64
@@ -7626,10 +7627,8 @@ type GetAccessTokenByDigestRow struct {
 }
 
 // The token, its owner and the token policy of the installation in one read,
-// so a policy change applies to the next lookup on every instance.
-// The live check is num_nulls(p.deleted_at_ms) = 1, not IS NULL, so no
-// partial index of the live rows can serve this lookup by ID.
-// Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
+// so a policy change applies to the next lookup on every instance. The row of a
+// deleted owner comes back too: the adapter refuses it and names the token.
 func (q *Queries) GetAccessTokenByDigest(ctx context.Context, digest string) (GetAccessTokenByDigestRow, error) {
 	row := q.db.QueryRow(ctx, getAccessTokenByDigest, digest)
 	var i GetAccessTokenByDigestRow
@@ -7652,6 +7651,7 @@ func (q *Queries) GetAccessTokenByDigest(ctx context.Context, digest string) (Ge
 		&i.DisplayName,
 		&i.PrincipalKind,
 		&i.PrincipalDisabledAtMs,
+		&i.PrincipalDeletedAtMs,
 		&i.PrincipalBreakGlass,
 		&i.PrincipalActiveAtMs,
 		&i.PolicyMaxLifetimeMs,
