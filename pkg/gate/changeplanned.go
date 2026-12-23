@@ -200,7 +200,7 @@ func (s *Service) plannedUnits(ctx context.Context, c Change) ([]unitEval, []Sco
 
 		id, err := s.stableIDOf(ctx, u)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, &factsError{unit: i, cause: unitCause(err), err: err}
 		}
 
 		scopes = addScopes(scopes, chain)
