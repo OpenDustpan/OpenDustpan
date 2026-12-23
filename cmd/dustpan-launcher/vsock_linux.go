@@ -40,7 +40,7 @@ func dialSocket(ctx context.Context, domain int, addr unix.Sockaddr) (net.Conn, 
 	// takes deadlines.
 	c := &socketConn{File: os.NewFile(uintptr(fd), "socket")}
 
-	if err = c.finishConnect(ctx); err != nil {
+	if err := c.finishConnect(ctx); err != nil {
 		return nil, err
 	}
 
@@ -49,6 +49,44 @@ func dialSocket(ctx context.Context, domain int, addr unix.Sockaddr) (net.Conn, 
 
 // socketConn is a connected stream socket that the net package does not know.
 type socketConn struct{ *os.File }
+
+// Close implements net.Conn. A second close is net.ErrClosed, as for each connection
+// of the net package.
+func (c *socketConn) Close() error {
+	err := c.File.Close()
+	if errors.Is(err, os.ErrClosed) {
+		return net.ErrClosed
+	}
+
+	if err != nil {
+		return fmt.Errorf("close the socket: %w", err)
+	}
+
+	return nil
+}
+
+// CloseWrite ends the write side of c.
+func (c *socketConn) CloseWrite() error {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return fmt.Errorf("read the socket: %w", err)
+	}
+
+	var shutErr error
+
+	err = raw.Control(func(fd uintptr) { shutErr = unix.Shutdown(int(fd), unix.SHUT_WR) })
+	if err = errors.Join(err, shutErr); err != nil {
+		return fmt.Errorf("end the write side: %w", err)
+	}
+
+	return nil
+}
+
+// LocalAddr implements net.Conn.
+func (*socketConn) LocalAddr() net.Addr { return socketAddr{} }
+
+// RemoteAddr implements net.Conn.
+func (*socketConn) RemoteAddr() net.Addr { return socketAddr{} }
 
 // finishConnect waits until the connect of c ends, and closes c when it fails.
 func (c *socketConn) finishConnect(ctx context.Context) error {
@@ -104,7 +142,7 @@ func connected(fd int) (bool, error) {
 	}
 
 	if code != 0 {
-		return true, syscall.Errno(code)
+		return true, fmt.Errorf("the socket reports: %w", syscall.Errno(code))
 	}
 
 	// The poller can wake before the connect ends. Only a connected socket has a peer.
@@ -112,44 +150,6 @@ func connected(fd int) (bool, error) {
 
 	return err == nil, nil
 }
-
-// Close implements net.Conn. A second close is net.ErrClosed, as for each connection
-// of the net package.
-func (c *socketConn) Close() error {
-	err := c.File.Close()
-	if errors.Is(err, os.ErrClosed) {
-		return net.ErrClosed
-	}
-
-	if err != nil {
-		return fmt.Errorf("close the socket: %w", err)
-	}
-
-	return nil
-}
-
-// CloseWrite ends the write side of c.
-func (c *socketConn) CloseWrite() error {
-	raw, err := c.SyscallConn()
-	if err != nil {
-		return fmt.Errorf("read the socket: %w", err)
-	}
-
-	var shutErr error
-
-	err = raw.Control(func(fd uintptr) { shutErr = unix.Shutdown(int(fd), unix.SHUT_WR) })
-	if err = errors.Join(err, shutErr); err != nil {
-		return fmt.Errorf("end the write side: %w", err)
-	}
-
-	return nil
-}
-
-// LocalAddr implements net.Conn.
-func (*socketConn) LocalAddr() net.Addr { return socketAddr{} }
-
-// RemoteAddr implements net.Conn.
-func (*socketConn) RemoteAddr() net.Addr { return socketAddr{} }
 
 // socketAddr is the address of a socketConn. Nothing reads it.
 type socketAddr struct{}

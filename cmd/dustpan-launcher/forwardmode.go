@@ -102,12 +102,18 @@ func newVsockForwarder(listen, port string, log *slog.Logger) (*forwarder, error
 	n, err := strconv.ParseUint(port, 10, 32)
 	if err != nil || strconv.FormatUint(n, 10) != port || n < vsockMinPort || n > vsockMaxPort {
 		return nil, fmt.Errorf(
-			"%w: the vsock port %q is not a number from %d to %d", errForwarder, port, vsockMinPort, uint32(vsockMaxPort),
+			"%w: the vsock port %q is not a number from %d to %d",
+			errForwarder,
+			port,
+			vsockMinPort,
+			uint32(vsockMaxPort),
 		)
 	}
 
-	return forwarderTo(ap, slog.Uint64("vsock-port", n), func(ctx context.Context) (net.Conn, error) {
-		return dialVsock(ctx, uint32(n))
+	vsockPort := uint32(n)
+
+	return forwarderTo(ap, slog.Uint64("vsock_port", n), func(ctx context.Context) (net.Conn, error) {
+		return dialVsock(ctx, vsockPort)
 	}, log), nil
 }
 

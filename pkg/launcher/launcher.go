@@ -383,7 +383,11 @@ func ParseForwardFlags(rest []string) (ForwardFlags, error) {
 
 	if flags[listenFlag] == "" || (flags[socketFlag] == "") == (flags[vsockPortFlag] == "") {
 		return ForwardFlags{}, fmt.Errorf(
-			"%w: the forward mode needs %s and exactly one of %s and %s", ErrUsage, listenFlag, socketFlag, vsockPortFlag,
+			"%w: the forward mode needs %s and exactly one of %s and %s",
+			ErrUsage,
+			listenFlag,
+			socketFlag,
+			vsockPortFlag,
 		)
 	}
 

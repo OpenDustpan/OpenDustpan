@@ -239,7 +239,8 @@ func TestForwardModeNamesTheVsockPort(t *testing.T) {
 		t.Errorf("run = %d, want %d", code, launcher.ExitSandbox)
 	}
 
-	if got := out.String(); !strings.Contains(got, "vsock-port=3128") || strings.Contains(got, "the forwarder listens") {
+	if got := out.String(); !strings.Contains(got, "vsock_port=3128") ||
+		strings.Contains(got, "the forwarder listens") {
 		t.Errorf("log %q, want the failure with the port", got)
 	}
 }

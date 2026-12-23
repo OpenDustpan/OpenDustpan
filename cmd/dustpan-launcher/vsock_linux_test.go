@@ -16,7 +16,7 @@ import (
 
 // unixListener listens on a new Unix socket. The tests of dialSocket use it, because a
 // machine with no loopback device for vsock cannot connect to itself.
-func unixListener(t *testing.T) (net.Listener, unix.Sockaddr) {
+func unixListener(t *testing.T) (net.Listener, *unix.SockaddrUnix) {
 	t.Helper()
 
 	path := filepath.Join(shortDir(t), "p.sock")
@@ -37,70 +37,24 @@ func unixListener(t *testing.T) (net.Listener, unix.Sockaddr) {
 	return ln, &unix.SockaddrUnix{Name: path}
 }
 
-// TestDialSocketCarries checks that a connection of dialSocket carries bytes both ways,
-// ends its write side alone, and takes a deadline.
-func TestDialSocketCarries(t *testing.T) {
+// TestDialSocketTakesADeadline checks that a connection of dialSocket takes a deadline,
+// and that a second close is net.ErrClosed. TestForwardModeCarriesOverASocketConn checks
+// the bytes and the end of each write side.
+func TestDialSocketTakesADeadline(t *testing.T) {
 	t.Parallel()
 
-	ln, addr := unixListener(t)
-	got := make(chan string, 1)
-
-	go func() {
-		c, err := ln.Accept()
-		if err != nil {
-			got <- err.Error()
-
-			return
-		}
-
-		all, rerr := io.ReadAll(c)
-		_, werr := io.WriteString(c, "answer")
-		got <- string(all)
-
-		if err = errors.Join(rerr, werr); err != nil {
-			t.Errorf("the other side: %v", err)
-		}
-
-		// The client reads the answer, and then waits for its deadline.
-		<-t.Context().Done()
-
-		if err = c.Close(); err != nil {
-			t.Errorf("close: %v", err)
-		}
-	}()
+	_, addr := unixListener(t)
 
 	c, err := dialSocket(t.Context(), unix.AF_UNIX, addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err = io.WriteString(c, "request"); err != nil {
+	if err = c.SetDeadline(time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}
 
-	hc, ok := c.(halfCloser)
-	if !ok {
-		t.Fatalf("a %T does not end its write side alone", c)
-	}
-
-	if err = hc.CloseWrite(); err != nil {
-		t.Fatal(err)
-	}
-
-	if text := <-got; text != "request" {
-		t.Errorf("the other side got %q, want request", text)
-	}
-
-	buf := make([]byte, 6)
-	if _, err = io.ReadFull(c, buf); err != nil || string(buf) != "answer" {
-		t.Errorf("read = %q, %v, want answer", buf, err)
-	}
-
-	if err = c.SetDeadline(time.Now().Add(10 * time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err = c.Read(buf); !errors.Is(err, os.ErrDeadlineExceeded) {
+	if _, err = c.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Errorf("read after the deadline = %v, want %v", err, os.ErrDeadlineExceeded)
 	}
 
