@@ -256,7 +256,7 @@ curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/audit/entries?organization={
 
 - The server shreds the key of the old log version at once. The sealed blobs of
   that version cannot be read from then on.
-- A separate shred operation removes the sealed blobs later. Until it runs,
+- A separate shred operation deletes the sealed blobs later. Until it runs,
   each shred target stays `pending`.
 - The text can stay in a place that the server does not control, for example
   in a copy that a runner or a person made. Rotate a secret that was in the log.
