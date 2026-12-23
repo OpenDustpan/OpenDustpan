@@ -321,9 +321,9 @@ func TestAccessLimitsHoldOnEveryRoute(t *testing.T) {
 
 	for _, source := range l.srv.RouteSources() {
 		// A request of the runner protocol needs the credential of a runner before
-		// any grant check, and the test has none. The protocol asks for the grants
-		// of the starter through the authorizer of the server, and
-		// TestNewServerAuthenticatorChain proves that it holds the limits.
+		// any grant check, and the test has none. So this test does not cover the
+		// runner protocol. The protocol asks for the grants of the starter through
+		// the authorizer of the settings, which newRunnerHandler gives it.
 		if source.Name == "runners" {
 			continue
 		}
