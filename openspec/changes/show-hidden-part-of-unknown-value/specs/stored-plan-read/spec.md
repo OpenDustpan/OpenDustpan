@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: The summary shows what the plan leaves open
-The server SHALL show each value that the plan leaves unknown as `unknown`, before the other values of its change, and SHALL count them for the change and for the plan before it applies a limit. When the server also masks such a value, the answer SHALL give the reason of the mask, and SHALL say whether the plan holds a part of the value that the answer does not show.
+The server SHALL show each value that the plan leaves unknown as `unknown`, before the other values of its change, and SHALL count them for the change and for the plan before it applies a limit. When the server also masks such a value, the answer SHALL give the reason of the mask, and SHALL say whether the plan holds a part of the value, other than null, that the answer does not show.
 
 #### Scenario: A secret that the plan does not hold
 - **GIVEN** a Pulumi preview with `[secret]` for one input

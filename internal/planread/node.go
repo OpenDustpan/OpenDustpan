@@ -48,8 +48,9 @@ type Node struct {
 	unreadable bool
 	// open counts the unknown values in the node.
 	open int
-	// hiddenPart is true for an unknown node of which the plan holds a part.
-	hiddenPart bool
+	// known is true when the plan holds a value, or a part of one, that is not
+	// null. An object of which each field is unknown or null holds none.
+	known bool
 	// digest is the hash of the value, also of a masked one. Two nodes with
 	// one digest hold the same value.
 	digest Digest
@@ -87,13 +88,13 @@ func SensitiveUnknown(count int) *Node {
 	return n
 }
 
-// PartlyUnknown returns the node of a value that the reader masks for reason
-// and that the plan leaves open at count places. The plan holds another part of
-// the value, so the summary says that something is hidden.
-func PartlyUnknown(reason plansummary.MaskReason, count int) *Node {
+// MaskedUnknown returns the node of a value that the reader masks for reason
+// and that the plan leaves open at count places. known says that the plan holds
+// another part of the value, so that the summary can say that it hides one.
+func MaskedUnknown(reason plansummary.MaskReason, count int, known bool) *Node {
 	n := Unknown(count)
 	n.reason = reason
-	n.hiddenPart = true
+	n.known = known
 
 	return n
 }
@@ -105,6 +106,7 @@ func Masked(reason plansummary.MaskReason, value any) *Node {
 	n.reason = reason
 	n.digest = DigestOf(value)
 	n.opaque = reason == plansummary.MaskNotStored
+	n.known = value != nil && !n.opaque
 
 	return n
 }
@@ -126,6 +128,7 @@ func Scalar(value any) *Node {
 	}
 
 	n := newNode(nodeScalar)
+	n.known = true
 	n.digest = DigestOf(value)
 
 	// The JSON text of a long text can take many times its size, and nobody
@@ -197,29 +200,27 @@ func (n *Node) Digest() Digest {
 // value with an unknown part stays unknown, so that a mask never hides that the
 // plan leaves something open.
 func (n *Node) Hidden() *Node {
-	switch {
-	case n.open > 0 && n.holdsPart():
-		return PartlyUnknown(plansummary.MaskSensitive, n.open)
-	case n.open > 0:
-		return SensitiveUnknown(n.open)
+	if n.open > 0 {
+		return MaskedUnknown(plansummary.MaskSensitive, n.open, n.known)
 	}
 
 	out := newNode(nodeMasked)
 	out.reason = plansummary.MaskSensitive
-	out.digest, out.opaque, out.unreadable = n.digest, n.opaque, n.unreadable
+	out.digest, out.opaque, out.unreadable, out.known = n.digest, n.opaque, n.unreadable, n.known
 
 	return out
 }
 
-// holdsPart reports whether the plan holds a part of a node with an unknown
-// value. An object and a list always hold one: their keys or their length.
-func (n *Node) holdsPart() bool {
-	return n.state != nodeUnknown || n.hiddenPart
+// Known reports whether the plan holds a value of n, or a part of one, that is
+// not null.
+func (n *Node) Known() bool {
+	return n.known
 }
 
 // take adds to n what its child holds.
 func (n *Node) take(child *Node) {
 	n.open += child.open
+	n.known = n.known || child.known
 	n.opaque = n.opaque || child.opaque
 	n.unreadable = n.unreadable || child.unreadable
 
@@ -245,7 +246,7 @@ func newNode(state nodeState) *Node {
 		opaque:     false,
 		unreadable: false,
 		open:       0,
-		hiddenPart: false,
+		known:      false,
 		digest:     Digest{},
 		size:       0,
 		text:       "",
@@ -415,7 +416,7 @@ func (n *Node) unknownReason(other plansummary.MaskReason) plansummary.MaskReaso
 func (n *Node) show(reason plansummary.MaskReason) plansummary.PlanValue {
 	switch {
 	case n.open > 0 && reason != "":
-		return plansummary.MaskedUnknownValue(n.unknownReason(reason), n.holdsPart())
+		return plansummary.MaskedUnknownValue(n.unknownReason(reason), n.known)
 	case n.open > 0:
 		return plansummary.UnknownValue()
 	case n.state == nodeAbsent:

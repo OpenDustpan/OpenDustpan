@@ -332,7 +332,13 @@ func TestSummaryUnknownSecret(t *testing.T) {
 			plansummary.MaskSensitive, true,
 		},
 		"a signature that the reader does not know": {
-			`{"` + sigKey + `":"0000","value":"` + computed + `"}`, plansummary.MaskUnclassified, true,
+			`{"` + sigKey + `":"0000","value":"` + computed + `"}`, plansummary.MaskUnclassified, false,
+		},
+		"a signature that the reader does not know, with a value": {
+			`{"` + sigKey + `":"0000","user":"zq-user","value":"` + computed + `"}`, plansummary.MaskUnclassified, true,
+		},
+		"a secret with an unknown text under another key": {
+			`{"` + sigKey + `":"` + secretSig + `","plaintext":"` + computed + `"}`, plansummary.MaskSensitive, false,
 		},
 	} {
 		body := previewWith(createOf(`{"a":` + tc.input + `}`))
@@ -350,5 +356,32 @@ func TestSummaryUnknownSecret(t *testing.T) {
 			t.Errorf("%s: after = %s %q, hidden part %t, content %s; want unknown %q, %t and no content",
 				name, got.State(), got.Reason(), got.HiddenPart(), got.JSON(), tc.reason, tc.hidden)
 		}
+	}
+}
+
+// TestSummaryKnownSecret checks that a secret that the preview holds in full is
+// masked and not unknown.
+func TestSummaryKnownSecret(t *testing.T) {
+	t.Parallel()
+
+	got := render(t, previewWith(createOf(`{"a":{"`+sigKey+`":"`+secretSig+`","value":"hunter-two"}}`)))
+	if want := `create "" false "": /inputs/a absent>maskedsensitive`; len(got) != 1 || got[0] != want {
+		t.Errorf("changes = %q, want %q", got, want)
+	}
+}
+
+// TestUnknownWithAReasonHidesBothSides checks that no side shows its value
+// beside an unknown side with a reason. A client can refuse such a pair.
+func TestUnknownWithAReasonHidesBothSides(t *testing.T) {
+	t.Parallel()
+
+	states := `,"oldState":{"type":"r","inputs":{"a":"plain","b":"[secret]"}},"newState":{"type":"r","inputs":{` +
+		`"a":{"` + sigKey + `":"` + secretSig + `","value":"` + computed + `"},"b":{"id":"` + computed + `","user":"zq-user"}}}`
+
+	got := render(t, previewWith(stepOf("update", states)))
+	want := `update "" false "": /inputs/a maskedsensitive>unknownsensitive /inputs/b maskednot-stored>unknownsensitive`
+
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("changes = %q, want %q", got, want)
 	}
 }

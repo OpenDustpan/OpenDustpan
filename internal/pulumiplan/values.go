@@ -1,6 +1,7 @@
 package pulumiplan
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -120,22 +121,15 @@ func isComputed(text string) bool {
 // hide returns the masked node of value. A value with an unknown part stays
 // unknown, so that a mask never hides that the plan leaves something open.
 func hide(reason plansummary.MaskReason, value map[string]any) *planread.Node {
-	switch {
-	case isOpenSecret(value):
-		return planread.SensitiveUnknown(1)
-	case holdsUnknown(value):
-		return planread.PartlyUnknown(reason, 1)
-	default:
+	if !holdsUnknown(value) {
 		return planread.Masked(reason, value)
 	}
-}
 
-// isOpenSecret reports whether value is a secret whose content is one unknown
-// text. A reveal shows no part of such a text, so nothing more is hidden.
-func isOpenSecret(value map[string]any) bool {
-	text, ok := value["value"].(string)
+	// The signature is a constant of Pulumi and no part of the value.
+	content := maps.Clone(value)
+	delete(content, signatureKey)
 
-	return ok && isComputed(text) && value[signatureKey] == secretSig && len(value) == 2
+	return planread.MaskedUnknown(reason, 1, classifier{reveal: true}.object(content).Known())
 }
 
 // holdsUnknown reports whether a part of value is not known before the apply.

@@ -134,7 +134,7 @@ func UnknownValue() PlanValue {
 
 // MaskedUnknownValue returns a value that the plan leaves open until the apply
 // and that the reader masks for reason. hiddenPart says that the plan holds a
-// part of the value. Like MaskedValue, it takes no content.
+// part of the value that is not null. Like MaskedValue, it takes no content.
 func MaskedUnknownValue(reason MaskReason, hiddenPart bool) PlanValue {
 	return PlanValue{state: ValueUnknown, reason: reason, text: nil, size: 0, hiddenPart: hiddenPart}
 }

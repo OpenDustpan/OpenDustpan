@@ -160,13 +160,31 @@ func (c *classifier) unknown(marks, unknown any) *planread.Node {
 
 // hide returns the masked node of value. A value with an unknown part stays
 // unknown, so that a mask never hides that the plan leaves something open.
-// The plan holds the other part: node handles a value that is unknown in full.
 func hide(reason plansummary.MaskReason, value, unknown any) *planread.Node {
 	if open := countTrue(unknown); open > 0 {
-		return planread.PartlyUnknown(reason, open)
+		return planread.MaskedUnknown(reason, open, holdsKnown(value))
 	}
 
 	return planread.Masked(reason, value)
+}
+
+// holdsKnown reports whether value holds something that is not null. OpenTofu
+// writes an unknown part as null or leaves it out.
+func holdsKnown(value any) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		for _, item := range v {
+			if holdsKnown(item) {
+				return true
+			}
+		}
+
+		return false
+	case []any:
+		return slices.ContainsFunc(v, holdsKnown)
+	default:
+		return v != nil
+	}
 }
 
 // markAt returns the mark of one key. OpenTofu leaves out a mark that is

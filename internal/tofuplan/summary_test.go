@@ -338,6 +338,9 @@ func TestSummaryUnknownSensitive(t *testing.T) {
 		"a sensitive list with one unknown item": {
 			`null`, `{"a":["zq-user",null]}`, `{"a":true}`, `{"a":[false,true]}`, sensitive, true,
 		},
+		"a sensitive object that holds no value": {
+			`null`, `{"a":{"user":null,"tags":[null]}}`, `{"a":true}`, `{"a":{"id":true}}`, sensitive, false,
+		},
 		"a sensitive value that is unknown in full": {`null`, `{}`, `{"a":true}`, `{"a":true}`, sensitive, false},
 		"an unknown value beside a sensitive one": {
 			`{"a":"zq-user"}`, `{}`, `{"a":true}`, `{"a":true}`, sensitive, false,

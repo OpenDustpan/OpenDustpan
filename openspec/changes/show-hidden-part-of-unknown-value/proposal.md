@@ -18,7 +18,7 @@ Issue: #6183.
 - `internal/api/jobs` adds the optional field `hiddenPart` and sets `reason` also for the state `unknown`.
 - `internal/cli` shows both facts.
 
-The state stays `unknown`, and the order and the counts of the unknown values stay the same. No answer shows more of a value than before.
+The state stays `unknown`, and the order and the counts of the unknown values stay the same. No answer shows more of a value than before. For a value that the server cannot classify and that has an unknown part, the other side now has the reason `unclassified` in place of `sensitive`. In a reveal, the two fields come only beside a value that Pulumi left out of the plan, because the reveal cannot show it.
 
 ## Out of scope
 
