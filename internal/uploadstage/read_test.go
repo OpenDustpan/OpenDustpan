@@ -56,7 +56,7 @@ func attempt(t *testing.T, r *secrettest.SealerRig, store blob.Store) uploadstag
 	a, err := uploadstage.NewAttempt(
 		store,
 		r.Acme,
-		history.Unit{Namespace: r.Acme.Name, Tool: "tofu", ID: "ws-example"},
+		history.Unit{Namespace: r.Acme.Name, Tool: "opentofu", ID: "ws-example"},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -365,8 +365,76 @@ func TestUploadPartsPreflight(t *testing.T) {
 	if !exact(a.Verify(t.Context(), l, r.Sealer, m, m), uploadstage.ErrRead) {
 		t.Error("lookup failure")
 	}
+	l.err = namespace.ErrNotFound
+	if !exact(a.Verify(t.Context(), l, r.Sealer, m, m), namespace.ErrFenced) {
+		t.Error("namespace that is gone")
+	}
 	if len(store.keys) != 0 {
 		t.Error("protected read before validation")
+	}
+}
+
+// canceling cancels the context during the first or the last read of the apply
+// part, and counts the bytes of that part.
+type canceling struct {
+	blob.Store
+
+	apply  blob.Key
+	last   bool
+	cancel context.CancelFunc
+	total  int
+}
+
+func (s *canceling) Get(ctx context.Context, key blob.Key) (io.ReadCloser, error) {
+	rc, err := s.Store.Get(ctx, key)
+	if err != nil || key != s.apply {
+		return rc, err
+	}
+	return &cancelingReader{ReadCloser: rc, store: s}, nil
+}
+
+type cancelingReader struct {
+	io.ReadCloser
+
+	store *canceling
+}
+
+func (r *cancelingReader) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	r.store.total += n
+	if !r.store.last || errors.Is(err, io.EOF) {
+		r.store.cancel()
+	}
+	if errors.Is(err, io.EOF) {
+		return n, io.EOF
+	}
+	if err != nil {
+		return n, errDependency
+	}
+	return n, nil
+}
+
+// TestUploadPartsCancel refuses a canceled attempt whose bytes are all right.
+func TestUploadPartsCancel(t *testing.T) {
+	t.Parallel()
+	r, db := fixture(t)
+	apply := strings.Repeat(canary, 65536)
+	for _, last := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		store := new(canceling)
+		store.Store, store.last, store.cancel = r.Blobs, last, cancel
+		a := attempt(t, r, store)
+		store.apply = a.ApplyKey()
+		requireOK(t, r.Blobs.Put(t.Context(), a.DisplayKey(), bytes.NewReader(seal(t, r, a, a.DisplayKey(), canary))))
+		requireOK(t, r.Blobs.Put(t.Context(), a.ApplyKey(), bytes.NewReader(seal(t, r, a, a.ApplyKey(), apply))))
+		err := a.Verify(ctx, db, r.Sealer, measure(canary), measure(apply))
+		if !exact(err, uploadstage.ErrRead) {
+			t.Errorf("cancel in the last read %v: accepted or wrong refusal", last)
+		}
+		if read := store.total >= len(apply); read != last {
+			t.Errorf("cancel in the last read %v: read %d of %d bytes", last, store.total, len(apply))
+		}
+		cancel()
 	}
 }
 
@@ -426,7 +494,7 @@ func TestUploadPartsLimit(t *testing.T) {
 func TestUploadPartsIdentity(t *testing.T) {
 	t.Parallel()
 	r, _ := fixture(t)
-	unit := history.Unit{Namespace: r.Acme.Name, Tool: "tofu", ID: "ws-example"}
+	unit := history.Unit{Namespace: r.Acme.Name, Tool: "opentofu", ID: "ws-example"}
 	if _, err := uploadstage.NewAttempt(nil, r.Acme, unit); !exact(err, uploadstage.ErrInvalid) {
 		t.Error("missing store")
 	}
@@ -437,7 +505,11 @@ func TestUploadPartsIdentity(t *testing.T) {
 	if _, err := uploadstage.NewAttempt(r.Blobs, r.Acme, unit); !exact(err, uploadstage.ErrInvalid) {
 		t.Error("missing tool")
 	}
-	unit.Tool = "tofu"
+	unit.Tool = "pulumi"
+	if _, err := uploadstage.NewAttempt(r.Blobs, r.Acme, unit); !exact(err, uploadstage.ErrInvalid) {
+		t.Error("unit of another tool")
+	}
+	unit.Tool = "opentofu"
 	unit.ID = "../escape"
 	if _, err := uploadstage.NewAttempt(r.Blobs, r.Acme, unit); !exact(err, uploadstage.ErrInvalid) {
 		t.Error("invalid unit")
@@ -450,6 +522,9 @@ func TestUploadPartsKeys(t *testing.T) {
 	a, b := attempt(t, r, r.Blobs), attempt(t, r, r.Blobs)
 	if a.Ref() == b.Ref() || a.DisplayKey() == b.DisplayKey() || a.ApplyKey() == b.ApplyKey() {
 		t.Error("shared attempt identity")
+	}
+	if a.Ref().Kind != secret.ItemKindPlan {
+		t.Error("the item is not a plan")
 	}
 	scoped, err := blob.NewScoped(r.Blobs, r.Acme.ID)
 	if err != nil {
