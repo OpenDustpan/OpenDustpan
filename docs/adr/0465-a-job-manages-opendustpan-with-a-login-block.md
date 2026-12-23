@@ -205,6 +205,7 @@ The plan reads with `iac-plan`. After the approval, the apply writes with `iac-a
      within the grants of its principal. It can also send notifications to another
      destination, or stop them, so an alert about its own change may not arrive. The
      team needs an approval rule on the unit, because without one there is no `write` token.
+     With `authorMayApprove`, the author of the change can be the one who approves it.
    - **No.** A person runs the provider outside a job with their own access token, or a
      pipeline outside OpenDustpan runs it with a trust rule. There is no new risk in a job.
      The team loses the runs, the approvals and the history of OpenDustpan for this code.
@@ -233,7 +234,7 @@ The plan reads with `iac-plan`. After the approval, the apply writes with `iac-a
    - **C. All grants inside the reach of the `write` principal.** A user loses nothing.
      Hostile code can give each right of this principal to anybody, for good.
 
-   B and C also need a change of ADR 270 decision 7 for the grants that need a fresh
+   B and C also need a change of ADR 270 decision 7 and ADR 227 decision 6 for the grants that need a fresh
    authentication. The approval of the plan would then stand for it.
    The recommendation is A now, and B as its own decision when the provider manages grants.
 3. May a job change approval rules and ownership rules? They are the first objects of the
