@@ -146,6 +146,12 @@ func restoreRunnerCredentials(t *testing.T, store e2e.Store, replace bool) {
 	status, answer, err := env.ServerAPIStatus(ctx, http.MethodPost, "/api/dustpan/v1/maintenance/leave", "")
 	t.Logf("PROBE leave = %d %v %s", status, err, answer)
 
+	start := time.Now()
+	for time.Since(start) < time.Minute && retired.PollResponse(ctx, t).Status == http.StatusServiceUnavailable {
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Logf("PROBE the maintenance answers ended after %s", time.Since(start))
+
 	probe("after", revoked2, used2)
 
 	if replace {
