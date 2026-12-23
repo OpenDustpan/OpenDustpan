@@ -23,3 +23,8 @@ func (s *backupStore) SeedRunnerControlRows(ctx context.Context, runnerID string
 func (s *backupStore) CountRunnerControlRows(ctx context.Context) (map[string]int64, error) {
 	return postgres.CountRunnerControlRows(ctx, s.Store)
 }
+
+// DumpTable implements storetest.TableDumper.
+func (s *backupStore) DumpTable(ctx context.Context, table string) ([]string, error) {
+	return postgres.DumpTable(ctx, s.Store, table)
+}

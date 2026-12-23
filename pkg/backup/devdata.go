@@ -326,8 +326,8 @@ const (
 	// dev people and their grants, and removed nothing.
 	WarnDevBackupWouldRemove RestoreWarningCode = "dev-backup-would-remove"
 	// WarnProductionBackupIntoDev is an info warning: a dev installation
-	// restored a production backup, so production tokens and sessions now
-	// sit in a dev data directory.
+	// restored a production backup, so production tokens now
+	// sit in a dev data directory. The restore ended the sessions.
 	WarnProductionBackupIntoDev RestoreWarningCode = "production-backup-into-dev"
 	// WarnAuditAppendFailed says that the restore finished but an audit
 	// entry could not be written. The restore record holds the report.

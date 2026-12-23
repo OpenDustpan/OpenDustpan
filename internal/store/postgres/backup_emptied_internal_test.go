@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -13,7 +14,7 @@ import (
 func TestEmptiedTablesHaveColumnLists(t *testing.T) {
 	t.Parallel()
 
-	for _, table := range backup.EmptiedTables {
+	for _, table := range slices.Concat(backup.EmptiedTables, backup.DerivedTables) {
 		t.Run(table, func(t *testing.T) {
 			t.Parallel()
 

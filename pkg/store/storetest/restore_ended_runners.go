@@ -16,27 +16,13 @@ import (
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
-// swapKind is one of the two kinds of a swap. Each case of the runners runs
-// with both, because both take the runners from the backup.
-type swapKind struct {
-	name       string
-	keepAccess bool
-}
-
-func swapKinds() []swapKind {
-	return []swapKind{
-		{name: "keep the access tables", keepAccess: true},
-		{name: "replace the access tables", keepAccess: false},
-	}
-}
-
 // swapStores is the source of the backup and the destination of the restore.
 // They can be the same store.
 type swapStores struct{ src, dst RestoreStore }
 
 // restoreKind exports the source, runs change, and restores the export into
 // the destination with a swap of the kind.
-func restoreKind(t *testing.T, stores swapStores, kind swapKind, change func()) {
+func restoreKind(t *testing.T, stores swapStores, kind RestoreKind, change func()) {
 	t.Helper()
 
 	ps := portableRestoreStores(t, stores.src, stores.dst)
@@ -48,19 +34,7 @@ func restoreKind(t *testing.T, stores swapStores, kind swapKind, change func()) 
 		t.Fatalf("stage portable backup: %v", err)
 	}
 
-	if !kind.keepAccess {
-		mustDo(t, "apply the staged backup", ps.dst.ApplyStaging(t.Context()))
-
-		return
-	}
-
-	keeping, ok := stores.dst.(backup.AccessKeepingApplier)
-	if !ok {
-		t.Fatal("the store has no swap that keeps the access tables")
-	}
-
-	_, err := keeping.ApplyStagingKeepingAccess(t.Context())
-	mustDo(t, "apply the staged backup and keep the access tables", err)
+	ApplyStagedAs(t, ps.dst, kind)
 }
 
 // mustDo fails the test when a step of the case fails.
@@ -223,15 +197,13 @@ func checkRunnerChanges(t *testing.T, s RestoreStore, want ...string) {
 func testRestoreKeepsRunnersEnded(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
-	for _, kind := range swapKinds() {
-		t.Run(kind.name, func(t *testing.T) {
-			t.Parallel()
-			checkRunnersEnded(t, newStore(t), kind)
-		})
-	}
+	forEachRestoreKind(t, func(t *testing.T, kind RestoreKind) {
+		t.Helper()
+		checkRunnersEnded(t, newStore(t), kind)
+	})
 }
 
-func checkRunnersEnded(t *testing.T, s RestoreStore, kind swapKind) {
+func checkRunnersEnded(t *testing.T, s RestoreStore, kind RestoreKind) {
 	t.Helper()
 
 	c := newRunnerCase(t, s)
@@ -308,8 +280,8 @@ func checkRunnersEnded(t *testing.T, s RestoreStore, kind swapKind) {
 func testRestoreKeepsNewerRunnerKey(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
-	for _, kind := range swapKinds() {
-		t.Run(kind.name, func(t *testing.T) {
+	for _, kind := range RestoreKinds() {
+		t.Run(kind.Name, func(t *testing.T) {
 			t.Parallel()
 
 			s := newStore(t)
@@ -401,9 +373,9 @@ func emptyCases() []emptyCase {
 func testRestoreRunnersIntoEmpty(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
-	for _, kind := range swapKinds() {
+	for _, kind := range RestoreKinds() {
 		for _, tc := range emptyCases() {
-			t.Run(kind.name+": "+tc.name, func(t *testing.T) {
+			t.Run(kind.Name+": "+tc.name, func(t *testing.T) {
 				t.Parallel()
 				checkRunnersIntoEmpty(t, swapStores{src: newStore(t), dst: newStore(t)}, kind, tc)
 			})
@@ -411,7 +383,7 @@ func testRestoreRunnersIntoEmpty(t *testing.T, newStore RestoreFactory) {
 	}
 }
 
-func checkRunnersIntoEmpty(t *testing.T, stores swapStores, kind swapKind, tc emptyCase) {
+func checkRunnersIntoEmpty(t *testing.T, stores swapStores, kind RestoreKind, tc emptyCase) {
 	t.Helper()
 
 	c := newRunnerCase(t, stores.src)
