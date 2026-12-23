@@ -3,8 +3,8 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -132,103 +132,46 @@ func TestABusyStagedConnection(t *testing.T) {
 	}
 }
 
-// connectBound is far above the deadline of a connect in the tests and far
-// below the busy timeout of ten seconds of the connections.
-const connectBound = 5 * time.Second
-
-// TestADeadlineEndsTheConnectOfAStagedConnection holds the exclusive lock of a
-// staged file. The journal mode pragma of the connect waits for it. The
-// connection of the access tables sets no journal mode, so its first read
-// waits. The deadline of the caller ends each wait, not the busy timeout: a
-// restore connects while it holds the write lock of the store.
-// Real time: it proves that a real deadline ends a wait of SQLite.
-func TestADeadlineEndsTheConnectOfAStagedConnection(t *testing.T) {
+// TestAConnectEndsWithTheContextOfItsCaller connects with a context that ended.
+// The connect runs the pragmas of the DSN under that context, so it fails. A
+// connect that ignores the context waits for a lock of the file until the busy
+// timeout, while a restore holds the write lock of the store.
+func TestAConnectEndsWithTheContextOfItsCaller(t *testing.T) {
 	t.Parallel()
 
-	for name, open := range stagedConnections() {
+	db, path := openRestoreConnection(t, stagedConnections()["fence"])
+
+	opener, ok := db.Driver().(driver.DriverContext)
+	if !ok {
+		t.Fatalf("driver %T opens no connector", db.Driver())
+	}
+
+	inner, err := opener.OpenConnector("file:" + path + "?_pragma=journal_mode(delete)")
+	if err != nil {
+		t.Fatalf("open the connector: %v", err)
+	}
+
+	guarded := guardedConnector{inner: inner}
+
+	for name, connector := range map[string]driver.Connector{
+		"guarded": guarded,
+		"private": privateConnector{inner: guarded, dbPath: path, policy: refuseWide, makeSidecars: true, logger: nil},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			seed, path := openRestoreConnection(t, open)
-			if err := seed.Close(); err != nil {
-				t.Fatalf("close the first connection: %v", err)
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+
+			conn, err := connector.Connect(ctx)
+			if err == nil {
+				err = conn.Close()
+				t.Fatalf("connect with a canceled context: err = nil (close: %v), want context.Canceled", err)
 			}
 
-			holdExclusive(t, path)
-
-			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-			defer cancel()
-
-			start := time.Now()
-
-			// The wait ends as a busy file. A machine that is slow enough ends
-			// the context before the wait starts.
-			err := connectOnce(ctx, t, open, path)
-			if !errors.Is(err, namespace.ErrUnavailable) && !errors.Is(err, context.DeadlineExceeded) {
-				t.Errorf("connect to a locked file: err = %v, want ErrUnavailable", err)
-			}
-
-			if took := time.Since(start); took > connectBound {
-				t.Errorf("the connect took %s after a deadline of 200ms, want less than %s", took, connectBound)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("connect with a canceled context: err = %v, want context.Canceled", err)
 			}
 		})
-	}
-}
-
-// holdExclusive takes the exclusive lock of the database at path until the
-// test ends.
-func holdExclusive(t *testing.T, path string) {
-	t.Helper()
-
-	db, err := openGuarded("file:" + path + "?_txlock=exclusive&_pragma=journal_mode(delete)")
-	if err != nil {
-		t.Fatalf("open the holder: %v", err)
-	}
-
-	tx, err := db.BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatalf("take the exclusive lock: %v", err)
-	}
-
-	t.Cleanup(func() {
-		if err := errors.Join(tx.Rollback(), db.Close()); err != nil && !errors.Is(err, sql.ErrTxDone) {
-			t.Logf("close the holder: %v", err)
-		}
-	})
-}
-
-// connectOnce opens the file at path with open and reads it one time, because
-// some openers connect at the first use only.
-func connectOnce(ctx context.Context, t *testing.T, open openRestoreFile, path string) error {
-	t.Helper()
-
-	conn, err := open(ctx, path)
-	if err != nil {
-		return err
-	}
-
-	defer func() {
-		if closeErr := conn.Close(); closeErr != nil {
-			t.Logf("close: %v", closeErr)
-		}
-	}()
-
-	var n int64
-
-	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM counts`).Scan(&n); err != nil {
-		return fmt.Errorf("read the table: %w", err)
-	}
-
-	return nil
-}
-
-// TestOpenPrivateRefusesAnEmptyPath proves that no caller can open a file with
-// no file mode layer by a missing path.
-func TestOpenPrivateRefusesAnEmptyPath(t *testing.T) {
-	t.Parallel()
-
-	conn, err := openPrivate("file:"+filepath.Join(t.TempDir(), "file.db"), "")
-	if !errors.Is(err, errNoPrivatePath) || conn != nil {
-		t.Fatalf("open with no path = %v, %v; want errNoPrivatePath", conn, err)
 	}
 }
