@@ -263,19 +263,25 @@ func TestStartPlanErrors(t *testing.T) {
 				t.Fatalf("StartPlan = %q, %v; want an error and no job", id, err)
 			}
 
-			if !errors.Is(err, tt.want) {
-				t.Errorf("StartPlan = %v, want %v", err, tt.want)
-			}
-
-			early := errors.Is(tt.want, trigger.ErrRunAs) || errors.Is(tt.want, trigger.ErrInvalid)
-			if early && tt.units.calls != 0 {
-				t.Errorf("unit lookups = %d, want none", tt.units.calls)
-			}
+			checkStartPlanError(t, err, tt.want, tt.units.calls)
 
 			if tt.jobs.calls != tt.calls {
 				t.Errorf("job service calls = %d, want %d", tt.jobs.calls, tt.calls)
 			}
 		})
+	}
+}
+
+func checkStartPlanError(t *testing.T, err, want error, lookups int) {
+	t.Helper()
+
+	if !errors.Is(err, want) {
+		t.Errorf("StartPlan = %v, want %v", err, want)
+	}
+
+	early := errors.Is(want, trigger.ErrRunAs) || errors.Is(want, trigger.ErrInvalid)
+	if early && lookups != 0 {
+		t.Errorf("unit lookups = %d, want none", lookups)
 	}
 }
 
@@ -321,6 +327,8 @@ func resolvedUnit(t *testing.T, tool string, ns namespace.Name, id string) ident
 func TestStartPlanRejectsWrongObject(t *testing.T) {
 	t.Parallel()
 
+	const want = "start plan of opentofu:acme/u1: job not found"
+
 	unit := testUnit()
 	for _, tt := range []struct {
 		name string
@@ -345,7 +353,7 @@ func TestStartPlanRejectsWrongObject(t *testing.T) {
 			}
 
 			id, err := s.StartPlan(t.Context(), noActor(), unit, plan(""))
-			if id != "" || !errors.Is(err, job.ErrNotFound) || err.Error() != "start plan of opentofu:acme/u1: job not found" {
+			if id != "" || !errors.Is(err, job.ErrNotFound) || err.Error() != want {
 				t.Errorf("StartPlan = %q, %v, want only the missing target error", id, err)
 			}
 
