@@ -12,6 +12,10 @@ The server SHALL key a principal from an external identity system by the pair of
 - **WHEN** an account is deleted and a new account gets the same name
 - **THEN** the new account is a new principal with no grant of the old one
 
+#### Scenario: One account in two homes
+- **WHEN** an account has a principal of the installation and signs in through a namespace that has no principal for it
+- **THEN** the namespace gets its own principal, and no answer in the namespace names the principal of the installation
+
 ### Requirement: A classification rule only classifies
 
 A classification rule SHALL make a matching principal of kind `service`, with no console session, no MFA and no break-glass, and SHALL never give a grant.
@@ -23,6 +27,34 @@ A classification rule SHALL make a matching principal of kind `service`, with no
 #### Scenario: Service principal and the console
 - **WHEN** a service principal tries to sign in to the console
 - **THEN** the server answers 403 `access.denied` and writes an audit entry
+
+### Requirement: A classification ends the access of a person
+
+When a rule classifies a principal of kind `person`, the server SHALL end its console sessions, SHALL make its sign-in factors unusable without a delete of their records, and SHALL write an audit entry that names the rule. The server SHALL refuse to classify a break-glass account, a temporary administrator and the last site administrator, with an audit entry.
+
+#### Scenario: Person with a session and a passkey
+- **WHEN** a rule classifies a person who has a console session and a passkey
+- **THEN** the session ends, the passkey no longer signs in, and its record stays
+
+#### Scenario: Last site administrator
+- **WHEN** a write with `apply` would classify the last site administrator
+- **THEN** the server refuses the whole write, changes nothing, and writes an audit entry of the refusal
+
+### Requirement: A rule on a claim or on an LDAP entry applies at each sign-in
+
+The server SHALL evaluate a rule on a claim, an LDAP group or an LDAP OU at each sign-in and at each token exchange. It SHALL apply the rule to a principal that is not older than the last write of the rule, and to each principal when that write had `apply`. An evaluation that fails SHALL refuse the sign-in or the exchange.
+
+#### Scenario: Existing person and apply
+- **WHEN** a claim rule is written with `apply` and an existing person signs in with a token that matches
+- **THEN** the person becomes a service principal, the sign-in is refused, and an audit entry names the rule
+
+#### Scenario: Existing person and skip
+- **WHEN** a claim rule is written with `skip` and an existing person signs in with a token that matches
+- **THEN** the principal stays a person
+
+#### Scenario: Person again after the write
+- **WHEN** an administrator made a principal a person again after the last write of a claim rule, and its token still matches
+- **THEN** the principal stays a person
 
 ### Requirement: Glob grammar and exact bytes
 
@@ -99,6 +131,14 @@ The preview route SHALL answer the principals that a rule would classify, their 
 #### Scenario: Preview changes nothing
 - **WHEN** an administrator previews a rule
 - **THEN** the answer has the IDs, the count and the digest, and no principal and no rule changes
+
+#### Scenario: Preview of a claim rule
+- **WHEN** an administrator previews a claim rule and 3 principals of its home have no classification
+- **THEN** the answer says that the matches are not known until the next sign-in, with the number 3, and does not say that no principal matches
+
+#### Scenario: Write of a claim rule with no value
+- **WHEN** an administrator writes that claim rule with no value of `existingPrincipals`
+- **THEN** the server answers 409 `principal.reclassify-refused`, names the values `skip` and `apply`, and changes nothing
 
 ### Requirement: Automated sources never act as a person
 

@@ -6,18 +6,20 @@ SECURITY: this change is security code (ADR 250): identity, classification and t
 
 ## 1. Failing tests first
 
-- [ ] 1.1 SECURITY. Rule constructor hostile table. Check: NEW test `TestClassificationRuleHostile` in `pkg/principal` fails on main.
+- [x] 1.1 SECURITY. Rule constructor hostile table. Check: NEW test `TestRuleHostile` in `internal/serviceclass` fails on main.
 - [ ] 1.2 SECURITY. The four values of `existingPrincipals`, a stale digest, the digest of another set, an unknown value, and the rename directions. Check: NEW test `TestReclassifyModes` in the NEW package `internal/principalsvc` fails on main.
 - [ ] 1.0 BLOCKED(owner): SECURITY. Blocked by the owner decision on the event-source vocabulary: ADR 369 decision 3 (owner) names the automated sources (a schedule, an API trigger, a pipeline that another pipeline started, a token with no user) and the person sources (a push, a start in the web interface, a merge request), but no ADR maps them to the claim values of each issuer kind (for example `event_name` of GitHub Actions, `pipeline_source` of GitLab), and main has no path where a trust rule makes a person the actor (`Exchanger.checkGrant`, internal/trustrulesvc/exchange.go:436, refuses each kind that is not a service kind). The vocabulary, its entry in the catalog of code rules, and the person-actor path wait for that decision. Check: the decision is recorded as an ADR or an ADR amendment.
 - [ ] 1.3 SECURITY. Automated sources never act as a person. Check: NEW test `TestExchangeAutomatedNeverPerson` in `internal/trustrulesvc` fails on main.
 - [ ] 1.4 SECURITY. An inactive account gets no token. Check: NEW test `TestExchangeInactiveAccount` in `internal/trustrulesvc` fails on main.
 - [ ] 1.5 SECURITY. A service principal gets no console session, MFA or break-glass. The test is in the NEW file pkg/dustpan/service_principal_session_internal_test.go. Check: NEW test `TestServicePrincipalNoSession` fails on main.
-- [ ] 1.6 Conformance cases for the store of the rules and the external key, on both dialects. Check: the NEW function `principaltest.RunExternalKey` fails on main, because `principal.Principal` (pkg/principal/principal.go:201) has no external ID field.
+- [ ] 1.6 Conformance cases for the store of the rules and the external key, on both dialects. Check: the NEW functions `serviceclasstest.RunExternalKey` and `serviceclasstest.RunClassification` do not compile on main, because main has no `serviceclass.Store`.
 
 ## 2. Build
 
-- [ ] 2.0 After the owner's decision: the preflight PR adds `ExternalID` and `ExternalSource` to `principal.Principal` (pkg/principal/principal.go) in every existing literal; this change does not touch those files.
-- [ ] 2.1 SECURITY. In `pkg/principal/principal.go` add NEW `ClassificationRule`, NEW `Classification`, the external key and the owner to `pkg/principal`, and the baseline columns of each dialect (ADR 322). Check: `go test -race ./pkg/principal/...` passes; the mutation list of each guard is in the pull request.
+- [x] 2.1a Add the terms "External principal" and "Service classification rule" to `GLOSSARY.md`. Check: `make docs-lint` passes.
+- [x] 2.0 Not necessary: the external values are in the NEW type `serviceclass.Principal` and not in `principal.Principal`, so no existing literal changes. Check: `git diff` of the change shows no existing literal of `principal.Principal`.
+- [x] 2.1b SECURITY. In the NEW files `account.go`, `rule.go` and `reclassify.go` of `internal/serviceclass` add the rule, the classification, the external key and the decision of `existingPrincipals`, with no store. Check: `go test -race ./internal/serviceclass/` passes.
+- [ ] 2.1 SECURITY. In the NEW files `store.go` of `internal/serviceclass` add the port. Add the baseline tables of each dialect (ADR 322), both adapters, and the backup and restore of the rows. Check: `go test -race ./pkg/principal/...` passes; the mutation list of each guard is in the pull request.
 - [ ] 2.2 SECURITY. In the NEW file `internal/principalsvc/service.go` add the classification service with the four values, the digest and the rename rules. Check: `TestReclassifyModes` passes.
 - [ ] 2.3 SECURITY. In `internal/trustrulesvc/exchange.go` give the exchange the kind of actor, as the NEW field `ExchangeResult.ActorKind` (`ExchangeResult` at :153 has none), and the active check through the NEW read port `trustrule.AccountReader` (read the account of the source by its external ID; an inactive account, a failed read or an unreadable answer maps to 401 `auth.unauthenticated` and no token, design decision 7). Check: `TestExchangeAutomatedNeverPerson` and `TestExchangeInactiveAccount` pass.
 - [ ] 2.4 SECURITY. In the NEW file `internal/signinsvc/serviceprincipal.go` refuse a console session, MFA and break-glass for a service principal. Check: `TestServicePrincipalNoSession` passes.

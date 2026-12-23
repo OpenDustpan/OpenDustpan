@@ -37,7 +37,11 @@ Evidence for the claims above:
 
 - NEW stored classification rules of the installation and of a namespace. A rule has one kind: a condition on a claim of the token, an LDAP group or OU, or a glob on the external username. NEW routes, declared in the NEW file `internal/principalsvc/routes.go` with the adapter in the NEW file `internal/principalsvc/http.go`: `/api/dustpan/v1/service-classification-rules` for the installation and `/api/dustpan/v1/namespaces/{namespace}/service-classification-rules` for a namespace: list, create, update, delete, and `preview`.
 - NEW field `existingPrincipals` on create and update: `refuse` (the default), `skip`, `confirm` with `expectedDigest`, `apply` (ADR 369 decision 5).
-- NEW fields on the principal record: the external ID and its source, the classification with the ID of the rule that made it, and the owner. The API and the access review show them.
+- NEW stored values of a principal: the external ID and its source, the last external username, the classification (the ID of the rule, the time and the actor), and the owner. The Go type `serviceclass.Principal` holds them. The API and the access review show them.
+- A person who gets a classification loses the console sessions, and the sign-in factors of that person stop working. The server keeps the records of the factors.
+- A rule cannot classify a break-glass account, a temporary administrator or the last site administrator. The whole write then changes nothing, and the audit log records the refusal.
+- A rule on a claim, an LDAP group or an OU applies at each sign-in and each token exchange. Its preview says "not known until the next sign-in", never 0.
+- The external ID is unique in one home: the installation, or one namespace. A refusal never says that the account exists in another namespace.
 - A principal of kind `service` from an external source: keyed by its external ID, never by its name. It gets no console session, no MFA and no break-glass.
 - Each token exchange checks that the external account is still active in its source.
 - A rename into a glob makes the principal a service principal, with an audit entry. A rename out of it changes nothing. Only an administrator makes a service principal a person again, with an audit entry.
@@ -69,11 +73,11 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- The kinds of a principal record, with `service`. (`pkg/principal/principal.go:117 (KindService)`)
-- The sources of a principal record: `local`, `ldap`, `scim`, `oidc`, `oauth`. (`pkg/principal/principal.go:143 (const SourceLocal)`)
+- The kinds of a principal record: `person`, `service`, `workload` and `agent`. (`pkg/principal/principal.go (KindService)`)
+- The sources of a principal record: `local`, `ldap`, `scim`, `oidc`, `oauth`, and `builtin` for the principals that the server makes. (`pkg/principal/principal.go (const SourceLocal)`)
 - The principal record, with no external ID and no owner. (`pkg/principal/principal.go:201 (type Principal)`)
 - The API makes a service principal of a namespace with the source `local`. (`pkg/principal/namespace.go:47`)
-- A trust rule names one principal. (`pkg/trustrule/trustrule.go:167 (Ref)`)
+- A trust rule names one principal by its ID. (`pkg/trustrule/trustrule.go (Rule.PrincipalID)`)
 - A trust rule matches string claims exactly. (`pkg/trustrule/jwt.go:508 (Rule.Matches)`)
 - The exchange of a token. (`internal/trustrulesvc/exchange.go:176 (Exchanger.Exchange)`)
 - The request checks the kind of the principal and the credential. (`pkg/identity/identity.go:136 (Principal.ActsAsPerson)`)
@@ -86,8 +90,8 @@ Each quote is copied from the file in `docs/adr/`. A decision is owner-tagged wh
 **ADR 369: The actor of a job: trust rules, conditions on token claims, and external service principals** (owner-tagged (all decisions)).
 
 - Decisions that apply: 3 (current), 4 (current), 5 (current).
-- Changed by: -. Chain to the end: none.
-- Current rule: this ADR.
+- Changed by: ADR 370 changes; ADR 378 extends decision 1. Chain to the end: ADR 370, ADR 378.
+- Current rule: this ADR, with ADR 370, 378.
 - Quote: "It is keyed by its stable external ID (for example the GitLab user ID, or the LDAP `entryUUID` or `objectGUID`), never by its name (ADR 362 decision 1)."
 - Quote: "A glob only classifies. It never grants."
 - Quote: "A rename that leaves the pattern does not make a service principal a person again."
@@ -99,8 +103,8 @@ Each quote is copied from the file in `docs/adr/`. A decision is owner-tagged wh
 **ADR 54: Workload identity: OIDC and JWT token exchange, and mTLS** (not owner-tagged; its context quotes the owner on workload identity).
 
 - Decisions that apply: 5 (changed), 6 (changed).
-- Changed by: ADR 69 extends; ADR 70 changes decisions 5 and 8; ADR 204 changes decision 3; ADR 222 extends decision 5; ADR 223 extends decision 5; ADR 284 changes decision 3; ADR 369 changes decision 6. Chain to the end: ADR 69, ADR 70, ADR 204, ADR 222, ADR 223, ADR 284, ADR 369.
-- Current rule: this ADR, with ADR 69, 70, 204, 222, 223, 284, 369.
+- Changed by: ADR 69 extends; ADR 70 changes decisions 5 and 8; ADR 204 changes decision 3; ADR 222 extends decision 5; ADR 223 extends decision 5; ADR 284 changes decision 3; ADR 369 changes decision 6; ADR 407 extends. Chain to the end: ADR 69, ADR 70, ADR 204, ADR 222, ADR 223, ADR 284, ADR 369, ADR 407.
+- Current rule: this ADR, with ADR 69, 70, 204, 222, 223, 284, 369, 407.
 - Quote: "A trust rule belongs to one namespace."
 - Quote: "The principal is not a person."
 - Effect: The exchange keeps the rules of decision 5. It gives the kind of actor of ADR 369 decision 3 in place of decision 6 alone.
@@ -119,8 +123,8 @@ Each quote is copied from the file in `docs/adr/`. A decision is owner-tagged wh
 **ADR 362: Owner decisions of 8 November 2026** (owner-tagged (all decisions)).
 
 - Decisions that apply: 1 (current).
-- Changed by: ADR 363 extends decision 2. Chain to the end: ADR 363.
-- Current rule: this ADR, with ADR 363.
+- Changed by: ADR 363 extends decision 2; ADR 424 and ADR 435 extend decision 1. Chain to the end: ADR 363, ADR 424, ADR 435.
+- Current rule: this ADR, with ADR 363, 424, 435.
 - Quote: "Every stored reference to an entity uses the stable ID of the entity when a user can rename the entity, or delete and recreate it."
 - Effect: The principal is keyed by the external ID of its source. The name is only matched by the glob and shown to people.
 - Conflict: none.
@@ -138,8 +142,8 @@ Each quote is copied from the file in `docs/adr/`. A decision is owner-tagged wh
 **ADR 250: Defense in depth for security code** (owner-tagged (all decisions)).
 
 - Decisions that apply: 1 (current).
-- Changed by: -. Chain to the end: none.
-- Current rule: this ADR.
+- Changed by: ADR 382 extends decision 3; ADR 396 extends decision 5. Chain to the end: ADR 382, ADR 396.
+- Current rule: this ADR, with ADR 382, 396.
 - Quote: "Each layer must stop the attack alone, without help from the others."
 - Effect: The rule store, the classification service, the exchange and the sign-in each refuse alone, each with its own hostile test.
 - Conflict: none.
