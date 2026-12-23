@@ -446,6 +446,18 @@ A refused state version with no lock starts with this sentence: "The server
 refused this state version, so resources may exist that no stored state
 records."
 
+When this occurs at the end of `tofu apply`, OpenTofu writes the new state to
+`errored.tfstate` in the working directory. Keep this file. Do not run `tofu
+apply` again first. When the cause of the refusal is gone, run:
+
+```sh
+tofu state push errored.tfstate
+```
+
+A write with no lock is also refused when the server does not get the whole
+state in 30 seconds. To upload a large state on a slow connection, use the lock.
+Do not set `-lock=false`.
+
 OpenTofu does not print the body of a 403 from the HTTP backend. It prints one
 of these texts:
 
