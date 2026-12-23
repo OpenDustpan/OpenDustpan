@@ -81,31 +81,40 @@ func TestStaleVerdictNamesTheSignIn(t *testing.T) {
 			rec := httptest.NewRecorder()
 			r.h.ServeHTTP(rec, req)
 
-			var got struct {
-				Message        string `json:"message"`
-				ErrorCode      string `json:"errorCode"`
-				Reauthenticate string `json:"reauthenticate"`
-			}
-			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-				t.Fatalf("decode the refusal: %v", err)
-			}
-
-			if rec.Code != http.StatusForbidden || got.ErrorCode != errcode.MFAFreshStepRequired {
-				t.Fatalf("answer = %d %s, want 403 with %s", rec.Code, rec.Body.String(), errcode.MFAFreshStepRequired)
-			}
-
-			if got.Reauthenticate != tc.want {
-				t.Errorf("reauthenticate = %q, want %q", got.Reauthenticate, tc.want)
-			}
-
-			if strings.Contains(got.Message, "identity provider") != (tc.want == provider) {
-				t.Errorf("the message names another sign-in than the path %q: %s", tc.want, got.Message)
-			}
-
-			if strings.ContainsAny(got.Message, "{}") {
-				t.Errorf("the message holds a path template: %s", got.Message)
-			}
+			checkStaleStep(t, rec, tc.want, tc.want == provider)
 		})
+	}
+}
+
+// checkStaleStep checks that rec refuses a missing fresh step with the sign-in
+// path want, and that its message names the identity provider only when
+// atProvider is set.
+func checkStaleStep(t *testing.T, rec *httptest.ResponseRecorder, want string, atProvider bool) {
+	t.Helper()
+
+	var got struct {
+		Message        string `json:"message"`
+		ErrorCode      string `json:"errorCode"`
+		Reauthenticate string `json:"reauthenticate"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode the refusal: %v", err)
+	}
+
+	if rec.Code != http.StatusForbidden || got.ErrorCode != errcode.MFAFreshStepRequired {
+		t.Fatalf("answer = %d %s, want 403 with %s", rec.Code, rec.Body.String(), errcode.MFAFreshStepRequired)
+	}
+
+	if got.Reauthenticate != want {
+		t.Errorf("reauthenticate = %q, want %q", got.Reauthenticate, want)
+	}
+
+	if strings.Contains(got.Message, "identity provider") != atProvider {
+		t.Errorf("the message names another sign-in than the path %q: %s", want, got.Message)
+	}
+
+	if strings.ContainsAny(got.Message, "{}") {
+		t.Errorf("the message holds a path template: %s", got.Message)
 	}
 }
 
