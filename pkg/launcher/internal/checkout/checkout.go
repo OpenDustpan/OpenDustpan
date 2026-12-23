@@ -15,7 +15,7 @@ import (
 	"os"
 	"strconv"
 
-	"opendustpan.org/opendustpan/pkg/source/gitpack"
+	"opendustpan.org/opendustpan/pkg/launcher/internal/gitpack"
 )
 
 var (
