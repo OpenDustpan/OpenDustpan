@@ -28,14 +28,15 @@ the roles and the grants of the backup, not the leaked token.
 1. **The line.** A credential or a principal that was shut off stays off. The
    rules (roles, grants, groups and members) come from the backup. The sign-in
    providers and their settings come from the backup too, but a provider that is
-   disabled in the live data stays disabled. The result lists each enabled
-   provider whose settings changed since the backup.
+   disabled in the live data stays disabled. A provider or a trust rule that was
+   deleted after the backup comes back, because the live data holds no row of it.
 2. **How the swap applies it.** The swap compares the backup with the live rows
    by the stable ID, in its transaction. The live data only takes access away.
    No option turns this off.
 3. **Tokens.** A token that is revoked or disabled in the live data stays so. A
    rotation sets an earlier end on the old token and does not revoke it, so the
-   earlier end of the two rows applies.
+   earlier end of the two rows applies. The new token is not in the backup. So
+   after the restore neither of the two works, and the operator makes a new token.
 4. **Principals.** A person or a service principal that is disabled in the live
    data stays disabled. A principal that was deleted after the backup comes back
    disabled, with its grants. An administrator can enable it when the delete was
@@ -54,11 +55,13 @@ the roles and the grants of the backup, not the leaked token.
      a sign-in that is weaker than on one of the two sides. The person is then a
      local user with no password, a state that exists today. A reset code from an
      administrator brings the person back.
-   - A person of an LDAP directory who loses the last factor comes back disabled,
-     because the server cannot take the directory password away.
+   - A person of an LDAP directory who loses the last factor comes back disabled.
+     A directory password counts as a fresh authentication when the person has no
+     factor and no SSO provider exists. The server cannot take this password away.
    - An OIDC, SAML or CAS provider checks the factors itself, so nothing changes
-     for its persons. A person of an OAuth or trusted-header provider who loses
-     the last factor still signs in, but cannot give a fresh authentication.
+     for its persons. A person of a plain OAuth 2.0 provider who loses the last
+     factor still signs in, but cannot give a fresh authentication. The
+     trusted-header method gets the same rule. No provider can use it yet.
    - No recovery code comes back, as today.
    - The person sees the uniform answer of a failed sign-in. The administrator
      sees the reason in the result and in the audit entry.
@@ -72,6 +75,11 @@ the roles and the grants of the backup, not the leaked token.
 7. **The operator sees it before and after.** The check before the restore and
    the result give these counts, and the first 100 entries of each list:
    - The grants and members that come back, and the tokens that stay off.
+   - The tokens that stop because of a rotation after the backup, each with its
+     name and its principal. Each pipeline with such a token needs a new one.
+   - The trust rules and the providers that come back or whose settings changed
+     since the backup. A trust rule that somebody deleted after a leak is in this
+     list.
    - The principals that come back disabled, by reason: disabled in the live
      data, deleted, or the last factor of a directory person lost.
    - The persons who cannot sign in until an administrator helps, by reason:
@@ -84,62 +92,77 @@ the roles and the grants of the backup, not the leaked token.
      revocation, so there this count is the only sign.
 
    The audit entry has the counts.
-8. **The way back in is the way of today.** When no administrator can sign in,
-   the operator runs `opendustpan host create-temp-admin`.
-   - An administrator who lost only the factor: the temporary administrator resets
-     the factors, as ADR 372 decision 6 allows. The person signs in with the
-     password and adds a new passkey.
-   - An administrator who lost the password: the temporary administrator cannot
-     make a reset code. It makes a new local user and grants the role. The new
-     person signs in and makes the reset code. The guide "Nobody can sign in"
-     has these steps. With `freshAuthEnabled` on, they need one more start of the
-     server.
+8. **The way back in.** When no administrator can sign in, the operator runs
+   `opendustpan host create-temp-admin`. The guide "Nobody can sign in" has the
+   steps for each case. They exist today.
+   - No SSO provider: the temporary administrator makes a new local user and
+     grants the role. It cannot make a reset code. The new person signs in and
+     makes the reset code for the first administrator. With `freshAuthEnabled` on,
+     the operator also restarts the server two times.
+   - The SSO provider works: the password sign-in is off, so a new local user does
+     not help, and a reset code does not help either. The temporary administrator
+     grants the role to a person who signs in through the provider.
+   - The SSO provider is broken: the operator disables it first. Then the steps
+     with no provider apply.
+
+   A reset of the factors of a person does not help here. By decision 5, the
+   person who lost the last factor has no password either, and needs the reset
+   code. So the build does not wait for the route of #5905 that resets factors.
 
 ## Questions to the owner
 
-1. **Does a temporary administrator that ended stay ended?** ADR 389 decision 3,
+Each question has the answer yes or no. The recommendation is yes to all four.
+
+1. **Does the line apply: what was shut off stays off (decisions 1 to 4)?**
+   - Gain: a leaked token that somebody revoked, or a person whom somebody
+     disabled, does not come back.
+   - Cost, the largest one: a wrong or hostile shut-off stays too. An attacker who
+     disables all persons and revokes all tokens is an example. The inactivity
+     sweep with a wrong setting is another. Today a restore repairs this. With
+     this ADR it does not, and no option turns the line off.
+   - The way back from it: an administrator enables each person again and makes new
+     tokens. The API enables one principal for each request, and no bulk way
+     exists. When every administrator is disabled, decision 8 comes first.
+   - Cost: each pipeline whose token was rotated after the backup stops. Today the
+     old token works again.
+   - With no: the backup decides, as today.
+2. **Does a temporary administrator that ended stay ended?** ADR 389 decision 3,
    in an ADR that the owner decided, says that a restore with
    `server:restore-access` "still takes `temp_admins` from the backup".
-   Recommendation: yes, the live end applies to the row of the backup.
    - Gain: a backup from the 24 hours of a temporary administrator does not give
      the authority back.
-   - Loss: the restored rows are not an exact copy of the backup, and ADR 389
+   - Cost: the restored rows are not an exact copy of the backup, and ADR 389
      decision 3 gets a condition.
-2. **Do decisions 5 and 6 apply, and may a temporary administrator make a password
-   reset code after a recovery?** Recommendation: yes to both. The answer changes
-   three decisions:
-   - ADR 70 decision 24, "a restore included": the loss of an old passkey does not
-     stop a restore.
-   - ADR 306 decision 3 (owner): it refuses a change that leaves no enabled
-     break-glass principal. After such a restore, no break-glass account may work.
-   - ADR 372 decision 6 (owner): it allows "exactly two steps" with no fresh
-     authentication. The password reset code would be the third step. The reason,
-     the reach check, the audit entry and the review stay.
-
-   What it gives and costs:
-   - Gain of decisions 5 and 6: an attacker who set a password or a passkey is out
-     after the restore, and an old password that leaked does not work again.
-   - Loss: each person who changed the password, replaced the only factor or added
-     a first factor after the backup needs an administrator after each such
-     restore. The installation can be without a break-glass account until somebody
+   - With no: ADR 389 stays as it is.
+3. **Does a password or a factor work only when both sides hold it (decisions 5
+   and 6)?** This changes ADR 70 decision 24, "a restore included": the loss of an
+   old passkey does not stop a restore. It also touches ADR 306 decision 3 (owner),
+   which refuses a change that leaves no enabled break-glass principal.
+   - Gain: an attacker who set a password or a passkey is out after the restore,
+     and an old password that leaked does not work again.
+   - Cost: some persons need an administrator after each such restore. They are the
+     persons who changed the password, replaced the only factor or added a first
+     factor after the backup.
+   - Cost: possibly no break-glass account works after the restore, until somebody
      adds one.
-   - Gain of the reset code: decision 8 becomes one step. The temporary
-     administrator gives the first administrator a reset code. Without it, the
-     operator makes a new local user, grants the role, signs in as this user and
-     deletes the user at the end. With `freshAuthEnabled` on, the operator also
-     restarts the server two times.
-   - Loss: a stolen token of a temporary administrator can take over an account
-     within its reach. The step adds little for an attacker. The person who runs
-     the host command already owns the host and the database. The token ends after
-     1 hour by default and after 24 hours at the latest. It can already grant the
-     role to a new user while `freshAuthEnabled` is off, which is the default.
-
-   Decisions 5 and 6 also work with the way of today. The two halves can get
-   different answers.
-
-   An installation that signs in only through SSO has no local password, so the
-   password rule touches nobody there. The factor rule touches only a person
-   who has a passkey or a TOTP factor in OpenDustpan.
+   - An installation that signs in only through SSO has no local password, so the
+     password rule touches nobody there. The factor rule touches only a person who
+     has a passkey or a TOTP factor in OpenDustpan.
+   - With no: passwords and factors come from the backup, as today.
+4. **May a temporary administrator make a password reset code after a recovery?**
+   ADR 372 decision 6 (owner) allows "exactly two steps" with no fresh
+   authentication. This would be the third step. The reason, the reach check, the
+   audit entry and the review stay.
+   - Gain: with no SSO provider, the way back in becomes one step. The first
+     administrator gets a reset code. The new local user, its deletion and the two
+     restarts are not needed.
+   - Cost with `freshAuthEnabled` on: today a stolen token of a temporary
+     administrator cannot take over an account, because the server answers 403.
+     With the reset code it can, for each account within its reach.
+   - Cost with `freshAuthEnabled` off, the default: small. The token can already
+     grant the role to a new user. It ends after 1 hour by default and after 24
+     hours at the latest.
+   - With no: the steps of decision 8 stay. Decisions 5 and 6 work with them.
 
 ## Alternatives
 
@@ -155,6 +178,9 @@ the roles and the grants of the backup, not the leaked token.
   `server:manage-principals` could have rotated them, and would stay in.
 - **The recovery mode `none` stops the restore.** The server does not know the mode
   of the host, so it cannot make this check.
+- **An option that turns the line off.** It would repair a hostile or wrong
+  shut-off with one restore. But a person who may restore could then bring a leaked
+  token back with one flag. This version does not have it.
 - **Grants and members follow the line too.** The operator chose the rules of the
   backup. A list shows what comes back.
 - **A list of revocations that outlives each restore (#1134).** It is the larger
@@ -167,7 +193,22 @@ restore guide, and the check before the restore links to it.
 
 - An access token that both sides hold keeps working for an enabled person, also
   when the person lost the password. The list of decision 7 shows it for each
-  person. The two resets have the option `revokeAccessTokens`.
+  person. The password reset has the option `revokeAccessTokens`. The reset of the
+  factors is not on `main` yet, and its pull request has the same option.
+- With #5964, a restore ends every console session. So every person signs in again, and
+  a lost password takes effect at once.
+- Trust rules come from the backup. The live data holds no row of a deleted rule, so
+  the line cannot keep it off. The list of decision 7 shows it.
+- **Not covered: join tokens and runners.** They are data of a namespace, and each
+  restore takes them from the backup. A join token that was used or revoked after
+  the backup works again until it expires.
+- A runner that was retired after the backup is active again with its old key. The
+  operator retires it again. Only a revocation or a retirement in the current
+  maintenance mode stays, as today.
+- **Not covered: the key and the event secret of the GitHub App.** Both come from
+  the backup, also after a rotation. A connection of a namespace holds no secret.
+  When the operator deleted the old key at GitHub, the operator registers the app
+  again.
 - A token whose live row is gone, for example after a restore of an older
   backup, comes back. #1134 stays open for this.
 - **Condition of the build:** an e2e test goes from "nobody can sign in" to "the
