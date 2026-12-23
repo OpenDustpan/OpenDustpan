@@ -182,6 +182,35 @@ func TestResponseScanAtTheProxy(t *testing.T) {
 	}
 }
 
+// TestCutAnswerHoldsNoPartOfACredential checks an answer that the host cuts in the
+// middle of the credential. The client gets no byte of it.
+//
+// Guard under test: the check for io.EOF in scanReader.Read.
+func TestCutAnswerHoldsNoPartOfACredential(t *testing.T) {
+	t.Parallel()
+
+	const clean = "clean-"
+
+	e := newEnv(t, withHandler(func(w http.ResponseWriter, _ *http.Request) {
+		write(w, strings.Repeat(clean, 100)+probeValue[:len(probeValue)-1])
+		flush(w)
+		panic(http.ErrAbortHandler)
+	}))
+
+	rep, err := tryGet(t, e.client(t, http1), e.base()+"/v1/x", "")
+	if err == nil {
+		t.Error("the cut answer looks complete")
+	}
+
+	if !strings.HasPrefix(rep.body, clean) {
+		t.Errorf("the client got %q, want the clean bytes before the credential", rep.body)
+	}
+
+	if strings.Contains(rep.body, probeValue[:4]) {
+		t.Errorf("the client got a part of the credential: %q", rep.body)
+	}
+}
+
 // write writes s to w. A write error ends the handler of the fake host.
 func write(w http.ResponseWriter, s string) {
 	if _, err := w.Write([]byte(s)); err != nil {

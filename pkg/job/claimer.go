@@ -437,10 +437,11 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 }
 
 // Blocker moves a job to the state blocked after the server refused its
-// claim. DurableClaimer implements it. Block has the rules that its
+// claim. DurableClaimer implements it. The methods have the rules that its
 // documentation tells.
 type Blocker interface {
 	Block(ctx context.Context, id ID, blockerClaimID, address string, fence namespace.Fence) error
+	BlockForCase(ctx context.Context, id ID, blockerClaimID, strictCase string, fence namespace.Fence) error
 }
 
 var _ Blocker = (*DurableClaimer)(nil)
@@ -459,11 +460,22 @@ const blockFallbackReason = "claim overlaps another claim"
 // character shown as "?", and cut at blockAddressChars characters with the
 // marker "...". The raw address is never in the reason.
 func BlockReason(blockerClaimID, address string) string {
+	return "claim " + blockerClaimID + " overlaps " + safeBlockText(address)
+}
+
+// BlockCaseReason returns the Job.Reason of a job that takes turns with the
+// claim blockerClaimID for the strict case. It has the rules of BlockReason.
+func BlockCaseReason(blockerClaimID, strictCase string) string {
+	return "takes turns with claim " + blockerClaimID + ", case " + safeBlockText(strictCase)
+}
+
+// safeBlockText returns the safe form of a text for a block reason.
+func safeBlockText(text string) string {
 	var b strings.Builder
 
 	n := 0
 
-	for _, r := range address {
+	for _, r := range text {
 		// Defense in depth: this cut stays so that a long address never makes a long
 		// reason. It does not rely on the checks of the address in the handler and
 		// the registry, or on the bound of auditSafeBlockReason.
@@ -482,16 +494,14 @@ func BlockReason(blockerClaimID, address string) string {
 		n++
 	}
 
-	return "claim " + blockerClaimID + " overlaps " + b.String()
+	return b.String()
 }
 
-// auditSafeBlockReason returns BlockReason bounded to audit.MaxReasonLen
+// auditSafeBlockReason returns a block reason bounded to audit.MaxReasonLen
 // characters. A reason that the audit log still refuses becomes
 // blockFallbackReason, so that Block does not fail for the content of an
 // address or an ID.
-func auditSafeBlockReason(blockerClaimID, address string) string {
-	reason := BlockReason(blockerClaimID, address)
-
+func auditSafeBlockReason(reason string) string {
 	// Defense in depth: this bound stays so that a long blocker claim ID keeps the
 	// reason valid. It does not rely on the cut of the address in BlockReason or
 	// on the fixed text below.
@@ -533,6 +543,30 @@ func (c *DurableClaimer) Block(
 		return fmt.Errorf("%w: a block needs the blocking claim and the address", ErrInvalid)
 	}
 
+	return c.storeBlock(ctx, id, BlockReason(blockerClaimID, address), fence)
+}
+
+// BlockForCase blocks the job id as Block does, when the refused claim shares
+// no address with the claim blockerClaimID and takes turns with it for the
+// strict case. Job.Reason is BlockCaseReason. It returns ErrInvalid for an
+// empty blockerClaimID or strictCase.
+func (c *DurableClaimer) BlockForCase(
+	ctx context.Context, id ID, blockerClaimID, strictCase string, fence namespace.Fence,
+) error {
+	// Defense in depth: the registry stores a refused claim with a blocker and a
+	// case, and the handler passes them. This check stays so that a new caller
+	// cannot block a job with a reason that names nothing.
+	if blockerClaimID == "" || strictCase == "" {
+		return fmt.Errorf("%w: a block needs the blocking claim and the case", ErrInvalid)
+	}
+
+	return c.storeBlock(ctx, id, BlockCaseReason(blockerClaimID, strictCase), fence)
+}
+
+// storeBlock moves the job id to the state blocked with the safe form of the reason.
+func (c *DurableClaimer) storeBlock(ctx context.Context, id ID, text string, fence namespace.Fence) error {
+	reason := auditSafeBlockReason(text)
+
 	ctx, cancel := endContext(ctx)
 	defer cancel()
 
@@ -559,8 +593,6 @@ func (c *DurableClaimer) Block(
 		if j.State.Terminal() {
 			return nil
 		}
-
-		reason := auditSafeBlockReason(blockerClaimID, address)
 
 		_, err = c.jobs.Apply(ctx, Change{
 			Job: id, Version: j.Version, Event: EventBlocked, Wait: WaitNone, Reason: reason, Dispatch: nil,

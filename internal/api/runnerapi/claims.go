@@ -129,7 +129,16 @@ type claimResponse struct {
 	Blocker string `json:"blockerID,omitempty"`
 	// Overlap is the resource address that the blocker and this claim name,
 	// for a refused claim only.
-	Overlap   string     `json:"overlapAddress,omitempty"`
+	Overlap string `json:"overlapAddress,omitempty"`
+	// StrictCase is why this claim takes turns with every other claim of the
+	// workspace: data-source or data-source-unproven.
+	StrictCase string `json:"strictCase,omitempty"`
+	// RefusalCase is the case for which the blocker and this claim take turns,
+	// for a refused claim with no overlap address only.
+	RefusalCase string `json:"refusalCase,omitempty"`
+	// PlanID is the stored plan that the claim holds for. It is empty for a
+	// claim of the local wrapper and for a plan that the server could not read.
+	PlanID    string     `json:"planID,omitempty"`
 	StartedAt time.Time  `json:"startedAt"`
 	EndedAt   *time.Time `json:"endedAt,omitempty"`
 	// LeaseEndsAt is when the lease of a claim with no job ends. A claim of a
@@ -679,6 +688,9 @@ func newClaimResponse(claim workspace.Claim) claimResponse {
 		State:       string(claim.State),
 		Blocker:     claim.BlockerID,
 		Overlap:     claim.OverlapAddress,
+		StrictCase:  string(claim.StrictCase),
+		RefusalCase: string(claim.RefusalCase),
+		PlanID:      claim.PlanID,
 		StartedAt:   claim.StartedAt,
 		EndedAt:     nil,
 		LeaseEndsAt: nil,
@@ -725,7 +737,7 @@ func (h *Handler) refusalAnswer(ctx context.Context, id job.ID, err error, fence
 }
 
 // blockJob moves the job of a refused claim to blocked, with the blocking
-// claim and the overlapping address. A claim of the local wrapper has no job,
+// claim and the overlapping address or the strict case. A claim of the local wrapper has no job,
 // so nothing is blocked. It fails closed: a handler with no job blocker and a
 // job read or write error return an error, and the job is not blocked.
 func (h *Handler) blockJob(
@@ -745,7 +757,13 @@ func (h *Handler) blockJob(
 		return fmt.Errorf("block job %s: %w", id, errNoJobBlocker)
 	}
 
-	err := h.jobBlocker.Block(ctx, id, overlap.Blocker, overlap.Address, fence)
+	var err error
+	if overlap.Address == "" {
+		err = h.jobBlocker.BlockForCase(ctx, id, overlap.Blocker, string(overlap.Case), fence)
+	} else {
+		err = h.jobBlocker.Block(ctx, id, overlap.Blocker, overlap.Address, fence)
+	}
+
 	if err != nil {
 		h.logger.WarnContext(ctx, "block the job of a refused claim",
 			slog.String("job", string(id)), slog.String("error", err.Error()))

@@ -38,6 +38,7 @@ const pgMD5Len = 16
 const (
 	pgColArrival     = "arrival"
 	pgColUnitID      = "unit_id"
+	pgColSecret      = "secret"
 	pgColNameKey     = "name_key"
 	pgColCreatedAtMs = "created_at_ms"
 	pgColCreatedBy   = "created_by"
@@ -192,10 +193,30 @@ func pgCopyStackTables() []pgCopyTable {
 		{
 			table: "updates",
 			columns: []string{
-				pgColStackID, "id", pgColKind, "dry_run", pgColStatus, pgColVersion, pgColRevision,
-				"lease_digest", "lease_expires_at_ms", pgColCreatedAtMs, pgColStartedAtMs, pgColEndedAtMs,
-				pgColCreatedBy, "restored_from", "journal_version", "journal_closed", "token_id",
-				"journal_records_changed", pgColJobID, "git_head", "cli_version",
+				pgColStackID,
+				"id",
+				pgColKind,
+				"dry_run",
+				pgColStatus,
+				pgColVersion,
+				pgColRevision,
+				"lease_digest",
+				"lease_expires_at_ms",
+				pgColCreatedAtMs,
+				pgColStartedAtMs,
+				pgColEndedAtMs,
+				pgColCreatedBy,
+				"restored_from",
+				"journal_version",
+				"journal_closed",
+				"token_id",
+				"journal_records_changed",
+				pgColJobID,
+				"job_operation",
+				"job_claim",
+				"job_fence",
+				"git_head",
+				"cli_version",
 			},
 			orderBy: []string{pgColStackID, "id"},
 		},
@@ -311,9 +332,14 @@ func pgCopyOutputSharingTables() []pgCopyTable {
 			table: backup.TableOutputSharingRules,
 			columns: []string{
 				pgColNamespace, "id", "producer_kind", "producer_id", "consumer_kind", "consumer_namespace",
-				"consumer_id", "created_by", pgColCreatedAtMs,
+				"consumer_id", "created_by", pgColCreatedAtMs, "shares_each_plain", pgColVersion,
 			},
 			orderBy: []string{pgColNamespace, "id"},
+		},
+		{
+			table:   backup.TableOutputSharingRuleOutputs,
+			columns: []string{pgColNamespace, "rule_id", pgColName, pgColSecret},
+			orderBy: []string{pgColNamespace, "rule_id", pgColName},
 		},
 	}
 }
@@ -783,7 +809,7 @@ func pgCopyClaimTables() []pgCopyTable {
 			columns: []string{
 				"id", pgColWorkspaceID, pgColSeq, "base", "addresses", sinkColPrincipal, "job_id", "trigger_name",
 				pgColState, "started_at_ms", pgColEndedAtMs, "lease_ends_at_ms", "renewed_at_ms",
-				"blocker_id", "overlap_address", "last_client_serial",
+				"blocker_id", "overlap_address", "last_client_serial", "strict_case", "refusal_case", "plan_id",
 			},
 			orderBy: []string{"id"},
 		},
@@ -973,8 +999,8 @@ func pgCopyGrantTables() []pgCopyTable {
 		},
 		{
 			table:   "agent_secret_refs",
-			columns: []string{sinkColRef, "secret"},
-			orderBy: []string{sinkColRef, "secret"},
+			columns: []string{sinkColRef, pgColSecret},
+			orderBy: []string{sinkColRef, pgColSecret},
 		},
 		{
 			table:   "agent_egress_allowlist",

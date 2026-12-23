@@ -146,6 +146,9 @@ func sqliteBackupTables() []sqliteBackupTable {
 				"token_id",
 				"journal_records_changed",
 				backupColJobID,
+				"job_operation",
+				"job_claim",
+				"job_fence",
 				"git_head",
 				"cli_version",
 			},
@@ -584,8 +587,12 @@ func sqliteOutputSharingBackupTables() []sqliteBackupTable {
 			table: backup.TableOutputSharingRules,
 			columns: []string{
 				backupColNamespace, "id", "producer_kind", "producer_id", "consumer_kind", "consumer_namespace",
-				"consumer_id", "created_by", backupColCreatedAtMs,
+				"consumer_id", "created_by", backupColCreatedAtMs, "shares_each_plain", backupColVersion,
 			},
+		},
+		{
+			table:   backup.TableOutputSharingRuleOutputs,
+			columns: []string{backupColNamespace, "rule_id", backupColName, "secret"},
 		},
 	}
 }
@@ -893,7 +900,7 @@ func sqliteClaimBackupTables() []sqliteBackupTable {
 			columns: []string{
 				"id", backupColWorkspaceID, backupColSeq, "base", "addresses", "principal", "job_id", "trigger_name",
 				backupColState, "started_at_ms", backupColEndedAtMs, "lease_ends_at_ms", "renewed_at_ms",
-				"blocker_id", "overlap_address", "last_client_serial",
+				"blocker_id", "overlap_address", "last_client_serial", "strict_case", "refusal_case", "plan_id",
 			},
 		},
 	}

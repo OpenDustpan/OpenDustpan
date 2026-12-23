@@ -17,9 +17,24 @@ func TestClaimFromRowRefusesDamagedRows(t *testing.T) {
 	t.Parallel()
 
 	good := codec.ClaimRow{
-		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: `["a","b"]`, Principal: "ada", JobID: "job-1",
-		TriggerName: "", State: "accepted", StartedAtMs: 1_700_000_000_000, EndedAtMs: 0,
-		LeaseEndsAtMs: 0, RenewedAtMs: 0, BlockerID: "", OverlapAddress: "", LastClientSerial: -1,
+		ID:               "clm-1",
+		WorkspaceID:      "ws-1",
+		Base:             "sv-1",
+		Addresses:        `["a","b"]`,
+		Principal:        "ada",
+		JobID:            "job-1",
+		TriggerName:      "",
+		State:            "accepted",
+		StartedAtMs:      1_700_000_000_000,
+		EndedAtMs:        0,
+		LeaseEndsAtMs:    0,
+		RenewedAtMs:      0,
+		BlockerID:        "",
+		OverlapAddress:   "",
+		LastClientSerial: -1,
+		StrictCase:       "",
+		RefusalCase:      "",
+		PlanID:           "pln-1",
 	}
 
 	claim, err := codec.ClaimFromRow(good)
@@ -32,6 +47,7 @@ func TestClaimFromRowRefusesDamagedRows(t *testing.T) {
 	}
 
 	wrapper := good
+	wrapper.PlanID = ""
 	wrapper.JobID, wrapper.LeaseEndsAtMs, wrapper.RenewedAtMs = "", 1_700_000_090_000, 1_700_000_030_000
 
 	got, err := codec.ClaimFromRow(wrapper)
@@ -65,6 +81,20 @@ func TestClaimFromRowRefusesDamagedRows(t *testing.T) {
 		{"empty workspace", func(r *codec.ClaimRow) { r.WorkspaceID = "" }},
 		{"claim of a job with a lease", func(r *codec.ClaimRow) { r.LeaseEndsAtMs = 1 }},
 		{"claim with no job and no lease", func(r *codec.ClaimRow) { r.JobID = "" }},
+		{"unknown strict case", func(r *codec.ClaimRow) { r.StrictCase = "other" }},
+		{"unknown refusal case", func(r *codec.ClaimRow) {
+			r.State, r.BlockerID, r.RefusalCase = "refused", "clm-0", "other"
+		}},
+		{"accepted claim with a refusal case", func(r *codec.ClaimRow) { r.RefusalCase = "data-source" }},
+		{"refused claim with an address and a case", func(r *codec.ClaimRow) {
+			r.State, r.BlockerID, r.OverlapAddress, r.RefusalCase = "refused", "clm-0", "a", "data-source"
+		}},
+		{"claim of a job with no plan and no case", func(r *codec.ClaimRow) { r.PlanID = "" }},
+		{"data source claim with no plan", func(r *codec.ClaimRow) { r.PlanID, r.StrictCase = "", "data-source" }},
+		{"claim with no job and a plan", func(r *codec.ClaimRow) { r.JobID, r.LeaseEndsAtMs = "", 1 }},
+		{"claim with no job and a case", func(r *codec.ClaimRow) {
+			r.JobID, r.LeaseEndsAtMs, r.PlanID, r.StrictCase = "", 1, "", "data-source-unproven"
+		}},
 		{"claim of a job with a renewal", func(r *codec.ClaimRow) { r.RenewedAtMs = 1 }},
 		{"client serial below the value for none", func(r *codec.ClaimRow) { r.LastClientSerial = -2 }},
 		{"claim with no job and a client serial", func(r *codec.ClaimRow) {
@@ -147,9 +177,24 @@ func TestClaimFromRowReadsRefusedRow(t *testing.T) {
 	t.Parallel()
 
 	row := codec.ClaimRow{
-		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: `["a","b"]`, Principal: "ada", JobID: "job-1",
-		TriggerName: "", State: "refused", StartedAtMs: 1_700_000_000_000, EndedAtMs: 0,
-		LeaseEndsAtMs: 0, RenewedAtMs: 0, BlockerID: "clm-0", OverlapAddress: "b", LastClientSerial: -1,
+		ID:               "clm-1",
+		WorkspaceID:      "ws-1",
+		Base:             "sv-1",
+		Addresses:        `["a","b"]`,
+		Principal:        "ada",
+		JobID:            "job-1",
+		TriggerName:      "",
+		State:            "refused",
+		StartedAtMs:      1_700_000_000_000,
+		EndedAtMs:        0,
+		LeaseEndsAtMs:    0,
+		RenewedAtMs:      0,
+		BlockerID:        "clm-0",
+		OverlapAddress:   "b",
+		LastClientSerial: -1,
+		StrictCase:       "",
+		RefusalCase:      "",
+		PlanID:           "pln-1",
 	}
 
 	refused, err := codec.ClaimFromRow(row)

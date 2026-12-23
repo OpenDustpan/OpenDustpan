@@ -1232,7 +1232,40 @@ func finalizeInTx(
 		return err
 	}
 
+	if heldErr := checkNoStrictClaim(ctx, tx.q, row); heldErr != nil {
+		return heldErr
+	}
+
 	return writeFinalize(ctx, tx, wrow, row)
+}
+
+// checkNoStrictClaim refuses a finalize with no claim while a strict claim is
+// live on the workspace, except of the job of that claim. A strict claim registers under the same row lock, so
+// either the claim sees this version as current, or this check sees the claim.
+//
+// Defense in depth: the service refuses the write before it reads the body.
+// This check does not rely on the service; it stays so that a claim that
+// registers after that read still stops the commit.
+func checkNoStrictClaim(ctx context.Context, q *db.Queries, row codec.StateVersionRow) error {
+	held, err := q.GetLiveStrictClaimOfWorkspace(ctx, db.GetLiveStrictClaimOfWorkspaceParams{
+		WorkspaceID: row.WorkspaceID, NowMs: row.FinalizedAtMs,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read the strict claim of the workspace: %w", err)
+	}
+
+	// The job of the claim writes its own state.
+	if codec.SameJob(held.JobID, row.OriginJob) {
+		return nil
+	}
+
+	return &workspace.WholeUnitHeldError{
+		Claim: held.ID, Job: held.JobID, Case: workspace.StrictCase(held.StrictCase),
+	}
 }
 
 // checkFinalizeGuards runs the port checks of a finalize and returns the
@@ -1292,7 +1325,7 @@ func checkFinalizeHolder(
 		return workspace.ErrLockedByOther
 	}
 
-	return checkUnlockedSwitches(ctx, q, wrow)
+	return checkUnlockedWrite(ctx, q, wrow)
 }
 
 // checkFinalizeForced checks the forced-write switches of a forced finalize. A
@@ -1495,7 +1528,7 @@ func checkDeclareLock(sv workspace.StateVersion, wrow db.Workspace) error {
 // itself, so it is not checked as a client's forced write.
 func checkDeclareSwitches(ctx context.Context, q *db.Queries, sv workspace.StateVersion, wrow db.Workspace) error {
 	if sv.UnlockedWrite {
-		if err := checkUnlockedSwitches(ctx, q, wrow); err != nil {
+		if err := checkUnlockedWrite(ctx, q, wrow); err != nil {
 			return err
 		}
 	}
@@ -1507,6 +1540,56 @@ func checkDeclareSwitches(ctx context.Context, q *db.Queries, sv workspace.State
 	}
 
 	return nil
+}
+
+// checkUnlockedWrite checks an unlocked write in the caller's transaction: the
+// switches that allow it, and the manual lock that stops it. The declare and the
+// finalize both call it, so that neither can make one check without the other.
+func checkUnlockedWrite(ctx context.Context, q *db.Queries, wrow db.Workspace) error {
+	if err := checkUnlockedSwitches(ctx, q, wrow); err != nil {
+		return err
+	}
+
+	return refuseUnlockedWriteUnderManualLock(ctx, q, wrow)
+}
+
+// refuseUnlockedWriteUnderManualLock returns an error that matches
+// workspace.ErrLocked and manuallock.ErrLocked while a manual lock covers the
+// workspace wrow, on the workspace, on its collection or on its namespace. An
+// unlocked write holds no tool lock, so no phase of a job passes the manual
+// lock. The check runs in the transaction of the write, so a manual lock that
+// commits after the check of the service, or between the declare and the
+// finalize, is still seen. The check fails closed: a read that fails, or a
+// workspace that the inventory does not hold, refuses the write.
+//
+// Defense in depth: the service checks the manual lock before it declares the
+// version. This check does not rely on it.
+func refuseUnlockedWriteUnderManualLock(ctx context.Context, q *db.Queries, wrow db.Workspace) error {
+	ns := namespace.Name(wrow.Namespace)
+
+	locks, err := coveringLocksOfUnitID(ctx, q, ns, wrow.ID)
+	if errors.Is(err, manuallock.ErrNotLocked) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read manual lock of workspace: %w", err)
+	}
+
+	lock, err := manuallock.LockForPhase(locks, time.Time{})
+	if errors.Is(err, manuallock.ErrNotLocked) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("select manual lock of workspace: %w", err)
+	}
+
+	unit := collection.UnitRef{Namespace: ns, Tool: workspaceInventoryTool, Name: wrow.Name}
+
+	return fmt.Errorf("%w: %w", workspace.ErrLocked, &manuallock.LockedError{
+		Lock: lock, Unit: unit, Noun: lockNounWorkspace, Name: ns.String() + "/" + wrow.Name,
+	})
 }
 
 // checkUnlockedSwitches refuses an unlocked write when the namespace or the

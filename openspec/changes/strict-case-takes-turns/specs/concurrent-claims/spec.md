@@ -18,7 +18,7 @@ When a runner job registers a claim, the server SHALL read the newest stored pla
 
 ### Requirement: Claim holds for one plan
 
-When a runner job registers a claim, the server SHALL store the ID of the stored plan that it read. The server SHALL refuse the apply of a job whose newest stored plan is not the plan of its claim.
+When a runner job registers a claim, the server SHALL store the ID of the newest stored plan of the job, also when it cannot read that plan. When the job holds an accepted claim for an older plan, the server SHALL end that claim in the same transaction. When the plan of the registration is not the newest stored plan of the job in that transaction, the server SHALL end no claim, store no claim and answer 503. The server SHALL refuse the apply of a job whose newest stored plan is not the plan of its claim.
 
 #### Scenario: Plan again in the same job
 - **WHEN** a job registers a claim, plans again, and starts its apply under the first claim
@@ -26,7 +26,23 @@ When a runner job registers a claim, the server SHALL store the ID of the stored
 
 #### Scenario: New claim for the new plan
 - **WHEN** the job registers the same base and addresses again after it planned again
-- **THEN** the server does not answer with the claim of the first plan
+- **THEN** the server ends the claim of the first plan, records why, and accepts a new claim
+
+#### Scenario: Late registration for the older plan
+- **WHEN** a registration that read the first plan reaches the store after the job registered a claim for its second plan
+- **THEN** the server answers 503, and the claim of the second plan stays accepted
+
+#### Scenario: Registration while the job plans again
+- **WHEN** a job that holds an accepted claim registers before its new plan is stored
+- **THEN** the server answers 503, the old claim stays accepted, and the job is not blocked
+
+#### Scenario: Retry while a store fails
+- **WHEN** a job sends its registration again and the server cannot read the same plan any more
+- **THEN** the server answers with the stored claim
+
+#### Scenario: Job store down
+- **WHEN** a job registers a claim and the job store does not answer
+- **THEN** the server answers 503 and stores no claim
 
 ### Requirement: Strict claim takes turns
 
@@ -58,7 +74,7 @@ When the base of a strict claim is not the current state version, the server SHA
 
 ### Requirement: Strict upload commits the whole document
 
-When a job uploads state under a live strict claim, the server SHALL store the uploaded document with the serial of the current state version plus 1. The server SHALL refuse an upload that changes a managed resource instance outside the claim.
+When a job uploads state under a live strict claim, the server SHALL store the data resources, the outputs and the claimed managed instances of the upload, with the serial of the current state version plus 1. A managed instance that the claim does not name keeps its stored form, except the members that OpenTofu copies from the configuration, which come from the upload. The server SHALL refuse an upload that changes a managed resource instance outside the claim.
 
 #### Scenario: Data resource in the upload
 - **WHEN** the upload changes a data resource and a managed instance of the claim
@@ -78,7 +94,11 @@ When a strict claim makes a state version, the server SHALL record the strict ca
 
 ### Requirement: Direct write refused
 
-While a strict claim is accepted, the server SHALL answer 423 to a state write that is not under that claim.
+While a strict claim is accepted, the server SHALL answer 423 to a state write of a caller that is not the job of that claim. The server SHALL accept a direct write of the job of the claim only when the current state version is the base of the claim or a version of that job.
+
+#### Scenario: Direct write of the job of the claim
+- **WHEN** the job of the strict claim writes its state through the HTTP backend
+- **THEN** the server stores the state, and answers 409 when another version became current after the base
 
 #### Scenario: Direct write
 - **WHEN** a direct write arrives while a strict claim is accepted

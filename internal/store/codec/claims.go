@@ -69,6 +69,12 @@ type ClaimRow struct {
 	// LastClientSerial is the client serial of the last committed upload under
 	// the claim, or -1 when the claim has none.
 	LastClientSerial int64
+	// StrictCase is the strict case of the claim, or empty.
+	StrictCase string
+	// RefusalCase is the strict case that refused a claim, or empty.
+	RefusalCase string
+	// PlanID is the stored plan of the claim of a job, or empty.
+	PlanID string
 }
 
 // noSerial is the stored form of a serial that does not exist. A state serial
@@ -177,7 +183,7 @@ func ClaimFromRow(r ClaimRow) (workspace.Claim, error) {
 		renewed = FromMillis(r.RenewedAtMs)
 	}
 
-	return workspace.Claim{
+	claim := workspace.Claim{
 		ID:          r.ID,
 		WorkspaceID: workspace.ID(r.WorkspaceID),
 		Base:        workspace.StateVersionID(r.Base),
@@ -194,7 +200,18 @@ func ClaimFromRow(r ClaimRow) (workspace.Claim, error) {
 		BlockerID:        r.BlockerID,
 		OverlapAddress:   r.OverlapAddress,
 		LastClientSerial: lastSerial,
-	}, nil
+		StrictCase:       workspace.StrictCase(r.StrictCase),
+		RefusalCase:      workspace.StrictCase(r.RefusalCase),
+		PlanID:           r.PlanID,
+	}
+
+	// A claim of a job that names no plan and takes no turns never reads as a
+	// claim that is compared by its addresses.
+	if !workspace.ValidClaimPlan(&claim) {
+		return workspace.Claim{}, fmt.Errorf("%w: the plan of the claim does not agree with its job", ErrClaimRow)
+	}
+
+	return claim, nil
 }
 
 // checkClaimSet checks that the stored address set of a claim is what the
@@ -249,26 +266,33 @@ func checkClaimState(r *ClaimRow) (workspace.ClaimState, error) {
 }
 
 // checkClaimBlocker checks that only a refused claim has a blocker, and that a
-// refused claim has a job, a blocker and an address, and no lease or end time.
+// refused claim has a job, a blocker, exactly one of an address and a strict
+// case, and no lease or end time.
 func checkClaimBlocker(state workspace.ClaimState, r *ClaimRow) error {
-	hasBlocker := r.BlockerID != "" || r.OverlapAddress != ""
+	hasBlocker := r.BlockerID != "" || r.OverlapAddress != "" || r.RefusalCase != ""
 
 	switch {
 	case state != workspace.ClaimRefused && hasBlocker:
 		return fmt.Errorf("%w: only a refused claim has a blocker", ErrClaimRow)
 	case state == workspace.ClaimRefused && (r.EndedAtMs != 0 || r.LeaseEndsAtMs != 0 || r.JobID == "" ||
-		r.BlockerID == "" || r.OverlapAddress == ""):
-		return fmt.Errorf("%w: a refused claim has a job, a blocker and an address, and no lease or end time",
-			ErrClaimRow)
+		r.BlockerID == "" || (r.OverlapAddress == "") == (r.RefusalCase == "")):
+		return fmt.Errorf(
+			"%w: a refused claim has a job, a blocker, an address or a strict case, and no lease or end time",
+			ErrClaimRow,
+		)
 	default:
 		return nil
 	}
 }
 
-// checkClaimFields checks that the lease of a row agrees with its job and that
-// the fields that a claim always has are not empty.
+// checkClaimFields checks that the lease of a row agrees with its job, that its
+// strict cases are known, and that the fields that a claim always has are not
+// empty. An unknown case never reads as no case: the claim would then stop
+// taking turns.
 func checkClaimFields(r *ClaimRow) error {
 	switch {
+	case !workspace.StrictCase(r.StrictCase).Valid() || !workspace.StrictCase(r.RefusalCase).Valid():
+		return fmt.Errorf("%w: unknown strict case", ErrClaimRow)
 	case leaseDamaged(r):
 		return fmt.Errorf("%w: the lease of the claim does not agree with its job", ErrClaimRow)
 	case r.JobID == "" && r.LastClientSerial != noSerial:

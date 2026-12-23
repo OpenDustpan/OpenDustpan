@@ -1191,6 +1191,14 @@ CREATE TABLE oidc_providers (
     created_at_ms bigint NOT NULL
 );
 
+CREATE TABLE output_sharing_rule_outputs (
+    namespace text NOT NULL,
+    rule_id text NOT NULL,
+    name text NOT NULL,
+    secret boolean NOT NULL,
+    CONSTRAINT output_sharing_rule_outputs_name_check CHECK (((octet_length(name) >= 1) AND (octet_length(name) <= 256)))
+);
+
 CREATE TABLE output_sharing_rules (
     namespace text NOT NULL,
     id text NOT NULL,
@@ -1201,13 +1209,16 @@ CREATE TABLE output_sharing_rules (
     consumer_id text DEFAULT ''::text NOT NULL,
     created_by text NOT NULL,
     created_at_ms bigint NOT NULL,
+    shares_each_plain boolean NOT NULL,
+    version bigint NOT NULL,
     CONSTRAINT output_sharing_rules_namespace_check CHECK ((consumer_namespace = namespace)),
     CONSTRAINT output_sharing_rules_consumer_check CHECK ((((consumer_kind = 'namespace'::text) AND (consumer_id = ''::text)) OR ((consumer_kind = ANY (ARRAY['unit'::text, 'collection'::text])) AND (consumer_id <> ''::text)))),
     CONSTRAINT output_sharing_rules_created_at_ms_check CHECK ((created_at_ms >= 0)),
     CONSTRAINT output_sharing_rules_created_by_check CHECK ((created_by <> ''::text)),
     CONSTRAINT output_sharing_rules_id_check CHECK (((length(id) >= 1) AND (length(id) <= 64) AND (id ~ '^[a-z0-9_-]+$'::text))),
     CONSTRAINT output_sharing_rules_producer_check CHECK (((producer_kind = 'namespace'::text) = (producer_id = ''::text))),
-    CONSTRAINT output_sharing_rules_producer_kind_check CHECK ((producer_kind = ANY (ARRAY['unit'::text, 'collection'::text, 'namespace'::text])))
+    CONSTRAINT output_sharing_rules_producer_kind_check CHECK ((producer_kind = ANY (ARRAY['unit'::text, 'collection'::text, 'namespace'::text]))),
+    CONSTRAINT output_sharing_rules_version_check CHECK ((version >= 1))
 );
 
 CREATE TABLE passkey_challenges (
@@ -1774,7 +1785,8 @@ CREATE TABLE sign_in_providers (
     name_claim text DEFAULT ''::text NOT NULL,
     username_claim text DEFAULT ''::text NOT NULL,
     email_claim text DEFAULT ''::text NOT NULL,
-    CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text])))
+    CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text]))),
+    CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'scim-token', 'sign-in', 'system', 'token'))
 );
 
 CREATE TABLE sign_in_requests (
@@ -2031,6 +2043,9 @@ CREATE TABLE updates (
     token_id text DEFAULT ''::text NOT NULL,
     journal_records_changed boolean DEFAULT false NOT NULL,
     job_id text DEFAULT ''::text NOT NULL,
+    job_operation text DEFAULT ''::text NOT NULL,
+    job_claim bigint DEFAULT 0 NOT NULL,
+    job_fence bigint DEFAULT 0 NOT NULL,
     git_head text DEFAULT ''::text NOT NULL,
     cli_version text DEFAULT ''::text NOT NULL
 );
@@ -2090,18 +2105,26 @@ CREATE TABLE workspace_claims (
     blocker_id text DEFAULT ''::text NOT NULL,
     overlap_address text DEFAULT ''::text NOT NULL,
     last_client_serial bigint DEFAULT '-1'::integer NOT NULL,
+    strict_case text DEFAULT ''::text NOT NULL,
+    refusal_case text DEFAULT ''::text NOT NULL,
+    plan_id text DEFAULT ''::text NOT NULL,
     CONSTRAINT workspace_claims_base_check CHECK ((base <> ''::text)),
     CONSTRAINT workspace_claims_blocker_check CHECK (((state = 'refused'::text) = (blocker_id <> ''::text))),
     CONSTRAINT workspace_claims_id_check CHECK ((id <> ''::text)),
     CONSTRAINT workspace_claims_last_client_serial_check CHECK ((last_client_serial >= '-1'::integer)),
     CONSTRAINT workspace_claims_lease_ends_at_ms_check CHECK ((lease_ends_at_ms >= 0)),
     CONSTRAINT workspace_claims_lease_job_check CHECK (((job_id = ''::text) = (lease_ends_at_ms > 0))),
-    CONSTRAINT workspace_claims_overlap_check CHECK (((blocker_id = ''::text) = (overlap_address = ''::text))),
+    CONSTRAINT workspace_claims_one_refusal_check CHECK (((overlap_address = ''::text) OR (refusal_case = ''::text))),
+    CONSTRAINT workspace_claims_overlap_check CHECK (((blocker_id = ''::text) = ((overlap_address = ''::text) AND (refusal_case = ''::text)))),
+    CONSTRAINT workspace_claims_plan_check CHECK (((job_id = ''::text) OR (plan_id <> ''::text) OR (strict_case = 'data-source-unproven'::text))),
     CONSTRAINT workspace_claims_principal_check CHECK ((principal <> ''::text)),
+    CONSTRAINT workspace_claims_refusal_case_check CHECK ((refusal_case = ANY (ARRAY[''::text, 'data-source'::text, 'data-source-unproven'::text]))),
     CONSTRAINT workspace_claims_refused_job_check CHECK (((state <> 'refused'::text) OR (job_id <> ''::text))),
     CONSTRAINT workspace_claims_renewed_at_ms_check CHECK ((renewed_at_ms >= 0)),
     CONSTRAINT workspace_claims_seq_check CHECK ((seq >= 1)),
-    CONSTRAINT workspace_claims_state_check CHECK ((state = ANY (ARRAY['accepted'::text, 'ended'::text, 'refused'::text])))
+    CONSTRAINT workspace_claims_state_check CHECK ((state = ANY (ARRAY['accepted'::text, 'ended'::text, 'refused'::text]))),
+    CONSTRAINT workspace_claims_strict_case_check CHECK ((strict_case = ANY (ARRAY[''::text, 'data-source'::text, 'data-source-unproven'::text]))),
+    CONSTRAINT workspace_claims_strict_job_check CHECK (((job_id <> ''::text) OR ((strict_case = ''::text) AND (plan_id = ''::text))))
 );
 
 CREATE TABLE workspace_resource_changes (
@@ -2170,7 +2193,8 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-profile-purge', 'housekeeping:profile-purge', 'housekeeping:profile-purge', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'service', 'builtin', 0, 0),
-    ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0);
+    ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-write-back-cleanup', 'housekeeping:write-back-cleanup', 'housekeeping:write-back-cleanup', 'service', 'builtin', 0, 0);
 
 ALTER TABLE ONLY access_token_policy
     ADD CONSTRAINT access_token_policy_pkey PRIMARY KEY (id);
@@ -2474,6 +2498,9 @@ ALTER TABLE ONLY object_context
 
 ALTER TABLE ONLY oidc_providers
     ADD CONSTRAINT oidc_providers_pkey PRIMARY KEY (provider_id);
+
+ALTER TABLE ONLY output_sharing_rule_outputs
+    ADD CONSTRAINT output_sharing_rule_outputs_pkey PRIMARY KEY (namespace, rule_id, name);
 
 ALTER TABLE ONLY output_sharing_rules
     ADD CONSTRAINT output_sharing_rules_pkey PRIMARY KEY (namespace, id);
@@ -3112,6 +3139,9 @@ ALTER TABLE ONLY object_context_owners
 
 ALTER TABLE ONLY passkeys
     ADD CONSTRAINT passkeys_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY output_sharing_rule_outputs
+    ADD CONSTRAINT output_sharing_rule_outputs_rule_fkey FOREIGN KEY (namespace, rule_id) REFERENCES output_sharing_rules(namespace, id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY output_sharing_rules
     ADD CONSTRAINT output_sharing_rules_namespace_fkey FOREIGN KEY (namespace) REFERENCES namespaces(name);

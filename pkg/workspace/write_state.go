@@ -154,6 +154,10 @@ func (s *Service) checkStreamAdmission(
 		return noAdmission(), fmt.Errorf("write state of %s: %w", w.Ref, jobErr)
 	}
 
+	if heldErr := s.refuseDuringStrictClaim(ctx, w.ID, JobFrom(ctx)); heldErr != nil {
+		return noAdmission(), fmt.Errorf("write state of %s: %w", w.Ref, heldErr)
+	}
+
 	unlocked, used, err := declareOverrides(
 		w,
 		in.Holder,

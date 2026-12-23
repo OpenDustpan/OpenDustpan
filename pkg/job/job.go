@@ -86,7 +86,7 @@ var (
 	ErrLocked = errors.New("a manual lock covers the unit")
 	// ErrUnitGone reports a dispatch of a job whose unit is not in the
 	// inventory: no manual lock of the unit can be read, so the dispatch
-	// fails closed. The job stays queued.
+	// fails closed. The reconcile ends such a job with ReasonUnitGone.
 	ErrUnitGone = errors.New("the unit of the job is not in the inventory")
 	// ErrUnitOutsideFence reports a start whose unit ID names no live unit of
 	// the namespace of the fence, or whose unit the store could not read.
@@ -497,8 +497,14 @@ type Job struct {
 	// A read of the output of another unit, by a job that a trigger started,
 	// finds the last saver of the trigger by this record.
 	Trigger *TriggerRef
+	// Intent is what the deliver phase of a write-back job was about to write.
+	// It is set before the commit, and nil when no commit started.
+	Intent *DeliveryIntent
 	// Delivery is the result of the deliver phase of a write-back job.
 	Delivery *DeliveryResult
+	// Cleanup is what happened to the branch of a write-back job that ended
+	// without success, or nil.
+	Cleanup *Cleanup
 	// Closed is the state version that ended a write-back job.
 	Closed *StateVersion
 	// Verification tells whether the closing state version came from the

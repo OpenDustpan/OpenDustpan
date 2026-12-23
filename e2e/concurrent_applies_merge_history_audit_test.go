@@ -114,12 +114,16 @@ func checkClaimMergeHistory(t *testing.T, env *e2e.Env) {
 	t.Helper()
 	ctx := t.Context()
 	a, credA := jobTokenOfAJob(t, env)
+	// The plan goes in before the base: a plan that is older than the current
+	// state version is stale, and its upload is refused.
+	storeClaimPlan(ctx, t, a, claimPlanManaged)
 	ws := env.WorkspaceIDByName(ctx, t, jobsUnit)
 	mergeLock(t, env, ws, "lock", env.TokenA())
 	base := declareMerge(t, env, ws, env.TokenA(), mergeState{serial: 1, resources: ""})
 	base.put(t, env)
 	mergeLock(t, env, ws, "unlock", env.TokenA())
 	b, credB := secondJobToken(ctx, t, env)
+	storeClaimPlan(ctx, t, b, claimPlanManaged)
 	run := mergeRun{env: env, ws: ws, base: base.id}
 	claimA := run.register(t, a.job, credA.Token, "aws_instance.a")
 	claimB := run.register(t, b.job, credB.Token, "aws_instance.b")
@@ -150,6 +154,7 @@ func checkClaimMergeHistory(t *testing.T, env *e2e.Env) {
 	run.readHistory(t, [2]string{second.id, first.id}, [2]string{b.job, a.job}, [2]string{claimB, claimA})
 	// Job A ends, so its claim ends and frees aws_instance.a for the claims of
 	// the stale-base step.
+	env.ReturnToPlanOfJob(ctx, t, a.job)
 	wantNoContent(t, "finish the phase of job A", func() (int, []byte) {
 		return a.launcher.Post(ctx, t, protocol.PathSessionFinish,
 			protocol.Finish{Succeeded: true, Message: "the merge of job A committed"})
@@ -385,6 +390,9 @@ func checkOverlappingApplies(t *testing.T, env *e2e.Env, cli e2e.Install) {
 	t.Helper()
 	ctx := t.Context()
 	a, credA := jobTokenOfAJob(t, env)
+	// The plan goes in before the base: a plan that is older than the current
+	// state version is stale, and its upload is refused.
+	storeClaimPlan(ctx, t, a, claimPlanManaged)
 	ws := env.WorkspaceIDByName(ctx, t, jobsUnit)
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "main.tf"), mergeBaseConfig)
@@ -395,6 +403,7 @@ func checkOverlappingApplies(t *testing.T, env *e2e.Env, cli e2e.Install) {
 	baseIDs := checkMergeResources(t, seed, "base")
 	base := publishMerge(t, env, ws, env.TokenA(), seed)
 	b, credB := secondJobToken(ctx, t, env)
+	storeClaimPlan(ctx, t, b, claimPlanManaged)
 	run := mergeRun{env: env, ws: ws, base: base.id}
 	baseSerial := run.currentSerial(t, base.id)
 	claimA := run.register(t, a.job, credA.Token, "terraform_data.a")

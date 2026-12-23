@@ -46,7 +46,7 @@ CREATE TABLE "updates" (
     lease_expires_at_ms INTEGER NOT NULL,
     created_at_ms       INTEGER NOT NULL,
     started_at_ms       INTEGER NOT NULL,
-    ended_at_ms         INTEGER NOT NULL, created_by TEXT NOT NULL DEFAULT '', restored_from INTEGER NOT NULL DEFAULT 0, journal_version INTEGER NOT NULL DEFAULT 0, journal_closed INTEGER NOT NULL DEFAULT 0, token_id TEXT NOT NULL DEFAULT '', journal_records_changed INTEGER NOT NULL DEFAULT 0, job_id TEXT NOT NULL DEFAULT '', git_head TEXT NOT NULL DEFAULT '', cli_version TEXT NOT NULL DEFAULT '',
+    ended_at_ms         INTEGER NOT NULL, created_by TEXT NOT NULL DEFAULT '', restored_from INTEGER NOT NULL DEFAULT 0, journal_version INTEGER NOT NULL DEFAULT 0, journal_closed INTEGER NOT NULL DEFAULT 0, token_id TEXT NOT NULL DEFAULT '', journal_records_changed INTEGER NOT NULL DEFAULT 0, job_id TEXT NOT NULL DEFAULT '', job_operation TEXT NOT NULL DEFAULT '', job_claim INTEGER NOT NULL DEFAULT 0, job_fence INTEGER NOT NULL DEFAULT 0, git_head TEXT NOT NULL DEFAULT '', cli_version TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (stack_id, id),
     FOREIGN KEY (stack_id) REFERENCES stacks (id) ON DELETE CASCADE
 ) STRICT;
@@ -589,6 +589,16 @@ CREATE TABLE oidc_providers (
     created_at_ms INTEGER NOT NULL
 ) STRICT;
 
+-- The outputs that a sharing rule names. A name is in one list of the rule only.
+CREATE TABLE output_sharing_rule_outputs (
+    namespace TEXT    NOT NULL,
+    rule_id   TEXT    NOT NULL,
+    name      TEXT    NOT NULL CHECK (length(CAST(name AS BLOB)) >= 1 AND length(CAST(name AS BLOB)) <= 256),
+    secret    INTEGER NOT NULL CHECK (secret IN (0, 1)),
+    PRIMARY KEY (namespace, rule_id, name),
+    FOREIGN KEY (namespace, rule_id) REFERENCES output_sharing_rules (namespace, id) ON DELETE CASCADE
+) STRICT;
+
 CREATE TABLE output_sharing_rules (
     namespace          TEXT    NOT NULL REFERENCES namespaces (name),
     id                 TEXT    NOT NULL CHECK (length(id) >= 1 AND length(id) <= 64 AND id NOT GLOB '*[^a-z0-9_-]*'),
@@ -599,6 +609,8 @@ CREATE TABLE output_sharing_rules (
     consumer_id        TEXT    NOT NULL DEFAULT '',
     created_by         TEXT    NOT NULL CHECK (created_by <> ''),
     created_at_ms      INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    shares_each_plain  INTEGER NOT NULL CHECK (shares_each_plain IN (0, 1)),
+    version            INTEGER NOT NULL CHECK (version >= 1),
     PRIMARY KEY (namespace, id),
     CHECK ((producer_kind = 'namespace') = (producer_id = '')),
     CHECK (consumer_namespace = namespace),
@@ -634,7 +646,8 @@ CREATE TABLE sign_in_providers (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     version       INTEGER NOT NULL
-, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', subject_claim TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '') STRICT;
+, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', subject_claim TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '',
+    CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
 
 CREATE TABLE durable_operations (
     id                  TEXT    NOT NULL PRIMARY KEY,
@@ -1171,9 +1184,15 @@ CREATE TABLE workspace_claims (
     blocker_id    TEXT    NOT NULL DEFAULT '',
     overlap_address TEXT  NOT NULL DEFAULT '',
     last_client_serial INTEGER NOT NULL DEFAULT -1 CHECK (last_client_serial >= -1),
+    strict_case   TEXT    NOT NULL DEFAULT '' CHECK (strict_case IN ('', 'data-source', 'data-source-unproven')),
+    refusal_case  TEXT    NOT NULL DEFAULT '' CHECK (refusal_case IN ('', 'data-source', 'data-source-unproven')),
+    plan_id       TEXT    NOT NULL DEFAULT '',
     CHECK ((job_id = '') = (lease_ends_at_ms > 0)),
     CHECK ((state = 'refused') = (blocker_id <> '')),
-    CHECK ((blocker_id = '') = (overlap_address = '')),
+    CHECK ((blocker_id = '') = (overlap_address = '' AND refusal_case = '')),
+    CHECK (overlap_address = '' OR refusal_case = ''),
+    CHECK (job_id <> '' OR (strict_case = '' AND plan_id = '')),
+    CHECK (job_id = '' OR plan_id <> '' OR strict_case = 'data-source-unproven'),
     CHECK (state <> 'refused' OR job_id <> ''),
     UNIQUE (workspace_id, seq)
 ) STRICT;
@@ -2456,4 +2475,5 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-profile-purge', 'housekeeping:profile-purge', 'housekeeping:profile-purge', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'service', 'builtin', 0, 0),
-    ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0);
+    ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-write-back-cleanup', 'housekeeping:write-back-cleanup', 'housekeeping:write-back-cleanup', 'service', 'builtin', 0, 0);

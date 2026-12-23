@@ -872,6 +872,10 @@ The reservation of the resource instances that one saved plan changes and reads.
 _Avoid_: Claim (alone: a claim is also the durable claim of a phase, the claim of a runner and the job-ID claim), resource lock, reservation
 _Copy says_: "claim" on a page that is only about applies.
 
+**Strict claim**:
+An apply claim that takes turns with every other apply claim of its workspace, whatever its addresses are. The claim names its case: the plan reads a data source, or the server cannot read the plan. Its base is the current state version.
+_Avoid_: Exclusive claim, full lock, workspace lock (a lock holds the workspace against each write)
+
 **Lineage**:
 The identifier that all state versions of one state history share.
 _Avoid_: History ID

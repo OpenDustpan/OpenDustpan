@@ -251,6 +251,7 @@ var families = map[identity.Action]Family{
 	identity.ActionJobCancel:                         FamilyData,
 	identity.ActionJobApprove:                        FamilyData,
 	identity.ActionJobReconcile:                      FamilyData,
+	identity.ActionJobCleanUp:                        FamilyData,
 	identity.ActionNamespaceReadRunners:              FamilyData,
 	identity.ActionNamespaceManageRunners:            FamilyData,
 	identity.ActionNamespaceManageAgentRuns:          FamilyData,

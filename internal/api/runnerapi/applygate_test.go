@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -76,6 +77,26 @@ func (f toolJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 
 	apply.Kind, apply.Operation = job.PhaseApply, string(id)
 	j.ID, j.Spec.Unit, j.Phases = id, unit, []job.Phase{apply}
+
+	return j, nil
+}
+
+// plannedJobs is a job reader whose jobs stored the plan that the plan reader
+// of the claims world gives for them.
+type plannedJobs struct {
+	job.Store
+}
+
+func (f plannedJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
+	j, err := f.Store.Get(ctx, id)
+	if err != nil {
+		return job.Job{}, fmt.Errorf("read the job: %w", err)
+	}
+
+	var plan job.PlanRef
+
+	plan.ID = claimplantest.ManagedID(string(id))
+	j.Phases[0].Plan = &plan
 
 	return j, nil
 }
@@ -152,7 +173,7 @@ func TestApplyClaimGateOverRealRegistry(t *testing.T) {
 
 	pc := livePhaseClaim("job-1")
 	ops := liveOps(pc)
-	gate := runnerapi.NewApplyClaimGate(w.env.store.jobs, ops, w.registry, time.Now)
+	gate := runnerapi.NewApplyClaimGate(plannedJobs{w.env.store.jobs}, ops, w.registry, time.Now)
 
 	if err := gate.ApplyClaimHeld(t.Context(), pc); err != nil {
 		t.Fatalf("gate for an accepted claim = %v, want nil", err)
@@ -176,7 +197,7 @@ func TestApplyClaimGateOverRealRegistry(t *testing.T) {
 
 	broken, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: w.spaces, Versions: &testClaimVersions{versions: nil}, Deleted: w.deleted,
-		Store: downClaims{ClaimStore: w.store}, Manual: nil, Now: nil, Lease: 0,
+		Store: downClaims{ClaimStore: w.store}, Manual: nil, Plans: claimplantest.Managed, Now: nil, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -184,12 +205,14 @@ func TestApplyClaimGateOverRealRegistry(t *testing.T) {
 
 	pc.Job = "job-1"
 
-	got := runnerapi.NewApplyClaimGate(w.env.store.jobs, ops, broken, time.Now).ApplyClaimHeld(t.Context(), pc)
+	got := runnerapi.NewApplyClaimGate(plannedJobs{w.env.store.jobs}, ops, broken, time.Now).
+		ApplyClaimHeld(t.Context(), pc)
 	if !errors.Is(got, errClaimStoreDown) {
 		t.Fatalf("gate over a registry that fails = %v, want the error of the store, never nil", got)
 	}
 
-	none := runnerapi.NewApplyClaimGate(w.env.store.jobs, ops, nil, time.Now).ApplyClaimHeld(t.Context(), pc)
+	none := runnerapi.NewApplyClaimGate(plannedJobs{w.env.store.jobs}, ops, nil, time.Now).
+		ApplyClaimHeld(t.Context(), pc)
 	if !errors.Is(none, job.ErrApplyClaimRequired) {
 		t.Fatalf("gate with no registry = %v, want ErrApplyClaimRequired", none)
 	}
@@ -301,7 +324,7 @@ func TestApplyClaimGateDeniesLostLease(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			gate := runnerapi.NewApplyClaimGate(w.env.store.jobs, tc.ops, w.registry, time.Now)
+			gate := runnerapi.NewApplyClaimGate(plannedJobs{w.env.store.jobs}, tc.ops, w.registry, time.Now)
 
 			err := gate.ApplyClaimHeld(t.Context(), tc.pc)
 			if tc.want == nil && err != nil {
@@ -368,7 +391,7 @@ func TestApplyDeniedWhenBothLayersFail(t *testing.T) {
 
 		w := newClaimWorld(t, allowAllAuthorizer{})
 		pc := livePhaseClaim("job-3")
-		gate := runnerapi.NewApplyClaimGate(w.env.store.jobs, liveOps(pc), w.registry, time.Now)
+		gate := runnerapi.NewApplyClaimGate(plannedJobs{w.env.store.jobs}, liveOps(pc), w.registry, time.Now)
 
 		if err := gate.ApplyClaimHeld(t.Context(), pc); !errors.Is(err, job.ErrApplyClaimRequired) {
 			t.Fatalf("gate = %v, want ErrApplyClaimRequired", err)

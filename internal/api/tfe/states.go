@@ -507,6 +507,7 @@ func (h *Handler) restoreStateVersion(
 	if err != nil {
 		h.recordChangedRestore(r, p, obj, want.Current, err)
 		h.recordLockBindingRefusal(r, p, obj, err)
+		h.recordClaimRefusal(r, p, obj, err)
 
 		if errors.Is(err, workspace.ErrLockedByOther) {
 			holder := h.refusingHolder(ctx, src.Workspace, err)
@@ -986,6 +987,19 @@ func (h *Handler) guardRestore(
 	record, ok := h.admitStateWrite(w, r, p, obj, check)
 
 	return expect, record, ok
+}
+
+// recordClaimRefusal writes the denied unit:write entry of a restore that a live
+// claim of a runner job refuses. Each other error writes nothing here.
+func (h *Handler) recordClaimRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
+	if !errors.Is(err, workspace.ErrWholeUnitLocked) {
+		return
+	}
+
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj, Reason: "an apply holds the workspace",
+		ReasonWithin: nil, Window: 0,
+	})
 }
 
 // recordChangedRestore writes the denied audit entry of a restore that found

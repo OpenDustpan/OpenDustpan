@@ -605,7 +605,7 @@ func (h *Handler) applyClaim(ctx context.Context, j *job.Job) error {
 			return fmt.Errorf("%w: this server has no claim registry", workspace.ErrClaimRequired)
 		}
 
-		return h.claims.ApplyClaim(ctx, workspace.ID(j.Spec.Unit.UnitID()), string(j.ID))
+		return h.claims.ApplyClaim(ctx, workspace.ID(j.Spec.Unit.UnitID()), string(j.ID), j.NewestPlanID())
 	case "pulumi":
 		return nil
 	default:

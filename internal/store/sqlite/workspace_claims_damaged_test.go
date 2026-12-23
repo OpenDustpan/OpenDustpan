@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/pkg/workspace"
 	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
@@ -67,7 +68,14 @@ func wantDamagedTouchRefused(t *testing.T, addresses string, all int) {
 	}
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Store: s, Now: nil, Lease: 0,
+		Workspaces: s,
+		Versions:   s,
+		Deleted:    s,
+		Manual:     nil,
+		Plans:      claimplantest.Managed,
+		Store:      s,
+		Now:        nil,
+		Lease:      0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

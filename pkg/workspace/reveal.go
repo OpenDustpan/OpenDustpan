@@ -37,6 +37,7 @@ const (
 	// that the instance address is built from. They repeat the wire names,
 	// so the lookup and the read agree.
 	modeFieldName   = "mode"
+	dataModeName    = "data"
 	typeFieldName   = "type"
 	nameFieldName   = "name"
 	moduleFieldName = "module"

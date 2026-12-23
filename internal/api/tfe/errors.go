@@ -694,10 +694,25 @@ func classifyMerge(err error) (errorClass, bool) {
 		return errorClass{
 			status: http.StatusLocked,
 			title:  "locked",
-			detail: "The workspace needs the whole-unit lock. Wait for the other apply to finish.",
+			detail: wholeUnitLockedText(err),
 			code:   errcode.StateVersionWholeUnitLocked,
 			args:   nil,
 		}, true
 	}
 	return unclassified(), false
+}
+
+// wholeUnitLockedText returns the detail of the answer to a write that the
+// whole-unit lock refuses. It names the claim that takes turns, its job and
+// its case, when a strict claim holds the workspace.
+func wholeUnitLockedText(err error) string {
+	const wait = "Wait for the other apply to finish."
+
+	held, ok := errors.AsType[*workspace.WholeUnitHeldError](err)
+	if !ok || held.Case == workspace.StrictNone {
+		return "The workspace needs the whole-unit lock. " + wait
+	}
+
+	return "The claim " + held.Claim + " of job " + held.Job + " holds the workspace, case " +
+		string(held.Case) + ". " + wait
 }
