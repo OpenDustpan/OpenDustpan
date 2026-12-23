@@ -5629,7 +5629,7 @@ func pkg/store/storetest.RunJobInventoryRestore(t *testing.T, h pkg/job/jobtest.
 func pkg/store/storetest.RunJobRestoreReconcile(t *testing.T, newPair func(t *testing.T) (src pkg/store/storetest.JobBackup, dst pkg/store/storetest.JobBackup))
 func pkg/store/storetest.RunKeepSetRules(t *testing.T, newUpdates pkg/store/storetest.UpdatesFactory, newWorkspaces pkg/store/storetest.WorkspaceFactory)
 func pkg/store/storetest.RunKind(t *testing.T, newStore pkg/store/storetest.KindFactory)
-func pkg/store/storetest.RunLateItemKeyCommits(t *testing.T, newRig pkg/store/storetest.LateKeyFactory)
+func pkg/store/storetest.RunLateItemKeyCommits(t *testing.T, run pkg/store/storetest.LateKeyCase, newRig pkg/store/storetest.LateKeyFactory)
 func pkg/store/storetest.RunLiveMarkers(t *testing.T, newStore pkg/store/storetest.LiveMarkerFactory)
 func pkg/store/storetest.RunNamespacePaging(t *testing.T, newStore pkg/store/storetest.PagingFactory)
 func pkg/store/storetest.RunPortable(t *testing.T, newStore pkg/store/storetest.PortableFactory)
@@ -7877,6 +7877,7 @@ type pkg/store/storetest.JobTokenHolder interface{HasJobToken(t *testing.T, d pk
 type pkg/store/storetest.KeyEraser interface{EraseCheckpointKeys(ctx context.Context) error}
 type pkg/store/storetest.KindEraser interface{EraseKindForTest(ctx context.Context) error}
 type pkg/store/storetest.KindFactory func(t *testing.T) pkg/installation.KindStore
+type pkg/store/storetest.LateKeyCase func(t *testing.T, test func(t *testing.T))
 type pkg/store/storetest.LateKeyFactory func(t *testing.T) pkg/store/storetest.LateKeyRig
 type pkg/store/storetest.LateKeyRig struct{Store pkg/store/storetest.LateKeyStore; Jobs internal/store/jobstore.Runner; SetAttemptDeadline func(d time.Duration)}
 type pkg/store/storetest.LateKeyStore interface{CreateNamespace(ctx context.Context, ns pkg/namespace.Namespace) error; CreateStack(ctx context.Context, st pkg/stack.Stack, fence pkg/namespace.Fence) error; GetItemKey(ctx context.Context, ref pkg/secret.ItemRef) (pkg/secret.ItemKey, error); pkg/stack.UpdateStore}

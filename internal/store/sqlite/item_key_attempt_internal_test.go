@@ -99,10 +99,11 @@ func TestTheContextEndsALateCommit(t *testing.T) {
 		t.Fatalf("build store template: %v", err)
 	}
 
-	synctest.Test(t, testTheContextEndsALateCommit)
+	synctest.Test(t, lateCommitOnTheContext)
 }
 
-func testTheContextEndsALateCommit(t *testing.T) {
+// lateCommitOnTheContext is the case of TestTheContextEndsALateCommit.
+func lateCommitOnTheContext(t *testing.T) {
 	t.Helper()
 
 	s := openInternalTemplated(t)

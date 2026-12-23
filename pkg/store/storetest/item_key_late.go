@@ -75,7 +75,11 @@ func RunLateItemKeyCommits(t *testing.T, run LateKeyCase, newRig LateKeyFactory)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			run(t, func(t *testing.T) { tc.test(t, newRig(t)) })
+			run(t, func(t *testing.T) {
+				t.Helper()
+
+				tc.test(t, newRig(t))
+			})
 		})
 	}
 }
@@ -182,7 +186,7 @@ func createLateUpdate(
 	}, "", 0)
 	err := r.Store.CreateUpdate(t.Context(), u, stack.UpdateKey{NewKey: keyFunc(before, after, &ref)}, f.fence)
 
-	if ref == (secret.ItemRef{}) {
+	if ref.Item == "" {
 		t.Fatalf("the update did not reach its item key function, so the case proved nothing: %v", err)
 	}
 
