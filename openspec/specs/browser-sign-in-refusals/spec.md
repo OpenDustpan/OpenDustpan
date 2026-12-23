@@ -2,7 +2,7 @@
 
 ## Purpose
 This capability covers what a person sees when the callback of a browser sign-in
-fails a check: one generic answer and no session. The audit log holds the cause
+reuses a state or a ticket, or has no subject: one generic answer and no session. The audit log holds the cause
 for an administrator. It does not cover the password sign-in or the passkey
 sign-in.
 

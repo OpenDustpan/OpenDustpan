@@ -38,16 +38,16 @@ The server SHALL accept a header provider only in the `jwt` mode.
 
 ### Requirement: Removal of a forged header
 
-The server SHALL remove the header of each enabled header provider from a request before any route reads it, unless the TCP peer is on the proxy list of a provider that reads this header. While the server has not read the providers once, it SHALL refuse each request except the health checks.
+The server SHALL remove the header of each enabled header provider from a request before any route except the health checks reads it, unless the TCP peer is on the proxy list of a provider that reads this header. While the server has not read the providers once, it SHALL refuse each request except the health checks.
 
 #### Scenario: Header from another address
-- **WHEN** a request to any route carries the header of a provider from a TCP peer outside the list
+- **WHEN** a request to any route except the health checks carries the header of an enabled provider from a TCP peer that is on the proxy list of no provider that reads this header
 - **THEN** the handler of the route does not get the header.
 
 #### Scenario: Providers not read yet
 - **WHEN** the server started and its first read of the providers fails
-- **THEN** a request gets 503 and reaches no handler.
+- **THEN** each request except the health checks gets 503 and reaches no handler.
 
 #### Scenario: Damaged provider
-- **WHEN** the stored settings of a header provider are not valid
-- **THEN** the server removes the header of that provider, if its name is valid, from each request, and the provider signs nobody in.
+- **WHEN** the stored settings of a provider are not valid, also while it is disabled
+- **THEN** the server removes the headers of the presets, and the header of that provider if its name is valid, from each request except the health checks and except a request from a proxy of a sound provider that reads the same header. The provider signs nobody in.
