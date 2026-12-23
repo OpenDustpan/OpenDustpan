@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"maps"
 	"reflect"
 	"slices"
@@ -1268,7 +1267,7 @@ func (s *Service) finalizeMergedVersion(
 	// Defense in depth: NewServiceWithClaims sets the registry with the claim
 	// store, and only a service with a claim store merges. This check does not
 	// rely on NewServiceWithClaims; it stays so that a service built another
-	// way never commits a merge whose touch it cannot record.
+	// way never commits a merge that no registration reads.
 	if s.registry == nil {
 		missing := fmt.Errorf("%w: claim registry", ErrMissingDependency)
 		return StateVersion{}, errors.Join(missing, s.deleteOnCleanup(ctx, in.workspace, in.stored.key))
@@ -1280,7 +1279,18 @@ func (s *Service) finalizeMergedVersion(
 	// transaction: of two merges from the same current version, one commits.
 	// The same transaction checks that the claim is still live, so a claim
 	// that ends after the read above still stops the commit.
-	commit := ClaimFinalize{Expect: in.current.ID, ClaimID: in.claim.ID, Now: s.clock()}
+	//
+	// The touch of the changed addresses commits with the version. A later claim
+	// with an older base is then refused at its registration, before its apply
+	// changes a resource. An upload that changes nothing after the last version of
+	// the attempt has no touch: the touch of that version names the addresses.
+	commit := ClaimFinalize{
+		Expect: in.current.ID, ClaimID: in.claim.ID, Now: s.clock(),
+		Addresses: nil, AllAddresses: in.claim.StrictCase != StrictNone,
+	}
+	if !commit.AllAddresses {
+		commit.Addresses = slices.Sorted(maps.Keys(in.changed))
+	}
 	if finalizeErr := s.states.FinalizeStateVersionForClaim(ctx, sv, in.fence, commit); finalizeErr != nil {
 		wrapped := fmt.Errorf("finalize state %s: %w", sv.ID, finalizeErr)
 		if errors.Is(finalizeErr, ErrClaimEnded) {
@@ -1297,38 +1307,7 @@ func (s *Service) finalizeMergedVersion(
 		}
 		return StateVersion{}, wrapped
 	}
-	if touchErr := s.touchMerged(ctx, in, &sv); touchErr != nil {
-		return StateVersion{}, touchErr
-	}
 	return sv, nil
-}
-
-// touchMerged records the addresses that the committed version sv changed as a touch
-// of the workspace.
-func (s *Service) touchMerged(ctx context.Context, in *finalizeMergedInput, sv *StateVersion) error {
-	if len(in.changed) == 0 && in.claim.StrictCase == StrictNone {
-		// The upload holds what the attempt already stored, and the touch of that
-		// version names the addresses.
-		return nil
-	}
-	touch := ClaimTouch{Version: "", FinalizedAt: time.Time{}, Addresses: nil, All: true}
-	if in.claim.StrictCase == StrictNone {
-		touch.Addresses, touch.All = slices.Sorted(maps.Keys(in.changed)), false
-	}
-	// The touch runs in its own fenced transaction after the commit. A failed
-	// touch leaves the commit: the per-instance check of each later merge does
-	// not rely on the touch.
-	if touchErr := s.registry.recordTouch(ctx, in.fence, sv, touch); touchErr != nil {
-		s.logger.ErrorContext(
-			ctx,
-			"record touched addresses of committed state version",
-			slog.String("workspace", sv.Workspace.String()),
-			slog.String("version", sv.ID.String()),
-			slog.String("error", touchErr.Error()),
-		)
-		return touchErr
-	}
-	return nil
 }
 
 // MergeStateUpload merges the upload of a claim-bound version and gives every

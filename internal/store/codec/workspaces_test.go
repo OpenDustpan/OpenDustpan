@@ -144,8 +144,8 @@ func TestFromStateVersionRowOriginJob(t *testing.T) {
 				t.Fatalf("origin job = %q, want %q", got.Origin.Job, tc.job)
 			}
 			// A row with no job names no attempt, whatever the column holds.
-			if got.Origin.Attempt().Known() != (tc.job != "") {
-				t.Fatalf("origin attempt = %q of job %q", got.Origin.Attempt(), tc.job)
+			if got.Attempt().Known() != (tc.job != "") {
+				t.Fatalf("origin attempt = %q of job %q", got.Attempt(), tc.job)
 			}
 			if got.Origin.Commit != "" {
 				t.Fatalf("origin commit = %q, want empty", got.Origin.Commit)

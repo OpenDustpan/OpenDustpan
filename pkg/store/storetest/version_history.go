@@ -132,7 +132,9 @@ func testHistoryRecords(t *testing.T, s VersionHistoryStore) {
 	in := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", "v-claim", 2))
 	in.Origin = identity.StateOrigin{Job: "job-a", Commit: ""}
 	claimed := finalizedVersion(createPendingVersion(t, s, w.ns, in), historyTime(1), "v-claim")
-	commit := workspace.ClaimFinalize{Expect: first.ID, ClaimID: "clm-a", Now: historyTime(1)}
+	commit := workspace.ClaimFinalize{
+		Expect: first.ID, ClaimID: "clm-a", Now: historyTime(1), Addresses: nil, AllAddresses: false,
+	}
 
 	if err := finalizeForClaim(t, s, fence, claimed, commit); err != nil {
 		t.Fatalf("finalize under the claim: %v", err)

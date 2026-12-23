@@ -734,7 +734,9 @@ func checkRefusedMerge(t *testing.T, store *sqlite.Store, fence namespace.Fence,
 	sv.ClientEncrypted = workspace.NewClientEncrypted(false)
 	sv.FinalizedAt = sv.CreatedAt.Add(time.Second)
 	sv.Status = workspace.StatusFinalized
-	commit := workspace.ClaimFinalize{Expect: workspace.StateVersionID(base), ClaimID: claimID, Now: time.Time{}}
+	commit := workspace.ClaimFinalize{
+		Expect: workspace.StateVersionID(base), ClaimID: claimID, Now: time.Time{}, Addresses: nil, AllAddresses: false,
+	}
 	if err = store.FinalizeStateVersionForClaim(ctx, sv, fence, commit); !errors.Is(err, audit.ErrInvalidEntry) {
 		t.Fatalf("invalid audit = %v", err)
 	}

@@ -968,6 +968,9 @@ func (s *Store) FinalizeStateVersionForClaim(
 		if writeErr := writeFinalize(ctx, tx, wrow, row); writeErr != nil {
 			return writeErr
 		}
+		if touchErr := touchOfFinalize(ctx, q, wrow.ID, row.ID, c); touchErr != nil {
+			return touchErr
+		}
 		return recordMerge(
 			ctx,
 			q,

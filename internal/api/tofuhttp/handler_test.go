@@ -17,6 +17,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tofuhttp"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -273,7 +274,12 @@ func (f *fakeUnits) WriteState(
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.writeAttempts = append(f.writeAttempts, workspace.JobFrom(ctx)+" "+string(workspace.JobAttemptFrom(ctx)))
+	attempt, err := jobattempt.Of(ctx, workspace.JobFrom(ctx))
+	if err != nil {
+		attempt = identity.StoredJobAttempt("")
+	}
+
+	f.writeAttempts = append(f.writeAttempts, workspace.JobFrom(ctx)+" "+attempt.Reveal())
 
 	var none workspace.StateVersion
 
@@ -327,7 +333,7 @@ func (fakeNamespaces) Get(context.Context, namespace.Name) (namespace.Namespace,
 type tokenAuth struct{}
 
 // AuthenticateToken returns the principal of token.
-func (tokenAuth) AuthenticateToken(_ context.Context, token string) (identity.Principal, error) {
+func (tokenAuth) AuthenticateToken(ctx context.Context, token string) (identity.Principal, error) {
 	switch token {
 	case adminToken:
 		return identity.Principal{
@@ -348,6 +354,8 @@ func (tokenAuth) AuthenticateToken(_ context.Context, token string) (identity.Pr
 			cred = identity.CredentialAccessToken
 		}
 
+		jobattempt.Bind(ctx, "job-1", identity.NewJobAttempt("op-1", 1))
+
 		return identity.Principal{
 			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
 			Subject:        "alice",
@@ -358,7 +366,7 @@ func (tokenAuth) AuthenticateToken(_ context.Context, token string) (identity.Pr
 			Kind:           "",
 			Credential:     cred,
 			JobID:          "job-1",
-		}.WithJobAttempt("op-1/1"), nil
+		}, nil
 	case userToken:
 		return identity.Principal{
 			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},

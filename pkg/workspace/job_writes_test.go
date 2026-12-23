@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -117,7 +118,7 @@ func checkJobStateWrite(
 		t.Fatalf("lock: %v", err)
 	}
 
-	err := method.write(workspace.WithJob(t.Context(), jobWriter), f, svc, first.ID)
+	err := method.write(asJob(t.Context(), jobWriter), f, svc, first.ID)
 	if want == nil {
 		if err != nil {
 			t.Fatalf("write = %v, want success", err)
@@ -207,5 +208,45 @@ func TestAWriteWithNoJobNeverAsksThePort(t *testing.T) {
 				t.Fatalf("write = %v, want success", err)
 			}
 		})
+	}
+}
+
+// TestAJobWithNoAttemptWritesNoState proves that a request that names a job, and that
+// no job token of this job authenticated, writes no state. The port allows the job, so
+// the check of the attempt is the only one that can refuse.
+func TestAJobWithNoAttemptWritesNoState(t *testing.T) {
+	t.Parallel()
+
+	for name, request := range map[string]func(ctx context.Context) context.Context{
+		"no place for the attempt": func(ctx context.Context) context.Context { return ctx },
+		"no attempt":               jobattempt.WithRequest,
+		"the attempt of another job": func(ctx context.Context) context.Context {
+			return asJob(ctx, "job-b")
+		},
+		"an attempt with no name": func(ctx context.Context) context.Context {
+			return asAttempt(ctx, jobWriter, identity.StoredJobAttempt(""))
+		},
+	} {
+		for _, method := range jobStateWrites() {
+			t.Run(method.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				f := newFixture(t)
+				putInCollection(f)
+				mustLock(t, f, "alice")
+
+				first := pushVersion(t, f, 1, "{\"v\":1}")
+				current := pushVersion(t, f, 2, "{\"v\":2}")
+
+				err := method.write(workspace.WithJob(request(t.Context()), jobWriter), f, f.svc, first.ID)
+				if !errors.Is(err, workspace.ErrJobWrite) || !errors.Is(err, jobattempt.ErrNotBound) {
+					t.Fatalf("write = %v, want ErrJobWrite with ErrNotBound", err)
+				}
+
+				if got, err := f.svc.Current(t.Context(), f.ws.ID); err != nil || got.ID != current.ID {
+					t.Fatalf("current version = %s, %v, want %s", got.ID, err, current.ID)
+				}
+			})
+		}
 	}
 }

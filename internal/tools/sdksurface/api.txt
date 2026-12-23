@@ -3433,11 +3433,11 @@ func (*pkg/trustrule.Token).ID() string
 func (*pkg/trustrule.Token).Subject() string
 func (*pkg/unitsettings.Settings).Canonical() pkg/unitsettings.Settings
 func (*pkg/unitsettings.Settings).Validate() error
+func (*pkg/workspace.ClaimFinalize).Touch(id pkg/workspace.StateVersionID, at time.Time) (pkg/workspace.ClaimTouch, bool, error)
 func (*pkg/workspace.ClaimRegistry).ApplyClaim(ctx context.Context, workspaceID pkg/workspace.ID, jobID string, planID string) error
 func (*pkg/workspace.ClaimRegistry).ClaimJobs(ctx context.Context, ns pkg/namespace.Name, after string, limit int) ([]string, error)
 func (*pkg/workspace.ClaimRegistry).ExpireLeases(ctx context.Context, fence pkg/namespace.Fence, limit int) (int, error)
 func (*pkg/workspace.ClaimRegistry).List(ctx context.Context, workspace pkg/workspace.ID) ([]pkg/workspace.Claim, error)
-func (*pkg/workspace.ClaimRegistry).NoteCommitted(ctx context.Context, fence pkg/namespace.Fence, sv *pkg/workspace.StateVersion, addresses []string) error
 func (*pkg/workspace.ClaimRegistry).Register(ctx context.Context, req *pkg/workspace.RegisterClaimRequest, fence pkg/namespace.Fence) (pkg/workspace.Claim, error)
 func (*pkg/workspace.ClaimRegistry).ReleaseByJob(ctx context.Context, fence pkg/namespace.Fence, jobID string, cause string, now time.Time) (int, error)
 func (*pkg/workspace.ClaimRegistry).Renew(ctx context.Context, ws pkg/workspace.ID, claimID string, principal string, fence pkg/namespace.Fence) (pkg/workspace.Claim, error)
@@ -3799,6 +3799,8 @@ func (pkg/identity.AdminOnly).ScopeExact() bool
 func (pkg/identity.Chain).AdminSubjects() []string
 func (pkg/identity.Chain).AuthenticateToken(ctx context.Context, token string) (pkg/identity.Principal, error)
 func (pkg/identity.JobAttempt).Known() bool
+func (pkg/identity.JobAttempt).Reveal() string
+func (pkg/identity.JobAttempt).String() string
 func (pkg/identity.JobTokenRule).Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
 func (pkg/identity.JobTokenRule).ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/identity.Scope, error)
 func (pkg/identity.JobTokenRule).ScopeExact() bool
@@ -3829,9 +3831,7 @@ func (pkg/identity.Object).UnitName() string
 func (pkg/identity.Object).WithCollectionID(id string) pkg/identity.Object
 func (pkg/identity.Object).WithUnitID(id string) pkg/identity.Object
 func (pkg/identity.Principal).ActsAsPerson() bool
-func (pkg/identity.Principal).JobAttempt() pkg/identity.JobAttempt
 func (pkg/identity.Principal).JobTokenID() string
-func (pkg/identity.Principal).WithJobAttempt(a pkg/identity.JobAttempt) pkg/identity.Principal
 func (pkg/identity.Scope).Contains(o pkg/identity.Object) bool
 func (pkg/identity.Scope).CoversEveryObject() bool
 func (pkg/identity.Scope).EveryObjectExcept() ([]pkg/namespace.Name, bool)
@@ -3840,8 +3840,6 @@ func (pkg/identity.Scope).LeaveOut(names ...pkg/namespace.Name) pkg/identity.Sco
 func (pkg/identity.SelfAllowed).Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
 func (pkg/identity.SelfAllowed).ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/identity.Scope, error)
 func (pkg/identity.SelfAllowed).ScopeExact() bool
-func (pkg/identity.StateOrigin).Attempt() pkg/identity.JobAttempt
-func (pkg/identity.StateOrigin).WithAttempt(a pkg/identity.JobAttempt) pkg/identity.StateOrigin
 func (pkg/installation.Instance).Validate() error
 func (pkg/installation.Kind).String() string
 func (pkg/installation.Kind).Valid() bool
@@ -4211,6 +4209,8 @@ func (pkg/workspace.Placement).Complete(ns pkg/namespace.Name) bool
 func (pkg/workspace.Ref).String() string
 func (pkg/workspace.Release).Recorded() bool
 func (pkg/workspace.ReleaseKind).Valid() bool
+func (pkg/workspace.StateVersion).Attempt() pkg/identity.JobAttempt
+func (pkg/workspace.StateVersion).WithAttempt(a pkg/identity.JobAttempt) pkg/workspace.StateVersion
 func (pkg/workspace.StateVersionID).String() string
 func (pkg/workspace.StrictCase).Valid() bool
 func (pkg/workspace.Workspace).RepeatsLock(holder string, lockID string) bool
@@ -4789,6 +4789,7 @@ func pkg/identity.PrincipalObject(id string) pkg/identity.Object
 func pkg/identity.ProfileFolderObject(ns pkg/namespace.Name, folder string) (pkg/identity.Object, error)
 func pkg/identity.ProfileObject(ns pkg/namespace.Name, id string) (pkg/identity.Object, error)
 func pkg/identity.ServerObject() pkg/identity.Object
+func pkg/identity.StoredJobAttempt(name string) pkg/identity.JobAttempt
 func pkg/identity.UnitObject(tool string, ns pkg/namespace.Name, name string) (pkg/identity.Object, error)
 func pkg/identity/identitytest.CheckExactScope(ctx context.Context, t *testing.T, c pkg/identity/identitytest.ListCheck)
 func pkg/identity/identitytest.CheckListWithinAuthorize(ctx context.Context, t *testing.T, c pkg/identity/identitytest.ListCheck)
@@ -5759,7 +5760,6 @@ func pkg/workspace.ClaimRefusalEntry(ns pkg/namespace.Name, ws pkg/workspace.Nam
 func pkg/workspace.DiffStates(ctx context.Context, from pkg/workspace.StateWithMarks, to pkg/workspace.StateWithMarks, cursor string, size int) (pkg/workspace.StateDiff, error)
 func pkg/workspace.ExtractSensitiveMarks(rendering []byte) (pkg/workspace.SensitiveMarks, error)
 func pkg/workspace.IsClientEncrypted(state []byte) (bool, error)
-func pkg/workspace.JobAttemptFrom(ctx context.Context) pkg/identity.JobAttempt
 func pkg/workspace.JobFrom(ctx context.Context) string
 func pkg/workspace.ListStateResources(ctx context.Context, current []byte, previous []byte, q pkg/workspace.StateListQuery) (pkg/workspace.StatePage, error)
 func pkg/workspace.LockPassFrom(ctx context.Context) time.Time
@@ -5788,7 +5788,6 @@ func pkg/workspace.ValidateClaimTouch(t *pkg/workspace.ClaimTouch) error
 func pkg/workspace.ValidateNewClaim(c pkg/workspace.Claim) error
 func pkg/workspace.WithBudget(ctx context.Context, b pkg/workspace.Budget) context.Context
 func pkg/workspace.WithJob(ctx context.Context, jobID string) context.Context
-func pkg/workspace.WithJobAttempt(ctx context.Context, attempt pkg/identity.JobAttempt) context.Context
 func pkg/workspace.WithLockPass(ctx context.Context, startedAt time.Time) context.Context
 func pkg/workspace.WithLockToken(ctx context.Context, tokenID string) context.Context
 func pkg/workspace/workspacehistorytest.Run(t *testing.T, newStore pkg/workspace/workspacehistorytest.Factory)
@@ -6554,7 +6553,7 @@ type pkg/identity.Chain []pkg/identity.Authenticator
 type pkg/identity.Credential string
 type pkg/identity.DeniedError struct{Subject string; Action pkg/identity.Action; Object pkg/identity.Object}
 type pkg/identity.ExactScoper interface{ScopeExact() bool}
-type pkg/identity.JobAttempt string
+type pkg/identity.JobAttempt struct{}
 type pkg/identity.JobTokenRule struct{Next pkg/identity.Authorizer; Units pkg/identity.JobUnits; UnitIDs pkg/identity.UnitIDReader}
 type pkg/identity.JobUnit struct{}
 type pkg/identity.JobUnits interface{UnitOfJob(ctx context.Context, jobID string) (pkg/identity.JobUnit, error)}
@@ -8072,7 +8071,7 @@ type pkg/workspace.Budget interface{Capacity() int64; Grow(n int64) bool; Held()
 type pkg/workspace.Claim struct{ID string; WorkspaceID pkg/workspace.ID; Base pkg/workspace.StateVersionID; Addresses []string; Principal string; JobID string; Trigger string; State pkg/workspace.ClaimState; BlockerID string; OverlapAddress string; StrictCase pkg/workspace.StrictCase; RefusalCase pkg/workspace.StrictCase; PlanID string; StartedAt time.Time; EndedAt time.Time; LeaseEndsAt time.Time; RenewedAt time.Time}
 type pkg/workspace.ClaimDeleted interface{DeletedWorkspace(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, bool, error)}
 type pkg/workspace.ClaimEnd struct{Namespace pkg/namespace.Name; Workspace pkg/workspace.Name; ClaimID string; JobID string; Cause string; At time.Time}
-type pkg/workspace.ClaimFinalize struct{Expect pkg/workspace.StateVersionID; ClaimID string; Now time.Time}
+type pkg/workspace.ClaimFinalize struct{Expect pkg/workspace.StateVersionID; ClaimID string; Now time.Time; Addresses []string; AllAddresses bool}
 type pkg/workspace.ClaimRegistry struct{}
 type pkg/workspace.ClaimRegistryConfig struct{Workspaces pkg/workspace.ClaimWorkspaces; Versions pkg/workspace.ClaimVersions; Deleted pkg/workspace.ClaimDeleted; Manual pkg/workspace.ManualLocks; Plans pkg/workspace.claimPlans; Store pkg/workspace.ClaimStore; Now func() time.Time; Lease time.Duration}
 type pkg/workspace.ClaimRenewal struct{Workspace pkg/workspace.ID; ClaimID string; Principal string; Now time.Time; Lease time.Duration}

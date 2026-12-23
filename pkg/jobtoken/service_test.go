@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -470,7 +471,6 @@ func checkPrincipal(
 
 	want := m.Claim.Starter
 	want.JobID = string(m.Token.JobID)
-	want = want.WithJobAttempt(identity.NewJobAttempt(string(m.Token.ClaimOperation), m.Token.ClaimToken))
 	want.Credential = identity.CredentialJobToken
 	want.TokenExpiresAt = m.Token.ExpiresAt
 	if m.Claim.LeaseEndsAt.Before(want.TokenExpiresAt) {
@@ -863,12 +863,12 @@ func TestAuthenticateTakeoverBeforeStepDeadline(t *testing.T) {
 	}
 }
 
-// TestAuthenticateNamesTheAttempt proves that the principal names the operation and
-// the claim token of the attempt, so that two attempts of one job differ.
-func TestAuthenticateNamesTheAttempt(t *testing.T) {
+// TestAuthenticateBindsTheAttempt proves that the authentication binds the operation
+// and the claim token of the attempt to the request, so that two attempts of one job differ.
+func TestAuthenticateBindsTheAttempt(t *testing.T) {
 	t.Parallel()
 
-	for token, want := range map[int64]identity.JobAttempt{1: "op-1/1", 2: "op-1/2"} {
+	for token, want := range map[int64]string{1: "op-1/1", 2: "op-1/2"} {
 		secret, err := jobtoken.NewSecret()
 		if err != nil {
 			t.Fatalf("new secret: %v", err)
@@ -879,9 +879,15 @@ func TestAuthenticateNamesTheAttempt(t *testing.T) {
 		store.match = liveMatch(t, jobtoken.DigestOf(secret), testNow())
 		store.match.Token.ClaimToken, store.match.Claim.OperationClaimToken = token, token
 
-		p, _, err := jobtoken.NewService(&store, testNow).Authenticate(t.Context(), secret.Reveal())
-		if err != nil || p.JobAttempt() != want {
-			t.Fatalf("attempt of claim token %d = %q, %v, want %q", token, p.JobAttempt(), err, want)
+		ctx := jobattempt.WithRequest(t.Context())
+
+		p, err := jobtoken.NewService(&store, testNow).AuthenticateToken(ctx, secret.Reveal())
+		if err != nil {
+			t.Fatalf("authenticate: %v", err)
+		}
+
+		if got, err := jobattempt.Of(ctx, p.JobTokenID()); err != nil || got.Reveal() != want {
+			t.Fatalf("attempt of claim token %d = %q, %v, want %q", token, got.Reveal(), err, want)
 		}
 	}
 }

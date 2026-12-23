@@ -87,6 +87,9 @@ type memStore struct {
 	// claimSource holds the claims that FinalizeStateVersionForClaim checks,
 	// as the claims table of a SQL store. Nil means that no claim is live.
 	claimSource *workspace.MemoryClaimStore
+	// failTouch makes each commit of a merge that has a touch fail with it and write
+	// nothing, as a store that cannot write the touch would.
+	failTouch error
 	// claimOf holds the claim of each version that FinalizeStateVersionForClaim
 	// committed, in the order of the commits.
 	claimOf []claimedVersion
@@ -149,6 +152,7 @@ func newMemStore() *memStore {
 		afterGetByID:   nil,
 		getByIDCalls:   0,
 		claimSource:    nil,
+		failTouch:      nil,
 		claimOf:        nil,
 		latestOfClaim:  nil,
 	}
@@ -884,8 +888,25 @@ func (m *memStore) FinalizeStateVersionForClaim(
 		return err
 	}
 
+	// The touch is checked before the commit, because the memory store has no
+	// transaction to roll back.
+	_, touched, err := c.Touch(sv.ID, sv.FinalizedAt)
+	if err == nil && touched {
+		err = m.failTouch
+	}
+
+	if err != nil {
+		return err
+	}
+
 	if err := memFinalize(m, sv, fence, &c.Expect); err != nil {
 		return err
+	}
+
+	if touched {
+		if err := touchCommitted(ctx, m, sv.ID, fence, c); err != nil {
+			return err
+		}
 	}
 
 	m.mu.Lock()
@@ -894,6 +915,23 @@ func (m *memStore) FinalizeStateVersionForClaim(
 	m.claimOf = append(m.claimOf, claimedVersion{version: sv.ID, claim: c.ClaimID})
 
 	return nil
+}
+
+// touchCommitted records the touch of c for the committed version id, with the
+// finalize time that the store holds.
+func touchCommitted(
+	ctx context.Context, m *memStore, id workspace.StateVersionID, fence namespace.Fence, c workspace.ClaimFinalize,
+) error {
+	m.mu.Lock()
+	stored, source := m.versions[id], m.claimSource
+	m.mu.Unlock()
+
+	touch, _, err := c.Touch(id, stored.FinalizedAt)
+	if err != nil {
+		return err
+	}
+
+	return source.AddClaimTouch(ctx, fence, stored.Workspace, touch)
 }
 
 func (m *memStore) LatestStateVersionOfClaim(

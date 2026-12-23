@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -32,11 +33,6 @@ func (h *Handler) writeStateRoutes() []Route {
 			Serve:   h.postState,
 		},
 	}
-}
-
-// jobContext returns ctx with the job and the attempt of a job token.
-func jobContext(ctx context.Context, p identity.Principal) context.Context {
-	return workspace.WithJobAttempt(workspace.WithJob(ctx, p.JobTokenID()), p.JobAttempt())
 }
 
 // postState serves POST: one state version streamed from the body. The write
@@ -60,7 +56,7 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 	// The job of a job token is the origin of the version this write
 	// publishes. Any other token passes no job. The stored token of the caller
 	// lets the domain check the binding of a lock that the TFE API took.
-	ctx = workspace.WithLockToken(jobContext(ctx, c.principal), c.principal.TokenID)
+	ctx = workspace.WithLockToken(workspace.WithJob(ctx, c.principal.JobTokenID()), c.principal.TokenID)
 
 	sum, err := contentMD5(r)
 	if err != nil {
@@ -137,7 +133,7 @@ func (h *Handler) writeBody(
 
 	// The binding of the lock runs first: a write under a lock that another
 	// token of the subject took meets no other check.
-	if h.refuseLockOfOtherToken(w, r, c, obj, ws) {
+	if h.refuseUnboundJob(w, r, c, obj) || h.refuseLockOfOtherToken(w, r, c, obj, ws) {
 		return nil, nil, false
 	}
 
@@ -302,6 +298,31 @@ func (h *Handler) refuseLockOfOtherToken(
 
 	h.recordLockBindingDenied(r.Context(), r, c, obj)
 	h.writeLocked(w, ws.Lock)
+
+	return true
+}
+
+// refuseUnboundJob answers 403 and writes the denied unit:write entry when a job
+// token authenticated the caller and the request has no attempt of that job. It
+// reports whether it answered. Such a write is never the write of a person.
+//
+// Defense in depth: the authentication binds the attempt, and the workspace service
+// refuses a job with no attempt too. This check does not rely on either of them.
+func (h *Handler) refuseUnboundJob(
+	w http.ResponseWriter, r *http.Request, c call, obj identity.Object,
+) bool {
+	if c.principal.JobTokenID() == "" {
+		return false
+	}
+
+	_, err := jobattempt.Of(r.Context(), c.principal.JobTokenID())
+	if err == nil {
+		return false
+	}
+
+	err = fmt.Errorf("%w: %w", workspace.ErrJobWrite, err)
+	h.recordLockBindingRefusal(r, c, obj, err)
+	h.writeError(r.Context(), w, err)
 
 	return true
 }

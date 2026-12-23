@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -228,7 +229,9 @@ type StateStore interface {
 	// not empty, it is accepted, and it has no lease or a lease that ends
 	// after c.Now. Else it returns ErrClaimEnded. A claim that ends before
 	// this transaction thus stops the commit of a merge. ErrClaimEnded means
-	// nothing was written.
+	// nothing was written. The touch that c.Touch gives is written in the same
+	// transaction, with the finalize time that the store stamped: a touch that
+	// fails leaves the version pending.
 	FinalizeStateVersionForClaim(
 		ctx context.Context, sv StateVersion, fence namespace.Fence, c ClaimFinalize,
 	) error
@@ -1456,6 +1459,8 @@ type pendingDeclare struct {
 	// empty: the version holds the content of an earlier one, and no write of
 	// this request made it.
 	origin identity.StateOrigin
+	// attempt is the attempt of the job of origin.
+	attempt identity.JobAttempt
 	// heldLockID is the lock at which the adapter skipped the gates, or empty.
 	// The declared version names this lock and its holder, so the store
 	// refuses the version when the workspace has another lock or none.
@@ -2363,7 +2368,7 @@ func (s *Service) copyState(
 		Outputs: outputs,
 		Serial:  src.Serial,
 		Force:   true,
-	}, src.MD5, pendingDeclare{restoredFrom: src.ID, unlocked: false, origin: identity.StateOrigin{Job: "", Commit: ""}, heldLockID: ""})
+	}, src.MD5, pendingDeclare{restoredFrom: src.ID, unlocked: false, origin: identity.StateOrigin{Job: "", Commit: ""}, attempt: identity.StoredJobAttempt(""), heldLockID: ""})
 	if err != nil {
 		return StateVersion{}, err
 	}
@@ -2916,6 +2921,7 @@ func (s *Service) createPending(
 		SensitiveMarks:  nil,
 		FenceBy:         "",
 		Origin:          decl.origin,
+		attempt:         decl.attempt,
 		// A pending version holds no bit yet: the finalize writes it.
 		ClientEncrypted: ClientEncryptedUnknown,
 		Received:        UploadReceipt{MD5: [md5.Size]byte{}, Size: 0},
@@ -3525,7 +3531,8 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 	defer unlock()
 
 	return s.createPending(ctx, w, in, sum, pendingDeclare{
-		restoredFrom: "", unlocked: unlocked, origin: originFrom(ctx), heldLockID: auth.HeldLockID,
+		restoredFrom: "", unlocked: unlocked, origin: originFrom(ctx), attempt: attemptFrom(ctx),
+		heldLockID: auth.HeldLockID,
 	})
 }
 
@@ -3544,6 +3551,17 @@ func (s *Service) checkJobWrite(ctx context.Context, w Workspace) error {
 
 	if s.jobWrites == nil {
 		return fmt.Errorf("%w: the service cannot read the job", ErrJobWrite)
+	}
+
+	// The authenticator of the job tokens binds the attempt to the request. A job
+	// with no attempt did not authenticate this request with its token, so the
+	// write is refused and never treated as the write of a person.
+	//
+	// Defense in depth: the authentication refuses a token with no live claim. This
+	// check does not rely on it, and the merge takes a version with no attempt as
+	// the version of another writer.
+	if _, err := jobattempt.Of(ctx, jobID); err != nil {
+		return fmt.Errorf("%w: %w", ErrJobWrite, err)
 	}
 
 	err := s.jobWrites.CheckStateWrite(ctx, jobID, w.ID)

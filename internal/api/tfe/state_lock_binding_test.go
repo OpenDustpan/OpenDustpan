@@ -13,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -22,13 +23,16 @@ import (
 // stored access token with its own ID, so each can have its own access limit.
 type twoTokenAuthenticator struct{}
 
-func (twoTokenAuthenticator) AuthenticateToken(_ context.Context, raw string) (identity.Principal, error) {
+func (twoTokenAuthenticator) AuthenticateToken(ctx context.Context, raw string) (identity.Principal, error) {
 	ids := map[string]string{
 		"token-a":       "tok-a",
 		"token-b":       "tok-b",
 		"token-session": "",
 		"token-job":     "",
 		"token-job-a":   "",
+		// A job token of job-a, with no attempt or with the attempt of another job.
+		"token-job-a-unbound": "",
+		"token-job-a-other":   "",
 	}
 
 	id, ok := ids[raw]
@@ -36,12 +40,23 @@ func (twoTokenAuthenticator) AuthenticateToken(_ context.Context, raw string) (i
 		return identity.Principal{}, identity.ErrUnauthenticated
 	}
 
-	if jobID, isJob := map[string]string{"token-job": "job-b", "token-job-a": "job-a"}[raw]; isJob {
+	jobs := map[string]string{
+		"token-job": "job-b", "token-job-a": "job-a", "token-job-a-unbound": "job-a", "token-job-a-other": "job-a",
+	}
+	if jobID, isJob := jobs[raw]; isJob {
+		switch raw {
+		case "token-job-a-unbound":
+		case "token-job-a-other":
+			jobattempt.Bind(ctx, "job-b", identity.NewJobAttempt("op-job-b", 1))
+		default:
+			jobattempt.Bind(ctx, jobID, identity.NewJobAttempt("op-"+jobID, 1))
+		}
+
 		return identity.Principal{
 			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
 			Subject: "tester", DisplayName: "Tester", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 			Kind: "", Credential: identity.CredentialJobToken, JobID: jobID,
-		}.WithJobAttempt(identity.NewJobAttempt("op-"+jobID, 1)), nil
+		}, nil
 	}
 
 	return identity.Principal{
@@ -790,5 +805,51 @@ func TestRestoreFailsClosedWhenTheLockReadFails(t *testing.T) {
 
 	if reads < 2 {
 		t.Fatalf("GetByID ran %d times, want the read of the binding check too", reads)
+	}
+}
+
+// TestDeclareOfAJobNeedsItsAttempt declares a version from the job that holds the
+// lock. The workspace port accepts each declare, so the handler is the only check. A
+// request with no attempt of the job gets 403, one denied entry and no declare.
+func TestDeclareOfAJobNeedsItsAttempt(t *testing.T) {
+	t.Parallel()
+
+	for token, want := range map[string]int{
+		"token-job-a":         http.StatusCreated,
+		"token-job-a-unbound": http.StatusForbidden,
+		"token-job-a-other":   http.StatusForbidden,
+	} {
+		t.Run(token, func(t *testing.T) {
+			t.Parallel()
+
+			ws := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "", jobID: "job-a"}
+			entries := newTestAudit()
+
+			req := createStateRequest(t, "/api/v2/workspaces/ws-test123/state-versions", stateCreateBody(1, "{}"))
+			req.Header.Set("Authorization", "Bearer "+token)
+
+			rec := httptest.NewRecorder()
+			newTwoTokenHandlerWithAudit(t, ws, newFakeGuard(nil), entries).ServeHTTP(rec, req)
+
+			if rec.Code != want {
+				t.Fatalf("declare answers %d, want %d: %s", rec.Code, want, rec.Body)
+			}
+
+			if want == http.StatusCreated {
+				return
+			}
+
+			entries.mu.Lock()
+			defer entries.mu.Unlock()
+
+			if ws.count() != 0 || len(entries.entries) != 1 || entries.entries[0].Outcome != audit.OutcomeDenied ||
+				entries.entries[0].Action != string(identity.ActionUnitWrite) {
+				t.Fatalf(
+					"%d declares and entries %+v, want none and one denied unit:write",
+					ws.count(),
+					entries.entries,
+				)
+			}
+		})
 	}
 }

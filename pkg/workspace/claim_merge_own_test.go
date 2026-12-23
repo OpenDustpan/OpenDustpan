@@ -64,7 +64,7 @@ func uploadSnapshot(ctx context.Context, f fixture, s *snapshot) (workspace.Stat
 		return workspace.StateVersion{}, err
 	}
 
-	jctx := workspace.WithJobAttempt(workspace.WithJob(ctx, s.job), s.attempt)
+	jctx := asAttempt(ctx, s.job, s.attempt)
 
 	pending, err := f.svc.BeginState(
 		jctx, f.ws.ID, "alice", newState("l1", cur.Serial+1, s.content), authority(forcedOnly(), nil),
@@ -87,7 +87,7 @@ func TestMergeStateUpload_SnapshotsOfOneApply(t *testing.T) {
 	b0, b1 := instanceObject("b0", ""), instanceObject("b1", "")
 	c1, c2 := instanceObject("c1", ""), instanceObject("c2", "")
 	first, second := identity.NewJobAttempt("op-a", 1), identity.NewJobAttempt("op-a", 2)
-	ofB := identity.NewJobAttempt("op-b", 1)
+	ofB, laterOfB := identity.NewJobAttempt("op-b", 1), identity.NewJobAttempt("op-b", 2)
 	a := func(content string, want error) snapshot { return snapshot{"job-a", first, content, want} }
 	b := func(content string, want error) snapshot { return snapshot{"job-b", ofB, content, want} }
 	conflict := workspace.ErrInstanceConflict
@@ -141,12 +141,8 @@ func TestMergeStateUpload_SnapshotsOfOneApply(t *testing.T) {
 			want:    []string{"a//a1", "b//b0"},
 		},
 		"another attempt of the job left out what the first one made": {
-			uploads: []snapshot{b(abc(a0, b0, c1), nil), {"job-b", "op-b/2", abc(a0, b1, ""), workspace.ErrBaseSuperseded}},
+			uploads: []snapshot{b(abc(a0, b0, c1), nil), {"job-b", laterOfB, abc(a0, b1, ""), workspace.ErrBaseSuperseded}},
 			want:    []string{"a//a0", "b//b0", "c//c1"},
-		},
-		"the attempts are not known": {
-			uploads: []snapshot{{"job-a", "", abc(a1, b0, ""), nil}, {"job-a", "", abc(a2, b0, ""), conflict}},
-			want:    []string{"a//a1", "b//b0"},
 		},
 		"a snapshot changes an instance outside the claim": {
 			uploads: []snapshot{a(abc(a1, b0, ""), nil), a(abc(a2, b1, ""), workspace.ErrOutsideClaim)},
@@ -214,7 +210,7 @@ func TestMergeStateUpload_AnotherWriterAfterTheSnapshot(t *testing.T) {
 			f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
 			claimSingle(t, f, firstOf(abc(a0, b0, "")))
 
-			first := snapshot{"job-a", "op-a/1", abc(a1, b0, ""), nil}
+			first := snapshot{"job-a", identity.NewJobAttempt("op-a", 1), abc(a1, b0, ""), nil}
 
 			sv, err := uploadSnapshot(t.Context(), f, &first)
 			if err != nil {
@@ -223,8 +219,8 @@ func TestMergeStateUpload_AnotherWriterAfterTheSnapshot(t *testing.T) {
 
 			injectClaimB(t, f, sv.ID, "null_resource.a")
 			checkSnapshots(t, f, []snapshot{
-				{"job-b", "op-b/1", abc(instanceObject("other", ""), b0, ""), nil},
-				{"job-a", "op-a/1", tc.last, tc.want},
+				{"job-b", identity.NewJobAttempt("op-b", 1), abc(instanceObject("other", ""), b0, ""), nil},
+				{"job-a", identity.NewJobAttempt("op-a", 1), tc.last, tc.want},
 			}, []string{"a//other", "b//b0"})
 		})
 	}
@@ -270,7 +266,13 @@ func TestMergeStateUpload_SnapshotMembers(t *testing.T) {
 		f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
 		pushPairBase(t, f, firstOf(abc(instanceObject("a0", ""), b0, "")))
 		checkSnapshots(t, f, []snapshot{
-			{"job-a", "op-a/1", abc(a1, b0, ""), nil}, {"job-a", "op-a/1", abc(tainted, b0, ""), nil},
+			{
+				"job-a",
+				identity.NewJobAttempt("op-a", 1),
+				abc(a1, b0, ""),
+				nil,
+			},
+			{"job-a", identity.NewJobAttempt("op-a", 1), abc(tainted, b0, ""), nil},
 		}, []string{"a//a1", "b//b0"})
 
 		if body := readBody(t, f, currentOf(t, f)); !strings.Contains(body, `"tainted"`) {
@@ -285,10 +287,18 @@ func TestMergeStateUpload_SnapshotMembers(t *testing.T) {
 		"a member that another job added":   instanceObject("a0", ""),
 	} {
 		fromA := func(id string) snapshot {
-			return snapshot{"job-a", "op-a/1", abc(strings.Replace(old, "a0", id, 1), b0, ""), nil}
+			return snapshot{
+				"job-a",
+				identity.NewJobAttempt("op-a", 1),
+				abc(strings.Replace(old, "a0", id, 1), b0, ""),
+				nil,
+			}
 		}
 		fromB := snapshot{
-			"job-b", "op-b/1", abc(objectWith("a0", `"skip_destroy":true`), instanceObject("b1", ""), ""), nil,
+			"job-b",
+			identity.NewJobAttempt("op-b", 1),
+			abc(objectWith("a0", `"skip_destroy":true`), instanceObject("b1", ""), ""),
+			nil,
 		}
 
 		for order, uploads := range map[string][]snapshot{
@@ -343,7 +353,7 @@ func TestMergeStateUpload_LastVersionOfAWrongStore(t *testing.T) {
 			return nil
 		}, workspace.ErrInstanceConflict},
 		"another attempt": {func(sv *workspace.StateVersion) error {
-			sv.Origin = sv.Origin.WithAttempt("op-a/2")
+			*sv = sv.WithAttempt(identity.NewJobAttempt("op-a", 2))
 
 			return nil
 		}, workspace.ErrInstanceConflict},
@@ -354,8 +364,12 @@ func TestMergeStateUpload_LastVersionOfAWrongStore(t *testing.T) {
 			f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
 			b0 := instanceObject("b0", "")
 			pushPairBase(t, f, firstOf(abc(instanceObject("a0", ""), b0, "")))
-			checkSnapshots(t, f, []snapshot{{"job-a", "op-a/1", abc(instanceObject("a1", ""), b0, ""), nil}},
-				[]string{"a//a1", "b//b0"})
+			checkSnapshots(
+				t,
+				f,
+				[]snapshot{{"job-a", identity.NewJobAttempt("op-a", 1), abc(instanceObject("a1", ""), b0, ""), nil}},
+				[]string{"a//a1", "b//b0"},
+			)
 
 			f.store.latestOfClaim = func(sv workspace.StateVersion) (workspace.StateVersion, error) {
 				err := tc.change(&sv)
@@ -368,8 +382,50 @@ func TestMergeStateUpload_LastVersionOfAWrongStore(t *testing.T) {
 				got = "a//a2"
 			}
 
-			checkSnapshots(t, f, []snapshot{{"job-a", "op-a/1", abc(instanceObject("a2", ""), b0, ""), tc.want}},
-				[]string{got, "b//b0"})
+			checkSnapshots(
+				t,
+				f,
+				[]snapshot{
+					{"job-a", identity.NewJobAttempt("op-a", 1), abc(instanceObject("a2", ""), b0, ""), tc.want},
+				},
+				[]string{got, "b//b0"},
+			)
 		})
+	}
+}
+
+// TestMergeStateUpload_UnknownAttemptsAreNotOneApply proves that two versions with no
+// attempt, as rows that lost it, never count as uploads of one apply. The service
+// refuses to declare such a version, so the test takes the attempt out of the store.
+func TestMergeStateUpload_UnknownAttemptsAreNotOneApply(t *testing.T) {
+	t.Parallel()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	b0 := instanceObject("b0", "")
+	attempt := identity.NewJobAttempt("op-a", 1)
+
+	pushPairBase(t, f, firstOf(abc(instanceObject("a0", ""), b0, "")))
+	checkSnapshots(t, f, []snapshot{{"job-a", attempt, abc(instanceObject("a1", ""), b0, ""), nil}},
+		[]string{"a//a1", "b//b0"})
+
+	content := abc(instanceObject("a2", ""), b0, "")
+
+	pending, err := f.svc.BeginState(
+		asAttempt(t.Context(), "job-a", attempt), f.ws.ID, "alice", newState("l1", 3, content),
+		authority(forcedOnly(), nil),
+	)
+	if err != nil {
+		t.Fatalf("declare: %v", err)
+	}
+
+	f.store.mu.Lock()
+	for id, sv := range f.store.versions {
+		f.store.versions[id] = sv.WithAttempt(identity.StoredJobAttempt(""))
+	}
+	f.store.mu.Unlock()
+
+	_, err = f.svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(content))
+	if !errors.Is(err, workspace.ErrInstanceConflict) {
+		t.Fatalf("upload with no attempt = %v, want ErrInstanceConflict", err)
 	}
 }
