@@ -2,7 +2,7 @@
 
 Each security test below sends hostile input to one layer, as if the other layers failed (ADR 250). Each guard it covers has a mutant: remove the guard and the named test fails. The pull request body lists each mutant and the test that kills it. Each pull request of this change gets the Opus security review (rev2) on the exact head before it is queued (task 5.2). A new push needs a new verdict.
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests first
 
@@ -51,6 +51,6 @@ Each security test below sends hostile input to one layer, as if the other layer
 
 - [x] 5.1 Make the matrix of task 1.10 pass with the NEW test identity providers in e2e/signin.go. It uses the existing routes `GET /api/server/sign-in/{}` and `GET /api/server/sign-in/{}/callback` with a session cookie, `POST /api/dustpan/v1/sign-in/passkey/begin` and `POST /api/dustpan/v1/sign-in/passkey/finish` with a passkey credential, and `POST /api/dustpan/v1/me/tokens` with the session cookie for a personal access token. Check: `go test -tags e2e ./e2e/ -run '^TestSignInMatrix$' -count=1` passes on sqlite and postgres.
 - [ ] 5.2 SECURITY. The Opus security review (rev2) covers the exact head of each code pull request of this change. A new push needs a new verdict. Do not queue the pull request before the review says CLEAN on the exact head. Check: the review comment names the head sha and the verdict CLEAN, and lists each layer with its test.
-- [ ] 5.3 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and then the clients (`make clients-generate`). Never edit a generated file by hand. Check: the named files change in the same pull request.
+- [x] 5.3 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and then the clients (`make clients-generate`). Never edit a generated file by hand. Check: the named files change in the same pull request.
 - [x] 5.4 Not applicable: ADR 397, which this change implements, and its lines in `docs/adr/INDEX.md` are on main already. This change adds no ADR.
 - [ ] 5.5 Route actions, docs pages, usability walk. Check: `make check` has zero findings. Confirmed by: CI (the agent runs the fast checks only)
