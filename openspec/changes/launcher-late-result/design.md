@@ -31,7 +31,8 @@ to 30 seconds. With a clock that it cannot read, the launcher tries one time. Ea
 signal ends the waits, and one last call goes out. The exit code stays 69.
 
 The normal finish of such a phase uses the same tries after its short retries, also for at most 15
-minutes. The end of the lease ends them, and the late result follows.
+minutes. The end of the lease ends the waits, and the late result follows.
+A call that is on its way goes on for at most 30 seconds. When the server takes it, no late result follows.
 
 A renewal can get `claim-lost` because the server already took the finish, while the answer to the finish
 is on its way. The launcher then sends no late result, and the exit code is the one of the finish.
