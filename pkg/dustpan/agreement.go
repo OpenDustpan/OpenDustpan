@@ -72,7 +72,10 @@ type agreementStart struct {
 	// signer signs the audit checkpoints, or is nil when they are off.
 	signer *audit.Signer
 	// tokens is nil when the authenticator keeps no list of tokens.
-	tokens    tokenVerifiers
+	tokens tokenVerifiers
+	// compared is what compareAgreement compared, or nil. The last step of the
+	// start uses it, so that a start hashes its tokens one time.
+	compared  *installation.StartUse
 	budgetKiB uint32
 }
 
@@ -86,7 +89,7 @@ func newAgreementStart(cfg *settings) agreementStart {
 
 	return agreementStart{
 		store: cfg.agreementStore, audit: server, signer: cfg.auditSigner, tokens: cfg.bootstrapTokens,
-		budgetKiB: cfg.passwordHashBudgetKiB,
+		compared: nil, budgetKiB: cfg.passwordHashBudgetKiB,
 	}
 }
 
@@ -105,13 +108,46 @@ func agreementRecord(cfg *settings) *serverapi.Agreement {
 	return &record
 }
 
+// compareAgreement compares the signing key and the admin tokens of this process
+// with the record of the installation and records nothing. It is the first step
+// of a start, so a start that does not agree changes nothing that other
+// instances use. Its only write is the denied entry of the refusal. A record
+// that cannot be read stops the start.
+func (s *Server) compareAgreement(ctx context.Context) error {
+	s.agreement.compared = nil
+
+	return s.tryAgreement(ctx, func(use installation.StartUse) error {
+		_, err := s.agreement.store.CompareStart(ctx, use)
+		if err == nil {
+			s.agreement.compared = &use
+		}
+
+		return err
+	})
+}
+
 // checkAgreement compares the signing key and the admin tokens of this process
-// with the record of the installation, and records what is new. One call of the
-// store compares both before it writes, so a refused start leaves the record as
-// it was. It runs before the server answers a request and before it signs a
-// checkpoint. A record that does not agree, or that cannot be read, stops the
-// start.
+// with the record of the installation again, and records what is new. One call
+// of the store compares both under a lock before it writes, so a refused start
+// leaves the record as it was. Only this step decides: another start can change
+// the record after compareAgreement. It runs before the server answers a
+// request and before it signs a checkpoint. A record that does not agree, or
+// that cannot be read, stops the start.
 func (s *Server) checkAgreement(ctx context.Context) error {
+	return s.tryAgreement(ctx, func(use installation.StartUse) error {
+		plan, err := s.agreement.store.RecordStart(ctx, use, s.startEntries())
+		if err == nil {
+			s.logStartPlan(ctx, plan)
+		}
+
+		return err
+	})
+}
+
+// tryAgreement calls compare with what this start compares with the record. It
+// hashes the tokens again when another start stored its salt first. It returns
+// the error of the refused start.
+func (s *Server) tryAgreement(ctx context.Context, compare func(use installation.StartUse) error) error {
 	if s.agreement.store == nil {
 		return nil
 	}
@@ -119,12 +155,9 @@ func (s *Server) checkAgreement(ctx context.Context) error {
 	var err error
 
 	for range tokenHashingTries {
-		var (
-			use  installation.StartUse
-			plan installation.StartPlan
-		)
+		var use installation.StartUse
 
-		if use, err = s.startUse(ctx); err != nil {
+		if use, err = s.nextStartUse(ctx); err != nil {
 			break
 		}
 
@@ -132,9 +165,7 @@ func (s *Server) checkAgreement(ctx context.Context) error {
 			return nil
 		}
 
-		if plan, err = s.agreement.store.RecordStart(ctx, use, s.startEntries()); err == nil {
-			s.logStartPlan(ctx, plan)
-
+		if err = compare(use); err == nil {
 			return nil
 		}
 
@@ -144,6 +175,22 @@ func (s *Server) checkAgreement(ctx context.Context) error {
 	}
 
 	return s.refuseAgreement(ctx, err)
+}
+
+// nextStartUse returns what compareAgreement compared, one time, and then a new
+// one from startUse.
+func (s *Server) nextStartUse(ctx context.Context) (installation.StartUse, error) {
+	compared := s.agreement.compared
+	if compared == nil {
+		return s.startUse(ctx)
+	}
+
+	s.agreement.compared = nil
+
+	use := *compared
+	use.At = s.now()
+
+	return use, nil
 }
 
 // startUse returns what this start compares with the record.

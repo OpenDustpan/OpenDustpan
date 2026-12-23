@@ -1,7 +1,9 @@
 package installation_test
 
 import (
+	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -33,7 +35,30 @@ func signingKey(t *testing.T, seed byte) installation.SigningKey {
 	return row
 }
 
-func token(id string, position int, verifier string, atMs int64) installation.StoredToken {
+// verifierOf returns a verifier in the form of the hasher, with the salt and the
+// cost of hashing. Each name gives another hash of 32 bytes.
+func verifierOf(hashing installation.TokenHashing, name string) string {
+	hash := sha256.Sum256([]byte(name))
+
+	return hashing.VerifierPrefix() + base64.RawStdEncoding.EncodeToString(hash[:])
+}
+
+// verifiersOf returns the verifiers of names with the salt of testHashing(1).
+func verifiersOf(names ...string) []string {
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		out = append(out, verifierOf(testHashing(1), name))
+	}
+
+	return out
+}
+
+// token returns a row with the verifier of name and the salt of testHashing(1).
+func token(id string, position int, name string, atMs int64) installation.StoredToken {
+	return tokenRow(id, position, verifierOf(testHashing(1), name), atMs)
+}
+
+func tokenRow(id string, position int, verifier string, atMs int64) installation.StoredToken {
 	return installation.StoredToken{
 		RecordedAt: time.UnixMilli(atMs).UTC(), ID: id, RecordedBy: "i-1", Position: position,
 		Verifier: verifier,
@@ -48,9 +73,10 @@ func testHashing(fill byte) installation.TokenHashing {
 	}
 }
 
-// tokenUse returns a list with the verifiers and the salt of testHashing(1).
-func tokenUse(verifiers ...string) installation.TokenUse {
-	return installation.TokenUse{Instance: "i-2", Verifiers: verifiers, Hashing: testHashing(1)}
+// tokenUse returns a list of the tokens in names with the salt of
+// testHashing(1).
+func tokenUse(names ...string) installation.TokenUse {
+	return installation.TokenUse{Instance: "i-2", Verifiers: verifiersOf(names...), Hashing: testHashing(1)}
 }
 
 func TestSigningKeyUseCheck(t *testing.T) {
@@ -192,7 +218,7 @@ func TestTokenUsePlanRefuses(t *testing.T) {
 			t.Fatalf("%s: Plan = %+v, %v, want %v", name, plan, err, &want)
 		}
 
-		if strings.Contains(err.Error(), "vb") {
+		if strings.Contains(err.Error(), "argon2id") {
 			t.Errorf("%s: the error %q holds the verifier", name, err)
 		}
 	}
@@ -263,19 +289,15 @@ func TestAgreementHostile(t *testing.T) {
 		return row.Validate()
 	}
 	use := func(verifiers ...string) error {
-		list := tokenUse()
-		for _, verifier := range verifiers {
-			list.Verifiers = append(list.Verifiers, list.Hashing.VerifierPrefix()+verifier)
-		}
-
-		return list.Validate()
+		return installation.TokenUse{Instance: "i-1", Verifiers: verifiers, Hashing: testHashing(1)}.Validate()
 	}
-	otherSalt := tokenUse(testHashing(2).VerifierPrefix() + "v")
-	badInstance := tokenUse(testHashing(1).VerifierPrefix() + "v")
+	good32 := verifierOf(testHashing(1), "v")
+	otherSalt := verifierOf(testHashing(2), "v")
+	badInstance := tokenUse("v")
 	badInstance.Instance = "a b"
-	badSalt := tokenUse(testHashing(1).VerifierPrefix() + "v")
+	badSalt := tokenUse()
 	badSalt.Hashing.Salt = nil
-	badSalt.Verifiers = []string{badSalt.Hashing.VerifierPrefix() + "v"}
+	badSalt.Verifiers = []string{verifierOf(badSalt.Hashing, "v")}
 
 	for name, err := range map[string]error{
 		"key ID of another key":      key(func(k *installation.SigningKey) { k.ID = audit.KeyID(make([]byte, 32)) }),
@@ -291,19 +313,20 @@ func TestAgreementHostile(t *testing.T) {
 			PublicKey: publicKey(1), Instance: "", Accepts: nil,
 		}.Validate(),
 		"no tokens":                 use(),
-		"too many tokens":           use(slices.Repeat([]string{"v"}, installation.MaxTokenPositions+1)...),
-		"empty verifier":            tokenUse("").Validate(),
-		"verifier with no salt":     tokenUse("v").Validate(),
-		"verifier of another salt":  otherSalt.Validate(),
+		"too many tokens":           use(slices.Repeat([]string{good32}, installation.MaxTokenPositions+1)...),
+		"empty verifier":            use(""),
+		"verifier with no salt":     use(good32[strings.LastIndex(good32, "$")+1:]),
+		"verifier of another salt":  use(otherSalt),
+		"verifier with more parts":  use(testHashing(1).VerifierPrefix() + "x$" + good32[strings.LastIndex(good32, "$")+1:]),
 		"list with a bad salt":      badSalt.Validate(),
-		"long verifier":             use(long),
-		"verifier with a quote":     use("v'"),
-		"repeated verifier":         use("v", "v"),
+		"long verifier":             use(good32 + long),
+		"verifier with a quote":     use(good32[:len(good32)-1] + "'"),
+		"repeated verifier":         use(good32, good32),
 		"tokens of a bad instance":  badInstance.Validate(),
 		"row at position 0":         token("bat-a", 0, "v", 1).Validate(),
 		"row after the last place":  token("bat-a", installation.MaxTokenPositions+1, "v", 1).Validate(),
 		"row with a bad ID":         token("bat-A", 1, "v", 1).Validate(),
-		"row with an empty hash":    token("bat-a", 1, "", 1).Validate(),
+		"row with an empty hash":    tokenRow("bat-a", 1, "", 1).Validate(),
 		"short salt":                hashing(installation.MinTokenSaltBytes-1, 1, 1, 1).Validate(),
 		"long salt":                 hashing(installation.MaxTokenSaltBytes+1, 1, 1, 1).Validate(),
 		"no memory":                 hashing(16, 0, 1, 1).Validate(),
@@ -320,6 +343,44 @@ func TestAgreementHostile(t *testing.T) {
 		if !errors.Is(err, installation.ErrInvalidAgreement) {
 			t.Errorf("%s: error = %v, want ErrInvalidAgreement", name, err)
 		}
+	}
+}
+
+// TestVerifierHashHostile gives each layer a verifier whose hash no start can
+// make. A stored one would match no token, so each start would record its token
+// as a replacement.
+func TestVerifierHashHostile(t *testing.T) {
+	t.Parallel()
+
+	prefix := testHashing(1).VerifierPrefix()
+	raw := bytes.Repeat([]byte{0xff}, 32)
+	good := base64.RawStdEncoding.EncodeToString(raw)
+
+	for name, hash := range map[string]string{
+		"no hash":                     "",
+		"text that is no base64":      strings.Repeat("$", 43),
+		"31 bytes":                    base64.RawStdEncoding.EncodeToString(raw[:31]),
+		"33 bytes":                    base64.RawStdEncoding.EncodeToString(append(slices.Clone(raw), 1)),
+		"padding":                     base64.StdEncoding.EncodeToString(raw),
+		"URL alphabet":                base64.RawURLEncoding.EncodeToString(raw),
+		"bits after the last byte":    good[:len(good)-1] + "9",
+		"line break in the hash":      good[:10] + "\n" + good[10:],
+		"line break after the hash":   good + "\n",
+		"carriage return in the hash": good[:10] + "\r" + good[10:],
+	} {
+		use := installation.TokenUse{Instance: "i-1", Verifiers: []string{prefix + hash}, Hashing: testHashing(1)}
+		if err := use.Validate(); !errors.Is(err, installation.ErrInvalidAgreement) {
+			t.Errorf("%s: list = %v, want ErrInvalidAgreement", name, err)
+		}
+
+		if err := tokenRow("bat-a", 1, prefix+hash, 1).Validate(); !errors.Is(err, installation.ErrInvalidAgreement) {
+			t.Errorf("%s: row = %v, want ErrInvalidAgreement", name, err)
+		}
+	}
+
+	use := installation.TokenUse{Instance: "i-1", Verifiers: []string{prefix + good}, Hashing: testHashing(1)}
+	if err := use.Validate(); err != nil {
+		t.Errorf("a good verifier = %v, want no error", err)
 	}
 }
 
@@ -414,11 +475,7 @@ func TestTokenUsePlanOlder(t *testing.T) {
 // of seed 1, and the tokens in names with the salt of testHashing(1).
 func startUse(names ...string) installation.StartUse {
 	key := installation.SigningKeyUse{PublicKey: publicKey(2), Instance: "i-2", Accepts: []string{publicKey(1)}}
-	tokens := tokenUse()
-
-	for _, name := range names {
-		tokens.Verifiers = append(tokens.Verifiers, tokens.Hashing.VerifierPrefix()+name)
-	}
+	tokens := tokenUse(names...)
 
 	return installation.StartUse{At: time.UnixMilli(5).UTC(), SigningKey: &key, Tokens: &tokens}
 }
@@ -478,7 +535,7 @@ func TestStartUsePlanRefuses(t *testing.T) {
 	otherCost.Iterations++
 
 	row := func(hashing installation.TokenHashing, id string) []installation.StoredToken {
-		return []installation.StoredToken{token(id, 2, hashing.VerifierPrefix()+"va", 1)}
+		return []installation.StoredToken{tokenRow(id, 2, verifierOf(hashing, "va"), 1)}
 	}
 
 	for _, tc := range []struct {
@@ -502,6 +559,12 @@ func TestStartUsePlanRefuses(t *testing.T) {
 		},
 		{
 			name: "tokens of another cost", hashing: &stored, tokens: row(otherCost, "bat-a"),
+			want: installation.ErrTokenHashingLost, text: []string{"the row bat-a", "another salt or cost"},
+		},
+		{
+			name: "row with one part more", hashing: &stored,
+			tokens: []installation.StoredToken{tokenRow("bat-a", 2, stored.VerifierPrefix()+"x$"+
+				strings.TrimPrefix(verifierOf(stored, "va"), stored.VerifierPrefix()), 1)},
 			want: installation.ErrTokenHashingLost, text: []string{"the row bat-a", "another salt or cost"},
 		},
 		{

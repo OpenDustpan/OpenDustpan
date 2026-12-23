@@ -83,7 +83,7 @@ An instance that restarts with the old order between these steps records the old
 
 With `--audit-checkpoints` on, an instance that finds a checkpoint of a key that it does not know reports a changed audit log. The other instances then stop signing too, until a new [epoch](audit-log.md#clear-the-alarm) starts.
 
-So the database keeps a record of each public key that signed. Each start must know every recorded key, as its signing key or as a key of `--audit-verify-keys-file`. Else the start stops before it answers a request, and it marks nothing as changed. This applies also to a single server. The comparison is the last step of the start. A start that a step refuses, also for the admin tokens, leaves no new key in the record.
+So the database keeps a record of each public key that signed. Each start must know every recorded key, as its signing key or as a key of `--audit-verify-keys-file`. Else the start stops before it answers a request, and it marks nothing as changed. This applies also to a single server. A start compares two times. The first comparison comes before the start changes the database, so an instance with a wrong key or a wrong list of tokens changes nothing for the other instances. The second comparison is the last step of the start and records the new key. A start that a step refuses, also for the admin tokens, leaves no new key in the record.
 
 The record is empty on a new database, until the first start with `--audit-checkpoints` on, and after you delete its rows. The next start then records its own key and compares it with nothing.
 
@@ -110,10 +110,10 @@ Before you add the key, compare its key ID with the line `audit checkpoints are 
 
 If you must not know a recorded key again, do these steps:
 
-1. Start each instance with `--audit-checkpoints=false`.
+1. Start each instance with `--audit-checkpoints=false` and without `--audit-signing-key-file` and `--audit-verify-keys-file`. With checkpoints off, `serve` does not start while one of the two is set.
 2. Delete the record with `DELETE /api/dustpan/v1/audit-signing-keys/{id}`. The request needs the action `server:manage-audit` and writes an audit entry. While the setting [`freshAuthEnabled`](approval-rules.md#the-setting-freshauthenabled) is on, it also needs a console session with a recent sign-in, and an access token answers 403.
-3. Start each instance with checkpoints on.
-4. Start a new epoch, because the checkpoints of the deleted key do not pass the check.
+3. Start each instance with checkpoints on. Set `--audit-signing-key-file` again, and `--audit-verify-keys-file` if you had it, without the deleted key in each of them.
+4. [Start a new epoch](audit-log.md#clear-the-alarm), because the checkpoints of the deleted key do not pass the check. If the deleted key started an epoch before, that epoch does not pass the check either, and the request fails. Then write down the highest epoch number under `audit-checkpoints/epochs/` in the blob store, delete the epoch objects of the deleted key, and send the request until its answer has a higher number.
 
 The server that answers the request refuses the key that it signs with itself: 409 with the code `agreement.key-in-use`. It cannot know the keys of the other running instances. If you leave out step 1 on another instance, that instance continues to sign with the deleted key. An instance that does not know the key then starts, and it reports a changed audit log.
 
@@ -121,7 +121,7 @@ The server that answers the request refuses the key that it signs with itself: 4
 
 A start stops when it cannot use a row of the record. The error names the table and the ID of the row. A start also stops when the recorded tokens have no salt, or have another salt or cost than the stored one. The server then cannot compare the tokens. No server repairs this by itself.
 
-Find out first who changed the row. The statements below write no audit entry, so write down what you deleted and why. On PostgreSQL, the tables are in the schema with the suffix `_control`: `public_control` when the database uses the schema `public`. On SQLite, stop the server first.
+Find out first who changed the row. The statements below write no audit entry, so write down what you deleted and why. On PostgreSQL, the tables are in the schema with the suffix `_control`: `public_control` when the database uses the schema `public`. Stop each server first. An instance that a supervisor starts again and again counts as running, so stop it in the supervisor, on PostgreSQL too. Run the statements in the given order. A start between the two statements for the salt and the tokens then refuses and records nothing.
 
 Delete one damaged row. Use the table and the ID of the error.
 
@@ -144,15 +144,15 @@ When the salt is lost, different or damaged, delete all recorded tokens and the 
 PostgreSQL:
 
 ```sql
-DELETE FROM public_control.bootstrap_tokens;
 DELETE FROM public_control.bootstrap_token_hashing;
+DELETE FROM public_control.bootstrap_tokens;
 ```
 
 SQLite:
 
 ```sql
-DELETE FROM bootstrap_tokens;
 DELETE FROM bootstrap_token_hashing;
+DELETE FROM bootstrap_tokens;
 ```
 
 When the error says that the ID of a signing key row is not allowed, delete all recorded signing keys. First make sure that each instance knows the public key of each other instance.

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -177,7 +178,7 @@ func TestAgreementLockOrdersTokens(t *testing.T) {
 		Salt: make([]byte, installation.MinTokenSaltBytes), MemoryKiB: 19456, Iterations: 2, Parallelism: 1,
 	}
 	tokens := installation.TokenUse{
-		Instance: "i-2", Verifiers: []string{hashing.VerifierPrefix() + "va"}, Hashing: hashing,
+		Instance: "i-2", Verifiers: []string{hashing.VerifierPrefix() + strings.Repeat("A", 43)}, Hashing: hashing,
 	}
 
 	err := startWhileLocked(

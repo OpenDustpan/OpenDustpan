@@ -2583,10 +2583,11 @@ func (s *Server) Metrics() *metrics.ServerMetrics {
 // the passed listener, which wins over WithListenAddr. Without it, Run binds
 // WithListenAddr itself. Either way it logs the bound address in the
 // listening line, so a server on :0 reports the port it holds. Run first
-// runs the start-up check that refuses a key-encryption key that opens less
-// than every wrapped key in the database, so a program that embeds
-// the server cannot start with the wrong key. It then marks every running
-// backup and every running restore failed: the server stopped during them.
+// loads the certificate of WithTLS. It then runs the start-up check that
+// refuses a key-encryption key that opens less than every wrapped key in the
+// database, so a program that embeds the server cannot start with the wrong
+// key. It then marks every running backup and every running restore failed:
+// the server stopped during them.
 // These are the steps of Start. Run calls Start, and does not repeat the steps
 // when Start has succeeded before. When ctx
 // is done before these start-up steps end, Run returns nil: the caller asked
@@ -2596,13 +2597,16 @@ func (s *Server) Run(ctx context.Context) error {
 	// stopped, also when a start-up step failed after it wrote the row.
 	defer s.unregisterInstance(ctx)
 
-	if err := s.Start(ctx); err != nil {
-		return startUpResult(ctx, err)
-	}
-
+	// The files of the certificate come before Start: Start records the signing
+	// key and the tokens of this process, and a process that cannot serve must
+	// not leave them in the record.
 	tlsCfg, err := s.tlsConfig()
 	if err != nil {
 		return err
+	}
+
+	if startErr := s.Start(ctx); startErr != nil {
+		return startUpResult(ctx, startErr)
 	}
 
 	ln, err := s.listen(ctx)

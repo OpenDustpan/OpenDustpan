@@ -29,15 +29,16 @@ func newStartState() *startState {
 	return &startState{mu: sync.Mutex{}, done: atomic.Bool{}}
 }
 
-// Start runs the start-up steps in order: the claim of the installation kind,
+// Start runs the start-up steps in order: the comparison of the signing key and
+// the bootstrap admin tokens with the record of the installation, which records
+// nothing, the claim of the installation kind,
 // the check of the key-encryption key against every wrapped key in the
 // database, the failure of every backup and restore that was running when the
 // server stopped (with the fence of the namespaces after a restore that
 // stopped), the check of the audit chain, the record of the effective value of
 // the state.write gates, the check that a sign-in path remains, the binding of
-// the sign-in providers and, last, the comparison of the signing key and the
-// bootstrap admin tokens with the record of the installation. It
-// opens no listener. Run calls Start. A program that serves Handler by itself
+// the sign-in providers and, last, the same comparison again, which records a
+// new key and a new token. It opens no listener. Run calls Start. A program that serves Handler by itself
 // must call Start before it serves a request: until Start has succeeded,
 // Handler answers 503 on each route except GET /health/live.
 //
@@ -67,6 +68,11 @@ func (s *Server) Start(ctx context.Context) error {
 // them.
 func (s *Server) startSteps(ctx context.Context) error {
 	steps := []func(context.Context) error{
+		// The first comparison is before each write of a start. The steps
+		// after it change what all instances use, for example the issuer of a
+		// sign-in provider and the audit chain. A start with a wrong key or a
+		// wrong list of tokens must not change them.
+		s.compareAgreement,
 		s.startUp,
 		s.loadSessionKeys,
 		s.startUpAuditChain,
@@ -74,9 +80,10 @@ func (s *Server) startSteps(ctx context.Context) error {
 		s.recordIPAllowlistLock,
 		s.refuseSignInLockout,
 		s.bindSignInProviders,
-		// The comparison is the last step. It records the signing key and the
+		// The second comparison is the last step. It records the signing key and the
 		// tokens of this start, and a start that another step refuses must not
-		// leave them in the record: other instances then refuse to start.
+		// leave them in the record: other instances then refuse to start. It
+		// also finds a change that another start made after the first one.
 		s.checkAgreement,
 	}
 

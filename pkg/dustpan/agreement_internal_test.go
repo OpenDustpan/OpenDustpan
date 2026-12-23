@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,13 +21,21 @@ type fixedAgreement struct {
 	installation.AgreementStore
 
 	startErr error
-	hashErr  error
-	hashing  installation.TokenHashing
-	plan     installation.StartPlan
-	starts   *int
+	// compareErr is the answer of the comparison that writes nothing.
+	compareErr error
+	hashErr    error
+	hashing    installation.TokenHashing
+	plan       installation.StartPlan
+	starts     *int
 	// passAfter is the count of refused starts after which a start passes. With
 	// 0, startErr refuses each one.
 	passAfter int
+}
+
+func (f fixedAgreement) CompareStart(
+	context.Context, installation.StartUse,
+) (installation.StartPlan, error) {
+	return f.plan, f.compareErr
 }
 
 func (f fixedAgreement) RecordStart(
@@ -69,6 +78,7 @@ func agreementServer(t *testing.T, store installation.AgreementStore, auditStore
 		audit:     auditStore,
 		signer:    signer,
 		tokens:    tokens,
+		compared:  nil,
 		budgetKiB: localuser.DefaultHashMemoryBudgetKiB,
 	}
 
@@ -96,8 +106,8 @@ func TestCheckAgreementFailsClosed(t *testing.T) {
 	}
 	fixed := func(startErr, hashErr error, hashing installation.TokenHashing) fixedAgreement {
 		return fixedAgreement{
-			AgreementStore: nil, startErr: startErr, hashErr: hashErr, hashing: hashing, plan: noPlan, starts: nil,
-			passAfter: 0,
+			AgreementStore: nil, startErr: startErr, compareErr: startErr, hashErr: hashErr, hashing: hashing,
+			plan: noPlan, starts: nil, passAfter: 0,
 		}
 	}
 
@@ -139,6 +149,11 @@ func TestCheckAgreementFailsClosed(t *testing.T) {
 			if err := agreementServer(t, tc.store, nil).checkAgreement(t.Context()); !errors.Is(err, tc.want) {
 				t.Errorf("checkAgreement with no audit store = %v, want %v", err, tc.want)
 			}
+
+			// The first comparison refuses the same starts.
+			if err := audited.compareAgreement(t.Context()); !errors.Is(err, tc.want) {
+				t.Errorf("compareAgreement = %v, want %v", err, tc.want)
+			}
 		})
 	}
 }
@@ -173,7 +188,7 @@ func TestRefusedStartWithoutAuditStoreWarns(t *testing.T) {
 	t.Parallel()
 
 	logs, err := loggedAgreement(t, fixedAgreement{
-		AgreementStore: nil, hashErr: nil, hashing: agreementTestHashing(), starts: nil, passAfter: 0,
+		AgreementStore: nil, compareErr: nil, hashErr: nil, hashing: agreementTestHashing(), starts: nil, passAfter: 0,
 		startErr: &installation.MovedTokenError{ID: "bat-a", Position: 1, Recorded: 2},
 		plan: installation.StartPlan{
 			SigningKey: nil, Hashing: nil, Tokens: installation.TokenPlan{Add: nil, Drop: nil, Older: nil},
@@ -197,7 +212,8 @@ func TestCheckAgreementWarnsOfOlderToken(t *testing.T) {
 	older := installation.RecordedToken{RecordedAt: time.Unix(1, 0), ID: "bat-old", RecordedBy: "i-1", Position: 2}
 
 	logs, err := loggedAgreement(t, fixedAgreement{
-		AgreementStore: nil, startErr: nil, hashErr: nil, hashing: agreementTestHashing(), starts: nil, passAfter: 0,
+		AgreementStore: nil, compareErr: nil, startErr: nil, hashErr: nil, hashing: agreementTestHashing(),
+		starts: nil, passAfter: 0,
 		plan: installation.StartPlan{
 			SigningKey: nil, Hashing: nil,
 			Tokens: installation.TokenPlan{Add: nil, Drop: nil, Older: []installation.RecordedToken{older}},
@@ -230,7 +246,7 @@ func TestCheckAgreementReadsTheSaltAgain(t *testing.T) {
 		starts := 0
 
 		_, err := loggedAgreement(t, fixedAgreement{
-			AgreementStore: nil, startErr: installation.ErrTokenHashingStale, hashErr: nil,
+			AgreementStore: nil, compareErr: nil, startErr: installation.ErrTokenHashingStale, hashErr: nil,
 			hashing: agreementTestHashing(), starts: &starts, passAfter: tc.passAfter,
 			plan: installation.StartPlan{
 				SigningKey: nil, Hashing: nil, Tokens: installation.TokenPlan{Add: nil, Drop: nil, Older: nil},
@@ -240,6 +256,59 @@ func TestCheckAgreementReadsTheSaltAgain(t *testing.T) {
 			t.Errorf("%s: checkAgreement = %v after %d comparisons, want %v after %d",
 				tc.name, err, starts, tc.want, tc.starts)
 		}
+	}
+}
+
+// recordedUse is a fixedAgreement that keeps what each call compares.
+type recordedUse struct {
+	fixedAgreement
+
+	compared, recorded []installation.StartUse
+}
+
+func (r *recordedUse) CompareStart(
+	ctx context.Context, use installation.StartUse,
+) (installation.StartPlan, error) {
+	r.compared = append(r.compared, use)
+
+	return r.fixedAgreement.CompareStart(ctx, use)
+}
+
+func (r *recordedUse) RecordStart(
+	ctx context.Context, use installation.StartUse, entries *installation.StartEntries,
+) (installation.StartPlan, error) {
+	r.recorded = append(r.recorded, use)
+
+	return r.fixedAgreement.RecordStart(ctx, use, entries)
+}
+
+// TestStartComparesTheSameTokensTwice proves that the second comparison of a
+// start uses the salt and the verifiers of the first one, also with a new random
+// salt, and that it still refuses what the first one passed.
+func TestStartComparesTheSameTokensTwice(t *testing.T) {
+	t.Parallel()
+
+	store := new(recordedUse)
+	store.hashErr = installation.ErrNoTokenHashing
+	store.startErr = &installation.MovedTokenError{ID: "bat-a", Position: 1, Recorded: 2}
+
+	srv := agreementServer(t, store, nil)
+
+	if err := srv.compareAgreement(t.Context()); err != nil {
+		t.Fatalf("first comparison: %v", err)
+	}
+
+	if len(store.recorded) != 0 {
+		t.Error("the first comparison calls RecordStart")
+	}
+
+	if err := srv.checkAgreement(t.Context()); !errors.Is(err, installation.ErrTokenMoved) {
+		t.Errorf("second comparison = %v, want ErrTokenMoved", err)
+	}
+
+	if len(store.compared) != 1 || len(store.recorded) != 1 ||
+		!slices.Equal(store.compared[0].Tokens.Verifiers, store.recorded[0].Tokens.Verifiers) {
+		t.Errorf("compared %+v and recorded %+v, want the same verifiers one time", store.compared, store.recorded)
 	}
 }
 

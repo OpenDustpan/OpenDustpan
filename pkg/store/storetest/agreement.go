@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -43,6 +46,10 @@ func RunAgreement(t *testing.T, newStore AgreementFactory) {
 		{name: "two first starts with other keys record one", test: testAgreementKeyRace},
 		{name: "delete a signing key", test: testAgreementKeyDelete},
 		{name: "a refused start changes no part of the record", test: testAgreementAllOrNothing},
+		{name: "a comparison of the first start writes nothing", test: testAgreementCompare},
+		{name: "a comparison with recorded rows writes nothing", test: testAgreementCompareRecorded},
+		{name: "a comparison refuses what a start refuses", test: testAgreementCompareRefuses},
+		{name: "a verifier of the hasher agrees with itself", test: testAgreementHasher},
 		{name: "the salt is stored with the first tokens and stays", test: testAgreementHashing},
 		{name: "tokens are recorded by position with an entry", test: testAgreementTokens},
 		{name: "a moved token is refused and changes nothing", test: testAgreementTokenMoved},
@@ -90,14 +97,23 @@ func agreementKeyUse(seed byte, accepts ...byte) installation.SigningKeyUse {
 }
 
 // agreementTokenUse returns a list of tokens with the salt of
-// agreementHashing(1). A name stands for the key of the hash.
+// agreementHashing(1). Each name gives another verifier.
 func agreementTokenUse(names ...string) installation.TokenUse {
 	use := installation.TokenUse{Instance: "i-1", Verifiers: nil, Hashing: agreementHashing(1)}
 	for _, name := range names {
-		use.Verifiers = append(use.Verifiers, use.Hashing.VerifierPrefix()+name)
+		use.Verifiers = append(use.Verifiers, agreementVerifier(use.Hashing, name))
 	}
 
 	return use
+}
+
+// agreementVerifier returns a verifier in the form of the hasher: the salt and
+// the cost of hashing, then the base64 text of a hash of 32 bytes. It takes no
+// memory-hard hash, because the store does not read how the hash was made.
+func agreementVerifier(hashing installation.TokenHashing, name string) string {
+	hash := sha256.Sum256([]byte(name))
+
+	return hashing.VerifierPrefix() + base64.RawStdEncoding.EncodeToString(hash[:])
 }
 
 // recordSigningKey runs a start that has only a signing key.
@@ -390,9 +406,7 @@ func testAgreementAllOrNothing(t *testing.T, s AgreementStore) {
 		t.Errorf("a new token with an unknown key = %v, want ErrSigningKeyUnknown", err)
 	}
 
-	stale := agreementTokenUse()
-	stale.Hashing = agreementHashing(2)
-	stale.Verifiers = []string{stale.Hashing.VerifierPrefix() + "va"}
+	stale := agreementStaleUse()
 
 	if err := start(agreementKeyUse(2, 1), stale); !errors.Is(err, installation.ErrTokenHashingStale) {
 		t.Errorf("a new key with another salt = %v, want ErrTokenHashingStale", err)
@@ -409,6 +423,153 @@ func testAgreementAllOrNothing(t *testing.T, s AgreementStore) {
 	requireAgreementKeys(t, s, 1, 2)
 	requireAgreementPositions(t, s, 1, 2, 2)
 	requireAgreementEntries(t, s, 4)
+}
+
+// agreementStaleUse returns a list whose salt is not the one of
+// agreementTokenUse.
+func agreementStaleUse() installation.TokenUse {
+	hashing := agreementHashing(2)
+
+	return installation.TokenUse{
+		Instance: "i-1", Verifiers: []string{agreementVerifier(hashing, "va")}, Hashing: hashing,
+	}
+}
+
+func compareAgreement(
+	t *testing.T, s AgreementStore, key installation.SigningKeyUse, tokens installation.TokenUse,
+) (installation.StartPlan, error) {
+	t.Helper()
+
+	return s.CompareStart(t.Context(), installation.StartUse{At: agreementAt(9), SigningKey: &key, Tokens: &tokens})
+}
+
+// requireNoTokenHashing fails the test when the record has a salt.
+func requireNoTokenHashing(t *testing.T, s AgreementStore) {
+	t.Helper()
+
+	if _, err := s.GetTokenHashing(t.Context()); !errors.Is(err, installation.ErrNoTokenHashing) {
+		t.Errorf("salt of the record = %v, want ErrNoTokenHashing", err)
+	}
+}
+
+// testAgreementCompare compares the first start. The plan is the one of a start,
+// and nothing of it is in the record.
+func testAgreementCompare(t *testing.T, s AgreementStore) {
+	t.Helper()
+
+	plan, err := compareAgreement(t, s, agreementKeyUse(1), agreementTokenUse("va", "vb"))
+	if err != nil || plan.SigningKey == nil || plan.Hashing == nil || len(plan.Tokens.Add) != 2 {
+		t.Fatalf("comparison with an empty record = %+v, %v, want a key, a salt and two tokens", plan, err)
+	}
+
+	requireAgreementKeys(t, s)
+	requireAgreementPositions(t, s)
+	requireAgreementEntries(t, s, 0)
+	requireNoTokenHashing(t, s)
+}
+
+// testAgreementCompareRecorded does the same with a record that has rows.
+func testAgreementCompareRecorded(t *testing.T, s AgreementStore) {
+	t.Helper()
+
+	recordAgreementKey(t, s, agreementKeyUse(1), 0)
+	recordAgreementTokens(t, s, 1, "va", "vb")
+
+	plan, err := compareAgreement(t, s, agreementKeyUse(1), agreementTokenUse("va", "vb"))
+	if err != nil || plan.SigningKey != nil || plan.Hashing != nil || !plan.Tokens.Empty() {
+		t.Errorf("comparison of the same start = %+v, %v, want no change", plan, err)
+	}
+
+	plan, err = compareAgreement(t, s, agreementKeyUse(2, 1), agreementTokenUse("va", "vc"))
+	if err != nil || plan.SigningKey == nil || len(plan.Tokens.Add) != 1 {
+		t.Errorf("comparison of a planned change = %+v, %v, want a key and a token", plan, err)
+	}
+
+	requireAgreementKeys(t, s, 1)
+	requireAgreementPositions(t, s, 1, 2)
+	requireAgreementEntries(t, s, 2)
+}
+
+// testAgreementCompareRefuses compares starts that do not agree, and values that
+// are not allowed.
+func testAgreementCompareRefuses(t *testing.T, s AgreementStore) {
+	t.Helper()
+
+	recordAgreementKey(t, s, agreementKeyUse(1), 0)
+	recordAgreementTokens(t, s, 1, "va", "vb")
+
+	badKey := agreementKeyUse(1)
+	badKey.PublicKey = "'; DROP TABLE audit_signing_keys; --"
+
+	badTokens := agreementTokenUse()
+	badTokens.Verifiers = []string{badTokens.Hashing.VerifierPrefix() + "' OR '1'='1"}
+
+	for _, tc := range []*struct {
+		want   error
+		name   string
+		key    installation.SigningKeyUse
+		tokens installation.TokenUse
+	}{
+		{
+			name: "unknown key", key: agreementKeyUse(2), tokens: agreementTokenUse("va", "vb"),
+			want: installation.ErrSigningKeyUnknown,
+		},
+		{
+			name: "moved token", key: agreementKeyUse(1), tokens: agreementTokenUse("vb", "va"),
+			want: installation.ErrTokenMoved,
+		},
+		{
+			name: "another salt", key: agreementKeyUse(1), tokens: agreementStaleUse(),
+			want: installation.ErrTokenHashingStale,
+		},
+		{name: "bad key", key: badKey, tokens: agreementTokenUse("va"), want: installation.ErrInvalidAgreement},
+		{name: "bad verifier", key: agreementKeyUse(1), tokens: badTokens, want: installation.ErrInvalidAgreement},
+	} {
+		plan, err := compareAgreement(t, s, tc.key, tc.tokens)
+		if !errors.Is(err, tc.want) || plan.SigningKey != nil || plan.Hashing != nil || !plan.Tokens.Empty() {
+			t.Errorf("%s: comparison = %+v, %v, want %v and no plan", tc.name, plan, err, tc.want)
+		}
+	}
+
+	requireAgreementKeys(t, s, 1)
+	requireAgreementPositions(t, s, 1, 2)
+	requireAgreementEntries(t, s, 2)
+}
+
+// testAgreementHasher records the verifier that the hasher of the server makes.
+// The other tests use the same form with a fast hash.
+func testAgreementHasher(t *testing.T, s AgreementStore) {
+	t.Helper()
+
+	budget, err := argon2id.NewBudget(localuser.DefaultHashMemoryBudgetKiB)
+	if err != nil {
+		t.Fatalf("new budget: %v", err)
+	}
+
+	hasher, err := argon2id.New(budget)
+	if err != nil {
+		t.Fatalf("new hasher: %v", err)
+	}
+
+	hashing := agreementHashing(1)
+
+	verifier, err := hasher.HashWithSalt(t.Context(), "digest", hashing.Salt, localuser.HashParams{
+		Algorithm: localuser.AlgorithmArgon2id, MemoryKiB: hashing.MemoryKiB, Iterations: hashing.Iterations,
+		Parallelism: hashing.Parallelism, SaltBytes: installation.MinTokenSaltBytes,
+		KeyBytes: localuser.DefaultKeyBytes,
+	})
+	if err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+
+	use := installation.TokenUse{Instance: "i-1", Verifiers: []string{string(verifier)}, Hashing: hashing}
+
+	for i, added := range []int{1, 0} {
+		plan, err := recordBootstrapTokens(t.Context(), s, use, agreementEntry(i))
+		if err != nil || len(plan.Add) != added {
+			t.Errorf("start %d = %+v, %v, want %d new tokens", i+1, plan, err, added)
+		}
+	}
 }
 
 func testAgreementHashing(t *testing.T, s AgreementStore) {
@@ -432,7 +593,7 @@ func testAgreementHashing(t *testing.T, s AgreementStore) {
 
 	for _, hashing := range []installation.TokenHashing{agreementHashing(2), other} {
 		use := installation.TokenUse{
-			Instance: "i-1", Verifiers: []string{hashing.VerifierPrefix() + "vb"}, Hashing: hashing,
+			Instance: "i-1", Verifiers: []string{agreementVerifier(hashing, "vb")}, Hashing: hashing,
 		}
 
 		_, err := recordBootstrapTokens(t.Context(), s, use, agreementEntry(2))
@@ -490,10 +651,12 @@ func testAgreementTokens(t *testing.T, s AgreementStore) {
 		t.Errorf("changes of the newest entry = %+v, want the row %s", entries[0].Changes, rows[2].ID)
 	}
 
-	// The verifiers are uppercase, because a random row ID and a hash are not.
 	for i := range entries {
-		if text := fmt.Sprintf("%+v", entries[i]); strings.Contains(text, "VB") || strings.Contains(text, "VC") {
-			t.Errorf("the entry %s holds a verifier", text)
+		text := fmt.Sprintf("%+v", entries[i])
+		for _, verifier := range agreementTokenUse("VA", "VB", "VC").Verifiers {
+			if hash := verifier[strings.LastIndex(verifier, "$")+1:]; strings.Contains(text, hash) {
+				t.Errorf("the entry %s holds a verifier", text)
+			}
 		}
 	}
 }
@@ -596,9 +759,12 @@ func testAgreementHostile(t *testing.T, s AgreementStore) {
 
 	short := agreementHashing(1)
 	short.Salt = short.Salt[1:]
+	prefix := agreementHashing(1).VerifierPrefix()
 
 	for _, use := range []installation.TokenUse{
-		agreementTokenUse(), agreementTokenUse("v'"), agreementTokenUse("vz", "vz"),
+		agreementTokenUse(), agreementTokenUse("vz", "vz"),
+		{Instance: "i-1", Verifiers: []string{prefix + "' OR '1'='1"}, Hashing: agreementHashing(1)},
+		{Instance: "i-1", Verifiers: []string{prefix + "vz"}, Hashing: agreementHashing(1)},
 		{Instance: "i-1\nlevel=ERROR", Verifiers: agreementTokenUse("vz").Verifiers, Hashing: agreementHashing(1)},
 		{Instance: "i-1", Verifiers: agreementTokenUse("vz").Verifiers, Hashing: agreementHashing(2)},
 		{Instance: "i-1", Verifiers: agreementTokenUse("vz").Verifiers, Hashing: short},
@@ -662,11 +828,12 @@ func testAgreementUnavailable(t *testing.T, s AgreementStore) {
 	_, listErr := s.ListSigningKeys(ctx)
 	_, hashErr := s.GetTokenHashing(ctx)
 	_, tokenErr := recordBootstrapTokens(ctx, s, agreementTokenUse("va"), agreementEntry(0))
+	_, compareErr := compareAgreement(t, s, agreementKeyUse(1), agreementTokenUse("va"))
 	_, tokensErr := s.ListBootstrapTokens(ctx)
 
 	for name, err := range map[string]error{
 		"record signing key": keyErr, "list signing keys": listErr, "get token hashing": hashErr,
-		"record tokens": tokenErr, "list tokens": tokensErr,
+		"record tokens": tokenErr, "list tokens": tokensErr, "compare start": compareErr,
 		"delete signing key": s.DeleteSigningKey(ctx, "0123456789abcdef", agreementEntry(0)),
 		"delete token":       s.DeleteBootstrapToken(ctx, "bat-a", agreementEntry(0)),
 	} {
@@ -725,6 +892,7 @@ func AgreementRowCases() []AgreementRowCase {
 		return "INSERT INTO bootstrap_tokens (id, position, verifier, recorded_at_ms, recorded_by) VALUES ('" +
 			id + "', " + position + ", '" + verifier + "', 1, 'server-a')"
 	}
+	va, vb := agreementVerifier(agreementHashing(1), "va"), agreementVerifier(agreementHashing(1), "vb")
 	idA, idB := strings.Repeat("a", 16), strings.Repeat("b", 16)
 	public, other := strings.Repeat("A", 44), strings.Repeat("B", 44)
 
@@ -734,10 +902,10 @@ func AgreementRowCases() []AgreementRowCase {
 		{Name: "the same public key again", Insert: key(idB, public), OK: false},
 		{Name: "a short key ID", Insert: key("ab", other), OK: false},
 		{Name: "a short public key", Insert: key(idB, "AB"), OK: false},
-		{Name: "a token", Insert: token("bat-1", "1", "va"), OK: true},
-		{Name: "the same token at another position", Insert: token("bat-2", "2", "va"), OK: false},
-		{Name: "position 0", Insert: token("bat-3", "0", "vb"), OK: false},
-		{Name: "position 33", Insert: token("bat-4", "33", "vb"), OK: false},
+		{Name: "a token", Insert: token("bat-1", "1", va), OK: true},
+		{Name: "the same token at another position", Insert: token("bat-2", "2", va), OK: false},
+		{Name: "position 0", Insert: token("bat-3", "0", vb), OK: false},
+		{Name: "position 33", Insert: token("bat-4", "33", vb), OK: false},
 		{Name: "an empty verifier", Insert: token("bat-5", "1", ""), OK: false},
 	}
 }
@@ -755,8 +923,8 @@ type agreementRepairKind int
 const (
 	repairTokenRow agreementRepairKind = iota
 	repairKeyRow
-	repairTokens
 	repairSalt
+	repairTokens
 	repairKeys
 )
 
@@ -768,7 +936,10 @@ const (
 
 // AgreementRepairs returns the statements of the guide "Run several
 // instances". schema is the qualified prefix of the control tables, for
-// example public_control. with its dot, or empty for SQLite.
+// example public_control. with its dot, or empty for SQLite. The salt comes
+// before the tokens: a start between the two statements then finds tokens with
+// no salt and refuses. In the other order it records its tokens, and the second
+// statement deletes their salt.
 func AgreementRepairs(schema string) []AgreementRepair {
 	return []AgreementRepair{
 		{
@@ -779,8 +950,8 @@ func AgreementRepairs(schema string) []AgreementRepair {
 			repair:    repairKeyRow,
 			Statement: "DELETE FROM " + schema + "audit_signing_keys WHERE key_id = '" + repairKeyID + "';",
 		},
-		{repair: repairTokens, Statement: "DELETE FROM " + schema + "bootstrap_tokens;"},
 		{repair: repairSalt, Statement: "DELETE FROM " + schema + "bootstrap_token_hashing;"},
+		{repair: repairTokens, Statement: "DELETE FROM " + schema + "bootstrap_tokens;"},
 		{repair: repairKeys, Statement: "DELETE FROM " + schema + "audit_signing_keys;"},
 	}
 }
@@ -790,14 +961,25 @@ func AgreementRepairs(schema string) []AgreementRepair {
 const AgreementGuideSchema = "public_control."
 
 // CheckAgreementGuide fails the test when the text of the guide does not hold
-// each statement for schema.
+// each statement for schema, in the order of AgreementRepairs.
 func CheckAgreementGuide(t *testing.T, guide, schema string) {
 	t.Helper()
 
+	last := -1
+
 	for _, repair := range AgreementRepairs(schema) {
-		if !strings.Contains(guide, "\n"+repair.Statement+"\n") {
+		at := strings.Index(guide, "\n"+repair.Statement+"\n")
+		if at < 0 {
 			t.Errorf("the guide does not hold the line %q", repair.Statement)
+
+			continue
 		}
+
+		if at < last {
+			t.Errorf("the guide has the line %q before an earlier step of the repair", repair.Statement)
+		}
+
+		last = at
 	}
 }
 
@@ -807,10 +989,20 @@ func CheckAgreementGuide(t *testing.T, guide, schema string) {
 func CheckAgreementRepair(t *testing.T, s AgreementStore, schema string, exec func(statement string)) {
 	t.Helper()
 
-	run := func(kinds ...agreementRepairKind) {
+	run := func(name string, kinds ...agreementRepairKind) {
+		left := len(kinds)
+
 		for _, repair := range AgreementRepairs(schema) {
-			if slices.Contains(kinds, repair.repair) {
-				exec(repair.Statement)
+			if !slices.Contains(kinds, repair.repair) {
+				continue
+			}
+
+			exec(repair.Statement)
+
+			left--
+
+			if left > 0 {
+				requireStartInRepair(t, s, name)
 			}
 		}
 	}
@@ -843,7 +1035,7 @@ func CheckAgreementRepair(t *testing.T, s AgreementStore, schema string, exec fu
 		{
 			name: "token row with a hostile ID", damage: token("bat-a\nlevel=ERROR"), want: damaged,
 			text:    []string{"bootstrap_tokens", "ID is not allowed"},
-			repairs: []agreementRepairKind{repairTokens, repairSalt},
+			repairs: []agreementRepairKind{repairSalt, repairTokens},
 		},
 		{
 			name: "key row with a hostile ID", damage: key("0123456789\nabcde"), want: damaged,
@@ -852,12 +1044,12 @@ func CheckAgreementRepair(t *testing.T, s AgreementStore, schema string, exec fu
 		{
 			name: "no salt", damage: "DELETE FROM " + hashing, want: lost,
 			text:    []string{"bootstrap_tokens", "bootstrap_token_hashing", "has none"},
-			repairs: []agreementRepairKind{repairTokens, repairSalt},
+			repairs: []agreementRepairKind{repairSalt, repairTokens},
 		},
 		{
 			name: "another cost", damage: "UPDATE " + hashing + " SET iterations = iterations + 1", want: lost,
 			text:    []string{"the row bat-", "bootstrap_tokens", "another salt or cost", "bootstrap_token_hashing"},
-			repairs: []agreementRepairKind{repairTokens, repairSalt},
+			repairs: []agreementRepairKind{repairSalt, repairTokens},
 		},
 	} {
 		if err := agreementStart(t, s, i); err != nil {
@@ -865,13 +1057,35 @@ func CheckAgreementRepair(t *testing.T, s AgreementStore, schema string, exec fu
 		}
 
 		exec(tc.damage)
+
+		_, compareErr := compareAgreement(t, s, agreementKeyUse(1), agreementTokenUse("va", "vb"))
+		requireDamagedStart(t, tc.name+" (comparison)", compareErr, tc.want, tc.text)
 		requireDamagedStart(t, tc.name, agreementStart(t, s, i), tc.want, tc.text)
-		run(tc.repairs...)
+		run(tc.name, tc.repairs...)
 
 		if err := agreementStart(t, s, i); err != nil {
 			t.Errorf("%s: start after the repair: %v", tc.name, err)
 		}
 	}
+}
+
+// requireStartInRepair runs a start between two statements of one repair. An
+// instance that a supervisor restarts does this. The start must refuse and write
+// nothing: a token that it records loses its salt at the next statement.
+func requireStartInRepair(t *testing.T, s AgreementStore, name string) {
+	t.Helper()
+
+	before := len(agreementEntries(t, s))
+
+	if err := agreementStart(t, s, 0); err == nil {
+		t.Errorf("%s: a start between the statements of the repair passed, want a refusal", name)
+	}
+
+	if after := len(agreementEntries(t, s)); after != before {
+		t.Errorf("%s: a start between the statements wrote %d entries, want 0", name, after-before)
+	}
+
+	requireNoTokenHashing(t, s)
 }
 
 // agreementStart runs a start with one signing key and two tokens.

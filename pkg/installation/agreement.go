@@ -61,6 +61,7 @@ const (
 	MaxShownKeys = 4
 
 	maxVerifierLength = 256
+	verifierKeyBytes  = 32
 	keyIDLength       = 16
 	maxRecordIDLength = 64
 )
@@ -266,6 +267,14 @@ func (h TokenHashing) Validate() error {
 	return nil
 }
 
+// made reports whether verifier has the salt and the cost of h, and only the
+// hash after them.
+func (h TokenHashing) made(verifier string) bool {
+	key, found := strings.CutPrefix(verifier, h.VerifierPrefix())
+
+	return found && !strings.Contains(key, "$")
+}
+
 // StoredTokenHashing returns the salt and the cost of a stored row. It returns
 // an error that wraps ErrInvalidAgreement for a value outside the range of its
 // field, so that a row that a person changed never becomes another cost.
@@ -359,7 +368,7 @@ func (u TokenUse) Validate() error {
 			return err
 		}
 
-		if !strings.HasPrefix(verifier, u.Hashing.VerifierPrefix()) {
+		if !u.Hashing.made(verifier) {
 			return fmt.Errorf("%w: position %d has a verifier with another salt or cost", ErrInvalidAgreement, i+1)
 		}
 
@@ -617,15 +626,13 @@ func (u TokenUse) checkHashing(record StartRecord) error {
 		return nil
 	}
 
-	prefix := record.Hashing.VerifierPrefix()
-
 	for i := range record.Tokens {
-		if !strings.HasPrefix(record.Tokens[i].Verifier, prefix) {
+		if !record.Hashing.made(record.Tokens[i].Verifier) {
 			return &LostHashingError{ID: record.Tokens[i].ID, Missing: false}
 		}
 	}
 
-	if u.Hashing.VerifierPrefix() != prefix {
+	if u.Hashing.VerifierPrefix() != record.Hashing.VerifierPrefix() {
 		return ErrTokenHashingStale
 	}
 
@@ -691,6 +698,10 @@ func decodePublicKey(key string) (ed25519.PublicKey, error) {
 	return raw, nil
 }
 
+// checkVerifier returns an error for a verifier that no start can make: a token
+// never matches it, so each start would record its token as a replacement. The
+// part after the last $ is the hash. The caller compares the part before it
+// with the salt and the cost.
 func checkVerifier(verifier string) error {
 	if verifier == "" || len(verifier) > maxVerifierLength {
 		return fmt.Errorf("%w: a verifier must have 1 to %d characters", ErrInvalidAgreement, maxVerifierLength)
@@ -702,6 +713,16 @@ func checkVerifier(verifier string) error {
 		default:
 			return fmt.Errorf("%w: a verifier has a character that is not allowed", ErrInvalidAgreement)
 		}
+	}
+
+	// Strict refuses bits after the last byte, so one hash has one text. The
+	// decoder skips a line break, and the loop above refuses it.
+	hash := verifier[strings.LastIndexByte(verifier, '$')+1:]
+
+	raw, err := base64.RawStdEncoding.Strict().DecodeString(hash)
+	if err != nil || len(raw) != verifierKeyBytes {
+		return fmt.Errorf("%w: a verifier must end with the base64 text of %d bytes with no padding",
+			ErrInvalidAgreement, verifierKeyBytes)
 	}
 
 	return nil
@@ -725,6 +746,11 @@ func checkRecordedBy(name string) error {
 // error of a binary below the minimum of the schema, and it works in
 // maintenance mode.
 type AgreementStore interface {
+	// CompareStart compares use with the record in one read and returns the
+	// plan of StartUse.Plan. It writes nothing and takes no lock, so another
+	// start can change the record after it: only RecordStart decides. A start
+	// calls it before its first write. It returns the errors of RecordStart.
+	CompareStart(ctx context.Context, use StartUse) (StartPlan, error)
 	// RecordStart compares use with the record under a lock and writes the plan
 	// of StartUse.Plan. It compares the signing keys, the tokens and the salt
 	// before the first write, so a refused start changes nothing. For each part

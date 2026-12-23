@@ -58,6 +58,39 @@ func (s *Store) RecordStart(
 	return plan, nil
 }
 
+// CompareStart implements installation.AgreementStore. One snapshot serves each
+// read, so the salt and the tokens agree with each other.
+func (s *Store) CompareStart(ctx context.Context, use installation.StartUse) (installation.StartPlan, error) {
+	none := installation.StartPlan{
+		SigningKey: nil, Hashing: nil, Tokens: installation.TokenPlan{Add: nil, Drop: nil, Older: nil},
+	}
+
+	// Defense in depth: the server validates the keys and the list too; this
+	// check stays so that a new caller cannot compare a value that is not
+	// allowed.
+	if err := use.Validate(); err != nil {
+		return none, fmt.Errorf("compare start: %w", err)
+	}
+
+	plan := none
+
+	err := s.inSnapshotTx(ctx, func(q *db.Queries) error {
+		record, err := readStartRecord(ctx, q, use)
+		if err != nil {
+			return err
+		}
+
+		plan, err = use.Plan(record)
+
+		return err
+	})
+	if err != nil {
+		return none, agreementError("compare start", err)
+	}
+
+	return plan, nil
+}
+
 // readStartRecord reads the part of the record that use compares, in the
 // transaction of q.
 func readStartRecord(

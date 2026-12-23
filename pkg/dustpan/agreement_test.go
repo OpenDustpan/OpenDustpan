@@ -451,9 +451,8 @@ func lockoutOptions(t *testing.T, st *sqlite.Store) []dustpan.Option {
 	}
 }
 
-// openAgreementFile opens a store and a second connection to its database, with
-// which a test changes the record like a person with write access.
-func openAgreementFile(t *testing.T) (*sqlite.Store, func(statement string)) {
+// openAgreementDatabase opens a store and a second connection to its database.
+func openAgreementDatabase(t *testing.T) (*sqlite.Store, *sql.DB) {
 	t.Helper()
 
 	path := filepath.Join(t.TempDir(), "dustpan.db")
@@ -479,6 +478,16 @@ func openAgreementFile(t *testing.T) (*sqlite.Store, func(statement string)) {
 			t.Errorf("close the database: %v", closeErr)
 		}
 	})
+
+	return st, raw
+}
+
+// openAgreementFile opens a store and a function with which a test changes the
+// record like a person with write access.
+func openAgreementFile(t *testing.T) (*sqlite.Store, func(statement string)) {
+	t.Helper()
+
+	st, raw := openAgreementDatabase(t)
 
 	return st, func(statement string) {
 		t.Helper()

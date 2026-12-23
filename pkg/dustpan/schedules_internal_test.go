@@ -153,7 +153,9 @@ func checkTickKeysOnce(t *testing.T, srv *Server, kind durable.Kind) {
 // testServer returns a Server with only the fields that the job tests use.
 func testServer(durableStore DurableStore, owner string) *Server {
 	return &Server{
-		agreement:            agreementStart{store: nil, audit: nil, signer: nil, tokens: nil, budgetKiB: 0},
+		agreement:            agreementStart{
+			store: nil, audit: nil, signer: nil, tokens: nil, compared: nil, budgetKiB: 0,
+		},
 		notifyDispatcher:     nil,
 		profilePurger:        noProfilePurger(),
 		lockWatch:            nil,
