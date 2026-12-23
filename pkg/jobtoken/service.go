@@ -56,8 +56,8 @@ type IssueRequest struct {
 
 // Issue returns a new secret for a job token of the request. It refuses a
 // request with no steps, an expiry that is not after the time of the service
-// clock, or an expiry after the deadline that runner.LimitsFor gives for the
-// steps, with ErrInvalid, and it writes nothing. It reads the service clock
+// clock, or an expiry after the longest time that the steps can take, with ErrInvalid, and it writes nothing. It reads
+// the service clock
 // once: the creation time of the record and the At of the audit entry are
 // that time. A store error comes back wrapped, so the caller never gets a
 // secret for a failed issue.
@@ -75,8 +75,11 @@ func (s *Service) Issue(ctx context.Context, req *IssueRequest) (Secret, error) 
 		return Secret{}, fmt.Errorf("%w: the expiry is not after the issue time", ErrInvalid)
 	}
 
+	// The bound leaves the time limit of the phase out. The caller asks for the timeout of a
+	// step and the time to stop it, which can be more than a shorter limit of the phase. The
+	// token ends with the claim in each case.
 	if req.ExpiresAt.After(now.Add(runner.LimitsFor(req.Job.Spec.Steps, 0).Deadline)) {
-		return Secret{}, fmt.Errorf("%w: the expiry is above the deadline of the phase", ErrInvalid)
+		return Secret{}, fmt.Errorf("%w: the expiry is after the longest time that the steps can take", ErrInvalid)
 	}
 
 	secret, err := NewSecret()

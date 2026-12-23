@@ -2,6 +2,7 @@ package run_test
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -454,6 +455,22 @@ func TestUnsupportedAssignments(t *testing.T) {
 			fmt.Sprintf("the version %d", runner.AssignmentVersion+1),
 		},
 		{"no step", func(f *fakeServer) { f.assignment.Steps = nil }, launcher.ExitOK, "no step"},
+		{
+			"time limit below zero", func(f *fakeServer) { f.assignment.TimeLimit = -1 }, launcher.ExitOK,
+			"the time limit of the phase is not valid",
+		},
+		{
+			"time limit above the largest one",
+			func(f *fakeServer) { f.assignment.TimeLimit = protocol.FromStd(job.MaxPhaseTimeout) + 1 },
+			launcher.ExitOK,
+			"the time limit of the phase is not valid",
+		},
+		{
+			"time limit that overflows",
+			func(f *fakeServer) { f.assignment.TimeLimit = math.MaxInt64 },
+			launcher.ExitOK,
+			"the time limit of the phase is not valid",
+		},
 	}
 
 	for _, tc := range cases {

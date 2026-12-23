@@ -1015,11 +1015,15 @@ func TestThePhaseLimitStopsTheStep(t *testing.T) {
 
 // TestNoStepStartsAfterThePhaseLimit checks that a step whose turn comes after the limit
 // does not start its command. The first step ends in time, and the server is slow to take
-// its log.
+// its log. The launcher would refuse the second step for its output too: the limit comes
+// first, before the launcher reads more of the step.
 func TestNoStepStartsAfterThePhaseLimit(t *testing.T) {
 	t.Parallel()
 
-	f := newFake(step("first", "printf", "x"), step("late", "true"))
+	late := step("late", "true")
+	late.Outputs = []protocol.Output{{Kind: "plan-apply", Path: "plan", Needed: true}}
+
+	f := newFake(step("first", "printf", "x"), late)
 	f.assignment.TimeLimit = protocol.FromStd(time.Second)
 	f.logAnswer = func(name string, _ int) *session.Response {
 		if name == "first" {
@@ -1039,6 +1043,48 @@ func TestNoStepStartsAfterThePhaseLimit(t *testing.T) {
 	if end := f.ends["late"]; end.ExitCode != -1 {
 		t.Fatalf("end = %+v, want the exit code of a step that did not start", end)
 	}
+}
+
+// TestASlowBeginStartsNoStepAfterTheLimit makes the server slow to record the begin of a
+// step. The limit ends in that call, so the command of the step does not start.
+func TestASlowBeginStartsNoStepAfterTheLimit(t *testing.T) {
+	t.Parallel()
+
+	mark := filepath.Join(t.TempDir(), "ran")
+
+	f := newFake(step("late", "touch", mark))
+	f.assignment.TimeLimit = protocol.FromStd(time.Second)
+	f.begin = func(string) *session.Response {
+		<-time.After(1100 * time.Millisecond)
+
+		return nil
+	}
+
+	wantExit(t, config(t, f), launcher.ExitOK)
+
+	if f.finish == nil || f.finish.Message != "step late: the phase did not end in its time limit of 1s" ||
+		f.ends["late"].ExitCode != -1 {
+		t.Fatalf("finish = %+v, end = %+v, want the time limit of the phase", f.finish, f.ends["late"])
+	}
+
+	if _, err := os.Stat(mark); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the command of the step ran: %v", err)
+	}
+}
+
+// TestAStepTimeoutBelowTheLimitStopsTheStep gives a step a shorter timeout than its phase.
+func TestAStepTimeoutBelowTheLimitStopsTheStep(t *testing.T) {
+	t.Parallel()
+
+	slow := step("slow", "sleep", "30")
+	slow.Timeout = protocol.FromStd(200 * time.Millisecond)
+
+	f := newFake(slow)
+	f.assignment.TimeLimit = protocol.FromStd(time.Minute)
+
+	started := time.Now()
+	wantExit(t, config(t, f), launcher.ExitOK)
+	wantStopped(t, f, "step slow: the step did not end in 200ms", time.Since(started))
 }
 
 // wantStopped checks that the launcher stopped the step with SIGINT, with the

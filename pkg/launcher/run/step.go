@@ -143,12 +143,12 @@ func (r *phaseRun) freshStep(ctx context.Context, step *protocol.Step) stepResul
 // refuseUnstarted records the begin and the end of a step that must not start,
 // with exit code -1 and reason in its log and in its refusal record. A step
 // with a stored state was already reported, so it gets no second end.
-func (r *phaseRun) refuseUnstarted(ctx context.Context, step *protocol.Step, reason string) stepResult {
+func (r *phaseRun) refuseUnstarted(ctx context.Context, step *protocol.Step, reason string) {
 	if _, err := r.store.Load(step.Name); err == nil {
-		return stepResult{exitCode: -1, reason: reason}
+		return
 	}
 
-	return r.freshStepWith(ctx, step, func(ctx context.Context, step *protocol.Step, log launcher.Masker) stepResult {
+	r.freshStepWith(ctx, step, func(ctx context.Context, step *protocol.Step, log launcher.Masker) stepResult {
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, reason))
 		r.note(log, reason)
 
@@ -939,6 +939,17 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 func (r *phaseRun) execStarted(
 	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker,
 ) stepResult {
+	// Defense in depth: runSteps checks the limit before it begins the step. This check
+	// stays because the calls after that one can take time: the begin of the step with its
+	// retries, the local state and the credentials. It does not rely on the first check.
+	if r.phaseEnded() {
+		reason := phaseLimitReason(r.sess.Assignment.TimeLimit.Std())
+		r.logRefusal(ctx, r.refuse(ctx, step.Name, reason))
+		r.note(log, reason)
+
+		return stepResult{exitCode: -1, reason: reason}
+	}
+
 	pr, pw, err := os.Pipe()
 	if err != nil {
 		return stepResult{exitCode: -1, reason: "the launcher could not make the pipe of the output"}
@@ -1467,20 +1478,30 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 	}
 }
 
+// exitCodeOf returns the exit code of a step from the error of its wait. It returns false
+// when the error does not tell how the process ended.
+func exitCodeOf(err error) (int, bool) {
+	if err == nil {
+		return 0, true
+	}
+
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		return 0, false
+	}
+
+	if status, isStatus := exit.Sys().(syscall.WaitStatus); isStatus && status.Signaled() {
+		return signalExitBase + int(status.Signal()), true
+	}
+
+	return exit.ExitCode(), true
+}
+
 // result returns the end of a step from the error of its wait.
 func result(err error, why stopKind, timeout time.Duration) stepResult {
-	code := 0
-
-	if err != nil {
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) {
-			return stepResult{exitCode: -1, reason: "the launcher lost the process of the step"}
-		}
-
-		code = exit.ExitCode()
-		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			code = signalExitBase + int(status.Signal())
-		}
+	code, known := exitCodeOf(err)
+	if !known {
+		return stepResult{exitCode: -1, reason: "the launcher lost the process of the step"}
 	}
 
 	switch why {

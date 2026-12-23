@@ -350,7 +350,7 @@ type Spec struct {
 	// execution is the evidence of the steps and the time limits.
 	// WithExecution sets it, and Execution reads it. It is fixed with the rest
 	// of the spec.
-	execution Execution
+	execution *Execution
 }
 
 // The names that Spec.Defaulted holds.

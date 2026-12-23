@@ -47,6 +47,7 @@ func TestNewExecution(t *testing.T) {
 		"zero origin":              {zero, nil, none, false},
 		"unknown source":           {unknown, nil, none, false},
 		"default with a profile":   {defaultWithID, nil, none, false},
+		"long profile ID":          {job.ProfileOrigin("prf-"+strings.Repeat("a", 61), 2, digest), nil, none, false},
 		"no profile ID":            {job.ProfileOrigin("", 2, digest), nil, none, false},
 		"profile ID with a line":   {job.ProfileOrigin("prf-1\nx", 2, digest), nil, none, false},
 		"revision zero":            {job.ProfileOrigin("prf-1", 0, digest), nil, none, false},

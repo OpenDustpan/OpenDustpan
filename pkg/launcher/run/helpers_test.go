@@ -186,8 +186,8 @@ func newFake(steps ...protocol.Step) *fakeServer {
 		mu: sync.Mutex{}, version: 1,
 		assignment: protocol.Assignment{
 			Namespace: "acme", Unit: "opentofu/acme/net", Tool: "opentofu", Job: "job-1", Phase: "plan", Sweep: "",
-			ServerURL: server, Source: nil, Steps: steps, TimeLimit: 0, Plan: nil, GitCredentials: "none", GitHelper: "",
-			Profile: "",
+			ServerURL: server, Source: nil, Steps: steps, TimeLimit: 0, Plan: nil,
+			GitCredentials: "none", GitHelper: "", Profile: "",
 		},
 		openAnswer: nil, renew: nil, begin: nil, logAnswer: nil, endAnswer: nil, finishAnswer: nil, renewals: 0,
 		begun: nil, credentials: nil, credentialCalls: nil,

@@ -576,15 +576,7 @@ func (h *Handler) claimPhase(
 		return none, false, nil
 	}
 
-	// A claim of a phase that the job does not have gets no time limit here. The
-	// session of the launcher refuses it.
-	var timeLimit time.Duration
-	if claim.Phase >= 0 && claim.Phase < len(a.Job.Phases) {
-		execution := a.Job.Spec.Execution()
-		timeLimit = execution.Timeout(a.Job.Phases[claim.Phase].Kind)
-	}
-
-	limits := runner.LimitsFor(a.Job.Spec.Steps, timeLimit)
+	limits := runner.LimitsFor(a.Job.Spec.Steps, phaseTimeLimit(&a.Job, claim.Phase))
 
 	if err = h.handoffs.RecordClaim(ctx, claim.Claim, string(claim.Job), claim.Phase); err != nil {
 		// Nothing else knows the claim, so release it now. Its lease would
@@ -946,4 +938,17 @@ func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 
 	return hex.EncodeToString(sum[:])
+}
+
+// phaseTimeLimit returns the time limit of the phase with the index phase of j, or zero for
+// none. A phase that the job does not have gets none here: the session of the launcher
+// refuses it.
+func phaseTimeLimit(j *job.Job, phase int) time.Duration {
+	if phase < 0 || phase >= len(j.Phases) {
+		return 0
+	}
+
+	execution := j.Spec.Execution()
+
+	return execution.Timeout(j.Phases[phase].Kind)
 }

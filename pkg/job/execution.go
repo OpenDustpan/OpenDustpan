@@ -140,10 +140,20 @@ func orDefaultOrigin(o Origin) Origin {
 // WithExecution returns a copy of s with the evidence e.
 func (s *Spec) WithExecution(e Execution) Spec {
 	out := *s
-	out.execution = e
+	out.execution = nil
+
+	if e.steps.Source != "" || e.timeoutsOrigin.Source != "" {
+		out.execution = &e
+	}
 
 	return out
 }
 
 // Execution returns the evidence of the execution settings of the job.
-func (s *Spec) Execution() Execution { return s.execution }
+func (s *Spec) Execution() Execution {
+	if s.execution == nil {
+		return Execution{steps: DefaultOrigin(), timeouts: nil, timeoutsOrigin: DefaultOrigin()}
+	}
+
+	return *s.execution
+}
