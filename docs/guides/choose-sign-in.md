@@ -91,10 +91,11 @@ So do these steps first:
    in with it one time.
 3. Give each of these persons the role `site-administrator`. On a new
    installation, [make the first administrator](first-administrator.md) first.
-   That person then gives the role to the others.
+   That person then signs in with the passkey and gives the role to the others.
 4. As one of these administrators, in a session that signed in with the passkey
    less than 15 minutes ago, add a
    [break-glass account](break-glass-accounts.md#add-an-account) and give it its
    role. It is for the time when the identity provider does not answer. Such an
    account signs in with a passkey and a reason, and does not use a provider.
-5. Add the provider.
+5. Add the provider. Through the API, this needs a passkey sign-in less than
+   15 minutes old too.
