@@ -2,6 +2,7 @@ package tofuhttp_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -188,9 +189,11 @@ func TestUnlockedWriteChargesTheBodyBudget(t *testing.T) {
 			bodies := bodygate.New(tc.capacity)
 
 			if tc.held > 0 {
-				other, ok := bodygate.NewLease(bodies, tc.held)
-				if !ok {
-					t.Fatalf("reserve %d bytes of %d", tc.held, tc.capacity)
+				r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
+
+				other, err := bodies.Open(httptest.NewRecorder(), r, "another person", tc.held)
+				if err != nil {
+					t.Fatalf("reserve %d bytes of %d: %v", tc.held, tc.capacity, err)
 				}
 
 				t.Cleanup(other.Release)

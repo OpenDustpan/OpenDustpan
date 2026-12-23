@@ -25,6 +25,18 @@ import (
 func newGateFixture(t *testing.T) fixture {
 	t.Helper()
 
+	authn, err := identity.NewStaticToken("admin", adminToken)
+	if err != nil {
+		t.Fatalf("authenticator: %v", err)
+	}
+
+	return newBudgetFixture(t, authn, bodygate.StreamCost+1<<20)
+}
+
+// newBudgetFixture returns a server with a body budget of budget bytes.
+func newBudgetFixture(t *testing.T, authn identity.Authenticator, budget int64) fixture {
+	t.Helper()
+
 	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -47,11 +59,6 @@ func newGateFixture(t *testing.T) fixture {
 		}
 	})
 
-	authn, err := identity.NewStaticToken("admin", adminToken)
-	if err != nil {
-		t.Fatalf("authenticator: %v", err)
-	}
-
 	wrapper, err := secret.NewBuiltinWrapper([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatalf("key wrapper: %v", err)
@@ -72,7 +79,7 @@ func newGateFixture(t *testing.T) fixture {
 		dustpan.WithInventoryReader(st),
 		dustpan.WithAuthenticator(authn),
 		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
-		dustpan.WithMaxBodyBytesInFlight(bodygate.StreamCost+1<<20),
+		dustpan.WithMaxBodyBytesInFlight(budget),
 		dustpan.WithClock(func() time.Time { return time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC) }),
 	)
 	if err != nil {

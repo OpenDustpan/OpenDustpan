@@ -234,14 +234,15 @@ type StateWriter interface {
 	) (workspace.PendingState, error)
 	// CheckUpload reports whether the capability tok may upload state version
 	// id now, without reading any body and without writing anything. On
-	// success it also returns the namespace of the workspace of the version.
+	// success it returns the namespace of the workspace and the holder of the
+	// version.
 	CheckUpload(
 		ctx context.Context, id workspace.StateVersionID, tok token.Token,
-	) (namespace.Name, error)
+	) (workspace.UploadOwner, error)
 	// CheckJSONRenderingUpload does the same for the JSON rendering upload.
 	CheckJSONRenderingUpload(
 		ctx context.Context, id workspace.StateVersionID, tok token.Token,
-	) (namespace.Name, error)
+	) (workspace.UploadOwner, error)
 	// DiscardJSONRendering accepts the JSON rendering uploaded with a state
 	// version and discards it: the server keeps the state itself and the
 	// outputs declared at creation.

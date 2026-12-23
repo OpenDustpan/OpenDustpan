@@ -23,7 +23,12 @@ func TestLeaseCallHidesTheToken(t *testing.T) {
 		t.Fatalf("new token: %v", err)
 	}
 
-	call := LeaseCall{Token: tok, Ref: stack.Ref{Namespace: "acme", Project: "web", Stack: "dev"}, ID: "upd-1"}
+	call := LeaseCall{
+		Token:   tok,
+		Ref:     stack.Ref{Namespace: "acme", Project: "web", Stack: "dev"},
+		ID:      "upd-1",
+		Starter: "alice",
+	}
 	secret := tok.Reveal()
 
 	var text, js bytes.Buffer

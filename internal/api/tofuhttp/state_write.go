@@ -41,9 +41,9 @@ func (h *Handler) writeStateRoutes() []Route {
 func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 	ctx := r.Context()
 
-	lease, ok := bodygate.NewLease(h.gate, bodygate.StreamReservation(r))
-	if !ok {
-		h.writeBusy(w)
+	lease, err := h.gate.Open(w, r, c.principal.Subject, bodygate.StreamReservation(r))
+	if err != nil {
+		h.writeBusy(w, err)
 
 		return
 	}
@@ -93,7 +93,9 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 		return
 	}
 
-	body, expect, ok := h.writeBody(ctx, w, c, &writeTarget{obj: obj, ws: ws}, lease)
+	target := &writeTarget{obj: obj, ws: ws, lease: lease}
+
+	body, expect, ok := h.writeBody(ctx, w, c, target)
 	if !ok {
 		return
 	}
@@ -105,14 +107,31 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 
 	_, err = h.ws.WriteState(ctx, ws.ID, in, auth, body)
 	if err != nil {
-		h.rules().RecordOverrideRefusal(ctx, r, c.principal, obj, err)
-		h.recordLockBindingRefusal(r, c, obj, err)
-		h.writeStateRefusal(ctx, w, c, err)
+		h.refuseWrite(ctx, w, c, target, err)
 
 		return
 	}
 
 	w.WriteHeader(http.StatusOK)
+}
+
+// refuseWrite answers a write that the workspace service did not store.
+func (h *Handler) refuseWrite(
+	ctx context.Context, w http.ResponseWriter, c call, target *writeTarget, err error,
+) {
+	if target.lease.Slow() {
+		// A body that arrived too slowly is no refusal of the write, so it leaves no
+		// entry.
+		h.writeBusy(w, bodygate.ErrSlow)
+
+		return
+	}
+
+	r, obj := c.request, target.obj
+
+	h.rules().RecordOverrideRefusal(ctx, r, c.principal, obj, err)
+	h.recordLockBindingRefusal(r, c, obj, err)
+	h.writeStateRefusal(ctx, w, c, err)
 }
 
 // writeBody runs the checks of a state write before the transaction, and
@@ -125,10 +144,10 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 // of a job under its lock still meets the job model: a plan phase may hold the
 // lock and may not write state.
 func (h *Handler) writeBody(
-	ctx context.Context, w http.ResponseWriter, c call, target *writeTarget, lease *bodygate.Lease,
+	ctx context.Context, w http.ResponseWriter, c call, target *writeTarget,
 ) (io.Reader, *workspace.StateVersionID, bool) {
 	r := c.request
-	obj, ws := target.obj, target.ws
+	obj, ws, lease := target.obj, target.ws, target.lease
 
 	// The binding of the lock runs first: a write under a lock that another
 	// token of the subject took meets no other check.
@@ -151,7 +170,13 @@ func (h *Handler) writeBody(
 		return r.Body, nil, h.guardStateWrite(ctx, w, c, unlocked)
 	}
 
-	plain, state, stateErr := h.readWriteState(ctx, w, r, ws.ID, lease)
+	plain, state, stateErr := h.readWriteState(ctx, r, ws.ID, lease)
+
+	if lease.Slow() {
+		h.writeBusy(w, bodygate.ErrSlow)
+
+		return nil, nil, false
+	}
 
 	// A body that the memory budget cannot hold is not a gate decision: the
 	// answer is the one of a stream write that meets the same budget.
@@ -197,21 +222,13 @@ const StateReadTimeout = 30 * time.Second
 // against the memory budget of the bodies in flight. A refusal of the budget
 // gives an error that wraps workspace.ErrBusy or workspace.ErrBudgetTooSmall.
 func (h *Handler) readWriteState(
-	ctx context.Context, w http.ResponseWriter, r *http.Request, id workspace.ID, lease *bodygate.Lease,
+	ctx context.Context, r *http.Request, id workspace.ID, lease *bodygate.Lease,
 ) ([]byte, *gate.StateChange, error) {
 	limit := h.ws.MaxStateBytes()
 
-	// A server that cannot set the deadline of the read keeps its own read
-	// timeout; the size bound below holds either way. Any other error of the
-	// deadline refuses the write: fail closed.
-	err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(StateReadTimeout))
-	if err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return nil, nil, fmt.Errorf("set the deadline of the read of the state: %w", err)
-	}
+	lease.FinishBy(time.Now().Add(StateReadTimeout))
 
-	var plain []byte
-
-	plain, err = readCharged(io.LimitReader(r.Body, limit+1), lease)
+	plain, err := readCharged(io.LimitReader(r.Body, limit+1), lease)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the state of the write: %w", err)
 	}
@@ -328,11 +345,11 @@ func (h *Handler) recordLockBindingDenied(ctx context.Context, r *http.Request, 
 	})
 }
 
-// writeBusy answers a state write that arrived while the gate is full. It
+// writeBusy answers a state write that gets no reservation, or that loses it. It
 // uses the plain error shape of the other routes.
-func (h *Handler) writeBusy(w http.ResponseWriter) {
+func (h *Handler) writeBusy(w http.ResponseWriter, err error) {
 	bodygate.SetRetryAfter(w)
-	http.Error(w, "server is busy: try again in one second", http.StatusServiceUnavailable)
+	http.Error(w, err.Error()+": try again in one second", http.StatusServiceUnavailable)
 }
 
 // writeStateRefusal answers a refused POST. A lock held by another principal, or
@@ -447,10 +464,12 @@ func (h *Handler) forceUnlockWorkspace(
 	w.WriteHeader(http.StatusOK)
 }
 
-// writeTarget is the unit of a state write: its object and its workspace.
+// writeTarget is the unit of a state write: its object, its workspace and
+// the reservation of its body.
 type writeTarget struct {
-	obj identity.Object
-	ws  workspace.Workspace
+	obj   identity.Object
+	ws    workspace.Workspace
+	lease *bodygate.Lease
 }
 
 // stateReadChunk is the size of one read of readCharged.

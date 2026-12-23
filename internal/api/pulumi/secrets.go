@@ -66,7 +66,7 @@ type secretsCall struct {
 // append answers 500 with no secret value. Encrypt routes set none: they
 // answer no secret value.
 func (h *Handler) serveSecrets(
-	w http.ResponseWriter, r *http.Request, op secretsCall,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, op secretsCall,
 ) {
 	scope, ok := h.secretScope(w, r)
 	if !ok {
@@ -74,7 +74,7 @@ func (h *Handler) serveSecrets(
 	}
 
 	serveBody(h, w, r, bodyRoute[[][]byte]{
-		limit: secretBodyLimit(h.secrets), tooLarge: secret.ErrTooLarge, decode: op.decode,
+		owner: p.Subject, limit: secretBodyLimit(h.secrets), tooLarge: secret.ErrTooLarge, decode: op.decode,
 		use: func(values [][]byte) { h.answerSecrets(w, r, scope, values, op) },
 	})
 }
@@ -229,9 +229,9 @@ func answerBatchDecrypt(in, out [][]byte) any {
 // encryptValue encrypts one value under the stack's data key, creating the
 // key on first use.
 func (h *Handler) encryptValue(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object,
 ) {
-	h.serveSecrets(w, r, secretsCall{
+	h.serveSecrets(w, r, p, secretsCall{
 		crypt:  h.secrets.Encrypt,
 		decode: decodeSingles("plaintext"),
 		answer: answerSingle("ciphertext"),
@@ -243,9 +243,9 @@ func (h *Handler) encryptValue(
 // batchEncrypt encrypts values in one call under the stack's data key. The
 // answer holds one ciphertext per plaintext, in order.
 func (h *Handler) batchEncrypt(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object,
 ) {
-	h.serveSecrets(w, r, secretsCall{
+	h.serveSecrets(w, r, p, secretsCall{
 		crypt:  h.secrets.Encrypt,
 		decode: decodeBatch("plaintexts"),
 		answer: answerBatch("ciphertexts"),
@@ -264,6 +264,7 @@ func (h *Handler) decryptValue(
 	h.serveSecrets(
 		w,
 		r,
+		p,
 		secretsCall{
 			crypt:  h.secrets.Decrypt,
 			decode: decodeSingles("ciphertext"),
@@ -287,6 +288,7 @@ func (h *Handler) batchDecrypt(
 	h.serveSecrets(
 		w,
 		r,
+		p,
 		secretsCall{
 			crypt:  h.secrets.Decrypt,
 			decode: decodeBatchOrNull("ciphertexts"),
@@ -305,12 +307,7 @@ func (h *Handler) batchDecrypt(
 func (h *Handler) logDecryption(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
-	if !h.drainAuditBody(w, r) {
-		return
-	}
-
-	h.appendRevealAudit(r, p, obj)
-	w.WriteHeader(http.StatusNoContent)
+	h.serveAuditReport(w, r, p, obj)
 }
 
 // logBatchDecryption answers the audit route for a batch third-party
@@ -321,50 +318,27 @@ func (h *Handler) logDecryption(
 func (h *Handler) logBatchDecryption(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
-	if !h.drainAuditBody(w, r) {
-		return
-	}
-
-	h.appendRevealAudit(r, p, obj)
-	w.WriteHeader(http.StatusNoContent)
+	h.serveAuditReport(w, r, p, obj)
 }
 
-// drainAuditBody bounds and drains one decrypt audit report. The body is
-// advisory: any document within the limit is discarded and the route writes
-// its entry. An oversized body answers 413 and writes no entry, so a large
-// body cannot grow memory without bound.
-func (h *Handler) drainAuditBody(w http.ResponseWriter, r *http.Request) bool {
-	releaseHold, ok := h.hold(w, r, auditBodyLimit)
-	if !ok {
-		return false
-	}
+// serveAuditReport bounds and drains one decrypt audit report, then writes its
+// entry. The body is advisory: any document within the limit is discarded. An
+// oversized body answers 413 and writes no entry.
+func (h *Handler) serveAuditReport(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
+	serveBody(h, w, r, bodyRoute[struct{}]{
+		owner: p.Subject, limit: auditBodyLimit, tooLarge: secret.ErrTooLarge,
+		decode: func(d *bodyDecoder) (struct{}, error) {
+			if _, err := io.Copy(io.Discard, d.raw); err != nil {
+				return struct{}{}, fmt.Errorf("read the report: %w", err)
+			}
 
-	defer releaseHold()
-
-	counted, release, ok := h.largeReader(w, r, auditBodyLimit)
-	if !ok {
-		return false
-	}
-
-	defer release()
-
-	if _, err := io.Copy(io.Discard, counted); err != nil {
-		if isMaxBytes(err) {
-			h.writeTooLarge(w, r, auditBodyLimit)
-		} else {
-			h.writeInvalidBody(r.Context(), w)
-		}
-
-		return false
-	}
-
-	if counted.n > auditBodyLimit {
-		h.writeTooLarge(w, r, auditBodyLimit)
-
-		return false
-	}
-
-	return true
+			return struct{}{}, nil
+		},
+		use: func(struct{}) {
+			h.appendRevealAudit(r, p, obj)
+			w.WriteHeader(http.StatusNoContent)
+		},
+	})
 }
 
 // appendRevealAudit writes one audit entry for a third-party decryption that

@@ -2,39 +2,26 @@ package pulumi
 
 import (
 	"compress/gzip"
-	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/pkg/stack"
 )
 
 // DefaultMaxBodyBytesInFlight bounds concurrent large bodies by bytes held
 // at once unless configured otherwise.
 const DefaultMaxBodyBytesInFlight = bodygate.DefaultMaxInFlight
 
-// hold reserves the bytes of one large body. It answers 503 with Retry-After
-// when they do not fit. On success the caller runs the returned release once
-// the body is served.
-func (h *Handler) hold(w http.ResponseWriter, r *http.Request, limit int64) (func(), bool) {
-	n := bodygate.Reservation(r, limit)
-	if release, ok := bodygate.Hold(h.gate, n); ok {
-		return release, true
-	}
-
-	h.writeBusy(w, r)
-
-	return nil, false
-}
-
-// writeBusy answers a large body that arrived while the gate is full.
-func (h *Handler) writeBusy(w http.ResponseWriter, r *http.Request) {
+// writeBusy answers a body that gets no reservation, or that loses it because it
+// arrives too slowly. Each CLI version tries a 503 again.
+func (h *Handler) writeBusy(w http.ResponseWriter, r *http.Request, err error) {
 	bodygate.SetRetryAfter(w)
 	h.writeJSON(r.Context(), w, http.StatusServiceUnavailable, errorResponse{
 		Code:    http.StatusServiceUnavailable,
-		Message: "server is busy: try again in one second",
+		Message: err.Error() + ": try again in one second",
 	})
 }
 
@@ -55,6 +42,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
 // decompression without keeping both forms. The wire is bounded by limit and
 // the decompressed stream by limit too, so a gzip bomb cannot exhaust memory.
 // The caller decodes from counted and checks counted.n against limit after.
+// Only serveBody calls it, so each large body has a reservation.
 func (h *Handler) largeReader(
 	w http.ResponseWriter, r *http.Request, limit int64,
 ) (*countingReader, func(), bool) {
@@ -78,67 +66,20 @@ func (h *Handler) largeReader(
 	return &countingReader{r: io.LimitReader(gz, limit+1), n: 0}, release, true
 }
 
-// decodeCheckpoint decodes a checkpoint body of at most the checkpoint size
-// limit into out, under a memory hold of that size. The caller calls the
-// returned release after the save ends, so the hold covers the save too. On
-// failure the answer is written and the hold is already released.
-func (h *Handler) decodeCheckpoint(w http.ResponseWriter, r *http.Request, out any) (func(), bool) {
-	limit := int64(h.updates.MaxCheckpointBytes())
+// checkpointRoute decodes a body of at most the checkpoint size limit into T and
+// gives it to use. The reservation covers use too.
+func checkpointRoute[T any](h *Handler, owner string, use func(*T)) bodyRoute[*T] {
+	return bodyRoute[*T]{
+		owner: owner,
+		limit: int64(h.updates.MaxCheckpointBytes()), tooLarge: stack.ErrTooLarge,
+		decode: func(d *bodyDecoder) (*T, error) {
+			var out T
+			if err := d.json.Decode(&out); err != nil {
+				return nil, fmt.Errorf("decode the checkpoint: %w", err)
+			}
 
-	release, ok := h.hold(w, r, limit)
-	if !ok {
-		return func() {}, false
+			return &out, nil
+		},
+		use: use,
 	}
-
-	if !h.decodeLargeBody(w, r, limit, out) {
-		release()
-
-		return func() {}, false
-	}
-
-	return release, true
-}
-
-// decodeLargeBody decodes one large JSON body without keeping both its wire
-// and decompressed forms. It gunzips when the client sent gzip, bounds the
-// decompressed size by limit, and maps an oversized body to 413 and invalid
-// JSON to 400.
-func (h *Handler) decodeLargeBody(w http.ResponseWriter, r *http.Request, limit int64, out any) bool {
-	ctx := r.Context()
-
-	counted, release, ok := h.largeReader(w, r, limit)
-	if !ok {
-		return false
-	}
-
-	defer release()
-
-	dec := json.NewDecoder(counted)
-	if err := dec.Decode(out); err != nil {
-		if counted.n > limit {
-			h.writeTooLarge(w, r, limit)
-		} else if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok && tooLarge != nil {
-			h.writeTooLarge(w, r, limit)
-		} else {
-			h.writeInvalidBody(ctx, w)
-		}
-
-		return false
-	}
-
-	if counted.n > limit {
-		h.writeTooLarge(w, r, limit)
-
-		return false
-	}
-
-	// The whole body must be one JSON value, as Unmarshal requires.
-	var extra json.RawMessage
-	if err := dec.Decode(&extra); err != io.EOF {
-		h.writeInvalidBody(ctx, w)
-
-		return false
-	}
-
-	return true
 }

@@ -453,6 +453,26 @@ records `unit:write` with outcome `denied` in the audit log.
   of repeated refusals follows the same rule. See Denial entries in
   `docs/guides/audit-log.md`.
 
+## Large request bodies
+
+- Large request bodies of the Pulumi CLI and of OpenTofu share one memory budget,
+  `--max-body-bytes-in-flight`. A body reserves its declared size before the
+  server reads it, and more when it grows above that, for example after the
+  decompression. A stream reserves at most 8 MiB at the start.
+- One person gets at most one half of the budget. A service account counts as a
+  person. A job counts for the person or the service account that started it, an
+  update for the one that started it, and an upload URL for the one that declared
+  the state version. The only running request of a person can use more than one
+  half, so that a large state still fits.
+- A body must keep arriving. The server ends the request when it waited 3 seconds
+  for the next 64 KiB of the body, or 5 minutes for the body in all. Only the time
+  that the server waits for the client counts.
+- In each of these cases the server answers 503 with `Retry-After`. The message is
+  `server is busy`, `you have too many large requests at the same time` or
+  `the request body arrived too slowly`. The answer writes no audit entry. The
+  Pulumi CLI tries a 503 again for about 7 seconds.
+- Only the size of the budget is a setting. The other values are fixed.
+
 ## Background operations
 
 - A background operation (a durable operation) whose holder cannot renew its
