@@ -144,11 +144,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		return code
 	}
 
-	mask := cfg.LogMask
-	if mask == nil {
-		mask = NewLogMask()
-	}
-
+	mask := logMask(cfg)
 	if code := maskHandoff(ctx, cfg, mask); code != launcher.ExitOK {
 		return code
 	}
@@ -337,6 +333,15 @@ func logger(cfg *Config) *slog.Logger {
 	}
 
 	return cfg.Logger
+}
+
+// logMask returns the mask of cfg, or a new one for a caller with a plain logger.
+func logMask(cfg *Config) *LogMask {
+	if cfg.LogMask == nil {
+		return NewLogMask()
+	}
+
+	return cfg.LogMask
 }
 
 // phaseRun is the state of one run.

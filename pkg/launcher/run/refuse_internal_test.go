@@ -181,7 +181,8 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 
 	return &phaseRun{
 		cfg:             &cfg,
-		log:             slog.New(slog.DiscardHandler), mask: nil,
+		log:             slog.New(slog.DiscardHandler),
+		mask:            nil,
 		sess:            nil,
 		profile:         "",
 		claim:           "claim-1",
