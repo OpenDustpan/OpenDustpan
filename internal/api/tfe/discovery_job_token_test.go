@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/pkg/access"
-	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -200,25 +200,9 @@ func TestJobTokenListsNoFenceWriter(t *testing.T) {
 	t.Errorf("list = %+v, want sv-2 with fence-by another-principal", doc.Data)
 }
 
-// racedRestoreWorkspaces refuses a restore with err, as the domain does when the lock
-// that refused it is gone at the second read.
-type racedRestoreWorkspaces struct {
-	stubWorkspaces
-
-	err error
-}
-
-func (w racedRestoreWorkspaces) Restore(
-	context.Context, workspace.ID, workspace.StateVersionID, string, audit.Entry,
-) (workspace.StateVersion, error) {
-	var none workspace.StateVersion
-
-	return none, w.err
-}
-
 // TestJobTokenRestoreNamesNoHolder restores a version while a person takes and
-// releases the lock. The refusal has no login, also when only the text of the error
-// names the holder.
+// releases the lock, as if the route and the service allowed a restore by a job. The
+// refusal has no login, also when only the text of the error names the holder.
 func TestJobTokenRestoreNamesNoHolder(t *testing.T) {
 	t.Parallel()
 
@@ -248,7 +232,7 @@ func TestJobTokenRestoreNamesNoHolder(t *testing.T) {
 			handler, err := tfe.NewHandler(tfe.Config{
 				Registry: nil, Authenticator: jobAuthenticator{}, Authorizer: authz, AddressGate: nil,
 				Logger: slog.New(slog.DiscardHandler), Namespaces: newTestNamespaces(t),
-				Workspaces:    racedRestoreWorkspaces{stubWorkspaces: stubWorkspaces{}, err: tc.err},
+				Workspaces:    stubWorkspaces{},
 				OutputChecker: newTestOutputChecker(t, authz, stubWorkspaces{}), BaseURL: baseurl.Resolver{},
 				Audit: newTestAudit(), Gate: nil, MaxStateBytes: 0, OnAuditFailure: nil, DenialLimiter: nil,
 				Sessions: nil, SessionPolicy: nil, StateGuard: stategate.Off("the test keeps no gates"),
@@ -259,7 +243,13 @@ func TestJobTokenRestoreNamesNoHolder(t *testing.T) {
 			}
 
 			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, restoreRequest(t, "sv-test123"))
+
+			p, err := jobAuthenticator{}.AuthenticateToken(t.Context(), "token")
+			if err != nil {
+				t.Fatalf("job principal: %v", err)
+			}
+
+			tfe.WriteRestoreError(holdername.WithCaller(t.Context(), p), handler, rec, "ws-test123", tc.err)
 
 			body := rec.Body.String()
 			if rec.Code != http.StatusConflict || !strings.Contains(body, tc.want) || strings.Contains(body, "bob") {

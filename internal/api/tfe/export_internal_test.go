@@ -1,6 +1,7 @@
 package tfe
 
 import (
+	"context"
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -111,4 +112,9 @@ func CreateAsAllowed(h *Handler, w http.ResponseWriter, r *http.Request, p ident
 
 	c.ref = ref
 	h.createPlaced(w, r, p, c)
+}
+
+// WriteRestoreError answers the error of a restore as the restore route does.
+func WriteRestoreError(ctx context.Context, h *Handler, w http.ResponseWriter, id workspace.ID, err error) {
+	h.writeRestoreError(ctx, w, id, err)
 }
