@@ -41,7 +41,12 @@ func rebindWith(t *testing.T, st *sqlite.Store, check dirrebind.Check) error {
 func directoryPerson(t *testing.T, f *fixture) access.Subject {
 	t.Helper()
 
-	const name = "zoe"
+	return directoryPersonNamed(t, f, "zoe")
+}
+
+// directoryPersonNamed stores the person name with a subject of corp-ldap.
+func directoryPersonNamed(t *testing.T, f *fixture, name string) access.Subject {
+	t.Helper()
 
 	at := time.Unix(0, 0)
 	id := "prn-" + name
@@ -101,6 +106,36 @@ func TestProviderRebindNeedsTheReachOfThePeople(t *testing.T) {
 
 			return manager(t, f)
 		}},
+		{
+			name:  "a disabled person outside the reach",
+			allow: false,
+			seed: func(t *testing.T, f *fixture) identity.Principal {
+				t.Helper()
+				f.grant(t, directoryPerson(t, f), access.RoleInstallationOperator, identity.ServerObject())
+				disablePerson(t, f, "prn-zoe")
+
+				return manager(t, f)
+			},
+		},
+		{
+			name:  "a caller of the provider that holds the action through a group",
+			allow: true,
+			seed: func(t *testing.T, f *fixture) identity.Principal {
+				t.Helper()
+
+				zoe := directoryPerson(t, f)
+				f.grant(t, zoe, access.RoleViewer, identity.NamespaceObject("acme"))
+				g := f.group(t, "managers", "zoe")
+				role := f.customRole(t, identity.ActionServerManageSignIn)
+				f.grant(t, g, role.ID, identity.ServerObject())
+				f.grant(t, directoryPersonNamed(t, f, "yan"), role.ID, identity.ServerObject())
+
+				p := f.person(t, "mia")
+				p.Subject = "corp-ldap:zoe"
+
+				return p
+			},
+		},
 		{
 			name:  "a person with a role in one namespace",
 			allow: false,
@@ -167,8 +202,8 @@ func TestProviderRebindNeedsTheReachOfThePeople(t *testing.T) {
 	}
 }
 
-// TestProviderRebindChecksInTheWriteTransaction proves that a revoke and a new
-// grant that commit after the start of the request count.
+// TestProviderRebindChecksInTheWriteTransaction proves that a new grant and a
+// revoke that commit after the start of the request count.
 func TestProviderRebindChecksInTheWriteTransaction(t *testing.T) {
 	t.Parallel()
 
@@ -179,8 +214,8 @@ func TestProviderRebindChecksInTheWriteTransaction(t *testing.T) {
 
 	f.grant(t, zoe, access.RoleInstallationOperator, identity.ServerObject())
 
-	if err := rebindWith(t, f.store, check); !errors.Is(err, access.ErrEscalation) {
-		t.Fatalf("err = %v, want ErrEscalation", err)
+	if err := rebindWith(t, f.store, check); !errors.Is(err, access.ErrProviderReach) {
+		t.Fatalf("err = %v, want ErrProviderReach", err)
 	}
 }
 
@@ -207,5 +242,32 @@ func TestProviderRebindCheckFailsClosed(t *testing.T) {
 
 	if err := rebindWith(t, f.store, check); err != nil {
 		t.Fatalf("rebind with the setting from before the write: %v", err)
+	}
+}
+
+// TestProviderRebindCountsARevoke proves that a caller who lost the action
+// after the start of the request is refused.
+func TestProviderRebindCountsARevoke(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	directoryPerson(t, f)
+	caller, _ := f.signInManager(t)
+	check := f.svc.ProviderRebindCheck(t.Context(), caller)
+
+	disablePerson(t, f, "prn-mia")
+
+	if err := rebindWith(t, f.store, check); !errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("err = %v, want ErrDenied", err)
+	}
+}
+
+// disablePerson disables the principal id.
+func disablePerson(t *testing.T, f *fixture, id string) {
+	t.Helper()
+
+	at := time.Unix(1, 0)
+	if err := f.store.DisablePrincipal(t.Context(), id, storetest.ServerChange(at, principal.Ref(id))); err != nil {
+		t.Fatalf("disable %q: %v", id, err)
 	}
 }

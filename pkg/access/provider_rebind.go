@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -49,21 +50,85 @@ func (s *Service) ProviderRebindCheck(
 	}
 }
 
+// ErrProviderReach reports a rebind of a sign-in provider whose people hold
+// actions that the caller does not hold.
+var ErrProviderReach = errors.New("the people of the sign-in provider hold actions that you do not hold, " +
+	"so ask a site administrator to change the directory")
+
+// providerReachError is the refusal of coverHolders. Its text names no
+// principal and no group. The cause names the missing actions for the audit
+// entry, and it may hold driver detail.
+type providerReachError struct {
+	cause error
+}
+
+// Error implements error.
+func (providerReachError) Error() string { return ErrProviderReach.Error() }
+
+// Unwrap returns the sentinels of the refusal and the cause.
+func (e providerReachError) Unwrap() []error {
+	return []error{identity.ErrDenied, ErrProviderReach, e.cause}
+}
+
 // coverHolders refuses when the reach of caller does not cover the reach of
-// each of the principals and of the groups.
+// each of the principals and of the groups. It reads the grants of each
+// principal alone: the caller of coverHolders names each group of the
+// principals.
 func (s *Service) coverHolders(ctx context.Context, caller identity.Principal, principals, groups []string) error {
 	for _, id := range principals {
-		check, err := s.missingReachActions(ctx, caller, id)
+		check, err := s.missingHolderActions(ctx, caller, id)
 		if refusal := refuseReach(ctx, id, check, err); refusal != nil {
-			return fmt.Errorf("%w: %w", identity.ErrDenied, refusal)
+			return providerReachError{cause: refusal}
 		}
 	}
 
 	for _, id := range groups {
 		if err := s.coverGroup(ctx, caller, id); err != nil {
-			return fmt.Errorf("%w: %w", identity.ErrDenied, err)
+			return providerReachError{cause: err}
 		}
 	}
 
 	return nil
+}
+
+// missingHolderActions returns the actions of the grants of the principal id
+// that caller does not hold. A disabled principal counts with each of its
+// grants: a person can enable it again after the rebind, and whoever controls
+// the new directory then signs in as that principal.
+func (s *Service) missingHolderActions(
+	ctx context.Context, caller identity.Principal, id string,
+) (reachCheck, error) {
+	if err := s.reachReady(); err != nil {
+		return reachCheck{}, err
+	}
+
+	rec, err := s.reach.Principals.GetPrincipal(ctx, id)
+	if err != nil {
+		return reachCheck{}, fmt.Errorf("read principal %q: %w", id, err)
+	}
+
+	ports := s.reach
+	ports.Callers = holderSubjects{Callers: s.reach.Callers, subject: rec.Subject, id: rec.ID}
+
+	return s.missingTargetActions(ctx, caller, id, ports)
+}
+
+// holderSubjects answers the subject of one principal with that principal
+// alone, also when it is disabled. The reads of a write transaction give a
+// disabled principal no subject, because it cannot act. Each other subject
+// comes from Callers.
+type holderSubjects struct {
+	Callers
+
+	subject string
+	id      string
+}
+
+// SubjectsOf implements Callers.
+func (h holderSubjects) SubjectsOf(ctx context.Context, subject string) ([]Subject, error) {
+	if subject == h.subject {
+		return []Subject{{Kind: SubjectPrincipal, ID: h.id}}, nil
+	}
+
+	return h.Callers.SubjectsOf(ctx, subject)
 }

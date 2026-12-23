@@ -20,7 +20,8 @@ var _ dirrebind.Store = (*Store)(nil)
 
 // insertBinding records the binding of the provider id when it has none. It
 // refuses the binding of a directory when a principal of id signed in before,
-// because the record was then lost. The count and the insert run in the
+// because the record was then lost, and the binding of another kind of provider
+// when a principal of id came from a directory. The count and the insert run in the
 // transaction of q.
 func insertBinding(ctx context.Context, q *db.Queries, id, binding string, at time.Time) error {
 	_, err := q.GetOIDCProviderIssuer(ctx, id)
@@ -38,7 +39,7 @@ func insertBinding(ctx context.Context, q *db.Queries, id, binding string, at ti
 		return err
 	}
 
-	err = session.CheckFirstBinding(binding, principals.SignedIn)
+	err = session.CheckFirstBinding(binding, principals.SignedIn, principals.Directory)
 	if err != nil {
 		return err
 	}

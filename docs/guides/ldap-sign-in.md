@@ -354,6 +354,12 @@ same people, use the procedure of the next section.
 The server also stops at the start when people signed in with the provider ID
 before and the database has no recorded URL for it. The record was lost, for
 example by a manual change of the database. The same procedure writes it again.
+When an administrator made each of these people before their first sign-in, no
+principal shows that the ID belongs to a directory. A rebind then answers 409.
+Restore a backup that has the record, or use a new `--ldap-provider`.
+
+While the record is missing, the server refuses the ID for an OpenID Connect or
+OAuth 2.0 provider. Else that provider would take the people of the directory.
 
 ## Move to another directory
 
@@ -362,8 +368,10 @@ principals, their groups and their grants. Do a rebind only when the subject
 attribute of each person has the same value in the new directory. Else a person
 gets a new principal, or the principal of another person.
 
-1. Stop each server process and start it without the `--ldap-*` flags. The
-   server does not start with the new URL before the rebind. The people of the
+1. Stop each server process. Start it without the `--ldap-*` flags or with the
+   old URL. The server does not start with the new URL before the rebind. When
+   fresh authentication is on and all administrators sign in through this
+   directory, use the old URL. The people of the
    directory cannot sign in during this time. A process that still runs with the
    old URL continues to use the old directory until it stops.
 2. Send the rebind with an access token of a site administrator, or with the
@@ -397,11 +405,15 @@ The rules:
 
 - The caller needs `server:manage-sign-in` and must hold each action that a
   person of the provider holds. This includes the actions of their groups and of
-  each group that the provider maps. Whoever controls the new directory can
+  each group that the provider maps. A disabled person counts too, because an
+  administrator can enable the person again. Whoever controls the new directory can
   sign in as each of these people. Else the answer is 403, and the audit entry
   names the missing actions.
 - When fresh authentication is on, the server refuses an access token. Send the
   rebind from a console session with a new sign-in.
+- The host of the URL is an IP address or a DNS name of ASCII letters, digits,
+  hyphens and underscores. Write an international name in its `xn--` form, here
+  and in `--ldap-url`.
 - The reason is required. The audit entry has the reason, the old URL, the new
   URL and the number of ended sessions.
 - The rebind ends each console session of the people of the provider. It does

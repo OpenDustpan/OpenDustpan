@@ -2,8 +2,11 @@ package sqlite
 
 import (
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/dirrebind/dirrebindtest"
+	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 // TestDirectoryRebindConformance runs the suite of the rebind of an LDAP
@@ -17,7 +20,7 @@ func TestDirectoryRebindConformance(t *testing.T) {
 		st := openInternalTemplated(t)
 
 		return dirrebindtest.Harness{
-			Store: st, Rebinder: st, Outbox: st.Notifications(), Audit: st, State: st,
+			Store: st, Rebinder: st, Configs: st, Outbox: st.Notifications(), Audit: st, State: st,
 			Exec: func(t *testing.T, statement string) {
 				t.Helper()
 
@@ -27,4 +30,34 @@ func TestDirectoryRebindConformance(t *testing.T) {
 			},
 		}
 	})
+}
+
+// TestInsertBindingKeepsARecord proves that a start that lost the race for the
+// record of an ID returns no error, also when a person signed in since then.
+func TestInsertBindingKeepsARecord(t *testing.T) {
+	t.Parallel()
+
+	st := openInternalTemplated(t)
+	at := time.Unix(1, 0)
+
+	if err := insertBinding(t.Context(), st.queries, "corp", "ldap:ldaps://a.example", at); err != nil {
+		t.Fatalf("first binding: %v", err)
+	}
+
+	err := st.CreatePrincipal(t.Context(), principal.Principal{
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-zoe", Subject: "corp:zoe", DisplayName: "",
+		Kind: principal.KindPerson, Source: principal.SourceLDAP, Namespace: "", GroupCount: 0, BreakGlass: false,
+	}, storetest.ServerChange(at, principal.Ref("prn-zoe")))
+	if err != nil {
+		t.Fatalf("create the person: %v", err)
+	}
+
+	if err := insertBinding(t.Context(), st.queries, "corp", "ldap:ldaps://b.example", at); err != nil {
+		t.Fatalf("second binding: %v", err)
+	}
+
+	got, err := st.queries.GetOIDCProviderIssuer(t.Context(), "corp")
+	if err != nil || got != "ldap:ldaps://a.example" {
+		t.Fatalf("record = %q, %v, want the first one", got, err)
+	}
 }

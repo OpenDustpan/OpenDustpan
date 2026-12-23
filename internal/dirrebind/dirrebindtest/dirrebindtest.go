@@ -25,6 +25,7 @@ import (
 type Harness struct {
 	Store    SessionStore
 	Rebinder dirrebind.Store
+	Configs  session.ProviderConfigStore
 	Outbox   notify.Outbox
 	Audit    audit.Store
 	State    maintenance.Store
@@ -70,6 +71,9 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 		{name: "the check gets each holder of the reach", test: testRebindHolders},
 		{name: "a first binding is refused when the record was lost", test: testBindLost},
 		{name: "a first binding ignores the principals of others", test: testBindNotLost},
+		{name: "a deleted person and a sign-in count for a lost record", test: testBindLostRecords},
+		{name: "another kind of provider cannot take a directory", test: testBindOtherTakesDirectory},
+		{name: "a stored provider of another kind is refused", test: testRebindStoredKind},
 	}
 
 	for _, tc := range cases {
@@ -581,4 +585,60 @@ func testBindNotLost(t *testing.T, h Harness) {
 	// the first start after an upgrade with its people.
 	mustSubject(t, h.Store, "prn-3", "idp:one", principal.SourceOIDC)
 	mustBind(t, h.Store, "idp", "https://idp.example")
+}
+
+// testBindLostRecords proves which principals show that an ID had a directory.
+func testBindLostRecords(t *testing.T, h Harness) {
+	t.Helper()
+	mustSubject(t, h.Store, "prn-1", rebindID+":one", principal.SourceLDAP)
+	h.Exec(t, `UPDATE principals SET deleted_at_ms = 1 WHERE id = 'prn-1'`)
+
+	_, err := h.Store.BindProvider(t.Context(), rebindID, newDirectory, at(1))
+	wantErr(t, "a deleted person", err, session.ErrBindingLost)
+
+	mustSubject(t, h.Store, "prn-2", "made:one", principal.SourceLocal)
+	h.Exec(t, `UPDATE principals SET last_sign_in_at_ms = 1 WHERE id = 'prn-2'`)
+
+	_, err = h.Store.BindProvider(t.Context(), "made", newDirectory, at(1))
+	wantErr(t, "a person of an administrator who signed in", err, session.ErrBindingLost)
+}
+
+// testBindOtherTakesDirectory proves that an issuer cannot take the people of
+// a directory whose record was lost.
+func testBindOtherTakesDirectory(t *testing.T, h Harness) {
+	t.Helper()
+	mustSubject(t, h.Store, "prn-1", rebindID+":one", principal.SourceLDAP)
+
+	for _, binding := range []string{"https://idp.example", "oauth:https://idp.example/user"} {
+		_, err := h.Store.BindProvider(t.Context(), rebindID, binding, at(1))
+		wantErr(t, binding, err, session.ErrProviderHasDirectory)
+	}
+
+	// The refused calls wrote no record, so a rebind restores the directory.
+	if _, err := h.Rebinder.RebindDirectory(t.Context(), newRebind(t), rebindEntry(), allowRebind); err != nil {
+		t.Fatalf("rebind: %v", err)
+	}
+}
+
+// testRebindStoredKind proves that the store gives the mode of a stored
+// provider to the rule.
+func testRebindStoredKind(t *testing.T, h Harness) {
+	t.Helper()
+	boundPerson(t, h)
+
+	p := session.ProviderConfig{
+		CreatedAt: at(0), UpdatedAt: at(0), ID: rebindID, Mode: session.ModeOIDC, Issuer: "https://idp.example",
+		DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed"), Scopes: []string{"profile"},
+		OAuth: session.OAuthSettings{
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			EmailClaim: "",
+		},
+		Version: 1, AutoCreate: true, Enabled: true,
+	}
+	if err := h.Configs.CreateProviderConfig(t.Context(), p, entry(session.ProviderRef(rebindID), at(0))); err != nil {
+		t.Fatalf("store the provider: %v", err)
+	}
+
+	_, err := h.Rebinder.RebindDirectory(t.Context(), newRebind(t), rebindEntry(), allowRebind)
+	wantErr(t, "a stored OpenID Connect provider", err, dirrebind.ErrNotDirectory)
 }

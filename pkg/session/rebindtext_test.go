@@ -9,21 +9,48 @@ import (
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
-// TestCheckFirstBinding proves that only the binding of a directory with a
-// person who signed in is a lost record.
+// TestCheckFirstBinding is the table of the first bindings that a store may and
+// may not record.
 func TestCheckFirstBinding(t *testing.T) {
 	t.Parallel()
 
-	if err := session.CheckFirstBinding("ldap:ldaps://h", 1); !errors.Is(err, session.ErrBindingLost) {
-		t.Errorf("a directory with a person who signed in = %v, want ErrBindingLost", err)
+	const directory, issuer, oauth = "ldap:ldaps://h", "https://idp.example", "oauth:https://idp.example/user"
+
+	for _, tc := range []struct {
+		want                error
+		name, binding       string
+		signedIn, fromLDAPs int64
+	}{
+		{name: "a directory with an LDAP person", binding: directory, signedIn: 1, fromLDAPs: 1, want: session.ErrBindingLost},
+		{name: "a directory with a person who signed in", binding: directory, signedIn: 1, fromLDAPs: 0, want: session.ErrBindingLost},
+		{name: "a directory with people of an administrator", binding: directory, signedIn: 0, fromLDAPs: 0, want: nil},
+		{name: "an issuer with its people", binding: issuer, signedIn: 1, fromLDAPs: 0, want: nil},
+		{name: "an issuer with LDAP people", binding: issuer, signedIn: 2, fromLDAPs: 1, want: session.ErrProviderHasDirectory},
+		{name: "an OAuth provider with LDAP people", binding: oauth, signedIn: 1, fromLDAPs: 1, want: session.ErrProviderHasDirectory},
+	} {
+		if err := session.CheckFirstBinding(tc.binding, tc.signedIn, tc.fromLDAPs); !errors.Is(err, tc.want) {
+			t.Errorf("%s = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+}
+
+// TestBindProvidersNamesABackup proves that the start error names no rebind
+// when a rebind would refuse the ID.
+func TestBindProvidersNamesABackup(t *testing.T) {
+	t.Parallel()
+
+	next := []session.Provider{{
+		ID: "corp", Issuer: "", UserinfoURL: "", SubjectClaim: "", DirectoryURL: "ldaps://ldap.example.org",
+	}}
+	store := &memoryProviders{err: session.CheckFirstBinding("ldap:ldaps://ldap.example.org", 1, 0), issuers: nil}
+
+	err := session.BindProviders(t.Context(), store, next, time.Unix(1, 0))
+	if !errors.Is(err, session.ErrBindingLost) {
+		t.Fatalf("err = %v, want ErrBindingLost", err)
 	}
 
-	if err := session.CheckFirstBinding("ldap:ldaps://h", 0); err != nil {
-		t.Errorf("a directory with people that an administrator made = %v, want nil", err)
-	}
-
-	if err := session.CheckFirstBinding("https://idp.example", 1); err != nil {
-		t.Errorf("an issuer = %v, want nil", err)
+	if text := err.Error(); !strings.Contains(text, "restore a backup") || strings.Contains(text, "POST ") {
+		t.Errorf("err = %q, want it to name a backup and no rebind", text)
 	}
 }
 

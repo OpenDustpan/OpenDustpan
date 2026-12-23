@@ -247,6 +247,10 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		return nil, fmt.Errorf("%w: sign-in sealer of the access cookie", ErrMissingDependency)
 	}
 
+	if cfg.Admin != nil && cfg.Rebind == nil {
+		return nil, fmt.Errorf("%w: rebind of the sign-in providers", ErrMissingDependency)
+	}
+
 	providers := make(map[string]SignInProvider, len(cfg.Providers))
 	for _, p := range cfg.Providers {
 		if p.Method == nil {

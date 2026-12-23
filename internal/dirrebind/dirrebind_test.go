@@ -37,8 +37,24 @@ func TestNewDirectoryRebind(t *testing.T) {
 		"credentials in the URL":  {want: session.ErrDirectoryURL, id: "corp", url: "ldaps://u@secret.example", reason: reason},
 		"a path":                  {want: session.ErrDirectoryURL, id: "corp", url: good + "/dc=secret", reason: reason},
 		"port 0":                  {want: session.ErrDirectoryURL, id: "corp", url: good + ":0", reason: reason},
-		"no reason":               {want: dirrebind.ErrReason, id: "corp", url: good, reason: ""},
-		"a blank reason":          {want: dirrebind.ErrReason, id: "corp", url: good, reason: " \t"},
+		"a mark that turns text":  {want: session.ErrDirectoryURL, id: "corp", url: "ldaps://secret%E2%80%AE.example", reason: reason},
+		"a C1 control":            {want: session.ErrDirectoryURL, id: "corp", url: "ldaps://secret%C2%85.example", reason: reason},
+		"bytes that are no text":  {want: session.ErrDirectoryURL, id: "corp", url: "ldaps://secret%FF.example", reason: reason},
+		"markup in the host":      {want: session.ErrDirectoryURL, id: "corp", url: "ldaps://<b>secret", reason: reason},
+		"a quote in the host":     {want: session.ErrDirectoryURL, id: "corp", url: `ldaps://secret"b`, reason: reason},
+		"an empty label":          {want: session.ErrDirectoryURL, id: "corp", url: "ldaps://secret..example", reason: reason},
+		"a hyphen at the start":   {want: session.ErrDirectoryURL, id: "corp", url: "ldaps://-secret.example", reason: reason},
+		"a hyphen at the end":     {want: session.ErrDirectoryURL, id: "corp", url: "ldaps://secret-.example", reason: reason},
+		"a Unicode host":          {want: session.ErrDirectoryURL, id: "corp", url: "ldaps://secret\u00e9.example", reason: reason},
+		"an IPv6 zone":            {want: session.ErrDirectoryURL, id: "corp", url: "ldaps://[fe80::1%25secret]", reason: reason},
+		"a long label": {
+			want: session.ErrDirectoryURL, id: "corp", url: "ldaps://" + strings.Repeat("a", 64) + ".example", reason: reason,
+		},
+		"a long host": {
+			want: session.ErrDirectoryURL, id: "corp", url: "ldaps://" + strings.Repeat("a.", 126) + "ab", reason: reason,
+		},
+		"no reason":      {want: dirrebind.ErrReason, id: "corp", url: good, reason: ""},
+		"a blank reason": {want: dirrebind.ErrReason, id: "corp", url: good, reason: " \t"},
 		"a line break": {
 			want: audit.ErrInvalidReason, id: "corp", url: good, reason: "moved\nforged line",
 		},
@@ -146,7 +162,31 @@ func TestServiceRefusesBeforeTheStore(t *testing.T) {
 		t.Errorf("no reason = %v, want ErrReason", err)
 	}
 
+	if _, err := dirrebind.NewService(unusedStore{t: t}, nil); !errors.Is(err, session.ErrMissingDependency) {
+		t.Errorf("no clock = %v, want ErrMissingDependency", err)
+	}
+
 	if _, err := dirrebind.NewService(nil, rebindTime); !errors.Is(err, session.ErrMissingDependency) {
 		t.Errorf("no store = %v, want ErrMissingDependency", err)
+	}
+}
+
+// TestDirectoryRebindHosts proves that a rebind takes each form of a host that
+// a directory can have.
+func TestDirectoryRebindHosts(t *testing.T) {
+	t.Parallel()
+
+	for raw, want := range map[string]string{
+		"ldaps://DC1.corp.example.":                  "ldap:ldaps://dc1.corp.example",
+		"ldaps://dc_1":                               "ldap:ldaps://dc_1",
+		"ldap://192.0.2.7:1389":                      "ldap:ldap://192.0.2.7:1389",
+		"ldaps://[2001:db8::1]":                      "ldap:ldaps://[2001:db8::1]",
+		"ldaps://xn--caf-dma.example":                "ldap:ldaps://xn--caf-dma.example",
+		"ldaps://" + strings.Repeat("a.", 126) + "a": "ldap:ldaps://" + strings.Repeat("a.", 126) + "a",
+	} {
+		r, err := dirrebind.New("corp", raw, "moved", rebindTime())
+		if err != nil || r.Binding() != want {
+			t.Errorf("rebind to %q = %q, %v, want %q", raw, r.Binding(), err, want)
+		}
 	}
 }

@@ -221,7 +221,7 @@ func TestDirectoryChangedError(t *testing.T) {
 	want := `sign-in provider "corp" has the directory URL "ldaps://ldap.example.org" in the database and the ` +
 		`directory URL "ldaps://ldap.other.example" in the configuration, so set the URL (--ldap-url) back to ` +
 		`"ldaps://ldap.example.org", or set a new provider ID (--ldap-provider) for other people, or, ` +
-		`if the new URL serves the same people, start without the LDAP flags, call POST ` +
+		`if the new URL serves the same people, start without the LDAP flags or with the old URL, call POST ` +
 		`/api/server/sign-in-providers/corp/rebind with the new URL and a reason, and start with the new URL`
 	if err.Error() != want {
 		t.Errorf("error = %q, want %q", err, want)

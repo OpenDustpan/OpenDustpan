@@ -123,7 +123,7 @@ func BindProviders(ctx context.Context, store ProviderStore, providers []Provide
 
 		recorded, err := store.BindProvider(ctx, p.ID, p.binding(), at)
 		if errors.Is(err, ErrBindingLost) {
-			return bindingLostError{id: p.ID}
+			return bindingLostError{id: p.ID, unproved: errors.Is(err, errBindingUnproved)}
 		}
 
 		if err != nil {
@@ -205,8 +205,8 @@ func (e directoryChangedError) Error() string {
 
 	return fmt.Sprintf("sign-in provider %q has the directory URL %q in the database and the directory URL %q in "+
 		"the configuration, so set the URL (--ldap-url) back to %q, or set a new provider ID (--ldap-provider) for "+
-		"other people, or, if the new URL serves the same people, start without the LDAP flags, call "+
-		rebindProcedure, e.id, recorded, displayRecordedDirectory(e.configured), recorded, e.id)
+		"other people, or, if the new URL serves the same people, start without the LDAP flags or "+
+		"with the old URL, call "+rebindProcedure, e.id, recorded, displayRecordedDirectory(e.configured), recorded, e.id)
 }
 
 // notValidDirectoryURL is the text that the refusal shows in place of a

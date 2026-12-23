@@ -1,0 +1,57 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"opendustpan.org/opendustpan/internal/signinsvc"
+	"opendustpan.org/opendustpan/pkg/freshstep"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/session"
+)
+
+// TestNewSignInStateNeedsTheRebind proves that a server with the management of
+// the providers does not start without the rebind service.
+func TestNewSignInStateNeedsTheRebind(t *testing.T) {
+	t.Parallel()
+
+	sessions, err := session.NewSessions(session.SessionsConfig{
+		Store: unusedSessionStore{Store: nil}, Providers: nil, Inactivity: nil, Now: nil,
+	})
+	if err != nil {
+		t.Fatalf("sessions: %v", err)
+	}
+
+	cfg := new(SignIn)
+	cfg.Sessions, cfg.Service, cfg.Sealer = sessions, new(signinsvc.Service), new(countingSealer)
+	cfg.Admin = new(session.ProviderAdmin)
+
+	_, err = newSignInState(cfg, installation.KindProduction)
+	if !errors.Is(err, ErrMissingDependency) || !strings.Contains(err.Error(), "rebind") {
+		t.Fatalf("newSignInState with no rebind = %v, want ErrMissingDependency that names the rebind", err)
+	}
+}
+
+// TestRebindProviderFailsClosedWithNoService sends a valid body to a handler
+// with no rebind service and no access service.
+func TestRebindProviderFailsClosedWithNoService(t *testing.T) {
+	t.Parallel()
+
+	h := new(Handler)
+	h.signIn = new(signInState)
+	h.SetFreshPolicy(freshstep.PolicyFunc(func(context.Context) bool { return false }))
+
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(
+		`{"url":"ldaps://new.example.com","reason":"The directory moved"}`,
+	))
+
+	_, err := h.rebindProvider(httptest.NewRecorder(), r, identity.Principal{}, "corp-ldap")
+	if !errors.Is(err, errNoRebind) {
+		t.Fatalf("rebind = %v, want errNoRebind", err)
+	}
+}

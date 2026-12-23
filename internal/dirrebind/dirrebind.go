@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -72,6 +74,11 @@ func New(id, rawURL, reason string, at time.Time) (Rebind, error) {
 		return Rebind{}, err
 	}
 
+	if !validDirectoryHost(u) {
+		return Rebind{}, fmt.Errorf("%w: the host must be an IP address or a DNS name of ASCII letters, digits, "+
+			"hyphens and underscores, for example the xn-- form of an international name", session.ErrDirectoryURL)
+	}
+
 	if strings.TrimSpace(reason) == "" {
 		return Rebind{}, ErrReason
 	}
@@ -87,6 +94,47 @@ func New(id, rawURL, reason string, at time.Time) (Rebind, error) {
 	}
 
 	return Rebind{at: at.UTC(), id: id, url: u, binding: binding, reason: reason}, nil
+}
+
+// The limits of a DNS name and of one label of it, in bytes.
+const (
+	maxHostName  = 253
+	maxHostLabel = 63
+)
+
+// validDirectoryHost reports whether the host of the normalized directory URL
+// rawURL is an IP address with no zone or a DNS name in ASCII. The host goes
+// into the record, the audit entry and the alert.
+func validDirectoryHost(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+
+	host := u.Hostname()
+	if addr, addrErr := netip.ParseAddr(host); addrErr == nil {
+		return addr.Zone() == ""
+	}
+
+	if len(host) > maxHostName {
+		return false
+	}
+
+	for label := range strings.SplitSeq(host, ".") {
+		if label == "" || len(label) > maxHostLabel || strings.ContainsFunc(label, notHostRune) ||
+			strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return false
+		}
+	}
+
+	return true
+}
+
+// notHostRune reports whether c is outside the allowlist of a DNS label.
+func notHostRune(c rune) bool {
+	letter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+
+	return !letter && (c < '0' || c > '9') && c != '-' && c != '_'
 }
 
 // ID returns the provider ID.

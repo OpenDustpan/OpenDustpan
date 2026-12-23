@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -44,6 +45,17 @@ func newRebindEnv(t *testing.T) providerEnv {
 		t.Fatalf("bind: %v", err)
 	}
 
+	e.makeDirectoryPerson(t)
+
+	return e
+}
+
+// makeDirectoryPerson stores the person zoe of corp-ldap with a console
+// session.
+func (e providerEnv) makeDirectoryPerson(t *testing.T) {
+	t.Helper()
+
+	at := e.clock.Now()
 	p := principal.Principal{
 		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-zoe", Subject: "corp-ldap:zoe",
 		DisplayName: "Zoe", Kind: principal.KindPerson, Source: principal.SourceLDAP, Namespace: "", GroupCount: 0,
@@ -64,8 +76,6 @@ func newRebindEnv(t *testing.T) providerEnv {
 	if err != nil {
 		t.Fatalf("create the session: %v", err)
 	}
-
-	return e
 }
 
 // record returns the recorded binding of corp-ldap.
@@ -217,19 +227,94 @@ func (e providerEnv) rebindAlerts(t *testing.T) []notify.Notification {
 func TestStaticLDAPRebindNeedsTheReach(t *testing.T) {
 	t.Parallel()
 
-	e := newRebindEnv(t)
-	e.grantOnServer(t, "prn-zoe", access.RoleInstallationOperator)
+	for name, disabled := range map[string]bool{"an active person": false, "a disabled person": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	rec := e.adminDo(t, http.MethodPost, rebindPath, rebindBody)
-	if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "prn-zoe") {
-		t.Fatalf("rebind = %d %s, want 403 without the person", rec.Code, rec.Body.String())
+			e := newRebindEnv(t)
+			e.makeSignInManager(t)
+			e.grantOnServer(t, "prn-zoe", access.RoleInstallationOperator)
+
+			if disabled {
+				e.disableZoe(t)
+			}
+
+			rec := e.adminDo(t, http.MethodPost, rebindPath, rebindBody)
+			if body := rec.Body.String(); rec.Code != http.StatusForbidden || strings.Contains(body, "prn-zoe") ||
+				!strings.Contains(body, "ask a site administrator") {
+				t.Fatalf("rebind = %d %s, want 403 with the next step and without the person", rec.Code, body)
+			}
+
+			if r := e.record(t); r != oldBinding {
+				t.Errorf("record = %q, want %q", r, oldBinding)
+			}
+
+			e.wantReachDenial(t)
+		})
 	}
+}
 
-	e.wantNoRebind(t)
+// disableZoe disables the person of the directory.
+func (e providerEnv) disableZoe(t *testing.T) {
+	t.Helper()
+
+	change := storetest.ServerChange(e.clock.Now(), principal.Ref("prn-zoe"))
+	if err := e.store.DisablePrincipal(t.Context(), "prn-zoe", change); err != nil {
+		t.Fatalf("disable the person: %v", err)
+	}
+}
+
+// wantReachDenial checks that the only audit entry of a rebind is a denial that
+// names the missing actions.
+func (e providerEnv) wantReachDenial(t *testing.T) {
+	t.Helper()
 
 	entries := e.rebindEntries(t)
-	if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied {
-		t.Fatalf("entries = %+v, want one denial", entries)
+	if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied ||
+		!strings.HasPrefix(entries[0].Reason, "outside the reach of the caller: ") {
+		t.Fatalf("entries = %+v, want one denial with the missing actions", entries)
+	}
+}
+
+// makeSignInManager gives the signed-in person a role that holds only
+// server:manage-sign-in.
+func (e providerEnv) makeSignInManager(t *testing.T) {
+	t.Helper()
+
+	_, body := e.readSession(t, e.freshSignIn(t))
+
+	person, err := e.store.GetPrincipalBySubject(t.Context(), body.Subject)
+	if err != nil {
+		t.Fatalf("read the signed-in person: %v", err)
+	}
+
+	at := e.clock.Now()
+	role := access.Role{
+		CreatedAt: at, UpdatedAt: at, ID: "rol-sign-in", Name: "sign-in-manager", Description: "",
+		Actions: []identity.Action{identity.ActionServerManageSignIn}, BuiltIn: false,
+	}
+
+	if err := e.store.CreateRole(t.Context(), role, storetest.ServerChange(at, "role:"+role.ID)); err != nil {
+		t.Fatalf("create the role: %v", err)
+	}
+
+	e.grantOnServer(t, person.ID, role.ID)
+}
+
+// TestOtherProviderTakesNoDirectory proves that a create of an OpenID Connect
+// provider cannot take the people of a directory whose record was lost.
+func TestOtherProviderTakesNoDirectory(t *testing.T) {
+	t.Parallel()
+
+	e := newProviderEnv(t)
+	e.makeSiteAdministrator(t)
+	e.makeDirectoryPerson(t)
+
+	body := strings.Replace(e.betaBody(), `"id":"beta"`, `"id":"corp-ldap"`, 1)
+
+	rec := e.adminDo(t, http.MethodPost, "/api/server/sign-in-providers", body)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "use another ID") {
+		t.Fatalf("create = %d %s, want 409 with the next step", rec.Code, rec.Body.String())
 	}
 }
 
