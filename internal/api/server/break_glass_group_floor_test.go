@@ -111,11 +111,8 @@ func (f accessFixture) seedAdministratorWithProvider(t *testing.T) {
 		Source: principal.SourceOIDC, Namespace: "", GroupCount: 0, BreakGlass: false,
 	}
 
-	if err := f.store.CreatePrincipal(
-		t.Context(),
-		prn,
-		storetest.ServerChange(at, "principal:prn-keeper"),
-	); err != nil {
+	err := f.store.CreatePrincipal(t.Context(), prn, storetest.ServerChange(at, "principal:prn-keeper"))
+	if err != nil {
 		t.Fatalf("seed the administrator with a provider: %v", err)
 	}
 
