@@ -1356,6 +1356,10 @@ func (h *Handler) logRefusal(ctx context.Context, err error) {
 		h.logger.WarnContext(ctx, "decrypt failed", slog.String("error", err.Error()))
 	case errors.Is(err, namespace.ErrFenced):
 		h.logger.WarnContext(ctx, "write fenced", slog.String("error", err.Error()))
+	case errors.Is(err, stack.ErrJobClaimEnded):
+		// writeLeaseError also writes the audit entry. The log names the
+		// update for the operator, also when the store refuses the entry.
+		h.logger.WarnContext(ctx, "lease refused: job of update ended", slog.String("error", err.Error()))
 	case errors.Is(err, collection.ErrNoCollection):
 		// A write with a lease token has no principal to record. The log
 		// names the refusal for the operator.
