@@ -2671,7 +2671,7 @@ func (s *Server) newHTTPServer(ln net.Listener, tlsCfg *tls.Config) *http.Server
 		TLSConfig:         tlsCfg,
 		// net/http can quote a peer in a line of this log, so a line becomes a
 		// record of the server with no text of it.
-		ErrorLog: log.New(defaultlog.NewWriter(s.logger, time.Now), "", log.Lshortfile),
+		ErrorLog: log.New(defaultlog.NewWriter(s.logger, time.Now), "", 0),
 	}
 
 	if s.polls != nil {

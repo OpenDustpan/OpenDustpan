@@ -2,9 +2,11 @@ package defaultlog_test
 
 import (
 	"bytes"
-	"io"
+	"fmt"
 	"log"
 	"log/slog"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -16,20 +18,17 @@ import (
 const peerBytes = "fake-peer-bytes"
 
 // TestWriterShowsNoTextOfTheLine gives each hostile line straight to the writer.
+// The source comes from the stack, so a false source in the line has no effect.
 func TestWriterShowsNoTextOfTheLine(t *testing.T) {
 	t.Parallel()
 
-	for name, tc := range map[string]struct{ line, source string }{
-		"quoted text":       {`transport.go:2668: Unsolicited response starting with "` + peerBytes + `"`, "transport.go:2668"},
-		"text not quoted":   {"frame.go:1808: http2: invalid header: " + peerBytes, "frame.go:1808"},
-		"no source":         {peerBytes, "unknown"},
-		"source later":      {peerBytes + "\ntransport.go:1: x", "unknown"},
-		"path as source":    {"/" + peerBytes + "/x.go:1: x", "unknown"},
-		"spaces in source":  {peerBytes + " x.go:1: x", "unknown"},
-		"two lines":         {"x.go:1: a\n" + peerBytes + " level=ERROR", "x.go:1"},
-		"long source":       {strings.Repeat("a", 65) + ".go:1: x", "unknown"},
-		"empty line":        {"", "unknown"},
-		"source, no number": {"x.go:" + peerBytes + ": x", "unknown"},
+	for name, line := range map[string]string{
+		"false source":    "evil.go:1: " + peerBytes,
+		"quoted text":     `transport.go:2668: Unsolicited response starting with "` + peerBytes + `"`,
+		"text not quoted": "frame.go:1808: http2: invalid header: " + peerBytes,
+		"text only":       peerBytes,
+		"two lines":       "x.go:1: a\n" + peerBytes + " level=ERROR",
+		"empty line":      "",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -37,19 +36,130 @@ func TestWriterShowsNoTextOfTheLine(t *testing.T) {
 			var out bytes.Buffer
 
 			w := defaultlog.NewWriter(slog.New(slog.NewTextHandler(&out, nil)), time.Now)
-			if n, err := io.WriteString(w, tc.line); n != len(tc.line) || err != nil {
-				t.Fatalf("Write = %d, %v; want %d and no error", n, err, len(tc.line))
+			want := nextLine(t)
+
+			if n, err := w.Write([]byte(line)); n != len(line) || err != nil {
+				t.Fatalf("Write = %d, %v; want %d and no error", n, err, len(line))
 			}
 
-			got := out.String()
-			if strings.Contains(got, peerBytes) || strings.Count(got, "\n") != 1 {
-				t.Errorf("the log holds text of the line or not one record: %q", got)
-			}
-
-			if !strings.Contains(got, defaultlog.Message) || !strings.Contains(got, "library_line="+tc.source+" ") {
-				t.Errorf("the record %q does not hold the message and the source %s", got, tc.source)
-			}
+			checkRecord(t, out.String(), want)
 		})
+	}
+}
+
+// TestWriterNamesTheCaller checks the ways in which a library writes a line. Each
+// one names the line that calls the logger.
+func TestWriterNamesTheCaller(t *testing.T) {
+	t.Parallel()
+
+	for name, write := range map[string]func(t *testing.T, l *log.Logger) string{
+		"Print": func(t *testing.T, l *log.Logger) string {
+			t.Helper()
+
+			want := nextLine(t)
+
+			l.Print("evil.go:1: " + peerBytes)
+
+			return want
+		},
+		"Output": func(t *testing.T, l *log.Logger) string {
+			t.Helper()
+
+			want := nextLine(t)
+
+			if err := l.Output(1, peerBytes); err != nil {
+				t.Fatal(err)
+			}
+
+			return want
+		},
+		"another logger with the same writer": func(t *testing.T, l *log.Logger) string {
+			t.Helper()
+
+			other := log.New(l.Writer(), "prefix: ", log.LstdFlags|log.Llongfile)
+			want := nextLine(t)
+
+			other.Printf("%s", peerBytes)
+
+			return want
+		},
+		"slog": func(t *testing.T, l *log.Logger) string {
+			t.Helper()
+
+			structured := slog.New(slog.NewTextHandler(l.Writer(), nil))
+			want := nextLine(t)
+
+			structured.Info(peerBytes)
+
+			return want
+		},
+		"goroutine of a library": func(t *testing.T, l *log.Logger) string {
+			t.Helper()
+
+			done := make(chan string)
+
+			go func() {
+				want := nextLine(t)
+
+				l.Println(peerBytes)
+
+				done <- want
+			}()
+
+			return <-done
+		},
+		"small function that the compiler can inline": func(t *testing.T, l *log.Logger) string {
+			t.Helper()
+
+			return inlined(t, l)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+
+			l := log.New(defaultlog.NewWriter(slog.New(slog.NewTextHandler(&out, nil)), time.Now), "", 0)
+			want := write(t, l)
+			checkRecord(t, out.String(), want)
+		})
+	}
+}
+
+// inlined writes with a function that has one call only.
+func inlined(t *testing.T, l *log.Logger) string {
+	t.Helper()
+
+	want := nextLine(t)
+
+	func() { l.Print(peerBytes) }()
+
+	return want
+}
+
+// nextLine returns the source of the statement after the call and one empty line.
+func nextLine(t *testing.T) string {
+	t.Helper()
+
+	_, file, line, ok := runtime.Caller(1)
+	if !ok {
+		t.Fatal("the stack has no caller")
+	}
+
+	return fmt.Sprintf("%s:%d", filepath.Base(file), line+2)
+}
+
+// checkRecord checks that got is one record with the message and the source, and
+// that it holds no text of the peer.
+func checkRecord(t *testing.T, got, source string) {
+	t.Helper()
+
+	if strings.Contains(got, peerBytes) || strings.Contains(got, "evil.go") || strings.Count(got, "\n") != 1 {
+		t.Errorf("the log holds text of the line or not one record: %q", got)
+	}
+
+	if !strings.Contains(got, defaultlog.Message) || !strings.Contains(got, "library_line="+source+" ") {
+		t.Errorf("the record %q does not hold the message and the source %s", got, source)
 	}
 }
 
@@ -62,7 +172,7 @@ func TestWriterLimitsTheRecords(t *testing.T) {
 
 	now := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	w := defaultlog.NewWriter(slog.New(slog.NewTextHandler(&out, nil)), func() time.Time { return now })
-	l := log.New(w, "", log.Lshortfile)
+	l := log.New(w, "", 0)
 
 	for range 100 {
 		l.Print("x")
