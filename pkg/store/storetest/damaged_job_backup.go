@@ -251,8 +251,8 @@ func testDamagedJobManifest(t *testing.T, newStore DamagedJobBackupFactory) {
 }
 
 // checkHostileReason changes the reason of the job in the manifest to a text
-// that names another job. The backup restores, and no answer and no audit entry
-// names the other job.
+// that names another job. The backup restores, and neither the check nor the
+// audit entry names the other job.
 func checkHostileReason(
 	t *testing.T, b DamagedJobBackup, id backup.ID, replace func(change func(manifest []byte) []byte),
 ) {

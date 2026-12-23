@@ -128,7 +128,7 @@ warning: the backup left out the unreadable record of ended jobs: job job-dmg1 o
 ```
 
 - `opendustpan backup`, `opendustpan backup check` and `opendustpan restore` print these lines.
-- The field `leftOutJobs` of the manifest, of the check answer and of the restore answer holds the count and the jobs. It lists at most 1000 jobs, each with the reason. The manifest is a file in the backup target. Only a check or a restore proves the list, because they compare it with the rows of the backup. The rows do not hold the reasons, so nothing proves a reason. A text that the server does not know shows as `a reason that this version does not know`. The restore answer also has the warning `jobs-left-out`.
+- The field `leftOutJobs` of the manifest, of the check answer and of the restore answer holds the count and the jobs. It lists at most 1000 jobs, each with the reason. The manifest is a file in the backup target. Only a check or a restore proves the list, because they compare it with the rows of the backup. The rows do not hold the reasons, so nothing proves a reason. The commands, the check answer and the restore answer show a text that the server does not know as `a reason that this version does not know`. The restore answer also has the warning `jobs-left-out`.
 - The audit log of the installation has entries for the backup and for the restore that name the jobs. A restore with `--check-only` writes no such entry.
 
 A backup that is still running, or that ended with an error, is not corrupt. For such a backup, the command prints the text that says so, and exits with status 1.

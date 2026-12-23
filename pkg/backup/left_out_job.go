@@ -339,7 +339,7 @@ var errLeftOutList = errors.New("the list of the jobs without a body is not vali
 // validLeftOut checks the list of a manifest that a target holds: the count and
 // the number of the jobs agree, each job ended, and each text is clean. An
 // answer shows the manifest before a check compares it with the rows, so a
-// changed manifest never brings a hostile text or a list without a bound into
+// changed manifest never brings a control character or a list without a bound into
 // an answer.
 func validLeftOut(l *LeftOutJobs) error {
 	if l == nil {
