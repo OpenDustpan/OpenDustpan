@@ -377,6 +377,16 @@ func newLoggedWorkerHandler(
 ) testHandler {
 	t.Helper()
 
+	cfg := handlerConfig(t, authz, deps)
+	cfg.Workers, cfg.Logger = workers, logger
+
+	return serveConfig(t, cfg)
+}
+
+// handlerConfig returns the configuration of a handler over deps. It logs nothing.
+func handlerConfig(t *testing.T, authz identity.Authorizer, deps handlerDeps) jobsapi.Config {
+	t.Helper()
+
 	// The handler needs an audit store; a test that reads the entries passes its own.
 	entries := deps.entries
 	if entries == nil {
@@ -390,20 +400,21 @@ func newLoggedWorkerHandler(
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	handler, err := jobsapi.NewHandler(jobsapi.Config{
-		AddressGate: nil,
-		Principals:  requesterIDs{},
-		Namespaces:  namespaces,
-		Jobs:        deps.jobs,
-		Units:       deps.units,
-		Artifacts:   deps.artifacts,
-		PlanReaders: deps.planReaders, PlanRevealers: nil,
+	return jobsapi.Config{
+		AddressGate:    nil,
+		Edits:          nil,
+		Principals:     requesterIDs{},
+		Namespaces:     namespaces,
+		Jobs:           deps.jobs,
+		Units:          deps.units,
+		Artifacts:      deps.artifacts,
+		PlanReaders:    deps.planReaders,
 		Logs:           deps.logs,
 		Cursors:        deps.cursors,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
 		Starter:        deps.starter,
 		Freezes:        nil,
-		Workers:        workers,
+		Workers:        nil,
 		Pools:          nil,
 		Runners:        nil,
 		Authenticator:  tokenAuthenticator{},
@@ -412,10 +423,17 @@ func newLoggedWorkerHandler(
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
 		Sessions:       nil,
-		Logger:         logger,
+		Logger:         slog.New(slog.DiscardHandler),
 		Now:            nil,
 		FreshPolicy:    nil,
-	})
+		PlanRevealers:  nil,
+	}
+}
+
+func serveConfig(t *testing.T, cfg jobsapi.Config) testHandler {
+	t.Helper()
+
+	handler, err := jobsapi.NewHandler(cfg)
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}
@@ -954,6 +972,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	t.Parallel()
 
 	_, err := jobsapi.NewHandler(jobsapi.Config{
+		Edits:       nil,
 		AddressGate: nil,
 		Principals:  requesterIDs{},
 		Namespaces:  nil,

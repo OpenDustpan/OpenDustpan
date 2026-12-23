@@ -222,6 +222,7 @@ const (
 	ErrorCodeIssuerNotConfigured                   ErrorCode = "issuer.not-configured"
 	ErrorCodeJobAgentDenied                        ErrorCode = "job.agent-denied"
 	ErrorCodeJobAlreadyApproved                    ErrorCode = "job.already-approved"
+	ErrorCodeJobBaseCommitGone                     ErrorCode = "job.base-commit-gone"
 	ErrorCodeJobConflict                           ErrorCode = "job.conflict"
 	ErrorCodeJobDamaged                            ErrorCode = "job.damaged"
 	ErrorCodeJobFinished                           ErrorCode = "job.finished"

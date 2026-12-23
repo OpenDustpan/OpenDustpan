@@ -255,6 +255,7 @@ func aDamagedJobIsRefusedAndCanceled(ctx context.Context, t *testing.T, env *e2e
 		name, method, path, body string
 	}{
 		{"read a damaged job", http.MethodGet, jobPath(e2e.Namespace, started.ID), ""},
+		{"read the edits of a damaged job", http.MethodGet, jobPath(e2e.Namespace, started.ID) + "/edits", ""},
 		{"approve a damaged job", http.MethodPost, approvalsRoute(started.ID), `{"verdict":"reject"}`},
 		{
 			"confirm a damaged job", http.MethodPost, jobPath(e2e.Namespace, started.ID) + "/confirmations",
@@ -362,6 +363,12 @@ func approvalsRefuseWhatDoesNotWait(ctx context.Context, t *testing.T, env *e2e.
 			Check: codeCheck(step.code),
 		})
 	}
+
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "read the edits of a job with no edits", Method: http.MethodGet,
+		Path: jobPath(e2e.Namespace, started.ID) + "/edits", Body: "", Want: http.StatusNotFound, Scheme: "token",
+		Check: codeCheck("job.not-found"),
+	})
 
 	env.APIStepWithHeaders(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "a verdict with an Idempotency-Key", Method: http.MethodPost,
