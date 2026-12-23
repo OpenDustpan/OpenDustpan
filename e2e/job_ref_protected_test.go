@@ -18,9 +18,10 @@ const jobRefProtectedAgent = "opendustpan-e2e-job-ref-protected"
 
 var errRefProtected = errors.New("the job document has not the expected refProtected value")
 
-// TestJobRefProtected starts one job from a protected branch and one from
-// another branch, and reads the refProtected flag of each job answer on a
-// server of each store.
+// TestJobRefProtected starts jobs whose location has no connection, one with the name
+// of a protected branch and one with another name. It reads the refProtected flag of
+// each job answer on a server of each store: no Git host says what the ref names, so
+// the flag is false. TestJobSourceOpenTofu has the start from a protected branch.
 func TestJobRefProtected(t *testing.T) {
 	t.Parallel()
 
@@ -119,9 +120,9 @@ func jobRefProtectedScenario(t *testing.T, env *e2e.Env) {
 		Want: http.StatusOK, Scheme: "token", Check: nil,
 	})
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
-		UserAgent: jobRefProtectedAgent, Name: "start a job from the protected branch", Method: http.MethodPost,
+		UserAgent: jobRefProtectedAgent, Name: "name a protected branch with no connection", Method: http.MethodPost,
 		Path: jobsRoute, Body: refProtectedStartBody("main"), Want: http.StatusCreated, Scheme: "token",
-		Check: refProtectedSet,
+		Check: refProtectedUnset,
 	})
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobRefProtectedAgent, Name: "start a job from another branch", Method: http.MethodPost,

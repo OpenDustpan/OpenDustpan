@@ -69,6 +69,10 @@ type claimLockRefusal struct {
 func TestAccessLimitReadsTokenClaims(t *testing.T) {
 	t.Parallel()
 
+	if e2e.UseBinaryServer() {
+		t.Skip("the fake Git host needs the in-process server")
+	}
+
 	stores, err := e2e.Databases()
 	if err != nil {
 		t.Fatalf("stores: %v", err)
@@ -79,20 +83,23 @@ func TestAccessLimitReadsTokenClaims(t *testing.T) {
 			t.Parallel()
 			skipWithoutStore(t, store)
 
-			accessLimitReadsTokenClaims(t, e2e.NewEnvWithSignIn(t.Context(), t, e2e.NoCLI(), store))
+			accessLimitReadsTokenClaims(t, store)
 		})
 	}
 }
 
-func accessLimitReadsTokenClaims(t *testing.T, env *e2e.Env) {
+func accessLimitReadsTokenClaims(t *testing.T, store e2e.Store) {
 	t.Helper()
 
 	ctx := t.Context()
 	ns := e2e.Namespace
+	fake := e2e.NewGitHostFakeWithWorker(t)
+	env := e2e.NewEnvWithGitHostAndCLI(ctx, t, e2e.NoCLI(), store, fake)
 	setupClaimLimitUnit(ctx, t, env, ns)
+	location := claimLimitLocations(t, env, fake)
 
-	protected := claimLimitJobToken(ctx, t, env, "main", "claim-limit-key-main")
-	other := claimLimitJobToken(ctx, t, env, "feature/x", "claim-limit-key-other")
+	protected := claimLimitJobToken(ctx, t, env, location("main"), "claim-limit-key-main")
+	other := claimLimitJobToken(ctx, t, env, location("feature/x"), "claim-limit-key-other")
 
 	scope, err := gate.UnitScope(namespace.Name(ns), "opentofu", claimLimitUnit)
 	if err != nil {
@@ -130,6 +137,27 @@ func accessLimitReadsTokenClaims(t *testing.T, env *e2e.Env) {
 	}
 }
 
+// claimLimitLocations makes a connection and a repository with the branches main and
+// feature/x. It returns the function that gives the code location of a branch: only a
+// location with a connection can be protected.
+func claimLimitLocations(t *testing.T, env *e2e.Env, fake *e2e.GitHostFake) func(ref string) string {
+	t.Helper()
+
+	fake.Events().AddGitRepo(t, jobSourceRepo).Commit(t, map[string]string{"net/main.tf": "\n"})
+	if err := fake.Events().Branch(jobSourceRepo, "feature/x"); err != nil {
+		t.Fatalf("make the branch: %v", err)
+	}
+
+	host := newHostScenario(env, fake)
+	host.operatorRegisters(t)
+	connection := host.makeConnection(t).ID
+
+	return func(ref string) string {
+		return fmt.Sprintf(`{"connection":%q,"repository":%q,"ref":%q,"directory":"net"}`,
+			connection, jobSourceRepo, ref)
+	}
+}
+
 func setupClaimLimitUnit(ctx context.Context, t *testing.T, env *e2e.Env, ns string) {
 	t.Helper()
 
@@ -160,18 +188,18 @@ func setupClaimLimitUnit(ctx context.Context, t *testing.T, env *e2e.Env, ns str
 	env.SeedStarter(ctx, t, access.RoleNamespaceAdmin)
 }
 
-func claimLimitJobToken(ctx context.Context, t *testing.T, env *e2e.Env, ref, key string) string {
+func claimLimitJobToken(ctx context.Context, t *testing.T, env *e2e.Env, location, key string) string {
 	t.Helper()
 
 	ns := e2e.Namespace
 	var jobID string
 	headers := map[string]string{"Idempotency-Key": key}
 	env.APIStepWithHeaders(ctx, t, e2e.APIStepSpec{
-		UserAgent: claimLimitAgent, Name: "start job " + ref, Method: http.MethodPost,
+		UserAgent: claimLimitAgent, Name: "start job " + key, Method: http.MethodPost,
 		Path: "/api/dustpan/v1/namespaces/" + ns + "/jobs",
 		Body: fmt.Sprintf(`{"unit":{"tool":"opentofu","name":%q},"operation":"plan","pool":%q,`+
-			`"location":{"repository":"acme/infra","ref":%q,"directory":"net"},"reason":"e2e"}`,
-			claimLimitUnit, claimLimitPool, ref),
+			`"location":%s,"reason":"e2e"}`,
+			claimLimitUnit, claimLimitPool, location),
 		Want: http.StatusCreated, Scheme: "token",
 		Check: func(body string) error {
 			var doc struct {

@@ -524,7 +524,8 @@ func fixServerFacts(
 // *SourceFilterError: an unreadable filter must not start a job as
 // unprotected. A location with a pinned revision is never protected: the ref
 // names a branch, but the runner checks out the commit, and nobody reviewed
-// that commit as part of the branch.
+// that commit as part of the branch. A location with no connection is never
+// protected: the server cannot ask a Git host what the ref names.
 func fixRefProtected(
 	ctx context.Context, port RefProtected, unit identity.Object, req *StartRequest, spec *Spec,
 ) error {
@@ -539,7 +540,9 @@ func fixRefProtected(
 		return nil
 	}
 
-	if port == nil {
+	// Fail closed: with no connection, the ref and the repository are texts that
+	// nobody compared with a Git host.
+	if port == nil || spec.Location.Connection == "" {
 		return nil
 	}
 

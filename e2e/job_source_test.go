@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os/exec"
@@ -137,6 +138,13 @@ func newJobSourceWorld(t *testing.T, cli e2e.Install, store e2e.Store, bin strin
 	host.operatorRegisters(t)
 	w.connection = host.makeConnection(t).ID
 
+	env.APIStepA(t.Context(), t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "job source: protect the branch main", Method: http.MethodPut,
+		Path: sourceFilterPath,
+		Body: `{"submodules":[],"largeFiles":[],"failOnDenied":false,"protectedBranches":["main"]}`,
+		Want: http.StatusOK, Scheme: "token", Check: nil,
+	})
+
 	return w
 }
 
@@ -166,7 +174,7 @@ func planBody(location string) string {
 		jobsUnit, jobsPool, location)
 }
 
-// start starts a plan on the branch main and returns the ID of the job.
+// start starts a plan on the protected branch main and returns the ID of the job.
 func (w *jobSourceWorld) start(t *testing.T) string {
 	t.Helper()
 
@@ -175,7 +183,7 @@ func (w *jobSourceWorld) start(t *testing.T) string {
 	w.env.APIStepA(t.Context(), t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "job source: start a plan on a branch", Method: http.MethodPost, Path: jobsRoute,
 		Body: planBody(w.location(w.connection, "main", "")), Want: http.StatusCreated, Scheme: "token",
-		Check: func(body string) error { return decodeLoopID(body, &id) },
+		Check: func(body string) error { return errors.Join(decodeLoopID(body, &id), refProtectedSet(body)) },
 	})
 
 	return id
