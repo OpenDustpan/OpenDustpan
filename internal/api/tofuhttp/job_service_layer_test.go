@@ -56,13 +56,61 @@ func TestForceUnlockNamesTheJobToTheService(t *testing.T) {
 
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequestWithContext(t.Context(), "UNLOCK", unitPath, http.NoBody)
-			tofuhttp.ForceUnlockAsAllowed(h, rec, req, p, tofuhttp.Target{Object: obj, Workspace: units.ws})
+			tofuhttp.ForceUnlockAsAllowed(h, rec, req, p, &tofuhttp.Target{Object: obj, Workspace: units.ws})
 
 			if rec.Code != http.StatusForbidden || !slices.Equal(units.jobs, []string{p.JobMark()}) {
 				t.Fatalf("answer %d with the jobs %q, want 403 and %q: %s", rec.Code, units.jobs, p.JobMark(), rec.Body)
 			}
 
 			checkForcedDenials(t, entries, 1)
+		})
+	}
+}
+
+// createUnits keeps the job of each create.
+type createUnits struct {
+	*fakeUnits
+
+	jobs []string
+}
+
+func (u *createUnits) Create(
+	ctx context.Context, ref workspace.Ref, placement workspace.Placement,
+) (workspace.Workspace, error) {
+	u.jobs = append(u.jobs, workspace.JobFrom(ctx))
+
+	return u.fakeUnits.Create(ctx, ref, placement)
+}
+
+// TestCreateNamesTheJobToTheService runs a create as if the guard and the placer
+// allowed the job. The service still gets each mark of a job token, so it can refuse.
+func TestCreateNamesTheJobToTheService(t *testing.T) {
+	t.Parallel()
+
+	for _, caller := range []string{"bind-job-a", "bind-only-job-id", "bind-only-job-credential"} {
+		t.Run(caller, func(t *testing.T) {
+			t.Parallel()
+
+			p, err := bindingAuth{}.AuthenticateToken(t.Context(), caller)
+			if err != nil {
+				t.Fatalf("caller: %v", err)
+			}
+
+			units := &createUnits{fakeUnits: newFakeUnits(false), jobs: nil}
+
+			h, ok := newBindingHandler(t, units, newFakeGuard(gate.ResultAllow, nil), newTestAudit()).(*tofuhttp.Handler)
+			if !ok {
+				t.Fatal("the test handler is not a *tofuhttp.Handler")
+			}
+
+			ref := workspace.Ref{Namespace: "acme", Name: "fresh"}
+			if err := tofuhttp.CreateAsAllowed(t.Context(), h, p, ref); err != nil {
+				t.Fatalf("create: %v", err)
+			}
+
+			if want := []string{p.JobMark()}; !slices.Equal(units.jobs, want) {
+				t.Fatalf("jobs of the create = %q, want %q", units.jobs, want)
+			}
 		})
 	}
 }

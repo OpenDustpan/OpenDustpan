@@ -366,7 +366,17 @@ func (h *Handler) createWorkspace(
 		return workspace.Workspace{}, err
 	}
 
-	return h.ws.Create(workspace.WithJob(ctx, c.principal.JobTokenID()), c.ref, placement)
+	return h.createPlaced(ctx, &c, placement)
+}
+
+// createPlaced makes the workspace of c.
+//
+// Defense in depth: the guard and the placer refuse each create by a job. The service
+// gets each mark of a job token too, and does not rely on them.
+func (h *Handler) createPlaced(
+	ctx context.Context, c *call, placement workspace.Placement,
+) (workspace.Workspace, error) {
+	return h.ws.Create(workspace.WithJob(ctx, c.principal.JobMark()), c.ref, placement)
 }
 
 // unlockWorkspace serves UNLOCK. The lock ID of the body must be the current

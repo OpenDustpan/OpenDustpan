@@ -327,7 +327,7 @@ func (h *Handler) createWorkspace(
 		return
 	}
 
-	h.createPlaced(w, r, p, placedCreate{obj: obj, ref: ref.ref, placement: placement})
+	h.createPlaced(w, r, p, &placedCreate{obj: obj, ref: ref.ref, placement: placement})
 }
 
 // placedCreate is a create whose placement the placer checked.
@@ -342,7 +342,7 @@ type placedCreate struct {
 // Defense in depth: the route and the placer refuse each create by a job. The service
 // gets each mark of a job token too, and does not rely on them.
 func (h *Handler) createPlaced(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, c placedCreate,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, c *placedCreate,
 ) {
 	ctx := r.Context()
 

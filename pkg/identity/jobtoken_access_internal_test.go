@@ -2,22 +2,24 @@ package identity
 
 import "testing"
 
-// TestNeverListWinsOverAPhase puts an access action on the list of a phase by
-// mistake. The never list still refuses it.
+// TestNeverListWinsOverAPhase puts each action of the never list on the list of a
+// phase by mistake. The never list still refuses it.
 func TestNeverListWinsOverAPhase(t *testing.T) {
 	t.Parallel()
 
-	phase, never := []Action{ActionUnitRead, ActionUnitManageAccess}, []Action{ActionUnitManageAccess}
+	phase := append(JobTokenNeverActions(), ActionUnitRead)
 
-	if !jobMayAsk(ActionUnitRead, phase, never) {
+	if !jobMayAsk(ActionUnitRead, phase) {
 		t.Error("an action of the phase is refused")
 	}
 
-	if jobMayAsk(ActionUnitManageAccess, phase, never) {
-		t.Error("the list of a phase gives an action of the never list")
+	for _, action := range JobTokenNeverActions() {
+		if jobMayAsk(action, phase) {
+			t.Errorf("the list of a phase gives %s, which is on the never list", action)
+		}
 	}
 
-	if jobMayAsk(ActionUnitManage, phase, never) {
+	if jobMayAsk(ActionUnitManage, phase) {
 		t.Error("an action on no list is allowed")
 	}
 }

@@ -44,17 +44,17 @@ func JobTokenNeverActions() []Action {
 // Defense in depth: a wrong entry in the list of a phase does not pass
 // JobTokenNeverActions, and an action that is missing there does not pass the list.
 func RefuseJobAction(p *Principal, action Action, obj Object) error {
-	if !p.ClaimsJob() || jobMayAsk(action, JobTokenApplyActions(), JobTokenNeverActions()) {
+	if !p.ClaimsJob() || jobMayAsk(action, JobTokenApplyActions()) {
 		return nil
 	}
 
 	return fmt.Errorf("%w: %w", ErrJobTokenPhase, &DeniedError{Subject: p.Subject, Action: action, Object: obj})
 }
 
-// jobMayAsk reports whether action is on the list of a phase and not on the never
-// list. The never list wins.
-func jobMayAsk(action Action, phase, never []Action) bool {
-	return slices.Contains(phase, action) && !slices.Contains(never, action)
+// jobMayAsk reports whether action is on the list phase and not one of
+// JobTokenNeverActions, which win over each phase.
+func jobMayAsk(action Action, phase []Action) bool {
+	return slices.Contains(phase, action) && !slices.Contains(JobTokenNeverActions(), action)
 }
 
 // RefuseJobChange returns an error that wraps ErrJobTokenPhase when a job makes

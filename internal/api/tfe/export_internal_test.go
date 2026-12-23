@@ -111,7 +111,7 @@ func CreateAsAllowed(h *Handler, w http.ResponseWriter, r *http.Request, p ident
 	var c placedCreate
 
 	c.ref = ref
-	h.createPlaced(w, r, p, c)
+	h.createPlaced(w, r, p, &c)
 }
 
 // WriteRestoreError answers the error of a restore as the restore route does.
