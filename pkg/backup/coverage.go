@@ -118,7 +118,7 @@ var EmptiedTables = []string{
 	TableWorkspaceClaims,
 }
 
-// DerivedTables lists the tables of the schema that a backup leaves out and
+// DerivedTables returns the tables of the schema that a backup leaves out and
 // that each kind of restore fills from the restored rows: the state version of
 // each unit, and the touches of the apply claims. A state version names the
 // state that an installation holds now, so a restore brings no stored value
@@ -127,13 +127,10 @@ var EmptiedTables = []string{
 //
 // The schema holds the tables of Tables, ControlTables, EmptiedTables and
 // DerivedTables, and no other table. The store suite restores a backup as each
-// kind and fails when a table of this list has no row after it. Treat the list
-// as a constant and never mutate it.
-//
-//nolint:gochecknoglobals // A shared frozen table list, as Tables is.
-var DerivedTables = []string{
-	TableUnitState,
-	TableWorkspaceClaimTouches,
+// kind and fails when a table of this list has no row after it. Each call
+// returns a new list.
+func DerivedTables() []string {
+	return []string{TableUnitState, TableWorkspaceClaimTouches}
 }
 
 // ErrSchemaRead reports that the store could not read its live schema to

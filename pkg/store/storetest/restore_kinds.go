@@ -140,7 +140,7 @@ func testRestoreKindsLeaveTheSameData(t *testing.T, newStore RestoreFactory) {
 func sameInEachKind() []string {
 	out := []string{"audit_chain_state"}
 
-	for _, table := range append(backup.TablesCopy(), backup.DerivedTables...) {
+	for _, table := range append(backup.TablesCopy(), backup.DerivedTables()...) {
 		if !slices.Contains(backup.AccessTables, table) && !slices.Contains(auditTables(), table) {
 			out = append(out, table)
 		}
@@ -181,7 +181,7 @@ func dumpTables(t *testing.T, s any, tables []string) tableDump {
 func checkRestoredTables(t *testing.T, s RestoreStore, kind RestoreKind, before tableDump) {
 	t.Helper()
 
-	for table, rows := range dumpTables(t, s, backup.DerivedTables) {
+	for table, rows := range dumpTables(t, s, backup.DerivedTables()) {
 		if len(rows) == 0 {
 			t.Errorf("%s: derived table %s is empty: the restore did not fill it", kind.Name, table)
 		}

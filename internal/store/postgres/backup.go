@@ -1036,7 +1036,7 @@ func pgEmptiedSpec(table string) (pgCopyTable, error) {
 // Without this loop a table with no list would skip its column check, because
 // the check of unknown tables reads the table names only.
 func (s *Store) checkEmptiedColumns(ctx context.Context) error {
-	for _, table := range slices.Concat(backup.EmptiedTables, backup.DerivedTables) {
+	for _, table := range slices.Concat(backup.EmptiedTables, backup.DerivedTables()) {
 		spec, err := pgEmptiedSpec(table)
 		if err != nil {
 			return err
@@ -1117,7 +1117,7 @@ func (s *Store) checkNoUnknownTables(ctx context.Context) error {
 		known[table] = true
 	}
 
-	for _, table := range slices.Concat(backup.EmptiedTables, backup.DerivedTables) {
+	for _, table := range slices.Concat(backup.EmptiedTables, backup.DerivedTables()) {
 		known[table] = true
 	}
 
