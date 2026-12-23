@@ -510,7 +510,7 @@ func BuiltInRole(id string) (Role, bool) {
 			ID:          d.id,
 			Name:        d.id,
 			Description: d.description,
-			Actions:     normalizeActions(withChangeOrderActions(builtInActions(d.id))),
+			Actions:     normalizeActions(withFollowingActions(builtInActions(d.id))),
 			BuiltIn:     true,
 		}, true
 	}
@@ -518,15 +518,15 @@ func BuiltInRole(id string) (Role, bool) {
 	return Role{}, false //nolint:exhaustruct_v5 // The zero role answers no role.
 }
 
-// withChangeOrderActions returns actions with the change order actions that
-// follow the unit actions: changeorder:read for a role with unit:read, and
+// withFollowingActions returns actions with the actions that follow the unit
+// actions: changeorder:read and blueprint:read for a role with unit:read, and
 // changeorder:author for a role with unit:run-plan. One rule for each role, so
-// a new built-in role gets the change order actions from its unit actions.
-func withChangeOrderActions(actions []identity.Action) []identity.Action {
+// a new built-in role gets these actions from its unit actions.
+func withFollowingActions(actions []identity.Action) []identity.Action {
 	out := slices.Clone(actions)
 
 	if slices.Contains(actions, identity.ActionUnitRead) {
-		out = append(out, identity.ActionChangeOrderRead)
+		out = append(out, identity.ActionChangeOrderRead, identity.ActionBlueprintRead)
 	}
 
 	if slices.Contains(actions, identity.ActionUnitRunPlan) {

@@ -347,6 +347,7 @@ These actions are sensitive:
 | `server:expire-temporary-administrators` | Ends the temporary administrators whose time is over. |
 | `server:maintenance` | Changes the installation between normal operation and maintenance mode. |
 | `server:manage-access` | Gives roles on the installation. |
+| `server:manage-agent` | Stores and replaces the model keys of the installation, and disconnects the model. |
 | `server:manage-audit` | Changes how the audit log protects itself, for example a new epoch of the signed audit checkpoints. |
 | `server:manage-git-host` | Registers the Git host app of the installation, and maps its installations to namespaces. |
 | `server:manage-groups` | Creates groups, changes their members, and so changes who holds the grants of each group. |
