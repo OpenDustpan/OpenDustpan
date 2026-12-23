@@ -1,5 +1,5 @@
 // Package jobwritestest holds the conformance suite of the port that answers
-// whether a job may write the state of a unit, and adapters of the port for
+// whether a job may write the state of a unit or take its lock, and adapters of the port for
 // tests. The state service of each tool has such a port with its own ID type.
 package jobwritestest
 
@@ -18,6 +18,11 @@ const suiteJob = "job-a"
 // Port answers whether the job jobID may write the state of the unit id.
 type Port[ID ~string] interface {
 	CheckStateWrite(ctx context.Context, jobID string, id ID) error
+}
+
+// LockPort answers whether the job jobID may take the lock of the unit id.
+type LockPort[ID ~string] interface {
+	CheckLock(ctx context.Context, jobID string, id ID) error
 }
 
 // Job is the job that an adapter must know in one case of the suite.
@@ -41,6 +46,9 @@ type AnyJob[ID ~string] struct{}
 // CheckStateWrite implements Port.
 func (AnyJob[ID]) CheckStateWrite(context.Context, string, ID) error { return nil }
 
+// CheckLock implements LockPort.
+func (AnyJob[ID]) CheckLock(context.Context, string, ID) error { return nil }
+
 // Jobs is a Port in memory. It knows the jobs that it holds.
 type Jobs[ID ~string] []Job[ID]
 
@@ -53,6 +61,17 @@ func (w Jobs[ID]) CheckStateWrite(_ context.Context, jobID string, id ID) error 
 	}
 
 	return fmt.Errorf("%w: the job writes no state", identity.ErrDenied)
+}
+
+// CheckLock implements LockPort.
+func (w Jobs[ID]) CheckLock(_ context.Context, jobID string, id ID) error {
+	for _, j := range w {
+		if jobID != "" && id != "" && j.ID == jobID && j.Holds == id && !j.Canceling && !j.Ended {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: the job takes no lock", identity.ErrDenied)
 }
 
 // RunSuite checks the contract of the port. newPort returns an adapter that
@@ -99,6 +118,49 @@ func RunSuite[ID ~string](t *testing.T, newPort func(t *testing.T, j Job[ID]) Po
 
 			if !tc.allowed && !errors.Is(err, identity.ErrDenied) {
 				t.Fatalf("CheckStateWrite() = %v, want identity.ErrDenied", err)
+			}
+		})
+	}
+}
+
+// RunLockSuite checks the contract of LockPort. newPort returns an adapter that
+// knows only the job j.
+func RunLockSuite[ID ~string](t *testing.T, newPort func(t *testing.T, j Job[ID]) LockPort[ID]) {
+	t.Helper()
+
+	held, other := ID("unit-held"), ID("unit-other")
+
+	apply := Job[ID]{ID: suiteJob, Holds: held, PassedApply: true, Ended: false, Canceling: false}
+	plan, ended, canceling, noUnit := apply, apply, apply, apply
+	plan.PassedApply = false
+	ended.Ended = true
+	canceling.Canceling = true
+	noUnit.Holds = ""
+
+	tests := []struct {
+		name string
+		job  Job[ID]
+		ask  string
+		id   ID
+		want error
+	}{
+		{name: "an apply phase locks its unit", job: apply, ask: suiteJob, id: held, want: nil},
+		{name: "a plan phase locks its unit", job: plan, ask: suiteJob, id: held, want: nil},
+		{name: "a canceling job takes no lock", job: canceling, ask: suiteJob, id: held, want: identity.ErrDenied},
+		{name: "a job locks no other unit", job: apply, ask: suiteJob, id: other, want: identity.ErrDenied},
+		{name: "a job that ended takes no lock", job: ended, ask: suiteJob, id: held, want: identity.ErrDenied},
+		{name: "an unknown job takes no lock", job: apply, ask: "job-b", id: held, want: identity.ErrDenied},
+		{name: "an empty job ID takes no lock", job: apply, ask: "", id: held, want: identity.ErrDenied},
+		{name: "a blank job ID takes no lock", job: apply, ask: " \t", id: held, want: identity.ErrDenied},
+		{name: "an empty unit ID matches no unit", job: noUnit, ask: suiteJob, id: "", want: identity.ErrDenied},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if err := newPort(t, tc.job).CheckLock(t.Context(), tc.ask, tc.id); !errors.Is(err, tc.want) {
+				t.Fatalf("CheckLock() = %v, want %v", err, tc.want)
 			}
 		})
 	}

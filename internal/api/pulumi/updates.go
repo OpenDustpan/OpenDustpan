@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -301,6 +302,17 @@ func (h *Handler) restoreStack(w http.ResponseWriter, r *http.Request, p identit
 		}
 
 		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// A job writes the state that its own run made, so no job makes an older state
+	// current, in any phase.
+	//
+	// Defense in depth: the stack service refuses a job too. This check does not
+	// rely on it, or on the rule of job tokens.
+	if p.ClaimsJob() {
+		h.writeStateError(w, r, p, obj, fmt.Errorf("restore %s: %w", ref, stack.ErrJobNotOwn))
 
 		return
 	}
@@ -694,12 +706,18 @@ func (h *Handler) cancelUpdate(w http.ResponseWriter, r *http.Request, p identit
 		return
 	}
 
+	if p.ClaimsJob() {
+		if _, own := h.ownUpdate(w, r, p, obj); !own {
+			return
+		}
+	}
+
 	if !h.guardStateWrite(w, r, p, obj, checkCancel()) {
 		return
 	}
 
 	if _, err := h.updates.Cancel(ctx, ref, id); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeStateError(w, r, p, obj, err)
 
 		return
 	}
@@ -810,7 +828,7 @@ func (h *Handler) listHistory(w http.ResponseWriter, r *http.Request, _ identity
 			StartTime:       list[i].StartedAt.Unix(),
 			EndTime:         endTime(list[i]),
 			UpdateID:        list[i].ID.String(),
-			RequestedBy:     list[i].CreatedBy,
+			RequestedBy:     holdername.Name(ctx, list[i].CreatedBy, list[i].JobID),
 			CheckpointBytes: list[i].CheckpointBytes,
 			LeaseExpiresAt:  leaseExpiresAt(list[i]),
 			RestoredFrom:    list[i].RestoredFrom,

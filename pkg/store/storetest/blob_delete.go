@@ -249,6 +249,7 @@ func (r *blobDeleteRig) buildServices(t *testing.T, nsSvc *namespace.Service) {
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          r.store,
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Updates:            r.store,
 		Tokens:             nil,
 		Checkpoints:        r.store,

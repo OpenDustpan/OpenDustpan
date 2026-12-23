@@ -159,7 +159,7 @@ func checkManualInfo(t *testing.T, body []byte, w manualInfoWant) {
 
 // TestLockPassesTheJobOfTheToken proves the job ID reaches the lock service
 // only for a request that a job token authenticated. An access token whose
-// principal names a job gets no pass.
+// principal names a job gets an ID that no job has. So it is no job and no person.
 func TestLockPassesTheJobOfTheToken(t *testing.T) {
 	t.Parallel()
 
@@ -169,7 +169,7 @@ func TestLockPassesTheJobOfTheToken(t *testing.T) {
 		want  string
 	}{
 		{name: "job token", token: jobToken, want: "job-1"},
-		{name: "access token that names a job", token: jobIDOnAccessToken, want: ""},
+		{name: "access token that names a job", token: jobIDOnAccessToken, want: "invalid-job-token"},
 		{name: "access token", token: adminToken, want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

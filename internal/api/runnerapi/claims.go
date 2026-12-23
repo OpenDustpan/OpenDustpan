@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -176,6 +177,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	}
 
 	if bindErr := caller.bindList(target); bindErr != nil {
+		h.recordClaimDenial(r, &caller, identity.ActionUnitClaimRegister, &target)
 		h.writeError(ctx, w, bindErr)
 
 		return
@@ -183,7 +185,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 
 	wsID, unit, fence := target.id, target.unit, target.fence
 
-	if authErr := h.authorizeClaim(ctx, &caller, identity.ActionUnitClaimRegister, &target); authErr != nil {
+	if authErr := h.authorizeClaim(r, &caller, identity.ActionUnitClaimRegister, &target); authErr != nil {
 		h.writeError(ctx, w, authErr)
 
 		return
@@ -192,6 +194,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	// The job comes after the action: a caller without the action learns
 	// nothing about the workspace from a refusal of its job.
 	if jobErr := caller.bindJob(req.JobID); jobErr != nil {
+		h.recordClaimDenial(r, &caller, identity.ActionUnitClaimRegister, &target)
 		h.writeError(ctx, w, jobErr)
 
 		return
@@ -205,7 +208,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 		Principal:   caller.principal.Subject,
 		JobID:       req.JobID,
 		Trigger:     req.Trigger,
-		ViaJobToken: caller.viaJobToken,
+		ViaJobToken: caller.viaJobToken(),
 		Audit:       h.claimEntry(r, fence.Namespace, caller.principal, unit),
 	}, fence)
 	if err != nil {
@@ -214,7 +217,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusCreated, newClaimResponse(claim))
+	h.writeJSON(ctx, w, http.StatusCreated, newClaimResponse(claim, caller.nameOf(ctx, &claim)))
 }
 
 // Reasons of the denied entry of a register body that the handler refuses.
@@ -265,29 +268,31 @@ func (h *Handler) renewClaim(w http.ResponseWriter, r *http.Request, _ *call) {
 		return
 	}
 
-	// Defense in depth: the registry also refuses a claim of a job, and the
-	// principal check of the store also refuses a job token. This check stays
-	// so that a job token never reaches the registry on this route.
-	if caller.viaJobToken {
+	// Defense in depth: the registry also refuses a claim of a job and a caller
+	// with a job token. This check stays so that a job token never reaches the
+	// registry on this route. The principal check of the store does not help
+	// here: a job token has the subject of the person who started the job.
+	if caller.viaJobToken() {
+		h.recordClaimDenial(r, &caller, identity.ActionUnitClaimRegister, &target)
 		h.writeError(ctx, w, fmt.Errorf("%w: a job token renews no claim", workspace.ErrClaimNotFound))
 
 		return
 	}
 
-	if authErr := h.authorizeClaim(ctx, &caller, identity.ActionUnitClaimRegister, &target); authErr != nil {
+	if authErr := h.authorizeClaim(r, &caller, identity.ActionUnitClaimRegister, &target); authErr != nil {
 		h.writeError(ctx, w, authErr)
 
 		return
 	}
 
-	claim, err := h.claims.Renew(ctx, target.id, r.PathValue("claimID"), caller.principal.Subject, target.fence)
+	claim, err := h.claims.Renew(ctx, target.id, r.PathValue("claimID"), &caller.principal, target.fence)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, newClaimResponse(claim))
+	h.writeJSON(ctx, w, http.StatusOK, newClaimResponse(claim, caller.nameOf(ctx, &claim)))
 }
 
 // decodeRegisterBody decodes a register body and bounds it: an unknown
@@ -378,6 +383,7 @@ func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request, _ *call) {
 	}
 
 	if bindErr := caller.bindList(target); bindErr != nil {
+		h.recordClaimDenial(r, &caller, identity.ActionUnitRead, &target)
 		h.writeError(ctx, w, bindErr)
 
 		return
@@ -385,7 +391,7 @@ func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request, _ *call) {
 
 	wsID := target.id
 
-	if authErr := h.authorizeClaim(ctx, &caller, identity.ActionUnitRead, &target); authErr != nil {
+	if authErr := h.authorizeClaim(r, &caller, identity.ActionUnitRead, &target); authErr != nil {
 		h.writeError(ctx, w, authErr)
 
 		return
@@ -417,7 +423,7 @@ func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request, _ *call) {
 	out := claimListResponse{Claims: make([]claimResponse, 0, len(claims))}
 
 	for i := range claims {
-		out.Claims = append(out.Claims, newClaimResponse(claims[i]))
+		out.Claims = append(out.Claims, newClaimResponse(claims[i], caller.nameOf(ctx, &claims[i])))
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, out)
@@ -540,12 +546,15 @@ func (h *Handler) claimWorkspace(
 // claimCaller is a caller whose credential the handler authenticated.
 type claimCaller struct {
 	principal identity.Principal
-	// viaJobToken is true for a bearer job token, false for an access token.
-	viaJobToken bool
 	// tokenUnit is the unit that a job token names. It is zero for an
 	// access token.
 	tokenUnit identity.Object
 }
+
+// viaJobToken reports whether the caller has a job token. It reads the marks of
+// the principal and not the form of the header, so no other form of the header
+// makes a person of a job token.
+func (c claimCaller) viaJobToken() bool { return c.principal.ClaimsJob() }
 
 // authenticateClaimCaller authenticates the credential of a claims call and
 // nothing else: it reads no workspace. A bearer secret goes to the job token
@@ -572,7 +581,18 @@ func (h *Handler) authenticateClaimCaller(ctx context.Context, r *http.Request) 
 			return claimCaller{}, err
 		}
 
-		return claimCaller{principal: principal, viaJobToken: false, tokenUnit: identity.Object{}}, nil
+		// Defense in depth: viaJobToken binds each principal with a mark of a
+		// job token to its job and unit, and the registry refuses such a
+		// principal too. This check stays so that a job token has one form on
+		// the claims routes, and it does not rely on them.
+		if principal.ClaimsJob() {
+			err := fmt.Errorf("%w: %w", identity.ErrUnauthenticated, errJobTokenForm)
+			h.recordClaimTokenRefusal(ctx, r, err)
+
+			return claimCaller{}, err
+		}
+
+		return claimCaller{principal: principal, tokenUnit: identity.Object{}}, nil
 	}
 
 	return claimCaller{}, fmt.Errorf(
@@ -601,7 +621,16 @@ func (h *Handler) authenticateJobToken(
 		return claimCaller{}, err
 	}
 
-	return claimCaller{principal: principal, viaJobToken: true, tokenUnit: tokenUnit}, nil
+	// Defense in depth: the token service sets both marks of a job token. This
+	// check stays so that a principal with no mark never acts as a person here.
+	if !principal.ClaimsJob() {
+		err := fmt.Errorf("%w: the job token gives no job", identity.ErrUnauthenticated)
+		h.recordClaimTokenRefusal(ctx, r, err)
+
+		return claimCaller{}, err
+	}
+
+	return claimCaller{principal: principal, tokenUnit: tokenUnit}, nil
 }
 
 // bindList checks the caller of a list call against the workspace: a job
@@ -612,7 +641,7 @@ func (h *Handler) authenticateJobToken(
 // This check stays so that a new caller cannot use a token on another
 // workspace, and it does not rely on the other layers.
 func (c claimCaller) bindList(target claimTarget) error {
-	if c.viaJobToken && c.tokenUnit.UnitID() != string(target.id) {
+	if c.viaJobToken() && c.tokenUnit.UnitID() != string(target.id) {
 		return fmt.Errorf("%w: %w", workspace.ErrClaimNotFound, errClaimUnitMismatch)
 	}
 
@@ -629,7 +658,7 @@ func (c claimCaller) bindList(target claimTarget) error {
 // so that a new caller cannot use a token on another job, and they do not rely
 // on the other layers.
 func (c claimCaller) bindJob(jobID string) error {
-	if !c.viaJobToken {
+	if !c.viaJobToken() {
 		if jobID != "" {
 			return fmt.Errorf("%w: an access token registers no job claim", errClaimJobMismatch)
 		}
@@ -652,12 +681,14 @@ func (c claimCaller) bindJob(jobID string) error {
 // workspace existed. Only a caller with the action learns that the workspace is
 // gone (410). A failure of the authorizer is not a denial and is not hidden.
 func (h *Handler) authorizeClaim(
-	ctx context.Context, caller *claimCaller, action identity.Action, target *claimTarget,
+	r *http.Request, caller *claimCaller, action identity.Action, target *claimTarget,
 ) error {
-	err := h.authorizer.Authorize(ctx, caller.principal, action, target.unit)
+	err := h.authorizer.Authorize(r.Context(), caller.principal, action, target.unit)
 
 	switch {
 	case errors.Is(err, identity.ErrDenied):
+		h.recordClaimDenial(r, caller, action, target)
+
 		return fmt.Errorf("%w: the caller lacks %s on the workspace", workspace.ErrClaimNotFound, action)
 	case err != nil:
 		return fmt.Errorf("authorize %s: %w", action, err)
@@ -666,14 +697,44 @@ func (h *Handler) authorizeClaim(
 	}
 }
 
-// newClaimResponse renders a stored claim for the wire.
-func newClaimResponse(claim workspace.Claim) claimResponse {
+// recordClaimDenial writes the denied entry of a caller that may not do action on the
+// workspace. The limiter of the recorder holds repeated entries. The entry never
+// changes the answer: the recorder logs and counts a failure.
+func (h *Handler) recordClaimDenial(
+	r *http.Request, caller *claimCaller, action identity.Action, target *claimTarget,
+) {
+	if h.refusals == nil {
+		return
+	}
+
+	h.refusals.Record(r.Context(), r, caller.principal, refusal.Denial{
+		Action: action, Object: target.unit, ReasonWithin: nil, Window: 0,
+		Reason: "the caller may not do this action on the claims of the workspace",
+	})
+}
+
+// nameOf returns the principal of claim as the caller may see it. A caller with
+// a job token gets the job of the claim and never the name of a person.
+//
+// Defense in depth: WithCaller hides the name from each principal with a mark of a
+// job token too. This check does not rely on it.
+func (c claimCaller) nameOf(ctx context.Context, claim *workspace.Claim) string {
+	if !c.viaJobToken() {
+		ctx = holdername.WithCaller(ctx, c.principal)
+	}
+
+	return holdername.Name(ctx, claim.Principal, claim.JobID)
+}
+
+// newClaimResponse renders a stored claim for the wire, with principal as the
+// name of who registered it.
+func newClaimResponse(claim workspace.Claim, principal string) claimResponse {
 	out := claimResponse{
 		ID:          claim.ID,
 		WorkspaceID: string(claim.WorkspaceID),
 		Base:        string(claim.Base),
 		Addresses:   append([]string(nil), claim.Addresses...),
-		Principal:   claim.Principal,
+		Principal:   principal,
 		JobID:       claim.JobID,
 		Trigger:     claim.Trigger,
 		State:       string(claim.State),
@@ -788,7 +849,12 @@ const (
 	// claimTokenInvalid is a refusal that is not an ended token: a value that
 	// is not a job token, or a record that is not valid.
 	claimTokenInvalid = "job-token-invalid"
+	// claimTokenForm is a job token that the request sends as an access token.
+	claimTokenForm = "job-token-wrong-form"
 )
+
+// errJobTokenForm reports a job token in the form of an access token.
+var errJobTokenForm = errors.New("send a job token as a bearer token")
 
 // recordClaimTokenRefusal writes the entry of a job token that the claims
 // routes refused. The refusal comes from the token service, which gives no
@@ -809,9 +875,15 @@ func (h *Handler) recordClaimTokenRefusal(ctx context.Context, r *http.Request, 
 		return
 	}
 
-	code := claimTokenInvalid
-	if errors.Is(err, identity.ErrJobTokenEnded) {
+	var code string
+
+	switch {
+	case errors.Is(err, identity.ErrJobTokenEnded):
 		code = claimTokenEnded
+	case errors.Is(err, errJobTokenForm):
+		code = claimTokenForm
+	default:
+		code = claimTokenInvalid
 	}
 
 	h.refusals.RecordKeyed(ctx, r, identity.Principal{

@@ -289,6 +289,7 @@ func seedJobTokenState(
 			LeaseEndsAt:         now.Add(time.Minute),
 			JobID:               "job-1",
 			JobState:            job.StateRunning,
+			JobStateChangedAt:   now,
 			JobOperation:        "op-1",
 			JobUnitID:           unit.UnitID(),
 			JobStarterID:        "prn-alice",

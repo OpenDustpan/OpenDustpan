@@ -37,6 +37,13 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 		return Job{}, fmt.Errorf("cancel job: %w", err)
 	}
 
+	// Defense in depth: no phase gives a job token this action, and the API
+	// refuses it too. This check stays so that a role with too many actions never
+	// lets a job stop itself or another job.
+	if a.Principal.ClaimsJob() {
+		return Job{}, fmt.Errorf("%w: a job token cannot cancel a job", ErrPolicyDenied)
+	}
+
 	err = audit.ValidateReason(reason)
 	if err != nil {
 		return Job{}, fmt.Errorf("%w: reason: %w", ErrInvalid, err)

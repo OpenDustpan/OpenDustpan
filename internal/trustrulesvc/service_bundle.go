@@ -20,7 +20,7 @@ import (
 func (s *Service) SaveBundle(
 	ctx context.Context, caller identity.Principal, e audit.Entry, ns namespace.Name, f trustrule.BundleFields,
 ) (trustrule.Bundle, error) {
-	return s.writeBundle(ctx, caller, ns, "save trust bundle",
+	return s.writeBundle(ctx, bundleWriter{caller: caller, jobID: e.JobID}, ns, "save trust bundle",
 		func(st trustrule.BundleStore, fence namespace.Fence) (trustrule.Bundle, error) {
 			return st.SaveBundle(ctx, ns, f, fence, s.bundleSaveEntry(e, ns, &f))
 		})
@@ -35,21 +35,28 @@ func (s *Service) SaveBundle(
 func (s *Service) RotateBundle(
 	ctx context.Context, caller identity.Principal, e audit.Entry, ns namespace.Name, f trustrule.BundleFields,
 ) (trustrule.Bundle, error) {
-	return s.writeBundle(ctx, caller, ns, "rotate trust bundle",
+	return s.writeBundle(ctx, bundleWriter{caller: caller, jobID: e.JobID}, ns, "rotate trust bundle",
 		func(st trustrule.BundleStore, fence namespace.Fence) (trustrule.Bundle, error) {
 			return st.RotateBundle(ctx, ns, f, fence, s.bundleRotateEntry(e, ns, &f))
 		})
 }
 
+// bundleWriter is who changes a bundle: the caller, and the job of the audit
+// entry.
+type bundleWriter struct {
+	caller identity.Principal
+	jobID  string
+}
+
 // writeBundle runs one change of the bundle of ns that returns the bundle, as
 // changeBundle does. The error of do names what in its text.
 func (s *Service) writeBundle(
-	ctx context.Context, caller identity.Principal, ns namespace.Name, what string,
+	ctx context.Context, w bundleWriter, ns namespace.Name, what string,
 	do func(st trustrule.BundleStore, fence namespace.Fence) (trustrule.Bundle, error),
 ) (trustrule.Bundle, error) {
 	var b trustrule.Bundle
 
-	err := s.changeBundle(ctx, caller, ns, func(st trustrule.BundleStore, fence namespace.Fence) error {
+	err := s.changeBundle(ctx, w, ns, func(st trustrule.BundleStore, fence namespace.Fence) error {
 		var doErr error
 
 		b, doErr = do(st, fence)
@@ -95,14 +102,19 @@ func (s *Service) GetBundle(ctx context.Context, ns namespace.Name) (trustrule.B
 func (s *Service) DeleteBundleVersion(
 	ctx context.Context, caller identity.Principal, e audit.Entry, ns namespace.Name, version int64,
 ) error {
-	return s.changeBundle(ctx, caller, ns, func(st trustrule.BundleStore, fence namespace.Fence) error {
-		err := st.DeleteBundleVersion(ctx, ns, version, fence, s.bundleEntry(e, ns, "", ActionBundleDelete))
-		if err != nil {
-			return fmt.Errorf("delete trust bundle version: %w", err)
-		}
+	return s.changeBundle(
+		ctx,
+		bundleWriter{caller: caller, jobID: e.JobID},
+		ns,
+		func(st trustrule.BundleStore, fence namespace.Fence) error {
+			err := st.DeleteBundleVersion(ctx, ns, version, fence, s.bundleEntry(e, ns, "", ActionBundleDelete))
+			if err != nil {
+				return fmt.Errorf("delete trust bundle version: %w", err)
+			}
 
-		return nil
-	})
+			return nil
+		},
+	)
 }
 
 // changeBundle runs one change of the bundle of ns. It checks the caller and
@@ -110,10 +122,10 @@ func (s *Service) DeleteBundleVersion(
 // it reads the namespace and calls do with the store and the current fence of
 // the namespace.
 func (s *Service) changeBundle(
-	ctx context.Context, caller identity.Principal, ns namespace.Name,
+	ctx context.Context, w bundleWriter, ns namespace.Name,
 	do func(st trustrule.BundleStore, fence namespace.Fence) error,
 ) error {
-	if err := s.requireWriter(ctx, caller, ns); err != nil {
+	if err := s.requireWriter(ctx, w.caller, w.jobID, ns); err != nil {
 		return err
 	}
 
@@ -161,8 +173,17 @@ func (s *Service) bundleRotateEntry(e audit.Entry, ns namespace.Name, f *trustru
 }
 
 // requireWriter checks the credential, fresh sign-in and permission to
-// change trust rules in the target namespace.
-func (s *Service) requireWriter(ctx context.Context, caller identity.Principal, ns namespace.Name) error {
+// change trust rules in the target namespace. jobID is the job of the audit entry.
+func (s *Service) requireWriter(
+	ctx context.Context, caller identity.Principal, jobID string, ns namespace.Name,
+) error {
+	// Defense in depth: the rule of job tokens and the recorder of the API refuse
+	// a job too. This check relies on neither, so a caller that does not use the
+	// route cannot change a trust rule as a job.
+	if err := identity.RefuseJobChange(jobID, &caller); err != nil {
+		return fmt.Errorf("authorize trust rule write: %w", err)
+	}
+
 	// A token of a trust rule always has a token ID. The second test stays so
 	// that a caller with a trust token and no ID never changes a rule or a
 	// bundle.

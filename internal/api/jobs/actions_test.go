@@ -407,3 +407,30 @@ func TestJobActionRoutesCancelRefusesTheJobOfAnotherNamespace(t *testing.T) {
 		})
 	}
 }
+
+// TestCancelAuditsEachDenialOfTheService makes the service refuse a cancel that the
+// route allowed. Each refusal answers 403 and writes one denied entry of job:cancel.
+func TestCancelAuditsEachDenialOfTheService(t *testing.T) {
+	t.Parallel()
+
+	for name, refusal := range map[string]error{
+		"no action": identity.ErrDenied, "a job token": job.ErrPolicyDenied,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newCancelRig(t, holdsCancel()...)
+			r.svc.err = fmt.Errorf("cancel: %w", refusal)
+
+			rec := r.send(t, testJob, `{}`)
+			if rec.Code != http.StatusForbidden || len(r.svc.called()) != 1 {
+				t.Fatalf("status = %d with %d calls, want 403 and one", rec.Code, len(r.svc.called()))
+			}
+
+			if len(r.entries.entries) != 1 || r.entries.entries[0].Action != string(identity.ActionJobCancel) ||
+				r.entries.entries[0].Outcome != audit.OutcomeDenied {
+				t.Fatalf("audit entries = %+v, want one denial of job:cancel", r.entries.entries)
+			}
+		})
+	}
+}
