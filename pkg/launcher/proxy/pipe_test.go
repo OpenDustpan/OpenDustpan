@@ -28,10 +28,12 @@ type pipeListener struct {
 	conns chan net.Conn
 	done  chan struct{}
 	once  sync.Once
+	// wrap, when set, changes the server end of each pipe.
+	wrap func(net.Conn) net.Conn
 }
 
 func newPipeListener() *pipeListener {
-	return &pipeListener{conns: make(chan net.Conn), done: make(chan struct{}), once: sync.Once{}}
+	return &pipeListener{conns: make(chan net.Conn), done: make(chan struct{}), once: sync.Once{}, wrap: nil}
 }
 
 // Accept returns the server end of the next pipe that dial opens.
@@ -57,6 +59,9 @@ func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
 // dial opens a pipe and returns its client end. Accept returns its server end.
 func (l *pipeListener) dial(ctx context.Context) (net.Conn, error) {
 	client, server := net.Pipe()
+	if l.wrap != nil {
+		server = l.wrap(server)
+	}
 
 	select {
 	case l.conns <- server:
@@ -103,8 +108,8 @@ func serveTLS(t *testing.T, srv *http.Server, l net.Listener) {
 }
 
 // newPipeEnv is newEnv on in-memory pipes: the client, the proxy and the
-// fake host connect with no socket. Call it only inside synctest.Test, so
-// every timeout of the proxy runs on the fake clock of the bubble. The
+// fake host connect with no socket. A test of a timeout calls it inside
+// synctest.Test, so that every timeout of the proxy runs on the fake clock. The
 // options rules, limits and handler apply.
 func newPipeEnv(t *testing.T, opts ...option) *env {
 	t.Helper()
@@ -113,6 +118,7 @@ func newPipeEnv(t *testing.T, opts ...option) *env {
 		maxTLS: 0,
 		rules:  defaultRules, creds: nil, egress: egress.Rules{Allow: nil, LoopbackForTests: true},
 		res: loopbackResolver(), limits: noLimits(), buffer: 0, handler: nil, upstream: nil, edit: nil,
+		host: nil, http1: false,
 	}
 	for _, f := range opts {
 		f(&o)
@@ -130,7 +136,15 @@ func newPipeEnv(t *testing.T, opts ...option) *env {
 	}
 
 	hostL := newPipeListener()
+	hostL.wrap = o.host
+
+	var protocols http.Protocols
+
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(!o.http1)
+
 	serveTLS(t, &http.Server{
+		Protocols:         &protocols,
 		Handler:           h,
 		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
 		ReadHeaderTimeout: ioWait,

@@ -36,8 +36,8 @@ func cfTool(t *testing.T, name string) string {
 }
 
 // cfFakeChild writes a shell script that stands for the step child. It appends
-// its user and group to rec, and it does the operations mkdir and write in the
-// same way as the child. The script has no environment: it uses absolute paths.
+// its user and group to rec, and it does the operations mkdir, write and check in
+// the same way as the child. The script has no environment: it uses absolute paths.
 func cfFakeChild(t *testing.T, dir, rec string) string {
 	t.Helper()
 
@@ -55,9 +55,13 @@ umask %[5]s
 case "$1" in
 mkdir) %[3]s -m 700 "$2/$3" ;;
 write) %[4]s > "$2/$3/$4" ;;
+check)
+	want=700
+	[ -z "$4" ] || want=600
+	[ "$(%[6]s -c %%a:%%u "$2/$3/$4")" = "$want:$(%[1]s -u)" ] ;;
 *) exit 2 ;;
 esac
-`, cfTool(t, "id"), rec, cfTool(t, "mkdir"), cfTool(t, "cat"), mask)
+`, cfTool(t, "id"), rec, cfTool(t, "mkdir"), cfTool(t, "cat"), mask, cfTool(t, "stat"))
 
 	path := filepath.Join(dir, "fake-child")
 	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {

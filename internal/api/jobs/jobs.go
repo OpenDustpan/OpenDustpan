@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
@@ -58,6 +59,10 @@ type Config struct {
 	// Artifacts opens the logs of jobs. Nil serves no log route: a server
 	// that lacks a port of the artifact reader has no log to read.
 	Artifacts job.ArtifactReader
+	// PlanReaders make the masked summary of a stored plan, one reader for
+	// each tool. Without one, or without Artifacts, the handler serves no plan
+	// route.
+	PlanReaders []plansummary.PlanReader
 	// Starter starts jobs. Nil serves the read route only: a server that lacks
 	// a port of the job service starts no job.
 	Starter job.Starter
@@ -121,21 +126,27 @@ type Handler struct {
 	jobs       job.Store
 	units      coreinventory.Reader
 	artifacts  job.ArtifactReader
-	authz      identity.Authorizer
-	logs       LogOptions
-	streams    *streamLimiter
-	cursors    secret.Wrapper
-	approvers  gate.ApproverPolicy
-	starter    job.Starter
-	principals job.PrincipalIDs
-	freezes    job.FreezeStore
-	workers    admit.Source
-	pools      runner.PoolReader
-	runners    runner.MemberLister
-	authn      identity.Authenticator
-	sessions   *sessionauth.Checker
-	guard      *refusal.Recorder
-	logger     *slog.Logger
+	// planReaders holds the reader of each tool.
+	planReaders map[string]plansummary.PlanReader
+	// planReads limits the plan reads that run at one time.
+	planReads *streamLimiter
+	// planAnswers limits the plan requests that are open at one time.
+	planAnswers *streamLimiter
+	authz       identity.Authorizer
+	logs        LogOptions
+	streams     *streamLimiter
+	cursors     secret.Wrapper
+	approvers   gate.ApproverPolicy
+	starter     job.Starter
+	principals  job.PrincipalIDs
+	freezes     job.FreezeStore
+	workers     admit.Source
+	pools       runner.PoolReader
+	runners     runner.MemberLister
+	authn       identity.Authenticator
+	sessions    *sessionauth.Checker
+	guard       *refusal.Recorder
+	logger      *slog.Logger
 	// freshGuard says if the approval of a destroy needs a fresh
 	// authentication. A nil Config.FreshPolicy gives a guard that always
 	// requires the step (fail closed).
@@ -169,16 +180,19 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 
 	h := &Handler{
-		namespaces: cfg.Namespaces,
-		jobs:       cfg.Jobs,
-		units:      cfg.Units,
-		artifacts:  cfg.Artifacts,
-		authz:      cfg.Authorizer,
-		logs:       logLimits(cfg.Logs),
-		streams:    nil,
-		cursors:    cfg.Cursors,
-		approvers:  cfg.Approvers,
-		starter:    cfg.Starter, principals: cfg.Principals,
+		namespaces:  cfg.Namespaces,
+		jobs:        cfg.Jobs,
+		units:       cfg.Units,
+		artifacts:   cfg.Artifacts,
+		planReaders: map[string]plansummary.PlanReader{},
+		planReads:   newStreamLimiter(planReadsPerPrincipal, planReadsTotal),
+		planAnswers: newStreamLimiter(planAnswersPerPrincipal, planAnswersTotal),
+		authz:       cfg.Authorizer,
+		logs:        logLimits(cfg.Logs),
+		streams:     nil,
+		cursors:     cfg.Cursors,
+		approvers:   cfg.Approvers,
+		starter:     cfg.Starter, principals: cfg.Principals,
 		freezes:    cfg.Freezes,
 		workers:    cfg.Workers,
 		pools:      cfg.Pools,
@@ -196,6 +210,10 @@ func NewHandler(cfg Config) (*Handler, error) {
 
 	if h.clock == nil {
 		h.clock = time.Now
+	}
+
+	for _, reader := range cfg.PlanReaders {
+		h.planReaders[reader.Tool()] = reader
 	}
 
 	h.streams = newStreamLimiter(h.logs.PerPrincipal, h.logs.Total)
@@ -317,7 +335,7 @@ func classify(err error) (problem.Problem, bool) {
 	case errors.Is(err, errInvalidQuery):
 		return problem.New(http.StatusBadRequest, errcode.RequestInvalidQuery, err.Error()), true
 	default:
-		return classifyStart(err)
+		return classifyPlan(err)
 	}
 }
 

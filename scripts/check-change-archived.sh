@@ -42,9 +42,22 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 2
 fi
 root=$(git rev-parse --show-toplevel)
-if ! listing=$(cd "$root" && OPENSPEC_TELEMETRY=0 DO_NOT_TRACK=1 OPENSPEC_NO_UPDATE_CHECK=1 \
-  DISABLE_TELEMETRY=1 npx --yes @fission-ai/openspec@1.15.0 list --json); then
-  echo "error: \"npx @fission-ai/openspec@1.15.0 list --json\" failed, so the check cannot read the task counts." >&2
+status=0
+listing=$(cd "$root" && OPENSPEC_TELEMETRY=0 DO_NOT_TRACK=1 OPENSPEC_NO_UPDATE_CHECK=1 \
+  DISABLE_TELEMETRY=1 npx --yes @fission-ai/openspec@1.15.0 list --json) || status=$?
+if [ "$status" -ne 0 ]; then
+  echo "error: \"npx @fission-ai/openspec@1.15.0 list --json\" failed with exit code $status, so the check cannot read the task counts." >&2
+  # The CLI writes its error as JSON on standard output. That text can come from
+  # a pull request. The prefix and the split of "##[" keep it from being read as
+  # a command of the CI log.
+  # Bash 3.2 of macOS keeps quotes in the replacement text, so it is a variable.
+  split='## ['
+  if [ -n "$listing" ]; then
+    while IFS= read -r line; do
+      line="${line//[^[:print:]]/}"
+      printf 'npx output: %s\n' "${line//'##['/$split}" >&2
+    done <<<"${listing:0:4000}"
+  fi
   exit 2
 fi
 

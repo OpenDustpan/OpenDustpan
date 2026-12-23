@@ -175,3 +175,63 @@ func TestServedRoutesIncludeHTTPBackend(t *testing.T) {
 		}
 	}
 }
+
+// TestServedRoutesIncludeRunnerManagementAndJoin checks the public paths
+// independently of the adapters and the coverage exceptions.
+func TestServedRoutesIncludeRunnerManagementAndJoin(t *testing.T) {
+	t.Parallel()
+
+	const (
+		base   = "/api/dustpan/v1/namespaces/{namespace}"
+		pools  = base + "/runner-pools"
+		pool   = pools + "/{pool}"
+		tokens = pool + "/join-tokens"
+		member = base + "/runners/{runner}"
+	)
+
+	want := []e2e.RouteRef{
+		{Method: "GET", Path: pools},
+		{Method: "POST", Path: pools},
+		{Method: "GET", Path: pool},
+		{Method: "PATCH", Path: pool},
+		{Method: "DELETE", Path: pool},
+		{Method: "GET", Path: tokens},
+		{Method: "POST", Path: tokens},
+		{Method: "POST", Path: tokens + "/{id}/revoke"},
+		{Method: "GET", Path: pool + "/runners"},
+		{Method: "POST", Path: member + "/drain"},
+		{Method: "POST", Path: member + "/retire"},
+		{Method: "POST", Path: "/runner/v1/join"},
+	}
+
+	counts := map[e2e.RouteRef]int{}
+	for _, route := range e2e.ServedRoutes(t) {
+		counts[route]++
+	}
+
+	for _, route := range want {
+		if counts[route] != 1 {
+			t.Errorf("served %q %d times, want once", route, counts[route])
+		}
+
+		if !inCoverageScope(route, nil) {
+			t.Errorf("%q must stay in scope for every tool", route)
+		}
+	}
+
+	if missing := e2e.UncoveredRoutes(want, e2e.CoverageAllowlist(), nil); len(missing) != 0 {
+		t.Errorf("runner routes without a named test: %v", missing)
+	}
+}
+
+func TestUncoveredRoutesIgnoresHarnessJoin(t *testing.T) {
+	t.Parallel()
+
+	join := e2e.RouteRef{Method: "POST", Path: "/runner/v1/join"}
+	entries := []e2e.Entry{cliEntry(join.Method, join.Path, "Go-http-client/1.1", 200)}
+
+	missing := e2e.UncoveredRoutes([]e2e.RouteRef{join}, nil, entries)
+	if len(missing) != 1 || missing[0] != join {
+		t.Errorf("uncovered = %v, want %q", missing, join)
+	}
+}
