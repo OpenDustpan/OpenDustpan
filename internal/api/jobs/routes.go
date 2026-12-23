@@ -495,10 +495,8 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 			return
 		}
 
-		if caller != nil {
-			ctx = sessionauth.WithSession(ctx)
-			r = r.WithContext(ctx)
-		}
+		ctx = route.WithCaller(ctx, caller)
+		r = r.WithContext(ctx)
 
 		if err = h.checkAddress(ctx, r, p, rt.Path); err != nil {
 			h.writeError(ctx, w, err)

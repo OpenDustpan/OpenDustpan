@@ -152,14 +152,12 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 func (h *Handler) checkAuthorized(r *http.Request, rt Route, c *call) (*http.Request, error) {
 	ctx := r.Context()
 
-	p, session, err := h.authenticate(r)
+	p, caller, err := h.authenticate(r)
 	if err != nil {
 		return r, err
 	}
 
-	if session {
-		r = r.WithContext(sessionauth.WithSession(ctx))
-	}
+	r = r.WithContext(route.WithCaller(ctx, caller))
 
 	if addrErr := h.checkAddress(ctx, r, p); addrErr != nil {
 		return r, addrErr
@@ -208,14 +206,17 @@ func (h *Handler) checkAddress(ctx context.Context, r *http.Request, p identity.
 
 // authenticate resolves the "Authorization: token <t>" or the
 // "Authorization: Bearer <t>" header to a principal. A request with no
-// Authorization header uses the console session cookie, and the bool
-// reports that the cookie signed it in.
-func (h *Handler) authenticate(r *http.Request) (identity.Principal, bool, error) {
+// Authorization header uses the console session cookie, and the caller is
+// its session, nil for a token.
+func (h *Handler) authenticate(r *http.Request) (identity.Principal, *sessionauth.Caller, error) {
 	header := apidesc.Header(r, "Authorization")
 	if header == "" {
-		p, _, err := h.sessions.Authenticate(r)
+		p, caller, err := h.sessions.Authenticate(r)
+		if err != nil {
+			return identity.Principal{}, nil, err
+		}
 
-		return p, err == nil, err
+		return p, &caller, nil
 	}
 
 	raw, ok := strings.CutPrefix(header, tokenScheme)
@@ -224,12 +225,12 @@ func (h *Handler) authenticate(r *http.Request) (identity.Principal, bool, error
 	}
 
 	if !ok || raw == "" {
-		return identity.Principal{}, false, identity.ErrUnauthenticated
+		return identity.Principal{}, nil, identity.ErrUnauthenticated
 	}
 
 	p, err := h.authn.AuthenticateToken(r.Context(), raw)
 
-	return p, false, err
+	return p, nil, err
 }
 
 // readBody reads the body of r up to limit bytes. A longer body is an

@@ -307,7 +307,7 @@ The rules:
   plan, the old approvals do not count, and the job waits again.
 - The approval of a `destroy` job needs a fresh MFA step only when the setting
   `freshAuthEnabled` is on (see "The setting freshAuthEnabled"). With the setting
-  on, sign in with a passkey or a password and a second factor. A missing
+  on, sign in with a passkey. A missing
   or stale step gives 403 and `mfa.fresh-step-required`. A rejection needs
   no step. With the setting off, a person can use an access token that holds
   the required grants.
@@ -461,8 +461,8 @@ Use the same console session for the sign-in and the approval. Send both
 cookies and the CSRF header. Omit the Authorization header. The server
 uses the time of the step in the access cookie. A password alone or an SSO
 sign-in alone cannot approve a destroy. The refusal starts with
-“Destroy approval needs a fresh step.” Sign in with a passkey or a password
-and a second factor, then check the plan again before you approve.
+“Destroy approval needs a fresh step.” Sign in with a passkey,
+then check the plan again before you approve.
 
 For a job confirmation, the requester can also use a recent SSO authentication.
 A confirmation still needs a step when the setting is off. Only the original

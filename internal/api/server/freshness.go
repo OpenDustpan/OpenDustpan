@@ -91,7 +91,7 @@ type freshGuardKey struct{}
 // fresh step guard of a service sees them.
 func (h *Handler) withFreshness(ctx context.Context) context.Context {
 	if caller, ok := ctx.Value(sessionKey{}).(sessionCaller); ok {
-		ctx = sessionauth.WithSignIn(sessionauth.WithSession(ctx), caller.SignIn())
+		ctx = sessionauth.WithSession(ctx, caller.SignIn())
 	}
 
 	ctx = context.WithValue(ctx, freshnessKey{}, h.checkFreshAuth)
@@ -295,7 +295,7 @@ func (h *Handler) checkSignInFreshness(r *http.Request) error {
 
 	window := h.freshnessWindow(r.Context())
 	stale := reauthenticateError{
-		url:    caller.SignIn().FreshPath(r.Context()),
+		url:    "",
 		window: window.duration(),
 	}
 
@@ -307,11 +307,13 @@ func (h *Handler) checkSignInFreshness(r *http.Request) error {
 
 	// Outside OIDC, SAML and CAS, a person with a passkey does the step with
 	// the passkey: a new password or a new plain OAuth 2.0 sign-in gives none.
-	if facts.HasFactor && facts.Method != sessionauth.StepMethodSSO {
-		stale.url = signInWebauthnBeginPath
-	}
-
 	verdict = window.limit(verdict)
+	if verdict == sessionauth.StepStale {
+		stale.url = caller.SignIn().FreshPath(r.Context())
+		if facts.HasFactor && facts.Method != sessionauth.StepMethodSSO {
+			stale.url = signInWebauthnBeginPath
+		}
+	}
 
 	// A fact after now has a negative age and is refused like a stale one.
 	switch verdict {

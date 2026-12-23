@@ -316,9 +316,11 @@ func changesState(method string) bool {
 type sessionKey struct{}
 
 // WithSession returns ctx marked as the context of a request that the
-// session cookie authenticated.
-func WithSession(ctx context.Context) context.Context {
-	return context.WithValue(ctx, sessionKey{}, true)
+// session cookie authenticated, with the sign-in in of that session. The
+// sign-in is an argument so that no caller marks a session without it: the
+// refusal of an old sign-in names its path from this value.
+func WithSession(ctx context.Context, in SignIn) context.Context {
+	return WithSignIn(context.WithValue(ctx, sessionKey{}, true), in)
 }
 
 // FromSession reports whether WithSession marked ctx.
@@ -358,7 +360,7 @@ func WithSignIn(ctx context.Context, in SignIn) context.Context {
 	return context.WithValue(ctx, signInKey{}, in)
 }
 
-// SignInFrom returns the SignIn that WithSignIn set, and false for a context
+// SignInFrom returns the SignIn that WithSession or WithSignIn set, and false for a context
 // that has none, for example the context of a request with an access token.
 func SignInFrom(ctx context.Context) (SignIn, bool) {
 	in, ok := ctx.Value(signInKey{}).(SignIn)

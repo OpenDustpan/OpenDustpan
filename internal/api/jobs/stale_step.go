@@ -15,10 +15,10 @@ import (
 // the route accepts and the ways to enroll a first factor. It contains no
 // request data or authentication detail.
 const (
-	destroyFreshMessage = "Destroy approval needs a fresh step. Sign in again with a passkey. " + enrollFactorText
-	confirmFreshMessage = "This confirmation needs a fresh step. Sign in again at the identity provider, or with a " +
-		"passkey. " + enrollFactorText
-	enrollFactorText = "With no factor, open the factor enrollment page. Use an email code, a Git host key, or an " +
+	destroyFreshMessage    = "Destroy approval needs a fresh step. Sign in again with a passkey. " + enrollFactorText
+	confirmFreshMessage    = "This confirmation needs a fresh step. Sign in again with a passkey. " + enrollFactorText
+	confirmProviderMessage = "This confirmation needs a fresh step. Sign in again at the identity provider."
+	enrollFactorText       = "With no factor, open the factor enrollment page. Use an email code, a Git host key, or an " +
 		"administrator code."
 )
 
@@ -76,6 +76,10 @@ func confirmStepError(ctx context.Context, err error, t *target) error {
 	stale := staleStepError{message: confirmFreshMessage, path: ""}
 	if t.signIn != nil {
 		stale.path = t.signIn.StepPath(ctx)
+	}
+
+	if stale.path != sessionauth.FactorSignInPath && stale.path != "" {
+		stale.message = confirmProviderMessage
 	}
 
 	return stale

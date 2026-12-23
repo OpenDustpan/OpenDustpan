@@ -98,6 +98,10 @@ func TestStaleVerdictNamesTheSignIn(t *testing.T) {
 				t.Errorf("reauthenticate = %q, want %q", got.Reauthenticate, tc.want)
 			}
 
+			if strings.Contains(got.Message, "identity provider") != (tc.want == provider) {
+				t.Errorf("the message names another sign-in than the path %q: %s", tc.want, got.Message)
+			}
+
 			if strings.ContainsAny(got.Message, "{}") {
 				t.Errorf("the message holds a path template: %s", got.Message)
 			}
