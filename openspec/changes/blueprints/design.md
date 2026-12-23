@@ -4,12 +4,12 @@ Self-service request path for milestone 6 step 1. Main has the domain of request
 
 ## Decisions
 
-1. **Use the domain on main.** The change adds no package under `pkg/`. The request service is `internal/selfservicesvc/requests.go`. It uses the types and ports of `internal/selfservice` (`ports.go:19`, `:170`, `:181`, `:299`) and the quota port of `internal/quota` (`counter.go:86`, `:120`).
-2. **One SQL store for requests.** Each dialect gets tables for the requests and the revisions in its one schema file. The adapter of `selfservice.Store` writes the request, the revision, the unit, the quota and the start operation in one transaction, as `ports.go:20-46` states. It runs `selfservicetest.Run`. The section "Contract" gives the tables.
-3. **Inputs checked at the boundary.** The handler reads at most `MaxDocumentBytes` of document (`document.go:21`). `ParseDocument` refuses unknown fields. The service runs `CheckAnswers` (`check.go:90`) against the pinned blueprint version. A failure answers 422 with each failure of the `CheckError`.
-4. **Quota in the submit transaction.** The service builds the `QuotaWrite` (`request.go:149`) from the quota rules of the blueprint version. The store reserves, then records, through the `quota.Tx` of its transaction. A `quota.ExceededError` becomes a failure with the code `quota` and answers 422.
-5. **The unit before the job.** The durable operation `self-service.start` (`request.go:199`) provisions the unit through `UnitProvisioner`, then starts the job through `job.Service` with `StartRequestFor` (`request.go:235`). Its start key is `Revision.Key`, which has a random part (see "Restore"), so a retry gives one unit and one job. It does nothing for a revision that is terminal.
-6. **Settle or release.** The durable operation `self-service.quota` (`request.go:208`) settles the reservation of an applied create, and of another terminal create whose unit has state. It releases the reservation of each other terminal create.
+1. **Use the domain on main.** The change adds no package under `pkg/`. The request service is `internal/selfservicesvc/requests.go`. It uses the types and ports of `internal/selfservice` (`ports.go:28`, `:187`, `:198`, `:316`) and the quota port of `internal/quota` (`counter.go:86`, `:120`).
+2. **One SQL store for requests.** Each dialect gets tables for the requests and the revisions in its one schema file. The adapter of `selfservice.Store` writes the request, the revision, the unit, the quota and the start operation in one transaction, as `ports.go:29-63` states. It runs `selfservicetest.Run`. The section "Contract" gives the tables.
+3. **Inputs checked at the boundary.** The handler reads at most `MaxDocumentBytes` of document (`document.go:21`). `ParseDocument` refuses unknown fields. The service runs `CheckAnswers` (`check.go:96`) against the pinned blueprint version. A failure answers 422 with each failure of the `CheckError`.
+4. **Quota in the submit transaction.** The service builds the `QuotaWrite` (`request.go:164`) from the quota rules of the blueprint version. The store reserves, then records, through the `quota.Tx` of its transaction. A `quota.ExceededError` becomes a failure with the code `quota` and answers 422.
+5. **The unit before the job.** The durable operation `self-service.start` (`request.go:250`) provisions the unit through `UnitProvisioner`, then starts the job through `job.Service` with `StartRequestFor` (`request.go:299`). Its start key is `Revision.Key`, which has a random part (see "Restore"), so a retry gives one unit and one job. It does nothing for a revision that is terminal.
+6. **Settle or release.** The durable operation `self-service.quota` (`request.go:264`) settles the reservation of an applied create, and of another terminal create whose unit has state. It releases the reservation of each other terminal create.
 7. **Idempotent submit.** The submit route requires Idempotency-Key. The same key and body return the same revision. The same key and another body answer 409 with `request.idempotency-key-reused`.
 8. **Error codes.** NEW codes in `internal/errcode/catalog_selfservice.go`: `self-service.check-failed` (422), `self-service.request-in-flight` (409) and `self-service.request-not-found` (404). A missing blueprint keeps `self-service.blueprint-not-found` (`catalog_selfservice.go:8`).
 
@@ -66,11 +66,12 @@ Byte limits, which the store checks on each write and each read:
 | Value | Limit |
 | --- | --- |
 | Unit ID, commit, job ID, submitter, agent, reservation ID, and each quota scope | 64 KiB |
-| `reason` | 64 KiB. The store keeps the start of a longer reason, with the mark ` [cut]` (`selfservice.ClipReason`). A refusal would keep the revision in flight. |
+| `reason` | 64 KiB. The store keeps the start of a longer reason, with the mark ` [cut]` (`selfservice.ClipReason`). A refusal would keep the revision in flight. For the same reason, U+FFFD replaces each NUL and each part that is not UTF-8. |
+| Failures of the end of a revision | 64 KiB of JSON (`selfservice.ClipFailures`): a message has at most 4 KiB, an input and a code 1 KiB each. The store cleans and cuts them as it does a reason. When the list is too long, its last failure has the code `cut` and counts the failures that are not in the list. |
 | `home_json` | 16 KiB |
 | `quota_scopes_json` | 64 KiB |
 | `document_json` | 64 KiB (`MaxDocumentBytes`) |
-| `record_json` | 1 MiB. A write other than the end of a restore leaves 1 KiB of it free. |
+| `record_json` | 1 MiB. A submit has at most 959 KiB. The rest is room for the failures of the end. |
 
 The store. `S` is `*sql.Tx` in SQLite and `pgx.Tx` in PostgreSQL:
 
@@ -125,17 +126,18 @@ func NewStateMarker(tx RequestTx, fence namespace.Fence) StateMarker
 Extend(ctx context.Context, d DeadlineChange, fence namespace.Fence, e []audit.Entry) (Revision, error)
 ```
 
-`RequestStore` implements `selfservice.Store` (`internal/selfservice/ports.go:19`) with the errors that the port documents. It also returns:
+`RequestStore` implements `selfservice.Store` (`internal/selfservice/ports.go:28`) with the errors that the port documents. It also returns:
 
 - `namespace.ErrFenced` for a stale fence, and for a request or a unit in another namespace than the fence.
 - `audit.ErrInvalidEntry` for a `Submit`, a `Change` or an `Extend` with no audit entry, with an entry that fails `Entry.Validate`, or with an entry of another namespace than the fence.
 - `selfservicestore.ErrNoUnitWriter`, which wraps `selfservice.ErrInvalid`, for a submit with a `Provision` on a store with a nil `SelfServiceUnits`.
 - `selfservice.ErrInvalid` for a decision to deny, a blueprint version that does not exist, a home or a unit name that differs from the stored request, a unit that the inventory does not have, and a unit that replaces a unit that exists.
 - `selfservice.ErrInvalid` for a reservation of a revision that is not a create, and for a create whose reservation does not have exactly the keys of `Request.QuotaKeys`.
+- `selfservice.ErrInvalid` for a submit with no new reservation whose quota keys differ from the keys of the stored request. This includes an update and a create that takes over a reservation. A stored request with no keys takes the keys of the submit.
 - `selfservice.ErrInvalid` for an `Extend` of a revision that is not `ExtendDue` at the time of the database.
 - `durable.ErrFinished` for a write whose durable operation already ended (see "Restore").
 - `selfservice.ErrLimit` for a submit above `MaxRequests` or `MaxInFlight` of a namespace (`internal/selfservice/selfservice.go:103`), and for a text or a JSON value above its limit.
-- `selfservice.ErrInvalid` for a `ListFilter` with a limit outside 0 to 1000 or an unknown state. The limit 0 gives 100 requests.
+- `selfservice.ErrInvalid` for a `ListFilter` with a limit outside 0 to 1000 or an unknown state. The limit 0 gives 100 requests. `ListFilter.Checked` has this rule for each store.
 - `quota.ErrConflict` for a new reservation that a revision holds, that ended, or that ends at another time.
 - `selfservice.ErrTransition` for a `Change` to `superseded`. Only a submit from git supersedes a revision.
 - `selfservicestore.ErrCorruptRequest` for a stored row that fails its checks.
@@ -155,15 +157,15 @@ A restore brings back the requests, the revisions, the reservations and the jobs
 
 - **The end.** The transaction that puts the restored data live ends each revision in flight as `failed`, with the reason `restored`. No reader sees a restored revision in flight. A failure of this step fails the restore, and the live data stays as before.
 - **What a person reads.** The result is unknown. The revision has one failure with the code `restored` and this message: "The result is unknown. The apply may have changed the infrastructure after the backup. A person must compare the infrastructure with the state before a new submit." The audit entry has the action `restore:end-self-service-revision`, the server as its subject, the request, the revision, the old state, the restore ID and the same message. No text says that nothing happened.
-- **Nothing starts again.** The restore starts no operation of `self-service.start`. The next revision starts only when a person submits it.
+- **The restore starts no operation of `self-service.start`.** The next revision starts only when a person submits it. A job that was queued in the backup comes back as queued, and `job.reconcile` can still dispatch it (ADR 100 decision 14). So a restored queued job could still run until task 2.3 is done. No route makes a request before task 2.6, so no installation has such a job now.
 - **A new start key.** Each revision has a random key ID (`key_id`), which the store makes at the submit. The start key of a revision is `<request ID>/<number>/<key ID>`. The next submit after a restore can get a number that an earlier revision had, and it gets another key ID. A counter such as the fence version is not enough: two restores of the same backup can give the same value.
 - **The quota.** The end of a restored create uses the path of each other failed create: an operation of `self-service.quota`. Its start key is `<start key>/quota/<random ID>`, because the operation with the key `<start key>/quota` can exist and be ended. The request keeps its unit and its quota keys, and the reservation stays open and counts. The handler of task 2.3 then settles the reservation when the unit has state, and releases it when it has none (ADR 115 decision 6).
 
-Reason: the server cannot see what an apply did after the backup. ADR 198 decision 5 ends the apply of a restored change order in the same way, and no apply starts again because of a restore.
+Reason: the server cannot see what an apply did after the backup. ADR 198 decision 5 gives the reason `restored` and the rule that no apply starts again because of a restore. Its mechanism is different: it fails a unit plan or an apply only when its job does not exist, and the schedule `changeorder.reconcile` does it after the restore. Here the swap of the restore ends each revision in flight, also one whose job came back.
 
 The store still refuses an operation that ended for the start of a write, with `durable.ErrFinished`. This is a layer that does not rely on the random keys.
 
-A write of a record leaves 1 KiB of its limit free. So the failure of the restore fits in each stored record, and one large record cannot fail the restore of the installation.
+A submit leaves 65 KiB of the limit of the record free. So the failures of each end fit, also the failure of the restore. One large record cannot keep its revision in flight or fail the restore of the installation.
 
 A limit that stays: a revision that ended before the backup, with a quota operation that ran only after it, ends its reservation at the end time of the reservation.
 
@@ -183,7 +185,7 @@ func (m StateMarker) MarkApplied(ctx context.Context, w *selfservice.StateWrite)
 - **The entry.** One audit entry with the action `self-service:apply-revision`. It names the principal of the write (subject, kind and token ID), the job, the state version, the request and the revision.
 - **One transaction.** An error of the mark or of its entry fails the state write, so no state commits without them.
 - **Why a narrow view.** A state write can do nothing else to a request. `ObserveStateVersion` opened its own transaction and took no entry. No code called it, so this change removes it from the port.
-- **No commit rule.** `identity.StateOrigin.Commit` is a value that a tool reports, and not an authenticated claim. So a commit never applies a revision here. See the ADR check of ADR 116 in the proposal.
+- **No commit rule.** `identity.StateOrigin.Commit` is a value that a tool reports, and not an authenticated claim. So a commit never applies a revision here. Lead decision, 2026-12-23: no state write marks a revision that has no job. An RFC settles revisions from Git before a change builds Render, and the documentation promises none before that. See the ADR check of ADR 116 in the proposal.
 
 Round trips of `MarkApplied`. `TestStateMarkerMakesNoRoundTrip` proves each zero with a transaction that has no methods:
 
@@ -214,7 +216,7 @@ The service is an unexported type `requests` that only `NewRequests` builds. The
 | HTTP handler | Body limit, strict decode, and the actions `self-service:request` and `self-service:read` on the namespace | A document above 64 KiB gives 413. A token without the action gets 403 and an audit entry. |
 | service | `CheckAnswers` against the pinned version, and an authorization check of the action before any store write | An unknown input sent directly to the service gives a `CheckError` and no store write. |
 | port adapter | The store refuses a revision with no deadline, a unit that another request owns and a start key whose operation ended, and checks the fence in its transaction | A submit with a stale fence or a foreign unit name writes nothing. |
-| port adapter, restore | The swap ends each revision in flight, with new random start keys. The store also refuses an operation that ended. | A restore with a revision in each state in flight, whose operations all ended after the backup, starts no job, and each request takes a new submit. |
+| port adapter, restore | The swap ends each revision in flight, with new random start keys. The store also refuses an operation that ended. | A restore with a revision in each state in flight, whose operations all ended after the backup, starts no operation of `self-service.start`, and each request takes a new submit. |
 | port adapter, state write | The marker checks the job claim, the namespace, the unit ID, the state of the revision and the audit entry | A write of a person, of another job or with no principal applies nothing. An error leaves no state. |
 | port adapter, read | The store decodes each row strictly and applies the rules of the document, the decision and the names again. The check of a staged backup calls the same functions. | A changed row gives `selfservicestore.ErrCorruptRequest`, and a restore of it gives `backup.ErrCorrupt`. |
 

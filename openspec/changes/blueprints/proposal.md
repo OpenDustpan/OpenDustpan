@@ -71,19 +71,19 @@ Where the path still costs the person time or surprises them:
 
 ## What main already does
 
-Each fact names its file, line and symbol on main. The change specifies only the difference. It does not add the package `pkg/catalog` or `pkg/quota`. The domain lives in `internal/selfservice` and `internal/quota`.
+Each fact names its file, line and symbol on main. The change specifies only the difference. The line numbers of `internal/selfservice` are those after task 2.1, which changed these files. It does not add the package `pkg/catalog` or `pkg/quota`. The domain lives in `internal/selfservice` and `internal/quota`.
 
-- The request, the revision and the submission: `internal/selfservice/request.go:22` (`Request`), `:64` (`Revision`), `:111` (`Revision.Key`), `:123` (`Submission`), `:149` (`QuotaWrite`).
-- The job start of a revision: `internal/selfservice/request.go:235` (`StartRequestFor`). The idempotency key of the job is the revision key.
-- The start key of the quota operation: `internal/selfservice/request.go:223` (`QuotaKey`). The durable kinds: `:199` (`KindStart`), `:208` (`KindQuota`), `:219` (`KindExpire`).
-- The store port: `internal/selfservice/ports.go:19` (`Store`). `Submit` at `:47` makes the unit and reserves and records quota in the store transaction. The port also has Get, Revision, ListRequests, Change and Extend. Task 2.1 removed ObserveStateVersion, which no code called.
-- The service port: `internal/selfservice/ports.go:299` (`Service`). No type on main implements it.
-- The unit ports: `internal/selfservice/ports.go:170` (`UnitTx`) and `:181` (`UnitProvisioner`). No adapter on main implements them.
-- The input check: `internal/selfservice/check.go:90` (`CheckAnswers`) gives one `Failure` for each bad input. `:58` (`CheckError`) matches `ErrCheckFailed`.
+- The request, the revision and the submission: `internal/selfservice/request.go:22` (`Request`), `:64` (`Revision`), `:117` (`Revision.Key`), `:138` (`Submission`), `:164` (`QuotaWrite`).
+- The job start of a revision: `internal/selfservice/request.go:299` (`StartRequestFor`). The idempotency key of the job is the revision key.
+- The start key of the quota operation: `internal/selfservice/request.go:279` (`QuotaKey`). The durable kinds: `:250` (`KindStart`), `:264` (`KindQuota`), `:275` (`KindExpire`).
+- The store port: `internal/selfservice/ports.go:28` (`Store`). `Submit` at `:64` makes the unit and reserves and records quota in the store transaction. The port also has Get, Revision, ListRequests, Change and Extend. Task 2.1 removed ObserveStateVersion, which no code called.
+- The service port: `internal/selfservice/ports.go:316` (`Service`). No type on main implements it.
+- The unit ports: `internal/selfservice/ports.go:187` (`UnitTx`) and `:198` (`UnitProvisioner`). No adapter on main implements them.
+- The input check: `internal/selfservice/check.go:96` (`CheckAnswers`) gives one `Failure` for each bad input. `:64` (`CheckError`) matches `ErrCheckFailed`.
 - The request document and its limit: `internal/selfservice/document.go:90` (`ParseDocument`) and `:21` (`MaxDocumentBytes`, 64 KiB).
 - The render adapters for each tool: `internal/selfservice/render/pulumi.go` and `internal/selfservice/render/tofu.go`.
 - The quota port: `internal/quota/counter.go:86` (`Tx`), `:120` (`Counter`), `:37` (`Reservation`). `internal/quota/quota.go:245` (`ExceededError`).
-- The conformance suites: `internal/selfservice/selfservicetest/selfservicetest.go:65` (`Run`, with `requests.go` and `submits.go`) and `internal/selfservice/selfservicetest/units.go:32` (`RunUnitTx`). The memory store of `mem_test.go` runs `Run`. The SQL stores of task 2.1 run it too.
+- The conformance suites: `internal/selfservice/selfservicetest/selfservicetest.go:69` (`Run`, with `requests.go` and `submits.go`) and `internal/selfservice/selfservicetest/units.go:32` (`RunUnitTx`). The memory store of `mem_test.go` runs `Run`. The SQL stores of task 2.1 run it too.
 - The actions: `internal/selfservice/actions.go:31` (`self-service:request`) and `:44` (`self-service:read`).
 - The blueprint service and routes: `internal/selfservicesvc/blueprints.go:62` (`New`) and `internal/api/selfservice/selfservice.go:31-35`.
 - The Idempotency-Key parser: `pkg/idempotency/idempotency.go:73` (`ParseKey`).
@@ -116,35 +116,40 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Quote: "A reservation holds a unit for a create in flight."
 - Quote: "A reservation ends in one of two ways."
 - Quote: "An update or a destroy reserves nothing."
+- Quote (decision 6): "The Catalog calls them in a durable operation of the kind `catalog.quota` with the start key `<request ID>/<revision>/quota`"
 - Quote: "The settled count follows the inventory."
-- Effect: The submit reserves in the store transaction through `quota.Tx`. The store refuses a create whose request does not have the keys of its reservation, and a reservation of another operation. The operation `self-service.quota` settles or releases at the end of the revision. A create that failed and whose unit has state settles, also after a restore. The start key gets a random part.
-- Conflict: none.
+- Effect: The submit reserves in the store transaction through `quota.Tx`. The store refuses a create whose request does not have the keys of its reservation, and a reservation of another operation. The operation `self-service.quota` settles or releases at the end of the revision. A create that failed and whose unit has state settles, also after a restore.
+- Conflict: one, with the start key of decision 6. The lead decision of 2026-12-23 on the restore needs a start key that no earlier operation can have, because a restore keeps the operations of the time after the backup. So the change adds a random part to `<request ID>/<revision>/quota`. The change keeps each other rule of decision 6.
 
 **ADR 116: Request states, jobs, approvals and freezes** (not owner-tagged by the rule of `openspec/project.md`. Its context records a decision of the owner).
 
-- Decisions that apply: 9 (current, changed by ADR 299), 12 (current), 13 (current).
+- Decisions that apply: 5 (current, changed by ADR 222 and ADR 225), 9 (current, changed by ADR 299), 12 (current), 13 (current).
 - Changed by: ADR 222 changes decisions 5 and 6. ADR 225 changes decisions 5 and 6. ADR 286 changes. ADR 299 changes decision 9.
 - Current rule: this ADR, with ADR 222, 225, 286, 299.
+- Quote (decision 5): "starts a durable operation `catalog.start` with the start key `<request ID>/<revision>`, all in one transaction."
+- Quote (decision 9): "The next final state version of the unit at exactly that commit, or after the render when the tool reports no commit, makes the revision `applied` (`catalog.Store.ObserveStateVersion`)."
 - Quote: "When both revisions are creates, the new revision takes over the unit and the reservation of the old one."
 - Quote: "The Catalog applies this rule in the transaction of the state write"
 - Quote: "the store checks the fence and appends the audit entries in the transaction of each write"
 - Quote: "from `catalog.ExtendLead` before the deadline, moves the deadline of the revision and the end time of its reservation by the grace of 1 day"
-- Effect: The store applies the supersede, the audit entries and the deadline rules. The narrow view `StateMarker` applies a revision in the transaction of the state write, with an audit entry. The start keys get a random part.
-- Conflict: one, outside the scope of this change. Decision 9 applies a revision from git, which has no job, at a state version with its commit. The lead decision of 2026-12-23 applies only the revision of the job of the write, and a commit is no authenticated claim. So no state write applies a revision from git that has no job. Render makes such revisions, and Render is out of scope. An RFC must settle this before a change builds Render.
+- Effect: The store applies the supersede, the audit entries and the deadline rules. The narrow view `StateMarker` applies a revision in the transaction of the state write, with an audit entry.
+- Conflict: one, with the start key of decision 5. The lead decision of 2026-12-23 on the restore needs a start key that no earlier operation can have. So the change adds a random part to `<request ID>/<revision>`. The change keeps each other rule of decision 5.
+- Conflict: one more, outside the scope of this change. Decision 9 applies a revision from git, which has no job, at a state version with its commit. Task 2.1 removed `ObserveStateVersion`, the port method of that rule, which no code called. Lead decision, 2026-12-23: no state write marks a revision that has no job, an RFC settles this before a change builds Render, and the documentation page of blueprints promises no revision from Git before that. Reason: a commit is a value that a tool reports, and no authenticated claim. Render makes such revisions, and Render is out of scope.
 
 **ADR 100: A shared job model on durable operations** (the owner approved its decisions on 17 October 2026).
 
-- Decisions that apply: 13 (current).
-- Changed by: no ADR changes decision 13. The chain of the other decisions is in `docs/adr/INDEX.md`.
-- Current rule: this ADR, for decision 13.
+- Decisions that apply: 13 (current), 14 (current, changed by ADR 439).
+- Changed by: no ADR changes decision 13. ADR 439 changes decision 14. The chain of the other decisions is in `docs/adr/INDEX.md`.
+- Current rule: this ADR for decision 13, and this ADR with ADR 439 for decision 14.
 - Quote: "The durable operations are control tables, which a restore keeps (ADR 72 decision 5)."
 - Quote: "A phase that changes resources never dispatches again because of a restore."
-- Effect: A restore ends each revision in flight and starts no job. The store never takes an operation that ended for the start of a write.
+- Quote (decision 14): "It dispatches queued jobs whose wait ended"
+- Effect: A restore ends each revision in flight and starts no operation of `self-service.start`. This does not stop a queued job that the restore brings back: `job.reconcile` of decision 14 can still dispatch it. Task 2.3 must stop that job before the feature is reachable. The store never takes an operation that ended for the start of a write.
 - Conflict: none. Decision 15 closes a write-back job at a final state version of any origin. The request then follows its job, so a state write of a person can still end a write-back job, and through it the revision. The lead decision of 2026-12-23 does not change that path.
 
 **ADR 198: Change order history, blame, retention and backups** (not owner-tagged).
 
-- Decisions that apply: 5 (current). It is the rule for change orders. The lead applied it to requests on 2026-12-23.
+- Decisions that apply: 5 (current). It is the rule for change orders. The lead applied its reason `restored` and its rule of no second start to requests on 2026-12-23. The mechanism differs (design.md, "Restore").
 - Changed by: -.
 - Current rule: this ADR.
 - Quote: "An apply never starts again because of a restore"
@@ -204,14 +209,15 @@ none
 
 Questions considered and answered:
 
-- What ends a request that a restore brings back in flight, and how does its next revision start? Lead decision, 2026-12-23: the restore ends the revision as failed, with the reason `restored` and an audit entry, and says that the result is unknown. The next submit gets a start key with a new random part. It follows ADR 198 decision 5 and ADR 100 decision 13 (design.md, "Restore").
+- What ends a request that a restore brings back in flight, and how does its next revision start? Lead decision, 2026-12-23: the restore ends the revision as failed, with the reason `restored` and an audit entry, and says that the result is unknown. The restore starts no operation, but a restored queued job could still run until task 2.3 is done. The next submit gets a start key with a new random part. It follows ADR 198 decision 5 and ADR 100 decision 13 (design.md, "Restore").
 - How does a state write apply a revision, and which audit entry does the revision get? Lead decision, 2026-12-23: a narrow view of the transaction of the state write applies the revision of its own job, and appends one entry. It follows ADR 116 decisions 9 and 12 (design.md, "State write").
+- Which rule applies to a revision from Git that has no job? Lead decision, 2026-12-23: no state write marks it. An RFC settles it before a change builds Render, and the documentation promises no revision from Git before that.
 - Does one request make one or many units? ADR 110 decision 2: one unit. Decisions 6 and 7: the unit first, then one job.
 - Where does the code live? On main, in `internal/selfservice`, `internal/selfservicesvc` and `internal/quota`. ADR 272 decision 4 moves a package that the port closure does not reach to `internal/`.
 - How do quotas count units in flight? ADR 115 decisions 4 to 6 and 9: settled plus reserved, settle or release, the inventory wins.
 - Which status does a failure of the checks get? ADR 117 decision 5: 422 with every failure. The e2e path test on main expects 422 too.
 - Can a request use a blueprint of another namespace? ADR 218 decision 3: no, answered as not found.
-- How does a retry stay idempotent? The route takes Idempotency-Key (ADR 117 decision 5). The job start key is the revision key (`StartRequestFor`, `request.go:235`).
+- How does a retry stay idempotent? The route takes Idempotency-Key (ADR 117 decision 5). The job start key is the revision key (`StartRequestFor`, `request.go:299`).
 - What does the request service leave for later? Check, Options, Render, Cancel and the expire schedule. A reservation still ends at its end time, because `quota.Counter.Usage` counts only open reservations whose end time is after the time of the check (`internal/quota/counter.go:140`).
 - Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407 decision 5): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the code `runner.pool-required`, which is on main (design.md, "Runner pool required").
 
