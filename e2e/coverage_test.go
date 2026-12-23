@@ -189,6 +189,7 @@ func TestServedRoutesIncludeRunnerManagementAndJoin(t *testing.T) {
 		member = base + "/runners/{runner}"
 	)
 
+	join := e2e.RouteRef{Method: "POST", Path: "/runner/v1/join"}
 	want := []e2e.RouteRef{
 		{Method: "GET", Path: pools},
 		{Method: "POST", Path: pools},
@@ -201,11 +202,15 @@ func TestServedRoutesIncludeRunnerManagementAndJoin(t *testing.T) {
 		{Method: "GET", Path: pool + "/runners"},
 		{Method: "POST", Path: member + "/drain"},
 		{Method: "POST", Path: member + "/retire"},
-		{Method: "POST", Path: "/runner/v1/join"},
+		join,
 	}
 
 	counts := map[e2e.RouteRef]int{}
 	for _, route := range e2e.ServedRoutes(t) {
+		if strings.HasPrefix(route.Path, "/runner/v1/") && route != join {
+			t.Errorf("unexpected runner protocol route in coverage: %q", route)
+		}
+
 		counts[route]++
 	}
 

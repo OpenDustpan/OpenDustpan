@@ -4,6 +4,8 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -100,7 +102,7 @@ func seedRunnerRows(t *testing.T, st *sqlite.Store) runnerRows {
 // TestRunnerManagementInMaintenanceMode proves that only the routes which
 // reduce access pass the maintenance gate: the retire of a runner and the
 // revoke of a join token succeed, and every other route of the management
-// API answers 503.
+// API answers 503. Join returns the runner protocol error.
 func TestRunnerManagementInMaintenanceMode(t *testing.T) {
 	t.Parallel()
 
@@ -159,6 +161,23 @@ func TestRunnerManagementInMaintenanceMode(t *testing.T) {
 			http.StatusServiceUnavailable,
 		},
 		{
+			"get a pool", http.MethodGet,
+			func(r runnerRows) string { return "/api/dustpan/v1/namespaces/acme/runner-pools/" + r.pool }, "",
+			http.StatusServiceUnavailable,
+		},
+		{
+			"list join tokens", http.MethodGet,
+			func(r runnerRows) string {
+				return "/api/dustpan/v1/namespaces/acme/runner-pools/" + r.pool + "/join-tokens"
+			}, "",
+			http.StatusServiceUnavailable,
+		},
+		{
+			"join with malformed input", http.MethodPost,
+			func(runnerRows) string { return "/runner/v1/join" }, "{",
+			http.StatusServiceUnavailable,
+		},
+		{
 			"list runners", http.MethodGet,
 			func(r runnerRows) string {
 				return "/api/dustpan/v1/namespaces/acme/runner-pools/" + r.pool + "/runners"
@@ -204,7 +223,37 @@ func TestRunnerManagementInMaintenanceMode(t *testing.T) {
 				t.Fatalf("%s %s in maintenance mode = %d %s, want %d", tc.method, req.URL.Path, rec.Code,
 					rec.Body.String(), tc.want)
 			}
+
+			if tc.want == http.StatusServiceUnavailable {
+				checkRunnerMaintenanceRefusal(t, rec, req.URL.Path)
+			}
 		})
+	}
+}
+
+func checkRunnerMaintenanceRefusal(t *testing.T, rec *httptest.ResponseRecorder, path string) {
+	t.Helper()
+
+	for key, want := range map[string]string{
+		"Content-Type":  "application/json",
+		"Cache-Control": "no-store",
+		"Retry-After":   "30",
+	} {
+		if rec.Header().Get(key) != want {
+			t.Errorf("unexpected %s in maintenance refusal", key)
+		}
+	}
+
+	const message = "The installation is in maintenance mode. Retry later."
+
+	want := map[string]any{"message": message, "code": float64(503), "errorCode": "maintenance.in-maintenance"}
+	if path == "/runner/v1/join" {
+		want = map[string]any{"message": message, "code": "unavailable"}
+	}
+
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || !maps.Equal(got, want) {
+		t.Error("maintenance refusal does not match the route's error format")
 	}
 }
 
