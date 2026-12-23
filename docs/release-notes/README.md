@@ -9,13 +9,15 @@ pull requests then do not add text at the same place.
   of the file names.
 - Start the file with a `###` heading. Below it, say what changed, and what the
   user must do.
-- Do not start a line with `#` or `##`, and do not write a line of only `-` or
-  `=`. These rules apply in a code block too.
-- Do not write HTML or tabs. Close each code block, and use three backticks for
-  it.
+- Give the `###` heading a text that no other entry has.
+- Outside a code block, do not start a line with `#` or `##`, and do not write a
+  line of only `-` or `=`.
+- Do not write HTML. Put a placeholder such as `<name>` in inline code, and
+  close the inline code on the same line. Do not use tabs.
+- Start and end a code block with a line of three backticks with no indent. A
+  code block cannot be in a list.
 - Start each link with `https://`. To name a page of this repository, write its
   path as code.
-- Give the `###` heading a text that no other entry has.
 
 ```markdown
 ### A query that the server cannot read

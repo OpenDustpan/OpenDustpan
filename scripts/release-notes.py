@@ -7,24 +7,34 @@ docs/release-notes/unreleased.md holds the entries from before this rule. Its
 last section is "## Breaking changes". The joined page is this page, and then
 each entry in the order of the file names.
 
-The check does not parse Markdown. Its rules are for single lines, so they also
-apply inside a code block. Thus no entry can change how the entries after it
-show. The check fails when:
+No entry may start a section of the page, or change how the entries after it
+show. The check does not parse Markdown. It accepts only lines that are safe by
+themselves. The check fails when:
 
 - the last section of the page is not "## Breaking changes";
 - a name in the directory is not lower-case letters, digits and "-", with ".md";
 - an entry is not a regular file, is not UTF-8 text, or is over 64 KiB;
 - an entry has a control character other than the line feed, for example a tab
   or a carriage return;
-- the first line of an entry is not a "### " heading with text, or the entry
-  has no text below it;
-- a line starts with "#" or "##", also in a list or a quote;
-- a line has only "=" or only "-" characters;
-- a line starts with "<", or holds "<!--";
-- a code fence is not exactly three backticks, or does not close;
-- a link does not start with "https://", because a relative link cannot be
-  correct in both the entry and the joined page;
-- two entries have the same "### " heading.
+- the first line of an entry is not a "### " heading, or the entry has no text
+  below it;
+- two entries have the same "### " heading;
+- a code block does not close.
+
+A code block starts with a line of three backticks and an optional language
+name, and ends with a line of three backticks. Both lines have no indent. The
+check also fails on a line outside a code block that:
+
+- holds three backticks or "~~~" in another form;
+- has a double or an escaped backtick, or inline code that does not close on
+  the same line;
+- starts with "#" or "##", also in a list or a quote;
+- is a lower heading with an indent, or with "#" at the start or the end of its
+  text;
+- has only "=" or only "-" characters;
+- has "<" before a letter, "/", "!" or "?", outside inline code;
+- has a link that does not start with "https://", outside inline code. A
+  relative link cannot be correct in both the entry and the joined page.
 
 Usage:
     release-notes.py             print the joined page
@@ -49,55 +59,79 @@ SECTION = "## Breaking changes"
 FILE_MAX = 64 << 10
 
 FILE_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\.md")
-# The "#" characters that can end a heading do not show, so the title has none.
-TITLE = re.compile(r"### [^#\s](?:.*[^#\s])?")
+# Markdown removes "#" characters at the end of a heading, so "### A #" shows as
+# "### A". A heading has none there, so equal headings are equal lines.
+HEADING = re.compile(r"#{3,6} [^#\s](?:.*[^#\s])?")
+FENCE_START = re.compile(r"```[a-z]*")
+FENCE_END = "```"
+CODE_SPAN = re.compile(r"`[^`]*`")
 # The start of a line, with the marks of a list and a quote.
-START = r"[ >]*(?:(?:[-*+]|\d+[.)]) +[ >]*)*"
-FENCE = re.compile(START + r"(`{3,}|~{3,})(.*)")
+START = r"(?:[ >]|[-*+] |\d+[.)] )*"
 
-# Each rule is a pattern that no line of an entry can match, and the advice.
+# Each rule is a pattern that no line outside a code block can match, and what
+# the line does.
 REFUSED = [
-    (re.compile(START + r"##?(?: |$)"), 'starts a new section, use "###" or lower'),
-    (re.compile(r"[ >]*(?:=+|-+) *$"), "can make a heading of the line above it"),
-    (re.compile(START + r"<|.*<!--"), "can start HTML, which can hide the next entries"),
-    (re.compile(r".*\](?:\(|: *)(?!https://)"), 'has a link that does not start with "https://"'),
+    (re.compile(r"```|~~~"), "is not a correct start or end of a code block"),
+    (re.compile(r"``|\\`"), "has a double or an escaped backtick"),
+    (re.compile(r"^[^`]*`(?:[^`]*`[^`]*`)*[^`]*$"), "has inline code that does not close"),
+    (re.compile(rf"^{START}##?(?: |$)"), 'starts a new section, use "###" or lower'),
+    (re.compile(r"^[ >]*(?:=+|-+) *$"), "can make a heading of the line above it"),
 ]
+# These rules do not apply to inline code.
+REFUSED_TEXT = [
+    (re.compile(r"<[A-Za-z/!?]"), "has HTML, which can hide the next entries"),
+    (re.compile(r"\](?:\(|:)(?! *https://)"), 'has a link that does not start with "https://"'),
+]
+LOWER_HEADING = re.compile(rf"^{START}#{{3,6}}(?: |$)")
+
+
+def prose(text):
+    """Return the lines outside the code blocks, and whether a block stays open."""
+    lines = []
+    in_block = False
+    for line in text.split("\n"):
+        if in_block:
+            in_block = line != FENCE_END
+        elif FENCE_START.fullmatch(line):
+            in_block = True
+        else:
+            lines.append(line)
+    return lines, in_block
 
 
 def titles(text):
-    """Return the lines that start with "### "."""
-    return [line for line in text.split("\n") if line.startswith("### ")]
+    """Return the lines that are a "### " heading."""
+    return [line for line in prose(text)[0] if line.startswith("### ")]
 
 
-def fence_error(lines):
-    """Return what is wrong with the code fences, or the empty string."""
-    is_open = False
-    for line in lines:
-        mark = FENCE.match(line)
-        if not mark:
-            continue
-        if mark[1] != "```":
-            return f'"{line.strip()}": use exactly three backticks'
-        if is_open and mark[2].strip():
-            return f'"{line.strip()}": the code fence before it does not close'
-        is_open = not is_open
-    return "a code fence does not close" if is_open else ""
+def line_error(line):
+    """Return what is wrong with one line outside the code blocks."""
+    for rule, why in REFUSED:
+        if rule.search(line):
+            return why
+    # A heading in a list is refused too, because it does not start the line.
+    if LOWER_HEADING.search(line) and not HEADING.fullmatch(line):
+        return 'is not a correct heading: no indent, and no "#" at the start or end of its text'
+    for rule, why in REFUSED_TEXT:
+        if rule.search(CODE_SPAN.sub("code", line)):
+            return why
+    return ""
 
 
 def entry_errors(name, text):
     """Return what is wrong with the text of one entry."""
     if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") and c != "\n" for c in text):
         return [f"{name}: a control character, for example a tab or a carriage return"]
-    first, *rest = text.split("\n")
+    first, _, rest = text.partition("\n")
     errors = []
-    if not TITLE.fullmatch(first):
-        errors.append(f'{name}: the first line is not a "### " heading with text')
-    elif not "".join(rest).strip():
+    if not first.startswith("### "):
+        errors.append(f'{name}: the first line is not a "### " heading')
+    elif not rest.strip():
         errors.append(f"{name}: no text below the heading")
-    for line in rest:
-        errors += [f'{name}: "{line}" {why}' for rule, why in REFUSED if rule.match(line)]
-    if error := fence_error(rest):
-        errors.append(f"{name}: {error}")
+    lines, is_open = prose(text)
+    errors += [f'{name}: "{line}" {why}' for line in lines if (why := line_error(line))]
+    if is_open:
+        errors.append(f"{name}: a code block does not close")
     return errors
 
 
@@ -144,10 +178,15 @@ def join(notes):
 def selftest():
     """Check the rules on small examples. Return the failures."""
     page = f"# Notes\n\n{SECTION}\n\n### Old\n\n- Old text.\n"
-    good = {
-        "b-two.md": b"### Two\n\n- Two, [link](https://example.com).\n\n#### Part\n\n\n",
-        "a-one.md": b"### One\n\n- ```sh\n  ls <dir>\n  ```\n\n```\nls\n```\n",
-    }
+    good_one = (
+        "### One\n\n- `ls <dir>`, `a[0]: b` and 1 < 2.\n\n"
+        "```sh\n# a comment\n## B\nls <dir>\n---\n  ```\n~~~\n```\n"
+    )
+    good_two = (
+        "### Two\n\n- Two, [link](https://example.com).\n\n#### Part\n\n"
+        "[a]: https://example.com\n"
+    )
+    good = {"b-two.md": good_two.encode() + b"\n\n", "a-one.md": good_one.encode()}
 
     def one(body, want):
         return {"a.md": b"### A\n\n" + body + b"\n"}, want
@@ -158,31 +197,44 @@ def selftest():
         "other suffix": ({"a.txt": b"### A\n\n- a\n"}, "lower-case"),
         "no heading": ({"a.md": b"- a\n"}, "first line"),
         "blank first line": ({"a.md": b"\n### A\n\n- a\n"}, "first line"),
-        "empty heading": ({"a.md": b"### ###\n\n- a\n"}, "first line"),
-        "closed heading": ({"a.md": b"### Old ###\n\n- a\n"}, "first line"),
         "no text": one(b"", "no text"),
         "section": one(b"## B", "new section"),
         "title": one(b"# B", "new section"),
         "empty section": one(b"##", "new section"),
         "indented section": one(b"   ## B", "new section"),
-        "section in a list": one(b"- 1. ## B", "new section"),
+        "section in a list": one(b"- * + 1. 2) ## B", "new section"),
         "section in a quote": one(b"> ## B", "new section"),
+        "empty heading": one(b"### ###", "not a correct heading"),
+        "heading that starts with #": one(b"### #B", "not a correct heading"),
+        "heading that ends with #": one(b"### Old ###", "not a correct heading"),
+        "indented heading": one(b"  ### Old", "not a correct heading"),
         "underline -": one(b"B\n---", "heading of the line above"),
         "underline =": one(b"B\n=", "heading of the line above"),
         "indented underline": one(b"- B\n  ---  ", "heading of the line above"),
-        "comment": one(b"text <!-- to do", "can start HTML"),
-        "tag": one(b"<details>", "can start HTML"),
-        "tag in a list": one(b"- <h2>B</h2>", "can start HTML"),
+        "underline in a quote": one(b"> B\n> ---", "heading of the line above"),
+        "comment": one(b"text <!-- to do", "has HTML"),
+        "tag": one(b"text <details>", "has HTML"),
+        "end tag": one(b"text </p>", "has HTML"),
+        "processing instruction": one(b"<?a", "has HTML"),
+        "tag between code": one(b"`a` <b> `c`", "has HTML"),
         "relative link": one(b"[a](../a.md)", "has a link"),
         "relative link definition": one(b"[a]: ../a.md", "has a link"),
-        "open fence": one(b"```sh\nls", "does not close"),
-        "open fence in a list": one(b"- ```sh\n  ls", "does not close"),
-        "fence in a fence": one(b"```\nls\n```sh\nls", "does not close"),
-        "long fence": one(b"````\nls\n````", "exactly three"),
-        "tilde fence": one(b"~~~\nls\n~~~", "exactly three"),
+        "open block": one(b"```sh\nls", "does not close"),
+        "block closed with an indent": one(b"```sh\nls\n    ```", "does not close"),
+        "block closed with a space": one(b"```sh\nls\n``` ", "does not close"),
+        "block with an indent": one(b"  ```sh", "start or end of a code block"),
+        "block in a list": one(b"- ```sh", "start or end of a code block"),
+        "long fence": one(b"````", "start or end of a code block"),
+        "inline fence": one(b"```ls```", "start or end of a code block"),
+        "tilde fence": one(b"~~~", "start or end of a code block"),
+        "double backtick": one(b"``a``", "double or an escaped"),
+        "escaped backtick": one(b"\\`a` <b>`", "double or an escaped"),
+        "open inline code": one(b"`a", "inline code"),
+        "open inline code after another": one(b"`a` `b", "inline code"),
         "carriage return": one(b"B\r---\r", "control character"),
         "tab": one(b"-\t## B", "control character"),
         "line separator": one("B\u2028".encode(), "control character"),
+        "paragraph separator": one("B\u2029".encode(), "control character"),
         "same as page": ({"a.md": b"### Old\n\n- a\n"}, "is in unreleased.md too"),
         "same as entry": ({"a.md": b"### A\n\n- a\n", "b.md": b"### A\n\n- b\n"}, "is in a.md too"),
         "not UTF-8": one(b"\xff", "not UTF-8"),
@@ -204,11 +256,7 @@ def selftest():
 
     if run({}) != (page, []):
         failures.append("no directory: the page changed")
-    joined = (
-        page
-        + "\n### One\n\n- ```sh\n  ls <dir>\n  ```\n\n```\nls\n```\n"
-        + "\n### Two\n\n- Two, [link](https://example.com).\n\n#### Part\n"
-    )
+    joined = f"{page}\n{good_one}\n{good_two}"
     if run(good) != (joined, []):
         failures.append("two entries: the joined page is not correct")
     for case, (files, want) in refused.items():
