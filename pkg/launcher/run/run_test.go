@@ -1072,6 +1072,35 @@ func TestASlowBeginStartsNoStepAfterTheLimit(t *testing.T) {
 	}
 }
 
+// TestSlowCredentialsStartNoStepAfterTheLimit makes the server slow to give the credentials
+// of a tool step. That call is the last one before the process starts.
+func TestSlowCredentialsStartNoStepAfterTheLimit(t *testing.T) {
+	t.Parallel()
+
+	mark := filepath.Join(t.TempDir(), "ran")
+
+	f := newFake(toolStep("touch " + mark))
+	f.assignment.TimeLimit = protocol.FromStd(time.Second)
+	f.credentials = func(string) *session.Response {
+		<-time.After(1100 * time.Millisecond)
+
+		return answer(200, &protocol.CredentialsResponse{
+			Token: stubBearer(), ExpiresAt: credentialExpiry(), Git: nil, Files: nil,
+		})
+	}
+
+	wantExit(t, config(t, f), launcher.ExitOK)
+
+	if f.finish == nil || f.finish.Message != "step tool: the phase did not end in its time limit of 1s" ||
+		f.ends["tool"].ExitCode != -1 {
+		t.Fatalf("finish = %+v, end = %+v, want the time limit of the phase", f.finish, f.ends["tool"])
+	}
+
+	if _, err := os.Stat(mark); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the command of the step ran: %v", err)
+	}
+}
+
 // TestAStepTimeoutBelowTheLimitStopsTheStep gives a step a shorter timeout than its phase.
 func TestAStepTimeoutBelowTheLimitStopsTheStep(t *testing.T) {
 	t.Parallel()

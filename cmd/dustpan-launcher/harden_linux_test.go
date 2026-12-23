@@ -80,8 +80,20 @@ func (s *sessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Session: "ses-1", ExpiresAt: time.Now().Add(time.Minute), Lease: protocol.FromStd(time.Minute),
 			AssignmentVersion: 1,
 			Assignment: protocol.Assignment{
-				Namespace: "acme", Unit: "", Tool: "", Job: "job-1", Phase: "plan", Sweep: "", ServerURL: "",
-				Source: nil, Steps: s.steps, TimeLimit: 0, Plan: nil, GitCredentials: "none", GitHelper: "", Profile: "",
+				Namespace:      "acme",
+				Unit:           "",
+				Tool:           "",
+				Job:            "job-1",
+				Phase:          "plan",
+				Sweep:          "",
+				ServerURL:      "",
+				Source:         nil,
+				Steps:          s.steps,
+				TimeLimit:      0,
+				Plan:           nil,
+				GitCredentials: "none",
+				GitHelper:      "",
+				Profile:        "",
 			},
 		})
 	case r.URL.Path == protocol.PathSessionRenew:

@@ -56,11 +56,11 @@ type IssueRequest struct {
 
 // Issue returns a new secret for a job token of the request. It refuses a
 // request with no steps, an expiry that is not after the time of the service
-// clock, or an expiry after the longest time that the steps can take, with ErrInvalid, and it writes nothing. It reads
-// the service clock
-// once: the creation time of the record and the At of the audit entry are
-// that time. A store error comes back wrapped, so the caller never gets a
-// secret for a failed issue.
+// clock, or an expiry after the longest time that the steps can take, with
+// ErrInvalid, and it writes nothing. It reads the service clock once: the
+// creation time of the record and the At of the audit entry are that time. A
+// store error comes back wrapped, so the caller never gets a secret for a
+// failed issue.
 func (s *Service) Issue(ctx context.Context, req *IssueRequest) (Secret, error) {
 	if req == nil {
 		return Secret{}, fmt.Errorf("%w: missing request", ErrInvalid)

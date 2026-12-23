@@ -143,9 +143,13 @@ func dispatchJob(t *testing.T, e *env, id job.ID, pool string, unit identity.Obj
 	return stored
 }
 
-// planTimeLimit is the time limit of the plan phase of each job of dispatchJob and of
-// each job of the session tests.
-const planTimeLimit = 10 * time.Minute
+// The time limits of the phases of each job of dispatchJob and of each job of the session
+// tests. The limit of the apply is below the sum of the step timeouts of the session tests,
+// so it changes the deadline of the claim.
+const (
+	planTimeLimit  = 10 * time.Minute
+	applyTimeLimit = 2 * time.Minute
+)
 
 // testProfileID is the profile that gives the time limit.
 const testProfileID = "prf-default"
@@ -164,9 +168,11 @@ func (testRevisions) Usable(_ context.Context, ns namespace.Name, profileID stri
 	}
 }
 
-// planExecution returns evidence with planTimeLimit, as a profile gives it.
+// planExecution returns evidence with both time limits, as a profile gives it.
 func planExecution() (job.Execution, error) {
-	e, err := job.NewExecution(job.DefaultOrigin(), map[job.PhaseKind]time.Duration{job.PhasePlan: planTimeLimit},
+	e, err := job.NewExecution(job.DefaultOrigin(), map[job.PhaseKind]time.Duration{
+		job.PhasePlan: planTimeLimit, job.PhaseApply: applyTimeLimit,
+	},
 		job.ProfileOrigin(testProfileID, 1, "sha256:"+strings.Repeat("0a", 32)))
 	if err != nil {
 		return e, fmt.Errorf("evidence of the test: %w", err)

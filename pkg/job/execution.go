@@ -151,8 +151,10 @@ func (s *Spec) WithExecution(e Execution) Spec {
 
 // Execution returns the evidence of the execution settings of the job.
 func (s *Spec) Execution() Execution {
+	var none Execution
+
 	if s.execution == nil {
-		return Execution{steps: DefaultOrigin(), timeouts: nil, timeoutsOrigin: DefaultOrigin()}
+		return none
 	}
 
 	return *s.execution
