@@ -27,8 +27,9 @@ const (
 type limitWorld struct {
 	*fetchWorld
 
-	// fire is the path that fires the trigger.
-	fire string
+	// fire is the path that fires the trigger, and drift the one that starts a drift
+	// check of the unit.
+	fire, drift string
 }
 
 func newLimitWorld(t *testing.T) *limitWorld {
@@ -44,8 +45,9 @@ func newLimitWorld(t *testing.T) *limitWorld {
 
 	tokens[runnerAdminToken] = tokens["operator"+limitTokenEnd]
 
-	w := &limitWorld{fire: "", fetchWorld: newFetchWorld(t,
+	w := &limitWorld{fire: "", drift: "", fetchWorld: newFetchWorld(t,
 		func(s *sqlite.Store) dustpan.Option { return dustpan.WithTriggerStore(s.Triggers(), s.TriggerLimits()) },
+		func(s *sqlite.Store) dustpan.Option { return dustpan.WithDriftStore(s.DriftResults()) },
 		func(*sqlite.Store) dustpan.Option {
 			return dustpan.WithAuthenticator(tokenMapAuthenticator{tokens: tokens})
 		},
@@ -69,7 +71,8 @@ func newLimitWorld(t *testing.T) *limitWorld {
 		t.Fatal(err)
 	}
 
-	w.fire = "/api/dustpan/v1/namespaces/acme/units/" + id + "/triggers/trg-limit/fire"
+	unit := "/api/dustpan/v1/namespaces/acme/units/" + id
+	w.fire, w.drift = unit+"/triggers/trg-limit/fire", unit+"/drift-checks"
 
 	return w
 }
@@ -111,23 +114,25 @@ func (w *limitWorld) want(t *testing.T, who, path string, status int, code strin
 	}
 }
 
-// TestJobStartLimitOfTheServer proves that the jobs API and the fire of a trigger
-// share the counts of a caller and of a namespace, in each order.
+// TestJobStartLimitOfTheServer proves that the jobs API, the drift checks and the fire
+// of a trigger share the counts of a caller and of a namespace. The refusals before
+// the limit prove that each route asks the Git host.
 func TestJobStartLimitOfTheServer(t *testing.T) {
 	t.Parallel()
 
 	const each = job.MaxFailedSourceStartsPerPrincipal
 
-	for _, name := range []string{"jobs first", "fire first"} {
+	for name, routes := range map[string]func(w *limitWorld) (first, second string){
+		"jobs then fire":  func(w *limitWorld) (string, string) { return jobsPath, w.fire },
+		"fire then jobs":  func(w *limitWorld) (string, string) { return w.fire, jobsPath },
+		"jobs then drift": func(w *limitWorld) (string, string) { return jobsPath, w.drift },
+		"drift then fire": func(w *limitWorld) (string, string) { return w.drift, w.fire },
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			w := newLimitWorld(t)
-
-			first, second := jobsPath, w.fire
-			if name == "fire first" {
-				first, second = second, first
-			}
+			first, second := routes(w)
 
 			w.refused(t, each, "ada", first)
 			w.limited(t, "ada", second)

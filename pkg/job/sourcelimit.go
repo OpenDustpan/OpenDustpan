@@ -48,7 +48,7 @@ func (*SourceLimitError) Error() string {
 // Unwrap returns ErrSourceLimit.
 func (*SourceLimitError) Unwrap() error { return ErrSourceLimit }
 
-// SourceLimit counts the starts that asked the Git host and made no job. A start
+// sourceLimit counts the starts that asked the Git host and made no job. A start
 // counts before the call, and gives its count back when it stores a new job. The
 // counts live in memory: a restart or another instance starts with none, which is
 // a bound on a burst and not a quota.
