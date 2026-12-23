@@ -2121,7 +2121,7 @@ func restoreModel() costModel {
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
-			endedSessionsTrips,
+			endedSessionsTrips + keptRunnerTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2135,6 +2135,14 @@ func restoreModel() costModel {
 // test holds no session, so the swap writes no audit entry. The count does not
 // grow with the sessions or the units.
 const endedSessionsTrips = 3
+
+// keptRunnerTrips is the change in the fixed part for the comparison of the
+// runners and the join tokens with the data before the swap: it locks the two
+// tables, reads the clock of the database, reads the runners, reads the join
+// tokens, and reads whether the installation was empty. The backup of this test
+// holds no runner, so the swap writes nothing. The three reads do not grow with
+// the runners.
+const keptRunnerTrips = 5
 
 // endedBackupMinimumTrips is the change in the fixed part for the write that
 // marks ended backups failed. It was one statement, and is now a transaction
