@@ -136,8 +136,9 @@ func Create(ctx context.Context, tx Tx, o changeorder.Order, w changeorder.Fence
 		return fmt.Errorf("%w: the fence is not the fence of the namespace", changeorder.ErrInvalid)
 	}
 
-	// Restore accepts later states, revisions and versions. An ordinary
-	// create must start with the values that NewOrder sets.
+	// Defense in depth: the service makes each order with NewOrder, which sets
+	// these values. This check does not rely on that, because Restore accepts
+	// later states, revisions and versions.
 	current := o.Current()
 	if o.State() != changeorder.StatePlanning || current.Number() != 1 || o.Version() != 1 {
 		return fmt.Errorf("%w: create requires planning, revision 1 and version 1", changeorder.ErrInvalid)
