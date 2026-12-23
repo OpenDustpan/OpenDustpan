@@ -106,7 +106,7 @@ func (q *Queries) ActivateTOTPFactor(ctx context.Context, arg ActivateTOTPFactor
 const activeUpdate = `-- name: ActiveUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -139,6 +139,9 @@ type ActiveUpdateRow struct {
 	JournalVersion   int64
 	TokenID          string
 	JobID            string
+	JobOperation     string
+	JobClaim         int64
+	JobFence         int64
 	GitHead          string
 	CliVersion       string
 	CheckpointBytes  int64
@@ -167,6 +170,9 @@ func (q *Queries) ActiveUpdate(ctx context.Context, arg ActiveUpdateParams) (Act
 		&i.JournalVersion,
 		&i.TokenID,
 		&i.JobID,
+		&i.JobOperation,
+		&i.JobClaim,
+		&i.JobFence,
 		&i.GitHead,
 		&i.CliVersion,
 		&i.CheckpointBytes,
@@ -178,7 +184,7 @@ const activeUpdatesInNamespace = `-- name: ActiveUpdatesInNamespace :many
 SELECT st.project, st.name AS stack_name,
        u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -208,6 +214,9 @@ type ActiveUpdatesInNamespaceRow struct {
 	JournalVersion   int64
 	TokenID          string
 	JobID            string
+	JobOperation     string
+	JobClaim         int64
+	JobFence         int64
 	GitHead          string
 	CliVersion       string
 	CheckpointBytes  int64
@@ -244,6 +253,9 @@ func (q *Queries) ActiveUpdatesInNamespace(ctx context.Context, namespace string
 			&i.JournalVersion,
 			&i.TokenID,
 			&i.JobID,
+			&i.JobOperation,
+			&i.JobClaim,
+			&i.JobFence,
 			&i.GitHead,
 			&i.CliVersion,
 			&i.CheckpointBytes,
@@ -4241,8 +4253,8 @@ const createUpdate = `-- name: CreateUpdate :exec
 INSERT INTO updates (
     stack_id, id, kind, dry_run, status, version, revision,
     lease_digest, lease_expires_at_ms, created_at_ms, started_at_ms, ended_at_ms,
-    created_by, restored_from, token_id, job_id, git_head, cli_version
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+    created_by, restored_from, token_id, job_id, job_operation, job_claim, job_fence, git_head, cli_version
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
 `
 
 type CreateUpdateParams struct {
@@ -4262,6 +4274,9 @@ type CreateUpdateParams struct {
 	RestoredFrom     int64
 	TokenID          string
 	JobID            string
+	JobOperation     string
+	JobClaim         int64
+	JobFence         int64
 	GitHead          string
 	CliVersion       string
 }
@@ -4284,6 +4299,9 @@ func (q *Queries) CreateUpdate(ctx context.Context, arg CreateUpdateParams) erro
 		arg.RestoredFrom,
 		arg.TokenID,
 		arg.JobID,
+		arg.JobOperation,
+		arg.JobClaim,
+		arg.JobFence,
 		arg.GitHead,
 		arg.CliVersion,
 	)
@@ -4617,6 +4635,16 @@ type DeleteDriftResultParams struct {
 
 func (q *Queries) DeleteDriftResult(ctx context.Context, arg DeleteDriftResultParams) error {
 	_, err := q.db.Exec(ctx, deleteDriftResult, arg.UnitID, arg.Namespace)
+	return err
+}
+
+const deleteDurableSteps = `-- name: DeleteDurableSteps :exec
+DELETE FROM durable_steps WHERE operation_id = $1
+`
+
+// Removes the steps of an operation that runs again.
+func (q *Queries) DeleteDurableSteps(ctx context.Context, operationID string) error {
+	_, err := q.db.Exec(ctx, deleteDurableSteps, operationID)
 	return err
 }
 
@@ -5444,6 +5472,22 @@ func (q *Queries) DeleteOutputSharingRule(ctx context.Context, arg DeleteOutputS
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteOutputSharingRuleOutputs = `-- name: DeleteOutputSharingRuleOutputs :exec
+DELETE FROM output_sharing_rule_outputs
+WHERE namespace = $1 AND rule_id = $2
+`
+
+type DeleteOutputSharingRuleOutputsParams struct {
+	Namespace string
+	RuleID    string
+}
+
+// Removes each output that the rule names, before a new selection.
+func (q *Queries) DeleteOutputSharingRuleOutputs(ctx context.Context, arg DeleteOutputSharingRuleOutputsParams) error {
+	_, err := q.db.Exec(ctx, deleteOutputSharingRuleOutputs, arg.Namespace, arg.RuleID)
+	return err
 }
 
 const deleteOutputSharingRulesOfCollection = `-- name: DeleteOutputSharingRulesOfCollection :many
@@ -9987,6 +10031,89 @@ func (q *Queries) GetJobByKey(ctx context.Context, arg GetJobByKeyParams) (GetJo
 	return i, err
 }
 
+const getJobClaim = `-- name: GetJobClaim :one
+SELECT j.state AS job_state, o.id AS operation_id, o.state AS operation_state,
+       o.claim_owner, o.claim_token, o.claim_expires_at_ms, n.failover_version
+FROM jobs AS j JOIN durable_operations AS o ON o.id = j.current_operation
+JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id = $1 AND j.unit_id = $2
+`
+
+type GetJobClaimParams struct {
+	ID     string
+	UnitID string
+}
+
+type GetJobClaimRow struct {
+	JobState         string
+	OperationID      string
+	OperationState   string
+	ClaimOwner       pgtype.Text
+	ClaimToken       int64
+	ClaimExpiresAtMs pgtype.Int8
+	FailoverVersion  int64
+}
+
+// The claim that one job has now on the operation of its current phase, for
+// the check of an update that a job started, with the failover version of the
+// namespace. A job of another unit and a job with no operation give no row.
+func (q *Queries) GetJobClaim(ctx context.Context, arg GetJobClaimParams) (GetJobClaimRow, error) {
+	row := q.db.QueryRow(ctx, getJobClaim, arg.ID, arg.UnitID)
+	var i GetJobClaimRow
+	err := row.Scan(
+		&i.JobState,
+		&i.OperationID,
+		&i.OperationState,
+		&i.ClaimOwner,
+		&i.ClaimToken,
+		&i.ClaimExpiresAtMs,
+		&i.FailoverVersion,
+	)
+	return i, err
+}
+
+const getJobClaimForShare = `-- name: GetJobClaimForShare :one
+SELECT j.state AS job_state, o.id AS operation_id, o.state AS operation_state,
+       o.claim_owner, o.claim_token, o.claim_expires_at_ms, n.failover_version
+FROM jobs AS j JOIN durable_operations AS o ON o.id = j.current_operation
+JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id = $1 AND j.unit_id = $2
+FOR SHARE OF j, o
+`
+
+type GetJobClaimForShareParams struct {
+	ID     string
+	UnitID string
+}
+
+type GetJobClaimForShareRow struct {
+	JobState         string
+	OperationID      string
+	OperationState   string
+	ClaimOwner       pgtype.Text
+	ClaimToken       int64
+	ClaimExpiresAtMs pgtype.Int8
+	FailoverVersion  int64
+}
+
+// GetJobClaim with the row of the job and then the row of the operation held
+// until the transaction ends, so that a cancel, a takeover or a move to
+// another phase cannot commit between the check and the write.
+func (q *Queries) GetJobClaimForShare(ctx context.Context, arg GetJobClaimForShareParams) (GetJobClaimForShareRow, error) {
+	row := q.db.QueryRow(ctx, getJobClaimForShare, arg.ID, arg.UnitID)
+	var i GetJobClaimForShareRow
+	err := row.Scan(
+		&i.JobState,
+		&i.OperationID,
+		&i.OperationState,
+		&i.ClaimOwner,
+		&i.ClaimToken,
+		&i.ClaimExpiresAtMs,
+		&i.FailoverVersion,
+	)
+	return i, err
+}
+
 const getJobFreeze = `-- name: GetJobFreeze :one
 SELECT f.id, n.name AS namespace, f.reason, f.starts_at_ms, f.ends_at_ms, f.created_by, f.ended_by
 FROM job_freezes AS f
@@ -11267,7 +11394,12 @@ func (q *Queries) GetOIDCProviderIssuer(ctx context.Context, providerID string) 
 
 const getOutputSharingRule = `-- name: GetOutputSharingRule :one
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
-    r.created_by, r.created_at_ms,
+    r.created_by, r.created_at_ms, CAST(CAST(r.shares_each_plain AS INTEGER) AS BIGINT) AS shares_each_plain, r.version,
+    CAST(COALESCE((
+        SELECT string_agg(CASE WHEN o.secret THEN 's' ELSE 'p' END || encode(convert_to(o.name, 'UTF8'), 'hex'), ',')
+        FROM output_sharing_rule_outputs AS o
+        WHERE o.namespace = r.namespace AND o.rule_id = r.id
+    ), '') AS TEXT) AS outputs,
     COALESCE(pu.tool, ''::text)::text AS producer_unit_tool,
     COALESCE(pu.name, ''::text)::text AS producer_unit_name,
     COALESCE(pc.name, ''::text)::text AS producer_collection_name
@@ -11296,6 +11428,9 @@ type GetOutputSharingRuleRow struct {
 	ConsumerID             string
 	CreatedBy              string
 	CreatedAtMs            int64
+	SharesEachPlain        int64
+	Version                int64
+	Outputs                string
 	ProducerUnitTool       string
 	ProducerUnitName       string
 	ProducerCollectionName string
@@ -11303,6 +11438,8 @@ type GetOutputSharingRuleRow struct {
 
 // One rule by ID, when its producer is the producer of the call. The producer
 // names are the names that its stable ID has now.
+// Each output of the rule is p (plain) or s (secret) and the bytes of its name
+// in hexadecimal, with a comma between two outputs.
 func (q *Queries) GetOutputSharingRule(ctx context.Context, arg GetOutputSharingRuleParams) (GetOutputSharingRuleRow, error) {
 	row := q.db.QueryRow(ctx, getOutputSharingRule,
 		arg.Namespace,
@@ -11320,6 +11457,9 @@ func (q *Queries) GetOutputSharingRule(ctx context.Context, arg GetOutputSharing
 		&i.ConsumerID,
 		&i.CreatedBy,
 		&i.CreatedAtMs,
+		&i.SharesEachPlain,
+		&i.Version,
+		&i.Outputs,
 		&i.ProducerUnitTool,
 		&i.ProducerUnitName,
 		&i.ProducerCollectionName,
@@ -14162,7 +14302,7 @@ func (q *Queries) GetUnmanagedTarget(ctx context.Context, arg GetUnmanagedTarget
 const getUpdate = `-- name: GetUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -14195,6 +14335,9 @@ type GetUpdateRow struct {
 	JournalVersion   int64
 	TokenID          string
 	JobID            string
+	JobOperation     string
+	JobClaim         int64
+	JobFence         int64
 	GitHead          string
 	CliVersion       string
 	CheckpointBytes  int64
@@ -14228,9 +14371,45 @@ func (q *Queries) GetUpdate(ctx context.Context, arg GetUpdateParams) (GetUpdate
 		&i.JournalVersion,
 		&i.TokenID,
 		&i.JobID,
+		&i.JobOperation,
+		&i.JobClaim,
+		&i.JobFence,
 		&i.GitHead,
 		&i.CliVersion,
 		&i.CheckpointBytes,
+	)
+	return i, err
+}
+
+const getUpdateJob = `-- name: GetUpdateJob :one
+SELECT job_id, job_operation, job_claim, job_fence
+FROM updates
+WHERE stack_id = $1 AND id = $2
+`
+
+type GetUpdateJobParams struct {
+	StackID string
+	ID      string
+}
+
+type GetUpdateJobRow struct {
+	JobID        string
+	JobOperation string
+	JobClaim     int64
+	JobFence     int64
+}
+
+// The job of an update and the claim that it had at the start. Only the start
+// of the update writes these columns, and the caller holds the row of the
+// stack that each start locks, so the read takes no lock on the update.
+func (q *Queries) GetUpdateJob(ctx context.Context, arg GetUpdateJobParams) (GetUpdateJobRow, error) {
+	row := q.db.QueryRow(ctx, getUpdateJob, arg.StackID, arg.ID)
+	var i GetUpdateJobRow
+	err := row.Scan(
+		&i.JobID,
+		&i.JobOperation,
+		&i.JobClaim,
+		&i.JobFence,
 	)
 	return i, err
 }
@@ -14261,7 +14440,7 @@ func (q *Queries) GetUpdateKindForShare(ctx context.Context, arg GetUpdateKindFo
 }
 
 const getUpdateLeaseForShare = `-- name: GetUpdateLeaseForShare :one
-SELECT status, lease_digest
+SELECT status, lease_digest, job_id, job_operation, job_claim, job_fence
 FROM updates
 WHERE stack_id = $1 AND id = $2
 FOR SHARE
@@ -14273,15 +14452,26 @@ type GetUpdateLeaseForShareParams struct {
 }
 
 type GetUpdateLeaseForShareRow struct {
-	Status      string
-	LeaseDigest []byte
+	Status       string
+	LeaseDigest  []byte
+	JobID        string
+	JobOperation string
+	JobClaim     int64
+	JobFence     int64
 }
 
 // Locks the update so a concurrent cancel waits until this write commits.
 func (q *Queries) GetUpdateLeaseForShare(ctx context.Context, arg GetUpdateLeaseForShareParams) (GetUpdateLeaseForShareRow, error) {
 	row := q.db.QueryRow(ctx, getUpdateLeaseForShare, arg.StackID, arg.ID)
 	var i GetUpdateLeaseForShareRow
-	err := row.Scan(&i.Status, &i.LeaseDigest)
+	err := row.Scan(
+		&i.Status,
+		&i.LeaseDigest,
+		&i.JobID,
+		&i.JobOperation,
+		&i.JobClaim,
+		&i.JobFence,
+	)
 	return i, err
 }
 
@@ -16717,10 +16907,11 @@ func (q *Queries) InsertObjectOwner(ctx context.Context, arg InsertObjectOwnerPa
 const insertOutputSharingRule = `-- name: InsertOutputSharingRule :execrows
 INSERT INTO output_sharing_rules (
     namespace, id, producer_kind, producer_id, consumer_kind, consumer_namespace, consumer_id,
-    created_by, created_at_ms
+    created_by, created_at_ms, shares_each_plain, version
 ) VALUES (
     $1, $2, $3, $4, $5,
-    $6, $7, $8, $9
+    $6, $7, $8, $9,
+    CAST($10 AS BIGINT) = 1, 1
 )
 ON CONFLICT DO NOTHING
 `
@@ -16735,6 +16926,7 @@ type InsertOutputSharingRuleParams struct {
 	ConsumerID        string
 	CreatedBy         string
 	CreatedAtMs       int64
+	SharesEachPlain   int64
 }
 
 // The caller checks the fence, the limit and the objects in the same
@@ -16750,11 +16942,34 @@ func (q *Queries) InsertOutputSharingRule(ctx context.Context, arg InsertOutputS
 		arg.ConsumerID,
 		arg.CreatedBy,
 		arg.CreatedAtMs,
+		arg.SharesEachPlain,
 	)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const insertOutputSharingRuleOutput = `-- name: InsertOutputSharingRuleOutput :exec
+INSERT INTO output_sharing_rule_outputs (namespace, rule_id, name, secret)
+VALUES ($1, $2, $3, $4)
+`
+
+type InsertOutputSharingRuleOutputParams struct {
+	Namespace string
+	RuleID    string
+	Name      string
+	Secret    bool
+}
+
+func (q *Queries) InsertOutputSharingRuleOutput(ctx context.Context, arg InsertOutputSharingRuleOutputParams) error {
+	_, err := q.db.Exec(ctx, insertOutputSharingRuleOutput,
+		arg.Namespace,
+		arg.RuleID,
+		arg.Name,
+		arg.Secret,
+	)
+	return err
 }
 
 const insertProfile = `-- name: InsertProfile :exec
@@ -23416,7 +23631,12 @@ func (q *Queries) ListOrphanJobs(ctx context.Context, maxRows int32) ([]ListOrph
 
 const listOutputSharingRulesOfProducer = `-- name: ListOutputSharingRulesOfProducer :many
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
-    r.created_by, r.created_at_ms,
+    r.created_by, r.created_at_ms, CAST(CAST(r.shares_each_plain AS INTEGER) AS BIGINT) AS shares_each_plain, r.version,
+    CAST(COALESCE((
+        SELECT string_agg(CASE WHEN o.secret THEN 's' ELSE 'p' END || encode(convert_to(o.name, 'UTF8'), 'hex'), ',')
+        FROM output_sharing_rule_outputs AS o
+        WHERE o.namespace = r.namespace AND o.rule_id = r.id
+    ), '') AS TEXT) AS outputs,
     COALESCE(pu.tool, ''::text)::text AS producer_unit_tool,
     COALESCE(pu.name, ''::text)::text AS producer_unit_name,
     COALESCE(pc.name, ''::text)::text AS producer_collection_name
@@ -23445,6 +23665,9 @@ type ListOutputSharingRulesOfProducerRow struct {
 	ConsumerID             string
 	CreatedBy              string
 	CreatedAtMs            int64
+	SharesEachPlain        int64
+	Version                int64
+	Outputs                string
 	ProducerUnitTool       string
 	ProducerUnitName       string
 	ProducerCollectionName string
@@ -23469,6 +23692,9 @@ func (q *Queries) ListOutputSharingRulesOfProducer(ctx context.Context, arg List
 			&i.ConsumerID,
 			&i.CreatedBy,
 			&i.CreatedAtMs,
+			&i.SharesEachPlain,
+			&i.Version,
+			&i.Outputs,
 			&i.ProducerUnitTool,
 			&i.ProducerUnitName,
 			&i.ProducerCollectionName,
@@ -23485,7 +23711,12 @@ func (q *Queries) ListOutputSharingRulesOfProducer(ctx context.Context, arg List
 
 const listOutputSharingRulesThatCover = `-- name: ListOutputSharingRulesThatCover :many
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
-    r.created_by, r.created_at_ms,
+    r.created_by, r.created_at_ms, CAST(CAST(r.shares_each_plain AS INTEGER) AS BIGINT) AS shares_each_plain, r.version,
+    CAST(COALESCE((
+        SELECT string_agg(CASE WHEN o.secret THEN 's' ELSE 'p' END || encode(convert_to(o.name, 'UTF8'), 'hex'), ',')
+        FROM output_sharing_rule_outputs AS o
+        WHERE o.namespace = r.namespace AND o.rule_id = r.id
+    ), '') AS TEXT) AS outputs,
     COALESCE(pu.tool, ''::text)::text AS producer_unit_tool,
     COALESCE(pu.name, ''::text)::text AS producer_unit_name,
     COALESCE(pc.name, ''::text)::text AS producer_collection_name
@@ -23526,6 +23757,9 @@ type ListOutputSharingRulesThatCoverRow struct {
 	ConsumerID             string
 	CreatedBy              string
 	CreatedAtMs            int64
+	SharesEachPlain        int64
+	Version                int64
+	Outputs                string
 	ProducerUnitTool       string
 	ProducerUnitName       string
 	ProducerCollectionName string
@@ -23559,6 +23793,9 @@ func (q *Queries) ListOutputSharingRulesThatCover(ctx context.Context, arg ListO
 			&i.ConsumerID,
 			&i.CreatedBy,
 			&i.CreatedAtMs,
+			&i.SharesEachPlain,
+			&i.Version,
+			&i.Outputs,
 			&i.ProducerUnitTool,
 			&i.ProducerUnitName,
 			&i.ProducerCollectionName,
@@ -26665,7 +26902,7 @@ func (q *Queries) ListUnmanagedTargets(ctx context.Context, namespace string) ([
 const listUpdates = `-- name: ListUpdates :many
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -26699,6 +26936,9 @@ type ListUpdatesRow struct {
 	JournalVersion   int64
 	TokenID          string
 	JobID            string
+	JobOperation     string
+	JobClaim         int64
+	JobFence         int64
 	GitHead          string
 	CliVersion       string
 	CheckpointBytes  int64
@@ -26731,6 +26971,9 @@ func (q *Queries) ListUpdates(ctx context.Context, arg ListUpdatesParams) ([]Lis
 			&i.JournalVersion,
 			&i.TokenID,
 			&i.JobID,
+			&i.JobOperation,
+			&i.JobClaim,
+			&i.JobFence,
 			&i.GitHead,
 			&i.CliVersion,
 			&i.CheckpointBytes,
@@ -30097,6 +30340,26 @@ func (q *Queries) ReserveTOTPAttempt(ctx context.Context, arg ReserveTOTPAttempt
 	return i, err
 }
 
+const restartDurableOperation = `-- name: RestartDurableOperation :exec
+UPDATE durable_operations
+SET state = 'pending', expiries = 0, deadline_releases = 0, failures = 0, last_error = '',
+  claim_owner = NULL, claim_expires_at_ms = NULL, cancel_requested = FALSE, cancel_requested_at_ms = 0,
+  not_before_ms = $1::bigint, updated_at_ms = $1::bigint
+WHERE id = $2::text AND state = 'succeeded'
+`
+
+type RestartDurableOperationParams struct {
+	NowMs int64
+	ID    string
+}
+
+// Makes a succeeded operation pending again. The attempt and the claim token
+// stay, so the next claim gets a larger token.
+func (q *Queries) RestartDurableOperation(ctx context.Context, arg RestartDurableOperationParams) error {
+	_, err := q.db.Exec(ctx, restartDurableOperation, arg.NowMs, arg.ID)
+	return err
+}
+
 const restoreGroupMember = `-- name: RestoreGroupMember :execrows
 UPDATE group_members SET removed_at_ms = NULL
 WHERE group_id = $1 AND principal_id = $2 AND removed_at_ms = $3
@@ -30872,9 +31135,10 @@ SET status = $1, version = $2, revision = $3,
     lease_digest = $4, lease_expires_at_ms = $5,
     started_at_ms = $6, ended_at_ms = $7,
     journal_version = $8, token_id = $9, job_id = $10,
-    cli_version = $11
-WHERE stack_id = $12 AND id = $13
-  AND revision = $14
+    job_operation = $11, job_claim = $12, job_fence = $13,
+    cli_version = $14
+WHERE stack_id = $15 AND id = $16
+  AND revision = $17
 `
 
 type SaveUpdateParams struct {
@@ -30888,6 +31152,9 @@ type SaveUpdateParams struct {
 	JournalVersion   int64
 	TokenID          string
 	JobID            string
+	JobOperation     string
+	JobClaim         int64
+	JobFence         int64
 	CliVersion       string
 	StackID          string
 	ID               string
@@ -30908,6 +31175,9 @@ func (q *Queries) SaveUpdate(ctx context.Context, arg SaveUpdateParams) (int64, 
 		arg.JournalVersion,
 		arg.TokenID,
 		arg.JobID,
+		arg.JobOperation,
+		arg.JobClaim,
+		arg.JobFence,
 		arg.CliVersion,
 		arg.StackID,
 		arg.ID,
@@ -33273,6 +33543,43 @@ func (q *Queries) UpdateNotificationSubscription(ctx context.Context, arg Update
 		arg.CreatedBy,
 		arg.ID,
 		arg.Scope,
+		arg.Version,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateOutputSharingRuleSelection = `-- name: UpdateOutputSharingRuleSelection :execrows
+UPDATE output_sharing_rules
+SET shares_each_plain = CAST($1 AS BIGINT) = 1, version = version + 1
+WHERE namespace = $2 AND id = $3
+    AND producer_kind = $4 AND producer_id = $5
+    AND version = $6
+`
+
+type UpdateOutputSharingRuleSelectionParams struct {
+	SharesEachPlain int64
+	Namespace       string
+	ID              string
+	ProducerKind    string
+	ProducerID      string
+	Version         int64
+}
+
+// Changes the rule only at the version that the caller read, and only when its
+// producer is the producer of the call.
+// Defense in depth: the store reads the rule of this producer first. The producer
+// stays in the condition so that a new caller cannot change a rule of another
+// producer.
+func (q *Queries) UpdateOutputSharingRuleSelection(ctx context.Context, arg UpdateOutputSharingRuleSelectionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateOutputSharingRuleSelection,
+		arg.SharesEachPlain,
+		arg.Namespace,
+		arg.ID,
+		arg.ProducerKind,
+		arg.ProducerID,
 		arg.Version,
 	)
 	if err != nil {

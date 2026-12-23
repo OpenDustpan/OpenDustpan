@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -435,6 +436,10 @@ func (s *Store) finishSwap(
 		return err
 	}
 
+	if err := endRestoredSessions(ctx, srv, tx, live, names.restore); err != nil {
+		return err
+	}
+
 	// The drop stays in the swap transaction. It waits for each statement in
 	// flight that still reads an old table, so no statement reads the old
 	// tables after the swap commits. A restore that runs as a durable
@@ -847,6 +852,51 @@ func runnerIDsOf(ctx context.Context, tx pgx.Tx, query string) ([]string, error)
 	}
 
 	return out, nil
+}
+
+// endRestoredSessions ends every console session of the restored schema live,
+// in tx, and deletes every sign-in request, also the request of a signed-in
+// person that proves the sign-in again. It appends one audit entry in srv, the
+// locked server audit transaction of tx, when it changed a row. The rows of a
+// backup can hold a session that ended later, or a request that was used
+// later, so none from before the restore stays. It runs after the replay of
+// the revocations, which keeps the time and the reason of an earlier end.
+//
+// Defense in depth: the replay ends the sessions that were revoked in this
+// stay in maintenance mode, and the empty session key ring ends the access
+// cookies. This end stays and does not rely on them.
+func endRestoredSessions(
+	ctx context.Context, srv serverAuditTx, tx pgx.Tx, live string, restore backup.RestoreID,
+) error {
+	nowMs, err := storeNow(ctx, srv.q)
+	if err != nil {
+		return err
+	}
+
+	end := "UPDATE " + pgIdent(live) + ".sessions SET ended_at_ms = $1, end_reason = $2 WHERE ended_at_ms IS NULL"
+
+	sessions, err := statementOf(end).exec(ctx, tx, nowMs, string(session.ReasonRestore))
+	if err != nil {
+		return fmt.Errorf("end restored sessions: %w", err)
+	}
+
+	pending, err := statementOf("DELETE FROM "+pgIdent(live)+".sign_in_requests").exec(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("delete restored sign-in requests: %w", err)
+	}
+
+	if sessions.RowsAffected() == 0 && pending.RowsAffected() == 0 {
+		return nil
+	}
+
+	entry := backup.EndedSessionsEntry(
+		restore, sessions.RowsAffected(), pending.RowsAffected(), codec.FromMillis(nowMs),
+	)
+	if _, err := appendServerEntry(ctx, srv, entry); err != nil {
+		return fmt.Errorf("append ended sessions entry: %w", err)
+	}
+
+	return nil
 }
 
 // appendDroppedRunnerCredentials appends the audit entry of the dropped

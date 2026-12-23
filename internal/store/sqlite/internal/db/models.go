@@ -1086,6 +1086,15 @@ type OutputSharingRule struct {
 	ConsumerID        string
 	CreatedBy         string
 	CreatedAtMs       int64
+	SharesEachPlain   int64
+	Version           int64
+}
+
+type OutputSharingRuleOutput struct {
+	Namespace string
+	RuleID    string
+	Name      string
+	Secret    int64
 }
 
 type Passkey struct {
@@ -1831,6 +1840,9 @@ type Update struct {
 	TokenID               string
 	JournalRecordsChanged int64
 	JobID                 string
+	JobOperation          string
+	JobClaim              int64
+	JobFence              int64
 	GitHead               string
 	CliVersion            string
 }
