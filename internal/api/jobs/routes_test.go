@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/apidesc/apidesctest"
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -322,7 +323,14 @@ func newStartHandler(
 		t,
 		authz,
 		handlerDeps{
-			jobs: jobs, units: nil, starter: starter, entries: entries, artifacts: nil, logs: nil, cursors: nil,
+			jobs:        jobs,
+			units:       nil,
+			starter:     starter,
+			entries:     entries,
+			artifacts:   nil,
+			planReaders: nil,
+			logs:        nil,
+			cursors:     nil,
 		},
 		nil,
 	)
@@ -330,13 +338,14 @@ func newStartHandler(
 
 // handlerDeps are the stores and services behind a test handler.
 type handlerDeps struct {
-	jobs      job.Store
-	units     coreinventory.Reader
-	starter   job.Starter
-	entries   audit.Store
-	artifacts job.ArtifactReader
-	logs      *jobsapi.LogOptions
-	cursors   secret.Wrapper
+	jobs        job.Store
+	units       coreinventory.Reader
+	starter     job.Starter
+	entries     audit.Store
+	artifacts   job.ArtifactReader
+	planReaders []plansummary.PlanReader
+	logs        *jobsapi.LogOptions
+	cursors     secret.Wrapper
 }
 
 // newWorkerHandler is newStartHandler with the worker check of the start.
@@ -373,6 +382,7 @@ func newLoggedWorkerHandler(
 		Jobs:           deps.jobs,
 		Units:          deps.units,
 		Artifacts:      deps.artifacts,
+		PlanReaders:    deps.planReaders,
 		Logs:           deps.logs,
 		Cursors:        deps.cursors,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
@@ -526,7 +536,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					},
 				},
 				Approvals: nil, StartedAt: at, FinishedAt: at.Add(time.Second),
-				Refusals: 0,
+				Refusals:  0,
+				HeldToken: 0,
 			},
 			{
 				Kind: job.PhaseApply, Operation: "dop-internal-operation-2", Claims: 0, Executor: "", Steps: nil,
@@ -546,7 +557,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					},
 				},
 				StartedAt: time.Time{}, FinishedAt: time.Time{},
-				Refusals: 0,
+				Refusals:  0,
+				HeldToken: 0,
 			},
 		},
 		StateChangedAt: time.Time{},
@@ -927,12 +939,12 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	t.Parallel()
 
 	_, err := jobsapi.NewHandler(jobsapi.Config{
-		AddressGate:    nil,
-		Principals:     requesterIDs{},
-		Namespaces:     nil,
-		Jobs:           nil,
-		Units:          nil,
-		Artifacts:      nil,
+		AddressGate: nil,
+		Principals:  requesterIDs{},
+		Namespaces:  nil,
+		Jobs:        nil,
+		Units:       nil,
+		Artifacts:   nil, PlanReaders: nil,
 		Logs:           nil,
 		Cursors:        nil,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},

@@ -2,6 +2,7 @@ package jobtest
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +31,8 @@ func claimCases() []suiteCase {
 const (
 	blockedBy = "clm-1"
 	blockedAt = "aws_instance.a"
+	// claimBase is the base of a claim that no case compares with a state version.
+	claimBase = "sv-1"
 )
 
 // blockJob calls Block of the claimer of the harness for the job id with the
@@ -181,9 +184,24 @@ func registerJobClaim(t *testing.T, h Harness, f fixture, jobID job.ID, address 
 	wsID := workspace.ID(f.unit.UnitID())
 	id := "clm-" + string(jobID)
 	claim := workspace.Claim{
-		ID: id, WorkspaceID: wsID, Base: "sv-1", Addresses: []string{address}, Principal: "al", JobID: string(jobID),
-		Trigger: "", State: workspace.ClaimAccepted, StartedAt: time.Now().UTC().Truncate(time.Millisecond),
-		EndedAt: time.Time{}, LeaseEndsAt: time.Time{}, RenewedAt: time.Time{}, BlockerID: "", OverlapAddress: "",
+		ID:             id,
+		WorkspaceID:    wsID,
+		Base:           "sv-1",
+		NoState:        false,
+		Addresses:      []string{address},
+		Principal:      "al",
+		JobID:          string(jobID),
+		Trigger:        "",
+		State:          workspace.ClaimAccepted,
+		StartedAt:      time.Now().UTC().Truncate(time.Millisecond),
+		EndedAt:        time.Time{},
+		LeaseEndsAt:    time.Time{},
+		RenewedAt:      time.Time{},
+		BlockerID:      "",
+		OverlapAddress: "",
+		StrictCase:     workspace.StrictNone,
+		RefusalCase:    workspace.StrictNone,
+		PlanID:         "pln-1",
 	}
 	e := entry(f.unit, identity.ActionUnitClaimRegister)
 	e.ObjectID = id
@@ -226,7 +244,7 @@ func claimState(t *testing.T, h Harness, f fixture, id string) workspace.Claim {
 
 // wantClaimEnded fails t unless the claim id is ended with an end time and
 // the audit log holds one entry of its end, by the server, that names the
-// claim and the job.
+// claim, the job and the unit of f.
 func wantClaimEnded(t *testing.T, h Harness, f fixture, id string, jobID job.ID) {
 	t.Helper()
 
@@ -243,13 +261,14 @@ func wantClaimEnded(t *testing.T, h Harness, f fixture, id string, jobID job.ID)
 	var ends []audit.Entry
 
 	for i := range entries {
-		if entries[i].ObjectID == id && entries[i].Subject == "@server" {
+		e := &entries[i]
+		if e.ObjectID == id && e.Subject == "@server" && strings.HasPrefix(e.Reason, "claim ended: ") {
 			ends = append(ends, entries[i])
 		}
 	}
 
-	if len(ends) != 1 || ends[0].JobID != string(jobID) || ends[0].Reason == "" {
-		t.Fatalf("entries of the end of claim %s = %+v, want one entry by @server with the job and a cause", id, ends)
+	if len(ends) != 1 || ends[0].JobID != string(jobID) || ends[0].Object != f.unit.String() {
+		t.Fatalf("entries of the end of claim %s = %+v, want one entry by @server with the job and the unit", id, ends)
 	}
 }
 

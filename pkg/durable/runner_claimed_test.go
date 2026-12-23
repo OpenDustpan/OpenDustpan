@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -214,6 +215,7 @@ func newClaimEndFixture(t *testing.T) *claimEndFixture {
 		Versions:   claimEndVersions{ws: wsID, base: base},
 		Deleted:    nil,
 		Manual:     nil,
+		Plans:      claimplantest.Managed,
 		Store:      workspace.NewMemoryClaimStore(spaces),
 		Now:        func() time.Time { return now },
 		Lease:      0,

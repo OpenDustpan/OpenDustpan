@@ -1894,6 +1894,10 @@ type WorkspaceClaim struct {
 	RenewedAtMs    int64
 	BlockerID      string
 	OverlapAddress string
+	StrictCase     string
+	RefusalCase    string
+	PlanID         string
+	NoState        bool
 }
 
 type WorkspaceClaimTouch struct {

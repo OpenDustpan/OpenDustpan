@@ -109,7 +109,8 @@ func dispatchJob(t *testing.T, e *env, id job.ID, pool string, unit identity.Obj
 		Phases: []job.Phase{{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 			Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			Refusals: 0,
+			Refusals:  0,
+			HeldToken: 0,
 		}},
 		Current:        0,
 		StartedBy:      "ada",
@@ -381,9 +382,14 @@ func wantBlockedJob(t *testing.T, w *claimWorld, blocker string) {
 	t.Helper()
 
 	blocked := w.jobOf(t, "job-2")
-	if blocked.State != job.StateBlocked || blocked.Reason != job.BlockReason(blocker, "aws_instance.b") {
-		t.Fatalf("job job-2 = %s, reason %q; want blocked with reason %q",
-			blocked.State, blocked.Reason, job.BlockReason(blocker, "aws_instance.b"))
+	if blocked.State != job.StateBlocked ||
+		blocked.Reason != job.BlockReason(blocker, "aws_instance.b") {
+		t.Fatalf(
+			"job job-2 = %s, reason %q; want blocked with reason %q",
+			blocked.State,
+			blocked.Reason,
+			job.BlockReason(blocker, "aws_instance.b"),
+		)
 	}
 }
 

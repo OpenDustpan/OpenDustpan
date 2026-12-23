@@ -2220,7 +2220,7 @@ const countOpenJobsOfNamespace = `-- name: CountOpenJobsOfNamespace :one
 SELECT COUNT(*) FROM jobs AS j
 JOIN namespaces AS n ON n.id = j.namespace_id
 WHERE n.name = $1
-  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
 `
 
 func (q *Queries) CountOpenJobsOfNamespace(ctx context.Context, namespace string) (int64, error) {
@@ -2234,7 +2234,7 @@ const countOpenJobsOfUnit = `-- name: CountOpenJobsOfUnit :one
 SELECT COUNT(*) FROM jobs AS j
 JOIN namespaces AS n ON n.id = j.namespace_id
 WHERE n.name = $1 AND j.unit_id = $2
-  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
 `
 
 type CountOpenJobsOfUnitParams struct {
@@ -4588,6 +4588,16 @@ type DeleteDriftResultParams struct {
 
 func (q *Queries) DeleteDriftResult(ctx context.Context, arg DeleteDriftResultParams) error {
 	_, err := q.db.Exec(ctx, deleteDriftResult, arg.UnitID, arg.Namespace)
+	return err
+}
+
+const deleteDurableSteps = `-- name: DeleteDurableSteps :exec
+DELETE FROM durable_steps WHERE operation_id = $1
+`
+
+// Removes the steps of an operation that runs again.
+func (q *Queries) DeleteDurableSteps(ctx context.Context, operationID string) error {
+	_, err := q.db.Exec(ctx, deleteDurableSteps, operationID)
 	return err
 }
 
@@ -9634,7 +9644,7 @@ LEFT JOIN (
       AND op.state = 'running' AND op.claim_owner <> ''
       AND op.claim_expires_at_ms > FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint
     WHERE j.unit_id = $1
-      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
       AND j.state IN ('queued', 'awaiting-approval', 'running')
     GROUP BY j.namespace_id, j.unit_id
     -- Defense in depth: the join binds the job group to the namespace of its
@@ -10499,6 +10509,33 @@ func (q *Queries) GetLiveProfileByName(ctx context.Context, arg GetLiveProfileBy
 		&i.PurgeAfterMs,
 		&i.DeletionProtection,
 	)
+	return i, err
+}
+
+const getLiveStrictClaimOfWorkspace = `-- name: GetLiveStrictClaimOfWorkspace :one
+SELECT id, job_id, strict_case FROM workspace_claims
+WHERE workspace_id = $1 AND strict_case <> '' AND state = 'accepted'
+  AND (lease_ends_at_ms = 0 OR lease_ends_at_ms > $2)
+ORDER BY seq LIMIT 1
+`
+
+type GetLiveStrictClaimOfWorkspaceParams struct {
+	WorkspaceID string
+	NowMs       int64
+}
+
+type GetLiveStrictClaimOfWorkspaceRow struct {
+	ID         string
+	JobID      string
+	StrictCase string
+}
+
+// The first live claim of the workspace that takes turns. No row means that no
+// such claim holds the workspace.
+func (q *Queries) GetLiveStrictClaimOfWorkspace(ctx context.Context, arg GetLiveStrictClaimOfWorkspaceParams) (GetLiveStrictClaimOfWorkspaceRow, error) {
+	row := q.db.QueryRow(ctx, getLiveStrictClaimOfWorkspace, arg.WorkspaceID, arg.NowMs)
+	var i GetLiveStrictClaimOfWorkspaceRow
+	err := row.Scan(&i.ID, &i.JobID, &i.StrictCase)
 	return i, err
 }
 
@@ -14237,6 +14274,19 @@ func (q *Queries) GetWorkspaceByID(ctx context.Context, id string) (Workspace, e
 	return i, err
 }
 
+const getWorkspaceCurrentVersionID = `-- name: GetWorkspaceCurrentVersionID :one
+SELECT current_state_version_id FROM workspaces WHERE id = $1
+`
+
+// The ID of the current state version of a workspace, or empty for none. The
+// claim transaction reads it under the claim lock.
+func (q *Queries) GetWorkspaceCurrentVersionID(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, getWorkspaceCurrentVersionID, id)
+	var current_state_version_id string
+	err := row.Scan(&current_state_version_id)
+	return current_state_version_id, err
+}
+
 const getWorkspaceStateVersion = `-- name: GetWorkspaceStateVersion :one
 SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size, sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms, sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed, sv.sensitive_marks, sv.fenced_by, sv.unlocked_write, sv.origin_job, sv.client_encrypted, sv.received_md5, sv.received_size, sv.parent_version_id, sv.base_version_id, sv.claim_id
 FROM state_versions sv
@@ -17756,14 +17806,14 @@ func (q *Queries) InsertWorkspaceBlameItem(ctx context.Context, arg InsertWorksp
 const insertWorkspaceClaim = `-- name: InsertWorkspaceClaim :exec
 INSERT INTO workspace_claims (
     id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-    lease_ends_at_ms, blocker_id, overlap_address
+    lease_ends_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id, no_state
 )
 VALUES (
     $1, $2,
     (SELECT COALESCE(MAX(c.seq), 0) + 1 FROM workspace_claims AS c WHERE c.workspace_id = $2),
     $3, $4, $5, $6, $7,
     $8, $9, 0, $10, $11,
-    $12
+    $12, $13, $14, $15, $16
 )
 `
 
@@ -17780,6 +17830,10 @@ type InsertWorkspaceClaimParams struct {
 	LeaseEndsAtMs  int64
 	BlockerID      string
 	OverlapAddress string
+	StrictCase     string
+	RefusalCase    string
+	PlanID         string
+	NoState        bool
 }
 
 // The sequence number is the next one of the workspace. The caller holds the
@@ -17798,6 +17852,10 @@ func (q *Queries) InsertWorkspaceClaim(ctx context.Context, arg InsertWorkspaceC
 		arg.LeaseEndsAtMs,
 		arg.BlockerID,
 		arg.OverlapAddress,
+		arg.StrictCase,
+		arg.RefusalCase,
+		arg.PlanID,
+		arg.NoState,
 	)
 	return err
 }
@@ -20155,7 +20213,8 @@ func (q *Queries) ListExpiredProfiles(ctx context.Context, arg ListExpiredProfil
 }
 
 const listExpiredWorkspaceClaims = `-- name: ListExpiredWorkspaceClaims :many
-SELECT c.id, c.workspace_id, c.job_id, w.name
+SELECT c.id, c.workspace_id, c.job_id,
+       CAST(CASE WHEN w.deleted_at_ms IS NULL THEN w.name ELSE w.deleted_name END AS TEXT) AS name
 FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
 WHERE c.state = 'accepted' AND c.job_id = '' AND c.lease_ends_at_ms > 0 AND c.lease_ends_at_ms < $1
   AND w.namespace = $2
@@ -20179,6 +20238,7 @@ type ListExpiredWorkspaceClaimsRow struct {
 // The accepted claims of one namespace whose lease ended before the time now,
 // oldest lease first, at most max_rows, with the name of their workspace. A
 // claim with no lease (lease_ends_at_ms of 0) is never listed.
+// A deleted workspace gives the name that it had.
 func (q *Queries) ListExpiredWorkspaceClaims(ctx context.Context, arg ListExpiredWorkspaceClaimsParams) ([]ListExpiredWorkspaceClaimsRow, error) {
 	rows, err := q.db.Query(ctx, listExpiredWorkspaceClaims, arg.NowMs, arg.Namespace, arg.MaxRows)
 	if err != nil {
@@ -21241,7 +21301,7 @@ LEFT JOIN (
     -- of its unit, and the adapter refuses a job group of another namespace.
     -- This filter stays so that a change of the join cannot skip it.
     WHERE j.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
-      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
       AND j.state IN ('queued', 'awaiting-approval', 'running')
     GROUP BY j.namespace_id, j.unit_id
     -- Defense in depth: the join binds the job group to the namespace of its
@@ -21959,7 +22019,8 @@ func (q *Queries) ListJobPlanIDs(ctx context.Context, arg ListJobPlanIDsParams) 
 }
 
 const listJobWorkspaceClaims = `-- name: ListJobWorkspaceClaims :many
-SELECT c.id, c.workspace_id, c.job_id, w.name
+SELECT c.id, c.workspace_id, c.job_id,
+       CAST(CASE WHEN w.deleted_at_ms IS NULL THEN w.name ELSE w.deleted_name END AS TEXT) AS name
 FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
 WHERE c.job_id = $1 AND c.state = 'accepted' AND w.namespace = $2
 ORDER BY c.workspace_id, c.seq
@@ -21979,6 +22040,7 @@ type ListJobWorkspaceClaimsRow struct {
 
 // The accepted claims of one job in one namespace, with the name of their
 // workspace.
+// A deleted workspace gives the name that it had.
 func (q *Queries) ListJobWorkspaceClaims(ctx context.Context, arg ListJobWorkspaceClaimsParams) ([]ListJobWorkspaceClaimsRow, error) {
 	rows, err := q.db.Query(ctx, listJobWorkspaceClaims, arg.JobID, arg.Namespace)
 	if err != nil {
@@ -23011,7 +23073,7 @@ FROM jobs AS j
 JOIN namespaces AS n ON n.id = j.namespace_id
 LEFT JOIN durable_operations AS d ON d.id = j.current_operation
 WHERE j.state IN ('dispatched', 'running', 'canceling')
-  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
   AND (d.id IS NULL OR d.state IN ('succeeded', 'failed', 'canceled'))
 ORDER BY j.seq
 LIMIT $1
@@ -25276,8 +25338,10 @@ func (q *Queries) ListStateContentKeys(ctx context.Context, id string) ([]string
 }
 
 const listStateVersionHistory = `-- name: ListStateVersionHistory :many
-SELECT v.id, v.parent_version_id, v.base_version_id, v.claim_id, v.origin_job, v.finalized_at_ms
+SELECT v.id, v.parent_version_id, v.base_version_id, v.claim_id, v.origin_job, v.finalized_at_ms,
+       COALESCE(c.strict_case, '') AS strict_case
 FROM state_versions AS v JOIN workspaces AS w ON w.id = v.workspace_id
+LEFT JOIN workspace_claims AS c ON c.id = v.claim_id AND c.workspace_id = v.workspace_id
 WHERE w.namespace = $1 AND v.workspace_id = $2
   AND v.status = 'finalized' AND v.finalized_at_ms <= $3
 ORDER BY v.finalized_at_ms DESC, v.id DESC LIMIT 100
@@ -25296,6 +25360,7 @@ type ListStateVersionHistoryRow struct {
 	ClaimID         string
 	OriginJob       string
 	FinalizedAtMs   int64
+	StrictCase      string
 }
 
 // A page of stable identifiers, with no state bytes or output values.
@@ -25315,6 +25380,7 @@ func (q *Queries) ListStateVersionHistory(ctx context.Context, arg ListStateVers
 			&i.ClaimID,
 			&i.OriginJob,
 			&i.FinalizedAtMs,
+			&i.StrictCase,
 		); err != nil {
 			return nil, err
 		}
@@ -26406,7 +26472,7 @@ func (q *Queries) ListWorkspaceClaimTouches(ctx context.Context, workspaceID str
 
 const listWorkspaceClaims = `-- name: ListWorkspaceClaims :many
 SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address
+       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id, no_state
 FROM workspace_claims WHERE workspace_id = $1 ORDER BY seq
 `
 
@@ -26425,6 +26491,10 @@ type ListWorkspaceClaimsRow struct {
 	RenewedAtMs    int64
 	BlockerID      string
 	OverlapAddress string
+	StrictCase     string
+	RefusalCase    string
+	PlanID         string
+	NoState        bool
 }
 
 func (q *Queries) ListWorkspaceClaims(ctx context.Context, workspaceID string) ([]ListWorkspaceClaimsRow, error) {
@@ -26451,6 +26521,10 @@ func (q *Queries) ListWorkspaceClaims(ctx context.Context, workspaceID string) (
 			&i.RenewedAtMs,
 			&i.BlockerID,
 			&i.OverlapAddress,
+			&i.StrictCase,
+			&i.RefusalCase,
+			&i.PlanID,
+			&i.NoState,
 		); err != nil {
 			return nil, err
 		}
@@ -29048,7 +29122,8 @@ UPDATE workspace_claims SET lease_ends_at_ms = $1, renewed_at_ms = $2
 WHERE id = $3 AND workspace_id = $4 AND principal = $5
   AND state = 'accepted' AND lease_ends_at_ms > $2
 RETURNING id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address
+          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id,
+          no_state
 `
 
 type RenewWorkspaceClaimParams struct {
@@ -29074,6 +29149,10 @@ type RenewWorkspaceClaimRow struct {
 	RenewedAtMs    int64
 	BlockerID      string
 	OverlapAddress string
+	StrictCase     string
+	RefusalCase    string
+	PlanID         string
+	NoState        bool
 }
 
 // Extends the lease of one accepted claim of one principal that has a lease
@@ -29102,6 +29181,10 @@ func (q *Queries) RenewWorkspaceClaim(ctx context.Context, arg RenewWorkspaceCla
 		&i.RenewedAtMs,
 		&i.BlockerID,
 		&i.OverlapAddress,
+		&i.StrictCase,
+		&i.RefusalCase,
+		&i.PlanID,
+		&i.NoState,
 	)
 	return i, err
 }
@@ -29619,6 +29702,26 @@ func (q *Queries) ReserveTOTPAttempt(ctx context.Context, arg ReserveTOTPAttempt
 		&i.SignInLockedUntilMs,
 	)
 	return i, err
+}
+
+const restartDurableOperation = `-- name: RestartDurableOperation :exec
+UPDATE durable_operations
+SET state = 'pending', expiries = 0, deadline_releases = 0, failures = 0, last_error = '',
+  claim_owner = NULL, claim_expires_at_ms = NULL, cancel_requested = FALSE, cancel_requested_at_ms = 0,
+  not_before_ms = $1::bigint, updated_at_ms = $1::bigint
+WHERE id = $2::text AND state = 'succeeded'
+`
+
+type RestartDurableOperationParams struct {
+	NowMs int64
+	ID    string
+}
+
+// Makes a succeeded operation pending again. The attempt and the claim token
+// stay, so the next claim gets a larger token.
+func (q *Queries) RestartDurableOperation(ctx context.Context, arg RestartDurableOperationParams) error {
+	_, err := q.db.Exec(ctx, restartDurableOperation, arg.NowMs, arg.ID)
+	return err
 }
 
 const restoreGroupMember = `-- name: RestoreGroupMember :execrows

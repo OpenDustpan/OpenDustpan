@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
@@ -56,7 +57,14 @@ func testRestoreKeepsTheTouchedBaseCheck(t *testing.T, newStore RestoreFactory) 
 	}
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: claims, Versions: claims, Deleted: nil, Manual: nil, Store: claims, Now: nil, Lease: 0,
+		Workspaces: claims,
+		Versions:   claims,
+		Deleted:    nil,
+		Manual:     nil,
+		Plans:      claimplantest.Managed,
+		Store:      claims,
+		Now:        nil,
+		Lease:      0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

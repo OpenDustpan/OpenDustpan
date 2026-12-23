@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // JobStore is the persistence of jobs and change freezes: job.Store and
@@ -492,6 +493,20 @@ func (t *jobTx) CoveringLocks(ctx context.Context, ns namespace.Name, unitID str
 	return locks, err
 }
 
+// WithUnitClaims implements jobstore.Tx. The claim lock of the workspace comes
+// before the write of the job row, as in the commit of a state version.
+func (t *jobTx) WithUnitClaims(
+	ctx context.Context, fence namespace.Fence, unitID string, fn func(tx workspace.ClaimTx) error,
+) error {
+	ws := workspace.ID(unitID)
+
+	if err := lockWorkspaceForClaims(ctx, t.q, ws, fence); err != nil {
+		return err
+	}
+
+	return fn(&workspaceClaimTx{q: t.q, ws: ws, fence: fence})
+}
+
 // StateVersion implements jobstore.Tx.
 func (t *jobTx) StateVersion(ctx context.Context, ns namespace.Name, unitID string) (string, error) {
 	row, ok, err := unitState(ctx, t.q, ns.String(), unitID)
@@ -608,6 +623,16 @@ func (t *jobTx) StartOperation(ctx context.Context, req *durable.StartRequest) (
 		t.starts = append(t.starts, req.Kind)
 	}
 	return string(op.ID), nil
+}
+
+// RestartOperation implements jobstore.Tx.
+func (t *jobTx) RestartOperation(ctx context.Context, id durable.ID, last int64) error {
+	kind, restarted, err := restartDurable(ctx, t.q, id, last)
+	if restarted {
+		t.starts = append(t.starts, kind)
+	}
+
+	return err
 }
 
 // CancelOperation implements jobstore.Tx.

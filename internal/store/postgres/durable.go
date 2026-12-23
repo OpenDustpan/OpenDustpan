@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/durable"
 )
@@ -607,6 +608,53 @@ func cancelDurable(ctx context.Context, q *db.Queries, id durable.ID) error {
 	}
 
 	return nil
+}
+
+// restartDurable makes the succeeded operation id pending again in the
+// transaction of q, and returns its kind and whether it did. The count of its
+// claims and its token stay, so that no earlier claim is live again. It
+// changes nothing for an operation that is pending or runs. It refuses an
+// operation in each state when its last claim is not last.
+func restartDurable(
+	ctx context.Context, q *db.Queries, id durable.ID, last int64,
+) (durable.Kind, bool, error) {
+	row, err := q.LockDurableOperation(ctx, string(id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, durable.ErrNotFound
+	}
+
+	if err != nil {
+		return "", false, fmt.Errorf("lock operation: %w", err)
+	}
+
+	if !jobstore.KnowsClaim(row.ClaimToken, last) {
+		return "", false, durable.ErrFinished
+	}
+
+	switch durable.State(row.State) {
+	case durable.StatePending, durable.StateRunning:
+		return "", false, nil
+	case durable.StateSucceeded:
+	case durable.StateFailed, durable.StateCanceled:
+		return "", false, durable.ErrFinished
+	default:
+		return "", false, fmt.Errorf("%w: state %q", errUnknownDurableState, row.State)
+	}
+
+	if err = q.DeleteDurableSteps(ctx, row.ID); err != nil {
+		return "", false, fmt.Errorf("delete the steps of the operation: %w", err)
+	}
+
+	now, err := q.DatabaseNowMs(ctx)
+	if err != nil {
+		return "", false, fmt.Errorf("read the database clock: %w", err)
+	}
+
+	if err := q.RestartDurableOperation(ctx, db.RestartDurableOperationParams{NowMs: now, ID: row.ID}); err != nil {
+		return "", false, fmt.Errorf("restart operation: %w", err)
+	}
+
+	return durable.Kind(row.Kind), true, nil
 }
 
 // end checks that c is the live claim of its operation and ends the claim

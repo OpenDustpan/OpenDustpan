@@ -355,7 +355,7 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 
 	if ev == EventPhaseFailed {
 		return phaseEnd{
-			event: ev, reason: why, delivery: nil, entries: nil,
+			event: ev, reason: why, wait: WaitNone, delivery: nil, entries: nil,
 			operation: OperationEnd{
 				Claim:   claim,
 				Kind:    EndFail,
@@ -366,7 +366,7 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 	}
 
 	return phaseEnd{
-		event: ev, reason: why, delivery: nil, entries: nil,
+		event: ev, reason: why, wait: WaitNone, delivery: nil, entries: nil,
 		operation: OperationEnd{Claim: claim, Kind: EndRelease, Refusal: false, Failure: noFailure()},
 	}
 }
@@ -414,7 +414,7 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 
 		if o.Succeeded {
 			return phaseEnd{
-				event: ev, reason: "", delivery: delivery, entries: nil,
+				event: ev, reason: "", wait: WaitNone, delivery: delivery, entries: nil,
 				operation: OperationEnd{Claim: pc.Claim, Kind: EndComplete, Refusal: false, Failure: noFailure()},
 			}, nil
 		}
@@ -425,7 +425,7 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 		}
 
 		return phaseEnd{
-			event: ev, reason: reason, delivery: delivery, entries: nil,
+			event: ev, reason: reason, wait: WaitNone, delivery: delivery, entries: nil,
 			operation: OperationEnd{
 				Claim:   pc.Claim,
 				Kind:    EndFail,
@@ -437,10 +437,11 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 }
 
 // Blocker moves a job to the state blocked after the server refused its
-// claim. DurableClaimer implements it. Block has the rules that its
+// claim. DurableClaimer implements it. The methods have the rules that its
 // documentation tells.
 type Blocker interface {
 	Block(ctx context.Context, id ID, blockerClaimID, address string, fence namespace.Fence) error
+	BlockForCase(ctx context.Context, id ID, blockerClaimID, strictCase string, fence namespace.Fence) error
 }
 
 var _ Blocker = (*DurableClaimer)(nil)
@@ -459,11 +460,50 @@ const blockFallbackReason = "claim overlaps another claim"
 // character shown as "?", and cut at blockAddressChars characters with the
 // marker "...". The raw address is never in the reason.
 func BlockReason(blockerClaimID, address string) string {
+	return "claim " + blockerClaimID + " overlaps " + safeBlockText(address)
+}
+
+// BlockCaseReason returns the Job.Reason of a job that takes turns with the
+// claim blockerClaimID for the strict case. It has the rules of BlockReason.
+func BlockCaseReason(blockerClaimID, strictCase string) string {
+	return "takes turns with claim " + blockerClaimID + ", case " + safeBlockText(strictCase)
+}
+
+// UnitHeldError is the refusal of the claim of an apply phase: another holder has
+// the workspace. It matches ErrUnitHeld.
+type UnitHeldError struct {
+	// Claim is the live claim of the holder, or empty for the lock of the
+	// workspace.
+	Claim string
+	// Job is the job of the claim, or empty for a person with the local wrapper.
+	Job ID
+	// Holder is the subject that has the claim or the lock.
+	Holder string
+}
+
+// Error names the holder, in the safe form of BlockReason. It is the reason of the
+// blocked job.
+func (e *UnitHeldError) Error() string {
+	switch {
+	case e.Claim == "":
+		return "the workspace is locked by " + safeBlockText(e.Holder)
+	case e.Job != "":
+		return "claim " + e.Claim + " of job " + safeBlockText(string(e.Job)) + " holds the workspace"
+	default:
+		return "claim " + e.Claim + " of " + safeBlockText(e.Holder) + " holds the workspace"
+	}
+}
+
+// Is reports whether the target is ErrUnitHeld.
+func (e *UnitHeldError) Is(target error) bool { return target == ErrUnitHeld }
+
+// safeBlockText returns the safe form of a text for a block reason.
+func safeBlockText(text string) string {
 	var b strings.Builder
 
 	n := 0
 
-	for _, r := range address {
+	for _, r := range text {
 		// Defense in depth: this cut stays so that a long address never makes a long
 		// reason. It does not rely on the checks of the address in the handler and
 		// the registry, or on the bound of auditSafeBlockReason.
@@ -482,16 +522,14 @@ func BlockReason(blockerClaimID, address string) string {
 		n++
 	}
 
-	return "claim " + blockerClaimID + " overlaps " + b.String()
+	return b.String()
 }
 
-// auditSafeBlockReason returns BlockReason bounded to audit.MaxReasonLen
+// auditSafeBlockReason returns a block reason bounded to audit.MaxReasonLen
 // characters. A reason that the audit log still refuses becomes
 // blockFallbackReason, so that Block does not fail for the content of an
 // address or an ID.
-func auditSafeBlockReason(blockerClaimID, address string) string {
-	reason := BlockReason(blockerClaimID, address)
-
+func auditSafeBlockReason(reason string) string {
 	// Defense in depth: this bound stays so that a long blocker claim ID keeps the
 	// reason valid. It does not rely on the cut of the address in BlockReason or
 	// on the fixed text below.
@@ -533,6 +571,30 @@ func (c *DurableClaimer) Block(
 		return fmt.Errorf("%w: a block needs the blocking claim and the address", ErrInvalid)
 	}
 
+	return c.storeBlock(ctx, id, BlockReason(blockerClaimID, address), fence)
+}
+
+// BlockForCase blocks the job id as Block does, when the refused claim shares
+// no address with the claim blockerClaimID and takes turns with it for the
+// strict case. Job.Reason is BlockCaseReason. It returns ErrInvalid for an
+// empty blockerClaimID or strictCase.
+func (c *DurableClaimer) BlockForCase(
+	ctx context.Context, id ID, blockerClaimID, strictCase string, fence namespace.Fence,
+) error {
+	// Defense in depth: the registry stores a refused claim with a blocker and a
+	// case, and the handler passes them. This check stays so that a new caller
+	// cannot block a job with a reason that names nothing.
+	if blockerClaimID == "" || strictCase == "" {
+		return fmt.Errorf("%w: a block needs the blocking claim and the case", ErrInvalid)
+	}
+
+	return c.storeBlock(ctx, id, BlockCaseReason(blockerClaimID, strictCase), fence)
+}
+
+// storeBlock moves the job id to the state blocked with the safe form of the reason.
+func (c *DurableClaimer) storeBlock(ctx context.Context, id ID, text string, fence namespace.Fence) error {
+	reason := auditSafeBlockReason(text)
+
 	ctx, cancel := endContext(ctx)
 	defer cancel()
 
@@ -559,8 +621,6 @@ func (c *DurableClaimer) Block(
 		if j.State.Terminal() {
 			return nil
 		}
-
-		reason := auditSafeBlockReason(blockerClaimID, address)
 
 		_, err = c.jobs.Apply(ctx, Change{
 			Job: id, Version: j.Version, Event: EventBlocked, Wait: WaitNone, Reason: reason, Dispatch: nil,
@@ -654,8 +714,10 @@ func noFailure() durable.Failure {
 // phaseEnd is how a phase ends: the event of the job, its reason and delivery,
 // and the end of the durable operation that commits with it.
 type phaseEnd struct {
-	event     Event
-	reason    string
+	event  Event
+	reason string
+	// wait is the wait reason of a job that goes back to queued.
+	wait      WaitReason
 	delivery  *DeliveryResult
 	operation OperationEnd
 	// entries are the audit entries that commit with the end, or nil.
@@ -802,7 +864,7 @@ func (c *DurableClaimer) claimOnce(
 
 	if ev == EventPhaseFailed {
 		pe := phaseEnd{
-			event: ev, reason: why, delivery: nil, entries: nil,
+			event: ev, reason: why, wait: WaitNone, delivery: nil, entries: nil,
 			operation: OperationEnd{
 				Claim:   op.Claim,
 				Kind:    EndFail,
@@ -868,13 +930,13 @@ func (c *DurableClaimer) gateRefusal(ctx context.Context, op *durable.Operation,
 
 	if !refused {
 		return phaseEnd{
-			event: "", reason: "", delivery: nil, entries: nil,
+			event: "", reason: "", wait: WaitNone, delivery: nil, entries: nil,
 			operation: OperationEnd{Claim: op.Claim, Kind: "", Refusal: false, Failure: noFailure()},
 		}, false, nil
 	}
 
 	return phaseEnd{
-		event: EventPhaseFailed, reason: reason, delivery: nil,
+		event: EventPhaseFailed, reason: reason, wait: WaitNone, delivery: nil,
 		operation: OperationEnd{
 			Claim:   op.Claim,
 			Kind:    EndFail,
@@ -1008,10 +1070,96 @@ func (c *DurableClaimer) applyClaim(
 		return none, false, nil
 	case errors.Is(err, ErrConflict) || errors.Is(err, namespace.ErrFenced):
 		return none, false, fmt.Errorf("%w: %w", errRetryClaim, err)
+	case stopsClaim(err):
+		return none, false, c.endPhase(ctx, op.Claim, j, fence, c.stoppedClaim(op, j, err))
 	case err != nil:
 		return none, false, c.giveBack(ctx, op.Claim, err)
 	default:
 		return assignmentOf(op, fence, &claimed), true, nil
+	}
+}
+
+// stopsClaim reports whether err is a refusal of the store that ends the claim of
+// a phase and says what happens to the job.
+func stopsClaim(err error) bool {
+	for _, stop := range []error{ErrFrozen, ErrLocked, ErrUnitGone, ErrUnitHeld, ErrPlanStale, ErrPlanChanged} {
+		if errors.Is(err, stop) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// The reasons of the audit entry of a claim that the store refused for a freeze,
+// a manual lock, a plan that is out of date, a unit that left or an approval of another plan. The
+// last two are also the reason of the job.
+const (
+	reasonHeldFrozen = "the claim waits: a change freeze is active"
+	reasonHeldLocked = "the claim waits: a manual lock covers the unit"
+	reasonHeldStale  = "the claim waits for a new plan: the state changed after the dispatch"
+	reasonUnitGone   = "the claim is refused: the unit is not in the inventory"
+	reasonOtherPlan  = "the claim is refused: an approval names another plan than the plan of the job"
+)
+
+// stoppedClaim returns the end of the phase of j after the store refused its
+// claim op with refusal. A freeze or a manual lock that started after the
+// dispatch sends the job back to queued, and so does a plan that is out of date: the
+// next dispatch plans again. A workspace that another holder has blocks the job, and
+// the reason names the holder. A unit that left the inventory fails
+// the job, because nothing says that it comes back, and so does an approval of
+// another plan, because no new plan can make that approval right. The runner gets no phase in each case. The
+// write ends the operation, so that no runner claims it while the job waits, and
+// it holds an audit entry of the refused claim.
+func (c *DurableClaimer) stoppedClaim(op *durable.Operation, j *Job, refusal error) phaseEnd {
+	pe := phaseEnd{
+		event: EventHold, reason: "", wait: WaitFrozen, delivery: nil, entries: nil,
+		operation: OperationEnd{Claim: op.Claim, Kind: EndComplete, Refusal: false, Failure: noFailure()},
+	}
+	reason := reasonHeldFrozen
+
+	switch {
+	case errors.Is(refusal, ErrFrozen):
+	case errors.Is(refusal, ErrLocked):
+		pe.wait, reason = WaitLocked, reasonHeldLocked
+	case errors.Is(refusal, ErrPlanStale):
+		pe.wait, reason = WaitNone, reasonHeldStale
+	case errors.Is(refusal, ErrUnitHeld):
+		return c.blockedClaim(op, j, refusal)
+	default:
+		reason = reasonUnitGone
+		if errors.Is(refusal, ErrPlanChanged) {
+			reason = reasonOtherPlan
+		}
+
+		pe.event, pe.reason, pe.wait = EventPhaseFailed, reason, WaitNone
+		pe.operation.Kind = EndFail
+		pe.operation.Failure = durable.Failure{Message: reason, Final: true, RetryAfter: 0}
+	}
+
+	pe.entries = []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)}
+
+	return pe
+}
+
+// blockedClaim returns the end of the phase of j after the store refused its claim
+// op, because another holder has the workspace. The job ends blocked, the
+// operation ends with it, and the audit entry of the server names the holder.
+func (c *DurableClaimer) blockedClaim(op *durable.Operation, j *Job, refusal error) phaseEnd {
+	text := ErrUnitHeld.Error()
+	if held, ok := errors.AsType[*UnitHeldError](refusal); ok {
+		text = held.Error()
+	}
+
+	reason := auditSafeBlockReason(text)
+
+	return phaseEnd{
+		event: EventBlocked, reason: reason, wait: WaitNone, delivery: nil,
+		operation: OperationEnd{
+			Claim: op.Claim, Kind: EndFail, Refusal: false,
+			Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
+		},
+		entries: []audit.Entry{c.blockEntry(j, reason)},
 	}
 }
 
@@ -1057,7 +1205,7 @@ func (c *DurableClaimer) endPhase(
 	ctx context.Context, claim durable.Claim, j *Job, fence namespace.Fence, pe phaseEnd,
 ) error {
 	_, err := c.jobs.Apply(ctx, Change{
-		Job: j.ID, Version: j.Version, Event: pe.event, Wait: WaitNone, Reason: pe.reason, Dispatch: nil,
+		Job: j.ID, Version: j.Version, Event: pe.event, Wait: pe.wait, Reason: pe.reason, Dispatch: nil,
 		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
 		End: &pe.operation,
 	}, fence, pe.entries)

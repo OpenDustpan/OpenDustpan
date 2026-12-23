@@ -67,6 +67,9 @@ func jobTokenClaimsEnd(t *testing.T, env *e2e.Env) {
 	base := disjointBase(ctx, t, env, &wsID)
 	runB, issuedB := secondJobToken(ctx, t, env)
 
+	storeClaimPlan(ctx, t, runA, claimPlanManaged)
+	storeClaimPlan(ctx, t, runB, claimPlanManaged)
+
 	path := "/runner/v1/workspaces/" + wsID + "/claims"
 	headers := map[string]string{"Dustpan-Release": claimsRelease, "Content-Type": "application/json"}
 

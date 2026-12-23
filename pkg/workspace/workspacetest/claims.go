@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
@@ -33,6 +35,7 @@ type ClaimBackend interface {
 	workspace.ClaimDeleted
 	claimAuditReader
 	claimSeeder
+	plannedJobSeeder
 }
 
 // claimAuditReader reads the audit entries of a namespace, newest first, as
@@ -47,6 +50,14 @@ type claimSeeder interface {
 	CreateNamespace(ctx context.Context, ns namespace.Namespace) error
 	CreateWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
 	CreateStateVersion(ctx context.Context, sv workspace.StateVersion, fence namespace.Fence, maxPending int) error
+	// RecordUploadAttempt records the blob key of the upload of the pending
+	// version id, which a store needs before the version can be final.
+	RecordUploadAttempt(
+		ctx context.Context, id workspace.StateVersionID, key blob.Key, fence namespace.Fence,
+	) (blob.Key, error)
+	// FinalizeStateVersion makes the pending version sv the current state
+	// version of its workspace, for the cases of a strict claim.
+	FinalizeStateVersion(ctx context.Context, sv workspace.StateVersion, fence namespace.Fence) error
 	// SaveWorkspace stores w, for the case that locks a workspace.
 	SaveWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
 	// DeleteWorkspace soft-deletes the workspace of ref.
@@ -166,7 +177,7 @@ func RunClaimStore(t *testing.T, newBackend ClaimBackendFactory) {
 		{"parallel registrations", claimParallel},
 	}
 
-	for _, c := range cases {
+	for _, c := range slices.Concat(cases, strictCases(), wholeCases()) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -198,6 +209,7 @@ func newClaimWorld(t *testing.T, b ClaimBackend) *claimWorld {
 		Versions:   b,
 		Deleted:    b,
 		Manual:     nil,
+		Plans:      claimplantest.Managed,
 		Store:      b,
 		Now:        w.now,
 		Lease:      0,
@@ -215,7 +227,7 @@ func newClaimWorld(t *testing.T, b ClaimBackend) *claimWorld {
 // version on each, and returns the fence, the ID of the first workspace and
 // its base ID.
 func seedClaimNamespace(
-	t *testing.T, b ClaimBackend, name string, wsID workspace.ID, base workspace.StateVersionID,
+	t *testing.T, b claimSeeder, name string, wsID workspace.ID, base workspace.StateVersionID,
 ) (namespace.Fence, workspace.ID, workspace.StateVersionID) {
 	t.Helper()
 
@@ -258,7 +270,7 @@ type claimSeed struct {
 
 // createClaimWorkspace creates the workspace of seed in the namespace ns, and
 // its base state version.
-func createClaimWorkspace(t *testing.T, b ClaimBackend, ns *namespace.Namespace, seed *claimSeed) {
+func createClaimWorkspace(t *testing.T, b claimSeeder, ns *namespace.Namespace, seed *claimSeed) {
 	t.Helper()
 
 	fence, wsID, name, base := ns.Fence(), seed.id, seed.name, seed.base
@@ -464,9 +476,24 @@ func (w *claimWorld) wantCount(t *testing.T, ws workspace.ID, n int) {
 // straight into the store.
 func (w *claimWorld) claimRecord(id string) workspace.Claim {
 	return workspace.Claim{
-		ID: id, WorkspaceID: w.wsAcme, Base: w.baseAcme, Addresses: []string{"a"}, Principal: claimPrincipal,
-		JobID: claimJob1, Trigger: "", State: workspace.ClaimAccepted, StartedAt: claimNow(), EndedAt: time.Time{},
-		LeaseEndsAt: time.Time{}, RenewedAt: time.Time{}, BlockerID: "", OverlapAddress: "",
+		ID:             id,
+		WorkspaceID:    w.wsAcme,
+		Base:           w.baseAcme,
+		NoState:        false,
+		Addresses:      []string{"a"},
+		Principal:      claimPrincipal,
+		JobID:          claimJob1,
+		Trigger:        "",
+		State:          workspace.ClaimAccepted,
+		StartedAt:      claimNow(),
+		EndedAt:        time.Time{},
+		LeaseEndsAt:    time.Time{},
+		RenewedAt:      time.Time{},
+		BlockerID:      "",
+		OverlapAddress: "",
+		StrictCase:     workspace.StrictNone,
+		RefusalCase:    workspace.StrictNone,
+		PlanID:         claimplantest.ManagedID(claimJob1),
 	}
 }
 
@@ -1898,8 +1925,14 @@ func (w *claimWorld) registryOver(
 	t.Helper()
 
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: w.backend, Versions: w.backend, Deleted: w.backend, Manual: manual, Store: st, Now: w.now,
-		Lease: 0,
+		Workspaces: w.backend,
+		Versions:   w.backend,
+		Deleted:    w.backend,
+		Manual:     manual,
+		Plans:      claimplantest.Managed,
+		Store:      st,
+		Now:        w.now,
+		Lease:      0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -2077,7 +2110,7 @@ func claimDeletedWorkspace(t *testing.T, w *claimWorld) {
 // one base state version in b, and returns the fence and the workspace ID. A
 // test of one adapter uses it to set up a case that the suite cannot run on
 // every adapter.
-func SeedClaimWorkspace(t *testing.T, b ClaimBackend) (namespace.Fence, workspace.ID) {
+func SeedClaimWorkspace(t *testing.T, b claimSeeder) (namespace.Fence, workspace.ID) {
 	t.Helper()
 
 	fence, ws, _ := seedClaimNamespace(t, b, "acme", "ws-acme", "sv-acme")

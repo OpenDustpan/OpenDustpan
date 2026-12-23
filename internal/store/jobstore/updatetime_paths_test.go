@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
@@ -55,7 +56,8 @@ func testPhase(kind job.PhaseKind, op string) job.Phase {
 	return job.Phase{
 		Kind: kind, Operation: op, Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 		Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		Refusals:  0,
+		HeldToken: 0,
 	}
 }
 
@@ -325,6 +327,11 @@ func checkPhaseFinishedAt(t *testing.T, got *job.Job, want time.Time) {
 type fakeTx struct {
 	jobstore.Tx
 
+	// restarted holds the operations of the calls of RestartOperation.
+	restarted []durable.ID
+	// last is the last claim of the last call of RestartOperation.
+	last int64
+
 	now   time.Time
 	rows  map[job.ID]jobstore.Row
 	order []job.ID
@@ -350,7 +357,7 @@ func (f *fakeTx) AppendNotice(context.Context, namespace.Name, notify.Notificati
 func newFakeTx(now time.Time) *fakeTx {
 	return &fakeTx{
 		Tx: nil, now: now, rows: map[job.ID]jobstore.Row{}, order: nil, keyRead: nil, audits: nil, auditErr: nil,
-		noticeErr: nil,
+		noticeErr: nil, restarted: nil, last: 0,
 	}
 }
 
@@ -472,6 +479,29 @@ func (f *fakeTx) Awaiting(_ context.Context, ns namespace.Name, unitID string) (
 // StartOperation implements jobstore.Tx.
 func (f *fakeTx) StartOperation(_ context.Context, req *durable.StartRequest) (string, error) {
 	return "op-" + string(req.Kind), nil
+}
+
+// CoveringLocks implements jobstore.Tx. No lock covers a unit.
+func (*fakeTx) CoveringLocks(context.Context, namespace.Name, string) ([]manuallock.Lock, error) {
+	return nil, nil
+}
+
+// HolderOf implements jobstore.Tx. No job holds a unit.
+func (*fakeTx) HolderOf(context.Context, namespace.Name, string, job.ID) (job.ID, bool, error) {
+	return "", false, nil
+}
+
+// ActiveFreeze implements jobstore.Tx. No freeze is active.
+func (*fakeTx) ActiveFreeze(context.Context, namespace.Name, time.Time) (string, bool, error) {
+	return "", false, nil
+}
+
+// RestartOperation implements jobstore.Tx.
+func (f *fakeTx) RestartOperation(_ context.Context, id durable.ID, last int64) error {
+	f.last = last
+	f.restarted = append(f.restarted, id)
+
+	return nil
 }
 
 // CheckClaim implements jobstore.Tx.
@@ -682,6 +712,11 @@ func TestWritePathsKeepTheClockTime(t *testing.T) {
 	ahead := clock.Add(5 * time.Millisecond)
 	unit := testUnit(t)
 
+	stackUnit, err := identity.UnitObject("pulumi", testNamespace, "web/prod")
+	if err != nil {
+		t.Fatalf("stack: %v", err)
+	}
+
 	for name, tc := range map[string]clockCase{
 		"applyIn keeps the clock in the state change time": {
 			job: func() job.Job {
@@ -695,7 +730,8 @@ func TestWritePathsKeepTheClockTime(t *testing.T) {
 		},
 		"applyIn keeps the clock in the start of a phase": {
 			job: func() job.Job {
-				return runningJob("job-start", unit, ahead)
+				// A stack: the fake transaction holds no claims of a workspace.
+				return runningJob("job-start", stackUnit, ahead)
 			},
 			write: writeClaim,
 			check: checkPhaseStartedAt,

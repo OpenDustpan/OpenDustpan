@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/durable"
 )
@@ -1015,6 +1016,54 @@ func storeNow(ctx context.Context, q *db.Queries) (int64, error) {
 	}
 
 	return now, nil
+}
+
+// restartDurable makes the succeeded operation id pending again in the
+// transaction of q, and returns its kind and whether it did. The count of its
+// claims and its token stay, so that no earlier claim is live again. It
+// changes nothing for an operation that is pending or runs. It refuses an
+// operation in each state when its last claim is not last.
+func restartDurable(
+	ctx context.Context, q *db.Queries, id durable.ID, last int64,
+) (durable.Kind, bool, error) {
+	row, err := q.GetDurableOperation(ctx, string(id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, durable.ErrNotFound
+	}
+
+	if err != nil {
+		return "", false, fmt.Errorf("read durable operation: %w", err)
+	}
+
+	if !jobstore.KnowsClaim(row.ClaimToken, last) {
+		return "", false, durable.ErrFinished
+	}
+
+	switch durable.State(row.State) {
+	case durable.StatePending, durable.StateRunning:
+		return "", false, nil
+	case durable.StateSucceeded:
+	case durable.StateFailed, durable.StateCanceled:
+		return "", false, durable.ErrFinished
+	default:
+		return "", false, fmt.Errorf("durable operation %s: %w", id, errUnknownDurableState)
+	}
+
+	now, err := storeNow(ctx, q)
+	if err != nil {
+		return "", false, err
+	}
+
+	if err := q.DeleteDurableSteps(ctx, row.ID); err != nil {
+		return "", false, fmt.Errorf("delete durable steps: %w", err)
+	}
+
+	row = clearClaim(row, now)
+	row.State, row.NotBeforeMs = string(durable.StatePending), now
+	row.Expiries, row.DeadlineReleases, row.Failures, row.LastError = 0, 0, 0, ""
+	row.CancelRequested, row.CancelRequestedAtMs = false, 0
+
+	return durable.Kind(row.Kind), true, writeDurable(ctx, q, row)
 }
 
 // writeDurable writes the columns of row that change after the start.

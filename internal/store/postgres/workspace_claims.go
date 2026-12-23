@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
@@ -110,6 +111,20 @@ func (t *workspaceClaimTx) Claims(ctx context.Context) ([]workspace.Claim, error
 	return readWorkspaceClaims(ctx, t.q, t.ws)
 }
 
+// CurrentVersion implements workspace.ClaimTx.
+func (t *workspaceClaimTx) CurrentVersion(ctx context.Context) (workspace.StateVersionID, error) {
+	id, err := t.q.GetWorkspaceCurrentVersionID(ctx, t.ws.String())
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", workspace.ErrNotFound
+	}
+
+	if err != nil {
+		return "", fmt.Errorf("select the current state version: %w", err)
+	}
+
+	return workspace.StateVersionID(id), nil
+}
+
 // Touches implements workspace.ClaimTx.
 func (t *workspaceClaimTx) Touches(ctx context.Context) ([]workspace.ClaimTouch, error) {
 	rows, err := t.q.ListWorkspaceClaimTouches(ctx, t.ws.String())
@@ -171,6 +186,7 @@ func (t *workspaceClaimTx) Insert(ctx context.Context, c workspace.Claim, entry 
 		ID:             c.ID,
 		WorkspaceID:    c.WorkspaceID.String(),
 		Base:           c.Base.String(),
+		NoState:        c.NoState,
 		Addresses:      addresses,
 		Principal:      c.Principal,
 		JobID:          c.JobID,
@@ -180,6 +196,9 @@ func (t *workspaceClaimTx) Insert(ctx context.Context, c workspace.Claim, entry 
 		State:          string(c.State),
 		BlockerID:      c.BlockerID,
 		OverlapAddress: c.OverlapAddress,
+		StrictCase:     string(c.StrictCase),
+		RefusalCase:    string(c.RefusalCase),
+		PlanID:         c.PlanID,
 	})
 	if err != nil {
 		return fmt.Errorf("insert claim: %w", err)
@@ -187,6 +206,67 @@ func (t *workspaceClaimTx) Insert(ctx context.Context, c workspace.Claim, entry 
 
 	if _, err = appendAuditEntry(ctx, t.q, entry); err != nil {
 		return fmt.Errorf("append audit entry: %w", err)
+	}
+
+	return nil
+}
+
+// EndSuperseded implements workspace.ClaimTx.
+func (t *workspaceClaimTx) EndSuperseded(ctx context.Context, claimID, planID string, at time.Time) error {
+	claims, err := t.Claims(ctx)
+	if err != nil {
+		return err
+	}
+
+	i := slices.IndexFunc(claims, func(c workspace.Claim) bool {
+		return c.ID == claimID && c.JobID != "" && c.State == workspace.ClaimAccepted
+	})
+	if i < 0 {
+		return fmt.Errorf("%w: accepted claim %s", workspace.ErrClaimNotFound, claimID)
+	}
+
+	newest, err := newestPlanOfJob(ctx, t.q, t.fence.Namespace, claims[i].JobID)
+	if err != nil {
+		return err
+	}
+
+	if planID == "" || newest != planID {
+		return fmt.Errorf("%w: job %s", workspace.ErrClaimPlanChanged, claims[i].JobID)
+	}
+
+	return t.endAccepted(ctx, &claims[i], claimEnd{at: at, cause: workspace.SupersededCause(claims[i].PlanID, planID)})
+}
+
+// EndExpired implements workspace.ClaimTx.
+func (t *workspaceClaimTx) EndExpired(ctx context.Context, claimID string, at time.Time) error {
+	claims, err := t.Claims(ctx)
+	if err != nil {
+		return err
+	}
+
+	i := slices.IndexFunc(claims, func(c workspace.Claim) bool { return c.ID == claimID && c.LeaseEnded(at) })
+	if i < 0 {
+		return fmt.Errorf("%w: claim %s with an ended lease", workspace.ErrClaimNotFound, claimID)
+	}
+
+	return t.endAccepted(ctx, &claims[i], claimEnd{at: at, cause: workspace.ClaimEndedByExpiry})
+}
+
+// endAccepted ends the accepted claim c of the workspace with its audit entry.
+func (t *workspaceClaimTx) endAccepted(ctx context.Context, c *workspace.Claim, why claimEnd) error {
+	w, err := t.Workspace(ctx)
+	if err != nil {
+		return err
+	}
+
+	n, err := endClaims(ctx, t.q, t.fence.Namespace,
+		[]endingClaim{{ID: c.ID, WorkspaceID: t.ws.String(), JobID: c.JobID, Name: w.Ref.Name.String()}}, why)
+	if err != nil {
+		return err
+	}
+
+	if n != 1 {
+		return fmt.Errorf("%w: accepted claim %s", workspace.ErrClaimNotFound, c.ID)
 	}
 
 	return nil

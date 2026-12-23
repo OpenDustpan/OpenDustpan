@@ -36,6 +36,12 @@ func (NoGates) MissingParts() error { return nil }
 // the phase.
 func claimGateCases() []suiteCase {
 	return []suiteCase{
+		{"claim hold: a freeze or a lock after the dispatch sends the phase back to its queue", testClaimHeld},
+		{"claim hold: a plan phase and a break-glass pass", testClaimHoldPasses},
+		{"claim hold: a takeover waits, and one after a change fails", testClaimHoldTakeover},
+		{"claim hold: a deliver phase that began its commit goes on", testClaimHoldDeliver},
+		{"claim hold: a unit that left the inventory fails the job", testClaimUnitGone},
+		{"claim hold: the store refuses a hold that no claim gives", testHoldHostile},
 		{"claim gates: the answer of the guard decides each claim", testClaimGates},
 		{"claim gates: a guard that cannot read the gates gives the phase back", testClaimGatesUnreadable},
 		{"claim gates: a gate saved after a claim stops the takeover", testClaimGateTakeover},

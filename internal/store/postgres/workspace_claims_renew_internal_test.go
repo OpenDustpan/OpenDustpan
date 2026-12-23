@@ -29,7 +29,8 @@ func renewRow() db.RenewWorkspaceClaimRow {
 		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: `["a"]`, Principal: "ada", JobID: "",
 		TriggerName: "", State: "accepted", StartedAtMs: 1_700_000_000_000, EndedAtMs: 0,
 		LeaseEndsAtMs: 1_700_000_090_000, RenewedAtMs: 1_700_000_000_000,
-		BlockerID: "", OverlapAddress: "",
+		BlockerID: "", OverlapAddress: "", StrictCase: "", RefusalCase: "", PlanID: "",
+		NoState: false,
 	}
 }
 
@@ -50,7 +51,9 @@ func TestRenewClaimRowRefusesForeignRows(t *testing.T) {
 
 	for name, mutate := range map[string]func(r *db.RenewWorkspaceClaimRow){
 		"another principal": func(r *db.RenewWorkspaceClaimRow) { r.Principal = "bob" },
-		"claim of a job":    func(r *db.RenewWorkspaceClaimRow) { r.JobID, r.LeaseEndsAtMs, r.RenewedAtMs = "job-1", 0, 0 },
+		"claim of a job": func(r *db.RenewWorkspaceClaimRow) {
+			r.JobID, r.PlanID, r.LeaseEndsAtMs, r.RenewedAtMs = "job-1", "pln-1", 0, 0
+		},
 		"another workspace": func(r *db.RenewWorkspaceClaimRow) { r.WorkspaceID = "ws-2" },
 		"another claim":     func(r *db.RenewWorkspaceClaimRow) { r.ID = "clm-2" },
 	} {
