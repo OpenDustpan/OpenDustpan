@@ -182,7 +182,8 @@ func testProviderCASRoundTrip(t *testing.T, s Store) {
 
 // testProviderHeaderRoundTrip proves that a provider in the header mode keeps
 // each of its settings, with the order of its proxies, through a create, an
-// update and a list. A create with no proxy stores nothing.
+// update and a list. A create with no proxy stores nothing, and an update to
+// another issuer is refused.
 func testProviderHeaderRoundTrip(t *testing.T, s Store) {
 	t.Helper()
 
@@ -216,22 +217,38 @@ func testProviderHeaderRoundTrip(t *testing.T, s Store) {
 
 	equalProviderConfig(t, got, iap)
 
-	iap.Version, iap.UpdatedAt = 2, at(6)
-	iap.HeaderPreset, iap.HeaderName, iap.HeaderAudience = session.HeaderPresetCustom, "X-Auth-Token", "dustpan"
-	iap.HeaderIssuer, iap.HeaderKeyURL = "proxy.example", "https://proxy.example/jwks.json"
-	iap.HeaderSignerARN, iap.HeaderClientID = "", ""
-	iap.HeaderTrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	moved := iap
+	moved.Version, moved.UpdatedAt = 2, at(6)
+	moved.HeaderIssuer = "https://other.example"
 
-	if updateErr := s.UpdateProviderConfig(ctx, iap, providerEntry("iap", at(6)), nil); updateErr != nil {
-		t.Fatalf("update: %v", updateErr)
+	err = s.UpdateProviderConfig(ctx, moved, providerEntry("iap", at(6)), nil)
+	if !errors.Is(err, session.ErrIssuerChanged) {
+		t.Fatalf("update to another issuer = %v, want ErrIssuerChanged", err)
 	}
 
+	iap.Version, iap.UpdatedAt = 2, at(6)
+	iap.HeaderClientID = "other-app"
+	iap.HeaderTrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+
+	if err = s.UpdateProviderConfig(ctx, iap, providerEntry("iap", at(6)), nil); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	custom := newProviderConfig("proxy")
+	custom.Mode, custom.Issuer, custom.ClientID = session.ModeHeader, "", ""
+	custom.SealedSecret, custom.Scopes = nil, []string{}
+	custom.HeaderPreset, custom.HeaderName, custom.HeaderAudience = session.HeaderPresetCustom, "X-Auth-Token", "dustpan"
+	custom.HeaderIssuer, custom.HeaderKeyURL = "proxy.example", "https://proxy.example/jwks.json"
+	custom.HeaderTrustedProxies = iap.HeaderTrustedProxies
+	mustCreateProvider(t, s, custom)
+
 	list, err := s.ListProviderConfigs(ctx)
-	if err != nil || len(list) != 1 {
-		t.Fatalf("list = %+v, %v; want iap", list, err)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("list = %+v, %v; want iap and proxy", list, err)
 	}
 
 	equalProviderConfig(t, list[0], iap)
+	equalProviderConfig(t, list[1], custom)
 }
 
 func mustCreateProvider(t *testing.T, s Store, p session.ProviderConfig) {

@@ -323,6 +323,60 @@ func TestHeaderProviderRequests(t *testing.T) {
 	checkHeaderChanges(t, &e, path, valid)
 }
 
+// TestALBProviderKeepsItsKeyURL proves that no change and no new provider with
+// the same ID moves the keys of a load balancer to another host. The signer ARN
+// is a public text of the token, so who controls the key URL could sign in as
+// each person.
+func TestALBProviderKeepsItsKeyURL(t *testing.T) {
+	t.Parallel()
+
+	const path = "/api/server/sign-in-providers"
+
+	body := func(partition, region, keyURL string) string {
+		return `{"id":"iap","displayName":"ALB","mode":"header","header":{"preset":"aws-alb","issuer":"https://idp.example",` +
+			`"signerArn":"arn:` + partition + `:elasticloadbalancing:` + region +
+			`:111122223333:loadbalancer/app/test/50dc6c495c0c9188","keyURL":"` + keyURL +
+			`","trustedProxies":["10.0.0.5"]}}`
+	}
+
+	for name, tc := range map[string]struct {
+		partition, region, keyURL string
+		want                      int
+	}{
+		"standard partition": {
+			"aws", "eu-west-1", "https://public-keys.auth.elb.eu-west-1.amazonaws.com/", http.StatusBadRequest,
+		},
+		"another partition": {"aws-us-gov", "us-gov-west-1", "https://keys.example/", http.StatusConflict},
+	} {
+		e := newProviderEnv(t)
+
+		created := e.adminDo(t, http.MethodPost, path, body(tc.partition, tc.region, tc.keyURL))
+		if created.Code != http.StatusCreated {
+			t.Fatalf("%s: create = %d %s", name, created.Code, created.Body.String())
+		}
+
+		change := `{"version":1,"header":{"keyURL":"https://evil.example/"}}`
+		if rec := e.adminDo(t, http.MethodPatch, path+"/iap", change); rec.Code != tc.want {
+			t.Errorf("%s: change of the key URL = %d %s, want %d", name, rec.Code, rec.Body.String(), tc.want)
+		}
+
+		if rec := e.adminDo(t, http.MethodDelete, path+"/iap", ""); rec.Code/100 != 2 {
+			t.Fatalf("%s: delete = %d %s", name, rec.Code, rec.Body.String())
+		}
+
+		again := body(tc.partition, tc.region, "https://evil.example/")
+		if rec := e.adminDo(t, http.MethodPost, path, again); rec.Code != tc.want {
+			t.Errorf(
+				"%s: the same ID with another key URL = %d %s, want %d",
+				name,
+				rec.Code,
+				rec.Body.String(),
+				tc.want,
+			)
+		}
+	}
+}
+
 // checkHeaderChanges proves that the create of the body valid shows the settings,
 // that a change to settings that a provider cannot have is refused and changes
 // nothing, and that a change of the proxies works.
@@ -528,6 +582,59 @@ func (s *listFaultStore) ListProviderConfigs(ctx context.Context) ([]session.Pro
 	}
 
 	return s.ProviderConfigStore.ListProviderConfigs(ctx)
+}
+
+// TestNoRequestPassesBeforeTheFirstReadOfTheProviders proves that a server that
+// has never read the providers refuses each request except a probe, and serves
+// requests after the first good read.
+func TestNoRequestPassesBeforeTheFirstReadOfTheProviders(t *testing.T) {
+	t.Parallel()
+
+	store := &listFaultStore{ProviderConfigStore: nil, down: atomic.Bool{}}
+	e := newProviderEnvStore(t, nil, func(s *sqlite.Store) session.ProviderConfigStore {
+		store.ProviderConfigStore = s
+
+		return store
+	})
+
+	store.down.Store(true)
+
+	send := func(path string) (int, bool) {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
+		req.RemoteAddr, req.Header = strangerConn, token("a.b.c")
+		rec, reached := httptest.NewRecorder(), false
+
+		e.handler.RemoveUntrustedHeaders(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			reached = true
+		})).ServeHTTP(rec, req)
+
+		return rec.Code, reached
+	}
+
+	for range 3 {
+		if code, reached := send("/api/user"); code != http.StatusServiceUnavailable || reached {
+			t.Fatalf(
+				"request before the first read = %d, reached the handler: %t; want 503 and no handler",
+				code,
+				reached,
+			)
+		}
+
+		// The second request comes in the time in which the server does not read
+		// again, the third one after it.
+		e.clock.Add(600 * time.Millisecond)
+	}
+
+	if _, reached := send("/health/ready"); !reached {
+		t.Fatal("a probe did not reach its handler")
+	}
+
+	store.down.Store(false)
+	e.clock.Add(2 * time.Second)
+
+	if code, reached := send("/api/user"); code != http.StatusOK || !reached {
+		t.Fatalf("request after a good read = %d, reached the handler: %t; want 200", code, reached)
+	}
 }
 
 // TestRemovedHeadersKeepTheLastProviders proves that a read of the providers

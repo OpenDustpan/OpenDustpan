@@ -22,9 +22,13 @@ import (
 // Bounds of the read of the header providers.
 const (
 	// headerRulesAge is the longest time between a change of a provider and its
-	// effect on the removal of the headers. A sign-in reads its provider again,
-	// so a change applies to it at once.
+	// effect on the removal of the headers, while the providers can be read. A
+	// sign-in reads its provider again, so it refuses a removed proxy at once. A
+	// new proxy works after the next read here.
 	headerRulesAge = 10 * time.Second
+	// headerRulesRetry is the time after a failed first read in which the server
+	// refuses requests and does not read again.
+	headerRulesRetry = time.Second
 	// headerRulesTimeout bounds one read.
 	headerRulesTimeout = 2 * time.Second
 )
@@ -40,10 +44,13 @@ type headerRules struct {
 	rules  []headerauth.Rule
 }
 
-// headerRuleCache keeps the last headerRules. The zero value is empty.
+// headerRuleCache keeps the last headerRules. The zero value is empty. The
+// field failedAt is the time of the last failed read while there is no last
+// answer; the mutex guards it.
 type headerRuleCache struct {
-	last    atomic.Pointer[headerRules]
-	reading sync.Mutex
+	failedAt time.Time
+	last     atomic.Pointer[headerRules]
+	reading  sync.Mutex
 }
 
 // strippedKey carries the *strippedHeaders of a request.
@@ -81,7 +88,14 @@ func (h *Handler) RemoveUntrustedHeaders(next http.Handler) http.Handler {
 
 		peer := headerauth.PeerOf(r)
 
-		removed := headerauth.Strip(r, peer, h.headerRules(r.Context()))
+		rules, ok := h.headerRules(r.Context())
+		if !ok {
+			h.refuseUnreadHeaders(w, r)
+
+			return
+		}
+
+		removed := headerauth.Strip(r, peer, rules)
 		if len(removed) == 0 {
 			next.ServeHTTP(w, r)
 
@@ -101,6 +115,23 @@ func (h *Handler) RemoveUntrustedHeaders(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+// refuseUnreadHeaders answers 503 and writes one audit entry, within the bound
+// of the denial limiter.
+func (h *Handler) refuseUnreadHeaders(w http.ResponseWriter, r *http.Request) {
+	var p identity.Principal
+
+	p.Subject = "sign-in:header"
+
+	h.guard.RecordKeyed(r.Context(), r, p, denials.Denial{
+		Action: identity.Action(session.ActionSignIn), Object: identity.ServerObject(),
+		Reason:       "the server cannot read the sign-in providers, so it does not know which headers to remove",
+		ReasonWithin: nil, Window: 0,
+	}, denials.KeyHint{Code: errcode.SignInProvidersUnavailable, ByClient: false})
+	h.writeCoded(r.Context(), w,
+		failCoded(http.StatusServiceUnavailable, "the server cannot read the sign-in providers: try again later",
+			errcode.SignInProvidersUnavailable))
 }
 
 // recordRemovedHeader writes the audit entry of a request whose header the
@@ -142,29 +173,41 @@ func takeStripped(r *http.Request, id string) bool {
 // headerRules returns the header of each enabled header provider and its
 // proxies. It reads the providers at most once in headerRulesAge. While one
 // request reads them, the others use the last answer. A read that fails keeps
-// the last answer and writes a WARN line.
-func (h *Handler) headerRules(ctx context.Context) []headerauth.Rule {
+// the last answer and writes a WARN line. Before the first good read there is no
+// answer to keep, and headerRules returns false: a request must not pass with a
+// header that nothing checked.
+func (h *Handler) headerRules(ctx context.Context) ([]headerauth.Rule, bool) {
 	c := h.headers
 
 	last := c.last.Load()
 	if last != nil && h.signIn.sessions.Now().Sub(last.readAt).Abs() < headerRulesAge {
-		return last.rules
+		return last.rules, true
 	}
 
 	if last == nil {
 		c.reading.Lock()
 	} else if !c.reading.TryLock() {
-		return last.rules
+		return last.rules, true
 	}
 
 	defer c.reading.Unlock()
 
 	// Another request can have read the providers while this one waited.
 	if again := c.last.Load(); again != last {
-		return again.rules
+		return again.rules, true
 	}
 
-	next := &headerRules{readAt: h.signIn.sessions.Now(), rules: nil}
+	return h.readHeaderRules(ctx, last)
+}
+
+// readHeaderRules reads the providers and keeps the answer. The caller holds
+// the mutex of the cache, and last is the last answer, or nil.
+func (h *Handler) readHeaderRules(ctx context.Context, last *headerRules) ([]headerauth.Rule, bool) {
+	c, now := h.headers, h.signIn.sessions.Now()
+
+	if last == nil && !c.failedAt.IsZero() && now.Sub(c.failedAt).Abs() < headerRulesRetry {
+		return nil, false
+	}
 
 	// The answer serves other requests too, so the end of this request does not
 	// stop the read.
@@ -172,28 +215,40 @@ func (h *Handler) headerRules(ctx context.Context) []headerauth.Rule {
 	defer cancel()
 
 	providers, err := h.signIn.admin.List(ctx)
-	if err != nil {
-		h.logger.WarnContext(ctx, "the read of the header providers failed; the server keeps the last list",
-			slog.String("error", err.Error()))
 
-		if last != nil {
-			next.rules = last.rules
-		}
-
+	switch {
+	case err == nil:
+		next := &headerRules{readAt: now, rules: rulesOf(providers)}
 		c.last.Store(next)
 
-		return next.rules
+		return next.rules, true
+	case last == nil:
+		c.failedAt = now
+
+		h.logger.ErrorContext(ctx, "the first read of the header providers failed; the server refuses requests",
+			slog.String("error", err.Error()))
+
+		return nil, false
+	default:
+		h.logger.WarnContext(ctx, "the read of the header providers failed; the server keeps the last list",
+			slog.String("error", err.Error()))
+		c.last.Store(&headerRules{readAt: now, rules: last.rules})
+
+		return last.rules, true
 	}
+}
+
+// rulesOf returns the rule of each enabled header provider.
+func rulesOf(providers []session.ProviderConfig) []headerauth.Rule {
+	var rules []headerauth.Rule
 
 	for i := range providers {
 		if p := &providers[i]; p.Mode == session.ModeHeader && p.Enabled {
-			next.rules = append(next.rules, headerauth.Rule{
+			rules = append(rules, headerauth.Rule{
 				ProviderID: p.ID, Header: p.HeaderName, TrustedProxies: p.HeaderTrustedProxies,
 			})
 		}
 	}
 
-	c.last.Store(next)
-
-	return next.rules
+	return rules
 }

@@ -459,6 +459,7 @@ const (
 	ErrorCodeSettingsValueInvalid                  ErrorCode = "settings.value-invalid"
 	ErrorCodeSignInFailed                          ErrorCode = "sign-in.failed"
 	ErrorCodeSignInFreshUnsupported                ErrorCode = "sign-in.fresh-unsupported"
+	ErrorCodeSignInProvidersUnavailable            ErrorCode = "sign-in.providers-unavailable"
 	ErrorCodeSignInRefused                         ErrorCode = "sign-in.refused"
 	ErrorCodeSignInSubjectMissing                  ErrorCode = "sign-in.subject-missing"
 	ErrorCodeSignInUnavailable                     ErrorCode = "sign-in.unavailable"

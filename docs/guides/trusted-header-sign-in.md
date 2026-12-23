@@ -47,7 +47,7 @@ The fields of `header`:
 | `name` | The name of the header. A preset other than `custom` gives it. |
 | `issuer` | The issuer of the token. The preset `google-iap` gives it. |
 | `audience` | The audience of the token. Required, except for `aws-alb`, which has none. |
-| `keyURL` | The `https` URL of the keys. Each preset other than `custom` gives it. For `aws-alb` outside the standard partition of AWS, you set it. |
+| `keyURL` | The `https` URL of the keys. Each preset other than `custom` gives it. For `aws-alb` outside the standard partition of AWS, you set it. In that partition, another URL answers 400. |
 | `signerArn` | The ARN of the Application Load Balancer. Only for `aws-alb`, and required there. |
 | `clientID` | The client ID of the authenticate rule. Only for `aws-alb`, and optional. |
 | `trustedProxies` | 1 to 64 IP addresses or CIDR ranges. Required. |
@@ -65,7 +65,7 @@ The rules:
 - `autoCreate` is true when absent: the first sign-in of a person makes the
   principal. Set `"autoCreate": false` when an administrator must make each
   principal first.
-- The server records the issuer and the key URL, or the signer ARN, of each
+- The server records the issuer, the key URL and the signer ARN of each
   provider ID. A change of one of them answers 409, because another issuer
   could then sign in as each person. Make a new provider ID instead. A load
   balancer that you make again has a new ARN, so it needs a new provider ID.
@@ -101,8 +101,15 @@ front of each route, so no part of the server reads a header that a client
 forged. When two providers read the same header, a proxy of one of them is
 enough to keep it.
 
-The removal uses a change of a provider after at most 10 seconds. A sign-in
-uses the change at once.
+The removal reads the providers again after 10 seconds, so a new proxy can need
+10 seconds before a sign-in through it works. A sign-in refuses a removed proxy
+or a disabled provider at once.
+
+When the server cannot read the providers, it uses the last list that it read
+and writes a WARN line. A server that has never read them does not know which
+headers to remove. It answers 503 with the code
+`sign-in.providers-unavailable` to each request except the probes under
+`/health/`, and writes an ERROR line and an audit entry.
 
 A removed header writes a denied audit entry. Its reason starts with
 `sign-in.untrusted-proxy` and names the provider and the address of the
@@ -121,8 +128,8 @@ The server checks these items:
   The server refuses `none` and each HMAC algorithm.
 - The issuer (`iss`) and the audience (`aud`).
 - The time. `exp` must be in the future and `iat` must not be in the
-  future, with 60 seconds of clock skew. The server refuses a token that
-  lives more than 24 hours.
+  future, with 60 seconds of clock skew. The server refuses a token whose
+  `exp` is more than 24 hours from now.
 - A header that names or holds a key (`jku`, `jwk`, `x5u`, `x5c`). The
   server refuses it. The key always comes from the key URL.
 

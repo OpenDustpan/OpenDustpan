@@ -458,18 +458,17 @@ func (a *ProviderAdmin) validate(p ProviderConfig) error {
 		return err
 	}
 
-	switch p.Mode {
-	case ModeCAS:
+	if p.Mode == ModeCAS {
 		return a.validateCASURLs(p)
-	case ModeHeader:
+	}
+
+	if p.Mode == ModeHeader {
 		if err := a.egress.CheckURL(p.HeaderKeyURL, egress.HTTPSOnly); err != nil {
 			return fmt.Errorf("%w: the key URL: %w", ErrInvalidProvider, err)
 		}
-
-		return nil
-	default:
-		return nil
 	}
+
+	return nil
 }
 
 // validateCASURLs returns ErrInvalidProvider when the server has no public URL with
