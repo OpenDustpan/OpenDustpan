@@ -430,6 +430,7 @@ func pgCopyWorkspaceTables() []pgCopyTable {
 				"lock_job_id",
 				"locked_at_ms",
 				"current_state_version_id",
+				"state_generation",
 				pgColCreatedAtMs,
 				pgColUpdatedAtMs,
 				"allow_forced_writes",

@@ -455,6 +455,9 @@ func unitStateTofuForceUnlock(
 		t.Fatalf("CreateStateVersion = %v", createErr)
 	}
 
+	scope := releaseScope{current: current.ID, fence: fence, unit: unit}
+	scope.check(t, s, released, fenceVersion)
+
 	err = s.FenceAndUnlock(t.Context(), released, fenceVersion, current.ID, fence, stateOriginEntry(unit))
 	if err != nil {
 		t.Fatalf("FenceAndUnlock = %v", err)
@@ -582,21 +585,7 @@ func unitStateFinalize(
 ) workspace.StateVersion {
 	t.Helper()
 
-	ns, err := s.GetNamespace(t.Context(), fence.Namespace)
-	if err != nil {
-		t.Fatalf("GetNamespace = %v", err)
-	}
-
-	sv.Status = workspace.StatusFinalized
-	sv.FinalizedAt = time.UnixMilli(unitStateWriteAtMs + 1000).UTC()
-	sv.ClientEncrypted = workspace.ClientEncryptedNo
-	sv.Content = blob.Key("namespaces/" + ns.ID.String() + "/tofu/" + sv.Workspace.String() + "/" +
-		sv.ID.String() + "/a1")
-	sv.Size = int64(len(unitStateContent))
-
-	if _, err := s.RecordUploadAttempt(t.Context(), sv.ID, sv.Content, fence); err != nil {
-		t.Fatalf("RecordUploadAttempt = %v", err)
-	}
+	sv = publicationAttempt(t, s, sv, fence)
 
 	if expect == "" {
 		if err := s.FinalizeStateVersion(t.Context(), sv, fence); err != nil {

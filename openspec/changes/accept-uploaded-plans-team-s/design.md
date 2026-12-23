@@ -252,6 +252,25 @@ No new Go port or conformance sentinel is defined here.
    Audit failure blocks publication. Persist recovery work for an unavailable
    sink. A lost response after commit still has one success.
 
+## Workspace generation (agent decision)
+
+Count each publication on the OpenTofu workspace row. Zero and an empty
+pointer mean that the workspace has no state. A failed read or an invalid
+pointer must stop publication. Update the pointer and counter in the same
+fenced transaction. Refuse overflow. A database sequence can advance on
+rollback (PostgreSQL 18, section 9.17, Sequence Manipulation Functions).
+
+A restore of a state version and a forced unlock that writes state each
+advance the counter, even for identical bytes. A lock release alone, a
+soft delete and recovery of that workspace preserve the counter. Purge
+removes the workspace. Check the immutable workspace ID on each comparison.
+
+Portable restore copies the saved counter and can rewind it. Before upload
+activation, require that the failover version exceeds the live and saved
+failover versions after a restore. Check it through commit. See #5756.
+A generation can detect a write during an upload. It cannot prove which
+state the client used to produce the plan.
+
 ## Gaps on main
 
 `pkg/job/recorder.go` PutPlan and `pkg/job/planparts.go` BeginPlan,
