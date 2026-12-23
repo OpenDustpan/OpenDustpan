@@ -301,9 +301,11 @@ func (d *dispatcher) start(ctx context.Context, t *Trigger, p startPlan) (job.ID
 	if p.actor == nil {
 		err = d.checkService(ctx, t, actor.Principal)
 	} else {
-		// Defense in depth: the manual caller can also be the saver. Check
-		// each action without the roles and groups cached by the caller checks.
-		err = d.savers.CheckStart(access.WithoutRequestCache(ctx), *t)
+		// Defense in depth: the manual caller can also be the saver, and the
+		// checks of the caller cached the roles and groups. The new cache makes
+		// the saver check read them again, one time for all its actions. This
+		// check does not rely on the checks of the caller.
+		err = d.savers.CheckStart(access.WithRequestCache(ctx), *t)
 	}
 	if err != nil {
 		if p.actor != nil && !errors.Is(err, ErrSaverDenied) {
