@@ -191,6 +191,12 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		return nil, fmt.Errorf("server api: %w", err)
 	}
 
+	return completeServerHandler(handler, in)
+}
+
+// completeServerHandler gives handler the parts that it takes after its
+// construction.
+func completeServerHandler(handler *serverapi.Handler, in *serverHandlerInputs) (http.Handler, error) {
 	// The handler asks the same policy as the services and the store.
 	handler.SetFreshPolicy(in.fresh)
 

@@ -297,6 +297,7 @@ const (
 	ErrorCodeMfaPasskeySuspended                   ErrorCode = "mfa.passkey-suspended"
 	ErrorCodeMfaRateLimited                        ErrorCode = "mfa.rate-limited"
 	ErrorCodeMfaSessionRequired                    ErrorCode = "mfa.session-required"
+	ErrorCodeMfaSignInBusy                         ErrorCode = "mfa.sign-in-busy"
 	ErrorCodeMfaSignInFailed                       ErrorCode = "mfa.sign-in-failed"
 	ErrorCodeMfaUnavailable                        ErrorCode = "mfa.unavailable"
 	ErrorCodeMtlsAmbiguousRule                     ErrorCode = "mtls.ambiguous-rule"

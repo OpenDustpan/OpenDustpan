@@ -4348,6 +4348,16 @@ type requestAddr struct {
 	untrusted *clientip.ForwardWatch
 }
 
+// warn reports a request whose forwarding header does not fit the trusted
+// proxies: a trusted proxy that sent none, or another peer that sent one.
+func (a requestAddr) warn(ctx context.Context, r *http.Request, resolved netip.Addr, logger *slog.Logger) {
+	if a.warns != nil {
+		a.warns.warnMissingHeader(ctx, r, resolved, a.resolver, logger)
+	}
+
+	a.noteUntrustedForwarder(ctx, r, logger)
+}
+
 func adapterLabelForPattern(labels map[string]string, pattern string) string {
 	if label, ok := labels[pattern]; ok {
 		return label
@@ -4384,11 +4394,7 @@ func withRequestLog(
 		resolved := addr.resolver.Resolve(r)
 		ctx := clientip.WithAddr(r.Context(), resolved)
 
-		if addr.warns != nil {
-			addr.warns.warnMissingHeader(ctx, r, resolved, addr.resolver, logger)
-		}
-
-		addr.noteUntrustedForwarder(ctx, r, logger)
+		addr.warn(ctx, r, resolved, logger)
 
 		id := newRequestID()
 		// A direct assignment keeps the header name of ADR 32. The key is already

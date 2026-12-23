@@ -172,13 +172,13 @@ func TestPasskeySignInRefusesABadCookie(t *testing.T) {
 	t.Parallel()
 
 	cases := []badCookieCase{
-		{name: "missing", cause: "no challenge cookie", value: nil},
+		{name: "missing", cause: "no challenge cookie", usesUp: false, value: nil},
 		{
-			name: "empty", cause: "challenge cookie not valid",
+			name: "empty", cause: "challenge cookie not valid", usesUp: false,
 			value: func(*testing.T, *passkeySignInEnv) string { return "" },
 		},
 		{
-			name: "changed", cause: "challenge cookie not valid",
+			name: "changed", cause: "challenge cookie not valid", usesUp: false,
 			value: func(_ *testing.T, e *passkeySignInEnv) string {
 				v := []byte(e.cookie.Value)
 				i := len(v) - 10
@@ -188,7 +188,7 @@ func TestPasskeySignInRefusesABadCookie(t *testing.T) {
 			},
 		},
 		{
-			name: "another key ring", cause: "challenge cookie not valid",
+			name: "another key ring", cause: "challenge cookie not valid", usesUp: false,
 			value: func(t *testing.T, e *passkeySignInEnv) string {
 				t.Helper()
 
@@ -196,7 +196,7 @@ func TestPasskeySignInRefusesABadCookie(t *testing.T) {
 			},
 		},
 		{
-			name: "expired", cause: "challenge expired",
+			name: "expired", cause: "challenge expired", usesUp: false,
 			value: func(t *testing.T, e *passkeySignInEnv) string {
 				t.Helper()
 
@@ -207,7 +207,7 @@ func TestPasskeySignInRefusesABadCookie(t *testing.T) {
 			},
 		},
 		{
-			name: "another purpose", cause: "challenge cookie not valid",
+			name: "another purpose", cause: "challenge cookie not valid", usesUp: false,
 			value: func(t *testing.T, e *passkeySignInEnv) string {
 				t.Helper()
 
@@ -228,7 +228,7 @@ func TestPasskeySignInRefusesABadCookie(t *testing.T) {
 			},
 		},
 		{
-			name: "of another start", cause: "",
+			name: "of another start", cause: "", usesUp: false,
 			value: func(t *testing.T, e *passkeySignInEnv) string {
 				t.Helper()
 
@@ -489,8 +489,17 @@ func TestPasskeySignInFailsClosedWithNoReplayStore(t *testing.T) {
 		}
 
 		svc, err := mfasvc.New(mfasvc.Config{
-			Store: st, Used: downReplays{}, Principals: st, Lanes: nil, RP: rp, Audit: st, Now: nil, Log: slog.New(slog.DiscardHandler),
-			Authorizer: nil, Reach: nil, FreshWindow: nil,
+			Store:       st,
+			Used:        downReplays{},
+			Principals:  st,
+			Lanes:       nil,
+			RP:          rp,
+			Audit:       st,
+			Now:         nil,
+			Log:         slog.New(slog.DiscardHandler),
+			Authorizer:  nil,
+			Reach:       nil,
+			FreshWindow: nil,
 		})
 		if err != nil {
 			t.Fatalf("passkey service: %v", err)

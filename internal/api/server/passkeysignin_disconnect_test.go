@@ -384,3 +384,55 @@ func TestPasskeySignInRefusalsKeepTheirOwnEntry(t *testing.T) {
 		t.Errorf("entries of the invalid reason, the outage and the budget = %v, want 1 each", got)
 	}
 }
+
+// TestPasskeySignInCountEntryNamesTheCause sends many refusals of each cause that
+// shares entries. The entry with the count names the code of its own cause, so an
+// administrator can tell an outage from a flood.
+func TestPasskeySignInCountEntryNamesTheCause(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, body, action, object string
+		status                     int
+		spent, down                bool
+	}{
+		{
+			name: "spent budget", body: "{}", action: string(session.ActionSignIn),
+			object: "installation/server:sign-in:passkey:budget", status: http.StatusTooManyRequests, spent: true, down: false,
+		},
+		{
+			name: "invalid reason", body: signInFinishBody(t, []byte("{}"), "\u200b"), action: "passkey.sign-in-refused",
+			object: "installation/server:sign-in:passkey:reason", status: http.StatusBadRequest, spent: false, down: false,
+		},
+		{
+			name: "outage", body: "{}", action: "passkey.sign-in-refused",
+			object: "installation/server:sign-in:passkey:cookie", status: http.StatusServiceUnavailable, spent: false, down: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newPasskeySignInEnvWith(t, func(in *apiserver.SignIn, _ *sqlite.Store) {
+				in.ChallengeSealer = downSealer{Sealer: in.ChallengeSealer, seal: false, open: tc.down}
+			})
+			e.failures.refuse = tc.spent
+			mark := lastSequence(serverEntries(t, e.f.store))
+
+			for range 3 {
+				if !tc.spent {
+					e.begin(t)
+				}
+
+				want(t, tc.name, e.post(t, signInFinishTarget, tc.body, nil), tc.status, "")
+			}
+
+			e.f.handler.FlushRefusals(t.Context())
+
+			got := entriesAfter(serverEntries(t, e.f.store), mark)
+			if len(got) != 2 || got[0].Action != tc.action || got[0].Object != tc.object ||
+				!strings.HasPrefix(got[0].Reason, "2 further refusals") {
+				t.Fatalf("entries = %+v, want one refusal and then a count of 2 for %s", got, tc.object)
+			}
+		})
+	}
+}

@@ -442,6 +442,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		freshGuard: newFreshGuard(freshstep.PolicyFunc(nil)),
 		mux:        newPatternMux(),
 		routes:     nil,
+		protection: nil,
 	}
 
 	if h.now == nil {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -81,6 +82,48 @@ func (f *fixture) glassKey(t *testing.T) *webauthntest.Credential {
 	return cred
 }
 
+// refusedCheck is an end that the service refuses after one signature check. decoy
+// says that the check runs against the key of no person.
+type refusedCheck struct {
+	cred   *webauthntest.Credential
+	change func(webauthntest.Ceremony) webauthntest.Ceremony
+	want   error
+	name   string
+	cause  string
+	decoy  bool
+}
+
+// suspendedKey registers a passkey of bob and suspends it with a counter that
+// does not grow.
+func (f *fixture) suspendedKey(t *testing.T) (*webauthntest.Credential, mfa.Passkey) {
+	t.Helper()
+
+	cred, key := f.register(t, bob, "phone")
+
+	if _, err := f.finish(t, signIn(), f.assertion(t, signIn(), cred, counter(10))); err != nil {
+		t.Fatalf("sign-in with counter 10: %v", err)
+	}
+
+	_, err := f.finish(t, signIn(), f.assertion(t, signIn(), cred, counter(7)))
+	if !errors.Is(err, mfa.ErrCounterRegressed) {
+		t.Fatalf("sign-in with counter 7: %v, want ErrCounterRegressed", err)
+	}
+
+	return cred, key
+}
+
+// unknownKey returns a credential of alice that the store does not hold.
+func unknownKey(t *testing.T) *webauthntest.Credential {
+	t.Helper()
+
+	cred, err := webauthntest.NewCredential([]byte(alice), false)
+	if err != nil {
+		t.Fatalf("credential: %v", err)
+	}
+
+	return cred
+}
+
 // TestSignInCheckTakesTheSameWork refuses a response of each kind that names no
 // good passkey. Each one runs one signature check. A response of an unknown
 // credential, a known credential with a wrong person and a suspended passkey run
@@ -90,31 +133,14 @@ func TestSignInCheckTakesTheSameWork(t *testing.T) {
 
 	f := newFixture(t)
 	known, knownKey := f.register(t, alice, "laptop")
-	suspended, suspendedKey := f.register(t, bob, "phone")
+	suspended, suspendedKey := f.suspendedKey(t)
 
-	if _, err := f.finish(t, signIn(), f.assertion(t, signIn(), suspended, counter(10))); err != nil {
-		t.Fatalf("sign-in with counter 10: %v", err)
-	}
-
-	_, err := f.finish(t, signIn(), f.assertion(t, signIn(), suspended, counter(7)))
-	if !errors.Is(err, mfa.ErrCounterRegressed) {
-		t.Fatalf("sign-in with counter 7: %v, want ErrCounterRegressed", err)
-	}
-
-	unknown, err := webauthntest.NewCredential([]byte(alice), false)
-	if err != nil {
-		t.Fatalf("credential: %v", err)
-	}
-
-	for _, tc := range []struct {
-		cred   *webauthntest.Credential
-		change func(webauthntest.Ceremony) webauthntest.Ceremony
-		want   error
-		name   string
-		cause  string
-		decoy  bool
-	}{
-		{name: "unknown", cred: unknown, change: same, want: mfa.ErrNotFound, cause: "unknown passkey", decoy: true},
+	// The cases share the audit log of the fixture, so they run one by one.
+	for _, tc := range []refusedCheck{
+		{
+			name: "unknown", cred: unknownKey(t), change: same, want: mfa.ErrNotFound, cause: "unknown passkey",
+			decoy: true,
+		},
 		{
 			name: "bad signature", cred: known, change: webauthntest.Ceremony.WithBadSignature,
 			want: mfa.ErrVerification, cause: "response failed a check", decoy: false,
@@ -129,36 +155,41 @@ func TestSignInCheckTakesTheSameWork(t *testing.T) {
 			cause: "passkey is suspended", decoy: true,
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rp := watched(t)
-			before := len(f.entries(t, mfasvc.ActionCeremonyRefused))
+		f.checkRefused(t, &tc, knownKey.PublicKey, suspendedKey.PublicKey)
+	}
+}
 
-			_, err := f.finishOn(t, f.withRP(t, rp), signIn(), f.assertion(t, signIn(), tc.cred, tc.change))
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("err = %v, want %v", err, tc.want)
-			}
+// checkRefused runs the end tc and checks its signature check and its entry.
+// stored are the public keys of the passkeys in the store.
+func (f *fixture) checkRefused(t *testing.T, tc *refusedCheck, stored ...[]byte) {
+	t.Helper()
 
-			if len(rp.calls) != 1 || !errors.Is(rp.calls[0].err, mfa.ErrVerification) {
-				t.Fatalf("signature checks = %+v, want one that failed", rp.calls)
-			}
+	rp := watched(t)
+	before := len(f.entries(t, mfasvc.ActionCeremonyRefused))
 
-			key := rp.calls[0].key
-			stored := bytes.Equal(key.PublicKey, knownKey.PublicKey) || bytes.Equal(key.PublicKey, suspendedKey.PublicKey)
+	_, err := f.finishOn(t, f.withRP(t, rp), signIn(), f.assertion(t, signIn(), tc.cred, tc.change))
+	if !errors.Is(err, tc.want) {
+		t.Fatalf("%s: err = %v, want %v", tc.name, err, tc.want)
+	}
 
-			if stored == tc.decoy {
-				t.Fatalf("check against a stored key = %v, want %v", stored, !tc.decoy)
-			}
+	if len(rp.calls) != 1 || !errors.Is(rp.calls[0].err, mfa.ErrVerification) {
+		t.Fatalf("%s: signature checks = %+v, want one that failed", tc.name, rp.calls)
+	}
 
-			if len(key.PublicKey) != len(knownKey.PublicKey) {
-				t.Fatalf("the key has %d bytes, want %d as a stored P-256 key", len(key.PublicKey),
-					len(knownKey.PublicKey))
-			}
+	key := rp.calls[0].key.PublicKey
 
-			es := f.entries(t, mfasvc.ActionCeremonyRefused)
-			if len(es) != before+1 || es[0].Changes[0].New != tc.cause {
-				t.Fatalf("entries = %+v, want one more with the cause %q", es, tc.cause)
-			}
-		})
+	known := slices.ContainsFunc(stored, func(k []byte) bool { return bytes.Equal(k, key) })
+	if known == tc.decoy {
+		t.Fatalf("%s: check against a stored key = %v, want %v", tc.name, known, !tc.decoy)
+	}
+
+	if len(key) != len(stored[0]) {
+		t.Fatalf("%s: the key has %d bytes, want %d as a stored P-256 key", tc.name, len(key), len(stored[0]))
+	}
+
+	es := f.entries(t, mfasvc.ActionCeremonyRefused)
+	if len(es) != before+1 || es[0].Changes[0].New != tc.cause {
+		t.Fatalf("%s: entries = %+v, want one more with the cause %q", tc.name, es, tc.cause)
 	}
 }
 
@@ -170,13 +201,12 @@ func TestDecoyKeyIsAGoodKey(t *testing.T) {
 
 	f := newFixture(t)
 
-	cred, err := webauthntest.NewCredential([]byte(alice), false)
-	if err != nil {
-		t.Fatalf("credential: %v", err)
-	}
-
 	rp := watched(t)
-	_, _ = f.finishOn(t, f.withRP(t, rp), signIn(), f.assertion(t, signIn(), cred, same))
+
+	_, err := f.finishOn(t, f.withRP(t, rp), signIn(), f.assertion(t, signIn(), unknownKey(t), same))
+	if !errors.Is(err, mfa.ErrNotFound) {
+		t.Fatalf("sign-in with an unknown passkey: %v, want ErrNotFound", err)
+	}
 
 	if len(rp.calls) != 1 {
 		t.Fatalf("signature checks = %d, want 1", len(rp.calls))
@@ -258,6 +288,17 @@ func TestBreakGlassHasItsOwnLane(t *testing.T) {
 	done.Wait()
 }
 
+// unrecorded is an end that the service refuses with no entry of its own. spent
+// is the count of units that it spends.
+type unrecorded struct {
+	svc    *mfasvc.Service
+	cred   *webauthntest.Credential
+	change func(webauthntest.Ceremony) webauthntest.Ceremony
+	want   error
+	name   string
+	spent  int
+}
+
 // TestSignInRefusalOverTheBudgetIsNotRecorded refuses a response of an address
 // with a spent budget, and one that meets an outage. The caller must record
 // both. An outage spends nothing.
@@ -268,45 +309,45 @@ func TestSignInRefusalOverTheBudgetIsNotRecorded(t *testing.T) {
 	cred, _ := f.register(t, alice, "laptop")
 	down, _ := f.recording(t, counting(t, false), errReplayStore)
 
-	for _, tc := range []struct {
-		svc    *mfasvc.Service
-		change func(webauthntest.Ceremony) webauthntest.Ceremony
-		want   error
-		name   string
-		spent  int
-	}{
+	// The cases share the audit log of the fixture, so they run one by one.
+	for _, tc := range []unrecorded{
 		{
-			name: "bad signature", svc: f.svc, change: webauthntest.Ceremony.WithBadSignature,
+			name: "bad signature", svc: f.svc, cred: cred, change: webauthntest.Ceremony.WithBadSignature,
 			want: mfa.ErrVerification, spent: 1,
 		},
-		{name: "outage", svc: down, change: same, want: mfa.ErrUnavailable, spent: 0},
+		{name: "outage", svc: down, cred: cred, change: same, want: mfa.ErrUnavailable, spent: 0},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			spent := 0
-			response := f.assertion(t, signIn(), cred, tc.change)
-			end := endOf(f.startOf(t, response), response)
-			end.Spend = func(context.Context) bool {
-				spent++
+		f.checkNotRecorded(t, &tc)
+	}
+}
 
-				return false
-			}
+// checkNotRecorded ends a sign-in of tc with a spent budget, and with none.
+func (f *fixture) checkNotRecorded(t *testing.T, tc *unrecorded) {
+	t.Helper()
 
-			_, err := tc.svc.FinishSignIn(t.Context(), anonymous(), end)
-			if !errors.Is(err, tc.want) || !errors.Is(err, mfasvc.ErrNotRecorded) {
-				t.Errorf("err = %v, want %v with ErrNotRecorded", err, tc.want)
-			}
+	spent := 0
+	response := f.assertion(t, signIn(), tc.cred, tc.change)
+	end := endOf(f.startOf(t, response), response)
+	end.Spend = func(context.Context) bool {
+		spent++
 
-			end = endOf(f.startOf(t, response), response)
-			end.Spend = nil
+		return false
+	}
 
-			if _, err := tc.svc.FinishSignIn(t.Context(), anonymous(), end); !errors.Is(err, mfasvc.ErrNotRecorded) {
-				t.Errorf("err with no budget = %v, want ErrNotRecorded", err)
-			}
+	_, err := tc.svc.FinishSignIn(t.Context(), anonymous(), end)
+	if !errors.Is(err, tc.want) || !errors.Is(err, mfasvc.ErrNotRecorded) {
+		t.Errorf("%s: err = %v, want %v with ErrNotRecorded", tc.name, err, tc.want)
+	}
 
-			if es := f.entries(t, mfasvc.ActionCeremonyRefused); spent != tc.spent || len(es) != 0 {
-				t.Errorf("units = %d, entries = %+v, want %d and none", spent, es, tc.spent)
-			}
-		})
+	end = endOf(f.startOf(t, response), response)
+	end.Spend = nil
+
+	if _, err := tc.svc.FinishSignIn(t.Context(), anonymous(), end); !errors.Is(err, mfasvc.ErrNotRecorded) {
+		t.Errorf("%s: err with no budget = %v, want ErrNotRecorded", tc.name, err)
+	}
+
+	if es := f.entries(t, mfasvc.ActionCeremonyRefused); spent != tc.spent || len(es) != 0 {
+		t.Errorf("%s: units = %d, entries = %+v, want %d and none", tc.name, spent, es, tc.spent)
 	}
 }
 

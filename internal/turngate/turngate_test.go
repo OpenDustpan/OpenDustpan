@@ -3,6 +3,7 @@ package turngate_test
 import (
 	"context"
 	"errors"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -195,7 +196,7 @@ func TestPlacesHoldUnderLoad(t *testing.T) {
 				t.Errorf("%d calls of one source, want at most %d", n, perSource)
 			}
 
-			time.Sleep(50 * time.Microsecond)
+			runtime.Gosched()
 			each[i%len(each)].Add(-1)
 			total.Add(-1)
 		})
@@ -207,7 +208,12 @@ func TestPlacesHoldUnderLoad(t *testing.T) {
 		t.Fatalf("waiting = %d, want 0", n)
 	}
 
+	leaves := make([]func(), 0, places)
 	for _, key := range []string{"x", "y", "z"} {
-		defer enter(t, g, key)()
+		leaves = append(leaves, enter(t, g, key))
+	}
+
+	for _, leave := range leaves {
+		leave()
 	}
 }

@@ -385,11 +385,29 @@ func TestNewNeedsEachDependency(t *testing.T) {
 
 	cases := []mfasvc.Config{
 		{
-			Store: nil, Used: f.store, Principals: f.store, Lanes: nil, RP: rp, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
+			Store:       nil,
+			Used:        f.store,
+			Principals:  f.store,
+			Lanes:       nil,
+			RP:          rp,
+			Audit:       f.store,
+			Now:         nil,
+			Log:         nil,
+			Authorizer:  nil,
+			Reach:       nil,
 			FreshWindow: nil,
 		},
 		{
-			Store: f.store, Used: nil, Principals: f.store, Lanes: nil, RP: rp, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
+			Store:       f.store,
+			Used:        nil,
+			Principals:  f.store,
+			Lanes:       nil,
+			RP:          rp,
+			Audit:       f.store,
+			Now:         nil,
+			Log:         nil,
+			Authorizer:  nil,
+			Reach:       nil,
 			FreshWindow: nil,
 		},
 		{
@@ -397,11 +415,29 @@ func TestNewNeedsEachDependency(t *testing.T) {
 			Authorizer: nil, Reach: nil, FreshWindow: nil,
 		},
 		{
-			Store: f.store, Used: f.store, Principals: f.store, Lanes: nil, RP: nil, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
+			Store:       f.store,
+			Used:        f.store,
+			Principals:  f.store,
+			Lanes:       nil,
+			RP:          nil,
+			Audit:       f.store,
+			Now:         nil,
+			Log:         nil,
+			Authorizer:  nil,
+			Reach:       nil,
 			FreshWindow: nil,
 		},
 		{
-			Store: f.store, Used: f.store, Principals: f.store, Lanes: nil, RP: rp, Audit: nil, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
+			Store:       f.store,
+			Used:        f.store,
+			Principals:  f.store,
+			Lanes:       nil,
+			RP:          rp,
+			Audit:       nil,
+			Now:         nil,
+			Log:         nil,
+			Authorizer:  nil,
+			Reach:       nil,
 			FreshWindow: nil,
 		},
 	}
@@ -890,7 +926,16 @@ func TestFailsClosed(t *testing.T) {
 	f.wantRefusal(t, "finish with no store", err, mfa.ErrUnavailable, mfasvc.ActionCeremonyRefused)
 
 	quiet, err := mfasvc.New(mfasvc.Config{
-		Store: f.store, Used: f.store, Principals: f.store, Lanes: nil, RP: rp, Audit: failingAuditor{}, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
+		Store:       f.store,
+		Used:        f.store,
+		Principals:  f.store,
+		Lanes:       nil,
+		RP:          rp,
+		Audit:       failingAuditor{},
+		Now:         nil,
+		Log:         nil,
+		Authorizer:  nil,
+		Reach:       nil,
 		FreshWindow: nil,
 	})
 	if err != nil {

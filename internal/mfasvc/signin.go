@@ -77,9 +77,9 @@ func (s *Service) Lanes() *Lanes {
 	return s.lanes
 }
 
-// of returns the lane of a passkey.
-func (l *Lanes) of(breakGlass bool) *turngate.Gate {
-	if breakGlass {
+// of returns the lane of the passkey k.
+func (l *Lanes) of(k *signInKey) *turngate.Gate {
+	if k.breakGlass {
 		return l.breakGlass
 	}
 
@@ -202,7 +202,8 @@ func checkSignIn(
 		*seen = found.key
 	}
 
-	leave, err := s.lanes.of(found.breakGlass).Enter(in.signIn.wait, source)
+	//nolint:contextcheck // The wait ends with the client, and the checks after it do not.
+	leave, err := s.lanes.of(&found).Enter(in.signIn.wait, source)
 	if err != nil {
 		// Nothing was checked, so nothing failed for the account.
 		*seen = none
@@ -241,13 +242,15 @@ func (s *Service) lookUp(
 	ctx context.Context, in *finishInput, h mfa.ResponseHead, source string,
 ) (signInKey, error) {
 	var (
-		none  signInKey
+		empty signInKey
 		found signInKey
+		none  mfa.Challenge
 	)
 
+	//nolint:contextcheck // The wait ends with the client, and the read after it does not.
 	leave, err := s.lanes.lookups.Enter(in.signIn.wait, source)
 	if err != nil {
-		return none, fmt.Errorf("%w: %w", ErrBusy, err)
+		return empty, fmt.Errorf("%w: %w", ErrBusy, err)
 	}
 	defer leave()
 
@@ -260,7 +263,7 @@ func (s *Service) lookUp(
 		found.key.PersonID = decoyID
 		found.refused = &ceremonyRefusal{err: err, object: unknownObject, cause: "unknown passkey"}
 	default:
-		return none, s.refuseCeremony(ctx, in, &ceremonyRefusal{
+		return empty, s.refuseCeremony(ctx, in, &ceremonyRefusal{
 			err: err, object: unknownObject, cause: "passkey cannot be read",
 		})
 	}
@@ -269,7 +272,7 @@ func (s *Service) lookUp(
 	// work. No principal has the decoy ID.
 	p, err := s.principals.GetPrincipal(ctx, found.key.PersonID)
 	if err != nil && !errors.Is(err, principal.ErrNotFound) {
-		return none, s.refuseCeremony(ctx, in, &ceremonyRefusal{
+		return empty, s.refuseCeremony(ctx, in, &ceremonyRefusal{
 			err:    fmt.Errorf("%w: read the person of the passkey: %w", mfa.ErrUnavailable, err),
 			object: unknownObject, cause: "person of the passkey cannot be read",
 		})
@@ -281,7 +284,7 @@ func (s *Service) lookUp(
 
 	found.breakGlass = err == nil && p.BreakGlass
 
-	if ownErr := owns(in.kind, mfa.Challenge{}, h, found.key); ownErr != nil {
+	if ownErr := owns(in.kind, none, h, found.key); ownErr != nil {
 		found.refused = &ceremonyRefusal{
 			err: ownErr, object: Object(found.key.ID), cause: "passkey of another person",
 		}

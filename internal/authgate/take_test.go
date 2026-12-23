@@ -72,6 +72,21 @@ func TestTakeIsOneStep(t *testing.T) {
 	}
 }
 
+// countSlowed takes a unit of one source, and adds 1 to slowed when the gate
+// slowed the request. A refusal fails the test.
+func countSlowed(t *testing.T, g *authgate.Gate, slowed *atomic.Int64) {
+	t.Helper()
+
+	late, err := g.Take(authgate.WithRequest(t.Context(), "192.0.2.1"))
+	if err != nil {
+		t.Errorf("take: %v", err)
+	}
+
+	if late {
+		slowed.Add(1)
+	}
+}
+
 // TestTakeSlowsAndNeverRefuses sends 1,000 requests of one source to a gate that
 // waits. Each one passes, and none waits longer than one penalty.
 func TestTakeSlowsAndNeverRefuses(t *testing.T) {
@@ -92,14 +107,7 @@ func TestTakeSlowsAndNeverRefuses(t *testing.T) {
 
 		for range 1000 {
 			done.Go(func() {
-				late, err := g.Take(authgate.WithRequest(t.Context(), "192.0.2.1"))
-				if err != nil {
-					t.Errorf("take: %v", err)
-				}
-
-				if late {
-					slowed.Add(1)
-				}
+				countSlowed(t, g, &slowed)
 			})
 		}
 

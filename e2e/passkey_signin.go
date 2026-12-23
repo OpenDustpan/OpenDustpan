@@ -150,7 +150,16 @@ func seedPasskey(ctx context.Context, st namespace.Store, in *passkeySeed) error
 	}
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: rows, Used: rows, Principals: rows, Lanes: nil, RP: rp, Audit: rows, Now: nil, Log: slog.Default(), Authorizer: nil, Reach: nil,
+		Store:       rows,
+		Used:        rows,
+		Principals:  rows,
+		Lanes:       nil,
+		RP:          rp,
+		Audit:       rows,
+		Now:         nil,
+		Log:         slog.Default(),
+		Authorizer:  nil,
+		Reach:       nil,
 		FreshWindow: nil,
 	})
 	if err != nil {

@@ -48,7 +48,16 @@ func (f *fixture) withRP(t *testing.T, rp mfa.RelyingParty) *mfasvc.Service {
 	t.Helper()
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: f.store, Used: f.store, Principals: f.store, Lanes: nil, RP: rp, Audit: f.store, Now: f.clock.now, Log: nil, Authorizer: nil, Reach: nil,
+		Store:       f.store,
+		Used:        f.store,
+		Principals:  f.store,
+		Lanes:       nil,
+		RP:          rp,
+		Audit:       f.store,
+		Now:         f.clock.now,
+		Log:         nil,
+		Authorizer:  nil,
+		Reach:       nil,
 		FreshWindow: testFreshWindow,
 	})
 	if err != nil {

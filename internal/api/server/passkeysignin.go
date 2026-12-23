@@ -510,6 +510,8 @@ func (h *Handler) takeChallenge(w http.ResponseWriter, r *http.Request) (signinc
 		// database. This check stays so that one challenge gives one signature
 		// check, and it does not rely on that record.
 		cause, err = "challenge used before", errPasskeySignInFailed
+	default:
+		// The challenge did not open. cause and err say why.
 	}
 
 	http.SetCookie(w, challengeCookie("", -1))

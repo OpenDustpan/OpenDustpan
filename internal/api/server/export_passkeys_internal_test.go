@@ -99,3 +99,6 @@ func ServePasskeyAsOwnerForTest(
 
 	return rec
 }
+
+// FlushRefusals writes the entries that count the refusals that shared an entry.
+func (h *Handler) FlushRefusals(ctx context.Context) { h.guard.Flush(ctx) }

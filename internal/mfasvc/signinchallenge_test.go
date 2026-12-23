@@ -82,7 +82,16 @@ func (f *fixture) recording(t *testing.T, rp mfa.RelyingParty, refuse error) (*m
 	}
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: rec, Used: rec, Principals: f.store, Lanes: nil, RP: rp, Audit: f.store, Now: f.clock.now, Log: nil, Authorizer: nil, Reach: nil,
+		Store:       rec,
+		Used:        rec,
+		Principals:  f.store,
+		Lanes:       nil,
+		RP:          rp,
+		Audit:       f.store,
+		Now:         f.clock.now,
+		Log:         nil,
+		Authorizer:  nil,
+		Reach:       nil,
 		FreshWindow: testFreshWindow,
 	})
 	if err != nil {

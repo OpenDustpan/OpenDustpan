@@ -1,0 +1,21 @@
+## 1. Sign-in
+
+- [x] 1.1 Open the challenge before the budget and use it up in memory. Removal test: `TestPasskeySignInChallengeGivesOneTry` in `internal/api/server`. Denial entry test: the same test reads the entry with the cause `challenge used before`. `TestUsedForgetsTheOldest` in `internal/signinchallenge` checks the bound.
+- [x] 1.2 Refuse an end with no valid, unused challenge with 429 when the failure budget is spent, and check each other end. Removal test: `TestPasskeySignInLimits`. Denial entry test: `TestPasskeySignInOverTheBudgetIsRecorded`.
+- [x] 1.3 Check the responses in lanes. Removal tests: `TestBreakGlassHasItsOwnLane` in `internal/mfasvc`, and the tests of `internal/turngate`. Entry test: `TestPasskeySignInBusyKeepsTheChallenge`.
+- [x] 1.4 Check an unknown passkey against a decoy key. Removal test and denial entry test: `TestSignInCheckTakesTheSameWork`.
+- [x] 1.5 Slow the starts over the budget. Removal test: `TestWebauthnStartsUseTheResolvedSourceAddress` in `pkg/dustpan`. Entry test: `TestPasskeySignInSlowedStarts`.
+- [x] 1.6 Give no break-glass credential ID to a caller who has not signed in. Test: `TestNoPublicRouteNamesABreakGlassCredential`.
+- [x] 1.7 Put the kind of the sign-in in the limiter key. Test: `TestSignInRouteKeysNeverClash`.
+
+## 2. Settings and log
+
+- [x] 2.1 Show the client address and the limits in `GET /api/dustpan/v1/settings`, and write the warning. Tests: `TestSettingsShowTheSignInProtection`, `TestUntrustedForwarderIsShown`, `TestForwardWatch`, `TestUntrustedForwarder`.
+
+## 3. Definition of done
+
+- [x] 3.1 Drive the floods and the replay on a new server process end to end on both stores: `TestPasskeySignInFlood` and `TestPasskeySignIn` in `e2e/`.
+- [x] 3.2 Document the limits in `docs/reference/passkeys-api.md`, `docs/reference/settings-api.md`, `docs/guides/passkeys.md`, `docs/guides/several-instances.md` and `docs/explanation/security-model.md`. Check: `make docs-lint`.
+- [x] 3.3 Record ADR 466 with the numbers of `BenchmarkVerifyAssertion` and `BenchmarkSignature`. Check: `make adr-index`.
+- [x] 3.4 Usability check: an operator finds the untrusted proxy from `docs/guides/passkeys.md` alone. Check: a walk of the page, in the pull request body.
+- [x] 3.5 Run the full check. Check: `make check` with zero findings. Confirmed by: CI.

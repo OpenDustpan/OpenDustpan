@@ -288,9 +288,12 @@ const passwordGateScope = "password"
 const passkeyGateScope = "passkey"
 
 // The failure budget of a passkey sign-in: 20 failed responses of one source
-// address refuse that address for 15 minutes. The window of the shared count
-// is the same 15 minutes. A passkey cannot be guessed, so this limit bounds
-// the load of the route and not the guesses of a secret.
+// address in 15 minutes. The window of the shared count is the same 15 minutes.
+// Over it, the server refuses only an end with no valid, unused challenge, and
+// the refusals share audit entries. An end with a valid challenge still gets its
+// check, so that a caller with no account cannot stop the sign-in of another
+// person of the address. A passkey cannot be guessed, so this limit bounds the
+// load of the route and not the guesses of a secret.
 const (
 	passkeyFailureLimit  = 20
 	passkeyFailureWindow = 15 * time.Minute
@@ -298,8 +301,8 @@ const (
 
 // newPasskeyFailureGate returns the gate of the failed responses of a passkey
 // sign-in. It refuses a source over the budget at once, with no wait. The
-// budget refills one unit in the window, so a source that spent it stays
-// refused for the window.
+// budget refills one unit in the window, so a source that spent it stays over it
+// for the window.
 func newPasskeyFailureGate(
 	failures authgate.FailureCounter, logger *slog.Logger, now func() time.Time,
 ) (*authgate.Gate, error) {

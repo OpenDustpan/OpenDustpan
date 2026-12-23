@@ -192,6 +192,8 @@ func (g *Gate) settleLocked(s *source) {
 	case !ready && s.turn != nil:
 		g.turns.Remove(s.turn)
 		s.turn = nil
+	default:
+		// The source has its right place already.
 	}
 
 	if s.held == 0 && s.waiters.Len() == 0 {

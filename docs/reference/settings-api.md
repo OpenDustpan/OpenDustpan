@@ -113,6 +113,59 @@ The installation answer keeps the exact source. When a restart adds, changes or
 clears the lock, each namespace revision increases by one. A restart
 with the same lock leaves the revision unchanged.
 
+### Limits of the sign-in
+
+`GET /settings` of the installation has two more fields. No setting holds these
+values, so `PATCH` does not change them, and its answer does not have the fields.
+
+```json
+{
+  "clientAddress": {
+    "untrustedForwarder": { "lastSeenAt": "2026-12-22T08:00:00Z", "peer": "10.0.0.5" },
+    "trustedProxyHeader": "x-forwarded-for",
+    "trustedProxies": ["10.1.0.0/16"]
+  },
+  "passkeySignInLimits": {
+    "starts": 30,
+    "startRefillSeconds": 2,
+    "startDelaySeconds": 1,
+    "failures": 20,
+    "failureWindowSeconds": 900,
+    "lookupsAtOnce": 8,
+    "checksAtOnceOfServer": 2,
+    "breakGlassChecksAtOnceOfServer": 1,
+    "checkWaitSeconds": 5,
+    "usedChallengesOfServer": 10000
+  }
+}
+```
+
+`clientAddress` shows how the server finds the address of a client:
+
+| Field | Meaning |
+| --- | --- |
+| `untrustedForwarder` | The last request with the header `X-Forwarded-For` or `Forwarded` from a peer that is not a trusted proxy: the time and the address of the peer. `null` when the process that answers got no such request. The server may see all clients of that peer as one address. Each client can send such a header, so the field proves nothing. It never holds the value of the header |
+| `trustedProxyHeader` | The header that the server reads from a trusted proxy |
+| `trustedProxies` | The trusted proxies, from `--trusted-proxies` |
+
+`passkeySignInLimits` holds the limits of the
+[sign-in with a passkey](passkeys-api.md#limits-of-the-source-address). It is `null`
+when the server has no passkeys. A limit is for one source address, unless its
+name ends with `OfServer`: then it is for one server process.
+
+| Field | Meaning |
+| --- | --- |
+| `starts` | The starts before the server slows the address |
+| `startRefillSeconds` | The time after which one more start comes back |
+| `startDelaySeconds` | The wait of a slowed start |
+| `failures` | The failed finishes before a finish with no valid challenge gets 429 |
+| `failureWindowSeconds` | The time that the failures count |
+| `lookupsAtOnce` | The lookups of a passkey at the same time |
+| `checksAtOnceOfServer` | The checks of a response at the same time |
+| `breakGlassChecksAtOnceOfServer` | The checks for break-glass accounts at the same time. They have their own places |
+| `checkWaitSeconds` | The longest wait for a check |
+| `usedChallengesOfServer` | The used challenges that the process keeps in memory |
+
 ## Revision and ETag
 
 The resource of a scope has one revision. The revision changes:
