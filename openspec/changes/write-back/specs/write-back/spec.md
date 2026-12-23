@@ -132,6 +132,10 @@ The server SHALL delete the branch of a job that ended without success only when
 - **WHEN** a person pushes a commit to the branch of a job, and then the job is canceled
 - **THEN** the review request is closed, the branch stays, and the job says that it stays because it has a different commit
 
+#### Scenario: A person opened a review request from the branch
+- **WHEN** a different account than the one of the connection opened the open review request of the branch, or the open one has a different target
+- **THEN** the review request and the branch stay, and the job says why
+
 #### Scenario: A person pushes during the cleanup
 - **WHEN** a person pushes a commit after the server read the head of the branch and before the delete
 - **THEN** the Git host refuses the delete, and the branch stays with the commit of the person

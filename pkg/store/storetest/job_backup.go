@@ -71,6 +71,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 				Refusals: 0,
 			}},
 			Current: 0, StartedBy: "al", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,
+			Intent: nil, Cleanup: nil,
 			Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "",
 			Version: 0, Trigger: nil, CreatedAt: time.Time{}, UpdatedAt: time.Time{},
 			StateChangedAt: time.Time{},

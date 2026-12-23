@@ -321,7 +321,8 @@ for each token and expiry time. A new token with 2 days left gets only the
 second warning. After rotation, the checks skip the old token. They also
 skip disabled or deleted owners and revoked, disabled or expired tokens.
 A token that is revoked or rotated while a check runs can still get one
-warning in the outbox. That warning names only the owner of the token.
+warning in the outbox. That warning names only the owner of the token, and for
+a service token also its namespace.
 The check runs as the housekeeping principal `housekeeping:token-sweep`. Its
 grant gives it `server:manage-token-policy` on the installation. If that grant
 is revoked, the check reads no token, records no warning and writes one audit
@@ -331,7 +332,10 @@ outcome `denied`. The next check runs after an hour and writes its own entry.
 **This release sends no warning email.** Delivery needs a verified email
 address for the owner, personal routing, an email sender and SMTP relay
 settings. These are unavailable. The server creates no delivery record for
-the warning. Service and exchange tokens get no warning email.
+the warning. Service and exchange tokens get no warning email. A namespace can
+send the warnings about the tokens of its service principals to a webhook or a
+chat channel: see
+[Get told before a service token expires](notification-destinations.md#get-told-before-a-service-token-expires).
 
 If the access tokens page in the console
 cannot load the warning banner, use the same request to check your tokens.
