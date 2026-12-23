@@ -27,3 +27,19 @@ The server SHALL accept a header provider only in the `jwt` mode.
 #### Scenario: Plain mode refused
 - **WHEN** an administrator creates a header provider with the mode `plain`
 - **THEN** the server gives 400 and stores no provider.
+
+### Requirement: Removal of a forged header
+
+The server SHALL remove the header of each enabled header provider from a request before any route reads it, unless the TCP peer is on the proxy list of a provider that reads this header. While the server has not read the providers once, it SHALL refuse each request except the health checks.
+
+#### Scenario: Header from another address
+- **WHEN** a request to any route carries the header of a provider from a TCP peer outside the list
+- **THEN** the handler of the route does not get the header.
+
+#### Scenario: Providers not read yet
+- **WHEN** the server started and its first read of the providers fails
+- **THEN** a request gets 503 and reaches no handler.
+
+#### Scenario: Damaged provider
+- **WHEN** the stored settings of a header provider are not valid
+- **THEN** the server removes the header of that provider, if its name is valid, from each request, and the provider signs nobody in.
