@@ -723,7 +723,7 @@ func (m *memDB) CancelDamaged(_ context.Context, id job.ID, fence namespace.Fenc
 
 	next := copyJob(cur)
 	now := time.Now().UTC()
-	next.State, next.Wait, next.Version = job.StateCanceled, job.WaitNone, cur.Version+1
+	next.State, next.Wait, next.Version = job.StateFailed, job.WaitNone, cur.Version+1
 	next.UpdatedAt, next.StateChangedAt = now, now
 
 	m.jobs[id] = &next

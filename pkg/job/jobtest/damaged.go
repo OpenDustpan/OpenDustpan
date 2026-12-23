@@ -91,8 +91,8 @@ func testDamagedList(t *testing.T, h Harness) {
 		t.Fatalf("CancelDamaged stored version %d, want %d", version, bad.Version+1)
 	}
 
-	// The row stays where it is, in canceled state.
-	checkPage(t, listPage(t, h, stateFilter(f.fence.Namespace, job.StateCanceled)), nil, bad.ID)
+	// The row stays where it is, in failed state: nobody can tell if a change began.
+	checkPage(t, listPage(t, h, stateFilter(f.fence.Namespace, job.StateFailed)), nil, bad.ID)
 
 	// The good job did not move, and the cancel wrote its audit entry.
 	assertState(t, h, good.ID, job.StateQueued)

@@ -275,8 +275,9 @@ type Store interface {
 	// batch reader skips a damaged row: the server never dispatches, expires
 	// or closes it.
 	List(ctx context.Context, f Filter) (Page, error)
-	// CancelDamaged sets the state of the job id to canceled, with e, and
-	// reads no body: a row that a reader cannot decode can still be
+	// CancelDamaged ends the job id as failed, with e, and
+	// reads no body. The state is not canceled, because that state says that
+	// nothing changed: a row that a reader cannot decode can still be
 	// canceled by its ID, and a damaged row is not dispatched, expired or
 	// closed by any reader. It returns ErrNotFound for an unknown job and
 	// for a job of another namespace, ErrInvalid for a row that is not

@@ -67,15 +67,15 @@ Decisions 2 to 4 are the rules that carry out decision 1.
   runner that hides the begin of a step can make a job read `canceled` after a
   change. The server cannot see that. A runner that runs the change can hide it in
   other ways too.
-- Three paths do not follow decision 3. Two of them are older rules of the cancel,
-  and this decision does not change them:
-  - A damaged job, whose stored record the server cannot read, ends `canceled` at
-    once. The server cannot read its steps, so a change can have begun.
-  - A job that waits for the merge of its review request ends `canceled`, and the
-    server abandons the delivery.
+- A damaged job, whose stored record the server cannot read, ends `failed` when a
+  person cancels it. The server cannot read its steps, so a change can have begun.
+  The lead decided this on 23 December 2026, from decision 1.
+- Two paths do not follow decision 3. A job that waits for the merge of its review
+  request ends `canceled`, and the server abandons the delivery. This is an older
+  rule of the cancel, and this decision does not change it.
 
-  The third is a gap. A write-back job whose commit began, and whose executor then
-  gave back its claim, waits for the next claim. A cancel in that time ends it
+  The other path is a gap. A write-back job whose commit began, and whose executor
+  then gave back its claim, waits for the next claim. A cancel in that time ends it
   `canceled` at once. The server accepts no write-back job today. This path must
   follow decision 3 before it does.
 - A phase that succeeds during a cancel does not change: ADR 100 decision 7 decides

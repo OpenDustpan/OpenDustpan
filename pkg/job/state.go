@@ -30,6 +30,7 @@ const (
 	// StateFailed: a phase failed, or its executor stopped during a step
 	// that changes resources. A failure during a cancel also ends here when
 	// a change began, so the job never hides that change.
+	// The cancel of a job whose record nobody can read ends here too.
 	StateFailed State = "failed"
 	// StateCanceled: a principal canceled the job.
 	StateCanceled State = "canceled"

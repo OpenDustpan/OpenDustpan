@@ -109,6 +109,11 @@ func cutRunes(s string, limit int) string {
 	return s
 }
 
+// ReasonDamagedCancel is the reason of a damaged job that a person canceled. The
+// answer of the cancel has it. The row cannot store it, because its body does not decode.
+const ReasonDamagedCancel = "a person canceled the job, but the server cannot read its record, so it cannot " +
+	"tell if a change began: read the state of the unit before you start a new job"
+
 // cancelDamaged cancels the job id, whose stored body does not decode, so that
 // an operator can clear it. It checks job:read and job:cancel on the unit of
 // the row, which it finds from the unit ID column of the row and not from the
@@ -116,7 +121,8 @@ func cutRunes(s string, limit int) string {
 // is ErrNotFound, and no caller learns more. The store ends no durable
 // operation for such a row: the job stays stopped and holds no body to read.
 // It returns a Job that holds only what the row proves: the ID, the unit, the
-// state canceled, and the version and the times that the store wrote.
+// state failed with ReasonDamagedCancel, and the version and the times that the
+// store wrote. The state is not canceled, because a change can have begun.
 func (s *service) cancelDamaged(ctx context.Context, a Actor, id ID, reason string) (Job, error) {
 	row, unit, err := s.damagedUnit(ctx, id)
 	if err != nil {
@@ -154,9 +160,11 @@ func (s *service) cancelDamaged(ctx context.Context, a Actor, id ID, reason stri
 	j.ID, j.Spec.Unit, j.State = id, unit, row.State
 
 	entry := s.cancelEntry(&j, a, reason)
-	entry.Changes = append(entry.Changes, audit.Change{
-		Key: "damaged", Old: nil, New: row.Reason, Layer: "", TakesEffect: "",
-	})
+	entry.Changes = append(
+		entry.Changes,
+		audit.Change{Key: "damaged", Old: nil, New: row.Reason, Layer: "", TakesEffect: ""},
+		audit.Change{Key: "state", Old: nil, New: string(StateFailed), Layer: "", TakesEffect: ""},
+	)
 
 	stored, err := s.store.CancelDamaged(ctx, id, fence, []audit.Entry{entry})
 	if errors.Is(err, ErrInvalid) {
@@ -167,7 +175,7 @@ func (s *service) cancelDamaged(ctx context.Context, a Actor, id ID, reason stri
 		return Job{}, fmt.Errorf("cancel damaged job: %w", err)
 	}
 
-	j.State, j.Wait, j.Version = StateCanceled, WaitNone, stored.Version
+	j.State, j.Wait, j.Version, j.Reason = StateFailed, WaitNone, stored.Version, ReasonDamagedCancel
 	j.CreatedAt, j.UpdatedAt, j.StateChangedAt = stored.CreatedAt, stored.ChangedAt, stored.ChangedAt
 
 	return j, nil
