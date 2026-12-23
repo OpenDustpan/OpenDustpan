@@ -785,6 +785,10 @@ func AgreementRepairs(schema string) []AgreementRepair {
 	}
 }
 
+// AgreementGuideSchema is the prefix of the tables in the statements of the
+// guide for PostgreSQL. SQLite has no prefix.
+const AgreementGuideSchema = "public_control."
+
 // CheckAgreementGuide fails the test when the text of the guide does not hold
 // each statement for schema.
 func CheckAgreementGuide(t *testing.T, guide, schema string) {

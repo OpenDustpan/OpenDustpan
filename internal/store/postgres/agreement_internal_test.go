@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"errors"
-	"os"
 	"testing"
 	"time"
 
@@ -41,20 +40,15 @@ func TestAgreementConstraints(t *testing.T) {
 	}
 }
 
-// agreementGuide is the guide with the statements that repair the record.
-const agreementGuide = "../../../docs/guides/several-instances.md"
-
 // TestAgreementRepair damages the record in the database and repairs it with
 // the statements of the guide.
 func TestAgreementRepair(t *testing.T) {
 	t.Parallel()
 
-	guide, err := os.ReadFile(agreementGuide)
-	if err != nil {
-		t.Fatalf("read the guide: %v", err)
+	if got := "public" + controlSuffix + "."; got != storetest.AgreementGuideSchema {
+		t.Errorf("the control tables of the schema public are in %q, and the guide names %q",
+			got, storetest.AgreementGuideSchema)
 	}
-
-	storetest.CheckAgreementGuide(t, string(guide), "public"+controlSuffix+".")
 
 	s, _ := openHousekeepingStore(t)
 

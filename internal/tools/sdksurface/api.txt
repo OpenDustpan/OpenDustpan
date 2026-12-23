@@ -2454,6 +2454,7 @@ const pkg/stack.SupersededSweepName untyped string = "stack.superseded-checkpoin
 const pkg/stack.SupersededSweepVersion untyped int = 1
 const pkg/stack/stacktest.CheckpointSweepPurpose untyped string = "checkpoint-sweep"
 const pkg/stack/stacktest.PendingOutputCiphertexts untyped string = "no adapter implements stack.OutputCiphertexts yet; the slice that adds the first adapter writes this case"
+const pkg/store/storetest.AgreementGuideSchema untyped string = "public_control."
 const pkg/store/storetest.ControlMinimum untyped string = "v0.5.0"
 const pkg/tempadmin.Action untyped string = "server:manage-temporary-administrators"
 const pkg/tempadmin.DefaultSessionLimit time.Duration = 3600000000000

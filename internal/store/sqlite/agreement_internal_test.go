@@ -1,7 +1,6 @@
 package sqlite
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -36,20 +35,10 @@ func TestAgreementConstraints(t *testing.T) {
 	}
 }
 
-// agreementGuide is the guide with the statements that repair the record.
-const agreementGuide = "../../../docs/guides/several-instances.md"
-
 // TestAgreementRepair damages the record in the database and repairs it with
 // the statements of the guide.
 func TestAgreementRepair(t *testing.T) {
 	t.Parallel()
-
-	guide, err := os.ReadFile(agreementGuide)
-	if err != nil {
-		t.Fatalf("read the guide: %v", err)
-	}
-
-	storetest.CheckAgreementGuide(t, string(guide), "")
 
 	s := openTestStore(t, filepath.Join(t.TempDir(), "dustpan.db"))
 
