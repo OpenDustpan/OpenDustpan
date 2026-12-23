@@ -111,8 +111,9 @@ the roles and the grants of the backup, not the leaked token.
    | Every administrator is disabled | Enable one administrator. When this person lost the password too, do the steps of the first case | 0, or 2 with `freshAuthEnabled` on |
 
    - The enable is `POST /api/server/principals/{id}/enable`. It needs no fresh
-     authentication, so an access token can do it with `freshAuthEnabled` on. A
-     grant does need one, so it answers 403 there.
+     authentication today, so an access token can do it with `freshAuthEnabled` on.
+     A grant does need one, so it answers 403 there. Question 3 asks to change this
+     and keeps the restarts of the table.
    - LDAP and SSO turn the sign-in with a local password off. So a new local user
      and a reset code do not help while one of them is on.
    - A wrong disabled rule in the LDAP settings disables the person again at the
@@ -142,7 +143,10 @@ the roles and the grants of the backup, not the leaked token.
 
 ## Questions to the owner
 
-Each question has the answer yes or no. The recommendation is yes to all four.
+Each question has the answer yes or no. The recommendation is yes to all five.
+The questions are in the order of their weight. The build needs the answers to
+questions 1 and 2. Questions 3, 4 and 5 can wait. Until an answer comes, the
+behavior of today stays for that part.
 
 1. **Does the line apply: what was shut off stays off (decisions 1 to 4)?**
    - Gain: a leaked token that somebody revoked, or a person whom somebody
@@ -161,15 +165,7 @@ Each question has the answer yes or no. The recommendation is yes to all four.
    - Not part of the question: the runners and the join tokens of decision 9.
      #6063 does not wait for this answer.
    - With no: the backup decides, as today.
-2. **Does a temporary administrator that ended stay ended?** ADR 389 decision 3,
-   in an ADR that the owner decided, says that a restore with
-   `server:restore-access` "still takes `temp_admins` from the backup".
-   - Gain: a backup from the 24 hours of a temporary administrator does not give
-     the authority back.
-   - Cost: the restored rows are not an exact copy of the backup, and ADR 389
-     decision 3 gets a condition.
-   - With no: ADR 389 stays as it is.
-3. **Does a password or a factor work only when both sides hold it (decisions 5
+2. **Does a password or a factor work only when both sides hold it (decisions 5
    and 6)?** This changes ADR 70 decision 24, "a restore included": the loss of an
    old passkey does not stop a restore. It also touches ADR 306 decision 3 (owner),
    which refuses a change that leaves no enabled break-glass principal.
@@ -184,9 +180,35 @@ Each question has the answer yes or no. The recommendation is yes to all four.
      password rule touches nobody there. The factor rule touches only a person who
      has a passkey or a TOTP factor in OpenDustpan.
    - With no: passwords and factors come from the backup, as today.
-4. **May a temporary administrator make a password reset code after a recovery?**
+3. **Does the enable of a disabled person need a fresh authentication, as a grant
+   does?** With yes, the temporary administrator of a recovery can still enable a
+   person without one. ADR 372 decision 6 (owner) allows "exactly two steps", so
+   this is one more step. No ADR covers the enable today, and the server asks for
+   no fresh authentication. The question applies only with `freshAuthEnabled` on.
+   - Gain: a stolen access token, or an old session of an administrator, cannot
+     bring back a person whom somebody disabled. A grant and a new group member
+     already need the fresh authentication.
+   - Cost: a script that enables persons with an access token gets the answer 403.
+   - Cost: a stolen token of a temporary administrator can enable persons within
+     its reach. It can do this today too.
+   - The restarts in decision 8 follow from the answer:
+
+   | Answer | LDAP, or one disabled administrator | Every administrator is disabled |
+   | --- | --- | --- |
+   | Yes | 0 | 0, or 2 when the password is lost too |
+   | A fresh authentication, but no step for the temporary administrator | 2 | 2 |
+   | No, as today | 0 | 0, or 2 when the password is lost too |
+4. **Does a temporary administrator that ended stay ended?** ADR 389 decision 3,
+   in an ADR that the owner decided, says that a restore with
+   `server:restore-access` "still takes `temp_admins` from the backup".
+   - Gain: a backup from the 24 hours of a temporary administrator does not give
+     the authority back.
+   - Cost: the restored rows are not an exact copy of the backup, and ADR 389
+     decision 3 gets a condition.
+   - With no: ADR 389 stays as it is.
+5. **May a temporary administrator make a password reset code after a recovery?**
    ADR 372 decision 6 (owner) allows "exactly two steps" with no fresh
-   authentication. This would be the third step. The reason, the reach check, the
+   authentication. This would be one more step. The reason, the reach check, the
    audit entry and the review stay.
    - Gain: with no SSO provider, the way back in becomes one step. The first
      administrator gets a reset code. The new local user, its deletion and the two
