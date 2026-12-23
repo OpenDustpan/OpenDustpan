@@ -397,8 +397,8 @@ type phaseRun struct {
 	// beganChange is true after the launcher asked the server to record the
 	// begin of a step that changes resources. mu guards it too.
 	beganChange bool
-	// taken is true after the server took the finish of the phase. Only the
-	// goroutine of the phase uses it.
+	// taken is true after the server took the finish of the phase, or ended the
+	// phase itself. Only the goroutine of the phase uses it.
 	taken bool
 	// endWork ends the context of the steps and of the calls of the session. mu
 	// guards it too.
@@ -654,7 +654,7 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 	// report, which can wait up to a lease each, keep the claim.
 	code := launcher.ExitClaimLost
 	if !r.isLost() {
-		code = r.finishSteps(work, outcome)
+		code = r.finishSteps(ctx, work, outcome)
 	}
 
 	stopRenew()
@@ -700,10 +700,14 @@ func (r *phaseRun) finish(ctx context.Context, f protocol.Finish, code launcher.
 // finishSteps is finish for the outcome of the steps, while the renewal runs.
 // Without the result of a change, nobody knows if the change was complete. So
 // the launcher goes on while it holds the claim, for at most lateResultFor.
-func (r *phaseRun) finishSteps(ctx context.Context, f protocol.Finish) launcher.ExitCode {
-	err := r.retry(ctx, func() error { return r.sess.Finish(ctx, f) })
-	if lateRetry(err) && r.changeBegan() {
-		err = r.keepTrying(ctx, f)
+//
+// waits ends with the claim, and ends only the waits. A call that is on its way
+// goes on until its answer or its time limit: the server can have taken it, and
+// must not get a second result.
+func (r *phaseRun) finishSteps(ctx, waits context.Context, f protocol.Finish) launcher.ExitCode {
+	err := r.retryWithin(waits, func() error { return r.tryFinish(ctx, f) })
+	if lateRetry(err) && !r.isLost() && r.changeBegan() {
+		err = r.keepTrying(ctx, waits, f)
 	}
 
 	return r.finished(ctx, err, launcher.ExitOK)

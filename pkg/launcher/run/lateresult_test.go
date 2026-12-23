@@ -2,6 +2,8 @@ package run_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -397,6 +399,82 @@ func (a *awayAtFinish) Do(ctx context.Context, req *session.Request) (*session.R
 	return a.fakeServer.Do(ctx, req)
 }
 
+// TestTheClaimEndsBetweenTwoFinishes checks that the launcher sends no result
+// without the lost lease after the claim ended during the wait for the next try:
+// in the short tries after no answer, and in the long tries after an error of
+// the server.
+func TestTheClaimEndsBetweenTwoFinishes(t *testing.T) {
+	t.Parallel()
+
+	for status, code := range map[int]string{503: protocol.ErrorUnavailable, 500: "internal"} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(changing(step("apply", "true")))
+			gone := &goneAtFinish{
+				fakeServer: f,
+				refuse:     refusal(status, code),
+				mu:         sync.Mutex{},
+				sent:       nil,
+				ended:      false,
+			}
+			cfg := config(t, f)
+			cfg.RenewEvery = 20 * time.Millisecond
+			cfg.Client.Transport = gone
+			cfg.Sleep = func(ctx context.Context, _ time.Duration) bool {
+				gone.mu.Lock()
+				gone.ended = true
+				gone.mu.Unlock()
+				<-ctx.Done()
+
+				return false
+			}
+
+			wantExit(t, cfg, launcher.ExitClaimLost)
+
+			if len(gone.sent) != 2 || gone.sent[0].LeaseLost || !gone.sent[1].LeaseLost {
+				t.Errorf("finishes = %+v, want one before and one after the end of the claim", gone.sent)
+			}
+		})
+	}
+}
+
+// goneAtFinish answers each finish with refuse, until one says that the lease
+// was lost. It refuses each renewal after ended is true.
+type goneAtFinish struct {
+	*fakeServer
+
+	refuse *session.Response
+	mu     sync.Mutex
+	sent   []protocol.Finish
+	ended  bool
+}
+
+// Do implements session.Transport.
+func (g *goneAtFinish) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	switch {
+	case req.Path == protocol.PathSessionRenew && g.ended:
+		return refusal(409, protocol.ErrorClaimLost), nil
+	case req.Path != protocol.PathSessionFinish:
+		return g.fakeServer.Do(ctx, req)
+	}
+
+	var f protocol.Finish
+	if err := json.Unmarshal(req.Body, &f); err != nil {
+		return nil, fmt.Errorf("decode the finish: %w", err)
+	}
+
+	g.sent = append(g.sent, f)
+	if f.LeaseLost {
+		return g.fakeServer.Do(ctx, req)
+	}
+
+	return g.refuse, nil
+}
+
 // TestNoLateResultAfterATakenFinish checks that a claim that ends while the answer
 // to the finish is on its way sends no second result: the server has the first.
 func TestNoLateResultAfterATakenFinish(t *testing.T) {
@@ -441,7 +519,12 @@ func (s *slowAnswer) Do(ctx context.Context, req *session.Request) (*session.Res
 	resp, err := s.fakeServer.Do(ctx, req)
 
 	if req.Path == protocol.PathSessionFinish && finishes == 1 {
-		<-ctx.Done()
+		// As the real transport, the fake loses the answer when the context ends.
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("read the answer: %w", ctx.Err())
+		case <-time.After(300 * time.Millisecond):
+		}
 	}
 
 	return resp, err

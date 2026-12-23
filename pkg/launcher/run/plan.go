@@ -449,6 +449,7 @@ func (r *phaseRun) planFailed(ctx context.Context, what, step string, err error)
 
 	// The server ended the phase with this answer, so nothing is left to report.
 	if errors.Is(err, session.ErrPlanStale) {
+		r.taken = true
 		r.markLost()
 	}
 

@@ -44,7 +44,7 @@ func (r *phaseRun) endLost(ctx context.Context) launcher.ExitCode {
 	f := r.lateFinish()
 	r.log.WarnContext(ctx, "the claim is lost: the launcher reports only the result of the phase")
 
-	if err := r.keepTrying(ctx, f); err != nil {
+	if err := r.keepTrying(ctx, ctx, f); err != nil {
 		r.log.WarnContext(ctx, "the server did not take the result of the phase",
 			slog.Bool("succeeded", f.Succeeded), slog.Any("error", err))
 
@@ -130,12 +130,12 @@ func logReason(st *StepState) bool {
 
 // keepTrying sends f until the server answers, for at most lateResultFor. An
 // answer ends the tries, also a refusal, but not an error of the server. A stop
-// signal ends the waits: the launcher then tries one last time. The end of ctx
-// ends the tries. With a clock that it cannot read, it tries one time.
-func (r *phaseRun) keepTrying(ctx context.Context, f protocol.Finish) error {
+// signal ends the waits: the launcher then tries one last time. The end of waits
+// does the same. The end of ctx also ends a call. With a clock that it cannot read, it tries one time.
+func (r *phaseRun) keepTrying(ctx, waits context.Context, f protocol.Finish) error {
 	began, beganErr := r.clock()
 
-	waits, end := r.untilStop(ctx)
+	waits, end := r.untilStop(waits)
 	defer end()
 
 	wait := r.cfg.Retry
@@ -157,6 +157,12 @@ func (r *phaseRun) keepTrying(ctx context.Context, f protocol.Finish) error {
 		}
 
 		r.sleep(waits, pause)
+
+		// The claim ended during the wait, so this result is no longer correct:
+		// it does not say that the lease was lost. endLost sends the late one.
+		if r.isLost() && !f.LeaseLost {
+			return err
+		}
 
 		wait *= 2
 		wait = min(wait, lateResultPause)

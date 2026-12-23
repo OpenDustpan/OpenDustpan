@@ -315,7 +315,9 @@ func TestALostClaimEndsThePlanUpload(t *testing.T) {
 func TestAStalePlanEndsThePhase(t *testing.T) {
 	t.Parallel()
 
-	f := newFake(planStep("plan", "echo x > tfplan", output(planKind, planPath)), step("after", "true"))
+	// A step that changes resources gives a late result after a lost claim. The
+	// phase that the server ended gives none.
+	f := newFake(changing(planStep("plan", "echo x > tfplan", output(planKind, planPath))), step("after", "true"))
 	f.commitAnswer = refusal(409, protocol.ErrorPlanStale)
 
 	wantExit(t, config(t, f), launcher.ExitClaimLost)

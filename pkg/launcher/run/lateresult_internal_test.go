@@ -160,7 +160,7 @@ func TestLateResultWithABadClock(t *testing.T) {
 			}
 			r.cfg.Sleep = func(context.Context, time.Duration) bool { return true }
 
-			err := r.keepTrying(t.Context(), r.lateFinish())
+			err := r.keepTrying(t.Context(), t.Context(), r.lateFinish())
 			if (err != nil) != tc.away || len(tr.finishes) != 1 {
 				t.Errorf("keepTrying = %v, finishes = %d, want one", err, len(tr.finishes))
 			}
