@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -294,7 +295,7 @@ func TestStoredProvidersRefuseAModeWithNoMethod(t *testing.T) {
 				UsernameClaim: "", EmailClaim: "",
 			}, CASServerURL: "", CASSubjectAttribute: "",
 			HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
-			HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+			HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
 		}
 
 		got, err := f.lookup.build(t.Context(), &p)
@@ -348,5 +349,38 @@ func TestStoredProviderSwitchFailsClosed(t *testing.T) {
 
 	if on, err := f.lookup.enabled("beta")(ctx); on || err != nil {
 		t.Fatalf("switch of a disabled provider = %v, %v, want off", on, err)
+	}
+}
+
+// damagedScopes is a store that shows each provider with scopes that it cannot
+// decode.
+type damagedScopes struct{ providerStores }
+
+func (s damagedScopes) GetProviderConfig(ctx context.Context, id string) (session.ProviderConfig, error) {
+	p, err := s.providerStores.GetProviderConfig(ctx, id)
+	p.Scopes, p.Unreadable = []string{}, []string{session.SettingScopes}
+
+	return p, err
+}
+
+// TestStoredProviderWithDamagedScopesIsOff proves that the lookup builds no
+// client for a provider with a list that the store cannot decode.
+func TestStoredProviderWithDamagedScopesIsOff(t *testing.T) {
+	t.Parallel()
+
+	f := newStoredFixtureWith(t, func(st providerStores) providerStores { return damagedScopes{st} })
+
+	var in session.ProviderInput
+
+	in.ID, in.Mode, in.Issuer, in.DisplayName = "beta", session.ModeOIDC, "https://beta.example", "Beta"
+	in.ClientID, in.ClientSecret, in.Enabled = "dustpan", "secret", true
+
+	if _, err := f.admin.Create(t.Context(), adminEntry(), in); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	got, found, err := f.lookup.Provider(t.Context(), "beta")
+	if !errors.Is(err, session.ErrMethodUnavailable) || found || got.Method != nil {
+		t.Fatalf("lookup = %+v, %t, %v; want ErrMethodUnavailable and no method", got, found, err)
 	}
 }

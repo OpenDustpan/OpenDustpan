@@ -191,6 +191,14 @@ func (s *storedProviders) Provider(ctx context.Context, id string) (serverapi.Si
 		return none, false, nil
 	}
 
+	// The server cannot tell what the administrator set, so the provider signs
+	// nobody in.
+	if len(p.Unreadable) > 0 {
+		s.forget(id)
+
+		return none, false, fmt.Errorf("%w: %w", session.ErrMethodUnavailable, p.Validate())
+	}
+
 	s.mu.Lock()
 	cached, ok := s.cache[id]
 	s.mu.Unlock()
@@ -357,7 +365,7 @@ func sameHeader(a, b *session.ProviderConfig) bool {
 	return a.HeaderPreset == b.HeaderPreset && a.HeaderName == b.HeaderName && a.HeaderIssuer == b.HeaderIssuer &&
 		a.HeaderAudience == b.HeaderAudience && a.HeaderKeyURL == b.HeaderKeyURL &&
 		a.HeaderSignerARN == b.HeaderSignerARN && a.HeaderClientID == b.HeaderClientID &&
-		slices.Equal(a.HeaderTrustedProxies, b.HeaderTrustedProxies)
+		slices.Equal(a.HeaderTrustedProxies, b.HeaderTrustedProxies) && slices.Equal(a.Unreadable, b.Unreadable)
 }
 
 // build makes the method of the stored provider p.

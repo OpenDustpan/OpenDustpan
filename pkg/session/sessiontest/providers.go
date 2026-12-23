@@ -48,6 +48,7 @@ func newProviderConfig(id string) session.ProviderConfig {
 		OAuth:        noOAuth(), CASServerURL: "", CASSubjectAttribute: "",
 		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
 		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+		Unreadable: nil,
 		Version:    1,
 		AutoCreate: true,
 		Enabled:    true,

@@ -149,6 +149,9 @@ The rules:
   `issuerRefused: true` for it. That provider cannot sign a person in.
   Disable it with `"enabled": false`, which works with any stored value,
   and make a new provider with a new ID for the issuer.
+- A stored list that the server cannot read turns off its provider only. The
+  answer names it in `unreadable`: `scopes` or `header.trustedProxies`. Set the
+  list again with a `PATCH`, or delete the provider.
 - Disable a provider with `"enabled": false`. A disabled provider answers
   404 at the start of a sign-in. The disable also ends every active
   session of a person with a subject of the provider, and its audit entry

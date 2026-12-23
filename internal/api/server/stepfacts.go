@@ -157,7 +157,7 @@ func (h *Handler) ssoProviderExists(ctx context.Context) (bool, error) {
 	}
 
 	for i := range list {
-		if list[i].Enabled {
+		if list[i].CanSignIn() {
 			return true, nil
 		}
 	}

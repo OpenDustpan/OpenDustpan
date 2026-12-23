@@ -27,6 +27,11 @@ const (
 	awsALBHeader    = "X-Amzn-Oidc-Data"
 )
 
+// PresetHeaders returns the name of the header of each preset that fixes one.
+func PresetHeaders() []string {
+	return []string{googleIAPHeader, awsALBHeader}
+}
+
 // Limits of the settings of a header provider.
 const (
 	maxHeaderText    = 512

@@ -1291,10 +1291,10 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 			HeaderKeyURL:         "",
 			HeaderSignerARN:      "",
 			HeaderClientID:       "",
-			HeaderTrustedProxies: nil,
-			Version:              1,
-			AutoCreate:           true,
-			Enabled:              false,
+			HeaderTrustedProxies: nil, Unreadable: nil,
+			Version:    1,
+			AutoCreate: true,
+			Enabled:    false,
 		}
 		if err := pc.CreateProviderConfig(ctx, p, ServerChange(now(), "sign-in-provider:corp")); err != nil {
 			t.Fatalf("create sign-in provider: %v", err)
@@ -1325,10 +1325,10 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 			HeaderKeyURL:         "",
 			HeaderSignerARN:      "",
 			HeaderClientID:       "",
-			HeaderTrustedProxies: nil,
-			Version:              1,
-			AutoCreate:           false,
-			Enabled:              true,
+			HeaderTrustedProxies: nil, Unreadable: nil,
+			Version:    1,
+			AutoCreate: false,
+			Enabled:    true,
 		}
 		if err := pc.CreateProviderConfig(ctx, plain, ServerChange(now(), "sign-in-provider:hub")); err != nil {
 			t.Fatalf("create plain OAuth sign-in provider: %v", err)

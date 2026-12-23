@@ -99,10 +99,10 @@ func mutateKeepProviders(t *testing.T, ports keepProviderPorts) {
 		HeaderKeyURL:         "",
 		HeaderSignerARN:      "",
 		HeaderClientID:       "",
-		HeaderTrustedProxies: nil,
-		Version:              1,
-		AutoCreate:           false,
-		Enabled:              false,
+		HeaderTrustedProxies: nil, Unreadable: nil,
+		Version:    1,
+		AutoCreate: false,
+		Enabled:    false,
 	}
 	createErr := ports.configs.CreateProviderConfig(ctx, gamma, ServerChange(now(), "sign-in-provider:gamma"))
 	if createErr != nil {
