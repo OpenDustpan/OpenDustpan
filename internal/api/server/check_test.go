@@ -6,8 +6,12 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/durable"
 )
 
 // checkBackupDoc decodes a backup check answer in tests.
@@ -239,6 +243,81 @@ func TestBackupExpiryCountWithoutOperation(t *testing.T) {
 		if status != http.StatusOK || json.Unmarshal([]byte(body), &got) != nil || got.ExpiryCount == nil ||
 			*got.ExpiryCount != 0 || got.LivingExpiryCount == nil || *got.LivingExpiryCount != 0 {
 			t.Errorf("GET %s = %d %s, want 200 with expiryCount 0 and livingExpiryCount 0", path, status, body)
+		}
+	}
+}
+
+// waitStoreClock waits until the clock of the store of ops passed at.
+func waitStoreClock(t *testing.T, ops durable.HeartbeatStore, at time.Time) {
+	t.Helper()
+
+	tick := time.NewTicker(pollInterval)
+	defer tick.Stop()
+
+	for {
+		beat, err := ops.LastBeat(t.Context())
+		if err != nil {
+			t.Fatalf("read the clock of the store: %v", err)
+		}
+
+		if beat.Now.After(at) {
+			return
+		}
+
+		<-tick.C
+	}
+}
+
+// expireBackupClaims claims the backup operation n times with a lease that
+// ends, and then records a sign of life of its holder. The next claim counts
+// the last expiry.
+func expireBackupClaims(t *testing.T, ops *sqlite.DurableOperations, n int) {
+	t.Helper()
+
+	const owner = "instance-late"
+
+	for range n {
+		held, err := ops.Claim(t.Context(), durable.ClaimRequest{
+			Owner: owner, Kinds: []durable.Kind{backup.OperationKind}, MaxVersions: nil,
+			Lease: 5 * time.Millisecond, TakeCanceled: false,
+		})
+		if err != nil {
+			t.Fatalf("claim the backup: %v", err)
+		}
+
+		waitStoreClock(t, ops, held.Claim.ExpiresAt)
+
+		if err := ops.Beat(t.Context(), owner, time.Minute); err != nil {
+			t.Fatalf("record the sign of life: %v", err)
+		}
+	}
+}
+
+// TestStuckBackupShowsItsCount proves that a backup that ended because one step
+// ran in too many claims still shows their count after its end.
+func TestStuckBackupShowsItsCount(t *testing.T) {
+	t.Parallel()
+
+	stores := openBackupDeps(t)
+	ops := stores.registry.DurableOperations()
+	id := startBackup(t, newBackupFixtureWorkers(t, stores, stores.registry, nil, backupFixtureOptions{
+		workers: nil, authz: nil, noWork: true,
+	}).handler)
+
+	expireBackupClaims(t, ops, durable.StuckStepLimit)
+
+	handler := newBackupFixture(t, stores, stores.registry, nil).handler
+	want := durable.StuckStepError{Step: backup.StepWrite, Expiries: durable.StuckStepLimit}.Error()
+
+	if doc := pollBackupState(t, handler, id, backup.StateFailed); doc.Error != want {
+		t.Fatalf("error of the backup = %q, want %q", doc.Error, want)
+	}
+
+	for _, suffix := range []string{"", "/check"} {
+		path := "/api/dustpan/v1/backups/" + id + suffix
+		if status, body := serveBackup(t, handler, http.MethodGet, path); status != http.StatusOK ||
+			!strings.Contains(body, `"livingExpiryCount":20`) {
+			t.Errorf("GET %s = %d %s, want 200 with livingExpiryCount 20", path, status, body)
 		}
 	}
 }

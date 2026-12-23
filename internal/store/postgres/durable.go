@@ -453,7 +453,8 @@ func insertStep(ctx context.Context, q *db.Queries, at stepAt, f durable.StepFen
 		return fmt.Errorf("insert step: %w", err)
 	}
 
-	if err := q.TouchDurableOperationStep(ctx, db.TouchDurableOperationStepParams{NowMs: now, ID: row.ID}); err != nil {
+	touch := db.TouchDurableOperationStepParams{NowMs: now, ID: row.ID, FailedStep: durable.StepFailed}
+	if err := q.TouchDurableOperationStep(ctx, touch); err != nil {
 		return fmt.Errorf("touch operation: %w", err)
 	}
 

@@ -1,7 +1,9 @@
 package durabletest
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -22,9 +24,10 @@ func livingCases() []struct {
 		name string
 		run  func(t *testing.T, h Harness)
 	}{
-		{"an operation runs after 19 living expiries in a row", testLivingBelowLimit},
-		{"a runner ends an operation at 20 living expiries in a row", testLivingAtLimit},
+		{"an operation runs after 19 living expiries", testLivingBelowLimit},
+		{"a runner ends an operation at 20 living expiries", testLivingAtLimit},
 		{"a recorded step sets the living expiries to 0", testLivingStepResets},
+		{"the record of a failure keeps the living expiries", testLivingStaysAtFailure},
 		{"a stopped holder does not change the living expiries", testLivingDeadHolder},
 		{"a second check adds a living expiry of the open step only", testRecheckAddsLiving},
 		{"the end of a stuck step fails the operation", testFailStuck},
@@ -117,6 +120,36 @@ func testLivingStepResets(t *testing.T, h Harness) {
 	beatAs(t, a, ownerA)
 
 	checkLiving(t, a, claimWhenExpired(t, b), durable.ExpiryCounts{Expiries: 0, Living: 1})
+}
+
+// testLivingStaysAtFailure ends a stuck step with a hook that records the
+// failure and one more step, as the end of a restore does.
+func testLivingStaysAtFailure(t *testing.T, h Harness) {
+	t.Helper()
+
+	a, b := h.Open(t, 0), h.Open(t, 0)
+	op := mustStart(t, a, "k", kindA)
+
+	expireLiving(t, a, durable.StuckStepLimit)
+
+	record := func(ctx context.Context, sc durable.StepContext, cause error) error {
+		for _, name := range []string{durable.StepFailed, "cleanup"} {
+			if err := b.RecordStep(ctx, sc.Operation.Claim.Step(name), nil); err != nil {
+				return fmt.Errorf("record %s: %w", name, err)
+			}
+		}
+
+		return cause
+	}
+
+	if err := kindRunner(t, b, record).RunOnce(t.Context()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+
+	got := mustGet(t, a, op.ID)
+	if got.State != durable.StateFailed || got.LivingExpiries != durable.StuckStepLimit || len(got.Steps) != 2 {
+		t.Fatalf("operation after the record of a failure = %+v, want failed with 20 living expiries and 2 steps", got)
+	}
 }
 
 func testLivingDeadHolder(t *testing.T, h Harness) {

@@ -1118,8 +1118,18 @@ func insertStep(ctx context.Context, q *db.Queries, at stepAt, f durable.StepFen
 		return fmt.Errorf("insert durable step: %w", err)
 	}
 
-	// The step ended, so its living expiries end too.
-	row.LivingExpiries = 0
+	failed, err := q.CountDurableStep(ctx, db.CountDurableStepParams{OperationID: row.ID, Name: durable.StepFailed})
+	if err != nil {
+		return fmt.Errorf("read the failure of the operation: %w", err)
+	}
+
+	// The step ended, so its living expiries end too. The record of a failure
+	// ends no step: from it on, the count stays, so that a reader sees why the
+	// operation ended.
+	if failed == 0 {
+		row.LivingExpiries = 0
+	}
+
 	row.UpdatedAtMs = now
 
 	return writeDurable(ctx, q, row)

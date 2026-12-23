@@ -163,6 +163,9 @@ const (
 	breakLivingDead = "living-dead"
 	// breakLivingReset keeps the count of living expiries at a recorded step.
 	breakLivingReset = "living-reset"
+	// breakLivingEnd sets the count of living expiries to 0 at the record of a
+	// failure too.
+	breakLivingEnd = "living-end"
 	// breakRecheckLiving counts an expiry from before the last step in the
 	// second check.
 	breakRecheckLiving = "recheck-living"
@@ -645,7 +648,9 @@ func (s memStore) RecordStep(_ context.Context, f durable.StepFence, result []by
 	op.Steps = append(op.Steps, durable.StepRecord{Name: f.Step, Result: slices.Clone(result), DoneAt: now})
 	op.UpdatedAt = now
 
-	if s.db.broken != breakLivingReset {
+	_, failed := op.Step(durable.StepFailed)
+
+	if (!failed || s.db.broken == breakLivingEnd) && s.db.broken != breakLivingReset {
 		op.LivingExpiries = 0
 	}
 

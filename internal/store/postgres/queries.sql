@@ -4252,8 +4252,13 @@ SELECT sqlc.arg('operation_id')::text, sqlc.arg('name')::text, COALESCE(MAX(seq)
 FROM durable_steps WHERE operation_id = sqlc.arg('operation_id')::text;
 
 -- name: TouchDurableOperationStep :exec
--- Follows a recorded step: the step ended, so its living expiries end too.
-UPDATE durable_operations SET living_expiries = 0, updated_at_ms = sqlc.arg('now_ms')::bigint WHERE id = sqlc.arg('id')::text;
+-- Follows a recorded step: the step ended, so its living expiries end too. The
+-- record of a failure ends no step: from it on, the count stays, so that a
+-- reader sees why the operation ended.
+UPDATE durable_operations SET updated_at_ms = sqlc.arg('now_ms')::bigint, living_expiries = CASE WHEN EXISTS (
+    SELECT 1 FROM durable_steps WHERE operation_id = sqlc.arg('id')::text AND name = sqlc.arg('failed_step')::text
+  ) THEN living_expiries ELSE 0 END
+WHERE id = sqlc.arg('id')::text;
 
 -- name: EndDurableClaim :exec
 -- Ends the claim of an operation with its next state, adds add_failures to

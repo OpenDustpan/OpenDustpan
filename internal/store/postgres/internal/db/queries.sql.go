@@ -32074,17 +32074,23 @@ func (q *Queries) TouchAccessToken(ctx context.Context, arg TouchAccessTokenPara
 }
 
 const touchDurableOperationStep = `-- name: TouchDurableOperationStep :exec
-UPDATE durable_operations SET living_expiries = 0, updated_at_ms = $1::bigint WHERE id = $2::text
+UPDATE durable_operations SET updated_at_ms = $1::bigint, living_expiries = CASE WHEN EXISTS (
+    SELECT 1 FROM durable_steps WHERE operation_id = $2::text AND name = $3::text
+  ) THEN living_expiries ELSE 0 END
+WHERE id = $2::text
 `
 
 type TouchDurableOperationStepParams struct {
-	NowMs int64
-	ID    string
+	NowMs      int64
+	ID         string
+	FailedStep string
 }
 
-// Follows a recorded step: the step ended, so its living expiries end too.
+// Follows a recorded step: the step ended, so its living expiries end too. The
+// record of a failure ends no step: from it on, the count stays, so that a
+// reader sees why the operation ended.
 func (q *Queries) TouchDurableOperationStep(ctx context.Context, arg TouchDurableOperationStepParams) error {
-	_, err := q.db.Exec(ctx, touchDurableOperationStep, arg.NowMs, arg.ID)
+	_, err := q.db.Exec(ctx, touchDurableOperationStep, arg.NowMs, arg.ID, arg.FailedStep)
 	return err
 }
 

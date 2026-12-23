@@ -26,6 +26,7 @@ const (
 	BreakLivingCount   = breakLivingCount
 	BreakLivingDead    = breakLivingDead
 	BreakLivingReset   = breakLivingReset
+	BreakLivingEnd     = breakLivingEnd
 	BreakRecheckLiving = breakRecheckLiving
 	BreakMaxVersions   = breakMaxVersions
 	BreakTickBacklog   = breakTickBacklog

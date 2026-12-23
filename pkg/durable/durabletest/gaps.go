@@ -330,6 +330,16 @@ func expireClaimsPastLimit(t *testing.T, s durable.Store, after func()) int {
 func gapRunner(t *testing.T, s durable.Store) *durable.Runner {
 	t.Helper()
 
+	return kindRunner(t, s, nil)
+}
+
+// kindRunner is gapRunner with the function that ends a stuck step.
+func kindRunner(
+	t *testing.T, s durable.Store,
+	endStuck func(context.Context, durable.StepContext, error) error,
+) *durable.Runner {
+	t.Helper()
+
 	none := durable.Backoff{Base: 0, Max: 0}
 
 	r, err := durable.NewRunner(durable.RunnerConfig{
@@ -339,7 +349,7 @@ func gapRunner(t *testing.T, s durable.Store) *durable.Runner {
 		Kinds: []durable.KindSpec{{Kind: kindA, Version: 1, MinVersion: 0, Steps: []durable.Step{{
 			Name: "one",
 			Run:  func(context.Context, durable.StepContext) ([]byte, error) { return nil, nil },
-		}}, EndStuck: nil}},
+		}}, EndStuck: endStuck}},
 	})
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
