@@ -382,11 +382,13 @@ func TestAStopEndsTheWaitForAPlanCall(t *testing.T) {
 	wantFailed(t, f, "the launcher got a stop signal")
 }
 
+var errAway = errors.New("the server is away")
+
 // awayStream is a fakeServer that is away for each stream.
 type awayStream struct{ *fakeServer }
 
 func (s *awayStream) Stream(context.Context, *session.StreamRequest) (*session.Response, error) {
-	return refusal(503, protocol.ErrorUnavailable), nil
+	return nil, errAway
 }
 
 // stuckStream is a fakeServer whose streams wait for the end of their context.
