@@ -282,7 +282,8 @@ set a variable with the prefix `DUSTPAN_`: the launcher refuses it.
 `opendustpan namespace create`, the `opendustpan collection` and
 `opendustpan placement` commands, `opendustpan backup`, `opendustpan backup
 check`, `opendustpan upgrade check`, `opendustpan restore`, the
-`opendustpan audit-chain` commands and `opendustpan runner pools list` call
+`opendustpan audit-chain` commands, `opendustpan runner pools list` and
+`opendustpan job plan` call
 a running server. They read the
 server URL from `--server` or
 `DUSTPAN_SERVER`, and the token from `DUSTPAN_ADMIN_TOKEN` or
@@ -302,6 +303,7 @@ Each client command takes only the flags in its row:
 | `opendustpan placement list <namespace>` | `--server`, `--ca-file`, `--allow-tls12` |
 | `opendustpan placement delete <namespace> <rule-id>` | `--server`, `--ca-file`, `--allow-tls12` |
 | `opendustpan runner pools list --namespace <namespace>` | `--server`, `--ca-file`, `--allow-tls12`, `--namespace`, `--output` |
+| `opendustpan job plan --namespace <namespace> <job-id>` | `--server`, `--ca-file`, `--allow-tls12`, `--namespace`, `--output` |
 | `opendustpan backup` | `--server`, `--ca-file`, `--allow-tls12` |
 | `opendustpan backup check --backup <id>` | `--server`, `--ca-file`, `--allow-tls12`, `--backup` |
 | `opendustpan restore --backup <id>` | `--server`, `--ca-file`, `--allow-tls12`, `--backup`, `--check-only`, `--force` |
@@ -331,6 +333,11 @@ The [quickstart](../guides/quickstart.md) shows the create and add commands.
 with the columns name, id, purpose, concurrency and isolation separated by one tab,
 sorted by name. `--output json` prints the server answer unchanged. The
 [runner pools guide](../guides/runner-pools.md) shows the command.
+
+`opendustpan job plan` prints what the stored plan of a job will change, with the
+changes that need attention first and with the sensitive values masked. `--output json`
+prints the summary of the jobs API with all of its changes. The
+[jobs guide](../guides/jobs.md#read-what-a-job-will-change) shows the command.
 
 `opendustpan key generate` calls no server and opens no database. It writes a
 new key-encryption key file to the path in `--out` and refuses a file that
