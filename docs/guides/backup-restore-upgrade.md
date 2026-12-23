@@ -341,6 +341,29 @@ While a restore checks or applies, `opendustpan host create-temp-admin` refuses 
 
 A restore needs the key-encryption key that encrypted every key in the backup, also when it keeps the access tables. The check opens a key of the backup with it: a key of a namespace, or else a key of the sign-in providers. A restore with another key stops before it changes anything.
 
+### Data that a restore makes again
+
+Each kind of restore makes the state version of each stack and workspace again
+from the restored data. An apply of a saved plan stops when the plan read
+another state version than the restored one. An apply claim that read the state
+before the restore is not accepted. Make a new plan after a restore.
+
+Some development builds before the first release did not do this on PostgreSQL
+in a restore that kept the access tables. They also did not apply the
+revocations of the maintenance mode again to the runners and the join tokens,
+and they did not keep the state of the audit chain. A start of a newer server
+does not add the missing data. If you ran such a restore:
+
+1. Retire each runner and revoke each join token again that you ended in
+   maintenance mode during that restore.
+2. Upgrade the server.
+3. Discard each plan from before the next step.
+4. Make a new backup and restore it. The restore makes the missing data again,
+   and you keep the writes since the first restore.
+5. Run `opendustpan audit-chain status --server https://dustpan.example`. If
+   the state is not the one that you set, set it again. See
+   [Turn the chain on or off](audit-log.md#turn-the-chain-on-or-off).
+
 ### Console sessions after a restore
 
 A restore ends every console session, also the session of the person who
@@ -529,6 +552,10 @@ join token, retires the restored runner, disables the restored principal or
 provider, and repeats the expiry of the restored temporary administrator, with
 the time of the original revocation. A target that the backup does not hold
 needs no change.
+
+A restore that keeps the access tables applies the record again too. The
+backup still brings the runners and the join tokens, so the restore retires
+those runners and revokes those join tokens again.
 
 The audit log of the backup replaces the audit log of the live data, so the
 entries of the revocations in the stay are not in the log after the restore.
