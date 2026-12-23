@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -2045,6 +2046,10 @@ func TestStartGateGuard(t *testing.T) {
 			r.gates.enforced, r.gates.err = tt.enforced, tt.guardErr
 
 			j, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
+			if errors.Is(err, job.ErrCheckUnavailable) != (tt.guardErr != nil) {
+				t.Fatalf("Start = %v, want unavailable only for a failed read", err)
+			}
+
 			if tt.wantErr == nil {
 				if err != nil || j.ID == "" || len(r.store.creates) != 1 {
 					t.Fatalf("Start = %v, creates %d; want a job", err, len(r.store.creates))
@@ -2079,6 +2084,45 @@ func checkGateRefusal(t *testing.T, r *rig, err error, tt *gateCase) {
 
 	if tt.guardErr != nil && strings.Contains(err.Error(), "driver") {
 		t.Errorf("error %q holds the detail of the guard", err)
+	}
+}
+
+func TestStartOnceGateReadFailure(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.gates.enforced = []job.EnforcedGate{{Scope: "namespace/foreign", ID: "hidden-gate", Point: "state.write"}}
+	r.gates.err = fmt.Errorf("driver-canary: %w: %w", identity.ErrDenied, errDriver)
+
+	j, created, err := r.svc.StartOnce(t.Context(), actorOf("ada"), r.plan("client-key"))
+	checkGateReadError(t, r, err)
+
+	if created || !reflect.DeepEqual(j, job.Job{}) || len(r.store.creates) != 0 || len(r.store.applies) != 0 {
+		t.Fatal("a failed gate read returned or wrote a job")
+	}
+
+	if len(r.store.denials) != 0 || len(r.denials.entries) != 0 {
+		t.Fatal("the service recorded a denial that the caller must record")
+	}
+}
+
+func checkGateReadError(t *testing.T, r *rig, err error) {
+	t.Helper()
+
+	if !errors.Is(err, job.ErrCheckUnavailable) || !errors.Is(err, job.ErrGateEnforced) {
+		t.Fatalf("StartOnce = %v, want both a failed check and the gate refusal", err)
+	}
+
+	const want = "an enforced gate covers the unit: the gates of the unit cannot be read, so the start is refused"
+
+	_, hasGates := errors.AsType[*job.GateError](err)
+	if err.Error() != want || errors.Is(err, identity.ErrDenied) || errors.Is(err, errDriver) || hasGates {
+		t.Fatalf("StartOnce exposed the cause or the partial result: %v", err)
+	}
+
+	refusal, ok := errors.AsType[*job.StartRefusalError](err)
+	if !ok || refusal.Action != identity.ActionUnitRunPlan || refusal.Object != r.unit {
+		t.Fatalf("StartOnce = %v, want the plan action on the requested unit", err)
 	}
 }
 

@@ -8545,6 +8545,7 @@ var pkg/job.ErrApplyClaimRequired error
 var pkg/job.ErrAuthStale error
 var pkg/job.ErrAuthorizerFailed error
 var pkg/job.ErrCanceled error
+var pkg/job.ErrCheckUnavailable error
 var pkg/job.ErrClaimLost error
 var pkg/job.ErrConflict error
 var pkg/job.ErrDamaged error
