@@ -1958,8 +1958,11 @@ const pkg/profile/provider.KindLogin pkg/profile/provider.Kind = "login"
 const pkg/profile/provider.KindOutputs pkg/profile/provider.Kind = "outputs"
 const pkg/profile/provider.KindSecrets pkg/profile/provider.Kind = "secrets"
 const pkg/profile/provider.MaxDepth untyped int = 32
+const pkg/profile/provider.MaxDynamicOutputs untyped int = 2000
 const pkg/profile/provider.MaxErrorBytes untyped int = 1024
 const pkg/profile/provider.MaxNameBytes untyped int = 64
+const pkg/profile/provider.MaxOutputDepth untyped int = 8
+const pkg/profile/provider.MaxOutputNameBytes untyped int = 256
 const pkg/profile/provider.MaxResultBytes untyped int = 1048576
 const pkg/profile/provider.MaxRotationIDBytes untyped int = 128
 const pkg/profile/provider.MaxRunTime time.Duration = 60000000000
@@ -3213,6 +3216,7 @@ func (*pkg/profile.Service).Tags(ctx context.Context, a *pkg/profile.Actor, t pk
 func (*pkg/profile.Service).UpdateLabels(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, patch map[string]*string) (pkg/profile.Profile, []pkg/profile.Label, error)
 func (*pkg/profile/provider.BlockError).Error() string
 func (*pkg/profile/provider.BlockError).Unwrap() error
+func (*pkg/profile/provider.Origin).IsZero() bool
 func (*pkg/profile/provider.Registry).Retire(ctx context.Context, name string, req pkg/profile/provider.RetireRequest) error
 func (*pkg/profile/provider.Registry).Rotate(ctx context.Context, name string, req pkg/profile/provider.RotateRequest) (pkg/profile/provider.Rotation, error)
 func (*pkg/profile/provider.Registry).RotatorSpec(name string) (pkg/profile/provider.RotatorSpec, error)
@@ -5354,6 +5358,8 @@ func pkg/profile/profiletest.SeedNow() time.Time
 func pkg/profile/profiletest.SeedOpenSession(t *testing.T, s pkg/profile/profiletest.Store, name string) string
 func pkg/profile/profiletest.SeedOwner() pkg/profile.SessionOwner
 func pkg/profile/profiletest.VerifyToken(jwks []byte, token string, want pkg/profile/profiletest.Expect) (map[string]any, error)
+func pkg/profile/provider.CheckDeclared(k pkg/profile/provider.Kind, outs []pkg/profile/provider.Output) error
+func pkg/profile/provider.CheckDynamicResult(k pkg/profile/provider.Kind, outs []pkg/profile/provider.Output, res *pkg/profile/provider.Result, now time.Time) error
 func pkg/profile/provider.CheckInputs(s *pkg/profile/provider.Spec, in pkg/profile/provider.Value) error
 func pkg/profile/provider.CheckResult(k pkg/profile/provider.Kind, s *pkg/profile/provider.Spec, res *pkg/profile/provider.Result, now time.Time) error
 func pkg/profile/provider.CheckRetireRequest(s *pkg/profile/provider.RotatorSpec, r *pkg/profile/provider.RetireRequest) error
@@ -7415,18 +7421,21 @@ type pkg/profile/profiletest.IssuerFactory func(t *testing.T) pkg/profile/profil
 type pkg/profile/profiletest.IssuerStore struct{Issuer pkg/profile.IssuerStore; Namespaces pkg/namespace.Store}
 type pkg/profile/profiletest.Store struct{Profiles pkg/profile.Store; Namespaces pkg/namespace.Store; Audit pkg/audit.Store; Records pkg/idempotency.Store; Sessions pkg/profile.Sessions; Keys pkg/secret.KeyStore; Remnants func(t *testing.T, ns pkg/namespace.Name, id pkg/profile.ID) int; RenameTag func(t *testing.T, id pkg/profile.ID, from string, to string); SetStoredLabel func(t *testing.T, id pkg/profile.ID, key string, newKey string, newValue string); LabelCollation func(t *testing.T)}
 type pkg/profile/provider.Adapters struct{Providers []pkg/profile/provider.Provider; Rotators []pkg/profile/provider.Rotator}
-type pkg/profile/provider.Block struct{Name string; Use string; Inputs pkg/profile/provider.Value; Login string; Timeout time.Duration}
+type pkg/profile/provider.Block struct{Name string; Use string; Inputs pkg/profile/provider.Value; Login string; Timeout time.Duration; Origin pkg/profile/provider.Origin}
 type pkg/profile/provider.BlockError struct{Err error; Block string; Use string; Message string}
 type pkg/profile/provider.Call struct{Claims pkg/profile/provider.Claims; Tokens func(block string) pkg/profile/provider.TokenSource; Late func(pkg/profile/provider.Issued); Limit time.Duration}
 type pkg/profile/provider.Claims map[string]any
+type pkg/profile/provider.DynamicOutputs interface{Outputs(in pkg/profile/provider.Value) ([]pkg/profile/provider.Output, error)}
 type pkg/profile/provider.Field struct{Name string; Type pkg/profile/provider.Type; Description string; Required bool; Secret bool}
 type pkg/profile/provider.Issued struct{Entry pkg/audit.Entry; Block string; ID string; Warnings []string; Delivered bool}
 type pkg/profile/provider.Kind string
 type pkg/profile/provider.Leaf struct{Value any; Secret bool}
+type pkg/profile/provider.Origin struct{Claim pkg/durable.Claim; Principal pkg/identity.Principal; Attachment pkg/outputshare.AttachmentRef; Units []pkg/profile/provider.SourceUnit; RefProtected bool}
 type pkg/profile/provider.Outcome struct{Results map[string]pkg/profile/provider.Result; Tokens []pkg/profile/provider.Issued}
+type pkg/profile/provider.Output struct{Path []string; Secret bool}
 type pkg/profile/provider.Provider interface{Adapter() string; Check(in pkg/profile/provider.Value) error; Kind() pkg/profile/provider.Kind; Open(ctx context.Context, r pkg/profile/provider.Request) (pkg/profile/provider.Result, error); Spec() pkg/profile/provider.Spec}
 type pkg/profile/provider.Registry struct{}
-type pkg/profile/provider.Request struct{Inputs pkg/profile/provider.Value; Claims pkg/profile/provider.Claims; Tokens pkg/profile/provider.TokenSource; Login *pkg/profile/provider.Result}
+type pkg/profile/provider.Request struct{Inputs pkg/profile/provider.Value; Claims pkg/profile/provider.Claims; Tokens pkg/profile/provider.TokenSource; Login *pkg/profile/provider.Result; Origin pkg/profile/provider.Origin}
 type pkg/profile/provider.Result struct{Expires time.Time; Value pkg/profile/provider.Value; Identity string}
 type pkg/profile/provider.RetireRequest struct{RotationID string; Inputs pkg/profile/provider.Value; State pkg/profile/provider.Value; Login *pkg/profile/provider.Result; Credential pkg/profile/provider.Value; Slot int}
 type pkg/profile/provider.RotateRequest struct{RotationID string; Inputs pkg/profile/provider.Value; State pkg/profile/provider.Value; Login *pkg/profile/provider.Result; Credential pkg/profile/provider.Value; Slot int}
@@ -7434,13 +7443,14 @@ type pkg/profile/provider.Rotation struct{Credential pkg/profile/provider.Value;
 type pkg/profile/provider.Rotator interface{Adapter() string; Check(in pkg/profile/provider.Value) error; Retire(ctx context.Context, r pkg/profile/provider.RetireRequest) error; Rotate(ctx context.Context, r pkg/profile/provider.RotateRequest) (pkg/profile/provider.Rotation, error); Spec() pkg/profile/provider.RotatorSpec}
 type pkg/profile/provider.RotatorError struct{Err error; Message string}
 type pkg/profile/provider.RotatorSpec struct{Inputs []pkg/profile/provider.Field; Targets []string; Outputs []pkg/profile/provider.Field; ServerMade []string; Slots int}
+type pkg/profile/provider.SourceUnit struct{Key string; Unit pkg/identity.Object}
 type pkg/profile/provider.Spec struct{Inputs []pkg/profile/provider.Field; Outputs []pkg/profile/provider.Field; MintsTokens bool}
 type pkg/profile/provider.TokenSource interface{Token(ctx context.Context, audience string, lifetime time.Duration) (pkg/profile.Token, error)}
 type pkg/profile/provider.Type string
 type pkg/profile/provider.Value map[string]pkg/profile/provider.Leaf
-type pkg/profile/provider/providertest.Env struct{Inputs pkg/profile/provider.Value; Tokens pkg/profile/provider.TokenSource; Secrets []string}
+type pkg/profile/provider/providertest.Env struct{Inputs pkg/profile/provider.Value; Tokens pkg/profile/provider.TokenSource; Origin pkg/profile/provider.Origin; Secrets []string}
 type pkg/profile/provider/providertest.ErrorCase struct{Env func(t *testing.T) pkg/profile/provider/providertest.Env; Want error; Name string}
-type pkg/profile/provider/providertest.Harness struct{New func(t *testing.T) pkg/profile/provider.Provider; Valid func(t *testing.T) pkg/profile/provider/providertest.Env; Slow func(t *testing.T) pkg/profile/provider/providertest.Env; CheckResult func(t *testing.T, env pkg/profile/provider/providertest.Env, r pkg/profile/provider.Result); Now func() time.Time; Audience string; Refused []pkg/profile/provider.Value; Errors []pkg/profile/provider/providertest.ErrorCase}
+type pkg/profile/provider/providertest.Harness struct{New func(t *testing.T) pkg/profile/provider.Provider; Valid func(t *testing.T) pkg/profile/provider/providertest.Env; Slow func(t *testing.T) pkg/profile/provider/providertest.Env; CheckResult func(t *testing.T, env pkg/profile/provider/providertest.Env, r pkg/profile/provider.Result); Now func() time.Time; Audience string; NeedsOrigin bool; Refused []pkg/profile/provider.Value; Errors []pkg/profile/provider/providertest.ErrorCase}
 type pkg/profile/provider/providertest.Recorder struct{Next pkg/profile/provider.TokenSource}
 type pkg/profile/provider/providertest.Remote interface{Accepts(credential pkg/profile/provider.Value) bool; Made() int}
 type pkg/profile/provider/providertest.RotatorEnv struct{Rotator pkg/profile/provider.Rotator; Remote pkg/profile/provider/providertest.Remote; Inputs pkg/profile/provider.Value; Login *pkg/profile/provider.Result; Break func(); Secrets []string}
