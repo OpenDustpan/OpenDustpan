@@ -61,6 +61,7 @@ func reconcileCases() []suiteCase {
 			},
 		},
 		{"the reconcile fails a queued job whose plan phase stored no plan, and never replans it", testReconcileNoPlan},
+		{"the reconcile fails a queued job whose unit is gone", testReconcileUnitGone},
 		{"the reconcile expires the jobs past their queue, dispatch and state timeouts", testReconcileExpires},
 		{"the reconcile expires nothing before a timeout", testReconcileNotYet},
 		{"the reconcile ends the orphans and no other job", testReconcileOrphans},
@@ -758,6 +759,44 @@ func testReconcileNoPlan(t *testing.T, h Harness) {
 	checkNoLaterChange(t, h)
 
 	if n := reconcileEntries(t, h, f, noPlan.ID); n != 1 {
+		t.Fatalf("reconcile audit entries for the job = %d, want 1", n)
+	}
+}
+
+// testReconcileUnitGone proves that a queued job whose unit left the inventory
+// ends failed with the reason job.ReasonUnitGone, once, and that the job of
+// another unit starts in the same run.
+func testReconcileUnitGone(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	unit, err := h.Domain.CreateUnit(t.Context(), f.fence, "pulumi", "web/gone")
+	if err != nil {
+		t.Fatalf("CreateUnit = %v", err)
+	}
+
+	gone := create(t, h, f, newJob(unit, job.OperationRefresh, ""), nil)
+	other := create(t, h, f, newJob(f.unit, job.OperationRefresh, ""), nil)
+
+	if err = h.Domain.RemoveUnit(t.Context(), f.fence, unit); err != nil {
+		t.Fatalf("RemoveUnit = %v", err)
+	}
+
+	if res := runReconcile(t, h, 0); res.Ended != 1 || res.Dispatched != 1 || res.Failed != 0 {
+		t.Fatalf("reconcile of a job whose unit is gone = %+v; want one ended and one dispatched job", res)
+	}
+
+	got, err := h.Jobs.Get(t.Context(), gone.ID)
+	if err != nil || got.State != job.StateFailed || got.Reason != job.ReasonUnitGone {
+		t.Fatalf("job after the reconcile = %s, reason %q, %v; want failed with %q",
+			got.State, got.Reason, err, job.ReasonUnitGone)
+	}
+
+	assertState(t, h, other.ID, job.StateDispatched)
+	checkNoLaterChange(t, h)
+
+	if n := reconcileEntries(t, h, f, gone.ID); n != 1 {
 		t.Fatalf("reconcile audit entries for the job = %d, want 1", n)
 	}
 }
