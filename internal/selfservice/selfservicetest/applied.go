@@ -124,6 +124,71 @@ func testAppliedNoWrite(t *testing.T, h Harness, f fixture) {
 
 func noWrite(id job.ID) selfservice.AppliedFacts {
 	return selfservice.AppliedFacts{
-		Version: "", Subject: "", PrincipalKind: "", Credential: "", TokenID: "", Job: id, NoWrite: true,
+		Version:       "",
+		Subject:       "",
+		PrincipalKind: "",
+		Credential:    "",
+		TokenID:       "",
+		Bootstrap:     false,
+		Job:           id,
+		NoWrite:       true,
 	}
+}
+
+// testUnrecorded proves that a change with a cause in place of the facts applies
+// the revision, and that the store keeps the cause.
+func testUnrecorded(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	facts := workstation()
+	facts.PrincipalKind = "robot"
+
+	a := selfservice.RecordApplied(selfservice.HomeGit, facts)
+	rev := applyAs(t, h, f, a)
+
+	if rev.Applied == nil || rev.Applied.Cause() != selfservice.ApplyCauseKind || *rev.Applied != *a {
+		t.Errorf("Revision() applied = %+v, want the cause %s", rev.Applied, selfservice.ApplyCauseKind)
+	}
+}
+
+// testBootstrapApplied proves that the store keeps the bootstrap administrator as
+// a kind of its own.
+func testBootstrapApplied(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	facts := workstation()
+	facts.Subject, facts.PrincipalKind, facts.TokenID, facts.Bootstrap = "admin", "", "", true
+
+	rev := applyAs(t, h, f, selfservice.RecordApplied(selfservice.HomeGit, facts))
+	if rev.Applied == nil || rev.Applied.Facts() != facts ||
+		rev.Applied.PrincipalKind() != selfservice.ApplyKindBootstrap {
+		t.Errorf("Revision() applied = %+v, want %+v", rev.Applied, facts)
+	}
+}
+
+// applyAs applies the first revision of a new request as a, with a in the entry,
+// and returns the stored revision.
+func applyAs(t *testing.T, h Harness, f fixture, a *selfservice.Applied) selfservice.Revision {
+	t.Helper()
+
+	req, _ := submit(t, h, submission(f, none(), selfservice.OperationCreate, "small"), f)
+	c := change(&req, selfservice.StateApplied)
+	c.Applied = a
+
+	if _, err := h.Requests.Change(t.Context(), c, f.fence, changed()); !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Errorf("Change(an entry that does not say how) = %v, want ErrInvalidEntry", err)
+	}
+
+	mustChange(t, h, f, c)
+
+	if got := get(t, h); got.Applied != 1 {
+		t.Errorf("Get() = %+v, want revision 1 applied", got)
+	}
+
+	rev, err := h.Requests.Revision(t.Context(), req.ID, 1)
+	if err != nil {
+		t.Fatalf("Revision() = %v, want nil", err)
+	}
+
+	return rev
 }

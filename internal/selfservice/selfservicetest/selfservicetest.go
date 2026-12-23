@@ -81,6 +81,8 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a submit on a stale version is ErrConflict", testSubmitStale},
 		{"a change to applied sets the applied revision", testChangeApplied},
 		{"an applied revision says how it was applied", testApplied},
+		{"an apply that is not recorded has its cause", testUnrecorded},
+		{"the bootstrap administrator has its own kind", testBootstrapApplied},
 		{"an apply with no state write is the one of its own job", testAppliedNoWrite},
 		{"a terminal create starts the quota operation", testChangeQuota},
 		{"a terminal revision does not change", testChangeFinished},
@@ -338,7 +340,7 @@ func change(req *selfservice.Request, to selfservice.RevisionState) selfservice.
 func workstation() selfservice.AppliedFacts {
 	return selfservice.AppliedFacts{
 		Version: "sv-1", Subject: "bob", PrincipalKind: identity.KindPerson,
-		Credential: identity.CredentialAccessToken, TokenID: "tok-1", Job: "", NoWrite: false,
+		Credential: identity.CredentialAccessToken, TokenID: "tok-1", Bootstrap: false, Job: "", NoWrite: false,
 	}
 }
 

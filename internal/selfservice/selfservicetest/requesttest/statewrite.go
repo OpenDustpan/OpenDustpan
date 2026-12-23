@@ -2,10 +2,13 @@ package requesttest
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -15,7 +18,7 @@ import (
 func write(h *Harness) selfservice.StateWrite {
 	return selfservice.StateWrite{
 		Unit: h.Unit, Version: "sv-1", Job: "job-1", Subject: "runner-1", PrincipalKind: audit.PrincipalKindWorkload,
-		Credential: identity.CredentialJobToken, TokenID: "tok-1", Succeeded: true, Owned: true,
+		Credential: identity.CredentialJobToken, TokenID: "tok-1", Bootstrap: false, Succeeded: true, Owned: true,
 	}
 }
 
@@ -57,10 +60,18 @@ func testStateWriteOfOthers(t *testing.T, h *Harness) {
 		"a person": func(w *selfservice.StateWrite) {
 			w.Job, w.Subject, w.PrincipalKind = "", "alice", audit.PrincipalKindPerson
 		},
-		"another job":       func(w *selfservice.StateWrite) { w.Job = "job-2" },
-		"a failed apply":    func(w *selfservice.StateWrite) { w.Succeeded = false },
-		"a unit of no one":  func(w *selfservice.StateWrite) { w.Unit = h.OtherUnit },
-		"an unowned answer": func(w *selfservice.StateWrite) { w.Unit, w.Owned = h.OtherUnit, false },
+		"another job": func(w *selfservice.StateWrite) { w.Job = "job-2" },
+		"another job with facts that cannot be recorded": func(w *selfservice.StateWrite) {
+			w.Job, w.PrincipalKind, w.Version = "job-2", "robot", ""
+		},
+		"no job with facts that cannot be recorded": func(w *selfservice.StateWrite) { w.Job, w.PrincipalKind = "", "robot" },
+		"an access token that names the job": func(w *selfservice.StateWrite) {
+			w.Credential = identity.CredentialAccessToken
+		},
+		"no credential that names the job": func(w *selfservice.StateWrite) { w.Credential = "" },
+		"a failed apply":                   func(w *selfservice.StateWrite) { w.Succeeded = false },
+		"a unit of no one":                 func(w *selfservice.StateWrite) { w.Unit = h.OtherUnit },
+		"an unowned answer":                func(w *selfservice.StateWrite) { w.Unit, w.Owned = h.OtherUnit, false },
 	} {
 		w := write(h)
 		edit(&w)
@@ -124,7 +135,7 @@ func checkMarked(t *testing.T, h *Harness, was *selfservice.Request) {
 
 	want := selfservice.AppliedFacts{
 		Version: "sv-1", Subject: "runner-1", PrincipalKind: identity.KindWorkload,
-		Credential: identity.CredentialJobToken, TokenID: "tok-1", Job: "job-1", NoWrite: false,
+		Credential: identity.CredentialJobToken, TokenID: "tok-1", Bootstrap: false, Job: "job-1", NoWrite: false,
 	}
 	if rev.Applied == nil || rev.Applied.Facts() != want || rev.Applied.Origin() != selfservice.ApplyOriginJob {
 		t.Errorf("Revision() applied = %+v, want %+v from the job", rev.Applied, want)
@@ -163,6 +174,96 @@ func checkMarkEntry(t *testing.T, h *Harness, req *selfservice.Request) {
 	}
 }
 
+// testStateWriteUnrecorded proves that no fact of the writer fails the state
+// write of the job: the revision is applied, and its record and its entry have
+// the cause and nothing of the writer. The bootstrap administrator has a kind of
+// its own.
+func testStateWriteUnrecorded(t *testing.T, h *Harness) {
+	t.Helper()
+
+	req := running(t, h, selfservice.StateRunning)
+
+	for i, tc := range []struct {
+		edit func(w *selfservice.StateWrite)
+		want string
+	}{
+		{func(w *selfservice.StateWrite) { w.Version = "" }, unrecorded(selfservice.ApplyCauseVersion)},
+		{func(w *selfservice.StateWrite) { w.Subject = "" }, unrecorded(selfservice.ApplyCausePrincipal)},
+		{func(w *selfservice.StateWrite) { w.PrincipalKind = "" }, unrecorded(selfservice.ApplyCauseKind)},
+		{func(w *selfservice.StateWrite) { w.PrincipalKind = "robot" }, unrecorded(selfservice.ApplyCauseKind)},
+		{func(w *selfservice.StateWrite) { w.TokenID = "tok\x00" }, unrecorded(selfservice.ApplyCauseID)},
+		{func(w *selfservice.StateWrite) { w.Bootstrap = true }, unrecorded(selfservice.ApplyCauseConflict)},
+		{
+			func(w *selfservice.StateWrite) { w.Subject = "runner\x00" },
+			"runner\uFFFD workload tok-1 job-1 sv-1 apply-credential=job-token apply-job=job-1 apply-origin=job " +
+				"apply-principal-kind=workload apply-state-version=sv-1 apply-subject=runner\uFFFD apply-token=tok-1",
+		},
+		{
+			func(w *selfservice.StateWrite) {
+				w.Subject, w.PrincipalKind, w.TokenID, w.Bootstrap = "admin", "", "", true
+			},
+			"admin   job-1 sv-1 apply-credential=job-token apply-job=job-1 apply-origin=job " +
+				"apply-principal-kind=bootstrap-administrator apply-state-version=sv-1 apply-subject=admin",
+		},
+	} {
+		w := write(h)
+		tc.edit(&w)
+
+		if applied, err := h.StateWrite(t.Context(), h.Fence, &w); err != nil || !applied {
+			t.Fatalf("state write %d = %v, %v, want a mark", i, applied, err)
+		}
+
+		checkRecorded(t, h, req.ID, i+1, tc.want)
+
+		s := create(name)
+		s.Request, s.Revision.Operation = get(t, h, name), selfservice.OperationUpdate
+		req, _ = submit(t, h, s)
+
+		c := move(&req, selfservice.StateRunning)
+		c.Job, c.JobVersion = "job-1", 3
+		req = change(t, h, c)
+	}
+
+	if err := h.CheckStaged(t.Context()); err != nil {
+		t.Errorf("CheckStaged() = %v, want nil", err)
+	}
+}
+
+func unrecorded(cause selfservice.ApplyCause) string {
+	return history.ServerSubject + "     apply-cause=" + string(cause) + " apply-origin=not-recorded"
+}
+
+// checkRecorded checks that revision n is applied, and that its record and the
+// last entry say the same.
+func checkRecorded(t *testing.T, h *Harness, id selfservice.RequestID, n int, want string) {
+	t.Helper()
+
+	rev, err := h.Requests(nil).Revision(t.Context(), id, n)
+	if err != nil || rev.State != selfservice.StateApplied || rev.Applied == nil {
+		t.Fatalf("Revision(%d) = %+v, %v, want applied", n, rev, err)
+	}
+
+	entries, err := h.Entries(t.Context(), Ours)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("Entries() = %d entries, %v, want the entry of the mark", len(entries), err)
+	}
+
+	e := &entries[len(entries)-1]
+
+	got := strings.Join([]string{e.Subject, e.PrincipalKind, e.TokenID, e.JobID, e.Version, changesOf(e)}, " ")
+	if got != fmt.Sprintf("%s revision=%d state=applied", want, n) {
+		t.Errorf("entry of revision %d = %q, want %q", n, got, want)
+	}
+
+	if err := selfservice.CheckAppliedEntry([]audit.Entry{*e}, rev.Applied); err != nil {
+		t.Errorf("the entry of revision %d does not say what its record says: %v", n, err)
+	}
+
+	if cause := string(rev.Applied.Cause()); cause != "" && !strings.HasSuffix(e.Reason, cause) {
+		t.Errorf("the reason %q does not say the cause %s", e.Reason, cause)
+	}
+}
+
 // testStateWriteFailsWhole proves that a failure of the mark or of its entry
 // fails the state write, so that no state commits.
 func testStateWriteFailsWhole(t *testing.T, h *Harness) {
@@ -192,13 +293,6 @@ func testStateWriteFailsWhole(t *testing.T, h *Harness) {
 
 	try("a stale fence", stale, namespace.ErrFenced, keep)
 	try("the fence of another namespace", h.TheirFence, namespace.ErrFenced, keep)
-	try("no principal", h.Fence, audit.ErrInvalidEntry, func(w *selfservice.StateWrite) { w.Subject = "" })
-	try("no kind of principal", h.Fence, audit.ErrInvalidEntry,
-		func(w *selfservice.StateWrite) { w.PrincipalKind = "" })
-	try("the credential of a person", h.Fence, selfservice.ErrInvalid,
-		func(w *selfservice.StateWrite) { w.Credential = identity.CredentialAccessToken })
-	try("no credential", h.Fence, selfservice.ErrInvalid, func(w *selfservice.StateWrite) { w.Credential = "" })
-	try("no state version", h.Fence, audit.ErrInvalidEntry, func(w *selfservice.StateWrite) { w.Version = "" })
 
 	if after := count(t, h); after != before || get(t, h, name).Version != req.Version {
 		t.Errorf("rows after the failed state writes = %+v, want %+v", after, before)

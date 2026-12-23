@@ -108,12 +108,15 @@ func (r *RevisionRow) key() string {
 // are the ones of the request. So a row cannot name the key of another
 // namespace.
 type revisionRecord struct {
-	BreakGlass *recordBreakGlass     `json:"breakGlass,omitempty"`
-	Applied    *recordApplied        `json:"applied,omitempty"`
-	Decision   policy.Combined       `json:"decision"`
-	Decisions  []recordDecision      `json:"decisions,omitempty"`
-	Failures   []selfservice.Failure `json:"failures,omitempty"`
-	Usage      []recordUsage         `json:"usage,omitempty"`
+	BreakGlass *recordBreakGlass `json:"breakGlass,omitempty"`
+	Applied    *recordApplied    `json:"applied,omitempty"`
+	// ApplyCause is set in place of Applied when the facts could not be
+	// recorded.
+	ApplyCause selfservice.ApplyCause `json:"applyCause,omitempty"`
+	Decision   policy.Combined        `json:"decision"`
+	Decisions  []recordDecision       `json:"decisions,omitempty"`
+	Failures   []selfservice.Failure  `json:"failures,omitempty"`
+	Usage      []recordUsage          `json:"usage,omitempty"`
 }
 
 type recordBreakGlass struct {
@@ -129,6 +132,7 @@ type recordApplied struct {
 	PrincipalKind identity.Kind       `json:"principalKind,omitempty"`
 	Credential    identity.Credential `json:"credential,omitempty"`
 	TokenID       string              `json:"tokenID,omitempty"`
+	Bootstrap     bool                `json:"bootstrap,omitempty"`
 	Job           job.ID              `json:"job,omitempty"`
 	NoWrite       bool                `json:"noWrite,omitempty"`
 }
@@ -506,8 +510,13 @@ func checkScope(scope string) error {
 // most limit bytes.
 func encodeRecord(ref selfservice.RequestRef, rev *selfservice.Revision, limit int) (string, error) {
 	rec := revisionRecord{
-		BreakGlass: nil, Applied: nil, Decision: rev.Decision, Decisions: make([]recordDecision, 0, len(rev.Decisions)),
-		Failures: rev.Failures, Usage: make([]recordUsage, 0, len(rev.Usage)),
+		BreakGlass: nil,
+		Applied:    nil,
+		ApplyCause: "",
+		Decision:   rev.Decision,
+		Decisions:  make([]recordDecision, 0, len(rev.Decisions)),
+		Failures:   rev.Failures,
+		Usage:      make([]recordUsage, 0, len(rev.Usage)),
 	}
 
 	if rev.BreakGlass != nil {
@@ -515,7 +524,9 @@ func encodeRecord(ref selfservice.RequestRef, rev *selfservice.Revision, limit i
 	}
 
 	if rev.Applied != nil {
-		rec.Applied = new(recordApplied(rev.Applied.Facts()))
+		if rec.ApplyCause = rev.Applied.Cause(); rec.ApplyCause == "" {
+			rec.Applied = new(recordApplied(rev.Applied.Facts()))
+		}
 	}
 
 	for _, d := range rev.Decisions {
@@ -537,6 +548,24 @@ func encodeRecord(ref selfservice.RequestRef, rev *selfservice.Revision, limit i
 	return encodeJSON("record", &rec, limit)
 }
 
+// decodeApplied reads how the revision was applied into rev. It leaves rev as it
+// is for a record that does not say it.
+func decodeApplied(rec *revisionRecord, rev *selfservice.Revision) error {
+	var err error
+
+	switch {
+	case rec.Applied != nil && rec.ApplyCause != "":
+		return fmt.Errorf("%w: a record with the facts of an apply and a cause for none", selfservice.ErrInvalid)
+	case rec.Applied != nil:
+		rev.Applied, err = selfservice.NewApplied(selfservice.AppliedFacts(*rec.Applied))
+	case rec.ApplyCause != "":
+		rev.Applied, err = selfservice.NewUnrecorded(rec.ApplyCause)
+	default:
+	}
+
+	return err
+}
+
 // decodeRecord reads the record of a revision of ref into rev.
 func decodeRecord(ref selfservice.RequestRef, doc string, rev *selfservice.Revision) error {
 	var rec revisionRecord
@@ -554,13 +583,8 @@ func decodeRecord(ref selfservice.RequestRef, doc string, rev *selfservice.Revis
 		rev.BreakGlass = &job.BreakGlass{Reason: rec.BreakGlass.Reason, Freeze: rec.BreakGlass.Freeze}
 	}
 
-	if rec.Applied != nil {
-		applied, err := selfservice.NewApplied(selfservice.AppliedFacts(*rec.Applied))
-		if err != nil {
-			return fmt.Errorf("record: %w", err)
-		}
-
-		rev.Applied = applied
+	if err := decodeApplied(&rec, rev); err != nil {
+		return err
 	}
 
 	for _, d := range rec.Decisions {

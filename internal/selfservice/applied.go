@@ -28,7 +28,15 @@ const (
 	// ApplyOriginUnknown is each other writer. An access token works the same
 	// from a CI and from a workstation.
 	ApplyOriginUnknown ApplyOrigin = "unknown"
+	// ApplyOriginNotRecorded is an apply whose facts the server could not
+	// record. Applied.Cause says why.
+	ApplyOriginNotRecorded ApplyOrigin = "not-recorded"
 )
+
+// ApplyKindBootstrap is the kind of the bootstrap administrator in the record of
+// an apply. It is no identity.Kind, because the administrator has no record of a
+// principal.
+const ApplyKindBootstrap = "bootstrap-administrator"
 
 // The limits of the texts of AppliedFacts, in bytes. The record of a revision
 // keeps room for them.
@@ -44,13 +52,16 @@ type AppliedFacts struct {
 	// Version is the ID of the state version.
 	Version string
 	// Subject, PrincipalKind, Credential and TokenID name who wrote the state
-	// version, and with what. An empty PrincipalKind is a principal with no
-	// record, as identity.Principal has it. TokenID is empty for a credential
-	// with no stored access token.
+	// version, and with what. PrincipalKind is empty only for Bootstrap. TokenID
+	// is empty for a credential with no stored access token.
 	Subject       string
 	PrincipalKind identity.Kind
 	Credential    identity.Credential
 	TokenID       string
+	// Bootstrap is true for the bootstrap administrator. It is the answer of
+	// principal.IsBootstrapIdentity for the principal that the server
+	// authenticated, and never comes from a subject.
+	Bootstrap bool
 	// Job is the job of the job token of the write, or the job that succeeded
 	// with NoWrite.
 	Job job.ID
@@ -59,46 +70,149 @@ type AppliedFacts struct {
 	NoWrite bool
 }
 
-// Applied is how a revision was applied. Only NewApplied makes one, so each
-// value has the facts that a reader needs. It does not change.
-type Applied struct{ facts AppliedFacts }
+// ApplyCause is why the store could not record how a revision was applied. It is
+// one of a fixed list, so no text of a caller and no raw error is in a record.
+type ApplyCause string
+
+// The causes of an apply that is not recorded.
+const (
+	// ApplyCauseMissing: no fact of the state write is known.
+	ApplyCauseMissing ApplyCause = "facts-missing"
+	// ApplyCauseVersion: the state version is missing.
+	ApplyCauseVersion ApplyCause = "state-version-missing"
+	// ApplyCausePrincipal: the subject of the principal is missing.
+	ApplyCausePrincipal ApplyCause = "principal-missing"
+	// ApplyCauseKind: the kind of the principal is missing or not known, and it
+	// is not the bootstrap administrator.
+	ApplyCauseKind ApplyCause = "principal-kind-unknown"
+	// ApplyCauseAuth: the kind of the credential is missing or not known.
+	ApplyCauseAuth ApplyCause = "credential-unknown"
+	// ApplyCauseID: an ID is too long or is not plain text.
+	ApplyCauseID ApplyCause = "id-not-valid"
+	// ApplyCauseConflict: the facts do not agree, for example a job with no job
+	// token.
+	ApplyCauseConflict ApplyCause = "facts-conflict"
+)
+
+func (c ApplyCause) known() bool {
+	return slices.Contains([]ApplyCause{
+		ApplyCauseMissing, ApplyCauseVersion, ApplyCausePrincipal, ApplyCauseKind, ApplyCauseAuth,
+		ApplyCauseID, ApplyCauseConflict,
+	}, c)
+}
+
+// Applied is how a revision was applied: its facts, or the cause why they could
+// not be recorded. Only the functions of this file make one. It does not
+// change.
+type Applied struct {
+	cause ApplyCause
+	facts AppliedFacts
+}
 
 // NewApplied returns the record of f, or ErrInvalid for facts that are not
 // complete or that do not agree. It keeps the subject as ClipReason keeps a
-// reason, at most MaxAppliedSubjectBytes: an identity provider can give any
-// subject, and a refusal of it would keep the revision in flight.
+// reason, at most MaxAppliedSubjectBytes, because an identity provider can give
+// any subject.
 func NewApplied(f AppliedFacts) (*Applied, error) {
 	f.Subject = clip(f.Subject, MaxAppliedSubjectBytes)
 
-	if err := f.checkTexts(); err != nil {
-		return nil, err
+	if cause := f.check(); cause != "" {
+		return nil, fmt.Errorf("%w: the facts of an apply: %s", ErrInvalid, cause)
 	}
 
-	if f.NoWrite {
-		if f != noWrite(f.Job) || f.Job == "" {
-			return nil, fmt.Errorf("%w: an apply with no state write names its job and nothing else", ErrInvalid)
-		}
+	return &Applied{cause: "", facts: f}, nil
+}
 
-		return &Applied{facts: f}, nil
+// NewUnrecorded returns the record of an apply whose facts could not be
+// recorded because of cause, or ErrInvalid for a cause that is not in the list.
+func NewUnrecorded(cause ApplyCause) (*Applied, error) {
+	if !cause.known() {
+		return nil, fmt.Errorf("%w: a cause that is not in the list", ErrInvalid)
 	}
+
+	var none AppliedFacts
+
+	return &Applied{cause: cause, facts: none}, nil
+}
+
+// RecordApplied returns the record of f for a request whose home is home. It
+// always returns one: facts that NewApplied or CheckAppliedHome refuses give a
+// record with the cause and with none of f. So no fact keeps a revision in
+// flight or fails a state write. The caller must match the job first.
+func RecordApplied(home HomeKind, f AppliedFacts) *Applied {
+	f.Subject = clip(f.Subject, MaxAppliedSubjectBytes)
+
+	cause := f.check()
+	if cause == "" && f.NoWrite && home == HomeGit {
+		cause = ApplyCauseConflict
+	}
+
+	if cause != "" {
+		var none AppliedFacts
+
+		return &Applied{cause: cause, facts: none}
+	}
+
+	return &Applied{cause: "", facts: f}
+}
+
+// check returns why f is no record of an apply, or an empty cause.
+func (f *AppliedFacts) check() ApplyCause {
+	var none AppliedFacts
 
 	switch {
-	case f.Version == "" || f.Subject == "":
-		return nil, fmt.Errorf("%w: an apply names its state version and the principal that wrote it", ErrInvalid)
-	case f.PrincipalKind != "" && !f.PrincipalKind.Known():
-		return nil, fmt.Errorf("%w: principal kind %q of an apply", ErrInvalid, f.PrincipalKind)
-	case !knownCredential(f.Credential):
-		return nil, fmt.Errorf("%w: credential %q of an apply", ErrInvalid, f.Credential)
-	case (f.Credential == identity.CredentialJobToken) != (f.Job != ""):
-		return nil, fmt.Errorf("%w: the credential %q of an apply with the job %q", ErrInvalid, f.Credential, f.Job)
+	case *f == none:
+		return ApplyCauseMissing
+	case !f.validIDs():
+		return ApplyCauseID
+	case f.NoWrite:
+		if *f != noWrite(f.Job) || f.Job == "" {
+			return ApplyCauseConflict
+		}
+
+		return ""
+	case f.Version == "":
+		return ApplyCauseVersion
 	default:
-		return &Applied{facts: f}, nil
+		return f.checkWriter()
 	}
+}
+
+func (f *AppliedFacts) checkWriter() ApplyCause {
+	switch {
+	case f.Subject == "":
+		return ApplyCausePrincipal
+	case !f.Bootstrap && !f.PrincipalKind.Known():
+		return ApplyCauseKind
+	case !knownCredential(f.Credential):
+		return ApplyCauseAuth
+	case f.Bootstrap && !f.agreesWithBootstrap():
+		return ApplyCauseConflict
+	case (f.Credential == identity.CredentialJobToken) != (f.Job != ""):
+		return ApplyCauseConflict
+	default:
+		return ""
+	}
+}
+
+// agreesWithBootstrap reports whether the other facts can be the ones of the
+// bootstrap administrator: it has no record, so no kind and no stored token,
+// and no session and no trust rule give it.
+func (f *AppliedFacts) agreesWithBootstrap() bool {
+	return f.PrincipalKind == "" && f.TokenID == "" &&
+		(f.Credential == identity.CredentialAccessToken || f.Credential == identity.CredentialJobToken)
 }
 
 func noWrite(id job.ID) AppliedFacts {
 	return AppliedFacts{
-		Version: "", Subject: "", PrincipalKind: "", Credential: "", TokenID: "", Job: id, NoWrite: true,
+		Version:       "",
+		Subject:       "",
+		PrincipalKind: "",
+		Credential:    "",
+		TokenID:       "",
+		Bootstrap:     false,
+		Job:           id,
+		NoWrite:       true,
 	}
 }
 
@@ -111,36 +225,46 @@ func knownCredential(c identity.Credential) bool {
 	}, c)
 }
 
-// checkTexts checks the IDs, which the server made.
-func (f *AppliedFacts) checkTexts() error {
+// validIDs reports whether each ID, which the server made, is short and plain.
+func (f *AppliedFacts) validIDs() bool {
 	for _, c := range []struct {
-		what, text string
-		limit      int
+		text  string
+		limit int
 	}{
-		{"state version", f.Version, MaxAppliedIDBytes},
-		{"token ID", f.TokenID, MaxAppliedIDBytes},
-		{"job ID", string(f.Job), audit.MaxJobIDLen},
+		{f.Version, MaxAppliedIDBytes},
+		{f.TokenID, MaxAppliedIDBytes},
+		{string(f.Job), audit.MaxJobIDLen},
 	} {
-		if len(c.text) > c.limit {
-			return fmt.Errorf("%w: the %s of an apply has %d bytes, the limit is %d",
-				ErrInvalid, c.what, len(c.text), c.limit)
-		}
-
-		if !utf8.ValidString(c.text) || ident.HasHidden(c.text) {
-			return fmt.Errorf("%w: the %s of an apply holds a hidden character", ErrInvalid, c.what)
+		if len(c.text) > c.limit || !utf8.ValidString(c.text) || ident.HasHidden(c.text) {
+			return false
 		}
 	}
 
-	return nil
+	return true
 }
 
-// Facts returns the facts of a.
+// Facts returns the facts of a. They are empty when a has a cause.
 func (a *Applied) Facts() AppliedFacts { return a.facts }
+
+// Cause returns why the facts of a are not recorded, or an empty cause.
+func (a *Applied) Cause() ApplyCause { return a.cause }
+
+// PrincipalKind returns the kind of the writer: ApplyKindBootstrap, or the kind
+// of its principal record.
+func (a *Applied) PrincipalKind() string {
+	if a.facts.Bootstrap {
+		return ApplyKindBootstrap
+	}
+
+	return string(a.facts.PrincipalKind)
+}
 
 // Origin returns the origin of the apply. It comes only from the credential
 // that the server checked.
 func (a *Applied) Origin() ApplyOrigin {
 	switch {
+	case a.cause != "":
+		return ApplyOriginNotRecorded
 	case a.facts.NoWrite, a.facts.Credential == identity.CredentialJobToken:
 		return ApplyOriginJob
 	case a.facts.Credential == identity.CredentialTrustToken:
@@ -171,9 +295,10 @@ func (a *Applied) Changes() []audit.Change {
 
 	for _, c := range [][2]string{
 		{"apply-origin", string(a.Origin())},
+		{"apply-cause", string(a.cause)},
 		{"apply-state-version", version},
 		{"apply-subject", subject},
-		{"apply-principal-kind", string(f.PrincipalKind)},
+		{"apply-principal-kind", a.PrincipalKind()},
 		{"apply-credential", string(f.Credential)},
 		{"apply-token", f.TokenID},
 		{"apply-job", string(f.Job)},

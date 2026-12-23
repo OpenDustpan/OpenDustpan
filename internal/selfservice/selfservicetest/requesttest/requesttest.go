@@ -101,6 +101,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{testExtend, "refused deadlines"},
 		{testStateWriteOfOthers, "a state write of another writer applies no revision"},
 		{testStateWriteApplies, "the state write of the job applies its revision"},
+		{testStateWriteUnrecorded, "facts that cannot be recorded do not fail the state write"},
 		{testStateWriteFailsWhole, "a failed mark fails the state write"},
 		{testKeyID, "the key ID of a revision is random"},
 		{testList, "filters and pages"},
@@ -206,7 +207,7 @@ func move(req *selfservice.Request, to selfservice.RevisionState) selfservice.Re
 func pipeline() selfservice.AppliedFacts {
 	return selfservice.AppliedFacts{
 		Version: "sv-9", Subject: "ci", PrincipalKind: identity.KindWorkload,
-		Credential: identity.CredentialTrustToken, TokenID: "tok-9", Job: "", NoWrite: false,
+		Credential: identity.CredentialTrustToken, TokenID: "tok-9", Bootstrap: false, Job: "", NoWrite: false,
 	}
 }
 

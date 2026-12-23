@@ -450,8 +450,9 @@ type StateWrite struct {
 	Unit identity.Object
 	// Version is the ID of the state version.
 	Version string
-	// Job is the job claim of the credential of the write. It is empty for each
-	// other credential, for example the one of a person. The commit that a tool
+	// Job is the job claim of the job token of the write. It counts only with the
+	// credential identity.CredentialJobToken. It is empty for each other
+	// credential, for example the one of a person. The commit that a tool
 	// reports is no claim, so it is not here.
 	Job job.ID
 	// Subject, PrincipalKind and TokenID name the principal of the write, and
@@ -460,6 +461,9 @@ type StateWrite struct {
 	PrincipalKind string
 	Credential    identity.Credential
 	TokenID       string
+	// Bootstrap is the answer of principal.IsBootstrapIdentity for the
+	// principal of the write.
+	Bootstrap bool
 	// Succeeded is true only when the tool reported that its apply or its
 	// destroy ended with success. A failed apply writes a final state too. With
 	// false, the end of the job decides the state of the revision.

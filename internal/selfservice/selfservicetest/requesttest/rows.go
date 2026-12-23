@@ -243,6 +243,10 @@ func runAppliedRows(t *testing.T, newHarness Factory) {
 		{"facts with an unknown credential", revisions + `record_json = replace(record_json, '"trust-token"', '"ci"')`},
 		{"facts with no subject", revisions + `record_json = replace(record_json, '"subject":"ci",', '')`},
 		{"facts with an origin", revisions + `record_json = replace(record_json, '"subject"', '"origin":"job","subject"')`},
+		{"facts and a cause for none", revisions + `record_json = replace(record_json, '{"applied"', '{"applyCause":"facts-missing","applied"')`},
+		{"a cause that is not in the list", revisions + `record_json = '` + record + `,"applyCause":"the disk is full"}'`},
+		{"a cause of a failed revision", revisions + `state = 'failed', record_json = '` + record + `,"applyCause":"facts-missing"}'`},
+		{"a bootstrap administrator with a stored token", revisions + `record_json = replace(record_json, '"principalKind":"workload"', '"bootstrap":true')`},
 		{"facts of a failed revision", revisions + `state = 'failed'`},
 		{
 			"no state write of another job",

@@ -228,9 +228,9 @@ func layerWrite(t *testing.T) selfservice.StateWrite {
 		Subject:       "runner-1",
 		PrincipalKind: audit.PrincipalKindWorkload,
 		Credential:    identity.CredentialJobToken,
-		TokenID:       "",
-		Succeeded:     true,
-		Owned:         true,
+		TokenID:       "", Bootstrap: false,
+		Succeeded: true,
+		Owned:     true,
 	}
 }
 
@@ -246,6 +246,7 @@ func TestStateMarkerMakesNoRoundTrip(t *testing.T) {
 	for name, edit := range map[string]func(w *selfservice.StateWrite){
 		"a unit with no request": func(w *selfservice.StateWrite) { w.Owned = false },
 		"no job":                 func(w *selfservice.StateWrite) { w.Job = "" },
+		"no job token":           func(w *selfservice.StateWrite) { w.Credential = identity.CredentialTrustToken },
 		"a failed apply":         func(w *selfservice.StateWrite) { w.Succeeded = false },
 	} {
 		w := layerWrite(t)
@@ -429,8 +430,8 @@ func TestEachRecordCanBeApplied(t *testing.T) {
 		Version:       strings.Repeat("<", selfservice.MaxAppliedIDBytes),
 		Subject:       strings.Repeat("<", selfservice.MaxAppliedSubjectBytes),
 		PrincipalKind: identity.KindWorkload, Credential: identity.CredentialJobToken,
-		TokenID: strings.Repeat("<", selfservice.MaxAppliedIDBytes),
-		Job:     job.ID(strings.Repeat("<", audit.MaxJobIDLen)), NoWrite: false,
+		TokenID: strings.Repeat("<", selfservice.MaxAppliedIDBytes), Bootstrap: false,
+		Job: job.ID(strings.Repeat("<", audit.MaxJobIDLen)), NoWrite: false,
 	})
 	if err != nil {
 		t.Fatalf("NewApplied(the largest facts) = %v, want nil", err)
@@ -468,7 +469,14 @@ func TestAppliedFactsAreCheckedFirst(t *testing.T) {
 	}
 
 	applied, err := selfservice.NewApplied(selfservice.AppliedFacts{
-		Version: "", Subject: "", PrincipalKind: "", Credential: "", TokenID: "", Job: "job-1", NoWrite: true,
+		Version:       "",
+		Subject:       "",
+		PrincipalKind: "",
+		Credential:    "",
+		TokenID:       "",
+		Bootstrap:     false,
+		Job:           "job-1",
+		NoWrite:       true,
 	})
 	if err != nil {
 		t.Fatalf("NewApplied() = %v, want nil", err)
