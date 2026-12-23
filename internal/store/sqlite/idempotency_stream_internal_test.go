@@ -27,19 +27,19 @@ func (p *lockProbe) Wrap(ctx context.Context, key, aad []byte) ([]byte, error) {
 	return p.Wrapper.Wrap(ctx, key, aad)
 }
 
+// Write runs for each part of the body that a tee reader hands over.
+func (p *lockProbe) Write(part []byte) (int, error) {
+	p.sample()
+
+	return len(part), nil
+}
+
 func (p *lockProbe) sample() {
 	free := p.store.mu.TryLock()
 	if free {
 		p.store.mu.Unlock()
 	}
 	p.free = append(p.free, free)
-}
-
-// Write runs for each part of the body that a tee reader hands over.
-func (p *lockProbe) Write(part []byte) (int, error) {
-	p.sample()
-
-	return len(part), nil
 }
 
 // TestBeginStreamLocksOutTheRestoreSwap proves that a restore cannot swap the
