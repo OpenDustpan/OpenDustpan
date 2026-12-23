@@ -15,13 +15,11 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/servertest"
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 )
-
-// restoreLimit bounds the wait for one backup or restore of these tests.
-const restoreLimit = 2 * time.Minute
 
 // tofuState returns a small OpenTofu state with serial and lineage.
 func tofuState(lineage string) string {
@@ -222,16 +220,15 @@ func startRestoreBody(t *testing.T, c *servertest.Cluster, reqBody string) strin
 func runRestore(t *testing.T, c *servertest.Cluster, backupID string) restoreDoc {
 	t.Helper()
 
-	return waitRestoreEnd(t, c, startRestore(t, c, backupID))
+	return waitRestoreEnd(t, c, startRestore(t, c, backupID), stucktest.Start(t))
 }
 
 // waitRestoreEnd waits for the restore id on server 0 to end and returns it.
-func waitRestoreEnd(t *testing.T, c *servertest.Cluster, id string) restoreDoc {
+// limit only ends a stuck wait.
+func waitRestoreEnd(t *testing.T, c *servertest.Cluster, id string, limit stucktest.Deadline) restoreDoc {
 	t.Helper()
 
-	deadline := time.Now().Add(restoreLimit)
-
-	for time.Now().Before(deadline) {
+	for !limit.Passed() {
 		status, body := c.Do(t, 0, http.MethodGet, "/api/dustpan/v1/restores/"+id, "")
 		if status != http.StatusOK {
 			t.Fatalf("read restore %s: status %d, body %s", id, status, body)
@@ -316,7 +313,7 @@ func newDamagedRig(t *testing.T) damagedRig {
 	}
 
 	backupID := startBackup(t, c, 0)
-	if got := waitBackup(t, c, 0, backupID, restoreLimit); got.State != string(backup.StateSucceeded) {
+	if got := waitBackup(t, c, 0, backupID, stucktest.Start(t)); got.State != string(backup.StateSucceeded) {
 		t.Fatalf("backup %s = %q (%s), want succeeded", backupID, got.State, got.Error)
 	}
 
