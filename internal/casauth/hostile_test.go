@@ -92,6 +92,7 @@ func TestNewRefusesAConfigThatIsNotValid(t *testing.T) {
 		},
 		{name: "an external URL with a query", change: func(c *casauth.Config) { c.ExternalURL += "?a=b" }},
 		{name: "a provider ID that is not valid", change: func(c *casauth.Config) { c.ProviderID = "Corp/../x" }},
+		{name: "a reserved provider ID", change: func(c *casauth.Config) { c.ProviderID = "housekeeping" }},
 		{name: "an attribute with a space", change: func(c *casauth.Config) { c.SubjectAttribute = "a b" }},
 		{name: "an attribute with markup", change: func(c *casauth.Config) { c.GroupsAttribute = "x><y" }},
 		{name: "no ticket store", change: func(c *casauth.Config) { c.Tickets = nil }},
