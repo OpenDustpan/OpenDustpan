@@ -234,12 +234,20 @@ func guideCommands(t *testing.T) []guideCurl {
 
 // pipedAuthorization matches the start of a guide command that gives the
 // Authorization header to curl on standard input.
-var pipedAuthorization = regexp.MustCompile(`^printf '(Authorization: \w+) %s\\n' "(\$\w+)" \| (curl .*)-H @-`)
+var pipedAuthorization = regexp.MustCompile(`(?m)^printf '(Authorization: \w+) %s\\n' "(\$\w+)" \| (curl .*)-H @-`)
 
-// inlineAuthorization returns line with the header as an option of curl, so
-// that a parser reads one command. The test does not run the result.
-func inlineAuthorization(line string) string {
-	return pipedAuthorization.ReplaceAllString(line, `$3-H "$1 $2"`)
+// inlineAuthorization returns the commands of text with the header as an option
+// of curl, so that a parser reads one command. The test does not run the
+// result. A guide command that has the header as an option fails the test: the
+// arguments of a process are visible to the other users of the host.
+func inlineAuthorization(t *testing.T, text string) string {
+	t.Helper()
+
+	if strings.Contains(text, `"Authorization:`) {
+		t.Fatalf("the guide text %q gives the token to curl as an argument", text)
+	}
+
+	return pipedAuthorization.ReplaceAllString(text, `$3-H "$1 $2"`)
 }
 
 // parseGuideCurl splits one curl command of the guide. It knows only the
@@ -247,7 +255,7 @@ func inlineAuthorization(line string) string {
 func parseGuideCurl(t *testing.T, line string) guideCurl {
 	t.Helper()
 
-	line = inlineAuthorization(line)
+	line = inlineAuthorization(t, line)
 
 	words := make([]string, 0, 12)
 

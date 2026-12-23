@@ -77,7 +77,7 @@ of keys for providers and plugins. Export the public key in ASCII armor, and
 send it:
 
 ```sh
-curl -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- \
   -d "{\"armoredPublicKey\": $(jq -Rs . < release-key.asc)}" \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/keys
 ```
@@ -89,22 +89,22 @@ checksums file and then the signature file. Send one command for each file.
 The server keeps the file and does not yet show it to a reader.
 
 ```sh
-curl -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- \
   -H "Content-Type: application/octet-stream" \
   --data-binary @pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
 
-curl -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- \
   -H "Content-Type: application/octet-stream" \
   --data-binary @pulumi-resource-payments-v1.0.0-darwin-arm64.tar.gz \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
 
-curl -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- \
   -H "Content-Type: application/octet-stream" \
   --data-binary @pulumi-resource-payments-v1.0.0_SHA256SUMS \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
 
-curl -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- \
   -H "Content-Type: application/octet-stream" \
   --data-binary @pulumi-resource-payments-v1.0.0_SHA256SUMS.sig \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
@@ -134,7 +134,7 @@ archive, and the server refuses a line that has no archive. Send an `Idempotency
 timeout is safe:
 
 ```sh
-curl -X PUT -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X PUT -H @- \
   -H "Idempotency-Key: $(uuidgen)" \
   -d '{
     "files": [
@@ -198,7 +198,7 @@ The full list is in the [registry API reference](../reference/registry-api.md#er
 Download the archive of your platform from the plugin route of the namespace:
 
 ```sh
-curl -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -H @- \
   -o pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/plugins/pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz
 ```

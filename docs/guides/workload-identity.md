@@ -152,7 +152,7 @@ deploy:
     DUSTPAN_JWT:
       aud: https://dustpan.example.com
   script:
-    - export TF_TOKEN_dustpan_example_com=$(curl -sS -X POST -d "{\"token\":\"$DUSTPAN_JWT\"}" https://dustpan.example.com/api/dustpan/v1/namespaces/acme/trust-rules/exchange | jq -r .token)
+    - export TF_TOKEN_dustpan_example_com=$(printf '{"token":"%s"}' "$DUSTPAN_JWT" | curl -sS -X POST -d @- https://dustpan.example.com/api/dustpan/v1/namespaces/acme/trust-rules/exchange | jq -r .token)
     - tofu apply -auto-approve
 ```
 
