@@ -14,12 +14,13 @@ type deadlineRecorder struct {
 	*httptest.ResponseRecorder
 
 	deadline time.Time
+	err      error
 }
 
 func (d *deadlineRecorder) SetReadDeadline(at time.Time) error {
 	d.deadline = at
 
-	return nil
+	return d.err
 }
 
 // TestRefusedBodyHasADeadlineInTheServer sends a refused body through all the layers
@@ -36,7 +37,7 @@ func TestRefusedBodyHasADeadlineInTheServer(t *testing.T) {
 		t.Fatalf("create the stack: %d %s", code, answer)
 	}
 
-	conn := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder(), deadline: time.Time{}}
+	conn := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder(), deadline: time.Time{}, err: nil}
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/stacks/acme/web/prod/batch-encrypt",
 		io.MultiReader(strings.NewReader(`{"plaintexts":[]}{}`), strings.NewReader("the rest")))
