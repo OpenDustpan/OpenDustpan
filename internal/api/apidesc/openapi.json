@@ -3744,6 +3744,7 @@
           "profile.reference",
           "profile.routing-change-needs-open",
           "profile.schema-version",
+          "profile.unfinished",
           "registry.archive-corrupt",
           "registry.archive-set-refused",
           "registry.bad-archive",

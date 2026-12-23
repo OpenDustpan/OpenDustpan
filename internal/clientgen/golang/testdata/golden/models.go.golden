@@ -382,6 +382,7 @@ const (
 	ErrorCodeProfileReference                      ErrorCode = "profile.reference"
 	ErrorCodeProfileRoutingChangeNeedsOpen         ErrorCode = "profile.routing-change-needs-open"
 	ErrorCodeProfileSchemaVersion                  ErrorCode = "profile.schema-version"
+	ErrorCodeProfileUnfinished                     ErrorCode = "profile.unfinished"
 	ErrorCodeRegistryArchiveCorrupt                ErrorCode = "registry.archive-corrupt"
 	ErrorCodeRegistryArchiveSetRefused             ErrorCode = "registry.archive-set-refused"
 	ErrorCodeRegistryBadArchive                    ErrorCode = "registry.bad-archive"
