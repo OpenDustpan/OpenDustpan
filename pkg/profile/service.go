@@ -266,7 +266,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 
 	doc, err := ParseDocument(in.Document)
 	if err != nil {
-		return Profile{}, Revision{}, err
+		return Profile{}, Revision{}, s.refuseDocument(ctx, a, ns, profileRef{id: "", name: in.Name}, err)
 	}
 
 	id := NewID()
@@ -287,7 +287,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 		return Profile{}, Revision{}, s.refuse(ctx, a, Profile{
 			ID: "", Namespace: ns, Name: in.Name, Latest: 0, CreatedAt: time.Time{}, CreatedBy: "",
 			UpdatedAt: time.Time{}, DeletionProtection: false,
-		}, identity.ActionProfileOpen, routing)
+		}, routing)
 	}
 
 	if err != nil {
@@ -414,7 +414,7 @@ func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Prof
 
 	doc, err := ParseDocument(in.Document)
 	if err != nil {
-		return Profile{}, Revision{}, err
+		return Profile{}, Revision{}, s.refuseDocument(ctx, a, p.Namespace, profileRef{id: p.ID, name: p.Name}, err)
 	}
 
 	reads, err := s.resolveReads(
@@ -430,7 +430,7 @@ func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Prof
 		prev: prev.doc, doc: doc, reason: in.Reason, reads: reads, changes: nil,
 	})
 	if routing, ok := errors.AsType[*RoutingError](err); ok {
-		return Profile{}, Revision{}, s.refuse(ctx, a, p, identity.ActionProfileOpen, routing)
+		return Profile{}, Revision{}, s.refuse(ctx, a, p, routing)
 	}
 
 	return updated, r, err

@@ -9,6 +9,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"opendustpan.org/opendustpan/internal/execution"
+	"opendustpan.org/opendustpan/internal/ident"
 )
 
 // checkKeys refuses a key that is not text, a merge key and a duplicate key
@@ -31,7 +32,7 @@ func checkKeys(n *yaml.Node) error {
 		}
 
 		if keys[k.Value] {
-			return fmt.Errorf("%w: line %d: key %q is twice in one map", ErrInvalid, k.Line, k.Value)
+			return fmt.Errorf("%w: line %d: key %s is twice in one map", ErrInvalid, k.Line, ident.Echo(k.Value))
 		}
 
 		keys[k.Value] = true
@@ -130,7 +131,7 @@ func checkImports(n *yaml.Node) error {
 
 		base, _, _ := strings.Cut(name, "@")
 		if _, err := ParseName(base); err != nil {
-			return fmt.Errorf("%w: imports: %q is not a profile name", ErrInvalid, name)
+			return fmt.Errorf("%w: imports: %s is not a profile name", ErrInvalid, ident.Echo(name))
 		}
 	}
 
@@ -169,7 +170,12 @@ func checkBlocks(n *yaml.Node, key string, limit int) error {
 		block := n.Content[i+1]
 
 		if use := useOf(block); use == nil || use.Kind != yaml.ScalarNode {
-			return fmt.Errorf("%w: %s.%s must be a map with a \"use\" key", ErrInvalid, key, n.Content[i].Value)
+			return fmt.Errorf(
+				"%w: %s.%s must be a map with a \"use\" key",
+				ErrInvalid,
+				key,
+				pathKey(n.Content[i].Value),
+			)
 		}
 	}
 

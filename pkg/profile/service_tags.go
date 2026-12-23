@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 
+	"opendustpan.org/opendustpan/internal/execution"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
@@ -180,7 +182,7 @@ func (s *Service) checkMoveRouting(ctx context.Context, a *Actor, p Profile, fro
 		return authErr
 	}
 
-	return s.refuse(ctx, a, p, identity.ActionProfileOpen, &RoutingError{Changes: changes})
+	return s.refuse(ctx, a, p, &RoutingError{Changes: changes})
 }
 
 // openableDocument reads and parses revision number of p, and refuses a
@@ -221,22 +223,59 @@ func (s *Service) revisionDocument(ctx context.Context, p Profile, number int) (
 	return doc, nil
 }
 
-// refuse writes the audit entry of a change of p that action refused, with
-// the outcome denied, and answers err. If the entry cannot be written, the
-// answer holds both errors.
-func (s *Service) refuse(ctx context.Context, a *Actor, p Profile, action identity.Action, err error) error {
-	fence, fenceErr := s.fence(ctx, p.Namespace)
+// refuse writes the audit entry of a change of p that needs profile:open, and
+// answers err as deny does.
+func (s *Service) refuse(ctx context.Context, a *Actor, p Profile, err error) error {
+	return s.deny(ctx, a, record{
+		ns: p.Namespace, action: identity.ActionProfileOpen, id: p.ID, name: p.Name, rev: 0, kind: audit.KindChange,
+		reason: "",
+	}, err)
+}
+
+// refuseDocument answers err, the refusal of a document of the profile name
+// with the ID id. A refused execution block writes an audit entry first,
+// because someone tried to give commands to jobs. The entry has a fixed reason
+// and no text of the block. Another document that is not valid writes no entry.
+func (s *Service) refuseDocument(
+	ctx context.Context, a *Actor, ns namespace.Name, who profileRef, err error,
+) error {
+	var reason string
+
+	switch {
+	case errors.Is(err, execution.ErrLimit):
+		reason = "the execution block is above the limit"
+	case errors.Is(err, execution.ErrInvalid):
+		reason = "the execution block is not valid"
+	default:
+		return err
+	}
+
+	return s.deny(ctx, a, record{
+		ns: ns, action: identity.ActionProfileWrite, id: who.id, name: who.name, rev: 0, kind: audit.KindChange,
+		reason: reason,
+	}, err)
+}
+
+// profileRef is the ID and the name of a profile. A create that failed has no
+// ID.
+type profileRef struct {
+	id   ID
+	name Name
+}
+
+// deny writes the audit entry of r with the outcome denied, and answers err.
+// If the entry cannot be written, the answer holds both errors.
+func (s *Service) deny(ctx context.Context, a *Actor, r record, err error) error {
+	fence, fenceErr := s.fence(ctx, r.ns)
 	if fenceErr != nil {
 		return errors.Join(err, fenceErr)
 	}
 
-	e := s.entry(a, record{
-		ns: p.Namespace, action: action, id: p.ID, name: p.Name, rev: 0, kind: audit.KindChange, reason: "",
-	})
+	e := s.entry(a, r)
 	e.Outcome = audit.OutcomeDenied
 
 	if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
-		return errors.Join(err, fmt.Errorf("record refused change of %s: %w", p.Name, appendErr))
+		return errors.Join(err, fmt.Errorf("record refused change of %s: %w", r.name, appendErr))
 	}
 
 	return err

@@ -162,12 +162,15 @@ func ParseNode(n *yaml.Node) (Block, error)
 ```
 
 `Block` has unexported fields and accessors. Only the two functions make one, so each
-`Block` passed the checks. Both refuse a second document, an unknown key, a duplicate key,
-an alias, a merge key and a tag.
+`Block` passed the checks. Both refuse an unknown key, a duplicate key, an alias, a merge key and
+a tag. The tag `!` alone changes no value and is accepted. `Parse` refuses a second
+document, and the decode of the profile does it for `ParseNode`.
 
 The limit is 65,536 bytes. For a file, it counts the bytes of the file, before the decode.
 For a profile, it counts the block as the YAML encoder of the server writes it. So the
-other parts of the profile and the spacing of the block do not count.
+other parts of the profile and the spacing of the block do not count. The encoder can
+change a folded text. `ParseNode` reads the output of the encoder again and refuses a block
+whose values differ, so a job never runs another command than the one that a person wrote.
 
 In a profile, `execution` is a key of the document. A profile gives it only to a unit that
 selects the profile as its source. An attached or imported profile with this block gives
@@ -186,7 +189,9 @@ it needs `profile:manage`, and it brings back the block that was active at the d
 so no secret gets a new route.
 
 On main, a refused save and a refused create write no denied entry. The pull request of
-the block adds this entry in the service, as a rollback and a move of a tag have it.
+the block adds this entry in the service, as a rollback and a move of a tag have it. A
+block that is not valid or is above the limit writes a denied entry too, with a fixed reason
+and no text of the block.
 
 The refusal is `RoutingError`, with the code `profile.routing-change-needs-open`. Its text
 names `execution`, the missing action and, only when `execution` is in the list, the

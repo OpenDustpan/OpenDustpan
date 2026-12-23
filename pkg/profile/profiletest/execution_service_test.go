@@ -206,3 +206,121 @@ func TestProfileExecutionBlock(t *testing.T) {
 		})
 	}
 }
+
+// TestRefusedBlockDeniedAudit creates and saves blocks that the server refuses. Each one
+// writes one denied entry with a fixed reason and no text of the block. Another document
+// that is not valid writes none.
+func TestRefusedBlockDeniedAudit(t *testing.T) {
+	t.Parallel()
+
+	large := strings.Repeat("x", execution.MaxBytes)
+
+	for name, tc := range map[string]struct{ doc, reason string }{
+		"above the limit": {
+			strings.Replace(withPlan("tofu"), "[tofu]", "[tofu, "+large+"]", 1),
+			"the execution block is above the limit",
+		},
+		"other field": {withoutBlock + "execution: { hostile: big }\n", "the execution block is not valid"},
+		"no block":    {withoutBlock + "hostile: 1\n", ""},
+	} {
+		f := newFixture(t)
+		target := executionProfile(t, f, strings.Replace(withPlan("tofu"), "region: a", "region: b", 1))
+
+		calls := map[string]func() error{
+			"create": func() error {
+				_, _, err := f.svc.Create(t.Context(), actor("writer"), f.ns, newProfileInput("clone", tc.doc, ""))
+
+				return err
+			},
+			"save": func() error { return saveDocument(t, f, actor("writer"), target, tc.doc) },
+		}
+
+		for call, run := range calls {
+			before := len(f.m.entries[f.ns])
+
+			if err := run(); err == nil {
+				t.Errorf("%s, %s: no error", name, call)
+			}
+
+			checkRefusedBlock(t, name+", "+call, f.m.entries[f.ns][before:], tc.reason)
+		}
+	}
+}
+
+func checkRefusedBlock(t *testing.T, name string, entries []audit.Entry, reason string) {
+	t.Helper()
+
+	if reason == "" {
+		if len(entries) != 0 {
+			t.Errorf("%s: %d entries, want none", name, len(entries))
+		}
+
+		return
+	}
+
+	if len(entries) != 1 {
+		t.Fatalf("%s: %d entries, want 1", name, len(entries))
+	}
+
+	e := entries[0]
+	if e.Outcome != audit.OutcomeDenied || e.Action != string(identity.ActionProfileWrite) ||
+		e.Reason != reason || strings.Contains(fmt.Sprintf("%+v", e), "hostile") {
+		t.Errorf("%s: entry = %+v, want profile:write denied with the reason %q", name, e, reason)
+	}
+}
+
+// TestRoutingReasonIsForABlockOnly checks that a routing change with no block does not
+// name commands.
+func TestRoutingReasonIsForABlockOnly(t *testing.T) {
+	t.Parallel()
+
+	err := &profile.RoutingError{Changes: []string{"imports"}}
+	if strings.Contains(err.Error(), "command") {
+		t.Errorf("error = %v, want no reason about commands", err)
+	}
+}
+
+// TestImportedBlockIsNotUsed imports a profile that has a block. The open gives the values
+// of the imported profile and nothing of its block.
+func TestImportedBlockIsNotUsed(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "base", withPlan("tofu"))
+	createOpenProfile(t, fx, "root", "schemaVersion: 1\nimports: [base]\nvalues:\n  extra: b\n")
+
+	_, data := openRef(t, fx)
+	if len(data.Values) != 2 || data.Values["region"] != "a" || data.Values["extra"] != "b" {
+		t.Errorf("values = %v, want region and extra only", data.Values)
+	}
+}
+
+// TestLongTextOfADocumentIsCut sends documents whose errors repeat a key or an anchor. No
+// error text is long, and none has a second line.
+func TestLongTextOfADocumentIsCut(t *testing.T) {
+	t.Parallel()
+
+	// YAML allows a key of at most 1024 characters.
+	long := strings.Repeat("Z", 1000)
+
+	for name, doc := range map[string]string{
+		"anchor":           withoutBlock + "execution: *" + long + "\n",
+		"key twice":        withoutBlock + "execution: { " + long + ": 1, " + long + ": 2 }\n",
+		"top-level key":    withoutBlock + long + ": 1\n",
+		"line in a path":   withoutBlock + "providers: { a: { use: b, \"c\\nlevel=ERROR\": { $x: 1 } } }\n",
+		"line in an entry": withoutBlock + "providers: { a: { use: b, \"$c\\nlevel=ERROR\": 1 } }\n",
+		"line in a block":  withoutBlock + "providers: { \"a\\nlevel=ERROR\": 1 }\n",
+		"import":           withoutBlock + "imports: [" + long + "]\n",
+	} {
+		_, err := profile.ParseDocument([]byte(doc))
+		if !errors.Is(err, profile.ErrInvalid) {
+			t.Errorf("%s: error = %v, want ErrInvalid", name, err)
+
+			continue
+		}
+
+		if msg := err.Error(); len(msg) > 500 || strings.Contains(msg, "\n") {
+			t.Errorf("%s: the text has %d bytes: %q", name, len(msg), msg)
+		}
+	}
+}
