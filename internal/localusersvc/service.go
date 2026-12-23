@@ -132,8 +132,7 @@ type Config struct {
 	Keys     NameKeys
 	Settings Settings
 	// SSO reports whether the installation has an identity provider: a
-	// provider of the configuration, or a stored provider that can sign a
-	// person in.
+	// provider of the configuration or an enabled stored provider.
 	SSO func(ctx context.Context) (bool, error)
 	// ConsoleSignIn is the condition that decides whether the server has a
 	// console sign-in. The password sign-in needs one: the session cookie and

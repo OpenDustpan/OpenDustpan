@@ -334,6 +334,10 @@ func rulesOf(providers []session.ProviderConfig) []headerauth.Rule {
 	return rules
 }
 
+// damagedCommand is the command that gives an operator on the server host a way
+// in, with no provider, password or passkey.
+const damagedCommand = "opendustpan host create-temp-admin --reason <text> <person>"
+
 // damagedText names each damaged provider with its reason, or returns "".
 func damagedText(providers []session.ProviderConfig) string {
 	var out []string
@@ -349,17 +353,17 @@ func damagedText(providers []session.ProviderConfig) string {
 
 // reportDamaged writes one ERROR line and one audit entry for the damaged
 // providers in text. The caller calls it when the text changes, not for each
-// request. The request r only started the read.
+// request. The request r only started the read. Both name the way in for the
+// operator when nobody else can sign in: damage does not turn the password
+// sign-in on.
 func (h *Handler) reportDamaged(r *http.Request, text string) {
 	// The report is not about this request, so the end of the request does not
 	// stop it.
 	ctx := context.WithoutCancel(r.Context())
 
-	h.logger.ErrorContext(
-		ctx,
-		"a stored sign-in provider is damaged; it signs nobody in and does not keep the password sign-in off",
-		slog.String("providers", text),
-	)
+	h.logger.ErrorContext(ctx, "a stored sign-in provider is damaged; it signs nobody in: repair or delete it. "+
+		"If no administrator can sign in, run "+damagedCommand+" on the server host",
+		slog.String("providers", text))
 
 	var p identity.Principal
 
@@ -368,7 +372,7 @@ func (h *Handler) reportDamaged(r *http.Request, text string) {
 	h.guard.RecordKeyed(ctx, r, p, denials.Denial{
 		Action:       identity.Action(session.ActionSignIn),
 		Object:       identity.ServerObject(),
-		Reason:       "a stored sign-in provider is damaged, signs nobody in and does not keep the password sign-in off: " + text,
+		Reason:       "a stored sign-in provider is damaged and signs nobody in (no way in: " + damagedCommand + "): " + text,
 		ReasonWithin: nil,
 		Window:       0,
 	}, denials.KeyHint{Code: "damaged-provider", ByClient: false})

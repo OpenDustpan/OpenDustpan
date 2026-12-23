@@ -182,9 +182,9 @@ func TestADamagedProviderIsVisible(t *testing.T) {
 
 	entries := e.serverEntries(t)
 	for i := range entries {
-		// The reason names the effect on the password sign-in too.
-		if strings.HasPrefix(entries[i].Reason,
-			"a stored sign-in provider is damaged, signs nobody in and does not keep the password sign-in off: ") {
+		// The reason names the command that gives a way in.
+		if strings.HasPrefix(entries[i].Reason, "a stored sign-in provider is damaged and signs nobody in "+
+			"(no way in: opendustpan host create-temp-admin --reason <text> <person>): ") {
 			reports++
 
 			if !strings.Contains(entries[i].Reason, "iap: ") || strings.Contains(entries[i].Reason, "edge") {

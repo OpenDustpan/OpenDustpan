@@ -525,11 +525,11 @@ func reachConfig(cfg *settings) (access.ReachConfig, error) {
 }
 
 // identityProviders returns the function that tells whether the installation
-// has an identity provider: a provider of the configuration, or a stored
-// provider that can sign a person in. A damaged provider does not count: else the
-// only provider, once damaged, would keep the password sign-in off, and nobody
-// could sign in to repair it. A store that cannot list the providers returns its
-// error, and the password sign-in then fails closed.
+// has an identity provider: a provider of the configuration, or an enabled
+// stored provider. A damaged provider counts: the installation still has it, and
+// no one decided to go back to passwords, which would skip the second factor and
+// the offboarding of the provider. A store that cannot list the providers returns
+// its error, and the password sign-in then fails closed.
 func identityProviders(cfg *settings, signIn *serverapi.SignIn) func(ctx context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
 		if len(cfg.oidcProviders) > 0 || len(cfg.ldapProviders) > 0 {
@@ -546,7 +546,7 @@ func identityProviders(cfg *settings, signIn *serverapi.SignIn) func(ctx context
 		}
 
 		for i := range list {
-			if list[i].CanSignIn() {
+			if list[i].Enabled {
 				return true, nil
 			}
 		}

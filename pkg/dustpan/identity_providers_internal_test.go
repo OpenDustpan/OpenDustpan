@@ -25,11 +25,11 @@ func (s damagedList) ListProviderConfigs(ctx context.Context) ([]session.Provide
 	return list, err
 }
 
-// TestADamagedProviderKeepsThePasswordSignInOn proves that a provider that can
-// sign nobody in is no identity provider for the password rule. Else the only
-// provider of an installation, once damaged, would keep the password sign-in
-// off, and nobody could sign in to repair it.
-func TestADamagedProviderKeepsThePasswordSignInOn(t *testing.T) {
+// TestADamagedProviderKeepsThePasswordSignInOff proves that a damaged provider is
+// still an identity provider for the password rule. Else damage alone, with no act
+// of an administrator, would turn the password sign-in on with no second factor,
+// also for a person whom the provider no longer signs in.
+func TestADamagedProviderKeepsThePasswordSignInOff(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
@@ -41,7 +41,7 @@ func TestADamagedProviderKeepsThePasswordSignInOn(t *testing.T) {
 	}{
 		{func(st providerStores) providerStores { return st }, "sound", []string{"beta"}, true, true},
 		{func(st providerStores) providerStores { return st }, "disabled", []string{"beta"}, false, false},
-		{func(st providerStores) providerStores { return damagedList{st} }, "damaged", []string{"beta"}, true, false},
+		{func(st providerStores) providerStores { return damagedList{st} }, "damaged", []string{"beta"}, true, true},
 		{
 			func(st providerStores) providerStores { return damagedList{st} }, "damaged next to a sound one",
 			[]string{"beta", "gamma"},

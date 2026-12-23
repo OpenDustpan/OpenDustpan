@@ -127,12 +127,31 @@ entry with the reason.
 A damaged provider is not a way to sign in. While the password sign-in is off,
 the server refuses each change that takes away the last sound provider. It also
 refuses to restore a backup that has the password sign-in off and only damaged
-providers. When no sound provider is enabled and the configuration has no OpenID
-Connect or LDAP provider, the password sign-in of local users is on, unless
-`signIn.localPassword.enabled` is `"false"`. A password that a local user set
-before works again, with no second factor, so that an administrator can sign in
-and repair the provider. The ERROR line and the audit entry say that the damaged
-provider does not keep the password sign-in off.
+providers.
+
+A damaged provider does not turn the password sign-in on. It still counts as an
+identity provider of the installation, so damage alone never makes a password
+enough. When the damaged provider is the only one, an administrator has three
+ways in:
+
+1. A break-glass account signs in with its passkey.
+2. A local user with the role `site-administrator` signs in with a passkey.
+3. An operator on the server host makes a temporary administrator. With SQLite,
+   stop the server first and start it again after the command:
+
+   ```sh
+   opendustpan host create-temp-admin --database "$DUSTPAN_DATABASE" \
+     --reason "The only sign-in provider is damaged" recovery-alice
+   ```
+
+   The command prints a token. See [Host recovery](host-recovery.md). An access
+   token never gives a fresh sign-in. So when the setting `freshAuthEnabled` is
+   on, the change of the provider answers 403 with `mfa.fresh-step-required`.
+   Then start the server with `--fresh-auth-enabled=false` for the repair, and
+   start it without this option after that.
+
+Each of them can repair, disable or delete the provider. The ERROR line and the
+audit entry name the command of the third way.
 
 The API gives the reason in `damage`, also when `enabled` is true. It names the
 settings that it cannot read in `unreadable`, for example
