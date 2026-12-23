@@ -215,7 +215,7 @@ func TestLeftOutTimeStaysInTheRangeOfJSON(t *testing.T) {
 			t.Errorf("time %d: encoded as %s, want the times: %v", ms, raw, set)
 		}
 
-		if text := left.Texts("")[0]; strings.Contains(text, "an unknown time") == set {
+		if text := strings.Join(left.Texts(""), "\n"); text == "" || strings.Contains(text, "an unknown time") == set {
 			t.Errorf("time %d: text %q, want a time: %v", ms, text, set)
 		}
 	}
