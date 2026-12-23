@@ -76,8 +76,8 @@ The system SHALL limit the execution block to 64 KiB at the write of a profile a
 
 #### Scenario: Block saved without the action
 
-- **WHEN** a person with `profile:write` and without `profile:open` adds, changes or deletes an execution block
-- **THEN** the system must refuse the write, name the missing action and write an audit entry with the outcome denied
+- **WHEN** a person with `profile:write` and without `profile:open` adds, changes or deletes an execution block, also with a rollback, a move of a tag or a create
+- **THEN** the system must refuse the write, name the missing action and the reason, and write an audit entry with the outcome denied
 
 ### Requirement: Retry of a start
 

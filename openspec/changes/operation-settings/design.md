@@ -165,6 +165,16 @@ A change of the block can change where the secrets of a job go: a new command ca
 them out. It is thus a routing change of ADR 202 decision 2, and the save needs
 `profile:write` and `profile:open`. A new block and a deleted block count too.
 
+`profile.RoutingChanges` compares the two blocks, and nothing else decides it. So each way
+to put a block in place has the check: a save, a create (also a clone), a rollback, and a
+move of a tag, also the move that a retraction makes. A retraction cannot make an older
+block the newest one, because the newest revision is never retracted. An import never
+gives a block to the importing profile.
+
+The refusal is `RoutingError`, with the code `profile.routing-change-needs-open`. Its text
+names `execution`, the missing action and the reason: a command can send secrets to
+another place. The guide says the same in one sentence.
+
 ### The selector
 
 `unitsettings.Settings` gets the field `Execution`:
