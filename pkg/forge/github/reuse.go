@@ -77,7 +77,7 @@ func (f *gitHub) join(key string) (*turn, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if t, busy := f.turns[key]; busy {
+	if t := f.turns[key]; t != nil {
 		return t, false
 	}
 
