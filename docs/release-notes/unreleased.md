@@ -76,7 +76,7 @@ that the first release notes must hold.
 - The tool-neutral APIs and the API of the Pulumi CLI answer
   `request.invalid-query`, and so does the TFE-compatible API. The runner
   protocol answers `invalid`, and the `http` backend answers plain text. A
-  webhook, the registry and the issuer documents answer the status alone.
+  webhook answers the status alone.
 - An `http` backend address of OpenTofu with a raw semicolon in its query now
   fails.
 - What to do: send a semicolon as `%3B` and a percent sign as `%25`. The

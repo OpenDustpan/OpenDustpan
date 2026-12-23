@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -26,12 +25,16 @@ const unreadableQueryMessage = "the query cannot be read: send a semicolon (;) a
 // the IP allowlist around this check can resolve the token first. The refusal
 // holds no data of the installation.
 //
+// The registry protocol, the network mirror and the issuer documents pass. Of
+// them only the signed file routes read a query. They refuse one that does not
+// parse, and write the denial to the audit log.
+//
 // Defense in depth: some handlers check the parse error too. This check does
 // not rely on them, and they do not rely on it.
 func withReadableQuery(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		shape, covered := queryShape(r.URL.Path)
-		if !covered {
+		shape, api := adapterShape(r.URL.Path)
+		if !api {
 			next.ServeHTTP(w, r)
 
 			return
@@ -45,18 +48,6 @@ func withReadableQuery(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r)
 	})
-}
-
-// queryShape answers whether withReadableQuery checks the query of path, and
-// the error shape of the refusal. It covers each API, and the registry and the
-// issuer documents, which answer as a webhook does: the status and no body.
-// The probes under /health/ and the console files read no query.
-func queryShape(path string) (errorShape, bool) {
-	if strings.HasPrefix(path, "/v1/") || strings.HasPrefix(path, "/oidc/") {
-		return shapeWebhook, true
-	}
-
-	return adapterShape(path)
 }
 
 // writeUnreadableQuery answers 400 in the error shape of one adapter.
@@ -83,7 +74,7 @@ func writeUnreadableQuery(w http.ResponseWriter, shape errorShape) {
 		// The client shows the status and reads no body.
 		w.WriteHeader(http.StatusBadRequest)
 	default:
-		// Defense in depth: queryShape gives only the shapes above. This case
+		// Defense in depth: adapterShape gives only the shapes above. This case
 		// does not rely on it: an unknown shape gets the refusal, never a 200.
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 	}

@@ -31,10 +31,6 @@ func queryPaths() []queryPath {
 		{"/api/audit/entries", plain, neutral},
 		{"/api/v2/workspaces/ws-1", "application/vnd.api+json", `"code":"request.invalid-query"`},
 		{"/.well-known/terraform.json", "application/vnd.api+json", `"code":"request.invalid-query"`},
-		{"/v1/providers/acme/cloud/versions", "", ""},
-		{"/v1/modules/acme/net/aws/versions", "", ""},
-		{"/v1/mirror/acme/cloud/index.json", "", ""},
-		{"/oidc/.well-known/jwks", "", ""},
 		{"/tofu/state/acme/dev", "text/plain; charset=utf-8", "the query cannot be read"},
 		{"/runner/v1/claim", plain, `"code":"invalid"`},
 		{"/webhooks/0123456789abcdef0123456789abcdef", "", ""},
@@ -125,7 +121,7 @@ func TestReadableQueryPassesAQueryThatParses(t *testing.T) {
 		}
 	}
 
-	for _, path := range []string{"/", "/health/live", "/stacks/acme"} {
+	for _, path := range []string{"/", "/health/live", "/stacks/acme", "/v1/providers/acme/cloud/files/a.zip"} {
 		if _, ran := serveQuery(t, http.MethodGet, path, "a;b"); !ran {
 			t.Errorf("GET %s?a;b did not reach its handler", path)
 		}
