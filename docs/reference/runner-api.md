@@ -410,7 +410,12 @@ live, or that the launcher asks for more than 30 minutes after the claim, gets
 and the git credential mode of the pool. It holds no secret. It has no source
 yet. The assignment of an apply phase right after a plan phase has `plan`: the
 ID of the plan that this plan phase stored, and the `kind`, `size` and `sha256`
-of each part. The plan comes from the job of the claim, never from the request.
+of each part. It also has `applyPath`, the path in the checkout where the steps of
+the apply phase read `plan-apply`. This is the path that the plan phase declared
+for its output `plan-apply`. The plan has no `applyPath` when the plan phase
+declared no such output, more than one, or a path outside the checkout. The
+launcher then starts no step.
+The plan comes from the job of the claim, never from the request.
 The assignment of a plan phase, and of an apply phase with no plan phase right
 before it, has no `plan`.
 
