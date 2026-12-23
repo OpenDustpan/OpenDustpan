@@ -400,6 +400,20 @@ These data actions on the installation do not protect a group:
 `namespace:read-runners`, `profile:read`, `unit:read`, `unit:read-access`,
 `unit:read-outputs`, `view:create`, `view:delete` and `view:read`.
 
+<a id="actions-that-give-access-in-every-namespace"></a>
+Some of the data actions that protect a group also give access to other people
+or workloads. A principal of the kind agent can never hold a role with one of
+these actions, also not on one namespace.
+
+| Action | What it gives in every namespace |
+| --- | --- |
+| `namespace:manage-access` | Grants roles on a namespace. |
+| `collection:manage-access` | Grants roles on a collection. |
+| `unit:manage-access` | Grants roles on a stack or a workspace. |
+| `namespace:manage-principals` | Creates service principals of a namespace. |
+| `namespace:manage-principal-tokens` | Makes the tokens of the service principals of a namespace. |
+| `namespace:manage-trust-rules` | Writes the trust rules that let a workload act as a service principal. |
+
 #### A group that the identity provider fills becomes protected
 
 A new grant, or an upgrade of the server, can make a group protected that the

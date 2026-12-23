@@ -383,11 +383,13 @@ func builtInActions(id string) []identity.Action {
 	return readerActions(id)
 }
 
-// IsProtectedRole reports whether role holds a sensitive action. A grant of
-// such a role to a principal of the kind agent is refused: an agent holds
-// its ceiling roles only, and they hold no sensitive action.
+// IsProtectedRole reports whether role holds a sensitive action, or a data
+// action that gives access. A grant of such a role to a principal of the kind
+// agent is refused: an agent holds its ceiling roles only, and they hold no
+// such action. The rule that protects a group on the installation is wider:
+// see protectsGroup.
 func IsProtectedRole(role Role) bool {
-	return slices.ContainsFunc(role.Actions, IsSensitive)
+	return slices.ContainsFunc(role.Actions, protectsRole)
 }
 
 // agentToolsReadActions are the actions of RoleAgentToolsRead: the read

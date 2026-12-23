@@ -357,6 +357,27 @@ func sensitiveFamily(family Family) bool {
 		family == FamilyDelegation
 }
 
+// accessGivingActions returns the data actions that create a principal, issue
+// a credential, grant a role or let a workload act as a principal. An agent
+// can never hold a role with one of them (IsProtectedRole). On the
+// installation each of them protects a group too (protectsGroup).
+func accessGivingActions() []identity.Action {
+	return []identity.Action{
+		identity.ActionNamespaceManageAccess,
+		identity.ActionCollectionManageAccess,
+		identity.ActionUnitManageAccess,
+		identity.ActionNamespaceManagePrincipals,
+		identity.ActionNamespaceManagePrincipalTokens,
+		identity.ActionNamespaceManageTrustRules,
+	}
+}
+
+// protectsRole reports whether a role that holds action is a protected role,
+// which an agent can never hold.
+func protectsRole(action identity.Action) bool {
+	return IsSensitive(action) || slices.Contains(accessGivingActions(), action)
+}
+
 // readOnlyServer reports whether action is a read-only server action: it
 // reads the principals, the access review, the access tokens, the audit
 // log, the settings, the server instances or the Git host registration of
@@ -383,8 +404,8 @@ func readOnlyServer(action identity.Action) bool {
 // action on the installation acts on each namespace. A new data action
 // protects until somebody puts it in readOnlyData.
 //
-// It is wider than IsSensitive, which also decides the roles that an agent
-// can hold.
+// It is wider than protectsRole, which decides the roles that an agent can
+// never hold: it adds each data action that writes or reads a secret value.
 //
 // Code rule: docs/reference/code-rules.md lists it.
 func protectsGroup(action identity.Action) bool {

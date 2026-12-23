@@ -1429,6 +1429,56 @@ func readOnlyServerGroupCases(t *testing.T, s reachStore, server identity.Object
 	return out
 }
 
+// delegatingGroupCases stores two groups for each data action that gives
+// access to others: one with a grant on the installation, which covers every
+// namespace, and one with a grant on ns. It returns the rows of the protected
+// check. Only the grant on the installation protects its group.
+func delegatingGroupCases(t *testing.T, s reachStore, server, ns identity.Object) []protectedCase {
+	t.Helper()
+
+	actions := []identity.Action{
+		identity.ActionNamespaceManageAccess,
+		identity.ActionCollectionManageAccess,
+		identity.ActionUnitManageAccess,
+		identity.ActionNamespaceManagePrincipals,
+		identity.ActionNamespaceManagePrincipalTokens,
+		identity.ActionNamespaceManageTrustRules,
+	}
+
+	out := make([]protectedCase, 0, 2*len(actions))
+
+	places := []struct {
+		suffix string
+		obj    identity.Object
+		want   bool
+	}{
+		{suffix: "server", obj: server, want: true},
+		{suffix: "namespace", obj: ns, want: false},
+	}
+
+	for i, action := range actions {
+		role := newRole(fmt.Sprintf("rol-delegating-%d", i), fmt.Sprintf("rol-delegating-%d", i), action)
+		mustCreateRole(t, s, role)
+
+		for k := range places {
+			on := &places[k]
+			id := fmt.Sprintf("grp-delegating-%d-%s", i, on.suffix)
+
+			mustCreateMemberGroup(t, s, id, id, "prn-outsider")
+			mustCreateGrant(t, s, newGrant(
+				"grt-"+id, access.Subject{Kind: access.SubjectGroup, ID: id}, role.ID, on.obj,
+			))
+
+			out = append(out, protectedCase{
+				name:  "the group holds " + string(action) + " on " + on.obj.String(),
+				group: id, want: on.want,
+			})
+		}
+	}
+
+	return out
+}
+
 // mustCreateSensitiveGrantOn stores a custom role that holds one operator
 // action and one data action and grants it to the group on obj. The Service
 // refuses that grant, because the object holds no operator action: the store
@@ -1524,7 +1574,7 @@ type causeCase struct {
 	grant  string
 	object string
 	// action is the action that the cause must name, or "" for any
-	// sensitive action.
+	// sensitive action. checkProtectionCauses compares it.
 	action identity.Action
 }
 
@@ -1902,13 +1952,15 @@ func testGroupProtected(t *testing.T, s access.Store) {
 	// action: a read-only action cannot raise a privilege.
 	actions := sensitiveGroupCases(t, rs, server)
 	readOnly := readOnlyServerGroupCases(t, rs, server)
+	delegating := delegatingGroupCases(t, rs, server, acme)
 
 	dataActions := dataGroupCases(t, rs, server)
 	dataRoles, dataCauses := dataRoleGroupCases(t, rs, server, acme)
 
 	cases := make([]protectedCase, 0,
-		len(named)+len(actions)+len(readOnly)+len(dataActions)+len(dataRoles))
+		len(named)+len(actions)+len(readOnly)+len(delegating)+len(dataActions)+len(dataRoles))
 	cases = append(cases, named...)
+	cases = append(cases, delegating...)
 	cases = append(cases, actions...)
 	cases = append(cases, readOnly...)
 	cases = append(cases, dataActions...)
@@ -1934,6 +1986,10 @@ func testGroupProtected(t *testing.T, s access.Store) {
 		// The edge grant is itself sensitive on a principal of the
 		// installation, and it is the shortest cause.
 		{group: actAs.ID, grant: "grt-act-as", object: "principal:prn-other", action: ""},
+		{
+			group: "grp-delegating-0-server", grant: "grt-grp-delegating-0-server", object: server.String(),
+			action: identity.ActionNamespaceManageAccess,
+		},
 	}...), actions)
 
 	checkGroupProtectedObjects(t, rs, []protectedObjectCase{
