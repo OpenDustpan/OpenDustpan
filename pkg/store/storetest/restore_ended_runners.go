@@ -379,7 +379,11 @@ func (e earlierRestore) write(t *testing.T, s RestoreStore) {
 	held := mustClaimRestoreOp(t, ops, "earlier")
 
 	if e.step {
-		mustDo(t, "record the swap step", ops.RecordStep(t.Context(), held.Claim.Step(backup.RestoreStepSwap), e.result))
+		mustDo(
+			t,
+			"record the swap step",
+			ops.RecordStep(t.Context(), held.Claim.Step(backup.RestoreStepSwap), e.result),
+		)
 	}
 
 	failFinal(t, ops, held)

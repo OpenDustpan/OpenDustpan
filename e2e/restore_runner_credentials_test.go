@@ -241,7 +241,12 @@ func (r *runnerRestore) issue(t *testing.T) joinTokenDoc {
 func (r *runnerRestore) maintenance(t *testing.T, change string) {
 	t.Helper()
 
-	status, answer, err := r.env.ServerAPIStatus(t.Context(), http.MethodPost, "/api/dustpan/v1/maintenance/"+change, "{}")
+	status, answer, err := r.env.ServerAPIStatus(
+		t.Context(),
+		http.MethodPost,
+		"/api/dustpan/v1/maintenance/"+change,
+		"{}",
+	)
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("%s maintenance mode = %d, %v: %s; want 200", change, status, err, answer)
 	}

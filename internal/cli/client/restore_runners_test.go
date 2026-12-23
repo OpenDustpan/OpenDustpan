@@ -44,7 +44,12 @@ func TestRestorePrintsTheRunners(t *testing.T) {
 
 		var stdout, stderr bytes.Buffer
 
-		err := client.RestoreCommand(t.Context(), []string{"--server", srv.URL, "--backup", "bkp-aaa"}, &stdout, &stderr)
+		err := client.RestoreCommand(
+			t.Context(),
+			[]string{"--server", srv.URL, "--backup", "bkp-aaa"},
+			&stdout,
+			&stderr,
+		)
 		if err != nil {
 			t.Fatalf("%s: restore = %v", tc.name, err)
 		}
