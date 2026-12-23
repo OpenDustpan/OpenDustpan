@@ -75,3 +75,59 @@ func TestAccessLimitHoldsForAJobToken(t *testing.T) {
 		})
 	}
 }
+
+// TestAccessLimitOnTheLastWriteOfACanceledJob proves that a limit for other callers
+// leaves the last state write and the unlock of a canceled apply job alone, and that a
+// limit for this caller refuses the write and keeps the state. A resource can then be
+// missing from the state: the limit is the stricter answer, and its author chose it.
+func TestAccessLimitOnTheLastWriteOfACanceledJob(t *testing.T) {
+	t.Parallel()
+
+	const (
+		others    = `forbid (principal, action, resource) when { context.principal.kind == "agent" };`
+		jobTokens = `forbid (principal, action == OpenDustpan::Action::"unit:write", resource) ` +
+			`when { context.principal.credential == "job-token" };`
+	)
+
+	for _, tc := range lockedWrites() {
+		t.Run(tc.name+"/a limit for other callers", func(t *testing.T) {
+			t.Parallel()
+
+			e := setupJobTokenStateGate(t)
+			e.setApplyPhase(t, "job-1")
+			putLimit(t, e.f.store, gate.NamespaceScope("acme"), others)
+
+			if status, body := e.send(t, e.token, tc.lock(e)); status != http.StatusOK {
+				t.Fatalf("lock = %d %s, want 200", status, body)
+			}
+
+			checkLastWrite(t, e, tc, 0)
+		})
+
+		t.Run(tc.name+"/a limit for job tokens", func(t *testing.T) {
+			t.Parallel()
+
+			e := setupJobTokenStateGate(t)
+			e.setApplyPhase(t, "job-1")
+
+			if status, body := e.send(t, e.token, tc.lock(e)); status != http.StatusOK {
+				t.Fatalf("lock = %d %s, want 200", status, body)
+			}
+
+			putLimit(t, e.f.store, gate.NamespaceScope("acme"), jobTokens)
+
+			before := e.currentVersion(t)
+			e.cancelJob(t, 0)
+
+			status, body := e.send(t, e.token, tc.write(e))
+			// The TFE API answers 404: a canceled job can no longer read its workspace.
+			if status != http.StatusForbidden && status != http.StatusNotFound {
+				t.Fatalf("write under the limit = %d %s, want 403 or 404", status, body)
+			}
+
+			if after := e.currentVersion(t); after != before {
+				t.Errorf("current version = %s, want %s", after, before)
+			}
+		})
+	}
+}
