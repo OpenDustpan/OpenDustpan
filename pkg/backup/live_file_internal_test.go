@@ -174,6 +174,10 @@ func TestCheckDamagedRegistryFiles(t *testing.T) {
 		t.Fatalf("a damaged file with no release = %v, want errUnnamedRegistryFile", err)
 	}
 
+	if err := checkDamagedList(manifest); err == nil || !errors.Is(err, errUnnamedRegistryFile) {
+		t.Fatalf("a damaged list with that file = %v, want errUnnamedRegistryFile", err)
+	}
+
 	entry := RegistryFileEntry{SHA256: hash, Size: 1, Release: "net", Version: "1.0.0"}
 
 	manifest.RegistryFiles = map[string]RegistryFileSection{
