@@ -18,6 +18,7 @@ const longReason = 1 << 16
 func cleanupCases() []recorderCase {
 	return []recorderCase{
 		{"commit: the begin stores the intent and the step together", testBeginCommit},
+		{"commit: a gate during a wait does not hide a push", testPostponeGate},
 		{"commit: an intent that is not valid, or a phase of a runner, is ErrInvalid", testBeginCommitInvalid},
 		{"commit: a lost claim, a stale fence and a cancel store no intent", testBeginCommitRefused},
 		{"commit: a cancel of a direct push that began says that the commit can exist", testCanceledPush},

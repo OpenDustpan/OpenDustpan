@@ -371,10 +371,7 @@ func (run *reconcileRun) expire(ctx context.Context) error {
 // expireJob expires j, which has been in the state of lim for longer than its
 // timeout.
 func (run *reconcileRun) expireJob(ctx context.Context, j *Job, lim expiry) error {
-	reason := fmt.Sprintf("the job stayed %s for more than %s", lim.state, lim.timeout)
-	if lim.state == StateDispatched && j.pushUnknown() {
-		reason += "; " + pushUnknownText(j.ID)
-	}
+	reason := j.withPush(fmt.Sprintf("the job stayed %s for more than %s", lim.state, lim.timeout))
 
 	changed, err := run.apply(ctx, j, &Change{
 		Job: j.ID, Version: j.Version, Event: EventExpire, Wait: WaitNone, Reason: reason, Dispatch: nil,

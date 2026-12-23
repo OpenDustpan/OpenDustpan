@@ -120,6 +120,17 @@ func reasonPushUnknown(id ID) string {
 	return "canceled after " + pushUnknownText(id)
 }
 
+// withPush returns the reason of the end of j, and adds pushUnknownText when
+// pushUnknown is true. Each end of a claimed job that its executor does not make
+// uses it, because no executor then says what the push did.
+func (j *Job) withPush(reason string) string {
+	if !j.pushUnknown() {
+		return reason
+	}
+
+	return reason + "; " + pushUnknownText(j.ID)
+}
+
 // pushUnknownText tells what a person must do when nobody knows the result of
 // the direct push of the job id.
 func pushUnknownText(id ID) string {

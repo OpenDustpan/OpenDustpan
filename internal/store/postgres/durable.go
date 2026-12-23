@@ -691,7 +691,8 @@ func delayedReleaseEnd(d time.Duration) endRule {
 	return func(row db.DurableOperation, now int64) (db.EndDurableClaimParams, error) {
 		out, err := releaseEnd(row, now)
 		if out.State == string(durable.StatePending) {
-			out.NotBeforeMs += d.Milliseconds()
+			// Round up: no claim takes the operation before d passed.
+			out.NotBeforeMs += int64((d + time.Millisecond - 1) / time.Millisecond)
 		}
 
 		return out, err

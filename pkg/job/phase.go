@@ -130,14 +130,16 @@ const ReasonRestored = "restored"
 // canceling while the durable operation of its current phase ended with no
 // Finish, or does not exist (o.Missing, after a restore). Store.Orphans
 // returns such jobs. The rule:
-//   - Dispatched: EventPhaseFailed. No executor saw the phase.
+//   - Dispatched: EventPhaseFailed. No executor has the phase. An earlier one
+//     can have given it back.
 //   - Running or canceling: the rule of AfterLostClaim with EventRelease.
 //     A step that changes resources and began under any claim fails the
 //     phase. Else a canceling job ends canceled (EventRelease), and a
 //     running job fails, because its operation cannot run again.
 //
 // The reason is ReasonRestored for a missing operation, unless a change
-// began. It returns ErrTransition for a job in another state.
+// began. When a direct push began and has no record, the reason also says that
+// its commit can be on the branch. It returns ErrTransition for a job in another state.
 func AfterOperationEnded(o *Orphan) (Event, string, error) {
 	j := &o.Job
 
@@ -147,7 +149,7 @@ func AfterOperationEnded(o *Orphan) (Event, string, error) {
 	}
 
 	if j.State == StateDispatched {
-		return EventPhaseFailed, reason, nil
+		return EventPhaseFailed, j.withPush(reason), nil
 	}
 
 	if j.State != StateRunning && j.State != StateCanceling {
@@ -162,13 +164,13 @@ func AfterOperationEnded(o *Orphan) (Event, string, error) {
 	ev, why := AfterLostClaim(j.Spec.Steps, records, EventRelease)
 	switch {
 	case ev == EventPhaseFailed:
-		return ev, why, nil
+		return ev, j.withPush(why), nil
 	case j.State == StateCanceling && j.pushUnknown():
 		return EventRelease, reasonPushUnknown(j.ID), nil
 	case j.State == StateCanceling:
 		return EventRelease, reason, nil
 	default:
-		return EventPhaseFailed, reason, nil
+		return EventPhaseFailed, j.withPush(reason), nil
 	}
 }
 

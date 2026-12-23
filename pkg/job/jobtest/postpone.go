@@ -2,6 +2,8 @@ package jobtest
 
 import (
 	"errors"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -97,6 +99,102 @@ func testPostponeCancel(t *testing.T, h Harness) {
 	}
 }
 
+// testPostponeGate saves a gate while a direct push waits. The refused claim
+// ends the job, and its reason says that the commit can be on the branch.
+func testPostponeGate(t *testing.T, rh RecorderHarness) {
+	t.Helper()
+
+	h := rh.Harness
+	f := setUp(t, h)
+	guard := &switchGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil}
+	c := job.NewClaimer(h.Jobs, h.Durable, h.Namespaces, guard)
+
+	for i, begins := range []bool{false, true} {
+		guard.set(nil, nil)
+
+		j := deliverJob(t, h, f, unitName(i))
+
+		a, err := c.Claim(t.Context(), request(runnerOne, time.Minute, job.KindWriteBack))
+		if err != nil {
+			t.Fatalf("Claim = %v", err)
+		}
+
+		if begins {
+			in := job.DeliveryIntent{Branch: "main", Changes: "sha256:c0ffee"}
+			if err = rh.Recorder.BeginCommit(t.Context(), a.Claim, in); err != nil {
+				t.Fatalf("BeginCommit = %v", err)
+			}
+		}
+
+		if err = c.Postpone(t.Context(), a.Claim, time.Millisecond, job.WaitGitHostBudget); err != nil {
+			t.Fatalf("Postpone = %v", err)
+		}
+
+		guard.set([]job.EnforcedGate{gateAt("no-pushes", "state.write")}, nil)
+		pause(t, pollEvery)
+
+		_, err = c.Claim(t.Context(), request(runnerTwo, time.Minute, job.KindWriteBack))
+		if !errors.Is(err, durable.ErrNoWork) {
+			t.Fatalf("Claim behind the gate = %v, want durable.ErrNoWork", err)
+		}
+
+		got := jobOf(t, h, j.ID)
+		if got.State != job.StateFailed || !strings.Contains(got.Reason, "no-pushes at state.write") ||
+			strings.Contains(got.Reason, job.TrailerJob+": "+string(j.ID)) != begins {
+			t.Errorf(
+				"push began %t: job = %s, reason %q; want failed by the gate, and the trailer only after the begin",
+				begins,
+				got.State,
+				got.Reason,
+			)
+		}
+	}
+}
+
+// testPostponeRoundsUp waits for a part of a millisecond. A store that keeps
+// milliseconds rounds it up.
+func testPostponeRoundsUp(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	deliverJob(t, h, f, unitName(0))
+	a := claim(t, h, runnerOne, time.Minute, job.KindWriteBack)
+
+	const d = 1500 * time.Microsecond
+	if err := h.Claimer.Postpone(t.Context(), a.Claim, d, job.WaitGitHostBudget); err != nil {
+		t.Fatalf("Postpone = %v", err)
+	}
+
+	op := opState(t, h, a.Claim)
+	if gap := op.NotBefore.Sub(op.UpdatedAt); gap < d || gap > 2*time.Millisecond {
+		t.Errorf("wait = %s, want at least %s and at most 2ms", gap, d)
+	}
+}
+
+// testDelayedReleaseCanceled gives the store a delayed release of a job that a
+// person canceled. The claimer asks for no delay then, and the store does not
+// rely on it.
+func testDelayedReleaseCanceled(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := deliverJob(t, h, f, unitName(0))
+	a := claim(t, h, runnerOne, time.Minute, job.KindWriteBack)
+	cancelJob(t, h, f, j.ID)
+
+	cur := jobOf(t, h, j.ID)
+	c := change(&cur, job.EventRelease)
+	c.End = endOf(a.Claim, job.EndRelease)
+	c.End.Delay = longWait
+	apply(t, h, f, c)
+
+	op := opState(t, h, a.Claim)
+	if op.State != durable.StateCanceled || op.NotBefore.After(op.UpdatedAt) {
+		t.Errorf("operation = %s, not before %s, updated %s; want canceled with no delay", op.State, op.NotBefore,
+			op.UpdatedAt)
+	}
+}
+
 func testPostponeRefused(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -109,6 +207,9 @@ func testPostponeRefused(t *testing.T, h Harness) {
 	lost := a.Claim
 	lost.Claim.Token++
 
+	unknown := a.Claim
+	unknown.Job = "job-unknown"
+
 	refuse := func(name string, c job.PhaseClaim, d time.Duration, why job.WaitReason, want error) {
 		t.Helper()
 
@@ -120,6 +221,14 @@ func testPostponeRefused(t *testing.T, h Harness) {
 	refuse("no wait", a.Claim, 0, job.WaitGitHostBudget, job.ErrInvalid)
 	refuse("a negative wait", a.Claim, -time.Second, job.WaitGitHostBudget, job.ErrInvalid)
 	refuse("a wait above the limit", a.Claim, job.MaxPostpone+1, job.WaitGitHostBudget, job.ErrInvalid)
+	// The claimer refuses the wait itself, before it reads the job.
+	refuse(
+		"a wait above the limit of an unknown job",
+		unknown,
+		job.MaxPostpone+1,
+		job.WaitGitHostBudget,
+		job.ErrInvalid,
+	)
 	refuse("no reason", a.Claim, time.Second, job.WaitNone, job.ErrInvalid)
 	refuse("the reason of a queued job", a.Claim, time.Second, job.WaitLocked, job.ErrInvalid)
 	refuse("a phase of a runner", b.Claim, time.Second, job.WaitGitHostBudget, job.ErrInvalid)

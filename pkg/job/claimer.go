@@ -918,6 +918,9 @@ func (c *DurableClaimer) gateRefusal(ctx context.Context, op *durable.Operation,
 		}, false, nil
 	}
 
+	// An earlier claim can have made the push before it gave the phase back.
+	reason = j.withPush(reason)
+
 	return phaseEnd{
 		event: EventPhaseFailed, reason: reason, delivery: nil, wait: WaitNone,
 		operation: OperationEnd{

@@ -286,7 +286,8 @@ A write-back uses this budget too:
 
 In each minute, one connection has 5 starts, 5 reads and 5 deliveries on each
 instance. Together they use at most 50 of the 80 calls when no call needs a retry.
-A retry and the cleanup of a job need more calls. So several busy namespaces
+A retry and the cleanup of a job need more calls. A delivery that starts again
+after it began its commit first looks for that commit, which also needs more. So several busy namespaces
 together can still use up the budget.
 
 - A start or a read then answers 503 with the code `git-host.app-budget-spent`. The
@@ -295,7 +296,8 @@ together can still use up the budget.
 - A delivery waits in the queue, also when its connection had 5 deliveries in the
   last minute. The job is `dispatched` with the wait reason `git-host-budget`, and
   the server log has a line with the job and the wait. The server takes the job
-  again without help. You can cancel the job while it waits.
+  again without help. You can cancel the job while it waits. Until the job ends,
+  its stack or workspace accepts no other change.
 
 The wait for the budget uses no try of a delivery. When GitHub does not answer, a
 step of a delivery makes at most 5 tries. Then the job fails with the reason "the

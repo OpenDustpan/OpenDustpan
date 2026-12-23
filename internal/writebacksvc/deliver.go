@@ -177,8 +177,13 @@ func (r *run) read(ctx context.Context, repo, commit, file string) ([]byte, erro
 // commit step in one transaction, and NeedsCommitLookup reads the step. The check
 // of the intent stays, so that a claim after a wait searches for the commit also
 // when a step record is missing.
+//
+// The token of the claim counts the claims of the operation. A restore can bring
+// back an earlier row of the job and keep the operation, so the row can miss a
+// claim that made the commit.
 func (r *run) needsLookup() bool {
-	return r.job.Intent != nil || job.NeedsCommitLookup(r.phase())
+	return r.job.Intent != nil || job.NeedsCommitLookup(r.phase()) ||
+		r.claim.Claim.Token-int64(r.phase().Waits) > 1
 }
 
 func (r *run) phase() *job.Phase { return &r.job.Phases[r.claim.Phase] }
@@ -605,7 +610,7 @@ func lost(err error) bool {
 func (r *run) end(ctx context.Context, err error) error {
 	untrusted := errors.Is(err, forge.ErrUntrustedCommit)
 
-	if d, ok := r.waits(ctx, err); ok {
+	if d, ok := r.waits(err); ok {
 		return r.postpone(ctx, d)
 	}
 
@@ -687,10 +692,10 @@ func (r *run) finish(ctx context.Context, o job.Outcome) error {
 }
 
 // waits returns the time that the run waits in the queue after err. It returns
-// false when a different rule ends the claim: a security failure, a lost claim, a
-// cancel or the stop of the server.
-func (r *run) waits(ctx context.Context, err error) (time.Duration, bool) {
-	if errors.Is(err, forge.ErrUntrustedCommit) || lost(err) || r.canceled || ctx.Err() != nil {
+// false when a different rule ends the claim: a security failure or a cancel. A
+// lost claim cannot wait, because Postpone refuses it.
+func (r *run) waits(err error) (time.Duration, bool) {
+	if errors.Is(err, forge.ErrUntrustedCommit) || r.canceled {
 		return 0, false
 	}
 

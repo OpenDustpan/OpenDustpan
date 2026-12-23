@@ -30,7 +30,7 @@ func (w *delivery) next(s *writebacksvc.Service, id string) time.Duration {
 	w.connection, w.job.Spec.Location.Connection = id, id
 	w.files, w.heads, w.commits, w.reviews = n.files, n.heads, n.commits, nil
 	w.job.Phases[0], w.intent, w.delivered, w.outcome = n.job.Phases[0], nil, nil, nil
-	w.postponed, w.calls = nil, nil
+	w.postponed, w.calls, w.token = nil, nil, n.token
 
 	if err := s.RunOnce(w.t.Context()); err != nil {
 		w.t.Fatalf("RunOnce = %v", err)
@@ -215,6 +215,40 @@ func TestDeliverPushAfterAWait(t *testing.T) {
 		find, commit := slices.Index(w.calls, "FindCommit"), slices.Index(w.calls, "Commit")
 		if find < 0 || commit < find || strings.Contains(w.outcome.Message, "wait") {
 			t.Errorf("calls = %v, want a search before the commit", w.calls)
+		}
+	}
+}
+
+// TestDeliverAfterARestore gives the job the row of its first claim, which only
+// waited, and keeps the operation with its later claims. One of them made the
+// commit, so the run finds it and makes no second one.
+func TestDeliverAfterARestore(t *testing.T) {
+	t.Parallel()
+
+	for _, delivery := range []job.Delivery{job.DeliveryDirectPush, job.DeliveryReviewRequest} {
+		for _, waits := range []int{0, 1} {
+			w := newDelivery(t)
+			w.job.Spec.Delivery = delivery
+			w.mustDeliver()
+
+			first := *w.delivered
+			w.job.Intent, w.job.Delivery, w.job.Phases[0].Steps = nil, nil, nil
+			w.job.Phases[0].Claims, w.job.Phases[0].Waits = waits, waits
+			w.intent, w.delivered, w.outcome = nil, nil, nil
+			// The waits of the row, and the claim that made the commit.
+			w.token = int64(waits) + 1
+			w.mustDeliver()
+
+			if w.delivered == nil || w.writes != 1 || w.delivered.Commit != first.Commit {
+				t.Errorf(
+					"%s, %d waits: %d writes, delivery %+v; want 1 and %+v",
+					delivery,
+					waits,
+					w.writes,
+					w.delivered,
+					first,
+				)
+			}
 		}
 	}
 }

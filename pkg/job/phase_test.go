@@ -210,6 +210,15 @@ func TestAfterOperationEndedDuringAPush(t *testing.T) {
 		if err != nil || ev != job.EventRelease || !strings.Contains(reason, `"Dustpan-Job: job-1"`) {
 			t.Errorf("after the push began: %s, %q, %v", ev, reason, err)
 		}
+
+		for _, state := range []job.State{job.StateDispatched, job.StateRunning} {
+			j.State = state
+
+			ev, reason, err = job.AfterOperationEnded(&job.Orphan{Job: j, Missing: missing})
+			if err != nil || ev != job.EventPhaseFailed || !strings.Contains(reason, `"Dustpan-Job: job-1"`) {
+				t.Errorf("%s after the push began: %s, %q, %v", state, ev, reason, err)
+			}
+		}
 	}
 }
 

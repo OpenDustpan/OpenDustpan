@@ -38,6 +38,8 @@ func claimerCases() []suiteCase {
 		{"claimer: a postponed deliver phase waits and counts no try", testPostpone},
 		{"claimer: a postponed phase whose commit began needs the search", testPostponeBegun},
 		{"claimer: postpone during a cancel ends the job canceled", testPostponeCancel},
+		{"claimer: a wait is never shorter than asked", testPostponeRoundsUp},
+		{"claimer: a delayed release of a canceled operation does not delay it", testDelayedReleaseCanceled},
 		{"claimer: postpone refuses a bad wait, another phase and a lost claim", testPostponeRefused},
 		{"claimer: the third refusal fails the phase", testReleaseRefusalBound},
 		{"claimer: a refusal during a cancel keeps the cancel", testReleaseRefusalCancel},
