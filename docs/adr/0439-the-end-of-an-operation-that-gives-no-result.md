@@ -16,6 +16,12 @@ Changes:
 - Changes ADR 20 decision 2: an unknown outcome or a result after the lease needs more than the right to update the stack.
 - Extends ADR 136 decision 6: the coordinator names the UID of the Job when it deletes the Job.
 
+Changed by:
+
+- ADR 459 changes decision 6: a restore ends the lease of the claim and does not wait for the evidence of the end.
+- ADR 459 changes decision 15: a job that the backup does not hold has no page, so only its unit shows the banner.
+- ADR 459 changes decision 16: after a restore, the server refuses a late signed result.
+
 ## Context
 
 ADR 416 decision 3 asks for a recorded result, closed logs and evidence of

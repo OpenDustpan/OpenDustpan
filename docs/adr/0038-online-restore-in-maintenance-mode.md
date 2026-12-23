@@ -16,6 +16,7 @@ Changed by:
 - ADR 212 extends decision 9: the three audit entries of a restore.
 - ADR 248 changes decision 3: the home regions of the manifest read primary
   installations.
+- ADR 459 extends decision 5: the jobs, the wait of a forced restore, the hold of new changes, and the skip.
 
 ## Context
 

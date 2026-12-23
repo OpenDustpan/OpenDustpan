@@ -22,6 +22,7 @@ Changed by:
 - ADR 309 extends decision 5: the batch record and the first bulk actions.
 - ADR 353 changes decision 2: a trusted source needs more than a branch name, and a team can turn on proxy-only credentials.
 - ADR 405 extends decision 2: a review request plan of a branch that is not protected opens no profile by default.
+- ADR 459 changes decision 10: with its option B, a forced restore sets a manual lock that only unit:write-forced removes.
 .
 ## Context
 
