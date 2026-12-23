@@ -313,6 +313,7 @@ func endOf(c job.PhaseClaim, kind job.EndKind) *job.OperationEnd {
 		Claim:   c.Claim,
 		Kind:    kind,
 		Refusal: false,
+		Delay:   0,
 		Failure: durable.Failure{Message: "late", Final: true, RetryAfter: 0},
 	}
 }
@@ -442,11 +443,26 @@ func refusedEnds(cur *job.Job, a *job.Assignment) map[string]*refusedChange {
 	noToken.End = endOf(a.Claim, job.EndComplete)
 	noToken.End.Claim.Token = 0
 
+	endDelay := change(cur, job.EventLastPhaseDone)
+	endDelay.End = endOf(a.Claim, job.EndComplete)
+	endDelay.End.Delay = time.Second
+
+	negative := change(cur, job.EventRelease)
+	negative.End = endOf(a.Claim, job.EndRelease)
+	negative.End.Delay = -time.Second
+
+	long := change(cur, job.EventRelease)
+	long.End = endOf(a.Claim, job.EndRelease)
+	long.End.Delay = job.MaxPostpone + 1
+
 	return map[string]*refusedChange{
 		"a stale version":                  {change: stale, want: job.ErrConflict},
 		"an event that cannot end a claim": {change: badEvent, want: job.ErrInvalid},
 		"an unknown kind of end":           {change: noKind, want: job.ErrInvalid},
 		"a claim with no token":            {change: noToken, want: job.ErrInvalid},
+		"a delay of an end that completes": {change: endDelay, want: job.ErrInvalid},
+		"a negative delay":                 {change: negative, want: job.ErrInvalid},
+		"a delay above the limit":          {change: long, want: job.ErrInvalid},
 	}
 }
 

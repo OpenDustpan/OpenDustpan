@@ -1,0 +1,139 @@
+package jobtest
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
+)
+
+const (
+	// shortWait is a wait that a case waits for.
+	shortWait = time.Second
+	// longWait is a wait that outlasts the case.
+	longWait = 30 * time.Minute
+)
+
+func testPostpone(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := deliverJob(t, h, f, unitName(0))
+	a := claim(t, h, runnerOne, time.Minute, job.KindWriteBack)
+
+	if err := h.Claimer.Postpone(t.Context(), a.Claim, shortWait, job.WaitGitHostBudget); err != nil {
+		t.Fatalf("Postpone = %v", err)
+	}
+
+	got := jobOf(t, h, j.ID)
+	if got.State != job.StateDispatched || got.Wait != job.WaitGitHostBudget || got.Phases[0].Waits != 1 {
+		t.Fatalf("postponed job = %s, wait %q, %d waits; want dispatched, %q, 1", got.State, got.Wait,
+			got.Phases[0].Waits, job.WaitGitHostBudget)
+	}
+
+	op := opState(t, h, a.Claim)
+	if gap := op.NotBefore.Sub(op.UpdatedAt); op.State != durable.StatePending || gap != shortWait {
+		t.Fatalf("postponed operation = %s, %s after its update; want pending, %s", op.State, gap, shortWait)
+	}
+
+	b, err := claimAgain(t, h, runnerTwo, job.KindWriteBack)
+	if err != nil {
+		t.Fatalf("claim after the wait = %v", err)
+	}
+
+	// No commit began, so the claim after a wait needs no search for one.
+	if p := &b.Job.Phases[0]; b.Job.Wait != job.WaitNone || p.Claims != 2 || p.Waits != 1 || job.NeedsCommitLookup(p) {
+		t.Fatalf("claim after the wait = wait %q, %d claims, %d waits; want none, 2, 1 and no lookup", b.Job.Wait,
+			p.Claims, p.Waits)
+	}
+}
+
+// testPostponeBegun postpones a phase whose commit began. The next claim needs
+// the search for the commit, and a person can cancel the job while it waits.
+func testPostponeBegun(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := deliverJob(t, h, f, unitName(0))
+	a := claim(t, h, runnerOne, time.Minute, job.KindWriteBack)
+	record(t, h, &a, begun(&a, job.WriteBackStepCommit))
+
+	if err := h.Claimer.Postpone(t.Context(), a.Claim, longWait, job.WaitGitHostBudget); err != nil {
+		t.Fatalf("Postpone = %v", err)
+	}
+
+	noWork(t, h, runnerOne, job.KindWriteBack, "before the wait ended")
+
+	got := jobOf(t, h, j.ID)
+	if got.Phases[0].Waits != 1 || !job.NeedsCommitLookup(&got.Phases[0]) {
+		t.Fatalf("job after the wait = %d waits, want 1 and a lookup", got.Phases[0].Waits)
+	}
+
+	if got = cancelJob(t, h, f, j.ID); got.State != job.StateCanceled || got.Wait != job.WaitNone {
+		t.Fatalf("cancel of a job that waits = %s, wait %q; want canceled", got.State, got.Wait)
+	}
+}
+
+func testPostponeCancel(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := deliverJob(t, h, f, unitName(0))
+	a := claim(t, h, runnerOne, time.Minute, job.KindWriteBack)
+
+	cancelJob(t, h, f, j.ID)
+
+	if err := h.Claimer.Postpone(t.Context(), a.Claim, longWait, job.WaitGitHostBudget); err != nil {
+		t.Fatalf("Postpone during a cancel = %v", err)
+	}
+
+	got, op := jobOf(t, h, j.ID), opState(t, h, a.Claim)
+	if got.State != job.StateCanceled || got.Phases[0].Waits != 0 || op.State != durable.StateCanceled {
+		t.Fatalf("after a wait during a cancel: job %s, %d waits, operation %s; want canceled and 0", got.State,
+			got.Phases[0].Waits, op.State)
+	}
+}
+
+func testPostponeRefused(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	deliver := deliverJob(t, h, f, unitName(0))
+	plan := dispatched(t, h, f, plannedJob{unit: unitName(1), op: job.OperationPlan, steps: nil})
+	a := claim(t, h, runnerOne, longRenew, job.KindWriteBack)
+	b := claim(t, h, runnerOne, longRenew, runnerKind(&plan))
+
+	lost := a.Claim
+	lost.Claim.Token++
+
+	refuse := func(name string, c job.PhaseClaim, d time.Duration, why job.WaitReason, want error) {
+		t.Helper()
+
+		if err := h.Claimer.Postpone(t.Context(), c, d, why); !errors.Is(err, want) {
+			t.Errorf("%s: Postpone = %v, want %v", name, err, want)
+		}
+	}
+
+	refuse("no wait", a.Claim, 0, job.WaitGitHostBudget, job.ErrInvalid)
+	refuse("a negative wait", a.Claim, -time.Second, job.WaitGitHostBudget, job.ErrInvalid)
+	refuse("a wait above the limit", a.Claim, job.MaxPostpone+1, job.WaitGitHostBudget, job.ErrInvalid)
+	refuse("no reason", a.Claim, time.Second, job.WaitNone, job.ErrInvalid)
+	refuse("the reason of a queued job", a.Claim, time.Second, job.WaitLocked, job.ErrInvalid)
+	refuse("a phase of a runner", b.Claim, time.Second, job.WaitGitHostBudget, job.ErrInvalid)
+	refuse("a claim that is not live", lost, time.Second, job.WaitGitHostBudget, job.ErrClaimLost)
+
+	if _, err := h.Domain.BumpFence(t.Context(), f.fence); err != nil {
+		t.Fatalf("BumpFence = %v", err)
+	}
+
+	refuse("a stale fence", a.Claim, time.Second, job.WaitGitHostBudget, namespace.ErrFenced)
+
+	for _, id := range []job.ID{deliver.ID, plan.ID} {
+		if got := jobOf(t, h, id); got.State != job.StateRunning || got.Phases[0].Waits != 0 {
+			t.Errorf("job %s after refused waits = %s, %d waits; want running, 0", id, got.State, got.Phases[0].Waits)
+		}
+	}
+}

@@ -21,6 +21,7 @@ func cleanupCases() []recorderCase {
 		{"commit: an intent that is not valid, or a phase of a runner, is ErrInvalid", testBeginCommitInvalid},
 		{"commit: a lost claim, a stale fence and a cancel store no intent", testBeginCommitRefused},
 		{"commit: a cancel of a direct push that began says that the commit can exist", testCanceledPush},
+		{"commit: the expiry of a direct push that began says that the commit can exist", testExpiredPush},
 		{"cleanup: the result is stored with its audit entries, one time", testSetCleanup},
 		{"cleanup: a job with nothing to clean up is ErrInvalid", testSetCleanupInvalid},
 		{"cleanup: a stale fence and an entry of another namespace change nothing", testSetCleanupFenced},
@@ -208,6 +209,31 @@ func testCanceledPush(t *testing.T, h RecorderHarness) {
 			t.Fatalf("%s: job = %s with the reason %q, want canceled and the trailer: %t", tc.name, j.State, j.Reason,
 				tc.want)
 		}
+	}
+}
+
+// testExpiredPush lets the deliver phase of a direct push that began wait until
+// the job expires. The reason tells of the push.
+func testExpiredPush(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	writeBack(t, h.Harness, f, f.unit, job.DeliveryDirectPush)
+	a := claimOf(t, h.Harness, runnerOne, longRenew, job.KindWriteBack)
+
+	if err := h.Recorder.BeginCommit(t.Context(), a.Claim, intentOf(a)); err != nil {
+		t.Fatalf("BeginCommit = %v", err)
+	}
+
+	if err := h.Claimer.Postpone(t.Context(), a.Claim, longWait, job.WaitGitHostBudget); err != nil {
+		t.Fatalf("Postpone = %v", err)
+	}
+
+	runReconcile(t, h.Harness, job.DefaultDispatchTimeout+time.Hour)
+
+	j := jobOf(t, h.Harness, a.Claim.Job)
+	if j.State != job.StateExpired || !strings.Contains(j.Reason, job.TrailerJob+": "+string(j.ID)) {
+		t.Fatalf("job = %s with the reason %q, want expired and the trailer", j.State, j.Reason)
 	}
 }
 

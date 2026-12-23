@@ -337,8 +337,35 @@ func (c *DurableClaimer) Release(ctx context.Context, pc PhaseClaim, reason Rele
 			pe.reason = ReasonRefused
 			pe.operation = OperationEnd{
 				Claim: pc.Claim, Kind: EndFail, Refusal: true,
+				Delay:   0,
 				Failure: durable.Failure{Message: ReasonRefused, Final: true, RetryAfter: 0},
 			}
+		}
+
+		return pe, nil
+	})
+}
+
+// Postpone implements Claimer. It ends the claim with the context of
+// endContext, so a canceled request does not stop it.
+func (c *DurableClaimer) Postpone(ctx context.Context, pc PhaseClaim, d time.Duration, why WaitReason) error {
+	if d <= 0 || d > MaxPostpone || why != WaitGitHostBudget {
+		return fmt.Errorf("%w: a phase cannot wait %s for %q", ErrInvalid, d, string(why))
+	}
+
+	ctx, cancel := endContext(ctx)
+	defer cancel()
+
+	return c.end(ctx, &pc, func(j *Job) (phaseEnd, error) {
+		if j.Phases[pc.Phase].Kind != PhaseDeliver {
+			return phaseEnd{}, fmt.Errorf("%w: only a deliver phase can wait for the Git host", ErrInvalid)
+		}
+
+		pe := releaseEnd(j, pc.Phase, pc.Claim)
+
+		// A cancel ends the job now, and a failed phase does not run again.
+		if pe.event == EventRelease && j.State != StateCanceling {
+			pe.wait, pe.operation.Delay = why, d
 		}
 
 		return pe, nil
@@ -355,11 +382,12 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 
 	if ev == EventPhaseFailed {
 		return phaseEnd{
-			event: ev, reason: why, delivery: nil, entries: nil,
+			event: ev, reason: why, delivery: nil, entries: nil, wait: WaitNone,
 			operation: OperationEnd{
 				Claim:   claim,
 				Kind:    EndFail,
 				Refusal: false,
+				Delay:   0,
 				Failure: durable.Failure{Message: why, Final: true, RetryAfter: 0},
 			},
 		}
@@ -370,8 +398,8 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 	}
 
 	return phaseEnd{
-		event: ev, reason: why, delivery: nil, entries: nil,
-		operation: OperationEnd{Claim: claim, Kind: EndRelease, Refusal: false, Failure: noFailure()},
+		event: ev, reason: why, delivery: nil, entries: nil, wait: WaitNone,
+		operation: OperationEnd{Claim: claim, Kind: EndRelease, Refusal: false, Delay: 0, Failure: noFailure()},
 	}
 }
 
@@ -418,8 +446,18 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 
 		if o.Succeeded {
 			return phaseEnd{
-				event: ev, reason: "", delivery: delivery, entries: nil,
-				operation: OperationEnd{Claim: pc.Claim, Kind: EndComplete, Refusal: false, Failure: noFailure()},
+				event:    ev,
+				reason:   "",
+				delivery: delivery,
+				entries:  nil,
+				wait:     WaitNone,
+				operation: OperationEnd{
+					Claim:   pc.Claim,
+					Kind:    EndComplete,
+					Refusal: false,
+					Delay:   0,
+					Failure: noFailure(),
+				},
 			}, nil
 		}
 
@@ -429,11 +467,12 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 		}
 
 		return phaseEnd{
-			event: ev, reason: reason, delivery: delivery, entries: nil,
+			event: ev, reason: reason, delivery: delivery, entries: nil, wait: WaitNone,
 			operation: OperationEnd{
 				Claim:   pc.Claim,
 				Kind:    EndFail,
 				Refusal: false,
+				Delay:   0,
 				Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
 			},
 		}, nil
@@ -658,8 +697,10 @@ func noFailure() durable.Failure {
 // phaseEnd is how a phase ends: the event of the job, its reason and delivery,
 // and the end of the durable operation that commits with it.
 type phaseEnd struct {
-	event     Event
-	reason    string
+	event  Event
+	reason string
+	// wait is the reason of a phase that waits before its next claim.
+	wait      WaitReason
 	delivery  *DeliveryResult
 	operation OperationEnd
 	// entries are the audit entries that commit with the end, or nil.
@@ -689,7 +730,7 @@ func (c *DurableClaimer) end(ctx context.Context, pc *PhaseClaim, plan func(j *J
 			Job:           pc.Job,
 			Version:       j.Version,
 			Event:         pe.event,
-			Wait:          WaitNone,
+			Wait:          pe.wait,
 			Reason:        pe.reason,
 			Dispatch:      nil,
 			PlanNotBefore: time.Time{},
@@ -806,11 +847,12 @@ func (c *DurableClaimer) claimOnce(
 
 	if ev == EventPhaseFailed {
 		pe := phaseEnd{
-			event: ev, reason: why, delivery: nil, entries: nil,
+			event: ev, reason: why, delivery: nil, entries: nil, wait: WaitNone,
 			operation: OperationEnd{
 				Claim:   op.Claim,
 				Kind:    EndFail,
 				Refusal: false,
+				Delay:   0,
 				Failure: durable.Failure{Message: why, Final: true, RetryAfter: 0},
 			},
 		}
@@ -871,17 +913,18 @@ func (c *DurableClaimer) gateRefusal(ctx context.Context, op *durable.Operation,
 
 	if !refused {
 		return phaseEnd{
-			event: "", reason: "", delivery: nil, entries: nil,
-			operation: OperationEnd{Claim: op.Claim, Kind: "", Refusal: false, Failure: noFailure()},
+			event: "", reason: "", delivery: nil, entries: nil, wait: WaitNone,
+			operation: OperationEnd{Claim: op.Claim, Kind: "", Refusal: false, Delay: 0, Failure: noFailure()},
 		}, false, nil
 	}
 
 	return phaseEnd{
-		event: EventPhaseFailed, reason: reason, delivery: nil,
+		event: EventPhaseFailed, reason: reason, delivery: nil, wait: WaitNone,
 		operation: OperationEnd{
 			Claim:   op.Claim,
 			Kind:    EndFail,
 			Refusal: false,
+			Delay:   0,
 			Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
 		},
 		entries: []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)},

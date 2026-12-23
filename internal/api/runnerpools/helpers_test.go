@@ -120,6 +120,10 @@ func (c *opsClaimer) Release(ctx context.Context, p job.PhaseClaim, _ job.Releas
 	return nil
 }
 
+func (*opsClaimer) Postpone(context.Context, job.PhaseClaim, time.Duration, job.WaitReason) error {
+	return errUnused
+}
+
 func (*opsClaimer) Finish(context.Context, job.PhaseClaim, job.Outcome) error { return errUnused }
 
 // adminAuthenticator signs in the administrator for adminToken.

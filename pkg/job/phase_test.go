@@ -292,15 +292,19 @@ func TestNeedsCommitLookup(t *testing.T) {
 	tests := []struct {
 		name   string
 		claims int
+		waits  int
 		steps  []job.StepRecord
 		want   bool
 	}{
-		{"first claim, nothing recorded", 1, nil, false},
-		{"first claim, commit began", 1, []job.StepRecord{begun(job.WriteBackStepCommit, 1)}, true},
-		{"takeover, nothing recorded", 2, nil, true},
-		{"takeover, commit ended", 2, []job.StepRecord{ended(job.WriteBackStepCommit, 1)}, true},
-		{"third claim", 3, nil, true},
-		{"first claim, other step", 1, []job.StepRecord{begun(job.WriteBackStepReview, 1)}, false},
+		{"first claim, nothing recorded", 1, 0, nil, false},
+		{"first claim, commit began", 1, 0, []job.StepRecord{begun(job.WriteBackStepCommit, 1)}, true},
+		{"takeover, nothing recorded", 2, 0, nil, true},
+		{"takeover, commit ended", 2, 0, []job.StepRecord{ended(job.WriteBackStepCommit, 1)}, true},
+		{"a claim after a wait, nothing recorded", 2, 1, nil, false},
+		{"a claim after a wait, commit began", 2, 1, []job.StepRecord{begun(job.WriteBackStepCommit, 1)}, true},
+		{"a takeover and a wait", 3, 1, nil, true},
+		{"third claim", 3, 0, nil, true},
+		{"first claim, other step", 1, 0, []job.StepRecord{begun(job.WriteBackStepReview, 1)}, false},
 	}
 
 	for _, tt := range tests {
@@ -308,6 +312,8 @@ func TestNeedsCommitLookup(t *testing.T) {
 			t.Parallel()
 
 			p := phaseOf(job.PhaseDeliver, tt.claims, tt.steps)
+			p.Waits = tt.waits
+
 			if got := job.NeedsCommitLookup(&p); got != tt.want {
 				t.Fatalf("NeedsCommitLookup() = %t, want %t", got, tt.want)
 			}
@@ -322,6 +328,7 @@ func phaseOf(k job.PhaseKind, claims int, steps []job.StepRecord) job.Phase {
 		Kind: k, Operation: "op-1", Claims: claims, Executor: "runner-1", Steps: steps, StateVersion: "", Plan: nil,
 		Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 		Refusals: 0,
+		Waits:    0,
 	}
 }
 

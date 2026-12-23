@@ -280,6 +280,22 @@ When the forge answers with a transport error, a timeout, a rate limit, or 5xx, 
 - **WHEN** the forge answers with a transport error, a timeout, a rate limit, or 5xx
 - **THEN** the server retries the commit with backoff and fails the job after 5 attempts
 
+### Requirement: Delivery waits for its share
+
+When one Git host connection had 5 deliveries in the last minute on an instance, or the GitHub App used its limit of signed calls, the server SHALL let the delivery wait in the queue, SHALL count no attempt for the wait, and SHALL show the wait reason `git-host-budget` in the job.
+
+#### Scenario: Delivery above the share
+- **WHEN** a connection had 5 deliveries in the last minute and a sixth job can deliver
+- **THEN** the sixth job stays `dispatched` with the wait reason `git-host-budget`, the server makes no call to the forge for it, and a delivery of another connection does not wait
+
+#### Scenario: App limit during a delivery
+- **WHEN** the GitHub App has no signed call left during a delivery
+- **THEN** the job waits, a later claim looks for the commit when the commit step began, and the job has at most 1 commit
+
+#### Scenario: Cancel during the wait
+- **WHEN** a person cancels a direct push that waits after its commit step began
+- **THEN** the job ends `canceled` with a reason that says that the commit can be on the branch
+
 ### Requirement: Single commit on retry
 
 When the server retries the deliver phase after a crash, the server SHALL write at most 1 commit on the forge for the job.

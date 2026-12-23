@@ -115,6 +115,7 @@ func fullJob(t *testing.T) job.Job {
 			},
 			StartedAt: at, FinishedAt: at,
 			Refusals: 0,
+			Waits:    0,
 		}},
 		Current:    1,
 		StartedBy:  "ada",

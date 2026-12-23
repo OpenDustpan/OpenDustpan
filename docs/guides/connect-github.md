@@ -284,18 +284,25 @@ A write-back uses this budget too:
 | The delivery as a review request | 4 |
 | A read of the values of an edit | 2 |
 
-A retry and the cleanup of a job need more calls. The server allows 10 starts and
-8 reads in a minute for one connection. These limits do not count the deliveries,
-so one busy connection can use up the budget, and so can several namespaces
-together. A start or a read then answers 503 with the code
-`git-host.app-budget-spent`. The message names the limit and gives a wait of at
-most 60 seconds. After the wait, a start can need one more retry, because it needs
-four calls. A step of a delivery makes at most 5 tries, with a wait between them.
-Then the job fails with the reason "the Git host did not answer after 5 tries". A
-direct push can fail with the reason that its result is not known. Then search the
-branch for the trailer of the job before you send the edit again. A namespace
-cannot leave the shared budget in this release, because the installation has one
-app.
+In each minute, one connection has 5 starts, 5 reads and 5 deliveries on each
+instance. Together they use at most 50 of the 80 calls when no call needs a retry.
+A retry and the cleanup of a job need more calls. So several busy namespaces
+together can still use up the budget.
+
+- A start or a read then answers 503 with the code `git-host.app-budget-spent`. The
+  message names the limit and gives a wait of at most 60 seconds. After the wait, a
+  start can need one more retry, because it needs four calls.
+- A delivery waits in the queue, also when its connection had 5 deliveries in the
+  last minute. The job is `dispatched` with the wait reason `git-host-budget`, and
+  the server log has a line with the job and the wait. The server takes the job
+  again without help. You can cancel the job while it waits.
+
+The wait for the budget uses no try of a delivery. When GitHub does not answer, a
+step of a delivery makes at most 5 tries. Then the job fails with the reason "the
+Git host did not answer after 5 tries". A direct push can end with the reason that
+its commit can be on the branch. Then search the branch for the trailer of the job
+before you send the edit again. A namespace cannot leave the shared budget in this
+release, because the installation has one app.
 
 When one namespace uses the budget, the other namespaces wait too. A refused
 check writes a warning to the server log with the namespace, the connection

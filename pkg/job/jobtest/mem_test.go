@@ -760,7 +760,7 @@ func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Tim
 	next.State, next.Version, next.UpdatedAt = to, prev+1, now
 
 	next.Wait = job.WaitNone
-	if to == job.StateQueued {
+	if to == job.StateQueued || to == job.StateDispatched && c.Event == job.EventRelease {
 		next.Wait = c.Wait
 	}
 
@@ -1359,6 +1359,14 @@ func (m *memDB) followUp(ctx context.Context, j *job.Job, k durable.Kind) error 
 
 // change makes the fields of c on next, and checks the rules of its event.
 // It keeps nothing on an error.
+// countWait adds 1 to Phase.Waits when the end of c has a delay, as the store
+// does.
+func countWait(next *job.Job, c *job.Change) {
+	if c.End != nil && c.Event == job.EventRelease && c.End.Delay > 0 {
+		next.Phases[next.Current].Waits++
+	}
+}
+
 // countRefusal adds 1 to Phase.Refusals when the end of c asks for it, as the
 // SQL adapters do. Only a release or a failed phase takes it.
 func countRefusal(next *job.Job, c *job.Change) error {
@@ -1386,6 +1394,8 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 	if err := checkDestroyProof(next, c.Approval, kind, now); err != nil {
 		return err
 	}
+
+	countWait(next, c)
 
 	if err := countRefusal(next, c); err != nil {
 		return err
@@ -1747,7 +1757,13 @@ func (m *memDB) endOperation(ctx context.Context, cur *job.Job, c *job.Change) e
 	case job.EndFail:
 		err = m.durable.Fail(ctx, c.End.Claim, c.End.Failure)
 	case job.EndRelease:
-		err = m.durable.Release(ctx, c.End.Claim)
+		if c.End.Delay > 0 {
+			// The port has no release with a delay. A failed attempt that can run
+			// again has the same wait.
+			err = m.durable.Fail(ctx, c.End.Claim, durable.Failure{Message: "", Final: false, RetryAfter: c.End.Delay})
+		} else {
+			err = m.durable.Release(ctx, c.End.Claim)
+		}
 	default:
 		err = fmt.Errorf("%w: unknown end %q", job.ErrInvalid, c.End.Kind)
 	}

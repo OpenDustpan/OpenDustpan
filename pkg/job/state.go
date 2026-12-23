@@ -74,10 +74,11 @@ func (s State) live() bool {
 	return s == StateDispatched || s == StateRunning || s == StateCanceling
 }
 
-// WaitReason tells why a queued job does not dispatch now.
+// WaitReason tells why a queued job does not dispatch now, or why no executor
+// claims a dispatched job now.
 type WaitReason string
 
-// The reasons that hold a queued job.
+// The reasons that hold a job. Each one but WaitGitHostBudget holds a queued job.
 const (
 	// WaitNone: nothing holds the job. The next dispatch takes it.
 	WaitNone WaitReason = ""
@@ -93,6 +94,10 @@ const (
 	// defaults of the unit before the dispatch of a phase that changes. The
 	// job stays queued, and each later run reads the defaults again.
 	WaitApprovalDefaults WaitReason = "approval-defaults"
+	// WaitGitHostBudget: the deliver phase of a dispatched write-back job waits
+	// for its share of the calls to the Git host. The executor gave the phase
+	// back with Claimer.Postpone, and takes it again after the wait.
+	WaitGitHostBudget WaitReason = "git-host-budget"
 )
 
 // Event is something that happens to a job.

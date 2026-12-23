@@ -58,7 +58,7 @@ func TestBaseHasABudget(t *testing.T) {
 	w.job.Spec.Location.Revision = ""
 	s := w.service()
 
-	for range 10 {
+	for range 5 {
 		if _, err := s.Base(t.Context(), &w.job.Spec); err != nil {
 			t.Fatalf("Base = %v", err)
 		}
@@ -67,7 +67,7 @@ func TestBaseHasABudget(t *testing.T) {
 	w.now = w.now.Add(59 * time.Second)
 
 	_, err := s.Base(t.Context(), &w.job.Spec)
-	if !errors.Is(err, writebacksvc.ErrTooManyStarts) || w.count("Open") != 10 {
+	if !errors.Is(err, writebacksvc.ErrTooManyStarts) || w.count("Open") != 5 {
 		t.Errorf("Base = %v after %d calls, want ErrTooManyStarts", err, w.count("Open"))
 	}
 
