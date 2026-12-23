@@ -221,7 +221,7 @@ func (p *Proxy) exchange(w *statusWriter, r *http.Request, t target, pathQuery s
 		return newRefusal(http.StatusBadGateway, reason)
 	}
 
-	resp.Body = moves.reader(resp.Body)
+	resp.Body = moves.answer(resp.Body, resp.ContentLength)
 	relay(w, resp, out.scan, rec, moves)
 
 	return nil

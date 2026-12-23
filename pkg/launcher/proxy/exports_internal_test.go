@@ -140,5 +140,13 @@ func ProgressReaderForTest(r io.ReadCloser, idle time.Duration) (io.ReadCloser, 
 	return p.reader(r), p.stop
 }
 
+// AnswerReaderForTest returns the body r of an answer of size bytes, with a watch of
+// the idle time.
+func AnswerReaderForTest(r io.ReadCloser, size int64, idle time.Duration) (io.ReadCloser, func()) {
+	_, p := watch(context.Background(), idle)
+
+	return p.answer(r, size), p.stop
+}
+
 // NewIdleConnForTest returns c with the idle limit idle.
 func NewIdleConnForTest(c net.Conn, idle time.Duration) net.Conn { return newIdleConn(c, idle) }

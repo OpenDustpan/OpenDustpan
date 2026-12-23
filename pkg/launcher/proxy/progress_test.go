@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -621,6 +622,39 @@ func TestOldProtocolIsRefused(t *testing.T) {
 
 			if recs := e.sink.requestRecords(); len(recs) != 1 || recs[0].Reason != proxy.ReasonBadRequest {
 				t.Errorf("%s: records = %+v, want one with the reason bad-request", name, recs)
+			}
+		})
+	}
+}
+
+// TestAnswerEndsWithItsLastByte checks that an answer whose size is known ends with
+// its last byte, also when the client closed and the next read would fail. An answer
+// that is short, or has no size, keeps the error.
+//
+// Guard under test: the count of bytes in answerReader.Read.
+func TestAnswerEndsWithItsLastByte(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		size int64
+		want error
+	}{
+		{"all bytes", 4, nil},
+		{"a short answer", 5, context.Canceled},
+		{"no size", -1, context.Canceled},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			body := io.MultiReader(strings.NewReader("body"), iotest.ErrReader(context.Canceled))
+
+			r, stop := proxy.AnswerReaderForTest(io.NopCloser(body), tt.size, time.Minute)
+			defer stop()
+
+			got, err := io.ReadAll(r)
+			if string(got) != "body" || !errors.Is(err, tt.want) {
+				t.Errorf("the answer = %q, %v; want %q, %v", got, err, "body", tt.want)
 			}
 		})
 	}
