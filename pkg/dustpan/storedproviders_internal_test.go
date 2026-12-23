@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/headerauth"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -279,11 +278,11 @@ func TestStoredProvidersRefuseAModeWithNoMethod(t *testing.T) {
 
 	f := newStoredFixture(t)
 
-	// The header mode has a method, and its method refuses a record with no
-	// header settings.
+	// The header mode has a method, and the build refuses a record with no header
+	// settings.
 	for mode, want := range map[session.ProviderMode]error{
 		session.ModeSAML: session.ErrInvalidProvider, session.ModeLDAP: session.ErrInvalidProvider,
-		session.ModeHeader: headerauth.ErrConfig, "": session.ErrInvalidProvider,
+		session.ModeHeader: session.ErrInvalidProvider, "": session.ErrInvalidProvider,
 		"kerberos": session.ErrInvalidProvider,
 	} {
 		p := session.ProviderConfig{

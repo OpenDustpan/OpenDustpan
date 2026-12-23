@@ -192,3 +192,31 @@ func TestSameSettingsComparesTheHeader(t *testing.T) {
 		}
 	}
 }
+
+// TestStoredHeaderProviderIsValidatedAtTheBuild sends a stored load balancer in
+// the standard partition with another key URL straight to the build, as a restore
+// could leave it. The control has the key URL of its region.
+func TestStoredHeaderProviderIsValidatedAtTheBuild(t *testing.T) {
+	t.Parallel()
+
+	f := newStoredFixture(t)
+
+	for keyURL, want := range map[string]error{
+		"https://public-keys.auth.elb.us-east-1.amazonaws.com/": nil,
+		"https://evil.example/":                                 session.ErrInvalidProvider,
+	} {
+		in := headerInput(keyURL)
+
+		var p session.ProviderConfig
+
+		p.CreatedAt, p.UpdatedAt, p.Version, p.Enabled = time.Now(), time.Now(), 1, true
+		p.ID, p.Mode, p.DisplayName = "alb", session.ModeHeader, "ALB"
+		p.HeaderPreset, p.HeaderName, p.HeaderIssuer = session.HeaderPresetAWSALB, "X-Amzn-Oidc-Data", in.HeaderIssuer
+		p.HeaderSignerARN = "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/web/0123456789abcdef"
+		p.HeaderKeyURL, p.HeaderClientID, p.HeaderTrustedProxies = keyURL, "client", in.HeaderTrustedProxies
+
+		if _, err := f.lookup.build(t.Context(), &p); !errors.Is(err, want) {
+			t.Errorf("build with the key URL %s = %v, want %v", keyURL, err, want)
+		}
+	}
+}
