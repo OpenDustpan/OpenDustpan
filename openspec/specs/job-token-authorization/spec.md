@@ -47,7 +47,7 @@ The server SHALL resolve the stable unit ID of a unit that a route names, before
 
 ### Requirement: A job cancels only its own update
 
-The server SHALL refuse the cancel of a Pulumi update with a job token, in each phase, unless the job of that token started the update. The refusal SHALL answer 403 and write a denied audit entry with the job ID. The stack service SHALL make this check without help from the adapter.
+The server SHALL refuse the cancel of a Pulumi update with a job token, in each phase, unless the job of that token started the update. The refusal SHALL answer 403 and write a denied audit entry with the job ID. The stack service SHALL make this check without help from the adapter. An import or a restore names no job, so only a person cancels one that did not end.
 
 #### Scenario: The update of the job
 - **WHEN** a job in its apply phase cancels an update that the job started

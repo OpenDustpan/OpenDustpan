@@ -244,7 +244,8 @@ names `pulumi.update` as `unchecked`.
 A job cancels only a Pulumi update that its own job started. The server answers
 `403` to a cancel of an update that a person or another job started, and writes a
 denied `unit:write` entry with the job ID to the audit log. A person cancels
-such an update outside the job.
+such an update outside the job. A person also cancels an import or a restore that
+a job made and that did not end.
 
 A write with a job token that one of these two rules allows then meets the
 gates of `state.write`, as the write of a person does. The server writes a

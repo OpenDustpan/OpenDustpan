@@ -377,7 +377,9 @@ records `unit:write` with outcome `denied` in the audit log.
   accepted claim. A Pulumi job needs no claim. After the apply decision, the list also has
   `unit:encrypt`, and the job can write state. A job never changes the tags of a
   stack, in any phase. A job also never puts or ends a manual
-  lock. The
+  lock, and never forces the release of a lock. It cancels only a Pulumi update that
+  its own job started with its job token. An import or a restore is not such an
+  update: a person cancels it. The
   reason: a plan runs code of the unit before a person approves a change, and
   no job can approve itself, start a job, give access or change the settings of
   its unit. The server answers 403 with the code

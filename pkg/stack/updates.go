@@ -1004,9 +1004,7 @@ func (s *Updates) Import(ctx context.Context, ref Ref, subject string, in Checkp
 	started, err := s.Start(ctx, ref, u.ID)
 	if err != nil {
 		// Do not leave a not-started update behind for every conflicting attempt.
-		_, cancelErr := s.Cancel(closing, ref, u.ID)
-
-		return Update{}, errors.Join(err, cancelErr)
+		return Update{}, errors.Join(err, s.endFailedStart(closing, ref, u.ID))
 	}
 
 	status := StatusSucceeded
@@ -1062,9 +1060,7 @@ func (s *Updates) Restore(ctx context.Context, ref Ref, version int64, subject s
 	started, err := s.Start(ctx, ref, u.ID)
 	if err != nil {
 		// Do not leave a not-started update behind for every conflicting attempt.
-		_, cancelErr := s.Cancel(closing, ref, u.ID)
-
-		return Update{}, errors.Join(err, cancelErr)
+		return Update{}, errors.Join(err, s.endFailedStart(closing, ref, u.ID))
 	}
 
 	saveErr := s.SaveCheckpoint(ctx, ref, u.ID, started.Token, in)
@@ -2272,6 +2268,16 @@ func (s *Updates) cancelJournaled(ctx context.Context, ref Ref, id UpdateID) (Up
 	return s.transition(ctx, ref, id, func(u Update, now time.Time) (Update, error) {
 		return u.cancel(now)
 	})
+}
+
+// endFailedStart ends the update id that this service created itself and could not
+// start. The service ends its own update, so the job of the request does not count:
+// an update that did not start names no job, and the rule of a cancel by a job
+// would refuse it.
+func (s *Updates) endFailedStart(ctx context.Context, ref Ref, id UpdateID) error {
+	_, err := s.Cancel(WithJob(ctx, ""), ref, id)
+
+	return err
 }
 
 // checkManualLock refuses the start of a mutating update on the stack ref while

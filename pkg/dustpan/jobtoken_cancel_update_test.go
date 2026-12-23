@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 )
 
 // startUpdateAs creates and starts an update of acme/web/prod with token, and
@@ -67,7 +68,10 @@ func TestJobTokenCancelsOnlyTheUpdateOfItsJob(t *testing.T) {
 
 	status, body = e.send(t, e.token, cancel)
 	checkOtherUpdateAnswer(t, status, body)
-	checkOtherUpdateEntry(t, e)
+
+	if n := e.otherUpdateEntries(t); n != 1 {
+		t.Fatalf("denied entries of the cancel = %d, want 1", n)
+	}
 
 	if status, body = e.send(t, adminToken, stackReq(http.MethodGet, "/update/"+other, "")); status != http.StatusOK ||
 		!strings.Contains(body, "running") {
@@ -79,9 +83,48 @@ func TestJobTokenCancelsOnlyTheUpdateOfItsJob(t *testing.T) {
 	}
 }
 
-// checkOtherUpdateEntry fails the test unless acme has one denied entry for the
-// cancel of another update, with the ID of the job.
-func checkOtherUpdateEntry(t *testing.T, e gateEnv) {
+// TestCancelingJobCancelsItsOwnUpdate cancels the job while its update runs. The
+// job can still end its own update, so that a tool that stops frees the stack.
+func TestCancelingJobCancelsItsOwnUpdate(t *testing.T) {
+	t.Parallel()
+
+	e := setupJobTokenStateGate(t)
+	e.bindJobToStack(t)
+	e.setApplyPhase(t, "job-1")
+
+	own := e.startUpdateAs(t, e.token)
+	e.jobs.update(t, "job-1", func(j *job.Job) { j.State = job.StateCanceling })
+
+	status, body := e.send(t, e.token, stackReq(http.MethodPost, "/update/"+own+"/cancel", ""))
+	if status != http.StatusOK {
+		t.Fatalf("cancel of the own update by a canceling job = %d %s, want 200", status, body)
+	}
+}
+
+// TestJobImportMeetsTheRunningUpdateOfAPerson imports state with a job token while
+// the update of a person runs. The answer is the conflict, and the log has no
+// denied entry of a cancel, because the job canceled nothing.
+func TestJobImportMeetsTheRunningUpdateOfAPerson(t *testing.T) {
+	t.Parallel()
+
+	e := setupJobTokenStateGate(t)
+	e.bindJobToStack(t)
+	e.setApplyPhase(t, "job-1")
+	e.startUpdateAs(t, adminToken)
+
+	status, body := e.send(t, e.token, stackReq(http.MethodPost, "/import", gateDeployment))
+	if status != http.StatusConflict {
+		t.Fatalf("import = %d %s, want 409", status, body)
+	}
+
+	if n := e.otherUpdateEntries(t); n != 0 {
+		t.Fatalf("denied entries of a cancel = %d, want 0", n)
+	}
+}
+
+// otherUpdateEntries counts the denied entries of acme for the cancel of an update
+// that job-1 did not start.
+func (e gateEnv) otherUpdateEntries(t *testing.T) int {
 	t.Helper()
 
 	list, err := e.f.store.List(t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
@@ -99,7 +142,5 @@ func checkOtherUpdateEntry(t *testing.T, e gateEnv) {
 		}
 	}
 
-	if found != 1 {
-		t.Fatalf("denied entries of the cancel = %d, want 1: %+v", found, list.Entries)
-	}
+	return found
 }

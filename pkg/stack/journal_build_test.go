@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/internal/pulumijournal"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
@@ -470,7 +471,7 @@ func newBuildFixtureGuarded(
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          guard,
 		ManualLocks:        nil,
-		JobWrites:          nil,
+		JobWrites:          jobwritestest.AnyJob[stack.ID]{},
 		Updates:            store,
 		Checkpoints:        checkpoints,
 		Events:             store,
@@ -677,6 +678,28 @@ func TestJournalBuildCancelStoresReplay(t *testing.T) {
 
 	if keys := f.journalKeys(t, s.Update.ID); len(keys) != 0 {
 		t.Fatalf("journal keys after cancel = %v, want none", keys)
+	}
+}
+
+// TestRefusedJobCancelBuildsNothing cancels the journaled update of a person from a
+// job. The service refuses it before the build, so the journal stays and the update
+// has no built checkpoint.
+func TestRefusedJobCancelBuildsNothing(t *testing.T) {
+	t.Parallel()
+
+	clk := newClock()
+	f := newBuildFixture(t, clk, pulumijournal.NewReplayer(clk.Now, ""))
+
+	s := f.startJournaled(t)
+	before := f.journalKeys(t, s.Update.ID)
+
+	_, err := f.svc.Cancel(stack.WithJob(t.Context(), jobWriter), f.ref, s.Update.ID)
+	if !errors.Is(err, stack.ErrOtherJobUpdate) {
+		t.Fatalf("cancel = %v, want ErrOtherJobUpdate", err)
+	}
+
+	if after := f.journalKeys(t, s.Update.ID); len(before) == 0 || len(after) != len(before) {
+		t.Fatalf("journal keys after the refusal = %v, want %v", after, before)
 	}
 }
 

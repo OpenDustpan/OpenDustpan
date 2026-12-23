@@ -338,3 +338,44 @@ func checkJobCancel(t *testing.T, starter, job string, jobs jobPort, refusal err
 		t.Fatalf("update = %s, %v, want %s", after.Status, readErr, want)
 	}
 }
+
+// TestRefusedImportAndRestoreOfAJobEndTheirUpdate imports and restores from a job
+// while the update of a person holds the stack. The service answers the conflict
+// and ends the update that it created. It fails when the rule of a cancel by a job
+// stops this end.
+func TestRefusedImportAndRestoreOfAJobEndTheirUpdate(t *testing.T) {
+	t.Parallel()
+
+	for _, method := range jobUpdates() {
+		if method.name != "import" && method.name != "restore" {
+			continue
+		}
+
+		t.Run(method.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newUpdates(t)
+			svc := withManualLocksAndStacks(t, f, nil, jobwritestest.AnyJob[stack.ID]{}, f.store)
+			seedOneVersion(t, f)
+
+			held, err := startPlan(t, svc, f, planOf(stack.KindUpdate, false))
+			if err != nil {
+				t.Fatalf("start the update of a person: %v", err)
+			}
+
+			err = method.start(stack.WithJob(t.Context(), jobWriter), svc, f)
+			if !errors.Is(err, stack.ErrUpdateConflict) || errors.Is(err, identity.ErrDenied) {
+				t.Fatalf("%s = %v, want only ErrUpdateConflict", method.name, err)
+			}
+
+			f.store.mu.Lock()
+			defer f.store.mu.Unlock()
+
+			for id, u := range f.store.updates {
+				if id != held.ID && u.Status != stack.StatusCanceled && u.Status != stack.StatusSucceeded {
+					t.Errorf("update %s of kind %s = %s, want an ended update", id, u.Kind, u.Status)
+				}
+			}
+		})
+	}
+}
