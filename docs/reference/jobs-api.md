@@ -453,6 +453,30 @@ job ID. The reason starts with `job.reconcile:` and says why the schedule made
 the change. A server with no durable store does not run the
 schedule.
 
+## The end of a destroy
+
+A job with the operation `destroy` ends `succeeded` only when each step succeeded
+and the current state of the stack or workspace holds no resource. The server
+counts the resources at the end of the job. It does not count the stack resource of
+Pulumi and the data sources of OpenTofu.
+
+| At the end of the steps | `state` | `reason` |
+| --- | --- | --- |
+| The state holds no resource, or there is no state | `succeeded` | Not there |
+| The state holds 3 resources | `failed` | `the destroy left 3 resources in the state` |
+| The server cannot count the resources | `failed` | `the server cannot confirm the destroy: it cannot count the resources in the state` |
+
+When the state holds resources, read it, correct the cause and start the destroy
+again.
+
+The server cannot count when OpenTofu encrypted the state on the client, when the
+state is damaged, or when the stack or workspace does not exist now. A destroy of a
+workspace with an encrypted state ends `failed`, also when it deleted each
+resource. To check such a workspace, run `tofu state list` with its key.
+
+When the read of the state fails for another reason, the job does not end. The
+launcher gets an error and can send the end of the phase again.
+
 ## The job document
 
 | Field | Content |

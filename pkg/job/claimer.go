@@ -119,6 +119,8 @@ type DurableClaimer struct {
 	applyGate  ApplyClaimGate
 	// denialAudit receives the audit entry of a denied apply.
 	denialAudit DenialAuditor
+	// remaining counts the resources that a destroy left.
+	remaining   remainingResources
 	giveBacks   *giveBackAudit
 	observer    ClaimObserver
 	pollSkipped func(int64)
@@ -203,6 +205,7 @@ func NewClaimer(
 		gates:       gates,
 		applyGate:   nil,
 		denialAudit: nil,
+		remaining:   nil,
 		giveBacks:   nil,
 		now:         time.Now,
 		observer:    NoopClaimObserver{},
@@ -404,11 +407,12 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 	}
 
 	return c.end(ctx, &pc, func(j *Job) (phaseEnd, error) {
-		if err := c.checkOutcome(ctx, j, &pc, o); err != nil {
+		proven, err := c.provenOutcome(ctx, j, &pc, o)
+		if err != nil {
 			return phaseEnd{}, err
 		}
 
-		ev := FinishEvent(j.Phases[pc.Phase].Kind, pc.Phase == len(j.Phases)-1, o)
+		ev := FinishEvent(j.Phases[pc.Phase].Kind, pc.Phase == len(j.Phases)-1, proven)
 
 		var delivery *DeliveryResult
 
@@ -422,14 +426,14 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 			delivery = &d
 		}
 
-		if o.Succeeded {
+		if proven.Succeeded {
 			return phaseEnd{
 				event: ev, reason: "", delivery: delivery, entries: nil,
 				operation: OperationEnd{Claim: pc.Claim, Kind: EndComplete, Refusal: false, Failure: noFailure()},
 			}, nil
 		}
 
-		reason := o.Message
+		reason := proven.Message
 		if reason == "" {
 			reason = "the executor reported that the phase failed"
 		}

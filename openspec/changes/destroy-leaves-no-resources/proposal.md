@@ -17,7 +17,11 @@ The user path:
 - With no resource, or with no state, the job ends `succeeded`.
 - With one or more resources, the job ends `failed` with the count in the reason.
 - When the read fails, the server refuses the end of the phase with an error that the launcher can send again. It never reports a success.
+- When the server can never count the resources, for example because the client encrypted the state, the job ends `failed` with the reason `the server cannot confirm the destroy: it cannot count the resources in the state`.
+- For a state that the client encrypted, the launcher asks the tool for the resources that are left and reports the number. The server uses this number only when it cannot count by itself, and the job says that the runner counted.
 - A plan, apply or refresh job does not change.
+
+The change lands in two pull requests: first the count of the server, then the count of the runner. Between the two, each destroy job of a workspace with a client-encrypted state ends `failed`.
 
 ## Capabilities
 
@@ -30,18 +34,20 @@ The user path:
 - **ADR 100 decisions 3 and 7** (no owner tag). "`plan`, `apply`, `destroy` and `refresh`. Each tool maps them to its own commands". The transitions do not change: the phase ends with the event of a failed phase, as each other failure does.
 - **ADR 41 decision 8.** "state that the client encrypted cannot be read." The server cannot count its resources.
 - **ADR 153 decision 10, client-encrypted state** (approved by the owner with the whole ADR). "Safe-delete of a workspace whose current state version is opaque answers 409 as if the state held resources". This is about a delete and not about a job. It is the nearest rule. Its user can go on with `-force`. A job has no such way.
+- **ADR 439 decisions 1 and 3** (owner). "It ends when the signed result arrives." and "the job keeps its recorded result." The count is a part of the end that the server records, so no later step changes a recorded result. The end arrives in both cases, so the outcome is never unknown.
+- **ADR 416 decision 2** (owner). "Keep privileged checks outside user code." The count of the runner runs near user code, so it is weaker than the count of the server. The server uses it only when it has no other proof, and the job names its source.
+- **ADR 307.** It is about uploaded plans, the TFE run fields and run triggers. It says nothing about the end of a job.
 - **ADR 28 decision 3.** The server never deletes a resource and never edits state. This change only reads.
 
 No decision says what a destroy job must leave behind. The command `grep -rn -i "after a destroy" docs/adr/*.md` finds no line.
 
 ## Open questions
 
-1. **What does a destroy job of a client-encrypted workspace answer?** The lead decides. The server cannot count the resources of such a state.
-   - **A (proposed): the job ends `failed`.** The reason is `the server cannot read the encrypted state, so it cannot confirm the destroy`. This follows ADR 153 and never shows a success without proof. The cost: each destroy job of such a workspace ends `failed`, also when the destroy was complete.
-   - **B: the job ends `succeeded`,** and the job document says that the server did not confirm the result. A complete destroy is then green. The cost: a partial one is green too, and each later feature that acts after a destroy must read the extra field.
+none
 
-Questions that have an answer:
+## Answers
 
+- **A state that the client encrypted (decided by the lead, 2026-12-23).** When nobody can count the resources, the job ends `failed`, because a partial destroy must never be green. The runner has the key, so the launcher counts with the tool itself after the destroy and reports the number with the end of the phase. The server uses its own count when it can read the state, and the reported number only when it cannot. The job then says that the runner counted.
 - **A destroy of only some resources.** It ends `failed`. No field of a start request limits a destroy to some resources today. A later change that adds one decides its own rule.
 - **A resource that the tool keeps on purpose.** A tool that forgets a resource also removes it from the state, so it does not count.
 - **Data sources of OpenTofu.** They do not count: only entries with the mode `managed` do.
