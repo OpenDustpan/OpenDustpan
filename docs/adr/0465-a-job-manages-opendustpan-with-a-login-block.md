@@ -225,5 +225,5 @@ The plan reads with `iac-plan`. After the approval, the apply writes with `iac-a
    - **Yes, but not for the unit of the job.** The server refuses a rule that covers the
      unit of the job or its collection or namespace. Hostile code can still weaken the
      approvals of other units.
-   - **Yes, all.** Hostile code in one approved apply can remove the approval of each
+   - **Yes, all.** Hostile code in one approved apply can turn off the approval of each
      later apply.
