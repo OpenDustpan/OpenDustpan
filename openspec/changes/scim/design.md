@@ -69,7 +69,8 @@ SCIM is a way for an identity provider to write. It makes and disables persons, 
 13. **Protected groups.** The identity provider cannot add a member to a protected group that does not trust it.
     - The write of a mapping to such a group answers 409. The error names the trust setting of the group.
     - The write of a mapping also needs a caller whose reach covers the whole reach of the group. A mapping adds members, so without this rule a caller with `server:manage-sign-in` could fill a group that has more rights than the caller. The store runs the check in its transaction. Else the answer is 403 `scim.reach-too-small`, with a denied audit entry.
-    - The write of a mapping also checks the maker of each live token of the connection, because the maker can know the value of the token. When the reach of a maker does not cover the reach of the group, the answer is 409 `scim.token-maker-reach` and names the token. A person revokes that token first. When a mapped group gets more reach or the trust later, the transaction of that change compares the reach of each maker again. The connection then lists the token in `tokensWithLessReach`, and an alert goes out.
+    - The write of a mapping also checks the maker of each live token of the connection, because the maker can know the value of the token. When the reach of a maker does not cover the reach of the group, the answer is 409 `scim.token-maker-reach` and names the token. A person revokes that token first. When a mapped group gets more reach or the trust later, the transaction of that change compares the reach of each maker again. The connection then lists the token in `tokensWithLessReach`, and an alert goes out. The same comparison runs when the maker loses reach. A change of a grant, a role or a membership that leaves the maker with less reach than a mapped group revokes the token in the same transaction. The check at each use of the token compares it too. An alert says that the sync stopped and how to make a new token.
+    - A token that the bootstrap admin token made passes this check. A maker whose reach the store cannot read does not pass. The delete of a mapping does not check the makers.
     - A person who gives a mapped group a new grant needs the right to give that grant. This is the rule of each grant, and the mapping changes nothing.
     - When a mapped group becomes protected or loses its trust later, the mapping is blocked. The API shows the state, and an alert names the group and the mapping. The server computes the state at each read and at each add from the reach of the group, so no stored state can be wrong. A transaction that changes a grant, a role or a trust compares the state before and after, and writes the alert.
     - A grant that makes a group protected while SCIM members are in it needs a decision about the trust in the same request. The open change `refuse-protecting-grant-without-trust-decision` builds this rule for each member of an identity provider, and this change depends on it.
@@ -127,9 +128,9 @@ Management routes. Each needs `server:manage-sign-in`, the create of a token nee
 | `DELETE /api/server/scim-connections/{id}/tokens/{tokenID}` | 204 |
 | `POST /api/server/scim-connections/{id}/users/{userID}/termination` | 204. Applies a termination of `unappliedTerminations`. 404 when there is none, 409 when the guard refuses |
 | `DELETE /api/server/scim-connections/{id}/users/{userID}/termination` | 204. Dismisses the entry. 403 `scim.reach-too-small`, also for the own termination while another lasting site administrator exists. The body is `{"reason":"..."}`, and the person keeps the access |
-| `DELETE /api/server/scim-connections/{id}/refused-users/{refusedID}` | 204. Removes the entry of the list. Gives no link |
+| `DELETE /api/server/scim-connections/{id}/refused-users/{refusedID}` | 204. Removes the entry of the list. Gives no link. It needs a reach that covers the person, and a person cannot do it for the own user. Else 403 `scim.reach-too-small` with a denied audit entry. A critical notification names the caller and the person |
 | `GET /api/server/scim-connections/{id}/unconfirmed-users` | 200 with the users of the state `reconciling` |
-| `POST /api/server/scim-connections/{id}/unconfirmed-users/{userID}` | 204. The body is `{"action":"keep"}` or `{"action":"end"}`. The reach of the caller covers the person for `end` |
+| `POST /api/server/scim-connections/{id}/unconfirmed-users/{userID}` | 204. The body is `{"action":"keep"}` or `{"action":"end"}`. The reach of the caller covers the person for both. A person cannot `keep` the own user. Else 403 `scim.reach-too-small` with a denied audit entry. A `keep` sends a critical notification that names the caller and the person |
 | `GET /api/server/scim-connections/{id}/groups` | 200 with the SCIM groups, their IDs and their mappings, each with the state `applied`, `applying` or `blocked` |
 | `PUT` and `DELETE /api/server/scim-connections/{id}/groups/{scimGroupID}/mappings/{groupID}` | 204 |
 
@@ -166,11 +167,11 @@ EndUnconfirmedUser(ctx context.Context, id ConnectionID, user UserID, check Call
 EnableUser(ctx context.Context, id ConnectionID, user UserID, check PersonCheck, e audit.Entry) (User, error)
 StoreRefusedUser(ctx context.Context, id ConnectionID, r RefusedUser, e audit.Entry, n notify.Notification) error
 ListRefusedUsers(ctx context.Context, id ConnectionID) ([]RefusedUser, error)
-DeleteRefusedUser(ctx context.Context, id ConnectionID, refused RefusedID, e audit.Entry) error
+DeleteRefusedUser(ctx context.Context, id ConnectionID, refused RefusedID, check CallerCheck, e audit.Entry, n notify.Notification) error
 StoreUnappliedTermination(ctx context.Context, id ConnectionID, user UserID, e audit.Entry, n notify.Notification) error
 DismissTermination(ctx context.Context, id ConnectionID, user UserID, check CallerCheck, e audit.Entry, n notify.Notification) error
 ListUnconfirmedUsers(ctx context.Context, id ConnectionID) ([]User, error)
-KeepUser(ctx context.Context, id ConnectionID, user UserID, e audit.Entry) error
+KeepUser(ctx context.Context, id ConnectionID, user UserID, check CallerCheck, e audit.Entry, n notify.Notification) error
 CountPairing(ctx context.Context, id ConnectionID) (Pairing, error)
 
 // GroupStore keeps the groups of one connection.
@@ -180,11 +181,11 @@ ListGroups(ctx context.Context, id ConnectionID, f Filter, p Page) ([]Group, int
 UpdateGroup(ctx context.Context, id ConnectionID, group GroupID, p GroupPatch, e audit.Entry) (GroupChange, error)
 DeleteGroup(ctx context.Context, id ConnectionID, group GroupID, e audit.Entry) (GroupChange, error)
 PutMapping(ctx context.Context, id ConnectionID, group GroupID, target string, check MappingCheck, e audit.Entry) (MappingState, error)
-DeleteMapping(ctx context.Context, id ConnectionID, group GroupID, target string, check MappingCheck, e audit.Entry) error
+DeleteMapping(ctx context.Context, id ConnectionID, group GroupID, target string, check CallerCheck, e audit.Entry) error
 ListMappings(ctx context.Context, id ConnectionID) ([]Mapping, error)
 ```
 
-`PersonCheck`, `CallerCheck`, `MappingCheck` and `ConnectionCheck` are functions that the store calls in its transaction, with the reach that it read there. The service gives the functions. So a right that the person or the group gets during the request cannot pass unchecked. A method refuses a nil function. The mappings are the group mappings of `pkg/principal` with the source `scim`. A durable operation holds the progress of `applying`.
+`PersonCheck`, `CallerCheck`, `MappingCheck` and `ConnectionCheck` are functions that the store calls in its transaction, with the reach that it read there. The service gives the functions. So a right that the person or the group gets during the request cannot pass unchecked. A method refuses a nil function. For a dismiss, a `keep` and the delete of a refused user, the store also compares the ID of the caller with the person. For the dismiss of the own termination, it counts the other lasting site administrators in the transaction. In `DeleteMapping`, `person` of the check is the reach of the group. The mappings are the group mappings of `pkg/principal` with the source `scim`. A durable operation holds the progress of `applying`.
 
 Sentinels of `pkg/scim`: `ErrInvalid`, `ErrNotFound`, `ErrUniqueness`, `ErrMutability`, `ErrSuspended`, `ErrPersonRefused`, `ErrDisabledElsewhere`, `ErrProtectedPerson`, `ErrReachTooSmall`, `ErrTokenMakerReach`, `ErrMappingProtected`, `ErrMappingBlocked`, `ErrLimit`. The last site administrator gives `access.ErrLastSiteAdministrator`.
 
