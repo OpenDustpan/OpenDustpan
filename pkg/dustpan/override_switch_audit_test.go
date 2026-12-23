@@ -88,6 +88,10 @@ func TestOverrideSwitchesWriteAnAuditEntry(t *testing.T) {
 
 		// The list gives the newest entry first.
 		entries := switchEntries(t, f, route.action)
+		if len(entries) != 2 {
+			t.Fatalf("entries of %s = %+v, want 2", route.action, entries)
+		}
+
 		checkForcedSwitchEntry(t, entries[1], route, "false", "true")
 		checkForcedSwitchEntry(t, entries[0], route, "true", "false")
 	}
