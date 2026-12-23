@@ -32,6 +32,7 @@ func TestSetOverridesRecordsTheChange(t *testing.T) {
 
 	given := switchEntry()
 	given.At = time.Time{}
+	given.ObjectID = ""
 	given.Changes = []audit.Change{{Key: "session-id", Old: nil, New: "ses-1", Layer: "", TakesEffect: ""}}
 
 	first, err := f.svc.SetOverrides(ctx, f.ws.ID, forcedOnly(), given)
@@ -61,6 +62,10 @@ func TestSetOverridesRecordsTheChange(t *testing.T) {
 	e := entries[0]
 	if !e.At.Equal(*f.now) || e.Action != unitSwitchAction {
 		t.Fatalf("entry = %+v, want the action and the time %s", e, *f.now)
+	}
+
+	if e.ObjectID != f.ws.ID.String() {
+		t.Fatalf("object ID = %q, want the ID %s of the unit", e.ObjectID, f.ws.ID)
 	}
 
 	checkUnitSwitchChanges(t, e.Changes)

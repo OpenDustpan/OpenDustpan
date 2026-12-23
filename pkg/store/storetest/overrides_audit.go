@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"errors"
+	"sync"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -22,6 +23,10 @@ func overrideAuditCases() []workspaceCase {
 		{
 			name: "a namespace switch write under the fence of another namespace changes nothing",
 			test: testNamespaceSwitchOtherFence,
+		},
+		{
+			name: "namespace switch writes at the same time append an unbroken chain of values",
+			test: testNamespaceSwitchAtOnce,
 		},
 		{
 			name: "a namespace switch write whose audit append fails changes nothing",
@@ -122,7 +127,10 @@ func testNamespaceSwitchEntry(t *testing.T, s WorkspaceStore) {
 	unlocked := namespace.Overrides{Forced: false, Unlocked: true}
 
 	given := switchEntry(ns.Name)
-	given.Changes = []audit.Change{{Key: "session-id", Old: nil, New: "ses-1", Layer: "", TakesEffect: ""}}
+	// The spare capacity shows a store that appends into the array of the caller.
+	spare := make([]audit.Change, 1, 4)
+	spare[0] = audit.Change{Key: "session-id", Old: nil, New: "ses-1", Layer: "", TakesEffect: ""}
+	given.Changes = spare
 
 	for _, ov := range []namespace.Overrides{forced, unlocked} {
 		if err := recorderOf(t, s).SetOverridesRecording(t.Context(), ns.Name, ov, ns.Fence(), given); err != nil {
@@ -130,8 +138,8 @@ func testNamespaceSwitchEntry(t *testing.T, s WorkspaceStore) {
 		}
 	}
 
-	if len(given.Changes) != 1 {
-		t.Fatalf("the store changed the entry of the caller: %+v", given.Changes)
+	if after := spare[:cap(spare)][1]; after.Key != "" {
+		t.Fatalf("the store wrote %+v into the array of the caller", after)
 	}
 
 	checkNamespaceSwitches(t, s, ns.Name, unlocked, 2)
@@ -183,6 +191,67 @@ func testNamespaceSwitchRefusedEntry(t *testing.T, s WorkspaceStore) {
 	}
 
 	checkNamespaceSwitches(t, s, ns.Name, namespace.Overrides{Forced: false, Unlocked: false}, 0)
+}
+
+// checkSwitchChain checks that the entries of the namespace ns start with both
+// switches off, that each one starts with the values that the entry before it
+// left, and that the last one left the stored values.
+func checkSwitchChain(t *testing.T, s WorkspaceStore, ns namespace.Name) {
+	t.Helper()
+
+	values := map[string]string{audit.ChangeAllowForcedWrites: "false", audit.ChangeAllowUnlockedWrites: "false"}
+
+	// The list gives the newest entry first.
+	list := listReleaseEntries(t, s, ns)
+	for i := len(list) - 1; i >= 0; i-- {
+		for _, c := range list[i].Changes {
+			if c.Old == nil || *c.Old != values[c.Key] {
+				t.Fatalf("entry %d has the change %+v, want the old value %s", list[i].Sequence, c, values[c.Key])
+			}
+
+			values[c.Key] = c.New
+		}
+	}
+
+	got, err := s.GetNamespace(t.Context(), ns)
+	if err != nil {
+		t.Fatalf("get namespace: %v", err)
+	}
+
+	for _, c := range audit.OverrideChanges(got.Overrides, got.Overrides) {
+		if values[c.Key] != c.New {
+			t.Fatalf("the last entry leaves %s = %s, and the store holds %s", c.Key, values[c.Key], c.New)
+		}
+	}
+}
+
+// testNamespaceSwitchAtOnce turns the switches on and off at the same time.
+// Each write passes, and the old values of each entry are the new values of
+// the entry before it.
+func testNamespaceSwitchAtOnce(t *testing.T, s WorkspaceStore) {
+	t.Helper()
+
+	const writes = 16
+
+	ns := newWorkspaceNamespace(t, s, "acme")
+	errs := make([]error, writes)
+
+	var wg sync.WaitGroup
+
+	for i := range writes {
+		wg.Go(func() {
+			ov := namespace.Overrides{Forced: i%2 == 0, Unlocked: i%3 == 0}
+			errs[i] = setOverrides(t, s, ns.Name, ov, ns.Fence())
+		})
+	}
+
+	wg.Wait()
+
+	if err := errors.Join(errs...); err != nil {
+		t.Fatalf("set the switches at the same time: %v", err)
+	}
+
+	checkSwitchChain(t, s, ns.Name)
 }
 
 // testNamespaceSwitchOtherFence writes the switches of one namespace with the

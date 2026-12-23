@@ -228,9 +228,10 @@ type Config struct {
 	// is created. A nil value makes a create with a
 	// lock fail at use.
 	LockRecorder LockRecorder
-	// NamespaceRecorder creates a namespace and its lock entry in one
-	// transaction. A nil value makes a create with a
-	// lock and no access service fail at use.
+	// NamespaceRecorder creates a namespace with its lock entry, and changes
+	// the override switches of a namespace with their entry, each in one
+	// transaction. A nil value makes a create with a lock and no access
+	// service fail at use, and each change of the switches too.
 	NamespaceRecorder audit.NamespaceRecorder
 }
 

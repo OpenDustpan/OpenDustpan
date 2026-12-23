@@ -491,13 +491,20 @@ func setOverridesRecording(
 		return nil
 	}
 
-	_, err = q.SetNamespaceOverrides(ctx, db.SetNamespaceOverridesParams{
+	n, err := q.SetNamespaceOverrides(ctx, db.SetNamespaceOverridesParams{
 		AllowForcedWrites:   ov.Forced,
 		AllowUnlockedWrites: ov.Unlocked,
 		Name:                name.String(),
 	})
 	if err != nil {
 		return fmt.Errorf("update namespace overrides: %w", err)
+	}
+
+	// Defense in depth: the read above found the row, and the transaction
+	// locks it. This check relies on neither, and stays so that a write that
+	// changed no row never gets an entry.
+	if n == 0 {
+		return namespace.ErrNotFound
 	}
 
 	// The entry is a copy, but its changes share the array of the caller.
