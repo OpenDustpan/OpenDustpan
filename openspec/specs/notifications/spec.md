@@ -192,6 +192,18 @@ A notification of a job SHALL hold names, IDs, the operation, the purpose and th
 - **WHEN** a job fails with a reason that holds a secret
 - **THEN** no field of the notification and no webhook body holds the reason
 
+### Requirement: A notification that the creator cannot read is skipped alone
+
+Before each attempt, the server SHALL check that the creator of the subscription holds the read action and the action to manage notifications on the scope. When the creator lost one of them, the server SHALL suspend the subscription. When the creator holds both and cannot read the notification, the server SHALL skip that delivery only, SHALL record it as `skipped` and SHALL keep the subscription active.
+
+#### Scenario: The creator cannot read one workspace
+- **WHEN** a delivery is pending, and its creator loses the read access to the workspace of the notification
+- **THEN** the delivery is `skipped`, the subscription stays `active`, and the next notification of another workspace is sent
+
+#### Scenario: The creator cannot manage notifications
+- **WHEN** a delivery is pending, and its creator loses `namespace:manage-notifications`
+- **THEN** the subscription is `suspended` and the server sends nothing
+
 ### Requirement: Access to a job notification follows the stable ID of its unit
 
 Before each send, the server SHALL check that the creator of the subscription can read the unit with the stable ID in the notification and can read the jobs of that unit. It SHALL NOT use the name of the unit for this check, and it SHALL refuse a notification of a unit with no stable ID.

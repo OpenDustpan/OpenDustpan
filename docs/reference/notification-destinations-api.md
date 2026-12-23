@@ -224,7 +224,11 @@ The creator of the subscription needs `namespace:read` on the namespace, and
 `unit:read` and `job:read` on the workspace or stack. The server checks them
 when it selects the subscriptions and before each attempt. If one is missing,
 the server does not send the notification and records the refusal in the audit
-log. A refusal before an attempt also suspends the subscription.
+log. A refusal before an attempt gives the delivery the state `skipped`, and the
+subscription stays active. Before each attempt, the server also checks that the
+creator still has `namespace:manage-notifications` on the namespace. When the
+creator lost this action or `namespace:read`, the server suspends the
+subscription.
 
 `object` is the reference of the workspace or stack, and `objectId` is its
 stable ID. `subject` is the subject that caused the change, for example the

@@ -5146,6 +5146,7 @@ func pkg/notify.BeforeAttempt(ctx context.Context, d pkg/notify.Delivery, sub pk
 func pkg/notify.ChatHost(raw string) (string, error)
 func pkg/notify.ChatPlatforms() []string
 func pkg/notify.Class(err error) string
+func pkg/notify.CreatorManages(ctx context.Context, sub pkg/notify.Subscription, r pkg/notify.Reader) (bool, error)
 func pkg/notify.FilterTools() []string
 func pkg/notify.NewNamespaceScope(id pkg/namespace.ID, name pkg/namespace.Name) pkg/notify.Scope
 func pkg/notify.NewObjectEntry(kind pkg/notify.EntryKind, id string) (pkg/notify.ObjectEntry, error)

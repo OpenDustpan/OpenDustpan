@@ -798,3 +798,57 @@ func TestCanReadJobReadCheck(t *testing.T) {
 		})
 	}
 }
+
+// TestCreatorManagesAsksForBothScopeActions proves, with the real reader, that
+// the creator of a subscription needs the read action and the action to manage
+// notifications on the scope, and no action on a unit. The refusal names the
+// action that is missing.
+func TestCreatorManagesAsksForBothScopeActions(t *testing.T) {
+	t.Parallel()
+
+	alice := testPrincipal()
+	alice.ID, alice.Subject, alice.Kind = "prn-alice", "alice", principal.KindPerson
+
+	const (
+		read, manage          = "alice|namespace:read|shop", "alice|namespace:manage-notifications|shop"
+		observe, manageServer = "alice|server:observe|@server", "alice|server:manage-notifications|@server"
+	)
+
+	shop, server := notify.NewNamespaceScope("ns-shop-2", "shop"), notify.ServerScope()
+
+	for name, tc := range map[string]struct {
+		scope  notify.Scope
+		allow  map[string]bool
+		denied string
+	}{
+		"both actions on a namespace": {shop, map[string]bool{read: true, manage: true}, ""},
+		"no manage on a namespace":    {shop, map[string]bool{read: true}, notify.ActionManage},
+		"no read on a namespace":      {shop, map[string]bool{manage: true}, notify.ActionRead},
+		"both actions on the server":  {server, map[string]bool{observe: true, manageServer: true}, ""},
+		"no manage on the server":     {server, map[string]bool{observe: true}, notify.ActionManageServer},
+		"no observe on the server":    {server, map[string]bool{manageServer: true}, notify.ActionObserve},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			denials := &stubDenials{entries: nil, err: nil}
+			r := &notifyReader{
+				principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
+				authz: stubAuthz{allow: tc.allow, err: nil}, denials: denials,
+			}
+
+			var sub notify.Subscription
+
+			sub.ID, sub.Scope, sub.CreatedBy = "sub-1", tc.scope, alice.ID
+
+			ok, err := notify.CreatorManages(t.Context(), sub, r)
+			if err != nil || ok != (tc.denied == "") {
+				t.Fatalf("CreatorManages = %t, %v (denials %+v)", ok, err, denials.entries)
+			}
+
+			if tc.denied != "" && (len(denials.entries) != 1 || denials.entries[0].Action != tc.denied) {
+				t.Fatalf("denial entries = %+v, want one for %s", denials.entries, tc.denied)
+			}
+		})
+	}
+}
