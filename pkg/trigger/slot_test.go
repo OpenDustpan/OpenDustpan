@@ -239,6 +239,8 @@ func TestCheckClaim(t *testing.T) {
 		{"due", claim(slot), hourly, slot, slot, next, nil},
 		{"due inside the skew", claim(slot), hourly, slot, slot.Add(-trigger.MaxClaimSkew), next, nil},
 		{"a later slot skips", claim(later), hourly, slot, later, later.Add(time.Hour), nil},
+		{"between slots", claim(later), hourly, slot.Add(time.Minute), later, time.Time{}, trigger.ErrInvalid},
+		{"fractional slot", claim(later), hourly, slot.Add(time.Millisecond), later, time.Time{}, trigger.ErrInvalid},
 		{"no stored slot", claim(slot), hourly, time.Time{}, slot, time.Time{}, trigger.ErrInvalid},
 		{"taken", claim(slot), hourly, next, next, time.Time{}, trigger.ErrNotDue},
 		{"off", claim(slot), off, slot, slot, time.Time{}, trigger.ErrDisabled},

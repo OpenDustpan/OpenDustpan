@@ -132,7 +132,8 @@ type Store interface {
 	//   - ErrDisabled for a trigger that is off,
 	//   - ErrNotFound for an unknown trigger,
 	//   - ErrInvalid when c fails Validate, when the trigger is not a valid
-	//     schedule trigger, and when c.Slot is not a time that its schedule gives,
+	//     schedule trigger, or when the stored next slot or c.Slot is not
+	//     a slot of that schedule,
 	//   - namespace.ErrFenced when the fence is stale or belongs to another
 	//     namespace than c.Namespace,
 	//   - audit.ErrInvalidEntry for an entry that fails Validate or names
