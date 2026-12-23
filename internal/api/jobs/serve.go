@@ -405,12 +405,7 @@ func (h *Handler) jobResponse(j *job.Job, freshRequired bool) jobResponse {
 
 // completenessOf returns the completeness of the connection records of p, or nil.
 func (h *Handler) completenessOf(p *job.Phase) *recordsCompleteness {
-	c := job.ProxyRecordsCompleteness(p, h.clock())
-	if c == nil {
-		return nil
-	}
-
-	return &recordsCompleteness{State: string(c.State), Missing: c.Missing}
+	return proxyRecordsCompleteness(p, h.clock())
 }
 
 // toJobResponse maps a job to its wire shape.

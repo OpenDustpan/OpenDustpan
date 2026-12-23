@@ -1113,6 +1113,7 @@ const pkg/job.KindReviewWatch pkg/durable.Kind = "job.review-watch"
 const pkg/job.KindRunnerPrefix untyped string = "job.runner."
 const pkg/job.KindVerify pkg/durable.Kind = "job.verify"
 const pkg/job.KindWriteBack pkg/durable.Kind = "job.write-back"
+const pkg/job.LateProxyRecords time.Duration = 30000000000
 const pkg/job.LocationSourceNamespace pkg/job.LocationSource = "namespace"
 const pkg/job.LocationSourceRequest pkg/job.LocationSource = "request"
 const pkg/job.LocationSourceUnit pkg/job.LocationSource = "unit"
@@ -2977,6 +2978,7 @@ func (*pkg/job.DurableRecorder).CommitPlan(ctx context.Context, c pkg/job.PhaseC
 func (*pkg/job.DurableRecorder).Delivered(ctx context.Context, c pkg/job.PhaseClaim, d pkg/job.DeliveryResult) error
 func (*pkg/job.DurableRecorder).EndStep(ctx context.Context, c pkg/job.PhaseClaim, rec pkg/job.StepRecord) error
 func (*pkg/job.DurableRecorder).EndStepChecked(ctx context.Context, c pkg/job.PhaseClaim, rec pkg/job.StepRecord, want pkg/job.LogExpectation) error
+func (*pkg/job.DurableRecorder).MarkProxyLog(ctx context.Context, c pkg/job.PhaseClaim, session string, m pkg/job.ProxyLogMark) error
 func (*pkg/job.DurableRecorder).OpenProxyLog(ctx context.Context, c pkg/job.PhaseClaim, o pkg/job.ProxyLogOpen) error
 func (*pkg/job.DurableRecorder).PutPlan(ctx context.Context, c pkg/job.PhaseClaim, parts []pkg/job.PlanUpload) (pkg/job.PlanRef, error)
 func (*pkg/job.DurableRecorder).PutPlanPart(ctx context.Context, c pkg/job.PhaseClaim, kind pkg/job.OutputKind, body io.Reader, sum string) error
@@ -4901,6 +4903,7 @@ func pkg/job.CheckAgent(spec *pkg/job.Spec, a pkg/job.Actor, sw pkg/job.DirectSw
 func pkg/job.CheckCancel(j *pkg/job.Job) error
 func pkg/job.CheckChunkKey(step string, seq int) error
 func pkg/job.CheckDelivered(j *pkg/job.Job, phase int, d *pkg/job.DeliveryResult) (bool, error)
+func pkg/job.CheckLateRecords(j *pkg/job.Job, k pkg/job.StepKey, newest time.Time) error
 func pkg/job.CheckLogRedaction(v *pkg/job.LogRef, current bool, c pkg/history.Cause) error
 func pkg/job.CheckPlan(p *pkg/job.PlanRef, bound *pkg/job.PlanBinding, current string, notBefore time.Time) error
 func pkg/job.CheckPlanParts(parts []pkg/job.PlanPart) error
@@ -4928,10 +4931,13 @@ func pkg/job.FollowUpKey(id pkg/job.ID, k pkg/durable.Kind) string
 func pkg/job.GatesProgress(gates []pkg/job.Gate, approvals []pkg/job.Approval, startedBy string, policy pkg/gate.ApproverPolicy, freshRequired bool) (pkg/job.GateStatus, map[string]int)
 func pkg/job.GatesStatus(gates []pkg/job.Gate, approvals []pkg/job.Approval, startedBy string, policy pkg/gate.ApproverPolicy, freshRequired bool) pkg/job.GateStatus
 func pkg/job.IsCredentialEnv(name string) bool
+func pkg/job.LateProxyEntry(j *pkg/job.Job, k pkg/job.StepKey, n pkg/jobproxy/proxyrecord.RecordCounts, m *pkg/job.ProxyLogMark) *pkg/audit.Entry
+func pkg/job.LateProxyKey(j *pkg/job.Job, c *pkg/job.PhaseClaim, now time.Time) (pkg/job.StepKey, error)
 func pkg/job.LogChunkAttemptKey(id pkg/job.ID, version string, seq int, attempt string) (pkg/blob.Key, error)
 func pkg/job.LogItem(unit pkg/history.Unit, version string) pkg/history.ItemRef
 func pkg/job.LogVersionOf(j *pkg/job.Job, version string) *pkg/job.LogRef
 func pkg/job.MarkCustomSteps(steps []pkg/job.Step) []pkg/job.Step
+func pkg/job.MarkProxyLogRecord(j *pkg/job.Job, k pkg/job.StepKey, session string, m pkg/job.ProxyLogMark) (bool, error)
 func pkg/job.NeedsCommitLookup(p *pkg/job.Phase) bool
 func pkg/job.NewApplyClaimer(cfg pkg/job.ApplyClaimerConfig, opts ...pkg/job.ClaimerOption) (*pkg/job.DurableClaimer, error)
 func pkg/job.NewArtifactBlobs(store pkg/blob.Store, refusals internal/scopeaudit.Recorder) (*pkg/job.ArtifactBlobs, error)
@@ -6734,10 +6740,10 @@ type pkg/job.BreakGlass struct{Reason string; Freeze string}
 type pkg/job.CappedChunk struct{Step string; Seq int; Body io.Reader; Caps pkg/job.LogCaps}
 type pkg/job.Change struct{Job pkg/job.ID; Version int64; Event pkg/job.Event; Wait pkg/job.WaitReason; Reason string; Dispatch *pkg/durable.StartRequest; PlanNotBefore time.Time; Executor string; Claim *pkg/durable.Claim; Delivery *pkg/job.DeliveryResult; MergedAt time.Time; Approval *pkg/job.Approval; End *pkg/job.OperationEnd}
 type pkg/job.CheckedRecorder interface{AppendLogCapped(ctx context.Context, c pkg/job.PhaseClaim, chunk pkg/job.CappedChunk) error; EndStepChecked(ctx context.Context, c pkg/job.PhaseClaim, rec pkg/job.StepRecord, want pkg/job.LogExpectation) error; pkg/job.Recorder; pkg/job.ProxyRecorder}
-type pkg/job.ChunkConfirm struct{Step string; Version string; Seq int; Stored pkg/blob.Digest; BlobKey string; AttemptStartedAt time.Time; Counts pkg/jobproxy/proxyrecord.RecordCounts}
+type pkg/job.ChunkConfirm struct{Step string; Version string; Seq int; Stored pkg/blob.Digest; BlobKey string; AttemptStartedAt time.Time; Counts pkg/jobproxy/proxyrecord.RecordCounts; Newest time.Time}
 type pkg/job.ChunkError struct{Rule pkg/job.ChunkRule; Next int}
 type pkg/job.ChunkPlan struct{Version string; CreateLog bool; Insert bool; Duplicate bool}
-type pkg/job.ChunkReserve struct{Seq int; SHA256 string; Size int64; Caps *pkg/job.LogCaps}
+type pkg/job.ChunkReserve struct{Seq int; SHA256 string; Size int64; Caps *pkg/job.LogCaps; Newest time.Time}
 type pkg/job.ChunkRow struct{SHA256 string; Size int64; Confirmed bool; BlobKey string}
 type pkg/job.ChunkRule string
 type pkg/job.ClaimObserver interface{SkippedClaims(n int)}
@@ -6825,14 +6831,15 @@ type pkg/job.PlanUpload struct{Kind pkg/job.OutputKind; Body io.Reader}
 type pkg/job.Planner interface{Plan(ctx context.Context, unit pkg/identity.Object, req *pkg/job.StartRequest) (pkg/job.Spec, error)}
 type pkg/job.PrincipalIDs interface{IDOf(ctx context.Context, subject string) (string, error)}
 type pkg/job.ProxyAppend struct{Session string; Seq int; Batch pkg/jobproxy/proxyrecord.RecordBatch; MaxChunks int; MaxBytes int64}
-type pkg/job.ProxyLog struct{Token int64; Owner string; Session string; RulesDigest string; OpenedAt time.Time; EndedAt time.Time; Counts pkg/jobproxy/proxyrecord.RecordCounts; Log *pkg/job.LogRef}
+type pkg/job.ProxyLog struct{Token int64; Owner string; Session string; RulesDigest string; OpenedAt time.Time; EndedAt time.Time; Counts pkg/jobproxy/proxyrecord.RecordCounts; Log *pkg/job.LogRef; Mark *pkg/job.ProxyLogMark}
+type pkg/job.ProxyLogMark struct{Batches int; Missing int64}
 type pkg/job.ProxyLogOpen struct{Session string; RulesDigest string}
-type pkg/job.ProxyRecorder interface{AppendProxyRecords(ctx context.Context, c pkg/job.PhaseClaim, a pkg/job.ProxyAppend) error; OpenProxyLog(ctx context.Context, c pkg/job.PhaseClaim, o pkg/job.ProxyLogOpen) error}
+type pkg/job.ProxyRecorder interface{AppendProxyRecords(ctx context.Context, c pkg/job.PhaseClaim, a pkg/job.ProxyAppend) error; MarkProxyLog(ctx context.Context, c pkg/job.PhaseClaim, session string, m pkg/job.ProxyLogMark) error; OpenProxyLog(ctx context.Context, c pkg/job.PhaseClaim, o pkg/job.ProxyLogOpen) error}
 type pkg/job.Purpose string
 type pkg/job.ReconcileResult struct{Ended int; Expired int; Dispatched int; Gated int; Replanned int; Waiting int; Skipped int; Failed int}
 type pkg/job.Reconciler struct{}
 type pkg/job.ReconcilerConfig struct{Recheck func(context.Context, *pkg/job.Job) (pkg/job.Decision, error); Store pkg/job.Store; Principal pkg/identity.Principal; Authorizer pkg/identity.Authorizer; Namespaces pkg/job.NamespaceReader; QueueTimeout time.Duration; DispatchTimeout time.Duration; StateTimeout time.Duration; MaxPlanAge time.Duration; Approvers pkg/gate.ApproverPolicy; FreshGuard pkg/freshstep.Guard; Batch int; Now func() time.Time; Log *log/slog.Logger}
-type pkg/job.RecordStore interface{BeginCommit(ctx context.Context, pc pkg/job.PhaseClaim, in pkg/job.DeliveryIntent) error; BeginStep(ctx context.Context, pc pkg/job.PhaseClaim, name string) error; ConfirmLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, c pkg/job.ChunkConfirm) (bool, error); Delivered(ctx context.Context, pc pkg/job.PhaseClaim, d pkg/job.DeliveryResult, e pkg/audit.Entry) error; EndStep(ctx context.Context, pc pkg/job.PhaseClaim, name string, end pkg/job.StepEndRecord) error; Log(ctx context.Context, ns pkg/namespace.Name, version string) (pkg/job.ArtifactRecord, error); OpenProxyLog(ctx context.Context, pc pkg/job.PhaseClaim, o pkg/job.ProxyLogOpen) error; Plan(ctx context.Context, ns pkg/namespace.Name, plan string) (pkg/job.ArtifactRecord, error); PutPlan(ctx context.Context, pc pkg/job.PhaseClaim, p pkg/job.PlanRef) (pkg/job.PlanRef, error); ReserveLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, step string, c pkg/job.ChunkReserve, newLog *pkg/job.NewLog) (pkg/job.ChunkPlan, error); ReservePlan(ctx context.Context, pc pkg/job.PhaseClaim, np *pkg/job.NewPlan) (pkg/job.PlanRef, error)}
+type pkg/job.RecordStore interface{BeginCommit(ctx context.Context, pc pkg/job.PhaseClaim, in pkg/job.DeliveryIntent) error; BeginStep(ctx context.Context, pc pkg/job.PhaseClaim, name string) error; ConfirmLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, c pkg/job.ChunkConfirm) (bool, error); Delivered(ctx context.Context, pc pkg/job.PhaseClaim, d pkg/job.DeliveryResult, e pkg/audit.Entry) error; EndStep(ctx context.Context, pc pkg/job.PhaseClaim, name string, end pkg/job.StepEndRecord) error; Log(ctx context.Context, ns pkg/namespace.Name, version string) (pkg/job.ArtifactRecord, error); MarkProxyLog(ctx context.Context, pc pkg/job.PhaseClaim, session string, m pkg/job.ProxyLogMark) error; OpenProxyLog(ctx context.Context, pc pkg/job.PhaseClaim, o pkg/job.ProxyLogOpen) error; Plan(ctx context.Context, ns pkg/namespace.Name, plan string) (pkg/job.ArtifactRecord, error); PutPlan(ctx context.Context, pc pkg/job.PhaseClaim, p pkg/job.PlanRef) (pkg/job.PlanRef, error); ReserveLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, step string, c pkg/job.ChunkReserve, newLog *pkg/job.NewLog) (pkg/job.ChunkPlan, error); ReservePlan(ctx context.Context, pc pkg/job.PhaseClaim, np *pkg/job.NewPlan) (pkg/job.PlanRef, error)}
 type pkg/job.Recorder interface{AppendLog(ctx context.Context, c pkg/job.PhaseClaim, step string, seq int, chunk io.Reader) error; BeginCommit(ctx context.Context, c pkg/job.PhaseClaim, in pkg/job.DeliveryIntent) error; BeginStep(ctx context.Context, c pkg/job.PhaseClaim, name string) error; Delivered(ctx context.Context, c pkg/job.PhaseClaim, d pkg/job.DeliveryResult) error; EndStep(ctx context.Context, c pkg/job.PhaseClaim, r pkg/job.StepRecord) error; PutPlan(ctx context.Context, c pkg/job.PhaseClaim, parts []pkg/job.PlanUpload) (pkg/job.PlanRef, error)}
 type pkg/job.RecorderConfig struct{Store pkg/job.RecordStore; Jobs pkg/job.Store; Blobs *pkg/job.ArtifactBlobs; Sealer pkg/secret.ItemSealer; Namespaces pkg/job.NamespaceReader; Retention pkg/history.RetentionSettings; ApplyGate pkg/job.ApplyClaimGate; DenialAudit pkg/job.DenialAuditor; Now func() time.Time; Log *log/slog.Logger}
 type pkg/job.RedactRequest struct{Version string; Substitutions []pkg/job.Substitution; Reason string}
@@ -6855,7 +6862,7 @@ type pkg/job.State string
 type pkg/job.StateVersion struct{Unit pkg/identity.Object; VersionID string; Commit string; Job pkg/job.ID; At time.Time; Final bool}
 type pkg/job.Step struct{Name string; Role pkg/job.StepRole; Phase pkg/job.PhaseKind; Args []string; Env map[string]string; Dir string; Timeout time.Duration; AllowFailure bool; ChangesResources bool; Outputs []pkg/job.Output}
 type pkg/job.StepEndRecord struct{Exit int; Closing *pkg/job.LogClose; CleanupMode pkg/job.CleanupMode; RunAs *pkg/job.RunAs}
-type pkg/job.StepKey struct{Phase int; Token int64; Name string}
+type pkg/job.StepKey struct{Phase int; Token int64; Name string; LateAt time.Time}
 type pkg/job.StepPlanner interface{Editable(p string) bool; Steps(ctx context.Context, unit pkg/identity.Object, op pkg/job.Operation, loc pkg/job.Location) ([]pkg/job.Step, error); Tool() string}
 type pkg/job.StepRecord struct{Name string; Token int64; ExitCode int; StartedAt time.Time; FinishedAt time.Time; Log *pkg/job.LogRef; Earlier []pkg/job.LogRef; CleanupMode pkg/job.CleanupMode; RunAs *pkg/job.RunAs}
 type pkg/job.StepRole string
@@ -6970,7 +6977,7 @@ type pkg/launcher/proxy.Limits struct{HeaderTimeout time.Duration; HandshakeTime
 type pkg/launcher/proxy.Proxy struct{}
 type pkg/launcher/proxy.Reason string
 type pkg/launcher/proxy.Record struct{ID int64; Part pkg/jobproxy/proxyrecord.RecordPart; Job string; Phase string; Unit string; Operation pkg/jobproxy.Operation; Mode pkg/jobproxy.Mode; Method string; Host string; Path string; RuleID string; Allowed bool; Reason pkg/launcher/proxy.Reason; Status int; Bytes int64; Time time.Time}
-type pkg/launcher/proxy.Records interface{Write(recs []pkg/launcher/proxy.Record) error}
+type pkg/launcher/proxy.Records interface{End(missing int64) error; Write(recs []pkg/launcher/proxy.Record) error}
 type pkg/launcher/proxy.Resolver interface{LookupNetIP(ctx context.Context, network string, host string) ([]net/netip.Addr, error)}
 type pkg/launcher/proxy.Server struct{Host string; Port int}
 type pkg/launcher/proxy.Trust interface{Pool(name string) (*crypto/x509.CertPool, error)}
@@ -7558,6 +7565,7 @@ type pkg/runner.Joining struct{TokenSHA256 string; Request pkg/runner.JoinReques
 type pkg/runner.Key struct{Public []byte; CreatedAt time.Time}
 type pkg/runner.Kind string
 type pkg/runner.KubernetesJob struct{Name string; Namespace string; Labels map[string]string; Image string; LauncherImage string; ServiceAccount string; Args []string; ActiveDeadline time.Duration; TerminationGrace time.Duration; MemoryVolumeSize int64}
+type pkg/runner.LateSession struct{Session pkg/runner.Session; Job string; Phase int}
 type pkg/runner.Limits struct{Deadline time.Duration; Grace time.Duration}
 type pkg/runner.MemberLister interface{Runners(ctx context.Context, pool string) ([]pkg/runner.Runner, error)}
 type pkg/runner.MemberStore interface{Heartbeat(ctx context.Context, id string, rel pkg/runner.Release, now time.Time) (pkg/runner.Runner, error); Join(ctx context.Context, j pkg/runner.Joining, fence pkg/namespace.Fence, e pkg/runner.JoinAudit) (pkg/runner.Joined, error); LookupJoin(ctx context.Context, sha256 string) (pkg/runner.JoinToken, pkg/runner.Pool, error); Retire(ctx context.Context, id string, now time.Time, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; RotateKey(ctx context.Context, r pkg/runner.Rotation, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/runner.Runner, error); Runner(ctx context.Context, id string) (pkg/runner.Runner, error); Runners(ctx context.Context, pool string) ([]pkg/runner.Runner, error); SetDraining(ctx context.Context, id string, draining bool, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
@@ -7583,7 +7591,7 @@ type pkg/runner.Session struct{ID string; Kind pkg/runner.SessionKind; Operation
 type pkg/runner.SessionCancel struct{Requested bool; At time.Time}
 type pkg/runner.SessionKind string
 type pkg/runner.SessionOpen struct{Kind pkg/runner.SessionKind; Key pkg/runner.Key; StepUser *pkg/runner.StepUser}
-type pkg/runner.SessionStore interface{IssueHandoffToken(ctx context.Context, t pkg/runner.HandoffToken, c pkg/durable.Claim) error; LookupClaim(ctx context.Context, c pkg/durable.Claim) (pkg/runner.ClaimRecord, error); OpenSession(ctx context.Context, sha256 string, open pkg/runner.SessionOpen, now time.Time) (pkg/runner.Session, error); RecordClaim(ctx context.Context, c pkg/durable.Claim, job string, phase int) error; RunnerRenew(ctx context.Context, c pkg/durable.Claim, fence pkg/namespace.Fence, d time.Duration, now time.Time) (pkg/durable.Claim, error); Session(ctx context.Context, id string) (pkg/runner.Session, error); SessionRenew(ctx context.Context, id string, fence pkg/namespace.Fence, d time.Duration) (pkg/durable.Claim, error); UseNonce(ctx context.Context, subject string, nonce string, expires time.Time, now time.Time) error}
+type pkg/runner.SessionStore interface{IssueHandoffToken(ctx context.Context, t pkg/runner.HandoffToken, c pkg/durable.Claim) error; LateProxySession(ctx context.Context, id string) (pkg/runner.LateSession, error); LookupClaim(ctx context.Context, c pkg/durable.Claim) (pkg/runner.ClaimRecord, error); OpenSession(ctx context.Context, sha256 string, open pkg/runner.SessionOpen, now time.Time) (pkg/runner.Session, error); RecordClaim(ctx context.Context, c pkg/durable.Claim, job string, phase int) error; RunnerRenew(ctx context.Context, c pkg/durable.Claim, fence pkg/namespace.Fence, d time.Duration, now time.Time) (pkg/durable.Claim, error); Session(ctx context.Context, id string) (pkg/runner.Session, error); SessionRenew(ctx context.Context, id string, fence pkg/namespace.Fence, d time.Duration) (pkg/durable.Claim, error); UseNonce(ctx context.Context, subject string, nonce string, expires time.Time, now time.Time) error}
 type pkg/runner.Signed struct{Method string; PathQuery string; BodySHA256 []byte}
 type pkg/runner.Status string
 type pkg/runner.StepUser struct{UID uint32 "json:\"uid\""; GID uint32 "json:\"gid\""}
@@ -7628,7 +7636,8 @@ type pkg/runner/protocol.PlanPart struct{Kind string "json:\"kind\""; Size int64
 type pkg/runner/protocol.PollRequest struct{Wait pkg/runner/protocol.Duration "json:\"wait\""; AssignmentVersion int "json:\"assignmentVersion\""}
 type pkg/runner/protocol.ProxyAssignment struct{Namespace string "json:\"namespace\""; Unit string "json:\"unit\""; Operation string "json:\"operation\""; Rules []pkg/runner/protocol.ProxyRule "json:\"rules\""; RulesDigest string "json:\"rulesDigest\""; ServerHost string "json:\"serverHost\""; AllowedRanges []string "json:\"allowedRanges\""; UpstreamURL string "json:\"upstreamURL\""}
 type pkg/runner/protocol.ProxyRecord struct{ID int64 "json:\"id\""; Part string "json:\"part\""; Time time.Time "json:\"time\""; Operation string "json:\"operation\""; Mode string "json:\"mode\""; Method string "json:\"method\""; Host string "json:\"host\""; Path string "json:\"path\""; Rule string "json:\"rule\""; Reason string "json:\"reason\""; Status int "json:\"status\""; Bytes int64 "json:\"bytes\""}
-type pkg/runner/protocol.ProxyRecordsRequest struct{Records []pkg/runner/protocol.ProxyRecord "json:\"records\""}
+type pkg/runner/protocol.ProxyRecordsLast struct{Missing int64 "json:\"missing\""}
+type pkg/runner/protocol.ProxyRecordsRequest struct{Records []pkg/runner/protocol.ProxyRecord "json:\"records\""; Last *pkg/runner/protocol.ProxyRecordsLast "json:\"last,omitempty\""}
 type pkg/runner/protocol.ProxyRule struct{Scope string "json:\"scope\""; ID string "json:\"id\""; Operations []string "json:\"operations\""; Host string "json:\"host\""; Port int "json:\"port\""; Mode string "json:\"mode\""; Methods []string "json:\"methods\""; Paths []string "json:\"paths\""; Credential string "json:\"credential,omitempty\""; ClientCertificate string "json:\"clientCertificate,omitempty\""; ServerTrust string "json:\"serverTrust\""}
 type pkg/runner/protocol.ProxySessionResponse struct{Session string "json:\"session\""; ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; Assignment pkg/runner/protocol.ProxyAssignment "json:\"assignment\""}
 type pkg/runner/protocol.ReleaseRequest struct{Reason string "json:\"reason\""; ExitCode *int "json:\"exitCode,omitempty\""; Refusal string "json:\"refusal,omitempty\""}
