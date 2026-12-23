@@ -94,7 +94,7 @@ func decodeNamespaceCreate(body []byte) (namespace.Name, bool, error) {
 		return "", false, errInvalidNamespaceBody
 	}
 
-	name, err := namespace.ParseName(req.Name)
+	name, err := namespace.ParseNewName(req.Name)
 	if err != nil {
 		return "", false, err
 	}
@@ -157,23 +157,35 @@ func (h *Handler) createNamespace(w http.ResponseWriter, r *http.Request, p iden
 	})
 }
 
-// storeNamespace stores the namespace name. With an access service, the
+// storeNamespace makes the namespace name and stores it. It refuses a name that
+// a new namespace cannot have before any write.
+func (h *Handler) storeNamespace(
+	r *http.Request, p identity.Principal, name namespace.Name, defaultPlacement bool,
+) (namespace.Namespace, error) {
+	ns, err := h.namespaces.New(name)
+	if err != nil {
+		return namespace.Namespace{}, err
+	}
+
+	return h.storeNewNamespace(r, p, ns, defaultPlacement)
+}
+
+// storeNewNamespace stores the new namespace ns. With an access service, the
 // namespace, the namespace-admin grant of the creator, the default placement
 // (unless the request opts out) and the audit entries commit together. It
 // does not wrap the error: the error of either service already starts with
 // "create namespace" and the name, and the 400 and 409 answers send its text.
-func (h *Handler) storeNamespace(
+func (h *Handler) storeNewNamespace(
 	r *http.Request,
 	p identity.Principal,
-	name namespace.Name,
+	ns namespace.Namespace,
 	defaultPlacement bool,
 ) (namespace.Namespace, error) {
 	ctx := r.Context()
-	rec, locked, err := h.namespaceLock(ctx, name)
+	rec, locked, err := h.namespaceLock(ctx, ns.Name)
 	if !locked && h.access == nil {
-		return h.namespaces.Create(ctx, name)
+		return h.namespaces.Create(ctx, ns.Name)
 	}
-	ns := h.namespaces.New(name)
 	opts := access.CreateOptions{DefaultPlacement: defaultPlacement}
 	if err == nil {
 		switch {
