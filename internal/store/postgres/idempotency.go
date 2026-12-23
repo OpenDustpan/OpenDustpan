@@ -299,7 +299,7 @@ func (i *Idempotency) BeginStream(
 ) (idempotency.Result, error) {
 	ops := codec.StreamOps[*db.Queries]{
 		Run: i.store.inTx, Keys: i.keys, KeyOps: sharedKeyOps, Exclusive: exclusiveKeyOps,
-		Reserve: startOrFind, Attach: attachFingerprint, Lookup: liveFingerprint,
+		Reserve: startOrFind, Attach: attachFingerprint, Lookup: liveFingerprint, Abandon: i.Abandon,
 	}
 	return ops.BeginStream(ctx, r, in)
 }
@@ -363,6 +363,8 @@ func attachFingerprint(ctx context.Context, q *db.Queries, at codec.IdempotencyA
 		return fmt.Errorf("lock idempotency reservation: %w", lockErr)
 	}
 
+	// Defense in depth: the lock above selected the scope and the random token
+	// names one reservation. The update does not rely on either of them.
 	n, err := q.AttachIdempotencyFingerprint(ctx, db.AttachIdempotencyFingerprintParams{
 		Principal:     r.Principal,
 		Method:        r.Method,
@@ -384,6 +386,8 @@ func attachFingerprint(ctx context.Context, q *db.Queries, at codec.IdempotencyA
 
 func liveFingerprint(ctx context.Context, q *db.Queries, at codec.IdempotencyAttempt) ([]byte, error) {
 	r := at.Ref
+	// Defense in depth: the random token names one record. The query checks the
+	// scope too and does not rely on the token alone.
 	fp, err := q.GetLiveIdempotencyFingerprint(ctx, db.GetLiveIdempotencyFingerprintParams{
 		Principal: r.Principal, Method: r.Method, Path: r.Path, IdemKey: string(r.Key), Token: at.Token,
 		NowOverrideMs: codec.IdempotencyOverrideMillis(at.Now), TtlMs: idempotency.RecordTTL.Milliseconds(),

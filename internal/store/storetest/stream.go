@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 )
 
 const (
@@ -101,10 +103,14 @@ func (s streamChecks) check(
 func RunStream(t *testing.T, newDB idempotencytest.SealedFactory) {
 	t.Helper()
 	streamGuards(t, newDB)
+	streamReplayGuards(t, newDB)
+	streamDamagedRows(t, newDB)
 	for name, run := range map[string]func(*testing.T, idempotencytest.SealedDB){
 		"simultaneous": streamSimultaneous, "expired replay": streamExpiredReplay,
 		"key read": streamKeyRead, "rollback": streamRollback, "premature": streamPremature,
 		"retry": streamRetry, "replacement": streamReplacement, "rotation": streamRotation, "limits": streamLimits,
+		"release": streamRelease, "canceled read": streamCanceledRead, "database clock": streamDatabaseClock,
+		"key change": streamKeyChange,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -207,8 +213,8 @@ func streamLimits(t *testing.T, d idempotencytest.SealedDB) {
 		t.Fatal("invalid key reserved")
 	}
 	s.check(t, ref("limit"), in, 0, codec.ErrStreamLimit)
-	if requireType[*bytes.Buffer](t, in.Body).Len() != 1 || len(d.RawFingerprint(t)) != 0 {
-		t.Fatal("bad probe or attached prefix")
+	if requireType[*bytes.Buffer](t, in.Body).Len() != 1 || d.RecordCount(t) != 0 {
+		t.Fatal("bad probe or kept key")
 	}
 	in.Body = readFunc(func([]byte) (int, error) { return 0, errReaderCanary })
 	s.check(t, ref("read"), in, 0, codec.ErrStreamRead)
@@ -349,5 +355,159 @@ func streamKeyRead(t *testing.T, d idempotencytest.SealedDB) {
 		requireType[*bytes.Buffer](t, next.Body).Len() != len("unread") ||
 		db.RecordCount(t) != 1 {
 		t.Fatal("failed key lookup read a body or reserved a key")
+	}
+}
+
+// streamRelease proves that a failed read frees its own key and no other.
+func streamRelease(t *testing.T, d idempotencytest.SealedDB) {
+	t.Helper()
+	s := d.Open(t, idempotencytest.TestWrapper(t, seedFirst))
+	st := streamPort(t, s)
+	r := ref("release")
+	fail := func(before func()) codec.Stream {
+		in := stream("")
+		in.Body = readFunc(func([]byte) (int, error) { before(); return 0, errReaderCanary })
+		return in
+	}
+	st.check(t, r, stream("0123456789"), 0, codec.ErrStreamLimit)
+	st.check(t, r, fail(func() {}), 0, codec.ErrStreamRead)
+	if d.RecordCount(t) != 0 {
+		t.Fatal("a failed read kept its key")
+	}
+
+	now := epoch().Add(idempotency.PendingTTL + time.Millisecond)
+	var token string
+	st.check(t, r, fail(func() {
+		next := stream("new")
+		next.Now = func() time.Time { return now }
+		token = st.check(t, r, next, idempotency.Started, nil)
+	}), 0, codec.ErrStreamRead)
+	if err := s.Complete(t.Context(), r, token, answer()); err != nil {
+		t.Fatalf("a failed read freed the key of another request: %v", err)
+	}
+
+	st.check(t, r, stream("0123456789"), 0, codec.ErrStreamLimit)
+	if d.RecordCount(t) != 1 {
+		t.Fatal("a failed replay read removed the completed record")
+	}
+}
+
+func streamCanceledRead(t *testing.T, d idempotencytest.SealedDB) {
+	t.Helper()
+	s := streamPort(t, d.Open(t, idempotencytest.TestWrapper(t, seedFirst)))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	in := stream("")
+	in.Body = readFunc(func([]byte) (int, error) { cancel(); return 0, errReaderCanary })
+	_, err := s.BeginStream(ctx, ref("canceled"), in)
+	if !errors.Is(err, codec.ErrStreamRead) || !errors.Is(err, context.Canceled) || errors.Is(err, errReaderCanary) {
+		t.Fatalf("error = %v, want the read error and the canceled context", err)
+	}
+	if d.RecordCount(t) != 0 {
+		t.Fatal("a canceled read kept its key")
+	}
+}
+
+// streamDatabaseClock leaves Now empty, as production does.
+func streamDatabaseClock(t *testing.T, d idempotencytest.SealedDB) {
+	t.Helper()
+	db := requireType[streamFixture](t, d)
+	s := db.Open(t, idempotencytest.TestWrapper(t, seedFirst))
+	st := streamPort(t, s)
+	age := func(d time.Duration) func() {
+		return func() {
+			const query = "UPDATE idempotency_records SET created_at_ms = created_at_ms - %d"
+			db.ChangeRows(t, fmt.Sprintf(query, d.Milliseconds()))
+		}
+	}
+	live := func(before func()) codec.Stream {
+		return codec.Stream{Body: onRead(before, bytes.NewBufferString("same")), Limit: streamLimit, Now: nil}
+	}
+	const half = 2
+	r := ref("clock")
+	st.check(t, r, live(age(idempotency.PendingTTL)), 0, idempotency.ErrLost)
+
+	r = ref("clock-replay")
+	token := st.check(t, r, live(age(idempotency.PendingTTL/half)), idempotency.Started, nil)
+	if err := s.Complete(t.Context(), r, token, answer()); err != nil {
+		t.Fatal(err)
+	}
+	st.check(t, r, live(age(idempotency.RecordTTL/half)), idempotency.Replayed, nil)
+	st.check(t, r, live(age(idempotency.RecordTTL/half)), 0, idempotency.ErrLost)
+}
+
+// streamKeyChange starts a stream first after a change of the key-encryption
+// key, so the stream itself resets the server key.
+func streamKeyChange(t *testing.T, d idempotencytest.SealedDB) {
+	t.Helper()
+	old := streamPort(t, d.Open(t, idempotencytest.TestWrapper(t, seedFirst)))
+	old.check(t, ref("before"), stream("body"), idempotency.Started, nil)
+	next := streamPort(t, d.Open(t, idempotencytest.TestWrapper(t, seedSecond)))
+	next.check(t, ref("before"), stream("body"), idempotency.Started, nil)
+	if d.RecordCount(t) != 1 {
+		t.Fatal("the reset kept a record of the old key")
+	}
+}
+
+// completeStream writes one completed record of ref("done") to db.
+func completeStream(t *testing.T, db streamFixture) streamChecks {
+	t.Helper()
+	s := db.Open(t, idempotencytest.TestWrapper(t, seedFirst))
+	st := streamPort(t, s)
+	token := st.check(t, ref("done"), stream("same"), idempotency.Started, nil)
+	if err := s.Complete(t.Context(), ref("done"), token, answer()); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// streamReplayGuards changes one field of the completed record during the
+// read of a replay.
+func streamReplayGuards(t *testing.T, newDB idempotencytest.SealedFactory) {
+	t.Helper()
+	for name, change := range map[string]string{
+		"owner": "token='another'", "principal": "principal='another'", "path": "path='/elsewhere'",
+		"method": "method='PUT'", "key": "idem_key='another'", "pending": "status=0",
+	} {
+		t.Run("replay "+name, func(t *testing.T) {
+			t.Parallel()
+			db := requireType[streamFixture](t, newDB(t))
+			st := completeStream(t, db)
+			in := stream("same")
+			in.Body = onRead(func() { db.ChangeRows(t, "UPDATE idempotency_records SET "+change) }, in.Body)
+			st.check(t, ref("done"), in, 0, idempotency.ErrLost)
+		})
+	}
+}
+
+// streamDamagedRows gives a completed record that Complete never writes.
+func streamDamagedRows(t *testing.T, newDB idempotencytest.SealedFactory) {
+	t.Helper()
+	for name, change := range map[string]string{
+		"token": "token=''", "status": "status=404",
+		"fingerprint": "fingerprint=(SELECT wrapped_key FROM idempotency_server_key)",
+	} {
+		t.Run("damaged "+name, func(t *testing.T) {
+			t.Parallel()
+			db := requireType[streamFixture](t, newDB(t))
+			st := completeStream(t, db)
+			db.ChangeRows(t, "UPDATE idempotency_records SET "+change)
+			in := stream("same")
+			st.check(t, ref("done"), in, 0, idempotency.ErrInvalid)
+			if requireType[*bytes.Buffer](t, in.Body).Len() != len("same") {
+				t.Fatal("read the body for a damaged record")
+			}
+		})
+	}
+}
+
+// CheckStreamInMaintenance checks that s, in maintenance mode, refuses a stream
+// before it reads the body.
+func CheckStreamInMaintenance(t *testing.T, s idempotency.Store) {
+	t.Helper()
+	in := stream("body")
+	streamPort(t, s).check(t, ref("maintenance"), in, 0, maintenance.ErrInMaintenance)
+	if requireType[*bytes.Buffer](t, in.Body).Len() != len("body") {
+		t.Fatal("read the body in maintenance mode")
 	}
 }

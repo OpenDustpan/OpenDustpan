@@ -30,6 +30,9 @@ type Stream struct {
 // Two 256 MiB parts and the 80-byte header of an uploaded plan.
 const maxStreamBytes = 536_870_992
 
+// abandonTimeout limits the release of a key after a failed read.
+const abandonTimeout = 5 * time.Second
+
 // StreamOps shares the two short transactions across the SQL dialects.
 type StreamOps[Q any] struct {
 	Run       func(context.Context, func(Q) error) error
@@ -39,6 +42,7 @@ type StreamOps[Q any] struct {
 	Reserve   func(context.Context, Q, IdempotencyAttempt) (idempotency.Result, error)
 	Attach    func(context.Context, Q, IdempotencyAttempt) error
 	Lookup    func(context.Context, Q, IdempotencyAttempt) ([]byte, error)
+	Abandon   func(context.Context, idempotency.Ref, string) error
 }
 
 // StreamConflict classifies a collision before any body read. Keep the
@@ -47,6 +51,8 @@ func StreamConflict(row IdempotencyRow) (idempotency.Result, error) {
 	if row.Status == 0 {
 		return IdempotencyOutcome(idempotency.InProgress), nil
 	}
+	// Defense in depth: Complete writes only valid rows. This check does not
+	// rely on that, because a restore or another version can write the row.
 	if row.Token == "" || len(row.Fingerprint) != sha256.Size || !idempotency.Storable(int(row.Status)) {
 		return idempotency.Result{}, idempotency.ErrInvalid
 	}
@@ -67,7 +73,8 @@ func streamTime(in Stream) time.Time {
 // reservation. The caller must complete it in the publication transaction
 // or abandon it. Replayed means only that the bytes match. No answer is
 // returned. Recheck access and the target before looking up any answer.
-// A failed read leaves the reservation to expire. idempotency.ErrLost reports loss of
+// A failed read frees the key, so a corrected retry with the same key can
+// start. idempotency.ErrLost reports loss of
 // the record or server key during the read.
 // It never hands the key, a partial fingerprint or a saved answer
 // to the consumer. An empty blob cannot be a SHA-256 HMAC.
@@ -98,18 +105,45 @@ func (ops StreamOps[Q]) BeginStream(
 	if res.Outcome == idempotency.InProgress {
 		return res, nil
 	}
-	mac := hmac.New(sha256.New, key.Key)
-	n, err := io.Copy(mac, io.LimitReader(in.Body, in.Limit+1))
-	if n > in.Limit {
-		return idempotency.Result{}, ErrStreamLimit
-	}
+	at.Fingerprint, err = streamMAC(ctx, key.Key, in)
 	if err != nil {
-		return idempotency.Result{}, ErrStreamRead
+		// The token of this attempt names no record when another request
+		// completed the key, so the release then changes nothing.
+		return idempotency.Result{}, errors.Join(err, ops.release(ctx, at))
 	}
-	at.Fingerprint = mac.Sum(nil)
 	at.Now = streamTime(in)
 	at.Token = res.Token
 	return ops.finish(ctx, at, key.Wrapped, res.Outcome)
+}
+
+// streamMAC reads the body once and returns its HMAC. It returns no text of
+// the reader. The error of an ended context stays visible.
+func streamMAC(ctx context.Context, key []byte, in Stream) ([]byte, error) {
+	mac := hmac.New(sha256.New, key)
+	n, err := io.Copy(mac, io.LimitReader(in.Body, in.Limit+1))
+	switch {
+	case n > in.Limit:
+		return nil, ErrStreamLimit
+	case err != nil && ctx.Err() != nil:
+		return nil, fmt.Errorf("%w: %w", ErrStreamRead, ctx.Err())
+	case err != nil:
+		return nil, ErrStreamRead
+	default:
+		return mac.Sum(nil), nil
+	}
+}
+
+// release frees the key of a reservation that no caller holds a token for.
+// The token limits it to this reservation. It outlives the request, because a
+// client that disconnects also ends the read. If it fails, the reservation
+// expires.
+func (ops StreamOps[Q]) release(ctx context.Context, at IdempotencyAttempt) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abandonTimeout)
+	defer cancel()
+	if err := ops.Abandon(ctx, at.Ref, at.Token); err != nil {
+		return fmt.Errorf("free the key after a failed read: %w", err)
+	}
+	return nil
 }
 
 func (ops StreamOps[Q]) reserve(

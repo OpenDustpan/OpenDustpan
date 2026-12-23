@@ -311,14 +311,26 @@ func (i *Idempotency) BeginStream(
 	in codec.Stream,
 ) (idempotency.Result, error) {
 	ops := codec.StreamOps[*db.Queries]{
-		Run: i.store.inTx, Keys: i.keys, KeyOps: idempotencyKeyOps, Exclusive: idempotencyKeyOps,
-		Reserve: startOrFind, Attach: attachFingerprint, Lookup: liveFingerprint,
+		Run: i.streamTx, Keys: i.keys, KeyOps: idempotencyKeyOps, Exclusive: idempotencyKeyOps,
+		Reserve: startOrFind, Attach: attachFingerprint, Lookup: liveFingerprint, Abandon: i.Abandon,
 	}
 	return ops.BeginStream(ctx, r, in)
 }
 
+// streamTx runs one short transaction of a stream under the shared lock of
+// the restore swap. The lock does not cover the read of the body, because a
+// slow client must not block a restore.
+func (i *Idempotency) streamTx(ctx context.Context, fn func(*db.Queries) error) error {
+	i.store.mu.RLock()
+	defer i.store.mu.RUnlock()
+
+	return i.store.inTx(ctx, fn)
+}
+
 func attachFingerprint(ctx context.Context, q *db.Queries, at codec.IdempotencyAttempt) error {
 	r := at.Ref
+	// Defense in depth: the random token names one reservation. The update
+	// checks the scope too and does not rely on the token alone.
 	n, err := q.AttachIdempotencyFingerprint(ctx, db.AttachIdempotencyFingerprintParams{
 		Principal:     r.Principal,
 		Method:        r.Method,
@@ -340,6 +352,8 @@ func attachFingerprint(ctx context.Context, q *db.Queries, at codec.IdempotencyA
 
 func liveFingerprint(ctx context.Context, q *db.Queries, at codec.IdempotencyAttempt) ([]byte, error) {
 	r := at.Ref
+	// Defense in depth: the random token names one record. The query checks the
+	// scope too and does not rely on the token alone.
 	fp, err := q.GetLiveIdempotencyFingerprint(ctx, db.GetLiveIdempotencyFingerprintParams{
 		Principal: r.Principal, Method: r.Method, Path: r.Path, IdemKey: string(r.Key), Token: at.Token,
 		NowOverrideMs: codec.IdempotencyOverrideMillis(at.Now), TtlMs: idempotency.RecordTTL.Milliseconds(),
