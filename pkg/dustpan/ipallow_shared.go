@@ -10,8 +10,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// allowReadTimeout bounds one shared read of the allowlist settings.
-const allowReadTimeout = 10 * time.Second
+// allowReadTimeout bounds one shared read of the allowlist settings. A request
+// waits for two reads at most, so a connection that hangs holds it for twice this
+// time at most.
+const allowReadTimeout = 3 * time.Second
 
 var (
 	// errAllowlistUndeclared reports a server that does not declare the settings
@@ -73,7 +75,10 @@ func (s *sharedAllowRead) do(
 		case <-call.done:
 			return call.result, call.err
 		case <-ctx.Done():
-			return allowRead{list: "", enabled: false}, fmt.Errorf("wait for the IP allowlist settings: %w", ctx.Err())
+			// Nothing was read, so this is an outage and no refusal of the address.
+			return allowRead{list: "", enabled: false}, fmt.Errorf(
+				"%w: wait for the IP allowlist settings: %w", namespace.ErrUnavailable, ctx.Err(),
+			)
 		}
 	}
 

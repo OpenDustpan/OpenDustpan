@@ -98,7 +98,7 @@ No setting changes this limit. The field `passkeySignInLimits.waitingFinishesOfS
 | --- | --- | --- | --- |
 | No release yet. See [measured sizing](measured-sizing.md) for one run of a dev build. | | | |
 
-During a flood of passkey sign-ins, one instance has at most 16 lookups of unknown passkeys in the database at the same time. A PostgreSQL pool has 4 connections by default, so other queries can wait behind these lookups for a moment. Set `pool_max_conns` in the database URL to more than 20 to keep some connections free. Each instance has its own pool: compare the total with `max_connections` of PostgreSQL.
+During a flood of passkey sign-ins, one instance has at most 16 lookups of unknown passkeys in the database at the same time. A PostgreSQL pool has 4 connections by default, so other queries can wait for a moment. The entries and the counts of refused sign-ins use connections too. A larger `pool_max_conns` in the database URL makes these waits shorter. Each instance has its own pool: compare the total with `max_connections` of PostgreSQL.
 
 ### Blob storage per update
 

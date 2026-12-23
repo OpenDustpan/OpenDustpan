@@ -2539,11 +2539,33 @@ func newSessionPolicyService(cfg *settings) (*session.Policies, error) {
 // in this time. A forgotten Start so fails at the first request, and not
 // open. A backup that a request starts waits for a worker. An SDK user who
 // serves Handler without Run must call Work on the service that Backups
-// returns, or no instance runs the backup. Only Run ends the waiting polls of
+// returns, or no instance runs the backup. The same user must call WatchSignIns,
+// or no failed passkey sign-in of a break-glass account raises an alert, and a
+// break-glass sign-in has no queue of its own. Only Run ends the waiting polls of
 // the runners at a stop: http.Server.Shutdown of your own server can wait up to
 // 50 seconds for each of them.
 func (s *Server) Handler() http.Handler {
 	return s.handler
+}
+
+// WatchSignIns does the work of the passkey sign-ins that is outside of the
+// requests, until ctx is done. It loads the passkeys of the break-glass accounts,
+// now and each minute, so that a flood does not hold their sign-ins. It also writes
+// the counts of the failed sign-ins of these accounts, which raise the alert. After
+// ctx is done it writes the counts that wait, in 5 seconds at most, and returns.
+// Run calls it. An SDK user who serves Handler without Run calls it after Start in
+// a goroutine, and ends ctx after the HTTP server stopped.
+func (s *Server) WatchSignIns(ctx context.Context) {
+	if s.passkeys == nil {
+		return
+	}
+
+	var hints sync.WaitGroup
+
+	hints.Go(func() { s.passkeys.RunGlassHints(ctx) })
+	s.passkeys.RunGlassFailures(ctx)
+	hints.Wait()
+	s.passkeys.CountGlassFailures(context.WithoutCancel(ctx))
 }
 
 // Workspaces returns the workspace service the server was wired with.
@@ -2708,19 +2730,17 @@ func (s *Server) startBackupWorker(ctx context.Context) func() {
 }
 
 // flushDenialCounts writes the counts of refused requests that no entry carries
-// yet, and those of the failed assertions for the break-glass accounts. It uses a fresh context with a timeout, because
+// yet. It uses a fresh context with a timeout, because
 // ctx is done at shutdown.
 func (s *Server) flushDenialCounts(ctx context.Context) {
-	if s.passkeys != nil {
-		s.passkeys.CountGlassFailures(context.WithoutCancel(ctx))
+	if s.flushDenials == nil {
+		return
 	}
 
 	flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
 	defer cancel()
 
-	if s.flushDenials != nil {
-		s.flushDenials(flushCtx)
-	}
+	s.flushDenials(flushCtx)
 }
 
 // denialFlusher returns the function that writes the counts that the shared
@@ -2819,8 +2839,7 @@ func (s *Server) startBackground(ctx context.Context, sweeps *sync.WaitGroup) er
 
 	// Each replica that answers sign-ins knows the break-glass passkeys itself.
 	if s.passkeys != nil {
-		sweeps.Go(func() { s.passkeys.RunGlassHints(ctx) })
-		sweeps.Go(func() { s.passkeys.RunGlassFailures(ctx) })
+		sweeps.Go(func() { s.WatchSignIns(ctx) })
 	}
 
 	if s.watch != nil {

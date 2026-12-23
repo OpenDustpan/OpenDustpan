@@ -10,7 +10,7 @@ Before this change, `finishPasskeySignIn` asked the failure budget first. So the
 3. **The same work for an unknown passkey.** The service checks the response against a decoy key and drops the private part of that key.
 4. **One place for the entries.** The service writes an entry only while the budget has a unit. It returns `ErrNotRecorded` for each other refusal, and the route records that one through the limiter of the refusals.
 5. **The start has its own waiting gate.** `authgate.Gate.Take` spends a unit in one step and says whether it slowed the request.
-6. **The count of the break-glass failures is outside of the requests.** `mfasvc.glassFailures` keeps them in memory, and `RunGlassFailures` writes them with one worker. `CountGlassFailures` writes the rest when the server stops.
+6. **The count of the break-glass failures is outside of the requests.** `mfasvc.glassFailures` keeps them in memory, and `RunGlassFailures` writes them with one worker. `CountGlassFailures` writes the rest when the server stops. `Server.WatchSignIns` runs both, also for a program that serves the handler by itself.
 7. **Requests share the read of the allowlist settings.** `sharedAllowRead` lets a request join only a read that did not begin yet. It is not a cache.
 8. **The limiter key holds the kind of the sign-in.** A provider with the ID `passkey` has another key than the passkey sign-in.
 

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -37,6 +39,7 @@ type alertCounter struct {
 	failAfter int
 	// others is the count of calls for a person who is no break-glass account.
 	others int
+	mu     sync.Mutex
 }
 
 func (c *alertCounter) AddNameFailure(ctx context.Context, f authgate.NameFailure) (authgate.NameLock, error) {
@@ -45,6 +48,9 @@ func (c *alertCounter) AddNameFailure(ctx context.Context, f authgate.NameFailur
 	if err := ctx.Err(); err != nil {
 		return none, fmt.Errorf("count: %w", err)
 	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
 	if f.Name != "prn-glass" {
 		c.others++
@@ -62,6 +68,14 @@ func (c *alertCounter) AddNameFailure(ctx context.Context, f authgate.NameFailur
 	default:
 		return none, nil
 	}
+}
+
+// counts returns the times of the calls for prn-glass, and the count of the others.
+func (c *alertCounter) counts() ([]time.Time, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return slices.Clone(c.added), c.others
 }
 
 // countingService returns a service that counts failures with counter.
@@ -95,7 +109,7 @@ func TestFloodOfFailuresHasOneWriter(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		count := &alertCounter{NameLockCounter: nil, added: nil, failAfter: 1 << 20, others: 0}
+		count := &alertCounter{NameLockCounter: nil, added: nil, failAfter: 1 << 20, others: 0, mu: sync.Mutex{}}
 		s := countingService(t, count)
 		begin := time.Now()
 
@@ -109,29 +123,30 @@ func TestFloodOfFailuresHasOneWriter(t *testing.T) {
 		}()
 
 		for _, want := range []int{authgate.BreakGlassAlertLimit, authgate.BreakGlassAlertLimit + 1} {
-			before := len(count.added)
+			before, _ := count.counts()
 
 			failTimes(s, "prn-glass", 1000)
 			failTimes(s, "prn-other", 1)
 			synctest.Wait()
 
-			if len(count.added) != before {
-				t.Fatalf("counts in the time of the requests = %d, want 0", len(count.added)-before)
+			if now, _ := count.counts(); len(now) != len(before) {
+				t.Fatalf("counts in the time of the requests = %d, want 0", len(now)-len(before))
 			}
 
 			<-time.After(glassCountPause)
 			synctest.Wait()
 
-			if len(count.added) != want {
-				t.Fatalf("counts = %d, want %d", len(count.added), want)
+			if now, _ := count.counts(); len(now) != want {
+				t.Fatalf("counts = %d, want %d", len(now), want)
 			}
 		}
 
-		if count.others != 0 {
-			t.Errorf("counts of a person who is no break-glass account = %d, want 0", count.others)
+		added, others := count.counts()
+		if others != 0 {
+			t.Errorf("counts of a person who is no break-glass account = %d, want 0", others)
 		}
 
-		if first := count.added[0].Sub(begin); first != glassCountPause {
+		if first := added[0].Sub(begin); first != glassCountPause {
 			t.Errorf("first count after %s, want %s", first, glassCountPause)
 		}
 
@@ -145,7 +160,7 @@ func TestFloodOfFailuresHasOneWriter(t *testing.T) {
 func TestFailuresOfAStoppedServer(t *testing.T) {
 	t.Parallel()
 
-	count := &alertCounter{NameLockCounter: nil, added: nil, failAfter: 1 << 20, others: 0}
+	count := &alertCounter{NameLockCounter: nil, added: nil, failAfter: 1 << 20, others: 0, mu: sync.Mutex{}}
 	s := countingService(t, count)
 
 	failTimes(s, "prn-glass", 3)
@@ -168,7 +183,7 @@ func TestFailuresOfAStoppedServer(t *testing.T) {
 func TestFailedCountStops(t *testing.T) {
 	t.Parallel()
 
-	count := &alertCounter{NameLockCounter: nil, added: nil, failAfter: 1, others: 0}
+	count := &alertCounter{NameLockCounter: nil, added: nil, failAfter: 1, others: 0, mu: sync.Mutex{}}
 	s := countingService(t, count)
 
 	failTimes(s, "prn-glass", 5)

@@ -14,7 +14,8 @@ import (
 )
 
 // glassCountPause is the time from a failed assertion to the write of its count.
-// The failures of that time have one write together.
+// The failures of that time have one run of writes, with one write for each failure
+// up to the alert.
 const glassCountPause = time.Second
 
 // glassFailures holds the failed assertions that have no count in the store yet.

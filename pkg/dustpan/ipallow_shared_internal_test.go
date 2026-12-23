@@ -119,8 +119,8 @@ func TestSharedAllowReadOfAClientThatLeft(t *testing.T) {
 
 		select {
 		case err := <-left:
-			if !errors.Is(err, context.Canceled) {
-				t.Errorf("client that left = %v, want context.Canceled", err)
+			if !errors.Is(err, context.Canceled) || !errors.Is(err, namespace.ErrUnavailable) {
+				t.Errorf("client that left = %v, want context.Canceled and an outage", err)
 			}
 		default:
 			t.Error("a client that left still waits")

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"os"
@@ -487,18 +488,7 @@ func serveFlood(
 	t.Helper()
 
 	ln := openTestListener(t)
-
-	srv, err := dustpan.NewServer(append(builtinServerOptions(t),
-		dustpan.WithNamespaceStore(st), dustpan.WithStackStore(st), dustpan.WithUpdateStore(st),
-		dustpan.WithCheckpointStore(st), dustpan.WithEventStore(st), dustpan.WithSecretKeyStore(st),
-		dustpan.WithWorkspaceStore(st), dustpan.WithStateStore(st), dustpan.WithInventoryReader(st),
-		dustpan.WithSettings(settings, session.SettingDeclarations(), nil),
-		dustpan.WithTrustedProxies(netip.MustParsePrefix("127.0.0.0/8")),
-		dustpan.WithPublicURL(localPublicURL), dustpan.WithListener(ln),
-	)...)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	srv := newFloodServer(t, st, settings, dustpan.WithListener(ln))
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := runServer(ctx, srv)
@@ -512,13 +502,42 @@ func serveFlood(
 	})
 	t.Cleanup(stop)
 
+	return newFloodClient(t, auth, "http://"+ln.Addr().String()), stop
+}
+
+// newFloodServer returns a server with the store st that trusts a proxy on the
+// loopback addresses.
+func newFloodServer(t *testing.T, st floodStore, settings setting.Store, more ...dustpan.Option) *dustpan.Server {
+	t.Helper()
+
+	opts := append(builtinServerOptions(t),
+		dustpan.WithNamespaceStore(st), dustpan.WithStackStore(st), dustpan.WithUpdateStore(st),
+		dustpan.WithCheckpointStore(st), dustpan.WithEventStore(st), dustpan.WithSecretKeyStore(st),
+		dustpan.WithWorkspaceStore(st), dustpan.WithStateStore(st), dustpan.WithInventoryReader(st),
+		dustpan.WithSettings(settings, session.SettingDeclarations(), nil),
+		dustpan.WithTrustedProxies(netip.MustParsePrefix("127.0.0.0/8")),
+		dustpan.WithPublicURL(localPublicURL),
+	)
+
+	srv, err := dustpan.NewServer(append(opts, more...)...)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	return srv
+}
+
+// newFloodClient returns a client of the server at base, at floodAddress.
+func newFloodClient(t *testing.T, auth *webauthntest.Authenticator, base string) *floodClient {
+	t.Helper()
+
 	transport := &http.Transport{MaxIdleConnsPerHost: floodBrowsers}
 	t.Cleanup(transport.CloseIdleConnections)
 
 	return &floodClient{
 		http: &http.Client{Transport: transport, CheckRedirect: nil, Jar: nil, Timeout: 0},
-		auth: auth, url: "http://" + ln.Addr().String(), address: floodAddress,
-	}, stop
+		auth: auth, url: base, address: floodAddress,
+	}
 }
 
 // TestServerCountsTheFailuresOfABreakGlassAccount sends the failures of one alert
@@ -527,14 +546,22 @@ func serveFlood(
 func TestServerCountsTheFailuresOfABreakGlassAccount(t *testing.T) {
 	t.Parallel()
 
-	for name, early := range map[string]bool{"running server": false, "stopped server": true} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		serve serveFunc
+		name  string
+		early bool
+	}{
+		{name: "running server", serve: serveFlood, early: false},
+		{name: "stopped server", serve: serveFlood, early: true},
+		{name: "own HTTP server", serve: serveOwn, early: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			st := openFloodSQLite(t)
-			stop := failAsGlass(t, st)
+			stop := failAsGlass(t, st, tc.serve)
 
-			if early {
+			if tc.early {
 				stop()
 
 				if !hasFailureAlert(t, st) {
@@ -573,14 +600,49 @@ func openFloodSQLite(t *testing.T) *sqlite.Store {
 	return st
 }
 
+// serveOwn serves the handler of a server with the store st from an HTTP server of
+// the test, as a program that embeds OpenDustpan does.
+func serveOwn(
+	t *testing.T, st floodStore, settings setting.Store, auth *webauthntest.Authenticator,
+) (*floodClient, func()) {
+	t.Helper()
+
+	srv := newFloodServer(t, st, settings)
+	if err := srv.Start(t.Context()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	own := httptest.NewServer(srv.Handler())
+
+	var watch sync.WaitGroup
+
+	watch.Go(func() { srv.WatchSignIns(ctx) })
+
+	stop := sync.OnceFunc(func() {
+		own.Close()
+		cancel()
+		watch.Wait()
+	})
+	t.Cleanup(stop)
+
+	return newFloodClient(t, auth, own.URL), stop
+}
+
+// serveFunc runs a server. It returns a client and a function that stops the
+// server.
+type serveFunc func(
+	t *testing.T, st floodStore, settings setting.Store, auth *webauthntest.Authenticator,
+) (*floodClient, func())
+
 // failAsGlass runs a server with the store st and sends the failures of one alert
 // for glassID. It returns a function that stops the server.
-func failAsGlass(t *testing.T, st *sqlite.Store) func() {
+func failAsGlass(t *testing.T, st *sqlite.Store, serve serveFunc) func() {
 	t.Helper()
 
 	auth := webauthntest.New("dustpan.example", localPublicURL)
 	glass := seedGlass(t, st, auth, glassID)
-	client, stop := serveFlood(t, st, st.SettingStore(), auth)
+	client, stop := serve(t, st, st.SettingStore(), auth)
 
 	stolen, err := webauthntest.NewCredential([]byte(glassID), false)
 	if err != nil {

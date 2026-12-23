@@ -2761,6 +2761,7 @@ func (*pkg/dustpan.Server).Metrics() *internal/metrics.ServerMetrics
 func (*pkg/dustpan.Server).Restores() *pkg/backup.RestoreService
 func (*pkg/dustpan.Server).Run(ctx context.Context) error
 func (*pkg/dustpan.Server).Start(ctx context.Context) error
+func (*pkg/dustpan.Server).WatchSignIns(ctx context.Context)
 func (*pkg/dustpan.Server).Workspaces() *pkg/workspace.Service
 func (*pkg/firstadmin.Facts).SetSession(s pkg/session.Session, l pkg/session.Limits)
 func (*pkg/forge.AppBudget).Spend(app string, now time.Time) (time.Duration, bool)
