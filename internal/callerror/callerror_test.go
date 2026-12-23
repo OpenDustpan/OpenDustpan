@@ -108,6 +108,31 @@ func TestDoSizedNamesTheLength(t *testing.T) {
 	}
 }
 
+// TestDoSizedRefusesARedirect sends a content that net/http cannot send again, so
+// net/http gives the redirect to the client as an answer.
+//
+// Guard under test: redirects in the send of a Client.
+func TestDoSizedRefusesARedirect(t *testing.T) {
+	t.Parallel()
+
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		srv := httptest.NewTLSServer(http.RedirectHandler("https://elsewhere.example.com/", status))
+		t.Cleanup(srv.Close)
+
+		content := callerror.Content{Reader: strings.NewReader("a plan"), Size: 6}
+
+		resp, err := callerror.NewClient(srv.Client().Transport, time.Minute).
+			DoSized(t.Context(), http.MethodPut, srv.URL, nil, content)
+		if err == nil {
+			t.Fatalf("DoSized = %s, %v, want ErrRedirect", resp.Status, resp.Body.Close())
+		}
+
+		if !errors.Is(err, callerror.ErrRedirect) {
+			t.Errorf("DoSized with %d = %v, want ErrRedirect", status, err)
+		}
+	}
+}
+
 // failingBody is a body whose read and close fail with err.
 type failingBody struct{ err error }
 

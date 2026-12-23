@@ -100,9 +100,26 @@ func (c *Client) send(req *http.Request, header http.Header) (*http.Response, er
 		return nil, Safe(err)
 	}
 
+	// net/http does not ask CheckRedirect when it cannot send the body of a request
+	// again: it returns the redirect as the answer.
+	if redirects(resp.StatusCode) {
+		return nil, Safe(errors.Join(ErrRedirect, resp.Body.Close()))
+	}
+
 	resp.Body = &body{next: resp.Body}
 
 	return resp, nil
+}
+
+// redirects reports whether status is one of the redirects that net/http follows.
+func redirects(status int) bool {
+	switch status {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return true
+	default:
+		return false
+	}
 }
 
 // throughProxy reports whether the transport sends req through a proxy.
