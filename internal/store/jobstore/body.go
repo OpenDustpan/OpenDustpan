@@ -219,6 +219,17 @@ type deliveryBody struct {
 	DeliveredAt   time.Time `json:"deliveredAt"`
 }
 
+type intentBody struct {
+	Branch  string `json:"branch"`
+	Changes string `json:"changes"`
+}
+
+type cleanupBody struct {
+	State  string    `json:"state"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
+}
+
 type stateVersionBody struct {
 	Unit      unitBody  `json:"unit"`
 	VersionID string    `json:"versionID"`
@@ -250,7 +261,9 @@ type jobBody struct {
 	AgentMode    string            `json:"agentMode"`
 	BreakGlass   *breakGlassBody   `json:"breakGlass"`
 	Trigger      *triggerBody      `json:"trigger,omitempty"`
+	Intent       *intentBody       `json:"intent,omitempty"`
 	Delivery     *deliveryBody     `json:"delivery"`
+	Cleanup      *cleanupBody      `json:"cleanup,omitempty"`
 	Closed       *stateVersionBody `json:"closed"`
 	Verification string            `json:"verification"`
 	RequestHash  string            `json:"requestHash"`
@@ -675,7 +688,9 @@ func encodeBody(j *job.Job) (string, error) {
 		AgentMode:    string(j.AgentMode),
 		BreakGlass:   nil,
 		Trigger:      nil,
+		Intent:       nil,
 		Delivery:     nil,
+		Cleanup:      nil,
 		Closed:       encodeStateVersion(j.Closed),
 		Verification: string(j.Verification),
 		RequestHash:  j.RequestHash,
@@ -708,6 +723,15 @@ func encodeBody(j *job.Job) (string, error) {
 			Delivery: string(d.Delivery), Commit: d.Commit, Branch: d.Branch, ReviewRequest: d.ReviewRequest,
 			MergedAt: d.MergedAt, DeliveredAt: d.DeliveredAt,
 		}
+	}
+
+	if j.Intent != nil {
+		in := intentBody(*j.Intent)
+		b.Intent = &in
+	}
+
+	if c := j.Cleanup; c != nil {
+		b.Cleanup = &cleanupBody{State: string(c.State), Reason: c.Reason, At: c.At}
 	}
 
 	// Defense in depth: the decode checks each stored body again. This check
@@ -774,6 +798,9 @@ var (
 	// errBodyTrigger reports a body that holds a trigger reference that is
 	// not valid.
 	errBodyTrigger = errors.New("the body holds a trigger reference that is not valid")
+	// errBodyCleanup reports a body that holds an intent or a cleanup that is
+	// not valid.
+	errBodyCleanup = errors.New("the body holds a delivery intent or a cleanup that is not valid")
 	// errRowUnit reports a body that names another namespace or another unit
 	// than its row.
 	errRowUnit = errors.New("the body names another namespace or unit than its row")
@@ -791,6 +818,8 @@ func DamageReason(err error) string {
 		return errBodyUnit.Error()
 	case errors.Is(err, errBodyTrigger):
 		return errBodyTrigger.Error()
+	case errors.Is(err, errBodyCleanup):
+		return errBodyCleanup.Error()
 	case errors.Is(err, errRowUnit):
 		return errRowUnit.Error()
 	default:
@@ -859,6 +888,31 @@ func decodeBody(body string, j *job.Job) error {
 			Delivery: job.Delivery(d.Delivery), Commit: d.Commit, Branch: d.Branch, ReviewRequest: d.ReviewRequest,
 			MergedAt: d.MergedAt, DeliveredAt: d.DeliveredAt,
 		}
+	}
+
+	return decodeCleanup(&b, j)
+}
+
+// decodeCleanup sets the intent and the cleanup of j. A stored row is
+// untrusted: a restore or another version may have written it, and the cleanup
+// deletes the branch that the intent names.
+func decodeCleanup(b *jobBody, j *job.Job) error {
+	if b.Intent != nil {
+		in := job.DeliveryIntent(*b.Intent)
+		if err := in.Validate(); err != nil {
+			return fmt.Errorf("decode job %s: %w: intent", j.ID, errBodyCleanup)
+		}
+
+		j.Intent = &in
+	}
+
+	if b.Cleanup != nil {
+		c := job.Cleanup{State: job.CleanupState(b.Cleanup.State), Reason: b.Cleanup.Reason, At: b.Cleanup.At}
+		if err := c.Validate(); err != nil {
+			return fmt.Errorf("decode job %s: %w: cleanup", j.ID, errBodyCleanup)
+		}
+
+		j.Cleanup = &c
 	}
 
 	return nil

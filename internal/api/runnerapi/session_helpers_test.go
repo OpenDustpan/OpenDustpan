@@ -114,6 +114,15 @@ func (f *sessionJobs) BeginStep(_ context.Context, _ job.PhaseClaim, name string
 	return f.failure["begin"]
 }
 
+func (f *sessionJobs) BeginCommit(context.Context, job.PhaseClaim, job.DeliveryIntent) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, "begin-commit")
+
+	return job.ErrInvalid
+}
+
 func (f *sessionJobs) EndStep(_ context.Context, c job.PhaseClaim, r job.StepRecord) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -257,6 +266,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 	}
 
 	return job.Job{
+		Intent: nil, Cleanup: nil,
 		ID: id, NamespaceID: "", Spec: spec, State: "", Wait: "", Reason: "", Phases: []job.Phase{phase}, Current: 0,
 		StartedBy: "", Source: "", Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil, Delivery: nil,
 		Closed: nil, Verification: "", IdempotencyKey: "", RequestHash: "", Version: 0, CreatedAt: time.Time{},
@@ -370,6 +380,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 	var spec job.Spec
 
 	return job.Job{
+		Intent: nil, Cleanup: nil,
 		ID: c.Job, NamespaceID: "", Spec: spec, State: "", Wait: "", Reason: "", Phases: phases, Current: 0,
 		StartedBy: "", Source: "", Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil, Delivery: nil,
 		Closed: nil, Verification: "", IdempotencyKey: "", RequestHash: "", Version: 0, CreatedAt: time.Time{},

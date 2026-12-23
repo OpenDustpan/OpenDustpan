@@ -143,6 +143,8 @@ func fullJob(t *testing.T) job.Job {
 			Delivery: job.DeliveryReviewRequest, Commit: "c0ffee", Branch: "b", ReviewRequest: "https://x/1",
 			MergedAt: at, DeliveredAt: at,
 		},
+		Intent:  &job.DeliveryIntent{Branch: "dustpan/job-1", Changes: "sha256:aa"},
+		Cleanup: &job.Cleanup{State: job.CleanupKept, Reason: "a person pushed", At: at},
 		Closed: &job.StateVersion{
 			Unit: unit, VersionID: "sv-2", Commit: "c0ffee", Job: "job-1", At: at, Final: true,
 		},
@@ -564,6 +566,18 @@ func TestDamageReasonNamesTheKindOnly(t *testing.T) {
 		"a trigger reference that is not valid": {
 			`{"spec":{` + unit + `},"source":"api","trigger":{"id":"","saver":""}}`,
 			"the body holds a trigger reference that is not valid",
+		},
+		"an intent with no digest": {
+			`{"spec":{` + unit + `},"source":"api","intent":{"branch":"` + stored + `","changes":""}}`,
+			"the body holds a delivery intent or a cleanup that is not valid",
+		},
+		"an intent with a line break": {
+			`{"spec":{` + unit + `},"source":"api","intent":{"branch":"` + stored + `\n","changes":"x"}}`,
+			"the body holds a delivery intent or a cleanup that is not valid",
+		},
+		"a cleanup state that this version does not know": {
+			`{"spec":{` + unit + `},"source":"api","cleanup":{"state":"` + stored + `"}}`,
+			"the body holds a delivery intent or a cleanup that is not valid",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
