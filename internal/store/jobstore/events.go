@@ -320,6 +320,9 @@ func replan(next *job.Job) error {
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""
+	next.Phases[next.Current].Refusals = 0
+	next.Phases[next.Current].StartedAt = time.Time{}
+	next.Phases[next.Current].FinishedAt = time.Time{}
 
 	return nil
 }

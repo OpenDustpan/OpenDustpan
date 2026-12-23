@@ -46,6 +46,7 @@ func coverageTFERoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 		DenialLimiter:  nil,
 		Registry: &tfeapi.RegistryConfig{
 			Service:     coverageRegistryService{},
+			Namespaces:  coverageRegistryNamespaces{},
 			Host:        "",
 			DefaultPort: "",
 			URLKeys:     coverageURLKeys{},

@@ -122,6 +122,15 @@ func (f *fakeJobs) Create(context.Context, job.Job, *durable.StartRequest, names
 	return job.Job{}, false, errUnexpected
 }
 
+// JobOfKey finds no job: the routes never call it.
+func (f *fakeJobs) JobOfKey(context.Context, namespace.Name, string) (job.Job, bool, error) {
+	f.note("JobOfKey")
+
+	var none job.Job
+
+	return none, false, nil
+}
+
 func (f *fakeJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 	f.note("Get")
 
@@ -382,13 +391,13 @@ func newLoggedWorkerHandler(
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
-		AddressGate:    nil,
-		Principals:     requesterIDs{},
-		Namespaces:     namespaces,
-		Jobs:           deps.jobs,
-		Units:          deps.units,
-		Artifacts:      deps.artifacts,
-		PlanReaders:    deps.planReaders,
+		AddressGate: nil,
+		Principals:  requesterIDs{},
+		Namespaces:  namespaces,
+		Jobs:        deps.jobs,
+		Units:       deps.units,
+		Artifacts:   deps.artifacts,
+		PlanReaders: deps.planReaders, PlanRevealers: nil,
 		Logs:           deps.logs,
 		Cursors:        deps.cursors,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
@@ -951,7 +960,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 		Namespaces:  nil,
 		Jobs:        nil,
 		Units:       nil,
-		Artifacts:   nil, PlanReaders: nil,
+		Artifacts:   nil, PlanReaders: nil, PlanRevealers: nil,
 		Logs:           nil,
 		Cursors:        nil,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
