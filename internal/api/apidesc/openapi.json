@@ -3578,6 +3578,8 @@
           "job.finished",
           "job.frozen",
           "job.gate-enforced",
+          "job.git-host-refused",
+          "job.git-host-unavailable",
           "job.invalid",
           "job.limit",
           "job.log-not-available",
@@ -3593,6 +3595,7 @@
           "job.policy-denied",
           "job.self-approval",
           "job.source-filter-unavailable",
+          "job.too-many-edits",
           "job.unsupported",
           "job.wrong-state",
           "journal.batch-invalid",
@@ -4880,6 +4883,9 @@
           "namespace": {
             "type": "string"
           },
+          "notice": {
+            "type": "string"
+          },
           "operation": {
             "type": "string"
           },
@@ -4953,6 +4959,9 @@
           },
           "waitsFor": {
             "type": "string"
+          },
+          "writeBack": {
+            "$ref": "#/components/schemas/JobWriteBack"
           }
         },
         "required": [
@@ -5092,6 +5101,45 @@
         },
         "required": [
           "delivery"
+        ],
+        "type": "object"
+      },
+      "JobEdit": {
+        "properties": {
+          "keys": {
+            "additionalProperties": {
+              "description": "Any JSON value."
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "keys",
+          "path"
+        ],
+        "type": "object"
+      },
+      "JobEditFile": {
+        "properties": {
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "keys",
+          "path"
         ],
         "type": "object"
       },
@@ -5735,6 +5783,28 @@
         "required": [
           "name",
           "tool"
+        ],
+        "type": "object"
+      },
+      "JobWriteBack": {
+        "properties": {
+          "chosenBy": {
+            "type": "string"
+          },
+          "delivery": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/JobEditFile"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "chosenBy",
+          "delivery",
+          "files"
         ],
         "type": "object"
       },
@@ -9360,6 +9430,17 @@
         ],
         "type": "object"
       },
+      "RevealJobPlanRequest": {
+        "properties": {
+          "plan": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "type": "object"
+      },
       "RollbackProfileRequest": {
         "properties": {
           "reason": {
@@ -9527,6 +9608,9 @@
           "name": {
             "type": "string"
           },
+          "network": {
+            "type": "string"
+          },
           "pool": {
             "type": "string"
           },
@@ -9554,6 +9638,7 @@
           "labels",
           "lastSeenAt",
           "name",
+          "network",
           "pool",
           "release",
           "status"
@@ -11259,6 +11344,12 @@
         "properties": {
           "breakFreezeReason": {
             "type": "string"
+          },
+          "edits": {
+            "items": {
+              "$ref": "#/components/schemas/JobEdit"
+            },
+            "type": "array"
           },
           "location": {
             "oneOf": [
@@ -21261,6 +21352,10 @@
             "object": "unit"
           },
           {
+            "action": "unit:write-back",
+            "object": "unit"
+          },
+          {
             "action": "namespace:break-freeze",
             "object": "namespace"
           }
@@ -21720,6 +21815,101 @@
           },
           {
             "action": "job:read-logs",
+            "object": "unit"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/plan/reveal": {
+      "post": {
+        "operationId": "revealJobPlan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The largest number of changes on the page.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The nextPageToken of the page before, for the same plan.",
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevealJobPlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobPlanSummary"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "jobs"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "job:read",
+            "object": "unit"
+          },
+          {
+            "action": "job:read-plans",
+            "object": "unit"
+          },
+          {
+            "action": "unit:read-secrets",
             "object": "unit"
           }
         ]

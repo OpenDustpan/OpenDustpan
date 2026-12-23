@@ -85,6 +85,33 @@ func RunJobClaimEnd(t *testing.T, newWorld JobClaimEndFactory) {
 func jobWithLiveClaim(t *testing.T, w JobClaimEndWorld) (job.ID, durable.Claim) {
 	t.Helper()
 
+	jobID, held := claimedJob(t, w.Jobs, w.Durable, w.Fence, w.Unit)
+
+	ws := workspace.ID(w.Unit.UnitID())
+	claim := workspace.Claim{
+		ID: "clm-run", WorkspaceID: ws, Base: "sv-base", Addresses: []string{"null_resource.a"}, Principal: "al",
+		JobID: string(jobID), Trigger: "", State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "",
+		StartedAt: time.Now().UTC().Truncate(time.Millisecond), EndedAt: time.Time{}, LeaseEndsAt: time.Time{},
+		RenewedAt: time.Time{},
+	}
+
+	err := w.Claims.WithClaims(t.Context(), ws, w.Fence, func(tx workspace.ClaimTx) error {
+		return tx.Insert(t.Context(), claim, workspacetest.AcceptEntry(w.Fence))
+	})
+	if err != nil {
+		t.Fatalf("insert the claim of the job = %v", err)
+	}
+
+	return jobID, held
+}
+
+// claimedJob stores a runner job of unit with its first phase dispatched, and
+// claims the operation of that phase for an hour.
+func claimedJob(
+	t *testing.T, jobs job.Store, ops durable.Store, fence namespace.Fence, unit identity.Object,
+) (job.ID, durable.Claim) {
+	t.Helper()
+
 	phases, err := job.DefaultPhases(job.ExecutorRunner, job.OperationApply)
 	if err != nil {
 		t.Fatalf("DefaultPhases = %v", err)
@@ -117,7 +144,7 @@ func jobWithLiveClaim(t *testing.T, w JobClaimEndWorld) (job.ID, durable.Claim) 
 		StateChangedAt: time.Time{},
 		NamespaceID:    "",
 		Spec: job.Spec{
-			Unit: w.Unit, Operation: job.OperationApply, Purpose: job.PurposeNone, Executor: job.ExecutorRunner,
+			Unit: unit, Operation: job.OperationApply, Purpose: job.PurposeNone, Executor: job.ExecutorRunner,
 			Location:       job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: "abc123"},
 			LocationSource: job.LocationSourceRequest,
 			Steps: []job.Step{{
@@ -138,31 +165,16 @@ func jobWithLiveClaim(t *testing.T, w JobClaimEndWorld) (job.ID, durable.Claim) 
 	kind := job.RunnerKind(jobClaimEndPool)
 	start := &durable.StartRequest{Key: job.PhaseKey(j.ID, 0), Kind: kind, Version: 1, Input: nil}
 
-	stored, created, err := w.Jobs.Create(t.Context(), j, start, w.Fence, []audit.Entry{jobClaimEndEntry(w.Unit)})
+	stored, created, err := jobs.Create(t.Context(), j, start, fence, []audit.Entry{jobClaimEndEntry(unit)})
 	if err != nil || !created {
 		t.Fatalf("Create = created %v, %v; want a new job", created, err)
 	}
 
-	op, err := w.Durable.Claim(t.Context(), durable.ClaimRequest{
+	op, err := ops.Claim(t.Context(), durable.ClaimRequest{
 		Owner: "runner-a", Kinds: []durable.Kind{kind}, MaxVersions: nil, Lease: time.Hour, TakeCanceled: false,
 	})
 	if err != nil {
 		t.Fatalf("durable Claim = %v", err)
-	}
-
-	ws := workspace.ID(w.Unit.UnitID())
-	claim := workspace.Claim{
-		ID: "clm-run", WorkspaceID: ws, Base: "sv-base", Addresses: []string{"null_resource.a"}, Principal: "al",
-		JobID: string(stored.ID), Trigger: "", State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "",
-		StartedAt: time.Now().UTC().Truncate(time.Millisecond), EndedAt: time.Time{}, LeaseEndsAt: time.Time{},
-		RenewedAt: time.Time{},
-	}
-
-	err = w.Claims.WithClaims(t.Context(), ws, w.Fence, func(tx workspace.ClaimTx) error {
-		return tx.Insert(t.Context(), claim, workspacetest.AcceptEntry(w.Fence))
-	})
-	if err != nil {
-		t.Fatalf("insert the claim of the job = %v", err)
 	}
 
 	return stored.ID, op.Claim
