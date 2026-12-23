@@ -276,8 +276,11 @@ minutes before the token expires, and at most 50 minutes after the first use of
 the connection. It never gives such a token to a job.
 
 Each step of a job that gets a token for its `git` commands gets a new one,
-and the server signs one call for it. So about 80 such steps that start in one
-minute use the whole budget, and the later steps wait.
+and the server signs one call for it. These steps and the reads of the source
+use the same 80 calls. So about 80 such steps that start in one minute can use
+the whole budget. A later step asks up to 5 times in about 2 minutes. It fails
+when it gets no token in that time. Then start fewer steps at one time, or start
+the job again.
 
 The server drops the tokens of a connection when GitHub refuses one, and when
 the connection, its installation or the key of the app changes. When another
