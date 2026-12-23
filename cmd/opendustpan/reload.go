@@ -216,6 +216,10 @@ func (r *reloader) apply(ctx context.Context, data []byte) error {
 		return err
 	}
 
+	// A reload does not open the files that a setting names, so a new path has
+	// no mark and shows as set. A value of the start keeps its mark.
+	cli.KeepChecks(r.current, resolved)
+
 	changes := cli.Changes(r.current, resolved)
 
 	if len(changes) > 0 {

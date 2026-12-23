@@ -293,6 +293,9 @@ type serveFlags struct {
 	// for the start log (ADR 63 decision 7).
 	file     cli.ConfigFile
 	resolved []cli.Resolved
+	// selected are the components of this process, set by check. passed reads
+	// them.
+	selected []string
 
 	// args and lookup are the command line and the environment snapshot
 	// of the start. A reload of the configuration file resolves against
@@ -427,18 +430,28 @@ func (f *serveFlags) kind() installation.Kind {
 // keeps the parsed retention in f.retention and the checked hash budget in
 // f.passwordHashBudget.
 // Serve runs it at start and on each reload of the configuration file.
+//
+// Each check marks the settings that it read with passed, after they passed. The
+// log, the audit entry and the settings API show only a marked value.
 func (f *serveFlags) check() error {
-	if err := f.checkNames(); err != nil {
-		return err
+	set, setErr := dustpan.ParseComponents(f.components)
+	if setErr != nil {
+		return refuse("components", errComponents, setErr)
 	}
 
-	if _, err := dustpan.ParseComponents(f.components); err != nil {
-		return refuse("components", errComponents, err)
+	f.selected = set.Strings()
+	cli.MarkDeclared(f.resolved, f.selected)
+	f.passed("components")
+
+	if err := f.checkNames(); err != nil {
+		return err
 	}
 
 	if err := checkLogFlags(f.logLevel, f.logFormat); err != nil {
 		return err
 	}
+
+	f.passed("log-level", "log-format")
 
 	if err := f.checkLimits(); err != nil {
 		return err
@@ -448,12 +461,15 @@ func (f *serveFlags) check() error {
 		return refuse("audit-chain", errAuditChain, err)
 	}
 
+	f.passed("audit-chain")
+
 	retention, err := parseRetention(f.softDeleteRetention)
 	if err != nil {
 		return err
 	}
 
 	f.retention = retention
+	f.passed("soft-delete-retention")
 
 	if err := f.checkJobRetention(); err != nil {
 		return err
@@ -473,6 +489,7 @@ func (f *serveFlags) check() error {
 	}
 
 	f.auditSinkRanges = ranges
+	f.passed("audit-sink-allowed-ranges")
 
 	if err := f.checkStorageFlags(); err != nil {
 		return err
@@ -480,6 +497,9 @@ func (f *serveFlags) check() error {
 
 	return f.checkFlagValues()
 }
+
+// passed marks the settings names as checked by this process.
+func (f *serveFlags) passed(names ...string) { cli.MarkChecked(f.resolved, f.selected, names...) }
 
 // checkCountFlags refuses a negative checkpoint delta cutoff and a negative
 // bound of the plugin download spools.
@@ -539,6 +559,8 @@ func (f *serveFlags) checkNames() error {
 			return refuse("instance-name", errInstanceName, err)
 		}
 	}
+
+	f.passed("listen", "public-url", "issuer-base-url", "branding-preset", "installation", "instance-name")
 
 	return nil
 }
@@ -609,6 +631,9 @@ func (f *serveFlags) resolveLayers(fs *flag.FlagSet, lookup cli.LookupFunc) erro
 	}
 
 	f.resolved = resolved
+
+	// The file above opened, or there is no file. Every component reads it.
+	f.passed("config")
 
 	return cli.RefuseFlagPassword(fs, resolved)
 }
@@ -783,7 +808,7 @@ func (f *serveFlags) run(ctx context.Context, stderr io.Writer) error {
 		ctx, f.database, logger, openMigrate, installation.KindProduction, f.databaseStoreOptions(storePolicy)...,
 	)
 	if storeErr != nil {
-		return storeErr
+		return databaseOpenError(f.database, storeErr)
 	}
 
 	st = opened
@@ -872,11 +897,49 @@ func checkDatabaseFlag(database string, allowInsecure bool) error {
 			return errSQLitePathEmpty
 		}
 
-		return nil
+		return checkSQLitePath(database)
 	case strings.HasPrefix(database, "postgres://"), strings.HasPrefix(database, "postgresql://"):
 		return checkDatabaseTransport(database, allowInsecure)
 	default:
 		return refuse("database", errUnknownBackend, nil)
+	}
+}
+
+// checkSQLitePath refuses a URL in the place of the file path after sqlite:,
+// before the store makes a file or a directory with a part of it in the name.
+func checkSQLitePath(database string) error {
+	if path, ok := strings.CutPrefix(database, "sqlite:"); ok && strings.Contains(path, "://") {
+		return refuse("database", errSQLitePathURL, nil)
+	}
+
+	return nil
+}
+
+// databaseOpenError hides the path of the database file in an error of the open.
+// The path is the value of --database, and it can be a secret in the wrong
+// place, so the refusal shows the setting and a constant reason only. The cause
+// stays for errors.Is. An error of a PostgreSQL store holds no part of the URL.
+//
+// An error about the content of the database holds no path, and names what to
+// do, so it stays. Each other error is hidden: a new error of the store is then
+// hidden too.
+func databaseOpenError(database string, err error) error {
+	if err == nil || !strings.HasPrefix(database, "sqlite:") {
+		return err
+	}
+
+	// The error can be joined with an error of the close, which holds the path.
+	if content := dustpan.StoreContentCause(err); content != nil {
+		return content
+	}
+
+	switch {
+	case errors.Is(err, dustpan.ErrStoreInUse):
+		return refuse("database", errSQLiteInUse, err)
+	case errors.Is(err, dustpan.ErrStoreFileMode):
+		return refuse("database", errSQLiteFileMode, err)
+	default:
+		return refuse("database", errSQLiteOpen, err)
 	}
 }
 
@@ -1462,6 +1525,10 @@ func (f *serveFlags) publicOnly() egress.PublicOnly {
 // a Git host may reach. check refused a bad value, so the parse fails only on a
 // bug.
 func (f *serveFlags) gitHostOptions() ([]dustpan.Option, error) {
+	if f.runsNoAPI() {
+		return nil, nil
+	}
+
 	ranges, err := parseRanges("git-host-allowed-ranges", f.gitHostAllowedRanges)
 	if err != nil {
 		return nil, err
@@ -2306,11 +2373,22 @@ func parseRanges(name, value string) ([]netip.Prefix, error) {
 // checkEgressFlags stops the start for a range of a Git host or a value of
 // the profile provider settings that does not parse.
 func (f *serveFlags) checkEgressFlags() error {
-	if _, err := parseRanges("git-host-allowed-ranges", f.gitHostAllowedRanges); err != nil {
+	// A process without the api component does not use the ranges.
+	if !f.runsNoAPI() {
+		if _, err := parseRanges("git-host-allowed-ranges", f.gitHostAllowedRanges); err != nil {
+			return err
+		}
+	}
+
+	f.passed("git-host-allowed-ranges")
+
+	if err := checkProviderSettings(f.profileProviderNetworks, f.profileCACertificates); err != nil {
 		return err
 	}
 
-	return checkProviderSettings(f.profileProviderNetworks, f.profileCACertificates)
+	f.passed("profile-provider-networks", "profile-ca-certificates")
+
+	return nil
 }
 
 // checkProviderSettings stops the start for a value of the profile provider

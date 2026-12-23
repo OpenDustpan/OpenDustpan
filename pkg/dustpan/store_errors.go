@@ -19,6 +19,10 @@ import (
 var (
 	// ErrStoreInUse reports a SQLite file that another process holds.
 	ErrStoreInUse = sqlite.ErrInUse
+
+	// ErrStoreFileMode reports a SQLite database file that is not a private,
+	// regular file with one link. The text of the error names the file.
+	ErrStoreFileMode = sqlite.ErrFileMode
 	// ErrStoreFailoverSetting reports a failover setting of a PostgreSQL
 	// store that is not valid.
 	ErrStoreFailoverSetting = postgres.ErrFailoverSetting
@@ -120,4 +124,17 @@ func IsDevBuildVersion(version string) bool {
 // versions that values hold, or an empty string when values has none.
 func HighestMinimumBinaryVersion(values []string) (string, error) {
 	return schema.HighestMinimum(values)
+}
+
+// StoreContentCause answers the part of an error of OpenStore that is about the
+// content of a SQLite database, for example its schema. Its text does not hold
+// the path of the file. It answers nil when err has no such part: every other
+// error of the open of a SQLite store can hold the path.
+func StoreContentCause(err error) error {
+	content, ok := errors.AsType[*sqlite.ContentError](err)
+	if !ok {
+		return nil
+	}
+
+	return content
 }

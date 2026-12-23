@@ -36,6 +36,7 @@ func (f *serveFlags) checkJobRetention() error {
 	}
 
 	f.jobRetention = history.RetentionSettings{Plan: plan, JobLog: jobLog}
+	f.passed(history.PlanRetentionFlag, history.JobLogRetentionFlag)
 
 	return nil
 }

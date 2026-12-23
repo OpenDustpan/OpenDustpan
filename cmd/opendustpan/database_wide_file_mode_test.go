@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -68,7 +67,11 @@ func TestServeRefusesWideDatabaseFileAndNamesTheFix(t *testing.T) {
 		t.Fatal("serve started on a database file with mode 0644, want a refusal")
 	}
 
-	requireHolds(t, err.Error(), path, "0644", "run chmod 600 "+strconv.Quote(path), "mount permissions")
+	requireHolds(t, err.Error(), "--database", "run chmod 600", "mount permissions")
+
+	if strings.Contains(err.Error(), path) {
+		t.Errorf("the refusal shows the path, which can be a secret: %v", err)
+	}
 }
 
 func TestServeAllowsWideDatabaseFileWithTheFlag(t *testing.T) {
@@ -127,7 +130,7 @@ func TestServeWithTheFlagStillRefusesASidecarFileThatIsNotRegular(t *testing.T) 
 		},
 		io.Discard,
 	)
-	if err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+	if err == nil || !strings.Contains(err.Error(), "must be regular files") {
 		t.Fatalf("serve = %v, want the not-regular-file refusal", err)
 	}
 }

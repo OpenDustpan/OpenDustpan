@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/cli"
@@ -88,7 +89,42 @@ func (f *serveFlags) checkLDAPFlags() error {
 		return err
 	}
 
-	return checkLDAPSettings(p)
+	if err := checkLDAPSettings(p); err != nil {
+		return err
+	}
+
+	f.passed("ldap-provider", "ldap-ca-file", "ldap-allowed-ranges", "ldap-disabled-mask")
+
+	source := cmp.Or(ldapauth.GroupSource(strings.TrimSpace(p.Groups)), ldapauth.GroupsOff)
+
+	for field, setting := range ldapFieldSettings() {
+		if ldapFieldChecked(field, source) {
+			f.passed(setting.flag)
+		}
+	}
+
+	return nil
+}
+
+// ldapFieldChecked reports whether ldapauth.CheckSettings reads field when the
+// groups come from source. It does not read the setting of another source, so
+// such a setting gets no mark.
+func ldapFieldChecked(field ldapauth.Field, source ldapauth.GroupSource) bool {
+	switch field {
+	case ldapauth.FieldGroupBaseDN, ldapauth.FieldGroupNameAttribute:
+		return source != ldapauth.GroupsOff
+	case ldapauth.FieldGroupFilter, ldapauth.FieldGroupMemberAttribute:
+		return source == ldapauth.GroupsSearch
+	case ldapauth.FieldGroupMemberOfAttribute:
+		return source == ldapauth.GroupsMemberOf
+	case ldapauth.FieldURL, ldapauth.FieldBindDN, ldapauth.FieldBaseDN, ldapauth.FieldUserFilter,
+		ldapauth.FieldSubject, ldapauth.FieldUserNameAttribute, ldapauth.FieldEmailAttribute,
+		ldapauth.FieldNameAttribute, ldapauth.FieldDisabledAttribute, ldapauth.FieldGroups:
+		return true
+	default:
+		// A new field gets no mark, so its value does not show.
+		return false
+	}
 }
 
 // checkLDAPSettings refuses a setting of p that the LDAP method refuses, with
@@ -181,6 +217,8 @@ func (f *serveFlags) checkOIDCFlags() error {
 		return refuse("oidc-issuer", errOIDCIssuer, issuerErr)
 	}
 
+	f.passed("oidc-provider")
+
 	return nil
 }
 
@@ -198,6 +236,8 @@ func (f *serveFlags) checkOriginFlags() error {
 		}
 	}
 
+	f.passed("allowed-origins")
+
 	return nil
 }
 
@@ -207,7 +247,14 @@ func (f *serveFlags) checkOriginFlags() error {
 // Defense in depth: the server refuses the same header when it starts. This
 // check stays so that the value does not go in the log of the settings, and it
 // does not rely on the server.
+//
+// A process without the api component does not use the headers. It starts, and
+// its log shows them as set.
 func (f *serveFlags) checkConsoleFlags() error {
+	if f.runsNoAPI() {
+		return nil
+	}
+
 	for _, item := range []struct{ flag, value string }{
 		{"console-content-type-options", f.consoleContentTypeOptions},
 		{"console-frame-options", f.consoleFrameOptions},
@@ -217,9 +264,18 @@ func (f *serveFlags) checkConsoleFlags() error {
 		if strings.ContainsFunc(item.value, func(r rune) bool { return r < ' ' || r > '~' }) {
 			return refuse(item.flag, errConsoleHeader, nil)
 		}
+
+		f.passed(item.flag)
 	}
 
 	return nil
+}
+
+// runsNoAPI reports whether the process runs components and the api component is
+// not one of them. Before check reads the components, it answers false, so that
+// each check runs.
+func (f *serveFlags) runsNoAPI() bool {
+	return len(f.selected) > 0 && !slices.Contains(f.selected, cli.ComponentAPI)
 }
 
 // checkStorageFlags refuses a blob store, a backup target, an S3 endpoint and a
@@ -248,39 +304,58 @@ func (f *serveFlags) checkStorageFlags() error {
 		}
 	}
 
-	_, err := f.sinkPorts()
+	if _, err := f.sinkPorts(); err != nil {
+		return err
+	}
 
-	return err
+	f.passed("s3-endpoint", "blob-store", "backup-target", "destination-ports")
+
+	return nil
 }
 
-// checkSecretFiles refuses a setting that names a key file or a token file
-// that cannot be found or read.
+// checkSecretFiles refuses a setting that names a key file or a token file that
+// the start reads and that cannot be found. It marks the path of each file that
+// exists, so that the log can show it.
+//
+// A direct variable, for example DUSTPAN_ADMIN_TOKEN, wins over the file of its
+// _FILE form. The start does not read that file, so it does not have to exist,
+// and the log shows the path as set. The start reads the file of a sign-in method
+// or of a sink only when that is on, so a path to no file gets no mark, and the
+// read refuses it when it comes.
 //
 // Defense in depth: the start reads each file later and refuses it there. This
-// check stays so that the log of the settings, which comes before that read,
-// does not show a secret that was put in the place of a path.
+// check stays so that the start stops before it opens the store.
 func (f *serveFlags) checkSecretFiles() error {
-	files := []struct{ name, path string }{
-		{"key-encryption-key-file", f.keyFile},
-		{"audit-signing-key-file", f.auditSigningKeyFile},
-		{"audit-verify-keys-file", f.auditVerifyKeysFile},
-	}
+	lookup := cli.LayeredLookup(f.lookup, f.file)
 
-	for _, r := range f.resolved {
-		if r.Setting.Flag == "" && strings.HasSuffix(r.Setting.Env, "_FILE") && !r.Setting.Sensitive &&
-			r.Source != cli.SourceDefault {
-			files = append(files, struct{ name, path string }{r.Setting.Env, r.Value})
-		}
-	}
+	for i := range f.resolved {
+		s := f.resolved[i].Setting
 
-	for _, item := range files {
-		path := strings.TrimSpace(item.path)
-		if path == "" {
+		env, isFile := strings.CutSuffix(s.Env, "_FILE")
+		if !isFile || s.Sensitive || s.Flag == "ldap-ca-file" {
 			continue
 		}
 
-		if _, err := os.Stat(path); err != nil {
-			return refuse(item.name, cli.ErrFileRead, err)
+		path := map[string]string{
+			"key-encryption-key-file": f.keyFile, "audit-signing-key-file": f.auditSigningKeyFile,
+			"audit-verify-keys-file": f.auditVerifyKeysFile,
+		}[s.Flag]
+		if s.Flag == "" {
+			path, _ = lookup(s.Env)
+		}
+
+		path = strings.TrimSpace(path)
+		if path == "" || cli.ByEnv(env) != nil && hasValue(lookup, env) {
+			continue
+		}
+
+		name := cmp.Or(s.Flag, s.Env)
+
+		_, err := os.Stat(path)
+		if err == nil {
+			f.passed(name)
+		} else if s.Flag != "" || s.Env == adminTokenFileEnvVar {
+			return refuse(name, cli.ErrFileRead, err)
 		}
 	}
 
@@ -298,6 +373,8 @@ func (f *serveFlags) checkTLSFiles() error {
 		if err := openAndClose(item.path); err != nil {
 			return refuse(item.flag, errTLSFile, err)
 		}
+
+		f.passed(item.flag)
 	}
 
 	return nil
@@ -322,15 +399,25 @@ func (f *serveFlags) checkFlagValues() error {
 		return err
 	}
 
-	return checkProxyFlags(f.trustedProxies, f.trustedProxyHeader)
+	if err := checkProxyFlags(f.trustedProxies, f.trustedProxyHeader); err != nil {
+		return err
+	}
+
+	f.passed("trusted-proxies", "trusted-proxy-header")
+
+	return nil
 }
 
 // checkTLS12Flags refuses a --tls12-destinations key that the TLS version policy
 // refuses, before the listener opens.
 func (f *serveFlags) checkTLS12Flags() error {
-	_, err := f.buildTLSPolicy()
+	if _, err := f.buildTLSPolicy(); err != nil {
+		return err
+	}
 
-	return err
+	f.passed("tls12-destinations")
+
+	return nil
 }
 
 // buildTLSPolicy builds the TLS version policy from --allow-tls12 and

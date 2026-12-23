@@ -67,6 +67,11 @@ type Setting struct {
 	// file and in the flag: a flag shows in a process list, so a secret
 	// comes from a variable or a *_FILE key only.
 	NoPasswordInFile bool
+	// FreeText says why the setting accepts every text, for example a name for
+	// people. No check can refuse a value of it, so the declaration is the
+	// decision that the log can show it. Empty means that the setting needs a
+	// check: without one, the log shows only that it is set.
+	FreeText string
 	// ReducesSecurity marks a bool setting whose value true weakens a
 	// default guard. The settings resource shows it with mayReduceSecurity.
 	ReducesSecurity bool
@@ -117,6 +122,14 @@ func (s *Setting) WithFile(key string) *Setting {
 // answers it.
 func (s *Setting) WithURL() *Setting {
 	s.URL = true
+
+	return s
+}
+
+// WithFreeText declares that a setting accepts every text, with the reason, and
+// answers it.
+func (s *Setting) WithFreeText(reason string) *Setting {
+	s.FreeText = reason
 
 	return s
 }

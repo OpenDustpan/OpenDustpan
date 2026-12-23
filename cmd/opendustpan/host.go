@@ -192,8 +192,10 @@ func hostEntry(action string) audit.Entry {
 type hostFlags struct {
 	common
 
-	reason string
-	mode   string
+	// nameSource adds the source of the value to a refusal. setUpStore sets it.
+	nameSource func(error) error
+	reason     string
+	mode       string
 	// resetLimit asks for a reset of the stored session limit, with no person.
 	resetLimit bool
 	// allowTLS12 and tls12Destinations build the TLS version policy of the
@@ -331,7 +333,7 @@ func hostCreateTempAdminWithIO(
 // the store from the TLS flags, with the same rules as serve. It opens no
 // store.
 func (f *hostFlags) setUpStore(fs *flag.FlagSet) error {
-	nameSource := func(err error) error {
+	f.nameSource = func(err error) error {
 		return cli.NameSource(err, func(s *cli.Setting) cli.Source { return s.SourceIn(fs) })
 	}
 
@@ -339,13 +341,17 @@ func (f *hostFlags) setUpStore(fs *flag.FlagSet) error {
 		return errNoDatabase
 	}
 
+	if err := checkSQLitePath(f.database); err != nil {
+		return fmt.Errorf("host create-temp-admin: %w", f.nameSource(err))
+	}
+
 	if err := checkDatabaseTransport(f.database, f.allowInsecureDatabase); err != nil {
-		return fmt.Errorf("host create-temp-admin: %w", nameSource(err))
+		return fmt.Errorf("host create-temp-admin: %w", f.nameSource(err))
 	}
 
 	policy, err := buildTLSPolicy(f.allowTLS12, f.tls12Destinations)
 	if err != nil {
-		return fmt.Errorf("host create-temp-admin: %w", nameSource(err))
+		return fmt.Errorf("host create-temp-admin: %w", f.nameSource(err))
 	}
 
 	f.storeOptions = []dustpan.StoreOption{dustpan.WithStoreTLSPolicy(policy)}
@@ -435,7 +441,7 @@ func hostResetSessionLimit(ctx context.Context, r hostReset, stdout, stderr io.W
 
 	st, err := openStore(ctx, f.database, slog.New(slog.DiscardHandler), openNoMigrate, "", f.storeOptions...)
 	if err != nil {
-		return hostOpenError(err)
+		return f.openError(err)
 	}
 
 	defer st.close()
@@ -454,6 +460,12 @@ func hostResetSessionLimit(ctx context.Context, r hostReset, stdout, stderr io.W
 	}
 
 	return nil
+}
+
+// openError answers the error of the open of the database for a person: with no
+// path, and with the step that helps.
+func (f *hostFlags) openError(err error) error {
+	return hostOpenError(f.nameSource(databaseOpenError(f.database, err)))
 }
 
 // hostOpenError says what a person does after the open of the database
@@ -483,7 +495,7 @@ func hostOpenError(err error) error {
 func runHostCreate(ctx context.Context, f *hostFlags, in hostInput, stderr io.Writer) (hostMade, error) {
 	st, err := openStore(ctx, f.database, slog.New(slog.DiscardHandler), openNoMigrate, "", f.storeOptions...)
 	if err != nil {
-		return hostMade{}, hostOpenError(err)
+		return hostMade{}, f.openError(err)
 	}
 
 	defer st.close()

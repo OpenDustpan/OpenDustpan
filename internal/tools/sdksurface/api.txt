@@ -4469,6 +4469,7 @@ func pkg/dustpan.NewServer(opts ...pkg/dustpan.Option) (*pkg/dustpan.Server, err
 func pkg/dustpan.OpenStore(ctx context.Context, database string, opts ...pkg/dustpan.StoreOption) (*pkg/dustpan.BuiltinStore, error)
 func pkg/dustpan.ParseComponents(raw string) (#rv1 pkg/dustpan.Components, #rv2 error)
 func pkg/dustpan.RequestID(ctx context.Context) string
+func pkg/dustpan.StoreContentCause(err error) error
 func pkg/dustpan.StoredInstallationKind(ctx context.Context, path string) (pkg/installation.Kind, error)
 func pkg/dustpan.ValidAllowedOrigin(o string) bool
 func pkg/dustpan.WithAllowDevBackups(allow bool) pkg/dustpan.Option
@@ -8345,6 +8346,7 @@ var pkg/dustpan.ErrCheckpointsNeedChain error
 var pkg/dustpan.ErrInvalidOption error
 var pkg/dustpan.ErrMissingOption error
 var pkg/dustpan.ErrStoreFailoverSetting error
+var pkg/dustpan.ErrStoreFileMode error
 var pkg/dustpan.ErrStoreInUse error
 var pkg/dustpan.ErrStoreMigrationsPending error
 var pkg/dustpan.ErrStoreSchemaBeforeBaseline error

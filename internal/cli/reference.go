@@ -95,8 +95,9 @@ func writeConfigRefusals(out *strings.Builder) {
 	out.WriteString("```\n")
 	out.WriteString("\n")
 	out.WriteString("In a password in the database URL, encode each character that is not a letter\n")
-	out.WriteString("or a digit, for example `@` as `%40` and `/` as `%2F`. A command refuses a\n")
-	out.WriteString("database URL in which the user part, the host or the port is not clear.\n")
+	out.WriteString("or a digit, for example `@` as `%40` and `/` as `%2F`. In the settings after\n")
+	out.WriteString("the `?`, write `;` as `%3B`. A command refuses a database URL in which the\n")
+	out.WriteString("user part, the host or the port is not clear.\n")
 	out.WriteString("\n")
 }
 
@@ -121,7 +122,7 @@ func writeConfigFile(out *strings.Builder) {
 	out.WriteString("A bool is only `true` or `false`. A string setting takes only a string, so\n")
 	out.WriteString("`no` stays the string `no`. An int setting takes only a decimal integer of\n")
 	out.WriteString("0 or more. A refused file stops the start. The error names the key and the\n")
-	out.WriteString("rule, never the value.\n")
+	out.WriteString("rule, never the value. For a key that no setting declares, it names the line.\n")
 	out.WriteString("\n")
 	out.WriteString("A bool environment variable takes `true`, `false`, `1`, `0`, `t` or `f`, in any\n")
 	out.WriteString("letter case. An empty value is the same as an unset variable. Any other value,\n")
@@ -132,6 +133,13 @@ func writeConfigFile(out *strings.Builder) {
 	out.WriteString("\n")
 	writeConfigValues(out)
 
+	writeConfigLog(out)
+	writeConfigReload(out)
+	writeConfigExample(out)
+}
+
+// writeConfigLog writes the rules of the start log and of a refusal.
+func writeConfigLog(out *strings.Builder) {
 	out.WriteString("At start, the server writes one INFO line for each setting, with its key,\n")
 	out.WriteString("its value and its layer: `flag`, `env`, `file` or `default`. When more than\n")
 	out.WriteString("one of `flag`, `env` and `file` sets a key, the server writes one WARN line\n")
@@ -139,8 +147,14 @@ func writeConfigFile(out *strings.Builder) {
 	out.WriteString("line shows only `set` or `not set`, never the value. The sensitive settings\n")
 	out.WriteString("are the database URL and the secrets. Each other URL setting refuses a URL\n")
 	out.WriteString("with a user name, a password, a query or a fragment, so the log can show its\n")
-	out.WriteString("value. When two layers set different values, the WARN line shows only the\n")
-	out.WriteString("value that applies. The other one shows as `set`.\n")
+	out.WriteString("value. The WARN line shows only the value that applies. Each other one shows\n")
+	out.WriteString("as `set`, and `values` says whether they are `equal` or `different`.\n")
+	out.WriteString("\n")
+	out.WriteString("A process shows the value only of a setting that it checked. Any other\n")
+	out.WriteString("setting shows as `set` with its layer, for example `--oidc-provider` in a\n")
+	out.WriteString("process with only the worker component, or the path of a key file that\n")
+	out.WriteString("changed at a reload. A setting that accepts every text, for example\n")
+	out.WriteString("`--console-dir`, shows its value with no check.\n")
 	out.WriteString("\n")
 	writeConfigRefusals(out)
 
@@ -148,8 +162,6 @@ func writeConfigFile(out *strings.Builder) {
 	out.WriteString("lines: the level that the operator sets wins. The start audit entry (see\n")
 	out.WriteString("\"Reload\") records the whole configuration at each level.\n")
 	out.WriteString("\n")
-	writeConfigReload(out)
-	writeConfigExample(out)
 }
 
 // writeConfigReload writes the reload part of the configuration file

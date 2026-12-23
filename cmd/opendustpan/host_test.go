@@ -605,8 +605,9 @@ func TestHostRefusesWhenSQLiteFileIsInUse(t *testing.T) {
 		t.Fatalf("host run while the server holds the file = %v, want ErrInUse", err)
 	}
 
-	if !strings.Contains(err.Error(), strings.TrimPrefix(db, "sqlite:")) {
-		t.Fatalf("refusal = %v, want it to name the database file", err)
+	if strings.Contains(err.Error(), strings.TrimPrefix(db, "sqlite:")) ||
+		!strings.Contains(err.Error(), "--database") {
+		t.Fatalf("refusal = %v, want it to name the setting and not the path", err)
 	}
 
 	if !strings.Contains(err.Error(), "stop the server that uses this file") ||

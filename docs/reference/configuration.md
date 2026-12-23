@@ -126,7 +126,7 @@ The server refuses a file that:
 A bool is only `true` or `false`. A string setting takes only a string, so
 `no` stays the string `no`. An int setting takes only a decimal integer of
 0 or more. A refused file stops the start. The error names the key and the
-rule, never the value.
+rule, never the value. For a key that no setting declares, it names the line.
 
 A bool environment variable takes `true`, `false`, `1`, `0`, `t` or `f`, in any
 letter case. An empty value is the same as an unset variable. Any other value,
@@ -152,8 +152,14 @@ for that key, also when the values are equal. For a sensitive setting, a
 line shows only `set` or `not set`, never the value. The sensitive settings
 are the database URL and the secrets. Each other URL setting refuses a URL
 with a user name, a password, a query or a fragment, so the log can show its
-value. When two layers set different values, the WARN line shows only the
-value that applies. The other one shows as `set`.
+value. The WARN line shows only the value that applies. Each other one shows
+as `set`, and `values` says whether they are `equal` or `different`.
+
+A process shows the value only of a setting that it checked. Any other
+setting shows as `set` with its layer, for example `--oidc-provider` in a
+process with only the worker component, or the path of a key file that
+changed at a reload. A setting that accepts every text, for example
+`--console-dir`, shows its value with no check.
 
 When a command refuses a setting, the error names the flag, the variable, the
 layer and what to set. It never holds the value, because each setting can
@@ -164,8 +170,9 @@ invalid --log-level (DUSTPAN_LOG_LEVEL), set by the variable: use debug, info, w
 ```
 
 In a password in the database URL, encode each character that is not a letter
-or a digit, for example `@` as `%40` and `/` as `%2F`. A command refuses a
-database URL in which the user part, the host or the port is not clear.
+or a digit, for example `@` as `%40` and `/` as `%2F`. In the settings after
+the `?`, write `;` as `%3B`. A command refuses a database URL in which the
+user part, the host or the port is not clear.
 
 At the log level `warn` or `error`, the server does not write these INFO
 lines: the level that the operator sets wins. The start audit entry (see

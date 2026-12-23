@@ -21,13 +21,11 @@ import (
 // character outside ASCII and an exclamation mark.
 const badText = usageCanary + " \u00e9!"
 
-// settingClass says what a server does with a wrong value of a setting.
+// settingClass says what a server does with a wrong value of a setting. The
+// declaration of a setting says whether it accepts every text (FreeText). A new
+// setting has neither, so the walk fails for it until the start refuses the
+// value, or until a person writes the reason in the declaration.
 type settingClass struct {
-	// accepts says why the setting accepts every text. Empty means that the
-	// start refuses a wrong value. A new setting has no entry, so the walk
-	// fails for it until the start refuses the value, or until a person writes
-	// here why it does not.
-	accepts string
 	// later names the check that refuses a wrong value after the log of the
 	// settings, so the test lets the start continue.
 	later string
@@ -45,24 +43,15 @@ const (
 // start and at a reload.
 func settingClasses() map[string]settingClass {
 	return map[string]settingClass{
-		"console-dir":          {accepts: "the path of a directory, which can have any name", later: "", reload: ""},
-		"blob-dir":             {accepts: "the path of a directory that the start makes", later: "", reload: ""},
-		"s3-region":            {accepts: "an S3-compatible store can use any region name", later: "", reload: ""},
-		"oidc-display-name":    {accepts: "a text for people", later: "", reload: ""},
-		"ldap-display-name":    {accepts: "a text for people", later: "", reload: ""},
-		"oidc-client-id":       {accepts: "the provider chooses the form of the ID", later: "", reload: ""},
-		"ldap-disabled-values": {accepts: "the directory chooses the values of the attribute", later: "", reload: ""},
-		"oidc-scopes":          {accepts: "the provider chooses the names of its scopes", later: "", reload: ""},
+		"audit-sink": {later: "the start opens the audit sinks after the store", reload: sinksAtStart},
+		"log-sink":   {later: "", reload: sinksAtStart},
 
-		"audit-sink": {accepts: "", later: "the start opens the audit sinks after the store", reload: sinksAtStart},
-		"log-sink":   {accepts: "", later: "", reload: sinksAtStart},
-
-		"key-encryption-key-file":  {accepts: "", later: "", reload: filesAtStart},
-		"audit-signing-key-file":   {accepts: "", later: "", reload: filesAtStart},
-		"audit-verify-keys-file":   {accepts: "", later: "", reload: filesAtStart},
-		"tls-cert":                 {accepts: "", later: "", reload: filesAtStart},
-		"tls-key":                  {accepts: "", later: "", reload: filesAtStart},
-		"DUSTPAN_ADMIN_TOKEN_FILE": {accepts: "", later: "", reload: filesAtStart},
+		"key-encryption-key-file":  {later: "", reload: filesAtStart},
+		"audit-signing-key-file":   {later: "", reload: filesAtStart},
+		"audit-verify-keys-file":   {later: "", reload: filesAtStart},
+		"tls-cert":                 {later: "", reload: filesAtStart},
+		"tls-key":                  {later: "", reload: filesAtStart},
+		"DUSTPAN_ADMIN_TOKEN_FILE": {later: "", reload: filesAtStart},
 	}
 }
 
@@ -104,6 +93,10 @@ func badValues(s *cli.Setting) []string {
 			"postgres://db.example:"+usageCanary+"/app",
 			"postgres://db.example/app?sslmode="+usageCanary,
 			"mysql://"+usageCanary,
+			"sqlite:"+rawDatabaseURL(usageCanary),
+			"sqlite:/none/"+usageCanary+"/dustpan.db",
+			"sqlite:/dev/null/"+usageCanary,
+			"postgres://db.example/app?application_name=a;b="+usageCanary,
 		)
 	case "listen":
 		out = append(out, usageCanary+":1:2", ":99999"+usageCanary, "["+usageCanary, "pass "+usageCanary+":8080")
@@ -324,7 +317,7 @@ func checkRefused(t *testing.T, s *cli.Setting, source cli.Source, output string
 	t.Helper()
 
 	if err == nil {
-		t.Fatal("the start accepts the value: refuse it, or write the reason in settingClasses")
+		t.Fatal("the start accepts the value: refuse it, or write the reason with WithFreeText")
 	}
 
 	if strings.Contains(output+err.Error(), usageCanary) {
@@ -352,14 +345,14 @@ func checkRefused(t *testing.T, s *cli.Setting, source cli.Source, output string
 	}
 }
 
-// checkAccepted fails when the start refuses a setting that settingClasses
+// checkAccepted fails when the start refuses a setting that its declaration
 // says accepts every text, or when a text other than the line of the setting
 // shows the value.
 func checkAccepted(t *testing.T, s *cli.Setting, output string, err error) {
 	t.Helper()
 
 	if refusal, ok := errors.AsType[*cli.RefusalError](err); ok && settingID(refusal.Setting()) == settingID(s) {
-		t.Fatalf("the start refuses the value: remove the reason in settingClasses: %v", err)
+		t.Fatalf("the start refuses the value: remove WithFreeText: %v", err)
 	}
 
 	if err != nil && strings.Contains(err.Error(), usageCanary) {
@@ -426,9 +419,13 @@ func TestNoStartShowsARefusedValue(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("DUSTPAN_ADMIN_TOKEN", adminTestToken)
 
+			if settingID(c.setting) == "DUSTPAN_ADMIN_TOKEN_FILE" {
+				t.Setenv("DUSTPAN_ADMIN_TOKEN", "")
+			}
+
 			output, err := startWith(t, c.setting, c.source, c.value)
 
-			if settingClasses()[settingID(c.setting)].accepts != "" {
+			if c.setting.FreeText != "" {
 				checkAccepted(t, c.setting, output, err)
 			} else {
 				checkRefused(t, c.setting, c.source, output, err)
@@ -464,14 +461,16 @@ func checkReload(t *testing.T, s *cli.Setting, value string) {
 		good = `{"database": "sqlite:/tmp/reload-test.db"}`
 	}
 
-	fx := newReloadFixture(t, good, map[string]string{
+	// The other settings are not complete without s, so the start has no check.
+	fx := uncheckedReloadFixture(t, good, map[string]string{
 		"DUSTPAN_LDAP_BIND_PASSWORD": "reader-password", "DUSTPAN_OIDC_CLIENT_SECRET": "client-secret",
 	}, flagArgs(companions(t, s))...)
 	fx.write(t, configWith(t, s, value))
 	fx.r.reload(t.Context(), triggerPoll)
 
+	// A reload does not open the database. The next start opens it.
 	class := settingClasses()[settingID(s)]
-	accepts := class.accepts != "" || class.reload != ""
+	accepts := s.FreeText != "" || class.reload != "" || strings.HasPrefix(value, "sqlite:/")
 
 	if got := fx.results.list(); len(got) != 1 || got[0] != accepts {
 		t.Fatalf("results = %v, want one result %v:\n%s", got, accepts, fx.logs.String())
@@ -481,7 +480,8 @@ func checkReload(t *testing.T, s *cli.Setting, value string) {
 		t.Errorf("the log does not name the source of the value:\n%s", got)
 	}
 
-	if strings.Contains(fx.logs.String(), usageCanary) && (!accepts || s.Sensitive) {
+	// A reload does not open a file, so it does not show the path either.
+	if strings.Contains(fx.logs.String(), usageCanary) && s.FreeText == "" {
 		t.Errorf("the log shows the value:\n%s", fx.logs.String())
 	}
 }

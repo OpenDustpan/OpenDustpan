@@ -241,7 +241,9 @@ func checkPlace(t *testing.T, place, output string) {
 //   - a panic: placeOutput adds its text to the output
 //
 // Settings that are not sensitive can show an accepted value, so the walks of
-// the refusals check those.
+// the refusals check those. A process with only the worker component does not
+// check the settings that only the api component reads, so the worker rows send
+// the canary through each of them that is not sensitive too.
 func TestNoPlaceShowsASecret(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("HOME", t.TempDir())
@@ -251,9 +253,12 @@ func TestNoPlaceShowsASecret(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("DUSTPAN_ADMIN_TOKEN", adminTestToken)
 
-			if c.content {
+			switch {
+			case c.worker:
+				checkWorkerValue(t, c.row, c.text)
+			case c.content:
 				checkSecretContent(t, c.row, c.text)
-			} else {
+			default:
 				checkSecretValue(t, c.row, c.text)
 			}
 		})
@@ -267,6 +272,8 @@ type secretCase struct {
 	text string
 	// content reports that text is the content of a file, not the value.
 	content bool
+	// worker reports that the process runs only the worker component.
+	worker bool
 }
 
 // secretCases answers the cases of each row: the values for a setting that can
@@ -283,13 +290,31 @@ func secretCases() []secretCase {
 
 		if r.setting.Sensitive {
 			for i, value := range malformedSecrets(r.setting) {
-				out = append(out, secretCase{r, name + "/value/" + strconv.Itoa(i), value, false})
+				out = append(out, secretCase{r, name + "/value/" + strconv.Itoa(i), value, false, false})
 			}
 		}
 
 		for i, content := range secretContents() {
-			out = append(out, secretCase{r, name + "/content/" + strconv.Itoa(i), content, true})
+			out = append(out, secretCase{r, name + "/content/" + strconv.Itoa(i), content, true, false})
 		}
+
+		out = append(out, workerCases(r, name)...)
+	}
+
+	return out
+}
+
+// workerCases answers the cases of a process with only the worker component,
+// which does not read a setting of the API.
+func workerCases(r secretRow, name string) []secretCase {
+	if cli.ComponentOnly(r.setting.Flag) != cli.ComponentAPI || r.setting.Kind != cli.KindString {
+		return nil
+	}
+
+	var out []secretCase
+
+	for i, value := range workerValues(r) {
+		out = append(out, secretCase{r, name + "/worker/" + strconv.Itoa(i), value, false, true})
 	}
 
 	return out
@@ -309,6 +334,16 @@ func checkSecretValue(t *testing.T, r secretRow, value string) {
 
 	if name := r.setting.Flag; name != "" {
 		assigned := "--" + name + "=" + value
+
+		// A person can write another character in the place of =, or none.
+		for _, joined := range []string{"--" + name + ":" + value, "--" + name + value, "--" + value, "-" + value} {
+			checkPlace(t, "the name of a flag", placeOutput(ctx, slices.Concat(args, []string{joined})))
+			checkPlace(
+				t,
+				"the name of a flag with a value",
+				placeOutput(ctx, slices.Concat(args, []string{joined + "=x"})),
+			)
+		}
 
 		checkPlace(t, "a flag before the command", placeOutput(ctx, append([]string{assigned}, args...)))
 		checkPlace(
@@ -344,6 +379,58 @@ func checkSecretValue(t *testing.T, r secretRow, value string) {
 		checkPlace(t, "the usage text", placeOutput(ctx, append(slices.Clone(args), "-h")))
 		checkPlace(t, "a wrong flag", placeOutput(ctx, append(slices.Clone(args), "--databse")))
 	}
+}
+
+// workerValues answers the values that a worker gets for the setting of r. A
+// URL setting refuses a bad URL in each process, so it gets one good URL.
+func workerValues(r secretRow) []string {
+	if strings.Join(r.command.Path, " ") != commandServe {
+		return nil
+	}
+
+	if r.setting.URL {
+		return []string{"https://" + usageCanary + ".example"}
+	}
+
+	return []string{badText, usageCanary}
+}
+
+// checkWorkerValue starts serve with only the worker component and value for
+// the setting of r, from each source. The worker does not use the setting, so
+// it must start, and its log must show the setting as set with the source.
+func checkWorkerValue(t *testing.T, r secretRow, value string) {
+	t.Helper()
+
+	good := companions(t, cli.ByFlag("components"))
+	good["components"] = "worker"
+	good["listen"] = busyAddress(t)
+
+	args := append([]string{commandServe}, flagArgs(good)...)
+
+	check := func(source cli.Source, args []string) {
+		t.Helper()
+
+		// A start clears each secret variable after it reads it.
+		setGoodSecrets(t, r.setting)
+
+		ctx, cancel := placeContext(t, r)
+		defer cancel()
+
+		output := placeOutput(ctx, args)
+		checkPlace(t, "the worker with the "+string(source), output)
+
+		line := `"key":"` + r.setting.Name() + `","value":"set","layer":"` + string(source) + `"`
+		if !strings.Contains(output, line) || !strings.Contains(output, "address already in use") {
+			t.Errorf("the worker does not start with %s from the %s, or its log has no line %s:\n%s",
+				r.setting.Name(), source, line, output)
+		}
+	}
+
+	check(cli.SourceFlag, append(slices.Clone(args), "--"+r.setting.Flag+"="+value))
+	check(cli.SourceFile, append(slices.Clone(args), "--config="+writeConfig(t, configWith(t, r.setting, value))))
+
+	t.Setenv(r.setting.Env, value)
+	check(cli.SourceEnv, args)
 }
 
 // checkSecretContent gives the setting of r the path of a file that holds

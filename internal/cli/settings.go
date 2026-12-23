@@ -42,6 +42,7 @@ func stringSetting(flag, env, def, help, reference string) *Setting {
 		File:                 "",
 		Kind:                 KindString,
 		Sensitive:            false,
+		FreeText:             "",
 		URL:                  false,
 		StaticCredentialHost: false,
 		StepInput:            false,
@@ -65,6 +66,7 @@ func boolSetting(flag, env, help, reference string) *Setting {
 		File:                 "",
 		Kind:                 KindBool,
 		Sensitive:            false,
+		FreeText:             "",
 		URL:                  false,
 		StaticCredentialHost: false,
 		StepInput:            false,
@@ -87,6 +89,7 @@ func intSetting(flag, env, def, help, reference string) *Setting {
 		File:                 "",
 		Kind:                 KindInt,
 		Sensitive:            false,
+		FreeText:             "",
 		URL:                  false,
 		StaticCredentialHost: false,
 		StepInput:            false,
@@ -110,6 +113,7 @@ func envSetting(env, doc string) *Setting {
 		File:                 "",
 		Kind:                 KindString,
 		Sensitive:            false,
+		FreeText:             "",
 		URL:                  false,
 		StaticCredentialHost: false,
 		StepInput:            false,
@@ -217,7 +221,8 @@ var Settings = []*Setting{
 		"console-dir", "DUSTPAN_CONSOLE_DIR", "",
 		"serve a built web console from this directory (DUSTPAN_CONSOLE_DIR)",
 		referenceNone,
-	).WithFile("console-dir"),
+	).WithFile("console-dir").
+		WithFreeText("a path of this host can hold any text, and the server opens it only when it starts"),
 	stringSetting(
 		"allowed-origins", "DUSTPAN_ALLOWED_ORIGINS", "",
 		"comma-separated console origins allowed to call the API (DUSTPAN_ALLOWED_ORIGINS)",
@@ -410,7 +415,8 @@ var Settings = []*Setting{
 		"blob-dir", "DUSTPAN_BLOB_DIR", "",
 		"directory for state content (DUSTPAN_BLOB_DIR, default blobs next to the database)",
 		"`blobs` next to the SQLite file, or `./blobs` for PostgreSQL",
-	).WithFile("blob-dir"),
+	).WithFile("blob-dir").
+		WithFreeText("a path of this host can hold any text, and the server makes the directory when it starts"),
 	stringSetting(
 		"blob-store", "DUSTPAN_BLOB_STORE", "fs",
 		"blob store fs with --blob-dir, or s3://<bucket>[/<prefix>] (DUSTPAN_BLOB_STORE)",
@@ -431,7 +437,8 @@ var Settings = []*Setting{
 		"s3-region", "DUSTPAN_S3_REGION", "",
 		"S3 region, empty means us-east-1 (DUSTPAN_S3_REGION)",
 		"`us-east-1`",
-	).WithFile("s3-region"),
+	).WithFile("s3-region").
+		WithFreeText("the S3 service defines the region names, so the server has no list of them"),
 	stringSetting(
 		"backup-target", "DUSTPAN_BACKUP_TARGET", "",
 		"backup target dir:/path or s3://<bucket>[/<prefix>], empty means no backups (DUSTPAN_BACKUP_TARGET)",
@@ -618,17 +625,20 @@ var Settings = []*Setting{
 		"oidc-display-name", "DUSTPAN_OIDC_DISPLAY_NAME", "",
 		"name of the OpenID Connect provider that the console shows (DUSTPAN_OIDC_DISPLAY_NAME)",
 		"(the provider ID)",
-	).WithFile("oidc-display-name"),
+	).WithFile("oidc-display-name").
+		WithFreeText("a name for people"),
 	stringSetting(
 		"oidc-client-id", "DUSTPAN_OIDC_CLIENT_ID", "",
 		"client ID of the server at the OpenID Connect provider (DUSTPAN_OIDC_CLIENT_ID)",
 		referenceNone,
-	).WithFile("oidc-client-id"),
+	).WithFile("oidc-client-id").
+		WithFreeText("the OpenID Connect provider makes the client ID, which is public"),
 	stringSetting(
 		"oidc-scopes", "DUSTPAN_OIDC_SCOPES", "profile,email",
 		"comma-separated scopes to ask in addition to openid (DUSTPAN_OIDC_SCOPES)",
 		"`profile,email`",
-	).WithFile("oidc-scopes"),
+	).WithFile("oidc-scopes").
+		WithFreeText("the OpenID Connect provider defines the scope names"),
 	boolSetting(
 		"oidc-no-auto-create", "DUSTPAN_OIDC_NO_AUTO_CREATE",
 		"refuse the sign-in of a person who has no principal yet, instead of making one with no grant "+
@@ -653,7 +663,8 @@ var Settings = []*Setting{
 		"ldap-display-name", "DUSTPAN_LDAP_DISPLAY_NAME", "",
 		"name of the LDAP provider that the console shows (DUSTPAN_LDAP_DISPLAY_NAME)",
 		"(the provider ID)",
-	).WithFile("ldap.displayName"),
+	).WithFile("ldap.displayName").
+		WithFreeText("a name for people"),
 	boolSetting(
 		"ldap-start-tls", "DUSTPAN_LDAP_START_TLS",
 		"start TLS on an ldap:// URL before the first bind; not allowed with ldaps:// (DUSTPAN_LDAP_START_TLS)",
@@ -743,7 +754,8 @@ var Settings = []*Setting{
 		"",
 		"comma-separated values of the disabled attribute that mark a disabled person, for example true for nsAccountLock (DUSTPAN_LDAP_DISABLED_VALUES)",
 		"(none)",
-	).WithFile("ldap.disabledValues"),
+	).WithFile("ldap.disabledValues").
+		WithFreeText("the directory defines the values of its attributes"),
 	stringSetting(
 		"ldap-groups",
 		"DUSTPAN_LDAP_GROUPS",

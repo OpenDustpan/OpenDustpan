@@ -84,6 +84,15 @@ const (
 		"use an absolute https URL with a host, and no user information, query, fragment or " +
 			"trailing slash",
 	)
+	errSQLitePathURL = cli.ReasonError("the text after sqlite: is a URL. Write the path of a file, " +
+		"for example sqlite:/var/lib/opendustpan/dustpan.db, or remove sqlite: before a PostgreSQL URL")
+	errSQLiteInUse    = cli.ReasonError("another process uses the database file. Stop the server that uses it")
+	errSQLiteFileMode = cli.ReasonError("the database file and its -wal and -shm files must be regular files with " +
+		"one link, and with no access for the group or others: run chmod 600 on each one, or change the mount " +
+		"permissions of the volume (Docker or Kubernetes)")
+	errSQLiteOpen = cli.ReasonError("the program cannot open the database file. Set the path of a database file of " +
+		"opendustpan, in a directory that exists and that the program can write to")
+
 	errUnknownBackend   = cli.ReasonError("it must start with sqlite: or postgres://")
 	errLDAPSubjectSpace = cli.ReasonError("the name has a space at its start or its end: use entryUUID or objectGUID")
 	errKeyBase64        = cli.ReasonError("the key is not valid base64")
