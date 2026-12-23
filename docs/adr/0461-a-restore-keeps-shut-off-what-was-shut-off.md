@@ -145,6 +145,20 @@ the roles and the grants of the backup, not the leaked token.
    data does not hold comes back retired or revoked. A restore into an
    installation that never held a namespace is the exception, and its result says
    how many are active again. #6063 builds this, before this ADR.
+10. **Notification sinks and subscriptions follow the line, in each restore.** They
+    are data of a namespace too. Today the server sends new notifications to the
+    address of the backup by itself, also when somebody deleted the sink or changed
+    its address. This comes from reading the code, and no test shows it yet.
+    - A sink that the live data does not hold comes back, and its subscriptions
+      come back suspended. So the server sends nothing to it until a person resumes
+      a subscription.
+    - A sink whose address or secret differs from the live row is handled the same
+      way. This is what the server does today when a person changes the address. A
+      person sets the right address and then resumes the subscription.
+    - A sink has no switch to disable it. A subscription that is suspended or
+      missing in the live data comes back suspended.
+    - A restore into an installation that never held a namespace is the exception,
+      as in decision 9.
 
 ## Questions to the owner
 
@@ -153,7 +167,7 @@ or strict. The recommendation is yes to all four. The questions are in the order
 of their weight. The build needs the answers to questions 1 and 2. Questions 3 and
 4 can wait. Until an answer comes, the behavior of today stays for that part.
 
-1. **Does the line apply: what was shut off stays off (decisions 1 to 4)?**
+1. **Does the line apply: what was shut off stays off (decisions 1 to 4 and 10)?**
    - Gain: a leaked token that somebody revoked, or a person whom somebody
      disabled, does not come back.
    - Cost, the largest one: a wrong or hostile shut-off stays too. An attacker who
@@ -170,6 +184,9 @@ of their weight. The build needs the answers to questions 1 and 2. Questions 3 a
    - This also gives ADR 389 decision 3 a condition. A restore with
      `server:restore-access` still takes `temp_admins` from the backup, but a
      temporary administrator that ended stays ended.
+   - The part on notifications (decision 10) applies to each restore, also to one
+     that keeps the access tables. Gain: a receiver that somebody took away gets
+     nothing more. Cost: a person resumes each such subscription after the restore.
    - Not part of the question: the runners and the join tokens of decision 9.
      #6063 does not wait for this answer.
    - With no: the backup decides, as today.
