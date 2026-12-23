@@ -456,13 +456,14 @@ func TestInItemKeyTxGivesItsOwnDeadline(t *testing.T) {
 	t.Parallel()
 
 	s := openInternalTemplated(t)
-	s.attemptDeadline = func(_ context.Context, start time.Time) time.Time {
-		return start.Add(200 * time.Millisecond)
-	}
-
 	ref := seedItemKey(t, s)
 	late := lateItemKey(t, ref)
 	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
+
+	// seedItemKey also calls InItemKeyTx. Only the late write needs the short deadline.
+	s.attemptDeadline = func(_ context.Context, start time.Time) time.Time {
+		return start.Add(200 * time.Millisecond)
+	}
 
 	var writeErr error
 

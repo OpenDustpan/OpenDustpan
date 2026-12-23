@@ -57,7 +57,7 @@ func damagedReadRig(
 	h := newWorkerHandler(t, authz, handlerDeps{
 		jobs: store, units: units, starter: svc,
 		entries:   &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil},
-		artifacts: newFakeLogs(fakeLog{data: "", bad: "", err: nil}), logs: fastLogs(), cursors: nil,
+		artifacts: newFakeLogs(fakeLog{data: "", bad: "", err: nil}), logs: fastLogs(), cursors: nil, planReaders: nil,
 	}, nil)
 
 	return h, svc

@@ -1088,6 +1088,15 @@ type OutputSharingRule struct {
 	ConsumerID        string
 	CreatedBy         string
 	CreatedAtMs       int64
+	SharesEachPlain   bool
+	Version           int64
+}
+
+type OutputSharingRuleOutput struct {
+	Namespace string
+	RuleID    string
+	Name      string
+	Secret    bool
 }
 
 type Passkey struct {

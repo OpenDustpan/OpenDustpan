@@ -69,7 +69,7 @@ func TestPortableRuleRefusesAnotherNamespace(t *testing.T) {
 		const raw = `{
  "namespace":"acme","id":"r1","producer_kind":"namespace","producer_id":"",
  "consumer_kind":"unit","consumer_namespace":"globex","consumer_id":"ws-1",
- "created_by":"alice","created_at_ms":1
+ "created_by":"alice","created_at_ms":1,"shares_each_plain":true,"version":1
  }`
 
 		var row map[string]json.RawMessage
@@ -88,4 +88,27 @@ func TestPortableRuleRefusesAnotherNamespace(t *testing.T) {
 		return
 	}
 	t.Fatal("missing rule table")
+}
+
+// TestCheckOutputSharingRuleOutputRefusesHostileColumns proves the layer of the
+// backup alone: a restored output with a rule ID or a name that no store write
+// could make fails before it reaches the database.
+func TestCheckOutputSharingRuleOutputRefusesHostileColumns(t *testing.T) {
+	t.Parallel()
+
+	for column, values := range map[string][]any{
+		"rule_id": {"", "Bad ID", "../x", int64(1), nil},
+		"name":    {"", "vpc\nid", "vpc\u200bid", strings.Repeat("n", outputshare.MaxOutputNameBytes+1), int64(1), nil},
+	} {
+		for _, value := range values {
+			err := checkPortableValue(TableOutputSharingRuleOutputs, column, value)
+			if !errors.Is(err, ErrCorrupt) || !errors.Is(err, outputshare.ErrInvalid) {
+				t.Errorf("%s %q = %v, want ErrCorrupt and ErrInvalid", column, value, err)
+			}
+		}
+
+		if err := checkPortableValue(TableOutputSharingRuleOutputs, column, "vpc_id"); err != nil {
+			t.Errorf("%s vpc_id = %v, want nil", column, err)
+		}
+	}
 }

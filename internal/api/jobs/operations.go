@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -29,6 +30,13 @@ var operationLabels = map[string]apidesc.Label{
 	apidesc.Pattern(http.MethodGet, logPath): apidesc.Name("getJobLog", "jobs").On(apidesc.KindUnit).WithQuery(
 		apidesc.IntegerParam("after", "The seq of the last entry that the client has. The stream starts after it."),
 	).WithBodies(apidesc.NoBody, apidesc.Typed[logEntry]("JobLogEntry")),
+	apidesc.Pattern(http.MethodGet, planSummaryPath): apidesc.Name(
+		"getJobPlanSummary",
+		"jobs",
+	).On(apidesc.KindUnit).WithQuery(
+		apidesc.IntegerParam("pageSize", "The largest number of changes on the page."),
+		apidesc.StringParam("pageToken", "The nextPageToken of the page before, for the same plan."),
+	).WithBodies(apidesc.NoBody, planSummarySchema()),
 	apidesc.Pattern(http.MethodPost, "/api/dustpan/v1/namespaces/{namespace}/jobs"): apidesc.Name(
 		"startJob",
 		"jobs",
@@ -86,6 +94,20 @@ var operationLabels = map[string]apidesc.Label{
 	).On(apidesc.KindNamespace).WithBodies(apidesc.NoBody, apidesc.Typed[freezeResponse]("Freeze")),
 }
 
+// planSummarySchema is the body that the plan routes answer with.
+func planSummarySchema() apidesc.Body {
+	return apidesc.Typed[planSummaryResponse](
+		"JobPlanSummary",
+		apidesc.Named[bindingBody]("JobPlanBinding"),
+		apidesc.Named[planCounts]("JobPlanCounts"),
+		apidesc.Named[planNotListed]("JobPlanNotListed"),
+		apidesc.Named[planChangeResponse]("JobPlanChange"),
+		apidesc.Named[planValueChangeResponse]("JobPlanValueChange"),
+		apidesc.Named[planValueResponse]("JobPlanValue"),
+		apidesc.Declare[json.RawMessage](map[string]any{"description": "Any JSON value."}),
+	)
+}
+
 // jobDeclarations name the types inside the document of a job.
 //
 //nolint:gochecknoglobals // A fixed value; Go has no constant slices.
@@ -104,6 +126,7 @@ var jobDeclarations = []apidesc.Declaration{
 	apidesc.Named[breakGlassBody]("JobBreakGlass"),
 	apidesc.Named[triggerResponse]("JobTrigger"),
 	apidesc.Named[deliveryResponse]("JobDelivery"),
+	apidesc.Named[cleanupResponse]("JobCleanup"),
 	apidesc.Named[closedResponse]("JobClosed"),
 }
 
