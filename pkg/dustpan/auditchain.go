@@ -171,8 +171,9 @@ const (
 // migration operation in one transaction, so only the approval whose start
 // wins leaves an entry. It answers audit.ErrNoChainChange when no change
 // waits, audit.ErrChainRecordChanged when another change ended after started,
-// and audit.ErrChainMigrating while a migration can run, all without an entry. When the fixed request names an ended operation, it starts the
-// operation of retryKey instead. A failed start changes nothing.
+// and audit.ErrChainMigrating while a migration can run, all without an entry.
+// When the fixed request names an ended operation, it starts the operation of
+// retryKey instead. A failed start changes nothing.
 type chainApprovalStore interface {
 	// ApproveChainChange appends e and starts fixed, or the operation of
 	// retryKey when fixed names an ended operation, in one transaction that

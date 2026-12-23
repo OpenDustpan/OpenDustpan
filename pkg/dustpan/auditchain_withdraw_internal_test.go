@@ -159,7 +159,8 @@ func chainOn(t *testing.T, st namespace.Store, setting audit.ChainSetting) *audi
 func (r withdrawRace) want(t *testing.T, approvals, withdrawals int, state maintenance.State) {
 	t.Helper()
 
-	if entries, ops := len(approvalEntriesOf(t, r.off)), migrationOpCount(t, r.off); entries != approvals || ops != approvals {
+	entries, ops := len(approvalEntriesOf(t, r.off)), migrationOpCount(t, r.off)
+	if entries != approvals || ops != approvals {
 		t.Errorf("%d approval entries and %d operations, want %d of each", entries, ops, approvals)
 	}
 
@@ -259,7 +260,8 @@ func TestMigrationOfAnEarlierVersionNeedsANewApproval(t *testing.T) {
 		t.Fatalf("chain record: %v", err)
 	}
 
-	op := startOperation(t, chain, audit.ChainChange{At: before.ChangedAt.Add(time.Hour), By: "alice", To: audit.ChainStateOff})
+	change := audit.ChainChange{At: before.ChangedAt.Add(time.Hour), By: "alice", To: audit.ChainStateOff}
+	op := startOperation(t, chain, change)
 
 	if got := runTakeoverChainRunner(t, chain).Load(); got != 1 {
 		t.Fatalf("the step ran %d times, want 1", got)
@@ -277,7 +279,8 @@ func TestMigrationOfAnEarlierVersionNeedsANewApproval(t *testing.T) {
 
 	runTakeoverChainRunner(t, chain)
 
-	if rec, recErr := chain.store.ChainRecord(t.Context()); recErr != nil || rec.State != audit.ChainStateOff || rec.Pending {
-		t.Errorf("record = %+v, %v; want off with no wait", rec, recErr)
+	rec, err := chain.store.ChainRecord(t.Context())
+	if err != nil || rec.State != audit.ChainStateOff || rec.Pending {
+		t.Errorf("record = %+v, %v; want off with no wait", rec, err)
 	}
 }
