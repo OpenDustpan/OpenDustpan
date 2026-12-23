@@ -257,9 +257,9 @@ func (s *Store) ReleaseUnfenced(
 	})
 }
 
-// SaveReleased implements workspace.Store. It saves a released unit like
+// SaveWorkspaceRecording implements workspace.Store. It saves a unit like
 // SaveWorkspace and appends the audit entry e in the same transaction.
-func (s *Store) SaveReleased(
+func (s *Store) SaveWorkspaceRecording(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, e audit.Entry,
 ) error {
 	s.mu.RLock()
