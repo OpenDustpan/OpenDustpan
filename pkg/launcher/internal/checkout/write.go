@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 
-	"opendustpan.org/opendustpan/pkg/source/gitpack"
+	"opendustpan.org/opendustpan/pkg/launcher/internal/gitpack"
 )
 
 // The modes of the files and directories. The code sets them with Chmod too,
