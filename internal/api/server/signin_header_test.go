@@ -310,6 +310,7 @@ func TestHeaderProviderRequests(t *testing.T) {
 		"a long entry":             headerBody(keyURL, `["`+strings.Repeat("1", 65)+`"]`),
 		"header object of OIDC": `{"id":"iap","issuer":"https://idp.example","clientID":"x",` + secretField + `,` +
 			`"header":{"trustedProxies":["10.0.0.5"]}}`,
+		"empty header object of OIDC": `{"id":"iap","issuer":"https://idp.example","clientID":"x",` + secretField + `,"header":{}}`,
 	} {
 		if rec := e.adminDo(t, http.MethodPost, path, body); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: create = %d %s, want 400", name, rec.Code, rec.Body.String())
