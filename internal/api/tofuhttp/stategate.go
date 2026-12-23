@@ -64,7 +64,8 @@ func (h *Handler) guardStateWrite(ctx context.Context, w http.ResponseWriter, c 
 func (h *Handler) guardJobWrite(ctx context.Context, w http.ResponseWriter, c call, obj identity.Object) bool {
 	out := h.admit.AdmitUnderLock(ctx, stategate.Write{
 		Principal: c.principal, Unit: obj, Operation: gate.OperationApply, Action: identity.ActionUnitWrite,
-		Source: gate.SourceCLI, State: nil, StateErr: nil,
+		// The gates do not run here, so a pass of the request is not used.
+		Source: gate.SourceCLI, State: nil, StateErr: nil, BreakGlass: "",
 	}, h.refusalRecorder(c, obj, identity.ActionUnitWrite))
 
 	return h.answerOutcome(ctx, w, out, gate.OperationUnlockedWrite)

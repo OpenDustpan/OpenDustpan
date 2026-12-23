@@ -72,7 +72,8 @@ func (h *Handler) guardJobWrite(
 ) bool {
 	_, ok := h.answerOutcome(w, r, h.admit.AdmitUnderLock(r.Context(), stategate.Write{
 		Principal: p, Unit: obj, Operation: gate.OperationApply, Action: identity.ActionUnitWrite,
-		Source: gate.SourceCLI, State: nil, StateErr: nil,
+		// The gates do not run here, so a pass of the request is not used.
+		Source: gate.SourceCLI, State: nil, StateErr: nil, BreakGlass: "",
 	}, h.refusalRecorder(r, p, obj, identity.ActionUnitWrite)))
 
 	return ok
