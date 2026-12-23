@@ -83,8 +83,8 @@ func (u unitResources) stackResources(ctx context.Context, unit identity.Object)
 		return 0, fmt.Errorf("read the state of stack %s: %w", ref, err)
 	}
 
-	if err = u.sameStack(ctx, unit, cp.StackID); err != nil {
-		return 0, err
+	if renamed := u.sameStack(ctx, unit, cp.StackID); renamed != nil {
+		return 0, renamed
 	}
 
 	n, err := stack.RemainingResources(cp.Deployment)
