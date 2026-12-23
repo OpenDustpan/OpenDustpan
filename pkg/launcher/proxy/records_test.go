@@ -438,20 +438,23 @@ func checkPair(t *testing.T, e *env, method string) {
 func endOf(t *testing.T, e *env, id int64) proxy.Record {
 	t.Helper()
 
-	var recs []proxy.Record
-
-	at := -1
+	var end proxy.Record
 
 	if !poll(t, func() bool {
-		recs = e.sink.all()
-		at = slices.IndexFunc(recs, func(r proxy.Record) bool { return r.ID == id })
+		for _, r := range e.sink.all() {
+			if r.ID == id {
+				end = r
 
-		return at >= 0
+				return true
+			}
+		}
+
+		return false
 	}) {
 		t.Fatalf("no end for the request %d", id)
 	}
 
-	return recs[at]
+	return end
 }
 
 // TestRefusedRequestHasOneRecord checks the parts and the IDs of refused
