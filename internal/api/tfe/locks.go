@@ -368,7 +368,7 @@ func (h *Handler) refuseForceUnlock(
 ) {
 	h.guard.Record(r.Context(), r, p, refusal.Denial{
 		Action: identity.ActionUnitWriteForced, Object: obj,
-		Reason: "a job token ends only the lock of its own job", ReasonWithin: nil, Window: 0,
+		Reason: "the lock does not name the job of the token", ReasonWithin: nil, Window: 0,
 	})
 	h.writeClassError(r.Context(), w, conflict)
 }

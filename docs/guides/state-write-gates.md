@@ -176,6 +176,10 @@ A person with another credential can end the lock of a job. The person who holds
 the lock names its ID in `tofu force-unlock`. Each other person also needs
 `unit:write-forced`.
 
+One case is different: a lock that names no job, and that another person holds. A
+job token in the apply phase can end this lock when its grant has
+`unit:write-forced`. The audit entry names the job.
+
 A lock that an access token takes through the HTTP backend stores no token. A
 `POST` of the HTTP backend must name the ID of this lock. The TFE-compatible API
 names no lock ID, so another access token of the same principal can write state

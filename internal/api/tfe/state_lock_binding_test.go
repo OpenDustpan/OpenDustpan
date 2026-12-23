@@ -912,7 +912,7 @@ func forceUnlockDenials(entries *testAudit) int {
 	for i := range entries.entries {
 		e := &entries.entries[i]
 		if e.Outcome == audit.OutcomeDenied && e.Action == string(identity.ActionUnitWriteForced) &&
-			strings.HasPrefix(e.Reason, "a job token ends only the lock of its own job") {
+			strings.HasPrefix(e.Reason, "the lock does not name the job of the token") {
 			denied++
 		}
 	}

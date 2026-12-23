@@ -256,7 +256,7 @@ func deniedLockEntries(t *testing.T, entries *testAudit) int {
 	for i := range listing.Entries {
 		e := &listing.Entries[i]
 		if e.Action == string(identity.ActionUnitLock) && e.Outcome == audit.OutcomeDenied &&
-			strings.HasPrefix(e.Reason, "a job token ends only the lock of its own job") {
+			strings.HasPrefix(e.Reason, "the lock does not name the job of the token") {
 			denied++
 		}
 	}

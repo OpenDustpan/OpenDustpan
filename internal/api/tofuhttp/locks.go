@@ -424,7 +424,7 @@ func (h *Handler) unlockWorkspace(w http.ResponseWriter, r *http.Request, c call
 
 // reasonOtherJob is the reason of the denied entry of an UNLOCK by a job that
 // did not take the lock.
-const reasonOtherJob = "a job token ends only the lock of its own job"
+const reasonOtherJob = "the lock does not name the job of the token"
 
 // unlockFree serves an UNLOCK of a workspace that holds no lock. OpenTofu
 // sends an UNLOCK again when the answer of a committed unlock or force-unlock
