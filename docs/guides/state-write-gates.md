@@ -478,10 +478,11 @@ save a limit that names a housekeeping principal by its ID and not the value
 leave the server out of a limit for machines, add
 `context.principal.credential != "server"` to `when`.
 
-The server does not repeat the cleanup of a write-back job that a limit stopped.
-The branch and its review request stay, also when the limit no longer exists. The
-`cleanup` object of the job has the state `kept` and the reason. Close the review
-request and delete the branch on the Git host.
+After its last look at a write-back job, the server does not repeat a cleanup that
+a limit stopped. The branch and its review request stay, also when the limit no
+longer exists. The `cleanup` object of the job then has the state `kept` and the
+reason. Close the review request, if there is one, and delete the branch on the
+Git host.
 
 ### A limit must leave a person who can delete it
 
