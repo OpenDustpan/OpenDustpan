@@ -221,15 +221,8 @@ func testProviderHeaderRoundTrip(t *testing.T, s Store) {
 	moved.Version, moved.UpdatedAt = 2, at(6)
 	moved.HeaderIssuer = "https://other.example"
 
-	if err = s.UpdateProviderConfig(
-		ctx,
-		moved,
-		providerEntry("iap", at(6)),
-		nil,
-	); !errors.Is(
-		err,
-		session.ErrIssuerChanged,
-	) {
+	err = s.UpdateProviderConfig(ctx, moved, providerEntry("iap", at(6)), nil)
+	if !errors.Is(err, session.ErrIssuerChanged) {
 		t.Fatalf("update to another issuer = %v, want ErrIssuerChanged", err)
 	}
 
