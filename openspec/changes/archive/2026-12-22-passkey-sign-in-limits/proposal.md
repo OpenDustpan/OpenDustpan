@@ -16,6 +16,7 @@ Errors that the person may hit, and the one step that helps:
 | Error | What the answer says | The step that helps |
 | --- | --- | --- |
 | No place for the check was free for 5 seconds | 503 `mfa.sign-in-busy` with `Retry-After` | Send the same response again after 1 second |
+| Too many finishes wait already | The same 503, at once | Send the same response again after 1 second |
 | The challenge is missing, expired or used, and the failure budget is spent | 429 `auth.rate-limited` | Start the sign-in again |
 | The proxy is not trusted | A warning in the log, and the peer in the settings API | Add the proxy to `--trusted-proxies` |
 
@@ -24,6 +25,8 @@ Errors that the person may hit, and the one step that helps:
 - A spent failure budget refuses only a finish with no valid, unused challenge.
 - A challenge gives one try for each server process. A response that passed still works once for all processes.
 - The checks of the responses have a fixed number of places. Break-glass accounts have a place of their own, and the addresses take turns.
+- A break-glass passkey that the process knows has a queue of its own for the lookup.
+- The finishes that wait have a limit, and so does the body of a finish.
 - An unknown passkey gets a check against a decoy key.
 - A start over its budget waits 1 second. The server never refuses it for the budget.
 - The settings of the installation show the limits and the last untrusted forwarder. The log has a warning.
@@ -43,7 +46,7 @@ Where the path still costs the person time or surprises them:
 
 ## ADR check
 
-- ADR 466 (accepted, "Changed by": none, current rule: this ADR). No decision is owner-tagged. This change implements decisions 1 to 8. Decision 1: "A spent budget never refuses a finish that has a valid, unused challenge."
+- ADR 466 (accepted, "Changed by": none, current rule: this ADR). No decision is owner-tagged. This change implements decisions 1 to 10. Decision 1: "A spent budget never refuses a finish that has a valid, unused challenge."
 - ADR 333 (accepted, changed by ADR 466, current rule: this ADR, with ADR 466). Decisions 1 and 2 are owner-tagged: "The server stores no row at the start of the ceremony." and "A start and a failed response write no record." The used challenges are in memory, so both stay true. The last consequence leaves the limits open: "They stay until a later decision changes them."
 - ADR 285 decision 15 (PM decision): "A limit by source as well". The budgets for each source stay. Decision 14: "The discoverable passkey sign-in reads no name lock and no factor lock". This change adds no such read.
 - ADR 250: each layer stops the attack alone. The design lists the layers.

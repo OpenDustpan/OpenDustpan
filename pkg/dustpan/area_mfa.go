@@ -88,7 +88,7 @@ func newPasskeyService(
 
 	// The person of a passkey says whether its sign-in has the lane of the
 	// break-glass accounts.
-	principals, ok := store.(mfasvc.PrincipalReader)
+	principals, ok := store.(mfasvc.PrincipalRecords)
 	if !ok {
 		log.Info("passkeys are off: the store keeps no principals")
 

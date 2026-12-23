@@ -232,7 +232,9 @@ func signInProtection(proxies proxySettings, passkeys *mfasvc.Service) (*servera
 			StartRefill: passkeyBeginRefill, StartDelay: passkeyBeginDelay, FailureWindow: passkeyFailureWindow,
 			CheckWait: mfasvc.LaneWait, Starts: passkeyBeginBurst, Failures: passkeyFailureLimit,
 			CommonPlaces: passkeys.Lanes().CommonPlaces(), BreakGlassPlaces: mfasvc.BreakGlassPlaces,
-			LookupsPerAddress: mfasvc.LookupsPerAddress, UsedChallenges: signinchallenge.MaxUsed,
+			LookupsPerAddress: mfasvc.LookupsPerAddress, Lookups: mfasvc.Lookups,
+			WaitingPerAddress: mfasvc.WaitingPerAddress, Waiting: mfasvc.Waiting, BreakGlassReload: mfasvc.GlassReload,
+			UsedChallenges: signinchallenge.MaxUsed,
 		}
 	}
 

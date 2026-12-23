@@ -40,6 +40,17 @@ const (
 	// LookupsPerAddress is the count of lookups of a passkey that one address
 	// has at the same time.
 	LookupsPerAddress = 8
+	// Lookups is the count of lookups of a passkey at the same time for all
+	// addresses together, so that a flood leaves connections of the store free.
+	Lookups = 16
+	// WaitingPerAddress is the count of ends of one address that the server holds
+	// at the same time.
+	WaitingPerAddress = 1000
+	// Waiting is the count of ends that the server holds at the same time for all
+	// addresses together. It bounds the memory of a flood from many addresses: one
+	// end that waits takes 60 to 80 KB, so all of them take about 300 MB. Request
+	// headers at their limit add up to 64 KB for each end.
+	Waiting = 4000
 	// coresPerPlace is the count of CPU cores for each common place.
 	coresPerPlace = 2
 )
@@ -47,8 +58,10 @@ const (
 // Lanes holds the places for the work of the ends of passkey sign-ins. A caller
 // who has not signed in can fill the lookups of its address and the common
 // lane, and then each end waits its turn. It cannot fill the lane of the
-// break-glass accounts, because it does not know a credential ID of one.
+// break-glass accounts, because it does not know a credential ID of one. For the
+// same reason it cannot fill the queue of a break-glass passkey.
 type Lanes struct {
+	waiting      *turngate.Cap
 	lookups      *turngate.Gate
 	common       *turngate.Gate
 	breakGlass   *turngate.Gate
@@ -60,7 +73,8 @@ func NewLanes(cores int) *Lanes {
 	places := max(1, cores/coresPerPlace)
 
 	return &Lanes{
-		lookups:      turngate.New(turngate.NoLimit, LookupsPerAddress),
+		waiting:      turngate.NewCap(WaitingPerAddress, Waiting),
+		lookups:      turngate.New(Lookups, LookupsPerAddress),
 		common:       turngate.New(places, turngate.NoLimit),
 		breakGlass:   turngate.New(BreakGlassPlaces, turngate.NoLimit),
 		commonPlaces: places,
@@ -107,9 +121,10 @@ type SignInEnd struct {
 // such record. When the record cannot be written, the error is
 // mfa.ErrUnavailable and the sign-in fails.
 //
-// The signature check runs in a lane. When no place is free before LaneWait
-// ends or the client goes away, the error is ErrBusy. A passkey that does not
-// exist gets a check against a decoy key, so that the answer and the work do
+// The lookup of the passkey and the signature check wait for their turns. The
+// error is ErrBusy at once when too many ends wait already. It is ErrBusy too
+// when no place is free before LaneWait ends or the client goes away. A passkey
+// that does not exist gets a check against a decoy key, so that the answer does
 // not tell whether a credential ID exists.
 //
 // A refusal writes its own audit entry only while end.Spend returns true. The
@@ -193,7 +208,17 @@ func checkSignIn(
 
 	source := authgate.SourceKey(in.actor.Entry.SourceIP)
 
-	found, err := s.lookUp(ctx, in, h, source)
+	//nolint:contextcheck // The wait ends with the client, and the read after it does not.
+	turn, err := s.enterQueue(in.signIn.wait, h.CredentialID, source)
+	if err != nil {
+		return none, zero, err
+	}
+	defer turn.done()
+
+	found, err := s.lookUp(ctx, in, h)
+
+	turn.lookedUp()
+
 	if err != nil {
 		return none, zero, err
 	}
@@ -235,24 +260,71 @@ func checkSignIn(
 	return found.key, got, nil
 }
 
+// queueTurn is the turn of one end of a sign-in for its lookup. lookedUp ends
+// the lookup, and done ends the turn. Each can run more than one time.
+type queueTurn struct {
+	lookedUp func()
+	done     func()
+}
+
+// enterQueue waits for the turn of an end that names the credential ID id. An end
+// with a known break-glass passkey has the queue of that passkey, so no flood of
+// other ends is in front of it. Each other end has the common queue. A known
+// passkey with a full queue takes the common queue too, so its hint never makes
+// a sign-in worse. The error is ErrBusy.
+func (s *Service) enterQueue(wait context.Context, id []byte, source string) (queueTurn, error) {
+	var none queueTurn
+
+	if own := s.glass.queueOf(id); own != nil {
+		if end, ok := own.waiting.Take(source); ok {
+			leave, err := own.place.Enter(wait, source)
+			if err != nil {
+				end()
+
+				return none, fmt.Errorf("%w: %w", ErrBusy, err)
+			}
+
+			return queueTurn{
+				lookedUp: func() {},
+				done: func() {
+					leave()
+					end()
+				},
+			}, nil
+		}
+	}
+
+	end, ok := s.lanes.waiting.Take(source)
+	if !ok {
+		return none, fmt.Errorf("%w: too many ends wait", ErrBusy)
+	}
+
+	leave, err := s.lanes.lookups.Enter(wait, source)
+	if err != nil {
+		end()
+
+		return none, fmt.Errorf("%w: %w", ErrBusy, err)
+	}
+
+	return queueTurn{
+		lookedUp: leave,
+		done: func() {
+			leave()
+			end()
+		},
+	}, nil
+}
+
 // lookUp reads the passkey that the response names and the account of its
-// person. One address has only a few lookups at the same time. The error is
-// ErrBusy, or the recorded refusal of an outage.
-func (s *Service) lookUp(
-	ctx context.Context, in *finishInput, h mfa.ResponseHead, source string,
-) (signInKey, error) {
+// person. The error is the refusal of an outage.
+func (s *Service) lookUp(ctx context.Context, in *finishInput, h mfa.ResponseHead) (signInKey, error) {
 	var (
 		empty signInKey
 		found signInKey
 		none  mfa.Challenge
 	)
 
-	//nolint:contextcheck // The wait ends with the client, and the read after it does not.
-	leave, err := s.lanes.lookups.Enter(in.signIn.wait, source)
-	if err != nil {
-		return empty, fmt.Errorf("%w: %w", ErrBusy, err)
-	}
-	defer leave()
+	var err error
 
 	found.key, err = s.store.PasskeyByCredentialID(ctx, h.CredentialID)
 

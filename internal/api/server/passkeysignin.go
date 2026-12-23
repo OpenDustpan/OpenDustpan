@@ -86,6 +86,8 @@ const (
 	manyFailuresCode   = "sign-in:passkey:failed"
 	reasonCheckOutage  = "passkey sign-in cannot be checked: the store cannot answer"
 	checkOutageCode    = "sign-in:passkey:outage"
+	reasonStartOutage  = "challenge cannot be made or sealed"
+	startOutageCode    = "sign-in:passkey:start"
 	reasonBusy         = "no place for the check of the passkey was free"
 	busyCode           = "sign-in:passkey:busy"
 	reasonSlowed       = "passkey sign-in start slowed, not refused: too many starts from this address"
@@ -95,6 +97,11 @@ const (
 	passkeySignInRefused = "passkey.sign-in-refused"
 	passkeySignInObject  = "passkey:unknown"
 	passkeySignInRoutes  = 2
+	// maxSignInBody is the most bytes of the body of the end of a sign-in. A
+	// response of an authenticator to a sign-in has less than 3 KiB: it holds no
+	// attestation. The body is in memory while the end waits, so its limit is
+	// lower than the limit of the other passkey routes.
+	maxSignInBody = 16 << 10
 )
 
 // PasskeySignInService is the part of the service of the passkeys that the
@@ -102,7 +109,7 @@ const (
 type PasskeySignInService interface {
 	// BeginSignIn starts a sign-in ceremony and returns the JSON of the request
 	// options with the challenge that the adapter seals into the cookie.
-	BeginSignIn(ctx context.Context, a mfasvc.Actor) (mfasvc.SignInStart, error)
+	BeginSignIn() (mfasvc.SignInStart, error)
 	// FinishSignIn ends a sign-in ceremony. It returns mfasvc.ErrBusy when no
 	// place was free, and wraps mfasvc.ErrNotRecorded for a refusal that the
 	// caller must record.
@@ -376,17 +383,9 @@ func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ i
 		return
 	}
 
-	actor := mfasvc.Actor{
-		Entry:       signInEntry(r, signInWebauthnAuditActor, session.ActionSignIn),
-		PrincipalID: "",
-		SessionID:   "",
-		Caller:      nil,
-		SignedInAt:  time.Time{},
-		Fresh:       false,
-	}
-
-	start, err := h.signIn.passkeySignIn.BeginSignIn(ctx, actor)
+	start, err := h.signIn.passkeySignIn.BeginSignIn()
 	if err != nil {
+		h.recordFreeRefusal(r, passkeySignInRefused, reasonStartOutage, startOutageCode)
 		h.writeError(ctx, w, passkeySignInError(err))
 
 		return
@@ -395,7 +394,8 @@ func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ i
 	value, err := h.signIn.challengeSealer.SealChallenge(ctx, start.Challenge)
 	if err != nil {
 		h.logger.WarnContext(ctx, "seal the challenge cookie", slog.String("error", err.Error()))
-		h.refusePasskeySignIn(w, r, "challenge cannot be sealed", errPasskeySignInUnavailable)
+		h.recordFreeRefusal(r, passkeySignInRefused, reasonStartOutage, startOutageCode)
+		h.writeError(ctx, w, errPasskeySignInUnavailable)
 
 		return
 	}
@@ -534,14 +534,19 @@ func (h *Handler) readPasskeyFinish(w http.ResponseWriter, r *http.Request) (pas
 
 	ctx := r.Context()
 
-	if err := textbody.Decode(w, r, maxPasskeyBody, &req); err != nil {
+	if err := textbody.Decode(w, r, maxSignInBody, &req); err != nil {
 		http.SetCookie(w, challengeCookie("", -1))
 
+		answer := passkeyBodyError(err)
+		if errors.Is(answer, errPasskeyBodyTooLarge) {
+			answer = errSignInBodyTooLarge
+		}
+
 		if h.spendPasskeyFailure(ctx) {
-			h.refusePasskeySignIn(w, r, "request body not valid", passkeyBodyError(err))
+			h.refusePasskeySignIn(w, r, "request body not valid", answer)
 		} else {
 			h.recordFreeRefusal(r, passkeySignInRefused, reasonManyFailures, manyFailuresCode)
-			h.writeError(ctx, w, passkeyBodyError(err))
+			h.writeError(ctx, w, answer)
 		}
 
 		return req, false
@@ -579,6 +584,7 @@ func (h *Handler) completePasskey(
 
 	res, err := h.signIn.service.CompletePasskey(ctx, &signinsvc.PasskeyRequest{
 		Entry: *entry, PrincipalID: person, Reason: reason, UserVerified: signed.UserVerified,
+		Spend: h.spendPasskeyFailure,
 		Assertion: session.Assertion{
 			AuthTime: at, ProviderID: session.LocalProviderID, PrincipalID: person, Subject: person, UserName: "",
 			Email: "", Method: session.MethodPasskey, Names: nil, Groups: nil,
@@ -586,6 +592,10 @@ func (h *Handler) completePasskey(
 			EmailVerified: false, GroupsPresent: false, AuthTimeKnown: true,
 		},
 	})
+
+	if signinsvc.IsUnrecorded(err) {
+		h.recordFreeRefusal(r, passkeySignInRefused, reasonManyFailures, manyFailuresCode)
+	}
 
 	switch {
 	case err == nil:
@@ -620,11 +630,10 @@ func (h *Handler) completePasskey(
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, signinsvc.ErrReasonRequired):
 		// The sign-in service refused the sign-in of the break-glass account
-		// and wrote the audit entry. The person knows the passkey, so the
+		// and spent a unit. The person knows the passkey, so the
 		// answer may name the missing reason.
 		h.writeError(ctx, w, errBreakGlassReason)
 	case signinsvc.IsRefusal(err):
-		h.spendPasskeyFailure(ctx)
 		h.writeError(ctx, w, errPasskeySignInFailed)
 	default:
 		h.writeError(ctx, w, err)

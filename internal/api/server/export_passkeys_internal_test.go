@@ -20,6 +20,7 @@ const (
 	PasskeyBeginWindowForTest = passkeyBeginWindow
 	PasskeyBeginPeopleForTest = passkeyBeginPeople
 	MaxPasskeyBodyForTest     = maxPasskeyBody
+	MaxSignInBodyForTest      = maxSignInBody
 )
 
 // BeginLimiterForTest is the limiter of the begins of a register ceremony.

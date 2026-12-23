@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -352,7 +354,9 @@ func (f *fixture) checkNotRecorded(t *testing.T, tc *unrecorded) {
 }
 
 // downPrincipals is a reader of the principals that cannot answer.
-type downPrincipals struct{}
+type downPrincipals struct {
+	mfasvc.PrincipalRecords
+}
 
 var errPrincipalsDown = errors.New("principal store down")
 
@@ -360,6 +364,55 @@ func (downPrincipals) GetPrincipal(context.Context, string) (principal.Principal
 	var none principal.Principal
 
 	return none, errPrincipalsDown
+}
+
+// countedPrincipals is the reader of the principals. It counts its reads.
+type countedPrincipals struct {
+	mfasvc.PrincipalRecords
+
+	reads atomic.Int32
+}
+
+func (c *countedPrincipals) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
+	c.reads.Add(1)
+
+	p, err := c.PrincipalRecords.GetPrincipal(ctx, id)
+	if err != nil {
+		return p, fmt.Errorf("counted read: %w", err)
+	}
+
+	return p, nil
+}
+
+// TestUnknownPasskeyReadsAPersonToo checks that an end with an unknown passkey
+// makes the same reads as one with a known passkey, so that the time of the
+// answer does not tell which credential IDs exist.
+func TestUnknownPasskeyReadsAPersonToo(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	known, _ := f.register(t, alice, "laptop")
+
+	for _, tc := range []struct {
+		cred *webauthntest.Credential
+		name string
+	}{{name: "known", cred: known}, {name: "unknown", cred: unknownKey(t)}} {
+		persons := &countedPrincipals{PrincipalRecords: f.store, reads: atomic.Int32{}}
+
+		svc, err := mfasvc.New(mfasvc.Config{
+			Store: f.store, Used: f.store, Principals: persons, Lanes: nil, RP: watched(t), Audit: f.store,
+			Now: f.clock.now, Log: nil, Authorizer: nil, Reach: nil, FreshWindow: testFreshWindow,
+		})
+		if err != nil {
+			t.Fatalf("service: %v", err)
+		}
+
+		// Only the count of the reads matters here.
+		_, err = f.finishOn(t, svc, signIn(), f.assertion(t, signIn(), tc.cred, same))
+		if n := persons.reads.Load(); n != 1 {
+			t.Errorf("%s: reads of the person = %d, want 1 (err = %v)", tc.name, n, err)
+		}
+	}
 }
 
 // TestSignInNeedsThePersonOfThePasskey checks that a read of the person that
@@ -372,8 +425,17 @@ func TestSignInNeedsThePersonOfThePasskey(t *testing.T) {
 	rp := counting(t, false)
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: f.store, Used: f.store, Principals: downPrincipals{}, Lanes: nil, RP: rp, Audit: f.store,
-		Now: f.clock.now, Log: nil, Authorizer: nil, Reach: nil, FreshWindow: testFreshWindow,
+		Store:       f.store,
+		Used:        f.store,
+		Principals:  downPrincipals{PrincipalRecords: nil},
+		Lanes:       nil,
+		RP:          rp,
+		Audit:       f.store,
+		Now:         f.clock.now,
+		Log:         nil,
+		Authorizer:  nil,
+		Reach:       nil,
+		FreshWindow: testFreshWindow,
 	})
 	if err != nil {
 		t.Fatalf("service: %v", err)
@@ -392,5 +454,32 @@ func TestLanesFollowTheCores(t *testing.T) {
 		if got := mfasvc.NewLanes(cores).CommonPlaces(); got != want {
 			t.Errorf("places of %d cores = %d, want %d", cores, got, want)
 		}
+	}
+}
+
+// TestCounterRegressionSpendsAUnit ends a sign-in with a counter that went back.
+// The failure spends one unit of the budget of the address.
+func TestCounterRegressionSpendsAUnit(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	cred, _ := f.register(t, alice, "laptop")
+
+	if _, err := f.finish(t, signIn(), f.assertion(t, signIn(), cred, counter(10))); err != nil {
+		t.Fatalf("sign-in with counter 10: %v", err)
+	}
+
+	response := f.assertion(t, signIn(), cred, counter(7))
+	end := endOf(f.startOf(t, response), response)
+	spent := 0
+	end.Spend = func(context.Context) bool {
+		spent++
+
+		return true
+	}
+
+	_, err := f.svc.FinishSignIn(t.Context(), anonymous(), end)
+	if !errors.Is(err, mfa.ErrCounterRegressed) || spent != 1 {
+		t.Fatalf("err = %v, units = %d, want ErrCounterRegressed and 1", err, spent)
 	}
 }

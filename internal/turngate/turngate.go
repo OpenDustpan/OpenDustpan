@@ -91,6 +91,14 @@ func (g *Gate) Waiting() int {
 	return n
 }
 
+// Held returns the count of the places that are taken.
+func (g *Gate) Held() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return g.held
+}
+
 // join adds a waiter for the source key and gives out the free places. A
 // waiter that can go at once has its place when join returns.
 func (g *Gate) join(key string) (*source, *waiter, *list.Element) {

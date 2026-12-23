@@ -291,7 +291,7 @@ func (f *fixture) begin(t *testing.T, st *step) []byte {
 		return options
 	}
 
-	start, err := f.svc.BeginSignIn(t.Context(), st.a)
+	start, err := f.svc.BeginSignIn()
 	if err != nil {
 		t.Fatalf("begin %s: %v", st.kind, err)
 	}

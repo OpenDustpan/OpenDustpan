@@ -73,6 +73,7 @@ import (
 	"opendustpan.org/opendustpan/internal/jobunits"
 	"opendustpan.org/opendustpan/internal/lockwatchsvc"
 	"opendustpan.org/opendustpan/internal/metrics"
+	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/pulumijournal"
 	"opendustpan.org/opendustpan/internal/requestid"
@@ -682,6 +683,9 @@ type Server struct {
 	backups       *backup.Service
 	restores      *backup.RestoreService
 	storeChecks   *storecheck.Service
+	// passkeys is the service of the passkeys, or nil. Each process loads the
+	// break-glass passkeys that it knows.
+	passkeys *mfasvc.Service
 	// sessionKeys is the session key ring, or nil. Run reloads it.
 	sessionKeys *sessionkeysvc.Ring
 	now         func() time.Time
@@ -1327,7 +1331,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		workspaces:    svc.workspaces,
 		backups:       early.backups,
 		restores:      mount.restores,
-		storeChecks:   mount.storeChecks, sessionKeys: mount.sessionKeys,
+		storeChecks:   mount.storeChecks, sessionKeys: mount.sessionKeys, passkeys: mount.passkeys,
 		now:         cfg.now,
 		registry:    observed.Registry(),
 		tlsCertFile: cfg.tlsCertFile,
@@ -1497,7 +1501,9 @@ type adapters struct {
 	maintenance *maintenance.Watcher
 	restores    *backup.RestoreService
 	storeChecks *storecheck.Service
-	chain       *auditChain
+	// passkeys is the service of the passkeys, or nil.
+	passkeys *mfasvc.Service
+	chain    *auditChain
 	// signIn is the console sign-in, or nil with no provider.
 	signIn *serverapi.SignIn
 	// sessionKeys is the session key ring, or nil for a store with no
@@ -1580,9 +1586,9 @@ func newAdapters(
 		ready:       newReadiness(cfg, observed, chain),
 		maintenance: watcher,
 		restores:    parts.restores,
-		storeChecks: parts.storeChecks,
-		chain:       chain,
-		signIn:      console.signIn, sessionKeys: console.ring,
+		storeChecks: parts.storeChecks, passkeys: parts.passkeys,
+		chain:  chain,
+		signIn: console.signIn, sessionKeys: console.ring,
 		gitHostWebhook: parts.webhook,
 	}
 
@@ -2800,6 +2806,11 @@ func (s *Server) startBackground(ctx context.Context, sweeps *sync.WaitGroup) er
 		})
 	}
 
+	// Each replica that answers sign-ins knows the break-glass passkeys itself.
+	if s.passkeys != nil {
+		sweeps.Go(func() { s.passkeys.RunGlassHints(ctx) })
+	}
+
 	if s.watch != nil {
 		s.watch.begin(ctx)
 	}
@@ -3585,7 +3596,7 @@ type installationDeps struct {
 // tool-neutral installation API, in this order. It is assembly: it calls the
 // constructors of the backup area and of the installation area.
 func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts, error) {
-	none := installationParts{handler: nil, restores: nil, storeChecks: nil, webhook: nil}
+	none := installationParts{handler: nil, restores: nil, storeChecks: nil, webhook: nil, passkeys: nil}
 
 	restores, err := newRestoreService(restoreInputs{
 		settings: cfg.backup, store: cfg.namespaceStore, blobs: cfg.blobStore, watch: cfg.watch,
@@ -3646,6 +3657,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 
 	return installationParts{
 		handler: serverAPI, restores: restores, storeChecks: checks, webhook: svc.gitHost.webhook,
+		passkeys: svc.extras.passkeys,
 	}, nil
 }
 
@@ -3655,6 +3667,7 @@ type installationParts struct {
 	handler     http.Handler
 	restores    *backup.RestoreService
 	storeChecks *storecheck.Service
+	passkeys    *mfasvc.Service
 	// webhook takes the deliveries of the Git host webhook, or is nil when no
 	// Git host store is set.
 	webhook http.Handler

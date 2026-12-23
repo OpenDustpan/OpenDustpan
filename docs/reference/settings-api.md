@@ -132,6 +132,10 @@ values, so `PATCH` does not change them, and its answer does not have the fields
     "failures": 20,
     "failureWindowSeconds": 900,
     "lookupsAtOnce": 8,
+    "lookupsAtOnceOfServer": 16,
+    "waitingFinishes": 1000,
+    "waitingFinishesOfServer": 4000,
+    "breakGlassReloadSeconds": 60,
     "checksAtOnceOfServer": 2,
     "breakGlassChecksAtOnceOfServer": 1,
     "checkWaitSeconds": 5,
@@ -144,7 +148,7 @@ values, so `PATCH` does not change them, and its answer does not have the fields
 
 | Field | Meaning |
 | --- | --- |
-| `untrustedForwarder` | The last request with the header `X-Forwarded-For` or `Forwarded` from a peer that is not a trusted proxy: the time and the address of the peer. `null` when the process that answers got no such request. The server may see all clients of that peer as one address. Each client can send such a header, so the field proves nothing. It never holds the value of the header |
+| `untrustedForwarder` | The last request with the header `X-Forwarded-For` or `Forwarded` from a peer that is not a trusted proxy: the time and the address of the peer. `null` when the process that answers got no such request. The server may see all clients of that peer as one address. Each client can send such a header, so the field proves nothing. It shows only the last peer, so read it more than one time: another client can hide your proxy. It never holds the value of the header |
 | `trustedProxyHeader` | The header that the server reads from a trusted proxy |
 | `trustedProxies` | The trusted proxies, from `--trusted-proxies` |
 
@@ -161,6 +165,10 @@ name ends with `OfServer`: then it is for one server process.
 | `failures` | The failed finishes before a finish with no valid challenge gets 429 |
 | `failureWindowSeconds` | The time that the failures count |
 | `lookupsAtOnce` | The lookups of a passkey at the same time |
+| `lookupsAtOnceOfServer` | The lookups of all addresses at the same time |
+| `waitingFinishes` | The finishes that the server holds at the same time. One more gets 503 |
+| `waitingFinishesOfServer` | The finishes of all addresses that the server holds at the same time. All of them together use about 300 MB: see [Memory during a flood of passkey sign-ins](../guides/architecture-and-sizing.md#memory-during-a-flood-of-passkey-sign-ins) |
+| `breakGlassReloadSeconds` | The time between two loads of the break-glass passkeys that have a queue of their own |
 | `checksAtOnceOfServer` | The checks of a response at the same time |
 | `breakGlassChecksAtOnceOfServer` | The checks for break-glass accounts at the same time. They have their own places |
 | `checkWaitSeconds` | The longest wait for a check |

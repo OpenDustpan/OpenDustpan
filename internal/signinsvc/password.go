@@ -129,6 +129,7 @@ func (s *Service) CompletePassword(ctx context.Context, req *PasswordRequest) (R
 
 	ref := &Request{
 		verifiedPerson: "",
+		spend:          nil,
 		MethodErr:      nil,
 		Entry:          req.Entry,
 		Provider:       req.Provider,
@@ -168,7 +169,14 @@ func (s *Service) CompletePassword(ctx context.Context, req *PasswordRequest) (R
 
 	res, err := s.Complete(
 		ctx,
-		&Request{verifiedPerson: "", MethodErr: methodErr, Entry: req.Entry, Provider: req.Provider, Assertion: a},
+		&Request{
+			verifiedPerson: "",
+			spend:          nil,
+			MethodErr:      methodErr,
+			Entry:          req.Entry,
+			Provider:       req.Provider,
+			Assertion:      a,
+		},
 	)
 	if err != nil {
 		return none, err

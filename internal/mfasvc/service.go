@@ -84,8 +84,9 @@ type Config struct {
 	// Used holds the replay records of the passkey sign-ins.
 	Used UsedResponses
 	// Principals reads the person of a passkey. The passkeys of break-glass
-	// accounts have their own lane at a sign-in.
-	Principals PrincipalReader
+	// accounts have their own lane at a sign-in. It lists the break-glass
+	// accounts, whose passkeys have their own queue.
+	Principals PrincipalRecords
 	RP         mfa.RelyingParty
 	Audit      Auditor
 	Now        func() time.Time
@@ -144,10 +145,12 @@ type Service struct {
 	// watch counts the failed assertions for break-glass accounts. Nil
 	// counts nothing.
 	watch *breakGlassWatch
-	// principals reads the person of a passkey.
-	principals PrincipalReader
+	// principals reads the person of a passkey and the break-glass accounts.
+	principals PrincipalRecords
 	// lanes holds the places for the ends of the sign-ins.
 	lanes *Lanes
+	// glass holds the break-glass passkeys that the process knows.
+	glass *glassHints
 	// decoy is the public key for the check of a passkey that does not exist.
 	decoy []byte
 }
@@ -191,7 +194,7 @@ func New(cfg Config) (*Service, error) {
 	return &Service{
 		store: cfg.Store, used: cfg.Used, rp: cfg.RP, audit: cfg.Audit, now: now, log: log,
 		authz: cfg.Authorizer, reach: cfg.Reach, freshWindow: cfg.FreshWindow, watch: nil,
-		principals: cfg.Principals, lanes: lanes, decoy: decoy,
+		principals: cfg.Principals, lanes: lanes, glass: newGlassHints(), decoy: decoy,
 	}, nil
 }
 
@@ -359,6 +362,8 @@ func (s *Service) FinishRegistration(
 		return none, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "store refused the passkey", err)
 	}
 
+	s.noteGlassPasskey(ctx, key.PersonID, key.CredentialID)
+
 	return key, nil
 }
 
@@ -418,19 +423,19 @@ type SignInStart struct {
 
 // BeginSignIn starts a passkey sign-in. The options name no person. The start
 // is public, so it stores nothing: the caller seals the challenge into a
-// cookie, and gives it back to FinishSignIn. A failure writes an audit entry.
-func (s *Service) BeginSignIn(ctx context.Context, a Actor) (SignInStart, error) {
+// cookie, and gives it back to FinishSignIn. A failure wraps ErrNotRecorded: the
+// caller records it through a limiter.
+func (s *Service) BeginSignIn() (SignInStart, error) {
 	var none SignInStart
 
 	b, err := randomChallenge()
 	if err != nil {
-		return none, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "challenge cannot be made", err)
+		return none, fmt.Errorf("%w: challenge cannot be made: %w", ErrNotRecorded, err)
 	}
 
 	options, err := s.rp.RequestOptions(mfa.CeremonySignIn, b, nil)
 	if err != nil {
-		return none, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "request options cannot be made",
-			err)
+		return none, fmt.Errorf("%w: request options cannot be made: %w", ErrNotRecorded, err)
 	}
 
 	at := s.now()
@@ -575,12 +580,13 @@ func openCeremony(ctx context.Context, s *Service, in *finishInput) (mfa.Passkey
 
 // finishCeremony is FinishAssertion with the result of the relying party. A
 // failure after the lookup of the passkey is counted for the account of the
-// passkey, when the service watches break-glass accounts.
+// passkey, when the service watches break-glass accounts. An outage is no
+// failure of the account, so it is not counted.
 func finishCeremony(ctx context.Context, s *Service, in *finishInput) (mfa.Passkey, mfa.Assertion, error) {
 	var seen mfa.Passkey
 
 	key, got, err := checkCeremony(ctx, s, in, &seen)
-	if err != nil && seen.ID != "" {
+	if err != nil && seen.ID != "" && !errors.Is(err, mfa.ErrUnavailable) {
 		s.noteFailure(ctx, in.actor.Entry, &seen)
 	}
 
@@ -820,6 +826,8 @@ func (s *Service) AddBreakGlassPerson(
 		)
 	}
 
+	s.glass.add(first.CredentialID)
+
 	return p, first, nil
 }
 
@@ -905,6 +913,8 @@ func (s *Service) RotatePasskey(ctx context.Context, a *Actor, personID, oldID s
 	if err := s.store.RotatePasskey(ctx, personID, oldID, next, e); err != nil {
 		return s.refuse(ctx, a.Entry, on(ActionRotateRefused, object), "store refused the rotation", err)
 	}
+
+	s.glass.add(next.CredentialID)
 
 	return nil
 }

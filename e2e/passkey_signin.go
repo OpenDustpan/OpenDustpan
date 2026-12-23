@@ -136,7 +136,7 @@ func seedPasskey(ctx context.Context, st namespace.Store, in *passkeySeed) error
 	rows, ok := st.(interface {
 		mfa.PasskeyStore
 		mfasvc.UsedResponses
-		mfasvc.PrincipalReader
+		mfasvc.PrincipalRecords
 		mfasvc.Auditor
 		access.Store
 	})

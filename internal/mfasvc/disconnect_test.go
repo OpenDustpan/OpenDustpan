@@ -132,3 +132,21 @@ func TestSignInOfAClientThatLeft(t *testing.T) {
 		t.Fatalf("err = %v, failures = %d, want a failed check and 1", err, count.names[alice])
 	}
 }
+
+// TestSignInOutageIsNoFailureOfTheAccount ends a good sign-in while no store can
+// record it. The outage does not count for the break-glass account, so it raises
+// no false alert.
+func TestSignInOutageIsNoFailureOfTheAccount(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	cred, _ := f.register(t, alice, "laptop")
+	svc, _ := f.recording(t, counting(t, false), errReplayStore)
+	count := failureCount{NameLockCounter: nil, names: map[string]int{}}
+	svc.WatchBreakGlass(breakGlassPeople{}, count)
+
+	_, err := f.finishOn(t, svc, signIn(), f.assertion(t, signIn(), cred, same))
+	if !errors.Is(err, mfa.ErrUnavailable) || count.names[alice] != 0 {
+		t.Fatalf("err = %v, failures = %d, want an outage and 0", err, count.names[alice])
+	}
+}

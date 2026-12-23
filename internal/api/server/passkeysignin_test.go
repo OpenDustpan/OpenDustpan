@@ -819,8 +819,9 @@ func TestPasskeySignInBreakGlass(t *testing.T) {
 		t.Fatalf("alerts after a refused sign-in = %+v, want none", got)
 	}
 
-	if e.failures.count() != 0 {
-		t.Errorf("failures = %d, want none: the person only forgot the reason", e.failures.count())
+	// The unit bounds the entries. A spent budget never stops a good sign-in.
+	if e.failures.count() != 1 {
+		t.Errorf("failures = %d, want 1", e.failures.count())
 	}
 
 	cookie := signedIn(t, "break-glass sign-in", e.signIn(t, e.ana, breakGlassReasonText, nil, nil))

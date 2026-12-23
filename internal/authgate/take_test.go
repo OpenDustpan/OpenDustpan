@@ -122,3 +122,24 @@ func TestTakeSlowsAndNeverRefuses(t *testing.T) {
 		}
 	})
 }
+
+// TestTakeWithNoSource takes units for requests with no source in the context.
+// They share one budget and are never free of the limit.
+func TestTakeWithNoSource(t *testing.T) {
+	t.Parallel()
+
+	g, err := authgate.NewRefusing(takeConfig())
+	if err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+
+	for n := range 3 {
+		if _, err := g.Take(t.Context()); err != nil {
+			t.Fatalf("take %d: %v", n, err)
+		}
+	}
+
+	if _, err := g.Take(t.Context()); !errors.Is(err, authgate.ErrLimited) {
+		t.Fatalf("take over the budget = %v, want ErrLimited", err)
+	}
+}

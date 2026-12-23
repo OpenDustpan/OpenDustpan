@@ -7654,6 +7654,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "breakGlassReloadSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
           "checkWaitSeconds": {
             "format": "int64",
             "type": "integer"
@@ -7674,6 +7678,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "lookupsAtOnceOfServer": {
+            "format": "int64",
+            "type": "integer"
+          },
           "startDelaySeconds": {
             "format": "int64",
             "type": "integer"
@@ -7689,19 +7697,31 @@
           "usedChallengesOfServer": {
             "format": "int64",
             "type": "integer"
+          },
+          "waitingFinishes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "waitingFinishesOfServer": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
           "breakGlassChecksAtOnceOfServer",
+          "breakGlassReloadSeconds",
           "checkWaitSeconds",
           "checksAtOnceOfServer",
           "failureWindowSeconds",
           "failures",
           "lookupsAtOnce",
+          "lookupsAtOnceOfServer",
           "startDelaySeconds",
           "startRefillSeconds",
           "starts",
-          "usedChallengesOfServer"
+          "usedChallengesOfServer",
+          "waitingFinishes",
+          "waitingFinishesOfServer"
         ],
         "type": "object"
       },

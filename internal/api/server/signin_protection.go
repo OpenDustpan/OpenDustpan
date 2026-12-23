@@ -37,6 +37,10 @@ type PasskeyLimits struct {
 	CommonPlaces      int
 	BreakGlassPlaces  int
 	LookupsPerAddress int
+	Lookups           int
+	WaitingPerAddress int
+	Waiting           int
+	BreakGlassReload  time.Duration
 	UsedChallenges    int
 }
 
@@ -66,6 +70,10 @@ type passkeyLimitsBody struct {
 	Failures             int   `json:"failures"`
 	FailureWindowSeconds int64 `json:"failureWindowSeconds"`
 	LookupsAtOnce        int   `json:"lookupsAtOnce"`
+	AllLookupsAtOnce     int   `json:"lookupsAtOnceOfServer"`
+	Waiting              int   `json:"waitingFinishes"`
+	AllWaiting           int   `json:"waitingFinishesOfServer"`
+	BreakGlassReload     int64 `json:"breakGlassReloadSeconds"`
 	ChecksAtOnce         int   `json:"checksAtOnceOfServer"`
 	BreakGlassChecks     int   `json:"breakGlassChecksAtOnceOfServer"`
 	CheckWaitSeconds     int64 `json:"checkWaitSeconds"`
@@ -115,10 +123,20 @@ func (h *Handler) installationSettings(body settingsBody) installationSettingsBo
 
 	if l := p.Passkey; l != nil {
 		out.PasskeySignIn = &passkeyLimitsBody{
-			Starts: l.Starts, StartRefillSeconds: seconds(l.StartRefill), StartDelaySeconds: seconds(l.StartDelay),
-			Failures: l.Failures, FailureWindowSeconds: seconds(l.FailureWindow), LookupsAtOnce: l.LookupsPerAddress,
-			ChecksAtOnce: l.CommonPlaces, BreakGlassChecks: l.BreakGlassPlaces, CheckWaitSeconds: seconds(l.CheckWait),
-			UsedChallenges: l.UsedChallenges,
+			Starts:               l.Starts,
+			StartRefillSeconds:   seconds(l.StartRefill),
+			StartDelaySeconds:    seconds(l.StartDelay),
+			Failures:             l.Failures,
+			FailureWindowSeconds: seconds(l.FailureWindow),
+			LookupsAtOnce:        l.LookupsPerAddress,
+			AllLookupsAtOnce:     l.Lookups,
+			Waiting:              l.WaitingPerAddress,
+			AllWaiting:           l.Waiting,
+			BreakGlassReload:     seconds(l.BreakGlassReload),
+			ChecksAtOnce:         l.CommonPlaces,
+			BreakGlassChecks:     l.BreakGlassPlaces,
+			CheckWaitSeconds:     seconds(l.CheckWait),
+			UsedChallenges:       l.UsedChallenges,
 		}
 	}
 

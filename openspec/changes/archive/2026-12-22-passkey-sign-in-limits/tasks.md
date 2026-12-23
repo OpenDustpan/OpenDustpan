@@ -7,6 +7,8 @@
 - [x] 1.5 Slow the starts over the budget. Removal test: `TestWebauthnStartsUseTheResolvedSourceAddress` in `pkg/dustpan`. Entry test: `TestPasskeySignInSlowedStarts`.
 - [x] 1.6 Give no break-glass credential ID to a caller who has not signed in. Test: `TestNoPublicRouteNamesABreakGlassCredential`.
 - [x] 1.7 Put the kind of the sign-in in the limiter key. Test: `TestSignInRouteKeysNeverClash`.
+- [x] 1.8 Give each known break-glass passkey its own queue. Removal test: `TestKnownBreakGlassPassesAFloodOnASlowDatabase` in `pkg/dustpan`. Other tests: `TestKnownPasskeyHasOnePlace`, `TestRunGlassHints` and `TestNewBreakGlassPasskeyIsKnownAtOnce` in `internal/mfasvc`.
+- [x] 1.9 Bound the waiting ends and their body. Removal tests: `TestWaitingEndsAreBounded` in `internal/mfasvc` and `TestPasskeySignInBodyLimit` in `internal/api/server`.
 
 ## 2. Settings and log
 

@@ -44,20 +44,23 @@ func (u *Used) Take(c *Claims, now time.Time) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 
+	if el, ok := u.byDigest[digest]; ok {
+		if old, isUsed := el.Value.(used); isUsed && now.Before(old.expiresAt) {
+			return false
+		}
+	}
+
 	// Each start has the same lifetime, so the oldest elements expire first.
-	// The cap bounds the memory when they do not.
+	// The cap bounds the memory when they do not. A challenge that is refused
+	// removes none.
 	for front := u.order.Front(); front != nil; front = u.order.Front() {
 		old, ok := front.Value.(used)
-		if ok && now.Before(old.expiresAt) && u.order.Len() <= MaxUsed {
+		if ok && now.Before(old.expiresAt) && u.order.Len() < MaxUsed {
 			break
 		}
 
 		delete(u.byDigest, old.digest)
 		u.order.Remove(front)
-	}
-
-	if _, ok := u.byDigest[digest]; ok {
-		return false
 	}
 
 	u.byDigest[digest] = u.order.PushBack(used{expiresAt: c.ExpiresAt, digest: digest})

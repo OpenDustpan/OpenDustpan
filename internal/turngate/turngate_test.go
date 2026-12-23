@@ -5,6 +5,7 @@ import (
 	"errors"
 	"runtime"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -115,6 +116,17 @@ func TestLimitOfOneSource(t *testing.T) {
 		if !got.Load() {
 			t.Fatal("the waiter got no place")
 		}
+
+		// The second call of first gave no place back: one place of the source is
+		// taken, one is free, and the next call waits.
+		defer enter(t, g, "a")()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		if _, err := g.Enter(ctx, "a"); !errors.Is(err, turngate.ErrWaitEnded) {
+			t.Fatalf("a call over the limit = %v, want ErrWaitEnded", err)
+		}
 	})
 }
 
@@ -215,5 +227,33 @@ func TestPlacesHoldUnderLoad(t *testing.T) {
 
 	for _, leave := range leaves {
 		leave()
+	}
+}
+
+// TestSourcesAreForgotten takes and gives back a place for many sources, and
+// gives up a wait. The gate keeps none of them, so a caller with many addresses
+// cannot fill its memory.
+func TestSourcesAreForgotten(t *testing.T) {
+	t.Parallel()
+
+	g := turngate.New(1, 1)
+
+	for n := range 1000 {
+		enter(t, g, strconv.Itoa(n))()
+	}
+
+	leave := enter(t, g, "first")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, err := g.Enter(ctx, "late"); !errors.Is(err, turngate.ErrWaitEnded) {
+		t.Fatalf("enter = %v, want ErrWaitEnded", err)
+	}
+
+	leave()
+
+	if n := g.Sources(); n != 0 {
+		t.Fatalf("sources = %d, want 0", n)
 	}
 }

@@ -417,7 +417,7 @@ func TestPasskeySignInFailsClosedWithNoKeyRing(t *testing.T) {
 		name, target, cause string
 		seal, open          bool
 	}{
-		{name: "start", target: signInBeginTarget, cause: "challenge cannot be sealed", seal: true, open: false},
+		{name: "start", target: signInBeginTarget, cause: "", seal: true, open: false},
 		{name: "end", target: signInFinishTarget, cause: "", seal: false, open: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

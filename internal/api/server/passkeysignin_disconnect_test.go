@@ -436,3 +436,47 @@ func TestPasskeySignInCountEntryNamesTheCause(t *testing.T) {
 		})
 	}
 }
+
+// TestPasskeySignInStartOutageIsNoFlood sends many starts while the key ring
+// cannot seal. The address gets one entry, with the cause.
+func TestPasskeySignInStartOutageIsNoFlood(t *testing.T) {
+	t.Parallel()
+
+	e := newPasskeySignInEnvWith(t, func(in *apiserver.SignIn, _ *sqlite.Store) {
+		in.ChallengeSealer = downSealer{Sealer: in.ChallengeSealer, seal: true, open: false}
+	})
+	mark := lastSequence(serverEntries(t, e.f.store))
+
+	for range 20 {
+		want(t, "start", e.post(t, signInBeginTarget, "", nil), http.StatusServiceUnavailable, errcode.MFAUnavailable)
+	}
+
+	n := len(entriesAfter(serverEntries(t, e.f.store), mark))
+	if n != 1 || e.freeRefusals(t, mark, "challenge cannot be made or sealed") != 1 {
+		t.Errorf("entries = %d, want one with the cause", n)
+	}
+}
+
+// TestPasskeySignInOfADisabledPersonIsNoFlood sends many good responses of a
+// disabled person from an address with a spent failure budget. They get the
+// answer of a failed sign-in and make one entry.
+func TestPasskeySignInOfADisabledPersonIsNoFlood(t *testing.T) {
+	t.Parallel()
+
+	e := newPasskeySignInEnv(t)
+	if err := e.f.store.DisablePrincipal(t.Context(), "prn-lena", disableEntry()); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+
+	e.failures.refuse = true
+	mark := lastSequence(serverEntries(t, e.f.store))
+
+	for range 10 {
+		want(t, "disabled person", e.signIn(t, e.lena, "", nil, nil), http.StatusUnauthorized, errcode.MFASignInFailed)
+	}
+
+	n := len(entriesAfter(serverEntries(t, e.f.store), mark))
+	if n != 1 || e.freeRefusals(t, mark, "no failure budget left") != 1 {
+		t.Errorf("entries = %d, want one for all the refusals", n)
+	}
+}

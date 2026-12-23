@@ -31,6 +31,7 @@ func sweepChainServer(
 		lockWatch:            nil,
 		tokenWarnings:        nil,
 		sessionKeys:          nil,
+		passkeys:             nil,
 		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil, namespaces: nil},
 		tlsPolicy:            tlspolicy.Policy{},
 		claimSweeper:         nil,

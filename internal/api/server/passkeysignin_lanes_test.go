@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -165,30 +166,53 @@ func TestPasskeySignInSlowedStarts(t *testing.T) {
 	}
 }
 
-// TestPasskeySignInFailuresOverTheBudgetShareAnEntry sends bad responses with a
-// good challenge from an address with a spent failure budget. Each one gets the
-// answer of its check, and they make one audit entry. A sign-in from the same
-// address passes.
+// TestPasskeySignInFailuresOverTheBudgetShareAnEntry sends bad responses and bad
+// bodies with a good challenge from an address with a spent failure budget. Each
+// one gets the answer of its check, and those of one kind make one audit entry. A
+// sign-in from the same address passes.
 func TestPasskeySignInFailuresOverTheBudgetShareAnEntry(t *testing.T) {
 	t.Parallel()
 
-	e := newPasskeySignInEnv(t)
-	e.failures.refuse = true
-	mark := lastSequence(serverEntries(t, e.f.store))
+	for _, tc := range []struct {
+		send func(t *testing.T, e *passkeySignInEnv)
+		name string
+	}{
+		{
+			name: "bad response",
+			send: func(t *testing.T, e *passkeySignInEnv) {
+				t.Helper()
+				want(t, "bad response", e.signIn(t, e.lena, "", nil, badSignature), http.StatusUnauthorized,
+					errcode.MFASignInFailed)
+			},
+		},
+		{
+			name: "bad body",
+			send: func(t *testing.T, e *passkeySignInEnv) {
+				t.Helper()
+				e.begin(t)
+				want(t, "bad body", e.post(t, signInFinishTarget, "[]", nil), http.StatusBadRequest, "")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	for range 10 {
-		want(t, "bad response", e.signIn(t, e.lena, "", nil, badSignature), http.StatusUnauthorized,
-			errcode.MFASignInFailed)
-		e.begin(t)
-		want(t, "bad body", e.post(t, signInFinishTarget, "[]", nil), http.StatusBadRequest, "")
+			e := newPasskeySignInEnv(t)
+			e.failures.refuse = true
+			mark := lastSequence(serverEntries(t, e.f.store))
+
+			for range 10 {
+				tc.send(t, e)
+			}
+
+			fresh := entriesAfter(serverEntries(t, e.f.store), mark)
+			if len(fresh) != 1 || e.freeRefusals(t, mark, "no failure budget left") != 1 {
+				t.Errorf("entries = %+v, want one for all the refusals", fresh)
+			}
+
+			signedIn(t, "break-glass sign-in", e.signIn(t, e.ana, breakGlassReasonText, nil, nil))
+		})
 	}
-
-	fresh := entriesAfter(serverEntries(t, e.f.store), mark)
-	if len(fresh) != 1 || e.freeRefusals(t, mark, "no failure budget left") != 1 {
-		t.Errorf("entries = %+v, want one for all the refusals", fresh)
-	}
-
-	signedIn(t, "break-glass sign-in", e.signIn(t, e.ana, breakGlassReasonText, nil, nil))
 }
 
 // credentialIDs returns the texts in which an answer could hold the credential
@@ -280,7 +304,8 @@ func TestSettingsShowTheSignInProtection(t *testing.T) {
 		Passkey: &apiserver.PasskeyLimits{
 			StartRefill: 2 * time.Second, StartDelay: time.Second, FailureWindow: 15 * time.Minute,
 			CheckWait: 5 * time.Second, Starts: 30, Failures: 20, CommonPlaces: 4, BreakGlassPlaces: 1,
-			LookupsPerAddress: 8, UsedChallenges: 10000,
+			LookupsPerAddress: 8, Lookups: 16, WaitingPerAddress: 1000,
+			Waiting: 4000, BreakGlassReload: time.Minute, UsedChallenges: 10000,
 		},
 	})
 
@@ -291,7 +316,8 @@ func TestSettingsShowTheSignInProtection(t *testing.T) {
 		`"clientAddress":{"untrustedForwarder":{"lastSeenAt":"2026-11-06T12:00:00Z","peer":"10.0.0.5"},` +
 			`"trustedProxyHeader":"x-forwarded-for","trustedProxies":["10.1.0.0/16"]}`,
 		`"passkeySignInLimits":{"starts":30,"startRefillSeconds":2,"startDelaySeconds":1,"failures":20,` +
-			`"failureWindowSeconds":900,"lookupsAtOnce":8,"checksAtOnceOfServer":4,` +
+			`"failureWindowSeconds":900,"lookupsAtOnce":8,"lookupsAtOnceOfServer":16,` +
+			`"waitingFinishes":1000,"waitingFinishesOfServer":4000,"breakGlassReloadSeconds":60,"checksAtOnceOfServer":4,` +
 			`"breakGlassChecksAtOnceOfServer":1,"checkWaitSeconds":5,"usedChallengesOfServer":10000}`,
 	} {
 		if !strings.Contains(got.body, part) {
@@ -305,4 +331,56 @@ func TestSettingsShowTheSignInProtection(t *testing.T) {
 	if strings.Contains(changed.body, "clientAddress") {
 		t.Errorf("answer to a PATCH = %s, want the settings only", changed.body)
 	}
+}
+
+// TestKnownBreakGlassPasskeyLooksLikeAnother ends a sign-in of a break-glass
+// account with a wrong signature, on a service that knows its passkey and on one
+// that does not. The answers and the audit causes are the same, so the queue of
+// the known passkeys tells a caller nothing.
+func TestKnownBreakGlassPasskeyLooksLikeAnother(t *testing.T) {
+	t.Parallel()
+
+	answers := make([]string, 0, 2)
+
+	for _, known := range []bool{true, false} {
+		e := newPasskeySignInEnvWith(t, func(in *apiserver.SignIn, st *sqlite.Store) {
+			if !known {
+				in.PasskeySignIn = newRoutePasskeys(t, st)
+			}
+		})
+		mark := lastSequence(serverEntries(t, e.f.store))
+		rec := e.signIn(t, e.ana, breakGlassReasonText, nil, badSignature)
+		want(t, "wrong signature", rec, http.StatusUnauthorized, errcode.MFASignInFailed)
+
+		header := rec.Header().Clone()
+		header.Del("X-Request-ID")
+		answers = append(answers, fmt.Sprint(rec.Body.String(), header, e.causeOf(t, mark)))
+	}
+
+	if answers[0] != answers[1] {
+		t.Errorf("known passkey: %s\nother passkey: %s", answers[0], answers[1])
+	}
+}
+
+// TestPasskeySignInBodyLimit ends a sign-in with a body that is a little larger
+// than the limit. The answer names the limit, and nothing waits for a check.
+func TestPasskeySignInBodyLimit(t *testing.T) {
+	t.Parallel()
+
+	e, svc := newBusyEnv(t)
+	_, body := e.goodFinish(t)
+	pad := func(size int) string { return body + strings.Repeat(" ", size-len(body)) }
+
+	rec := e.post(t, signInFinishTarget, pad(apiserver.MaxSignInBodyForTest+1), nil)
+	want(t, "body over the limit", rec, http.StatusRequestEntityTooLarge, errcode.RequestBodyTooLarge)
+
+	limit := strconv.Itoa(apiserver.MaxSignInBodyForTest)
+	if !strings.Contains(rec.Body.String(), limit) || svc.ends != 0 {
+		t.Errorf("answer = %s, ends = %d, want the limit %s and 0", rec.Body, svc.ends, limit)
+	}
+
+	svc.busy = false
+	_, body = e.goodFinish(t)
+
+	signedIn(t, "body at the limit", e.post(t, signInFinishTarget, pad(apiserver.MaxSignInBodyForTest), nil))
 }

@@ -65,10 +65,18 @@ func TestUsedForgetsTheOldest(t *testing.T) {
 	at := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
 	u := signinchallenge.NewUsed()
 
-	for n := range uint64(signinchallenge.MaxUsed + 1) {
+	for n := range uint64(signinchallenge.MaxUsed) {
 		if !u.Take(start(n, at), at) {
 			t.Fatalf("challenge %d was refused", n)
 		}
+	}
+
+	if u.Take(start(0, at), at) || u.Take(start(1, at), at) {
+		t.Fatal("a challenge was forgotten under the bound")
+	}
+
+	if !u.Take(start(signinchallenge.MaxUsed, at), at) {
+		t.Fatal("a new challenge was refused at the bound")
 	}
 
 	if u.Take(start(1, at), at) {

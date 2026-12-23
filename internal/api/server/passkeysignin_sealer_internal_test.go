@@ -22,7 +22,7 @@ type unusedPasskeys struct {
 	t *testing.T
 }
 
-func (u unusedPasskeys) BeginSignIn(context.Context, mfasvc.Actor) (mfasvc.SignInStart, error) {
+func (u unusedPasskeys) BeginSignIn() (mfasvc.SignInStart, error) {
 	u.t.Error("the start reached the service with no sealer")
 
 	var none mfasvc.SignInStart

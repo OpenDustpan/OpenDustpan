@@ -90,7 +90,12 @@ func runPasskeyFloodOnStore(t *testing.T, env *e2e.Env) {
 	}
 
 	flood(t, env, func(ctx context.Context, i int, browser *http.Client) error {
-		return badEnd(ctx, env, browser, auth, stranger, i%2 == 0)
+		if i%2 == 0 {
+			return strangerEnd(ctx, env, browser, auth, stranger)
+		}
+
+		// An end with no challenge.
+		return floodEnd(ctx, env, browser, "{}", http.StatusUnauthorized, http.StatusTooManyRequests)
 	})
 	signIn("break-glass sign-in after 1,000 bad ends")
 
@@ -195,34 +200,32 @@ func floodStart(ctx context.Context, env *e2e.Env, browser *http.Client) ([]byte
 	return challenge, nil
 }
 
-// badEnd ends a sign-in with a credential that the server does not know, with a
-// challenge of its own start or with none.
-func badEnd(
+// strangerEnd ends a sign-in with a challenge of its own start and with cred, a
+// credential that the server does not know.
+func strangerEnd(
 	ctx context.Context, env *e2e.Env, browser *http.Client, auth *webauthntest.Authenticator,
-	cred *webauthntest.Credential, withStart bool,
+	cred *webauthntest.Credential,
 ) error {
-	body := "{}"
-	allowed := []int{http.StatusUnauthorized, http.StatusTooManyRequests}
-
-	if withStart {
-		challenge, err := floodStart(ctx, env, browser)
-		if err != nil {
-			return err
-		}
-
-		// Assert changes the counter of its credential, so each end has a copy.
-		mine := *cred
-
-		response, err := auth.Assert(&mine, webauthntest.For(challenge))
-		if err != nil {
-			return fmt.Errorf("assert: %w", err)
-		}
-
-		body = `{"response":` + string(response) + `}`
-		// A valid challenge is never refused for the budget of the address.
-		allowed = []int{http.StatusUnauthorized, http.StatusServiceUnavailable}
+	challenge, err := floodStart(ctx, env, browser)
+	if err != nil {
+		return err
 	}
 
+	// Assert changes the counter of its credential, so each end has a copy.
+	mine := *cred
+
+	response, err := auth.Assert(&mine, webauthntest.For(challenge))
+	if err != nil {
+		return fmt.Errorf("assert: %w", err)
+	}
+
+	// A valid challenge is never refused for the budget of the address.
+	return floodEnd(ctx, env, browser, `{"response":`+string(response)+`}`,
+		http.StatusUnauthorized, http.StatusServiceUnavailable)
+}
+
+// floodEnd sends the end body and fails unless the status is one of allowed.
+func floodEnd(ctx context.Context, env *e2e.Env, browser *http.Client, body string, allowed ...int) error {
 	status, answer, err := floodPost(ctx, env, browser, "/api/dustpan/v1/sign-in/passkey/finish", body)
 	if err != nil {
 		return err

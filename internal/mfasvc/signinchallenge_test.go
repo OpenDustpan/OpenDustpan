@@ -121,7 +121,7 @@ func TestSignInStartStoresNothing(t *testing.T) {
 	seen := map[[signinchallenge.Size]byte]bool{}
 
 	for range 50 {
-		start, err := svc.BeginSignIn(t.Context(), anonymous())
+		start, err := svc.BeginSignIn()
 		if err != nil {
 			t.Fatalf("begin: %v", err)
 		}

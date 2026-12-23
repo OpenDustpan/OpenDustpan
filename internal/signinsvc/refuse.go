@@ -38,11 +38,14 @@ func entryOf(base *audit.Entry, subject, idpSubject string) audit.Entry {
 }
 
 // refuse writes the audit entry of the refused sign-in r and returns the
-// *RefusedError.
+// *RefusedError. A refusal with a spent budget has no entry.
 func (s *Service) refuse(ctx context.Context, req *Request, r *refusal) error {
-	s.record(ctx, req, r)
+	spent := req.spend != nil && !req.spend(ctx)
+	if !spent {
+		s.record(ctx, req, r)
+	}
 
-	return &RefusedError{Reason: r.reason, Answer: r.answer, cause: r.cause}
+	return &RefusedError{Reason: r.reason, Answer: r.answer, cause: r.cause, unrecorded: spent}
 }
 
 // denyTimeout is the longest time that the append of a refusal takes.

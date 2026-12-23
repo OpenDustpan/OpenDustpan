@@ -20,6 +20,18 @@ type PrincipalReader interface {
 	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
 }
 
+// PrincipalRecords reads the principal records of the installation. The record
+// store meets it.
+type PrincipalRecords interface {
+	PrincipalReader
+	// ListPrincipals returns the principals that exist, ordered by subject: the
+	// rows of q, with the subject as the key. The service reads the break-glass
+	// accounts from it.
+	ListPrincipals(
+		ctx context.Context, q principal.Query, kind principal.Kind, source principal.Source,
+	) ([]principal.Principal, int64, error)
+}
+
 // breakGlassWatch counts the failed assertions for the passkeys of
 // break-glass accounts. It raises an alert and locks nothing.
 type breakGlassWatch struct {

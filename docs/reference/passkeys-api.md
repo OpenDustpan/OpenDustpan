@@ -188,10 +188,19 @@ request: an IPv4 address, or the first 64 bits of an IPv6 address.
   its check.
 - **Checks.** The server checks one response at a time for each 2 CPU cores, and
   one at least. The passkeys of break-glass accounts have one place of their own.
-  One address has at most 8 lookups of a passkey at the same time. The addresses
-  take turns. A finish waits 5 seconds at most. Then it gets 503 with the error
+  One address has at most 8 lookups of a passkey at the same time, and all
+  addresses together have 16. The addresses take turns. A finish waits 5 seconds at most. Then it gets 503 with the error
   code `mfa.sign-in-busy` and the header `Retry-After`. Its challenge stays good:
   send the same response again.
+- **Waiting finishes.** The server holds at most 1,000 finishes of one address and
+  4,000 of all addresses. One more gets the same 503 at once.
+- **Known break-glass passkeys.** Each server process knows the passkeys of the
+  break-glass accounts. A finish with one of them has a queue of its own and does
+  not wait behind other finishes. A process knows a passkey that it stored at once.
+  It loads the others each minute. A new passkey can wait in the common queue on
+  another process until then.
+
+The body of a finish has a limit of 16 KiB.
 
 `GET /api/dustpan/v1/settings` answers these numbers in the field
 `passkeySignInLimits`: see
@@ -219,8 +228,9 @@ send.
 The failures count by source address and never by credential. A count by
 credential would let a person who knows a credential ID lock the owner out.
 No answer gives the credential ID of a break-glass account to a caller who has
-not signed in. A caller who knows it from another source can fill the place of
-the break-glass accounts, and then a break-glass sign-in waits its turn.
+not signed in. A caller who knows it from another source can fill the queue of
+that passkey, and then its sign-in waits as each other sign-in does. The other
+break-glass accounts keep their queues.
 The sign-in with a passkey reads no lock of a user name, so a lock of the
 password does not stop it.
 
@@ -270,9 +280,10 @@ not a break-glass account. A counter that did not grow also suspends the
 passkey.
 
 For an unknown passkey, the server checks the signature against a key of its own
-that no person has. So the answer and the work are the same as for a wrong
-signature, and they do not tell that the passkey exists. The time is about the
-same, but not equal: a key of another kind takes another time.
+that no person has. So the answer is the same as for a wrong signature, and it does not
+tell that the passkey exists. The time is about the same, but not equal. A key of
+another kind takes another time. After a wrong signature for a passkey that
+exists, the server also reads its person and can count the failure.
 
 ## Errors
 

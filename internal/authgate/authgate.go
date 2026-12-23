@@ -421,12 +421,15 @@ func (g *Gate) Fail(ctx context.Context) {
 // cap of the source is full, and identity.ErrRateLimited when ctx ends during
 // the wait. With no request in ctx, it returns at once.
 func (g *Gate) Take(ctx context.Context) (bool, error) {
-	req, ok := ctx.Value(key{}).(*request)
-	if !ok || req == nil {
-		return false, nil
+	// Defense in depth: the middleware of the server gives each request its
+	// source. This default stays so that a request without one shares one budget
+	// and is never free of the limit.
+	source := unknownSource
+	if req, ok := ctx.Value(key{}).(*request); ok && req != nil {
+		source = req.source
 	}
 
-	held, err := g.waitTurn(ctx, req.source, takeUnit)
+	held, err := g.waitTurn(ctx, source, takeUnit)
 	if err != nil {
 		return false, err
 	}
@@ -436,7 +439,7 @@ func (g *Gate) Take(ctx context.Context) (bool, error) {
 	}
 
 	g.keep(held)
-	g.countShared(ctx, req.source)
+	g.countShared(ctx, source)
 
 	return false, nil
 }

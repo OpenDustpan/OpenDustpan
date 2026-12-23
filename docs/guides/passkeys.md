@@ -181,7 +181,11 @@ seconds more:
   the sign-in again always gets a check of the passkey.
 - The checks of the passkeys take turns between the addresses. Break-glass
   accounts have a place of their own. After a wait of 5 seconds the answer is 503
-  with the error code `mfa.sign-in-busy`: try again.
+  with the error code `mfa.sign-in-busy`: try again. When very many requests wait
+  already, this answer comes at once.
+- The passkey of a break-glass account does not wait behind the requests of other
+  people. With more than one server process, this is true 1 minute after you add
+  the passkey.
 
 The address is the client address that the server resolves: a forwarding header
 counts only when a trusted proxy sent it. An IPv6 source is its /64 range. When
@@ -220,7 +224,9 @@ The field `clientAddress.untrustedForwarder` holds the time and the address of
 the last peer that sent a forwarding header and is not a trusted proxy. The log
 has a warning for it, at most one in an hour. If the address is your reverse
 proxy, add it to `--trusted-proxies` and start the server again. If you do not
-know the address, do not add it: each client can send such a header.
+know the address, do not add it: each client can send such a header. For the same
+reason, the last peer can be another client that hides your proxy. Read the field
+more than one time.
 
 ## List the passkeys
 
