@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +42,10 @@ const largeObjectSize = 4 << 20
 // parallel-put case. Eight overlaps on a multicore runner while the case
 // stays fast.
 const parallelPuts = 8
+
+// listRaceKeys is the number of keys that go, and of keys that stay, in the
+// case that lists during deletes.
+const listRaceKeys = 24
 
 // Run executes the conformance suite against stores produced by newStore.
 func Run(t *testing.T, newStore Factory) {
@@ -89,6 +94,11 @@ func Run(t *testing.T, newStore Factory) {
 	t.Run("list of a missing prefix is empty", func(t *testing.T) {
 		t.Parallel()
 		testListMissing(t, newStore(t))
+	})
+
+	t.Run("list during deletes returns each object that stays", func(t *testing.T) {
+		t.Parallel()
+		testListDuringDeletes(t, newStore(t))
 	})
 
 	t.Run("ping answers on a healthy store and fails on a canceled context", func(t *testing.T) {
@@ -373,6 +383,86 @@ func testListMissing(t *testing.T, s blob.Store) {
 	if _, err := ListAll(ctx, s, "tofu/ws-1/"); err == nil {
 		t.Fatal("list with canceled context = nil, want error")
 	}
+}
+
+// testListDuringDeletes lists while other goroutines delete keys, each the
+// last key of its directory. Each list succeeds, holds each key that stays,
+// and holds no key that was never put.
+func testListDuringDeletes(t *testing.T, s blob.Store) {
+	t.Helper()
+
+	doomed := make([]blob.Key, 0, listRaceKeys)
+	stay := make([]string, 0, listRaceKeys)
+	known := map[string]bool{}
+
+	for i := range listRaceKeys {
+		gone := mustKey(t, fmt.Sprintf("race/%02d-gone/deep/key", i))
+		kept := mustKey(t, fmt.Sprintf("race/%02d-stay/key", i))
+
+		put(t, s, gone, []byte("x"))
+		put(t, s, kept, []byte("x"))
+
+		doomed = append(doomed, gone)
+		stay = append(stay, kept.String())
+		known[gone.String()], known[kept.String()] = true, true
+	}
+
+	ctx := t.Context()
+	errs := make([]error, len(doomed))
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		var wg sync.WaitGroup
+
+		for i, key := range doomed {
+			wg.Go(func() { errs[i] = s.Delete(ctx, key) })
+		}
+
+		wg.Wait()
+	}()
+
+	for running := true; running; {
+		select {
+		case <-done:
+			running = false // One more list, after the last delete.
+		default:
+		}
+
+		got, err := ListAll(ctx, s, "race/")
+		if err != nil {
+			<-done
+			t.Fatalf("list during deletes: %v", err)
+		}
+
+		if problem := listRaceProblem(objectKeys(got), stay, known); problem != "" {
+			<-done
+			t.Fatalf("list during deletes: %s", problem)
+		}
+	}
+
+	if err := errors.Join(errs...); err != nil {
+		t.Fatalf("delete during lists: %v", err)
+	}
+}
+
+// listRaceProblem says what is wrong with got: a key of stay that is missing,
+// or a key that is not in known. It returns "" for a correct list.
+func listRaceProblem(got, stay []string, known map[string]bool) string {
+	for _, key := range stay {
+		if !slices.Contains(got, key) {
+			return "the key " + key + " stays, but the list does not hold it"
+		}
+	}
+
+	for _, key := range got {
+		if !known[key] {
+			return "the key " + key + " was never put"
+		}
+	}
+
+	return ""
 }
 
 // ListAll walks every page under prefix and returns the objects. Test code that
