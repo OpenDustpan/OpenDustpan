@@ -20,7 +20,7 @@
 - [ ] 2.1b Prove recovery after a crash between claim commit and start. On lease expiry the next tick must retry the same slot without a duplicate start. Transaction rollback cannot recover a committed move.
 - [ ] 2.2 Verify admission at start, including the run-as grant, lease, pause and current frequency. `Scheduled` checks `IsSlot` on the row it read. A change after that read can invalidate the slot. Bind the check to the claim or start transaction. Schedule triggers lack a run-as principal (ADR 369 decision 7). Keep the `ErrRunAs` refusal and one `trigger.run-as-denied` entry (ADR 370 decision 1) and the job starter's refusal of automatic sources until admission is defined and verified.
 - [ ] 2.3 Wire the durable `trigger.schedule` tick each minute (ADR 267 decision 18). Use the tick time, claim the latest due slot for one catch-up run and record each skipped slot with the trigger, slot and reason. `Scheduled` writes no record when it refuses a foreign slot with `ErrInvalid`. Verify minute ticks and catch-up in the durable suite.
-- [ ] 2.4 Add the docs page for schedule triggers in the NEW file docs/guides/schedule-triggers.md. Check: `make docs-lint` passes
+- [x] 2.4 Add the docs page for schedule triggers in the NEW file docs/guides/schedule-triggers.md. Check: `make docs-lint` passes
 
 ## 3. Side effects (computed from main)
 
@@ -28,7 +28,7 @@
 
 ## 4. Definition of done
 
-- [ ] 4.1 Check the trigger routes declare their actions, and that the tick has no public route. Check: Route test lists the actions
+- [x] 4.1 Check the trigger routes declare their actions, and that the tick has no public route. Check: Route test lists the actions
 - [ ] 4.2 Add an e2e step in the NEW file e2e/schedule_trigger_test.go: save a daily trigger with `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` with a personal token of a namespace administrator, then read the job with `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}`. Check: e2e step shows one plan job with source kind schedule.
-- [ ] 4.3 Agent pre-run (human run-through in person-steps (add-schedule-triggers-due-claim 4.3)): Run a usability check of the docs page, with each error naming one command. Check: The persona follows the page alone. Record the transcript in the pull request body.
+- [x] 4.3 Agent pre-run (human run-through in person-steps (add-schedule-triggers-due-claim 4.3)): Run a usability check of the docs page, with each error naming one command. Check: The persona follows the page alone. Record the transcript in the pull request body.
 - [ ] 4.4 Run make check. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
