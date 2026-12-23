@@ -242,6 +242,12 @@ func createDatabaseFile(path string) error {
 // and refuse a wide mode or a link. A missing database file makes no sidecar
 // file, and the check decides there too.
 func makeSidecarFiles(path string) error {
+	return makeFilesOf(path, databaseFiles(path)[1:]...)
+}
+
+// makeFilesOf makes each missing file in names with the mode of the database
+// file at path, by the rules of makeSidecarFiles.
+func makeFilesOf(path string, names ...string) error {
 	info, err := os.Lstat(path)
 
 	switch {
@@ -254,7 +260,7 @@ func makeSidecarFiles(path string) error {
 		return nil
 	}
 
-	for _, name := range databaseFiles(path)[1:] {
+	for _, name := range names {
 		file, createErr := os.OpenFile(filepath.Clean(name), os.O_RDWR|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
 		if errors.Is(createErr, os.ErrExist) {
 			continue

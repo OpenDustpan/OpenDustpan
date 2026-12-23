@@ -48,8 +48,8 @@ type statFile interface {
 // driver reads.
 //
 // Limit: SQLite opens the -shm file through the shared-memory code of the
-// driver at its first use, not through this VFS. The path checks of the store
-// and of privateConnector cover that file, and the directory permissions are
+// driver at its first use, not through this VFS. makeBeforeOpen makes that file
+// private, the path checks of the store and of privateConnector cover it, and the directory permissions are
 // the layer that stops a swap of it.
 type privateVFS struct {
 	vfs.VFSFilename
@@ -80,6 +80,10 @@ func (p privateVFS) Open(name string, flags vfs.OpenFlag) (vfs.File, vfs.OpenFla
 // the wrap of its error hides the extended code of the driver, and the text
 // of the error stays.
 func (p privateVFS) OpenFilename(name *vfs.Filename, flags vfs.OpenFlag) (vfs.File, vfs.OpenFlag, error) {
+	if err := makeBeforeOpen(name, flags); err != nil {
+		return nil, flags, err
+	}
+
 	file, outFlags, err := p.VFSFilename.OpenFilename(name, flags)
 	if err != nil {
 		return nil, outFlags, fmt.Errorf("open sqlite file: %w", err)
@@ -94,6 +98,34 @@ func (p privateVFS) OpenFilename(name *vfs.Filename, flags vfs.OpenFlag) (vfs.Fi
 	}
 
 	return file, outFlags, nil
+}
+
+// makeBeforeOpen makes the file that SQLite is about to open, when the file is
+// missing and the driver would make it. The driver makes a file with mode 0666
+// narrowed by the umask, and sets the mode after that or, for the -shm file,
+// never.
+//
+// For the -wal file it makes the -shm file too. The last connection that
+// closes deletes both files, and it needs the exclusive lock on the database
+// file for this. SQLite opens the -wal file when it holds a shared lock on the
+// database file, and keeps this lock while it uses the -shm file. Thus no other
+// connection, also of another process, can delete the files between this call
+// and their use.
+//
+// Defense in depth: privateConnector makes the files before the connect and
+// checks them after it. This step does not rely on either: another connection
+// can delete the files after privateConnector made them.
+func makeBeforeOpen(name *vfs.Filename, flags vfs.OpenFlag) error {
+	switch {
+	case name == nil || flags&vfs.OPEN_CREATE == 0:
+		return nil
+	case flags&vfs.OPEN_WAL != 0:
+		return makeSidecarFiles(name.Database())
+	case flags&vfs.OPEN_MAIN_JOURNAL != 0:
+		return makeFilesOf(name.Database(), name.String())
+	default:
+		return nil
+	}
 }
 
 // closedVFS refuses each call. The private VFS uses it when the driver has no

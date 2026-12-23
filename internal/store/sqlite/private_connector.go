@@ -25,7 +25,10 @@ import (
 //     (privateVFS) checks the open file by its descriptor. The DSN of the
 //     caller cannot select another VFS: openPrivate and openGuardedFile add
 //     the parameter.
-//  4. After the connect, this connector checks each sidecar file that exists.
+//  4. Before SQLite opens the -wal file, the private VFS makes a missing -wal
+//     and -shm file (makeBeforeOpen). The last connection that closes deletes
+//     the files that step 1 made, but it cannot delete these.
+//  5. After the connect, this connector checks each sidecar file that exists.
 //     A file that is not regular, or that group or other users can access,
 //     fails the connect with ErrFileMode, and the new connection closes. The
 //     check never changes a file and never changes the umask.
