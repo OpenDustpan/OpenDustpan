@@ -483,6 +483,7 @@ schedule.
 | `breakGlass` | `reason` and `freeze`, when the job started through an active change freeze |
 | `trigger` | `id` of the trigger that started the job, and `saver`, the subject of its last saver at the start. The field is not there when no trigger started the job. See the [triggers guide](../guides/run-triggers.md). |
 | `delivery` | The result of the deliver phase of a write-back job |
+| `cleanup` | What the server did with the branch of a write-back job that ended without success: `state`, `branch`, `reason` and `at`. The `state` is `closing` (the server starts to close the review request), `deleting`, `deleted`, `absent` (the Git host has no such branch) or `kept`. The `reason` tells why a branch stays, for example because a person pushed to it. The field is not there before the first result, and for a direct push. |
 | `closed` | The state version that ended a write-back job |
 | `verification` | `pending`, `verified` or `unverified`, after the job closed |
 | `version` | A number that grows with each change of the job record |

@@ -252,6 +252,8 @@ func driveArtifactSweep(t *testing.T, w blobWaitWorld) {
 		Trigger:        nil,
 		Delivery:       nil,
 		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
 		Verification:   job.VerificationNone,
 		IdempotencyKey: "",
 		RequestHash:    "",

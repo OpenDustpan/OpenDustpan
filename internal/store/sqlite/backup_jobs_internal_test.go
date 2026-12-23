@@ -71,6 +71,7 @@ func seedJobRow(t *testing.T, s *Store) job.ID {
 	}
 
 	j := job.Job{
+		Intent: nil, Cleanup: nil,
 		ID: stagedJobID, State: job.StateQueued, Wait: job.WaitNone, WaitsFor: "", Reason: "", Current: 0,
 		StartedBy: "al", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil,
 		Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "",

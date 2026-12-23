@@ -231,6 +231,7 @@ func stateWriteJob(t *testing.T, s *postgres.Store, fence namespace.Fence, unit 
 	}
 
 	j := job.Job{
+		Intent: nil, Cleanup: nil,
 		ID: job.ID(
 			ident.NewID(job.IDPrefix),
 		),

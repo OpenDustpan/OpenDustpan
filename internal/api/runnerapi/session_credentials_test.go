@@ -385,6 +385,7 @@ func dispatchPlanFixture(t *testing.T, e *env, in credentialsJob, ref *job.Trigg
 	pool, unit, timeout, starterID := in.pool, in.unit, in.timeout, in.starterID
 
 	j := job.Job{
+		Intent: nil, Cleanup: nil,
 		ID:          job.ID(ident.NewID(job.IDPrefix)),
 		NamespaceID: "",
 		Spec: job.Spec{

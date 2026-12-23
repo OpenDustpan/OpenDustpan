@@ -173,6 +173,8 @@ func awaitingWriteBackJob(
 		UpdatedAt:      time.Time{},
 		StateChangedAt: time.Time{},
 		NamespaceID:    "",
+		Intent:         nil,
+		Cleanup:        nil,
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationApply, Purpose: job.PurposeNone, Executor: job.ExecutorWriteBack,
 			Location: job.Location{
@@ -328,6 +330,8 @@ func stateWriteJob(t *testing.T, s *sqlite.Store, fence namespace.Fence, unit id
 		UpdatedAt:      time.Time{},
 		StateChangedAt: time.Time{},
 		NamespaceID:    "",
+		Intent:         nil,
+		Cleanup:        nil,
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationPlan, Purpose: job.PurposeNone, Executor: job.ExecutorRunner,
 			Location: job.Location{

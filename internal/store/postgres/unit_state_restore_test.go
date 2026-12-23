@@ -149,6 +149,7 @@ func plannedApplyJob(
 	at := time.UnixMilli(unitStateWriteAtMs).UTC()
 
 	j := job.Job{
+		Intent: nil, Cleanup: nil,
 		ID: job.ID(
 			ident.NewID(job.IDPrefix),
 		),

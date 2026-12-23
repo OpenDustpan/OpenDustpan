@@ -121,6 +121,8 @@ func newPlanJob(unit identity.Object) *job.Job {
 		BreakGlass:     nil,
 		Delivery:       nil,
 		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
 		Verification:   job.VerificationNone,
 		IdempotencyKey: "",
 		RequestHash:    "",

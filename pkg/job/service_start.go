@@ -713,6 +713,8 @@ func (s *service) newJob(a Actor, c *decided) Job {
 		Trigger:        copyTrigger(c.req.Trigger),
 		Delivery:       nil,
 		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
 		Verification:   VerificationNone,
 		IdempotencyKey: scopedKey(a.Principal.Subject, c.req.IdempotencyKey),
 		RequestHash:    requestHash(c.source, c.req),

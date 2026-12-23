@@ -308,6 +308,8 @@ func newFreezeJobOf(unit identity.Object, key string, op job.Operation) *job.Job
 		Trigger:        nil,
 		Delivery:       nil,
 		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
 		Verification:   job.VerificationNone,
 		IdempotencyKey: key,
 		RequestHash:    "",

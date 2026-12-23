@@ -120,6 +120,7 @@ func hotpathPlanJob(b *testing.B, unit identity.Object) *job.Job {
 	}
 
 	j := job.Job{
+		Intent: nil, Cleanup: nil,
 		ID: job.ID(
 			ident.NewID(job.IDPrefix),
 		),

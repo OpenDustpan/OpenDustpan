@@ -69,6 +69,15 @@ func (f *sessionJobs) BeginStep(_ context.Context, _ job.PhaseClaim, name string
 	return f.failure["begin"]
 }
 
+func (f *sessionJobs) BeginCommit(context.Context, job.PhaseClaim, job.DeliveryIntent) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, "begin-commit")
+
+	return job.ErrInvalid
+}
+
 func (f *sessionJobs) EndStep(_ context.Context, c job.PhaseClaim, r job.StepRecord) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -219,7 +228,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		Wait:           "",
 		WaitsFor:       "",
 		Reason:         "",
-		Phases:         []job.Phase{phase},
+	Phases:         []job.Phase{phase},
 		Current:        0,
 		StartedBy:      "",
 		Source:         "",
@@ -237,6 +246,8 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		UpdatedAt:      time.Time{},
 		StateChangedAt: time.Time{},
 		StartedByID:    "",
+		Intent: nil,
+	Cleanup: nil,
 	}, nil
 }
 
@@ -352,7 +363,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 		Wait:           "",
 		WaitsFor:       "",
 		Reason:         "",
-		Phases:         phases,
+	Phases:         phases,
 		Current:        0,
 		StartedBy:      "",
 		Source:         "",
@@ -370,6 +381,8 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 		UpdatedAt:      time.Time{},
 		StateChangedAt: time.Time{},
 		StartedByID:    "",
+		Intent: nil,
+	Cleanup: nil,
 	}
 }
 

@@ -87,6 +87,7 @@ func dispatchJob(t *testing.T, e *env, id job.ID, pool string, unit identity.Obj
 	t.Helper()
 
 	j := job.Job{
+		Intent: nil, Cleanup: nil,
 		ID:          id,
 		NamespaceID: "",
 		Spec: job.Spec{
