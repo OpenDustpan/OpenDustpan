@@ -701,19 +701,10 @@ func encodeBody(j *job.Job) (string, error) {
 
 	for i := range j.Phases {
 		phase := encodePhase(&j.Phases[i])
-		// Defense in depth: a restore can bypass the writer, so decodePhase
-		// checks again. Never write a gate whose scope would change on reload.
-		for k := range phase.Gates {
-			scope, ok := storedGateScope(&phase.Gates[k], j.Spec.Unit)
-			if !ok || scope != j.Phases[i].Gates[k].Scope {
-				return "", fmt.Errorf("encode job %s: %w: gate scope", j.ID, job.ErrInvalid)
-			}
-			// Defense in depth: the decode refuses a window that no rule allows.
-			// Never write one, so that a stored job always decodes.
-			if _, ok := storedGateWindow(phase.Gates[k].FreshAuth); !ok {
-				return "", fmt.Errorf("encode job %s: %w: gate window", j.ID, job.ErrInvalid)
-			}
+		if err := checkStoredGates(phase.Gates, &j.Phases[i], j.Spec.Unit); err != nil {
+			return "", fmt.Errorf("encode job %s: %w", j.ID, err)
 		}
+
 		b.Phases = append(b.Phases, phase)
 	}
 
@@ -755,6 +746,28 @@ func encodeBody(j *job.Job) (string, error) {
 	}
 
 	return string(raw), nil
+}
+
+// checkStoredGates returns an error that wraps job.ErrInvalid for a gate of phase that a
+// stored job of unit cannot hold. stored holds the encoded gates of phase, in the
+// same order.
+func checkStoredGates(stored []gateBody, phase *job.Phase, unit identity.Object) error {
+	for k := range stored {
+		// Defense in depth: a restore can bypass the writer, so decodePhase
+		// checks again. Never write a gate whose scope would change on reload.
+		scope, ok := storedGateScope(&stored[k], unit)
+		if !ok || scope != phase.Gates[k].Scope {
+			return fmt.Errorf("%w: gate scope", job.ErrInvalid)
+		}
+
+		// Defense in depth: the decode refuses a window that no rule allows.
+		// Never write one, so that a stored job always decodes.
+		if _, ok := storedGateWindow(stored[k].FreshAuth); !ok {
+			return fmt.Errorf("%w: gate window", job.ErrInvalid)
+		}
+	}
+
+	return nil
 }
 
 // checkEnums returns an error that wraps sentinel for a source kind, an
