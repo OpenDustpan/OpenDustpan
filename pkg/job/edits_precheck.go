@@ -48,7 +48,7 @@ func (s *service) planOf(
 // checkEditsBeforePlan refuses a start with edits that an enforced gate covers,
 // before the planner calls the Git host. It first asks for the start action of a
 // write-back, because preAuthorize accepts any start action for a request with no
-// executor. So the answer can name the gate. StartOnce checks the gates of
+// executor. So the answer can name the gate. startPlan checks the gates of
 // each start again after the plan, and does not rely on this check.
 func (s *service) checkEditsBeforePlan(ctx context.Context, a Actor, unit identity.Object, req *StartRequest) error {
 	if len(req.Edits) == 0 {
