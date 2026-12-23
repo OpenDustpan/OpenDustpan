@@ -76,6 +76,9 @@ func TestCheckURLNamesTheQuery(t *testing.T) {
 	for _, raw := range []string{
 		"postgres://db.example/app?application_name=a;b=" + urlCanary,
 		"postgres://db.example/app?application_name=%zz" + urlCanary,
+		"postgres://db.example/app?application_name=a#" + urlCanary,
+		"postgres://db.example/app?application_name=" + urlCanary + " ",
+		"postgres://db.example/app?application_name=" + urlCanary + "\n",
 	} {
 		_, parseErr := pgtransport.ParseConfig(raw)
 

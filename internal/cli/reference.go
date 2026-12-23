@@ -96,8 +96,8 @@ func writeConfigRefusals(out *strings.Builder) {
 	out.WriteString("\n")
 	out.WriteString("In a password in the database URL, encode each character that is not a letter\n")
 	out.WriteString("or a digit, for example `@` as `%40` and `/` as `%2F`. In the settings after\n")
-	out.WriteString("the `?`, write `;` as `%3B`. A command refuses a database URL in which the\n")
-	out.WriteString("user part, the host or the port is not clear.\n")
+	out.WriteString("the `?`, write `;` as `%3B` and `#` as `%23`. A command refuses a database\n")
+	out.WriteString("URL in which the user part, the host, the port or a setting is not clear.\n")
 	out.WriteString("\n")
 }
 

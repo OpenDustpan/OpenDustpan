@@ -19,11 +19,12 @@ var ErrUnclear = errors.New(
 		"and encode each other character that is not a letter or a digit in it too, for example / as %2F",
 )
 
-// ErrQuery reports a database URL whose query does not parse. The driver reads
-// a ; as a part of a value, and net/url refuses it, so the checks of the server
-// would not see each setting that the driver uses.
+// ErrQuery reports a database URL whose query is not clear. The driver reads a ;
+// and a # as a part of a value, and net/url does not, so the checks of the
+// server would not see each setting that the driver uses.
 var ErrQuery = errors.New(
-	"a setting after the ? of the database URL does not parse: write ; as %3B and % as %25",
+	"a setting after the ? of the database URL is not clear: remove a space at the end, " +
+		"and write # as %23, ; as %3B, % as %25 and a space as %20",
 )
 
 // ErrDriver reports a database URL that the driver does not accept.
@@ -86,11 +87,12 @@ func ParseConfig(raw string) (*pgxpool.Config, error) {
 //   - net/url parses the login, each host with its port, the path and the query.
 func CheckURL(raw string) error {
 	_, rest, ok := strings.Cut(raw, "://")
-	if !ok || strings.ContainsFunc(rest, func(r rune) bool { return r == '#' || r <= ' ' || r == 0x7f }) {
+	front, query, _ := strings.Cut(rest, "?")
+
+	if !ok || strings.ContainsFunc(front, unclearRune) {
 		return ErrUnclear
 	}
 
-	front, query, _ := strings.Cut(rest, "?")
 	authority, path, hasPath := strings.Cut(front, "/")
 
 	if strings.Count(authority, "@") > 1 || strings.Contains(path, "@") ||
@@ -98,12 +100,16 @@ func CheckURL(raw string) error {
 		return ErrUnclear
 	}
 
-	if _, err := url.ParseQuery(query); err != nil {
+	if _, err := url.ParseQuery(query); err != nil || strings.ContainsFunc(query, unclearRune) {
 		return ErrQuery
 	}
 
 	return nil
 }
+
+// unclearRune reports a character that net/url and the driver read in different
+// ways in each part of the URL: a #, a space or a control character.
+func unclearRune(r rune) bool { return r == '#' || r <= ' ' || r == 0x7f }
 
 // loginInQuery reports whether the driver ends the login in the query of a URL
 // with no path. It looks for the @ up to the first /, also in the query, when

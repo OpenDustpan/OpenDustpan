@@ -45,9 +45,10 @@ const (
 			"password, and encode each other character that is not a letter or a digit in it too, for example / as %2F",
 	)
 
-	// ErrDatabaseQuery is a URL whose query does not parse.
+	// ErrDatabaseQuery is a URL whose query is not clear.
 	ErrDatabaseQuery = ReasonError(
-		"a setting after the ? of the URL does not parse: write ; as %3B and % as %25",
+		"a setting after the ? of the URL is not clear: remove a space at the end, " +
+			"and write # as %23, ; as %3B, % as %25 and a space as %20",
 	)
 
 	errDatabaseDriver = ReasonError(

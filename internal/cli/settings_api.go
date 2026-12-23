@@ -203,7 +203,7 @@ func (l *StaticLayer) Replace(resolved []Resolved) {
 		}
 
 		if r.value != nil {
-			digest = string(*r.value)
+			digest = *r.value
 		}
 
 		// The server reads a live setting from this layer, so it needs the
