@@ -174,3 +174,28 @@ func TestLeaseHolderSavesUnderTheLease(t *testing.T) {
 		}
 	}
 }
+
+// TestImportByAJobNamesTheJob imports state as a job. The start of the import has
+// only the job of the context, and the update keeps it, so that the store can check
+// its claim.
+func TestImportByAJobNamesTheJob(t *testing.T) {
+	t.Parallel()
+
+	f := newJobUpdates(t)
+
+	u, err := f.svc.Import(
+		stack.WithJob(t.Context(), "job-1"), f.ref, "alice", checkpoint(0, `{"imported":true}`),
+	)
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+
+	stored, err := f.svc.Get(t.Context(), f.ref, u.ID)
+	if err != nil {
+		t.Fatalf("get the import: %v", err)
+	}
+
+	if stored.JobID != "job-1" {
+		t.Errorf("job of the import = %q, want job-1", stored.JobID)
+	}
+}
