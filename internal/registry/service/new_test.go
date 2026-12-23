@@ -4,7 +4,9 @@ import (
 	"errors"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/registry/pluginurl"
 	"opendustpan.org/opendustpan/internal/registry/service"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/pkg/blob"
 )
 
@@ -38,5 +40,23 @@ func TestNew_RefusesMissingAuthorizer(t *testing.T) {
 
 	if _, err := service.New(cfg); !errors.Is(err, service.ErrMissingDependency) {
 		t.Fatalf("new without an authorizer = %v, want ErrMissingDependency", err)
+	}
+}
+
+// TestNew_RefusesSignerWithoutPrincipals proves that a service that signs
+// plugin URLs cannot start with no principal store to bind them to.
+func TestNew_RefusesSignerWithoutPrincipals(t *testing.T) {
+	t.Parallel()
+
+	signer, err := pluginurl.NewSigner(sessionkeytest.NewRingHarness(t).Ring.PurposeKeys(), fixtureNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config(newMemStore(), struct{ blob.Store }{nil}, nsStub{}, fixtureNow())
+	cfg.PluginURLs = signer
+
+	if _, err := service.New(cfg); !errors.Is(err, service.ErrMissingDependency) {
+		t.Fatalf("new with a signer and no principals = %v, want ErrMissingDependency", err)
 	}
 }

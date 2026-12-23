@@ -354,7 +354,16 @@ Every API writes it. These are the Pulumi Cloud-compatible API, the TFE-compatib
 A list that shows only the items that the principal may read does not write an entry for each item that it leaves out.
 The entry is in the namespace of the object. An object with no namespace, or with a namespace that does not exist, writes the entry in the installation log (`@server`). For a namespace that does not exist, the `reason` ends with `(namespace NAME does not exist)`.
 
-A refusal of a registry request has one more rule. The entry is in the log of the namespace only when the principal holds a grant that applies to the namespace. A grant on the namespace, or on a collection or a unit in it, applies. A grant on the installation applies when it gives an action in the namespace. The grant can come through a group. A principal with no such grant writes the entry in the installation log (`@server`), and the `object` still names the namespace. The entry with the count of repeated refusals goes to the same log. When the server cannot read the grants, the entry is in the installation log. A download with a signed file URL names no principal. A bad signature or a wrong host writes its entry in the installation log. The server can also refuse a file when the signature is good, for example a file of a revoked version. That entry is in the log of the namespace, because the server issued the URL for that file.
+A refusal of a registry request has one more rule. The entry is in the log of the namespace only when the principal holds a grant that applies to the namespace. A grant on the namespace, or on a collection or a unit in it, applies. A grant on the installation applies when it gives an action in the namespace. The grant can come through a group. A principal with no such grant writes the entry in the installation log (`@server`), and the `object` still names the namespace. The entry with the count of repeated refusals goes to the same log. When the server cannot read the grants, the entry is in the installation log.
+
+There are two kinds of signed download URL:
+
+- The file URL of a provider or a module (OpenTofu) names no principal. A bad signature or a wrong host writes its entry in the installation log. The server can also refuse a file when the signature is good, for example a file of a revoked version. That entry is in the log of the namespace, because the server issued the URL for that file.
+- The download URL of a plugin (Pulumi) names the principal that asked for it. A bad signature, an expired URL or a wrong file name writes its entry in the installation log and names no principal. A refusal after these checks names the principal:
+  - When the principal has no read access, the rule above applies. The entry is in the log of the namespace only when the principal holds a grant that applies there. Else it is in the installation log.
+  - When the version is not available, for example a revoked version, the entry is in the log of the namespace.
+  - When an administrator deleted or disabled the principal, the entry is in the installation log. The same applies when the namespace of the URL is gone, also when a new one has its name.
+
 A request with no valid credential answers 401 and writes no denial entry, because it has no principal. A value that has the form of an access token and that the server refuses writes the entry in [Refused access token entries](#refused-access-token-entries).
 
 - `subject`, `tokenID`, `principalKind` and `jobID`: the principal that was refused.

@@ -332,9 +332,10 @@ func (a *Authorizer) GrantIDsFor(
 		}
 	}
 
+	// The store returns each grant one time, in no order.
 	slices.Sort(ids)
 
-	return slices.Compact(ids), nil
+	return ids, nil
 }
 
 // held is the union of the actions of a set of grants.

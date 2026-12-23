@@ -1436,6 +1436,48 @@ func TestGrantIDsFor(t *testing.T) {
 	}
 }
 
+// reversedStore returns the grants of the store in the reversed order.
+type reversedStore struct{ access.Store }
+
+func (s reversedStore) GrantsOn(
+	ctx context.Context, subjects []access.Subject, objects []identity.Object,
+) ([]access.Grant, error) {
+	grants, err := s.Store.GrantsOn(ctx, subjects, objects)
+	slices.Reverse(grants)
+
+	return grants, err
+}
+
+// TestGrantIDsFor_Order proves that the IDs come in order for each order of the
+// store, so that two entries with the same grants hold the same text.
+func TestGrantIDsFor_Order(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	p := f.person(t, "alice")
+	acme := identity.NamespaceObject("acme")
+
+	f.grant(t, prn("alice"), access.RoleViewer, acme)
+	f.grant(t, f.group(t, "ops", "alice"), access.RoleAdmin, acme)
+	f.grant(t, f.group(t, "dev", "alice"), access.RoleViewer, acme)
+
+	reversed := reversedStore{Store: f.store}
+
+	other, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now: nil, Store: reversed, Callers: f.store, Collections: nil, Units: f.store, Principals: f.store,
+	})
+	if err != nil {
+		t.Fatalf("authorizer: %v", err)
+	}
+
+	for name, authz := range map[string]*access.Authorizer{"the store": f.authz, "the reversed store": other} {
+		got, err := authz.GrantIDsFor(t.Context(), p, identity.ActionNamespaceRead, acme)
+		if err != nil || len(got) != 3 || !slices.IsSorted(got) {
+			t.Errorf("grants of %s = %v, %v; want 3 in order", name, got, err)
+		}
+	}
+}
+
 // TestGrantIDsFor_NoGrantGives stores a role that names a self action and an
 // action that no family holds, as a row from another source could, and grants
 // it on the installation. Authorize gives the first and denies the second

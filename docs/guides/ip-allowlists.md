@@ -276,7 +276,9 @@ with the code `access.ip-not-allowed`.
 
 A request must pass each list that is on and that applies to it: the
 installation list, the list of the namespace of the object and the list of the
-access token. Any list that refuses the address refuses the request.
+access token. Any list that refuses the address refuses the request. The
+download from the signed URL of a plugin has no access token: see
+[Set the list of an access token](#set-the-list-of-an-access-token).
 
 The installation list applies to the break-glass accounts too. If no address of
 a break-glass person is in the installation list, the way out is host recovery
@@ -365,6 +367,13 @@ the list stays. A request made with another token, or from a console session,
 can widen the list.
 
 A rotation keeps the list: the new token gets the list of the old token.
+
+The list of an access token does not apply to the download from the signed URL
+of a Pulumi plugin. The server checks the IP allowlist of an access token when
+the token asks for the URL, not at the download. A URL from a token that is
+limited to one network also works from another network until the URL expires, at
+most 360 seconds after the server made it. The installation list and the
+namespace list still apply to the download.
 
 Each change writes an audit entry `token:set-ip-allowlist` or
 `token:remove-ip-allowlist` with the caller and the token. A refused change

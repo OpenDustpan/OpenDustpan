@@ -213,7 +213,7 @@ func TestSessionAuth_URLTokenIsNotACookie(t *testing.T) {
 	}
 
 	claims, err := pluginurl.NewClaims("ns-abcdefghij0123456789", "acme", "payments", "1.0.0",
-		pluginurl.Issuer{Subject: "corp:alice", Kind: identity.KindPerson, Admin: true})
+		pluginurl.Issuer{PrincipalID: "prn-alice", Subject: "corp:alice", Kind: identity.KindPerson, Admin: true})
 	if err != nil {
 		t.Fatalf("NewClaims: %v", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -67,7 +68,7 @@ func claims(t *testing.T, plugin, version string) pluginurl.Claims {
 	t.Helper()
 
 	c, err := pluginurl.NewClaims(nsID, "acme", plugin, version,
-		pluginurl.Issuer{Subject: "alice", Kind: identity.KindPerson, Admin: false})
+		pluginurl.Issuer{PrincipalID: "prn-alice", Subject: "alice", Kind: identity.KindPerson, Admin: false})
 	if err != nil {
 		t.Fatalf("NewClaims: %v", err)
 	}
@@ -390,7 +391,7 @@ func TestNewSigner_SealToRetire(t *testing.T) {
 func TestNewClaims_Allowlists(t *testing.T) {
 	t.Parallel()
 
-	person := pluginurl.Issuer{Subject: "alice", Kind: identity.KindPerson, Admin: false}
+	person := pluginurl.Issuer{PrincipalID: "prn-alice", Subject: "alice", Kind: identity.KindPerson, Admin: false}
 
 	for name, tc := range map[string]struct {
 		id      namespace.ID
@@ -406,18 +407,29 @@ func TestNewClaims_Allowlists(t *testing.T) {
 		"a version with build metadata":   {nsID, "acme", "payments", "1.0.0+build", person},
 		"latest":                          {nsID, "acme", "payments", "latest", person},
 		"an issuer with a comma": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
-			Subject: "a,b", Kind: identity.KindPerson, Admin: false,
+			PrincipalID: "prn-alice", Subject: "a,b", Kind: identity.KindPerson, Admin: false,
 		}},
 		"an issuer that starts with a slash": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
-			Subject: "/a", Kind: identity.KindPerson, Admin: false,
+			PrincipalID: "prn-alice", Subject: "/a", Kind: identity.KindPerson, Admin: false,
 		}},
 		"an issuer of 256 bytes": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
-			Subject: strings.Repeat("a", 256), Kind: identity.KindPerson, Admin: false,
+			PrincipalID: "prn-alice", Subject: strings.Repeat("a", 256), Kind: identity.KindPerson, Admin: false,
 		}},
 		"an issuer with a line break": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
-			Subject: "a\nb", Kind: identity.KindPerson, Admin: false,
+			PrincipalID: "prn-alice", Subject: "a\nb", Kind: identity.KindPerson, Admin: false,
 		}},
-		"no issuer": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{Subject: "", Kind: "", Admin: false}},
+		"no issuer": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
+			PrincipalID: "prn-alice", Subject: "", Kind: "", Admin: false,
+		}},
+		"no principal ID and no administrator": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
+			PrincipalID: "", Subject: "alice", Kind: identity.KindPerson, Admin: false,
+		}},
+		"a principal ID of 65 bytes": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
+			PrincipalID: strings.Repeat("a", 65), Subject: "alice", Kind: identity.KindPerson, Admin: false,
+		}},
+		"a principal ID with a line break": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
+			PrincipalID: "prn-a\n", Subject: "alice", Kind: identity.KindPerson, Admin: false,
+		}},
 	} {
 		if _, err := pluginurl.NewClaims(tc.id, tc.ns, tc.plugin, tc.version, tc.issuer); !errors.Is(err,
 			pluginurl.ErrInvalid) {
@@ -452,7 +464,7 @@ func TestPluginURL_PrincipalSubjects(t *testing.T) {
 		f := newFixture(t)
 
 		c, err := pluginurl.NewClaims(nsID, namespace.Name(tc.ns), tc.plugin, tc.version,
-			pluginurl.Issuer{Subject: tc.subject, Kind: identity.KindWorkload, Admin: false})
+			pluginurl.Issuer{PrincipalID: long, Subject: tc.subject, Kind: identity.KindWorkload, Admin: false})
 		if err != nil {
 			t.Errorf("%s: NewClaims: %v", name, err)
 
@@ -469,8 +481,8 @@ func TestPluginURL_PrincipalSubjects(t *testing.T) {
 		file := "pulumi-resource-" + tc.plugin + "-v" + tc.version + "-linux-amd64.tar.gz"
 
 		v, err := f.signer.Verify(t.Context(), u.Token, file)
-		if err != nil || v.Issuer().Subject != tc.subject {
-			t.Errorf("%s: Verify = %q, %v", name, v.Issuer().Subject, err)
+		if err != nil || v.Issuer().Subject != tc.subject || v.Issuer().PrincipalID != long {
+			t.Errorf("%s: Verify = %+v, %v", name, v.Issuer(), err)
 		}
 	}
 }
@@ -555,14 +567,16 @@ func TestPluginURL_AnotherPurposeDoesNotVerify(t *testing.T) {
 }
 
 // TestNewClaims_SubjectIsAPrincipalSubject proves that a claim takes the
-// subjects that a principal record takes, and no other one: the two packages
-// each hold the pattern, and they must not drift apart.
+// form of the subjects of a principal record, and no other form: the two
+// packages each hold the pattern, and they must not drift apart.
+// ValidateSubject also refuses reserved subjects, which a claim accepts. This
+// test sends none.
 func TestNewClaims_SubjectIsAPrincipalSubject(t *testing.T) {
 	t.Parallel()
 
 	check := func(subject string) {
 		_, err := pluginurl.NewClaims("ns-abcdefghij0123456789", "acme", "payments", "1.0.0",
-			pluginurl.Issuer{Subject: subject, Kind: identity.KindPerson, Admin: false})
+			pluginurl.Issuer{PrincipalID: "prn-alice", Subject: subject, Kind: identity.KindPerson, Admin: false})
 		if want := principal.ValidateSubject(subject); (err == nil) != (want == nil) {
 			t.Errorf("subject %q: claims = %v, principal record = %v", subject, err, want)
 		}
@@ -579,5 +593,38 @@ func TestNewClaims_SubjectIsAPrincipalSubject(t *testing.T) {
 	for c := range 128 {
 		check(string(rune(c)) + "x")
 		check("x" + string(rune(c)))
+	}
+}
+
+// TestPluginURL_OldPayload proves that a payload with a good MAC and no field
+// for the principal ID is refused: its URL is bound to no principal record.
+func TestPluginURL_OldPayload(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	key, err := f.h.Ring.PurposeKeys().SigningKey(t.Context(), sessionkeysvc.PurposePluginDownloadURL())
+	if err != nil {
+		t.Fatalf("SigningKey: %v", err)
+	}
+
+	fields := []string{
+		nsID.String(), "acme", "payments", "1.0.0", strconv.FormatInt(f.clock.Now().Add(time.Minute).Unix(), 10),
+		"alice", "person", "0", strings.Repeat("a", 32), "prn-alice",
+	}
+
+	for _, count := range []int{9, 10} {
+		var payload strings.Builder
+		for _, field := range fields[:count] {
+			payload.WriteString(strconv.Itoa(len(field)) + ":" + field + ",")
+		}
+
+		token := "pu1." + key.KeyID() + "." + base64.RawURLEncoding.EncodeToString([]byte(payload.String())) + "." +
+			base64.RawURLEncoding.EncodeToString(key.MAC([]byte("pu1\x00"+payload.String())))
+
+		_, err := f.signer.Verify(t.Context(), token, archive)
+		if old := count == 9; errors.Is(err, pluginurl.ErrURLMalformed) != old || (err == nil) == old {
+			t.Errorf("Verify of a payload with %d fields = %v", count, err)
+		}
 	}
 }

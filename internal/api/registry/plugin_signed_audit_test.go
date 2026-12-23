@@ -91,27 +91,29 @@ type signedCase struct {
 	// grants is the value of the grants of the entry: a download that ends
 	// before the authorization is complete names none.
 	grants string
+	// reason is the reason of the entry.
+	reason string
 }
 
 func signedCases() []signedCase {
 	return []signedCase{
-		{"a download", func(*testing.T, signedEnv) {}, http.StatusOK, audit.OutcomeSuccess, fixtureGrant},
+		{"a download", func(*testing.T, signedEnv) {}, http.StatusOK, audit.OutcomeSuccess, fixtureGrant, ""},
 		{"a damaged archive", func(t *testing.T, e signedEnv) {
 			t.Helper()
 			e.damage(t)
-		}, http.StatusForbidden, audit.OutcomeDenied, fixtureGrant},
+		}, http.StatusForbidden, audit.OutcomeDenied, fixtureGrant, "stored archive fails its checksum"},
 		{"every spool in use", func(t *testing.T, e signedEnv) {
 			t.Helper()
 			holdPluginSpools(t, e.publishedPlugin, service.DefaultMaxPluginSpools)
-		}, http.StatusServiceUnavailable, audit.OutcomeDenied, fixtureGrant},
+		}, http.StatusServiceUnavailable, audit.OutcomeDenied, fixtureGrant, "plugin download capacity is in use (max-plugin-spools)"},
 		{"a revoked version", func(t *testing.T, e signedEnv) {
 			t.Helper()
 			wantCode(t, "revoke", e.f.call(t, "admin", http.MethodPost, lifecyclePath+"/revoke",
 				[]byte(`{"reason":"unsafe"}`)), http.StatusNoContent)
-		}, http.StatusConflict, audit.OutcomeDenied, fixtureGrant},
+		}, http.StatusConflict, audit.OutcomeDenied, fixtureGrant, "version revoked"},
 		{
 			"a grant that ended", func(_ *testing.T, e signedEnv) { e.off.Store(true) },
-			http.StatusNotFound, audit.OutcomeDenied, "",
+			http.StatusNotFound, audit.OutcomeDenied, "", "read-denied",
 		},
 	}
 }
@@ -170,8 +172,15 @@ func (e signedEnv) wantDownloadEntry(t *testing.T, tc signedCase, issued *audit.
 	}
 
 	entry := &entries[0]
-	if entry.Subject != "reader" || entry.Outcome != tc.outcome {
-		t.Errorf("entry = %s %s, want reader %s", entry.Subject, entry.Outcome, tc.outcome)
+	if entry.Subject != "reader" || entry.Outcome != tc.outcome || entry.Reason != tc.reason {
+		t.Errorf(
+			"entry = %s %s %q, want reader %s %q",
+			entry.Subject,
+			entry.Outcome,
+			entry.Reason,
+			tc.outcome,
+			tc.reason,
+		)
 	}
 
 	for _, key := range []string{"registry.urlIssuance", "registry.urlKeyId", "registry.urlExpiresAt"} {
@@ -240,7 +249,8 @@ func TestSignedPluginDownload_NoSecretInLogs(t *testing.T) {
 	t.Parallel()
 
 	cases := append(signedCases(), signedCase{
-		name: "a changed MAC", prepare: nil, status: http.StatusForbidden, outcome: audit.OutcomeDenied, grants: "",
+		name: "a changed MAC", prepare: nil, status: http.StatusForbidden, outcome: audit.OutcomeDenied, reason: "",
+		grants: "",
 	})
 
 	for _, tc := range cases {

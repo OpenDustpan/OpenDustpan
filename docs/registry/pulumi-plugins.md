@@ -250,10 +250,23 @@ Notes:
    not end a URL. A rotation that retires every version, and a restore of a
    backup, end each URL within 1 minute. They end the console sessions of
    those versions too.
+6. A revoke of the access token does not end a URL that the token already got.
+   The URL works for at most 360 seconds after the server made it. To stop it
+   before that, revoke the grant that gives `registry:read`, or disable the
+   principal. The bootstrap administrator has no grant and no principal record.
+   To stop its URL, [end each signed URL](../guides/session-keys.md#end-each-session-and-each-signed-url)
+   with `retireAll`. Each instance refuses the URL within 60 seconds. This also
+   ends each console session. A download that already runs continues.
+7. The server checks the IP allowlist of an access token when the token asks
+   for the URL, not at the download. A URL from a token that is limited to one
+   network also works from another network until the URL expires. The
+   installation list and the namespace list still apply to the download.
 
 At the download, the server checks again that the principal who asked for the
-URL holds `registry:read` in the namespace, that the version is not revoked,
-and the SHA-256 of the stored archive. The answer has the header
+URL holds `registry:read` in the namespace, that nobody deleted or disabled
+this principal, that the version is not revoked, and the SHA-256 of the stored
+archive. A new principal with the same subject cannot use a URL of the deleted
+principal. The answer has the header
 `X-Dustpan-Archive-SHA256` with the SHA-256 that the server checked. The
 download of step 3 has the same header.
 
@@ -274,8 +287,9 @@ The Pulumi CLI shows only the status of a refused download, not its text:
 | --- | --- | --- |
 | 404 from the lookup ("package acme/payments@1.0.0 not found") | The token has no `registry:read` in `acme`, or the namespace, the plugin or the version does not exist, or the version is revoked. | List the versions with `GET /api/dustpan/v1/namespaces/acme/registry/releases`. |
 | 403 at the download | The URL expired, changed, or names a retired session key version. | Run `pulumi plugin install resource acme/payments 1.0.0` again. |
-| 404 at the download | The principal that asked for the URL lost `registry:read`, or the platform has no archive. | Ask an administrator for the grant, or publish the archive of the platform. |
+| 404 at the download | The principal that asked for the URL lost `registry:read`, or was deleted, made again or disabled, or was a temporary administrator that ended, or the platform has no archive. | Run the command again. If it fails again, ask an administrator for the grant, or publish the archive of the platform. |
 | 409 at the download | The version was revoked after the lookup. | Install another version. |
+| 500 | The server cannot read a record that it needs to decide, for example the principal or its grants, at the lookup or at the download. It sends no URL and no archive, and the audit log names the cause. | Read the server log and run the command again. |
 | 503 | The server cannot sign or check a URL now, or it sends the largest number of downloads. | Run the command again after the `Retry-After` time. |
 
 ## What the registry refuses at download

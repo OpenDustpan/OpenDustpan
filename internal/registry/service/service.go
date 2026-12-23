@@ -32,7 +32,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/registry"
+	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
 
 // Limits of the upload. The values are proposals of the design, and a setting
@@ -135,6 +137,29 @@ type Config struct {
 	// the audit entries of the signed plugin URLs. Nil means that the server
 	// keeps no grants: the entries then say so.
 	GrantNames GrantNamer
+	// Principals reads the principal record of the issuer of a signed URL. New
+	// refuses a config with PluginURLs and no Principals: a URL is bound to the
+	// ID of the record.
+	Principals PrincipalReader
+	// TempAdmins reads the end of a temporary administrator, so that its URL
+	// ends with it. Nil means that the server keeps no temporary administrators.
+	TempAdmins TempAdminReader
+}
+
+// TempAdminReader reads the record of a temporary administrator, or gives
+// tempadmin.ErrNotFound. tempadmin.Store satisfies it.
+type TempAdminReader interface {
+	GetTempAdmin(ctx context.Context, principalID string) (tempadmin.TempAdmin, error)
+}
+
+// PrincipalReader reads a principal record. principal.Store satisfies it.
+type PrincipalReader interface {
+	// GetPrincipal returns the principal with the ID id, or an error wrapping
+	// principal.ErrNotFound for one that does not exist or was deleted.
+	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
+	// GetPrincipalBySubject returns the principal that exists with the subject
+	// subject, or an error wrapping principal.ErrNotFound.
+	GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error)
 }
 
 // GrantNamer names the stored grants behind an allowed action.
@@ -221,6 +246,11 @@ type Service struct {
 	pluginURLs *pluginurl.Signer
 	// grantNames names the grants in the entries of the signed URLs, or is nil.
 	grantNames GrantNamer
+	// principals reads the record of the issuer of a signed URL. It is set
+	// whenever pluginURLs is.
+	principals PrincipalReader
+	// tempAdmins reads the end of a temporary administrator, or is nil.
+	tempAdmins TempAdminReader
 }
 
 // checkConfig returns ErrMissingDependency for the first port of cfg that is nil.
@@ -240,6 +270,7 @@ func checkConfig(cfg Config) error {
 		{"server audit", cfg.ServerAudit != nil},
 		{"logger", cfg.Logger != nil},
 		{"audit failure hook", cfg.OnAuditFailure != nil},
+		{"principals of the plugin URLs", cfg.PluginURLs == nil || cfg.Principals != nil},
 	}
 
 	for _, p := range ports {
@@ -290,6 +321,8 @@ func New(cfg Config) (*Service, error) {
 		spoolBlob:  nil,
 		spools:     newSpoolGate(cfg.MaxPluginSpools, cfg.MaxPluginSpoolsPerPrincipal),
 		pluginURLs: cfg.PluginURLs,
+		principals: cfg.Principals,
+		tempAdmins: cfg.TempAdmins,
 		grantNames: cfg.GrantNames,
 		spoolDir:   "",
 	}
