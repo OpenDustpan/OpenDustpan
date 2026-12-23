@@ -30,7 +30,8 @@ func TestCheckFirstBinding(t *testing.T) {
 		{session.ErrProviderHasPeople, "an issuer with LDAP people", issuer, [3]int64{2, 1, 0}},
 		{session.ErrProviderHasPeople, "an OAuth provider with people of another one", oauth, [3]int64{1, 0, 1}},
 	} {
-		if err := session.CheckFirstBinding(tc.binding, tc.people[0], tc.people[1], tc.people[2]); !errors.Is(err, tc.want) {
+		err := session.CheckFirstBinding(tc.binding, tc.people[0], tc.people[1], tc.people[2])
+		if !errors.Is(err, tc.want) {
 			t.Errorf("%s = %v, want %v", tc.name, err, tc.want)
 		}
 	}
@@ -47,7 +48,13 @@ func TestBindProvidersNamesABackup(t *testing.T) {
 
 	for _, people := range [][3]int64{{1, 0, 0}, {2, 1, 1}} {
 		store := &memoryProviders{
-			err: session.CheckFirstBinding("ldap:ldaps://ldap.example.org", people[0], people[1], people[2]), issuers: nil,
+			err: session.CheckFirstBinding(
+				"ldap:ldaps://ldap.example.org",
+				people[0],
+				people[1],
+				people[2],
+			),
+			issuers: nil,
 		}
 
 		err := session.BindProviders(t.Context(), store, next, time.Unix(1, 0))

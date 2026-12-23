@@ -52,7 +52,8 @@ func TestInsertBindingKeepsARecord(t *testing.T) {
 		t.Fatalf("create the person: %v", err)
 	}
 
-	if err := insertBinding(t.Context(), st.queries, "corp", "ldap:ldaps://b.example", at); err != nil {
+	err = insertBinding(t.Context(), st.queries, "corp", "ldap:ldaps://b.example", at)
+	if err != nil {
 		t.Fatalf("second binding: %v", err)
 	}
 

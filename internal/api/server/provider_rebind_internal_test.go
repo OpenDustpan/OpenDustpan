@@ -52,7 +52,9 @@ func TestRebindProviderFailsClosedWithNoService(t *testing.T) {
 		`{"url":"ldaps://new.example.com","reason":"The directory moved"}`,
 	))
 
-	_, err := h.rebindProvider(httptest.NewRecorder(), r, identity.Principal{}, "corp-ldap")
+	var caller identity.Principal
+
+	_, err := h.rebindProvider(httptest.NewRecorder(), r, caller, "corp-ldap")
 	if !errors.Is(err, errNoRebind) {
 		t.Fatalf("rebind = %v, want errNoRebind", err)
 	}
