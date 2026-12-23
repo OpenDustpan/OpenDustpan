@@ -14384,7 +14384,7 @@
     },
     "/api/dustpan/v1/audit-signing-keys/{id}": {
       "delete": {
-        "description": "Deletes one recorded audit signing key. The server that answers refuses the key that it signs with itself: 409, agreement.key-in-use. It cannot know the keys of the other running instances. So first start each instance with --audit-checkpoints=false. With the setting freshAuthEnabled on, the request needs a fresh authentication.",
+        "description": "Deletes one recorded audit signing key. The server that answers refuses the key that it signs with itself: 409, agreement.key-in-use. It cannot know the keys of the other running instances. So first start each instance with --audit-checkpoints=false and without --audit-signing-key-file and --audit-verify-keys-file. With the setting freshAuthEnabled on, the request needs a fresh authentication.",
         "operationId": "deleteAuditSigningKey",
         "parameters": [
           {

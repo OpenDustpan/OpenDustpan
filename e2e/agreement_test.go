@@ -9,11 +9,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
 )
+
+// signingKeysList is the path of the list of the recorded signing keys.
+const signingKeysList = "/api/dustpan/v1/audit-signing-keys"
 
 // agreementRecord is the part of both lists of the record that the step reads.
 type agreementRecord struct {
@@ -128,6 +132,72 @@ func runSigningKeyAgreement(t *testing.T, env *e2e.Env) {
 
 	if got := agreementList(t, env, "/api/dustpan/v1/audit-signing-keys").SigningKeys; len(got) != 2 {
 		t.Fatalf("recorded signing keys after the change = %+v, want two", got)
+	}
+
+	forgetSigningKeys(t, env, dir, rows[0].ID)
+}
+
+// forgetSigningKeys follows the steps "Forget a signing key" of the guide "Run
+// several instances" for both recorded keys. first is the ID of the key that the
+// running server does not sign with. At the end, the server signs with a third
+// key that knows none of them.
+func forgetSigningKeys(t *testing.T, env *e2e.Env, dir, first string) {
+	t.Helper()
+
+	recorded := agreementList(t, env, signingKeysList).SigningKeys
+
+	for _, row := range recorded {
+		if row.ID != first {
+			requireKeyDelete(t, env, row.ID, http.StatusConflict,
+				"--audit-checkpoints=false", "--audit-signing-key-file", "--audit-verify-keys-file")
+		}
+	}
+
+	env.StopServer(t.Context(), t)
+
+	// The setting alone is not enough: the refusal names the file that must go.
+	third := newSeedFile(t, dir, "third.key")
+	env.SetServerEnv("DUSTPAN_AUDIT_CHAIN=on", "DUSTPAN_AUDIT_CHECKPOINTS=false", "DUSTPAN_AUDIT_SIGNING_KEY_FILE="+third)
+	requireRefusal(t, env, "--audit-signing-key-file")
+
+	env.SetServerEnv("DUSTPAN_AUDIT_CHAIN=on", "DUSTPAN_AUDIT_CHECKPOINTS=false")
+	env.StartServer(t.Context(), t)
+
+	for _, row := range recorded {
+		requireKeyDelete(t, env, row.ID, http.StatusNoContent)
+	}
+
+	env.StopServer(t.Context(), t)
+	env.SetServerEnv(signingEnv(third, "")...)
+	env.StartServer(t.Context(), t)
+
+	got := agreementList(t, env, signingKeysList).SigningKeys
+	if len(got) != 1 || slices.Contains(recorded, got[0]) {
+		t.Fatalf("recorded signing keys after both keys are forgotten = %+v, want the third key only", got)
+	}
+
+	// The checkpoints of the deleted keys do not pass the check, so the last step
+	// starts a new epoch.
+	status, body, err := env.ServerAPIStatus(t.Context(), http.MethodPost, "/api/server/audit/checkpoint-epochs", "")
+	if err != nil || status != http.StatusCreated {
+		t.Fatalf("start a new checkpoint epoch = %d, %v, want 201:\n%s", status, err, body)
+	}
+}
+
+// requireKeyDelete deletes the recorded signing key id and fails the test when
+// the answer has another status or does not hold each part.
+func requireKeyDelete(t *testing.T, env *e2e.Env, id string, want int, parts ...string) {
+	t.Helper()
+
+	status, body, err := env.ServerAPIStatus(t.Context(), http.MethodDelete, signingKeysList+"/"+id, "")
+	if err != nil || status != want {
+		t.Fatalf("DELETE the signing key %s = %d, %v, want %d:\n%s", id, status, err, want, body)
+	}
+
+	for _, part := range parts {
+		if !strings.Contains(body, part) {
+			t.Fatalf("the answer does not name %q:\n%s", part, body)
+		}
 	}
 }
 

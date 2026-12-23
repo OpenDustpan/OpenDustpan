@@ -24,7 +24,9 @@ import (
 const (
 	signingKeysRoute  = "/api/dustpan/v1/audit-signing-keys"
 	adminRecordsRoute = "/api/dustpan/v1/bootstrap-tokens"
-	agreementVerifier = "storedVerifier"
+	// agreementVerifier is the start of the hash of each recorded token. One
+	// more character completes the base64 text of 32 bytes.
+	agreementVerifier = "storedVerifier0123456789012345678901234567"
 )
 
 // agreementIDs are the IDs of a recorded key and a recorded token.
@@ -49,7 +51,7 @@ func seedAgreement(t *testing.T, st *sqlite.Store) agreementIDs {
 	}
 	prefix := hashing.VerifierPrefix() + agreementVerifier
 	tokens := installation.TokenUse{
-		Instance: "i-1", Verifiers: []string{prefix + "1", prefix + "2"}, Hashing: hashing,
+		Instance: "i-1", Verifiers: []string{prefix + "A", prefix + "Q"}, Hashing: hashing,
 	}
 	entry := storetest.ServerChange(at, "seed")
 
@@ -280,7 +282,8 @@ func TestAgreementDeleteKeyInUse(t *testing.T) {
 
 	status, body := serveMaintenance(t, newAgreementHandler(t, st, ids.key), http.MethodDelete, path, "")
 	if status != http.StatusConflict || !strings.Contains(body, "agreement.key-in-use") ||
-		!strings.Contains(body, "--audit-checkpoints=false") {
+		!strings.Contains(body, "--audit-checkpoints=false and without --audit-signing-key-file and "+
+			"--audit-verify-keys-file") {
 		t.Errorf("DELETE %s: status %d, body %s, want 409 with the setting", path, status, body)
 	}
 

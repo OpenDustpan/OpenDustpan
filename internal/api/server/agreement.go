@@ -124,8 +124,8 @@ func agreementOperationLabels() map[string]apidesc.Label {
 			On(apidesc.KindServer).
 			Describe("Deletes one recorded audit signing key. The server that answers refuses the key that it "+
 				"signs with itself: 409, agreement.key-in-use. It cannot know the keys of the other running "+
-				"instances. So first start each instance with --audit-checkpoints=false. With the setting "+
-				"freshAuthEnabled on, the request needs a fresh authentication.").
+				"instances. So first start each instance with --audit-checkpoints=false and without "+
+				"--audit-signing-key-file and --audit-verify-keys-file. With the setting freshAuthEnabled on, the request needs a fresh authentication.").
 			WithBodies(apidesc.NoBody, apidesc.NoBody),
 		apidesc.Pattern(http.MethodGet, adminRecordsPath): apidesc.Name("listBootstrapTokens", tagAgreement).
 			On(apidesc.KindServer).
@@ -340,8 +340,8 @@ func classifyAgreement(err error) (failure, bool) {
 
 	if errors.Is(err, errSigningKeyInUse) {
 		return failCoded(http.StatusConflict,
-			"this server signs with the key: start each instance with --audit-checkpoints=false, "+
-				"then delete the key", errcode.AgreementKeyInUse), true
+			"this server signs with the key: start each instance with --audit-checkpoints=false and without "+
+				"--audit-signing-key-file and --audit-verify-keys-file, then delete the key", errcode.AgreementKeyInUse), true
 	}
 
 	if errors.Is(err, installation.ErrTokenRecordNotFound) {
