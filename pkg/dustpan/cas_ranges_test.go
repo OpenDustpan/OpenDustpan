@@ -176,9 +176,15 @@ func TestCASAllowedRangesOpenNoKeyURL(t *testing.T) {
 
 	srv := wideCASServer(t)
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/server/sign-in-providers",
-		strings.NewReader(`{"id":"iap","mode":"header","header":{"name":"X-Proxy-Jwt","issuer":"https://proxy.example",`+
-			`"audience":"dustpan","keyURL":"https://10.20.0.5/jwks.json","trustedProxies":["10.20.0.6"]}}`))
+	req := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/api/server/sign-in-providers",
+		strings.NewReader(
+			`{"id":"iap","mode":"header","header":{"name":"X-Proxy-Jwt","issuer":"https://proxy.example",`+
+				`"audience":"dustpan","keyURL":"https://10.20.0.5/jwks.json","trustedProxies":["10.20.0.6"]}}`,
+		),
+	)
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	req.Header.Set("Content-Type", "application/json")
 

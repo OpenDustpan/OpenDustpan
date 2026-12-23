@@ -350,13 +350,9 @@ func TestALBProviderKeepsItsKeyURL(t *testing.T) {
 	} {
 		e := newProviderEnv(t)
 
-		if rec := e.adminDo(
-			t,
-			http.MethodPost,
-			path,
-			body(tc.partition, tc.region, tc.keyURL),
-		); rec.Code != http.StatusCreated {
-			t.Fatalf("%s: create = %d %s", name, rec.Code, rec.Body.String())
+		created := e.adminDo(t, http.MethodPost, path, body(tc.partition, tc.region, tc.keyURL))
+		if created.Code != http.StatusCreated {
+			t.Fatalf("%s: create = %d %s", name, created.Code, created.Body.String())
 		}
 
 		change := `{"version":1,"header":{"keyURL":"https://evil.example/"}}`
