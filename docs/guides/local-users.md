@@ -81,6 +81,10 @@ A user name has 1 to 64 characters: lowercase letters, digits, `.`, `_` and
 does not change a name to make it valid. A sign-in compares the name after it
 changes ASCII upper-case letters to lower case.
 
+A name that another local user has answers `409` with the error code
+`local-user.exists`. The server makes the person and the local user in one
+transaction, so a refused request leaves no person.
+
 The subject of the person is `local:` and the ID of the record. The ID never
 changes, so a later change of the user name changes no subject, grant or audit
 reference. No identity provider can use the provider ID `local`, and no other

@@ -655,10 +655,10 @@ func (p Principal) Validate() error {
 	return p.validateFields()
 }
 
-// validateLocalPerson is Validate for the person of a local user: it
+// ValidateLocalPerson is Validate for the person of a local user: it
 // accepts only the subject LocalSubjectPrefix and the ID of the record, in
 // lowercase, for a person.
-func (p Principal) validateLocalPerson(userID string) error {
+func (p Principal) ValidateLocalPerson(userID string) error {
 	if userID == "" || p.Subject != LocalSubjectPrefix+userID {
 		return fmt.Errorf("%w: %q is not the subject of the local user %q", ErrReservedSubject, p.Subject, userID)
 	}

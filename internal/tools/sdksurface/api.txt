@@ -3092,7 +3092,6 @@ func (*pkg/principal.Service).ClearGroupTrust(ctx context.Context, e pkg/audit.E
 func (*pkg/principal.Service).CountWorkingBreakGlass(ctx context.Context, at time.Time) (int64, error)
 func (*pkg/principal.Service).CreateAgent(ctx context.Context, e pkg/audit.Entry, in pkg/principal.AgentInput) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).CreateGroup(ctx context.Context, e pkg/audit.Entry, in pkg/principal.GroupInput) (pkg/principal.Group, error)
-func (*pkg/principal.Service).CreateLocalPerson(ctx context.Context, e pkg/audit.Entry, userID string, displayName string) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).CreateNamespacePrincipal(ctx context.Context, e pkg/audit.Entry, ns pkg/namespace.Name, in pkg/principal.NamespaceInput) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).CreatePrincipal(ctx context.Context, e pkg/audit.Entry, in pkg/principal.Input) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).DeleteBreakGlass(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) error
@@ -3117,6 +3116,7 @@ func (*pkg/principal.Service).ListMembers(ctx context.Context, groupID string, r
 func (*pkg/principal.Service).ListNamespacePrincipals(ctx context.Context, ns pkg/namespace.Name, req pkg/principal.PageRequest) (pkg/principal.Page[pkg/principal.Principal], error)
 func (*pkg/principal.Service).ListPrincipals(ctx context.Context, req pkg/principal.PageRequest, kind pkg/principal.Kind, source pkg/principal.Source) (pkg/principal.Page[pkg/principal.Principal], error)
 func (*pkg/principal.Service).ListPrincipalsAs(ctx context.Context, caller pkg/identity.Principal, req pkg/principal.PageRequest, kind pkg/principal.Kind, source pkg/principal.Source) (pkg/principal.Page[pkg/principal.Principal], error)
+func (*pkg/principal.Service).NewLocalPerson(userID string, displayName string) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).Now() time.Time
 func (*pkg/principal.Service).RemoveMember(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, groupID string, principalID string) error
 func (*pkg/principal.Service).SeedDemoPerson(ctx context.Context, e pkg/audit.Entry, displayName string) (pkg/principal.Principal, bool, error)
@@ -4031,6 +4031,7 @@ func (pkg/principal.Membership).WithDefaults() pkg/principal.Membership
 func (pkg/principal.NamespaceServiceGuard).AdminSubjects() []string
 func (pkg/principal.NamespaceServiceGuard).AuthenticateToken(ctx context.Context, token string) (pkg/identity.Principal, error)
 func (pkg/principal.Principal).Validate() error
+func (pkg/principal.Principal).ValidateLocalPerson(userID string) error
 func (pkg/principal.Removal).Validate() error
 func (pkg/profile.At).Check() error
 func (pkg/profile.At).Newest() bool
@@ -6879,7 +6880,7 @@ type pkg/localuser.Redeem struct{At time.Time; Hash pkg/localuser.PasswordHash; 
 type pkg/localuser.Reservation struct{}
 type pkg/localuser.Reset struct{CreatedAt time.Time; ExpiresAt time.Time; ID string; UserID string; CreatedBy string; Reason string; Purpose pkg/localuser.Purpose; RevokeAccessTokens bool}
 type pkg/localuser.ResetStore interface{CreateReset(ctx context.Context, r pkg/localuser.Reset, d pkg/localuser.Digest, e pkg/audit.Entry) error; PruneResets(ctx context.Context, at time.Time) (int64, error); RedeemReset(ctx context.Context, r pkg/localuser.Redeem, e pkg/audit.Entry) (pkg/localuser.Reset, error); UserOfReset(ctx context.Context, d pkg/localuser.Digest, at time.Time) (pkg/localuser.User, error)}
-type pkg/localuser.Store interface{CreateUser(ctx context.Context, u pkg/localuser.User, e pkg/audit.Entry) error; DeleteUser(ctx context.Context, userID string, e pkg/audit.Entry) error; RenameUser(ctx context.Context, userID string, name string, e pkg/audit.Entry) error; UserByName(ctx context.Context, name string) (pkg/localuser.Credential, error); UserByPrincipal(ctx context.Context, principalID string) (pkg/localuser.User, error)}
+type pkg/localuser.Store interface{CreateUser(ctx context.Context, p pkg/principal.Principal, u pkg/localuser.User, created pkg/audit.Entry, e pkg/audit.Entry) error; DeleteUser(ctx context.Context, userID string, e pkg/audit.Entry) error; RenameUser(ctx context.Context, userID string, name string, e pkg/audit.Entry) error; UserByName(ctx context.Context, name string) (pkg/localuser.Credential, error); UserByPrincipal(ctx context.Context, principalID string) (pkg/localuser.User, error)}
 type pkg/localuser.User struct{CreatedAt time.Time; PasswordSetAt time.Time; ID string; PrincipalID string; UserName string; CreatedBy string; ChangeRequired bool; Demo bool}
 type pkg/localuser.Verdict struct{NeedsRehash bool}
 type pkg/localuser/argon2id.Budget struct{}

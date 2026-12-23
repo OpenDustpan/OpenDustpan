@@ -839,6 +839,24 @@ func TestCreateUserRefusesHostileNames(t *testing.T) {
 		}
 	}
 
+	wantPersons(t, f, 0)
+
+	f.mustCreate(t, "alice", "")
+
+	_, err := f.svc.CreateUser(t.Context(), admin(), localusersvc.CreateInput{
+		UserName: "alice", DisplayName: "", Reason: "again",
+	})
+	if !errors.Is(err, localuser.ErrAlreadyExists) {
+		t.Fatalf("second create of alice = %v, want ErrAlreadyExists", err)
+	}
+
+	wantPersons(t, f, 1)
+}
+
+// wantPersons fails the test when the store does not hold n persons.
+func wantPersons(t *testing.T, f *fixture, n int) {
+	t.Helper()
+
 	page, err := f.principals.ListPrincipals(
 		t.Context(), principal.PageRequest{Prefix: "", Cursor: "", Limit: 100}, principal.KindPerson, "",
 	)
@@ -846,16 +864,7 @@ func TestCreateUserRefusesHostileNames(t *testing.T) {
 		t.Fatalf("list principals: %v", err)
 	}
 
-	if len(page.Items) != 0 {
-		t.Fatalf("principals after refused creates = %d, want 0", len(page.Items))
-	}
-
-	f.mustCreate(t, "alice", "")
-
-	_, err = f.svc.CreateUser(t.Context(), admin(), localusersvc.CreateInput{
-		UserName: "alice", DisplayName: "", Reason: "again",
-	})
-	if !errors.Is(err, localuser.ErrAlreadyExists) {
-		t.Fatalf("second create of alice = %v, want ErrAlreadyExists", err)
+	if len(page.Items) != n {
+		t.Fatalf("persons = %d, want %d: a refused create leaves no person", len(page.Items), n)
 	}
 }

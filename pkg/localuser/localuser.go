@@ -663,14 +663,17 @@ type PasswordChange struct {
 // a restore, the one write that can set the break-glass flag on a person with
 // a password: it returns principal.ErrBreakGlassPassword.
 type Store interface {
-	// CreateUser stores u, with no password, and appends e, in one
-	// transaction. A first password comes only from a set-up code
+	// CreateUser stores the new person p and its local user u, with no
+	// password, and appends both entries, created for the person and e for the
+	// user, in one transaction. On every error nothing changes, so a refused
+	// user leaves no person that cannot sign in. A first password comes only from a set-up code
 	// (ResetStore.RedeemReset), and the demo password only from
 	// PasswordStore.SeedDemoPassword. It returns ErrInvalid for a value that
-	// fails a check of this package, ErrAlreadyExists when the user name or
-	// the principal has a record, and principal.ErrNotFound when the
-	// principal does not exist or is not a person.
-	CreateUser(ctx context.Context, u User, e audit.Entry) error
+	// fails a check of this package or a u that names another principal than
+	// p, the errors of principal.Principal.ValidateLocalPerson for p,
+	// ErrAlreadyExists when the user name has a record, and
+	// principal.ErrAlreadyExists when the ID or the subject of p is taken.
+	CreateUser(ctx context.Context, p principal.Principal, u User, created, e audit.Entry) error
 	// UserByName returns the credential of the user whose stored user name
 	// is name, or ErrNotFound. The hash is empty for a user with no
 	// password. The session generation comes from the same read as the
