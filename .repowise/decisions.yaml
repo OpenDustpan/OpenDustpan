@@ -4991,6 +4991,18 @@ decisions:
   accepted_artifact: "docs/adr/0441-the-start-key-of-a-source-fetch-names-its-snapshot.md"
   evidence:
   - "docs/adr/0441-the-start-key-of-a-source-fetch-names-its-snapshot.md"
+- id: "adr-0445"
+  title: "ADR 445: A job token reads its user for the Pulumi CLI"
+  decision: "1. **The read of the user (owner, 2026-12-22).** A job token of a live job may call `GET /api/user`. \"the answer has only the name and the organization of the job. It extends ADR 428 decision 1.\"\n2. **The limits of each read (PM, 2026-12-22).** The limit names each route, and allows only the method `GET`, not `HEAD`. The answer has no other organization, no email address and no other field. It has a type of its own, so that a new field of the answer to a person does not reach a job. The stored grants of the person who started the job must still open the namespace, as ADR 428 decision 2 says.\n3. **A person sees it (PM, 2026-12-22).** The list of what a job token can do names each read, as ADR 428 decision 3 says. The answer to \"why was this allowed\" names the grant and the item of the token limit.\n4. **The read of the default organization (owner, 2026-12-22).** A job token of a live job may also call `GET /api/user/organizations/default`, with the method `GET` only. The answer is the organization of the job. It is never the organization that the server gives to the person who started the job."
+  reason: "ADR 428 decision 1 lets a job token make the start-up organization reads of OpenTofu. The Pulumi CLI sends other reads before it touches a stack. A recording of the versions 3.200.0, 3.262.0 and 3.282.0 shows them. It covers `preview`, `up`, `refresh`, `destroy` and `cancel`, with a stack name that has the organization and one that does not:"
+  scope:
+  - "docs/adr/0445-a-job-token-reads-its-user-for-the-pulumi-cli.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-22"
+  accepted_artifact: "docs/adr/0445-a-job-token-reads-its-user-for-the-pulumi-cli.md"
+  evidence:
+  - "docs/adr/0445-a-job-token-reads-its-user-for-the-pulumi-cli.md"
 - id: "adr-0451"
   title: "ADR 451: An open through a job session takes the job from the live claim"
   decision: "1. **The source of the job (owner, 2026-12-22).** For a read of outputs inside one namespace by an open of a profile: - When the request authenticates with a job session, the server takes the job from the live claim of that session. - When the request authenticates with a job token, the server takes the job from the job-ID claim of the token, as before. - The server accepts no other source for the job.\n2. **A job open (owner, 2026-12-22).** An open through a job session is a job open. Each rule of ADR 203 for a job open applies to it. A direct open has no job, and keeps its rules.\n3. **The checker reads the claim.** The route gives the `Checker` the claim, and never a job ID. The `Checker` reads the live claim and its job again, without the help of the route. It denies when the claim is not live, the job is not live, or the job runs another operation. The claim does not authenticate a caller. The proof of the session key at the route does that.\n4. **A claim that ends during the open.** The server checks the claim and the job again after the open. When one of them is not live, no value leaves the server. The issue of the job token makes this check. A renewal of credentials (ADR 203 decision 7) issues no job token, so it makes the check itself.\nDecisions 3 and 4 are the rules of option A in RFC 148."

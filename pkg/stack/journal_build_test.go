@@ -470,6 +470,7 @@ func newBuildFixtureGuarded(
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          guard,
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Updates:            store,
 		Checkpoints:        checkpoints,
 		Events:             store,

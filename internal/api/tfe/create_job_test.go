@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 
@@ -51,22 +52,21 @@ func (jobIDOnAccessToken) AuthenticateToken(ctx context.Context, raw string) (id
 	return p, nil
 }
 
-// TestCreateWorkspacePassesTheJobOfAJobToken proves that the TFE create of a
-// workspace hands the job of a job token to the workspace service, as the
-// OpenTofu HTTP backend does, so a manual lock of the namespace applies to the
-// create with the same job rule on both APIs. An access token passes no job,
-// also when its principal names one.
-func TestCreateWorkspacePassesTheJobOfAJobToken(t *testing.T) {
+// TestCreateWorkspaceRefusesAJob proves that the TFE create of a workspace refuses
+// each principal with a mark of a job token before the service, although the
+// authorizer allows it. An access token of a person creates the workspace.
+func TestCreateWorkspaceRefusesAJob(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name string
-		auth identity.Authenticator
-		want string
+		name   string
+		auth   identity.Authenticator
+		status int
+		calls  int
 	}{
-		{name: "job token", auth: jobTokenAuthenticator{}, want: "job-1"},
-		{name: "access token that names a job", auth: jobIDOnAccessToken{}, want: ""},
-		{name: "access token", auth: tokenAuthenticator{}, want: ""},
+		{name: "job token", auth: jobTokenAuthenticator{}, status: http.StatusForbidden, calls: 0},
+		{name: "access token that names a job", auth: jobIDOnAccessToken{}, status: http.StatusForbidden, calls: 0},
+		{name: "access token", auth: tokenAuthenticator{}, status: http.StatusCreated, calls: 1},
 	}
 
 	for _, tt := range tests {
@@ -107,12 +107,12 @@ func TestCreateWorkspacePassesTheJobOfAJobToken(t *testing.T) {
 			handler.ServeHTTP(rec, workspaceRequest(t, http.MethodPost, "/api/v2/organizations/acme/workspaces",
 				createBody("fresh")))
 
-			if rec.Code != http.StatusCreated {
-				t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusCreated, rec.Body.String())
+			if rec.Code != tt.status {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tt.status, rec.Body.String())
 			}
 
-			if len(jobs) != 1 || jobs[0] != tt.want {
-				t.Fatalf("jobs of the create = %q, want [%q]", jobs, tt.want)
+			if len(jobs) != tt.calls || slices.ContainsFunc(jobs, func(id string) bool { return id != "" }) {
+				t.Fatalf("jobs of the creates = %q, want %d creates with no job", jobs, tt.calls)
 			}
 		})
 	}

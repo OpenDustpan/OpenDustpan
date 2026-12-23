@@ -5018,6 +5018,9 @@
             },
             "type": "array"
           },
+          "tokenLimit": {
+            "$ref": "#/components/schemas/JobTokenLimit"
+          },
           "trigger": {
             "$ref": "#/components/schemas/JobTrigger"
           },
@@ -5812,6 +5815,27 @@
           "exitCode",
           "name",
           "runAs"
+        ],
+        "type": "object"
+      },
+      "JobTokenLimit": {
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "startupReads": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "actions",
+          "startupReads"
         ],
         "type": "object"
       },

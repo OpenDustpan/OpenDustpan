@@ -139,6 +139,9 @@ func renewCases() []renewCase {
 		{"job token of another workspace", allow, http.StatusNotFound, func(e *renewEnv) (int, []byte) {
 			return e.renewAs(e.otherWorkspaceToken(e.t), e.wsID, e.wrapperID())
 		}},
+		{"job token as an access token", allow, http.StatusUnauthorized, func(e *renewEnv) (int, []byte) {
+			return e.renewAs("token "+e.secret["job-1"], e.wsID, e.wrapperID())
+		}},
 		{"missing workspace", allow, http.StatusNotFound, func(e *renewEnv) (int, []byte) {
 			return e.renewAs(wrapper, "ws-missing", "clm-x")
 		}},
