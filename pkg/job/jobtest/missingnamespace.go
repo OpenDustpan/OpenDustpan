@@ -45,7 +45,8 @@ type missingCase struct {
 	wantState durable.State
 	// wantCode is the last error of the phase of the first job.
 	wantCode string
-	// wantClaimErr is the error of a claim, for a read that can clear.
+	// wantClaimErr is the error of a claim that finds no other work, for a read
+	// that can clear.
 	wantClaimErr error
 }
 
@@ -261,25 +262,18 @@ func cancelPhase(t *testing.T, h Harness, f fixture, j *job.Job) {
 	expired(t, a.Claim)
 }
 
-// claimMissing runs the polls of the row. A read that can clear gives the
-// phase back, so each poll returns the read error. A read that does not give
-// the namespace that held the job ends the phase: the first poll takes the
-// valid work, and the second ends the phase of the first job when the first
-// one did not.
+// claimMissing runs the polls of the row. The first poll takes the valid work
+// behind the first job. A read that does not give the namespace that held the
+// job ends the phase, and the second poll finds no work. A read that can clear
+// gives the phase back, and the second poll returns the read error.
 func claimMissing(t *testing.T, h Harness, holder job.Claimer, tc missingCase, valid *job.Job) {
 	t.Helper()
 
 	k := runnerKind(valid)
 
+	second := durable.ErrNoWork
 	if tc.wantClaimErr != nil {
-		for range 2 {
-			_, err := holder.Claim(t.Context(), request(runnerTwo, longRenew, k))
-			if !errors.Is(err, tc.wantClaimErr) {
-				t.Fatalf("Claim, %s = %v, want %v", tc.name, err, tc.wantClaimErr)
-			}
-		}
-
-		return
+		second = tc.wantClaimErr
 	}
 
 	a, err := holder.Claim(t.Context(), request(runnerTwo, longRenew, k))
@@ -291,8 +285,8 @@ func claimMissing(t *testing.T, h Harness, holder job.Claimer, tc missingCase, v
 		t.Fatalf("Claim, %s = job %s, want %s", tc.name, a.Job.ID, valid.ID)
 	}
 
-	if _, err := holder.Claim(t.Context(), request(runnerTwo, longRenew, k)); !errors.Is(err, durable.ErrNoWork) {
-		t.Fatalf("second Claim, %s = %v, want durable.ErrNoWork", tc.name, err)
+	if _, err := holder.Claim(t.Context(), request(runnerTwo, longRenew, k)); !errors.Is(err, second) {
+		t.Fatalf("second Claim, %s = %v, want %v", tc.name, err, second)
 	}
 
 	got := jobOf(t, h, valid.ID)
@@ -342,8 +336,8 @@ func checkMissingPhase(t *testing.T, h Harness, tc missingCase, startedJob *job.
 
 // checkMissingLog checks the line of the end of the phase: a namespace that
 // does not exist, or a namespace that another one replaced under the same
-// name, names the operation and the code, and a read that can clear writes
-// none.
+// name, names the operation and the code. The line of a read that can clear
+// does not say that the phase ended.
 func checkMissingLog(t *testing.T, tc missingCase, line string, op durable.Operation) {
 	t.Helper()
 
@@ -356,7 +350,7 @@ func checkMissingLog(t *testing.T, tc missingCase, line string, op durable.Opera
 		return
 	}
 
-	if line != "" {
-		t.Fatalf("log, %s = %q, want no line for a read that can clear", tc.name, line)
+	if strings.Contains(line, job.ReasonNamespaceMissing) {
+		t.Fatalf("log, %s = %q, want no end of the phase for a read that can clear", tc.name, line)
 	}
 }

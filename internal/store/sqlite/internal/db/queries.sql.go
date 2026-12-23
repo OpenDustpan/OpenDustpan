@@ -4174,6 +4174,16 @@ func (q *Queries) DeleteDriftResult(ctx context.Context, arg DeleteDriftResultPa
 	return err
 }
 
+const deleteDurableSteps = `-- name: DeleteDurableSteps :exec
+DELETE FROM durable_steps WHERE operation_id = ?
+`
+
+// Removes the steps of an operation that runs again.
+func (q *Queries) DeleteDurableSteps(ctx context.Context, operationID string) error {
+	_, err := q.db.ExecContext(ctx, deleteDurableSteps, operationID)
+	return err
+}
+
 const deleteEndedProfileOpenSessions = `-- name: DeleteEndedProfileOpenSessions :execrows
 DELETE FROM profile_open_sessions
 WHERE (namespace_id, id) IN (
