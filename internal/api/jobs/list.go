@@ -412,9 +412,10 @@ func (h *Handler) listDamaged(
 
 // mayListDamaged returns the unit of the damaged row and true when p may
 // list that unit. For a deleted unit it returns the namespace and the ID of
-// the unit, and true when p may list the jobs of the whole namespace. The purpose and the trigger filters of the query cannot
-// apply to a damaged row: its body did not decode. Any error, of the unit
-// lookup or of the authorizer, leaves the row out of the list.
+// the unit, and true when p may list the jobs of the whole namespace. The
+// purpose and the trigger filters of the query cannot apply to a damaged row:
+// its body did not decode. Any error, of the unit lookup or of the authorizer,
+// leaves the row out of the list.
 func (h *Handler) mayListDamaged(
 	ctx context.Context, p identity.Principal, ns namespace.Name, row *job.DamagedRow,
 ) (identity.Object, string, bool) {

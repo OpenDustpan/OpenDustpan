@@ -99,14 +99,48 @@ func TestCancelADamagedJobOfADeletedUnit(t *testing.T) {
 func TestCancelOfADeletedUnitSaysSo(t *testing.T) {
 	t.Parallel()
 
-	h, svc, _ := damagedCancelRig(t, "acme", unitsOf(), namespaceHolds()...)
+	live := runningJob(t, testJob).Spec.Unit
 
-	// The service answers only what the row proves.
-	var bare job.Job
+	tests := []struct {
+		name string
+		// units is what the route sees, and answered what the service cancels on.
+		units    coreinventory.Reader
+		answered identity.Object
+		deleted  bool
+	}{
+		{"deleted for both", unitsOf(), identity.NamespaceObject("acme"), true},
+		{"deleted after the route found it", unitsOf(testUnit), identity.NamespaceObject("acme"), true},
+		{"restored after the route missed it", unitsOf(), live, false},
+	}
 
-	svc.job = bare
-	svc.job.ID, svc.job.State = testJob, job.StateCanceled
-	svc.job.Spec.Unit = identity.NamespaceObject("acme")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			holds := append(namespaceHolds(), readsUnits(testUnit)...)
+			h, svc, _ := damagedCancelRig(t, "acme", tc.units, append(holds, "job:cancel opentofu:acme/net-"+testUnit)...)
+
+			// The service answers only what the row proves.
+			var bare job.Job
+
+			svc.job = bare
+			svc.job.ID, svc.job.State, svc.job.Spec.Unit = testJob, job.StateCanceled, tc.answered
+
+			got := cancelAnswer(t, h)
+			if got.State != "canceled" || got.Unit.Deleted != tc.deleted || (got.Unit.Name == "") != tc.deleted {
+				t.Errorf("answer = %+v, want deleted %v", got, tc.deleted)
+			}
+
+			if tc.deleted && (got.Unit.ID != testUnit || got.Unit.Tool != "") {
+				t.Errorf("unit = %+v, want only the ID %s", got.Unit, testUnit)
+			}
+		})
+	}
+}
+
+// cancelAnswer cancels the damaged job and returns the answer.
+func cancelAnswer(t *testing.T, h http.Handler) unitAnswer {
+	t.Helper()
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, cancelURL(string(testJob)),
 		strings.NewReader(`{"reason":"the row is damaged"}`))
@@ -120,10 +154,7 @@ func TestCancelOfADeletedUnitSaysSo(t *testing.T) {
 		t.Fatalf("cancel = %d %s, %v; want 200", rec.Code, rec.Body.String(), err)
 	}
 
-	if got.Unit.ID != testUnit || !got.Unit.Deleted || got.Unit.Name != "" || got.Unit.Tool != "" ||
-		got.State != "canceled" {
-		t.Errorf("answer = %+v, want the job canceled and the unit %s deleted", got, testUnit)
-	}
+	return got
 }
 
 // TestDamagedJobOfADeletedUnitAnswers409 proves that each other route tells a

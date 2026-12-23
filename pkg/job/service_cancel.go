@@ -88,7 +88,7 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 // the row, which it finds from the unit ID column of the row and not from the
 // body, as Cancel does for a job that decodes. For a deleted unit it checks
 // both actions on the namespace of the row, so a grant on the unit alone never
-// counts. A row with an invalid unit ID, or with a unit of another namespace,
+// counts, and then the access limits of the deleted unit. A row with an invalid unit ID, or with a unit of another namespace,
 // is ErrNotFound, and no caller learns more. The store ends no durable
 // operation for such a row: the job stays stopped and holds no body to read.
 // It returns a Job that holds only what the row proves: the ID, the unit (or
@@ -100,17 +100,21 @@ func (s *service) cancelDamaged(ctx context.Context, a Actor, id ID, reason stri
 		return Job{}, err
 	}
 
-	err = s.authorizer.Authorize(ctx, a.Principal, ActionJobRead, unit)
+	err = s.authorizeDamaged(ctx, a.Principal, ActionJobRead, unit, row.UnitID)
 
 	switch {
 	case err == nil:
+	case errors.Is(err, ErrLimitsUnknown):
+		// The grants let the caller read the job, and no limit is known to hide
+		// it. So the answer is the refusal of the cancel and not an unknown job.
+		return Job{}, &DeniedError{Action: ActionJobCancel, Object: unit, Err: err}
 	case errors.Is(err, identity.ErrDenied):
 		return Job{}, ErrNotFound
 	default:
 		return Job{}, fmt.Errorf("authorize %s: %w", ActionJobRead, err)
 	}
 
-	err = s.authorizer.Authorize(ctx, a.Principal, ActionJobCancel, unit)
+	err = s.authorizeDamaged(ctx, a.Principal, ActionJobCancel, unit, row.UnitID)
 	if err != nil {
 		// Fail closed: a failure of the authorizer allows no one.
 		return Job{}, &DeniedError{
@@ -156,6 +160,33 @@ func (s *service) cancelDamaged(ctx context.Context, a Actor, id ID, reason stri
 	j.CreatedAt, j.UpdatedAt, j.StateChangedAt = stored.CreatedAt, stored.ChangedAt, stored.ChangedAt
 
 	return j, nil
+}
+
+// authorizeDamaged authorizes action on the object of a damaged row: its live
+// unit, or the namespace when the unit unitID is deleted. The access limits are
+// conditions on a unit, so the authorizer does not check them for a namespace:
+// the limits of the deleted unit are a check of their own.
+func (s *service) authorizeDamaged(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object, unitID string,
+) error {
+	if err := s.authorizer.Authorize(ctx, p, action, obj); err != nil {
+		return err //nolint:wrapcheck // The caller wraps the error and reads its kind.
+	}
+
+	if obj.IsUnit() {
+		return nil
+	}
+
+	if s.deleted == nil {
+		// Fail closed: a limit that nobody can check refuses.
+		return fmt.Errorf("%w: the server cannot check the access limits of a deleted unit", identity.ErrDenied)
+	}
+
+	if err := s.deleted.CheckDeletedUnit(ctx, p, action, obj.Namespace(), unitID); err != nil {
+		return fmt.Errorf("access limits of deleted unit: %w", err)
+	}
+
+	return nil
 }
 
 // authorizedFor returns the job id for a principal that may read it and do

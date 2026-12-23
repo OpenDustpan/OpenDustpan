@@ -104,10 +104,17 @@ func (h *Handler) cancelJob(w http.ResponseWriter, r *http.Request, p identity.P
 
 	setETag(w, &j)
 
-	// The service names the namespace in place of a deleted unit.
-	if !j.Spec.Unit.IsUnit() && t.deletedUnit != "" {
+	// The service names the namespace in place of a deleted unit. Its answer
+	// decides and not the lookup of the route: the unit can be deleted or
+	// restored between the two. The ID is the one of the row in both cases.
+	if !j.Spec.Unit.IsUnit() {
+		unitID := t.deletedUnit
+		if unitID == "" {
+			unitID = t.obj.UnitID()
+		}
+
 		out := toJobResponse(&j, h.approvers, h.freshGuard.Required(ctx))
-		out.Unit = toUnitResponse(j.Spec.Unit, t.deletedUnit)
+		out.Unit = toUnitResponse(j.Spec.Unit, unitID)
 		h.writeJSON(ctx, w, http.StatusOK, out)
 
 		return

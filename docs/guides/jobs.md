@@ -9,7 +9,7 @@ To try the commands on your machine, see [Start a local server for these guides]
 | Route | Action | Object |
 | --- | --- | --- |
 | `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/approvals` | `job:approve` | the unit of the job |
-| `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel` | `job:cancel` | the unit of the job |
+| `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel` | `job:cancel` | the unit of the job, or the namespace for a damaged job of a deleted unit |
 | `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/confirmations` | the run action of the job operation | the unit of the job |
 | `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/log-redactions` | `unit:redact` | the unit of the job |
 
@@ -53,7 +53,8 @@ expires or closes a damaged job. It stays as it is until a person cancels it.
 | `POST .../jobs/{job_id}/cancel` | Cancels the job. See below. |
 
 The 409 has the same text each time. The text names the cancel route. It holds
-no content of the row. A caller without `job:read` on the unit of the job, a damaged job of
+no content of the row. For a job of a deleted stack or workspace, the object of
+each action is the namespace. A caller without `job:read` on that object, a damaged job of
 another namespace, and a damaged job whose unit ID is not valid get the
 same 404 as for an unknown job, so these answers never tell that the row
 exists.
@@ -91,12 +92,15 @@ caller without `job:read` get the same 404 as for an unknown job.
 You can also cancel a damaged job after the stack or workspace was deleted or
 purged. The caller then needs `job:read` and `job:cancel` on the whole
 namespace. A grant on the deleted stack does not count, and a new stack with
-the same name does not change this. The answer has `"deleted": true` in `unit`.
+the same name does not change this. The access limits of the deleted stack or
+workspace still hold. A purge removes the facts that a limit can read. So for a
+purged one, each access limit of the namespace or of the installation refuses
+the cancel, and the server answers 403. Remove the limit, cancel the job, and
+add the limit again. The answer has `"deleted": true` in `unit`.
 The audit entry names the namespace, and its change `deletedUnit` has the ID of
 the stack or workspace.
 
-The server
-changes the state of the row to `canceled` and writes the audit entry
+The server changes the state of the row to `canceled` and writes the audit entry
 `job:cancel` with the reason of the caller and the change `damaged`. It ends no
 durable operation for the row. The answer holds the ID, the unit and the state
 `canceled`. It holds no other stored value, because the server cannot read the
