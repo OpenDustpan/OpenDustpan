@@ -75,8 +75,8 @@ func (e gateEnv) releaseJob(t *testing.T) {
 	}
 }
 
-// cancelJob cancels job-1 in the SQL store.
-func (e gateEnv) cancelJob(t *testing.T) {
+// cancelStoredJob cancels job-1 in the SQL store.
+func (e gateEnv) cancelStoredJob(t *testing.T) {
 	t.Helper()
 
 	stored, err := e.f.store.Jobs().Get(t.Context(), "job-1")
@@ -135,7 +135,7 @@ func TestUpdateLeaseEndsWithTheJob(t *testing.T) {
 	}{
 		{name: "the job is canceled", create: `{}`, apply: true, end: func(t *testing.T, e gateEnv) {
 			t.Helper()
-			e.cancelJob(t)
+			e.cancelStoredJob(t)
 			e.releaseJob(t)
 		}},
 		{name: "another claim takes the phase", create: `{}`, apply: true, end: func(t *testing.T, e gateEnv) {
