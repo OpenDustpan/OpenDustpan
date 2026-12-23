@@ -158,6 +158,7 @@ func (c *Cleaner) Kind() durable.KindSpec {
 				return nil, c.secondLook(ctx, &sc.Operation)
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 
