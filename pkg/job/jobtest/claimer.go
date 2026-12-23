@@ -39,6 +39,7 @@ func claimerCases() []suiteCase {
 		{"claimer: a give-back does not count a refusal", testReleaseGiveBackCountsNothing},
 		{"claimer: the third refusal fails the phase", testReleaseRefusalBound},
 		{"claimer: a refusal during a cancel keeps the cancel", testReleaseRefusalCancel},
+		{"claimer: the third refusal after a change keeps the warning", testReleaseRefusalAfterChange},
 		{"store: a refusal on an event that is not a release or a failure is refused", testRefusalOnOtherEvent},
 		{"claimer: finish moves the job by the state machine", testFinish},
 		{"claimer: a success needs the end of each step under the claim", testFinishUnproven},
@@ -884,6 +885,7 @@ func testReleaseRefusalBound(t *testing.T, h Harness) {
 
 	for i, reason := range []job.ReleaseReason{
 		job.ReleaseStepUserRefused, job.ReleaseLauncherExit, job.ReleaseOperationPodRefused,
+		job.ReleaseImagePullFailed, job.ReleaseSandboxStartFailed, job.ReleaseWorkRefused,
 	} {
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationPlan, steps: nil})
 
@@ -895,10 +897,12 @@ func testReleaseRefusalBound(t *testing.T, h Harness) {
 		}
 
 		got := jobOf(t, h, j.ID)
-		if got.State != job.StateFailed || got.Reason != job.ReasonRefused ||
+		want := "the runner refused this phase 3 times. The last reason is " + string(reason) + "."
+
+		if got.State != job.StateFailed || got.Reason != want ||
 			got.Phases[0].Refusals != job.MaxRefusals {
 			t.Fatalf("job after %d refusals with %s = %s, %q, %d refusals; want failed, %q, %d", job.MaxRefusals,
-				reason, got.State, got.Reason, got.Phases[0].Refusals, job.ReasonRefused, job.MaxRefusals)
+				reason, got.State, got.Reason, got.Phases[0].Refusals, want, job.MaxRefusals)
 		}
 
 		if op := opState(t, h, a.Claim); op.State != durable.StateFailed {
