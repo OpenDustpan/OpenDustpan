@@ -51,7 +51,7 @@ func plannerHandler(t *testing.T, w *housekeepingWorld, r *rig, starter job.Star
 		Namespaces: ns,
 		Jobs:       r.store,
 		Units:      nil,
-		Artifacts:  nil, PlanReaders: nil,
+		Artifacts:  nil, PlanReaders: nil, PlanRevealers: nil,
 		Starter:        starter,
 		Principals:     nil,
 		Freezes:        nil,

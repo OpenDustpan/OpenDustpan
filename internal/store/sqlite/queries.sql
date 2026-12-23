@@ -353,15 +353,15 @@ WHERE id = ?;
 INSERT INTO updates (
     stack_id, id, kind, dry_run, status, version, revision,
     lease_digest, lease_expires_at_ms, created_at_ms, started_at_ms, ended_at_ms,
-    created_by, restored_from, token_id, job_id, git_head, cli_version
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    created_by, restored_from, token_id, job_id, job_operation, job_claim, job_fence, git_head, cli_version
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetUpdate :one
 -- The checkpoint size is the stored uncompressed size: the checkpoints table
 -- holds one row for each update, so the join finds at most one row.
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
        CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -375,6 +375,7 @@ SET status = @status, version = @version, revision = @revision,
     lease_digest = @lease_digest, lease_expires_at_ms = @lease_expires_at_ms,
     started_at_ms = @started_at_ms, ended_at_ms = @ended_at_ms,
     journal_version = @journal_version, token_id = @token_id, job_id = @job_id,
+    job_operation = @job_operation, job_claim = @job_claim, job_fence = @job_fence,
     cli_version = @cli_version
 WHERE stack_id = @stack_id AND id = @id
   AND revision = @expected_revision;
@@ -414,7 +415,7 @@ WHERE namespace = ? AND project = ? AND name = ? AND deleted_at_ms IS NULL;
 -- name: ActiveUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
        CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -427,7 +428,7 @@ WHERE u.stack_id = ?
 SELECT st.project, st.name AS stack_name,
        u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
        CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -439,7 +440,7 @@ ORDER BY st.project, st.name, u.id;
 -- name: ListUpdates :many
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
        CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -449,7 +450,7 @@ ORDER BY u.version DESC
 LIMIT ? OFFSET ?;
 
 -- name: GetUpdateLease :one
-SELECT status, lease_digest
+SELECT status, lease_digest, job_id, job_operation, job_claim, job_fence
 FROM updates
 WHERE stack_id = ? AND id = ?;
 
@@ -3756,6 +3757,10 @@ WHERE id = ?;
 -- name: ListDurableSteps :many
 SELECT name, result, done_at_ms FROM durable_steps WHERE operation_id = ? ORDER BY seq;
 
+-- name: DeleteDurableSteps :exec
+-- Removes the steps of an operation that runs again.
+DELETE FROM durable_steps WHERE operation_id = ?;
+
 -- name: CountDurableStep :one
 SELECT COUNT(*) FROM durable_steps WHERE operation_id = ? AND name = ?;
 
@@ -4493,6 +4498,16 @@ FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
 WHERE c.state = 'accepted' AND c.job_id <> '' AND c.job_id > sqlc.arg(after_job) AND w.namespace = sqlc.arg(namespace)
 ORDER BY c.job_id
 LIMIT sqlc.arg(max_rows);
+
+-- name: GetJobClaim :one
+-- The claim that one job has now on the operation of its current phase, for
+-- the check of an update that a job started, with the failover version of the
+-- namespace. A job of another unit and a job with no operation give no row.
+SELECT j.state AS job_state, o.id AS operation_id, o.state AS operation_state,
+       o.claim_owner, o.claim_token, o.claim_expires_at_ms, n.failover_version
+FROM jobs AS j JOIN durable_operations AS o ON o.id = j.current_operation
+JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id = sqlc.arg(id) AND j.unit_id = sqlc.arg(unit_id);
 
 -- name: GetJobForClaimEnd :one
 -- The run of one job, for the check before its claims end: the namespace,
