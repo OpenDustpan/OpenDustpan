@@ -1573,8 +1573,8 @@ type causeCase struct {
 	group  string
 	grant  string
 	object string
-	// action is the action that the cause must name, or "" for any
-	// sensitive action. checkProtectionCauses compares it.
+	// action is the action that the cause must name, or "" for any action
+	// that protects a group. checkProtectionCauses compares it.
 	action identity.Action
 }
 
@@ -1837,8 +1837,9 @@ func checkGroupProtectedErrors(t *testing.T, s reachStore) {
 }
 
 // testGroupProtected checks the protected check of a group: the group is
-// protected when the reach of the group alone holds a sensitive action on the
-// installation or on a principal of the installation. A grant inside one
+// protected when the reach of the group alone holds, on the installation or on
+// a principal of the installation, a sensitive action or a data action that is
+// not on the read-only list. A grant inside one
 // namespace, a grant on a principal of one namespace, and the grants of a
 // member as a person leave the group unprotected.
 func testGroupProtected(t *testing.T, s access.Store) {

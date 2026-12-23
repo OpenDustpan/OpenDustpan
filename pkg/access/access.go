@@ -405,7 +405,7 @@ func readOnlyServer(action identity.Action) bool {
 // protects until somebody puts it in readOnlyData.
 //
 // It is wider than protectsRole, which decides the roles that an agent can
-// never hold: it adds each data action that writes or reads a secret value.
+// never hold: it adds each other data action that is not in readOnlyData.
 //
 // Code rule: docs/reference/code-rules.md lists it.
 func protectsGroup(action identity.Action) bool {

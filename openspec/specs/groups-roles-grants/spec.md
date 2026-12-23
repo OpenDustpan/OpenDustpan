@@ -103,7 +103,7 @@ The server SHALL have the installation setting `access.installationGrantsReachNa
 
 ### Requirement: The protected flag of a group names its cause
 
-The server SHALL answer, with the protected flag of a group, one grant that makes the group protected: the grant ID, the sensitive action, the object of the action and the act-as path to the holder of the grant. The server SHALL answer `null` for a group that is not protected. Of several grants, the server SHALL name the grant with the shortest act-as path, then the lowest grant ID.
+The server SHALL answer, with the protected flag of a group, one grant that makes the group protected: the grant ID, the action that protects the group, the object of the action and the act-as path to the holder of the grant. The server SHALL answer `null` for a group that is not protected. Of several grants, the server SHALL name the grant with the shortest act-as path, then the lowest grant ID. When this grant gives a sensitive action and a data action, the server SHALL name the sensitive one.
 The server SHALL answer the cause only to a caller who may read the grant and each service principal of the act-as path, and SHALL answer `null` with the same protected flag to every other caller.
 
 #### Scenario: A grant of the group makes it protected
@@ -111,7 +111,7 @@ The server SHALL answer the cause only to a caller who may read the grant and ea
 - **THEN** the answer has `protected: true` and `protectedBy` with the grant ID, `server:manage-access`, `@server` and an empty `actAs`
 
 #### Scenario: A group that is not protected
-- **WHEN** an administrator reads a group with no sensitive grant
+- **WHEN** an administrator reads a group with no grant that protects it
 - **THEN** the answer has `protected: false` and `protectedBy: null`
 
 #### Scenario: A caller who may not read the grant
