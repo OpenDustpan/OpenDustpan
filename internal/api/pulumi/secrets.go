@@ -3,7 +3,6 @@ package pulumi
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -48,7 +47,7 @@ var errAuditAppend = errors.New("audit append failed")
 // how to decode it into values, how to crypt the values and how to answer.
 type secretsCall struct {
 	crypt  func(context.Context, secret.Scope, [][]byte) ([][]byte, error)
-	decode func(*json.Decoder) ([][]byte, error)
+	decode func(*bodyDecoder) ([][]byte, error)
 	answer func(in, out [][]byte) any
 	// none is the answer of a body with no value, or nil when such a body
 	// goes to crypt like any other body. A route with none answers it before
@@ -58,8 +57,8 @@ type secretsCall struct {
 
 // serveSecrets serves one encrypt or decrypt route: it resolves the scope of
 // the stack in the path, streams the body into values, crypts them, and
-// answers. The gate bounds concurrent large bodies; the decoder streams gzip
-// into values so only one copy is held. When auditDecrypt is set, the route
+// answers. The gate bounds concurrent large bodies by the memory that they need;
+// the decoder streams gzip into values so only one copy is held. When auditDecrypt is set, the route
 // answers a secret value, so it writes one tool-operation entry with the
 // count of values before it answers: a failed append answers 500 with no
 // secret value. Encrypt routes pass nil: they answer no secret value.
@@ -73,18 +72,20 @@ func (h *Handler) serveSecrets(
 		return
 	}
 
-	limit := secretBodyLimit(h.secrets)
-	releaseHold, ok := h.hold(w, r, limit)
+	var values [][]byte
+
+	release, ok := h.decodeBody(w, r, secretBodyLimit(h.secrets), func(d *bodyDecoder) error {
+		var err error
+
+		values, err = op.decode(d)
+
+		return err
+	})
 	if !ok {
 		return
 	}
 
-	defer releaseHold()
-
-	values, ok := h.decodeSecrets(w, r, limit, op.decode)
-	if !ok {
-		return
-	}
+	defer release()
 
 	if op.none != nil && len(values) == 0 {
 		h.writeJSON(ctx, w, http.StatusOK, op.none)
@@ -111,53 +112,6 @@ func (h *Handler) serveSecrets(
 	h.writeJSON(ctx, w, http.StatusOK, op.answer(values, out))
 }
 
-// decodeSecrets streams one secrets body into values. An oversized body
-// answers 413, invalid JSON or a missing field answers 400.
-func (h *Handler) decodeSecrets(
-	w http.ResponseWriter, r *http.Request, limit int64, decode func(*json.Decoder) ([][]byte, error),
-) ([][]byte, bool) {
-	ctx := r.Context()
-
-	counted, release, ok := h.largeReader(w, r, limit)
-	if !ok {
-		return nil, false
-	}
-
-	defer release()
-
-	dec := json.NewDecoder(counted)
-
-	values, err := decode(dec)
-	if err != nil {
-		switch {
-		case counted.n > limit:
-			h.writeTooLarge(w, r, limit)
-		case isMaxBytes(err):
-			h.writeTooLarge(w, r, limit)
-		default:
-			h.writeInvalidBody(ctx, w)
-		}
-
-		return nil, false
-	}
-
-	if counted.n > limit {
-		h.writeTooLarge(w, r, limit)
-
-		return nil, false
-	}
-
-	// The whole body must be one JSON value, as Unmarshal requires.
-	var extra json.RawMessage
-	if err := dec.Decode(&extra); err != io.EOF {
-		h.writeInvalidBody(ctx, w)
-
-		return nil, false
-	}
-
-	return values, true
-}
-
 // isMaxBytes reports whether err wraps http.MaxBytesError.
 func isMaxBytes(err error) bool {
 	tooLarge, ok := errors.AsType[*http.MaxBytesError](err)
@@ -167,15 +121,15 @@ func isMaxBytes(err error) bool {
 
 // decodeSingles returns a decoder for a body with one base64 value in field.
 // A body without the field answers 400 through writeInvalidBody.
-func decodeSingles(field string) func(*json.Decoder) ([][]byte, error) {
-	return func(dec *json.Decoder) ([][]byte, error) {
-		var doc map[string][]byte
-		if err := dec.Decode(&doc); err != nil {
+func decodeSingles(field string) func(*bodyDecoder) ([][]byte, error) {
+	return func(d *bodyDecoder) ([][]byte, error) {
+		var value []byte
+
+		if _, err := d.field(field, func() error { return d.json.Decode(&value) }); err != nil {
 			return nil, fmt.Errorf("decode secrets body: %w", err)
 		}
 
-		value, ok := doc[field]
-		if !ok || value == nil {
+		if value == nil {
 			return nil, fmt.Errorf("%w: missing %q", errInvalidBody, field)
 		}
 
@@ -186,9 +140,9 @@ func decodeSingles(field string) func(*json.Decoder) ([][]byte, error) {
 // decodeBatch returns a decoder for a body with base64 values in field. A
 // body without the field, or with null in it, answers 400 through
 // writeInvalidBody.
-func decodeBatch(field string) func(*json.Decoder) ([][]byte, error) {
-	return func(dec *json.Decoder) ([][]byte, error) {
-		values, err := readBatch(dec, field)
+func decodeBatch(field string) func(*bodyDecoder) ([][]byte, error) {
+	return func(d *bodyDecoder) ([][]byte, error) {
+		values, err := readBatch(d, field)
 		if err != nil {
 			return nil, err
 		}
@@ -204,9 +158,9 @@ func decodeBatch(field string) func(*json.Decoder) ([][]byte, error) {
 // decodeBatchOrNull returns a decoder like decodeBatch that reads null in
 // field as a list with no value: some versions of the Pulumi CLI send null for
 // a batch with no value. A body without the field answers 400.
-func decodeBatchOrNull(field string) func(*json.Decoder) ([][]byte, error) {
-	return func(dec *json.Decoder) ([][]byte, error) {
-		values, err := readBatch(dec, field)
+func decodeBatchOrNull(field string) func(*bodyDecoder) ([][]byte, error) {
+	return func(d *bodyDecoder) ([][]byte, error) {
+		values, err := readBatch(d, field)
 		if err != nil {
 			return nil, err
 		}
@@ -220,16 +174,26 @@ func decodeBatchOrNull(field string) func(*json.Decoder) ([][]byte, error) {
 }
 
 // readBatch decodes a body with base64 values in field. It returns nil values
-// for null in field, and an error that wraps errInvalidBody for a body without
-// the field.
-func readBatch(dec *json.Decoder, field string) ([][]byte, error) {
-	var doc map[string][][]byte
-	if err := dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("decode secrets body: %w", err)
-	}
+// for null in field, an error that wraps errInvalidBody for a body without the
+// field, and one that wraps errListTooLong for more than secret.MaxBatchValues
+// values.
+func readBatch(d *bodyDecoder, field string) ([][]byte, error) {
+	var values [][]byte
 
-	values, ok := doc[field]
-	if !ok {
+	found, err := d.field(field, func() error {
+		var err error
+
+		values, err = readList[[]byte](d, secret.MaxBatchValues)
+
+		return err
+	})
+
+	switch {
+	case errors.Is(err, errListTooLong):
+		return nil, fmt.Errorf("%w: %w", secret.ErrTooLarge, err)
+	case err != nil:
+		return nil, fmt.Errorf("decode secrets body: %w", err)
+	case !found:
 		return nil, fmt.Errorf("%w: missing %q", errInvalidBody, field)
 	}
 

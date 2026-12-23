@@ -83,13 +83,6 @@ type renewLeaseResponse struct {
 	Token           string `json:"token"`
 }
 
-// engineEventBatch is a group of engine events the CLI posts during an
-// update. Each event stays opaque: only its sequence and timestamp are read,
-// the rest is stored as sent.
-type engineEventBatch struct {
-	Events []json.RawMessage `json:"events"`
-}
-
 // completeUpdateRequest ends an update with the status its client reports.
 // Outputs and secrets providers are ignored in milestone 1.
 type completeUpdateRequest struct {
@@ -1049,24 +1042,35 @@ func (h *Handler) writeTooLarge(w http.ResponseWriter, r *http.Request, limit in
 	h.writeError(r.Context(), w, fmt.Errorf("%w: body over %d bytes", stack.ErrTooLarge, limit))
 }
 
-// readEvents reads an engine event batch, streaming gzip decompression into
-// the decoder so only one copy is held.
+// readEvents reads the group of engine events that the CLI posts during an
+// update. Each event stays opaque: only its sequence and timestamp are read,
+// the rest is stored as sent. A body with no "events" has no event.
 func (h *Handler) readEvents(w http.ResponseWriter, r *http.Request) ([]stack.Event, bool) {
-	releaseHold, ok := h.hold(w, r, maxEventBatchBytes)
+	var raws []json.RawMessage
+
+	release, ok := h.decodeBody(w, r, maxEventBatchBytes, func(d *bodyDecoder) error {
+		_, err := d.field("events", func() error {
+			var err error
+
+			raws, err = readList[json.RawMessage](d, maxEventsPerBatch)
+
+			return err
+		})
+		if errors.Is(err, errListTooLong) {
+			return fmt.Errorf("%w: %w", stack.ErrTooLarge, err)
+		}
+
+		return err
+	})
 	if !ok {
 		return nil, false
 	}
 
-	defer releaseHold()
+	defer release()
 
-	var batch engineEventBatch
-	if !h.decodeLargeBody(w, r, maxEventBatchBytes, &batch) {
-		return nil, false
-	}
+	events := make([]stack.Event, 0, len(raws))
 
-	events := make([]stack.Event, 0, len(batch.Events))
-
-	for _, raw := range batch.Events {
+	for _, raw := range raws {
 		event, err := parseEvent(raw)
 		if err != nil {
 			h.writeInvalidBody(r.Context(), w)

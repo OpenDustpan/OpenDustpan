@@ -461,7 +461,7 @@ var Settings = []*Setting{
 	intSetting(
 		"max-secret-batch-bytes", "DUSTPAN_MAX_SECRET_BATCH_BYTES", "33554432",
 		"largest secrets batch in bytes, 0 means the default of 33554432 (32 MiB) (DUSTPAN_MAX_SECRET_BATCH_BYTES)",
-		"`33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`.",
+		"`33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`. A batch also has at most 100,000 values, and no setting changes this.",
 	).WithFile("max-secret-batch-bytes"),
 	intSetting(
 		"max-state-bytes", "DUSTPAN_MAX_STATE_BYTES", "33554432",
