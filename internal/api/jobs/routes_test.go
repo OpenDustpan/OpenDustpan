@@ -3,12 +3,14 @@ package jobs_test
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1200,6 +1202,58 @@ func TestJobShowsOnlyAKnownCleanupMode(t *testing.T) {
 
 			if tt.want == "" && strings.Contains(doc, "cleanupMode") {
 				t.Fatalf("job document = %s, want no cleanupMode key", doc)
+			}
+		})
+	}
+}
+
+// TestJobShowsOnlyTheIDAndTheReasonOfARefusal reads the refusals of a phase as a person who
+// can read the runners of the namespace, and as one who cannot. Both get the same answer:
+// the ID of the runner, as in the executor of the phase, and a known reason. A reason that
+// is a text of a runner does not reach the answer.
+//
+// Removal test: return the stored reason as it is, and the answer shows the text.
+func TestJobShowsOnlyTheIDAndTheReasonOfARefusal(t *testing.T) {
+	t.Parallel()
+
+	const hostText = "/srv/keys on build-host-7"
+
+	j := runningJob(t, testJob)
+	j.Phases[0].Executor = "run-1"
+	j.Phases[0].Refusals[1].Reason = hostText
+
+	readRunners := string(identity.ActionNamespaceReadRunners) + " acme"
+
+	for name, holds := range map[string][]string{
+		"with namespace:read-runners":    append(holdsBoth(), readRunners),
+		"without namespace:read-runners": holdsBoth(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			handler := newHandler(t, newAuthorizer(holds...), newFakeJobs(j))
+			rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), hostText) {
+				t.Fatalf("answer = %d %s, want 200 without the text of the runner", rec.Code, rec.Body.String())
+			}
+
+			var doc struct {
+				Phases []map[string]any `json:"phases"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+
+			want := []any{
+				map[string]any{
+					"runner": "run-1", "reason": "image-pull-failed", "at": "2026-12-22T12:00:00Z",
+					"othersFirstUntil": "2026-12-22T12:02:00Z",
+				},
+				map[string]any{"runner": "run-2", "reason": "", "at": "2026-12-22T12:00:00Z"},
+			}
+			if got := doc.Phases[0]; got["executor"] != "run-1" || !reflect.DeepEqual(got["refusals"], want) {
+				t.Fatalf("executor %v, refusals %v; want run-1 and %v", got["executor"], got["refusals"], want)
 			}
 		})
 	}

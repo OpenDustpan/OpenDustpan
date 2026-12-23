@@ -118,6 +118,10 @@ The server SHALL store each refusal of a phase with the ID of the runner, the re
 - **WHEN** a phase failed after three refusals, and a person reads the job
 - **THEN** each refusal names its runner, its reason and its time
 
+#### Scenario: A person without namespace:read-runners reads the job
+- **WHEN** a person with `job:read` and without `namespace:read-runners` reads a job with a refusal
+- **THEN** the refusal has the ID of the runner, a reason of the fixed list and the times, and no name, host, label or pool of the runner
+
 #### Scenario: A give-back is no refusal
 - **WHEN** a runner releases a phase with a reason that is not a refusal reason
 - **THEN** the list of refusals does not change, and the runner that gave the phase back can take it again at once
