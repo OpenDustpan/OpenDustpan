@@ -195,6 +195,11 @@ type ClaimTx interface {
 	// when planID is not the newest plan of the job of the claim, it changes
 	// nothing and returns ErrClaimPlanChanged.
 	EndSuperseded(ctx context.Context, claimID, planID string, at time.Time) error
+	// EndExpired ends the accepted claim claimID of the workspace, whose lease
+	// ended at or before the time at, for the cause ClaimEndedByExpiry. It appends
+	// its ClaimEndEntry in the same transaction. Any other claim, also one with no
+	// lease, changes nothing and returns ErrClaimNotFound.
+	EndExpired(ctx context.Context, claimID string, at time.Time) error
 }
 
 // MemoryClaimStore is the ClaimStore that keeps claims in memory. A restart
@@ -686,20 +691,41 @@ func (t *memoryClaimTx) EndSuperseded(ctx context.Context, claimID, planID strin
 		return fmt.Errorf("%w: job %s", ErrClaimPlanChanged, jobID)
 	}
 
+	return t.end(ctx, ClaimEnd{
+		Namespace: "", Workspace: "", ClaimID: claimID, JobID: jobID, Cause: SupersededCause(oldPlan, planID), At: at,
+	})
+}
+
+// EndExpired implements ClaimTx.
+func (t *memoryClaimTx) EndExpired(ctx context.Context, claimID string, at time.Time) error {
+	list := t.view()
+
+	i := slices.IndexFunc(list, func(c Claim) bool { return c.ID == claimID && c.LeaseEnded(at) })
+	if i < 0 {
+		return fmt.Errorf("%w: claim %s with an ended lease", ErrClaimNotFound, claimID)
+	}
+
+	return t.end(ctx, ClaimEnd{
+		Namespace: "", Workspace: "", ClaimID: claimID, JobID: list[i].JobID, Cause: ClaimEndedByExpiry, At: at,
+	})
+}
+
+// end records the end e of a claim of the workspace with its audit entry. It fills
+// the namespace and the name of the workspace.
+func (t *memoryClaimTx) end(ctx context.Context, e ClaimEnd) error {
 	w, err := t.Workspace(ctx)
 	if err != nil {
 		return err
 	}
 
-	entry, err := ClaimEndEntry(&ClaimEnd{
-		Namespace: t.fence.Namespace, Workspace: w.Ref.Name, ClaimID: claimID, JobID: jobID,
-		Cause: SupersededCause(oldPlan, planID), At: at,
-	})
+	e.Namespace, e.Workspace = t.fence.Namespace, w.Ref.Name
+
+	entry, err := ClaimEndEntry(&e)
 	if err != nil {
 		return err
 	}
 
-	t.ended[claimID] = at
+	t.ended[e.ClaimID] = e.At
 	t.entry = append(t.entry, &entry)
 
 	return nil

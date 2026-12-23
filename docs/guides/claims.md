@@ -103,6 +103,9 @@ server refuses every other state write. See
 
 ## The claim of an apply job
 
+This server version refuses the start of each job that applies. The rules in this
+section apply when that refusal ends.
+
 When a runner takes the apply phase of a job, the server claims the whole
 workspace for the job. The runner sends no request for it. The server makes the
 claim in the same transaction that gives the phase to the runner, from the
@@ -117,6 +120,9 @@ address.
 | A state version that is not the one that the plan read | The job goes back to `queued` and plans again. |
 | None of these | The job runs with the claim. |
 
+A claim of the local wrapper whose lease ended does not block the job. The server
+ends it, with an audit entry, and goes on.
+
 In the first three cases the runner gets no phase, so it calls no provider.
 
 The base of the claim is the state version that the plan read. If the workspace
@@ -126,7 +132,9 @@ the job plans again.
 
 If another runner takes the phase again after the first runner stopped, the claim
 stays or the server makes a new one for the same plan. If the runner registers a
-claim for the same plan, it gets the claim of the whole workspace back.
+claim for the same plan, it gets the claim of the whole workspace back. If a freeze
+or a manual lock sends the job back to `queued`, the claim ends, so the job blocks no
+other job while it waits.
 
 Applies on one workspace run one after the other for now, also when their plans
 change different resources. This also holds between a job and the local wrapper: a

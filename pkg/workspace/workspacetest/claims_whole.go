@@ -23,6 +23,7 @@ func wholeCases() []struct {
 		{"whole claim: every other claim waits, and the runner of the job gets it back", wholeHolder},
 		{"whole claim: the claim with addresses of the same plan ends", wholeReplacesAddresses},
 		{"whole claim: the base is explicit and current", wholeBase},
+		{"whole claim: a claim whose lease ended does not hold the workspace", wholeExpired},
 		{"whole claim: hostile requests", wholeHostile},
 		{"whole claim: hostile records", wholeHostileRecords},
 	}
@@ -140,6 +141,52 @@ func wholeBase(t *testing.T, w *claimWorld) {
 	}
 
 	w.wantCount(t, w.wsAcme, 0)
+}
+
+func wholeExpired(t *testing.T, w *claimWorld) {
+	t.Helper()
+	w.useStrictPlans(t)
+
+	wrapper, err := w.registry.Register(t.Context(), w.request("", "aws_instance.w"), w.acme)
+	if err != nil {
+		t.Fatalf("register the wrapper claim = %v", err)
+	}
+
+	endExpired := func(id string, at time.Time) error {
+		return w.backend.WithClaims(t.Context(), w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
+			return tx.EndExpired(t.Context(), id, at)
+		})
+	}
+
+	// The store itself refuses the end of a live claim and of a claim that is not there.
+	early := wrapper.LeaseEndsAt.Add(-time.Millisecond)
+	for name, id := range map[string]string{"a live claim": wrapper.ID, "no claim": "clm-none"} {
+		if endErr := endExpired(id, early); !errors.Is(endErr, workspace.ErrClaimNotFound) {
+			t.Errorf("%s: EndExpired = %v, want ErrClaimNotFound", name, endErr)
+		}
+	}
+
+	req := w.wholeRequest()
+	req.At = early
+
+	if _, takeErr := w.take(t, req); !errors.Is(takeErr, workspace.ErrClaimOverlap) {
+		t.Fatalf("take before the lease ended = %v, want ErrClaimOverlap", takeErr)
+	}
+
+	req.At = wrapper.LeaseEndsAt
+
+	held, err := w.take(t, req)
+	if err != nil {
+		t.Fatalf("take after the lease ended = %v", err)
+	}
+
+	w.wantAccepted(t, w.wsAcme, 1)
+	w.wantEndEntry(t, wrapper.ID, workspace.ClaimEndedByExpiry, "")
+
+	// The claim of a job has no lease, so it never ends this way.
+	if err = endExpired(held.ID, req.At.Add(time.Hour)); !errors.Is(err, workspace.ErrClaimNotFound) {
+		t.Fatalf("EndExpired of a claim with no lease = %v, want ErrClaimNotFound", err)
+	}
 }
 
 func wholeHostile(t *testing.T, w *claimWorld) {

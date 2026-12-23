@@ -222,22 +222,39 @@ func (t *workspaceClaimTx) EndSuperseded(ctx context.Context, claimID, planID st
 		return fmt.Errorf("%w: job %s", workspace.ErrClaimPlanChanged, claims[i].JobID)
 	}
 
+	return t.endAccepted(ctx, &claims[i], claimEnd{at: at, cause: workspace.SupersededCause(claims[i].PlanID, planID)})
+}
+
+// EndExpired implements workspace.ClaimTx.
+func (t *workspaceClaimTx) EndExpired(ctx context.Context, claimID string, at time.Time) error {
+	claims, err := t.Claims(ctx)
+	if err != nil {
+		return err
+	}
+
+	i := slices.IndexFunc(claims, func(c workspace.Claim) bool { return c.ID == claimID && c.LeaseEnded(at) })
+	if i < 0 {
+		return fmt.Errorf("%w: claim %s with an ended lease", workspace.ErrClaimNotFound, claimID)
+	}
+
+	return t.endAccepted(ctx, &claims[i], claimEnd{at: at, cause: workspace.ClaimEndedByExpiry})
+}
+
+// endAccepted ends the accepted claim c of the workspace with its audit entry.
+func (t *workspaceClaimTx) endAccepted(ctx context.Context, c *workspace.Claim, why claimEnd) error {
 	w, err := t.Workspace(ctx)
 	if err != nil {
 		return err
 	}
 
 	n, err := endClaims(ctx, t.q, t.fence.Namespace,
-		[]endingClaim{{
-			ID: claimID, WorkspaceID: t.ws.String(), JobID: claims[i].JobID, Name: w.Ref.Name.String(),
-		}},
-		claimEnd{at: at, cause: workspace.SupersededCause(claims[i].PlanID, planID)})
+		[]endingClaim{{ID: c.ID, WorkspaceID: t.ws.String(), JobID: c.JobID, Name: w.Ref.Name.String()}}, why)
 	if err != nil {
 		return err
 	}
 
 	if n != 1 {
-		return fmt.Errorf("%w: accepted claim %s", workspace.ErrClaimNotFound, claimID)
+		return fmt.Errorf("%w: accepted claim %s", workspace.ErrClaimNotFound, c.ID)
 	}
 
 	return nil

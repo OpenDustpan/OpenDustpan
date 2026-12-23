@@ -4956,7 +4956,9 @@ SELECT id, namespace, name, deleted_name FROM workspaces WHERE id = $1 AND delet
 -- The accepted claims of one namespace whose lease ended before the time now,
 -- oldest lease first, at most max_rows, with the name of their workspace. A
 -- claim with no lease (lease_ends_at_ms of 0) is never listed.
-SELECT c.id, c.workspace_id, c.job_id, w.name
+-- A deleted workspace gives the name that it had.
+SELECT c.id, c.workspace_id, c.job_id,
+       CAST(CASE WHEN w.deleted_at_ms IS NULL THEN w.name ELSE w.deleted_name END AS TEXT) AS name
 FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
 WHERE c.state = 'accepted' AND c.job_id = '' AND c.lease_ends_at_ms > 0 AND c.lease_ends_at_ms < sqlc.arg(now_ms)
   AND w.namespace = sqlc.arg(namespace)
@@ -4966,7 +4968,9 @@ LIMIT sqlc.arg(max_rows)::bigint;
 -- name: ListJobWorkspaceClaims :many
 -- The accepted claims of one job in one namespace, with the name of their
 -- workspace.
-SELECT c.id, c.workspace_id, c.job_id, w.name
+-- A deleted workspace gives the name that it had.
+SELECT c.id, c.workspace_id, c.job_id,
+       CAST(CASE WHEN w.deleted_at_ms IS NULL THEN w.name ELSE w.deleted_name END AS TEXT) AS name
 FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
 WHERE c.job_id = sqlc.arg(job_id) AND c.state = 'accepted' AND w.namespace = sqlc.arg(namespace)
 ORDER BY c.workspace_id, c.seq;

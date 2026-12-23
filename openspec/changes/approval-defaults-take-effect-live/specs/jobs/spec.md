@@ -92,6 +92,21 @@ The claim of an apply phase of an OpenTofu workspace SHALL store an accepted cla
 - **WHEN** the plan found no state and a state version commits before the claim
 - **THEN** the job goes back to `queued` and plans again
 
+#### Scenario: The lease of a wrapper claim ended
+
+- **WHEN** the only other claim is a claim of the local wrapper whose lease ended
+- **THEN** the server ends that claim with its audit entry and stores the claim of the job
+
+#### Scenario: A waiting job holds no claim
+
+- **WHEN** a freeze or a manual lock sends the job back to `queued` at a takeover
+- **THEN** the claim of the job ends in the same transaction, and the next claim of the phase stores a new one
+
+#### Scenario: The workspace was deleted under the claim
+
+- **WHEN** a person deletes the workspace while the job holds its claim
+- **THEN** the job ends as usual, and the audit entry of the end of the claim names the workspace as it was before the delete
+
 ### Requirement: A phase that changes dispatches again only after a claim that the job knows
 
 The server SHALL NOT dispatch again a phase whose earlier claim began a change. It SHALL NOT dispatch a phase that changes resources when the operation of the phase had a claim that the job does not know.

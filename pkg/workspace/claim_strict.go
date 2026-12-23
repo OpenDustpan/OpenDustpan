@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -151,6 +152,13 @@ func ValidClaimBase(c *Claim) bool {
 func (c *Claim) HoldsWhole(jobID, planID string) bool {
 	return jobID != "" && c.JobID == jobID && c.State == ClaimAccepted &&
 		c.StrictCase == StrictWholeWorkspace && c.PlanID == planID
+}
+
+// LeaseEnded reports whether c is an accepted claim whose lease ended at or before
+// at. The sweep did not end it yet, and it holds nothing. A claim with no lease does
+// not end this way.
+func (c *Claim) LeaseEnded(at time.Time) bool {
+	return c.State == ClaimAccepted && !c.LeaseEndsAt.IsZero() && !c.LeaseEndsAt.After(at)
 }
 
 // checkNewClaimCase refuses a new claim with an unknown case, and one whose

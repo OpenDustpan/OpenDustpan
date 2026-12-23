@@ -22,6 +22,7 @@ The field `strictCase` has one of these values:
 | empty | The server compares the claim by its addresses. |
 | `data-source` | The plan reads a data source. |
 | `data-source-unproven` | The server cannot read the plan of the job, or the job has no plan. |
+| `whole-workspace` | The server claimed the whole workspace for a job that applies. See [The claim of an apply job](claims.md#the-claim-of-an-apply-job). |
 
 ## Wait for the other apply
 
