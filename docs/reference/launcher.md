@@ -292,7 +292,7 @@ dustpan-launcher: the server stored the plan of the phase
 ```
 
 **In an apply phase**, the launcher writes `plan-apply` to the same path before
-the first step. The directory of the path must exist in the checkout. The file
+the first step. The directory of the path must exist in the code. The file
 has mode 0600, and the user of the steps owns it. When the launcher writes the
 file, the log of that step names the ID and the SHA-256 of the plan. Before each
 step, the launcher compares the size and the SHA-256 of the file with the values

@@ -65,7 +65,7 @@ func (r *phaseRun) checkOutputs(step *protocol.Step) error {
 		case o.Kind != string(job.OutputPlanDisplay) && o.Kind != string(job.OutputPlanApply):
 			return refusePlanf("this launcher release cannot upload output %q", kind)
 		case !job.ValidOutputPath(o.Path):
-			return refusePlanf("the path of output %q is not inside the checkout", kind)
+			return refusePlanf("the path of output %q is not inside the directory of the code location", kind)
 		case r.countOutputs(o.Kind) != 1:
 			return refusePlanf("the phase declares output %q more than once", kind)
 		default:

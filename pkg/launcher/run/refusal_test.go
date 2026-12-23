@@ -198,12 +198,12 @@ func TestHostileOutputsFailClosed(t *testing.T) {
 		{
 			"a path out of the checkout", "plan",
 			[]protocol.Output{{Kind: "plan-apply", Path: "../steps/x", Needed: true}},
-			`the path of output "plan-apply" is not inside the checkout`,
+			`the path of output "plan-apply" is not inside the directory of the code location`,
 		},
 		{
 			"an absolute path", "plan",
 			[]protocol.Output{{Kind: "plan-apply", Path: "/etc/passwd", Needed: true}},
-			`the path of output "plan-apply" is not inside the checkout`,
+			`the path of output "plan-apply" is not inside the directory of the code location`,
 		},
 		{
 			"one kind twice", "plan",
