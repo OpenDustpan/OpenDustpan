@@ -2373,6 +2373,9 @@ CREATE INDEX follows_deliveries_due ON follows_deliveries (namespace_id, next_at
 CREATE INDEX follows_deliveries_ended ON follows_deliveries (namespace_id, ended_at_ms)
     WHERE outcome IN ('refused', 'canceled', 'superseded', 'expired');
 
+CREATE INDEX follows_deliveries_latest ON follows_deliveries
+    (namespace_id, trigger_id, published_at_ms DESC, version_id DESC);
+
 CREATE INDEX follows_deliveries_source ON follows_deliveries (namespace_id, source_unit_id) WHERE outcome = 'pending';
 
 -- The links of one principal, for the list of a person.

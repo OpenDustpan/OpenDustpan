@@ -6510,6 +6510,34 @@ WHERE triggers.id = sqlc.arg(id)
   AND triggers.next_slot_ms = sqlc.arg(old_next_slot_ms)
   AND triggers.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
 
+-- name: PruneFollowsDeliveries :execrows
+-- Run in the publication transaction. Keep 30 days of ended rows and
+-- the last publication of each live trigger. For equal millisecond times,
+-- the larger version ID in byte order wins on both stores.
+DELETE FROM follows_deliveries
+WHERE rowid IN (
+    SELECT d.rowid
+    FROM follows_deliveries AS d
+    WHERE d.namespace_id = sqlc.arg(namespace_id)
+      AND d.outcome IN ('refused', 'canceled', 'superseded', 'expired')
+      AND d.ended_at_ms > 0
+      AND d.ended_at_ms < CAST(sqlc.arg(now_ms) AS BIGINT) - 2592000000
+      AND (
+          NOT EXISTS (
+              SELECT 1 FROM triggers AS t
+              WHERE t.namespace_id = d.namespace_id AND t.id = d.trigger_id
+          )
+          OR d.version_id <> (
+              SELECT n.version_id FROM follows_deliveries AS n
+              WHERE n.namespace_id = d.namespace_id AND n.trigger_id = d.trigger_id
+              ORDER BY n.published_at_ms DESC, n.version_id DESC
+              LIMIT 1
+          )
+      )
+    ORDER BY d.ended_at_ms, d.trigger_id, d.version_id
+    LIMIT max(100, CAST(sqlc.arg(written) AS INTEGER))
+);
+
 -- name: DeleteTrigger :execrows
 DELETE FROM triggers
 WHERE triggers.id = sqlc.arg(id)
