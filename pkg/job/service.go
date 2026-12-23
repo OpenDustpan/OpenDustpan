@@ -433,17 +433,12 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 		return Job{}, false, err
 	}
 
-	spec, err := s.planner.Plan(ctx, unit, &req)
-	if err != nil {
-		return Job{}, false, fmt.Errorf("plan job: %w", err)
+	first, replayed, err := s.replay(ctx, a, origin.source, unit, &req)
+	if replayed || err != nil {
+		return first, false, err
 	}
 
-	err = checkPlanned(unit, &spec, &req)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	err = fixServerFacts(ctx, s.refProtected, unit, &req, &spec)
+	spec, err := s.planOf(ctx, a, unit, &req)
 	if err != nil {
 		return Job{}, false, err
 	}
