@@ -418,12 +418,9 @@ func encodeProxyLogs(in []job.ProxyLog) []proxyLogBody {
 	return out
 }
 
-// decodeProxyLogs returns the proxy logs of a stored phase. A value that the
-// server never writes is a damaged row. The error does not wrap job.ErrInvalid,
-// because the request is not at fault.
-func decodeProxyLogs(in []proxyLogBody) ([]job.ProxyLog, error) {
+func decodeProxyLogs(in []proxyLogBody) []job.ProxyLog {
 	if len(in) == 0 {
-		return nil, nil
+		return nil
 	}
 
 	out := make([]job.ProxyLog, 0, len(in))
@@ -435,13 +432,9 @@ func decodeProxyLogs(in []proxyLogBody) ([]job.ProxyLog, error) {
 			EndedAt: b.EndedAt, Counts: proxyrecord.RecordCounts{Allowed: b.Allowed, Refused: b.Refused},
 			Log: decodeLog(b.Log),
 		})
-
-		if err := job.CheckStoredProxyLog(&out[i]); err != nil {
-			return nil, fmt.Errorf("%w: %w: proxy log", errBodyValue, ErrDamaged)
-		}
 	}
 
-	return out, nil
+	return out
 }
 
 func encodePlan(p *job.PlanRef) *planBody {
@@ -599,17 +592,18 @@ func storedGateScope(g *gateBody, unit identity.Object) (gate.Scope, bool) {
 }
 
 func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
-	proxyLogs, err := decodeProxyLogs(b.ProxyLogs)
-	if err != nil {
-		return job.Phase{}, err
-	}
-
 	out := job.Phase{
 		Kind: job.PhaseKind(b.Kind), Operation: b.Operation, Claims: b.Claims, Executor: b.Executor, Steps: nil,
-		ProxyLogs:    proxyLogs,
+		ProxyLogs:    decodeProxyLogs(b.ProxyLogs),
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
 		FinishedAt: b.FinishedAt,
 		Refusals:   b.Refusals,
+	}
+
+	// The error does not wrap job.ErrInvalid, because the request is not at
+	// fault.
+	if err := job.CheckStoredProxyLogs(&out); err != nil {
+		return job.Phase{}, fmt.Errorf("%w: %w: proxy log", errBodyValue, ErrDamaged)
 	}
 
 	for i := range b.Steps {
@@ -709,6 +703,13 @@ func encodeBody(j *job.Job) (string, error) {
 	}
 
 	for i := range j.Phases {
+		// Defense in depth: the open and the append check the values, and
+		// decodePhase checks them again. Never write a proxy log that does not
+		// decode.
+		if err := job.CheckStoredProxyLogs(&j.Phases[i]); err != nil {
+			return "", fmt.Errorf("encode job %s: %w", j.ID, err)
+		}
+
 		phase := encodePhase(&j.Phases[i])
 		// Defense in depth: a restore can bypass the writer, so decodePhase
 		// checks again. Never write a gate whose scope would change on reload.

@@ -4897,7 +4897,7 @@ func pkg/job.CheckPlanRedaction(s pkg/job.State) error
 func pkg/job.CheckPutPlan(j *pkg/job.Job, phase int, current string) error
 func pkg/job.CheckReason(reason string) error
 func pkg/job.CheckRepository(r string) error
-func pkg/job.CheckStoredProxyLog(l *pkg/job.ProxyLog) error
+func pkg/job.CheckStoredProxyLogs(p *pkg/job.Phase) error
 func pkg/job.ChunkBlobKey(id pkg/job.ID, version string, seq int, stored string) (pkg/blob.Key, error)
 func pkg/job.CloneGates(gates []pkg/job.Gate) []pkg/job.Gate
 func pkg/job.ConfirmAction(j *pkg/job.Job) (pkg/identity.Action, error)

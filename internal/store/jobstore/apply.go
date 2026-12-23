@@ -167,6 +167,13 @@ func endProxyLogs(ctx context.Context, tx Tx, cur, next *job.Job, now time.Time)
 		return nil
 	}
 
+	// Defense in depth: the decode of the job refuses a stored value that an
+	// audit entry cannot hold. This check stays so that no such value reaches
+	// the audit log. It does not rely on the decode.
+	if err := job.CheckStoredProxyLogs(&next.Phases[cur.Current]); err != nil {
+		return fmt.Errorf("end the proxy logs of job %s: %w", next.ID, err)
+	}
+
 	return tx.AppendAudit(ctx, []audit.Entry{*entry})
 }
 
