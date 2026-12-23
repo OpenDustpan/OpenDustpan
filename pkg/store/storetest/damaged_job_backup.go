@@ -232,6 +232,10 @@ func testDamagedJobManifest(t *testing.T, newStore DamagedJobBackupFactory) {
 		}
 	}
 
+	checkHostileReason(t, b, id, func(change func(manifest []byte) []byte) {
+		replaceObject(t, target, key, change(manifest))
+	})
+
 	// An answer shows the manifest without the check of the rows, so the read
 	// of the manifest alone refuses a list that no backup writes.
 	negative := bytes.Replace(manifest, []byte(`"leftOutJobs":{"count":1`), []byte(`"leftOutJobs":{"count":-7`), 1)
@@ -243,6 +247,33 @@ func testDamagedJobManifest(t *testing.T, newStore DamagedJobBackupFactory) {
 
 	if _, err := b.Backups.ReadManifest(t.Context(), id); !errors.Is(err, backup.ErrCorrupt) {
 		t.Fatalf("read a manifest with a negative count = %v, want ErrCorrupt", err)
+	}
+}
+
+// checkHostileReason changes the reason of the job in the manifest to a text
+// that names another job. The backup restores, and no answer and no audit entry
+// names the other job.
+func checkHostileReason(
+	t *testing.T, b DamagedJobBackup, id backup.ID, replace func(change func(manifest []byte) []byte),
+) {
+	t.Helper()
+
+	replace(func(manifest []byte) []byte {
+		return bytes.Replace(manifest, []byte(backup.ReasonBodyJSON), []byte("x); job job-real of unit ws-9 (y"), 1)
+	})
+
+	left, err := b.Backups.Check(t.Context(), id)
+	if err != nil || left.Count != 1 || left.Jobs[0].Reason != backup.ReasonNotKnown {
+		t.Fatalf("check with a hostile reason = %+v with %v, want the reason %q", left, err, backup.ReasonNotKnown)
+	}
+
+	if row := runDamagedJobRestore(t, b, id, false); row.State != backup.RestoreSucceeded {
+		t.Fatalf("restore with a hostile reason = %s with %q, want succeeded", row.State, row.Error)
+	}
+
+	entries := leftOutAudit(t, b, "restore ")
+	if len(entries) != 1 || strings.Contains(entries[0].Object, "job-real") {
+		t.Fatalf("audit entries of the restore = %+v, want one that names no other job", entries)
 	}
 }
 

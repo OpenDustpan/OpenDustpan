@@ -82,6 +82,16 @@ func filterJobs(t *testing.T, checker JobRowChecker, known string, jobs []map[st
 	return bodies, filter.left
 }
 
+// wantReason returns the reason that the filter gives the row of a case.
+func wantReason(row map[string]any) string {
+	if row["body"] == LeftOutJobBody {
+		return ReasonLeftOutBefore
+	}
+
+	// The fake checker answers a reason that is not one of the server.
+	return ReasonNotKnown
+}
+
 // TestJobBodyFilterLeavesOutEndedJobsOnly is the table of the rows that a
 // backup meets. Only an ended job that the server cannot read loses its body.
 func TestJobBodyFilterLeavesOutEndedJobsOnly(t *testing.T) {
@@ -117,10 +127,10 @@ func TestJobBodyFilterLeavesOutEndedJobsOnly(t *testing.T) {
 
 			if !left.Empty() {
 				want := LeftOutJob{
-					ID: "job-1", Namespace: "acme", UnitID: "ws-1", State: "failed", Reason: left.Jobs[0].Reason,
+					ID: "job-1", Namespace: "acme", UnitID: "ws-1", State: "failed", Reason: wantReason(tc.row),
 					CreatedAt: time.UnixMilli(1000).UTC(), EndedAt: time.UnixMilli(2000).UTC(),
 				}
-				if left.Jobs[0].Reason == "" || left.Count != 1 || !slices.Equal(left.Jobs, []LeftOutJob{want}) {
+				if left.Count != 1 || !slices.Equal(left.Jobs, []LeftOutJob{want}) {
 					t.Fatalf("left out = %+v, want %+v", left, want)
 				}
 			}
@@ -195,7 +205,7 @@ func TestLeftOutTimeStaysInTheRangeOfJSON(t *testing.T) {
 
 		row.ID, row.CreatedMs, row.ChangedMs = "job-1", ms, ms
 		left := noLeftOutJobs()
-		addLeftOut(&left, &row, "a reason")
+		addLeftOut(&left, &row, ReasonBodyJSON)
 
 		raw, err := json.Marshal(left)
 		if err != nil {
@@ -238,7 +248,7 @@ func TestValidLeftOutRefusesAHostileList(t *testing.T) {
 
 		row.ID, row.Namespace, row.UnitID, row.State = "job-1", "acme", "ws-1", "failed"
 		left := noLeftOutJobs()
-		addLeftOut(&left, &row, "a reason")
+		addLeftOut(&left, &row, ReasonBodyJSON)
 		tt.change(&left)
 
 		if err := validLeftOut(&left); !errors.Is(err, tt.want) {
@@ -263,11 +273,11 @@ func TestLeftOutTextsNameEachJobInBoundedLines(t *testing.T) {
 		var row JobRow
 
 		row.ID, row.UnitID, row.State = "job-"+strconv.Itoa(i)+"\r\n\x1b", strings.Repeat("u", 5000), "failed"
-		addLeftOut(&left, &row, "a reason")
+		addLeftOut(&left, &row, ReasonBodyJSON)
 	}
 
 	// A stored value of another writer, which addLeftOut did not clean.
-	left.Jobs[0].Namespace, left.Jobs[0].Reason = "a; job x of unit y\r\nb", "r\x1b"
+	left.Jobs[0].Namespace, left.Jobs[0].Reason = "a; job x of unit y\r\nb", "x); job job-real of unit ws-9 (y"
 
 	texts := left.Texts("head: ")
 	for _, text := range texts {
@@ -277,8 +287,15 @@ func TestLeftOutTextsNameEachJobInBoundedLines(t *testing.T) {
 	}
 
 	all := strings.Join(texts, "\n")
-	if want := "namespace a??job?x?of?unit?y??b, failed at an unknown time (r?)"; !strings.Contains(all, want) {
+	if want := "namespace a??job?x?of?unit?y??b, failed at an unknown time (" + ReasonNotKnown + ")"; !strings.Contains(
+		all,
+		want,
+	) {
 		t.Fatalf("no text holds %q", want)
+	}
+
+	if strings.Contains(all, "job-real") {
+		t.Fatal("a text names the job of a hostile reason")
 	}
 
 	for i := range MaxLeftOutJobs {

@@ -19,7 +19,7 @@ func TestWriteLeftOutJobsPrintsCleanLines(t *testing.T) {
 		CreatedAt: time.Time{}, EndedAt: time.UnixMilli(1_700_000_000_000),
 	}
 	hostile := one
-	hostile.ID, hostile.Reason = "job-2\r\n\x1b[2J", "a\nwarning: b"
+	hostile.ID, hostile.Reason = "job-2\r\n\x1b[2J", "x); job job-real of unit ws-9 (y"
 
 	for name, tt := range map[string]struct {
 		left *backup.LeftOutJobs
@@ -30,7 +30,7 @@ func TestWriteLeftOutJobsPrintsCleanLines(t *testing.T) {
 			&backup.LeftOutJobs{Count: 2, Jobs: []backup.LeftOutJob{one, hostile}},
 			leftOutHead + "job job-1 of unit ws-1 in namespace acme, failed at 2023-11-14T22:13:20Z " +
 				"(the body is not JSON); job job-2????2J of unit ws-1 in namespace acme, failed at " +
-				"2023-11-14T22:13:20Z (a?warning: b)\n",
+				"2023-11-14T22:13:20Z (" + backup.ReasonNotKnown + ")\n",
 		},
 	} {
 		var out strings.Builder

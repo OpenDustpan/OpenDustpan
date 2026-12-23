@@ -24,6 +24,38 @@ import (
 // lists such a row as a damaged job, before and after a restore.
 const LeftOutJobBody = `{"leftOut":true}`
 
+// The reasons why the server cannot read the body of a job row. The job store
+// answers one of them for each damaged row.
+const (
+	ReasonBodyJSON    = "the body is not JSON"
+	ReasonBodyValue   = "the body holds a value that this version does not know"
+	ReasonBodyUnit    = "the body holds a unit reference that this version does not know"
+	ReasonBodyTrigger = "the body holds a trigger reference that is not valid"
+	ReasonBodyCleanup = "the body holds a delivery intent or a cleanup that is not valid"
+	ReasonRowUnit     = "the body names another namespace or unit than its row"
+	ReasonBodyDecode  = "the body does not decode"
+	// ReasonLeftOutBefore is the reason of a job whose body an earlier backup
+	// left out, before a restore brought the row to this server.
+	ReasonLeftOutBefore = "a backup left out the body, because the server could not read it"
+	// ReasonNotKnown stands for each other reason.
+	ReasonNotKnown = "a reason that this version does not know"
+)
+
+// knownLeftOutReason returns reason when it is one of the fixed reasons, and
+// ReasonNotKnown for each other text. No check can prove the reason of a
+// manifest, so a free text could name a job that the backup does not hold. A
+// reason of a newer version is not an error: this version still restores the
+// backup.
+func knownLeftOutReason(reason string) string {
+	switch reason {
+	case ReasonBodyJSON, ReasonBodyValue, ReasonBodyUnit, ReasonBodyTrigger, ReasonBodyCleanup, ReasonRowUnit,
+		ReasonBodyDecode, ReasonLeftOutBefore:
+		return reason
+	default:
+		return ReasonNotKnown
+	}
+}
+
 // MaxLeftOutJobs bounds the jobs that a LeftOutJobs names. Its count has no
 // bound.
 const MaxLeftOutJobs = 1000
@@ -123,7 +155,7 @@ func addLeftOut(l *LeftOutJobs, row *JobRow, reason string) {
 
 	l.Jobs = append(l.Jobs, LeftOutJob{
 		ID: cleanLeftOutName(row.ID), Namespace: cleanLeftOutName(row.Namespace),
-		UnitID: cleanLeftOutName(row.UnitID), State: cleanLeftOutName(row.State), Reason: cleanJobField(reason),
+		UnitID: cleanLeftOutName(row.UnitID), State: cleanLeftOutName(row.State), Reason: knownLeftOutReason(reason),
 		CreatedAt: leftOutTime(row.CreatedMs), EndedAt: leftOutTime(row.ChangedMs),
 	})
 }
@@ -242,7 +274,7 @@ func damagedReason(err error) string {
 		return damaged.Reason()
 	}
 
-	return "the server cannot read the body"
+	return ReasonNotKnown
 }
 
 // portableRow returns values with the types that a table file gives them back.
@@ -293,10 +325,6 @@ func checkJobRow(checker JobRowChecker, row *JobRow) (bool, error) {
 // a backup left out, and whose job did not end.
 const ReasonLeftOutNotEnded = "the backup left out the body of a job that did not end"
 
-// ReasonLeftOutBefore is the reason of a job whose body an earlier backup left
-// out, before a restore brought the row to this server.
-const ReasonLeftOutBefore = "an earlier backup left out the body"
-
 // errLeftOutList reports a list of left out jobs that no backup writes.
 var errLeftOutList = errors.New("the list of the jobs without a body is not valid")
 
@@ -346,6 +374,13 @@ func checkManifestLeftOut(manifest Manifest, rows LeftOutJobs) (LeftOutJobs, err
 	if !sameLeftOut(named, rows) {
 		return noLeftOutJobs(), fmt.Errorf("the manifest names %d jobs without a body, and the jobs table holds %d: %w",
 			named.Count, rows.Count, ErrCorrupt)
+	}
+
+	// The list of the caller goes to the audit log and to the answers, so it
+	// holds no free text.
+	named.Jobs = slices.Clone(named.Jobs)
+	for i := range named.Jobs {
+		named.Jobs[i].Reason = knownLeftOutReason(named.Jobs[i].Reason)
 	}
 
 	return named, nil
@@ -408,7 +443,7 @@ func leftOutText(j *LeftOutJob) string {
 
 	return "job " + cleanLeftOutName(j.ID) + " of unit " + cleanLeftOutName(j.UnitID) + " in namespace " +
 		cleanLeftOutName(j.Namespace) + ", " + cleanLeftOutName(j.State) + " at " + at +
-		" (" + cleanJobField(j.Reason) + ")"
+		" (" + knownLeftOutReason(j.Reason) + ")"
 }
 
 // leftOutEntries returns the audit entries of backup id for the jobs of left.

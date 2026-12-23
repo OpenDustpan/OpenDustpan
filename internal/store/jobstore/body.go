@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -730,26 +731,26 @@ func checkEnums(b *jobBody, sentinel error) error {
 // stored.
 var (
 	// errBodyJSON reports a body that is not JSON.
-	errBodyJSON = errors.New("the body is not JSON")
+	errBodyJSON = errors.New(backup.ReasonBodyJSON)
 	// errBodyValue reports a body that holds a value that this version does
 	// not know, for example a source kind, an agent mode or a verification
 	// result that another version of the server wrote.
-	errBodyValue = errors.New("the body holds a value that this version does not know")
+	errBodyValue = errors.New(backup.ReasonBodyValue)
 	// errBodyUnit reports a body that holds a unit reference that this
 	// version does not know.
-	errBodyUnit = errors.New("the body holds a unit reference that this version does not know")
+	errBodyUnit = errors.New(backup.ReasonBodyUnit)
 	// errBodyTrigger reports a body that holds a trigger reference that is
 	// not valid.
-	errBodyTrigger = errors.New("the body holds a trigger reference that is not valid")
+	errBodyTrigger = errors.New(backup.ReasonBodyTrigger)
 	// errBodyCleanup reports a body that holds an intent or a cleanup that is
 	// not valid.
-	errBodyCleanup = errors.New("the body holds a delivery intent or a cleanup that is not valid")
+	errBodyCleanup = errors.New(backup.ReasonBodyCleanup)
 	// errRowUnit reports a body that names another namespace or another unit
 	// than its row.
-	errRowUnit = errors.New("the body names another namespace or unit than its row")
+	errRowUnit = errors.New(backup.ReasonRowUnit)
 	// errBodyLeftOut reports the body of an ended job that a backup left out,
 	// because the server of the backup could not read it.
-	errBodyLeftOut = errors.New("a backup left out the body, because the server could not read it")
+	errBodyLeftOut = errors.New(backup.ReasonLeftOutBefore)
 )
 
 // DamageReason returns the kind of a decode error, for the reason of a
@@ -771,7 +772,7 @@ func DamageReason(err error) string {
 	case errors.Is(err, errBodyLeftOut):
 		return errBodyLeftOut.Error()
 	default:
-		return "the body does not decode"
+		return backup.ReasonBodyDecode
 	}
 }
 
