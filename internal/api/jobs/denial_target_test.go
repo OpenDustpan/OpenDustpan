@@ -46,6 +46,11 @@ func TestStartDenialNamesTheRefusedAction(t *testing.T) {
 			"the action of a pool", denied(job.ActionNamespaceManageRunners, identity.NamespaceObject("acme")),
 			job.ActionNamespaceManageRunners, "acme",
 		},
+		{
+			"the action of a connection",
+			denied(job.ActionNamespaceUseGitHostConnection, identity.NamespaceObject("acme")),
+			job.ActionNamespaceUseGitHostConnection, "acme",
+		},
 		{"the action of an apply", denied(job.ActionUnitRunApply, net), job.ActionUnitRunApply, "opentofu:acme/net"},
 		{"a denial with no action", denied("", net), job.ActionUnitRunPlan, "opentofu:acme/net"},
 		{
