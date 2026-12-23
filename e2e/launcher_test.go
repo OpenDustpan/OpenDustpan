@@ -182,18 +182,26 @@ func checkLauncherJob(body string) error {
 func buildLauncherBinary(t *testing.T) string {
 	t.Helper()
 
-	bin := filepath.Join(t.TempDir(), launcher.Binary)
+	return buildProgram(t, launcher.Binary, "opendustpan.org/opendustpan/cmd/dustpan-launcher")
+}
+
+// buildProgram builds the static program of the package pkg and returns its path.
+// The file has the name name.
+func buildProgram(t *testing.T, name, pkg string) string {
+	t.Helper()
+
+	bin := filepath.Join(t.TempDir(), name)
 
 	goBin, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("find the go tool: %v", err)
 	}
 
-	cmd := process(goBin, []string{"build", "-o", bin, "opendustpan.org/opendustpan/cmd/dustpan-launcher"},
+	cmd := process(goBin, []string{"build", "-o", bin, pkg},
 		append(os.Environ(), "CGO_ENABLED=0"))
 
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build the launcher: %v\n%s", err, out)
+		t.Fatalf("build %s: %v\n%s", name, err, out)
 	}
 
 	return bin
