@@ -279,8 +279,8 @@ A helper mode stops with 0 when it answered, and with 1 when it failed.
 
 A step of a plan phase can declare outputs: `plan-apply`, the plan file that
 the apply phase applies, and `plan-display`, the readable plan. Each output has
-a path in the checkout. For OpenTofu, the server declares the file `tfplan` as
-`plan-apply`.
+a path that is relative to the directory of the code location, where the steps
+start. For OpenTofu, the server declares the file `tfplan` as `plan-apply`.
 
 **In a plan phase**, the launcher uploads each declared output after the last
 step that declares one. Then the server stores them as one plan. The log of
