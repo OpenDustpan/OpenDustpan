@@ -76,7 +76,7 @@ func fullJob(t *testing.T) job.Job {
 					Token:       3,
 					Owner:       "@runner",
 					Session:     "rps-1",
-					RulesDigest: "ee",
+					RulesDigest: strings.Repeat("ee", 32),
 					OpenedAt:    at,
 					EndedAt:     at.Add(time.Minute),
 					Counts:      proxyrecord.RecordCounts{Allowed: 7, Refused: 8},
@@ -462,6 +462,45 @@ func damagedBody(t *testing.T, from, to string) string {
 	}
 
 	return damaged
+}
+
+// TestBodyRefusesDamagedProxyLogs is the table of the hostile proxy logs of a
+// stored row. The end of a phase puts these values in an audit entry, so the
+// decode and the check of a backup row both refuse them, and no text holds the
+// stored value.
+func TestBodyRefusesDamagedProxyLogs(t *testing.T) {
+	t.Parallel()
+
+	digest := strings.Repeat("ee", 32)
+
+	for name, tt := range map[string]struct{ from, to string }{
+		"a session with a line break":     {`"session":"rps-1"`, `"session":"x\rFAKE"`},
+		"an empty session":                {`"session":"rps-1"`, `"session":""`},
+		"a session that is too long":      {`"session":"rps-1"`, `"session":"` + strings.Repeat("x", 5000) + `"`},
+		"a digest with a line break":      {digest, `FAKE\rvalue`},
+		"a digest that is not a SHA-256":  {digest, "FAKE"},
+		"a negative count of allowed":     {`"allowed":7`, `"allowed":-7`},
+		"a negative count of refused":     {`"refused":8`, `"refused":-8`},
+		"a negative token of the session": {`"token":3,"owner":"@runner"`, `"token":-3,"owner":"@runner"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			body := damagedBody(t, tt.from, tt.to)
+
+			var got job.Job
+			got.ID = "job-1"
+
+			err := jobstore.DecodeJobBody(body, &got)
+			if !errors.Is(err, jobstore.ErrDamaged) || errors.Is(err, job.ErrInvalid) {
+				t.Fatalf("DecodeJobBody = %v, want ErrDamaged and no job.ErrInvalid", err)
+			}
+
+			if strings.Contains(err.Error(), "FAKE") {
+				t.Fatalf("DecodeJobBody = %v, want no stored value", err)
+			}
+		})
+	}
 }
 
 // TestEncodeBodyRefusesUnknownEnumValues proves that a write of a source

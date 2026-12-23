@@ -418,9 +418,12 @@ func encodeProxyLogs(in []job.ProxyLog) []proxyLogBody {
 	return out
 }
 
-func decodeProxyLogs(in []proxyLogBody) []job.ProxyLog {
+// decodeProxyLogs returns the proxy logs of a stored phase. A value that the
+// server never writes is a damaged row. The error does not wrap job.ErrInvalid,
+// because the request is not at fault.
+func decodeProxyLogs(in []proxyLogBody) ([]job.ProxyLog, error) {
 	if len(in) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	out := make([]job.ProxyLog, 0, len(in))
@@ -432,9 +435,13 @@ func decodeProxyLogs(in []proxyLogBody) []job.ProxyLog {
 			EndedAt: b.EndedAt, Counts: proxyrecord.RecordCounts{Allowed: b.Allowed, Refused: b.Refused},
 			Log: decodeLog(b.Log),
 		})
+
+		if err := job.CheckStoredProxyLog(&out[i]); err != nil {
+			return nil, fmt.Errorf("%w: %w: proxy log", errBodyValue, ErrDamaged)
+		}
 	}
 
-	return out
+	return out, nil
 }
 
 func encodePlan(p *job.PlanRef) *planBody {
@@ -592,9 +599,14 @@ func storedGateScope(g *gateBody, unit identity.Object) (gate.Scope, bool) {
 }
 
 func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
+	proxyLogs, err := decodeProxyLogs(b.ProxyLogs)
+	if err != nil {
+		return job.Phase{}, err
+	}
+
 	out := job.Phase{
 		Kind: job.PhaseKind(b.Kind), Operation: b.Operation, Claims: b.Claims, Executor: b.Executor, Steps: nil,
-		ProxyLogs:    decodeProxyLogs(b.ProxyLogs),
+		ProxyLogs:    proxyLogs,
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
 		FinishedAt: b.FinishedAt,
 		Refusals:   b.Refusals,

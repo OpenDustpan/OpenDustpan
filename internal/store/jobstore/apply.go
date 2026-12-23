@@ -105,11 +105,6 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 
 	settle(&next, to, c, cur.Version, updated)
 
-	// The key of the cleanup holds this time, so it comes before effects.
-	if next.State != cur.State {
-		next.StateChangedAt = rules.now
-	}
-
 	if err := effects(ctx, tx, &applied{cur: &cur, next: &next, change: c}, rules.now); err != nil {
 		return job.Job{}, err
 	}
@@ -147,6 +142,12 @@ func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 
 	if err := bindClaim(ctx, tx, cur, c); err != nil {
 		return err
+	}
+
+	// closeLate can end the job, so the time comes after it. The key of the
+	// cleanup holds this time, so it comes before afterChange.
+	if next.State != cur.State {
+		next.StateChangedAt = now
 	}
 
 	return afterChange(ctx, tx, cur, next, c.Event)

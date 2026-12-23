@@ -20,7 +20,7 @@ import (
 // proxy log reserves no chunk. The store refuses both too, so its fakes count
 // the calls that must not come.
 //
-// Guards under test: the check of Seq and the check of the open proxy log in
+// Guards under test: the check of Seq, the check of an empty batch and the check of the open proxy log in
 // AppendProxyRecords.
 func TestAppendProxyRecordsStopsBeforeTheStore(t *testing.T) {
 	t.Parallel()
@@ -61,16 +61,18 @@ func TestAppendProxyRecordsStopsBeforeTheStore(t *testing.T) {
 	open.Session = "rps-1"
 
 	for name, tt := range map[string]struct {
+		batch proxyrecord.RecordBatch
 		logs  []ProxyLog
 		seq   int
 		reads int
 		want  error
 	}{
-		"a negative number":      {nil, -1, 0, ErrInvalid},
-		"a number above the end": {nil, MaxLogChunks, 0, ErrInvalid},
-		"no proxy log":           {nil, 0, 1, ErrInvalid},
-		"an ended proxy log":     {[]ProxyLog{ended}, 0, 1, ErrClaimLost},
-		"another operation":      {[]ProxyLog{open}, 0, 1, ErrInvalid},
+		"a negative number":      {batch, nil, -1, 0, ErrInvalid},
+		"a number above the end": {batch, nil, MaxLogChunks, 0, ErrInvalid},
+		"an empty batch":         {proxyrecord.RecordBatch{}, []ProxyLog{open}, 0, 0, ErrInvalid},
+		"no proxy log":           {batch, nil, 0, 1, ErrInvalid},
+		"an ended proxy log":     {batch, []ProxyLog{ended}, 0, 1, ErrClaimLost},
+		"another operation":      {batch, []ProxyLog{open}, 0, 1, ErrInvalid},
 	} {
 		var j Job
 
@@ -102,7 +104,7 @@ func TestAppendProxyRecordsStopsBeforeTheStore(t *testing.T) {
 		c.Job, c.Fence.Namespace = "job-1", "acme"
 
 		err = r.AppendProxyRecords(t.Context(), c, ProxyAppend{
-			Session: "rps-1", Seq: tt.seq, Batch: batch, MaxChunks: 1, MaxBytes: 1 << 20,
+			Session: "rps-1", Seq: tt.seq, Batch: tt.batch, MaxChunks: 1, MaxBytes: 1 << 20,
 		})
 		if !errors.Is(err, tt.want) || strings.Contains(fmt.Sprint(err), "api.example.com") {
 			t.Errorf("%s: %v, want %v with no host", name, err, tt.want)
@@ -111,6 +113,37 @@ func TestAppendProxyRecordsStopsBeforeTheStore(t *testing.T) {
 		if jobs.reads != tt.reads || store.reserves != 0 {
 			t.Errorf("%s: %d job reads and %d reserves, want %d and 0", name, jobs.reads, store.reserves, tt.reads)
 		}
+	}
+}
+
+// TestIsCurrentLogCountsAProxyLog checks the guard of the artifact store alone:
+// no later version replaces a proxy log, so it is always current.
+func TestIsCurrentLogCountsAProxyLog(t *testing.T) {
+	t.Parallel()
+
+	var (
+		j Job
+		l ProxyLog
+		v LogRef
+	)
+
+	v.ID, l.Log = "jlv-7", &v
+	j.Phases = make([]Phase, 2)
+	j.Phases[1].ProxyLogs = []ProxyLog{l}
+
+	if !isCurrentLog(&j, "jlv-7") || isCurrentLog(&j, "jlv-8") {
+		t.Fatal("isCurrentLog must report the proxy log jlv-7 and no other version")
+	}
+}
+
+// TestCheckStoredProxyLogRefusesNoLog checks that a log with no value set is
+// refused: an old row never passes as a log of an unknown session.
+func TestCheckStoredProxyLogRefusesNoLog(t *testing.T) {
+	t.Parallel()
+
+	var l ProxyLog
+	if err := CheckStoredProxyLog(&l); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("CheckStoredProxyLog = %v, want ErrInvalid", err)
 	}
 }
 

@@ -71,6 +71,28 @@ func (o ProxyLogOpen) validate() error {
 	return nil
 }
 
+// CheckStoredProxyLog returns ErrInvalid for a stored proxy log that no open and
+// no append writes. A stored row can come from a restore or from another
+// version, and the end of the phase puts these values in an audit entry. The
+// error names the field and never the value.
+func CheckStoredProxyLog(l *ProxyLog) error {
+	// Defense in depth: OpenProxyLog checks the two values too. This check
+	// does not rely on it.
+	if err := (ProxyLogOpen{Session: l.Session, RulesDigest: l.RulesDigest}).validate(); err != nil {
+		return err
+	}
+
+	if l.Token < 0 {
+		return fmt.Errorf("%w: the claim token of a proxy log is below 0", ErrInvalid)
+	}
+
+	if l.Counts.Allowed < 0 || l.Counts.Refused < 0 {
+		return fmt.Errorf("%w: a request count of a proxy log is below 0", ErrInvalid)
+	}
+
+	return nil
+}
+
 // ProxyAppend is one batch of records that a proxy session appends.
 type ProxyAppend struct {
 	Session string
@@ -124,6 +146,17 @@ func proxyLogVersion(p *Phase, version string) *LogRef {
 	}
 
 	return nil
+}
+
+// isProxyLog reports whether the log version id is a proxy log of j.
+func isProxyLog(j *Job, id string) bool {
+	for i := range j.Phases {
+		if proxyLogVersion(&j.Phases[i], id) != nil {
+			return true
+		}
+	}
+
+	return false
 }
 
 // OpenProxyLogRecord applies the open o under the claim pc to j, at the time
@@ -183,7 +216,8 @@ func CountProxyRecords(j *Job, k StepKey, n proxyrecord.RecordCounts) error {
 
 // EndProxyLogs ends the open proxy logs of the phase at index phase of j, at
 // the time now, and returns the audit entry of the phase. It returns nil when
-// the phase has no open proxy log, so a phase never gets a second entry.
+// the phase has no open proxy log, so each proxy log is in one entry only. A
+// phase that runs again after a new plan has new proxy logs, and their own entry.
 func EndProxyLogs(j *Job, phase int, now time.Time) *audit.Entry {
 	if phase < 0 || phase >= len(j.Phases) {
 		return nil
