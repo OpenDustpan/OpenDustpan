@@ -8,11 +8,13 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// TestEverySessionEntryNamesTheConsole sends each route of the server from the
-// console session of a person who can only read, and from the one of the
-// administrator. Each request declares another channel. Each audit entry of
-// the two must have the channel console, because the session cookie signed the
-// request in and a client cannot declare that away.
+// TestEverySessionEntryNamesTheConsole sends each private route of the server
+// one request with an empty JSON object, from the console session of a person
+// who can only read, and from the one of the administrator. Each request
+// declares another channel. Each audit entry that such a request writes must
+// have the channel console, because the session cookie signed it in. Most
+// writes refuse the empty object, so the test covers refusals and reads. A
+// change needs its own case.
 func TestEverySessionEntryNamesTheConsole(t *testing.T) {
 	t.Parallel()
 
@@ -30,19 +32,23 @@ func TestEverySessionEntryNamesTheConsole(t *testing.T) {
 
 			for _, pattern := range s.patterns {
 				total += s.checkChannel(t, sessionStart{person: tc.person, provider: "corp", age: time.Minute},
-					tc.subject, pattern)
+					tc.subject, pattern, `{}`)
 			}
 
-			if total == 0 {
-				t.Fatal("no request wrote an audit entry")
+			if total < minSessionEntries {
+				t.Fatalf("the requests wrote %d audit entries, want at least %d", total, minSessionEntries)
 			}
 		})
 	}
 }
 
+// minSessionEntries is a count of audit entries that both persons of the sweep
+// are above. A sweep that no longer reaches the routes is below it.
+const minSessionEntries = 50
+
 // checkChannel sends one request of the subject and checks the channel of each
 // entry of the subject that it wrote. It returns their count.
-func (s staleServer) checkChannel(t *testing.T, start sessionStart, subject, pattern string) int {
+func (s staleServer) checkChannel(t *testing.T, start sessionStart, subject, pattern, body string) int {
 	t.Helper()
 
 	scopes := []namespace.Name{audit.ServerScope, "acme"}
@@ -55,7 +61,7 @@ func (s staleServer) checkChannel(t *testing.T, start sessionStart, subject, pat
 	}
 
 	rec := s.send(t, start, pattern,
-		staleRequest{headers: map[string]string{"Dustpan-Channel": "mcp"}, query: "", body: `{}`})
+		staleRequest{headers: map[string]string{"Dustpan-Channel": "mcp"}, query: "", body: body})
 	count := 0
 
 	for _, scope := range scopes {
@@ -100,19 +106,24 @@ func (s staleServer) entriesAfter(t *testing.T, scope namespace.Name, last int64
 	return out
 }
 
-// TestSessionExportNamesTheConsole proves that the entry of an audit export
-// from a console session has the channel console, although the client declares
-// another one.
-func TestSessionExportNamesTheConsole(t *testing.T) {
+// TestSessionChangeNamesTheConsole proves that an audit export, and the start
+// and the end of a freeze, have the channel console when a console session made
+// the request, although the client declares another one.
+func TestSessionChangeNamesTheConsole(t *testing.T) {
 	t.Parallel()
 
+	const freezes = "/api/dustpan/v1/namespaces/{namespace}/freezes"
+
 	s := newStaleServer(t)
-	s.addReader(t)
-
-	const export = "GET /api/audit/export?organization=acme"
-
 	start := sessionStart{person: consolePerson, provider: "corp", age: time.Minute}
-	if s.checkChannel(t, start, consoleSubject, export) == 0 {
-		t.Errorf("%s wrote no audit entry", export)
+
+	for _, tc := range []struct{ pattern, body string }{
+		{pattern: "GET /api/audit/export?organization=acme", body: ""},
+		{pattern: "POST " + freezes, body: `{"reason":"release"}`},
+		{pattern: "POST " + freezes + "/current/end", body: ""},
+	} {
+		if s.checkChannel(t, start, consoleSubject, tc.pattern, tc.body) == 0 {
+			t.Errorf("%s wrote no audit entry", tc.pattern)
+		}
 	}
 }
