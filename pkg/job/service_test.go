@@ -158,7 +158,8 @@ var errSvcUnitRead = errors.New("unit read failed")
 // f, as a store does.
 func checkSvcUnit(readErr error, liveUnits map[string]namespace.Name, j *job.Job, f namespace.Fence) error {
 	if readErr != nil {
-		return fmt.Errorf("read the unit: %w: %w: %w", job.ErrInvalid, job.ErrUnitOutsideFence, readErr)
+		return fmt.Errorf("read the unit: %w: %w: %w: %w",
+			job.ErrInvalid, job.ErrUnitOutsideFence, job.ErrCheckUnavailable, readErr)
 	}
 
 	if liveUnits == nil {
@@ -1163,13 +1164,7 @@ func TestStartFailsClosedWhenTheDenialIsNotWritten(t *testing.T) {
 			r.denials.appendErr = errSvcDenialAppend
 
 			_, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
-			if !errors.Is(err, job.ErrInvalid) {
-				t.Fatalf("Start = %v, want job.ErrInvalid", err)
-			}
-
-			if errors.Is(err, job.ErrUnitOutsideFence) != tc.wantOutside {
-				t.Fatalf("Start = %v, want job.ErrUnitOutsideFence %t", err, tc.wantOutside)
-			}
+			checkUnrecordedMatches(t, err, tc.wantOutside, tc.readErr != nil)
 
 			if len(r.store.jobs) != 0 {
 				t.Fatalf("the store holds %d jobs, want none", len(r.store.jobs))
@@ -1177,6 +1172,24 @@ func TestStartFailsClosedWhenTheDenialIsNotWritten(t *testing.T) {
 
 			checkUnrecordedRefusalText(t, err.Error())
 		})
+	}
+}
+
+// checkUnrecordedMatches fails t unless err matches job.ErrInvalid, and matches
+// job.ErrUnitOutsideFence and job.ErrCheckUnavailable only when the case wants it.
+func checkUnrecordedMatches(t *testing.T, err error, outside, unavailable bool) {
+	t.Helper()
+
+	if !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("Start = %v, want job.ErrInvalid", err)
+	}
+
+	if errors.Is(err, job.ErrUnitOutsideFence) != outside {
+		t.Fatalf("Start = %v, want job.ErrUnitOutsideFence %t", err, outside)
+	}
+
+	if errors.Is(err, job.ErrCheckUnavailable) != unavailable {
+		t.Fatalf("Start = %v, want job.ErrCheckUnavailable %t", err, unavailable)
 	}
 }
 
