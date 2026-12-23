@@ -1841,13 +1841,8 @@ func mustFinishClaimed(t *testing.T, s BackupStore, claim durable.Claim, finish 
 	}
 
 	if finish.State == backup.StateSucceeded {
-		if err := s.RecordBackupAttempt(
-			t.Context(),
-			claim.Step(backup.StepWrite),
-			finish.ID,
-			attempt,
-			nil,
-		); err != nil {
+		err := s.RecordBackupAttempt(t.Context(), claim.Step(backup.StepWrite), finish.ID, attempt, nil)
+		if err != nil {
 			t.Fatalf("record the attempt of backup %s: %v", finish.ID, err)
 		}
 	}

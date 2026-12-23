@@ -178,7 +178,7 @@ func checkBackupJobs(
 		}
 
 		if leftOut {
-			addLeftOut(&left, &row)
+			addLeftOut(&left, &row, "")
 		}
 
 		return nil
@@ -193,11 +193,7 @@ func checkBackupJobs(
 		return noLeftOutJobs(), fmt.Errorf("read the jobs of the backup: %w", err)
 	}
 
-	if err := checkManifestLeftOut(manifest, left); err != nil {
-		return noLeftOutJobs(), err
-	}
-
-	return left, nil
+	return checkManifestLeftOut(manifest, left)
 }
 
 // asDamagedJob returns err as a *DamagedJobError. An error of another type

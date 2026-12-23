@@ -662,8 +662,10 @@ func (s *RestoreService) recordLeftOut(
 		return nil
 	}
 
-	head := "restore " + in.ID.String() + " of backup " + in.BackupID.String() +
-		" brought back ended jobs without their unreadable record: "
+	// The restore can still fail after this event, so the text says only what
+	// the backup holds.
+	head := "restore " + in.ID.String() + " reads backup " + in.BackupID.String() +
+		", which holds ended jobs without their unreadable record: "
 
 	for _, object := range left.Texts(head) {
 		if err := s.live.RecordRestoreEvent(ctx, sc.Fence, in.ID, object); err != nil {

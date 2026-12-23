@@ -2,16 +2,19 @@ package backup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // LeftOutJobBody is the body that a backup writes for a job that ended and
@@ -26,18 +29,23 @@ const LeftOutJobBody = `{"leftOut":true}`
 const MaxLeftOutJobs = 1000
 
 // LeftOutJob is one ended job whose body a backup left out. A row of a backup
-// is untrusted input, so each text is cut to a bound and has only printable
-// ASCII characters.
+// is untrusted input, so each text is cut to a bound, and each name has only
+// the characters of an ID.
 type LeftOutJob struct {
 	ID        string `json:"id"`
 	Namespace string `json:"namespace"`
 	// UnitID is the unit ID of the row.
 	UnitID string `json:"unitID"`
 	State  string `json:"state"`
-	// CreatedAt is the time of the job start.
-	CreatedAt time.Time `json:"createdAt"`
-	// EndedAt is the time of the last state change of the job.
-	EndedAt time.Time `json:"endedAt"`
+	// Reason says why the server that made the backup could not read the body.
+	// The rows of the backup do not hold it, so no check can prove it.
+	Reason string `json:"reason"`
+	// CreatedAt is the time of the job start. It is not set when the row holds
+	// a time outside the range of leftOutTime.
+	CreatedAt time.Time `json:"createdAt,omitzero"`
+	// EndedAt is the time of the last state change of the job. It is not set
+	// when the row holds a time outside the range of leftOutTime.
+	EndedAt time.Time `json:"endedAt,omitzero"`
 }
 
 // LeftOutJobs names the ended jobs whose body a backup left out, in the order
@@ -61,8 +69,52 @@ func (l LeftOutJobs) Pointer() *LeftOutJobs {
 	return &l
 }
 
-// addLeftOut counts the job of row in l, and names it when the bound allows it.
-func addLeftOut(l *LeftOutJobs, row *JobRow) {
+// maxLeftOutMs is the last millisecond of the year 9999, the last year that a
+// JSON time can hold.
+const maxLeftOutMs = 253402300799999
+
+// leftOutTime returns the time ms of a row. A row with a damaged body can hold
+// a damaged time too, and a time that JSON refuses would stop each backup. A
+// time that is not after 1970 and in the range of JSON becomes the zero time,
+// which the answers omit and which the texts name as unknown.
+func leftOutTime(ms int64) time.Time {
+	if ms <= 0 || ms > maxLeftOutMs {
+		return time.Time{}
+	}
+
+	return time.UnixMilli(ms).UTC()
+}
+
+// cleanLeftOutName cuts s to the longest name of the server and replaces each
+// character that no ID and no namespace name holds. A row then cannot imitate
+// the text around its name.
+func cleanLeftOutName(s string) string {
+	var b strings.Builder
+
+	n := 0
+
+	for _, r := range s {
+		if n == namespace.MaxNameLength {
+			b.WriteString("...")
+
+			break
+		}
+
+		if !ident.Valid("x"+string(r), 2) {
+			r = '?'
+		}
+
+		b.WriteRune(r)
+
+		n++
+	}
+
+	return b.String()
+}
+
+// addLeftOut counts the job of row in l, and names it with reason when the
+// bound allows it.
+func addLeftOut(l *LeftOutJobs, row *JobRow, reason string) {
 	l.Count++
 
 	if len(l.Jobs) >= MaxLeftOutJobs {
@@ -70,17 +122,18 @@ func addLeftOut(l *LeftOutJobs, row *JobRow) {
 	}
 
 	l.Jobs = append(l.Jobs, LeftOutJob{
-		ID: cleanJobField(row.ID), Namespace: cleanJobField(row.Namespace), UnitID: cleanJobField(row.UnitID),
-		State: cleanJobField(row.State), CreatedAt: time.UnixMilli(row.CreatedMs).UTC(),
-		EndedAt: time.UnixMilli(row.ChangedMs).UTC(),
+		ID: cleanLeftOutName(row.ID), Namespace: cleanLeftOutName(row.Namespace),
+		UnitID: cleanLeftOutName(row.UnitID), State: cleanLeftOutName(row.State), Reason: cleanJobField(reason),
+		CreatedAt: leftOutTime(row.CreatedMs), EndedAt: leftOutTime(row.ChangedMs),
 	})
 }
 
-// sameLeftOut reports whether x and y name the same jobs.
+// sameLeftOut reports whether x and y name the same jobs. It does not compare
+// the reasons, because the rows of a backup do not hold them.
 func sameLeftOut(x, y LeftOutJobs) bool {
 	return x.Count == y.Count && slices.EqualFunc(x.Jobs, y.Jobs, func(a, b LeftOutJob) bool {
 		sameTimes := a.CreatedAt.Equal(b.CreatedAt) && a.EndedAt.Equal(b.EndedAt)
-		a.CreatedAt, a.EndedAt = b.CreatedAt, b.EndedAt
+		a.CreatedAt, a.EndedAt, a.Reason = b.CreatedAt, b.EndedAt, b.Reason
 
 		return sameTimes && a == b
 	})
@@ -155,8 +208,15 @@ func (f *jobBodyFilter) jobValues(table PortableTable, values []any) ([]any, err
 
 	// A row that already has the short body came from an earlier restore. The
 	// backup names it again.
-	if row.Body != LeftOutJobBody && f.checker.CheckJobRow(row) == nil {
-		return values, nil
+	reason := ReasonLeftOutBefore
+
+	if row.Body != LeftOutJobBody {
+		readErr := f.checker.CheckJobRow(row)
+		if readErr == nil {
+			return values, nil
+		}
+
+		reason = damagedReason(readErr)
 	}
 
 	row.Body = LeftOutJobBody
@@ -167,7 +227,7 @@ func (f *jobBodyFilter) jobValues(table PortableTable, values []any) ([]any, err
 		return values, nil //nolint:nilerr // A refused row is not an error of the export.
 	}
 
-	addLeftOut(&f.left, &row)
+	addLeftOut(&f.left, &row, reason)
 
 	out := slices.Clone(values)
 	out[pos[portColBody]] = LeftOutJobBody
@@ -175,7 +235,18 @@ func (f *jobBodyFilter) jobValues(table PortableTable, values []any) ([]any, err
 	return out, nil
 }
 
-// portableRow returns values in the form that a table file gives them back.
+// damagedReason returns the reason of err when it is a *DamagedJobError. Any
+// other error has no text that is safe to show.
+func damagedReason(err error) string {
+	if damaged, ok := errors.AsType[*DamagedJobError](err); ok && damaged != nil {
+		return damaged.Reason()
+	}
+
+	return "the server cannot read the body"
+}
+
+// portableRow returns values with the types that a table file gives them back.
+// A table file also replaces invalid UTF-8, and this function does not.
 func portableRow(table PortableTable, values []any) ([]any, error) {
 	if len(values) != len(table.Columns) {
 		return nil, fmt.Errorf("row of table %q has %d values for %d columns: %w",
@@ -222,21 +293,62 @@ func checkJobRow(checker JobRowChecker, row *JobRow) (bool, error) {
 // a backup left out, and whose job did not end.
 const ReasonLeftOutNotEnded = "the backup left out the body of a job that did not end"
 
+// ReasonLeftOutBefore is the reason of a job whose body an earlier backup left
+// out, before a restore brought the row to this server.
+const ReasonLeftOutBefore = "an earlier backup left out the body"
+
+// errLeftOutList reports a list of left out jobs that no backup writes.
+var errLeftOutList = errors.New("the list of the jobs without a body is not valid")
+
+// validLeftOut checks the list of a manifest that a target holds: the count and
+// the number of the jobs agree, each job ended, and each text is clean. An
+// answer shows the manifest before a check compares it with the rows, so a
+// changed manifest never brings a hostile text or a list without a bound into
+// an answer.
+func validLeftOut(l *LeftOutJobs) error {
+	if l == nil {
+		return nil
+	}
+
+	if l.Count < 1 || len(l.Jobs) != min(l.Count, MaxLeftOutJobs) {
+		return fmt.Errorf("%w: %d jobs with a count of %d", errLeftOutList, len(l.Jobs), l.Count)
+	}
+
+	for i := range l.Jobs {
+		j := &l.Jobs[i]
+
+		clean := j.ID == cleanLeftOutName(j.ID) && j.Namespace == cleanLeftOutName(j.Namespace) &&
+			j.UnitID == cleanLeftOutName(j.UnitID) && j.Reason == cleanJobField(j.Reason)
+		if !clean {
+			return fmt.Errorf("%w: job %d holds a text that is not clean", errLeftOutList, i)
+		}
+
+		if !job.State(j.State).Terminal() {
+			return fmt.Errorf("%w: job %d did not end", errLeftOutList, i)
+		}
+	}
+
+	return nil
+}
+
 // checkManifestLeftOut compares the jobs that the rows of a backup say it left
-// out with the jobs that its manifest names. It returns ErrCorrupt when they
-// differ, so the answers that show the manifest never hide such a job.
-func checkManifestLeftOut(manifest Manifest, rows LeftOutJobs) error {
+// out with the jobs that its manifest names, and returns the jobs of the
+// manifest, which also hold the reasons. It returns ErrCorrupt when they
+// differ. Only this comparison proves the list of a manifest: an answer that
+// shows a manifest without a check can hide or invent a job when somebody
+// changed the backup target.
+func checkManifestLeftOut(manifest Manifest, rows LeftOutJobs) (LeftOutJobs, error) {
 	named := noLeftOutJobs()
 	if manifest.LeftOutJobs != nil {
 		named = *manifest.LeftOutJobs
 	}
 
 	if !sameLeftOut(named, rows) {
-		return fmt.Errorf("the manifest names %d jobs without a body, and the jobs table holds %d: %w",
+		return noLeftOutJobs(), fmt.Errorf("the manifest names %d jobs without a body, and the jobs table holds %d: %w",
 			named.Count, rows.Count, ErrCorrupt)
 	}
 
-	return nil
+	return named, nil
 }
 
 // maxLeftOutTextBytes bounds one audit text of left out jobs. It is below the
@@ -289,8 +401,14 @@ func (l LeftOutJobs) Texts(head string) []string {
 // function cleans them again at the point of use, because a manifest or a
 // stored report can come from another writer.
 func leftOutText(j *LeftOutJob) string {
-	return "job " + cleanJobField(j.ID) + " of unit " + cleanJobField(j.UnitID) + " in namespace " +
-		cleanJobField(j.Namespace) + ", " + cleanJobField(j.State) + " at " + j.EndedAt.UTC().Format(time.RFC3339)
+	at := "an unknown time"
+	if !j.EndedAt.IsZero() {
+		at = j.EndedAt.UTC().Format(time.RFC3339)
+	}
+
+	return "job " + cleanLeftOutName(j.ID) + " of unit " + cleanLeftOutName(j.UnitID) + " in namespace " +
+		cleanLeftOutName(j.Namespace) + ", " + cleanLeftOutName(j.State) + " at " + at +
+		" (" + cleanJobField(j.Reason) + ")"
 }
 
 // leftOutEntries returns the audit entries of backup id for the jobs of left.

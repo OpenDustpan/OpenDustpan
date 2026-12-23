@@ -2,7 +2,9 @@ package backup
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -115,10 +117,10 @@ func TestJobBodyFilterLeavesOutEndedJobsOnly(t *testing.T) {
 
 			if !left.Empty() {
 				want := LeftOutJob{
-					ID: "job-1", Namespace: "acme", UnitID: "ws-1", State: "failed",
+					ID: "job-1", Namespace: "acme", UnitID: "ws-1", State: "failed", Reason: left.Jobs[0].Reason,
 					CreatedAt: time.UnixMilli(1000).UTC(), EndedAt: time.UnixMilli(2000).UTC(),
 				}
-				if left.Count != 1 || !slices.Equal(left.Jobs, []LeftOutJob{want}) {
+				if left.Jobs[0].Reason == "" || left.Count != 1 || !slices.Equal(left.Jobs, []LeftOutJob{want}) {
 					t.Fatalf("left out = %+v, want %+v", left, want)
 				}
 			}
@@ -180,6 +182,75 @@ func TestCheckBackupJobsComparesTheManifest(t *testing.T) {
 	}
 }
 
+// TestLeftOutTimeStaysInTheRangeOfJSON proves that a damaged time never stops
+// a backup: each manifest encodes, and the text names an unknown time.
+func TestLeftOutTimeStaysInTheRangeOfJSON(t *testing.T) {
+	t.Parallel()
+
+	for ms, set := range map[int64]bool{
+		1: true, maxLeftOutMs: true, maxLeftOutMs + 1: false, 0: false, -1: false, 1 << 60: false, -1 << 62: false,
+		math.MaxInt64: false, math.MinInt64: false,
+	} {
+		var row JobRow
+
+		row.ID, row.CreatedMs, row.ChangedMs = "job-1", ms, ms
+		left := noLeftOutJobs()
+		addLeftOut(&left, &row, "a reason")
+
+		raw, err := json.Marshal(left)
+		if err != nil {
+			t.Errorf("time %d: encode = %v, want nil", ms, err)
+		}
+
+		if got := strings.Contains(string(raw), "createdAt") && strings.Contains(string(raw), "endedAt"); got != set {
+			t.Errorf("time %d: encoded as %s, want the times: %v", ms, raw, set)
+		}
+
+		if text := left.Texts("")[0]; strings.Contains(text, "an unknown time") == set {
+			t.Errorf("time %d: text %q, want a time: %v", ms, text, set)
+		}
+	}
+}
+
+// TestValidLeftOutRefusesAHostileList changes one value of the list of a
+// manifest at a time.
+func TestValidLeftOutRefusesAHostileList(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		change func(l *LeftOutJobs)
+		want   error
+	}{
+		"no change":                  {func(*LeftOutJobs) {}, nil},
+		"a negative count":           {func(l *LeftOutJobs) { l.Count = -7 }, errLeftOutList},
+		"no job":                     {func(l *LeftOutJobs) { l.Count, l.Jobs = 0, nil }, errLeftOutList},
+		"a count above the jobs":     {func(l *LeftOutJobs) { l.Count++ }, errLeftOutList},
+		"more jobs than the bound":   {func(l *LeftOutJobs) { l.Count, l.Jobs = 1001, make([]LeftOutJob, 1001) }, errLeftOutList},
+		"an ID with a line break":    {func(l *LeftOutJobs) { l.Jobs[0].ID = "job\n1" }, errLeftOutList},
+		"an ID that is too long":     {func(l *LeftOutJobs) { l.Jobs[0].ID = strings.Repeat("j", 200) }, errLeftOutList},
+		"a namespace with a space":   {func(l *LeftOutJobs) { l.Jobs[0].Namespace = "a b" }, errLeftOutList},
+		"a unit with an escape":      {func(l *LeftOutJobs) { l.Jobs[0].UnitID = "\x1b" }, errLeftOutList},
+		"a reason with a line break": {func(l *LeftOutJobs) { l.Jobs[0].Reason = "a\rb" }, errLeftOutList},
+		"a job that runs":            {func(l *LeftOutJobs) { l.Jobs[0].State = "running" }, errLeftOutList},
+		"a job in no state of a job": {func(l *LeftOutJobs) { l.Jobs[0].State = "" }, errLeftOutList},
+	} {
+		var row JobRow
+
+		row.ID, row.Namespace, row.UnitID, row.State = "job-1", "acme", "ws-1", "failed"
+		left := noLeftOutJobs()
+		addLeftOut(&left, &row, "a reason")
+		tt.change(&left)
+
+		if err := validLeftOut(&left); !errors.Is(err, tt.want) {
+			t.Errorf("%s: validLeftOut = %v, want %v", name, err, tt.want)
+		}
+	}
+
+	if err := validLeftOut(nil); err != nil {
+		t.Errorf("no list: validLeftOut = %v, want nil", err)
+	}
+}
+
 // TestLeftOutTextsNameEachJobInBoundedLines proves that the texts name every
 // job, that each one fits a restore event, and that a hostile field cannot add
 // a line or a control character.
@@ -192,11 +263,11 @@ func TestLeftOutTextsNameEachJobInBoundedLines(t *testing.T) {
 		var row JobRow
 
 		row.ID, row.UnitID, row.State = "job-"+strconv.Itoa(i)+"\r\n\x1b", strings.Repeat("u", 5000), "failed"
-		addLeftOut(&left, &row)
+		addLeftOut(&left, &row, "a reason")
 	}
 
 	// A stored value of another writer, which addLeftOut did not clean.
-	left.Jobs[0].Namespace = "a\r\nb"
+	left.Jobs[0].Namespace, left.Jobs[0].Reason = "a; job x of unit y\r\nb", "r\x1b"
 
 	texts := left.Texts("head: ")
 	for _, text := range texts {
@@ -206,8 +277,12 @@ func TestLeftOutTextsNameEachJobInBoundedLines(t *testing.T) {
 	}
 
 	all := strings.Join(texts, "\n")
+	if want := "namespace a??job?x?of?unit?y??b, failed at an unknown time (r?)"; !strings.Contains(all, want) {
+		t.Fatalf("no text holds %q", want)
+	}
+
 	for i := range MaxLeftOutJobs {
-		if !strings.Contains(all, "job job-"+strconv.Itoa(i)+"???") {
+		if !strings.Contains(all, "job job-"+strconv.Itoa(i)+"??? of unit ") {
 			t.Fatalf("no text names job %d", i)
 		}
 	}

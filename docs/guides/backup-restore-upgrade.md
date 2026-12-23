@@ -119,14 +119,16 @@ A restore refuses the same backup with the same text, with or without `--check-o
 
 A backup leaves out the body of a job that ended and whose row the server cannot read. It never leaves out the body of a job that did not end, and it never leaves out state. The backup keeps the ID, the unit, the state and the times of the job, so the job history of the restored installation still has the line of the job. The job stays a damaged job there, with the reason `a backup left out the body, because the server could not read it`. The original row stays as it is on the server that made the backup. If you need its text, copy the row from that database before you delete the installation.
 
+A newer version can write a value that an older version does not know. The older version then cannot read the job. During a rolling deploy, a server of the older version can run the backup, and it then leaves out the body of such an ended job. Its reason is `the body holds a value that this version does not know`. The row on the server stays as it is. Run `opendustpan backup` again when each server has the new version.
+
 The backup, the check and the restore each name every such job:
 
 ```text
-warning: the backup left out the unreadable record of ended jobs: job job-dmg1 of unit ws-1 in namespace acme, canceled at 2026-12-01T10:00:00Z
+warning: the backup left out the unreadable record of ended jobs: job job-dmg1 of unit ws-1 in namespace acme, canceled at 2026-12-01T10:00:00Z (the body is not JSON)
 ```
 
 - `opendustpan backup`, `opendustpan backup check` and `opendustpan restore` print these lines.
-- The field `leftOutJobs` of the manifest, of the check answer and of the restore answer holds the count and the jobs. It lists at most 1000 jobs. The restore answer also has the warning `jobs-left-out`.
+- The field `leftOutJobs` of the manifest, of the check answer and of the restore answer holds the count and the jobs. It lists at most 1000 jobs, each with the reason. The manifest is a file in the backup target, so only a check or a restore proves the list: they compare it with the rows of the backup. The restore answer also has the warning `jobs-left-out`.
 - The audit log of the installation has entries for the backup and for the restore that name the jobs. A restore with `--check-only` writes no such entry.
 
 A backup that is still running, or that ended with an error, is not corrupt. For such a backup, the command prints the text that says so, and exits with status 1.

@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -74,7 +75,19 @@ func RunDamagedJobBackup(t *testing.T, newStore DamagedJobBackupFactory) {
 	})
 	t.Run("a backup with a damaged job that did not end is refused", func(t *testing.T) {
 		t.Parallel()
-		testRunningDamagedJob(t, newStore)
+		testRunningDamagedJob(t, newStore, damagedJobBody)
+	})
+	t.Run("a job that did not end and has the body of a left out job is refused", func(t *testing.T) {
+		t.Parallel()
+		testRunningDamagedJob(t, newStore, backup.LeftOutJobBody)
+	})
+	t.Run("a damaged time of an ended job does not stop a backup and a restore", func(t *testing.T) {
+		t.Parallel()
+		testDamagedJobTime(t, newStore)
+	})
+	t.Run("a manifest that hides or invents a job is refused", func(t *testing.T) {
+		t.Parallel()
+		testDamagedJobManifest(t, newStore)
 	})
 }
 
@@ -158,7 +171,130 @@ func testDamagedJobCheckOnly(t *testing.T, newStore DamagedJobBackupFactory) {
 	}
 }
 
-func testRunningDamagedJob(t *testing.T, newStore DamagedJobBackupFactory) {
+// testDamagedJobTime proves that a time that JSON cannot hold does not stop a
+// backup, and that the restore names the job without the time.
+func testDamagedJobTime(t *testing.T, newStore DamagedJobBackupFactory) {
+	t.Helper()
+
+	target := openWorkerBlobs(t)
+	b := newStore(t, target)
+	row := damagedJobRow(damagedJobNamespace(t, b), job.StateFailed)
+	row.CreatedMs, row.ChangedMs = -1<<62, 1<<60
+
+	if err := b.Insert(t.Context(), row); err != nil {
+		t.Fatalf("insert the damaged job: %v", err)
+	}
+
+	id := backUpDamagedJob(t, b)
+
+	left, err := b.Backups.Check(t.Context(), id)
+	if err != nil || left.Count != 1 || !left.Jobs[0].EndedAt.IsZero() || !left.Jobs[0].CreatedAt.IsZero() {
+		t.Fatalf("check the backup = %+v with %v, want the job without its times", left, err)
+	}
+
+	restored := runDamagedJobRestore(t, b, id, false)
+	if restored.State != backup.RestoreSucceeded {
+		t.Fatalf("restore = %s with %q, want succeeded", restored.State, restored.Error)
+	}
+}
+
+// testDamagedJobManifest changes the list of a manifest in the target. The
+// check and the restore compare it with the rows and refuse the backup.
+func testDamagedJobManifest(t *testing.T, newStore DamagedJobBackupFactory) {
+	t.Helper()
+
+	target := openWorkerBlobs(t)
+	b := newStore(t, target)
+
+	if err := b.Insert(t.Context(), damagedJobRow(damagedJobNamespace(t, b), job.StateFailed)); err != nil {
+		t.Fatalf("insert the damaged job: %v", err)
+	}
+
+	id := backUpDamagedJob(t, b)
+	key, manifest := damagedJobManifest(t, target)
+
+	hidden := bytes.Replace(manifest, []byte(`"leftOutJobs"`), []byte(`"otherJobs"`), 1)
+	renamed := bytes.ReplaceAll(manifest, []byte(damagedJobID), []byte("job-dmg9"))
+
+	for name, changed := range map[string][]byte{"hides": hidden, "renames": renamed} {
+		if bytes.Equal(changed, manifest) {
+			t.Fatalf("the manifest that %s the job is the same", name)
+		}
+
+		replaceObject(t, target, key, changed)
+
+		if _, err := b.Backups.Check(t.Context(), id); !errors.Is(err, backup.ErrCorrupt) {
+			t.Fatalf("check of a manifest that %s the job = %v, want ErrCorrupt", name, err)
+		}
+
+		if row := runDamagedJobRestore(t, b, id, false); row.State != backup.RestoreFailed {
+			t.Fatalf("restore of a manifest that %s the job = %s, want failed", name, row.State)
+		}
+	}
+
+	// An answer shows the manifest without the check of the rows, so the read
+	// of the manifest alone refuses a list that no backup writes.
+	negative := bytes.Replace(manifest, []byte(`"leftOutJobs":{"count":1`), []byte(`"leftOutJobs":{"count":-7`), 1)
+	if bytes.Equal(negative, manifest) {
+		t.Fatal("the manifest with a negative count is the same")
+	}
+
+	replaceObject(t, target, key, negative)
+
+	if _, err := b.Backups.ReadManifest(t.Context(), id); !errors.Is(err, backup.ErrCorrupt) {
+		t.Fatalf("read a manifest with a negative count = %v, want ErrCorrupt", err)
+	}
+}
+
+// replaceObject writes data to key in target in place of the old object.
+func replaceObject(t *testing.T, target blob.Store, key blob.Key, data []byte) {
+	t.Helper()
+
+	if err := target.Delete(t.Context(), key); err != nil {
+		t.Fatalf("delete %s: %v", key, err)
+	}
+
+	if err := target.Put(t.Context(), key, bytes.NewReader(data)); err != nil {
+		t.Fatalf("write %s: %v", key, err)
+	}
+}
+
+// damagedJobManifest returns the key and the bytes of the one manifest in
+// target.
+func damagedJobManifest(t *testing.T, target blob.Store) (blob.Key, []byte) {
+	t.Helper()
+
+	var (
+		key  blob.Key
+		data []byte
+	)
+
+	err := blob.Walk(t.Context(), target, "backups/", func(obj blob.Object) error {
+		if !strings.HasSuffix(obj.Key.String(), "/manifest.json") {
+			return nil
+		}
+
+		key = obj.Key
+
+		r, err := target.Get(t.Context(), key)
+		if err != nil {
+			return err
+		}
+
+		data, err = io.ReadAll(r)
+
+		return errors.Join(err, r.Close())
+	})
+	if err != nil || len(data) == 0 {
+		t.Fatalf("read the manifest = %d bytes with %v", len(data), err)
+	}
+
+	return key, data
+}
+
+// testRunningDamagedJob proves that a job that did not end stops the restore,
+// with body as its stored body.
+func testRunningDamagedJob(t *testing.T, newStore DamagedJobBackupFactory, body string) {
 	t.Helper()
 
 	target := openWorkerBlobs(t)
@@ -167,6 +303,7 @@ func testRunningDamagedJob(t *testing.T, newStore DamagedJobBackupFactory) {
 
 	running := ended
 	running.ID, running.Unit, running.State, running.Seq = "job-dmg2", "ws-2", job.StateRunning, 2
+	running.Body = body
 
 	for _, row := range []DamagedJobRow{ended, running} {
 		if err := b.Insert(t.Context(), row); err != nil {
@@ -306,6 +443,11 @@ func testEndedDamagedJob(t *testing.T, newStore DamagedJobBackupFactory) {
 	if len(page.Damaged) != 1 || page.Damaged[0].ID != damagedJobID || page.Damaged[0].UnitID != damagedJobUnit ||
 		page.Damaged[0].State != job.StateFailed {
 		t.Fatalf("damaged jobs after the restore = %+v, want the line of %s", page.Damaged, damagedJobID)
+	}
+
+	// The restored job stays damaged, so no action can use it.
+	if _, err := dst.Jobs.Get(t.Context(), damagedJobID); !errors.Is(err, job.ErrDamaged) {
+		t.Fatalf("get the job after the restore = %v, want ErrDamaged", err)
 	}
 
 	// The restored server can back up and restore again, and still names the job.

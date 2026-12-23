@@ -5790,6 +5790,9 @@
           "namespace": {
             "type": "string"
           },
+          "reason": {
+            "type": "string"
+          },
           "state": {
             "type": "string"
           },
@@ -5798,10 +5801,9 @@
           }
         },
         "required": [
-          "createdAt",
-          "endedAt",
           "id",
           "namespace",
+          "reason",
           "state",
           "unitID"
         ],

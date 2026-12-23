@@ -1275,7 +1275,8 @@ func (s *Service) logExport(ctx context.Context, id ID, sum *Summary) {
 	}
 
 	s.logger.WarnContext(ctx, "backup left out the unreadable record of ended jobs",
-		slog.String("backup", id.String()), slog.Int("jobs", left.Count), slog.String("first", left.Jobs[0].ID))
+		slog.String("backup", id.String()), slog.Int("jobs", left.Count), slog.String("first", left.Jobs[0].ID),
+		slog.String("reason", left.Jobs[0].Reason))
 }
 
 // orderExportedBlobs orders the blob references of the export of backup id
@@ -2521,6 +2522,10 @@ func parseManifest(id ID, data []byte) (Manifest, error) {
 	}
 
 	if err := validDamaged(manifest.Damaged); err != nil {
+		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w: %w", id, err, ErrCorrupt)
+	}
+
+	if err := validLeftOut(manifest.LeftOutJobs); err != nil {
 		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w: %w", id, err, ErrCorrupt)
 	}
 

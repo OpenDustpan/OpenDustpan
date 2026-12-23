@@ -236,6 +236,7 @@ const pkg/backup.PortableManifestFormat untyped int = 3
 const pkg/backup.ReasonAbsent pkg/backup.DamageReason = "absent"
 const pkg/backup.ReasonChecksum pkg/backup.DamageReason = "checksum"
 const pkg/backup.ReasonJobNoNamespace untyped string = "the namespace of the job is not in the backup"
+const pkg/backup.ReasonLeftOutBefore untyped string = "an earlier backup left out the body"
 const pkg/backup.ReasonLeftOutNotEnded untyped string = "the backup left out the body of a job that did not end"
 const pkg/backup.ReasonSealed pkg/backup.DamageReason = "sealed"
 const pkg/backup.ReasonSize pkg/backup.DamageReason = "size"
@@ -6060,7 +6061,7 @@ type pkg/backup.KeepAccessResult struct{ExpiredUpdateLeases int64}
 type pkg/backup.KeyPeeker interface{PeekPortableKey(ctx context.Context, open pkg/backup.PortableOpener, file pkg/backup.PortableFile, wrapperID string) (pkg/secret.WrappedKey, error)}
 type pkg/backup.Kind uint8
 type pkg/backup.KindReader interface{ReadKind(ctx context.Context) (pkg/installation.Kind, error)}
-type pkg/backup.LeftOutJob struct{ID string "json:\"id\""; Namespace string "json:\"namespace\""; UnitID string "json:\"unitID\""; State string "json:\"state\""; CreatedAt time.Time "json:\"createdAt\""; EndedAt time.Time "json:\"endedAt\""}
+type pkg/backup.LeftOutJob struct{ID string "json:\"id\""; Namespace string "json:\"namespace\""; UnitID string "json:\"unitID\""; State string "json:\"state\""; Reason string "json:\"reason\""; CreatedAt time.Time "json:\"createdAt,omitzero\""; EndedAt time.Time "json:\"endedAt,omitzero\""}
 type pkg/backup.LeftOutJobs struct{Count int "json:\"count\""; Jobs []pkg/backup.LeftOutJob "json:\"jobs\""}
 type pkg/backup.LiveBlobsError struct{Sentinel error; Findings pkg/backup.BlobFindings; Limit pkg/backup.MissingBlobLimit; Keys []string}
 type pkg/backup.MFARestore struct{Carried pkg/backup.CarriedTOTPLocks; Ended pkg/backup.EndedTOTPLocks; Dropped pkg/backup.DroppedTOTPAttempts; Cleared pkg/backup.ClearedRecoveryCodes; CarriedDisables []pkg/backup.CarriedTOTPDisable; EndedDisables []pkg/backup.EndedTOTPDisable}
