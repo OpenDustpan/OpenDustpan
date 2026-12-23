@@ -348,9 +348,9 @@ A restore needs the key-encryption key that encrypted every key in the backup, a
 
 First look at the reasons in `preBackupFound`. The reason `unopened` can also come from a wrong key. A server whose key-encryption key does not open the stored keys does not start. If every state file of a namespace is in the list, do not move the files: check the keys first.
 
-The backup that you restore holds a copy of a file only when the file is not newer than that backup. In `preBackupFound`, `restoredBackup` is `held` or `not-held` for each file. `opendustpan restore` prints it too.
+The backup that you restore holds a copy of a file only when the file is not newer than that backup. In `preBackupFound`, `restoredBackup` is `held` or `not-held` for each file. `opendustpan restore` prints it too. The value `held` says only that the backup lists the key, and not that its copy has good bytes.
 
-1. When the value is `held`, copy the file from `blobs/<key>` in the backup target over the live file at `<key>`. The copy has the same bytes as the good live file. For a registry file, these are the plain bytes. Files of the other kinds can be sealed. This works for state and for every other kind of file, and no bound applies.
+1. Keep the wrong file under another name first. When the value is `held`, copy the file from `blobs/<key>` in the backup target over the live file at `<key>`. The copy has the same bytes as the good live file. For a registry file, these are the plain bytes. Files of the other kinds can be sealed. This works for state and for every other kind of file, and no bound applies.
 2. When the value is `not-held`, take the good bytes from another copy of the blob store. A snapshot of the volume or of the bucket is such a copy. When you have no such copy, move the wrong file away from the blob store and keep it. The restore does not bring this file back.
 
 You can also move a file with the value `held` away. The restore then writes it back. But the restore stops when more files are missing than the bound allows. In a small installation, 2 files can be more than the bound. Keep each moved file until you see that its data is back.

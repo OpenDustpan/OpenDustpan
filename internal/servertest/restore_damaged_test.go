@@ -636,19 +636,10 @@ func TestRestoreAfterACopyOfTheStateFromTheBackup(t *testing.T) {
 	doc := runRestore(t, r.c, r.backupID)
 	mustSayCopies(t, doc, old)
 
-	for i, key := range old {
+	for i, key := range stateBlobs(t, r.root) {
 		if err := r.root.Rename(key, "moved-"+strconv.Itoa(i)); err != nil {
 			t.Fatalf("move the live blob away: %v", err)
 		}
-	}
-
-	newer := stateBlobs(t, r.root)
-	if len(newer) != 1 {
-		t.Fatalf("state blobs = %v, want the newer one", newer)
-	}
-
-	if err := r.root.Rename(newer[0], "moved-newer"); err != nil {
-		t.Fatalf("move the newer blob away: %v", err)
 	}
 
 	moved := runRestore(t, r.c, r.backupID)
@@ -657,11 +648,7 @@ func TestRestoreAfterACopyOfTheStateFromTheBackup(t *testing.T) {
 		t.Fatalf("restore after 3 moves = %q (%s), want failed at the bound", moved.State, moved.Error)
 	}
 
-	for _, key := range old {
-		if err := r.root.WriteFile(key, readFile(t, r.target, "blobs/"+key), 0o600); err != nil {
-			t.Fatalf("copy the state from the backup: %v", err)
-		}
-	}
+	r.copyFromBackup(t, old)
 
 	if again := runRestore(t, r.c, r.backupID); again.State != string(backup.RestoreSucceeded) {
 		t.Fatalf("restore after the copy = %q (%s), want succeeded", again.State, again.Error)
@@ -674,6 +661,18 @@ func TestRestoreAfterACopyOfTheStateFromTheBackup(t *testing.T) {
 	r.mustStatesRead(t, "state copied from the backup")
 }
 
+// copyFromBackup copies the file of each key from the backup target to the live
+// store.
+func (r damagedRig) copyFromBackup(t *testing.T, keys []string) {
+	t.Helper()
+
+	for _, key := range keys {
+		if err := r.root.WriteFile(key, readFile(t, r.target, "blobs/"+key), 0o600); err != nil {
+			t.Fatalf("copy the state from the backup: %v", err)
+		}
+	}
+}
+
 // mustSayCopies checks that doc is a stop at 3 state files that do not open, and
 // that the answer and the text say that the backup holds a copy of held only.
 func mustSayCopies(t *testing.T, doc restoreDoc, held []string) {
@@ -683,13 +682,15 @@ func mustSayCopies(t *testing.T, doc restoreDoc, held []string) {
 		t.Fatalf("restore = %q (%s) %+v, want failed with 3 files", doc.State, doc.Error, doc.PreBackupFound)
 	}
 
-	for _, text := range []string{"holds a copy of 2 of these 3.", "Copy each one from blobs/<key>"} {
+	for _, text := range []string{"holds a copy of 2 of these 3.", "Keep each wrong file under another name first."} {
 		if !strings.Contains(doc.Error, text) {
 			t.Fatalf("error = %q, want %q", doc.Error, text)
 		}
 	}
 
-	for _, file := range doc.PreBackupFound.Files {
+	for i := range doc.PreBackupFound.Files {
+		file := &doc.PreBackupFound.Files[i]
+
 		want := string(backup.CopyNotHeld)
 		if slices.Contains(held, file.Key) {
 			want = string(backup.CopyHeld)

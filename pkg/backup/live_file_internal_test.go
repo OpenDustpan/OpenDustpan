@@ -10,8 +10,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/durable"
 )
 
 // TestLiveFilesNamesStateFirst proves the order and the bound of the named
@@ -429,15 +431,15 @@ func TestShortTextNamesTheFirstReleases(t *testing.T) {
 
 	file := liveFileOf(entryOf("namespaces/ns-a/registry/sha256/aa", DamageMissing))
 	for i := range MaxReleasesOfFile {
-		file.addRelease(FileRelease{Name: fmt.Sprintf("r%d-%s", i, strings.Repeat("n", 100)), Version: "1.0.0"})
+		addRelease(&file, FileRelease{Name: fmt.Sprintf("r%d-%s", i, strings.Repeat("n", 100)), Version: "1.0.0"})
 	}
 
 	file.OtherReleases = 5
 	file.Text = file.describe()
 
-	short := file.shortText(maxRestoreEventBytes / 2)
-	if len(file.Text) <= maxRestoreEventBytes/2 || short == "" || len(short) > maxRestoreEventBytes/2 {
-		t.Fatalf("short text = %d of %d bytes, want at most %d", len(short), len(file.Text), maxRestoreEventBytes/2)
+	short := file.shortText(maxFileTextBytes)
+	if len(file.Text) <= maxFileTextBytes || short == "" || len(short) > maxFileTextBytes {
+		t.Fatalf("short text = %d of %d bytes, want at most %d", len(short), len(file.Text), maxFileTextBytes)
 	}
 
 	named := strings.Count(short, "-nnn")
@@ -454,5 +456,87 @@ func TestShortTextNamesTheFirstReleases(t *testing.T) {
 
 	if len(file.Releases) != MaxReleasesOfFile || file.shortText(1) != "" {
 		t.Fatalf("releases = %d, want the file unchanged and no text in 1 byte", len(file.Releases))
+	}
+}
+
+// TestMarkCopies proves that each file says whether the restored backup lists
+// its key, and that the count holds the damaged files only and not a missing
+// one.
+func TestMarkCopies(t *testing.T) {
+	t.Parallel()
+
+	const missing, damaged, newer = "namespaces/ns-a/tofu/ws/sv-1/a", "namespaces/ns-a/tofu/ws/sv-2/a",
+		"namespaces/ns-a/tofu/ws/sv-3/a"
+
+	manifest := testManifest(t, nil, []DamagedBlob{
+		entryOf(missing, DamageMissing), entryOf(damaged, DamageMismatch), entryOf(newer, DamageMismatch),
+	})
+	restored := testManifest(t, []ManifestBlob{
+		{Key: missing, Size: 1, MD5: "", Sealed: false}, {Key: damaged, Size: 1, MD5: "", Sealed: false},
+	}, nil)
+
+	found := findingsOf(manifest)
+	found.Files = orderedLiveFiles(manifest.Damaged)
+	markCopies(&found, manifest, restored)
+
+	if found.DamagedHeld != 1 {
+		t.Fatalf("damaged files with a copy = %d, want 1: the missing file does not count", found.DamagedHeld)
+	}
+
+	want := map[string]CopyState{missing: CopyHeld, damaged: CopyHeld, newer: CopyNotHeld}
+	for i := range found.Files {
+		if file := &found.Files[i]; file.RestoredBackup != want[file.Key] {
+			t.Fatalf("%s = %q, want %q", file.Key, file.RestoredBackup, want[file.Key])
+		}
+	}
+}
+
+// TestMarkRestoredCopiesRefusesAChangedManifest changes the manifest of the
+// restored backup in the target after the stage pinned it. The step then stops
+// the restore, and it takes no fact from the changed manifest.
+func TestMarkRestoredCopiesRefusesAChangedManifest(t *testing.T) {
+	t.Parallel()
+
+	const key = "namespaces/ns-a/tofu/ws/sv-1/a"
+
+	u := newLiveBlobSetup(true)
+	in := keyInput()
+	in.BackupID = preBackupID
+
+	restored := testManifest(t, nil, nil)
+	putManifest(t, u.target, restored)
+
+	pinned, err := u.svc.pinManifest(t.Context(), in.BackupID)
+	if err != nil {
+		t.Fatalf("pin the manifest: %v", err)
+	}
+
+	area, err := NewStagingArea(in.ID, 1)
+	if err != nil {
+		t.Fatalf("staging area: %v", err)
+	}
+
+	var dev devRun
+
+	raw, err := encodeStageResult(in, area, pinned, &dev)
+	if err != nil {
+		t.Fatalf("encode the stage result: %v", err)
+	}
+
+	sc := stepContextWith(t, nil)
+	sc.Operation.Steps = []durable.StepRecord{{Name: RestoreStepStage, Result: raw, DoneAt: time.Time{}}}
+	manifest := testManifest(t, nil, []DamagedBlob{entryOf(key, DamageMismatch)})
+	found := findingsOf(manifest)
+
+	if err := u.svc.markRestoredCopies(t.Context(), sc, in, manifest, &found); err != nil || found.DamagedHeld != 0 {
+		t.Fatalf("markRestoredCopies = %v with %d copies, want nil and 0", err, found.DamagedHeld)
+	}
+
+	restored.Blobs = []ManifestBlob{{Key: key, Size: 1, MD5: strings.Repeat("0", 32), Sealed: false}}
+	putManifest(t, u.target, restored)
+
+	err = u.svc.markRestoredCopies(t.Context(), sc, in, manifest, &found)
+	if err == nil || !errors.Is(err, ErrCorrupt) || found.DamagedHeld != 0 {
+		t.Fatalf("a changed manifest = %v with %d copies, want ErrCorrupt and 0", err, found.DamagedHeld)
 	}
 }

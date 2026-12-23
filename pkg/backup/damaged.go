@@ -388,8 +388,9 @@ func (e *LiveBlobsError) refusal(keys string) string {
 
 	return fmt.Sprintf("the backup before the restore found %d live blobs whose bytes do not match their "+
 		"records or do not open: %s. %sA restore never writes over a live blob, so it changed no live data. "+
-		"The backup that you restore holds a copy of %d of these %d. Copy each one from blobs/<key> in the "+
-		"backup target over the live file, or take the good bytes from another copy of the blob store. You can "+
+		"The backup that you restore holds a copy of %d of these %d. Keep each wrong file under another name "+
+		"first. Then copy the good one from blobs/<key> in the backup target to the live key, or take the good "+
+		"bytes from another copy of the blob store. You can "+
 		"also move a wrong file away: a restore writes a missing file back when its backup holds the file. But "+
 		"a restore stops when more than %d live blobs are missing, or more than %d percent when more than %d. "+
 		"Keep each moved file until you have checked that its data is back. If every state file of a namespace "+

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -150,6 +151,7 @@ func liveFileOf(entry DamagedBlob) LiveFile {
 	case LiveFileItemKey, LiveFilePlan, LiveFileJobLog:
 		file.ItemID = rest[0]
 	case LiveFileRegistry, LiveFileOther:
+		return file
 	default:
 	}
 
@@ -157,32 +159,33 @@ func liveFileOf(entry DamagedBlob) LiveFile {
 }
 
 // liveFileKindOf returns the kind of a file from the family of its key and
-// from rest, the parts of the key after the family.
+// from rest, the parts of the key after the family. The form of a key gives the
+// kind, and each * is one part.
 func liveFileKindOf(family string, rest []string) LiveFileKind {
+	key := family + "/" + strings.Join(rest, "/")
+
 	for _, form := range []struct {
-		family string
-		// word is the text that the part at wordAt holds, or "" for a family
-		// with one form.
-		word   string
-		kind   LiveFileKind
-		wordAt int
-		parts  int
+		pattern string
+		kind    LiveFileKind
 	}{
-		{family: "tofu", word: "", wordAt: 0, parts: 3, kind: LiveFileState},
-		{family: "pulumi", word: "", wordAt: 0, parts: 3, kind: LiveFileCheckpoint},
-		{family: "pulumi", word: "journal", wordAt: 2, parts: 4, kind: LiveFileJournal},
-		{family: "item-keys", word: "", wordAt: 0, parts: 2, kind: LiveFileItemKey},
-		{family: "job", word: "plan", wordAt: 1, parts: 4, kind: LiveFilePlan},
-		{family: "job", word: "log", wordAt: 1, parts: 4, kind: LiveFileJobLog},
-		{family: "registry", word: "sha256", wordAt: 0, parts: 2, kind: LiveFileRegistry},
+		{pattern: "tofu/*/*/*", kind: LiveFileState},
+		{pattern: "pulumi/*/*/*", kind: LiveFileCheckpoint},
+		{pattern: "pulumi/*/*/journal/*", kind: LiveFileJournal},
+		{pattern: "item-keys/*/*", kind: LiveFileItemKey},
+		{pattern: "job/*/plan/*/*", kind: LiveFilePlan},
+		{pattern: "job/*/log/*/*", kind: LiveFileJobLog},
+		{pattern: "registry/sha256/*", kind: LiveFileRegistry},
 	} {
-		if form.family == family && form.parts == len(rest) && (form.word == "" || form.word == rest[form.wordAt]) {
+		if ok, err := path.Match(form.pattern, key); err == nil && ok {
 			return form.kind
 		}
 	}
 
 	return LiveFileOther
 }
+
+// unknownFileText is the text of a file whose key has no known form.
+const unknownFileText = "file of an unknown kind"
 
 // describe returns the text of f. Each name is quoted, and no field is
 // longer than cleanJobField allows.
@@ -220,10 +223,11 @@ func (f LiveFile) describe() string {
 	case LiveFileRegistry:
 		return f.describeRegistry(quote, in)
 	case LiveFileOther:
+		return unknownFileText
 	default:
 	}
 
-	return "file of an unknown kind"
+	return unknownFileText
 }
 
 // shortText returns the text of f in at most limit bytes: it names fewer
@@ -495,7 +499,7 @@ func (n registryNamer) addRow(row namedRow) error {
 			continue
 		}
 
-		found.addRelease(release)
+		addRelease(found, release)
 
 		if entry := n.listed[key]; entry.Release == release.Name && entry.Version == release.Version {
 			n.agrees[key] = true
@@ -505,9 +509,9 @@ func (n registryNamer) addRow(row namedRow) error {
 	return nil
 }
 
-// addRelease adds one release that names f: the first one also sets Release
+// addRelease adds one release that names f, a registry file: the first one also sets Release
 // and Version, and one after the limit only counts.
-func (f *LiveFile) addRelease(release FileRelease) {
+func addRelease(f *LiveFile, release FileRelease) {
 	if len(f.Releases) == 0 {
 		f.Release, f.Version = release.Name, release.Version
 	}

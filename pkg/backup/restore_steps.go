@@ -1704,6 +1704,10 @@ func notHeldAuditObject(in restoreInput, found BlobFindings) string {
 		" blobs that backup "+in.BackupID.String()+" names and does not hold, first ", found)
 }
 
+// maxFileTextBytes bounds the text of one file in an audit text, so that the
+// text also has space for other keys.
+const maxFileTextBytes = maxRestoreEventBytes / 2
+
 // firstFindings adds the first files of found to head, an audit text: each key,
 // quoted, with the text of its file. It stops before the text is longer than
 // an audit event allows, and then gives the count of the files that it left
@@ -1716,7 +1720,7 @@ func firstFindings(head string, found BlobFindings) string {
 		file := &found.Files[i]
 		part := strconv.Quote(truncateKey(file.Key))
 		// A text of many long names gives way to the other keys.
-		if text := file.shortText(maxRestoreEventBytes / 2); text != "" {
+		if text := file.shortText(maxFileTextBytes); text != "" {
 			part += " (" + text + ")"
 		}
 
