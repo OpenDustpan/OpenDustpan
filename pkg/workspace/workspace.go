@@ -49,6 +49,11 @@ var (
 	// another token or job took. It wraps ErrLockedByOther, so a caller that
 	// tests for that error sees it too. A force-unlock releases such a lock.
 	ErrLockTokenMismatch = fmt.Errorf("%w: the lock was taken with another token or job", ErrLockedByOther)
+	// ErrJobWrite reports a state write with the job token of a job that may
+	// not write the state of the workspace: its phase did not pass
+	// change.apply, it holds another unit, or it ended. It wraps
+	// identity.ErrDenied.
+	ErrJobWrite = fmt.Errorf("%w: the job may not write the state of this workspace", identity.ErrDenied)
 	// ErrLockMismatch reports a write that names a lock ID other than the current lock.
 	ErrLockMismatch = errors.New("lock ID does not match the current lock")
 	// ErrConcurrentModification reports that the workspace changed between read and write.

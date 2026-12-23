@@ -98,6 +98,7 @@ func TestUseOfAChangedPassRowFails(t *testing.T) {
 				Facts:  facts,
 				Digest: "",
 				Gates:  nil,
+				Cause:  "",
 				Result: gate.ResultWarn,
 			},
 		},

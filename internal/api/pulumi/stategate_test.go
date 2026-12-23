@@ -52,6 +52,13 @@ func (g *stateGuard) GuardStateWrite(_ context.Context, w gate.StateWrite) (gate
 	return g.decision, g.err
 }
 
+// GuardJobWrite implements stategate.Guard with the answer of GuardStateWrite.
+func (g *stateGuard) GuardJobWrite(ctx context.Context, w gate.StateWrite) error {
+	_, err := g.GuardStateWrite(ctx, w)
+
+	return err
+}
+
 func (g *stateGuard) checks() []gate.StateWrite {
 	g.mu.Lock()
 	defer g.mu.Unlock()

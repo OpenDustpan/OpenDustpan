@@ -55,11 +55,12 @@ ADR 282 decision 4 (owner) puts the `dustpan-runner` binary and its coordinators
 | Part | Where | State |
 | --- | --- | --- |
 | `ProxyEnv`, probe, refusal of `process` (`internal/runnerroute`) | this repository | shipped |
-| Proxy mode of `dustpan-launcher`, the `Opener` client, the docs page | this repository | shipped; the docs page changes in task 6.6 |
+| Proxy mode of `dustpan-launcher`, the `Opener` client, the docs page | this repository | shipped |
 | The probe rule: isolated only on a positive drop signal | this repository | shipped (#4985, #5113) |
-| The removal of the route value and of `Capability` | this repository | open (task 6.1) |
-| The Unix socket listener of the proxy mode, and the coordinator that names the socket, not `hostAddr` | this repository | open (tasks 6.2 and 6.3) |
-| The forwarder mode of `dustpan-launcher` | this repository | open (task 6.4) |
+| The removal of the route value and of `Capability` | this repository | shipped (task 6.1) |
+| The Unix socket listener of the proxy mode, and the coordinator that names the socket, not `hostAddr` | this repository | shipped (tasks 6.2 and 6.3) |
+| The forwarder mode of `dustpan-launcher` over a Unix socket | this repository | shipped (task 6.4) |
+| The vsock port of the forwarder | this repository | open (task 6.4a) |
 | The export to `pkg/runner/runneronly/` | this repository | open (task 5.1) |
 | The `gvisor` adapter of `runner.Sandbox` | `dustpan-runner` | follow-up (task 5.2) |
 | The `firecracker` adapter and the kernel build in CI | `dustpan-runner` | follow-up (tasks 5.2 and 5.4) |
@@ -76,7 +77,7 @@ Evidence that this repository has no runner binary and no adapter:
 
 - **`gvisor`** (first). The adapter unpacks the OCI bundle of the image and runs `runsc` with an argument list (ADR 137 decision 4). For a claim of a unit with proxy rules it:
   1. runs `runsc` with networking off, so the sandbox has loopback only. It makes no network link, no route and no drop table.
-  2. bind-mounts the Unix socket of the job proxy of the claim, and only that socket, into the sandbox at a fixed path. `runsc` must allow the sandbox to connect to a host Unix socket. Task 5.2 confirms the flags of the pinned `runsc` release for this.
+  2. bind-mounts the Unix socket that `SandboxSpec.ProxySocket` names, and only that socket, into the sandbox at a fixed path. `runsc` must allow the sandbox to connect to a host Unix socket. Task 5.2 confirms the flags of the pinned `runsc` release for this.
   3. starts the forwarder mode of the launcher in the sandbox with the socket path and the loopback address, before the first step.
   4. calls `ProxyEnv(spec)` and writes the four variables into `process.env` of the OCI spec. It never writes them into `process.args`. `ErrNoProxyEnv` means a claim with no proxy rules: the adapter keeps the network of ADR 137 decision 6 and mounts no socket (ADR 353).
   5. removes the socket and the sandbox in `Destroy`.
@@ -112,7 +113,7 @@ Each fact names its file, line and function on main. The change specifies only t
 
 ## ADR check
 
-Each quote is copied from the file in `docs/adr/`. ADR 430 is in the pull request that records the owner decisions of 2026-12-19 (#5462). This change waits for that pull request to merge.
+Each quote is copied from the file in `docs/adr/`. ADR 430 is on main.
 
 **ADR 430: A proxied sandbox has no network and reaches the job proxy over a socket.**
 

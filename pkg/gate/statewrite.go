@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // stateWriteSchema returns the version of the fact schema of state.write.
@@ -87,6 +88,49 @@ func (s *Service) GuardStateWrite(ctx context.Context, w StateWrite) (Decision, 
 	}
 
 	return d, nil
+}
+
+// GuardJobWrite applies the job model to w, a write under a lock that the
+// caller holds. The gates ran at that lock and do not run again: a refusal of
+// a gate after an apply would leave resources that no stored state records.
+// The lock proves nothing about the phase of a job, because a phase that did
+// not pass change.apply may take the lock of its plan. So this check reads the
+// job on each write.
+//
+// It returns nil for a principal with no job token, and for a job whose phase
+// passed change.apply and that holds the unit of w. It ignores PlanLock: a
+// write of state is never the lock of a plan. A refusal of the job model is a
+// *RefusalError that wraps identity.ErrDenied. Any other error also refuses
+// the write: the guard fails closed. It writes no decision record.
+func (s *Service) GuardJobWrite(ctx context.Context, w StateWrite) error {
+	if w.Principal.JobID == "" && w.Principal.Credential != identity.CredentialJobToken {
+		return nil
+	}
+
+	subject, err := s.subjects.Subject(ctx, w.Principal)
+	if err != nil {
+		return fmt.Errorf("state.write under a lock: %w", err)
+	}
+
+	// Defense in depth: the authenticator sets a job ID only with the
+	// credential of a job token. This check does not rely on it: a principal
+	// with a job ID and another credential writes no state here.
+	if subject.Credential != CredentialJobToken {
+		return fmt.Errorf("%w: the principal has a job and no job token", identity.ErrDenied)
+	}
+
+	denied := jobTokenWrite(Change{
+		Point: PointStateWrite, Namespace: w.Unit.Namespace(), Ref: ChangeRef{Kind: ChangeStateWrite, ID: ""},
+		Subject: subject, Source: SourceFacts{Kind: w.Source, Ref: "", Protected: false, Commit: "", UpstreamUnit: ""},
+		Author: subject.ID, Operation: w.Operation,
+		Units: []identity.Object{w.Unit}, Holders: nil, PlanLock: false, BreakGlass: "", Caller: nil,
+		Fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, State: nil, PathSets: nil,
+	})
+	if denied != nil {
+		return withJobClaim(denied, subject.Job)
+	}
+
+	return nil
 }
 
 // withJobClaim returns err with the job claim on its refusal. A refusal of
@@ -389,39 +433,46 @@ func (s *Service) newStateWriteRun(ctx context.Context, c Change, policy Approve
 	return run, nil
 }
 
-// record builds the decision record of the run and decides the result.
-func (r *gateRun) record() Record {
-	at := r.svc.now()
+// newRecord returns a decision record of the change c with a new ID, the time of
+// now and no evaluation yet.
+func (s *Service) newRecord(c Change) Record {
+	at := s.now()
 	id := NewRecordID()
 
 	// A state write has no change object, so its record names itself.
-	ref := r.change.Ref
-	if r.change.Point == PointStateWrite {
+	ref := c.Ref
+	if c.Point == PointStateWrite {
 		ref = ChangeRef{Kind: ChangeStateWrite, ID: string(id)}
 	}
 
-	rec := Record{
+	return Record{
 		ID:             id,
-		Point:          r.change.Point,
+		Point:          c.Point,
 		Change:         ref,
-		Namespace:      r.change.Namespace,
+		Namespace:      c.Namespace,
 		At:             at,
-		Subject:        r.change.Subject.ID,
-		SubjectID:      r.change.Subject.PrincipalID,
-		Schema:         schemaOf(r.change.Point),
-		PathSets:       pathSetVersions(r.units),
-		Units:          make([]UnitResult, 0, len(r.units)),
+		Subject:        c.Subject.ID,
+		SubjectID:      c.Subject.PrincipalID,
+		Schema:         schemaOf(c.Point),
+		PathSets:       nil,
+		Units:          make([]UnitResult, 0, len(c.Units)),
 		Requirements:   nil,
 		Warnings:       nil,
 		AutoApply:      false,
 		Controls:       nil,
 		BreakGlass:     "",
 		OnlyGateErrors: false, Access: nil,
-		Result: ResultAllow,
 		Action: "",
 		Count:  1,
 		LastAt: at,
+		Result: ResultAllow,
 	}
+}
+
+// record builds the decision record of the run and decides the result.
+func (r *gateRun) record() Record {
+	rec := r.svc.newRecord(r.change)
+	rec.PathSets = pathSetVersions(r.units)
 
 	total := unitEffect{denies: nil, errs: nil, approvals: nil, warns: nil, blocked: false}
 
@@ -688,6 +739,27 @@ func gatePolicy(g *Gate) Policy {
 	}
 }
 
+// checkAnswerPolicies returns an error when a names a policy that is not in
+// policies. Such an answer is about other gates, so nothing in it may decide.
+func checkAnswerPolicies(a *Answer, policies []Policy) error {
+	sent := func(id PolicyID) bool {
+		return slices.ContainsFunc(policies, func(p Policy) bool { return p.ID == id })
+	}
+
+	named := slices.Concat(a.Matched, a.StateIndependent)
+	for i := range a.Diagnostics {
+		named = append(named, a.Diagnostics[i].Policy)
+	}
+
+	for _, id := range named {
+		if !sent(id) {
+			return fmt.Errorf("%w: the engine answer names the policy %s, which was not asked", ErrUnavailable, id)
+		}
+	}
+
+	return nil
+}
+
 // askEngine gives each unit its answer. It returns the answers in the order
 // of the units, or the error of the engine, which fails the change closed. It
 // asks nothing when no valid gate exists.
@@ -733,6 +805,10 @@ func (s *Service) askEngine(
 		if answers[i].RequestID != requests[i].ID {
 			return nil, fmt.Errorf("%w: the engine answer %d does not echo its request", ErrUnavailable, i)
 		}
+
+		if err := checkAnswerPolicies(&answers[i], policies); err != nil {
+			return nil, err
+		}
 	}
 
 	return answers, nil
@@ -748,7 +824,7 @@ func (r *gateRun) unitResult(i int) (UnitResult, *unitEffect) {
 	}
 
 	res := UnitResult{
-		Unit: UnitRef{Object: u.unit}, UnitID: u.id, Facts: u.facts, Digest: digest, Gates: []PolicyResult{},
+		Unit: UnitRef{Object: u.unit}, UnitID: u.id, Facts: u.facts, Digest: digest, Gates: []PolicyResult{}, Cause: "",
 		Result: ResultAllow,
 	}
 	eff := &unitEffect{denies: nil, errs: nil, approvals: nil, warns: nil, blocked: false}
