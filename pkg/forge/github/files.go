@@ -427,13 +427,23 @@ func tokenKey(r repoName, level string) string {
 // bearer returns the credential for an access to the repository r at level.
 // The credential serves many callers, so it never leaves the server.
 func (f *gitHub) bearer(ctx context.Context, r repoName, level string) (string, error) {
+	value, _, err := f.keptBearer(ctx, r, level)
+
+	return value, err
+}
+
+// keptBearer is bearer. It also reports whether the credential is an
+// installation token that this call did not ask GitHub for.
+func (f *gitHub) keptBearer(ctx context.Context, r repoName, level string) (string, bool, error) {
 	if f.auth != forge.AuthApp {
-		return f.token, nil
+		return f.token, false, nil
 	}
 
-	key := tokenKey(r, level)
+	key, asked := tokenKey(r, level), false
 
-	return f.shared(ctx, key, func() (string, bool) { return f.keptToken(key) }, func() (string, error) {
+	value, err := f.shared(ctx, key, func() (string, bool) { return f.keptToken(key) }, func() (string, error) {
+		asked = true
+
 		if err := f.requireAccount(ctx, r); err != nil {
 			return "", err
 		}
@@ -449,6 +459,8 @@ func (f *gitHub) bearer(ctx context.Context, r repoName, level string) (string, 
 
 		return t.value, nil
 	})
+
+	return value, !asked, err
 }
 
 // keptToken returns the token under key, and whether there is one that lives

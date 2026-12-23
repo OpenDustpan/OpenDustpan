@@ -478,8 +478,10 @@ type Tokens interface {
 	// each holder of a token revoke it, and that would stop the reads of the
 	// server. Scoped is never set, so a caller that gives tokens to runners
 	// refuses it. An app connection answers a token that it can have kept from
-	// before and that reads only repo. A token connection answers its own
-	// token. It returns the errors of RepoToken.
+	// before and that reads only repo. Kept is set for such a token, so that a
+	// caller that the Git host refuses can try once more with a new one. A
+	// token connection answers its own token with Kept not set. It returns the
+	// errors of RepoToken.
 	SharedRepoToken(ctx context.Context, repo string) (Token, error)
 	// DropSharedToken tells the connection that the Git host refused t, the
 	// answer of SharedRepoToken for repo, so that the next call asks for a new
@@ -1372,12 +1374,15 @@ func (r Review) FromFork() bool {
 // name that the forge expects with the token. Scoped is true when the token
 // reads only the repository that RepoToken got, and expires in at most one
 // hour. A token with Scoped not set stays in the server. ExpiresAt is zero when
-// the token does not expire, and for each token of SharedRepoToken.
+// the token does not expire, and for each token of SharedRepoToken. Kept is true
+// when SharedRepoToken did not ask the forge for a new token in this call, and
+// the next call after DropSharedToken gets another one.
 type Token struct {
 	Username  string
 	Value     []byte
 	ExpiresAt time.Time
 	Scoped    bool
+	Kept      bool
 }
 
 // EventRequest is an event as the HTTP adapter received it: the header and

@@ -197,7 +197,13 @@ func (f *fakeForges[F]) opened() []forgeOpen {
 // scopedToken returns the token of a forge that works: it reads one
 // repository and expires in gitTokenFor.
 func scopedToken(now time.Time) forge.Token {
-	return forge.Token{Username: gitUser, Value: []byte(gitSecret), ExpiresAt: now.Add(gitTokenFor), Scoped: true}
+	return forge.Token{
+		Username:  gitUser,
+		Value:     []byte(gitSecret),
+		ExpiresAt: now.Add(gitTokenFor),
+		Scoped:    true,
+		Kept:      false,
+	}
 }
 
 // tokenWith returns a token function that changes the working token.

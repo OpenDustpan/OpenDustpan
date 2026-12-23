@@ -32,16 +32,21 @@ type target struct {
 }
 
 // dropRefused tells conn that the Git host refused the token of t, when err is
-// that refusal, so that the next fetch gets a new token.
-func (t target) dropRefused(conn forge.Forge, err error) {
+// that refusal, so that the next fetch gets a new token. It reports whether err
+// is that refusal.
+func (t target) dropRefused(conn forge.Forge, err error) bool {
 	status, refused := errors.AsType[*gitwire.StatusError](err)
 	if !refused || t.credential == nil {
-		return
+		return false
 	}
 
-	if status.Code == http.StatusUnauthorized || status.Code == http.StatusForbidden {
-		conn.DropSharedToken(t.name, t.token)
+	if status.Code != http.StatusUnauthorized && status.Code != http.StatusForbidden {
+		return false
 	}
+
+	conn.DropSharedToken(t.name, t.token)
+
+	return true
 }
 
 // urlMark is in a repository that is a URL, and never in one that is a

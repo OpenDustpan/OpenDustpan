@@ -23,6 +23,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/egress/egresshttp"
 	"opendustpan.org/opendustpan/internal/gitwire"
+	"opendustpan.org/opendustpan/internal/logtext"
 	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/egress"
@@ -244,21 +245,22 @@ func (f *Fetcher) Fetch(ctx context.Context, r source.Request, w io.Writer) (int
 		return 0, "", forgeError("open the forge connection", err)
 	}
 
-	t, err := f.target(ctx, conn, r.Repository)
-	if err != nil {
-		return 0, "", f.fail(ctx, &r, t, err)
+	t, res, err := f.try(ctx, conn, &r, w)
+
+	// The forge can end a kept token before its time, and the fetch is not at
+	// fault then. A new token that is refused too is final: this is no loop.
+	if t.dropRefused(conn, err) && t.token.Kept {
+		f.a.logger.InfoContext(ctx, "the Git host refused a kept token: the fetch tries once more with a new one",
+			slog.String("namespace", string(r.Namespace)), slog.String("connection", logtext.Clean(r.Connection)))
+
+		first := t.secrets
+		t, res, err = f.try(ctx, conn, &r, w)
+		// The Git host got both tokens, so no error text may hold one of them.
+		t.secrets = append(t.secrets, first...)
+		t.dropRefused(conn, err)
 	}
 
-	res, err := f.a.client.Fetch(ctx, gitwire.Request{
-		Repository: t.url,
-		Commit:     r.Commit,
-		Format:     gitwire.ObjectFormat(r.Format),
-		Credential: t.credential,
-		MaxPack:    f.a.maxPack,
-	}, w)
 	if err != nil {
-		t.dropRefused(conn, err)
-
 		return 0, "", f.fail(ctx, &r, t, err)
 	}
 
@@ -284,4 +286,25 @@ func (*Fetcher) LargeFiles(context.Context, source.Request, io.ReaderAt, int64) 
 // LargeFile returns source.ErrFetchFailed, as Submodules does.
 func (*Fetcher) LargeFile(context.Context, source.Request, string, int64, io.Writer) error {
 	return errNoPackReader
+}
+
+// try gets a token and fetches the pack of r once. The Git host refuses a token
+// before it sends the first byte of a pack, so w is empty after a refusal.
+func (f *Fetcher) try(
+	ctx context.Context, conn forge.Forge, r *source.Request, w io.Writer,
+) (target, gitwire.Result, error) {
+	t, err := f.target(ctx, conn, r.Repository)
+	if err != nil {
+		return t, gitwire.Result{}, err
+	}
+
+	res, err := f.a.client.Fetch(ctx, gitwire.Request{
+		Repository: t.url,
+		Commit:     r.Commit,
+		Format:     gitwire.ObjectFormat(r.Format),
+		Credential: t.credential,
+		MaxPack:    f.a.maxPack,
+	}, w)
+
+	return t, res, err
 }

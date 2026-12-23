@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -617,7 +618,7 @@ func TestTokenThatIsNotValidIsRefusedByTheAdapter(t *testing.T) {
 	t.Parallel()
 
 	token := func(user, value string) forge.Token {
-		return forge.Token{Username: user, Value: []byte(value), ExpiresAt: time.Time{}, Scoped: false}
+		return forge.Token{Username: user, Value: []byte(value), ExpiresAt: time.Time{}, Scoped: false, Kept: false}
 	}
 	tests := map[string]forge.Token{
 		"a token with a line feed":     token(testUser, fakeToken()+"\n"),
@@ -663,5 +664,130 @@ func TestARefusalOfAnotherHostDropsNoToken(t *testing.T) {
 
 	if got := h.forge.drops(); len(got) != 0 {
 		t.Errorf("the fetch dropped %d tokens, want none", len(got))
+	}
+}
+
+// TestARefusedKeptTokenGetsOneMoreTry fetches with a token that the Git host
+// refuses. Only a token that the connection kept from before gives a second
+// try, and no token gives a third.
+func TestARefusedKeptTokenGetsOneMoreTry(t *testing.T) {
+	t.Parallel()
+
+	const (
+		revoked = "revoked"
+		second  = "second"
+	)
+
+	token := func(value string, kept bool) forge.Token {
+		return forge.Token{
+			Username: testUser, Value: []byte(value), ExpiresAt: time.Time{}, Scoped: false, Kept: kept,
+		}
+	}
+
+	refusal := func(status int) http.Handler { return goodScript().withAdvert(status, "text/plain", "no") }
+
+	tests := map[string]struct {
+		host http.Handler
+		// first is the token of the connection, and next the one after a drop.
+		first, next forge.Token
+		class       string
+		// dropped are the refused tokens, and requests the requests that the
+		// Git host got.
+		dropped  []string
+		requests int
+	}{
+		"a revoked kept token, then success": {
+			needsToken(goodScript()), token(revoked, true), token(fakeToken(), false), classOK, []string{revoked}, 3,
+		},
+		"two refusals with 401": {
+			refusal(http.StatusUnauthorized), token(revoked, true), token(second, false), classFailed,
+			[]string{revoked, second},
+			2,
+		},
+		"two refusals with 403": {
+			refusal(http.StatusForbidden), token(revoked, true), token(second, false), classFailed,
+			[]string{revoked, second},
+			2,
+		},
+		"two refusals, and the second token is a kept one too": {
+			refusal(http.StatusUnauthorized), token(revoked, true), token(second, true), classFailed,
+			[]string{revoked, second},
+			2,
+		},
+		"two refusals of the second request of a try": {
+			goodScript().withAnswer(http.StatusForbidden, "text/plain", "no"), token(revoked, true),
+			token(second, false), classFailed,
+			[]string{revoked, second},
+			4,
+		},
+		"a new token": {
+			refusal(http.StatusUnauthorized), token(revoked, false), token(fakeToken(), false), classFailed,
+			[]string{revoked},
+			1,
+		},
+		"a kept token and a missing repository": {
+			refusal(http.StatusNotFound), token(revoked, true), token(fakeToken(), false), classFailed, nil, 1,
+		},
+		"a kept token and a host that is not available": {
+			refusal(http.StatusServiceUnavailable), token(revoked, true), token(fakeToken(), false), classRetry, nil, 1,
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			host := serve(t, "example.com", tt.host).givesToken()
+			h := newHarness(t, local(host), host)
+			h.forge.set(func(f *fakeForge) { f.token, f.renewed = tt.first, &tt.next })
+
+			res := h.fetch(t.Context(), request(testRepository, scriptedCommit()))
+			h.wantClass(t, res, tt.class)
+
+			if tt.class == classOK && string(res.pack) != smallPack() {
+				t.Errorf("the writer got %d bytes, want the pack once", len(res.pack))
+			}
+
+			want := make([]string, 0, len(tt.dropped))
+			for _, value := range tt.dropped {
+				want = append(want, testRepository+" "+value)
+			}
+
+			if got := h.forge.drops(); !slices.Equal(got, want) {
+				t.Errorf("the fetch dropped %q, want %q", got, want)
+			}
+
+			if n := len(host.requests()); n != tt.requests {
+				t.Errorf("the Git host got %d requests, want %d", n, tt.requests)
+			}
+		})
+	}
+}
+
+// TestNoErrorHoldsTheTokenOfTheFirstTry gives the refused token back in the
+// error text of the second try.
+func TestNoErrorHoldsTheTokenOfTheFirstTry(t *testing.T) {
+	t.Parallel()
+
+	const revoked = "revoked-token"
+
+	echo := goodScript().withAnswer(http.StatusOK, typeResult, pkt("ERR "+revoked)+flush)
+	host := serve(t, "example.com", needsToken(echo)).givesToken()
+	h := newHarness(t, local(host), host)
+	h.forge.set(func(f *fakeForge) {
+		next := f.token
+		f.renewed = &next
+		f.token.Value, f.token.Kept = []byte(revoked), true
+	})
+
+	res := h.fetch(t.Context(), request(testRepository, scriptedCommit()))
+	wantErrors(t, res.err, []error{gitwire.ErrRemote}, 0)
+
+	if n := len(host.requests()); n != 3 {
+		t.Errorf("the Git host got %d requests, want 3", n)
+	}
+
+	if strings.Contains(fmt.Sprint(res.err), revoked) {
+		t.Error("the error holds the refused token")
 	}
 }

@@ -50,7 +50,7 @@ func (f *gitHub) RepoToken(ctx context.Context, repo string) (forge.Token, error
 		}
 
 		return forge.Token{
-			Username: repoTokenUser, Value: []byte(f.token), ExpiresAt: time.Time{}, Scoped: false,
+			Username: repoTokenUser, Value: []byte(f.token), ExpiresAt: time.Time{}, Scoped: false, Kept: false,
 		}, nil
 	}
 
@@ -85,6 +85,7 @@ func (f *gitHub) RepoToken(ctx context.Context, repo string) (forge.Token, error
 		Value:     []byte(t.value),
 		ExpiresAt: expires,
 		Scoped:    true,
+		Kept:      false,
 	}, nil
 }
 
@@ -93,6 +94,7 @@ func (f *gitHub) RepoToken(ctx context.Context, repo string) (forge.Token, error
 // permission to read the contents of that repository and no other. A token
 // connection answers its own token, after one read of the repository. Scoped is
 // never set: see forge.Tokens for the rule that keeps the token in the server.
+// Kept is set when this call did not ask GitHub for the token.
 func (f *gitHub) SharedRepoToken(ctx context.Context, repo string) (forge.Token, error) {
 	r, err := splitRepo(repo)
 	if err != nil {
@@ -105,13 +107,13 @@ func (f *gitHub) SharedRepoToken(ctx context.Context, repo string) (forge.Token,
 		}
 	}
 
-	value, err := f.readBearer(ctx, r)
+	value, kept, err := f.keptBearer(ctx, r, levelRead)
 	if err != nil {
 		return forge.Token{}, err
 	}
 
 	return forge.Token{
-		Username: repoTokenUser, Value: []byte(value), ExpiresAt: time.Time{}, Scoped: false,
+		Username: repoTokenUser, Value: []byte(value), ExpiresAt: time.Time{}, Scoped: false, Kept: kept,
 	}, nil
 }
 

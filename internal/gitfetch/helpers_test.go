@@ -109,22 +109,31 @@ type fakeForge struct {
 	tokenErr error
 	asked    []string
 	// dropped holds the calls of DropSharedToken: the name and the token.
-	dropped  []string
+	dropped []string
+	// renewed, when not nil, is the token after a call of DropSharedToken.
+	renewed  *forge.Token
 	urlCalls int
 }
 
 func newFakeForge() *fakeForge {
 	return &fakeForge{
-		Forge:    nil,
-		mu:       sync.Mutex{},
-		base:     "",
-		lower:    false,
-		fixed:    "",
-		urlErr:   nil,
-		token:    forge.Token{Username: testUser, Value: []byte(fakeToken()), ExpiresAt: time.Time{}, Scoped: false},
+		Forge:  nil,
+		mu:     sync.Mutex{},
+		base:   "",
+		lower:  false,
+		fixed:  "",
+		urlErr: nil,
+		token: forge.Token{
+			Username:  testUser,
+			Value:     []byte(fakeToken()),
+			ExpiresAt: time.Time{},
+			Scoped:    false,
+			Kept:      false,
+		},
 		tokenErr: nil,
 		asked:    nil,
 		dropped:  nil,
+		renewed:  nil,
 		urlCalls: 0,
 	}
 }
@@ -157,6 +166,10 @@ func (f *fakeForge) DropSharedToken(repo string, t forge.Token) {
 	defer f.mu.Unlock()
 
 	f.dropped = append(f.dropped, repo+" "+string(t.Value))
+
+	if f.renewed != nil {
+		f.token = *f.renewed
+	}
 }
 
 // SharedRepoToken records the name and returns the token of the fake.
@@ -167,7 +180,7 @@ func (f *fakeForge) SharedRepoToken(_ context.Context, repo string) (forge.Token
 	f.asked = append(f.asked, repo)
 
 	if f.tokenErr != nil {
-		return forge.Token{Username: "", Value: nil, ExpiresAt: time.Time{}, Scoped: false}, f.tokenErr
+		return forge.Token{Username: "", Value: nil, ExpiresAt: time.Time{}, Scoped: false, Kept: false}, f.tokenErr
 	}
 
 	return f.token, nil

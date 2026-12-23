@@ -139,9 +139,17 @@ func caseRepoTokenHasOneHolder(t *testing.T, h Harness) {
 	}
 
 	last := sharedToken(t, h)
+	if !last.Kept {
+		t.Fatal("SharedRepoToken answered a token from before with Kept not set")
+	}
+
 	h.Forge.DropSharedToken(h.Repo, last)
 
 	next := sharedToken(t, h)
+	if next.Kept {
+		t.Fatal("SharedRepoToken answered the new token with Kept set")
+	}
+
 	if bytes.Equal(next.Value, last.Value) {
 		t.Fatal("SharedRepoToken answered a token that the Git host refused")
 	}
@@ -174,6 +182,11 @@ func caseSharedRepoToken(t *testing.T, h Harness) {
 
 	if !got.Read {
 		t.Fatal("the shared token does not read its repository")
+	}
+
+	// A token connection has no other token to try with.
+	if h.Connection.Auth == forge.AuthToken && sharedToken(t, h).Kept {
+		t.Fatal("SharedRepoToken answered the own token of the connection with Kept set")
 	}
 }
 
