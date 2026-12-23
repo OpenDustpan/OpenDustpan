@@ -80,9 +80,37 @@ When a newer final version is published, the server SHALL end each older pending
 - **WHEN** a newer version is published after the checks of a try and before its commit
 - **THEN** the server stores no job for the older version.
 
+### Requirement: Original lease for an automatic start
+
+For each automatic try the store SHALL issue an opaque receipt in the delivery reference only after the claim commits. It SHALL retain the original store claim time and full claimed row. The server SHALL reject invalid proof before protected lookups. At job creation it SHALL check the current fence, identity and grants and check the original claim against the locked row and fresh store time before any write or replay success. No caller can supply, derive or renew the claim time.
+
+#### Scenario: Lost claim
+- **WHEN** the proof is missing or foreign, the claim time or any row field differs, the row is gone, or the clock is before the claim or at least 60 seconds after it
+- **THEN** the worker gets only a lost claim, even with no successor or with a matching job key. It gets no job information and causes no write, dispatch or audit entry.
+
+#### Scenario: Publication expires during the lease
+- **WHEN** the publication reaches 24 hours with the original claim still live
+- **THEN** only an expiry with its audit entry can commit. If the lease has also ended, claim loss takes precedence and the next due selection records expiry without a new try.
+
+#### Scenario: Fire by hand
+- **WHEN** an authorized person fires a version by hand
+- **THEN** the server uses the person and version checks without a claim. A worker cannot select this path by omitting the receipt.
+
+### Requirement: Refuse a corrupt delivery at selection
+
+Within the claim transaction the store SHALL validate the locked due pending row of the fenced namespace before any dependent lookup. For malformed stored data it SHALL refuse only that row and append one denied audit entry atomically.
+
+#### Scenario: Bad row before a valid follower
+- **WHEN** the oldest due row has a malformed ID or schedule
+- **THEN** the store records one refusal and one denial with `trigger.delivery-corrupt`, the fence namespace and the fallback actor. It includes no row data or configurer in the entry. It returns no try, does no dependent lookup and creates no job or dispatch. The next round can take the next row.
+
+#### Scenario: Failed selection or refusal
+- **WHEN** the fence is stale, the row is outside the selection, a read fails or the update or audit append fails
+- **THEN** no refusal or audit entry commits and the store issues no receipt. A retry after a lost commit response skips a row already refused.
+
 ### Requirement: One outcome with one record
 
-The server SHALL store the outcome of a delivery, its audit entry and, for a start, its job in one transaction. The entry SHALL name the last saver of the trigger as the configurer by its stable ID, except when the trigger is gone or corrupt and in the entry of a restore. A superseded delivery has no audit entry: its row names the newer version.
+The server SHALL store the outcome of a delivery, its audit entry and, for a start, its job in one transaction. The entry SHALL name the last saver of the trigger as the configurer by its stable ID, except for a missing or corrupt trigger, a corrupt delivery or a restore. A superseded delivery has no audit entry: its row names the newer version.
 
 #### Scenario: Two workers
 - **WHEN** two workers try the same delivery, or a worker continues after another one took its claim
