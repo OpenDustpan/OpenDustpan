@@ -157,7 +157,9 @@ func forgetSigningKeys(t *testing.T, env *e2e.Env, dir, first string) {
 
 	// The setting alone is not enough: the refusal names the file that must go.
 	third := newSeedFile(t, dir, "third.key")
-	env.SetServerEnv("DUSTPAN_AUDIT_CHAIN=on", "DUSTPAN_AUDIT_CHECKPOINTS=false", "DUSTPAN_AUDIT_SIGNING_KEY_FILE="+third)
+	env.SetServerEnv(
+		"DUSTPAN_AUDIT_CHAIN=on", "DUSTPAN_AUDIT_CHECKPOINTS=false", "DUSTPAN_AUDIT_SIGNING_KEY_FILE="+third,
+	)
 	requireRefusal(t, env, "--audit-signing-key-file")
 
 	env.SetServerEnv("DUSTPAN_AUDIT_CHAIN=on", "DUSTPAN_AUDIT_CHECKPOINTS=false")
