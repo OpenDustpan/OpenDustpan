@@ -908,7 +908,12 @@ func TestCreateUserAuditEntries(t *testing.T) {
 			t.Fatalf("create %+v = %v, want %v", tc.in, err, tc.want)
 		}
 
-		e := f.entriesWith(t, localusersvc.ActionUserCreated)[0]
+		entries := f.entriesWith(t, localusersvc.ActionUserCreated)
+		if len(entries) == 0 {
+			t.Fatal("the refusal wrote no entry")
+		}
+
+		e := entries[0]
 		if e.Outcome != audit.OutcomeDenied || e.Object != "local-user:unknown" || len(e.Changes) != 1 ||
 			e.Changes[0].New != tc.cause {
 			t.Errorf("entry of the refusal = %+v, want denied with the cause %q", e, tc.cause)
