@@ -1,6 +1,7 @@
 package profiletest_test
 
 import (
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/profile"
@@ -39,5 +40,44 @@ func TestBlockNeverStoreIsRefused(t *testing.T) {
 				profile.Change{Base: 1, Document: []byte(doc), Reason: ""})
 			checkUnitOutputsError(t, "save", err, tc.want)
 		})
+	}
+}
+
+// TestStoredBlockNeverStore starts with a revision that has the key, as a server
+// without the refusal stored it. A read works, a save can remove the key, and a
+// rollback cannot bring it back.
+func TestStoredBlockNeverStore(t *testing.T) {
+	t.Parallel()
+
+	const (
+		without = "schemaVersion: 1\nproviders: { v: { use: login/vault } }\n"
+		with    = "schemaVersion: 1\nproviders: { v: { use: login/vault, neverStore: true } }\n"
+	)
+
+	f := newFixture(t)
+
+	p, _, err := f.svc.Create(t.Context(), actor("admin"), f.ns, newProfileInput("blocks", without, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.m.profiles[p.ID].revisions[0].Document = []byte(with)
+	target := f.target(profile.RefByID(p.ID))
+
+	v, err := f.svc.Read(t.Context(), actor("reader"), target,
+		profile.ReadOptions{Fresh: nil, Revision: 1, Tag: "", Reveal: false})
+	if err != nil || !strings.Contains(string(v.Revision.Document), "neverStore") {
+		t.Errorf("read of the stored revision = %q, %v", v.Revision.Document, err)
+	}
+
+	_, _, err = f.svc.Save(t.Context(), actor("admin"), target,
+		profile.Change{Base: 1, Document: []byte(without), Reason: ""})
+	checkUnitOutputsError(t, "save without the key", err, "")
+
+	_, _, err = f.svc.Rollback(t.Context(), actor("admin"), target, 2, 1)
+	checkUnitOutputsError(t, "rollback", err, "providers.v.neverStore is not supported on this block yet")
+
+	if got := len(f.m.profiles[p.ID].revisions); got != 2 {
+		t.Errorf("%d revisions, want 2: a refused rollback stores nothing", got)
 	}
 }

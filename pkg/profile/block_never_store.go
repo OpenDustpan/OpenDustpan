@@ -2,8 +2,6 @@ package profile
 
 import (
 	"fmt"
-
-	"go.yaml.in/yaml/v3"
 )
 
 // refuseBlockNeverStore refuses the key neverStore on each provider block and on
@@ -12,7 +10,7 @@ import (
 func (d *Document) refuseBlockNeverStore() error {
 	for _, group := range []string{topProviders, topRotators} {
 		blocks := mapGet(d.root, group)
-		if blocks == nil || blocks.Kind != yaml.MappingNode {
+		if blocks == nil {
 			continue
 		}
 

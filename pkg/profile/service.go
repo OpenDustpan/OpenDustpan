@@ -403,15 +403,21 @@ func parseForSave(ns namespace.Name, text []byte) (*Document, error) {
 		return nil, err
 	}
 
-	if err := doc.checkUnitOutputs(ns); err != nil {
-		return nil, err
-	}
-
-	if err := doc.refuseBlockNeverStore(); err != nil {
+	if err := doc.checkNewText(ns); err != nil {
 		return nil, err
 	}
 
 	return doc, nil
+}
+
+// checkNewText checks the rules for each text that becomes a new revision of a
+// profile of ns: a create, a save and a rollback.
+func (d *Document) checkNewText(ns namespace.Name) error {
+	if err := d.checkUnitOutputs(ns); err != nil {
+		return err
+	}
+
+	return d.refuseBlockNeverStore()
 }
 
 // Save adds a revision on top of the revision that the caller read.
