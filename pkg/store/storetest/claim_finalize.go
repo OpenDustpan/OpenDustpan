@@ -393,10 +393,10 @@ func testClaimFinalizeDuringStrict(t *testing.T, s ClaimFinalizeStore) {
 	fence := w.ns.Fence()
 
 	insertJobClaim(t, s, fence, w.other.ID, jobClaim{
-		id: "clm-other", job: "job-o", lease: time.Time{}, strict: workspace.StrictDataSource,
+		id: "clm-other", job: "job-o", base: w.base.ID, lease: time.Time{}, strict: workspace.StrictDataSource,
 	})
 	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{
-		id: "clm-s", job: "job-s", lease: time.Time{}, strict: workspace.StrictDataSource,
+		id: "clm-s", job: "job-s", base: w.base.ID, lease: time.Time{}, strict: workspace.StrictDataSource,
 	})
 
 	if _, err := s.RecordUploadAttempt(ctx, w.version.ID, w.version.Content, fence); err != nil {
@@ -437,7 +437,11 @@ func testClaimFinalizeOwnStrict(t *testing.T, s ClaimFinalizeStore) {
 	fence := w.ns.Fence()
 
 	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{
-		id: "clm-own", job: w.version.Origin.Job, lease: time.Time{}, strict: workspace.StrictDataSource,
+		id:     "clm-own",
+		job:    w.version.Origin.Job,
+		base:   w.base.ID,
+		lease:  time.Time{},
+		strict: workspace.StrictDataSource,
 	})
 
 	if _, err := s.RecordUploadAttempt(ctx, w.version.ID, w.version.Content, fence); err != nil {
@@ -460,7 +464,7 @@ func testRestoreDuringStrict(t *testing.T, s ClaimFinalizeStore) {
 	fence := f.ns.Fence()
 
 	insertJobClaim(t, s, fence, f.restored.Workspace, jobClaim{
-		id: "clm-s", job: "job-s", lease: time.Time{}, strict: workspace.StrictDataSource,
+		id: "clm-s", job: "job-s", base: f.source.ID, lease: time.Time{}, strict: workspace.StrictDataSource,
 	})
 
 	err := s.FinalizeRestore(ctx, f.restored, fence, nil, restoreEntryFor(f.ns.Name, f.restored))

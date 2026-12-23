@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/workspace"
 	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
@@ -21,6 +22,7 @@ func TestRecordClientSerialNeedsAnAcceptedClaim(t *testing.T) {
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Store: s, Now: nil, Lease: 0,
+		Plans: claimplantest.Managed,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

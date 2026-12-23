@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -28,6 +29,7 @@ func registerSerialClaim(t *testing.T, s *Store) (workspace.Claim, namespace.Fen
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Store: s, Now: nil, Lease: 0,
+		Plans: claimplantest.Managed,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

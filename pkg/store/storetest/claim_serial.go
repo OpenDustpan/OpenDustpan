@@ -148,7 +148,7 @@ func testClaimSerialFirstUpload(t *testing.T, s ClaimFinalizeStore) {
 
 	w := newClaimFinalizeWorld(t, s)
 	insertJobClaim(t, s, w.ns.Fence(), w.ws.ID, jobClaim{
-		id: "clm-b", job: "job-b", base: w.base.ID, lease: time.Time{},
+		id: "clm-b", job: "job-b", base: w.base.ID, lease: time.Time{}, strict: workspace.StrictNone,
 	})
 
 	atBase := w.declareFor(t, s, "job-a", claimSerials{client: w.base.Serial, server: 2}, false)
@@ -188,7 +188,7 @@ func testClaimSerialNoBase(t *testing.T, s ClaimFinalizeStore) {
 		"job-missing": "sv-missing", "job-foreign": foreign.ID, "job-pending": w.version.ID,
 	} {
 		insertJobClaim(t, s, w.ns.Fence(), w.ws.ID, jobClaim{
-			id: "clm-" + job, job: job, base: base, lease: time.Time{},
+			id: "clm-" + job, job: job, base: base, lease: time.Time{}, strict: workspace.StrictNone,
 		})
 
 		sv := w.declareFor(t, s, job, claimSerials{client: claimSerialHigh, server: 2}, false)
