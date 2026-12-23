@@ -387,7 +387,7 @@ If the reset stops after it moved the data aside, the error names the copies it 
 
 To put back the data of the last reset, use the copies that the reset kept:
 
-1. Stop `dev`.
+1. Let each `tofu` and `pulumi` command that uses this server end, or stop it. Then stop `dev`.
 2. Move the current `dev.db` and the `blobs` directory to another directory. Keep them.
 3. Rename the copies back:
 
