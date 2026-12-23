@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -42,7 +43,14 @@ func (e gateEnv) cancelJob(t *testing.T, age time.Duration) {
 func (e gateEnv) denied(t *testing.T) int {
 	t.Helper()
 
-	list, err := e.f.store.List(t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
+	return e.deniedIn(t, "acme")
+}
+
+// deniedIn counts the denied entries of the audit log scope.
+func (e gateEnv) deniedIn(t *testing.T, scope namespace.Name) int {
+	t.Helper()
+
+	list, err := e.f.store.List(t.Context(), scope, audit.Page{Size: audit.MaxPageSize, Before: 0})
 	if err != nil {
 		t.Fatalf("list audit: %v", err)
 	}
@@ -244,6 +252,52 @@ func TestCanceledJobDoesNothingElse(t *testing.T) {
 			}
 
 			if got := e.denied(t); got != denied+1 {
+				t.Errorf("denied entries = %d, want %d", got, denied+1)
+			}
+		})
+	}
+}
+
+// TestCanceledJobReadsNothingAtTheStartOfATool sends the reads that OpenTofu and the
+// Pulumi CLI make at their start through the whole chain of the server. A job that runs
+// gets each answer. After the cancel, each one is refused with a denied entry.
+func TestCanceledJobReadsNothingAtTheStartOfATool(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, path, scheme string
+		scope              namespace.Name
+		refused            int
+	}{
+		{
+			"the entitlements", "/api/v2/organizations/acme/entitlement-set", schemeBearer, "acme",
+			http.StatusNotFound,
+		},
+		{"the user", "/api/user", schemeToken, audit.ServerScope, http.StatusForbidden},
+		{
+			"the default organization", "/api/user/organizations/default", schemeToken, audit.ServerScope,
+			http.StatusForbidden,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := setupJobTokenStateGate(t)
+			req := gateReq{method: http.MethodGet, path: tc.path, body: "", scheme: tc.scheme, user: ""}
+
+			if status, body := e.send(t, e.token, req); status != http.StatusOK {
+				t.Fatalf("answer of a job that runs = %d %s, want 200", status, body)
+			}
+
+			denied := e.deniedIn(t, tc.scope)
+
+			e.cancelJob(t, 0)
+
+			if status, body := e.send(t, e.token, req); status != tc.refused {
+				t.Fatalf("answer of a canceling job = %d %s, want %d", status, body, tc.refused)
+			}
+
+			if got := e.deniedIn(t, tc.scope); got != denied+1 {
 				t.Errorf("denied entries = %d, want %d", got, denied+1)
 			}
 		})

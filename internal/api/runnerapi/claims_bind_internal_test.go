@@ -79,3 +79,40 @@ func TestClaimCallerBinding(t *testing.T) {
 		}
 	}
 }
+
+// TestClaimNameOf proves that each mark of a job token hides the name of a person
+// alone, as if the other mark were missing.
+func TestClaimNameOf(t *testing.T) {
+	t.Parallel()
+
+	var person identity.Principal
+
+	person.Subject = "ada"
+
+	jobID, credential := person, person
+	jobID.JobID = "job-1"
+	credential.Credential = identity.CredentialJobToken
+
+	both := jobID
+	both.Credential = identity.CredentialJobToken
+
+	var claim workspace.Claim
+
+	claim.Principal, claim.JobID = "bob", "job-2"
+
+	for _, tc := range []struct {
+		name   string
+		caller identity.Principal
+		want   string
+	}{
+		{"the credential only", credential, "job-2"},
+		{"the job ID only", jobID, "job-2"},
+		{"both marks", both, "job-2"},
+		{"a person", person, "bob"},
+	} {
+		caller := claimCaller{principal: tc.caller, tokenUnit: identity.Object{}}
+		if got := caller.nameOf(t.Context(), &claim); got != tc.want {
+			t.Errorf("%s: name = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
