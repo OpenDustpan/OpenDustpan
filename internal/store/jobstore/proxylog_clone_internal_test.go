@@ -69,7 +69,9 @@ func TestEndProxyLogsRefusesAnEntryThatIsNotValid(t *testing.T) {
 		l.Session, l.RulesDigest = "rps-1", strings.Repeat("ab", 32)
 		cur.ID, cur.Spec.Unit = "job-1", unit.WithUnitID("unt-1")
 		cur.State, cur.Phases = job.StateRunning, make([]job.Phase, 1)
-		cur.Phases[0].Kind, cur.Phases[0].Operation, cur.Phases[0].ProxyLogs = job.PhasePlan, operation, []job.ProxyLog{l}
+		cur.Phases[0].Kind, cur.Phases[0].Operation, cur.Phases[0].ProxyLogs = job.PhasePlan, operation, []job.ProxyLog{
+			l,
+		}
 
 		next := cloneJob(&cur)
 		next.State = job.StateCanceled
