@@ -1586,6 +1586,10 @@ func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error
 		return runner.Session{}, err
 	}
 
+	if !live {
+		return runner.Session{}, runner.ErrClaimLost
+	}
+
 	stepUser, hasStep, err := codec.StepUserFromColumns(codec.StepUserColumns{
 		UID: row.StepUid.Int64, GID: row.StepGid.Int64, HasUID: row.StepUid.Valid, HasGID: row.StepGid.Valid,
 	})
@@ -1605,11 +1609,45 @@ func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error
 		out.StepUser = &stepUser
 	}
 
-	if !live {
-		return out, runner.ErrClaimLost
+	return out, nil
+}
+
+// EndedSession implements runner.SessionStore.
+func (r *Runners) EndedSession(ctx context.Context, id string) (runner.EndedSession, error) {
+	r.store.mu.RLock()
+	defer r.store.mu.RUnlock()
+
+	row, err := r.store.queries.GetRunnerSession(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return runner.EndedSession{}, runner.ErrNotFound
 	}
 
-	return out, nil
+	if err != nil {
+		return runner.EndedSession{}, fmt.Errorf("select ended job session: %w", err)
+	}
+
+	if row.RunnerRetiredAtMs != 0 {
+		return runner.EndedSession{}, runner.ErrRetired
+	}
+
+	c := durable.Claim{
+		Operation: durable.ID(row.OperationID), Owner: row.RunnerID, Token: row.Token, ExpiresAt: time.Time{},
+	}
+
+	_, live, err := liveClaim(ctx, r.store.queries, c)
+	if err != nil {
+		return runner.EndedSession{}, err
+	}
+
+	if live {
+		return runner.EndedSession{}, runner.ErrNotFound
+	}
+
+	return runner.EndedSession{
+		ID: row.ID, Kind: runner.SessionKind(row.Kind),
+		Key:   runner.Key{Public: row.KeyPublic, CreatedAt: codec.RunnerTime(row.KeyCreatedAtMs)},
+		Claim: c,
+	}, nil
 }
 
 // UseNonce implements runner.SessionStore.

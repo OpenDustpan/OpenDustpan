@@ -765,12 +765,28 @@ func testSessionAfterTakeover(t *testing.T, h Harness) {
 		t.Fatalf("OpenSession: %v", err)
 	}
 
+	_, err = h.Sessions.EndedSession(t.Context(), s.ID)
+	wantErr(t, "EndedSession with a live claim", err, runner.ErrNotFound)
+
+	_, err = h.Sessions.EndedSession(t.Context(), "rjs-unknown")
+	wantErr(t, "EndedSession of an unknown session", err, runner.ErrNotFound)
+
 	if _, err = h.Domain.Takeover(t.Context(), durableClaim(s, r)); err != nil {
 		t.Fatalf("Takeover: %v", err)
 	}
 
 	_, err = h.Sessions.Session(t.Context(), s.ID)
 	wantErr(t, "Session after a takeover", err, runner.ErrClaimLost)
+
+	ended, err := h.Sessions.EndedSession(t.Context(), s.ID)
+	if err != nil {
+		t.Fatalf("EndedSession after a takeover: %v", err)
+	}
+
+	if ended.ID != s.ID || ended.Kind != s.Kind || !slices.Equal(ended.Key.Public, s.Key.Public) ||
+		string(ended.Claim.Operation) != s.Operation || ended.Claim.Token != s.Token || ended.Claim.Owner != s.Runner {
+		t.Fatalf("EndedSession = %+v, want the facts of %+v", ended, s)
+	}
 }
 
 func testAuditEntries(t *testing.T, h Harness) {

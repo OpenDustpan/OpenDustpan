@@ -132,6 +132,15 @@ type MemberStore interface {
 	Retire(ctx context.Context, id string, now time.Time, fence namespace.Fence, e []audit.Entry) error
 }
 
+// EndedSession is what a store tells about a job session whose claim is not
+// live: who held it, with which key, and which claim it was.
+type EndedSession struct {
+	ID    string
+	Kind  SessionKind
+	Key   Key
+	Claim durable.Claim
+}
+
 // SessionStore is the persistence port for handoff tokens and job sessions.
 //
 // The claim time of a claim of a runner is the database time of its
@@ -230,9 +239,13 @@ type SessionStore interface {
 	// ErrClaimLost when the claim of the session is no longer live, so a
 	// launcher of a claim that another claim replaced writes nothing, and
 	// ErrRetired when an administrator retired the runner of the session.
-	// With ErrClaimLost it also returns the session, so that a caller can check
-	// the proof of a late report. Such a session allows no write.
 	Session(ctx context.Context, id string) (Session, error)
+	// EndedSession returns the facts of the session id whose claim is not live
+	// now, so that a caller can check who sent a late report. It returns
+	// ErrNotFound for an unknown session and for a session whose claim is live,
+	// and ErrRetired as Session does. Its result is no Session: nothing may
+	// write or read under it.
+	EndedSession(ctx context.Context, id string) (EndedSession, error)
 
 	// UseNonce records the nonce of a proof of subject, a runner ID, a
 	// session ID or the hash of a handoff token, and keeps it until

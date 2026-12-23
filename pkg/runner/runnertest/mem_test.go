@@ -1190,6 +1190,28 @@ func (m *mem) Session(_ context.Context, id string) (runner.Session, error) {
 	return s, nil
 }
 
+func (m *mem) EndedSession(ctx context.Context, id string) (runner.EndedSession, error) {
+	if _, err := m.Session(ctx, id); !errors.Is(err, runner.ErrClaimLost) {
+		if err == nil {
+			err = runner.ErrNotFound
+		}
+
+		return runner.EndedSession{}, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	s := m.sessions[id]
+
+	return runner.EndedSession{
+		ID: s.ID, Kind: s.Kind, Key: s.Key,
+		Claim: durable.Claim{
+			Operation: durable.ID(s.Operation), Owner: s.Runner, Token: s.Token, ExpiresAt: time.Time{},
+		},
+	}, nil
+}
+
 func (m *mem) UseNonce(_ context.Context, subject, nonce string, expires, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

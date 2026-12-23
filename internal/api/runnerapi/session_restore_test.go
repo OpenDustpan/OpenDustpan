@@ -49,6 +49,7 @@ func (f *restoredJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	}
 
 	j.Spec.Unit, j.Spec.Operation, j.Spec.Executor = unit, job.OperationApply, job.ExecutorRunner
+	j.Spec.Steps = []job.Step{testStep("init", job.PhasePlan, false), testStep("plan", job.PhasePlan, false)}
 	j.State = job.StateFailed
 	j.Restored = &job.RestoreMark{Restore: "rst-1", At: time.UnixMilli(1), State: job.StateRunning}
 
@@ -154,6 +155,51 @@ func TestLateReportAfterARestore(t *testing.T) {
 
 				if !strings.Contains(entries[0].Reason, "reason "+tc.reason+";") {
 					t.Fatalf("entry = %+v, want the reason %s", entries[0], tc.reason)
+				}
+			})
+		}
+	}
+}
+
+// TestLateReportTwiceKeepsOneEntry proves that a second send of the same late
+// report writes no second entry, and that the reports of two steps in one
+// minute both keep their exit code.
+func TestLateReportTwiceKeepsOneEntry(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		for _, tc := range lateCases() {
+			if tc.mode != restoreEnds {
+				continue
+			}
+
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				s, l, log := restoredSession(t, b, tc)
+
+				for _, step := range []string{"init", "init", "plan"} {
+					status, body := l.do(l.post(stepPath(protocol.PathSessionStepEnd, step), protocol.StepEnd{
+						ExitCode: 7, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+						CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+						HelperDenials: nil,
+					}))
+					checkLateAnswer(t, s, tc, status, body)
+				}
+
+				for range 2 {
+					status, body := l.do(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""}))
+					checkLateAnswer(t, s, tc, status, body)
+				}
+
+				ends := log.endRefusals()
+				if len(ends) != 2 || !strings.Contains(ends[0].Reason, "step init;") ||
+					!strings.Contains(ends[1].Reason, "step plan;") {
+					t.Fatalf("entries of the steps = %+v, want one for init and one for plan", ends)
+				}
+
+				if got := log.entriesOf("runner.finish.refused"); len(got) != 1 {
+					t.Fatalf("entries of the finish = %+v, want 1", got)
 				}
 			})
 		}

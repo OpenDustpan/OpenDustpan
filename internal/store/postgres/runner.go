@@ -1535,10 +1535,7 @@ func renewState(ctx context.Context, q *db.Queries, c durable.Claim, now time.Ti
 
 // Session implements runner.SessionStore.
 func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error) {
-	var (
-		row  db.GetRunnerSessionRow
-		live bool
-	)
+	var row db.GetRunnerSessionRow
 
 	// One snapshot, so the session and its claim come from one state.
 	err := r.store.inSnapshotTx(ctx, func(q *db.Queries) error {
@@ -1564,9 +1561,16 @@ func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error
 			ExpiresAt: time.Time{},
 		}
 
-		_, live, err = liveClaim(ctx, q, c)
+		_, live, err := liveClaim(ctx, q, c)
+		if err != nil {
+			return err
+		}
 
-		return err
+		if !live {
+			return runner.ErrClaimLost
+		}
+
+		return nil
 	})
 	if err != nil {
 		return runner.Session{}, err
@@ -1591,8 +1595,51 @@ func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error
 		out.StepUser = &stepUser
 	}
 
-	if !live {
-		return out, runner.ErrClaimLost
+	return out, nil
+}
+
+// EndedSession implements runner.SessionStore.
+func (r *Runners) EndedSession(ctx context.Context, id string) (runner.EndedSession, error) {
+	var out runner.EndedSession
+
+	// One snapshot, so the session and its claim come from one state.
+	err := r.store.inSnapshotTx(ctx, func(q *db.Queries) error {
+		row, err := q.GetRunnerSession(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return runner.ErrNotFound
+		}
+
+		if err != nil {
+			return fmt.Errorf("select ended job session: %w", err)
+		}
+
+		if row.RunnerRetiredAtMs != 0 {
+			return runner.ErrRetired
+		}
+
+		c := durable.Claim{
+			Operation: durable.ID(row.OperationID), Owner: row.RunnerID, Token: row.Token, ExpiresAt: time.Time{},
+		}
+
+		_, live, err := liveClaim(ctx, q, c)
+		if err != nil {
+			return err
+		}
+
+		if live {
+			return runner.ErrNotFound
+		}
+
+		out = runner.EndedSession{
+			ID: row.ID, Kind: runner.SessionKind(row.Kind),
+			Key:   runner.Key{Public: row.KeyPublic, CreatedAt: codec.RunnerTime(row.KeyCreatedAtMs)},
+			Claim: c,
+		}
+
+		return nil
+	})
+	if err != nil {
+		return runner.EndedSession{}, err
 	}
 
 	return out, nil

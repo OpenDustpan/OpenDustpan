@@ -130,7 +130,7 @@ func TestUnphasedEndRefusalWritesItsEntryAtTheDeadline(t *testing.T) {
 		go func() {
 			defer close(done)
 
-			h.recordUnphasedEndRefusal(r, &c, "lost-claim", "")
+			h.recordUnphasedEndRefusal(r, &c, "lost-claim")
 		}()
 
 		bound := time.NewTimer(endRefusalReadTimeout)
