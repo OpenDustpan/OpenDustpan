@@ -46,6 +46,7 @@ group sync", and that decision 13 is "read broadly".
 - A group that the identity provider already fills keeps its members. New adds
   are refused, and a removal suspends the membership (ADR 70 decision 20). A
   person can set the trust of the group (ADR 70 decision 16).
-- The set of sensitive actions does not change. It also decides which roles an
-  agent can hold, and an agent can hold data actions.
+- The roles that an agent can never hold do not change. These are the roles with
+  a sensitive action or with a data action that gives access to others, for
+  example `namespace:manage-access`. An agent can hold the other data actions.
 - No version is released, so no stored data needs a conversion.
