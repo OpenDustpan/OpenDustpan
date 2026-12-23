@@ -57,6 +57,11 @@ type Harness struct {
 	CheckStaged func(ctx context.Context) error
 	// Count returns the count of rows of a table.
 	Count func(ctx context.Context, table string) (int, error)
+	// StateWrite writes a final state of the unit of w and gives w to the state
+	// marker, in one transaction with fence. It reports the answer of the marker.
+	StateWrite func(ctx context.Context, fence namespace.Fence, w *selfservice.StateWrite) (bool, error)
+	// Entries returns the audit entries of a namespace, oldest first.
+	Entries func(ctx context.Context, ns namespace.Name) ([]audit.Entry, error)
 	// Unit, OtherUnit and TheirUnit are the units, with their IDs.
 	Unit, OtherUnit, TheirUnit identity.Object
 	Fence, TheirFence          namespace.Fence
@@ -94,8 +99,10 @@ func Run(t *testing.T, newHarness Factory) {
 		{testChange, "refused changes"},
 		{testTerminalChange, "a terminal revision stays a record"},
 		{testExtend, "refused deadlines"},
-		{testObserve, "state versions that end no revision"},
-		{testObserveWithoutCommit, "a state version with no commit"},
+		{testStateWriteOfOthers, "a state write of another writer applies no revision"},
+		{testStateWriteApplies, "the state write of the job applies its revision"},
+		{testStateWriteFailsWhole, "a failed mark fails the state write"},
+		{testKeyID, "the key ID of a revision is random"},
 		{testList, "filters and pages"},
 		{testRename, "a renamed unit"},
 		{testInFlightIndex, "the database refuses a second revision in flight"},
@@ -266,17 +273,24 @@ func Seed(t *testing.T, store selfservice.Store, fence namespace.Fence) selfserv
 }
 
 // CheckRestored checks that store holds the request of Seed after a restore,
-// and that its revision still ends under fence.
-func CheckRestored(t *testing.T, store selfservice.Store, want *selfservice.Request, fence namespace.Fence) {
+// and that the restore ended its revision and kept its document.
+func CheckRestored(t *testing.T, store selfservice.Store, want *selfservice.Request) {
 	t.Helper()
 
 	got, err := store.Get(t.Context(), want.Ref)
-	if err != nil || !reflect.DeepEqual(got, *want) {
-		t.Fatalf("Get() after the restore = %+v, %v, want %+v", got, err, *want)
+	if err != nil {
+		t.Fatalf("Get() after the restore = %v, want nil", err)
 	}
 
-	rev, err := store.Change(t.Context(), move(&got, selfservice.StateApplied), fence, []audit.Entry{entry(Ours)})
-	if err != nil || rev.State != selfservice.StateApplied || string(rev.Document.Inputs["size"]) != `"small"` {
-		t.Fatalf("Change() after the restore = %+v, %v, want applied with its document", rev, err)
+	end := *want
+	end.Version, end.UpdatedAt = want.Version+1, got.UpdatedAt
+
+	if !reflect.DeepEqual(got, end) {
+		t.Fatalf("Get() after the restore = %+v, want %+v", got, end)
+	}
+
+	rev, err := store.Revision(t.Context(), want.ID, 1)
+	if err != nil || rev.State != selfservice.StateFailed || string(rev.Document.Inputs["size"]) != `"small"` {
+		t.Fatalf("Revision() after the restore = %+v, %v, want failed with its document", rev, err)
 	}
 }

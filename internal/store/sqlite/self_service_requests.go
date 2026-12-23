@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/selfservicestore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -86,7 +87,7 @@ type selfServiceTx struct {
 	starts []durable.Kind
 }
 
-var _ selfservicestore.RequestTx = (*selfServiceTx)(nil)
+var _ selfservicestore.RestoreTx = (*selfServiceTx)(nil)
 
 // Now implements selfservicestore.RequestTx.
 func (t *selfServiceTx) Now(ctx context.Context) (time.Time, error) {
@@ -215,6 +216,7 @@ func (t *selfServiceTx) Revision(
 		Agent:            r.Agent,
 		Reason:           r.Reason,
 		ReservationID:    r.ReservationID,
+		KeyID:            r.KeyID,
 		DeadlineAtMs:     r.DeadlineAtMs,
 		DocumentJSON:     r.DocumentJson,
 		RecordJSON:       r.RecordJson,
@@ -346,6 +348,7 @@ func (t *selfServiceTx) InsertRevision(ctx context.Context, r *selfservicestore.
 		Agent:            r.Agent,
 		Reason:           r.Reason,
 		ReservationID:    r.ReservationID,
+		KeyID:            r.KeyID,
 		DeadlineAtMs:     r.DeadlineAtMs,
 		DocumentJson:     r.DocumentJSON,
 		RecordJson:       r.RecordJSON,
@@ -431,4 +434,47 @@ func (t *selfServiceTx) Append(ctx context.Context, e []audit.Entry) error {
 	}
 
 	return nil
+}
+
+// InFlight implements selfservicestore.RestoreTx.
+func (t *selfServiceTx) InFlight(ctx context.Context) ([]selfservicestore.InFlightRow, error) {
+	rows, err := t.q.ListSelfServiceRevisionsInFlight(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the self-service revisions in flight: %w", err)
+	}
+
+	out := make([]selfservicestore.InFlightRow, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, selfservicestore.InFlightRow{
+			Ref: selfservice.RequestRef{
+				Namespace: namespace.Name(r.Namespace), Blueprint: r.Blueprint, Name: r.Name,
+			},
+			Number: r.Number, Version: r.Version,
+		})
+	}
+
+	return out, nil
+}
+
+// endRestoredSelfService ends the self-service revisions in flight of the
+// restored data, in the transaction of the swap. q reads and writes the
+// restored tables. The workers find the started operations with their poll.
+func endRestoredSelfService(ctx context.Context, q *db.Queries, restore backup.RestoreID) error {
+	err := selfservicestore.EndRestored(ctx, &selfServiceTx{
+		tx: nil, q: q, units: nil, fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, starts: nil,
+	}, restore.String())
+	if err != nil {
+		return fmt.Errorf("self-service: %w", err)
+	}
+
+	return nil
+}
+
+// selfServiceMarker returns the narrow view of the transaction of q that a state
+// write gets. The transaction checked fence, and holds the lock of the audit
+// appends of the namespace.
+func selfServiceMarker(q *db.Queries, fence namespace.Fence) selfservicestore.StateMarker {
+	return selfservicestore.NewStateMarker(
+		&selfServiceTx{tx: nil, q: q, units: nil, fence: fence, starts: nil}, fence,
+	)
 }

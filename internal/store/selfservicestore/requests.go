@@ -14,7 +14,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -422,12 +421,16 @@ func (w *submit) build(context.Context) error {
 
 // buildRevision makes the row of the new revision. A new revision has no job
 // and no end. Its reservation comes from the quota write or from the revision
-// that it supersedes, never from the caller.
+// that it supersedes, never from the caller. The random key ID keeps its start
+// keys apart from each key of the time before a restore.
 func (w *submit) buildRevision(ref selfservice.RequestRef, now int64) error {
 	rev := &w.s.Revision
 
-	if rev.Job != "" || rev.JobVersion != 0 || rev.Reason != "" || rev.Reservation != "" {
-		return fmt.Errorf("%w: a new revision has no job, no reason and no reservation", selfservice.ErrInvalid)
+	if rev.Job != "" || rev.JobVersion != 0 || rev.Reason != "" || rev.Reservation != "" || rev.KeyID != "" {
+		return fmt.Errorf(
+			"%w: a new revision has no job, no reason, no reservation and no key ID",
+			selfservice.ErrInvalid,
+		)
 	}
 
 	doc, err := encodeJSON("document", &rev.Document, selfservice.MaxDocumentBytes)
@@ -435,7 +438,7 @@ func (w *submit) buildRevision(ref selfservice.RequestRef, now int64) error {
 		return err
 	}
 
-	record, err := encodeRecord(ref, rev)
+	record, err := encodeRecord(ref, rev, maxRecordBytes-restoredRecordBytes)
 	if err != nil {
 		return err
 	}
@@ -444,7 +447,7 @@ func (w *submit) buildRevision(ref selfservice.RequestRef, now int64) error {
 		Namespace: ref.Namespace.String(), Blueprint: ref.Blueprint, Name: ref.Name, RequestID: w.req.ID,
 		Origin: string(rev.Origin), State: string(selfservice.StateAccepted), Operation: string(rev.Operation),
 		GitCommit: rev.Commit, JobID: "", SubmittedBy: rev.SubmittedBy, Agent: rev.Agent, Reason: "",
-		ReservationID: "", DocumentJSON: doc, RecordJSON: record, Number: w.req.LastRevision,
+		ReservationID: "", KeyID: ident.NewID(""), DocumentJSON: doc, RecordJSON: record, Number: w.req.LastRevision,
 		BlueprintVersion: int64(rev.BlueprintVersion), JobVersion: 0, DeadlineAtMs: codec.Millis(rev.Deadline),
 		CreatedAtMs: now, UpdatedAtMs: now,
 	}
@@ -470,9 +473,7 @@ func (w *submit) supersede(ctx context.Context) error {
 	case w.last.Operation != string(selfservice.OperationCreate):
 		return nil
 	case w.rev.Operation != string(selfservice.OperationCreate):
-		key := selfservice.RevisionKey(selfservice.RequestID(w.last.RequestID), int(w.last.Number))
-
-		return start(ctx, w.tx, selfservice.KindQuota, selfservice.QuotaKey(key))
+		return start(ctx, w.tx, selfservice.KindQuota, selfservice.QuotaKey(w.last.key()))
 	case w.last.ReservationID == "":
 		return nil
 	default:
@@ -704,8 +705,7 @@ func (w *submit) write(ctx context.Context) error {
 	}
 
 	if w.rev.Origin == string(selfservice.OriginAPI) {
-		key := selfservice.RevisionKey(selfservice.RequestID(w.rev.RequestID), int(w.rev.Number))
-		if err := start(ctx, w.tx, selfservice.KindStart, key); err != nil {
+		if err := start(ctx, w.tx, selfservice.KindStart, w.rev.key()); err != nil {
 			return err
 		}
 	}
@@ -727,8 +727,11 @@ func checkRows(req *RequestRow, rev *RevisionRow) error {
 
 // start starts the operation of kind with the start key key. It refuses a key
 // whose operation ended: that operation never runs again, so the write would
-// wait for work that nobody does. A restore keeps the durable operations, so a
-// request of a backup can meet an operation of the time after the backup.
+// wait for work that nobody does.
+//
+// Defense in depth: the key ID of a revision and the key of a restored end are
+// random, so no earlier operation has the key. A restore keeps the durable
+// operations. This check does not rely on the random keys.
 func start(ctx context.Context, tx RequestTx, kind durable.Kind, key string) error {
 	op, err := tx.Start(ctx, durable.StartRequest{Key: key, Kind: kind, Version: 1, Input: nil})
 	if err != nil {
@@ -736,8 +739,7 @@ func start(ctx context.Context, tx RequestTx, kind durable.Kind, key string) err
 	}
 
 	if op.State.Terminal() {
-		return fmt.Errorf("%w: the operation %s of %s is %s, so a restore can have brought back an older request",
-			durable.ErrFinished, op.ID, key, op.State)
+		return fmt.Errorf("%w: the operation %s of %s is %s", durable.ErrFinished, op.ID, key, op.State)
 	}
 
 	return nil
@@ -937,9 +939,14 @@ func listQuery(f *selfservice.ListFilter) (ListQuery, error) {
 // revision before the write.
 type change struct {
 	now time.Time
-	req RequestRow
-	row RevisionRow
-	rev selfservice.Revision
+	// quotaKey is the start key of the operation that a terminal state of a
+	// create starts.
+	quotaKey string
+	// recordBytes is the longest record that the write can store.
+	recordBytes int
+	req         RequestRow
+	row         RevisionRow
+	rev         selfservice.Revision
 }
 
 // readChange reads the rows of a write to revision n of ref at version.
@@ -970,6 +977,8 @@ func readChange(
 	if c.req.Version != version {
 		return c, fmt.Errorf("%w: %s is at version %d", selfservice.ErrConflict, ref, c.req.Version)
 	}
+
+	c.quotaKey, c.recordBytes = selfservice.QuotaKey(c.rev.Key()), maxRecordBytes-restoredRecordBytes
 
 	return c, nil
 }
@@ -1072,7 +1081,7 @@ func (c *change) apply(
 	if d.Reason != "" || d.Failures != nil {
 		c.row.Reason, c.rev.Failures = selfservice.ClipReason(d.Reason), d.Failures
 
-		record, err := encodeRecord(c.ref(), &c.rev)
+		record, err := encodeRecord(c.ref(), &c.rev, c.recordBytes)
 		if err != nil {
 			return selfservice.Revision{}, err
 		}
@@ -1094,7 +1103,7 @@ func (c *change) apply(
 	}
 
 	if d.To.Terminal() && c.rev.Operation == selfservice.OperationCreate {
-		if err := start(ctx, tx, selfservice.KindQuota, selfservice.QuotaKey(c.rev.Key())); err != nil {
+		if err := start(ctx, tx, selfservice.KindQuota, c.quotaKey); err != nil {
 			return selfservice.Revision{}, err
 		}
 	}
@@ -1166,65 +1175,4 @@ func (c *change) extend(ctx context.Context, tx RequestTx, deadline time.Time) (
 	c.row.DeadlineAtMs = end
 
 	return c.write(ctx, tx)
-}
-
-// ObserveStateVersion implements selfservice.Store.
-func (c RequestStore) ObserveStateVersion(
-	ctx context.Context, v job.StateVersion, fence namespace.Fence,
-) (selfservice.Revision, bool, error) {
-	if v.Unit.Namespace() != fence.Namespace {
-		return selfservice.Revision{}, false, fmt.Errorf("%w: the state version of %s, fence names %q",
-			namespace.ErrFenced, v.Unit, fence.Namespace)
-	}
-
-	var (
-		out     selfservice.Revision
-		changed bool
-	)
-
-	err := c.run.Write(ctx, fence, func(tx RequestTx) error {
-		// A unit with no ID owns no request: the empty ID of a request before
-		// its unit exists must not match it.
-		if !v.Final || v.Unit.UnitID() == "" {
-			return nil
-		}
-
-		req, found, err := tx.RequestOfUnit(ctx, v.Unit)
-		if err != nil || !found {
-			return err
-		}
-
-		w, err := readChange(ctx, tx, selfservice.RequestRef{
-			Namespace: namespace.Name(req.Namespace), Blueprint: req.Blueprint, Name: req.Name,
-		}, int(req.LastRevision), req.Version)
-		if err != nil || !closes(&w.rev, &v) {
-			return err
-		}
-
-		out, err = w.apply(ctx, tx, &selfservice.RevisionChange{
-			Ref: w.ref(), To: selfservice.StateApplied, Job: "", JobVersion: 0, Reason: "", Failures: nil,
-			Unit: identity.Object{}, Number: w.rev.Number, Version: req.Version,
-		})
-		changed = err == nil
-
-		return err
-	})
-	if err != nil {
-		return selfservice.Revision{}, false, err
-	}
-
-	return out, changed, nil
-}
-
-// closes reports whether the final state version v ends the revision r.
-func closes(r *selfservice.Revision, v *job.StateVersion) bool {
-	if r.Origin != selfservice.OriginGit || r.Job != "" || r.State != selfservice.StateAwaitingState {
-		return false
-	}
-
-	if v.Commit == "" {
-		return !r.CreatedAt.After(v.At)
-	}
-
-	return r.Commit == v.Commit
 }

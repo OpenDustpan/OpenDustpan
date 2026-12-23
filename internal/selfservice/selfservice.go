@@ -173,8 +173,9 @@ type RequestID string
 const RequestIDPrefix = "req-"
 
 // RevisionKey returns the key of revision n of request id:
-// <request ID>/<n>. It is the idempotency key of the job of the revision,
-// the start key of its durable operations and the ID of its reservation.
+// <request ID>/<n>. It is the ID of the reservation of the revision. The
+// reservations come back with the requests of a backup, so this key needs no
+// random part. A start key needs one (Revision.Key).
 func RevisionKey(id RequestID, n int) string {
 	return fmt.Sprintf("%s/%d", id, n)
 }

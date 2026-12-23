@@ -42,6 +42,9 @@ const (
 	FailureOneHome      FailureCode = "one-home"
 	FailureRetired      FailureCode = "retired"
 	FailureExprVersion  FailureCode = "expr-version"
+	// FailureRestored is the failure of a revision that a restore ended. Its
+	// message is RestoredMessage.
+	FailureRestored FailureCode = "restored"
 )
 
 // Failure is one failure of a check. Input names the input that failed, or

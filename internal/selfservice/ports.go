@@ -16,20 +16,22 @@ import (
 // selfservicetest. Each write checks fence in its transaction and returns an
 // error that wraps namespace.ErrFenced when the fence is stale, and appends
 // its audit entries in the same transaction. A write with no audit entry
-// returns audit.ErrInvalidEntry, except ObserveStateVersion, which takes none.
+// returns audit.ErrInvalidEntry.
 //
 // A write that starts a durable operation returns an error that wraps
 // durable.ErrFinished when an operation with that start key already ended, and
-// writes nothing. A restore keeps the durable operations, so the key of a
-// write after a restore can name an operation of the time before it, and that
-// operation never runs again.
+// writes nothing: that operation never runs again.
+//
+// Two writes are not in this port, because each one runs in a transaction of
+// another store. The swap of a restore ends each revision in flight. The final
+// state write of the job of a revision applies the revision.
 type Store interface {
 	// Submit stores s: it creates the request at its first revision, with
 	// s.Request.Version 0, or updates it at s.Request.Version, and stores
 	// the revision in StateAccepted, in one transaction. For a revision of
 	// OriginAPI it starts the durable operation of KindStart with the start
-	// key of Revision.Key. The store sets the ID of a new request, the
-	// number of the revision, which is the last number plus 1, and
+	// key of Revision.Key. The store sets the ID of a new request, the key ID
+	// of the revision, the number of the revision, which is the last number plus 1, and
 	// Request.Last. In the same transaction, it:
 	//   - moves the revision s.Supersedes to StateSuperseded, with
 	//     CheckSupersede, and gives its unit and its reservation to the new
@@ -86,16 +88,6 @@ type Store interface {
 	// deadline that is not after the old one and for a revision that is not
 	// ExtendDue, and the errors of quota.Tx.
 	Extend(ctx context.Context, d DeadlineChange, fence namespace.Fence, e []audit.Entry) (Revision, error)
-	// ObserveStateVersion applies a final state version to the revision from
-	// git that waits for it, in the transaction of the state write: the
-	// revision of the unit of v in StateAwaitingState with no job, whose
-	// commit is exactly the commit of v, or, when v has no commit, whose
-	// render was at or before v. That revision becomes StateApplied. A state
-	// version at another commit applies no revision, also at a commit that
-	// descends from the commit of the revision: the team's CI renders each
-	// commit, so the render of a newer commit supersedes the older revision.
-	// It returns the revision that changed, and false when none did.
-	ObserveStateVersion(ctx context.Context, v job.StateVersion, fence namespace.Fence) (Revision, bool, error)
 }
 
 // BlueprintStore is the persistence port for blueprints: one draft and the

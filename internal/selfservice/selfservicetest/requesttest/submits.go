@@ -133,10 +133,10 @@ SELECT 'req-seed' || seq.n, namespace_id, blueprint, 'seed-' || seq.n, home_json
 quota_scopes_json, 1, 0, 1, created_at_ms, updated_at_ms FROM self_service_requests CROSS JOIN seq
 WHERE name = 'orders-db'`, n))
 	exec(t, h, fmt.Sprintf(`INSERT INTO self_service_revisions (request_id, number, origin, state, operation,
-blueprint_version, git_commit, job_id, job_version, submitted_by, agent, reason, reservation_id, deadline_at_ms,
+blueprint_version, git_commit, job_id, job_version, submitted_by, agent, reason, reservation_id, key_id, deadline_at_ms,
 document_json, record_json, created_at_ms, updated_at_ms)
 SELECT r.id, 1, v.origin, '%s', v.operation, v.blueprint_version, v.git_commit, v.job_id, v.job_version,
-v.submitted_by, v.agent, v.reason, v.reservation_id, v.deadline_at_ms,
+v.submitted_by, v.agent, v.reason, v.reservation_id, v.key_id, v.deadline_at_ms,
 replace(v.document_json, '"name":"orders-db"', '"name":"' || r.name || '"'), v.record_json, v.created_at_ms,
 v.updated_at_ms FROM self_service_requests AS r CROSS JOIN self_service_revisions AS v
 WHERE r.id LIKE 'req-seed%%' AND v.request_id = (

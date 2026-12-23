@@ -50,6 +50,7 @@ func (f *startFixture) revision(op selfservice.Operation) selfservice.Revision {
 
 	r.Request, r.Origin, r.State, r.Operation = "req-1", selfservice.OriginAPI, selfservice.StateAccepted, op
 	r.Document, r.Number, r.BlueprintVersion = f.doc, 2, f.doc.Blueprint.Version
+	r.KeyID = "k1"
 
 	return r
 }
@@ -66,7 +67,7 @@ func TestStartRequestForARunner(t *testing.T) {
 	}
 
 	if got.Executor != job.ExecutorRunner || got.Operation != job.OperationApply || got.Pool != "default" ||
-		got.IdempotencyKey != "req-1/2" || got.Unit.UnitID() != "ws-1" || got.Edits != nil ||
+		got.IdempotencyKey != "req-1/2/k1" || got.Unit.UnitID() != "ws-1" || got.Edits != nil ||
 		got.Reason != "orders service" {
 		t.Fatalf("StartRequestFor() = %+v", got)
 	}
@@ -416,5 +417,25 @@ func wantInputsEdit(t *testing.T, e job.FileEdit) {
 	var inputs map[string]string
 	if err := json.Unmarshal(e.Keys["inputs"], &inputs); err != nil || inputs["size"] != "small" {
 		t.Fatalf("the edit of inputs = %s, %v", e.Keys["inputs"], err)
+	}
+}
+
+// TestRevisionKeys proves that each start key holds the random part of its
+// revision, and that the end of a restored revision has a key of its own.
+func TestRevisionKeys(t *testing.T) {
+	t.Parallel()
+
+	var r selfservice.Revision
+
+	r.Request, r.Number, r.KeyID = "req-1", 2, "k1"
+
+	for got, want := range map[string]string{
+		r.Key():                       "req-1/2/k1",
+		selfservice.QuotaKey(r.Key()): "req-1/2/k1/quota",
+		selfservice.RestoredQuotaKey(r.Key(), "r1"): "req-1/2/k1/quota/r1",
+	} {
+		if got != want {
+			t.Errorf("key = %q, want %q", got, want)
+		}
 	}
 }

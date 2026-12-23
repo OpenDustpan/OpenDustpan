@@ -1627,6 +1627,7 @@ CREATE TABLE self_service_revisions (
     agent             TEXT    NOT NULL,
     reason            TEXT    NOT NULL,
     reservation_id    TEXT    NOT NULL,
+    key_id            TEXT    NOT NULL CHECK (key_id <> ''),
     deadline_at_ms    INTEGER NOT NULL,
     document_json     TEXT    NOT NULL,
     record_json       TEXT    NOT NULL,

@@ -10,8 +10,7 @@ import (
 )
 
 // TestSelfServiceRequestsBackupRestore proves that a backup and a restore keep
-// a request and its revision, and that the restored request takes a write with
-// the fence of the restored namespace.
+// a request and its revision in another database, and end the revision.
 func TestSelfServiceRequestsBackupRestore(t *testing.T) {
 	t.Parallel()
 
@@ -49,18 +48,12 @@ func TestSelfServiceRequestsBackupRestore(t *testing.T) {
 
 	waitQuotaRestore(t, dest.restores, restoreID)
 
-	// The restore fences every namespace.
-	restored, err := dest.store.GetNamespace(t.Context(), requesttest.Ours)
-	if err != nil {
-		t.Fatalf("get the namespace after the restore: %v", err)
-	}
-
-	requesttest.CheckRestored(t, dest.store.SelfServiceRequests(nil), &before, restored.Fence())
+	requesttest.CheckRestored(t, dest.store.SelfServiceRequests(nil), &before)
 }
 
 // TestSelfServiceRequestsRestoreInFlight restores a backup into the database
-// that it comes from. The durable operations stay, so the restored requests
-// meet operations that ended after the backup.
+// that it comes from, with a revision in each state in flight. The durable
+// operations stay, and each one of the time after the backup ended.
 func TestSelfServiceRequestsRestoreInFlight(t *testing.T) {
 	t.Parallel()
 
@@ -84,14 +77,25 @@ func TestSelfServiceRequestsRestoreInFlight(t *testing.T) {
 
 	store := rig.store.SelfServiceRequests(nil)
 	requesttest.Publish(t, rig.store.SelfServiceBlueprints(), fence)
-	before := requesttest.SeedInFlight(t, store, fence)
+	domain := requestDomain{blueprintDomain{t: t, s: rig.store.Store}}
+
+	unit, err := domain.CreateUnit(t.Context(), fence, "opentofu", requesttest.UnitName)
+	if err != nil {
+		t.Fatalf("create the unit: %v", err)
+	}
+
+	live := requesttest.Live{
+		Store: store, Ops: rig.store.DurableOperationsPort(), Quota: rig.store.QuotaCounter(),
+		Entries: domain.AuditEntries, Unit: unit, Fence: fence,
+	}
+	before := requesttest.SeedInFlight(t, &live)
 
 	backupID := backup.ID(ident.NewID("bkp-"))
 	if _, runErr := rig.backups.Run(t.Context(), backupID); runErr != nil {
 		t.Fatalf("run backup: %v", runErr)
 	}
 
-	before.WorkAfterBackup(t, store, rig.store.DurableOperationsPort(), fence)
+	before.WorkAfterBackup(t, &live)
 
 	restoreID := backup.RestoreID(ident.NewID("rst-"))
 	req := backup.RestoreRequest{
@@ -110,5 +114,6 @@ func TestSelfServiceRequestsRestoreInFlight(t *testing.T) {
 		t.Fatalf("get the namespace after the restore: %v", err)
 	}
 
-	before.CheckRestored(t, store, restored.Fence())
+	live.Fence = restored.Fence()
+	before.CheckRestored(t, &live, restoreID.String())
 }

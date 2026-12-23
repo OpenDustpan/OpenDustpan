@@ -2576,9 +2576,10 @@ const changeOrderTablesTrips = -2*2 + 2
 // dev strip counts no rows in them, so each costs 2 round trips fewer than a
 // table in the model, 4 fewer in all. The check of the staged requests and the
 // check of the staged revisions make one query each, 2 more in all. The runs
-// save no request, so the tables are empty. The count does not grow with the
+// save no request, so the tables are empty. The swap reads the revisions in
+// flight, which it ends, with one query more. The count does not grow with the
 // units.
-const selfServiceRequestTablesTrips = -2*2 + 2
+const selfServiceRequestTablesTrips = -2*2 + 2 + 1
 
 // removalAlertTrips is the change in the fixed part for the table
 // member_removal_alerts. Like member_removals, it costs 2 round trips fewer

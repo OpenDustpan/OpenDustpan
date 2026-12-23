@@ -12,12 +12,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/job"
 )
 
 // testEndedOperation proves that a write never takes an operation that ended
-// for its own start. Durable operations keep their rows over a restore, so the
-// key of a write after a restore can name an operation of the time before it.
+// for its own start: the operation never runs again. The start key of a submit
+// is random, so only the end of a create can meet such an operation here.
 func testEndedOperation(t *testing.T, h Harness, f fixture) {
 	t.Helper()
 
@@ -42,30 +41,6 @@ func testEndedOperation(t *testing.T, h Harness, f fixture) {
 	stored, err := h.Requests.Revision(t.Context(), req.ID, 1)
 	if err != nil || stored.State != selfservice.StateAccepted || len(entries(t, h)) != len(before) {
 		t.Fatalf("Revision() after the refusal = %+v, %v, want accepted and no audit entry", stored, err)
-	}
-
-	// Another request, whose second revision finds an ended start.
-	other := submission(f, none(), selfservice.OperationNone, "small")
-	other.Request.Ref.Name, other.Revision.Document.Name = "second", "second"
-	other.Request.Unit = identity.Object{}
-	req, _ = submit(t, h, other, f)
-	mustChange(t, h, f, change(&req, selfservice.StateFailed))
-	end(selfservice.RevisionKey(req.ID, 2), selfservice.KindStart)
-
-	req, err = h.Requests.Get(t.Context(), req.Ref)
-	if err != nil {
-		t.Fatalf("Get() = %v", err)
-	}
-
-	next := submission(f, req, selfservice.OperationNone, "large")
-	next.Revision.Document.Name = "second"
-
-	if _, _, err = h.Requests.Submit(t.Context(), next, f.fence); !errors.Is(err, durable.ErrFinished) {
-		t.Fatalf("Submit(an ended start operation) = %v, want durable.ErrFinished", err)
-	}
-
-	if got, getErr := h.Requests.Get(t.Context(), req.Ref); getErr != nil || got.Last != 1 {
-		t.Fatalf("Get() after the refusal = %+v, %v, want last 1", got, getErr)
 	}
 }
 
@@ -407,20 +382,5 @@ func testUnits(t *testing.T, h Harness, f fixture) {
 
 	if got := get(t, h); got.Unit.UnitID() != f.unit.UnitID() {
 		t.Fatalf("Get() unit = %v, want %v", got.Unit, f.unit)
-	}
-}
-
-// testObserveAPI proves that a state version never ends a revision of the API.
-func testObserveAPI(t *testing.T, h Harness, f fixture) {
-	t.Helper()
-
-	req, rev := submit(t, h, submission(f, none(), selfservice.OperationCreate, "small"), f)
-	mustChange(t, h, f, change(&req, selfservice.StateAwaitingState))
-
-	_, ok, err := h.Requests.ObserveStateVersion(t.Context(), job.StateVersion{
-		Unit: f.unit, VersionID: "sv-1", Commit: "", Job: "", At: rev.CreatedAt.Add(time.Hour), Final: true,
-	}, f.fence)
-	if err != nil || ok {
-		t.Fatalf("ObserveStateVersion(a revision of the API) = %v, %v, want no change", ok, err)
 	}
 }

@@ -94,7 +94,6 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a supersede of a change that is in git is ErrConflict", testSupersedeDelivered},
 		{"a create from git makes its unit in the submit", testSubmitProvisions},
 		{"a revision past its deadline with a running job keeps its unit and its reservation", testExpireRunning},
-		{"a state version applies the revision from git at its commit", testObserve},
 		{"list selects by blueprint and by state", testList},
 		{"a write never takes an operation that ended for its start", testEndedOperation},
 		{"a request counts in the keys that its create reserved", testQuotaKeys},
@@ -111,7 +110,6 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a submit that pins no blueprint version is ErrInvalid", testUnknownVersion},
 		{"a long reason does not keep a revision in flight", testLongReason},
 		{"a request takes a unit that exists and keeps it", testUnits},
-		{"a state version ends no revision of the API", testObserveAPI},
 	}
 
 	for _, tc := range cases {
@@ -292,7 +290,7 @@ func submission(f fixture, req selfservice.Request, op selfservice.Operation, si
 		Revision: selfservice.Revision{
 			CreatedAt: time.Time{}, UpdatedAt: time.Time{}, BreakGlass: nil, Request: req.ID,
 			Origin: selfservice.OriginAPI, State: selfservice.StateAccepted, Operation: op, Job: "", JobVersion: 0,
-			Commit: "", Reason: "", SubmittedBy: "alice", Agent: "", Reservation: "",
+			Commit: "", Reason: "", SubmittedBy: "alice", Agent: "", Reservation: "", KeyID: "",
 			Document:  document(size),
 			Decision:  policy.Combined{Effect: policy.EffectAllow, Reasons: nil, Approvals: nil},
 			Decisions: nil, Failures: nil, Usage: nil, Number: 0, BlueprintVersion: 1,

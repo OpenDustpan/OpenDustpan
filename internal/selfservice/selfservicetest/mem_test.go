@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/policy"
 	"opendustpan.org/opendustpan/internal/quota"
 	"opendustpan.org/opendustpan/internal/selfservice"
@@ -21,7 +22,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -622,50 +622,10 @@ func (m *memDB) Extend(ctx context.Context, d selfservice.DeadlineChange, fence 
 	req.UpdatedAt = now
 	m.quota = tx.state
 	m.requests[req.Ref] = req
-	m.revisions[rev.Key()] = rev
+	m.revisions[selfservice.RevisionKey(rev.Request, rev.Number)] = rev
 	m.audit[fence.Namespace] = append(m.audit[fence.Namespace], e...)
 
 	return rev, nil
-}
-
-// ObserveStateVersion implements selfservice.Store.
-func (m *memDB) ObserveStateVersion(_ context.Context, v job.StateVersion, fence namespace.Fence) (selfservice.Revision,
-	bool, error,
-) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if err := m.checkFence(fence); err != nil {
-		return noRevision(), false, err
-	}
-
-	if !v.Final {
-		return noRevision(), false, nil
-	}
-
-	for ref := range m.requests {
-		req := m.requests[ref]
-		rev := m.revisions[selfservice.RevisionKey(req.ID, req.Last)]
-
-		closes := rev.Origin == selfservice.OriginGit && rev.Job == "" && rev.State == selfservice.StateAwaitingState &&
-			req.Unit.UnitID() == v.Unit.UnitID() &&
-			(rev.Commit == v.Commit || (v.Commit == "" && !rev.UpdatedAt.After(v.At)))
-		if !closes {
-			continue
-		}
-
-		err := m.apply(&req, &rev, selfservice.RevisionChange{
-			Ref: req.Ref, To: selfservice.StateApplied, Job: "", JobVersion: 0, Reason: "", Failures: nil,
-			Unit: identity.Object{}, Number: rev.Number, Version: req.Version,
-		})
-		if err != nil {
-			return noRevision(), false, err
-		}
-
-		return rev, true, nil
-	}
-
-	return noRevision(), false, nil
 }
 
 // PutDraft implements selfservice.BlueprintStore.
@@ -975,6 +935,7 @@ func (m *memDB) checkVersion(s *selfservice.Submission) error {
 // rowsOf checks s against the stored rows and returns the rows to write.
 func (m *memDB) rowsOf(s *selfservice.Submission) (submitRows, error) {
 	rows := submitRows{last: nil, req: s.Request, rev: s.Revision, supersedes: s.Supersedes != 0}
+	rows.rev.KeyID = ident.NewID("")
 
 	if err := checkSubmission(s); err != nil {
 		return rows, err
@@ -1105,7 +1066,9 @@ func (m *memDB) startsOf(rows *submitRows) map[string]durable.Kind {
 	starts := map[string]durable.Kind{}
 
 	if rows.rev.Origin == selfservice.OriginAPI {
-		starts[selfservice.RevisionKey(m.requestID(&rows.req), rows.req.Last+1)] = selfservice.KindStart
+		rev := rows.rev
+		rev.Request, rev.Number = m.requestID(&rows.req), rows.req.Last+1
+		starts[rev.Key()] = selfservice.KindStart
 	}
 
 	if rows.supersedes && rows.last != nil && rows.last.Operation == selfservice.OperationCreate &&
@@ -1155,13 +1118,13 @@ func (m *memDB) commit(rows *submitRows, units map[string]ownedUnit, q quotaStat
 
 	if rows.last != nil && rows.supersedes {
 		rows.last.State, rows.last.UpdatedAt = selfservice.StateSuperseded, rev.CreatedAt
-		m.revisions[rows.last.Key()] = *rows.last
+		m.revisions[selfservice.RevisionKey(rows.last.Request, rows.last.Number)] = *rows.last
 	}
 
 	m.units = units
 	m.quota = q
 	m.requests[req.Ref] = *req
-	m.revisions[rev.Key()] = *rev
+	m.revisions[selfservice.RevisionKey(rev.Request, rev.Number)] = *rev
 }
 
 func (m *memDB) changeVersion(ref selfservice.BlueprintRef, n int, fence namespace.Fence, e []audit.Entry,
@@ -1229,7 +1192,7 @@ func (m *memDB) apply(req *selfservice.Request, rev *selfservice.Revision, c sel
 	req.Version++
 	req.UpdatedAt = now
 	m.requests[req.Ref] = *req
-	m.revisions[rev.Key()] = *rev
+	m.revisions[selfservice.RevisionKey(rev.Request, rev.Number)] = *rev
 
 	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,8 +12,8 @@ import (
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/internal/store/selfservicestore"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -182,7 +183,7 @@ func layerTx(state selfservice.RevisionState) *permissiveTx {
 			Origin: string(selfservice.OriginGit), State: string(state), Operation: string(selfservice.OperationUpdate),
 			GitCommit: "c0ffee", JobID: "", SubmittedBy: "alice", Agent: "", Reason: "", ReservationID: "",
 			DocumentJSON: document, RecordJSON: `{"decision":{"effect":"allow"}}`, Number: 1, BlueprintVersion: 1,
-			JobVersion: 0, DeadlineAtMs: 1_700_003_600_000, CreatedAtMs: 1, UpdatedAtMs: 1,
+			KeyID: "k1", JobVersion: 0, DeadlineAtMs: 1_700_003_600_000, CreatedAtMs: 1, UpdatedAtMs: 1,
 		},
 		wrote: false,
 	}
@@ -209,34 +210,191 @@ func TestRequestStoreExtendRefusesAnEndedRevision(t *testing.T) {
 	}
 }
 
-// TestRequestStoreObserveNeedsAUnitID proves that the shared code alone never
-// matches a unit with no ID. The query has the same guard.
-func TestRequestStoreObserveNeedsAUnitID(t *testing.T) {
-	t.Parallel()
+// layerWrite is a state write that applies the revision of layerTx.
+func layerWrite(t *testing.T) selfservice.StateWrite {
+	t.Helper()
 
 	u, err := identity.UnitObject("opentofu", "payments", "databases/orders-db")
 	if err != nil {
 		t.Fatalf("unit reference: %v", err)
 	}
 
-	for id, want := range map[string]bool{"": false, "ws-1": true} {
-		tx := layerTx(selfservice.StateAwaitingState)
-		_, ok, observeErr := selfservicestore.NewRequestStore(permissiveRunner{tx: tx}).ObserveStateVersion(t.Context(),
-			job.StateVersion{
-				Unit: u.WithUnitID(id), VersionID: "", Commit: "c0ffee", Job: "",
-				At: time.UnixMilli(1_700_000_000_000).UTC(), Final: true,
-			}, layerFence())
+	return selfservice.StateWrite{
+		Unit: u.WithUnitID("ws-1"), Version: "sv-1", Job: "job-1", Subject: "runner-1",
+		PrincipalKind: audit.PrincipalKindWorkload, TokenID: "", Succeeded: true, Owned: true,
+	}
+}
 
-		if observeErr != nil || ok != want || tx.wrote != want {
-			t.Errorf(
-				"ObserveStateVersion(unit ID %q) = %v, %v and wrote %v, want %v",
-				id,
-				ok,
-				observeErr,
-				tx.wrote,
-				want,
-			)
+// noTx is a transaction whose every method panics.
+type noTx struct{ selfservicestore.RequestTx }
+
+// TestStateMarkerMakesNoRoundTrip proves that a state write that can apply no
+// revision never uses the transaction: a unit with no request, a person, and an
+// apply that did not succeed.
+func TestStateMarkerMakesNoRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	for name, edit := range map[string]func(w *selfservice.StateWrite){
+		"a unit with no request": func(w *selfservice.StateWrite) { w.Owned = false },
+		"no job":                 func(w *selfservice.StateWrite) { w.Job = "" },
+		"a failed apply":         func(w *selfservice.StateWrite) { w.Succeeded = false },
+	} {
+		w := layerWrite(t)
+		edit(&w)
+
+		marker := selfservicestore.NewStateMarker(noTx{RequestTx: nil}, layerFence())
+		if applied, err := marker.MarkApplied(t.Context(), &w); err != nil || applied {
+			t.Errorf("MarkApplied(%s) = %v, %v, want no mark", name, applied, err)
 		}
+	}
+}
+
+// TestStateMarkerChecksAlone proves that the shared code alone refuses a
+// hostile state write, when the database finds a request for each unit and
+// takes each write.
+func TestStateMarkerChecksAlone(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		edit  func(w *selfservice.StateWrite)
+		want  error
+		name  string
+		job   string
+		state selfservice.RevisionState
+		mark  bool
+	}{
+		{func(*selfservice.StateWrite) {}, nil, "its own job", "job-1", selfservice.StateRunning, true},
+		{func(*selfservice.StateWrite) {}, nil, "another job", "job-2", selfservice.StateRunning, false},
+		{func(*selfservice.StateWrite) {}, nil, "no job of the revision", "", selfservice.StateAwaitingState, false},
+		{func(*selfservice.StateWrite) {}, nil, "an ended revision", "job-1", selfservice.StateFailed, false},
+		{
+			func(w *selfservice.StateWrite) { w.Unit = w.Unit.WithUnitID("") },
+			selfservice.ErrInvalid, "no unit ID", "job-1", selfservice.StateRunning, false,
+		},
+		{
+			func(w *selfservice.StateWrite) { w.Unit = identity.NamespaceObject("billing").WithUnitID("ws-1") },
+			namespace.ErrFenced, "another namespace", "job-1", selfservice.StateRunning, false,
+		},
+	} {
+		tx := layerTx(tc.state)
+		tx.rev.JobID = tc.job
+		w := layerWrite(t)
+		tc.edit(&w)
+
+		applied, err := selfservicestore.NewStateMarker(tx, layerFence()).MarkApplied(t.Context(), &w)
+		if !errors.Is(err, tc.want) || applied != tc.mark || tx.wrote != tc.mark {
+			t.Errorf("MarkApplied(%s) = %v, %v and wrote %v, want %v, %v", tc.name, applied, err, tx.wrote,
+				tc.mark, tc.want)
+		}
+	}
+}
+
+// endedTx is a permissiveTx whose every start key has an operation that ended.
+type endedTx struct{ *permissiveTx }
+
+func (endedTx) Start(context.Context, durable.StartRequest) (durable.Operation, error) {
+	var op durable.Operation
+
+	op.State = durable.StateSucceeded
+
+	return op, nil
+}
+
+func (endedTx) InFlight(context.Context) ([]selfservicestore.InFlightRow, error) {
+	return []selfservicestore.InFlightRow{{Ref: layerRef(), Number: 1, Version: 1}}, nil
+}
+
+func (endedTx) CountInFlight(context.Context, namespace.Name) (int64, error) { return 0, nil }
+
+func (endedTx) InsertRevision(context.Context, *selfservicestore.RevisionRow) error { return nil }
+
+type endedRunner struct{ permissiveRunner }
+
+func (r endedRunner) Write(_ context.Context, _ namespace.Fence, fn func(selfservicestore.RequestTx) error) error {
+	return fn(endedTx{permissiveTx: r.tx})
+}
+
+// TestRequestStoreRefusesAnEndedOperation proves that the store refuses an
+// operation that ended, as if a random key had an earlier operation.
+func TestRequestStoreRefusesAnEndedOperation(t *testing.T) {
+	t.Parallel()
+
+	s := layerSubmission()
+	s.Request.Version, s.Request.Home.Kind = 1, selfservice.HomeOpenDustpan
+
+	store := selfservicestore.NewRequestStore(endedRunner{permissiveRunner{tx: layerTx(selfservice.StateFailed)}})
+	if _, _, err := store.Submit(t.Context(), s, layerFence()); !errors.Is(err, durable.ErrFinished) {
+		t.Errorf("Submit(an ended start operation) = %v, want durable.ErrFinished", err)
+	}
+
+	tx := layerTx(selfservice.StateRunning)
+	tx.rev.Operation = string(selfservice.OperationCreate)
+
+	if err := selfservicestore.EndRestored(t.Context(), endedTx{tx}, "rst-1"); !errors.Is(err, durable.ErrFinished) {
+		t.Errorf("EndRestored(an ended quota operation) = %v, want durable.ErrFinished", err)
+	}
+}
+
+var errAppend = errors.New("the audit log takes no entry")
+
+// noAuditTx is an endedTx whose operations run and whose audit log fails.
+type noAuditTx struct{ endedTx }
+
+func (noAuditTx) Start(context.Context, durable.StartRequest) (durable.Operation, error) {
+	var op durable.Operation
+
+	op.State = durable.StatePending
+
+	return op, nil
+}
+
+func (noAuditTx) Append(context.Context, []audit.Entry) error { return errAppend }
+
+// TestFailedEntryFailsTheWrite proves that a failure of the audit entry reaches
+// the caller, which then rolls the state write or the restore back.
+func TestFailedEntryFailsTheWrite(t *testing.T) {
+	t.Parallel()
+
+	tx := layerTx(selfservice.StateRunning)
+	tx.rev.JobID = "job-1"
+	w := layerWrite(t)
+	marker := selfservicestore.NewStateMarker(noAuditTx{endedTx{tx}}, layerFence())
+
+	if applied, err := marker.MarkApplied(t.Context(), &w); !errors.Is(err, errAppend) || applied {
+		t.Errorf("MarkApplied(no audit log) = %v, %v, want the error of the audit log", applied, err)
+	}
+
+	restored := noAuditTx{endedTx{layerTx(selfservice.StateRunning)}}
+	if err := selfservicestore.EndRestored(t.Context(), restored, ""); !errors.Is(err, errAppend) {
+		t.Errorf("EndRestored(no audit log) = %v, want the error of the audit log", err)
+	}
+}
+
+// TestEndRestoredFitsEachRecord proves that a revision with the largest record
+// of a write still ends in a restore: one such revision must not fail the
+// restore of the installation.
+func TestEndRestoredFitsEachRecord(t *testing.T) {
+	t.Parallel()
+
+	const head, tail = `{"decision":{"effect":"allow","reasons":["`, `"]}}`
+
+	tx := layerTx(selfservice.StateRunning)
+	tx.rev.RecordJSON = head + strings.Repeat("a", 1<<20-1<<10-len(head)-len(tail)) + tail
+
+	if err := selfservicestore.EndRestored(t.Context(), endedTx{tx}, "rst-1"); err != nil {
+		t.Errorf("EndRestored(the largest record) = %v, want nil", err)
+	}
+
+	change := selfservice.RevisionChange{
+		Ref: layerRef(), To: selfservice.StateFailed, Job: "", JobVersion: 0, Reason: "failed",
+		Failures: []selfservice.Failure{{Input: "", Code: selfservice.FailurePolicy, Message: "no"}},
+		Unit:     identity.Object{}, Number: 1, Version: 1,
+	}
+
+	_, err := selfservicestore.NewRequestStore(permissiveRunner{tx: tx}).
+		Change(t.Context(), change, layerFence(), layerEntries())
+	if !errors.Is(err, selfservice.ErrLimit) {
+		t.Errorf("Change(a record in the room of a restore) = %v, want ErrLimit", err)
 	}
 }
 

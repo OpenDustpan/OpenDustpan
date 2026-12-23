@@ -32,6 +32,10 @@ const (
 	maxScopesBytes = 64 << 10
 	// maxRecordBytes is the longest JSON of the record of a revision.
 	maxRecordBytes = 1 << 20
+	// restoredRecordBytes is the room that each write of a record leaves for
+	// the failure of a restored revision. Without it, one revision with a
+	// record at the limit would fail the restore of the installation.
+	restoredRecordBytes = 1 << 10
 )
 
 // RequestRow is one row of the table of requests. Namespace is the name of the
@@ -73,6 +77,7 @@ type RevisionRow struct {
 	Agent            string
 	Reason           string
 	ReservationID    string
+	KeyID            string
 	DocumentJSON     string
 	RecordJSON       string
 	Number           int64
@@ -81,6 +86,15 @@ type RevisionRow struct {
 	DeadlineAtMs     int64
 	CreatedAtMs      int64
 	UpdatedAtMs      int64
+}
+
+// key returns the revision key of r, as selfservice.Revision.Key does.
+func (r *RevisionRow) key() string {
+	var rev selfservice.Revision
+
+	rev.Request, rev.Number, rev.KeyID = selfservice.RequestID(r.RequestID), int(r.Number), r.KeyID
+
+	return rev.Key()
 }
 
 // revisionRecord is the JSON of the record of a revision: what the checks
@@ -232,8 +246,8 @@ func checkRequestID(id string) error {
 const maxRequestIDBytes = 64
 
 // requestIDText reports whether s is 1 to maxRequestIDBytes lowercase
-// letters and digits. A revision key is <request ID>/<number>, so a request ID
-// never holds a slash.
+// letters and digits. A slash divides the parts of a revision key, so no part
+// holds one.
 func requestIDText(s string) bool {
 	if s == "" || len(s) > maxRequestIDBytes {
 		return false
@@ -322,6 +336,7 @@ func revisionOf(r *RevisionRow) (selfservice.Revision, error) {
 		State: selfservice.RevisionState(r.State), Operation: selfservice.Operation(r.Operation),
 		Job: job.ID(r.JobID), JobVersion: r.JobVersion, Commit: r.GitCommit, Reason: r.Reason,
 		SubmittedBy: r.SubmittedBy, Agent: r.Agent, Reservation: quota.ReservationID(r.ReservationID),
+		KeyID:    r.KeyID,
 		Deadline: codec.FromMillis(r.DeadlineAtMs), Document: doc,
 		Decision:  policy.Combined{Effect: "", Reasons: nil, Approvals: nil},
 		Decisions: nil, Failures: nil, Usage: nil, Number: int(r.Number), BlueprintVersion: int(r.BlueprintVersion),
@@ -347,6 +362,8 @@ func checkRevisionColumns(r *RevisionRow) error {
 	case r.Number < 1 || r.BlueprintVersion < 1 || r.JobVersion < 0:
 		return fmt.Errorf("%w: revision %d, blueprint version %d and job version %d",
 			selfservice.ErrInvalid, r.Number, r.BlueprintVersion, r.JobVersion)
+	case !requestIDText(r.KeyID):
+		return fmt.Errorf("%w: key ID %q", selfservice.ErrInvalid, r.KeyID)
 	case r.DeadlineAtMs <= 0:
 		return fmt.Errorf("%w: a revision needs a deadline", selfservice.ErrInvalid)
 	default:
@@ -444,8 +461,9 @@ func checkScope(scope string) error {
 	return checkText("quota scope", scope)
 }
 
-// encodeRecord returns the JSON of the record of rev, a revision of ref.
-func encodeRecord(ref selfservice.RequestRef, rev *selfservice.Revision) (string, error) {
+// encodeRecord returns the JSON of the record of rev, a revision of ref, of at
+// most limit bytes.
+func encodeRecord(ref selfservice.RequestRef, rev *selfservice.Revision, limit int) (string, error) {
 	rec := revisionRecord{
 		BreakGlass: nil, Decision: rev.Decision, Decisions: make([]recordDecision, 0, len(rev.Decisions)),
 		Failures: rev.Failures, Usage: make([]recordUsage, 0, len(rev.Usage)),
@@ -471,7 +489,7 @@ func encodeRecord(ref selfservice.RequestRef, rev *selfservice.Revision) (string
 		})
 	}
 
-	return encodeJSON("record", &rec, maxRecordBytes)
+	return encodeJSON("record", &rec, limit)
 }
 
 // decodeRecord reads the record of a revision of ref into rev.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/selfservice/selfservicetest/requesttest"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/selfservicestore"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -70,12 +72,51 @@ func selfServiceGuardHarness(t *testing.T, s *Store) requesttest.Harness {
 
 			return n, nil
 		},
+		StateWrite: func(ctx context.Context, fence namespace.Fence, w *selfservice.StateWrite) (bool, error) {
+			return selfServiceStateWrite(ctx, s, fence, w)
+		},
+		Entries: func(ctx context.Context, ns namespace.Name) ([]audit.Entry, error) {
+			listing, err := s.List(ctx, ns, audit.Page{Size: audit.MaxPageSize, Before: 0})
+			slices.Reverse(listing.Entries)
+
+			return listing.Entries, err
+		},
 		Unit:       selfServiceTestUnit(t, s, ours, requesttest.UnitName),
 		OtherUnit:  selfServiceTestUnit(t, s, ours, requesttest.OtherUnitName),
 		TheirUnit:  selfServiceTestUnit(t, s, theirs, requesttest.UnitName),
 		Fence:      ours,
 		TheirFence: theirs,
 	}
+}
+
+// selfServiceStateWrite publishes the final state version of w as the store of a
+// tool does, and gives w to the state marker in the same transaction.
+func selfServiceStateWrite(
+	ctx context.Context, s *Store, fence namespace.Fence, w *selfservice.StateWrite,
+) (bool, error) {
+	applied := false
+
+	err := selfServiceRunner{s: s, units: nil}.Write(ctx, fence, func(tx selfservicestore.RequestTx) error {
+		own, ok := tx.(*selfServiceTx)
+		if !ok {
+			return fmt.Errorf("%w: transaction %T", errors.ErrUnsupported, tx)
+		}
+
+		err := publishUnitState(ctx, own.q, unitStateWrite{
+			kind: unitStateWriteState, nsName: w.Unit.Namespace().String(), unitID: w.Unit.UnitID(),
+			version: "sv-1", final: true, origin: identity.StateOrigin{Job: string(w.Job), Commit: ""}, atMs: 1,
+			exec: nil, schema: "", logger: nil,
+		})
+		if err != nil {
+			return err
+		}
+
+		applied, err = selfServiceMarker(own.q, fence).MarkApplied(ctx, w)
+
+		return err
+	})
+
+	return applied, err
 }
 
 // selfServiceTestUnit makes the workspace name in the namespace of fence.

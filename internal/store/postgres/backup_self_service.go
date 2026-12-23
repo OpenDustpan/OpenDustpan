@@ -74,6 +74,7 @@ func pgCopySelfServiceTables() []pgCopyTable {
 				"agent",
 				pgColReason,
 				pgColReservationID,
+				"key_id",
 				"deadline_at_ms",
 				"document_json",
 				"record_json",
@@ -272,7 +273,7 @@ func checkStagedSelfServiceRequestRows(ctx context.Context, pool pgQuerier, stag
 func checkStagedSelfServiceRevisions(ctx context.Context, pool pgQuerier, staging string) error {
 	query := "SELECT n.name, r.blueprint, r.name, r.last_revision, q.id, b.number, " +
 		"v.request_id, v.number, v.origin, v.state, v.operation, v.blueprint_version, v.git_commit, " +
-		"v.job_id, v.job_version, v.submitted_by, v.agent, v.reason, v.reservation_id, " +
+		"v.job_id, v.job_version, v.submitted_by, v.agent, v.reason, v.reservation_id, v.key_id, " +
 		"v.deadline_at_ms, v.document_json, v.record_json, v.created_at_ms, v.updated_at_ms " +
 		"FROM " + stagingTable(staging, "self_service_revisions") + " AS v " +
 		"LEFT JOIN " + stagingTable(staging, "self_service_requests") + " AS r ON r.id = v.request_id " +
@@ -307,6 +308,7 @@ func checkStagedSelfServiceRevisions(ctx context.Context, pool pgQuerier, stagin
 			&s.Row.Agent,
 			&s.Row.Reason,
 			&s.Row.ReservationID,
+			&s.Row.KeyID,
 			&s.Row.DeadlineAtMs,
 			&s.Row.DocumentJSON,
 			&s.Row.RecordJSON,

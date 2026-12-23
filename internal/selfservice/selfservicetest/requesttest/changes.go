@@ -8,7 +8,6 @@ import (
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -141,71 +140,6 @@ func testExtend(t *testing.T, h *Harness) {
 	if err != nil || !rev.Deadline.Equal(later.Deadline) {
 		t.Errorf("Extend() = %v, %v, want %v", rev.Deadline, err, later.Deadline)
 	}
-}
-
-// awaiting stores a revision from git in StateAwaitingState, with the unit u.
-func awaiting(t *testing.T, h *Harness, u identity.Object) selfservice.Revision {
-	t.Helper()
-
-	s := fromGit(nil)
-	s.Request.Unit = u
-	req, rev := submit(t, h, s)
-	change(t, h, move(&req, selfservice.StateAwaitingState))
-
-	return rev
-}
-
-func final(u identity.Object, at time.Time, c string) job.StateVersion {
-	return job.StateVersion{Unit: u, VersionID: "sv-1", Commit: c, Job: "", At: at, Final: true}
-}
-
-// wantObserved gives v to the store and checks the state of the revision that it
-// ends, or the empty state when it ends none.
-func wantObserved(t *testing.T, h *Harness, what string, v job.StateVersion, want selfservice.RevisionState) {
-	t.Helper()
-
-	rev, ok, err := h.Requests(nil).ObserveStateVersion(t.Context(), v, h.Fence)
-	if err != nil || ok != (want != "") || rev.State != want {
-		t.Errorf("ObserveStateVersion(%s) = %q, %v, %v, want %q", what, rev.State, ok, err, want)
-	}
-}
-
-func testObserve(t *testing.T, h *Harness) {
-	t.Helper()
-
-	// The revision has no unit yet, so a state version with no unit ID must
-	// not match its empty unit ID.
-	rev := awaiting(t, h, identity.Object{})
-	wantObserved(t, h, "a unit with no unit ID", final(h.Unit.WithUnitID(""), rev.CreatedAt, commit), "")
-	wantObserved(t, h, "a unit of no request", final(h.Unit, rev.CreatedAt, commit), "")
-
-	c := move(new(get(t, h, name)), selfservice.StateAwaitingState)
-	c.Unit = h.Unit
-	change(t, h, c)
-
-	early := final(h.Unit, rev.CreatedAt, commit)
-	early.Final = false
-	wantObserved(t, h, "a version that is not final", early, "")
-	wantObserved(t, h, "another commit", final(h.Unit, rev.CreatedAt, "0ther"), "")
-
-	stale := h.Fence
-	stale.FailoverVersion--
-	_, _, err := h.Requests(nil).ObserveStateVersion(t.Context(), final(h.Unit, rev.CreatedAt, commit), stale)
-	wantErr(t, "ObserveStateVersion(a stale fence)", err, namespace.ErrFenced)
-
-	_, _, err = h.Requests(nil).ObserveStateVersion(t.Context(), final(h.Unit, rev.CreatedAt, commit), h.TheirFence)
-	wantErr(t, "ObserveStateVersion(the fence of another namespace)", err, namespace.ErrFenced)
-
-	wantObserved(t, h, "the commit of the revision", final(h.Unit, rev.CreatedAt, commit), selfservice.StateApplied)
-	wantObserved(t, h, "an applied revision", final(h.Unit, rev.CreatedAt, commit), "")
-}
-
-func testObserveWithoutCommit(t *testing.T, h *Harness) {
-	t.Helper()
-
-	rev := awaiting(t, h, h.Unit)
-	wantObserved(t, h, "before the render", final(h.Unit, rev.CreatedAt.Add(-time.Millisecond), ""), "")
-	wantObserved(t, h, "at the render", final(h.Unit, rev.CreatedAt, ""), selfservice.StateApplied)
 }
 
 func testList(t *testing.T, h *Harness) {

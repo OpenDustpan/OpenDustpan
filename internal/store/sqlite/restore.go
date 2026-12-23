@@ -587,7 +587,7 @@ func applyStagedFence(
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
-	if err := deriveRestoredRows(ctx, tx, logger); err != nil {
+	if err := deriveRestoredRows(ctx, tx, logger, keep.restore); err != nil {
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
@@ -703,14 +703,21 @@ func deriveUnitState(ctx context.Context, tx *sql.Tx, logger *slog.Logger) error
 }
 
 // deriveRestoredRows writes the rows that a restore derives from the
-// restored rows of the staged file, in tx: the state version of each unit and
-// the claim touches of the restore.
-func deriveRestoredRows(ctx context.Context, tx *sql.Tx, logger *slog.Logger) error {
+// restored rows of the staged file, in tx: the state version of each unit, the
+// claim touches of the restore, and the end of each self-service revision in
+// flight.
+func deriveRestoredRows(ctx context.Context, tx *sql.Tx, logger *slog.Logger, restore backup.RestoreID) error {
 	if err := deriveUnitState(ctx, tx, logger); err != nil {
 		return err
 	}
 
-	return deriveClaimTouches(ctx, tx)
+	if err := deriveClaimTouches(ctx, tx); err != nil {
+		return err
+	}
+
+	// The copy of the control tables is done, so an operation that this step
+	// starts stays.
+	return endRestoredSelfService(ctx, db.New(tx), restore)
 }
 
 // deriveClaimTouches records, in tx, one touch of every address for each

@@ -77,6 +77,7 @@ func runRevisionRows(t *testing.T, newHarness Factory) {
 			revisions + `document_json = replace(document_json, '"payments"', '"billing"')`,
 		},
 		{"a blueprint version that the document does not pin", revisions + `blueprint_version = 2`},
+		{"a key ID with a slash", revisions + `key_id = 'a/b'`},
 		{"a record that is not JSON", revisions + `record_json = 'x'`},
 		{"a record with an unknown field", revisions + `record_json = '{"decision":{"effect":"allow"},"x":1}'`},
 		{"a record with no decision", revisions + `record_json = '{}'`},
@@ -205,10 +206,10 @@ func testInFlightIndex(t *testing.T, h *Harness) {
 	submit(t, h, create(name))
 
 	err := h.Apply(t.Context(), `INSERT INTO self_service_revisions (request_id, number, origin, state, operation,
-blueprint_version, git_commit, job_id, job_version, submitted_by, agent, reason, reservation_id, deadline_at_ms,
+blueprint_version, git_commit, job_id, job_version, submitted_by, agent, reason, reservation_id, key_id, deadline_at_ms,
 document_json, record_json, created_at_ms, updated_at_ms)
 SELECT request_id, 2, origin, 'queued', operation, blueprint_version, git_commit, job_id, job_version, submitted_by,
-agent, reason, reservation_id, deadline_at_ms, document_json, record_json, created_at_ms, updated_at_ms
+agent, reason, reservation_id, key_id, deadline_at_ms, document_json, record_json, created_at_ms, updated_at_ms
 FROM self_service_revisions`)
 	if err == nil {
 		t.Error("the table took a second revision in flight of one request")

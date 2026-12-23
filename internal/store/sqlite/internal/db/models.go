@@ -1540,6 +1540,7 @@ type SelfServiceRevision struct {
 	Agent            string
 	Reason           string
 	ReservationID    string
+	KeyID            string
 	DeadlineAtMs     int64
 	DocumentJson     string
 	RecordJson       string

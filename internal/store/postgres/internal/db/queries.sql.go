@@ -12994,7 +12994,7 @@ func (q *Queries) GetSelfServiceRequestOfUnit(ctx context.Context, arg GetSelfSe
 const getSelfServiceRevision = `-- name: GetSelfServiceRevision :one
 SELECT n.name AS namespace, r.blueprint, r.name, v.request_id, v.number, v.origin, v.state, v.operation,
        v.blueprint_version, v.git_commit, v.job_id, v.job_version, v.submitted_by, v.agent, v.reason,
-       v.reservation_id, v.deadline_at_ms, v.document_json, v.record_json, v.created_at_ms, v.updated_at_ms
+       v.reservation_id, v.key_id, v.deadline_at_ms, v.document_json, v.record_json, v.created_at_ms, v.updated_at_ms
 FROM self_service_revisions AS v
 JOIN self_service_requests AS r ON r.id = v.request_id
 JOIN namespaces AS n ON n.id = r.namespace_id
@@ -13023,6 +13023,7 @@ type GetSelfServiceRevisionRow struct {
 	Agent            string
 	Reason           string
 	ReservationID    string
+	KeyID            string
 	DeadlineAtMs     int64
 	DocumentJson     string
 	RecordJson       string
@@ -13050,6 +13051,7 @@ func (q *Queries) GetSelfServiceRevision(ctx context.Context, arg GetSelfService
 		&i.Agent,
 		&i.Reason,
 		&i.ReservationID,
+		&i.KeyID,
 		&i.DeadlineAtMs,
 		&i.DocumentJson,
 		&i.RecordJson,
@@ -17704,13 +17706,13 @@ func (q *Queries) InsertSelfServiceRequest(ctx context.Context, arg InsertSelfSe
 const insertSelfServiceRevision = `-- name: InsertSelfServiceRevision :exec
 INSERT INTO self_service_revisions (
     request_id, number, origin, state, operation, blueprint_version, git_commit, job_id, job_version, submitted_by,
-    agent, reason, reservation_id, deadline_at_ms, document_json, record_json, created_at_ms, updated_at_ms
+    agent, reason, reservation_id, key_id, deadline_at_ms, document_json, record_json, created_at_ms, updated_at_ms
 )
 VALUES (
     $1, $2, $3, $4, $5,
     $6, $7, $8, $9,
     $10, $11, $12, $13, $14,
-    $15, $16, $17, $18
+    $15, $16, $17, $18, $19
 )
 `
 
@@ -17728,6 +17730,7 @@ type InsertSelfServiceRevisionParams struct {
 	Agent            string
 	Reason           string
 	ReservationID    string
+	KeyID            string
 	DeadlineAtMs     int64
 	DocumentJson     string
 	RecordJson       string
@@ -17750,6 +17753,7 @@ func (q *Queries) InsertSelfServiceRevision(ctx context.Context, arg InsertSelfS
 		arg.Agent,
 		arg.Reason,
 		arg.ReservationID,
+		arg.KeyID,
 		arg.DeadlineAtMs,
 		arg.DocumentJson,
 		arg.RecordJson,
@@ -25241,6 +25245,50 @@ func (q *Queries) ListSelfServiceRequests(ctx context.Context, arg ListSelfServi
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
 			&i.UnitCurrentName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSelfServiceRevisionsInFlight = `-- name: ListSelfServiceRevisionsInFlight :many
+SELECT n.name AS namespace, r.blueprint, r.name, v.number, r.version FROM self_service_revisions AS v
+JOIN self_service_requests AS r ON r.id = v.request_id
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE v.state IN ('accepted', 'queued', 'awaiting-approval', 'running', 'awaiting-merge', 'awaiting-state')
+ORDER BY v.request_id, v.number
+`
+
+type ListSelfServiceRevisionsInFlightRow struct {
+	Namespace string
+	Blueprint string
+	Name      string
+	Number    int64
+	Version   int64
+}
+
+// The revisions in flight of every namespace. The swap of a restore ends them.
+// The list of states is the predicate of the index self_service_revisions_in_flight.
+func (q *Queries) ListSelfServiceRevisionsInFlight(ctx context.Context) ([]ListSelfServiceRevisionsInFlightRow, error) {
+	rows, err := q.db.Query(ctx, listSelfServiceRevisionsInFlight)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSelfServiceRevisionsInFlightRow
+	for rows.Next() {
+		var i ListSelfServiceRevisionsInFlightRow
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.Blueprint,
+			&i.Name,
+			&i.Number,
+			&i.Version,
 		); err != nil {
 			return nil, err
 		}

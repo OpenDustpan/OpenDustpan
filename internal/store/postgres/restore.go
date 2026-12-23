@@ -461,7 +461,11 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	return deriveClaimTouches(ctx, tx, live)
+	if err := deriveClaimTouches(ctx, tx, live); err != nil {
+		return err
+	}
+
+	return endRestoredSelfService(ctx, srv.q, names.restore)
 }
 
 // deriveClaimTouches records, in tx, one touch of every address for each

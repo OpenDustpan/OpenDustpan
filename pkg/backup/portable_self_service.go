@@ -85,6 +85,7 @@ func portableSelfServiceRequestTables() []PortableTable {
 				{Name: "agent", Kind: KindText},
 				{Name: portColReason, Kind: KindText},
 				{Name: portColReservationID, Kind: KindText},
+				{Name: "key_id", Kind: KindText},
 				{Name: "deadline_at_ms", Kind: KindTime},
 				{Name: "document_json", Kind: KindText},
 				{Name: "record_json", Kind: KindText},
