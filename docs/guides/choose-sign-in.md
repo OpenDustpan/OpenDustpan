@@ -89,7 +89,12 @@ So do these steps first:
    See [Make a local user](local-users.md#make-a-local-user).
 2. Let each of these persons [add a passkey](passkeys.md#add-a-passkey) and sign
    in with it one time.
-3. Add a [break-glass account](break-glass-accounts.md#add-an-account) for the
-   time when the identity provider does not answer. Such an account signs in
-   with a passkey and a reason, and does not use a provider.
-4. Add the provider.
+3. Give each of these persons the role `site-administrator`. On a new
+   installation, [make the first administrator](first-administrator.md) first.
+   That person then gives the role to the others.
+4. As one of these administrators, in a session that signed in with the passkey
+   less than 15 minutes ago, add a
+   [break-glass account](break-glass-accounts.md#add-an-account) and give it its
+   role. It is for the time when the identity provider does not answer. Such an
+   account signs in with a passkey and a reason, and does not use a provider.
+5. Add the provider.
