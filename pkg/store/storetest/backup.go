@@ -2068,7 +2068,7 @@ func testBackupTablesCoverSchema(t *testing.T, newStore BackupFactory) {
 
 	want := append(backup.TablesCopy(), backup.ControlTables...)
 	want = append(want, backup.EmptiedTables...)
-	want = append(want, backup.DerivedTables...)
+	want = append(want, backup.DerivedTables()...)
 	slices.Sort(want)
 
 	got := slices.Clone(schema)

@@ -538,7 +538,7 @@ func (s *Store) CheckCoverage(ctx context.Context) error {
 		return err
 	}
 
-	if err := s.checkListedTables(ctx, backup.DerivedTables, lists, "derived"); err != nil {
+	if err := s.checkListedTables(ctx, backup.DerivedTables(), lists, "derived"); err != nil {
 		return err
 	}
 

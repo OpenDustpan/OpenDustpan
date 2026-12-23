@@ -14,7 +14,7 @@ import (
 func TestEmptiedTablesHaveColumnLists(t *testing.T) {
 	t.Parallel()
 
-	for _, table := range slices.Concat(backup.EmptiedTables, backup.DerivedTables) {
+	for _, table := range slices.Concat(backup.EmptiedTables, backup.DerivedTables()) {
 		t.Run(table, func(t *testing.T) {
 			t.Parallel()
 
