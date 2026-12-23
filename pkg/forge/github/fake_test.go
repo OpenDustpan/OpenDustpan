@@ -213,6 +213,10 @@ func (f *fake) Event(context.Context, forge.EventKind, []byte) (forge.EventReque
 	return forge.EventRequest{}, errNotImplemented
 }
 
+func (f *fake) EndedReviewEvent(context.Context, bool, []byte) (forge.EventRequest, error) {
+	return forge.EventRequest{}, errNotImplemented
+}
+
 func (f *fake) RawEvent(context.Context, forge.EventKind, []byte, []byte) (forge.EventRequest, error) {
 	return forge.EventRequest{}, errNotImplemented
 }
