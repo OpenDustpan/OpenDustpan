@@ -102,22 +102,40 @@ func (r *rig) seed(mod func(*job.Job)) job.Job {
 	plan := r.storedPlan()
 
 	j := job.Job{
-		ID: approveID, NamespaceID: "",
+		ID:          approveID,
+		NamespaceID: "",
 		Spec: job.Spec{
 			Unit: r.unit, Operation: job.OperationApply, Purpose: "", Executor: job.ExecutorRunner,
 			Location: emptyLocation(), Steps: nil, Pool: "pool-1", Profile: "", Edits: nil, Delivery: "",
 			Defaulted: nil, LocationSource: "",
 			RefProtected: false,
 		},
-		State: job.StateAwaitingApproval, Wait: job.WaitNone, Reason: "",
+		State:  job.StateAwaitingApproval,
+		Wait:   job.WaitNone,
+		Reason: "",
 		Phases: []job.Phase{
 			approvePhase(job.PhasePlan, &plan, nil),
 			approvePhase(job.PhaseApply, nil, []job.Gate{twoApprovals()}),
 		},
-		Current: 1, StartedBy: "alice", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,
-		Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "",
-		RequestHash: "", Version: 5, CreatedAt: time.Time{}, UpdatedAt: time.Time{}, StateChangedAt: time.Time{},
-		StartedByID: "",
+		Current:        1,
+		StartedBy:      "alice",
+		Source:         job.SourceAPI,
+		Agent:          "",
+		AgentMode:      "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Delivery:       nil,
+		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
+		Verification:   job.VerificationNone,
+		IdempotencyKey: "",
+		RequestHash:    "",
+		Version:        5,
+		CreatedAt:      time.Time{},
+		UpdatedAt:      time.Time{},
+		StateChangedAt: time.Time{},
+		StartedByID:    "",
 	}
 
 	if mod != nil {
