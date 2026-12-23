@@ -600,6 +600,12 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		Refusals:   b.Refusals,
 	}
 
+	// The error does not wrap job.ErrInvalid, because the request is not at
+	// fault.
+	if err := job.CheckStoredProxyLogs(&out); err != nil {
+		return job.Phase{}, fmt.Errorf("%w: %w: proxy log", errBodyValue, ErrDamaged)
+	}
+
 	for i := range b.Steps {
 		s := &b.Steps[i]
 		// Keep a nil slice when there is no earlier version, so that the decoded job equals the original.
@@ -675,6 +681,34 @@ func decodeStateVersion(b *stateVersionBody) (*job.StateVersion, error) {
 	}, nil
 }
 
+// encodePhases returns the stored form of the phases of j, and job.ErrInvalid
+// for a phase that decodePhase would refuse.
+func encodePhases(j *job.Job) ([]phaseBody, error) {
+	var out []phaseBody
+
+	for i := range j.Phases {
+		// Defense in depth: the open and the append check the values, and
+		// decodePhase checks them again. Never write a proxy log that does not
+		// decode.
+		if err := job.CheckStoredProxyLogs(&j.Phases[i]); err != nil {
+			return nil, fmt.Errorf("encode job %s: %w", j.ID, err)
+		}
+
+		phase := encodePhase(&j.Phases[i])
+		// Defense in depth: a restore can bypass the writer, so decodePhase
+		// checks again. Never write a gate whose scope would change on reload.
+		for k := range phase.Gates {
+			scope, ok := storedGateScope(&phase.Gates[k], j.Spec.Unit)
+			if !ok || scope != j.Phases[i].Gates[k].Scope {
+				return nil, fmt.Errorf("encode job %s: %w: gate scope", j.ID, job.ErrInvalid)
+			}
+		}
+		out = append(out, phase)
+	}
+
+	return out, nil
+}
+
 // encodeBody returns the JSON body of j.
 func encodeBody(j *job.Job) (string, error) {
 	b := jobBody{
@@ -696,17 +730,9 @@ func encodeBody(j *job.Job) (string, error) {
 		RequestHash:  j.RequestHash,
 	}
 
-	for i := range j.Phases {
-		phase := encodePhase(&j.Phases[i])
-		// Defense in depth: a restore can bypass the writer, so decodePhase
-		// checks again. Never write a gate whose scope would change on reload.
-		for k := range phase.Gates {
-			scope, ok := storedGateScope(&phase.Gates[k], j.Spec.Unit)
-			if !ok || scope != j.Phases[i].Gates[k].Scope {
-				return "", fmt.Errorf("encode job %s: %w: gate scope", j.ID, job.ErrInvalid)
-			}
-		}
-		b.Phases = append(b.Phases, phase)
+	var err error
+	if b.Phases, err = encodePhases(j); err != nil {
+		return "", err
 	}
 
 	if j.BreakGlass != nil {
@@ -737,7 +763,7 @@ func encodeBody(j *job.Job) (string, error) {
 	// Defense in depth: the decode checks each stored body again. This check
 	// stays so that a write of an unknown value fails at the write and never
 	// stores a row that cannot decode.
-	if err := checkEnums(&b, job.ErrInvalid); err != nil {
+	if err = checkEnums(&b, job.ErrInvalid); err != nil {
 		return "", fmt.Errorf("encode job %s: %w", j.ID, err)
 	}
 

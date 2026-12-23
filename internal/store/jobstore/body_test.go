@@ -76,7 +76,7 @@ func fullJob(t *testing.T) job.Job {
 					Token:       3,
 					Owner:       "@runner",
 					Session:     "rps-1",
-					RulesDigest: "ee",
+					RulesDigest: strings.Repeat("ee", 32),
 					OpenedAt:    at,
 					EndedAt:     at.Add(time.Minute),
 					Counts:      proxyrecord.RecordCounts{Allowed: 7, Refused: 8},
@@ -462,6 +462,80 @@ func damagedBody(t *testing.T, from, to string) string {
 	}
 
 	return damaged
+}
+
+// TestBodyRefusesDamagedProxyLogs is the table of the hostile proxy logs of a
+// stored row. The end of a phase puts these values in an audit entry, so the
+// decode and the check of a backup row both refuse them, and no text holds the
+// stored value.
+func TestBodyRefusesDamagedProxyLogs(t *testing.T) {
+	t.Parallel()
+
+	digest := strings.Repeat("ee", 32)
+
+	for name, tt := range map[string]struct{ from, to string }{
+		"a session with a line break":     {`"session":"rps-1"`, `"session":"x\rFAKE"`},
+		"an empty session":                {`"session":"rps-1"`, `"session":""`},
+		"a session that is too long":      {`"session":"rps-1"`, `"session":"` + strings.Repeat("x", 5000) + `"`},
+		"a digest with a line break":      {digest, `FAKE\rvalue`},
+		"a digest that is not a SHA-256":  {digest, "FAKE"},
+		"a negative count of allowed":     {`"allowed":7`, `"allowed":-7`},
+		"a negative count of refused":     {`"refused":8`, `"refused":-8`},
+		"a count above the limit":         {`"allowed":7`, `"allowed":65536001`},
+		"a count at the end of int64":     {`"refused":8`, `"refused":9223372036854775807`},
+		"a phase kind with a line break":  {`"kind":"deliver"`, `"kind":"plan\rFAKE"`},
+		"an unknown phase kind":           {`"kind":"deliver"`, `"kind":"FAKE"`},
+		"an operation with a line break":  {`"operation":"dop-1"`, `"operation":"op\rFAKE"`},
+		"an operation that is too long":   {`"operation":"dop-1"`, `"operation":"` + strings.Repeat("o", 200) + `"`},
+		"a negative token of the session": {`"token":3,"owner":"@runner"`, `"token":-3,"owner":"@runner"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			body := damagedBody(t, tt.from, tt.to)
+
+			var got job.Job
+			got.ID = "job-1"
+
+			err := jobstore.DecodeJobBody(body, &got)
+			if !errors.Is(err, jobstore.ErrDamaged) || errors.Is(err, job.ErrInvalid) {
+				t.Fatalf("DecodeJobBody = %v, want ErrDamaged and no job.ErrInvalid", err)
+			}
+
+			if strings.Contains(err.Error(), "FAKE") {
+				t.Fatalf("DecodeJobBody = %v, want no stored value", err)
+			}
+
+			j := fullJob(t)
+
+			var r jobstore.Row
+			r.ID, r.Namespace, r.NamespaceID, r.UnitID = j.ID, "acme", j.NamespaceID, "unt-1"
+			r.State, r.Version, r.Body = j.State, j.Version, body
+
+			err = jobstore.CheckBackupRow(&r)
+			if err == nil || strings.Contains(err.Error(), "FAKE") {
+				t.Fatalf("CheckBackupRow = %v, want a refusal with no stored value", err)
+			}
+		})
+	}
+}
+
+// TestEncodeBodyRefusesAProxyLogThatDoesNotDecode proves that a write never
+// stores a proxy log that a later read refuses.
+func TestEncodeBodyRefusesAProxyLogThatDoesNotDecode(t *testing.T) {
+	t.Parallel()
+
+	j := fullJob(t)
+
+	for i := range j.Phases {
+		for k := range j.Phases[i].ProxyLogs {
+			j.Phases[i].ProxyLogs[k].Counts.Allowed = -1
+		}
+	}
+
+	if _, err := jobstore.EncodeJobBody(&j); !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("EncodeJobBody = %v, want job.ErrInvalid", err)
+	}
 }
 
 // TestEncodeBodyRefusesUnknownEnumValues proves that a write of a source

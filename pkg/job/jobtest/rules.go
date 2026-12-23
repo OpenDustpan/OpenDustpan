@@ -41,6 +41,13 @@ func testLostWebhook(t *testing.T, h Harness) {
 			got.State, got.Closed, got.Verification, closedBy)
 	}
 
+	// The state changed at the time of the write, and UpdatedAt can be one
+	// step after the clock.
+	if !got.StateChangedAt.After(j.StateChangedAt) || got.StateChangedAt.After(got.UpdatedAt) {
+		t.Fatalf("the late close changed the state at %v, want a time after %v and not after %v", got.StateChangedAt,
+			j.StateChangedAt, got.UpdatedAt)
+	}
+
 	if !followUp(t, h, j.ID, job.KindVerify) {
 		t.Fatalf("the late close started no %s operation", job.KindVerify)
 	}

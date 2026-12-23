@@ -4,7 +4,7 @@
 
 ## 1. The proxy log in the job (one pull request)
 
-- [x] 1.1 SECURITY. Add `Record`, `RecordBatch` and `NewRecordBatch` in NEW pkg/jobproxy/proxyrecord/proxyrecord.go, with one table of hostile records in NEW pkg/jobproxy/proxyrecord/proxyrecord_test.go. Check: `go test -race ./pkg/jobproxy/ -count=1` passes, and a row fails when the check of its field is removed.
+- [x] 1.1 SECURITY. Add `Record`, `RecordBatch` and `NewRecordBatch` in NEW pkg/jobproxy/proxyrecord/proxyrecord.go, with one table of hostile records in NEW pkg/jobproxy/proxyrecord/proxyrecord_test.go. Check: `go test -race ./pkg/jobproxy/... -count=1` passes, and a row fails when the check of its field is removed.
 - [x] 1.2 Add `Phase.ProxyLogs` and the NEW port `ProxyRecorder` in NEW pkg/job/proxylog.go. Add its cases to the conformance suite in NEW pkg/job/jobtest/proxylog.go first: open two times, another session, append, repeat, other content, a wrong number, a lost claim, another namespace. Check: `go test ./internal/store/sqlite -run TestRecorderConformance -timeout 60m` fails before task 1.3.
 - [x] 1.3 Implement the port in pkg/job/recorder.go and internal/store/jobstore, for both dialects. Check: the cases of task 1.2 pass on SQLite and PostgreSQL.
 - [x] 1.4 Write the audit entry in the transaction that ends the phase, for each way a phase ends (success, failure, cancel, lost claim). A phase with no proxy log writes no entry. Check: the cases in pkg/job/jobtest/proxylog.go pass, and they fail when one way writes no entry.
