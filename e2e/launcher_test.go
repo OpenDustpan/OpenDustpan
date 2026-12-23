@@ -135,9 +135,22 @@ type launcherPhase struct {
 // launcherStep is the record of a step of launcherPhase.
 type launcherStep struct {
 	Name        string       `json:"name"`
-	ExitCode    int          `json:"exitCode"`
+	ExitCode    *int         `json:"exitCode"`
 	CleanupMode string       `json:"cleanupMode"`
 	Log         *launcherLog `json:"log"`
+}
+
+// endedWith reports whether the step has the exit code want. A step with no result
+// has none.
+func (s *launcherStep) endedWith(want int) bool { return s.ExitCode != nil && *s.ExitCode == want }
+
+// result names the exit code of the step for a message.
+func (s *launcherStep) result() string {
+	if s.ExitCode == nil {
+		return "no result"
+	}
+
+	return "exit " + strconv.Itoa(*s.ExitCode)
 }
 
 // launcherLog is the log of launcherStep.
@@ -160,8 +173,8 @@ func checkLauncherJob(body string) error {
 	names := make([]string, 0, len(doc.Phases[0].Steps))
 
 	for _, s := range doc.Phases[0].Steps {
-		if s.ExitCode != 0 || s.Log == nil || !s.Log.Closed {
-			return fmt.Errorf("%w: step %s: exit %d, log %+v", errLauncherRun, s.Name, s.ExitCode, s.Log)
+		if !s.endedWith(0) || s.Log == nil || !s.Log.Closed {
+			return fmt.Errorf("%w: step %s: %s, log %+v", errLauncherRun, s.Name, s.result(), s.Log)
 		}
 
 		if s.CleanupMode != "subreaper" {
