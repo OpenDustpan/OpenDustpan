@@ -263,8 +263,6 @@ func TestClaimDevDirRefuses(t *testing.T) {
 		setup func(t *testing.T) string
 		// wantErr is text that the error holds.
 		wantErr string
-		// namesPath says whether the error names the path.
-		namesPath bool
 	}{
 		{
 			name: "a directory with files and no key file",
@@ -276,14 +274,12 @@ func TestClaimDevDirRefuses(t *testing.T) {
 
 				return dir
 			},
-			wantErr:   "holds files but no key file of opendustpan dev: dev refuses it. Set a new --data-dir.",
-			namesPath: true,
+			wantErr: "holds files but no key file of opendustpan dev: dev refuses it. Set a new --data-dir.",
 		},
 		{
-			name:      "a directory that the group can enter",
-			setup:     func(t *testing.T) string { t.Helper(); return keyedDir(t, 0o750) },
-			wantErr:   "chmod 700",
-			namesPath: true,
+			name:    "a directory that the group can enter",
+			setup:   func(t *testing.T) string { t.Helper(); return keyedDir(t, 0o750) },
+			wantErr: "chmod 700 on the data directory",
 		},
 		{
 			name: "a path that is a file",
@@ -295,8 +291,7 @@ func TestClaimDevDirRefuses(t *testing.T) {
 
 				return path
 			},
-			wantErr:   "not a directory",
-			namesPath: false,
+			wantErr: "not a directory",
 		},
 	}
 
@@ -311,8 +306,9 @@ func TestClaimDevDirRefuses(t *testing.T) {
 				t.Fatalf("err = %v, want it to hold %q", err, tt.wantErr)
 			}
 
-			if tt.namesPath && !strings.Contains(err.Error(), dir) {
-				t.Fatalf("err = %q, want it to name %q", err, dir)
+			// The path can be a secret in the wrong place.
+			if strings.Contains(err.Error(), dir) {
+				t.Fatalf("err = %q, want it to hide %q", err, dir)
 			}
 		})
 	}
@@ -369,8 +365,9 @@ func TestCheckDevFileModes(t *testing.T) {
 				t.Fatalf("err = %v, want an error: %v", err, tt.wantErr)
 			}
 
-			if err != nil && !strings.Contains(err.Error(), path) {
-				t.Fatalf("err = %q, want it to name the path", err)
+			if err != nil &&
+				(strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "file in the data")) {
+				t.Fatalf("err = %q, want it to name the file without its directory", err)
 			}
 		})
 	}
