@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/fakecred"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -41,10 +43,10 @@ func validProviderConfig() session.ProviderConfig {
 		HeaderKeyURL:         "",
 		HeaderSignerARN:      "",
 		HeaderClientID:       "",
-		HeaderTrustedProxies: nil,
-		Version:              1,
-		AutoCreate:           true,
-		Enabled:              true,
+		HeaderTrustedProxies: nil, Unreadable: nil,
+		Version:    1,
+		AutoCreate: true,
+		Enabled:    true,
 	}
 }
 
@@ -60,6 +62,10 @@ func TestProviderConfigValidate(t *testing.T) {
 		change func(*session.ProviderConfig)
 	}{
 		{"reserved ID of the dev sign-in", func(p *session.ProviderConfig) { p.ID = session.DevProviderID }},
+		{"reserved ID of the local users", func(p *session.ProviderConfig) { p.ID = session.LocalProviderID }},
+		{"reserved ID of the housekeeping", func(p *session.ProviderConfig) { p.ID = "housekeeping" }},
+		{"reserved ID of a sign-in with no person", func(p *session.ProviderConfig) { p.ID = "sign-in" }},
+		{"reserved ID of the system", func(p *session.ProviderConfig) { p.ID = "system" }},
 		{"upper-case ID", func(p *session.ProviderConfig) { p.ID = "Corp" }},
 		{"ID over 32 bytes", func(p *session.ProviderConfig) { p.ID = "a" + strings.Repeat("b", 32) }},
 		{"relative issuer", func(p *session.ProviderConfig) { p.Issuer = "idp.example" }},
@@ -114,5 +120,36 @@ func TestProviderConfigValidate(t *testing.T) {
 
 	if got := session.SubjectPrefix("corp"); got != "corp:" {
 		t.Fatalf("SubjectPrefix = %q, want corp:", got)
+	}
+}
+
+// TestReservedProviderIDCoversTheReservedSubjects proves that no provider ID
+// composes a subject that the principal rules reserve, or a subject that the
+// server writes to the audit log for itself. A new prefix needs its first part
+// in ReservedProviderID.
+func TestReservedProviderIDCoversTheReservedSubjects(t *testing.T) {
+	t.Parallel()
+
+	purposes := principal.HousekeepingPurposes()
+	subjects := make([]string, 0, len(purposes)+7)
+	subjects = append(subjects, principal.DevAdminSubject, principal.LocalSubjectPrefix+"alice",
+		identity.NamespaceServicePrefix+"acme", string(principal.RemovalSourceIdentityProvider)+":corp",
+		string(principal.RemovalSourceSCIMToken)+":scim-1", "sign-in:corp", "token:unknown")
+
+	for _, p := range purposes {
+		subjects = append(subjects, p.Subject())
+	}
+
+	for _, subject := range subjects {
+		id, _, _ := strings.Cut(subject, ":")
+		if !session.ReservedProviderID(id) {
+			t.Errorf("a provider can have the ID %q and compose %q", id, subject)
+		}
+	}
+
+	for _, id := range []string{"corp", "devs", "local-directory", "system-idp"} {
+		if session.ReservedProviderID(id) {
+			t.Errorf("the ID %q is reserved", id)
+		}
 	}
 }

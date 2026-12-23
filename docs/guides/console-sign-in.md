@@ -83,7 +83,8 @@ one line ending at the end of the file.
 
 The issuer must use HTTPS. It must have no user information, no query and
 no fragment. The server refuses the start with such an issuer, and it does not
-change the issuer. The IDs `dev` and `local` are reserved: the server refuses
+change the issuer. The IDs `dev`, `housekeeping`,
+`identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses
 them for `--oidc-provider` and `--ldap-provider` at start. The server reads the
 discovery document of the
 provider at the first sign-in, not at start. So the server starts while the
@@ -138,7 +139,9 @@ The rules:
 - A change applies at the next sign-in, with no restart.
 - The issuer must be an `https` URL, with no user name or password, no query
   and no fragment. The server accepts an `http` URL only on a loopback host,
-  for tests. The IDs `dev` and `local` are reserved: the server refuses them.
+  for tests. The IDs `dev`, `housekeeping`,
+  `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token`
+  are reserved: the server refuses them.
 - The server does not read the discovery document of a new provider. The
   first sign-in through a provider with a bad issuer answers 502.
 - At a sign-in, the server reads the discovery document from the issuer.
@@ -149,6 +152,9 @@ The rules:
   `issuerRefused: true` for it. That provider cannot sign a person in.
   Disable it with `"enabled": false`, which works with any stored value,
   and make a new provider with a new ID for the issuer.
+- A stored list that the server cannot read turns off its provider only. The
+  answer names it in `unreadable`: `scopes` or `header.trustedProxies`. Set the
+  list again with a `PATCH`, or delete the provider.
 - Disable a provider with `"enabled": false`. A disabled provider answers
   404 at the start of a sign-in. The disable also ends every active
   session of a person with a subject of the provider, and its audit entry

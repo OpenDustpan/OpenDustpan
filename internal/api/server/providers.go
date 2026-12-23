@@ -76,6 +76,11 @@ type providerResponse struct {
 	// backup. Such a provider cannot sign a person in. PATCH it with
 	// {"enabled": false} to disable it.
 	IssuerRefused bool `json:"issuerRefused"`
+	// Unreadable names the settings of a stored provider whose stored value the
+	// server cannot read: "scopes" or "header.trustedProxies". It is empty for a
+	// provider with no such setting. A provider with one cannot sign a person in.
+	// PATCH it with a new value of each named setting, or delete it.
+	Unreadable []string `json:"unreadable"`
 	// Mode is "oidc", "oauth", "cas", "header" or "ldap". The four fields
 	// below are set for "oauth" only, CAS for "cas" only, Header for "header"
 	// only, and LDAP for "ldap" only.
@@ -547,6 +552,7 @@ func (h *Handler) storedProviderOf(p *session.ProviderConfig) providerResponse {
 			p.SealedSecret,
 		) > 0,
 		IssuerRefused:    false,
+		Unreadable:       append([]string{}, p.Unreadable...),
 		Mode:             string(p.Mode),
 		AuthorizationURL: "",
 		TokenURL:         "",
@@ -690,6 +696,7 @@ func staticProviderOf(p SignInProvider) providerResponse {
 		Enabled:          true,
 		ClientSecretSet:  true,
 		IssuerRefused:    false,
+		Unreadable:       []string{},
 		Mode:             string(session.ModeOIDC),
 		AuthorizationURL: "",
 		TokenURL:         "",

@@ -14,8 +14,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/agentsvc"
@@ -429,21 +427,24 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		preferences:      cfg.Preferences,
 		localUsers:       cfg.LocalUsers,
 		firstAdmin:       cfg.FirstAdministrator,
-		passkeys:         nil, passkeyBegins: newBeginLimiter(),
+		passkeys:         nil,
+		passkeyBegins:    newBeginLimiter(),
 
 		lockRecorder:      cfg.LockRecorder,
 		namespaceRecorder: cfg.NamespaceRecorder,
 
-		settings:  cfg.Settings,
-		gitHost:   cfg.GitHost,
-		idem:      cfg.Idempotency,
-		instances: cfg.Instances, storeChecks: cfg.StoreChecks, cursors: cfg.Cursors,
-		proxyRules: cfg.ProxyRules,
-		agent:      cfg.Agent,
-		freshGuard: newFreshGuard(freshstep.PolicyFunc(nil)),
-		mux:        newPatternMux(),
-		headers:    &headerRuleCache{failedAt: time.Time{}, last: atomic.Pointer[headerRules]{}, reading: sync.Mutex{}},
-		routes:     nil,
+		settings:    cfg.Settings,
+		gitHost:     cfg.GitHost,
+		idem:        cfg.Idempotency,
+		instances:   cfg.Instances,
+		storeChecks: cfg.StoreChecks,
+		cursors:     cfg.Cursors,
+		proxyRules:  cfg.ProxyRules,
+		agent:       cfg.Agent,
+		freshGuard:  newFreshGuard(freshstep.PolicyFunc(nil)),
+		mux:         newPatternMux(),
+		headers:     newHeaderRuleCache(),
+		routes:      nil,
 	}
 
 	if h.now == nil {

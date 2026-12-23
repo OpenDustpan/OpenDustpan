@@ -134,7 +134,7 @@ func storedRecord(
 		CASServerURL:        "",
 		CASSubjectAttribute: "",
 		HeaderPreset:        "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
-		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
 		Version:    1,
 		AutoCreate: false,
 		Enabled:    true,

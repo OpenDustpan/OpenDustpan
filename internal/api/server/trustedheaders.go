@@ -8,7 +8,6 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -41,16 +40,32 @@ const probePrefix = "/health/"
 // last read.
 type headerRules struct {
 	readAt time.Time
+	// broken is the text of damagedText for the providers of this read.
+	broken string
 	rules  []headerauth.Rule
 }
 
-// headerRuleCache keeps the last headerRules. The zero value is empty. The
-// field failedAt is the time of the last failed read while there is no last
-// answer; the mutex guards it.
+// headerRuleCache keeps the last headerRules. The channel reading has the
+// capacity 1: the request that puts a value in it reads the providers, and the
+// value guards failedAt, the end of the last failed read while there is no last
+// answer. It is no mutex, so that a request that waits stops when it ends.
 type headerRuleCache struct {
 	failedAt time.Time
 	last     atomic.Pointer[headerRules]
-	reading  sync.Mutex
+	reading  chan struct{}
+}
+
+// newHeaderRuleCache returns an empty cache.
+func newHeaderRuleCache() *headerRuleCache {
+	return &headerRuleCache{
+		failedAt: time.Time{}, last: atomic.Pointer[headerRules]{}, reading: make(chan struct{}, 1),
+	}
+}
+
+// newDamage reports whether n has a damaged provider that last, the answer
+// before it or nil, did not have in the same way.
+func (n *headerRules) newDamage(last *headerRules) bool {
+	return n.broken != "" && (last == nil || last.broken != n.broken)
 }
 
 // strippedKey carries the *strippedHeaders of a request.
@@ -88,7 +103,7 @@ func (h *Handler) RemoveUntrustedHeaders(next http.Handler) http.Handler {
 
 		peer := headerauth.PeerOf(r)
 
-		rules, ok := h.headerRules(r.Context())
+		rules, ok := h.headerRules(r)
 		if !ok {
 			h.refuseUnreadHeaders(w, r)
 
@@ -176,7 +191,7 @@ func takeStripped(r *http.Request, id string) bool {
 // the last answer and writes a WARN line. Before the first good read there is no
 // answer to keep, and headerRules returns false: a request must not pass with a
 // header that nothing checked.
-func (h *Handler) headerRules(ctx context.Context) ([]headerauth.Rule, bool) {
+func (h *Handler) headerRules(r *http.Request) ([]headerauth.Rule, bool) {
 	c := h.headers
 
 	last := c.last.Load()
@@ -184,25 +199,49 @@ func (h *Handler) headerRules(ctx context.Context) ([]headerauth.Rule, bool) {
 		return last.rules, true
 	}
 
-	if last == nil {
-		c.reading.Lock()
-	} else if !c.reading.TryLock() {
+	// With an answer to keep, a request does not wait for the reader.
+	if last != nil && !c.tryEnter() {
 		return last.rules, true
 	}
 
-	defer c.reading.Unlock()
+	if last == nil && !c.waitEnter(r.Context()) {
+		return nil, false
+	}
+
+	defer func() { <-c.reading }()
 
 	// Another request can have read the providers while this one waited.
 	if again := c.last.Load(); again != last {
 		return again.rules, true
 	}
 
-	return h.readHeaderRules(ctx, last)
+	return h.readHeaderRules(r, last)
 }
 
-// readHeaderRules reads the providers and keeps the answer. The caller holds
-// the mutex of the cache, and last is the last answer, or nil.
-func (h *Handler) readHeaderRules(ctx context.Context, last *headerRules) ([]headerauth.Rule, bool) {
+// tryEnter takes the right to read the providers, unless another request has it.
+func (c *headerRuleCache) tryEnter() bool {
+	select {
+	case c.reading <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// waitEnter waits for the right to read the providers. It returns false when ctx
+// ends first.
+func (c *headerRuleCache) waitEnter(ctx context.Context) bool {
+	select {
+	case c.reading <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// readHeaderRules reads the providers and keeps the answer. The caller entered
+// the cache, and last is the last answer, or nil.
+func (h *Handler) readHeaderRules(r *http.Request, last *headerRules) ([]headerauth.Rule, bool) {
 	c, now := h.headers, h.signIn.sessions.Now()
 
 	if last == nil && !c.failedAt.IsZero() && now.Sub(c.failedAt).Abs() < headerRulesRetry {
@@ -211,19 +250,25 @@ func (h *Handler) readHeaderRules(ctx context.Context, last *headerRules) ([]hea
 
 	// The answer serves other requests too, so the end of this request does not
 	// stop the read.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), headerRulesTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), headerRulesTimeout)
 	defer cancel()
 
 	providers, err := h.signIn.admin.List(ctx)
 
 	switch {
 	case err == nil:
-		next := &headerRules{readAt: now, rules: rulesOf(providers)}
+		next := &headerRules{readAt: now, broken: damagedText(providers), rules: rulesOf(providers)}
+		if next.newDamage(last) {
+			h.reportDamaged(ctx, r, next.broken)
+		}
+
 		c.last.Store(next)
 
 		return next.rules, true
 	case last == nil:
-		c.failedAt = now
+		// The time after the read: a read that ran into its time limit is older than
+		// the retry time at its start, and each request that waits would read again.
+		c.failedAt = h.signIn.sessions.Now()
 
 		h.logger.ErrorContext(ctx, "the first read of the header providers failed; the server refuses requests",
 			slog.String("error", err.Error()))
@@ -232,18 +277,33 @@ func (h *Handler) readHeaderRules(ctx context.Context, last *headerRules) ([]hea
 	default:
 		h.logger.WarnContext(ctx, "the read of the header providers failed; the server keeps the last list",
 			slog.String("error", err.Error()))
-		c.last.Store(&headerRules{readAt: now, rules: last.rules})
+		c.last.Store(&headerRules{readAt: now, broken: last.broken, rules: last.rules})
 
 		return last.rules, true
 	}
 }
 
-// rulesOf returns the rule of each enabled header provider.
+// rulesOf returns the rule of each enabled header provider. A header provider
+// that is damaged trusts no proxy, so its header is removed for each client. The
+// name of its header can be damaged too, so the headers of the presets are then
+// removed as well, unless the client is a proxy of a sound provider.
 func rulesOf(providers []session.ProviderConfig) []headerauth.Rule {
 	var rules []headerauth.Rule
 
 	for i := range providers {
-		if p := &providers[i]; p.Mode == session.ModeHeader && p.Enabled {
+		p := &providers[i]
+
+		if damaged(p) {
+			for _, name := range append(session.PresetHeaders(), p.HeaderName) {
+				if name != "" {
+					rules = append(rules, headerauth.Rule{ProviderID: p.ID, Header: name, TrustedProxies: nil})
+				}
+			}
+
+			continue
+		}
+
+		if p.Mode == session.ModeHeader && p.Enabled {
 			rules = append(rules, headerauth.Rule{
 				ProviderID: p.ID, Header: p.HeaderName, TrustedProxies: p.HeaderTrustedProxies,
 			})
@@ -251,4 +311,42 @@ func rulesOf(providers []session.ProviderConfig) []headerauth.Rule {
 	}
 
 	return rules
+}
+
+// damaged reports whether the server cannot use the stored provider p: it cannot
+// read a list of p, or p is a header provider that the current rules refuse. A
+// change or a restore outside the API can leave such a row.
+func damaged(p *session.ProviderConfig) bool {
+	return len(p.Unreadable) > 0 || (p.Mode == session.ModeHeader && p.Validate() != nil)
+}
+
+// damagedText names each damaged provider with its reason, or returns "".
+func damagedText(providers []session.ProviderConfig) string {
+	var out []string
+
+	for i := range providers {
+		if damaged(&providers[i]) {
+			out = append(out, fmt.Sprintf("%s: %v", providers[i].ID, providers[i].Validate()))
+		}
+	}
+
+	return strings.Join(out, "; ")
+}
+
+// reportDamaged writes one ERROR line and one audit entry for the damaged
+// providers in text. The caller calls it when the text changes, not for each
+// request. The request r only started the read.
+func (h *Handler) reportDamaged(ctx context.Context, r *http.Request, text string) {
+	h.logger.ErrorContext(ctx, "a stored sign-in provider is damaged; it signs nobody in",
+		slog.String("providers", text))
+
+	var p identity.Principal
+
+	p.Subject = "sign-in:header"
+
+	h.guard.RecordKeyed(ctx, r, p, denials.Denial{
+		Action: identity.Action(session.ActionSignIn), Object: identity.ServerObject(),
+		Reason:       "a stored sign-in provider is damaged and signs nobody in: " + text,
+		ReasonWithin: nil, Window: 0,
+	}, denials.KeyHint{Code: "damaged-provider", ByClient: false})
 }

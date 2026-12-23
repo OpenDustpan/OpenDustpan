@@ -167,7 +167,7 @@ func writeServerProviderConfig(ctx context.Context, s *postgres.Store, i int) er
 			EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
 		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
-		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
 		Version:    1,
 		AutoCreate: true,
 		Enabled:    false,

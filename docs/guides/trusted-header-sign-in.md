@@ -109,7 +109,21 @@ When the server cannot read the providers, it uses the last list that it read
 and writes a WARN line. A server that has never read them does not know which
 headers to remove. It answers 503 with the code
 `sign-in.providers-unavailable` to each request except the probes under
-`/health/`, and writes an ERROR line and an audit entry.
+`/health/`, and writes an ERROR line and an audit entry. It reads them again
+after 1 second, so it recovers without a restart. The 503 also stops `/metrics`.
+
+### A damaged provider
+
+A restore or a change of the database outside the API can leave a provider that
+the server cannot read or that its rules refuse. Only that provider is off: it
+signs nobody in, and the other providers and all tokens work. The server then
+removes its header and the header of each preset from every request, except from
+a proxy of a sound provider that reads the same header. It writes an ERROR line
+and one audit entry with the reason.
+
+The API names the settings that it cannot read in `unreadable`, for example
+`["header.trustedProxies"]`. Set each of them again with a `PATCH`, or delete the
+provider.
 
 A removed header writes a denied audit entry. Its reason starts with
 `sign-in.untrusted-proxy` and names the provider and the address of the

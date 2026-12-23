@@ -48,6 +48,7 @@ func newProviderConfig(id string) session.ProviderConfig {
 		OAuth:        noOAuth(), CASServerURL: "", CASSubjectAttribute: "",
 		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
 		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+		Unreadable: nil,
 		Version:    1,
 		AutoCreate: true,
 		Enabled:    true,
@@ -315,6 +316,17 @@ func testProviderRefusesInvalid(t *testing.T, s Store) {
 
 	if _, err := s.GetProviderConfig(t.Context(), "corp"); !errors.Is(err, session.ErrProviderNotFound) {
 		t.Fatalf("get after a refused create = %v, want ErrProviderNotFound", err)
+	}
+
+	for _, id := range []string{
+		session.DevProviderID, session.LocalProviderID, "housekeeping", "identity-provider", "scim-token", "sign-in",
+		"system", "token",
+	} {
+		if err := s.CreateProviderConfig(t.Context(), newProviderConfig(id), providerEntry(id, at(5))); !errors.Is(
+			err, session.ErrInvalidProvider,
+		) {
+			t.Errorf("create with the reserved ID %q = %v, want ErrInvalidProvider", id, err)
+		}
 	}
 }
 

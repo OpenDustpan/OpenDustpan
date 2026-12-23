@@ -27,6 +27,11 @@ const (
 	awsALBHeader    = "X-Amzn-Oidc-Data"
 )
 
+// PresetHeaders returns the name of the header of each preset that fixes one.
+func PresetHeaders() []string {
+	return []string{googleIAPHeader, awsALBHeader}
+}
+
 // Limits of the settings of a header provider.
 const (
 	maxHeaderText    = 512
@@ -235,15 +240,19 @@ func validHeaderText(s string) bool {
 
 // validHeaderIssuer reports whether s can be the issuer of a signed token. An
 // issuer is often a URL, but some proxies send their host name. It is compared
-// byte for byte.
+// byte for byte. It has no "#": that byte separates the parts of the binding, so
+// two different providers never have the same binding.
 func validHeaderIssuer(s string) bool {
-	if !validHeaderText(s) {
+	if !validHeaderText(s) || strings.Contains(s, "#") {
 		return false
 	}
 
 	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
 
-	return err == nil && u.User == nil
+	return u.User == nil
 }
 
 // validHeaderKeyURL reports whether s is an absolute https URL with a host and

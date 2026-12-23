@@ -63,6 +63,23 @@ const DevProviderID = "dev"
 // user records. No identity provider can take it.
 const LocalProviderID = "local"
 
+// ReservedProviderID reports whether no identity provider can have id. The
+// subject of a person starts with the provider ID and a colon, and the server
+// uses these prefixes for its own subjects: the dev person, the housekeeping
+// principals, an identity provider and a SCIM token that remove members, the
+// local users, a sign-in with no person ("sign-in:<provider ID>"), the system
+// and a refused access token. A provider with such an ID could name one of them in
+// the audit log.
+func ReservedProviderID(id string) bool {
+	switch id {
+	case DevProviderID, LocalProviderID, "housekeeping", "identity-provider", "scim-token", "sign-in",
+		"system", "token":
+		return true
+	default:
+		return false
+	}
+}
+
 // SubjectPrefix returns the prefix of the subject of each person who signs
 // in with the provider id: the subject is "<provider ID>:<sub>".
 func SubjectPrefix(id string) string {
@@ -110,9 +127,26 @@ type ProviderConfig struct {
 	HeaderSignerARN      string
 	HeaderClientID       string
 	HeaderTrustedProxies []netip.Prefix
-	Version              int64
-	AutoCreate           bool
-	Enabled              bool
+	// Unreadable names the lists of a stored provider that the store cannot
+	// decode, from SettingScopes and SettingTrustedProxies. Such a list is empty
+	// here. No store keeps this field. Validate refuses the provider, so it signs
+	// nobody in, until a change sets each of these lists.
+	Unreadable []string
+	Version    int64
+	AutoCreate bool
+	Enabled    bool
+}
+
+// Names of the lists in ProviderConfig.Unreadable. They are the names in the API.
+const (
+	SettingScopes         = "scopes"
+	SettingTrustedProxies = "header.trustedProxies"
+)
+
+// CanSignIn reports whether a person can start a sign-in through p: p is enabled
+// and the store can decode it.
+func (p ProviderConfig) CanSignIn() bool {
+	return p.Enabled && len(p.Unreadable) == 0
 }
 
 // Binding returns what identifies the people of p, for BindProviders.
@@ -154,6 +188,11 @@ func (p ProviderConfig) Binding() Provider {
 // Validate returns ErrInvalidProvider for a provider that a store must
 // not keep.
 func (p ProviderConfig) Validate() error {
+	if len(p.Unreadable) > 0 {
+		return fmt.Errorf("%w: the server cannot read the stored value of %s: set it again, or delete the provider",
+			ErrInvalidProvider, strings.Join(p.Unreadable, ", "))
+	}
+
 	if err := p.validateNames(); err != nil {
 		return err
 	}
@@ -203,12 +242,8 @@ func (p ProviderConfig) validateNames() error {
 		return fmt.Errorf("%w: the provider ID %q does not match %s", ErrInvalidProvider, p.ID, providerIDPattern)
 	}
 
-	if p.ID == DevProviderID {
-		return fmt.Errorf("%w: the provider ID %q is reserved for the dev sign-in", ErrInvalidProvider, p.ID)
-	}
-
-	if p.ID == LocalProviderID {
-		return fmt.Errorf("%w: the provider ID %q is reserved for the local users", ErrInvalidProvider, p.ID)
+	if ReservedProviderID(p.ID) {
+		return fmt.Errorf("%w: the provider ID %q is reserved: use another ID", ErrInvalidProvider, p.ID)
 	}
 
 	if err := p.validateMode(); err != nil {
@@ -581,10 +616,14 @@ type ProviderConfigStore interface {
 	// the ID has another binding, and ErrInvalidProvider for a provider that
 	// fails Validate.
 	CreateProviderConfig(ctx context.Context, p ProviderConfig, e audit.Entry) error
-	// GetProviderConfig returns the provider id, or ErrProviderNotFound.
+	// GetProviderConfig returns the provider id, or ErrProviderNotFound. A list
+	// of the provider that the store cannot decode is empty and is in
+	// Unreadable: it is no error, so that one damaged row does not stop the
+	// others and an administrator can repair or delete it.
 	GetProviderConfig(ctx context.Context, id string) (ProviderConfig, error)
 	// ListProviderConfigs returns every stored provider, ordered by ID. It
-	// returns an empty list when the store holds none.
+	// returns an empty list when the store holds none. It treats a list that it
+	// cannot decode as GetProviderConfig does.
 	ListProviderConfigs(ctx context.Context) ([]ProviderConfig, error)
 	// UpdateProviderConfig replaces the provider p.ID with p when its
 	// stored version is p.Version-1, and binds the ID as CreateProviderConfig

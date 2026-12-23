@@ -1,12 +1,12 @@
 package dustpan
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/headerauth"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -255,18 +255,39 @@ func TestStoredProvidersRecreatedID(t *testing.T) {
 	}
 }
 
-// TestStoredProviderRefusesDevID proves the layer of the lookup: the sign-in
-// routes find no provider with the reserved ID of the dev sign-in. The lookup
-// refuses before it asks the store, so a row with that ID, such as an older
-// version might have left, never signs a person in.
-func TestStoredProviderRefusesDevID(t *testing.T) {
+// stoppedProviderStore refuses each read of a provider.
+type stoppedProviderStore struct{ providerStores }
+
+var errProviderStoreStopped = errors.New("the provider store is stopped")
+
+// GetProviderConfig implements session.ProviderConfigStore.
+func (stoppedProviderStore) GetProviderConfig(context.Context, string) (session.ProviderConfig, error) {
+	var none session.ProviderConfig
+
+	return none, errProviderStoreStopped
+}
+
+// TestStoredProviderRefusesReservedIDs proves the layer of the lookup: the
+// sign-in routes find no provider with a reserved ID. The lookup refuses
+// before it asks the store, so a row with that ID, such as an older version
+// might have left, never signs a person in. The store of this test refuses
+// each read, so a lookup that asks it gets an error.
+func TestStoredProviderRefusesReservedIDs(t *testing.T) {
 	t.Parallel()
 
-	f := newStoredFixture(t)
+	f := newStoredFixtureWith(t, func(st providerStores) providerStores {
+		return stoppedProviderStore{providerStores: st}
+	})
 
-	got, found, err := f.lookup.Provider(t.Context(), session.DevProviderID)
-	if err != nil || found || got.ID != "" {
-		t.Fatalf("Provider(dev) = %+v, found %v, %v; want no provider", got, found, err)
+	if _, _, err := f.lookup.Provider(t.Context(), "beta"); !errors.Is(err, errProviderStoreStopped) {
+		t.Fatalf("Provider(beta) = %v, want the error of the store", err)
+	}
+
+	for _, id := range []string{session.DevProviderID, "housekeeping", "identity-provider", "token"} {
+		got, found, err := f.lookup.Provider(t.Context(), id)
+		if err != nil || found || got.ID != "" {
+			t.Errorf("Provider(%s) = %+v, found %v, %v; want no provider", id, got, found, err)
+		}
 	}
 }
 
@@ -279,11 +300,11 @@ func TestStoredProvidersRefuseAModeWithNoMethod(t *testing.T) {
 
 	f := newStoredFixture(t)
 
-	// The header mode has a method, and its method refuses a record with no
-	// header settings.
+	// The header mode has a method, and the build refuses a record with no header
+	// settings.
 	for mode, want := range map[session.ProviderMode]error{
 		session.ModeSAML: session.ErrInvalidProvider, session.ModeLDAP: session.ErrInvalidProvider,
-		session.ModeHeader: headerauth.ErrConfig, "": session.ErrInvalidProvider,
+		session.ModeHeader: session.ErrInvalidProvider, "": session.ErrInvalidProvider,
 		"kerberos": session.ErrInvalidProvider,
 	} {
 		p := session.ProviderConfig{
@@ -294,7 +315,7 @@ func TestStoredProvidersRefuseAModeWithNoMethod(t *testing.T) {
 				UsernameClaim: "", EmailClaim: "",
 			}, CASServerURL: "", CASSubjectAttribute: "",
 			HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
-			HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+			HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
 		}
 
 		got, err := f.lookup.build(t.Context(), &p)
@@ -348,5 +369,38 @@ func TestStoredProviderSwitchFailsClosed(t *testing.T) {
 
 	if on, err := f.lookup.enabled("beta")(ctx); on || err != nil {
 		t.Fatalf("switch of a disabled provider = %v, %v, want off", on, err)
+	}
+}
+
+// damagedScopes is a store that shows each provider with scopes that it cannot
+// decode.
+type damagedScopes struct{ providerStores }
+
+func (s damagedScopes) GetProviderConfig(ctx context.Context, id string) (session.ProviderConfig, error) {
+	p, err := s.providerStores.GetProviderConfig(ctx, id)
+	p.Scopes, p.Unreadable = []string{}, []string{session.SettingScopes}
+
+	return p, err
+}
+
+// TestStoredProviderWithDamagedScopesIsOff proves that the lookup builds no
+// client for a provider with a list that the store cannot decode.
+func TestStoredProviderWithDamagedScopesIsOff(t *testing.T) {
+	t.Parallel()
+
+	f := newStoredFixtureWith(t, func(st providerStores) providerStores { return damagedScopes{st} })
+
+	var in session.ProviderInput
+
+	in.ID, in.Mode, in.Issuer, in.DisplayName = "beta", session.ModeOIDC, "https://beta.example", "Beta"
+	in.ClientID, in.ClientSecret, in.Enabled = "dustpan", "secret", true
+
+	if _, err := f.admin.Create(t.Context(), adminEntry(), in); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	got, found, err := f.lookup.Provider(t.Context(), "beta")
+	if !errors.Is(err, session.ErrMethodUnavailable) || found || got.Method != nil {
+		t.Fatalf("lookup = %+v, %t, %v; want ErrMethodUnavailable and no method", got, found, err)
 	}
 }
