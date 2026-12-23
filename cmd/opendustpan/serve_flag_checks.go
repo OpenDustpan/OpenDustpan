@@ -69,7 +69,7 @@ func (f *serveFlags) checkLDAPFlags() error {
 		return refuse("ldap-provider", errProviderID, nil)
 	}
 
-	if reservedProviderID(f.ldap.providerID) {
+	if session.ReservedProviderID(f.ldap.providerID) {
 		return refuse("ldap-provider", errReservedID, nil)
 	}
 
@@ -202,7 +202,7 @@ func (f *serveFlags) checkOIDCFlags() error {
 		return refuse("oidc-provider", errProviderID, nil)
 	}
 
-	if reservedProviderID(f.oidcProvider) {
+	if session.ReservedProviderID(f.oidcProvider) {
 		return refuse("oidc-provider", errReservedID, nil)
 	}
 
@@ -220,12 +220,6 @@ func (f *serveFlags) checkOIDCFlags() error {
 	f.passed("oidc-provider")
 
 	return nil
-}
-
-// reservedProviderID reports whether id is an ID that the server keeps for the
-// dev sign-in or for the local users.
-func reservedProviderID(id string) bool {
-	return id == session.DevProviderID || id == session.LocalProviderID
 }
 
 // checkOriginFlags refuses an --allowed-origins item that the server refuses.

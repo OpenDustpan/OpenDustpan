@@ -38,7 +38,7 @@ const (
 	)
 	errProxyHeader = cli.ReasonError("use x-forwarded-for or forwarded")
 	errProviderID  = cli.ReasonError("use 1 to 32 lower-case letters, digits and '-', and start with a letter")
-	errReservedID  = cli.ReasonError("the ID is reserved for the dev and local sign-in: use another ID")
+	errReservedID  = cli.ReasonError("the ID is reserved: use another ID")
 	errOIDCIssuer  = cli.ReasonError("use the https URL of the issuer, or http for a loopback host, with no user " +
 		"information, query or fragment")
 	errAllowedOrigin = cli.ReasonError("use http:// or https:// with a host and an optional port, in lower case, " +
