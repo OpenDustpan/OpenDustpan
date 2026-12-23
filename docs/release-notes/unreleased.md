@@ -76,7 +76,8 @@ that the first release notes must hold.
   a number of bytes. The log itself is not damaged.
 - This build records the right values for a new redaction. It does not change
   the records of an earlier build.
-- What to do: redact each such log one more time, with a text that is in its
-  current version, as the jobs guide shows. The new version has a right
-  record, and the next backup succeeds. For a dev data directory you can run
+- What to do: redact the current version of each such log one more time, as
+  the jobs guide shows. Send `[redacted]` as the match. The text of the log
+  does not change. The new version has a right record, and the next backup
+  succeeds. For a dev data directory you can run
   `opendustpan dev reset` instead, which starts with an empty database.

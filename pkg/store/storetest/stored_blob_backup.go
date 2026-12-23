@@ -194,15 +194,16 @@ func testReplacedLogBackup(t *testing.T, newRig StoredBlobBackupFactory) {
 
 // testReplacedLogRepair proves the way out for a log version that an earlier
 // build recorded with the size of its plaintext and no MD5. The backup refuses
-// it. One more redaction of the log makes a version with a right record, and
-// the next backup succeeds.
+// it. A redaction that replaces the marker by itself makes a version with the
+// same text and a right record, and the next backup succeeds.
 func testReplacedLogRepair(t *testing.T, newRig StoredBlobBackupFactory) {
 	t.Helper()
 
 	in := newStoredBlobInput(t)
 	source := newRig(t, in)
-	log := jobtest.SeedReplacedLog(t, source.Recorder, source.Redactions, "the log without the token\n")
-	seedNamespace(t, source, in.Key)
+	text := "token=" + job.RedactMarker + "\n"
+	log := jobtest.SeedReplacedLog(t, source.Recorder, source.Redactions, text)
+	ns := seedNamespace(t, source, in.Key)
 
 	if err := source.Eraser.SetPlainLogChunkDigests(t.Context()); err != nil {
 		t.Fatalf("set the wrong digests: %v", err)
@@ -213,8 +214,12 @@ func testReplacedLogRepair(t *testing.T, newRig StoredBlobBackupFactory) {
 		t.Fatalf("backup with the wrong record = %v, want ErrFailed that names %s", err, log.Version())
 	}
 
-	log.Replace(t, "the log without the token and the name\n")
+	log.Replace(t, text)
 	checkLogBlobsCopied(t, in, source, runStoredBlobBackup(t, source), log.Version())
+
+	if got := jobtest.ReadLog(t, source.Recorder, ns.Name, log.Version()); got != text {
+		t.Errorf("log after the repair = %q, want the same text %q", got, text)
+	}
 }
 
 // seedNamespace makes a data key in the namespace of the seeded log, which the

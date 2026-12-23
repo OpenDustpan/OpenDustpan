@@ -244,6 +244,28 @@ func TestServiceActionsRedactReplacesInOnePass(t *testing.T) {
 	}
 }
 
+// TestServiceActionsRedactOfTheMarkerKeepsTheText proves the way out for a log
+// version with a wrong record: a redaction of the marker makes a new version
+// with the same text.
+func TestServiceActionsRedactOfTheMarkerKeepsTheText(t *testing.T) {
+	t.Parallel()
+
+	const text = "token=[redacted] and [redacted]\n"
+
+	arts := newSvcArtifacts(text)
+	r := redactRig(t, arts)
+	r.seedLog(nil)
+
+	got, err := r.svc.RedactLog(t.Context(), actorOf("carol"), approveID, redactReq("repair", job.RedactMarker))
+	if err != nil {
+		t.Fatalf("RedactLog = %v", err)
+	}
+
+	if string(arts.replaced) != text || got.Matches != 2 {
+		t.Errorf("new text = %q with %d matches, want %q with 2", arts.replaced, got.Matches, text)
+	}
+}
+
 // TestServiceActionsRedactTakesTheLongestMatch checks that, at each position,
 // the longest match wins, so that no tail of a longer secret stays in the log.
 func TestServiceActionsRedactTakesTheLongestMatch(t *testing.T) {
