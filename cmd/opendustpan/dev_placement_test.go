@@ -66,7 +66,10 @@ func TestDevFirstStartMakesThePlacementRule(t *testing.T) {
 	}
 
 	banner := r.stderr.String()
-	for _, want := range []string{"Rule:     ", "everything", "curl -X DELETE", "/placement-rules/<id>"} {
+	for _, want := range []string{
+		"Rule:     ", "everything", "/placement-rules/<id>",
+		`printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- -X DELETE `,
+	} {
 		if !strings.Contains(banner, want) {
 			t.Errorf("the banner lacks %q:\n%s", want, banner)
 		}
