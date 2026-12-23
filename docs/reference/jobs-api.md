@@ -466,7 +466,7 @@ Pulumi and the data sources of OpenTofu.
 | The state holds 3 resources | `failed` | `the destroy left 3 resources in the state` |
 | The server cannot count the resources | `failed` | `the server cannot confirm the destroy: it cannot count the resources in the state` |
 
-When the state holds resources, read it, correct the cause and start the destroy
+When the state holds resources, read it to see which ones. Then start the destroy
 again.
 
 The server cannot count when OpenTofu encrypted the state on the client, when the
