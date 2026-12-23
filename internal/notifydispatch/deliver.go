@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/notify/post"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/notify/sinks"
@@ -243,6 +244,12 @@ func (r *run) send(ctx context.Context, n notify.Notification) string {
 		// Defense in depth: the sender guards the dial too; this check stays
 		// so that a refused address never reaches the sender.
 		return r.abandoned(ctx, notify.ClassRefused)
+	}
+
+	// The reader needs both unit IDs. No sender, including a custom one,
+	// needs the private source ID.
+	if n.Type == post.DeliveryDelayed {
+		n.Attributes = post.Attributes(n.Type, n.Attributes)
 	}
 
 	return r.deliver(ctx, sender, notify.Message{
