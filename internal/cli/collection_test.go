@@ -45,6 +45,7 @@ func commandRuns() map[string]cli.RunFunc {
 		"placement list":    cli.PlacementList,
 		"placement delete":  cli.PlacementDelete,
 		"runner pools list": cli.RunnerPoolsList,
+		"job plan":          cli.JobPlan,
 	}
 }
 
@@ -146,7 +147,7 @@ func serveCollectionCommands(t *testing.T, answers []commandAnswer) *httptest.Se
 
 func checkCollectionRequest(t *testing.T, r *http.Request, want commandAnswer) {
 	t.Helper()
-	if r.Method != want.method || r.URL.EscapedPath() != want.path || r.URL.RawQuery != "" {
+	if r.Method != want.method || r.URL.RequestURI() != want.path {
 		t.Errorf("request = %s %s, want %s %s", r.Method, r.URL, want.method, want.path)
 	}
 	if r.Header.Get("Authorization") != "Bearer test-token" {
