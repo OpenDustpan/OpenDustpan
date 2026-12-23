@@ -6397,7 +6397,7 @@ type pkg/forge.TreeKind string
 type pkg/forge.UnavailableError struct{After time.Duration; Reason string}
 type pkg/forge.UntrustedCommitError struct{Commit string; Check string}
 type pkg/forge/connectiontest.Factory func(t *testing.T) pkg/forge/connectiontest.Harness
-type pkg/forge/connectiontest.Harness struct{Store pkg/forge.Store; Operations pkg/durable.Store; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Audit func(t *testing.T, scope pkg/namespace.Name) []pkg/audit.Entry; SeedReceipts func(t *testing.T, n int, receivedAt time.Time); BreakAuditAppends func(t *testing.T)}
+type pkg/forge/connectiontest.Harness struct{Store pkg/forge.Store; Operations pkg/durable.Store; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Audit func(t *testing.T, scope pkg/namespace.Name) []pkg/audit.Entry; SeedReceipts func(t *testing.T, n int, receivedAt time.Time); BreakAuditAppends func(t *testing.T); Settings pkg/unitsettings.Store; Jobs pkg/job.Store; Unit func(t *testing.T, ns string, name string) pkg/identity.Object; SetJobState func(t *testing.T, id pkg/job.ID, state pkg/job.State)}
 type pkg/forge/forgetest.Access struct{Read bool; Write bool}
 type pkg/forge/forgetest.EntryKind int
 type pkg/forge/forgetest.Factory func(t *testing.T) pkg/forge/forgetest.Harness
@@ -8504,6 +8504,7 @@ var pkg/forge.ErrAssignmentNotFound error
 var pkg/forge.ErrAuth error
 var pkg/forge.ErrConflict error
 var pkg/forge.ErrConnectionExists error
+var pkg/forge.ErrConnectionInUse error
 var pkg/forge.ErrConnectionLimit error
 var pkg/forge.ErrConnectionNotFound error
 var pkg/forge.ErrDefaultConnection error

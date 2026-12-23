@@ -1796,6 +1796,33 @@ func (q *Queries) CountGateObjects(ctx context.Context, arg CountGateObjectsPara
 	return count, err
 }
 
+const countGitHostConnectionUses = `-- name: CountGitHostConnectionUses :one
+SELECT
+    (SELECT COUNT(*) FROM unit_settings AS s
+        WHERE s.namespace_id = n.id AND s.body::jsonb #>> '{codeLocation,connection}' = CAST($1 AS TEXT))
+    + (SELECT COUNT(*) FROM jobs AS j
+        WHERE j.namespace_id = n.id
+          AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+          AND j.body::jsonb #>> '{spec,location,connection}' = CAST($1 AS TEXT)) AS uses
+FROM namespaces AS n
+WHERE n.name = $2
+`
+
+type CountGitHostConnectionUsesParams struct {
+	ID        string
+	Namespace string
+}
+
+// Counts the settings of units and the jobs of the namespace that name the
+// connection. A terminal job does not count. The condition on the state is
+// the one of the index jobs_open.
+func (q *Queries) CountGitHostConnectionUses(ctx context.Context, arg CountGitHostConnectionUsesParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countGitHostConnectionUses, arg.ID, arg.Namespace)
+	var uses int32
+	err := row.Scan(&uses)
+	return uses, err
+}
+
 const countGitHostConnections = `-- name: CountGitHostConnections :one
 SELECT COUNT(*) FROM git_host_connections
 WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
