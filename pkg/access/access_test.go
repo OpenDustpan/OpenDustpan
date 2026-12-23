@@ -556,7 +556,6 @@ func unclassifiedActions() []identity.Action {
 		identity.ActionAgentUse,
 		identity.ActionAgentStartRun,
 		identity.ActionNamespaceManageAgent,
-		identity.ActionServerManageAgent,
 		identity.ActionServerAcceptAgentSecretAccess,
 		identity.ActionCallerManageAgentOptIns,
 		identity.ActionUnitObserve,
@@ -566,7 +565,6 @@ func unclassifiedActions() []identity.Action {
 		identity.ActionNamespaceManageSweeps,
 		identity.ActionNamespaceStartSweep,
 		identity.ActionServerLinkNamespaces,
-		identity.ActionBlueprintRead,
 		identity.ActionBlueprintSetContext,
 		// The offer of the first administrator has a route and still no
 		// family, on purpose: only a principal with Admin passes the
