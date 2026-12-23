@@ -2616,6 +2616,16 @@
       },
       "DecisionRecord": {
         "properties": {
+          "access": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DecisionRecordAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "action": {
             "type": "string"
           },
@@ -2696,6 +2706,7 @@
           }
         },
         "required": [
+          "access",
           "action",
           "at",
           "autoApply",
@@ -2716,6 +2727,28 @@
           "subject",
           "units",
           "warnings"
+        ],
+        "type": "object"
+      },
+      "DecisionRecordAccess": {
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionRecordPolicy"
+            },
+            "type": "array"
+          },
+          "object": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "digest",
+          "limits",
+          "object"
         ],
         "type": "object"
       },

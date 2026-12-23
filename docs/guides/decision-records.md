@@ -27,6 +27,14 @@ point, the outcome and the gates that the server evaluated. The record of a
 change decision point also holds the keys of the secret inputs of the change
 (`secretKeys`). A record never holds a secret value.
 
+When an access limit refuses a call on an object that is not a stack or a
+workspace, for example a namespace, the record has no unit. Its field `access`
+then holds the object, the SHA-256 of the facts and the result of each access
+limit. Refusals of the same principal and the same action by the same limits
+within 60 seconds share one record, and `object` names the first of them. The
+record of a call on a namespace that does not exist is a record of the
+installation.
+
 A record can say that no gate decided. The result is then `error`, and each unit
 has a `cause`, no gate and no `facts`. The change was refused. The cause is one
 of these texts:

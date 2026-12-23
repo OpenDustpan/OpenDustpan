@@ -461,11 +461,11 @@ func (s *Service) newRecord(c Change) Record {
 		AutoApply:      false,
 		Controls:       nil,
 		BreakGlass:     "",
-		OnlyGateErrors: false,
-		Action:         "",
-		Count:          1,
-		LastAt:         at,
-		Result:         ResultAllow,
+		OnlyGateErrors: false, Access: nil,
+		Action: "",
+		Count:  1,
+		LastAt: at,
+		Result: ResultAllow,
 	}
 }
 

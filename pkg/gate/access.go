@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -45,42 +46,65 @@ type limitVerdict struct {
 	failed    bool
 }
 
-// checkLimits evaluates the access limits of the scopes of the unit of
-// call, after the grants allowed it. A call on an object that is not a unit
-// is not implemented yet, and returns an error that wraps ErrUnavailable.
-func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessCall) error {
-	if !call.Object.IsUnit() {
-		return errNotImplemented
+// limitsOf returns the collection of the object of call, empty for none, and
+// the access limits of the scopes that hold the object.
+func (s *Service) limitsOf(ctx context.Context, call AccessCall) (collection.Name, []AccessLimit, error) {
+	var (
+		coll collection.Name
+		err  error
+	)
+
+	if call.Object.IsUnit() {
+		if coll, err = s.collectionOf(ctx, call.Object); err != nil {
+			return "", nil, fmt.Errorf("access limits of %s: %w", call.Action, err)
+		}
 	}
 
-	coll, err := s.collectionOf(ctx, call.Object)
+	chain, err := ObjectChain(call.Object, coll)
 	if err != nil {
-		return fmt.Errorf("access limits of %s: %w", call.Action, err)
-	}
-
-	chain, err := UnitChain(call.Object, coll)
-	if err != nil {
-		return fmt.Errorf("access limits of %s: %w", call.Action, err)
+		return "", nil, fmt.Errorf("access limits of %s: %w", call.Action, err)
 	}
 
 	cfg, err := s.snapshot(ctx, chain)
 	if err != nil {
-		return fmt.Errorf("access limits of %s: %w: %w", call.Action, ErrUnavailable, err)
+		return "", nil, fmt.Errorf("access limits of %s: %w: %w", call.Action, ErrUnavailable, err)
 	}
 
-	if len(cfg.AccessLimits) == 0 {
+	return coll, cfg.AccessLimits, nil
+}
+
+// hasLimits reports whether an access limit covers the object of call.
+func (s *Service) hasLimits(ctx context.Context, call AccessCall) (bool, error) {
+	_, limits, err := s.limitsOf(ctx, call)
+
+	return len(limits) > 0, err
+}
+
+// checkLimits evaluates the access limits of the scopes of the object of
+// call, after the grants allowed it.
+func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessCall) error {
+	coll, limits, err := s.limitsOf(ctx, call)
+	if err != nil {
+		return err
+	}
+
+	if len(limits) == 0 {
 		return nil
 	}
 
-	labels, err := s.labelsOf(ctx, call.Object)
-	if err != nil {
-		return fmt.Errorf("access limits of %s: %w", call.Action, err)
+	// The unit facts are empty for an object that is not a unit.
+	var labels []string
+
+	if call.Object.IsUnit() {
+		if labels, err = s.labelsOf(ctx, call.Object); err != nil {
+			return fmt.Errorf("access limits of %s: %w", call.Action, err)
+		}
 	}
 
 	lc := limitCheck{
 		subject: subject,
 		call:    call,
-		limits:  cfg.AccessLimits,
+		limits:  limits,
 		answer:  Answer{RequestID: "", Matched: nil, Diagnostics: nil, StateIndependent: nil},
 		facts: AccessFacts{
 			Schema:         accessSchema(),
@@ -217,38 +241,61 @@ func (s *Service) noteLimitRefusal(
 		return "", err
 	}
 
-	var empty Facts
-
-	empty.Schema = accessSchema()
-
 	at := s.now()
 	rec := Record{
 		ID: NewRecordID(), Point: "", Change: ChangeRef{Kind: ChangeAccess, ID: ""},
-		Namespace: lc.call.Object.Namespace(), At: at, Subject: lc.subject.ID,
-		SubjectID: lc.subject.PrincipalID, Schema: accessSchema(), PathSets: nil,
-		Units: []UnitResult{
-			{
-				Unit: UnitRef{
-					Object: lc.call.Object,
-				},
-				UnitID: lc.call.Object.UnitID(),
-				Facts:  empty,
-				Digest: digest,
-				Gates:  v.results, Cause: "",
-				Result: result,
-			},
-		},
+		Namespace: recordNamespace(lc.call.Object), At: at, Subject: lc.subject.ID,
+		SubjectID: lc.subject.PrincipalID, Schema: accessSchema(), PathSets: nil, Units: nil,
 		Requirements: nil, Warnings: nil, AutoApply: false, Controls: nil, BreakGlass: "", Result: result,
 		OnlyGateErrors: false,
-		Action:         string(lc.call.Action), Count: 1, LastAt: at,
+		Action:         string(lc.call.Action), Access: nil, Count: 1, LastAt: at,
 	}
 
-	fence, err := s.fences.Fence(ctx, rec.Namespace)
-	if err != nil {
-		return "", fmt.Errorf("fence of %s: %w", rec.Namespace, err)
+	if lc.call.Object.IsUnit() {
+		var empty Facts
+
+		empty.Schema = accessSchema()
+		rec.Units = []UnitResult{{
+			Unit: UnitRef{Object: lc.call.Object}, UnitID: lc.call.Object.UnitID(),
+			Facts: empty, Digest: digest, Gates: v.results, Cause: "", Result: result,
+		}}
+	} else {
+		rec.Access = &AccessRefusal{Object: lc.call.Object.String(), Digest: digest, Limits: v.results}
+	}
+
+	// A record of the installation takes the zero fence: no namespace holds it.
+	var fence namespace.Fence
+
+	if rec.Namespace != audit.ServerScope {
+		var err error
+
+		fence, err = s.fences.Fence(ctx, rec.Namespace)
+
+		// The call can name a namespace that does not exist, for example in its
+		// create. No namespace can hold the record then, so the installation holds
+		// it, and the record keeps the name in its object.
+		if errors.Is(err, ErrNotFound) {
+			var none namespace.Fence
+
+			rec.Namespace, fence, err = audit.ServerScope, none, nil
+		}
+
+		if err != nil {
+			return "", fmt.Errorf("fence of %s: %w", rec.Namespace, err)
+		}
 	}
 
 	return s.store.Records().NoteRefusal(ctx, rec, AccessRefusalWindow, fence)
+}
+
+// recordNamespace returns the namespace of the record of a refused call on obj:
+// its namespace, or audit.ServerScope for an object of the installation.
+func recordNamespace(obj identity.Object) namespace.Name {
+	if ns := obj.Namespace(); ns != "" {
+		return ns
+	}
+
+	return audit.ServerScope
 }
 
 // authAge returns the authentication age of subject in whole seconds.
