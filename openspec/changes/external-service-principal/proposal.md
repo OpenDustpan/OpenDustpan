@@ -97,7 +97,30 @@ Each quote is copied from the file in `docs/adr/`. A decision is owner-tagged wh
 - Quote: "A rename that leaves the pattern does not make a service principal a person again."
 - Quote: "`refuse`: the default."
 - Quote: "A schedule that a person owns never takes the identity or the rights of that person. This is a hard check in code."
+- Quote: "`skip`: the rule applies only to new accounts. The existing matches stay as they are, and the answer lists them."
+- Quote: "A preview route (a dry run) answers the principals that a rule would classify again, their count and the digest of the set, and changes nothing."
 - Effect: This change builds decisions 3 (items 2 and 3), 4 and 5.
+- Difference 1: the server stores the username and not the claims or the groups. So for a rule on a claim, an LDAP group or an OU, a preview and a `skip` give the number of persons that the rule may match, and not their names. `refuse` and `confirm` are refused while such a person exists.
+- Difference 2: decision 5 says that `apply` classifies "each existing principal that matches at the time of the write". For such a rule, the server classifies each one at its next sign-in.
+- Difference 3: a write that would classify the last site administrator, a break-glass account or a temporary administrator is refused as a whole. Decision 5 does not name this exception.
+- Conflict: none in the direction of the rule. The lead decided the three differences on 2026-12-22, and they are on the list for the project owner.
+
+**ADR 215: The namespace is the tenant, and OpenDustpan Cloud is multitenant** (owner-tagged (all decisions)).
+
+- Decisions that apply: 12 (current).
+- Changed by: ADR 248 changes decision 21. Chain to the end: ADR 248.
+- Current rule: this ADR, with ADR 248.
+- Quote: "The server never links two principals on a matching email address or a matching subject (ADR 216 decision 9)."
+- Effect: An account has one principal in each home. The key of the principal holds the home, and no answer in one home names the principal of another home.
+- Conflict: none.
+
+**ADR 216: Namespace administration and operator scope** (owner-tagged (all decisions)).
+
+- Decisions that apply: 9 (current).
+- Changed by: ADR 273 and ADR 393 change decision 8; ADR 407 extends decision 6. Chain to the end: ADR 273, ADR 393, ADR 407.
+- Current rule: this ADR, with ADR 273, 393, 407.
+- Quote: "A subject is unique only in its home and its identity provider."
+- Effect: Main has one unique index on the subject for the whole installation. This change does not change the index. The subject of a principal of an external account of a namespace holds the ID of the principal, so two homes never conflict.
 - Conflict: none.
 
 **ADR 54: Workload identity: OIDC and JWT token exchange, and mTLS** (not owner-tagged; its context quotes the owner on workload identity).
@@ -157,7 +180,8 @@ Questions considered and answered:
 - Which action creates a classification rule? The owner named `server:manage`, which the action list does not have. ADR 67 decisions 1 and 7 give the actions for principals: `server:manage-principals` for a rule of the installation and `namespace:manage-principals` for a rule of a namespace. Decided by the PM under the decision rule on 14 November 2026, recorded in ADR 369 "Not decided here" for the owner's review.
 - Is a glob of `*` alone refused or warned? Refused, as ADR 369 proposes. A refusal fails toward restriction. The owner can turn it into a warning.
 - How does a glob compare names? Exact bytes: no case folding and no Unicode normalization (ADR 369 decision 4). `System-x` does not match `system-*`. A lookalike character does not match.
-- How is the digest of a preview made? SHA-256 over the sorted principal IDs of the set, one per line. The IDs are stable, so the digest does not change with a rename.
+- How is the digest of a preview made? SHA-256 over the scope, the matcher and the sorted principal IDs of the set, each with its length. The IDs are stable, so the digest does not change with a rename.
+- What returns when an administrator makes a principal a person again? The sign-in factors, whose records stayed. The sessions and the personal tokens stay ended.
 - Does `apply` need its own permission, as the override of ADR 309 decision 3 does? No. `apply` is a value of the rule write, and the rule write already needs the administration action. The audit entry records the set.
 - How does an exchange check that an account is active? For GitLab, through the user API of the instance with the connection of the installation; for LDAP, through a read of the entry by its `entryUUID` or `objectGUID`. An answer that the server cannot read is inactive (fail closed).
 - Does a service principal from an external source get a token with no exchange? No. It acts only through a token exchange or a job token.

@@ -30,11 +30,19 @@ A classification rule SHALL make a matching principal of kind `service`, with no
 
 ### Requirement: A classification ends the access of a person
 
-When a rule classifies a principal of kind `person`, the server SHALL end its console sessions, SHALL make its sign-in factors unusable without a delete of their records, and SHALL write an audit entry that names the rule. The server SHALL refuse to classify a break-glass account, a temporary administrator and the last site administrator, with an audit entry.
+When a rule classifies a principal of kind `person`, the server SHALL end its console sessions, SHALL revoke its personal tokens, SHALL make its sign-in factors unusable without a delete of their records, and SHALL write an audit entry that names the rule. The server SHALL refuse to classify a break-glass account, a temporary administrator and the last site administrator, with an audit entry.
 
 #### Scenario: Person with a session and a passkey
 - **WHEN** a rule classifies a person who has a console session and a passkey
 - **THEN** the session ends, the passkey no longer signs in, and its record stays
+
+#### Scenario: Person again
+- **WHEN** an administrator deletes the classification of that principal
+- **THEN** it is a person again, the passkey signs in, and the ended session and the revoked tokens stay ended
+
+#### Scenario: Labeled service principal
+- **WHEN** an administrator deletes the classification of a principal that was a service principal before the rule
+- **THEN** it stays a service principal
 
 #### Scenario: Last site administrator
 - **WHEN** a write with `apply` would classify the last site administrator
@@ -42,7 +50,7 @@ When a rule classifies a principal of kind `person`, the server SHALL end its co
 
 ### Requirement: A rule on a claim or on an LDAP entry applies at each sign-in
 
-The server SHALL evaluate a rule on a claim, an LDAP group or an LDAP OU at each sign-in and at each token exchange. It SHALL apply the rule to a principal that is not older than the last write of the rule, and to each principal when that write had `apply`. An evaluation that fails SHALL refuse the sign-in or the exchange.
+The server SHALL evaluate a rule on a claim, an LDAP group or an LDAP OU at each sign-in and at each token exchange. It SHALL apply the rule to a person who is not older than the last write that changed the matcher or had `apply`, and to each person when the last write had `apply`. An evaluation that fails, or a fact that the server does not know, SHALL refuse the sign-in or the exchange.
 
 #### Scenario: Existing person and apply
 - **WHEN** a claim rule is written with `apply` and an existing person signs in with a token that matches
@@ -55,6 +63,18 @@ The server SHALL evaluate a rule on a claim, an LDAP group or an LDAP OU at each
 #### Scenario: Person again after the write
 - **WHEN** an administrator made a principal a person again after the last write of a claim rule, and its token still matches
 - **THEN** the principal stays a person
+
+#### Scenario: Change of the owner of a rule
+- **WHEN** a write with `skip` changes only the owner of a claim rule
+- **THEN** the rule reaches no person that it did not reach before
+
+#### Scenario: Claim that is not a string
+- **WHEN** a claim rule names a claim and the token has a list in that claim
+- **THEN** the server refuses the sign-in and writes an audit entry
+
+#### Scenario: Clocks that differ
+- **WHEN** an administrator makes a principal a person again on a server whose clock is behind the server that wrote the rule
+- **THEN** the principal stays a person at its next sign-in
 
 ### Requirement: Glob grammar and exact bytes
 

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // MaxReclassified is the most existing principals that one rule write
@@ -48,8 +49,9 @@ const (
 	ExistingSkip ExistingPrincipals = "skip"
 	// ExistingConfirm classifies the set of a preview, and only that set.
 	ExistingConfirm ExistingPrincipals = "confirm"
-	// ExistingApply classifies each principal that matches at the write. A
-	// rule that needs a sign-in classifies each one at its next sign-in.
+	// ExistingApply classifies each person that matches at the write, also one
+	// that an administrator made a person again. A rule that needs a sign-in
+	// classifies each one at its next sign-in.
 	ExistingApply ExistingPrincipals = "apply"
 )
 
@@ -68,29 +70,54 @@ func ParseExistingPrincipals(s string) (ExistingPrincipals, error) {
 	}
 }
 
-// ReclassifySet is the set of the existing principals that a rule would
-// classify.
+// ReclassifySet is the set of the existing persons that one rule would make
+// service principals. Only Preview and Reclassify make one, so a set always
+// belongs to its rule.
 type ReclassifySet struct {
+	digest  string
 	ids     []string
 	unknown int
 }
 
-// NewReclassifySet returns the set of the principals of accounts that r would
-// classify, sorted and each once. The caller gives the principals of the home
-// of the rule. The set leaves out a principal of another home and one that has
-// a classification. For a rule whose matcher NeedsSignIn, the set names no
-// principal: Unknown counts the principals that the rule may match.
-func NewReclassifySet(r Rule, existing []Principal) ReclassifySet {
+// Preview returns the set of existing that r would classify, sorted and each
+// once. The caller gives the principals of the home of the rule. The set leaves
+// out each service principal: its kind does not change. For a rule whose matcher
+// NeedsSignIn, the set names no principal: Unknown counts the persons that the
+// rule may match. It returns ErrRuleInvalid for the zero rule, and
+// ErrAccountInvalid for a principal of another home.
+func (r Rule) Preview(existing []StoredPrincipal) (ReclassifySet, error) {
+	var none ReclassifySet
+
+	if err := r.f.Scope.Validate(); err != nil {
+		return none, err
+	}
+
 	ids := make([]string, 0, len(existing))
 
 	for i := range existing {
 		p := existing[i]
-		if p.Record.Namespace != r.f.Scope.Namespace() || !p.Classification.IsZero() {
+
+		// Defense in depth: the query of the store reads one home. This check
+		// stays so that a wrong query never shows or changes a principal of
+		// another namespace. It does not rely on the query.
+		if p.f.Key.IsZero() || p.f.Record.Namespace != r.f.Scope.Namespace() {
+			return none, accountInvalid("a principal is not a principal of the home of the rule")
+		}
+
+		if p.f.Record.Kind != principal.KindPerson {
 			continue
 		}
 
-		if r.f.Matcher.NeedsSignIn() || r.f.Matcher.Matches(p.Account()) {
-			ids = append(ids, p.Record.ID)
+		matched := r.f.Matcher.NeedsSignIn()
+		if !matched {
+			var err error
+			if matched, err = r.f.Matcher.Matches(p.account()); err != nil {
+				return none, err
+			}
+		}
+
+		if matched {
+			ids = append(ids, p.f.Record.ID)
 		}
 	}
 
@@ -98,10 +125,34 @@ func NewReclassifySet(r Rule, existing []Principal) ReclassifySet {
 	ids = slices.Compact(ids)
 
 	if r.f.Matcher.NeedsSignIn() {
-		return ReclassifySet{ids: nil, unknown: len(ids)}
+		return ReclassifySet{digest: r.digest(nil), ids: nil, unknown: len(ids)}, nil
 	}
 
-	return ReclassifySet{ids: ids, unknown: 0}
+	return ReclassifySet{digest: r.digest(ids), ids: ids, unknown: 0}, nil
+}
+
+// digest returns the SHA-256 of the scope and the matcher of r and of ids, in
+// lowercase hex. Each part has its length in front of it, so two different
+// lists never give the same bytes. The IDs are stable, so a rename keeps the
+// digest.
+func (r Rule) digest(ids []string) string {
+	var b strings.Builder
+
+	add := func(parts ...string) {
+		fmt.Fprintf(&b, "%d\n", len(parts))
+
+		for _, p := range parts {
+			fmt.Fprintf(&b, "%d:%s\n", len(p), p)
+		}
+	}
+
+	add(r.f.Scope.Namespace().String(), string(r.f.Matcher.kind), r.f.Matcher.text)
+	add(slices.Sorted(slices.Values(r.f.Matcher.values))...)
+	add(ids...)
+
+	sum := sha256.Sum256([]byte(b.String()))
+
+	return hex.EncodeToString(sum[:])
 }
 
 // IDs returns a copy of the principal IDs, sorted.
@@ -115,20 +166,10 @@ func (s ReclassifySet) Count() int { return len(s.ids) }
 // that shows Count must show Unknown too, so that no one reads "none".
 func (s ReclassifySet) Unknown() int { return s.unknown }
 
-// Digest returns the SHA-256 of the sorted IDs, each with a line feed after
-// it, in lowercase hex. The IDs are stable, so a rename keeps the digest.
-func (s ReclassifySet) Digest() string {
-	var b strings.Builder
-
-	for _, id := range s.ids {
-		b.WriteString(id)
-		b.WriteByte('\n')
-	}
-
-	sum := sha256.Sum256([]byte(b.String()))
-
-	return hex.EncodeToString(sum[:])
-}
+// Digest returns the digest of the rule and of the set. A write with the value
+// confirm sends it back. It is no digest of a rule with another scope or
+// matcher.
+func (s ReclassifySet) Digest() string { return s.digest }
 
 // ReclassifyError is a refusal of a rule write with the counts of the current
 // set. It unwraps to ErrReclassifyRefused, ErrReclassifyStale,
@@ -151,20 +192,25 @@ func (e *ReclassifyError) Error() string {
 // Unwrap returns the sentinel of the refusal.
 func (e *ReclassifyError) Unwrap() error { return e.cause }
 
-// Decide returns the principals that a write with the value v classifies from
-// the current set. expectedDigest is the digest of a preview: confirm needs
-// it, and each other value refuses it. A store calls Decide in the
-// transaction of the write, with the set that it read there. An error refuses
-// the whole write.
-func (v ExistingPrincipals) Decide(set ReclassifySet, expectedDigest string) (ReclassifySet, error) {
-	none := ReclassifySet{ids: nil, unknown: 0}
+// Reclassify returns the persons that the write of r classifies from existing,
+// by the value Existing of r. expectedDigest is the digest of a preview: confirm
+// needs it, and each other value refuses it. A store calls Reclassify in the
+// transaction of the write, with the rule that it writes and the principals that
+// it read there. An error refuses the whole write.
+func (r Rule) Reclassify(existing []StoredPrincipal, expectedDigest string) (ReclassifySet, error) {
+	var none ReclassifySet
 
-	if v != ExistingConfirm && expectedDigest != "" {
+	if r.f.Existing != ExistingConfirm && expectedDigest != "" {
 		return none, fmt.Errorf("%w: expectedDigest needs the value confirm of existingPrincipals",
 			ErrRuleInvalid)
 	}
 
-	switch v {
+	set, err := r.Preview(existing)
+	if err != nil {
+		return none, err
+	}
+
+	switch r.f.Existing {
 	case ExistingRefuse:
 		return none, set.refuseAny()
 	case ExistingSkip:
@@ -175,11 +221,11 @@ func (v ExistingPrincipals) Decide(set ReclassifySet, expectedDigest string) (Re
 		}
 	case ExistingApply:
 	default:
-		// Defense in depth: ParseExistingPrincipals refuses an unknown value
-		// at the boundary. This case stays so that a value that skipped it
-		// classifies nothing. It does not rely on that check.
+		// Defense in depth: StoredRule refuses an unknown value. This case
+		// stays so that a value that skipped it classifies nothing. It does not
+		// rely on that check.
 		return none, fmt.Errorf("%w: unknown value %s of existingPrincipals", ErrRuleInvalid,
-			ident.Echo(string(v)))
+			ident.Echo(string(r.f.Existing)))
 	}
 
 	if set.Count() > MaxReclassified {
