@@ -76,7 +76,7 @@ func TestLeaseRequestsRefuseWhenTheJobEnded(t *testing.T) {
 func checkJobEndRefusal(t *testing.T, r leaseRequest) {
 	t.Helper()
 
-	f := newUpdates(t)
+	f := newJobUpdates(t)
 	s := f.startByJob(t)
 
 	if err := r.do(f.svc, f, s); errors.Is(err, stack.ErrLeaseInvalid) {
@@ -112,7 +112,7 @@ func checkJobEndRefusal(t *testing.T, r leaseRequest) {
 func TestWrongLeaseLearnsNothingOfTheJob(t *testing.T) {
 	t.Parallel()
 
-	f := newUpdates(t)
+	f := newJobUpdates(t)
 	s := f.startByJob(t)
 	f.endJob()
 
@@ -161,7 +161,7 @@ func TestLeaseHolderSavesUnderTheLease(t *testing.T) {
 			return err
 		}},
 	} {
-		f := newUpdates(t)
+		f := newJobUpdates(t)
 		s := f.startByJob(t)
 
 		if err := tc.do(f, s); err != nil {
