@@ -56,7 +56,7 @@ func TestForceUnlockNamesTheJobToTheService(t *testing.T) {
 
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequestWithContext(t.Context(), "UNLOCK", unitPath, http.NoBody)
-			tofuhttp.ForceUnlockAsAllowed(h, rec, req, p, obj, units.ws)
+			tofuhttp.ForceUnlockAsAllowed(h, rec, req, p, tofuhttp.Target{Object: obj, Workspace: units.ws})
 
 			if rec.Code != http.StatusForbidden || !slices.Equal(units.jobs, []string{p.JobMark()}) {
 				t.Fatalf("answer %d with the jobs %q, want 403 and %q: %s", rec.Code, units.jobs, p.JobMark(), rec.Body)

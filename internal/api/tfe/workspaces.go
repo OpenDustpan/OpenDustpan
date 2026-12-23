@@ -326,20 +326,26 @@ func (h *Handler) createWorkspace(
 		return
 	}
 
-	h.createPlaced(w, r, p, obj, ref.ref, placement)
+	h.createPlaced(w, r, p, placedCreate{obj: obj, ref: ref.ref, placement: placement})
 }
 
-// createPlaced makes the workspace ref at the checked placement and answers it.
+// placedCreate is a create whose placement the placer checked.
+type placedCreate struct {
+	obj       identity.Object
+	ref       workspace.Ref
+	placement workspace.Placement
+}
+
+// createPlaced makes the workspace of c and answers it.
 //
 // Defense in depth: the route and the placer refuse each create by a job. The service
 // gets each mark of a job token too, and does not rely on them.
 func (h *Handler) createPlaced(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
-	ref workspace.Ref, placement workspace.Placement,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, c placedCreate,
 ) {
 	ctx := r.Context()
 
-	ws, err := h.workspaces.Create(workspace.WithJob(ctx, p.JobMark()), ref, placement)
+	ws, err := h.workspaces.Create(workspace.WithJob(ctx, p.JobMark()), c.ref, c.placement)
 	if err != nil {
 		if errors.Is(err, workspace.ErrAlreadyExists) {
 			h.writeClassError(ctx, w, errorClass{
@@ -353,7 +359,7 @@ func (h *Handler) createPlaced(
 		// Defense in depth: the Placer refuses a create with no complete
 		// placement and records its own refusal; this entry does not rely on it,
 		// so a defect of the Placer still leaves an entry.
-		h.recordServiceNoCollection(r, p, obj, err)
+		h.recordServiceNoCollection(r, p, c.obj, err)
 		h.writeError(ctx, w, err)
 
 		return

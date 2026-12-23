@@ -157,11 +157,6 @@ decision can create, start and complete a preview. The server refuses the
 create and the start of an update, a refresh or a destroy. So such a phase gets
 no lease that writes a checkpoint.
 
-The start of an update gives the Pulumi CLI a lease. The CLI writes each checkpoint
-with this lease, and the server does not read the job again. So the CLI can save the
-resources that it made before a cancel. The lease also works after the job ended,
-until the update ends. To stop such an update, cancel it with your own access token.
-
 An apply job cannot restore an older version. It can import a deployment, and the
 content of this import can be old. The gates check the import as each other write.
 

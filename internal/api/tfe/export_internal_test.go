@@ -104,11 +104,11 @@ func ForceUnlockAsAllowed(
 	h.forceUnlockWorkspace(w, r, p, obj)
 }
 
-// CreateAsAllowed makes the workspace ref as if each check of the route and of the
-// placer before it allowed the caller.
-func CreateAsAllowed(
-	h *Handler, w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
-	ref workspace.Ref, placement workspace.Placement,
-) {
-	h.createPlaced(w, r, p, obj, ref, placement)
+// CreateAsAllowed makes the workspace ref with an empty placement, as if each check of
+// the route and of the placer before it allowed the caller.
+func CreateAsAllowed(h *Handler, w http.ResponseWriter, r *http.Request, p identity.Principal, ref workspace.Ref) {
+	var c placedCreate
+
+	c.ref = ref
+	h.createPlaced(w, r, p, c)
 }

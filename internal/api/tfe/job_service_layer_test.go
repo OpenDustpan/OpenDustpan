@@ -84,12 +84,10 @@ func TestCreateNamesTheJobToTheService(t *testing.T) {
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
 
-			var placement workspace.Placement
-
 			rec := httptest.NewRecorder()
 			tfe.CreateAsAllowed(
-				newTwoTokenHandlerWithAudit(t, ws, newFakeGuard(nil), newTestAudit()), rec, req, p, layerObject(t),
-				workspace.Ref{Namespace: "acme", Name: "fresh"}, placement,
+				newTwoTokenHandlerWithAudit(t, ws, newFakeGuard(nil), newTestAudit()), rec, req, p,
+				workspace.Ref{Namespace: "acme", Name: "fresh"},
 			)
 
 			if rec.Code != http.StatusCreated || len(jobs) != 1 || jobs[0] != p.JobMark() {
