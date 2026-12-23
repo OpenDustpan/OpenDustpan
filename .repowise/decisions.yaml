@@ -5232,6 +5232,18 @@ decisions:
   accepted_artifact: "docs/adr/0466-a-caller-who-has-not-signed-in-cannot-spend-the-passkey-sign-in-of-others.md"
   evidence:
   - "docs/adr/0466-a-caller-who-has-not-signed-in-cannot-spend-the-passkey-sign-in-of-others.md"
+- id: "adr-0467"
+  title: "ADR 467: The credential kind `server` names the work that the server starts by itself"
+  decision: "Each item is decided by the lead under the owner's delegation, 2026-12-22.\n1. **A new kind.** `server` is the credential kind of work that the server starts by itself. Access limits, gates and approval rules can name it as `context.principal.credential == \"server\"`. No client can present it: no authenticator gives it. A principal with this credential that is not a service is refused.\n2. **An old limit does not stop the housekeeping.** An access limit holds for a housekeeping principal only when its text holds the value `\"server\"`. The save refuses a limit that names a housekeeping principal by its ID and not the value `\"server\"`, because such a limit would never hold. A stored limit whose text the server cannot read holds for the housekeeping, so the call fails closed. This is a code rule, and the page of the code rules lists it.\n3. **An automatic start meets every gate.** The server checks the start of a plan or an apply as the service principal that it runs as, with the kind `server`. Each limit and each gate holds for it, also one that does not name `server`. A gate that needs an approval holds the job until the requirement is met. The start itself never counts as an approval.\n4. **A refusal is visible.** A refused automatic start writes an audit entry with the outcome `denied`. The entry names the rule and the event that started the work. A refused housekeeping call has a decision record and a `denied` entry.\n\nLater changes, from the status line of ADR 467: Decided by the lead under the owner's delegation, 2026-12-22."
+  reason: "The gates and the access limits know four credential kinds: `session`, `access-token`, `job-token` and `trust-token` (ADR 223 decision 4, ADR 226 decision 4). That list is an owner decision of 2026-10-18."
+  scope:
+  - "docs/adr/0467-the-credential-kind-server-for-the-work-of-the-server.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-22"
+  accepted_artifact: "docs/adr/0467-the-credential-kind-server-for-the-work-of-the-server.md"
+  evidence:
+  - "docs/adr/0467-the-credential-kind-server-for-the-work-of-the-server.md"
 - id: "adr-0469"
   title: "ADR 469: The limit of 1 hour of a SAML assertion includes the clock skew of 2 minutes"
   decision: "1. **The limit (PM).** The server refuses an assertion with no `NotOnOrAfter`, or with a `NotOnOrAfter` more than 1 hour and the clock skew of 2 minutes after the receipt.\n2. **The record (PM).** The record of a used assertion refuses a second use until the `NotOnOrAfter` and the clock skew. A record must outlive the last time at which the server accepts the assertion. If it ends earlier, a copy of the assertion signs in again in the time between.\n\nLater changes, from the status line of ADR 469: A decision of the lead (PM). ADR 321 marks the decision that this ADR changes \"(PM)\" too."

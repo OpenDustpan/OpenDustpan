@@ -497,7 +497,7 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 	if !e.stored {
 		return gate.Subject{
 			ID: p.Subject, PrincipalID: "", GroupIDs: nil, Kind: e.kind, Credential: e.credential,
-			AuthAt: authAt(ctx, e.credential), BreakGlassAccount: false, Job: nil,
+			AuthAt: authAt(ctx, e.credential), BreakGlassAccount: false, Housekeeping: false, Job: nil,
 		}, nil
 	}
 
@@ -511,9 +511,12 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 	// limits as each other credential does.
 	breakGlass := e.record.BreakGlass && e.credential == gate.CredentialSession
 
+	// Only the internal server credential of an exact built-in record qualifies.
+	housekeeping := e.credential == gate.CredentialServer && principal.IsBuiltinHousekeeping(e.record)
+
 	return gate.Subject{
 		ID: p.Subject, PrincipalID: e.record.ID, GroupIDs: groups, Kind: e.kind, Credential: e.credential,
-		AuthAt: authAt(ctx, e.credential), BreakGlassAccount: breakGlass, Job: nil,
+		AuthAt: authAt(ctx, e.credential), BreakGlassAccount: breakGlass, Housekeeping: housekeeping, Job: nil,
 	}, nil
 }
 
@@ -532,7 +535,7 @@ func (s principalSubjects) eligible(ctx context.Context, p identity.Principal) (
 		return none, err
 	}
 
-	credential, err := credentialKind(p.Credential)
+	credential, err := credentialOf(p)
 	if err != nil {
 		return none, err
 	}
@@ -633,6 +636,25 @@ func subjectKind(k identity.Kind) (gate.PrincipalKind, error) {
 	}
 }
 
+// credentialOf returns the credential of the gates for p.
+func credentialOf(p identity.Principal) (gate.CredentialKind, error) {
+	credential, err := credentialKind(p.Credential)
+	if err != nil {
+		return "", err
+	}
+
+	// The server acts only as a service principal. Defense in depth: only the
+	// code of the server sets this credential, and the authenticators refuse
+	// it. This check does not rely on them.
+	if credential == gate.CredentialServer && p.Kind != identity.KindService {
+		return "", fmt.Errorf(
+			"%w: the principal %q has the credential of the server and is no service", identity.ErrDenied, p.Subject,
+		)
+	}
+
+	return credential, nil
+}
+
 // credentialKind returns the credential of the gates for c. The empty
 // credential counts as an access token. A value that it does not know is
 // refused: the gates must not treat a new kind of credential as an access
@@ -648,9 +670,7 @@ func credentialKind(c identity.Credential) (gate.CredentialKind, error) {
 	case identity.CredentialAccessToken, "":
 		return gate.CredentialAccessToken, nil
 	case identity.CredentialServer:
-		// The namespace service principal has no kind of credential in the
-		// gates yet. Until a gate names it, the gates deny it: fail closed.
-		return "", unsupported("the gates do not know the server credential")
+		return gate.CredentialServer, nil
 	default:
 		return "", unsupported("the principal has an unknown kind of credential")
 	}

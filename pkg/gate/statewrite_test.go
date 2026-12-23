@@ -73,10 +73,11 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 		Kind:              gate.PrincipalPerson,
 		Credential:        gate.CredentialAccessToken,
 		AuthAt:            time.Now(),
-		BreakGlassAccount: false,
-		Job:               nil,
+		BreakGlassAccount: false, Housekeeping: false,
+		Job: nil,
 	}
 
+	setServerSubject(&s)
 	if p.TokenID == oldSignIn {
 		s.AuthAt = time.Time{}
 	}
@@ -137,6 +138,15 @@ func swJobClaim(name string, passedApply bool) *gate.JobClaim {
 
 // oldSignIn is the token ID of a principal whose authentication is not recent.
 const oldSignIn = "old-sign-in"
+
+// setServerSubject changes s for the two subjects that stand for work of the
+// server: "housekeeping" and "autostart", the run-as principal of a start.
+func setServerSubject(s *gate.Subject) {
+	if s.ID == "housekeeping" || s.ID == "autostart" {
+		s.Kind, s.Credential = gate.PrincipalService, gate.CredentialServer
+		s.Housekeeping = s.ID == "housekeeping"
+	}
+}
 
 // swFences gives the fence of the namespaces of the test service.
 type swFences struct{ nss *namespace.Service }
@@ -1016,7 +1026,7 @@ func swChange(t *testing.T, fence namespace.Fence) gate.Change {
 		Ref:       gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
 		Subject: gate.Subject{
 			ID: "alice", PrincipalID: "", GroupIDs: nil, Kind: gate.PrincipalPerson, Credential: gate.CredentialSession,
-			AuthAt: time.Time{}, BreakGlassAccount: false, Job: nil,
+			AuthAt: time.Time{}, BreakGlassAccount: false, Housekeeping: false, Job: nil,
 		},
 		Source: gate.SourceFacts{
 			Kind:         gate.SourceCLI,

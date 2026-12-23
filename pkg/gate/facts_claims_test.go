@@ -36,8 +36,8 @@ func (s claimSubjects) Subject(_ context.Context, p identity.Principal) (gate.Su
 		Kind:              s.kind,
 		Credential:        s.credential,
 		AuthAt:            claimTime(),
-		BreakGlassAccount: false,
-		Job:               s.claim,
+		BreakGlassAccount: false, Housekeeping: false,
+		Job: s.claim,
 	}, nil
 }
 

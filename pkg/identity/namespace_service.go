@@ -9,8 +9,8 @@ import (
 )
 
 // CredentialServer is the credential of a principal that the server builds
-// itself, in its own process: the run-as service principal of an automatic
-// start. No client can present it. The authenticators never give it, and no
+// itself, in its own process: a housekeeping principal, and the run-as service
+// principal of an automatic start. No client can present it. The authenticators never give it, and no
 // token or session maps to it.
 const CredentialServer Credential = "server"
 

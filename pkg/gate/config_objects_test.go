@@ -137,6 +137,9 @@ func (*fakeEngine) LimitPrincipals(context.Context, string) ([]string, error) { 
 // LimitGroups names nothing, as LimitPrincipals.
 func (*fakeEngine) LimitGroups(context.Context, string) ([]string, error) { return nil, nil }
 
+// LimitNamesServer names nothing, as LimitPrincipals.
+func (*fakeEngine) LimitNamesServer(context.Context, string) (bool, error) { return false, nil }
+
 // LimitActions names nothing, as LimitPrincipals.
 func (*fakeEngine) LimitActions(context.Context, string) ([]string, error) { return nil, nil }
 
