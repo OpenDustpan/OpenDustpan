@@ -37,9 +37,9 @@ func WithJobTokenStore(st jobtoken.Store) Option {
 	return func(o *settings) { o.jobTokenStore = st }
 }
 
-// addOptionalPorts sets the viewer of the edits and the store of the freezes. A
-// port that the server does not have stays a nil interface: a typed nil would pass
-// the nil check of the handler. Without its port, a route does not exist.
+// addOptionalPorts sets the viewer of the edits, the store of the freezes and the
+// reader of the logs. A port that the server does not have stays a nil interface: a
+// typed nil would pass the nil check of the handler and panic at the first call.
 func addOptionalPorts(config *jobsapi.Config, svc services, cfg *settings) error {
 	viewer, canView, err := newEditViewer(svc, cfg)
 	if err != nil {
@@ -52,6 +52,15 @@ func addOptionalPorts(config *jobsapi.Config, svc services, cfg *settings) error
 
 	if freezes, ok := cfg.jobStore.(job.FreezeStore); ok {
 		config.Freezes = freezes
+	}
+
+	artifacts, canRead, err := newJobArtifactReader(svc, cfg)
+	if err != nil {
+		return err
+	}
+
+	if canRead {
+		config.Artifacts = artifacts
 	}
 
 	return nil
@@ -86,26 +95,13 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 		pools, members = cfg.runners, cfg.runners
 	}
 
-	// A nil reader must stay a nil interface: a typed nil would pass the nil
-	// check of the handler and panic at the first log read.
-	var artifacts job.ArtifactReader
-
-	reader, canRead, err := newJobArtifactReader(svc, cfg)
-	if err != nil {
-		return nil, err
-	}
-
-	if canRead {
-		artifacts = reader
-	}
-
 	config := jobsapi.Config{
 		Edits:       nil,
 		AddressGate: routeAddressGate(cfg),
 		Namespaces:  svc.namespaces,
 		Jobs:        cfg.jobStore,
 		Units:       cfg.inventoryReader,
-		Artifacts:   artifacts,
+		Artifacts:   nil,
 		PlanReaders: []plansummary.PlanReader{tofuplan.SummaryReader{}, pulumiplan.SummaryReader{}},
 		Logs: &jobsapi.LogOptions{
 			Poll: 0, MaxLife: 0, WriteTimeout: 0, PerPrincipal: 0, Total: 0,

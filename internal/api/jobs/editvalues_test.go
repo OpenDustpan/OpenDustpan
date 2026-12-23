@@ -48,7 +48,8 @@ func getEdits(
 
 func viewDeps(jobs *fakeJobs, entries *recordingAudit) handlerDeps {
 	return handlerDeps{
-		jobs: jobs, units: unitsOf(testUnit), starter: nil, entries: entries, artifacts: nil, logs: nil, cursors: nil,
+		jobs: jobs, units: unitsOf(testUnit), starter: nil, entries: entries,
+		artifacts: nil, planReaders: nil, logs: nil, cursors: nil,
 	}
 }
 
