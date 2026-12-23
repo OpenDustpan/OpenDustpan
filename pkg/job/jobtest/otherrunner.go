@@ -118,8 +118,16 @@ func testRefusalOtherRunnerFirst(t *testing.T, h Harness) {
 	// The third refusal fails the phase, so no runner leaves it to another one.
 	refuse(t, h, &j, "runner-three", job.ReleaseImagePullFailed)
 
-	last := jobOf(t, h, j.ID)
-	if got = last.Phases[0].Refusals; last.State != job.StateFailed || len(got) != job.MaxRefusals ||
+	wantFailedByRefusals(t, h, j.ID)
+}
+
+// wantFailedByRefusals fails t unless the third refusal failed the job id, and no refusal
+// shows a time for other runners after it.
+func wantFailedByRefusals(t *testing.T, h Harness, id job.ID) {
+	t.Helper()
+
+	last := jobOf(t, h, id)
+	if got := last.Phases[0].Refusals; last.State != job.StateFailed || len(got) != job.MaxRefusals ||
 		!got[1].OthersFirstUntil.Equal(got[2].At) || !got[2].OthersFirstUntil.IsZero() {
 		t.Fatalf("job after the third refusal = %s, refusals %+v; want failed, and each time ended", last.State, got)
 	}
