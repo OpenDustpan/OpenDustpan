@@ -90,6 +90,9 @@ the roles and the grants of the backup, not the leaked token.
    - The links from accounts of a Git host to persons that come back. A link that a
      person deleted after the backup gives the account the actions of the person
      again.
+   - The notification subscriptions that come back suspended, each with its sink and
+     the reason. A notice about it can fail, because its own receiver can be
+     suspended too.
    - The principals that come back disabled, by reason: disabled in the live
      data, deleted, or the last factor of a directory person lost.
    - The persons who cannot sign in until an administrator helps, by reason:
@@ -146,7 +149,8 @@ the roles and the grants of the backup, not the leaked token.
    installation that never held a namespace is the exception, and its result says
    how many are active again. #6063 builds this, before this ADR.
 10. **Notification sinks and subscriptions follow the line, in each restore.** They
-    are data of a namespace too. Today the server sends new notifications to the
+    are data of a namespace or of the server, and no restore keeps the live rows.
+    Today the server sends new notifications to the
     address of the backup by itself, also when somebody deleted the sink or changed
     its address. This comes from reading the code, and no test shows it yet.
     - A sink that the live data does not hold comes back, and its subscriptions
@@ -155,8 +159,11 @@ the roles and the grants of the backup, not the leaked token.
     - A sink whose address or secret differs from the live row is handled the same
       way. This is what the server does today when a person changes the address. A
       person sets the right address and then resumes the subscription.
-    - A sink has no switch to disable it. A subscription that is suspended or
-      missing in the live data comes back suspended.
+    - A sink has no switch to disable it. A subscription that is suspended, missing
+      or different in the live data comes back suspended. An example is a
+      subscription that a person moved to another sink.
+    - The deliveries that waited at the time of the backup are skipped, so a fast
+      resume sends no old one. A separate change builds this before this ADR.
     - A restore into an installation that never held a namespace is the exception,
       as in decision 9. The subscriptions stay active there, so the alerts work again
       after the loss of a server. The result says how many are active, because a
