@@ -1,66 +1,68 @@
 ---
-version: 1
+version: 2
 ---
 
-Issue: #1228, #1291.
+Issue: #1228 (item 2). Item 1 (the h1 hash) is on main. An earlier version of this proposal also named #1291.
 
 ## Why
 
-**Persona: namespace administrator.** A namespace administrator publishes private providers for teams that run tofu init. A namespace name outside the registry-safe subset (a dot, an underscore, a capital letter) cannot publish, and a name in the registry URL changes when the namespace is renamed. This change gives each namespace a registry slug that never changes, so that the registry URL stays valid.
+**Persona: namespace administrator.** A namespace administrator publishes private providers and modules for teams that run `tofu init`. The registry address holds the name of the namespace. A name does not promise that it always belongs to the same namespace. The ID does: it belongs to one namespace for ever. The administrator needs an address that keeps this promise.
 
-This change was split from `h1-hash-provider-archive-registry`. It waits for that change, which adds the publish route and the unpack checks.
+The user path:
 
-The user path this change must make work:
-
-1. **API.** Publish a provider release to a namespace with an unsafe name. The release is stored under the slug of the namespace.
-2. **CLI.** Install the provider with tofu init against the registry URL under the namespace slug.
-3. **Docs page.** Read the registry publish page for the slug rules and the one command that lists the slug.
-4. **E2e.** Run the registry e2e step with a namespace name outside the safe subset and with a rename of the namespace.
+1. **API.** Read the `id` of the namespace from `GET /api/server/namespaces`.
+2. **CLI.** Write the ID in the `source` of the provider or the module, and run `tofu init`.
+3. **Docs page.** Read "Use an address that never changes" in `docs/guides/private-registry.md`.
 
 Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| Install requests an unknown namespace slug. | The registry path uses the namespace slug with code registry.not-found and the requested slug. List releases to copy the slug, then run tofu init to confirm the install path. | `tofu init` |
-
-Evidence for the claims above:
-
-- The registry accepts only the registry-safe subset of a name. Proof: pkg/registry/registry.go:211:func validSlug(s string) bool {
-- The registry download routes take the namespace from the path. Proof: internal/api/tfe/registry.go:182:			Path:   registryPrefix + "{namespace}/{type}/versions",
-- The namespace store finds a namespace by name only. Proof: internal/store/sqlite/sqlite.go:607:func (s *Store) GetNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error) {
+| The address holds an ID that no namespace has. | 404 with the code `registry.not-found`, or 403 when the token has no `registry:read` on the installation. | `curl .../api/server/namespaces` |
+| The token has no `registry:read` on the namespace. | 403 with the code of the denial. | Ask the namespace administrator for the grant. |
 
 ## What Changes
 
-- Derive and serve a registry-safe slug for each namespace for publish and install paths with dual serve of prior paths.
-- Store the slug on the namespace record, in the baseline of each dialect, with a lookup from slug to namespace in the namespace store and its conformance suite.
+- The install routes of the registry (providers, modules and the provider mirror) accept the namespace ID in the place of the namespace name. The registry slug of a namespace is its ID.
+- The server refuses a new namespace whose name has the form of an ID. A stored namespace with such a name stays readable under its ID.
 
 Out of scope:
 
-- Unpack limits, H1 and the protocol check (change `h1-hash-provider-archive-registry`)
-- A slug that a namespace administrator sets by hand (the question of RFC 101 stays open)
-- Curated upstreams curation rules
-- Console catalog and create form
+- **A publish into a namespace whose name is outside the registry-safe subset.** ADR 269 decision 4 forbids it (see the ADR check). It needs an RFC and a decision first.
+- A slug that an administrator sets by hand. RFC 101 leaves it open.
+- The API routes under `/api/dustpan/v1/namespaces/{namespace}/registry`. They keep the name.
+- The package lookup of the Pulumi CLI. It keeps the name, so it does not get the promise of the ID. Main cannot delete a namespace today, so no name can be used again. #961 plans the delete, and #5615 holds the problem of a name that is used again.
 
-## Usability
-
-Where the path still costs the person time or surprises them:
-
-- A namespace with an unsafe name surprises users when the registry URL differs from the display name; the docs page names the slug rule and the release list shows the slug in the path of each release.
+This version drops the requirement "read releases by namespace name" of the earlier version. It said that a read derives a storage slug from the name with the helper of the publish. Main has no such helper and stores no slug: a registry row holds the namespace ID, and the store finds the ID of the name in the same statement. The rule for an unsafe name on a read stays in the scenario "Hostile value".
 
 ## What main already does
 
-Each fact names its file, line and function on main. The change specifies only the difference.
+- Each namespace has a stable ID of the form `ns-` and 20 lowercase letters and digits (`pkg/namespace/namespace.go`, `NewID`). The form is in the registry-safe subset. The column has a unique index in both dialects.
+- Registry rows hold the namespace ID, not the name (change `registry-key-namespace-id`, archived).
+- `profile.NamespaceResolver` finds a namespace by its ID. Both SQL adapters implement it, and `pkg/profile/profiletest` is its suite.
+- `GET /api/server/namespaces` shows the ID of each namespace that the caller may read.
 
-- The registry accepts only the registry-safe subset of a name. (`pkg/registry/registry.go:211`)
-- The namespace store finds a namespace by name. (`internal/store/sqlite/sqlite.go:607`)
-- The namespace has a stable ID that never changes. (`pkg/namespace/namespace.go:95`)
-- The download routes take the namespace from the path. (`internal/api/tfe/registry.go:182`)
+So the parts of the first version that stored a slug are not needed: the column `registry_slug`, the port `SlugStore`, the suffix on a collision, the write at the first publish and the column `key_namespace`. A stored copy of the ID could only differ from the ID by a mistake.
+
+The first version also named a rename of a namespace. Main has no rename. The ID stays the same if a later change adds one.
 
 ## ADR check
 
-Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
+**ADR 269: Private providers and modules** (decisions 1 to 3 are owner decisions, decision 4 is not). Decisions 4 and 6 apply. Current rule: this ADR, with ADR 345.
 
-No ADR is touched. No ADR decides the registry slug. RFC 101 names "a registry slug for each namespace" as a later escape hatch and says "This RFC does not decide it", so this change states the rule. The slug derives from the stable ID, which follows the rule that a stored reference uses the stable ID and a name is a label.
+- Quote (decision 4): "A private address has the host of the server and the namespace of OpenDustpan."
+- Effect: an address with the ID names the same namespace. The host check stays.
+- Quote (decision 4): "Only a name in the registry-safe subset can publish: lowercase letters, digits and single dashes, with no dash at the start or the end".
+- Effect: the first version of this change let each name publish and said "No ADR is touched". That contradicts this line, so the part is out of scope until an accepted decision changes it.
+- Quote (decision 6): "A namespace never reads the registry of another namespace".
+- Effect: the read action is checked on the namespace that has the ID.
+- Conflict: none in the part that stays.
+
+**ADR 362: a stored reference uses the stable ID.** Quote (`CLAUDE.md`): "Use the stable ID for each stored reference to an entity that a user can rename, or remove and make again." A `source` in a configuration is such a reference, and it can now hold the ID. Conflict: none.
+
+**ADR 426: registry file URLs use a purpose key of the session key ring** (owner decision). Quote (decision 3): "The MAC input holds the format, the kind of file, the expiry and the address of the file, each one with its length." Effect: the documents that are read under the ID hold file URLs with the name, as before. The input and the validity of the URL do not change. Conflict: none.
+
+**ADR 257: the registry protocols of the tools.** The routes and the documents do not change. Conflict: none.
 
 ## Open questions
 
@@ -68,7 +70,6 @@ none
 
 Questions considered and answered:
 
-- Derive the slug from the stable ID, or let the administrator set it? The administrator-set slug is a later step in RFC 101 and needs its own decision, so this change derives the slug from the stable ID and sets it once.
-- Backfill the slug of earlier namespaces? No tag shipped the earlier shape and no installation holds a namespace, so there is no backfill: the slug is set at the first publish of the namespace.
-
-Split from `h1-hash-provider-archive-registry` by the project lead. Every quote, path and ADR citation was checked by code.
+- What if the name of a namespace has the form of an ID? The value is always an ID. The namespace is not served under that name, but it is served under its own ID. A fallback to the name would let one namespace take the address of another one. New names of this form are refused, and the lookup is safe without that refusal, because an old database can hold such a name.
+- Does the answer show that an ID exists? No, not to a caller without `registry:read` on the installation. An unknown ID and a known ID without a grant both answer 403, as the other routes of a namespace do for a name.
+- Does OpenTofu see two providers? Yes. The guide says to use one address in a configuration and in its state.
