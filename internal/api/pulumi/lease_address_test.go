@@ -60,7 +60,14 @@ func newUpdateFixtureWithAddressGate(
 	}
 
 	stacks, err := stack.NewService(
-		stack.Config{Store: stores, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil},
+		stack.Config{
+			Store:       stores,
+			Namespaces:  namespaces,
+			Now:         nil,
+			State:       nil,
+			Retention:   0,
+			ManualLocks: nil,
+		},
 	)
 	if err != nil {
 		t.Fatalf("stack service: %v", err)
@@ -75,6 +82,7 @@ func newUpdateFixtureWithAddressGate(
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Tokens:             nil,
 		Updates:            mem.resolving(stacks),
 		Checkpoints:        mem,
@@ -254,7 +262,14 @@ func newSharedLeaseServices(t *testing.T) sharedLeaseSetup {
 	}
 
 	stacks, err := stack.NewService(
-		stack.Config{Store: stores, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil},
+		stack.Config{
+			Store:       stores,
+			Namespaces:  namespaces,
+			Now:         nil,
+			State:       nil,
+			Retention:   0,
+			ManualLocks: nil,
+		},
 	)
 	if err != nil {
 		t.Fatalf("stack service: %v", err)
@@ -269,6 +284,7 @@ func newSharedLeaseServices(t *testing.T) sharedLeaseSetup {
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Tokens:             nil,
 		Updates:            mem.resolving(stacks),
 		Checkpoints:        mem,

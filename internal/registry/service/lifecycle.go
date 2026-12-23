@@ -257,7 +257,7 @@ func (s *Service) refuseSignedFile(
 		Action:    e.Action,
 		Kind:      limiterKind + reason,
 		Scope:     rec.Name.String(),
-	}
+	}.ForJob(e.JobID)
 
 	decision := s.limiter.Allow(key)
 

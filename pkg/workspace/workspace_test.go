@@ -3787,7 +3787,19 @@ func newSecondService(t *testing.T, f fixture, blobs blob.Store) *workspace.Serv
 func newServiceWithJobs(t *testing.T, f fixture, blobs blob.Store, jobs jobPort) *workspace.Service {
 	t.Helper()
 
-	second, err := workspace.NewService(workspace.Config{
+	second, err := workspace.NewService(configWithJobs(t, f, blobs, jobs))
+	if err != nil {
+		t.Fatalf("second service: %v", err)
+	}
+
+	return second
+}
+
+// configWithJobs is the configuration of newServiceWithJobs.
+func configWithJobs(t *testing.T, f fixture, blobs blob.Store, jobs jobPort) workspace.Config {
+	t.Helper()
+
+	return workspace.Config{
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
@@ -3804,12 +3816,7 @@ func newServiceWithJobs(t *testing.T, f fixture, blobs blob.Store, jobs jobPort)
 		MaxPendingVersions: 0,
 		Retention:          0,
 		OnDeleteWait:       nil,
-	})
-	if err != nil {
-		t.Fatalf("second service: %v", err)
 	}
-
-	return second
 }
 
 // assertOneUploadWins uploads one version from two services at once and

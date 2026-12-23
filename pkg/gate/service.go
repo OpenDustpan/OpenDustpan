@@ -508,6 +508,84 @@ func (a limitedAuthorizer) Probe(
 	return a.svc.ProbeLimits(ctx, p, action, obj)
 }
 
+// jobStartup is an authorizer that decides the start-up reads of a job token, as
+// identity.JobTokenRule does.
+type jobStartup interface {
+	AuthorizeStartupRead(ctx context.Context, p identity.Principal, ns namespace.Name) (string, error)
+	JobOrganization(ctx context.Context, p identity.Principal) (namespace.Name, string, error)
+}
+
+// AuthorizeStartupRead asks inner for the read of the entitlements of ns by the
+// job token p, and then asks for the access limits of that read. The stricter
+// answer wins. It refuses when inner decides no start-up read.
+func (a limitedAuthorizer) AuthorizeStartupRead(
+	ctx context.Context, p identity.Principal, ns namespace.Name,
+) (string, error) {
+	obj := identity.NamespaceObject(ns)
+
+	reader, ok := a.inner.(jobStartup)
+	if !ok {
+		return "", &identity.DeniedError{Subject: p.Subject, Action: identity.ActionNamespaceRead, Object: obj}
+	}
+
+	grantID, err := reader.AuthorizeStartupRead(ctx, p, ns)
+	if err != nil {
+		return "", fmt.Errorf("job rule: %w", err)
+	}
+
+	if err := a.svc.LimitsAllow(ctx, p, identity.ActionNamespaceRead, obj); err != nil {
+		return "", err
+	}
+
+	return grantID, nil
+}
+
+// JobOrganization asks inner for the organization of the job of p, and then asks
+// for the access limits of the two reads that the answer needs: the read of the
+// caller and the read of that organization. It refuses when inner decides no
+// start-up read.
+func (a limitedAuthorizer) JobOrganization(
+	ctx context.Context, p identity.Principal,
+) (namespace.Name, string, error) {
+	reader, ok := a.inner.(jobStartup)
+	if !ok {
+		return "", "", &identity.DeniedError{
+			Subject: p.Subject, Action: identity.ActionCallerRead, Object: identity.CallerObject(),
+		}
+	}
+
+	ns, grantID, err := reader.JobOrganization(ctx, p)
+	if err != nil {
+		return "", "", fmt.Errorf("job rule: %w", err)
+	}
+
+	if err := a.svc.LimitsAllow(ctx, p, identity.ActionCallerRead, identity.CallerObject()); err != nil {
+		return "", "", err
+	}
+
+	if err := a.svc.LimitsAllow(ctx, p, identity.ActionNamespaceRead, identity.NamespaceObject(ns)); err != nil {
+		return "", "", err
+	}
+
+	return ns, grantID, nil
+}
+
+// DiscoveryGrantID names the grant that inner names. It decides nothing about the
+// access limits: a discovery route asks CheckLimits or ProbeLimits after it.
+func (a limitedAuthorizer) DiscoveryGrantID(
+	ctx context.Context, p identity.Principal, ns namespace.Name,
+) (string, error) {
+	return identity.DiscoveryGrantOf(ctx, a.inner, p, ns)
+}
+
+// GrantID names the grant that inner names. It decides nothing: a caller asks it
+// after Authorize allowed the action.
+func (a limitedAuthorizer) GrantID(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) (string, error) {
+	return identity.GrantOf(ctx, a.inner, p, action, obj)
+}
+
 // CheckLimits asks authz for the access limits alone, for a route that allowed
 // p by another rule than a grant for action, for example a grant inside obj. An
 // authz with no access limits allows. A refusal has a decision record.

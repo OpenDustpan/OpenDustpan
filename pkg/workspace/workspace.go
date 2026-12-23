@@ -52,8 +52,12 @@ var (
 	// ErrJobWrite reports a state write with the job token of a job that may
 	// not write the state of the workspace: its phase did not pass
 	// change.apply, it holds another unit, or it ended. It wraps
-	// identity.ErrDenied.
-	ErrJobWrite = fmt.Errorf("%w: the job may not write the state of this workspace", identity.ErrDenied)
+	// identity.ErrJobTokenWrite.
+	ErrJobWrite = fmt.Errorf("%w: the job may not write the state of this workspace", identity.ErrJobTokenWrite)
+	// ErrJobLock reports a lock request with the job token of a job that may
+	// not take the lock of the workspace: it is canceling, it holds another
+	// unit, or it ended. It wraps identity.ErrJobTokenWrite.
+	ErrJobLock = fmt.Errorf("%w: the job may not lock this workspace", identity.ErrJobTokenWrite)
 	// ErrLockMismatch reports a write that names a lock ID other than the current lock.
 	ErrLockMismatch = errors.New("lock ID does not match the current lock")
 	// ErrConcurrentModification reports that the workspace changed between read and write.
@@ -309,11 +313,14 @@ func (w Workspace) RepeatsRelease(now time.Time, q ReleaseRepeat) bool {
 }
 
 // RepeatsLock reports whether a lock request of holder under lockID repeats
-// the lock that w holds: the lock is held, with the same lock ID and the same
-// holder. The client of the HTTP backend chose the ID, so a match is the same
-// request. A repeat changes nothing.
-func (w Workspace) RepeatsLock(holder, lockID string) bool {
-	return w.Lock.Locked() && lockID != "" && w.Lock.ID == lockID && w.Lock.Holder == holder
+// the lock that w holds: the lock is held, with the same lock ID, the same holder
+// and the same job. jobID is empty for a request with no job. The client of the HTTP
+// backend chose the ID, so a match is the same request. A repeat changes nothing.
+//
+// A job does not repeat the lock of the person who started it, or of another job of that
+// person: it cannot write under that lock.
+func (w Workspace) RepeatsLock(holder, jobID, lockID string) bool {
+	return w.Lock.Locked() && lockID != "" && w.Lock.ID == lockID && w.Lock.Holder == holder && w.Lock.JobID == jobID
 }
 
 // lock takes the lock for holder under a new lock ID.
@@ -383,11 +390,13 @@ func (w Workspace) unlockBound(now time.Time, holder, tokenID, jobID string) (Wo
 // job that took the lock: ErrLockTokenMismatch, which matches
 // ErrLockedByOther. tokenID and jobID name the caller. Each is empty when the
 // caller has none, and an empty ID never matches an ID that the lock holds,
-// so a caller that names no token fails closed. A free workspace, a lock of
-// another subject and a lock that is not bound give nil: the subject check of
-// the write applies to them.
+// so a caller that names no token fails closed. A job writes only under the lock
+// that it took, so for a job a lock that is not bound is refused too: it is the
+// lock of the person who started the job. A free workspace, a lock of another
+// subject and, for a caller with no job, a lock that is not bound give nil: the
+// subject check of the write applies to them.
 func (w Workspace) refuseOtherBinding(holder, tokenID, jobID string) error {
-	if !w.Lock.Locked() || w.Lock.Holder != holder || !w.Lock.Bound() {
+	if !w.Lock.Locked() || w.Lock.Holder != holder || (!w.Lock.Bound() && jobID == "") {
 		return nil
 	}
 
