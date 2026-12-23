@@ -68,7 +68,8 @@ never runs on `process` isolation. The parts are:
    no secret, and you can remove it when no runner runs.
 2. **The forwarder.** `dustpan-launcher forward` runs in the sandbox before the
    first step. It listens on `127.0.0.1:3128` and carries each connection to
-   the proxy socket. It reads no data and applies no rule. It refuses an
+   the proxy socket. In a microVM, a vsock port of the host leads to that
+   socket. The forwarder reads no data and applies no rule. It refuses an
    address that is not a loopback IP address.
 3. **The proxy variables.** `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy` and
    `https_proxy` of the steps name the address of the forwarder and hold the
@@ -103,7 +104,7 @@ for the server, and start a new job.
 | Message | What it means | The step that helps |
 | --- | --- | --- |
 | `network-not-isolated`, exit code 72 | The probe did not prove a drop: the connection opened, or the result is not a clear sign of a drop. | Fix the isolation settings of the pool, use an IP address for the server, and start a new job. |
-| `the proxy socket does not answer, so no step runs`, exit code 67 | The forwarder found no job proxy behind the path in `socket`. | Check that the sandbox has the socket at that path. The claim goes back to the server, and another runner can take the job. |
+| `the proxy socket does not answer, so no step runs`, exit code 67 | The forwarder found no job proxy behind the path in `socket` or the port in `vsock-port`. | Check that the sandbox has the socket at that path, or that the microVM has a vsock device with that port. The claim goes back to the server, and another runner can take the job. |
 | `the forwarder cannot listen, so no step runs`, exit code 67 | Another process in the sandbox uses the address in `listen`, or the sandbox has no loopback interface. | Stop that process in the image. The claim goes back to the server, and another runner can take the job. |
 | `start-failed` in the job log | The job proxy did not start. The log of the runner names the cause, for example a socket directory that the runner does not own. | Fix the cause that the log names, and start a new job. |
 
