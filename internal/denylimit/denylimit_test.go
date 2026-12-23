@@ -451,32 +451,133 @@ func TestReleaseOfTheOverflowAndTheAggregate(t *testing.T) {
 	}
 }
 
-// TestJobsShareTheBoundOfTheirPrincipal proves that the jobs of one person have
-// their own keys, and that they use the room of this person only.
-func TestJobsShareTheBoundOfTheirPrincipal(t *testing.T) {
-	t.Parallel()
-
-	const bound = 4
-
-	l := denylimit.New(denylimit.Config{
-		Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: bound,
-		Now: func() time.Time { return time.Unix(1_700_000_000, 0) },
+// jobLimiter returns a limiter with a bound of 4 keys for each principal and each
+// job, and so of 16 keys for all jobs of a principal.
+func jobLimiter(c *clock) *denylimit.Limiter {
+	return denylimit.New(denylimit.Config{
+		Window: time.Minute, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 4, Now: c.now,
 	})
+}
 
+// floodJob sends n denials of the job, each with its own scope, and returns the
+// number of entries.
+func floodJob(l *denylimit.Limiter, job string, n int) int {
 	written := 0
 
-	for i := range 3 * bound {
-		if l.Allow(key("bo").ForJob(fmt.Sprintf("job-%d", i))).Write {
+	for i := range n {
+		k := key("bo")
+		k.Scope = fmt.Sprintf("scope-%d", i)
+
+		if l.Allow(k.ForJob(job)).Write {
 			written++
 		}
 	}
 
+	return written
+}
+
+// TestAJobDoesNotUseTheRoomOfOthers proves that a job at its bound hides no denial of
+// its principal and none of another job. Its later denials join one entry.
+func TestAJobDoesNotUseTheRoomOfOthers(t *testing.T) {
+	t.Parallel()
+
+	l := jobLimiter(newClock())
+
 	// One entry for each key inside the bound, and one for the aggregate.
-	if written != bound+1 {
-		t.Errorf("entries of the jobs of one person = %d, want %d", written, bound+1)
+	if got := floodJob(l, "job-a", 40); got != 5 {
+		t.Errorf("entries of the hostile job = %d, want 5", got)
 	}
 
-	if !l.Allow(key("ada")).Write {
-		t.Error("the jobs of one person used the room of another person")
+	if got := floodJob(l, "job-b", 4); got != 4 {
+		t.Errorf("entries of another job = %d, want 4", got)
+	}
+
+	if got := floodJob(l, "", 4); got != 4 {
+		t.Errorf("entries of the principal = %d, want 4", got)
+	}
+}
+
+// TestAllJobsOfAPrincipalHaveOneBound proves that many jobs of one principal cannot
+// fill the table, and that they hide no denial of the principal.
+func TestAllJobsOfAPrincipalHaveOneBound(t *testing.T) {
+	t.Parallel()
+
+	c := newClock()
+	l := jobLimiter(c)
+
+	for i := range 100 {
+		floodJob(l, fmt.Sprintf("job-%d", i), 10)
+	}
+
+	// 16 keys of the jobs, and the aggregate key of the principal.
+	if got := l.Len(); got != 17 {
+		t.Errorf("keys of the jobs of one principal = %d, want 17", got)
+	}
+
+	if got := floodJob(l, "", 4); got != 4 {
+		t.Errorf("entries of the principal = %d, want 4", got)
+	}
+
+	// The room is free again after the window.
+	c.advance(2 * time.Minute)
+	l.Allow(key("ada"))
+	c.advance(2 * time.Minute)
+	l.Allow(key("ada"))
+
+	if got := floodJob(l, "job-new", 4); got != 4 {
+		t.Errorf("entries of a new job after the window = %d, want 4", got)
+	}
+}
+
+// TestTheAggregateOfAJobNamesTheJob proves that the count of the denials beyond the
+// bound of a job goes out with this job, also after a release.
+func TestTheAggregateOfAJobNamesTheJob(t *testing.T) {
+	t.Parallel()
+
+	l := jobLimiter(newClock())
+	floodJob(l, "job-a", 4)
+
+	extra := key("bo")
+	extra.Scope = "extra"
+	extra = extra.ForJob("job-a")
+
+	d := l.Allow(extra)
+	if !d.Write {
+		t.Fatalf("first denial beyond the bound = %+v, want a write", d)
+	}
+
+	l.Release(extra, d)
+
+	pending := l.Drain()
+	if len(pending) != 1 || pending[0].Key.Job() != "job-a" || pending[0].Key.Principal != "bo" ||
+		pending[0].Suppressed != 1 {
+		t.Fatalf("pending = %+v, want one count of bo in job-a", pending)
+	}
+}
+
+// TestReleaseOfAJobInTheAggregateOfItsPrincipal proves that a write of a job that
+// joined the aggregate key of its principal goes back to that key.
+func TestReleaseOfAJobInTheAggregateOfItsPrincipal(t *testing.T) {
+	t.Parallel()
+
+	l := jobLimiter(newClock())
+
+	for i := range 4 {
+		floodJob(l, fmt.Sprintf("job-%d", i), 4)
+	}
+
+	late := key("bo").ForJob("job-late")
+
+	d := l.Allow(late)
+	if !d.Write {
+		t.Fatalf("first denial beyond the bound of all jobs = %+v, want a write", d)
+	}
+
+	l.Release(late, d)
+
+	pending := l.Drain()
+	if len(pending) != 1 || pending[0].Key.Job() != "" || pending[0].Key.Principal != "bo" ||
+		pending[0].Suppressed != 1 {
+		t.Fatalf("pending = %+v, want one count of bo with no job", pending)
 	}
 }

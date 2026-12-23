@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 
+	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -22,8 +23,8 @@ type Service struct {
 }
 
 var (
-	_ identity.JobUnits   = (*Service)(nil)
-	_ identity.JobCancels = (*Service)(nil)
+	_ identity.JobUnits = (*Service)(nil)
+	_ jobcancel.Reader  = (*Service)(nil)
 )
 
 // New returns the reader of the unit of a job over jobs. It returns
@@ -67,7 +68,7 @@ func (s *Service) UnitOfJob(ctx context.Context, jobID string) (identity.JobUnit
 	return unit, nil
 }
 
-// Canceling implements identity.JobCancels. It reads the job on each call, so a
+// Canceling implements jobcancel.Reader. It reads the job on each call, so a
 // cancel counts for the next request. It returns an error that wraps
 // identity.ErrJobNotFound for an unknown job. Every other failure comes back
 // wrapped, and the text names no job ID.
