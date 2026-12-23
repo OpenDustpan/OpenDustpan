@@ -1097,6 +1097,13 @@ jobs:
           E2E_PULUMI_VERSIONS: pinned
           E2E_TOFU_VERSIONS: pinned
         run: make e2e E2E_SHARD=${{ matrix.shard }}/${{ strategy.job-total }} E2E_TEST_JSON="$RUNNER_TEMP/e2e-test.json"
+      # The runner skips the tests that need user 0. Run them on one shard
+      # and fail the step if any test skips.
+      - name: Tests of the step user, as user 0
+        if: ${{ matrix.shard == 1 }}
+        env:
+          DUSTPAN_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
+        run: make e2e-step-user
       # The go test -json output of the shard: the time of each CLI chain and
       # step, for the test times of the next runs. The job summary lists the
       # slowest tests.

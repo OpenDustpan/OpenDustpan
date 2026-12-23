@@ -29,6 +29,7 @@ func coverageJobRoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 		Units:          nil,
 		Artifacts:      struct{ job.ArtifactReader }{nil},
 		PlanReaders:    []plansummary.PlanReader{tofuplan.SummaryReader{}},
+		PlanRevealers:  []plansummary.PlanRevealer{tofuplan.SummaryRevealer{}},
 		Logs:           nil,
 		Cursors:        nil,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
@@ -101,6 +102,10 @@ func jobAllowEntries() []AllowEntry {
 		},
 		{
 			Method: http.MethodGet, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/plan/summary",
+			CoveringTest: test, Reason: why,
+		},
+		{
+			Method: http.MethodPost, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/plan/reveal",
 			CoveringTest: test, Reason: why,
 		},
 		{
