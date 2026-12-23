@@ -363,26 +363,37 @@ new user" last, and skip "Sign out". The block of that part refuses until the
 temporary administrator is deleted.
 
 When `api` answers `401` too, the administrator who stays does the rest in the
-console: read the audit log, and delete `recovery-temp` and the new user. Then
-delete the files of the token, and go on with the last block of this guide:
+console: read the audit log, and delete `recovery-temp` and the new user. When
+both deletions passed, delete the files of the token, and go on with the last
+block of this guide:
 
 ```sh
-rm temp-admin.txt temp-admin.header
+rm temp-admin.txt temp-admin.header && touch new-user.done
 ```
 
 ### Delete the new user
 
-Delete the new user of step 4, unless this account is the administrator who
-stays:
+When this account is the administrator who stays, keep it:
+
+```sh
+touch new-user.done && echo "The new user stays."
+```
+
+Else delete the new user of step 4:
 
 ```sh
 if [ -n "$TEMP_ENDED" ] && [ -e temp-admin.header ]; then
   echo "Delete the temporary administrator first." >&2
 else
   temp_api -X DELETE "$DUSTPAN_URL/api/server/principals/$(jq -r .principal new-admin.json)" &&
-    echo "The new user is deleted."
+    touch new-user.done && echo "The new user is deleted."
 fi
 ```
+
+The error `access.last-site-administrator` says that no other person is a site
+administrator. Keep the new user and this directory. Do step 7 for the person who
+stays, while your requests still work. Then prove the sign-in again, and send the
+block again.
 
 ### Read the audit log
 
@@ -431,7 +442,9 @@ fi
 ```
 
 After an error, keep this directory: it holds the only copy of the token. Check
-that the server runs, then send the block again.
+that the server runs, then send the block again. After the error
+`access.last-site-administrator`, do step 7 or step 4 first, before the temporary
+administrator ends.
 
 This deletion comes after the log that you read. So read the newest entries once
 more as the administrator who stays. When this person used `sign_in` in this
@@ -453,11 +466,13 @@ api -X POST "$DUSTPAN_URL/api/server/sign-out" && echo "The session ended."
 ```
 
 Delete the files. The command does this only when the temporary administrator
-is deleted:
+is deleted, and when you deleted or kept the new user:
 
 ```sh
 if [ -e temp-admin.header ]; then
   echo "The temporary administrator still exists. Delete it first." >&2
+elif [ -e new-admin.json ] && [ ! -e new-user.done ]; then
+  echo "The new user of step 4 still exists. Delete it or keep it first." >&2
 else
   cd .. && rm -r dustpan-recovery && unset DUSTPAN_DATABASE
 fi
