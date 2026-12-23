@@ -7571,7 +7571,7 @@ type pkg/runner/protocol.CredentialsRequest struct{Step string "json:\"step\""}
 type pkg/runner/protocol.CredentialsResponse struct{Token string "json:\"token,omitempty\""; ExpiresAt time.Time "json:\"expiresAt\""; Files []pkg/runner/protocol.CredentialFile "json:\"files,omitempty\""; Git *pkg/runner/protocol.GitCredential "json:\"git,omitempty\""}
 type pkg/runner/protocol.Duration int64
 type pkg/runner/protocol.Error struct{Code string "json:\"code\""; Message string "json:\"message\""; Supported string "json:\"supported,omitempty\""}
-type pkg/runner/protocol.Finish struct{Succeeded bool "json:\"succeeded\""; Message string "json:\"message,omitempty\""}
+type pkg/runner/protocol.Finish struct{Succeeded bool "json:\"succeeded\""; Message string "json:\"message,omitempty\""; LeaseLost bool "json:\"leaseLost,omitempty\""}
 type pkg/runner/protocol.GitCredential struct{Host string "json:\"host\""; Username string "json:\"username\""; Token string "json:\"token\""; ExpiresAt time.Time "json:\"expiresAt\""}
 type pkg/runner/protocol.HandoffResponse struct{HandoffToken string "json:\"handoffToken\""; ExpiresAt time.Time "json:\"expiresAt\""}
 type pkg/runner/protocol.Heartbeat struct{Claims []string "json:\"claims\""; Free int "json:\"free\""}
