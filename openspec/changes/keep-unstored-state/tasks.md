@@ -1,6 +1,6 @@
 ## 0. Before the code
 
-- [ ] 0.1 The project owner answers the three open questions. ADR 439, ADR 368 and ADR 133 get the sentences. `make docs-lint` passes.
+- [ ] 0.1 The project owner answers the three open questions. ADR 439, ADR 368 and ADR 133 get the sentences. ADR 26 decision 3 gets the case of the lead. `make docs-lint` passes.
 - [ ] 0.2 The hold and the late window of ADR 439 are on main. `openPlanFile` is on main.
 
 Each SECURITY task has, for each guard, a removal test and a test of the denial entry in the audit log.
@@ -27,6 +27,6 @@ Each SECURITY task has, for each guard, a removal test and a test of the denial 
 
 - [ ] 3.1 An e2e test with the real OpenTofu on both databases, with the HTTP backend and with the `cloud` block: the server refuses the last upload, the next apply is refused, a person stores the file and releases the workspace, and the next plan shows no change.
 - [ ] 3.2 The same with client encryption, and the steps of the design that decrypt the file and push it.
-- [ ] 3.3 A guide page: what to do after a state that was not stored. A test runs its commands. The deletion of `plain.tfstate` is in the block of the push. The restore guide says that a backup during an apply restores a held workspace. `GLOSSARY.md` gets the terms "kept state" and "apply hold".
+- [ ] 3.3 A guide page: what to do after a state that was not stored. A test runs its commands. The deletion of `plain.tfstate` is in the block of the push. The restore guide says that a backup during an apply restores a held workspace. `GLOSSARY.md` gets the term "kept state". The change `operation-lifecycle` names the hold.
 - [ ] 3.4 `docs/reference/launcher.md`: the file, the reasons, and the risk of a state in the output.
 - [ ] 3.5 Usability check of the path from the failed job to the released lock.

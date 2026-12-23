@@ -74,29 +74,31 @@ A person does two things, in this order. Each is one action with its own rights.
 1. **Store the file** (optional). `POST …/unstored-state/store` writes the kept file as the
    next version. The hold stays, so no automatic apply starts from the older state.
 2. **Release the workspace.** This is the force-unlock of today, on the same routes, with the
-   same rights, fence and audit entry. After an apply claim, it is the release of ADR 368
-   decision 4, with `unit:manage` and a reason. The change that builds the apply claims of
-   runner jobs gives its route. The job page then shows that command.
+   same rights, fence and audit entry. It also clears the address set of an ended claim that
+   covers the whole workspace. Today, the claim of each runner job does that. Only the hold of a
+   claim for a part of the state ends with the release of ADR 368 decision 4, with `unit:manage`
+   and a reason. The change that builds such claims gives its route and its command.
 
 A person who does not want the file does only step 2. The file stays readable after both.
 
 `store` works only in one state: the job ended, its hold stands, and the hold
 covers the whole workspace. An apply claim that covers the whole workspace gives such a hold too.
-In this state, only the job wrote to the workspace after the recorded start of the step. So the
-current version is the base of the file, and no check of the base is necessary to find it. The
-server still checks it (see "Layers").
+The hold also refuses a write without the lock, so only the job wrote to the workspace after the
+recorded start of the step. The current version is then the base of the file. The server still
+checks this (see "Layers").
 
 `store` needs `unit:write` and `unit:write-forced`. The second one is necessary because the
 person writes to a workspace that a job holds, with no lock of their own. The hold takes the
-place of that lock: while it stands, no other caller gets the lock. The write passes the
-`state.write` gate with the source `unstored-state`, and a manual lock refuses it, as for each
-other state write. The other checks:
+place of that lock: while it stands, no other caller gets the lock. So the write is no write
+without the lock of ADR 44 decision 5, and it needs neither `unit:write-unlocked` nor its switch.
+It still meets the `state.write` gate with the operation kind `unlocked-write`, so that a gate
+that refuses such writes refuses this one too. A manual lock refuses it, as for each other state write. The other checks:
 
 | Case | Rule |
 | --- | --- |
 | The file has the lineage of the current version | The server sets the serial to 1 more than the current serial. |
 | There is no current version | The file becomes the first version, as it is. |
-| The file has another lineage | `409`. A person compares it by hand. |
+| The file has another lineage, or the current version is not the base | `409`. A person compares it by hand. |
 | The content is the content of the current version, because only the answer to the last upload was lost | The server writes no version, and marks the file as stored in the current version. |
 | The file is client-encrypted | The server cannot change it. It stores the bytes as they are, only with the same lineage and a higher serial, or as the first version. |
 | The job had an apply claim for a part of the state | `409`. The file is a whole state, and the state can have changes of other jobs since the plan. A store would remove them. |
@@ -105,8 +107,10 @@ other state write. The other checks:
 After the release, `store` answers `409`: another run can hold the lock then, and a new serial
 would make its upload fail. The person can still read the file and push it with OpenTofu.
 
-For a job with such a claim, the person reads the file, imports the new resources by hand and
-then ends the hold (ADR 368 decision 4). A merge of the kept file by instance is not part of this
+For a job with such a claim, the person reads the file, ends the hold (ADR 368 decision 4), and
+then imports the new resources. The hold refuses an import before that. In between, an automatic
+apply can start from the older state. The guide says to take a manual lock first, and a test of the
+guide checks that its holder can import. A merge of the kept file by instance is not part of this
 change.
 
 The job page, the workspace page, the alert and `opendustpan job unstored-state show` name the

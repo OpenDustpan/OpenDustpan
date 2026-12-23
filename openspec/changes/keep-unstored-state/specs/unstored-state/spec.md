@@ -27,6 +27,10 @@ it without the action of a person.
 - **WHEN** `errored.tfstate` is a link, a pipe, a directory or a file of another user
 - **THEN** the launcher does not read it, and the job says that the state is lost
 
+#### Scenario: File after a force-unlock
+- **WHEN** a person released the workspace before the file arrives, and the late window is open
+- **THEN** the server keeps the file for reading, and a store of it answers 409
+
 ### Requirement: Report a lost state
 When the launcher finds the file and the server does not have it, the job SHALL say
 that the state is lost, with the reason, and with the size and the SHA-256 when the launcher read
@@ -80,7 +84,8 @@ overlaps that claim. The job SHALL keep its recorded result. The server SHALL se
 
 ### Requirement: Release the workspace
 The audited force-unlock SHALL end the hold, together with a lock of OpenTofu that is left. It
-SHALL work when no lock is left. After an apply claim, the release of that claim SHALL end the hold.
+SHALL work when no lock is left. After a claim for a part of the state, only the release
+of that claim SHALL end the hold.
 Its rights, its fence and its audit entry do not change. The
 kept file SHALL stay readable after it.
 
@@ -131,8 +136,12 @@ SHA-256.
 - **WHEN** the workspace has no state version and a person stores the file
 - **THEN** the file is the first version
 
+#### Scenario: Another lineage or base
+- **WHEN** the lineage of the file or the base does not fit the current version
+- **THEN** the server answers 409 and changes nothing
+
 #### Scenario: Gate or manual lock
-- **WHEN** a gate of the state write refuses the store, or the workspace has a manual lock
+- **WHEN** a `state.write` gate refuses the operation `unlocked-write`, or the workspace has a manual lock
 - **THEN** the server changes nothing and writes a denied audit entry
 
 #### Scenario: Job with a claim of a part

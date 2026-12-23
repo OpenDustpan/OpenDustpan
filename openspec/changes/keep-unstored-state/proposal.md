@@ -95,7 +95,8 @@ on main.
   The same decision "needs the lock of the caller". **This change adds a case (lead):** the
   person has no lock, and the hold takes its place. The store needs `unit:write-forced` for it.
 - ADR 335 decision 3 (owner) and ADR 224 decision 16: a write without the lock goes through the
-  gate `state.write`. It agrees: the store goes through that gate, with its own source.
+  gate `state.write`, and "Its operation kind is `unlocked-write`." It agrees: the store meets
+  that gate with that operation kind.
 - ADR 302 decision 2 (owner): "The server merges each upload one resource instance at a time".
   It agrees: a kept file is a whole state, so the server refuses the store for a job
   with an apply claim for a part of the state.
@@ -131,9 +132,14 @@ Conflicts with an owner-tagged ADR: ADR 439 decision 1, ADR 368 decision 4 and A
 2. ADR 368 decision 4 says that a refresh job ends the hold of an ended apply claim. A
    refresh does not find the new resources that only the kept file names. Proposed
    sentence: "When the last state of the job was not stored, only a person ends the hold."
+   The same decision gives the release to `unit:manage`, and ADR 439 decision 16.3 gives it to
+   `unit:write-forced`. Today, the claim of a runner job covers the whole workspace, so both
+   rules name the same hold. Proposed sentence: "When the claim covers the whole workspace, the
+   audited force-unlock of ADR 439 decision 16.3 ends the hold."
 3. ADR 133 decision 11, as ADR 439 changes it, accepts one signed finish after the
    lease. Proposed sentence: "In the same window, the server also accepts the state
-   file that the step could not store. It is not a state write."
+   file that the step could not store, until the finish. It is not a state write. A force-unlock
+   does not end this, so that the file is not lost." After a release, the file is only for reading.
 
 Decides each of them: the project owner, because each decision has the tag "(owner)".
 
