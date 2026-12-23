@@ -84,7 +84,7 @@ func TestSetScheduleIntervalLocksTheRow(t *testing.T) {
 		select {
 		case r := <-done:
 			t.Fatalf("the call ended before the other write: %v, %v", r.replaced, r.err)
-		case <-time.After(10 * time.Millisecond):
+		default:
 		}
 	}
 

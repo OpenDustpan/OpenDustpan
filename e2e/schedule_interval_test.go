@@ -157,11 +157,14 @@ func waitUntil(t *testing.T, what string, done func() bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), intervalWait)
 	defer cancel()
 
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+
 	for !done() {
 		select {
 		case <-ctx.Done():
 			t.Fatalf("after %s: %s did not happen", intervalWait, what)
-		case <-time.After(250 * time.Millisecond):
+		case <-tick.C:
 		}
 	}
 }
