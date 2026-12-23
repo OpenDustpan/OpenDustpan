@@ -281,10 +281,11 @@ A refusal with the code `access.denied`, `job.no-requirement`, `job.agent-denied
 `denied` to the audit log. A request that is not valid, a job that does not wait, and a
 version conflict add none.
 
-This version cannot give the server the MFA step of a console session yet. So the
-server refuses the approval of a destroy with 403 and the code `mfa.fresh-step-required`, and
-changes nothing. A rejection of a destroy works.
-The refusal names the sign-in path and the ways to enroll the first factor.
+With the setting `freshAuthEnabled` on, the approval of a destroy needs a recent passkey or MFA step of the
+console session. Without one, the server answers 403 with the code `mfa.fresh-step-required` and changes
+nothing. For a console session, the field `reauthenticate` names `/api/dustpan/v1/sign-in/passkey/begin`, the
+sign-in with a passkey. A request with an access token gets no such field. The message names the ways to enroll
+the first factor. A rejection of a destroy needs no step.
 See [Destroy approval and the fresh step](../guides/approval-rules.md#destroy-approval-and-the-fresh-step).
 
 Example:

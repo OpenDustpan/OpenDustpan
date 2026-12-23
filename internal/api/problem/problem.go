@@ -69,6 +69,9 @@ type Problem struct {
 	// Reauthenticate is the path that starts a new sign-in, for the refusal
 	// of an old sign-in, or "".
 	Reauthenticate string
+	// NoSignIn says that no new sign-in helps, for the refusal of a missing
+	// fresh step. The writer then adds no path to Reauthenticate.
+	NoSignIn bool
 	// Units are the units that the answer names, in order, or nil. A refusal
 	// that lists the units of a loop sets them.
 	Units []Unit
@@ -251,6 +254,15 @@ func (wr Writer) WriteProblem(ctx context.Context, w http.ResponseWriter, p Prob
 		made    errcode.Answer
 		codeErr error
 	)
+
+	// Each refusal of a missing fresh step names the sign-in of the session
+	// here, so a route cannot forget it. A request with an access token has no
+	// sign-in, and a new sign-in does not help it.
+	if p.Code == errcode.MFAFreshStepRequired && p.Reauthenticate == "" && !p.NoSignIn {
+		if in, ok := sessionauth.SignInFrom(ctx); ok {
+			p.Reauthenticate = in.FreshPath(ctx)
+		}
+	}
 
 	made, codeErr = p.made()
 	if codeErr != nil {
@@ -559,7 +571,7 @@ func Built(status int, message, code string, a errcode.Answer, err error) Proble
 func answer(status int, code, message string) Problem {
 	return Problem{
 		Status: status, Code: code, Values: nil, denialArgs: nil, Message: message, RetryAfter: 0,
-		Reauthenticate: "", Units: nil, HeldLocks: nil, answer: errcode.Answer{}, cause: "",
+		Reauthenticate: "", NoSignIn: false, Units: nil, HeldLocks: nil, answer: errcode.Answer{}, cause: "",
 	}
 }
 

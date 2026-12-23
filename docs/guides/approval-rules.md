@@ -309,7 +309,7 @@ The rules:
   plan, the old approvals do not count, and the job waits again.
 - The approval of a `destroy` job needs a fresh MFA step only when the setting
   `freshAuthEnabled` is on (see "The setting freshAuthEnabled"). With the setting
-  on, sign in with a passkey or a password and a second factor. A missing
+  on, sign in with a passkey. A missing
   or stale step gives 403 and `mfa.fresh-step-required`. A rejection needs
   no step. With the setting off, a person can use an access token that holds
   the required grants.
@@ -450,7 +450,11 @@ With the setting `freshAuthEnabled` on, an access token, a job token, a trust
 token or an agent cannot give the fresh step for a destroy approval. A break-glass session does not bypass this check.
 The refusal changes no approval and writes an approval denial to the audit log.
 
-The refusal names `/api/server/sign-in/{provider}?fresh=1` for a new sign-in.
+For a console session, the refusal holds the path of the sign-in that helps in the field `reauthenticate`. For
+the approval of a destroy, it is the sign-in with a passkey, `/api/dustpan/v1/sign-in/passkey/begin`. For a job
+confirmation, it is the sign-in at the identity provider of the session, for example
+`/api/server/sign-in/corp?fresh=1`, when the provider uses OpenID Connect. For each other session, for example of
+a local user, an LDAP provider or a plain OAuth 2.0 provider, it is the sign-in with a passkey.
 A person with no factor must first open the factor enrollment page. The first
 factor needs an email code, a key that the Git host lists, or an enrollment
 code from an administrator. A session alone is not proof of an enrolled factor.
@@ -459,8 +463,8 @@ Use the same console session for the sign-in and the approval. Send both
 cookies and the CSRF header. Omit the Authorization header. The server
 uses the time of the step in the access cookie. A password alone or an SSO
 sign-in alone cannot approve a destroy. The refusal starts with
-“Destroy approval needs a fresh step.” Sign in with a passkey or a password
-and a second factor, then check the plan again before you approve.
+“Destroy approval needs a fresh step.” Sign in with a passkey,
+then check the plan again before you approve.
 
 For a job confirmation, the requester can also use a recent SSO authentication.
 A confirmation still needs a step when the setting is off. Only the original
