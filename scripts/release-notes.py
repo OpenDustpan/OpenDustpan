@@ -19,10 +19,10 @@ themselves. The check fails when:
 - the first line of an entry is not a "### " heading, or the entry has no text
   below it;
 - two entries have the same "### " heading;
-- a code block does not close.
+- a code block does not close, or a line in it holds three backticks.
 
 A code block starts with a line of three backticks and an optional language
-name, and ends with a line of three backticks. Both lines have no indent. The
+name of letters and digits, and ends with a line of three backticks. Both lines have no indent. The
 check also fails on a line outside a code block that:
 
 - holds three backticks or "~~~" in another form;
@@ -34,7 +34,11 @@ check also fails on a line outside a code block that:
 - has only "=" or only "-" characters;
 - has "<" before a letter, "/", "!" or "?", outside inline code;
 - has a link that does not start with "https://", outside inline code. A
-  relative link cannot be correct in both the entry and the joined page.
+  relative link cannot be correct in both the entry and the joined page;
+- has a link definition, for example "[a]: https://example.com", outside inline
+  code. It applies to the other entries too;
+- has inline code directly after a URL, which can take the first backtick;
+- has inline code with "|" and "<", which a table splits.
 
 Usage:
     release-notes.py             print the joined page
@@ -62,7 +66,7 @@ FILE_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\.md")
 # Markdown removes "#" characters at the end of a heading, so "### A #" shows as
 # "### A". A heading has none there, so equal headings are equal lines.
 HEADING = re.compile(r"#{3,6} [^#\s](?:.*[^#\s])?")
-FENCE_START = re.compile(r"```[a-z]*")
+FENCE_START = re.compile(r"```[A-Za-z0-9]*")
 FENCE_END = "```"
 CODE_SPAN = re.compile(r"`[^`]*`")
 # The start of a line, with the marks of a list and a quote.
@@ -77,31 +81,35 @@ REFUSED = [
     (re.compile(rf"^{START}##?(?: |$)"), 'starts a new section, use "###" or lower'),
     (re.compile(r"^[ >]*(?:=+|-+) *$"), "can make a heading of the line above it"),
 ]
-# These rules do not apply to inline code.
+# These rules read the line with a single backtick in place of each inline code.
 REFUSED_TEXT = [
     (re.compile(r"<[A-Za-z/!?]"), "has HTML, which can hide the next entries"),
-    (re.compile(r"\](?:\(|:)(?! *https://)"), 'has a link that does not start with "https://"'),
+    (re.compile(r"\]\((?!https://)"), 'has a link that does not start with "https://"'),
+    (re.compile(r"\]:"), "has a link definition, which applies to the other entries too"),
+    (re.compile(r"(?i)(?:://|www\.)[^ ]*`"), "has inline code directly after a URL"),
 ]
 LOWER_HEADING = re.compile(rf"^{START}#{{3,6}}(?: |$)")
 
 
-def prose(text):
-    """Return the lines outside the code blocks, and whether a block stays open."""
+def split_blocks(text):
+    """Return the lines outside and inside code blocks, and whether a block stays open."""
     lines = []
+    code = []
     in_block = False
     for line in text.split("\n"):
         if in_block:
             in_block = line != FENCE_END
+            code += [line] if in_block else []
         elif FENCE_START.fullmatch(line):
             in_block = True
         else:
             lines.append(line)
-    return lines, in_block
+    return lines, code, in_block
 
 
 def titles(text):
     """Return the lines that are a "### " heading."""
-    return [line for line in prose(text)[0] if line.startswith("### ")]
+    return [line for line in split_blocks(text)[0] if line.startswith("### ")]
 
 
 def line_error(line):
@@ -113,8 +121,10 @@ def line_error(line):
     if LOWER_HEADING.search(line) and not HEADING.fullmatch(line):
         return 'is not a correct heading: no indent, and no "#" at the start or end of its text'
     for rule, why in REFUSED_TEXT:
-        if rule.search(CODE_SPAN.sub("code", line)):
+        if rule.search(CODE_SPAN.sub("`", line)):
             return why
+    if any("|" in code and "<" in code for code in CODE_SPAN.findall(line)):
+        return 'has inline code with "|" and "<", which a table splits'
     return ""
 
 
@@ -128,8 +138,10 @@ def entry_errors(name, text):
         errors.append(f'{name}: the first line is not a "### " heading')
     elif not rest.strip():
         errors.append(f"{name}: no text below the heading")
-    lines, is_open = prose(text)
+    lines, code, is_open = split_blocks(text)
     errors += [f'{name}: "{line}" {why}' for line in lines if (why := line_error(line))]
+    # Markdown ends a block at more forms of the last line than the check does.
+    errors += [f'{name}: "{line}" holds three backticks in a code block' for line in code if "```" in line]
     if is_open:
         errors.append(f"{name}: a code block does not close")
     return errors
@@ -180,11 +192,11 @@ def selftest():
     page = f"# Notes\n\n{SECTION}\n\n### Old\n\n- Old text.\n"
     good_one = (
         "### One\n\n- `ls <dir>`, `a[0]: b` and 1 < 2.\n\n"
-        "```sh\n# a comment\n## B\nls <dir>\n---\n  ```\n~~~\n```\n"
+        "```json5\n# a comment\n## B\n### Two\nls <dir>\n---\n~~~\n```\n"
     )
     good_two = (
         "### Two\n\n- Two, [link](https://example.com).\n\n#### Part\n\n"
-        "[a]: https://example.com\n"
+        "- `https://example.com/<name>`, `a|b`, https://example.com `<name>`\n"
     )
     good = {"b-two.md": good_two.encode() + b"\n\n", "a-one.md": good_one.encode()}
 
@@ -204,6 +216,8 @@ def selftest():
         "indented section": one(b"   ## B", "new section"),
         "section in a list": one(b"- * + 1. 2) ## B", "new section"),
         "section in a quote": one(b"> ## B", "new section"),
+        "heading with no text": one(b"###", "not a correct heading"),
+        "lowest heading in a list": one(b"- ###### B", "not a correct heading"),
         "empty heading": one(b"### ###", "not a correct heading"),
         "heading that starts with #": one(b"### #B", "not a correct heading"),
         "heading that ends with #": one(b"### Old ###", "not a correct heading"),
@@ -214,14 +228,20 @@ def selftest():
         "underline in a quote": one(b"> B\n> ---", "heading of the line above"),
         "comment": one(b"text <!-- to do", "has HTML"),
         "tag": one(b"text <details>", "has HTML"),
+        "upper case tag": one(b"text <DETAILS>", "has HTML"),
         "end tag": one(b"text </p>", "has HTML"),
         "processing instruction": one(b"<?a", "has HTML"),
         "tag between code": one(b"`a` <b> `c`", "has HTML"),
         "relative link": one(b"[a](../a.md)", "has a link"),
-        "relative link definition": one(b"[a]: ../a.md", "has a link"),
+        "http link": one(b"[a](http://example.com)", "has a link"),
+        "link definition": one(b"[a]: https://example.com", "has a link definition"),
+        "code after a URL": one(b"https://example.com/`<b>`", "directly after a URL"),
+        "code after a www name": one(b"WWW.example.com/`<b>`", "directly after a URL"),
+        "code that a table splits": one(b"| `a | <b> | c` |", "a table splits"),
         "open block": one(b"```sh\nls", "does not close"),
-        "block closed with an indent": one(b"```sh\nls\n    ```", "does not close"),
-        "block closed with a space": one(b"```sh\nls\n``` ", "does not close"),
+        "block closed with an indent": one(b"```\nls\n  ```\n```", "in a code block"),
+        "block closed with a space": one(b"```\nls\n``` \n```", "in a code block"),
+        "block closed with more backticks": one(b"```\nls\n````\n```", "in a code block"),
         "block with an indent": one(b"  ```sh", "start or end of a code block"),
         "block in a list": one(b"- ```sh", "start or end of a code block"),
         "long fence": one(b"````", "start or end of a code block"),

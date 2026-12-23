@@ -16,8 +16,9 @@ pull requests then do not add text at the same place.
   close the inline code on the same line. Do not use tabs.
 - Start and end a code block with a line of three backticks with no indent. A
   code block cannot be in a list.
-- Start each link with `https://`. To name a page of this repository, write its
-  path as code.
+- Write a link as `[text](https://...)`. To name a page of this repository,
+  write its path as inline code.
+- Put a space between a URL and inline code.
 
 ```markdown
 ### A query that the server cannot read
