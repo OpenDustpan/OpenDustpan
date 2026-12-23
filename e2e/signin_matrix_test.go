@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/internal/ldaptest"
@@ -106,8 +105,7 @@ func runProviderMatrix(t *testing.T, clis matrixCLIs, store e2e.Store) {
 			t.Fatalf("%s: session = %d %+v, want the subject %s", m.name, status, sess, m.subject)
 		}
 
-		expires := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
-		tok := b.ownToken(t, `{"name":"matrix","expiresAt":"`+expires+`"}`)
+		tok := b.ownToken(t, `{"name":"matrix"}`)
 
 		status, body := env.FreshAdminAPIStatus(ctx, t, e2e.SessionRequest{
 			Method: http.MethodPost, Path: "/api/server/namespaces/" + e2e.Namespace + "/grants",
@@ -218,9 +216,8 @@ func runPasskeyMatrix(t *testing.T, clis matrixCLIs, store e2e.Store) {
 	p.finish(t, p.finishBody(t, webauthntest.For(p.begin(t)), "")).
 		want(t, "sign in with the passkey", http.StatusNoContent, "")
 
-	expires := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
 	made := p.send(t, http.MethodPost, "/api/dustpan/v1/me/tokens",
-		`{"name":"matrix","expiresAt":"`+expires+`"}`, asBrowser(p.readSession(t, user.Subject)))
+		`{"name":"matrix"}`, asBrowser(p.readSession(t, user.Subject)))
 	made.want(t, "make a token with the session of the passkey", http.StatusCreated, "")
 
 	var tok e2eToken
