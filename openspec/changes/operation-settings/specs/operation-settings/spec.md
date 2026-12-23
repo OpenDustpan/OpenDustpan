@@ -2,31 +2,26 @@
 
 ### Requirement: Standard project
 
-The system SHALL use the supported tool defaults and report their origins, and SHALL refuse a default that the platform limits do not allow.
+The system SHALL use the supported tool defaults and report their origins, and SHALL refuse an image that the runner cannot use.
 
 #### Scenario: Standard project
 
 - **WHEN** no overrides are selected
 - **THEN** the system must use the supported tool defaults and report their origins
 
-#### Scenario: Standard project refused
+#### Scenario: Image that no runner can use
 
-- **WHEN** no overrides are selected and the platform limits of the pool do not allow the standard image
-- **THEN** the system must refuse the start, name the image and the pool, and write an audit entry with the outcome denied
+- **WHEN** the selected settings name an image and the runner starts no container for a phase
+- **THEN** the system must refuse the start, name the image and write an audit entry with the outcome denied
 
-### Requirement: Separate sources
+### Requirement: Resolution without a credential
 
-The system SHALL resolve the pinned file and the pinned rules independently without opening credentials.
+The system SHALL resolve the execution settings without the open of a profile and without a login.
 
-#### Scenario: Separate sources
+#### Scenario: Settings of a profile
 
-- **WHEN** the unit selects repository commands and profile rules
-- **THEN** the system must resolve the pinned file and the pinned rules independently without opening credentials
-
-#### Scenario: Separate sources refused
-
-- **WHEN** the resolution of a settings source would open a credential or run a login
-- **THEN** the system must refuse the resolution before the credential opens and write an audit entry with the outcome denied
+- **WHEN** a unit selects a profile as the source of its execution settings
+- **THEN** the system must read the execution block of the profile, open no profile session and record the profile ID and the revision in the job
 
 ### Requirement: Explicit source missing
 
@@ -90,16 +85,16 @@ The system SHALL limit the execution block to 64 KiB at the write of a profile a
 
 ### Requirement: Commit of an apply
 
-The system SHALL use the execution settings at the commit SHA of the plan for its apply.
+The system SHALL use the execution settings of the plan for its apply.
 
 #### Scenario: Branch moves after the plan
 
 - **WHEN** the pinned branch moves between the plan and the apply
 - **THEN** the system must use the execution settings at the commit SHA of the plan
 
-#### Scenario: Settings of the plan cannot be read
+#### Scenario: Plan without evidence
 
-- **WHEN** the execution settings at the commit SHA of the plan cannot be read at the apply
+- **WHEN** the job of the plan does not hold the evidence of its execution settings
 - **THEN** the system must refuse the apply, never read the branch in its place and write an audit entry with the outcome denied
 
 ### Requirement: Protection of the pinned branch
@@ -122,9 +117,9 @@ The system SHALL check the pinned file at the boundary, as it checks a proposed 
 
 ### Requirement: Selection of a source
 
-The system SHALL require `unit:manage` and `unit:define-steps` for the source of the execution settings and the pinned branch, and `namespace:manage-gates` for the source of the rules.
+The system SHALL require `unit:manage` and `unit:define-steps` for each change that decides the source or the content of the execution settings of a unit. It SHALL also require `profile:read` on a profile that the change names.
 
 #### Scenario: Source selected without the action
 
-- **WHEN** a caller without one of these actions changes the choice that needs it
+- **WHEN** a caller without one of these actions changes the selector, resets it, or changes the repository of a unit that selects `repository`
 - **THEN** the system must refuse the change with 403, name the missing action and write an audit entry with the outcome denied

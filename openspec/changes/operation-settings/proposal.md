@@ -6,12 +6,12 @@ Related to #4843 and [RFC 145](../../../docs/rfc/0145-one-environment-per-operat
 
 Priya is an application engineer. She wants an existing OpenTofu project to
 run on the runner pool of her team with no extra file, and later with a
-custom image that the platform team allows.
+custom commands.
 
 1. **API.** She reads `GET /api/dustpan/v1/namespaces/acme/units/{unit_id}/settings`.
    The answer shows each effective execution setting and its origin: the tool
    default, the unit, the profile with its ID and revision, or the file at the
-   pinned commit. If the selected source cannot be read, a start of a job
+   pinned branch. If the selected source cannot be read, a start of a job
    fails with 409 and the error names the source, for example "The execution
    settings profile prof-7 revision 4 cannot be read. Run GET
    /api/dustpan/v1/namespaces/acme/units/{unit_id}/settings to see the
@@ -23,8 +23,7 @@ custom image that the platform team allows.
    source and the pinned branch also need `unit:define-steps`. The refusal names
    the missing action. The preview mode needs only `unit:manage` (ADR 438).
 3. **CLI.** She checks that the pool exists with
-   `opendustpan runner pools list --namespace acme`. A pool that the platform
-   limits do not allow gives an error that names the pool and this command.
+   `opendustpan runner pools list --namespace acme`.
 4. **Docs page.** `docs/guides/runners.md` gets a section "Execution settings"
    with the fields, the sources and each error.
 5. **Console.** The unit settings page shows the same effective values and
@@ -36,9 +35,15 @@ The owner decided the following points on 19 December 2026 in #4843.
 The [final correction](https://github.com/OpenDustpan/OpenDustpan/issues/4843#issuecomment-7871880190)
 limits the preview choice to execution settings.
 
-- Each unit selects one source for execution settings and one for gate and
-  approval rules. Each choice is independent. Use a pinned profile or a
-  repository file. Never merge sources or substitute a missing source.
+- Each unit selects one source for execution settings: the tool default, a
+  profile or a repository file. Never merge sources or substitute a missing
+  source.
+- The source of the gate and approval rules is a separate choice (ADR 411). A
+  change of its own adds it, because no decision gives the format of a rule
+  file. Until then the server uses the stored rules of the gates, as now.
+- A block can name an image. The server refuses the start until the change for
+  the Kubernetes dispatch gives the image to the runner and adds the image
+  limits of a pool.
 - [Pin the settings branch](https://github.com/OpenDustpan/OpenDustpan/issues/4843#issuecomment-7871796656).
   The default pin is the protected branch. For a preview, the unit can also
   allow [settings from the branch under review](https://github.com/OpenDustpan/OpenDustpan/issues/4843#issuecomment-7871835776).
