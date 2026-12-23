@@ -381,6 +381,29 @@ type FirstAdministratorCode struct {
 	ExpiresAtMs int64
 }
 
+type FollowsDelivery struct {
+	NamespaceID    string
+	TriggerID      string
+	SourceUnitID   string
+	VersionID      string
+	TargetUnitID   string
+	RunAsID        string
+	Outcome        string
+	Reason         string
+	LimitName      string
+	LimitValue     int64
+	JobID          string
+	StartedBy      string
+	NewerVersionID string
+	PublishedAtMs  int64
+	EndedAtMs      int64
+	AttemptCount   int64
+	NextAttemptMs  int64
+	ClaimID        string
+	OutageSinceMs  int64
+	NotifiedAtMs   int64
+}
+
 type ForgeAccountLink struct {
 	Kind        string
 	Host        string
