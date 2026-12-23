@@ -206,32 +206,41 @@ func TestServiceSeesEachJobMark(t *testing.T) {
 			t.Run(caller+"/"+name, func(t *testing.T) {
 				t.Parallel()
 
-				var job string
-
-				// A lock request reaches the service only for a free workspace.
-				holder := "tester"
-				if name == "lock" {
-					holder = ""
-				}
-
-				held := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: holder, tokenID: "", jobID: ""}
-				if name == "declare" {
-					held.holder = ""
-				}
-
-				port := jobSeen{lockedByWorkspaces: held, job: &job}
-				h := newTwoTokenHandlerWithAudit(t, port, newFakeGuard(nil), newTestAudit())
-
-				req := newRequest(t)
-				req.Header.Set("Authorization", "Bearer "+caller)
-
-				rec := httptest.NewRecorder()
-				h.ServeHTTP(rec, req)
-
-				if rec.Code != http.StatusForbidden || job != "invalid-job-token" {
-					t.Fatalf("answer = %d for the job %q, want 403 for the invalid mark: %s", rec.Code, job, rec.Body)
-				}
+				checkServiceSeesJobMark(t, caller, name, newRequest(t))
 			})
 		}
+	}
+}
+
+// checkServiceSeesJobMark sends req as caller and checks that the service got the ID
+// that no job has.
+func checkServiceSeesJobMark(t *testing.T, caller, name string, req *http.Request) {
+	t.Helper()
+
+	var job string
+
+	// A lock request reaches the service only for a free workspace.
+	holder := "tester"
+	if name == "lock" {
+		holder = ""
+	}
+
+	held := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: holder, tokenID: "", jobID: ""}
+	if name == "declare" {
+		held.holder = ""
+	}
+
+	refuseForceUnlock(held, &job)
+
+	port := jobSeen{lockedByWorkspaces: held, job: &job}
+	h := newTwoTokenHandlerWithAudit(t, port, newFakeGuard(nil), newTestAudit())
+
+	req.Header.Set("Authorization", "Bearer "+caller)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden || job != "invalid-job-token" {
+		t.Fatalf("answer = %d for the job %q, want 403 for the invalid mark: %s", rec.Code, job, rec.Body)
 	}
 }

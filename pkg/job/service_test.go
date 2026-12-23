@@ -266,6 +266,10 @@ func (*svcStore) SetVerification(context.Context, job.ID, job.Verification, name
 	return nil
 }
 
+func (*svcStore) SetCleanup(context.Context, job.ID, job.Cleanup, namespace.Fence, []audit.Entry) error {
+	return nil
+}
+
 func (*svcStore) Orphans(context.Context, int) ([]job.Orphan, []job.DamagedRow, error) {
 	return nil, nil, nil
 }
@@ -379,7 +383,7 @@ func (e svcExecutor) Phases(_ context.Context, spec job.Spec) ([]job.PhaseKind, 
 	return job.PhasesFor(e.kind, spec.Operation, spec.Purpose)
 }
 
-func (svcExecutor) Abandon(context.Context, job.Job) error { return nil }
+func (svcExecutor) Abandon(context.Context, *job.Job) error { return nil }
 
 type svcDecider struct {
 	mu       sync.Mutex
@@ -559,11 +563,12 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		},
 		authz: &svcAuthorizer{
 			allow: map[string]bool{
-				string(job.ActionUnitRunPlan) + " " + unit.String():             true,
-				string(job.ActionJobRead) + " " + unit.String():                 true,
-				string(job.ActionNamespaceBreakFreeze) + " " + nsObj.String():   true,
-				string(job.ActionNamespaceManageRunners) + " " + nsObj.String(): true,
-				string(job.ActionUnitDefineSteps) + " " + unit.String():         true,
+				string(job.ActionUnitRunPlan) + " " + unit.String():                    true,
+				string(job.ActionJobRead) + " " + unit.String():                        true,
+				string(job.ActionNamespaceBreakFreeze) + " " + nsObj.String():          true,
+				string(job.ActionNamespaceManageRunners) + " " + nsObj.String():        true,
+				string(job.ActionNamespaceUseGitHostConnection) + " " + nsObj.String(): true,
+				string(job.ActionUnitDefineSteps) + " " + unit.String():                true,
 			},
 			fail: map[string]error{}, asked: nil, denied: "bob",
 		},
@@ -2244,8 +2249,23 @@ func fieldCases() []fieldCase {
 	repo := job.Location{Connection: "", Repository: "acme/infra", Ref: "main", Directory: "", Revision: ""}
 	revisionOnly := job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: "abcdef0"}
 	none := emptyLocation()
+	connected := repo
+	connected.Connection = "gitconn-1"
+	connectionOnly := none
+	connectionOnly.Connection = "gitconn-1"
 
 	return []fieldCase{
+		{"a connection with both actions", "", connected, "", nil},
+		{
+			"a connection without namespace:use-git-host-connection", "", connected,
+			job.ActionNamespaceUseGitHostConnection, identity.ErrDenied,
+		},
+		{"a connection without unit:define-steps", "", connected, job.ActionUnitDefineSteps, identity.ErrDenied},
+		{
+			"only a connection without namespace:use-git-host-connection", "", connectionOnly,
+			job.ActionNamespaceUseGitHostConnection, identity.ErrDenied,
+		},
+		{"no connection without its action", "", repo, job.ActionNamespaceUseGitHostConnection, nil},
 		{"neither field", "", none, "", nil},
 		{"a pool with the action", "ci", none, "", nil},
 		{"a location with the action", "", repo, "", nil},
@@ -2263,8 +2283,9 @@ func fieldCases() []fieldCase {
 }
 
 // TestStartChecksTheActionsOfThePoolAndTheLocation proves a request that names
-// a pool needs namespace:manage-runners, and a request that names a code
-// location needs unit:define-steps. The planner never runs for a caller
+// a pool needs namespace:manage-runners, a request that names a code location
+// needs unit:define-steps, and a request that names a connection also needs
+// namespace:use-git-host-connection. The planner never runs for a caller
 // without them, and no job is stored.
 func TestStartChecksTheActionsOfThePoolAndTheLocation(t *testing.T) {
 	t.Parallel()

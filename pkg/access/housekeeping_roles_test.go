@@ -76,6 +76,10 @@ func housekeepingRoles() []housekeepingRoleCase {
 			role:    access.RoleHousekeepingTokenSweep,
 			actions: []identity.Action{identity.ActionServerManageTokenPolicy},
 		},
+		{
+			role:    access.RoleHousekeepingWriteBackCleanup,
+			actions: []identity.Action{identity.ActionJobCleanUp},
+		},
 	}
 }
 
@@ -178,6 +182,7 @@ func TestHousekeepingActionsInNoOtherRole(t *testing.T) {
 		identity.ActionServerSweepBlobs,
 		identity.ActionServerSweepCheckpoints,
 		identity.ActionJobReconcile,
+		identity.ActionJobCleanUp,
 		identity.ActionServerPruneNameLocks,
 		identity.ActionServerExpireTemporaryAdministrators,
 		identity.ActionServerExpireGrants,
@@ -242,6 +247,7 @@ func TestHousekeepingActionFamilies(t *testing.T) {
 		family access.Family
 	}{
 		{action: identity.ActionJobReconcile, family: access.FamilyData},
+		{action: identity.ActionJobCleanUp, family: access.FamilyData},
 		{action: identity.ActionUnitRedact, family: access.FamilyData},
 		{action: identity.ActionNamespaceManageAgentRuns, family: access.FamilyData},
 		{action: identity.ActionServerSweepArtifacts, family: access.FamilyOperator},

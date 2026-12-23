@@ -99,6 +99,19 @@ func TestServeCheckNamesSignInFlags(t *testing.T) {
 			[]string{"--oidc-provider", "reserved"},
 		},
 		{
+			"oidc provider of the housekeeping",
+			[]string{
+				"--oidc-issuer", "https://id.example.com", "--oidc-provider", "housekeeping",
+				"--oidc-client-id", "a",
+			},
+			[]string{"--oidc-provider", "reserved"},
+		},
+		{
+			"ldap provider of the housekeeping",
+			[]string{"--ldap-url", "ldaps://ldap.example.com", "--ldap-provider", "housekeeping"},
+			[]string{"--ldap-provider", "reserved"},
+		},
+		{
 			"ldap provider dev",
 			[]string{"--ldap-url", "ldaps://ldap.example.com", "--ldap-provider", session.DevProviderID},
 			[]string{"--ldap-provider", "reserved"},

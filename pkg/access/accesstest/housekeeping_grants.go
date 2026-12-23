@@ -21,7 +21,7 @@ func housekeepingCases() []struct {
 		test func(t *testing.T, s access.Store)
 		name string
 	}{
-		{name: "namespace creation housekeeping grants: six grants", test: testNamespaceHousekeepingGrants},
+		{name: "namespace creation housekeeping grants: seven grants", test: testNamespaceHousekeepingGrants},
 		{
 			name: "namespace creation housekeeping grants: a namespace without a creator",
 			test: testNamespaceHousekeepingGrantsAlone,
@@ -178,8 +178,8 @@ func testNamespaceHousekeepingGrants(t *testing.T, s access.Store) {
 	ns := newNamespace("acme")
 	grants := housekeepingNamespaceGrants(ns)
 
-	if len(grants) != 6 {
-		t.Fatalf("housekeeping grants of a namespace = %d, want 6", len(grants))
+	if len(grants) != 7 {
+		t.Fatalf("housekeeping grants of a namespace = %d, want 7", len(grants))
 	}
 
 	creator := newGrant(
@@ -199,8 +199,8 @@ func testNamespaceHousekeepingGrants(t *testing.T, s access.Store) {
 		t.Fatalf("list grants: %v", err)
 	}
 
-	if len(list) != 7 {
-		t.Fatalf("grants on acme = %d, want the creator and six housekeeping grants", len(list))
+	if len(list) != 8 {
+		t.Fatalf("grants on acme = %d, want the creator and seven housekeeping grants", len(list))
 	}
 
 	for i := range grants {

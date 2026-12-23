@@ -35,6 +35,7 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
@@ -523,6 +524,14 @@ func (h *Handler) includeNamespace(
 	}
 
 	ok, via, holdsErr := h.holdsGrantInNamespace(ctx, p, ns)
+
+	// The Authorizer refuses a holder of only a collection or unit grant before
+	// it checks the address, so the lookup of the grant refuses the address. The
+	// namespace is skipped for the same reason as above.
+	if errors.Is(holdsErr, ipallow.ErrAddressNotAllowed) {
+		return false, "", nil
+	}
+
 	if holdsErr != nil {
 		// Fail closed: the read of the grants failed, so the request is
 		// refused and the refusal gets an audit entry.
@@ -1322,6 +1331,12 @@ func (h *Handler) writeAnswer(
 }
 
 func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err error) {
+	if manual, ok := errors.AsType[*manuallock.LockedError](err); ok {
+		// The text and the arguments name the holder only to a caller that may
+		// see it.
+		err = holdername.Manual(ctx, manual)
+	}
+
 	f := classify(err)
 
 	if f.status == http.StatusInternalServerError {

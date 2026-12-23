@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	apiroute "opendustpan.org/opendustpan/internal/api/route"
@@ -25,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -279,6 +281,9 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 			return
 		}
 
+		ctx = holdername.WithCaller(ctx, p)
+		r = r.WithContext(ctx)
+
 		// Defense in depth: the authorizer checks the allowlist again on each
 		// action of the unit. This check asks no policy, so a caller with a
 		// grant on one collection or one workspace gets the refusal of its
@@ -304,7 +309,7 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 		}
 
 		if route.LastWrite {
-			ctx = identity.WithLastWrite(ctx)
+			ctx = jobcancel.WithLastWrite(ctx)
 			r = r.WithContext(ctx)
 		}
 
