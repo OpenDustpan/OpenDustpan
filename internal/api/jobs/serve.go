@@ -81,8 +81,9 @@ type tokenLimitResponse struct {
 	StartupReads []string `json:"startupReads"`
 }
 
-// tokenLimitOf returns the limit that the server applies to the job token of j
-// in its current phase. It returns nil when no job token of j can be live, for
+// tokenLimitOf returns what the rule of job tokens allows the job token of j in
+// its current phase. The grants of the starter and the access limits can still
+// refuse one of these actions. It returns nil when no job token of j can be live, for
 // example while the job waits for an approval: the phase that waits has no token
 // yet, and the answer must not show rights that nothing has.
 func tokenLimitOf(j *job.Job) *tokenLimitResponse {

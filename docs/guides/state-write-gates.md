@@ -481,6 +481,13 @@ forbid(principal, action == OpenDustpan::Action::"unit:write", resource)
 when { context.principal.credential == "job-token" && not context.refProtected };
 ```
 
+**Before you save a limit that takes `unit:write` from jobs, wait for the running
+jobs, or cancel them and wait for their end.** The limit also holds for a job
+that applies at this time, and for the last state write of a canceled job. The
+server refuses that write, so the state can miss resources that the job created.
+A Pulumi update that started before the limit writes with its own lease, so the
+limit does not stop its writes.
+
 A limit can test the group of the principal: `principal in
 OpenDustpan::Group::"grp-..."`. The right side of that test must name a group: one
 group entity, or a set of group entities. The save refuses any other right side
