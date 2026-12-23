@@ -37,32 +37,54 @@ func (c *Client) Do(
 		return nil, Safe(fmt.Errorf("%w: %w", ErrNotSent, err))
 	}
 
-	return c.do(req, header)
+	return c.send(req, header)
 }
 
-// DoSized is Do for a content of size bytes that net/http cannot measure, for
-// example a part of a file. The request names this length.
+// Content is a body of Size bytes that net/http cannot measure, for example a part
+// of a file.
+type Content struct {
+	Reader io.Reader
+	Size   int64
+}
+
+// Read implements io.Reader. Its error wraps ErrContent, so that the failure of a
+// file here does not look like a failure of the server.
+func (c Content) Read(p []byte) (int, error) {
+	n, err := c.Reader.Read(p)
+
+	switch err {
+	case nil:
+		return n, nil
+	case io.EOF:
+		return n, io.EOF
+	default:
+		return n, fmt.Errorf("%w: %w", ErrContent, err)
+	}
+}
+
+// DoSized is Do for a Content. The request names its size.
 func (c *Client) DoSized(
-	ctx context.Context, method, target string, header http.Header, content io.Reader, size int64,
+	ctx context.Context, method, target string, header http.Header, content Content,
 ) (*http.Response, error) {
 	// A content with no byte must be http.NoBody: another reader with the length 0
 	// has an unknown length.
-	if size == 0 {
-		content = http.NoBody
+	var body io.Reader = http.NoBody
+	if content.Size != 0 {
+		body = content
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, target, content)
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
 		return nil, Safe(fmt.Errorf("%w: %w", ErrNotSent, err))
 	}
 
-	req.ContentLength = size
+	req.ContentLength = content.Size
 
-	return c.do(req, header)
+	return c.send(req, header)
 }
 
-// do sends req with a copy of header.
-func (c *Client) do(req *http.Request, header http.Header) (*http.Response, error) {
+// send sends req with a copy of header.
+func (c *Client) send(req *http.Request, header http.Header) (*http.Response, error) {
 	if header != nil {
 		req.Header = header.Clone()
 	}

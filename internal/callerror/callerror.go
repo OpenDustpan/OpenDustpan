@@ -35,6 +35,9 @@ var (
 	// ErrProxyClosed reports a proxy that closed the connection before it answered
 	// the CONNECT.
 	ErrProxyClosed = errors.New("the proxy closed the connection before it answered the CONNECT")
+	// ErrContent reports a Content that the client could not read. The fault is on
+	// this side, not at the server.
+	ErrContent = errors.New("the client could not read the content to send")
 )
 
 // ownError is an error that a caller of this package made from its own values.
@@ -118,7 +121,7 @@ func classText(err error) string {
 		return own.text
 	}
 
-	for _, own := range []error{ErrRedirect, ErrTooLarge, ErrNotSent, ErrProxyClosed} {
+	for _, own := range []error{ErrRedirect, ErrTooLarge, ErrNotSent, ErrProxyClosed, ErrContent} {
 		if errors.Is(err, own) {
 			return own.Error()
 		}

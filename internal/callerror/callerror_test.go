@@ -81,9 +81,9 @@ func TestDoSizedNamesTheLength(t *testing.T) {
 	client := callerror.NewClient(srv.Client().Transport, time.Minute)
 
 	for content, want := range map[string]string{"": `0 [] ""`, "a plan": `6 [] "a plan"`} {
-		reader := io.MultiReader(strings.NewReader(content))
-
-		resp, err := client.DoSized(t.Context(), http.MethodPut, srv.URL, nil, reader, int64(len(content)))
+		resp, err := client.DoSized(t.Context(), http.MethodPut, srv.URL, nil, callerror.Content{
+			Reader: strings.NewReader(content), Size: int64(len(content)),
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -97,7 +97,8 @@ func TestDoSizedNamesTheLength(t *testing.T) {
 		}
 	}
 
-	resp, err := client.DoSized(t.Context(), http.MethodPut, "https://host/%zz?token=fake-secret", nil, nil, 0)
+	resp, err := client.DoSized(t.Context(), http.MethodPut, "https://host/%zz?token=fake-secret", nil,
+		callerror.Content{Reader: nil, Size: 0})
 	if err == nil {
 		t.Fatal(resp.Body.Close())
 	}

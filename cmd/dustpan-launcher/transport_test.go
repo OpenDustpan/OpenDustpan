@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/callerror"
@@ -70,10 +71,13 @@ func TestTransport(t *testing.T) {
 	}
 }
 
-// failingSink is a writer that quotes a secret in its error.
+// errFile is the error of a local file that quotes a secret.
+var errFile = errors.New("cannot use the file fake-secret")
+
+// failingSink is a writer that fails with errFile.
 type failingSink struct{}
 
-func (failingSink) Write([]byte) (int, error) { return 0, errors.New("cannot write fake-secret") }
+func (failingSink) Write([]byte) (int, error) { return 0, errFile }
 
 // TestStreamGivesSafeErrors checks the text of each failure of a stream.
 //
@@ -109,6 +113,24 @@ func TestStreamGivesSafeErrors(t *testing.T) {
 		if _, ok := errors.AsType[session.SafeError](err); !ok || err.Error() != tc.want {
 			t.Errorf("%s: Stream = %T %v, want a safe error with the text %q", name, err, err, tc.want)
 		}
+	}
+}
+
+// TestAnUploadNamesTheLocalFault checks an upload whose file cannot be read: the
+// text does not blame the server or a proxy.
+func TestAnUploadNamesTheLocalFault(t *testing.T) {
+	t.Parallel()
+
+	resp, err := streamTransport(t).Stream(t.Context(), &session.StreamRequest{
+		Request: session.Request{Method: http.MethodPut, Path: "/upload", Body: nil, Header: nil},
+		Body:    iotest.ErrReader(errFile), Size: 6, Sink: nil, SinkMax: 0,
+	})
+	if err == nil {
+		t.Fatalf("Stream = %+v, want an error", resp)
+	}
+
+	if want := "the client could not read the content to send"; err.Error() != want || !errors.Is(err, errFile) {
+		t.Errorf("Stream = %v, want %q with its cause", err, want)
 	}
 }
 

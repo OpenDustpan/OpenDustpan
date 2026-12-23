@@ -119,16 +119,6 @@ func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.
 	return resp, nil
 }
 
-// call is Do with the errors of each step.
-func (t *httpTransport) call(ctx context.Context, req *session.Request) (*session.Response, error) {
-	resp, err := t.send(ctx, t.client, req, bytes.NewReader(req.Body), int64(len(req.Body)))
-	if err != nil {
-		return nil, err
-	}
-
-	return readAnswer(resp)
-}
-
 // Stream implements session.StreamTransport. The text of each error is safe for a
 // log, also the text of an error of the sink.
 func (t *httpTransport) Stream(ctx context.Context, req *session.StreamRequest) (*session.Response, error) {
@@ -141,9 +131,26 @@ func (t *httpTransport) Stream(ctx context.Context, req *session.StreamRequest) 
 	return resp, nil
 }
 
+// call is Do with the errors of each step.
+func (t *httpTransport) call(ctx context.Context, req *session.Request) (*session.Response, error) {
+	resp, err := t.send(req, func(target string, header http.Header) (*http.Response, error) {
+		// A *bytes.Reader: net/http can send it again when an idle connection ended.
+		return t.client.Do(ctx, req.Method, target, header, bytes.NewReader(req.Body))
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return readAnswer(resp)
+}
+
 // transfer is Stream with the errors of each step.
 func (t *httpTransport) transfer(ctx context.Context, req *session.StreamRequest) (*session.Response, error) {
-	resp, err := t.send(ctx, t.stream, &req.Request, req.Body, req.Size)
+	resp, err := t.send(&req.Request, func(target string, header http.Header) (*http.Response, error) {
+		content := callerror.Content{Reader: req.Body, Size: req.Size}
+
+		return t.stream.DoSized(ctx, req.Request.Method, target, header, content)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -174,10 +181,9 @@ func (t *httpTransport) transfer(ctx context.Context, req *session.StreamRequest
 	return &session.Response{Status: resp.StatusCode, Body: nil, RetryAfter: retryAfter(resp.Header)}, nil
 }
 
-// send sends req with the body of size bytes through client. The body of req
-// itself is not sent.
+// send gives the URL and the header of req to call, which sends the request.
 func (t *httpTransport) send(
-	ctx context.Context, client *callerror.Client, req *session.Request, body io.Reader, size int64,
+	req *session.Request, call func(target string, header http.Header) (*http.Response, error),
 ) (*http.Response, error) {
 	// Defense in depth: the session client builds each path from the
 	// protocol constants; this check stays so that a path never names
@@ -198,7 +204,7 @@ func (t *httpTransport) send(
 		header.Set(k, v)
 	}
 
-	resp, err := client.DoSized(ctx, req.Method, full.String(), header, body, size)
+	resp, err := call(full.String(), header)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"send the request: %w",

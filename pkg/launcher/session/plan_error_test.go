@@ -15,11 +15,12 @@ import (
 type failingStream struct {
 	session.Transport
 
-	err error
+	resp *session.Response
+	err  error
 }
 
 func (f failingStream) Stream(context.Context, *session.StreamRequest) (*session.Response, error) {
-	return nil, f.err
+	return f.resp, f.err
 }
 
 // TestPlanPartErrorsQuoteNoAnswer checks the upload and the read of a plan part
@@ -33,7 +34,7 @@ func TestPlanPartErrorsQuoteNoAnswer(t *testing.T) {
 	opening := newFake(t, opened(t, func(*session.Request) (*session.Response, error) { return nil, cause }))
 
 	s, err := session.Open(t.Context(), &session.Client{
-		Server: server, Transport: failingStream{Transport: opening, err: cause}, Release: release, Now: nil,
+		Server: server, Transport: failingStream{Transport: opening, resp: nil, err: cause}, Release: release, Now: nil,
 		StepUser: nil,
 	}, handoff)
 	if err != nil {
