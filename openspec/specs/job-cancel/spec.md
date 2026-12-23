@@ -84,7 +84,7 @@ When a developer cancels a running job, the server SHALL move the job to canceli
 
 When the executor of a canceling job finishes its phase instead of giving back its claim, the server SHALL end the durable operation as canceled and move the job by the result of the phase, in one transaction. When the phase failed, the job SHALL end as canceled if no change began, and as failed if a change began.
 
-The server SHALL decide whether a change began from its own step records only. A deliver phase, a step that changes resources, a step that the job does not have, and a phase other than a plan phase with no step record SHALL count as a change.
+The server SHALL decide whether a change began from its own records only. A recorded delivery, a deliver phase, a step that changes resources, a step that the job does not have, and a phase other than a plan phase with no step record SHALL count as a change.
 
 A job that ends as canceled after a person canceled it while it ran SHALL have a reason that names the person, the time and the reason that the person gave.
 
