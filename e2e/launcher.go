@@ -295,6 +295,28 @@ func (r *FakeRunner) HandoffStatus(ctx context.Context, tb testing.TB, operation
 	return r.call(ctx, tb, path, nil)
 }
 
+// Rotate replaces the key of the runner, as the runner does on its own, and
+// returns the runner with the new key. The receiver keeps the old key.
+func (r *FakeRunner) Rotate(ctx context.Context, tb testing.TB) *FakeRunner {
+	tb.Helper()
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		tb.Fatalf("generate the next key of the runner: %v", err)
+	}
+
+	challenge := runner.RotateChallenge(r.id, runner.Key{Public: pub, CreatedAt: time.Time{}})
+
+	status, body := r.call(ctx, tb, protocol.PathRotate, protocol.RotateRequest{
+		PublicKey: pub, NextProof: ed25519.Sign(priv, challenge),
+	})
+	if status != http.StatusNoContent {
+		tb.Fatalf("rotate the key of the runner = %d %s, want 204", status, body)
+	}
+
+	return &FakeRunner{env: r.env, pool: r.pool, id: r.id, priv: priv, lease: r.lease}
+}
+
 // PollResponse returns the full answer to an immediate poll, including a refusal.
 func (r *FakeRunner) PollResponse(ctx context.Context, tb testing.TB) *session.Response {
 	tb.Helper()

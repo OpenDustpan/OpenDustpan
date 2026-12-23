@@ -133,6 +133,18 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 			name: "a restore drops the runner credentials of a runner that the backup predates",
 			test: testRestoreDropsRunnerCredentials,
 		},
+		{
+			name: "a restore keeps retired runners, ended join tokens and replaced runner keys ended",
+			test: testRestoreKeepsRunnersEnded,
+		},
+		{
+			name: "a restore keeps the newer runner key also when the backup holds it",
+			test: testRestoreKeepsNewerRunnerKey,
+		},
+		{
+			name: "a restore into an empty installation keeps the runners of the backup",
+			test: testRestoreRunnersIntoEmpty,
+		},
 		{name: "a restore leaves no replay record", test: testRestoreEmptiesIdempotencyRecords},
 		{name: "a restore leaves no job token", test: testRestoreEmptiesJobTokens},
 		{name: "a restore keeps the touched-base check of the apply claims", test: testRestoreKeepsTheTouchedBaseCheck},

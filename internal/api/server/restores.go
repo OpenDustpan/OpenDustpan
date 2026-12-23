@@ -163,11 +163,33 @@ type getRestoreResponse struct {
 	// NotHeld is set when the restored backup holds no copy of some blobs
 	// that its data names. The restore leaves those live keys as they are.
 	NotHeld *blobFindingsJSON `json:"notHeld,omitempty"`
+	// Runners is set when the restore changed a runner or a join token of the
+	// backup, or brought back active ones into an empty installation.
+	Runners *restoredRunnersJSON `json:"runners,omitempty"`
 	// MissingBlobLimit is the effective bound on missing live blobs.
 	MissingBlobLimit missingBlobLimitJSON `json:"missingBlobLimit"`
 	// Cleanup is the count of cleanup tries that waited for a lock on the
 	// old data, with the effective limit and the reason of the last wait.
 	Cleanup restoreCleanupJSON `json:"cleanup"`
+}
+
+// restoredRunnersJSON counts what a restore did with the runners and the join
+// tokens of the backup. The audit log names each runner and each token of the
+// first three counts by its ID.
+type restoredRunnersJSON struct {
+	// RetiredRunners counts the runners that the backup holds active and that
+	// the restore left retired.
+	RetiredRunners int64 `json:"retiredRunners"`
+	// KeptRunnerKeys counts the runners that kept the key that they got after
+	// the backup.
+	KeptRunnerKeys int64 `json:"keptRunnerKeys"`
+	// EndedJoinTokens counts the join tokens that the backup holds open and
+	// that the restore left used or revoked.
+	EndedJoinTokens int64 `json:"endedJoinTokens"`
+	// ActiveRunners and OpenJoinTokens count what a restore into an empty
+	// installation brought back active. Both are 0 for every other restore.
+	ActiveRunners  int64 `json:"activeRunners"`
+	OpenJoinTokens int64 `json:"openJoinTokens"`
 }
 
 // restoreCleanupJSON states the waits of the cleanup of a restore for a lock
@@ -453,6 +475,7 @@ func (h *Handler) getRestore(w http.ResponseWriter, r *http.Request, _ identity.
 
 		PreBackupFound:   preBackupFoundOf(record),
 		NotHeld:          notHeldOf(record),
+		Runners:          restoredRunnersOf(record),
 		MissingBlobLimit: missingBlobLimit(),
 		Cleanup:          cleanup,
 	}
@@ -604,6 +627,18 @@ func notHeldOf(record backup.RestoreRecord) *blobFindingsJSON {
 	}
 
 	return findingsJSON(record.DevReport.NotHeld)
+}
+
+// restoredRunnersOf renders what the restore of record did with the runners and
+// the join tokens of the backup, or nil when it did nothing with them.
+func restoredRunnersOf(record backup.RestoreRecord) *restoredRunnersJSON {
+	if record.DevReport == nil || record.DevReport.Runners == nil || record.DevReport.Runners.Empty() {
+		return nil
+	}
+
+	out := restoredRunnersJSON(*record.DevReport.Runners)
+
+	return &out
 }
 
 // findingsJSON renders found, or nil when found is nil or names no blob.

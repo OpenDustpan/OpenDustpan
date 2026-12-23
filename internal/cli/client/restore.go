@@ -164,6 +164,16 @@ type RestoreDevData struct {
 	Classes    map[string]int64 `json:"classes"`
 }
 
+// RestoredRunners counts what a restore did with the runners and the join
+// tokens of the backup.
+type RestoredRunners struct {
+	RetiredRunners  int64 `json:"retiredRunners"`
+	KeptRunnerKeys  int64 `json:"keptRunnerKeys"`
+	EndedJoinTokens int64 `json:"endedJoinTokens"`
+	ActiveRunners   int64 `json:"activeRunners"`
+	OpenJoinTokens  int64 `json:"openJoinTokens"`
+}
+
 // RestoreManifest holds the manifest fields the command prints: the SQL
 // size of the restored backup.
 type RestoreManifest struct {
@@ -182,6 +192,7 @@ type RestoreStatusResponse struct {
 	Manifest    *RestoreManifest `json:"manifest"`
 	Warnings    []RestoreWarning `json:"warnings"`
 	DevData     *RestoreDevData  `json:"devData"`
+	Runners     *RestoredRunners `json:"runners"`
 }
 
 // devBackupKind is the value of installationKind in the manifest of a backup
@@ -681,6 +692,36 @@ func writeRestoreReport(stdout io.Writer, doc RestoreStatusResponse, checkOnly b
 		if _, err := fmt.Fprintln(stdout, "check only: no data changed"); err != nil {
 			return fmt.Errorf("write output: %w", err)
 		}
+	}
+
+	return writeRestoredRunners(stdout, doc.Runners)
+}
+
+// writeRestoredRunners prints what the restore did with the runners and the
+// join tokens of the backup, and the next step. It prints nothing for a
+// restore that did nothing with them.
+func writeRestoredRunners(stdout io.Writer, runners *RestoredRunners) error {
+	if runners == nil {
+		return nil
+	}
+
+	text := fmt.Sprintf(
+		"not brought back from the backup: %d runners (retired), %d runner keys (the newer key stays), "+
+			"%d join tokens (used or revoked)\n",
+		runners.RetiredRunners, runners.KeptRunnerKeys, runners.EndedJoinTokens,
+	)
+
+	if runners.ActiveRunners > 0 || runners.OpenJoinTokens > 0 {
+		text = fmt.Sprintf(
+			"active again from the backup: %d runners, %d open join tokens\n"+
+				"Retire the runners and revoke the join tokens that ended after the backup "+
+				"before you leave maintenance mode.\n",
+			runners.ActiveRunners, runners.OpenJoinTokens,
+		)
+	}
+
+	if _, err := io.WriteString(stdout, text); err != nil {
+		return fmt.Errorf("write output: %w", err)
 	}
 
 	return nil

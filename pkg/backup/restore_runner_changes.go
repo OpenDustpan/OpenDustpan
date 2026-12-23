@@ -19,7 +19,7 @@ const (
 	ActionKeptRunnerKey = "restore:keep-runner-key"
 	// ActionKeptJoinTokenEnded is the action of the entry of a join token that
 	// the backup holds open and that the restore leaves used or revoked.
-	ActionKeptJoinTokenEnded = "restore:keep-join-token-ended" //nolint:gosec // An action name, not a credential.
+	ActionKeptJoinTokenEnded = "restore:keep-join-token-ended"
 )
 
 // RunnerChanges is what a swap changed in the runners and the join tokens of

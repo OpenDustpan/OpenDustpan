@@ -39,10 +39,12 @@ type Runner struct {
 	NewKey bool
 }
 
-// Token is one open join token of the backup, with its state in the data
+// Token is one join token that the backup holds neither used nor revoked, with its state in the data
 // before the swap.
 type Token struct {
 	ID, Pool string
+	// ExpiresAtMs is the end of the token.
+	ExpiresAtMs int64
 	// Held is false when the data before the swap has no row of the ID.
 	Held bool
 	// UsedAtMs and RevokedAtMs are times before the swap, or 0.
@@ -133,7 +135,11 @@ func (p *Plan) retire(r Runner, atMs int64, reason string) {
 func (p *Plan) token(t Token, in Input) {
 	switch {
 	case !t.Held && in.Fresh:
-		p.Counts.OpenJoinTokens++
+		// An expired token joins no runner, so an operator has nothing to
+		// revoke.
+		if t.ExpiresAtMs > in.NowMs {
+			p.Counts.OpenJoinTokens++
+		}
 	case !t.Held:
 		p.end(t, End{ID: t.ID, UsedAtMs: 0, UsedBy: "", RevokedAtMs: in.NowMs}, reasonNoRow)
 	case t.UsedAtMs != 0:

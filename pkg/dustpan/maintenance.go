@@ -76,12 +76,15 @@ const runnerAPIPrefix = "/api/dustpan/v1/namespaces/"
 // the other tool-neutral routes, so an operator can clear stale active work.
 const maintenanceAPIPath = "/api/dustpan/v1/maintenance"
 
-// newReducingRunnerRoutes returns the routes of the runner management API
+// newMaintenanceRunnerRoutes returns the routes of the runner management API
 // that pass the maintenance gate: the routes of reducingroute.Routes
 // under the prefix of that API, which today are the retire of a runner and
-// the revoke of a join token. They only reduce access, so incident response
-// can cut a runner at any time. Every other route of the API stays refused.
-func newReducingRunnerRoutes() *http.ServeMux {
+// the revoke of a join token, and the three lists that name what to retire and
+// to revoke. The first two only reduce access, so incident response
+// can cut a runner at any time. The lists change nothing. An operator needs
+// them after a restore, before the end of maintenance mode makes the runners
+// of the backup work. Every other route of the API stays refused.
+func newMaintenanceRunnerRoutes() *http.ServeMux {
 	mux := http.NewServeMux()
 	noop := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 
@@ -91,15 +94,19 @@ func newReducingRunnerRoutes() *http.ServeMux {
 		}
 	}
 
+	for _, list := range []string{"", "/{pool}/runners", "/{pool}/join-tokens"} {
+		mux.Handle(http.MethodGet+" "+runnerAPIPrefix+"{namespace}/runner-pools"+list, noop)
+	}
+
 	return mux
 }
 
-// isReducingRunnerRoute reports whether r is one of routes. Defense in depth:
-// the store journals the write and the handler checks the grants, so this
+// isMaintenanceRunnerRoute reports whether r is one of routes. Defense in depth:
+// the store journals the write and the handler checks the grants. This
 // gate does not rely on them. It refuses a path that is not in canonical
 // form, so that a redirect or a rewrite cannot reach a route that the table
 // does not name.
-func isReducingRunnerRoute(routes *http.ServeMux, r *http.Request) bool {
+func isMaintenanceRunnerRoute(routes *http.ServeMux, r *http.Request) bool {
 	// A RawPath is set only when the request path has an escape that the
 	// default encoding of Path would not write, such as %2F or %2e. A route
 	// of the table has none, so such a request is refused here.
@@ -130,16 +137,16 @@ func canonicalPath(p string) bool {
 }
 
 // withRunnerMaintenance is withMaintenance for the runner management API: a
-// request for a reducing route passes in maintenance mode, and every other
-// request answers 503.
+// request for a route of newMaintenanceRunnerRoutes passes in maintenance mode,
+// and every other request answers 503.
 func withRunnerMaintenance(
 	next http.Handler, watcher *maintenance.Watcher, shape errorShape, logger *slog.Logger,
 ) http.Handler {
 	gated := withMaintenance(next, watcher, shape, logger)
-	routes := newReducingRunnerRoutes()
+	routes := newMaintenanceRunnerRoutes()
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isReducingRunnerRoute(routes, r) {
+		if isMaintenanceRunnerRoute(routes, r) {
 			next.ServeHTTP(w, r)
 
 			return

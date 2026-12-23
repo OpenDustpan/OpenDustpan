@@ -51,8 +51,12 @@ func Apply(ctx context.Context, db Database, s Schemas, nowMs int64) (Plan, erro
 func read(ctx context.Context, db Database, s Schemas, nowMs int64) (Input, error) {
 	in := Input{Runners: nil, Tokens: nil, Fresh: false, NowMs: nowMs}
 
+	// The key with the later creation time wins, because each new key replaces
+	// the one before it. The backup can hold the newer one, for example when a
+	// restore by an older server version brought the old key back and this
+	// restore undoes it.
 	runners := "SELECT r.id, r.pool_id, CASE WHEN b.id IS NULL THEN 0 ELSE 1 END, COALESCE(b.retired_at_ms, 0)," +
-		" CASE WHEN b.key_public <> r.key_public THEN 1 ELSE 0 END" +
+		" CASE WHEN b.key_public <> r.key_public AND b.key_created_at_ms >= r.key_created_at_ms THEN 1 ELSE 0 END" +
 		" FROM " + s.Restored + ".runners r LEFT JOIN " + s.Before + ".runners b ON b.id = r.id" +
 		" WHERE r.retired_at_ms = 0 ORDER BY r.id"
 
@@ -75,11 +79,12 @@ func read(ctx context.Context, db Database, s Schemas, nowMs int64) (Input, erro
 		return Input{}, fmt.Errorf("read the restored runners: %w", err)
 	}
 
-	// An expired join token joins no runner, so it needs no change.
-	tokens := "SELECT r.id, r.pool_id, CASE WHEN b.id IS NULL THEN 0 ELSE 1 END, COALESCE(b.used_at_ms, 0)," +
+	// An expired join token is in the list too: the check of a join reads the
+	// clock of a server, which can be behind the clock of the database.
+	tokens := "SELECT r.id, r.pool_id, r.expires_at_ms, CASE WHEN b.id IS NULL THEN 0 ELSE 1 END, COALESCE(b.used_at_ms, 0)," +
 		" COALESCE(b.used_by, ''), COALESCE(b.revoked_at_ms, 0)" +
 		" FROM " + s.Restored + ".runner_join_tokens r LEFT JOIN " + s.Before + ".runner_join_tokens b ON b.id = r.id" +
-		" WHERE r.used_at_ms = 0 AND r.revoked_at_ms = 0 AND r.expires_at_ms > ? ORDER BY r.id"
+		" WHERE r.used_at_ms = 0 AND r.revoked_at_ms = 0 ORDER BY r.id"
 
 	err = db.Read(ctx, tokens, func(scan func(dest ...any) error) error {
 		var (
@@ -87,7 +92,7 @@ func read(ctx context.Context, db Database, s Schemas, nowMs int64) (Input, erro
 			held int64
 		)
 
-		if err := scan(&t.ID, &t.Pool, &held, &t.UsedAtMs, &t.UsedBy, &t.RevokedAtMs); err != nil {
+		if err := scan(&t.ID, &t.Pool, &t.ExpiresAtMs, &held, &t.UsedAtMs, &t.UsedBy, &t.RevokedAtMs); err != nil {
 			return err
 		}
 
@@ -95,7 +100,7 @@ func read(ctx context.Context, db Database, s Schemas, nowMs int64) (Input, erro
 		in.Tokens = append(in.Tokens, t)
 
 		return nil
-	}, nowMs)
+	})
 	if err != nil {
 		return Input{}, fmt.Errorf("read the restored join tokens: %w", err)
 	}

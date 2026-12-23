@@ -63,6 +63,7 @@ func backupOperationLabels() map[string]apidesc.Label {
 				apidesc.Named[blobFindingsJSON]("BlobFindings"),
 				apidesc.Named[missingBlobLimitJSON]("MissingBlobLimit"),
 				apidesc.Named[restoreCleanupJSON]("RestoreCleanup"),
+				apidesc.Named[restoredRunnersJSON]("RestoredRunners"),
 			)),
 		apidesc.Pattern(http.MethodPost, restoreCancelPath): apidesc.Name("cancelRestore", tagRestores).
 			WithStatus(http.StatusAccepted).

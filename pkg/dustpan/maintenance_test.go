@@ -2,6 +2,8 @@ package dustpan_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -207,9 +209,70 @@ func TestMaintenanceGateInventory(t *testing.T) {
 	leaveMaintenanceMode(t, f)
 }
 
+// TestMaintenanceRunnerListsCheckTheCaller proves that the three lists of the
+// runner management API that pass the maintenance gate still check the caller:
+// no token and an unknown token answer 401. An administrator gets each list,
+// with the join token and without its secret or the hash of the secret. The
+// check of the actions is in the tests of the handler.
+func TestMaintenanceRunnerListsCheckTheCaller(t *testing.T) {
+	t.Parallel()
+
+	const pools = "/api/dustpan/v1/namespaces/acme/runner-pools"
+
+	f := newFixture(t)
+	f.createNamespace(t, "acme", installationName)
+
+	if status, body := f.do(t, http.MethodPost, pools, adminToken, `{"name":"ci","purpose":"jobs"}`); status !=
+		http.StatusCreated {
+		t.Fatalf("create the pool = %d %s, want 201", status, body)
+	}
+
+	status, body := f.do(t, http.MethodPost, pools+"/ci/join-tokens", adminToken, "")
+	if status != http.StatusCreated {
+		t.Fatalf("create the join token = %d, want 201", status)
+	}
+
+	var token struct {
+		ID    string `json:"id"`
+		Token string `json:"token"`
+	}
+
+	if err := json.Unmarshal([]byte(body), &token); err != nil || token.ID == "" || token.Token == "" {
+		t.Fatalf("decode the join token: %v", err)
+	}
+
+	enterMaintenanceMode(t, f)
+
+	sum := sha256.Sum256([]byte(token.Token))
+
+	for _, path := range []string{pools, pools + "/ci/runners", pools + "/ci/join-tokens"} {
+		for _, bad := range []string{"", "not-a-token", token.Token} {
+			if status, body := f.do(t, http.MethodGet, path, bad, ""); status != http.StatusUnauthorized {
+				t.Errorf("GET %s with a bad token in maintenance = %d %s, want 401", path, status, body)
+			}
+		}
+
+		status, body := f.do(t, http.MethodGet, path, adminToken, "")
+		if status != http.StatusOK {
+			t.Errorf("GET %s in maintenance = %d %s, want 200", path, status, body)
+		}
+
+		if strings.Contains(body, token.Token) || strings.Contains(body, hex.EncodeToString(sum[:])) {
+			t.Errorf("GET %s shows the secret of the join token or its hash", path)
+		}
+
+		if strings.HasSuffix(path, "/join-tokens") && !strings.Contains(body, token.ID) {
+			t.Errorf("GET %s lacks the join token %s", path, token.ID)
+		}
+	}
+
+	leaveMaintenanceMode(t, f)
+}
+
 // TestMaintenanceGateAnswersBeforeAuth proves the gate runs before
 // authentication on every tool adapter: without any token each one answers
-// the 503 refusal that names maintenance, not 401. The discovery document
+// the 503 refusal that names maintenance, not 401. The routes that pass the
+// gate have their own test. The discovery document
 // stays public in both states, so it is not in this list. Each subtest runs
 // its own server, so they run in parallel.
 func TestMaintenanceGateAnswersBeforeAuth(t *testing.T) {

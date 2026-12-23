@@ -340,6 +340,65 @@ While a restore checks or applies, `opendustpan host create-temp-admin` refuses 
 
 A restore needs the key-encryption key that encrypted every key in the backup, also when it keeps the access tables. The check opens a key of the backup with it: a key of a namespace, or else a key of the sign-in providers. A restore with another key stops before it changes anything.
 
+### Check the runners after a restore
+
+A restore takes the runners and the join tokens from the backup. This is true for both kinds of restore. The server compares them with the data before the restore, by ID, and gives no access back:
+
+- A runner that somebody retired after the backup stays retired.
+- A join token that somebody revoked or used after the backup stays revoked or used.
+- A runner that got another key after the backup keeps the newer key. The key in the backup does not work again.
+- A runner or a join token that the data before the restore does not hold comes back retired or revoked. For example, somebody deleted its pool after the backup.
+
+The answer of `GET /api/dustpan/v1/restores/{id}` has the counts in `runners`, and `opendustpan restore` prints them. The audit log has one entry in `@server` for each runner and each token. The actions are `restore:keep-runner-retired`, `restore:keep-runner-key` and `restore:keep-join-token-ended`. Each entry names the ID, the pool and the reason.
+
+A runner that joined after the backup is not in the data after the restore. When you undo the restore, this runner comes back retired. Issue a new join token and join it again. The same is true for each runner of a deleted pool.
+
+**A restore into an empty installation is the exception.** The server is empty when it holds no namespace and no earlier restore replaced its data. It cannot know what ended after the backup, so each runner and each open join token of the backup is active again. The restore then has the warning `restored-runners-active`, and `activeRunners` and `openJoinTokens` give the counts. Do these steps:
+
+1. Enter maintenance mode before you start the restore. A runner gets no job while it is on, and the restore does not end it.
+2. Find what ended after the backup. Read the audit log of the old server, or the copy at your audit sink. Look for the entries of `namespace:manage-runners` after the start of the backup. When you have neither, treat each runner as ended.
+3. List the runners and the join tokens of each pool.
+4. Retire each runner that ended after the backup. Retire also each runner that got another key after it, because its old key works again. Revoke each open join token.
+5. Leave maintenance mode.
+6. Issue new join tokens, and join the runners again that you still need.
+
+The commands use the file `access.header` and the variable `api` of [Operate a runner in a jobs pool](runner-operator-guide.md). Set the variable `server` to the URL of the server. This is step 1:
+
+```sh
+curl -q -fsS -H @access.header -d '{}' "$server/api/dustpan/v1/maintenance/enter"
+```
+
+These are steps 3 and 4, for the pool `ci` of one namespace:
+
+```sh
+curl -q -fsS -H @access.header "$api/runner-pools"
+curl -q -fsS -H @access.header "$api/runner-pools/ci/runners"
+curl -q -fsS -H @access.header "$api/runner-pools/ci/join-tokens"
+curl -q -fsS -H @access.header -X POST "$api/runners/$runner/retire"
+curl -q -fsS -H @access.header -X POST "$api/runner-pools/ci/join-tokens/$token_id/revoke"
+```
+
+This is step 5:
+
+```sh
+curl -q -fsS -H @access.header -X POST "$server/api/dustpan/v1/maintenance/leave"
+```
+
+Do the same steps after a restore when the data before it was not complete, for example an old copy of the disk.
+
+### Check the triggers and the sharing rules after a restore
+
+A restore takes the triggers and the output sharing rules from the backup. A trigger that somebody disabled or deleted after the backup starts jobs again. A sharing rule that somebody deleted after the backup shares the outputs again. The answer of the restore does not list them.
+
+The routes of the triggers and the sharing rules answer 503 in maintenance mode, so you cannot do this check before the server leaves it. A trigger can make a job in that time. To prevent that the job runs, stop your runners before the restore and start them after the check. Do these steps:
+
+1. Before the restore, save the lists of the triggers of each unit and of the output sharing rules of each namespace.
+2. After the server leaves maintenance mode, read the lists again. Compare them with the saved lists.
+3. Disable or delete each trigger, and delete each sharing rule, that ended after the backup.
+4. Cancel each job that such a trigger made. Then start your runners.
+
+The [triggers API](../reference/triggers-api.md) gives the routes of the triggers.
+
 ### Cancel a restore
 
 A restore can stop before it swaps the staged data into the live data. No CLI
@@ -463,8 +522,9 @@ restore applies. These writes run, each with its audit entry:
   (`POST /api/dustpan/v1/namespaces/{namespace}/runner-pools/{pool}/join-tokens/{id}/revoke`).
 - the retire of a runner
   (`POST /api/dustpan/v1/namespaces/{namespace}/runners/{runner}/retire`), which also ends
-  the live claims of the runner. The other routes of the runner management API
-  answer 503 in maintenance mode.
+  the live claims of the runner. The lists of the pools, the runners and the
+  join tokens answer too, so that you can find the ID. The other routes of the
+  runner management API answer 503 in maintenance mode.
 - the disable of a sign-in provider, which also ends its sessions. A change of
   the provider that sets one more field, and the enable of the provider, stay
   refused.
@@ -528,7 +588,9 @@ The server records only the revocations of the current stay in maintenance mode.
 new enter starts a new stay. A revocation that you made in normal
 operation, or in an earlier stay, belongs to the data that the restore
 replaces. After a restore, check the sessions and tokens that you revoked
-before the stay, and revoke them again if the backup brings them back. A
+before the stay, and revoke them again if the backup brings them back.
+Runners and join tokens do not need this check on the same server (see
+[Check the runners after a restore](#check-the-runners-after-a-restore)). A
 restore by a caller without `server:restore-access` keeps the live sessions,
 tokens, grants and principals, so it keeps every revocation.
 
