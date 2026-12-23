@@ -101,6 +101,12 @@ func (s *Store) swapSchemas(
 		return err
 	}
 
+	// The kept access tables hold the live sessions. A restore ends every
+	// session, also when it keeps the people and their grants.
+	if err := endRestoredSessions(ctx, srv, tx, live, names.restore); err != nil {
+		return err
+	}
+
 	if names.drop {
 		if _, err := statementOf("DROP SCHEMA "+pgIdent(previous)+" CASCADE").exec(ctx, tx); err != nil {
 			return fmt.Errorf("drop previous schema: %w", err)

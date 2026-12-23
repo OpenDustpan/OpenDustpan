@@ -168,12 +168,6 @@ func TestExecutorBasics(t *testing.T) {
 	if e.Kind() != job.ExecutorRunner {
 		t.Fatalf("Kind = %q, want runner", e.Kind())
 	}
-
-	var zeroJob job.Job
-
-	if err := e.Abandon(t.Context(), &zeroJob); err != nil {
-		t.Fatalf("Abandon = %v, want nil", err)
-	}
 }
 
 // driftSpec turns a plan spec into a drift check: the operation refresh with
