@@ -244,6 +244,9 @@ func (h *Handler) checkApplyJob(r *http.Request, caller *claimCaller, target *cl
 
 // applyJobError returns nil for a job with an apply phase.
 func (h *Handler) applyJobError(ctx context.Context, id job.ID) error {
+	// Defense in depth: validateJobTokens refuses a configuration with a job token
+	// issuer and no job reader. This check stays so that a handler with no reader
+	// refuses the job. It does not rely on validateJobTokens.
 	if h.jobs == nil {
 		return fmt.Errorf("%w: the server has no job reader", identity.ErrDenied)
 	}

@@ -214,7 +214,7 @@ func newClaimEndFixture(t *testing.T) *claimEndFixture {
 		Versions:      claimEndVersions{ws: wsID, base: base},
 		Deleted:       nil,
 		Manual:        nil,
-		CheckApplyJob: nil,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         workspace.NewMemoryClaimStore(spaces),
 		Now:           func() time.Time { return now },
 		Lease:         0,

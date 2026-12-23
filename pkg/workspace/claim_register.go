@@ -254,7 +254,7 @@ type RegisterClaimRequest struct {
 }
 
 // ClaimRegistryConfig holds the dependencies of a ClaimRegistry. Every
-// port but Deleted, Manual and Jobs is required.
+// port but Deleted, Manual and CheckApplyJob is required.
 type ClaimRegistryConfig struct {
 	// Workspaces reads the workspace of a claim.
 	Workspaces ClaimWorkspaces
@@ -271,8 +271,7 @@ type ClaimRegistryConfig struct {
 	// with no apply phase, and an error that wraps identity.ErrDenied for a job
 	// that does not exist, that ended or that holds another unit. Any other error
 	// means that the answer is not known, and it refuses the claim too. Nil refuses
-	// each claim of a job token, because the registry then cannot know if the job
-	// applies.
+	// each claim of a job, because the registry then cannot know if the job applies.
 	CheckApplyJob func(ctx context.Context, jobID string, id ID) error
 	// Store persists the claims. It is required: the registry has no
 	// default store, so a server never holds claims in memory by accident.
@@ -360,7 +359,9 @@ func NormalizeClaimAddresses(addresses []string) []string {
 // workspace, ErrClaimDeleted for a deleted workspace, ErrClaimLocked for
 // a locked workspace, ErrClaimBadBase for an unknown base, an
 // OverlapError for a shared address, a TouchedBaseError for a base that
-// a later version touched, or namespace.ErrFenced for a stale fence.
+// a later version touched, or namespace.ErrFenced for a stale fence. For the
+// claim of a job it also returns ErrClaimNoApply when the job has no apply
+// phase, and identity.ErrDenied when the job cannot hold the workspace.
 func (r *ClaimRegistry) Register(
 	ctx context.Context, req *RegisterClaimRequest, fence namespace.Fence,
 ) (Claim, error) {
@@ -811,7 +812,7 @@ func (r *ClaimRegistry) checkRequest(
 // applies.
 func (r *ClaimRegistry) checkApplyJob(ctx context.Context, req *RegisterClaimRequest) error {
 	if r.applyJob == nil {
-		if req.ViaJobToken {
+		if req.ViaJobToken || req.JobID != "" {
 			return fmt.Errorf("%w: the registry cannot read the job", identity.ErrDenied)
 		}
 

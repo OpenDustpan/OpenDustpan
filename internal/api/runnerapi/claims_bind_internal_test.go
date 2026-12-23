@@ -79,3 +79,15 @@ func TestClaimCallerBinding(t *testing.T) {
 		}
 	}
 }
+
+// TestApplyJobNeedsAReader calls the check of the handler with no job reader, as
+// if the check of the configuration failed.
+func TestApplyJobNeedsAReader(t *testing.T) {
+	t.Parallel()
+
+	var h Handler
+
+	if err := h.applyJobError(t.Context(), "job-1"); !errors.Is(err, identity.ErrDenied) {
+		t.Errorf("applyJobError with no reader = %v, want a denial", err)
+	}
+}

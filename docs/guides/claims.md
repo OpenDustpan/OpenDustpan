@@ -28,8 +28,8 @@ The server checks the credential before it reads the workspace, so a request
 with no valid credential answers 401 whether the workspace exists or not.
 
 Only a job with an apply phase registers a claim: a job of the operation
-`apply`, `destroy` or `refresh`. A job that only plans, for example a drift
-check, gets 403 with the text `the job has no apply phase`, and the audit log
+`apply` or `destroy`, or a `refresh` that is not a drift check. A job that only
+plans, which includes a drift check, gets 403 with the text `the job has no apply phase`, and the audit log
 gets a denied entry. Such a claim would block the applies of other jobs and
 protect no apply.
 
@@ -136,6 +136,7 @@ refused claim. See [Refused claims](refused-claims.md).
 | Registration repeats a field or changes its capitalization. | Server answers 400, stores no claim and writes a denied audit entry with the reason `invalid-body`. Send each field one time, with these exact names: `base`, `addresses`, `jobID`, `trigger` and `replace` (a boolean, `true` for a plan with a replace action). The server also refuses a field that it does not know. | `GET /runner/v1/workspaces/{id}/claims` |
 | Claim holds a replace action. | Server answers 409 with the code `claim.closure-unproven` and stores no claim. Registration cannot yet read the stored plans to prove that the replacement is independent. Waiting for other claims to end does not clear this refusal. Do not clear the replacement flag or proceed without an accepted claim. | `GET /runner/v1/workspaces/{id}/claims` |
 | Principal lacks unit:claim-register on the workspace, or unit:read for the list. | Server answers 404, as for a workspace that does not exist: a 403 would tell a caller that the workspace exists. Check the workspace ID, ask a namespace administrator for the grant, then register again. | `GET /api/server/principals/{}/grants` |
+| The job of the token has no apply phase. | Server answers 403 with the text `the job has no apply phase`, stores no claim and writes a denied audit entry. Start a job of the operation `apply`, then register the claim with the token of that job. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | Claim holds an empty resource set. | Server answers 422 and changes nothing. Plan with at least one non-replace resource change, then register again. | `tofu plan` |
 | Claim holds more than 10,000 addresses, an address longer than 256 characters, or an address with a control, format or bidirectional character. | Server answers 422, stores no claim and writes a denied audit entry with the reason `invalid-claim`. Send a smaller address set of plain addresses, then register again. | `tofu plan` |
 | Claim names a missing, deleted or locked workspace or an unknown base. | Server answers 404 for a missing workspace, 410 for a deleted workspace and 422 for a locked workspace or an unknown base version. A caller without the right on the workspace gets 404 for a deleted workspace too. Use the current workspace and base, then register again. | `GET /runner/v1/workspaces/{id}/claims` |

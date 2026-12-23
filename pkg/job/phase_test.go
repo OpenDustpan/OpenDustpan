@@ -469,3 +469,38 @@ func TestPassedApply(t *testing.T) {
 		})
 	}
 }
+
+// TestHasApplyPhase proves that the answer reads each phase of the job and never
+// the current one.
+func TestHasApplyPhase(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		kinds []job.PhaseKind
+		want  bool
+	}{
+		{"plan and apply", []job.PhaseKind{job.PhasePlan, job.PhaseApply}, true},
+		{"only apply", []job.PhaseKind{job.PhaseApply}, true},
+		{"only plan", []job.PhaseKind{job.PhasePlan}, false},
+		{"deliver", []job.PhaseKind{job.PhaseDeliver}, false},
+		{"no phase", nil, false},
+	} {
+		for current := -1; current <= len(tc.kinds); current++ {
+			var j job.Job
+
+			j.Current = current
+
+			for _, kind := range tc.kinds {
+				var p job.Phase
+
+				p.Kind = kind
+				j.Phases = append(j.Phases, p)
+			}
+
+			if got := j.HasApplyPhase(); got != tc.want {
+				t.Errorf("%s at phase %d: HasApplyPhase() = %t, want %t", tc.name, current, got, tc.want)
+			}
+		}
+	}
+}
