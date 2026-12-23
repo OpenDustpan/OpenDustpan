@@ -542,7 +542,7 @@ func newFloodClient(t *testing.T, auth *webauthntest.Authenticator, base string)
 
 // TestServerCountsTheFailuresOfABreakGlassAccount sends the failures of one alert
 // to a running server. The server stores the alert while it runs, and also when it
-// stops before the time of the count.
+// stops before the time of the count or gets the failures during its drain.
 func TestServerCountsTheFailuresOfABreakGlassAccount(t *testing.T) {
 	t.Parallel()
 
@@ -553,6 +553,7 @@ func TestServerCountsTheFailuresOfABreakGlassAccount(t *testing.T) {
 	}{
 		{name: "running server", serve: serveFlood, early: false},
 		{name: "stopped server", serve: serveFlood, early: true},
+		{name: "server that drains", serve: serveDraining, early: true},
 		{name: "own HTTP server", serve: serveOwn, early: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -627,6 +628,39 @@ func serveOwn(
 	t.Cleanup(stop)
 
 	return newFloodClient(t, auth, own.URL), stop
+}
+
+// serveDraining runs a server with the store st and gives it the stop signal. The
+// client talks to it during the drain. The function waits for the end of the server.
+func serveDraining(
+	t *testing.T, st floodStore, settings setting.Store, auth *webauthntest.Authenticator,
+) (*floodClient, func()) {
+	t.Helper()
+
+	ln := openTestListener(t)
+	srv := newFloodServer(t, st, settings, dustpan.WithListener(ln), dustpan.WithDrainPeriod(3*time.Second))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := runServer(ctx, srv)
+	stop := sync.OnceFunc(func() {
+		if runErr := <-done; runErr != nil {
+			t.Errorf("run: %v", runErr)
+		}
+	})
+
+	t.Cleanup(stop)
+	t.Cleanup(cancel)
+
+	client := newFloodClient(t, auth, "http://"+ln.Addr().String())
+
+	// The answer shows that the server runs, so the signal starts the drain.
+	if got, err := client.post(t.Context(), webauthnBeginRoute, "", nil); err != nil || got.status != http.StatusOK {
+		t.Fatalf("first start: status %d, %v", got.status, err)
+	}
+
+	cancel()
+
+	return client, stop
 }
 
 // serveFunc runs a server. It returns a client and a function that stops the

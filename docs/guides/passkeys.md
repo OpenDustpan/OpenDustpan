@@ -213,7 +213,7 @@ a second tab replaces the challenge of the first tab.
 The failures count by source address and never by credential, so a person who knows a credential ID cannot lock the owner out.
 During a flood, the passkey of a break-glass account gets its answer sooner than another one. So a person who already has its credential ID can find out that the account is a break-glass account. The ID alone gives no sign-in.
 
-The server counts the failed sign-ins of a break-glass account about one second after the answer. At a stop, the server writes the counts that wait, in 5 seconds at most. A crash can lose the counts of the last second. A failed write also loses its counts, and the log has a line for it.
+The server counts the failed sign-ins of a break-glass account about one second after the answer. At a stop, the server writes the counts that wait after its last answer, in 10 seconds at most. A crash can lose the counts of the last second. A failed write also loses its counts, and the log has a line for it.
 The sign-in with a passkey reads no lock of a user name. A lock of the password
 sign-in does not stop it.
 

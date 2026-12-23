@@ -2552,7 +2552,7 @@ func (s *Server) Handler() http.Handler {
 // requests, until ctx is done. It loads the passkeys of the break-glass accounts,
 // now and each minute, so that a flood does not hold their sign-ins. It also writes
 // the counts of the failed sign-ins of these accounts, which raise the alert. After
-// ctx is done it writes the counts that wait, in 5 seconds at most, and returns.
+// ctx is done it writes the counts that wait, in 10 seconds at most, and returns.
 // Run calls it. An SDK user who serves Handler without Run calls it after Start in
 // a goroutine, and ends ctx after the HTTP server stopped.
 func (s *Server) WatchSignIns(ctx context.Context) {
@@ -2661,6 +2661,8 @@ func (s *Server) Run(ctx context.Context) error {
 		return errors.Join(err, closeListener(ln))
 	}
 
+	endSignIns := s.startSignInWatch(ctx)
+
 	// The shipper stops when Run returns, also after a serve error, and Run
 	// returns only after it stopped.
 	shipCtx, stopShipper := context.WithCancel(ctx)
@@ -2672,6 +2674,7 @@ func (s *Server) Run(ctx context.Context) error {
 	waitBackups := s.workerOnly(func() func() { return s.startBackupWorker(backupCtx) })
 
 	defer func() {
+		endSignIns()
 		s.flushDenialCounts(ctx)
 		stopBackups()
 		waitBackups()
@@ -2684,6 +2687,23 @@ func (s *Server) Run(ctx context.Context) error {
 	}()
 
 	return s.serveUntilDone(ctx, srv, ln)
+}
+
+// startSignInWatch starts WatchSignIns. The server still answers sign-ins between the
+// stop signal and the end of the HTTP server, so the end of ctx does not stop the
+// work. The returned function stops it: Run calls it after the last answer, so the
+// counts of these sign-ins are written too.
+func (s *Server) startSignInWatch(ctx context.Context) func() {
+	own, cancel := context.WithCancel(context.WithoutCancel(ctx))
+
+	var watch sync.WaitGroup
+
+	watch.Go(func() { s.WatchSignIns(own) })
+
+	return func() {
+		cancel()
+		watch.Wait()
+	}
 }
 
 // newHTTPServer returns the HTTP server that serves the handler on ln.
@@ -2835,11 +2855,6 @@ func (s *Server) startBackground(ctx context.Context, sweeps *sync.WaitGroup) er
 				)
 			}
 		})
-	}
-
-	// Each replica that answers sign-ins knows the break-glass passkeys itself.
-	if s.passkeys != nil {
-		sweeps.Go(func() { s.WatchSignIns(ctx) })
 	}
 
 	if s.watch != nil {

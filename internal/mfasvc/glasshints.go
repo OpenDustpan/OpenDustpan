@@ -34,6 +34,8 @@ type glassHints struct {
 	// missed.
 	added map[[sha256.Size]byte]struct{}
 	mu    sync.Mutex
+	// loading is held for a whole load, so that only one runs at a time.
+	loading sync.Mutex
 }
 
 // glassQueue is the queue of one passkey. Its one place holds the end until its
@@ -47,7 +49,7 @@ type glassQueue struct {
 
 // newGlassHints returns the hints of a process that knows no passkey.
 func newGlassHints() *glassHints {
-	return &glassHints{queues: map[[sha256.Size]byte]*glassQueue{}, added: nil, mu: sync.Mutex{}}
+	return &glassHints{queues: map[[sha256.Size]byte]*glassQueue{}, added: nil, mu: sync.Mutex{}, loading: sync.Mutex{}}
 }
 
 // newGlassQueue returns an empty queue.
@@ -86,8 +88,11 @@ func (g *glassHints) add(id []byte) {
 
 // load replaces the known passkeys with those that read returns. An error of
 // read changes nothing. A passkey that stays known keeps its queue, and one that
-// add gave during the read stays. Only one load runs at a time.
+// add gave during the read stays. A second load waits for the first one.
 func (g *glassHints) load(read func() ([][]byte, error)) error {
+	g.loading.Lock()
+	defer g.loading.Unlock()
+
 	g.mu.Lock()
 	g.added = map[[sha256.Size]byte]struct{}{}
 	g.mu.Unlock()

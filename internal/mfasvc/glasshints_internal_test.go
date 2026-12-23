@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -66,6 +67,45 @@ func TestGlassHintsLoad(t *testing.T) {
 	}
 
 	check("after the failed load")
+}
+
+// TestGlassHintsLoadsTakeTurns runs several loads at the same time. One read runs at a
+// time, and a passkey that comes during a read stays known. The test uses the real
+// clock, because a wait for a mutex stops the clock of synctest.
+func TestGlassHintsLoadsTakeTurns(t *testing.T) {
+	t.Parallel()
+
+	g := newGlassHints()
+
+	var (
+		loads   sync.WaitGroup
+		running atomic.Int32
+	)
+
+	for range 4 {
+		loads.Go(func() {
+			err := g.load(func() ([][]byte, error) {
+				if now := running.Add(1); now != 1 {
+					t.Errorf("%d reads run at the same time, want 1", now)
+				}
+				defer running.Add(-1)
+
+				<-time.After(20 * time.Millisecond)
+				g.add([]byte("new"))
+
+				return idsOf("glass")()
+			})
+			if err != nil {
+				t.Errorf("load: %v", err)
+			}
+		})
+	}
+
+	loads.Wait()
+
+	if g.queueOf([]byte("glass")) == nil || g.queueOf([]byte("new")) == nil {
+		t.Error("a passkey is not known after the loads")
+	}
 }
 
 // pagedPeople has more persons than one page. The last one is a break-glass
