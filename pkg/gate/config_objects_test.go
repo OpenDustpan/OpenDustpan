@@ -131,10 +131,14 @@ func (f *fakeEngine) CheckLimitMembership(context.Context, string) error {
 	return f.membershipErr
 }
 
-// LimitNames names nothing: the tests of the lockout check use the real engine.
-func (*fakeEngine) LimitNames(context.Context, string) (gate.LimitNames, error) {
-	return gate.LimitNames{Principals: nil, Groups: nil, Actions: nil}, nil
-}
+// LimitPrincipals names nothing: the tests of the lockout check use the real engine.
+func (*fakeEngine) LimitPrincipals(context.Context, string) ([]string, error) { return nil, nil }
+
+// LimitGroups names nothing, as LimitPrincipals.
+func (*fakeEngine) LimitGroups(context.Context, string) ([]string, error) { return nil, nil }
+
+// LimitActions names nothing, as LimitPrincipals.
+func (*fakeEngine) LimitActions(context.Context, string) ([]string, error) { return nil, nil }
 
 // Evaluate answers that no policy matches.
 func (*fakeEngine) Evaluate(_ context.Context, _ gate.PolicySet, requests []gate.Request) ([]gate.Answer, error) {

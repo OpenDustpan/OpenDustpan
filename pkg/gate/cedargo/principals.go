@@ -1,14 +1,13 @@
 package cedargo
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
 
 	"github.com/cedar-policy/cedar-go/types"
 	xast "github.com/cedar-policy/cedar-go/x/exp/ast"
-
-	"opendustpan.org/opendustpan/pkg/gate"
 )
 
 // LimitPrincipalIDs returns the sorted IDs of the principal entities that the
@@ -92,23 +91,38 @@ func addEntityUID(ids map[string]struct{}, kind string, uid types.EntityUID) {
 	}
 }
 
-// limitNames returns what the text of an access limit names. It returns the
-// error of LimitPrincipalIDs or LimitGroupDirections for a text that one of
-// them refuses.
-func limitNames(text string) (gate.LimitNames, error) {
-	principals, err := LimitPrincipalIDs(text)
-	if err != nil {
-		return gate.LimitNames{}, err
+// LimitPrincipals implements gate.Engine with LimitPrincipalIDs.
+func (*Engine) LimitPrincipals(ctx context.Context, text string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("read the principals of an access limit: %w", err)
+	}
+
+	return LimitPrincipalIDs(text)
+}
+
+// LimitGroups implements gate.Engine with LimitGroupDirections.
+func (*Engine) LimitGroups(ctx context.Context, text string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("read the groups of an access limit: %w", err)
 	}
 
 	groups, err := LimitGroupDirections(text)
 	if err != nil {
-		return gate.LimitNames{}, err
+		return nil, err
+	}
+
+	return slices.Sorted(maps.Keys(groups)), nil
+}
+
+// LimitActions implements gate.Engine.
+func (*Engine) LimitActions(ctx context.Context, text string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("read the actions of an access limit: %w", err)
 	}
 
 	policies, err := parseAll(text)
 	if err != nil {
-		return gate.LimitNames{}, err
+		return nil, err
 	}
 
 	actions := map[string]struct{}{}
@@ -125,9 +139,5 @@ func limitNames(text string) (gate.LimitNames, error) {
 		})
 	}
 
-	return gate.LimitNames{
-		Principals: principals,
-		Groups:     slices.Sorted(maps.Keys(groups)),
-		Actions:    slices.Sorted(maps.Keys(actions)),
-	}, nil
+	return slices.Sorted(maps.Keys(actions)), nil
 }

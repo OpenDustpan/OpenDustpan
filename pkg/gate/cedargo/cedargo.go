@@ -131,15 +131,6 @@ func (e *Engine) CheckLimitMembership(ctx context.Context, text string) error {
 	return nil
 }
 
-// LimitNames implements gate.Engine.
-func (e *Engine) LimitNames(ctx context.Context, text string) (gate.LimitNames, error) {
-	if err := ctx.Err(); err != nil {
-		return gate.LimitNames{}, fmt.Errorf("read the names of an access limit: %w", err)
-	}
-
-	return limitNames(text)
-}
-
 // Evaluate implements gate.Engine.
 func (e *Engine) Evaluate(ctx context.Context, set gate.PolicySet, requests []gate.Request) ([]gate.Answer, error) {
 	if err := ctx.Err(); err != nil {

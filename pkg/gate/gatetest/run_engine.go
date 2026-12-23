@@ -756,31 +756,30 @@ func runCheckLimitMembershipNeedsAGroup(t *testing.T, e gate.Engine) {
 	}
 }
 
-func runLimitNamesEachEntity(t *testing.T, e gate.Engine) {
-	t.Helper()
+// namesOfALimit is an access limit with names in its scope and in its clauses.
+const namesOfALimit = `forbid (principal in OpenDustpan::Group::"grp-b", ` +
+	`action in [OpenDustpan::Action::"unit:write", OpenDustpan::Action::"unit:read"], resource) ` +
+	`when { principal in [OpenDustpan::Group::"grp-a", OpenDustpan::Group::"grp-b"] } ` +
+	`unless { principal == OpenDustpan::Principal::"prn-z" || principal == OpenDustpan::Principal::"prn-a" || ` +
+	`action == OpenDustpan::Action::"unit:delete" };`
 
-	text := `forbid (principal in OpenDustpan::Group::"grp-b", ` +
-		`action in [OpenDustpan::Action::"unit:write", OpenDustpan::Action::"unit:read"], resource) ` +
-		`when { principal in [OpenDustpan::Group::"grp-a", OpenDustpan::Group::"grp-b"] } ` +
-		`unless { principal == OpenDustpan::Principal::"prn-z" || principal == OpenDustpan::Principal::"prn-a" || ` +
-		`action == OpenDustpan::Action::"unit:delete" };`
+// damagedLimit is a text that does not parse.
+const damagedLimit = `forbid (principal, action`
 
-	got, err := e.LimitNames(t.Context(), text)
-	if err != nil {
-		t.Fatalf("LimitNames() = %v, want nil", err)
-	}
+// runLimitNames returns the runner of the case for one kind of names: want are
+// the names of namesOfALimit, sorted and once.
+func runLimitNames(read func(gate.Engine, context.Context, string) ([]string, error), want ...string) engineRunner {
+	return func(t *testing.T, e gate.Engine) {
+		t.Helper()
 
-	want := gate.LimitNames{
-		Principals: []string{"prn-a", "prn-z"}, Groups: []string{"grp-a", "grp-b"},
-		Actions: []string{"unit:delete", "unit:read", "unit:write"},
-	}
-	if !slices.Equal(got.Principals, want.Principals) || !slices.Equal(got.Groups, want.Groups) ||
-		!slices.Equal(got.Actions, want.Actions) {
-		t.Fatalf("LimitNames() = %+v, want %+v", got, want)
-	}
+		got, err := read(e, t.Context(), namesOfALimit)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("names = %v, %v, want %v", got, err, want)
+		}
 
-	if _, err := e.LimitNames(t.Context(), `forbid (principal, action`); err == nil {
-		t.Fatal("LimitNames of a text that does not parse gave no error")
+		if _, err := read(e, t.Context(), damagedLimit); err == nil {
+			t.Fatal("the names of a text that does not parse gave no error")
+		}
 	}
 }
 
@@ -818,8 +817,15 @@ func engineRunners() map[string]engineRunner {
 		"check-refuses-unknown-path-set":        runCheckRefusesUnknownPathSet,
 		"check-one-diagnostic-each":             runCheckOneDiagnosticEach,
 		"check-limit-membership-needs-a-group":  runCheckLimitMembershipNeedsAGroup,
-		"limit-names-each-entity":               runLimitNamesEachEntity,
-		"check-unusable-schema":                 runCheckUnusableSchema,
+		"limit-principals-each-principal":       runLimitNames(gate.Engine.LimitPrincipals, "prn-a", "prn-z"),
+		"limit-groups-each-group":               runLimitNames(gate.Engine.LimitGroups, "grp-a", "grp-b"),
+		"limit-actions-each-action": runLimitNames(
+			gate.Engine.LimitActions,
+			"unit:delete",
+			"unit:read",
+			"unit:write",
+		),
+		"check-unusable-schema": runCheckUnusableSchema,
 	}
 }
 

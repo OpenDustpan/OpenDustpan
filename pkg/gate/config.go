@@ -91,7 +91,7 @@ type ConfigService struct {
 	engine Engine
 	reach  func(ctx context.Context, caller identity.Principal, text string) error
 	// managers gives the persons who can remove an access limit.
-	managers ManagerSource
+	managers managerSource
 	now      func() time.Time
 }
 
@@ -122,7 +122,7 @@ type ConfigServiceConfig struct {
 	// an access limit leaves one of them. With a nil Managers, a save of an
 	// access limit of the installation or of a namespace fails with
 	// ErrUnavailable.
-	Managers ManagerSource
+	Managers managerSource
 	// Now is the clock, and time.Now when nil.
 	Now func() time.Time
 }

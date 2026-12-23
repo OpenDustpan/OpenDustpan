@@ -187,23 +187,35 @@ func checkLockoutSave(t *testing.T, scope gate.Scope, policy string, want error)
 type brokenEngine struct {
 	*cedargo.Engine
 
-	namesErr error
-	evalErr  error
+	principalsErr error
+	groupsErr     error
+	actionsErr    error
+	evalErr       error
 	// short makes Evaluate give no answer and no error.
 	short bool
 }
 
-func (e brokenEngine) LimitNames(ctx context.Context, text string) (gate.LimitNames, error) {
-	if e.namesErr != nil {
-		return gate.LimitNames{}, e.namesErr
+func (e brokenEngine) LimitPrincipals(ctx context.Context, text string) ([]string, error) {
+	return namesOr(ctx, text, e.principalsErr, e.Engine.LimitPrincipals)
+}
+
+func (e brokenEngine) LimitGroups(ctx context.Context, text string) ([]string, error) {
+	return namesOr(ctx, text, e.groupsErr, e.Engine.LimitGroups)
+}
+
+func (e brokenEngine) LimitActions(ctx context.Context, text string) ([]string, error) {
+	return namesOr(ctx, text, e.actionsErr, e.Engine.LimitActions)
+}
+
+// namesOr returns failure, or the names that read gives for text.
+func namesOr(
+	ctx context.Context, text string, failure error, read func(context.Context, string) ([]string, error),
+) ([]string, error) {
+	if failure != nil {
+		return nil, failure
 	}
 
-	names, err := e.Engine.LimitNames(ctx, text)
-	if err != nil {
-		return gate.LimitNames{}, fmt.Errorf("names: %w", err)
-	}
-
-	return names, nil
+	return read(ctx, text)
 }
 
 func (e brokenEngine) Evaluate(ctx context.Context, set gate.PolicySet, rs []gate.Request) ([]gate.Answer, error) {
@@ -225,9 +237,11 @@ func TestPutAccessLimitFailsClosedOnTheLockoutCheck(t *testing.T) {
 	t.Parallel()
 
 	for name, engine := range map[string]brokenEngine{
-		"no names":        {Engine: lockoutEngine(), namesErr: errEngineDown, evalErr: nil, short: false},
-		"no evaluation":   {Engine: lockoutEngine(), namesErr: nil, evalErr: errEngineDown, short: false},
-		"missing answers": {Engine: lockoutEngine(), namesErr: nil, evalErr: nil, short: true},
+		"no principals":   {lockoutEngine(), errEngineDown, nil, nil, nil, false},
+		"no groups":       {lockoutEngine(), nil, errEngineDown, nil, nil, false},
+		"no actions":      {lockoutEngine(), nil, nil, errEngineDown, nil, false},
+		"no evaluation":   {lockoutEngine(), nil, nil, nil, errEngineDown, false},
+		"missing answers": {lockoutEngine(), nil, nil, nil, nil, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -461,8 +475,16 @@ func TestPutAccessLimitNeedsALastingManager(t *testing.T) {
 	}
 }
 
+// managersPort is the port of the service that gives the managers.
+type managersPort interface {
+	EachManager(
+		ctx context.Context, caller identity.Principal, action identity.Action, obj identity.Object,
+		visit func(gate.Subject) (bool, error),
+	) error
+}
+
 // newManagedService returns a service with the real engine and managers.
-func newManagedService(t *testing.T, managers gate.ManagerSource) (*gate.ConfigService, *objectStore) {
+func newManagedService(t *testing.T, managers managersPort) (*gate.ConfigService, *objectStore) {
 	t.Helper()
 
 	st := &objectStore{
@@ -489,7 +511,7 @@ func TestPutAccessLimitFailsClosedWithNoManagers(t *testing.T) {
 	broken := &fakeManagers{subjects: nil, err: errEngineDown, visited: 0, action: "", object: identity.Object{}}
 
 	for name, tc := range map[string]struct {
-		managers  gate.ManagerSource
+		managers  managersPort
 		limitsErr error
 	}{
 		"no port":          {nil, nil},

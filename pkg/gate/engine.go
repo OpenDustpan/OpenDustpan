@@ -133,11 +133,16 @@ type Engine interface {
 	// guard refuses a change that the text could make it lift. It returns
 	// nil for any other text, which Check then refuses with a diagnostic.
 	CheckLimitMembership(ctx context.Context, text string) error
-	// LimitNames returns the principals, the groups and the actions that the
-	// text of an access limit names, in its scope and in its clauses. The save
-	// uses them to ask whether the limit leaves a person who can manage the
-	// gates. It returns an error for a text that Check refuses.
-	LimitNames(ctx context.Context, text string) (LimitNames, error)
+	// LimitPrincipals returns the stable IDs of the principals that the text of
+	// an access limit names, in its scope and in its clauses. The list is
+	// sorted and holds each ID once. The save uses it to ask whether the limit
+	// leaves a person who can manage the gates. It returns an error for a text
+	// that does not parse.
+	LimitPrincipals(ctx context.Context, text string) ([]string, error)
+	// LimitGroups is LimitPrincipals for the groups that the text names.
+	LimitGroups(ctx context.Context, text string) ([]string, error)
+	// LimitActions is LimitPrincipals for the actions that the text names.
+	LimitActions(ctx context.Context, text string) ([]string, error)
 	// Evaluate evaluates set for each request, and returns one answer for
 	// each request in request order. An error of one policy, also a policy
 	// that does not compile, is a diagnostic of each answer, never an error
@@ -150,15 +155,6 @@ type Engine interface {
 	// only for a schema that it cannot use, a request that fails
 	// Request.Validate, or a set that holds two policies with one ID.
 	Evaluate(ctx context.Context, set PolicySet, requests []Request) ([]Answer, error)
-}
-
-// LimitNames holds what the text of an access limit names. Each list is
-// sorted and holds each value once.
-type LimitNames struct {
-	// Principals and Groups are the stable IDs of the entities.
-	Principals []string
-	Groups     []string
-	Actions    []string
 }
 
 // CheckError is the error that the Service gives for a save whose policies

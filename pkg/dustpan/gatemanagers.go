@@ -37,8 +37,6 @@ type gateManagers struct {
 	temporary tempAdminLookup
 }
 
-var _ gate.ManagerSource = gateManagers{persons: nil, subjects: nil, temporary: nil}
-
 // newGateManagers returns the managers of the store of cfg. grants is nil for a
 // store that keeps no grants.
 func newGateManagers(cfg *settings, grants *access.Service) gateManagers {
@@ -55,7 +53,7 @@ func newGateManagers(cfg *settings, grants *access.Service) gateManagers {
 	return m
 }
 
-// EachManager implements gate.ManagerSource.
+// EachManager implements the Managers port of gate.ConfigServiceConfig.
 func (m gateManagers) EachManager(
 	ctx context.Context, caller identity.Principal, action identity.Action, obj identity.Object,
 	visit func(gate.Subject) (bool, error),

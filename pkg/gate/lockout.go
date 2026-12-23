@@ -20,11 +20,11 @@ const probePrincipal = "lockout-probe"
 // gates.
 var ErrNoLastingManager = errors.New("only a temporary administrator can manage the gates")
 
-// errNoManagerSource reports a service with no ManagerSource.
+// errNoManagerSource reports a service with no managerSource.
 var errNoManagerSource = errors.New("no check of who can delete an access limit is configured")
 
-// ManagerSource gives the persons who can manage the gates.
-type ManagerSource interface {
+// managerSource gives the persons who can manage the gates.
+type managerSource interface {
 	// EachManager calls visit with the Subject of each person who can do
 	// action on obj through a stored grant, with the credential of a session.
 	// It leaves out a disabled person, a break-glass account, because the
@@ -39,6 +39,30 @@ type ManagerSource interface {
 		ctx context.Context, caller identity.Principal, action identity.Action, obj identity.Object,
 		visit func(Subject) (bool, error),
 	) error
+}
+
+// limitNames holds the stable IDs of the principals and the groups, and the
+// actions, that the text of an access limit names.
+type limitNames struct{ principals, groups, actions []string }
+
+// namesOf returns what the text of l names.
+func (s *ConfigService) namesOf(ctx context.Context, l AccessLimit) (limitNames, error) {
+	principals, err := s.engine.LimitPrincipals(ctx, l.Policy)
+	if err != nil {
+		return limitNames{}, fmt.Errorf("principals: %w", err)
+	}
+
+	groups, err := s.engine.LimitGroups(ctx, l.Policy)
+	if err != nil {
+		return limitNames{}, fmt.Errorf("groups: %w", err)
+	}
+
+	actions, err := s.engine.LimitActions(ctx, l.Policy)
+	if err != nil {
+		return limitNames{}, fmt.Errorf("actions: %w", err)
+	}
+
+	return limitNames{principals: principals, groups: groups, actions: actions}, nil
 }
 
 // checkNoLockout refuses an access limit that leaves nobody who can manage the
@@ -62,7 +86,7 @@ type ManagerSource interface {
 func (s *ConfigService) checkNoLockout(
 	ctx context.Context, l AccessLimit, caller identity.Principal,
 ) ([]ObjectRef, error) {
-	names, err := s.engine.LimitNames(ctx, l.Policy)
+	names, err := s.namesOf(ctx, l)
 	if err != nil {
 		return nil, fmt.Errorf("read the names of %s: %w", l.PolicyID(), err)
 	}
@@ -70,7 +94,7 @@ func (s *ConfigService) checkNoLockout(
 	// The server evaluates a limit of a narrower scope for no action on the
 	// installation, so such a text says something that never holds.
 	if l.Scope.Level() != LevelInstallation &&
-		slices.Contains(names.Actions, string(identity.ActionInstallationManageGates)) {
+		slices.Contains(names.actions, string(identity.ActionInstallationManageGates)) {
 		return nil, fmt.Errorf(
 			"%w: only an access limit of the installation can name %s",
 			ErrInvalid, identity.ActionInstallationManageGates,
@@ -100,7 +124,7 @@ func (s *ConfigService) checkNoLockout(
 
 // checkPersons refuses l when l alone refuses a manage action of the gates to
 // every person.
-func (s *ConfigService) checkPersons(ctx context.Context, l AccessLimit, names LimitNames) error {
+func (s *ConfigService) checkPersons(ctx context.Context, l AccessLimit, names limitNames) error {
 	calls := manageGatesCalls(l.Scope)
 
 	for i := range calls {
@@ -126,12 +150,14 @@ func (s *ConfigService) checkPersons(ctx context.Context, l AccessLimit, names L
 func (s *ConfigService) checkManagers(
 	ctx context.Context, l AccessLimit, limits []AccessLimit, caller identity.Principal,
 ) error {
-	if l.Scope.Level() != LevelInstallation && l.Scope.Level() != LevelNamespace {
+	// A limit of a narrower scope takes no manage action, so it has no call.
+	calls := manageGatesCalls(l.Scope)
+	if len(calls) == 0 {
 		return nil
 	}
 
 	// The first call is the one that deletes a limit of the scope.
-	call := manageGatesCalls(l.Scope)[0]
+	call := calls[0]
 	call.Principal = caller
 
 	asked, open, err := s.leavesAManager(ctx, limits, call)
@@ -245,7 +271,7 @@ func manageGatesCalls(scope Scope) []AccessCall {
 // leavesAPerson reports whether the limit l alone lets a person with a session
 // do call.
 func (s *ConfigService) leavesAPerson(
-	ctx context.Context, l AccessLimit, call AccessCall, names LimitNames,
+	ctx context.Context, l AccessLimit, call AccessCall, names limitNames,
 ) (bool, error) {
 	return s.anyPasses(ctx, []AccessLimit{l}, call, probes(names))
 }
@@ -255,22 +281,22 @@ func (s *ConfigService) leavesAPerson(
 // and in all but one. Each named principal is in no group and in every named
 // group. The number of probes grows with the number of names, and not with its
 // square.
-func probes(names LimitNames) []Subject {
+func probes(names limitNames) []Subject {
 	// Two probes for the person that is not named, and two for each name.
 	const each = 2
 
-	out := make([]Subject, 0, each+each*len(names.Groups)+each*len(names.Principals))
-	out = append(out, probe(probePrincipal, nil), probe(probePrincipal, names.Groups))
+	out := make([]Subject, 0, each+each*len(names.groups)+each*len(names.principals))
+	out = append(out, probe(probePrincipal, nil), probe(probePrincipal, names.groups))
 
-	for i := range names.Groups {
+	for i := range names.groups {
 		out = append(out,
-			probe(probePrincipal, names.Groups[i:i+1]),
-			probe(probePrincipal, slices.Delete(slices.Clone(names.Groups), i, i+1)),
+			probe(probePrincipal, names.groups[i:i+1]),
+			probe(probePrincipal, slices.Delete(slices.Clone(names.groups), i, i+1)),
 		)
 	}
 
-	for _, id := range names.Principals {
-		out = append(out, probe(id, nil), probe(id, names.Groups))
+	for _, id := range names.principals {
+		out = append(out, probe(id, nil), probe(id, names.groups))
 	}
 
 	return out
