@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-10-18 · part of ADR 200
 
+Changed by:
+
+- ADR 465 changes decision 3: a provider can issue a stored token for a job.
+
 ## Context
 
 The project owner decided on 18 October 2026 (owner):

@@ -4,6 +4,7 @@ Status: accepted · 2026-10-18 · part of ADR 200. Decisions 4, 8 and 11 superse
 
 Changed by:
 
+- ADR 465 changes decision 7: nothing can read the output of `login/opendustpan`.
 - ADR 222 changes decisions 4, 8 and 11: profile checks become gates, one Expr
   package.
 - ADR 224 supersedes decision 11: profile checks become gates.

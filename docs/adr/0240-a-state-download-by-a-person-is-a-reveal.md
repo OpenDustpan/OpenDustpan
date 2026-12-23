@@ -6,6 +6,7 @@ Changed by:
 
 - ADR 297 extends: the credential session names a request that an access cookie authenticates.
 - ADR 354 changes decisions 1, 3 and 4: principal.kind gets the value agent.
+- ADR 465 extends decision 3: the credential value `job-login-token`.
 .
 ## Context
 
