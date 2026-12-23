@@ -113,23 +113,36 @@ func (r updateRun) complete(t *testing.T, calls updateCalls) stack.Update {
 	}
 
 	first, after := r.readBack(t, created.ID), r.databaseNow(t)
-	if first.StartedAt.Before(before) || first.StartedAt.After(between) ||
-		first.EndedAt.Before(between) || first.EndedAt.After(after) {
-		t.Fatalf("update %q ran from %v to %v, want a start from %v to %v and an end up to %v",
-			first.ID, first.StartedAt, first.EndedAt, before, between, after)
-	}
+	checkBetween(t, "start", first.StartedAt, before, between)
+	checkBetween(t, "end", first.EndedAt, between, after)
 
-	// A retry must keep the time of the first completion. The clock of the
-	// database goes on before it.
+	return r.retry(t, req, first, after)
+}
+
+// checkBetween fails the test when at, the time of the name part of an update, is
+// not from lo to hi.
+func checkBetween(t *testing.T, name string, at, lo, hi time.Time) {
+	t.Helper()
+
+	if at.Before(lo) || at.After(hi) {
+		t.Fatalf("%s of the update = %v, want a time from %v to %v", name, at, lo, hi)
+	}
+}
+
+// retry sends the completion req again after the clock of the database passed
+// after. The update must keep the times of first.
+func (r updateRun) retry(t *testing.T, req authRequest, first stack.Update, after time.Time) stack.Update {
+	t.Helper()
+
 	for now := after; !now.After(after); {
 		now = r.databaseNow(t)
 	}
 
-	if status, _ = doWithAuth(t, r.f, req); status != http.StatusOK {
+	if status, _ := doWithAuth(t, r.f, req); status != http.StatusOK {
 		t.Fatalf("retry completion returned %d, want 200", status)
 	}
 
-	got := r.readBack(t, created.ID)
+	got := r.readBack(t, first.ID)
 	if !got.StartedAt.Equal(first.StartedAt) || !got.EndedAt.Equal(first.EndedAt) {
 		t.Fatalf("update %q ran from %v to %v after a retry, want %v to %v",
 			got.ID, got.StartedAt, got.EndedAt, first.StartedAt, first.EndedAt)
