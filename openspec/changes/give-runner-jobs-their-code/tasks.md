@@ -13,9 +13,9 @@ The parts land in this order, each in its own pull request: the spec, 1, 2, 3, 4
 - [x] 1.7 The depguard rule `launcher` covers `pkg/launcher/internal/gitpack`. Check: an import of `internal/` in the package fails the lint.
 - [x] 1.8 `TestDeltaOfDelta` has a reference delta before its base in the pack, and `TestDeltaMakesItsOwnBase` a delta whose result is an object that the pack has already: the reader ends, and each object has the ID of its content.
 
-## 2. The checkout (`pkg/launcher/checkout`)
+## 2. The checkout (`pkg/launcher/internal/checkout`)
 
-- [x] 2.1 Add the package with `Write` and `DefaultLimits`, and `pkg/launcher/checkout/leak_test.go`. Check: `TestWriteFromGit` writes a commit of a real repository with nested directories, an executable file, a symbolic link, an empty file and a gitlink, in SHA-1 and SHA-256, and the result equals the checkout of git with no `.git`.
+- [x] 2.1 Add the package with `Write` and `DefaultLimits`, and `pkg/launcher/internal/checkout/leak_test.go`. Check: `TestWriteFromGit` writes a commit of a real repository with nested directories, an executable file, a symbolic link, an empty file and a gitlink, in SHA-1 and SHA-256, and the result equals the checkout of git with no `.git`.
 - [x] 2.2 SECURITY. The hash and the size of the pack. Test: `TestHostilePackHash`. Removal test: remove the compare, and the test fails. Denial entry: none, as 1.2.
 - [x] 2.3 SECURITY. The commit and the objects that it reaches. Test: `TestMissingObject`: the commit, a tree or a blob is not in the pack, or the ID names an object of another type; no file is written. Removal test: remove the check of the type, and its row fails. Denial entry: none, as 1.2.
 - [x] 2.4 SECURITY. The tree reader. Test: `TestHostileTree`: the names ``, `.`, `..`, `.git`, `.GIT`, `.git` with a character that a file system can ignore, `git~1`, a name with `/`, a double name, `.git.`, `.git::$INDEX_ALLOCATION`, `x\.git\config`, and an unknown mode; no file is written. Removal test: remove each rule, and its row fails. Denial entry: none, as 1.2.

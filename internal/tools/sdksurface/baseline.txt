@@ -565,7 +565,6 @@ pkg/jobtoken/jobtokentest: Starter is not reachable
 pkg/jobtoken: IssueRequest is not reachable
 pkg/jobtoken: Secret is not reachable
 pkg/jobtoken: Service is not reachable
-pkg/launcher/checkout: no type is reachable from pkg/dustpan or a store port
 pkg/launcher/helper: no type is reachable from pkg/dustpan or a store port
 pkg/launcher/procwalk: no type is reachable from pkg/dustpan or a store port
 pkg/launcher/proxy: no type is reachable from pkg/dustpan or a store port
