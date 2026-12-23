@@ -89,7 +89,8 @@ const exitNone = -1
 // with the exit code 0 or with AllowFailure. The phase needs one step or more,
 // and an apply phase needs a step that can change resources and that ended by
 // itself, also when the step may fail: a phase that ran nothing did not do its
-// work. A deliver phase has no steps, and its delivery record supports it.
+// work. A plan phase also needs a stored plan with each part that its steps
+// declare. A deliver phase has no steps, and its delivery record supports it.
 func CheckSuccess(j *Job, phase int, token int64) error {
 	if phase < 0 || phase >= len(j.Phases) {
 		return fmt.Errorf("%w: job %s has no phase %d", ErrInvalid, j.ID, phase)
@@ -114,8 +115,33 @@ func CheckSuccess(j *Job, phase int, token int64) error {
 	case p.Kind == PhaseApply && !work.changed:
 		return unproven("the apply phase ran no step that can change resources")
 	default:
+		return checkDeclaredPlan(j, p)
+	}
+}
+
+// checkDeclaredPlan returns an error that wraps ErrUnprovenSuccess when a step of
+// the plan phase p declares a part of a plan that the stored plan of p does not
+// have. It returns nil for another phase. A launcher stores the plan of a phase
+// that succeeds, also when a step of it may fail.
+func checkDeclaredPlan(j *Job, p *Phase) error {
+	if p.Kind != PhasePlan {
 		return nil
 	}
+
+	for i := range j.Spec.Steps {
+		s := &j.Spec.Steps[i]
+		if s.Phase != p.Kind {
+			continue
+		}
+
+		for _, o := range s.Outputs {
+			if p.Plan == nil || p.Plan.Part(o.Kind) == nil {
+				return unproven("the step %q declares the output %s, and the server has no plan with it", s.Name, o.Kind)
+			}
+		}
+	}
+
+	return nil
 }
 
 // phaseWork is what the steps of a phase did under one claim.
