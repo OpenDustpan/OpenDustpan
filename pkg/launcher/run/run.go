@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -640,6 +641,11 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 		return "this launcher release cannot read the plan of an apply phase", launcher.ExitOK
 	case len(a.Steps) == 0:
 		return "the assignment has no step", launcher.ExitOK
+	case a.TimeLimit < 0 || a.TimeLimit > protocol.FromStd(job.MaxPhaseTimeout):
+		// Defense in depth: the server bounds the limit when it stores the job. This check
+		// stays so that a value that this release cannot count never reads as no limit. It
+		// compares the wire value, because the conversion of a large one can overflow.
+		return "the time limit of the phase is not valid", launcher.ExitOK
 	default:
 		return "", launcher.ExitOK
 	}
@@ -795,6 +801,8 @@ func (r *phaseRun) isLogStateStopped() bool {
 
 // runSteps runs each step in order and returns the outcome of the phase.
 func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
+	// The limit counts from here. A launcher that starts again cannot give the phase a new
+	// limit: the server takes the handoff token one time, so it opens no second session.
 	limit := r.sess.Assignment.TimeLimit.Std()
 	if limit > 0 {
 		r.phaseEnd = time.Now().Add(limit)
@@ -805,7 +813,7 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 
 		// A step that starts after the limit would get SIGINT at once, and a
 		// tool that changes resources must not start only to be stopped.
-		if limit > 0 && !time.Now().Before(r.phaseEnd) {
+		if r.phaseEnded() {
 			r.refuseUnstarted(ctx, step, phaseLimitReason(limit))
 
 			return protocol.Finish{
@@ -840,6 +848,12 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 	}
 
 	return protocol.Finish{Succeeded: true, Message: ""}
+}
+
+// phaseEnded reports whether the time limit of the phase ended. A phase with no limit has no
+// end.
+func (r *phaseRun) phaseEnded() bool {
+	return !r.phaseEnd.IsZero() && !time.Now().Before(r.phaseEnd)
 }
 
 // phaseLimitReason is the reason of a step that the time limit of its phase stopped, or

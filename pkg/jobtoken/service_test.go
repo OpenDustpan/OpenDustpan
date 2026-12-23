@@ -581,7 +581,7 @@ func issueExpiryCases() []issueExpiryCase {
 					runner.LimitsFor(req.Job.Spec.Steps, 0).Deadline + time.Millisecond,
 				)
 			},
-			wantText:   "the expiry is above the deadline of the phase",
+			wantText:   "the expiry is after the longest time that the steps can take",
 			wantIssues: 0,
 		},
 		{
