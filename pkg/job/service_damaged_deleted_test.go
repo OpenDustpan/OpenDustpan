@@ -46,7 +46,12 @@ var (
 
 // goneUnit makes UnitByID answer that no live unit has the ID.
 func goneUnit(cfg *job.ServiceConfig, r *rig) {
-	cfg.Units = svcUnits{unit: r.unit, err: fmt.Errorf("%w: %w", job.ErrNotFound, job.ErrUnitGone), other: nil, byID: nil}
+	cfg.Units = svcUnits{
+		unit:  r.unit,
+		err:   fmt.Errorf("%w: %w", job.ErrNotFound, job.ErrUnitGone),
+		other: nil,
+		byID:  nil,
+	}
 }
 
 // allowOnNamespace lets every subject of the rig do action on the namespace.
@@ -74,7 +79,11 @@ func deletedRig(t *testing.T, onNamespace ...identity.Action) *rig {
 
 		r.store.damaged = map[job.ID]damagedRow{damagedID: {
 			row: job.DamagedRow{
-				ID: damagedID, UnitID: r.unit.UnitID(), Reason: "the body is not JSON", State: job.StateRunning, Version: 7,
+				ID:      damagedID,
+				UnitID:  r.unit.UnitID(),
+				Reason:  "the body is not JSON",
+				State:   job.StateRunning,
+				Version: 7,
 			},
 			ns: r.unit.Namespace(),
 		}}
@@ -138,7 +147,8 @@ func TestServiceCancelOfADeletedUnitNeedsTheNamespace(t *testing.T) {
 		{"job:cancel only on the namespace", []identity.Action{job.ActionJobCancel}, nil, isErr(job.ErrNotFound)},
 		{"job:read only on the namespace", []identity.Action{job.ActionJobRead}, nil, isDenied},
 		{
-			"the row is of another namespace", []identity.Action{job.ActionJobRead, job.ActionJobCancel},
+			"the row is of another namespace",
+			[]identity.Action{job.ActionJobRead, job.ActionJobCancel},
 			func(r *rig) {
 				d := r.store.damaged[damagedID]
 				d.ns = "other"
@@ -147,7 +157,8 @@ func TestServiceCancelOfADeletedUnitNeedsTheNamespace(t *testing.T) {
 			isErr(job.ErrNotFound),
 		},
 		{
-			"the row names no unit", []identity.Action{job.ActionJobRead, job.ActionJobCancel},
+			"the row names no unit",
+			[]identity.Action{job.ActionJobRead, job.ActionJobCancel},
 			func(r *rig) {
 				d := r.store.damaged[damagedID]
 				d.row.UnitID = ""
@@ -225,7 +236,11 @@ func TestServiceCancelOfADeletedUnitChecksItsLimits(t *testing.T) {
 
 				r.store.damaged = map[job.ID]damagedRow{damagedID: {
 					row: job.DamagedRow{
-						ID: damagedID, UnitID: r.unit.UnitID(), Reason: "the body is not JSON", State: job.StateRunning, Version: 7,
+						ID:      damagedID,
+						UnitID:  r.unit.UnitID(),
+						Reason:  "the body is not JSON",
+						State:   job.StateRunning,
+						Version: 7,
 					},
 					ns: r.unit.Namespace(),
 				}}
@@ -238,5 +253,38 @@ func TestServiceCancelOfADeletedUnitChecksItsLimits(t *testing.T) {
 				t.Errorf("CancelDamaged was called %d times after a refusal, want 0", n)
 			}
 		})
+	}
+}
+
+// TestServiceCancelKeepsAConflictOfTheLimits proves that a restore between the two
+// checks of the limits is a conflict and not a refusal: the caller can try again.
+//
+// Guard under test: the case of ErrConflict before the denial of job:cancel.
+func TestServiceCancelKeepsAConflictOfTheLimits(t *testing.T) {
+	t.Parallel()
+
+	r := deletedRig(t, job.ActionJobRead, job.ActionJobCancel)
+	conflict := func(cfg *job.ServiceConfig, r *rig) {
+		goneUnit(cfg, r)
+
+		cfg.DeletedLimits = func(
+			_ context.Context, _ identity.Principal, action identity.Action, _ namespace.Name, _ string,
+		) error {
+			if action == job.ActionJobCancel {
+				return job.ErrConflict
+			}
+
+			return nil
+		}
+	}
+	rows := r.store.damaged
+
+	r = newRig(t, conflict)
+	allowOnNamespace(r, job.ActionJobRead, job.ActionJobCancel)
+	r.store.damaged = rows
+
+	_, err := r.svc.Cancel(t.Context(), actorOf("carol"), damagedID, "the row is damaged")
+	if !errors.Is(err, job.ErrConflict) || errors.Is(err, identity.ErrDenied) || len(r.store.damagedCancels) != 0 {
+		t.Fatalf("Cancel = %v with %d writes, want job.ErrConflict and no write", err, len(r.store.damagedCancels))
 	}
 }

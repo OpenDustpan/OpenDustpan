@@ -21,14 +21,17 @@ func namespaceHolds() []string {
 
 // unitAnswer is the part of a cancel answer that names the unit.
 type unitAnswer struct {
-	ID    string `json:"id"`
-	State string `json:"state"`
-	Unit  struct {
-		ID      string `json:"id"`
-		Tool    string `json:"tool"`
-		Name    string `json:"name"`
-		Deleted bool   `json:"deleted"`
-	} `json:"unit"`
+	ID    string       `json:"id"`
+	State string       `json:"state"`
+	Unit  answeredUnit `json:"unit"`
+}
+
+// answeredUnit is the unit of a cancel answer.
+type answeredUnit struct {
+	ID      string `json:"id"`
+	Tool    string `json:"tool"`
+	Name    string `json:"name"`
+	Deleted bool   `json:"deleted"`
 }
 
 // TestCancelADamagedJobOfADeletedUnit is the hostile table of the route for a
@@ -118,7 +121,11 @@ func TestCancelOfADeletedUnitSaysSo(t *testing.T) {
 			t.Parallel()
 
 			holds := append(namespaceHolds(), readsUnits(testUnit)...)
-			h, svc, _ := damagedCancelRig(t, "acme", tc.units, append(holds, "job:cancel opentofu:acme/net-"+testUnit)...)
+			h, svc, _ := damagedCancelRig(
+				t,
+				"acme",
+				tc.units,
+				append(holds, "job:cancel opentofu:acme/net-"+testUnit)...)
 
 			// The service answers only what the row proves.
 			var bare job.Job

@@ -452,17 +452,6 @@ type deletedUnits interface {
 	ListDeletedUnits(ctx context.Context, ns namespace.Name) ([]inventory.DeletedEntry, error)
 }
 
-// deletedUnitsOf returns the reader of the deleted units, or nil when the store
-// keeps none.
-func deletedUnitsOf(cfg *settings) deletedUnits {
-	reader, ok := cfg.namespaceStore.(deletedUnits)
-	if !ok {
-		return nil
-	}
-
-	return reader
-}
-
 // deletedUnitLimits is the check of the access limits of a unit that is not live,
 // over the gate service.
 type deletedUnitLimits struct {
@@ -483,13 +472,19 @@ type collectionLister interface {
 func newDeletedUnitLimits(
 	cfg *settings, check func(ctx context.Context, call gate.AccessCall) error, snapshots gateSnapshots,
 ) deletedUnitLimits {
+	// A nil port refuses: the check then cannot know the facts of the unit.
+	var deleted deletedUnits
+	if reader, ok := cfg.namespaceStore.(deletedUnits); ok {
+		deleted = reader
+	}
+
 	var collections collectionLister
 	if lister, ok := cfg.namespaceStore.(collectionLister); ok {
 		collections = lister
 	}
 
 	return deletedUnitLimits{
-		deleted: deletedUnitsOf(cfg), units: jobUnits{facts: newInventoryFacts(cfg)}, collections: collections,
+		deleted: deleted, units: jobUnits{facts: newInventoryFacts(cfg)}, collections: collections,
 		check: check, snapshots: snapshots,
 	}
 }
@@ -534,6 +529,8 @@ func (l deletedUnitLimits) checkDeletedUnit(
 	// A restore can make the unit live after the caller looked for it. Its own
 	// limits then hold again, so the caller must send the request again. This read
 	// comes after the list, so a restored unit is always live here.
+	// One small window stays: a restore before the list and a new delete before this
+	// read. Then only a limit on the unit itself is not checked.
 	_, err = l.units.UnitByID(ctx, ns, unitID)
 
 	switch {
