@@ -5,7 +5,6 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/fakecred"
 	"opendustpan.org/opendustpan/pkg/egress"
@@ -328,13 +327,13 @@ func TestBindProvidersHeader(t *testing.T) {
 		store := &memoryProviders{err: nil, issuers: map[string]string{}}
 		p := tc.base()
 
-		if err := session.BindProviders(t.Context(), store, []session.Provider{p.Binding()}, time.Now()); err != nil {
+		if err := session.BindProviders(t.Context(), store, []session.Provider{p.Binding()}, checkNow()); err != nil {
 			t.Fatalf("%s: first bind = %v", name, err)
 		}
 
 		tc.change(&p)
 
-		err := session.BindProviders(t.Context(), store, []session.Provider{p.Binding()}, time.Now())
+		err := session.BindProviders(t.Context(), store, []session.Provider{p.Binding()}, checkNow())
 		if !errors.Is(err, tc.want) {
 			t.Errorf("%s: second bind = %v, want %v", name, err, tc.want)
 		}
@@ -366,7 +365,7 @@ func TestBindProvidersRefusesAHeaderProviderThatIsNotValid(t *testing.T) {
 		p := validHeaderProvider().Binding()
 		change(&p)
 
-		err := session.BindProviders(t.Context(), store, []session.Provider{p}, time.Now())
+		err := session.BindProviders(t.Context(), store, []session.Provider{p}, checkNow())
 		if err == nil || !errors.Is(err, session.ErrInvalidProvider) || strings.Contains(err.Error(), "p@") {
 			t.Errorf("bind %+v = %v, want ErrInvalidProvider with no password", p, err)
 		}

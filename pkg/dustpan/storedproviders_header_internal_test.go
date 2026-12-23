@@ -12,6 +12,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
+// headerNow is the fixed time of the tests of the header providers.
+func headerNow() time.Time {
+	return time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+}
+
 // headerInput is a new provider "iap" over the keys at keyURL.
 func headerInput(keyURL string) session.ProviderInput {
 	in := casInput("")
@@ -27,7 +32,7 @@ func headerInput(keyURL string) session.ProviderInput {
 // key server of proxy when loopback is true.
 func headerLookup(f storedFixture, proxy *proxytest.Proxy, loopback bool) *storedProviders {
 	return newStoredProviders(&storedProvidersConfig{
-		Admin: f.admin, HTTPClient: nil, TLS: tlspolicy.Policy{}, Now: time.Now, Tickets: f.lookup.tickets,
+		Admin: f.admin, HTTPClient: nil, TLS: tlspolicy.Policy{}, Now: headerNow, Tickets: f.lookup.tickets,
 		RootCAs: proxy.RootCAs(), Base: "https://dustpan.example", Loopback: loopback,
 		CASAllowed: nil,
 	})
@@ -48,7 +53,7 @@ func headerSignIn(
 	addr := netip.MustParseAddr(peer)
 
 	return p.Header.FromRequest(t.Context(), session.RequestFacts{
-		ReceivedAt: time.Now(), Headers: map[string][]string{proxytest.Header: {proxy.Token(t, "0001")}},
+		ReceivedAt: headerNow(), Headers: map[string][]string{proxytest.Header: {proxy.Token(t, "0001")}},
 		ProviderID: "iap", ClientChain: nil, Peer: addr, Client: addr,
 	})
 }
@@ -60,7 +65,7 @@ func TestStoredProvidersHeader(t *testing.T) {
 	t.Parallel()
 
 	f := newStoredFixture(t)
-	proxy := proxytest.New(t, time.Now)
+	proxy := proxytest.New(t, headerNow)
 
 	if _, err := f.admin.Create(t.Context(), adminEntry(), headerInput(proxy.KeyURL())); err != nil {
 		t.Fatalf("create: %v", err)
@@ -101,7 +106,7 @@ func TestStoredProvidersHeaderEgress(t *testing.T) {
 	t.Parallel()
 
 	f := newStoredFixture(t)
-	proxy := proxytest.New(t, time.Now)
+	proxy := proxytest.New(t, headerNow)
 
 	if _, err := f.admin.Create(t.Context(), adminEntry(), headerInput(proxy.KeyURL())); err != nil {
 		t.Fatalf("create: %v", err)
@@ -124,7 +129,7 @@ func TestStoredProvidersHeaderHasNoCASRanges(t *testing.T) {
 
 	f := newStoredFixture(t)
 	lookup := newStoredProviders(&storedProvidersConfig{
-		Admin: f.admin, HTTPClient: nil, TLS: tlspolicy.Policy{}, Now: time.Now, Tickets: f.lookup.tickets,
+		Admin: f.admin, HTTPClient: nil, TLS: tlspolicy.Policy{}, Now: headerNow, Tickets: f.lookup.tickets,
 		RootCAs: nil, Base: "https://dustpan.example", Loopback: false,
 		CASAllowed: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
 	})
@@ -209,7 +214,7 @@ func TestStoredHeaderProviderIsValidatedAtTheBuild(t *testing.T) {
 
 		var p session.ProviderConfig
 
-		p.CreatedAt, p.UpdatedAt, p.Version, p.Enabled = time.Now(), time.Now(), 1, true
+		p.CreatedAt, p.UpdatedAt, p.Version, p.Enabled = headerNow(), headerNow(), 1, true
 		p.ID, p.Mode, p.DisplayName = "alb", session.ModeHeader, "ALB"
 		p.HeaderPreset, p.HeaderName, p.HeaderIssuer = session.HeaderPresetAWSALB, "X-Amzn-Oidc-Data", in.HeaderIssuer
 		p.HeaderSignerARN = "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/web/0123456789abcdef"

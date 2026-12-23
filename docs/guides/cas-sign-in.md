@@ -210,14 +210,18 @@ with TLS 1.2 only, set `--tls12-destinations` to its host and port, for example
 
 ## Errors
 
-| What happened | Result |
+| What happened | Reason in the audit log |
 | --- | --- |
-| A ticket outside the rules above | The sign-in input is not valid |
-| A second use of a ticket | The server used the sign-in value before |
-| The CAS server refuses the ticket | The sign-in was refused |
-| The answer fails a check | The identity provider answer failed a check |
-| The CAS server does not answer in time, or answers `INTERNAL_ERROR` | The identity provider is not available |
+| A ticket outside the rules above | `sign-in input is not valid` |
+| A second use of a ticket | `sign-in value was used before` |
+| The CAS server refuses the ticket | `identity provider answered an error` |
+| The answer fails a check | `identity provider answer failed a check` |
+| The CAS server does not answer in time, or answers `INTERNAL_ERROR` | `identity provider is not available` |
 
-The browser gets the same answer for each refusal of a callback: 400 with
+For each row of the table, the browser gets the same answer: 400 with
 `sign-in failed: start the sign-in again`. No session starts. The audit log
-holds one entry with the result from the table as its reason.
+holds one entry with the reason from the table.
+
+A disabled person gets 403 with the reason. With `"autoCreate": false`, a person
+with no principal gets 403 too. A disabled provider answers 404, and a provider
+that cannot start answers 502.
