@@ -13,6 +13,7 @@ package profile
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -72,8 +73,14 @@ type RoutingError struct {
 
 // Error implements error.
 func (e *RoutingError) Error() string {
-	return "this change moves where secrets go (" + strings.Join(e.Changes, ", ") +
+	text := "this change moves where secrets go (" + strings.Join(e.Changes, ", ") +
 		") and needs profile:open"
+
+	if slices.Contains(e.Changes, topExecution) {
+		text += ": a command of the execution block can send the secrets of its job to another place"
+	}
+
+	return text
 }
 
 // Unwrap returns identity.ErrDenied.

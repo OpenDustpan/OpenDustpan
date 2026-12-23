@@ -55,21 +55,35 @@ func Parse(text []byte) (Block, error) {
 	return blockOf(block)
 }
 
-// ParseBlock decodes the text of a block without the key execution, as a profile holds
-// it. It returns the errors of Parse.
-func ParseBlock(text []byte) (Block, error) {
-	root, err := decode(text)
-	if err != nil {
+// ParseNode decodes the value of the key execution of a larger document, such as a
+// profile. The limit counts the block as the YAML encoder writes it, so the other parts
+// of the document and the spacing of the block do not count. It returns the errors of
+// Parse, with the lines of the document.
+func ParseNode(n *yaml.Node) (Block, error) {
+	if err := checkNode(n); err != nil {
 		return Block{}, err
 	}
 
-	return blockOf(root)
+	text, err := yaml.Marshal(n)
+	if err != nil {
+		return Block{}, fmt.Errorf("%w: write it: %w", ErrInvalid, err)
+	}
+
+	if len(text) > MaxBytes {
+		return Block{}, tooLarge(len(text))
+	}
+
+	return blockOf(n)
+}
+
+func tooLarge(size int) error {
+	return fmt.Errorf("%w: it has %d bytes, the limit is %d", ErrLimit, size, MaxBytes)
 }
 
 // decode reads the one YAML document of text and checks each node of it.
 func decode(text []byte) (*yaml.Node, error) {
 	if len(text) > MaxBytes {
-		return nil, fmt.Errorf("%w: it has %d bytes, the limit is %d", ErrLimit, len(text), MaxBytes)
+		return nil, tooLarge(len(text))
 	}
 
 	if !utf8.Valid(text) {

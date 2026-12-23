@@ -3,7 +3,7 @@
 // jobs of a unit.
 //
 // A block is text that a person who does not administer the server can write. Parse and
-// ParseBlock are the only ways to make a Block with a value, and they refuse the whole
+// ParseNode are the only ways to make a Block with a value, and they refuse the whole
 // text for one part that is not valid. A block has no field for a pool, an identity, a
 // network, a credential or a profile, so a block cannot carry one.
 package execution

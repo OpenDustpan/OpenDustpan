@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"go.yaml.in/yaml/v3"
+
 	"opendustpan.org/opendustpan/internal/execution"
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -52,9 +54,23 @@ func file(block string) string {
 // parsers are the two ways to make a block. Each one must refuse a hostile text alone.
 func parsers() map[string]func(block string) (execution.Block, error) {
 	return map[string]func(string) (execution.Block, error){
-		"file":  func(b string) (execution.Block, error) { return execution.Parse([]byte(file(b))) },
-		"block": func(b string) (execution.Block, error) { return execution.ParseBlock([]byte(b)) },
+		"file": func(b string) (execution.Block, error) { return execution.Parse([]byte(file(b))) },
+		"node": parseNode,
 	}
+}
+
+// parseNode gives the value of the key execution of a larger document to ParseNode. A
+// text that the YAML decoder refuses gives ErrInvalid.
+func parseNode(block string) (execution.Block, error) {
+	var doc struct {
+		Execution yaml.Node `yaml:"execution"`
+	}
+
+	if err := yaml.Unmarshal([]byte("other: 1\n"+file(block)), &doc); err != nil {
+		return execution.Block{}, errors.Join(execution.ErrInvalid, err)
+	}
+
+	return execution.ParseNode(&doc.Execution)
 }
 
 func TestBlockKeepsEachValue(t *testing.T) {
@@ -102,7 +118,7 @@ func TestBlockKeepsEachValue(t *testing.T) {
 func TestBlockMarksEachChangingStep(t *testing.T) {
 	t.Parallel()
 
-	b, err := execution.ParseBlock([]byte(full))
+	b, err := parseNode(full)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +136,7 @@ func TestBlockMarksEachChangingStep(t *testing.T) {
 func TestBlockGivesCopies(t *testing.T) {
 	t.Parallel()
 
-	b, err := execution.ParseBlock([]byte(full))
+	b, err := parseNode(full)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,13 +305,9 @@ func TestHostileText(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			for way, parse := range map[string]func([]byte) (execution.Block, error){
-				"file": execution.Parse, "block": execution.ParseBlock,
-			} {
-				if _, err := parse([]byte(tc.text)); !errors.Is(err, execution.ErrInvalid) ||
-					!strings.Contains(err.Error(), tc.want) {
-					t.Errorf("%s: err = %v, want ErrInvalid with %q", way, err, tc.want)
-				}
+			if _, err := execution.Parse([]byte(tc.text)); !errors.Is(err, execution.ErrInvalid) ||
+				!strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want ErrInvalid with %q", err, tc.want)
 			}
 		})
 	}
@@ -323,7 +335,7 @@ func TestFileHasOneKey(t *testing.T) {
 	}
 }
 
-// TestLimitCountsTheText puts a text at the limit and one byte above it. The text above
+// TestLimitCountsTheText puts a file at the limit and one byte above it. The file above
 // the limit is not valid YAML, so its error shows that the limit comes first.
 func TestLimitCountsTheText(t *testing.T) {
 	t.Parallel()
@@ -334,17 +346,40 @@ func TestLimitCountsTheText(t *testing.T) {
 		t.Errorf("a file at the limit: %v", err)
 	}
 
-	if _, err := execution.ParseBlock(fill("{}\n", execution.MaxBytes)); err != nil {
+	if _, err := execution.Parse(fill("[\n", execution.MaxBytes+1)); !errors.Is(err, execution.ErrLimit) {
+		t.Errorf("a file above the limit: %v, want ErrLimit", err)
+	}
+}
+
+// TestLimitCountsTheBlockAlone puts a block of a larger document at the limit and one
+// byte above it. The other parts of the document do not count.
+func TestLimitCountsTheBlockAlone(t *testing.T) {
+	t.Parallel()
+
+	size := func(fill int) *yaml.Node {
+		block := strings.Replace(step, "%s", ", env: {A: "+strings.Repeat("x", fill)+"}", 1)
+
+		var doc yaml.Node
+		text := "other: " + strings.Repeat("y", execution.MaxBytes) + "\n" + file(block)
+		if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+			t.Fatal(err)
+		}
+
+		return doc.Content[0].Content[3]
+	}
+
+	empty, err := yaml.Marshal(size(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	most := execution.MaxBytes - len(empty) + 1
+
+	if _, err := execution.ParseNode(size(most)); err != nil {
 		t.Errorf("a block at the limit: %v", err)
 	}
 
-	above := fill("[\n", execution.MaxBytes+1)
-
-	if _, err := execution.Parse(above); !errors.Is(err, execution.ErrLimit) {
-		t.Errorf("a file above the limit: %v, want ErrLimit", err)
-	}
-
-	if _, err := execution.ParseBlock(above); !errors.Is(err, execution.ErrLimit) {
+	if _, err := execution.ParseNode(size(most + 1)); !errors.Is(err, execution.ErrLimit) {
 		t.Errorf("a block above the limit: %v, want ErrLimit", err)
 	}
 }
@@ -353,7 +388,7 @@ func TestLimitCountsTheText(t *testing.T) {
 func TestLongKeyIsCut(t *testing.T) {
 	t.Parallel()
 
-	_, err := execution.ParseBlock([]byte(strings.Repeat("k", 1000) + ": 1"))
+	_, err := parseNode(strings.Repeat("k", 1000) + ": 1")
 	if !errors.Is(err, execution.ErrInvalid) || len(err.Error()) > 200 {
 		t.Errorf("err = %v, want a short ErrInvalid", err)
 	}

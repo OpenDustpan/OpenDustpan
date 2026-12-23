@@ -35,6 +35,7 @@ const (
 	topValues        = "values"
 	topExports       = "exports"
 	topChecks        = "checks"
+	topExecution     = "execution"
 )
 
 // YAML tags of the nodes that this package makes.
@@ -249,7 +250,8 @@ func (d *Document) Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, er
 
 // RoutingChanges returns what a change from before to after changes in where
 // a block sends secrets: a difference in a block of providers or rotators,
-// in imports, in exports, or in a path that a block reads. It works on the
+// in imports, in exports, in execution, or in a path that a block reads. A new
+// command can send the secrets of its job to another place. It works on the
 // syntax of the two documents. It errs on the side of reporting too much: a
 // computed index counts as a read of the whole subtree. A nil before is an
 // empty document. Each item names the block, the import or the path.
@@ -264,7 +266,7 @@ func RoutingChanges(before, after *Document, reads func(source string) ([][]stri
 
 	var out []string
 
-	for _, key := range []string{topImports, topExports} {
+	for _, key := range []string{topImports, topExports, topExecution} {
 		if sums.of(mapGet(b.root, key)) != sums.of(mapGet(a.root, key)) {
 			out = append(out, key)
 		}
@@ -403,7 +405,7 @@ func (d *Document) check() error {
 
 		switch key {
 		case topSchemaVersion, topDescription, topImports, topProviders, topRotators, topValues, topExports,
-			topChecks:
+			topChecks, topExecution:
 			seen[key] = d.root.Content[i+1]
 		default:
 			return fmt.Errorf("%w: unknown top-level key %q", ErrInvalid, key)
@@ -420,6 +422,7 @@ func (d *Document) check() error {
 		func() error { return d.checkExports(seen[topExports]) },
 		func() error { return checkChecks(seen[topChecks]) },
 		func() error { return checkNoEntryKeys(seen) },
+		func() error { return checkExecution(seen[topExecution]) },
 		func() error { return d.collectLeaves(seen[topValues]) },
 	}
 
@@ -433,7 +436,8 @@ func (d *Document) check() error {
 }
 
 // checkNoEntryKeys fails for a key that starts with "$" in any map outside
-// values. Only values holds entries, so a $secret elsewhere would stay in
+// values and execution. The strict decode of an execution block has no such key. Only values holds entries, so a
+// $secret elsewhere would stay in
 // plain text.
 func checkNoEntryKeys(top map[string]*yaml.Node) error {
 	for _, key := range []string{topImports, topProviders, topRotators, topExports, topChecks} {

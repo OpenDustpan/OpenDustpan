@@ -249,7 +249,8 @@ func retentionOf(d time.Duration) (time.Duration, error) {
 }
 
 // Create makes the profile with revision 1. A document with a routing
-// change also needs profile:open.
+// change also needs profile:open, and a refusal for it writes an audit entry
+// with the outcome denied.
 func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in NewProfile) (Profile, Revision, error) {
 	if err := s.require(ctx, a, ns, identity.ActionProfileWrite); err != nil {
 		return Profile{}, Revision{}, err
@@ -281,6 +282,14 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 	}
 
 	stored, err := s.seal(ctx, a, sealJob{ns: ns, id: id, before: nil, doc: doc})
+	if routing, ok := errors.AsType[*RoutingError](err); ok {
+		// No profile was made, so the entry has the name and no ID.
+		return Profile{}, Revision{}, s.refuse(ctx, a, Profile{
+			ID: "", Namespace: ns, Name: in.Name, Latest: 0, CreatedAt: time.Time{}, CreatedBy: "",
+			UpdatedAt: time.Time{}, DeletionProtection: false,
+		}, identity.ActionProfileOpen, routing)
+	}
+
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
@@ -394,7 +403,9 @@ func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (
 	return s.reveal(ctx, a, v, doc)
 }
 
-// Save adds a revision on top of the revision that the caller read.
+// Save adds a revision on top of the revision that the caller read. A routing
+// change also needs profile:open, and a refusal for it writes an audit entry
+// with the outcome denied.
 func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Profile, Revision, error) {
 	p, prev, err := s.prepare(ctx, a, t, in.Base, in.Reason)
 	if err != nil {
@@ -415,7 +426,14 @@ func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Prof
 		return Profile{}, Revision{}, err
 	}
 
-	return s.commit(ctx, a, p, pending{prev: prev.doc, doc: doc, reason: in.Reason, reads: reads, changes: nil})
+	updated, r, err := s.commit(ctx, a, p, pending{
+		prev: prev.doc, doc: doc, reason: in.Reason, reads: reads, changes: nil,
+	})
+	if routing, ok := errors.AsType[*RoutingError](err); ok {
+		return Profile{}, Revision{}, s.refuse(ctx, a, p, identity.ActionProfileOpen, routing)
+	}
+
+	return updated, r, err
 }
 
 // record is what the audit entry of one write names.

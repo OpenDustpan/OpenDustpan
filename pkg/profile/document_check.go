@@ -1,11 +1,14 @@
 package profile
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
+
+	"opendustpan.org/opendustpan/internal/execution"
 )
 
 // checkKeys refuses a key that is not text, a merge key and a duplicate key
@@ -60,6 +63,25 @@ func checkPlain(n *yaml.Node) error {
 		if err := checkPlain(c); err != nil {
 			return err
 		}
+	}
+
+	return nil
+}
+
+// checkExecution checks the execution block. A stored profile thus never holds a block
+// that a start would refuse.
+func checkExecution(n *yaml.Node) error {
+	if n == nil {
+		return nil
+	}
+
+	_, err := execution.ParseNode(n)
+	if errors.Is(err, execution.ErrLimit) {
+		return fmt.Errorf("%w: %w", ErrLimit, err)
+	}
+
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 
 	return nil

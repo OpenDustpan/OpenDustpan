@@ -77,7 +77,8 @@ the names of two segments, so use the ID behind such a proxy.
 
 A revision holds one YAML document. The top-level keys are
 `schemaVersion` (required, 1), `description`, `imports`, `providers`,
-`rotators`, `values`, `exports` and `checks`. Any other key answers 400.
+`rotators`, `values`, `exports`, `checks` and `execution`. Any other key answers
+400.
 
 `values` is a tree of maps, lists and scalars. A map whose keys start with
 `$` is an entry:
@@ -104,6 +105,49 @@ server writes the document again from its tree when the document has a
 A document has at most 256 KiB, 4,096 leaves in `values`, a depth of 32
 levels, 64 provider blocks, 16 rotator blocks and 32 imports. A namespace
 has at most 1,000 profiles. An answer with status 422 names the limit.
+
+## Execution
+
+`execution` holds the image, the commands and the timeouts for the jobs of a
+stack or workspace. The server checks and stores this block. No job uses it
+yet: a job runs the default commands of its tool.
+
+```yaml
+execution:
+  image: registry.example/tofu@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  commands:
+    plan:
+      - name: plan
+        role: tool
+        phase: plan
+        args: [tofu, plan, -out=plan.bin]
+        timeout: 30m
+  timeouts:
+    plan: 1h
+```
+
+| Key | Value |
+| --- | --- |
+| `image` | An image reference with a digest. A tag alone answers 400, because a tag can move |
+| `commands` | A list of commands for each of `plan`, `apply`, `refresh` and `destroy` |
+| `timeouts` | A duration from `1m` to `24h` for each of the phases `plan` and `apply` |
+
+A command has the keys `name`, `role` (`hook` or `tool`), `phase` (`plan` or
+`apply`), `args`, `env`, `dir`, `timeout`, `allowFailure` and `outputs`. The
+commands of `plan` are for the phase `plan`, and those of `refresh` for the
+phase `apply`. The commands of `apply` and `destroy` need at least one command
+for each of the two phases.
+
+- Any other key answers 400. So a block cannot set a runner pool, an
+  identity, the network, a credential or a `$secret`.
+- A value cannot hold `${`, so a command never gets a secret of the profile as
+  text.
+- The block has at most 64 KiB. A larger one answers 422. The other parts of
+  the profile do not count.
+- A change of the block needs `profile:open` as well as `profile:write`,
+  because a command can send the secrets of its job to another place. See
+  [Routing changes](#routing-changes).
+- An import does not give its block to the profile that imports it.
 
 ## Exports
 
@@ -298,13 +342,14 @@ exists. A session that ended answers 404. A forged ID answers 404.
 
 ## Routing changes
 
-A change of a provider block, a rotator block, `imports` or `exports`
-changes where secrets go. So does a change of a value that a block or an
+A change of a provider block, a rotator block, `imports`, `exports` or
+`execution` changes where secrets go. So does a change of a value that a block or an
 export reads, directly or through other expressions. The exports are
 `variables`, `files`, `pulumi`, `opentofu` and `proxy`. Such a save needs
 `profile:open` as
 well as `profile:write`. Without it, the answer is 403 with the error code
-`profile.routing-change-needs-open` and the list of the blocks and paths.
+`profile.routing-change-needs-open` and the list of the blocks and paths. The
+audit log gets an entry with the outcome `denied`.
 
 The server decides this from the text of the two documents. It reports too
 much rather than too little: an index that the server cannot compute counts

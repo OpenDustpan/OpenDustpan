@@ -108,7 +108,7 @@ nothing else. No port and no public signature names a type of it, so it is not i
 | --- | --- | --- |
 | `pkg/forge` | `BranchState` and `Protection` | None of the packages below |
 | `pkg/job` | `Origin`, `Source` and `Execution`, the evidence in the spec, and the port `RevisionCheck` | `pkg/forge` |
-| `internal/execution` | `Block`, `Parse`, `ParseBlock` and the errors of a block | `pkg/job` |
+| `internal/execution` | `Block`, `Parse`, `ParseNode` and the errors of a block | `pkg/job` |
 | `pkg/unitsettings` | The selector, the port `ExecutionResolver`, `Request` and `Resolved` | `pkg/job` |
 | `internal/unitsettingssvc` | The implementation of the port | The packages above, `pkg/profile`, `pkg/forge` |
 
@@ -147,8 +147,8 @@ execution:
 ```go
 // Parse decodes the text of one repository file, or ErrInvalid or ErrLimit.
 func Parse(text []byte) (Block, error)
-// ParseBlock decodes the text of the block of a profile, without the key execution.
-func ParseBlock(text []byte) (Block, error)
+// ParseNode decodes the value of the key execution of a profile document.
+func ParseNode(n *yaml.Node) (Block, error)
 ```
 
 `Block` has unexported fields and accessors. Only the two functions make one, so each
@@ -156,8 +156,8 @@ func ParseBlock(text []byte) (Block, error)
 an alias and a merge key.
 
 The limit is 65,536 bytes. For a file, it counts the bytes of the file, before the decode.
-For a profile, it counts the block as the server stores it, because the server writes the
-document again. The write checks the size after that step.
+For a profile, it counts the block as the YAML encoder of the server writes it. So the
+other parts of the profile and the spacing of the block do not count.
 
 In a profile, `execution` is a key of the document. A profile gives it only to a unit that
 selects the profile as its source. An attached or imported profile with this block gives
