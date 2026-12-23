@@ -610,6 +610,16 @@ func (t *jobTx) StartOperation(ctx context.Context, req *durable.StartRequest) (
 	return string(op.ID), nil
 }
 
+// RestartOperation implements jobstore.Tx.
+func (t *jobTx) RestartOperation(ctx context.Context, id durable.ID) error {
+	kind, restarted, err := restartDurable(ctx, t.q, id)
+	if restarted {
+		t.starts = append(t.starts, kind)
+	}
+
+	return err
+}
+
 // CancelOperation implements jobstore.Tx.
 func (t *jobTx) CancelOperation(ctx context.Context, id durable.ID) error {
 	return cancelDurable(ctx, t.q, id)

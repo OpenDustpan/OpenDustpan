@@ -53,6 +53,35 @@ func (m *Mem) Harness() Harness {
 	return m.db.harness()
 }
 
+// Restart makes the succeeded operation id pending again, as a store method of
+// another port does. The attempt and the claim token stay, and the steps go.
+// It changes nothing for an operation that is pending or runs. It returns
+// durable.ErrFinished for a failed or canceled operation, and
+// durable.ErrNotFound for an unknown one.
+func (m *Mem) Restart(id durable.ID) error {
+	m.db.mu.Lock()
+	defer m.db.mu.Unlock()
+
+	op := m.db.ops[id]
+
+	switch {
+	case op == nil:
+		return durable.ErrNotFound
+	case op.State == durable.StatePending || op.State == durable.StateRunning:
+		return nil
+	case op.State != durable.StateSucceeded:
+		return durable.ErrFinished
+	}
+
+	now := m.db.clock(0)
+	op.State, op.Steps, op.NotBefore, op.UpdatedAt = durable.StatePending, nil, now, now
+	op.Failures, op.Expiries, op.DeadlineReleases = 0, 0, 0
+	op.LastError, op.CancelRequested = "", false
+	delete(m.db.avoided, op)
+
+	return nil
+}
+
 // StartClaimedWith starts the operation of req with the rules of
 // durable.Store.Start and, when the start creates it, claims it for claim
 // with the rules of durable.StartClaim, as a store method of another port

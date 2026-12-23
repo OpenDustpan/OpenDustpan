@@ -251,6 +251,9 @@ func replan(next *job.Job) error {
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""
+	next.Phases[next.Current].Refusals = nil
+	next.Phases[next.Current].StartedAt = time.Time{}
+	next.Phases[next.Current].FinishedAt = time.Time{}
 
 	return nil
 }
@@ -300,15 +303,20 @@ func afterChange(ctx context.Context, tx Tx, cur, next *job.Job, ev job.Event) e
 	}
 
 	if k, ok := followUpOf(next, ev); ok {
-		return followUp(ctx, tx, next.ID, k)
+		return followUp(ctx, tx, next, k)
 	}
 
 	return nil
 }
 
-// followUp starts the follow-up operation of kind k of the job id.
-func followUp(ctx context.Context, tx CloseTx, id job.ID, k durable.Kind) error {
-	req := durable.StartRequest{Key: job.FollowUpKey(id, k), Kind: k, Version: 1, Input: nil}
+// followUp starts the follow-up operation of kind k of the job j.
+func followUp(ctx context.Context, tx CloseTx, j *job.Job, k durable.Kind) error {
+	key := job.FollowUpKey(j.ID, k)
+	if k == job.KindAbandon {
+		key = job.AbandonKey(j.ID, j.StateChangedAt)
+	}
+
+	req := durable.StartRequest{Key: key, Kind: k, Version: 1, Input: nil}
 
 	if _, err := tx.StartOperation(ctx, &req); err != nil {
 		return fmt.Errorf("start %s: %w", k, err)
@@ -321,12 +329,10 @@ func followUp(ctx context.Context, tx CloseTx, id job.ID, k durable.Kind) error 
 // to next starts, and false when it starts none.
 func followUpOf(next *job.Job, ev job.Event) (durable.Kind, bool) {
 	switch {
-	case next.Delivery == nil:
-		return "", false
-	case ev == job.EventDelivered && next.Delivery.Delivery == job.DeliveryReviewRequest &&
-		next.State == job.StateAwaitingState:
+	case ev == job.EventDelivered && next.Delivery != nil &&
+		next.Delivery.Delivery == job.DeliveryReviewRequest && next.State == job.StateAwaitingState:
 		return job.KindReviewWatch, true
-	case ev == job.EventCancel || ev == job.EventRejected || ev == job.EventExpire:
+	case next.NeedsAbandon():
 		return job.KindAbandon, true
 	default:
 		return "", false
@@ -341,7 +347,7 @@ func closeJob(ctx context.Context, tx CloseTx, next *job.Job, v job.StateVersion
 		return err
 	}
 
-	if err := followUp(ctx, tx, next.ID, job.KindVerify); err != nil {
+	if err := followUp(ctx, tx, next, job.KindVerify); err != nil {
 		return err
 	}
 

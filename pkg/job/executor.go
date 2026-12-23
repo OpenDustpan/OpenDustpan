@@ -21,9 +21,9 @@ const (
 	// KindWriteBack is the kind of a deliver phase. The server instances
 	// claim it with a durable.Runner.
 	KindWriteBack durable.Kind = "job.write-back"
-	// KindAbandon calls Executor.Abandon for a job that ended canceled,
-	// rejected or expired after a delivery. The store starts it in the
-	// transaction of that change.
+	// KindAbandon cleans up after a job that ended and can have left a branch
+	// or an open review request (Job.NeedsAbandon). The store starts it with
+	// AbandonKey in the transaction of the end.
 	KindAbandon durable.Kind = "job.abandon"
 	// KindVerify asks the forge whether the commit of the closing state
 	// version contains the delivered commit, and records the
@@ -49,13 +49,13 @@ func RunnerKind(pool string) durable.Kind {
 // PhaseKey returns the durable start key of the phase at index phase of the
 // job id. A phase has one operation, so a retry of the dispatch after a
 // lost answer gives the same operation, and a takeover is a new claim on
-// it.
+// it. A phase that runs again after a replan keeps its operation too.
 func PhaseKey(id ID, phase int) string {
 	return string(id) + "/" + strconv.Itoa(phase)
 }
 
 // FollowUpKey returns the durable start key of the follow-up operation of
-// kind k of the job id: one for each job and kind.
+// kind k of the job id: one for each job and kind. KindAbandon has AbandonKey.
 func FollowUpKey(id ID, k durable.Kind) string {
 	return string(id) + "/" + string(k)
 }
@@ -86,7 +86,7 @@ type Executor interface {
 	// A runner has nothing to undo and returns nil. It runs in a durable
 	// operation of KindAbandon, so it is safe to call more than once, and
 	// an error retries with the backoff of the durable runner.
-	Abandon(ctx context.Context, j Job) error
+	Abandon(ctx context.Context, j *Job) error
 }
 
 // PhaseClaim is the hold of one executor on one phase. Claim is the
@@ -285,11 +285,19 @@ func (r ReleaseReason) Valid() bool {
 type Recorder interface {
 	// BeginStep records that the step called name starts under the claim
 	// c. For a step that changes resources, the executor calls it before
-	// it starts the process. The write-back executor calls it before its
-	// forge commit (WriteBackStepCommit). It returns ErrCanceled during a
+	// it starts the process. It returns ErrInvalid for WriteBackStepCommit,
+	// which BeginCommit begins, ErrCanceled during a
 	// cancel, and durable.ErrStepDone when the claim already recorded the
 	// end of the step.
 	BeginStep(ctx context.Context, c PhaseClaim, name string) error
+	// BeginCommit records that the write-back executor starts its commit
+	// (WriteBackStepCommit), and stores in as the intent of the job in the same
+	// transaction. The executor calls it before the call to the forge, so the
+	// job always names the branch of a commit that can exist. It returns the
+	// errors of BeginStep, ErrInvalid for an intent that fails Validate and for
+	// a phase that is not a deliver phase, and ErrConflict when the job has
+	// another intent.
+	BeginCommit(ctx context.Context, c PhaseClaim, in DeliveryIntent) error
 	// EndStep records the outcome of a step that BeginStep started. It uses
 	// the Name, the Token and the ExitCode of r: the server sets the times, and
 	// the log version is the one that AppendLog made. When the step has a log

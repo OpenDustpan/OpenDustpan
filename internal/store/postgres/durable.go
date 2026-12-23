@@ -624,6 +624,46 @@ func cancelDurable(ctx context.Context, q *db.Queries, id durable.ID) error {
 	return nil
 }
 
+// restartDurable makes the succeeded operation id pending again in the
+// transaction of q, and returns its kind and whether it did. The count of its
+// claims and its token stay, so that no earlier claim is live again. It
+// changes nothing for an operation that is pending or runs.
+func restartDurable(ctx context.Context, q *db.Queries, id durable.ID) (durable.Kind, bool, error) {
+	row, err := q.LockDurableOperation(ctx, string(id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, durable.ErrNotFound
+	}
+
+	if err != nil {
+		return "", false, fmt.Errorf("lock operation: %w", err)
+	}
+
+	switch durable.State(row.State) {
+	case durable.StatePending, durable.StateRunning:
+		return "", false, nil
+	case durable.StateSucceeded:
+	case durable.StateFailed, durable.StateCanceled:
+		return "", false, durable.ErrFinished
+	default:
+		return "", false, fmt.Errorf("%w: state %q", errUnknownDurableState, row.State)
+	}
+
+	if err = q.DeleteDurableSteps(ctx, row.ID); err != nil {
+		return "", false, fmt.Errorf("delete the steps of the operation: %w", err)
+	}
+
+	now, err := q.DatabaseNowMs(ctx)
+	if err != nil {
+		return "", false, fmt.Errorf("read the database clock: %w", err)
+	}
+
+	if err := q.RestartDurableOperation(ctx, db.RestartDurableOperationParams{NowMs: now, ID: row.ID}); err != nil {
+		return "", false, fmt.Errorf("restart operation: %w", err)
+	}
+
+	return durable.Kind(row.Kind), true, nil
+}
+
 // end checks that c is the live claim of its operation and ends the claim
 // with the params that next returns. When next returns an error, end
 // changes nothing. run is the transaction: Complete and Fail pass the one that

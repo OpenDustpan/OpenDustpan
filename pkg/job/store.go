@@ -295,6 +295,8 @@ type defaultStore interface {
 // Every method that writes returns namespace.ErrFenced for a stale fence,
 // and changes nothing on an error: its audit entries roll back with it.
 type Store interface {
+	ResultStore
+
 	// Create persists j as queued with its wait reason j.Wait, with e, and
 	// returns it. When dispatch is not nil, the job starts dispatched and
 	// the store starts the durable operation in the same transaction, with
@@ -385,7 +387,10 @@ type Store interface {
 	//   - EventReplan: Current moves back to the plan phase before it, and
 	//     the plan of that phase and the approvals of the next phase are
 	//     cleared. The old plan stays as a history item until its
-	//     retention ends.
+	//     retention ends. The next EventDispatch of the plan phase starts
+	//     its ended operation again, and the claim token goes on, so no
+	//     claim of the run before is live and no step record is replaced.
+	//     The dispatch of another phase that had a claim is ErrInvalid.
 	//   - c.End: it ends the durable operation of c.End.Claim in the same
 	//     transaction, with the rules of durable.Store.Complete, Fail or
 	//     Release, and checks the token of the claim and its expiry on the
@@ -410,14 +415,9 @@ type Store interface {
 	//     closes the job.
 	//   - EventDelivered of a review request that stays in awaiting-state:
 	//     it starts the operation of KindReviewWatch.
-	//   - EventCancel, EventRejected or EventExpire of a job that delivered:
-	//     it starts the operation of KindAbandon.
+	//   - Each event that ends a job for which Job.NeedsAbandon is true: it
+	//     starts the operation of KindAbandon.
 	Apply(ctx context.Context, c Change, fence namespace.Fence, e []audit.Entry) (Job, error)
-	// SetVerification records the result of the verify operation of the
-	// closed job id, with e. It returns ErrNotFound for an unknown job,
-	// ErrInvalid for a job with no closing state version or for v pending,
-	// and changes nothing when the job has v already.
-	SetVerification(ctx context.Context, id ID, v Verification, fence namespace.Fence, e []audit.Entry) error
 	// Orphans returns at most limit jobs that are dispatched, running or
 	// canceling, but whose durable operation does not exist or ended with
 	// no Finish. A row that does not decode is in the damaged result, with
@@ -630,4 +630,21 @@ type RedactRequest struct {
 	// Reason is the reason of the redaction, for the audit entry and the
 	// history model.
 	Reason string
+}
+
+// ResultStore records what a durable operation found after the end of a job. The
+// writes change no state and store no event.
+type ResultStore interface {
+	// SetVerification records the result of the verify operation of the
+	// closed job id, with e. It returns ErrNotFound for an unknown job,
+	// ErrInvalid for a job with no closing state version or for v pending,
+	// and changes nothing when the job has v already.
+	SetVerification(ctx context.Context, id ID, v Verification, fence namespace.Fence, e []audit.Entry) error
+	// SetCleanup records c as the result of the abandon operation of the job
+	// id, with e and the time of the store. It returns ErrNotFound for an
+	// unknown job, and ErrInvalid for a cleanup that fails Validate, for a job
+	// with no intent and for a job for which Job.NeedsAbandon is false. It
+	// changes nothing, and stores no entry, when the job has this result
+	// already.
+	SetCleanup(ctx context.Context, id ID, c Cleanup, fence namespace.Fence, e []audit.Entry) error
 }
