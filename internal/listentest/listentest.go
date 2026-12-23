@@ -240,8 +240,7 @@ func Reap(tb testing.TB, cmd *exec.Cmd) {
 func FreeAddr(ctx context.Context, tb testing.TB) string {
 	tb.Helper()
 
-	//nolint:exhaustruct_v5 // The probe listens with defaults.
-	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		tb.Fatalf("find a free port: %v", err)
 	}
