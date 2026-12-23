@@ -223,16 +223,14 @@ trusted header changes no group membership.
 
 ## Fresh authentication
 
-A proxy does not prove the time of the authentication. A step that needs a
-fresh authentication asks the person for a passkey, a TOTP code or an SSH
-signature that the person enrolled with the server. A start of the sign-in
+A proxy does not prove the time of the authentication. A start of the sign-in
 with `fresh=1` answers 400 with the code `sign-in.fresh-unsupported`.
 
 A sign-in through the proxy gives no fresh step, except for the steps
-that do not read the record of the access cookie yet. A person with no
-passkey gets 403 with `mfa.fresh-step-required` and the message `this change
-needs a fresh step with a factor, and this person has no factor`. Enroll a
-passkey with `POST /api/dustpan/v1/me/passkeys/register/begin` (see
+that do not read the record of the access cookie yet. For each other step, the
+person gets 403 with `mfa.fresh-step-required`. A passkey does not help this
+person, because only a local user or a break-glass account can sign in with
+one. Make the change as a local user with a passkey (see
 [Passkeys](passkeys.md)). See "Which sign-in gives a fresh step" in
 [Console sign-in](console-sign-in.md#which-sign-in-gives-a-fresh-step).
 
