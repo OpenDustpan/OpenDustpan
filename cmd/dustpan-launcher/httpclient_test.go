@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -75,28 +74,36 @@ func TestOnlyOneHTTPClient(t *testing.T) {
 	}
 }
 
-// usesOf returns the names of httpClientNames that file uses, "RoundTrip" for a
-// call of a method with that name, and the path of a package that hides a client.
-func usesOf(file *ast.File) []string {
-	var uses []string
+// importsOf returns the names of net/http in file, and the imports that hide a
+// client from usesOf.
+func importsOf(file *ast.File) (map[string]bool, []string) {
+	var hidden []string
 
 	names := map[string]bool{}
 
 	for _, spec := range file.Imports {
-		path, err := strconv.Unquote(spec.Path.Value)
+		path := strings.Trim(spec.Path.Value, "\"`")
 
 		switch {
-		case err != nil, strings.HasPrefix(path, "net/http/"), path == "net/rpc":
-			uses = append(uses, "import "+spec.Path.Value)
+		case strings.HasPrefix(path, "net/http/"), path == "net/rpc":
+			hidden = append(hidden, "import "+spec.Path.Value)
 		case path != "net/http":
 		case spec.Name == nil:
 			names["http"] = true
 		case spec.Name.Name == ".":
-			uses = append(uses, "import . "+spec.Path.Value)
+			hidden = append(hidden, "import . "+spec.Path.Value)
 		default:
 			names[spec.Name.Name] = true
 		}
 	}
+
+	return names, hidden
+}
+
+// usesOf returns the names of httpClientNames that file uses, "RoundTrip" for a
+// call of a method with that name, and the imports that hide a client.
+func usesOf(file *ast.File) []string {
+	names, uses := importsOf(file)
 
 	ast.Inspect(file, func(n ast.Node) bool {
 		sel, ok := n.(*ast.SelectorExpr)

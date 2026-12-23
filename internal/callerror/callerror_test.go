@@ -144,6 +144,26 @@ func TestAClosedConnectionNamesThePeer(t *testing.T) {
 	}
 }
 
+// TestAClosedHandshakeNamesTheServer checks a transport with its own TLS dial,
+// which net/http does not trace. No proxy is in use.
+func TestAClosedHandshakeNamesTheServer(t *testing.T) {
+	t.Parallel()
+
+	tr := &http.Transport{
+		DialTLSContext: func(context.Context, string, string) (net.Conn, error) { return nil, io.EOF },
+	}
+
+	resp, err := callerror.NewClient(tr, time.Minute).
+		Do(t.Context(), http.MethodGet, "https://dustpan.example.com", nil, http.NoBody)
+	if err == nil {
+		t.Fatal(resp.Body.Close())
+	}
+
+	if want := "the server closed the connection with no answer"; err.Error() != want {
+		t.Errorf("Do = %v, want %q", err, want)
+	}
+}
+
 // closingPeer starts a server that reads a request, writes greets and closes the
 // connection. It returns its address.
 func closingPeer(t *testing.T, greets string) string {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -53,7 +54,7 @@ func TestTransport(t *testing.T) {
 			continue
 		}
 
-		if _, ok := err.(session.SafeError); !ok || err.Error() != want {
+		if _, ok := errors.AsType[session.SafeError](err); !ok || err.Error() != want {
 			t.Errorf("Do(%q) = %T %v, want a safe error with the text %q", path, err, err, want)
 		}
 	}

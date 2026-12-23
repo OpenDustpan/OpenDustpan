@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"testing"
 	"time"
@@ -144,6 +145,25 @@ func checkRefusal(t *testing.T, c callerrortest.Case, got reply, rec proxy.Recor
 	}
 }
 
+// failedConnect returns the error of the connect through the upstream proxy at
+// port. The dial above it replaces that error, so a test of the dial does not see
+// it.
+func failedConnect(t *testing.T, port int) error {
+	t.Helper()
+
+	target := netip.MustParseAddrPort("127.0.0.1:443")
+
+	conn, err := proxy.ProbeUpstreamConnect(
+		t.Context(), loopbackOpen(), answering("127.0.0.1"), upstreamAt(port), target,
+	)
+	if err == nil {
+		closeNow(t, conn)
+		t.Fatal("the connect worked")
+	}
+
+	return err
+}
+
 // TestAHostileUpstreamProxyReachesNoRecord does the same with the answer of an
 // upstream proxy to the CONNECT.
 func TestAHostileUpstreamProxyReachesNoRecord(t *testing.T) {
@@ -169,6 +189,8 @@ func TestAHostileUpstreamProxyReachesNoRecord(t *testing.T) {
 				t.Fatal("the dial worked")
 			}
 
+			connectErr := failedConnect(t, f.port)
+
 			// A cut-off answer keeps the job proxy waiting until this limit.
 			limits := noLimits()
 			limits.DialTimeout = time.Second
@@ -180,9 +202,9 @@ func TestAHostileUpstreamProxyReachesNoRecord(t *testing.T) {
 				t.Errorf("status %d, want 502", status)
 			}
 
-			text := fmt.Sprintf("%v %+v", err, e.sink.waitFor(t, 1))
+			text := fmt.Sprintf("%v %v %+v", err, connectErr, e.sink.waitFor(t, 1))
 			if callerrortest.Holds(text, secret) {
-				t.Errorf("the error or a record holds a part of the secret: %s", text)
+				t.Errorf("an error or a record holds a part of the secret: %s", text)
 			}
 		})
 	}
