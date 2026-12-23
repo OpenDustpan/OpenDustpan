@@ -156,7 +156,7 @@ suffix" for each reason that gets this text.
 - One restore is an exception: a restore into an installation that holds no
   namespace and that no earlier restore filled. It keeps the runners and the
   join tokens as the backup holds them, and it answers with the warning
-  `restored-runners-active`
+  `restored-runners-active` and one audit entry
   ([Back up, restore and upgrade](../guides/backup-restore-upgrade.md)).
 
 ## Site administrators

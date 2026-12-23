@@ -171,8 +171,10 @@ func checkRunnerChanges(t *testing.T, s RestoreStore, want ...string) {
 		t.Fatal("the store keeps no audit log")
 	}
 
-	actions := []string{backup.ActionKeptRunnerRetired, backup.ActionKeptRunnerKey, backup.ActionKeptRunnerDraining,
-		backup.ActionKeptJoinTokenEnded}
+	actions := []string{
+		backup.ActionKeptRunnerRetired, backup.ActionKeptRunnerKey, backup.ActionKeptRunnerDraining,
+		backup.ActionKeptJoinTokenEnded, backup.ActionKeptRunnersActive,
+	}
 
 	var got []string
 
@@ -457,7 +459,7 @@ func checkRunnersIntoEmpty(t *testing.T, stores swapStores, kind RestoreKind, tc
 
 	if tc.active {
 		c.checkWork(t, joined.ID, nil)
-		checkRunnerChanges(t, stores.dst)
+		checkRunnerChanges(t, stores.dst, backup.ActionKeptRunnersActive+" ")
 
 		return
 	}

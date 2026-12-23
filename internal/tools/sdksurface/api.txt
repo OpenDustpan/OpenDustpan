@@ -197,6 +197,7 @@ const pkg/backup.ActionKeptJoinTokenEnded untyped string = "restore:keep-join-to
 const pkg/backup.ActionKeptRunnerDraining untyped string = "restore:keep-runner-draining"
 const pkg/backup.ActionKeptRunnerKey untyped string = "restore:keep-runner-key"
 const pkg/backup.ActionKeptRunnerRetired untyped string = "restore:keep-runner-retired"
+const pkg/backup.ActionKeptRunnersActive untyped string = "restore:keep-runners-active"
 const pkg/backup.BaselineSchemaVersion untyped int = 168
 const pkg/backup.BlobsNotBackedText untyped string = "backup is incomplete: the data names "
 const pkg/backup.CodeBlobsNotBacked pkg/backup.RestoreErrorCode = "restore.blobs-missing"

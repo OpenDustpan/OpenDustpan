@@ -13,6 +13,7 @@ const (
 	nowMs = int64(1000)
 	pool  = "rp-1"
 	noRow = "the data before the restore does not hold it"
+	empty = "the installation was empty, so it cannot know what ended after the backup"
 )
 
 // rn returns the runner rn-1 of the backup with its state before the swap.
@@ -81,6 +82,10 @@ func TestDecideRunner(t *testing.T) {
 				want.Changes = []runnercarry.Change{{Action: action, ID: "rn-1", Pool: pool, Reason: tc.reason}}
 			}
 
+			if tc.active != 0 {
+				want.Changes = activeChange()
+			}
+
 			if got := decide([]runnercarry.Runner{tc.in}, nil, tc.fresh); !reflect.DeepEqual(got, want) {
 				t.Fatalf("Decide = %+v, want %+v", got, want)
 			}
@@ -112,6 +117,12 @@ func TestDecideDrainedRunner(t *testing.T) {
 	if got := decide([]runnercarry.Runner{in}, nil, false); got.Drain != nil || len(got.Changes) != 1 {
 		t.Errorf("plan of a retired runner = %+v, want the retire only", got)
 	}
+}
+
+// activeChange returns the one record of the rows that an empty installation
+// got back active.
+func activeChange() []runnercarry.Change {
+	return []runnercarry.Change{{Action: backup.ActionKeptRunnersActive, ID: "", Pool: "", Reason: empty}}
 }
 
 // tok returns the join token rjt-1 of the backup with its state before the swap.
@@ -179,6 +190,10 @@ func TestDecideToken(t *testing.T) {
 				want.Changes = []runnercarry.Change{{
 					Action: backup.ActionKeptJoinTokenEnded, ID: "rjt-1", Pool: pool, Reason: tc.reason,
 				}}
+			}
+
+			if tc.open != 0 {
+				want.Changes = activeChange()
 			}
 
 			if got := decide(nil, []runnercarry.Token{tc.in}, tc.fresh); !reflect.DeepEqual(got, want) {

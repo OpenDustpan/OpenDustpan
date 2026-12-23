@@ -2,8 +2,8 @@ package backup
 
 // The actions of the audit entries that a restore writes for the runners and
 // the join tokens of the backup that it does not bring back as the backup
-// holds them. The server acts on its own here. Each entry names one runner or
-// one join token by its ID, never a key, a secret or a hash.
+// holds them. The server acts on its own here. Each entry, except the one of
+// ActionKeptRunnersActive, names one runner or one join token by its ID, never a key, a secret or a hash.
 const (
 	// ActionKeptRunnerRetired is the action of the entry of a runner that the
 	// backup holds active and that the restore leaves retired.
@@ -18,6 +18,10 @@ const (
 	// ActionKeptJoinTokenEnded is the action of the entry of a join token that
 	// the backup holds open and that the restore leaves used or revoked.
 	ActionKeptJoinTokenEnded = "restore:keep-join-token-ended"
+	// ActionKeptRunnersActive is the action of the one entry of a restore into
+	// an empty installation that brought back active runners or open join
+	// tokens. An operator must check them.
+	ActionKeptRunnersActive = "restore:keep-runners-active"
 )
 
 // RunnerChanges is what a swap changed in the runners and the join tokens of

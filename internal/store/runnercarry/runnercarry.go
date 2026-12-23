@@ -27,6 +27,7 @@ const (
 	reasonDrain   = "the runner was drained after the backup"
 	reasonUsed    = "the join token was used after the backup"
 	reasonRevoked = "the join token was revoked after the backup"
+	reasonActive  = "the installation was empty, so it cannot know what ended after the backup"
 )
 
 // Runner is one runner that the backup holds active, with its state in the
@@ -99,7 +100,8 @@ type Plan struct {
 	// Drain holds the IDs of the runners that stay drained.
 	Drain []string
 	End   []End
-	// Changes holds one record for each write, for the audit log.
+	// Changes holds one record for each write, for the audit log, and one for
+	// all rows that an empty installation got back active.
 	Changes []Change
 	Counts  backup.RunnerChanges
 }
@@ -114,6 +116,12 @@ func Decide(in Input) Plan {
 
 	for _, t := range in.Tokens {
 		p.token(t, in)
+	}
+
+	// The restore changes none of these rows, but they give access. One record
+	// tells the operator, also when the restore ends with no report.
+	if p.Counts.ActiveRunners > 0 || p.Counts.OpenJoinTokens > 0 {
+		p.change(backup.ActionKeptRunnersActive, "", "", reasonActive)
 	}
 
 	return p

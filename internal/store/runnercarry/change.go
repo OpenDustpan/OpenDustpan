@@ -9,11 +9,13 @@ import (
 )
 
 // Change is one runner or join token that a swap did not bring back as the
-// backup holds it.
+// backup holds it, or the record of all that an empty installation got back
+// active.
 type Change struct {
 	// Action is one of the actions backup.ActionKeptRunnerRetired,
 	// backup.ActionKeptRunnerKey, backup.ActionKeptRunnerDraining and
-	// backup.ActionKeptJoinTokenEnded.
+	// backup.ActionKeptJoinTokenEnded, or backup.ActionKeptRunnersActive, which
+	// names no single row.
 	Action string
 	// ID is the ID of the runner or of the join token, and Pool the ID of its
 	// pool.
@@ -64,6 +66,8 @@ func (c Change) Entry(restore backup.RestoreID, at time.Time) audit.Entry {
 // text returns the part of the object text of c after the name of the restore.
 func (c Change) text() string {
 	switch c.Action {
+	case backup.ActionKeptRunnersActive:
+		return "brought back runners or open join tokens active"
 	case backup.ActionKeptRunnerRetired:
 		return "left runner " + c.ID + " of pool " + c.Pool + " retired"
 	case backup.ActionKeptRunnerKey:
