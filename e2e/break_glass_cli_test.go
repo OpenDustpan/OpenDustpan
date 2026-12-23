@@ -149,11 +149,8 @@ func makeRecoveryToken(t *testing.T, c localClient, session localAuth) (string, 
 		CreatedAt time.Time `json:"createdAt"`
 		ID        string    `json:"id"`
 	}
-	if err := json.Unmarshal(
-		[]byte(made.body),
-		&service,
-	); err != nil || service.ID == "" ||
-		service.CreatedAt.IsZero() {
+	err := json.Unmarshal([]byte(made.body), &service)
+	if err != nil || service.ID == "" || service.CreatedAt.IsZero() {
 		t.Fatalf("service principal = %s (%v)", made.body, err)
 	}
 
