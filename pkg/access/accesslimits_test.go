@@ -14,16 +14,25 @@ import (
 var errLimitStore = errors.New("limits down")
 
 // oneActionLimits refuses each action of refused with its error, and records
-// what it was asked.
+// what it was asked. A question during a write of the store is an error: the
+// limits have a connection of their own.
 type oneActionLimits struct {
 	refused map[identity.Action]error
 	asked   *[]identity.Action
+	writing *bool
 }
+
+// errAskedInWrite is the answer to a question during a write.
+var errAskedInWrite = errors.New("the limits were read in the write transaction")
 
 func (l oneActionLimits) ProbeLimits(
 	_ context.Context, _ identity.Principal, action identity.Action, _ identity.Object,
 ) error {
 	*l.asked = append(*l.asked, action)
+
+	if *l.writing {
+		return errAskedInWrite
+	}
 
 	return l.refused[action]
 }
@@ -64,7 +73,10 @@ func TestAccessLimitsHoldForTheChecksOfTheService(t *testing.T) {
 			readers := f.group(t, "readers")
 			tokens := f.tokenRole(t, "tokens")
 
-			svc := serviceWithLimits(t, f, fakeLimits{
+			writing := false
+			store := &racingStore{Store: f.store, race: func() { writing = true }}
+
+			svc := serviceWithLimitsOver(t, f, store, fakeLimits{
 				lifted: map[limitKey]bool{
 					{group: readers.ID, newName: "", change: principal.GroupChangeAddMember}: true,
 				},
@@ -74,7 +86,7 @@ func TestAccessLimitsHoldForTheChecksOfTheService(t *testing.T) {
 
 			var asked []identity.Action
 
-			svc.SetAccessLimits(oneActionLimits{refused: tc.refused, asked: &asked})
+			svc.SetAccessLimits(oneActionLimits{refused: tc.refused, asked: &asked, writing: &writing})
 
 			err := svc.CheckGroupGrants(t.Context(), root, readers.ID, "", principal.GroupChangeAddMember)
 			if !errors.Is(err, tc.group) {
@@ -95,6 +107,8 @@ func TestAccessLimitsHoldForTheChecksOfTheService(t *testing.T) {
 			if len(asked) != 1 {
 				t.Errorf("change of the role asked for the limits of %v, want one question before the write", asked)
 			}
+
+			writing = false
 
 			_, err = svc.Grant(t.Context(), testEntry(), root, access.GrantInput{
 				ExpiresAt: nil, Object: identity.ServerObject(), Role: tokens.ID,
