@@ -63,21 +63,32 @@ func writeUnreadableQuery(w http.ResponseWriter, shape errorShape) {
 			Detail: unreadableQueryMessage,
 		}}})
 	case shapeHTTPBackend:
-		http.Error(w, unreadableQueryMessage, http.StatusBadRequest)
+		writeUnreadableHTTPBackend(w)
 	case shapeRunner:
 		writeBadRequest(w, "application/json", maintenanceRunnerError{
 			Code: protocol.ErrorInvalid, Message: unreadableQueryMessage,
 		})
-	case shapePulumi, shapeInventory:
-		writeRouteError(w, http.StatusBadRequest, unreadableQueryMessage, routeAnswer(errcode.RequestInvalidQuery))
 	case shapeWebhook:
 		// The client shows the status and reads no body.
 		w.WriteHeader(http.StatusBadRequest)
+	case shapePulumi, shapeInventory:
+		writeRouteError(w, http.StatusBadRequest, unreadableQueryMessage, routeAnswer(errcode.RequestInvalidQuery))
 	default:
 		// Defense in depth: adapterShape gives only the shapes above. This case
 		// does not rely on it: an unknown shape gets the refusal, never a 200.
-		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		writeRouteError(
+			w,
+			http.StatusBadRequest,
+			http.StatusText(http.StatusBadRequest),
+			routeAnswer(errcode.RequestInvalidQuery),
+		)
 	}
+}
+
+// writeUnreadableHTTPBackend answers 400 with the message as plain text, the
+// shape that the OpenTofu http backend shows.
+func writeUnreadableHTTPBackend(w http.ResponseWriter) {
+	http.Error(w, unreadableQueryMessage, http.StatusBadRequest)
 }
 
 // writeBadRequest answers 400 with doc as JSON of the media type mediaType.
