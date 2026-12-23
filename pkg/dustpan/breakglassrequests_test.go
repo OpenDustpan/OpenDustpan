@@ -105,6 +105,9 @@ func glassEntry(at time.Time, object string) audit.Entry {
 	}
 }
 
+// glassNow is the clock of the server and of the sessions of a glassFixture.
+func glassNow() time.Time { return time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC) }
+
 // glassFixture is a server with every module over a requestAuditStore, with
 // one break-glass person.
 type glassFixture struct {
@@ -119,8 +122,9 @@ func newGlassFixture(t *testing.T) *glassFixture {
 	p := newPorts(t)
 	st := &requestAuditStore{Store: p.st, mu: sync.Mutex{}, entries: nil, lookups: 0, down: false}
 	srv := newModuleServerOn(t, p, dustpan.WithLDAPProvider(describedLDAPProvider()), dustpan.WithNamespaceStore(st),
+		dustpan.WithClock(glassNow),
 		dustpan.WithSettings(p.st.SettingStore(), cli.SettingDeclarations(), nil))
-	now := time.Now().UTC().Truncate(time.Second)
+	now := glassNow()
 
 	err := p.st.CreatePrincipal(t.Context(), principal.Principal{
 		CreatedAt: now, UpdatedAt: now, DisabledAt: time.Time{}, ID: glassID, Subject: "break-glass:ana",
@@ -145,7 +149,7 @@ func (f *glassFixture) session(t *testing.T, reason string) session.Secret {
 
 	f.next++
 	id := "ses-" + strconv.Itoa(f.next)
-	now := time.Now().UTC().Truncate(time.Second)
+	now := glassNow()
 
 	err = f.store.CreateSession(t.Context(), session.Session{
 		CreatedAt: now, LastSeenAt: now, AuthTime: now, EndedAt: time.Time{}, ID: id, PrincipalID: glassID,
