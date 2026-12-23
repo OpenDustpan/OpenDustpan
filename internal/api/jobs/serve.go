@@ -58,7 +58,7 @@ type jobResponse struct {
 	BreakGlass *breakGlassBody    `json:"breakGlass,omitempty"`
 	Trigger    *triggerResponse   `json:"trigger,omitempty"`
 	Delivery   *deliveryResponse  `json:"delivery,omitempty"`
-	Cleanup      *cleanupResponse   `json:"cleanup,omitempty"`
+	Cleanup    *cleanupResponse   `json:"cleanup,omitempty"`
 	Closed     *closedResponse    `json:"closed,omitempty"`
 	// TokenLimit is what the job token can do in the current phase. A job that
 	// can have no live job token has none.
