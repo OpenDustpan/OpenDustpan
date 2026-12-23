@@ -95,11 +95,12 @@ type Operation struct {
 	// count. An expiry whose holder wrote a heartbeat after it does not count
 	// either: that holder lived through a gap.
 	Expiries int
-	// LivingExpiries is the number of expiries in a row, since the last
-	// recorded step, whose holder wrote a heartbeat after the expiry: the
-	// process lived, and its step did not end in the claim. Expiries does not
-	// count them. A recorded step sets it to 0. An expiry of a holder that
-	// stopped does not change it.
+	// LivingExpiries is the number of expiries since the last recorded step
+	// whose holder wrote a heartbeat after the expiry: the process lived, and
+	// its step did not end in the claim. Expiries does not count them. A
+	// recorded step sets it to 0, and nothing else does. From the record of
+	// StepFailed on, it stays. An expiry of a holder that stopped does not
+	// change it.
 	LivingExpiries int
 	// DeadlineReleases is the number of releases in a row that the holder
 	// made because it could not renew its claim in time: the store did not
@@ -315,14 +316,17 @@ type ExpiryCounts struct {
 	Living int
 }
 
-// StuckStepLimit is the number of claims in a row that can expire in one step
-// while the process of the holder lives. The operation then ends failed with
-// a StuckStepError. A long database gap gives one such expiry, because no
-// instance claims while the database is away.
+// StuckStepLimit is the number of claims that can expire after the last recorded
+// step while the process of the holder lives. The operation then ends failed
+// with a StuckStepError. It stops a step that returns late, after its lease
+// ended. It does not stop a step that never returns, because that step holds its
+// runner, or a step that hangs while its renewals succeed, because its claim
+// never expires. A long database gap gives one such expiry, because no instance
+// claims while the database is away.
 const StuckStepLimit = 20
 
-// ErrStuckStep reports a step that did not end in StuckStepLimit claims in a
-// row, while the process of each holder lived.
+// ErrStuckStep reports a step that did not end in StuckStepLimit claims, while
+// the process of each holder lived.
 var ErrStuckStep = errors.New("durable operation step did not end")
 
 // StuckStepError names the step of ErrStuckStep and the count of the claims.
@@ -334,7 +338,8 @@ type StuckStepError struct {
 // Error names the step, the count and the limit.
 func (e StuckStepError) Error() string {
 	return fmt.Sprintf(
-		"%v: step %q ran in %d claims in a row that expired while the process lived, and the limit is %d",
+		"%v: step %q ran in %d claims that expired while the process lived, with no recorded step between them, "+
+			"and the limit is %d",
 		ErrStuckStep,
 		e.Step,
 		e.Expiries,

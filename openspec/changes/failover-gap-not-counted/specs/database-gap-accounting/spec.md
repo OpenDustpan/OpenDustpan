@@ -20,6 +20,10 @@ When a backup or a restore fails, the server SHALL store the end of the row, its
 - **WHEN** a restore fails after its swap, and the database cannot be reached at the end write
 - **THEN** the next claim runs the failed step again, and the restore ends failed
 
+#### Scenario: The end write of a restore is too slow
+- **WHEN** the end write of a failed restore meets a statement timeout or a full server
+- **THEN** the attempt counts as a failure and the next one writes again. Only the last attempt writes the end without its audit entries, with a line in the log
+
 #### Scenario: The answer of the end write is lost
 - **WHEN** the end write of a failed backup or restore commits, and the server gets no answer
 - **THEN** the next claim runs no step, and the operation ends failed
@@ -42,14 +46,14 @@ When an instance wrote a heartbeat after its claim expired, the store SHALL NOT 
 
 ### Requirement: stuck-step-has-a-limit
 
-The server SHALL count the claims in a row that expire in one step while the process of the holder lives, and SHALL end the operation failed at 20. The end SHALL name the step, the count and the cause, and SHALL write one audit entry.
+The server SHALL count the claims that expire since the last recorded step while the process of the holder lives, and SHALL end the operation failed at 20. The limit covers a step that returns after its claim expired. It does not cover a step that never returns, or a step that hangs while its claim is renewed. The end SHALL name the step, the count and the cause, and SHALL write one audit entry.
 
 #### Scenario: 19 expiries
-- **WHEN** an operation is claimed after 19 such expiries in a row
+- **WHEN** an operation is claimed after 19 such expiries
 - **THEN** the step runs
 
 #### Scenario: 20 expiries
-- **WHEN** an operation is claimed after 20 such expiries in a row
+- **WHEN** an operation is claimed after 20 such expiries
 - **THEN** the step does not run, the operation ends failed, and the audit log has one entry that names the step and the count
 
 #### Scenario: A completed step in between
@@ -64,9 +68,37 @@ The server SHALL count the claims in a row that expire in one step while the pro
 - **WHEN** the step after the swap of a restore reaches 20
 - **THEN** the restore ends with the code `restore.data-not-checked`, and it does not end succeeded
 
+#### Scenario: A restore after the check of its data
+- **WHEN** a step after `after-apply` reaches 20
+- **THEN** the restore ends failed with the code `restore.data-live`, and the CLI does not say to run the restore again
+
+#### Scenario: The audit log names the step
+- **WHEN** a restore ends because of this limit
+- **THEN** the entry of its end has the outcome `failure` and the step in its reason
+
 #### Scenario: A backup shows the count
 - **WHEN** a person reads or checks a backup
-- **THEN** the answer has the count as `livingExpiryCount` next to `expiryCount`
+- **THEN** the answer has the count as `livingExpiryCount` next to `expiryCount`, also after the backup ended failed at 20
+
+### Requirement: server-bound-is-no-gap
+
+When the server ended the session of a long transaction at one of its bounds, the store SHALL NOT report a gap. A backup whose target takes no data for the idle bound SHALL end failed with a reason, after one attempt.
+
+#### Scenario: The target stops answering
+- **WHEN** the target of a backup on PostgreSQL takes no data of a table file for 15 minutes
+- **THEN** the backup ends failed, the error names the target, and no later attempt runs
+
+#### Scenario: The server stops
+- **WHEN** the session ends with 57P01, 57P02 or 57P03, or the connection closes with no code
+- **THEN** the store reports a gap
+
+### Requirement: stopped-restore-names-live-data
+
+When the operation of a restore ended with no end write after the swap, the row SHALL have the text and the code of the live data.
+
+#### Scenario: The restore stopped before the check of its data
+- **WHEN** `swap` is recorded and `after-apply` is not
+- **THEN** the row has the code `restore.data-not-checked`, and the text does not say to start the restore again
 
 ### Requirement: one-owner-for-each-process
 

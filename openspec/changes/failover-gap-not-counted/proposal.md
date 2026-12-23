@@ -39,7 +39,7 @@ Evidence for the claims above (main at 6726d8f8b):
 - `NewServer` makes one random instance ID when the program gives none. Every runner, the heartbeat and the sink leases use it.
 - The retention sweep checks its lock connection before each batch, and stops when the connection is dead.
 - A backup or a restore that failed stays failed when the gap comes at its end write, also when only the answer of that write is lost.
-- A step that does not end in 20 claims in a row, while the process of each holder lives, ends its operation failed. The text names the step and the count, and the audit log gets one entry. The answers of a backup show the count.
+- A step that returns late, after its lease ended, in 20 claims with no recorded step between them, while the process of each holder lives, ends its operation failed. The text names the step and the count, and the audit log gets one entry. The answers of a backup show the count.
 - The heartbeat backs off with jitter after a failed write. The backoff of the audit sink shipping gets jitter.
 
 Out of scope:
@@ -54,7 +54,10 @@ Out of scope:
 Where the path still costs the person time or surprises them:
 
 - An expiry can count first and go away later. The operation then shows a lower number of expiries than before. The log has a line for it.
-- An operation whose step does not end, in a process that lives, runs 20 times before it ends failed. With a lease of 30 seconds, this takes 10 minutes or more. The answer of a backup shows the count as `livingExpiryCount`.
+- An operation whose step returns late, in a process that lives, runs 20 times before it ends failed. With a lease of 30 seconds, this takes 10 minutes or more. The answer of a backup shows the count as `livingExpiryCount`.
+
+- A step that never returns has no limit. The guide says what shows it and that a restart of the process ends it. For an operation that is no backup and no restore, nothing shows it while the renewals succeed.
+- A restore that is stuck after its swap leaves maintenance mode, so the installation accepts writes on data that nothing checked. The guide gives the action.
 
 ## What main already does
 
@@ -79,7 +82,7 @@ none
 
 Questions considered and answered:
 
-- What stops an operation whose step hangs in a process that lives? A second limit of 20 such expiries in a row in one step (lead, 2026-12-22). A completed step sets the count to 0.
+- What stops an operation whose step hangs in a process that lives? For a step that returns late, a second limit of 20 such expiries since the last recorded step (lead, 2026-12-22). A recorded step sets the count to 0. For a step that never returns, only a restart of the process.
 - How does the store check an expiry a second time, when the claim that expired is gone? It keeps the owner and the expiry of each counted claim in the table `durable_expiries`. The column `durable_heartbeats.at_ms` alone cannot answer, because the operation row holds only the newest claim.
 - Is a heartbeat at the exact time of the expiry a proof of life after it? No. ADR 298 says "after", so the comparison is strict.
 - What does an operation do when the second check fails? The runner never ends it with `ErrExpiryLimit` on an unchecked count. A database that cannot be reached gives the attempt back. Any other error counts as a failure, so `MaxAttempts` bounds it.

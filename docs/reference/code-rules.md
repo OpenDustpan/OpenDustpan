@@ -497,18 +497,33 @@ records `unit:write` with outcome `denied` in the audit log.
   administrator changes the limit of 3.
 - A living expiry is an expiry whose holder wrote a heartbeat after it: the
   instance lived, but the step did not end in the claim. The server counts the
-  living expiries in a row for each step. A completed step sets the count to 0.
+  living expiries since the last recorded step. Only a recorded step sets the
+  count to 0. The record of a failure keeps it.
   The expiry of an instance that crashed does not change it. A database gap gives
   one living expiry, because no instance claims while the database is away. At
   20, the server does not run the step again and ends the operation failed. The
   error names the step and the count: "durable operation step did not end". The
   audit log gets one entry with the action `operation:end-stuck-step`. The answer
   of a backup shows the count as `livingExpiryCount`. No grant, setting or
-  administrator changes the limit of 20.
+  administrator changes the limit of 20. The limit covers a step that returns
+  late, after its claim ended. A step that never returns holds its process, and
+  a step that hangs while its claim is renewed has no expiry. A restart of the
+  process ends both.
 - A restore that reaches this limit after its swap, before the end of the step
   `after-apply`, has the error code `restore.data-not-checked`: the restored data
-  is live, and that step did not end. It never ends succeeded. At another step,
-  the code is `restore.stuck-step`.
+  is live, and that step did not end. After the end of `after-apply`, the code is
+  `restore.data-live`. Before the swap, the code is `restore.stuck-step`. The
+  restore never ends succeeded. After the swap, it leaves the maintenance mode
+  that it entered.
+- A restore whose operation ended with no end write gets the same two codes after
+  its swap. Before the swap, its text says to start the restore again.
+- The end of a failed restore and its audit entries are one write. A database that
+  is too slow or full for the write counts as a failure, and the next attempt
+  writes again. At the last of 5 attempts, the server writes the end without the
+  entries, and the log names the restore.
+- On PostgreSQL, a write to the backup target that takes more than 15 minutes ends
+  the backup failed. The database ends an idle transaction at the same bound. The
+  end of a session at a bound of the server is no database gap.
 - Before each batch of 100 units or records, the retention sweep sends a query on
   the database connection that holds its lock. When the query fails, the sweep
   stops, and the next sweep does the rest.

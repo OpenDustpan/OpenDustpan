@@ -516,7 +516,7 @@ func backupExpiryLine(count, living *int64) string {
 	}
 
 	if living != nil {
-		line += fmt.Sprintf("claim expiries in a row with a live process: %d\n", *living)
+		line += fmt.Sprintf("claim expiries with a live process since the last recorded step: %d\n", *living)
 	}
 
 	return line

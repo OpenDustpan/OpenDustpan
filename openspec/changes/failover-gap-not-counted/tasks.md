@@ -43,7 +43,15 @@
 - [x] 8.3 Show `livingExpiryCount` in the two backup answers and in the CLI. Check: the status cases of TestBackupConformance and `go test ./internal/api/server ./internal/cli/client`.
 - [x] 8.4 Write the limit into ADR 298 decision 11 and `docs/reference/code-rules.md`. Check: `make docs-lint`.
 
-## 9. Definition of done
+## 9. Findings of the second review
 
-- [ ] 9.1 The e2e step is the failover step of ADR 298 decision 12. Check: `make e2e-ha` with `DUSTPAN_TEST_PG_BIN`.
-- [ ] 9.2 `make check` with zero findings. Confirmed by: CI.
+- [x] 9.1 Keep the code that ended a session, and bound each write of the export (`internal/store/postgres/session_end.go`, `long_path.go`, `pkg/backup/service.go`). Removal tests: TestLongTransactionInAGap, TestBackupWithAStalledTargetEnds. Check: the same tests.
+- [x] 9.2 Keep the count from the record of `StepFailed` on, in both stores. Removal test: the conformance case "the record of a failure keeps the living expiries". Check: the conformance suites, and TestStuckBackupShowsItsCount.
+- [x] 9.3 Name the live data at the end of a restore that stopped after its swap (`StoppedRestoreEnd`, `restore.data-live`), and put the step into the end entry. Removal tests: the cases of TestRestoreConformance for ended operations and for a step that does not end. Check: the same tests, and `go test ./internal/cli/client -run Restore`.
+- [x] 9.4 Write a slow end again as a counted failure (`pkg/backup/restore_steps.go`). Removal test: TestFailedRestoreRetriesASlowEndWrite. Check: the same test.
+- [x] 9.5 Correct the texts to what the limit covers, and describe a step that never returns in `docs/guides/several-instances.md`. Check: `make docs-lint`.
+
+## 10. Definition of done
+
+- [ ] 10.1 The e2e step is the failover step of ADR 298 decision 12. Check: `make e2e-ha` with `DUSTPAN_TEST_PG_BIN`.
+- [ ] 10.2 `make check` with zero findings. Confirmed by: CI.
