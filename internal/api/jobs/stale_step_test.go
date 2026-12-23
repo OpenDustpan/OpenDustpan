@@ -81,15 +81,19 @@ func TestStaleVerdictNamesTheSignIn(t *testing.T) {
 			rec := httptest.NewRecorder()
 			r.h.ServeHTTP(rec, req)
 
-			checkStaleStep(t, rec, tc.want, tc.want == provider)
+			step := "Sign in again with a passkey."
+			if tc.want == provider {
+				step = "Sign in again at the identity provider."
+			}
+
+			checkStaleStep(t, rec, tc.want, step)
 		})
 	}
 }
 
 // checkStaleStep checks that rec refuses a missing fresh step with the sign-in
-// path want, and that its message names the identity provider only when
-// atProvider is set.
-func checkStaleStep(t *testing.T, rec *httptest.ResponseRecorder, want string, atProvider bool) {
+// path want, and that its message names the step.
+func checkStaleStep(t *testing.T, rec *httptest.ResponseRecorder, want, step string) {
 	t.Helper()
 
 	var got struct {
@@ -109,8 +113,8 @@ func checkStaleStep(t *testing.T, rec *httptest.ResponseRecorder, want string, a
 		t.Errorf("reauthenticate = %q, want %q", got.Reauthenticate, want)
 	}
 
-	if strings.Contains(got.Message, "identity provider") != atProvider {
-		t.Errorf("the message names another sign-in than the path %q: %s", want, got.Message)
+	if !strings.Contains(got.Message, step) {
+		t.Errorf("message = %q, want the step %q", got.Message, step)
 	}
 
 	if strings.ContainsAny(got.Message, "{}") {
