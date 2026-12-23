@@ -1556,6 +1556,8 @@ const pkg/notify.ActionManageServer untyped string = "server:manage-notification
 const pkg/notify.ActionObserve untyped string = "server:observe"
 const pkg/notify.ActionRead untyped string = "namespace:read"
 const pkg/notify.ActionReadCost untyped string = "namespace:read-cost"
+const pkg/notify.ActionReadJob untyped string = "job:read"
+const pkg/notify.ActionReadUnit untyped string = "unit:read"
 const pkg/notify.ActionStoreWrite untyped string = "notification:write"
 const pkg/notify.BreakGlassDeleted pkg/notify.Type = "break-glass.deleted"
 const pkg/notify.BreakGlassDisabled pkg/notify.Type = "break-glass.disabled"
@@ -1633,6 +1635,7 @@ const pkg/notify.ProfileRestored pkg/notify.Type = "profile.restored"
 const pkg/notify.ProfileRevisionRetracted pkg/notify.Type = "profile.revision-retracted"
 const pkg/notify.ProfileTagChanged pkg/notify.Type = "profile.tag-changed"
 const pkg/notify.ReasonCreatorAccess untyped string = "the creator lost access"
+const pkg/notify.ReasonCreatorAddress untyped string = "an IP allowlist refuses the server: the access check of the creator has no client address"
 const pkg/notify.ReasonFenceMismatch untyped string = "the fence names another ID than the scope of the row"
 const pkg/notify.ReasonScopeMismatch untyped string = "the subscription is in another scope"
 const pkg/notify.ReasonSinkChanged untyped string = "the destination of the sink changed"
@@ -3991,6 +3994,7 @@ func (pkg/notify.Denial).Entry() pkg/audit.Entry
 func (pkg/notify.Filter).Match(n pkg/notify.Notification, u pkg/notify.FilterUnit) bool
 func (pkg/notify.Filter).NeedsUnit() bool
 func (pkg/notify.Filter).Validate() error
+func (pkg/notify.Notification).AboutJob() bool
 func (pkg/notify.Notification).Fit() pkg/notify.Notification
 func (pkg/notify.Notification).Validate() error
 func (pkg/notify.ObjectEntry).AsMissing() pkg/notify.ObjectEntry
@@ -5165,6 +5169,7 @@ func pkg/notify.StoredScope(id string, name string) pkg/notify.Scope
 func pkg/notify.StoredSecret(scope pkg/namespace.Name, sink string, ref string, ciphertext []byte) pkg/notify.SealedSecret
 func pkg/notify.SubscriptionFailingNotice(sub pkg/notify.Subscription, version int64, e pkg/audit.Entry) pkg/notify.Notification
 func pkg/notify.Types() []pkg/notify.Type
+func pkg/notify.UnitActions(n pkg/notify.Notification) []string
 func pkg/notify.ValidAccessToken(token []byte) bool
 func pkg/notify.ValidCollectionID(id string) bool
 func pkg/notify.ValidDeliveryID(id string) bool
@@ -7110,7 +7115,7 @@ type pkg/notify.Message struct{Notification pkg/notify.Notification; Sink pkg/no
 type pkg/notify.Notification struct{ID string; Type pkg/notify.Type; Scope pkg/notify.Scope; Object string; ObjectID string; Subject string; Agent string; Severity pkg/notify.Severity; Summary string; Links []pkg/notify.Link; Attributes map[string]string; Recipients []pkg/notify.Recipient; DedupeKey string; At time.Time; Sequence int64}
 type pkg/notify.ObjectEntry struct{}
 type pkg/notify.Outbox interface{After(ctx context.Context, scope pkg/notify.Scope, seq int64, limit int) ([]pkg/notify.Notification, error); Append(ctx context.Context, fence pkg/namespace.Fence, ns []pkg/notify.Notification) error; Cursor(ctx context.Context, name string, scope pkg/notify.Scope) (int64, error); MoveCursor(ctx context.Context, fence pkg/namespace.Fence, m pkg/notify.CursorMove) error; Scopes(ctx context.Context, name string) ([]pkg/notify.Scope, error)}
-type pkg/notify.Reader interface{CanRead(ctx context.Context, id string, n pkg/notify.Notification) (bool, error)}
+type pkg/notify.Reader interface{CanRead(ctx context.Context, id string, n pkg/notify.Notification) (bool, error); ScopeRefusal(ctx context.Context, id string, scope pkg/notify.Scope) (string, error)}
 type pkg/notify.Recipient struct{Principal string; Group string; Admins bool}
 type pkg/notify.RetryAfterError struct{Wait time.Duration}
 type pkg/notify.Scope struct{}

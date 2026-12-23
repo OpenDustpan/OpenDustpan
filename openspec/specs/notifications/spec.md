@@ -192,10 +192,44 @@ A notification of a job SHALL hold names, IDs, the operation, the purpose and th
 - **WHEN** a job fails with a reason that holds a secret
 - **THEN** no field of the notification and no webhook body holds the reason
 
+### Requirement: A notification that the creator cannot read is skipped alone
+
+When it routes the notifications of a scope, and before each attempt, the server SHALL check that the creator of each active subscription holds the read action and the action to manage notifications on the scope. When the creator lost one of them, the server SHALL suspend the subscription. When the creator holds both and cannot read the notification, the server SHALL skip that delivery only, SHALL record it as `skipped` and SHALL keep the subscription active.
+
+When an IP allowlist refuses the check, because the server has no client address, the server SHALL send nothing. The reason of a suspended subscription and the denied entry SHALL then name the IP allowlist and not lost access. An IP allowlist SHALL suspend no subscription when the server routes a notification.
+
+#### Scenario: The creator cannot read one workspace
+- **WHEN** a delivery is pending, and its creator loses the read access to the workspace of the notification
+- **THEN** the delivery is `skipped`, the subscription stays `active`, and the next notification of another workspace is sent
+
+#### Scenario: The creator cannot manage notifications
+- **WHEN** a delivery is pending, and its creator loses `namespace:manage-notifications`
+- **THEN** the subscription is `suspended` and the server sends nothing
+
+#### Scenario: No delivery is pending
+- **WHEN** the creator of an active subscription loses `namespace:read`, no delivery is pending, and a notification of the namespace arrives
+- **THEN** the subscription is `suspended`, and the outbox holds one `subscription.suspended` notification
+
+#### Scenario: The namespace has an IP allowlist and no delivery is pending
+- **WHEN** the namespace has an IP allowlist, a notification arrives, and the list is deleted later
+- **THEN** the subscription stays `active`, and it sends the next notification after the delete
+
+#### Scenario: The namespace has an IP allowlist and a delivery is pending
+- **WHEN** the server attempts a pending delivery of a namespace with an IP allowlist
+- **THEN** the server sends nothing, and the subscription is `suspended` with a reason that names the IP allowlist
+
+#### Scenario: The server cannot decide at the route
+- **WHEN** the check of one creator fails, and the notification does not match the subscription of that creator
+- **THEN** no subscription is suspended, and the other subscriptions get the notification
+
 ### Requirement: Access to a job notification follows the stable ID of its unit
 
-Before each send, the server SHALL check that the creator of the subscription can read the unit with the stable ID in the notification. It SHALL NOT use the name of the unit for this check, and it SHALL refuse a notification of a unit with no stable ID.
+Before each send, the server SHALL check that the creator of the subscription can read the unit with the stable ID in the notification and can read the jobs of that unit. It SHALL NOT use the name of the unit for this check, and it SHALL refuse a notification of a unit with no stable ID.
 
 #### Scenario: Another unit has the name now
 - **WHEN** a workspace is deleted, a new one gets its name, and a job of the old one ends
 - **THEN** a creator who can read only the new workspace gets no notification of the job
+
+#### Scenario: The creator cannot read jobs
+- **WHEN** a job of a workspace ends, and the creator of the subscription has `unit:read` and no `job:read` on the workspace
+- **THEN** the server sends nothing, and the audit log has a denied entry with the action `job:read`
