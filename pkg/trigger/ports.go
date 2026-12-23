@@ -296,15 +296,19 @@ func (a Applied) Validate() error {
 		return fmt.Errorf("%w: unit: %w", ErrInvalid, err)
 	}
 
-	if a.Version == "" || len(a.Version) > MaxVersionBytes {
+	return validateVersion(a.Version)
+}
+
+func validateVersion(version string) error {
+	if version == "" || len(version) > MaxVersionBytes {
 		return fmt.Errorf("%w: an applied event names its state version", ErrInvalid)
 	}
 
 	// Defense in depth: the version goes into an idempotency key, so the
 	// check allows only the bytes that keep the key in one piece. The tool
 	// package that sends the event checks the version too.
-	for i := range len(a.Version) {
-		if !versionByte(a.Version[i]) {
+	for i := range len(version) {
+		if !versionByte(version[i]) {
 			return fmt.Errorf("%w: a state version has a byte that is not in a-z, A-Z, 0-9, \"-\", \"_\" or \".\"",
 				ErrInvalid)
 		}

@@ -4204,8 +4204,12 @@ func (pkg/tlspolicy.Policy).MinVersionFor(hostport string) uint16
 func (pkg/trigger.Applied).Validate() error
 func (pkg/trigger.Binding).Check(ctx context.Context, r pkg/access.ReachReads, t pkg/trigger.Trigger) error
 func (pkg/trigger.Claim).Validate() error
+func (pkg/trigger.ClaimedDelivery).Check(ns pkg/namespace.ID, current pkg/trigger.DeliveryClaimRow, nowMS int64) error
+func (pkg/trigger.ClaimedDelivery).RetryAtMS(ns pkg/namespace.ID, current pkg/trigger.DeliveryClaimRow, nowMS int64) (int64, error)
+func (pkg/trigger.ClaimedDelivery).Row() pkg/trigger.DeliveryClaimRow
 func (pkg/trigger.Frequency).Expression(unit pkg/graph.Unit) (string, error)
 func (pkg/trigger.Frequency).Validate() error
+func (pkg/trigger.ID).ClaimDelivery(ns pkg/namespace.ID, row pkg/trigger.DeliveryClaimRow, id string, nowMS int64) (pkg/trigger.ClaimedDelivery, error)
 func (pkg/trigger.ID).Validate() error
 func (pkg/trigger.Kind).Valid() bool
 func (pkg/trigger.Trigger).DeclaredEdge(updated time.Time) (pkg/graph.Edge, bool)
@@ -5750,6 +5754,7 @@ func pkg/trigger/triggertest.ActorOf(subject string) pkg/job.Actor
 func pkg/trigger/triggertest.NewDoubles() *pkg/trigger/triggertest.Doubles
 func pkg/trigger/triggertest.NewRecorder() *pkg/trigger/triggertest.Recorder
 func pkg/trigger/triggertest.Run(t *testing.T, newHarness pkg/trigger/triggertest.Factory)
+func pkg/trigger/triggertest.RunDeliveryClaims(t *testing.T, claim func(pkg/trigger.ID, pkg/namespace.ID, pkg/trigger.DeliveryClaimRow, string, int64) (pkg/trigger.ClaimedDelivery, error))
 func pkg/trigger/triggertest.SaverIDOf(subject string) string
 func pkg/trustrule.Algorithms() []string
 func pkg/trustrule.BundleRef(id pkg/trustrule.BundleID) string
@@ -8031,7 +8036,9 @@ type pkg/trigger.Applied struct{Unit pkg/graph.Unit; Version string}
 type pkg/trigger.AuditAppender interface{Append(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/audit.Entry, error)}
 type pkg/trigger.Binding struct{}
 type pkg/trigger.Claim struct{Namespace pkg/namespace.Name; Trigger pkg/trigger.ID; Slot time.Time}
+type pkg/trigger.ClaimedDelivery struct{}
 type pkg/trigger.CycleError struct{Path []pkg/graph.Unit; Names map[pkg/graph.Unit]string; Readable map[pkg/graph.Unit]bool}
+type pkg/trigger.DeliveryClaimRow struct{NamespaceID pkg/namespace.ID; TriggerID pkg/trigger.ID; VersionID string; SourceUnitID string; TargetUnitID string; RunAsID string; Outcome string; PublishedAtMS int64; NextAttemptMS int64; AttemptCount int64; ClaimID string}
 type pkg/trigger.DeniedError struct{Action pkg/identity.Action; Object pkg/identity.Object; Cause error}
 type pkg/trigger.Dispatcher interface{Manual(ctx context.Context, actor pkg/job.Actor, req pkg/trigger.ManualRequest) (pkg/job.ID, error); Scheduled(ctx context.Context, ns pkg/namespace.Name, id pkg/trigger.ID, slot time.Time) (pkg/job.ID, error); Upstream(ctx context.Context, applied pkg/trigger.Applied) ([]pkg/trigger.Outcome, error)}
 type pkg/trigger.DispatcherConfig struct{Follows pkg/trigger.runAsRecords; Store pkg/trigger.Store; Starter pkg/trigger.Starter; Savers pkg/trigger.SaverCheck; Units pkg/trigger.Units; Audit pkg/trigger.AuditAppender; Fences pkg/trigger.Fences; Versions pkg/trigger.Versions; Now func() time.Time}
@@ -9067,6 +9074,8 @@ var pkg/tempadmin.ErrSweepIncomplete error
 var pkg/tlspolicy.ErrBadKey error
 var pkg/tlspolicy.ErrVersionRefused error
 var pkg/trigger.ErrCycle error
+var pkg/trigger.ErrDeliveryExpired error
+var pkg/trigger.ErrDeliveryLost error
 var pkg/trigger.ErrDisabled error
 var pkg/trigger.ErrInvalid error
 var pkg/trigger.ErrNotDue error
