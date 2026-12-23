@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -48,12 +49,25 @@ func LockTokenFrom(ctx context.Context) string {
 }
 
 // originFrom returns the origin of the state write that the request in ctx
-// makes: the job whose job token made it. The commit stays empty, because
+// makes: the job whose job token made it, with its attempt. The commit stays empty, because
 // OpenTofu reports none: a job write takes it from the spec of the job when
 // the store publishes the version. A request with another credential gives an
 // empty origin.
 func originFrom(ctx context.Context) identity.StateOrigin {
 	return identity.StateOrigin{Job: JobFrom(ctx), Commit: ""}
+}
+
+// attemptFrom returns the attempt that the authentication of the job token bound to
+// the request in ctx, or no attempt. checkJobWrite refuses the write of a job with no
+// attempt. A version with no attempt never counts as the own version of a later
+// upload, so a lost check does not hide the change of another writer.
+func attemptFrom(ctx context.Context) identity.JobAttempt {
+	attempt, err := jobattempt.Of(ctx, JobFrom(ctx))
+	if err != nil {
+		return identity.StoredJobAttempt("")
+	}
+
+	return attempt
 }
 
 // WithLockPass returns a context for Store.CreateWorkspace. startedAt is when

@@ -130,7 +130,8 @@ CREATE TABLE state_versions (
     received_size INTEGER NOT NULL DEFAULT 0 CHECK (received_size >= 0),
     parent_version_id TEXT NOT NULL DEFAULT '',
     base_version_id TEXT NOT NULL DEFAULT '',
-    claim_id TEXT NOT NULL DEFAULT '') STRICT;
+    claim_id TEXT NOT NULL DEFAULT '',
+    origin_attempt TEXT NOT NULL DEFAULT '') STRICT;
 
 CREATE TABLE backups (
     id            TEXT    NOT NULL PRIMARY KEY,

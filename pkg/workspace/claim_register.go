@@ -586,46 +586,6 @@ func (r *ClaimRegistry) Renew(
 	return claim, nil
 }
 
-// NoteCommitted records that the version sv committed on its workspace with
-// the touched addresses, so later claims with an older base fail the
-// touched-base check. The touch carries the finalize time that the store
-// stamped on sv: NoteCommitted reads sv again, because the store can stamp a
-// later time than the caller holds. The merge path calls it right after its
-// commit transaction; tests call it to stand in for a later version.
-func (r *ClaimRegistry) NoteCommitted(
-	ctx context.Context, fence namespace.Fence, sv *StateVersion, addresses []string,
-) error {
-	return r.recordTouch(ctx, fence, sv,
-		ClaimTouch{Version: "", FinalizedAt: time.Time{}, Addresses: addresses, All: false})
-}
-
-// recordTouch records the addresses of touch, or every address, as changed by
-// the committed version sv.
-func (r *ClaimRegistry) recordTouch(
-	ctx context.Context, fence namespace.Fence, sv *StateVersion, touch ClaimTouch,
-) error {
-	stored, err := r.versions.GetWorkspaceStateVersion(ctx, fence.Namespace, sv.Workspace, sv.ID)
-	if err != nil {
-		return fmt.Errorf("note committed version %s: %w", sv.ID, err)
-	}
-
-	// Defense in depth: the version store reads the version of the workspace
-	// by its ID, and the store of the touch refuses a touch with no finalize
-	// time. This check stays so that a store that returns another version, or
-	// a version that did not commit, never gives the touch a wrong time.
-	if stored.ID != sv.ID || stored.Workspace != sv.Workspace || stored.Status != StatusFinalized {
-		return fmt.Errorf("%w: version %s is not a committed version of workspace %s",
-			ErrClaimInvalid, sv.ID, sv.Workspace)
-	}
-
-	touch.Version, touch.FinalizedAt = sv.ID, stored.FinalizedAt
-	if err := r.store.AddClaimTouch(ctx, fence, sv.Workspace, touch); err != nil {
-		return fmt.Errorf("note committed version %s: %w", sv.ID, err)
-	}
-
-	return nil
-}
-
 // registerCall is what a register call carries into its transaction: the
 // request, its normalized set and the start of the phase of its job.
 type registerCall struct {

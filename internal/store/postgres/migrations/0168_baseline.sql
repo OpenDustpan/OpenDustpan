@@ -1836,6 +1836,7 @@ CREATE TABLE state_versions (
     parent_version_id TEXT NOT NULL DEFAULT '',
     base_version_id TEXT NOT NULL DEFAULT '',
     claim_id TEXT NOT NULL DEFAULT '',
+    origin_attempt text NOT NULL DEFAULT '',
     CONSTRAINT state_versions_received_size_check CHECK ((received_size >= 0))
 );
 

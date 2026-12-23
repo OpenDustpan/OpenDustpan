@@ -3,6 +3,8 @@ package storetest
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -102,6 +104,18 @@ func RunClaimFinalize(t *testing.T, newStore ClaimFinalizeFactory) {
 			name: "a finalize whose version row already holds a claim is ErrConcurrentModification",
 			test: testClaimFinalizeClaimRowTaken,
 		},
+		{
+			name: "the last version of a claim is the one that the claim committed last, with its attempt",
+			test: testLatestVersionOfClaim,
+		},
+		{
+			name: "the touch commits with its version, at the finalize time that the store stamped",
+			test: testClaimFinalizeTouch,
+		},
+		{
+			name: "a touch that the store cannot write leaves the version pending",
+			test: testClaimFinalizeTouchRefused,
+		},
 	}
 
 	for _, tc := range cases {
@@ -200,7 +214,9 @@ func finalizeForClaim(
 
 // claimAt returns the claim finalize of id with no expected current version.
 func claimAt(id string) workspace.ClaimFinalize {
-	return workspace.ClaimFinalize{Expect: "", ClaimID: id, Now: now().Add(time.Hour)}
+	return workspace.ClaimFinalize{
+		Expect: "", ClaimID: id, Now: now().Add(time.Hour), Addresses: nil, AllAddresses: false,
+	}
 }
 
 // testClaimFinalizeLive proves a finalize under the live claim of the job
@@ -221,6 +237,190 @@ func testClaimFinalizeLive(t *testing.T, s ClaimFinalizeStore) {
 
 	if current.ID != w.version.ID {
 		t.Fatalf("current = %s, want %s", current.ID, w.version.ID)
+	}
+}
+
+// testLatestVersionOfClaim proves that the last version of a claim is the last one
+// that the claim committed on the workspace, with the job and the attempt of its
+// declare. A pending version, a version with no claim, another claim, another
+// workspace and an empty claim ID give no version.
+func testLatestVersionOfClaim(t *testing.T, s ClaimFinalizeStore) {
+	t.Helper()
+
+	w := newClaimFinalizeWorld(t, s)
+	fence := w.ns.Fence()
+
+	wantNone := func(step string, ws workspace.ID, claim string) {
+		t.Helper()
+
+		if sv, err := s.LatestStateVersionOfClaim(t.Context(), ws, claim); !errors.Is(
+			err, workspace.ErrStateVersionNotFound,
+		) {
+			t.Fatalf("%s: last version of claim %q = %s, %v, want ErrStateVersionNotFound", step, claim, sv.ID, err)
+		}
+	}
+
+	wantNone("before the first commit", w.ws.ID, w.claimID)
+
+	if err := finalizeForClaim(t, s, fence, w.version, claimAt(w.claimID)); err != nil {
+		t.Fatalf("first finalize: %v", err)
+	}
+
+	want := w.version
+
+	for serial := int64(2); serial <= 3; serial++ {
+		content := "v" + strconv.FormatInt(serial, 10)
+		in := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", content, serial))
+		in.Origin = identity.StateOrigin{Job: "job-a", Commit: ""}
+		in = in.WithAttempt(identity.NewJobAttempt("op-a", serial))
+		// The last two commits ask for one finalize time. The store stamps the later
+		// commit after the earlier one, so the order of the commits decides.
+		next := finalizedVersion(createPendingVersion(t, s, w.ns, in), now().Add(2*time.Hour), content)
+
+		expect := claimAt(w.claimID)
+		expect.Expect = want.ID
+
+		if err := finalizeForClaim(t, s, fence, next, expect); err != nil {
+			t.Fatalf("finalize of serial %d: %v", serial, err)
+		}
+
+		want = next
+	}
+
+	plain := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", "v4", 4))
+	plain.Origin = want.Origin
+	createPendingVersion(t, s, w.ns, plain)
+
+	got, err := s.LatestStateVersionOfClaim(t.Context(), w.ws.ID, w.claimID)
+	if err != nil || got.ID != want.ID || got.Status != workspace.StatusFinalized ||
+		got.Origin.Job != "job-a" || got.Attempt() != identity.NewJobAttempt("op-a", 3) {
+		t.Fatalf("last version = %s %s of %+v, %v, want %s of job-a and op-a/3",
+			got.ID, got.Status, got.Origin, err, want.ID)
+	}
+
+	wantNone("another claim", w.ws.ID, "clm-b")
+	wantNone("another workspace", w.other.ID, w.claimID)
+	wantNone("no claim", w.ws.ID, "")
+}
+
+// touchesOf returns the touches of the workspace ws.
+func touchesOf(t *testing.T, s ClaimFinalizeStore, fence namespace.Fence, ws workspace.ID) []workspace.ClaimTouch {
+	t.Helper()
+
+	var touches []workspace.ClaimTouch
+
+	err := s.WithClaims(t.Context(), ws, fence, func(tx workspace.ClaimTx) error {
+		var err error
+
+		touches, err = tx.Touches(t.Context())
+
+		return err
+	})
+	if err != nil {
+		t.Fatalf("touches of %s: %v", ws, err)
+	}
+
+	return touches
+}
+
+// testClaimFinalizeTouch proves that a commit records its changed addresses, or every
+// address, with the finalize time of the stored version, also when the caller holds an
+// earlier time. A commit that changes no address records no touch.
+func testClaimFinalizeTouch(t *testing.T, s ClaimFinalizeStore) {
+	t.Helper()
+
+	w := newClaimFinalizeWorld(t, s)
+	fence := w.ns.Fence()
+
+	first := claimAt(w.claimID)
+	first.Addresses = []string{"null_resource.b", "null_resource.a", "null_resource.b"}
+
+	if err := finalizeForClaim(t, s, fence, w.version, first); err != nil {
+		t.Fatalf("first finalize: %v", err)
+	}
+
+	commit := func(serial int64, expect workspace.StateVersionID, all bool) workspace.StateVersion {
+		t.Helper()
+
+		content := "v" + strconv.FormatInt(serial, 10)
+		in := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", content, serial))
+		in.Origin = w.version.Origin
+		// The clock of the caller is behind the first commit.
+		sv := finalizedVersion(createPendingVersion(t, s, w.ns, in), now(), content)
+
+		c := claimAt(w.claimID)
+		c.Expect, c.AllAddresses = expect, all
+
+		if err := finalizeForClaim(t, s, fence, sv, c); err != nil {
+			t.Fatalf("finalize of serial %d: %v", serial, err)
+		}
+
+		return sv
+	}
+
+	second := commit(2, w.version.ID, false)
+	third := commit(3, second.ID, true)
+
+	want := map[workspace.StateVersionID][]string{
+		w.version.ID: {"null_resource.a", "null_resource.b"}, third.ID: {},
+	}
+
+	touches := touchesOf(t, s, fence, w.ws.ID)
+	if len(touches) != len(want) {
+		t.Fatalf("touches = %+v, want one of %s and one of %s", touches, w.version.ID, third.ID)
+	}
+
+	for _, touch := range touches {
+		stored, err := s.GetStateVersion(t.Context(), touch.Version)
+		if err != nil {
+			t.Fatalf("read the version of a touch: %v", err)
+		}
+
+		addresses, ok := want[touch.Version]
+		if !ok || !slices.Equal(touch.Addresses, addresses) || touch.All != (touch.Version == third.ID) ||
+			!touch.FinalizedAt.Equal(stored.FinalizedAt) {
+			t.Fatalf("touch = %+v, want %v at %s", touch, addresses, stored.FinalizedAt)
+		}
+	}
+}
+
+// testClaimFinalizeTouchRefused proves that the touch and the version commit together:
+// a touch that the store refuses leaves the version pending, with no current version
+// and no touch, and the same finalize with a valid touch then commits.
+func testClaimFinalizeTouchRefused(t *testing.T, s ClaimFinalizeStore) {
+	t.Helper()
+
+	w := newClaimFinalizeWorld(t, s)
+	fence := w.ns.Fence()
+
+	commit := claimAt(w.claimID)
+	commit.Addresses, commit.AllAddresses = []string{"null_resource.a"}, true
+
+	if err := finalizeForClaim(t, s, fence, w.version, commit); !errors.Is(err, workspace.ErrClaimInvalid) {
+		t.Fatalf("finalize with an invalid touch = %v, want ErrClaimInvalid", err)
+	}
+
+	stored, err := s.GetStateVersion(t.Context(), w.version.ID)
+	if err != nil || stored.Status != workspace.StatusPending {
+		t.Fatalf("version after the refused touch = %s, %v, want pending", stored.Status, err)
+	}
+
+	if cur, err := s.CurrentStateVersion(t.Context(), w.ws.ID); !errors.Is(err, workspace.ErrNoState) {
+		t.Fatalf("current version after the refused touch = %s, %v, want ErrNoState", cur.ID, err)
+	}
+
+	if touches := touchesOf(t, s, fence, w.ws.ID); len(touches) != 0 {
+		t.Fatalf("touches after the refused touch = %+v, want none", touches)
+	}
+
+	commit.AllAddresses = false
+
+	if err := s.FinalizeStateVersionForClaim(t.Context(), w.version, fence, commit); err != nil {
+		t.Fatalf("the same finalize with a valid touch: %v", err)
+	}
+
+	if touches := touchesOf(t, s, fence, w.ws.ID); len(touches) != 1 || touches[0].Version != w.version.ID {
+		t.Fatalf("touches = %+v, want one of %s", touches, w.version.ID)
 	}
 }
 

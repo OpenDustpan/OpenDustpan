@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -162,36 +163,36 @@ func TestMergeStateUpload_DeposedObjects(t *testing.T) {
 	}
 }
 
-// TestMergeStateUpload_DeposedObjectConflict proves that two uploads of one
-// instance that agree on its current object and not on its deposed one are a
-// conflict. The second upload would otherwise replace the result of the first.
+// TestMergeStateUpload_DeposedObjectConflict proves that the upload of another writer
+// that agrees on the current object of an instance and not on its deposed one is a
+// conflict, and that the next snapshot of the same attempt is not. The upload of
+// another writer would otherwise replace the result of the first.
 func TestMergeStateUpload_DeposedObjectConflict(t *testing.T) {
 	t.Parallel()
 
-	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
 	b := instanceObject("b0", "")
 	old := instanceObject("a-old", "0000000a")
-
-	pushPairBase(t, f, deposedState(instanceObject("a0", "")+","+old, b))
-
-	upload := func(a string) (workspace.StateVersion, error) {
-		var in mergeInput
-
-		in.job, in.content = "job-a", strings.Replace(deposedState(a, b), `"serial":1`, `"serial":2`, 1)
-
-		return mergeUpload(t.Context(), t, f, in)
+	state := func(a string) string {
+		return strings.Replace(deposedState(a, b), `"serial":1`, `"serial":2`, 1)
 	}
 
-	first, err := upload(instanceObject("a1", "") + "," + old)
-	if err != nil {
-		t.Fatalf("first merge: %v", err)
-	}
+	for name, tc := range map[string]struct {
+		attempt identity.JobAttempt
+		objects []string
+		want    error
+	}{
+		"the same attempt": {identity.NewJobAttempt("op-a", 1), []string{"a//a1", "b//b0"}, nil},
+		"another attempt":  {identity.NewJobAttempt("op-a", 2), []string{"a//a1", "a/0000000a/a-old", "b//b0"}, workspace.ErrInstanceConflict},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	if _, err = upload(instanceObject("a1", "")); !errors.Is(err, workspace.ErrInstanceConflict) {
-		t.Fatalf("second merge = %v, want ErrInstanceConflict", err)
-	}
-
-	if cur, curErr := f.svc.Current(t.Context(), f.ws.ID); curErr != nil || cur.ID != first.ID {
-		t.Fatalf("current = %s, %v, want %s", cur.ID, curErr, first.ID)
+			f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+			pushPairBase(t, f, deposedState(instanceObject("a0", "")+","+old, b))
+			checkSnapshots(t, f, []snapshot{
+				{"job-a", identity.NewJobAttempt("op-a", 1), state(instanceObject("a1", "") + "," + old), nil},
+				{"job-a", tc.attempt, state(instanceObject("a1", "")), tc.want},
+			}, tc.objects)
+		})
 	}
 }

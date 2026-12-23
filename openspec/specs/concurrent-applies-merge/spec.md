@@ -37,6 +37,23 @@ When a job uploads state under an accepted claim, the server SHALL merge the upl
 - **WHEN** an upload changes an instance already changed after its base
 - **THEN** the server refuses the later upload with instance-conflict and keeps current state unchanged
 
+#### Scenario: Two snapshots of one apply
+- **WHEN** an attempt of a job uploads state under its claim and then uploads a new state that changes a claimed instance again
+- **THEN** the server merges both uploads, and the state holds the instance of the later upload
+
+#### Scenario: Another job commits between two snapshots
+- **WHEN** a job with a disjoint claim commits between two uploads of one attempt
+- **THEN** the server merges the later upload and keeps the changes of the other job
+
+#### Scenario: Another writer changes the claimed instance after a snapshot
+- **WHEN** a claimed instance of the current state differs from its form in the last version that the attempt committed under the claim
+- **AND** a later upload of the attempt changes that instance
+- **THEN** the server refuses the upload with instance-conflict and keeps the current state unchanged
+
+#### Scenario: Another attempt made the first snapshot
+- **WHEN** a new attempt of the job uploads a change of an instance that an earlier attempt changed after the base of the claim
+- **THEN** the server refuses the upload with instance-conflict, because the new attempt does not know that change
+
 #### Scenario: Delete counts as change
 - **WHEN** one job deletes an instance that another job changed after the shared base
 - **THEN** the server refuses the later upload with instance-conflict
@@ -99,11 +116,15 @@ If an upload under a claim names a base older than the current state version, th
 
 ### Requirement: Empty upload
 
-If an upload under a claim holds no resource instance change, then the server SHALL reject the upload without creating a state version.
+If the first upload of an attempt under a claim holds no resource instance change, then the server SHALL reject the upload without creating a state version.
 
 #### Scenario: Empty upload creates nothing
-- **WHEN** an upload under a claim holds no resource instance change
+- **WHEN** an upload under a claim holds no resource instance change, and the attempt committed no version under the claim before
 - **THEN** the server rejects the upload without creating a state version
+
+#### Scenario: Later snapshot with no change
+- **WHEN** an attempt uploads the state that it already stored under the claim
+- **THEN** the server stores the upload as a new version and refuses nothing
 
 ### Requirement: Hostile upload
 
@@ -200,6 +221,14 @@ While a claim-bound upload commits, the server SHALL check in the commit transac
 #### Scenario: Merge records the touched addresses
 - **WHEN** a claim-bound upload commits
 - **THEN** the server records the version and the addresses of the changed instances as a touch of the workspace, so a later claim with an older base fails the touched-base check
+
+#### Scenario: Touch cannot be recorded
+- **WHEN** the store cannot record the touch of a merge
+- **THEN** the server commits no version, and the same upload again commits the version with its touch
+
+#### Scenario: Job token with no attempt
+- **WHEN** a job token writes state and the authentication bound no attempt of that job to the request
+- **THEN** the server answers 403, stores no version and writes a denied audit entry
 
 ### Requirement: Claim-bound upload retry
 

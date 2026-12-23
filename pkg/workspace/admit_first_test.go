@@ -181,7 +181,7 @@ func TestCreatePassesTheJobPhaseToTheStore(t *testing.T) {
 				t.Fatalf("parse name: %v", err)
 			}
 
-			ctx := workspace.WithJob(t.Context(), tc.jobID)
+			ctx := asJob(t.Context(), tc.jobID)
 
 			ref := workspace.Ref{Namespace: "acme", Name: name}
 

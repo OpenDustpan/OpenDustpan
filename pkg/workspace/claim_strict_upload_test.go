@@ -90,7 +90,7 @@ func currentOf(t *testing.T, f fixture) workspace.StateVersion {
 func uploadStrict(t *testing.T, f fixture, content string) (workspace.StateVersion, workspace.StateVersionID, error) {
 	t.Helper()
 
-	ctx := workspace.WithJob(t.Context(), "job-a")
+	ctx := asJob(t.Context(), "job-a")
 
 	pending, err := f.svc.BeginState(ctx, f.ws.ID, "alice",
 		newState("l1", currentOf(t, f).Serial+1, content), authority(forcedOnly(), nil))
@@ -186,6 +186,27 @@ func TestStrictUploadCommitsTheDocument(t *testing.T) {
 		strings.Replace(strictD0, `"name":"d"`, `"name":"e"`, 1), emptied))
 }
 
+// TestStrictUploadReplacementInTwoSnapshots deletes the claimed instance in the first
+// upload of a strict claim and makes the new one in the second, as a slow replacement
+// does.
+func TestStrictUploadReplacementInTwoSnapshots(t *testing.T) {
+	t.Parallel()
+
+	f, _ := strictFixture(t, strictBase())
+	made := strictState("l1", strictOutputs, strings.Replace(strictA0, "a0", "a1", 1), strictB0, strictD0)
+
+	if _, _, err := uploadStrict(t, f, strictState("l1", strictOutputs, strictB0, strictD0)); err != nil {
+		t.Fatalf("upload with no instance: %v", err)
+	}
+
+	second, _, err := uploadStrict(t, f, made)
+	if err != nil {
+		t.Fatalf("upload with the new instance: %v", err)
+	}
+
+	wantState(t, f, second, made)
+}
+
 // TestStrictUploadKeepsUnclaimedInstances proves that an instance that the
 // claim does not name keeps its stored form when only its private data differs,
 // and that an upload with no managed change commits.
@@ -274,7 +295,7 @@ func TestStrictUploadForcedKeepsTheLineage(t *testing.T) {
 	in := newState("l2", 1, content)
 	in.Force = true
 
-	pending, err := f.svc.BeginState(workspace.WithJob(t.Context(), "job-a"), f.ws.ID, "alice", in,
+	pending, err := f.svc.BeginState(asJob(t.Context(), "job-a"), f.ws.ID, "alice", in,
 		authority(forcedOnly(), noRecord))
 	if err != nil {
 		t.Fatalf("begin: %v", err)
@@ -356,7 +377,7 @@ func TestWriteDuringStrictClaim(t *testing.T) {
 			return beginAndUpload(ctx, f, content)
 		},
 		"upload of a job with no claim": func(ctx context.Context, f fixture, _ workspace.StateVersionID) error {
-			return beginAndUpload(workspace.WithJob(ctx, "job-z"), f, content)
+			return beginAndUpload(asJob(ctx, "job-z"), f, content)
 		},
 		"streamed write": func(ctx context.Context, f fixture, _ workspace.StateVersionID) error {
 			return streamState(ctx, f, content)
@@ -436,7 +457,7 @@ func TestStrictJobWriteAfterAnotherVersion(t *testing.T) {
 		t.Fatalf("lock: %v", err)
 	}
 
-	err := streamState(workspace.WithJob(t.Context(), "job-a"), f, strictUpload())
+	err := streamState(asJob(t.Context(), "job-a"), f, strictUpload())
 	if !errors.Is(err, workspace.ErrBaseSuperseded) {
 		t.Fatalf("write = %v, want ErrBaseSuperseded", err)
 	}
@@ -509,7 +530,7 @@ func TestStrictJobWritesItsOwnState(t *testing.T) {
 	t.Parallel()
 
 	f, base := strictFixture(t, strictBase())
-	ctx := workspace.WithJob(t.Context(), "job-a")
+	ctx := asJob(t.Context(), "job-a")
 
 	if err := streamState(ctx, f, strictUpload()); err != nil {
 		t.Fatalf("write of the job of the claim: %v", err)

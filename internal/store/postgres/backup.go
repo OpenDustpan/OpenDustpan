@@ -426,6 +426,7 @@ func pgCopyWorkspaceTables() []pgCopyTable {
 				"holder", "lock_id", pgColCreatedAtMs, "finalized_at_ms", "restored_from", "sealed",
 				"sensitive_marks", "fenced_by", "unlocked_write", "origin_job", "client_encrypted",
 				"received_md5", "received_size", "parent_version_id", "base_version_id", "claim_id",
+				"origin_attempt",
 			},
 			orderBy: []string{"id"},
 		},

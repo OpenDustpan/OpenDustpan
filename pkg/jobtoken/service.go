@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -164,6 +165,7 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 	}
 
 	jobclaim.Bind(ctx, s.recheck(token, p))
+	jobattempt.Bind(ctx, p.JobID, identity.NewJobAttempt(string(token.ClaimOperation), token.ClaimToken))
 
 	return p, nil
 }

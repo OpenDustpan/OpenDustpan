@@ -576,22 +576,52 @@ func (s *Store) AddClaimTouch(
 		return err
 	}
 
-	text, err := codec.ClaimAddressesText(touch.Addresses)
-	if err != nil {
-		return err
-	}
-
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
 		if lockErr := lockWorkspaceForClaims(ctx, q, ws, fence); lockErr != nil {
 			return lockErr
 		}
 
-		return q.InsertWorkspaceClaimTouch(ctx, db.InsertWorkspaceClaimTouchParams{
-			WorkspaceID: ws.String(), VersionID: touch.Version.String(), Addresses: text,
-			FinalizedAtMs: codec.Millis(touch.FinalizedAt),
-			AllAddresses:  touch.All,
-		})
+		return insertClaimTouch(ctx, q, ws.String(), touch)
 	})
+}
+
+// insertClaimTouch writes a valid touch of the workspace ws in the transaction of
+// the caller.
+func insertClaimTouch(ctx context.Context, q *db.Queries, ws string, touch workspace.ClaimTouch) error {
+	text, err := codec.ClaimAddressesText(touch.Addresses)
+	if err != nil {
+		return err
+	}
+
+	err = q.InsertWorkspaceClaimTouch(ctx, db.InsertWorkspaceClaimTouchParams{
+		WorkspaceID: ws, VersionID: touch.Version.String(), Addresses: text,
+		FinalizedAtMs: codec.Millis(touch.FinalizedAt),
+		AllAddresses:  touch.All,
+	})
+	if err != nil {
+		return fmt.Errorf("record the touched addresses: %w", err)
+	}
+
+	return nil
+}
+
+// touchOfFinalize records the touch of the version versionID that c committed on
+// the workspace ws, in the transaction of the commit. It reads the finalize time
+// back, because the store can stamp a later time than the caller holds.
+func touchOfFinalize(
+	ctx context.Context, q *db.Queries, ws, versionID string, c workspace.ClaimFinalize,
+) error {
+	at, err := q.LatestWorkspaceStateFinalize(ctx, ws)
+	if err != nil {
+		return fmt.Errorf("read the finalize time of the version: %w", err)
+	}
+
+	touch, changed, err := c.Touch(workspace.StateVersionID(versionID), time.UnixMilli(at))
+	if err != nil || !changed {
+		return err
+	}
+
+	return insertClaimTouch(ctx, q, ws, touch)
 }
 
 // DeletedWorkspace implements workspace.ClaimDeleted: it returns the reference

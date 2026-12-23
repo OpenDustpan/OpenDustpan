@@ -14,11 +14,19 @@ other changes instance B. The first upload commits serial 5. The second
 upload keeps A and adds the change to B at serial 6. A retry with the same
 content and upload URL does not add another version.
 
+OpenTofu uploads the state more than once during a long apply. Each upload of
+one apply can change the same instance again, for example when a replacement
+deletes the instance first and makes the new one later. The server stores each
+upload as a new version. It refuses an upload only when another run changed an
+instance of the claim. A new attempt of the job after a lost runner counts as
+another run.
+
 ## If the upload fails
 
 - For 409 `claim.ended`, `state-version.base-superseded` or
-  `state-version.instance-conflict`, run `tofu plan` again from the latest
-  state. Review the plan before you apply it.
+  `state-version.instance-conflict` after an apply, follow the steps in
+  [Save the state of an apply](#save-the-state-of-an-apply). If no apply ran,
+  run `tofu plan` again from the latest state.
 - For 423 `state-version.whole-unit-locked`, wait for the other apply to
   finish. Use the workspace lock for a change that the server cannot merge.
   Examples include a provider or lineage change, a data resource, an
@@ -37,3 +45,41 @@ refuses, also for an instance outside the claim. If the capability check
 fails, the installation audit log records `state-upload-capability`. It does
 not record the URL. If the server cannot write the audit entry of a refusal,
 the upload answers 500 and the server stores no state version.
+
+## Save the state of an apply
+
+When the server refuses the last upload of an apply, the resources exist and
+the stored state does not name all of them. OpenTofu writes its state to
+`errored.tfstate` in the working directory, shows only the status of the
+answer, and keeps the workspace locked. The advice of OpenTofu to push the file
+does not work alone, because of the lock.
+
+1. Keep `errored.tfstate`. Do not apply again. OpenTofu would make each missing
+   resource a second time.
+2. Wait until the job of the apply ended.
+3. Save the stored state: `tofu state pull > stored.tfstate`.
+4. Compare the resources and their IDs: `tofu show errored.tfstate` and
+   `tofu show stored.tfstate`. Do not use `tofu state list -state=<file>`. It
+   lists the stored state and not the file.
+5. Unlock the workspace: `tofu force-unlock <namespace>/<workspace>`. The server
+   stores a state version with a new lineage, so that no late upload of the apply
+   can land. From now on, `tofu state push` refuses the file without `-force`.
+6. For an address that has an old ID in the stored state, run
+   `tofu state rm <address>`. Then bring in each missing resource with
+   `tofu import <address> <id>`.
+7. Run `tofu plan` and read it before you apply. An import does not set each
+   attribute, so the plan can show a change or a replacement.
+
+Some resources have no import. If no other run stored a state version after the
+start of the apply, a person with the permission `unit:write-forced` can store
+the whole file instead of step 6:
+
+1. Turn on `allowForcedWrites` of the namespace, with
+   `PUT /api/dustpan/v1/namespaces/{namespace}/override-switches`, and
+   `allow-forced-writes` of the workspace, with
+   `PUT /api/v2/workspaces/{id}/override-switches`.
+2. Run `tofu state push -force errored.tfstate`.
+3. Turn the two switches off again.
+
+If another run stored a version, do not use `-force`. The file does not hold the
+changes of that run, so the push would lose them.

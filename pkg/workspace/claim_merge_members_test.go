@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -263,7 +264,7 @@ func uploadPair(t *testing.T, first, second mergeInput) string {
 }
 
 // TestMergeStateUpload_MemberChangesBack proves that no taint stays with no error
-// when a job uploads twice, the first upload adds the taint and the second one
+// when two attempts of a job upload, the first one adds the taint and the second one
 // removes it. The second upload equals the base in that instance, so only the
 // comparison of the current state with the base finds the difference.
 func TestMergeStateUpload_MemberChangesBack(t *testing.T) {
@@ -296,21 +297,21 @@ func TestMergeStateUpload_MemberChangesBack(t *testing.T) {
 		t.Fatalf("lock: %v", err)
 	}
 
-	upload := func(a, b, serial string) error {
+	upload := func(attempt int64, a, b, serial string) error {
 		var in mergeInput
 
 		in.job = "job-a"
 		in.content = strings.Replace(deposedState(a, b), `"serial":1`, `"serial":`+serial, 1)
-		_, uploadErr := mergeUpload(ctx, t, f, in)
+		_, uploadErr := mergeUpload(asAttempt(ctx, in.job, identity.NewJobAttempt("op-a", attempt)), t, f, in)
 
 		return uploadErr
 	}
 
-	if err = upload(withMember(t, "a0", `"status":"tainted"`), instanceObject("b0", ""), "2"); err != nil {
+	if err = upload(1, withMember(t, "a0", `"status":"tainted"`), instanceObject("b0", ""), "2"); err != nil {
 		t.Fatalf("first upload: %v", err)
 	}
 
-	err = upload(instanceObject("a0", ""), instanceObject("b1", ""), "3")
+	err = upload(2, instanceObject("a0", ""), instanceObject("b1", ""), "3")
 	if !errors.Is(err, workspace.ErrBaseSuperseded) {
 		t.Fatalf("second upload = %v, want ErrBaseSuperseded", err)
 	}

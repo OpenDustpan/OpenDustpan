@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -859,5 +860,34 @@ func TestAuthenticateTakeoverBeforeStepDeadline(t *testing.T) {
 
 	if p != zeroPrincipal || obj != zeroObject {
 		t.Fatalf("Authenticate after a takeover returned principal %+v and object %+v, want zero", p, obj)
+	}
+}
+
+// TestAuthenticateBindsTheAttempt proves that the authentication binds the operation
+// and the claim token of the attempt to the request, so that two attempts of one job differ.
+func TestAuthenticateBindsTheAttempt(t *testing.T) {
+	t.Parallel()
+
+	for token, want := range map[int64]string{1: "op-1/1", 2: "op-1/2"} {
+		secret, err := jobtoken.NewSecret()
+		if err != nil {
+			t.Fatalf("new secret: %v", err)
+		}
+
+		var store fakeStore
+
+		store.match = liveMatch(t, jobtoken.DigestOf(secret), testNow())
+		store.match.Token.ClaimToken, store.match.Claim.OperationClaimToken = token, token
+
+		ctx := jobattempt.WithRequest(t.Context())
+
+		p, err := jobtoken.NewService(&store, testNow).AuthenticateToken(ctx, secret.Reveal())
+		if err != nil {
+			t.Fatalf("authenticate: %v", err)
+		}
+
+		if got, err := jobattempt.Of(ctx, p.JobTokenID()); err != nil || got.Reveal() != want {
+			t.Fatalf("attempt of claim token %d = %q, %v, want %q", token, got.Reveal(), err, want)
+		}
 	}
 }

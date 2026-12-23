@@ -88,7 +88,7 @@ func lockFor(t *testing.T, f fixture, tc bindingCase) string {
 func callerContext(t *testing.T, tc bindingCase) context.Context {
 	t.Helper()
 
-	ctx := workspace.WithJob(t.Context(), tc.job)
+	ctx := asJob(t.Context(), tc.job)
 	if tc.named {
 		ctx = workspace.WithLockToken(ctx, tc.token)
 	}

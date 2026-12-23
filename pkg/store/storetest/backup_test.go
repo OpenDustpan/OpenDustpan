@@ -1962,6 +1962,14 @@ func (s *fakeBackupStore) FinalizeRestore(
 	return backupFinalize(s, sv, fence, expect)
 }
 
+// LatestStateVersionOfClaim implements workspace.StateStore. The fake keeps no
+// claims.
+func (*fakeBackupStore) LatestStateVersionOfClaim(
+	context.Context, workspace.ID, string,
+) (workspace.StateVersion, error) {
+	return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
+}
+
 // FinalizeStateVersionForClaim implements workspace.StateStore. The fake keeps
 // no claims, so no claim is live and each call is ErrClaimEnded.
 func (s *fakeBackupStore) FinalizeStateVersionForClaim(

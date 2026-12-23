@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -185,6 +186,31 @@ func TestLockPassesTheJobOfTheToken(t *testing.T) {
 
 			if len(units.lockJobs) != 1 || units.lockJobs[0] != tc.want {
 				t.Errorf("job IDs of the lock requests = %q, want [%q]", units.lockJobs, tc.want)
+			}
+		})
+	}
+}
+
+// TestStateWritePassesTheAttemptOfTheToken proves that the job and its attempt reach
+// a state write only from a job token.
+func TestStateWritePassesTheAttemptOfTheToken(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct{ token, want string }{
+		"job token":                     {jobToken, "job-1 op-1/1"},
+		"access token that names a job": {jobIDOnAccessToken, " "},
+		"access token":                  {adminToken, " "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			units := newFakeUnits(true)
+
+			h := newTestHandler(t, units)
+
+			rec := do(h, http.MethodPost, unitPath, `{"serial":1,"lineage":"l"}`, bearer(tc.token))
+			if rec.Code != http.StatusOK || !slices.Equal(units.writeAttempts, []string{tc.want}) {
+				t.Fatalf("status %d, attempts %q, want [%q]: %s", rec.Code, units.writeAttempts, tc.want, rec.Body)
 			}
 		})
 	}

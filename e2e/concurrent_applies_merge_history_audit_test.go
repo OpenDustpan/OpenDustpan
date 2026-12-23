@@ -342,9 +342,13 @@ func mergeLock(t *testing.T, env *e2e.Env, ws, action, credential string) {
 	}
 }
 
-func (m mergeRun) register(t *testing.T, job, token, address string) string {
+func (m mergeRun) register(t *testing.T, job, token string, addresses ...string) string {
 	t.Helper()
 	env, ws, base := m.env, m.ws, m.base
+	list, err := json.Marshal(addresses)
+	if err != nil {
+		t.Fatalf("encode the addresses: %v", err)
+	}
 	var claim disjointClaimDoc
 	env.APIStepWithHeadersAs(
 		t.Context(),
@@ -352,10 +356,10 @@ func (m mergeRun) register(t *testing.T, job, token, address string) string {
 		token,
 		e2e.APIStepSpec{
 			UserAgent: claimsAgent,
-			Name:      "register " + address,
+			Name:      "register " + strings.Join(addresses, ", "),
 			Method:    http.MethodPost,
 			Path:      "/runner/v1/workspaces/" + ws + "/claims",
-			Body:      fmt.Sprintf(`{"base":%q,"jobID":%q,"addresses":[%q]}`, base, job, address),
+			Body:      fmt.Sprintf(`{"base":%q,"jobID":%q,"addresses":%s}`, base, job, list),
 			Want:      http.StatusCreated,
 			Scheme:    "",
 			Check:     func(body string) error { return json.Unmarshal([]byte(body), &claim) },
@@ -363,7 +367,7 @@ func (m mergeRun) register(t *testing.T, job, token, address string) string {
 		map[string]string{"Dustpan-Release": claimsRelease, "Content-Type": "application/json"},
 	)
 	if claim.ID == "" || claim.State != "accepted" || claim.Base != base ||
-		!slices.Equal(claim.Addresses, []string{address}) {
+		!slices.Equal(claim.Addresses, addresses) {
 		t.Fatal("incorrect apply claim")
 	}
 	return claim.ID

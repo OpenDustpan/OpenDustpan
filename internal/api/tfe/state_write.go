@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -331,7 +332,7 @@ func holdsLock(ws workspace.Workspace, p identity.Principal) bool {
 func (h *Handler) declareGates(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, ws workspace.Workspace,
 ) (string, bool) {
-	if h.refuseLockOfOtherToken(w, r, p, obj, ws) {
+	if h.refuseUnboundJob(w, r, p, obj) || h.refuseLockOfOtherToken(w, r, p, obj, ws) {
 		return "", false
 	}
 
@@ -361,7 +362,34 @@ func (h *Handler) declareGates(
 // lockCallerContext returns ctx with the job and the stored token of p, so
 // that the workspace service checks the binding of the lock again.
 func lockCallerContext(ctx context.Context, p identity.Principal) context.Context {
-	return workspace.WithLockToken(workspace.WithJob(ctx, p.JobTokenID()), p.TokenID)
+	ctx = workspace.WithJob(ctx, p.JobTokenID())
+
+	return workspace.WithLockToken(ctx, p.TokenID)
+}
+
+// refuseUnboundJob answers 403 and writes the denied unit:write entry when a job
+// token authenticated the caller and the request has no attempt of that job. It
+// reports whether it answered. Such a write is never the write of a person.
+//
+// Defense in depth: the authentication binds the attempt, and the workspace service
+// refuses a job with no attempt too. This check does not rely on either of them.
+func (h *Handler) refuseUnboundJob(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) bool {
+	if p.JobTokenID() == "" {
+		return false
+	}
+
+	_, err := jobattempt.Of(r.Context(), p.JobTokenID())
+	if err == nil {
+		return false
+	}
+
+	err = fmt.Errorf("%w: %w", workspace.ErrJobWrite, err)
+	h.recordLockBindingRefusal(r, p, obj, err)
+	h.writeError(r.Context(), w, err)
+
+	return true
 }
 
 // refuseLockOfOtherToken answers 409 with the lock conflict, and writes the
