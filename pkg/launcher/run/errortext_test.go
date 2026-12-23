@@ -120,6 +120,55 @@ func TestTheLogMasksEachToken(t *testing.T) {
 	}
 }
 
+// TestTheLogMasksTheCredentialsFileOfPulumi checks the mask against the content of
+// the file that a tool step of Pulumi gets: its JSON holds the job token two times.
+//
+// Guard under test: addCredentials in askCredentials, which runs before the
+// launcher makes the file.
+func TestTheLogMasksTheCredentialsFileOfPulumi(t *testing.T) {
+	t.Parallel()
+
+	const server = "https://dustpan.example"
+
+	jobToken := "fake-" + rand.Text()
+
+	content, err := launcher.PulumiCredentials(server, jobToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f := newFake(toolStep(`test -s "$PULUMI_HOME/credentials.json"`))
+	f.assignment.Tool, f.assignment.ServerURL = string(launcher.ToolPulumi), server
+	f.credentials = func(string) *session.Response {
+		return answer(200, &protocol.CredentialsResponse{
+			Token: jobToken, ExpiresAt: credentialExpiry(), Files: nil, Git: nil,
+		})
+	}
+
+	var finish string
+
+	cfg := config(t, f)
+	cfg.Client.Transport = quoteTransport{
+		next: f, path: protocol.PathSessionFinish,
+		quote: func(body string) (*session.Response, error) {
+			finish = body
+
+			return nil, brokenSafeError{fmt.Errorf("%w: %s", errMalformed, content)}
+		},
+	}
+
+	wantExit(t, cfg, launcher.ExitUnreported)
+
+	if !strings.Contains(finish, `"succeeded":true`) {
+		t.Errorf("the step did not find its credentials file: %s", finish)
+	}
+
+	messages := cfg.messages.String()
+	if strings.Contains(messages, jobToken) || !strings.Contains(messages, launcher.MaskText) {
+		t.Errorf("the log holds the job token or no mask: %s", messages)
+	}
+}
+
 // TestAShortTokenIsRefused checks a token that the log cannot mask. No step
 // starts, and the text names the token and not its value.
 func TestAShortTokenIsRefused(t *testing.T) {
