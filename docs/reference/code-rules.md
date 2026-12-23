@@ -156,7 +156,7 @@ suffix" for each reason that gets this text.
   namespace and that no earlier restore filled. It keeps the runners and the
   join tokens as the backup holds them, and it answers with the warning
   `restored-runners-active`
-  ([Check the runners after a restore](../guides/backup-restore-upgrade.md#check-the-runners-after-a-restore)).
+  ([The runners after a restore](../guides/backup-restore-upgrade.md#check-the-runners-after-a-restore)).
 
 ## Site administrators
 
