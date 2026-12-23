@@ -57,12 +57,16 @@ const (
 func scheduleWrite(t *testing.T, g operatorGuide, index int, body string, status int) []byte {
 	t.Helper()
 
-	route, example, method := scheduleRoute, dailyRule, ""
+	var route, example, method string
 	switch index {
+	case 0:
+		route, example = scheduleRoute, dailyRule
 	case 2:
 		route, example, method = savedScheduleRoute, weekdayRule, "-X PUT "
 	case 3:
 		route, example = "/runner-pools", jobsPoolRule
+	default:
+		t.Fatalf("unsupported schedule write index %d", index)
 	}
 	const prefix = "curl -q -sS --fail-with-body -H @access.header "
 	want := prefix + method + "-d '" + example + `' "$api` + route + `"`
@@ -158,12 +162,14 @@ func checkScheduleChanges(t *testing.T, g operatorGuide) {
 	}
 }
 
+type scheduleReadFrequency struct {
+	Expression string `json:"expression"`
+}
+
 type scheduleRead struct {
-	ID        string `json:"id"`
-	Enabled   *bool  `json:"enabled"`
-	Frequency struct {
-		Expression string `json:"expression"`
-	} `json:"frequency"`
+	ID        string                `json:"id"`
+	Enabled   *bool                 `json:"enabled"`
+	Frequency scheduleReadFrequency `json:"frequency"`
 }
 
 func readSchedule(t *testing.T, g operatorGuide) scheduleRead {
