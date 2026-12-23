@@ -49,12 +49,41 @@ func (h *Handler) guardStateWrite(ctx context.Context, w http.ResponseWriter, c 
 		Principal: c.principal, Unit: obj, Operation: check.op, Action: check.action, Source: gate.SourceCLI,
 		State: check.state, StateErr: check.stateErr,
 		BreakGlass: stategate.PassOf(c.request.Header.Values(stategate.BreakGlassHeader)),
-	}, func(ctx context.Context, reason, cause string) {
-		h.guard.RecordKeyed(ctx, c.request, c.principal, refusal.Denial{
-			Action: check.action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
-		}, refusal.KeyHint{Code: cause, ByClient: false})
-	})
+	}, h.refusalRecorder(c, obj, check.action))
 
+	return h.answerOutcome(ctx, w, out, check.op)
+}
+
+// guardJobWrite asks the state guard about a state version that the caller
+// writes under its own lock. The gates ran at that lock, so only the job model
+// runs here. It returns true when the write may go on. When it returns false,
+// the answer and the audit entry are written, as for guardStateWrite.
+//
+// Defense in depth: the workspace service checks the job of the write too.
+// This check does not rely on it, and it runs before the body streams.
+func (h *Handler) guardJobWrite(ctx context.Context, w http.ResponseWriter, c call, obj identity.Object) bool {
+	out := h.admit.AdmitUnderLock(ctx, stategate.Write{
+		Principal: c.principal, Unit: obj, Operation: gate.OperationApply, Action: identity.ActionUnitWrite,
+		Source: gate.SourceCLI, State: nil, StateErr: nil,
+	}, h.refusalRecorder(c, obj, identity.ActionUnitWrite))
+
+	return h.answerOutcome(ctx, w, out, gate.OperationUnlockedWrite)
+}
+
+// refusalRecorder returns the recorder of the denied entry of action on obj.
+func (h *Handler) refusalRecorder(c call, obj identity.Object, action identity.Action) stategate.Recorder {
+	return func(ctx context.Context, reason, cause string) {
+		h.guard.RecordKeyed(ctx, c.request, c.principal, refusal.Denial{
+			Action: action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
+		}, refusal.KeyHint{Code: cause, ByClient: false})
+	}
+}
+
+// answerOutcome writes the answer of a refused write and reports whether the
+// write may go on. op is the operation that the text of the refusal follows.
+func (h *Handler) answerOutcome(
+	ctx context.Context, w http.ResponseWriter, out stategate.Outcome, op gate.OperationKind,
+) bool {
 	switch {
 	case out.Allowed:
 		return true
@@ -62,7 +91,7 @@ func (h *Handler) guardStateWrite(ctx context.Context, w http.ResponseWriter, c 
 		h.writeError(ctx, w, out.Unavailable)
 	default:
 		text := out.Detail
-		if check.op == gate.OperationUnlockedWrite {
+		if op == gate.OperationUnlockedWrite {
 			text = lostStateText + " " + text
 		}
 

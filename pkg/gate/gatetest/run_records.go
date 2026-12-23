@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 func recordRunners() map[string]runner {
 	return map[string]runner{
 		"record-round-trip":                   once(caseRecordRoundTrip),
+		"record-without-facts":                once(caseRecordWithoutFacts),
 		"record-other-namespace-not-found":    once(caseRecordOtherNamespace),
 		"record-used-id":                      once(caseRecordUsedID),
 		"record-fence":                        once(caseRecordFence),
@@ -100,6 +102,7 @@ func record(t *testing.T, ns namespace.Name, change gate.ChangeRef, at time.Time
 					Message:    "cost goes up by 150",
 				},
 			},
+			Cause:  "",
 			Result: gate.ResultAwaitingApproval,
 		}},
 		Requirements: []gate.Requirement{
@@ -236,6 +239,32 @@ func caseRecordRoundTrip(t *testing.T, e *env) {
 
 	if !got.At.Equal(r.At) || !got.LastAt.Equal(r.LastAt) {
 		t.Fatalf("Get() times = %v and %v, want %v and %v", got.At, got.LastAt, r.At, r.LastAt)
+	}
+}
+
+// caseRecordWithoutFacts stores a record of a change on which no gate decided.
+func caseRecordWithoutFacts(t *testing.T, e *env) {
+	t.Helper()
+
+	r := record(t, "acme", gate.ChangeRef{Kind: gate.ChangeJob, ID: "job-42"}, recordTime())
+
+	var none gate.Facts
+
+	r.Units[0].Facts, r.Units[0].Digest, r.Units[0].Gates = none, "", []gate.PolicyResult{}
+	r.Units[0].Cause, r.Units[0].Result = gate.CauseProducerFailed, gate.ResultError
+	r.Requirements, r.Result = nil, gate.ResultError
+
+	mustNil(t, "Put()", e.putRecord(r))
+
+	got, err := e.h.Store.Records().Get(t.Context(), "acme", r.ID)
+	mustNil(t, "Get()", err)
+	sameJSON(t, "Get()", got, r)
+
+	raw, err := json.Marshal(got)
+	mustNil(t, "Marshal()", err)
+
+	if strings.Contains(string(raw), `"facts"`) {
+		t.Errorf("record = %s, want no facts", raw)
 	}
 }
 

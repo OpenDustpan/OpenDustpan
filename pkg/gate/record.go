@@ -81,12 +81,17 @@ type UnitResult struct {
 	// the server named without its ID. A new unit with the name of a deleted
 	// unit has another ID.
 	UnitID string `json:"unitID"`
-	// Facts is the fact document of the unit.
-	Facts Facts `json:"facts"`
-	// Digest is the SHA-256 of the fact document, in lowercase hex.
+	// Facts is the fact document of the unit. It is left out when the server
+	// has none, and then Cause says why.
+	Facts Facts `json:"facts,omitzero"`
+	// Digest is the SHA-256 of the fact document, in lowercase hex, or empty
+	// when there is none.
 	Digest string         `json:"digest"`
 	Gates  []PolicyResult `json:"gates"`
-	Result Result         `json:"result"`
+	// Cause says why no gate decided on the unit. It is empty for a unit that
+	// the gates decided on.
+	Cause  Cause  `json:"cause"`
+	Result Result `json:"result"`
 }
 
 // CarriedFrom names the first signature of a signature that carried over
