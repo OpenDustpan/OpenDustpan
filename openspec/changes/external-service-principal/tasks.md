@@ -7,15 +7,17 @@ SECURITY: this change is security code (ADR 250). Each guard has a mutation test
 
 ## 2. Store
 
+- [ ] 2.0 Check that the guard of the last site administrator on main leaves out temporary administrators and accounts that cannot sign in. Check: the suite `RunLastingAdministrator` exists on main and passes.
 - [ ] 2.1 SECURITY. Add the port `serviceclass.Store` and the suite `serviceclasstest`, with the lock, the pages and the corrupt rule. Check: `RunRules` and `RunClassification` fail with no adapter.
-- [ ] 2.2 SECURITY. Add the two tables to the baseline of each dialect, and both adapters. Check: `go test ./internal/store/... -run Classif -timeout 60m`. Removal: the kind, the break-glass account, the temporary administrator, the last site administrator, the reach, the lock, the end of the sessions, the end of the personal tokens and the agent IDs, each alone. Denial: each refusal in the suite.
+- [ ] 2.2 SECURITY. Add the two tables to the baseline of each dialect, and both adapters. Check: `go test ./internal/store/... -run Classif -timeout 60m`. Removal: the kind, the break-glass account, the temporary administrator, the last site administrator, the reach, the lock, the end of the sessions, the end of the personal tokens and the agent IDs, each alone. The race test starts with no rule. Denial: each refusal in the suite.
 - [ ] 2.2a SECURITY. Check the kind in the insert of an access token, and refuse a service token for an external service principal. Check: `serviceclasstest.RunTokens`. Removal and denial: the same suite.
+- [ ] 2.2b SECURITY. Refuse a classified principal in the check of the saver of a trigger. Check: `TestClassifiedSaverStartsNoRun` in `internal/triggersvc`. Removal and denial: the same test.
 - [ ] 2.3 SECURITY. Add the tables to the backup, the restore and the removal of dev data. Check: `TestCheckStagedClassifications`. Removal: the check of the kind, and the rule for a caller with no `server:restore-access`.
 
 ## 3. Sign-in
 
 - [ ] 3.1 SECURITY. Leave the typed name out of the username of an LDAP assertion. Check: `TestAssertionLeavesOutTheTypedName`. Removal: the same test.
-- [ ] 3.2 SECURITY. Classify in the transaction of the sign-in, and store the username. Check: `TestSignInClassifies` with a new account, a record that never signed in, each rename, an unknown username, a corrupt rule and a corrupt row. Removal: the same test. Denial: the same test.
+- [ ] 3.2 SECURITY. Classify in the transaction of the sign-in, and store the username. Check: `TestSignInClassifies` with a new account, a record that never signed in, each rename, an unknown username, a corrupt rule and a corrupt row, and a record that never signed in beside a corrupt rule. Removal: the same test. Denial: the same test.
 - [ ] 3.3 SECURITY. Refuse a session, a factor and the break-glass mark for a service principal. Check: `TestServicePrincipalNoSession`. Removal and denial: the same test.
 
 ## 4. Routes

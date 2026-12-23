@@ -716,3 +716,33 @@ func TestUsernameOfASignInIsValid(t *testing.T) {
 		}
 	}
 }
+
+// TestClassifyUnread decides while the server cannot read a rule.
+func TestClassifyUnread(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		err            error
+		name, username string
+		kind           principal.Kind
+		want           serviceclass.Outcome
+		signedIn       bool
+	}{
+		{serviceclass.ErrRulesUnread, "a record that never signed in", "", "person", "", false},
+		{nil, "a person who signed in before", "", "person", "person", true},
+		{nil, "a person again before the first session", "svc-a", "person", "person", false},
+		{nil, "a service principal that never got a session", "", "service", "service", false},
+	} {
+		f := storedFields(tc.kind, tc.username)
+		f.SignedIn = tc.signedIn
+
+		d, err := serviceclass.ClassifyUnread(mustStored(t, f))
+		if !errors.Is(err, tc.err) || d.Outcome() != tc.want {
+			t.Errorf("%s: %+v, %v; want %s, %v", tc.name, d, err, tc.want, tc.err)
+		}
+	}
+
+	if d, err := serviceclass.ClassifyUnread(serviceclass.Principal{}); err == nil || d.Outcome() != "" {
+		t.Errorf("the zero principal: %+v, %v; want an error", d, err)
+	}
+}

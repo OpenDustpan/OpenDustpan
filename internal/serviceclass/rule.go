@@ -307,8 +307,7 @@ func ClassifyNew(rules []Rule, p principal.Principal, try Attempt) (Decision, er
 //
 // The caller gives p as it was stored before this sign-in, and all the rules.
 // After the decision it stores the new username, unless that is empty. When it
-// cannot read a rule, it calls no decision and keeps the stored username, so that
-// a later sign-in still sees the rename. An error means the same as for
+// cannot read a rule, it calls ClassifyUnread. An error means the same as for
 // ClassifyNew.
 func ClassifySignIn(rules []Rule, p Principal, try Attempt) (Decision, error) {
 	var none Classification
@@ -337,6 +336,23 @@ func ClassifySignIn(rules []Rule, p Principal, try Attempt) (Decision, error) {
 	}
 
 	return d, nil
+}
+
+// ErrRulesUnread reports an account whose kind is not known, because the server
+// cannot read a rule.
+var ErrRulesUnread = errors.New("the server cannot read a service classification rule")
+
+// ClassifyUnread returns the decision for the stored principal p when the server
+// cannot read each rule. A new account, also one with a record that never signed
+// in, gets ErrRulesUnread. Each other person stays a person, so a rule that is
+// not valid stops no administrator. The caller then keeps the stored username,
+// so that a later sign-in still sees the rename.
+func ClassifyUnread(p Principal) (Decision, error) {
+	if p.f.Record.Kind == principal.KindPerson && p.f.Username == "" && !p.f.SignedIn {
+		return Decision{}, ErrRulesUnread
+	}
+
+	return ClassifySignIn(nil, p, Attempt{At: time.Time{}, By: "", Username: ""})
 }
 
 // decide returns the decision for a person, by the first of rules that applies

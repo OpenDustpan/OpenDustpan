@@ -48,6 +48,14 @@ When a rule classifies a person, the server SHALL in one transaction end the con
 - **WHEN** a rename classifies the last active sponsor of an agent
 - **THEN** the audit entry names the agent, and the agent stays enabled
 
+#### Scenario: Saved trigger
+- **WHEN** the person saved a trigger before the classification
+- **THEN** the trigger starts no run, and the server records the refusal
+
+#### Scenario: Running job
+- **WHEN** a job that the person started runs during the classification
+- **THEN** the job goes on to its end, and the audit entry counts it
+
 #### Scenario: Write that fails in the middle
 - **WHEN** the audit entry cannot be written
 - **THEN** the person stays a person with each session and token
@@ -59,6 +67,10 @@ The server SHALL refuse a classification that leaves no site administrator who c
 #### Scenario: Last site administrator
 - **WHEN** a rename would classify the last site administrator who can sign in
 - **THEN** the sign-in is refused, nothing changes, and the audit log has a denied entry that names the rule
+
+#### Scenario: Temporary administrator beside the last one
+- **WHEN** a rename would classify the last site administrator while a temporary administrator exists
+- **THEN** the sign-in is refused, and nothing changes
 
 #### Scenario: Way back for the last site administrator
 - **WHEN** the operator makes a temporary administrator with the host command and deletes the rule with its token
@@ -110,7 +122,7 @@ While a rule exists, the server SHALL refuse a new account when it does not know
 
 #### Scenario: Rule that the server cannot read
 - **WHEN** a stored rule is corrupt
-- **THEN** the list marks it, a new account is refused, an existing person signs in, and an administrator can delete the rule
+- **THEN** the list marks it, a new account is refused, a record that never signed in is refused, a person who signed in before signs in, and an administrator can delete the rule
 
 #### Scenario: Rename while a rule is corrupt
 - **WHEN** a person is renamed into a glob and signs in while a rule is corrupt, and an administrator then repairs the rules
@@ -118,7 +130,7 @@ While a rule exists, the server SHALL refuse a new account when it does not know
 
 #### Scenario: Principal row that the server cannot read
 - **WHEN** the stored values of one account are corrupt
-- **THEN** only this account is refused, the preview gives `unreadable: 1`, and the delete of the classification repairs the row
+- **THEN** only this account is refused, the preview gives `unreadable: 1`, and the delete of the classification makes the account a person with no stored username
 
 ### Requirement: Glob grammar and exact bytes
 
@@ -166,7 +178,7 @@ A create or an update SHALL carry `existingPrincipals` with `refuse` (the defaul
 
 ### Requirement: Preview
 
-The preview SHALL answer the persons that a glob matches, their count, a digest, and the number of persons whose username the server does not know. It SHALL change nothing.
+The preview SHALL answer the persons that a glob matches, their count, a digest, the number of persons whose username the server does not know, and the number of rows that it cannot read. It SHALL change nothing.
 
 #### Scenario: Preview changes nothing
 - **WHEN** an administrator previews a glob

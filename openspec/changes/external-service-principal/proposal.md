@@ -33,7 +33,7 @@ Errors that the person may see, and the step that helps:
 - NEW field `existingPrincipals` on create and update: `refuse` (the default) or `skip`.
 - NEW stored values of a principal: the last external username, the classification (rule, time, actor) and the owner. The API and the access review show them.
 - A sign-in classifies a new account that matches a glob, and an existing person whose username changed into a glob.
-- A classification ends the console sessions and revokes the personal tokens. The sign-in factors stop working, and their records stay. The memberships and the grants stay, and the audit entry gives their number.
+- A classification ends the console sessions and revokes the personal tokens. The sign-in factors stop working, and their records stay. The memberships and the grants stay, and the audit entry gives their number. The saved triggers of the person start no more runs.
 - NEW route `DELETE /api/server/principals/{id}/classification`, with a reason. It makes the principal a person again.
 - NEW field `ownerId` on `PATCH /api/server/principals/{id}` for an external service principal.
 - The server refuses a service token for an external service principal.
@@ -48,7 +48,7 @@ Out of scope:
 
 Depends on:
 
-- none
+- The count of the last site administrator that leaves out temporary administrators and accounts that cannot sign in. It is a bug fix with its own pull request, and task 2.0 checks it.
 
 ## Usability
 
@@ -66,7 +66,7 @@ Where the path still costs the person time or surprises them:
 - The assertion of a sign-in has the username of the identity provider, or an empty text. The trusted header with a JWT never gives one. (`pkg/session/method.go (Assertion.UserName)`)
 - LDAP gives the typed name when the configuration names no attribute. (`internal/ldapauth/method.go (Method.assertion)`)
 - The refusal of a sign-in has the code `sign-in.refused`. (`internal/errcode (SignInRefused)`)
-- The store refuses a change that leaves no lasting site administrator. (`internal/store/sqlite`, `internal/store/postgres (guardSiteAdministrator)`)
+- The store refuses a change that leaves no site administrator. The count includes a temporary administrator until the bug fix under "Depends on" is on main. (`internal/store/sqlite`, `internal/store/postgres (guardSiteAdministrator)`)
 - No classification rule, no stored username and no owner exists. Proof: `rg -n -i 'classification_rule|external_username' pkg internal --glob '*.sql'` gives no line.
 
 ## ADR check
@@ -177,7 +177,7 @@ Questions considered and answered:
 - What does a sign-in do for a new account with no username while a rule exists? It refuses, because the server cannot know the kind. An existing person with no username continues to sign in.
 - Is the first username that the server reads a rename? No. A person who signed in before stays a person, the preview counts this person, and an audit entry names the rule that matches. A person record that an administrator made and that never signed in counts as a new account.
 - What happens when the classification would end the last site administrator? The guard of main refuses the change. The server refuses the sign-in too, because the kind is in doubt, and nothing changes. The operator runs `opendustpan host create-temp-admin` and deletes the rule. The next sign-in then passes.
-- Which rights does a classified person keep? The grants and the memberships. The principal cannot use them, because it has no session and no token. The audit entry gives both numbers, so that an administrator can remove them.
+- Which rights does a classified person keep? The grants and the memberships. The principal cannot use them: it has no session and no token, and its saved triggers start no run. Only a job that runs already uses them, to its end. The audit entry gives the numbers, so that an administrator can remove them.
 - How does an external service principal get access? Not with this change. See ADR 369 decision 3 in the ADR check.
 
 Drafted by the PM from ADR 369. Divided on 2026-12-23.
