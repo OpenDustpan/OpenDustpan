@@ -338,12 +338,13 @@ func (s *Service) noteLimitRefusal(
 	}
 
 	if lc.call.Object.IsUnit() {
+
 		var empty Facts
 
 		empty.Schema = accessSchema()
 		rec.Units = []UnitResult{{
 			Unit: UnitRef{Object: lc.call.Object}, UnitID: lc.call.Object.UnitID(),
-			Facts: empty, Digest: digest, Gates: v.results, Result: result,
+			Facts: empty, Digest: digest, Gates: v.results, Cause: "", Result: result,
 		}}
 	} else {
 		rec.Access = &AccessRefusal{Object: lc.call.Object.String(), Digest: digest, Limits: v.results}

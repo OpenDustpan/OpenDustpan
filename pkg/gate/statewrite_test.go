@@ -85,6 +85,12 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 				Ref: "", RefProtected: false, EventSource: "",
 			}
 		}
+	case "mixed":
+		// A subject source with a fault: a job claim with another credential.
+		s.Job = &gate.JobClaim{
+			Job: "42", Phase: "apply", PassedApply: true, Units: []identity.Object{p42Unit()},
+			Ref: "", RefProtected: false, EventSource: "",
+		}
 	case "glass":
 		s.BreakGlassAccount = true
 	case "stale":
@@ -102,6 +108,16 @@ func setServerSubject(s *gate.Subject) {
 		s.Kind, s.Credential = gate.PrincipalService, gate.CredentialServer
 		s.Housekeeping = s.ID == "housekeeping"
 	}
+}
+
+// p42Unit is the unit that the job 42 of the test subjects holds.
+func p42Unit() identity.Object {
+	obj, err := identity.UnitObject("opentofu", "acme", "web")
+	if err != nil {
+		panic(err)
+	}
+
+	return obj
 }
 
 // swFences gives the fence of the namespaces of the test service.
@@ -199,6 +215,7 @@ func newKindSWEnv(
 	t.Helper()
 
 	return newBreakGlassSWEnv(t, swSetup{
+		log:        slog.New(slog.DiscardHandler),
 		units:      units,
 		engineErr:  engineErr,
 		checkErr:   nil,
@@ -214,6 +231,7 @@ func newKindSWEnv(
 // wires no pass store, and a nil now is time.Now. breakGlass gets the store of
 // the test, so a pass store can use its passes and its records.
 type swSetup struct {
+	log        *slog.Logger
 	units      gate.UnitSource
 	engineErr  error
 	checkErr   error
@@ -304,7 +322,7 @@ func newBreakGlassSWEnv(t *testing.T, setup swSetup) swEnv {
 		BreakGlass: passes,
 		Authorizer: bgAuthz{Authorizer: nil},
 		Now:        setup.now,
-		Log:        slog.New(slog.DiscardHandler),
+		Log:        setup.log,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -770,8 +788,23 @@ func badAnswer() error {
 func TestEngineAnswerIsRefused(t *testing.T) {
 	t.Parallel()
 
+	ghost := gate.PolicyID{Scope: gate.InstallationScope(), ID: "ghost"}
+	web := swWrite(t, "alice", "web", gate.OperationLock).Unit.String()
+
 	for name, answers := range map[string][]gate.Answer{
 		"no answer for the request": {},
+		"a match of an unknown gate": {
+			{RequestID: web, Matched: []gate.PolicyID{ghost}, Diagnostics: nil, StateIndependent: nil},
+		},
+		"a diagnostic of an unknown gate": {
+			{
+				RequestID: web, Matched: nil, StateIndependent: nil,
+				Diagnostics: []gate.Diagnostic{{Policy: ghost, Message: "x"}},
+			},
+		},
+		"an unknown gate that needs no state": {
+			{RequestID: web, Matched: nil, Diagnostics: nil, StateIndependent: []gate.PolicyID{ghost}},
+		},
 		"another request ID": {
 			{RequestID: "opentofu:acme/other", Matched: nil, Diagnostics: nil, StateIndependent: nil},
 		},
