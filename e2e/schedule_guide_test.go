@@ -53,8 +53,7 @@ const (
 )
 
 // Match the whole block before substituting fixture IDs or varying the body.
-// Only fixed options and the local server reach curl. Never execute page text.
-func scheduleWrite(t *testing.T, g operatorGuide, index int, body string, status int) []byte {
+func scheduleWriteCommand(t *testing.T, g operatorGuide, index int) (string, string) {
 	t.Helper()
 
 	var route, example, method string
@@ -73,6 +72,14 @@ func scheduleWrite(t *testing.T, g operatorGuide, index int, body string, status
 	if strings.TrimSpace(g.commands[index].Text()) != want {
 		t.Fatalf("schedule block %d differs from the tested command", index+1)
 	}
+	return route, method
+}
+
+// Only fixed options and the local server reach curl. Never execute page text.
+func scheduleWrite(t *testing.T, g operatorGuide, index int, body string, status int) []byte {
+	t.Helper()
+
+	route, method := scheduleWriteCommand(t, g, index)
 	for key, id := range g.ids {
 		route = strings.ReplaceAll(route, "$"+key, id)
 	}
