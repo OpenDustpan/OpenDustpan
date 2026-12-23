@@ -88,8 +88,7 @@ func wantReason(row map[string]any) string {
 		return ReasonLeftOutBefore
 	}
 
-	// The fake checker answers a reason that is not one of the server.
-	return ReasonNotKnown
+	return ReasonBodyJSON
 }
 
 // TestJobBodyFilterLeavesOutEndedJobsOnly is the table of the rows that a
@@ -258,6 +257,25 @@ func TestValidLeftOutRefusesAHostileList(t *testing.T) {
 
 	if err := validLeftOut(nil); err != nil {
 		t.Errorf("no list: validLeftOut = %v, want nil", err)
+	}
+}
+
+// TestAddLeftOutKeepsNoFreeReason proves that the export writes only a fixed
+// reason, also for a checker that answers another text.
+func TestAddLeftOutKeepsNoFreeReason(t *testing.T) {
+	t.Parallel()
+
+	for reason, want := range map[string]string{
+		ReasonRowUnit: ReasonRowUnit, "x); job job-real (y": ReasonNotKnown, "": ReasonNotKnown,
+	} {
+		var row JobRow
+
+		left := noLeftOutJobs()
+		addLeftOut(&left, &row, reason)
+
+		if got := left.Jobs[0].Reason; got != want {
+			t.Errorf("reason %q is stored as %q, want %q", reason, got, want)
+		}
 	}
 }
 
