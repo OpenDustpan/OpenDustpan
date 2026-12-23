@@ -31,6 +31,11 @@ type proxyRecordsPage struct {
 	Last        int                `json:"last"`
 	More        bool               `json:"more"`
 	Records     []proxyRecordsItem `json:"records"`
+	// Completeness says if records are missing.
+	Completeness struct {
+		State   string `json:"state"`
+		Missing int64  `json:"missing"`
+	} `json:"completeness"`
 }
 
 // proxyRecordsItem is one request of the answer.
@@ -47,7 +52,7 @@ type proxyRecordsItem struct {
 // TestJobProxyRecords sends the records of a job proxy with the sender of the
 // launcher to the real server binary, ends the phase, and reads the records with
 // the commands of the guide: an allowed request, a refused one, and one that began
-// just before the end of the phase. The audit log has one entry with the counts.
+// just before the end of the phase, whose end comes after it. The audit log has one entry with the counts.
 func TestJobProxyRecords(t *testing.T) {
 	t.Parallel()
 
@@ -134,9 +139,19 @@ func recordsAProxiedPhase(t *testing.T, env *e2e.Env) string {
 		return launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: "stop"})
 	})
 
+	// The last records come after the end of the phase, and then the end mark.
 	late := []proxyrecord.Record{jobProxyRecord(3, proxyrecord.PartEnd, "last.example.com", http.StatusOK)}
-	if err := sender.SendRecords(ctx, 2, late); !errors.Is(err, proxy.ErrRecordsEnded) {
-		t.Fatalf("send a batch after the end of the phase = %v, want %v", err, proxy.ErrRecordsEnded)
+	if err := sender.SendRecords(ctx, 2, late); err != nil {
+		t.Fatalf("send a batch after the end of the phase: %v", err)
+	}
+
+	if err := sender.EndRecords(ctx, 3, 0); err != nil {
+		t.Fatalf("send the end mark: %v", err)
+	}
+
+	if err := sender.SendRecords(ctx, 3, late); !errors.Is(err, proxy.ErrRecordsEnded) &&
+		!errors.Is(err, proxy.ErrRecordsRefused) {
+		t.Fatalf("send a batch after the end mark = %v, want a refusal", err)
 	}
 
 	return c.job
@@ -154,8 +169,13 @@ func readsJobProxyRecords(t *testing.T, env *e2e.Env, job string) {
 		t.Errorf("digest of the rules = %q, want a SHA-256 digest", first.RulesDigest)
 	}
 
+	if first.Completeness.State != "complete" || first.Completeness.Missing != 0 {
+		t.Errorf("completeness = %+v, want complete with 0 missing", first.Completeness)
+	}
+
 	wantProxyRecords(t, first, proxyRecordsPage{
-		Proxied: true, RulesDigest: first.RulesDigest, Allowed: 2, Refused: 1, Last: 2, More: true,
+		Completeness: first.Completeness,
+		Proxied:      true, RulesDigest: first.RulesDigest, Allowed: 2, Refused: 1, Last: 2, More: true,
 		Records: []proxyRecordsItem{
 			{
 				Seq: 1, Host: "api.example.com", Path: "/v1/items", Allowed: true, Reason: "",
@@ -168,12 +188,13 @@ func readsJobProxyRecords(t *testing.T, env *e2e.Env, job string) {
 		},
 	})
 
-	// The request began just before the end of the phase, so it has no end.
+	// The request began just before the end of the phase, and its end came later.
 	wantProxyRecords(t, jobProxyRecordsPage(t, env, path+"&after=2"), proxyRecordsPage{
-		Proxied: true, RulesDigest: first.RulesDigest, Allowed: 2, Refused: 1, Last: 3, More: false,
+		Completeness: first.Completeness,
+		Proxied:      true, RulesDigest: first.RulesDigest, Allowed: 2, Refused: 1, Last: 3, More: false,
 		Records: []proxyRecordsItem{{
 			Seq: 3, Host: "last.example.com", Path: "/v1/items", Allowed: true, Reason: "",
-			Status: 0, End: "not-recorded",
+			Status: http.StatusOK, End: "recorded",
 		}},
 	})
 
@@ -186,6 +207,10 @@ func readsJobProxyRecords(t *testing.T, env *e2e.Env, job string) {
 	if err != nil || status != http.StatusOK || strings.Count(body, "proxy-phase-ended") != 1 {
 		t.Errorf("audit entries = %d, %v with %d entries for the phase, want 1", status, err,
 			strings.Count(body, "proxy-phase-ended"))
+	}
+
+	if late := strings.Count(body, "proxy-records-late"); late != 2 {
+		t.Errorf("audit entries of late records = %d, want 2: the batch and the mark", late)
 	}
 }
 

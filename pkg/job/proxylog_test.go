@@ -77,12 +77,12 @@ func TestCountProxyRecords(t *testing.T) {
 		ok    bool
 		want  int64
 	}{
-		"the open log":     {job.StepKey{Phase: 0, Name: job.ProxyLogStep, Token: 1}, time.Time{}, true, 1},
-		"a step log":       {job.StepKey{Phase: 0, Name: "init", Token: 1}, time.Time{}, true, 0},
-		"another claim":    {job.StepKey{Phase: 0, Name: job.ProxyLogStep, Token: 2}, time.Time{}, false, 0},
-		"a log that ended": {job.StepKey{Phase: 0, Name: job.ProxyLogStep, Token: 1}, at, false, 0},
-		"another phase":    {job.StepKey{Phase: 1, Name: job.ProxyLogStep, Token: 1}, time.Time{}, false, 0},
-		"no phase":         {job.StepKey{Phase: -1, Name: job.ProxyLogStep, Token: 1}, time.Time{}, false, 0},
+		"the open log":     {job.StepKey{Phase: 0, Name: job.ProxyLogStep, Token: 1, LateAt: time.Time{}}, time.Time{}, true, 1},
+		"a step log":       {job.StepKey{Phase: 0, Name: "init", Token: 1, LateAt: time.Time{}}, time.Time{}, true, 0},
+		"another claim":    {job.StepKey{Phase: 0, Name: job.ProxyLogStep, Token: 2, LateAt: time.Time{}}, time.Time{}, false, 0},
+		"a log that ended": {job.StepKey{Phase: 0, Name: job.ProxyLogStep, Token: 1, LateAt: time.Time{}}, at, false, 0},
+		"another phase":    {job.StepKey{Phase: 1, Name: job.ProxyLogStep, Token: 1, LateAt: time.Time{}}, time.Time{}, false, 0},
+		"no phase":         {job.StepKey{Phase: -1, Name: job.ProxyLogStep, Token: 1, LateAt: time.Time{}}, time.Time{}, false, 0},
 	} {
 		// The literals name no field on purpose: this test needs only the token
 		// and the end.

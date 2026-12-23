@@ -474,19 +474,24 @@ func TestBodyRefusesDamagedProxyLogs(t *testing.T) {
 	digest := strings.Repeat("ee", 32)
 
 	for name, tt := range map[string]struct{ from, to string }{
-		"a session with a line break":     {`"session":"rps-1"`, `"session":"x\rFAKE"`},
-		"an empty session":                {`"session":"rps-1"`, `"session":""`},
-		"a session that is too long":      {`"session":"rps-1"`, `"session":"` + strings.Repeat("x", 5000) + `"`},
-		"a digest with a line break":      {digest, `FAKE\rvalue`},
-		"a digest that is not a SHA-256":  {digest, "FAKE"},
-		"a negative count of allowed":     {`"allowed":7`, `"allowed":-7`},
-		"a negative count of refused":     {`"refused":8`, `"refused":-8`},
-		"a count above the limit":         {`"allowed":7`, `"allowed":65536001`},
-		"a count at the end of int64":     {`"refused":8`, `"refused":9223372036854775807`},
-		"a phase kind with a line break":  {`"kind":"deliver"`, `"kind":"plan\rFAKE"`},
-		"an unknown phase kind":           {`"kind":"deliver"`, `"kind":"FAKE"`},
-		"an operation with a line break":  {`"operation":"dop-1"`, `"operation":"op\rFAKE"`},
-		"an operation that is too long":   {`"operation":"dop-1"`, `"operation":"` + strings.Repeat("o", 200) + `"`},
+		"a session with a line break":    {`"session":"rps-1"`, `"session":"x\rFAKE"`},
+		"an empty session":               {`"session":"rps-1"`, `"session":""`},
+		"a session that is too long":     {`"session":"rps-1"`, `"session":"` + strings.Repeat("x", 5000) + `"`},
+		"a digest with a line break":     {digest, `FAKE\rvalue`},
+		"a digest that is not a SHA-256": {digest, "FAKE"},
+		"a negative count of allowed":    {`"allowed":7`, `"allowed":-7`},
+		"a negative count of refused":    {`"refused":8`, `"refused":-8`},
+		"a count above the limit":        {`"allowed":7`, `"allowed":65536001`},
+		"a count at the end of int64":    {`"refused":8`, `"refused":9223372036854775807`},
+		"a phase kind with a line break": {`"kind":"deliver"`, `"kind":"plan\rFAKE"`},
+		"an unknown phase kind":          {`"kind":"deliver"`, `"kind":"FAKE"`},
+		"an operation with a line break": {`"operation":"dop-1"`, `"operation":"op\rFAKE"`},
+		"an operation that is too long":  {`"operation":"dop-1"`, `"operation":"` + strings.Repeat("o", 200) + `"`},
+		"a mark with negative batches":   {`"allowed":7`, `"mark":{"batches":-1,"missing":0},"allowed":7`},
+		"a mark with a negative count":   {`"allowed":7`, `"mark":{"batches":0,"missing":-1},"allowed":7`},
+		"a mark with a huge count": {
+			`"allowed":7`, `"mark":{"batches":0,"missing":9223372036854775807},"allowed":7`,
+		},
 		"a negative token of the session": {`"token":3,"owner":"@runner"`, `"token":-3,"owner":"@runner"`},
 	} {
 		t.Run(name, func(t *testing.T) {

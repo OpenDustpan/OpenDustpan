@@ -69,6 +69,9 @@ type proxyRecordsResponse struct {
 	Last int64 `json:"last"`
 	// More says that the phase has a record after this page now.
 	More bool `json:"more"`
+	// Completeness says if the server has each record of the phase. It is null for a
+	// phase with no job proxy.
+	Completeness *recordsCompleteness `json:"completeness"`
 }
 
 // proxyRecordResponse is one request of a step.
@@ -180,7 +183,7 @@ func (h *Handler) readProxyRecords(
 ) (*proxyRecordsResponse, error) {
 	page := &recordsPage{q: q, seq: 0, past: 0, open: nil, out: &proxyRecordsResponse{
 		Proxied: len(p.ProxyLogs) > 0, RulesDigest: "", Allowed: 0, Refused: 0,
-		Records: []proxyRecordResponse{}, Last: q.after, More: false,
+		Records: []proxyRecordResponse{}, Last: q.after, More: false, Completeness: h.completenessOf(p),
 	}}
 
 	for i := range p.ProxyLogs {

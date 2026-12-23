@@ -607,8 +607,19 @@ type ProxyRule struct {
 // ProxyRecordsRequest is one batch of the records of the job proxy: 1 to
 // MaxProxyRecords records, in the order in which the job proxy made them. The
 // server refuses the whole batch when one record is not valid.
+//
+// With Last, the request is the end mark of the log: it has no records, and its number
+// is the number of the batches before it. No batch comes after it. The server takes the
+// last batches and the end mark for 30 seconds after the end of the phase.
 type ProxyRecordsRequest struct {
-	Records []ProxyRecord `json:"records"`
+	Records []ProxyRecord     `json:"records"`
+	Last    *ProxyRecordsLast `json:"last,omitempty"`
+}
+
+// ProxyRecordsLast is the end mark of the records of a job proxy.
+type ProxyRecordsLast struct {
+	// Missing is the number of the records that the job proxy could not send.
+	Missing int64 `json:"missing"`
 }
 
 // ProxyRecord is one part of the record of one request. It has no field for a

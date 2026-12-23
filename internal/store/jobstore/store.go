@@ -1191,7 +1191,7 @@ func clonePhases(in []job.Phase) []job.Phase {
 }
 
 // cloneProxyLogs copies the log versions too, because the end of a phase
-// changes them.
+// changes them. No write changes an end mark in place.
 func cloneProxyLogs(in []job.ProxyLog) []job.ProxyLog {
 	out := slices.Clone(in)
 

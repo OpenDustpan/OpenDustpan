@@ -72,8 +72,9 @@ func TestAppendProxyRecordsStopsBeforeTheStore(t *testing.T) {
 		"a number above the end": {batch, nil, MaxLogChunks, 0, ErrInvalid},
 		"an empty batch":         {proxyrecord.RecordBatch{}, []ProxyLog{open}, 0, 0, ErrInvalid},
 		"no proxy log":           {batch, nil, 0, 1, ErrInvalid},
-		"an ended proxy log":     {batch, []ProxyLog{ended}, 0, 1, ErrClaimLost},
 		"another operation":      {batch, []ProxyLog{open}, 0, 1, ErrInvalid},
+		// A log that ended takes late records, with the same checks.
+		"another operation late": {batch, []ProxyLog{ended}, 0, 1, ErrInvalid},
 	} {
 		var j Job
 
@@ -189,7 +190,7 @@ func TestCountProxyRecordsStopsAtTheLimit(t *testing.T) {
 		j.Phases = make([]Phase, 1)
 		j.Phases[0].ProxyLogs = []ProxyLog{l}
 
-		err := CountProxyRecords(&j, StepKey{Phase: 0, Name: ProxyLogStep, Token: 1}, n)
+		err := CountProxyRecords(&j, StepKey{Phase: 0, Name: ProxyLogStep, Token: 1, LateAt: time.Time{}}, n)
 		if got := j.Phases[0].ProxyLogs[0].Counts; !errors.Is(err, ErrInvalid) || got != l.Counts {
 			t.Errorf("%s: CountProxyRecords = %v with %+v, want ErrInvalid and no change", name, err, got)
 		}
@@ -288,7 +289,7 @@ func TestCreateLogRecordNeedsAnOpenStep(t *testing.T) {
 		j.Phases = make([]Phase, 1)
 		j.Phases[0].Steps = []StepRecord{step}
 
-		err := CreateLogRecord(&j, StepKey{Phase: tt.phase, Name: "init", Token: 1}, &log)
+		err := CreateLogRecord(&j, StepKey{Phase: tt.phase, Name: "init", Token: 1, LateAt: time.Time{}}, &log)
 		if !errors.Is(err, ErrInvalid) || j.Phases[0].Steps[0].Log != tt.log {
 			t.Errorf("%s: CreateLogRecord = %v; want ErrInvalid and no other log", name, err)
 		}

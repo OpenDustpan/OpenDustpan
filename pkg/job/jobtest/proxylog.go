@@ -270,11 +270,6 @@ func testProxyAppend(t *testing.T, h RecorderHarness) {
 		t.Fatalf("Finish = %v", err)
 	}
 
-	// The sender must stop, so the error is not the one of a bad batch.
-	if err = appendProxy(t, h, a, chunksPair, first); !errors.Is(err, job.ErrClaimLost) {
-		t.Fatalf("append after the end of the phase = %v; want ErrClaimLost", err)
-	}
-
 	if got, err := readLog(t, h, logs[0].Log.ID); err != nil || string(got) != want {
 		t.Fatalf("read after the end of the phase = %q, %v; want %q", got, err, want)
 	}

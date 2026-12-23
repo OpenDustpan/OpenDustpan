@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -329,7 +330,7 @@ func (m *memDB) store(next *job.Job, now time.Time) {
 // memKey returns the key of the record of the step called name under the claim
 // pc.
 func memKey(pc *job.PhaseClaim, name string) job.StepKey {
-	return job.StepKey{Phase: pc.Phase, Token: pc.Claim.Token, Name: name}
+	return job.StepKey{Phase: pc.Phase, Token: pc.Claim.Token, Name: name, LateAt: time.Time{}}
 }
 
 // BeginStep implements job.RecordStore.
@@ -411,9 +412,13 @@ func (m *memDB) ReserveLogChunk(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	next, err := m.guard(ctx, pc)
+	next, key, err := m.guardLog(ctx, pc, step)
 	if err != nil {
 		return job.ChunkPlan{}, err
+	}
+
+	if err = job.CheckLateRecords(&next, key, c.Newest); err != nil {
+		return job.ChunkPlan{}, fmt.Errorf("reserve log chunk: %w", err)
 	}
 
 	lookup := func(version string, seq int) (job.ChunkRow, bool, error) {
@@ -427,7 +432,7 @@ func (m *memDB) ReserveLogChunk(
 		template = &newLog.Log
 	}
 
-	plan, err := c.Caps.PlanChunk(&next, memKey(&pc, step), c, template, lookup)
+	plan, err := c.Caps.PlanChunk(&next, key, c, template, lookup)
 	if err != nil {
 		return job.ChunkPlan{}, fmt.Errorf("reserve log chunk: %w", err)
 	}
@@ -441,7 +446,7 @@ func (m *memDB) ReserveLogChunk(
 
 		log := newLog.Log
 
-		key, keyErr := m.newKey(
+		itemKey, keyErr := m.newKey(
 			ctx,
 			pc.Fence,
 			&memNewItem{mk: newLog.NewKey, ref: newLog.Ref, kind: secret.ItemKindJobLog, id: log.ID},
@@ -450,9 +455,9 @@ func (m *memDB) ReserveLogChunk(
 			return job.ChunkPlan{}, fmt.Errorf("reserve log chunk: %w", keyErr)
 		}
 
-		log.ItemKey = key.ID
+		log.ItemKey = itemKey.ID
 
-		if createErr := job.CreateLogRecord(&next, memKey(&pc, step), &log); createErr != nil {
+		if createErr := job.CreateLogRecord(&next, key, &log); createErr != nil {
 			return job.ChunkPlan{}, fmt.Errorf("reserve log chunk: %w", createErr)
 		}
 
@@ -505,9 +510,13 @@ func (m *memDB) ConfirmLogChunk(ctx context.Context, pc job.PhaseClaim, c job.Ch
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	next, err := m.guard(ctx, pc)
+	next, key, err := m.guardLog(ctx, pc, c.Step)
 	if err != nil {
 		return false, err
+	}
+
+	if err = job.CheckLateRecords(&next, key, c.Newest); err != nil {
+		return false, fmt.Errorf("confirm log chunk: %w", err)
 	}
 
 	row, ok := m.records.chunks[c.Version][c.Seq]
@@ -515,7 +524,7 @@ func (m *memDB) ConfirmLogChunk(ctx context.Context, pc job.PhaseClaim, c job.Ch
 		return false, fmt.Errorf("%w: chunk %d of log %s was not reserved", job.ErrInvalid, c.Seq, c.Version)
 	}
 
-	changed, err := job.ConfirmChunkRecord(&next, memKey(&pc, c.Step), c.Version, c.Seq, row)
+	changed, err := job.ConfirmChunkRecord(&next, key, c.Version, c.Seq, row)
 	if err != nil {
 		return false, fmt.Errorf("confirm log chunk: %w", err)
 	}
@@ -535,9 +544,11 @@ func (m *memDB) ConfirmLogChunk(ctx context.Context, pc job.PhaseClaim, c job.Ch
 	}
 
 	if changed {
-		if countErr := job.CountProxyRecords(&next, memKey(&pc, c.Step), c.Counts); countErr != nil {
+		if countErr := job.CountProxyRecords(&next, key, c.Counts); countErr != nil {
 			return false, countErr
 		}
+
+		m.appendLate(&next, key, c.Counts, nil)
 
 		m.store(&next, time.Now().UTC())
 	}
@@ -547,6 +558,64 @@ func (m *memDB) ConfirmLogChunk(ctx context.Context, pc job.PhaseClaim, c job.Ch
 	m.records.chunks[c.Version][c.Seq] = row
 
 	return true, nil
+}
+
+// guardLog is guard for a write to the log of step. For the proxy log it also takes the
+// claim that ended the phase. The caller holds m.mu.
+func (m *memDB) guardLog(ctx context.Context, pc job.PhaseClaim, step string) (job.Job, job.StepKey, error) {
+	next, err := m.guard(ctx, pc)
+	if err == nil {
+		return next, memKey(&pc, step), nil
+	}
+
+	if step != job.ProxyLogStep || !errors.Is(err, job.ErrClaimLost) {
+		return job.Job{}, job.StepKey{}, err
+	}
+
+	j, ok := m.lookup(pc.Job)
+	if !ok {
+		return job.Job{}, job.StepKey{}, job.ErrNotFound
+	}
+
+	next = copyJob(j)
+
+	key, err := job.LateProxyKey(&next, &pc, time.Now().UTC())
+	if err != nil {
+		return job.Job{}, job.StepKey{}, fmt.Errorf("late proxy log: %w", err)
+	}
+
+	return next, key, nil
+}
+
+// appendLate appends the audit entry of a late write. The caller holds m.mu.
+func (m *memDB) appendLate(j *job.Job, k job.StepKey, n proxyrecord.RecordCounts, mark *job.ProxyLogMark) {
+	if e := job.LateProxyEntry(j, k, n, mark); e != nil {
+		ns := j.Spec.Unit.Namespace()
+		m.audit[ns] = append(m.audit[ns], *e)
+	}
+}
+
+// MarkProxyLog implements job.RecordStore.
+func (m *memDB) MarkProxyLog(ctx context.Context, pc job.PhaseClaim, session string, mark job.ProxyLogMark) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	next, key, err := m.guardLog(ctx, pc, job.ProxyLogStep)
+	if err != nil {
+		return err
+	}
+
+	changed, err := job.MarkProxyLogRecord(&next, key, session, mark)
+	if err != nil {
+		return fmt.Errorf("mark proxy log: %w", err)
+	}
+
+	if changed {
+		m.appendLate(&next, key, proxyrecord.RecordCounts{Allowed: 0, Refused: 0}, &mark)
+		m.store(&next, time.Now().UTC())
+	}
+
+	return nil
 }
 
 // OpenProxyLog implements job.RecordStore.

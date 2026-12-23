@@ -37,11 +37,28 @@ type fakeSender struct {
 	mu   sync.Mutex
 	errs []error
 	sent []sentBatch
+	// ends are the end marks.
+	ends []sentEnd
+}
+
+// sentEnd is one call of EndRecords.
+type sentEnd struct {
+	batches int
+	missing int64
+}
+
+func (s *fakeSender) EndRecords(_ context.Context, batches int, missing int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.ends = append(s.ends, sentEnd{batches: batches, missing: missing})
+
+	return nil
 }
 
 // newSender returns a sender that answers its first calls with errs.
 func newSender(errs ...error) *fakeSender {
-	return &fakeSender{mu: sync.Mutex{}, errs: errs, sent: nil}
+	return &fakeSender{mu: sync.Mutex{}, errs: errs, sent: nil, ends: nil}
 }
 
 func (s *fakeSender) SendRecords(_ context.Context, seq int, records []proxyrecord.Record) error {
@@ -258,6 +275,33 @@ func TestSessionSender(t *testing.T) {
 
 			wantBatchRequest(t, tr.last)
 		})
+	}
+}
+
+// TestSessionSenderEnds checks the request of the end mark, and its final answers.
+func TestSessionSenderEnds(t *testing.T) {
+	t.Parallel()
+
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for body, want := range map[string]error{
+		`{"code":"claim-lost","message":"m"}`: proxy.ErrRecordsEnded,
+		`{"code":"conflict","message":"m"}`:   proxy.ErrRecordsRefused,
+	} {
+		tr := &answerTransport{status: http.StatusConflict, body: body, last: nil}
+		client := &session.Client{
+			Server: "https://dustpan.test", Transport: tr, Release: "0.4.0", Now: nil, StepUser: nil,
+		}
+
+		wantFinal(t, runnerproxysvc.NewSessionSender(client, "rps-one", key).EndRecords(t.Context(), 7, 12), want)
+
+		if got := string(tr.last.Body); got != `{"records":[],"last":{"missing":12}}` ||
+			tr.last.Path != "/runner/v1/proxy/session/records/7" {
+			t.Errorf("request = %s %s, want the mark with the number 7", tr.last.Path, got)
+		}
 	}
 }
 
@@ -488,6 +532,12 @@ func TestRefusedRecordsLine(t *testing.T) {
 
 // hangingSender answers only when its context ends.
 type hangingSender struct{}
+
+func (hangingSender) EndRecords(ctx context.Context, _ int, _ int64) error {
+	<-ctx.Done()
+
+	return fmt.Errorf("no answer: %w", ctx.Err())
+}
 
 func (hangingSender) SendRecords(ctx context.Context, _ int, _ []proxyrecord.Record) error {
 	<-ctx.Done()

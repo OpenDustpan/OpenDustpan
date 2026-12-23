@@ -1590,6 +1590,77 @@ func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error
 		return runner.Session{}, runner.ErrClaimLost
 	}
 
+	return jobSessionOf(&row)
+}
+
+// LateProxySession implements runner.SessionStore.
+func (r *Runners) LateProxySession(ctx context.Context, id string) (runner.LateSession, error) {
+	var (
+		row   db.GetRunnerSessionRow
+		claim db.GetRunnerClaimRow
+	)
+
+	r.store.mu.RLock()
+	defer r.store.mu.RUnlock()
+
+	err := r.store.inTx(ctx, func(q *db.Queries) error {
+		var err error
+
+		row, err = q.GetRunnerSession(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return runner.ErrNotFound
+		}
+
+		if err != nil {
+			return fmt.Errorf("select job session: %w", err)
+		}
+
+		if row.Kind != string(runner.SessionKindProxy) {
+			return runner.ErrClaimLost
+		}
+
+		if row.RunnerRetiredAtMs != 0 {
+			return runner.ErrRetired
+		}
+
+		op, err := q.GetDurableOperation(ctx, row.OperationID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return runner.ErrClaimLost
+		}
+
+		if err != nil {
+			return fmt.Errorf("select durable operation: %w", err)
+		}
+
+		if !durable.State(op.State).Terminal() || op.ClaimToken != row.Token {
+			return runner.ErrClaimLost
+		}
+
+		claim, err = q.GetRunnerClaim(ctx, db.GetRunnerClaimParams{OperationID: row.OperationID, Token: row.Token})
+		if errors.Is(err, sql.ErrNoRows) {
+			return runner.ErrClaimLost
+		}
+
+		if err != nil {
+			return fmt.Errorf("select claim: %w", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return runner.LateSession{}, err
+	}
+
+	sess, err := jobSessionOf(&row)
+	if err != nil {
+		return runner.LateSession{}, err
+	}
+
+	return runner.LateSession{Session: sess, Job: claim.JobID, Phase: int(claim.Phase)}, nil
+}
+
+// jobSessionOf maps the row of a job session.
+func jobSessionOf(row *db.GetRunnerSessionRow) (runner.Session, error) {
 	stepUser, hasStep, err := codec.StepUserFromColumns(codec.StepUserColumns{
 		UID: row.StepUid.Int64, GID: row.StepGid.Int64, HasUID: row.StepUid.Valid, HasGID: row.StepGid.Valid,
 	})

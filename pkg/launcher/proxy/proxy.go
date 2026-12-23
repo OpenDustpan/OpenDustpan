@@ -522,6 +522,11 @@ func (p *Proxy) begin(w http.ResponseWriter) bool {
 			return true
 		}
 
+		// After the end of the phase no log shows a request.
+		if !errors.Is(err, ErrRecordsEnded) {
+			p.queue.miss()
+		}
+
 		p.wg.Done()
 	}
 
@@ -590,10 +595,17 @@ func (p *Proxy) finish(rec *Record, to peer) {
 // note queues an extra record when a slot is free. It is for an event that
 // ends a connection, so a missing record cannot let a request pass.
 func (p *Proxy) note(rec *Record) {
-	if p.queue.reserve(1) == nil {
+	err := p.queue.reserve(1)
+	if err == nil {
 		rec.Time = p.cfg.Now()
 		cleanRecord(rec)
 		p.queue.put(queued{rec: *rec, to: toHost, size: 0})
+
+		return
+	}
+
+	if !errors.Is(err, ErrRecordsEnded) {
+		p.queue.miss()
 	}
 }
 

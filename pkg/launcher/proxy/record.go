@@ -144,8 +144,13 @@ type queued struct {
 // same batch again, with no other record in it. An error that wraps
 // ErrRecordsRefused or ErrRecordsEnded is final: the job proxy gives no more
 // records, and it refuses each new request. Write must not keep recs.
+//
+// End comes once, after the last Write. missing is the number of the records and of
+// the refused requests that no batch has, so 0 says that the records are complete.
+// After an error the job proxy can call End again with the same number.
 type Records interface {
 	Write(recs []Record) error
+	End(missing int64) error
 }
 
 // maxBatchBytes limits the bytes of a batch, as recordBytes counts them. The
@@ -220,7 +225,9 @@ type recordQueue struct {
 	// final is the final error of the sink, or nil.
 	final error
 	// lost counts the records that a final error lost.
-	lost   int
+	lost int
+	// missed counts the requests that the job proxy refused with no record.
+	missed int
 	closed bool
 }
 
@@ -238,7 +245,7 @@ func newRecordQueue(cfg queueConfig) *recordQueue {
 		sink: cfg.sink, size: cfg.size, retry: cfg.retry, interval: cfg.interval,
 		wake: make(chan struct{}, 1), done: make(chan struct{}), wg: sync.WaitGroup{},
 		mu: sync.Mutex{}, used: 0, waiting: nil, held: 0, bytes: 0, soon: false, hurried: false,
-		final: nil, lost: 0, closed: false,
+		final: nil, lost: 0, missed: 0, closed: false,
 	}
 
 	q.wg.Go(q.drain)
@@ -517,10 +524,53 @@ func (q *recordQueue) rest(d time.Duration, early func() bool) bool {
 	return true
 }
 
-// close stops the goroutine and tries one write for each batch that is left. After
+// miss counts a request that the job proxy refused with no record.
+func (q *recordQueue) miss() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	q.missed++
+}
+
+// endTries is the number of the calls of End after errors that are not final.
+const endTries = 3
+
+// close flushes the records, and then tells the sink how many are missing.
+func (q *recordQueue) close() error {
+	return errors.Join(q.flush(), q.mark())
+}
+
+// mark gives the sink the number of the missing records. After the end of the phase of
+// the sink nothing takes it.
+func (q *recordQueue) mark() error {
+	q.mu.Lock()
+	missing := int64(q.lost) + int64(q.missed) + int64(len(q.waiting))
+	over := errors.Is(q.final, ErrRecordsEnded)
+	q.mu.Unlock()
+
+	if over {
+		return nil
+	}
+
+	for try := 1; ; try++ {
+		err := q.sink.End(missing)
+		if err == nil {
+			return nil
+		}
+
+		final := errors.Is(err, ErrRecordsRefused) || errors.Is(err, ErrRecordsEnded)
+		if final || try == endTries {
+			return fmt.Errorf("end the records with %d missing: %w", missing, err)
+		}
+
+		time.Sleep(q.retry)
+	}
+}
+
+// flush stops the goroutine and tries one write for each batch that is left. After
 // flushLimit it starts no more writes. A write that runs then still ends in its own
 // time. It returns ErrRecordsLost when the sink does not take them all.
-func (q *recordQueue) close() error {
+func (q *recordQueue) flush() error {
 	q.mu.Lock()
 	q.closed = true
 	q.mu.Unlock()
@@ -614,6 +664,13 @@ func (qs recordQueues) reserve(n int) error {
 	}
 
 	return nil
+}
+
+// miss counts, for each sink, a request that the job proxy refused with no record.
+func (qs recordQueues) miss() {
+	for _, q := range qs {
+		q.miss()
+	}
 }
 
 // free gives back n slots of each queue.

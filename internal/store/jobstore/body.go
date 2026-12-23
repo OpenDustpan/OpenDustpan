@@ -124,6 +124,14 @@ type proxyLogBody struct {
 	Allowed     int64     `json:"allowed"`
 	Refused     int64     `json:"refused"`
 	Log         *logBody  `json:"log"`
+	// Mark is absent from a log with no end mark.
+	Mark *proxyMarkBody `json:"mark,omitempty"`
+}
+
+// proxyMarkBody is the stored form of job.ProxyLogMark.
+type proxyMarkBody struct {
+	Batches int   `json:"batches"`
+	Missing int64 `json:"missing"`
 }
 
 // runAsBody is the stored form of job.RunAs.
@@ -412,6 +420,7 @@ func encodeProxyLogs(in []job.ProxyLog) []proxyLogBody {
 		out = append(out, proxyLogBody{
 			Token: l.Token, Owner: l.Owner, Session: l.Session, RulesDigest: l.RulesDigest, OpenedAt: l.OpenedAt,
 			EndedAt: l.EndedAt, Allowed: l.Counts.Allowed, Refused: l.Counts.Refused, Log: encodeLog(l.Log),
+			Mark: (*proxyMarkBody)(l.Mark),
 		})
 	}
 
@@ -430,7 +439,7 @@ func decodeProxyLogs(in []proxyLogBody) []job.ProxyLog {
 		out = append(out, job.ProxyLog{
 			Token: b.Token, Owner: b.Owner, Session: b.Session, RulesDigest: b.RulesDigest, OpenedAt: b.OpenedAt,
 			EndedAt: b.EndedAt, Counts: proxyrecord.RecordCounts{Allowed: b.Allowed, Refused: b.Refused},
-			Log: decodeLog(b.Log),
+			Log: decodeLog(b.Log), Mark: (*job.ProxyLogMark)(b.Mark),
 		})
 	}
 

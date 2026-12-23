@@ -37,6 +37,11 @@ type recordsAnswer struct {
 	More        bool           `json:"more"`
 	ErrorCode   string         `json:"errorCode"`
 	Records     []recordAnswer `json:"records"`
+	// Completeness is null for a phase with no job proxy.
+	Completeness *struct {
+		State   string `json:"state"`
+		Missing *int64 `json:"missing"`
+	} `json:"completeness"`
 }
 
 // recordAnswer is one record of the answer.
@@ -121,6 +126,7 @@ func proxiedJob(t *testing.T, versions ...string) job.Job {
 			EndedAt:     log.ClosedAt,
 			Counts:      proxyrecord.RecordCounts{Allowed: 2, Refused: 1},
 			Log:         &log,
+			Mark:        &job.ProxyLogMark{Batches: 1, Missing: int64(i)},
 		})
 	}
 
@@ -200,6 +206,11 @@ func TestProxyRecordsPages(t *testing.T) {
 			got.RulesDigest != "sha256:"+strings.Repeat("ab", 32) {
 			t.Errorf("%q: the phase = %+v, want 4 allowed, 2 refused and the digest", tt.query, got)
 		}
+
+		// The second job proxy said that one record is missing.
+		if c := got.Completeness; c == nil || c.State != "not-complete" || c.Missing == nil || *c.Missing != 1 {
+			t.Errorf("%q: completeness = %+v, want not-complete with 1", tt.query, c)
+		}
 	}
 }
 
@@ -222,6 +233,10 @@ func TestProxyRecordsOfAPhaseWithNoProxy(t *testing.T) {
 		h := logHandler(t, logHolds(), newFakeJobs(tt.job), twoLogs(t))
 
 		status, got := readRecords(t, h, "?phase=plan")
+		if (got.Completeness != nil) != tt.proxied {
+			t.Errorf("%s: completeness = %+v, want one only with a job proxy", name, got.Completeness)
+		}
+
 		if status != http.StatusOK || got.Proxied != tt.proxied || got.Records == nil || len(got.Records) != 0 {
 			t.Errorf("%s = %d %+v, want 200, proxied %t and an empty list", name, status, got, tt.proxied)
 		}

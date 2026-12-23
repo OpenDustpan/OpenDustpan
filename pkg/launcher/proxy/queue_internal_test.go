@@ -27,6 +27,25 @@ type queueSink struct {
 	mu      sync.Mutex
 	err     error
 	batches [][]int64
+	// ends are the numbers that End got, and endErrs its next answers.
+	ends    []int64
+	endErrs []error
+}
+
+func (s *queueSink) End(missing int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.ends = append(s.ends, missing)
+
+	if len(s.endErrs) == 0 {
+		return nil
+	}
+
+	err := s.endErrs[0]
+	s.endErrs = s.endErrs[1:]
+
+	return err
 }
 
 func (s *queueSink) Write(recs []Record) error {
@@ -68,7 +87,7 @@ type queueEnv struct {
 func newQueueEnv(t *testing.T, size int, err error) *queueEnv {
 	t.Helper()
 
-	sink := &queueSink{mu: sync.Mutex{}, err: err, batches: nil}
+	sink := &queueSink{mu: sync.Mutex{}, err: err, batches: nil, ends: nil, endErrs: nil}
 
 	return &queueEnv{
 		t: t, sink: sink, last: 0,
@@ -497,6 +516,8 @@ func TestQueueHurryAgain(t *testing.T) {
 // slowSink takes each batch after a time.
 type slowSink struct{ wait func() }
 
+func (slowSink) End(int64) error { return nil }
+
 func (s slowSink) Write([]Record) error {
 	s.wait()
 
@@ -662,6 +683,8 @@ func TestQueueCloseAfterALateRefusal(t *testing.T) {
 
 // refusingSink refuses each batch for good after a time.
 type refusingSink struct{ wait func() }
+
+func (refusingSink) End(int64) error { return nil }
 
 func (s refusingSink) Write([]Record) error {
 	s.wait()

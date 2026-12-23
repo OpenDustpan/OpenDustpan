@@ -105,6 +105,17 @@ type phaseResponse struct {
 	Approvals    []approvalResponse   `json:"approvals"`
 	StartedAt    *time.Time           `json:"startedAt,omitempty"`
 	FinishedAt   *time.Time           `json:"finishedAt,omitempty"`
+	// ProxyRecords says if the connection records of the phase are complete. It is
+	// absent for a phase with no job proxy.
+	ProxyRecords *recordsCompleteness `json:"proxyRecords,omitempty"`
+}
+
+// recordsCompleteness says if the server has each connection record of a phase.
+type recordsCompleteness struct {
+	// State is pending, complete or not-complete.
+	State string `json:"state"`
+	// Missing is the number of the missing records, or null when it is not known.
+	Missing *int64 `json:"missing"`
 }
 
 type stepRecordResponse struct {
@@ -232,7 +243,7 @@ func (h *Handler) getJob(w http.ResponseWriter, r *http.Request, _ identity.Prin
 // the job. A failed read of the pool answers 500, and never a document with a
 // silent blank in place of the name.
 func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, status int, j *job.Job) {
-	out := toJobResponse(j, h.approvers, h.freshGuard.Required(ctx))
+	out := h.jobResponse(j, h.freshGuard.Required(ctx))
 
 	name, err := h.poolName(ctx, j)
 	if err != nil {
@@ -267,7 +278,7 @@ func (h *Handler) answerStartedJob(ctx context.Context, w http.ResponseWriter, s
 func (h *Handler) writeStartedJob(
 	ctx context.Context, w http.ResponseWriter, status int, j *job.Job, freshRequired bool,
 ) {
-	out := toJobResponse(j, h.approvers, freshRequired)
+	out := h.jobResponse(j, freshRequired)
 
 	name, err := h.poolName(ctx, j)
 	if err != nil {
@@ -381,6 +392,27 @@ func locationSourceOf(s *job.Spec) string {
 	}
 }
 
+// jobResponse maps a job to its wire shape, with the values that need the clock.
+func (h *Handler) jobResponse(j *job.Job, freshRequired bool) jobResponse {
+	out := toJobResponse(j, h.approvers, freshRequired)
+
+	for i := range out.Phases {
+		out.Phases[i].ProxyRecords = h.completenessOf(&j.Phases[i])
+	}
+
+	return out
+}
+
+// completenessOf returns the completeness of the connection records of p, or nil.
+func (h *Handler) completenessOf(p *job.Phase) *recordsCompleteness {
+	c := job.ProxyRecordsCompleteness(p, h.clock())
+	if c == nil {
+		return nil
+	}
+
+	return &recordsCompleteness{State: string(c.State), Missing: c.Missing}
+}
+
 // toJobResponse maps a job to its wire shape.
 func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) jobResponse {
 	out := jobResponse{
@@ -474,7 +506,7 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 		Kind: string(p.Kind), Claims: p.Claims, Executor: p.Executor, StateVersion: p.StateVersion,
 		Steps: make([]stepRecordResponse, 0, len(p.Steps)), Plan: nil, Gates: make([]gateResponse, 0, len(p.Gates)),
 		Approvals: make([]approvalResponse, 0, len(p.Approvals)), StartedAt: timeOrNil(p.StartedAt),
-		FinishedAt: timeOrNil(p.FinishedAt),
+		FinishedAt: timeOrNil(p.FinishedAt), ProxyRecords: nil,
 	}
 
 	for i := range p.Steps {

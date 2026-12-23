@@ -10,8 +10,8 @@ A **developer** reads the connection records of an apply, to see each host that 
 
 The decision of 22 December 2026 is: "The server takes records for at most 30 seconds after the end of the phase, only from the same proxy session, only records (nothing else that the session could do), only with a request time before the end of the phase, and with the same size limits. A second batch after the last one is refused." And: "The job shows "connection records are not complete" with the count when it is known."
 
-1. The job proxy marks its last batch and says how many records it could not send.
-2. The server takes this last batch also after the end of the phase, one time, for at most 30 seconds.
+1. The server takes record batches of the same proxy session for at most 30 seconds after the end of the phase, with the same limits.
+2. The job proxy ends its records with an end mark. The mark says how many records it could not send. The server refuses each new batch after the mark.
 3. The job says for each phase with a job proxy if its connection records are complete, and how many are missing when the proxy told it.
 4. The guide says that the records come from the proxy, and that they can miss requests when the runner or its machine dies.
 
@@ -37,6 +37,7 @@ none
 
 Questions considered:
 
-- Can the late batch hold a request that started after the end of the phase? No. Each record has the time of its request, and the server refuses a batch with a later time.
-- What does a takeover change? The claim that was replaced ended the log only when the phase ends. A session of a replaced claim gets `claim-lost` until then, and can send its last batch in the 30 seconds after the end of the phase.
-- Does a second audit entry change the first one? No. The entry of the end of the phase stays, and the late batch gets its own entry with its counts.
+- Can the late batch hold a request that started after the end of the phase? No. Each record has the time of its request, and the server refuses a batch with a request that started later. The end of a request can come later, because the call that ends the phase goes through the job proxy too.
+- What does a takeover change? The claim that was replaced ended the log only when the phase ends. A session of a replaced claim gets `claim-lost`, also after the end of the phase.
+- Is the end mark a batch? No. The records can fill more than one batch at the end of the phase, and a mark with no record is small and safe to send again. The rule "a second batch after the last one is refused" holds for the mark.
+- Does a second audit entry change the first one? No. The entry of the end of the phase stays, and each late batch and a late mark get their own entry, with the reason `proxy-records-late`.

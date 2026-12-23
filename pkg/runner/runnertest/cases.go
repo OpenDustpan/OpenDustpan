@@ -773,6 +773,103 @@ func testSessionAfterTakeover(t *testing.T, h Harness) {
 	wantErr(t, "Session after a takeover", err, runner.ErrClaimLost)
 }
 
+// bothSessions opens a launcher session and a proxy session of the claim of l.
+func bothSessions(t *testing.T, h Harness, l handoff) (runner.Session, runner.Session) {
+	t.Helper()
+
+	secret := runner.HandoffTokenPrefix + randomHex(t)
+	tok := l.tok
+	tok.Kind, tok.SHA256 = runner.SessionKindProxy, hash(secret)
+
+	if err := h.Sessions.IssueHandoffToken(t.Context(), tok, l.c); err != nil {
+		t.Fatalf("IssueHandoffToken of kind proxy: %v", err)
+	}
+
+	open := func(s string, kind runner.SessionKind) runner.Session {
+		out, err := h.Sessions.OpenSession(
+			t.Context(), hash(s), runner.SessionOpen{Kind: kind, Key: newKey(t), StepUser: nil}, now,
+		)
+		if err != nil {
+			t.Fatalf("OpenSession of kind %s: %v", kind, err)
+		}
+
+		return out
+	}
+
+	return open(l.secret, runner.SessionKindLauncher), open(secret, runner.SessionKindProxy)
+}
+
+func testLateProxySession(t *testing.T, h Harness) {
+	t.Helper()
+
+	l := handoffSetUp(t, h)
+	launcher, proxy := bothSessions(t, h, l)
+
+	_, err := h.Sessions.LateProxySession(t.Context(), proxy.ID)
+	wantErr(t, "LateProxySession before the end", err, runner.ErrClaimLost)
+
+	if err = h.Domain.End(t.Context(), l.c); err != nil {
+		t.Fatalf("End: %v", err)
+	}
+
+	got, err := h.Sessions.LateProxySession(t.Context(), proxy.ID)
+	if err != nil || got.Session.ID != proxy.ID || got.Session.Kind != runner.SessionKindProxy ||
+		got.Session.Token != proxy.Token || got.Session.Runner != l.r.ID ||
+		!bytes.Equal(got.Session.Key.Public, proxy.Key.Public) {
+		t.Fatalf("LateProxySession after the end = %+v, %v; want the proxy session", got, err)
+	}
+
+	_, err = h.Sessions.LateProxySession(t.Context(), launcher.ID)
+	wantErr(t, "LateProxySession of a launcher session", err, runner.ErrClaimLost)
+
+	_, err = h.Sessions.LateProxySession(t.Context(), "rps-unknown")
+	wantErr(t, "LateProxySession of an unknown session", err, runner.ErrNotFound)
+
+	// The other calls still refuse the session.
+	_, err = h.Sessions.Session(t.Context(), proxy.ID)
+	wantErr(t, "Session after the end", err, runner.ErrClaimLost)
+}
+
+func testLateProxySessionReplaced(t *testing.T, h Harness) {
+	t.Helper()
+
+	l := handoffSetUp(t, h)
+	_, proxy := bothSessions(t, h, l)
+
+	next, err := h.Domain.Takeover(t.Context(), l.c)
+	if err != nil {
+		t.Fatalf("Takeover: %v", err)
+	}
+
+	_, err = h.Sessions.LateProxySession(t.Context(), proxy.ID)
+	wantErr(t, "LateProxySession after a takeover", err, runner.ErrClaimLost)
+
+	if err = h.Domain.End(t.Context(), next); err != nil {
+		t.Fatalf("End: %v", err)
+	}
+
+	_, err = h.Sessions.LateProxySession(t.Context(), proxy.ID)
+	wantErr(t, "LateProxySession of the replaced claim after the end", err, runner.ErrClaimLost)
+}
+
+func testLateProxySessionRetired(t *testing.T, h Harness) {
+	t.Helper()
+
+	l := handoffSetUp(t, h)
+	_, proxy := bothSessions(t, h, l)
+
+	if err := h.Domain.End(t.Context(), l.c); err != nil {
+		t.Fatalf("End: %v", err)
+	}
+
+	if err := h.Members.Retire(t.Context(), l.r.ID, now, l.f.fence, entries(l.f.fence)); err != nil {
+		t.Fatalf("Retire: %v", err)
+	}
+
+	_, err := h.Sessions.LateProxySession(t.Context(), proxy.ID)
+	wantErr(t, "LateProxySession of a retired runner", err, runner.ErrRetired)
+}
+
 func testAuditEntries(t *testing.T, h Harness) {
 	t.Helper()
 

@@ -27,6 +27,9 @@ type call struct {
 	// ScopeProxySessionKey, and handoff the checked request of a route of
 	// ScopeHandoffToken or ScopeProxyHandoffToken.
 	session runner.Session
+	// late is the session when its claim ended its operation. Only the route of the
+	// proxy records gets one.
+	late    *runner.LateSession
 	handoff protocol.SessionRequest
 	// contentSHA256 is the signed hash of the body of an upload. The handler
 	// compares it with the hash of the bytes that it got.
