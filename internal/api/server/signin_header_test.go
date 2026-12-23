@@ -523,10 +523,10 @@ func TestRemovedHeadersFollowTheProviders(t *testing.T) {
 
 	e := newHeaderEnv(t)
 
-	reaches := func() bool {
+	reaches := func(from string) bool {
 		reached := false
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/user", http.NoBody)
-		req.RemoteAddr, req.Header = strangerConn, token("a.b.c")
+		req.RemoteAddr, req.Header = from, token("a.b.c")
 
 		e.handler.RemoveUntrustedHeaders(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			reached = r.Header.Get(proxytest.Header) != ""
@@ -535,7 +535,7 @@ func TestRemovedHeadersFollowTheProviders(t *testing.T) {
 		return reached
 	}
 
-	if reaches() {
+	if reaches(strangerConn) {
 		t.Fatal("a forged header reached the handler")
 	}
 
@@ -546,7 +546,7 @@ func TestRemovedHeadersFollowTheProviders(t *testing.T) {
 
 	e.clock.Add(11 * time.Second)
 
-	if !reaches() {
+	if !reaches(strangerConn) {
 		t.Fatal("the header of a new proxy was removed 11 seconds after the change")
 	}
 
@@ -563,7 +563,9 @@ func TestRemovedHeadersFollowTheProviders(t *testing.T) {
 
 	e.clock.Add(11 * time.Second)
 
-	if !reaches() || len(e.removals(t)) != before {
+	// The address proxyConn is not a proxy of the provider any more, so only the
+	// disabled provider lets its header pass.
+	if !reaches(proxyConn) || len(e.removals(t)) != before {
 		t.Fatal("the server removed a header that no enabled provider reads")
 	}
 }
