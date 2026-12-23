@@ -23,12 +23,13 @@ The user path:
 
 1. **Job page or API.** The job ended as failed. It says that a state was not
    stored, with the size and the SHA-256 of the kept file.
-2. **Workspace page or API.** The workspace is locked. It names the job and the
-   reason. No other apply starts.
+2. **Workspace page or API.** The workspace is held. It names the job and the
+   reason. No other apply starts. For a job with an apply claim, the hold covers only the instances of that claim.
 3. **API or CLI.** The developer downloads the file and compares it with the
    infrastructure.
-4. **API or CLI.** A person with `unit:write-forced`, `unit:write` and a fresh
-   authentication releases the lock. They say if the server stores the kept file as the next state version, or refuses it.
+4. **API or CLI.** A person with `unit:write-forced` ends the hold. They say if the
+   server stores the kept file as the next state version, which also needs
+   `unit:write`, or refuses it.
 
 | Error | What the person reads | What helps |
 | --- | --- | --- |
@@ -42,10 +43,12 @@ The user path:
   in the directory of the step. It uploads the file over the job session.
 - The server seals the file and ties it to the job, the step and the claim. It is
   not a state version.
-- The lock of the workspace stays held after such a job, as after a result that
-  arrived late.
-- The audited force-unlock of such a workspace takes a choice: store the file as
-  the next version, or refuse it.
+- The workspace stays held after such a job, as after a result that arrived late.
+- A new route of the jobs API ends this hold with a choice: store the file as
+  the next version, or refuse it. The force-unlock routes of both OpenTofu adapters
+  answer 409 with the commands.
+- After a step left a file, the launcher starts no later step that changes
+  resources, and the job fails.
 - A person can download the file. A job token cannot.
 - The log names the file, its size and its hash. It never holds its content.
 
@@ -54,6 +57,7 @@ Out of scope:
 - Pulumi. Its CLI writes no such file.
 - A copy on the host of a machine runner. The file can hold secret values in plain
   text.
+- An apply on the machine of a person, with no runner. The file stays on that machine.
 - The state that OpenTofu prints when it cannot write the file. See the design,
   "A state in the output".
 
@@ -73,6 +77,12 @@ on main.
     infrastructure and releases it". Its reason is "the apply can lose its last
     state write after the lease expired". The same loss occurs here before the
     lease expires. This change extends the rule to that case.
+  - Decision 12 (owner): "The job token can still write state under its own lock and
+    release that lock". It agrees: the job releases the lock of OpenTofu, and the hold
+    is another record that this release does not end.
+  - Decision 16.1 (lead): "The server accepts the signed result until the deadline".
+    It changes ADR 133 decision 11 (owner), and it opens the finish only. **This
+    change needs one more route in that window.** See open question 3.
   - Decision 16.3 (owner) and 17 (lead): the release needs `unit:write-forced`, and
     the job gets the alert and the banners. It agrees.
 - ADR 44 (accepted; current rule: this ADR, with ADR 239 and 335). Decision 1: "Its
@@ -85,30 +95,54 @@ on main.
 - ADR 26 decision 3 (accepted): a new version "needs a higher serial than the
   current state". It agrees: the server sets the serial. For a client-encrypted
   file, the server cannot, and the check applies to the serial of the file.
+- ADR 239 decision 4 (accepted): the release of a client-encrypted state "needs
+  `unit:write-forced` and the effective forced-write switch". It agrees: both choices
+  need the switch for such a state. It is off by default, so an administrator can
+  have to turn it on first. The 409 says so.
 - ADR 240 decision 1 (product manager): "A state download by a person is a
   reveal". It agrees: the download writes an entry of the kind `reveal`.
-- ADR 227 (accepted): a secret reveal needs a fresh authentication. It agrees.
-- ADR 302 decision 2 (owner) and ADR 368: under a claim, other jobs can write the
-  same state. The choice "store" refuses a file whose base is not the current
-  version, so it never removes the change of another job.
+  Decision 7: a download "does not fall under the window of fresh authentication
+  (ADR 56, ADR 227) now". It agrees: the download asks for none.
+- ADR 227 decision 6: "An access token never gives a fresh authentication." So a
+  required fresh step would refuse each command of the CLI. This change asks for none.
+  RFC 80 holds the question for a force-unlock and a download. Its answer applies to
+  the two new routes too. ADR 385 decision 1 (owner) keeps the step off by default.
+- ADR 302 decisions 1 and 2 (owner): "The server refuses overlapping claims before
+  anything runs." It agrees: the hold of a job with an apply claim covers the
+  instances of that claim, and a disjoint apply starts.
+- ADR 368 decision 4 (owner): "An apply claim that ends with no final upload keeps its
+  address set held." It agrees, and this change uses that hold. The hold ends when "a
+  person with `unit:manage` clears it with a reason, or a refresh job of the unit
+  ends." **The second part needs an exception.** See open question 2.
 - ADR 250 (owner, defense in depth): see "Layers" in the design.
 
-Conflict with an owner-tagged ADR: decision 1 of ADR 439 needs one sentence. See
-the open question.
+Conflicts with an owner-tagged ADR: ADR 439 decision 1, ADR 368 decision 4 and ADR
+133 decision 11. Each needs one sentence. See the open questions.
 
 ## Open questions
 
 1. ADR 439 decision 1 says that the fence ends when the signed result arrives.
-   Proposed sentence: "When the result says that the last state was not stored, the
-   lock stays held as in decision 16.2." Decides: the project owner, because
-   decision 1 has the tag "(owner)".
+   Proposed sentence: "When the result says that the last state was not stored, or the
+   server refused the last state write of the job, the workspace stays held as in
+   decision 16.2."
+2. ADR 368 decision 4 says that a refresh job ends the hold of an ended apply claim. A
+   refresh does not find the new resources that only the kept file names. Proposed
+   sentence: "While a kept state of the job waits for the choice of a person, a refresh
+   job does not end the hold."
+3. ADR 133 decision 11, as ADR 439 changes it, accepts one signed finish after the
+   lease. Proposed sentence: "In the same window, the server also accepts the state
+   file that the step could not store. It is not a state write."
+
+Decides each of them: the project owner, because each decision has the tag "(owner)".
 
 Questions considered:
 
 - Who decides that the server keeps the file? The lead decided it on
   23 December 2026 (lead). No ADR speaks about this file.
-- How long does the server keep it? As long as the job. While the workspace is
-  still blocked because of this job, the retention does not remove it (lead).
+- How long does the server keep it? As long as the record of the job (lead). ADR 100
+  leaves the retention of that record open, and no sweep removes it today. A later
+  sweep must keep a job whose hold is not ended. A redaction of the job does not cover the file: the
+  file is no log.
 - Is the outcome of the job "unknown"? No. The exit code is known. The hold does
   not need another outcome.
 - Does a state with client encryption reach the server in plain text? No.
@@ -117,7 +151,9 @@ Questions considered:
   `internal/backend/local/backend_apply.go`.
 - Can a step forge the file? Yes. A step of the job can write any file. So the file
   is untrusted, it never becomes a version without a person, and the job names it as
-  the file that the step left. A step that forges it can only keep the lock held.
+  the file that the step left. A step that forges it can keep the workspace held. A person who chooses `store` with no
+  check of the file would store false content, so the guide says to compare it first, and
+  the audit entry names the hash. A step with a job token can write a false state today too.
 - Is there a file from an earlier run? The checkout of each phase is new. A file
   that the source holds is there before the step starts, and the launcher does
   not report it.
