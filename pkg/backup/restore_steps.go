@@ -412,6 +412,11 @@ func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end,
 	}
 }
 
+// refusalAccessMismatch is the reason of the end entry of a restore that
+// ErrRestoreAccessMismatch stopped.
+const refusalAccessMismatch = "the backup was refused: it does not agree with the current access tables, " +
+	"which this restore keeps; read the restore for the namespaces"
+
 // refusalReason returns the reason of the end entry of a restore that cause
 // stopped: the text of the rule when a rule refused the backup, and empty for
 // any other cause. The text is a server constant, so it holds nothing from
@@ -419,6 +424,11 @@ func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end,
 func refusalReason(cause error) string {
 	if errors.Is(cause, localuser.ErrNoSignInPath) {
 		return "the backup was refused: " + localuser.ErrNoSignInPath.Error()
+	}
+
+	// The names of the namespaces are in the restore row only.
+	if errors.Is(cause, ErrRestoreAccessMismatch) {
+		return refusalAccessMismatch
 	}
 
 	return ""
@@ -713,6 +723,10 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 		return nil, fmt.Errorf("check the binary of restore %s: %w", in.ID, err)
 	}
 
+	if err := s.checkKeptAccess(ctx, sc, in); err != nil {
+		return nil, err
+	}
+
 	check := backupKeyCheck{target: s.target, peeker: s.live, id: in.BackupID, manifest: manifest, key: s.key}
 	if err := check.run(ctx); err != nil {
 		return nil, err
@@ -733,6 +747,43 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 	}
 
 	return nil, nil
+}
+
+// checkKeptAccess refuses a restore that keeps the access tables when a
+// current access row names an entity that is not the same one in the backup.
+// It runs before maintenance mode and before the backup of the live data, and
+// also for a check-only restore, so the preview gives the refusal of the run.
+//
+// Defense in depth: the swap makes the same check under its own lock. This
+// check stays so that the refusal comes before any change; the swap does not
+// rely on it, because the live data can change between the two.
+func (s *RestoreService) checkKeptAccess(ctx context.Context, sc durable.StepContext, in restoreInput) error {
+	// A request that replaces the access tables never keeps them, so it needs
+	// no read of the setting that decides about the others.
+	if !in.KeepAccessTables || !s.decideSwap(ctx, in).KeepAccessTables {
+		return nil
+	}
+
+	_, area, err := stageResultOf(sc.Operation)
+	if err != nil {
+		return err
+	}
+
+	if err := s.live.CheckKeptAccess(ctx, area); err != nil {
+		return fmt.Errorf("check the kept access tables of restore %s: %w", in.ID, err)
+	}
+
+	return nil
+}
+
+// decideSwap makes the swap decision of in, with the decision of a test when
+// one is set.
+func (s *RestoreService) decideSwap(ctx context.Context, in restoreInput) SwapDecision {
+	if s.decide != nil {
+		return s.decide(ctx, in)
+	}
+
+	return s.swapDecision(ctx, in)
 }
 
 // stepEnter enters maintenance mode under the claim, and confirms it. A
@@ -1129,12 +1180,7 @@ func (s *RestoreService) stepSwap(ctx context.Context, sc durable.StepContext, i
 	// restore that would keep the access tables can widen, so the setting
 	// never gives a caller a right that the route did not check
 	// (server:restore).
-	decide := s.swapDecision
-	if s.decide != nil {
-		decide = s.decide
-	}
-
-	d := decide(ctx, in)
+	d := s.decideSwap(ctx, in)
 
 	// Defense in depth: the store and the decoder of the swap record check the
 	// decision too; this check stays so that a decision that keeps or widens
