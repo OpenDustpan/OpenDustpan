@@ -471,7 +471,7 @@ func escapee(t *testing.T, env *e2e.Env, bin string) {
 	// The launcher ended, so the process is gone, or it would have outlived
 	// the launcher: the sweep ended it and the launcher reaped it.
 	if kerr := syscall.Kill(pid, 0); !errors.Is(kerr, syscall.ESRCH) {
-		t.Fatalf("kill(%d, 0) = %v, want ESRCH: the sweep left the escapee", pid, kerr)
+		t.Fatalf("kill(%d, 0) = %v, want ESRCH: the sweep left the escapee:\n%s", pid, kerr, stderr)
 	}
 
 	readsThePhase(t, env, c.job)
