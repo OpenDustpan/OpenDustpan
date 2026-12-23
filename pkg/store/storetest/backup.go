@@ -2052,7 +2052,7 @@ func sameBlobRef(a, b backup.BlobRef) bool {
 }
 
 // testBackupTablesCoverSchema checks that the data tables of the migrated
-// schema are exactly the tables of backup.Tables and backup.ControlTables.
+// schema are exactly the tables of the four lists of pkg/backup.
 // It reads the schema tables through the Inspector, never through the lists
 // themselves, so a migration that adds a table fails here until its author
 // adds the table to one of the lists.
@@ -2068,13 +2068,14 @@ func testBackupTablesCoverSchema(t *testing.T, newStore BackupFactory) {
 
 	want := append(backup.TablesCopy(), backup.ControlTables...)
 	want = append(want, backup.EmptiedTables...)
+	want = append(want, backup.DerivedTables()...)
 	slices.Sort(want)
 
 	got := slices.Clone(schema)
 	slices.Sort(got)
 
 	if !slices.Equal(got, want) {
-		t.Fatalf("schema tables = %q, want backup.Tables, backup.ControlTables and backup.EmptiedTables %q", got, want)
+		t.Fatalf("schema tables = %q, want each table in one list of pkg/backup: %q", got, want)
 	}
 }
 

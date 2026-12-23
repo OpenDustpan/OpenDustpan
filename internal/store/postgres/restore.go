@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -344,31 +345,37 @@ func (s *Store) swapIn(
 	}
 
 	if in.plan.keepAccess {
-		return s.keepAccessTx(ctx, tx, srv, in, kept)
+		if err := s.keepLiveAccess(ctx, tx, in); err != nil {
+			return err
+		}
 	}
 
 	previous, drop := previousSchema(in.live, in.plan.previous)
 
-	stmt := statementOf(
-		"ALTER SCHEMA " + pgIdent(in.live) + " RENAME TO " + pgIdent(previous),
-	)
+	return s.swapSchemas(ctx, tx, srv, swapNames{
+		restore: in.plan.restore, keepAccess: in.plan.keepAccess,
+		live: in.live, previous: previous, staging: in.plan.staging, drop: drop,
+	}, kept)
+}
 
+// swapSchemas moves the live schema aside, moves the staged schema live and
+// ends the swap, in tx. It is the only place of the two renames and the only
+// caller of finishSwap, so no kind of restore puts data live without each step
+// of finishSwap.
+func (s *Store) swapSchemas(
+	ctx context.Context, tx pgx.Tx, srv serverAuditTx, names swapNames, kept *backup.KeepAccessResult,
+) error {
+	stmt := statementOf("ALTER SCHEMA " + pgIdent(names.live) + " RENAME TO " + pgIdent(names.previous))
 	if _, err := stmt.exec(ctx, tx); err != nil {
 		return fmt.Errorf("move live schema aside: %w", err)
 	}
 
-	stmt = statementOf(
-		"ALTER SCHEMA " + pgIdent(in.plan.staging) + " RENAME TO " + pgIdent(in.live),
-	)
-
+	stmt = statementOf("ALTER SCHEMA " + pgIdent(names.staging) + " RENAME TO " + pgIdent(names.live))
 	if _, err := stmt.exec(ctx, tx); err != nil {
 		return fmt.Errorf("move staged schema live: %w", err)
 	}
 
-	return s.finishSwap(ctx, tx, srv, swapNames{
-		restore: in.plan.restore,
-		live:    in.live, previous: previous, staging: in.plan.staging, drop: drop,
-	}, kept)
+	return s.finishSwap(ctx, tx, srv, names, kept)
 }
 
 // previousSchema returns the name of the old live schema after a swap, and
@@ -384,16 +391,17 @@ func previousSchema(live, planned string) (string, bool) {
 
 // swapNames are the schemas of one swap: the live name, the name of the old
 // live schema, the staging schema, and whether the swap drops the old live
-// schema.
+// schema. keepAccess is true for a swap that kept the live access tables.
 type swapNames struct {
-	restore  backup.RestoreID
-	live     string
-	previous string
-	staging  string
-	drop     bool
+	restore    backup.RestoreID
+	keepAccess bool
+	live       string
+	previous   string
+	staging    string
+	drop       bool
 }
 
-// finishSwap ends the swap in tx, with srv the locked server audit
+// finishSwap ends the swap of each kind of restore in tx, with srv the locked server audit
 // transaction of tx: it keeps the audit chain state of this
 // installation, keeps the durable control tables of the live installation,
 // applies the journaled revocations again, drops the schema previous when
@@ -419,25 +427,11 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	// The second-factor step reads the live rows before the copy of the
-	// control tables replaces the attempts of the restored schema.
-	mfa, err := secondFactorStep(ctx, tx, srv, live, previous)
-	if err != nil {
+	if err := s.keepControlTablesWithFactors(ctx, tx, srv, names); err != nil {
 		return err
 	}
 
-	if err := s.keepControlTables(ctx, tx, srv, live, previous); err != nil {
-		return err
-	}
-
-	if err := appendMFARestore(ctx, srv, mfa); err != nil {
-		return err
-	}
-
-	// The restored access tables come from the backup. Apply again the
-	// revocations that ran in this stay in maintenance mode, so the swap does not
-	// bring back a session or a token that an operator ended.
-	if err := s.replayRevocations(ctx, srv, tx, live, names.restore); err != nil {
+	if err := s.settleRestoredAccess(ctx, tx, srv, names); err != nil {
 		return err
 	}
 
@@ -468,6 +462,51 @@ func (s *Store) finishSwap(
 	}
 
 	return deriveClaimTouches(ctx, tx, live)
+}
+
+// keepControlTablesWithFactors runs the step of the second factors, copies the
+// control tables and appends the entries of the step, in tx. A swap that keeps
+// the access tables already holds the live factors and recovery codes, so it
+// has no step of the second factors.
+func (s *Store) keepControlTablesWithFactors(
+	ctx context.Context, tx pgx.Tx, srv serverAuditTx, names swapNames,
+) error {
+	if names.keepAccess {
+		return s.keepControlTables(ctx, tx, srv, names.live, names.previous)
+	}
+
+	// The second-factor step reads the live rows before the copy of the
+	// control tables replaces the attempts of the restored schema.
+	mfa, err := secondFactorStep(ctx, tx, srv, names.live, names.previous)
+	if err != nil {
+		return err
+	}
+
+	if err := s.keepControlTables(ctx, tx, srv, names.live, names.previous); err != nil {
+		return err
+	}
+
+	return appendMFARestore(ctx, srv, mfa)
+}
+
+// settleRestoredAccess takes away the access that the restored rows must not
+// give after the swap, in tx, for each kind of restore. The rows of the
+// installation before the swap are in the schema names.previous, and the
+// restored rows are in names.live. A step that carries a reduction of access
+// from the one to the other belongs here: the drop of names.previous comes
+// later.
+func (s *Store) settleRestoredAccess(
+	ctx context.Context, tx pgx.Tx, srv serverAuditTx, names swapNames,
+) error {
+	// Apply again the revocations that ran in this stay in maintenance mode, so
+	// the swap does not bring back what an operator ended. A swap that keeps the
+	// access tables needs it too: the runners and their join tokens come from
+	// the backup.
+	if err := s.replayRevocations(ctx, srv, tx, names.live, names.restore); err != nil {
+		return err
+	}
+
+	return endRestoredSessions(ctx, srv, tx, names.live, names.restore)
 }
 
 // deriveClaimTouches records, in tx, one touch of every address for each
@@ -849,6 +888,51 @@ func runnerIDsOf(ctx context.Context, tx pgx.Tx, query string) ([]string, error)
 	}
 
 	return out, nil
+}
+
+// endRestoredSessions ends every console session of the restored schema live,
+// in tx, and deletes every sign-in request, also the request of a signed-in
+// person that proves the sign-in again. It appends one audit entry in srv, the
+// locked server audit transaction of tx, when it changed a row. The rows of a
+// backup can hold a session that ended later, or a request that was used
+// later, so none from before the restore stays. It runs after the replay of
+// the revocations, which keeps the time and the reason of an earlier end.
+//
+// Defense in depth: the replay ends the sessions that were revoked in this
+// stay in maintenance mode, and the empty session key ring ends the access
+// cookies. This end stays and does not rely on them.
+func endRestoredSessions(
+	ctx context.Context, srv serverAuditTx, tx pgx.Tx, live string, restore backup.RestoreID,
+) error {
+	nowMs, err := storeNow(ctx, srv.q)
+	if err != nil {
+		return err
+	}
+
+	end := "UPDATE " + pgIdent(live) + ".sessions SET ended_at_ms = $1, end_reason = $2 WHERE ended_at_ms IS NULL"
+
+	sessions, err := statementOf(end).exec(ctx, tx, nowMs, string(session.ReasonRestore))
+	if err != nil {
+		return fmt.Errorf("end restored sessions: %w", err)
+	}
+
+	pending, err := statementOf("DELETE FROM "+pgIdent(live)+".sign_in_requests").exec(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("delete restored sign-in requests: %w", err)
+	}
+
+	if sessions.RowsAffected() == 0 && pending.RowsAffected() == 0 {
+		return nil
+	}
+
+	entry := backup.EndedSessionsEntry(
+		restore, sessions.RowsAffected(), pending.RowsAffected(), codec.FromMillis(nowMs),
+	)
+	if _, err := appendServerEntry(ctx, srv, entry); err != nil {
+		return fmt.Errorf("append ended sessions entry: %w", err)
+	}
+
+	return nil
 }
 
 // appendDroppedRunnerCredentials appends the audit entry of the dropped

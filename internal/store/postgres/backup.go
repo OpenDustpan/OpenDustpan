@@ -623,7 +623,7 @@ func pgProfileOpenSessionColumns() []string {
 }
 
 // pgEmptiedTables lists the column list of every table of
-// backup.EmptiedTables. CheckCoverage compares each list with the live
+// backup.EmptiedTables and backup.DerivedTables. CheckCoverage compares each list with the live
 // columns.
 func pgEmptiedTables() []pgCopyTable {
 	return slices.Concat(
@@ -1024,7 +1024,8 @@ func pgControlSpec(table string) (pgCopyTable, error) {
 	return pgCopyTable{}, fmt.Errorf("control table %q has no column list: %w", table, backup.ErrCoverage)
 }
 
-// pgEmptiedSpec returns the column list of the table of backup.EmptiedTables.
+// pgEmptiedSpec returns the column list of the table of backup.EmptiedTables or
+// backup.DerivedTables.
 // It returns backup.ErrCoverage for a table with no list.
 func pgEmptiedSpec(table string) (pgCopyTable, error) {
 	for _, spec := range pgEmptiedTables() {
@@ -1037,11 +1038,11 @@ func pgEmptiedSpec(table string) (pgCopyTable, error) {
 }
 
 // checkEmptiedColumns compares the column list of each table of
-// backup.EmptiedTables with the live columns. Every such table needs a list.
+// backup.EmptiedTables and backup.DerivedTables with the live columns. Every such table needs a list.
 // Without this loop a table with no list would skip its column check, because
 // the check of unknown tables reads the table names only.
 func (s *Store) checkEmptiedColumns(ctx context.Context) error {
-	for _, table := range backup.EmptiedTables {
+	for _, table := range slices.Concat(backup.EmptiedTables, backup.DerivedTables()) {
 		spec, err := pgEmptiedSpec(table)
 		if err != nil {
 			return err
@@ -1122,7 +1123,7 @@ func (s *Store) checkNoUnknownTables(ctx context.Context) error {
 		known[table] = true
 	}
 
-	for _, table := range backup.EmptiedTables {
+	for _, table := range slices.Concat(backup.EmptiedTables, backup.DerivedTables()) {
 		known[table] = true
 	}
 

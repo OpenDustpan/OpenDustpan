@@ -261,8 +261,9 @@ in normal mode. Run the command again.
 
 The audit log keeps its entries in maintenance mode: an entry that records a
 refusal, a sign-in or a restore is never dropped. A console session that
-exists stays valid, but its last-use time does not change. A new sign-in is
-not possible until the server leaves maintenance mode.
+exists stays valid until a restore swaps in the backup, but its last-use time
+does not change. A new sign-in is not possible until the server leaves
+maintenance mode.
 
 The restore increments the failover version of every namespace. Leases,
 update tokens, locks and upload capabilities from before the restore stop
@@ -339,6 +340,86 @@ A restore replaces the access tables only when the caller holds server:restore-a
 While a restore checks or applies, `opendustpan host create-temp-admin` refuses and writes nothing. A restore that replaces the access tables also replaces a temporary administrator that the command made before the restore. See [Host recovery](host-recovery.md).
 
 A restore needs the key-encryption key that encrypted every key in the backup, also when it keeps the access tables. The check opens a key of the backup with it: a key of a namespace, or else a key of the sign-in providers. A restore with another key stops before it changes anything.
+
+### Data that a restore makes again
+
+Each kind of restore makes the state version of each stack and workspace again
+from the restored data. An apply of a saved plan stops when the plan read
+another state version than the restored one. An apply claim on another state
+version than the restored one is not accepted.
+
+A plan that read exactly the restored version still passes. Such a plan can
+describe resources that exist already, because an apply after the backup made
+them. So make a new plan after a restore.
+
+Some development builds before the first release did not do this on PostgreSQL
+in a restore that kept the access tables. They also did not apply the
+revocations of the maintenance mode again to the runners and the join tokens,
+and they did not keep the state of the audit chain. A start of a newer server
+does not add the missing data. If you ran such a restore:
+
+1. Retire each runner and revoke each join token again that you ended in
+   maintenance mode during that restore. See
+   [Find the entries that a restore replaced](#find-the-entries-that-a-restore-replaced).
+2. Upgrade the server.
+3. Enter maintenance mode. A write between the backup and the restore of the
+   next step is lost, and maintenance mode refuses such a write.
+4. Make a new backup and restore it. The restore makes the missing data again,
+   and you keep the writes from before this backup.
+5. Leave maintenance mode.
+6. Make a new plan for each plan from before this restore.
+7. Run `opendustpan audit-chain status --server https://dustpan.example`. If
+   the state is not the one that you set, set it again. See
+   [Turn the chain on or off](audit-log.md#turn-the-chain-on-or-off).
+
+### Find the entries that a restore replaced
+
+Each kind of restore replaces the audit log with the log of the backup. The
+entries between the backup and the restore are in two other places:
+
+- An audit sink holds each entry that the server sent to it. See
+  [Send a copy to a sink](audit-log.md#send-a-copy-to-a-sink).
+- The backup that the server made before the swap holds the entries up to that
+  backup. The field `preBackupID` of `GET /api/dustpan/v1/restores/{id}` names
+  it. An entry that came after this backup and before the swap is only in the
+  sink.
+
+The table files of the backup are plain JSON Lines. In the backup target, this
+command shows the entries of retired runners and of revoked join tokens. The
+field `changes` of each entry holds the ID of the runner or of the join token:
+
+```sh
+zcat backups/<preBackupID>/*/sql/audit_entries.jsonl.gz | grep -E 'runner-retired|join-token-revoked'
+```
+
+### Console sessions after a restore
+
+A restore ends every console session, also the session of the person who
+started it. It also deletes every sign-in that started and did not finish.
+Both occur in the transaction that swaps in the backup, also when the restore
+keeps the access tables. The restore writes one entry in `@server` with the
+action `restore:end-sessions`. The entry names the restore, the count of the
+ended sessions and the count of the deleted sign-ins.
+
+After the restore, each person signs in again. That is possible when the
+server leaves maintenance mode:
+
+- When the restore entered maintenance mode, the server leaves the mode when
+  the restore ends.
+- When an operator entered the mode before the restore, the mode stays, and no
+  person can sign in to leave it. Leave the mode with an access token that has
+  the action `server:maintenance`, for example a bootstrap admin token:
+
+  ```sh
+  curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+    https://dustpan.example/api/dustpan/v1/maintenance/leave
+  ```
+
+  The server does not start without a bootstrap admin token, so each
+  installation has one. If you cannot get it, make a temporary administrator
+  on the host (see [Host recovery](host-recovery.md)).
+
+Before you enter the mode, make sure that you have one of these tokens.
 
 ### Cancel a restore
 
@@ -490,15 +571,19 @@ access in some cases: the removal of a member of a group (a rule that forbids
 the group could stop to match), the delete of a principal, a role or a group,
 and the inactivity sweep.
 
-A restore replaces the sessions, tokens, grants and principals with the data
-of the backup, so it would bring back a session or a token that you revoked in
-maintenance mode. The server prevents this. It records each revocation that
+A restore replaces the tokens, grants and principals with the data of the
+backup, so it would bring back a token that you revoked in maintenance mode.
+The server prevents this. It records each revocation that
 it accepts in maintenance mode, and the restore applies the record again
-after it swaps in the backup. The restore ends the restored session, revokes
-the restored token, grant or join token, retires the restored runner, disables the restored principal or
+after it swaps in the backup. The restore revokes the restored token, grant or
+join token, retires the restored runner, disables the restored principal or
 provider, and repeats the expiry of the restored temporary administrator, with
 the time of the original revocation. A target that the backup does not hold
 needs no change.
+
+A restore that keeps the access tables applies the record again too. The
+backup still brings the runners and the join tokens, so the restore retires
+those runners and revokes those join tokens again.
 
 The audit log of the backup replaces the audit log of the live data, so the
 entries of the revocations in the stay are not in the log after the restore.
@@ -527,10 +612,11 @@ runner. It never names a token value or a session secret.
 The server records only the revocations of the current stay in maintenance mode. A
 new enter starts a new stay. A revocation that you made in normal
 operation, or in an earlier stay, belongs to the data that the restore
-replaces. After a restore, check the sessions and tokens that you revoked
-before the stay, and revoke them again if the backup brings them back. A
-restore by a caller without `server:restore-access` keeps the live sessions,
-tokens, grants and principals, so it keeps every revocation.
+replaces. After a restore, check the tokens that you revoked before the stay,
+and revoke them again if the backup brings them back. No console session
+comes back, because a restore ends every session. A restore by a caller
+without `server:restore-access` keeps the live tokens, grants and principals,
+so it keeps every revocation.
 
 ## Restore a backup of a dev installation
 
@@ -544,7 +630,7 @@ Three layers stop that:
   This installation is a production installation. The backup is from a dev installation. We do not recommend this restore. To restore it, start the server with `--unsafe-allow-restoring-dev-installation-backups-into-production`.
   ```
 
-  A check-only restore gets the same refusal. A dev installation restores a dev backup as before. A dev installation also restores a production backup. The answer then carries the warning `production-backup-into-dev`: the tokens and sessions of the backup are now in a dev data directory.
+  A check-only restore gets the same refusal. A dev installation restores a dev backup as before. A dev installation also restores a production backup. The answer then carries the warning `production-backup-into-dev`: a restore puts the tokens of the backup into a dev data directory and ends its sessions.
 - A restore into a production installation deletes the dev data from the staged data before it swaps, whatever the manifest says. The manifest is not signed, so the staged data decides. The restore deletes the people with the subject prefix `dev:` in any letter case, and their grants, group memberships, sessions, tokens and open sign-in requests. It deletes the sign-in provider with the ID `dev`. It deletes the dev subjects from the approvers of approval rules, approval defaults and ownership rules. A backup that holds such data and is not allowed is refused, and the live data stays as it was.
 - A production server refuses a session or a token of a person with the prefix `dev:`.
 

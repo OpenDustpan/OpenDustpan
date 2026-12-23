@@ -96,6 +96,7 @@ func RunRevocations(t *testing.T, newStore RevocationFactory) {
 		{name: "a write that grants access is refused in maintenance mode", test: testGrantsRefused},
 		{name: "a revocation refuses hostile input in maintenance mode", test: testRevocationsHostileInput},
 		{name: "a revocation made in maintenance mode survives a restore", test: testRevocationSurvivesRestore},
+		{name: "a restore that keeps the access tables applies the revocations again", test: testKeepRestoreReplays},
 		{name: "a refused delete of a provider journals nothing", test: testRefusedProviderDeleteJournalsNothing},
 		{name: "the replay of a runner retire ends the claim of the runner", test: testRunnerRetireEndsClaim},
 		{name: "a restore applies only the revocations of its own stay", test: testRevocationStayIsBounded},
@@ -1507,14 +1508,18 @@ func testRevocationsHostileInput(t *testing.T, s RevocationStore) {
 // the state that the export holds.
 func revStageAndApply(t *testing.T, s RevocationStore, export revExport) {
 	t.Helper()
+	revStageAndApplyAs(t, s, export, RestoreKind{Name: "replace", KeepAccess: false})
+}
+
+// revStageAndApplyAs stages export into s and applies it as kind.
+func revStageAndApplyAs(t *testing.T, s RevocationStore, export revExport, kind RestoreKind) {
+	t.Helper()
 
 	if _, err := s.StagePortable(t.Context(), export.sink.read, export.sum, export.files, StageAs(t, s)); err != nil {
 		t.Fatalf("stage the export: %v", err)
 	}
 
-	if err := s.ApplyStaging(t.Context()); err != nil {
-		t.Fatalf("apply the staged export: %v", err)
-	}
+	ApplyStagedAs(t, s, kind)
 }
 
 // revExport holds one export of a store.
@@ -1669,12 +1674,14 @@ func revStayDeleteProvider(t *testing.T, s RevocationStore, _ revFixture) {
 
 // revCheckRestored fails the test unless every revocation of the stay shows
 // in the restored rows, and the rows that nobody revoked stay as the backup
-// holds them.
+// holds them. A restore ends each session, so the reason tells the two ends
+// apart: a session of the journal keeps the reason of its revocation, and a
+// session that nobody ended has the reason of the restore.
 func revCheckRestored(t *testing.T, s RevocationStore, f revFixture) {
 	t.Helper()
 
 	revSessionEnded(t, s, revSessionOne, session.ReasonSignOut)
-	revSessionActive(t, s, revSessionTwo)
+	revSessionEnded(t, s, revSessionTwo, session.ReasonRestore)
 	revTokenRevoked(t, s, revServiceToken)
 	revTokenActive(t, s, revPersonalToken)
 	revTokenActive(t, s, revKeepToken)
@@ -1741,6 +1748,42 @@ func testRevocationSurvivesRestore(t *testing.T, s RevocationStore) {
 
 	if again := revReplayEntries(t, s); len(again) != len(stay) {
 		t.Fatalf("replay audit entries after the second restore = %d, want %d", len(again), len(stay))
+	}
+}
+
+// testKeepRestoreReplays proves that a restore that keeps the access tables
+// applies the revocations of the stay again too. The live access rows stay,
+// but the runners and their join tokens come from the backup, so without the
+// replay a retired runner is active again and a revoked join token is valid.
+// The kept rows are revoked already, so only the runner and the join token get
+// an audit entry. A second restore writes no second entry.
+func testKeepRestoreReplays(t *testing.T, s RevocationStore) {
+	t.Helper()
+
+	f := seedAccess(t, s)
+	export := revTakeExport(t, s)
+	kind := RestoreKind{Name: "keep", KeepAccess: true}
+
+	revEnter(t, s)
+
+	for _, r := range revStayRevocations() {
+		r.run(t, s, f)
+	}
+
+	const fromBackup = 2
+
+	for range 2 {
+		revStageAndApplyAs(t, s, export, kind)
+
+		revRunnerRetired(t, s, f)
+		revJoinTokenRevoked(t, s, f)
+		revTokenRevoked(t, s, revServiceToken)
+		revGrantRevoked(t, s, revGrantServer)
+		revPrincipalDisabled(t, s, revService)
+
+		if got := revReplayEntries(t, s); len(got) != fromBackup {
+			t.Fatalf("replay audit entries = %d, want %d: the runner and the join token", len(got), fromBackup)
+		}
 	}
 }
 
@@ -1917,6 +1960,7 @@ func testReplayRefusesHostileRows(t *testing.T, s RevocationStore) {
 		{maintenance.RevokedToken, revKeepToken, "mallory", "token:x\nforged"},
 		{maintenance.RevokedToken, revKeepToken, "mallory" + strings.Repeat("a", 256), "token:x"},
 		{maintenance.RevokedToken, revKeepToken, "mallory", "token:" + strings.Repeat("a", 256)},
+		{maintenance.RevokedSession, revSessionTwo, "mallory\nforged", "token:x"},
 		{maintenance.RevokedToken, revKeepToken, "", "token:x"},
 		{maintenance.RevokedToken, revKeepToken, "mallory", ""},
 	}
@@ -1955,8 +1999,10 @@ func testReplayRefusesHostileRows(t *testing.T, s RevocationStore) {
 
 	revStageAndApply(t, s, export)
 
+	// The restore ends each session. The reason tells that the valid row ended
+	// the first session and that no hostile row ended the second one.
 	revSessionEnded(t, s, revSessionOne, session.ReasonEnded)
-	revSessionActive(t, s, revSessionTwo)
+	revSessionEnded(t, s, revSessionTwo, session.ReasonRestore)
 	revTokenActive(t, s, revKeepToken)
 	revTokenActive(t, s, revPersonalToken)
 	revPrincipalEnabled(t, s, revPerson)
@@ -2021,7 +2067,9 @@ func testRefusedProviderDeleteJournalsNothing(t *testing.T, s RevocationStore) {
 // revocations of the stay that the restore runs in. A revocation made in
 // normal operation, and a revocation of an earlier stay, belong to the
 // access data that the restore replaces, so the restored rows come back as
-// the backup holds them.
+// the backup holds them. The tokens are the witnesses that a restore keeps. A
+// restore ends each session, so the session shows the reason of the restore
+// and not the reason of the earlier stay.
 func testRevocationStayIsBounded(t *testing.T, s RevocationStore) {
 	t.Helper()
 
@@ -2043,13 +2091,19 @@ func testRevocationStayIsBounded(t *testing.T, s RevocationStore) {
 		t.Fatalf("end the session in the first stay: %v", err)
 	}
 
+	earlierToken := revEntry(accesstoken.Ref(revKeepToken), revAt(42))
+	if err := s.RevokeToken(t.Context(), revKeepToken, earlierToken); err != nil {
+		t.Fatalf("revoke the token in the first stay: %v", err)
+	}
+
 	revLeave(t, s)
 	revEnter(t, s)
 
 	revStageAndApply(t, s, export)
 
 	revTokenActive(t, s, revPersonalToken)
-	revSessionActive(t, s, revSessionOne)
+	revTokenActive(t, s, revKeepToken)
+	revSessionEnded(t, s, revSessionOne, session.ReasonRestore)
 
 	if entries := revReplayEntries(t, s); len(entries) != 0 {
 		t.Fatalf("replay audit entries = %d, want none for revocations outside the stay", len(entries))

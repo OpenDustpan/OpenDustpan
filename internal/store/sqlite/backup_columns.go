@@ -747,7 +747,7 @@ func sqliteJobSweepTables() []sqliteBackupTable {
 }
 
 // sqliteEmptiedTables lists the column list of every table of
-// backup.EmptiedTables. CheckCoverage compares each list with the live schema.
+// backup.EmptiedTables and backup.DerivedTables. CheckCoverage compares each list with the live schema.
 func sqliteEmptiedTables() []sqliteBackupTable {
 	return slices.Concat(
 		sqliteEmptiedBaseTables(),

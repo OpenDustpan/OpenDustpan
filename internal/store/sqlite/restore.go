@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -586,11 +587,7 @@ func applyStagedFence(
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
-	// The staged access tables come from the backup. Apply again the
-	// revocations that ran in this stay in maintenance mode, so the swap does not
-	// bring back a session or a token that an operator ended. The swap must
-	// not lower the working break-glass count below the floor.
-	if err := replayStagedRevocations(ctx, tx, keep.restore); err != nil {
+	if err := settleStagedAccess(ctx, tx, keep.restore); err != nil {
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
@@ -607,6 +604,82 @@ func applyStagedFence(
 	}
 
 	return expired, nil
+}
+
+// settleStagedAccess takes away the access that the staged access tables must
+// not give after the swap, in tx.
+func settleStagedAccess(ctx context.Context, tx *sql.Tx, restore backup.RestoreID) error {
+	// The staged access tables come from the backup. Apply again the
+	// revocations that ran in this stay in maintenance mode, so the swap does not
+	// bring back a session or a token that an operator ended. The swap must
+	// not lower the working break-glass count below the floor.
+	if err := replayStagedRevocations(ctx, tx, restore); err != nil {
+		return err
+	}
+
+	return endStagedSessions(ctx, tx, restore)
+}
+
+// endStagedSessions ends every console session of the staged file, in tx, and
+// deletes every sign-in request, also the request of a signed-in person that
+// proves the sign-in again. It appends one audit entry when it changed a row.
+// The rows of a backup can hold a session that ended later, or a request that
+// was used later, so none from before the restore stays. It runs after the
+// replay of the revocations, which keeps the time and the reason of an earlier
+// end.
+//
+// Defense in depth: the replay ends the sessions that were revoked in this
+// stay in maintenance mode, and the empty session key ring ends the access
+// cookies. This end stays and does not rely on them.
+func endStagedSessions(ctx context.Context, tx *sql.Tx, restore backup.RestoreID) error {
+	const (
+		end    = `UPDATE main.sessions SET ended_at_ms = ?, end_reason = ? WHERE ended_at_ms IS NULL`
+		forget = `DELETE FROM main.sign_in_requests`
+	)
+
+	q := db.New(tx)
+
+	nowMs, err := storeNow(ctx, q)
+	if err != nil {
+		return err
+	}
+
+	sessions, err := execCount(ctx, tx, end, nowMs, string(session.ReasonRestore))
+	if err != nil {
+		return fmt.Errorf("end restored sessions: %w", err)
+	}
+
+	pending, err := execCount(ctx, tx, forget)
+	if err != nil {
+		return fmt.Errorf("delete restored sign-in requests: %w", err)
+	}
+
+	if sessions == 0 && pending == 0 {
+		return nil
+	}
+
+	entry := backup.EndedSessionsEntry(restore, sessions, pending, codec.FromMillis(nowMs))
+	if _, err := appendAuditEntry(ctx, q, entry); err != nil {
+		return fmt.Errorf("append ended sessions entry: %w", err)
+	}
+
+	return nil
+}
+
+// execCount runs the statement text with args in tx and returns the count of
+// the rows that it changed.
+func execCount(ctx context.Context, tx *sql.Tx, text string, args ...any) (int64, error) {
+	res, err := statementOf(text).exec(ctx, tx, args...)
+	if err != nil {
+		return 0, err
+	}
+
+	count, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count the changed rows: %w", err)
+	}
+
+	return count, nil
 }
 
 // releaseStagedLeases releases the locks of the workspaces and expires the
