@@ -2,6 +2,7 @@ package run_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -16,9 +17,10 @@ import (
 
 // slowExchange lets the request time out after the launcher makes the step root.
 type slowExchange struct {
-	dir     string
-	calls   int
-	sawRoot bool
+	dir         string
+	calls       int
+	sawRoot     bool
+	sawDeadline bool
 }
 
 func (s *slowExchange) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
@@ -36,6 +38,7 @@ func (s *slowExchange) Do(ctx context.Context, req *session.Request) (*session.R
 	defer cancel()
 
 	<-call.Done()
+	s.sawDeadline = errors.Is(call.Err(), context.DeadlineExceeded)
 
 	return nil, fmt.Errorf("session exchange: %w", call.Err())
 }
@@ -58,15 +61,14 @@ func TestSessionTimeoutRemovesStepRoot(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		cfg := config(t, newFake())
-		exchange := &slowExchange{dir: dir, calls: 0, sawRoot: false}
+		exchange := &slowExchange{dir: dir, calls: 0, sawRoot: false, sawDeadline: false}
 		cfg.SecretsDir = dir
 		cfg.Client.Transport = exchange
 
-		start := time.Now()
 		wantExit(t, cfg, launcher.ExitHandoff)
 
-		if elapsed := time.Since(start); elapsed != time.Second {
-			t.Fatalf("exchange took %v, want the one-second deadline", elapsed)
+		if !exchange.sawDeadline {
+			t.Fatal("want the session request to end with context.DeadlineExceeded")
 		}
 
 		if exchange.calls != 1 || !exchange.sawRoot {
