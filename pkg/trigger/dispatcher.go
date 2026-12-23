@@ -130,6 +130,9 @@ func (d *dispatcher) Scheduled(ctx context.Context, ns namespace.Name, id ID, sl
 // belongs only to that follower, even if it wraps ErrVersionMismatch.
 var errRecheckFinal = errors.New("recheck the final version")
 
+// A denial alone belongs to the follower. A failed audit also affects the event.
+var errRefusalAudit = errors.New("audit the refusal of trigger")
+
 // Upstream implements Dispatcher.
 func (d *dispatcher) Upstream(ctx context.Context, applied Applied) ([]Outcome, error) {
 	if err := applied.Validate(); err != nil {
@@ -151,48 +154,24 @@ func (d *dispatcher) Upstream(ctx context.Context, applied Applied) ([]Outcome, 
 
 	out := make([]Outcome, 0, len(followers))
 
+	var failures []error
 	for i := range followers {
-		t := followers[i]
-
-		// Defense in depth: the store returns only the followers of
-		// applied.Unit. A row with another source gets its own refusal. Else
-		// the version check of start reads the other unit, sees a mismatch and
-		// stops the later followers.
-		if t.Kind != KindFollows || t.Source != applied.Unit {
-			out = append(out, Outcome{
-				Trigger: t.ID, Job: "",
-				Err: fmt.Errorf("%w: trigger %s is not a follower of %s", ErrInvalid, t.ID, applied.Unit),
-			})
-
-			continue
-		}
-
-		id, err := d.start(ctx, &t, startPlan{
-			version:  applied.Version,
-			actor:    nil,
-			key:      UpstreamKey(t.ID, applied.Version),
-			cause:    "unit " + applied.Unit.ID + " applied",
-			source:   job.SourceTrigger,
-			location: noLocation(),
-			request:  RequestInfo{Channel: "", SourceIP: "", UserAgent: "", RequestID: ""},
-			// No person waits for the start, so the dispatcher writes the
-			// audit entry of a missing pool.
-			auditPoolRefusal: true,
-		})
-		if errors.Is(err, errRecheckFinal) {
-			// Earlier starts have already committed. Keep their outcomes, and
-			// give this follower and each later follower the error of the stop,
-			// so that the result names every follower.
-			for j := i; j < len(followers); j++ {
-				out = append(out, Outcome{Trigger: followers[j].ID, Job: "", Err: err})
+		o := d.follow(ctx, applied, &followers[i])
+		out = append(out, o)
+		if errors.Is(o.Err, errRecheckFinal) {
+			// Keep earlier outcomes and report the stop for every remaining follower.
+			for j := i + 1; j < len(followers); j++ {
+				out = append(out, Outcome{Trigger: followers[j].ID, Job: "", Err: o.Err})
 			}
 
-			return out, err
+			return out, errors.Join(append(failures, o.Err)...)
 		}
-		out = append(out, Outcome{Trigger: t.ID, Job: id, Err: err})
+		if errors.Is(o.Err, errRefusalAudit) {
+			failures = append(failures, o.Err)
+		}
 	}
 
-	return out, nil
+	return out, errors.Join(failures...)
 }
 
 // Manual implements Dispatcher.
@@ -215,6 +194,34 @@ func (d *dispatcher) Manual(ctx context.Context, actor job.Actor, req ManualRequ
 		// The handler writes the audit entry of a missing pool for the caller.
 		auditPoolRefusal: false,
 	})
+}
+
+func (d *dispatcher) follow(ctx context.Context, applied Applied, t *Trigger) Outcome {
+	// Defense in depth: the store returns only the followers of
+	// applied.Unit. A row with another source gets its own refusal. Else
+	// the version check of start reads the other unit, sees a mismatch and
+	// stops the later followers.
+	if t.Kind != KindFollows || t.Source != applied.Unit {
+		return Outcome{
+			Trigger: t.ID, Job: "",
+			Err: fmt.Errorf("%w: trigger %s is not a follower of %s", ErrInvalid, t.ID, applied.Unit),
+		}
+	}
+
+	id, err := d.start(ctx, t, startPlan{
+		version:  applied.Version,
+		actor:    nil,
+		key:      UpstreamKey(t.ID, applied.Version),
+		cause:    "unit " + applied.Unit.ID + " applied",
+		source:   job.SourceTrigger,
+		location: noLocation(),
+		request:  RequestInfo{Channel: "", SourceIP: "", UserAgent: "", RequestID: ""},
+		// No person waits for the start, so the dispatcher writes the
+		// audit entry of a missing pool.
+		auditPoolRefusal: true,
+	})
+
+	return Outcome{Trigger: t.ID, Job: id, Err: err}
 }
 
 // checkFinal rejects intermediate versions, stale events and missing evidence.
@@ -439,7 +446,7 @@ func (d *dispatcher) refuse(ctx context.Context, t *Trigger, actor *job.Actor, p
 
 	err := d.recordDenial(ctx, t, actor, plan, reason)
 	if err != nil {
-		return errors.Join(cause, fmt.Errorf("audit the refusal of trigger %s: %w", t.ID, err))
+		return errors.Join(cause, fmt.Errorf("%w %s: %w", errRefusalAudit, t.ID, err))
 	}
 
 	return cause
