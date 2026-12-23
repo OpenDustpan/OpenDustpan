@@ -342,6 +342,15 @@ func (l *restoreServiceLive) AppendRestoreAudit(
 func (l *restoreServiceLive) FinishRestore(
 	ctx context.Context, f durable.StepFence, end backup.RestoreEnd,
 ) (backup.RestoreRecord, error) {
+	op, err := l.ops.Get(ctx, f.Operation)
+	if err != nil {
+		return backup.RestoreRecord{}, fmt.Errorf("get: %w", err)
+	}
+
+	if _, swapped := op.Step(backup.RestoreStepSwap); swapped && end.LiveUnchanged {
+		return backup.RestoreRecord{}, backup.ErrRestoreLiveChanged
+	}
+
 	if err := l.recordFence(ctx, f, end.ID, nil); err != nil {
 		return backup.RestoreRecord{}, err
 	}
@@ -387,7 +396,12 @@ func (l *restoreServiceLive) FailEndedRestores(
 	texts := make(map[string]string, len(ops))
 
 	for i := range ops {
-		if text, ended := endedText(ops[i].State); ended {
+		text, ended, textErr := backup.EndedRestoreText(ops[i])
+		if textErr != nil {
+			return nil, textErr
+		}
+
+		if ended {
 			texts[ops[i].Key] = text
 		}
 	}
@@ -403,6 +417,7 @@ func (l *restoreServiceLive) FailEndedRestores(
 		row, err := l.end(ctx, backup.RestoreEnd{
 			ID: rows[i].ID, State: backup.RestoreFailed, Error: text, EndedAt: endedAt, DevReport: nil,
 			LeaveMaintenance: leave,
+			LiveUnchanged:    false,
 		})
 		if err != nil {
 			return failed, err
@@ -412,17 +427,6 @@ func (l *restoreServiceLive) FailEndedRestores(
 	}
 
 	return failed, nil
-}
-
-// endedText returns the error text of a restore whose operation is in
-// state, and whether the operation ended with no finish write.
-func endedText(state durable.State) (string, bool) {
-	text, ended := map[durable.State]string{
-		durable.StateCanceled: backup.RestoreCanceledText,
-		durable.StateFailed:   backup.RestoreStoppedText,
-	}[state]
-
-	return text, ended
 }
 
 // StageRestore implements backup.RestoreStaging over the check store of the

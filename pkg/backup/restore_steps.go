@@ -254,32 +254,17 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 		held = true
 	}
 
-	text := sanitizeRestoreError(cause)
-	end := RestoreEnd{
-		ID: in.ID, State: RestoreFailed, Error: text, EndedAt: s.now().UTC(), DevReport: nil, LeaveMaintenance: !held,
+	text, swap, finishErr := s.finishFailed(ctx, &sc, in, cause, !held)
+	if errors.Is(finishErr, ErrRestoreLiveChanged) {
+		// The swap committed after the read of the operation. The store wrote
+		// nothing, and a second read sees the swap.
+		text, swap, finishErr = s.finishFailed(ctx, &sc, in, cause, !held)
 	}
-
-	if code := restoreErrorCode(cause); code != "" {
-		end.DevReport = refusedReport(sc.Operation, cause, code)
-	}
-
-	_, swapped := sc.Operation.Step(RestoreStepSwap)
-	if swapped {
-		if stop := s.auditAfterSwap(ctx, sc, in, &end); stop != nil {
-			return stop
-		}
-	}
-
-	s.cleanAfterFailure(ctx, sc, in)
-
-	fence := sc.Operation.Claim.Step(RestoreStepFinish)
-
-	_, finishErr := s.live.FinishRestore(ctx, fence, end)
 
 	switch {
 	case finishErr == nil, errors.Is(finishErr, durable.ErrStepDone), errors.Is(finishErr, ErrRestoreNotRunning):
-		if !swapped && finishErr == nil {
-			s.appendEvents(ctx, in, restoreEndFailed, refusalReason(cause))
+		if swap != swapDone && finishErr == nil {
+			s.appendEvents(ctx, in, failedAuditObject(in, swap), refusalReason(cause))
 		}
 
 		s.logRestore(ctx, restoreOutcome{
@@ -293,6 +278,132 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 	default:
 		return durable.Permanent(errors.Join(cause, fmt.Errorf("mark restore %s failed: %w", in.ID, finishErr)))
 	}
+}
+
+// finishFailed writes the end of the restore in that cause failed: the audit
+// entries of a restore that swapped, the cleanup and the row. It sets the
+// steps of sc to the ones that the store holds. It returns the error text of
+// the row, what is known about the swap, and the error of the write. The error
+// is ErrRestoreLiveChanged when the text says that the live data did not change
+// and the store holds a record of the swap.
+func (s *RestoreService) finishFailed(
+	ctx context.Context, sc *durable.StepContext, in restoreInput, cause error, leave bool,
+) (string, swapState, error) {
+	op, swap := s.readSwap(ctx, sc.Operation, in)
+	sc.Operation = op
+
+	end := RestoreEnd{
+		ID: in.ID, State: RestoreFailed, Error: failedRestoreText(op, in, swap, cause), EndedAt: s.now().UTC(),
+		DevReport: nil, LeaveMaintenance: leave,
+		// A check records its swap step and changes no data.
+		LiveUnchanged: swap == swapNotDone && !in.CheckOnly,
+	}
+
+	if code := restoreErrorCode(cause); code != "" {
+		end.DevReport = refusedReport(op, cause, code)
+	}
+
+	if swap == swapDone {
+		if stop := s.auditAfterSwap(ctx, *sc, in, &end); stop != nil {
+			return end.Error, swap, stop
+		}
+	}
+
+	s.cleanAfterFailure(ctx, *sc, in)
+
+	_, err := s.live.FinishRestore(ctx, op.Claim.Step(RestoreStepFinish), end)
+
+	return end.Error, swap, err
+}
+
+// swapState says what is known about the swap of a restore that fails. The
+// zero value is swapUnknown, so a caller that forgets to set it does not say
+// that the live data stayed as it was.
+type swapState int
+
+const (
+	// swapUnknown is a swap that can have committed: it gave an error, and the
+	// read of the operation after it failed too.
+	swapUnknown swapState = iota
+	// swapNotDone is a restore that did not change the live data.
+	swapNotDone
+	// swapDone is a restore whose data is live.
+	swapDone
+)
+
+// readSwap returns op with the steps that the store holds now, and what is
+// known about the swap. A swap can commit and still give an error, when the
+// answer of the database is lost. Then op has no swap record and the store has
+// one. So a restore that could have swapped reads its operation again before
+// it says that the live data did not change.
+//
+// Only the step that runs now can have a record that op does not hold: the
+// claim read the other ones. So a restore whose copy step has no record never
+// started the swap, and it needs no read.
+//
+// The read takes no lock, so a swap whose commit still runs can end after it.
+// FinishRestore reads the record again under the lock and refuses an end that
+// disagrees with it.
+func (s *RestoreService) readSwap(
+	ctx context.Context, op durable.Operation, in restoreInput,
+) (durable.Operation, swapState) {
+	// A check changes no data, but it records each step too.
+	if in.CheckOnly {
+		return op, swapNotDone
+	}
+
+	if _, swapped := op.Step(RestoreStepSwap); swapped {
+		return op, swapDone
+	}
+
+	if _, copied := op.Step(RestoreStepCopyBlobs); !copied {
+		return op, swapNotDone
+	}
+
+	stored, err := s.operations.Get(ctx, op.ID)
+	if err != nil {
+		s.logger.ErrorContext(ctx, "the swap of a failed restore could not be read",
+			slog.String("restore_id", in.ID.String()), slog.String("error", durable.ErrorClass(err)))
+
+		return op, swapUnknown
+	}
+
+	op.Steps = stored.Steps
+
+	if _, swapped := op.Step(RestoreStepSwap); swapped {
+		return op, swapDone
+	}
+
+	return op, swapNotDone
+}
+
+// failedAuditObject names a restore that failed and has no swap record, for its
+// audit entry.
+func failedAuditObject(in restoreInput, swap swapState) string {
+	if swap == swapNotDone {
+		return endBeforeSwapAuditObject(in, restoreEndFailed)
+	}
+
+	return "restore " + in.ID.String() + " of backup " + in.BackupID.String() +
+		" failed at the swap: " + UnknownSwapText + "."
+}
+
+// failedRestoreText returns the error text of the restore in of op that cause
+// ended. The record of the steps chooses the text, not the error: every
+// failure between the swap and the end of the check of the blobs says that the
+// database is restored.
+func failedRestoreText(op durable.Operation, in restoreInput, swap swapState, cause error) string {
+	if swap == swapUnknown {
+		return unknownSwapErrorText(in.PreBackupID, cause)
+	}
+
+	_, checked := op.Step(RestoreStepAfterApply)
+
+	if swap == swapDone && !checked {
+		return AfterSwapErrorText(in.BackupID, in.PreBackupID, cause)
+	}
+
+	return stableRestoreText(cause)
 }
 
 // refusedReport returns the final report of a restore of op that a refusal
@@ -375,13 +486,13 @@ const (
 // appendEvents writes the audit entries of the audit events of restore in
 // into the audit log of the installation, for a restore that ended before
 // its swap: the audit log is still the one from before the restore. Then it
-// writes the entry of the end, with the outcome failure, which says how the
-// restore ended and that the live data did not change. A lost
+// writes the entry of the end with object, which says how the restore ended and
+// what is known about the live data, and with the outcome failure. A lost
 // entry does not change the end: the log line keeps the record.
 //
 // reason is the reason of the end entry. It is empty, except for a restore
 // that a rule refused: the entry then says denied and names the rule.
-func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end, reason string) {
+func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, object, reason string) {
 	store, ok := s.live.(serverAuditAppender)
 	if !ok {
 		return
@@ -400,7 +511,7 @@ func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end,
 		}
 	}
 
-	last := s.restoreAuditEntry(in, endBeforeSwapAuditObject(in, end))
+	last := s.restoreAuditEntry(in, object)
 	last.Outcome = audit.OutcomeFailure
 
 	if reason != "" {
@@ -590,7 +701,7 @@ func (s *RestoreService) stageInput(
 ) (StagingArea, RestoreStageInput, error) {
 	var none RestoreStageInput
 
-	manifest, err := s.readPinnedManifest(ctx, in.BackupID, pinned)
+	manifest, err := s.readPinnedManifest(ctx, fence, in, pinned)
 	if err != nil {
 		return StagingArea{Restore: "", Token: 0}, none, err
 	}
@@ -605,7 +716,7 @@ func (s *RestoreService) stageInput(
 		return StagingArea{Restore: "", Token: 0}, none, verifyErr
 	}
 
-	wantBlobs, err := restoreWantBlobs(manifest, in.BackupID)
+	wantBlobs, err := restoreWantBlobs(manifest.Manifest, in.BackupID)
 	if err != nil {
 		return StagingArea{Restore: "", Token: 0}, none, err
 	}
@@ -613,7 +724,7 @@ func (s *RestoreService) stageInput(
 	// A backup before an earlier restore holds no copy of the blobs that it
 	// found missing or damaged. The restore leaves those keys as they are,
 	// and its answer names them.
-	if notHeld := findingsOf(manifest); !notHeld.Empty() {
+	if notHeld := findingsOf(manifest.Manifest); !notHeld.Empty() {
 		dev.notHeld = &notHeld
 	}
 
@@ -627,7 +738,8 @@ func (s *RestoreService) stageInput(
 	// check-only restore, and a production installation without the dev
 	// setting, only detect.
 	stage := RestoreStageInput{
-		Open: portableOpener(ctx, s.target, in.BackupID, manifest.Attempt), Want: restoreWant(manifest, wantBlobs),
+		Open:  portableOpener(ctx, s.target, in.BackupID, manifest.Attempt),
+		Want:  restoreWant(manifest.Manifest, wantBlobs),
 		Files: manifest.SQLFiles, Options: StageOptions{
 			BackupKind: pinned.kind, AllowDev: s.allowDev, RestoreAt: s.now().UTC(),
 		},
@@ -671,7 +783,7 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 		return nil, err
 	}
 
-	manifest, err := s.readPinnedManifest(ctx, in.BackupID, st.pinned())
+	manifest, err := s.readPinnedManifest(ctx, sc.Fence, in, st.pinned())
 	if err != nil {
 		return nil, err
 	}
@@ -685,7 +797,7 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 		return nil, fmt.Errorf("check the binary of restore %s: %w", in.ID, err)
 	}
 
-	check := backupKeyCheck{target: s.target, peeker: s.live, id: in.BackupID, manifest: manifest, key: s.key}
+	check := backupKeyCheck{target: s.target, peeker: s.live, id: in.BackupID, manifest: manifest.Manifest, key: s.key}
 	if err := check.run(ctx); err != nil {
 		return nil, err
 	}
@@ -960,7 +1072,7 @@ func (s *RestoreService) stepCopyBlobs(ctx context.Context, sc durable.StepConte
 		return nil, refused
 	}
 
-	manifest, err := s.readPinnedManifest(ctx, in.BackupID, st.pinned())
+	manifest, err := s.readPinnedManifest(ctx, sc.Fence, in, st.pinned())
 	if err != nil {
 		return nil, err
 	}
@@ -994,32 +1106,32 @@ func (s *RestoreService) stepCopyBlobs(ctx context.Context, sc durable.StepConte
 // each stop a swapped manifest too. This check stays so that the copy does not
 // depend on them.
 func (s *RestoreService) copyManifestBlobs(
-	ctx context.Context, fence durable.StepFence, in restoreInput, manifest Manifest,
+	ctx context.Context, fence durable.StepFence, in restoreInput, manifest checkedManifest,
 ) error {
 	if keyErr := s.refuseKeys(ctx, fence, in, manifest.Blobs); keyErr != nil {
 		return keyErr
 	}
 
-	if copyErr := s.copyBlobs(ctx, in, fence, manifest.Blobs); copyErr != nil {
+	if copyErr := s.copyBlobs(ctx, in, fence, manifest); copyErr != nil {
 		return fmt.Errorf("copy blobs for restore %s: %w", in.ID, copyErr)
 	}
 
 	return nil
 }
 
-// copyBlobs copies each blob of refs with copyBlob, at most
+// copyBlobs copies each blob of manifest with copyBlob, at most
 // restoreCopyConcurrency at a time. Each copy runs its own checks, and
 // each write to the live store has its own fence check: no check covers
 // more than one blob. The first error cancels the copies that run and stops
 // the copies that wait.
 //
-// A key that refs names twice is copied once, so two copies never use one
+// A key that the manifest names twice is copied once, so two copies never use one
 // temporary key. The entries must agree: a key with two different sizes,
 // checksums or seal flags fails the restore before any copy, as ErrCorrupt.
 func (s *RestoreService) copyBlobs(
-	ctx context.Context, in restoreInput, fence durable.StepFence, refs []ManifestBlob,
+	ctx context.Context, in restoreInput, fence durable.StepFence, manifest checkedManifest,
 ) error {
-	unique, err := s.uniqueBlobs(ctx, fence, in, refs)
+	unique, err := s.uniqueBlobs(ctx, fence, in, manifest.Blobs)
 	if err != nil {
 		return err
 	}
@@ -1235,7 +1347,9 @@ func (s *RestoreService) waitForBlobDeletes(ctx context.Context, in restoreInput
 }
 
 // afterApplyChecks runs the after-apply hook and checks that each blob that
-// the restored data names exists.
+// the restored data names exists. It copies a missing one only from the
+// manifest that the stage pinned: a manifest that changed after the swap
+// fails the restore, and this step writes nothing.
 func (s *RestoreService) afterApplyChecks(ctx context.Context, sc durable.StepContext, in restoreInput) error {
 	if s.afterApply != nil {
 		if err := s.afterApply(ctx); err != nil {
@@ -1243,12 +1357,17 @@ func (s *RestoreService) afterApplyChecks(ctx context.Context, sc durable.StepCo
 		}
 	}
 
-	manifest, err := readManifest(ctx, s.target, in.BackupID)
+	st, _, err := stageResultOf(sc.Operation)
 	if err != nil {
 		return err
 	}
 
-	return s.checkNamedBlobs(ctx, in, sc.Fence, manifest.Blobs)
+	manifest, err := s.readPinnedManifest(ctx, sc.Fence, in, st.pinned())
+	if err != nil {
+		return err
+	}
+
+	return s.checkNamedBlobs(ctx, in, sc.Fence, manifest)
 }
 
 // afterApplyEntries returns the audit entries of the restore of op: its own
@@ -1503,6 +1622,7 @@ func (s *RestoreService) stepFinish(ctx context.Context, sc durable.StepContext,
 	end := RestoreEnd{
 		ID: in.ID, State: RestoreSucceeded, Error: "", EndedAt: s.now().UTC(), DevReport: &report,
 		LeaveMaintenance: false,
+		LiveUnchanged:    false,
 	}
 
 	if _, err := s.live.FinishRestore(ctx, sc.Fence, end); err != nil {
@@ -1646,6 +1766,22 @@ func copyRefusedAuditObject(in restoreInput, found BlobFindings) string {
 func preBackupForeignAuditObject(in restoreInput) string {
 	return "restore " + in.ID.String() + " refused backup " + in.PreBackupID.String() +
 		" as the backup before it: this restore did not start it"
+}
+
+// changedManifestAuditObject names the refusal of a manifest that is not the
+// one that the stage of restore in checked, for its audit entry.
+func changedManifestAuditObject(in restoreInput) string {
+	return "restore " + in.ID.String() + " refused backup " + in.BackupID.String() +
+		": its manifest changed during the restore"
+}
+
+// changedObjectAuditObject names the stop of restore in at a blob that the
+// backup target does not hold with the bytes of the manifest, for its audit
+// entry. The restore wrote nothing to the live key.
+func changedObjectAuditObject(in restoreInput, key string) string {
+	return "restore " + in.ID.String() + " stopped at blob " + strconv.Quote(truncateKey(key)) + ": backup " +
+		in.BackupID.String() + " has no object with the bytes that its manifest names, " +
+		"nothing was written to the live key"
 }
 
 // stagedDiffersAuditObject names the stop of restore in at a blob whose staged
@@ -1798,6 +1934,10 @@ func (s *RestoreService) copyCheckedKey(
 	}
 
 	tmp, err := s.stageTemp(ctx, in.ID, fence.Token, ref)
+	if errors.Is(err, ErrCorrupt) {
+		return s.failWithEvent(ctx, in, fence, changedObjectAuditObject(in, ref.Key), err)
+	}
+
 	if err != nil {
 		return err
 	}
@@ -1855,7 +1995,11 @@ func (s *RestoreService) writeStaged(
 	case errors.Is(putErr, blob.ErrExists):
 		return s.settleExisting(ctx, in, fence, ref)
 	case errors.Is(putErr, ErrCorrupt):
-		return s.failWithEvent(ctx, in, fence, writtenDiffersAuditObject(in, ref.Key), putErr)
+		// The staged bytes passed their check, so the backup is good and the
+		// live store changed the bytes.
+		differs := fmt.Errorf("%w: %w", &LiveBlobDiffersError{Key: ref.Key, Backup: in.BackupID}, putErr)
+
+		return s.failWithEvent(ctx, in, fence, writtenDiffersAuditObject(in, ref.Key), differs)
 	default:
 		return putErr
 	}
@@ -1909,8 +2053,7 @@ func (s *RestoreService) settleExisting(
 func (s *RestoreService) refuseDifferingBlob(
 	ctx context.Context, in restoreInput, fence durable.StepFence, ref ManifestBlob, cause error,
 ) error {
-	refusal := fmt.Errorf("live blob %q differs from backup %s and the restore does not overwrite it: %w",
-		truncateKey(ref.Key), in.BackupID, cause)
+	refusal := fmt.Errorf("%w: %w", &LiveBlobDiffersError{Key: ref.Key, Backup: in.BackupID}, cause)
 
 	return s.failWithEvent(ctx, in, fence, differingBlobAuditObject(in, ref.Key), refusal)
 }
@@ -2000,16 +2143,21 @@ func (s *RestoreService) putChecked(ctx context.Context, from copyFrom, dst blob
 		return fmt.Errorf("close blob %q: %w", ref.Key, closeErr)
 	}
 
-	return check.verify(ref.Key)
+	verifyErr := check.verify(ref.Key)
+	if verifyErr != nil && from.target {
+		return &objectDiffersError{detail: verifyErr, key: from.key}
+	}
+
+	return verifyErr
 }
 
 // checkNamedBlobs checks that the live store holds each blob that the
 // restored data names, and copies a missing one again from the backup. A
 // deleter that stalled across the restore can have deleted one.
 func (s *RestoreService) checkNamedBlobs(
-	ctx context.Context, in restoreInput, fence durable.StepFence, refs []ManifestBlob,
+	ctx context.Context, in restoreInput, fence durable.StepFence, manifest checkedManifest,
 ) error {
-	if err := s.copyBlobs(ctx, in, fence, refs); err != nil {
+	if err := s.copyBlobs(ctx, in, fence, manifest); err != nil {
 		return fmt.Errorf("check the blobs of restore %s: %w", in.ID, err)
 	}
 

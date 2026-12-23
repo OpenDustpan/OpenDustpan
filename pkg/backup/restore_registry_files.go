@@ -476,7 +476,7 @@ func registryFileNamespaces(manifest Manifest) ([]string, error) {
 // and each write checks the claim of the restore first, as the copy of every
 // other blob does.
 func (s *RestoreService) restoreRegistryFiles(
-	ctx context.Context, fence durable.StepFence, in restoreInput, manifest Manifest,
+	ctx context.Context, fence durable.StepFence, in restoreInput, manifest checkedManifest,
 ) error {
 	// Defense in depth: parseManifest refuses a manifest without the registry
 	// file object, and RestoreRegistryFiles refuses a nil section. This check
@@ -489,7 +489,7 @@ func (s *RestoreService) restoreRegistryFiles(
 		)
 	}
 
-	namespaces, err := registryFileNamespaces(manifest)
+	namespaces, err := registryFileNamespaces(manifest.Manifest)
 	if err != nil {
 		return fmt.Errorf("restore %s of backup %s: %w", in.ID, in.BackupID, err)
 	}

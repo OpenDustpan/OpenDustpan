@@ -1159,8 +1159,9 @@ func TestRestoreMutatedTargetCannotApply(t *testing.T) {
 		t.Fatalf("restore state = %q, want failed", row.State)
 	}
 
-	if row.Error != backup.ErrCorrupt.Error() {
-		t.Fatalf("restore error = %q, want %q", row.Error, backup.ErrCorrupt)
+	want := "the manifest of backup bkp-restore changed during the restore: " + backup.ErrCorrupt.Error()
+	if row.Error != want {
+		t.Fatalf("restore error = %q, want %q", row.Error, want)
 	}
 
 	if got := setup.live.counts(); got.applied != 0 || got.bumped != 0 {

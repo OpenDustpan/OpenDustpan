@@ -807,13 +807,14 @@ func (s *RestoreService) auditEnded(ctx context.Context, op durable.Operation) {
 	_, swapped := op.Step(RestoreStepSwap)
 	_, applied := op.Step(RestoreStepAfterApply)
 
-	if !swapped {
+	// A check changes no data, but it records each step too.
+	if !swapped || in.CheckOnly {
 		end := restoreEndStopped
 		if op.State == durable.StateCanceled {
 			end = restoreEndCanceled
 		}
 
-		s.appendEvents(ctx, in, end, "")
+		s.appendEvents(ctx, in, endBeforeSwapAuditObject(in, end), "")
 
 		return
 	}
@@ -846,7 +847,7 @@ func (s *RestoreService) auditEnded(ctx context.Context, op durable.Operation) {
 }
 
 // storedRestoreSentinels lists the sentinels whose own text a restore row
-// stores, in the order that sanitizeRestoreError tests them.
+// stores, in the order that stableRestoreText tests them.
 //
 //nolint:gochecknoglobals // A frozen list of sentinels, like the table lists of this package.
 var storedRestoreSentinels = []error{
@@ -914,13 +915,13 @@ type pinnedManifest struct {
 	digest string
 }
 
-// sanitizeRestoreError maps a restore failure to the stable text stored in
+// stableRestoreText maps a restore failure to the stable text stored in
 // the row and returned by GET and List. Stored text never holds driver detail,
 // a capability path, a token, a scope string, or a key fingerprint: only the
 // sentinel decides the message. A backup object that is missing adds its key
 // in the backup, as the backup check shows it, so that the operator knows
-// which object to look for. The server log keeps the full error.
-func sanitizeRestoreError(err error) string {
+// which object to look for. A blob whose bytes differ adds its key too. The server log keeps the full error.
+func stableRestoreText(err error) string {
 	if text, ok := secretRestoreMessage(err); ok {
 		return text
 	}
@@ -959,9 +960,13 @@ func sanitizeRestoreError(err error) string {
 }
 
 // backupObjectText answers the stored text of a refusal at an object of the
-// backup: a missing object names its key, and a damaged job row names the job,
+// backup: a missing or changed object names its key, and a damaged job row names the job,
 // the unit and the reason. It reports whether err is one of them.
 func backupObjectText(err error) (string, bool) {
+	if text, ok := changedObjectText(err); ok {
+		return text, true
+	}
+
 	if text, ok := missingObjectText(err); ok {
 		return text, true
 	}
@@ -1073,7 +1078,7 @@ func (s *RestoreService) logRestore(ctx context.Context, out restoreOutcome) {
 // with object paths and tokens redacted, down to the first foreign leaf,
 // which never reaches the log. Known sentinels stay: they name the cause
 // without driver detail. The row keeps the shorter stable text from
-// sanitizeRestoreError; the log detail names which table, blob or check
+// stableRestoreText; the log detail names which table, blob or check
 // failed, so the operator can tell from the log alone.
 func sanitizeLogError(err error) string {
 	if err == nil {
@@ -1270,25 +1275,48 @@ func (s *RestoreService) pinManifest(ctx context.Context, id ID) (pinnedManifest
 	}, nil
 }
 
+// checkedManifest is a manifest that readPinnedManifest compared with the
+// pinned one. The functions that write all blobs or all registry files of a
+// backup into the live store take this type, so a call with the result of
+// readManifest does not compile. The type is a help and not a guard: a literal
+// of it is possible in this package, and copyBlob takes one entry of the list.
+type checkedManifest struct {
+	Manifest
+}
+
 // readPinnedManifest reads the manifest of id once and refuses it when it is
 // not the manifest that the stage pinned: fail closed on a change of the
 // target. A step uses the manifest that this call returns and reads no
-// second copy, so no swap can fall between the check and the use.
-func (s *RestoreService) readPinnedManifest(ctx context.Context, id ID, pinned pinnedManifest) (Manifest, error) {
+// second copy, so no swap can fall between the check and the use. It stores
+// the audit event of the refusal under the fence.
+//
+// The stage read the manifest without an error, so each error that a retry
+// cannot fix means here that the manifest changed. A target that does not
+// answer returns as it is, so that the step tries again.
+func (s *RestoreService) readPinnedManifest(
+	ctx context.Context, fence durable.StepFence, in restoreInput, pinned pinnedManifest,
+) (checkedManifest, error) {
+	id := in.BackupID
+
 	manifest, err := readManifest(ctx, s.target, id)
-	if err != nil {
-		return Manifest{}, err
+	if err == nil {
+		err = checkPinnedManifest(manifest, id, pinned)
 	}
 
-	if err := checkPinnedManifest(manifest, id, pinned); err != nil {
-		return Manifest{}, err
+	if err != nil {
+		if !permanentRestoreError(err) {
+			return checkedManifest{}, err
+		}
+
+		return checkedManifest{}, s.failWithEvent(ctx, in, fence, changedManifestAuditObject(in),
+			&manifestChangedError{cause: err, backup: id})
 	}
 
 	if err := checkDamagedOrigin(ctx, s.backups, manifest); err != nil {
-		return Manifest{}, err
+		return checkedManifest{}, err
 	}
 
-	return manifest, nil
+	return checkedManifest{Manifest: manifest}, nil
 }
 
 // checkPinnedManifest refuses a manifest that differs from the pinned one in

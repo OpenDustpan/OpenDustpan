@@ -309,7 +309,7 @@ func TestRestoreErrorTextOfADamagedJob(t *testing.T) {
 
 	damaged := NewDamagedJobError("job-1", "ws-1", "r")
 
-	got := sanitizeRestoreError(errors.Join(errFixtureDriver, damaged))
+	got := stableRestoreText(errors.Join(errFixtureDriver, damaged))
 	if got != damaged.Error() {
 		t.Fatalf("stored text = %q, want only the damaged job text", got)
 	}

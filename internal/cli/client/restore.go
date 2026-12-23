@@ -261,13 +261,7 @@ func RestoreCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 
 	if doc.State != stateSucceeded {
-		return fmt.Errorf(
-			"%w %s: %s: %s",
-			ErrRestoreFailed,
-			started.ID,
-			restoreFailureText(doc),
-			restoreFailureHelp(doc, f, server, id),
-		)
+		return fmt.Errorf("%w %s: %s", ErrRestoreFailed, started.ID, restoreFailureLine(doc, f, server, id))
 	}
 
 	return nil
@@ -604,6 +598,25 @@ func waitRestoreMissing(ctx context.Context, timer *time.Timer, params restoreRe
 	}
 }
 
+// restoreFailureLine answers the error text of a failed restore and the one
+// command that helps. The text of a restore that failed after its swap ends
+// with its command already, so the line adds only the server address to it.
+func restoreFailureLine(doc RestoreStatusResponse, f restoreFlags, server, id string) string {
+	text := restoreFailureText(doc)
+
+	for _, known := range []string{backup.AfterSwapText, backup.UnknownSwapText} {
+		if !strings.Contains(text, known) {
+			continue
+		}
+
+		if step, args, found := strings.Cut(text, backup.AfterSwapCommand); found {
+			return step + "run opendustpan restore --server " + server + " --backup " + args
+		}
+	}
+
+	return text + ": " + restoreFailureHelp(doc, f, server, id)
+}
+
 // restoreFailureText answers the error text of a failed restore row, or a
 // fallback when the row holds none.
 func restoreFailureText(doc RestoreStatusResponse) string {
@@ -643,11 +656,18 @@ func restoreFailureHelp(doc RestoreStatusResponse, f restoreFlags, server, id st
 		return restoreBreakGlassPasswordHelp
 	}
 
+	return restoreTextHelp(doc, server, id)
+}
+
+// restoreTextHelp answers the command that helps after a failed restore whose
+// error code names no help. The error text chooses it.
+func restoreTextHelp(doc RestoreStatusResponse, server, id string) string {
 	if strings.HasPrefix(strings.TrimSpace(doc.Error), backup.DamagedJobPrefix) {
 		return restoreDamagedJobHelp
 	}
 
-	if strings.HasSuffix(strings.TrimSpace(doc.Error), backup.ErrCorrupt.Error()) {
+	if strings.HasSuffix(strings.TrimSpace(doc.Error), backup.ErrCorrupt.Error()) ||
+		strings.HasSuffix(strings.TrimSpace(doc.Error), backup.LiveBlobDiffersText) {
 		return fmt.Sprintf(restoreCorruptHelp, server, id)
 	}
 

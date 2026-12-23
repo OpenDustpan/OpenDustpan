@@ -246,6 +246,9 @@ var (
 	// ErrRestoreSwapped reports a cancel of a restore that already swapped
 	// the staged data into the live data. Such a restore runs to its end.
 	ErrRestoreSwapped = errors.New("restore already swapped the data and cannot be canceled")
+	// ErrRestoreLiveChanged reports an end of a restore that says that the
+	// live data did not change, while the store has a record of its swap.
+	ErrRestoreLiveChanged = errors.New("the restore changed the live data")
 	// ErrRestoreEventInvalid reports an audit event of a restore that is
 	// empty, too long, holds a line break, or does not fit the row.
 	ErrRestoreEventInvalid = errors.New("invalid restore audit event")
@@ -382,6 +385,10 @@ type RestoreEnd struct {
 	// says that this restore entered maintenance mode and the state is still
 	// maintenance. A failed restore whose maintenance hold is false sets it.
 	LeaveMaintenance bool
+	// LiveUnchanged says that Error tells an operator that the live data did
+	// not change. FinishRestore then refuses the end when the operation has a
+	// record of the swap, so the text and the record cannot disagree.
+	LiveUnchanged bool
 }
 
 // RestoreOperations is the registry of the restores table for restores that
@@ -528,12 +535,15 @@ type RestoreOperations interface {
 	// records the step of f, in one transaction. With end.LeaveMaintenance
 	// it leaves maintenance mode as RestoreEnd says, and clears the flag. It
 	// returns the finished row. It returns ErrRestoreNotRunning for a state
-	// other than RestoreSucceeded and RestoreFailed.
+	// other than RestoreSucceeded and RestoreFailed. With end.LiveUnchanged it
+	// returns ErrRestoreLiveChanged, and changes nothing, when the operation of f
+	// has a record of the swap. It reads the record under the lock that the
+	// fence takes, so it waits for a swap whose commit still runs.
 	FinishRestore(ctx context.Context, f durable.StepFence, end RestoreEnd) (RestoreRecord, error)
 
 	// FailEndedRestores marks failed each checking or applying row whose
-	// operation ended canceled or failed, with the error text
-	// RestoreCanceledText or RestoreStoppedText and the end time endedAt.
+	// operation ended canceled or failed, with the error text of
+	// EndedRestoreText and the end time endedAt.
 	// When leave is true and the maintenance flag of the row is set, it moves
 	// the installation to normal operation, if the state is maintenance, and
 	// clears the flag, in the transaction of that row. It keeps a row whose
@@ -543,7 +553,7 @@ type RestoreOperations interface {
 	FailEndedRestores(ctx context.Context, endedAt time.Time, leave bool) ([]RestoreRecord, error)
 }
 
-// The error texts that FailEndedRestores stores.
+// The error texts that FailEndedRestores stores for a restore with no swap record.
 const (
 	// RestoreCanceledText is the error text of a restore whose operation a
 	// cancel stopped.

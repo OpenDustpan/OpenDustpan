@@ -311,7 +311,7 @@ func TestRefusedPreBackupEndsTheRestore(t *testing.T) {
 		t.Error("each invalid operation ends a restore, want the refused backup only")
 	}
 
-	if got := sanitizeRestoreError(err); !strings.Contains(got, ErrPreBackupNotRun.Error()) {
+	if got := stableRestoreText(err); !strings.Contains(got, ErrPreBackupNotRun.Error()) {
 		t.Errorf("text of the restore row = %q, want %q", got, ErrPreBackupNotRun)
 	}
 }
