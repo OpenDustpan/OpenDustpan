@@ -50,7 +50,7 @@ Out of scope:
 - The pattern rules of a group mapping (ADR 332 decision 6). They come with the change that adds them for each provider. This change uses explicit mappings (ADR 332 decision 7).
 - Console views. The console lives in its own repository.
 
-Depends on the bug fix of the count of site administrators, on the change that makes a group with a data role on the whole installation protected (#2924), and on two open changes: `let-group-trust-identity-provider` (full sync, for the applier) and `refuse-protecting-grant-without-trust-decision` (the grant that makes a group protected). Part 4 of the tasks waits for both. The other parts do not.
+Depends on the bug fix of the count of site administrators, on the change that makes a group with a data role on the whole installation protected (#2924), and on two open changes: `let-group-trust-identity-provider` (full sync, for the applier) and `refuse-protecting-grant-without-trust-decision` (the grant that makes a group protected). Part 4 of the tasks waits for both. Part 3 waits for the bug fix and for #2924. Parts 2 to 5 wait for the open question.
 
 ## Usability
 
@@ -89,7 +89,7 @@ Each fact names its file, line and function on main (39dae46c). The change speci
 - Decision 14: "The identity provider cannot add a member to a protected group. The server refuses the add. A SCIM request gets a SCIM error (RFC 7644)." The change keeps this. It also refuses the mapping, so that the error is rare.
 - Decision 16: "A person can set a group, protected or not, to "trusted from the identity provider". Then decision 14 does not apply to the group."
 - Decision 18: "One rule for SCIM and for sign-in claims."
-- Decision 19: "A termination applies at once. When the identity provider deactivates a user, or sends a SCIM `DELETE` for it, the server disables the user at once, as ADR 55 decision 9 says." The change does this, with four exceptions: (a) the guard of the last site administrator refuses, as main does for each disable and removal; (b) the server refused the link to a person with protected rights, so the provider has no user to deactivate; (c) a linked person became a break-glass account or a temporary administrator later; (d) the connection is suspended after a restore. In each case the API lists the person or the connection, and a critical notification goes out.
+- Decision 19: "A termination applies at once. When the identity provider deactivates a user, or sends a SCIM `DELETE` for it, the server disables the user at once, as ADR 55 decision 9 says." The change does this, with four exceptions: (a) the guard of the last site administrator refuses, as main does for each disable and removal; (b) the server refused the link to a person with protected rights, so the provider has no user to deactivate; (c) a linked person became a break-glass account or a temporary administrator later; (d) the connection is suspended after a restore. For (a), (b) and (c), the API lists the person and a critical notification names the person. For (d), it names the connection only.
 - Decision 20: "A removal from a protected group suspends the membership."
 - Decision 21: "Mass suspensions raise an alert." The alert never stops a removal, so this change has no limit on terminations. The limits of the alert are those of ADR 306 decision 2.
 - Decision 22: "The server never links a federated sign-in to an account by an attribute that can change." The key of the pairing is the `externalId`, never `userName` or an email.
@@ -99,7 +99,7 @@ Each fact names its file, line and function on main (39dae46c). The change speci
 - Decision 22: "A change to a trusted identity provider, a claim mapping, an account matching rule or a SCIM token is a sensitive action on the installation. Each change raises an alert."
 - Decision 22: "The server raises an alert before a SCIM token expires."
 - Decision 24: "A guard keeps two working paths." SCIM writes to no break-glass account, and the store checks the two accounts again in each transaction that ends memberships.
-- Conflict: yes, with decision 19, for (b), (c) and (d). Decision 24 and the guard of main cover (a). The owner decides. See "Open questions".
+- Conflict: yes, with decision 19, for (a) to (d). The owner decides. See "Open questions".
 
 **ADR 376: SCIM comes in milestone 4** (owner-tagged decision 1; changed by none).
 
@@ -165,6 +165,10 @@ Each fact names its file, line and function on main (39dae46c). The change speci
 - Effect: main does not count such a group as protected yet. Task 3.7 and part 4 wait for the change that does.
 - Conflict: none after that change.
 
+**ADR 52, 250 and 297.** ADR 52 defines the groups that a mapping names. ADR 250 needs independent layers, and "Layers" of the design lists them. ADR 297 says that a removal disables the person and keeps no session, and decision 10 of the design does this.
+
+- Conflict: none.
+
 **ADR 388: A service token ends when its maker loses the right** (owner-tagged decisions 1, 2 and 5; changed by none).
 
 - Decision 1: "When the maker of a service token loses the last act-as path to the principal of the token, the server revokes the token."
@@ -190,12 +194,15 @@ Each fact names its file, line and function on main (39dae46c). The change speci
 
 ## Open questions
 
-1. (Owner) ADR 70 decision 19 says that a termination applies at once. May a termination not apply at once in these cases?
-   - A person with protected rights, whose link the server refused.
-   - A linked person who became a break-glass account or a temporary administrator.
-   - Each person of a connection that is suspended after a restore.
+1. (Owner) ADR 70 decision 19 says that a termination applies at once, with no exception. May the server not apply it at once in these cases? The person then keeps the access, with no time limit, until a person acts.
+   - (a) The person is the last site administrator, or the last lasting one. Main has this guard in code for each disable and removal, and no ADR states it.
+   - (b) The person has protected rights and the server refused the link. The provider then has no user to deactivate. The options A, B and C of `scim-links-to-protected-members` ask what comes later. Please answer both together.
+   - (c) A linked person became a break-glass account or a temporary administrator.
+   - (d) The connection is suspended after a restore. The server refuses each request and does not know which terminations it missed.
 
-   Recommendation: yes for each. A stolen SCIM token must not disable an administrator or the way back. In each case a person gets a critical notification and acts. Nobody builds parts 2 to 5 before the answer. Part 1 touches none of these cases.
+   In (a) and (c), a person can also dismiss the termination, and the access stays.
+
+   Recommendation: yes for each. For (a), (b) and (c), one critical notification names the person. For (d), one names the connection. The protection is not complete: a stolen token can disable a person who got protected rights after the link. The answer goes into an ADR. Nobody builds parts 2 to 5 before it. Part 1 touches none of these cases.
 
 Questions considered and answered. RFC 21 proposal P8 gives the design. The lead answered the questions that the RFC left open on 2026-12-22 and 2026-12-23.
 

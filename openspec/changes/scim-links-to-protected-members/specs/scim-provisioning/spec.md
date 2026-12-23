@@ -23,3 +23,23 @@ The server SHALL keep a link to a person with protected rights as pending until 
 #### Scenario: Link that changed
 - **WHEN** the person joined another group after the caller read the list
 - **THEN** the answer is 409 `scim.link-changed`, and nothing changes
+
+#### Scenario: Termination after the caller read the list
+- **WHEN** SCIM terminates the person after the caller read the list, and the caller confirms with `terminationWaits: false`
+- **THEN** the answer is 409 `scim.link-changed`, and the person stays enabled
+
+#### Scenario: Return before the confirmation
+- **WHEN** a termination waits and SCIM sends `active: true`
+- **THEN** no termination waits, and the principal does not change
+
+#### Scenario: Refused link
+- **WHEN** a person refuses the link, and SCIM sends the create again
+- **THEN** the answer is 403 `scim.protected-person`
+
+#### Scenario: Group with a pending user
+- **WHEN** SCIM adds a pending user and another user to a mapped SCIM group
+- **THEN** the request works, and only the other person joins the mapped group
+
+#### Scenario: One changed link in a batch
+- **WHEN** one of 100 links changed
+- **THEN** the answer is 409, and no link is confirmed
