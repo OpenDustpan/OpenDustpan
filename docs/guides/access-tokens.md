@@ -78,7 +78,7 @@ that appears more than once, gets `400` with the code `request.invalid-query`.
 To find your own ended tokens, list them with `status=ended`:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/me/tokens?status=ended"
 ```
 
@@ -343,7 +343,7 @@ cannot load the warning banner, use the same request to check your tokens.
 An administrator can list expiring tokens across the server:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/server/tokens?status=expiring"
 ```
 
@@ -386,7 +386,7 @@ The server runs the inactivity rule once an hour. To run it now, post to the
 sweep route:
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   https://dustpan.example.com/api/server/token-policy/sweep
 ```
 

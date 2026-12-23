@@ -7,7 +7,7 @@ and `unit:read` on each stack or workspace you want to see.
 List the stacks and workspaces with a queued job in `acme`:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/units?state=queued"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/dustpan/v1/namespaces/acme/units?state=queued"
 ```
 
 Read all entries in `states` for each result in `units`. The filter keeps

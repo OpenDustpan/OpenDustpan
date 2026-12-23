@@ -13,14 +13,14 @@ Use one access token for the source namespace and one for the target namespace. 
 1. List the units in the source namespace and find the unit that you want to move.
 
    ```sh
-   curl -sS -H "Authorization: Bearer $TOKEN" \
+   printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- \
      "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/units"
    ```
 
 2. Choose a target name that no live stack or workspace holds in the target namespace. A deleted stack or workspace does not hold its name, so you can use that name. The deleted one stays restorable until its retention period ends. A restore of it under its old name then answers 409 `unit.name-taken`, and you must send a new name. See [Deleted units](deleted-units.md). List the stacks and workspaces of the target namespace when you are not sure that the name is free.
 
    ```sh
-   curl -sS -H "Authorization: Bearer $TOKEN" \
+   printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- \
      "https://dustpan.example.com/api/dustpan/v1/namespaces/target/units"
    ```
 

@@ -109,19 +109,19 @@ always applies. `If-Match: *` also always applies. A weak tag, for example
 answer 400.
 
 ```sh
-curl -i "$SERVER/api/dustpan/v1/me/preferences" -H "Authorization: Bearer $TOKEN"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -i "$SERVER/api/dustpan/v1/me/preferences" -H @-
 # ETag: "1760779800000"
 
-curl -X PATCH "$SERVER/api/dustpan/v1/me/preferences" \
-  -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PATCH "$SERVER/api/dustpan/v1/me/preferences" \
+  -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -H 'If-Match: "1760779800000"' \
   -d '{"theme": "terminal"}'
 ```
 
 ```sh
-curl -X PATCH "$SERVER/api/dustpan/v1/me/preferences" \
-  -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PATCH "$SERVER/api/dustpan/v1/me/preferences" \
+  -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -d '{"language": "ar", "digits": null}'
 ```

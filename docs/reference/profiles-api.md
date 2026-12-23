@@ -232,7 +232,7 @@ the public URL of the server, and `TOKEN` is a personal token of a person:
 SERVER=https://dustpan.example
 TOKEN=<personal-token>
 
-curl -s -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -s -X POST -H @- -H "Content-Type: application/json" \
   -d '{"consumer":"api"}' \
   "$SERVER/api/dustpan/v1/namespaces/acme/profiles/web/open"
 ```
@@ -276,7 +276,7 @@ path to its value and its secret mark. A read writes no audit entry. `SESSION`
 is the session ID of the open:
 
 ```sh
-curl -s -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -s -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/profile-sessions/$SESSION"
 ```
 
@@ -634,7 +634,7 @@ delete plus the soft-delete retention of the server (`--soft-delete-retention`,
 as `purgeAfter`.
 
 ```sh
-curl -s -X DELETE -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -s -X DELETE -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/profiles/payments%2Faws-prod"
 ```
 
@@ -680,7 +680,7 @@ The path names the profile by its ID, because a live profile can hold the
 name. The query value `reason` goes to the audit entry.
 
 ```sh
-curl -s -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -s -X POST -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/profiles/prf-k3v9q2m7x4t8p1w6z5r0/restore"
 ```
 
@@ -718,7 +718,7 @@ profile. `PATCH` changes them with a JSON Merge Patch. It takes `If-Match`
 (412 on a stale tag) and the query value `reason`.
 
 ```sh
-curl -s -X PATCH -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -s -X PATCH -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -d '{"deletionProtection": true}' \
   "$SERVER/api/dustpan/v1/namespaces/acme/profiles/payments%2Faws-prod/settings"

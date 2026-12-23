@@ -28,7 +28,7 @@ The installation list is off by default. Read the settings resource and note
 the `revision`, or the `ETag` header, for `If-Match`:
 
 ```sh
-curl -si -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -H @- \
   https://dustpan.example.com/api/dustpan/v1/settings
 ```
 
@@ -36,7 +36,7 @@ The keys are `ipAllowlist.enabled` and `ipAllowlist.installation`. Turn the
 list on and set it in one change:
 
 ```sh
-curl -si -X PATCH -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -X PATCH -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -H 'If-Match: "3"' \
   -H "Idempotency-Key: $(uuidgen)" \
@@ -309,7 +309,7 @@ To find the namespaces that a list leaves out for your address, read your
 access:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/me/access/objects?type=namespace"
 ```
 
@@ -345,7 +345,7 @@ No other person sets the list of a personal token. A change asks for no fresh
 sign-in, as a revoke does.
 
 ```sh
-curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X PUT -H @- \
   -d '{"cidrs":["203.0.113.0/24"]}' \
   "https://dustpan.example.com/api/dustpan/v1/me/tokens/tok-0123/ip-allowlist"
 ```

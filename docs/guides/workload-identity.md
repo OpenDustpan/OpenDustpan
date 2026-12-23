@@ -132,9 +132,9 @@ permissions:
 steps:
   - name: Get an OpenDustpan token
     run: |
-      jwt=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+      jwt=$(printf 'Authorization: bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" | curl -sS -H @- \
         "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://dustpan.example.com" | jq -r .value)
-      token=$(curl -sS -X POST -d "{\"token\":\"$jwt\"}" \
+      token=$(printf '{"token":"%s"}' "$jwt" | curl -sS -X POST -d @- \
         https://dustpan.example.com/api/dustpan/v1/namespaces/acme/trust-rules/exchange | jq -r .token)
       echo "::add-mask::$token"
       echo "PULUMI_ACCESS_TOKEN=$token" >> "$GITHUB_ENV"

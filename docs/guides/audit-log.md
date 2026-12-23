@@ -456,7 +456,7 @@ If the server cannot write the entry, the client still gets the `401`. The serve
 To find the refusals of one token, read the entries of `@server` and look for the `tokenID`.
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/audit/entries?organization=@server"
 ```
 
@@ -547,7 +547,7 @@ The list pages with a token:
   to the next.
 
 ```sh
-curl -g -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -g -H @- \
   "https://dustpan.example/api/audit/entries?organization=acme&pageSize=50"
 ```
 
@@ -557,7 +557,7 @@ empty. This loop writes one entry for each line:
 ```sh
 token=""
 while :; do
-  page=$(curl -sS --fail-with-body -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" --get \
+  page=$(printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -sS --fail-with-body -H @- --get \
     --data-urlencode "organization=acme" --data-urlencode "pageSize=200" \
     --data-urlencode "pageToken=$token" \
     "https://dustpan.example/api/audit/entries") || { echo "$page" >&2; break; }
@@ -573,7 +573,7 @@ stack, a workspace or a change order. A rename does not change it. An entry
 with no `objectID` never matches.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/entries?organization=acme&objectID=stk-example"
 ```
 
@@ -617,7 +617,7 @@ list. It needs the same action. A sequence that the namespace does not hold
 answers 404.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/entries/7?organization=acme"
 ```
 
@@ -631,7 +631,7 @@ A broken chain answers `{"valid":false,"badSequence":S,"entriesChecked":N,"entri
 where `S` is the first entry that does not match.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/check?organization=acme"
 ```
 
@@ -646,7 +646,7 @@ can compute each hash again. See
 fields and the steps of the offline check.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/export?organization=acme&fromSequence=100" \
   > acme-audit.jsonl
 ```
@@ -661,7 +661,7 @@ installation instead, and the same paging. The read of one entry and the
 check work the same way:
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/entries?organization=@server"
 ```
 
@@ -926,7 +926,7 @@ When you know the cause, start a new epoch.
 The server then checks only the checkpoints that it signs after this time.
 
 ```sh
-curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -X POST -H @- \
   https://dustpan.example/api/server/audit/checkpoint-epochs
 ```
 

@@ -79,7 +79,7 @@ duration from `1m0s` to `720h0m0s`, for example `90m` or `2h0m0s`. The default
 is `1h0m0s`. Read the effective value and its source:
 
 ```sh
-curl -si -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/dev/settings
 ```
 
@@ -88,7 +88,7 @@ The item `lock.heldTooLongLimit` shows the value `1h0m0s` and the source
 the limit to 2 hours, send the revision in `If-Match`:
 
 ```sh
-curl -si -X PATCH -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -X PATCH -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -H "If-Match: $ETAG" -H "Idempotency-Key: $(uuidgen)" \
   -d '{"lock.heldTooLongLimit":"2h"}' \
@@ -110,7 +110,7 @@ matches it. To send only this type to a destination, make a subscription with
 the type in its filter:
 
 ```sh
-curl -si -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -X POST -H @- \
   -H "Content-Type: application/json" -H "Idempotency-Key: $(uuidgen)" \
   -d '{"sink":"snk-...","filter":{"types":["lock.held-too-long"]}}' \
   https://dustpan.example.com/api/dustpan/v1/namespaces/dev/subscriptions
@@ -120,7 +120,7 @@ Then read the deliveries of the subscription to see each notification that the
 server sent:
 
 ```sh
-curl -si -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/dev/subscriptions/sub-.../deliveries
 ```
 

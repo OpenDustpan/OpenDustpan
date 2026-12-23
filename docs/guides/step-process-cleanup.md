@@ -125,7 +125,7 @@ job ID. The list `GET /namespaces/{namespace}/jobs` also shows it. The field
 `cleanupMode` of each step record shows the mode of the step:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
 ```
 
@@ -133,7 +133,7 @@ The audit entry `runner.step.sweep-failed` holds the reason, the job and the
 step:
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "$SERVER/api/audit/entries?organization=acme&pageSize=50"
 ```
 

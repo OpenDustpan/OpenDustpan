@@ -38,7 +38,7 @@ of 60 minutes is longer than the longest read of a checkpoint blob.
 Read the effective value and its source:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" https://dustpan.example.com/api/dustpan/v1/settings
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- https://dustpan.example.com/api/dustpan/v1/settings
 ```
 
 The item `stack.supersededGraceMinutes` has the value `60` and the source
@@ -47,7 +47,7 @@ a JSON number. Send the revision of your read in `If-Match`, and a new
 `Idempotency-Key`:
 
 ```sh
-curl -X PATCH -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PATCH -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -H "If-Match: $ETAG" -H "Idempotency-Key: $(uuidgen)" \
   -d '{"stack.supersededGraceMinutes":180}' \

@@ -41,7 +41,7 @@ run. The body names the workspace:
 
 ```sh
 for unit in web api worker; do
-  curl -sS --cacert "$CACERT" -X POST -H "Authorization: Bearer $TOKEN" \
+  printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS --cacert "$CACERT" -X POST -H @- \
     -H 'Content-Type: application/vnd.api+json' \
     -d "{\"data\":{\"type\":\"workspaces\",\"attributes\":{\"name\":\"$unit\"}}}" \
     "$SERVER/api/v2/organizations/acme/workspaces"
@@ -123,7 +123,7 @@ state version:
 
 ```sh
 for unit in web api worker; do
-  curl -gsS --cacert "$CACERT" -H "Authorization: Bearer $TOKEN" \
+  printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -gsS --cacert "$CACERT" -H @- \
     "$SERVER/api/v2/state-versions?filter[organization][name]=acme&filter[workspace][name]=$unit"
 done
 ```
@@ -131,7 +131,7 @@ done
 The units list is the cross-unit view of the run:
 
 ```sh
-curl -sS --cacert "$CACERT" -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS --cacert "$CACERT" -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/units"
 ```
 

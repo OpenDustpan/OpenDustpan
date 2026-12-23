@@ -39,7 +39,7 @@ Read the settings resource of the installation. The key `tls.allowTLS12` has
 the value `true` and the source `flag` (or `env` when the variable sets it).
 
 ```sh
-curl -si -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -H @- \
   https://dustpan.example/api/dustpan/v1/settings
 ```
 
@@ -63,7 +63,7 @@ Read the settings resource again. The key `tls.allowTLS12` has the value
 `false` and the source `default`.
 
 ```sh
-curl -si -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -H @- \
   https://dustpan.example/api/dustpan/v1/settings
 ```
 

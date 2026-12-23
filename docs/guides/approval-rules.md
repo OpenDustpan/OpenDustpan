@@ -173,7 +173,7 @@ recent sign-in. The body is:
 An access token can read a rule:
 
 ```sh
-curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/approval-rules/platform-review"
 ```
 
@@ -244,8 +244,8 @@ curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   -d '{"count":2,"approvers":{"groups":["platform"]}}' \
   "$SCOPE/approval-default"
 
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"
-curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/approval-rules"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -i -H @- "$SCOPE/approval-default"
 ```
 
 A `DELETE` of `$SCOPE/approval-default` resets the scope to no default. It answers
@@ -316,7 +316,7 @@ The rules:
   administrator can add the grant after they check the grant list:
 
   ```sh
-  curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+  printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
     "https://dustpan.example/api/server/namespaces/acme/grants"
   ```
 
@@ -335,7 +335,7 @@ the defaults, the job stays `queued` with the wait reason `approval-defaults`, a
 audit log gets a denied entry for each check. Read the job to see the wait reason:
 
 ```sh
-curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/jobs/$JOB_ID"
 ```
 
@@ -389,11 +389,11 @@ the value and its source with `GET /api/dustpan/v1/settings`. The entry
 The `ETag` already has its quotes, so send it as it is:
 
 ```sh
-ETAG=$(curl -sI -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/settings" \
+ETAG=$(printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sI -H @- "$SERVER/api/dustpan/v1/settings" \
   | tr -d '\r' | awk 'tolower($1) == "etag:" {print $2}')
 
-curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
-  -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
+  -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -H "If-Match: $ETAG" \
   -H "Idempotency-Key: $(uuidgen)" \

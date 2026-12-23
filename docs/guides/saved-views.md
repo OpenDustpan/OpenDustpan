@@ -78,7 +78,7 @@ action `view:create` on the namespace. Each built-in role that holds
 `namespace:read` also holds `view:create`, `view:read` and `view:delete`.
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -d '{"name":"Payments","query":{"labels":[{"key":"team","value":"payments"}],"references":[]}}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/views"
 ```
@@ -130,7 +130,7 @@ It does not take `label`, `reference` or `at`, because the view holds the
 filters. A request with another query value gets the answer 400.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/views/view-0123456789abcdef0123456789abcdef/units?pageSize=50"
 ```
 

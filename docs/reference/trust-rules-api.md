@@ -103,7 +103,7 @@ its own. A claim name has 1 to 64 ASCII letters, digits and the characters
 ## Example
 
 ```text
-$ curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+$ printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
     -d '{"name":"deploy from main","issuer":"https://token.actions.githubusercontent.com",
          "audience":"https://dustpan.example.com","keySource":"discovery",
          "principal":"prn-k3v9q2m7x4t8p1w6z5r0",

@@ -62,7 +62,7 @@ The namespace trusts only the keys that you register. Export the public key
 of the signing key pair in ASCII armor, and send it:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -d "{\"armoredPublicKey\": $(jq -Rs . < release-key.asc)}" \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/keys
 ```
@@ -87,7 +87,7 @@ Upload each file. The answer holds a token and the SHA-256 and the size that
 the server measured:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -H "Content-Type: application/octet-stream" \
   --data-binary @terraform-provider-payments_1.0.0_linux_amd64.zip \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
@@ -101,7 +101,7 @@ Name the files and the plugin protocol versions of the provider. Send an
 `Idempotency-Key` header, so that a retry after a timeout is safe:
 
 ```sh
-curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X PUT -H @- \
   -H "Idempotency-Key: $(uuidgen)" \
   -d '{
     "protocols": ["5.0"],
@@ -258,7 +258,7 @@ A token with `registry:read` lists the providers of a namespace that have at
 least one release. The list is in the order of the provider name:
 
 ```sh
-curl -sS -H "Authorization: token <token>" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -sS -H @- \
   "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/providers?pageSize=50"
 ```
 
@@ -276,7 +276,7 @@ an empty list. A `pageSize` or a `pageToken` that is not valid answers 400.
 Remove a key when it is no longer safe:
 
 ```sh
-curl -X DELETE -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X DELETE -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/keys/<fingerprint>
 ```
 
@@ -325,7 +325,7 @@ file in the change `registry.corruptFile`.
 The management document shows the flag:
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/providers/payments/versions/1.2.0
 ```
 
@@ -378,7 +378,7 @@ digits only. The name of a namespace follows the rule for a provider.
 First upload the archive. This is the same route as for a provider:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -H "Content-Type: application/octet-stream" \
   --data-binary @vpc.tar.gz \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
@@ -388,7 +388,7 @@ Then name the upload and the version. Send an `Idempotency-Key` header, so
 that a retry after a timeout is safe:
 
 ```sh
-curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X PUT -H @- \
   -H "Idempotency-Key: $(uuidgen)" \
   -d '{"upload": "<token>"}' \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/modules/vpc/aws/versions/1.0.0
@@ -451,9 +451,9 @@ a provider.
 List the modules of a namespace, and the versions of one module:
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/modules
-curl -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/modules/vpc/aws/versions
 ```
 

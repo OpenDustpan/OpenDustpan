@@ -139,13 +139,13 @@ func (g *poolGuide) call(ctx context.Context, t *testing.T, req poolGuideRequest
 	}
 
 	cmd := exec.CommandContext(ctx, "curl", "-q", "-sS")
-	block := "curl -sS"
+	block := `printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS`
 	if req.method == http.MethodPost {
 		cmd.Args = append(cmd.Args, "-X", req.method)
 		block += " -X " + req.method
 	}
 
-	block += " " + url + " \\\n  " + `-H "Authorization: Bearer $TOKEN"`
+	block += " " + url + " \\\n  " + "-H @-"
 	cmd.Args = append(cmd.Args, g.env.URL+strings.ReplaceAll(path, "$runner", g.runner), "-H", "@-")
 	cmd.Stdin = strings.NewReader("Authorization: Bearer " + g.personal + "\n")
 	cmd.Env = []string{"CURL_CA_BUNDLE=" + g.env.CABundle()}

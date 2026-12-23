@@ -148,11 +148,11 @@ A patch that changes no database value answers 200 with the resource. It does
 not change the revision, and it writes no audit entry.
 
 ```sh
-curl -i "$SERVER/api/dustpan/v1/settings" -H "Authorization: Bearer $TOKEN"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -i "$SERVER/api/dustpan/v1/settings" -H @-
 # ETag: "3"
 
-curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
-  -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
+  -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -H 'If-Match: "3"' \
   -d '{"branding.preset": "high-contrast"}'
