@@ -145,12 +145,20 @@ func makeRecoveryToken(t *testing.T, c localClient, session localAuth) (string, 
 		`{"subject":"`+recoverySubject+`","kind":"service"}`, session)
 	made.want(t, "make the service principal", http.StatusCreated, "")
 
-	var service e2eTokenID
-	if err := json.Unmarshal([]byte(made.body), &service); err != nil || service.ID == "" {
+	var service struct {
+		CreatedAt time.Time `json:"createdAt"`
+		ID        string    `json:"id"`
+	}
+	if err := json.Unmarshal(
+		[]byte(made.body),
+		&service,
+	); err != nil || service.ID == "" ||
+		service.CreatedAt.IsZero() {
 		t.Fatalf("service principal = %s (%v)", made.body, err)
 	}
 
-	end := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	// The end comes from the clock of the server.
+	end := service.CreatedAt.Add(time.Hour).UTC().Format(time.RFC3339)
 
 	c.send(t, http.MethodPost, "/api/server/namespaces/"+e2e.Namespace+"/grants",
 		`{"subject":"principal:`+service.ID+`","role":"maintainer","expiresAt":"`+end+`"}`, session).
