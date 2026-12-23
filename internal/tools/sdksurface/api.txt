@@ -4981,6 +4981,7 @@ func pkg/launcher/session.StepPath(pattern string, step string, seq int) string
 func pkg/launcher/stepchild.LinkHelper(home string, exe string) error
 func pkg/launcher/stepchild.LinkPluginCache(sDir string, home string) error
 func pkg/launcher/stepchild.Main(args []string, stderr io.Writer, in *pkg/launcher/stepchild.IO) int
+func pkg/launcher/stepchild.OpenCheckout(dir string, uid int) (*os.Root, error)
 func pkg/launcher/stepchild.Real() pkg/launcher/stepchild.System
 func pkg/launcher/stepchild.RemoveAll(root *os.Root, name string) error
 func pkg/localuser.DefaultHashParams() pkg/localuser.HashParams

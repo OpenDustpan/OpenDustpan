@@ -1,6 +1,7 @@
 // Package stepchild is the short-lived child of the launcher that does each
 // action as the step user: it makes and removes the directories of a step,
-// writes a file, reads the step directory and signals a process group. The
+// writes, checks and opens a file, links the plugins, binds the helper socket,
+// reads the step directory and signals a process group. The
 // launcher keeps only CAP_SETUID and CAP_SETGID, so it cannot do these
 // actions for a file or a process of another user. It starts this child with
 // the credential of the step user, and the child does one action.

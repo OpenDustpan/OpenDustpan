@@ -264,9 +264,9 @@ reason too. In an apply phase, the launcher also records a refusal.
 | `the phase left no output "<kind>" at "<path>"` | The step ended with success and wrote no file. | Read the log of the step. |
 | `output "<kind>" at "<path>" has more than 268435456 bytes` | The plan is too large. | Divide the workspace. |
 | `this launcher release cannot upload output "<kind>"` | The step declares an unknown output. | Update the launcher. |
-| `the launcher could not store the plan of the phase: the plan file is not usable` | The path holds a link out of the checkout, a pipe, a directory or a file of another user. | Delete it from the source. |
+| `the launcher could not store the plan of the phase: the plan file is not usable` | The path holds a link out of the checkout, the checkout is a link, or the path is a pipe, a directory or a file of another user. | Delete it from the source. |
 | `the launcher could not store the plan of the phase: the server did not accept the call` | The upload failed. | Read the log of the launcher. |
-| `the launcher could not read the plan to apply: the plan file is not usable` | The path holds a link out of the checkout, a pipe, a directory or a file of another user. Or its directory does not exist, or the disk is full. | Delete it from the source, or correct the path or the disk. |
+| `the launcher could not read the plan to apply: the plan file is not usable` | The path holds a link out of the checkout, the checkout is a link, or the path is a pipe, a directory or a file of another user. Or its directory does not exist, or the disk is full. | Delete it from the source, or correct the path or the disk. |
 | `the launcher could not read the plan to apply: the server did not accept the call` | The download failed. | Read the log of the launcher. |
 | `the file "<path>" is not the plan of the plan phase` | The checkout holds another file at the path, or a step changed the plan. | Delete the file from the source, or correct the step. Then start the job again. |
 | `the server sent a plan with another SHA-256 than the plan of the plan phase` | The blob store or the connection changed the plan. | Start the job again. If it occurs again, do a check of the blob store. |
