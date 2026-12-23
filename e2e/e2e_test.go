@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -9914,6 +9915,7 @@ func normalizeP1Export(t *testing.T, raw string, servers ...string) (string, []s
 	var ciphertexts []string
 
 	redactP1Ciphertexts(doc, &ciphertexts)
+	dropP1ImportMarker(doc)
 
 	normalized, err := json.Marshal(doc)
 	if err != nil {
@@ -9923,6 +9925,64 @@ func normalizeP1Export(t *testing.T, raw string, servers ...string) (string, []s
 	slices.Sort(ciphertexts)
 
 	return string(normalized), ciphertexts
+}
+
+// dropP1ImportMarker removes the marker that a newer Pulumi CLI adds to the
+// metadata of a state that "stack import" sends. The source never has it. A
+// marker with another content stays, so that the compare shows it.
+func dropP1ImportMarker(doc any) {
+	metadata := p1Object(p1Object(doc, "deployment"), "metadata")
+
+	if reflect.DeepEqual(metadata["manual_edit"], map[string]any{"command": "pulumi stack import"}) {
+		delete(metadata, "manual_edit")
+	}
+}
+
+// p1Object returns the object under key of the object parent, or nil when
+// one of the two is not an object.
+func p1Object(parent any, key string) map[string]any {
+	object, ok := parent.(map[string]any)
+	if !ok {
+		return nil
+	}
+
+	child, ok := object[key].(map[string]any)
+	if !ok {
+		return nil
+	}
+
+	return child
+}
+
+// TestDropP1ImportMarker proves that only the exact marker of the CLI goes.
+func TestDropP1ImportMarker(t *testing.T) {
+	t.Parallel()
+
+	const marker = `{"deployment":{"metadata":{"manual_edit":{"command":"pulumi stack import"}}}}`
+
+	for _, tt := range []struct{ name, in, want string }{
+		{"the marker of an import", marker, `{"deployment":{"metadata":{}}}`},
+		{
+			"another command",
+			`{"deployment":{"metadata":{"manual_edit":{"command":"other"}}}}`,
+			`{"deployment":{"metadata":{"manual_edit":{"command":"other"}}}}`,
+		},
+		{
+			"one field more",
+			`{"deployment":{"metadata":{"manual_edit":{"command":"pulumi stack import","x":1}}}}`,
+			`{"deployment":{"metadata":{"manual_edit":{"command":"pulumi stack import","x":1}}}}`,
+		},
+		{"another place", `{"manual_edit":{"command":"pulumi stack import"}}`, `{"manual_edit":{"command":"pulumi stack import"}}`},
+		{"no deployment", `{"version":3}`, `{"version":3}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got, _ := normalizeP1Export(t, tt.in); got != tt.want {
+				t.Fatalf("normalized export = %s, want %s", got, tt.want)
+			}
+		})
+	}
 }
 
 // redactP1Ciphertexts replaces every ciphertext string under doc with "*" and
