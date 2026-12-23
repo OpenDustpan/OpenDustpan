@@ -130,6 +130,27 @@ func TestListFailsOnAnUnreadableDirectory(t *testing.T) {
 	}
 }
 
+// TestDeleteKeepsTheTemporaryDirectory proves that a delete of the key that
+// names the temporary directory removes nothing, so the store still answers.
+//
+// Mutation: remove the check of the temporary directory in Delete. The delete
+// then removes the empty directory, and the test fails.
+func TestDeleteKeepsTheTemporaryDirectory(t *testing.T) {
+	t.Parallel()
+
+	s, _ := openIn(t)
+
+	if err := s.Delete(t.Context(), mustKey(t, ".tmp")); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	if got := listKeys(t, s, "missing/"); len(got) != 0 {
+		t.Fatalf("list of a missing prefix = %v, want empty", got)
+	}
+
+	put(t, s, "a/key")
+}
+
 // TestListFailsWhenTheStorageIsGone proves that a list fails when the directory
 // of the store goes before the list or during it. An empty answer would tell
 // the caller that the store holds no object.

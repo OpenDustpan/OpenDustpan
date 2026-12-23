@@ -179,6 +179,10 @@ func (s *Store) Delete(ctx context.Context, key blob.Key) error {
 		return fmt.Errorf("delete %s: %w", key, err)
 	}
 
+	if key.String() == tmpDir {
+		return nil // The name of the temporary directory never holds an object, and the store needs the directory.
+	}
+
 	if err := s.removeIfExists(key.String()); err != nil {
 		return fmt.Errorf("delete %s: %w", key, err)
 	}
