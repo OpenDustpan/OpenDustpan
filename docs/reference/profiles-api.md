@@ -95,8 +95,8 @@ A revision holds one YAML document. The top-level keys are
 A block of `providers` or `rotators` cannot have the key `neverStore` yet. A
 create or a save of a document with this key answers 400, also when its value is
 `false`. The key would mark each output of the block, and no open reads it. A
-rollback to a revision with this key answers 400 too. To remove the key from a
-block is a routing change, so it needs `profile:open`.
+rollback to a revision with this key answers 400 too. A save that takes the key
+from a stored block is a routing change, so it needs `profile:open`.
 
 A key under `values` is never empty. A document has no `!!binary` value: write
 the base64 text with no tag. An entry holds exactly one of `$value`,
