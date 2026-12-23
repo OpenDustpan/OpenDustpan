@@ -137,6 +137,9 @@ func (s *accessSpy) Append(ctx context.Context, fence namespace.Fence, e audit.E
 	if fence != s.ns.Fence() || e.Namespace != s.ns.Name {
 		s.t.Fatal("wrong audit fence")
 	}
+	if _, limited := ctx.Deadline(); !limited {
+		s.t.Error("the audit write has no time limit")
+	}
 	if err := ctx.Err(); err != nil {
 		return audit.Entry{}, fmt.Errorf("append: %w", err)
 	}
@@ -150,6 +153,9 @@ func (s *accessSpy) Append(ctx context.Context, fence namespace.Fence, e audit.E
 func (s *accessSpy) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
 	if e.Namespace != audit.ServerScope {
 		s.t.Fatal("wrong server scope")
+	}
+	if _, limited := ctx.Deadline(); !limited {
+		s.t.Error("the audit write has no time limit")
 	}
 	return s.recordingAudit.AppendServer(ctx, e)
 }

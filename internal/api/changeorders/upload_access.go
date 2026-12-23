@@ -158,8 +158,9 @@ func (a UploadAccess) checkUploader(
 	return allowed
 }
 
-// ineligible refuses a caller by its claims. A workload is refused by its
-// credential and by its kind. Defense in depth: the check of the stored record
+// ineligible refuses a caller by its claims. A token from a
+// trust rule is refused for every kind. A workload is refused by its kind. Defense in depth: the check of the stored
+// record
 // refuses the kind too, for a caller with no kind in its claims.
 func ineligible(p identity.Principal) bool {
 	return !uploadSubject(p) || p.JobID != "" ||
@@ -340,7 +341,7 @@ func (a UploadAccess) refuse(
 func (a UploadAccess) failure(ctx context.Context, step string, err error) problem.Problem {
 	faultlog.LogServer(ctx, a.Logger, "the access check of an upload could not complete", faultlog.Fields{
 		Status: http.StatusServiceUnavailable, Cause: faultlog.Cause(err),
-		Code: string(errcode.UploadUnavailableService), Op: step,
+		Code: errcode.UploadUnavailableService, Op: step,
 	})
 	return problem.New(http.StatusServiceUnavailable, errcode.UploadUnavailableService, "Retry with the same key.")
 }
