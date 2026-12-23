@@ -524,6 +524,12 @@ restore writes one entry in `@server` with the action
 handoff tokens, the count of the dropped job sessions and the ID of each
 runner. It never names a token value or a session secret.
 
+A backup does not hold the code that the server got from a Git host for the
+jobs. A job with a commit that waits for a runner after the restore has no code.
+When a runner takes it, no step runs. The job fails with the reason
+`the source of this job is not on the server; start the job again`. Start these
+jobs again. The server then gets the code from the Git host again.
+
 The server records only the revocations of the current stay in maintenance mode. A
 new enter starts a new stay. A revocation that you made in normal
 operation, or in an earlier stay, belongs to the data that the restore
