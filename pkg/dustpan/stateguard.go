@@ -131,6 +131,7 @@ func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWrit
 		// No pass store is wired here, so a break-glass fails closed with
 		// ErrUnavailable.
 		BreakGlass: nil,
+		Authorizer: nil,
 	})
 	if err != nil {
 		return none, fmt.Errorf("gate service: %w", err)
@@ -247,15 +248,15 @@ func (f inventoryFacts) Collection(ctx context.Context, unit identity.Object) (c
 	return collection.Name(e.Collection), nil
 }
 
-// Unit implements gate.UnitSource: the collection and the labels of unit
-// from one read of its inventory entry.
+// Unit implements gate.UnitSource: the stable ID, the collection and the labels
+// of unit from one read of its inventory entry.
 func (f inventoryFacts) Unit(ctx context.Context, unit identity.Object) (gate.UnitInfo, error) {
 	e, err := f.entry(ctx, unit)
 	if err != nil {
-		return gate.UnitInfo{Collection: "", Labels: nil}, err
+		return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, err
 	}
 
-	return gate.UnitInfo{Collection: collection.Name(e.Collection), Labels: entryLabels(e)}, nil
+	return gate.UnitInfo{ID: e.UnitID, Collection: collection.Name(e.Collection), Labels: entryLabels(e)}, nil
 }
 
 // entryLabels returns the labels of e as sorted key=value strings.

@@ -72,7 +72,7 @@ type recorder struct {
 }
 
 // record implements stategate.Recorder.
-func (r *recorder) record(_ context.Context, reason string) {
+func (r *recorder) record(_ context.Context, reason, _ string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -619,6 +619,68 @@ func TestStateWriteCarriesTheStateChange(t *testing.T) {
 
 	if got := stategate.StateWrite(w); got.State != w.State {
 		t.Fatalf("StateWrite().State = %+v, want %+v", got.State, w.State)
+	}
+}
+
+// TestPassThatALostStoreCannotCheck proves that the audit entry names the pass
+// when the store is lost at the check of the pass. The answer stays the one of
+// a lost store.
+func TestPassThatALostStoreCannotCheck(t *testing.T) {
+	t.Parallel()
+
+	guard := &fakeGuard{
+		mu: sync.Mutex{}, decision: decision("", ""), got: nil,
+		err: &gate.RefusalError{
+			Err:    fmt.Errorf("%w: %w: %w", gate.ErrUnavailable, gate.ErrPassRefused, namespace.ErrUnavailable),
+			Record: "", Messages: nil, Job: nil,
+		},
+	}
+
+	var reason, cause string
+
+	out := newAdmitter(t, guard).Admit(t.Context(),
+		write(t, gate.OperationLock, principal(identity.CredentialAccessToken, "")),
+		func(_ context.Context, r, c string) { reason, cause = r, c })
+
+	if out.Allowed || !errors.Is(out.Unavailable, namespace.ErrUnavailable) {
+		t.Errorf("Admit = %+v, want a refusal of a lost store", out)
+	}
+
+	if reason != "the store cannot check the break-glass pass of the request" ||
+		!strings.HasSuffix(cause, stategate.CausePassRefused) {
+		t.Errorf("entry = %q with the cause %q, want the pass in both", reason, cause)
+	}
+}
+
+// TestRefusedPassIsInTheAuditEntry proves that a write with a pass that was
+// not valid differs from a plain refusal of a gate in error. The refusal keeps
+// its code.
+func TestRefusedPassIsInTheAuditEntry(t *testing.T) {
+	t.Parallel()
+
+	const plain = "state.write refused with gate.rule-failed"
+
+	for want, err := range map[string]error{
+		plain: gate.ErrRuleFailed,
+		plain + ", and the break-glass pass of the request was refused": fmt.Errorf(
+			"%w: %w", gate.ErrRuleFailed, gate.ErrPassRefused,
+		),
+	} {
+		rec := &recorder{mu: sync.Mutex{}, reasons: nil}
+		guard := &fakeGuard{
+			mu: sync.Mutex{}, decision: decision("", ""), got: nil,
+			err: &gate.RefusalError{Err: err, Record: "", Messages: nil, Job: nil},
+		}
+		out := newAdmitter(t, guard).Admit(t.Context(),
+			write(t, gate.OperationLock, principal(identity.CredentialAccessToken, "")), rec.record)
+
+		if out.Allowed || out.Code != "gate.rule-failed" {
+			t.Errorf("Admit = %+v, want gate.rule-failed", out)
+		}
+
+		if got := rec.entries(); len(got) != 1 || got[0] != want {
+			t.Errorf("entries = %q, want %q", got, want)
+		}
 	}
 }
 

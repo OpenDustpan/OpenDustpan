@@ -132,7 +132,10 @@ var families = map[identity.Action]Family{
 	identity.ActionInstallationReadGates: FamilyOperator,
 	// The gates, the access limits and the approval rules of the installation
 	// act on every namespace, so a write of them is an operator action.
-	identity.ActionInstallationManageGates:             FamilyOperator,
+	identity.ActionInstallationManageGates: FamilyOperator,
+	// The break-glass for a final gate of the installation in error. No
+	// built-in role holds it.
+	identity.ActionInstallationBreakGateError:          FamilyOperator,
 	identity.ActionServerMaintenance:                   FamilyOperator,
 	identity.ActionServerObserve:                       FamilyOperator,
 	identity.ActionServerSweepArtifacts:                FamilyOperator,
@@ -199,8 +202,10 @@ var families = map[identity.Action]Family{
 	identity.ActionNamespaceManageTrustRules:      FamilyData,
 	identity.ActionNamespaceReadGates:             FamilyData,
 	identity.ActionNamespaceManageGates:           FamilyData,
-	identity.ActionNamespaceReadSettings:          FamilyData,
-	identity.ActionNamespaceManageSettings:        FamilyData,
+	// The break-glass for a gate in error. No built-in role holds it.
+	identity.ActionNamespaceBreakGateError: FamilyData,
+	identity.ActionNamespaceReadSettings:   FamilyData,
+	identity.ActionNamespaceManageSettings: FamilyData,
 	// The connections of a namespace to a Git host.
 	identity.ActionNamespaceReadGitHostConnections:   FamilyData,
 	identity.ActionNamespaceManageGitHostConnections: FamilyData,

@@ -81,10 +81,10 @@ func (h *Handler) guardJobWrite(
 func (h *Handler) refusalRecorder(
 	r *http.Request, p identity.Principal, obj identity.Object, action identity.Action,
 ) stategate.Recorder {
-	return func(ctx context.Context, reason string) {
-		h.guard.Record(ctx, r, p, refusal.Denial{
+	return func(ctx context.Context, reason, cause string) {
+		h.guard.RecordKeyed(ctx, r, p, refusal.Denial{
 			Action: action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
-		})
+		}, refusal.KeyHint{Code: cause, ByClient: false})
 	}
 }
 

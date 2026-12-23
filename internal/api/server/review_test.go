@@ -467,9 +467,17 @@ type grantedByWant struct {
 	custom  []string
 }
 
+// customOnlyActions returns the actions that no built-in role gives, so that
+// an administrator gives them with a custom role on purpose.
+func customOnlyActions() []string {
+	return []string{
+		string(identity.ActionNamespaceBreakGateError), string(identity.ActionInstallationBreakGateError),
+	}
+}
+
 // checkGrantedBy checks the missing action of got against want. It also
-// checks that every missing action is sorted and lists at least one
-// built-in role.
+// checks that every missing action is sorted and lists at least one built-in
+// role, except the actions that only a custom role gives.
 func checkGrantedBy(t *testing.T, got callerAccessFullDoc, want grantedByWant) {
 	t.Helper()
 
@@ -483,8 +491,8 @@ func checkGrantedBy(t *testing.T, got callerAccessFullDoc, want grantedByWant) {
 		m := &got.MissingActions[i]
 		names = append(names, m.Action)
 
-		if len(m.GrantedBy.BuiltInRoles) == 0 {
-			t.Errorf("missing %s lists no built-in role", m.Action)
+		if none := len(m.GrantedBy.BuiltInRoles) == 0; none != slices.Contains(customOnlyActions(), m.Action) {
+			t.Errorf("missing %s lists the built-in roles %q", m.Action, m.GrantedBy.BuiltInRoles)
 		}
 
 		if m.Action != want.action {

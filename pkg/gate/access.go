@@ -143,8 +143,17 @@ func (lc *limitCheck) verdict() limitVerdict {
 
 	for _, l := range lc.limits {
 		pr := PolicyResult{
-			Policy: l.PolicyID(), Version: l.Version, Mode: ModeEnforce, Outcome: OutcomeDeny, Matched: false,
-			Error: false, Diagnostic: "", Skipped: false, BrokenBy: "", Message: "",
+			Policy:     l.PolicyID(),
+			Version:    l.Version,
+			Mode:       ModeEnforce,
+			Outcome:    OutcomeDeny,
+			Final:      false,
+			Matched:    false,
+			Error:      false,
+			Diagnostic: "",
+			Skipped:    false,
+			BrokenBy:   "",
+			Message:    "",
 		}
 
 		for _, d := range lc.answer.Diagnostics {
@@ -214,13 +223,23 @@ func (s *Service) noteLimitRefusal(
 	at := s.now()
 	rec := Record{
 		ID: NewRecordID(), Point: "", Change: ChangeRef{Kind: ChangeAccess, ID: ""},
-		Namespace: lc.call.Object.Namespace(), At: at, Subject: lc.subject.ID, Schema: accessSchema(), PathSets: nil,
-		Units: []UnitResult{{
-			Unit: UnitRef{Object: lc.call.Object}, Facts: empty, Digest: digest, Gates: v.results, Cause: "",
-			Result: result,
-		}},
+		Namespace: lc.call.Object.Namespace(), At: at, Subject: lc.subject.ID,
+		SubjectID: lc.subject.PrincipalID, Schema: accessSchema(), PathSets: nil,
+		Units: []UnitResult{
+			{
+				Unit: UnitRef{
+					Object: lc.call.Object,
+				},
+				UnitID: lc.call.Object.UnitID(),
+				Facts:  empty,
+				Digest: digest,
+				Gates:  v.results, Cause: "",
+				Result: result,
+			},
+		},
 		Requirements: nil, Warnings: nil, AutoApply: false, Controls: nil, BreakGlass: "", Result: result,
-		Action: string(lc.call.Action), Count: 1, LastAt: at,
+		OnlyGateErrors: false,
+		Action:         string(lc.call.Action), Count: 1, LastAt: at,
 	}
 
 	fence, err := s.fences.Fence(ctx, rec.Namespace)
@@ -355,7 +374,7 @@ func (s *Service) unitOf(ctx context.Context, unit identity.Object) (unitRead, e
 
 	switch {
 	case errors.Is(err, ErrNotFound):
-		read = unitRead{info: UnitInfo{Collection: "", Labels: []string{}}, known: false}
+		read = unitRead{info: UnitInfo{ID: "", Collection: "", Labels: []string{}}, known: false}
 	case err != nil:
 		return unitRead{}, fmt.Errorf("%w: facts of %s: %w", ErrUnavailable, unit, err)
 	default:
@@ -417,6 +436,28 @@ func (s *Service) labelsOfKnown(ctx context.Context, unit identity.Object) ([]st
 	}
 
 	return read.info.Labels, nil
+}
+
+// stableIDOf returns the stable ID of unit: the ID that the source keeps for
+// it, or the ID of the reference when the source gives none. It is empty when
+// neither has one. A reference with the ID of another unit fails closed with
+// ErrUnavailable.
+func (s *Service) stableIDOf(ctx context.Context, unit identity.Object) (string, error) {
+	read, err := s.unitOf(ctx, unit)
+	if err != nil {
+		return "", fmt.Errorf("stable ID of %s: %w", unit, err)
+	}
+
+	known, named := read.info.ID, unit.UnitID()
+
+	// Defense in depth: the source looks a unit up by the ID of the reference
+	// when it has one. This check stays so that a source with a bug cannot
+	// bind a decision record or a pass to another unit.
+	if known != "" && named != "" && known != named {
+		return "", fmt.Errorf("%w: the source gave another unit for %s", ErrUnavailable, unit)
+	}
+
+	return firstNonEmpty(known, named), nil
 }
 
 // digestOf returns the SHA-256 of the JSON form of doc, in lowercase hex.

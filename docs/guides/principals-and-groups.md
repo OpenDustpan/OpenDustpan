@@ -337,6 +337,7 @@ These actions are sensitive:
 
 | Action | Why it is sensitive |
 | --- | --- |
+| `installation:break-gate-error` | Gets a break-glass pass for a final gate of the installation in error. |
 | `installation:manage-gates` | Saves and deletes the gates, the access limits and the approval rules that act on every namespace. |
 | `installation:read-gates` | Reads the gates, the access limits, the approval rules and the decision records of every namespace. |
 | `installation:store-check` | Runs the deep check of the blob store, and writes throwaway objects in it. |

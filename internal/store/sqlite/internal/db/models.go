@@ -416,6 +416,7 @@ type GateBreakGlassPass struct {
 	ExpiresAtMs   int64
 	UsedAtMs      int64
 	UsedRecordID  string
+	FinalGates    int64
 }
 
 type GateObject struct {

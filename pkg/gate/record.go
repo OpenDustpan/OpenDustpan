@@ -48,6 +48,9 @@ type PolicyResult struct {
 	Version int64    `json:"version"`
 	Mode    Mode     `json:"mode"`
 	Outcome Outcome  `json:"outcome"`
+	// Final is true for a final gate of the installation. A break-glass pass
+	// lets a write through such a gate only when its holder may break it.
+	Final bool `json:"final"`
 	// Matched is true when the policy matched. It is false for an error.
 	Matched bool `json:"matched"`
 	// Error is true when the engine gave a diagnostic error for the policy,
@@ -70,6 +73,10 @@ type UnitResult struct {
 	// Unit is the reference of the unit, so its JSON form is its wire
 	// form.
 	Unit UnitRef `json:"unit"`
+	// UnitID is the stable ID of the unit, or empty for a call on a unit that
+	// the server named without its ID. A new unit with the name of a deleted
+	// unit has another ID.
+	UnitID string `json:"unitID"`
 	// Facts is the fact document of the unit. It is left out when the server
 	// has none, and then Cause says why.
 	Facts Facts `json:"facts,omitzero"`
@@ -165,6 +172,9 @@ type Record struct {
 	At        time.Time      `json:"at"`
 	// Subject is the principal of the change or the call.
 	Subject string `json:"subject"`
+	// SubjectID is the stable ID of the principal record of Subject, or empty
+	// for a principal with no record.
+	SubjectID string `json:"principalID"`
 	// Schema is the version of the fact schema.
 	Schema SchemaVersion `json:"schema"`
 	// PathSets holds the ID and the version of each path set that the
@@ -182,6 +192,13 @@ type Record struct {
 	// decision tried, or empty. Result says whether it passed.
 	BreakGlass string `json:"breakGlass"`
 	Result     Result `json:"result"`
+	// OnlyGateErrors is true when gates in error are the only reason of the
+	// evaluation not to allow the write. It stays true in the record of a write
+	// that a break-glass pass then let through. It is false when a gate matched but its message did not render,
+	// when an approval rule or a state fact is missing and when the engine did
+	// not answer, although the gates of such a record show an error too. A
+	// person gets a break-glass pass only for a record where it is true.
+	OnlyGateErrors bool `json:"onlyGateErrors"`
 	// Action is the authorization action of the refused call. It is empty
 	// for every other record.
 	Action string `json:"action"`
@@ -191,6 +208,23 @@ type Record struct {
 	Count int `json:"count"`
 	// LastAt is the time of the last refusal that the record counts.
 	LastAt time.Time `json:"lastAt"`
+}
+
+// GatesInError returns the result of each enforced gate of r that gave an
+// error and that onError does not skip. These gates stopped the write.
+func (r *Record) GatesInError() []PolicyResult {
+	var out []PolicyResult
+
+	for i := range r.Units {
+		for j := range r.Units[i].Gates {
+			g := r.Units[i].Gates[j]
+			if g.Mode == ModeEnforce && g.Error && !g.Skipped {
+				out = append(out, g)
+			}
+		}
+	}
+
+	return out
 }
 
 // PathSetVersion names one version of one path set.

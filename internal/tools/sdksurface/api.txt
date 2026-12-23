@@ -631,7 +631,7 @@ const pkg/gate.AuditSetAccessLimit untyped string = "namespace:set-access-limit"
 const pkg/gate.AuditSetApprovalDefault untyped string = "namespace:set-approval-default"
 const pkg/gate.AuditSetApprovalRule untyped string = "namespace:set-approval-rule"
 const pkg/gate.AuditSetGate untyped string = "namespace:set-gate"
-const pkg/gate.BreakGateErrorAction untyped string = "namespace:break-gate-error"
+const pkg/gate.BreakGateErrorAction string = "namespace:break-gate-error"
 const pkg/gate.BreakGlassPassWindow time.Duration = 900000000000
 const pkg/gate.BudgetExceeded pkg/gate.BudgetLevel = "exceeded"
 const pkg/gate.BudgetOK pkg/gate.BudgetLevel = "ok"
@@ -845,6 +845,7 @@ const pkg/identity.ActionCollectionRead pkg/identity.Action = "collection:read"
 const pkg/identity.ActionCollectionReadAccess pkg/identity.Action = "collection:read-access"
 const pkg/identity.ActionCollectionSetContext pkg/identity.Action = "collection:set-context"
 const pkg/identity.ActionCollectionUpdate pkg/identity.Action = "collection:update"
+const pkg/identity.ActionInstallationBreakGateError pkg/identity.Action = "installation:break-gate-error"
 const pkg/identity.ActionInstallationManageGates pkg/identity.Action = "installation:manage-gates"
 const pkg/identity.ActionInstallationReadGates pkg/identity.Action = "installation:read-gates"
 const pkg/identity.ActionInstallationStoreCheck pkg/identity.Action = "installation:store-check"
@@ -857,6 +858,7 @@ const pkg/identity.ActionJobReadPlans pkg/identity.Action = "job:read-plans"
 const pkg/identity.ActionJobReconcile pkg/identity.Action = "job:reconcile"
 const pkg/identity.ActionNamespaceAdmin pkg/identity.Action = "namespace:admin"
 const pkg/identity.ActionNamespaceBreakFreeze pkg/identity.Action = "namespace:break-freeze"
+const pkg/identity.ActionNamespaceBreakGateError pkg/identity.Action = "namespace:break-gate-error"
 const pkg/identity.ActionNamespaceManageAccess pkg/identity.Action = "namespace:manage-access"
 const pkg/identity.ActionNamespaceManageAgent pkg/identity.Action = "namespace:manage-agent"
 const pkg/identity.ActionNamespaceManageAgentRuns pkg/identity.Action = "namespace:manage-agent-runs"
@@ -2859,6 +2861,7 @@ func (*pkg/gate.ConfigService).PutApprovalRule(ctx context.Context, r pkg/gate.A
 func (*pkg/gate.ConfigService).PutGate(ctx context.Context, g pkg/gate.Gate, prev int64, reason string, e pkg/audit.Entry) (pkg/gate.Gate, error)
 func (*pkg/gate.FreshAuth).UnmarshalJSON(data []byte) error
 func (*pkg/gate.PolicyID).UnmarshalText(text []byte) error
+func (*pkg/gate.Record).GatesInError() []pkg/gate.PolicyResult
 func (*pkg/gate.RecordID).UnmarshalText(text []byte) error
 func (*pkg/gate.RefusalError).Error() string
 func (*pkg/gate.RefusalError).Unwrap() error
@@ -3760,6 +3763,7 @@ func (pkg/gate.Approvers).Empty() bool
 func (pkg/gate.Approvers).NamesNobody() bool
 func (pkg/gate.Approvers).Validate() error
 func (pkg/gate.BreakGlassPass).ExpiresAt() time.Time
+func (pkg/gate.BreakGlassPass).FinalGates() bool
 func (pkg/gate.BreakGlassPass).ID() string
 func (pkg/gate.BreakGlassPass).IssuedAt() time.Time
 func (pkg/gate.BreakGlassPass).Key() pkg/gate.BreakGlassKey
@@ -3767,6 +3771,7 @@ func (pkg/gate.BreakGlassPass).Reason() string
 func (pkg/gate.BreakGlassPass).Record() pkg/gate.RecordID
 func (pkg/gate.BreakGlassPass).Valid() bool
 func (pkg/gate.BreakGlassPass).ValidAt(at time.Time) bool
+func (pkg/gate.BreakGlassPass).WithFinalGates() pkg/gate.BreakGlassPass
 func (pkg/gate.Facts).MarshalJSON() ([]byte, error)
 func (pkg/gate.FreshAuth).MarshalJSON() ([]byte, error)
 func (pkg/gate.Gate).PolicyID() pkg/gate.PolicyID
@@ -4698,8 +4703,10 @@ func pkg/freshstep.NewGuard(p pkg/freshstep.Policy, check func(ctx context.Conte
 func pkg/freshstep.NewPolicy(read func(ctx context.Context) (bool, error)) pkg/freshstep.SettingPolicy
 func pkg/gate.ApprovalOutcome(id pkg/gate.ID) pkg/gate.Outcome
 func pkg/gate.BlueprintScope(name string, version int) (pkg/gate.Scope, error)
+func pkg/gate.BreakGlassIssueEntry(e pkg/audit.Entry, p pkg/gate.BreakGlassPass, rec pkg/gate.Record) pkg/audit.Entry
 func pkg/gate.BreakGlassUseEntry(rec pkg/gate.Record, key pkg/gate.BreakGlassKey) pkg/audit.Entry
 func pkg/gate.BuiltinID(name pkg/gate.ID) pkg/gate.ID
+func pkg/gate.CheckBreakGlassReason(reason string) error
 func pkg/gate.CheckPassID(s string) error
 func pkg/gate.ClientEncryptedChange(current string) *pkg/gate.StateChange
 func pkg/gate.Code(err error) (string, bool)
@@ -6425,7 +6432,7 @@ type pkg/gate.CarriedFrom struct{Revision int "json:\"revision\""; Digest string
 type pkg/gate.CarryOver string
 type pkg/gate.CarryOverSetting struct{Scope pkg/gate.Scope; Version int64; Value pkg/gate.CarryOver}
 type pkg/gate.Cause string
-type pkg/gate.Change struct{Point pkg/gate.DecisionPoint; Namespace pkg/namespace.Name; Ref pkg/gate.ChangeRef; Subject pkg/gate.Subject; Source pkg/gate.SourceFacts; Author string; Operation pkg/gate.OperationKind; Units []pkg/identity.Object; Holders []pkg/gate.Scope; PlanLock bool; BreakGlass string; Fence pkg/namespace.Fence; State *pkg/gate.StateChange; PathSets []pkg/gate.PathSet}
+type pkg/gate.Change struct{Point pkg/gate.DecisionPoint; Namespace pkg/namespace.Name; Ref pkg/gate.ChangeRef; Subject pkg/gate.Subject; Source pkg/gate.SourceFacts; Author string; Operation pkg/gate.OperationKind; Units []pkg/identity.Object; Holders []pkg/gate.Scope; PlanLock bool; BreakGlass string; Caller *pkg/identity.Principal; Fence pkg/namespace.Fence; State *pkg/gate.StateChange; PathSets []pkg/gate.PathSet}
 type pkg/gate.ChangeFacts struct{InputKeys []string "json:\"inputKeys\""; SecretKeys []string "json:\"secretKeys\""; TruncatedKeys []string "json:\"truncatedKeys\""; Paths []string "json:\"paths\""}
 type pkg/gate.ChangeKind string
 type pkg/gate.ChangeRef struct{Kind pkg/gate.ChangeKind "json:\"kind\""; ID string "json:\"id\""}
@@ -6477,7 +6484,7 @@ type pkg/gate.PlanFacts struct{Available bool "json:\"available\""; Add int64 "j
 type pkg/gate.Policy struct{ID pkg/gate.PolicyID; Version int64; Kind pkg/gate.PolicyKind; Point pkg/gate.DecisionPoint; Condition string; Unless string; Text string}
 type pkg/gate.PolicyID struct{Scope pkg/gate.Scope; ID pkg/gate.ID}
 type pkg/gate.PolicyKind string
-type pkg/gate.PolicyResult struct{Policy pkg/gate.PolicyID "json:\"policy\""; Version int64 "json:\"version\""; Mode pkg/gate.Mode "json:\"mode\""; Outcome pkg/gate.Outcome "json:\"outcome\""; Matched bool "json:\"matched\""; Error bool "json:\"error\""; Diagnostic string "json:\"diagnostic\""; Skipped bool "json:\"skipped\""; BrokenBy string "json:\"brokenBy\""; Message string "json:\"message\""}
+type pkg/gate.PolicyResult struct{Policy pkg/gate.PolicyID "json:\"policy\""; Version int64 "json:\"version\""; Mode pkg/gate.Mode "json:\"mode\""; Outcome pkg/gate.Outcome "json:\"outcome\""; Final bool "json:\"final\""; Matched bool "json:\"matched\""; Error bool "json:\"error\""; Diagnostic string "json:\"diagnostic\""; Skipped bool "json:\"skipped\""; BrokenBy string "json:\"brokenBy\""; Message string "json:\"message\""}
 type pkg/gate.PolicySet struct{Schema pkg/gate.Schema; Policies []pkg/gate.Policy}
 type pkg/gate.PrincipalFacts struct{Kind pkg/gate.PrincipalKind "json:\"kind\""; Credential pkg/gate.CredentialKind "json:\"credential\""}
 type pkg/gate.PrincipalKind string
@@ -6486,7 +6493,7 @@ type pkg/gate.ProfileAccess string
 type pkg/gate.ProfileFacts struct{Name string "json:\"name\""; Access pkg/gate.ProfileAccess "json:\"access\""; RefProtected bool "json:\"refProtected\""; JobOpen bool "json:\"jobOpen\""; RoutingChange bool "json:\"routingChange\""; ImportsAdded []string "json:\"importsAdded\""}
 type pkg/gate.PruneRequest struct{}
 type pkg/gate.QuotaFacts struct{Available bool "json:\"available\""; MaxPercentUsed int64 "json:\"maxPercentUsed\""; Exceeded []string "json:\"exceeded\""}
-type pkg/gate.Record struct{ID pkg/gate.RecordID "json:\"id\""; Point pkg/gate.DecisionPoint "json:\"decisionPoint\""; Change pkg/gate.ChangeRef "json:\"change\""; Namespace pkg/namespace.Name "json:\"namespace\""; At time.Time "json:\"at\""; Subject string "json:\"subject\""; Schema pkg/gate.SchemaVersion "json:\"schema\""; PathSets []pkg/gate.PathSetVersion "json:\"pathSets\""; Units []pkg/gate.UnitResult "json:\"units\""; Requirements []pkg/gate.Requirement "json:\"requirements\""; Warnings []string "json:\"warnings\""; AutoApply bool "json:\"autoApply\""; Controls []pkg/gate.FixedControl "json:\"controls\""; BreakGlass string "json:\"breakGlass\""; Result pkg/gate.Result "json:\"result\""; Action string "json:\"action\""; Count int "json:\"count\""; LastAt time.Time "json:\"lastAt\""}
+type pkg/gate.Record struct{ID pkg/gate.RecordID "json:\"id\""; Point pkg/gate.DecisionPoint "json:\"decisionPoint\""; Change pkg/gate.ChangeRef "json:\"change\""; Namespace pkg/namespace.Name "json:\"namespace\""; At time.Time "json:\"at\""; Subject string "json:\"subject\""; SubjectID string "json:\"principalID\""; Schema pkg/gate.SchemaVersion "json:\"schema\""; PathSets []pkg/gate.PathSetVersion "json:\"pathSets\""; Units []pkg/gate.UnitResult "json:\"units\""; Requirements []pkg/gate.Requirement "json:\"requirements\""; Warnings []string "json:\"warnings\""; AutoApply bool "json:\"autoApply\""; Controls []pkg/gate.FixedControl "json:\"controls\""; BreakGlass string "json:\"breakGlass\""; Result pkg/gate.Result "json:\"result\""; OnlyGateErrors bool "json:\"onlyGateErrors\""; Action string "json:\"action\""; Count int "json:\"count\""; LastAt time.Time "json:\"lastAt\""}
 type pkg/gate.RecordID string
 type pkg/gate.RecordQuery struct{Point pkg/gate.DecisionPoint; From time.Time; To time.Time; Limit int}
 type pkg/gate.Records interface{Get(ctx context.Context, ns pkg/namespace.Name, id pkg/gate.RecordID) (pkg/gate.Record, error); ListByChange(ctx context.Context, ns pkg/namespace.Name, change pkg/gate.ChangeRef) ([]pkg/gate.Record, error); NoteRefusal(ctx context.Context, r pkg/gate.Record, window time.Duration, fence pkg/namespace.Fence) (pkg/gate.RecordID, error); PruneExpired(ctx context.Context, ns pkg/namespace.Name, req pkg/gate.PruneRequest, fence pkg/namespace.Fence, e pkg/audit.Entry) ([]pkg/gate.RecordID, error); Put(ctx context.Context, r pkg/gate.Record, fence pkg/namespace.Fence) error; Query(ctx context.Context, ns pkg/namespace.Name, q pkg/gate.RecordQuery) ([]pkg/gate.Record, error)}
@@ -6500,7 +6507,7 @@ type pkg/gate.Schema struct{Version pkg/gate.SchemaVersion; PathSets []pkg/gate.
 type pkg/gate.SchemaVersion struct{Subject string; Major int; Minor int}
 type pkg/gate.Scope struct{}
 type pkg/gate.Service struct{}
-type pkg/gate.ServiceConfig struct{Store pkg/gate.Store; Engine pkg/gate.Engine; Producers []pkg/gate.Producer; Units pkg/gate.UnitSource; Subjects pkg/gate.SubjectSource; Fences pkg/gate.FenceSource; KindReader pkg/gate.KindReader; IsDev pkg/gate.DevSubjectMatcher; BreakGlass pkg/gate.BreakGlassStore; Now func() time.Time; Log *log/slog.Logger}
+type pkg/gate.ServiceConfig struct{Store pkg/gate.Store; Engine pkg/gate.Engine; Producers []pkg/gate.Producer; Units pkg/gate.UnitSource; Subjects pkg/gate.SubjectSource; Fences pkg/gate.FenceSource; KindReader pkg/gate.KindReader; IsDev pkg/gate.DevSubjectMatcher; BreakGlass pkg/gate.BreakGlassStore; Authorizer pkg/identity.Authorizer; Now func() time.Time; Log *log/slog.Logger}
 type pkg/gate.Settings interface{ApprovalDefault(ctx context.Context, scope pkg/gate.Scope) (pkg/gate.ApprovalDefault, error); CarryOver(ctx context.Context, scope pkg/gate.Scope) (pkg/gate.CarryOverSetting, error); DeleteApprovalDefault(ctx context.Context, scope pkg/gate.Scope, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) error; ListApprovalDefaultsEveryScope(ctx context.Context) ([]pkg/gate.ApprovalDefault, error); PutApprovalDefault(ctx context.Context, d pkg/gate.ApprovalDefault, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (int64, error); PutCarryOver(ctx context.Context, s pkg/gate.CarryOverSetting, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (int64, error)}
 type pkg/gate.Signature struct{Subject string "json:\"subject\""; At time.Time "json:\"at\""; CarriedFrom *pkg/gate.CarriedFrom "json:\"carriedFrom\""}
 type pkg/gate.SourceFacts struct{Kind pkg/gate.SourceKind "json:\"kind\""; Ref string "json:\"ref\""; Protected bool "json:\"protected\""; Commit string "json:\"commit\""; UpstreamUnit string "json:\"upstreamUnit\""}
@@ -6513,9 +6520,9 @@ type pkg/gate.Store interface{AccessLimits() pkg/gate.Objects[pkg/gate.AccessLim
 type pkg/gate.Subject struct{ID string; PrincipalID string; GroupIDs []string; Kind pkg/gate.PrincipalKind; Credential pkg/gate.CredentialKind; AuthAt time.Time; BreakGlassAccount bool; Job *pkg/gate.JobClaim}
 type pkg/gate.SubjectSource interface{Subject(ctx context.Context, p pkg/identity.Principal) (pkg/gate.Subject, error)}
 type pkg/gate.UnitFacts struct{Tool string "json:\"tool\""; Collection string "json:\"collection\""; Labels []string "json:\"labels\""}
-type pkg/gate.UnitInfo struct{Collection pkg/collection.Name; Labels []string}
+type pkg/gate.UnitInfo struct{ID string; Collection pkg/collection.Name; Labels []string}
 type pkg/gate.UnitRef struct{pkg/identity.Object}
-type pkg/gate.UnitResult struct{Unit pkg/gate.UnitRef "json:\"unit\""; Facts pkg/gate.Facts "json:\"facts,omitzero\""; Digest string "json:\"digest\""; Gates []pkg/gate.PolicyResult "json:\"gates\""; Cause pkg/gate.Cause "json:\"cause\""; Result pkg/gate.Result "json:\"result\""}
+type pkg/gate.UnitResult struct{Unit pkg/gate.UnitRef "json:\"unit\""; UnitID string "json:\"unitID\""; Facts pkg/gate.Facts "json:\"facts,omitzero\""; Digest string "json:\"digest\""; Gates []pkg/gate.PolicyResult "json:\"gates\""; Cause pkg/gate.Cause "json:\"cause\""; Result pkg/gate.Result "json:\"result\""}
 type pkg/gate.UnitSource interface{Unit(ctx context.Context, unit pkg/identity.Object) (pkg/gate.UnitInfo, error)}
 type pkg/gate.UserRef struct{ID string; Name string; Person bool}
 type pkg/gate.UserResolver interface{ResolveUser(ctx context.Context, name string) (pkg/gate.UserRef, error)}
@@ -8524,6 +8531,7 @@ var pkg/gate.ErrLimited error
 var pkg/gate.ErrNoAnswer error
 var pkg/gate.ErrNotApprover error
 var pkg/gate.ErrNotFound error
+var pkg/gate.ErrPassRefused error
 var pkg/gate.ErrRuleFailed error
 var pkg/gate.ErrUnavailable error
 var pkg/gate.ErrUnitNotFound error
