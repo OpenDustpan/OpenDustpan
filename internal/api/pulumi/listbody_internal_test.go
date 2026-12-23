@@ -602,7 +602,7 @@ func TestRouteOfEvents(t *testing.T) {
 	h, w := listHandler(t, 0), httptest.NewRecorder()
 	body := `{"events":[` + strings.Repeat(`{},`, maxEventsPerBatch) + `{}]}`
 
-	h.recordEvents(w, bodyRequest(t, strings.NewReader(body)), LeaseCall{Token: "", Ref: stack.Ref{}, ID: ""})
+	h.recordEvents(w, bodyRequest(t, strings.NewReader(body)), *new(LeaseCall))
 
 	if w.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w.Body.String(), stack.ErrTooLarge.Error()) {
 		t.Errorf("answer = %d %s, want 413 with the error of a stack", w.Code, w.Body)
