@@ -401,7 +401,7 @@ func (h *Handler) recordFireRefusal(r *http.Request, p identity.Principal, obj i
 		return
 	}
 
-	if denial, ok := refusal.Start(err, obj); ok {
+	if denial, ok := refusal.Start(err, identity.ActionUnitRunPlan, obj, ""); ok {
 		h.guard.Record(r.Context(), r, p, denial)
 	}
 }
