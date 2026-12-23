@@ -21,8 +21,8 @@ func newReporter() *reporter {
 		Approvers:       nil,
 		Warnings:        nil,
 		PreBackupFound:  nil,
-		NotHeld:         nil,
-		ErrorCode:       "",
+		NotHeld:         nil, Jobs: nil,
+		ErrorCode: "",
 	}}
 }
 

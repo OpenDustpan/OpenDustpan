@@ -160,6 +160,8 @@ type devLiveState struct {
 	stripErr map[backup.DevStripMode]error
 	// expiredLeases is the count of update leases that each swap reports.
 	expiredLeases int64
+	// jobs is what each swap reports for the jobs.
+	jobs backup.JobChanges
 	// order, when set, logs "strip-detect", "strip-remove", "record" and
 	// "apply" in the order the service calls them.
 	order *orderLog
@@ -262,10 +264,10 @@ func (l *restoreServiceLive) ApplyStagingKeepingAccess(ctx context.Context) (bac
 	}
 
 	l.mu.Lock()
-	expired := l.dev.expiredLeases
+	expired, jobs := l.dev.expiredLeases, l.dev.jobs
 	l.mu.Unlock()
 
-	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, EndedJobs: 0}, l.ApplyStaging(ctx)
+	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, Jobs: jobs}, l.ApplyStaging(ctx)
 }
 
 func (l *restoreServiceLive) BumpFailoverVersions(_ context.Context) (int64, error) {
@@ -2126,7 +2128,7 @@ func (k fixedKind) ReadKind(_ context.Context) (installation.Kind, error) {
 func emptyReport() backup.DevStripReport {
 	return backup.DevStripReport{
 		Principals: nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
-		PreBackupFound: nil, NotHeld: nil, ErrorCode: "",
+		PreBackupFound: nil, NotHeld: nil, Jobs: nil, ErrorCode: "",
 	}
 }
 
@@ -2156,7 +2158,7 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 		decisions:     nil,
 		dev: devLiveState{
 			kind: installation.KindProduction, kindErr: nil, detect: emptyReport(), remove: emptyReport(),
-			stripErr: map[backup.DevStripMode]error{}, expiredLeases: 0, order: nil, appendErr: nil,
+			stripErr: map[backup.DevStripMode]error{}, expiredLeases: 0, jobs: backup.JobChanges{}, order: nil, appendErr: nil,
 			stageOpts: nil, strips: nil, records: nil, appends: nil, discards: 0,
 		},
 		ops:        durabletest.NewMem().Store(),

@@ -4,17 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // restoreEndAction is the action of the audit entry of each job that a restore
@@ -24,6 +28,8 @@ const restoreEndAction = "restore:end-job"
 // jobEndStore is the part of a store that the case of the restored jobs reads.
 type jobEndStore interface {
 	audit.EntryReader
+	workspace.Store
+	GetUnit(ctx context.Context, unitID string) (inventory.Entry, error)
 	DurableOperationsPort() durable.Store
 }
 
@@ -42,6 +48,9 @@ type restoredJobCase struct {
 	want   job.State
 	ended  bool
 	reason string
+	// locked is true when the restore must lock the workspace, because the
+	// change of the job began.
+	locked bool
 }
 
 const (
@@ -55,7 +64,7 @@ func restoredJobCases() []restoredJobCase {
 	apply := func(name string, state job.State, began bool, want job.State, reason string) restoredJobCase {
 		return restoredJobCase{
 			name: name, operation: job.OperationApply, purpose: "", executor: job.ExecutorRunner,
-			state: state, began: began, want: want, ended: true, reason: reason,
+			state: state, began: began, want: want, ended: true, reason: reason, locked: began,
 		}
 	}
 
@@ -80,7 +89,7 @@ func restoredJobCases() []restoredJobCase {
 	keep := func(name string, op job.Operation, purpose job.Purpose, state job.State) restoredJobCase {
 		return restoredJobCase{
 			name: name, operation: op, purpose: purpose, executor: job.ExecutorRunner, state: state,
-			began: false, want: state, ended: false, reason: "",
+			began: false, want: state, ended: false, reason: "", locked: false,
 		}
 	}
 
@@ -130,15 +139,128 @@ func RunJobRestoreEnd(t *testing.T, open func(t *testing.T) JobBackup) {
 					t.Fatalf("stage the portable backup: %v", err)
 				}
 
-				ApplyStagedAs(t, dst.Store, kind)
+				applyWithJobs(t, dst, kind)
 				checkRestoredJobs(t, dst, jobs)
+				locks := checkRestoreLocks(t, dst, jobs)
 
 				// The reconcile dispatches what it finds queued.
 				reconcileJobs(t, dst)
 				checkNoClaimOfEndedJob(t, dst, jobs)
+
+				// A later restore keeps each lock as it is: the same ID and the
+				// same first restore, until a person ends it.
+				if _, err = dst.Store.StagePortable(
+					t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store),
+				); err != nil {
+					t.Fatalf("stage the portable backup again: %v", err)
+				}
+
+				applyWithJobs(t, dst, kind)
+
+				if again := checkRestoreLocks(t, dst, jobs); !maps.Equal(again, locks) {
+					t.Errorf("locks after a later restore = %v, want %v", again, locks)
+				}
 			})
 		}
 	})
+}
+
+// applyWithJobs applies the staged backup. For a restore that keeps the access
+// tables it checks the counts of the jobs and of the locks too.
+func applyWithJobs(t *testing.T, b JobBackup, kind RestoreKind) {
+	t.Helper()
+
+	if !kind.KeepAccess {
+		ApplyStagedAs(t, b.Store, kind)
+
+		return
+	}
+
+	keeper, ok := b.Store.(backup.AccessKeepingApplier)
+	if !ok {
+		t.Fatal("the store cannot keep the access tables in a restore")
+	}
+
+	kept, err := keeper.ApplyStagingKeepingAccess(t.Context())
+	if err != nil {
+		t.Fatalf("apply the staged backup and keep the access tables: %v", err)
+	}
+
+	want := backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0}
+
+	for _, c := range restoredJobCases() {
+		switch {
+		case !c.ended:
+		case c.want == job.StateCanceled:
+			want.Canceled++
+		default:
+			want.Failed++
+		}
+
+		if c.locked {
+			want.LockedWorkspaces++
+		}
+	}
+
+	if kept.Jobs != want {
+		t.Errorf("counts = %+v, want %+v", kept.Jobs, want)
+	}
+}
+
+// oldLock is the lock that each fourth workspace of the backup holds, as when
+// the backup was made during the apply.
+func oldLock() workspace.Lock {
+	return workspace.Lock{
+		LockedAt: time.UnixMilli(1_700_000_000_000).UTC(), ID: "lock-old", Holder: "alice", Reason: "apply",
+		TokenID: "tok-1", JobID: "",
+	}
+}
+
+// checkRestoreLocks checks the lock of each workspace and its inventory entry.
+// A workspace whose change began holds the lock of the restore, and each other
+// one is free. It returns the lock IDs by the name of the case.
+func checkRestoreLocks(t *testing.T, b JobBackup, jobs []seededJob) map[string]string {
+	t.Helper()
+
+	store, ok := b.Store.(jobEndStore)
+	if !ok {
+		t.Fatal("the store has no workspaces")
+	}
+
+	out := map[string]string{}
+
+	for i := range jobs {
+		c := &jobs[i]
+
+		w, err := store.GetWorkspaceByID(t.Context(), workspace.ID(c.unit))
+		if err != nil {
+			t.Fatalf("read the workspace of %s: %v", c.name, err)
+		}
+
+		if w.Lock.Locked() != c.locked || w.Lock.SetByRestore() != c.locked {
+			t.Errorf("%s: lock %+v; want the lock of a restore: %t", c.name, w.Lock, c.locked)
+		}
+
+		entry, err := store.GetUnit(t.Context(), c.unit)
+		if err != nil {
+			t.Fatalf("read the inventory entry of %s: %v", c.name, err)
+		}
+
+		assertWorkspaceLock(t, entry.Lock, w.Lock)
+
+		if !c.locked {
+			continue
+		}
+
+		if w.Lock.ID == "" || w.Lock.ID == oldLock().ID || w.Lock.JobID != string(c.id) || w.Lock.TokenID != "" ||
+			!strings.Contains(w.Lock.Reason, string(c.id)) {
+			t.Errorf("%s: lock %+v; want a new ID and the job %s", c.name, w.Lock, c.id)
+		}
+
+		out[c.name] = w.Lock.ID
+	}
+
+	return out
 }
 
 // seededJob is one case with the ID and the namespace of its job.
@@ -147,6 +269,8 @@ type seededJob struct {
 
 	id job.ID
 	ns namespace.Name
+	// unit is the ID of the workspace.
+	unit string
 	// labels are the labels that a runner needs for the job.
 	labels map[string]string
 }
@@ -181,10 +305,38 @@ func seedRestoredJobs(t *testing.T, b JobBackup) []seededJob {
 			t.Fatalf("set the state of %s: %v", c.name, err)
 		}
 
-		out = append(out, seededJob{restoredJobCase: c, id: j.ID, ns: ns, labels: j.Spec.RequiredLabels()})
+		// Every fourth workspace has a lock in the backup. Of the two cases whose
+		// change began, one has it.
+		if i%4 == 0 {
+			lockSeeded(t, b, unit.UnitID(), fence)
+		}
+
+		out = append(out, seededJob{restoredJobCase: c, id: j.ID, ns: ns, unit: unit.UnitID(), labels: j.Spec.RequiredLabels()})
 	}
 
 	return out
+}
+
+// lockSeeded gives the workspace id the lock of a run in the backup.
+func lockSeeded(t *testing.T, b JobBackup, id string, fence namespace.Fence) {
+	t.Helper()
+
+	store, ok := b.Store.(jobEndStore)
+	if !ok {
+		t.Fatal("the store has no workspaces")
+	}
+
+	w, err := store.GetWorkspaceByID(t.Context(), workspace.ID(id))
+	if err != nil {
+		t.Fatalf("read the workspace: %v", err)
+	}
+
+	next := w
+	next.Lock, next.Revision = oldLock(), w.Revision+1
+
+	if err = store.UpdateWorkspace(t.Context(), next, w.Revision, fence); err != nil {
+		t.Fatalf("lock the workspace: %v", err)
+	}
 }
 
 // job returns the job of c for unit, at the phase after its plan.

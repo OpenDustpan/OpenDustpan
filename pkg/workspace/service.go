@@ -2240,7 +2240,7 @@ func (s *Service) takeRestoreLock(ctx context.Context, w Workspace, holder strin
 		}
 
 		return locked, true, nil
-	case w.Lock.Holder != holder:
+	case w.Lock.Holder != holder, w.Lock.SetByRestore():
 		return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, w.heldBy(holder))
 	default:
 		// A restore under a lock that another token or job of the same

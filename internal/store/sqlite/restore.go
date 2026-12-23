@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 var (
@@ -581,7 +582,7 @@ func applyStagedFence(
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
 
-	kept := backup.KeepAccessResult{ExpiredUpdateLeases: expired, EndedJobs: ended}
+	kept := backup.KeepAccessResult{ExpiredUpdateLeases: expired, Jobs: ended}
 
 	if after != nil {
 		if err := after(ctx, tx, kept); err != nil {
@@ -687,13 +688,19 @@ func releaseStagedLeases(ctx context.Context, tx *sql.Tx) (int64, error) {
 // file, in tx, and clears the lock on the inventory entry of each workspace.
 // The client picks the lock ID, so the ID alone cannot tell a lock from before
 // the restore from a lock after it. A client that holds a lock from before
-// the restore must take a new lock and read the restored state first.
+// the restore must take a new lock and read the restored state first. A lock
+// that an earlier restore set stays: no client holds it, and only a person who
+// examined the workspace ends it.
 func releaseStagedWorkspaceLocks(ctx context.Context, tx *sql.Tx) error {
+	if err := keepRestoreLocks(ctx, tx); err != nil {
+		return err
+	}
+
 	const release = `UPDATE main.workspaces
 SET lock_id = '', lock_holder = '', lock_reason = '', lock_token_id = '', lock_job_id = '', locked_at_ms = 0
-WHERE lock_id <> '' OR lock_holder <> ''`
+WHERE (lock_id <> '' OR lock_holder <> '') AND lock_holder <> ?`
 
-	if _, err := statementOf(release).exec(ctx, tx); err != nil {
+	if _, err := statementOf(release).exec(ctx, tx, workspace.RestoreLockHolder); err != nil {
 		return fmt.Errorf("release staged workspace locks: %w", err)
 	}
 

@@ -128,10 +128,9 @@ type KeepAccessResult struct {
 	// swap expired. Those updates stay running and keep their stack locked
 	// until an operator cancels them.
 	ExpiredUpdateLeases int64
-	// EndedJobs is the count of the jobs that the swap ended, because they had
-	// not ended in the backup and could change real resources or the code in
-	// git.
-	EndedJobs int64
+	// Jobs counts the jobs that the swap ended, because they had not ended in
+	// the backup and could change real resources or the code in git.
+	Jobs JobChanges
 }
 
 // Fencer increments the failover version of every namespace, so writes

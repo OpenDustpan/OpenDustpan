@@ -40,12 +40,31 @@ type RestoreTx interface {
 	// CancelOperation applies the rules of durable.Store.Cancel to the
 	// operation id.
 	CancelOperation(ctx context.Context, id durable.ID) error
+	// LockUnit sets the lock of a restore on the unit of l when the tool of the
+	// unit has such a lock and no restore locked the unit before. It does
+	// nothing for each other unit. It reports whether it set the lock.
+	LockUnit(ctx context.Context, l UnitLock) (bool, error)
 	// AppendAudit appends the entries to the audit chain of the namespace.
 	AppendAudit(ctx context.Context, e []audit.Entry) error
 }
 
+// Ended counts the jobs that EndRestored ended, by their new state.
+type Ended struct {
+	Canceled int64
+	Failed   int64
+}
+
+// UnitLock names a unit that a restore locks, because a job changed it and gave
+// no result.
+type UnitLock struct {
+	UnitID  string
+	Job     job.ID
+	Restore string
+	At      time.Time
+}
+
 // EndRestored ends the jobs of the restored data that a restore must end, in
-// the swap transaction tx, and returns their number. restore is the ID of the
+// the swap transaction tx, and returns their counts. restore is the ID of the
 // restore, or empty for a swap that no restore operation started.
 //
 // The backup can hold a job that a person canceled, or that ran to its end,
@@ -63,31 +82,32 @@ type RestoreTx interface {
 // The caller runs EndRestored after the copy of the durable operations. The
 // copy keeps the operations of the installation before the swap, and one of
 // them can belong to a job that this step ends.
-func EndRestored(ctx context.Context, tx RestoreTx, restore string) (int64, error) {
+func EndRestored(ctx context.Context, tx RestoreTx, restore string) (Ended, error) {
+	var ended Ended
+
 	now, err := tx.Now(ctx)
 	if err != nil {
-		return 0, err
+		return ended, err
 	}
 
-	var (
-		ended int64
-		after job.ID
-	)
+	var after job.ID
 
 	for {
 		rows, err := tx.OpenJobs(ctx, after, restorePage)
 		if err != nil {
-			return 0, err
+			return ended, err
 		}
 
 		for i := range rows {
-			done, err := settleRestored(ctx, tx, &rows[i], restore, now)
+			state, err := settleRestored(ctx, tx, &rows[i], restore, now)
 			if err != nil {
-				return 0, fmt.Errorf("settle restored job %s: %w", rows[i].ID, err)
+				return ended, fmt.Errorf("settle restored job %s: %w", rows[i].ID, err)
 			}
 
-			if done {
-				ended++
+			if state == job.StateCanceled {
+				ended.Canceled++
+			} else if state != "" {
+				ended.Failed++
 			}
 		}
 
@@ -100,19 +120,20 @@ func EndRestored(ctx context.Context, tx RestoreTx, restore string) (int64, erro
 }
 
 // settleRestored writes the mark of the restore on the open job of r, and ends
-// the job when it must end. It reports whether it ended the job.
-func settleRestored(ctx context.Context, tx RestoreTx, r *Row, restore string, now time.Time) (bool, error) {
+// the job when it must end. It returns the state of a job that
+// it ended, and an empty state for each other job.
+func settleRestored(ctx context.Context, tx RestoreTx, r *Row, restore string, now time.Time) (job.State, error) {
 	// Defense in depth: OpenJobs selects the open jobs too. This check stays so
 	// that a query of an adapter that gives an ended job cannot change it.
 	if r.State.Terminal() {
-		return false, nil
+		return "", nil
 	}
 
 	mark := &job.RestoreMark{Restore: restore, At: now, State: r.State}
 
 	j, err := jobOf(r)
 	if err != nil || mark.Validate() != nil {
-		return true, endDamagedRow(ctx, tx, r, now)
+		return job.StateFailed, endDamagedRow(ctx, tx, r, restore, now)
 	}
 
 	next := cloneJob(&j)
@@ -120,7 +141,7 @@ func settleRestored(ctx context.Context, tx RestoreTx, r *Row, restore string, n
 	next.Version, next.UpdatedAt = j.Version+1, now
 
 	if !j.EndsAtRestore() {
-		return false, update(ctx, tx, &next, j.Version)
+		return "", update(ctx, tx, &next, j.Version)
 	}
 
 	next.State, next.Reason = j.AfterRestore()
@@ -132,23 +153,31 @@ func settleRestored(ctx context.Context, tx RestoreTx, r *Row, restore string, n
 
 	t := transition{from: j.State, next: &next, at: now, by: ""}
 	if err := updateAndNotify(ctx, tx, t, j.Version); err != nil {
-		return false, err
+		return "", err
 	}
 
 	if err := cancelRestored(ctx, tx, r.ID, len(j.Phases)); err != nil {
-		return false, err
+		return "", err
 	}
 
 	e := restoredEntry(r, next.Reason, now)
 	e.Object, e.ObjectID = j.Spec.Unit.String(), j.Spec.Unit.UnitID()
 
-	return true, tx.AppendAudit(ctx, []audit.Entry{e})
+	// The state of the backup does not hold what the job did. So the next change
+	// must wait for a person. A write-back changes the code in git and no state.
+	if _, began := j.ChangeBegan(); began && j.Spec.Executor != job.ExecutorWriteBack {
+		if err := lockRestored(ctx, tx, r, &e, restore); err != nil {
+			return "", err
+		}
+	}
+
+	return next.State, tx.AppendAudit(ctx, []audit.Entry{e})
 }
 
 // endDamagedRow ends the open job of r, whose body does not decode. The body
 // stays as it is, so the job gets no mark and no new reason: the audit entry
 // is the record.
-func endDamagedRow(ctx context.Context, tx RestoreTx, r *Row, now time.Time) error {
+func endDamagedRow(ctx context.Context, tx RestoreTx, r *Row, restore string, now time.Time) error {
 	next := *r
 	next.State, next.Wait, next.Version = job.StateFailed, job.WaitNone, r.Version+1
 	next.UpdatedMs, next.StateChangedMs = now.UnixMilli(), now.UnixMilli()
@@ -161,7 +190,36 @@ func endDamagedRow(ctx context.Context, tx RestoreTx, r *Row, now time.Time) err
 		return err
 	}
 
-	return tx.AppendAudit(ctx, []audit.Entry{restoredEntry(r, reasonRestoredDamaged, now)})
+	// The steps of the job do not decode, so the columns decide: a phase that
+	// changes the unit and that a runner had can have begun.
+	e := restoredEntry(r, reasonRestoredDamaged, now)
+
+	if r.Changes && (r.State == job.StateRunning || r.State == job.StateCanceling) {
+		if err := lockRestored(ctx, tx, r, &e, restore); err != nil {
+			return err
+		}
+	}
+
+	return tx.AppendAudit(ctx, []audit.Entry{e})
+}
+
+// reasonRestoreLocked ends the reason of the audit entry of a job whose
+// workspace the restore locked.
+const reasonRestoreLocked = "; the restore locked the workspace: examine its resources, then use force-unlock"
+
+// lockRestored sets the lock of the restore on the unit of r, and says so in e,
+// the audit entry of the job.
+func lockRestored(ctx context.Context, tx RestoreTx, r *Row, e *audit.Entry, restore string) error {
+	locked, err := tx.LockUnit(ctx, UnitLock{UnitID: r.UnitID, Job: r.ID, Restore: restore, At: e.At})
+	if err != nil {
+		return err
+	}
+
+	if locked {
+		e.Reason += reasonRestoreLocked
+	}
+
+	return nil
 }
 
 // cancelRestored cancels the open operations of the first phases of the job

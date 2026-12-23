@@ -20,6 +20,14 @@ type restoreFake struct {
 	operations map[string]durable.ID
 	canceled   []durable.ID
 	cancelErr  error
+	locks      []jobstore.UnitLock
+}
+
+// LockUnit implements jobstore.RestoreTx.
+func (f *restoreFake) LockUnit(_ context.Context, l jobstore.UnitLock) (bool, error) {
+	f.locks = append(f.locks, l)
+
+	return true, nil
 }
 
 // OpenJobs implements jobstore.RestoreTx. It returns the ended rows too, so
@@ -79,7 +87,7 @@ func restoreRow(t *testing.T, id job.ID, state job.State, body string) jobstore.
 func newRestoreFake(rows ...jobstore.Row) *restoreFake {
 	f := &restoreFake{
 		fakeTx: newFakeTx(time.UnixMilli(testClockMs)), operations: map[string]durable.ID{}, canceled: nil,
-		cancelErr: nil,
+		cancelErr: nil, locks: nil,
 	}
 
 	for i := range rows {
@@ -88,6 +96,15 @@ func newRestoreFake(rows ...jobstore.Row) *restoreFake {
 	}
 
 	return f
+}
+
+// setChanges sets the column of a phase that changes the unit on the rows ids.
+func setChanges(f *restoreFake, ids ...job.ID) {
+	for _, id := range ids {
+		r := f.rows[id]
+		r.Changes = true
+		f.rows[id] = r
+	}
 }
 
 // TestEndRestoredWithRowsThatDoNotDecode proves the layer below the check of
@@ -102,7 +119,12 @@ func TestEndRestoredWithRowsThatDoNotDecode(t *testing.T) {
 		restoreRow(t, "job-1", job.StateQueued, damaged),
 		restoreRow(t, "job-2", job.StateSucceeded, damaged),
 		restoreRow(t, "job-3", job.StateRunning, ""),
+		restoreRow(t, "job-4", job.StateRunning, damaged),
 	)
+	// The columns say that a runner had a phase that changes the unit. The
+	// queued row changes the unit too, but no runner had it.
+	setChanges(f, "job-1", "job-4")
+
 	f.operations[job.PhaseKey("job-1", 0)] = "op-live"
 
 	ended, err := jobstore.EndRestored(t.Context(), f, "rst-1")
@@ -110,14 +132,14 @@ func TestEndRestoredWithRowsThatDoNotDecode(t *testing.T) {
 		t.Fatalf("EndRestored: %v", err)
 	}
 
-	if ended != 2 {
-		t.Fatalf("ended = %d, want 2", ended)
+	if want := (jobstore.Ended{Canceled: 0, Failed: 3}); ended != want {
+		t.Fatalf("ended = %+v, want %+v", ended, want)
 	}
 
 	for id, want := range map[job.ID]struct {
 		state   job.State
 		version int64
-	}{"job-1": {job.StateFailed, 4}, "job-2": {job.StateSucceeded, 3}, "job-3": {job.StateFailed, 4}} {
+	}{"job-1": {job.StateFailed, 4}, "job-2": {job.StateSucceeded, 3}, "job-3": {job.StateFailed, 4}, "job-4": {job.StateFailed, 4}} {
 		if r := f.rows[id]; r.State != want.state || r.Version != want.version {
 			t.Errorf("%s = %s at version %d, want %s at version %d", id, r.State, r.Version, want.state, want.version)
 		}
@@ -131,6 +153,10 @@ func TestEndRestoredWithRowsThatDoNotDecode(t *testing.T) {
 		t.Errorf("canceled operations = %v, want op-live", f.canceled)
 	}
 
+	if len(f.locks) != 1 || f.locks[0].Job != "job-4" || f.locks[0].Restore != "rst-1" {
+		t.Errorf("locks = %+v, want one for job-4", f.locks)
+	}
+
 	var jobs []string
 	for i := range f.audits {
 		if f.audits[i].Action == jobstore.ActionRestoreJob {
@@ -138,8 +164,8 @@ func TestEndRestoredWithRowsThatDoNotDecode(t *testing.T) {
 		}
 	}
 
-	if !slices.Equal(jobs, []string{"job-1", "job-3"}) {
-		t.Errorf("audit entries for %v, want job-1 and job-3", jobs)
+	if !slices.Equal(jobs, []string{"job-1", "job-3", "job-4"}) {
+		t.Errorf("audit entries for %v, want job-1, job-3 and job-4", jobs)
 	}
 }
 

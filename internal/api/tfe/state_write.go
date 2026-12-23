@@ -310,7 +310,7 @@ func heldLockOf(ws workspace.Workspace, p identity.Principal) string {
 // rely on the subject match of the lock, on the domain refusal of an unlocked
 // write, or on the access limit at the lock.
 func holdsLock(ws workspace.Workspace, p identity.Principal) bool {
-	if !ws.Lock.Locked() || ws.Lock.Holder != p.Subject {
+	if !ws.Lock.Locked() || ws.Lock.Holder != p.Subject || ws.Lock.SetByRestore() {
 		return false
 	}
 
@@ -412,6 +412,10 @@ func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	l := ws.Lock
 	if !l.Locked() || l.Holder != p.Subject || (l.TokenID == "" && l.JobID == "") {
 		return false
+	}
+
+	if l.SetByRestore() {
+		return true
 	}
 
 	if l.TokenID != "" && p.TokenID == l.TokenID {

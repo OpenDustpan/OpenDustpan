@@ -1221,6 +1221,35 @@ func TestEnterForceReleasesLockedWorkspace(t *testing.T) {
 	}
 }
 
+// TestEnterPassesUnderTheLockOfARestore proves that the lock of an earlier
+// restore is no active work: an enter without force passes, and an enter with
+// force keeps the lock, which only a person ends.
+func TestEnterPassesUnderTheLockOfARestore(t *testing.T) {
+	t.Parallel()
+
+	for _, force := range []bool{false, true} {
+		t.Run(fmt.Sprintf("force %t", force), func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			seedLockedWorkspace(t, f, "network")
+
+			w := f.workspaces.workspaces["ws-1"]
+			w.Lock = workspace.NewRestoreLock(time.Now(), "rst-1", "job-1")
+			f.workspaces.workspaces["ws-1"] = w
+
+			res, err := f.service.Enter(t.Context(), force)
+			if err != nil || len(res.Canceled) != 0 {
+				t.Fatalf("enter = %+v, %v; want success and no canceled work", res, err)
+			}
+
+			if got := f.workspaces.workspaces["ws-1"].Lock; got != w.Lock {
+				t.Fatalf("lock = %+v, want %+v", got, w.Lock)
+			}
+		})
+	}
+}
+
 // errTestUnavailable reports a failed state read or write in tests.
 var errTestUnavailable = errors.New("test database unavailable")
 

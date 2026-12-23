@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 var (
@@ -401,7 +402,7 @@ type swapNames struct {
 // applies the journaled revocations again, drops the schema previous when
 // names.drop says so and the control schema of the staging area, and fences
 // the restored schema live (see fenceRestored). It sets
-// kept.ExpiredUpdateLeases and kept.EndedJobs. The installation, backups, restores and
+// kept.ExpiredUpdateLeases and kept.Jobs. The installation, backups, restores and
 // revocation journal tables live in the control schema, which the swap never
 // renames, so they stay across the swap with no copy.
 //
@@ -426,6 +427,10 @@ func (s *Store) finishSwap(
 	}
 
 	if err := s.settleRestoredAccess(ctx, tx, srv, names); err != nil {
+		return err
+	}
+
+	if err := keepRestoreLocks(ctx, tx, live, previous); err != nil {
 		return err
 	}
 
@@ -464,7 +469,7 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	kept.EndedJobs = ended
+	kept.Jobs = ended
 
 	return nil
 }
@@ -581,11 +586,13 @@ func fenceRestored(ctx context.Context, tx pgx.Tx, live string, kept *backup.Kee
 	// The client picks the lock ID of a workspace, so the ID alone cannot tell
 	// a lock from before the restore from a lock after it. The restore
 	// releases every workspace lock, and a client from before the restore
-	// takes a new lock.
+	// takes a new lock. A lock that an earlier restore set stays: no client
+	// holds it, and only a person who examined the workspace ends it.
 	releaseLocks := "UPDATE " + pgIdent(live) + ".workspaces " +
-		"SET lock_id = '', lock_holder = '', lock_reason = '', lock_token_id = '', lock_job_id = '', locked_at_ms = 0 WHERE lock_id <> '' OR lock_holder <> ''"
+		"SET lock_id = '', lock_holder = '', lock_reason = '', lock_token_id = '', lock_job_id = '', locked_at_ms = 0 " +
+		"WHERE (lock_id <> '' OR lock_holder <> '') AND lock_holder <> $1"
 
-	if _, err := statementOf(releaseLocks).exec(ctx, tx); err != nil {
+	if _, err := statementOf(releaseLocks).exec(ctx, tx, workspace.RestoreLockHolder); err != nil {
 		return fmt.Errorf("release workspace locks after restore: %w", err)
 	}
 

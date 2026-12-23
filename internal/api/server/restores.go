@@ -71,6 +71,9 @@ type startRestoreRequest struct {
 type startRestoreResponse struct {
 	ID       string               `json:"id"`
 	Warnings []restoreWarningJSON `json:"warnings"`
+	// Jobs is set when the restore ended a job of the backup or keeps a
+	// workspace locked.
+	Jobs *restoredJobsJSON `json:"jobs,omitempty"`
 	// MissingBlobLimit is the effective bound on missing live blobs.
 	MissingBlobLimit missingBlobLimitJSON `json:"missingBlobLimit"`
 }
@@ -163,11 +166,28 @@ type getRestoreResponse struct {
 	// NotHeld is set when the restored backup holds no copy of some blobs
 	// that its data names. The restore leaves those live keys as they are.
 	NotHeld *blobFindingsJSON `json:"notHeld,omitempty"`
+	// Jobs is set when the restore ended a job of the backup or keeps a
+	// workspace locked.
+	Jobs *restoredJobsJSON `json:"jobs,omitempty"`
 	// MissingBlobLimit is the effective bound on missing live blobs.
 	MissingBlobLimit missingBlobLimitJSON `json:"missingBlobLimit"`
 	// Cleanup is the count of cleanup tries that waited for a lock on the
 	// old data, with the effective limit and the reason of the last wait.
 	Cleanup restoreCleanupJSON `json:"cleanup"`
+}
+
+// restoredJobsJSON counts what a restore did with the jobs of the backup that
+// had not ended. The audit log names each job and each workspace.
+type restoredJobsJSON struct {
+	// Canceled counts the jobs that the restore ended before their change
+	// began.
+	Canceled int64 `json:"canceled"`
+	// Failed counts the jobs that the restore ended after their change began.
+	// Nobody knows how far such a change came.
+	Failed int64 `json:"failed"`
+	// LockedWorkspaces counts the workspaces that stay locked until a person
+	// examines them. It includes the locks of earlier restores.
+	LockedWorkspaces int64 `json:"lockedWorkspaces"`
 }
 
 // restoreCleanupJSON states the waits of the cleanup of a restore for a lock
@@ -453,6 +473,7 @@ func (h *Handler) getRestore(w http.ResponseWriter, r *http.Request, _ identity.
 
 		PreBackupFound:   preBackupFoundOf(record),
 		NotHeld:          notHeldOf(record),
+		Jobs:             restoredJobsOf(record),
 		MissingBlobLimit: missingBlobLimit(),
 		Cleanup:          cleanup,
 	}
@@ -604,6 +625,18 @@ func notHeldOf(record backup.RestoreRecord) *blobFindingsJSON {
 	}
 
 	return findingsJSON(record.DevReport.NotHeld)
+}
+
+// restoredJobsOf renders what the restore of record did with the jobs of the
+// backup, or nil when it ended no job and keeps no workspace locked.
+func restoredJobsOf(record backup.RestoreRecord) *restoredJobsJSON {
+	if record.DevReport == nil || record.DevReport.Jobs == nil || record.DevReport.Jobs.Empty() {
+		return nil
+	}
+
+	out := restoredJobsJSON(*record.DevReport.Jobs)
+
+	return &out
 }
 
 // findingsJSON renders found, or nil when found is nil or names no blob.

@@ -56,7 +56,15 @@ func lockReason(body []byte) string {
 
 // lockConflictDetail reports a held lock in the words go-tfe parses: the
 // phrase "is locked by User" followed by the holder.
+//
+// The lock of a restore has no owner who can release it, so its detail also
+// says what a person does.
 func lockConflictDetail(id workspace.ID, holder string) string {
+	if holder == workspace.RestoreLockHolder {
+		return fmt.Sprintf("Workspace %s is locked by User %s. A job from before a restore gave no result. "+
+			"Examine the resources of the workspace, then use force-unlock.", id, holder)
+	}
+
 	return fmt.Sprintf("Workspace %s is locked by User %s", id, holder)
 }
 
@@ -334,6 +342,11 @@ func (h *Handler) unlockWorkspace(
 	if err != nil {
 		if errors.Is(err, workspace.ErrLockTokenMismatch) {
 			h.recordLockBindingDenied(r, p, obj)
+		} else if lock, ok := workspace.RefusingLock(err); ok && lock.SetByRestore() {
+			h.guard.Record(ctx, r, p, refusal.Denial{
+				Action: identity.ActionUnitWrite, Object: obj,
+				Reason: "a restore set the lock: only a force-unlock ends it", ReasonWithin: nil, Window: 0,
+			})
 		}
 
 		if errors.Is(err, workspace.ErrLockedByOther) {

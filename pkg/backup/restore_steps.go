@@ -268,6 +268,8 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 		if stop := s.auditAfterSwap(ctx, sc, in, &end); stop != nil {
 			return stop
 		}
+
+		s.addJobChanges(ctx, sc.Operation, in, &end)
 	}
 
 	s.cleanAfterFailure(ctx, sc, in)
@@ -349,6 +351,49 @@ func (s *RestoreService) auditAfterSwap(
 	end.DevReport = &report
 
 	return nil
+}
+
+// withJobChanges returns report with what the swap of op did with the jobs of
+// the backup.
+func withJobChanges(report DevStripReport, op durable.Operation) (DevStripReport, error) {
+	kept, err := swapCountsOf(op)
+	if err != nil {
+		return DevStripReport{}, err
+	}
+
+	if !kept.Jobs.Empty() {
+		report.Jobs = &kept.Jobs
+	}
+
+	return report, nil
+}
+
+// addJobChanges adds to end what the swap of op did with the jobs, for a
+// restore that fails after its swap: the restored data is live, so an operator
+// must see the changes that the restore cut. A swap record that does not decode
+// does not stop the end of the restore.
+func (s *RestoreService) addJobChanges(
+	ctx context.Context, op durable.Operation, in restoreInput, end *RestoreEnd,
+) {
+	report := emptyDevReport()
+
+	if end.DevReport != nil {
+		report = *end.DevReport
+	} else if st, _, err := stageResultOf(op); err == nil {
+		report = st.Report
+	}
+
+	report, err := withJobChanges(report, op)
+	if err != nil {
+		s.logger.ErrorContext(ctx, "the job changes of a failed restore could not be read",
+			slog.String("restore_id", in.ID.String()), slog.String("error", durable.ErrorClass(err)))
+
+		return
+	}
+
+	if report.Jobs != nil {
+		end.DevReport = &report
+	}
 }
 
 // swappedEnd says how a restore that swapped ended, for its audit entry.
@@ -1292,8 +1337,8 @@ func (s *RestoreService) afterApplyEntries(
 		entries = append(entries, s.restoreAuditEntry(in, expiredUpdateLeasesAuditObject(in, kept.ExpiredUpdateLeases)))
 	}
 
-	if kept.EndedJobs > 0 {
-		entries = append(entries, s.restoreAuditEntry(in, endedJobsAuditObject(in, kept.EndedJobs)))
+	if kept.Jobs.Ended() > 0 {
+		entries = append(entries, s.restoreAuditEntry(in, endedJobsAuditObject(in, kept.Jobs)))
 	}
 
 	for _, object := range devAuditObjects(in.ID, in.BackupID, st.Report) {
@@ -1309,12 +1354,12 @@ func (s *RestoreService) afterApplyEntries(
 func swapCountsOf(op durable.Operation) (KeepAccessResult, error) {
 	rec, ok := op.Step(RestoreStepSwap)
 	if !ok || len(rec.Result) == 0 {
-		return KeepAccessResult{ExpiredUpdateLeases: 0, EndedJobs: 0}, nil
+		return KeepAccessResult{ExpiredUpdateLeases: 0, Jobs: JobChanges{}}, nil
 	}
 
 	kept, err := DecodeRestoreSwap(rec.Result)
 	if err != nil {
-		return KeepAccessResult{ExpiredUpdateLeases: 0, EndedJobs: 0}, durable.Permanent(err)
+		return KeepAccessResult{ExpiredUpdateLeases: 0, Jobs: JobChanges{}}, durable.Permanent(err)
 	}
 
 	return kept, nil
@@ -1322,14 +1367,15 @@ func swapCountsOf(op durable.Operation) (KeepAccessResult, error) {
 
 // endedJobsAuditObject returns the audit object of the count of the jobs that
 // the swap of the restore in ended.
-func endedJobsAuditObject(in restoreInput, ended int64) string {
+func endedJobsAuditObject(in restoreInput, jobs JobChanges) string {
 	noun := " jobs"
-	if ended == 1 {
+	if jobs.Ended() == 1 {
 		noun = " job"
 	}
 
-	return "restore " + in.ID.String() + " ended " + strconv.FormatInt(ended, 10) + noun +
-		" of backup " + in.BackupID.String() + ": a person starts a new job to make a new plan"
+	return "restore " + in.ID.String() + " ended " + strconv.FormatInt(jobs.Ended(), 10) + noun +
+		" of backup " + in.BackupID.String() + ", " + strconv.FormatInt(jobs.Failed, 10) +
+		" of them after their change began: a person starts a new job to make a new plan"
 }
 
 // expiredUpdateLeasesAuditObject names the update leases that restore in
@@ -1503,12 +1549,9 @@ func (s *RestoreService) stepFinish(ctx context.Context, sc durable.StepContext,
 		return nil, err
 	}
 
-	report := st.Report
-
-	if rec, ok := sc.Operation.Step(RestoreStepSwap); ok && len(rec.Result) > 0 {
-		if _, err := DecodeRestoreSwap(rec.Result); err != nil {
-			return nil, durable.Permanent(err)
-		}
+	report, err := withJobChanges(st.Report, sc.Operation)
+	if err != nil {
+		return nil, err
 	}
 
 	if auditFailedOf(sc.Operation) {
