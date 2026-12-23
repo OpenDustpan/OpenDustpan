@@ -289,7 +289,7 @@ func newFixtureWith(t *testing.T, claimJob string, operation job.Operation) fixt
 
 	namespaces, secrets := openSecrets(t)
 
-	webUnit, err := identity.UnitObject("pulumi", nsAcme, "web-prod")
+	webUnit, err := identity.UnitObject("pulumi", nsAcme, "web-before")
 	if err != nil {
 		t.Fatalf("unit object: %v", err)
 	}

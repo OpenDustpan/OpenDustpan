@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -355,6 +356,181 @@ func TestRenamedStackKeepsItsOwnDefault(t *testing.T) {
 		got := e.wantJob(t, job.StateAwaitingApproval)
 		if g := got.Phases[1].Gates; len(g) != 1 || g[0].Approvals != 2 {
 			t.Fatalf("gates = %+v, want the 2 approvals of the renamed stack", g)
+		}
+	})
+}
+
+// reference returns the reference of a stack by its name alone, as a tool adapter
+// makes it.
+func (e *renameEnv) reference(t *testing.T, name string) identity.Object {
+	t.Helper()
+
+	u, err := identity.UnitObject("pulumi", e.ns.Name, name)
+	if err != nil {
+		t.Fatalf("unit reference %s: %v", name, err)
+	}
+
+	return u
+}
+
+// limit saves an access limit of the namespace that forbids the approval of a job of
+// the stack name.
+func (e *renameEnv) limit(t *testing.T, name string) {
+	t.Helper()
+
+	store, ok := e.cfg.namespaceStore.(gate.Store)
+	if !ok {
+		t.Fatal("the store keeps no gates")
+	}
+
+	l := gate.AccessLimit{
+		Scope: gate.NamespaceScope(e.ns.Name), ID: "one-stack", Version: 0,
+		Policy: `forbid (principal, action == OpenDustpan::Action::"job:approve", resource == OpenDustpan::Object::"` +
+			e.reference(t, name).String() + `");`,
+	}
+
+	entry := nsChange(e.ns.CreatedAt, e.ns.Name, "access-limit")
+	if _, err := store.AccessLimits().Put(t.Context(), l, 0, e.ns.Fence(), entry); err != nil {
+		t.Fatalf("save the access limit: %v", err)
+	}
+}
+
+// TestLimitFollowsTheRenamedStack proves that an access limit on the new name of a
+// stack stops an action on its job, which keeps the old name, and that a limit on the
+// old name stops it only for the new stack with that name.
+//
+// Removal test: ask the engine with the object of the call in askLimits.
+func TestLimitFollowsTheRenamedStack(t *testing.T) {
+	t.Parallel()
+
+	for _, limited := range []string{renameNew, renameOld} {
+		t.Run("limit on "+limited, func(t *testing.T) {
+			t.Parallel()
+
+			onEachRenameStore(t, func(t *testing.T, e *renameEnv) {
+				t.Helper()
+
+				j := e.create(t)
+				e.rename(t)
+				other := seedStack(t, e.store, e.ns, renameOld, reuseID)
+				e.limit(t, limited)
+
+				var p identity.Principal
+
+				p.Subject = "bo"
+
+				authorizer := gate.LimitedAuthorizer(allowAllAuthorizer{}, e.svc.stateWrite.svc)
+				for unit, want := range map[identity.Object]bool{
+					j.Spec.Unit: limited == renameNew, other: limited == renameOld,
+				} {
+					err := authorizer.Authorize(t.Context(), p, job.ActionJobApprove, unit)
+					if errors.Is(err, gate.ErrLimited) != want || (err != nil) != want {
+						t.Fatalf(
+							"Authorize on %s with the ID %s = %v, want limited = %v",
+							unit,
+							unit.UnitID(),
+							err,
+							want,
+						)
+					}
+				}
+			})
+		})
+	}
+}
+
+// approveByService approves the waiting job as the person bo, through the job service
+// of the server.
+func (e *renameEnv) approveByService(t *testing.T, j *job.Job) error {
+	t.Helper()
+
+	e.svc.gates = e.svc.stateWrite.svc
+
+	starter, err := newJobService(e.svc, e.cfg)
+	if err != nil || starter == nil {
+		t.Fatalf("newJobService = %v, %v, want a service", starter, err)
+	}
+
+	var a job.Actor
+
+	a.Principal.Subject = "bo"
+
+	_, err = starter.Approve(t.Context(), a, j.ID, job.VerdictApprove, j.Phases[0].Plan.Binding(), "ok")
+
+	return err
+}
+
+// TestApproveOfARenamedStack proves, through the job service, that a person can approve
+// the job of a renamed stack, and that an access limit on its new name stops the
+// approval and keeps the job.
+//
+// Removal test: ask the engine with the object of the call in askLimits.
+func TestApproveOfARenamedStack(t *testing.T) {
+	t.Parallel()
+
+	for _, limited := range []string{"", renameNew} {
+		t.Run("limit on "+limited, func(t *testing.T) {
+			t.Parallel()
+
+			onEachRenameStore(t, func(t *testing.T, e *renameEnv) {
+				t.Helper()
+
+				createPrincipals(t, e.store, e.ns.CreatedAt, "bo")
+				e.needApprovals(t, renameOld, 1)
+				e.create(t)
+				e.reconcile(t)
+				e.rename(t)
+
+				want := job.StateQueued
+
+				if limited != "" {
+					want = job.StateAwaitingApproval
+
+					e.limit(t, limited)
+				}
+
+				waiting := e.wantJob(t, job.StateAwaitingApproval)
+
+				err := e.approveByService(t, &waiting)
+				if errors.Is(err, identity.ErrDenied) != (limited != "") || (err != nil) != (limited != "") {
+					t.Fatalf("Approve with the limit on %q = %v", limited, err)
+				}
+
+				e.wantJob(t, want)
+			})
+		})
+	}
+}
+
+// TestJobWritesItsRenamedStackOnly proves that the job model of a state write goes
+// by the stable ID: the job writes its stack under the new name, and not a new stack
+// with the old name.
+//
+// Removal test: compare the names in jobTokenWrite.
+func TestJobWritesItsRenamedStackOnly(t *testing.T) {
+	t.Parallel()
+
+	onEachRenameStore(t, func(t *testing.T, e *renameEnv) {
+		t.Helper()
+
+		e.create(t)
+		e.rename(t)
+		seedStack(t, e.store, e.ns, renameOld, reuseID)
+		e.reconcile(t)
+
+		var w gate.StateWrite
+
+		w.Principal.Subject, w.Principal.JobID = "al", string(e.claim(t).Job.ID)
+		w.Principal.Credential = identity.CredentialJobToken
+		w.Operation, w.Action = gate.OperationApply, identity.ActionUnitWrite
+
+		for name, denied := range map[string]bool{renameNew: false, renameOld: true} {
+			w.Unit = e.reference(t, name)
+
+			err := e.svc.stateWrite.svc.GuardJobWrite(t.Context(), w)
+			if errors.Is(err, identity.ErrDenied) != denied || (err != nil) != denied {
+				t.Fatalf("GuardJobWrite on %s = %v, want denied = %v", name, err, denied)
+			}
 		}
 	})
 }
