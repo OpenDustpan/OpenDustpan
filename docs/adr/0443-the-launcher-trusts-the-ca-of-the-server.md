@@ -39,7 +39,7 @@ An item with the tag "(lead)" is a decision of the lead of 23 December 2026.
    not a CA, and a subject that the server does not accept (decision 6). It refuses a block other
    than `CERTIFICATE`, and all other text before, between and after the blocks. Only a line that is
    empty or starts with `#` can be there, because the usual CA bundles name each certificate in such a
-   line. So a damaged block is an error and is never left out. A file with a
+   line. A `#` line with a PEM marker is refused. So a damaged block is an error and is never left out. A file with a
    private key gets its own error text, which does not show the content. A refused
    file ends the launcher with the exit code 64. It never continues with only
    the roots of the image.
