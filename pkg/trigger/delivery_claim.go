@@ -46,13 +46,13 @@ func (d ClaimedDelivery) Row() DeliveryClaimRow { return d.row }
 // The store must check the fence, select the oldest due row in that namespace
 // and apply the update atomically. It must supply a fresh ID for every try.
 // ErrDeliveryExpired asks the store to end a due row without another try.
-func (expected ID) ClaimDelivery(ns namespace.ID, row DeliveryClaimRow, id string, nowMS int64,
+func (id ID) ClaimDelivery(ns namespace.ID, row DeliveryClaimRow, claimID string, nowMS int64,
 ) (ClaimedDelivery, error) {
-	if row.NamespaceID != ns || row.TriggerID != expected || row.Outcome != "pending" {
+	if row.NamespaceID != ns || row.TriggerID != id || row.Outcome != "pending" {
 		return ClaimedDelivery{}, ErrNotFound
 	}
 
-	if !row.validIDs() || !row.validSchedule() || !ident.Valid(id, MaxIDBytes) || id == row.ClaimID {
+	if !row.validIDs() || !row.validSchedule() || !ident.Valid(claimID, MaxIDBytes) || claimID == row.ClaimID {
 		return ClaimedDelivery{}, ErrInvalid
 	}
 
@@ -64,7 +64,7 @@ func (expected ID) ClaimDelivery(ns namespace.ID, row DeliveryClaimRow, id strin
 		return ClaimedDelivery{}, ErrDeliveryExpired
 	}
 
-	row.ClaimID = id
+	row.ClaimID = claimID
 	row.AttemptCount++
 	end := nowMS + deliveryLeaseMS
 	row.NextAttemptMS = max(end, row.retryAt(end))

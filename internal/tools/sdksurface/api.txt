@@ -4209,7 +4209,7 @@ func (pkg/trigger.ClaimedDelivery).RetryAtMS(ns pkg/namespace.ID, current pkg/tr
 func (pkg/trigger.ClaimedDelivery).Row() pkg/trigger.DeliveryClaimRow
 func (pkg/trigger.Frequency).Expression(unit pkg/graph.Unit) (string, error)
 func (pkg/trigger.Frequency).Validate() error
-func (pkg/trigger.ID).ClaimDelivery(ns pkg/namespace.ID, row pkg/trigger.DeliveryClaimRow, id string, nowMS int64) (pkg/trigger.ClaimedDelivery, error)
+func (pkg/trigger.ID).ClaimDelivery(ns pkg/namespace.ID, row pkg/trigger.DeliveryClaimRow, claimID string, nowMS int64) (pkg/trigger.ClaimedDelivery, error)
 func (pkg/trigger.ID).Validate() error
 func (pkg/trigger.Kind).Valid() bool
 func (pkg/trigger.Trigger).DeclaredEdge(updated time.Time) (pkg/graph.Edge, bool)

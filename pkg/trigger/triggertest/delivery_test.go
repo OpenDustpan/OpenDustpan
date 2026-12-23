@@ -140,7 +140,9 @@ func assertLost(t *testing.T, d trigger.ClaimedDelivery, ns namespace.ID, row tr
 func TestDeliveryClaimNamespace(t *testing.T) {
 	t.Parallel()
 
-	assertLost(t, trigger.ClaimedDelivery{}, "", trigger.DeliveryClaimRow{}, 0)
+	var emptyRow trigger.DeliveryClaimRow
+
+	assertLost(t, trigger.ClaimedDelivery{}, "", emptyRow, 0)
 
 	for _, ns := range []namespace.ID{"ns-one", "ns-other"} {
 		row := claimInput()

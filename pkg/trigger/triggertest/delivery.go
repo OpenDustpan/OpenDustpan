@@ -62,7 +62,7 @@ func dueDelivery() trigger.DeliveryClaimRow {
 	}
 }
 
-func takeDelivery(t *testing.T, claim deliveryClaim, row trigger.DeliveryClaimRow, id string,
+func (claim deliveryClaim) takeDelivery(t *testing.T, row trigger.DeliveryClaimRow, id string,
 	now, next int64,
 ) trigger.ClaimedDelivery {
 	t.Helper()
@@ -102,7 +102,7 @@ func checkWaits(t *testing.T, claim deliveryClaim) {
 	for i, minutes := range []int64{1, second, third, hour, hour, hour} {
 		now := row.NextAttemptMS
 		delay := minutes * minuteMS
-		d := takeDelivery(t, claim, row, strconv.Itoa(i), now, now+minuteMS+delay)
+		d := claim.takeDelivery(t, row, strconv.Itoa(i), now, now+minuteMS+delay)
 		row = d.Row()
 		failed := now + failureOffset.Milliseconds()
 
@@ -122,7 +122,7 @@ func checkStoppedWorker(t *testing.T, claim deliveryClaim) {
 
 	row := dueDelivery()
 	now := row.PublishedAtMS
-	d := takeDelivery(t, claim, row, "first", now, now+minuteMS+minuteMS)
+	d := claim.takeDelivery(t, row, "first", now, now+minuteMS+minuteMS)
 	current := d.Row()
 
 	if d.Check(deliveryNS, current, now) != nil || d.Check(deliveryNS, current, now+minuteMS-1) != nil {
@@ -135,7 +135,7 @@ func checkStoppedWorker(t *testing.T, claim deliveryClaim) {
 	refuseClaim(t, claim, current, due-1, trigger.ErrNotFound)
 
 	const secondDelay = 5 * minuteMS
-	replacement := takeDelivery(t, claim, current, newClaimID, due, due+minuteMS+secondDelay)
+	replacement := claim.takeDelivery(t, current, newClaimID, due, due+minuteMS+secondDelay)
 	checkLoss(t, d, replacement.Row(), due, trigger.ErrDeliveryLost)
 
 	current.ClaimID = newClaimID
@@ -161,14 +161,14 @@ func checkExpiry(t *testing.T, claim deliveryClaim) {
 	refuseClaim(t, claim, row, end, trigger.ErrDeliveryExpired)
 	refuseClaim(t, claim, row, end+1, trigger.ErrDeliveryExpired)
 
-	d := takeDelivery(t, claim, row, "capped", end-minuteMS-1, end)
+	d := claim.takeDelivery(t, row, "capped", end-minuteMS-1, end)
 	next, err := d.RetryAtMS(deliveryNS, d.Row(), end-minuteMS+1)
 	if err != nil || next != end {
 		t.Fatal("wait must end at publication plus one day")
 	}
 
 	leaseEnd := end - 1 + minuteMS
-	last := takeDelivery(t, claim, row, "last", end-1, leaseEnd)
+	last := claim.takeDelivery(t, row, "last", end-1, leaseEnd)
 	checkLoss(t, last, last.Row(), end, trigger.ErrDeliveryExpired)
 	checkLoss(t, last, last.Row(), leaseEnd, trigger.ErrDeliveryLost)
 	refuseClaim(t, claim, last.Row(), leaseEnd-1, trigger.ErrNotFound)
