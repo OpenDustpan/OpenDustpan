@@ -618,8 +618,8 @@ func (r *Ring) listStored(ctx context.Context, emptyCause KeyCause) ([]session.W
 		return stored, nil
 	}
 
-	if err := r.addFirstKey(ctx, emptyCause); err != nil {
-		return nil, err
+	if addErr := r.addFirstKey(ctx, emptyCause); addErr != nil {
+		return nil, addErr
 	}
 
 	if stored, err = r.store.ListKeys(ctx); err != nil {
