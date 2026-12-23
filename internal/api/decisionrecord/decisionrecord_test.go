@@ -47,6 +47,7 @@ const (
 	plainSecret   = "hunter2"
 
 	namespaceTemplate    = "/api/dustpan/v1/namespaces/{namespace}/decision-records/{id}"
+	breakGlassTemplate   = namespaceTemplate + "/break-glass"
 	installationTemplate = "/api/dustpan/v1/decision-records/{id}"
 )
 
@@ -97,8 +98,9 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 
 	if ns == audit.ServerScope {
 		return gate.Record{
-			SubjectID: "", OnlyGateErrors: false,
-			ID: gate.RecordID(id), Point: "",
+			OnlyGateErrors: false,
+			SubjectID:      "",
+			ID:             gate.RecordID(id), Point: "",
 			Change:       gate.ChangeRef{Kind: gate.ChangeAccess, ID: ""},
 			Namespace:    audit.ServerScope,
 			At:           at,
@@ -119,15 +121,16 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 	}
 
 	return gate.Record{
-		SubjectID: "", OnlyGateErrors: false,
-		ID:        gate.RecordID(id),
-		Point:     gate.PointChangeApply,
-		Change:    gate.ChangeRef{Kind: gate.ChangeChangeOrder, ID: "co-1"},
-		Namespace: ns,
-		At:        at,
-		Subject:   "bo@example.com",
-		Schema:    gate.SchemaVersion{Subject: "change.apply", Major: 1, Minor: 0},
-		PathSets:  []gate.PathSetVersion{{Scope: gate.NamespaceScope(ns), ID: "network", Version: 3}},
+		OnlyGateErrors: false,
+		SubjectID:      "",
+		ID:             gate.RecordID(id),
+		Point:          gate.PointChangeApply,
+		Change:         gate.ChangeRef{Kind: gate.ChangeChangeOrder, ID: "co-1"},
+		Namespace:      ns,
+		At:             at,
+		Subject:        "bo@example.com",
+		Schema:         gate.SchemaVersion{Subject: "change.apply", Major: 1, Minor: 0},
+		PathSets:       []gate.PathSetVersion{{Scope: gate.NamespaceScope(ns), ID: "network", Version: 3}},
 		Units: []gate.UnitResult{{
 			UnitID: "",
 			Unit:   mustUnitRef("opentofu", ns, "web"),
@@ -368,6 +371,15 @@ func newAuditedHandler(t *testing.T, authz identity.Authorizer, sink *testAudit)
 func build(t *testing.T, authz identity.Authorizer, records decisionrecord.Records, sink *testAudit) testHandler {
 	t.Helper()
 
+	return buildWith(t, authz, records, &fakePasses{err: nil, got: nil}, sink)
+}
+
+func buildWith(
+	t *testing.T, authz identity.Authorizer, records decisionrecord.Records, passes decisionrecord.Passes,
+	sink *testAudit,
+) testHandler {
+	t.Helper()
+
 	namespaces, err := namespace.NewService(
 		namespace.Config{Store: fakeNamespaces{}, Now: nil, Installation: "test-region"},
 	)
@@ -379,6 +391,7 @@ func build(t *testing.T, authz identity.Authorizer, records decisionrecord.Recor
 		AddressGate:    nil,
 		Namespaces:     namespaces,
 		Records:        records,
+		Passes:         passes,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     authz,
 		Audit:          sink,
@@ -707,10 +720,13 @@ func TestRoutesDeclareActions(t *testing.T) {
 
 	handler := newHandler(t, newAuthorizer(), newFakeRecords())
 
-	// The pinned read actions of both routes, in the order of the route table.
+	// The pinned read actions of the routes, in the order of the route table.
+	// The issue of a pass reads no record for the caller, so it has a set action
+	// and no read action.
 	wantReads := map[string][]identity.Action{
 		http.MethodGet + " " + namespaceTemplate:    {identity.ActionNamespaceReadGates},
 		http.MethodGet + " " + installationTemplate: {identity.ActionInstallationReadGates},
+		http.MethodPost + " " + breakGlassTemplate:  nil,
 	}
 
 	byPattern := checkRouteTable(t, handler, wantReads)
@@ -756,7 +772,7 @@ func checkRouteRow(
 	switch {
 	case rt.Scope != route.ScopeAuthorized:
 		t.Errorf("route %q is not authorized: this API serves no public route", pattern)
-	case len(rt.Reads) == 0:
+	case rt.Method == http.MethodGet && len(rt.Reads) == 0:
 		t.Errorf("route %q declares no read action", pattern)
 	case rt.Resolve == nil || rt.Serve == nil:
 		t.Errorf("route %q declares no resolver or no handler", pattern)
@@ -820,10 +836,10 @@ func checkNoTokenReads(t *testing.T, handler testHandler) {
 	}
 }
 
-// TestOperationsDeclareBothRoutes checks the operations that the adapter
-// contributes to the description of the tool-neutral REST API: both routes,
+// TestOperationsDeclareEachRoute checks the operations that the adapter
+// contributes to the description of the tool-neutral REST API: each route,
 // with the actions that the route table checks.
-func TestOperationsDeclareBothRoutes(t *testing.T) {
+func TestOperationsDeclareEachRoute(t *testing.T) {
 	t.Parallel()
 
 	handler := newHandler(t, newAuthorizer(), newFakeRecords())
@@ -841,6 +857,7 @@ func TestOperationsDeclareBothRoutes(t *testing.T) {
 	}{
 		{"getNamespaceDecisionRecord", namespaceTemplate, []string{"namespace:read", "namespace:read-gates"}},
 		{"getInstallationDecisionRecord", installationTemplate, []string{"installation:read-gates"}},
+		{"issueBreakGlassPass", breakGlassTemplate, []string{"namespace:read", "namespace:break-gate-error"}},
 	} {
 		op, ok := byID[want.id]
 		if !ok {

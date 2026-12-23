@@ -33,13 +33,16 @@ Evidence for the claims above:
 - Add the table of the passes to the baseline of each dialect (ADR 373 decision 3). A backup leaves it out and a restore empties it.
 - Write the audit entry of the kind `override` of the issue and of the use of a pass, each in the transaction of its row (ADR 230 decision 5, ADR 373 decision 3).
 - Check the grant `namespace:break-gate-error` where a pass is issued (ADR 230 decision 2). The action is in no built-in role.
-- Read the header X-Dustpan-Break-Glass-Pass on the state write routes that a gate checks (ADR 373 decision 3).
+- Read the header X-Dustpan-Break-Glass-Pass on the state write routes of the three tool APIs (ADR 373 decision 3).
+- Give a final gate of the installation its own action `installation:break-gate-error`, at the issue and at the use (ADR 224 decision 13, ADR 230 decision 2).
+- Name the person and the unit by their stable IDs in the decision record, so that a pass is never for a new person or unit with an old name.
 - Ask for a fresh authentication of ADR 227 decision 1 at the issue (ADR 373 decision 3).
 - The decision record of a write that a pass lets through names the pass. A refused attempt names no pass.
 
 Out of scope:
 
 - The gate decision layer itself, which exists in pkg/gate.
+- The header on the restore and the purge of the inventory API. It needs a header parameter in the API description and in the client generators, so it is the next change.
 - Changing the words of any owner-tagged decision.
 
 Depends on:
@@ -67,7 +70,10 @@ Each fact names its file, line and function on main. The change specifies only t
 
 Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
 
-No ADR is touched.
+- **ADR 224 decision 13, ADR 230 decisions 2, 3 and 5, ADR 373 decision 3 (owner-tagged).** The change builds them as they are. No conflict.
+- **ADR 227 decision 1.** The issue asks for a fresh authentication of the console session. No conflict.
+- **ADR 385 decision 5 (owner-tagged).** The proof of a break-glass pass does not depend on the setting `freshAuthEnabled`, so the issue always asks for a fresh sign-in. No conflict.
+- **ADR 250 (owner-tagged).** The handler, the service and the store each refuse alone. Each guard has a removal test. No conflict.
 
 ## Open questions
 

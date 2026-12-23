@@ -915,6 +915,10 @@ func (f updateFixture) doUpdate(t *testing.T, req updateRequest) (int, string) {
 		httpReq = httptest.NewRequestWithContext(t.Context(), req.Method, req.Target, strings.NewReader(req.Body))
 	}
 
+	// Each request presents a pass, so that the tests of the state guard see
+	// that a route gives it to the guard. No other code reads it.
+	httpReq.Header.Set(stategate.BreakGlassHeader, glassID)
+
 	if req.UserAgent != "" {
 		httpReq.Header.Set("User-Agent", req.UserAgent)
 	}

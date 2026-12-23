@@ -85,6 +85,9 @@ type guardedRoute struct {
 	run     func(t *testing.T, guard stategate.Guard) routeRun
 }
 
+// glassID is the break-glass pass that each guarded request presents.
+const glassID = "bgp-a1b2c3d4e5f6g7h8i9j0"
+
 // stackPattern is the path of one stack in the route table.
 const stackPattern = "/api/stacks/{namespace}/{project}/{stack}"
 
@@ -218,6 +221,7 @@ func runStackRoute(t *testing.T, guard stategate.Guard, sr stackRequest) routeRu
 
 	req := httptest.NewRequestWithContext(t.Context(), method, target, strings.NewReader(body))
 	req.Header.Set("Authorization", "token test-token")
+	req.Header.Set(stategate.BreakGlassHeader, glassID)
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -290,6 +294,10 @@ func checkGuardSaw(t *testing.T, rt guardedRoute, seen []gate.StateWrite) {
 		c.Unit.String() != "pulumi:acme/web/prod" || c.Principal.Subject != "tester" {
 		t.Errorf("check = %+v, want operation %q, action %q, source cli, unit pulumi:acme/web/prod",
 			c, rt.op, rt.action)
+	}
+
+	if c.BreakGlass != glassID {
+		t.Errorf("check pass = %q, want the pass of the header", c.BreakGlass)
 	}
 
 	// The server does not read a Pulumi state for the gates: the state facts

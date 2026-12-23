@@ -55,6 +55,19 @@ var errUnknownResult = errors.New("the guard gave an unknown result")
 // *gate.RefusalError.
 var errNilRefusal = errors.New("the guard gave a nil refusal")
 
+// BreakGlassHeader is the request header that carries the ID of a break-glass
+// pass on a write of state. An adapter gives its values to PassOf.
+const BreakGlassHeader = "X-Dustpan-Break-Glass-Pass"
+
+// PassOf returns the pass that a request presents: the one value of the header
+// BreakGlassHeader, or "" for a request without it. It does not check the
+// text: the gate service refuses a text that is not a pass ID. A request with
+// the header two times gets both values as one text, which is never a pass
+// ID, so the write is refused and no value is chosen.
+func PassOf(values []string) string {
+	return strings.Join(values, ",")
+}
+
 // Mode is the effective state of the state.write gates of a server.
 type Mode string
 
@@ -219,18 +232,28 @@ type Write struct {
 	// that the write changes, and the write needs it. The Admitter refuses
 	// the write and writes the audit entry. State must be nil then.
 	StateErr error
+	// BreakGlass is the break-glass pass of the request, from PassOf, or
+	// empty.
+	BreakGlass string
 }
 
 // Recorder writes the audit entry of a refused write. The adapter binds it to
 // the request, so that the entry names the route, the principal and the
-// client. The reason is a short sentence with no value of the request.
+// client. The reason is a short sentence with no value of the request. The
+// cause is the error code of the refusal, with the suffix CausePassRefused when
+// the refusal also refused a break-glass pass. The adapter gives the cause to
+// the limiter as its code, so that a refusal of one cause never hides a refusal
+// of another cause in the same window. The code fixes the set of causes.
 type Recorder func(ctx context.Context, reason, cause string)
 
-// CausePassRefused is the cause of a refusal whose break-glass pass was
-// refused. Each other refusal has the empty cause. The adapter gives the cause
-// to the limiter as its code, so that a plain refusal just before never hides a
-// refused pass.
-const CausePassRefused = "pass-refused"
+// CausePassRefused is the suffix of the cause of a refusal whose break-glass
+// pass was refused.
+const CausePassRefused = "+pass-refused"
+
+// causeStore is the cause of a write that no gate decided, because the store
+// cannot take the decision record. It is no error code: the client gets the 503
+// of a store that is not available.
+const causeStore = "store-unavailable"
 
 // Outcome is the answer of Admit. Allowed is true when the write may go on.
 // Otherwise exactly one of Unavailable and Refusal is set:
@@ -318,8 +341,8 @@ func StateWrite(w Write) gate.StateWrite {
 		// lock. Every adapter computes the flag here, in the same way.
 		PlanLock: w.Operation == gate.OperationLock && w.Principal.JobTokenID() != "",
 		State:    w.State,
-		// No adapter reads the header of a break-glass pass yet.
-		BreakGlass: "",
+		// The gate service checks the text and the holder of the pass.
+		BreakGlass: w.BreakGlass,
 	}
 }
 
@@ -497,12 +520,12 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 // store.
 func recordLostStore(ctx context.Context, record Recorder, err error) {
 	if errors.Is(err, gate.ErrPassRefused) {
-		record(ctx, "the store cannot check the break-glass pass of the request", CausePassRefused)
+		record(ctx, "the store cannot check the break-glass pass of the request", causeStore+CausePassRefused)
 
 		return
 	}
 
-	record(ctx, "the store cannot take the decision record", "")
+	record(ctx, "the store cannot take the decision record", causeStore)
 }
 
 // jobModelDenial reports whether refused is a refusal of the job model: it
@@ -588,12 +611,12 @@ func refuse(ctx context.Context, log *slog.Logger, w Write, record Recorder, ref
 		slog.Any("messages", logMessages(refused.Messages)))
 
 	if record != nil {
-		reason, cause := "state.write refused with "+code, ""
+		reason, cause := "state.write refused with "+code, code
 		if errors.Is(refused, gate.ErrPassRefused) {
 			// A pass that someone else sends, or sends again, must differ from
 			// a plain refusal in the audit log.
 			reason += ", and the break-glass pass of the request was refused"
-			cause = CausePassRefused
+			cause += CausePassRefused
 		}
 
 		record(ctx, reason, cause)

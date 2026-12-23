@@ -122,6 +122,7 @@ func newClaimGuardSettings(t *testing.T, jobs job.Store) (*settings, *namespace.
 	createClaimGuardWorkspace(t, st, ns.Fence(), "web")
 
 	cfg := new(settings)
+	cfg.authorizer = allowAllAuthorizer{}
 	cfg.namespaceStore, cfg.inventoryReader, cfg.now = st, st, time.Now
 	cfg.installationKind = installation.KindProduction
 	cfg.jobStore = jobs
@@ -174,7 +175,8 @@ func TestStateWriteGatesNoJobStoreAudited(t *testing.T) {
 	var reasons []string
 
 	out := admitter.Admit(t.Context(), stategate.Write{
-		Principal: p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
+		BreakGlass: "",
+		Principal:  p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
 		Source: gate.SourceCLI, State: nil, StateErr: nil,
 	}, func(_ context.Context, reason, _ string) { reasons = append(reasons, reason) })
 
@@ -254,7 +256,8 @@ func TestStateWriteGatesJobClaimRefusalsAudited(t *testing.T) {
 			var reasons []string
 
 			out := admitter.Admit(t.Context(), stategate.Write{
-				Principal: p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
+				BreakGlass: "",
+				Principal:  p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
 				Source: gate.SourceCLI, State: nil, StateErr: nil,
 			}, func(_ context.Context, reason, _ string) { reasons = append(reasons, reason) })
 
@@ -355,7 +358,8 @@ func TestStateWriteGatesJobClaimSourceRefusalsAudited(t *testing.T) {
 			var reasons []string
 
 			out := admitter.Admit(t.Context(), stategate.Write{
-				Principal: p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
+				BreakGlass: "",
+				Principal:  p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
 				Source: gate.SourceCLI, State: nil, StateErr: nil,
 			}, func(_ context.Context, reason, _ string) { reasons = append(reasons, reason) })
 

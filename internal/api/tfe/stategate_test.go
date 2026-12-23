@@ -238,12 +238,16 @@ func serveGuarded(t *testing.T, h *tfe.Handler, rt guardRoute) *httptest.Respons
 
 	req := httptest.NewRequestWithContext(t.Context(), rt.method, rt.target, strings.NewReader(rt.body))
 	req.Header.Set("Authorization", "Bearer test-token")
+	req.Header.Set(stategate.BreakGlassHeader, glassID)
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
 	return rec
 }
+
+// glassID is the break-glass pass that each guarded request presents.
+const glassID = "bgp-a1b2c3d4e5f6g7h8i9j0"
 
 func TestStateGuardSeesTheWrite(t *testing.T) {
 	t.Parallel()
@@ -269,6 +273,10 @@ func TestStateGuardSeesTheWrite(t *testing.T) {
 					rt.op,
 					rt.action,
 				)
+			}
+
+			if got.BreakGlass != glassID {
+				t.Errorf("guard saw the pass %q, want the pass of the header", got.BreakGlass)
 			}
 		})
 	}

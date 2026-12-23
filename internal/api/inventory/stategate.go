@@ -59,6 +59,8 @@ func (h *Handler) guardStateWrite(
 	out := h.admit.Admit(ctx, stategate.Write{
 		Principal: p, Unit: obj, Operation: check.op, Action: check.action, Source: gate.SourceAPI,
 		State: nil, StateErr: nil,
+		// This API does not read the header of a break-glass pass yet.
+		BreakGlass: "",
 	}, func(ctx context.Context, reason, cause string) {
 		h.guard.RecordKeyed(ctx, r, p, refusal.Denial{
 			Action: check.action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,

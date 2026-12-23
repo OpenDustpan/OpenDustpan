@@ -320,7 +320,10 @@ func TestStateWriteGuard(t *testing.T) {
 				g := newGuardedHandler(t, newFakeGuard(out.result, out.err))
 				route.prepare(g.units.fakeUnits)
 
-				rec := do(g.h, route.method, route.target, route.body, bearer(route.token))
+				headers := bearer(route.token)
+				headers[stategate.BreakGlassHeader] = glassID
+
+				rec := do(g.h, route.method, route.target, route.body, headers)
 				checkGuardCall(t, g.guard.checks(), route)
 
 				if out.passes {
@@ -338,8 +341,11 @@ func TestStateWriteGuard(t *testing.T) {
 	}
 }
 
+// glassID is the break-glass pass that a guarded request presents.
+const glassID = "bgp-a1b2c3d4e5f6g7h8i9j0"
+
 // checkGuardCall checks that the guard saw one check with the operation and
-// the action of route, from the CLI.
+// the action of route, from the CLI, with the pass of the request.
 func checkGuardCall(t *testing.T, seen []gate.StateWrite, route stateWriteRoute) {
 	t.Helper()
 
@@ -351,6 +357,10 @@ func checkGuardCall(t *testing.T, seen []gate.StateWrite, route stateWriteRoute)
 	if w.Operation != route.op || w.Action != route.action || w.Source != gate.SourceCLI ||
 		w.Unit.String() != "opentofu:acme/net" || w.Principal.Subject != "alice" || w.PlanLock {
 		t.Fatalf("check = %+v, want operation %s, action %s, source cli, no plan lock", w, route.op, route.action)
+	}
+
+	if w.BreakGlass != glassID {
+		t.Fatalf("check pass = %q, want the pass of the header", w.BreakGlass)
 	}
 }
 

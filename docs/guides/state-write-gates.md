@@ -722,7 +722,9 @@ still in the audit log. Retry the write after the server recovers.
 - A route reads one decision record by its ID (see
   [Read a decision record](decision-records.md)). The answer is `404` with the
   code `gate.not-found` for an ID that you cannot read.
-- A break-glass for a gate in error is not reachable yet. No route issues a
-  pass, so the write stays refused. Read the gate with
+- A person can pass a gate in error one time (see
+  [Pass a gate in error with a break-glass](gate-break-glass.md)). The `cloud`
+  block of OpenTofu and the Pulumi CLI cannot send the header of the pass. For
+  them, read the gate with
   `GET /api/dustpan/v1/namespaces/{namespace}/gates/{id}` and save it again.
 - An approval default does not apply at `state.write`.

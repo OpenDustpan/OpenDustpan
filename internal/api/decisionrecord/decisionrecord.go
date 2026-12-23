@@ -22,8 +22,10 @@ import (
 
 // Config holds the dependencies of a Handler.
 type Config struct {
-	Namespaces    *namespace.Service
-	Records       Records
+	Namespaces *namespace.Service
+	Records    Records
+	// Passes issues the break-glass passes. Required.
+	Passes        Passes
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
 	// AddressGate checks the client address against the IP allowlist of
@@ -46,11 +48,12 @@ type Config struct {
 	Logger   *slog.Logger
 }
 
-// Handler serves the decision record read API under /api/dustpan/v1/.
+// Handler serves the decision record API under /api/dustpan/v1/.
 type Handler struct {
 	addresses  route.AddressChecker
 	namespaces *namespace.Service
 	svc        *Service
+	passes     Passes
 	authn      identity.Authenticator
 	sessions   *sessionauth.Checker
 	guard      *refusal.Recorder
@@ -69,6 +72,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, fmt.Errorf("%w: namespace service", ErrMissingDependency)
 	case cfg.Records == nil:
 		return nil, fmt.Errorf("%w: records", ErrMissingDependency)
+	case cfg.Passes == nil:
+		return nil, fmt.Errorf("%w: break-glass passes", ErrMissingDependency)
 	case cfg.Authenticator == nil:
 		return nil, fmt.Errorf("%w: authenticator", ErrMissingDependency)
 	case cfg.Authorizer == nil:
@@ -90,6 +95,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 	h := &Handler{
 		namespaces: cfg.Namespaces,
 		svc:        svc,
+		passes:     cfg.Passes,
 		authn:      cfg.Authenticator,
 		sessions:   cfg.Sessions,
 		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("decision-records"),

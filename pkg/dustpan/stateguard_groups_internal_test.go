@@ -111,6 +111,7 @@ func newGroupsGuard(t *testing.T, limit gate.AccessLimit) groupsGuard {
 	}
 
 	cfg := new(settings)
+	cfg.authorizer = allowAllAuthorizer{}
 	cfg.namespaceStore, cfg.inventoryReader = st, st
 	cfg.installationKind = installation.KindProduction
 	cfg.now = func() time.Time { return time.Unix(1_700_000_000, 0) }
