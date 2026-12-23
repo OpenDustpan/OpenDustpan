@@ -253,6 +253,8 @@ func runLoopJob(t *testing.T, env *e2e.Env, runner *e2e.FakeRunner, end protocol
 		for _, step := range launcher.Assignment.Steps {
 			run.writesTheStep(ctx, t, step.Name, []byte("plan\n"))
 		}
+
+		run.storesThePlan(ctx, t)
 	}
 
 	wantNoContent(t, "end the plan", func() (int, []byte) {

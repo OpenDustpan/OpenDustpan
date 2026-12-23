@@ -136,7 +136,11 @@ func checkDeclaredPlan(j *Job, p *Phase) error {
 
 		for _, o := range s.Outputs {
 			if p.Plan == nil || p.Plan.Part(o.Kind) == nil {
-				return unproven("the step %q declares the output %s, and the server has no plan with it", s.Name, o.Kind)
+				return unproven(
+					"the step %q declares the output %s, and the server has no plan with it",
+					s.Name,
+					o.Kind,
+				)
 			}
 		}
 	}

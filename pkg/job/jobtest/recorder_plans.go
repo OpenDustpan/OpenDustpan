@@ -83,7 +83,7 @@ func testFinishNoPlan(t *testing.T, h RecorderHarness) {
 		{"no output declared", nil, nil, nil},
 	} {
 		step := job.Step{
-			Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{toolTofu, "plan"}, Env: nil,
+			Name: stepPlan, Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{toolTofu, stepPlan}, Env: nil,
 			Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 		}
 		for _, k := range tc.declared {
