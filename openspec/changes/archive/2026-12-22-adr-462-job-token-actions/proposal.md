@@ -17,8 +17,8 @@ on the unit.
 
 ## Fix boundary
 
-- Add ADR 462 with the decision of the owner of 2026-12-22, the "Changed by" item of ADR 100, and
-  run the generators of the index.
+- Add ADR 462 with the decision of the owner of 2026-12-22, the "Changed by" items of ADR 100
+  and ADR 134, and run the generators of the index.
 - No code, no spec. The bug fixes of #5838 and of the pull requests on it carry their own evidence.
   The job open of a profile is a capability and gets its own change.
 
@@ -33,6 +33,8 @@ on the unit.
   a plan. ADR 462 keeps them and says so.
 - ADR 405 (owner), ADR 409 and ADR 413 (owner): the profiles of a plan from a branch that is not
   protected. ADR 462 keeps them and says so.
+- ADR 134 decision 6: ADR 462 extends the variables of a tool step with the host and the namespace.
+- ADR 428 decision 3: a person can see the limit of the job token. ADR 462 follows it.
 - ADR 203 decision 4, ADR 209 decisions 4 and 5 (owner), ADR 451: the job open of a profile. ADR 462
   keeps them.
 
