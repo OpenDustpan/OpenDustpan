@@ -278,7 +278,7 @@ func newFAFixture(t *testing.T) faFixture {
 	}
 
 	spy := &faSpy{inner: svc, fail: nil, mu: sync.Mutex{}, offers: 0, redeems: 0}
-	limiter := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
+	limiter := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
 		AddressGate:      nil,
@@ -341,9 +341,9 @@ func newFAFixture(t *testing.T) faFixture {
 			PasswordLimiter:     nil,
 			Passkeys:            nil,
 			PasskeySignIn:       nil,
-			PasskeyBeginLimiter: nil,
-			PasskeyLimiter:      nil,
-			SecondFactor:        nil, MFA: nil,
+			PasskeyBeginLimiter: nil, SecondFactorBeginLimiter: nil,
+			PasskeyLimiter: nil,
+			SecondFactor:   nil, MFA: nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,

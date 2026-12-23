@@ -79,3 +79,18 @@ that the first release notes must hold.
 - The schema baseline of both databases changes.
 - What to do: a browser needs no change. A client that is not a browser must
   send the cookie back. For a `dev` database, run `opendustpan dev reset`.
+
+### Bad requests from an address do not stop its passkey sign-ins
+
+- The start of a passkey sign-in never answers 429. After 30 starts of one
+  address, the server slows each start by 1 second.
+- `POST /api/dustpan/v1/sign-in/passkey/finish` answers 429 only to a request with
+  no valid, unused challenge. Each challenge gives one try.
+- The finish has a new answer: 503 with the error code `mfa.sign-in-busy` and the
+  header `Retry-After`. The same response can be sent again.
+- `GET /api/dustpan/v1/settings` has the new fields `clientAddress` and
+  `passkeySignInLimits`.
+- The server writes a warning when a peer that is not a trusted proxy sends a
+  forwarding header.
+- What to do: read `clientAddress.untrustedForwarder`. If it shows your reverse
+  proxy, add the proxy to `--trusted-proxies`.

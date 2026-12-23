@@ -74,6 +74,12 @@ Size each installation from a load run, not from guesses. The [measured sizing p
 | --- | --- | --- | --- |
 | No release yet. See [measured sizing](measured-sizing.md) for one run of a dev build. | | | |
 
+### Memory during a flood of passkey sign-ins
+
+A caller who has not signed in can send many ends of a passkey sign-in at the same time. One instance holds at most 4,000 of them. One end that waits took 58 KB with a usual body, and 76 KB with a body at the limit of 16 KiB. This was a measurement with 900 waiting ends on Linux amd64. So plan about 300 MB per instance for this case, in addition to the numbers above. Request headers at their limit add up to 64 KB for each end, so the most is about 560 MB.
+
+No setting changes this limit. The field `passkeySignInLimits.waitingFinishesOfServer` of `GET /api/dustpan/v1/settings` shows it. A limit of the connections in your reverse proxy keeps the number lower on a small server. See [Limits of the sign-in](../reference/settings-api.md#limits-of-the-sign-in).
+
 ### CPU per instance
 
 | Release | Hardware | Date | CPU per instance |
@@ -91,6 +97,8 @@ Size each installation from a load run, not from guesses. The [measured sizing p
 | Release | Hardware | Date | Database connections |
 | --- | --- | --- | --- |
 | No release yet. See [measured sizing](measured-sizing.md) for one run of a dev build. | | | |
+
+During a flood of passkey sign-ins, one instance has at most 16 lookups of unknown passkeys in the database at the same time. A PostgreSQL pool has 4 connections by default, so other queries can wait for a moment. The entries and the counts of refused sign-ins use connections too. A larger `pool_max_conns` in the database URL makes these waits shorter. Each instance has its own pool: compare the total with `max_connections` of PostgreSQL.
 
 ### Blob storage per update
 

@@ -307,6 +307,9 @@ suffix" for each reason that gets this text.
     `local-user.demo-fixed` first.
 - One person holds at most 20 passkeys (`mfa.MaxPasskeys`). The server
   answers 409 with the code `mfa.passkey-limit` and the argument `limit`.
+- The limits of the sign-in with a passkey are fixed numbers in the code. The
+  settings of the installation show them in `passkeySignInLimits`: see
+  [Limits of the sign-in](settings-api.md#limits-of-the-sign-in).
 
 ## Break-glass accounts: kind and review
 

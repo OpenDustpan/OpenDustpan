@@ -1602,6 +1602,35 @@
         ],
         "type": "object"
       },
+      "ClientAddressSettings": {
+        "properties": {
+          "trustedProxies": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "trustedProxyHeader": {
+            "type": "string"
+          },
+          "untrustedForwarder": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UntrustedForwarder"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "trustedProxies",
+          "trustedProxyHeader",
+          "untrustedForwarder"
+        ],
+        "type": "object"
+      },
       "CloseChangeOrderRequest": {
         "properties": {
           "reason": {
@@ -3648,6 +3677,7 @@
           "mfa.rate-limited",
           "mfa.second-factor-failed",
           "mfa.session-required",
+          "mfa.sign-in-busy",
           "mfa.sign-in-failed",
           "mfa.unavailable",
           "mtls.ambiguous-rule",
@@ -4682,6 +4712,47 @@
         "required": [
           "gate",
           "pack"
+        ],
+        "type": "object"
+      },
+      "InstallationSettings": {
+        "properties": {
+          "clientAddress": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClientAddressSettings"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "passkeySignInLimits": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PasskeySignInLimits"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "settings": {
+            "items": {
+              "$ref": "#/components/schemas/Setting"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "clientAddress",
+          "passkeySignInLimits",
+          "revision",
+          "settings"
         ],
         "type": "object"
       },
@@ -7575,6 +7646,83 @@
         },
         "required": [
           "publicKey"
+        ],
+        "type": "object"
+      },
+      "PasskeySignInLimits": {
+        "properties": {
+          "breakGlassChecksAtOnceOfServer": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "breakGlassReloadSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "checkWaitSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "checksAtOnceOfServer": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failureWindowSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failures": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "lookupsAtOnce": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "lookupsAtOnceOfServer": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "startDelaySeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "startRefillSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "starts": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "usedChallengesOfServer": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "waitingFinishes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "waitingFinishesOfServer": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "breakGlassChecksAtOnceOfServer",
+          "breakGlassReloadSeconds",
+          "checkWaitSeconds",
+          "checksAtOnceOfServer",
+          "failureWindowSeconds",
+          "failures",
+          "lookupsAtOnce",
+          "lookupsAtOnceOfServer",
+          "startDelaySeconds",
+          "startRefillSeconds",
+          "starts",
+          "usedChallengesOfServer",
+          "waitingFinishes",
+          "waitingFinishesOfServer"
         ],
         "type": "object"
       },
@@ -12911,6 +13059,22 @@
         },
         "required": [
           "cleared"
+        ],
+        "type": "object"
+      },
+      "UntrustedForwarder": {
+        "properties": {
+          "lastSeenAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "peer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "lastSeenAt",
+          "peer"
         ],
         "type": "object"
       },
@@ -32104,7 +32268,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Settings"
+                  "$ref": "#/components/schemas/InstallationSettings"
                 }
               }
             },

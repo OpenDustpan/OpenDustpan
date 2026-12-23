@@ -298,6 +298,7 @@ const (
 	ErrorCodeMfaRateLimited                        ErrorCode = "mfa.rate-limited"
 	ErrorCodeMfaSecondFactorFailed                 ErrorCode = "mfa.second-factor-failed"
 	ErrorCodeMfaSessionRequired                    ErrorCode = "mfa.session-required"
+	ErrorCodeMfaSignInBusy                         ErrorCode = "mfa.sign-in-busy"
 	ErrorCodeMfaSignInFailed                       ErrorCode = "mfa.sign-in-failed"
 	ErrorCodeMfaUnavailable                        ErrorCode = "mfa.unavailable"
 	ErrorCodeMtlsAmbiguousRule                     ErrorCode = "mtls.ambiguous-rule"

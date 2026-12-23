@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
@@ -49,7 +50,9 @@ func TestPasskeyFailureGateBudget(t *testing.T) {
 	source := "192.0.2.7"
 
 	for i := range passkeyFailureLimit - 1 {
-		gate.Fail(authgate.WithRequest(t.Context(), source))
+		if _, takeErr := gate.Take(authgate.WithRequest(t.Context(), source)); takeErr != nil {
+			t.Fatalf("failure %d: %v", i+1, takeErr)
+		}
 
 		if admitErr := gate.Admit(authgate.WithRequest(t.Context(), source)); admitErr != nil {
 			t.Fatalf("admit after %d failures: %v", i+1, admitErr)
@@ -101,7 +104,7 @@ func TestPasskeyGatesAdmitANewSourceInAFlood(t *testing.T) {
 		t.Fatalf("failure gate: %v", err)
 	}
 
-	begins, err := newPasskeyBeginGate(nil, log, clock.Now)
+	begins, err := newPasskeyBeginGate(log, clock.Now)
 	if err != nil {
 		t.Fatalf("begin gate: %v", err)
 	}
@@ -112,13 +115,14 @@ func TestPasskeyGatesAdmitANewSourceInAFlood(t *testing.T) {
 
 			last := floodGate(t, gate, authgate.DefaultMaxSources+100)
 
-			err := gate.Admit(authgate.WithRequest(t.Context(), last))
-			if !errors.Is(err, authgate.ErrLimited) {
-				t.Errorf("source over its budget: err = %v, want ErrLimited", err)
+			slowed, err := gate.Take(authgate.WithRequest(t.Context(), last))
+			if !slowed && !errors.Is(err, authgate.ErrLimited) {
+				t.Errorf("source over its budget: slowed = %v, err = %v, want a limit", slowed, err)
 			}
 
-			if err := gate.Admit(authgate.WithRequest(t.Context(), "192.0.2.99")); err != nil {
-				t.Errorf("new source after the flood: %v", err)
+			slowed, err = gate.Take(authgate.WithRequest(t.Context(), "192.0.2.99"))
+			if slowed || err != nil {
+				t.Errorf("new source after the flood: slowed = %v, err = %v, want no limit", slowed, err)
 			}
 		})
 	}
@@ -145,4 +149,46 @@ func floodGate(t *testing.T, gate *authgate.Gate, count int) string {
 	}
 
 	return last
+}
+
+// TestSecondFactorStartsHaveTheirOwnGate spends the starts of a passkey as a second
+// factor for one address, with the gates that the server gives to the routes. The
+// starts of a passkey sign-in from the address keep their budget.
+func TestSecondFactorStartsHaveTheirOwnGate(t *testing.T) {
+	t.Parallel()
+
+	log := slog.New(slog.DiscardHandler)
+
+	begins, err := newPasskeyBeginGate(log, time.Now)
+	if err != nil {
+		t.Fatalf("begin gate: %v", err)
+	}
+
+	second, err := newSecondFactorBeginGate(log, time.Now)
+	if err != nil {
+		t.Fatalf("second factor gate: %v", err)
+	}
+
+	gates := noSignInGates()
+	gates.passkeyBeginGate, gates.secondFactorBeginGate = begins, second
+
+	in := new(serverapi.SignIn)
+	if err = setSignInLimiters(gates, nil, in); err != nil {
+		t.Fatalf("set the limiters: %v", err)
+	}
+
+	ctx := authgate.WithRequest(t.Context(), "192.0.2.1")
+	for range passkeyBeginBurst {
+		if _, err = in.SecondFactorBeginLimiter.Take(ctx); err != nil {
+			t.Fatalf("start under the budget: %v", err)
+		}
+	}
+
+	if _, err = in.SecondFactorBeginLimiter.Take(ctx); !errors.Is(err, authgate.ErrLimited) {
+		t.Errorf("start over the budget = %v, want ErrLimited", err)
+	}
+
+	if slowed, takeErr := in.PasskeyBeginLimiter.Take(ctx); slowed || takeErr != nil {
+		t.Errorf("start of a passkey sign-in: slowed = %v, err = %v, want no limit", slowed, takeErr)
+	}
 }

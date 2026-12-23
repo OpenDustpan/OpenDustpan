@@ -86,6 +86,15 @@ func newPasskeyService(
 		return none, nil
 	}
 
+	// The person of a passkey says whether its sign-in has the lane of the
+	// break-glass accounts.
+	principals, ok := store.(mfasvc.PrincipalRecords)
+	if !ok {
+		log.Info("passkeys are off: the store keeps no principals")
+
+		return none, nil
+	}
+
 	external := strings.TrimSpace(publicURL)
 	if external == "" {
 		log.Info("passkeys are off: the server has no public URL")
@@ -101,7 +110,8 @@ func newPasskeyService(
 	}
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: passkeys, Used: used, RP: rp, Audit: checks.entries, Now: now, Log: log,
+		Store: passkeys, Used: used, Principals: principals, RP: rp, Audit: checks.entries, Now: now, Log: log,
+		Lanes:      nil,
 		Authorizer: checks.authz, Reach: checks.reach, FreshWindow: checks.window,
 	})
 	if err != nil {

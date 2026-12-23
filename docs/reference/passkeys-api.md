@@ -134,8 +134,14 @@ The answer has `Cache-Control: no-store`.
 
 The finish needs this cookie. A client that is not a browser must send it back.
 The finish removes the cookie from the browser after a good and after a refused
-response. It leaves the cookie when it refuses a request of another site or an
-address over its budget.
+response. It leaves the cookie when it refuses a request of another site, and
+when it answers 503 with the error code `mfa.sign-in-busy`.
+
+A challenge gives one try. A second finish with the same challenge answers 401,
+and the server does not check its signature. A server process keeps the last
+10,000 used challenges in memory, until they expire. The database keeps the
+record of each response that passed, so such a response works once for all the
+server processes together.
 
 `POST /sign-in/passkey/finish` takes this body:
 
@@ -167,25 +173,53 @@ session can make an access token at once.
 
 ### Limits of the source address
 
-Each source address has two budgets. The address is the client address of the
+A caller needs no account to call the two routes, and many people can share one
+source address. So no limit refuses a start, and no limit refuses a finish that
+has a valid, unused challenge. The address is the client address of the
 request: an IPv4 address, or the first 64 bits of an IPv6 address.
 
-- Each start of a ceremony spends one unit of the budget of the starts. The
-  budget is 30 starts, and one unit comes back each 2 seconds. A source that
-  used the budget gets 429 at once.
-- Each failed finish spends one unit of the budget of the failures. 20 failures
-  refuse the address for 15 minutes. A source at the limit gets 429 on both
-  routes at once, and no ceremony starts.
+- **Starts.** Each start spends one unit of the budget of the starts. The
+  budget is 30 starts, and one unit comes back each 2 seconds. When the budget is
+  spent, each start of the address waits 1 second and then gets its answer.
+  Failed finishes do not count here.
+- **Failures.** Each failed finish spends one unit of the budget of the failures:
+  20 failures, for 15 minutes. When the budget is spent, a finish with no valid,
+  unused challenge gets 429. A finish with a valid, unused challenge still gets
+  its check.
+- **Checks.** The server checks one response at a time for each 2 CPU cores, and
+  one at least. The passkeys of break-glass accounts have one place of their own.
+  One address has at most 8 lookups of a passkey at the same time, and all
+  addresses together have 16. The addresses take turns. A finish waits 5 seconds at most. Then it gets 503 with the error
+  code `mfa.sign-in-busy` and the header `Retry-After`. Its challenge stays good:
+  send the same response again.
+- **Waiting finishes.** The server holds at most 1,000 finishes of one address and
+  4,000 of all addresses. One more gets the same 503 at once.
+- **Known break-glass passkeys.** Each server process knows the passkeys of the
+  break-glass accounts. A finish with one of them has a queue of its own and does
+  not wait behind other finishes. A process knows a passkey that it stored at once.
+  It loads the others each minute. A new passkey can wait in the common queue on
+  another process until then.
+
+The body of a finish has a limit of 16 KiB.
+
+`GET /api/dustpan/v1/settings` answers these numbers in the field
+`passkeySignInLimits`: see
+[Limits of the sign-in](settings-api.md#limits-of-the-sign-in). No setting changes
+them.
 
 The address is the client address that the server resolves, never the value of
-a request header from a peer that is not a trusted proxy.
+a request header from a peer that is not a trusted proxy. When a reverse proxy
+is not a trusted proxy, all its clients have one address and share the budgets.
 
-Some refusals spend no unit of a budget: a budget that refuses the address, an
-invalid `reason`, a challenge cookie that the server cannot open during an outage,
-and a request of another site. For each of these causes, a server process writes
-at most one denied audit entry for an address in a minute, and the next entry
-holds the count of the refusals between them. When very many addresses send such
-requests, one entry can stand for a network of addresses.
+A flood that uses all of the network or all of the CPU time still stops the
+server. Only a limit in front of the server prevents that.
+
+Some requests make no audit entry of their own: a slowed start, a finish that
+found no free place, a refusal when the failure budget is spent, an invalid
+`reason`, an outage, and a request of another site. For each of these causes, a
+server process writes at most one audit entry for an address in a minute, and
+the next entry holds the count of the requests between them. When very many
+addresses send such requests, one entry can stand for a network of addresses.
 
 No limit counts the starts or the failures of all addresses together. An
 address that sent nothing gets its full budgets, whatever the other addresses
@@ -193,6 +227,10 @@ send.
 
 The failures count by source address and never by credential. A count by
 credential would let a person who knows a credential ID lock the owner out.
+No answer gives the credential ID of a break-glass account to a caller who has
+not signed in. A caller who knows it from another source can fill the queue of
+that passkey, and then its sign-in waits as each other sign-in does. The other
+break-glass accounts keep their queues.
 The sign-in with a passkey reads no lock of a user name, so a lock of the
 password does not stop it.
 
@@ -254,6 +292,10 @@ only when the server has a sign-in with a password.
 
 `POST /sign-in/second-factor/passkey-options` takes no body. The challenge is
 bound to the pending sign-in: a response to another challenge gives no session.
+Each start with a valid pending sign-in uses one unit of a budget of the source
+address: 30 starts, with one more each 2 seconds. A start over it gets 429. The
+[sign-in with a passkey](#limits-of-the-source-address) has other budgets, so a
+flood of one does not stop the other.
 
 `POST /sign-in/second-factor` takes this body. A field that the method does not
 name gives 401:
@@ -268,9 +310,15 @@ name gives 401:
 | --- | --- | --- |
 | 401 | `mfa.second-factor-failed` | The one answer for each refusal. The audit log has the cause |
 | 429 | `auth.rate-limited` | The source address used its budget. The header `Retry-After` has whole seconds |
-| 503 | `mfa.unavailable` | A store cannot answer. The sign-in gets no session |
+| 503 | `mfa.unavailable` | A store or the session keys cannot answer. The sign-in gets no session, and no budget changes |
 
 For the steps, see [Ask for a second factor after a password](../guides/mfa.md).
+
+For an unknown passkey, the server checks the signature against a key of its own
+that no person has. So the answer is the same as for a wrong signature, and it does not
+tell that the passkey exists. The time is about the same, but not equal. A key of
+another kind takes another time. After a wrong signature for a passkey that
+exists, the server also reads its person and can count the failure.
 
 ## Errors
 
@@ -296,8 +344,9 @@ client selects its text from `errorCode`.
 | 409 | `local-user.demo-fixed` | The person is the demo user of a dev installation. A default `dev` has no passkey routes, so it does not give this answer |
 | 413 | `request.body-too-large` | The body is longer than `errorArgs.maxBytes` bytes |
 | 429 | `mfa.rate-limited` | The person started too many ceremonies. The header `Retry-After` holds the wait in seconds |
-| 429 | `auth.rate-limited` | The source address used the budget of the starts or of the failed responses of the sign-in with a passkey |
+| 429 | `auth.rate-limited` | The finish of the sign-in with a passkey has no valid, unused challenge, and the source address used the budget of the failures |
 | 503 | `break-glass.limit-unavailable` | The server cannot read a valid value of `session.breakGlassMaxLength` |
+| 503 | `mfa.sign-in-busy` | No place for the check of the response was free for 5 seconds. Send the same response again after the time in `Retry-After` |
 | 503 | `mfa.unavailable` | The store of the passkeys, the record of the used responses or the session key ring cannot answer |
 
 ## Audit
@@ -314,8 +363,8 @@ Every add, every removal and every refusal writes an entry in the scope
 | `passkey.remove-refused` | A removal was refused |
 | `passkey.list-refused` | A list was refused |
 | `passkey.ceremony-refused` | The passkey service refused a start or an end of a sign-in ceremony. Causes of the challenge: no open challenge, the response of another start, a response used before. Other causes: a ceremony of another person or session, an unknown, suspended or foreign passkey, no user verification. The change `cause` holds the cause |
-| `passkey.sign-in-refused` | The sign-in route refused a finish before the passkey service ran, for example for a body that is not valid. Causes of the challenge cookie: `no challenge cookie`, `challenge cookie not valid`, `challenge expired`. A start whose challenge cannot be sealed writes this entry too. The object is `passkey:unknown`, and the change `cause` holds the cause. Two causes have another form: an invalid `reason`, and a challenge cookie that the server cannot open during an outage. Their object is `@server`, their kind is `change`, and the reason of the entry holds the cause. The limit of one entry in a minute applies to them |
-| `session:sign-in` | A sign-in with a passkey. The outcome `success` is a session. The outcome `denied` or `failure` is a refusal, or a session that could not start. It is also an address over a budget, or a request of another site. In a refusal after the check of the passkey, the change `principal` names the person. In a success, the object names the person |
+| `passkey.sign-in-refused` | The sign-in route refused a finish before the passkey service ran, for example for a body that is not valid. Causes of the challenge cookie: `no challenge cookie`, `challenge cookie not valid`, `challenge expired`, `challenge used before`. A start whose challenge cannot be sealed writes this entry too. The object is `passkey:unknown`, and the change `cause` holds the cause. Four causes have another form. They are an invalid `reason`, an outage, a finish with no free place, and a failed finish over the failure budget. Their object is `@server`, their kind is `change`, and the reason of the entry holds the cause. The limit of one entry in a minute applies to them |
+| `session:sign-in` | A sign-in with a passkey. The outcome `success` is a session. The outcome `denied` or `failure` is a refusal, or a session that could not start. It is also a slowed start, a finish with no valid challenge when the failure budget is spent, or a request of another site. In a refusal after the check of the passkey, the change `principal` names the person. In a success, the object names the person |
 | `passkey.suspended` | A response with a signature counter that did not grow suspended the passkey. The change `signCount` holds the stored and the new counter |
 
 A

@@ -233,6 +233,8 @@ func coveragePasskeys(tb testing.TB, st *sqlite.Store) *mfasvc.Service {
 		mfasvc.Config{
 			Store:       st,
 			Used:        st,
+			Principals:  st,
+			Lanes:       nil,
 			RP:          rp,
 			Audit:       st,
 			Now:         nil,
@@ -293,6 +295,8 @@ type coveragePasswordLimiter struct{}
 func (coveragePasswordLimiter) Admit(context.Context) error { return nil }
 
 func (coveragePasswordLimiter) Fail(context.Context) {}
+
+func (coveragePasswordLimiter) Take(context.Context) (bool, error) { return false, nil }
 
 // coveragePasswordMethod is the method of the password provider of the
 // coverage handler. The coverage test calls no route, so it checks nothing.
@@ -388,6 +392,8 @@ func coverageSignIn(
 		MFA:                 nil,
 		DevCode:             code,
 		DevAdmin:            identity.Principal{}, //nolint:exhaustruct_v5 // The coverage test calls no route.
+
+		SecondFactorBeginLimiter: coveragePasswordLimiter{},
 	}
 }
 
@@ -395,7 +401,12 @@ func coverageSignIn(
 // test calls no route.
 type coverageSecondFactor struct{}
 
-func (coverageSecondFactor) PasskeyOptions(context.Context, audit.Entry, string) ([]byte, error) {
+func (coverageSecondFactor) PasskeyOptions(
+	context.Context,
+	audit.Entry,
+	string,
+	func(context.Context) error,
+) ([]byte, error) {
 	return nil, mfa.ErrUnavailable
 }
 

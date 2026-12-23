@@ -136,7 +136,7 @@ func TestRefusalStaysWithNoAuditLog(t *testing.T) {
 				t.Errorf("session %q, err = %v; want the refusal, the append error and no session", sess.ID, err)
 			}
 
-			if _, err := g.gate.PasskeyOptions(t.Context(), g.entryBase(), "not-a-cookie"); err == nil {
+			if _, err := g.gate.PasskeyOptions(t.Context(), g.entryBase(), "not-a-cookie", freeStart); err == nil {
 				t.Error("passkey options with a wrong cookie and no audit log passed")
 			}
 		})

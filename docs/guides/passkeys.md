@@ -2,8 +2,8 @@
 
 A passkey is a key pair that a device of a person holds. The server keeps the
 public key and never the private key. A person adds a passkey to the own
-account, and removes it again. This guide shows how to do both in the console
-and with the API.
+account, and removes it again. This guide shows how to do both with
+the API.
 
 To try the commands on your machine, see [Start a local server for these guides](local-server.md).
 
@@ -170,28 +170,69 @@ the sign-in:
 
 ### Limits
 
-Each source address has a budget of starts and a budget of failed responses.
-Each start spends one unit of the first budget (30 starts, then one more each
-2 seconds). 20 failed responses refuse the address for 15 minutes. A source at
-a limit gets 429 with the error code `auth.rate-limited` at once, with no wait,
-and no ceremony starts. The address is the client address that the server
-resolves: a forwarding header counts only when a trusted proxy sent it. An
-IPv6 source is its /64 range.
+Other people can share your source address, and a caller needs no account to
+send a bad request. So bad requests from an address do not stop a sign-in from
+the same address, a break-glass sign-in included. The sign-in can take some
+seconds more:
+
+- After 30 starts of one address, with one more each 2 seconds, each start of the
+  address waits 1 second.
+- After 20 failed responses of one address in 15 minutes, a request with no valid
+  challenge gets 429 with the error code `auth.rate-limited`. A person who starts
+  the sign-in again always gets a check of the passkey.
+- The checks of the passkeys take turns between the addresses. Break-glass
+  accounts have a place of their own. After a wait of 5 seconds the answer is 503
+  with the error code `mfa.sign-in-busy`: try again. When very many requests wait
+  already, this answer comes at once.
+- The passkey of a break-glass account has a queue of its own, so its check does
+  not wait behind the requests of other people. It still shares the database with
+  them. With more than one server process, this is true 1 minute after you add
+  the passkey.
+
+The address is the client address that the server resolves: a forwarding header
+counts only when a trusted proxy sent it. An IPv6 source is its /64 range. When
+your reverse proxy is not a trusted proxy, the server sees all people as one
+address. The server warns about this: see
+[A reverse proxy that is not trusted](#a-reverse-proxy-that-is-not-trusted).
+
+These limits do not stop a flood that uses all of the network or all of the CPU
+time of the server. Set a limit in front of the server for that, for example a
+limit of the requests of each address in your reverse proxy. A flood from very many
+addresses can also make each sign-in slow, a break-glass sign-in included, because
+each address has limits of its own.
 
 No limit counts the starts of all addresses together. A start needs no
 account, so the server stores no challenge for it: the challenge goes to the
 browser in the sealed cookie `__Host-dustpan_passkey`, and it ends after 5 minutes. A
-flood of starts from many addresses fills no table, and it does not stop a
-sign-in from another address, a break-glass sign-in included. People behind one
-address share the budgets of that address.
+flood of starts from many addresses fills no table.
 
 After a good response the server stores a record of its use, so a copy of the
 response gives no second session. A browser holds one open sign-in: a start in
 a second tab replaces the challenge of the first tab.
 
 The failures count by source address and never by credential, so a person who knows a credential ID cannot lock the owner out.
+During a flood, the passkey of a break-glass account gets its answer sooner than another one. So a person who already has its credential ID can find out that the account is a break-glass account. The ID alone gives no sign-in.
+
+The server counts the failed sign-ins of a break-glass account about one second after the answer. At a stop, the server writes the counts that wait after its last answer, in 10 seconds at most. A crash can lose the counts of the last second. A failed write also loses its counts, and the log has a line for it.
 The sign-in with a passkey reads no lock of a user name. A lock of the password
 sign-in does not stop it.
+
+### A reverse proxy that is not trusted
+
+Read the settings of the installation:
+
+```console
+curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+  https://dustpan.example.com/api/dustpan/v1/settings
+```
+
+The field `clientAddress.untrustedForwarder` holds the time and the address of
+the last peer that sent a forwarding header and is not a trusted proxy. The log
+has a warning for it, at most one in an hour. If the address is your reverse
+proxy, add it to `--trusted-proxies` and start the server again. If you do not
+know the address, do not add it: each client can send such a header. For the same
+reason, the last peer can be another client that hides your proxy. Read the field
+more than one time.
 
 ## List the passkeys
 

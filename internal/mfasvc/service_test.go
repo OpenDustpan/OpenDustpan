@@ -107,7 +107,7 @@ func newFixture(t *testing.T) *fixture {
 	c := &clock{at: clockStart(), mu: sync.Mutex{}}
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: st, Used: st, RP: rp, Audit: st, Now: c.now, Log: nil, Authorizer: nil,
+		Store: st, Used: st, Principals: st, Lanes: nil, RP: rp, Audit: st, Now: c.now, Log: nil, Authorizer: nil,
 		Reach: &access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: nil,
 			Settings: access.FixedSettings(true),
@@ -246,9 +246,14 @@ func (f *fixture) finishOn(t *testing.T, svc *mfasvc.Service, st *step, response
 		return svc.FinishAssertion(t.Context(), st.a, st.kind, st.b, response)
 	}
 
-	got, err := svc.FinishSignIn(t.Context(), st.a, f.startOf(t, response), response)
+	got, err := svc.FinishSignIn(t.Context(), st.a, endOf(f.startOf(t, response), response))
 
 	return got.Passkey, err
+}
+
+// endOf returns the end of a sign-in whose address has a budget with no end.
+func endOf(start signinchallenge.Claims, response []byte) *mfasvc.SignInEnd {
+	return &mfasvc.SignInEnd{Start: start, Response: response, Spend: func(context.Context) bool { return true }}
 }
 
 // startOf returns the start whose challenge response holds, or an empty start.
@@ -286,7 +291,7 @@ func (f *fixture) begin(t *testing.T, st *step) []byte {
 		return options
 	}
 
-	start, err := f.svc.BeginSignIn(t.Context(), st.a)
+	start, err := f.svc.BeginSignIn()
 	if err != nil {
 		t.Fatalf("begin %s: %v", st.kind, err)
 	}
@@ -380,19 +385,59 @@ func TestNewNeedsEachDependency(t *testing.T) {
 
 	cases := []mfasvc.Config{
 		{
-			Store: nil, Used: f.store, RP: rp, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
+			Store:       nil,
+			Used:        f.store,
+			Principals:  f.store,
+			Lanes:       nil,
+			RP:          rp,
+			Audit:       f.store,
+			Now:         nil,
+			Log:         nil,
+			Authorizer:  nil,
+			Reach:       nil,
 			FreshWindow: nil,
 		},
 		{
-			Store: f.store, Used: nil, RP: rp, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
+			Store:       f.store,
+			Used:        nil,
+			Principals:  f.store,
+			Lanes:       nil,
+			RP:          rp,
+			Audit:       f.store,
+			Now:         nil,
+			Log:         nil,
+			Authorizer:  nil,
+			Reach:       nil,
 			FreshWindow: nil,
 		},
 		{
-			Store: f.store, Used: f.store, RP: nil, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
+			Store: f.store, Used: f.store, Principals: nil, Lanes: nil, RP: rp, Audit: f.store, Now: nil, Log: nil,
+			Authorizer: nil, Reach: nil, FreshWindow: nil,
+		},
+		{
+			Store:       f.store,
+			Used:        f.store,
+			Principals:  f.store,
+			Lanes:       nil,
+			RP:          nil,
+			Audit:       f.store,
+			Now:         nil,
+			Log:         nil,
+			Authorizer:  nil,
+			Reach:       nil,
 			FreshWindow: nil,
 		},
 		{
-			Store: f.store, Used: f.store, RP: rp, Audit: nil, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
+			Store:       f.store,
+			Used:        f.store,
+			Principals:  f.store,
+			Lanes:       nil,
+			RP:          rp,
+			Audit:       nil,
+			Now:         nil,
+			Log:         nil,
+			Authorizer:  nil,
+			Reach:       nil,
 			FreshWindow: nil,
 		},
 	}
@@ -847,6 +892,8 @@ func TestFailsClosed(t *testing.T) {
 			f.store,
 		},
 		Used:        f.store,
+		Principals:  f.store,
+		Lanes:       nil,
 		RP:          rp,
 		Audit:       f.store,
 		Now:         nil,
@@ -879,7 +926,16 @@ func TestFailsClosed(t *testing.T) {
 	f.wantRefusal(t, "finish with no store", err, mfa.ErrUnavailable, mfasvc.ActionCeremonyRefused)
 
 	quiet, err := mfasvc.New(mfasvc.Config{
-		Store: f.store, Used: f.store, RP: rp, Audit: failingAuditor{}, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
+		Store:       f.store,
+		Used:        f.store,
+		Principals:  f.store,
+		Lanes:       nil,
+		RP:          rp,
+		Audit:       failingAuditor{},
+		Now:         nil,
+		Log:         nil,
+		Authorizer:  nil,
+		Reach:       nil,
 		FreshWindow: nil,
 	})
 	if err != nil {

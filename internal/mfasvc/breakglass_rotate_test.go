@@ -101,6 +101,8 @@ func countingService(t *testing.T, f *fixture, calls *atomic.Int32) *mfasvc.Serv
 			calls: calls,
 		},
 		Used:       f.store,
+		Principals: f.store,
+		Lanes:      nil,
 		RP:         rp,
 		Audit:      f.store,
 		Now:        f.clock.now,

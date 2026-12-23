@@ -404,7 +404,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		t.Fatalf("sessions: %v", err)
 	}
 
-	passwords := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
+	passwords := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
 
 	signIn := &apiserver.SignIn{
 		Service:             newTestSignInService(t, st, sessions, principals),
@@ -423,9 +423,9 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		PasswordLimiter:     passwords,
 		Passkeys:            passkeys,
 		PasskeySignIn:       nil,
-		PasskeyBeginLimiter: nil,
-		PasskeyLimiter:      nil,
-		SecondFactor:        nil, MFA: nil,
+		PasskeyBeginLimiter: nil, SecondFactorBeginLimiter: nil,
+		PasskeyLimiter: nil,
+		SecondFactor:   nil, MFA: nil,
 	}
 	if parts.tweak != nil {
 		parts.tweak(signIn, st)

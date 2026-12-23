@@ -57,7 +57,7 @@ type passkeySignInEnv struct {
 
 // newPasskeyLimiter returns a budget that refuses nothing and counts.
 func newPasskeyLimiter() *fakeLimiter {
-	return &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
+	return &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
 }
 
 // newPasskeySignInEnv builds the handler and registers a passkey for the local
@@ -692,8 +692,8 @@ func TestPasskeySignInBodies(t *testing.T) {
 }
 
 // TestPasskeySignInLimits checks the budgets of the source address: a begin
-// spends one unit of the begin budget, and a refused address starts no
-// ceremony and checks no response.
+// spends one unit of the begin budget. A spent failure budget refuses neither a
+// begin nor a response with a valid challenge. It refuses a response with none.
 func TestPasskeySignInLimits(t *testing.T) {
 	t.Parallel()
 
@@ -716,17 +716,19 @@ func TestPasskeySignInLimits(t *testing.T) {
 
 	e.begins.refuse, e.failures.refuse = false, true
 
-	want(t, "begin from a source with too many failures", e.post(t, signInBeginTarget, "", nil),
+	want(t, "bad sign-in over the failure budget", e.signIn(t, e.lena, "", nil, badSignature),
+		http.StatusUnauthorized, errcode.MFASignInFailed)
+
+	_, body := e.goodFinish(t)
+	signedIn(t, "sign-in over the failure budget", e.post(t, signInFinishTarget, body, nil))
+
+	rec := e.post(t, signInFinishTarget, body, nil)
+	want(t, "used challenge over the failure budget", rec, http.StatusTooManyRequests, "")
+	noSession(t, "used challenge over the failure budget", rec)
+
+	e.cookie = nil
+	want(t, "no challenge over the failure budget", e.post(t, signInFinishTarget, body, nil),
 		http.StatusTooManyRequests, "")
-
-	response, err := e.auth.Assert(e.lena, webauthntest.For(e.begin2(t)))
-	if err != nil {
-		t.Fatalf("assert: %v", err)
-	}
-
-	rec := e.post(t, signInFinishTarget, signInFinishBody(t, response, ""), nil)
-	want(t, "finish from a source with too many failures", rec, http.StatusTooManyRequests, "")
-	noSession(t, "finish from a source with too many failures", rec)
 }
 
 // badSignature alters the signature of a response.
@@ -798,18 +800,6 @@ func TestPasskeySignInBreakGlassFailureAlert(t *testing.T) {
 	signedIn(t, "sign-in after the alert", e.signIn(t, e.ana, breakGlassReasonText, nil, nil))
 }
 
-// begin2 makes a challenge while the failure budget refuses the source, by
-// letting it pass for one begin.
-func (e *passkeySignInEnv) begin2(t *testing.T) []byte {
-	t.Helper()
-
-	e.failures.refuse = false
-	c := e.begin(t)
-	e.failures.refuse = true
-
-	return c
-}
-
 // TestPasskeySignInBreakGlass checks that a break-glass account signs in with
 // a passkey and a reason, that the alert of the use is stored in the same
 // transaction as the session, and that a missing reason starts no session.
@@ -829,8 +819,9 @@ func TestPasskeySignInBreakGlass(t *testing.T) {
 		t.Fatalf("alerts after a refused sign-in = %+v, want none", got)
 	}
 
-	if e.failures.count() != 0 {
-		t.Errorf("failures = %d, want none: the person only forgot the reason", e.failures.count())
+	// The unit bounds the entries. A spent budget never stops a good sign-in.
+	if e.failures.count() != 1 {
+		t.Errorf("failures = %d, want 1", e.failures.count())
 	}
 
 	cookie := signedIn(t, "break-glass sign-in", e.signIn(t, e.ana, breakGlassReasonText, nil, nil))
@@ -1051,6 +1042,8 @@ func checkBreakGlassEntry(t *testing.T, entries []audit.Entry, wantReason string
 // alerts returns the notifications of the server scope.
 func (e *passkeySignInEnv) alerts(t *testing.T) []notify.Notification {
 	t.Helper()
+
+	e.svc.CountGlassFailures(t.Context())
 
 	got, err := e.f.store.Notifications().After(t.Context(), notify.ServerScope(), 0, 100)
 	if err != nil {

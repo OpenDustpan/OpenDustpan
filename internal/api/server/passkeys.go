@@ -448,6 +448,11 @@ var (
 		args:    []errcode.Value{errcode.Quantity("maxBytes", maxPasskeyBody)},
 		message: "the request body is larger than the limit of the passkey routes",
 	}
+	errSignInBodyTooLarge = &codedError{
+		status: http.StatusRequestEntityTooLarge, code: errcode.RequestBodyTooLarge,
+		args:    []errcode.Value{errcode.Quantity("maxBytes", maxSignInBody)},
+		message: "the request body is larger than the limit of the sign-in with a passkey",
+	}
 )
 
 // passkeyBodyError returns the answer for a body that textbody refused. It

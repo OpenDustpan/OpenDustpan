@@ -359,7 +359,9 @@ func manageAction(obj identity.Object) identity.Action {
 
 // getSettings serves GET /api/dustpan/v1/settings and the namespace form. It
 // answers 200 with each declared setting of the scope and the revision, which
-// is also the ETag.
+// is also the ETag. The answer of the installation also holds the limits for
+// callers who have not signed in. They are not settings, so the revision does
+// not count them.
 func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	h.getSettingsOf(w, r, p, obj, wholeResource)
 }
@@ -386,7 +388,16 @@ func (h *Handler) getSettingsOf(
 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("ETag", settingsETag(res.Revision))
-	h.writeJSON(ctx, w, http.StatusOK, group.of(h.scopeSettings(obj, h.readableSettings(ctx, p, obj, res))))
+
+	body := group.of(h.scopeSettings(obj, h.readableSettings(ctx, p, obj, res)))
+
+	if obj.Namespace() == "" && group == wholeResource {
+		h.writeJSON(ctx, w, http.StatusOK, h.installationSettings(body))
+
+		return
+	}
+
+	h.writeJSON(ctx, w, http.StatusOK, body)
 }
 
 // patchSettings serves PATCH /api/dustpan/v1/settings and the namespace form.

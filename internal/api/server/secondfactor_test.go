@@ -40,11 +40,19 @@ type fakeSecondFactor struct {
 	answers []mfasvc.FactorAnswer
 }
 
-func (f *fakeSecondFactor) PasskeyOptions(_ context.Context, _ audit.Entry, cookie string) ([]byte, error) {
+func (f *fakeSecondFactor) PasskeyOptions(
+	ctx context.Context, _ audit.Entry, cookie string, spend func(context.Context) error,
+) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.cookies = append(f.cookies, cookie)
+
+	if f.err == nil {
+		if err := spend(ctx); err != nil {
+			return nil, fmt.Errorf("%w: %w", mfasvc.ErrNotRecorded, err)
+		}
+	}
 
 	return []byte(`{"publicKey":{}}`), f.err
 }
@@ -106,15 +114,16 @@ func newSecondFactorEnv(t *testing.T, err error) secondFactorEnv {
 	gate := &fakeSecondFactor{
 		mu: sync.Mutex{}, err: err, factor: mfasvc.SecondFactorTOTP, cookies: nil, answers: nil, now: nil,
 	}
-	begins := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
+	begins := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
 
 	var sealer session.Sealer
 
 	f := newAccessFixtureSignIn(t, func(st *sqlite.Store) auditStore { return st }, nil,
 		func(in *apiserver.SignIn, _ *sqlite.Store) {
 			in.SecondFactor = gate
-			in.PasskeyBeginLimiter = begins
-			in.PasskeyLimiter = in.PasswordLimiter
+			in.SecondFactorBeginLimiter = begins
+			in.PasskeyBeginLimiter = newPasskeyLimiter()
+			in.PasskeyLimiter = newPasskeyLimiter()
 			sealer = in.Sealer
 		})
 
@@ -200,6 +209,30 @@ func TestSecondFactorBudget(t *testing.T) {
 	}
 }
 
+// TestSecondFactorOutageIsNoFlood sends cookies while the keys cannot be read. The
+// answer is 503, no unit goes, and only one audit entry comes in a minute.
+func TestSecondFactorOutageIsNoFlood(t *testing.T) {
+	t.Parallel()
+
+	for _, target := range []string{secondFactorTarget, secondFactorPasskey} {
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+
+			e := newSecondFactorEnv(t, fmt.Errorf("%w: %w", mfasvc.ErrNotRecorded, mfa.ErrUnavailable))
+			before := e.denied(t)
+
+			for range 3 {
+				wantNoSession(t, e.send(t, target, signInBase, secondFactorBody),
+					http.StatusServiceUnavailable, "mfa.unavailable")
+			}
+
+			if got := e.denied(t) - before; got != 1 || e.passwords.count() != 0 {
+				t.Errorf("%d new denials and %d password units, want 1 and none", got, e.passwords.count())
+			}
+		})
+	}
+}
+
 // TestSecondFactorStopsBeforeTheGate sends good requests that a check of the
 // handler refuses. The gate gets no call.
 func TestSecondFactorStopsBeforeTheGate(t *testing.T) {
@@ -236,20 +269,6 @@ func TestSecondFactorStopsBeforeTheGate(t *testing.T) {
 		})
 	}
 
-	t.Run("passkey starts spent", func(t *testing.T) {
-		t.Parallel()
-
-		e := newSecondFactorEnv(t, nil)
-		e.begins.mu.Lock()
-		e.begins.refuse = true
-		e.begins.mu.Unlock()
-
-		rec := e.send(t, secondFactorPasskey, signInBase, "")
-		if rec.Code != http.StatusTooManyRequests || e.gate.calls() != 0 {
-			t.Fatalf("answer = %d with %d gate calls, want 429 and none", rec.Code, e.gate.calls())
-		}
-	})
-
 	t.Run("hostile body", func(t *testing.T) {
 		t.Parallel()
 
@@ -264,6 +283,30 @@ func TestSecondFactorStopsBeforeTheGate(t *testing.T) {
 				e.gate.calls(), e.passwords.count(), e.denied(t)-before)
 		}
 	})
+}
+
+// TestSecondFactorStartsOverTheBudget starts a passkey as a second factor over the
+// budget. The answer is 429.
+func TestSecondFactorStartsOverTheBudget(t *testing.T) {
+	t.Parallel()
+
+	e := newSecondFactorEnv(t, nil)
+	e.begins.mu.Lock()
+	e.begins.refuse = true
+	e.begins.mu.Unlock()
+
+	before := e.denied(t)
+
+	// The start over the budget writes one entry, and the next ones in the same
+	// minute write none. No start spends the password budget.
+	for range 3 {
+		wantNoSession(t, e.send(t, secondFactorPasskey, signInBase, ""),
+			http.StatusTooManyRequests, "auth.rate-limited")
+	}
+
+	if got := e.denied(t) - before; got != 1 || e.passwords.count() != 0 {
+		t.Fatalf("%d new denials and %d password units, want 1 and none", got, e.passwords.count())
+	}
 }
 
 // closingBody is a request body whose client closes its connection after it.

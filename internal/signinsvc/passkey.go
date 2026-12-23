@@ -52,6 +52,10 @@ type States interface {
 // Assertion comes from the records of the passkey and its person, never from
 // the request of the browser.
 type PasskeyRequest struct {
+	// Spend uses one unit of the failure budget of the address of the caller. It
+	// returns false when the budget is spent. The service calls it one time for
+	// each refusal, and never for an outage. A nil Spend is a spent budget.
+	Spend func(ctx context.Context) bool
 	// Entry is as in Request.
 	Entry audit.Entry
 	// PrincipalID is the person of the passkey that the service of the
@@ -75,8 +79,10 @@ type PasskeyRequest struct {
 // generation of that same read. For a break-glass account it needs a reason
 // and writes the alert of the use in the transaction of the session.
 //
-// It returns a *RefusedError for a sign-in that it refuses, after it wrote
-// the audit entry.
+// It returns a *RefusedError for a sign-in that it refuses. It wrote the audit
+// entry before, unless the budget of the address is spent: see IsUnrecorded. A
+// person who is disabled can hold a good passkey, so without the budget that
+// person could write entries without end.
 func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Result, error) {
 	// The passkey was checked and its response is used up. A client that goes
 	// away cannot stop the entry of what follows: a refusal, or a session.
@@ -88,6 +94,7 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 	a := &req.Assertion
 	ref := &Request{
 		verifiedPerson: req.PrincipalID,
+		spend:          func(ctx context.Context) bool { return req.Spend != nil && req.Spend(ctx) },
 		MethodErr:      nil,
 		Entry:          req.Entry,
 		Assertion:      req.Assertion,

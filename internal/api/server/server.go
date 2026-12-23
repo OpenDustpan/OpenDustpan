@@ -323,13 +323,16 @@ type Handler struct {
 	passkeys      PasskeyService
 	passkeyBegins *beginLimiter
 	settings      *setting.Service
-	gitHost       *forge.Service
-	idem          *idempotent.Middleware
-	instances     installation.InstanceStore
-	storeChecks   *storecheck.Service
-	cursors       secret.Wrapper
-	proxyRules    *jobproxysvc.Service
-	agent         *agentsvc.Service
+	// protection is what the settings of the installation show about the
+	// limits for callers who have not signed in, or nil.
+	protection  *SignInProtection
+	gitHost     *forge.Service
+	idem        *idempotent.Middleware
+	instances   installation.InstanceStore
+	storeChecks *storecheck.Service
+	cursors     secret.Wrapper
+	proxyRules  *jobproxysvc.Service
+	agent       *agentsvc.Service
 	// freshGuard says if a change needs a fresh authentication. Without a
 	// SetFreshPolicy call it requires the step (fail closed).
 	freshGuard freshstep.Guard
@@ -439,6 +442,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		freshGuard: newFreshGuard(freshstep.PolicyFunc(nil)),
 		mux:        newPatternMux(),
 		routes:     nil,
+		protection: nil,
 	}
 
 	if h.now == nil {

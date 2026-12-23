@@ -91,6 +91,7 @@ func passkeyService(t *testing.T, w *world, st *stateWorld) *signinsvc.Service {
 // passkeyRequest returns the request of a good passkey sign-in of prn-1.
 func passkeyRequest() *signinsvc.PasskeyRequest {
 	return &signinsvc.PasskeyRequest{
+		Spend: func(context.Context) bool { return true },
 		Entry: callerEntry(), PrincipalID: "prn-1", Reason: "", UserVerified: true,
 		Assertion: session.Assertion{
 			AuthTime: testNow(), ProviderID: session.LocalProviderID, PrincipalID: "prn-1", Subject: "prn-1",
@@ -538,5 +539,48 @@ func TestCompletePasskeyRefusedStartHasOneEntry(t *testing.T) {
 	_, err := passkeyService(t, w, stateOf(localOwner(), 9)).CompletePasskey(t.Context(), passkeyRequest())
 	if !signinsvc.IsRefusal(err) || len(w.entries) != 1 || reasonOf(&w.entries[0]) != signinsvc.ReasonDisabled {
 		t.Fatalf("err = %v, entries = %+v, want a refusal with one entry", err, w.entries)
+	}
+}
+
+// TestCompletePasskeyOverTheBudgetIsNotRecorded refuses a disabled person and a
+// break-glass sign-in with no reason. Each refusal spends one unit. With a spent
+// budget, or with none, it has no entry of its own and says so, and it stays a
+// refusal.
+func TestCompletePasskeyOverTheBudgetIsNotRecorded(t *testing.T) {
+	t.Parallel()
+
+	disabled := localOwner()
+	disabled.DisabledAt = testNow().Add(-time.Hour)
+
+	glass := localOwner()
+	glass.BreakGlass = true
+
+	for _, owner := range []session.Owner{disabled, glass} {
+		w := newWorld()
+		svc := passkeyService(t, w, stateOf(owner, 9))
+		units, spent := 1, 0
+		req := passkeyRequest()
+		req.Spend = func(context.Context) bool {
+			spent++
+
+			return spent <= units
+		}
+
+		_, err := svc.CompletePasskey(t.Context(), req)
+		if !signinsvc.IsRefusal(err) || signinsvc.IsUnrecorded(err) || len(w.entries) != 1 {
+			t.Fatalf("within the budget: err = %v, entries = %d, want a refusal with its entry", err, len(w.entries))
+		}
+
+		_, err = svc.CompletePasskey(t.Context(), req)
+		if !signinsvc.IsRefusal(err) || !signinsvc.IsUnrecorded(err) || len(w.entries) != 1 || spent != 2 {
+			t.Fatalf("over the budget: err = %v, entries = %d, units = %d, want no entry more and 2 units",
+				err, len(w.entries), spent)
+		}
+
+		req.Spend = nil
+
+		if _, err = svc.CompletePasskey(t.Context(), req); !signinsvc.IsUnrecorded(err) || len(w.entries) != 1 {
+			t.Fatalf("with no budget: err = %v, entries = %d, want no entry more", err, len(w.entries))
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/authgate"
@@ -46,12 +47,18 @@ type signInGates struct {
 	// gate; nil mounts no passkey sign-in route.
 	passkeyGate      *authgate.Gate
 	passkeyBeginGate *authgate.Gate
+	// secondFactorBeginGate is the per-address limit of the starts of a passkey as
+	// a second factor. nil mounts no second factor route.
+	secondFactorBeginGate *authgate.Gate
 }
 
 // noSignInGates returns the gates of a store that keeps no access tokens:
 // no gate.
 func noSignInGates() signInGates {
-	return signInGates{gate: nil, signInGate: nil, passwordGate: nil, passkeyGate: nil, passkeyBeginGate: nil}
+	return signInGates{
+		gate: nil, signInGate: nil, passwordGate: nil, passkeyGate: nil, passkeyBeginGate: nil,
+		secondFactorBeginGate: nil,
+	}
 }
 
 // gateEnv holds what every failure gate of the token lookups shares: the count
@@ -181,14 +188,19 @@ func newAccessTokenGates(tokens *accesstoken.Service, env gateEnv) (*authgate.Ga
 		return nil, noSignInGates(), fmt.Errorf("passkey gate: %w", err)
 	}
 
-	passkeyBeginGate, err := newPasskeyBeginGate(env.failures, env.logger, env.now)
+	passkeyBeginGate, err := newPasskeyBeginGate(env.logger, env.now)
+	if err != nil {
+		return nil, noSignInGates(), err
+	}
+
+	secondFactorBeginGate, err := newSecondFactorBeginGate(env.logger, env.now)
 	if err != nil {
 		return nil, noSignInGates(), err
 	}
 
 	gates := signInGates{
 		gate: gate, signInGate: signInGate, passwordGate: passwordGate, passkeyGate: passkeyGate,
-		passkeyBeginGate: passkeyBeginGate,
+		passkeyBeginGate: passkeyBeginGate, secondFactorBeginGate: secondFactorBeginGate,
 	}
 
 	return gate, gates, nil
@@ -287,9 +299,12 @@ const passwordGateScope = "password"
 const passkeyGateScope = "passkey"
 
 // The failure budget of a passkey sign-in: 20 failed responses of one source
-// address refuse that address for 15 minutes. The window of the shared count
-// is the same 15 minutes. A passkey cannot be guessed, so this limit bounds
-// the load of the route and not the guesses of a secret.
+// address in 15 minutes. The window of the shared count is the same 15 minutes.
+// Over it, the server refuses only an end with no valid, unused challenge, and
+// the refusals share audit entries. An end with a valid challenge still gets its
+// check, so that a caller with no account cannot stop the sign-in of another
+// person of the address. A passkey cannot be guessed, so this limit bounds the
+// load of the route and not the guesses of a secret.
 const (
 	passkeyFailureLimit  = 20
 	passkeyFailureWindow = 15 * time.Minute
@@ -297,8 +312,8 @@ const (
 
 // newPasskeyFailureGate returns the gate of the failed responses of a passkey
 // sign-in. It refuses a source over the budget at once, with no wait. The
-// budget refills one unit in the window, so a source that spent it stays
-// refused for the window.
+// budget refills one unit in the window, so a source that spent it stays over it
+// for the window.
 func newPasskeyFailureGate(
 	failures authgate.FailureCounter, logger *slog.Logger, now func() time.Time,
 ) (*authgate.Gate, error) {
@@ -318,22 +333,53 @@ func newPasskeyFailureGate(
 // the shared count.
 const passkeyBeginGateScope = "passkeybegin"
 
+// The budget of the begins of a passkey sign-in: 30 begins of one source
+// address, with one more each 2 seconds. Over it, each begin of the address
+// waits 1 second.
+const (
+	passkeyBeginBurst  = 30
+	passkeyBeginRefill = 2 * time.Second
+	passkeyBeginDelay  = time.Second
+)
+
 // newPasskeyBeginGate returns the gate of the begins of a passkey sign-in. It
-// refuses a source over the budget at once, with no wait. It counts no begins
-// of all sources together: over the count of sources that it tracks, it
-// forgets the source that it saw least recently, and a new source always gets a
-// full budget. So a flood from many sources never refuses the sign-in of a
-// break-glass account from another source.
-func newPasskeyBeginGate(
-	failures authgate.FailureCounter, logger *slog.Logger, now func() time.Time,
-) (*authgate.Gate, error) {
-	gate, err := authgate.NewRefusing(authgate.Config{
+// slows a source over the budget and never refuses it: a person can share the
+// address with a caller who floods the route. For that reason no count of the
+// waiting begins ends a wait. It counts no begins of all sources together: over
+// the count of sources that it tracks, it forgets the source that it saw least
+// recently, and a new source always gets a full budget. It keeps the count in
+// this process only, because a begin writes no database row.
+func newPasskeyBeginGate(logger *slog.Logger, now func() time.Time) (*authgate.Gate, error) {
+	gate, err := authgate.New(authgate.Config{
 		Next: refuseAll{}, Charge: nil, Logger: logger, Now: now,
-		Failures: failures, Window: 0, CounterErrors: nil, Scope: passkeyBeginGateScope,
-		Burst: 0, Refill: 0, Penalty: 0, MaxWaiting: 0, MaxSources: 0,
+		Failures: nil, Window: 0, CounterErrors: nil, Scope: passkeyBeginGateScope,
+		Burst: passkeyBeginBurst, Refill: passkeyBeginRefill, Penalty: passkeyBeginDelay, MaxWaiting: math.MaxInt,
+		MaxSources: 0,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("passkey begin gate: %w", err)
+	}
+
+	return gate, nil
+}
+
+// secondFactorBeginGateScope names the budget of the starts of a passkey as a
+// second factor.
+const secondFactorBeginGateScope = "secondfactorbegin"
+
+// newSecondFactorBeginGate returns the gate of the starts of a passkey as a second
+// factor. It has the numbers of the begins of a passkey sign-in, but it refuses a
+// source over the budget: such a start writes a database row, and only a person
+// with a correct password gets to this budget. It keeps the count in this process
+// only.
+func newSecondFactorBeginGate(logger *slog.Logger, now func() time.Time) (*authgate.Gate, error) {
+	gate, err := authgate.NewRefusing(authgate.Config{
+		Next: refuseAll{}, Charge: nil, Logger: logger, Now: now,
+		Failures: nil, Window: 0, CounterErrors: nil, Scope: secondFactorBeginGateScope,
+		Burst: passkeyBeginBurst, Refill: passkeyBeginRefill, Penalty: 0, MaxWaiting: 0, MaxSources: 0,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("second factor begin gate: %w", err)
 	}
 
 	return gate, nil

@@ -20,6 +20,7 @@ const (
 	PasskeyBeginWindowForTest = passkeyBeginWindow
 	PasskeyBeginPeopleForTest = passkeyBeginPeople
 	MaxPasskeyBodyForTest     = maxPasskeyBody
+	MaxSignInBodyForTest      = maxSignInBody
 )
 
 // BeginLimiterForTest is the limiter of the begins of a register ceremony.
@@ -99,3 +100,6 @@ func ServePasskeyAsOwnerForTest(
 
 	return rec
 }
+
+// FlushRefusals writes the entries that count the refusals that shared an entry.
+func (h *Handler) FlushRefusals(ctx context.Context) { h.guard.Flush(ctx) }

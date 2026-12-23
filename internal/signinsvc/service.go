@@ -109,7 +109,7 @@ const (
 )
 
 // RefusedError is the error of a refused sign-in. The service wrote the audit
-// entry before it returned the RefusedError. Reason is safe to show: it holds no
+// entry before it returned the RefusedError, unless IsUnrecorded says no. Reason is safe to show: it holds no
 // secret.
 type RefusedError struct {
 	// Reason is the real reason, as the audit entry records it.
@@ -117,6 +117,9 @@ type RefusedError struct {
 	// Answer is the answer that the adapter gives.
 	Answer Answer
 	cause  error
+	// unrecorded is true when the failure budget of the address was spent, so
+	// the service wrote no entry.
+	unrecorded bool
 }
 
 // Error implements error.
@@ -130,6 +133,15 @@ func (r *RefusedError) Error() string {
 
 // Unwrap returns the error of the method, or nil.
 func (r *RefusedError) Unwrap() error { return r.cause }
+
+// IsUnrecorded reports whether err is a refusal with no audit entry of its own,
+// because the failure budget of the address was spent. The caller records it
+// through a limiter.
+func IsUnrecorded(err error) bool {
+	var refused *RefusedError
+
+	return errors.As(err, &refused) && refused.unrecorded
+}
 
 // Provider is what the service needs to know about the provider of a route.
 type Provider struct {
@@ -161,6 +173,10 @@ type Request struct {
 	// verifiedPerson is the person of the passkey that the server checked, for
 	// the entry of a refusal. It is empty for every other method.
 	verifiedPerson string
+	// spend uses one unit of the failure budget of the address for a refusal. A
+	// refusal with a spent budget gets no entry of its own. Nil records each
+	// refusal: the caller then has its own budget in front of the service.
+	spend func(ctx context.Context) bool
 }
 
 // LocalRequest is a sign-in that the local password completed. The
@@ -409,6 +425,7 @@ func (s *Service) CompleteLocal(ctx context.Context, req *LocalRequest) (Result,
 	a := &req.Assertion
 	ref := &Request{
 		verifiedPerson: "",
+		spend:          nil,
 		MethodErr:      nil,
 		Entry:          req.Entry,
 		Assertion:      req.Assertion,

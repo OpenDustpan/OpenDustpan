@@ -159,6 +159,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		tokenWarnings:        nil,
 		storedSettings:       storedSettingsStart{settings: nil, lockoutAllowed: false},
 		sessionKeys:          nil,
+		passkeys:             nil,
 		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil, namespaces: nil},
 		tlsPolicy:            tlspolicy.Policy{},
 		claimSweeper:         nil,
