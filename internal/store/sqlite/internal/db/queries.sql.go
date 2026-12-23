@@ -28427,6 +28427,67 @@ func (q *Queries) RedeliverNotificationDelivery(ctx context.Context, arg Redeliv
 	return result.RowsAffected()
 }
 
+const refuseCorruptDelivery = `-- name: RefuseCorruptDelivery :execrows
+UPDATE follows_deliveries
+SET outcome = 'refused', reason = 'trigger.delivery-corrupt', ended_at_ms = ?1,
+    claim_id = '', next_attempt_ms = 0, job_id = '', started_by = '', newer_version_id = '',
+    limit_name = '', limit_value = 0, outage_since_ms = 0, notified_at_ms = 0
+WHERE namespace_id = ?2
+  AND namespace_id = (SELECT n.id FROM namespaces AS n
+                      WHERE n.name = ?3 AND n.failover_version = ?4)
+  AND trigger_id = ?5
+  AND version_id = ?6
+  AND outcome = 'pending'
+  AND source_unit_id = ?7
+  AND target_unit_id = ?8
+  AND run_as_id = ?9
+  AND published_at_ms = ?10
+  AND attempt_count = ?11
+  AND claim_id = ?12
+  AND next_attempt_ms = ?13
+  AND next_attempt_ms <= ?1
+`
+
+type RefuseCorruptDeliveryParams struct {
+	NowMs         int64
+	NamespaceID   string
+	Namespace     string
+	FenceVersion  int64
+	TriggerID     string
+	VersionID     string
+	SourceUnitID  string
+	TargetUnitID  string
+	RunAsID       string
+	PublishedAtMs int64
+	AttemptCount  int64
+	ClaimID       string
+	NextAttemptMs int64
+}
+
+// Defense in depth: the selection already holds the row lock and the
+// namespace fence. Match the same claim snapshot at the terminal write.
+func (q *Queries) RefuseCorruptDelivery(ctx context.Context, arg RefuseCorruptDeliveryParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, refuseCorruptDelivery,
+		arg.NowMs,
+		arg.NamespaceID,
+		arg.Namespace,
+		arg.FenceVersion,
+		arg.TriggerID,
+		arg.VersionID,
+		arg.SourceUnitID,
+		arg.TargetUnitID,
+		arg.RunAsID,
+		arg.PublishedAtMs,
+		arg.AttemptCount,
+		arg.ClaimID,
+		arg.NextAttemptMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const rehashLocalUserPassword = `-- name: RehashLocalUserPassword :execrows
 UPDATE local_users SET password_hash = ?1
 WHERE id = ?2 AND password_hash = ?3 AND password_hash <> ''
