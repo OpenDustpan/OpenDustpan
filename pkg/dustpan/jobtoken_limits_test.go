@@ -116,7 +116,7 @@ func TestAccessLimitOnTheLastWriteOfACanceledJob(t *testing.T) {
 
 			putLimit(t, e.f.store, gate.NamespaceScope("acme"), jobTokens)
 
-			before := e.currentVersion(t)
+			before, denied := e.currentVersion(t), e.deniedIn(t, "acme")
 			e.cancelJob(t, 0)
 
 			status, body := e.send(t, e.token, tc.write(e))
@@ -128,6 +128,28 @@ func TestAccessLimitOnTheLastWriteOfACanceledJob(t *testing.T) {
 			if after := e.currentVersion(t); after != before {
 				t.Errorf("current version = %s, want %s", after, before)
 			}
+
+			if got := e.deniedIn(t, "acme"); got != denied+1 {
+				t.Errorf("denied entries = %d, want %d", got, denied+1)
+			}
+
+			if refusals := e.limitRefusals(t); refusals == 0 {
+				t.Error("no decision record names the limit, so another rule refused the write")
+			}
 		})
 	}
+}
+
+// limitRefusals returns the number of decision records of the access limits in acme.
+func (e gateEnv) limitRefusals(t *testing.T) int {
+	t.Helper()
+
+	records, err := e.f.store.Records().ListByChange(
+		t.Context(), "acme", gate.ChangeRef{Kind: gate.ChangeAccess, ID: ""},
+	)
+	if err != nil {
+		t.Fatalf("query the decision records: %v", err)
+	}
+
+	return len(records)
 }
