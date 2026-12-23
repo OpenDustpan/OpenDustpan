@@ -1274,7 +1274,9 @@ const pkg/launcher.EnvNamespace untyped string = "DUSTPAN_NAMESPACE"
 const pkg/launcher.EnvOpenTofuConfig untyped string = "TF_CLI_CONFIG_FILE"
 const pkg/launcher.EnvPhase untyped string = "DUSTPAN_PHASE"
 const pkg/launcher.EnvPulumiBackend untyped string = "PULUMI_BACKEND_URL"
+const pkg/launcher.EnvPulumiHelper untyped string = "PULUMI_CREDENTIAL_HELPER"
 const pkg/launcher.EnvPulumiHome untyped string = "PULUMI_HOME"
+const pkg/launcher.EnvPulumiStore untyped string = "PULUMI_CREDENTIAL_STORE"
 const pkg/launcher.EnvServer untyped string = "DUSTPAN_SERVER_URL"
 const pkg/launcher.EnvStep untyped string = "DUSTPAN_STEP"
 const pkg/launcher.EnvSweepReport untyped string = "DUSTPAN_SWEEP_REPORT"
@@ -1319,6 +1321,8 @@ const pkg/launcher.ModeRun pkg/launcher.Mode = "run"
 const pkg/launcher.ModeSocket untyped int = 384
 const pkg/launcher.ModeStepChild pkg/launcher.Mode = "step-child"
 const pkg/launcher.ModeSweepHelper pkg/launcher.Mode = "sweep-helper"
+const pkg/launcher.PulumiHelperNone untyped string = "none"
+const pkg/launcher.PulumiStorePlaintext untyped string = "plaintext"
 const pkg/launcher.RefusedAdmittedMismatch pkg/launcher.PodRefusalCode = "admitted-mismatch"
 const pkg/launcher.RefusedCapability pkg/launcher.PodRefusalCode = "capability"
 const pkg/launcher.RefusedField pkg/launcher.PodRefusalCode = "field"
@@ -5019,8 +5023,10 @@ func pkg/launcher/session.Open(ctx context.Context, c *pkg/launcher/session.Clie
 func pkg/launcher/session.Sign(key crypto/ed25519.PrivateKey, subject string, signed pkg/runner.Signed, now time.Time) (string, error)
 func pkg/launcher/session.StepPath(pattern string, step string, seq int) string
 func pkg/launcher/stepchild.LinkHelper(home string, exe string) error
+func pkg/launcher/stepchild.LinkPluginCache(sDir string, home string) error
 func pkg/launcher/stepchild.Main(args []string, stderr io.Writer, in *pkg/launcher/stepchild.IO) int
 func pkg/launcher/stepchild.Real() pkg/launcher/stepchild.System
+func pkg/launcher/stepchild.RemoveAll(root *os.Root, name string) error
 func pkg/localuser.DefaultHashParams() pkg/localuser.HashParams
 func pkg/localuser.DigestOf(code string) pkg/localuser.Digest
 func pkg/localuser.FoldUserName(name string) string
@@ -8660,6 +8666,7 @@ var pkg/launcher/session.ErrUnavailable error
 var pkg/launcher/session.ErrVersionAhead error
 var pkg/launcher/session.ErrVersionUnsupported error
 var pkg/launcher/stepchild.ErrArgs error
+var pkg/launcher/stepchild.ErrEntry error
 var pkg/launcher/stepchild.ErrEnvironment error
 var pkg/launcher/stepchild.ErrFile error
 var pkg/launcher/stepchild.ErrHarden error
