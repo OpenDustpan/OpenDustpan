@@ -171,7 +171,12 @@ func TestParseObjectInvalid(t *testing.T) {
 		"pulumi:acme/web:prod",
 		"acme/",
 		"acme/web/prod",
-		"acme/we b",
+		"acme/ web",
+		"acme/web ",
+		"acme/ ",
+		"acme/we\tb",
+		"acme/we\u00a0b",
+		"ac me/web",
 		"acme/web\n",
 		"acme/.web",
 		"/web",
@@ -422,14 +427,16 @@ func checkServerParse(t *testing.T, sobj identity.Object) {
 func TestParseCollectionObject(t *testing.T) {
 	t.Parallel()
 
-	obj, err := identity.ParseObject("acme/payments")
-	if err != nil {
-		t.Fatalf("parse collection: %v", err)
-	}
+	for _, name := range []string{"payments", "Core Team", "a b c"} {
+		obj, err := identity.ParseObject("acme/" + name)
+		if err != nil {
+			t.Fatalf("parse collection %q: %v", name, err)
+		}
 
-	if !obj.IsCollection() || obj.Namespace() != "acme" || obj.CollectionName() != "payments" ||
-		obj.String() != identity.CollectionObject("acme", "payments").String() {
-		t.Fatalf("collection = %+v, want payments in acme", obj)
+		if !obj.IsCollection() || obj.Namespace() != "acme" || obj.CollectionName() != name ||
+			obj.String() != identity.CollectionObject("acme", name).String() {
+			t.Fatalf("collection = %+v, want %s in acme", obj, name)
+		}
 	}
 }
 
