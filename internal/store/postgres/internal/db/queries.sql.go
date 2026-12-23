@@ -5758,6 +5758,22 @@ func (q *Queries) DeleteProfileRetractionsOfProfile(ctx context.Context, arg Del
 	return err
 }
 
+const deleteProfileRevisionUnits = `-- name: DeleteProfileRevisionUnits :exec
+DELETE FROM profile_revision_units
+WHERE namespace_id = $1 AND profile_id = $2
+`
+
+type DeleteProfileRevisionUnitsParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The final delete of the sources of each revision of a profile.
+func (q *Queries) DeleteProfileRevisionUnits(ctx context.Context, arg DeleteProfileRevisionUnitsParams) error {
+	_, err := q.db.Exec(ctx, deleteProfileRevisionUnits, arg.NamespaceID, arg.ProfileID)
+	return err
+}
+
 const deleteProfileRevisions = `-- name: DeleteProfileRevisions :exec
 DELETE FROM profile_revisions
 WHERE namespace_id = $1 AND profile_id = $2
@@ -16922,6 +16938,40 @@ func (q *Queries) InsertProfileRevision(ctx context.Context, arg InsertProfileRe
 	return err
 }
 
+const insertProfileRevisionUnit = `-- name: InsertProfileRevisionUnit :exec
+INSERT INTO profile_revision_units (namespace_id, profile_id, number, block, unit_key, tool, unit_id, unit_name)
+VALUES (
+    $1, $2, $3, $4, $5,
+    $6, $7, $8
+)
+`
+
+type InsertProfileRevisionUnitParams struct {
+	NamespaceID string
+	ProfileID   string
+	Number      int64
+	Block       string
+	UnitKey     string
+	Tool        string
+	UnitID      string
+	UnitName    string
+}
+
+// One source of a block of a revision. unit_name is the name at the save.
+func (q *Queries) InsertProfileRevisionUnit(ctx context.Context, arg InsertProfileRevisionUnitParams) error {
+	_, err := q.db.Exec(ctx, insertProfileRevisionUnit,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.Number,
+		arg.Block,
+		arg.UnitKey,
+		arg.Tool,
+		arg.UnitID,
+		arg.UnitName,
+	)
+	return err
+}
+
 const insertProfileTag = `-- name: InsertProfileTag :exec
 INSERT INTO profile_tags (namespace_id, profile_id, name, number, updated_by, updated_at_ms)
 VALUES (
@@ -23956,6 +24006,64 @@ func (q *Queries) ListProfileRetractions(ctx context.Context, arg ListProfileRet
 			&i.Reason,
 			&i.RetractedBy,
 			&i.RetractedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileRevisionUnits = `-- name: ListProfileRevisionUnits :many
+SELECT number, block, unit_key, tool, unit_id, unit_name
+FROM profile_revision_units
+WHERE namespace_id = $1 AND profile_id = $2
+  AND number >= $3 AND number <= $4
+ORDER BY number, block COLLATE "C", unit_key COLLATE "C"
+`
+
+type ListProfileRevisionUnitsParams struct {
+	NamespaceID string
+	ProfileID   string
+	First       int64
+	Last        int64
+}
+
+type ListProfileRevisionUnitsRow struct {
+	Number   int64
+	Block    string
+	UnitKey  string
+	Tool     string
+	UnitID   string
+	UnitName string
+}
+
+// The sources of the revisions from first to last, in the order of the
+// revision, then in the byte order of the block and the key.
+func (q *Queries) ListProfileRevisionUnits(ctx context.Context, arg ListProfileRevisionUnitsParams) ([]ListProfileRevisionUnitsRow, error) {
+	rows, err := q.db.Query(ctx, listProfileRevisionUnits,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.First,
+		arg.Last,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfileRevisionUnitsRow
+	for rows.Next() {
+		var i ListProfileRevisionUnitsRow
+		if err := rows.Scan(
+			&i.Number,
+			&i.Block,
+			&i.UnitKey,
+			&i.Tool,
+			&i.UnitID,
+			&i.UnitName,
 		); err != nil {
 			return nil, err
 		}

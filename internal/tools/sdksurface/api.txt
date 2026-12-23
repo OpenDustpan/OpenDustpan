@@ -5297,6 +5297,7 @@ func pkg/profile.CheckMove(m pkg/profile.KeyMove) error
 func pkg/profile.CheckOpenPath(path string) error
 func pkg/profile.CheckReads(self pkg/profile.ID, reads []pkg/profile.ID) error
 func pkg/profile.CheckRestoreReads(doc []byte, reads []pkg/profile.ID, live func(pkg/profile.Name) (pkg/profile.ID, error)) error
+func pkg/profile.CheckUnits(ns pkg/namespace.Name, units []pkg/profile.UnitRead) error
 func pkg/profile.ClaimsSupported() []string
 func pkg/profile.DefaultIssuerSettings(ns pkg/namespace.Name) pkg/profile.IssuerSettings
 func pkg/profile.DefaultSubjectTemplate() []string
@@ -7358,7 +7359,7 @@ type pkg/profile.Referrer struct{ID pkg/profile.ID; Name pkg/profile.Name; Revis
 type pkg/profile.Removal struct{IfLatest int; Reason string}
 type pkg/profile.Retract struct{Namespace pkg/namespace.Name; Profile pkg/profile.ID; Number int; Latest int; Tags []pkg/profile.TagName; Record pkg/profile.Retraction}
 type pkg/profile.Retraction struct{Replacement int; Reason string; By string; At time.Time}
-type pkg/profile.Revision struct{Profile pkg/profile.ID; Number int; Document []byte; SHA256 string; Author string; CreatedAt time.Time; Reason string; Reads []pkg/profile.ID; Retracted *pkg/profile.Retraction}
+type pkg/profile.Revision struct{Profile pkg/profile.ID; Number int; Document []byte; SHA256 string; Author string; CreatedAt time.Time; Reason string; Reads []pkg/profile.ID; Units []pkg/profile.UnitRead; Retracted *pkg/profile.Retraction}
 type pkg/profile.RevisionPage struct{Before int; Limit int}
 type pkg/profile.RevisionStore interface{Referrers(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID) ([]pkg/profile.Referrer, error); Retract(ctx context.Context, r pkg/profile.Retract, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Revision(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID, at pkg/profile.At) (pkg/profile.Revision, error); Revisions(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID, before int, limit int) ([]pkg/profile.Revision, error); Save(ctx context.Context, at pkg/profile.Anchor, r pkg/profile.Revision, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error)}
 type pkg/profile.RotationKind string
@@ -7383,13 +7384,14 @@ type pkg/profile.TagName string
 type pkg/profile.TagStore interface{SetTag(ctx context.Context, m pkg/profile.TagMove, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Tags(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID) ([]pkg/profile.Tag, error)}
 type pkg/profile.Target struct{Namespace pkg/namespace.Name; Ref pkg/profile.Ref}
 type pkg/profile.Token struct{IssuedAt time.Time; ExpiresAt time.Time; Entry pkg/audit.Entry; Value string; ID string; Issuer string; Subject string; Audience string; KeyID pkg/profile.KeyID; Warnings []string}
+type pkg/profile.UnitRead struct{Block string; Key string; Unit pkg/identity.Object}
 type pkg/profile.View struct{Profile pkg/profile.Profile; Revision pkg/profile.Revision; Entries []pkg/profile.Entry; Secrets map[string]string}
 type pkg/profile.Written struct{Revision *pkg/profile.Revision; Profile pkg/profile.Profile; Tag *pkg/profile.Tag; Labels []pkg/profile.Label}
 type pkg/profile/profiletest.Expect struct{Now time.Time; Issuer string; Audience string}
 type pkg/profile/profiletest.Factory func(t *testing.T) pkg/profile/profiletest.Store
 type pkg/profile/profiletest.IssuerFactory func(t *testing.T) pkg/profile/profiletest.IssuerStore
 type pkg/profile/profiletest.IssuerStore struct{Issuer pkg/profile.IssuerStore; Namespaces pkg/namespace.Store}
-type pkg/profile/profiletest.Store struct{Profiles pkg/profile.Store; Namespaces pkg/namespace.Store; Audit pkg/audit.Store; Records pkg/idempotency.Store; Sessions pkg/profile.Sessions; Keys pkg/secret.KeyStore; Remnants func(t *testing.T, ns pkg/namespace.Name, id pkg/profile.ID) int; RenameTag func(t *testing.T, id pkg/profile.ID, from string, to string); SetStoredLabel func(t *testing.T, id pkg/profile.ID, key string, newKey string, newValue string); LabelCollation func(t *testing.T)}
+type pkg/profile/profiletest.Store struct{Profiles pkg/profile.Store; Namespaces pkg/namespace.Store; Audit pkg/audit.Store; Records pkg/idempotency.Store; Sessions pkg/profile.Sessions; Keys pkg/secret.KeyStore; Remnants func(t *testing.T, ns pkg/namespace.Name, id pkg/profile.ID) int; RenameTag func(t *testing.T, id pkg/profile.ID, from string, to string); SetStoredLabel func(t *testing.T, id pkg/profile.ID, key string, newKey string, newValue string); NewUnit func(t *testing.T, ns string, tool string, name string) pkg/identity.Object; PurgeUnit func(t *testing.T, unit pkg/identity.Object); LabelCollation func(t *testing.T)}
 type pkg/profile/provider.Adapters struct{Providers []pkg/profile/provider.Provider; Rotators []pkg/profile/provider.Rotator}
 type pkg/profile/provider.Block struct{Name string; Use string; Inputs pkg/profile/provider.Value; Login string; Timeout time.Duration}
 type pkg/profile/provider.BlockError struct{Err error; Block string; Use string; Message string}

@@ -1238,6 +1238,17 @@ type ProfileRevision struct {
 	Reason         string
 }
 
+type ProfileRevisionUnit struct {
+	NamespaceID string
+	ProfileID   string
+	Number      int64
+	Block       string
+	UnitKey     string
+	Tool        string
+	UnitID      string
+	UnitName    string
+}
+
 type ProfileTag struct {
 	NamespaceID string
 	ProfileID   string

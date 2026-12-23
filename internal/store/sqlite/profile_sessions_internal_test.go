@@ -139,6 +139,8 @@ func TestGetQueryGuards(t *testing.T) {
 		Remnants:       nil,
 		RenameTag:      nil,
 		SetStoredLabel: nil,
+		NewUnit:        nil,
+		PurgeUnit:      nil,
 		LabelCollation: nil,
 	}
 	id := profiletest.SeedOpenSession(t, ports, "acme")

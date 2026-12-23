@@ -1,12 +1,15 @@
 package profile
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/outputshare"
 )
 
 // Store persists profiles and their revisions.
@@ -82,7 +85,7 @@ type Lifecycle interface {
 	Expired(ctx context.Context, now time.Time, after *ExpiredCursor, limit int) ([]Deleted, error)
 	// Purge is the final delete of the deleted profile at.ID whose recovery
 	// window ended at or before dueBy. In one transaction it deletes the
-	// revisions, the retractions, the tags, the labels, every read of the profile and every read of
+	// revisions with their sources, the retractions, the tags, the labels, every read of the profile and every read of
 	// another revision that names it, its open sessions, its data key (the key of
 	// the scope of the namespace and the profile ID) and the profile row.
 	// The audit entries stay. ErrNotFound for a profile that is live,
@@ -240,4 +243,38 @@ func CheckReads(self ID, reads []ID) error {
 	}
 
 	return nil
+}
+
+// CheckUnits checks the sources of a revision of a profile of ns, as a store
+// does before it writes them: each one has a block, a valid key and a unit of
+// ns with a stable ID, and the list is in strict ascending order of the block
+// and the key. It returns ErrInvalid. A store also refuses an ID that is the
+// ID of a live unit of another namespace.
+func CheckUnits(ns namespace.Name, units []UnitRead) error {
+	for i := range units {
+		u := &units[i]
+
+		if u.Block == "" || !unitKeyRe.MatchString(u.Key) {
+			return fmt.Errorf("%w: source %d has no block or no valid key", ErrInvalid, i)
+		}
+
+		if u.Unit.Namespace() != ns {
+			return fmt.Errorf("%w: source %d is not in the namespace", ErrInvalid, i)
+		}
+
+		// Only a reference of a unit can have a unit ID.
+		if !outputshare.ValidStableID(u.Unit.UnitID()) {
+			return fmt.Errorf("%w: source %d is not a stack or a workspace with a stable ID", ErrInvalid, i)
+		}
+
+		if i > 0 && compareUnits(&units[i-1], u) >= 0 {
+			return fmt.Errorf("%w: the sources must be in the order of the block and the key, each once", ErrInvalid)
+		}
+	}
+
+	return nil
+}
+
+func compareUnits(a, b *UnitRead) int {
+	return cmp.Or(strings.Compare(a.Block, b.Block), strings.Compare(a.Key, b.Key))
 }

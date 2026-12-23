@@ -34,6 +34,8 @@ func (s *backupStore) sessionPorts() profiletest.Store {
 		Remnants:       nil,
 		RenameTag:      nil,
 		SetStoredLabel: nil,
+		NewUnit:        nil,
+		PurgeUnit:      nil,
 		LabelCollation: nil,
 	}
 }

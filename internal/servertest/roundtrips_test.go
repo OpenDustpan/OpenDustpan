@@ -1444,16 +1444,16 @@ func requestFlows() []requestFlow {
 			run := h.startUpdate()
 			h.measure(func() { h.call(http.MethodPost, run.path+"/cancel", "", http.StatusOK) })
 		}},
-		// The budget is 32. The wrapper reads the profile in a fenced
+		// The budget is 33. The wrapper reads the profile in a fenced
 		// transaction to authorize the object of the profile (4). The open
 		// reads the root again in a fenced transaction (4), reads the
-		// namespace (1), and resolves the root, its revision, its retraction
-		// and the reads of the revision in another fenced transaction (7).
+		// namespace (1), and resolves the root, its revision, its retraction,
+		// the sources and the reads of the revision in another fenced transaction (8).
 		// The seal reads the data key of the root and makes it on the first
 		// open of the profile (7). The write stores the session and its audit
 		// entry in the fenced transaction of the namespace (9), which rereads
 		// the root.
-		{"profile open", 32 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"profile open", 33 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			name := h.nextProfile()
 			h.createProfile(name)
 			h.measure(func() { h.openProfile(name) })
@@ -2125,6 +2125,7 @@ func restoreModel() costModel {
 			stagedAuditChainTrips + changeOrderTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
+			profileUnitTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
@@ -2370,6 +2371,13 @@ const mfaEmptiedTableTrips = 2
 // 4 statements of one step check), 2 fewer than perTable gives. The count
 // does not grow with the units.
 const profileReferenceTrips = 2
+
+// profileUnitTrips is the change in the fixed part for
+// profile_revision_units, the table of the sources of each profile revision.
+// No profile of this test has a source, so the table holds no row, and it
+// costs the same 9 round trips as profile_references, 2 fewer than perTable
+// gives.
+const profileUnitTrips = 2
 
 // profileTagTrips is the change in the fixed part for profile_tags, the table
 // of the revision tags of each profile. No profile of this test has a tag, so

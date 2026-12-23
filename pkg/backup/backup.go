@@ -249,6 +249,7 @@ var Tables = []string{
 	"job_log_chunks",
 	"profiles",
 	"profile_revisions",
+	"profile_revision_units",
 	"profile_references",
 	"profile_tags",
 	"profile_labels",

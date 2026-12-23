@@ -991,6 +991,20 @@ CREATE TABLE profile_retractions (
     CHECK (replacement <> number AND reason <> '' AND retracted_by <> '')
 ) STRICT;
 
+CREATE TABLE profile_revision_units (
+    namespace_id TEXT    NOT NULL,
+    profile_id   TEXT    NOT NULL,
+    number       INTEGER NOT NULL,
+    block        TEXT    NOT NULL,
+    unit_key     TEXT    NOT NULL,
+    tool         TEXT    NOT NULL,
+    unit_id      TEXT    NOT NULL,
+    unit_name    TEXT    NOT NULL,
+    PRIMARY KEY (namespace_id, profile_id, number, block, unit_key),
+    FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions (namespace_id, profile_id, number),
+    CHECK (block <> '' AND unit_key <> '' AND tool <> '' AND unit_id <> '' AND unit_name <> '')
+) STRICT;
+
 CREATE TABLE profile_revisions (
     namespace_id  TEXT    NOT NULL,
     profile_id    TEXT    NOT NULL,

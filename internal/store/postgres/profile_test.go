@@ -22,7 +22,8 @@ func TestProfileConformance(t *testing.T) {
 	profiletest.Run(t, func(t *testing.T) profiletest.Store {
 		t.Helper()
 
-		s := open(t, base)
+		s, raw := openJobTokenStore(t, base)
+		world := &jobTokenWorld{s: s, raw: raw}
 
 		wrapper := idempotencytest.TestWrapper(t, 1)
 
@@ -68,6 +69,8 @@ func TestProfileConformance(t *testing.T) {
 					t.Fatalf("change the stored label %s: %v", key, err)
 				}
 			},
+			NewUnit:   world.makeUnit,
+			PurgeUnit: world.purgeUnit,
 			LabelCollation: func(t *testing.T) {
 				t.Helper()
 

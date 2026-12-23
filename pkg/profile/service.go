@@ -430,7 +430,12 @@ func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Prof
 		return Profile{}, Revision{}, err
 	}
 
-	return s.commit(ctx, a, p, pending{prev: prev.doc, doc: doc, reason: in.Reason, reads: reads, changes: nil})
+	return s.commit(
+		ctx,
+		a,
+		p,
+		pending{prev: prev.doc, doc: doc, reason: in.Reason, reads: reads, units: nil, changes: nil},
+	)
 }
 
 // record is what the audit entry of one write names.
@@ -451,16 +456,19 @@ type pending struct {
 	reason string
 	// reads are the reads of doc, which resolveReads checked.
 	reads []ID
+	// units are the sources of the blocks of doc.
+	units []UnitRead
 	// changes are more changes for the audit entry of the save, for
 	// example the revision of a rollback.
 	changes []audit.Change
 }
 
-// base is the newest revision that a save builds on: its document and its
-// reads.
+// base is a stored revision that a write builds on or goes back to: its
+// document, its reads and its sources.
 type base struct {
 	doc   *Document
 	reads []ID
+	units []UnitRead
 }
 
 // sealJob is one document that the service seals for a profile. before is
@@ -755,7 +763,7 @@ func (s *Service) prepare(
 		return Profile{}, base{}, fmt.Errorf("stored revision %d of %s: %w", number, p.Name, err)
 	}
 
-	return p, base{doc: prev, reads: r.Reads}, nil
+	return p, base{doc: prev, reads: r.Reads, units: r.Units}, nil
 }
 
 // commit seals the document of ch and adds it as the next revision of p.
@@ -773,7 +781,7 @@ func (s *Service) commit(ctx context.Context, a *Actor, p Profile, ch pending) (
 	at := s.now().UTC()
 	number := p.Latest + 1
 	r := newRevision(p.ID, number, stored, at)
-	r.Author, r.Reason, r.Reads = a.Principal.Subject, ch.reason, ch.reads
+	r.Author, r.Reason, r.Reads, r.Units = a.Principal.Subject, ch.reason, ch.reads, ch.units
 	e := s.entry(a, record{
 		ns: p.Namespace, action: identity.ActionProfileWrite, id: p.ID, name: p.Name, rev: number,
 		kind: audit.KindChange, reason: ch.reason,
@@ -810,6 +818,6 @@ func newRevision(id ID, number int, text []byte, at time.Time) Revision {
 
 	return Revision{
 		Profile: id, Number: number, Document: text, SHA256: hex.EncodeToString(sum[:]),
-		Author: "", CreatedAt: at, Reason: "", Reads: nil, Retracted: nil,
+		Author: "", CreatedAt: at, Reason: "", Reads: nil, Units: nil, Retracted: nil,
 	}
 }

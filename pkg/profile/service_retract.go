@@ -31,7 +31,7 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 		)
 	}
 
-	doc, err := s.openableDocument(ctx, p, to)
+	old, err := s.openable(ctx, p, to)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
@@ -39,14 +39,17 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 	reads, err := s.resolveReads(
 		ctx,
 		a,
-		readsJob{ns: p.Namespace, id: p.ID, name: p.Name, doc: doc, before: prev.reads},
+		readsJob{ns: p.Namespace, id: p.ID, name: p.Name, doc: old.doc, before: prev.reads},
 	)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
 
 	updated, r, err := s.commit(ctx, a, p, pending{
-		prev: prev.doc, doc: doc, reason: a.By.Reason, reads: reads,
+		prev: prev.doc, doc: old.doc, reason: a.By.Reason, reads: reads,
+		// The stored IDs, and not the names in the text: a new stack or workspace
+		// with an old name is not the source that this revision had.
+		units:   old.units,
 		changes: []audit.Change{{Key: "rollback to", Old: nil, New: itoa(to), Layer: "", TakesEffect: ""}},
 	})
 	if routing, ok := errors.AsType[*RoutingError](err); ok {
@@ -103,7 +106,7 @@ func (s *Service) Retract(ctx context.Context, a *Actor, t Target, number, repla
 	if len(moving) > 0 {
 		err = s.checkMoveRouting(ctx, a, p, number, replacement)
 	} else {
-		_, err = s.openableDocument(ctx, p, replacement)
+		_, err = s.openable(ctx, p, replacement)
 	}
 
 	if err != nil {
