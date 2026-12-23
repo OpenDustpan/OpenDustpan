@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -232,18 +233,39 @@ func TestStoredProvidersRecreatedID(t *testing.T) {
 	}
 }
 
-// TestStoredProviderRefusesDevID proves the layer of the lookup: the sign-in
-// routes find no provider with the reserved ID of the dev sign-in. The lookup
-// refuses before it asks the store, so a row with that ID, such as an older
-// version might have left, never signs a person in.
-func TestStoredProviderRefusesDevID(t *testing.T) {
+// stoppedProviderStore refuses each read of a provider.
+type stoppedProviderStore struct{ providerStores }
+
+var errProviderStoreStopped = errors.New("the provider store is stopped")
+
+// GetProviderConfig implements session.ProviderConfigStore.
+func (stoppedProviderStore) GetProviderConfig(context.Context, string) (session.ProviderConfig, error) {
+	var none session.ProviderConfig
+
+	return none, errProviderStoreStopped
+}
+
+// TestStoredProviderRefusesReservedIDs proves the layer of the lookup: the
+// sign-in routes find no provider with a reserved ID. The lookup refuses
+// before it asks the store, so a row with that ID, such as an older version
+// might have left, never signs a person in. The store of this test refuses
+// each read, so a lookup that asks it gets an error.
+func TestStoredProviderRefusesReservedIDs(t *testing.T) {
 	t.Parallel()
 
-	f := newStoredFixture(t)
+	f := newStoredFixtureWith(t, func(st providerStores) providerStores {
+		return stoppedProviderStore{providerStores: st}
+	})
 
-	got, found, err := f.lookup.Provider(t.Context(), session.DevProviderID)
-	if err != nil || found || got.ID != "" {
-		t.Fatalf("Provider(dev) = %+v, found %v, %v; want no provider", got, found, err)
+	if _, _, err := f.lookup.Provider(t.Context(), "beta"); !errors.Is(err, errProviderStoreStopped) {
+		t.Fatalf("Provider(beta) = %v, want the error of the store", err)
+	}
+
+	for _, id := range []string{session.DevProviderID, "housekeeping", "identity-provider", "token"} {
+		got, found, err := f.lookup.Provider(t.Context(), id)
+		if err != nil || found || got.ID != "" {
+			t.Errorf("Provider(%s) = %+v, found %v, %v; want no provider", id, got, found, err)
+		}
 	}
 }
 
