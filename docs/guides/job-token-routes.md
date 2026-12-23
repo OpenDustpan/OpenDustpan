@@ -4,7 +4,7 @@ This guide lists the routes that a job token can call. Read it when a step or a
 hook of a job calls the server, or when the server answers this error:
 
 ```text
-a job token cannot call the route GET /api/v2/state-versions. Use a route that docs/guides/job-token-routes.md lists, or call it with an access token.
+a job token cannot use the route GET /api/v2/state-versions. Do this outside the job with your own access token. docs/guides/job-token-routes.md lists the routes of a job token.
 ```
 
 A job token is the credential that a job gets for its run. A step of a plan runs

@@ -110,18 +110,13 @@ func jobTokenRoutes() []string {
 // jobTokenRouteText is the answer to a job token on the route name, which is not on
 // the list. It has the pattern of the route and never its path, because a path can
 // hold a secret. It names no job and no unit.
-func jobTokenRouteText(method, name string) string {
+func jobTokenRouteText(name string) string {
 	if name == unknownRoute {
 		return "the server has no such route for a job token. Use a route that docs/guides/job-token-routes.md lists."
 	}
 
-	text := "a job token cannot call the route " + name + ". Use a route that docs/guides/job-token-routes.md lists"
-
-	if method == http.MethodGet || method == http.MethodHead {
-		return text + ", or call it with an access token."
-	}
-
-	return text + ". To manage OpenDustpan from a job, call it with an access token that has its own grants."
+	return "a job token cannot use the route " + name + ". Do this outside the job with your own access token. " +
+		"docs/guides/job-token-routes.md lists the routes of a job token."
 }
 
 // jobTokenRouteAction is the action of the audit entry of such a refusal.
@@ -288,7 +283,7 @@ func (g jobRouteGate) refuses(w http.ResponseWriter, r *http.Request, p identity
 		r.Pattern = name
 	}
 
-	g.answer(w, r, jobTokenRouteText(r.Method, name))
+	g.answer(w, r, jobTokenRouteText(name))
 
 	return true
 }
