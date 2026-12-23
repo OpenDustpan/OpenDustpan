@@ -52,15 +52,15 @@ func TestBreakGlassRequestAppendFails(t *testing.T) {
 	}
 }
 
-// deadlineAudit is an audit log that keeps the context of the last append.
+// deadlineAudit is an audit log that keeps whether the last append had a deadline.
 type deadlineAudit struct {
 	*limitAudit
 
-	ctx context.Context //nolint:containedctx // The test reads the deadline of the append.
+	bounded bool
 }
 
 func (d *deadlineAudit) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
-	d.ctx = ctx
+	_, d.bounded = ctx.Deadline()
 
 	// A real store refuses the write of a request that is done.
 	if err := ctx.Err(); err != nil {
@@ -76,7 +76,7 @@ func (d *deadlineAudit) AppendServer(ctx context.Context, e audit.Entry) (audit.
 func TestRefusedBreakGlassRequestHasADeadline(t *testing.T) {
 	t.Parallel()
 
-	entries := &deadlineAudit{limitAudit: &limitAudit{err: nil, entries: nil, mu: sync.Mutex{}}, ctx: nil}
+	entries := &deadlineAudit{limitAudit: &limitAudit{err: nil, entries: nil, mu: sync.Mutex{}}, bounded: false}
 	a, _, _ := newRequestAudit(entries)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -87,7 +87,7 @@ func TestRefusedBreakGlassRequestHasADeadline(t *testing.T) {
 		t.Fatal("no entry for a client that left")
 	}
 
-	if _, bounded := entries.ctx.Deadline(); !bounded {
+	if !entries.bounded {
 		t.Fatal("the append has no deadline")
 	}
 }

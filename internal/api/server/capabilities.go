@@ -117,12 +117,8 @@ func (h *Handler) installationKind() installation.Kind {
 // session.ErrRequestUnrecorded.
 func (h *Handler) mayReadCaller(r *http.Request) (bool, error) {
 	p, caller, err := h.authenticate(r, ScopePublic)
-	if errors.Is(err, session.ErrRequestUnrecorded) {
-		return false, err
-	}
-
 	if err != nil {
-		return false, nil //nolint:nilerr // A wrong credential gets the public document.
+		return false, unrecorded(err)
 	}
 
 	ctx := withPrincipal(r.Context(), p)
@@ -131,6 +127,16 @@ func (h *Handler) mayReadCaller(r *http.Request) (bool, error) {
 	}
 
 	return h.authz.Authorize(ctx, p, identity.ActionCallerRead, identity.CallerObject()) == nil, nil
+}
+
+// unrecorded returns err when it wraps session.ErrRequestUnrecorded, and nil for
+// another failure: a wrong credential gets the public document.
+func unrecorded(err error) error {
+	if errors.Is(err, session.ErrRequestUnrecorded) {
+		return err
+	}
+
+	return nil
 }
 
 // nonNilPaths returns paths, or an empty list for nil, so that the document holds

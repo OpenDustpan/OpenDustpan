@@ -200,15 +200,15 @@ func patternsByAdapter(srv *dustpan.Server) map[string][]string {
 	return out
 }
 
-// noSessionAdapters names the adapters that take no session cookie on any
+// noSessionAdapters returns the adapters that take no session cookie on any
 // route, with the reason. An adapter that is not here must serve at least one
 // route to a session.
-//
-//nolint:gochecknoglobals // A fixed table; Go has no constant maps.
-var noSessionAdapters = map[string]string{
-	"runners":        "the runner protocol takes join tokens, runner keys and job tokens",
-	"githostwebhook": "the signature of the delivery is the credential",
-	"tofuhttp":       "the state backend takes a token as the password of basic authentication",
+func noSessionAdapters() map[string]string {
+	return map[string]string{
+		"runners":        "the runner protocol takes join tokens, runner keys and job tokens",
+		"githostwebhook": "the signature of the delivery is the credential",
+		"tofuhttp":       "the state backend takes a token as the password of basic authentication",
+	}
 }
 
 // TestEveryRouteRecordsBreakGlassRequests sends a request of a break-glass
@@ -294,7 +294,7 @@ func checkCoverage(t *testing.T, srv *dustpan.Server, covered map[string]int) {
 	t.Helper()
 
 	for _, adapter := range slices.Sorted(maps.Keys(patternsByAdapter(srv))) {
-		reason, none := noSessionAdapters[adapter]
+		reason, none := noSessionAdapters()[adapter]
 
 		switch {
 		case none && covered[adapter] > 0:
