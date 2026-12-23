@@ -68,7 +68,7 @@ func TestUnitOutputsInputs(t *testing.T) {
 		},
 		"a login": {unitBlock("login: v, with: { units: { core: " + goodRead + " } }"), `the key "login"`},
 		"a mark that nothing reads": {
-			unitBlock("neverStore: true, with: { units: { core: " + goodRead + " } }"), `the key "neverStore"`,
+			unitBlock("neverStore: true, with: { units: { core: " + goodRead + " } }"), "providers.net.neverStore is not supported on this block yet",
 		},
 		"a flag on the unit": {
 			unitsOf(`{ core: { unit: "opentofu:acme/network", outputs: [a], allowUntrustedPreviews: true } }`),

@@ -29,6 +29,7 @@ const (
 	blockUse     = "use"
 	blockWith    = "with"
 	blockTimeout = "timeout"
+	blockNever   = "neverStore"
 	withUnits    = "units"
 	unitRef      = "unit"
 	unitOutputs  = "outputs"
@@ -73,6 +74,12 @@ func blockName(name string) string {
 }
 
 func checkUnitBlock(ns namespace.Name, path string, block *yaml.Node) error {
+	// The allowlist below refuses this key too. It is a known key of a block, so the
+	// answer says that the block does not have it yet.
+	if mapGet(block, blockNever) != nil {
+		return fmt.Errorf("%w: %s.%s is not supported on this block yet: remove the key", ErrInvalid, path, blockNever)
+	}
+
 	// An allowlist, so a flag on the block fails the save: a run of an untrusted ref
 	// never gets an output.
 	keys, err := onlyKeys(path, block, blockUse, blockWith, blockTimeout)
