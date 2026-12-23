@@ -8,6 +8,7 @@
 package triggers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -301,6 +302,11 @@ func classifyLocked(manual *manuallock.LockedError) problem.Problem {
 
 // classifyJob maps the refusals of the job service to a manual fire.
 func classifyJob(err error) (problem.Problem, bool) {
+	if refused, ok := errors.AsType[*job.ExecutionRefusedError](err); ok {
+		return problem.RefusedText(refused.Detail, http.StatusConflict,
+			cmp.Or(errcode.ExecutionCode(string(refused.Reason)), errcode.ExecutionInvalid)), true
+	}
+
 	switch {
 	case errors.Is(err, job.ErrUnitOutsideFence):
 		// The text of this refusal can hold the text of a driver error. Send a

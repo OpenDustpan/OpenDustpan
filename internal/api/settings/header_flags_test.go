@@ -62,6 +62,7 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 		"replaceUnitSettings":        probeOf(http.MethodPut, settingsPath, changed, `"1"`),
 		"resetUnitSettings":          probeOf(http.MethodDelete, settingsPath, "", `"1"`),
 		"getUnitSettingsSuggestions": probeOf(http.MethodGet, suggestionsPath, "", ""),
+		"getUnitExecution":           probeOf(http.MethodGet, executionPath, "", ""),
 		"getUnitDefaults":            probeOf(http.MethodGet, defaultsPath, "", `"1"`),
 		"replaceUnitDefaults":        probeOf(http.MethodPut, defaultsPath, `{"pool":""}`, `"1"`),
 		"bulkReplaceUnitSettings": probeOf(http.MethodPost, bulkPath,

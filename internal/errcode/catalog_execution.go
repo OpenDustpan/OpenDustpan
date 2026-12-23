@@ -43,3 +43,17 @@ func executionSpecs() []Spec {
 		},
 	}
 }
+
+// ExecutionCode returns the code of reason, the reason of a refusal of execution settings. A
+// reason that this version does not know gives no code.
+func ExecutionCode(reason string) string {
+	const area = "execution."
+
+	switch code := area + reason; code {
+	case ExecutionImageUnsupported, ExecutionInvalid, ExecutionLimit, ExecutionPlanRevision, ExecutionSourceMissing,
+		ExecutionStoredSteps:
+		return code
+	default:
+		return ""
+	}
+}

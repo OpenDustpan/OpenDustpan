@@ -208,6 +208,11 @@ func (b *settingsBody) toSettings(unit identity.Object) (unitsettings.Settings, 
 		return unitsettings.Settings{}, err
 	}
 
+	execution, err := b.Execution.toSettings()
+	if err != nil {
+		return unitsettings.Settings{}, err
+	}
+
 	return unitsettings.Settings{
 		Unit:     unit,
 		Executor: job.ExecutorKind(b.Executor),
@@ -218,26 +223,27 @@ func (b *settingsBody) toSettings(unit identity.Object) (unitsettings.Settings, 
 		},
 		WriteBack:      unitsettings.WriteBack{Delivery: job.Delivery(b.WriteBack.Delivery), Files: b.WriteBack.Files},
 		ReviewRequests: unitsettings.ReviewRequests{Enabled: b.ReviewRequests.Enabled},
-		Execution:      b.Execution.toSettings(),
+		Execution:      execution,
 		Steps:          steps,
 		Version:        0,
 		UpdatedAt:      time.Time{},
 	}, nil
 }
 
-// toSettings returns the source of b. An execution field with no source names the
-// default, and only a body with no such field gives an empty source.
-func (b *executionBody) toSettings() unitsettings.Execution {
+// toSettings returns the source of b. Only a body with no execution field gives an empty
+// source. The field with no source is an error, so that it never means the default in
+// silence.
+func (b *executionBody) toSettings() (unitsettings.Execution, error) {
 	if b == nil {
-		return unitsettings.Execution{Source: "", Profile: ""}
+		return unitsettings.Execution{Source: "", Profile: ""}, nil
 	}
 
-	out := unitsettings.Execution{Source: job.ExecutionSource(b.Source), Profile: b.Profile}
-	if out.Source == "" {
-		out.Source = job.SourceDefault
+	if b.Source == "" {
+		return unitsettings.Execution{}, fmt.Errorf("%w: execution.source must be %q or %q", unitsettings.ErrInvalid,
+			job.SourceDefault, job.SourceProfile)
 	}
 
-	return out
+	return unitsettings.Execution{Source: job.ExecutionSource(b.Source), Profile: b.Profile}, nil
 }
 
 func stepsOf(in []stepBody) ([]job.Step, error) {

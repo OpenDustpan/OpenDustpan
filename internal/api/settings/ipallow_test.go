@@ -101,12 +101,21 @@ func newRefusalHandler(
 	}
 
 	handler, err := settings.NewHandler(settings.Config{
-		AddressGate: nil,
-		Idempotency: idem, Records: replay,
-		Namespaces: namespaces, Units: fakeInventory{}, Service: svc, Execution: executionOf(t, store), Suggestions: suggester{err: nil},
-		Authenticator: tokenAuthenticator{}, Authorizer: authz,
-		Audit: records, OnAuditFailure: nil,
-		DenialLimiter: limiter, Sessions: nil, Logger: slog.New(slog.DiscardHandler),
+		AddressGate:    nil,
+		Idempotency:    idem,
+		Records:        replay,
+		Namespaces:     namespaces,
+		Units:          fakeInventory{},
+		Service:        svc,
+		Execution:      executionOf(t, store),
+		Suggestions:    suggester{err: nil},
+		Authenticator:  tokenAuthenticator{},
+		Authorizer:     authz,
+		Audit:          records,
+		OnAuditFailure: nil,
+		DenialLimiter:  limiter,
+		Sessions:       nil,
+		Logger:         slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

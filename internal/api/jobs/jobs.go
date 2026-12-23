@@ -5,6 +5,7 @@
 package jobs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -362,7 +363,8 @@ func classifyStart(err error) (problem.Problem, bool) {
 // that no case knows is answered by package problem.
 func classifyJobRefusal(err error) (problem.Problem, bool) {
 	if refused, ok := errors.AsType[*job.ExecutionRefusedError](err); ok {
-		return problem.RefusedText(refused.Detail, http.StatusConflict, executionCode(refused.Reason)), true
+		return problem.RefusedText(refused.Detail, http.StatusConflict,
+			cmp.Or(errcode.ExecutionCode(string(refused.Reason)), errcode.ExecutionInvalid)), true
 	}
 
 	switch {
@@ -404,27 +406,6 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 	}
 
 	return classifyJobHold(err)
-}
-
-// executionCode returns the error code of a refusal of the execution settings. A reason
-// that this version does not know gives the code of settings that are not valid.
-func executionCode(reason job.ExecutionReason) string {
-	switch reason {
-	case job.ExecutionSourceMissing:
-		return errcode.ExecutionSourceMissing
-	case job.ExecutionStoredSteps:
-		return errcode.ExecutionStoredSteps
-	case job.ExecutionLimit:
-		return errcode.ExecutionLimit
-	case job.ExecutionImageUnsupported:
-		return errcode.ExecutionImageUnsupported
-	case job.ExecutionPlanRevision:
-		return errcode.ExecutionPlanRevision
-	case job.ExecutionInvalid:
-		return errcode.ExecutionInvalid
-	default:
-		return errcode.ExecutionInvalid
-	}
 }
 
 // classifyJobHold maps a freeze and a limit that hold a job back. An error

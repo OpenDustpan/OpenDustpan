@@ -24,7 +24,7 @@ A code never changes its meaning, and the server never removes it. The text of
 A denial that names the action and the kind of the object answers
 `forbidden: you need the action <action> on this <kind>` with
 `errorArgs.action` and `errorArgs.objectKind`. The kind is one of `server`,
-`caller`, `principal`, `unit`, `collection` and `namespace`. A denial that
+`caller`, `principal`, `unit`, `collection`, `profile` and `namespace`. A denial that
 names no action still answers `forbidden` with no arguments, like a request
 from an address outside the allowlist. Only `errorCode` tells the two apart. A
 person who gets `access.ip-not-allowed` must send the request from an allowed

@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
@@ -422,7 +423,7 @@ func newAuthorizer(holds ...string) *recordingAuthorizer {
 }
 
 func (a *recordingAuthorizer) Authorize(
-	_ context.Context, _ identity.Principal, action identity.Action, obj identity.Object,
+	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
 	key := string(action) + " " + obj.String()
 
@@ -432,7 +433,7 @@ func (a *recordingAuthorizer) Authorize(
 	a.checks = append(a.checks, key)
 
 	if !a.holds[key] {
-		return fmt.Errorf("%w: %s", identity.ErrDenied, key)
+		return &identity.DeniedError{Subject: p.Subject, Action: action, Object: obj}
 	}
 
 	return nil
@@ -507,6 +508,7 @@ func fullAccess() []string {
 	return []string{
 		"namespace:read acme", "namespace:admin acme",
 		"namespace:use-git-host-connection acme",
+		"profile:read profile/acme/" + profileOne, "profile:read profile/acme/" + profileNone,
 		"unit:read " + netObject, "unit:manage " + netObject, "unit:define-steps " + netObject,
 		"unit:read " + appObject, "unit:manage " + appObject, "unit:define-steps " + appObject,
 	}
@@ -521,7 +523,7 @@ func newRig(t *testing.T, holds ...string) *rig {
 func newRigWith(t *testing.T, sg unitsettingssvc.Suggester, holds ...string) *rig {
 	t.Helper()
 
-	return newRigFull(t, sg, rigOptions{withoutReplayRecords: false}, holds...)
+	return newRigFull(t, sg, rigOptions{withoutReplayRecords: false, serviceAuthorizer: nil}, holds...)
 }
 
 // rigOptions changes how newRigFull builds the rig.
@@ -529,6 +531,9 @@ type rigOptions struct {
 	// withoutReplayRecords builds the handler with no store of replay records,
 	// as a server that was started without one.
 	withoutReplayRecords bool
+	// serviceAuthorizer is the authorizer of the service. Nil means the one of
+	// the handler.
+	serviceAuthorizer identity.Authorizer
 }
 
 // newRigFull builds the rig.
@@ -552,9 +557,14 @@ func newRigFull(t *testing.T, sg unitsettingssvc.Suggester, opts rigOptions, hol
 		t.Fatalf("namespace service: %v", err)
 	}
 
+	serviceAuthorizer := opts.serviceAuthorizer
+	if serviceAuthorizer == nil {
+		serviceAuthorizer = r.authz
+	}
+
 	svc, err := unitsettingssvc.New(unitsettingssvc.Config{
 		Store: r.store, Fences: fences{}, Connections: connections{}, Pools: pools{},
-		Profiles: revisions{}, Authorizer: r.authz,
+		Profiles: revisions{}, Authorizer: serviceAuthorizer,
 		Now: func() time.Time { return time.Unix(1_800_000_000, 0) },
 	})
 	if err != nil {
@@ -569,11 +579,21 @@ func newRigFull(t *testing.T, sg unitsettingssvc.Suggester, opts rigOptions, hol
 	}
 
 	cfg := settings.Config{
-		AddressGate: nil,
-		Idempotency: idem, Records: records,
-		Namespaces: namespaces, Units: fakeInventory{}, Service: svc, Execution: executionOf(t, r.store), Suggestions: sg,
-		Authenticator: tokenAuthenticator{}, Authorizer: r.authz, Audit: r.audit, OnAuditFailure: nil,
-		DenialLimiter: nil, Sessions: nil, Logger: slog.New(slog.DiscardHandler),
+		AddressGate:    nil,
+		Idempotency:    idem,
+		Records:        records,
+		Namespaces:     namespaces,
+		Units:          fakeInventory{},
+		Service:        svc,
+		Execution:      executionOf(t, r.store),
+		Suggestions:    sg,
+		Authenticator:  tokenAuthenticator{},
+		Authorizer:     r.authz,
+		Audit:          r.audit,
+		OnAuditFailure: nil,
+		DenialLimiter:  nil,
+		Sessions:       nil,
+		Logger:         slog.New(slog.DiscardHandler),
 	}
 	if opts.withoutReplayRecords {
 		cfg.Idempotency, cfg.Records = nil, nil
@@ -616,4 +636,59 @@ func (r *rig) call(t *testing.T, method, path, body string, header map[string]st
 	t.Helper()
 
 	return serve(t, r.h, request{method: method, path: path, token: testToken, body: body, header: header})
+}
+
+// The profiles of acme. profileNone does not exist, and profileOther is not in the grants
+// of fullAccess.
+const (
+	profileOne   = "prf-0000000000000000000000000000000a"
+	profileOther = "prf-0000000000000000000000000000000b"
+	profileImage = "prf-0000000000000000000000000000000c"
+	profileNone  = "prf-0000000000000000000000000000000d"
+)
+
+// revisions holds the profiles of acme, each at revision 4.
+type revisions struct{}
+
+func (revisions) Revision(
+	_ context.Context, ns namespace.Name, id profile.ID, at profile.At,
+) (profile.Revision, error) {
+	doc := "schemaVersion: 1\nexecution:\n"
+	if id == profileImage {
+		doc += "  image: r.example/tofu@sha256:" + strings.Repeat("ab", 32) + "\n"
+	}
+
+	doc += "  commands:\n    plan:\n      - { name: a, role: tool, phase: plan, args: [tofu, SECRETARG] }\n" +
+		"  timeouts: { plan: 90m }\n"
+
+	if ns != "acme" || id == profileNone || at.Number != 0 {
+		return profile.Revision{}, profile.ErrNotFound
+	}
+
+	return profile.Revision{
+		Profile: id, Number: 4, Document: []byte(doc), SHA256: "", Author: "", CreatedAt: time.Unix(0, 0), Reason: "",
+		Reads: nil, Retracted: nil,
+	}, nil
+}
+
+func executionOf(t *testing.T, store unitsettings.Store) *unitsettingssvc.Execution {
+	t.Helper()
+
+	x, err := unitsettingssvc.NewExecution(store, revisions{})
+	if err != nil {
+		t.Fatalf("execution settings: %v", err)
+	}
+
+	return x
+}
+
+// allowAll allows each action.
+type allowAll struct{}
+
+func (allowAll) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return nil
+}
+
+func (allowAll) ListObjects(context.Context, identity.Principal, identity.Action) (identity.Scope, error) {
+	return identity.Scope{}, errNoList
 }
