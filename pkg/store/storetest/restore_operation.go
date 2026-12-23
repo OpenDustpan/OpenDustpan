@@ -378,6 +378,12 @@ func testRestoreOpCheckFence(t *testing.T, newStore RestoreFactory) {
 	if err := ops.CheckRestoreFence(ctx, fence, id); !errors.Is(err, durable.ErrClaimLost) {
 		t.Fatalf("check of a finished restore by the replaced holder: error = %v, want ErrClaimLost", err)
 	}
+
+	// The fence comes before the row: a replaced holder of a finished restore
+	// has a lost claim, not an ended restore.
+	if err := ops.CheckRestoreFence(ctx, fence, id); !errors.Is(err, durable.ErrClaimLost) {
+		t.Fatalf("check of a finished restore by the replaced holder: error = %v, want ErrClaimLost", err)
+	}
 }
 
 func testRestoreOpEventsPastLimit(t *testing.T, newStore RestoreFactory) {
