@@ -764,6 +764,9 @@ type Server struct {
 	// host: the operation job.abandon. It is nil without the ports that it
 	// needs.
 	writeBackCleaner *writebacksvc.Cleaner
+	// writeBackExecutor runs the deliver phases of write-back jobs. It is nil on
+	// a server that lacks one of its parts.
+	writeBackExecutor *writebacksvc.Service
 	// profilePurger purges the deleted profiles whose recovery window ended.
 	// Its zero value runs nothing: the server keeps no profiles.
 	profilePurger profilePurger
@@ -1364,6 +1367,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		durable:      cfg.durableStore,
 		durableOwner: durableOwner(cfg), profilePurger: workers.purger,
 		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
+		writeBackExecutor: workers.executor,
 		supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
@@ -1387,6 +1391,7 @@ type assembleWorkersOut struct {
 	reconciler *job.Reconciler
 	sweeper    *job.ArtifactSweeper
 	cleaner    *writebacksvc.Cleaner
+	executor   *writebacksvc.Service
 	notifier   notifyRunner
 	// purger purges the deleted profiles whose recovery window ended.
 	purger   profilePurger
@@ -1418,8 +1423,14 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
+	executor, _, err := newWriteBackExecutor(svc, cfg)
+	if err != nil {
+		return assembleWorkersOut{}, err
+	}
+
 	out := assembleWorkersOut{
 		cleaner:    cleaner,
+		executor:   executor,
 		purger:     purger,
 		warnings:   nil,
 		flush:      flushDenials,
