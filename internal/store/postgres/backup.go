@@ -2265,6 +2265,12 @@ func (s *Store) RecordBackupAttempt(
 		return err
 	}
 
+	// An attempt with no entry does not take the lock of the audit log, so it
+	// waits for no other writer.
+	if len(entries) == 0 {
+		return s.inMinimumTx(ctx, func(q *db.Queries) error { return recordAttempt(ctx, q, f, id, attempt) })
+	}
+
 	return runServerAuditTx(ctx, s.inMinimumTx, func(tx serverAuditTx) error {
 		q := tx.q
 
