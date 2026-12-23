@@ -3083,7 +3083,7 @@ func (*pkg/namespace.Service).CountNamespaces(ctx context.Context, f pkg/namespa
 func (*pkg/namespace.Service).Create(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)
 func (*pkg/namespace.Service).Get(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)
 func (*pkg/namespace.Service).List(ctx context.Context) ([]pkg/namespace.Namespace, error)
-func (*pkg/namespace.Service).New(name pkg/namespace.Name) pkg/namespace.Namespace
+func (*pkg/namespace.Service).New(name pkg/namespace.Name) (pkg/namespace.Namespace, error)
 func (*pkg/namespace.Service).PageNamespaces(ctx context.Context, q pkg/namespace.PageQuery) ([]pkg/namespace.Namespace, error)
 func (*pkg/namespace.Service).SetOverrides(ctx context.Context, name pkg/namespace.Name, ov pkg/namespace.Overrides) (pkg/namespace.Namespace, error)
 func (*pkg/namespace.Service).WritableHere(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)
@@ -5109,12 +5109,14 @@ func pkg/mfa/mfatest.RunPasskeys(t *testing.T, newStore pkg/mfa/mfatest.PasskeyF
 func pkg/mfa/mfatest.TestBreakGlassPasskeyKeyValidate(t *testing.T)
 func pkg/mfa/mfatest.ValidPublicKey() []byte
 func pkg/namespace.EveryNamespace(except ...pkg/namespace.Name) pkg/namespace.Filter
+func pkg/namespace.HasIDForm(s string) bool
 func pkg/namespace.NamedNamespaces(names ...pkg/namespace.Name) pkg/namespace.Filter
 func pkg/namespace.NewID() pkg/namespace.ID
 func pkg/namespace.NewService(cfg pkg/namespace.Config) (*pkg/namespace.Service, error)
 func pkg/namespace.ParseID(s string) (pkg/namespace.ID, error)
 func pkg/namespace.ParseInstallationName(s string) (pkg/namespace.InstallationName, error)
 func pkg/namespace.ParseName(s string) (pkg/namespace.Name, error)
+func pkg/namespace.ParseNewName(s string) (pkg/namespace.Name, error)
 func pkg/notify.BeforeAttempt(ctx context.Context, d pkg/notify.Delivery, sub pkg/notify.Subscription, n pkg/notify.Notification, a pkg/notify.Access) error
 func pkg/notify.ChatHost(raw string) (string, error)
 func pkg/notify.ChatPlatforms() []string
