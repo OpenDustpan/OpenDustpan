@@ -80,12 +80,24 @@ type connectPhase struct {
 
 // watch returns ctx with a trace that sets p.
 func (p *connectPhase) watch(ctx context.Context) context.Context {
-	var trace httptrace.ClientTrace
-
-	trace.TLSHandshakeStart = func() { p.server.Store(true) }
-	trace.GotConn = func(httptrace.GotConnInfo) { p.server.Store(true) }
-
-	return httptrace.WithClientTrace(ctx, &trace)
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn:              nil,
+		GotConn:              func(httptrace.GotConnInfo) { p.server.Store(true) },
+		PutIdleConn:          nil,
+		GotFirstResponseByte: nil,
+		Got100Continue:       nil,
+		Got1xxResponse:       nil,
+		DNSStart:             nil,
+		DNSDone:              nil,
+		ConnectStart:         nil,
+		ConnectDone:          nil,
+		TLSHandshakeStart:    func() { p.server.Store(true) },
+		TLSHandshakeDone:     nil,
+		WroteHeaderField:     nil,
+		WroteHeaders:         nil,
+		Wait100Continue:      nil,
+		WroteRequest:         nil,
+	})
 }
 
 // endedEarly reports whether err is the end of the connection before the client
