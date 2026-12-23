@@ -64,7 +64,8 @@ func (c jobCommits) resolve(
 
 	// Only a clear "no such branch" goes on to the tags. After any other error a tag
 	// could take the place of a branch that exists.
-	if mapped := commitError(err); !errors.Is(mapped, job.ErrRefNotFound) {
+	mapped := commitError(err)
+	if !errors.Is(err, forge.ErrNotFound) || !errors.Is(mapped, job.ErrRefNotFound) {
 		return "", false, mapped
 	}
 
@@ -82,8 +83,12 @@ func commitError(err error) error {
 	switch {
 	case errors.Is(err, context.Canceled):
 		return context.Canceled
+	case errors.Is(err, forge.ErrAddressRefused):
+		// Before the other cases: the address rules of the server refused the call. A
+		// later start fails too, and the ref can exist.
+		return identity.ErrDenied
 	case errors.Is(err, forge.ErrUnavailable), errors.Is(err, context.DeadlineExceeded):
-		// Before the other cases: an error that wraps two of them is a fault that a
+		// Before the cases below: an error that wraps two of them is a fault that a
 		// later start can pass.
 		after, _ := forge.RetryAfter(err)
 

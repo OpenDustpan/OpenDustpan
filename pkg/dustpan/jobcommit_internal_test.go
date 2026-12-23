@@ -183,6 +183,8 @@ func TestJobCommitsErrors(t *testing.T) {
 		{wrap(fmt.Errorf("%w: %w", forge.ErrNotFound, forge.ErrUnavailable)), job.ErrSourceUnavailable},
 		{wrap(forge.ErrRefused), identity.ErrDenied},
 		{wrap(forge.ErrInvalid), job.ErrRefNotFound},
+		{wrap(fmt.Errorf("%w: %w", forge.ErrInvalid, forge.ErrAddressRefused)), identity.ErrDenied},
+		{wrap(fmt.Errorf("%w: %w", forge.ErrUnavailable, forge.ErrAddressRefused)), identity.ErrDenied},
 		{wrap(forge.ErrTooLarge), errGitHostAnswer},
 		{errHostDetail, errGitHostAnswer},
 	} {
@@ -224,6 +226,44 @@ func TestJobCommitsErrors(t *testing.T) {
 		if _, err := resolveCommit(t, h, "gh-1", "acme/infra", "main"); !errors.Is(err, identity.ErrDenied) ||
 			len(h.calls) != 0 {
 			t.Errorf("Open = %v: Resolve = %v, want ErrDenied and no call", refused, err)
+		}
+	}
+}
+
+// TestJobCommitsLookForATagOnlyWithNoBranch proves that only the answer "no such
+// branch" goes on to the tags. After another error, a tag with the name of the branch
+// could take its place.
+func TestJobCommitsLookForATagOnlyWithNoBranch(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		err, want error
+		calls     []string
+	}{
+		{forge.ErrNotFound, nil, []string{"branch acme/infra v1", "tag acme/infra v1"}},
+		{forge.ErrInvalid, job.ErrRefNotFound, []string{"branch acme/infra v1"}},
+		{
+			fmt.Errorf("%w: %w", forge.ErrNotFound, forge.ErrUnavailable), job.ErrSourceUnavailable,
+			[]string{"branch acme/infra v1"},
+		},
+		{
+			fmt.Errorf("%w: %w", forge.ErrNotFound, forge.ErrAddressRefused), identity.ErrDenied,
+			[]string{"branch acme/infra v1"},
+		},
+	} {
+		h := newCommitHost()
+		h.branchErr = tt.err
+
+		_, err := resolveCommit(t, h, "gh-1", "acme/infra", "v1")
+		if !errors.Is(err, tt.want) || !slices.Equal(h.calls, tt.calls) {
+			t.Errorf(
+				"resolve after %v = %v with the calls %v, want %v with %v",
+				tt.err,
+				err,
+				h.calls,
+				tt.want,
+				tt.calls,
+			)
 		}
 	}
 }
