@@ -2,15 +2,19 @@
 
 ### Requirement: A job ends only a lock that names its job
 
-When a job token sends an unlock or a force-unlock of a workspace whose lock does not name the job of the token, the server SHALL refuse the request with 409 and keep the lock, whoever holds the lock and whatever actions the grant of the job has. The answer SHALL name the holder and say that a person ends the lock. The server SHALL write a denied audit entry. The handler of each API and the workspace service SHALL each refuse the request alone.
+When a job token sends an unlock or a force-unlock of a workspace whose lock does not name the job of the token, the server SHALL refuse the request with 403 and keep the lock, whoever holds the lock and whatever actions the grant of the job has. The answer SHALL name the holder and say that a person ends the lock. The server SHALL write a denied audit entry. The handler of each API and the workspace service SHALL each refuse the request alone.
 
 #### Scenario: The lock of another person
 - **WHEN** a person holds the lock of a workspace, and a job of another person in its apply phase with `unit:write-forced` sends a force-unlock through the TFE-compatible API or an `UNLOCK` through the HTTP backend
-- **THEN** the answer is 409 with the holder and the text "A job ends only a lock that names its job.", the lock stays, and the audit log holds one denied entry
+- **THEN** the answer is 403 with the holder and the text "A job token ends only a lock that names its job.", the lock stays, and the audit log holds one denied entry
 
 #### Scenario: The lock of another job
 - **WHEN** job A holds the lock and the job token of job B sends an unlock or a force-unlock
-- **THEN** the answer is 409, the lock stays, and the audit log holds one denied entry
+- **THEN** the answer is 403, the lock stays, and the audit log holds one denied entry
+
+#### Scenario: A lock that names no job
+- **WHEN** the lock names no job, and a principal with the credential of a job token names no job either
+- **THEN** the answer of an unlock and of a force-unlock is 403, and the lock stays
 
 #### Scenario: The own lock of the job
 - **WHEN** job A holds the lock and the job token of job A sends an unlock

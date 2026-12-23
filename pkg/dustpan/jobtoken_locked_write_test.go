@@ -302,9 +302,9 @@ func TestAnotherJobNeverEndsAJobLock(t *testing.T) {
 		want, denied int
 	}{
 		{name: "repeated LOCK", req: tofuReq("LOCK", "web", held), want: http.StatusLocked, denied: 0},
-		{name: "UNLOCK", req: tofuReq("UNLOCK", "web", held), want: http.StatusConflict, denied: 1},
-		{name: "tfe unlock", req: e.lockAction("unlock"), want: http.StatusConflict, denied: 1},
-		{name: "tfe force-unlock", req: e.lockAction("force-unlock"), want: http.StatusConflict, denied: 1},
+		{name: "UNLOCK", req: tofuReq("UNLOCK", "web", held), want: http.StatusForbidden, denied: 1},
+		{name: "tfe unlock", req: e.lockAction("unlock"), want: http.StatusForbidden, denied: 1},
+		{name: "tfe force-unlock", req: e.lockAction("force-unlock"), want: http.StatusForbidden, denied: 1},
 	} {
 		before := e.deniedEntries(t)
 
@@ -348,7 +348,7 @@ func TestAPersonEndsAJobLockByItsID(t *testing.T) {
 // TestAJobNeverEndsTheLockOfAnotherPerson sends each release of a job for a
 // lock that the administrator holds and that names no job. The grant of the job
 // has unit:write-forced and both switches are on. In the plan phase and in the
-// apply phase each release gets the lock conflict with the holder and the way
+// apply phase each release gets 403 with the holder and the way
 // out, and one denied entry. A refused LOCK shows this holder to the job before,
 // so the answer tells it nothing new. The lock stays, and the administrator
 // ends it. It fails when a release lets a job end a lock that names no job.
@@ -387,16 +387,16 @@ func TestAJobNeverEndsTheLockOfAnotherPerson(t *testing.T) {
 }
 
 // checkJobReleaseRefused sends the release r with the token of the job. It
-// checks the 409 with the holder and the way out, and the one denied entry.
+// checks the 403 with the holder and the way out, and the one denied entry.
 func (e gateEnv) checkJobReleaseRefused(t *testing.T, r gateReq, holder string) {
 	t.Helper()
 
 	before := e.deniedEntries(t)
 
 	status, body := e.send(t, e.token, r)
-	if status != http.StatusConflict || !strings.Contains(body, holder) ||
+	if status != http.StatusForbidden || !strings.Contains(body, holder) ||
 		!strings.Contains(body, tofuunit.JobUnlockText) {
-		t.Errorf("%s %s = %d %s, want 409 with the holder %s and the way out",
+		t.Errorf("%s %s = %d %s, want 403 with the holder %s and the way out",
 			r.method, r.path, status, body, holder)
 	}
 

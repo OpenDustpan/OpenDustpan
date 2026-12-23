@@ -144,8 +144,8 @@ func jobTokenLockedApply(t *testing.T, env *e2e.Env, jobID string, backendEnv []
 
 	env.Step(ctx, t, e2e.StepSpec{
 		Check: func(r e2e.Result) error {
-			if !strings.Contains(r.Stderr, "409") {
-				return fmt.Errorf("%w: the force-unlock shows no 409: %s", errUnexpected, r.Stderr)
+			if !strings.Contains(r.Stderr, "Unexpected HTTP response code 403") {
+				return fmt.Errorf("%w: the force-unlock shows no 403: %s", errUnexpected, r.Stderr)
 			}
 
 			return nil
@@ -187,7 +187,7 @@ func jobTokenForeignLock(t *testing.T, env *e2e.Env, token string) {
 		Env:  backendEnv, Stdin: "", Fail: false, Redact: false,
 	})
 	env.Step(ctx, t, e2e.StepSpec{
-		Check: failsWith("Unexpected HTTP response code 409"), Name: "force-unlock the lock of another person",
+		Check: failsWith("Unexpected HTTP response code 403"), Name: "force-unlock the lock of another person",
 		Args: []string{"force-unlock", "-force", "-no-color", "e2e-lock-2"},
 		Env:  backendEnv, Stdin: "", Fail: true, Redact: false,
 	})
@@ -197,9 +197,9 @@ func jobTokenForeignLock(t *testing.T, env *e2e.Env, token string) {
 	id := jobsWorkspaceID(ctx, t, env)
 
 	status, body, err = env.TFEStatus(ctx, token, http.MethodPost, "/api/v2/workspaces/"+id+"/actions/force-unlock", "")
-	if err != nil || status != http.StatusConflict ||
-		!strings.Contains(body, "A job ends only a lock that names its job.") {
-		t.Fatalf("TFE-compatible force-unlock by the job = %d %s, %v; want 409 with the rule", status, body, err)
+	if err != nil || status != http.StatusForbidden ||
+		!strings.Contains(body, "A job token ends only a lock that names its job.") {
+		t.Fatalf("TFE-compatible force-unlock by the job = %d %s, %v; want 403 with the rule", status, body, err)
 	}
 
 	status, body, err = env.TFEStatusB(ctx, "UNLOCK", path, tofuHTTPForceLock)

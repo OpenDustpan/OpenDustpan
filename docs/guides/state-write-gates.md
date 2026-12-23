@@ -167,19 +167,19 @@ such a lock: it gets 423 with the lock info.
 A lock that a job token takes through the HTTP backend stores the ID of its job
 too, so only that job writes state under it. The refusal of a `LOCK` names the ID
 of the lock, but another job cannot use this ID. Its `LOCK` with the same ID gets
-423, and its `UNLOCK` gets 409.
+423, and its `UNLOCK` gets 403.
 
 A job ends only a lock that names its job. This rule holds for an unlock and for
 a force-unlock, on both APIs, and `unit:write-forced` does not change it. The
-answer is 409. It names the holder of the lock and says that a person ends the
+answer is 403. It names the holder of the lock and says that a person ends the
 lock. The server writes a denied entry to the audit log.
 
 A person with another credential can end the lock of a job. The person who holds
 the lock names its ID in `tofu force-unlock`. Each other person also needs
 `unit:write-forced`.
 
-OpenTofu does not show the text of this 409. In a job, `tofu force-unlock` with
-the HTTP backend shows `Unexpected HTTP response code 409`. Look at the denied
+OpenTofu does not show the text of this 403. In a job, `tofu force-unlock` with
+the HTTP backend shows `Unexpected HTTP response code 403`. Look at the denied
 entry in the audit log.
 
 A lock that an access token takes through the HTTP backend stores no token. A

@@ -21,7 +21,8 @@ import (
 )
 
 // bindingAuth knows tokens of the one subject alice: two stored access tokens,
-// a job token of job-a, and an access token with no token ID.
+// a job token of job-a, a broken job token that names no job, and an access token
+// with no token ID.
 type bindingAuth struct{}
 
 func (bindingAuth) AuthenticateToken(_ context.Context, raw string) (identity.Principal, error) {
@@ -39,6 +40,8 @@ func (bindingAuth) AuthenticateToken(_ context.Context, raw string) (identity.Pr
 	case "bind-job-a":
 		p.Credential = identity.CredentialJobToken
 		p.JobID = "job-a"
+	case "bind-job-none":
+		p.Credential = identity.CredentialJobToken
 	case "bind-no-id":
 	default:
 		return identity.Principal{}, identity.ErrUnauthenticated
@@ -269,7 +272,7 @@ func deniedLockEntries(t *testing.T, entries *testAudit) int {
 // TestUnlockByAJobNeedsItsOwnLock unlocks with the ID of the lock. The
 // workspace port compares only the subject, so the handler is the only check
 // of the job. A job ends only its own lock: each other lock, whoever holds it,
-// gives 409 with the holder and the way out and one denied entry, and the lock
+// gives 403 with the holder and the way out and one denied entry, and the lock
 // stays. The person of the job still unlocks by the
 // ID. It fails when the handler stops comparing the job.
 func TestUnlockByAJobNeedsItsOwnLock(t *testing.T) {
@@ -284,6 +287,8 @@ func TestUnlockByAJobNeedsItsOwnLock(t *testing.T) {
 		{name: "another job of another person", holder: "bob", lockJob: "job-b", caller: "bind-job-a", refused: true},
 		{name: "the lock of the person of the job", holder: "alice", lockJob: "", caller: "bind-job-a", refused: true},
 		{name: "the lock of another person", holder: "bob", lockJob: "", caller: "bind-job-a", refused: true},
+		{name: "no job and a lock of no job", holder: "alice", lockJob: "", caller: "bind-job-none", refused: true},
+		{name: "no job and a lock of a job", holder: "alice", lockJob: "job-b", caller: "bind-job-none", refused: true},
 		{name: "the person of the job", holder: "alice", lockJob: "job-b", caller: "bind-token-a", refused: false},
 		{name: "a person who forces", holder: "bob", lockJob: "", caller: "bind-token-a", refused: false},
 	}
@@ -308,7 +313,7 @@ func TestUnlockByAJobNeedsItsOwnLock(t *testing.T) {
 
 			want, wantDenied := http.StatusOK, 0
 			if tc.refused {
-				want, wantDenied = http.StatusConflict, 1
+				want, wantDenied = http.StatusForbidden, 1
 			}
 
 			if rec.Code != want || units.ws.Lock.Locked() != tc.refused {
@@ -344,7 +349,7 @@ func checkJobUnlockText(t *testing.T, body []byte, holder string) {
 
 // TestForceUnlockAuditsTheJobRefusalOfTheService lets the handler see a lock
 // that names the job under another holder, so the handler has no reason to
-// refuse, while the service refuses the force-unlock. The answer is 409 with the
+// refuse, while the service refuses the force-unlock. The answer is 403 with the
 // way out and one denied entry. It fails when the handler stops
 // writing the entry of a refusal of the service.
 func TestForceUnlockAuditsTheJobRefusalOfTheService(t *testing.T) {
@@ -368,8 +373,8 @@ func TestForceUnlockAuditsTheJobRefusalOfTheService(t *testing.T) {
 	}
 
 	rec := do(h, "UNLOCK", unitPath, lockBody(lockOne, "bob"), bearer("bind-job-a"))
-	if rec.Code != http.StatusConflict || deniedLockEntries(t, entries) != 1 {
-		t.Fatalf("status %d with %d denied entries, want 409 and 1: %s",
+	if rec.Code != http.StatusForbidden || deniedLockEntries(t, entries) != 1 {
+		t.Fatalf("status %d with %d denied entries, want 403 and 1: %s",
 			rec.Code, deniedLockEntries(t, entries), rec.Body)
 	}
 

@@ -75,13 +75,13 @@ that the first release notes must hold.
   a lock that names its job.
 - A job ends only a lock that names its job. Before, a job in its apply phase
   could end a lock of another person when its grant had `unit:write-forced`. Now
-  the answer is 409. What to do: if a job runs `tofu force-unlock` for a lock
+  the answer is 403. What to do: if a job runs `tofu force-unlock` for a lock
   that it did not take, remove this step. A person ends that lock.
 - A lock from an earlier build names no job. A job that holds such a lock
   during the upgrade cannot write its state or end the lock. OpenTofu shows
   `Error saving state: HTTP error: 423`, and then
   `Error releasing the state lock` with
-  `Unexpected HTTP response code 409`.
+  `Unexpected HTTP response code 403`.
 - OpenTofu then writes the state to the file `errored.tfstate` in the working
   directory of the command. The server does not have this state. If the runner
   deletes the directory, the state is lost.

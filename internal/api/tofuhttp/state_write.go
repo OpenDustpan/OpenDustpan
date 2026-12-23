@@ -280,13 +280,12 @@ func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	return l.JobID != ""
 }
 
-// lockTakenByOtherJob reports whether p is a job token, and the lock l does not
-// name the job of p. Such a caller never ends the lock, whoever holds it, also
-// with a force-unlock.
+// lockTakenByOtherJob reports whether p carries a mark of a job token, and the
+// lock l does not name the job of p. Such a caller never ends the lock, whoever
+// holds it, also with a force-unlock. A lock that names no job is the lock of no
+// job, also for a job token that names no job: its mark is not empty.
 func lockTakenByOtherJob(l workspace.Lock, p identity.Principal) bool {
-	jobID := p.JobTokenID()
-
-	return l.Locked() && jobID != "" && jobID != l.JobID
+	return l.Locked() && p.ClaimsJob() && p.JobMark() != l.JobID
 }
 
 // refuseLockOfOtherToken answers 423 with the lock info, and writes the
@@ -433,7 +432,7 @@ func (h *Handler) forceUnlockWorkspace(
 	// The job of a job token is the origin of the release: the state version
 	// that the release publishes records it.
 	_, _, err = h.ws.ForceUnlockLock(
-		workspace.WithJob(ctx, c.principal.JobTokenID()),
+		workspace.WithJob(ctx, c.principal.JobMark()),
 		ws.ID,
 		expect,
 		c.principal.Subject,

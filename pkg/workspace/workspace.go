@@ -414,7 +414,9 @@ func (w Workspace) refuseOtherBinding(holder, tokenID, jobID string) error {
 
 // refuseOtherJob refuses a caller that is the job jobID when the lock of w
 // does not name this job, whoever holds the lock: ErrLockTokenMismatch. An
-// empty jobID is a caller with no job token, and gives nil.
+// empty jobID is a caller with no mark of a job token, and gives nil. So a lock
+// that names no job is never the lock of a job: a caller with a broken job token
+// names an ID that no job has (identity.Principal.JobMark).
 func (w Workspace) refuseOtherJob(jobID string) error {
 	if !w.Lock.Locked() || jobID == "" || jobID == w.Lock.JobID {
 		return nil

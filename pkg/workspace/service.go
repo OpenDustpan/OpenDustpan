@@ -1098,20 +1098,22 @@ func (s *Service) UnlockLock(ctx context.Context, id ID, lockID, holder string) 
 			return w, errRepeated
 		}
 
-		given := Lock{LockedAt: time.Time{}, ID: lockID, Holder: "", Reason: "", TokenID: "", JobID: ""}
-
-		if lockErr := checkLockID(w, given); lockErr != nil {
-			return Workspace{}, lockErr
-		}
-
 		// A job token has the subject of the person who started the job, and the
 		// refusal of a lock request names the lock ID. So neither the holder nor
 		// the ID tells this job from another job of the same person.
 		//
-		// Defense in depth: the HTTP backend handler refuses this unlock too, from
-		// its own read of the workspace. This check does not rely on that refusal.
+		// Defense in depth: both API handlers refuse this unlock too, from
+		// their own read of the workspace. This check does not rely on them. It comes
+		// before the check of the lock ID, so a job gets one answer for each lock
+		// that does not name it.
 		if jobErr := w.refuseOtherJob(JobFrom(ctx)); jobErr != nil {
 			return Workspace{}, jobErr
+		}
+
+		given := Lock{LockedAt: time.Time{}, ID: lockID, Holder: "", Reason: "", TokenID: "", JobID: ""}
+
+		if lockErr := checkLockID(w, given); lockErr != nil {
+			return Workspace{}, lockErr
 		}
 
 		// Defense in depth: the TFE handler passes the token of the caller; this
@@ -1149,11 +1151,11 @@ func checkLockID(w Workspace, expect Lock) error {
 // of the workspace. This check does not rely on those refusals or on the
 // permission of the caller.
 func checkForcedRelease(ctx context.Context, w Workspace, expect Lock) error {
-	if err := checkLockID(w, expect); err != nil {
+	if err := w.refuseOtherJob(JobFrom(ctx)); err != nil {
 		return err
 	}
 
-	return w.refuseOtherJob(JobFrom(ctx))
+	return checkLockID(w, expect)
 }
 
 // ForceUnlock releases the lock whoever holds it, as `tofu force-unlock` does.
