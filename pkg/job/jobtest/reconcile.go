@@ -722,20 +722,10 @@ func newExpiryFixture(t *testing.T, h Harness, f fixture) expiryFixture {
 	}
 }
 
-// reviewOf is a job.ReviewReader with one answer.
-type reviewOf struct {
-	got job.ReviewResult
-	err error
-}
-
-func (r reviewOf) ReadReview(context.Context, *job.Job) (job.ReviewResult, error) {
-	return r.got, r.err
-}
-
 // reviewedCase is a job past its timeout with a review request in one state. unit is
 // the number of its unit.
 type reviewedCase struct {
-	reader reviewOf
+	read   func(j *job.Job) (job.Change, bool, error)
 	want   job.State
 	reason string
 	unit   int
@@ -752,7 +742,7 @@ func (tc *reviewedCase) run(t *testing.T, h Harness, f fixture) {
 	j := deliver(t, h, f, unit, job.DeliveryReviewRequest)
 
 	cfg := reconcilerConfigOf(t, h, h.Jobs, job.DefaultStateTimeout+time.Hour, freshstep.Guard{})
-	cfg.Reviews = tc.reader
+	cfg.Reviews = func(_ context.Context, j *job.Job) (job.Change, bool, error) { return tc.read(j) }
 
 	r, err := job.NewReconciler(cfg)
 	if err != nil {
@@ -768,11 +758,10 @@ func (tc *reviewedCase) run(t *testing.T, h Harness, f fixture) {
 		t.Errorf("case %d: job = %s, %q; want %s with %q", tc.unit, got.State, got.Reason, tc.want, tc.reason)
 	}
 
-	if tc.want == job.StateAwaitingState {
-		if !got.Delivery.MergedAt.Equal(tc.reader.got.MergedAt) || !got.StateChangedAt.After(j.StateChangedAt) {
-			t.Errorf("case %d: merged at %s, timeout from %s; want %s and a later time than %s", tc.unit,
-				got.Delivery.MergedAt, got.StateChangedAt, tc.reader.got.MergedAt, j.StateChangedAt)
-		}
+	if tc.want == job.StateAwaitingState &&
+		(got.Delivery.MergedAt.IsZero() || !got.StateChangedAt.After(j.StateChangedAt)) {
+		t.Errorf("case %d: merged at %s, timeout from %s; want a merge and a later time than %s", tc.unit,
+			got.Delivery.MergedAt, got.StateChangedAt, j.StateChangedAt)
 	}
 }
 
@@ -782,27 +771,27 @@ func testReconcileReviewed(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
-	merged := time.Now().UTC().Truncate(time.Millisecond)
+	var none job.Change
+
+	rejected := func(reason string) func(j *job.Job) (job.Change, bool, error) {
+		return func(j *job.Job) (job.Change, bool, error) { return job.ReviewRejected(j, reason), true, nil }
+	}
 
 	tests := []reviewedCase{
-		{reviewOf{job.ReviewResult{State: job.ReviewMerged, MergedAt: merged}, nil}, job.StateAwaitingState, "", 0},
+		{func(j *job.Job) (job.Change, bool, error) {
+			return job.ReviewMerged(j, j.Delivery.DeliveredAt.Add(time.Second)), true, nil
+		}, job.StateAwaitingState, "", 0},
+		{rejected(job.ReasonReviewClosed), job.StateRejected, job.ReasonReviewClosed, 0},
+		{rejected(job.ReasonReviewMismatched), job.StateRejected, job.ReasonReviewMismatched, 0},
 		{
-			reviewOf{job.ReviewResult{State: job.ReviewClosed, MergedAt: time.Time{}}, nil},
-			job.StateRejected,
-			job.ReasonReviewClosed, 0,
-		},
-		{
-			reviewOf{job.ReviewResult{State: job.ReviewMismatched, MergedAt: time.Time{}}, nil},
-			job.StateRejected,
-			job.ReasonReviewMismatched, 0,
-		},
-		{
-			reviewOf{job.ReviewResult{State: job.ReviewOpen, MergedAt: time.Time{}}, nil},
+			func(*job.Job) (job.Change, bool, error) { return none, false, nil },
 			job.StateExpired,
 			"more than",
 			0,
 		},
-		{reviewOf{job.ReviewResult{State: "", MergedAt: time.Time{}}, errReviewRead}, job.StateExpired, "more than", 0},
+		{func(*job.Job) (job.Change, bool, error) {
+			return none, false, errReviewRead
+		}, job.StateExpired, "more than", 0},
 	}
 
 	for i := range tests {

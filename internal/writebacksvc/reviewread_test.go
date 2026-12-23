@@ -131,6 +131,14 @@ func (w *watched) watch(key string) error {
 	return err
 }
 
+// The ends of a review request in a case.
+const (
+	reviewOpen       = "open"
+	reviewMerged     = "merged"
+	reviewClosed     = "closed"
+	reviewMismatched = "mismatched"
+)
+
 const watchKey = jobID + "/job.review-watch"
 
 const (
@@ -144,25 +152,25 @@ func TestReviewResult(t *testing.T) {
 
 	tests := map[string]struct {
 		change func(w *watched)
-		want   job.ReviewState
+		want   string
 	}{
-		"open":   {func(*watched) {}, job.ReviewOpen},
-		"closed": {func(w *watched) { w.reviews[0].State = forge.ReviewClosed }, job.ReviewClosed},
-		"a merge, or a squash with other changes": {func(w *watched) { w.merge(heldText) }, job.ReviewMerged},
-		"a merge with no edit in it":              {func(w *watched) { w.merge(mergedNone) }, job.ReviewMismatched},
+		"open":   {func(*watched) {}, reviewOpen},
+		"closed": {func(w *watched) { w.reviews[0].State = forge.ReviewClosed }, reviewClosed},
+		"a merge, or a squash with other changes": {func(w *watched) { w.merge(heldText) }, reviewMerged},
+		"a merge with no edit in it":              {func(w *watched) { w.merge(mergedNone) }, reviewMismatched},
 		"a merge that deletes the file": {func(w *watched) {
 			w.merge(heldText)
 			w.files[merged] = map[string]string{"live/other.txt": ""}
-		}, job.ReviewMismatched},
-		"a merge with a file that is not valid": {func(w *watched) { w.merge("{") }, job.ReviewMismatched},
+		}, reviewMismatched},
+		"a merge with a file that is not valid": {func(w *watched) { w.merge("{") }, reviewMismatched},
 		"a merge into a different branch": {func(w *watched) {
 			w.merge(heldText)
 			w.reviews[0].Target = "release"
-		}, job.ReviewMismatched},
+		}, reviewMismatched},
 		"the merge of a person's own review request": {func(w *watched) {
 			w.merge(heldText)
 			w.person = true
-		}, job.ReviewMerged},
+		}, reviewMerged},
 	}
 
 	for name, tc := range tests {
@@ -182,10 +190,10 @@ func TestReviewResult(t *testing.T) {
 }
 
 // wantResult checks the change of the job and its audit entry.
-func (w *watched) wantResult(want job.ReviewState) {
+func (w *watched) wantResult(want string) {
 	w.t.Helper()
 
-	if want == job.ReviewOpen {
+	if want == reviewOpen {
 		if len(w.applied) != 0 {
 			w.t.Errorf("changes = %+v, want none", w.applied)
 		}
@@ -205,19 +213,19 @@ func (w *watched) wantResult(want job.ReviewState) {
 	}
 }
 
-func (w *watched) checkChange(want job.ReviewState) {
+func (w *watched) checkChange(want string) {
 	w.t.Helper()
 
 	c := w.applied[0]
-	event, reason := job.EventRejected, map[job.ReviewState]string{
-		job.ReviewClosed: job.ReasonReviewClosed, job.ReviewMismatched: job.ReasonReviewMismatched,
+	event, reason := job.EventRejected, map[string]string{
+		reviewClosed: job.ReasonReviewClosed, reviewMismatched: job.ReasonReviewMismatched,
 	}[want]
 
-	if want == job.ReviewMerged {
+	if want == reviewMerged {
 		event = job.EventMerged
 	}
 
-	if c.Event != event || c.Reason != reason || c.MergedAt.Equal(w.now) != (want == job.ReviewMerged) {
+	if c.Event != event || c.Reason != reason || c.MergedAt.Equal(w.now) != (want == reviewMerged) {
 		w.t.Errorf("change = %s, %q, %s; want %s, %q", c.Event, c.Reason, c.MergedAt, event, reason)
 	}
 }

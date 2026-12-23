@@ -235,9 +235,12 @@ type ServiceConfig struct {
 	Owners UnitOwnerReader
 	// GroupNames is required when a unit owner names a group.
 	GroupNames GroupNames
-	// Reviews reads the review request of a job before a cancel. Nil reads none, so
-	// a cancel does not see a merge that no event reported.
-	Reviews ReviewReader
+	// Reviews reads the review request of a job that waits for it (Job.WaitsForReview)
+	// before a cancel, and returns the change that it makes: ReviewMerged or
+	// ReviewRejected. It returns false for an open one. Each error means that the
+	// state is not known. Nil reads none, so a cancel does not see a merge
+	// that no event reported.
+	Reviews func(ctx context.Context, j *Job) (Change, bool, error)
 	// MaxPlanAge is the oldest plan that Approve accepts. Zero takes
 	// DefaultMaxPlanAge. The state version of the plan is checked against the
 	// plan itself at approval: a state change after the plan is caught by the
@@ -298,7 +301,7 @@ type service struct {
 	groupNames   GroupNames
 	maxPlanAge   time.Duration
 	artifacts    ArtifactStore
-	reviews      ReviewReader
+	reviews      func(ctx context.Context, j *Job) (Change, bool, error)
 	fresh        freshstep.Guard
 }
 

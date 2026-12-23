@@ -56,8 +56,8 @@ type ReviewsConfig struct {
 	Logger *slog.Logger
 }
 
-// Reviews reads the review requests of write-back jobs. It implements
-// job.ReviewReader, and it runs the operation job.KindReviewWatch.
+// Reviews reads the review requests of write-back jobs. Read is the
+// field Reviews of the job service and of the reconcile. Reviews also runs the operation job.KindReviewWatch.
 type Reviews struct{ cfg ReviewsConfig }
 
 // NewReviews returns the reader. It returns ErrConfig when a dependency is missing.
@@ -74,76 +74,78 @@ func NewReviews(cfg ReviewsConfig) (*Reviews, error) {
 	return &Reviews{cfg: cfg}, nil
 }
 
-// ReadReview implements job.ReviewReader. It finds the review request from the
+// Read returns the change that the review request of j makes, and false while it is
+// open. It finds the review request from the
 // branch in the intent of the job. A squash or a rebase makes a new commit, so the
 // values in the files decide and not the commit.
-func (s *Reviews) ReadReview(ctx context.Context, j *job.Job) (job.ReviewResult, error) {
-	var none job.ReviewResult
+func (s *Reviews) Read(ctx context.Context, j *job.Job) (job.Change, bool, error) {
+	var none job.Change
 
 	if j.Intent == nil || j.Spec.Delivery != job.DeliveryReviewRequest {
-		return none, fmt.Errorf("%w: the job has no review request", job.ErrInvalid)
+		return none, false, fmt.Errorf("%w: the job has no review request", job.ErrInvalid)
 	}
 
 	e, err := newEdits(&j.Spec)
 	if err != nil {
-		return none, err
+		return none, false, err
 	}
 
 	host, err := s.cfg.OpenHost(ctx, s.entry(j, "the server cannot open the connection"), j.Spec.Unit.Namespace(),
 		j.Spec.Location.Connection)
 	if err != nil {
-		return none, fmt.Errorf("open the Git host connection: %w", err)
+		return none, false, fmt.Errorf("open the Git host connection: %w", err)
 	}
 
 	got, _, err := host.FindReview(ctx, e.repo, j.Intent.Branch, e.ref)
 	if err != nil {
-		return none, fmt.Errorf("find the review request: %w", err)
+		return none, false, fmt.Errorf("find the review request: %w", err)
 	}
 
 	// Defense in depth: the port returns only a review request of this branch in this
 	// repository. This check stays so that an adapter with a wrong filter cannot end
 	// the job with the review request of a different change.
 	if got.Branch != j.Intent.Branch || got.FromFork() {
-		return none, forge.Unavailable(0, "the Git host gave a different review request")
+		return none, false, forge.Unavailable(0, "the Git host gave a different review request")
 	}
 
-	return e.outcome(ctx, readerOf(host), &got)
+	return e.outcome(ctx, readerOf(host), j, &got)
 }
 
-// outcome returns the state of the review request got for the edits e.
-func (e *edits) outcome(ctx context.Context, get reader, got *forge.Review) (job.ReviewResult, error) {
-	result := func(s job.ReviewState) job.ReviewResult { return job.ReviewResult{State: s, MergedAt: time.Time{}} }
+// outcome returns the change that the review request got makes to the job j with the
+// edits e.
+func (e *edits) outcome(ctx context.Context, get reader, j *job.Job, got *forge.Review) (job.Change, bool, error) {
+	var none job.Change
 
 	switch got.State {
 	case forge.ReviewOpen:
-		return result(job.ReviewOpen), nil
+		return none, false, nil
 	case forge.ReviewClosed:
-		return result(job.ReviewClosed), nil
+		return job.ReviewRejected(j, job.ReasonReviewClosed), true, nil
 	case forge.ReviewMerged:
 	default:
-		return result(""), forge.Unavailable(0, "the Git host gave a review request with no known state")
+		return none, false, forge.Unavailable(0, "the Git host gave a review request with no known state")
 	}
 
 	if got.Target != e.ref {
-		return result(job.ReviewMismatched), nil
+		return job.ReviewRejected(j, job.ReasonReviewMismatched), true, nil
 	}
 
 	// Defense in depth: the port gives a time and a commit for each merge. This check
 	// stays so that an answer without one never counts as a merge.
 	if got.MergedAt.IsZero() || forge.ValidateCommitID(got.MergeCommit) != nil {
-		return result(""), forge.Unavailable(0, "the Git host gave a merge with no time or no commit")
+		return none, false, forge.Unavailable(0, "the Git host gave a merge with no time or no commit")
 	}
 
 	held, err := e.heldAt(ctx, get, got.MergeCommit)
 	if err != nil {
-		return result(""), err
+		return none, false, err
 	}
 
 	if !held {
-		return result(job.ReviewMismatched), nil
+		return job.ReviewRejected(j, job.ReasonReviewMismatched), true, nil
 	}
 
-	return job.ReviewResult{State: job.ReviewMerged, MergedAt: got.MergedAt}, nil
+	return job.ReviewMerged(j, got.MergedAt), true, nil
 }
 
 // heldAt reports whether the files at commit have the values of the edits.
@@ -223,18 +225,9 @@ func (s *Reviews) Watch(ctx context.Context, id job.ID) error {
 		return fmt.Errorf("read the namespace of a review request: %w", err)
 	}
 
-	r, err := s.ReadReview(ctx, &j)
-	if err != nil {
+	c, found, err := s.Read(ctx, &j)
+	if err != nil || !found {
 		return err
-	}
-
-	c, found, err := job.ReviewChange(&j, r)
-	if err != nil {
-		return fmt.Errorf("read the result of the review request: %w", err)
-	}
-
-	if !found {
-		return nil
 	}
 
 	reason := c.Reason

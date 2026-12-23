@@ -84,8 +84,11 @@ type ReconcilerConfig struct {
 	// records auth none. Make it with NewFreshGuard. The zero value requires
 	// the step: fail closed.
 	FreshGuard freshstep.Guard
-	// Reviews reads the review request of a job before it expires. Nil reads none.
-	Reviews ReviewReader
+	// Reviews reads the review request of a job that waits for it (Job.WaitsForReview)
+	// before it expires, and returns the change that it makes: ReviewMerged or
+	// ReviewRejected. It returns false for an open one. Each error means that the
+	// state is not known. Nil reads none.
+	Reviews func(ctx context.Context, j *Job) (Change, bool, error)
 	// Batch is the number of jobs that one query reads. Zero takes
 	// DefaultReconcileBatch.
 	Batch int

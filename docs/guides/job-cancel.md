@@ -56,6 +56,7 @@ Read `state` in the response.
 | `canceled` | The job stopped. No further cancel request is necessary. |
 | `succeeded` | The last phase finished before the runner saw the request. Check the result. |
 | `failed` | Check the job logs and the resources before you retry. |
+| `rejected` | A person closed the pull request or merge request, or merged it without the change of the job. The `reason` says which. |
 | `awaiting-state` | The job already delivered its commit. If its pull request or merge request is not merged, you can send the cancel request again. Otherwise, wait for the state version and read the job again. |
 
 ## If the request fails

@@ -117,15 +117,17 @@ func newWriteBackReviews(svc services, cfg *settings) (*writebacksvc.Reviews, er
 	return reviews, nil
 }
 
-// reviewReaderOf returns the reader for the job service and the reconcile. A typed
-// nil would pass their nil check, so it returns a nil interface for no reader.
-func reviewReaderOf(svc services, cfg *settings) (job.ReviewReader, error) { //nolint:ireturn // See above.
+// reviewReaderOf returns the function that reads a review request for the job service
+// and the reconcile, or nil for a server with no reader.
+func reviewReaderOf(
+	svc services, cfg *settings,
+) (func(ctx context.Context, j *job.Job) (job.Change, bool, error), error) {
 	reviews, err := newWriteBackReviews(svc, cfg)
 	if err != nil || reviews == nil {
 		return nil, err
 	}
 
-	return reviews, nil
+	return reviews.Read, nil
 }
 
 // takesWrites returns an error that wraps maintenance.ErrInMaintenance when the

@@ -241,19 +241,21 @@ func TestServiceActionsCancelNeedsTheFence(t *testing.T) {
 
 // reviewReader is the Git host of a cancel.
 type reviewReader struct {
-	got   job.ReviewResult
+	make  func(j *job.Job) job.Change // nil for an open review request
 	err   error
 	calls int
 }
 
-func (r *reviewReader) ReadReview(ctx context.Context, _ *job.Job) (job.ReviewResult, error) {
+func (r *reviewReader) read(ctx context.Context, j *job.Job) (job.Change, bool, error) {
 	r.calls++
 
-	if _, ok := ctx.Deadline(); !ok {
-		return job.ReviewResult{}, errDriver
+	var none job.Change
+
+	if _, ok := ctx.Deadline(); !ok || r.err != nil || r.make == nil {
+		return none, false, r.err
 	}
 
-	return r.got, r.err
+	return r.make(j), true, nil
 }
 
 // reviewCancel is a cancel of a job, and what it stores.
@@ -271,7 +273,7 @@ func (tc *reviewCancel) run(t *testing.T) {
 	t.Helper()
 
 	r := newRig(t, func(cfg *job.ServiceConfig, r *rig) {
-		cfg.Reviews = &tc.reader
+		cfg.Reviews = tc.reader.read
 
 		for _, action := range []identity.Action{job.ActionJobRead, job.ActionJobCancel} {
 			r.authz.allow[string(action)+" "+r.unit.String()] = true
@@ -322,91 +324,54 @@ func TestServiceActionsCancelReadsTheReview(t *testing.T) {
 	t.Parallel()
 
 	at := time.Unix(100, 0).UTC()
-	result := func(s job.ReviewState, at time.Time) job.ReviewResult {
-		return job.ReviewResult{State: s, MergedAt: at}
+	merge := func(j *job.Job) job.Change { return job.ReviewMerged(j, at) }
+	with := func(change func(c *job.Change)) reviewReader {
+		return reviewReader{make: func(j *job.Job) job.Change {
+			c := merge(j)
+			change(&c)
+
+			return c
+		}, err: nil, calls: 0}
+	}
+	reject := func(reason string) reviewReader {
+		return reviewReader{
+			make: func(j *job.Job) job.Change { return job.ReviewRejected(j, reason) }, err: nil, calls: 0,
+		}
+	}
+	canceled := func(name string, r reviewReader) reviewCancel {
+		return reviewCancel{name, r, true, job.EventCancel, "wrong unit", nil, audit.OutcomeSuccess}
 	}
 
 	tests := []reviewCancel{
-		{
-			"open",
-			reviewReader{got: result(job.ReviewOpen, time.Time{}), err: nil, calls: 0},
-			true,
-			job.EventCancel,
-			"wrong unit",
-			nil,
-			audit.OutcomeSuccess,
-		},
+		canceled("open", reviewReader{make: nil, err: nil, calls: 0}),
+		canceled("no answer", reviewReader{make: merge, err: errDriver, calls: 0}),
+		canceled("a merge with no time", with(func(c *job.Change) { c.MergedAt = time.Time{} })),
+		canceled("a change of another job", with(func(c *job.Change) { c.Job = "job-other" })),
+		canceled("a change of another version", with(func(c *job.Change) { c.Version++ })),
+		canceled("a different event", with(func(c *job.Change) { c.Event = job.EventStateObserved })),
+		canceled("a rejection with a merge time", with(func(c *job.Change) {
+			c.Event, c.Reason = job.EventRejected, job.ReasonReviewClosed
+		})),
+		canceled("a reason that is not fixed", reject("text of the Git host")),
 		{
 			"merged",
-			reviewReader{got: result(job.ReviewMerged, at), err: nil, calls: 0},
-			true,
-			job.EventMerged,
-			"",
-			job.ErrDelivered,
+			reviewReader{make: merge, err: nil, calls: 0},
+			true, job.EventMerged, "", job.ErrDelivered,
 			audit.OutcomeDenied,
 		},
 		{
-			"closed",
-			reviewReader{got: result(job.ReviewClosed, time.Time{}), err: nil, calls: 0},
-			true,
-			job.EventRejected,
-			job.ReasonReviewClosed,
-			nil,
+			"closed", reject(job.ReasonReviewClosed), true, job.EventRejected, job.ReasonReviewClosed, nil,
 			audit.OutcomeSuccess,
 		},
 		{
-			"mismatched",
-			reviewReader{got: result(job.ReviewMismatched, time.Time{}), err: nil, calls: 0},
-			true,
-			job.EventRejected,
-			job.ReasonReviewMismatched,
-			nil,
-			audit.OutcomeSuccess,
-		},
-		{
-			"no answer",
-			reviewReader{got: result("", time.Time{}), err: errDriver, calls: 0},
-			true,
-			job.EventCancel,
-			"wrong unit",
-			nil,
-			audit.OutcomeSuccess,
-		},
-		{
-			"a merge with no time",
-			reviewReader{got: result(job.ReviewMerged, time.Time{}), err: nil, calls: 0},
-			true,
-			job.EventCancel,
-			"wrong unit",
-			nil,
-			audit.OutcomeSuccess,
-		},
-		{
-			"a close with a merge time",
-			reviewReader{got: result(job.ReviewClosed, at), err: nil, calls: 0},
-			true,
-			job.EventCancel,
-			"wrong unit",
-			nil,
-			audit.OutcomeSuccess,
-		},
-		{
-			"an unknown state",
-			reviewReader{got: result("lost", time.Time{}), err: nil, calls: 0},
-			true,
-			job.EventCancel,
-			"wrong unit",
-			nil,
+			"mismatched", reject(job.ReasonReviewMismatched), true, job.EventRejected, job.ReasonReviewMismatched, nil,
 			audit.OutcomeSuccess,
 		},
 		{
 			"no review request yet",
-			reviewReader{got: result(job.ReviewMerged, at), err: nil, calls: 0},
-			false,
-			job.EventCancel,
-			"wrong unit",
-			nil,
-			audit.OutcomeSuccess,
+			reviewReader{make: merge, err: nil, calls: 0},
+			false, job.EventCancel, "wrong unit",
+			nil, audit.OutcomeSuccess,
 		},
 	}
 

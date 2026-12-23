@@ -47,6 +47,8 @@ type abandonWorld struct {
 	fence namespace.Fence
 	unit  identity.Object
 	conn  string
+	// beforeRecord runs between the open of the review request and its record.
+	beforeRecord func()
 }
 
 // abandonEntry returns an audit entry of the test for object.
@@ -312,6 +314,10 @@ func (w *abandonWorld) deliver(t *testing.T) (job.ID, string) {
 	})
 	if err != nil {
 		t.Fatalf("open the review request: %v", err)
+	}
+
+	if w.beforeRecord != nil {
+		w.beforeRecord()
 	}
 
 	err = records.Delivered(ctx, claim, job.DeliveryResult{
