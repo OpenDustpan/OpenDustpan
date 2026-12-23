@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/apidesc/headertest"
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -293,5 +294,42 @@ func TestAgreementDeleteKeyInUse(t *testing.T) {
 	status, body = serveMaintenance(t, newAgreementHandler(t, st, "ffffffffffffffff"), http.MethodDelete, path, "")
 	if status != http.StatusNoContent {
 		t.Errorf("DELETE %s on a server with another key: status %d, body %s, want 204", path, status, body)
+	}
+}
+
+// agreementScenarios returns the scenarios of the deletes of the record, for the
+// check of the header flags.
+func agreementScenarios() map[string]headertest.Scenario {
+	scenario := func(target func(ids agreementIDs) string) headertest.Scenario {
+		return func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			st := openEpochStore(t)
+			path := target(seedAgreement(t, st))
+			handler := newAgreementHandler(t, st, "")
+
+			return headertest.Probe{
+				ETag: "",
+				Send: func(headers map[string]string) headertest.Answer {
+					req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, path, http.NoBody)
+					req.Header.Set("Authorization", "Bearer test-token")
+
+					for name, value := range headers {
+						req.Header.Set(name, value)
+					}
+
+					rec := httptest.NewRecorder()
+					handler.ServeHTTP(rec, req)
+
+					return headertest.Answer{Status: rec.Code, Header: rec.Header(), Body: rec.Body.String()}
+				},
+				Replayed: nil,
+			}
+		}
+	}
+
+	return map[string]headertest.Scenario{
+		"deleteAuditSigningKey": scenario(func(ids agreementIDs) string { return signingKeysRoute + "/" + ids.key }),
+		"deleteBootstrapToken":  scenario(func(ids agreementIDs) string { return adminRecordsRoute + "/" + ids.token }),
 	}
 }
