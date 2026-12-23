@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/proxytest"
 	"opendustpan.org/opendustpan/internal/webauthntest"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -115,7 +116,7 @@ func runProviderMatrix(t *testing.T, clis matrixCLIs, store e2e.Store) {
 			t.Fatalf("%s: grant maintainer = %d: %s", m.name, status, body)
 		}
 
-		checkMatrixCLIs(t, env, clis, m.name, tok.Secret)
+		checkMatrixCLIs(t, env, clis, m.name, tok)
 		checkMatrixEntry(t, env, m.name, tok.PrincipalID)
 	}
 }
@@ -196,6 +197,10 @@ func matrixMethods(env *e2e.Env) []matrixMethod {
 					t.Fatalf("sign-in with a forged token = %d: %s", forged.status, forged.body)
 				}
 
+				if _, status := b.session(t); status == http.StatusOK {
+					t.Fatal("a forged token started a session")
+				}
+
 				wantSignedIn(t, b.do(t, b.server, http.MethodGet, target,
 					http.Header{proxytest.Header: {proxy.Token(t, "1001")}}))
 			},
@@ -225,32 +230,74 @@ func runPasskeyMatrix(t *testing.T, clis matrixCLIs, store e2e.Store) {
 		t.Fatalf("decode the token of the passkey session: %v", err)
 	}
 
-	checkMatrixCLIs(t, env, clis, "passkey", tok.Secret)
+	checkMatrixCLIs(t, env, clis, "passkey", tok)
 	checkMatrixEntry(t, env, "passkey", user.PrincipalID)
 }
 
 // checkMatrixCLIs runs pulumi up on a new stack and tofu apply on a new
-// workspace, both with the name of the method, with token.
-func checkMatrixCLIs(t *testing.T, env *e2e.Env, clis matrixCLIs, method, token string) {
+// workspace, both with the name of the method, with the token tok. Then it reads
+// the state of both, and it fails unless tok made both of them.
+func checkMatrixCLIs(t *testing.T, env *e2e.Env, clis matrixCLIs, method string, tok e2eToken) {
 	t.Helper()
 
-	run := func(cli e2e.Install, dir string, extra []string, args ...string) {
+	run := func(cli e2e.Install, dir string, extra []string, args ...string) string {
 		t.Helper()
 
 		res, err := env.RunAs(t.Context(), cli, dir, extra, args...)
 		if err != nil || res.ExitCode != 0 {
 			t.Fatalf("%s: %s exits %d, %v:\n%s\n%s", method, res.Command, res.ExitCode, err, res.Stdout, res.Stderr)
 		}
+
+		return res.Stdout
 	}
 
-	dir, pulumiEnv := t.TempDir(), []string{"PULUMI_ACCESS_TOKEN=" + token}
+	dir, pulumiEnv := t.TempDir(), []string{"PULUMI_ACCESS_TOKEN=" + tok.Secret}
 	env.WriteFile(t, filepath.Join(dir, "Pulumi.yaml"), scopeProgram)
 	run(clis.pulumi, dir, pulumiEnv, "stack", "init", e2e.Namespace+"/scope/matrix-"+method)
 	run(clis.pulumi, dir, pulumiEnv, "up", "--yes", "--skip-preview")
 
-	dir, tofuEnv := env.TofuProjectWithToken(t, "matrix-"+method, token)
+	if out := run(clis.pulumi, dir, pulumiEnv, "stack", "export"); !strings.Contains(out, "pulumi:pulumi:Stack") {
+		t.Fatalf("%s: the stack has no resource:\n%s", method, out)
+	}
+
+	dir, tofuEnv := env.TofuProjectWithToken(t, "matrix-"+method, tok.Secret)
 	run(clis.tofu, dir, tofuEnv, "init", "-input=false")
 	run(clis.tofu, dir, tofuEnv, "apply", "-input=false", "-auto-approve")
+
+	if out := run(clis.tofu, dir, tofuEnv, "state", "pull"); !strings.Contains(out, `"serial"`) {
+		t.Fatalf("%s: the workspace has no state:\n%s", method, out)
+	}
+
+	checkMatrixUnits(t, env, method, tok.ID)
+}
+
+// checkMatrixUnits fails unless the token tokenID made the stack and the
+// workspace of the method. The CLIs have the token of an administrator by
+// default, so a good exit code alone does not show which token they used.
+func checkMatrixUnits(t *testing.T, env *e2e.Env, method, tokenID string) {
+	t.Helper()
+
+	entries, err := env.AuditEntries(t.Context(), e2e.Namespace)
+	if err != nil {
+		t.Fatalf("%s: %v", method, err)
+	}
+
+	made := map[string]string{}
+
+	for i := range entries {
+		if entries[i].Action == string(identity.ActionCollectionCreateUnit) &&
+			entries[i].Outcome == audit.OutcomeSuccess {
+			made[entries[i].Object] = entries[i].TokenID
+		}
+	}
+
+	for _, unit := range []string{
+		"pulumi:" + e2e.Namespace + "/scope/matrix-" + method, "opentofu:" + e2e.Namespace + "/matrix-" + method,
+	} {
+		if tokenID == "" || made[unit] != tokenID {
+			t.Errorf("%s: the token %q made %s, want %q", method, made[unit], unit, tokenID)
+		}
+	}
 }
 
 // checkMatrixEntry fails unless the audit log holds one entry of a good sign-in
