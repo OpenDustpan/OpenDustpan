@@ -6,7 +6,7 @@ A step of the plan phase with the role `tool` SHALL be able to declare its stand
 
 #### Scenario: The step succeeds
 - **WHEN** the step ends with the exit code 0
-- **THEN** the launcher stores the text as `plan-display`, and the job log has one line with its size and not the text
+- **THEN** the launcher stores the text as `plan-display`, and the job log has the messages of the preview with the masks of the job, one line with the size, and not the document
 
 #### Scenario: The step fails
 - **WHEN** the step ends with another exit code

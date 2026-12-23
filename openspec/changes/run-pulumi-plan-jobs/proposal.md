@@ -33,13 +33,23 @@ We ran the real CLI versions 3.200.0, 3.250.0, 3.262.0, 3.268.0 and 3.282.0 on 2
 
 We then looked for secret values in the document, with five programs for each version: one that succeeds, and four that fail (an error of the program, an error with a secret value in its text, a secret value that the program prints, and a property that a provider refuses). The made-up values were a secret of the configuration, a secret of the configuration that no code reads, a secret input and a secret output. No document had one of them: the CLI writes `[secret]`, also in the messages.
 
+We then looked at the messages of a program in a preview that succeeds, with 3.262.0 and 3.282.0:
+
+| Message | With `--json` |
+| --- | --- |
+| `console.log`, `console.error`, `pulumi.log.info`, `pulumi.log.warn`, a line that a dynamic provider prints | In the list `diagnostics` of the document, with a severity, and with the resource when there is one. Not on the standard error |
+| `pulumi.log.debug` | Not in the document, also with `--debug` |
+| A message of a policy pack, advisory or mandatory | Not in the document. For a mandatory policy, the document has only "error: preview failed" |
+
+The steps of this change run no policy pack: the server serves none to the CLI (ADR 256), and the step names none. A later change that adds one must solve the last row. The variable `PULUMI_ENABLE_STREAMING_JSON_PREVIEW` makes the CLI write one JSON event for each line, with the policy messages, but this is another format than the one that the plan readers read.
+
 We ran `pulumi install --non-interactive` with 3.200.0, 3.262.0 and 3.282.0 on a directory with no `node_modules`. It installs the packages. It needs no sign-in, and it also succeeds when `PULUMI_BACKEND_URL` names a server that does not answer.
 
 ## What changes
 
 - The server starts a plan job of a live Pulumi stack. The job has two steps: `install` (`pulumi install`) and `preview`.
 - An output of a step can be the standard output of the step. The step `preview` declares the part `plan-display` in this form.
-- The log says at the start of the step that the launcher keeps its standard output. When the step succeeds, the log has one line with the size of the plan. When it fails, the launcher sends the messages of the preview to the log, and never the document, and stores no plan.
+- The log says at the start of the step that the launcher keeps its standard output. At the end of the step, the launcher writes the messages of the program and of the providers to the log as text lines, also when the preview succeeds. The document never goes to the log. When the step succeeds, one more line has the size of the plan. When it fails, the launcher stores no plan.
 - `docs/reference/jobs-api.md`, `docs/guides/run-triggers.md`, `docs/guides/jobs.md` and `docs/reference/launcher.md` say what a Pulumi plan job does.
 
 Not in this change:
@@ -67,7 +77,7 @@ It depends on work that is not on main at 9aa98e2aa:
 ## Open questions
 
 1. **May the standard output of a step go to the readable plan and not to the job log? The project owner decides, because ADR 134 decision 5 is an owner decision.**
-   - **a (recommended).** Yes, for the output `plan-display` of a plan step that the server gives. The log gets the messages of the preview when the step fails, and one line when it succeeds. It never gets the document. The program of the team runs one time.
+   - **a (recommended).** Yes, for the output `plan-display` of a plan step that the server gives. The log gets the messages of the program and of the providers as text lines, for a success and for a failure. It never gets the document. The messages come at the end of the preview, not while it runs. The program of the team runs one time.
    - **b.** The text goes to the plan and to the log. Decision 5 stays as it is for the log. The log of each preview is a JSON document, which a person cannot read well, and it has the same data as the plan. A person with `job:read-logs` and without `job:read-plans` can then read the plan.
    - **c.** Two previews: one for the log and one for the plan. The program of the team runs two times with credentials, the job takes about two times as long, and the two results can differ.
 
