@@ -51,7 +51,9 @@ The worker runs in each server process and asks for work every 5 seconds, as the
 
 **Agent decision for the oldest due row.** Follow `ClaimNotificationDeliveries`. Use the earliest `next_attempt_ms` up to and including the store time. Break ties by trigger ID, then version ID, both in ascending byte order. Restrict the search to pending rows of the stable namespace ID from the checked fence. [PostgreSQL](https://www.postgresql.org/docs/18/sql-select.html#SQL-FOR-UPDATE-SHARE) skips locked rows so one busy row can wait for another round. [SQLite](https://www.sqlite.org/lang_transaction.html) takes its write lock at `BEGIN IMMEDIATE`.
 
-`TestFollowsDeliveryDue` checks the selection in both stores. Task 2.4.1 still needs to call `LockDueFollowsDelivery` in the fenced transaction, validate the row there and conditionally record the claim. Selection alone gives no authority to start a job.
+`TestFollowsDeliveryDue` checks the selection in both stores. `TestFollowsDeliveryUpdate` checks the conditional write, replay and rollback. As in `MoveTriggerNextSlot`, compare the stored values again at the write. `ClaimFollowsDelivery` requires the same pending `DeliveryClaimRow` and a due time at or before the store time. It replaces the claim ID, increments the count and sets the next try from the validated proposal. A change to any field of the claim snapshot gives zero updates.
+
+Task 2.4.1 still needs to call both statements in one fenced transaction. Lock the candidate with `LockDueFollowsDelivery`, validate it and compute the proposed claim before the write. Require exactly one changed row and successful commit before issuing a receipt. Selection alone gives no authority to start a job.
 
 **Fairness.** A round takes at most one due delivery from each namespace. The next round continues after the last namespace of the round before. A process runs at most 4 tries at the same time. So a namespace with 1000 due deliveries delays another namespace by one round. A round that found work is followed by the next round at once, and the 5 seconds count only after a round with no work.
 

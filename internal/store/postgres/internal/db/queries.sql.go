@@ -1072,6 +1072,68 @@ func (q *Queries) ClaimDurableScheduleTick(ctx context.Context, arg ClaimDurable
 	return result.RowsAffected(), nil
 }
 
+const claimFollowsDelivery = `-- name: ClaimFollowsDelivery :execrows
+UPDATE follows_deliveries
+SET claim_id = $1, attempt_count = attempt_count + 1,
+    next_attempt_ms = $2
+WHERE namespace_id = $3
+  AND trigger_id = $4
+  AND version_id = $5
+  AND outcome = 'pending'
+  AND source_unit_id = $6
+  AND target_unit_id = $7
+  AND run_as_id = $8
+  AND published_at_ms = $9
+  AND attempt_count = $10
+  AND claim_id = $11
+  AND next_attempt_ms = $12
+  AND next_attempt_ms <= $13
+  AND $1 <> ''
+  AND $1 <> claim_id
+  AND $2 > $13
+`
+
+type ClaimFollowsDeliveryParams struct {
+	ClaimID          string
+	NextAttemptMs    int64
+	NamespaceID      string
+	TriggerID        string
+	VersionID        string
+	SourceUnitID     string
+	TargetUnitID     string
+	RunAsID          string
+	PublishedAtMs    int64
+	AttemptCount     int64
+	OldClaimID       string
+	OldNextAttemptMs int64
+	NowMs            int64
+}
+
+// Run after LockDueFollowsDelivery and claim validation in the fenced transaction.
+// Defense in depth: repeat the snapshot and due checks at the write, even
+// under the lock. The caller must see exactly one changed row.
+func (q *Queries) ClaimFollowsDelivery(ctx context.Context, arg ClaimFollowsDeliveryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimFollowsDelivery,
+		arg.ClaimID,
+		arg.NextAttemptMs,
+		arg.NamespaceID,
+		arg.TriggerID,
+		arg.VersionID,
+		arg.SourceUnitID,
+		arg.TargetUnitID,
+		arg.RunAsID,
+		arg.PublishedAtMs,
+		arg.AttemptCount,
+		arg.OldClaimID,
+		arg.OldNextAttemptMs,
+		arg.NowMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const claimInstallationKind = `-- name: ClaimInstallationKind :execrows
 UPDATE installation
 SET kind = $1

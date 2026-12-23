@@ -11,11 +11,10 @@ import (
 	"opendustpan.org/opendustpan/internal/store/storetest"
 )
 
-func TestFollowsDeliveryDue(t *testing.T) {
-	t.Parallel()
-	s := openInternalTemplated(t)
+func dueFixture(t *testing.T, s *Store) storetest.DeliveryDue {
+	t.Helper()
 	ctx := t.Context()
-	f := storetest.DeliveryDue{
+	return storetest.DeliveryDue{
 		Seed: func(query string, args ...any) {
 			t.Helper()
 			if _, err := s.conn.ExecContext(ctx, query, args...); err != nil {
@@ -36,7 +35,12 @@ func TestFollowsDeliveryDue(t *testing.T) {
 		},
 		NoRows: sql.ErrNoRows,
 	}
-	f.Check(t)
+}
+
+func TestFollowsDeliveryDue(t *testing.T) {
+	t.Parallel()
+	s := openInternalTemplated(t)
+	dueFixture(t, s).Check(t)
 	checkDueLock(t, s)
 }
 
@@ -83,4 +87,33 @@ func checkDueLock(t *testing.T, s *Store) {
 	if n, countErr := res.RowsAffected(); countErr != nil || n != 1 {
 		t.Fatalf("after release: %d rows, %v", n, countErr)
 	}
+}
+
+func TestFollowsDeliveryUpdate(t *testing.T) {
+	t.Parallel()
+	s := openInternalTemplated(t)
+	ctx := t.Context()
+	dueFixture(t, s).CheckClaimWrite(t, func(run func(storetest.DueRow, storetest.ClaimWrite) error) error {
+		return s.inTx(ctx, func(q *db.Queries) error {
+			row, err := q.LockDueFollowsDelivery(
+				ctx,
+				db.LockDueFollowsDeliveryParams{NamespaceID: "one", NowMs: storetest.DueNow},
+			)
+			if err != nil {
+				return err
+			}
+			return run(
+				storetest.DueRow(row),
+				func(old storetest.DueRow, now int64, claim string, next int64) (int64, error) {
+					return q.ClaimFollowsDelivery(ctx, db.ClaimFollowsDeliveryParams{
+						ClaimID: claim, NextAttemptMs: next,
+						NamespaceID: old.NamespaceID, TriggerID: old.TriggerID, VersionID: old.VersionID,
+						SourceUnitID: old.SourceUnitID, TargetUnitID: old.TargetUnitID, RunAsID: old.RunAsID,
+						PublishedAtMs: old.PublishedAtMs, AttemptCount: old.AttemptCount,
+						OldClaimID: old.ClaimID, OldNextAttemptMs: old.NextAttemptMs, NowMs: now,
+					})
+				},
+			)
+		})
+	})
 }
