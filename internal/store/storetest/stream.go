@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -109,8 +110,8 @@ func RunStream(t *testing.T, newDB idempotencytest.SealedFactory) {
 		"simultaneous": streamSimultaneous, "expired replay": streamExpiredReplay,
 		"key read": streamKeyRead, "rollback": streamRollback, "premature": streamPremature,
 		"retry": streamRetry, "replacement": streamReplacement, "rotation": streamRotation, "limits": streamLimits,
-		"release": streamRelease, "canceled read": streamCanceledRead, "database clock": streamDatabaseClock,
-		"key change": streamKeyChange,
+		"release": streamRelease, "failed release": streamFailedRelease, "canceled read": streamCanceledRead,
+		"database clock": streamDatabaseClock, "key change": streamKeyChange,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -168,8 +169,8 @@ func streamReplacement(t *testing.T, d idempotencytest.SealedDB) {
 	in.Now = func() time.Time { return now }
 	in.Body = onRead(func() { now = now.Add(idempotency.PendingTTL + time.Millisecond) }, in.Body)
 	st.check(t, ref("expire"), in, 0, idempotency.ErrLost)
-	if len(d.RawFingerprint(t)) != 0 {
-		t.Fatal("expired owner attached")
+	if d.RecordCount(t) != 0 {
+		t.Fatal("expired owner attached or kept its key")
 	}
 	r := ref("replace")
 	in = stream("old")
@@ -232,8 +233,8 @@ func streamRollback(t *testing.T, d idempotencytest.SealedDB) {
 	s := db.Open(t, idempotencytest.TestWrapper(t, seedFirst))
 	db.FailAttach(t)
 	got, err := streamPort(t, s).BeginStream(t.Context(), ref("fault"), stream("canary"))
-	if err == nil || !reflect.ValueOf(got).IsZero() || len(db.RawFingerprint(t)) != 0 {
-		t.Fatal("failed attachment exposed a result or persisted the fingerprint")
+	if err == nil || !reflect.ValueOf(got).IsZero() || db.RecordCount(t) != 0 {
+		t.Fatal("failed attachment exposed a result or kept the key")
 	}
 }
 
@@ -261,8 +262,16 @@ func streamGuards(t *testing.T, newDB idempotencytest.SealedFactory) {
 				saved = db.RawFingerprint(t)
 			}, in.Body)
 			streamPort(t, s).check(t, ref("guard"), in, 0, idempotency.ErrLost)
-			if !bytes.Equal(saved, db.RawFingerprint(t)) {
-				t.Fatal("changed a foreign record")
+			switch name {
+			case "attached", "changed key", "server key":
+				// The record still has the token of this attempt.
+				if db.RecordCount(t) != 0 {
+					t.Fatal("a failed request kept its key")
+				}
+			default:
+				if db.RecordCount(t) != 1 || !bytes.Equal(saved, db.RawFingerprint(t)) {
+					t.Fatal("changed a foreign record")
+				}
 			}
 		})
 	}
@@ -346,14 +355,14 @@ func streamKeyRead(t *testing.T, d idempotencytest.SealedDB) {
 		db.ChangeRows(t, "ALTER TABLE idempotency_server_key RENAME TO unavailable_key")
 	}, in.Body)
 	got, err := s.BeginStream(t.Context(), ref("failure"), in)
-	if err == nil || !reflect.ValueOf(got).IsZero() || len(db.RawFingerprint(t)) != 0 {
-		t.Fatal("failed key lookup exposed a result or attached a fingerprint")
+	if err == nil || !reflect.ValueOf(got).IsZero() || db.RecordCount(t) != 0 {
+		t.Fatal("failed key lookup exposed a result or kept the key")
 	}
 	next := stream("unread")
 	result, readErr := s.BeginStream(t.Context(), ref("another"), next)
 	if readErr == nil || !reflect.ValueOf(result).IsZero() ||
 		requireType[*bytes.Buffer](t, next.Body).Len() != len("unread") ||
-		db.RecordCount(t) != 1 {
+		db.RecordCount(t) != 0 {
 		t.Fatal("failed key lookup read a body or reserved a key")
 	}
 }
@@ -406,6 +415,32 @@ func streamCanceledRead(t *testing.T, d idempotencytest.SealedDB) {
 	if d.RecordCount(t) != 0 {
 		t.Fatal("a canceled read kept its key")
 	}
+
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	in.Body = readFunc(func([]byte) (int, error) { cancel(); return 0, io.EOF })
+	if _, err = s.BeginStream(ctx, ref("canceled"), in); !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want the canceled context", err)
+	}
+	if d.RecordCount(t) != 0 {
+		t.Fatal("a cancel after the read kept the key")
+	}
+}
+
+// streamFailedRelease wants both errors: the caller answers the first one, and
+// the second one says why a retry must wait.
+func streamFailedRelease(t *testing.T, d idempotencytest.SealedDB) {
+	t.Helper()
+	db := requireType[streamFixture](t, d)
+	s := streamPort(t, db.Open(t, idempotencytest.TestWrapper(t, seedFirst)))
+	in := stream("")
+	in.Body = onRead(func() {
+		db.ChangeRows(t, "ALTER TABLE idempotency_records RENAME TO unavailable")
+	}, bytes.NewBufferString("0123456789"))
+	_, err := s.BeginStream(t.Context(), ref("failed release"), in)
+	if !errors.Is(err, codec.ErrStreamLimit) || !strings.Contains(err.Error(), "free the key of a failed request") {
+		t.Fatalf("error = %v, want the limit and the failed release", err)
+	}
 }
 
 // streamDatabaseClock leaves Now empty, as production does.
@@ -425,7 +460,7 @@ func streamDatabaseClock(t *testing.T, d idempotencytest.SealedDB) {
 	}
 	const half = 2
 	r := ref("clock")
-	st.check(t, r, live(age(idempotency.PendingTTL)), 0, idempotency.ErrLost)
+	st.check(t, r, live(age(idempotency.PendingTTL+time.Millisecond)), 0, idempotency.ErrLost)
 
 	r = ref("clock-replay")
 	token := st.check(t, r, live(age(idempotency.PendingTTL/half)), idempotency.Started, nil)
@@ -433,7 +468,7 @@ func streamDatabaseClock(t *testing.T, d idempotencytest.SealedDB) {
 		t.Fatal(err)
 	}
 	st.check(t, r, live(age(idempotency.RecordTTL/half)), idempotency.Replayed, nil)
-	st.check(t, r, live(age(idempotency.RecordTTL/half)), 0, idempotency.ErrLost)
+	st.check(t, r, live(age(idempotency.RecordTTL/half+time.Millisecond)), 0, idempotency.ErrLost)
 }
 
 // streamKeyChange starts a stream first after a change of the key-encryption
@@ -480,7 +515,7 @@ func streamReplayGuards(t *testing.T, newDB idempotencytest.SealedFactory) {
 	}
 }
 
-// streamDamagedRows gives a completed record that Complete never writes.
+// streamDamagedRows gives a completed record that must not be replayed.
 func streamDamagedRows(t *testing.T, newDB idempotencytest.SealedFactory) {
 	t.Helper()
 	for name, change := range map[string]string{

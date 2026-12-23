@@ -5815,6 +5815,8 @@ WHERE principal = sqlc.arg(principal) AND method = sqlc.arg(method) AND path = s
 -- name: CompleteIdempotencyRecord :execrows
 -- Stores the final answer of the pending record that holds token. It changes
 -- no row when another request holds the record or the record is done.
+-- Defense in depth: BeginStream returns a token only after it stores the
+-- fingerprint. The check of the length does not rely on that.
 UPDATE idempotency_records
 SET status = sqlc.arg(status), headers = sqlc.arg(headers), body = sqlc.arg(body)
 WHERE principal = sqlc.arg(principal) AND method = sqlc.arg(method) AND path = sqlc.arg(path)

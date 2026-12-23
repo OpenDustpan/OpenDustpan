@@ -51,8 +51,9 @@ func StreamConflict(row IdempotencyRow) (idempotency.Result, error) {
 	if row.Status == 0 {
 		return IdempotencyOutcome(idempotency.InProgress), nil
 	}
-	// Defense in depth: Complete writes only valid rows. This check does not
-	// rely on that, because a restore or another version can write the row.
+	// Defense in depth: the HTTP middleware stores only storable answers, and
+	// Complete checks only the range of the status. This check relies on
+	// neither, because another caller or version can write the row.
 	if row.Token == "" || len(row.Fingerprint) != sha256.Size || !idempotency.Storable(int(row.Status)) {
 		return idempotency.Result{}, idempotency.ErrInvalid
 	}
@@ -73,9 +74,9 @@ func streamTime(in Stream) time.Time {
 // reservation. The caller must complete it in the publication transaction
 // or abandon it. Replayed means only that the bytes match. No answer is
 // returned. Recheck access and the target before looking up any answer.
-// A failed read frees the key, so a corrected retry with the same key can
-// start. idempotency.ErrLost reports loss of
-// the record or server key during the read.
+// A failure after the reservation frees the key, so a retry with the same key
+// can start. idempotency.ErrLost reports loss of the record or server key
+// during the read.
 // It never hands the key, a partial fingerprint or a saved answer
 // to the consumer. An empty blob cannot be a SHA-256 HMAC.
 func (ops StreamOps[Q]) BeginStream(
@@ -112,8 +113,17 @@ func (ops StreamOps[Q]) BeginStream(
 		return idempotency.Result{}, errors.Join(err, ops.release(ctx, at))
 	}
 	at.Now = streamTime(in)
-	at.Token = res.Token
-	return ops.finish(ctx, at, key.Wrapped, res.Outcome)
+	if res.Outcome == idempotency.Replayed {
+		at.Token = res.Token
+		return ops.finish(ctx, at, key.Wrapped, res.Outcome)
+	}
+	res, err = ops.finish(ctx, at, key.Wrapped, res.Outcome)
+	if err != nil {
+		// No caller got the token, so the release is safe also when the
+		// result of the commit is unknown.
+		return idempotency.Result{}, errors.Join(err, ops.release(ctx, at))
+	}
+	return res, nil
 }
 
 // streamMAC reads the body once and returns its HMAC. It returns no text of
@@ -141,7 +151,7 @@ func (ops StreamOps[Q]) release(ctx context.Context, at IdempotencyAttempt) erro
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abandonTimeout)
 	defer cancel()
 	if err := ops.Abandon(ctx, at.Ref, at.Token); err != nil {
-		return fmt.Errorf("free the key after a failed read: %w", err)
+		return fmt.Errorf("free the key of a failed request: %w", err)
 	}
 	return nil
 }

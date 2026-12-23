@@ -993,6 +993,8 @@ type CompleteIdempotencyRecordParams struct {
 
 // Stores the final answer of the pending record that holds token. It changes
 // no row when another request holds the record or the record is done.
+// Defense in depth: BeginStream returns a token only after it stores the
+// fingerprint. The check of the length does not rely on that.
 func (q *Queries) CompleteIdempotencyRecord(ctx context.Context, arg CompleteIdempotencyRecordParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, completeIdempotencyRecord,
 		arg.Status,
