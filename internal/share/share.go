@@ -109,7 +109,7 @@ func (g *Gate) Take(owner Owner, n int64) (*Hold, error) {
 	p.holds++
 	g.owners[owner] = p
 
-	return &Hold{gate: g, owner: owner, units: n, ended: false}, nil
+	return &Hold{gate: g, owner: owner, part: p, units: n, ended: false}, nil
 }
 
 // fits checks n more units for p. alone says that p has no hold other than the one
@@ -132,6 +132,8 @@ func (g *Gate) fits(p *part, n int64, alone bool) error {
 type Hold struct {
 	gate  *Gate
 	owner Owner
+	// part is the part of owner. The gate keeps it while the owner has a hold.
+	part  *part
 	units int64
 	ended bool
 }
@@ -146,14 +148,31 @@ func (h *Hold) Grow(n int64) error {
 		return ErrReleased
 	}
 
-	p := h.gate.owners[h.owner]
-	if err := h.gate.fits(p, n, p.holds == 1); err != nil {
+	if err := h.gate.fits(h.part, n, h.part.holds == 1); err != nil {
 		return err
 	}
 
-	h.gate.used += n
-	p.units += n
-	h.units += n
+	h.add(n)
+
+	return nil
+}
+
+// Shrink gives n units of the hold back. It changes nothing when it returns an
+// error: ErrAmount for a number that is negative or above the size of the hold, or
+// ErrReleased.
+func (h *Hold) Shrink(n int64) error {
+	h.gate.mu.Lock()
+	defer h.gate.mu.Unlock()
+
+	if h.ended {
+		return ErrReleased
+	}
+
+	if n < 0 || n > h.units {
+		return ErrAmount
+	}
+
+	h.add(-n)
 
 	return nil
 }
@@ -175,15 +194,20 @@ func (h *Hold) Release() {
 		return
 	}
 
-	p := h.gate.owners[h.owner]
-	h.gate.used -= h.units
-	p.units -= h.units
-	p.holds--
+	h.add(-h.units)
+	h.part.holds--
 
-	if p.holds == 0 {
+	if h.part.holds == 0 {
 		// The map keeps no owner without a hold, so it cannot grow for ever.
 		delete(h.gate.owners, h.owner)
 	}
 
-	h.units, h.ended = 0, true
+	h.ended = true
+}
+
+// add changes the size of the hold by n units. The caller has the lock.
+func (h *Hold) add(n int64) {
+	h.gate.used += n
+	h.part.units += n
+	h.units += n
 }

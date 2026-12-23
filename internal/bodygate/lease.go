@@ -5,30 +5,32 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"sync/atomic"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/share"
 )
 
 const (
-	// StallTime is the longest time that the server waits for the next
-	// ProgressBytes of a body that holds a reservation. The Pulumi CLI tries a
-	// 503 again for about 7 seconds, so a body that stops must free its part well
-	// before that.
+	// StallTime is the longest time that the server waits for the client to send, or
+	// to take, the next ProgressBytes of a request that holds a reservation. The
+	// Pulumi CLI tries a 503 again for about 7 seconds, so a client that stops must
+	// free its part well before that.
 	StallTime = 3 * time.Second
-	// ProgressBytes is what a body must send in each StallTime, unless it ends.
+	// ProgressBytes is what a client must send or take in each StallTime.
 	ProgressBytes = 64 << 10
-	// BodyTime is the longest time that the server waits for one body in all.
+	// BodyTime is the longest time that the server waits for one body in all, and
+	// for the client to take one answer in all.
 	BodyTime = 5 * time.Minute
+	// DeclaredTime is how long the server waits for a body before the reservation
+	// follows the bytes that arrived, and not the size that the request declares. So
+	// a client that sends slowly holds only what it sent.
+	DeclaredTime = time.Second
+	// discardTime is how long the server reads the rest of a refused body.
+	discardTime = 10 * time.Second
 )
 
 // ErrSlow reports a body that did not arrive in time.
 var ErrSlow = errors.New("the request body arrived too slowly")
-
-// errFinish reports a body that is not complete at the time of FinishBy.
-var errFinish = fmt.Errorf("the request body is not complete in time: %w", os.ErrDeadlineExceeded)
 
 // Lease is the reservation of one request body. It can grow. Release frees
 // everything it holds, once.
@@ -43,8 +45,9 @@ type Lease struct {
 // together get the part of one caller.
 //
 // It is the only way to get a reservation, and it replaces the body of r with one
-// that must arrive in time. A read of a late body returns ErrSlow. So no client
-// keeps a reservation while it sends nothing.
+// that must arrive in time. A read of a late body returns ErrSlow. After
+// DeclaredTime the reservation of the body is only what arrived, and it grows again
+// with each read. A read that does not fit then returns ErrFull or ErrOwnerFull.
 func (g *Gate) Open(w http.ResponseWriter, r *http.Request, subject string, n int64) (*Lease, error) {
 	owner := share.Person(subject)
 	if subject == "" {
@@ -56,10 +59,7 @@ func (g *Gate) Open(w http.ResponseWriter, r *http.Request, subject string, n in
 		return nil, refusal(err)
 	}
 
-	b := &body{
-		src: r.Body, conn: http.NewResponseController(w), waited: 0, total: 0, fresh: 0, finish: time.Time{}, err: nil,
-		slow: atomic.Bool{},
-	}
+	b := newBody(w, r, hold, n)
 	r.Body = b
 
 	return &Lease{gate: g.share, hold: hold, body: b}, nil
@@ -88,8 +88,30 @@ func (l *Lease) Charge(n int64) error {
 // nothing, when n is negative, the lease is released, or n does not fit.
 func (l *Lease) Grow(n int64) bool { return l.Charge(n) == nil }
 
-// Release frees everything the lease holds, once. Later calls do nothing.
-func (l *Lease) Release() { l.hold.Release() }
+// Release frees everything the lease holds and ends the body, once. Later calls do
+// nothing. A read after it gives an error and does not touch the connection, which
+// can already serve another request.
+func (l *Lease) Release() {
+	l.hold.Release()
+	l.body.shut()
+}
+
+// Discard frees everything the lease holds and reads the rest of a refused body, at
+// most limit bytes and for a short time. A client that still sends when the answer
+// comes can get a reset connection and not the answer. It returns the error of the
+// read, which changes nothing for the caller. Call Refusal before it, because the
+// rest of the body can be slow too.
+func (l *Lease) Discard(limit int64) error {
+	l.hold.Release()
+	l.FinishBy(time.Now().Add(discardTime))
+	l.body.resume()
+
+	if _, err := io.Copy(io.Discard, io.LimitReader(l.body, limit)); err != nil {
+		return fmt.Errorf("read the rest of the body: %w", err)
+	}
+
+	return nil
+}
 
 // Held reports the bytes the lease holds.
 func (l *Lease) Held() int64 { return l.hold.Size() }
@@ -107,109 +129,7 @@ func (l *Lease) FinishBy(t time.Time) {
 	}
 }
 
-// Slow reports whether a read of the body returned ErrSlow. A caller that gets
-// the error of a store asks here, because the store may not wrap the error of the
-// reader.
-func (l *Lease) Slow() bool { return l.body.slow.Load() }
-
-// body is a request body that must arrive in time. It counts only the time in
-// Read, so a slow server never makes a client late. One goroutine reads it.
-type body struct {
-	src  io.ReadCloser
-	conn *http.ResponseController
-	// waited is the time in Read since the last ProgressBytes, and fresh is the
-	// bytes since then.
-	waited time.Duration
-	fresh  int
-	// total is the time in Read since the start.
-	total time.Duration
-	// finish is the latest end of the body, or zero.
-	finish time.Time
-	// err ends each later read. slow is separate, because a store can still read
-	// the body in another goroutine when the handler asks.
-	err  error
-	slow atomic.Bool
-}
-
-func (b *body) Read(p []byte) (int, error) {
-	if b.err != nil {
-		return 0, b.err
-	}
-
-	start := time.Now()
-
-	left, late := b.left(start)
-	if left <= 0 {
-		return 0, b.fail(late)
-	}
-
-	if err := b.deadline(start.Add(left)); err != nil {
-		return 0, b.fail(err)
-	}
-
-	n, err := b.src.Read(p)
-	b.count(n, time.Since(start))
-
-	if errors.Is(err, os.ErrDeadlineExceeded) {
-		return n, b.fail(late)
-	}
-
-	// A deadline that stays would end the request while the server works. Over
-	// HTTP/2 it would also end the body.
-	if clearErr := b.deadline(time.Time{}); clearErr != nil {
-		return n, b.fail(clearErr)
-	}
-
-	if err != nil {
-		// A reader needs the plain io.EOF.
-		return n, b.fail(err)
-	}
-
-	return n, nil
-}
-
-func (b *body) Close() error {
-	if err := b.src.Close(); err != nil {
-		return fmt.Errorf("close the request body: %w", err)
-	}
-
-	return nil
-}
-
-// left returns the time that the next read may take, and the error of a read that
-// takes longer.
-func (b *body) left(now time.Time) (time.Duration, error) {
-	left := min(StallTime-b.waited, BodyTime-b.total)
-	if finish := b.finish.Sub(now); !b.finish.IsZero() && finish < left {
-		return finish, errFinish
-	}
-
-	return left, ErrSlow
-}
-
-func (b *body) count(n int, d time.Duration) {
-	b.waited += d
-	b.total += d
-	b.fresh += n
-
-	if b.fresh >= ProgressBytes {
-		b.fresh, b.waited = 0, 0
-	}
-}
-
-// deadline sets the read deadline of the connection. A writer with no deadline
-// still gets the check of the time between two reads.
-func (b *body) deadline(t time.Time) error {
-	if err := b.conn.SetReadDeadline(t); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return fmt.Errorf("set the deadline of the read: %w", err)
-	}
-
-	return nil
-}
-
-func (b *body) fail(err error) error {
-	b.err = err
-	b.slow.Store(errors.Is(err, ErrSlow))
-
-	return err
-}
+// Refusal returns ErrSlow, ErrFull or ErrOwnerFull when a read of the body ended
+// with it, else nil. A caller that gets the error of a store asks here, because the
+// store may not wrap the error of the reader.
+func (l *Lease) Refusal() error { return l.body.refused() }

@@ -19,7 +19,7 @@ func (h *Handler) journalEntries(w http.ResponseWriter, r *http.Request, call Le
 	serveBody(h, w, r, bodyRoute[[]byte]{
 		owner: call.Starter, limit: int64(h.updates.MaxCheckpointBytes()), tooLarge: stack.ErrTooLarge,
 		decode: decodeJSONText,
-		use:    func(body []byte) { h.storeJournal(w, r, call, body) },
+		use:    func(w http.ResponseWriter, body []byte) { h.storeJournal(w, r, call, body) },
 	})
 }
 

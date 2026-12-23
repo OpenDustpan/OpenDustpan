@@ -146,7 +146,7 @@ func (h *Handler) readCreateBody(w http.ResponseWriter, r *http.Request, lease *
 				w,
 				fmt.Errorf("%w: body over %d bytes", workspace.ErrTooLarge, maxStateCreateBytes),
 			)
-		} else if !h.refuseSlow(w, r, lease) {
+		} else if !h.refuseLate(w, r, lease) {
 			h.writeError(r.Context(), w, errInvalidBody)
 		}
 
@@ -525,7 +525,7 @@ func (h *Handler) uploadState(
 	ctx = workspace.WithBudget(ctx, lease)
 
 	if _, err := h.workspaces.MergeStateUpload(ctx, id, tok, r.Body); err != nil {
-		if h.refuseSlow(w, r, lease) {
+		if h.refuseLate(w, r, lease) {
 			return
 		}
 
@@ -692,7 +692,7 @@ func (h *Handler) uploadJSONState(
 
 	discardErr := h.workspaces.DiscardJSONRendering(ctx, id, tok, r.Body)
 	if discardErr != nil {
-		if h.refuseSlow(w, r, lease) {
+		if h.refuseLate(w, r, lease) {
 			return
 		}
 

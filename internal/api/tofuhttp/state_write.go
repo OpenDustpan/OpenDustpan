@@ -115,15 +115,30 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// refuseLate answers 503 for a body that arrived too slowly, or that found no memory
+// after it lost its reservation, and reports whether it answered.
+func (h *Handler) refuseLate(ctx context.Context, w http.ResponseWriter, lease *bodygate.Lease) bool {
+	err := lease.Refusal()
+	if err == nil {
+		return false
+	}
+
+	if discardErr := lease.Discard(h.ws.MaxStateBytes()); discardErr != nil {
+		h.logger.DebugContext(ctx, "the rest of a refused body did not arrive")
+	}
+
+	h.writeBusy(w, err)
+
+	return true
+}
+
 // refuseWrite answers a write that the workspace service did not store.
 func (h *Handler) refuseWrite(
 	ctx context.Context, w http.ResponseWriter, c call, target *writeTarget, err error,
 ) {
-	if target.lease.Slow() {
-		// A body that arrived too slowly is no refusal of the write, so it leaves no
-		// entry.
-		h.writeBusy(w, bodygate.ErrSlow)
-
+	if h.refuseLate(ctx, w, target.lease) {
+		// A body that did not arrive in time is no refusal of the write, so it leaves
+		// no entry.
 		return
 	}
 
@@ -172,9 +187,7 @@ func (h *Handler) writeBody(
 
 	plain, state, stateErr := h.readWriteState(ctx, r, ws.ID, lease)
 
-	if lease.Slow() {
-		h.writeBusy(w, bodygate.ErrSlow)
-
+	if h.refuseLate(ctx, w, lease) {
 		return nil, nil, false
 	}
 

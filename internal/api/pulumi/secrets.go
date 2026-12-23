@@ -75,7 +75,7 @@ func (h *Handler) serveSecrets(
 
 	serveBody(h, w, r, bodyRoute[[][]byte]{
 		owner: p.Subject, limit: secretBodyLimit(h.secrets), tooLarge: secret.ErrTooLarge, decode: op.decode,
-		use: func(values [][]byte) { h.answerSecrets(w, r, scope, values, op) },
+		use: func(w http.ResponseWriter, values [][]byte) { h.answerSecrets(w, r, scope, values, op) },
 	})
 }
 
@@ -334,7 +334,7 @@ func (h *Handler) serveAuditReport(w http.ResponseWriter, r *http.Request, p ide
 
 			return struct{}{}, nil
 		},
-		use: func(struct{}) {
+		use: func(w http.ResponseWriter, _ struct{}) {
 			h.appendRevealAudit(r, p, obj)
 			w.WriteHeader(http.StatusNoContent)
 		},

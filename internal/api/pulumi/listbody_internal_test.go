@@ -62,16 +62,16 @@ func bodyRequest(t *testing.T, body io.Reader) *http.Request {
 }
 
 // valuesRoute is a route that reads a batch and gives it to use.
-func valuesRoute(use func([][]byte)) bodyRoute[[][]byte] {
+func valuesRoute(use func(http.ResponseWriter, [][]byte)) bodyRoute[[][]byte] {
 	return bodyRoute[[][]byte]{
 		owner: "a", limit: batchBodyLimit, tooLarge: secret.ErrTooLarge, decode: decodeBatch("values"), use: use,
 	}
 }
 
-func noValues(t *testing.T) func([][]byte) {
+func noValues(t *testing.T) func(http.ResponseWriter, [][]byte) {
 	t.Helper()
 
-	return func([][]byte) { t.Error("the route got the values of a refused body") }
+	return func(http.ResponseWriter, [][]byte) { t.Error("the route got the values of a refused body") }
 }
 
 func gzipped(t *testing.T, text string) []byte {
@@ -221,7 +221,7 @@ func (b *batchBody) check(t *testing.T) {
 
 	got := -1
 
-	serveBody(h, w, r, valuesRoute(func(values [][]byte) {
+	serveBody(h, w, r, valuesRoute(func(_ http.ResponseWriter, values [][]byte) {
 		got = len(values)
 
 		// The work on the values is under the reservation too.
@@ -310,7 +310,7 @@ func TestServeBodyThatPanics(t *testing.T) {
 		}()
 
 		serveBody(h, httptest.NewRecorder(), bodyRequest(t, strings.NewReader(`{"values":[]}`)),
-			valuesRoute(func([][]byte) { panic("route") }))
+			valuesRoute(func(_ http.ResponseWriter, _ [][]byte) { panic("route") }))
 	}()
 
 	if held := h.gate.InFlight(); held != 0 {
@@ -326,7 +326,7 @@ func TestDecodeBatchOrNull(t *testing.T) {
 	for body, want := range map[string]int{`{"values":null}`: http.StatusOK, `{}`: http.StatusBadRequest} {
 		h, w := listHandler(t, 0), httptest.NewRecorder()
 
-		route := valuesRoute(func(values [][]byte) {
+		route := valuesRoute(func(_ http.ResponseWriter, values [][]byte) {
 			if values == nil || len(values) != 0 {
 				t.Errorf("%s: values = %v, want an empty list", body, values)
 			}
@@ -474,7 +474,7 @@ func TestRefusedBodyKeepsNoValue(t *testing.T) {
 
 				return value, err
 			},
-			use: func(*[1 << 20]byte) { t.Error("the route got the value of a refused body") },
+			use: func(http.ResponseWriter, *[1 << 20]byte) { t.Error("the route got the value of a refused body") },
 		})
 
 	if w.Code != http.StatusBadRequest || held != 0 || alive {

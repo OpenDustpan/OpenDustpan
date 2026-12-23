@@ -71,7 +71,9 @@ func (h *Handler) revealStateValue(
 
 	serveBody(h, w, r, bodyRoute[string]{
 		owner: p.Subject, limit: revealBodyLimit, tooLarge: stack.ErrTooLarge, decode: decodeRevealPath,
-		use: func(path string) { h.revealAt(w, r, revealCall{principal: p, object: obj, path: path}) },
+		use: func(w http.ResponseWriter, path string) {
+			h.revealAt(w, r, revealCall{principal: p, object: obj, path: path})
+		},
 	})
 }
 

@@ -167,31 +167,30 @@ func TestStalledBodiesOfOnePerson(t *testing.T) {
 	}
 }
 
-// TestStalledBodiesOfTwoPeople proves that a full budget is free again before a
-// CLI stops its tries, which takes about 7 seconds.
+// TestStalledBodiesOfTwoPeople proves that a budget that is full of stalled bodies is
+// free again when they end, and that they end before a CLI stops its tries, which
+// takes about 7 seconds.
 func TestStalledBodiesOfTwoPeople(t *testing.T) {
 	t.Parallel()
 
+	if bodygate.DeclaredTime+bodygate.StallTime > 5*time.Second {
+		t.Error("a client that stops can hold the budget for longer than a CLI tries")
+	}
+
 	f := newStallFixture(t)
-	start := time.Now()
+	stalled := make([]<-chan int, 0, 4)
 
 	for _, person := range []string{"mallory", "mallory", "trudy", "trudy"} {
-		stall(t, f, person)
+		stalled = append(stalled, stall(t, f, person))
 	}
 
-	for encrypt(t, f, "alice") == http.StatusOK {
-		if time.Since(start) > bodygate.StallTime/2 {
-			t.Fatal("the four bodies do not fill the budget")
+	for _, answer := range stalled {
+		if status := <-answer; status != http.StatusServiceUnavailable {
+			t.Errorf("a stalled body = %d, want 503", status)
 		}
 	}
 
-	for encrypt(t, f, "alice") != http.StatusOK {
-		if time.Since(start) > 2*bodygate.StallTime {
-			t.Fatalf("another person still waits after %v", time.Since(start))
-		}
-
-		<-time.After(20 * time.Millisecond)
+	if status := encrypt(t, f, "alice"); status != http.StatusOK {
+		t.Errorf("another person after the stalled bodies = %d, want 200", status)
 	}
-
-	t.Logf("another person waited %v", time.Since(start).Round(time.Millisecond))
 }

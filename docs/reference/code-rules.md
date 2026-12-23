@@ -464,9 +464,16 @@ records `unit:write` with outcome `denied` in the audit log.
   update for the one that started it, and an upload URL for the one that declared
   the state version. The only running request of a person can use more than one
   half, so that a large state still fits.
+- A body has its declared size only for a short time. When the server waited 1
+  second for the body, the reservation becomes the bytes that arrived, and it grows
+  again with the next bytes. For a compressed body it is 8 times the bytes that
+  arrived. A slow body can then meet a full budget before its end.
 - A body must keep arriving. The server ends the request when it waited 3 seconds
   for the next 64 KiB of the body, or 5 minutes for the body in all. Only the time
   that the server waits for the client counts.
+- The client of a large request to the Pulumi API must also read its answer. The
+  reservation stays until the end of the answer. The server ends the connection when
+  the client does not take 64 KiB in 3 seconds, or the whole answer in 5 minutes.
 - In each of these cases the server answers 503 with `Retry-After`. The message is
   `server is busy`, `you have too many large requests at the same time` or
   `the request body arrived too slowly`. The answer writes no audit entry. The

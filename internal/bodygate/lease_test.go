@@ -41,12 +41,12 @@ func TestOpenForEachCaller(t *testing.T) {
 	}{
 		{owner: "a", n: 30, want: nil},
 		{owner: "a", n: 21, want: bodygate.ErrOwnerFull},
-		{owner: "a", n: 20, want: nil},
-		{owner: "", n: 20, want: nil},
+		{owner: "", n: 30, want: nil},
 		{owner: "", n: 31, want: bodygate.ErrOwnerFull},
-		{owner: "b", n: 31, want: bodygate.ErrFull},
+		{owner: "unknown caller", n: 40, want: nil},
+		{owner: "b", n: 1, want: bodygate.ErrFull},
 		{owner: "b", n: -1, want: bodygate.ErrFull},
-		{owner: "b", n: 30, want: nil},
+		{owner: "b", n: 0, want: nil},
 	} {
 		if _, err := open(t, g, tc.owner, tc.n); !errors.Is(err, tc.want) {
 			t.Errorf("Open(%q, %d) = %v, want %v", tc.owner, tc.n, err, tc.want)

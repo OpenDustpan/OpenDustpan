@@ -133,7 +133,9 @@ func (h *Handler) saveCheckpointVerbatim(w http.ResponseWriter, r *http.Request,
 		checkpointRoute(
 			h,
 			call.Starter,
-			func(req *verbatimCheckpointRequest) { h.storeCheckpointVerbatim(w, r, call, req) },
+			func(w http.ResponseWriter, req *verbatimCheckpointRequest) {
+				h.storeCheckpointVerbatim(w, r, call, req)
+			},
 		),
 	)
 }
@@ -177,7 +179,11 @@ func (h *Handler) saveCheckpointDelta(w http.ResponseWriter, r *http.Request, ca
 		h,
 		w,
 		r,
-		checkpointRoute(h, call.Starter, func(req *deltaCheckpointRequest) { h.storeCheckpointDelta(w, r, call, req) }),
+		checkpointRoute(
+			h,
+			call.Starter,
+			func(w http.ResponseWriter, req *deltaCheckpointRequest) { h.storeCheckpointDelta(w, r, call, req) },
+		),
 	)
 }
 
@@ -233,7 +239,7 @@ func (h *Handler) importStack(w http.ResponseWriter, r *http.Request, p identity
 		return
 	}
 
-	serveBody(h, w, r, checkpointRoute(h, p.Subject, func(req *importStackRequest) {
+	serveBody(h, w, r, checkpointRoute(h, p.Subject, func(w http.ResponseWriter, req *importStackRequest) {
 		h.storeImport(w, r, importCall{principal: p, object: obj, ref: ref, req: req})
 	}))
 }
@@ -585,7 +591,7 @@ func (h *Handler) renewLease(w http.ResponseWriter, r *http.Request, call LeaseC
 func (h *Handler) recordEvents(w http.ResponseWriter, r *http.Request, call LeaseCall) {
 	serveBody(h, w, r, bodyRoute[[]stack.Event]{
 		owner: call.Starter, limit: maxEventBatchBytes, tooLarge: stack.ErrTooLarge, decode: decodeEvents,
-		use: func(events []stack.Event) { h.storeEvents(w, r, call, events) },
+		use: func(w http.ResponseWriter, events []stack.Event) { h.storeEvents(w, r, call, events) },
 	})
 }
 
@@ -736,7 +742,11 @@ func (h *Handler) saveCheckpoint(w http.ResponseWriter, r *http.Request, call Le
 		h,
 		w,
 		r,
-		checkpointRoute(h, call.Starter, func(req *checkpointRequest) { h.storeCheckpoint(w, r, call, req) }),
+		checkpointRoute(
+			h,
+			call.Starter,
+			func(w http.ResponseWriter, req *checkpointRequest) { h.storeCheckpoint(w, r, call, req) },
+		),
 	)
 }
 

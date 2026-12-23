@@ -43,32 +43,30 @@ func (c *countingReader) Read(p []byte) (int, error) {
 // the decompressed stream by limit too, so a gzip bomb cannot exhaust memory.
 // The caller decodes from counted and checks counted.n against limit after.
 // Only serveBody calls it, so each large body has a reservation.
-func (h *Handler) largeReader(
+func largeReader(
 	w http.ResponseWriter, r *http.Request, limit int64,
-) (*countingReader, func(), bool) {
+) (*countingReader, func(), error) {
 	wire := http.MaxBytesReader(w, r.Body, limit)
 
 	if !strings.Contains(strings.ToLower(r.Header.Get("Content-Encoding")), "gzip") {
-		return &countingReader{r: io.LimitReader(wire, limit+1), n: 0}, func() {}, true
+		return &countingReader{r: io.LimitReader(wire, limit+1), n: 0}, func() {}, nil
 	}
 
 	gz, err := gzip.NewReader(wire)
 	if err != nil {
-		h.writeInvalidBody(r.Context(), w)
-
-		return nil, nil, false
+		return nil, nil, fmt.Errorf("read the gzip header: %w", err)
 	}
 
 	release := func() {
 		_ = gz.Close() //nolint:errcheck // Close after a full read reports nothing actionable.
 	}
 
-	return &countingReader{r: io.LimitReader(gz, limit+1), n: 0}, release, true
+	return &countingReader{r: io.LimitReader(gz, limit+1), n: 0}, release, nil
 }
 
 // checkpointRoute decodes a body of at most the checkpoint size limit into T and
 // gives it to use. The reservation covers use too.
-func checkpointRoute[T any](h *Handler, owner string, use func(*T)) bodyRoute[*T] {
+func checkpointRoute[T any](h *Handler, owner string, use func(http.ResponseWriter, *T)) bodyRoute[*T] {
 	return bodyRoute[*T]{
 		owner: owner,
 		limit: int64(h.updates.MaxCheckpointBytes()), tooLarge: stack.ErrTooLarge,

@@ -21,14 +21,20 @@ func (h *Handler) hold(w http.ResponseWriter, r *http.Request, owner string, n i
 	return lease, true
 }
 
-// refuseSlow answers 503 for a body that arrived too slowly, and reports whether
-// it answered. A caller asks it before it answers with the error of the service.
-func (h *Handler) refuseSlow(w http.ResponseWriter, r *http.Request, lease *bodygate.Lease) bool {
-	if !lease.Slow() {
+// refuseLate answers 503 for a body that arrived too slowly, or that found no memory
+// after it lost its reservation, and reports whether it answered. A caller asks it
+// before it answers with the error of the service.
+func (h *Handler) refuseLate(w http.ResponseWriter, r *http.Request, lease *bodygate.Lease) bool {
+	err := lease.Refusal()
+	if err == nil {
 		return false
 	}
 
-	h.writeBusy(w, r, bodygate.ErrSlow)
+	if discardErr := lease.Discard(h.maxState); discardErr != nil {
+		h.logger.DebugContext(r.Context(), "the rest of a refused body did not arrive")
+	}
+
+	h.writeBusy(w, r, err)
 
 	return true
 }
