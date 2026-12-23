@@ -388,6 +388,36 @@ func (a *Admitter) AdmitStart(ctx context.Context, w Write, basis string, record
 	})
 }
 
+// AdmitUnderLock asks the guard about w, a write of state under a lock that
+// the caller holds. The gates ran at that lock, so only the job model runs
+// here: a phase of a job that may take the lock of its plan may not write
+// state under it. A principal with no job token passes. The Outcome and the
+// audit entry of a refusal are the ones of Admit, and it fails closed in the
+// same way.
+func (a *Admitter) AdmitUnderLock(ctx context.Context, w Write, record Recorder) Outcome {
+	allowed := Outcome{
+		Allowed: true, Unavailable: nil, Refusal: nil, Code: "", Detail: "", Record: "", Basis: "", Revision: "",
+	}
+	if w.Principal.JobID == "" && w.Principal.Credential != identity.CredentialJobToken {
+		return allowed
+	}
+
+	log := slog.Default()
+	if a != nil && a.log != nil {
+		log = a.log
+	}
+
+	if out, refused := a.precheck(ctx, log, w, record); refused {
+		return out
+	}
+
+	if err := a.guard.GuardJobWrite(ctx, StateWrite(w)); err != nil {
+		return guardError(ctx, log, w, record, err)
+	}
+
+	return allowed
+}
+
 // decide runs the checks of Admit around the question ask.
 func (a *Admitter) decide(
 	ctx context.Context, w Write, record Recorder, ask func(context.Context) (gate.Decision, error),
@@ -407,34 +437,6 @@ func (a *Admitter) decide(
 	}
 
 	return guardError(ctx, log, w, record, err)
-}
-
-// AdmitUnderLock asks the guard about w, a write of state under a lock that
-// the caller holds. The gates ran at that lock, so only the job model runs
-// here: a phase of a job that may take the lock of its plan may not write
-// state under it. A principal with no job token passes. The Outcome and the
-// audit entry of a refusal are the ones of Admit, and it fails closed in the
-// same way.
-func (a *Admitter) AdmitUnderLock(ctx context.Context, w Write, record Recorder) Outcome {
-	allowed := Outcome{Allowed: true, Unavailable: nil, Refusal: nil, Code: "", Detail: "", Record: ""}
-	if w.Principal.JobID == "" && w.Principal.Credential != identity.CredentialJobToken {
-		return allowed
-	}
-
-	log := slog.Default()
-	if a != nil && a.log != nil {
-		log = a.log
-	}
-
-	if out, refused := a.precheck(ctx, log, w, record); refused {
-		return out
-	}
-
-	if err := a.guard.GuardJobWrite(ctx, StateWrite(w)); err != nil {
-		return guardError(ctx, log, w, record, err)
-	}
-
-	return allowed
 }
 
 // precheck refuses the write before the guard is asked when a has no guard

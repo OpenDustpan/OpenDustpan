@@ -760,6 +760,12 @@ func settingsCases(fx *fixtures) []StoreCase {
 			Checks:   "Snapshot returns each kind and each setting of each named scope, in the order of the scopes and then by ID, and none of a scope that is not named.",
 		},
 		{
+			Name: "snapshot-skips-unknown-scopes", Port: PortStore, Method: gate.Store.Snapshot, Kinds: nil,
+			Scopes: []gate.Scope{fx.acme, fx.webProd}, Policies: nil, Want: nil,
+			Checks: "Snapshot with a scope of an unknown namespace and of an unknown unit before each known scope " +
+				"returns the objects of the known scopes, each with its own scope.",
+		},
+		{
 			Name: "snapshot-one-transaction", Port: PortStore, Method: gate.Store.Snapshot, Kinds: nil,
 			Scopes: []gate.Scope{fx.acme, fx.webProd}, Policies: nil, Want: nil,
 			Checks: "A Snapshot that runs while a write commits sees all of the write or none of it.",

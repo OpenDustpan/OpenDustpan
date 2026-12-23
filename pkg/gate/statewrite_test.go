@@ -74,15 +74,7 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 	case "runner", "runner-apply", "runner-plan", "runner-other":
 		s.Kind, s.Credential = gate.PrincipalService, gate.CredentialJobToken
 
-		held, err := identity.UnitObject("opentofu", "acme", map[string]string{
-			"runner-apply": "web", "runner-plan": "web", "runner-other": "db",
-		}[p.Subject])
-		if p.Subject != "runner" && err == nil {
-			s.Job = &gate.JobClaim{
-				Job: "42", Phase: "apply", PassedApply: p.Subject != "runner-plan", Units: []identity.Object{held},
-				Ref: "", RefProtected: false, EventSource: "",
-			}
-		}
+		s.Job = swJobClaim(p.Subject)
 	case "mixed":
 		// A subject source with a fault: a job claim with another credential.
 		s.Job = &gate.JobClaim{
@@ -97,6 +89,25 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 	}
 
 	return s, nil
+}
+
+// swJobClaim is the claim of the job 42 for one of the runner subjects. The
+// subject "runner" has no claim.
+func swJobClaim(subject string) *gate.JobClaim {
+	name, ok := map[string]string{"runner-apply": "web", "runner-plan": "web", "runner-other": "db"}[subject]
+	if !ok {
+		return nil
+	}
+
+	held, err := identity.UnitObject("opentofu", "acme", name)
+	if err != nil {
+		panic(err)
+	}
+
+	return &gate.JobClaim{
+		Job: "42", Phase: "apply", PassedApply: subject != "runner-plan", Units: []identity.Object{held},
+		Ref: "", RefProtected: false, EventSource: "",
+	}
 }
 
 // p42Unit is the unit that the job 42 of the test subjects holds.

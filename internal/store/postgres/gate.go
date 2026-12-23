@@ -217,6 +217,10 @@ func (t *gateTx) ListEveryScope(ctx context.Context, kind string) ([]gatestore.L
 
 // ListScopes reads all scopes with one statement, so the count of round trips
 // does not grow with the count of scopes.
+//
+// Defense in depth: the statement matches the ID of the namespace too. A scope
+// key holds the name of its namespace or the ID of its unit already. The match
+// does not rely on that: a key that repeats never reads another namespace.
 func (t *gateTx) ListScopes(ctx context.Context, scopes []gate.Scope) ([][]gatestore.Row, error) {
 	var arg db.ListGateObjectsOfScopesParams
 

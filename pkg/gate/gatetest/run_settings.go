@@ -30,6 +30,7 @@ func settingsRunners() map[string]runner {
 		"carry-over-on-at-installation":           once(caseCarryOverInstallation),
 		"settings-fence":                          once(caseSettingsFence),
 		"snapshot-chain-in-order":                 once(caseSnapshotOrder),
+		"snapshot-skips-unknown-scopes":           once(caseSnapshotUnknown),
 		"snapshot-one-transaction":                once(caseSnapshotAtomic),
 		"snapshot-zero-scope":                     once(caseSnapshotZero),
 	}
@@ -462,6 +463,31 @@ func caseSnapshotOrder(t *testing.T, e *env) {
 	for i := range cfg.Gates {
 		if cfg.Gates[i].Scope != chain[i/2] {
 			t.Fatalf("Snapshot().Gates[%d] is in %s, want %s", i, cfg.Gates[i].Scope, chain[i/2])
+		}
+	}
+}
+
+func caseSnapshotUnknown(t *testing.T, e *env) {
+	t.Helper()
+
+	unknown, err := gate.UnitScope(e.fx.acme.Namespace(), "pulumi", "no-such/unit/here")
+	mustNil(t, "UnitScope()", err)
+
+	e.populate(e.fx.acme, "n")
+	e.populate(e.fx.webProd, "u")
+
+	cfg, err := e.h.Store.Snapshot(t.Context(), []gate.Scope{
+		gate.NamespaceScope("no-such-namespace"), e.fx.acme, unknown, e.fx.webProd,
+	})
+	mustNil(t, "Snapshot(unknown scopes)", err)
+
+	if got := mapRefs(cfg.Gates, gate.Gate.Ref); !slices.Equal(got, []string{"na", "nb", "ua", "ub"}) {
+		t.Fatalf("Snapshot(unknown scopes).Gates = %v, want the gates of the two known scopes", got)
+	}
+
+	for i, want := range []gate.Scope{e.fx.acme, e.fx.acme, e.fx.webProd, e.fx.webProd} {
+		if cfg.Gates[i].Scope != want {
+			t.Fatalf("Snapshot(unknown scopes).Gates[%d] is in %s, want %s", i, cfg.Gates[i].Scope, want)
 		}
 	}
 }

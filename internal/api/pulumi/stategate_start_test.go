@@ -44,7 +44,7 @@ func ends(f updateFixture) []string {
 	f.mem.mu.Lock()
 	defer f.mem.mu.Unlock()
 
-	var out []string
+	out := make([]string, 0, len(f.mem.restores))
 
 	for i := range f.mem.restores {
 		if e := &f.mem.restores[i]; e.Outcome == audit.OutcomeSuccess &&

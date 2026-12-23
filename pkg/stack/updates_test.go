@@ -1260,8 +1260,7 @@ func TestCancelTwiceWritesOnce(t *testing.T) {
 	}
 }
 
-// TestEndUnstarted ends an update that nobody started, with its reason. An
-// update that runs or ended keeps its state.
+// TestEndUnstarted ends an update that nobody started, with its reason.
 func TestEndUnstarted(t *testing.T) {
 	t.Parallel()
 
@@ -1289,18 +1288,39 @@ func TestEndUnstarted(t *testing.T) {
 	if stored, getErr := f.svc.Get(ctx, f.ref, u.ID); getErr != nil || stored.EndReason != done.EndReason {
 		t.Fatalf("stored update = %+v, %v, want the reason", stored, getErr)
 	}
+}
 
-	if _, err = f.svc.EndUnstarted(ctx, f.ref, u.ID, "again", restoreTemplate(f.ref)); !errors.Is(err, stack.ErrWrongUpdateState) {
-		t.Errorf("second end: err = %v, want stack.ErrWrongUpdateState", err)
+// TestEndUnstartedRefuses refuses to end an update that runs, one that ended,
+// and one that does not exist.
+func TestEndUnstartedRefuses(t *testing.T) {
+	t.Parallel()
+
+	f := newUpdates(t)
+	ctx := t.Context()
+
+	ended, err := f.svc.Create(ctx, f.ref, stack.Plan{
+		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: "",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
 	}
 
-	running := f.started(t, stack.KindUpdate)
-	if _, err = f.svc.EndUnstarted(ctx, f.ref, running.Update.ID, "x", restoreTemplate(f.ref)); !errors.Is(err, stack.ErrWrongUpdateState) {
-		t.Errorf("end of a running update: err = %v, want stack.ErrWrongUpdateState", err)
+	if _, err = f.svc.EndUnstarted(ctx, f.ref, ended.ID, "x", restoreTemplate(f.ref)); err != nil {
+		t.Fatalf("first end: %v", err)
 	}
 
-	if _, err = f.svc.EndUnstarted(ctx, f.ref, "missing", "x", restoreTemplate(f.ref)); !errors.Is(err, stack.ErrUpdateNotFound) {
-		t.Errorf("end of a missing update: err = %v, want stack.ErrUpdateNotFound", err)
+	for name, tc := range map[string]struct {
+		id   stack.UpdateID
+		want error
+	}{
+		"running": {id: f.started(t, stack.KindUpdate).Update.ID, want: stack.ErrWrongUpdateState},
+		"ended":   {id: ended.ID, want: stack.ErrWrongUpdateState},
+		"missing": {id: "missing", want: stack.ErrUpdateNotFound},
+	} {
+		_, endErr := f.svc.EndUnstarted(ctx, f.ref, tc.id, "again", restoreTemplate(f.ref))
+		if !errors.Is(endErr, tc.want) {
+			t.Errorf("end of the %s update: err = %v, want %v", name, endErr, tc.want)
+		}
 	}
 }
 

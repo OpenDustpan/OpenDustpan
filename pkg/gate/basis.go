@@ -171,7 +171,7 @@ func basisOf(c Change, u *unitEval, revision, engine string) (string, error) {
 func (s *Service) GuardStateStart(ctx context.Context, w StateWrite, stored string) (Decision, error) {
 	ctx = withFactMemo(ctx)
 
-	subject, err := s.subjects.Subject(ctx, w.Principal)
+	subject, err := s.writeSubject(ctx, w)
 	if err != nil {
 		return Decision{}, fmt.Errorf("state.write: %w", err)
 	}

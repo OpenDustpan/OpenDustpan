@@ -77,7 +77,7 @@ type StateWrite struct {
 func (s *Service) GuardStateWrite(ctx context.Context, w StateWrite) (Decision, error) {
 	ctx = withFactMemo(ctx)
 
-	subject, err := s.subjects.Subject(ctx, w.Principal)
+	subject, err := s.writeSubject(ctx, w)
 	if err != nil {
 		return Decision{}, fmt.Errorf("state.write: %w", err)
 	}
@@ -107,16 +107,9 @@ func (s *Service) GuardJobWrite(ctx context.Context, w StateWrite) error {
 		return nil
 	}
 
-	subject, err := s.subjects.Subject(ctx, w.Principal)
+	subject, err := s.writeSubject(ctx, w)
 	if err != nil {
 		return fmt.Errorf("state.write under a lock: %w", err)
-	}
-
-	// Defense in depth: the authenticator sets a job ID only with the
-	// credential of a job token. This check does not rely on it: a principal
-	// with a job ID and another credential writes no state here.
-	if subject.Credential != CredentialJobToken {
-		return fmt.Errorf("%w: the principal has a job and no job token", identity.ErrDenied)
 	}
 
 	denied := jobTokenWrite(Change{
@@ -131,6 +124,26 @@ func (s *Service) GuardJobWrite(ctx context.Context, w StateWrite) error {
 	}
 
 	return nil
+}
+
+// writeSubject returns the subject of the principal of w. It returns an error
+// that wraps identity.ErrDenied for a principal with a job ID and another
+// credential than a job token.
+func (s *Service) writeSubject(ctx context.Context, w StateWrite) (Subject, error) {
+	subject, err := s.subjects.Subject(ctx, w.Principal)
+	if err != nil {
+		return Subject{}, err
+	}
+
+	// Defense in depth: the authenticator sets a job ID only with the
+	// credential of a job token, and the HTTP adapters refuse another
+	// credential with a job ID. This check does not rely on them: without it,
+	// such a principal is a person here and skips the job model.
+	if w.Principal.JobID != "" && subject.Credential != CredentialJobToken {
+		return Subject{}, fmt.Errorf("%w: the principal has a job and no job token", identity.ErrDenied)
+	}
+
+	return subject, nil
 }
 
 // withJobClaim returns err with the job claim on its refusal. A refusal of

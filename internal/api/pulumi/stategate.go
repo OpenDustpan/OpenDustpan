@@ -169,16 +169,7 @@ func (h *Handler) startChecked(
 	ctx := r.Context()
 
 	for range maxStartChecks {
-		u, err := h.updates.Get(ctx, s.ref, s.id)
-		if err == nil {
-			// The gates write no record for a start that the age refuses.
-			err = h.updates.RefuseExpired(u)
-		}
-
-		if errors.Is(err, stack.ErrUpdateExpired) {
-			h.endUnstarted(r, p, obj, u, expiredReason)
-		}
-
+		u, err := h.unexpiredUpdate(r, p, obj, s)
 		if err != nil {
 			h.writeStateError(w, r, p, obj, err)
 
@@ -217,6 +208,25 @@ func (h *Handler) startChecked(
 	h.writeFailure(ctx, w, coded(http.StatusServiceUnavailable, gatesMovedText, errcode.GateUnavailable))
 
 	return none, false
+}
+
+// unexpiredUpdate returns the update that s starts. It ends an update that
+// waited too long, and returns stack.ErrUpdateExpired then. The gates write no
+// record for such a start.
+func (h *Handler) unexpiredUpdate(
+	r *http.Request, p identity.Principal, obj identity.Object, s updateStart,
+) (stack.Update, error) {
+	u, err := h.updates.Get(r.Context(), s.ref, s.id)
+	if err != nil {
+		return stack.Update{}, err
+	}
+
+	err = h.updates.RefuseExpired(u)
+	if errors.Is(err, stack.ErrUpdateExpired) {
+		h.endUnstarted(r, p, obj, u, expiredReason)
+	}
+
+	return u, err
 }
 
 // updateStart is one start request of an update: the update, who starts it and
