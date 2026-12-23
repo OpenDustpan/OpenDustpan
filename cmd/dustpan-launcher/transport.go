@@ -29,6 +29,9 @@ const (
 	callTimeout = 2 * time.Minute
 	// maxAnswer is the largest body of an answer that the launcher reads.
 	maxAnswer = protocol.MaxBody
+	// streamTimeout is the longest time of one upload or download of a plan
+	// part: 256 MiB at 300 KiB each second.
+	streamTimeout = 15 * time.Minute
 )
 
 // httpTransport sends the requests of the session over HTTPS. It is the only HTTP
@@ -36,7 +39,9 @@ const (
 type httpTransport struct {
 	base   *url.URL
 	client *callerror.Client
-	// tr is the transport of client.
+	// stream is client with streamTimeout.
+	stream *callerror.Client
+	// tr is the transport of client and stream.
 	tr *http.Transport
 }
 
@@ -58,9 +63,11 @@ func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) 
 	tr.TLSClientConfig = &tls.Config{MinVersion: policy.MinVersionFor(serverAddress(u))}
 	tr.DialTLSContext = policyDialTLS(tr, policy)
 
-	// The client follows no redirect: the proof of a request is for one path of
+	// The clients follow no redirect: the proof of a request is for one path of
 	// one server.
-	return &httpTransport{base: u, client: callerror.NewClient(tr, callTimeout), tr: tr}, nil
+	return &httpTransport{
+		base: u, client: callerror.NewClient(tr, callTimeout), stream: callerror.NewClient(tr, streamTimeout), tr: tr,
+	}, nil
 }
 
 // dialTimeout limits the TCP connect and the TLS handshake of one dial.
@@ -101,19 +108,77 @@ func serverAddress(u *url.URL) string {
 
 // Do implements session.Transport. The text of each error is safe for a log.
 func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
-	resp, err := t.send(ctx, req)
+	resp, err := t.call(ctx, req)
 	if err != nil {
 		// Defense in depth: the client gives safe errors, and the session client
 		// leaves out an unsafe text. This layer does not rely on them, so that no
-		// path through send gives another error.
+		// path through call gives another error.
 		return nil, callerror.Safe(err)
 	}
 
 	return resp, nil
 }
 
-// send is Do with the errors of each step.
-func (t *httpTransport) send(ctx context.Context, req *session.Request) (*session.Response, error) {
+// call is Do with the errors of each step.
+func (t *httpTransport) call(ctx context.Context, req *session.Request) (*session.Response, error) {
+	resp, err := t.send(ctx, t.client, req, bytes.NewReader(req.Body), int64(len(req.Body)))
+	if err != nil {
+		return nil, err
+	}
+
+	return readAnswer(resp)
+}
+
+// Stream implements session.StreamTransport. The text of each error is safe for a
+// log, also the text of an error of the sink.
+func (t *httpTransport) Stream(ctx context.Context, req *session.StreamRequest) (*session.Response, error) {
+	resp, err := t.transfer(ctx, req)
+	if err != nil {
+		// Defense in depth: see Do.
+		return nil, callerror.Safe(err)
+	}
+
+	return resp, nil
+}
+
+// transfer is Stream with the errors of each step.
+func (t *httpTransport) transfer(ctx context.Context, req *session.StreamRequest) (*session.Response, error) {
+	resp, err := t.send(ctx, t.stream, &req.Request, req.Body, req.Size)
+	if err != nil {
+		return nil, err
+	}
+
+	if req.Sink == nil || resp.StatusCode != http.StatusOK {
+		return readAnswer(resp)
+	}
+
+	// The answer ends the copy at SinkMax bytes. One byte more shows a longer
+	// answer, and it never reaches the sink.
+	_, err = io.Copy(req.Sink, io.LimitReader(resp.Body, req.SinkMax))
+	if err == nil {
+		var extra int64
+
+		if extra, err = io.CopyN(io.Discard, resp.Body, 1); errors.Is(err, io.EOF) {
+			err = nil
+		}
+
+		if extra != 0 {
+			err = callerror.TooLarge(req.SinkMax)
+		}
+	}
+
+	if err = errors.Join(err, resp.Body.Close()); err != nil {
+		return nil, fmt.Errorf("read the answer: %w", err)
+	}
+
+	return &session.Response{Status: resp.StatusCode, Body: nil, RetryAfter: retryAfter(resp.Header)}, nil
+}
+
+// send sends req with the body of size bytes through client. The body of req
+// itself is not sent.
+func (t *httpTransport) send(
+	ctx context.Context, client *callerror.Client, req *session.Request, body io.Reader, size int64,
+) (*http.Response, error) {
 	// Defense in depth: the session client builds each path from the
 	// protocol constants; this check stays so that a path never names
 	// another host.
@@ -133,7 +198,7 @@ func (t *httpTransport) send(ctx context.Context, req *session.Request) (*sessio
 		header.Set(k, v)
 	}
 
-	resp, err := t.client.Do(ctx, req.Method, full.String(), header, bytes.NewReader(req.Body))
+	resp, err := client.DoSized(ctx, req.Method, full.String(), header, body, size)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"send the request: %w",
@@ -141,6 +206,11 @@ func (t *httpTransport) send(ctx context.Context, req *session.Request) (*sessio
 		)
 	}
 
+	return resp, nil
+}
+
+// readAnswer reads the body of resp into memory and closes it.
+func readAnswer(resp *http.Response) (*session.Response, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	if err = errors.Join(err, resp.Body.Close()); err != nil {
 		return nil, fmt.Errorf("read the answer: %w", err)

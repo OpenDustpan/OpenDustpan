@@ -61,6 +61,52 @@ func TestClientErrorsHoldNoByteOfThePeer(t *testing.T) {
 	})
 }
 
+// TestDoSizedNamesTheLength sends a content that net/http cannot measure. The
+// request names its length, also for a content with no byte.
+//
+// Guards under test: the length and http.NoBody in DoSized.
+func TestDoSizedNamesTheLength(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read the request: %v", err)
+		}
+
+		w.Header().Set("Got", fmt.Sprintf("%d %v %q", r.ContentLength, r.TransferEncoding, body))
+	}))
+	t.Cleanup(srv.Close)
+
+	client := callerror.NewClient(srv.Client().Transport, time.Minute)
+
+	for content, want := range map[string]string{"": `0 [] ""`, "a plan": `6 [] "a plan"`} {
+		reader := io.MultiReader(strings.NewReader(content))
+
+		resp, err := client.DoSized(t.Context(), http.MethodPut, srv.URL, nil, reader, int64(len(content)))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err = resp.Body.Close(); err != nil {
+			t.Error(err)
+		}
+
+		if got := resp.Header.Get("Got"); got != want {
+			t.Errorf("the server got %q, want %q", got, want)
+		}
+	}
+
+	resp, err := client.DoSized(t.Context(), http.MethodPut, "https://host/%zz?token=fake-secret", nil, nil, 0)
+	if err == nil {
+		t.Fatal(resp.Body.Close())
+	}
+
+	if !errors.Is(err, callerror.ErrNotSent) || strings.Contains(err.Error(), "fake-secret") {
+		t.Errorf("DoSized = %v, want ErrNotSent with no text of the target", err)
+	}
+}
+
 // failingBody is a body whose read and close fail with err.
 type failingBody struct{ err error }
 

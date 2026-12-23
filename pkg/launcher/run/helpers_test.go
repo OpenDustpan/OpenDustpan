@@ -179,6 +179,16 @@ type fakeServer struct {
 	ends            map[string]protocol.StepEnd
 	finish          *protocol.Finish
 	finishes        int
+	// planParts holds the uploaded parts, and the parts that a launcher reads.
+	planParts map[string]string
+	// commits holds each commit of a plan.
+	commits []protocol.PlanCommit
+	// commitAnswer replaces the answer to a commit when it is not nil.
+	commitAnswer *session.Response
+	// streamAnswer replaces the answer to the call number n of a plan part,
+	// from 1, when it returns a non-nil answer or an error.
+	streamAnswer func(n int, req *session.StreamRequest) (*session.Response, error)
+	streams      int
 }
 
 func newFake(steps ...protocol.Step) *fakeServer {
@@ -192,6 +202,7 @@ func newFake(steps ...protocol.Step) *fakeServer {
 		openAnswer: nil, renew: nil, begin: nil, logAnswer: nil, endAnswer: nil, finishAnswer: nil, renewals: 0,
 		begun: nil, credentials: nil, credentialCalls: nil,
 		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
+		planParts: map[string]string{}, commits: nil, commitAnswer: nil, streamAnswer: nil, streams: 0,
 	}
 }
 
@@ -263,23 +274,30 @@ func (f *fakeServer) Do(_ context.Context, req *session.Request) (*session.Respo
 		return answer(200, &protocol.RenewResponse{ExpiresAt: time.Now(), Canceled: false, SessionOpen: false}), nil
 	case protocol.PathSessionCredentials:
 		return f.credentialsAnswer(req), nil
+	case protocol.PathSessionPlanCommit:
+		return f.commitPlan(req), nil
 	case protocol.PathSessionFinish:
-		f.finishes++
-		if f.finishAnswer != nil {
-			return f.finishAnswer, nil
-		}
-
-		var fin protocol.Finish
-		if !decode(req.Body, &fin) {
-			return refusal(400, protocol.ErrorInvalid), nil
-		}
-
-		f.finish = &fin
-
-		return noBody(), nil
+		return f.finishPhase(req), nil
 	default:
 		return f.step(req)
 	}
+}
+
+// finishPhase stores the finish of req. The caller holds the lock.
+func (f *fakeServer) finishPhase(req *session.Request) *session.Response {
+	f.finishes++
+	if f.finishAnswer != nil {
+		return f.finishAnswer
+	}
+
+	var fin protocol.Finish
+	if !decode(req.Body, &fin) {
+		return refusal(400, protocol.ErrorInvalid)
+	}
+
+	f.finish = &fin
+
+	return noBody()
 }
 
 // credentialExpiry is the expiry of the job token that the fake server gives.

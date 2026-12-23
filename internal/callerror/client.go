@@ -37,13 +37,39 @@ func (c *Client) Do(
 		return nil, Safe(fmt.Errorf("%w: %w", ErrNotSent, err))
 	}
 
+	return c.do(req, header)
+}
+
+// DoSized is Do for a content of size bytes that net/http cannot measure, for
+// example a part of a file. The request names this length.
+func (c *Client) DoSized(
+	ctx context.Context, method, target string, header http.Header, content io.Reader, size int64,
+) (*http.Response, error) {
+	// A content with no byte must be http.NoBody: another reader with the length 0
+	// has an unknown length.
+	if size == 0 {
+		content = http.NoBody
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, target, content)
+	if err != nil {
+		return nil, Safe(fmt.Errorf("%w: %w", ErrNotSent, err))
+	}
+
+	req.ContentLength = size
+
+	return c.do(req, header)
+}
+
+// do sends req with a copy of header.
+func (c *Client) do(req *http.Request, header http.Header) (*http.Response, error) {
 	if header != nil {
 		req.Header = header.Clone()
 	}
 
 	var phase connectPhase
 
-	resp, err := c.http.Do(req.WithContext(phase.watch(ctx)))
+	resp, err := c.http.Do(req.WithContext(phase.watch(req.Context())))
 	if err != nil {
 		if c.throughProxy(req) && phase.endedEarly(err) {
 			err = fmt.Errorf("%w: %w", ErrProxyClosed, err)
