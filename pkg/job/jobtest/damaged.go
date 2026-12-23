@@ -210,7 +210,7 @@ func testDamagedCancelFence(t *testing.T, h Harness) {
 
 	mine, theirs := entry(f.unit, job.ActionJobCancel), entry(otherUnit, job.ActionJobCancel)
 
-	for name, tc := range map[string]struct {
+	cases := map[string]*struct {
 		fence namespace.Fence
 		entry audit.Entry
 		want  error
@@ -218,7 +218,8 @@ func testDamagedCancelFence(t *testing.T, h Harness) {
 		"the fence of another namespace": {other, theirs, job.ErrNotFound},
 		"a stale fence":                  {f.fence, mine, namespace.ErrFenced},
 		"an entry of another namespace":  {fresh, theirs, audit.ErrInvalidEntry},
-	} {
+	}
+	for name, tc := range cases {
 		_, err = h.Jobs.CancelDamaged(t.Context(), bad.ID, tc.fence, []audit.Entry{tc.entry})
 		if !errors.Is(err, tc.want) {
 			t.Errorf("%s: CancelDamaged = %v, want %v", name, err, tc.want)
@@ -227,8 +228,8 @@ func testDamagedCancelFence(t *testing.T, h Harness) {
 
 	checkPage(t, listPage(t, h, stateFilter(f.fence.Namespace, job.StateQueued)), nil, bad.ID)
 
-	for _, in := range []fixture{f, {fence: other, unit: otherUnit}} {
-		if n := entryCount(t, h, in, string(job.ActionJobCancel)); n != 0 {
+	for _, in := range []*fixture{&f, {fence: other, unit: otherUnit}} {
+		if n := entryCount(t, h, *in, string(job.ActionJobCancel)); n != 0 {
 			t.Errorf("the refused cancels wrote %d audit entries in %s, want 0", n, in.fence.Namespace)
 		}
 	}
