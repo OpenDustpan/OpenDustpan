@@ -23,4 +23,4 @@
 
 - [x] 4.1 Say in `docs/guides/several-instances.md` which clock decides, and what the operator must keep in sync. Check: `make docs-lint`.
 - [x] 4.2 Confirm the round-trip budgets of `internal/servertest/roundtrips*_test.go`. Check: the budgets of the update flows pass. Confirmed by: CI.
-- [ ] 4.3 Run the e2e suite. Check: `make e2e`. Confirmed by: CI.
+- [x] 4.3 Run the e2e suite. Check: `make e2e`. Confirmed by: CI.
