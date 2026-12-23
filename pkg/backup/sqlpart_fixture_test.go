@@ -131,8 +131,8 @@ func portableRows(t *testing.T, name string, count int64) ([]byte, backup.Portab
 			}
 		}
 
-		if err := w.WriteRow(row); err != nil {
-			t.Fatalf("write a row of %s: %v", name, err)
+		if writeErr := w.WriteRow(row); writeErr != nil {
+			t.Fatalf("write a row of %s: %v", name, writeErr)
 		}
 	}
 

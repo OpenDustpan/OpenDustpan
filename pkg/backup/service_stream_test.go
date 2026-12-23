@@ -72,6 +72,7 @@ func largeStreamBytes(size int) []byte {
 // dialect with the baseline schema version, so the restore checks pass it.
 func streamSummary(refs ...backup.BlobRef) backup.Summary {
 	return backup.Summary{
+		LeftOutJobs:          backup.LeftOutJobs{Count: 0, Jobs: nil},
 		Dialect:              backup.DialectSQLite,
 		PrimaryInstallations: []string{"eu-west"},
 		WrapperIDs:           []string{"kek-1"},
@@ -199,6 +200,7 @@ func restoreStreamedBackup(
 	liveChecks := &checkLiveStore{
 		mu: sync.Mutex{},
 		live: backup.Summary{
+			LeftOutJobs:          backup.LeftOutJobs{Count: 0, Jobs: nil},
 			Dialect:              backup.DialectSQLite,
 			PrimaryInstallations: []string{"eu-west"},
 			WrapperIDs:           nil,

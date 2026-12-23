@@ -1841,7 +1841,13 @@ func mustFinishClaimed(t *testing.T, s BackupStore, claim durable.Claim, finish 
 	}
 
 	if finish.State == backup.StateSucceeded {
-		if err := s.RecordBackupAttempt(t.Context(), claim.Step(backup.StepWrite), finish.ID, attempt, nil); err != nil {
+		if err := s.RecordBackupAttempt(
+			t.Context(),
+			claim.Step(backup.StepWrite),
+			finish.ID,
+			attempt,
+			nil,
+		); err != nil {
 			t.Fatalf("record the attempt of backup %s: %v", finish.ID, err)
 		}
 	}
@@ -2505,8 +2511,11 @@ func testBackupRecordAttemptAudit(t *testing.T, newStore BackupFactory) {
 	}{
 		{"a stale fence", stale, good, durable.ErrClaimLost},
 		{"an entry of a namespace", step, []audit.Entry{good[0], attemptAuditEntry("acme", "three")}, audit.ErrInvalidEntry},
-		{"an entry with a line break", step, []audit.Entry{good[0], attemptAuditEntry(audit.ServerScope, "a\r\nb")},
-			audit.ErrInvalidEntry},
+		{
+			"an entry with a line break", step,
+			[]audit.Entry{good[0], attemptAuditEntry(audit.ServerScope, "a\r\nb")},
+			audit.ErrInvalidEntry,
+		},
 		{"the live claim", step, good, nil},
 		{"a repeat of the live claim", step, good, durable.ErrStepDone},
 	} {

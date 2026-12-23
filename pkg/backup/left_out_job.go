@@ -61,8 +61,8 @@ func (l LeftOutJobs) Pointer() *LeftOutJobs {
 	return &l
 }
 
-// add counts the job of row, and names it when the bound allows it.
-func (l *LeftOutJobs) add(row *JobRow) {
+// addLeftOut counts the job of row in l, and names it when the bound allows it.
+func addLeftOut(l *LeftOutJobs, row *JobRow) {
 	l.Count++
 
 	if len(l.Jobs) >= MaxLeftOutJobs {
@@ -76,9 +76,9 @@ func (l *LeftOutJobs) add(row *JobRow) {
 	})
 }
 
-// equal reports whether l and other name the same jobs.
-func (l LeftOutJobs) equal(other LeftOutJobs) bool {
-	return l.Count == other.Count && slices.EqualFunc(l.Jobs, other.Jobs, func(a, b LeftOutJob) bool {
+// sameLeftOut reports whether x and y name the same jobs.
+func sameLeftOut(x, y LeftOutJobs) bool {
+	return x.Count == y.Count && slices.EqualFunc(x.Jobs, y.Jobs, func(a, b LeftOutJob) bool {
 		sameTimes := a.CreatedAt.Equal(b.CreatedAt) && a.EndedAt.Equal(b.EndedAt)
 		a.CreatedAt, a.EndedAt = b.CreatedAt, b.EndedAt
 
@@ -167,7 +167,7 @@ func (f *jobBodyFilter) jobValues(table PortableTable, values []any) ([]any, err
 		return values, nil //nolint:nilerr // A refused row is not an error of the export.
 	}
 
-	f.left.add(&row)
+	addLeftOut(&f.left, &row)
 
 	out := slices.Clone(values)
 	out[pos[portColBody]] = LeftOutJobBody
@@ -231,7 +231,7 @@ func checkManifestLeftOut(manifest Manifest, rows LeftOutJobs) error {
 		named = *manifest.LeftOutJobs
 	}
 
-	if !named.equal(rows) {
+	if !sameLeftOut(named, rows) {
 		return fmt.Errorf("the manifest names %d jobs without a body, and the jobs table holds %d: %w",
 			named.Count, rows.Count, ErrCorrupt)
 	}
@@ -285,7 +285,7 @@ func (l LeftOutJobs) Texts(head string) []string {
 	return texts
 }
 
-// leftOutText names one job. Defense in depth: add cleans each field. This
+// leftOutText names one job. Defense in depth: addLeftOut cleans each field. This
 // function cleans them again at the point of use, because a manifest or a
 // stored report can come from another writer.
 func leftOutText(j *LeftOutJob) string {

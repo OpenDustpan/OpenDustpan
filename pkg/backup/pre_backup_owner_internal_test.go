@@ -163,7 +163,8 @@ type checkLive struct {
 
 func (checkLive) ExportPortable(context.Context, PortableSink) (Summary, []PortableFile, error) {
 	return Summary{
-		Dialect: DialectSQLite, PrimaryInstallations: nil, WrapperIDs: nil, RowCounts: nil, Blobs: nil,
+		LeftOutJobs: LeftOutJobs{Count: 0, Jobs: nil},
+		Dialect:     DialectSQLite, PrimaryInstallations: nil, WrapperIDs: nil, RowCounts: nil, Blobs: nil,
 		RegistryFiles: nil, Unverified: nil, SchemaVersion: BaselineSchemaVersion,
 	}, nil, nil
 }

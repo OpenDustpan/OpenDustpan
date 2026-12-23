@@ -1740,6 +1740,7 @@ func testDevRecordReport(t *testing.T, env *devEnv) {
 	}
 
 	report := backup.DevStripReport{
+		LeftOutJobs: nil,
 		Principals: []backup.DevRemoval{{
 			Subject: "dev:admin", SubjectCut: false,
 			Counts: map[backup.DevRemovalClass]int64{backup.RemovedGrants: 2},

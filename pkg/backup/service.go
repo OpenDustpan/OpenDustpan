@@ -603,7 +603,7 @@ func (s *Service) Check(ctx context.Context, id ID) (LeftOutJobs, error) {
 		return noLeftOutJobs(), fmt.Errorf("check backup %s: %w", id, err)
 	}
 
-	if err := checkDamagedOrigin(ctx, s, manifest); err != nil {
+	if err = checkDamagedOrigin(ctx, s, manifest); err != nil {
 		return noLeftOutJobs(), fmt.Errorf("check backup %s: %w", id, err)
 	}
 
@@ -614,13 +614,6 @@ func (s *Service) Check(ctx context.Context, id ID) (LeftOutJobs, error) {
 	}
 
 	return left, nil
-}
-
-// leftOutJobs applies the rules of a stored job to each job row of the attempt
-// p, and returns the ended jobs whose body the backup left out. The check of a
-// backup and the restore both call it.
-func (s *Service) leftOutJobs(ctx context.Context, p attemptPrefix, manifest Manifest) (LeftOutJobs, error) {
-	return checkBackupJobs(ctx, s.jobs, portableOpener(ctx, s.target, p.id, p.attempt), manifest)
 }
 
 // ReadManifest returns the manifest of backup id from the target. A backup
@@ -678,6 +671,13 @@ func (s *Service) StartedForRestore(ctx context.Context, id ID) (RestoreID, erro
 	}
 
 	return "", nil
+}
+
+// leftOutJobs applies the rules of a stored job to each job row of the attempt
+// p, and returns the ended jobs whose body the backup left out. The check of a
+// backup and the restore both call it.
+func (s *Service) leftOutJobs(ctx context.Context, p attemptPrefix, manifest Manifest) (LeftOutJobs, error) {
+	return checkBackupJobs(ctx, s.jobs, portableOpener(ctx, s.target, p.id, p.attempt), manifest)
 }
 
 // readEnd reads the row of backup id for Await. ended is true, with the
@@ -1183,12 +1183,7 @@ func (s *Service) backup(ctx context.Context, run backupRun) (LeftOutJobs, error
 		return none, err
 	}
 
-	if n := len(exported.sum.Unverified); n > 0 {
-		s.logger.WarnContext(ctx, "backup does not copy blobs that the data names without a check value",
-			slog.String("backup", id.String()), slog.Int("blobs", n), slog.String("first", exported.sum.Unverified[0]))
-	}
-
-	s.logLeftOut(ctx, id, exported.sum.LeftOutJobs)
+	s.logExport(ctx, id, &exported.sum)
 
 	// The refusal comes before the first copy and before the manifest, so a
 	// refused backup leaves no manifest that a restore would accept as
@@ -1236,11 +1231,7 @@ func (s *Service) backup(ctx context.Context, run backupRun) (LeftOutJobs, error
 		return none, shaErr
 	}
 
-	if len(damaged) > 0 {
-		s.logger.WarnContext(ctx, "backup before a restore found live blobs that are missing or damaged",
-			slog.String("backup", id.String()), slog.Int("blobs", len(damaged)),
-			slog.String("first", truncateKey(damaged[0].Key)))
-	}
+	s.logDamaged(ctx, id, damaged)
 
 	err = s.writeManifest(ctx, manifestInput{
 		startedAt: run.startedAt,
@@ -1261,8 +1252,24 @@ func (s *Service) backup(ctx context.Context, run backupRun) (LeftOutJobs, error
 	return exported.sum.LeftOutJobs, nil
 }
 
-// logLeftOut writes one warning when the backup id left out the body of jobs.
-func (s *Service) logLeftOut(ctx context.Context, id ID, left LeftOutJobs) {
+// logDamaged writes one warning when the backup id found damaged live blobs.
+func (s *Service) logDamaged(ctx context.Context, id ID, damaged []DamagedBlob) {
+	if len(damaged) > 0 {
+		s.logger.WarnContext(ctx, "backup before a restore found live blobs that are missing or damaged",
+			slog.String("backup", id.String()), slog.Int("blobs", len(damaged)),
+			slog.String("first", truncateKey(damaged[0].Key)))
+	}
+}
+
+// logExport writes one warning for the blobs that the backup id does not copy,
+// and one for the jobs whose body it left out.
+func (s *Service) logExport(ctx context.Context, id ID, sum *Summary) {
+	if n := len(sum.Unverified); n > 0 {
+		s.logger.WarnContext(ctx, "backup does not copy blobs that the data names without a check value",
+			slog.String("backup", id.String()), slog.Int("blobs", n), slog.String("first", sum.Unverified[0]))
+	}
+
+	left := sum.LeftOutJobs
 	if left.Empty() {
 		return
 	}

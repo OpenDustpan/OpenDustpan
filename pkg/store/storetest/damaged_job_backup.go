@@ -146,7 +146,7 @@ func testDamagedJobCheckOnly(t *testing.T, newStore DamagedJobBackupFactory) {
 		t.Fatalf("insert the damaged job: %v", err)
 	}
 
-	row := runDamagedJobRestore(t, b, runDamagedJobBackup(t, b), true)
+	row := runDamagedJobRestore(t, b, backUpDamagedJob(t, b), true)
 	if row.State != backup.RestoreSucceeded || row.DevReport == nil {
 		t.Fatalf("restore = %s with %q and report %+v, want succeeded", row.State, row.Error, row.DevReport)
 	}
@@ -174,7 +174,7 @@ func testRunningDamagedJob(t *testing.T, newStore DamagedJobBackupFactory) {
 		}
 	}
 
-	id := runDamagedJobBackup(t, b)
+	id := backUpDamagedJob(t, b)
 	want := "damaged job job-dmg2 of unit ws-2: "
 
 	if _, err := b.Backups.Check(t.Context(), id); !errors.Is(err, backup.ErrCorrupt) ||
@@ -212,8 +212,8 @@ func damagedJobNamespace(t *testing.T, b DamagedJobBackup) namespace.ID {
 	return ns.ID
 }
 
-// runDamagedJobBackup backs b up and returns the ID of the backup.
-func runDamagedJobBackup(t *testing.T, b DamagedJobBackup) backup.ID {
+// backUpDamagedJob backs b up and returns the ID of the backup.
+func backUpDamagedJob(t *testing.T, b DamagedJobBackup) backup.ID {
 	t.Helper()
 
 	id := backup.ID(ident.NewID("bkp-"))
@@ -238,14 +238,18 @@ func runDamagedJobRestore(t *testing.T, b DamagedJobBackup, id backup.ID, checkO
 		t.Fatalf("start restore: %v", err)
 	}
 
+	var last backup.RestoreRecord
+
+	// Each caller checks the state, so a restore that never ends fails there.
 	for range 2*len(backup.RestoreSteps()) + 10 {
 		row, getErr := b.Restores.Get(t.Context(), restoreID)
 		if getErr != nil {
 			t.Fatalf("get restore %s: %v", restoreID, getErr)
 		}
 
+		last = row
 		if row.State == backup.RestoreSucceeded || row.State == backup.RestoreFailed {
-			return row
+			break
 		}
 
 		if runErr := b.Restores.RunOnce(t.Context()); runErr != nil && !errors.Is(runErr, durable.ErrNoWork) {
@@ -253,11 +257,7 @@ func runDamagedJobRestore(t *testing.T, b DamagedJobBackup, id backup.ID, checkO
 		}
 	}
 
-	t.Fatalf("restore %s never ended", restoreID)
-
-	var none backup.RestoreRecord
-
-	return none
+	return last
 }
 
 func testEndedDamagedJob(t *testing.T, newStore DamagedJobBackupFactory) {
@@ -270,7 +270,7 @@ func testEndedDamagedJob(t *testing.T, newStore DamagedJobBackupFactory) {
 		t.Fatalf("insert the damaged job: %v", err)
 	}
 
-	id := runDamagedJobBackup(t, src)
+	id := backUpDamagedJob(t, src)
 
 	checkBackupNamesJob(t, src, id)
 	checkNoDamagedBody(t, target)
@@ -309,7 +309,7 @@ func testEndedDamagedJob(t *testing.T, newStore DamagedJobBackupFactory) {
 	}
 
 	// The restored server can back up and restore again, and still names the job.
-	checkBackupNamesJob(t, dst, runDamagedJobBackup(t, dst))
+	checkBackupNamesJob(t, dst, backUpDamagedJob(t, dst))
 }
 
 // checkNoDamagedBody checks that no table file in target holds the body of the

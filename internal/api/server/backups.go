@@ -276,7 +276,7 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 	// A backup that runs or failed holds no live pointer. Say that, and do not
 	// report the backup as corrupt. The state is the state of the record that
 	// Status returned, so the check has one read.
-	if err := record.RequireSucceeded(); err != nil {
+	if err = record.RequireSucceeded(); err != nil {
 		if errors.Is(err, backup.ErrStillRunning) || errors.Is(err, backup.ErrEndedFailed) {
 			h.writeJSON(ctx, w, http.StatusOK, checkBackupResponse{
 				ExpiryCount: expiryCount,

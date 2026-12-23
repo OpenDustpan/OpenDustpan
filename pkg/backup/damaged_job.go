@@ -178,7 +178,7 @@ func checkBackupJobs(
 		}
 
 		if leftOut {
-			left.add(&row)
+			addLeftOut(&left, &row)
 		}
 
 		return nil

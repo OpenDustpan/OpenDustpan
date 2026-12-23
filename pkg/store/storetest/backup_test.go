@@ -2461,6 +2461,34 @@ func (s *fakeBackupStore) FinishBackup(
 	return out, nil
 }
 
+// checkServerEntries refuses an entry that is not a valid entry of the
+// installation.
+func checkServerEntries(entries []audit.Entry) error {
+	for i := range entries {
+		if err := entries[i].Validate(); err != nil {
+			return err
+		}
+
+		if entries[i].Namespace != audit.ServerScope {
+			return audit.ErrInvalidEntry
+		}
+	}
+
+	return nil
+}
+
+// appendServerEntries appends entries to the audit log of the installation.
+// The caller holds the lock.
+func appendServerEntries(s *fakeBackupStore, entries []audit.Entry) {
+	scope := audit.ServerScope.String()
+
+	for i := range entries {
+		e := entries[i]
+		e.Sequence = int64(len(s.data.audit[scope])) + 1
+		s.data.audit[scope] = append(s.data.audit[scope], e)
+	}
+}
+
 // finishRow moves the running row id to state with the error text and the
 // end time, and returns the finished row. A missing row reports
 // backup.ErrNotFound, a row that is not running or another state reports
@@ -2487,14 +2515,8 @@ func (s *fakeBackupStore) RecordBackupAttempt(
 		return err
 	}
 
-	for i := range entries {
-		if err := entries[i].Validate(); err != nil {
-			return err
-		}
-
-		if entries[i].Namespace != audit.ServerScope {
-			return audit.ErrInvalidEntry
-		}
+	if err := checkServerEntries(entries); err != nil {
+		return err
 	}
 
 	record := func() error {
@@ -2517,11 +2539,7 @@ func (s *fakeBackupStore) RecordBackupAttempt(
 		r.Attempt = attempt
 		s.data.backups[id.String()] = r
 
-		scope := audit.ServerScope.String()
-		for _, e := range entries {
-			e.Sequence = int64(len(s.data.audit[scope])) + 1
-			s.data.audit[scope] = append(s.data.audit[scope], e)
-		}
+		appendServerEntries(s, entries)
 
 		return nil
 	}

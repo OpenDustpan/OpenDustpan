@@ -149,6 +149,7 @@ func newCheckSetup(t *testing.T) *checkSetup {
 	live := &checkLiveStore{
 		mu: sync.Mutex{},
 		live: backup.Summary{
+			LeftOutJobs:          backup.LeftOutJobs{Count: 0, Jobs: nil},
 			Dialect:              backup.DialectSQLite,
 			PrimaryInstallations: []string{"eu-west"},
 			WrapperIDs:           nil,
@@ -193,6 +194,7 @@ func stagedSummary(t *testing.T, manifest backup.Manifest) backup.Summary {
 	}
 
 	return backup.Summary{
+		LeftOutJobs:          backup.LeftOutJobs{Count: 0, Jobs: nil},
 		Dialect:              manifest.Dialect,
 		PrimaryInstallations: manifest.PrimaryInstallations,
 		WrapperIDs:           manifest.WrapperIDs,

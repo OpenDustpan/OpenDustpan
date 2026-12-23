@@ -278,6 +278,7 @@ func (stepExporter) ExportPortable(_ context.Context, sink PortableSink) (Summar
 	}
 
 	sum := Summary{
+		LeftOutJobs:          LeftOutJobs{Count: 0, Jobs: nil},
 		Dialect:              DialectSQLite,
 		PrimaryInstallations: []string{},
 		WrapperIDs:           []string{},

@@ -55,13 +55,19 @@ func JobRowCheckerFindings(c backup.JobRowChecker, accept []backup.JobRow) []str
 
 	for name, body := range hostileJobBodies() {
 		row := base
-		row.ID, row.UnitID, row.Body = "job-dmg1", "ws-1", body
+		row.ID, row.UnitID, row.Body = damagedJobID, damagedUnitID, body
 
 		findings = append(findings, refuseFindings(c, name, row)...)
 	}
 
 	return append(findings, leftOutFindings(c, base)...)
 }
+
+// damagedJobID and damagedUnitID name the job and the unit of a refused row.
+const (
+	damagedJobID  = "job-dmg1"
+	damagedUnitID = "ws-1"
+)
 
 // leftOutFindings checks the body that a backup writes for an ended job that
 // the server cannot read: c accepts it for each end state, and refuses it for
@@ -70,7 +76,7 @@ func leftOutFindings(c backup.JobRowChecker, base backup.JobRow) []string {
 	var findings []string
 
 	row := base
-	row.ID, row.UnitID, row.Body = "job-dmg1", "ws-1", backup.LeftOutJobBody
+	row.ID, row.UnitID, row.Body = damagedJobID, damagedUnitID, backup.LeftOutJobBody
 
 	for _, state := range []job.State{
 		job.StateSucceeded, job.StateFailed, job.StateCanceled, job.StateRejected, job.StateExpired, job.StateBlocked,
@@ -86,7 +92,10 @@ func leftOutFindings(c backup.JobRowChecker, base backup.JobRow) []string {
 		job.StateCanceling, "", "ended",
 	} {
 		row.State = string(state)
-		findings = append(findings, refuseFindings(c, "a left out body of a job in state "+strconv.Quote(string(state)), row)...)
+		findings = append(
+			findings,
+			refuseFindings(c, "a left out body of a job in state "+strconv.Quote(string(state)), row)...,
+		)
 	}
 
 	return findings
@@ -111,7 +120,7 @@ func refuseFindings(c backup.JobRowChecker, name string, row backup.JobRow) []st
 		findings = append(findings, fmt.Sprintf("refuse %s: the error does not wrap ErrCorrupt", name))
 	}
 
-	if damaged.JobID() != "job-dmg1" || damaged.UnitID() != "ws-1" || damaged.Reason() == "" {
+	if damaged.JobID() != damagedJobID || damaged.UnitID() != damagedUnitID || damaged.Reason() == "" {
 		findings = append(findings, fmt.Sprintf("refuse %s: the error names %q, %q, %q", name,
 			damaged.JobID(), damaged.UnitID(), damaged.Reason()))
 	}

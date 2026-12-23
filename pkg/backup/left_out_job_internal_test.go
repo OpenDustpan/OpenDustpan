@@ -15,12 +15,26 @@ type leftOutAny struct{}
 
 func (leftOutAny) CheckJobRow(JobRow) error { return nil }
 
-// stateEntry returns a job row in state.
-func stateEntry(id, state, body string) map[string]any {
+// stateEntry returns the row of the job job-1 in state.
+func stateEntry(state, body string) map[string]any {
 	return map[string]any{
-		"id": id, "unit_id": "ws-1", "state": state, "body": body, "created_at_ms": int64(1000),
+		"id": "job-1", "unit_id": "ws-1", "state": state, "body": body, "created_at_ms": int64(1000),
 		"state_changed_at_ms": int64(2000),
 	}
+}
+
+// portableTable returns the portable table name.
+func portableTable(t *testing.T, name string) PortableTable {
+	t.Helper()
+
+	tables := PortableTables()
+
+	at := slices.IndexFunc(tables, func(table PortableTable) bool { return table.Table == name })
+	if at < 0 {
+		t.Fatalf("no table %s", name)
+	}
+
+	return tables[at]
 }
 
 // filterJobs sends jobs through a filter with checker and returns the bodies
@@ -47,15 +61,12 @@ func filterJobs(t *testing.T, checker JobRowChecker, known string, jobs []map[st
 
 	var bodies []string
 
-	for _, table := range PortableTables() {
-		if table.Table != portTableNamespaces && table.Table != portTableJobs {
-			continue
-		}
-
-		at := columnIndex(table)[portColBody]
+	for _, name := range []string{portTableNamespaces, portTableJobs} {
+		table := portableTable(t, name)
+		at, isJob := columnIndex(table)[portColBody]
 
 		err := filter.readTable(t.Context(), table, func(values []any) error {
-			if table.Table == portTableJobs {
+			if isJob {
 				bodies = append(bodies, textAt(values, at))
 			}
 
@@ -82,13 +93,13 @@ func TestJobBodyFilterLeavesOutEndedJobsOnly(t *testing.T) {
 		known   string
 		want    string
 	}{
-		"an ended job that does not read":    {fakeJobChecker{other: nil}, stateEntry("job-1", "failed", bad), "", LeftOutJobBody},
-		"an ended job that reads":            {fakeJobChecker{other: nil}, stateEntry("job-1", "failed", "ok"), "", "ok"},
-		"a running job that does not read":   {fakeJobChecker{other: nil}, stateEntry("job-1", "running", bad), "", bad},
-		"a job in no known state":            {fakeJobChecker{other: nil}, stateEntry("job-1", "ended", bad), "", bad},
-		"a job of a namespace not read":      {fakeJobChecker{other: nil}, stateEntry("job-1", "failed", bad), "ns-other", bad},
-		"a checker that fails on every row":  {fakeJobChecker{other: errFixtureChecker}, stateEntry("job-1", "failed", bad), "", bad},
-		"a row that an earlier backup wrote": {fakeJobChecker{other: nil}, stateEntry("job-1", "failed", LeftOutJobBody), "", LeftOutJobBody},
+		"an ended job that does not read":    {fakeJobChecker{other: nil}, stateEntry("failed", bad), "", LeftOutJobBody},
+		"an ended job that reads":            {fakeJobChecker{other: nil}, stateEntry("failed", "ok"), "", "ok"},
+		"a running job that does not read":   {fakeJobChecker{other: nil}, stateEntry("running", bad), "", bad},
+		"a job in no known state":            {fakeJobChecker{other: nil}, stateEntry("ended", bad), "", bad},
+		"a job of a namespace not read":      {fakeJobChecker{other: nil}, stateEntry("failed", bad), "ns-other", bad},
+		"a checker that fails on every row":  {fakeJobChecker{other: errFixtureChecker}, stateEntry("failed", bad), "", bad},
+		"a row that an earlier backup wrote": {fakeJobChecker{other: nil}, stateEntry("failed", LeftOutJobBody), "", LeftOutJobBody},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -121,7 +132,7 @@ func TestCheckBackupJobsRefusesALeftOutRunningJob(t *testing.T) {
 	t.Parallel()
 
 	for _, state := range []string{"queued", "awaiting-approval", "dispatched", "running", "canceling", "awaiting-state", "", "x"} {
-		f := newJobsFixture(t, []map[string]any{stateEntry("job-1", state, LeftOutJobBody)})
+		f := newJobsFixture(t, []map[string]any{stateEntry(state, LeftOutJobBody)})
 
 		_, err := checkBackupJobs(t.Context(), leftOutAny{}, f.open, f.manifest)
 		if damaged, ok := errors.AsType[*DamagedJobError](err); !ok || damaged.Reason() != ReasonLeftOutNotEnded {
@@ -152,7 +163,7 @@ func TestCheckBackupJobsComparesTheManifest(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			rows := []map[string]any{stateEntry("job-1", "failed", LeftOutJobBody)}
+			rows := []map[string]any{stateEntry("failed", LeftOutJobBody)}
 			f := newJobsFixture(t, rows)
 			_, left := filterJobs(t, fakeJobChecker{other: nil}, f.nsID, rows)
 			f.manifest.LeftOutJobs = change.mutate(&left)
@@ -181,10 +192,10 @@ func TestLeftOutTextsNameEachJobInBoundedLines(t *testing.T) {
 		var row JobRow
 
 		row.ID, row.UnitID, row.State = "job-"+strconv.Itoa(i)+"\r\n\x1b", strings.Repeat("u", 5000), "failed"
-		left.add(&row)
+		addLeftOut(&left, &row)
 	}
 
-	// A stored value of another writer, which add did not clean.
+	// A stored value of another writer, which addLeftOut did not clean.
 	left.Jobs[0].Namespace = "a\r\nb"
 
 	texts := left.Texts("head: ")

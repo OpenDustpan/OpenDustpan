@@ -31,7 +31,8 @@ func TestRestoreAnswerCarriesTheErrorCode(t *testing.T) {
 	}
 
 	report := backup.DevStripReport{
-		Principals: nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
+		LeftOutJobs: nil,
+		Principals:  nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
 		PreBackupFound: nil, NotHeld: nil, ErrorCode: backup.CodeLiveBlobsMissing,
 	}
 	record.DevReport = &report
@@ -56,7 +57,8 @@ func TestRestoreAnswerRefusesAHostileStoredCode(t *testing.T) {
 		"restore.made-up", "server.internal\r\nINFO forged", "<script>", "restore.live-blobs-damaged ",
 	} {
 		report := backup.DevStripReport{
-			Principals: nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
+			LeftOutJobs: nil,
+			Principals:  nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
 			PreBackupFound: nil, NotHeld: nil, ErrorCode: stored,
 		}
 

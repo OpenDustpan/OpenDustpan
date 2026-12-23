@@ -167,8 +167,10 @@ func (s *RestoreService) devKinds(ctx context.Context, pinned pinnedManifest) (*
 		return nil, fmt.Errorf("read the installation kind of the live data: %w", installation.ErrUnavailable)
 	}
 
-	run := &devRun{live: live, backup: pinned.kind, report: emptyDevReport(), checkOnly: false, notHeld: nil,
-		leftOut: noLeftOutJobs()}
+	run := &devRun{
+		live: live, backup: pinned.kind, report: emptyDevReport(), checkOnly: false, notHeld: nil,
+		leftOut: noLeftOutJobs(),
+	}
 
 	if live == installation.KindProduction && pinned.kind == installation.KindDev && !s.allowDev {
 		return nil, &devRefusalError{text: refusalSentence(reasonDevBackup, s.devHint)}

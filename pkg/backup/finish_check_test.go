@@ -25,6 +25,7 @@ func scopeManifest(id backup.ID, attempt string, data []byte) backup.Manifest {
 	size, sha := sqlPartAggregate(files)
 
 	return backup.Manifest{
+		LeftOutJobs:          nil,
 		CreatedAt:            time.Unix(1700000000, 0).UTC(),
 		ID:                   id,
 		Attempt:              attempt,

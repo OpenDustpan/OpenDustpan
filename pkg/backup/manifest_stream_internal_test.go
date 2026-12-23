@@ -19,6 +19,7 @@ import (
 // stream and json.Marshal meet each field.
 func streamManifest() Manifest {
 	return Manifest{
+		LeftOutJobs:          nil,
 		CreatedAt:            time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC),
 		ID:                   "bkp-stream",
 		Dialect:              DialectSQLite,
@@ -176,7 +177,8 @@ func serviceOver(target blob.Store) *Service {
 // emptySummary returns a summary with no value.
 func emptySummary() Summary {
 	return Summary{
-		Dialect: "", PrimaryInstallations: nil, WrapperIDs: nil, RowCounts: nil, Blobs: nil, RegistryFiles: nil,
+		LeftOutJobs: LeftOutJobs{Count: 0, Jobs: nil},
+		Dialect:     "", PrimaryInstallations: nil, WrapperIDs: nil, RowCounts: nil, Blobs: nil, RegistryFiles: nil,
 		Unverified: nil, SchemaVersion: 0,
 	}
 }

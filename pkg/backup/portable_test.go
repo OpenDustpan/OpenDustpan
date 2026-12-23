@@ -270,6 +270,7 @@ func TestPortableManifestFormat(t *testing.T) {
 	t.Parallel()
 
 	manifest := backup.Manifest{
+		LeftOutJobs:          nil,
 		CreatedAt:            time.Time{},
 		ID:                   "bkp-1",
 		Attempt:              "1",

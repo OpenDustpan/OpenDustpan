@@ -218,7 +218,12 @@ func makeDamagedJobUnit(ctx context.Context, t *testing.T, env *e2e.Env) string 
 		t.Fatalf("create the stack answers %d with %v: %s", status, err, body)
 	}
 
-	status, body, err = env.ServerAPIStatus(ctx, http.MethodGet, "/api/dustpan/v1/namespaces/"+e2e.Namespace+"/units", "")
+	status, body, err = env.ServerAPIStatus(
+		ctx,
+		http.MethodGet,
+		"/api/dustpan/v1/namespaces/"+e2e.Namespace+"/units",
+		"",
+	)
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("list the units answers %d with %v: %s", status, err, body)
 	}
@@ -249,7 +254,12 @@ func restoreAfterDamagedJobCancel(ctx context.Context, t *testing.T, env *e2e.En
 	jobs := "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/jobs"
 
 	for _, row := range damagedJobRows() {
-		status, body, err := env.ServerAPIStatus(ctx, http.MethodPost, jobs+"/"+row.id+"/cancel", `{"reason":"damaged"}`)
+		status, body, err := env.ServerAPIStatus(
+			ctx,
+			http.MethodPost,
+			jobs+"/"+row.id+"/cancel",
+			`{"reason":"damaged"}`,
+		)
 		if err != nil || status/100 != 2 {
 			t.Fatalf("cancel %s answers %d with %v: %s", row.id, status, err, body)
 		}
