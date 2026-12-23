@@ -677,7 +677,7 @@ func pgBreakGlassPassTables() []pgCopyTable {
 			table: backup.TableGateBreakGlassPasses,
 			columns: []string{
 				"id", pgColNamespaceID, pgColHolder, pgColUnitID, "operation_kind", "record_id", pgColReason,
-				"issued_at_ms", pgColExpiresAtMs, "used_at_ms", "used_record_id", "final_gates",
+				"issued_at_ms", pgColExpiresAtMs, "used_at_ms", "used_record_id", "final_gates", "unanswered_gates",
 			},
 			orderBy: []string{"id"},
 		},

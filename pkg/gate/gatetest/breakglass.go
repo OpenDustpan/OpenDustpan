@@ -39,7 +39,7 @@ func RunBreakGlassStore(t *testing.T, newHarness Factory) {
 		{"a bad record of the use rolls the use back", bgBadUseRecord},
 		{"a bad entry of the issue stores no pass", bgBadIssueEntry},
 		{"a stale fence stores and uses nothing", bgStaleFence},
-		{"a pass for final gates stays one", bgFinalGates},
+		{"a pass for final or unanswered gates stays one", bgFinalGates},
 		{"a used pass ID is ErrConflict", bgUsedID},
 		{"a pass that no constructor made is refused", bgZeroPass},
 		{"a pass ID that is not valid is refused", bgBadID},
@@ -269,17 +269,17 @@ func bgIssueStores(t *testing.T, e *bgEnv) {
 }
 
 // bgFinalGates checks that the store keeps if a pass also passes a final gate
-// of the installation, in both directions. A store that loses the value gives
+// of the installation or a gate that nobody evaluated, in both directions. A store that loses the value gives
 // a pass more or less than the person got.
 func bgFinalGates(t *testing.T, e *bgEnv) {
 	t.Helper()
 
 	plain := e.pass()
-	if plain.FinalGates() {
-		t.Fatal("a new pass passes a final gate, want no")
+	if plain.FinalGates() || plain.UnansweredGates() {
+		t.Fatal("a new pass passes a final or an unanswered gate, want no")
 	}
 
-	passes := []gate.BreakGlassPass{plain, e.pass().WithFinalGates()}
+	passes := []gate.BreakGlassPass{plain, e.pass().WithFinalGates(), e.pass().WithUnansweredGates()}
 	for i := range passes {
 		p := &passes[i]
 		if err := e.passes.IssueBreakGlassPass(t.Context(), *p, e.acme, bgEntry("acme")); err != nil {
@@ -304,6 +304,11 @@ func bgFinalGates(t *testing.T, e *bgEnv) {
 		if found.FinalGates() != p.FinalGates() || used.FinalGates() != p.FinalGates() {
 			t.Errorf("final gates of the check = %v and of the use = %v, want %v",
 				found.FinalGates(), used.FinalGates(), p.FinalGates())
+		}
+
+		if found.UnansweredGates() != p.UnansweredGates() || used.UnansweredGates() != p.UnansweredGates() {
+			t.Errorf("unanswered gates of the check = %v and of the use = %v, want %v",
+				found.UnansweredGates(), used.UnansweredGates(), p.UnansweredGates())
 		}
 	}
 }

@@ -2862,6 +2862,7 @@ func (*pkg/gate.ConfigService).PutGate(ctx context.Context, g pkg/gate.Gate, pre
 func (*pkg/gate.FreshAuth).UnmarshalJSON(data []byte) error
 func (*pkg/gate.PolicyID).UnmarshalText(text []byte) error
 func (*pkg/gate.Record).GatesInError() []pkg/gate.PolicyResult
+func (*pkg/gate.Record).UnansweredGates() []pkg/gate.PolicyResult
 func (*pkg/gate.RecordID).UnmarshalText(text []byte) error
 func (*pkg/gate.RefusalError).Error() string
 func (*pkg/gate.RefusalError).Unwrap() error
@@ -3769,9 +3770,11 @@ func (pkg/gate.BreakGlassPass).IssuedAt() time.Time
 func (pkg/gate.BreakGlassPass).Key() pkg/gate.BreakGlassKey
 func (pkg/gate.BreakGlassPass).Reason() string
 func (pkg/gate.BreakGlassPass).Record() pkg/gate.RecordID
+func (pkg/gate.BreakGlassPass).UnansweredGates() bool
 func (pkg/gate.BreakGlassPass).Valid() bool
 func (pkg/gate.BreakGlassPass).ValidAt(at time.Time) bool
 func (pkg/gate.BreakGlassPass).WithFinalGates() pkg/gate.BreakGlassPass
+func (pkg/gate.BreakGlassPass).WithUnansweredGates() pkg/gate.BreakGlassPass
 func (pkg/gate.Facts).MarshalJSON() ([]byte, error)
 func (pkg/gate.FreshAuth).MarshalJSON() ([]byte, error)
 func (pkg/gate.Gate).PolicyID() pkg/gate.PolicyID
@@ -6484,7 +6487,7 @@ type pkg/gate.PlanFacts struct{Available bool "json:\"available\""; Add int64 "j
 type pkg/gate.Policy struct{ID pkg/gate.PolicyID; Version int64; Kind pkg/gate.PolicyKind; Point pkg/gate.DecisionPoint; Condition string; Unless string; Text string}
 type pkg/gate.PolicyID struct{Scope pkg/gate.Scope; ID pkg/gate.ID}
 type pkg/gate.PolicyKind string
-type pkg/gate.PolicyResult struct{Policy pkg/gate.PolicyID "json:\"policy\""; Version int64 "json:\"version\""; Mode pkg/gate.Mode "json:\"mode\""; Outcome pkg/gate.Outcome "json:\"outcome\""; Final bool "json:\"final\""; Matched bool "json:\"matched\""; Error bool "json:\"error\""; Diagnostic string "json:\"diagnostic\""; Skipped bool "json:\"skipped\""; BrokenBy string "json:\"brokenBy\""; Message string "json:\"message\""}
+type pkg/gate.PolicyResult struct{Policy pkg/gate.PolicyID "json:\"policy\""; Version int64 "json:\"version\""; Mode pkg/gate.Mode "json:\"mode\""; Outcome pkg/gate.Outcome "json:\"outcome\""; Final bool "json:\"final\""; Matched bool "json:\"matched\""; Error bool "json:\"error\""; Unanswered bool "json:\"unanswered\""; Diagnostic string "json:\"diagnostic\""; Skipped bool "json:\"skipped\""; BrokenBy string "json:\"brokenBy\""; Message string "json:\"message\""}
 type pkg/gate.PolicySet struct{Schema pkg/gate.Schema; Policies []pkg/gate.Policy}
 type pkg/gate.PrincipalFacts struct{Kind pkg/gate.PrincipalKind "json:\"kind\""; Credential pkg/gate.CredentialKind "json:\"credential\""}
 type pkg/gate.PrincipalKind string

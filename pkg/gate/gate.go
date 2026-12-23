@@ -134,8 +134,8 @@ func Code(err error) (string, bool) {
 // (Err) and names the decision record that explains it. Each tool adapter
 // writes Messages, the code of Err and Record in its own error shape.
 type RefusalError struct {
-	// Err is the sentinel: ErrDenied, ErrLimited, ErrRuleFailed, ErrFinal
-	// or ErrUnavailable.
+	// Err is the sentinel: ErrDenied, ErrLimited, ErrRuleFailed, ErrFinal,
+	// ErrUnavailable or ErrNoAnswer.
 	Err error
 	// Record is the ID of the decision record.
 	Record RecordID

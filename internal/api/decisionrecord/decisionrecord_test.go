@@ -371,7 +371,7 @@ func newAuditedHandler(t *testing.T, authz identity.Authorizer, sink *testAudit)
 func build(t *testing.T, authz identity.Authorizer, records decisionrecord.Records, sink *testAudit) testHandler {
 	t.Helper()
 
-	return buildWith(t, authz, records, &fakePasses{err: nil, got: nil}, sink)
+	return buildWith(t, authz, records, &fakePasses{err: nil, got: nil, unanswered: false}, sink)
 }
 
 func buildWith(

@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -56,6 +57,9 @@ type PolicyResult struct {
 	// Error is true when the engine gave a diagnostic error for the policy,
 	// or did not answer.
 	Error bool `json:"error"`
+	// Unanswered is true for an error of a gate that nobody evaluated, because
+	// the engine did not answer. So nobody knows whether the gate matches.
+	Unanswered bool `json:"unanswered"`
 	// Diagnostic is the message of the engine.
 	Diagnostic string `json:"diagnostic"`
 	// Skipped is true for an error that a gate with OnErrorSkip counts as no
@@ -195,8 +199,9 @@ type Record struct {
 	// OnlyGateErrors is true when gates in error are the only reason of the
 	// evaluation not to allow the write. It stays true in the record of a write
 	// that a break-glass pass then let through. It is false when a gate matched but its message did not render,
-	// when an approval rule or a state fact is missing and when the engine did
-	// not answer, although the gates of such a record show an error too. A
+	// when an approval rule or a state fact is missing and when the engine gave
+	// an answer that the server does not trust, although the gates of such a
+	// record show an error too. It is true when the engine did not answer. A
 	// person gets a break-glass pass only for a record where it is true.
 	OnlyGateErrors bool `json:"onlyGateErrors"`
 	// Action is the authorization action of the refused call. It is empty
@@ -225,6 +230,12 @@ func (r *Record) GatesInError() []PolicyResult {
 	}
 
 	return out
+}
+
+// UnansweredGates returns the gates of GatesInError that nobody evaluated,
+// because the engine did not answer.
+func (r *Record) UnansweredGates() []PolicyResult {
+	return slices.DeleteFunc(r.GatesInError(), func(g PolicyResult) bool { return !g.Unanswered })
 }
 
 // PathSetVersion names one version of one path set.

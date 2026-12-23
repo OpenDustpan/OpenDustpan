@@ -405,18 +405,19 @@ type ForgeLinkRequest struct {
 }
 
 type GateBreakGlassPass struct {
-	ID            string
-	NamespaceID   string
-	Holder        string
-	UnitID        string
-	OperationKind string
-	RecordID      string
-	Reason        string
-	IssuedAtMs    int64
-	ExpiresAtMs   int64
-	UsedAtMs      int64
-	UsedRecordID  string
-	FinalGates    bool
+	ID              string
+	NamespaceID     string
+	Holder          string
+	UnitID          string
+	OperationKind   string
+	RecordID        string
+	Reason          string
+	IssuedAtMs      int64
+	ExpiresAtMs     int64
+	UsedAtMs        int64
+	UsedRecordID    string
+	FinalGates      bool
+	UnansweredGates bool
 }
 
 type GateObject struct {

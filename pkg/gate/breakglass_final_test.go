@@ -154,7 +154,7 @@ func TestNewServiceNeedsAnAuthorizerForPasses(t *testing.T) {
 
 // TestRecordSaysWhenOnlyGateErrorsRefused checks the value that decides if a
 // person can get a pass. A gate that matched and whose message does not render,
-// and an engine that does not answer, show errors in the record too.
+// and an answer that is not trusted, show errors in the record too.
 func TestRecordSaysWhenOnlyGateErrorsRefused(t *testing.T) {
 	t.Parallel()
 
@@ -175,7 +175,8 @@ func TestRecordSaysWhenOnlyGateErrorsRefused(t *testing.T) {
 			nil,
 			false,
 		},
-		{"an engine that does not answer", []swGate{deny}, gate.ErrUnavailable, false},
+		{"an engine that does not answer", []swGate{deny}, gate.ErrNoAnswer, true},
+		{"an engine whose answer is not trusted", []swGate{deny}, gate.ErrUnavailable, false},
 	}
 
 	for _, tc := range cases {

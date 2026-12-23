@@ -204,6 +204,9 @@ type PassRow struct {
 	// FinalGates is true for a pass that also passes a final gate of the
 	// installation.
 	FinalGates bool
+	// Unanswered is true for a pass that also passes a gate that nobody
+	// evaluated.
+	Unanswered bool
 }
 
 // PassUse is the use of a pass that UsePass looks for: the ID, the whole

@@ -697,8 +697,8 @@ func TestPassThatALostStoreCannotCheck(t *testing.T) {
 		t.Errorf("Admit = %+v, want a refusal of a lost store", out)
 	}
 
-	if reason != "the store cannot check the break-glass pass of the request" ||
-		!strings.HasSuffix(cause, stategate.CausePassRefused) {
+	if reason != "the store is unavailable, so the write is refused; it is not known whether the break-glass pass is used" ||
+		cause != "store-unavailable"+stategate.CausePassRefused {
 		t.Errorf("entry = %q with the cause %q, want the pass in both", reason, cause)
 	}
 }
