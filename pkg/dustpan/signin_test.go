@@ -52,6 +52,10 @@ func TestNewServerSignInSetup(t *testing.T) {
 			providers: []dustpan.OIDCProvider{oidcProvider(session.DevProviderID)}, want: "reserved",
 		},
 		{
+			name: "reserved ID of the housekeeping", publicURL: "https://dustpan.example",
+			providers: []dustpan.OIDCProvider{oidcProvider("housekeeping")}, want: "reserved",
+		},
+		{
 			name: "same ID two times", publicURL: "https://dustpan.example",
 			providers: []dustpan.OIDCProvider{oidcProvider("corp"), oidcProvider("corp")}, want: "two times",
 		},

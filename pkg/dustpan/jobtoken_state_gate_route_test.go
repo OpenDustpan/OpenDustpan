@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -121,6 +122,8 @@ type gateEnv struct {
 	token  string
 	wsID   string
 	now    time.Time
+	// claim is the claim of job-1 in the SQL store, after bindJobToStack.
+	claim *durable.Claim
 }
 
 func newJobTokenStateGateServer(
@@ -238,7 +241,15 @@ func setupJobGate(t *testing.T, configure func(*sqlite.Store) (time.Time, []dust
 		t.Fatalf("release the seed lock: status %d, body %s", status, body)
 	}
 
-	env := gateEnv{f: f, jobs: jobStore, tokens: tokenStore, token: tokens.jobToken, wsID: "", now: now}
+	env := gateEnv{
+		f:      f,
+		jobs:   jobStore,
+		tokens: tokenStore,
+		token:  tokens.jobToken,
+		wsID:   "",
+		now:    now,
+		claim:  new(durable.Claim),
+	}
 	env.wsID = env.workspaceID(t, "web")
 
 	// job-1 runs its plan phase. A job with no phase at its current index
@@ -420,6 +431,7 @@ func (e gateEnv) bindJobToStack(t *testing.T) {
 	unit := obj.WithUnitID(id)
 
 	e.jobs.update(t, "job-1", func(j *job.Job) { j.Spec.Unit = unit })
+	e.storeJobClaim(t, unit)
 
 	m := e.jobMatch(t)
 	m.Token.Unit = unit
