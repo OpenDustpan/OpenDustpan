@@ -256,7 +256,10 @@ func (h *Handler) readProxyLog(ctx context.Context, t *target, version string, p
 			return fmt.Errorf("read proxy log: %w", parseErr)
 		}
 
-		page.add(&recs[0])
+		for i := range recs {
+			page.add(&recs[i])
+		}
+
 		page.giveUp()
 	}
 
